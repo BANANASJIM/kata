@@ -1,8 +1,9 @@
+use kata_model::heuristics::inference;
+use kata_model::protocol::protocol;
 use kata_model::source::sources;
-use kata_model::standard::standard;
 
 fn expand(name: &str) -> Vec<String> {
-    let sides = standard().skeleton.sides.keys();
+    let sides = protocol().skeleton.sides.keys();
     if name.contains("{S}") {
         sides.map(|side| name.replace("{S}", side)).collect()
     } else {
@@ -11,68 +12,80 @@ fn expand(name: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_standard_refers_only_to_its_own_joints_and_expressions() {
-    let standard = standard();
-    let joint = |name: &str| assert!(standard.joint(name).is_some(), "{name} is not a standard joint");
-    for item in &standard.skeleton.joints {
+fn the_protocol_refers_only_to_its_own_joints_and_expressions() {
+    let protocol = protocol();
+    let joint = |name: &str| assert!(protocol.joint(name).is_some(), "{name} is not a protocol joint");
+    for item in &protocol.skeleton.joints {
         item.parent.as_deref().map(joint);
     }
-    standard.skeleton.deform.iter().for_each(|name| joint(name));
-    standard
+    protocol.skeleton.deform.iter().for_each(|name| joint(name));
+    protocol
         .skeleton
         .facing
         .pairs
         .iter()
         .flatten()
         .for_each(|name| joint(name));
-    for aim in &standard.rest.aims {
+    for aim in &protocol.rest.aims {
         joint(&aim.joint);
         joint(&aim.toward);
-        assert!(standard.side(&aim.joint).is_some(), "{} has no side", aim.joint);
+        assert!(protocol.side(&aim.joint).is_some(), "{} has no side", aim.joint);
         assert!(
             aim.down.is_some() != aim.out.is_some(),
             "{} needs down or out",
             aim.joint
         );
     }
-    standard.regions.values().flatten().for_each(|name| joint(name));
-    standard.inference.face.frame.iter().for_each(|name| joint(name));
-    for kind in standard.parts.values() {
+    protocol.regions.values().flatten().for_each(|name| joint(name));
+    inference().face.frame.iter().for_each(|name| joint(name));
+    for kind in protocol.parts.values() {
         kind.landmarks.joints.values().for_each(|name| joint(name));
         for scope in kind.landmarks.top.values() {
-            assert!(scope == "part" || standard.regions.contains_key(scope), "{scope}");
+            assert!(scope == "part" || protocol.regions.contains_key(scope), "{scope}");
         }
     }
-    for (name, recipe) in &standard.expressions.compounds {
+    for (name, recipe) in &protocol.expressions.compounds {
         for control in recipe.keys() {
-            assert!(standard.is_expression(control), "{name} uses {control}");
+            assert!(protocol.is_expression(control), "{name} uses {control}");
         }
     }
     assert!(
-        standard
-            .namespace(&format!("{}.x", standard.skeleton.unmapped))
+        protocol
+            .namespace(&format!("{}.x", protocol.skeleton.unmapped))
             .is_some()
     );
 }
 
 #[test]
-fn source_maps_map_only_to_standard_names() {
-    let standard = standard();
+fn internal_morphs_are_not_expressions() {
+    let protocol = protocol();
+    let internal = &protocol.internal_morphs;
+    for name in internal.names.iter().chain(&internal.prefixes) {
+        assert!(
+            !protocol.is_expression(name),
+            "{name} is both internal and an expression"
+        );
+    }
+}
+
+#[test]
+fn source_maps_map_only_to_protocol_names() {
+    let protocol = protocol();
     for map in sources() {
         let name = &map.name;
         for key in map.joints.keys() {
             for joint in expand(key) {
-                assert!(standard.joint(&joint).is_some(), "{name}: joints.{joint}");
+                assert!(protocol.joint(&joint).is_some(), "{name}: joints.{joint}");
             }
         }
         for joint in map.humanoid.values() {
-            assert!(standard.joint(joint).is_some(), "{name}: humanoid -> {joint}");
+            assert!(protocol.joint(joint).is_some(), "{name}: humanoid -> {joint}");
         }
         for expression in map.expressions.keys().chain(map.presets.values()) {
-            assert!(standard.is_expression(expression), "{name}: expression {expression}");
+            assert!(protocol.is_expression(expression), "{name}: expression {expression}");
         }
         for rule in &map.parts {
-            let kind = standard
+            let kind = protocol
                 .parts
                 .get(&rule.role)
                 .unwrap_or_else(|| panic!("{name}: role {}", rule.role));
@@ -81,7 +94,7 @@ fn source_maps_map_only_to_standard_names() {
             }
         }
         for (role, slots) in &map.slots {
-            let kind = standard
+            let kind = protocol
                 .parts
                 .get(role)
                 .unwrap_or_else(|| panic!("{name}: slots of {role}"));
@@ -90,18 +103,18 @@ fn source_maps_map_only_to_standard_names() {
             }
         }
         for rule in &map.secondary {
-            let space = standard.namespace(&rule.namespace);
+            let space = protocol.namespace(&rule.namespace);
             assert!(
                 space.is_some_and(|space| space.prefix == rule.namespace),
                 "{name}: {}",
                 rule.namespace
             );
             if let Some(under) = &rule.under {
-                assert!(standard.joint(under).is_some(), "{name}: under {under}");
+                assert!(protocol.joint(under).is_some(), "{name}: under {under}");
             }
         }
         if let Some(space) = &map.custom {
-            assert!(standard.namespace(space).is_some(), "{name}: custom {space}");
+            assert!(protocol.namespace(space).is_some(), "{name}: custom {space}");
         }
     }
 }

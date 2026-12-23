@@ -45,6 +45,7 @@ from kata.kernels.native.face import (
     face_measure,
     head_spec,
     head_surface,
+    protocol_version,
 )
 from kata.kernels.native.garment import (
     garment_align,
@@ -156,6 +157,7 @@ from kata.kernels.native.surface import (
     vector_heat_field,
 )
 from kata.kernels.native.texture import (
+    bake_threshold_map,
     noise_2d,
     svg_raster,
     uv_bake_attribute,
@@ -186,6 +188,7 @@ __all__ = [
     "annotate",
     "append_chains",
     "bake_ao",
+    "bake_threshold_map",
     "bind_chains",
     "body_proportion",
     "boundary_loops",
@@ -269,6 +272,7 @@ __all__ = [
     "pose_skin",
     "position_remap",
     "profile_mtoon_ranges",
+    "protocol_version",
     "prune",
     "quad_patch",
     "ray_hits",

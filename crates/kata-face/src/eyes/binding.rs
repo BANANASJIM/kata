@@ -19,11 +19,12 @@ pub fn paired(path: &SemanticPath, key: &str, weight: f32) -> Vec<MorphBind> {
 #[must_use]
 pub fn eye(path: &SemanticPath, key: &str, weight: f32, data: &Data) -> Vec<MorphBind> {
     match key {
-        "eye.smile" => paired(path, key, weight),
-        "eye.half" => vec![
-            target(path, "eye.blink", weight * data.motion.half),
-            target(path, "eye.blink_arc", weight),
-        ],
+        "eye.smile" | "eye.look_up" | "eye.look_down" | "eye.lower_lift" => paired(path, key, weight),
+        "eye.half" => {
+            let mut mix = vec![target(path, "eye.blink", weight * data.motion.half)];
+            mix.extend(paired(path, "eye.blink_arc", weight));
+            mix
+        }
         _ => vec![target(path, key, weight)],
     }
 }

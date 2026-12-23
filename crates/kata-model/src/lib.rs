@@ -1,11 +1,13 @@
-//! Character data, vocabulary and the attribute standard. No algorithms, no other Kata crate.
+//! Character data, vocabulary, the attribute table and the delivery protocol. No algorithms, no other Kata crate.
 mod attribute;
 pub mod driver;
+pub mod heuristics;
 mod ids;
 mod material;
 mod mtoon;
 mod normals;
 mod path;
+pub mod protocol;
 mod skin;
 pub mod source;
 pub mod spring_bone;

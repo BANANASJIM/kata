@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use glam::Vec3;
 use kata_kernel::joint_positions;
 use kata_lib::mesh::boundary_loops;
-use kata_model::standard::{FaceRules, Standard};
+use kata_model::heuristics::{FaceRules, inference};
+use kata_model::protocol::Protocol;
 use kata_model::{Anchor, Mesh, PartTree, SemanticPath};
 
 use crate::report::{Item, Status};
@@ -27,7 +28,7 @@ fn point(mesh: &Mesh, vertex: u32) -> Vec3 {
 }
 
 pub struct Landmarks<'a> {
-    pub standard: &'a Standard,
+    pub protocol: &'a Protocol,
     pub joints: BTreeMap<String, Vec3>,
     pub found: Found,
     pub items: Vec<Item>,
@@ -35,17 +36,17 @@ pub struct Landmarks<'a> {
 }
 
 impl<'a> Landmarks<'a> {
-    pub fn new(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &'a Standard) -> Self {
+    pub fn new(tree: &PartTree, bones: &BTreeMap<String, String>, protocol: &'a Protocol) -> Self {
         let joints = tree.skeleton.as_ref().map_or_else(BTreeMap::new, |skeleton| {
             let positions = joint_positions(skeleton);
             bones
                 .iter()
-                .filter(|(name, _)| standard.joint(name).is_some())
+                .filter(|(name, _)| protocol.joint(name).is_some())
                 .filter_map(|(name, joint)| Some((name.clone(), positions[skeleton.index(joint)?])))
                 .collect()
         });
         Self {
-            standard,
+            protocol,
             joints,
             found: Found::new(),
             items: Vec::new(),
@@ -77,10 +78,10 @@ impl<'a> Landmarks<'a> {
     }
 
     pub fn role(&mut self, role: &str, parts: &[Group]) {
-        let Some(kind) = self.standard.parts.get(role) else {
+        let Some(kind) = self.protocol.parts.get(role) else {
             return;
         };
-        let radius = self.standard.inference.joint_landmark_radius;
+        let radius = inference().joint_landmark_radius;
         for (name, joint) in &kind.landmarks.joints {
             let Some(&target) = self.joints.get(joint) else {
                 self.missing(role, name, format!("joint {joint} is not mapped"));
@@ -145,11 +146,11 @@ impl<'a> Landmarks<'a> {
         let sides: Vec<(String, Vec<u32>)> = regions
             .iter()
             .filter_map(|(region, faces)| {
-                let side = self.standard.side_segment(region)?;
+                let side = self.protocol.side_segment(region)?;
                 Some((format!("{name}.{side}"), faces.clone()))
             })
             .collect();
-        let own = self.standard.side_segment(path.as_str()).map(str::to_owned);
+        let own = self.protocol.side_segment(path.as_str()).map(str::to_owned);
         let groups = if sides.is_empty() {
             let faces = (0..mesh.indices.len())
                 .map(|f| u32::try_from(f).expect("fits"))
@@ -162,7 +163,7 @@ impl<'a> Landmarks<'a> {
             let side = label
                 .rsplit('.')
                 .next()
-                .filter(|side| self.standard.skeleton.sides.contains_key(*side))
+                .filter(|side| self.protocol.skeleton.sides.contains_key(*side))
                 .map(str::to_owned)
                 .or_else(|| own.clone());
             let vertices: Vec<u32> = faces.iter().flat_map(|&face| mesh.indices[face as usize]).collect();
@@ -190,7 +191,7 @@ impl<'a> Landmarks<'a> {
             return Some((left, right));
         }
         let center = |joint: &str| {
-            let side = self.standard.side_segment(joint)?;
+            let side = self.protocol.side_segment(joint)?;
             let points = self.centroids.get(side)?;
             #[allow(clippy::cast_precision_loss)]
             let mean = points.iter().sum::<Vec3>() / points.len() as f32;
@@ -200,7 +201,7 @@ impl<'a> Landmarks<'a> {
     }
 
     fn face(&mut self, role: &str, parts: &[Group]) {
-        let rules = &self.standard.inference.face;
+        let rules = &inference().face;
         let wanted = [&rules.eye.name, &rules.mouth.name, &rules.nose.name];
         let [first, second] = &rules.frame;
         let Some((left, right)) = self.frame(first, second) else {
@@ -225,7 +226,7 @@ impl<'a> Landmarks<'a> {
                 let shape = frame.shape(mesh, &chain);
                 if let Some(side) = shape
                     .eye(&rules.eye, frame.span)
-                    .and_then(|sign| self.standard.side_named(sign))
+                    .and_then(|sign| self.protocol.side_named(sign))
                 {
                     if eyes.get(side).is_none_or(|(_, kept)| kept.len() < chain.len()) {
                         eyes.insert(side.to_owned(), (at, chain));
@@ -274,7 +275,7 @@ impl<'a> Landmarks<'a> {
             );
         }
         let sides = self
-            .standard
+            .protocol
             .skeleton
             .sides
             .keys()
@@ -392,7 +393,7 @@ impl Frame {
 }
 
 impl Shape {
-    fn eye(&self, rule: &kata_model::standard::EyeRule, span: f32) -> Option<f32> {
+    fn eye(&self, rule: &kata_model::heuristics::EyeRule, span: f32) -> Option<f32> {
         let inside = |range: [f32; 2], value: f32| (range[0] * span..=range[1] * span).contains(&value);
         (self.dy.abs() <= rule.rise * span
             && inside(rule.apart, self.dx.abs())
@@ -401,7 +402,7 @@ impl Shape {
         .then_some(self.dx)
     }
 
-    fn mouth(&self, rule: &kata_model::standard::MouthRule, span: f32) -> bool {
+    fn mouth(&self, rule: &kata_model::heuristics::MouthRule, span: f32) -> bool {
         (rule.below[0] * span..=rule.below[1] * span).contains(&-self.dy)
             && self.dx.abs() <= rule.apart * span
             && (rule.width[0] * span..=rule.width[1] * span).contains(&self.width)

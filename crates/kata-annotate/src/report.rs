@@ -78,7 +78,7 @@ pub struct Rest {
 
 #[derive(Debug, Serialize)]
 pub struct Annotation {
-    pub standard: u32,
+    pub protocol: u32,
     pub source: Source,
     pub summary: BTreeMap<String, BTreeMap<Status, usize>>,
     pub joints: Vec<Item>,

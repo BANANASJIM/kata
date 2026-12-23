@@ -18,6 +18,7 @@ KATA_TOON_KEYS = frozenset(
         "uv_animation",
         "ramp",
         "shadow_threshold",
+        "shadow_threshold_mask",
         "specular_band",
     }
 )

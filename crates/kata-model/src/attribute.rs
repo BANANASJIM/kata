@@ -225,7 +225,7 @@ impl Attribute {
     }
 }
 
-/// How a vector attribute transforms under deformation or skinning, from `python/kata/core/standard.json`.
+/// How a vector attribute transforms under deformation or skinning, from `python/kata/core/attributes.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VectorTransform {
@@ -235,7 +235,7 @@ pub enum VectorTransform {
     Tangent,
 }
 
-/// How a built-in column of a part carries, derived from `python/kata/core/standard.json`.
+/// How a built-in column of a part carries, derived from `python/kata/core/attributes.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {

@@ -50,6 +50,7 @@ _STAMP_HASH_LEN = 16
 _SHA256_LEN = 64
 _HEX_CHARS = frozenset("0123456789abcdef")
 _DEFAULT_GC_MIN_AGE = 3600.0
+_SOURCE_SUFFIXES = frozenset({".py", ".json"})
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -74,10 +75,7 @@ def _native_ext_digest() -> str | None:
 
 def _python_source_digest(root: Path | None = None) -> str:
     base = _PACKAGE_ROOT if root is None else root
-    files = [path for path in base.rglob("*.py") if path.is_file()]
-    standard_json = base / "core" / "standard.json"
-    if standard_json.is_file():
-        files.append(standard_json)
+    files = [path for path in base.rglob("*") if path.suffix in _SOURCE_SUFFIXES and path.is_file()]
     files.sort(key=lambda path: path.relative_to(base).as_posix())
     hasher = hashlib.sha256()
     for path in files:

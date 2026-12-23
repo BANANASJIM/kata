@@ -11,13 +11,14 @@ use super::{
 impl Eye<'_> {
     fn brow_points(&self, shape: &Brow, [inner, outer, arch]: [f64; 3]) -> Vec<DVec3> {
         let b = &self.t.brows;
-        let mut points = Vec::with_capacity(2 * b.samples);
+        let samples = self.t.mesh.brow_samples;
+        let mut points = Vec::with_capacity(2 * samples);
         let [start, end] = b.taper;
         let peak = start / (start + end);
         let taper = |t: f64| t.powf(start) * (1. - t).powf(end);
         for edge in [-0.5, 0.5] {
-            for i in 0..b.samples {
-                let t = i as f64 / (b.samples - 1) as f64;
+            for i in 0..samples {
+                let t = i as f64 / (samples - 1) as f64;
                 let x = (t - 0.5) * shape.width;
                 let y = shape.height
                     + (t - 0.5) * shape.tilt
@@ -25,7 +26,7 @@ impl Eye<'_> {
                     + outer * t
                     + 4. * t * (1. - t) * (shape.arch + arch);
                 // Sample the taper at cell centres so neither tip collapses.
-                let width = shape.thickness * taper((i as f64 + 0.5) / b.samples as f64) / taper(peak);
+                let width = shape.thickness * taper((i as f64 + 0.5) / samples as f64) / taper(peak);
                 points.push(DVec3::new(x, y + edge * width, f64::NEG_INFINITY));
             }
         }
@@ -41,7 +42,7 @@ impl Eye<'_> {
 
     pub(super) fn brow(&self, shape: &Brow) -> Patch {
         let xyz = self.brow_points(shape, [0.; 3]);
-        let n = self.t.brows.samples;
+        let n = self.t.mesh.brow_samples;
         let uv = (0..2 * n)
             .map(|i| DVec2::new((i % n) as f64 / (n - 1) as f64, (i / n) as f64))
             .collect();
@@ -78,12 +79,19 @@ pub fn poses(mesh: &mut Mesh, face: &Mesh, eyes: &[Eye<'_>]) {
     follow_skin(mesh, face, eyes);
 }
 
+fn clearance_lift(clearance: f64, gap: f64, weight: f64) -> f64 {
+    if !weight.is_finite() || weight <= 0.0 {
+        return 0.0;
+    }
+    (clearance - gap) / weight
+}
+
 // A single depth target must keep the strip outside the moving skin across
 // independent brow poses. Test intermediate weights as the forehead rolls up.
 fn follow_skin(mesh: &mut Mesh, face: &Mesh, eyes: &[Eye<'_>]) {
     let first = &eyes[0];
     let steps = first.t.motion.clearance_steps;
-    let n = first.t.brows.samples;
+    let n = first.t.mesh.brow_samples;
     let step_width = first.d.brow.as_ref().expect("generated brow").width / (n - 1) as f64;
     let poses: Vec<_> = mesh
         .positions
@@ -126,7 +134,7 @@ fn follow_skin(mesh: &mut Mesh, face: &Mesh, eyes: &[Eye<'_>]) {
                     .iter()
                     .filter_map(|p| skin_hit(&skin, p.truncate()).map(|(z, _, _)| p.z - z))
                     .fold(f64::INFINITY, f64::min);
-                *depth = depth.max(eye.t.brows.clearance * eye.o.width - gap / weight);
+                *depth = depth.max(clearance_lift(eye.t.brows.clearance * eye.o.width, gap, weight));
             }
         }
         if lift.iter().any(|&d| d > 0.) {
@@ -154,6 +162,29 @@ fn follow_skin(mesh: &mut Mesh, face: &Mesh, eyes: &[Eye<'_>]) {
                     normals: None,
                 },
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clearance_lift;
+
+    #[test]
+    fn clearance_lift_preserves_target_clearance_at_intermediate_weight() {
+        let clearance = 0.001_2;
+        let weight = 0.2;
+        for gap in [0.0, 0.000_4, -0.000_5] {
+            let lift = clearance_lift(clearance, gap, weight);
+            let effective_gap = weight.mul_add(lift, gap);
+            assert!(
+                (effective_gap - clearance).abs() < 1e-12,
+                "at w={weight}, gap={gap}: effective_gap={effective_gap} != clearance={clearance}"
+            );
+        }
+        assert!(clearance_lift(clearance, clearance + 0.000_1, weight) < 0.0);
+        for bad_weight in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(clearance_lift(clearance, 0.0, bad_weight), 0.0);
         }
     }
 }

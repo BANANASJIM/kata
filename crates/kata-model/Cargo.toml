@@ -1,6 +1,6 @@
 [package]
 name = "kata-model"
-description = "Kata L0: columnar character data, vocabulary and the attribute standard"
+description = "Kata L0: columnar character data, vocabulary, the attribute table and the delivery protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

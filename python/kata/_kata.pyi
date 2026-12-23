@@ -179,6 +179,7 @@ def kernel_anatomy_extract(
 def kernel_annotate(
     parts: Mapping[str, Part], skeleton: Skeleton | None, mapping: Mapping[str, Any], source: str | None, rest: bool
 ) -> dict[str, Any]: ...
+def kernel_protocol_version() -> int: ...
 def kernel_frames(
     s: Skeleton | None, joints: Mapping[str, Any] | None, transforms: Mapping[str, Any], targets: Sequence[Any]
 ) -> dict[str, Any]: ...
@@ -701,6 +702,14 @@ def kernel_uv_bake_attribute(
     bleed_radius: int = 8,
     background: Sequence[float] | None = None,
 ) -> NDArray[np.float32]: ...
+def kernel_bake_threshold_map(
+    masks: ArrayLike,
+    thresholds: Sequence[float],
+    *,
+    monotonic: str = "first_shadow",
+    uv_mask: ArrayLike | None = None,
+    bleed_radius: int = 0,
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def kernel_bake_ao(
     positions: ArrayLike,
     faces: ArrayLike,

@@ -5,7 +5,7 @@ use crate::{
 };
 use glam::Vec3;
 use kata_kernel::{Aimed, NormalPolicy, facing_sign, joint_positions, rest_to};
-use kata_model::standard::standard;
+use kata_model::protocol::protocol;
 use kata_model::{PartTree, SemanticPath};
 use std::collections::BTreeMap;
 
@@ -20,7 +20,7 @@ pub fn faces_backward(
         let (bone, _) = edge.humanoid.iter().find(|(_, kata)| *kata == name)?;
         humanoid.get(bone).copied()
     };
-    let pair = standard()
+    let pair = protocol()
         .skeleton
         .facing
         .pairs

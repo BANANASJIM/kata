@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use glam::{Affine3A, Mat4, Quat, Vec3};
 use kata_kernel::resample::{Stencil, resample};
 use kata_kernel::{Aimed, NormalPolicy, facing_sign, joint_positions, matrix, rest_to, rows};
-use kata_model::standard::Standard;
+use kata_model::protocol::Protocol;
 use kata_model::{Column, Mesh, Morph, PartTree, Skeleton};
 
 use crate::report::{Facing, Rest};
@@ -41,13 +41,13 @@ fn rotate(column: &[[f32; 3]], rotation: Quat) -> Column<[f32; 3]> {
         .collect()
 }
 
-pub fn facing(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Standard) -> (PartTree, Facing) {
+pub fn facing(tree: &PartTree, bones: &BTreeMap<String, String>, protocol: &Protocol) -> (PartTree, Facing) {
     let Some(skeleton) = &tree.skeleton else {
         return (tree.clone(), Facing::default());
     };
     let positions = joint_positions(skeleton);
     let at = |name: &str| skeleton.index(bones.get(name)?);
-    let decided = standard
+    let decided = protocol
         .skeleton
         .facing
         .pairs
@@ -78,7 +78,7 @@ pub fn facing(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Stan
             },
         );
     }
-    let turn = &standard.skeleton.facing.turn;
+    let turn = &protocol.skeleton.facing.turn;
     let rotation = Quat::from_axis_angle(Vec3::from(turn.axis).normalize(), turn.degrees.to_radians());
     let unskinned: Vec<String> = tree
         .parts
@@ -161,9 +161,9 @@ fn turned(tree: &PartTree, skeleton: &Skeleton, rotation: Quat) -> PartTree {
 pub fn rest(
     tree: &PartTree,
     bones: &BTreeMap<String, String>,
-    standard: &Standard,
+    protocol: &Protocol,
 ) -> Result<(PartTree, Rest), kata_gpu::Error> {
-    let rule = &standard.rest;
+    let rule = &protocol.rest;
     let mut report = Rest {
         name: rule.name.clone(),
         ..Rest::default()
@@ -176,7 +176,7 @@ pub fn rest(
     let mut targets = Vec::new();
     let mut aimed_names = Vec::new();
     for aim in &rule.aims {
-        let (Some(joint), Some(toward), Some(side)) = (at(&aim.joint), at(&aim.toward), standard.side(&aim.joint))
+        let (Some(joint), Some(toward), Some(side)) = (at(&aim.joint), at(&aim.toward), protocol.side(&aim.joint))
         else {
             report.missing.push(aim.joint.clone());
             continue;

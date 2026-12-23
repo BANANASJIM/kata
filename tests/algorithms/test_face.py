@@ -3,9 +3,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from kata.algorithms import face, rig
+from kata.algorithms import face, rig, skin
 from kata.core import algorithm, packing
-from kata.core.value import Data, Geometry
+from kata.core.value import Data, Geometry, Skeleton
 
 EYES: dict[str, Any] = {
     "iris_width": 0.60,
@@ -301,3 +301,107 @@ def test_eye_layers_disabled_role_not_delivered_and_nan_validation(head: Geometr
         bad_prior = {**EYES, "iris_width": bad_w}
         with pytest.raises(ValueError, match="iris_width"):
             face.eye_fit(upper, lower, glints=[[40, 40, 60, 60]], prior=bad_prior)
+
+
+def test_unilateral_blink_arc_and_asymmetric_eye_gaze(head: Geometry) -> None:
+    values, report = face.eye_rig(head, design=EYES)
+    g = values["face"]
+    assert isinstance(g, Geometry)
+    assert "morph/eye.blink_arc" not in g.point
+    assert "morph/eye.blink_arc.L" in g.point
+    assert "morph/eye.blink_arc.R" in g.point
+    assert "eye.blink_arc.L" in report["expression_binds"]
+    assert "eye.blink_arc.R" in report["expression_binds"]
+    half_morphs = [entry["morph"] for entry in report["expression_binds"]["eye.half"]["morphs"]]
+    assert half_morphs == ["eye.blink", "eye.blink_arc.L", "eye.blink_arc.R"]
+
+    skeleton = values["skeleton"]
+    assert isinstance(skeleton, Skeleton)
+    expressions = Data(report["expression_binds"])
+    sym = face.eye_gaze(skeleton, expressions, blink=0.5)
+    assert sym.value["expressions"]["eye.blink"] == pytest.approx(0.5)
+    assert sym.value["expressions"]["eye.blink_arc.L"] == pytest.approx(1.0)
+    assert sym.value["expressions"]["eye.blink_arc.R"] == pytest.approx(1.0)
+
+    wink = face.eye_gaze(skeleton, expressions, pitch=15.0, blink=(1.0, 0.0))
+    assert "eye.blink" not in wink.value["expressions"]
+    assert wink.value["expressions"]["eye.blink.L"] == pytest.approx(1.0)
+    assert "eye.blink.R" not in wink.value["expressions"]
+    assert "eye.blink_arc.L" not in wink.value["expressions"]
+    assert "eye.blink_arc.R" not in wink.value["expressions"]
+    # Unilateral wink must not attenuate the open right eye's gaze lid follow.
+    assert "eye.look_up" not in wink.value["expressions"]
+    assert "eye.look_up.L" not in wink.value["expressions"]
+    assert wink.value["expressions"]["eye.look_up.R"] == pytest.approx(1.0)
+    assert wink.value["expressions"]["eye.lower_lift.R"] == pytest.approx(1.0)
+
+    half_wink = face.eye_gaze(skeleton, expressions, blink=(0.5, 0.0))
+    assert half_wink.value["expressions"]["eye.blink.L"] == pytest.approx(0.5)
+    assert half_wink.value["expressions"]["eye.blink_arc.L"] == pytest.approx(1.0)
+    assert "eye.blink_arc.R" not in half_wink.value["expressions"]
+
+    # eye_gaze expands bound morphs so skin.pose_skin actually displaces eyelids.
+    assert half_wink.value["morphs"]
+    posed_skel = rig.pose_skeleton(skeleton, pose=half_wink)
+    deformed = skin.pose_skin(g, posed_skel, pose=half_wink, part="head.face")
+    disp = np.linalg.norm(deformed.point["position"] - g.point["position"], axis=1)
+    assert float(disp.max()) > 1e-4
+
+    # eye_gaze handles NumPy scalars/bools and bilateral-only / unilateral-only expression tables.
+    np_sym = face.eye_gaze(skeleton, expressions, blink=np.float32(0.5))
+    assert np_sym.value["expressions"]["eye.blink"] == pytest.approx(0.5)
+    unilateral_only = Data({"eye.blink.L": {}, "eye.blink.R": {}})
+    uni_blink = face.eye_gaze(skeleton, unilateral_only, blink=0.5)
+    assert uni_blink.value["expressions"] == {"eye.blink.L": 0.5, "eye.blink.R": 0.5}
+    bilateral_only = Data({"eye.blink.L": {}, "eye.look_up": {}})
+    bi_wink = face.eye_gaze(skeleton, bilateral_only, pitch=15.0, blink=(1.0, 0.0))
+    assert bi_wink.value["expressions"]["eye.blink.L"] == pytest.approx(1.0)
+    assert bi_wink.value["expressions"]["eye.look_up"] == pytest.approx(0.5)
+
+    with pytest.raises(ValueError, match="blink"):
+        face.eye_gaze(skeleton, blink=(0.5, 1.5))
+    with pytest.raises(ValueError, match="blink"):
+        face.eye_gaze(skeleton, blink=np.bool_(1))
+
+
+def test_eye_layers_tessellation_controls_budget_and_presets(head: Geometry) -> None:
+    values, _ = face.eye_rig(head, design=EYES)
+    default_layers, default_report = face.eye_layers(**values, design=EYES)
+    coarse_layers, coarse_report = face.eye_layers(**values, design=EYES, tessellation="coarse")
+    fine_layers, fine_report = face.eye_layers(**values, design=EYES, tessellation="fine")
+    custom_layers, custom_report = face.eye_layers(
+        **values,
+        design=EYES,
+        tessellation={"preset": "coarse", "iris": [24, 3]},
+        roles=["iris", "pupil"],
+    )
+
+    coarse_non_lid = sum(len(g.face["size"]) for role, g in coarse_layers.items() if role != "lid")
+    default_total = sum(len(g.face["size"]) for g in default_layers.values())
+    fine_total = sum(len(g.face["size"]) for g in fine_layers.values())
+    assert 400 <= coarse_non_lid <= 1200
+    assert coarse_non_lid < default_total < fine_total
+    assert fine_total > 20_000
+    assert default_report["tessellation"]["iris"] == [36, 5]
+    assert coarse_report["tessellation"]["iris"] == [16, 2]
+    assert fine_report["tessellation"]["iris"] == [96, 12]
+    assert custom_report["tessellation"]["iris"] == [24, 3]
+    assert len(custom_layers["iris"].face["size"]) == 2 * 24 * (2 * 3 - 1)
+    # Clearance setback and iris center must remain invariant across tessellation presets.
+    np.testing.assert_allclose(
+        coarse_layers["iris"].point["position"][0],
+        default_layers["iris"].point["position"][0],
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        fine_layers["iris"].point["position"][0],
+        default_layers["iris"].point["position"][0],
+        atol=1e-6,
+    )
+
+    with pytest.raises(ValueError, match="tessellation"):
+        face.eye_layers(**values, design=EYES, tessellation="nonexistent")
+    with pytest.raises(ValueError, match="tessellation"):
+        face.eye_layers(**values, design=EYES, tessellation={"iris": [2, 1]})
+    with pytest.raises(ValueError, match="tessellation"):
+        face.eye_layers(**values, design=EYES, tessellation={"iris": [1000, 12]})

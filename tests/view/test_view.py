@@ -1371,3 +1371,66 @@ def test_polygroup_corner_2d_scalar_edge_collision_and_mixed_bool_int() -> None:
         px_a = pic.images["color"].pixels[24, 16, :3]
         px_b = pic.images["color"].pixels[24, 48, :3]
         assert np.array_equal(px_a, px_b), (shader, px_a, px_b)
+
+
+@pytest.mark.gpu
+def test_baked_threshold_map_renders_through_hybrid_filtered_ramp_and_mask() -> None:
+    from kata.algorithms import texture  # noqa: PLC0415
+
+    # Bake a 64x64 linear horizontal threshold sweep (lit from left-to-right as light sweeps 0 -> 180 deg).
+    w, h = 64, 64
+    masks = []
+    for split in (64, 48, 32, 16, 0):
+        arr = np.zeros((h, w), dtype=np.float32)
+        if split > 0:
+            arr[:, :split] = 1.0
+        masks.append(kata.Image(arr, "linear"))
+    sdf_img, report = texture.bake_threshold_map(masks, angles=[0, 45, 90, 135, 180])
+    assert report["non_monotonic_pixels"] == 0
+
+    # Top half mask=0 (normal N.L), bottom half mask=1 (SDF).
+    mask_arr = np.zeros((h, w), dtype=np.float32)
+    mask_arr[h // 2 :, :] = 1.0
+    mask_img = kata.Image(mask_arr, "linear")
+
+    mat = shading.material_set(
+        open_pbr={"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+        kata_toon={
+            "shade_color": [0.0, 0.0, 1.0],
+            "gi_equalization": 0.0,
+            "ramp": {
+                "stops": [
+                    {"at": -0.1, "color": "shade"},
+                    {"at": 0.0, "color": [0.0, 1.0, 0.0]},
+                    {"at": 0.1, "color": "base"},
+                ],
+                "interpolation": "linear",
+            },
+            "shadow_threshold": {"image": "image/sdf"},
+            "shadow_threshold_mask": {"image": "image/mask"},
+        },
+    )
+    quad = _quad(material="material/face", with_uv=True)
+    cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0}
+    lighting = {
+        "lights": [{"frame": "camera", "direction": [1.0, 0.0, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 1.0}],
+        "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+        "time": 0.0,
+        "seed": 0,
+    }
+    pic = kata.render(
+        {"panel": quad, "material/face": mat, "image/sdf": sdf_img, "image/mask": mask_img},
+        cam,
+        look={"shader": "hybrid", "lighting": lighting, "msaa": False},
+        size=(64, 64),
+    )
+    rgb = pic.images["color"].pixels[..., :3]
+    # Bottom half (mask=1): baked SDF is high on left (lit red), low on right (shadow blue), green mid-stop at center.
+    assert int(rgb[52, 10, 0]) > 180
+    assert int(rgb[52, 10, 2]) < 40
+    assert int(rgb[52, 32, 1]) > 140
+    assert int(rgb[52, 54, 2]) > 180
+    assert int(rgb[52, 54, 0]) < 40
+    # Top half (mask=0): N.L = 0 -> uniform green mid-stop across both left and right.
+    assert int(rgb[10, 10, 1]) > 150
+    assert int(rgb[10, 54, 1]) > 150

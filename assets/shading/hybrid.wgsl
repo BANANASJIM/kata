@@ -88,18 +88,50 @@ fn specular_band(g: Geometry, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, tbn: mat
     return read_spec_band_color(uv_spec_band_color(g)) * (max(strength, 0.0) * band);
 }
 
-// Generic directional shadow threshold evaluation against reference frame forward/right axes.
-fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> f32 {
+struct DirectionalThreshold {
+    coord: f32,
+    footprint: f32,
+    diff: f32,
+    half_width: f32,
+    weight: f32,
+}
+
+// Generic directional shadow threshold evaluation against reference frame forward/right/up axes.
+fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> DirectionalThreshold {
     let uv = uv_shadow_threshold(g);
     let front = dot(frame.forward, l);
     let side = dot(frame.right, l);
+    let up = dot(frame.up, l);
     let horizontal = front * front + side * side;
+    let horiz_len = sqrt(max(horizontal, 0.0));
     var yaw = 0.0;
-    if horizontal > 0.0 { yaw = atan2(abs(side), front) / PI; }
+    if horiz_len > 1e-5 {
+        yaw = atan2(abs(side), front) / PI;
+    }
     let sample_uv = select(uv, vec2<f32>(1.0 - uv.x, uv.y), side < 0.0);
     let threshold = read_shadow_threshold(sample_uv);
-    let lit = smoothstep(-0.02, 0.02, threshold - saturate(yaw - bias));
-    return mix(1.0, lit, horizontal * (2.0 - horizontal));
+    let diff = threshold - saturate(yaw - bias);
+
+    // Widen transition near front/back mirroring and high elevation, and keep at least one screen-space pixel via fwidth.
+    let grazing = 1.0 - abs(side) / max(horiz_len, 1e-5);
+    let adaptive_width = mix(0.015, 0.055, saturate(grazing * 0.6 + abs(up) * 0.4));
+    let fw = fwidth(diff);
+    let half_width = max(adaptive_width, 0.75 * fw);
+
+    let bounds = ramp_bounds();
+    let mid = 0.5 * (bounds.x + bounds.y);
+    let half_span = 0.5 * max(bounds.y - bounds.x, 0.0);
+    let coord = select(mid + diff, mid + (diff / half_width) * half_span, half_span > 1e-5);
+    let footprint = select(
+        2.0 * half_width,
+        (fw / half_width) * half_span,
+        half_span > 1e-5,
+    );
+
+    // Blend smoothly back to normal shading at extreme vertical elevation and across the mask channel.
+    let elevation_weight = smoothstep(0.15, 0.85, horiz_len);
+    let mask = saturate(read_shadow_threshold_mask(uv_shadow_threshold_mask(g)));
+    return DirectionalThreshold(coord, footprint, diff, half_width, mask * elevation_weight);
 }
 
 fn animate_uv(g: Geometry, ctx: ShadingContext, uv: vec2<f32>) -> vec2<f32> {
@@ -170,12 +202,18 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     let footprint = kata_host.clock.w * fwidth(nl + shift_tex);
 
     var ramp = filtered_ramp(0u, nl + shift_tex, base, shadow_color, base * 0.72, ctx.cool, footprint);
-    if textured_shadow_threshold() && !physical {
-        let w = directional_threshold(g, ctx.head, key.direction, shift_tex);
-        ramp = vec4<f32>(mix(shadow_color, base, w), w);
-    } else if params.cel {
+    if params.cel && !physical {
         let w = transition(nl + shift_tex - dot(ramp_bounds(), vec2<f32>(0.5)), 0.0);
         ramp = vec4<f32>(mix(shadow_color, base, w), w);
+    }
+    if textured_shadow_threshold() && !physical {
+        let dt = directional_threshold(g, ctx.head, key.direction, shift_tex);
+        var sdf_ramp = filtered_ramp(0u, dt.coord, base, shadow_color, base * 0.72, ctx.cool, dt.footprint);
+        if params.cel {
+            let w = smoothstep(-dt.half_width, dt.half_width, dt.diff);
+            sdf_ramp = vec4<f32>(mix(shadow_color, base, w), w);
+        }
+        ramp = mix(ramp, sdf_ramp, dt.weight);
     }
 
     let recv = shadow_receiver();
