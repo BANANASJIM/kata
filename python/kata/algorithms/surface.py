@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Literal, Required, TypedDict
+from typing import Any, Literal, Required, Self, TypedDict
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -721,6 +721,35 @@ def _resolve_heat_regions(surface: Geometry, region_attr: str | None) -> tuple[l
     raise ValueError(message)
 
 
+_CORNER_FIELD_NDIM = 3
+
+
+class _SurfaceVectorField(np.ndarray):
+    """Per-vertex `(N, 3)` tangent field carrying barrier metadata for seam-exact corner interpolation."""
+
+    parting_solve: (
+        tuple[list[tuple[list[float], list[float]]], list[list[int]] | None, list[int] | None, list[int] | None] | None
+    ) = None
+
+    def __new__(
+        cls,
+        values: NDArray[np.float32],
+        *,
+        parting_solve: (
+            tuple[list[tuple[list[float], list[float]]], list[list[int]] | None, list[int] | None, list[int] | None]
+            | None
+        ) = None,
+    ) -> Self:
+        obj = np.asarray(values, dtype=np.float32).view(cls)
+        obj.parting_solve = parting_solve
+        return obj
+
+    def __array_finalize__(self, obj: Any) -> None:
+        if obj is None:
+            return
+        self.parting_solve = None
+
+
 @query(id="vector_heat_field")
 def vector_heat_field(
     surface: Geometry,
@@ -736,7 +765,9 @@ def vector_heat_field(
     `surface.point["position"]`. Optional `parting_edges` (undirected pairs of stable surface point IDs)
     slits the mesh topologically along the barrier seam, and optional `region_attr` (discrete `point` or
     `face` integer/bool attribute) runs independent per-region Connection Laplacian solves so opposing
-    tangent constraints across a parting seam never blur or cancel to zero. Rejects non-manifold surfaces.
+    tangent constraints across a parting seam never blur or cancel to zero. Passing the returned field
+    into `surface_trace_guides` preserves exact per-triangle-corner vectors on both sides of the seam.
+    Rejects non-manifold surfaces.
 
     >>> from kata import Geometry
     >>> pts = [[x, y, 0.0] for y in range(3) for x in range(3)]
@@ -750,13 +781,26 @@ def vector_heat_field(
     packed["point_ids"] = surface.point["id"]
     point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
     edges_payload = None if parting_edges is None else [[int(a), int(b)] for a, b in parting_edges]
-    return native.vector_heat_field(
+    result = native.vector_heat_field(
         packed,
         constraints,
         parting_edges=edges_payload,
         point_regions=point_regions,
         triangle_regions=triangle_regions,
     )
+    if edges_payload or point_regions is not None or triangle_regions is not None:
+        norm_constraints = [
+            (
+                [float(v) for v in np.asarray(pt, dtype=np.float64).reshape(3)],
+                [float(v) for v in np.asarray(vec, dtype=np.float64).reshape(3)],
+            )
+            for pt, vec in constraints
+        ]
+        return _SurfaceVectorField(
+            result,
+            parting_solve=(norm_constraints, edges_payload, point_regions, triangle_regions),
+        )
+    return result
 
 
 @register(id="scatter_points")
@@ -873,6 +917,8 @@ def surface_trace_guides(  # noqa: PLR0913
     roots: Geometry | ArrayLike,
     field_constraints: Sequence[tuple[ArrayLike, ArrayLike]] | None = None,
     field: ArrayLike | None = None,
+    parting_edges: Sequence[tuple[int, int]] | None = None,
+    region_attr: str | None = None,
     length_m: float = 0.2,
     step_m: float = 0.02,
     lift_profile: Sequence[float] = (0.0,),
@@ -887,11 +933,15 @@ def surface_trace_guides(  # noqa: PLR0913
 
     Accepts `roots` either as an `(M, 3)` array or as a faceless point-cloud `Geometry` (such as the output
     of `surface.scatter_points`). When `roots` is a `Geometry`, carries per-root `region`, `curve_root_uv`,
-    and `region/*` columns onto every point of each traced guide curve. Rejects non-manifold `surface` meshes
-    explicitly. Pins each root on `surface`, fades non-surface `obstacles` clearance smoothly from `0` to `1`
-    away from the root, enforces `surface` lift clearance separately, and runs iterative root-to-tip
-    arc-length preservation. Outputs a directed edge-curve `Geometry` (`whole["deliver"] == False`) with
-    `curve_width`, `curve_thickness`, `curve_twist` and `curve_normal`.
+    and `region/*` columns onto every point of each traced guide curve. Accepts `field` as `(N_verts, 3)`,
+    per-triangle-corner `(N_tris * 3, 3)` / `(N_tris, 3, 3)`, or the parting-isolated return value of
+    `surface.vector_heat_field`, or solves directly from `field_constraints` with optional `parting_edges`
+    and `region_attr` using per-triangle-corner interpolation so curves never cross parting barriers.
+    Rejects non-manifold `surface` meshes explicitly. Pins each root on `surface`, fades non-surface
+    `obstacles` clearance smoothly from `0` to `1` away from the root, enforces `surface` lift clearance
+    separately, and runs iterative root-to-tip arc-length preservation. Outputs a directed edge-curve
+    `Geometry` (`whole["deliver"] == False`) with `curve_width`, `curve_thickness`, `curve_twist` and
+    `curve_normal`.
 
     >>> from kata import Geometry
     >>> pts = [[x * 0.1, y * 0.1, 0.0] for y in range(4) for x in range(4)]
@@ -914,10 +964,33 @@ def surface_trace_guides(  # noqa: PLR0913
     (1, False)
     """
     roots_array: ArrayLike = roots.point["position"].tolist() if isinstance(roots, Geometry) else roots
+    point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
+    edges_payload = None if parting_edges is None else [[int(a), int(b)] for a, b in parting_edges]
+    resolved_constraints: Any = field_constraints
+    resolved_field: Any = field
+    if (
+        field_constraints is None
+        and isinstance(field, _SurfaceVectorField)
+        and field.parting_solve is not None
+        and edges_payload is None
+        and point_regions is None
+        and triangle_regions is None
+        and len(field) == len(surface.point["position"])
+    ):
+        resolved_constraints, edges_payload, point_regions, triangle_regions = field.parting_solve
+        resolved_field = None
+    elif resolved_field is not None:
+        field_arr = np.asarray(resolved_field, dtype=np.float64)
+        if field_arr.ndim == _CORNER_FIELD_NDIM and field_arr.shape[1:] == (3, 3):
+            resolved_field = field_arr.reshape(-1, 3)
+
     spec: dict[str, Any] = {
         "roots": roots_array,
-        "field_constraints": field_constraints,
-        "field": field,
+        "field_constraints": resolved_constraints,
+        "field": resolved_field,
+        "parting_edges": edges_payload,
+        "point_regions": point_regions,
+        "triangle_regions": triangle_regions,
         "length_m": length_m,
         "step_m": step_m,
         "lift_profile": list(lift_profile),
@@ -927,8 +1000,10 @@ def surface_trace_guides(  # noqa: PLR0913
         "thickness_m": thickness_m,
         "clearance_m": clearance_m,
     }
+    packed_surface = packing.surface(surface)
+    packed_surface["point_ids"] = surface.point["id"]
     obs_meshes = [packing.surface(obs) for obs in obstacles] if obstacles else None
-    mesh, report = native.surface_trace_guides(packing.surface(surface), spec, obstacles=obs_meshes)
+    mesh, report = native.surface_trace_guides(packed_surface, spec, obstacles=obs_meshes)
     traced = packing.to_geometry(mesh, {"deliver": False})
     if isinstance(roots, Geometry):
         traced = _carry_root_attributes(traced, roots)

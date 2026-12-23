@@ -598,6 +598,7 @@ struct SolverContext<'a> {
     depth: &'a [usize],
     shingle_signs: &'a BTreeMap<(usize, usize), f64>,
     backing: Option<&'a SignedSurface>,
+    has_input_normals: bool,
     mode: RadiusMode,
     min_clearance_m: f64,
     min_surface_clearance_m: f64,
@@ -761,7 +762,7 @@ impl SolverContext<'_> {
                 let mut s_in = 1.0_f64;
                 if let Some(surf) = self.backing
                     && mob_a > 1e-9
-                    && let Some((sd_in, _, n_s)) = backing_clearance(surf, cb)
+                    && let Some((sd_in, _, n_s)) = backing_clearance(surf, cb, self.has_input_normals.then_some(nb))
                 {
                     let surf_r_in = match self.mode {
                         RadiusMode::Thickness => 0.5 * th_b,
@@ -785,7 +786,7 @@ impl SolverContext<'_> {
                 let mut s_out = 0.0_f64;
                 if let Some(surf) = self.backing
                     && mob_b > 1e-9
-                    && let Some((sd_in, _, n_s)) = backing_clearance(surf, ca)
+                    && let Some((sd_in, _, n_s)) = backing_clearance(surf, ca, self.has_input_normals.then_some(na))
                 {
                     let surf_r_in = match self.mode {
                         RadiusMode::Thickness => 0.5 * th_a,
@@ -985,8 +986,46 @@ fn project_sphere_ball(p_u: DVec3, cand: DVec3, rest: f64, orig_v: DVec3, limit:
     }
 }
 
-fn backing_clearance(backing: &SignedSurface, p: DVec3) -> Option<(f64, DVec3, DVec3)> {
-    backing.signed_clearance(p)
+fn backing_clearance(backing: &SignedSurface, p: DVec3, outward_ref: Option<DVec3>) -> Option<(f64, DVec3, DVec3)> {
+    let Some(ref_dir) = outward_ref.and_then(DVec3::try_normalize) else {
+        return backing.signed_clearance(p);
+    };
+    backing.signed_clearance_aligned(p, ref_dir, f64::INFINITY)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn vertex_backing_clearance(
+    backing: &SignedSurface,
+    p: DVec3,
+    outward_ref: Option<DVec3>,
+    graph: &CurveGraph,
+    v: usize,
+    tangent: DVec3,
+    normal: DVec3,
+    mode: RadiusMode,
+    min_surface_clearance_m: f64,
+) -> Option<(f64, DVec3, DVec3, f64)> {
+    let (mut sd, mut foot, mut n_s) = backing_clearance(backing, p, outward_ref)?;
+    let mut surf_r = vertex_surface_support(graph, v, tangent, normal, n_s, mode);
+    let mut h_min = min_surface_clearance_m + surf_r;
+    if sd >= 0.0
+        && sd < h_min
+        && backing.is_closed()
+        && let Some(ref_dir) = outward_ref.and_then(DVec3::try_normalize)
+        && n_s.dot(ref_dir) < -0.1
+    {
+        let probe = foot - n_s * 1e-4;
+        if let Some((_, exit_foot, exit_n)) = backing.signed_clearance_aligned(probe, ref_dir, f64::INFINITY)
+            && exit_n.dot(ref_dir) > 0.0
+        {
+            sd = -p.distance(exit_foot);
+            foot = exit_foot;
+            n_s = exit_n;
+            surf_r = vertex_surface_support(graph, v, tangent, normal, n_s, mode);
+            h_min = min_surface_clearance_m + surf_r;
+        }
+    }
+    Some((sd, foot, n_s, h_min))
 }
 
 fn vertex_surface_support(
@@ -1009,25 +1048,56 @@ fn vertex_surface_support(
 }
 
 /// Projects `cand` on sphere `|q - p_u| = rest` above the backing surface height floor `h_min`.
-fn project_sphere_above_surface(p_u: DVec3, cand: DVec3, rest: f64, backing: &SignedSurface, h_min: f64) -> DVec3 {
-    let Some((sd_q, foot_q, n_q)) = backing_clearance(backing, cand) else {
+#[allow(clippy::too_many_arguments)]
+fn project_sphere_above_surface(
+    p_u: DVec3,
+    cand: DVec3,
+    rest: f64,
+    backing: &SignedSurface,
+    outward_ref: Option<DVec3>,
+    graph: &CurveGraph,
+    v: usize,
+    tangent: DVec3,
+    normal: DVec3,
+    mode: RadiusMode,
+    min_surface_clearance_m: f64,
+) -> DVec3 {
+    let Some((sd_q, foot_q, n_q, h_min)) = vertex_backing_clearance(
+        backing,
+        cand,
+        outward_ref,
+        graph,
+        v,
+        tangent,
+        normal,
+        mode,
+        min_surface_clearance_m,
+    ) else {
         return cand;
     };
     if sd_q >= h_min {
         return cand;
     }
-    let du = (p_u - foot_q).dot(n_q) - h_min;
-    if du.abs() < rest {
-        let circle_center = p_u - n_q * du;
-        let radius = du.mul_add(-du, rest * rest).max(0.0).sqrt();
-        let rel = cand - circle_center;
-        let tang = rel - n_q * rel.dot(n_q);
-        let dir = tang.try_normalize().unwrap_or_else(|| stable_orthogonal(n_q));
-        circle_center + dir * radius
-    } else {
-        let sign = if du > 0.0 { -1.0 } else { 1.0 };
-        p_u + n_q * (sign * rest)
+    let plane_h = (cand - foot_q).dot(n_q);
+    if plane_h < h_min {
+        let du = (p_u - foot_q).dot(n_q) - h_min;
+        if du <= -rest {
+            return p_u + n_q * rest;
+        }
+        if du < rest {
+            let circle_center = p_u - n_q * du;
+            let radius = du.mul_add(-du, rest * rest).max(0.0).sqrt();
+            let rel = cand - circle_center;
+            let tang = rel - n_q * rel.dot(n_q);
+            let dir = tang.try_normalize().unwrap_or_else(|| stable_orthogonal(n_q));
+            return circle_center + dir * radius;
+        }
     }
+    // On non-convex overhangs (`du >= rest` or tilted smooth normals where `cand` is already on the `+n_q`
+    // side of the tangent plane), lift strictly outward along `+n_q` rather than flipping to `-n_q`.
+    let pushed = cand + n_q * (h_min - sd_q);
+    let dir = (pushed - p_u).try_normalize().unwrap_or_else(|| stable_orthogonal(n_q));
+    p_u + dir * rest
 }
 
 /// Resolves curve-to-curve overlaps with deterministic BVH PBD clearance and optional backing surface support.
@@ -1102,6 +1172,7 @@ pub fn curve_resolve_overlap(
         depth: &depth,
         shingle_signs: &empty_signs,
         backing: backing.as_deref(),
+        has_input_normals: had_input_normals,
         mode,
         min_clearance_m: spec.min_clearance_m,
         min_surface_clearance_m: spec.min_surface_clearance_m,
@@ -1130,11 +1201,20 @@ pub fn curve_resolve_overlap(
             if spec.pin_root && graph.in_deg[v] == 0 {
                 continue;
             }
-            let Some((sd, foot, n_s)) = backing_clearance(surf, pos[v]) else {
+            let outward_ref = had_input_normals.then_some(nrms[v]);
+            let Some((sd, foot, n_s, h_min)) = vertex_backing_clearance(
+                surf,
+                pos[v],
+                outward_ref,
+                &graph,
+                v,
+                tangs[v],
+                nrms[v],
+                mode,
+                spec.min_surface_clearance_m,
+            ) else {
                 continue;
             };
-            let surf_r = vertex_surface_support(&graph, v, tangs[v], nrms[v], n_s, mode);
-            let h_min = spec.min_surface_clearance_m + surf_r;
             if sd < h_min - 1e-9 {
                 let mut next_p = foot + n_s * h_min;
                 if let Some(limit) = spec.max_push_m {
@@ -1161,11 +1241,21 @@ pub fn curve_resolve_overlap(
             if spec.pin_root && graph.in_deg[v] == 0 {
                 continue;
             }
-            let Some((sd, _, n_s)) = backing_clearance(surf, pos[v]) else {
+            let outward_ref = had_input_normals.then_some(nrms[v]);
+            let Some((sd, _, _, h_min)) = vertex_backing_clearance(
+                surf,
+                pos[v],
+                outward_ref,
+                &graph,
+                v,
+                tangs[v],
+                nrms[v],
+                mode,
+                spec.min_surface_clearance_m,
+            ) else {
                 continue;
             };
-            let surf_r = vertex_surface_support(&graph, v, tangs[v], nrms[v], n_s, mode);
-            if sd < spec.min_surface_clearance_m + surf_r - spec.convergence_tol_m {
+            if sd < h_min - spec.convergence_tol_m {
                 return true;
             }
         }
@@ -1233,13 +1323,34 @@ pub fn curve_resolve_overlap(
                     }
                     let dir = positions[v] - p_u;
                     let mut cand = dir.try_normalize().map_or(positions[v], |unit| p_u + unit * rest);
-                    if let Some(surf) = backing.as_deref()
-                        && let Some((_, _, n_s)) = backing_clearance(surf, cand)
-                    {
-                        let surf_r = vertex_surface_support(&graph, v, tangents[v], normals[v], n_s, mode);
-                        let h_min = spec.min_surface_clearance_m + surf_r;
-                        cand = project_sphere_above_surface(p_u, cand, rest, surf, h_min);
-                        cand = project_sphere_above_surface(p_u, cand, rest, surf, h_min);
+                    if let Some(surf) = backing.as_deref() {
+                        let outward_ref = had_input_normals.then_some(normals[v]);
+                        cand = project_sphere_above_surface(
+                            p_u,
+                            cand,
+                            rest,
+                            surf,
+                            outward_ref,
+                            &graph,
+                            v,
+                            tangents[v],
+                            normals[v],
+                            mode,
+                            spec.min_surface_clearance_m,
+                        );
+                        cand = project_sphere_above_surface(
+                            p_u,
+                            cand,
+                            rest,
+                            surf,
+                            outward_ref,
+                            &graph,
+                            v,
+                            tangents[v],
+                            normals[v],
+                            mode,
+                            spec.min_surface_clearance_m,
+                        );
                     }
                     if let Some(limit) = spec.max_push_m {
                         cand = project_sphere_ball(p_u, cand, rest, orig_positions[v], limit);
@@ -1288,10 +1399,21 @@ pub fn curve_resolve_overlap(
             if spec.pin_root && graph.in_deg[v] == 0 {
                 continue;
             }
-            let Some((sd, _, n_s)) = backing_clearance(surf, graph.positions[v]) else {
+            let outward_ref = had_input_normals.then_some(graph.normals[v]);
+            let Some((sd, _, _, h_min)) = vertex_backing_clearance(
+                surf,
+                graph.positions[v],
+                outward_ref,
+                &graph,
+                v,
+                final_frames[v].tangent,
+                graph.normals[v],
+                mode,
+                spec.min_surface_clearance_m,
+            ) else {
                 continue;
             };
-            let surf_r = vertex_surface_support(&graph, v, final_frames[v].tangent, graph.normals[v], n_s, mode);
+            let surf_r = h_min - spec.min_surface_clearance_m;
             min_clr = min_clr.min(sd - surf_r);
         }
         min_clr.is_finite().then_some(min_clr)

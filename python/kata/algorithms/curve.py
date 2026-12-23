@@ -848,9 +848,10 @@ def align_normal(  # noqa: PLR0913
 
     Uses BVH closest-point queries against `surface`, blending strongly near the root (`align_profile`
     defaults to `[(0.0, 1.0), (0.35, 1.0), (0.6, 0.3), (1.0, 0.0)]`) and relaxing smoothly into RMF
-    parallel transport along the free tip. Optionally clamps vertices inside the nested-shell corridor
-    bounded by `min_inner_clearance_m` outside `surface` and `max_outer_clearance_m` inward from
-    `outer_shell` (or outward ceiling above `surface` when `outer_shell` is omitted).
+    parallel transport along the free tip. Optionally clamps non-root vertices inside the nested-shell
+    corridor bounded by `min_inner_clearance_m` outside `surface` and `max_outer_clearance_m` inward
+    from an enclosing outer canopy `outer_shell` (or outward ceiling above `surface` when `outer_shell`
+    is omitted); roots are never pulled off `surface` by `outer_shell`.
 
     >>> from kata import Geometry
     >>> surf = Geometry.polygons([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], [[0, 1, 2], [0, 2, 3]])

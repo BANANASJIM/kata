@@ -1187,3 +1187,227 @@ def test_curve_resolve_overlap_pinched_rigid_layer_yields_without_deadlock() -> 
     out_z = resolved.point["position"][n:, 2]
     in_z = resolved.point["position"][:n, 2]
     assert float(out_z.min()) > float(in_z.max()) + 0.007
+
+
+def _closed_strand_tube_ring(
+    *,
+    n_strands: int = 8,
+    r_inner: float = 0.115,
+    r_outer: float = 0.123,
+) -> Geometry:
+    """Build a watertight multi-strand closed T1 hair mesh hovering outside a head sphere."""
+    half_width, y_top, y_bot, n_rows = 0.014, 0.06, -0.10, 9
+    pts: list[list[float]] = []
+    tris: list[list[int]] = []
+    for s in range(n_strands):
+        theta = 2.0 * math.pi * s / n_strands
+        nx, nz = math.cos(theta), math.sin(theta)
+        tx, tz = -nz, nx
+        base = len(pts)
+        # 4-corner closed ring per row (outer-right, outer-left, inner-left, inner-right).
+        for row in range(n_rows):
+            t = row / (n_rows - 1)
+            y = y_top + (y_bot - y_top) * t
+            pts.extend(
+                [
+                    [r_outer * nx + half_width * tx, y, r_outer * nz + half_width * tz],
+                    [r_outer * nx - half_width * tx, y, r_outer * nz - half_width * tz],
+                    [r_inner * nx - half_width * tx, y, r_inner * nz - half_width * tz],
+                    [r_inner * nx + half_width * tx, y, r_inner * nz + half_width * tz],
+                ]
+            )
+        for row in range(n_rows - 1):
+            r0 = base + row * 4
+            r1 = base + (row + 1) * 4
+            for k in range(4):
+                kn = (k + 1) % 4
+                tris.extend([[r0 + k, r0 + kn, r1 + kn], [r0 + k, r1 + kn, r1 + k]])
+        # Cap top and bottom with outward winding.
+        tris.extend([[base, base + 3, base + 2], [base, base + 2, base + 1]])
+        last = base + (n_rows - 1) * 4
+        tris.extend([[last, last + 1, last + 2], [last, last + 2, last + 3]])
+    return Geometry.polygons(pts, tris)
+
+
+def test_align_normal_multi_strand_closed_hair_preserves_corridor_roots_and_smoothness() -> None:
+    head_r = 0.10
+    head = _sphere_mesh((0.0, 0.0, 0.0), radius=head_r)
+    t1_hair = _closed_strand_tube_ring(n_strands=8, r_inner=0.115, r_outer=0.123)
+
+    # 6 smooth T2 curves starting at scalp (r=0.102) and running through the [0.102, 0.110] corridor.
+    n_pts = 11
+    pts_list: list[list[float]] = []
+    edges_list: list[list[int]] = []
+    for k in range(6):
+        theta = 2.0 * math.pi * k / 6.0
+        nx, nz = math.cos(theta), math.sin(theta)
+        base = len(pts_list)
+        for i in range(n_pts):
+            t = i / (n_pts - 1)
+            r = 0.102 + 0.007 * math.sin(math.pi * 0.5 * t)
+            y = 0.04 - 0.10 * t
+            pts_list.append([r * nx, y, r * nz])
+        edges_list.extend([base + i, base + i + 1] for i in range(n_pts - 1))
+
+    corridor_curves = Geometry.polygons(pts_list, []).replace(
+        point={
+            "curve_width": np.full(len(pts_list), 0.015, dtype=np.float32),
+            "curve_thickness": np.full(len(pts_list), 0.004, dtype=np.float32),
+            "curve_twist": np.zeros(len(pts_list), dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 1.0, 0.0], dtype=np.float32), (len(pts_list), 1)),
+        },
+        edge={"point": np.asarray(edges_list, dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+
+    out, rep = curve.align_normal(
+        corridor_curves,
+        head,
+        outer_shell=t1_hair,
+        min_inner_clearance_m=0.002,
+        max_outer_clearance_m=0.002,
+    )
+    _assert_curve_ir_valid(out)
+    assert rep["outer_clamped"] == 0
+    assert rep["mean_root_alignment_dot"] > 0.98
+    pos = out.point["position"].astype(np.float64)
+    orig = corridor_curves.point["position"].astype(np.float64)
+    # Roots remain pinned on the scalp (never ripped outward into T1 hair tubes).
+    roots = np.arange(0, len(pos), n_pts)
+    np.testing.assert_allclose(pos[roots], orig[roots], atol=1e-6)
+    # Every vertex stays inside the corridor between head (r=0.10) and T1 inner wall (r=0.115).
+    cyl_r = np.hypot(pos[:, 0], pos[:, 2])
+    assert float(cyl_r.max()) < 0.113
+    assert curve.curve_curvature(out)["worst_kink_deg"] < 15.0
+
+    # A genuine closed enclosing canopy hull (R=0.14 enclosing head R=0.10) still clamps piercing non-root vertices.
+    canopy = _sphere_mesh((0.0, 0.0, 0.0), radius=0.14)
+    pierce_pts = [[0.102 + 0.06 * (i / 6.0), 0.02 - 0.02 * (i / 6.0), 0.0] for i in range(7)]
+    piercer = Geometry.polygons(pierce_pts, []).replace(
+        edge={"point": np.array([[i, i + 1] for i in range(6)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    clamped, clamped_rep = curve.align_normal(
+        piercer,
+        head,
+        outer_shell=canopy,
+        min_inner_clearance_m=0.002,
+        max_outer_clearance_m=0.002,
+    )
+    assert clamped_rep["outer_clamped"] >= 1
+    np.testing.assert_allclose(clamped.point["position"][0], piercer.point["position"][0], atol=1e-6)
+    radii = np.linalg.norm(clamped.point["position"].astype(np.float64), axis=1)
+    assert float(radii.max()) <= 0.14 - 0.0015
+
+
+def test_curve_indent_by_collider_open_presser_above_curve_does_not_crush() -> None:
+    backing = _box_mesh((-0.5, -0.5, -0.1), (0.5, 0.5, 0.0))
+    # Outward-facing (+Z) open presser sheet hovering 30 mm above the curve at z = 0.05.
+    open_high = Geometry.polygons(
+        [[-0.5, -0.5, 0.05], [0.5, -0.5, 0.05], [0.5, 0.5, 0.05], [-0.5, 0.5, 0.05]],
+        [[0, 1, 2], [0, 2, 3]],
+    )
+    n = 11
+    pts = np.array([[0.0, 0.25 - 0.5 * i / (n - 1), 0.02] for i in range(n)], dtype=np.float32)
+    g = Geometry.polygons(pts, []).replace(
+        point={
+            "curve_width": np.full(n, 0.02, dtype=np.float32),
+            "curve_thickness": np.full(n, 0.006, dtype=np.float32),
+            "curve_twist": np.zeros(n, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(n - 1)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+
+    out, rep = curve.curve_indent_by_collider(g, surface=backing, pressers=open_high)
+    assert rep["indented_vertices"] == 0
+    np.testing.assert_allclose(out.point["position"], g.point["position"], atol=1e-5)
+    np.testing.assert_allclose(out.point["curve_thickness"], g.point["curve_thickness"], atol=1e-5)
+
+    # An open presser actually contacting below the curve (z = 0.01) still indents cleanly.
+    open_low = Geometry.polygons(
+        [[-0.5, -0.1, 0.01], [0.5, -0.1, 0.01], [0.5, 0.1, 0.01], [-0.5, 0.1, 0.01]],
+        [[0, 1, 2], [0, 2, 3]],
+    )
+    out_low, rep_low = curve.curve_indent_by_collider(g, surface=backing, pressers=open_low)
+    assert rep_low["indented_vertices"] >= 3
+    assert float(out_low.point["position"][5, 2]) < 0.01
+
+
+def test_curve_clump_rebinds_when_equal_size_clump_guides_are_reordered() -> None:
+    def _chain(x: float, n: int = 6) -> list[list[float]]:
+        return [[x, 1.0 - 0.1 * k, 0.0] for k in range(n)]
+
+    n = 6
+    # Two strands at x=-0.09 (stale guide_index=0) and x=+0.09 (stale guide_index=1).
+    strands = Geometry.polygons(_chain(-0.09, n) + _chain(0.09, n), []).replace(
+        point={
+            "guide_index": np.array([0] * n + [1] * n, dtype=np.int32),
+        },
+        edge={
+            "point": np.array(
+                [[k, k + 1] for k in range(n - 1)] + [[n + k, n + k + 1] for k in range(n - 1)], np.uint32
+            )
+        },
+        whole={"deliver": False},
+    )
+    # Swapped equal-size clump_guides: index 0 is now at x=+0.10, index 1 is at x=-0.10.
+    swapped_guides = Geometry.polygons(_chain(0.10, n) + _chain(-0.10, n), []).replace(
+        edge={
+            "point": np.array(
+                [[k, k + 1] for k in range(n - 1)] + [[n + k, n + k + 1] for k in range(n - 1)], np.uint32
+            )
+        },
+        whole={"deliver": False},
+    )
+
+    out, rep = curve.clump(strands, clump_guides=swapped_guides, preserve_length=True)
+    assert rep["used_guide_index"] is False
+    pos = out.point["position"]
+    # Left strand (-0.09) must clump toward -0.10 (index 1), right strand (+0.09) toward +0.10 (index 0).
+    assert float(pos[n - 1, 0]) < -0.08
+    assert float(pos[2 * n - 1, 0]) > 0.08
+    assert int(out.point["guide_index"][0]) == 1
+    assert int(out.point["guide_index"][n]) == 0
+
+
+def test_interpolate_guides_preserves_edge_regions_and_custom_point_edge_attrs() -> None:
+    surf = Geometry.polygons([[-1, 0, -1], [1, 0, -1], [1, 0, 1], [-1, 0, 1]], [[0, 2, 1], [0, 3, 2]])
+    g0 = [[-0.2, 0.0, 0.0], [-0.2, 0.0, 0.1], [-0.2, 0.0, 0.2]]
+    g1 = [[0.2, 0.0, 0.0], [0.2, 0.0, 0.1], [0.2, 0.0, 0.2]]
+    guides = Geometry.polygons(g0 + g1, []).replace(
+        point={
+            "curve_structure": np.array([10, 10, 10, 20, 20, 20], dtype=np.int32),
+            "curve_pin": np.array([0.0, 0.5, 1.0, 0.2, 0.6, 1.0], dtype=np.float32),
+            "morph/shift": np.array(
+                [[0.01, 0.0, 0.0]] * 3 + [[-0.01, 0.0, 0.0]] * 3,
+                dtype=np.float32,
+            ),
+        },
+        edge={
+            "point": np.array([[0, 1], [1, 2], [3, 4], [4, 5]], dtype=np.uint32),
+            "region/left": np.array([True, True, False, False], dtype=bool),
+            "region/right": np.array([False, False, True, True], dtype=bool),
+            "region/upper": np.array([True, False, True, False], dtype=bool),
+            "edge_tag": np.array([101, 102, 201, 202], dtype=np.int32),
+            "edge_stiffness": np.array([0.25, 0.75, 0.4, 0.8], dtype=np.float32),
+        },
+        whole={"deliver": False},
+    )
+    roots = Geometry(
+        point={"id": [0, 1], "position": [[-0.18, 0.0, 0.0], [0.18, 0.0, 0.0]]},
+        whole={"deliver": False},
+    )
+
+    out, rep = curve.interpolate_guides(guides, roots, surf, k=2)
+    assert rep["output_curves"] == 2
+    assert out.edge["region/left"].tolist() == [True, True, False, False]
+    assert out.edge["region/right"].tolist() == [False, False, True, True]
+    assert out.edge["region/upper"].tolist() == [True, False, True, False]
+    assert out.edge["edge_tag"].tolist() == [101, 102, 201, 202]
+    np.testing.assert_allclose(out.edge["edge_stiffness"], [0.25, 0.75, 0.4, 0.8], atol=1e-6)
+    assert out.point["curve_structure"].tolist() == [10, 10, 10, 20, 20, 20]
+    np.testing.assert_allclose(out.point["curve_pin"], [0.0, 0.5, 1.0, 0.2, 0.6, 1.0], atol=1e-5)
+    np.testing.assert_allclose(out.point["morph/shift"][:3, 0], 0.01, atol=1e-6)
+    np.testing.assert_allclose(out.point["morph/shift"][3:, 0], -0.01, atol=1e-6)

@@ -366,7 +366,7 @@ pub fn curve_clump(
     }
 
     // Honor existing `point["guide_index"]` when explicit `clump_guides` match valid in-group indices
-    // and are spatially consistent (so passing a finer multi-stage `clump_guides` set automatically re-binds).
+    // and are spatially consistent (so reordered or finer `clump_guides` sets automatically re-bind).
     let existing_gi = clump_guides.and_then(|_| read_existing_guide_indices(&graph, &chains));
     let use_existing_gi = existing_gi.as_ref().is_some_and(|indices| {
         let all_valid = indices.iter().enumerate().all(|(ci, &gi)| {
@@ -374,10 +374,6 @@ pub fn curve_clump(
         });
         if !all_valid {
             return false;
-        }
-        let max_gi = indices.iter().copied().max().unwrap_or(0);
-        if usize::try_from(max_gi).is_ok_and(|m| guides.len() <= m + 1) {
-            return true;
         }
         let mut mismatches = 0_usize;
         for (ci, &gi) in indices.iter().enumerate() {
@@ -395,7 +391,7 @@ pub fn curve_clump(
                 mismatches += 1;
             }
         }
-        mismatches * 2 <= indices.len()
+        mismatches * 2 < indices.len()
     });
 
     let orig_positions = graph.positions.clone();

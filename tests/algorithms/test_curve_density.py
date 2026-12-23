@@ -742,3 +742,128 @@ def test_curve_resolve_overlap_converged_false_when_surface_penetration_remains(
     assert rep["min_surface_clearance_m"] is not None
     assert rep["min_surface_clearance_m"] < 0.0
     assert rep["converged"] is False
+
+
+def _closed_wavy_crescent_strands(
+    x_centers: list[float],
+    *,
+    thickness: float = 0.008,
+    wave_amp: float = 0.0,
+    wave_cycles: float = 1.5,
+) -> Geometry:
+    """Build watertight closed crescent-section hair strands with outward (+Z) front and inward (-Z) back walls."""
+    y_top, y_bot, n_rows, half_width = 0.30, 0.0, 19, 0.014
+    pts: list[list[float]] = []
+    tris: list[list[int]] = []
+    # 6-point closed crescent loop in XZ (CCW looking from +Y -> outward normals on front +Z and back -Z).
+    profile = [
+        (half_width, 0.15 * thickness),
+        (0.5 * half_width, 0.85 * thickness),
+        (0.0, thickness),
+        (-0.5 * half_width, 0.85 * thickness),
+        (-half_width, 0.15 * thickness),
+        (0.0, 0.0),
+    ]
+    m = len(profile)
+    for cx in x_centers:
+        base = len(pts)
+        for row in range(n_rows):
+            t = row / (n_rows - 1)
+            y = y_top + (y_bot - y_top) * t
+            z_wave = wave_amp * math.sin(2.0 * math.pi * wave_cycles * t)
+            for dx, dz in profile:
+                pts.append([cx + dx, y, z_wave + dz])
+        for row in range(n_rows - 1):
+            r0 = base + row * m
+            r1 = base + (row + 1) * m
+            for k in range(m):
+                kn = (k + 1) % m
+                tris.extend([[r0 + k, r0 + kn, r1 + kn], [r0 + k, r1 + kn, r1 + k]])
+        # Cap top (y_top, normal +Y) and bottom (y_bot, normal -Y).
+        tris.extend([base, base + k + 1, base + k] for k in range(1, m - 1))
+        last = base + (n_rows - 1) * m
+        tris.extend([last, last + k, last + k + 1] for k in range(1, m - 1))
+    return Geometry.polygons(pts, tris)
+
+
+def test_curve_resolve_overlap_flyaways_push_outward_on_closed_crescent_and_wavy_t1() -> None:
+    # 1. Single closed crescent strand (back wall z=0.0, outer crest z=0.008).
+    crescent = _closed_wavy_crescent_strands([0.0], thickness=0.008, wave_amp=0.0)
+    n_pts = 13
+    ys = np.linspace(0.28, 0.02, n_pts, dtype=np.float32)
+
+    # Flyaway A penetrates past strand midline (z=0.0015, closer to back wall z=0.0 than outer z=0.008).
+    # Flyaway B grazes 0.5mm behind the back wall (z=-0.0005).
+    fly_a = Geometry.polygons(
+        np.column_stack([np.full(n_pts, -0.003, np.float32), ys, np.full(n_pts, 0.0015, np.float32)]), []
+    ).replace(
+        point={
+            "curve_width": np.full(n_pts, 0.004, dtype=np.float32),
+            "curve_thickness": np.full(n_pts, 0.002, dtype=np.float32),
+            "curve_twist": np.zeros(n_pts, dtype=np.float32),
+            "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n_pts, 1)),
+        },
+        edge={"point": np.array([[i, i + 1] for i in range(n_pts - 1)], dtype=np.uint32)},
+        whole={"deliver": False},
+    )
+    fly_b = fly_a.replace(
+        point={
+            "position": np.column_stack([np.full(n_pts, 0.003, np.float32), ys, np.full(n_pts, -0.0005, np.float32)]),
+        }
+    )
+    pair = _merge_curves([(fly_a, None), (fly_b, None)])
+    resolved_single, rep_single = curve.curve_resolve_overlap(
+        pair,
+        surface=crescent,
+        min_clearance_m=0.001,
+        min_surface_clearance_m=0.002,
+        radius_mode="anisotropic",
+        pin_root=False,
+        iterations=32,
+    )
+    _assert_curve_ir_valid(resolved_single)
+    assert rep_single["converged"] is True
+    pos_s = resolved_single.point["position"].astype(np.float64)
+    # Every vertex must be pushed cleanly OUTSIDE the +Z outer crest, never snapped inward to z < 0.
+    assert float(pos_s[:, 2].min()) > 0.008
+    assert curve.curve_curvature(resolved_single)["worst_kink_deg"] < 35.0
+
+    # 2. 6-strand wavy closed T1 mesh with non-convex overhangs and 6 T4 flyaways piercing crests.
+    xs = [-0.075, -0.045, -0.015, 0.015, 0.045, 0.075]
+    wavy_t1 = _closed_wavy_crescent_strands(xs, thickness=0.008, wave_amp=0.009, wave_cycles=1.5)
+    t4_items: list[tuple[Geometry, str | None]] = []
+    for cx in xs:
+        pts_k = np.column_stack([np.full(n_pts, cx, np.float32), ys, np.full(n_pts, 0.004, np.float32)])
+        g_k = Geometry.polygons(pts_k, []).replace(
+            point={
+                "curve_width": np.full(n_pts, 0.003, dtype=np.float32),
+                "curve_thickness": np.full(n_pts, 0.0015, dtype=np.float32),
+                "curve_twist": np.zeros(n_pts, dtype=np.float32),
+                "curve_normal": np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (n_pts, 1)),
+            },
+            edge={"point": np.array([[i, i + 1] for i in range(n_pts - 1)], dtype=np.uint32)},
+            whole={"deliver": False},
+        )
+        t4_items.append((g_k, None))
+    t4_bundle = _merge_curves(t4_items)
+    resolved_wavy, rep_wavy = curve.curve_resolve_overlap(
+        t4_bundle,
+        surface=wavy_t1,
+        min_clearance_m=0.001,
+        min_surface_clearance_m=0.002,
+        radius_mode="anisotropic",
+        pin_root=False,
+        iterations=40,
+    )
+    _assert_curve_ir_valid(resolved_wavy)
+    assert rep_wavy["converged"] is True
+    assert rep_wavy["min_surface_clearance_m"] is not None
+    assert rep_wavy["min_surface_clearance_m"] >= 0.0018
+    pos_w = resolved_wavy.point["position"].astype(np.float64)
+    for idx in range(len(pos_w)):
+        t_y = (0.30 - pos_w[idx, 1]) / 0.30
+        crest_z = 0.009 * math.sin(2.0 * math.pi * 1.5 * t_y) + 0.008
+        assert pos_w[idx, 2] >= crest_z + 0.0005, (
+            f"T4 vertex {idx} snapped inward behind wavy T1 crest: z={pos_w[idx, 2]:.4f} vs crest={crest_z:.4f}"
+        )
+    assert curve.curve_curvature(resolved_wavy)["worst_kink_deg"] < 40.0
