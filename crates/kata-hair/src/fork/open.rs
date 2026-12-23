@@ -4,11 +4,18 @@ use kata_lib::curve::to_f32;
 
 use super::{ChildSplitInfo, ForkSite, resolve_saddle_uv_u, tighten_saddle_alpha};
 use crate::builder::{CardBuilder, PolyCorner, map_v0};
+use crate::report::Zone;
 use crate::section::SectionProfile;
 
 /// Clean manifold open-ribbon K-way V-split for `flat` (`m == 2`) and general open (`m >= 3`) cross-sections.
+/// Returns the saddle points.
 #[allow(clippy::too_many_lines, clippy::similar_names)]
-pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>, children: &[ChildSplitInfo]) {
+pub fn emit(
+    sec: &SectionProfile,
+    builder: &mut CardBuilder,
+    site: &ForkSite<'_>,
+    children: &[ChildSplitInfo],
+) -> Vec<u64> {
     let (t_p, s_p, p_hw) = (site.t, site.s, site.half_width);
     let (junc_pos, junc_u, parent_v) = (site.junc_pos, site.junc_u, site.parent_v);
     let (parent_ring, parent_state, regions) = (site.parent_ring, site.parent, site.regions);
@@ -145,6 +152,8 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
         }
     }
 
+    builder.set_zone(Zone::Release, Some(site.fork));
+    builder.set_column(m - 1);
     for ci in 0..(k_count - 1) {
         let s_c = crotches[ci];
         let left = &children[ci];
@@ -199,7 +208,9 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
         );
     }
 
+    builder.set_zone(Zone::ForkStitch, Some(site.fork));
     for j in 0..(m - 1) {
+        builder.set_column(j);
         let us0 = sec.vertices[j].u_s;
         let us1 = sec.vertices[j + 1].u_s;
         let pa = PolyCorner {
@@ -240,4 +251,5 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
             );
         }
     }
+    crotches.iter().map(|corner| corner.point_id).collect()
 }

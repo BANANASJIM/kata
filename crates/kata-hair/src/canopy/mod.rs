@@ -19,7 +19,8 @@ use self::order::{order_strands, seam_pairs};
 use self::rings::{RingSweep, Station};
 use crate::blend::sample_profile;
 use crate::builder::CardBuilder;
-use crate::report::CanopyReport;
+use crate::diag::{Measurement, measure};
+use crate::report::{CanopyReport, PartingRecord, SeamRecord};
 use crate::section::TipMode;
 use crate::spec::CanopySpec;
 use crate::station::edge_regions;
@@ -61,6 +62,8 @@ impl Strand {
 
 /// The weld between two neighboring strands.
 struct Seam {
+    /// Index of the seam in the authored per-seam order.
+    id: u32,
     left: usize,
     right: usize,
     split_u: f64,
@@ -76,6 +79,8 @@ struct Shell<'a> {
     inner_group: u32,
     /// Section index of the right rim; the outer wall has as many strips.
     right_edge: usize,
+    /// Ring rows between the crown's ridge or apex and the first ring.
+    crown_rows: u32,
     /// Strips of the inner wall, zero for open sections.
     inner_edges: usize,
     /// Horizontal section coordinate of each outer wall point, left to right.
@@ -190,6 +195,7 @@ fn hand_off_locks(shell: &Shell<'_>, station: &Station, handed_off: &mut [bool],
             strand: i,
             start: SweepRing {
                 points,
+                station: station.index,
                 v: station.u,
                 s: ring.s,
                 t: ring.t,
@@ -232,6 +238,17 @@ fn sweep_locks(shell: &Shell<'_>, builder: &mut CardBuilder, handoffs: Vec<Detac
     }
 }
 
+/// Seam records in authored order, completed with the extremes measured on their faces.
+fn measured_seams(mut records: Vec<SeamRecord>, measured: &Measurement) -> Vec<SeamRecord> {
+    records.sort_by_key(|record| record.seam);
+    for (record, extremes) in records.iter_mut().zip(&measured.seams) {
+        record.max_fold_deg = extremes.fold_deg;
+        record.max_normal_step_m = extremes.normal_step_m;
+        record.max_lateral_step_m = extremes.lateral_step_m;
+    }
+    records
+}
+
 /// Sweeps ordered adjacent guide curves as a continuous canopy shell (`u in [0, split_u]`) that
 /// detaches into individual locks (`u in [split_u, 1.0]`).
 ///
@@ -268,7 +285,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         seams_of[r][0] = Some(s);
     }
 
-    let mut flutes = resolve_seam_flute_profiles(spec, n_seams)?;
+    let mut flutes: Vec<(u32, Vec<f64>)> = (0..).zip(resolve_seam_flute_profiles(spec, n_seams)?).collect();
     if order.reversed {
         flutes.reverse();
         if spec.wrap {
@@ -315,7 +332,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
             .and_then(|p| p.first().copied())
             .unwrap_or(spec.flute_depth)
     } else {
-        flutes.iter().map(|p| sample_profile(p, 0.0)).sum::<f64>() / (n_seams as f64)
+        flutes.iter().map(|(_, p)| sample_profile(p, 0.0)).sum::<f64>() / (n_seams as f64)
     };
 
     let m = section.vertices.len();
@@ -334,7 +351,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
             .iter()
             .zip(flutes)
             .zip(&seam_split_u)
-            .map(|((&(left, right), flute), &split_u)| Seam {
+            .map(|((&(left, right), (id, flute)), &split_u)| Seam {
+                id,
                 left,
                 right,
                 split_u,
@@ -344,6 +362,13 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         outer_group,
         inner_group,
         right_edge,
+        crown_rows: if has_parting {
+            3
+        } else if has_crown_dome_cap {
+            2
+        } else {
+            0
+        },
         inner_edges,
         outer_u: section.vertices[..=right_edge].iter().map(|v| v.u_s).collect(),
         inner_u: (0..=inner_edges)
@@ -363,15 +388,17 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     let mut handed_off = vec![false; n_strands];
     let mut handoffs: Vec<DetachedHandoff> = Vec::with_capacity(n_strands);
     let mut warnings = Vec::new();
+    let mut seam_records: Vec<SeamRecord> = Vec::with_capacity(n_seams);
+    let mut parting_record: Option<PartingRecord> = None;
     for &u in &u_grid {
         let station = sweep.station(&mut builder, u, previous.as_ref(), &handed_off);
         if let Some(previous) = &previous {
             bridge::bridge_strands(&shell, &mut builder, previous, &station, &handed_off);
-            bridge::detach_seams(&shell, &mut builder, previous, &station);
+            bridge::detach_seams(&shell, &mut builder, previous, &station, &mut seam_records);
         } else {
             let rings: Vec<ShellRing> = station.rings.iter().flatten().cloned().collect();
             if let Some(layout) = &order.parting {
-                warnings.extend(parting::cap_parted_crown_seam(
+                let (record, warning) = parting::cap_parted_crown_seam(
                     &shell,
                     &mut builder,
                     spec,
@@ -379,7 +406,9 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                     &rings,
                     &station.samples,
                     root_flute_avg,
-                ));
+                );
+                parting_record = Some(record);
+                warnings.extend(warning);
             } else if spec.cap_roots && closed {
                 if spec.wrap {
                     caps::cap_wrapped_crown_dome(&shell, &mut builder, &rings, &station.samples);
@@ -397,13 +426,14 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
 
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();
+    let measured = measure(&ctx, &builder, n_seams, totals.forks.len());
     let mesh = builder.build()?;
     let polygons = mesh.polygon_count();
     let [min_uv_width_px_at_1k, min_uv1_width_px_at_1k] = totals.min_widths_px_at_1k();
     let report = CanopyReport {
         strands: n_strands,
         seams_welded: n_seams,
-        splits: totals.splits,
+        splits: totals.forks.len(),
         wrap: spec.wrap,
         parted: has_parting,
         section: section.name.clone(),
@@ -416,6 +446,10 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         min_uv_width_px_at_1k,
         min_uv1_width_px_at_1k,
         warnings,
+        seams: measured_seams(seam_records, &measured),
+        forks: totals.measured_forks(&measured),
+        parting: parting_record,
+        diagnostics: measured.sweep,
     };
     Ok((mesh, report))
 }

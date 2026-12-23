@@ -14,6 +14,8 @@ const MIN_LEN: f64 = 1e-9;
 ///
 /// Two C1 rows let both the parting trough and the shoulder curve smoothly without sharp V-cleft creases.
 pub const SHOULDER_ROWS: [f64; 2] = [0.28, 0.68];
+/// Ring index of each shoulder row; the ridge is ring 0.
+pub const SHOULDER_STATIONS: [u32; 2] = [1, 2];
 /// Least wall thickness between the shoulder rows, as a share of the local half thickness.
 pub const MIN_SHOULDER_GAP: f64 = 0.15;
 
@@ -37,11 +39,17 @@ fn build_monotone_bounds(taus_asc: &[f64]) -> Vec<f64> {
 }
 
 /// The crown surface over one seam parameter.
-struct RidgePoint {
+pub struct RidgePoint {
     outer: DVec3,
     inner: DVec3,
     normal: DVec3,
     hth: f64,
+    /// Height of the outer ridge above the seam.
+    pub height: f64,
+    /// The least wall thickness raised the ridge.
+    pub depth_clamped: bool,
+    /// Strand of the right bank that shaped this point.
+    pub right_strand: usize,
     morphs: Vec<[f32; 3]>,
     root_uv: [f32; 2],
 }
@@ -74,7 +82,7 @@ pub struct Crown {
     pub left_bounds: Vec<usize>,
     /// Left and right boundary shoulders of every strand.
     pub shoulders: Vec<[Shoulder; 2]>,
-    ridge: Vec<RidgePoint>,
+    pub ridge: Vec<RidgePoint>,
 }
 
 /// Sorted seam parameters of the ridge: every `root_seam` vertex and every strand boundary, once each.
@@ -134,11 +142,13 @@ impl Crown {
             tau,
         };
         let front_anchor = builder.point(rings_0[0].outer[0]);
+        builder.begin_ring(0);
         let back_anchor = builder.point(rings_0[n_r - 1].outer[shell.right_edge]);
 
         for (p, &t) in crown.tau.iter().enumerate() {
             let (mut q_pos, t_seam, seam_nrm) = parting.polyline.sample(t);
-            let sr = &stations_0[nearest(&parting.right_taus, t)];
+            let right_strand = nearest(&parting.right_taus, t);
+            let sr = &stations_0[right_strand];
             let sl = &stations_0[n_r + nearest(&parting.left_taus, t)];
 
             let bank_n = (sr.r + sl.r).try_normalize().unwrap_or(sr.r);
@@ -147,12 +157,15 @@ impl Crown {
                 (aligned + bank_n).try_normalize().unwrap_or(bank_n)
             });
             let hth = f64::midpoint(sr.hth, sl.hth);
+            let mut depth_clamped = false;
             let h_out = spec
                 .seam_depth_m
                 .map_or(shell.max_outer_y * (1.0 - root_flute_avg) * hth, |depth_m| {
                     let raw = shell.max_outer_y.mul_add(hth, -depth_m);
                     if closed {
-                        raw.max(shell.min_inner_y.mul_add(hth, 0.15 * hth))
+                        let floor = shell.min_inner_y.mul_add(hth, 0.15 * hth);
+                        depth_clamped = raw < floor;
+                        raw.max(floor)
                     } else {
                         raw
                     }
@@ -172,6 +185,9 @@ impl Crown {
                 inner: q_pos + normal * (shell.min_inner_y * hth),
                 normal,
                 hth,
+                height: h_out,
+                depth_clamped,
+                right_strand,
                 morphs: avg_morphs(&sr.morphs, &sl.morphs),
                 root_uv: avg_root_uv(sr.root_uv, sl.root_uv),
             };
@@ -266,8 +282,9 @@ impl Crown {
                 };
                 let to = builder.point(rings_0[i].outer[side * shell.right_edge]);
                 builder.set_active_root_uv(ridge.root_uv);
-                let rim = SHOULDER_ROWS.map(|t| {
-                    let pos = hermite_dome_point(from, ridge.normal, to, stations_0[i].r, t);
+                let rim = [0, 1].map(|row| {
+                    let pos = hermite_dome_point(from, ridge.normal, to, stations_0[i].r, SHOULDER_ROWS[row]);
+                    builder.begin_ring(SHOULDER_STATIONS[row]);
                     builder.alloc_point(pos, 0.0, &ridge.morphs)
                 });
                 shoulders[i][side] = Shoulder { outer: rim, inner: rim };
@@ -294,6 +311,7 @@ fn alloc_shoulder(
     let min_gap = MIN_SHOULDER_GAP * ridge.hth;
     for (row, t) in SHOULDER_ROWS.into_iter().enumerate() {
         let outer = hermite_dome_point(ridge.outer, ridge.normal, ring_outer, normal, t);
+        builder.begin_ring(SHOULDER_STATIONS[row]);
         shoulder.outer[row] = builder.alloc_point(outer, 0.0, morphs);
         if let Some(ring_inner) = ring_inner {
             let mut inner = hermite_dome_point(ridge.inner, ridge.normal, ring_inner, normal, t);

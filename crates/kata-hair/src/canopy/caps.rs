@@ -6,6 +6,7 @@ use kata_lib::curve::to_f32;
 use super::bridge::{RowGroups, WallRow, strip_u};
 use super::{Shell, ShellRing, Strand};
 use crate::builder::{CardBuilder, PolyCorner, map_v0};
+use crate::report::Zone;
 use crate::station::{SampledStation, avg_morphs, avg_root_uv};
 use crate::uv::bands::CROWN_CAP_V_FRAC;
 use crate::uv::map_u;
@@ -18,6 +19,8 @@ pub fn cap_open_canopy_roots(shell: &Shell<'_>, builder: &mut CardBuilder, rings
     let m = section.vertices.len();
     let (r_idx, inner_edges) = (shell.right_edge, shell.inner_edges);
     let cap_group = builder.alloc_group();
+    builder.set_zone(Zone::RootCap, None);
+    builder.set_column(0);
 
     let u_o = &shell.outer_u;
     let u_i: Vec<f64> = (0..=inner_edges)
@@ -198,11 +201,14 @@ pub fn cap_wrapped_crown_dome(
         })
         .collect();
     builder.set_active_root_uv(mean_root_uv);
+    builder.set_zone(Zone::Crown, None);
+    builder.begin_ring(0);
     let p_crown_out = builder.alloc_point(crown_out_pos, 0.0, &avg_morph);
     let p_crown_in = builder.alloc_point(crown_in_pos, 0.0, &avg_morph);
 
     // Insert a smooth concentric mid-ring halfway from the crown apex to `rings_0` with parabolic dome lift
     // (0.75 * dome_lift = 0.5 * dome_lift + 0.25 * dome_lift) so the zenith cap is a smooth hemisphere rather than a cone.
+    builder.begin_ring(1);
     let mut mid_seam_out = Vec::with_capacity(n_strands);
     let mut mid_seam_in = Vec::with_capacity(n_strands);
     for si in 0..n_strands {
@@ -301,13 +307,14 @@ fn emit_dome_wall(
     is_outer: bool,
 ) {
     let uv = &strand.uv;
-    let (u_s, u1_range) = if is_outer {
-        (&shell.outer_u, uv.uv1_outer_u)
+    let (u_s, u1_range, first) = if is_outer {
+        (&shell.outer_u, uv.uv1_outer_u, 0)
     } else {
-        (&shell.inner_u, uv.uv1_inner_u)
+        (&shell.inner_u, uv.uv1_inner_u, shell.right_edge)
     };
     let u_mid = |range: [f64; 2]| to_f32(f64::midpoint(range[0], range[1]));
     for j in 0..(u_s.len() - 1) {
+        builder.set_column(first + j);
         let u0 = strip_u(uv.u0_range, u_s, j);
         let u1 = strip_u(u1_range, u_s, j);
         let edge = rows[0].edge(j);

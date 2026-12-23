@@ -6,6 +6,8 @@ use glam::DVec3;
 use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::{Attribute, Carry, Level, Mesh, Morph, Values};
 
+use crate::diag::{Event, FaceTag};
+use crate::report::Zone;
 use crate::section::{SectionProfile, TipMode};
 
 const MIN_VEC_SQ: f64 = 1e-20;
@@ -97,12 +99,13 @@ pub struct StripEdge {
 }
 
 #[derive(Clone, Debug)]
-struct PolyFace {
-    corners: Vec<PolyCorner>,
+pub(crate) struct PolyFace {
+    pub(crate) corners: Vec<PolyCorner>,
     regions: Vec<usize>,
     int_attrs: Vec<i32>,
-    is_outer: bool,
-    strand_index: i32,
+    pub(crate) is_outer: bool,
+    pub(crate) strand_index: i32,
+    pub(crate) tag: FaceTag,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -168,6 +171,10 @@ pub fn read_curve_root_uv(graph: &CurveGraph) -> Option<Vec<[f32; 2]>> {
 pub struct CardBuilder {
     points: Vec<DVec3>,
     point_u: Vec<f32>,
+    /// Ring index of each point within its strand, for diagnostics only.
+    point_station: Vec<u32>,
+    active_station: u32,
+    active_tag: FaceTag,
     has_root_uv: bool,
     active_root_uv: [f32; 2],
     point_root_uv: Vec<[f32; 2]>,
@@ -198,6 +205,9 @@ impl CardBuilder {
         Self {
             points: Vec::new(),
             point_u: Vec::new(),
+            point_station: Vec::new(),
+            active_station: 0,
+            active_tag: FaceTag::default(),
             has_root_uv: false,
             active_root_uv: [0.0, 0.0],
             point_root_uv: Vec::new(),
@@ -244,6 +254,7 @@ impl CardBuilder {
         let id = self.points.len() as u64;
         self.points.push(pos);
         self.point_u.push(to_f32(curve_u.clamp(0.0, 1.0)));
+        self.point_station.push(self.active_station);
         if self.has_root_uv {
             self.point_root_uv.push(self.active_root_uv);
         }
@@ -257,6 +268,42 @@ impl CardBuilder {
     pub fn point(&self, id: u64) -> DVec3 {
         #[allow(clippy::cast_possible_truncation)]
         self.points[id as usize]
+    }
+
+    /// Marks subsequently allocated points as part of ring `station` of their strand.
+    pub(crate) const fn begin_ring(&mut self, station: u32) {
+        self.active_station = station;
+    }
+
+    /// Marks subsequently emitted faces as part of guide segment `segment`.
+    pub(crate) const fn set_segment(&mut self, segment: u32) {
+        self.active_tag.segment = segment;
+    }
+
+    /// Marks subsequently emitted faces as part of `zone` and of the seam or fork that `event` names.
+    pub(crate) const fn set_zone(&mut self, zone: Zone, event: Option<Event>) {
+        self.active_tag.zone = zone;
+        self.active_tag.event = event;
+    }
+
+    /// Marks subsequently emitted faces as starting at section vertex `column`.
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) const fn set_column(&mut self, column: usize) {
+        self.active_tag.column = column as u32;
+    }
+
+    pub(crate) fn faces(&self) -> &[PolyFace] {
+        &self.faces
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn point_u(&self, id: u64) -> f32 {
+        self.point_u[id as usize]
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn point_station(&self, id: u64) -> u32 {
+        self.point_station[id as usize]
     }
 
     pub const fn alloc_group(&mut self) -> u32 {
@@ -287,6 +334,7 @@ impl CardBuilder {
             int_attrs: self.active_int_attrs.clone(),
             is_outer,
             strand_index,
+            tag: self.active_tag,
         });
     }
 
@@ -302,6 +350,7 @@ impl CardBuilder {
             int_attrs: self.active_int_attrs.clone(),
             is_outer,
             strand_index,
+            tag: self.active_tag,
         });
     }
 
@@ -458,6 +507,7 @@ impl CardBuilder {
         let v1_in_b = map_v0(uv1_inner_v, vb);
 
         for j in 0..face_count {
+            self.set_column(j);
             let j1 = (j + 1) % m;
             let is_outer = section.strip_is_outer(j);
             let sg = strip_groups[j];
@@ -549,6 +599,7 @@ impl CardBuilder {
         if !section.closed || ring.len() < 3 {
             return;
         }
+        self.set_column(0);
         let cap_group = self.alloc_group();
         let x_min = section.vertices.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
         let x_max = section.vertices.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
@@ -675,6 +726,7 @@ impl CardBuilder {
                 let u0_mid = to_f32(f64::midpoint(u0_range[0], u0_range[1]));
 
                 for j in 0..face_count {
+                    self.set_column(j);
                     let j1 = (j + 1) % m;
                     let is_outer = section.strip_is_outer(j);
                     let sg = strip_groups[j];

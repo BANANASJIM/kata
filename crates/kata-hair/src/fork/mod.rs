@@ -7,6 +7,9 @@ use glam::DVec3;
 use kata_lib::curve::rmf::RmfFrame;
 
 use crate::builder::CardBuilder;
+use crate::diag::Event;
+use crate::report::{Extreme, ForkRecord};
+use crate::section::SectionProfile;
 use crate::station::{morph_at_vertex, morph_lerp, root_uv_lerp, rotated_frame, station_dims};
 use crate::sweep::{BranchState, SweepContext, SweepRing};
 
@@ -36,6 +39,7 @@ struct ForkSite<'a> {
     half_thickness: f64,
     parent: &'a BranchState,
     regions: &'a [usize],
+    fork: Event,
 }
 
 /// Emits a watertight 2-manifold K-way split (K >= 2) connecting `parent_ring` to `K` child start rings.
@@ -49,7 +53,8 @@ pub fn emit_manifold_split(
     parent_state: &BranchState,
     child_seg_indices: &[usize],
     regions: &[usize],
-) -> Vec<ChildSplitInfo> {
+    fork: Event,
+) -> (Vec<ChildSplitInfo>, ForkRecord) {
     let seg_p = &ctx.segments[parent_seg_idx];
     let junc_v = seg_p.vertices[seg_p.vertices.len() - 1];
     let junc_pos = ctx.graph.positions[junc_v];
@@ -110,6 +115,11 @@ pub fn emit_manifold_split(
     let common_v_start = (junc_u + common_du).min(1.0 - 1e-5);
 
     let mut children = Vec::with_capacity(k_count);
+    let mut release_len_m = 0.0_f64;
+    let mut release_clamped = false;
+    // The saddles sit on their own ring between the parent's last ring and the children's first.
+    let child_station = parent_ring.station + 2;
+    builder.begin_ring(child_station);
     let mut acc = 0.0_f64;
 
     for (ci, (&(cs, _), &frac)) in ordered.iter().zip(&child_fracs).enumerate() {
@@ -122,6 +132,8 @@ pub fn emit_manifold_split(
         let child_du = (ctx.u_norm[v1] - junc_u).max(1e-6);
         let advance_t = (common_du / child_du).clamp(0.10, 0.45);
         let v_start = common_v_start;
+        release_len_m = release_len_m.max(advance_t * junc_pos.distance(ctx.graph.positions[v1]));
+        release_clamped |= common_du / child_du < 0.10;
         // Start each child from its exact partitioned parent slot and advance smoothly toward `v1`
         // so the fork peels organically without a sideways elbow kink.
         let slot_mid = (a + b - 1.0) * p_hw;
@@ -191,6 +203,7 @@ pub fn emit_manifold_split(
             frac_end: b,
             ring: SweepRing {
                 points,
+                station: child_station,
                 v: v_start,
                 s: s_init,
                 t: t_c,
@@ -215,14 +228,54 @@ pub fn emit_manifold_split(
         half_thickness: p_hth,
         parent: parent_state,
         regions,
+        fork,
     };
-    if ctx.section.closed {
-        closed::emit(&ctx.section, builder, &site, &children);
+    builder.begin_ring(parent_ring.station + 1);
+    let saddles = if ctx.section.closed {
+        closed::emit(&ctx.section, builder, &site, &children)
     } else {
-        open::emit(&ctx.section, builder, &site, &children);
-    }
+        open::emit(&ctx.section, builder, &site, &children)
+    };
 
-    children
+    let record = ForkRecord {
+        strand: parent_state.strand_index,
+        parent_segment: u32::try_from(parent_seg_idx).unwrap_or(u32::MAX),
+        children: u32::try_from(k_count).unwrap_or(u32::MAX),
+        junction_u: junc_u,
+        release_end_u: common_v_start,
+        release_len_m,
+        release_clamped,
+        stitch_span_m: 0.0,
+        max_fold_deg: Extreme::none(0.0),
+        max_normal_step_m: cleft_step(&ctx.section, builder, &site, parent_seg_idx, &saddles, &children),
+    };
+    (children, record)
+}
+
+/// Largest depth change from a saddle point to the rims of the two children it separates.
+fn cleft_step(
+    section: &SectionProfile,
+    builder: &CardBuilder,
+    site: &ForkSite<'_>,
+    parent_seg_idx: usize,
+    saddles: &[u64],
+    children: &[ChildSplitInfo],
+) -> Extreme {
+    let mut largest = Extreme::none(0.0);
+    for (&saddle, pair) in saddles.iter().zip(children.windows(2)) {
+        for (child, column) in [(&pair[0], section.right_edge), (&pair[1], 0)] {
+            let step = builder.point(child.ring.points[column]) - builder.point(saddle);
+            largest.raise(Extreme {
+                value: step.dot(site.r).abs(),
+                strand: site.parent.strand_index,
+                segment: u32::try_from(parent_seg_idx).unwrap_or(u32::MAX),
+                station: builder.point_station(saddle),
+                curve_u: site.junc_u,
+                column: u32::try_from(column).unwrap_or(u32::MAX),
+            });
+        }
+    }
+    largest
 }
 
 /// Tightens `alpha_limit` so a fan triangle `[P(u_p, v_p), Q_a, Q_b]` with strictly increasing `u_a < u_b`

@@ -11,6 +11,8 @@ const MIN_LEN: f64 = 1e-9;
 
 /// All strand rings at one curve parameter.
 pub struct Station {
+    /// Ring index within every strand, counted from the first crown row.
+    pub index: u32,
     pub u: f64,
     /// Which seams are still welded here.
     pub welded: Vec<bool>,
@@ -78,6 +80,8 @@ impl<'a> RingSweep<'a> {
             .iter()
             .map(|strand| sample_segment(shell.ctx, strand.segment, u))
             .collect();
+        let index = previous.map_or(shell.crown_rows, |station| station.index + 1);
+        builder.begin_ring(index);
         let mut state = StationState {
             u,
             detaching: (0..welded.len())
@@ -127,6 +131,7 @@ impl<'a> RingSweep<'a> {
             detach_width.push(ease);
         }
         Station {
+            index,
             u,
             welded,
             samples,

@@ -50,12 +50,14 @@ def banks(azimuths: tuple[float, ...], root_deg: float, *, thick: str = "") -> G
             points, normals = scalp_guide(azimuth, side, root_deg)
             thickness = 0.024 if name == thick else 0.012
             specs[name] = {"points": points, "normal": normals, "width": 0.05, "thickness": thickness}
-    return hair.hair_guides(guides=specs)
+    guides: Geometry = hair.hair_guides(guides=specs)
+    return guides
 
 
 def seam(half: float) -> Geometry:
     points = [[0.0, RADIUS, -half + 2.0 * half * i / 4.0] for i in range(5)]
-    return hair.hair_guides(guides={"part": {"points": points, "normal": UP}})
+    guides: Geometry = hair.hair_guides(guides={"part": {"points": points, "normal": UP}})
+    return guides
 
 
 def fork(lateral: tuple[float, ...], bend_deg: float, twist_deg: float) -> Geometry:
@@ -101,7 +103,8 @@ def fork(lateral: tuple[float, ...], bend_deg: float, twist_deg: float) -> Geome
             "thickness": 0.010,
             "twist": twist_deg,
         }
-    return hair.hair_guides(guides=specs)
+    guides: Geometry = hair.hair_guides(guides=specs)
+    return guides
 
 
 def _parted(guides: Geometry, part: Geometry, overrides: dict[str, Any]) -> tuple[Geometry, dict[str, Any]]:
@@ -113,7 +116,8 @@ def _parted(guides: Geometry, part: Geometry, overrides: dict[str, Any]) -> tupl
         "flute_depth": {"root": 0.30, "mid": 0.35, "split": 0.34},
         **overrides,
     }
-    return hair.hair_canopy(guides, **settings)
+    swept: tuple[Geometry, dict[str, Any]] = hair.hair_canopy(guides, **settings)
+    return swept
 
 
 _STAGGERED = [0.5, 0.392, 0.346, 0.346, 0.016] * 2

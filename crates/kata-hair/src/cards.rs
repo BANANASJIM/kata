@@ -4,6 +4,7 @@ use kata_lib::curve::CurveGraph;
 use kata_model::Mesh;
 
 use crate::builder::split_cap_v_ranges;
+use crate::diag::measure;
 use crate::report::CardsReport;
 use crate::section::TipMode;
 use crate::spec::CardsSpec;
@@ -62,6 +63,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
 
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();
+    let measured = measure(&ctx, &builder, 0, totals.forks.len());
     let mesh = builder.build()?;
     let polygons = mesh.polygon_count();
 
@@ -69,7 +71,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
     let report = CardsReport {
         strands: root_segs.len(),
         segments: ctx.segments.len(),
-        splits: totals.splits,
+        splits: totals.forks.len(),
         section: ctx.section.name,
         tip: spec.tip.clone(),
         uv_layout: spec.uv_layout.clone(),
@@ -80,6 +82,8 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
         min_uv_width_px_at_1k,
         min_uv1_width_px_at_1k,
         max_aspect_distortion,
+        forks: totals.measured_forks(&measured),
+        diagnostics: measured.sweep,
     };
     Ok((mesh, report))
 }

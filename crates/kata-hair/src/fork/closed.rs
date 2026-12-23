@@ -4,6 +4,7 @@ use kata_lib::curve::to_f32;
 
 use super::{ChildSplitInfo, ForkSite, resolve_saddle_uv_u, tighten_saddle_alpha};
 use crate::builder::{CardBuilder, PolyCorner, map_v0};
+use crate::report::Zone;
 use crate::section::SectionProfile;
 
 struct LoopNode {
@@ -17,9 +18,14 @@ struct LoopNode {
 }
 
 /// Watertight 2-manifold closed-tube K-way bifurcation/trifurcation using 6-triangle crotch saddles
-/// and a K:1 parent-to-merged-loop transition stitch.
+/// and a K:1 parent-to-merged-loop transition stitch. Returns the outer saddle points.
 #[allow(clippy::too_many_lines, clippy::similar_names)]
-pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>, children: &[ChildSplitInfo]) {
+pub fn emit(
+    sec: &SectionProfile,
+    builder: &mut CardBuilder,
+    site: &ForkSite<'_>,
+    children: &[ChildSplitInfo],
+) -> Vec<u64> {
     let (t_p, r_p, s_p) = (site.t, site.r, site.s);
     let (p_hw, p_hth) = (site.half_width, site.half_thickness);
     let (junc_pos, junc_u, parent_v) = (site.junc_pos, site.junc_u, site.parent_v);
@@ -190,6 +196,7 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
         }
     }
 
+    builder.set_zone(Zone::Release, Some(site.fork));
     // Emit the 6 saddle triangles T1..T6 between each adjacent pair of children (c, c + 1).
     for c in 0..(k_count - 1) {
         let left = &children[c];
@@ -249,6 +256,7 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
         let u1_lr_in = to_f32(l_du1_i.mul_add(pv_r_in, left.uv1_inner_u[0]));
 
         // T1 = [S_out, L_{R-1}, L_R]
+        builder.set_column(r_idx - 1);
         builder.push_tri(
             [
                 mk_c(s_out, sg_out_right, u0_so, v0_j, u1_so, v1_out_j, true),
@@ -277,6 +285,7 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
         );
         // T2 = [S_out, L_R, R_0]: give the crotch triangle a local isotropic UV0 half-width matching
         // the 3D gap between L_R and R_0 so stretch_l2 stays bounded without creating a gap on child UV0 spans.
+        builder.set_column(r_idx);
         let crotch_hw0_out = (du0 * 0.04).min(0.4 * l_du0).min(0.4 * r_du0);
         let u0_so_f64 = du0.mul_add(u_frac, parent_state.u0_range[0]);
         let u0_t2_l = to_f32((u0_so_f64 - crotch_hw0_out).max(parent_state.u0_range[0]));
@@ -308,6 +317,7 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
             si,
         );
         // T3 = [S_out, R_0, R_1]
+        builder.set_column(0);
         builder.push_tri(
             [
                 mk_c(s_out, sg_out_left, u0_so, v0_j, u1_so, v1_out_j, true),
@@ -335,6 +345,7 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
             si,
         );
         // T4 = [S_in, R_{M-1}, R_0]
+        builder.set_column(m - 1);
         builder.push_tri(
             [
                 mk_c(s_in, sg_in_left, u0_si, v0_j, u1_si, v1_in_j, false),
@@ -362,6 +373,7 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
             si,
         );
         // T5 = [S_in, R_0, L_R]
+        builder.set_column(r_idx);
         let crotch_hw0_in = (du0 * 0.04).min(0.4 * l_du0_i).min(0.4 * r_du0_i);
         let u0_si_f64 = du0.mul_add(u_in_frac, parent_state.u0_range[0]);
         let u0_t5_l = to_f32((u0_si_f64 - crotch_hw0_in).max(parent_state.u0_range[0]));
@@ -413,10 +425,12 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
         );
     }
 
+    builder.set_zone(Zone::ForkStitch, Some(site.fork));
     let v0_p = map_v0(v0_range, parent_v);
     let v1_out_p = map_v0(v1_out_range, parent_v);
     let v1_in_p = map_v0(v1_in_range, parent_v);
     for j in 0..m {
+        builder.set_column(j);
         let j1 = (j + 1) % m;
         let is_outer = sec.strip_is_outer(j);
         let sg = parent_state.strip_groups[j];
@@ -515,4 +529,5 @@ pub fn emit(sec: &SectionProfile, builder: &mut CardBuilder, site: &ForkSite<'_>
             );
         }
     }
+    s_out_ids
 }

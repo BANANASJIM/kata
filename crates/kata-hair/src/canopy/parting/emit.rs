@@ -3,12 +3,13 @@
 use glam::DVec3;
 use kata_lib::curve::to_f32;
 
-use super::crown::{Crown, MIN_SHOULDER_GAP, SHOULDER_ROWS, Shoulder};
+use super::crown::{Crown, MIN_SHOULDER_GAP, SHOULDER_ROWS, SHOULDER_STATIONS, Shoulder};
 use super::seam::PartingLayout;
 use crate::blend::hermite_dome_point;
 use crate::builder::{CardBuilder, PolyCorner, map_v0};
-use crate::canopy::bridge::{RowGroups, WallRow, bridge_wall};
+use crate::canopy::bridge::{RowGroups, WallRow, WallSpan, bridge_wall};
 use crate::canopy::{Shell, ShellRing, Strand};
+use crate::report::Zone;
 use crate::station::SampledStation;
 use crate::uv::map_u;
 
@@ -28,11 +29,17 @@ fn emit_monotone_strip(
     is_outer: bool,
     [wrap_start, wrap_end]: [bool; 2],
 ) {
-    let (bot_u, u1_range, smooth_group) = if is_outer {
-        (&shell.outer_u, strand.uv.uv1_outer_u, shell.outer_group)
+    let (bot_u, u1_range, smooth_group, first) = if is_outer {
+        (&shell.outer_u, strand.uv.uv1_outer_u, shell.outer_group, 0)
     } else {
-        (&shell.inner_u, strand.uv.uv1_inner_u, shell.inner_group)
+        (
+            &shell.inner_u,
+            strand.uv.uv1_inner_u,
+            shell.inner_group,
+            shell.right_edge,
+        )
     };
+    builder.set_zone(Zone::Crown, None);
     let corner = |row: &WallRow<'_>, u_s: &[f64], idx: usize| PolyCorner {
         point_id: row.points[idx],
         smooth_group,
@@ -63,6 +70,7 @@ fn emit_monotone_strip(
         } else {
             a == end_a || next_b <= next_a
         };
+        builder.set_column(first + b.min(end_b - 1));
         if take_b {
             builder.push_tri([mk_top(a), mk_bot(b), mk_bot(b + 1)], regions, is_outer, strand_id);
             b += 1;
@@ -140,7 +148,8 @@ fn shoulder_rows(
     for (j, &u_bot) in shell.outer_u.iter().enumerate().take(r_idx).skip(1) {
         let seam = crown.sample((tau[1] - tau[0]).mul_add(u_bot, tau[0]));
         let p_ro = builder.point(ring.outer[j]);
-        for (row, t_ring) in outer.iter_mut().zip(SHOULDER_ROWS) {
+        for ((row, t_ring), station) in outer.iter_mut().zip(SHOULDER_ROWS).zip(SHOULDER_STATIONS) {
+            builder.begin_ring(station);
             let pos = hermite_dome_point(seam.outer, seam.normal, p_ro, st.r, t_ring);
             row.push(builder.alloc_point(pos, 0.0, &st.morphs));
         }
@@ -155,7 +164,8 @@ fn shoulder_rows(
             let p_ro_ref = builder.point(ring.outer[r_idx / 2]);
             let n_mid = (seam.normal + st.r).try_normalize().unwrap_or(st.r);
             let min_gap = MIN_SHOULDER_GAP * seam.hth;
-            for (row, t_ring) in inner.iter_mut().zip(SHOULDER_ROWS) {
+            for ((row, t_ring), station) in inner.iter_mut().zip(SHOULDER_ROWS).zip(SHOULDER_STATIONS) {
+                builder.begin_ring(station);
                 let mut pos = hermite_dome_point(seam.inner, seam.normal, p_ri, st.r, t_ring);
                 let ref_o = hermite_dome_point(seam.outer, seam.normal, p_ro_ref, st.r, t_ring);
                 let gap = (ref_o - pos).dot(n_mid);
@@ -246,16 +256,15 @@ pub fn emit_strand_crown(
         let base = row(rows[2], v0_bot, v1_bot);
         let ridge_row = (&row(top, v0_top, v1_top), top_u.as_slice());
         emit_monotone_strip(shell, builder, strand, ridge_row, &valley, is_outer, wrap_ends);
-        bridge_wall(
-            shell,
-            builder,
+        let span = WallSpan {
             strand,
-            &valley,
-            &shoulder,
-            &strand.root_regions,
+            regions: &strand.root_regions,
             is_outer,
-        );
-        bridge_wall(shell, builder, strand, &shoulder, &base, &strand.root_regions, is_outer);
+            zone: Zone::Crown,
+            events: [None; 2],
+        };
+        bridge_wall(shell, builder, &span, &valley, &shoulder);
+        bridge_wall(shell, builder, &span, &shoulder, &base);
     }
 }
 
@@ -273,6 +282,8 @@ pub fn emit_open_end_caps(
 ) {
     let (n_r, last) = (parting.n_right, crown.tau.len() - 1);
     let group = builder.alloc_group();
+    builder.set_zone(Zone::RootCap, None);
+    builder.set_column(0);
     let (front, back) = (&shell.strands[0], &shell.strands[n_r - 1]);
     let (u1_front, u1_back) = if n_r == 1 {
         let [u_lo, u_hi] = front.uv.uv1_inner_u;

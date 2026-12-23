@@ -119,25 +119,32 @@ pub struct PartingLayout {
     pub left_taus: Vec<f64>,
 }
 
-/// Reports bank roots so close to `root_seam` that both shoulder rings of the recessed parting fold into a slot.
+/// Sideways distance from each root to the seam.
 ///
-/// Clearance ignores height along `seam_normal_at`, because a root straight above or below the seam still collapses.
-pub fn root_clearance_warning(
+/// Height along `seam_normal_at` is ignored, because a root straight above or below the seam still collapses.
+pub fn root_clearances(
     polyline: &PartingPolyline,
     stations_0: &[SampledStation],
-    strand_ids: &[i32],
-    seam_depth_m: f64,
     seam_normal_at: impl Fn(f64) -> DVec3,
-) -> Option<String> {
+) -> Vec<f64> {
+    stations_0
+        .iter()
+        .map(|st| {
+            let (tau, nearest, _) = polyline.project(st.pos);
+            (st.pos - nearest).reject_from(seam_normal_at(tau)).length()
+        })
+        .collect()
+}
+
+/// Reports bank roots so close to `root_seam` that both shoulder rings of the recessed parting fold into a slot.
+pub fn root_clearance_warning(clearances: &[f64], strand_ids: &[i32], seam_depth_m: f64) -> Option<String> {
     if seam_depth_m <= 0.0 {
         return None;
     }
     let required = (ROOT_CLEARANCE_DEPTH_FRAC * seam_depth_m).max(MIN_ROOT_CLEARANCE_M);
     let mut strands = Vec::new();
     let mut min_clearance = f64::INFINITY;
-    for (st, &strand) in stations_0.iter().zip(strand_ids) {
-        let (tau, nearest, _) = polyline.project(st.pos);
-        let clearance = (st.pos - nearest).reject_from(seam_normal_at(tau)).length();
+    for (&clearance, &strand) in clearances.iter().zip(strand_ids) {
         if clearance < required {
             strands.push(strand);
             min_clearance = min_clearance.min(clearance);
