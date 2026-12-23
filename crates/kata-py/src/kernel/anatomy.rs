@@ -39,6 +39,12 @@ pub(super) fn kernel_anatomy_extract<'py>(
     .map_err(input)?;
     to_python(py, &report)
 }
+
+#[pyfunction]
+pub(super) fn kernel_protocol_version() -> u32 {
+    kata_model::protocol::protocol().version
+}
+
 #[pyfunction]
 pub(super) fn kernel_annotate<'py>(
     py: Python<'py>,

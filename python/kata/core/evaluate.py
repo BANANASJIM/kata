@@ -238,7 +238,9 @@ def _inside_with_arrays(
             index = ids.index(target)
             given = {field: chosen.get(name, parameter["default"])}
             entries[index] = replace(entries[index], parameters=entries[index].parameters | given)
-    steps, arrays = expand_with_arrays(recipe.Recipe(shared["standard"], tuple(entries)), library, trail)
+    steps, arrays = expand_with_arrays(
+        recipe.Recipe(shared["attributes"], shared["protocol"], tuple(entries)), library, trail
+    )
     if bad := unreadable(steps, shared.get("outer", {})):
         raise Refused("the shared recipe does not hold together:\n" + "\n".join(bad))
     return steps, arrays

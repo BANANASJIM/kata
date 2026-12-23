@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
+use kata_model::protocol::Protocol;
 use kata_model::source::SourceMap;
-use kata_model::standard::Standard;
 use kata_model::{PartTree, Skeleton};
 
 use crate::names::{Matcher, leaf};
@@ -15,13 +15,13 @@ pub struct Joints {
     pub standard: Vec<Option<String>>,
 }
 
-fn mapped_above<'a>(standard: &'a Standard, bones: &BTreeMap<String, usize>, name: &str) -> Option<(&'a str, usize)> {
-    let mut parent = standard.joint(name)?.parent.as_deref();
+fn mapped_above<'a>(protocol: &'a Protocol, bones: &BTreeMap<String, usize>, name: &str) -> Option<(&'a str, usize)> {
+    let mut parent = protocol.joint(name)?.parent.as_deref();
     while let Some(up) = parent {
         if let Some(&at) = bones.get(up) {
             return Some((up, at));
         }
-        parent = standard.joint(up)?.parent.as_deref();
+        parent = protocol.joint(up)?.parent.as_deref();
     }
     None
 }
@@ -46,7 +46,7 @@ fn weighted(tree: &PartTree, count: usize) -> Vec<bool> {
 fn infer(
     skeleton: &Skeleton,
     matcher: &Matcher,
-    standard: &Standard,
+    protocol: &Protocol,
     seed: &BTreeMap<String, usize>,
     skin: &[bool],
 ) -> BTreeMap<String, (usize, String)> {
@@ -54,11 +54,11 @@ fn infer(
     let forms: Vec<Vec<String>> = skeleton.names.iter().map(|name| matcher.forms(name)).collect();
     let mut found: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut at = seed.clone();
-    for joint in &standard.skeleton.joints {
+    for joint in &protocol.skeleton.joints {
         if at.contains_key(&joint.name) {
             continue;
         }
-        let above = mapped_above(standard, &at, &joint.name);
+        let above = mapped_above(protocol, &at, &joint.name);
         let fits = |candidate: usize| {
             !at.values().any(|&taken| taken == candidate)
                 && above.is_none_or(|(_, parent)| skeleton.ancestors(candidate).any(|up| up == parent))
@@ -96,7 +96,7 @@ fn infer(
     found
 }
 
-pub fn map(skeleton: &Skeleton, tree: &PartTree, matcher: &Matcher, map: &SourceMap, standard: &Standard) -> Joints {
+pub fn map(skeleton: &Skeleton, tree: &PartTree, matcher: &Matcher, map: &SourceMap, protocol: &Protocol) -> Joints {
     let mut bones: BTreeMap<String, String> = tree
         .mapping
         .bones
@@ -108,12 +108,12 @@ pub fn map(skeleton: &Skeleton, tree: &PartTree, matcher: &Matcher, map: &Source
     let inferred = infer(
         skeleton,
         matcher,
-        standard,
+        protocol,
         &seed,
         &weighted(tree, skeleton.names.len()),
     );
     let mut items = Vec::new();
-    for joint in &standard.skeleton.joints {
+    for joint in &protocol.skeleton.joints {
         let name = &joint.name;
         if let Some(target) = bones.get(name) {
             items.push(Item::new(name, Status::Authored, 1.0, "given by the character's mapping").value(target));
@@ -137,7 +137,7 @@ pub fn map(skeleton: &Skeleton, tree: &PartTree, matcher: &Matcher, map: &Source
             _ => items.push(Item::new(name, Status::Missing, 0.0, "no joint matches its names")),
         }
     }
-    let secondary = place_secondary(skeleton, matcher, map, standard, &mut bones);
+    let secondary = place_secondary(skeleton, matcher, map, protocol, &mut bones);
     let by_joint: BTreeMap<&str, &str> = bones
         .iter()
         .map(|(name, joint)| (joint.as_str(), name.as_str()))
@@ -147,7 +147,7 @@ pub fn map(skeleton: &Skeleton, tree: &PartTree, matcher: &Matcher, map: &Source
         .iter()
         .map(|joint| by_joint.get(joint.as_str()).map(|name| (*name).to_owned()))
         .collect();
-    let classes = classes(skeleton, &names, standard);
+    let classes = classes(skeleton, &names, protocol);
     Joints {
         bones,
         items,
@@ -161,7 +161,7 @@ fn place_secondary(
     skeleton: &Skeleton,
     matcher: &Matcher,
     map: &SourceMap,
-    standard: &Standard,
+    protocol: &Protocol,
     bones: &mut BTreeMap<String, String>,
 ) -> BTreeMap<String, usize> {
     let under = |joint: usize, name: &str| {
@@ -182,7 +182,7 @@ fn place_secondary(
                 .iter()
                 .filter(|rule| rule.under.as_deref().is_none_or(|name| under(at, name)))
                 .find(|rule| rule.tokens.iter().any(|token| tokens.contains(token)))
-                .map_or(&standard.skeleton.unmapped, |rule| &rule.namespace);
+                .map_or(&protocol.skeleton.unmapped, |rule| &rule.namespace);
             (joint.clone(), space.clone())
         })
         .collect();
@@ -195,11 +195,11 @@ fn place_secondary(
     counts
 }
 
-fn classes(skeleton: &Skeleton, names: &[Option<String>], standard: &Standard) -> Vec<Option<String>> {
+fn classes(skeleton: &Skeleton, names: &[Option<String>], protocol: &Protocol) -> Vec<Option<String>> {
     let own = |joint: usize| -> Option<String> {
         let name = names[joint].as_deref()?;
-        standard.joint(name).map_or_else(
-            || standard.namespace(name).and_then(|space| space.class.clone()),
+        protocol.joint(name).map_or_else(
+            || protocol.namespace(name).and_then(|space| space.class.clone()),
             |joint| Some(joint.class.clone()),
         )
     };
@@ -215,6 +215,6 @@ pub fn seed(skeleton: &Skeleton, bones: &BTreeMap<String, String>) -> BTreeMap<S
         .collect()
 }
 
-pub fn score(skeleton: &Skeleton, matcher: &Matcher, standard: &Standard) -> usize {
-    infer(skeleton, matcher, standard, &BTreeMap::new(), &[]).len()
+pub fn score(skeleton: &Skeleton, matcher: &Matcher, protocol: &Protocol) -> usize {
+    infer(skeleton, matcher, protocol, &BTreeMap::new(), &[]).len()
 }

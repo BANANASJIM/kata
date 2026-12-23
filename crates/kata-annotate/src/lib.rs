@@ -10,8 +10,8 @@ mod roles;
 use std::collections::BTreeMap;
 
 use kata_kernel::joint_positions;
+use kata_model::protocol::protocol;
 use kata_model::source::{SourceMap, sources};
-use kata_model::standard::standard;
 use kata_model::{Mapping, Mesh, MorphBind, PartTree, SemanticPath};
 pub use report::{Annotation, Facing, Item, Part, Rest, Status};
 
@@ -34,7 +34,7 @@ fn source_names() -> Vec<&'static str> {
 }
 
 fn choose(tree: &PartTree, hint: Option<&str>) -> Result<(&'static SourceMap, names::Matcher, report::Source), Error> {
-    let standard = standard();
+    let protocol = protocol();
     let maps = candidates();
     let mut scores = BTreeMap::new();
     let mut best: Option<(&SourceMap, names::Matcher, usize)> = None;
@@ -42,11 +42,11 @@ fn choose(tree: &PartTree, hint: Option<&str>) -> Result<(&'static SourceMap, na
         if hint.is_some_and(|hint| hint != map.name) {
             continue;
         }
-        let matcher = names::Matcher::new(map, standard)?;
+        let matcher = names::Matcher::new(map, protocol)?;
         let score = tree
             .skeleton
             .as_ref()
-            .map_or(0, |skeleton| joints::score(skeleton, &matcher, standard));
+            .map_or(0, |skeleton| joints::score(skeleton, &matcher, protocol));
         scores.insert(map.name.clone(), score);
         if best.as_ref().is_none_or(|&(_, _, top)| score > top) {
             best = Some((map, matcher, score));
@@ -90,29 +90,29 @@ pub fn annotate_raw(
         mapping,
         ..PartTree::default()
     };
-    let standard = standard();
+    let protocol = protocol();
     let (map, matcher, chosen) = choose(&tree, hint)?;
     let (work, normalized) = compacted(&tree);
     let losses = unknown_joints(&tree);
     let joints = work
         .skeleton
         .as_ref()
-        .map(|skeleton| joints::map(skeleton, &work, &matcher, map, standard));
+        .map(|skeleton| joints::map(skeleton, &work, &matcher, map, protocol));
     let bones = joints.as_ref().map_or_default(|joints| joints.bones.clone());
-    let (work, mut facing) = pose::facing(&work, &bones, standard);
+    let (work, mut facing) = pose::facing(&work, &bones, protocol);
     let context = roles::Context {
-        standard,
+        protocol,
         map,
         matcher: &matcher,
         joints: joints.as_ref(),
-        midline: midline(&work, &bones, standard),
+        midline: midline(&work, &bones, protocol),
     };
     let classified: Vec<roles::Classified> = work
         .parts
         .iter()
         .map(|(path, mesh)| context.classify(&work, path, mesh))
         .collect();
-    let renamed = paths(&classified, &work, standard)?;
+    let renamed = paths(&classified, &work, protocol)?;
     for path in &mut facing.unskinned {
         if let Some(new) = path.parse::<SemanticPath>().ok().and_then(|old| renamed.get(&old)) {
             *path = new.to_string();
@@ -120,12 +120,12 @@ pub fn annotate_raw(
     }
     let work = renamed_parts(&work, &classified, &renamed);
     let authored = rebound(&tree.mapping.expressions, &renamed);
-    let (expressions, expression_items) = expressions::infer(&work, &authored, &matcher, standard);
+    let (expressions, expression_items) = expressions::infer(&work, &authored, &matcher, protocol);
     let (mut work, rest_report) = if rest {
-        pose::rest(&work, &bones, standard)?
+        pose::rest(&work, &bones, protocol)?
     } else {
         let skipped = Rest {
-            name: standard.rest.name.clone(),
+            name: protocol.rest.name.clone(),
             ..Rest::default()
         };
         (work, skipped)
@@ -150,7 +150,7 @@ pub fn annotate_raw(
     .map(|(name, counts)| (name.to_owned(), counts))
     .collect();
     let annotation = Annotation {
-        standard: standard.version,
+        protocol: protocol.version,
         source: chosen,
         summary,
         joints: joint_items,
@@ -266,8 +266,8 @@ fn place_landmarks(
     renamed: &BTreeMap<SemanticPath, SemanticPath>,
     bones: &BTreeMap<String, String>,
 ) -> Vec<Item> {
-    let standard = standard();
-    let mut marks = landmarks::Landmarks::new(work, bones, standard);
+    let protocol = protocol();
+    let mut marks = landmarks::Landmarks::new(work, bones, protocol);
     let mut by_role: BTreeMap<&str, Vec<landmarks::Group>> = BTreeMap::new();
     for found in classified {
         let Some(role) = &found.role else { continue };
@@ -314,10 +314,10 @@ fn part_items(
         .collect()
 }
 
-fn midline(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &kata_model::standard::Standard) -> f32 {
+fn midline(tree: &PartTree, bones: &BTreeMap<String, String>, protocol: &kata_model::protocol::Protocol) -> f32 {
     let Some(skeleton) = &tree.skeleton else { return 0.0 };
     let positions = joint_positions(skeleton);
-    let root = standard.skeleton.joints.iter().find(|joint| joint.parent.is_none());
+    let root = protocol.skeleton.joints.iter().find(|joint| joint.parent.is_none());
     root.and_then(|root| bones.get(&root.name))
         .and_then(|joint| skeleton.index(joint))
         .map_or(0.0, |joint| positions[joint].x)
@@ -326,11 +326,11 @@ fn midline(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &kata_mo
 fn paths(
     classified: &[roles::Classified],
     tree: &PartTree,
-    standard: &kata_model::standard::Standard,
+    protocol: &kata_model::protocol::Protocol,
 ) -> Result<BTreeMap<SemanticPath, SemanticPath>, Error> {
     let mut groups: BTreeMap<String, Vec<&roles::Classified>> = BTreeMap::new();
     for found in classified {
-        groups.entry(found.path(standard)).or_default().push(found);
+        groups.entry(found.path(protocol)).or_default().push(found);
     }
     let mut renamed = BTreeMap::new();
     for (base, mut members) in groups {

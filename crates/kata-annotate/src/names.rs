@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
+use kata_model::protocol::Protocol;
 use kata_model::source::SourceMap;
-use kata_model::standard::Standard;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
@@ -111,10 +111,10 @@ fn side_pattern(tokens: &[String]) -> String {
 }
 
 impl Matcher {
-    pub fn new(map: &SourceMap, standard: &Standard) -> Result<Self, Error> {
+    pub fn new(map: &SourceMap, protocol: &Protocol) -> Result<Self, Error> {
         let expand = |key: &str, aliases: &[String]| -> Result<Vec<(String, Vec<Regex>)>, Error> {
             if !key.contains("{S}") {
-                let tokens = standard.side_segment(key).and_then(|segment| map.sides.get(segment));
+                let tokens = protocol.side_segment(key).and_then(|segment| map.sides.get(segment));
                 let regexes = aliases
                     .iter()
                     .map(|alias| {

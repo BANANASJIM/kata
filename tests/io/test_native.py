@@ -289,7 +289,7 @@ def test_save_rejects_non_finite_recipe_arguments(tmp_path: Path) -> None:
         writes={"out": "M"},
         parameters={"by": float("nan")},
     )
-    bad_recipe = core_recipe.Recipe(standard=1, entries=(bad_step,))
+    bad_recipe = core_recipe.Recipe(attributes=1, protocol=1, entries=(bad_step,))
     with pytest.raises(ValueError, match="JSON compliant"):
         native.write(tmp_path / "bad_nan", bad_recipe, Store())
 
@@ -766,7 +766,7 @@ def test_recipe_json_and_shared_content_json_use_compact_one_line_per_entry_form
     assert recipe_text.endswith("\n")
     lines = recipe_text.splitlines()
     assert len(lines) == len(c.recipe.entries) + 2
-    assert lines[0].startswith('{"standard":1,"algorithms":{')
+    assert lines[0].startswith('{"attributes":1,"protocol":1,"algorithms":{')
     assert lines[0].endswith('"entries":[')
     for line in lines[1:-1]:
         assert line.startswith('{"id":')
@@ -985,16 +985,16 @@ def test_gc_prunes_dead_entries_when_recipe_contains_use(tmp_path: Path) -> None
     assert toy.CALLS == []
 
 
-def test_native_stamp_changes_when_python_kernel_or_standard_changes(
+def test_native_stamp_changes_when_python_kernel_or_attribute_table_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pkg = tmp_path / "kata_pkg"
     (pkg / "kernels").mkdir(parents=True)
     (pkg / "core").mkdir(parents=True)
     kernel_file = pkg / "kernels" / "helper.py"
-    standard_file = pkg / "core" / "standard.json"
+    attributes_file = pkg / "core" / "attributes.json"
     kernel_file.write_text("VALUE = 1\n", encoding="utf-8")
-    standard_file.write_text('{"version": 1}\n', encoding="utf-8")
+    attributes_file.write_text('{"version": 1}\n', encoding="utf-8")
 
     monkeypatch.setattr(native, "_PACKAGE_ROOT", pkg)
     native._native_stamp.cache_clear()  # noqa: SLF001
@@ -1020,8 +1020,8 @@ def test_native_stamp_changes_when_python_kernel_or_standard_changes(
         assert toy.xs(reopened["M"]) == [0.8, 10.8]
         assert toy.CALLS == ["bind", "follow", "shift"]
 
-        # Editing standard.json also invalidates the cache stamp.
-        standard_file.write_text('{"version": 2}\n', encoding="utf-8")
+        # Editing attributes.json also invalidates the cache stamp.
+        attributes_file.write_text('{"version": 2}\n', encoding="utf-8")
         native._native_stamp.cache_clear()  # noqa: SLF001
         stamp_v3 = native._native_stamp()  # noqa: SLF001
         assert stamp_v3 not in (stamp_v1, stamp_v2)

@@ -5,15 +5,27 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
+import kata
+from kata import _kata
+from kata.algorithms import expression, face, layer
 from kata.core import material_schema, packing, standard
 from kata.io.export import common as export_common
+from tests.algorithms.test_face import EYES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VIEW_MATERIAL_DIR = REPO_ROOT / "crates" / "kata-view" / "src" / "material"
 VIEW_RECIPE_RS = REPO_ROOT / "crates" / "kata-view" / "src" / "recipe.rs"
 HYBRID_SHADING_JSON = REPO_ROOT / "assets" / "shading" / "hybrid.json"
-ASSETS_STANDARD_JSON = REPO_ROOT / "assets" / "standard.json"
+ATTRIBUTES_JSON = REPO_ROOT / "python" / "kata" / "core" / "attributes.json"
+PROTOCOL_JSON = REPO_ROOT / "assets" / "protocol.json"
+HEURISTICS_JSON = REPO_ROOT / "assets" / "reference_heuristics.json"
+
+
+def _load(path: Path) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return data
 
 
 def _camel_to_snake(name: str) -> str:
@@ -111,15 +123,9 @@ BAKE_RS = REPO_ROOT / "crates" / "kata-kernel" / "src" / "bake.rs"
 
 
 def test_single_canonical_attribute_standard_ssot() -> None:
-    # `assets/standard.json` holds domain/character standards only — zero duplicate attribute table.
-    assets_standard = json.loads(ASSETS_STANDARD_JSON.read_text(encoding="utf-8"))
-    assert "attributes" not in assets_standard, (
-        "assets/standard.json must not duplicate attribute specs; python/kata/core/standard.json is the single SSOT"
-    )
-
-    # Rust embeds `python/kata/core/standard.json` directly instead of maintaining a second table.
+    # Rust embeds `python/kata/core/attributes.json` directly instead of maintaining a second table.
     model_standard_src = MODEL_STANDARD_RS.read_text(encoding="utf-8")
-    assert 'include_str!("../../../python/kata/core/standard.json")' in model_standard_src
+    assert 'include_str!("../../../python/kata/core/attributes.json")' in model_standard_src
 
     # Vector transform loops in Rust read metadata from the single standard rather than hardcoded name lists.
     for path in (CARRY_RS, BAKE_RS):
@@ -129,7 +135,7 @@ def test_single_canonical_attribute_standard_ssot() -> None:
         assert '"outline_normal"' not in src, f"{path} must not hardcode vector attribute name lists"
         assert '"shading_normal"' not in src, f"{path} must not hardcode vector attribute name lists"
 
-    # Every native packing field must be registered in `python/kata/core/standard.json`.
+    # Every native packing field must be registered in `python/kata/core/attributes.json`.
     for element, col_name in packing.FIELDS:
         assert col_name in standard.GEOMETRY[element], (element, col_name)
 
@@ -148,3 +154,51 @@ def test_single_canonical_attribute_standard_ssot() -> None:
     assert standard.GEOMETRY["corner"]["normal"]["transform"] == "normal"
     assert standard.GEOMETRY["corner"]["shading_normal"]["transform"] == "normal"
     assert standard.GEOMETRY["corner"]["tangent"]["transform"] == "tangent"
+
+
+def test_schema_protocol_and_heuristics_are_separate_files(tmp_path: Path) -> None:
+    files = [*(REPO_ROOT / "assets").rglob("*.json"), *(REPO_ROOT / "python" / "kata").rglob("*.json")]
+    names = [path.name for path in files]
+    assert sorted(names) == sorted(set(names))
+    assert "standard.json" not in names
+
+    attributes, protocol, heuristics = _load(ATTRIBUTES_JSON), _load(PROTOCOL_JSON), _load(HEURISTICS_JSON)
+    assert attributes.keys() == {"version", "geometry", "skeleton"}
+    assert heuristics.keys() == {"inference", "geometry", "anatomy"}
+    assert not {"inference", "geometry", "anatomy"} & protocol.keys()
+
+    recipe = kata.Character(kata.Library(tmp_path)).recipe
+    assert (recipe.attributes, recipe.protocol) == (attributes["version"], protocol["version"])
+
+
+def test_native_extension_embeds_protocol_and_heuristics() -> None:
+    # The disk cache stamp hashes the extension binary, so it covers these files only while they are embedded in it.
+    binary = Path(_kata.__file__).read_bytes()
+    for path in (PROTOCOL_JSON, HEURISTICS_JSON):
+        assert path.read_bytes() in binary, f"{path.name} is not embedded in the native extension"
+
+
+def test_built_in_morphs_are_registered() -> None:
+    protocol = _load(PROTOCOL_JSON)
+    internal = protocol["internal_morphs"]
+    names = {name for group in protocol["expressions"]["controls"].values() for name in group} | set(internal["names"])
+    prefixes = tuple(f"{prefix}." for prefix in internal["prefixes"])
+
+    head, _ = face.head_surface(design={"version": face.head_spec()["version"]})
+    # A white that turns with the globe also gets the retract and yaw morphs.
+    moving_white = {**EYES, "anatomy": None}
+    parts = []
+    for design in (EYES, moving_white):
+        rigged, _ = face.eye_rig(head, design=design)
+        layers, _ = face.eye_layers(**rigged, design=design)
+        parts += [rigged["face"], *layers.values()]
+    triangle = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    lift = [[0, 0, 1]] * 3
+    parts.append(expression.expression_bind(triangle, iterations=1, controls={"lift": {"offsets": lift}})[0])
+    parts.append(layer.layer_transfer(triangle, triangle, responses={"lift": lift}))
+
+    emitted = {name.removeprefix(packing.MORPH) for g in parts for name in g.point if name.startswith(packing.MORPH)}
+    assert {"eye.blink_arc", "eye.lower_lift", "eye.yaw_sin.L", "retract.L"} <= emitted
+    assert {"expression.lift", "response.lift"} <= emitted
+    unregistered = {name for name in emitted if name not in names and not name.startswith(prefixes)}
+    assert not unregistered, "register these in assets/protocol.json as controls or internal_morphs"

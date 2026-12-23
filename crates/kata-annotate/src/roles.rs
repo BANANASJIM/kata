@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
+use kata_model::heuristics::inference;
+use kata_model::protocol::Protocol;
 use kata_model::source::SourceMap;
-use kata_model::standard::Standard;
 use kata_model::within;
 use kata_model::{Column, Mesh, PartTree, SemanticPath, Skeleton};
 
@@ -21,18 +22,18 @@ pub struct Classified {
 }
 
 impl Classified {
-    pub fn path(&self, standard: &Standard) -> String {
+    pub fn path(&self, protocol: &Protocol) -> String {
         let Some(role) = &self.role else {
             return format!(
                 "{}.{}",
-                standard.skeleton.unmapped,
+                protocol.skeleton.unmapped,
                 self.from.as_str().replace('.', "_")
             );
         };
         if self.status == Status::Authored {
             return self.from.to_string();
         }
-        let sided = standard.parts.get(role).is_some_and(|kind| kind.sided);
+        let sided = protocol.parts.get(role).is_some_and(|kind| kind.sided);
         [
             Some(role.as_str()),
             self.side.as_deref().filter(|_| sided),
@@ -46,7 +47,7 @@ impl Classified {
 }
 
 pub struct Context<'a> {
-    pub standard: &'a Standard,
+    pub protocol: &'a Protocol,
     pub map: &'a SourceMap,
     pub matcher: &'a Matcher,
     pub joints: Option<&'a Joints>,
@@ -84,8 +85,8 @@ fn share_of(shares: &BTreeMap<String, f32>, classes: &[String]) -> f32 {
     classes.iter().filter_map(|class| shares.get(class)).sum()
 }
 
-fn authored_role<'a>(path: &SemanticPath, standard: &'a Standard) -> Option<&'a str> {
-    standard
+fn authored_role<'a>(path: &SemanticPath, protocol: &'a Protocol) -> Option<&'a str> {
+    protocol
         .parts
         .iter()
         .filter(|(role, kind)| {
@@ -94,7 +95,7 @@ fn authored_role<'a>(path: &SemanticPath, standard: &'a Standard) -> Option<&'a 
             };
             let mut segments = rest.split('.').skip(1).peekable();
             if kind.sided {
-                segments.next_if(|segment| standard.skeleton.sides.contains_key(*segment));
+                segments.next_if(|segment| protocol.skeleton.sides.contains_key(*segment));
             }
             segments.next_if(|segment| kind.slots.iter().any(|slot| slot == segment));
             segments.next_if(|segment| segment.chars().all(|c| c.is_ascii_digit()));
@@ -121,8 +122,8 @@ fn describe(shares: &BTreeMap<String, f32>) -> String {
 
 impl Context<'_> {
     pub fn classify(&self, tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Classified {
-        let standard = self.standard;
-        let inference = &standard.inference;
+        let protocol = self.protocol;
+        let inference = inference();
         let dominant = dominant(mesh);
         let shares = match (self.joints, &dominant) {
             (Some(joints), Some(dominant)) => shares(&joints.classes, dominant),
@@ -140,7 +141,7 @@ impl Context<'_> {
             evidence: Vec::new(),
             regions: BTreeMap::new(),
         };
-        if let Some(role) = authored_role(path, standard) {
+        if let Some(role) = authored_role(path, protocol) {
             found.role = Some(role.to_owned());
             found.status = Status::Authored;
             found.confidence = 1.0;
@@ -156,7 +157,7 @@ impl Context<'_> {
                 .map
                 .parts
                 .iter()
-                .filter(|rule| standard.parts.contains_key(&rule.role))
+                .filter(|rule| protocol.parts.contains_key(&rule.role))
                 .filter(|rule| rule.tokens.iter().any(|token| matches(token, &tokens)))
                 .fold(None, |best: Option<&kata_model::source::PartRule>, rule| match best {
                     Some(best) if best.weight >= rule.weight => Some(best),
@@ -169,7 +170,7 @@ impl Context<'_> {
                     .find(|token| matches(token, &tokens))
                     .cloned()
                     .unwrap_or_default();
-                let accepted = share_of(&shares, &standard.parts[&rule.role].accepts);
+                let accepted = share_of(&shares, &protocol.parts[&rule.role].accepts);
                 if skinned && accepted < inference.name_rejected_below {
                     evidence.insert(
                         0,
@@ -188,7 +189,7 @@ impl Context<'_> {
                 }
             }
             if found.role.is_none() {
-                let best = standard
+                let best = protocol
                     .parts
                     .iter()
                     .filter(|(_, kind)| !kind.classes.is_empty())
@@ -218,14 +219,14 @@ impl Context<'_> {
     }
 
     fn slot(&self, role: &str, tokens: &[String]) -> Option<String> {
-        let allowed = &self.standard.parts.get(role)?.slots;
+        let allowed = &self.protocol.parts.get(role)?.slots;
         self.map.slots.get(role)?.iter().find_map(|(slot, words)| {
             (allowed.contains(slot) && words.iter().any(|word| matches(word, tokens))).then(|| slot.clone())
         })
     }
 
     fn place(&self, tree: &PartTree, found: &mut Classified, mesh: &Mesh, dominant: Option<&[usize]>, role: &str) {
-        let kind = &self.standard.parts[role];
+        let kind = &self.protocol.parts[role];
         if kind.sided && found.status != Status::Authored {
             self.sides(found, mesh);
         }
@@ -233,10 +234,10 @@ impl Context<'_> {
             (kind.regions, dominant, self.joints, &tree.skeleton)
         {
             found.regions.extend(regions(
-                self.standard,
+                self.protocol,
                 skeleton,
                 joints,
-                &self.standard.regions,
+                &self.protocol.regions,
                 mesh,
                 dominant,
             ));
@@ -247,7 +248,7 @@ impl Context<'_> {
 
 impl Context<'_> {
     fn sides(&self, found: &mut Classified, mesh: &Mesh) {
-        let sides = &self.standard.skeleton.sides;
+        let sides = &self.protocol.skeleton.sides;
         let mut faces: BTreeMap<&str, Vec<u32>> = sides.keys().map(|side| (side.as_str(), Vec::new())).collect();
         for face in 0..mesh.indices.len() {
             let offset = centroid(mesh, face)[0] - self.midline;
@@ -268,7 +269,7 @@ impl Context<'_> {
         #[allow(clippy::cast_precision_loss)]
         let whole = faces
             .iter()
-            .find(|(_, list)| list.len() as f32 / total >= self.standard.inference.one_side);
+            .find(|(_, list)| list.len() as f32 / total >= inference().one_side);
         if let Some((side, _)) = whole {
             found.side = Some((*side).to_owned());
             return;
@@ -284,7 +285,7 @@ impl Context<'_> {
                 evidence: Vec::new(),
                 regions: BTreeMap::new(),
             }
-            .path(self.standard);
+            .path(self.protocol);
             found.regions.insert(name, list.into());
         }
     }
@@ -300,7 +301,7 @@ fn centroid(mesh: &Mesh, face: usize) -> [f32; 3] {
 }
 
 fn regions(
-    standard: &Standard,
+    protocol: &Protocol,
     skeleton: &Skeleton,
     joints: &Joints,
     groups: &BTreeMap<String, Vec<String>>,
@@ -316,7 +317,7 @@ fn regions(
             .chain(skeleton.ancestors(joint))
             .find_map(|joint| {
                 let name = joints.standard[joint].as_deref()?;
-                standard.joint(name).and_then(|_| group_of.get(name).copied())
+                protocol.joint(name).and_then(|_| group_of.get(name).copied())
             })
     };
     let vertex_group: Vec<Option<&str>> = dominant.iter().map(|&joint| humanoid(joint)).collect();
@@ -344,7 +345,7 @@ fn regions(
         .filter(|(_, faces)| {
             #[allow(clippy::cast_precision_loss)]
             let share = faces.len() as f32 / total;
-            share >= standard.inference.region_min_faces
+            share >= inference().region_min_faces
         })
         .map(|(group, faces)| (group.to_owned(), faces.into()))
         .collect()
