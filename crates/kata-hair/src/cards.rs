@@ -56,7 +56,6 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
             start: None,
             start_vertex_idx: 1,
             strip_groups: alloc_strip_groups(&mut builder, &buckets),
-            detach_width_blend: None,
         };
         sweep_segment(&ctx, &mut builder, si, &state, &mut totals);
     }

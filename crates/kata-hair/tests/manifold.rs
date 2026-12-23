@@ -113,6 +113,8 @@ fn closed_sections_and_all_tips_are_watertight_manifold() {
                 uv_density: "area".into(),
                 uv_slots: 8,
                 cap_roots: true,
+                release_aspect: 1.0,
+                release_rings: 4,
             };
             let (mesh, rep) = cards(&curves, &spec).expect("cards");
             assert!(rep.polygons > 0);
@@ -149,6 +151,8 @@ fn bifurcation_and_trifurcation_are_watertight_manifold() {
                 uv_density: "area".into(),
                 uv_slots: 8,
                 cap_roots: true,
+                release_aspect: 1.0,
+                release_rings: 4,
             };
             let (mesh, rep) = cards(&curves, &spec).expect("split cards");
             assert_eq!(rep.splits, 1);
@@ -210,6 +214,8 @@ fn y_split_and_canopy_preserve_smooth_outer_normals() {
             uv_density: "area".into(),
             uv_slots: 8,
             cap_roots: true,
+            release_aspect: 1.0,
+            release_rings: 4,
         };
         let (mesh, _) = cards(&curves, &spec).expect("y_split cards");
         assert_eq!(manifold_edge_audit(&mesh), (0, 0, 0));

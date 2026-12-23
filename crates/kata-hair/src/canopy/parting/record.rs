@@ -3,8 +3,9 @@
 use super::crown::Crown;
 use super::seam::PartingLayout;
 use crate::builder::CardBuilder;
-use crate::canopy::{Shell, ShellRing};
+use crate::canopy::Shell;
 use crate::report::{Extreme, PartingRecord};
+use crate::sheet::ring::LobeRing;
 
 /// Measures the ridge, its strand intervals and the valley below the first rings.
 ///
@@ -14,7 +15,7 @@ pub fn record_parting(
     builder: &CardBuilder,
     crown: &Crown,
     parting: &PartingLayout,
-    rings_0: &[ShellRing],
+    rings_0: &[LobeRing],
     clearances: &[f64],
 ) -> PartingRecord {
     let at = |value: f64, i: usize, station: u32, column: usize| Extreme {

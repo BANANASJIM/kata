@@ -7,79 +7,14 @@ use super::crown::{Crown, MIN_SHOULDER_GAP, SHOULDER_ROWS, SHOULDER_STATIONS, Sh
 use super::seam::PartingLayout;
 use crate::blend::hermite_dome_point;
 use crate::builder::{CardBuilder, PolyCorner, map_v0};
-use crate::canopy::bridge::{RowGroups, WallRow, WallSpan, bridge_wall};
-use crate::canopy::{Shell, ShellRing, Strand};
+use crate::canopy::{Shell, Strand};
 use crate::report::Zone;
+use crate::section::Wall;
+use crate::sheet::ring::LobeRing;
 use crate::station::SampledStation;
-use crate::uv::map_u;
 
 const END_CAP_V_FRAC: f64 = 0.22;
 const END_CAP_V_GAP_FRAC: f64 = 0.06;
-
-/// Emits a zero-flip, zero-overlap monotone 2-pointer triangle strip between `top` (`v_top`) and `bot` (`v_bot > v_top`).
-///
-/// When `wrap_start` / `wrap_end` is set (shared wrapped corner between opposing parted banks), prevents emitting
-/// interior diagonals `(bot[0], top[1])` or `(bot[end_b], top[end_a - 1])` that would collide across banks.
-fn emit_monotone_strip(
-    shell: &Shell<'_>,
-    builder: &mut CardBuilder,
-    strand: &Strand,
-    (top, top_u): (&WallRow<'_>, &[f64]),
-    bot: &WallRow<'_>,
-    is_outer: bool,
-    [wrap_start, wrap_end]: [bool; 2],
-) {
-    let (bot_u, u1_range, smooth_group, first) = if is_outer {
-        (&shell.outer_u, strand.uv.uv1_outer_u, shell.outer_group, 0)
-    } else {
-        (
-            &shell.inner_u,
-            strand.uv.uv1_inner_u,
-            shell.inner_group,
-            shell.right_edge,
-        )
-    };
-    builder.set_zone(Zone::Crown, None);
-    let corner = |row: &WallRow<'_>, u_s: &[f64], idx: usize| PolyCorner {
-        point_id: row.points[idx],
-        smooth_group,
-        uv0: [map_u(strand.uv.u0_range, u_s[idx]), row.v0],
-        uv1: [map_u(u1_range, u_s[idx]), row.v1],
-        tangent_u: if is_outer { row.s } else { -row.s },
-        tangent_v: -row.t,
-        flow: [0.0, -1.0],
-    };
-    let mk_top = |idx: usize| corner(top, top_u, idx);
-    let mk_bot = |idx: usize| corner(bot, bot_u, idx);
-    let regions = &strand.root_regions;
-    let strand_id = strand.id;
-
-    let end_a = top.points.len() - 1;
-    let end_b = bot.points.len() - 1;
-    let mut a = 0_usize;
-    let mut b = 0_usize;
-    while a < end_a || b < end_b {
-        let next_a = top_u.get(a + 1).copied().unwrap_or(f64::INFINITY);
-        let next_b = bot_u.get(b + 1).copied().unwrap_or(f64::INFINITY);
-        let take_b = if b == end_b {
-            false
-        } else if wrap_start && a == 0 && b == 0 {
-            true
-        } else if wrap_end && b + 1 == end_b && a < end_a {
-            false
-        } else {
-            a == end_a || next_b <= next_a
-        };
-        builder.set_column(first + b.min(end_b - 1));
-        if take_b {
-            builder.push_tri([mk_top(a), mk_bot(b), mk_bot(b + 1)], regions, is_outer, strand_id);
-            b += 1;
-        } else {
-            builder.push_tri([mk_top(a), mk_bot(b), mk_top(a + 1)], regions, is_outer, strand_id);
-            a += 1;
-        }
-    }
-}
 
 /// The ridge points one strand owns, per wall in that wall's walking direction with their strip coordinates.
 struct RidgeSpan {
@@ -140,12 +75,12 @@ fn shoulder_rows(
     crown: &Crown,
     [left, right]: [Shoulder; 2],
     tau: [f64; 2],
-    ring: &ShellRing,
+    ring: &LobeRing,
     st: &SampledStation,
 ) -> ShoulderRows {
-    let r_idx = shell.right_edge;
+    let r_idx = shell.ctx.section.right_edge;
     let mut outer = left.outer.map(|pid| vec![pid]);
-    for (j, &u_bot) in shell.outer_u.iter().enumerate().take(r_idx).skip(1) {
+    for (j, &u_bot) in shell.ctx.wall_u[0].iter().enumerate().take(r_idx).skip(1) {
         let seam = crown.sample((tau[1] - tau[0]).mul_add(u_bot, tau[0]));
         let p_ro = builder.point(ring.outer[j]);
         for ((row, t_ring), station) in outer.iter_mut().zip(SHOULDER_ROWS).zip(SHOULDER_STATIONS) {
@@ -157,7 +92,12 @@ fn shoulder_rows(
     let mut inner = [Vec::new(), Vec::new()];
     if shell.ctx.section.closed {
         inner = right.inner.map(|pid| vec![pid]);
-        for (j, &u_bot) in shell.inner_u.iter().enumerate().take(shell.inner_edges).skip(1) {
+        for (j, &u_bot) in shell.ctx.wall_u[1]
+            .iter()
+            .enumerate()
+            .take(shell.ctx.section.wall_strips(Wall::Inner))
+            .skip(1)
+        {
             let u_o_equiv = 1.0 - u_bot;
             let seam = crown.sample((tau[1] - tau[0]).mul_add(u_o_equiv, tau[0]));
             let p_ri = builder.point(ring.inner[j]);
@@ -193,7 +133,7 @@ pub fn emit_strand_crown(
     crown: &Crown,
     parting: &PartingLayout,
     i: usize,
-    ring: &ShellRing,
+    ring: &LobeRing,
     st: &SampledStation,
     wrap: bool,
     open_end_caps: bool,
@@ -223,7 +163,7 @@ pub fn emit_strand_crown(
     // The inner strip reverses left/right relative to outer, swapping wrapped start/end ends.
     let walls = [
         (
-            true,
+            Wall::Outer,
             (&ridge.outer, &ridge.outer_u),
             [&shoulders.outer[0], &shoulders.outer[1], &ring.outer],
             row_v(uv.uv1_outer_crown_top, uv.uv1_outer_body_v[0]),
@@ -231,7 +171,7 @@ pub fn emit_strand_crown(
             [wrap && bank_start, wrap && bank_end],
         ),
         (
-            false,
+            Wall::Inner,
             (&ridge.inner, &ridge.inner_u),
             [&shoulders.inner[0], &shoulders.inner[1], &ring.inner],
             row_v(inner_v1_lo, uv.uv1_root_cap_v[1]),
@@ -239,32 +179,18 @@ pub fn emit_strand_crown(
             [wrap && bank_end, wrap && bank_start],
         ),
     ];
-    for (is_outer, (top, top_u), rows, [v1_top, v1_m0, v1_m1], v1_bot, wrap_ends) in walls {
-        if !is_outer && !shell.ctx.section.closed {
+    for (wall, (top, top_u), rows, [v1_top, v1_m0, v1_m1], v1_bot, wrap_ends) in walls {
+        if wall == Wall::Inner && !shell.ctx.section.closed {
             break;
         }
-        let row = |points, v0, v1| WallRow {
-            points,
-            groups: RowGroups::Shared(if is_outer { shell.outer_group } else { shell.inner_group }),
-            v0,
-            v1,
-            s: ring.s,
-            t: ring.t,
-        };
-        let valley = row(rows[0], v0_m0, v1_m0);
-        let shoulder = row(rows[1], v0_m1, v1_m1);
-        let base = row(rows[2], v0_bot, v1_bot);
-        let ridge_row = (&row(top, v0_top, v1_top), top_u.as_slice());
-        emit_monotone_strip(shell, builder, strand, ridge_row, &valley, is_outer, wrap_ends);
-        let span = WallSpan {
-            strand,
-            regions: &strand.root_regions,
-            is_outer,
-            zone: Zone::Crown,
-            events: [None; 2],
-        };
-        bridge_wall(shell, builder, &span, &valley, &shoulder);
-        bridge_wall(shell, builder, &span, &shoulder, &base);
+        let wall_u = shell.ctx.wall_u[wall as usize].as_slice();
+        let row = |points, u_s, v0, v1| shell.crown_row(strand, wall, ring, points, u_s, [v0, v1]);
+        let valley = row(rows[0], wall_u, v0_m0, v1_m0);
+        let shoulder = row(rows[1], wall_u, v0_m1, v1_m1);
+        let span = shell.crown_span(strand, wall);
+        span.zip(builder, &row(top, top_u.as_slice(), v0_top, v1_top), &valley, wrap_ends);
+        span.bridge(builder, &valley, &shoulder);
+        span.bridge(builder, &shoulder, &row(rows[2], wall_u, v0_bot, v1_bot));
     }
 }
 

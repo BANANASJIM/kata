@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::section::{SectionProfile, TipMode};
 
+/// Bounds the face count of one release.
+const MAX_RELEASE_RINGS: usize = 64;
+
 const fn default_split_u() -> f64 {
     0.30
 }
@@ -42,6 +45,12 @@ pub fn default_uv_density() -> String {
 pub const fn default_uv_slots() -> usize {
     8
 }
+const fn default_release_aspect() -> f64 {
+    1.0
+}
+const fn default_release_rings() -> usize {
+    4
+}
 
 /// Parameters for [`cards`](crate::cards).
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -71,6 +80,12 @@ pub struct CardsSpec {
     pub uv_slots: usize,
     #[serde(default = "default_true")]
     pub cap_roots: bool,
+    /// Length over which neighbors separate, as a multiple of the distance between their centers.
+    #[serde(default = "default_release_aspect")]
+    pub release_aspect: f64,
+    /// Rings emitted along that length.
+    #[serde(default = "default_release_rings")]
+    pub release_rings: usize,
 }
 
 /// Parameters for [`canopy`](crate::canopy()).
@@ -123,6 +138,12 @@ pub struct CanopySpec {
     pub uv_slots: usize,
     #[serde(default = "default_true")]
     pub cap_roots: bool,
+    /// Length over which neighbors separate, as a multiple of the distance between their centers.
+    #[serde(default = "default_release_aspect")]
+    pub release_aspect: f64,
+    /// Rings emitted along that length.
+    #[serde(default = "default_release_rings")]
+    pub release_rings: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,6 +210,12 @@ impl CardsSpec {
         if self.uv_slots == 0 {
             return Err("uv_slots must be at least 1".into());
         }
+        if !self.release_aspect.is_finite() || self.release_aspect <= 0.0 {
+            return Err("release_aspect must be finite and positive".into());
+        }
+        if !(1..=MAX_RELEASE_RINGS).contains(&self.release_rings) {
+            return Err(format!("release_rings must be in [1, {MAX_RELEASE_RINGS}]"));
+        }
         Ok(resolved)
     }
 }
@@ -209,6 +236,8 @@ impl CanopySpec {
             uv_density: self.uv_density.clone(),
             uv_slots: self.uv_slots,
             cap_roots: self.cap_roots,
+            release_aspect: self.release_aspect,
+            release_rings: self.release_rings,
         }
     }
 }

@@ -8,42 +8,42 @@ use blake2::digest::consts::U16;
 use blake2::{Blake2b, Digest};
 use kata_model::{Mesh, Values};
 
-/// `[points, corners, faces, attributes]` digests of each fixture, taken on `main@03aca78`.
+/// `[points, corners, faces, attributes]` digests of each fixture.
 const GOLDEN: [(&str, [&str; 4]); 8] = [
     (
         "f1",
         [
-            "0dca5acb37fcf491a61210939ed19398",
-            "dfbc43beca667c2fd88206ac45f96b5b",
-            "83e0597a6d183ea9ea2f6fb4cf184873",
-            "55994f7eaae91f93d40529e8932e6d51",
+            "b9f219538c4bbf04300d1b81145b887d",
+            "7ba14654062d378158b433a80e34fafe",
+            "3d69ae920bc85548625a052cf0e25a46",
+            "392ab63125c656d22ea8e6fccac928d3",
         ],
     ),
     (
         "f2",
         [
-            "9266cb80ada2ff72f83e94113aca85a7",
-            "678f6964e908512819deee8325f98842",
-            "2ec79cda88e92c4adb5dcdabc2761925",
-            "d6191395f8dec7be0dbc6dd3524e6b49",
+            "557f2916345e526f0483ca1089f9e1ea",
+            "ec93437be12a8b772593d639d0322c7f",
+            "e8160cd47d84a72cc6f0ff85c74c6205",
+            "1e581fc50312f95d89458e606204b3cf",
         ],
     ),
     (
         "f3",
         [
-            "1f460e7b9ba0023fbea8c37675bfe0fd",
-            "1c6a6cc29caa623fad26b7792a621991",
-            "389ad7431a79ac31b0bef1416aa4fcc0",
-            "201a498aa6765edb985acfacd7c5f023",
+            "bcc2f88b7e9ef35d835a081c43581ab2",
+            "16eaa9c776ecc648dd40200f19e5a4ca",
+            "7d92a2c40aca76042ecf11de8d09fe70",
+            "98b315c22a4206bc456b426d128ebc9c",
         ],
     ),
     (
         "f4",
         [
-            "c9d8cbbc3f48e731f68cd7ce7b0e232d",
-            "9631e28498c6f6fb8a5e23b2f49c3f42",
-            "49f20f08d74e2b3718db9d5febebc337",
-            "7b7effe8a5d87310811c764f76289bce",
+            "c785f4498d8277ec4efd96e37aa4d34d",
+            "479d8f8e901adec9e2572a66767e422f",
+            "60273b16fcf38430914ffb1a4793640c",
+            "a2a1eba9c17b90f5c29b9bcfdf33a58f",
         ],
     ),
     (
@@ -67,19 +67,19 @@ const GOLDEN: [(&str, [&str; 4]); 8] = [
     (
         "f7",
         [
-            "1533dc23a3c4ac7f8557525ebf74c898",
-            "c2787ffdca53d60684aa0700d7e77341",
-            "83e0597a6d183ea9ea2f6fb4cf184873",
-            "83ac20dca8370c28926be26822d8b7ef",
+            "30d58fa5ed82ca07585ff0ab97bec5b3",
+            "ca57cfd766088f4bf93bcb8f7a3b4692",
+            "3d69ae920bc85548625a052cf0e25a46",
+            "fc688f18623f3433be4cd0963addd81f",
         ],
     ),
     (
         "f1_arched",
         [
-            "8ddff447010e2f81f6a066f52ecfaeb0",
-            "ee27044a35e0054d4da27453ae3766fd",
-            "3288a2c588afb4fefc034f7e1ef5fb9b",
-            "caaa0e4232052925fea0279f3751ee2e",
+            "520888f0e38ff982f264061daa00ea87",
+            "2baf0f3db52f2be36b73733c6bb7ece7",
+            "3a8033c7df38d7c4ea3c1664b65f7154",
+            "c4b17dd1d5bce2bbb2b7b1b9431560c7",
         ],
     ),
 ];

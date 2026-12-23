@@ -24,7 +24,7 @@ pub enum Zone {
     Crown,
     /// Fan from a parent ring to its children's merged ring.
     ForkStitch,
-    /// The interval in which neighbors separate, at a canopy seam or a fork.
+    /// The rings over which neighbors separate, below a canopy seam or a fork, with the side walls of the cleft.
     Release,
     RootCap,
     Tip,
@@ -90,7 +90,7 @@ pub struct SeamRecord {
     pub split_u: f64,
     pub release_end_u: f64,
     pub release_len_m: f64,
-    /// Whether the guides are too short for the full release; the one-interval release always fits.
+    /// Whether the guides are too short for the full `release_aspect`.
     pub release_clamped: bool,
     pub rings_in_release: u32,
     /// Signed transverse distance between the two free rims at `release_end_u`; negative where they overlap.

@@ -10,6 +10,7 @@ mod cards;
 mod diag;
 mod fork;
 mod report;
+mod sheet;
 mod spec;
 mod station;
 mod sweep;

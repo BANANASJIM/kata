@@ -5,7 +5,9 @@ use glam::DVec3;
 use super::seam::PartingLayout;
 use crate::blend::hermite_dome_point;
 use crate::builder::CardBuilder;
-use crate::canopy::{Shell, ShellRing};
+use crate::canopy::Shell;
+use crate::section::Wall;
+use crate::sheet::ring::LobeRing;
 use crate::spec::CanopySpec;
 use crate::station::{SampledStation, avg_morphs, avg_root_uv};
 
@@ -119,7 +121,7 @@ impl Crown {
         shell: &Shell<'_>,
         builder: &mut CardBuilder,
         parting: &PartingLayout,
-        rings_0: &[ShellRing],
+        rings_0: &[LobeRing],
         stations_0: &[SampledStation],
         spec: &CanopySpec,
         root_flute_avg: f64,
@@ -143,7 +145,7 @@ impl Crown {
         };
         let front_anchor = builder.point(rings_0[0].outer[0]);
         builder.begin_ring(0);
-        let back_anchor = builder.point(rings_0[n_r - 1].outer[shell.right_edge]);
+        let back_anchor = builder.point(rings_0[n_r - 1].outer[shell.ctx.section.right_edge]);
 
         for (p, &t) in crown.tau.iter().enumerate() {
             let (mut q_pos, t_seam, seam_nrm) = parting.polyline.sample(t);
@@ -229,7 +231,7 @@ impl Crown {
         shell: &Shell<'_>,
         builder: &mut CardBuilder,
         parting: &PartingLayout,
-        rings_0: &[ShellRing],
+        rings_0: &[LobeRing],
         stations_0: &[SampledStation],
         wrap: bool,
     ) {
@@ -280,7 +282,7 @@ impl Crown {
                 } else {
                     ridge.outer
                 };
-                let to = builder.point(rings_0[i].outer[side * shell.right_edge]);
+                let to = builder.point(rings_0[i].outer[side * shell.ctx.section.right_edge]);
                 builder.set_active_root_uv(ridge.root_uv);
                 let rim = [0, 1].map(|row| {
                     let pos = hermite_dome_point(from, ridge.normal, to, stations_0[i].r, SHOULDER_ROWS[row]);
@@ -299,13 +301,14 @@ fn alloc_shoulder(
     shell: &Shell<'_>,
     builder: &mut CardBuilder,
     ridge: &RidgePoint,
-    ring: &ShellRing,
+    ring: &LobeRing,
     side: usize,
     normal: DVec3,
     morphs: &[[f32; 3]],
 ) -> Shoulder {
-    let ring_outer = builder.point(ring.outer[side * shell.right_edge]);
-    let ring_inner = (shell.ctx.section.closed).then(|| builder.point(ring.inner[(1 - side) * shell.inner_edges]));
+    let ring_outer = builder.point(ring.outer[side * shell.ctx.section.right_edge]);
+    let ring_inner = (shell.ctx.section.closed)
+        .then(|| builder.point(ring.inner[(1 - side) * shell.ctx.section.wall_strips(Wall::Inner)]));
     let mut shoulder = Shoulder::default();
     let n_mid = (ridge.normal + normal).try_normalize().unwrap_or(ridge.normal);
     let min_gap = MIN_SHOULDER_GAP * ridge.hth;

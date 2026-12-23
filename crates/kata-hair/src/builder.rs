@@ -87,17 +87,6 @@ pub struct PolyCorner {
     pub flow: [f32; 2],
 }
 
-/// One ring edge of a longitudinal strip quad: two neighboring points that share V, smooth group and frame.
-#[derive(Clone, Copy, Debug)]
-pub struct StripEdge {
-    pub points: [u64; 2],
-    pub smooth_group: u32,
-    pub v0: f32,
-    pub v1: f32,
-    pub s: DVec3,
-    pub t: DVec3,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct PolyFace {
     pub(crate) corners: Vec<PolyCorner>,
@@ -354,35 +343,6 @@ impl CardBuilder {
         });
     }
 
-    /// Emits the quad between ring edges `top` and `bottom`, whose points run along increasing `u0` and `u1`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn push_strip_quad(
-        &mut self,
-        top: &StripEdge,
-        bottom: &StripEdge,
-        u0: [f32; 2],
-        u1: [f32; 2],
-        regions: &[usize],
-        is_outer: bool,
-        strand_index: i32,
-    ) {
-        let corner = |edge: &StripEdge, side: usize| PolyCorner {
-            point_id: edge.points[side],
-            smooth_group: edge.smooth_group,
-            uv0: [u0[side], edge.v0],
-            uv1: [u1[side], edge.v1],
-            tangent_u: if is_outer { edge.s } else { -edge.s },
-            tangent_v: -edge.t,
-            flow: [0.0, -1.0],
-        };
-        self.push_quad(
-            [corner(top, 0), corner(bottom, 0), corner(bottom, 1), corner(top, 1)],
-            regions,
-            is_outer,
-            strand_index,
-        );
-    }
-
     /// Emits one closed/open ring of topological point IDs at a station frame with uniform morph delta.
     #[allow(clippy::too_many_arguments)]
     pub fn emit_ring(
@@ -396,37 +356,9 @@ impl CardBuilder {
         curve_u: f64,
         morphs: &[[f32; 3]],
     ) -> Vec<u64> {
-        self.emit_ring_asymmetric(
-            section,
-            center,
-            binormal,
-            normal,
-            half_width,
-            half_width,
-            half_thickness,
-            curve_u,
-            morphs,
-        )
-    }
-
-    /// Emits one closed/open ring with independent left (`x < 0`) and right (`x >= 0`) half-widths.
-    #[allow(clippy::too_many_arguments)]
-    pub fn emit_ring_asymmetric(
-        &mut self,
-        section: &SectionProfile,
-        center: DVec3,
-        binormal: DVec3,
-        normal: DVec3,
-        left_half_width: f64,
-        right_half_width: f64,
-        half_thickness: f64,
-        curve_u: f64,
-        morphs: &[[f32; 3]],
-    ) -> Vec<u64> {
         let mut ids = Vec::with_capacity(section.vertices.len());
         for pv in &section.vertices {
-            let hw = if pv.x < 0.0 { left_half_width } else { right_half_width };
-            let p = center + binormal * (pv.x * hw) + normal * (pv.y * half_thickness);
+            let p = center + binormal * (pv.x * half_width) + normal * (pv.y * half_thickness);
             ids.push(self.alloc_point(p, curve_u, morphs));
         }
         ids

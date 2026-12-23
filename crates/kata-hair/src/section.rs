@@ -28,6 +28,13 @@ const fn pv(x: f64, y: f64, u_s: f64, is_outer: bool, crease: bool) -> ProfileVe
     }
 }
 
+/// The outer wall runs from the left to the right rim, the inner wall back from right to left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wall {
+    Outer = 0,
+    Inner = 1,
+}
+
 /// Resolved cross-section profile.
 #[derive(Clone, Debug)]
 pub struct SectionProfile {
@@ -419,6 +426,48 @@ impl SectionProfile {
             self.vertices.len()
         } else {
             self.vertices.len() - 1
+        }
+    }
+
+    /// Number of longitudinal strips on one wall of a closed section, or on the only wall of an open one.
+    #[must_use]
+    pub const fn wall_strips(&self, wall: Wall) -> usize {
+        match wall {
+            Wall::Outer => self.right_edge,
+            Wall::Inner => self.vertices.len() - self.right_edge,
+        }
+    }
+
+    /// Section vertex at step `k` along a wall.
+    #[must_use]
+    pub const fn wall_vertex(&self, wall: Wall, k: usize) -> usize {
+        match wall {
+            Wall::Outer => k,
+            Wall::Inner => (self.right_edge + k) % self.vertices.len(),
+        }
+    }
+
+    /// Strip coordinate of every wall vertex, growing from 0 to 1 along the wall's walking direction.
+    #[must_use]
+    pub fn wall_u(&self, wall: Wall) -> Vec<f64> {
+        (0..=self.wall_strips(wall))
+            .map(|k| {
+                let u_s = self.vertices[self.wall_vertex(wall, k)].u_s;
+                if wall == Wall::Outer { u_s } else { 1.0 - u_s }
+            })
+            .collect()
+    }
+
+    /// Transverse position of vertex `j` between the left rim at -1 and the right rim at 1.
+    #[must_use]
+    pub fn lateral(&self, j: usize) -> f64 {
+        let (left, right) = (self.vertices[0].x, self.vertices[self.right_edge].x);
+        if j == 0 {
+            -1.0
+        } else if j == self.right_edge {
+            1.0
+        } else {
+            (2.0f64.mul_add(self.vertices[j].x, -(left + right)) / (right - left)).clamp(-1.0, 1.0)
         }
     }
 

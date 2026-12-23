@@ -1,88 +1,98 @@
-//! Curve parameters at which the shell emits its rings.
+//! Curve parameters at which the shell emits its rings, and when its seams open.
 
+use crate::sheet::opening::SeamSchedule;
+use crate::station::sample_segment;
 use crate::sweep::SweepContext;
 
-/// Builds the strictly increasing canopy station grid covering `0.0`, curve stations, seam detach levels,
-/// and lock-start stations right after each detach level.
-pub fn build_canopy_u_grid(
+/// `split_u` levels closer than this open together.
+const LEVEL_TOLERANCE: f64 = 1e-3;
+/// Largest share of the guide below a seam that its release may take.
+const MAX_RELEASE_SHARE: f64 = 0.9;
+
+/// Snaps every seam to the first of the levels it nearly shares.
+fn snap_levels(seam_split_u: &[f64]) -> Vec<f64> {
+    let mut sorted = seam_split_u.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let mut levels: Vec<f64> = Vec::new();
+    for u in sorted {
+        if levels.last().is_none_or(|&level| u - level > LEVEL_TOLERANCE) {
+            levels.push(u);
+        }
+    }
+    let level_of = |u: f64| levels.iter().rev().copied().find(|&level| level <= u).unwrap_or(u);
+    seam_split_u.iter().map(|&u| level_of(u)).collect()
+}
+
+/// Opening of the seam between two root segments: as long as their centers are apart, times `release_aspect`.
+fn seam_schedule(ctx: &SweepContext<'_>, segments: [usize; 2], u_start: f64, flute: Vec<f64>) -> SeamSchedule {
+    let [left, right] = segments.map(|segment| sample_segment(ctx, segment, u_start).pos);
+    let u_limit = segments
+        .map(|segment| ctx.segment_end_u(segment))
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    let [m_left, m_right] = segments.map(|segment| ctx.metres_per_u(segment));
+    SeamSchedule::new(
+        u_start,
+        ctx.spec.release_aspect * left.distance(right),
+        f64::midpoint(m_left, m_right),
+        MAX_RELEASE_SHARE * (u_limit - u_start),
+        flute,
+    )
+}
+
+/// The ring parameters of the shell in increasing order, with the schedule of every seam.
+///
+/// `seams` lists the two root segments, the authored `split_u` and the flute profile of each one. A release that
+/// ends almost on another ring ends exactly there, so that no row of slivers appears.
+pub fn plan_shell(
     ctx: &SweepContext<'_>,
-    ordered_root_segs: &[usize],
-    seam_pairs: &[(usize, usize)],
-    seam_split_u: &[f64],
-    strand_split_u: &[f64],
-) -> (Vec<f64>, Vec<f64>) {
-    let segments = &ctx.segments;
-    let graph_u_norm = &ctx.u_norm;
-    let mut distinct_seams: Vec<f64> = Vec::new();
-    let mut snapped_seams = seam_split_u.to_vec();
-    let mut sorted_raw = if seam_split_u.is_empty() {
-        strand_split_u.to_vec()
-    } else {
-        seam_split_u.to_vec()
-    };
-    sorted_raw.sort_by(f64::total_cmp);
-    for u in sorted_raw {
-        if distinct_seams.last().is_none_or(|&prev| (u - prev).abs() > 1e-3) {
-            distinct_seams.push(u);
-        }
+    root_segs: &[usize],
+    seams: Vec<([usize; 2], f64, Vec<f64>)>,
+) -> (Vec<f64>, Vec<SeamSchedule>) {
+    let rings = ctx.spec.release_rings;
+    let levels = snap_levels(&seams.iter().map(|&(_, split_u, _)| split_u).collect::<Vec<f64>>());
+    let mut schedules: Vec<SeamSchedule> = seams
+        .into_iter()
+        .zip(&levels)
+        .map(|((segments, _, flute), &level)| seam_schedule(ctx, segments, level, flute))
+        .collect();
+    if schedules.is_empty() {
+        // Two unwelded strands: a second ring gives the crown the direction of the locks.
+        let first_vertex = root_segs.iter().map(|&s| ctx.u_norm[ctx.segments[s].vertices[1]]);
+        return (vec![0.0, 0.5 * first_vertex.fold(f64::INFINITY, f64::min)], schedules);
     }
-    for s in &mut snapped_seams {
-        if let Some(&nearest) = distinct_seams
+
+    let min_gap = schedules
+        .iter()
+        .map(|s| s.min_ring_gap(rings))
+        .fold(f64::INFINITY, f64::min);
+    let mut grid = vec![0.0];
+    grid.extend(&levels);
+    let mut by_end: Vec<usize> = (0..schedules.len()).collect();
+    by_end.sort_by(|&a, &b| schedules[b].u_end.total_cmp(&schedules[a].u_end));
+    for i in by_end {
+        let end = schedules[i].u_end;
+        let nearest = grid
             .iter()
-            .min_by(|a, b| (*a - *s).abs().total_cmp(&(*b - *s).abs()))
-        {
-            *s = nearest;
+            .copied()
+            .min_by(|a, b| (a - end).abs().total_cmp(&(b - end).abs()));
+        match nearest.filter(|&u| (u - end).abs() < min_gap && u > schedules[i].u_start) {
+            Some(u) => schedules[i].u_end = u,
+            None => grid.push(end),
         }
     }
-    let max_seam_u = distinct_seams.last().copied().unwrap_or(0.3);
-
-    // Collect mandatory stations: 0.0, each distinct seam level u_s, and an immediate lock-start u_after > u_s.
-    let mut mandatory: Vec<f64> = vec![0.0];
-    for (li, &u_s) in distinct_seams.iter().enumerate() {
-        mandatory.push(u_s);
-        let next_seam = distinct_seams.get(li + 1).copied().unwrap_or(1.0);
-        let mut min_next_vert = next_seam;
-        if seam_pairs.is_empty() {
-            for &seg_idx in ordered_root_segs {
-                let seg = &segments[seg_idx];
-                let u_end = graph_u_norm[*seg.vertices.last().unwrap_or(&seg.vertices[0])];
-                min_next_vert = min_next_vert.min(u_end);
-                if let Some(&v_next) = seg.vertices.iter().find(|&&v| graph_u_norm[v] > u_s + 2e-3) {
-                    min_next_vert = min_next_vert.min(graph_u_norm[v_next]);
-                }
-            }
-        } else {
-            for (&pair, &su) in seam_pairs.iter().zip(&snapped_seams) {
-                if (su - u_s).abs() > 1e-9 {
-                    continue;
-                }
-                for si in <[usize; 2]>::from(pair) {
-                    let seg = &segments[ordered_root_segs[si]];
-                    let u_end = graph_u_norm[*seg.vertices.last().unwrap_or(&seg.vertices[0])];
-                    min_next_vert = min_next_vert.min(u_end);
-                    // Skip intermediate curve vertices within 2e-3 of u_s so detachment never creates a micro-sliver.
-                    if let Some(&v_next) = seg.vertices.iter().find(|&&v| graph_u_norm[v] > u_s + 2e-3) {
-                        min_next_vert = min_next_vert.min(graph_u_norm[v_next]);
-                    }
-                }
-            }
-        }
-        let u_after = (min_next_vert - u_s).mul_add(0.40, u_s);
-        mandatory.push(u_after);
-    }
-    mandatory.sort_by(f64::total_cmp);
-
-    // Include intermediate curve vertex stations strictly inside (0, max_seam_u) far from mandatory levels.
-    let mut grid = mandatory;
-    for &seg_idx in ordered_root_segs {
-        for &v in &segments[seg_idx].vertices {
-            let u = graph_u_norm[v];
-            if u > 2e-3 && u < max_seam_u - 2e-3 && grid.iter().all(|&g| (g - u).abs() > 2e-3) {
-                grid.push(u);
-            }
+    let last = grid.iter().copied().fold(0.0, f64::max);
+    let steps: Vec<f64> = schedules.iter().flat_map(|s| s.stations(rings)).collect();
+    let vertices = root_segs
+        .iter()
+        .flat_map(|&s| &ctx.segments[s].vertices)
+        .map(|&v| ctx.u_norm[v]);
+    for u in steps.into_iter().chain(vertices) {
+        if u < last && grid.iter().all(|&ring| (ring - u).abs() >= min_gap) {
+            grid.push(u);
         }
     }
     grid.sort_by(f64::total_cmp);
-    grid.dedup_by(|a, b| (*a - *b).abs() <= 1e-7);
-    (grid, snapped_seams)
+    grid.dedup();
+    (grid, schedules)
 }

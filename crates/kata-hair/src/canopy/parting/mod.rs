@@ -8,9 +8,10 @@ pub mod seam;
 use self::crown::Crown;
 use self::record::record_parting;
 use self::seam::{PartingLayout, root_clearance_warning, root_clearances};
-use super::{Shell, ShellRing};
+use super::Shell;
 use crate::builder::CardBuilder;
 use crate::report::PartingRecord;
+use crate::sheet::ring::LobeRing;
 use crate::spec::CanopySpec;
 use crate::station::SampledStation;
 
@@ -22,7 +23,7 @@ pub fn cap_parted_crown_seam(
     builder: &mut CardBuilder,
     spec: &CanopySpec,
     parting: &PartingLayout,
-    rings_0: &[ShellRing],
+    rings_0: &[LobeRing],
     stations_0: &[SampledStation],
     root_flute_avg: f64,
 ) -> (PartingRecord, Option<String>) {
