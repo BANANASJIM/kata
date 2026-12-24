@@ -125,19 +125,27 @@ impl Goal<'_> {
             let over = |value: &Value, limit: &Value| value.as_f64() > limit.as_f64();
             if over(&stats["mean_m"], &stats["tolerance_m"]) {
                 let clash = conflicts.iter().any(|c| c.curves.iter().any(|c| c.0 == line.name));
-                let cause = self.cause(track, &facing);
+                let cause = self.cause(track);
                 if !(clash && cause == Cause::Stiff) {
-                    causes.entry(cause).or_default().push(line.name.into());
+                    let control = line.control(first_far(track));
+                    causes
+                        .entry(cause)
+                        .or_default()
+                        .push(format!("{} at {control}", line.name));
                 }
             }
             if over(&stats["normals"]["mean_deg"], &stats["normals"]["tolerance_deg"]) {
-                causes.entry(Cause::Normals).or_default().push(line.name.into());
+                let control = stats["normals"]["control"].as_str().unwrap_or_default();
+                causes
+                    .entry(Cause::Normals)
+                    .or_default()
+                    .push(format!("{} at {control}", line.name));
             }
         }
-        for (line, from, to) in self.skips(places) {
-            let [a, b] = [from, to].map(|t| self.lines[line].control(t));
+        for (line, (from, to)) in self.guesses(places) {
+            let (a, b) = (self.lines[line].control(from), self.lines[line].control(to));
             causes
-                .entry(Cause::Skips)
+                .entry(Cause::Guess)
                 .or_default()
                 .push(format!("{} (from {a} to {b})", self.lines[line].name));
         }
@@ -148,13 +156,10 @@ impl Goal<'_> {
                 .or_default()
                 .push(format!("{a} at {p} and {b} at {q}"));
         }
+        let mut warnings: Vec<_> = causes.into_iter().map(|(cause, names)| cause.advice(names)).collect();
         if !folded.is_empty() {
-            causes.insert(Cause::Folds, self.beside(&folded, tracks, x));
+            warnings.push(self.unfold(&folded, tracks, x));
         }
-        let warnings: Vec<_> = causes
-            .into_iter()
-            .map(|(cause, names)| cause.advice(names, !self.lines.is_empty()))
-            .collect();
         let mut report = json!({"worst_curves":ranked.iter().map(|(line, _)| line.name).collect::<Vec<_>>(),
             "conflicts":conflicts.iter().map(Conflict::json).collect::<Vec<_>>(),
             "folded_face_ids":folded.iter().map(|&f| self.cage.face_ids[f]).collect::<Vec<_>>()});
@@ -165,7 +170,7 @@ impl Goal<'_> {
     }
 
     /// Why the surface stays away from a curve, from the place where it is furthest.
-    fn cause(&self, track: &Track, facing: &Facing) -> Cause {
+    fn cause(&self, track: &Track) -> Cause {
         let (p, mark, site) = furthest(track);
         let gap = mark.point - *p;
         let free: f64 = site
@@ -173,30 +178,31 @@ impl Goal<'_> {
             .iter()
             .map(|&(j, w)| w * (self.free[j] * gap).length() / gap.length())
             .sum();
-        let height = gap.dot(facing.at(*p)).abs();
         if free < FREE {
             Cause::Held
-        } else if !self.lines[site.line].chained() && 2. * height * height < gap.length_squared() {
+        } else if site.border {
             Cause::Past
         } else {
             Cause::Stiff
         }
     }
 
-    /// Where the places of a curve on the start leave out more than a cage face, as (line, t before, t after).
-    fn skips(&self, places: &[Site]) -> Vec<(usize, f64, f64)> {
+    /// Stretches, as line to (t from, t to), whose place on the start is a guess: it leaves out more than a cage face,
+    /// or two parts of the start are about as near.
+    fn guesses(&self, places: &[Site]) -> BTreeMap<usize, (f64, f64)> {
         let start = &self.cage.positions;
         let edge = self.cage.mean_edge();
-        places
-            .windows(2)
-            .filter(|s| s[0].line == s[1].line && !self.lines[s[0].line].chained())
-            .filter(|s| {
-                let surface = apply(&s[0].row, start).distance(apply(&s[1].row, start));
-                let [a, b] = [&s[0], &s[1]].map(|s| self.lines[s.line].compare(s, DVec3::ZERO).point);
-                surface > a.distance(b) + edge
-            })
-            .map(|s| (s[0].line, s[0].t, s[1].t))
-            .collect()
+        let mut out = BTreeMap::new();
+        for s in places.windows(2).filter(|s| s[0].line == s[1].line) {
+            let line = &self.lines[s[0].line];
+            let surface = apply(&s[0].row, start).distance(apply(&s[1].row, start));
+            let [a, b] = [&s[0], &s[1]].map(|s| line.compare(s, DVec3::ZERO).point);
+            let skips = !line.chained() && surface > a.distance(b) + edge;
+            if skips || !s[0].steady || !s[1].steady {
+                out.entry(s[0].line).or_insert((s[0].t, s[1].t)).1 = s[1].t;
+            }
+        }
+        out
     }
 
     /// Places where two curves pass over the same spot of the surface and miss each other by more than both tolerances.
@@ -226,7 +232,7 @@ impl Goal<'_> {
                         (q, u) = two.closest(p);
                     }
                     let apart = p - q;
-                    let height = apart.dot(facing.at((p + q) / 2.)).abs();
+                    let height = apart.dot(facing.at((p + q) / 2.).0).abs();
                     // One cage point cannot lie on both. Elsewhere curves side by side can share a slope, and only a gap
                     // that is mostly height keeps them apart.
                     let gap = if shared { apart.length() } else { height };
@@ -283,29 +289,53 @@ impl Goal<'_> {
             .collect()
     }
 
-    /// The curves nearest to these cage faces.
-    fn beside(&self, faces: &BTreeSet<usize>, tracks: &[Track], x: &[DVec3]) -> Vec<String> {
-        let mut out = Vec::new();
-        for &f in faces {
-            let corners = &self.cage.faces[f];
-            let middle = corners.iter().map(|&i| x[i]).sum::<DVec3>() / corners.len() as f64;
-            let nearest = self
-                .lines
-                .iter()
-                .zip(tracks)
-                .map(|(line, track)| {
-                    let d = track.iter().map(|t| t.0.distance(middle)).fold(f64::INFINITY, f64::min);
-                    (d, line.name)
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, name)) = nearest
-                && !out.iter().any(|n| n == name)
-            {
-                out.push(name.into());
-            }
+    /// Advice for these folded cage faces. They mostly come from a curve without vertices that holds the wrong part of
+    /// the start, next to one that moves far.
+    fn unfold(&self, faces: &BTreeSet<usize>, tracks: &[Track], x: &[DVec3]) -> String {
+        if self.lines.is_empty() {
+            return "the surface folds over at folded_face_ids; start closer to the target".into();
         }
-        out
+        let nearest = |loose: bool| {
+            let mut names = Vec::new();
+            for &f in faces {
+                let corners = &self.cage.faces[f];
+                let middle = corners.iter().map(|&i| x[i]).sum::<DVec3>() / corners.len() as f64;
+                let distance = |track: &Track| track.iter().map(|t| t.0.distance(middle)).fold(f64::INFINITY, f64::min);
+                let found = self
+                    .lines
+                    .iter()
+                    .zip(tracks)
+                    .filter(|(line, _)| !loose || !line.chained())
+                    .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)));
+                if let Some((line, _)) = found
+                    && !names.iter().any(|n| n == line.name)
+                {
+                    names.push(line.name.to_owned());
+                }
+            }
+            names
+        };
+        let beside = list(nearest(false));
+        let loose = nearest(true);
+        if loose.is_empty() {
+            format!(
+                "the surface folds over at folded_face_ids, beside {beside}; look at it there, and add curves with vertices around it to guide those faces"
+            )
+        } else {
+            format!(
+                "the surface folds over at folded_face_ids, beside {beside}; give vertices to the curves around it, first {}. If you cannot, move the openings in a step before, with reach_m to keep the rest in place",
+                list(loose)
+            )
+        }
     }
+}
+
+/// Some of the names, in a steady order.
+fn list(mut names: Vec<String>) -> String {
+    let more = names.len() > NAMED;
+    names.truncate(NAMED);
+    names.sort();
+    names.join(", ") + if more { " and others" } else { "" }
 }
 
 fn miss((p, mark, _): &(DVec3, Mark, Site)) -> f64 {
@@ -319,6 +349,13 @@ fn furthest(track: &Track) -> &(DVec3, Mark, Site) {
         .expect("a curve has sites")
 }
 
+/// Where a curve first comes near its largest miss. Of two ends as far off this always names the same one.
+fn first_far(track: &Track) -> f64 {
+    let most = miss(furthest(track));
+    let found = track.iter().find(|place| miss(place) >= 0.9 * most);
+    found.expect("the furthest place").1.t
+}
+
 fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
     let count = values.len() as f64;
     values.sum::<f64>() / count
@@ -327,25 +364,21 @@ fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
 /// What is wrong, in the order in which it is worth fixing.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Cause {
-    Skips,
+    Guess,
     Conflicts,
     Held,
     Past,
     Normals,
-    Folds,
     Stiff,
 }
 
 impl Cause {
     /// Words without numbers, so that a warning only changes when what it is about does.
-    fn advice(&self, mut names: Vec<String>, curves: bool) -> String {
-        let more = names.len() > NAMED;
-        names.truncate(NAMED);
-        names.sort();
-        let list = names.join(", ") + if more { " and others" } else { "" };
+    fn advice(&self, names: Vec<String>) -> String {
+        let list = list(names);
         match self {
-            Self::Skips => format!(
-                "{list}: the place on the start jumps there, because two parts of it are as near or it has a gap; name the curve's vertices, or bring the start closer first"
+            Self::Guess => format!(
+                "{list}: the place on the start jumps there, because two parts of it are as near or it has a gap; give the curve vertices, or bring the start closer first"
             ),
             Self::Conflicts => format!(
                 "these curves cross without meeting, so no surface can follow both: {list}; move one until they meet, see conflicts for the gaps"
@@ -359,10 +392,6 @@ impl Cause {
             Self::Normals => format!(
                 "the surface does not turn to the normals of {list}; lower normal_tolerance_deg to turn it harder, or check them against the curves beside"
             ),
-            Self::Folds if curves => format!(
-                "the surface folds over at folded_face_ids, beside {list}; name the vertices of curves there that have none, or bring openings and borders to their place in a step before this one"
-            ),
-            Self::Folds => "the surface folds over at folded_face_ids; start closer to the target".into(),
             Self::Stiff => format!(
                 "the surface stays further from these curves than their tolerance_m on average: {list}; lower it to pull harder, or give the cage more faces there"
             ),

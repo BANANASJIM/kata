@@ -1,9 +1,12 @@
 //! Named curves the fitted surface should pass through.
 use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
-use super::{Cage, EVEN_PULL_M, float, outer, regularize::Fans};
+use super::{Cage, EVEN_PULL_M, double, float, outer, regularize::Fans};
 use crate::project::Projector;
 use crate::subd::{
     Row, Surface, apply, blend,
@@ -11,12 +14,24 @@ use crate::subd::{
 };
 use crate::topology::edge_key;
 
-const TOLERANCE_M: f64 = 1.5e-4;
+/// How far a surface may stay from a curve where nobody says.
+pub const TOLERANCE_M: f64 = 1.5e-4;
 const NORMAL_TOLERANCE_DEG: f64 = 5.;
 /// Sine of the smallest angle between a normal and its curve that still says which way the surface turns.
 const ALONG: f64 = 1e-6;
 /// Places to try as the start of a loop of cage points on a closed curve.
 const STARTS: usize = 256;
+/// Square of the distance, in multiples of its area, from which a part of the surface counts like a point.
+const FAR: f64 = 16.;
+/// Least height over a triangle, in multiples of its outline, that keeps the integral over it finite.
+const FLAT: f64 = 1e-4;
+/// A place along the facing direction holds up to the first multiple of the closest distance. Past the second, as in a
+/// sheet with its border far away, the closest place takes over. In between they blend, so that neither one jumps.
+const DETOUR: [f64; 2] = [3., 6.];
+/// Least agreement on the facing direction where the closest place is one of two about as near.
+const AGREED: f64 = 0.2;
+/// Part of a face within which a place counts as on its edge.
+const EDGE: f64 = 1e-3;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +70,10 @@ pub(super) struct Site {
     /// a normal add up to the squared sine of the tilt, at the lengths they had where the curve was bound. Current
     /// lengths would reward the solve for shrinking them.
     pub(super) tangents: Vec<(Row, f64)>,
+    /// On the border of the cage, which is as near to the curve as the surface gets.
+    pub(super) border: bool,
+    /// False where two parts of the surface are about as near.
+    pub(super) steady: bool,
     /// The curve parameter this site follows, or starts from.
     pub(super) t: f64,
     hold: Hold,
@@ -364,6 +383,8 @@ impl<'a> Line<'a> {
                     line,
                     row: surface.rows[*sample].clone(),
                     tangents: weigh(tangents.get(sample).cloned().unwrap_or_default(), x),
+                    border: false,
+                    steady: true,
                     t: self.at_fraction((b - a).mul_add(f, a)),
                     hold: if self.spec.paired || !self.looped && (k == 0 || k == last) {
                         Hold::Fixed
@@ -385,11 +406,13 @@ impl<'a> Line<'a> {
         (0..steps + usize::from(open))
             .map(|k| {
                 let t = self.arc.parameter((length * k as f64 / steps as f64).min(length))?;
-                let (row, tangents) = view.place(self.path.point(t));
+                let place = view.place(self.path.point(t));
                 Ok(Site {
                     line,
-                    row,
-                    tangents,
+                    row: place.row,
+                    tangents: place.tangents,
+                    border: place.border,
+                    steady: place.steady,
                     t,
                     hold: Hold::Under,
                     weight: length / edge_m / steps as f64 * if open && (k == 0 || k == steps) { 0.5 } else { 1. },
@@ -413,31 +436,105 @@ impl<'a> Line<'a> {
 }
 
 /// Which way a surface faces, around it as well as on it.
-pub(super) struct Facing(Vec<(DVec3, DVec3)>);
+pub(super) struct Facing {
+    triangles: Vec<[DVec3; 3]>,
+    faces: Vec<Patch>,
+}
+
+/// The part of the surface over one cage face. Its triangles follow one another.
+#[derive(Default)]
+struct Patch {
+    triangles: Range<usize>,
+    center: DVec3,
+    /// Area times normal.
+    area: DVec3,
+}
 
 impl Facing {
-    /// `positions` are those of the surface. Each of its cage faces gives one middle and one area vector.
+    /// `positions` are those of the surface.
     pub(super) fn new(surface: &Surface, positions: &[DVec3]) -> Self {
-        let mut faces = vec![(DVec3::ZERO, DVec3::ZERO, 0.); surface.parents.iter().max().map_or(0, |i| i + 1)];
+        let mut triangles = Vec::with_capacity(surface.faces.len() * 2);
+        let mut faces: Vec<Patch> = Vec::new();
         for (f, &parent) in surface.faces.iter().zip(&surface.parents) {
             let [a, b, c, d] = [0, 1, 2, 3].map(|k| positions[f[k]]);
-            let face = &mut faces[parent];
-            face.0 += (a + b + c + d) / 4.;
-            face.1 += (c - a).cross(d - b) / 2.;
-            face.2 += 1.;
+            if faces.len() == parent {
+                let start = triangles.len();
+                faces.push(Patch {
+                    triangles: start..start,
+                    ..Patch::default()
+                });
+            }
+            triangles.extend([[a, b, c], [a, c, d]]);
+            faces[parent].triangles.end = triangles.len();
         }
-        Self(faces.into_iter().map(|(p, n, count)| (p / count, n)).collect())
+        for face in &mut faces {
+            let own = &triangles[face.triangles.clone()];
+            face.center = own.iter().flatten().sum::<DVec3>() / (3 * own.len()) as f64;
+            face.area = own.iter().map(area).sum();
+        }
+        Self { triangles, faces }
     }
 
-    /// Near a sheet this is its normal. Between the two sides of a ridge they share it, so it leads to the ridge, where
-    /// the closest point would jump from one side to the other.
-    pub(super) fn at(&self, p: DVec3) -> DVec3 {
-        self.0
-            .iter()
-            .map(|&(center, area)| area / (center.distance_squared(p) + area.length()).powi(2))
-            .sum::<DVec3>()
-            .normalize_or_zero()
+    /// Direction in which the surface around `p` faces, and how far its parts agree on it, from 0 to 1.
+    ///
+    /// Every part counts by the inverse fourth power of its distance. So near a sheet this is its normal, however close
+    /// the other side of a thin part is. Between the two sides of a ridge they share it, and it leads to the ridge,
+    /// where the closest point would jump from one side to the other.
+    pub(super) fn at(&self, p: DVec3) -> (DVec3, f64) {
+        let mut sum = DVec3::ZERO;
+        let mut total = 0.;
+        let mut add = |area: DVec3, weight: f64| {
+            sum += area.normalize_or_zero() * weight;
+            total += weight;
+        };
+        let far = |center: DVec3, area: DVec3| center.distance_squared(p) > FAR * area.length();
+        for face in &self.faces {
+            if far(face.center, face.area) {
+                add(face.area, face.area.length() / face.center.distance_squared(p).powi(2));
+                continue;
+            }
+            for t in &self.triangles[face.triangles.clone()] {
+                let (center, area) = (t.iter().sum::<DVec3>() / 3., area(t));
+                if far(center, area) {
+                    add(area, area.length() / center.distance_squared(p).powi(2));
+                } else if area != DVec3::ZERO {
+                    add(area, nearness(t, area.normalize(), p));
+                }
+            }
+        }
+        (
+            sum.normalize_or_zero(),
+            if total > 0. { sum.length() / total } else { 0. },
+        )
     }
+}
+
+fn area([a, b, c]: &[DVec3; 3]) -> DVec3 {
+    (b - a).cross(c - a) / 2.
+}
+
+/// Integral of the inverse fourth power of the distance to `p` over a triangle with unit normal `n`. In polar
+/// coordinates around the foot of `p` it reduces to one term per edge.
+fn nearness(t: &[DVec3; 3], n: DVec3, p: DVec3) -> f64 {
+    let outline = t[0].distance(t[1]) + t[1].distance(t[2]) + t[2].distance(t[0]);
+    let height = (p - t[0]).dot(n).abs().max(outline * FLAT);
+    let sum: f64 = (0..3)
+        .map(|k| {
+            let (a, b) = (t[k] - p, t[(k + 1) % 3] - p);
+            let along = (b - a).normalize_or_zero();
+            let side = a.dot(along.cross(n));
+            let reach = side.hypot(height);
+            side / reach * ((b.dot(along) / reach).atan() - (a.dot(along) / reach).atan())
+        })
+        .sum();
+    (sum / (2. * height * height)).max(0.)
+}
+
+struct Place {
+    row: Row,
+    tangents: Vec<(Row, f64)>,
+    border: bool,
+    steady: bool,
 }
 
 /// A surface at given controls, to look up the place of a curve on it.
@@ -462,13 +559,22 @@ impl<'a> View<'a> {
         })
     }
 
-    /// Stencil of the place that belongs to `p`, and of two tangents there. Past a border it is the closest one.
-    fn place(&self, p: DVec3) -> (Row, Vec<(Row, f64)>) {
-        let hit = self
-            .projector
-            .along(float(p), self.facing.at(p).as_vec3())
-            .unwrap_or_else(|| self.projector.closest(float(p)))
-            .anchor;
+    /// The place that belongs to `p`. Past a border it is the closest one.
+    fn place(&self, p: DVec3) -> Place {
+        let (facing, agreed) = self.facing.at(p);
+        let closest = self.projector.closest(float(p));
+        let (mut hit, mut steady) = (closest.anchor, true);
+        if let Some(ridge) = self.projector.along(float(p), facing.as_vec3()) {
+            let [near, there] = [closest.point, ridge.point].map(double);
+            let detour = there.distance(p) / near.distance(p).max(f64::MIN_POSITIVE);
+            let back = ((detour - DETOUR[0]) / (DETOUR[1] - DETOUR[0])).clamp(0., 1.);
+            hit = if back == 0. {
+                ridge.anchor
+            } else {
+                self.projector.closest(float(there.lerp(near, back))).anchor
+            };
+            steady = back == 0. || agreed > AGREED;
+        }
         let [_, q, r] = hit.barycentric.map(f64::from);
         let (u, v) = if hit.face.is_multiple_of(2) {
             (q + r, r)
@@ -490,16 +596,21 @@ impl<'a> View<'a> {
             }
             blend(parts)
         };
-        (
-            blend(weights.into_iter().zip(face.iter().map(|&i| &rows[i]))),
-            weigh(
+        let border = (0..4).any(|k| {
+            weights[(k + 2) % 4] + weights[(k + 3) % 4] < EDGE && self.fans.border(face[k], face[(k + 1) % 4])
+        });
+        Place {
+            row: blend(weights.into_iter().zip(face.iter().map(|&i| &rows[i]))),
+            tangents: weigh(
                 vec![
                     along([(1, 1.), (0, -1.), (3, -1.), (2, 1.)]),
                     along([(3, 1.), (2, 1.), (1, -1.), (0, -1.)]),
                 ],
                 self.x,
             ),
-        )
+            border,
+            steady,
+        }
     }
 }
 

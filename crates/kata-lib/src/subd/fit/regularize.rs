@@ -93,6 +93,11 @@ impl Fans {
         Self(rings)
     }
 
+    /// Whether only one face has the edge between two neighbors.
+    pub(super) fn border(&self, i: usize, j: usize) -> bool {
+        self.0[i][&j].len() == 1
+    }
+
     /// The straight continuation of edge `j`, `i` past `i`: the only neighbor not in a common corner. None at a pole.
     pub(super) fn opposite(&self, i: usize, j: usize) -> Option<usize> {
         let ring = &self.0[i];

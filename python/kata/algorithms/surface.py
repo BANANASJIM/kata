@@ -310,12 +310,13 @@ def subd_fit(
     - `vertices`, optional: stable IDs of a chain of cage edges that runs along the whole curve and slides on it, such
       as `point_ids` from `topology.trace_loop`. Give them for openings, borders and creases. A curve without them
       takes its place on the input cage, whatever the other curves do. `paired` ties vertex k to control k.
-    - `normals`, optional: surface normals by control name, blended between them, within `normal_tolerance_deg`.
-    - `tolerance_m`: the distance the surface may keep on average. A smaller one pulls harder. The one beside `curves`
-      is for all curves and regions without their own.
+    - `normals`, optional: surface normals by control name, blended between them, within `normal_tolerance_deg` (5).
+    - `tolerance_m`: the distance the surface may keep on average, 0.00015 unless given. A smaller one pulls harder. The
+      one beside `curves` is for all curves and regions without their own; regions otherwise have 0.0005.
 
     A curve is passed smoothly. For a ridge, run `topology.crease` on its chain first and give that chain as `vertices`.
-    Where the openings of the start are far from their curves, fit those alone in one step and the rest in the next.
+    Where an opening has to move far, give `vertices` to the curves around it too; without them these hold the place
+    where they lie before it moves. If you cannot, move the opening in a step before, with `reach_m`.
     To change one line of a finished cage, add a step with that curve alone and `reach_m`: cage points further from it,
     measured over the surface, stay where they are. `fixed` and `slides` hold more points by stable ID. For a mirrored
     shape give one side, hold the midline with `slides`, and copy it with `shape.symmetrize(source=...)`.

@@ -1,6 +1,6 @@
 use glam::DVec3;
 use kata_lib::subd::{
-    Settings,
+    TOLERANCE_M,
     curve::{self, Curve},
 };
 use kata_model::Mesh;
@@ -88,7 +88,7 @@ impl Eye<'_> {
                 .enumerate()
                 .map(|(i, &[x, y])| (i.to_string(), DVec3::new(x, y, 0.))));
             let path = curve.path().map_err(input)?;
-            let table = path.arc(Settings::default().feature_m / self.o.width).map_err(input)?;
+            let table = path.arc(TOLERANCE_M / self.o.width).map_err(input)?;
             let inner = points[0].z - d.socket_depth;
             let depth = contour.recess.as_ref().map(|r| if upper { &r.upper } else { &r.lower });
             for (p, &s) in points.iter_mut().zip(&t) {

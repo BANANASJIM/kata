@@ -4,6 +4,7 @@ mod fair;
 mod hinge;
 mod lines;
 pub use fair::{Smoothing, fair};
+pub use lines::TOLERANCE_M;
 use lines::{Aim, Chain, Line, Site, View};
 mod regularize;
 mod report;
@@ -34,6 +35,8 @@ const TURNS: usize = 5;
 /// Tolerance at which a curve pulls as hard per cage edge as a target pulls per cage face.
 const EVEN_PULL_M: f64 = 5e-4;
 const REGION_TOLERANCE_M: f64 = 5e-4;
+/// Tolerance of a feature region as a part of the general one.
+const FEATURE: f64 = 0.3;
 
 #[derive(Default, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,7 +109,7 @@ pub struct Settings {
     reach_m: Option<f64>,
     /// Distance to allow where a curve or region does not say.
     tolerance_m: Option<f64>,
-    pub feature_m: f64,
+    feature_m: Option<f64>,
     pub(super) cg_iterations: usize,
     details: bool,
 }
@@ -125,7 +128,7 @@ impl Default for Settings {
             slides: Vec::new(),
             reach_m: None,
             tolerance_m: None,
-            feature_m: 0.00015,
+            feature_m: None,
             cg_iterations: 1000,
             details: false,
         }
@@ -319,8 +322,9 @@ impl<'a> Goal<'a> {
         target.validate()?;
         let (cage, settings) = (self.cage, self.settings);
         let coarse = settings.tolerance_m.unwrap_or(REGION_TOLERANCE_M);
-        if settings.feature_m <= 0. || settings.feature_m >= coarse {
-            return Err("require 0 < feature_m < tolerance_m (meters)".into());
+        let fine = settings.feature_m.unwrap_or(coarse * FEATURE);
+        if !(0. < fine && fine < coarse) {
+            return Err("require positive tolerance_m, and feature_m below it (meters)".into());
         }
         let unmarked = (cage.unmarked(), BTreeSet::new());
         let mut patches = Vec::<Patch>::new();
@@ -332,9 +336,7 @@ impl<'a> Goal<'a> {
         for (name, faces) in std::iter::once((&unmarked.0, &unmarked.1)).chain(&cage.regions) {
             let rule = settings.regions.get(name).unwrap_or(&default);
             let feature = rule.feature.unwrap_or_else(|| settings.feature_regions.contains(name));
-            let tolerance = rule
-                .tolerance_m
-                .unwrap_or(if feature { settings.feature_m } else { coarse });
+            let tolerance = rule.tolerance_m.unwrap_or(if feature { fine } else { coarse });
             let weight = rule.weight.unwrap_or(if feature { 4. } else { 1. });
             if tolerance <= 0. || feature && tolerance >= coarse || weight < 0. {
                 return Err(format!(

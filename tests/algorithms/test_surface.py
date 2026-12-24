@@ -1392,6 +1392,53 @@ def test_subd_fit_says_where_a_curve_has_no_steady_place() -> None:
     assert "warnings" not in surface.subd_fit(slab, settings={"curves": {"level": level}})[1]
 
 
+def _plate(thickness: float) -> kata.Geometry:
+    """A closed plate of 12 by 12 cells of 6 mm, far thinner than its cells are wide."""
+    top = _sheet(12, 0.006)
+    points = top.point["position"] + np.array([0, 0, thickness / 2], np.float32)
+    faces = top.corner["point"].reshape(-1, 4).astype(int)
+    grid = np.arange(169).reshape(13, 13)
+    rim = [*grid[0, :-1], *grid[:-1, -1], *grid[-1, :0:-1], *grid[:0:-1, 0]]
+    sides = [[b, a, a + 169, b + 169] for a, b in zip(rim, rim[1:] + rim[:1], strict=True)]
+    return kata.Geometry.polygons(
+        np.concatenate([points, points * [1, 1, -1]]), np.concatenate([faces, faces[:, ::-1] + 169, sides]), 4
+    )
+
+
+def test_subd_fit_leaves_a_curve_of_a_thin_part_on_its_own_side() -> None:
+    plate = _plate(0.003)
+    fine = surface.subd_evaluate(plate, level=3)[0].point["position"]
+    top = fine[(np.abs(fine[:, 1]) < 1e-6) & (fine[:, 2] > 0) & (np.abs(fine[:, 0]) < 0.033)]
+    line = top[np.argsort(top[:, 0])]
+    # A curve that already lies on the surface moves nothing, up to the border and however near the other side is.
+    kept, report = surface.subd_fit(plate, settings={"curves": {"line": {"points": line.tolist()}}, "reach_m": 0.02})
+    np.testing.assert_allclose(kept.point["position"], plate.point["position"], atol=2e-5)
+    assert "warnings" not in report
+    # A point inside belongs to the nearer side, right above or below it.
+    for depth in (0.0005, 0.001, 0.0014):
+        for side in (1, -1):
+            inside = [[x, 0.001, side * (0.0015 - depth)] for x in (-0.018, 0, 0.018)]
+            measured = surface.subd_measure(plate, settings={"curves": {"in": {"points": inside}}})["curves"]["in"]
+            place = np.array(measured["worst"]["at_m"])
+            assert place[2] == pytest.approx(side * 0.0015, abs=1e-5)
+            assert measured["max_m"] == pytest.approx(depth, abs=5e-5)
+
+
+def test_subd_fit_advice_on_folds_leads_out_of_them() -> None:
+    cage = _sheet(12)
+    ids = cage.point["id"].reshape(13, 13)
+    # The middle row moves past the place where the other curve lies on the start.
+    moving = {"curve": _named([-0.06, 0.035, 0], [0.06, 0.035, 0]), "vertices": ids[6]}
+    held = {"curve": _named([-0.05, 0.02, 0], [0.05, 0.02, 0]), "tolerance_m": 1e-5}
+
+    def folds(curves: dict[str, Any]) -> str:
+        _, report = surface.subd_fit(cage, settings={"curves": curves})
+        return next((w for w in report.get("warnings", []) if "folds over" in w), "")
+
+    assert "give vertices to the curves around it, first held" in folds({"moving": moving, "held": held})
+    assert folds({"moving": moving, "held": {**held, "vertices": ids[5][1:-1]}}) == ""
+
+
 def test_subd_fit_curves_that_meet_do_not_disagree() -> None:
     # Six stiff arms leave one peak that the sheet cannot follow. The arms still agree with each other.
     tip = [0, 0, 0.03]
@@ -1502,6 +1549,16 @@ def test_subd_fit_report_is_short_unless_details_are_wanted() -> None:
     assert "before" not in short
     assert full["before"]["curves"]["arch"]["mean_m"] > full["after"]["curves"]["arch"]["mean_m"]
     assert full["after"]["curves"]["arch"]["worst"]["controls"]
+
+
+def test_subd_fit_takes_one_tolerance_for_target_and_curves() -> None:
+    cage = _grid()
+    _, report = surface.subd_fit(
+        cage, cage, settings={"backend": "cpu", "tolerance_m": 1e-4, "feature_regions": ["left"]}
+    )
+    regions = report["after"]["regions"]
+    assert regions["unmarked"]["tolerance_m"] == 1e-4
+    assert regions["left"]["tolerance_m"] < 1e-4
 
 
 def test_subd_fit_can_free_the_faces_without_a_region() -> None:
