@@ -1218,7 +1218,7 @@ def resolve_clearance(  # noqa: PLR0913
 _RELAX_MODES = frozenset({"laplacian", "equalize", "isotropic"})
 _RELAX_BOUNDARIES = frozenset({"fix", "slide", "free"})
 _RELAX_TRANSPORTS = frozenset({"surface", "vertex"})
-_SLIDE_KEYS = frozenset({"ids", "plane", "curve", "closed"})
+_SLIDE_KEYS = frozenset({"ids", "plane", "curve", "target_region", "closed"})
 _PLANE_SHAPE = (2, 3)
 _CURVE_NDIM = 2
 _MIN_CURVE_POINTS = 2
@@ -1345,8 +1345,34 @@ def _parse_curve_slide(idx: int, entry: Mapping[str, Any], resolved_ids: list[in
     }
 
 
+def _parse_target_region_slide(
+    target: Geometry,
+    idx: int,
+    entry: Mapping[str, Any],
+    resolved_ids: list[int],
+) -> dict[str, Any]:
+    if "closed" in entry:
+        message = (
+            f"slides[{idx}]: 'closed' is inferred from 'target_region' topology and is only valid for literal "
+            "'curve' constraints"
+        )
+        raise ValueError(message)
+    poly, closed = selection.region_edge_polyline(
+        target,
+        entry["target_region"],
+        label=f"slides[{idx}]['target_region']",
+    )
+    return {
+        "kind": "curve",
+        "ids": resolved_ids,
+        "points": poly.tolist(),
+        "closed": closed,
+    }
+
+
 def _parse_slide_entry(
     geometry: Geometry,
+    target: Geometry,
     idx: int,
     entry: Any,
     seen_ids: set[int],
@@ -1361,9 +1387,9 @@ def _parse_slide_entry(
     if "ids" not in entry:
         message = f"slides[{idx}] must contain 'ids'"
         raise ValueError(message)
-    has_plane = "plane" in entry
-    if has_plane == ("curve" in entry):
-        message = f"slides[{idx}] must specify exactly one of 'plane' or 'curve'"
+    kinds = [key for key in ("plane", "curve", "target_region") if key in entry]
+    if len(kinds) != 1:
+        message = f"slides[{idx}] must specify exactly one of 'plane', 'curve', or 'target_region'"
         raise ValueError(message)
     rows, _ = selection.lookup_ids(
         geometry.point["id"],
@@ -1379,13 +1405,17 @@ def _parse_slide_entry(
         message = f"point ID(s) appear in multiple slide constraints: {sorted(overlap)[:8]}"
         raise ValueError(message)
     seen_ids.update(resolved_ids)
-    if has_plane:
+    kind = kinds[0]
+    if kind == "plane":
         return _parse_plane_slide(idx, entry, resolved_ids)
-    return _parse_curve_slide(idx, entry, resolved_ids)
+    if kind == "curve":
+        return _parse_curve_slide(idx, entry, resolved_ids)
+    return _parse_target_region_slide(target, idx, entry, resolved_ids)
 
 
 def _resolve_relax_slides(
     geometry: Geometry,
+    target: Geometry,
     slides: Sequence[Mapping[str, Any]] | None,
 ) -> list[dict[str, Any]] | None:
     if slides is None:
@@ -1394,7 +1424,7 @@ def _resolve_relax_slides(
         message = f"slides must be a sequence of constraint mappings, got {type(slides).__name__}"
         raise TypeError(message)
     seen_ids: set[int] = set()
-    return [_parse_slide_entry(geometry, idx, entry, seen_ids) for idx, entry in enumerate(slides)]
+    return [_parse_slide_entry(geometry, target, idx, entry, seen_ids) for idx, entry in enumerate(slides)]
 
 
 def _mesh_weights_for_rows(
@@ -1663,6 +1693,8 @@ def surface_relax(  # noqa: PLR0913
     mappings with:
     - plane slide: `{"ids": [...], "plane": [origin, normal]}` (e.g. `[[0, 0, 0], [1, 0, 0]]` for `X=0` midline)
     - curve slide: `{"ids": [...], "curve": [[x, y, z], ...], "closed": False}`
+    - target-region curve slide: `{"ids": [...], "target_region": "<name>"}` (bare `<name>` or
+      `'region/<name>'` extracting an unbranched open chain or closed loop from `target.edge["region/<name>"]`)
     `boundary` controls open polygon boundary loops not in `fixed`, `slides`, or feature curves: `"fix"`
     (default, pins loops), `"slide"` (slides along boundary tangent and re-projects onto target
     boundary/surface), or `"free"`. Optionally localize with at most one of `ids`, `region`, or `weights`
@@ -1705,7 +1737,7 @@ def surface_relax(  # noqa: PLR0913
             require_unique=True,
         )
         fixed_ids = np.asarray(geometry.point["id"][fixed_rows], dtype=np.uint64)
-    resolved_slides = _resolve_relax_slides(geometry, slides)
+    resolved_slides = _resolve_relax_slides(geometry, target, slides)
     resolved_features = _resolve_feature_edges(
         geometry,
         preserve_creases=preserve_creases,

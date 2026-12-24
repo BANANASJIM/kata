@@ -715,3 +715,183 @@ def test_feature_lock_zero_iterations_and_recipe_replay(tmp_path: Path) -> None:
     assert isinstance(orig_g, kata.Geometry)
     assert isinstance(reb_g, kata.Geometry)
     np.testing.assert_array_equal(reb_g.point["position"], orig_g.point["position"])
+
+
+def test_surface_relax_slides_target_region_open_symmetry_and_literal() -> None:
+    # Open symmetric curved ridge target across X=0 with edge["region/crest"].
+    # Triangulate symmetrically across X=0 so the target surface itself is bit-mirror-symmetric.
+    us = np.linspace(-0.5, 0.5, 9)
+    vs = np.linspace(-0.4, 0.4, 5)
+    t_pts = np.array(
+        [[u, v, 0.08 * (1.0 - abs(v) / 0.4) + 0.03 * np.cos(np.pi * u)] for v in vs for u in us], np.float32
+    )
+    t_quads = [[r * 9 + c, r * 9 + c + 1, (r + 1) * 9 + c + 1, (r + 1) * 9 + c] for r in range(4) for c in range(8)]
+    t_tris: list[list[int]] = []
+    for r in range(4):
+        for c in range(8):
+            a, b, d, e = r * 9 + c, r * 9 + c + 1, (r + 1) * 9 + c + 1, (r + 1) * 9 + c
+            if c < 4:
+                t_tris.extend([[a, b, d], [a, d, e]])
+            else:
+                t_tris.extend([[a, b, e], [b, d, e]])
+    crest_edges = np.array([[2 * 9 + c, 2 * 9 + c + 1] for c in range(8)], dtype=np.uint32)
+    target = kata.Geometry.polygons(t_pts, t_tris, 3).replace(
+        edge={"point": crest_edges, "region/crest": np.ones(len(crest_edges), dtype=bool)}
+    )
+
+    # Bilaterally symmetric source with bunched X spacing along the crest row (row 2).
+    src_us = np.array([-0.5, -0.44, -0.30, -0.10, 0.0, 0.10, 0.30, 0.44, 0.5])
+    s_pts = np.array(
+        [[u, v, 0.08 * (1.0 - abs(v) / 0.4) + 0.03 * np.cos(np.pi * u)] for v in vs for u in src_us], np.float32
+    )
+    src = kata.Geometry.polygons(s_pts, t_quads, 4, point_ids=np.arange(5000, 5000 + len(s_pts), dtype=np.uint64))
+    src_ids = src.point["id"].reshape(5, 9)
+    interior_crest_ids = src_ids[2, 1:-1].tolist()
+
+    relaxed, report = deform.surface_relax(
+        src,
+        target,
+        iterations=25,
+        step=0.4,
+        mode="laplacian",
+        slides=[{"ids": interior_crest_ids, "target_region": "crest"}],
+    )
+    assert report["folds"]["inverted"] == 0
+    assert report["edge_length_cv_after"] < report["edge_length_cv_before"]
+
+    # Every sliding vertex stays on the crest polyline and preserves exact X=0 bilateral symmetry.
+    crest_poly, crest_closed = kata.core.selection.region_edge_polyline(target, "crest")
+    assert crest_closed is False
+    r_pos = relaxed.point["position"].reshape(5, 9, 3)
+    for c in range(1, 8):
+        assert _point_to_polyline_dist(r_pos[2, c].astype(np.float64), crest_poly, closed=False) < 1e-6
+    np.testing.assert_allclose(r_pos[:, 4, 0], 0.0, atol=1e-6)
+    for c in range(4):
+        # Crest curve-slide row is bit-exact (< 1e-6); curved quad slopes stay within 1e-5 of exact mirror.
+        np.testing.assert_allclose(r_pos[2, c, 0], -r_pos[2, 8 - c, 0], atol=1e-6)
+        np.testing.assert_allclose(r_pos[2, c, 1:], r_pos[2, 8 - c, 1:], atol=1e-6)
+        np.testing.assert_allclose(r_pos[:, c, 0], -r_pos[:, 8 - c, 0], atol=1e-5)
+        np.testing.assert_allclose(r_pos[:, c, 1:], r_pos[:, 8 - c, 1:], atol=1e-5)
+
+    # Reversing edge order and endpoint orientations in target.edge produces identical results.
+    rev_target = target.replace(
+        edge={"point": crest_edges[::-1, ::-1], "region/crest": np.ones(len(crest_edges), dtype=bool)}
+    )
+    relaxed_rev, _ = deform.surface_relax(
+        src,
+        rev_target,
+        iterations=25,
+        step=0.4,
+        mode="laplacian",
+        slides=[{"ids": interior_crest_ids, "target_region": "region/crest"}],
+    )
+    np.testing.assert_allclose(relaxed_rev.point["position"], relaxed.point["position"], atol=1e-6)
+
+    # Literal curve slide produces identical output.
+    relaxed_lit, _ = deform.surface_relax(
+        src,
+        target,
+        iterations=25,
+        step=0.4,
+        mode="laplacian",
+        slides=[{"ids": interior_crest_ids, "curve": crest_poly.tolist(), "closed": False}],
+    )
+    np.testing.assert_allclose(relaxed_lit.point["position"], relaxed.point["position"], atol=1e-6)
+
+
+def test_surface_relax_slides_target_region_closed_loop_and_errors() -> None:
+    from kata.algorithms import surface  # noqa: PLC0415
+
+    # Closed loop target_region from periodic surface_loft -> subd_evaluate(level=2).
+    angles = np.linspace(0.0, 2.0 * np.pi, 12, endpoint=False)
+
+    def ring(r: float, z: float) -> dict[str, object]:
+        return {
+            "order": [f"p{i}" for i in range(12)],
+            "controls": {f"p{i}": [float(r * np.sin(a)), float(r * np.cos(a)), z] for i, a in enumerate(angles)},
+            "closed": True,
+        }
+
+    tube_loft, _ = surface.surface_loft(
+        {"bot": ring(0.10, 0.0), "mid": ring(0.12, 0.10), "top": ring(0.10, 0.20)},
+        {"bot": 0.0, "mid": 0.5, "top": 1.0},
+        columns=[i / 12 for i in range(12)],
+        rows=[0.0, 0.25, 0.5, 0.75, 1.0],
+        space="limit",
+    )
+    tube_target, _ = surface.subd_evaluate(tube_loft, level=2)
+    bunched = np.array(
+        [
+            0.0,
+            0.2,
+            0.5,
+            0.9,
+            1.5,
+            2.2,
+            np.pi,
+            2 * np.pi - 2.2,
+            2 * np.pi - 1.5,
+            2 * np.pi - 0.9,
+            2 * np.pi - 0.5,
+            2 * np.pi - 0.2,
+        ]
+    )
+    tube_src_rows = [
+        [[0.10 * np.sin(a), 0.10 * np.cos(a), 0.0] for a in angles],
+        [[0.11 * np.sin(a), 0.11 * np.cos(a), 0.05] for a in angles],
+        [[0.12 * np.sin(a), 0.12 * np.cos(a), 0.10] for a in bunched],
+        [[0.11 * np.sin(a), 0.11 * np.cos(a), 0.15] for a in angles],
+        [[0.10 * np.sin(a), 0.10 * np.cos(a), 0.20] for a in angles],
+    ]
+    tube_src = surface.subd_cage(tube_src_rows, closed=True)
+    tube_ids = tube_src.point["id"].reshape(5, 12)
+    mid_ids = tube_ids[2].tolist()
+    tube_relaxed, tube_rep = deform.surface_relax(
+        tube_src,
+        tube_target,
+        iterations=20,
+        step=0.4,
+        mode="laplacian",
+        slides=[{"ids": mid_ids, "target_region": "mid"}],
+    )
+    assert tube_rep["edge_length_cv_after"] < tube_rep["edge_length_cv_before"]
+    mid_poly, mid_closed = kata.core.selection.region_edge_polyline(tube_target, "mid")
+    assert mid_closed is True
+    t_pos = tube_relaxed.point["position"].reshape(5, 12, 3)
+    for c in range(12):
+        assert _point_to_polyline_dist(t_pos[2, c].astype(np.float64), mid_poly, closed=True) < 1e-4
+    # Exact bilateral symmetry on the closed-loop curve slide (row 2).
+    np.testing.assert_allclose(t_pos[2, 0, 0], 0.0, atol=1e-6)
+    np.testing.assert_allclose(t_pos[2, 6, 0], 0.0, atol=1e-6)
+    for c in range(1, 6):
+        np.testing.assert_allclose(t_pos[2, c, 0], -t_pos[2, 12 - c, 0], atol=1e-6)
+        np.testing.assert_allclose(t_pos[2, c, 1:], t_pos[2, 12 - c, 1:], atol=1e-6)
+
+    # Error cases.
+    with pytest.raises(ValueError, match="no edge region 'missing'"):
+        deform.surface_relax(tube_src, tube_target, slides=[{"ids": mid_ids, "target_region": "missing"}])
+    with pytest.raises(ValueError, match="exactly one of 'plane', 'curve', or 'target_region'"):
+        deform.surface_relax(
+            tube_src,
+            tube_target,
+            slides=[{"ids": mid_ids, "curve": mid_poly.tolist(), "target_region": "mid"}],
+        )
+    with pytest.raises(ValueError, match="exactly one of 'plane', 'curve', or 'target_region'"):
+        deform.surface_relax(
+            tube_src,
+            tube_target,
+            slides=[{"ids": mid_ids, "plane": [[0, 0, 0], [1, 0, 0]], "target_region": "mid"}],
+        )
+    with pytest.raises(ValueError, match="inferred from 'target_region'"):
+        deform.surface_relax(
+            tube_src,
+            tube_target,
+            slides=[{"ids": mid_ids, "target_region": "mid", "closed": False}],
+        )
+    branched = tube_target.replace(
+        edge={"point": np.array([[0, 1], [1, 2], [1, 10]], dtype=np.uint32), "region/t": np.array([True, True, True])}
+    )
+    with pytest.raises(ValueError, match="branched"):
+        deform.surface_relax(tube_src, branched, slides=[{"ids": mid_ids, "target_region": "t"}])
+    with pytest.raises(TypeError, match="target must be a Geometry"):
+        deform.surface_relax(tube_src, None, slides=[{"ids": mid_ids, "target_region": "mid"}])
