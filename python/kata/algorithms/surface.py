@@ -354,9 +354,10 @@ def subd_measure(
 def subd_fair(cage: Geometry, *, settings: Mapping[str, Any], level: int = 2) -> tuple[Geometry, dict[str, Any]]:
     """Smooth selected cage vertices, each held within max_move_m. Optional keep chains protect limit samples.
 
-    Both vertices and the chains in keep take stable cage point IDs. The report counts the vertices held at
-    `max_move_m` as `clamped` and gives `step_fraction`, below 1 when the whole step was shortened, with a warning,
-    because it would have folded triangles. The result is not checked for faces that pass through each other: call
+    Both vertices and the chains in keep take stable cage point IDs. Vertices that would go beyond `max_move_m` stop
+    there and the others settle around them, so the result is never less fair than the cage; the report counts them
+    as `held`. It also gives `step_fraction`, below 1 when the whole step was shortened, with a warning, because it
+    would have folded triangles. The result is not checked for faces that pass through each other: call
     `mesh.intersecting_faces` on it where that matters.
     See also: `shape.fair`, `sculpt.sculpt`.
 

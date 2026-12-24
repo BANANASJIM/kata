@@ -187,16 +187,40 @@ def test_fair_holds_each_vertex_at_the_limit_and_lets_the_others_go() -> None:
     settings = {"vertices": inside, "fair": 0.2, "hinge": 0.0}
     free, _ = surface.subd_fair(cage, settings={**settings, "max_move_m": 10.0})
     held, report = surface.subd_fair(cage, settings={**settings, "max_move_m": 0.02})
-    whole = free.point["position"] - cage.point["position"]
-    step = held.point["position"] - cage.point["position"]
-    length = np.linalg.norm(whole, axis=1)
-    over = length > 0.02
-    assert 0 < over.sum() < len(inside)
-    assert report["clamped"] == over.sum()
+    whole = np.linalg.norm(free.point["position"] - cage.point["position"], axis=1)
+    step = np.linalg.norm(held.point["position"] - cage.point["position"], axis=1)
+    assert 0 < report["held"] < len(inside)
     assert report["step_fraction"] == 1
     assert "warnings" not in report
-    np.testing.assert_allclose(step[~over], whole[~over], atol=1e-7)
-    np.testing.assert_allclose(np.linalg.norm(step[over], axis=1), 0.02, atol=1e-6)
+    assert step.max() == pytest.approx(0.02, rel=0.02)
+    # Shortening the whole step to the limit would leave the small bumps with this little.
+    shortened = whole * 0.02 / whole.max()
+    small = (whole > 0.002) & (whole < 0.01)
+    assert small.any()
+    assert np.median(step[small] / shortened[small]) > 3
+
+
+@pytest.mark.parametrize("fair", [0.5, 5.0, 50.0])
+@pytest.mark.parametrize("limit", [0.1, 0.02, 0.005])
+def test_fair_never_roughens_a_surface_most_of_which_is_over_the_limit(fair: float, limit: float) -> None:
+    y, x = np.mgrid[0:15, 0:15].astype(float)
+    bump = 1.5 * np.exp(-((x - 7) ** 2 + (y - 7) ** 2) / 8)
+    cage = surface.subd_cage(np.stack([x, y, bump], axis=-1).tolist())
+    inside = [int(cage.point["id"][row * 15 + column]) for row in range(1, 14) for column in range(1, 14)]
+    settings = {"vertices": inside, "fair": fair, "hinge": 0.2, "max_move_m": limit}
+    whole = surface.subd_fair(cage, settings={**settings, "max_move_m": 100.0})[1]
+    energy = whole["strip_energy_m2"]
+    fraction = limit / whole["max_move_m"]
+    # Less energy than the whole step shortened to the limit, which a quadratic gives in closed form at best.
+    shortened = energy[0] + (energy[1] - energy[0]) * fraction
+    last, steepest = energy[0], whole["before"]["off_feature_max_deg"]
+    for turn in range(4):
+        cage, report = surface.subd_fair(cage, settings=settings)
+        now = report["strip_energy_m2"][1]
+        assert now < last
+        assert turn > 0 or now < shortened
+        assert report["after"]["off_feature_max_deg"] <= steepest * 1.01
+        last = now
 
 
 def test_fair_says_when_it_took_a_shorter_step() -> None:
