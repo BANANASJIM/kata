@@ -256,10 +256,16 @@ def _validate_colormap(colormap: Any) -> str | None:
 def _validate_range(raw: Any) -> tuple[float, float] | None:
     if raw is None:
         return None
-    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence) or len(raw) != 2:  # noqa: PLR2004
-        message = "look['range'] must be a 2-element [lo, hi] sequence of finite numbers"
+    if isinstance(raw, np.ndarray):
+        if raw.ndim != 1 or len(raw) != 2:  # noqa: PLR2004
+            message = "look['range'] must be a 2-element [lo, hi] sequence or 1D array of finite numbers"
+            raise ValueError(message)
+        lo_raw, hi_raw = raw[0], raw[1]
+    elif isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence) or len(raw) != 2:  # noqa: PLR2004
+        message = "look['range'] must be a 2-element [lo, hi] sequence or 1D array of finite numbers"
         raise ValueError(message)
-    lo_raw, hi_raw = raw[0], raw[1]
+    else:
+        lo_raw, hi_raw = raw[0], raw[1]
     if isinstance(lo_raw, bool | np.bool_) or isinstance(hi_raw, bool | np.bool_):
         message = "look['range'] bounds must be finite real numbers, not booleans"
         raise TypeError(message)
@@ -458,16 +464,17 @@ def render(
     material's `kata_toon.reference_frame` refer to a frame by its name; `"camera"` is always there, with forward
     toward the viewer, and stands in for a name `frames` lacks, as `report.defaults` then tells.
     Built-in `look["shader"]` names: `"hybrid"` (default), `"clay"`, `"flat"`, `"toon"`, `"zebra"` (reflection-stripe
-    continuity diagnostic), `"matcap"` (procedural view-space glossy studio MatCap for Class-A surface inspection),
-    `"polygroup"` (studio-lit matte pastel clay per discrete group: defaults to `group_by="part"`, or set
+    continuity diagnostic), `"matcap"` (procedural view-space glossy studio MatCap for surface continuity and normal
+    inspection), `"polygroup"` (studio-lit matte pastel clay per discrete group: defaults to `group_by="part"`, or set
     `group_by="regions"` for `region/*` boolean mask combinations, `group_by="component"` for topological connected
     components, or `attribute=<column|glob>` for scalar IDs / `region/*` masks with neutral matte gray `#D6D8DB` on
     unassigned elements), `"attribute"` (unlit scalar `point`/`face`/`corner`/`edge` column or boolean mask glob
     visualization via `look["attribute"]` with `colormap="viridis"` (default) or `"diverging"` (Blue `-` -> White `0`
-    -> Red `+`), optional fixed `range=[lo, hi]` for identical cross-mesh comparison scales, and high-contrast
-    categorical colors for ints/bools), hybrid variants `"cel"`, `"pbr"`, `"mtoon"`, and `"debug.<channel>"` (`color`,
-    `shadow`, `specular`, `matcap`, `rim`, `diffuse`, `outline`, `cast`, `subsurface`, `fuzz`, `ramp`, `coat`,
-    `emitted`, `anisotropy`). Built-in `look["lighting"]` presets: `"studio"` (default) and `"character"`.
+    -> Red `+`, anchoring `0` at neutral white even for asymmetric or single-sign ranges), optional fixed
+    `range=[lo, hi]` for identical cross-mesh comparison scales, and high-contrast categorical colors for ints/bools),
+    hybrid variants `"cel"`, `"pbr"`, `"mtoon"`, and `"debug.<channel>"` (`color`, `shadow`, `specular`, `matcap`,
+    `rim`, `diffuse`, `outline`, `cast`, `subsurface`, `fuzz`, `ramp`, `coat`, `emitted`, `anisotropy`). Built-in
+    `look["lighting"]` presets: `"studio"` (default) and `"character"`.
     Materials under `material/<name>` (`Data`) and textures under `image/<name>` (`Image`) in `values` are
     collected automatically and can be overridden in `look`.
     """

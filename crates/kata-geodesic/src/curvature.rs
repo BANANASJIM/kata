@@ -44,6 +44,15 @@ pub fn surface_curvature(
     if poly_offsets.len() < 2 {
         return Err("surface curvature requires at least one polygon".into());
     }
+    if poly_offsets[0] != 0 || poly_offsets[poly_offsets.len() - 1] as usize != poly_vertices.len() {
+        return Err("polygon offsets do not match total corner count".into());
+    }
+    for pair in poly_offsets.windows(2) {
+        let [begin, end] = [pair[0], pair[1]];
+        if end < begin || end as usize > poly_vertices.len() || (end - begin) < 3 {
+            return Err("invalid or non-monotonic polygon offsets".into());
+        }
+    }
     let faces = poly_offsets.len() - 1;
     let n = positions.len();
     let mut mean = vec![0.0_f64; n];
@@ -302,5 +311,50 @@ mod tests {
         assert!(res.is_non_manifold[0] && res.is_non_manifold[1]);
         assert!(res.mean.iter().all(|v| v.is_finite()));
         assert!(res.gaussian.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn rejects_invalid_offsets_and_duplicate_polygon_vertices() {
+        let pts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        assert!(surface_curvature(&pts, &[0, 1, 2], &[0, 1_000_000, 3]).is_err());
+        assert!(surface_curvature(&pts, &[], &[0, 10, 0]).is_err());
+        assert!(surface_curvature(&pts, &[0, 1, 2, 1], &[0, 4]).is_err());
+    }
+
+    #[test]
+    fn degenerate_zero_area_face_and_large_translation_keep_neighbors_finite() {
+        // Curved open patch translated by 1e6 m with one adjacent collinear zero-area triangle along a border edge.
+        let offset = [1.0e6, -2.0e6, 3.0e6];
+        let (mut pts, mut polys) = quad_grid(8, 8, |x, y| -0.25 * y.mul_add(y, x * x));
+        // Add a collinear point at the midpoint of border edge (0, 1) and attach a zero-area triangle.
+        let p0 = pts[0];
+        let p1 = pts[1];
+        let mid_idx = u32::try_from(pts.len()).expect("idx");
+        pts.push([
+            f64::midpoint(p0[0], p1[0]),
+            f64::midpoint(p0[1], p1[1]),
+            f64::midpoint(p0[2], p1[2]),
+        ]);
+        polys.push(vec![1, 0, mid_idx]);
+        for p in &mut pts {
+            p[0] += offset[0];
+            p[1] += offset[1];
+            p[2] += offset[2];
+        }
+        let (pv, po) = pack_polygons(&polys);
+        let res = surface_curvature(&pts, &pv, &po).expect("translated degenerate-neighbor curvature");
+        assert!(res.mean.iter().all(|v| v.is_finite()));
+        assert!(res.gaussian.iter().all(|v| v.is_finite()));
+        // Center interior vertex on z = -0.25 * (x^2 + y^2) has exact H = +0.5, K = +0.25.
+        let center = 4 * 9 + 4;
+        assert!((res.mean[center] - 0.5).abs() < 0.03, "center H={}", res.mean[center]);
+        assert!(
+            (res.gaussian[center] - 0.25).abs() < 0.03,
+            "center K={}",
+            res.gaussian[center]
+        );
+        // Neighbors of the degenerate triangle (vertices 0 and 1) must stay finite and non-NaN.
+        assert!(res.mean[0].is_finite() && res.mean[1].is_finite());
+        assert!(res.mean[0].abs() > 1e-3 || res.mean[1].abs() > 1e-3);
     }
 }

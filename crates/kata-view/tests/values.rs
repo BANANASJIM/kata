@@ -533,5 +533,9 @@ fn matcap_shader_renders_view_space_shading_without_nan_on_zero_normals() {
         &Frames::new(),
     )
     .expect("zero-normal matcap render");
-    assert_eq!(zero_rendered.color[16 * 32 + 16][3], 255);
+    let z_px = zero_rendered.color[16 * 32 + 16];
+    assert!(
+        z_px[0] > 80 && z_px[1] > 80 && z_px[2] > 80 && z_px[3] == 255,
+        "zero-normal matcap={z_px:?}"
+    );
 }

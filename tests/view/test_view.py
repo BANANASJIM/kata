@@ -1074,6 +1074,62 @@ def test_attribute_diverging_colormap_and_fixed_range() -> None:
     assert (int(_center(pic_c)[0]) - int(_center(pic_c)[2])) > (int(_center(pic_a)[0]) - int(_center(pic_a)[2])) + 40
 
 
+def test_attribute_diverging_asymmetric_and_single_sign_ranges() -> None:
+    pts = np.array(
+        [
+            [-1.5, -0.5, 0.0],
+            [-0.5, -0.5, 0.0],
+            [0.5, -0.5, 0.0],
+            [1.5, -0.5, 0.0],
+            [-1.5, 0.5, 0.0],
+            [-0.5, 0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            [1.5, 0.5, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    strip = kata.Geometry.polygons(pts, [0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6], 4)
+    cam = {"position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0, "aspect": 3.0}
+
+    # Asymmetric range anchors 0.0 at pure white (TwoSlopeNorm), and 1D numpy ndarray range is accepted.
+    asym_range = strip.replace(face={"signed_val": np.array([-1.0, 0.0, 5.0], dtype=np.float32)})
+    asym_r_pic = kata.render(
+        {"strip": asym_range},
+        cam,
+        look={
+            "shader": "attribute",
+            "attribute": "signed_val",
+            "colormap": "diverging",
+            "range": np.array([-1.0, 5.0], dtype=np.float32),
+        },
+        size=(96, 32),
+    )
+    assert int(asym_r_pic.images["color"].pixels[16, 16, 2]) > int(asym_r_pic.images["color"].pixels[16, 16, 0]) + 80
+    assert bool(np.all(asym_r_pic.images["color"].pixels[16, 48, :3] >= 253))
+    assert int(asym_r_pic.images["color"].pixels[16, 80, 0]) > int(asym_r_pic.images["color"].pixels[16, 80, 2]) + 80
+
+    # Single-sign ranges stay on their sign half (non-negative -> white..red, non-positive -> blue..white).
+    pos_only = strip.replace(face={"signed_val": np.array([1.0, 3.0, 5.0], dtype=np.float32)})
+    pos_pic = kata.render(
+        {"strip": pos_only},
+        cam,
+        look={"shader": "attribute", "attribute": "signed_val", "colormap": "diverging", "range": [1.0, 5.0]},
+        size=(96, 32),
+    )
+    assert bool(np.all(pos_pic.images["color"].pixels[16, 16, :3] >= 253))
+    assert int(pos_pic.images["color"].pixels[16, 80, 0]) > int(pos_pic.images["color"].pixels[16, 80, 2]) + 80
+
+    neg_only = strip.replace(face={"signed_val": np.array([-5.0, -3.0, -1.0], dtype=np.float32)})
+    neg_pic = kata.render(
+        {"strip": neg_only},
+        cam,
+        look={"shader": "attribute", "attribute": "signed_val", "colormap": "diverging", "range": [-5.0, -1.0]},
+        size=(96, 32),
+    )
+    assert int(neg_pic.images["color"].pixels[16, 16, 2]) > int(neg_pic.images["color"].pixels[16, 16, 0]) + 80
+    assert bool(np.all(neg_pic.images["color"].pixels[16, 80, :3] >= 253))
+
+
 def test_curvature_heatmap_and_attribute_colormap_errors() -> None:
     # End-to-end curvature heatmap on a fixed symmetric range: convex sphere renders red, inverted renders blue.
     sphere = _uv_sphere()

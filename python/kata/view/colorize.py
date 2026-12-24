@@ -168,6 +168,22 @@ def _mix_u64(value: int) -> int:
     return (x ^ (x >> 31)) & _U64_MASK
 
 
+def _normalize_continuous(fin: NDArray[np.float64], vmin: float, vmax: float, colormap: str) -> NDArray[np.float64]:
+    if vmax <= vmin:
+        if colormap != "diverging" and 0.0 <= vmin <= 1.0:
+            return np.full(len(fin), vmin, dtype=np.float64)
+        return np.full(len(fin), 0.5, dtype=np.float64)
+    if colormap != "diverging":
+        return np.clip((fin - vmin) / (vmax - vmin), 0.0, 1.0)
+    # Piecewise TwoSlopeNorm anchoring 0.0 at neutral white (t = 0.5) even for asymmetric or single-sign ranges.
+    if vmin < 0.0 < vmax:
+        t = np.where(fin < 0.0, 0.5 * (fin - vmin) / (0.0 - vmin), 0.5 + 0.5 * fin / vmax)
+        return np.clip(t, 0.0, 1.0)
+    if vmin >= 0.0:
+        return 0.5 + 0.5 * np.clip((fin - vmin) / (vmax - vmin), 0.0, 1.0)
+    return 0.5 * np.clip((fin - vmin) / (vmax - vmin), 0.0, 1.0)
+
+
 def _continuous_rgba(
     values: NDArray[np.float64], vmin: float, vmax: float, colormap: str = "viridis"
 ) -> NDArray[np.float32]:
@@ -180,13 +196,7 @@ def _continuous_rgba(
         out[~finite] = _NONFINITE_RGBA
     if not bool(finite.any()):
         return out
-    fin = values[finite]
-    if vmax > vmin:
-        t = np.clip((fin - vmin) / (vmax - vmin), 0.0, 1.0)
-    elif colormap != "diverging" and 0.0 <= vmin <= 1.0:
-        t = np.full(len(fin), vmin, dtype=np.float64)
-    else:
-        t = np.full(len(fin), 0.5, dtype=np.float64)
+    t = _normalize_continuous(values[finite], vmin, vmax, colormap)
     scaled = t * (len(ramp) - 1)
     idx0 = np.floor(scaled).astype(np.intp)
     idx1 = np.minimum(idx0 + 1, len(ramp) - 1)

@@ -162,10 +162,20 @@ pub struct SurfaceCurvature {
     pub report: Value,
 }
 
-fn push_welded_polygon(raw: impl IntoIterator<Item = u32>, twins: &[u32], out: &mut Vec<Vec<usize>>) {
+fn push_welded_polygon(
+    raw: impl IntoIterator<Item = u32>,
+    twins: &[u32],
+    out: &mut Vec<Vec<usize>>,
+) -> Result<(), String> {
     let mut corners: Vec<usize> = Vec::new();
     for v in raw {
-        let canon = twins[v as usize] as usize;
+        let &twin = twins.get(v as usize).ok_or_else(|| {
+            format!(
+                "surface curvature face references vertex {v}; valid range is 0..{}",
+                twins.len()
+            )
+        })?;
+        let canon = twin as usize;
         if corners.last().copied() != Some(canon) {
             corners.push(canon);
         }
@@ -174,12 +184,12 @@ fn push_welded_polygon(raw: impl IntoIterator<Item = u32>, twins: &[u32], out: &
         corners.pop();
     }
     if corners.len() < 3 {
-        return;
+        return Ok(());
     }
     let has_duplicate = (0..corners.len()).any(|i| corners[(i + 1)..].contains(&corners[i]));
     if !has_duplicate {
         out.push(corners);
-        return;
+        return Ok(());
     }
     // Pinched polygon after seam welding: split into its valid non-degenerate fan triangles.
     let anchor = corners[0];
@@ -189,13 +199,14 @@ fn push_welded_polygon(raw: impl IntoIterator<Item = u32>, twins: &[u32], out: &
             out.push(vec![anchor, b, c]);
         }
     }
+    Ok(())
 }
 
 fn welded_polygons(mesh: &Mesh, twins: &[u32]) -> Result<Vec<Vec<usize>>, String> {
     let Some(sizes) = mesh.polygon_sizes.as_deref() else {
         let mut polys = Vec::with_capacity(mesh.indices.len());
         for &tri in mesh.indices.iter() {
-            push_welded_polygon(tri, twins, &mut polys);
+            push_welded_polygon(tri, twins, &mut polys)?;
         }
         return Ok(polys);
     };
@@ -225,7 +236,7 @@ fn welded_polygons(mesh: &Mesh, twins: &[u32]) -> Result<Vec<Vec<usize>>, String
             .into_iter()
             .flat_map(|first| first.iter().copied())
             .chain(fan.iter().skip(1).map(|tri| tri[2]));
-        push_welded_polygon(corners, twins, &mut polys);
+        push_welded_polygon(corners, twins, &mut polys)?;
     }
     Ok(polys)
 }
@@ -306,10 +317,11 @@ pub fn surface_curvature(mesh: &Mesh) -> Result<SurfaceCurvature, String> {
         let k = solved.gaussian[idx];
         mean_f64[i] = h;
         gauss_f64[i] = k;
+        let max_f32 = f64::from(f32::MAX);
         #[allow(clippy::cast_possible_truncation)]
         {
-            mean_curvature[i] = h as f32;
-            gaussian_curvature[i] = k as f32;
+            mean_curvature[i] = h.clamp(-max_f32, max_f32) as f32;
+            gaussian_curvature[i] = k.clamp(-max_f32, max_f32) as f32;
         }
         if solved.is_boundary[idx] {
             boundary_points += 1;
@@ -338,4 +350,21 @@ pub fn surface_curvature(mesh: &Mesh) -> Result<SurfaceCurvature, String> {
         gaussian_curvature,
         report,
     })
+}
+
+#[cfg(test)]
+mod curvature_tests {
+    use super::surface_curvature;
+    use kata_model::Mesh;
+
+    #[test]
+    fn rejects_out_of_bounds_face_vertex_index() {
+        let mesh = Mesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+            indices: vec![[0, 1, 99]].into(),
+            ..Mesh::default()
+        };
+        let err = surface_curvature(&mesh).expect_err("out-of-bounds index must return Err");
+        assert!(err.contains("99"), "unexpected error: {err}");
+    }
 }

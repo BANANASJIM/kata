@@ -45,17 +45,17 @@ void accumulate_weighted_triangle(const std::vector<Vector3>& positions, size_t 
     double lac = norm(ac);
     double lbc = norm(bc);
 
+    double tri_area = 0.5 * norm(cross(ab, ac));
+    if (!std::isfinite(tri_area) || tri_area <= kMinArea) {
+        return;
+    }
+
     double ang_a = corner_angle(ab, ac, lab, lac);
     double ang_b = corner_angle(-ab, bc, lab, lbc);
     double ang_c = corner_angle(-ac, -bc, lac, lbc);
     angle_sum[a] += weight * ang_a;
     angle_sum[b] += weight * ang_b;
     angle_sum[c] += weight * ang_c;
-
-    double tri_area = 0.5 * norm(cross(ab, ac));
-    if (!std::isfinite(tri_area) || tri_area <= kMinArea) {
-        return;
-    }
 
     double dot_a = dot(ab, ac);
     double dot_b = dot(-ab, bc);
@@ -112,6 +112,95 @@ void accumulate_polygon_metrics(const std::vector<Vector3>& positions, const std
     }
 }
 
+// Safe per-face and angle-weighted per-vertex normals skipping zero-area collinear faces so one
+// degenerate face cannot inject NaN into adjacent vertices via unit(0).
+void compute_safe_normals(const std::vector<Vector3>& positions, const std::vector<std::vector<size_t>>& polygons,
+                          std::vector<Vector3>& face_normals, std::vector<uint8_t>& face_valid,
+                          std::vector<Vector3>& vertex_normals) {
+    const size_t n_faces = polygons.size();
+    const size_t n_verts = positions.size();
+    face_normals.assign(n_faces, Vector3::zero());
+    face_valid.assign(n_faces, 0);
+    vertex_normals.assign(n_verts, Vector3::zero());
+
+    for (size_t f = 0; f < n_faces; f++) {
+        const auto& poly = polygons[f];
+        const size_t k = poly.size();
+        Vector3 n_sum = Vector3::zero();
+        if (k == 3) {
+            n_sum = cross(positions[poly[1]] - positions[poly[0]], positions[poly[2]] - positions[poly[0]]);
+        } else {
+            for (size_t i = 0; i < k; i++) {
+                const Vector3& pa = positions[poly[i]];
+                const Vector3& pb = positions[poly[(i + 1) % k]];
+                const Vector3& pc = positions[poly[(i + 2) % k]];
+                n_sum += cross(pb - pa, pc - pa);
+            }
+        }
+        double n_len = norm(n_sum);
+        if (!std::isfinite(n_len) || n_len <= kMinArea) {
+            continue;
+        }
+        Vector3 fn = n_sum / n_len;
+        face_normals[f] = fn;
+        face_valid[f] = 1;
+
+        for (size_t i = 0; i < k; i++) {
+            size_t prev = poly[(i + k - 1) % k];
+            size_t curr = poly[i];
+            size_t next = poly[(i + 1) % k];
+            Vector3 u = positions[next] - positions[curr];
+            Vector3 v = positions[prev] - positions[curr];
+            double w = corner_angle(u, v, norm(u), norm(v));
+            if (std::isfinite(w) && w > 0.0) {
+                vertex_normals[curr] += w * fn;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < n_verts; i++) {
+        double len = norm(vertex_normals[i]);
+        if (std::isfinite(len) && len > kMinEdge) {
+            vertex_normals[i] /= len;
+        } else {
+            vertex_normals[i] = Vector3::zero();
+        }
+    }
+}
+
+// Safe Steiner integrated mean curvature skipping edges adjacent to zero-area faces or non-manifold edges.
+double safe_steiner_mean_curvature(const std::vector<Vector3>& positions, const std::vector<Vector3>& face_normals,
+                                   const std::vector<uint8_t>& face_valid, Vertex v) {
+    double sum = 0.0;
+    for (Halfedge he : v.outgoingHalfedges()) {
+        Edge e = he.edge();
+        if (e.isBoundary() || !e.isManifold()) {
+            continue;
+        }
+        Halfedge e_he = e.halfedge();
+        size_t f1 = e_he.face().getIndex();
+        size_t f2 = e_he.sibling().face().getIndex();
+        if (f1 >= face_valid.size() || f2 >= face_valid.size() || face_valid[f1] == 0 || face_valid[f2] == 0) {
+            continue;
+        }
+        const Vector3& p_tail = positions[e_he.vertex().getIndex()];
+        const Vector3& p_tip = positions[e_he.next().vertex().getIndex()];
+        Vector3 edge_vec = p_tip - p_tail;
+        double len = norm(edge_vec);
+        if (!std::isfinite(len) || len <= kMinEdge) {
+            continue;
+        }
+        Vector3 edge_dir = edge_vec / len;
+        const Vector3& n1 = face_normals[f1];
+        const Vector3& n2 = face_normals[f2];
+        double alpha = std::atan2(dot(edge_dir, cross(n1, n2)), dot(n1, n2));
+        if (std::isfinite(alpha)) {
+            sum += 0.5 * alpha * len;
+        }
+    }
+    return 0.5 * sum;
+}
+
 bool validate_polygons(const double* xyz, size_t vertices, const uint32_t* poly_vertices, size_t total_corners,
                        const uint32_t* poly_offsets, size_t faces, std::vector<std::vector<size_t>>& polygons,
                        std::vector<Vector3>& positions, double& scale, char* error, size_t error_length) {
@@ -142,8 +231,8 @@ bool validate_polygons(const double* xyz, size_t vertices, const uint32_t* poly_
     for (size_t f = 0; f < faces; f++) {
         uint32_t begin = poly_offsets[f];
         uint32_t end = poly_offsets[f + 1];
-        if (end < begin || (end - begin) < 3) {
-            copy_error("every polygon must have at least 3 vertices", error, error_length);
+        if (end < begin || static_cast<size_t>(end) > total_corners || (end - begin) < 3) {
+            copy_error("invalid or non-monotonic polygon offsets", error, error_length);
             return false;
         }
         const size_t k = static_cast<size_t>(end - begin);
@@ -157,13 +246,17 @@ bool validate_polygons(const double* xyz, size_t vertices, const uint32_t* poly_
             polygons[f][c] = static_cast<size_t>(v);
             referenced[v] = 1;
         }
+        for (size_t a = 0; a < k; a++) {
+            for (size_t b = a + 1; b < k; b++) {
+                if (polygons[f][a] == polygons[f][b]) {
+                    copy_error("polygon contains duplicate vertex indices", error, error_length);
+                    return false;
+                }
+            }
+        }
         for (size_t c = 0; c < k; c++) {
             size_t a = polygons[f][c];
             size_t b = polygons[f][(c + 1) % k];
-            if (a == b) {
-                copy_error("polygon contains consecutive duplicate vertex indices", error, error_length);
-                return false;
-            }
             double len = norm(positions[b] - positions[a]);
             if (len > 0.0 && std::isfinite(len)) {
                 edge_sum += len;
@@ -177,14 +270,21 @@ bool validate_polygons(const double* xyz, size_t vertices, const uint32_t* poly_
             return false;
         }
     }
-    // Normalize coordinates by mean edge length so geometry-central's polygon stiffness cutoff
-    // (area > 1e-7) and virtual-vertex COD solver stay scale-invariant on millimetre meshes.
+
+    // Center and normalize by mean edge length so geometry-central's polygon stiffness cutoff
+    // (area > 1e-7) and virtual-vertex COD solver stay translation- and scale-invariant.
+    Vector3 centroid = Vector3::zero();
+    for (const Vector3& p : positions) {
+        centroid += p;
+    }
+    centroid /= static_cast<double>(vertices);
+
     scale = (edge_count > 0 && edge_sum > 0.0) ? (edge_sum / static_cast<double>(edge_count)) : 1.0;
     if (!std::isfinite(scale) || scale <= kMinEdge) {
         scale = 1.0;
     }
     for (Vector3& p : positions) {
-        p /= scale;
+        p = (p - centroid) / scale;
     }
     return true;
 }
@@ -211,8 +311,6 @@ int32_t kata_surface_curvature(const double* xyz, size_t vertices, const uint32_
         VertexPositionGeometry& geom = *geom_ptr;
 
         geom.requireSimplePolygonLaplacian();
-        geom.requireVertexNormals();
-        geom.requireVertexMeanCurvatures();
 
         Eigen::MatrixXd coords(static_cast<Eigen::Index>(vertices), 3);
         for (size_t i = 0; i < vertices; i++) {
@@ -221,6 +319,11 @@ int32_t kata_surface_curvature(const double* xyz, size_t vertices, const uint32_
             coords(static_cast<Eigen::Index>(i), 2) = positions[i].z;
         }
         Eigen::MatrixXd lx = geom.simplePolygonLaplacian * coords;
+
+        std::vector<Vector3> face_normals;
+        std::vector<uint8_t> face_valid;
+        std::vector<Vector3> vertex_normals;
+        compute_safe_normals(positions, polygons, face_normals, face_valid, vertex_normals);
 
         std::vector<double> angle_sum(vertices, 0.0);
         std::vector<double> mixed_area(vertices, 0.0);
@@ -247,13 +350,14 @@ int32_t kata_surface_curvature(const double* xyz, size_t vertices, const uint32_
 
             if (boundary) {
                 // Steiner dihedral curvature avoids the O(h) inward Neumann tangential bias at open borders.
-                double h = (geom.vertexMeanCurvatures[v] / area) * inv_scale;
+                double steiner = safe_steiner_mean_curvature(positions, face_normals, face_valid, v);
+                double h = (steiner / area) * inv_scale;
                 out_mean[i] = std::isfinite(h) ? h : 0.0;
                 out_gaussian[i] = 0.0;
             } else {
                 Vector3 lap{lx(static_cast<Eigen::Index>(i), 0), lx(static_cast<Eigen::Index>(i), 1),
                             lx(static_cast<Eigen::Index>(i), 2)};
-                Vector3 normal = geom.vertexNormals[v];
+                const Vector3& normal = vertex_normals[i];
                 double h = (0.5 * dot(lap, normal) / area) * inv_scale;
                 double k = ((2.0 * PI - angle_sum[i]) / area) * inv_scale_sq;
                 out_mean[i] = std::isfinite(h) ? h : 0.0;
