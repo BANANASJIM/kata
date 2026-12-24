@@ -22,8 +22,9 @@ class Receipt:
 
     `warnings` are those on the steps whose result changed and on every pending step, each led by its step ID;
     `warnings_added` are the ones that were not there before, `warnings_removed` the ones no longer there, and
-    `warnings_unsure` the ones on a step whose earlier warnings are not known, so they may be either. Printing it gives
-    an outline; the fields hold everything.
+    `warnings_unsure` the ones on a step whose earlier warnings are not known, so they may be either. `warnings_unknown`
+    names those steps: what is gone from them is not in `warnings_removed`. Printing it gives an outline; the fields
+    hold everything.
     """
 
     created: tuple[str, ...] = ()
@@ -36,6 +37,7 @@ class Receipt:
     warnings_added: tuple[str, ...] = ()
     warnings_removed: tuple[str, ...] = ()
     warnings_unsure: tuple[str, ...] = ()
+    warnings_unknown: tuple[str, ...] = ()
 
     def news(self) -> list[str]:
         """The warnings the change brought, and those it may have, in outline."""
@@ -45,7 +47,11 @@ class Receipt:
 
     def __repr__(self) -> str:
         added, removed, unsure = self.warnings_added, self.warnings_removed, self.warnings_unsure
+        unknown = self.warnings_unknown
         lines = [*self.news(), *(f"gone: {line}" for line in outline(removed))]
+        if unknown:
+            named = ", ".join(outline(unknown))
+            lines.append(f"gone or not: earlier warnings not known of {counted(len(unknown), 'step')}: {named}")
         changed = tuple(f"{slot} ({', '.join(outline(_told(found)))})" for slot, found in self.changed.items())
         slots = {"created": self.created, "removed": self.removed, "changed": changed}
         steps = {"recomputed": self.recomputed, "pending": self.pending, "reports": tuple(self.reports)}
@@ -54,7 +60,7 @@ class Receipt:
                 if names:
                     lines.append(f"{label}: {counted(len(names), unit)}: {', '.join(outline(names))}")
         told = f"{counted(len(self.warnings), 'warning')} on the steps that changed"
-        told = f"Receipt: {told}, {len(added)} new, {len(removed)} gone"
+        told = f"Receipt: {told}, {len(added)} new, {'at least ' if unknown else ''}{len(removed)} gone"
         return "\n  ".join([f"{told}, {len(unsure)} not known to be either" if unsure else told, *lines])
 
 
@@ -133,15 +139,14 @@ def _difference(before: value.Value, after: value.Value) -> dict[str, Any]:
     return found
 
 
-def _sort_warnings(
-    then: StepWarnings, now: StepWarnings, touched: Collection[str]
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """The warnings on the touched steps, then the added, the removed and the unsure ones."""
+def _sort_warnings(then: StepWarnings, now: StepWarnings, touched: Collection[str]) -> tuple[tuple[str, ...], ...]:
+    """The warnings on the touched steps, the added, the removed and the unsure ones, and the steps not known before."""
     here: list[str] = []
     added: list[str] = []
     removed: list[str] = []
     unsure: list[str] = []
     silent: list[str] = []
+    unknown = [step for step, lines in then.items() if lines is None and step in touched]
     for step in now | then:
         old, new = then.get(step, ()), now.get(step, ())
         if step in touched:
@@ -156,7 +161,7 @@ def _sort_warnings(
     if silent:
         whose = f"{counted(len(silent), 'step')} ({', '.join(outline(silent))})"
         unsure.append(f"{whose} took results from a cache without their warnings; Character.warnings works them out")
-    return tuple(here), tuple(added), tuple(removed), tuple(unsure)
+    return tuple(here), tuple(added), tuple(removed), tuple(unsure), tuple(unknown)
 
 
 def compare(  # noqa: PLR0913
@@ -169,7 +174,7 @@ def compare(  # noqa: PLR0913
     warnings: tuple[StepWarnings, StepWarnings] | None = None,
     moved: Collection[str] = (),
 ) -> Receipt:
-    """The receipt of a change; `warnings` are those of every step, as they were and as they are."""
+    """The receipt of a change; `warnings` are those of the steps it may affect, as they were and as they are."""
     changed = {}
     for slot in before.keys() & after.keys():
         if before[slot] is not after[slot] and (found := _difference(before[slot], after[slot])):

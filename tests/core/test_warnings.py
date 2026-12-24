@@ -138,6 +138,17 @@ def test_a_warning_is_not_called_new_when_the_old_ones_are_not_known(tmp_path: P
     assert "new or not: weld: seam a" in repr(redone.receipt)
 
 
+def test_a_receipt_does_not_call_unknown_earlier_warnings_none(tmp_path: Path) -> None:
+    c = _reopened_without_the_old_result(tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        quiet = c.revise("weld", doubts=[]).receipt
+    assert quiet.warnings_removed == ()
+    assert "weld" in quiet.warnings_unknown
+    assert "0 new, at least 0 gone" in repr(quiet)
+    assert any(line.startswith("  gone or not:") and "weld" in line for line in repr(quiet).splitlines())
+
+
 def test_undoing_to_a_cached_result_runs_nothing(tmp_path: Path) -> None:
     c = _reopened_without_the_old_result(tmp_path)
     with pytest.warns(kata.StepWarning):
