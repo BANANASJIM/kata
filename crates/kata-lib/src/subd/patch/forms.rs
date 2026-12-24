@@ -146,12 +146,12 @@ impl<'a> PeriodicSpline<'a> {
                 let next = (i + 1) % n;
                 let (h_prev, h_next) = (h[prev], h[i]);
                 let value = (rhs[i] - 0.5 * (h_prev * m[prev] + h_next * m[next])) / (h_prev + h_next);
-                delta = delta.max(value.distance_squared(m[i]));
-                scale = scale.max(value.length_squared());
+                delta = delta.max((value - m[i]).abs().max_element());
+                scale = scale.max(value.abs().max_element());
                 next_m[i] = value;
             }
             std::mem::swap(&mut m, &mut next_m);
-            if delta <= scale * (f64::EPSILON * f64::EPSILON) {
+            if delta <= scale * f64::EPSILON {
                 break;
             }
         }
@@ -310,7 +310,7 @@ mod tests {
         }
     }
 
-    fn symmetric_head_patch(guide_us: &[f64], bulges: &[DVec3], space: Space, cols: usize, rows: usize) -> Patch {
+    fn symmetric_periodic_patch(guide_us: &[f64], bulges: &[DVec3], space: Space, cols: usize, rows: usize) -> Patch {
         let s0 = ring_curve(0.08, 0.10, 0.0, 12);
         let s1 = ring_curve(0.10, 0.12, 0.10, 12);
         let s2 = ring_curve(0.06, 0.08, 0.20, 12);
@@ -364,6 +364,7 @@ mod tests {
         let cases: &[(&[f64], &[DVec3])] = &[
             (&[0.25], &[DVec3::new(1.0, -2.0, 0.5)]),
             (&[0.0, 0.5], &[DVec3::new(1.0, 0.0, 0.2), DVec3::new(-0.5, 0.8, -0.3)]),
+            (&[0.0, 0.2], &[DVec3::new(0.8, -0.3, 0.4), DVec3::new(-0.6, 0.9, -0.2)]),
             (&[0.15, 0.7], &[DVec3::new(0.4, 0.2, -0.1), DVec3::new(-0.7, 0.5, 0.9)]),
             (
                 &[0.0, 0.2, 0.65],
@@ -499,7 +500,7 @@ mod tests {
             let rows = 8;
 
             // Cage space exact station interpolation.
-            let patch_cage = symmetric_head_patch(guide_us, bulges, Space::Cage, cols, rows);
+            let patch_cage = symmetric_periodic_patch(guide_us, bulges, Space::Cage, cols, rows);
             let (mesh_cage, report_cage) = patch_cage.build().expect("cage build");
             assert_eq!(report_cage["periodic"], json!([true, false]));
             assert!(report_cage["intersection_max_mm"].as_f64().expect("gap") < 1e-6);
@@ -522,7 +523,7 @@ mod tests {
             }
 
             // Limit space exact limit-surface interpolation of sections and guides.
-            let patch_limit = symmetric_head_patch(guide_us, bulges, Space::Limit, cols, rows);
+            let patch_limit = symmetric_periodic_patch(guide_us, bulges, Space::Limit, cols, rows);
             let (_, report_limit) = patch_limit.build().expect("limit build");
             assert!(
                 report_limit["inverse_max_mm"].as_f64().expect("inverse") < 1e-3,
@@ -562,7 +563,7 @@ mod tests {
             let cols = 16;
             let rows = 8;
             for space in [Space::Cage, Space::Limit] {
-                let patch = symmetric_head_patch(guide_us, bulges, space, cols, rows);
+                let patch = symmetric_periodic_patch(guide_us, bulges, space, cols, rows);
                 let (mesh, _) = patch.build().expect("symmetric build");
                 for r in 0..=rows {
                     let row = &mesh.positions[r * cols..(r + 1) * cols];
@@ -609,7 +610,7 @@ mod tests {
         }
 
         // Stable point and face IDs stay unchanged when editing a guide control point.
-        let base_patch = symmetric_head_patch(
+        let base_patch = symmetric_periodic_patch(
             &[0.0, 0.25, 0.5, 0.75],
             &[
                 DVec3::new(0.0, 0.025, 0.0),
@@ -621,7 +622,7 @@ mod tests {
             16,
             8,
         );
-        let edited_patch = symmetric_head_patch(
+        let edited_patch = symmetric_periodic_patch(
             &[0.0, 0.25, 0.5, 0.75],
             &[
                 DVec3::new(0.0, 0.035, 0.0),
@@ -642,7 +643,7 @@ mod tests {
 
     #[test]
     fn periodic_loft_rejects_invalid_guides() {
-        let mut base = symmetric_head_patch(&[0.0, 0.5], &[DVec3::ZERO, DVec3::ZERO], Space::Cage, 8, 4);
+        let mut base = symmetric_periodic_patch(&[0.0, 0.5], &[DVec3::ZERO, DVec3::ZERO], Space::Cage, 8, 4);
 
         // Closed guide curve rejected.
         base.curves
@@ -654,7 +655,7 @@ mod tests {
         assert!(err.contains("open guides"), "unexpected error: {err}");
 
         // Guide at u = 1.0 rejected on closed sections.
-        let mut at_one = symmetric_head_patch(&[0.0, 0.5], &[DVec3::ZERO, DVec3::ZERO], Space::Cage, 8, 4);
+        let mut at_one = symmetric_periodic_patch(&[0.0, 0.5], &[DVec3::ZERO, DVec3::ZERO], Space::Cage, 8, 4);
         if let Form::Loft { guides, .. } = &mut at_one.form {
             guides.insert("guide_1".into(), 1.0);
         }
@@ -662,15 +663,25 @@ mod tests {
         assert!(err.contains("omitting 1"), "unexpected error: {err}");
 
         // Duplicate guide stations rejected.
-        let mut dup = symmetric_head_patch(&[0.0, 0.5], &[DVec3::ZERO, DVec3::ZERO], Space::Cage, 8, 4);
+        let mut dup = symmetric_periodic_patch(&[0.0, 0.5], &[DVec3::ZERO, DVec3::ZERO], Space::Cage, 8, 4);
         if let Form::Loft { guides, .. } = &mut dup.form {
             guides.insert("guide_1".into(), 0.0);
         }
         let err = dup.validate().expect_err("duplicate stations");
         assert!(err.contains("distinct guide stations"), "unexpected error: {err}");
 
+        // Negative and NaN guide stations rejected.
+        for bad_u in [-0.1, f64::NAN] {
+            let mut bad_station = symmetric_periodic_patch(&[0.0, 0.5], &[DVec3::ZERO, DVec3::ZERO], Space::Cage, 8, 4);
+            if let Form::Loft { guides, .. } = &mut bad_station.form {
+                guides.insert("guide_1".into(), bad_u);
+            }
+            let err = bad_station.validate().expect_err("invalid guide station");
+            assert!(err.contains("distinct guide stations"), "unexpected error: {err}");
+        }
+
         // Intersection mismatch rejected with actionable message.
-        let mut missed = symmetric_head_patch(&[0.0, 0.5], &[DVec3::ZERO, DVec3::ZERO], Space::Cage, 8, 4);
+        let mut missed = symmetric_periodic_patch(&[0.0, 0.5], &[DVec3::ZERO, DVec3::ZERO], Space::Cage, 8, 4);
         if let Some(ctrl) = missed.curves.get_mut("guide_0").and_then(|c| c.controls.get_mut("g0")) {
             ctrl[0] += 0.01;
         }
