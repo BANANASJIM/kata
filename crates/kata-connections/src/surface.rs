@@ -9,20 +9,31 @@ use kata_lib::mesh::{position_remap, vertex_normals};
 use kata_lib::panels::face_range;
 use kata_lib::project::clearance_shifts;
 use kata_lib::subd::{self, offset};
-use kata_model::{Attribute, Carry, Level, Mesh, Values, bare_name};
+use kata_model::{Attribute, Carry, Level, Mesh, Values, bare_name, insert_column};
 use serde_json::{Value, json};
 
 fn filter_omitted(mesh: &Mesh, dropped: Vec<String>) -> Vec<String> {
+    let has_derived_edge_index = mesh
+        .column(Level::Edge, "point")
+        .is_some_and(|attr| attr.carry == Carry::Derive);
     let has_edge_data = mesh
         .attributes
         .iter()
         .any(|(key, attr)| attr.level == Level::Edge && bare_name(key, attr.level) != "point");
-    if !has_edge_data {
+    if !has_derived_edge_index || !has_edge_data {
         return dropped;
     }
+    let mut removed = false;
     dropped
         .into_iter()
-        .filter(|entry| entry != "attributes.point (Derive)")
+        .filter(|entry| {
+            if !removed && entry == "attributes.point (Derive)" {
+                removed = true;
+                false
+            } else {
+                true
+            }
+        })
         .collect()
 }
 
@@ -79,7 +90,7 @@ pub fn surface_shell(
         return Err("shell thickness_m must be finite and positive".into());
     }
     for label in ["front", "lining", "rim"] {
-        if front.regions.contains_key(label) || front.attributes.contains_key(&format!("region/{label}")) {
+        if front.regions.contains_key(label) || front.column(Level::Face, &format!("region/{label}")).is_some() {
             return Err(format!("shell needs a free region named {label}"));
         }
     }
@@ -117,8 +128,9 @@ pub fn surface_shell(
     ] {
         let mut mask = vec![0_i32; total_polys];
         mask[poly_begin..poly_end].fill(1);
-        mesh.attributes.insert(
-            format!("region/{label}"),
+        insert_column(
+            &mut mesh.attributes,
+            &format!("region/{label}"),
             Attribute {
                 level: Level::Face,
                 carry: Carry::Majority,
@@ -367,8 +379,8 @@ pub fn surface_curvature(mesh: &Mesh) -> Result<SurfaceCurvature, String> {
 }
 
 #[cfg(test)]
-mod curvature_tests {
-    use super::{subd_evaluate, surface_curvature};
+mod tests {
+    use super::{subd_evaluate, surface_curvature, surface_shell};
     use kata_lib::subd::patch::Patch;
     use kata_model::{Level, Mesh, Values};
 
@@ -415,6 +427,43 @@ mod curvature_tests {
                 };
                 assert!(vals.iter().all(|&v| v == 1));
             }
+        }
+    }
+
+    #[test]
+    fn surface_shell_preserves_edge_regions_named_front_or_rim() {
+        let loft_patch: Patch = serde_json::from_value(serde_json::json!({
+            "kind": "loft",
+            "curves": {
+                "front": {"order": ["a", "b"], "controls": {"a": [0.0, 0.0, 0.0], "b": [1.0, 0.0, 0.0]}, "linear": true},
+                "rim": {"order": ["a", "b"], "controls": {"a": [0.0, 1.0, 0.0], "b": [1.0, 1.0, 0.0]}, "linear": true},
+            },
+            "sections": {"front": 0.0, "rim": 1.0},
+            "columns": [0.0, 0.5, 1.0],
+            "rows": [0.0, 0.5, 1.0],
+            "ruled": true,
+        }))
+        .expect("loft json");
+        let (cage, _) = loft_patch.build().expect("loft build");
+        assert!(cage.column(Level::Edge, "region/front").is_some());
+        assert!(cage.column(Level::Edge, "region/rim").is_some());
+
+        let (shell, report) = surface_shell(&cage, 0.05, None, None).expect("shell with edge region/front and rim");
+        assert_eq!(report["omitted_attributes"], serde_json::json!([]));
+        for label in ["front", "lining", "rim"] {
+            assert!(
+                shell.column(Level::Face, &format!("region/{label}")).is_some(),
+                "missing face region/{label}"
+            );
+        }
+        for edge_label in ["front", "rim"] {
+            let edge_attr = shell
+                .column(Level::Edge, &format!("region/{edge_label}"))
+                .unwrap_or_else(|| panic!("shell overwrote edge region/{edge_label}"));
+            assert!(
+                !edge_attr.edges.as_ref().expect("edges").is_empty(),
+                "empty edge region/{edge_label}"
+            );
         }
     }
 }

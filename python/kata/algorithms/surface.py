@@ -156,12 +156,15 @@ def _resolve_curve_constraint(
         detail = "not both" if has_points else "one is required"
         message = f"curves[{name!r}] must specify exactly one of 'points' or 'target_region' ({detail})"
         raise ValueError(message)
+    if "paired" in curve and not isinstance(curve["paired"], bool | np.bool_):
+        message = f"curves[{name!r}]['paired'] must be a bool, got {type(curve['paired']).__name__}"
+        raise TypeError(message)
     if not has_region:
         return {**curve, "vertices": rows(curve["vertices"])}
     if target is None:
         message = f"curves[{name!r}]['target_region'] requires a target geometry"
         raise ValueError(message)
-    if curve.get("paired"):
+    if bool(curve.get("paired", False)):
         message = (
             f"curves[{name!r}]: 'paired=True' is not supported with 'target_region'; "
             "use literal 'points' for explicit vertex-to-point pairing"

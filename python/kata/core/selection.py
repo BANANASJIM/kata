@@ -19,6 +19,8 @@ REGION_PREFIX = "region/"
 _MISSING_PREVIEW = 8
 _POLYLINE_EPS = 1e-12
 _EDGE_COLS = 2
+_POS_NDIM = 2
+_POS_COLS = 3
 _MAX_CHAIN_DEGREE = 2
 _OPEN_CHAIN_ENDPOINTS = 2
 
@@ -158,7 +160,7 @@ def _edge_region_adjacency(
         adj.setdefault(u, []).append(v)
         adj.setdefault(v, []).append(u)
     for nbrs in adj.values():
-        nbrs.sort(key=lambda idx: int(point_ids[idx]))
+        nbrs.sort(key=lambda idx: (int(point_ids[idx]), idx))
     return adj
 
 
@@ -169,7 +171,10 @@ def _walk_edge_chain(
     region: str,
     label: str,
 ) -> tuple[list[int], bool]:
-    branched = sorted((v for v, nbrs in adj.items() if len(nbrs) > _MAX_CHAIN_DEGREE), key=lambda v: int(point_ids[v]))
+    branched = sorted(
+        (v for v, nbrs in adj.items() if len(nbrs) > _MAX_CHAIN_DEGREE),
+        key=lambda v: (int(point_ids[v]), v),
+    )
     if branched:
         first = branched[0]
         message = (
@@ -181,10 +186,10 @@ def _walk_edge_chain(
     endpoints = [v for v, nbrs in adj.items() if len(nbrs) == 1]
     if len(endpoints) == _OPEN_CHAIN_ENDPOINTS:
         closed = False
-        start = min(endpoints, key=lambda v: int(point_ids[v]))
+        start = min(endpoints, key=lambda v: (int(point_ids[v]), v))
     elif len(endpoints) == 0:
         closed = True
-        start = min(adj, key=lambda v: int(point_ids[v]))
+        start = min(adj, key=lambda v: (int(point_ids[v]), v))
     else:
         message = (
             f"{label}: edge region {region!r} is disconnected ({len(endpoints) // 2} open chains); "
@@ -220,6 +225,26 @@ def _walk_edge_chain(
     return order, closed
 
 
+def _point_positions_and_ids(geometry: Geometry, *, label: str) -> tuple[NDArray[np.float64], NDArray[np.uint64]]:
+    if "position" not in geometry.point:
+        message = f"{label}: target geometry is missing point['position']"
+        raise ValueError(message)
+    positions = np.asarray(geometry.point["position"], dtype=np.float64)
+    if positions.ndim != _POS_NDIM or positions.shape[1] != _POS_COLS:
+        message = f"{label}: target geometry point['position'] must have shape (N, 3), got {positions.shape}"
+        raise ValueError(message)
+    if "id" not in geometry.point:
+        return positions, np.arange(len(positions), dtype=np.uint64)
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    if point_ids.ndim != 1 or len(point_ids) != len(positions):
+        message = (
+            f"{label}: target geometry point['id'] shape {point_ids.shape} does not match "
+            f"point['position'] length {len(positions)}"
+        )
+        raise ValueError(message)
+    return positions, point_ids
+
+
 def region_edge_polyline(
     geometry: Geometry,
     region: str,
@@ -252,8 +277,7 @@ def region_edge_polyline(
         message = f"{label}: edge region {region!r} has no selected edges"
         raise ValueError(message)
 
-    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
-    positions = np.asarray(geometry.point["position"], dtype=np.float64)
+    positions, point_ids = _point_positions_and_ids(geometry, label=label)
     adj = _edge_region_adjacency(selected, point_ids, region=region, label=label)
     order, closed = _walk_edge_chain(adj, point_ids, region=region, label=label)
 

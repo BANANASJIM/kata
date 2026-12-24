@@ -778,4 +778,69 @@ mod tests {
         assert_eq!(rim_attr.edges.as_ref().expect("edges").len(), 2);
         assert!(sweep_mesh.column(Level::Edge, "region/rail").is_none());
     }
+
+    #[test]
+    fn loft_and_sweep_reject_colliding_or_empty_curve_region_names() {
+        // Colliding normalized names ("mid" vs "region/mid") across sections.
+        let colliding_sections = Patch {
+            curves: BTreeMap::from([
+                ("low".into(), open_cubic_curve(&[[0., 0., 0.], [1., 0., 0.]])),
+                ("mid".into(), open_cubic_curve(&[[0., 0.5, 0.], [1., 0.5, 0.]])),
+                ("region/mid".into(), open_cubic_curve(&[[0., 1., 0.], [1., 1., 0.]])),
+            ]),
+            alignment: BTreeMap::new(),
+            columns: vec![0.0, 0.5, 1.0],
+            rows: vec![0.0, 0.5, 1.0],
+            space: Space::Cage,
+            fairness: None,
+            form: Form::Loft {
+                sections: BTreeMap::from([("low".into(), 0.0), ("mid".into(), 0.5), ("region/mid".into(), 1.0)]),
+                guides: BTreeMap::new(),
+                ruled: true,
+            },
+        };
+        let err = colliding_sections.build().expect_err("colliding normalized names");
+        assert!(err.contains("collide on edge region"), "unexpected error: {err}");
+
+        // Same curve name in both sections and guides.
+        let shared_name = Patch {
+            curves: BTreeMap::from([
+                ("bot".into(), open_cubic_curve(&[[0., 0., 0.], [1., 0., 0.]])),
+                ("top".into(), open_cubic_curve(&[[0., 1., 0.], [1., 1., 0.]])),
+            ]),
+            alignment: BTreeMap::new(),
+            columns: vec![0.0, 0.5, 1.0],
+            rows: vec![0.0, 0.5, 1.0],
+            space: Space::Cage,
+            fairness: None,
+            form: Form::Loft {
+                sections: BTreeMap::from([("bot".into(), 0.0), ("top".into(), 1.0)]),
+                guides: BTreeMap::from([("bot".into(), 0.0)]),
+                ruled: true,
+            },
+        };
+        let err = shared_name.validate().expect_err("section/guide collision");
+        assert!(err.contains("collide on edge region"), "unexpected error: {err}");
+
+        // Curve name normalizing to empty ("region/").
+        let empty_region = Patch {
+            curves: BTreeMap::from([
+                ("rail".into(), open_cubic_curve(&[[0., 0., 0.], [0., 0., 1.]])),
+                ("region/".into(), open_cubic_curve(&[[-1., 0., 0.], [1., 0., 0.]])),
+            ]),
+            alignment: BTreeMap::new(),
+            columns: vec![0.0, 0.5, 1.0],
+            rows: vec![0.0, 0.5, 1.0],
+            space: Space::Cage,
+            fairness: None,
+            form: Form::Sweep {
+                rail: "rail".into(),
+                profile: "region/".into(),
+                across: [1., 0., 0.],
+                law: Vec::new(),
+            },
+        };
+        let err = empty_region.build().expect_err("empty normalized region name");
+        assert!(err.contains("empty edge region name"), "unexpected error: {err}");
+    }
 }

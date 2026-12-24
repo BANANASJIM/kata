@@ -880,16 +880,23 @@ def test_loft_and_sweep_edge_regions_survive_subd_evaluate() -> None:
         assert closed is False
         assert poly.shape == (4 * 4 + 1, 3)
 
-    # 3. Sweep tags v=0 profile and preserves through subd_evaluate(level=2).
-    sweep_curves = {"rail": _line([0, 0, 0], [0, 0, 1]), "collar": _line([-0.5, 0, 0], [0.5, 0, 0])}
-    sweep_cage, _ = surface.surface_sweep(sweep_curves, "rail", "collar", across=[1, 0, 0], columns=AXIS, rows=AXIS)
-    assert "region/collar" in sweep_cage.edge
+    # 3. Sweep tags v=0 profile and preserves through subd_evaluate(level=2), and shells cleanly even when named "rim".
+    sweep_curves = {"rail": _line([0, 0, 0], [0, 0, 1]), "rim": _line([-0.5, 0, 0], [0.5, 0, 0])}
+    sweep_cage, _ = surface.surface_sweep(sweep_curves, "rail", "rim", across=[1, 0, 0], columns=AXIS, rows=AXIS)
+    assert "region/rim" in sweep_cage.edge
     assert "region/rail" not in sweep_cage.edge
     sweep_view, sweep_info = surface.subd_evaluate(sweep_cage, level=2)
     assert sweep_info["omitted_attributes"] == []
-    collar_poly, collar_closed = kata.core.selection.region_edge_polyline(sweep_view, "collar")
-    assert collar_closed is False
-    assert collar_poly.shape == (17, 3)
+    rim_poly, rim_closed = kata.core.selection.region_edge_polyline(sweep_view, "rim")
+    assert rim_closed is False
+    assert rim_poly.shape == (17, 3)
+
+    # Shelling a sweep cage with edge["region/rim"] preserves edge regions beside face regions.
+    shelled, shell_rep = surface.surface_shell(sweep_cage, thickness_m=0.05)
+    assert shell_rep["omitted_attributes"] == []
+    assert int(shelled.face["region/rim"].sum()) > 0
+    assert "region/rim" in shelled.edge
+    assert int(shelled.edge["region/rim"].sum()) > 0
 
 
 def test_subd_fit_and_measure_target_region_open_closed_symmetry_and_errors() -> None:
@@ -1086,6 +1093,18 @@ def test_subd_fit_target_region_closed_loop_and_errors() -> None:
             cyl_cage,
             p_target,
             settings={"curves": {"c": {"vertices": mid_loop_ids, "target_region": "mid", "paired": True}}},
+        )
+    with pytest.raises(TypeError, match="must be a bool"):
+        surface.subd_fit(
+            cyl_cage,
+            p_target,
+            settings={"curves": {"c": {"vertices": mid_loop_ids, "target_region": "mid", "paired": "yes"}}},
+        )
+    with pytest.raises(TypeError, match="must be a bool"):
+        surface.subd_fit(
+            cyl_cage,
+            p_target,
+            settings={"curves": {"c": {"vertices": mid_loop_ids, "points": mid_poly.tolist(), "paired": 1}}},
         )
     with pytest.raises(TypeError, match="target must be a Geometry"):
         surface.subd_fit(

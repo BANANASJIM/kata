@@ -138,3 +138,57 @@ def test_region_edge_polyline_open_closed_and_errors() -> None:
     )
     with pytest.raises(ValueError, match="zero total length"):
         selection.region_edge_polyline(zero_len, "zero")
+
+
+def test_region_edge_polyline_duplicate_ids_missing_ids_and_malformed_points() -> None:
+    pts = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    # Duplicate point IDs across seam copies: row-index tie-breaker keeps ordering deterministic.
+    dup_ids = np.array([42, 42, 42, 42], dtype=np.uint64)
+    edges_a = np.array([[0, 1], [1, 2], [2, 3], [3, 0]], dtype=np.uint32)
+    edges_b = np.array([[3, 2], [0, 3], [2, 1], [1, 0]], dtype=np.uint32)
+    loop_a = Geometry.polygons(pts, [[0, 1, 2, 3]], 4, point_ids=dup_ids).replace(
+        edge={"point": edges_a, "region/loop": np.ones(4, dtype=bool)}
+    )
+    loop_b = Geometry.polygons(pts, [[0, 1, 2, 3]], 4, point_ids=dup_ids).replace(
+        edge={"point": edges_b, "region/loop": np.ones(4, dtype=bool)}
+    )
+    poly_a, closed_a = selection.region_edge_polyline(loop_a, "loop")
+    poly_b, closed_b = selection.region_edge_polyline(loop_b, "loop")
+    assert closed_a is True
+    assert closed_b is True
+    np.testing.assert_array_equal(poly_a, poly_b)
+    np.testing.assert_allclose(poly_a, pts)
+
+    # Missing point["id"] falls back cleanly to 0..N-1.
+    no_id = Geometry(
+        point={"position": pts},
+        edge={"point": np.array([[2, 1], [1, 0]], dtype=np.uint32), "region/open": np.array([True, True])},
+    )
+    poly_no_id, closed_no_id = selection.region_edge_polyline(no_id, "open")
+    assert closed_no_id is False
+    np.testing.assert_allclose(poly_no_id, pts[:3])
+
+    # Missing point["position"], wrong position shape, and mismatched point["id"] length raise clear errors.
+    no_pos = Geometry(
+        point={"id": np.arange(3, dtype=np.uint64)},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "region/r": np.array([True])},
+    )
+    with pytest.raises(ValueError, match="missing point\\['position'\\]"):
+        selection.region_edge_polyline(no_pos, "r")
+
+    bad_pos = Geometry(
+        point={"position": np.zeros((3, 2), dtype=np.float32)},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "region/r": np.array([True])},
+    )
+    with pytest.raises(ValueError, match="shape \\(N, 3\\)"):
+        selection.region_edge_polyline(bad_pos, "r")
+
+    bad_id_len = Geometry(
+        point={"position": pts, "id": np.arange(2, dtype=np.uint64)},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "region/r": np.array([True])},
+    )
+    with pytest.raises(ValueError, match="does not match point\\['position'\\] length"):
+        selection.region_edge_polyline(bad_id_len, "r")
