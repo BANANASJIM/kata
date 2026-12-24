@@ -131,7 +131,6 @@ def test_seam_skin_morph_region_landmark_and_jacobian() -> None:
     assert info["controls"] == cage.point["id"].tolist()
     assert "samples" not in info
     assert "columns" not in info
-    assert info["parents"] == np.repeat(cage.face["id"], 4).tolist()
     np.testing.assert_array_equal(view.face["region/left"], np.repeat(g.face["region/left"], 4))
     np.testing.assert_allclose(view.point["skin_weight"].sum(axis=1), 1)
     assert view.whole["joints"] == ("root",)
@@ -163,6 +162,54 @@ def test_sharpness_and_fairing_use_original_controls() -> None:
     np.testing.assert_array_equal(fair.point["position"][:4], xyz[:4])
 
 
+def test_subd_evaluate_report_is_small_and_faces_follow_the_cage() -> None:
+    corners, sizes = [0, 1, 2, 3, 1, 4, 2], [4, 3]
+    points = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0]]
+    cage = kata.Geometry.polygons(points, corners, sizes).replace(face={"region/tri": [False, True]})
+    for level in (1, 2, 3):
+        view, info = surface.subd_evaluate(cage, level=level)
+        assert info == {"level": level, "omitted_attributes": []}
+        born = np.repeat(cage.face["region/tri"], cage.face["size"] * 4 ** (level - 1))
+        np.testing.assert_array_equal(view.face["region/tri"], born)
+
+
+def _spiked() -> tuple[kata.Geometry, list[int]]:
+    """A 7x7 sheet of small bumps with one tall spike, and the IDs of the points inside its border."""
+    rows = [[[x, y, 0.004 * (-1) ** (x + y)] for x in range(7)] for y in range(7)]
+    rows[3][3][2] = 0.4
+    cage = surface.subd_cage(rows)
+    inside = np.array([y * 7 + x for y in range(1, 6) for x in range(1, 6)])
+    return cage, cage.point["id"][inside].tolist()
+
+
+def test_fair_holds_each_vertex_at_the_limit_and_lets_the_others_go() -> None:
+    cage, inside = _spiked()
+    settings = {"vertices": inside, "fair": 0.2, "hinge": 0.0}
+    free, _ = surface.subd_fair(cage, settings={**settings, "max_move_m": 10.0})
+    held, report = surface.subd_fair(cage, settings={**settings, "max_move_m": 0.02})
+    whole = free.point["position"] - cage.point["position"]
+    step = held.point["position"] - cage.point["position"]
+    length = np.linalg.norm(whole, axis=1)
+    over = length > 0.02
+    assert 0 < over.sum() < len(inside)
+    assert report["clamped"] == over.sum()
+    assert report["step_fraction"] == 1
+    assert "warnings" not in report
+    np.testing.assert_allclose(step[~over], whole[~over], atol=1e-7)
+    np.testing.assert_allclose(np.linalg.norm(step[over], axis=1), 0.02, atol=1e-6)
+
+
+def test_fair_says_when_it_took_a_shorter_step() -> None:
+    cage, inside = _spiked()
+    crowded = cage.point["position"].copy()
+    crowded[24] = crowded[25] - [0.02, 0, 0]
+    cage = cage.replace(point={"position": crowded})
+    settings = {"vertices": inside, "fair": 1e4, "hinge": 0.0, "max_move_m": 10.0}
+    _, report = surface.subd_fair(cage, settings=settings)
+    assert report["step_fraction"] < 1
+    assert report["warnings"][0].startswith(f"moved only {report['step_fraction']} of the smoothing step")
+
+
 def test_fit_constraints_and_measurement() -> None:
     cage = _grid()
     target = cage.replace(point={"position": cage.point["position"] + [0, 0, 0.001]})
@@ -172,6 +219,7 @@ def test_fit_constraints_and_measurement() -> None:
     assert fitted.point["position"][4, 2] == 0
     assert fitted.point["position"][0, 2] > 0
     assert "subd_level" not in fitted.whole
+    assert "crossings" not in report
     measured = surface.subd_measure(fitted, target, settings=settings, level=1)
     assert measured["regions"]["left"] == report["after"]["regions"]["left"]
     assert surface.subd_measure(fitted, target)["level"] == 2

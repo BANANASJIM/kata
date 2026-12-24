@@ -12,7 +12,6 @@ pub struct Basis {
     pub level: u32,
     pub parents: Vec<usize>,
     controls: Vec<usize>,
-    columns: Vec<usize>,
     samples: Vec<usize>,
     rows: Vec<super::Row>,
 }
@@ -40,27 +39,12 @@ impl Basis {
         Err("no evaluated edge between curve samples".into())
     }
 
+    /// Which control each column of the Jacobian belongs to, and the Jacobian with one row per geometric point.
     #[must_use]
-    pub fn info(&self, derivatives: bool) -> Value {
-        let mut info = json!({"level":self.level,"parents":self.parents,"controls":self.controls,"columns":self.columns,"samples":self.samples});
-        if derivatives {
-            info["jacobian"] = self.jacobian(self.samples.iter().copied());
-        }
-        info
-    }
-
-    /// One row per geometric point, in first occurrence order on both meshes.
-    #[must_use]
-    pub fn point_info(&self, cage: &Mesh, derivatives: bool) -> Value {
+    pub fn derivatives(&self, cage: &Mesh) -> Value {
         let points = cage.point_keys();
-        let faces = cage.face_keys();
         let controls: Vec<_> = self.controls.iter().map(|&i| points[i]).collect();
-        let parents: Vec<_> = self.parents.iter().map(|&i| faces[i]).collect();
-        let mut info = json!({"level":self.level,"parents":parents,"controls":controls});
-        if derivatives {
-            info["jacobian"] = self.jacobian(0..self.rows.len());
-        }
-        info
+        json!({"controls":controls,"jacobian":self.jacobian(0..self.rows.len())})
     }
 
     fn jacobian(&self, samples: impl Iterator<Item = usize>) -> Value {
@@ -213,7 +197,6 @@ pub fn evaluate(mesh: &Mesh, level: u32) -> Result<Evaluation, String> {
             level,
             parents: surface.parents,
             controls: cage.first,
-            columns: cage.column,
             samples: layout.samples,
             rows: surface.rows,
         },

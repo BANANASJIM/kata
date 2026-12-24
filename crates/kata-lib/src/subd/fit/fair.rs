@@ -3,9 +3,7 @@ use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{
-    Cage, Settings, Term, apply, crossings, double, fair_strips, float, hinge::Hinges, preserves_faces, solve,
-};
+use super::{Cage, Settings, Term, apply, double, fair_strips, float, hinge::Hinges, preserves_faces, solve};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,18 +65,26 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
             metric: DMat3::IDENTITY * w,
         }));
     }
-    let dx = solve::step(&terms, &free, x, Settings::default().cg_iterations);
-    let max = dx.iter().map(|v| v.length()).fold(0., f64::max);
-    let mut scale = (request.max_move_m / max).min(1.);
+    let mut dx = solve::step(&terms, &free, x, Settings::default().cg_iterations);
+    // Hold each control at its own limit, so one that would go too far leaves the others their full step.
+    let clamped = dx.iter().filter(|d| d.length() > request.max_move_m).count();
+    for d in &mut dx {
+        *d = d.clamp_length_max(request.max_move_m);
+    }
+    let mut step_fraction = 1.;
     let before = surface.positions(x);
     let (out, after) = loop {
-        let y: Vec<_> = x.iter().zip(&dx).map(|(&p, &d)| double(float(p + d * scale))).collect();
+        let y: Vec<_> = x
+            .iter()
+            .zip(&dx)
+            .map(|(&p, &d)| double(float(p + d * step_fraction)))
+            .collect();
         let pos = surface.positions(&y);
         if preserves_faces(&cage.faces, x, &y) && preserves_faces(&surface.faces, &before, &pos) {
             break (y, pos);
         }
-        scale *= 0.5;
-        if scale < f64::EPSILON {
+        step_fraction *= 0.5;
+        if step_fraction < f64::EPSILON {
             return Err("cannot smooth without folding triangles".into());
         }
     };
@@ -92,11 +98,14 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
     let mut result = mesh.clone();
     result.positions = cage.column.iter().map(|&i| float(out[i])).collect();
     result.normals = Some(crate::mesh::vertex_normals(&result.positions, &result.indices));
-    let samples: Vec<_> = after.into_iter().map(float).collect();
-    let report = json!({"before":hinges.inspect(&cage,x),"after":hinges.inspect(&cage,&out),
+    let mut report = json!({"before":hinges.inspect(&cage,x),"after":hinges.inspect(&cage,&out),
         "strip_energy_m2":[energy(x),energy(&out)],"structure_drift_m":drift,
         "max_move_m":x.iter().zip(&out).map(|(a,b)|a.distance(*b)).fold(0.,f64::max),
-        "crossings":{"cage":crossings(&result.positions,&result.indices),"surface":crossings(&samples,&surface.triangles()?)}
-    });
+        "clamped":clamped,"step_fraction":step_fraction});
+    if step_fraction < 1. {
+        report["warnings"] = json!([format!(
+            "moved only {step_fraction} of the smoothing step, a longer one folds triangles; lower fair or max_move_m, or smooth fewer vertices"
+        )]);
+    }
     Ok((result, report))
 }

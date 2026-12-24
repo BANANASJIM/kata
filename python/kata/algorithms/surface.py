@@ -104,10 +104,11 @@ def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Geometry:
 
 @register(id="subd_evaluate")
 def subd_evaluate(cage: Geometry, *, level: int = 2, derivatives: bool = False) -> tuple[Geometry, dict[str, Any]]:
-    """Sample the subdivision limit and report control IDs, parent face IDs and optionally the Jacobian.
+    """Sample the subdivision limit, optionally with its Jacobian.
 
-    The controls are stable cage point IDs in column order. Each parent is a stable cage face ID.
-    The sparse Jacobian maps cage points directly to view points, one row per point across UV seams.
+    The view faces follow the cage faces in order, `size * 4 ** (level - 1)` of them for each. With `derivatives` the
+    report has the sparse `jacobian`, which maps cage points directly to view points with one row per point across UV
+    seams, and `controls`, the stable cage point ID of each of its columns.
     Named `edge["region/*"]` masks are inherited across Catmull-Clark edge splits onto the refined surface.
 
     >>> from kata.algorithms.surface import subd_cage
@@ -303,7 +304,8 @@ def subd_fit(
 
     Set `regions` to match named cage and target face regions. Each entry in `curves` takes `vertices` and
     either literal `points` or `target_region` (bare `<name>` or `'region/<name>'` reading an unbranched open
-    chain or closed loop from `target.edge["region/<name>"]`). Stages control the fit schedule.
+    chain or closed loop from `target.edge["region/<name>"]`). Stages control the fit schedule. The result is not
+    checked for faces that pass through each other: call `mesh.intersecting_faces` on it where that matters.
 
     >>> from kata.algorithms.surface import subd_cage, subd_evaluate
     >>> cage = subd_cage([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]])
@@ -350,9 +352,12 @@ def subd_measure(
 
 @register(id="subd_fair")
 def subd_fair(cage: Geometry, *, settings: Mapping[str, Any], level: int = 2) -> tuple[Geometry, dict[str, Any]]:
-    """Smooth selected cage vertices within max_move_m. Optional keep chains protect limit samples.
+    """Smooth selected cage vertices, each held within max_move_m. Optional keep chains protect limit samples.
 
-    Both vertices and the chains in keep take stable cage point IDs.
+    Both vertices and the chains in keep take stable cage point IDs. The report counts the vertices held at
+    `max_move_m` as `clamped` and gives `step_fraction`, below 1 when the whole step was shortened, with a warning,
+    because it would have folded triangles. The result is not checked for faces that pass through each other: call
+    `mesh.intersecting_faces` on it where that matters.
     See also: `shape.fair`, `sculpt.sculpt`.
 
     >>> from kata.algorithms.surface import subd_cage
