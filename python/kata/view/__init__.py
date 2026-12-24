@@ -481,7 +481,10 @@ def render(
     `warnings`. Faces reversed in only some of a part do not show: look for those with `"stored"`, the default of
     every other shader, which takes `corner["shading_normal"]`, else `corner["normal"]`. That is the finished look, in
     which the smoothed normals of a game face hide its nose and mouth. Ask `"clay"` or `"matcap"` for it to inspect
-    proxy or edited normals. An earlier `picture.look` holds `normals` only if it was given, so another shader brings its own.
+    proxy or edited normals. An earlier `picture.look` holds `normals` only if it was given, so another shader brings
+    its own.
+    Materials under `material/<name>` (`Data`) and textures under `image/<name>` (`Image`) in `values` are
+    collected automatically and can be overridden in `look`.
     """
     values = _resolve_values(values)
     camera_data = camera.value if isinstance(camera, Data) else camera
