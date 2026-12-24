@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
@@ -600,3 +600,223 @@ def test_surface_settle_and_contact_review(tmp_path: Path) -> None:
     assert revised.receipt.recomputed == ("fit",)
     assert isinstance(revised["cloth"], kata.Geometry)
     assert revised["cloth"].point["position"][:, 2].min() > 0.55
+
+
+def _closed_ellipse(rx: float, ry: float, z: float, count: int = 12) -> dict[str, Any]:
+    angles = np.linspace(0.0, 2.0 * np.pi, count, endpoint=False)
+    order = [f"p{i}" for i in range(count)]
+    controls = {
+        name: [float(rx * np.sin(theta)), float(ry * np.cos(theta)), float(z)]
+        for name, theta in zip(order, angles, strict=True)
+    }
+    return {"order": order, "controls": controls, "closed": True}
+
+
+def _periodic_network(
+    guide_specs: list[tuple[str, float, list[float]]],
+) -> tuple[dict[str, Any], dict[str, float], dict[str, float]]:
+    sections_curves = {
+        "bottom": _closed_ellipse(0.08, 0.10, 0.0),
+        "mid": _closed_ellipse(0.10, 0.12, 0.10),
+        "top": _closed_ellipse(0.06, 0.08, 0.20),
+    }
+    sections = {"bottom": 0.0, "mid": 0.5, "top": 1.0}
+    curves: dict[str, Any] = dict(sections_curves)
+    guides: dict[str, float] = {}
+    for name, u, bulge in guide_specs:
+        b = np.asarray(bulge, dtype=np.float64)
+        p0 = np.asarray(surface.curve_sample(sections_curves["bottom"], t=[u])["samples"][0]["point"])
+        p1 = np.asarray(surface.curve_sample(sections_curves["mid"], t=[u])["samples"][0]["point"])
+        p2 = np.asarray(surface.curve_sample(sections_curves["top"], t=[u])["samples"][0]["point"])
+        pts = [p0, 0.5 * (p0 + p1) + b, p1, 0.5 * (p1 + p2) + 0.6 * b, p2]
+        order = [f"g{i}" for i in range(len(pts))]
+        curves[name] = {
+            "order": order,
+            "controls": {k: pt.tolist() for k, pt in zip(order, pts, strict=True)},
+            "closed": False,
+        }
+        guides[name] = u
+    return curves, sections, guides
+
+
+@pytest.mark.parametrize(
+    "guide_specs",
+    [
+        [("front", 0.0, [0.0, 0.015, 0.0])],
+        [("back", 0.5, [0.0, -0.015, 0.0]), ("front", 0.0, [0.0, 0.02, 0.0])],
+        [
+            ("right", 2.0 / 3.0, [-0.012, -0.005, 0.0]),
+            ("front", 0.0, [0.0, 0.02, 0.0]),
+            ("left", 1.0 / 3.0, [0.012, -0.005, 0.0]),
+        ],
+        [
+            ("right", 0.75, [-0.015, 0.0, 0.0]),
+            ("front", 0.0, [0.0, 0.025, 0.0]),
+            ("back", 0.5, [0.0, -0.018, 0.0]),
+            ("left", 0.25, [0.015, 0.0, 0.0]),
+        ],
+        [
+            ("diag_br", 0.625, [-0.010, -0.011, 0.0]),
+            ("diag_fl", 0.125, [0.012, 0.014, 0.0]),
+            ("diag_fr", 0.875, [-0.012, 0.014, 0.0]),
+            ("diag_bl", 0.375, [0.010, -0.011, 0.0]),
+        ],
+        [
+            ("off_a", 0.2, [0.011, 0.008, 0.0]),
+            ("off_b", 0.7, [-0.009, -0.012, 0.0]),
+        ],
+    ],
+)
+@pytest.mark.parametrize("space", ["cage", "limit"])
+def test_periodic_loft_guides_interpolation_and_seam_continuity(
+    guide_specs: list[tuple[str, float, list[float]]],
+    space: Literal["cage", "limit"],
+) -> None:
+    curves, sections, guides = _periodic_network(guide_specs)
+    cols = [i / 24 for i in range(24)]
+    rows = [i / 8 for i in range(9)]
+
+    cage, report = surface.surface_loft(curves, sections, columns=cols, rows=rows, guides=guides, space=space)
+    assert report["periodic"] == [True, False]
+    assert report["intersection_max_mm"] < 1e-5
+    assert report["cage_crossings"]["count"] == 0
+
+    if space == "cage":
+        grid = cage.point["position"].reshape(len(rows), len(cols), 3)
+        # Verify exact interpolation of all closed sections at their v stations.
+        for sec_name, v in sections.items():
+            row_idx = round(v * 8)
+            expected = [row["point"] for row in surface.curve_sample(curves[sec_name], t=cols)["samples"]]
+            np.testing.assert_allclose(grid[row_idx], expected, atol=1e-6)
+        # Verify exact interpolation of every guide sitting on a sampled column.
+        for g_name, u in guides.items():
+            col_matches = [idx for idx, c in enumerate(cols) if abs(c - u) < 1e-12]
+            if col_matches:
+                expected = [row["point"] for row in surface.curve_sample(curves[g_name], t=rows)["samples"]]
+                np.testing.assert_allclose(grid[:, col_matches[0]], expected, atol=1e-6)
+    else:
+        assert report["inverse_max_mm"] < 1e-3
+        assert report["limit"]["stations_mm"]["max"] < 1e-3
+        # Evaluate the Catmull-Clark limit surface and verify original vertices match sections and guides.
+        view, _ = surface.subd_evaluate(cage, level=1)
+        limit_grid = view.point["position"][: len(rows) * len(cols)].reshape(len(rows), len(cols), 3)
+        for sec_name, v in sections.items():
+            row_idx = round(v * 8)
+            expected = [row["point"] for row in surface.curve_sample(curves[sec_name], t=cols)["samples"]]
+            np.testing.assert_allclose(limit_grid[row_idx], expected, atol=2e-6)
+        for g_name, u in guides.items():
+            col_matches = [idx for idx, c in enumerate(cols) if abs(c - u) < 1e-12]
+            if col_matches:
+                expected = [row["point"] for row in surface.curve_sample(curves[g_name], t=rows)["samples"]]
+                np.testing.assert_allclose(limit_grid[:, col_matches[0]], expected, atol=2e-6)
+
+        # Seam continuity across u=0/1 on an off-section row (v=0.25, peak guide residual) and section row.
+        n_cols = len(cols)
+        for row_idx in (2, len(rows) // 2):
+            ring = limit_grid[row_idx].astype(np.float64)
+            curv = np.empty(n_cols)
+            for c in range(n_cols):
+                a = ring[(c - 1) % n_cols] - ring[c]
+                b = ring[(c + 1) % n_cols] - ring[c]
+                denom = float(np.linalg.norm(a) * np.linalg.norm(b) * np.linalg.norm(b - a))
+                curv[c] = float(2.0 * np.linalg.norm(np.cross(b, a)) / denom)
+            seam_jump = max(abs(curv[0] - curv[1]), abs(curv[0] - curv[-1]))
+            interior_jumps = [abs(curv[c] - curv[c + 1]) for c in range(1, n_cols - 2)]
+            assert seam_jump <= max(interior_jumps) * 1.5 + 1e-4
+
+
+def test_periodic_loft_guides_symmetry_fairness_ids_and_errors() -> None:
+    specs_cardinal = [
+        ("front", 0.0, [0.0, 0.025, 0.0]),
+        ("left", 0.25, [0.015, 0.0, 0.0]),
+        ("back", 0.5, [0.0, -0.018, 0.0]),
+        ("right", 0.75, [-0.015, 0.0, 0.0]),
+    ]
+    specs_straddle = [
+        ("fl", 0.125, [0.012, 0.014, 0.0]),
+        ("bl", 0.375, [0.010, -0.011, 0.0]),
+        ("br", 0.625, [-0.010, -0.011, 0.0]),
+        ("fr", 0.875, [-0.012, 0.014, 0.0]),
+    ]
+    cols = [i / 16 for i in range(16)]
+    rows = [i / 8 for i in range(9)]
+
+    spaces: tuple[Literal["cage", "limit"], ...] = ("cage", "limit")
+    for specs in (specs_cardinal, specs_straddle):
+        curves, sections, guides = _periodic_network(specs)
+        for space in spaces:
+            cage, _ = surface.surface_loft(curves, sections, columns=cols, rows=rows, guides=guides, space=space)
+            pos = cage.point["position"].reshape(len(rows), len(cols), 3)
+            np.testing.assert_allclose(pos[:, 0, 0], 0.0, atol=1e-6)
+            np.testing.assert_allclose(pos[:, len(cols) // 2, 0], 0.0, atol=1e-6)
+            for c in range(1, len(cols) // 2):
+                np.testing.assert_allclose(pos[:, c, 0], -pos[:, len(cols) - c, 0], atol=1e-6)
+                np.testing.assert_allclose(pos[:, c, 1:], pos[:, len(cols) - c, 1:], atol=1e-6)
+
+    # Stable IDs remain identical when editing guide or section control points.
+    curves, sections, guides = _periodic_network(specs_cardinal)
+    base, _ = surface.surface_loft(curves, sections, columns=cols, rows=rows, guides=guides, space="limit")
+    edited_curves = {k: dict(v) for k, v in curves.items()}
+    edited_controls = dict(edited_curves["front"]["controls"])
+    edited_controls["g1"] = [edited_controls["g1"][0], edited_controls["g1"][1] + 0.01, edited_controls["g1"][2]]
+    edited_curves["front"]["controls"] = edited_controls
+    edited, _ = surface.surface_loft(edited_curves, sections, columns=cols, rows=rows, guides=guides, space="limit")
+    np.testing.assert_array_equal(base.point["id"], edited.point["id"])
+    np.testing.assert_array_equal(base.face["id"], edited.face["id"])
+    assert not np.allclose(base.point["position"], edited.point["position"])
+
+    # Fairness works on periodic curve networks with top/bottom borders locked, rejecting seam locks.
+    _, fair_report = surface.surface_loft(
+        curves,
+        sections,
+        columns=cols,
+        rows=rows,
+        guides=guides,
+        space="limit",
+        fairness={"strength": 0.5, "max_error_m": 0.005, "keep": ["bottom", "top"]},
+    )
+    assert fair_report["fairness"]["locked_controls"] > 0
+    assert fair_report["limit"]["within_budget"]
+    with pytest.raises(ValueError, match="periodic seam"):
+        surface.surface_loft(
+            curves,
+            sections,
+            columns=cols,
+            rows=rows,
+            guides=guides,
+            fairness={"strength": 0.5, "max_error_m": 0.005, "keep": ["left"]},
+        )
+
+    # Alignment phase shift on closed sections works seamlessly with guides.
+    phase_curves = {
+        "bottom": _closed_ellipse(0.08, 0.10, 0.0),
+        "top": _closed_ellipse(0.06, 0.08, 0.20),
+    }
+    p_bot = surface.curve_sample(phase_curves["bottom"], t=[0.25])["samples"][0]["point"]
+    p_top = surface.curve_sample(phase_curves["top"], t=[0.0])["samples"][0]["point"]
+    phase_curves["seam_guide"] = _line(p_bot, p_top)
+    _, phase_report = surface.surface_loft(
+        phase_curves,
+        {"bottom": 0.0, "top": 1.0},
+        columns=cols,
+        rows=rows,
+        guides={"seam_guide": 0.0},
+        alignment={"bottom": {"phase": 0.25}},
+        space="limit",
+    )
+    assert phase_report["intersection_max_mm"] < 1e-5
+
+    # Invalid inputs produce clear errors.
+    closed_guide_curves = curves | {"bad_ring": _closed_ellipse(0.05, 0.05, 0.0)}
+    with pytest.raises(ValueError, match="open guides"):
+        surface.surface_loft(closed_guide_curves, sections, columns=cols, rows=rows, guides=guides | {"bad_ring": 0.1})
+    with pytest.raises(ValueError, match="omitting 1"):
+        surface.surface_loft(curves, sections, columns=cols, rows=rows, guides={"front": 0.0, "right": 1.0})
+    with pytest.raises(ValueError, match="distinct guide stations"):
+        surface.surface_loft(curves, sections, columns=cols, rows=rows, guides={"front": 0.25, "left": 0.25})
+    bad_miss = {k: dict(v) for k, v in curves.items()}
+    bad_miss_controls = dict(bad_miss["front"]["controls"])
+    bad_miss_controls["g0"] = [bad_miss_controls["g0"][0] + 0.005, *bad_miss_controls["g0"][1:]]
+    bad_miss["front"]["controls"] = bad_miss_controls
+    with pytest.raises(ValueError, match="misses section"):
+        surface.surface_loft(bad_miss, sections, columns=cols, rows=rows, guides=guides)

@@ -337,9 +337,11 @@ def surface_loft(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Loft named sections at v stations with optional guides at u stations. Use cage or limit space.
 
-    Both axes run from 0 to 1, omitting 1 on closed axes. Use ruled=True for linear interpolation.
-    Alignment maps curve names to reverse, phase or marks. Fairness takes strength, max_error_m
-    and optional borders to keep. The report includes limit errors and cage crossings.
+    Both axes run from 0 to 1, omitting 1 on closed axes. Open longitudinal guides work with both
+    open and closed sections (periodic C2 Gordon blending across the u seam on closed sections).
+    Use ruled=True for linear interpolation. Alignment maps curve names to reverse, phase or marks.
+    Fairness takes strength, max_error_m and optional borders to keep. The report includes limit
+    errors and cage crossings.
 
     >>> def line(y):
     ...     return {"order":["a","b"], "controls":{"a":[0,y,0], "b":[1,y,0]}, "linear":True}
