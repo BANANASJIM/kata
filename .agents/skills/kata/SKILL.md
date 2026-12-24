@@ -31,7 +31,8 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Soft-body cage & clearance | `volume.enclosing_cage` -> `volume.tet_mesh` -> `deform.cage_bind` -> `deform.resolve_clearance` |
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
-| Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` |
+| Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` |
+| Inspect signed curvature heatmap | `surface.curvature` -> `kata.render(character, look={'shader': 'attribute', 'attribute': 'mean_curvature', 'colormap': 'diverging', 'range': [-v, v]})` |
 | Inspect discrete groups in shaded clay | `kata.render(character, look={'shader': 'polygroup'})` / `group_by='regions'\|'component'` / `attribute='curve_index'\|'region/*'` |
 
 ## Core & IO API
@@ -374,6 +375,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | --- | --- | --- |
 | `clearance` | step | Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`. |
 | `coverage_raycast` | query | Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage. |
+| `curvature` | step | Compute discrete signed mean curvature (`1/m`) and Gaussian curvature (`1/m^2`) as point attributes. |
 | `curve_fit` | query | Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit. |
 | `curve_sample` | query | Sample at equal distances, normalized parameters or distances in metres. Omit all three for arc table samples. |
 | `extract_strands` | step | Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh. |

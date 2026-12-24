@@ -15,5 +15,5 @@ add_library(Eigen3::Eigen INTERFACE IMPORTED)
 set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${EIGEN_DIR}")
 add_subdirectory("${GEOMETRY_CENTRAL_DIR}" geometry-central EXCLUDE_FROM_ALL)
 
-add_library(kata_geodesic STATIC geodesic.cpp flip.cpp unwrap.cpp fields.cpp)
+add_library(kata_geodesic STATIC curvature.cpp geodesic.cpp flip.cpp unwrap.cpp fields.cpp)
 target_link_libraries(kata_geodesic PRIVATE geometry-central)

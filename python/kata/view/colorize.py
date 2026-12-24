@@ -52,6 +52,25 @@ _VIRIDIS_SRGB = np.array(
     dtype=np.float64,
 )
 
+# 9-stop perceptual Blue-White-Red diverging colormap in sRGB (pure neutral white at midpoint t = 0.5),
+# decoded to linear RGB for signed scalar inspection (concave blue, flat white, convex red).
+_DIVERGING_SRGB = np.array(
+    [
+        [0.129, 0.275, 0.675],
+        [0.247, 0.447, 0.808],
+        [0.435, 0.631, 0.902],
+        [0.725, 0.824, 0.961],
+        [1.000, 1.000, 1.000],
+        [0.969, 0.788, 0.729],
+        [0.910, 0.525, 0.431],
+        [0.800, 0.255, 0.224],
+        [0.651, 0.090, 0.145],
+    ],
+    dtype=np.float64,
+)
+
+COLORMAPS = frozenset({"viridis", "diverging"})
+
 # 16 high-contrast categorical sRGB swatches for unlit attribute visualization.
 _CATEGORICAL_SRGB = np.array(
     [
@@ -117,6 +136,8 @@ def _srgb_to_linear(rgb: NDArray[np.float64]) -> NDArray[np.float32]:
 
 
 _VIRIDIS_LINEAR = _srgb_to_linear(_VIRIDIS_SRGB)
+_DIVERGING_LINEAR = _srgb_to_linear(_DIVERGING_SRGB)
+_COLORMAP_RAMPS = {"viridis": _VIRIDIS_LINEAR, "diverging": _DIVERGING_LINEAR}
 _CATEGORICAL_LINEAR = _srgb_to_linear(_CATEGORICAL_SRGB)
 _POLYGROUP_LINEAR = _srgb_to_linear(_POLYGROUP_SRGB)
 _POLYGROUP_NEUTRAL_RGB = _srgb_to_linear(_POLYGROUP_NEUTRAL_SRGB)
@@ -147,7 +168,10 @@ def _mix_u64(value: int) -> int:
     return (x ^ (x >> 31)) & _U64_MASK
 
 
-def _viridis_rgba(values: NDArray[np.float64], vmin: float, vmax: float) -> NDArray[np.float32]:
+def _continuous_rgba(
+    values: NDArray[np.float64], vmin: float, vmax: float, colormap: str = "viridis"
+) -> NDArray[np.float32]:
+    ramp = _COLORMAP_RAMPS[colormap]
     n = len(values)
     out = np.empty((n, 4), dtype=np.float32)
     out[:, 3] = 1.0
@@ -159,15 +183,15 @@ def _viridis_rgba(values: NDArray[np.float64], vmin: float, vmax: float) -> NDAr
     fin = values[finite]
     if vmax > vmin:
         t = np.clip((fin - vmin) / (vmax - vmin), 0.0, 1.0)
-    elif 0.0 <= vmin <= 1.0:
+    elif colormap != "diverging" and 0.0 <= vmin <= 1.0:
         t = np.full(len(fin), vmin, dtype=np.float64)
     else:
         t = np.full(len(fin), 0.5, dtype=np.float64)
-    scaled = t * (len(_VIRIDIS_LINEAR) - 1)
+    scaled = t * (len(ramp) - 1)
     idx0 = np.floor(scaled).astype(np.intp)
-    idx1 = np.minimum(idx0 + 1, len(_VIRIDIS_LINEAR) - 1)
+    idx1 = np.minimum(idx0 + 1, len(ramp) - 1)
     frac = (scaled - idx0)[:, None].astype(np.float32)
-    out[finite, :3] = _VIRIDIS_LINEAR[idx0] * (1.0 - frac) + _VIRIDIS_LINEAR[idx1] * frac
+    out[finite, :3] = ramp[idx0] * (1.0 - frac) + ramp[idx1] * frac
     return out
 
 
@@ -224,10 +248,11 @@ def _map_attribute_rgba(
     bounds: tuple[float, float] | None,
     *,
     polygroup: bool,
+    colormap: str = "viridis",
     force_int: bool = False,
 ) -> NDArray[np.float32]:
     if bounds is not None:
-        return _viridis_rgba(arr.astype(np.float64), bounds[0], bounds[1])
+        return _continuous_rgba(arr.astype(np.float64), bounds[0], bounds[1], colormap=colormap)
     return _discrete_rgba(arr, polygroup=polygroup, force_int=force_int)
 
 
@@ -442,15 +467,65 @@ def _packed_corner_values(geometry: Geometry, attr_name: str) -> NDArray[Any]:
     return np.asarray(packing.column(packed, "corner", attr_name)["values"]).reshape(-1)
 
 
-def apply_attribute_colors(
+def _resolve_attribute_bounds(
+    attr_name: str,
+    found: Mapping[str, tuple[str, NDArray[Any]]],
+    *,
+    polygroup: bool,
+    colormap: str | None,
+    value_range: tuple[float, float] | None,
+) -> tuple[tuple[float, float] | None, str, list[str]]:
+    is_continuous = any(arr.dtype.kind == "f" for _, arr in found.values())
+    active_cmap = "viridis" if colormap is None else colormap
+    if not is_continuous:
+        if colormap is not None or value_range is not None:
+            message = (
+                f"look['colormap'] and look['range'] require a continuous float attribute; {attr_name!r} is discrete"
+            )
+            raise ValueError(message)
+        unique_all = {int(code) for _, arr in found.values() for code in np.unique(arr)}
+        palette_name = "polygroup pastel" if polygroup else "categorical"
+        return (
+            None,
+            active_cmap,
+            [f"attribute {attr_name!r}: {palette_name} palette ({len(unique_all)} unique value(s))"],
+        )
+    if value_range is not None:
+        defaults = [f"attribute {attr_name!r}: colormap {active_cmap}"] if colormap is None else []
+        return value_range, active_cmap, defaults
+    chunks = [
+        fin
+        for _, arr in found.values()
+        if len(arr) > 0 and len(fin := arr.astype(np.float64)[np.isfinite(arr.astype(np.float64))]) > 0
+    ]
+    vmin = float(min(c.min() for c in chunks)) if chunks else 0.0
+    vmax = float(max(c.max() for c in chunks)) if chunks else 1.0
+    if active_cmap == "diverging":
+        abs_max = max(abs(vmin), abs(vmax))
+        bounds = (-abs_max, abs_max) if abs_max > 0.0 else (-1.0, 1.0)
+    else:
+        bounds = (vmin, vmax)
+    return (
+        bounds,
+        active_cmap,
+        [f"attribute {attr_name!r}: continuous range [{bounds[0]:.6g}, {bounds[1]:.6g}] ({active_cmap})"],
+    )
+
+
+def apply_attribute_colors(  # noqa: PLR0913
     attr_name: str,
     geometries: Mapping[str, Geometry],
     meshes: dict[str, dict[str, Any]],
     visible: list[str],
     *,
     polygroup: bool,
+    colormap: str | None = None,
+    value_range: tuple[float, float] | None = None,
 ) -> tuple[list[str], list[str]]:
     if _has_glob(attr_name):
+        if colormap is not None or value_range is not None:
+            message = "look['colormap'] and look['range'] require a continuous float scalar attribute, not a mask glob"
+            raise ValueError(message)
         return apply_glob_mask_colors(attr_name, geometries, meshes, visible, polygroup=polygroup)
 
     found = {
@@ -464,26 +539,11 @@ def apply_attribute_colors(
         message = f"attribute {attr_name!r} not found on any visible geometry; available scalar columns: {avail_text}"
         raise ValueError(message)
 
-    is_continuous = any(arr.dtype.kind == "f" for _, arr in found.values())
     has_int = any(arr.dtype.kind in ("i", "u") for _, arr in found.values())
+    bounds, active_cmap, defaults = _resolve_attribute_bounds(
+        attr_name, found, polygroup=polygroup, colormap=colormap, value_range=value_range
+    )
     warnings: list[str] = []
-    defaults: list[str] = []
-    bounds: tuple[float, float] | None = None
-    if is_continuous:
-        chunks = [
-            fin
-            for _, arr in found.values()
-            if len(arr) > 0 and len(fin := arr.astype(np.float64)[np.isfinite(arr.astype(np.float64))]) > 0
-        ]
-        vmin = float(min(c.min() for c in chunks)) if chunks else 0.0
-        vmax = float(max(c.max() for c in chunks)) if chunks else 1.0
-        bounds = (vmin, vmax)
-        defaults.append(f"attribute {attr_name!r}: continuous range [{vmin:.6g}, {vmax:.6g}] (viridis)")
-    else:
-        unique_all = {int(code) for _, arr in found.values() for code in np.unique(arr)}
-        palette_name = "polygroup pastel" if polygroup else "categorical"
-        defaults.append(f"attribute {attr_name!r}: {palette_name} palette ({len(unique_all)} unique value(s))")
-
     neutral = _neutral_rgba(polygroup=polygroup)
     for slot, mesh in meshes.items():
         if slot not in found:
@@ -494,11 +554,15 @@ def apply_attribute_colors(
         level, arr = found[slot]
         if level == "corner":
             rgba = _map_attribute_rgba(
-                _packed_corner_values(geometries[slot], attr_name), bounds, polygroup=polygroup, force_int=has_int
+                _packed_corner_values(geometries[slot], attr_name),
+                bounds,
+                polygroup=polygroup,
+                colormap=active_cmap,
+                force_int=has_int,
             )
             _set_vertex_rgb(mesh, rgba)
         else:
-            rgba = _map_attribute_rgba(arr, bounds, polygroup=polygroup, force_int=has_int)
+            rgba = _map_attribute_rgba(arr, bounds, polygroup=polygroup, colormap=active_cmap, force_int=has_int)
             _assign_level_rgba(geometries[slot], mesh, level, rgba)
     return warnings, defaults
 

@@ -275,6 +275,7 @@ fn register_curves_and_surfaces(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_surface_settle,
         surface::kernel_surface_contact_review,
         surface::kernel_vector_heat_field,
+        surface::kernel_surface_curvature,
         surface::kernel_surface_scatter_points,
         surface::kernel_heat_distance,
         surface::kernel_tufted_fiedler,

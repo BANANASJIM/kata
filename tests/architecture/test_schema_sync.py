@@ -157,6 +157,8 @@ def test_single_canonical_attribute_standard_ssot() -> None:
     assert standard.GEOMETRY["point"]["curve_u"] == {"type": "float32", "transfer": "linear"}
     assert standard.GEOMETRY["face"]["curve_index"] == {"type": "int32", "transfer": "majority"}
     assert standard.GEOMETRY["point"]["ao"] == {"type": "float32", "transfer": "linear"}
+    assert standard.GEOMETRY["point"]["mean_curvature"] == {"type": "float32", "transfer": "linear"}
+    assert standard.GEOMETRY["point"]["gaussian_curvature"] == {"type": "float32", "transfer": "linear"}
 
     # Vector attributes declare explicit `transform` metadata in the single standard.
     assert standard.GEOMETRY["point"]["curve_normal"]["transform"] == "normal"

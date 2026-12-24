@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use glam::DVec3;
 use kata_kernel::field::displace_mesh;
 use kata_kernel::resample::{Placement, Stencil, resample};
-use kata_lib::mesh::vertex_normals;
+use kata_lib::mesh::{position_remap, vertex_normals};
 use kata_lib::panels::face_range;
 use kata_lib::project::clearance_shifts;
 use kata_lib::subd::{self, offset};
@@ -152,4 +152,190 @@ pub fn surface_clearance(
         .map(|(&point_id, &move_m)| json!({"point_id": point_id, "move_m": move_m}));
     let max_m = moved_by_id.values().copied().fold(0.0_f64, f64::max);
     Ok((cleared, json!({"moved": moved, "max_m": max_m, "worst": worst})))
+}
+
+/// Per-point discrete curvature arrays and raw summary statistics for a surface mesh.
+#[derive(Clone, Debug)]
+pub struct SurfaceCurvature {
+    pub mean_curvature: Vec<f32>,
+    pub gaussian_curvature: Vec<f32>,
+    pub report: Value,
+}
+
+fn push_welded_polygon(raw: impl IntoIterator<Item = u32>, twins: &[u32], out: &mut Vec<Vec<usize>>) {
+    let mut corners: Vec<usize> = Vec::new();
+    for v in raw {
+        let canon = twins[v as usize] as usize;
+        if corners.last().copied() != Some(canon) {
+            corners.push(canon);
+        }
+    }
+    if corners.len() > 1 && corners.first() == corners.last() {
+        corners.pop();
+    }
+    if corners.len() < 3 {
+        return;
+    }
+    let has_duplicate = (0..corners.len()).any(|i| corners[(i + 1)..].contains(&corners[i]));
+    if !has_duplicate {
+        out.push(corners);
+        return;
+    }
+    // Pinched polygon after seam welding: split into its valid non-degenerate fan triangles.
+    let anchor = corners[0];
+    for pair in corners[1..].windows(2) {
+        let [b, c] = [pair[0], pair[1]];
+        if anchor != b && b != c && c != anchor {
+            out.push(vec![anchor, b, c]);
+        }
+    }
+}
+
+fn welded_polygons(mesh: &Mesh, twins: &[u32]) -> Result<Vec<Vec<usize>>, String> {
+    let Some(sizes) = mesh.polygon_sizes.as_deref() else {
+        let mut polys = Vec::with_capacity(mesh.indices.len());
+        for &tri in mesh.indices.iter() {
+            push_welded_polygon(tri, twins, &mut polys);
+        }
+        return Ok(polys);
+    };
+    let mut covered = 0_usize;
+    for (poly, &size) in sizes.iter().enumerate() {
+        if size < 3 {
+            return Err(format!("polygon_sizes[{poly}] is {size}; expected >= 3"));
+        }
+        covered = covered
+            .checked_add(size as usize - 2)
+            .ok_or_else(|| "polygon_sizes overflows triangle count".to_owned())?;
+    }
+    if covered != mesh.indices.len() {
+        return Err(format!(
+            "polygon_sizes covers {covered} triangles; mesh has {}",
+            mesh.indices.len()
+        ));
+    }
+    let mut polys = Vec::with_capacity(sizes.len());
+    let mut start = 0_usize;
+    for &size in sizes {
+        let count = size as usize - 2;
+        let fan = &mesh.indices[start..start + count];
+        start += count;
+        let corners = fan
+            .first()
+            .into_iter()
+            .flat_map(|first| first.iter().copied())
+            .chain(fan.iter().skip(1).map(|tri| tri[2]));
+        push_welded_polygon(corners, twins, &mut polys);
+    }
+    Ok(polys)
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    if sorted.len() == 1 {
+        return sorted[0];
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let pos = (p / 100.0) * (sorted.len() - 1) as f64;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let lo = (pos.floor() as usize).min(sorted.len() - 1);
+    let hi = (lo + 1).min(sorted.len() - 1);
+    #[allow(clippy::cast_precision_loss)]
+    let frac = pos - lo as f64;
+    sorted[hi].mul_add(frac, sorted[lo] * (1.0 - frac))
+}
+
+/// Computes per-point discrete signed mean curvature (`1/m`) and Gaussian curvature (`1/m^2`) on a polygon surface.
+///
+/// Coincident seam vertices are welded before curvature evaluation so UV splits do not create artificial
+/// open boundaries, then scattered back to every input point index.
+pub fn surface_curvature(mesh: &Mesh) -> Result<SurfaceCurvature, String> {
+    if mesh.positions.len() < 3 || mesh.indices.is_empty() {
+        return Err("surface curvature requires a mesh with at least 3 points and 1 face".into());
+    }
+    let twins = position_remap(&mesh.positions);
+    let polys = welded_polygons(mesh, &twins)?;
+    if polys.is_empty() {
+        return Err("surface curvature requires at least one non-degenerate polygon".into());
+    }
+
+    let mut canon_to_compact = vec![u32::MAX; mesh.positions.len()];
+    let mut compact_positions = Vec::new();
+    for poly in &polys {
+        for &canon in poly {
+            if canon_to_compact[canon] == u32::MAX {
+                let idx = u32::try_from(compact_positions.len())
+                    .map_err(|_| "surface vertex count exceeds u32".to_owned())?;
+                canon_to_compact[canon] = idx;
+                let p = mesh.positions[canon];
+                compact_positions.push([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+            }
+        }
+    }
+
+    let mut poly_vertices = Vec::with_capacity(polys.iter().map(Vec::len).sum());
+    let mut poly_offsets = Vec::with_capacity(polys.len() + 1);
+    poly_offsets.push(0_u32);
+    for poly in &polys {
+        for &canon in poly {
+            poly_vertices.push(canon_to_compact[canon]);
+        }
+        let end = u32::try_from(poly_vertices.len()).map_err(|_| "surface corner count exceeds u32".to_owned())?;
+        poly_offsets.push(end);
+    }
+
+    let solved = kata_geodesic::surface_curvature(&compact_positions, &poly_vertices, &poly_offsets)?;
+
+    let n = mesh.positions.len();
+    let mut mean_f64 = vec![0.0_f64; n];
+    let mut gauss_f64 = vec![0.0_f64; n];
+    let mut mean_curvature = vec![0.0_f32; n];
+    let mut gaussian_curvature = vec![0.0_f32; n];
+    let mut boundary_points = 0_usize;
+    let mut non_manifold_points = 0_usize;
+
+    for (i, &twin) in twins.iter().enumerate() {
+        let compact = canon_to_compact[twin as usize];
+        if compact == u32::MAX {
+            continue;
+        }
+        let idx = compact as usize;
+        let h = solved.mean[idx];
+        let k = solved.gaussian[idx];
+        mean_f64[i] = h;
+        gauss_f64[i] = k;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            mean_curvature[i] = h as f32;
+            gaussian_curvature[i] = k as f32;
+        }
+        if solved.is_boundary[idx] {
+            boundary_points += 1;
+        }
+        if solved.is_non_manifold[idx] {
+            non_manifold_points += 1;
+        }
+    }
+
+    mean_f64.sort_by(f64::total_cmp);
+    gauss_f64.sort_by(f64::total_cmp);
+    let report = json!({
+        "mean_min": mean_f64.first().copied().unwrap_or(0.0),
+        "mean_max": mean_f64.last().copied().unwrap_or(0.0),
+        "mean_p05": percentile(&mean_f64, 5.0),
+        "mean_p50": percentile(&mean_f64, 50.0),
+        "mean_p95": percentile(&mean_f64, 95.0),
+        "gaussian_min": gauss_f64.first().copied().unwrap_or(0.0),
+        "gaussian_max": gauss_f64.last().copied().unwrap_or(0.0),
+        "boundary_points": boundary_points,
+        "non_manifold_points": non_manifold_points,
+    });
+
+    Ok(SurfaceCurvature {
+        mean_curvature,
+        gaussian_curvature,
+        report,
+    })
 }
