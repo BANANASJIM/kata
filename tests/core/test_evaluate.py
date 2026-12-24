@@ -314,8 +314,11 @@ def test_two_libraries_isolate_algorithms_with_same_id_and_version(tmp_path: Pat
     c_b = kata.Character(lib_b).apply(load, "M", id="load", value=b_mesh).apply(bump_b, "M", id="bump")
     assert toy.xs(c_a["M"]) == [1.0, 2.0]
     assert toy.xs(c_b["M"]) == [5.0, 6.0]
-    # Re-evaluating c_a's recipe against lib_b runs lib_b's implementation, not a polluted global TABLE entry.
-    assert toy.xs(kata.Character(lib_b, c_a.recipe)["M"]) == [5.0, 6.0]
+    # Each Library gives its own code, not a polluted global TABLE entry, and lib_b's is not what c_a was made with.
+    assert toy.xs(kata.Character(lib_a, c_a.recipe)["M"]) == [1.0, 2.0]
+    assert toy.xs(kata.Character(lib_b, c_b.recipe)["M"]) == [5.0, 6.0]
+    crossed = kata.Character(lib_b, c_a.recipe)
+    assert (crossed.pending, toy.xs(crossed["M"])) == (["bump"], [0.0, 1.0])
 
 
 def test_immutability_of_store_arrays_and_frozen_plain_values(character: kata.Character, tmp_path: Path) -> None:

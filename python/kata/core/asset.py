@@ -326,7 +326,7 @@ class Library:
             named = ", ".join(other)
             told.append(
                 f"the Library holds other content as {named} than the recipe records; "
-                "put the folder the recipe was made with in place of the one that differs"
+                "use the folder the recipe was made with instead"
             )
         return "; ".join(told)
 

@@ -701,7 +701,7 @@ def gc(  # noqa: PLR0913
             steps = evaluate.expand(recipe, lib)
             return tuple(
                 replace(step, sha256=found.sha256)
-                if (found := algorithm.find(step.algorithm, step.version, lib)) is not None
+                if (found := algorithm.find(step.algorithm, step.version, lib, step.sha256)) is not None
                 else step
                 for step in steps
             )

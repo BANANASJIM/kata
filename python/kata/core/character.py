@@ -675,7 +675,7 @@ class Character:
         self._require_editable("revise")
         entry = self.recipe.get(id)
         if isinstance(entry, Step):
-            found = algorithm.find(entry.algorithm, entry.version, self.library)
+            found = algorithm.find(entry.algorithm, entry.version, self.library, entry.sha256)
             slot_inputs = entry.previous.keys() | entry.at.keys() | entry.live.keys() | entry.sequences.keys()
             for name, given in parameters.items():
                 if name in slot_inputs or (
@@ -714,8 +714,9 @@ class Character:
         from the kept value. A pending step has no value of its own, so give one, such as a result computed elsewhere
         or made by hand; for a step that writes several slots give {output name: value}. Kata does not check a given
         value against what the step reads. The recipe records it, so it stays with this character when saved and
-        reaches no other. A step inside a use goes by `use id/step id`. `note` says where the value comes from, as the
-        step's note.
+        reaches no other. A step inside a use goes by `use id/step id`. `note` says where the value comes from and
+        becomes the step's note. Inside a use it goes with the value. A step of the recipe itself keeps it through
+        `unfreeze` and through a later value given without one, so give a new value its own.
 
         To make the value of a pending step, start from what it reads, as `steps` lists it: `c.at(id)[slot]` is a slot
         as it was just before the step, `c.at(step)[slot]` one read at an earlier step and `c[slot]` one read live.
@@ -748,10 +749,7 @@ class Character:
         )
 
     def unfreeze(self, id: str) -> Character:
-        """The character with a frozen step going by its algorithm again: computed, or pending without its code.
-
-        For a step inside a use, a note given with the value goes as well; a step of the recipe itself keeps its note.
-        """
+        """The character with a frozen step going by its algorithm again: computed, or pending without its code."""
         self._require_editable("unfreeze")
         self._step(id)
         return self.changed(self._with_freeze(id, None), op="unfreeze", id=id)
@@ -768,11 +766,12 @@ class Character:
                 entries.append(entry)
             else:
                 changes = tuple(change for change in entry.changes if change.get("freeze") != inner)
-                before = next((change for change in entry.changes if change.get("freeze") == inner), {})
+                same = {"freeze": inner, "kept": name}
+                before = next((change for change in entry.changes if same.items() <= change.items()), same)
                 alone = replace(self.recipe, entries=(replace(entry, changes=changes),))
                 own = {step.id: step.freeze for step in evaluate.expand(alone, self.library)}
                 if id in own and name:
-                    changes = (*changes, {**before, "freeze": inner, "kept": name, **noted})
+                    changes = (*changes, {**before, **noted})
                 elif own.get(id):
                     changes = (*changes, {"freeze": inner, "kept": None})
                 entries.append(replace(entry, changes=changes))

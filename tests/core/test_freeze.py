@@ -412,6 +412,37 @@ def test_an_asset_with_other_content_is_as_good_as_missing(tmp_path: Path) -> No
     assert kata.open(tmp_path / "saved", c.library).pending == []
 
 
+def test_code_with_other_content_is_as_good_as_missing(tmp_path: Path) -> None:
+    c = _part(tmp_path)
+    c = c.apply(_agent_same(c.library, tmp_path), "M", id="made").apply(toy.shift, "M", id="after", delta=10)
+    for name, character in (("saved", c), ("frozen", c.freeze("made"))):
+        kata.save(character, tmp_path / name)
+    other = kata.Library(tmp_path / "other")
+    other.add("part", toy.points(0, 1), kind="geometry", **toy.ABOUT)
+    _agent_same(other, tmp_path, "*, more: float = 100.0")
+    for roots in ([tmp_path / "other"], [tmp_path / "other", *c.library.roots], [*c.library.roots, tmp_path / "other"]):
+        lib = kata.Library(*roots)
+        with pytest.warns(kata.StepWarning, match=r"other content here(?s:.*)freeze\('made', value\)"):
+            opened = kata.open(tmp_path / "saved", lib)
+        for seen in (opened, kata.Character(lib, c.recipe)):
+            assert (seen.pending, _xs(seen)) == (["made"], [10, 11])
+            assert "agent/same version 1 has other content here than the recipe records" in seen.warnings[0]
+            assert _xs(seen.freeze("made", TWO)) == [17, 18]
+        frozen = kata.open(tmp_path / "frozen", lib)
+        assert (frozen.pending, _xs(frozen)) == ([], [10, 11])
+
+
+def test_an_agent_goes_on_with_its_own_changed_code(tmp_path: Path) -> None:
+    c = _part(tmp_path)
+    first = _agent_same(c.library, tmp_path)
+    c = c.apply(first, "M", id="made")
+    second = _agent_same(c.library, tmp_path, "*, more: float = 100.0")
+    assert (first.version, second.version) == (1, 2)
+    moved = c.changed(c.recipe.revise("made", version=second.version, sha256=second.sha256))
+    redone = c.remove("made").apply(second, "M", id="made")
+    assert _again(c, cached=False).pending == moved.pending == redone.pending == []
+
+
 @pytest.mark.parametrize("gone", ["arrays", "kept", "blobs"])
 def test_opening_without_what_the_recipe_rests_on_is_refused_and_says_what(tmp_path: Path, gone: str) -> None:
     c = _part(tmp_path).apply(toy.shift, "M", id="big", delta=np.arange(2.0))
@@ -420,19 +451,24 @@ def test_opening_without_what_the_recipe_rests_on_is_refused_and_says_what(tmp_p
     kata.save(c, tmp_path / "saved")
     shutil.rmtree(tmp_path / "saved" / gone)
     lost = "'big': its large parameter 'delta'" if gone == "arrays" else "'held': the value it is frozen to"
-    with pytest.raises(kata.Refused, match=rf"step {lost}, [0-9a-f]{{64}}\nOpen the character from the whole folder"):
+    with pytest.raises(
+        kata.Refused, match=rf"step {lost}, [0-9a-f]{{64}}\nOpen the character from the whole folder"
+    ) as told:
         kata.open(tmp_path / "saved", c.library)
+    assert "recipe.json is text and can be read as it is" in str(told.value)
 
 
 def test_a_note_says_where_a_value_comes_from(tmp_path: Path) -> None:
     c, *_ = _nested(tmp_path)
     c = c.apply(toy.shift, "u/n/M", id="top", delta=1, note="by eye")
     given = c.freeze("u/in/n/made", TWO, note={"from": "a colleague"}).freeze("top", ONE, note="by hand")
-    again = given.freeze("u/in/n/made", ONE)
-    for seen in (given, again, _reopened(given, tmp_path / "saved")):
+    # Another value does not carry on where the one before it came from.
+    assert next(step for step in given.freeze("u/in/n/made", ONE).steps if step.id == "u/in/n/made").note is None
+    for seen in (given, _reopened(given, tmp_path / "saved")):
         notes = {step.id: step.note for step in seen.steps if step.note is not None}
         assert notes == {"u/in/n/made": {"from": "a colleague"}, "top": "by hand"}
         assert seen.unfreeze("u/in/n/made").recipe.entries[:2] == c.recipe.entries[:2]
+        assert seen.freeze("u/in/n/made").recipe == seen.recipe
     assert c.freeze("top", ONE).steps[-1].note == "by eye"
     with pytest.raises(kata.Refused, match="note must be JSON"):
         c.freeze("top", ONE, note=float("nan"))
@@ -468,7 +504,7 @@ def test_opening_without_a_shared_recipe_says_how_to_supply_it(tmp_path: Path, *
     if other:
         part = lib.add("mine", TWO, kind="geometry", **toy.ABOUT)
         kata.Character(lib).apply(load, "M", value=part).share("body", **toy.ABOUT)
-    how = "put the folder the recipe was made with" if other else "add a folder that holds it to the Library"
+    how = "use the folder the recipe was made with instead" if other else "add a folder that holds it to the Library"
     with pytest.raises(kata.Refused, match=rf"use 'u' needs a shared recipe.* asset body version 1.*{how}"):
         kata.open(tmp_path / "saved", lib)
 

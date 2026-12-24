@@ -78,7 +78,7 @@ def _told(found: Mapping[str, Any]) -> list[str]:
 
 
 _SHOWN = 8
-_WIDTH = 240
+_WIDTH = 320
 
 
 def outline(lines: Sequence[str]) -> list[str]:

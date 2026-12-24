@@ -215,7 +215,10 @@ class Recipe:
         return replace(self, entries=(*self.entries, *added))
 
     def revise(self, id: str, **fields: Any) -> Recipe:
-        """The entry with some fields replaced."""
+        """The entry with some fields replaced.
+
+        Moving a step or a use to another `version` takes the `sha256` of that version as well.
+        """
         index = self._index(id)
         return replace(
             self, entries=(*self.entries[:index], replace(self.entries[index], **fields), *self.entries[index + 1 :])

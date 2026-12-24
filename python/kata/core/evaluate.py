@@ -105,7 +105,8 @@ def _check_stored(steps: Iterable[recipe.Step], store: Store, shared_arrays: Map
     if lost:
         message = (
             "the store lacks what the recipe rests on:\n" + "\n".join(lost) + "\nOpen the character from the whole "
-            "folder it was saved to, with store=... when it shares one, or go on from the character it came from"
+            "folder it was saved to, with store=... when it shares one, or go on from the character it came from. "
+            "recipe.json is text and can be read as it is"
         )
         raise Refused(message)
 
@@ -386,7 +387,7 @@ class Evaluation:
         self.steps, self.library, self.store = steps, library, store
         self.shared_arrays: Mapping[str, NDArray[Any]] = dict(shared_arrays) if shared_arrays else {}
         self.index = {step.id: index for index, step in enumerate(steps)}
-        self.algorithms = [algorithm.find(step.algorithm, step.version, library) for step in steps]
+        self.algorithms = [algorithm.find(step.algorithm, step.version, library, step.sha256) for step in steps]
         self.writers: dict[str, list[int]] = {}
         for index, step in enumerate(steps):
             for slot in step.writes.values():
@@ -542,6 +543,11 @@ class Evaluation:
                 f"its algorithm {step.algorithm} version {step.version} has no code here; "
                 "add a folder that holds it to the Library"
             )
+            if step.version in self.library.versions(step.algorithm):
+                why = (
+                    f"its algorithm {step.algorithm} version {step.version} has other content here than the recipe "
+                    "records; use the folder the recipe was made with instead"
+                )
         elif f'"{asset.MARK}"' in text and (lacking := self.library.lacking([step.parameters, seq_assets])):
             why = lacking
         else:
