@@ -1,0 +1,156 @@
+"""Step warnings: always readable from the character, told once when a change brings them, never in the way."""
+
+from __future__ import annotations
+
+import warnings
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+import kata
+from kata.algorithms.source import load
+from kata.core.store import LruCache, Store
+from tests.core import toy
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+@kata.algorithm.register(id="toy.doubtful")
+def doubtful(geometry: kata.Geometry, *, doubts: list[str], bulk: int = 0) -> tuple[kata.Geometry, dict[str, Any]]:
+    toy.CALLS.append("doubtful")
+    return geometry, {"warnings": list(doubts), "rows": list(range(bulk))}
+
+
+def _part(folder: Path) -> kata.Character:
+    lib = toy.library(folder)
+    part = lib.add("part", toy.points(0, 1), kind="geometry", **toy.ABOUT)
+    return kata.Character(lib).apply(load, "M", id="part", value=part)
+
+
+def _quiet(character: kata.Character, *args: Any, **kwargs: Any) -> kata.Character:  # noqa: ANN401
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", kata.StepWarning)
+        return character.apply(*args, **kwargs)
+
+
+def test_warnings_outlast_later_steps_cache_hits_and_reopening(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), doubtful, "M", id="weld", doubts=["seam a", "seam b"])
+    c = _quiet(c, doubtful, "M", id="fit", doubts=["stretch"])
+    c = c.apply(toy.shift, "M", id="nudge", delta=1)
+    wanted = ("weld: seam a", "weld: seam b", "fit: stretch")
+    assert c.warnings == wanted
+    assert kata.Character(c.library, c.recipe, c.store).warnings == wanted
+
+    for cache in ("reachable", "none"):
+        kata.save(c, tmp_path / cache, cache=cache)
+        assert kata.open(tmp_path / cache, c.library).warnings == wanted
+    assert c.at("weld").warnings == wanted[:2]
+
+
+def test_warnings_leave_with_the_result_that_gave_them(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), doubtful, "M", id="weld", doubts=["seam a"])
+    assert c.revise("weld", doubts=[]).warnings == ()
+    assert c.remove("weld").warnings == ()
+    replaced = c.apply(toy.scale, "M", id="fresh", geometry=kata.At("M", "part"), factor=2)
+    assert replaced.warnings == ()
+
+
+def test_warnings_cover_a_result_read_as_of_an_earlier_step(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), doubtful, "N", id="watch", geometry=kata.Live("M"), doubts=["seam a"])
+    c = c.apply(toy.shift, "K", id="copy", geometry=kata.At("N", "watch"), delta=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        c = c.apply(toy.shift, "M", id="later", delta=1)
+    c = c.apply(toy.shift, "N", id="over", geometry=kata.At("K", "copy"), delta=1)
+    assert c.warnings == ("watch: seam a",)
+    assert c.reports["watch"]["warnings"] == ["seam a"]
+
+
+def test_a_warning_outlasts_its_evicted_result_without_running_the_step_again(tmp_path: Path) -> None:
+    c = _part(tmp_path)
+    c = kata.Character(c.library, c.recipe, Store(cache=LruCache(max_entries=1)))
+    c = _quiet(c, doubtful, "M", id="weld", doubts=["seam a"])
+    c = c.apply(toy.shift, "M", id="nudge", delta=1)
+    toy.CALLS.clear()
+    assert c.warnings == ("weld: seam a",)
+    assert toy.CALLS == []
+
+
+def test_a_change_tells_its_new_warnings_once_and_points_at_the_caller(tmp_path: Path) -> None:
+    c = _part(tmp_path)
+    with pytest.warns(kata.StepWarning, match="weld: seam a") as told:
+        c = c.apply(doubtful, "M", id="weld", doubts=["seam a"])
+    assert [item.filename for item in told] == [__file__]
+    assert "Character.warnings" in str(told[0].message)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        moved = c.apply(toy.shift, "M", id="nudge", delta=1)
+        # The step runs again on another input and says the same.
+        rerun = moved.revise("part", value=c.library.add("part", toy.points(5, 6), kind="geometry", **toy.ABOUT))
+        assert "weld" in rerun.receipt.recomputed
+        rerun.revise("weld", doubts=[])
+
+    # A result that comes from the cache is as new to the character as one that ran.
+    bare = kata.Character(c.library, c.recipe.truncate("part"), c.store)
+    with pytest.warns(kata.StepWarning, match="weld: seam a"):
+        again = bare.changed(c.recipe)
+    assert again.receipt.recomputed == ()
+    assert again.receipt.warnings_added == ("weld: seam a",)
+
+
+def test_the_notice_is_short_and_can_be_turned_off(tmp_path: Path) -> None:
+    c = _part(tmp_path)
+    many = [f"fold {i} " + "x" * 5000 for i in range(1000)]
+    with pytest.warns(kata.StepWarning, match="1000 new warnings") as told:
+        loud = c.apply(doubtful, "M", id="weld", doubts=many)
+    assert len(told) == 1
+    assert len(str(told[0].message)) < 3000
+    assert "992 more" in str(told[0].message)
+    assert len(loud.warnings) == 1000
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        warnings.filterwarnings("ignore", category=kata.StepWarning)
+        assert len(c.apply(doubtful, "M", id="weld", doubts=many).warnings) == 1000
+    assert seen == []
+
+
+def test_receipt_and_compare_tell_added_from_removed_warnings(tmp_path: Path) -> None:
+    c = _part(tmp_path)
+    before = _quiet(c, doubtful, "M", id="weld", doubts=["seam a", "seam b"])
+    with pytest.warns(kata.StepWarning, match="seam c") as told:
+        after = before.revise("weld", doubts=["seam b", "seam c"])
+    assert "seam b" not in str(told[0].message)
+    for seen in (after.receipt, kata.compare(before, after)):
+        assert seen.warnings == ("weld: seam b", "weld: seam c")
+        assert seen.warnings_added == ("weld: seam c",)
+        assert seen.warnings_removed == ("weld: seam a",)
+    assert kata.compare(after, before).warnings_added == ("weld: seam a",)
+    unchanged = kata.compare(after, after)
+    assert unchanged.warnings == unchanged.warnings_added == unchanged.warnings_removed == ()
+
+    kata.save(after, tmp_path / "saved", cache="none")
+    cold = kata.open(tmp_path / "saved", c.library)
+    assert kata.compare(before, cold).warnings_added == ("weld: seam c",)
+
+
+def test_printing_a_receipt_puts_warnings_first_and_stays_short(tmp_path: Path) -> None:
+    c = _part(tmp_path)
+    c = _quiet(c, doubtful, "M", id="weld", doubts=["seam a"])
+    c = _quiet(c.remove("weld"), doubtful, "M", id="fit", doubts=[f"stretch {row}" for row in range(40)], bulk=100_000)
+    for step in range(60):
+        c = c.apply(toy.shift, f"copy/{step}", id=f"a_rather_long_step_name_{step}", geometry="M", delta=1)
+    moved = c.revise("part", value=c.library.add("part", toy.points(5, 6), kind="geometry", **toy.ABOUT))
+    text = repr(moved.receipt)
+    assert text.splitlines()[0] == "Receipt: 40 warnings on the steps that changed, 0 new, 0 gone"
+    assert "61 slots" in text
+    assert len(text) < 4000
+    assert len(moved.receipt.reports["fit"]["rows"]) == 100_000
+    assert str(moved.receipt) == text
+
+    swapped = _quiet(c.remove("fit"), doubtful, "M", id="weld", doubts=["seam a"])
+    lines = repr(kata.compare(c, swapped)).splitlines()
+    assert lines[1:3] == ["  new: weld: seam a", "  gone: fit: stretch 0"]
+    plain = c.remove("fit").remove("a_rather_long_step_name_0").receipt
+    assert repr(plain).splitlines()[1:] == ["  removed: 1 slot: copy/0"]

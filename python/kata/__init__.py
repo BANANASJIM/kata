@@ -19,7 +19,7 @@ from kata.core import algorithm, evaluate, events, receipt
 from kata.core.algorithm import QUERIES, TABLE, Algorithm
 from kata.core.asset import Asset, Library
 from kata.core.character import At, Character, Live
-from kata.core.error import Failed, Refused
+from kata.core.error import Failed, Refused, StepWarning
 from kata.core.receipt import Receipt
 from kata.core.recipe import Recipe, Step
 from kata.core.value import Data, Geometry, Image, Skeleton
@@ -53,6 +53,7 @@ __all__ = [
     "Receipt",
     "Refused",
     "Skeleton",
+    "StepWarning",
     "algorithm",
     "algorithms",
     "compare",
@@ -111,6 +112,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "changed",
     "report",
     "reports",
+    "warnings",
     "trace",
     "to_dot",
     "plan",
@@ -723,6 +725,9 @@ def compare(
 ) -> Receipt:
     """Compare two characters (or value mappings) and return a `Receipt` of slot and attribute differences.
 
+    Between two characters it also tells the warnings one has and the other has not, as `warnings_added` and
+    `warnings_removed`. A mapping has no steps, so nothing is known of its warnings.
+
     >>> import tempfile
     >>> import kata
     >>> from kata.algorithms.shape import transform
@@ -737,6 +742,10 @@ def compare(
     ...     (r.created, r.removed, sorted(r.changed))
     ((), (), ['m'])
     """
+    if isinstance(before, Character) and isinstance(after, Character):
+        # Reading them works out what neither store remembers, so none is missed.
+        _ = before.warnings, after.warnings
+        return after._receipt_since(before, {})  # noqa: SLF001
     return receipt.compare(_values(before), _values(after))
 
 

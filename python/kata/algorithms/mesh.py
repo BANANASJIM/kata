@@ -527,6 +527,8 @@ def combine(
     Preserves polygon sizes (quads stay quads), per-corner UVs and normals across welded seams, `point["rest"]`,
     `point["morph/*"]`, unified `whole["joints"]`/`skin_joint`/`skin_weight`, `face["region/*"]`, unified
     `whole["materials"]`/`face["material"]`, deduplicated `edge/*`, and remapped `whole["landmarks"]`.
+    `report["seams"]` has one record per welded seam, with its normal angle and UV and skin gaps, and what looks wrong
+    is in `report["warnings"]`; it is None when the seams were not checked (`validate_seams=False`, or no welding).
 
     >>> from kata.core.value import Geometry
     >>> left = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)

@@ -168,6 +168,10 @@ class Entry:
     report: Any = None
 
 
+def _warned(entry: Entry) -> tuple[str, ...]:
+    return tuple(entry.report.get("warnings", ())) if isinstance(entry.report, dict) else ()
+
+
 def entry_bytes(entry: Entry) -> int:
     """Approximate in-memory byte footprint of an `Entry`'s arrays."""
     return max(sum(value.nbytes(item) for item in entry.outputs.values()), 1)
@@ -245,18 +249,31 @@ class Store:
     """Entries are only ever added, under the check of their own content, so characters can share one store.
 
     `arrays` are large parameters by SHA-256; `kept` (frozen and handed-back results) and `cache` hold entries by
-    fingerprint. Only the cache may be dropped.
+    fingerprint. Only the cache may be dropped. `warnings` remembers what each result warned of after its entry left
+    the cache.
     """
 
     arrays: dict[str, NDArray[Any]] = field(default_factory=dict)
     kept: MutableMapping[str, Entry] = field(default_factory=dict)
     cache: MutableMapping[str, Entry] = field(default_factory=LruCache)
+    warnings: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def has_entry(self, fingerprint: str) -> bool:
         return fingerprint in self.kept or fingerprint in self.cache
 
     def entry(self, fingerprint: str) -> Entry | None:
         return self.kept.get(fingerprint) or self.cache.get(fingerprint)
+
+    def put(self, fingerprint: str, entry: Entry) -> Entry:
+        self.cache[fingerprint] = entry
+        self.warnings[fingerprint] = _warned(entry)
+        return entry
+
+    def warned(self, fingerprint: str) -> tuple[str, ...] | None:
+        """What the result under a fingerprint warned of; None when the store never held it."""
+        if fingerprint not in self.warnings and (entry := self.entry(fingerprint)) is not None:
+            self.warnings[fingerprint] = _warned(entry)
+        return self.warnings.get(fingerprint)
 
     def _put_array(self, array: NDArray[Any], *, copy_if_writeable: bool = True) -> str:
         contiguous = np.ascontiguousarray(array)

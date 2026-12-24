@@ -10,12 +10,17 @@ import numpy as np
 from kata.core import value
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Receipt:
-    """`changed` maps a slot to its attributes that differ: the rows that differ and the largest difference."""
+    """`changed` maps a slot to its attributes that differ: the rows that differ and the largest difference.
+
+    `warnings` are those on the steps whose result changed and on every pending step, each led by its step ID;
+    `warnings_added` are the ones that were not there before, `warnings_removed` the ones no longer there. Printing it
+    gives an outline; the fields hold everything.
+    """
 
     created: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
@@ -24,6 +29,35 @@ class Receipt:
     pending: tuple[str, ...] = ()
     reports: Mapping[str, Any] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    warnings_added: tuple[str, ...] = ()
+    warnings_removed: tuple[str, ...] = ()
+
+    def __repr__(self) -> str:
+        added, removed = self.warnings_added, self.warnings_removed
+        lines = [f"new: {line}" for line in outline(added)] + [f"gone: {line}" for line in outline(removed)]
+        changed = tuple(f"{slot} ({', '.join(found)})" for slot, found in self.changed.items())
+        slots = {"created": self.created, "removed": self.removed, "changed": changed}
+        steps = {"recomputed": self.recomputed, "pending": self.pending, "reports": tuple(self.reports)}
+        for unit, lists in (("slot", slots), ("step", steps)):
+            for label, names in lists.items():
+                if names:
+                    lines.append(f"{label}: {counted(len(names), unit)}: {', '.join(outline(names))}")
+        told = f"{counted(len(self.warnings), 'warning')} on the steps that changed"
+        return "\n  ".join([f"Receipt: {told}, {len(added)} new, {len(removed)} gone", *lines])
+
+
+_SHOWN = 8
+_WIDTH = 240
+
+
+def outline(lines: Sequence[str]) -> list[str]:
+    """The first lines, each cut to a width, then how many more there are."""
+    cut = [line if len(line) <= _WIDTH else f"{line[:_WIDTH]}..." for line in lines[:_SHOWN]]
+    return [*cut, f"{len(lines) - _SHOWN} more"] if len(lines) > _SHOWN else cut
+
+
+def counted(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
 def _row_count(array: Any) -> int | None:
@@ -74,33 +108,29 @@ def _difference(before: value.Value, after: value.Value) -> dict[str, Any]:
     return found
 
 
-def compare(
+def compare(  # noqa: PLR0913
     before: Mapping[str, value.Value],
     after: Mapping[str, value.Value],
     *,
     recomputed: tuple[str, ...] = (),
-    pending: Mapping[str, str] | None = None,
+    pending: tuple[str, ...] = (),
     reports: Mapping[str, Any] | None = None,
+    warnings: tuple[tuple[str, ...], tuple[str, ...]] = ((), ()),
 ) -> Receipt:
-    """The receipt of a change; `pending` maps each step passed over to why."""
+    """The receipt of a change; `warnings` are those on the steps that changed, as they were and as they are."""
     changed = {}
     for slot in before.keys() & after.keys():
         if before[slot] is not after[slot] and (found := _difference(before[slot], after[slot])):
             changed[slot] = found
-    reports, pending = reports or {}, pending or {}
-    warnings = [
-        f"{step}: {warning}"
-        for step, report in reports.items()
-        if isinstance(report, dict)
-        for warning in report.get("warnings", ())
-    ]
-    warnings += [f"{step}: pending, the slot keeps its earlier value: {why}" for step, why in pending.items()]
+    then, now = warnings
     return Receipt(
         tuple(sorted(after.keys() - before.keys())),
         tuple(sorted(before.keys() - after.keys())),
         dict(sorted(changed.items())),
         recomputed,
-        tuple(pending),
-        reports,
-        tuple(warnings),
+        pending,
+        reports or {},
+        now,
+        tuple(line for line in now if line not in then),
+        tuple(line for line in then if line not in now),
     )
