@@ -148,7 +148,16 @@ def render_skill() -> str:
             "| Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> "
             "`kata.export_glb` / `kata.export_vrm` |"
         ),
-        "| Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` |",
+        (
+            "| Inspect surface continuity | "
+            "`kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` |"
+        ),
+        (
+            "| Inspect signed curvature heatmap | "
+            "`surface.curvature` -> "
+            "`kata.render(character, look={'shader': 'attribute', 'attribute': 'mean_curvature', "
+            "'colormap': 'diverging', 'range': [-v, v]})` |"
+        ),
         (
             "| Inspect discrete groups in shaded clay | "
             "`kata.render(character, look={'shader': 'polygroup'})` / "

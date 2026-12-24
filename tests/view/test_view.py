@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import shading, source
+from kata.algorithms import shading, source, surface
 from tests.core import toy
 
 pytestmark = pytest.mark.gpu
@@ -1006,6 +1006,191 @@ def test_attribute_diagnostic_look_continuous_categorical_face_curve_and_errors(
             look={"shader": "attribute", "attribute": "ao", "only": "panel"},
             size=(32, 32),
         )
+
+
+def test_attribute_diverging_colormap_and_fixed_range() -> None:
+    # Three-column quad strip with values -2.0 (left), 0.0 (center), +2.0 (right).
+    pts = np.array(
+        [
+            [-1.5, -0.5, 0.0],
+            [-0.5, -0.5, 0.0],
+            [0.5, -0.5, 0.0],
+            [1.5, -0.5, 0.0],
+            [-1.5, 0.5, 0.0],
+            [-0.5, 0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            [1.5, 0.5, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    faces = [0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6]
+    strip = kata.Geometry.polygons(pts, faces, 4).replace(
+        face={"signed_val": np.array([-2.0, 0.0, 2.0], dtype=np.float32)}
+    )
+    cam = {"position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0, "aspect": 3.0}
+
+    div = kata.render(
+        {"strip": strip},
+        cam,
+        look={"shader": "attribute", "attribute": "signed_val", "colormap": "diverging", "range": [-2.0, 2.0]},
+        size=(96, 32),
+    )
+    left = div.images["color"].pixels[16, 16, :3]
+    mid = div.images["color"].pixels[16, 48, :3]
+    right = div.images["color"].pixels[16, 80, :3]
+    # Negative = blue, zero = pure neutral white, positive = red.
+    assert int(left[2]) > int(left[0]) + 80
+    assert bool(np.all(mid >= 253))
+    assert int(right[0]) > int(right[2]) + 80
+    assert div.look.value["colormap"] == "diverging"
+    assert div.look.value["range"] == (-2.0, 2.0)
+
+    # Round-trip look produces identical pixels.
+    div_again = kata.render({"strip": strip}, div.camera, look=div.look, size=(96, 32))
+    assert np.array_equal(div_again.images["color"].pixels, div.images["color"].pixels)
+
+    # Auto-range with diverging centers symmetrically around zero so 0.0 stays pure white even for asymmetric data.
+    asym = strip.replace(face={"signed_val": np.array([-1.0, 0.0, 4.0], dtype=np.float32)})
+    asym_pic = kata.render(
+        {"strip": asym},
+        cam,
+        look={"shader": "attribute", "attribute": "signed_val", "colormap": "diverging"},
+        size=(96, 32),
+    )
+    asym_mid = asym_pic.images["color"].pixels[16, 48, :3]
+    assert bool(np.all(asym_mid >= 253))
+    assert any("diverging" in d and "[-4, 4]" in d for d in asym_pic.report.value["defaults"])
+
+    # Fixed range keeps color mapping identical across two meshes with different scalar extents.
+    mesh_a = _quad().replace(face={"val": np.array([1.0], dtype=np.float32)})
+    mesh_b = _quad().replace(point={"val": np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32)})
+    mesh_c = _quad().replace(face={"val": np.array([5.0], dtype=np.float32)})
+    q_cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0}
+    fixed_look = {"shader": "attribute", "attribute": "val", "colormap": "diverging", "range": [-4.0, 4.0]}
+    pic_a = kata.render({"a": mesh_a}, q_cam, look=fixed_look, size=(32, 32))
+    pic_b = kata.render({"b": mesh_b}, q_cam, look=fixed_look, size=(32, 32))
+    pic_c = kata.render({"c": mesh_c}, q_cam, look=fixed_look, size=(32, 32))
+    assert np.array_equal(_center(pic_a), _center(pic_b))
+    assert (int(_center(pic_c)[0]) - int(_center(pic_c)[2])) > (int(_center(pic_a)[0]) - int(_center(pic_a)[2])) + 40
+
+
+def test_attribute_diverging_asymmetric_and_single_sign_ranges() -> None:
+    pts = np.array(
+        [
+            [-1.5, -0.5, 0.0],
+            [-0.5, -0.5, 0.0],
+            [0.5, -0.5, 0.0],
+            [1.5, -0.5, 0.0],
+            [-1.5, 0.5, 0.0],
+            [-0.5, 0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            [1.5, 0.5, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    strip = kata.Geometry.polygons(pts, [0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6], 4)
+    cam = {"position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0, "aspect": 3.0}
+
+    # Asymmetric range anchors 0.0 at pure white (TwoSlopeNorm), and 1D numpy ndarray range is accepted.
+    asym_range = strip.replace(face={"signed_val": np.array([-1.0, 0.0, 5.0], dtype=np.float32)})
+    asym_r_pic = kata.render(
+        {"strip": asym_range},
+        cam,
+        look={
+            "shader": "attribute",
+            "attribute": "signed_val",
+            "colormap": "diverging",
+            "range": np.array([-1.0, 5.0], dtype=np.float32),
+        },
+        size=(96, 32),
+    )
+    assert int(asym_r_pic.images["color"].pixels[16, 16, 2]) > int(asym_r_pic.images["color"].pixels[16, 16, 0]) + 80
+    assert bool(np.all(asym_r_pic.images["color"].pixels[16, 48, :3] >= 253))
+    assert int(asym_r_pic.images["color"].pixels[16, 80, 0]) > int(asym_r_pic.images["color"].pixels[16, 80, 2]) + 80
+
+    # Single-sign ranges stay on their sign half (non-negative -> white..red, non-positive -> blue..white).
+    pos_only = strip.replace(face={"signed_val": np.array([1.0, 3.0, 5.0], dtype=np.float32)})
+    pos_pic = kata.render(
+        {"strip": pos_only},
+        cam,
+        look={"shader": "attribute", "attribute": "signed_val", "colormap": "diverging", "range": [1.0, 5.0]},
+        size=(96, 32),
+    )
+    assert bool(np.all(pos_pic.images["color"].pixels[16, 16, :3] >= 253))
+    assert int(pos_pic.images["color"].pixels[16, 80, 0]) > int(pos_pic.images["color"].pixels[16, 80, 2]) + 80
+
+    neg_only = strip.replace(face={"signed_val": np.array([-5.0, -3.0, -1.0], dtype=np.float32)})
+    neg_pic = kata.render(
+        {"strip": neg_only},
+        cam,
+        look={"shader": "attribute", "attribute": "signed_val", "colormap": "diverging", "range": [-5.0, -1.0]},
+        size=(96, 32),
+    )
+    assert int(neg_pic.images["color"].pixels[16, 16, 2]) > int(neg_pic.images["color"].pixels[16, 16, 0]) + 80
+    assert bool(np.all(neg_pic.images["color"].pixels[16, 80, :3] >= 253))
+
+
+def test_curvature_heatmap_and_attribute_colormap_errors() -> None:
+    # End-to-end curvature heatmap on a fixed symmetric range: convex sphere renders red, inverted renders blue.
+    sphere = _uv_sphere()
+    convex_curv, _ = surface.curvature(sphere)
+    inv_corners = sphere.corner["point"].reshape(-1, 3)[:, [0, 2, 1]].reshape(-1)
+    concave_curv, _ = surface.curvature(sphere.replace(corner={"point": inv_corners}))
+    curv_look = {"shader": "attribute", "attribute": "mean_curvature", "colormap": "diverging", "range": [-4.0, 4.0]}
+    convex_pic = kata.render({"s": convex_curv}, [0, 0], look=curv_look, size=(48, 48))
+    concave_pic = kata.render({"s": concave_curv}, convex_pic.camera, look=curv_look, size=(48, 48))
+    convex_px = _center(convex_pic)
+    concave_px = _center(concave_pic)
+    assert int(convex_px[0]) > int(convex_px[2]) + 40
+    assert int(concave_px[2]) > int(concave_px[0]) + 40
+
+    # Validation errors.
+    q_cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0}
+    quad = _quad().replace(face={"signed_val": np.array([0.0], dtype=np.float32), "grp": np.array([1], dtype=np.int32)})
+    with pytest.raises(ValueError, match="unknown look\\['colormap'\\]"):
+        kata.render({"q": quad}, q_cam, look={"shader": "attribute", "attribute": "signed_val", "colormap": "bogus"})
+    with pytest.raises(ValueError, match="lo < hi"):
+        kata.render({"q": quad}, q_cam, look={"shader": "attribute", "attribute": "signed_val", "range": [2.0, -2.0]})
+    with pytest.raises(ValueError, match="2-element"):
+        kata.render({"q": quad}, q_cam, look={"shader": "attribute", "attribute": "signed_val", "range": [1.0]})
+    with pytest.raises(TypeError, match="not booleans"):
+        kata.render({"q": quad}, q_cam, look={"shader": "attribute", "attribute": "signed_val", "range": [False, True]})
+    with pytest.raises(ValueError, match="shader"):
+        kata.render({"q": quad}, q_cam, look={"shader": "clay", "colormap": "diverging"})
+    with pytest.raises(ValueError, match="shader"):
+        kata.render({"q": quad}, q_cam, look={"shader": "clay", "range": [-1.0, 1.0]})
+    with pytest.raises(ValueError, match="continuous float"):
+        kata.render({"q": quad}, q_cam, look={"shader": "attribute", "attribute": "grp", "colormap": "diverging"})
+
+
+def test_matcap_shader_renders_glossy_view_space_studio_shading() -> None:
+    sphere = _uv_sphere()
+    clay = kata.render({"sphere": sphere}, [0, 0], look={"shader": "clay"}, size=(96, 96))
+    matcap = kata.render({"sphere": sphere}, clay.camera, look={"shader": "matcap"}, size=(96, 96))
+
+    assert not matcap.report.value["losses"]
+    assert not matcap.report.value["missing"]
+    assert matcap.look.value["shader"] == "matcap"
+    _same_measurements(clay, matcap)
+
+    hit_mask = matcap.images["id"].pixels[:, :, 0] >= 0
+    assert int(hit_mask.sum()) > 500
+    luma = matcap.images["color"].pixels[hit_mask, :3].mean(axis=1)
+    assert float(luma.min()) < 110.0
+    assert float(luma.max()) > 200.0
+    assert float(luma.std()) > 30.0
+
+    # View-space MatCap is invariant to scene directional lights.
+    alt_light = {
+        "lights": [{"frame": "camera", "direction": [0.0, -1.0, 0.0], "color": [1.0, 0.2, 0.2], "intensity": 3.0}],
+        "ambient": {"color": [0.0, 0.0, 0.0], "intensity": 0.0},
+        "time": 0.0,
+        "seed": 0,
+    }
+    matcap_alt = kata.render(
+        {"sphere": sphere}, clay.camera, look={"shader": "matcap", "lighting": alt_light}, size=(96, 96)
+    )
+    assert np.array_equal(matcap.images["color"].pixels, matcap_alt.images["color"].pixels)
 
 
 def test_hybrid_normal_map_opengl_green_up_and_vertex_tangent_tbn() -> None:

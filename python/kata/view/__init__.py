@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,7 @@ from kata.core import events, packing
 from kata.core.value import Data, Geometry, Image
 from kata.kernels import native
 from kata.view.colorize import (
+    COLORMAPS,
     apply_attribute_colors,
     apply_component_colors,
     apply_glob_mask_colors,
@@ -231,12 +233,52 @@ class _ParsedLook:
     assign: dict[str, str]
     attribute: str | None
     group_by: str | None
+    colormap: str | None
+    value_range: tuple[float, float] | None
 
 
 def _require_attribute_name(attribute: Any, message: str) -> str:
     if not isinstance(attribute, str) or not attribute.strip():
         raise ValueError(message)
     return attribute
+
+
+def _validate_colormap(colormap: Any) -> str | None:
+    if colormap is None:
+        return None
+    if not isinstance(colormap, str) or colormap not in COLORMAPS:
+        allowed = ", ".join(repr(name) for name in sorted(COLORMAPS))
+        message = f"unknown look['colormap'] {colormap!r}; expected one of {allowed}"
+        raise ValueError(message)
+    return colormap
+
+
+def _validate_range(raw: Any) -> tuple[float, float] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, np.ndarray):
+        if raw.ndim != 1 or len(raw) != 2:  # noqa: PLR2004
+            message = "look['range'] must be a 2-element [lo, hi] sequence or 1D array of finite numbers"
+            raise ValueError(message)
+        lo_raw, hi_raw = raw[0], raw[1]
+    elif isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence) or len(raw) != 2:  # noqa: PLR2004
+        message = "look['range'] must be a 2-element [lo, hi] sequence or 1D array of finite numbers"
+        raise ValueError(message)
+    else:
+        lo_raw, hi_raw = raw[0], raw[1]
+    if isinstance(lo_raw, bool | np.bool_) or isinstance(hi_raw, bool | np.bool_):
+        message = "look['range'] bounds must be finite real numbers, not booleans"
+        raise TypeError(message)
+    if not isinstance(lo_raw, int | float | np.integer | np.floating) or not isinstance(
+        hi_raw, int | float | np.integer | np.floating
+    ):
+        message = "look['range'] bounds must be finite real numbers"
+        raise TypeError(message)
+    lo, hi = float(lo_raw), float(hi_raw)
+    if not (math.isfinite(lo) and math.isfinite(hi)) or lo >= hi:
+        message = f"look['range'] requires finite bounds with lo < hi; got [{lo!r}, {hi!r}]"
+        raise ValueError(message)
+    return (lo, hi)
 
 
 def _validate_polygroup_mode(attribute: Any, group_by: Any) -> tuple[str | None, str | None]:
@@ -254,9 +296,23 @@ def _validate_polygroup_mode(attribute: Any, group_by: Any) -> tuple[str | None,
     return None, resolved_group
 
 
-def _validate_color_mode(shader: Any, attribute: Any, group_by: Any) -> tuple[str | None, str | None]:
+def _validate_color_mode(
+    shader: Any,
+    attribute: Any,
+    group_by: Any,
+    colormap: Any,
+    value_range: Any,
+) -> tuple[str | None, str | None, str | None, tuple[float, float] | None]:
+    if shader != "attribute":
+        if colormap is not None:
+            message = "look['colormap'] requires look['shader'] == 'attribute'"
+            raise ValueError(message)
+        if value_range is not None:
+            message = "look['range'] requires look['shader'] == 'attribute'"
+            raise ValueError(message)
     if shader == "polygroup":
-        return _validate_polygroup_mode(attribute, group_by)
+        attr, group = _validate_polygroup_mode(attribute, group_by)
+        return attr, group, None, None
     if group_by is not None:
         message = "look['group_by'] requires look['shader'] == 'polygroup'"
         raise ValueError(message)
@@ -265,11 +321,11 @@ def _validate_color_mode(shader: Any, attribute: Any, group_by: Any) -> tuple[st
             attribute,
             "look['shader'] == 'attribute' requires look['attribute'] naming a scalar column or boolean mask glob",
         )
-        return name, None
+        return name, None, _validate_colormap(colormap), _validate_range(value_range)
     if attribute is not None:
         message = "look['attribute'] requires look['shader'] to be 'attribute' or 'polygroup'"
         raise ValueError(message)
-    return None, None
+    return None, None, None, None
 
 
 def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
@@ -288,7 +344,11 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     assign: dict[str, str] = dict(look_dict.pop("assign", None) or {})
     raw_attribute = look_dict.pop("attribute", None)
     raw_group_by = look_dict.pop("group_by", None)
-    attribute, group_by = _validate_color_mode(look_dict.get("shader"), raw_attribute, raw_group_by)
+    raw_colormap = look_dict.pop("colormap", None)
+    raw_range = look_dict.pop("range", None)
+    attribute, group_by, colormap, value_range = _validate_color_mode(
+        look_dict.get("shader"), raw_attribute, raw_group_by, raw_colormap, raw_range
+    )
 
     look_materials = {
         name: (item.value if isinstance(item, Data) else item) for name, item in explicit_materials.items()
@@ -299,7 +359,7 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
         extra_images[name] = (pixels, colorspace)
     for name, image in explicit_images.items():
         extra_images[name] = _image_entry(image)
-    return _ParsedLook(look_dict, look_materials, extra_images, assign, attribute, group_by)
+    return _ParsedLook(look_dict, look_materials, extra_images, assign, attribute, group_by, colormap, value_range)
 
 
 def _apply_diagnostic_colors(
@@ -310,7 +370,15 @@ def _apply_diagnostic_colors(
 ) -> tuple[list[str], list[str]]:
     is_polygroup = parsed.look_dict.get("shader") == "polygroup"
     if parsed.attribute is not None:
-        return apply_attribute_colors(parsed.attribute, geometries, meshes, visible, polygroup=is_polygroup)
+        return apply_attribute_colors(
+            parsed.attribute,
+            geometries,
+            meshes,
+            visible,
+            polygroup=is_polygroup,
+            colormap=parsed.colormap,
+            value_range=parsed.value_range,
+        )
     if parsed.group_by == "part":
         return apply_part_colors(meshes, visible)
     if parsed.group_by == "regions":
@@ -341,6 +409,10 @@ def _build_picture(
         effective_look["attribute"] = parsed.attribute
     if parsed.group_by is not None:
         effective_look["group_by"] = parsed.group_by
+    if parsed.colormap is not None:
+        effective_look["colormap"] = parsed.colormap
+    if parsed.value_range is not None:
+        effective_look["range"] = [parsed.value_range[0], parsed.value_range[1]]
     look_image_arrays = {f"{colorspace}:{name}": pixels for name, (pixels, colorspace) in parsed.extra_images.items()}
     report = dict(drawn["report"])
     if extra_warnings:
@@ -385,21 +457,24 @@ def render(
     into camera-facing ribbons using `point["curve_width"]` (falling back to a default width recorded in
     `report.defaults`). `camera` is None (front view framing everything drawn), `[yaw, pitch]` in degrees, a
     direction vector, or camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding
-    any of `only`, `hide`, `shader`, `attribute`, `group_by`, `lighting`, `outline`, `shadows`, `msaa`, `present`,
-    `frames`, `base`, `background`, `backend`, `materials`, `images` and `assign`.
+    any of `only`, `hide`, `shader`, `attribute`, `group_by`, `colormap`, `range`, `lighting`, `outline`, `shadows`,
+    `msaa`, `present`, `frames`, `base`, `background`, `backend`, `materials`, `images` and `assign`.
     `frames` maps any name but `"camera"` to the world `[right, up, forward]` axes of something posed, which must be
     unit length, perpendicular and right-handed (`right x up = forward`). A light, a shadow layer and a
     material's `kata_toon.reference_frame` refer to a frame by its name; `"camera"` is always there, with forward
     toward the viewer, and stands in for a name `frames` lacks, as `report.defaults` then tells.
     Built-in `look["shader"]` names: `"hybrid"` (default), `"clay"`, `"flat"`, `"toon"`, `"zebra"` (reflection-stripe
-    continuity diagnostic), `"polygroup"` (studio-lit matte pastel clay per discrete group: defaults to
-    `group_by="part"`, or set `group_by="regions"` for `region/*` boolean mask combinations, `group_by="component"`
-    for topological connected components, or `attribute=<column|glob>` for scalar IDs / `region/*` masks with neutral
-    matte gray `#D6D8DB` on unassigned elements), `"attribute"` (unlit scalar `point`/`face`/`corner`/`edge` column
-    or boolean mask glob visualization via `look["attribute"]` with Viridis for floats and high-contrast categorical
-    colors for ints/bools), hybrid variants `"cel"`, `"pbr"`, `"mtoon"`, and `"debug.<channel>"` (`color`, `shadow`,
-    `specular`, `matcap`, `rim`, `diffuse`, `outline`, `cast`, `subsurface`, `fuzz`, `ramp`, `coat`, `emitted`,
-    `anisotropy`). Built-in `look["lighting"]` presets: `"studio"` (default) and `"character"`.
+    continuity diagnostic), `"matcap"` (procedural view-space glossy studio MatCap for surface continuity and normal
+    inspection), `"polygroup"` (studio-lit matte pastel clay per discrete group: defaults to `group_by="part"`, or set
+    `group_by="regions"` for `region/*` boolean mask combinations, `group_by="component"` for topological connected
+    components, or `attribute=<column|glob>` for scalar IDs / `region/*` masks with neutral matte gray `#D6D8DB` on
+    unassigned elements), `"attribute"` (unlit scalar `point`/`face`/`corner`/`edge` column or boolean mask glob
+    visualization via `look["attribute"]` with `colormap="viridis"` (default) or `"diverging"` (Blue `-` -> White `0`
+    -> Red `+`, anchoring `0` at neutral white even for asymmetric or single-sign ranges), optional fixed
+    `range=[lo, hi]` for identical cross-mesh comparison scales, and high-contrast categorical colors for ints/bools),
+    hybrid variants `"cel"`, `"pbr"`, `"mtoon"`, and `"debug.<channel>"` (`color`, `shadow`, `specular`, `matcap`,
+    `rim`, `diffuse`, `outline`, `cast`, `subsurface`, `fuzz`, `ramp`, `coat`, `emitted`, `anisotropy`). Built-in
+    `look["lighting"]` presets: `"studio"` (default) and `"character"`.
     Materials under `material/<name>` (`Data`) and textures under `image/<name>` (`Image`) in `values` are
     collected automatically and can be overridden in `look`.
     """

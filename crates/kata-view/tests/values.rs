@@ -468,3 +468,74 @@ fn polygroup_shader_handles_zero_normals_without_nan() {
     let z_px = zero_poly.color[24 * 32 + 24];
     assert!(z_px[0] > 90 && z_px[0] > z_px[2] + 15, "zero-normal={z_px:?}");
 }
+
+#[test]
+fn matcap_shader_renders_view_space_shading_without_nan_on_zero_normals() {
+    let mesh = quad();
+    let materials = BTreeMap::new();
+    let images = BTreeMap::new();
+    let mut options = Options::bundled().expect("bundled options");
+    options.size = [32, 32];
+    let cam = json!({"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0});
+    let input = SceneInput {
+        parts: vec![PartInput {
+            name: "panel",
+            mesh: &mesh,
+            slots: &[],
+            assignments: &[],
+            positions: &mesh.positions,
+            normals: None,
+            edges: &[],
+            triangle_colors: &[],
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+    let rendered = render_values(
+        &input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("matcap".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("matcap render");
+    let center = rendered.color[16 * 32 + 16];
+    assert!(center[0] > 80 && center[1] > 80 && center[2] > 80, "{center:?}");
+
+    let zero_normals = kata_model::Column::from(vec![[0.0f32; 3]; mesh.positions.len()]);
+    let zero_input = SceneInput {
+        parts: vec![PartInput {
+            name: "panel",
+            mesh: &mesh,
+            slots: &[],
+            assignments: &[],
+            positions: &mesh.positions,
+            normals: Some(zero_normals),
+            edges: &[],
+            triangle_colors: &[],
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+    let zero_rendered = render_values(
+        &zero_input,
+        &cam,
+        &Recipe {
+            shading: Some(ShadingChoice::Named("matcap".to_owned())),
+            ..Recipe::default()
+        },
+        &options,
+        &Frames::new(),
+    )
+    .expect("zero-normal matcap render");
+    let z_px = zero_rendered.color[16 * 32 + 16];
+    assert!(
+        z_px[0] > 80 && z_px[1] > 80 && z_px[2] > 80 && z_px[3] == 255,
+        "zero-normal matcap={z_px:?}"
+    );
+}

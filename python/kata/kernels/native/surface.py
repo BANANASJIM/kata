@@ -193,6 +193,10 @@ def vector_heat_field(  # noqa: PLR0913
     )
 
 
+def surface_curvature(surface: Mesh) -> tuple[NDArray[np.float32], NDArray[np.float32], dict[str, Any]]:
+    return _kata.kernel_surface_curvature(_part(surface))
+
+
 def surface_scatter_points(surface: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     part, report = _kata.kernel_surface_scatter_points(_part(surface), spec)
     return _mesh(part), report

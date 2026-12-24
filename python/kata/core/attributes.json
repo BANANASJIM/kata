@@ -24,6 +24,8 @@
       "barycentric": {"type": "float32", "width": 3, "transfer": "linear"},
       "region": {"type": "int32", "transfer": "majority"},
       "ao": {"type": "float32", "transfer": "linear"},
+      "mean_curvature": {"type": "float32", "transfer": "linear"},
+      "gaussian_curvature": {"type": "float32", "transfer": "linear"},
       "morph/*": {"type": "float32", "width": 3, "transfer": "linear"},
       "skin_joint": {"type": "uint16", "transfer": "weights"},
       "skin_weight": {"type": "float32", "transfer": "weights"},

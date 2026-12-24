@@ -1,0 +1,12 @@
+{
+  "abi": "kata.shading/1",
+  "name": "matcap",
+  "source": "matcap.wgsl",
+  "params": {
+    "base": {"type": "vec3", "default": [0.22, 0.24, 0.27]},
+    "roughness": {"type": "f32", "default": 0.14},
+    "contrast": {"type": "f32", "default": 1.0},
+    "rim": {"type": "f32", "default": 0.35}
+  },
+  "passes": [{"id": "surface", "entry": "shade"}]
+}

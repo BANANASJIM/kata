@@ -468,6 +468,21 @@ pub(super) fn kernel_surface_scatter_points<'py>(
 }
 
 #[pyfunction]
+pub(super) fn kernel_surface_curvature(
+    py: Python<'_>,
+    surface: Geometry,
+) -> PyResult<(Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>)> {
+    let result = py
+        .detach(|| surface_ops::surface_curvature(&surface.0))
+        .map_err(input)?;
+    let n = result.mean_curvature.len();
+    let mean = super::owned(py, &result.mean_curvature, &[n])?;
+    let gaussian = super::owned(py, &result.gaussian_curvature, &[n])?;
+    let report = to_python(py, &result.report)?;
+    Ok((mean, gaussian, report))
+}
+
+#[pyfunction]
 pub(super) fn kernel_heat_distance<'py>(
     py: Python<'py>,
     surface: Geometry,

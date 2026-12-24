@@ -1115,6 +1115,37 @@ def _merge_cover_geometries(
     return np.vstack(pos_parts), np.vstack(tri_parts)
 
 
+@register(id="curvature")
+def curvature(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
+    """Compute discrete signed mean curvature (`1/m`) and Gaussian curvature (`1/m^2`) as point attributes.
+
+    Writes `point["mean_curvature"]` (`+` convex outward, `-` concave, `0` flat) and
+    `point["gaussian_curvature"]` using polygon-native discrete operators so quads and n-gons stay
+    free of diagonal bias and bilaterally symmetric across mirrored cages. Returns `(Geometry, report)`
+    with raw summary statistics (`mean_min`, `mean_max`, `mean_p05`, `mean_p50`, `mean_p95`,
+    `gaussian_min`, `gaussian_max`, `boundary_points`, `non_manifold_points`).
+
+    >>> from kata.algorithms.surface import subd_cage
+    >>> plane = subd_cage([[[x, y, 0.0] for x in range(3)] for y in range(3)])
+    >>> out, report = curvature(plane)
+    >>> round(float(out.point["mean_curvature"].max()), 6), report["boundary_points"]
+    (0.0, 8)
+    """
+    if "size" not in geometry.face or len(geometry.face["size"]) == 0:
+        message = "curvature requires a polygon surface with at least one face"
+        raise ValueError(message)
+    mean_arr, gauss_arr, report = native.surface_curvature(_surface_with_ids(geometry))
+    return (
+        geometry.replace(
+            point={
+                "mean_curvature": np.asarray(mean_arr, dtype=np.float32),
+                "gaussian_curvature": np.asarray(gauss_arr, dtype=np.float32),
+            }
+        ),
+        report,
+    )
+
+
 @query(id="coverage_raycast")
 def coverage_raycast(
     base: Geometry,
