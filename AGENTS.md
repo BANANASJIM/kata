@@ -42,12 +42,12 @@ Kata uses one data model of values, assets, algorithms and steps. A character is
 - **An algorithm knows only values and parameters.** Write one function in `kata/algorithms/<theme>.py`. Use `@register` for steps and `@query` for read-only functions. Give each a runnable docstring example. Use the allowed value, packing, transfer and kernel helpers. Never import another algorithm file. Compose steps in Python or a shared recipe.
 - **A kernel knows no Kata type.** Arrays and plain data in, the same out. One library per module or package in `kata/kernels/`.
 - **A component imports only what `tests/architecture/test_architecture.py` allows.** Adding a component means adding it there.
-- Use `kata/io/` for storage formats and export, `kata/view/` for pictures and `kata/record.py` for the event subscriber. The separate `board/` package reads the files described in `protocol/README.md`.
+- Use `kata/io/` for storage formats and export, `kata/view/` for pictures, `kata/inspect.py` for orbit cameras and visual comparison, and `kata/record.py` for the event subscriber. The separate `board/` package reads the files described in `protocol/README.md`.
 
 ## Rust layers
 
 - `python/kata/kernels/native/` calls the `kernel_*` bindings in `crates/kata-py/src/kernel/`. Keep the extension limited to those functions and the native `Part`, `Morph` and `Skeleton` containers.
-- Crates depend only on lower layers. From lowest to highest, the layers are model and GPU, numerical and rendering libraries, connections, domain crates and recording, then Python bindings. Keep `tests/architecture/test_crate_layers.py` in sync with the workspace.
+- Crates depend only on lower layers. From lowest to highest: L0 model, GPU and solver-neutral physics contracts (`kata-model`, `kata-gpu`, `kata-physics`); L1 numerical, rendering and solver adapter crates (`kata-lib`, `kata-kernel`, `kata-view`, `kata-stark`, `kata-uipc`, `kata-geodesic`, `kata-dembones`); L2 connections and simulation orchestration (`kata-connections`, `kata-simulate`); L3 domain crates and recording (`kata-hair`, `kata-garment`, `kata-face`, `kata-anatomy`, `kata-export`, `kata-rig`, `kata-annotate`, `kata-record`); L4 Python bindings (`kata-py`). Keep `tests/architecture/test_crate_layers.py` in sync with the workspace.
 - Geometry data follows the single canonical attribute model in `python/kata/core/attributes.json` (`geometry`: element level, type, transfer rule, and vector transform per column). Elements keep stable IDs across edits.
 
 ## Checks
