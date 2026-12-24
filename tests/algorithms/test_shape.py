@@ -1305,3 +1305,129 @@ def test_capture_offset_surface_frame_handles_normal_parallel_lowest_id_edge() -
     # Also replay without world fallback to verify the surface-frame local coordinates themselves are exact.
     replayed_local, _ = shape.offset(base, ids=captured["ids"], delta=captured["delta"], frame="surface")
     np.testing.assert_allclose(replayed_local.point["position"][0], [0.0, 1.0, 0.0], atol=1e-6)
+
+
+def _sheared_symmetric_quad_cage(*, rotate_corners: bool = False) -> kata.Geometry:
+    nx, ny = 9, 7
+    pts = np.zeros((nx * ny, 3), dtype=np.float32)
+    for row in range(ny):
+        yf = row * 0.015
+        for col in range(nx):
+            gx = col - (nx - 1) / 2.0
+            pts[row * nx + col] = [
+                gx * 0.012,
+                yf + 0.010 * abs(gx),
+                0.028 * (1.0 - 0.05 * gx * gx) - 0.004 * (row - 3.0) ** 2 + (0.006 if abs(gx) == 1.0 else 0.0),
+            ]
+    quads: list[list[int]] = []
+    for row in range(ny - 1):
+        for col in range(nx - 1):
+            a = row * nx + col
+            b = a + 1
+            c = a + nx + 1
+            d = a + nx
+            # Reverse mirrored quads so fan diagonals flip across X=0.
+            q = [d, c, b, a] if col < (nx - 1) // 2 else [a, b, c, d]
+            if rotate_corners:
+                q = q[1:] + q[:1]
+            quads.append(q)
+    return kata.Geometry.polygons(
+        pts,
+        quads,
+        4,
+        point_ids=np.arange(100, 100 + len(pts), dtype=np.uint64),
+        face_ids=np.arange(500, 500 + len(quads), dtype=np.uint64),
+    )
+
+
+def _max_mirror_error(geom: kata.Geometry, mapping: dict[str, object]) -> tuple[float, float]:
+    pos = geom.point["position"].astype(np.float64)
+    id2row = {int(pid): idx for idx, pid in enumerate(geom.point["id"])}
+    pairs = mapping["pairs"]
+    midline = mapping["midline"]
+    assert isinstance(pairs, np.ndarray)
+    assert isinstance(midline, np.ndarray)
+    max_pair = max(
+        (
+            float(
+                np.linalg.norm(
+                    pos[id2row[int(left)]]
+                    - np.array([-pos[id2row[int(right)], 0], pos[id2row[int(right)], 1], pos[id2row[int(right)], 2]])
+                )
+            )
+            for left, right in pairs
+        ),
+        default=0.0,
+    )
+    max_mid = max((abs(float(pos[id2row[int(mid)], 0])) for mid in midline), default=0.0)
+    return max_pair, max_mid
+
+
+def test_fair_cotangent_preserves_bilateral_symmetry_on_quad_cages_and_ngons() -> None:
+    from kata.algorithms import face  # noqa: PLC0415
+
+    cage = _sheared_symmetric_quad_cage()
+    cage_rot = _sheared_symmetric_quad_cage(rotate_corners=True)
+    mapping = mesh.symmetry_map(cage)
+    assert len(mapping["unmatched"]) == 0
+
+    w_euc = sculpt.soft_select(cage, at=[0.0, 0.055, 0.015], extent=0.055, falloff=[0.2, 1.0], geodesic=False)
+    w_geo = sculpt.soft_select(
+        cage, at=[0.025, 0.055, 0.015], extent=0.045, falloff=[0.2, 1.0], geodesic=True, mirror=True
+    )
+    for weights in (None, w_euc, w_geo):
+        out, rep = shape.fair(cage, radius_m=0.012, weights=weights, iterations=3, preserve_volume=0.28)
+        assert rep["moved"] > 0
+        pair_err, mid_err = _max_mirror_error(out, mapping)
+        assert pair_err < 1e-6, f"quad cage mirror drift {pair_err}"
+        assert mid_err < 1e-6, f"quad cage midline drift {mid_err}"
+
+    # Cyclic rotation of quad corners must produce identical fairing output.
+    out_base, _ = shape.fair(cage, radius_m=0.012, iterations=2, preserve_volume=0.3)
+    out_rot, _ = shape.fair(cage_rot, radius_m=0.012, iterations=2, preserve_volume=0.3)
+    np.testing.assert_allclose(out_base.point["position"], out_rot.point["position"], atol=1e-6)
+
+    # Cyclic rotation of a pentagon must also produce identical cotangent fairing output.
+    pent_pts = np.array(
+        [
+            [-0.1, 0.0, 0.0],
+            [0.1, 0.0, 0.0],
+            [0.14, 0.12, 0.01],
+            [0.0, 0.21, 0.04],
+            [-0.14, 0.12, 0.01],
+        ],
+        dtype=np.float32,
+    )
+    pent_a = kata.Geometry.polygons(pent_pts, [0, 1, 2, 3, 4], 5)
+    pent_b = kata.Geometry.polygons(pent_pts, [2, 3, 4, 0, 1], 5)
+    out_pa, _ = shape.fair(pent_a, radius_m=0.05, iterations=2, preserve_volume=0.0, boundary="free")
+    out_pb, _ = shape.fair(pent_b, radius_m=0.05, iterations=2, preserve_volume=0.0, boundary="free")
+    np.testing.assert_allclose(out_pa.point["position"], out_pb.point["position"], atol=1e-6)
+
+    # Real bilateral quad head cage (regression for multi-millimeter drift on jaw fairing).
+    spec = face.head_spec()
+    head, _ = face.head_surface(design={"version": spec["version"]})
+    head_map = mesh.symmetry_map(head)
+    assert len(head_map["unmatched"]) == 0
+    jaw_w = sculpt.soft_select(
+        head, at=[0, 0.023, -0.029], extent=0.065, shape=[1.25, 0.53, 0.88], falloff=[0.23, 1.0], geodesic=False
+    )
+    faired_head, head_rep = shape.fair(head, radius_m=0.004, weights=jaw_w, iterations=2, preserve_volume=0.28)
+    assert head_rep["moved"] > 0
+    head_pair_err, head_mid_err = _max_mirror_error(faired_head, head_map)
+    assert head_pair_err < 1e-6, f"head_surface fair mirror drift {head_pair_err}"
+    assert head_mid_err < 1e-6, f"head_surface fair midline drift {head_mid_err}"
+
+    # Asymmetric mesh must stay asymmetric (no post-hoc symmetrization).
+    asym_pos = cage.point["position"].copy()
+    asym_pos[:, 2] = 0.0
+    plus_x = 3 * 9 + 6
+    minus_x = 3 * 9 + 2
+    asym_pos[plus_x, 2] = 0.03
+    asym = cage.replace(point={"position": asym_pos})
+    asym_out, _ = shape.fair(asym, radius_m=0.02, iterations=2, preserve_volume=0.0)
+    z_plus = float(asym_out.point["position"][plus_x, 2])
+    z_minus = float(asym_out.point["position"][minus_x, 2])
+    assert 0.002 < z_plus < 0.03
+    assert z_plus > 10.0 * abs(z_minus)
+    assert abs(z_minus) < 5e-4

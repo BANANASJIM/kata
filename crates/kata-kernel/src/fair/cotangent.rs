@@ -2,24 +2,32 @@ use glam::{DVec3, Vec3};
 
 use crate::laplacian::{FreeLaplacian, Vec3PcgScratch, half_cot};
 
-use super::{ACTIVE_WEIGHT_EPS, FairParams, FairResult, FairStats, finalize_result, volume_deltas};
+use super::{
+    ACTIVE_WEIGHT_EPS, FairParams, FairResult, FairStats, WeightedTri, finalize_result, push_polygon_weighted_tris,
+    volume_deltas,
+};
 
 const MAX_COT_WEIGHT: f64 = 1e3;
 
 struct LocalPatch {
     patch_verts: Vec<usize>,
     patch_local: Vec<usize>,
-    local_tris: Vec<[usize; 3]>,
+    local_tris: Vec<WeightedTri>,
     local_weight: Vec<f64>,
     local_active: Vec<bool>,
 }
 
-fn pin_open_boundaries(patch_tris: &[[usize; 3]], is_active: &mut [bool]) {
-    let mut edges: Vec<(usize, usize)> = Vec::with_capacity(patch_tris.len() * 3);
-    for &[a, b, c] in patch_tris {
-        edges.push((a.min(b), a.max(b)));
-        edges.push((b.min(c), b.max(c)));
-        edges.push((c.min(a), c.max(a)));
+fn pin_open_boundaries(patch_polys: &[&[usize]], is_active: &mut [bool]) {
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for poly in patch_polys {
+        let k = poly.len();
+        for i in 0..k {
+            let a = poly[i];
+            let b = poly[(i + 1) % k];
+            if a != b {
+                edges.push((a.min(b), a.max(b)));
+            }
+        }
     }
     edges.sort_unstable();
     let mut idx = 0;
@@ -37,45 +45,49 @@ fn pin_open_boundaries(patch_tris: &[[usize; 3]], is_active: &mut [bool]) {
     }
 }
 
-fn extract_patch(faces: &[[u32; 3]], twins: &[u32], canon_weight: &[f64], fix_boundary: bool) -> Option<LocalPatch> {
+fn extract_patch(
+    polys: &[Vec<usize>],
+    num_verts: usize,
+    canon_weight: &[f64],
+    fix_boundary: bool,
+) -> Option<LocalPatch> {
     let mut is_active: Vec<bool> = canon_weight.iter().map(|&w| w > ACTIVE_WEIGHT_EPS).collect();
-    let mut patch_tris: Vec<[usize; 3]> = Vec::new();
-    for face in faces {
-        let [a, b, c] = face.map(|v| twins[v as usize] as usize);
-        if a == b || b == c || c == a {
-            continue;
-        }
-        if is_active[a] || is_active[b] || is_active[c] {
-            patch_tris.push([a, b, c]);
-        }
-    }
-    if patch_tris.is_empty() {
+    let mut patch_polys: Vec<&[usize]> = polys
+        .iter()
+        .filter(|poly| poly.iter().any(|&v| is_active[v]))
+        .map(Vec::as_slice)
+        .collect();
+    if patch_polys.is_empty() {
         return None;
     }
     if fix_boundary {
-        pin_open_boundaries(&patch_tris, &mut is_active);
-        patch_tris.retain(|&[a, b, c]| is_active[a] || is_active[b] || is_active[c]);
-        if patch_tris.is_empty() {
+        pin_open_boundaries(&patch_polys, &mut is_active);
+        patch_polys.retain(|poly| poly.iter().any(|&v| is_active[v]));
+        if patch_polys.is_empty() {
             return None;
         }
     }
-    let mut patch_verts: Vec<usize> = Vec::with_capacity(patch_tris.len() * 3);
-    for &[a, b, c] in &patch_tris {
-        patch_verts.push(a);
-        patch_verts.push(b);
-        patch_verts.push(c);
+    let mut patch_verts: Vec<usize> = Vec::with_capacity(patch_polys.len() * 4);
+    for poly in &patch_polys {
+        patch_verts.extend_from_slice(poly);
     }
     patch_verts.sort_unstable();
     patch_verts.dedup();
 
-    let mut patch_local = vec![usize::MAX; twins.len()];
+    let mut patch_local = vec![usize::MAX; num_verts];
     for (local, &canon) in patch_verts.iter().enumerate() {
         patch_local[canon] = local;
     }
-    let local_tris = patch_tris
-        .into_iter()
-        .map(|[a, b, c]| [patch_local[a], patch_local[b], patch_local[c]])
-        .collect();
+    let mut local_tris = Vec::with_capacity(patch_polys.len() * 2);
+    let mut local_poly = Vec::new();
+    for poly in patch_polys {
+        local_poly.clear();
+        local_poly.extend(poly.iter().map(|&canon| patch_local[canon]));
+        push_polygon_weighted_tris(&local_poly, &mut local_tris);
+    }
+    if local_tris.is_empty() {
+        return None;
+    }
     let local_weight = patch_verts.iter().map(|&c| canon_weight[c]).collect();
     let local_active = patch_verts.iter().map(|&c| is_active[c]).collect();
     Some(LocalPatch {
@@ -93,23 +105,27 @@ fn push_undirected(buf: &mut Vec<(usize, usize, f64)>, first: usize, second: usi
     }
 }
 
-fn build_cotangent_system(positions: &[DVec3], local_tris: &[[usize; 3]]) -> (Vec<f64>, Vec<(usize, usize, f64)>) {
+fn build_cotangent_system(positions: &[DVec3], local_tris: &[WeightedTri]) -> (Vec<f64>, Vec<(usize, usize, f64)>) {
     let mut areas = vec![0.0_f64; positions.len()];
     let mut raw_edges: Vec<(usize, usize, f64)> = Vec::with_capacity(local_tris.len() * 3);
-    for &[la, lb, lc] in local_tris {
+    for &WeightedTri {
+        verts: [la, lb, lc],
+        scale,
+    } in local_tris
+    {
         let pa = positions[la];
         let pb = positions[lb];
         let pc = positions[lc];
         let tri_area = 0.5 * (pb - pa).cross(pc - pa).length();
         if tri_area.is_finite() && tri_area > 0.0 {
-            let third = tri_area / 3.0;
+            let third = scale * (tri_area / 3.0);
             areas[la] += third;
             areas[lb] += third;
             areas[lc] += third;
         }
-        push_undirected(&mut raw_edges, lb, lc, half_cot(pb - pa, pc - pa));
-        push_undirected(&mut raw_edges, lc, la, half_cot(pc - pb, pa - pb));
-        push_undirected(&mut raw_edges, la, lb, half_cot(pa - pc, pb - pc));
+        push_undirected(&mut raw_edges, lb, lc, scale * half_cot(pb - pa, pc - pa));
+        push_undirected(&mut raw_edges, lc, la, scale * half_cot(pc - pb, pa - pb));
+        push_undirected(&mut raw_edges, la, lb, scale * half_cot(pa - pc, pb - pc));
     }
     raw_edges.sort_by_key(|&(first, second, _)| (first, second));
     let mut edges = Vec::new();
@@ -207,12 +223,12 @@ fn run_fair_iteration(
 
 pub(super) fn fair_cotangent(
     positions: &[[f32; 3]],
-    faces: &[[u32; 3]],
+    polys: &[Vec<usize>],
     twins: &[u32],
     canon_weight: &[f64],
     params: FairParams,
 ) -> FairResult {
-    let Some(patch) = extract_patch(faces, twins, canon_weight, params.fix_boundary) else {
+    let Some(patch) = extract_patch(polys, twins.len(), canon_weight, params.fix_boundary) else {
         return FairResult {
             deltas: vec![[0.0; 3]; positions.len()],
             stats: FairStats::default(),
@@ -242,7 +258,7 @@ pub(super) fn fair_cotangent(
         }
     }
 
-    let volume = volume_deltas(positions, faces, twins, &orig_pos, &cur_pos, &patch.local_tris);
+    let volume = volume_deltas(positions, polys, &orig_pos, &cur_pos, &patch.local_tris);
     finalize_result(
         twins,
         &orig_pos,

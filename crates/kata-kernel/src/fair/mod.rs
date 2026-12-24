@@ -61,10 +61,16 @@ pub struct FairResult {
     pub stats: FairStats,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WeightedTri {
+    pub verts: [usize; 3],
+    pub scale: f64,
+}
+
 fn validate_inputs(
     positions: &[[f32; 3]],
     faces: &[[u32; 3]],
-    edges: Option<&[[u32; 2]]>,
+    polygon_sizes: Option<&[u32]>,
     twins: &[u32],
     weights: &[f32],
     params: FairParams,
@@ -95,13 +101,24 @@ fn validate_inputs(
             positions.len()
         ));
     }
-    if let Some(edge_list) = edges
-        && let Some(&bad) = edge_list.iter().flatten().find(|&&v| (v as usize) >= positions.len())
-    {
-        return Err(format!(
-            "edges reference vertex {bad}; valid vertices are 0..{}",
-            positions.len()
-        ));
+    if let Some(sizes) = polygon_sizes {
+        let mut covered = 0_usize;
+        for (poly, &size) in sizes.iter().enumerate() {
+            if size < 3 {
+                return Err(format!(
+                    "polygon_sizes[{poly}] is {size}; a polygon has at least 3 corners"
+                ));
+            }
+            covered = covered
+                .checked_add(size as usize - 2)
+                .ok_or_else(|| "polygon_sizes overflows triangle count".to_owned())?;
+        }
+        if covered != faces.len() {
+            return Err(format!(
+                "polygon_sizes covers {covered} triangles; faces has {}",
+                faces.len()
+            ));
+        }
     }
     if positions.iter().flatten().any(|coord| !coord.is_finite()) {
         return Err("positions must be finite".into());
@@ -121,6 +138,86 @@ fn validate_inputs(
     Ok(())
 }
 
+fn push_welded_polygon(raw: impl IntoIterator<Item = u32>, twins: &[u32], out: &mut Vec<Vec<usize>>) {
+    let mut corners: Vec<usize> = Vec::new();
+    for v in raw {
+        let canon = twins[v as usize] as usize;
+        if corners.last().copied() != Some(canon) {
+            corners.push(canon);
+        }
+    }
+    if corners.len() > 1 && corners.first() == corners.last() {
+        corners.pop();
+    }
+    if corners.len() >= 3 {
+        out.push(corners);
+    }
+}
+
+pub(super) fn extract_polygons(faces: &[[u32; 3]], polygon_sizes: Option<&[u32]>, twins: &[u32]) -> Vec<Vec<usize>> {
+    let Some(sizes) = polygon_sizes else {
+        let mut polys = Vec::with_capacity(faces.len());
+        for &face in faces {
+            push_welded_polygon(face, twins, &mut polys);
+        }
+        return polys;
+    };
+    let mut polys = Vec::with_capacity(sizes.len());
+    let mut start = 0_usize;
+    for &size in sizes {
+        let tri_count = (size as usize).saturating_sub(2);
+        let fan = &faces[start..start + tri_count];
+        start += tri_count;
+        let corners = fan
+            .first()
+            .into_iter()
+            .flat_map(|first| first.iter().copied())
+            .chain(fan.iter().skip(1).map(|tri| tri[2]));
+        push_welded_polygon(corners, twins, &mut polys);
+    }
+    polys
+}
+
+/// Emits a permutation- and reflection-invariant weighted triangulation of one polygon.
+///
+/// Triangles emit once with weight `1.0`, quads average both diagonal splits (`0.5` each),
+/// and `k >= 5` polygons average all `k` cyclic corner fans (`1.0 / k` each).
+pub(super) fn push_polygon_weighted_tris(poly: &[usize], out: &mut Vec<WeightedTri>) {
+    let n_corners = poly.len();
+    if n_corners == 3 {
+        let [a, b, c] = [poly[0], poly[1], poly[2]];
+        if a != b && b != c && c != a {
+            out.push(WeightedTri {
+                verts: [a, b, c],
+                scale: 1.0,
+            });
+        }
+    } else if n_corners == 4 {
+        let [a, b, c, d] = [poly[0], poly[1], poly[2], poly[3]];
+        for verts in [[a, b, c], [a, c, d], [b, c, d], [b, d, a]] {
+            if verts[0] != verts[1] && verts[1] != verts[2] && verts[2] != verts[0] {
+                out.push(WeightedTri { verts, scale: 0.5 });
+            }
+        }
+    } else if n_corners >= 5 {
+        #[allow(clippy::cast_precision_loss)]
+        let scale = 1.0 / (n_corners as f64);
+        for start in 0..n_corners {
+            let a = poly[start];
+            for step in 1..(n_corners - 1) {
+                let b = poly[(start + step) % n_corners];
+                let c = poly[(start + step + 1) % n_corners];
+                if a != b && b != c && c != a {
+                    out.push(WeightedTri {
+                        verts: [a, b, c],
+                        scale,
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn canonical_weights(twins: &[u32], weights: &[f32]) -> Vec<f64> {
     let mut canon_weight = vec![f64::INFINITY; twins.len()];
     for (&twin, &w) in twins.iter().zip(weights) {
@@ -138,41 +235,47 @@ fn canonical_weights(twins: &[u32], weights: &[f32]) -> Vec<f64> {
     canon_weight
 }
 
-fn patch_signed_volume(positions: &[DVec3], local_tris: &[[usize; 3]], origin: DVec3) -> f64 {
+fn patch_signed_volume(positions: &[DVec3], local_tris: &[WeightedTri], origin: DVec3) -> f64 {
     let mut vol = 0.0_f64;
-    for &[la, lb, lc] in local_tris {
+    for &WeightedTri {
+        verts: [la, lb, lc],
+        scale,
+    } in local_tris
+    {
         let pa = positions[la] - origin;
         let pb = positions[lb] - origin;
         let pc = positions[lc] - origin;
-        vol += pa.dot(pb.cross(pc)) / 6.0;
+        vol += scale * pa.dot(pb.cross(pc)) / 6.0;
     }
     vol
 }
 
-fn whole_mesh_closed_volume(positions: &[[f32; 3]], faces: &[[u32; 3]], twins: &[u32]) -> Option<f64> {
-    let mut edges: Vec<(usize, usize)> = Vec::with_capacity(faces.len() * 3);
+fn whole_mesh_closed_volume(positions: &[[f32; 3]], polys: &[Vec<usize>]) -> Option<f64> {
+    let mut edges: Vec<(usize, usize)> = Vec::new();
     let mut seen = vec![false; positions.len()];
     let mut centroid = DVec3::ZERO;
     let mut vertex_count = 0_u32;
-    let mut valid_tris = 0_usize;
-    for face in faces {
-        let [a, b, c] = face.map(|v| twins[v as usize] as usize);
-        if a == b || b == c || c == a {
+    let mut valid_tri_equiv = 0_usize;
+    for poly in polys {
+        let k = poly.len();
+        if k < 3 {
             continue;
         }
-        valid_tris += 1;
-        for v in [a, b, c] {
-            if !seen[v] {
-                seen[v] = true;
-                centroid += Vec3::from(positions[v]).as_dvec3();
+        valid_tri_equiv += k - 2;
+        for i in 0..k {
+            let a = poly[i];
+            let b = poly[(i + 1) % k];
+            if !seen[a] {
+                seen[a] = true;
+                centroid += Vec3::from(positions[a]).as_dvec3();
                 vertex_count = vertex_count.saturating_add(1);
             }
+            if a != b {
+                edges.push((a.min(b), a.max(b)));
+            }
         }
-        edges.push((a.min(b), a.max(b)));
-        edges.push((b.min(c), b.max(c)));
-        edges.push((c.min(a), c.max(a)));
     }
-    if valid_tris < 4 || vertex_count == 0 {
+    if valid_tri_equiv < 4 || vertex_count == 0 {
         return None;
     }
     edges.sort_unstable();
@@ -190,26 +293,30 @@ fn whole_mesh_closed_volume(positions: &[[f32; 3]], faces: &[[u32; 3]], twins: &
     }
     centroid /= f64::from(vertex_count);
     let mut vol = 0.0_f64;
-    for face in faces {
-        let [a, b, c] = face.map(|v| twins[v as usize] as usize);
-        if a == b || b == c || c == a {
-            continue;
+    let mut poly_tris = Vec::new();
+    for poly in polys {
+        poly_tris.clear();
+        push_polygon_weighted_tris(poly, &mut poly_tris);
+        for &WeightedTri {
+            verts: [a, b, c],
+            scale,
+        } in &poly_tris
+        {
+            let pa = Vec3::from(positions[a]).as_dvec3() - centroid;
+            let pb = Vec3::from(positions[b]).as_dvec3() - centroid;
+            let pc = Vec3::from(positions[c]).as_dvec3() - centroid;
+            vol += scale * pa.dot(pb.cross(pc)) / 6.0;
         }
-        let pa = Vec3::from(positions[a]).as_dvec3() - centroid;
-        let pb = Vec3::from(positions[b]).as_dvec3() - centroid;
-        let pc = Vec3::from(positions[c]).as_dvec3() - centroid;
-        vol += pa.dot(pb.cross(pc)) / 6.0;
     }
     (vol.is_finite() && vol.abs() > MIN_CLOSED_VOLUME).then_some(vol)
 }
 
 fn volume_deltas(
     positions: &[[f32; 3]],
-    faces: &[[u32; 3]],
-    twins: &[u32],
+    polys: &[Vec<usize>],
     orig_pos: &[DVec3],
     cur_pos: &[DVec3],
-    local_tris: &[[usize; 3]],
+    local_tris: &[WeightedTri],
 ) -> (f64, Option<f64>) {
     if local_tris.is_empty() {
         return (0.0, None);
@@ -217,8 +324,8 @@ fn volume_deltas(
     let mut seen = vec![false; orig_pos.len()];
     let mut centroid = DVec3::ZERO;
     let mut count = 0_u32;
-    for &tri in local_tris {
-        for v in tri {
+    for tri in local_tris {
+        for v in tri.verts {
             if !seen[v] {
                 seen[v] = true;
                 centroid += orig_pos[v];
@@ -233,7 +340,7 @@ fn volume_deltas(
     let vol_before = patch_signed_volume(orig_pos, local_tris, centroid);
     let vol_after = patch_signed_volume(cur_pos, local_tris, centroid);
     let delta_m3 = vol_after - vol_before;
-    let delta_rel = whole_mesh_closed_volume(positions, faces, twins).map(|vol0| delta_m3 / vol0);
+    let delta_rel = whole_mesh_closed_volume(positions, polys).map(|vol0| delta_m3 / vol0);
     (delta_m3, delta_rel)
 }
 
@@ -289,23 +396,23 @@ fn finalize_result(
 /// Computes volume-preserving local implicit fairing or uniform 1-ring relaxation deltas.
 ///
 /// `twins` maps each vertex index to its canonical welded representative index (e.g., from position remap).
-/// For [`FairMode::Uniform`], `edges` supplies per-face polygon boundary edge pairs `[a, b]` so shared edges
-/// appear multiple times for open-boundary incidence detection while avoiding triangulation diagonals; when
-/// `None`, triangle edges from `faces` are used.
+/// When `polygon_sizes` is `Some`, each polygon of `k` corners is reconstructed from its `k - 2` fan
+/// triangles in `faces` so both cotangent fairing (via symmetric diagonal/cyclic-fan averaging) and
+/// uniform 1-ring relaxation (via true polygon boundary edges) are independent of fan diagonal choice.
 pub fn fair_mesh(
     positions: &[[f32; 3]],
     faces: &[[u32; 3]],
     twins: &[u32],
     weights: &[f32],
     params: FairParams,
-    edges: Option<&[[u32; 2]]>,
+    polygon_sizes: Option<&[u32]>,
 ) -> Result<FairResult, String> {
-    validate_inputs(positions, faces, edges, twins, weights, params)?;
+    validate_inputs(positions, faces, polygon_sizes, twins, weights, params)?;
     let noop = match params.mode {
         FairMode::Cotangent => params.radius_m == 0.0,
         FairMode::Uniform => params.relax == 0.0,
     };
-    if noop || params.iterations == 0 || positions.is_empty() || (faces.is_empty() && edges.is_none()) {
+    if noop || params.iterations == 0 || positions.is_empty() || faces.is_empty() {
         return Ok(FairResult {
             deltas: vec![[0.0; 3]; positions.len()],
             stats: FairStats::default(),
@@ -313,19 +420,13 @@ pub fn fair_mesh(
     }
 
     let canon_weight = canonical_weights(twins, weights);
+    let polys = extract_polygons(faces, polygon_sizes, twins);
     if params.mode == FairMode::Uniform {
-        return Ok(uniform::fair_uniform(
-            positions,
-            faces,
-            edges,
-            twins,
-            &canon_weight,
-            params,
-        ));
+        return Ok(uniform::fair_uniform(positions, &polys, twins, &canon_weight, params));
     }
     Ok(cotangent::fair_cotangent(
         positions,
-        faces,
+        &polys,
         twins,
         &canon_weight,
         params,

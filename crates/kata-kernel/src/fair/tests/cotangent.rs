@@ -362,3 +362,141 @@ fn degenerate_triangles_produce_finite_deltas() {
     assert!(is_zero(res.deltas[(base + 1) as usize]));
     assert!(is_zero(res.deltas[(base + 2) as usize]));
 }
+
+fn make_sheared_curved_symmetric_quad_mesh(rotated_corners: bool) -> (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u32>) {
+    // 7x5 symmetric curved and sheared quad patch: x in [-3..3], y in [0..4].
+    // Quads on -X are wound in reversed order to mimic mirrored outward-facing cages
+    // whose fan diagonals flip relative to +X.
+    let nx: usize = 7;
+    let ny: usize = 5;
+    let mut positions = Vec::with_capacity(nx * ny);
+    for row in 0..ny {
+        let row_f = f32::from(u16::try_from(row).expect("small grid"));
+        let yf = row_f * 0.015;
+        for col in 0..nx {
+            let gx = f32::from(u16::try_from(col).expect("small grid")) - 3.0;
+            let xf = gx * 0.012;
+            // Symmetric shear in y proportional to |x|, plus a curved ridge in z.
+            let y_sheared = 0.009_f32.mul_add(gx.abs(), yf);
+            let ridge = if col == 2 || col == 4 { 0.006 } else { 0.0 };
+            let z = 0.025_f32.mul_add(0.08_f32.mul_add(-(gx * gx), 1.0), -0.004 * (row_f - 2.0).powi(2)) + ridge;
+            positions.push([xf, y_sheared, z]);
+        }
+    }
+    let mut faces = Vec::new();
+    let mut sizes = Vec::new();
+    for row in 0..(ny - 1) {
+        for col in 0..(nx - 1) {
+            let v0 = u32::try_from(row * nx + col).expect("u32");
+            let v1 = u32::try_from(row * nx + col + 1).expect("u32");
+            let v2 = u32::try_from((row + 1) * nx + col + 1).expect("u32");
+            let v3 = u32::try_from((row + 1) * nx + col).expect("u32");
+            let mut quad = if col < nx / 2 {
+                [v3, v2, v1, v0]
+            } else {
+                [v0, v1, v2, v3]
+            };
+            if rotated_corners {
+                quad.rotate_left(1);
+            }
+            faces.push([quad[0], quad[1], quad[2]]);
+            faces.push([quad[0], quad[2], quad[3]]);
+            sizes.push(4);
+        }
+    }
+    (positions, faces, sizes)
+}
+
+#[test]
+fn quad_cotangent_preserves_mirror_symmetry_and_corner_rotation_invariance() {
+    let (positions, faces, sizes) = make_sheared_curved_symmetric_quad_mesh(false);
+    let (_, faces_rot, sizes_rot) = make_sheared_curved_symmetric_quad_mesh(true);
+    let twins = identity_twins(positions.len());
+    let weights = vec![1.0_f32; positions.len()];
+    let params = FairParams {
+        mode: FairMode::Cotangent,
+        radius_m: 0.018,
+        relax: 0.5,
+        preserve_volume: 0.28,
+        iterations: 3,
+        fix_boundary: true,
+    };
+
+    let res = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&sizes)).expect("symmetric quad fair");
+    let res_rot =
+        fair_mesh(&positions, &faces_rot, &twins, &weights, params, Some(&sizes_rot)).expect("rotated quad fair");
+    assert!(res.stats.moved > 0);
+    assert!(res.stats.solver_residual < 1e-8);
+
+    // Open boundaries must stay pinned despite internal dual-diagonal averaging.
+    let nx = 7;
+    let ny = 5;
+    for row in 0..ny {
+        for col in 0..nx {
+            let idx = row * nx + col;
+            if col == 0 || col == nx - 1 || row == 0 || row == ny - 1 {
+                assert!(is_zero(res.deltas[idx]), "boundary vertex ({col},{row}) moved");
+            }
+        }
+    }
+
+    // Exact bilateral mirror symmetry across x = 0.
+    for row in 0..ny {
+        for col in 0..nx {
+            let l = row * nx + col;
+            let r = row * nx + (nx - 1 - col);
+            let pl = Vec3::from(positions[l]) + Vec3::from(res.deltas[l]);
+            let pr = Vec3::from(positions[r]) + Vec3::from(res.deltas[r]);
+            let mirror_r = Vec3::new(-pr.x, pr.y, pr.z);
+            let err = (pl - mirror_r).length();
+            assert!(err < 1e-6, "mirror asymmetry at ({col},{row}): {err}");
+        }
+    }
+
+    // Exact invariance to cyclic corner rotation of quads.
+    for (i, (a, b)) in res.deltas.iter().zip(&res_rot.deltas).enumerate() {
+        let diff = (Vec3::from(*a) - Vec3::from(*b)).length();
+        assert!(diff < 1e-6, "corner-rotation drift at vertex {i}: {diff}");
+    }
+}
+
+#[test]
+fn asymmetric_quad_mesh_is_not_symmetrized() {
+    let (mut positions, faces, sizes) = make_sheared_curved_symmetric_quad_mesh(false);
+    // Reset to flat grid and place a bump strictly on +X.
+    let nx = 7;
+    let ny = 5;
+    for row in 0..ny {
+        let row_f = f32::from(u16::try_from(row).expect("small grid"));
+        for col in 0..nx {
+            let col_f = f32::from(u16::try_from(col).expect("small grid"));
+            let idx = row * nx + col;
+            positions[idx] = [(col_f - 3.0) * 0.02, row_f * 0.02, 0.0];
+        }
+    }
+    let plus_x = 2 * nx + 5;
+    let minus_x = 2 * nx + 1;
+    positions[plus_x][2] = 0.03;
+
+    let twins = identity_twins(positions.len());
+    let weights = vec![1.0_f32; positions.len()];
+    let params = FairParams {
+        mode: FairMode::Cotangent,
+        radius_m: 0.015,
+        relax: 0.5,
+        preserve_volume: 0.0,
+        iterations: 2,
+        fix_boundary: true,
+    };
+    let res = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&sizes)).expect("asymmetric fair");
+    let z_plus = positions[plus_x][2] + res.deltas[plus_x][2];
+    let z_minus = positions[minus_x][2] + res.deltas[minus_x][2];
+    assert!(
+        z_plus > 0.003 && z_plus < 0.03,
+        "expected smoothed +X bump, got {z_plus}"
+    );
+    assert!(
+        z_minus.abs() < 1e-4,
+        "expected flat -X side to stay near 0, got {z_minus}"
+    );
+}

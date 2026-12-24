@@ -1305,3 +1305,40 @@ def test_stroke_smooth_mirror_pin_euclidean_jump_and_empty_targets() -> None:
     assert rep_cloud["moved"] == 0
     assert rep_cloud["active_vertices"] == 0
     assert rep_cloud["warnings"]
+
+
+def test_soft_select_geodesic_preserves_bilateral_symmetry_on_quad_cage() -> None:
+    # Even-column (6x5) curved sheared quad cage: no midline vertex and reversed -X quad winding.
+    nx, ny = 6, 5
+    pts = np.zeros((nx * ny, 3), dtype=np.float32)
+    for row in range(ny):
+        yf = row * 0.015
+        for col in range(nx):
+            gx = col - 2.5
+            pts[row * nx + col] = [
+                gx * 0.012,
+                yf + 0.010 * abs(gx),
+                0.02 * (1.0 - 0.06 * gx * gx) - 0.004 * (row - 2.0) ** 2,
+            ]
+    quads = []
+    for row in range(ny - 1):
+        for col in range(nx - 1):
+            a = row * nx + col
+            b = a + 1
+            c = a + nx + 1
+            d = a + nx
+            quads.append([d, c, b, a] if col < nx // 2 else [a, b, c, d])
+    cage = kata.Geometry.polygons(pts, quads, 4, point_ids=np.arange(1, nx * ny + 1, dtype=np.uint64))
+
+    for at, extent, mirror in (
+        ([0.0, 0.04, 0.015], 0.045, False),
+        ([0.02, 0.04, 0.015], 0.035, True),
+    ):
+        sel = sculpt.soft_select(cage, at=at, extent=extent, geodesic=True, mirror=mirror)
+        w_map = {int(pid): float(w) for pid, w in zip(sel["ids"], sel["weights"], strict=True)}
+        assert len(w_map) > 0
+        for row in range(ny):
+            for col in range(nx // 2):
+                pid_l = row * nx + col + 1
+                pid_r = row * nx + (nx - 1 - col) + 1
+                assert w_map.get(pid_l, 0.0) == pytest.approx(w_map.get(pid_r, 0.0), abs=1e-6)
