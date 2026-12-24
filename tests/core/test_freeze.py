@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -339,7 +340,7 @@ def test_gc_keeps_the_kept_values_of_its_roots_and_no_others(tmp_path: Path) -> 
     kata.gc(tmp_path / "store", roots=roots[:1], include_kept=True, min_age_seconds=0, library=c.library)
     opened = kata.open(tmp_path / "one", c.library, store=tmp_path / "store")
     assert _xs(opened, "u/n/M") == [11, 12]
-    with pytest.raises(ValueError, match="missing store kept ref"):
+    with pytest.raises(kata.Refused, match="step 'u/in/n/made': the value it is frozen to"):
         kata.open(tmp_path / "two", c.library, store=tmp_path / "store")
 
 
@@ -355,9 +356,9 @@ def test_gc_keeps_a_value_given_behind_a_pending_step(tmp_path: Path) -> None:
 def test_a_recipe_taken_without_its_kept_value_is_refused_at_once(tmp_path: Path) -> None:
     c = _part(tmp_path).apply(load, "N", id="twin", value=toy.library(tmp_path).get("part"))
     held = c.freeze("twin")
-    # `part` has the fingerprint `twin` is frozen to, and the cache holds its result.
-    for store in (c.store, Store()):
-        with pytest.raises(kata.Refused, match=r"does not hold the values that step\(s\) \['twin'\] are frozen to"):
+    for store in (held.store, Store()):
+        store = Store(cache=store.cache)  # noqa: PLW2901
+        with pytest.raises(kata.Refused, match="step 'twin': the value it is frozen to"):
             kata.Character(c.library, store=store).changed(held.recipe)
         with pytest.raises(kata.Refused, match="twin"):
             kata.save(kata.Character(c.library, held.recipe, store), tmp_path / "saved")
@@ -365,8 +366,111 @@ def test_a_recipe_taken_without_its_kept_value_is_refused_at_once(tmp_path: Path
 
 def test_a_recipe_taken_without_its_large_parameters_is_refused_at_once(tmp_path: Path) -> None:
     c = _part(tmp_path).apply(toy.shift, "M", id="made", delta=np.arange(2.0))
-    with pytest.raises(kata.Refused, match="step 'made' parameter 'delta' references store array"):
+    with pytest.raises(kata.Refused, match="step 'made': its large parameter 'delta'"):
         _ = kata.Character(c.library, c.recipe, Store(cache=c.store.cache)).values
+
+
+DRIFT = {"by": 1.0}
+
+
+@kata.algorithm.register(id="toy.drift")
+def drift(geometry: kata.Geometry) -> tuple[kata.Geometry, dict[str, Any]]:
+    """A kernel that changes under it, which no fingerprint sees."""
+    return toy.moved(geometry, geometry.point["position"] + [DRIFT["by"], 0, 0]), {"warnings": [f"by {DRIFT['by']}"]}
+
+
+def test_two_values_under_one_fingerprint_are_kept_apart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    c = _part(tmp_path)
+    held = []
+    for by in (1.0, 5.0):
+        monkeypatch.setitem(DRIFT, "by", by)
+        made = c.apply(drift, "M", id="made").freeze("made").apply(toy.shift, "M", id="after", delta=10)
+        c.store.cache.clear()
+        held.append(made)
+        assert made.recipe.get("made") == made.freeze("made").recipe.get("made")
+    for name, character in zip("ab", held, strict=True):
+        kata.save(character, tmp_path / name, store=tmp_path / "store")
+    opened = [kata.open(tmp_path / name, c.library, store=tmp_path / "store") for name in "ab"]
+    for seen in (held, [_again(made, cached=False) for made in held], [_again(made) for made in held], opened):
+        assert [_xs(made) for made in seen] == [[11, 12], [15, 16]]
+        assert [made.warnings for made in seen] == [("made: by 1.0",), ("made: by 5.0",)]
+
+
+def test_an_asset_with_other_content_is_as_good_as_missing(tmp_path: Path) -> None:
+    c = _part(tmp_path).apply(toy.shift, "M", id="after", delta=10)
+    kata.save(c, tmp_path / "saved")
+    other = kata.Library(tmp_path / "other")
+    other.add("part", TWO, kind="geometry", **toy.ABOUT)
+    both = kata.Library(tmp_path / "other", c.library.roots[0])
+    for lib in (other, both):
+        warm, cold = kata.open(tmp_path / "saved", lib), kata.Character(lib, c.recipe)
+        assert warm.pending == cold.pending == ["part", "after"]
+        assert warm.warnings == cold.warnings
+        assert "holds other content as asset part version 1 than the recipe records" in warm.warnings[0]
+        assert "freeze('part', value)" in warm.warnings[0]
+        assert _xs(warm.freeze("part", ONE)) == _xs(cold.freeze("part", ONE)) == [11, 12]
+    assert kata.open(tmp_path / "saved", c.library).pending == []
+
+
+@pytest.mark.parametrize("gone", ["arrays", "kept", "blobs"])
+def test_opening_without_what_the_recipe_rests_on_is_refused_and_says_what(tmp_path: Path, gone: str) -> None:
+    c = _part(tmp_path).apply(toy.shift, "M", id="big", delta=np.arange(2.0))
+    c = c.apply(toy.shift, "M", id="held", delta=1).freeze("held")
+    c = c.apply(load, "M", id="over", value=c.library.get("part"))
+    kata.save(c, tmp_path / "saved")
+    shutil.rmtree(tmp_path / "saved" / gone)
+    lost = "'big': its large parameter 'delta'" if gone == "arrays" else "'held': the value it is frozen to"
+    with pytest.raises(kata.Refused, match=rf"step {lost}, [0-9a-f]{{64}}\nOpen the character from the whole folder"):
+        kata.open(tmp_path / "saved", c.library)
+
+
+def test_a_note_says_where_a_value_comes_from(tmp_path: Path) -> None:
+    c, *_ = _nested(tmp_path)
+    c = c.apply(toy.shift, "u/n/M", id="top", delta=1, note="by eye")
+    given = c.freeze("u/in/n/made", TWO, note={"from": "a colleague"}).freeze("top", ONE, note="by hand")
+    again = given.freeze("u/in/n/made", ONE)
+    for seen in (given, again, _reopened(given, tmp_path / "saved")):
+        notes = {step.id: step.note for step in seen.steps if step.note is not None}
+        assert notes == {"u/in/n/made": {"from": "a colleague"}, "top": "by hand"}
+        assert seen.unfreeze("u/in/n/made").recipe.entries[:2] == c.recipe.entries[:2]
+    assert c.freeze("top", ONE).steps[-1].note == "by eye"
+    with pytest.raises(kata.Refused, match="note must be JSON"):
+        c.freeze("top", ONE, note=float("nan"))
+
+
+def test_opening_a_character_tells_what_is_pending(tmp_path: Path) -> None:
+    c = _waiting(tmp_path)
+    kata.save(c, tmp_path / "saved")
+    with pytest.warns(kata.StepWarning, match=r"pending steps(?s:.*)made: pending.*freeze\('made', value\)") as told:
+        kata.open(tmp_path / "saved", c.library)
+    assert [item.filename for item in told] == [__file__]
+    kata.save(c.freeze("made", TWO), tmp_path / "saved")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        kata.open(tmp_path / "saved", c.library)
+
+
+def test_what_a_pending_step_reads_can_be_read(tmp_path: Path) -> None:
+    c = _part(tmp_path).apply(load, "S", id="s", value=toy.library(tmp_path).get("part"))
+    c = c.apply(toy.shift, "M", id="before", delta=3)
+    c = c.apply(_agent_same(c.library, tmp_path, "other: kata.Geometry"), "M", id="made", other=kata.Live("S"))
+    c = _bare(c.apply(toy.shift, "M", id="after", delta=10).apply(toy.shift, "S", id="later", delta=1))
+    assert (_xs(c.at("made")), _xs(c, "S")) == ([3, 4], [1, 2])
+    assert "c.at(id)[slot]" in kata.spec("Character.freeze")["doc"]
+
+
+@pytest.mark.parametrize("other", [False, True])
+def test_opening_without_a_shared_recipe_says_how_to_supply_it(tmp_path: Path, *, other: bool) -> None:
+    c = _part(tmp_path)
+    used = kata.Character(c.library).use(c.share("body", **toy.ABOUT), id="u")
+    kata.save(used, tmp_path / "saved")
+    lib = kata.Library(tmp_path / "bare")
+    if other:
+        part = lib.add("mine", TWO, kind="geometry", **toy.ABOUT)
+        kata.Character(lib).apply(load, "M", value=part).share("body", **toy.ABOUT)
+    how = "put the folder the recipe was made with" if other else "add a folder that holds it to the Library"
+    with pytest.raises(kata.Refused, match=rf"use 'u' needs a shared recipe.* asset body version 1.*{how}"):
+        kata.open(tmp_path / "saved", lib)
 
 
 def test_an_agent_finds_how_to_fill_a_pending_step() -> None:

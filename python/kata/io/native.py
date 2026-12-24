@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import importlib.util
@@ -392,21 +393,14 @@ class _LazyCache(MutableMapping[str, Entry]):
 
 
 def read_kept(root: Path, names: Collection[str]) -> dict[str, Entry]:
-    """The kept values of a character's frozen steps, by the names its recipe gives, each checked by SHA-256."""
+    """The kept values under these names that the folder holds, each checked by SHA-256."""
     kept: dict[str, Entry] = {}
     for name in sorted(names):
-        try:
+        with contextlib.suppress(FileNotFoundError):
             blob_sha = _read_ref(root / KEPT / f"{name}.ref")
-        except FileNotFoundError as err:
-            message = f"missing store kept ref {name}.ref referenced by frozen step"
-            raise ValueError(message) from err
-        blob = root / BLOBS / f"{blob_sha}.npz"
-        try:
+            blob = root / BLOBS / f"{blob_sha}.npz"
             verify_file(blob, blob_sha)
             kept[name] = Entry(*value.load(blob))
-        except FileNotFoundError as err:
-            message = f"missing store blob {blob.name} referenced by {name}.ref"
-            raise ValueError(message) from err
     return kept
 
 

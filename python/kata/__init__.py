@@ -19,6 +19,7 @@ from kata.core import algorithm, evaluate, events, receipt
 from kata.core.algorithm import QUERIES, TABLE, Algorithm
 from kata.core.asset import Asset, Library
 from kata.core.character import At, Character, Live
+from kata.core.character import tell as _tell
 from kata.core.error import Failed, Refused, StepWarning
 from kata.core.receipt import Receipt
 from kata.core.recipe import Recipe, Step
@@ -658,11 +659,17 @@ def open(
     *,
     store: str | Path | None = None,
 ) -> Character:
-    """Read a character saved by `save` (from `store` when shared). Cached steps do not run again."""
+    """Read a character saved by `save` (from `store` when shared). Cached steps do not run again.
+
+    Steps that are pending here are told as a `StepWarning`, with how to go on. Refused when a large parameter or a
+    kept value the recipe rests on is not in the folder, or a shared recipe not in the Library.
+    """
     root = Path(folder if store is None else store)
     recipe, loaded_store = native.read(Path(folder), store_dir=root)
     character = Character(library, recipe, loaded_store)
     loaded_store.kept = native.read_kept(root, {step.freeze for step in character.steps if step.freeze})
+    pending = character._evaluation.pending  # noqa: SLF001
+    _tell("the character has pending steps", receipt.outline([f"{id}: {why}" for id, why in pending.items()]))
     if events.has_listeners():
         events.emit("native.opened", {"folder": Path(folder).name, "character": character})
     return character

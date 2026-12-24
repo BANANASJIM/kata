@@ -236,8 +236,8 @@ def digest(value: Value) -> str:
     return sha.hexdigest()
 
 
-def digests(values: Mapping[str, Value]) -> str:
-    """The content check of named values together; ValueError when one would read back from a saved file changed."""
+def digests(values: Mapping[str, Value], report: Any = None) -> str:
+    """The content check of named values and a report; ValueError when a value would read back from a file changed."""
     named = {}
     for name, item in values.items():
         meta, _ = pack(item)
@@ -245,7 +245,8 @@ def digests(values: Mapping[str, Value]) -> str:
             message = f"{name!r} holds plain data that JSON does not give back as it was"
             raise ValueError(message)
         named[name] = digest(item)
-    return hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()
+    told = json.loads(json.dumps(report, allow_nan=False))
+    return hashlib.sha256(json.dumps([named, told], sort_keys=True).encode()).hexdigest()
 
 
 def nbytes(item: Value) -> int:

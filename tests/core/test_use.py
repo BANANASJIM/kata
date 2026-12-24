@@ -139,7 +139,7 @@ def test_use_refuses_unknown_outer_unknown_parameter_non_recipe_and_sha_mismatch
 
     used = c.use(shared, id="ok", outer={"host": "body"})
     tampered = used.recipe.revise("ok", sha256="0" * 64)
-    with pytest.raises(kata.Refused, match="sha256"):
+    with pytest.raises(kata.Refused, match=r"use 'ok' needs a shared recipe .* holds other content as asset"):
         _ = kata.Character(lib, tampered).values
 
 
@@ -262,14 +262,13 @@ def test_missing_or_tampered_shared_arrays_raise_refused(tmp_path: Path) -> None
     assert lib.versions("orphan-check") == []
     assert lib.versions("orphan-check/arrays") == []
 
-    # Missing store array in a native character raises Refused naming step, parameter, and digest.
+    # Opening a native character without one of its store arrays raises Refused naming step, parameter, and digest.
     native_dir = tmp_path / "broken-native"
     kata.save(c, native_dir)
     shutil.rmtree(native_dir / "cache")
     (native_dir / "arrays" / f"{sha}.npy").unlink()
-    reopened = kata.open(native_dir, lib)
     with pytest.raises(kata.Refused, match=f"move.*delta.*{sha}"):
-        _ = reopened["part"]
+        kata.open(native_dir, lib)
 
     # Tampering with the arrays asset on disk is refused by sha256 check.
     arrays_file = tmp_path / "library" / "with-arr" / "arrays" / "1" / "content.npz"

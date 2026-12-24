@@ -250,9 +250,9 @@ class LruCache(MutableMapping[str, Entry]):
 class Store:
     """Entries are only ever added, under the check of their own content, so characters can share one store.
 
-    `arrays` are large parameters by SHA-256; `kept` holds the values of frozen steps by the name their `freeze`
-    records; `cache` holds what Kata computed, by fingerprint. Only the cache may be dropped: it never changes a result.
-    `warnings` remembers what each computed result warned of after its entry left the cache.
+    `arrays` are large parameters by SHA-256; `kept` holds the values of frozen steps by the content check their
+    `freeze` records; `cache` holds what Kata computed, by fingerprint. Only the cache may be dropped: it never changes
+    a result. `warnings` remembers what each computed result warned of after its entry left the cache.
     """
 
     arrays: dict[str, NDArray[Any]] = field(default_factory=dict)

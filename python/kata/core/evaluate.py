@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kata.core import algorithm, asset, recipe
 from kata.core.error import Failed, Refused
-from kata.core.store import MARK as STORE_MARK
 from kata.core.store import Entry, array_digest, refs
 from kata.core.value import Data
 
@@ -70,6 +69,9 @@ def _shared_arrays(shared: Mapping[str, Any], library: Library, label: str) -> d
         if not asset.is_ref(ref):
             message = f"{label} has an invalid 'arrays' reference: {ref!r}"
             raise Refused(message)
+        if lacking := library.lacking(ref):
+            message = f"{label} needs its arrays: {lacking}"
+            raise Refused(message)
         resolved = library.resolve(ref)
         if not isinstance(resolved, Data):
             message = (
@@ -89,21 +91,21 @@ def _shared_arrays(shared: Mapping[str, Any], library: Library, label: str) -> d
     return bundled
 
 
-def _check_step_arrays(step: recipe.Step, store: Store, shared_arrays: Mapping[str, NDArray[Any]]) -> None:
-    for name, given in step.parameters.items():
-        if absent := store.missing(given, extra=shared_arrays):
-            message = (
-                f"step {step.id!r} parameter {name!r} references store array(s) "
-                f"not in the store or shared recipes: {absent}"
-            )
-            raise Refused(message)
-
-
-def _check_kept(steps: Iterable[recipe.Step], store: Store) -> None:
-    if lost := [step.id for step in steps if step.freeze and step.freeze not in store.kept]:
+def _check_stored(steps: Iterable[recipe.Step], store: Store, shared_arrays: Mapping[str, NDArray[Any]]) -> None:
+    """A recipe is whole only with its kept values and large parameters, whatever is cached."""
+    lost = []
+    for step in steps:
+        if step.freeze:
+            if step.freeze not in store.kept:
+                lost.append(f"step {step.id!r}: the value it is frozen to, {step.freeze}")
+            continue
+        for name, given in step.parameters.items():
+            if absent := store.missing(given, extra=shared_arrays):
+                lost.append(f"step {step.id!r}: its large parameter {name!r}, {', '.join(absent)}")
+    if lost:
         message = (
-            f"the store does not hold the values that step(s) {lost} are frozen to; "
-            "go on from the character that froze them, or unfreeze them there before taking its recipe"
+            "the store lacks what the recipe rests on:\n" + "\n".join(lost) + "\nOpen the character from the whole "
+            "folder it was saved to, with store=... when it shares one, or go on from the character it came from"
         )
         raise Refused(message)
 
@@ -160,17 +162,15 @@ def expand_with_arrays(
         if (item.recipe, item.version) in trail:
             message = f"shared recipes use each other in a circle: {[*trail, (item.recipe, item.version)]}"
             raise Refused(message)
+        ref = {asset.MARK: item.recipe, "version": item.version, "sha256": item.sha256}
+        if lacking := library.lacking(ref):
+            message = f"use {item.id!r} needs a shared recipe that is not here: {lacking}"
+            raise Refused(message)
         loaded = library.get(item.recipe, item.version)
         if loaded.form != "recipe":
             message = (
                 f"use {item.id!r} references {item.recipe} version {item.version} "
                 f"with form {loaded.form!r}, not 'recipe'"
-            )
-            raise Refused(message)
-        if loaded.sha256 != item.sha256:
-            message = (
-                f"use {item.id!r} expects shared recipe {item.recipe} version {item.version} "
-                f"with sha256 {item.sha256}, but the Library holds {loaded.sha256}"
             )
             raise Refused(message)
         shared = loaded.content
@@ -258,14 +258,19 @@ def _inside_with_arrays(
 
 
 def _frozen(steps: tuple[recipe.Step, ...], use: recipe.Use) -> tuple[recipe.Step, ...]:
-    kept = {change["freeze"]: change["kept"] for change in use.changes if "freeze" in change}
+    kept = {change["freeze"]: change for change in use.changes if "freeze" in change}
     if gone := sorted(kept.keys() - {step.id for step in steps}):
         message = (
             f"use {use.id!r} freezes step(s) {gone}, which {use.recipe} version {use.version} does not have; "
             "unfreeze them before taking them away"
         )
         raise Refused(message)
-    return tuple(replace(step, freeze=kept[step.id]) if step.id in kept else step for step in steps)
+    return tuple(
+        replace(step, freeze=change["kept"], note=change.get("note", step.note))
+        if (change := kept.get(step.id))
+        else step
+        for step in steps
+    )
 
 
 def _changed(
@@ -388,7 +393,7 @@ class Evaluation:
                 self.writers.setdefault(slot, []).append(index)
         if bad := unreadable(steps):
             raise Refused("the recipe does not hold together:\n" + "\n".join(bad))
-        _check_kept(steps, store)
+        _check_stored(steps, store, self.shared_arrays)
         self._live_sensitive: list[bool] = []
         self._first_live_writer: dict[str, int] = {}
         for index, step in enumerate(steps):
@@ -409,7 +414,9 @@ class Evaluation:
             self._final(slot)
         # Taken before any other step is asked about: asking marks steps no slot rests on.
         self.pending: dict[str, str] = {
-            steps[key[1]].id: mark.pending for key, mark in self._marks.items() if key[0] == "step" and mark.pending
+            steps[key[1]].id: f"pending, the slot keeps its earlier value: {mark.pending}"
+            for key, mark in self._marks.items()
+            if key[0] == "step" and mark.pending
         }
 
     def _horizon(self, index: int, horizon: int) -> int:
@@ -535,12 +542,9 @@ class Evaluation:
                 f"its algorithm {step.algorithm} version {step.version} has no code here; "
                 "add a folder that holds it to the Library"
             )
-        elif f'"{asset.MARK}"' in text and (missing := self.library.missing([step.parameters, seq_assets])):
-            named = ", ".join(f"asset {id} version {version}" for id, version in missing)
-            why = f"the Library lacks {named}; add a folder that holds it to the Library"
+        elif f'"{asset.MARK}"' in text and (lacking := self.library.lacking([step.parameters, seq_assets])):
+            why = lacking
         else:
-            if f'"{STORE_MARK}"' in text:
-                _check_step_arrays(step, self.store, self.shared_arrays)
             return ""
         return f"{why}, or give this step's value with freeze({step.id!r}, value)"
 
@@ -700,7 +704,7 @@ class Evaluation:
             known = None if said is None or before is None else (*before, *(f"{id}: {line}" for line in said))
             found[id] = None if known is None else tuple(dict.fromkeys(known))
         for id, why in self.pending.items():
-            found[id] = (*(found.get(id) or ()), f"{id}: pending, the slot keeps its earlier value: {why}")
+            found[id] = (*(found.get(id) or ()), f"{id}: {why}")
         return found
 
     def plan(self) -> list[str]:

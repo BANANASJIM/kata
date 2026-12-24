@@ -235,27 +235,25 @@ def _prepare_parameter(given: Any) -> Any:
     return given
 
 
-def _given_entry(step: Step, given: Any) -> tuple[str, Entry]:
-    """A value given for a step, as kept, and its name: the check of its content."""
-    outputs = dict(evaluate.check_outputs(step, given, source="freeze received"))
+def _kept_name(id: str, entry: Entry) -> str:
     try:
-        return value.digests(outputs), Entry(outputs)
+        return value.digests(entry.outputs, entry.report)
     except (TypeError, ValueError) as error:
         message = (
-            f"the value given for step {step.id!r} cannot be saved: {error}; "
-            "in Data use only finite numbers, and text for every key"
+            f"the value of step {id!r} cannot be saved: {error}; "
+            "in Data and in a report use only finite numbers, and text for every key"
         )
         raise Refused(message) from error
 
 
-def _tell(change: receipts.Receipt) -> None:
-    """Warn the caller of what a change newly warns of."""
-    if not (news := change.news()):
+def tell(what: str, news: Iterable[str]) -> None:
+    """Warn the caller outside Kata of what a change or an opened file newly warns of."""
+    if not news:
         return
     frame = sys._getframe()  # noqa: SLF001
     while frame.f_back is not None and frame.f_code.co_filename.startswith(_PACKAGE):
         frame = frame.f_back
-    message = "\n  ".join(["a change brought step warnings; Character.warnings lists all there are", *news])
+    message = "\n  ".join([f"{what}; Character.warnings lists all there are", *news])
     # Every change is news. `warnings.warn` would show the same words from the same line only once.
     warnings.warn_explicit(
         message, StepWarning, frame.f_code.co_filename, frame.f_lineno, frame.f_globals.get("__name__")
@@ -353,7 +351,7 @@ class Character:
         self._require_editable(op)
         if not events.has_listeners():
             result = self._evaluate(changed, store=store)
-            _tell(result.receipt)
+            tell("a change brought step warnings", result.receipt.news())
             return result
         token = object()
         events.emit("change.started", {"token": token, "op": op, "args": dict(summary or {}), "before": self})
@@ -363,7 +361,7 @@ class Character:
             events.emit("change.ended", {"token": token, "error": error})
             raise
         events.emit("change.ended", {"token": token, "after": result})
-        _tell(result.receipt)
+        tell("a change brought step warnings", result.receipt.news())
         return result
 
     def _receipt_since(self, before: Character, ran: Mapping[str, Any]) -> receipts.Receipt:
@@ -707,14 +705,20 @@ class Character:
         self._require_editable("move")
         return self.changed(self.recipe.move(id, before=before), op="move", id=id, before=before)
 
-    def freeze(self, id: str, value: value.Value | dict[str, value.Value] | None = None) -> Character:
+    def freeze(
+        self, id: str, value: value.Value | dict[str, value.Value] | None = None, *, note: Any = None
+    ) -> Character:
         """Keep a step's value from now on: the one it has, or `value`, which is how to fill a pending step.
 
-        The steps before it can change without it running again, until `unfreeze`; steps after it go on from the kept
-        value. A pending step has no value of its own, so give one, such as a result computed elsewhere or made by
-        hand; for a step that writes several slots give {output name: value}. Kata does not check a given value
-        against what the step reads. The recipe records it, so it stays with this character when saved and reaches no
-        other. A step inside a use goes by `use id/step id`.
+        The steps before it can change without it running again, until `unfreeze`; the steps after it run once more,
+        from the kept value. A pending step has no value of its own, so give one, such as a result computed elsewhere
+        or made by hand; for a step that writes several slots give {output name: value}. Kata does not check a given
+        value against what the step reads. The recipe records it, so it stays with this character when saved and
+        reaches no other. A step inside a use goes by `use id/step id`. `note` says where the value comes from, as the
+        step's note.
+
+        To make the value of a pending step, start from what it reads, as `steps` lists it: `c.at(id)[slot]` is a slot
+        as it was just before the step, `c.at(step)[slot]` one read at an earlier step and `c[slot]` one read live.
 
         >>> import tempfile
         >>> from kata import Character, Geometry, Library
@@ -729,39 +733,48 @@ class Character:
         (2.0, 1.0)
         """
         self._require_editable("freeze")
+        _validate_note(note)
         step = self._step(id)
         if value is None:
-            name, entry = self._evaluation.fingerprint(id), self._evaluation.entry(id)
+            entry = self._evaluation.entry(id)
         else:
-            name, entry = _given_entry(step, value)
+            entry = Entry(dict(evaluate.check_outputs(step, value, source="freeze received")))
+        name = _kept_name(id, entry)
         return self._commit(
-            self._with_freeze(id, name),
+            self._with_freeze(id, name, note),
             store=replace(self.store, kept={**self.store.kept, name: entry}),
             op="freeze",
             summary={"id": id},
         )
 
     def unfreeze(self, id: str) -> Character:
-        """The character with a frozen step going by its algorithm again: computed, or pending without its code."""
+        """The character with a frozen step going by its algorithm again: computed, or pending without its code.
+
+        For a step inside a use, a note given with the value goes as well; a step of the recipe itself keeps its note.
+        """
         self._require_editable("unfreeze")
         self._step(id)
         return self.changed(self._with_freeze(id, None), op="unfreeze", id=id)
 
-    def _with_freeze(self, id: str, name: str | None) -> Recipe:
-        """The recipe with one step's `freeze` set; for a step inside a use that is a change of the use."""
+    def _with_freeze(self, id: str, name: str | None, note: Any = None) -> Recipe:
+        """The recipe with one step's `freeze` set, and its note if given; inside a use that is a change of the use."""
+        noted = {} if note is None else {"note": note}
         entries: list[Step | Use] = []
         for entry in self.recipe.entries:
             inner = id.removeprefix(f"{entry.id}/")
             if isinstance(entry, Step):
-                entries.append(replace(entry, freeze=name) if entry.id == id else entry)
+                entries.append(replace(entry, freeze=name, **noted) if entry.id == id else entry)
             elif inner == id:
                 entries.append(entry)
             else:
                 changes = tuple(change for change in entry.changes if change.get("freeze") != inner)
+                before = next((change for change in entry.changes if change.get("freeze") == inner), {})
                 alone = replace(self.recipe, entries=(replace(entry, changes=changes),))
                 own = {step.id: step.freeze for step in evaluate.expand(alone, self.library)}
-                if own.get(id, name) != name:
-                    changes = (*changes, {"freeze": inner, "kept": name})
+                if id in own and name:
+                    changes = (*changes, {**before, "freeze": inner, "kept": name, **noted})
+                elif own.get(id):
+                    changes = (*changes, {"freeze": inner, "kept": None})
                 entries.append(replace(entry, changes=changes))
         return replace(self.recipe, entries=tuple(entries))
 
