@@ -500,3 +500,186 @@ fn asymmetric_quad_mesh_is_not_symmetrized() {
         "expected flat -X side to stay near 0, got {z_minus}"
     );
 }
+
+#[test]
+fn malformed_fan_order_rejected_when_polygon_sizes_given() {
+    let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+    // Valid triangle count (2 for a quad), but second triangle does not fan from corner 0.
+    let bad_faces = vec![[0_u32, 1, 2], [1, 2, 3]];
+    let twins = identity_twins(positions.len());
+    let weights = vec![1.0_f32; positions.len()];
+    let params = FairParams {
+        mode: FairMode::Cotangent,
+        radius_m: 0.1,
+        relax: 0.5,
+        preserve_volume: 0.0,
+        iterations: 1,
+        fix_boundary: false,
+    };
+    let err = fair_mesh(&positions, &bad_faces, &twins, &weights, params, Some(&[4]))
+        .expect_err("non-fan quad must be rejected");
+    assert!(err.contains("fans from corner"), "unexpected error: {err}");
+}
+
+type ClosedQuadSphere = (
+    Vec<[f32; 3]>,
+    Vec<[u32; 3]>,
+    Vec<u32>,
+    std::collections::BTreeMap<(i8, i8, i8), u32>,
+);
+
+fn make_closed_quad_sphere() -> ClosedQuadSphere {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut index_of = std::collections::BTreeMap::<(i8, i8, i8), u32>::new();
+    let mut vertex = |gx: i8, gy: i8, gz: i8| -> u32 {
+        *index_of.entry((gx, gy, gz)).or_insert_with(|| {
+            let idx = u32::try_from(positions.len()).expect("small cube");
+            let mut pos = Vec3::new(f32::from(gx), f32::from(gy), f32::from(gz)).normalize();
+            if gx.abs() == 1 && gy.abs() == 1 && gz.abs() == 1 {
+                pos *= 1.12;
+            }
+            positions.push(pos.to_array());
+            idx
+        })
+    };
+    let mut faces = Vec::new();
+    let mut sizes = Vec::new();
+    let mut add_face = |face_quads: [(i8, i8, i8); 4]| {
+        let quad = face_quads.map(|(gx, gy, gz)| vertex(gx, gy, gz));
+        faces.push([quad[0], quad[1], quad[2]]);
+        faces.push([quad[0], quad[2], quad[3]]);
+        sizes.push(4_u32);
+    };
+    for side in [-1_i8, 1] {
+        for uu in -1..1_i8 {
+            for vv in -1..1_i8 {
+                let mut xq = [
+                    (side, uu, vv),
+                    (side, uu + 1, vv),
+                    (side, uu + 1, vv + 1),
+                    (side, uu, vv + 1),
+                ];
+                let mut yq = [
+                    (uu, side, vv),
+                    (uu, side, vv + 1),
+                    (uu + 1, side, vv + 1),
+                    (uu + 1, side, vv),
+                ];
+                let mut zq = [
+                    (uu, vv, side),
+                    (uu + 1, vv, side),
+                    (uu + 1, vv + 1, side),
+                    (uu, vv + 1, side),
+                ];
+                if side < 0 {
+                    xq.reverse();
+                    yq.reverse();
+                    zq.reverse();
+                }
+                add_face(xq);
+                add_face(yq);
+                add_face(zq);
+            }
+        }
+    }
+    (positions, faces, sizes, index_of)
+}
+
+#[test]
+fn closed_quad_mesh_reports_relative_volume_and_preserves_symmetry() {
+    let (positions, faces, sizes, index_of) = make_closed_quad_sphere();
+    let twins = identity_twins(positions.len());
+    let weights = vec![1.0_f32; positions.len()];
+    let shrink = fair_mesh(
+        &positions,
+        &faces,
+        &twins,
+        &weights,
+        FairParams {
+            mode: FairMode::Cotangent,
+            radius_m: 0.25,
+            relax: 0.5,
+            preserve_volume: 0.0,
+            iterations: 2,
+            fix_boundary: true,
+        },
+        Some(&sizes),
+    )
+    .expect("closed quad shrink");
+    let preserved = fair_mesh(
+        &positions,
+        &faces,
+        &twins,
+        &weights,
+        FairParams {
+            mode: FairMode::Cotangent,
+            radius_m: 0.25,
+            relax: 0.5,
+            preserve_volume: 1.0,
+            iterations: 2,
+            fix_boundary: true,
+        },
+        Some(&sizes),
+    )
+    .expect("closed quad preserve");
+
+    let rel_shrink = shrink.stats.volume_delta_rel.expect("closed quad volume_delta_rel");
+    let rel_preserved = preserved.stats.volume_delta_rel.expect("closed quad volume_delta_rel");
+    assert!(rel_shrink < -0.05, "expected clear shrinkage, got {rel_shrink}");
+    assert!(
+        rel_preserved.abs() < rel_shrink.abs() * 0.25,
+        "preserve_volume=1 should retain closed quad volume: {rel_preserved} vs {rel_shrink}"
+    );
+    for (&(gx, gy, gz), &idx) in &index_of {
+        let mirror_idx = index_of[&(-gx, gy, gz)] as usize;
+        let pa = Vec3::from(positions[idx as usize]) + Vec3::from(preserved.deltas[idx as usize]);
+        let pb = Vec3::from(positions[mirror_idx]) + Vec3::from(preserved.deltas[mirror_idx]);
+        let err = (pa - Vec3::new(-pb.x, pb.y, pb.z)).length();
+        assert!(err < 1e-6, "closed quad mirror drift at ({gx},{gy},{gz}): {err}");
+    }
+}
+
+#[test]
+fn degenerate_and_collinear_quads_with_polygon_sizes_stay_finite() {
+    let (mut positions, mut faces, mut sizes) = make_sheared_curved_symmetric_quad_mesh(false);
+    let base = u32::try_from(positions.len()).expect("small mesh");
+    // Collinear zero-area quad.
+    positions.push([2.0, 0.0, 0.0]);
+    positions.push([2.1, 0.0, 0.0]);
+    positions.push([2.2, 0.0, 0.0]);
+    positions.push([2.3, 0.0, 0.0]);
+    faces.push([base, base + 1, base + 2]);
+    faces.push([base, base + 2, base + 3]);
+    sizes.push(4);
+    // Coincident collapsed quad.
+    let cbase = base + 4;
+    for _ in 0..4 {
+        positions.push([3.0, 0.0, 0.0]);
+    }
+    faces.push([cbase, cbase + 1, cbase + 2]);
+    faces.push([cbase, cbase + 2, cbase + 3]);
+    sizes.push(4);
+
+    let twins = identity_twins(positions.len());
+    let weights = vec![1.0_f32; positions.len()];
+    let res = fair_mesh(
+        &positions,
+        &faces,
+        &twins,
+        &weights,
+        FairParams {
+            mode: FairMode::Cotangent,
+            radius_m: 0.02,
+            relax: 0.5,
+            preserve_volume: 0.5,
+            iterations: 2,
+            fix_boundary: false,
+        },
+        Some(&sizes),
+    )
+    .expect("degenerate quads safe");
+    assert!(res.deltas.iter().flatten().all(|c| c.is_finite()));
+    for (idx, &delta) in res.deltas.iter().enumerate().skip(base as usize) {
+        assert!(is_zero(delta), "degenerate quad vertex {idx} moved");
+    }
+}

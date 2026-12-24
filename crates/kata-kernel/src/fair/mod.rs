@@ -119,6 +119,22 @@ fn validate_inputs(
                 faces.len()
             ));
         }
+        let mut start = 0_usize;
+        for (polygon, &size) in sizes.iter().enumerate() {
+            let fan = &faces[start..start + size as usize - 2];
+            if let Some((offset, pair)) = fan
+                .windows(2)
+                .enumerate()
+                .find(|(_, pair)| pair[1][0] != fan[0][0] || pair[1][1] != pair[0][2])
+            {
+                let triangle = start + offset + 1;
+                return Err(format!(
+                    "polygon {polygon} fans from corner {}: triangle {triangle} must start [{}, {}]; got {:?}",
+                    fan[0][0], fan[0][0], pair[0][2], pair[1]
+                ));
+            }
+            start += fan.len();
+        }
     }
     if positions.iter().flatten().any(|coord| !coord.is_finite()) {
         return Err("positions must be finite".into());
