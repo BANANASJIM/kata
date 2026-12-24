@@ -215,14 +215,14 @@ fn settings(raw: Option<&Bound<'_, PyAny>>) -> PyResult<subd::Settings> {
 pub(super) fn kernel_subd_fit<'py>(
     py: Python<'py>,
     geometry: Geometry,
-    target: Geometry,
+    target: Option<Geometry>,
     options: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Edit<'py>> {
     let mesh = cage(geometry);
     let settings = settings(options)?;
     let (result, report) = py
         .detach(|| {
-            let (mut result, mut report) = subd::fit(&mesh, &target.0, &settings)?;
+            let (mut result, mut report) = subd::fit(&mesh, target.as_ref().map(|t| &t.0), &settings)?;
             result.attributes.remove(subd::LEVEL_KEY);
             report["constraints"] = settings.constraints(&mesh)?.check(&result);
             Ok::<_, String>((result, report))
@@ -235,14 +235,14 @@ pub(super) fn kernel_subd_fit<'py>(
 pub(super) fn kernel_subd_measure<'py>(
     py: Python<'py>,
     geometry: Geometry,
-    target: Geometry,
+    target: Option<Geometry>,
     level: u32,
     options: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let mesh = cage(geometry);
     let settings = settings(options)?;
     let report = py
-        .detach(|| subd::measure(&mesh, &target.0, &settings, level))
+        .detach(|| subd::measure(&mesh, target.as_ref().map(|t| &t.0), &settings, level))
         .map_err(input)?;
     to_python(py, &report)
 }

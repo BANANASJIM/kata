@@ -74,7 +74,7 @@ impl Settings {
         let mut curves = BTreeMap::new();
         for (name, curve) in &self.curves {
             let ids = cage
-                .controls(&curve.vertices)?
+                .controls(curve.vertices.as_deref().unwrap_or_default())?
                 .into_iter()
                 .map(|v| keys[cage.first[v]])
                 .collect();

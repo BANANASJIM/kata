@@ -123,6 +123,12 @@ fn span(knots: &[f64], t: f64) -> usize {
 }
 
 impl Path<'_> {
+    /// Number of steps between controls. Control `i` sits at `t = i / spans`.
+    #[must_use]
+    pub const fn spans(&self) -> usize {
+        self.knots.len() - 1
+    }
+
     #[must_use]
     pub fn row(&self, t: f64) -> Row {
         if self.curve.linear {
@@ -231,11 +237,9 @@ impl Path<'_> {
             .filter(|&(_, w)| w != 0.)
             .map(|(i, w)| (&self.curve.order[i], w))
             .collect();
-        Ok(
-            json!({"t":t,"s_m":interpolate(&table.t,&table.s,t),"point":self.point(u).to_array(),
+        Ok(json!({"t":t,"s_m":table.distance(t),"point":self.point(u).to_array(),
             "d1":d.to_array(),"d2":dd.to_array(),"tangent":regular.then(||(d/speed).to_array()),
-            "curvature_per_m":regular.then(||d.cross(dd).length()/speed.powi(3)),"weights":weights,"offset":self.offset(u).to_array()}),
-        )
+            "curvature_per_m":regular.then(||d.cross(dd).length()/speed.powi(3)),"weights":weights,"offset":self.offset(u).to_array()}))
     }
 }
 
@@ -257,6 +261,12 @@ impl ArcTable {
     #[must_use]
     pub fn length(&self) -> f64 {
         *self.s.last().expect("origin")
+    }
+
+    /// Distance from the start to parameter `t`.
+    #[must_use]
+    pub fn distance(&self, t: f64) -> f64 {
+        interpolate(&self.t, &self.s, t)
     }
 
     pub fn parameter(&self, s: f64) -> Result<f64, String> {
