@@ -301,7 +301,8 @@ def subd_fit(
     """Pull a cage by named curves, a target surface or both, so that its subdivision surface follows them smoothly.
 
     The input cage is the reference. The result moves away from it as smoothly as the curves allow, so its own shape
-    survives between them; start from a cage that already looks right. No target is needed.
+    survives between them, and so do its wrinkles: start from a cage that already looks right, or smooth the bad part
+    with `subd_fair` first. No target is needed.
 
     `settings["curves"]` maps a name to a curve with:
 
@@ -330,7 +331,7 @@ def subd_fit(
     features down. With a target, `regions` pairs named faces, and "unmarked" stands for the faces without a region;
     `weight` 0 frees them. The result is not checked for faces that pass through each other: call
     `mesh.intersecting_faces` on it where that matters.
-    See also: `topology.trace_loop`, `topology.crease`, `subd_measure`.
+    See also: `topology.trace_loop`, `topology.crease`, `subd_fair`, `subd_measure`.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[x, y, 0] for x in range(5)] for y in range(5)])

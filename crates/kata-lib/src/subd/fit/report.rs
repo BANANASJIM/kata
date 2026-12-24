@@ -319,11 +319,11 @@ impl Goal<'_> {
         let loose = nearest(true);
         if loose.is_empty() {
             format!(
-                "the surface folds over at folded_face_ids, beside {beside}; look at it there, and add curves with vertices around it to guide those faces"
+                "the surface folds over at folded_face_ids, beside {beside}; look there first, and where the picture is wrong add curves with vertices around it to guide those faces"
             )
         } else {
             format!(
-                "the surface folds over at folded_face_ids, beside {beside}; give vertices to the curves around it, first {}. If you cannot, move the openings in a step before, with reach_m to keep the rest in place",
+                "the surface folds over at folded_face_ids, beside {beside}; look there first, a tight corner may be right as it is. Where the picture is wrong, give vertices to the curves around it, first {}. If you cannot, move the openings in a step before, with reach_m to keep the rest in place",
                 list(loose)
             )
         }
