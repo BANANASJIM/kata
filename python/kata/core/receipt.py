@@ -10,12 +10,21 @@ import numpy as np
 from kata.core import value
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping, Sequence
 
 
-@dataclass(frozen=True)
+type StepWarnings = dict[str, tuple[str, ...] | None]
+
+
+@dataclass(frozen=True, repr=False)
 class Receipt:
-    """`changed` maps a slot to its attributes that differ: the rows that differ and the largest difference."""
+    """`changed` maps a slot to its attributes that differ: the rows that differ and the largest difference.
+
+    `warnings` are those on the steps whose result changed and on every pending step, each led by its step ID;
+    `warnings_added` are the ones that were not there before, `warnings_removed` the ones no longer there, and
+    `warnings_unsure` the ones on a step whose earlier warnings are not known, so they may be either. Printing it gives
+    an outline; the fields hold everything.
+    """
 
     created: tuple[str, ...] = ()
     removed: tuple[str, ...] = ()
@@ -24,6 +33,56 @@ class Receipt:
     pending: tuple[str, ...] = ()
     reports: Mapping[str, Any] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    warnings_added: tuple[str, ...] = ()
+    warnings_removed: tuple[str, ...] = ()
+    warnings_unsure: tuple[str, ...] = ()
+
+    def news(self) -> list[str]:
+        """The warnings the change brought, and those it may have, in outline."""
+        return [f"new: {line}" for line in outline(self.warnings_added)] + [
+            f"new or not: {line}" for line in outline(self.warnings_unsure)
+        ]
+
+    def __repr__(self) -> str:
+        added, removed, unsure = self.warnings_added, self.warnings_removed, self.warnings_unsure
+        lines = [*self.news(), *(f"gone: {line}" for line in outline(removed))]
+        changed = tuple(f"{slot} ({', '.join(outline(_told(found)))})" for slot, found in self.changed.items())
+        slots = {"created": self.created, "removed": self.removed, "changed": changed}
+        steps = {"recomputed": self.recomputed, "pending": self.pending, "reports": tuple(self.reports)}
+        for unit, lists in (("slot", slots), ("step", steps)):
+            for label, names in lists.items():
+                if names:
+                    lines.append(f"{label}: {counted(len(names), unit)}: {', '.join(outline(names))}")
+        told = f"{counted(len(self.warnings), 'warning')} on the steps that changed"
+        told = f"Receipt: {told}, {len(added)} new, {len(removed)} gone"
+        return "\n  ".join([f"{told}, {len(unsure)} not known to be either" if unsure else told, *lines])
+
+
+def _told(found: Mapping[str, Any]) -> list[str]:
+    """Each attribute that differs, positions first, with its largest difference or its rows before and after."""
+    told = []
+    for name, how in sorted(found.items(), key=lambda item: (item[0] != "point/position", item[0])):
+        if how is True:
+            told.append(name)
+        elif "largest" in how:
+            told.append(f"{name} by up to {how['largest']:.3g}")
+        else:
+            told.append(f"{name} {how['rows']} rows")
+    return told
+
+
+_SHOWN = 8
+_WIDTH = 240
+
+
+def outline(lines: Sequence[str]) -> list[str]:
+    """The first lines, each cut to a width, then how many more there are."""
+    cut = [line if len(line) <= _WIDTH else f"{line[:_WIDTH]}..." for line in lines[:_SHOWN]]
+    return [*cut, f"{len(lines) - _SHOWN} more"] if len(lines) > _SHOWN else cut
+
+
+def counted(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
 def _row_count(array: Any) -> int | None:
@@ -74,33 +133,53 @@ def _difference(before: value.Value, after: value.Value) -> dict[str, Any]:
     return found
 
 
-def compare(
+def _sort_warnings(
+    then: StepWarnings, now: StepWarnings, touched: Collection[str]
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """The warnings on the touched steps, then the added, the removed and the unsure ones."""
+    here: list[str] = []
+    added: list[str] = []
+    removed: list[str] = []
+    unsure: list[str] = []
+    silent: list[str] = []
+    for step in now | then:
+        old, new = then.get(step, ()), now.get(step, ())
+        if step in touched:
+            here += new or ()
+        if old is not None and new is not None:
+            added += [line for line in new if line not in old]
+            removed += [line for line in old if line not in new]
+        elif step in touched and new is None:
+            silent.append(step)
+        elif step in touched:
+            unsure += new or ()
+    if silent:
+        whose = f"{counted(len(silent), 'step')} ({', '.join(outline(silent))})"
+        unsure.append(f"{whose} took results from a cache without their warnings; Character.warnings works them out")
+    return tuple(here), tuple(added), tuple(removed), tuple(unsure)
+
+
+def compare(  # noqa: PLR0913
     before: Mapping[str, value.Value],
     after: Mapping[str, value.Value],
     *,
     recomputed: tuple[str, ...] = (),
-    pending: Mapping[str, str] | None = None,
+    pending: tuple[str, ...] = (),
     reports: Mapping[str, Any] | None = None,
+    warnings: tuple[StepWarnings, StepWarnings] | None = None,
+    moved: Collection[str] = (),
 ) -> Receipt:
-    """The receipt of a change; `pending` maps each step passed over to why."""
+    """The receipt of a change; `warnings` are those of every step, as they were and as they are."""
     changed = {}
     for slot in before.keys() & after.keys():
         if before[slot] is not after[slot] and (found := _difference(before[slot], after[slot])):
             changed[slot] = found
-    reports, pending = reports or {}, pending or {}
-    warnings = [
-        f"{step}: {warning}"
-        for step, report in reports.items()
-        if isinstance(report, dict)
-        for warning in report.get("warnings", ())
-    ]
-    warnings += [f"{step}: pending, the slot keeps its earlier value: {why}" for step, why in pending.items()]
     return Receipt(
         tuple(sorted(after.keys() - before.keys())),
         tuple(sorted(before.keys() - after.keys())),
         dict(sorted(changed.items())),
         recomputed,
-        tuple(pending),
-        reports,
-        tuple(warnings),
+        pending,
+        reports or {},
+        *_sort_warnings(*(warnings or ({}, {})), {*moved, *pending}),
     )

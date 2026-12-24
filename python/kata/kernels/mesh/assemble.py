@@ -76,14 +76,18 @@ def assemble_combined(
     edge = mesh_combine.combine_edges(ctx, pt_offsets, weld_res.remap, differing, tag_parts=options.tag_parts)
     whole = mesh_combine.combine_whole(ctx, face_id_remaps, (unified_joints, unified_mats))
 
-    seams: list[dict[str, Any]] = []
+    seams: list[dict[str, Any]] | None = None
     if options.validate_seams and options.tol is not None:
+        seams = []
         for (pa, pb), matches in weld_res.accepted_pairs.items():
             seam_rep, seam_warns = mesh_weld.validate_combine_pair(
                 slices[pa], slices[pb], matches, options.tol, subd_evaluator=options.subd_evaluator
             )
             seams.append(seam_rep)
             ctx.warnings.extend(seam_warns)
+
+    elif weld_res.accepted_pairs:
+        ctx.warnings.append(f"{len(weld_res.accepted_pairs)} welded seam(s) not checked: validate_seams is off")
 
     degenerate_faces, topo_warnings = mesh_weld.audit_combined_topology(
         mesh_topology.polygon_faces(corner, face),

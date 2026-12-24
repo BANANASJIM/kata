@@ -28,8 +28,8 @@ pub use program::{
     ProgramValue, Reads, ShadingChoice, VertexMode, builtins,
 };
 pub use recipe::{
-    Aim, Backend, Bloom, Glow, Light, Lighting, LightingChoice, MAX_SHADOW_LAYERS, Options, OutlineScale, OutlineUnit,
-    Present, Recipe, Rim, Shading, ShadowLayer, Shadows,
+    Aim, Backend, Bloom, Glow, Light, Lighting, LightingChoice, MAX_SHADOW_LAYERS, Normals, Options, OutlineScale,
+    OutlineUnit, Present, Recipe, Rim, Shading, ShadowLayer, Shadows,
 };
 
 pub use image::png_rgba;
@@ -210,6 +210,19 @@ fn collect_defaults(scene: &Scene, camera: &Camera, given: &Camera, options: &Op
     defaults
 }
 
+/// Every part whose faces turn away from its own normals.
+fn inside_out<'a>(scene: &Scene, shaped: impl Iterator<Item = &'a kata_model::ShapeNormals>) -> Vec<String> {
+    let against = scene.shown.iter().zip(shaped).filter(|(_, shape)| shape.against);
+    against
+        .map(|(part, _)| {
+            format!(
+                "{}: its faces are wound against its stored normals, so it is lit from inside",
+                part.name
+            )
+        })
+        .collect()
+}
+
 fn render_core(
     scenes: (&Scene, &Scene),
     prepared: material::Prepared,
@@ -227,6 +240,9 @@ fn render_core(
         .shading
         .as_ref()
         .map_or_else(|| Program::builtin(&options.shading.program), Program::choose)?;
+    let normals = recipe.normals.unwrap_or(program.manifest.normals);
+    let shaped = (normals == Normals::Shape).then(|| scene.shape_normals(options.shading.hard_edge_deg));
+    let mut warnings = inside_out(scene, shaped.iter().flatten());
     let view = gpu::View {
         camera: &camera,
         lit: &lit,
@@ -237,6 +253,7 @@ fn render_core(
         program,
         size,
         matrix: camera.drawing(scene.shown.iter().flat_map(|part| part.points.iter().copied())),
+        normals: shaped.map(|parts| parts.into_iter().map(|part| part.normals).collect()),
     };
 
     let materials = &prepared.materials;
@@ -247,6 +264,18 @@ fn render_core(
     }
     let mut defaults = frame_fallbacks(&view, materials);
     defaults.extend(collect_defaults(scene, &camera, given, options));
+    if recipe.normals.is_none() && normals == Normals::Shape {
+        defaults.push(format!(
+            "normals: {} shades the shape the points form; give normals \"stored\" to see the meshes' own",
+            program.manifest.name
+        ));
+    }
+    warnings.extend(drawn.fallback.iter().map(|why| {
+        format!(
+            "drawn on the software adapter {} because the GPU was not available: {why}",
+            drawn.adapter.name
+        )
+    }));
     let color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
 
@@ -292,16 +321,7 @@ fn render_core(
         losses,
         unseen,
         defaults,
-        warnings: drawn
-            .fallback
-            .iter()
-            .map(|why| {
-                format!(
-                    "drawn on the software adapter {} because the GPU was not available: {why}",
-                    drawn.adapter.name
-                )
-            })
-            .collect(),
+        warnings,
         adapter: drawn.adapter,
         color,
         linear: drawn.linear,

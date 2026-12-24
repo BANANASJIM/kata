@@ -64,7 +64,12 @@ pub fn subd_evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<(Mesh
     }
     view.normals = Some(vertex_normals(&view.positions, &view.indices));
 
-    let mut info = eval.basis.point_info(mesh, derivatives);
+    let mut info = if derivatives {
+        eval.basis.derivatives(mesh)
+    } else {
+        json!({})
+    };
+    info["level"] = json!(level);
     info["omitted_attributes"] = json!(filter_omitted(mesh, sampled.dropped));
     Ok((view, info))
 }

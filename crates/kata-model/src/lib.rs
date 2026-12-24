@@ -29,7 +29,9 @@ pub use material::{
     compact,
 };
 pub use mtoon::{MTOON_SPEC_VERSION, MToon, OutlineWidthMode};
-pub use normals::{area_normals, area_sums, area_sums_f64, smooth_normals, smooth_vertex_normals};
+pub use normals::{
+    Shaded, ShapeNormals, area_normals, area_sums, area_sums_f64, shape_normals, smooth_normals, smooth_vertex_normals,
+};
 pub use path::{PathError, SemanticPath, glob, within};
 pub use spring_bone::{Collider, ColliderShape, Spring, SpringBones, SpringJoint};
 pub use stats::interpolated_percentile;

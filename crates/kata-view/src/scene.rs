@@ -138,6 +138,16 @@ impl<'a> Scene<'a> {
         Ok(Self { shown, hidden })
     }
 
+    /// Per part shown, its normals by `kata_model::shape_normals`.
+    pub fn shape_normals(&self, hard_edge_deg: f32) -> Vec<kata_model::ShapeNormals> {
+        let meshes: Vec<kata_model::Shaded> = self
+            .shown
+            .iter()
+            .map(|part| (&part.points[..], &part.mesh.indices[..], &part.normals[..]))
+            .collect();
+        kata_model::shape_normals(&meshes, hard_edge_deg)
+    }
+
     pub fn batches(&self) -> Result<Self, Error> {
         let mut shown = vec![];
         for part in &self.shown {

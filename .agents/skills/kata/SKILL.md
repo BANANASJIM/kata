@@ -10,6 +10,7 @@ description: Build, deform, rig, skin, shade, render, and export 3D anime charac
 - **Four immutable values**: `Geometry`, `Skeleton`, `Image`, and `Data` (every edit returns a new value).
 - **`Character` recipe DAG**: ordered steps over named slots with `kata.At(slot, step)` and `kata.Live(slot)` reads; edits return a new `Character` and `Receipt` (overwrite a slot in place with `At(slot, prev_step)` rather than `Live(slot)`).
 - **`Library` and persistence**: `Library` holds versioned immutable assets added via `Library.add` (keyword-only `kind`, `source`, `author`, `license`); `kata.save` and `kata.open` persist a `Character` with content-fingerprinted caching.
+- **Read the warnings**: `Character.warnings` lists what every step of the recipe noticed, also after later edits, cache hits and `kata.open`. A change tells its new ones once as `kata.StepWarning`, and `kata.compare(a, b)` gives `warnings_added` and `warnings_removed`. Read them before handing work over; whether one matters is yours to judge from the picture.
 - **Discover in one call**: inspect APIs, filtered summaries, or full parameter specs from live code:
 
 ```python
@@ -31,7 +32,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Soft-body cage & clearance | `volume.enclosing_cage` -> `volume.tet_mesh` -> `deform.cage_bind` -> `deform.resolve_clearance` |
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
-| Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` |
+| Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` (both show the form itself; add `'normals': 'stored'` to inspect the stored normals) |
 | Inspect signed curvature heatmap | `surface.curvature` -> `kata.render(character, look={'shader': 'attribute', 'attribute': 'mean_curvature', 'colormap': 'diverging', 'range': [-v, v]})` |
 | Inspect discrete groups in shaded clay | `kata.render(character, look={'shader': 'polygroup'})` / `group_by='regions'\|'component'` / `attribute='curve_index'\|'region/*'` |
 
@@ -89,6 +90,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.changed` | `changed(changed: 'Recipe', *, op: 'str' = 'changed', **summary: 'Any') -> 'Character'` | The character with another recipe, and the receipt of the difference; raises if it cannot be built. |
 | `Character.report` | `report(step_id: 'str') -> 'dict[str, Any] \| None'` | The report dictionary produced by `step_id`, or None when that step returns no report. |
 | `Character.reports` | `@property reports -> dict[str, dict[str, Any]]` | Every non-None reachable step report in recipe order, keyed by step id (skipping pending steps). |
+| `Character.warnings` | `@property warnings -> tuple[str, ...]` | Every warning the steps of this recipe give, and why any is pending, each led by its step ID. |
 | `Character.trace` | `trace(slot: 'str', point_ids: 'Iterable[int]') -> 'list[str]'` | The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order. |
 | `Character.to_dot` | `to_dot(*, name: 'str' = 'recipe') -> 'str'` | The evaluated recipe graph as read-only Graphviz DOT text. |
 | `Character.plan` | `plan(changed: 'Recipe') -> 'list[str]'` | The steps another recipe would run, by fingerprint alone. |
@@ -382,8 +384,8 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `heat_distance` | query | Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method. |
 | `scatter_points` | step | Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface. |
 | `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. |
-| `subd_evaluate` | step | Sample the subdivision limit and report control IDs, parent face IDs and optionally the Jacobian. |
-| `subd_fair` | step | Smooth selected cage vertices within max_move_m. Optional keep chains protect limit samples. |
+| `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. |
+| `subd_fair` | step | Smooth selected cage vertices, each held within max_move_m. Optional keep chains protect limit samples. |
 | `subd_fit` | step | Fit controls to a target mesh. Use stable cage point IDs in fixed, slide vertices and curve vertices. |
 | `subd_measure` | query | Measure distances from limit samples to a target, with optional region, curve and coverage settings. |
 | `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. |

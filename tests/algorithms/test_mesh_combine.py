@@ -135,6 +135,21 @@ def test_combine_preserves_quads_welds_two_and_five_parts_and_never_welds_interi
     assert int_rep["welded_points"] == 0
 
 
+def test_combine_says_when_the_seams_were_not_checked() -> None:
+    flat = _quad_tile(0.0, 0.0)
+    upright = kata.Geometry.polygons([[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]], [[0, 1, 2, 3]], 4)
+    checked = mesh.combine(weld_tolerance_m=1e-5, flat=flat, upright=upright)[1]
+    assert checked["seams"][0]["normal_angle_deg"] == pytest.approx(90)
+    assert any("seam flat<->upright" in line for line in checked["warnings"])
+    unchecked = mesh.combine(weld_tolerance_m=1e-5, validate_seams=False, flat=flat, upright=upright)[1]
+    assert unchecked["seams"] is None
+    assert "1 welded seam(s) not checked: validate_seams is off" in unchecked["warnings"]
+    assert not any("flat<->upright" in line for line in unchecked["warnings"])
+    unwelded = mesh.combine(flat=flat, upright=upright)[1]
+    assert unwelded["seams"] is None
+    assert mesh.combine(weld_tolerance_m=1e-5, flat=flat, far=_quad_tile(5.0, 0.0, id_base=10))[1]["seams"] == []
+
+
 def test_combine_mirror_centerline_open_chain_and_stable_id_invariance() -> None:
     half = _quad_tile(0.0, 0.0, id_base=50, u_span=(0.5, 1.0))
     mirrored = mesh.mirror(half, axis="x", uv_mode="flip")

@@ -8,7 +8,8 @@ pub const OPTIONS: &str = r#"{
     "size": [8, 8],
     "shading": {
         "program": "toon", "lighting": "key", "base": [0.5, 0.5, 0.5], "background": [0.5, 0.5, 0.5],
-        "blend_pick": 0.5
+        "blend_pick": 0.5,
+        "hard_edge_deg": 5
     },
     "lighting": {"key": {
         "lights": [{"frame": "camera", "direction": [0, 0, 1], "color": [1, 1, 1], "intensity": 1.0}],

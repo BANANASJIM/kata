@@ -14,6 +14,7 @@ import os
 from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kata.core import algorithm, asset, recipe
@@ -605,7 +606,7 @@ class Evaluation:
         result = self._invoke(step, found, arguments)
         result, report = result if isinstance(result, tuple) else (result, None)
         outputs = check_outputs(step, result)
-        entry = self.store.cache[mark.fingerprint] = Entry(outputs, report)
+        entry = self.store.put(mark.fingerprint, Entry(outputs, report))
         self.executed[step.id] = report
         return entry
 
@@ -627,20 +628,50 @@ class Evaluation:
                 todo += mark.reads.values()
         return sorted(((index, mark) for (index, _), mark in seen.items()), key=lambda item: item[0])
 
-    def reachable_fingerprints(self) -> set[str]:
-        """The fingerprints of every step reachable from the final slots of this recipe, by mark graph alone."""
-        seen: set[tuple[int, int]] = set()
-        fingerprints: set[str] = set()
+    @cached_property
+    def reachable(self) -> dict[tuple[str, str], tuple[int, int]]:
+        """Every result the final slots rest on, by mark graph alone: (step ID, fingerprint) to (index, horizon).
+
+        In recipe order. A step read as of an earlier step can give more than one.
+        """
+        seen: dict[tuple[int, int], str] = {}
         todo = [read for slot in self.writers if (read := self._final(slot))]
         while todo:
             read = todo.pop()
             if read.step is None or (read.step, read.horizon) in seen:
                 continue
-            seen.add((read.step, read.horizon))
             mark: Mark = self._marks["step", read.step, read.horizon]
-            fingerprints.add(mark.fingerprint)
+            seen[read.step, read.horizon] = mark.fingerprint
             todo += mark.reads.values()
-        return fingerprints
+        return {(self.steps[index].id, seen[index, horizon]): (index, horizon) for index, horizon in sorted(seen)}
+
+    def result(self, node: tuple[int | None, int]) -> Entry:
+        """What a step gives, by its (index, horizon), running whatever that needs."""
+        return self._drive(self._entries, self._run, node)  # type: ignore[no-any-return]
+
+    def reachable_fingerprints(self) -> set[str]:
+        return {fingerprint for _, fingerprint in self.reachable}
+
+    def lost(self, id: str, fingerprint: str) -> bool:
+        """Whether a step is frozen to a result that is not in the store, so nothing can tell its report."""
+        return self.steps[self.index[id]].freeze is not None and fingerprint not in self.store.kept
+
+    def warnings(self, only: Collection[str] | None = None) -> dict[str, tuple[str, ...] | None]:
+        """What the results of each reachable step warn of and why a step is pending, each line led by the step ID.
+
+        None for a step with a result whose warnings are not known here. Nothing runs to find out, but a result still
+        on disk is read, so give `only` the steps you need.
+        """
+        found: dict[str, tuple[str, ...] | None] = {}
+        for id, fingerprint in self.reachable:
+            if only is not None and id not in only:
+                continue
+            said, before = self.store.warned(fingerprint), found.get(id, ())
+            known = None if said is None or before is None else (*before, *(f"{id}: {line}" for line in said))
+            found[id] = None if known is None else tuple(dict.fromkeys(known))
+        for id, why in self.pending().items():
+            found[id] = (*(found.get(id) or ()), f"{id}: pending, the slot keeps its earlier value: {why}")
+        return found
 
     def plan(self) -> list[str]:
         """The steps that would run, found by fingerprint alone."""
@@ -667,9 +698,9 @@ class Evaluation:
         return self.mark(id).fingerprint
 
     def entry(self, id: str) -> Entry:
-        """What a step gives with live reads seeing the whole recipe, running whatever that needs."""
+        """What a step gives with live reads seeing the whole recipe."""
         index = self.index[id]
-        return self._drive(self._entries, self._run, (index, self._horizon(index, len(self.steps) - 1)))  # type: ignore[no-any-return]
+        return self.result((index, self._horizon(index, len(self.steps) - 1)))
 
     def value(self, slot: str, cut: int | None = None) -> Value | None:
         """The value in a slot after its steps up to `cut` (every step when None), live reads seeing the whole recipe.
@@ -683,8 +714,7 @@ class Evaluation:
         read: Read | None = self._drive(self._marks, self._visit, key)
         if read is None:
             return None
-        entry: Entry = self._drive(self._entries, self._run, (read.step, read.horizon))
-        return entry.outputs[read.output]
+        return self.result((read.step, read.horizon)).outputs[read.output]
 
     def _uncached_dag(
         self, finals: Mapping[str, Read | None]
@@ -826,7 +856,7 @@ class Evaluation:
             result = raw_results[node]
             result, report = result if isinstance(result, tuple) else (result, None)
             outputs = check_outputs(step, result)
-            entry = self.store.cache[mark.fingerprint] = Entry(outputs, report)
+            entry = self.store.put(mark.fingerprint, Entry(outputs, report))
             for alias in same_fp[mark.fingerprint]:
                 self._entries[alias] = entry
             wave_records.append((order_rank[node], step.id, report))

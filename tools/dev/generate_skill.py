@@ -115,6 +115,12 @@ def render_skill() -> str:
             "(keyword-only `kind`, `source`, `author`, `license`); `kata.save` and `kata.open` persist a "
             "`Character` with content-fingerprinted caching."
         ),
+        (
+            "- **Read the warnings**: `Character.warnings` lists what every step of the recipe noticed, also after "
+            "later edits, cache hits and `kata.open`. A change tells its new ones once as `kata.StepWarning`, and "
+            "`kata.compare(a, b)` gives `warnings_added` and `warnings_removed`. Read them before handing work over; "
+            "whether one matters is yours to judge from the picture."
+        ),
         "- **Discover in one call**: inspect APIs, filtered summaries, or full parameter specs from live code:",
         "",
         "```python",
@@ -150,7 +156,8 @@ def render_skill() -> str:
         ),
         (
             "| Inspect surface continuity | "
-            "`kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` |"
+            "`kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` "
+            "(both show the form itself; add `'normals': 'stored'` to inspect the stored normals) |"
         ),
         (
             "| Inspect signed curvature heatmap | "

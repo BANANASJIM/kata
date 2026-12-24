@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
+import sys
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kata.core import algorithm, asset, evaluate, events, standard, value
 from kata.core import receipt as receipts
-from kata.core.error import Refused
+from kata.core.error import Refused, StepWarning
 from kata.core.recipe import Recipe, Step, Use
 from kata.core.store import Entry, Store
 from kata.core.store import refs as store_refs
@@ -22,6 +26,8 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from kata.core.algorithm import Algorithm
+
+_PACKAGE = f"{Path(__file__).parents[1]}{os.sep}"
 
 type StepSpec = (
     Step | tuple[Algorithm, str | Mapping[str, str]] | tuple[Algorithm, str | Mapping[str, str], Mapping[str, Any]]
@@ -229,6 +235,20 @@ def _prepare_parameter(given: Any) -> Any:
     return given
 
 
+def _tell(change: receipts.Receipt) -> None:
+    """Warn the caller of what a change newly warns of."""
+    if not (news := change.news()):
+        return
+    frame = sys._getframe()  # noqa: SLF001
+    while frame.f_back is not None and frame.f_code.co_filename.startswith(_PACKAGE):
+        frame = frame.f_back
+    message = "\n  ".join(["a change brought step warnings; Character.warnings lists all there are", *news])
+    # Every change is news. `warnings.warn` would show the same words from the same line only once.
+    warnings.warn_explicit(
+        message, StepWarning, frame.f_code.co_filename, frame.f_lineno, frame.f_globals.get("__name__")
+    )
+
+
 @dataclass(frozen=True, eq=False)
 class Character:
     """Immutable character holding a recipe, store, Library and receipt; every edit returns a new Character.
@@ -308,7 +328,9 @@ class Character:
     ) -> Character:
         self._require_editable(op)
         if not events.has_listeners():
-            return self._evaluate(changed, store=store)
+            result = self._evaluate(changed, store=store)
+            _tell(result.receipt)
+            return result
         token = object()
         events.emit("change.started", {"token": token, "op": op, "args": dict(summary or {}), "before": self})
         try:
@@ -317,17 +339,31 @@ class Character:
             events.emit("change.ended", {"token": token, "error": error})
             raise
         events.emit("change.ended", {"token": token, "after": result})
+        _tell(result.receipt)
         return result
+
+    def _receipt_since(self, before: Character, ran: Mapping[str, Any]) -> receipts.Receipt:
+        was, now = before._evaluation, self._evaluation
+        moved = {step for step, _ in was.reachable.keys() ^ now.reachable.keys()}
+        pending = now.pending()
+        # A submitted result takes the place of another under the same fingerprint.
+        kept, held = before.store.kept, self.store.kept
+        replaced = {step for step, mark in now.reachable if kept.get(mark) is not held.get(mark)}
+        told = {*moved, *replaced, *was.pending(), *pending}
+        return receipts.compare(
+            before.values,
+            self.values,
+            recomputed=tuple(ran),
+            pending=tuple(pending),
+            reports={step: report for step, report in ran.items() if report is not None},
+            warnings=(was.warnings(told), now.warnings(told)),
+            moved=moved,
+        )
 
     def _evaluate(self, changed: Recipe, *, store: Store | None = None) -> Character:
         made = replace(self, recipe=changed, store=self.store if store is None else store, upto=None)
-        after, evaluation = made.values, made._evaluation  # noqa: SLF001
-        ran = evaluation.executed
-        reports = {step: report for step, report in ran.items() if report is not None}
-        report = receipts.compare(
-            self.values, after, recomputed=tuple(ran), pending=evaluation.pending(), reports=reports
-        )
-        object.__setattr__(made, "receipt", report)
+        _ = made.values
+        object.__setattr__(made, "receipt", made._receipt_since(self, dict(made._evaluation.executed)))  # noqa: SLF001
         return made
 
     def plan(self, changed: Recipe) -> list[str]:
@@ -666,7 +702,7 @@ class Character:
             raise Refused(message)
         fingerprint = self._evaluation.fingerprint(id)
         kept = {**self.store.kept, fingerprint: self._evaluation.entry(id)}
-        new_store = Store(self.store.arrays, kept, self.store.cache)
+        new_store = replace(self.store, kept=kept)
         return self._commit(
             self.recipe.revise(id, freeze=fingerprint), store=new_store, op="freeze", summary={"id": id}
         )
@@ -693,7 +729,7 @@ class Character:
         given = evaluate.check_outputs(step, outputs, source="submit received")
         fingerprint = self._evaluation.fingerprint(id)
         kept = {**self.store.kept, fingerprint: Entry(given)}
-        new_store = Store(self.store.arrays, kept, self.store.cache)
+        new_store = replace(self.store, kept=kept)
         return self._commit(self.recipe, store=new_store, op="submit", summary={"id": id})
 
     def writers(self, slot: str) -> list[str]:
@@ -716,18 +752,26 @@ class Character:
         """Every non-None reachable step report in recipe order, keyed by step id (skipping pending steps)."""
         _ = self.values
         evaluation = self._evaluation
-        reachable = evaluation.reachable_fingerprints()
-        out: dict[str, dict[str, Any]] = {}
-        for step in self.steps:
-            mark = evaluation.mark(step.id)
-            if mark.pending or (step.freeze and mark.fingerprint not in self.store.kept):
-                continue
-            if mark.fingerprint not in reachable:
-                continue
-            found = evaluation.entry(step.id).report
-            if found is not None:
-                out[step.id] = dict(found)
-        return out
+        found = {
+            id: evaluation.result(node).report
+            for (id, fingerprint), node in evaluation.reachable.items()
+            if not evaluation.lost(id, fingerprint)
+        }
+        return {id: dict(report) for id, report in found.items() if report is not None}
+
+    @cached_property
+    def warnings(self) -> tuple[str, ...]:
+        """Every warning the steps of this recipe give, and why any is pending, each led by its step ID.
+
+        The same whether the results were just computed, came from a cache or were read back by `kata.open`. A warning
+        tells what an algorithm noticed; whether it matters is yours to judge. `receipt` tells what one change added.
+        """
+        _ = self.values
+        evaluation = self._evaluation
+        for (id, fingerprint), node in evaluation.reachable.items():
+            if self.store.warned(fingerprint) is None and not evaluation.lost(id, fingerprint):
+                evaluation.result(node)
+        return tuple(line for lines in evaluation.warnings().values() for line in lines or ())
 
     def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
         """The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order."""

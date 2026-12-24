@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import shading, source, surface
+from kata.algorithms import mesh, shading, source, surface
 from tests.core import toy
 
 pytestmark = pytest.mark.gpu
@@ -1741,3 +1741,103 @@ def test_render_refuses_a_material_written_without_material_set(toon: dict[str, 
     values = {"panel": _quad(material="material/m"), "material/m": kata.Data({"kata_toon": toon})}
     with pytest.raises(ValueError, match=match):
         kata.render(values, size=(8, 8))
+
+
+_BUMP_CAM = {"position": [0.8, 0.6, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 2.2}
+
+
+def _bump(*, normals: bool = True) -> kata.Geometry:
+    """A sheet with a nose-like bump whose stored normals all say it is flat, as on a game face."""
+    axis = np.linspace(-1.0, 1.0, 21)
+    rows = [[[x, y, 0.4 * np.exp(-((x**2 + y**2) / 0.05))] for x in axis] for y in axis]
+    sheet: kata.Geometry = surface.subd_evaluate(surface.subd_cage(rows), level=1)[0]
+    flat = np.tile(np.array([[0.0, 0.0, 1.0]], dtype=np.float32), (len(sheet.corner["point"]), 1))
+    return sheet.replace(corner={"normal": flat}) if normals else sheet
+
+
+def _color(values: dict[str, Any], **look: Any) -> np.ndarray[Any, np.dtype[np.int16]]:  # noqa: ANN401
+    picture = kata.render(values, _BUMP_CAM, look=look, size=(160, 160))
+    return picture.images["color"].pixels[..., :3].astype(np.int16)
+
+
+@pytest.mark.parametrize("shader", ["clay", "matcap", "zebra", "polygroup"])
+def test_shape_shaders_show_a_form_the_stored_normals_hide(shader: str) -> None:
+    lying, honest = {"face": _bump()}, {"face": _bump(normals=False)}
+    shown = _color(lying, shader=shader)
+    stored = _color(lying, shader=shader, normals="stored")
+    assert np.abs(shown - stored).max() > 40
+    # Limit normals and normals worked out from the limit points draw the same picture.
+    truth = _color(honest, shader=shader, normals="stored")
+    assert np.mean(np.abs(shown - truth).max(axis=-1) > 12) < 0.01
+    np.testing.assert_array_equal(shown, _color(honest, shader=shader))
+
+    picture = kata.render(lying, _BUMP_CAM, look={"shader": shader}, size=(32, 32))
+    assert "normals" not in picture.look.value
+    assert any("stored" in line for line in picture.report.value["defaults"])
+    again = kata.render(lying, _BUMP_CAM, look=picture.look, size=(32, 32))
+    np.testing.assert_array_equal(again.images["color"].pixels, picture.images["color"].pixels)
+    other = kata.render(lying, _BUMP_CAM, look={"shader": shader, "normals": "stored"}, size=(32, 32))
+    _same_measurements(picture, other)
+
+
+def test_a_reused_look_carries_normals_only_when_they_were_given() -> None:
+    lying = {"face": _bump()}
+    shape, finished = _color(lying, shader="clay"), _color(lying)
+    for look, wanted in (({}, shape), ({"normals": "stored"}, _color(lying, shader="clay", normals="stored"))):
+        first = kata.render(lying, _BUMP_CAM, look=look, size=(160, 160))
+        np.testing.assert_array_equal(_color(lying, **{**first.look.value, "shader": "clay"}), wanted)
+    clay = kata.render(lying, _BUMP_CAM, look={"shader": "clay"}, size=(160, 160))
+    np.testing.assert_array_equal(_color(lying, **{**clay.look.value, "shader": "hybrid"}), finished)
+
+
+def test_a_part_wound_inside_out_looks_wrong_and_is_named() -> None:
+    right = _bump(normals=False)
+    corner = {
+        name: rows.reshape(-1, 4, *rows.shape[1:])[:, ::-1].reshape(rows.shape) for name, rows in right.corner.items()
+    }
+    wrong = right.replace(corner=corner)
+    assert np.mean(_color({"face": right}, shader="clay")) - np.mean(_color({"face": wrong}, shader="clay")) > 10
+    np.testing.assert_allclose(
+        _color({"face": wrong}, shader="clay"), _color({"face": wrong}, shader="clay", normals="stored"), atol=12
+    )
+
+    def told(geometry: kata.Geometry) -> list[str]:
+        picture = kata.render({"face": geometry}, _BUMP_CAM, look={"shader": "clay"}, size=(32, 32))
+        return [line for line in picture.report.value["warnings"] if "wound against" in line]
+
+    assert told(wrong) == ["face: its faces are wound against its stored normals, so it is lit from inside"]
+    assert told(right) == told(_bump()) == []
+    # Two sheets back to back that share their normals, as hair cards do, are not inside out.
+    split = len(right.face["size"]) // 2
+    mixed = {name: np.concatenate([right.corner[name][: 4 * split], corner[name][4 * split :]]) for name in corner}
+    assert told(right.replace(corner=mixed)) == []
+
+
+def test_the_finished_look_keeps_stored_and_proxy_normals() -> None:
+    lying = _bump()
+    np.testing.assert_array_equal(_color({"face": lying}), _color({"face": lying}, normals="stored"))
+    assert np.abs(_color({"face": lying}) - _color({"face": lying}, normals="shape")).max() > 40
+
+    up = np.tile(np.array([[0.0, 1.0, 0.0]], dtype=np.float32), (len(lying.corner["point"]), 1))
+    proxied = {"hair": lying.replace(corner={"shading_normal": up})}
+    assert np.abs(_color(proxied, shader="clay", normals="stored") - _color(proxied, shader="clay")).max() > 40
+    assert np.abs(_color(proxied) - _color(proxied, normals="shape")).max() > 40
+
+
+def test_shape_normals_keep_hard_edges_and_cross_uv_and_part_seams() -> None:
+    box = shading.recompute_normals(_box(), angle_deg=30.0)
+    np.testing.assert_array_equal(
+        _color({"box": box}, shader="clay"), _color({"box": box}, shader="clay", normals="stored")
+    )
+    assert np.abs(_color({"box": box}, shader="clay") - _color({"box": _box()}, shader="clay")).max() > 20
+
+    # The same smooth sheet whole, with its points split at a UV seam, and as two parts.
+    whole = _bump(normals=False)
+    centre = whole.point["position"][whole.corner["point"].reshape(-1, 4)].mean(axis=1)
+    left = centre[:, 0] < 0
+    uv = np.repeat(left, 4)[:, None] * np.ones((1, 2), dtype=np.float32)
+    ids = whole.face["id"]
+    parts = {side: mesh.extract_faces(whole, faces=ids[mask])[0] for side, mask in (("left", left), ("right", ~left))}
+    drawn = _color({"face": whole}, shader="clay")
+    np.testing.assert_array_equal(_color({"face": whole.replace(corner={"uv": uv})}, shader="clay"), drawn)
+    assert np.quantile(np.abs(_color(parts, shader="clay") - drawn), 0.995) <= 1

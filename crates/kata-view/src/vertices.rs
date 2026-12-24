@@ -19,6 +19,8 @@ pub type Vertex = [f32; 28];
 struct Columns<'a> {
     uvs: Option<&'a [[f32; 2]]>,
     uv1: Option<&'a Attribute>,
+    /// Normals that stand in for the mesh's own when shading.
+    given: Option<&'a Column<[f32; 3]>>,
     shading_normal: Option<&'a Attribute>,
     outline_normal: Option<&'a Attribute>,
     outline_width: Option<&'a Attribute>,
@@ -31,12 +33,13 @@ struct Columns<'a> {
 }
 
 impl<'a> Columns<'a> {
-    fn new(part: &Shown<'a>, extrude: bool) -> Self {
+    fn new(part: &Shown<'a>, given: Option<&'a Column<[f32; 3]>>, extrude: bool) -> Self {
         let mesh = part.mesh;
         let outline_normal = mesh.vertex_column("outline_normal");
         Self {
             uvs: mesh.uvs.as_deref(),
             uv1: mesh.vertex_column("uv1"),
+            given,
             shading_normal: mesh.vertex_column("shading_normal"),
             outline_normal,
             outline_width: mesh.vertex_column("outline_width"),
@@ -52,7 +55,9 @@ impl<'a> Columns<'a> {
         let [x, y, z] = pos;
         let [nx, ny, nz] = norm;
         let [u0, v0] = self.uvs.map_or([0.; 2], |uv| uv[idx]);
-        let [ax, ay, az] = row(self.shading_normal, idx).unwrap_or(norm);
+        let [ax, ay, az] = self
+            .given
+            .map_or_else(|| row(self.shading_normal, idx).unwrap_or(norm), |given| given[idx]);
         let [dx, dy, dz] =
             row(self.outline_normal, idx).unwrap_or_else(|| self.smooth.as_ref().map_or(norm, |s| s[idx]));
         let [width] = row(self.outline_width, idx).unwrap_or([1.]);
@@ -70,17 +75,23 @@ impl<'a> Columns<'a> {
     }
 }
 
-pub fn append(out: &mut Vec<Vertex>, part: &Shown, extrude: bool) {
-    let columns = Columns::new(part, extrude);
+pub fn append(out: &mut Vec<Vertex>, part: &Shown, normals: Option<&Column<[f32; 3]>>, extrude: bool) {
+    let columns = Columns::new(part, normals, extrude);
     for (i, (&p, &n)) in part.points.iter().zip(part.normals.iter()).enumerate() {
         out.push(columns.vertex(p, n, i, None));
     }
 }
 
 /// Emit unshared triangle vertices with per-triangle diagnostic colors while preserving original vertex normals.
-pub fn append_colored_triangles(out: &mut Vec<Vertex>, indices: &mut Vec<u32>, part: &Shown, extrude: bool) {
+pub fn append_colored_triangles(
+    out: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+    part: &Shown,
+    normals: Option<&Column<[f32; 3]>>,
+    extrude: bool,
+) {
     let mesh = part.mesh;
-    let columns = Columns::new(part, extrude);
+    let columns = Columns::new(part, normals, extrude);
     let mut local = 0u32;
     let mut emit = |tri_idx: usize| {
         let color = part.triangle_colors[tri_idx];

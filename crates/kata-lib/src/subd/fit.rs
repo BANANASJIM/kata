@@ -22,7 +22,6 @@ use super::{
 use crate::project::{Projector, gpu::Batch};
 pub(super) use regularize::fair_strips;
 use regularize::regularizers;
-use report::crossings;
 
 const AUTO_GPU_PROBES: usize = 16_384;
 
@@ -606,11 +605,9 @@ pub fn fit(mesh: &Mesh, target: &Mesh, settings: &Settings) -> Result<(Mesh, Val
     result.positions = cage.column.iter().map(|&i| float(x[i])).collect();
     result.normals = Some(crate::mesh::vertex_normals(&result.positions, &result.indices));
     let after = goal.audit(&final_grid, &x, target, settings.maps)?;
-    let samples: Vec<_> = final_grid.surface.positions(&x).into_iter().map(float).collect();
-    let checks = json!({"cage":crossings(&result.positions,&result.indices),"surface":crossings(&samples,&final_grid.surface.triangles()?)});
 
     Ok((
         result,
-        json!({"level":level,"separation":separation,"crossings":checks,"before":before,"history":history,"after":after}),
+        json!({"level":level,"separation":separation,"before":before,"history":history,"after":after}),
     ))
 }

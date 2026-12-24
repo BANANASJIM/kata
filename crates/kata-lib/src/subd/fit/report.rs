@@ -74,12 +74,3 @@ impl Goal<'_> {
         report
     }
 }
-
-pub(super) fn crossings(positions: &[[f32; 3]], indices: &[[u32; 3]]) -> Value {
-    use crate::intersect::{self_intersecting_faces, surface};
-    let Some(s) = surface(positions, indices) else {
-        return Value::Null;
-    };
-    let pairs = self_intersecting_faces(&s, 0.).crossing;
-    json!({"count":pairs.len(),"first":pairs.first()})
-}
