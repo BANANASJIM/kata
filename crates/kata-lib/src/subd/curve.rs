@@ -316,7 +316,7 @@ pub fn fit(
         free[0] = DMat3::ZERO;
         free[end] = DMat3::ZERO;
     }
-    let delta = solve::step(&terms, &free, &poles, super::Settings::default().cg_iterations);
+    let delta = solve::step(&terms, &free, &poles, solve::ITERATIONS);
     for ((name, point), dx) in curve.order.iter().zip(&mut poles).zip(delta) {
         *point += dx;
         curve.controls.insert(name.clone(), point.to_array());

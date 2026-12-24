@@ -5,6 +5,9 @@ use glam::{DMat3, DVec3};
 
 use super::{Row, apply};
 
+/// Enough for the small, well held solves of lofts, curves and local smoothing. A fit to curves needs far more.
+pub(super) const ITERATIONS: usize = 60;
+
 pub(super) struct Term<'a> {
     pub row: &'a Row,
     pub metric: DMat3,

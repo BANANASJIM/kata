@@ -385,7 +385,7 @@ impl Patch {
         identify(&mut mesh, &self.columns, &self.rows);
         tag_curve_regions(&mut mesh, &self.form, &self.columns, &self.rows, closed)?;
         if self.space == Space::Limit {
-            let (cage, error) = super::interpolate(&mut mesh, super::Settings::default().cg_iterations, points.len())?;
+            let (cage, error) = super::interpolate(&mut mesh, super::solve::ITERATIONS, points.len())?;
             mesh.positions = cage.into();
             report["inverse_max_mm"] = json!(error * f64::from(kata_model::MM_PER_M));
         }
