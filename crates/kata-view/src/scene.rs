@@ -139,7 +139,7 @@ impl<'a> Scene<'a> {
     }
 
     /// Per part shown, its normals by `kata_model::shape_normals`.
-    pub fn shape_normals(&self, hard_edge_deg: f32) -> Vec<Column<[f32; 3]>> {
+    pub fn shape_normals(&self, hard_edge_deg: f32) -> Vec<kata_model::ShapeNormals> {
         let meshes: Vec<kata_model::Shaded> = self
             .shown
             .iter()

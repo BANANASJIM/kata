@@ -125,13 +125,25 @@ pub fn smooth_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3
 /// One mesh as `shape_normals` reads it: points, triangles and the mesh's own normal per point.
 pub type Shaded<'a> = (&'a [[f32; 3]], &'a [[u32; 3]], &'a [[f32; 3]]);
 
+/// What `shape_normals` finds for one mesh.
+pub struct ShapeNormals {
+    pub normals: Column<[f32; 3]>,
+    /// The faces as a whole are wound against the mesh's own normals.
+    pub against: bool,
+}
+
+/// Mean cosine to a mesh's own normals under which it is wound inside out. Two sheets back to back that share their
+/// normals, as hair cards do, come to about 0.
+const AGAINST: f32 = -0.5;
+
 /// Area-weighted unit normals of the shape the points form, over several meshes at once.
 ///
 /// Faces that meet at a position blend where the meshes' own normals there are within `hard_edge_deg` of each other:
 /// hard edges stay hard, and points split only for a UV seam or between two meshes stay smooth. A point without a face
-/// area keeps its own.
+/// area keeps its own. A mesh wound against its own normals as a whole keeps their side, so that a renderer, which goes
+/// by the winding, lights it from inside and the fault shows.
 #[must_use]
-pub fn shape_normals(meshes: &[Shaded<'_>], hard_edge_deg: f32) -> Vec<Column<[f32; 3]>> {
+pub fn shape_normals(meshes: &[Shaded<'_>], hard_edge_deg: f32) -> Vec<ShapeNormals> {
     let alike = hard_edge_deg.to_radians().cos();
     let mut at: HashMap<[u32; 3], Vec<(Vec3, usize)>> = HashMap::new();
     let mut count = 0;
@@ -164,10 +176,26 @@ pub fn shape_normals(meshes: &[Shaded<'_>], hard_edge_deg: f32) -> Vec<Column<[f
         .iter()
         .zip(&groups)
         .map(|(&(_, _, normals), group_of)| {
-            let shaped = group_of.iter().zip(normals);
-            shaped
-                .map(|(&group, &own)| sums[group].try_normalize().map_or(own, |n| n.to_array()))
-                .collect()
+            let mut shaped: Vec<Vec3> = group_of
+                .iter()
+                .zip(normals)
+                .map(|(&group, &own)| sums[group].try_normalize().unwrap_or_else(|| Vec3::from(own)))
+                .collect();
+            let over: f32 = shaped
+                .iter()
+                .zip(normals)
+                .map(|(n, &own)| n.dot(own.into()) - AGAINST)
+                .sum();
+            let against = over < 0.0;
+            if against {
+                for n in &mut shaped {
+                    *n = -*n;
+                }
+            }
+            ShapeNormals {
+                normals: shaped.into_iter().map(|n| n.to_array()).collect(),
+                against,
+            }
         })
         .collect()
 }

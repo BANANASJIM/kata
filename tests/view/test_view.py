@@ -1772,12 +1772,45 @@ def test_shape_shaders_show_a_form_the_stored_normals_hide(shader: str) -> None:
     np.testing.assert_array_equal(shown, _color(honest, shader=shader))
 
     picture = kata.render(lying, _BUMP_CAM, look={"shader": shader}, size=(32, 32))
-    assert picture.look.value["normals"] == "shape"
+    assert "normals" not in picture.look.value
     assert any("stored" in line for line in picture.report.value["defaults"])
     again = kata.render(lying, _BUMP_CAM, look=picture.look, size=(32, 32))
     np.testing.assert_array_equal(again.images["color"].pixels, picture.images["color"].pixels)
     other = kata.render(lying, _BUMP_CAM, look={"shader": shader, "normals": "stored"}, size=(32, 32))
     _same_measurements(picture, other)
+
+
+def test_a_reused_look_carries_normals_only_when_they_were_given() -> None:
+    lying = {"face": _bump()}
+    shape, finished = _color(lying, shader="clay"), _color(lying)
+    for look, wanted in (({}, shape), ({"normals": "stored"}, _color(lying, shader="clay", normals="stored"))):
+        first = kata.render(lying, _BUMP_CAM, look=look, size=(160, 160))
+        np.testing.assert_array_equal(_color(lying, **{**first.look.value, "shader": "clay"}), wanted)
+    clay = kata.render(lying, _BUMP_CAM, look={"shader": "clay"}, size=(160, 160))
+    np.testing.assert_array_equal(_color(lying, **{**clay.look.value, "shader": "hybrid"}), finished)
+
+
+def test_a_part_wound_inside_out_looks_wrong_and_is_named() -> None:
+    right = _bump(normals=False)
+    corner = {
+        name: rows.reshape(-1, 4, *rows.shape[1:])[:, ::-1].reshape(rows.shape) for name, rows in right.corner.items()
+    }
+    wrong = right.replace(corner=corner)
+    assert np.mean(_color({"face": right}, shader="clay")) - np.mean(_color({"face": wrong}, shader="clay")) > 10
+    np.testing.assert_allclose(
+        _color({"face": wrong}, shader="clay"), _color({"face": wrong}, shader="clay", normals="stored"), atol=12
+    )
+
+    def told(geometry: kata.Geometry) -> list[str]:
+        picture = kata.render({"face": geometry}, _BUMP_CAM, look={"shader": "clay"}, size=(32, 32))
+        return [line for line in picture.report.value["warnings"] if "wound against" in line]
+
+    assert told(wrong) == ["face: its faces are wound against its stored normals, so it is lit from inside"]
+    assert told(right) == told(_bump()) == []
+    # Two sheets back to back that share their normals, as hair cards do, are not inside out.
+    split = len(right.face["size"]) // 2
+    mixed = {name: np.concatenate([right.corner[name][: 4 * split], corner[name][4 * split :]]) for name in corner}
+    assert told(right.replace(corner=mixed)) == []
 
 
 def test_the_finished_look_keeps_stored_and_proxy_normals() -> None:

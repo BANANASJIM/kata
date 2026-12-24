@@ -37,6 +37,7 @@ struct Look {
 #[derive(Serialize)]
 struct EffectiveLook<'a> {
     shader: &'a ShadingChoice,
+    #[serde(skip_serializing_if = "Option::is_none")]
     normals: Option<Normals>,
     lighting: &'a LightingChoice,
     msaa: bool,

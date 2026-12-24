@@ -477,11 +477,11 @@ def render(
     `look["lighting"]` presets: `"studio"` (default) and `"character"`.
     `look["normals"]` says what is shaded. `"shape"`, the default of `"clay"`, `"matcap"`, `"zebra"` and
     `"polygroup"`, works normals out from the points and keeps the hard edges the mesh has, so the picture shows the
-    form that is there. `"stored"`, the default of every other shader, takes `corner["shading_normal"]`, else
-    `corner["normal"]`: the finished look, in which the smoothed normals of a game face hide its nose and mouth. Ask
-    `"clay"` or `"matcap"` for `"stored"` to inspect proxy or edited normals.
-    Materials under `material/<name>` (`Data`) and textures under `image/<name>` (`Image`) in `values` are
-    collected automatically and can be overridden in `look`.
+    form that is there. A part whose faces are all wound inside out is lit from inside and named in the report's
+    `warnings`. Single reversed faces do not show: look for those with `"stored"`, the default of every other shader,
+    which takes `corner["shading_normal"]`, else `corner["normal"]`. That is the finished look, in which the smoothed
+    normals of a game face hide its nose and mouth. Ask `"clay"` or `"matcap"` for it to inspect proxy or edited
+    normals. An earlier `picture.look` holds `normals` only if it was given, so another shader brings its own.
     """
     values = _resolve_values(values)
     camera_data = camera.value if isinstance(camera, Data) else camera

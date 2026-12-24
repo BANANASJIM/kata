@@ -210,6 +210,19 @@ fn collect_defaults(scene: &Scene, camera: &Camera, given: &Camera, options: &Op
     defaults
 }
 
+/// Every part whose faces turn away from its own normals.
+fn inside_out<'a>(scene: &Scene, shaped: impl Iterator<Item = &'a kata_model::ShapeNormals>) -> Vec<String> {
+    let against = scene.shown.iter().zip(shaped).filter(|(_, shape)| shape.against);
+    against
+        .map(|(part, _)| {
+            format!(
+                "{}: its faces are wound against its stored normals, so it is lit from inside",
+                part.name
+            )
+        })
+        .collect()
+}
+
 fn render_core(
     scenes: (&Scene, &Scene),
     prepared: material::Prepared,
@@ -228,6 +241,8 @@ fn render_core(
         .as_ref()
         .map_or_else(|| Program::builtin(&options.shading.program), Program::choose)?;
     let normals = recipe.normals.unwrap_or(program.manifest.normals);
+    let shaped = (normals == Normals::Shape).then(|| scene.shape_normals(options.shading.hard_edge_deg));
+    let mut warnings = inside_out(scene, shaped.iter().flatten());
     let view = gpu::View {
         camera: &camera,
         lit: &lit,
@@ -238,7 +253,7 @@ fn render_core(
         program,
         size,
         matrix: camera.drawing(scene.shown.iter().flat_map(|part| part.points.iter().copied())),
-        normals: (normals == Normals::Shape).then(|| scene.shape_normals(options.shading.hard_edge_deg)),
+        normals: shaped.map(|parts| parts.into_iter().map(|part| part.normals).collect()),
     };
 
     let materials = &prepared.materials;
@@ -255,6 +270,12 @@ fn render_core(
             program.manifest.name
         ));
     }
+    warnings.extend(drawn.fallback.iter().map(|why| {
+        format!(
+            "drawn on the software adapter {} because the GPU was not available: {why}",
+            drawn.adapter.name
+        )
+    }));
     let color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
 
@@ -283,10 +304,7 @@ fn render_core(
     let depth = pick::depths(&camera, size, scene, &id, options.shading.curve_width);
     Ok(Output {
         missing: prepared.missing.into_iter().collect(),
-        recipe: Recipe {
-            normals: Some(normals),
-            ..recipe.clone()
-        },
+        recipe: recipe.clone(),
         options: options.clone(),
         size,
         camera,
@@ -303,16 +321,7 @@ fn render_core(
         losses,
         unseen,
         defaults,
-        warnings: drawn
-            .fallback
-            .iter()
-            .map(|why| {
-                format!(
-                    "drawn on the software adapter {} because the GPU was not available: {why}",
-                    drawn.adapter.name
-                )
-            })
-            .collect(),
+        warnings,
         adapter: drawn.adapter,
         color,
         linear: drawn.linear,
