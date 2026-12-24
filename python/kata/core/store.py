@@ -270,7 +270,9 @@ class Store:
         return entry
 
     def warned(self, fingerprint: str) -> tuple[str, ...] | None:
-        """What the result under a fingerprint warned of; None when the store never held it."""
+        """What the result under a fingerprint warned of; None when that is not known here."""
+        if (kept := self.kept.get(fingerprint)) is not None:
+            return _warned(kept)
         if fingerprint not in self.warnings and (entry := self.entry(fingerprint)) is not None:
             self.warnings[fingerprint] = _warned(entry)
         return self.warnings.get(fingerprint)

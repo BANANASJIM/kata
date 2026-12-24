@@ -100,10 +100,84 @@ def test_a_change_tells_its_new_warnings_once_and_points_at_the_caller(tmp_path:
     assert again.receipt.warnings_added == ("weld: seam a",)
 
 
+def test_every_change_tells_its_warnings_under_the_default_filters(tmp_path: Path) -> None:
+    c = _part(tmp_path)
+    with warnings.catch_warnings(record=True) as told:
+        warnings.resetwarnings()
+        warnings.simplefilter("default")
+        for _ in range(3):
+            c.apply(doubtful, "M", id="weld", doubts=["seam a"])
+    assert [item.lineno for item in told] == [told[0].lineno] * 3
+    assert {item.filename for item in told} == {__file__}
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter("always")
+        warnings.filterwarnings("ignore", module=__name__.replace(".", r"\."))
+        c.apply(doubtful, "M", id="weld", doubts=["seam a"])
+    assert told == []
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(kata.StepWarning):
+            c.apply(doubtful, "M", id="weld", doubts=["seam a"])
+
+
+def _reopened_without_the_old_result(folder: Path) -> kata.Character:
+    c = _part(folder)
+    c = kata.Character(c.library, c.recipe, Store(cache=LruCache(max_entries=1)))
+    c = _quiet(c, doubtful, "M", id="weld", doubts=["seam a"])
+    c = c.apply(toy.shift, "M", id="nudge", delta=1)
+    kata.save(c, folder / "saved")
+    return kata.open(folder / "saved", c.library)
+
+
+def test_a_warning_is_not_called_new_when_the_old_ones_are_not_known(tmp_path: Path) -> None:
+    c = _reopened_without_the_old_result(tmp_path)
+    with pytest.warns(kata.StepWarning, match="new or not: weld: seam a"):
+        redone = c.revise("weld", bulk=1)
+    assert redone.receipt.warnings == redone.receipt.warnings_unsure == ("weld: seam a",)
+    assert redone.receipt.warnings_added == redone.receipt.warnings_removed == ()
+    assert "new or not: weld: seam a" in repr(redone.receipt)
+
+
+def test_undoing_to_a_cached_result_runs_nothing(tmp_path: Path) -> None:
+    c = _reopened_without_the_old_result(tmp_path)
+    with pytest.warns(kata.StepWarning):
+        redone = c.revise("weld", bulk=1)
+    toy.CALLS.clear()
+    with pytest.warns(kata.StepWarning, match="without their warnings"):
+        undone = redone.changed(c.recipe)
+    assert toy.CALLS == []
+    assert undone.receipt.recomputed == ()
+    assert undone.receipt.warnings_removed == ()
+    assert undone.warnings == ("weld: seam a",)
+
+
+def test_a_submitted_result_takes_the_warnings_of_the_one_it_replaces(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), doubtful, "M", id="weld", doubts=["seam a"])
+    given = c.submit("weld", toy.points(3, 4))
+    assert given.warnings == ()
+    assert given.receipt.warnings_removed == ("weld: seam a",)
+    assert c.warnings == ("weld: seam a",)
+    kata.save(given, tmp_path / "saved")
+    assert kata.open(tmp_path / "saved", c.library).warnings == ()
+
+
+def test_a_step_frozen_to_a_result_the_store_lacks_does_not_break_the_reading(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), doubtful, "M", id="weld", doubts=["seam a"])
+    c = c.apply(toy.shift, "M", id="nudge", delta=1)
+    borrowed = c.changed(c.freeze("weld").recipe)
+    assert borrowed.reports == {}
+    assert borrowed.warnings == ("weld: seam a",)
+    fingerprint = borrowed.steps[1].freeze
+    assert fingerprint is not None
+    c.store.warnings.clear()
+    del c.store.cache[fingerprint]
+    assert kata.Character(c.library, borrowed.recipe, c.store).warnings == ()
+
+
 def test_the_notice_is_short_and_can_be_turned_off(tmp_path: Path) -> None:
     c = _part(tmp_path)
     many = [f"fold {i} " + "x" * 5000 for i in range(1000)]
-    with pytest.warns(kata.StepWarning, match="1000 new warnings") as told:
+    with pytest.warns(kata.StepWarning, match="new: weld: fold 0") as told:
         loud = c.apply(doubtful, "M", id="weld", doubts=many)
     assert len(told) == 1
     assert len(str(told[0].message)) < 3000
@@ -154,3 +228,5 @@ def test_printing_a_receipt_puts_warnings_first_and_stays_short(tmp_path: Path) 
     assert lines[1:3] == ["  new: weld: seam a", "  gone: fit: stretch 0"]
     plain = c.remove("fit").remove("a_rather_long_step_name_0").receipt
     assert repr(plain).splitlines()[1:] == ["  removed: 1 slot: copy/0"]
+    shifted = _part(tmp_path / "moved").apply(toy.shift, "M", id="nudge", delta=0.25)
+    assert "  changed: 1 slot: M (point/position by up to 0.25)" in repr(shifted.receipt).splitlines()

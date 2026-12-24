@@ -652,21 +652,23 @@ class Evaluation:
     def reachable_fingerprints(self) -> set[str]:
         return {fingerprint for _, fingerprint in self.reachable}
 
-    def warnings(self, only: Collection[str] | None = None, *, run: bool = True) -> tuple[str, ...]:
-        """What the results of the steps, or of `only` those, warn of, then why any step is pending, led by step IDs.
+    def lost(self, id: str, fingerprint: str) -> bool:
+        """Whether a step is frozen to a result that is not in the store, so nothing can tell its report."""
+        return self.steps[self.index[id]].freeze is not None and fingerprint not in self.store.kept
 
-        A result nobody remembers is worked out again, or passed over when `run` is False.
+    def warnings(self) -> dict[str, tuple[str, ...] | None]:
+        """What the results of each reachable step warn of and why a step is pending, each line led by the step ID.
+
+        None for a step with a result whose warnings are not known here. Nothing runs to find out.
         """
-        found: dict[str, None] = {}
-        for (id, fingerprint), node in self.reachable.items():
-            if only is not None and id not in only:
-                continue
-            if run and self.store.warned(fingerprint) is None:
-                self.result(node)
-            found |= dict.fromkeys(f"{id}: {said}" for said in self.store.warned(fingerprint) or ())
-        why = self.pending().items()
-        found |= dict.fromkeys(f"{id}: pending, the slot keeps its earlier value: {reason}" for id, reason in why)
-        return tuple(found)
+        found: dict[str, tuple[str, ...] | None] = {}
+        for id, fingerprint in self.reachable:
+            said, before = self.store.warned(fingerprint), found.get(id, ())
+            known = None if said is None or before is None else (*before, *(f"{id}: {line}" for line in said))
+            found[id] = None if known is None else tuple(dict.fromkeys(known))
+        for id, why in self.pending().items():
+            found[id] = (*(found.get(id) or ()), f"{id}: pending, the slot keeps its earlier value: {why}")
+        return found
 
     def plan(self) -> list[str]:
         """The steps that would run, found by fingerprint alone."""

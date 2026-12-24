@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
+import sys
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -25,7 +27,7 @@ if TYPE_CHECKING:
 
     from kata.core.algorithm import Algorithm
 
-_PACKAGE = str(Path(__file__).parents[1])
+_PACKAGE = f"{Path(__file__).parents[1]}{os.sep}"
 
 type StepSpec = (
     Step | tuple[Algorithm, str | Mapping[str, str]] | tuple[Algorithm, str | Mapping[str, str], Mapping[str, Any]]
@@ -235,10 +237,16 @@ def _prepare_parameter(given: Any) -> Any:
 
 def _tell(change: receipts.Receipt) -> None:
     """Warn the caller of what a change newly warns of."""
-    if added := change.warnings_added:
-        count = f"{receipts.counted(len(added), 'new warning')}; Character.warnings lists all there are"
-        message = "\n  ".join([count, *receipts.outline(added)])
-        warnings.warn(message, StepWarning, skip_file_prefixes=(_PACKAGE,))
+    if not (news := change.news()):
+        return
+    frame = sys._getframe()  # noqa: SLF001
+    while frame.f_back is not None and frame.f_code.co_filename.startswith(_PACKAGE):
+        frame = frame.f_back
+    message = "\n  ".join(["a change brought step warnings; Character.warnings lists all there are", *news])
+    # Every change is news. `warnings.warn` would show the same words from the same line only once.
+    warnings.warn_explicit(
+        message, StepWarning, frame.f_code.co_filename, frame.f_lineno, frame.f_globals.get("__name__")
+    )
 
 
 @dataclass(frozen=True, eq=False)
@@ -343,7 +351,8 @@ class Character:
             recomputed=tuple(ran),
             pending=tuple(now.pending()),
             reports={step: report for step, report in ran.items() if report is not None},
-            warnings=(was.warnings(moved, run=False), now.warnings(moved)),
+            warnings=(was.warnings(), now.warnings()),
+            moved=moved,
         )
 
     def _evaluate(self, changed: Recipe, *, store: Store | None = None) -> Character:
@@ -738,7 +747,11 @@ class Character:
         """Every non-None reachable step report in recipe order, keyed by step id (skipping pending steps)."""
         _ = self.values
         evaluation = self._evaluation
-        found = {id: evaluation.result(node).report for (id, _), node in evaluation.reachable.items()}
+        found = {
+            id: evaluation.result(node).report
+            for (id, fingerprint), node in evaluation.reachable.items()
+            if not evaluation.lost(id, fingerprint)
+        }
         return {id: dict(report) for id, report in found.items() if report is not None}
 
     @cached_property
@@ -749,7 +762,11 @@ class Character:
         tells what an algorithm noticed; whether it matters is yours to judge. `receipt` tells what one change added.
         """
         _ = self.values
-        return self._evaluation.warnings()
+        evaluation = self._evaluation
+        for (id, fingerprint), node in evaluation.reachable.items():
+            if self.store.warned(fingerprint) is None and not evaluation.lost(id, fingerprint):
+                evaluation.result(node)
+        return tuple(line for lines in evaluation.warnings().values() for line in lines or ())
 
     def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
         """The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order."""
