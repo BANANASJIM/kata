@@ -11,6 +11,7 @@ mod uniforms;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use kata_model::Column;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use context::{Context, with_context};
@@ -52,6 +53,8 @@ pub struct View<'a> {
     pub outline: Option<crate::OutlineScale>,
     pub shadows: &'a crate::Shadows,
     pub msaa: bool,
+    /// Per part of the scene before batches, the normals to shade by in place of the mesh's own.
+    pub normals: Option<Vec<Column<[f32; 3]>>>,
 }
 
 pub fn draw(
@@ -111,7 +114,7 @@ fn draw_with(
     let needs_extrude = commands
         .iter()
         .any(|d| matches!(d.pipeline, PipelineKey::Shader(key) if key.vertex == VertexEntry::Extrude));
-    let (vertices, indices, draws) = geometry(device, scene, needs_extrude, options.shading.curve_width);
+    let (vertices, indices, draws) = geometry(device, scene, view, needs_extrude, options.shading.curve_width);
     let attachment = |format| {
         device.create_texture(&texture_descriptor(
             size,
@@ -188,6 +191,7 @@ fn attachment_view(
 fn geometry(
     device: &wgpu::Device,
     scene: &Scene,
+    view: &View,
     extrude: bool,
     default_curve_width: f32,
 ) -> (wgpu::Buffer, wgpu::Buffer, Vec<(Range<u32>, i32)>) {
@@ -196,6 +200,7 @@ fn geometry(
     let mut draws = Vec::new();
     let mut offsets = BTreeMap::new();
     for part in &scene.shown {
+        let normals = view.normals.as_ref().map(|normals| &normals[part.original]);
         if part.is_curves() {
             let base_vertex = i32::try_from(vertices.len()).expect("vertices fit");
             let first = u32::try_from(indices.len()).expect("indices fit");
@@ -204,12 +209,12 @@ fn geometry(
         } else if !part.triangle_colors.is_empty() {
             let base_vertex = i32::try_from(vertices.len()).expect("vertices fit");
             let first = u32::try_from(indices.len()).expect("indices fit");
-            vertices::append_colored_triangles(&mut vertices, &mut indices, part, extrude);
+            vertices::append_colored_triangles(&mut vertices, &mut indices, part, normals, extrude);
             draws.push((first..u32::try_from(indices.len()).expect("indices fit"), base_vertex));
         } else {
             let base_vertex = *offsets.entry(part.original).or_insert_with(|| {
                 let offset = i32::try_from(vertices.len()).expect("vertices fit");
-                vertices::append(&mut vertices, part, extrude);
+                vertices::append(&mut vertices, part, normals, extrude);
                 offset
             });
             let first = u32::try_from(indices.len()).expect("indices fit");

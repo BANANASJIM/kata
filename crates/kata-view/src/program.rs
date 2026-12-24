@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::Error;
 use crate::material::{BlendMode, ChannelType, CompareOp, Component, Encoding, Sampling, StencilKey, StencilOp};
+use crate::recipe::Normals;
 use generation::{fragments, host, prelude};
 use validation::check;
 
@@ -86,6 +87,9 @@ pub struct Manifest {
     pub passes: Vec<Pass>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raw: bool,
+    /// The normals the program draws with unless the look says otherwise.
+    #[serde(default)]
+    pub normals: Normals,
     /// Let the surface entry move a cutout or a translucent texel with its colour.
     #[serde(default, rename = "displacedAlpha", skip_serializing_if = "std::ops::Not::not")]
     pub displaced_alpha: bool,

@@ -14,6 +14,17 @@ pub enum OutlineUnit {
     WorldMm,
 }
 
+/// Which normals shade a mesh.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Normals {
+    /// The mesh's own: `shading_normal`, else `normal`. They can hide the shape, as smoothed game faces do.
+    #[default]
+    Stored,
+    /// Worked out from the points, with the mesh's own hard edges.
+    Shape,
+}
+
 /// How a character is drawn, whatever the camera.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -26,6 +37,9 @@ pub struct Recipe {
     /// None is `options.shading.program`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<ShadingChoice>,
+    /// None is what the shading program asks for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub normals: Option<Normals>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lighting: Option<LightingChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -190,6 +204,8 @@ pub struct Shading {
     pub background: [f32; 3],
     /// Opacity a BLEND texel needs for the geometry pass (ID, normal, depth) to see it.
     pub blend_pick: f32,
+    /// Normals further apart than this at one position are a hard edge to `Normals::Shape`.
+    pub hard_edge_deg: f32,
     /// Fallback world width in metres for faceless edge-curve ribbons without `curve_width`.
     #[serde(default = "default_curve_width")]
     pub curve_width: f32,

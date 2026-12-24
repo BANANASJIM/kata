@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 use kata_model::{Attribute, ColorSpace, Column, Mesh};
 use kata_view::{
-    Backend, Error as ViewError, Frames, LightingChoice, Options, OutlineScale, Output, PartInput, Present, Recipe,
-    SceneInput, ShadingChoice, Shadows, TextureData, png_rgba,
+    Backend, Error as ViewError, Frames, LightingChoice, Normals, Options, OutlineScale, Output, PartInput, Present,
+    Recipe, SceneInput, ShadingChoice, Shadows, TextureData, png_rgba,
 };
 use numpy::PyReadonlyArrayDyn;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -22,6 +22,7 @@ struct Look {
     only: Option<Vec<String>>,
     hide: Vec<String>,
     shader: Option<ShadingChoice>,
+    normals: Option<Normals>,
     lighting: Option<LightingChoice>,
     outline: Option<OutlineScale>,
     shadows: Option<Shadows>,
@@ -36,6 +37,7 @@ struct Look {
 #[derive(Serialize)]
 struct EffectiveLook<'a> {
     shader: &'a ShadingChoice,
+    normals: Option<Normals>,
     lighting: &'a LightingChoice,
     msaa: bool,
     shadows: &'a Shadows,
@@ -284,6 +286,7 @@ fn pack_output<'py>(
         .unwrap_or_else(|| LightingChoice::Named(options.shading.lighting.clone()));
     let effective_look = EffectiveLook {
         shader: &shader,
+        normals: recipe.normals,
         lighting: &lighting,
         msaa: recipe.msaa,
         shadows: &recipe.shadows,
@@ -363,6 +366,7 @@ pub(super) fn kernel_render<'py>(
         hide: look.hide,
         only: look.only,
         shading: look.shader,
+        normals: look.normals,
         lighting: look.lighting,
         outline: look.outline,
         msaa: look.msaa,

@@ -28,8 +28,8 @@ pub use program::{
     ProgramValue, Reads, ShadingChoice, VertexMode, builtins,
 };
 pub use recipe::{
-    Aim, Backend, Bloom, Glow, Light, Lighting, LightingChoice, MAX_SHADOW_LAYERS, Options, OutlineScale, OutlineUnit,
-    Present, Recipe, Rim, Shading, ShadowLayer, Shadows,
+    Aim, Backend, Bloom, Glow, Light, Lighting, LightingChoice, MAX_SHADOW_LAYERS, Normals, Options, OutlineScale,
+    OutlineUnit, Present, Recipe, Rim, Shading, ShadowLayer, Shadows,
 };
 
 pub use image::png_rgba;
@@ -227,6 +227,7 @@ fn render_core(
         .shading
         .as_ref()
         .map_or_else(|| Program::builtin(&options.shading.program), Program::choose)?;
+    let normals = recipe.normals.unwrap_or(program.manifest.normals);
     let view = gpu::View {
         camera: &camera,
         lit: &lit,
@@ -237,6 +238,7 @@ fn render_core(
         program,
         size,
         matrix: camera.drawing(scene.shown.iter().flat_map(|part| part.points.iter().copied())),
+        normals: (normals == Normals::Shape).then(|| scene.shape_normals(options.shading.hard_edge_deg)),
     };
 
     let materials = &prepared.materials;
@@ -247,6 +249,12 @@ fn render_core(
     }
     let mut defaults = frame_fallbacks(&view, materials);
     defaults.extend(collect_defaults(scene, &camera, given, options));
+    if recipe.normals.is_none() && normals == Normals::Shape {
+        defaults.push(format!(
+            "normals: {} shades the shape the points form; give normals \"stored\" to see the meshes' own",
+            program.manifest.name
+        ));
+    }
     let color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<String> = scene.shown.iter().map(|part| part.name.to_owned()).collect();
 
@@ -275,7 +283,10 @@ fn render_core(
     let depth = pick::depths(&camera, size, scene, &id, options.shading.curve_width);
     Ok(Output {
         missing: prepared.missing.into_iter().collect(),
-        recipe: recipe.clone(),
+        recipe: Recipe {
+            normals: Some(normals),
+            ..recipe.clone()
+        },
         options: options.clone(),
         size,
         camera,

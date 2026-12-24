@@ -457,8 +457,8 @@ def render(
     into camera-facing ribbons using `point["curve_width"]` (falling back to a default width recorded in
     `report.defaults`). `camera` is None (front view framing everything drawn), `[yaw, pitch]` in degrees, a
     direction vector, or camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding
-    any of `only`, `hide`, `shader`, `attribute`, `group_by`, `colormap`, `range`, `lighting`, `outline`, `shadows`,
-    `msaa`, `present`, `frames`, `base`, `background`, `backend`, `materials`, `images` and `assign`.
+    any of `only`, `hide`, `shader`, `normals`, `attribute`, `group_by`, `colormap`, `range`, `lighting`, `outline`,
+    `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`, `materials`, `images` and `assign`.
     `frames` maps any name but `"camera"` to the world `[right, up, forward]` axes of something posed, which must be
     unit length, perpendicular and right-handed (`right x up = forward`). A light, a shadow layer and a
     material's `kata_toon.reference_frame` refer to a frame by its name; `"camera"` is always there, with forward
@@ -475,6 +475,11 @@ def render(
     hybrid variants `"cel"`, `"pbr"`, `"mtoon"`, and `"debug.<channel>"` (`color`, `shadow`, `specular`, `matcap`,
     `rim`, `diffuse`, `outline`, `cast`, `subsurface`, `fuzz`, `ramp`, `coat`, `emitted`, `anisotropy`). Built-in
     `look["lighting"]` presets: `"studio"` (default) and `"character"`.
+    `look["normals"]` says what is shaded. `"shape"`, the default of `"clay"`, `"matcap"`, `"zebra"` and
+    `"polygroup"`, works normals out from the points and keeps the hard edges the mesh has, so the picture shows the
+    form that is there. `"stored"`, the default of every other shader, takes `corner["shading_normal"]`, else
+    `corner["normal"]`: the finished look, in which the smoothed normals of a game face hide its nose and mouth. Ask
+    `"clay"` or `"matcap"` for `"stored"` to inspect proxy or edited normals.
     Materials under `material/<name>` (`Data`) and textures under `image/<name>` (`Image`) in `values` are
     collected automatically and can be overridden in `look`.
     """

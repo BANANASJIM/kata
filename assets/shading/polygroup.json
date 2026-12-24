@@ -2,6 +2,7 @@
   "abi": "kata.shading/1",
   "name": "polygroup",
   "source": "polygroup.wgsl",
+  "normals": "shape",
   "params": {
     "hemi_low": {"type": "f32", "default": 0.72},
     "hemi_high": {"type": "f32", "default": 1.08}
