@@ -820,3 +820,416 @@ def test_periodic_loft_guides_symmetry_fairness_ids_and_errors() -> None:
     bad_miss["front"]["controls"] = bad_miss_controls
     with pytest.raises(ValueError, match="misses section"):
         surface.surface_loft(bad_miss, sections, columns=cols, rows=rows, guides=guides)
+
+
+def test_loft_and_sweep_edge_regions_survive_subd_evaluate() -> None:
+    # 1. Open loft with sections and a guide -> subd_evaluate(level=2).
+    open_curves = {
+        "bot": _line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        "mid_sec": _line([0.0, 0.5, 0.1], [1.0, 0.5, 0.1]),
+        "top": _line([0.0, 1.0, 0.0], [1.0, 1.0, 0.0]),
+        "spine": {
+            "order": ["a", "b", "c"],
+            "controls": {"a": [0.5, 0.0, 0.0], "b": [0.5, 0.5, 0.1], "c": [0.5, 1.0, 0.0]},
+            "linear": False,
+        },
+    }
+    open_cage, _ = surface.surface_loft(
+        open_curves,
+        {"bot": 0.0, "mid_sec": 0.5, "top": 1.0},
+        columns=AXIS,
+        rows=AXIS,
+        guides={"spine": 0.5},
+        space="limit",
+    )
+    for name in ("bot", "mid_sec", "top", "spine"):
+        assert f"region/{name}" in open_cage.edge
+        assert open_cage.edge[f"region/{name}"].dtype == np.bool_
+        assert int(open_cage.edge[f"region/{name}"].sum()) == 4
+
+    open_view, open_info = surface.subd_evaluate(open_cage, level=2)
+    assert open_info["omitted_attributes"] == []
+    for name in ("bot", "mid_sec", "top", "spine"):
+        assert f"region/{name}" in open_view.edge
+        assert int(open_view.edge[f"region/{name}"].sum()) == 16
+        poly, closed = kata.core.selection.region_edge_polyline(open_view, name)
+        assert closed is False
+        assert poly.shape == (17, 3)
+
+    # 2. Periodic closed-section + guide network -> subd_evaluate(level=2).
+    guide_specs = [
+        ("front", 0.0, [0.0, 0.02, 0.0]),
+        ("left", 0.25, [0.015, 0.0, 0.0]),
+        ("back", 0.5, [0.0, -0.015, 0.0]),
+        ("right", 0.75, [-0.015, 0.0, 0.0]),
+        ("off_grid", 0.2, [0.005, 0.005, 0.0]),
+    ]
+    curves, sections, guides = _periodic_network(guide_specs)
+    cols = [i / 8 for i in range(8)]
+    rows = [i / 4 for i in range(5)]
+    per_cage, _ = surface.surface_loft(curves, sections, columns=cols, rows=rows, guides=guides, space="limit")
+    assert "region/off_grid" not in per_cage.edge
+    per_view, per_info = surface.subd_evaluate(per_cage, level=2)
+    assert per_info["omitted_attributes"] == []
+    for sec in ("bottom", "mid", "top"):
+        poly, closed = kata.core.selection.region_edge_polyline(per_view, sec)
+        assert closed is True
+        assert poly.shape == (8 * 4, 3)
+    for guide in ("front", "left", "back", "right"):
+        poly, closed = kata.core.selection.region_edge_polyline(per_view, guide)
+        assert closed is False
+        assert poly.shape == (4 * 4 + 1, 3)
+
+    # 3. Sweep tags v=0 profile and preserves through subd_evaluate(level=2), and shells cleanly even when named "rim".
+    sweep_curves = {"rail": _line([0, 0, 0], [0, 0, 1]), "rim": _line([-0.5, 0, 0], [0.5, 0, 0])}
+    sweep_cage, _ = surface.surface_sweep(sweep_curves, "rail", "rim", across=[1, 0, 0], columns=AXIS, rows=AXIS)
+    assert "region/rim" in sweep_cage.edge
+    assert "region/rail" not in sweep_cage.edge
+    sweep_view, sweep_info = surface.subd_evaluate(sweep_cage, level=2)
+    assert sweep_info["omitted_attributes"] == []
+    rim_poly, rim_closed = kata.core.selection.region_edge_polyline(sweep_view, "rim")
+    assert rim_closed is False
+    assert rim_poly.shape == (17, 3)
+
+    # Shelling a sweep cage with edge["region/rim"] preserves edge regions beside face regions.
+    shelled, shell_rep = surface.surface_shell(sweep_cage, thickness_m=0.05)
+    assert shell_rep["omitted_attributes"] == []
+    assert int(shelled.face["region/rim"].sum()) > 0
+    assert "region/rim" in shelled.edge
+    assert int(shelled.edge["region/rim"].sum()) > 0
+
+
+def test_subd_fit_and_measure_target_region_open_closed_symmetry_and_errors() -> None:
+    # Open curved symmetric loft target across X=0.
+    def arc(y: float, z_mid: float) -> dict[str, Any]:
+        return {
+            "order": ["l", "m", "r"],
+            "controls": {"l": [-0.5, y, 0.0], "m": [0.0, y, z_mid], "r": [0.5, y, 0.0]},
+            "linear": False,
+        }
+
+    open_curves = {"bot": arc(0.0, 0.04), "mid": arc(0.5, 0.08), "top": arc(1.0, 0.04)}
+    loft_cage, _ = surface.surface_loft(
+        open_curves, {"bot": 0.0, "mid": 0.5, "top": 1.0}, columns=AXIS, rows=AXIS, space="cage"
+    )
+    target, _ = surface.subd_evaluate(loft_cage, level=2)
+
+    # Flat symmetric Layer-2 cage starting below the curved target.
+    flat_rows = [[[x - 0.5, y, 0.0] for x in AXIS] for y in AXIS]
+    cage = surface.subd_cage(flat_rows)
+    ids = cage.point["id"].reshape(5, 5)
+
+    settings_region = MappingProxyType(
+        {
+            "backend": "cpu",
+            "stages": [
+                {"level": 1, "iterations": 12, "step_m": 0.02, "huber_m": 0.01, "bend": 0.001, "stretch": 0.0001},
+                {"level": 2, "iterations": 16, "step_m": 0.01, "huber_m": 0.005, "bend": 0.0, "stretch": 0.0},
+            ],
+            "curves": MappingProxyType(
+                {
+                    "mid_bar": MappingProxyType({"vertices": ids[2], "target_region": "mid", "weight": 12.0}),
+                    "top_bar": MappingProxyType({"vertices": ids[4], "target_region": "region/top", "weight": 12.0}),
+                }
+            ),
+        }
+    )
+    fitted, report = surface.subd_fit(cage, target, settings=settings_region)
+    assert report["after"]["curves"]["mid_bar"]["max_m"] < 5e-4
+    assert report["after"]["curves"]["top_bar"]["mean_m"] < 3e-4
+    assert report["after"]["curves"]["top_bar"]["max_m"] < 1e-3
+
+    # Reversing edge order and endpoint orientation in target.edge yields identical results.
+    rev_target = target.replace(
+        edge={
+            "point": target.edge["point"][::-1, ::-1],
+            **{k: v[::-1] for k, v in target.edge.items() if k != "point"},
+        }
+    )
+    fitted_rev, _ = surface.subd_fit(cage, rev_target, settings=settings_region)
+    np.testing.assert_allclose(fitted_rev.point["position"], fitted.point["position"], atol=1e-6)
+
+    # Exact bilateral symmetry across X=0 on a mirror-triangulated curved target (starting on the convex side
+    # so the closest point at the X=0 apex is unique).
+    us_sym = np.linspace(-0.5, 0.5, 17)
+    vs_sym = np.linspace(0.0, 1.0, 17)
+    sym_pts = np.array(
+        [[u, v, (0.04 + 0.04 * np.sin(np.pi * v)) * np.cos(np.pi * u)] for v in vs_sym for u in us_sym],
+        dtype=np.float32,
+    )
+    sym_tris: list[list[int]] = []
+    for r in range(16):
+        for c in range(16):
+            a, b, d, e = r * 17 + c, r * 17 + c + 1, (r + 1) * 17 + c + 1, (r + 1) * 17 + c
+            if c < 8:
+                sym_tris.extend([[a, b, d], [a, d, e]])
+            else:
+                sym_tris.extend([[a, b, e], [b, d, e]])
+    sym_edges = np.array(
+        [[8 * 17 + c, 8 * 17 + c + 1] for c in range(16)] + [[16 * 17 + c, 16 * 17 + c + 1] for c in range(16)],
+        dtype=np.uint32,
+    )
+    sym_target = kata.Geometry.polygons(sym_pts, sym_tris, 3).replace(
+        edge={
+            "point": sym_edges,
+            "region/mid": np.array([True] * 16 + [False] * 16),
+            "region/top": np.array([False] * 16 + [True] * 16),
+        }
+    )
+    convex_cage = surface.subd_cage([[[x - 0.5, y, 0.10] for x in AXIS] for y in AXIS])
+    convex_ids = convex_cage.point["id"].reshape(5, 5)
+    sym_settings = {
+        "backend": "cpu",
+        "stages": [
+            {
+                "level": 1,
+                "iterations": 12,
+                "step_m": 0.02,
+                "huber_m": 0.01,
+                "bend": 0.001,
+                "stretch": 0.0001,
+                "tangent": 1.0,
+            },
+            {
+                "level": 2,
+                "iterations": 16,
+                "step_m": 0.01,
+                "huber_m": 0.005,
+                "bend": 0.0,
+                "stretch": 0.0,
+                "tangent": 1.0,
+            },
+        ],
+        "curves": {
+            "mid_bar": {"vertices": convex_ids[2], "target_region": "mid", "weight": 12.0},
+            "top_bar": {"vertices": convex_ids[4], "target_region": "region/top", "weight": 12.0},
+        },
+    }
+    fitted_sym, _ = surface.subd_fit(convex_cage, sym_target, settings=sym_settings)
+    pos = fitted_sym.point["position"].reshape(5, 5, 3)
+    np.testing.assert_allclose(pos[:, 2, 0], 0.0, atol=1e-6)
+    np.testing.assert_allclose(pos[:, 0, 0], -pos[:, 4, 0], atol=1e-6)
+    np.testing.assert_allclose(pos[:, 0, 1:], pos[:, 4, 1:], atol=1e-6)
+    np.testing.assert_allclose(pos[:, 1, 0], -pos[:, 3, 0], atol=1e-6)
+    np.testing.assert_allclose(pos[:, 1, 1:], pos[:, 3, 1:], atol=1e-6)
+
+    # subd_measure accepts identical settings with target_region.
+    measured = surface.subd_measure(fitted, target, settings=settings_region, level=report["level"])
+    assert measured["curves"]["mid_bar"] == report["after"]["curves"]["mid_bar"]
+
+    # Literal points continue to work identically.
+    mid_poly, _ = kata.core.selection.region_edge_polyline(target, "mid")
+    top_poly, _ = kata.core.selection.region_edge_polyline(target, "top")
+    settings_literal = {
+        "backend": "cpu",
+        "stages": [
+            {"level": 1, "iterations": 12, "step_m": 0.02, "huber_m": 0.01, "bend": 0.001, "stretch": 0.0001},
+            {"level": 2, "iterations": 16, "step_m": 0.01, "huber_m": 0.005, "bend": 0.0, "stretch": 0.0},
+        ],
+        "curves": {
+            "mid_bar": {"vertices": ids[2], "points": mid_poly.tolist(), "weight": 12.0},
+            "top_bar": {"vertices": ids[4], "points": top_poly.tolist(), "weight": 12.0},
+        },
+    }
+    fitted_lit, _ = surface.subd_fit(cage, target, settings=settings_literal)
+    np.testing.assert_allclose(fitted.point["position"], fitted_lit.point["position"], atol=1e-6)
+
+
+def test_subd_fit_target_region_closed_loop_and_errors() -> None:
+    # Closed loop target_region on a periodic tube target.
+    p_curves, p_sections, p_guides = _periodic_network(
+        [("front", 0.0, [0.0, 0.02, 0.0]), ("back", 0.5, [0.0, -0.015, 0.0])]
+    )
+    cols = [i / 12 for i in range(12)]
+    rows = [i / 4 for i in range(5)]
+    p_loft, _ = surface.surface_loft(p_curves, p_sections, columns=cols, rows=rows, guides=p_guides, space="limit")
+    p_target, _ = surface.subd_evaluate(p_loft, level=2)
+    # Cylindrical Layer-2 cage with circular cross-sections fitted to elliptical/bulged target.
+    angles = np.linspace(0.0, 2.0 * np.pi, 12, endpoint=False)
+    cyl_rows = [[[0.08 * np.sin(a), 0.08 * np.cos(a), z] for a in angles] for z in np.linspace(0.0, 0.20, 5)]
+    cyl_cage = surface.subd_cage(cyl_rows, closed=True)
+    cyl_ids = cyl_cage.point["id"].reshape(5, 12)
+    mid_loop_ids = [*cyl_ids[2].tolist(), int(cyl_ids[2, 0])]
+    _, p_report = surface.subd_fit(
+        cyl_cage,
+        p_target,
+        settings={
+            "backend": "cpu",
+            "stages": [
+                {"level": 1, "iterations": 12, "step_m": 0.015, "huber_m": 0.01, "bend": 0.001, "stretch": 0.0001},
+                {"level": 2, "iterations": 12, "step_m": 0.01, "huber_m": 0.005, "bend": 0.0, "stretch": 0.0},
+            ],
+            "curves": {"mid_loop": {"vertices": mid_loop_ids, "target_region": "mid", "weight": 12.0}},
+        },
+    )
+    assert p_report["after"]["curves"]["mid_loop"]["mean_m"] < 3e-4
+    assert p_report["after"]["curves"]["mid_loop"]["max_m"] < 1e-3
+
+    # Error cases: unknown region, branched region, conflicting/missing spec, paired=True, invalid target.
+    mid_poly, _ = kata.core.selection.region_edge_polyline(p_target, "mid")
+    with pytest.raises(ValueError, match="no edge region 'nope'"):
+        surface.subd_fit(
+            cyl_cage, p_target, settings={"curves": {"c": {"vertices": mid_loop_ids, "target_region": "nope"}}}
+        )
+    branched_target = p_target.replace(
+        edge={"point": np.array([[0, 1], [1, 2], [1, 3]], dtype=np.uint32), "region/fork": np.array([True, True, True])}
+    )
+    with pytest.raises(ValueError, match="branched"):
+        surface.subd_fit(
+            cyl_cage,
+            branched_target,
+            settings={"curves": {"c": {"vertices": mid_loop_ids, "target_region": "fork"}}},
+        )
+    with pytest.raises(ValueError, match="not both"):
+        surface.subd_fit(
+            cyl_cage,
+            p_target,
+            settings={"curves": {"c": {"vertices": mid_loop_ids, "points": mid_poly.tolist(), "target_region": "mid"}}},
+        )
+    with pytest.raises(ValueError, match="one is required"):
+        surface.subd_fit(cyl_cage, p_target, settings={"curves": {"c": {"vertices": mid_loop_ids}}})
+    with pytest.raises(ValueError, match="paired=True"):
+        surface.subd_fit(
+            cyl_cage,
+            p_target,
+            settings={"curves": {"c": {"vertices": mid_loop_ids, "target_region": "mid", "paired": True}}},
+        )
+    with pytest.raises(TypeError, match="must be a bool"):
+        surface.subd_fit(
+            cyl_cage,
+            p_target,
+            settings={"curves": {"c": {"vertices": mid_loop_ids, "target_region": "mid", "paired": "yes"}}},
+        )
+    with pytest.raises(TypeError, match="must be a bool"):
+        surface.subd_fit(
+            cyl_cage,
+            p_target,
+            settings={"curves": {"c": {"vertices": mid_loop_ids, "points": mid_poly.tolist(), "paired": 1}}},
+        )
+    with pytest.raises(TypeError, match="target must be a Geometry"):
+        surface.subd_fit(
+            cyl_cage,
+            None,
+            settings={"curves": {"c": {"vertices": mid_loop_ids, "target_region": "mid"}}},
+        )
+
+
+def test_two_layer_live_target_region_pipeline(tmp_path: Path) -> None:
+    """End-to-end 2-layer recipe: editing a Layer-1 curve propagates to Layer-2 via Live(target) with zero literals."""
+    from kata.algorithms import deform  # noqa: PLC0415
+
+    def make_curves(mid_bulge: float) -> dict[str, Any]:
+        return _periodic_network(
+            [
+                ("front", 0.0, [0.0, mid_bulge, 0.0]),
+                ("left", 0.25, [0.015, 0.0, 0.0]),
+                ("back", 0.5, [0.0, -0.015, 0.0]),
+                ("right", 0.75, [-0.015, 0.0, 0.0]),
+            ]
+        )[0]
+
+    _, sections, guides = _periodic_network(
+        [
+            ("front", 0.0, [0.0, 0.015, 0.0]),
+            ("left", 0.25, [0.015, 0.0, 0.0]),
+            ("back", 0.5, [0.0, -0.015, 0.0]),
+            ("right", 0.75, [-0.015, 0.0, 0.0]),
+        ]
+    )
+    cols = [i / 12 for i in range(12)]
+    rows = [i / 4 for i in range(5)]
+
+    # Layer-2 base cage: uniform circular cylinder, knowing only region names ("mid", "front"), zero target coords.
+    angles = np.linspace(0.0, 2.0 * np.pi, 12, endpoint=False)
+    cyl_rows = [[[0.08 * np.sin(a), 0.08 * np.cos(a), z] for a in angles] for z in np.linspace(0.0, 0.20, 5)]
+    base_cage = surface.subd_cage(cyl_rows, closed=True)
+    cage_ids = base_cage.point["id"].reshape(5, 12)
+    mid_ring_ids = cage_ids[2].tolist()
+    mid_ring_closed = [*mid_ring_ids, int(cage_ids[2, 0])]
+    front_col_ids = cage_ids[:, 0].tolist()
+
+    lib = kata.Library(tmp_path)
+    ch = (
+        kata.Character(lib)
+        .apply(
+            surface.surface_loft,
+            "shape/part/cage",
+            id="loft",
+            curves=make_curves(0.015),
+            sections=sections,
+            guides=guides,
+            columns=cols,
+            rows=rows,
+            space="limit",
+        )
+        .apply(surface.subd_evaluate, "shape/part/surface", id="eval", cage="shape/part/cage", level=2)
+        .apply(surface.subd_cage, "topology/part", id="topo_init", rows=cyl_rows, closed=True)
+        .apply(
+            deform.surface_relax,
+            "topology/part",
+            id="topo_relax",
+            target=kata.Live("shape/part/surface"),
+            iterations=10,
+            step=0.4,
+            mode="equalize",
+            slides=[{"ids": mid_ring_ids, "target_region": "mid"}],
+        )
+        .apply(
+            surface.subd_fit,
+            "topology/part",
+            id="topo_fit",
+            target=kata.Live("shape/part/surface"),
+            settings={
+                "backend": "cpu",
+                "stages": [
+                    {"level": 1, "iterations": 12, "step_m": 0.015, "huber_m": 0.01, "bend": 0.001, "stretch": 0.0001},
+                    {"level": 2, "iterations": 12, "step_m": 0.01, "huber_m": 0.005, "bend": 0.0, "stretch": 0.0},
+                ],
+                "curves": {
+                    "mid_ring": {"vertices": mid_ring_closed, "target_region": "mid", "weight": 12.0},
+                    "front_guide": {"vertices": front_col_ids, "target_region": "front", "weight": 12.0},
+                },
+            },
+        )
+    )
+
+    before_topo = ch["topology/part"]
+    before_surf = ch["shape/part/surface"]
+    assert isinstance(before_topo, kata.Geometry)
+    assert isinstance(before_surf, kata.Geometry)
+    before_front_y = float(before_topo.point["position"].reshape(5, 12, 3)[1, 0, 1])
+
+    # Edit the Layer-1 front guide bulge (+2.5 cm) and revise ONLY the Layer-1 loft step.
+    edited = ch.revise("loft", curves=make_curves(0.040))
+    assert "eval" in edited.receipt.recomputed
+    assert "topo_relax" in edited.receipt.recomputed
+    assert "topo_fit" in edited.receipt.recomputed
+
+    after_topo = edited["topology/part"]
+    after_surf = edited["shape/part/surface"]
+    assert isinstance(after_topo, kata.Geometry)
+    assert isinstance(after_surf, kata.Geometry)
+
+    # Stable IDs remain 100% invariant across the Layer-1 edit.
+    np.testing.assert_array_equal(after_topo.point["id"], before_topo.point["id"])
+    np.testing.assert_array_equal(after_topo.face["id"], before_topo.face["id"])
+
+    # Layer-2 automatically tracked the edited Layer-1 front guide and stayed on both named curves.
+    after_front_y = float(after_topo.point["position"].reshape(5, 12, 3)[1, 0, 1])
+    assert after_front_y - before_front_y > 0.015
+    audit = surface.subd_measure(
+        after_topo,
+        after_surf,
+        settings={
+            "backend": "cpu",
+            "curves": {
+                "mid_ring": {"vertices": mid_ring_closed, "target_region": "mid"},
+                "front_guide": {"vertices": front_col_ids, "target_region": "front"},
+            },
+        },
+        level=2,
+    )
+    assert audit["curves"]["mid_ring"]["mean_m"] < 5e-4
+    assert audit["curves"]["mid_ring"]["max_m"] < 1.5e-3
+    assert audit["curves"]["front_guide"]["mean_m"] < 5e-4
+    assert audit["curves"]["front_guide"]["max_m"] < 1.5e-3

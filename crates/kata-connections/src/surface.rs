@@ -9,8 +9,33 @@ use kata_lib::mesh::{position_remap, vertex_normals};
 use kata_lib::panels::face_range;
 use kata_lib::project::clearance_shifts;
 use kata_lib::subd::{self, offset};
-use kata_model::{Attribute, Carry, Level, Mesh, Values};
+use kata_model::{Attribute, Carry, Level, Mesh, Values, bare_name, insert_column};
 use serde_json::{Value, json};
+
+fn filter_omitted(mesh: &Mesh, dropped: Vec<String>) -> Vec<String> {
+    let has_derived_edge_index = mesh
+        .column(Level::Edge, "point")
+        .is_some_and(|attr| attr.carry == Carry::Derive);
+    let has_edge_data = mesh
+        .attributes
+        .iter()
+        .any(|(key, attr)| attr.level == Level::Edge && bare_name(key, attr.level) != "point");
+    if !has_derived_edge_index || !has_edge_data {
+        return dropped;
+    }
+    let mut removed = false;
+    dropped
+        .into_iter()
+        .filter(|entry| {
+            if !removed && entry == "attributes.point (Derive)" {
+                removed = true;
+                false
+            } else {
+                true
+            }
+        })
+        .collect()
+}
 
 /// Evaluates a Catmull-Clark subdivision cage at `level` and resamples all attributes onto the limit mesh.
 pub fn subd_evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<(Mesh, Value), String> {
@@ -40,7 +65,7 @@ pub fn subd_evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<(Mesh
     view.normals = Some(vertex_normals(&view.positions, &view.indices));
 
     let mut info = eval.basis.point_info(mesh, derivatives);
-    info["omitted_attributes"] = json!(sampled.dropped);
+    info["omitted_attributes"] = json!(filter_omitted(mesh, sampled.dropped));
     Ok((view, info))
 }
 
@@ -65,7 +90,7 @@ pub fn surface_shell(
         return Err("shell thickness_m must be finite and positive".into());
     }
     for label in ["front", "lining", "rim"] {
-        if front.regions.contains_key(label) || front.attributes.contains_key(&format!("region/{label}")) {
+        if front.regions.contains_key(label) || front.column(Level::Face, &format!("region/{label}")).is_some() {
             return Err(format!("shell needs a free region named {label}"));
         }
     }
@@ -103,8 +128,9 @@ pub fn surface_shell(
     ] {
         let mut mask = vec![0_i32; total_polys];
         mask[poly_begin..poly_end].fill(1);
-        mesh.attributes.insert(
-            format!("region/{label}"),
+        insert_column(
+            &mut mesh.attributes,
+            &format!("region/{label}"),
             Attribute {
                 level: Level::Face,
                 carry: Carry::Majority,
@@ -117,7 +143,7 @@ pub fn surface_shell(
     }
     subd::validate_cage(&mesh)?;
     let mut report = offset::offset_report(front, &back, &offsets, &mesh)?;
-    report["omitted_attributes"] = json!(sampled.dropped);
+    report["omitted_attributes"] = json!(filter_omitted(front, sampled.dropped));
     report["limit"] = offset::limit_thickness(&mesh)?;
     Ok((mesh, report))
 }
@@ -353,9 +379,10 @@ pub fn surface_curvature(mesh: &Mesh) -> Result<SurfaceCurvature, String> {
 }
 
 #[cfg(test)]
-mod curvature_tests {
-    use super::surface_curvature;
-    use kata_model::Mesh;
+mod tests {
+    use super::{subd_evaluate, surface_curvature, surface_shell};
+    use kata_lib::subd::patch::Patch;
+    use kata_model::{Level, Mesh, Values};
 
     #[test]
     fn rejects_out_of_bounds_face_vertex_index() {
@@ -366,5 +393,77 @@ mod curvature_tests {
         };
         let err = surface_curvature(&mesh).expect_err("out-of-bounds index must return Err");
         assert!(err.contains("99"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn subd_evaluate_preserves_edge_regions_across_splits() {
+        let patch: Patch = serde_json::from_value(serde_json::json!({
+            "kind": "loft",
+            "curves": {
+                "bot": {"order": ["a", "b"], "controls": {"a": [0.0, 0.0, 0.0], "b": [1.0, 0.0, 0.0]}, "linear": true},
+                "top": {"order": ["a", "b"], "controls": {"a": [0.0, 1.0, 0.0], "b": [1.0, 1.0, 0.0]}, "linear": true},
+                "mid": {"order": ["a", "b"], "controls": {"a": [0.5, 0.0, 0.0], "b": [0.5, 1.0, 0.0]}, "linear": true},
+            },
+            "sections": {"bot": 0.0, "top": 1.0},
+            "guides": {"mid": 0.5},
+            "columns": [0.0, 0.5, 1.0],
+            "rows": [0.0, 0.5, 1.0],
+            "ruled": true,
+        }))
+        .expect("patch json");
+        let (cage, _) = patch.build().expect("loft build");
+        for level in [1_u32, 2_u32] {
+            let (view, info) = subd_evaluate(&cage, level, false).expect("subd_evaluate");
+            assert_eq!(info["omitted_attributes"], serde_json::json!([]));
+            let expected_edges = 2_usize * (1_usize << level);
+            for name in ["bot", "top", "mid"] {
+                let attr = view
+                    .column(Level::Edge, &format!("region/{name}"))
+                    .unwrap_or_else(|| panic!("missing refined edge region/{name} at level {level}"));
+                let edges = attr.edges.as_ref().expect("refined edges");
+                assert_eq!(edges.len(), expected_edges);
+                let Values::I32(vals) = &attr.values else {
+                    panic!("edge region values must be i32");
+                };
+                assert!(vals.iter().all(|&v| v == 1));
+            }
+        }
+    }
+
+    #[test]
+    fn surface_shell_preserves_edge_regions_named_front_or_rim() {
+        let loft_patch: Patch = serde_json::from_value(serde_json::json!({
+            "kind": "loft",
+            "curves": {
+                "front": {"order": ["a", "b"], "controls": {"a": [0.0, 0.0, 0.0], "b": [1.0, 0.0, 0.0]}, "linear": true},
+                "rim": {"order": ["a", "b"], "controls": {"a": [0.0, 1.0, 0.0], "b": [1.0, 1.0, 0.0]}, "linear": true},
+            },
+            "sections": {"front": 0.0, "rim": 1.0},
+            "columns": [0.0, 0.5, 1.0],
+            "rows": [0.0, 0.5, 1.0],
+            "ruled": true,
+        }))
+        .expect("loft json");
+        let (cage, _) = loft_patch.build().expect("loft build");
+        assert!(cage.column(Level::Edge, "region/front").is_some());
+        assert!(cage.column(Level::Edge, "region/rim").is_some());
+
+        let (shell, report) = surface_shell(&cage, 0.05, None, None).expect("shell with edge region/front and rim");
+        assert_eq!(report["omitted_attributes"], serde_json::json!([]));
+        for label in ["front", "lining", "rim"] {
+            assert!(
+                shell.column(Level::Face, &format!("region/{label}")).is_some(),
+                "missing face region/{label}"
+            );
+        }
+        for edge_label in ["front", "rim"] {
+            let edge_attr = shell
+                .column(Level::Edge, &format!("region/{edge_label}"))
+                .unwrap_or_else(|| panic!("shell overwrote edge region/{edge_label}"));
+            assert!(
+                !edge_attr.edges.as_ref().expect("edges").is_empty(),
+                "empty edge region/{edge_label}"
+            );
+        }
     }
 }

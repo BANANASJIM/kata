@@ -9,10 +9,12 @@ pub use address::{anchor, lining, locate};
 
 use super::curve::{Curve, Path};
 use glam::DVec3;
-use kata_model::{Mesh, element_id};
+use kata_model::{Attribute, Carry, Level, Mesh, Values, element_id, insert_column};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+
+const STATION_MATCH_TOL: f64 = 1e-12;
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -166,6 +168,116 @@ pub fn identify(mesh: &mut Mesh, columns: &[f64], rows: &[f64]) {
     mesh.face_ids = Some(faces.into());
 }
 
+fn normalize_curve_region_name(name: &str) -> Result<&str, String> {
+    let clean = name.strip_prefix("region/").unwrap_or(name);
+    if clean.is_empty() {
+        return Err(format!("curve name {name:?} normalizes to an empty edge region name"));
+    }
+    Ok(clean)
+}
+
+fn validate_curve_region_names(form: &Form) -> Result<(), String> {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    let names: Vec<&str> = match form {
+        Form::Loft { sections, guides, .. } => sections.keys().chain(guides.keys()).map(String::as_str).collect(),
+        Form::Sweep { profile, .. } => vec![profile.as_str()],
+    };
+    for name in names {
+        let clean = normalize_curve_region_name(name)?;
+        if let Some(prev) = seen.insert(clean, name) {
+            return Err(format!(
+                "curves {prev:?} and {name:?} collide on edge region {clean:?}; use distinct names"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn tag_curve_regions(
+    mesh: &mut Mesh,
+    form: &Form,
+    columns: &[f64],
+    rows: &[f64],
+    closed: [bool; 2],
+) -> Result<(), String> {
+    let ids = mesh.point_keys();
+    let n_cols = columns.len();
+    let n_rows = rows.len();
+    let row_edges = |r: usize| -> BTreeSet<[u64; 2]> {
+        let count = n_cols - usize::from(!closed[0]);
+        (0..count)
+            .map(|c| {
+                let a = ids[r * n_cols + c];
+                let b = ids[r * n_cols + (c + 1) % n_cols];
+                [a.min(b), a.max(b)]
+            })
+            .collect()
+    };
+    let col_edges = |c: usize| -> BTreeSet<[u64; 2]> {
+        let count = n_rows - usize::from(!closed[1]);
+        (0..count)
+            .map(|r| {
+                let a = ids[r * n_cols + c];
+                let b = ids[((r + 1) % n_rows) * n_cols + c];
+                [a.min(b), a.max(b)]
+            })
+            .collect()
+    };
+
+    let mut regions: BTreeMap<String, (String, BTreeSet<[u64; 2]>)> = BTreeMap::new();
+    let mut add_region = |raw: &str, edges: BTreeSet<[u64; 2]>| -> Result<(), String> {
+        let clean = normalize_curve_region_name(raw)?.to_owned();
+        match regions.entry(clean) {
+            Entry::Vacant(slot) => {
+                slot.insert((raw.to_owned(), edges));
+                Ok(())
+            }
+            Entry::Occupied(slot) => Err(format!(
+                "curves {:?} and {raw:?} collide on edge region {:?}; use distinct names",
+                slot.get().0,
+                slot.key()
+            )),
+        }
+    };
+    match form {
+        Form::Loft { sections, guides, .. } => {
+            for (name, &v_station) in sections {
+                if let Some(r) = rows.iter().position(|&v| (v - v_station).abs() <= STATION_MATCH_TOL) {
+                    add_region(name, row_edges(r))?;
+                }
+            }
+            for (name, &u_station) in guides {
+                if let Some(c) = columns.iter().position(|&u| (u - u_station).abs() <= STATION_MATCH_TOL) {
+                    add_region(name, col_edges(c))?;
+                }
+            }
+        }
+        Form::Sweep { profile, .. } => {
+            add_region(profile, row_edges(0))?;
+        }
+    }
+
+    for (name, (_, edge_set)) in regions {
+        if edge_set.is_empty() {
+            continue;
+        }
+        let edges: Vec<[u64; 2]> = edge_set.into_iter().collect();
+        let count = edges.len();
+        insert_column(
+            &mut mesh.attributes,
+            &format!("region/{name}"),
+            Attribute {
+                level: Level::Edge,
+                carry: Carry::EdgeSplit,
+                width: 1,
+                values: Values::I32(vec![1_i32; count].into()),
+                edges: Some(edges.into()),
+            },
+        );
+    }
+    Ok(())
+}
+
 impl Patch {
     #[must_use]
     pub const fn ruled(curves: BTreeMap<String, Curve>, sections: Stations, columns: Vec<f64>, rows: Vec<f64>) -> Self {
@@ -197,6 +309,7 @@ impl Patch {
     fn checked(&self) -> Result<(Wires<'_>, [bool; 2]), String> {
         let curves = self.wires()?;
         let closed = self.form.validate(&curves)?;
+        validate_curve_region_names(&self.form)?;
         check_axis(&self.columns, closed[0])?;
         check_axis(&self.rows, closed[1])?;
         if let Some(request) = &self.fairness {
@@ -270,6 +383,7 @@ impl Patch {
             .collect::<Vec<_>>();
         let mut mesh = super::grid(&points, self.columns.len(), closed[0], closed[1])?;
         identify(&mut mesh, &self.columns, &self.rows);
+        tag_curve_regions(&mut mesh, &self.form, &self.columns, &self.rows, closed)?;
         if self.space == Space::Limit {
             let (cage, error) = super::interpolate(&mut mesh, super::Settings::default().cg_iterations, points.len())?;
             mesh.positions = cage.into();

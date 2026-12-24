@@ -17,6 +17,12 @@ if TYPE_CHECKING:
 
 REGION_PREFIX = "region/"
 _MISSING_PREVIEW = 8
+_POLYLINE_EPS = 1e-12
+_EDGE_COLS = 2
+_POS_NDIM = 2
+_POS_COLS = 3
+_MAX_CHAIN_DEGREE = 2
+_OPEN_CHAIN_ENDPOINTS = 2
 
 
 def match_ids(table_ids: NDArray[Any], wanted: Any) -> tuple[NDArray[np.intp], NDArray[np.bool_]]:
@@ -116,6 +122,177 @@ def region_point_mask(geometry: Geometry, region: str) -> NDArray[np.bool_]:
         corner_mask = np.repeat(face_mask, geometry.face["size"])
         point_mask[geometry.corner["point"][corner_mask]] = True
     return point_mask
+
+
+def _normalize_edge_region_name(region: str, *, label: str) -> str:
+    if not isinstance(region, str):
+        message = f"{label} must be a str, got {type(region).__name__}"
+        raise TypeError(message)
+    normalized = region.removeprefix(REGION_PREFIX)
+    if not normalized:
+        message = f"{label} must be a non-empty region name, got {region!r}"
+        raise ValueError(message)
+    return normalized
+
+
+def _edge_region_adjacency(
+    selected: NDArray[np.intp],
+    point_ids: NDArray[np.uint64],
+    *,
+    region: str,
+    label: str,
+) -> dict[int, list[int]]:
+    n_pts = len(point_ids)
+    unique_edges: set[tuple[int, int]] = set()
+    for u_raw, v_raw in selected.tolist():
+        if not (0 <= u_raw < n_pts and 0 <= v_raw < n_pts):
+            message = f"{label}: edge region {region!r} references out-of-range point index ({u_raw}, {v_raw})"
+            raise ValueError(message)
+        if u_raw == v_raw:
+            message = (
+                f"{label}: edge region {region!r} contains degenerate self-loop edge on point ID "
+                f"{int(point_ids[u_raw])}"
+            )
+            raise ValueError(message)
+        unique_edges.add((u_raw, v_raw) if u_raw < v_raw else (v_raw, u_raw))
+    adj: dict[int, list[int]] = {}
+    for u, v in unique_edges:
+        adj.setdefault(u, []).append(v)
+        adj.setdefault(v, []).append(u)
+    for nbrs in adj.values():
+        nbrs.sort(key=lambda idx: (int(point_ids[idx]), idx))
+    return adj
+
+
+def _walk_edge_chain(
+    adj: dict[int, list[int]],
+    point_ids: NDArray[np.uint64],
+    *,
+    region: str,
+    label: str,
+) -> tuple[list[int], bool]:
+    branched = sorted(
+        (v for v, nbrs in adj.items() if len(nbrs) > _MAX_CHAIN_DEGREE),
+        key=lambda v: (int(point_ids[v]), v),
+    )
+    if branched:
+        first = branched[0]
+        message = (
+            f"{label}: edge region {region!r} is branched (point ID {int(point_ids[first])} has degree "
+            f"{len(adj[first])}); expected a single unbranched open chain or closed loop"
+        )
+        raise ValueError(message)
+
+    endpoints = [v for v, nbrs in adj.items() if len(nbrs) == 1]
+    if len(endpoints) == _OPEN_CHAIN_ENDPOINTS:
+        closed = False
+        start = min(endpoints, key=lambda v: (int(point_ids[v]), v))
+    elif len(endpoints) == 0:
+        closed = True
+        start = min(adj, key=lambda v: (int(point_ids[v]), v))
+    else:
+        message = (
+            f"{label}: edge region {region!r} is disconnected ({len(endpoints) // 2} open chains); "
+            "expected a single connected open chain or closed loop"
+        )
+        raise ValueError(message)
+
+    order = [start]
+    if closed:
+        prev = start
+        cur = adj[start][0]
+        while cur != start:
+            order.append(cur)
+            a, b = adj[cur]
+            nxt = b if a == prev else a
+            prev, cur = cur, nxt
+    else:
+        prev = -1
+        cur = start
+        while True:
+            nxt_candidates = [v for v in adj[cur] if v != prev]
+            if not nxt_candidates:
+                break
+            prev, cur = cur, nxt_candidates[0]
+            order.append(cur)
+
+    if len(order) != len(adj):
+        message = (
+            f"{label}: edge region {region!r} is disconnected (visited {len(order)} of {len(adj)} vertices); "
+            "expected a single connected open chain or closed loop"
+        )
+        raise ValueError(message)
+    return order, closed
+
+
+def _point_positions_and_ids(geometry: Geometry, *, label: str) -> tuple[NDArray[np.float64], NDArray[np.uint64]]:
+    if "position" not in geometry.point:
+        message = f"{label}: target geometry is missing point['position']"
+        raise ValueError(message)
+    positions = np.asarray(geometry.point["position"], dtype=np.float64)
+    if positions.ndim != _POS_NDIM or positions.shape[1] != _POS_COLS:
+        message = f"{label}: target geometry point['position'] must have shape (N, 3), got {positions.shape}"
+        raise ValueError(message)
+    if "id" not in geometry.point:
+        return positions, np.arange(len(positions), dtype=np.uint64)
+    point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+    if point_ids.ndim != 1 or len(point_ids) != len(positions):
+        message = (
+            f"{label}: target geometry point['id'] shape {point_ids.shape} does not match "
+            f"point['position'] length {len(positions)}"
+        )
+        raise ValueError(message)
+    return positions, point_ids
+
+
+def region_edge_polyline(
+    geometry: Geometry,
+    region: str,
+    *,
+    label: str = "target_region",
+) -> tuple[NDArray[np.float64], bool]:
+    """Extract an ordered `(M, 3)` float64 polyline and `closed` flag from `edge['region/<name>']`.
+
+    Accepts bare `<name>` or `'region/<name>'`. Rejects missing, empty, branched, disconnected,
+    non-finite, or zero-length edge regions. Ordering is deterministic by stable `point['id']`.
+    """
+    name = _normalize_edge_region_name(region, label=label)
+    key = f"{REGION_PREFIX}{name}"
+    if "point" not in geometry.edge or key not in geometry.edge:
+        edge_known = sorted(col.removeprefix(REGION_PREFIX) for col in geometry.edge if col.startswith(REGION_PREFIX))
+        face_hint = f" (note: {name!r} exists as a face region, not an edge region)" if key in geometry.face else ""
+        message = (
+            f"{label}: no edge region {region!r} in target geometry{face_hint}; available edge regions: {edge_known}"
+        )
+        raise ValueError(message)
+
+    mask = np.asarray(geometry.edge[key], dtype=bool)
+    edge_pts = np.asarray(geometry.edge["point"], dtype=np.intp)
+    if mask.ndim != 1 or edge_pts.ndim != _EDGE_COLS or edge_pts.shape != (len(mask), _EDGE_COLS):
+        message = f"{label}: edge region {region!r} shape {mask.shape} does not match edge['point'] {edge_pts.shape}"
+        raise ValueError(message)
+
+    selected = edge_pts[mask]
+    if len(selected) == 0:
+        message = f"{label}: edge region {region!r} has no selected edges"
+        raise ValueError(message)
+
+    positions, point_ids = _point_positions_and_ids(geometry, label=label)
+    adj = _edge_region_adjacency(selected, point_ids, region=region, label=label)
+    order, closed = _walk_edge_chain(adj, point_ids, region=region, label=label)
+
+    coords = np.asarray(positions[order], dtype=np.float64)
+    if not bool(np.isfinite(coords).all()):
+        message = f"{label}: edge region {region!r} contains non-finite vertex positions"
+        raise ValueError(message)
+    diffs = np.diff(coords, axis=0)
+    total_len = float(np.linalg.norm(diffs, axis=1).sum())
+    if closed:
+        total_len += float(np.linalg.norm(coords[0] - coords[-1]))
+    if total_len <= _POLYLINE_EPS:
+        message = f"{label}: edge region {region!r} has zero total length"
+        raise ValueError(message)
+    return coords, closed
 
 
 def validate_unit_float(value: Any, name: str) -> float:

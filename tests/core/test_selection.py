@@ -36,3 +36,159 @@ def test_resolve_point_weights_mapping_handles_duplicate_table_ids_symmetrically
     )
     np.testing.assert_array_equal(partial_dense, np.array([0.5, 0.0, 0.5, 0.0], dtype=np.float64))
     assert missing == [999]
+
+
+def test_region_edge_polyline_open_closed_and_errors() -> None:
+    pts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    pids = np.array([100, 101, 102, 103, 104, 105], dtype=np.uint64)
+    # Scrambled edge order and mixed orientation to verify deterministic chain reconstruction.
+    edges = np.array(
+        [
+            [2, 1],
+            [0, 1],
+            [3, 2],
+            [0, 3],
+            [1, 4],
+            [4, 5],
+        ],
+        dtype=np.uint32,
+    )
+    geo = Geometry.polygons(pts, [[0, 1, 2, 3]], 4, point_ids=pids).replace(
+        face={"region/surface_only": np.array([True])},
+        edge={
+            "point": edges,
+            "region/open_chain": np.array([True, True, True, False, False, False]),
+            "region/closed_loop": np.array([True, True, True, True, False, False]),
+            "region/t_branch": np.array([True, True, False, False, True, False]),
+            "region/disconnected_open": np.array([False, True, False, False, False, True]),
+            "region/empty": np.array([False, False, False, False, False, False]),
+        },
+    )
+
+    open_poly, open_closed = selection.region_edge_polyline(geo, "open_chain")
+    assert open_closed is False
+    np.testing.assert_allclose(open_poly, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+    # Both bare name and 'region/<name>' produce identical output.
+    prefixed_poly, prefixed_closed = selection.region_edge_polyline(geo, "region/open_chain")
+    assert prefixed_closed is False
+    np.testing.assert_array_equal(prefixed_poly, open_poly)
+
+    loop_poly, loop_closed = selection.region_edge_polyline(geo, "closed_loop")
+    assert loop_closed is True
+    # Deterministic start at smallest point_id (100 -> row 0), next smaller-ID neighbor (101 -> row 1).
+    np.testing.assert_allclose(loop_poly, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+
+    # Duplicate undirected edges in edge table are deduplicated cleanly.
+    dup_geo = Geometry.polygons(pts[:3], [[0, 1, 2]], 3, point_ids=pids[:3]).replace(
+        edge={
+            "point": np.array([[0, 1], [1, 0], [1, 2]], dtype=np.uint32),
+            "region/dup": np.array([True, True, True]),
+        }
+    )
+    dup_poly, dup_closed = selection.region_edge_polyline(dup_geo, "dup")
+    assert dup_closed is False
+    np.testing.assert_allclose(dup_poly, [[0, 0, 0], [1, 0, 0], [1, 1, 0]])
+
+    # Disconnected closed loop + open chain.
+    mixed_geo = geo.replace(
+        edge={
+            "point": edges,
+            "region/loop_plus_seg": np.array([True, True, True, True, False, True]),
+        }
+    )
+
+    with pytest.raises(TypeError, match="must be a str"):
+        selection.region_edge_polyline(geo, 123)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="non-empty"):
+        selection.region_edge_polyline(geo, "")
+    with pytest.raises(ValueError, match="non-empty"):
+        selection.region_edge_polyline(geo, "region/")
+    with pytest.raises(ValueError, match="no edge region 'missing'"):
+        selection.region_edge_polyline(geo, "missing")
+    with pytest.raises(ValueError, match="exists as a face region"):
+        selection.region_edge_polyline(geo, "surface_only")
+    with pytest.raises(ValueError, match="has no selected edges"):
+        selection.region_edge_polyline(geo, "empty")
+    with pytest.raises(ValueError, match=r"branched.*point ID 101.*degree 3"):
+        selection.region_edge_polyline(geo, "t_branch")
+    with pytest.raises(ValueError, match="disconnected"):
+        selection.region_edge_polyline(geo, "disconnected_open")
+    with pytest.raises(ValueError, match="disconnected"):
+        selection.region_edge_polyline(mixed_geo, "loop_plus_seg")
+
+    # Degenerate self-loop and zero-length chain errors.
+    self_loop = Geometry.polygons(pts[:2], [], point_ids=pids[:2]).replace(
+        edge={"point": np.array([[0, 0]], dtype=np.uint32), "region/bad": np.array([True])}
+    )
+    with pytest.raises(ValueError, match="self-loop"):
+        selection.region_edge_polyline(self_loop, "bad")
+
+    zero_len = Geometry.polygons([[0, 0, 0], [0, 0, 0]], [], point_ids=[1, 2]).replace(
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "region/zero": np.array([True])}
+    )
+    with pytest.raises(ValueError, match="zero total length"):
+        selection.region_edge_polyline(zero_len, "zero")
+
+
+def test_region_edge_polyline_duplicate_ids_missing_ids_and_malformed_points() -> None:
+    pts = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    # Duplicate point IDs across seam copies: row-index tie-breaker keeps ordering deterministic.
+    dup_ids = np.array([42, 42, 42, 42], dtype=np.uint64)
+    edges_a = np.array([[0, 1], [1, 2], [2, 3], [3, 0]], dtype=np.uint32)
+    edges_b = np.array([[3, 2], [0, 3], [2, 1], [1, 0]], dtype=np.uint32)
+    loop_a = Geometry.polygons(pts, [[0, 1, 2, 3]], 4, point_ids=dup_ids).replace(
+        edge={"point": edges_a, "region/loop": np.ones(4, dtype=bool)}
+    )
+    loop_b = Geometry.polygons(pts, [[0, 1, 2, 3]], 4, point_ids=dup_ids).replace(
+        edge={"point": edges_b, "region/loop": np.ones(4, dtype=bool)}
+    )
+    poly_a, closed_a = selection.region_edge_polyline(loop_a, "loop")
+    poly_b, closed_b = selection.region_edge_polyline(loop_b, "loop")
+    assert closed_a is True
+    assert closed_b is True
+    np.testing.assert_array_equal(poly_a, poly_b)
+    np.testing.assert_allclose(poly_a, pts)
+
+    # Missing point["id"] falls back cleanly to 0..N-1.
+    no_id = Geometry(
+        point={"position": pts},
+        edge={"point": np.array([[2, 1], [1, 0]], dtype=np.uint32), "region/open": np.array([True, True])},
+    )
+    poly_no_id, closed_no_id = selection.region_edge_polyline(no_id, "open")
+    assert closed_no_id is False
+    np.testing.assert_allclose(poly_no_id, pts[:3])
+
+    # Missing point["position"], wrong position shape, and mismatched point["id"] length raise clear errors.
+    no_pos = Geometry(
+        point={"id": np.arange(3, dtype=np.uint64)},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "region/r": np.array([True])},
+    )
+    with pytest.raises(ValueError, match="missing point\\['position'\\]"):
+        selection.region_edge_polyline(no_pos, "r")
+
+    bad_pos = Geometry(
+        point={"position": np.zeros((3, 2), dtype=np.float32)},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "region/r": np.array([True])},
+    )
+    with pytest.raises(ValueError, match="shape \\(N, 3\\)"):
+        selection.region_edge_polyline(bad_pos, "r")
+
+    bad_id_len = Geometry(
+        point={"position": pts, "id": np.arange(2, dtype=np.uint64)},
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "region/r": np.array([True])},
+    )
+    with pytest.raises(ValueError, match="does not match point\\['position'\\] length"):
+        selection.region_edge_polyline(bad_id_len, "r")
