@@ -118,7 +118,6 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "plan",
     "freeze",
     "unfreeze",
-    "submit",
     "share",
     "use",
     "writers",
@@ -638,22 +637,14 @@ def save(
         message = f"unknown cache mode {cache!r}; expected 'reachable', 'all', or 'none'"
         raise ValueError(message)
     character._require_editable("save")  # noqa: SLF001
-    reachable = (
-        character._evaluation.reachable_fingerprints()  # noqa: SLF001
-        if cache == "reachable" or character.store.kept
-        else set()
-    )
-    if character.store.kept:
-        kept_fps = reachable | {step.freeze for step in character.steps if step.freeze}
-        scoped_kept = {fp: entry for fp, entry in character.store.kept.items() if fp in kept_fps}
-    else:
-        scoped_kept = {}
+    evaluation = character._evaluation  # noqa: SLF001
+    scoped_kept = {step.freeze: character.store.kept[step.freeze] for step in character.steps if step.freeze}
     if cache == "all":
         scoped_cache = character.store.cache
     elif cache == "none":
         scoped_cache = {}
     else:
-        scoped_cache = native.filter_cache(character.store.cache, reachable)
+        scoped_cache = native.filter_cache(character.store.cache, evaluation.reachable_fingerprints())
     scoped_arrays = native.filter_arrays(character.store.arrays, character.recipe)
     store_obj = replace(character.store, arrays=scoped_arrays, kept=scoped_kept, cache=scoped_cache)
     native.write(Path(folder), character.recipe, store_obj, store_dir=None if store is None else Path(store))
@@ -668,11 +659,10 @@ def open(
     store: str | Path | None = None,
 ) -> Character:
     """Read a character saved by `save` (from `store` when shared). Cached steps do not run again."""
-    recipe, loaded_store = native.read(Path(folder), store_dir=None if store is None else Path(store))
+    root = Path(folder if store is None else store)
+    recipe, loaded_store = native.read(Path(folder), store_dir=root)
     character = Character(library, recipe, loaded_store)
-    frozen_fps = {step.freeze for step in character.steps if step.freeze}
-    own_fps = character._evaluation.reachable_fingerprints() | frozen_fps  # noqa: SLF001
-    loaded_store.kept = native.materialize_kept(loaded_store.kept, own_fps, required=frozen_fps)
+    loaded_store.kept = native.read_kept(root, {step.freeze for step in character.steps if step.freeze})
     if events.has_listeners():
         events.emit("native.opened", {"folder": Path(folder).name, "character": character})
     return character

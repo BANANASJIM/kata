@@ -9,7 +9,8 @@ import pytest
 
 import kata
 from kata.algorithms.source import load
-from kata.core.store import Entry, LruCache, Store
+from kata.core import value
+from kata.core.store import LruCache, Store
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -170,21 +171,21 @@ def test_a_change_after_reopening_reads_only_the_results_it_touches(
         c = c.apply(toy.shift, "M", id=f"nudge{step}", delta=1)
     kata.save(c, tmp_path / "saved", cache="reachable")
     opened = kata.open(tmp_path / "saved", c.library)
-    read: set[str] = set()
-    entry = Store.entry
+    read: set[Path] = set()
+    load = value.load
 
-    def seen(store: Store, fingerprint: str) -> Entry | None:
-        read.add(fingerprint)
-        return entry(store, fingerprint)
+    def seen(file: Path) -> tuple[dict[str, value.Value], object]:
+        read.add(file)
+        return load(file)
 
-    monkeypatch.setattr(Store, "entry", seen)
+    monkeypatch.setattr(value, "load", seen)
     opened.apply(toy.shift, "M", id="last", delta=1)
-    assert len(read) <= 2
+    assert 0 < len(read) <= 2
 
 
-def test_a_submitted_result_takes_the_warnings_of_the_one_it_replaces(tmp_path: Path) -> None:
+def test_a_given_value_takes_the_warnings_of_the_one_it_replaces(tmp_path: Path) -> None:
     c = _quiet(_part(tmp_path), doubtful, "M", id="weld", doubts=["seam a"])
-    given = c.submit("weld", toy.points(3, 4))
+    given = c.freeze("weld", toy.points(3, 4))
     assert given.warnings == ()
     assert given.receipt.warnings_removed == ("weld: seam a",)
     assert c.warnings == ("weld: seam a",)
@@ -192,17 +193,13 @@ def test_a_submitted_result_takes_the_warnings_of_the_one_it_replaces(tmp_path: 
     assert kata.open(tmp_path / "saved", c.library).warnings == ()
 
 
-def test_a_step_frozen_to_a_result_the_store_lacks_does_not_break_the_reading(tmp_path: Path) -> None:
-    c = _quiet(_part(tmp_path), doubtful, "M", id="weld", doubts=["seam a"])
-    c = c.apply(toy.shift, "M", id="nudge", delta=1)
-    borrowed = c.changed(c.freeze("weld").recipe)
-    assert borrowed.reports == {}
-    assert borrowed.warnings == ("weld: seam a",)
-    fingerprint = borrowed.steps[1].freeze
-    assert fingerprint is not None
+def test_a_step_frozen_to_the_value_it_has_keeps_its_warnings(tmp_path: Path) -> None:
+    c = _quiet(_part(tmp_path), doubtful, "M", id="weld", doubts=["seam a"]).freeze("weld")
     c.store.warnings.clear()
-    del c.store.cache[fingerprint]
-    assert kata.Character(c.library, borrowed.recipe, c.store).warnings == ()
+    kata.save(c, tmp_path / "saved", cache="none")
+    for held in (c, kata.open(tmp_path / "saved", c.library)):
+        assert held.warnings == ("weld: seam a",)
+        assert held.reports["weld"]["warnings"] == ["seam a"]
 
 
 def test_the_notice_is_short_and_can_be_turned_off(tmp_path: Path) -> None:

@@ -236,6 +236,18 @@ def digest(value: Value) -> str:
     return sha.hexdigest()
 
 
+def digests(values: Mapping[str, Value]) -> str:
+    """The content check of named values together; ValueError when one would read back from a saved file changed."""
+    named = {}
+    for name, item in values.items():
+        meta, _ = pack(item)
+        if json.loads(json.dumps(meta, allow_nan=False)) != meta:
+            message = f"{name!r} holds plain data that JSON does not give back as it was"
+            raise ValueError(message)
+        named[name] = digest(item)
+    return hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()
+
+
 def nbytes(item: Value) -> int:
     """Total byte footprint of NumPy arrays held by `item`."""
     if isinstance(item, Geometry):

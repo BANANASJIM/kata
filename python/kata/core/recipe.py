@@ -20,7 +20,8 @@ class Step:
     `writes` maps each output name to a slot. Data inputs are read three ways, each by parameter name:
     `previous` is a written slot as it was just before this step; `at` is [slot, step id], the slot as it was
     after that step, or just before this one when the step id is None; `live` is a slot as it is now.
-    `freeze` holds a fingerprint whose kept value stands in for this step.
+    `freeze` names the kept value that stands in for this step: the fingerprint of a value Kata computed, or the
+    content check of one an agent gave.
     """
 
     id: str
@@ -43,7 +44,8 @@ class Use:
 
     `outer` points the shared recipe's outer slots at paths out here; its other slots get `prefix`.
     `changes` edit the shared recipe by its own step ids before it expands: each is {"revise": id, "parameters":
-    {...}}, {"remove": id}, {"replace": id, "step": {...}} or {"add": {...}, "after": id}.
+    {...}}, {"remove": id}, {"replace": id, "step": {...}}, {"add": {...}, "after": id} or {"freeze": id, "kept":
+    name}, which sets the `freeze` of a step at any depth once all is expanded.
     """
 
     id: str

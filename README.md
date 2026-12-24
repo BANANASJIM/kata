@@ -46,6 +46,7 @@ The recipe and value model live in `python/kata/core/`. Use `kata.io.external.re
 
 - Discover capabilities in one call: `kata.spec("api")` for top-level and `Character` signatures, `kata.spec(summary=True)` for all step algorithms and read-only queries with module paths and 1-line summaries, or filter with `kata.spec(module="shading")`, `kata.spec(search="clearance")`, or `kata.spec(input_type="Skeleton")`. Call `kata.spec(id)` for full parameter details. For a custom step, put its function in a file of its own and call `kata.algorithm.publish(lib, function, id=..., source=..., author=..., license=...)`.
 - Use `kata.At(slot, step)` for the value at a particular step and `kata.Live(slot)` for the latest value. Before applying a revised recipe, call `c.plan(recipe)` to see which steps would run. A step can reuse its cached result when its input fingerprint matches.
+- A step whose algorithm or asset is not here is pending: its slot keeps the earlier value, and `c.warnings` says what is missing. Add a Library folder that holds it, or give the step a value with `c.freeze(id, value)`, which stays until `c.unfreeze(id)`.
 - Compare renders from the same camera. Pass a previous picture's `camera` to `kata.render` and use `picture.pick` to inspect a pixel.
 - Reopen the saved recipe and store with `kata.open("arm.kata", lib)`. For delivery, `kata.export_glb(c)` and `kata.export_vrm(c, meta=...)` return bytes and a loss report.
 
@@ -56,7 +57,7 @@ The [anatomy inventory](examples/anatomy/atlas.md) shows how to check a local so
 | API | Purpose |
 | --- | --- |
 | `kata.spec(...)` | Inspect `api`, filter built-ins by `module`/`search`/`input_type`, or inspect one step/query |
-| `kata.Character(lib)` | Immutable recipe DAG: `apply`, `apply_steps`, `revise`, `remove`, `move`, `at`, `trace`, `plan`, `to_dot`, `freeze`, `unfreeze`, `submit`, `share`, `use`, `writers` |
+| `kata.Character(lib)` | Immutable recipe DAG: `apply`, `apply_steps`, `revise`, `remove`, `move`, `at`, `trace`, `plan`, `to_dot`, `freeze`, `unfreeze`, `share`, `use`, `writers` |
 | `kata.save(c, dir)` / `kata.open(dir, lib)` | Persist and reopen recipe + content-addressed store |
 | `kata.io.external.read(path)` | Read external OpenUSD, GLB/glTF, VRM, FBX, or PMX into plain values + loss report |
 | `kata.read_image(path)` / `kata.write_image(img, path)` | Read and write standalone image files (8/16-bit PNG, JPEG) as `Image` values |

@@ -197,7 +197,7 @@ def test_character_at_inside_use_is_read_only_and_refuses_edits_and_save(tmp_pat
         lambda: u_slice.move("u"),
         lambda: u_slice.freeze("u"),
         lambda: u_slice.unfreeze("u"),
-        lambda: u_slice.submit("u/src", toy.points(1, 2)),
+        lambda: u_slice.freeze("u/src", toy.points(1, 2)),
         lambda: u_slice.share("copy", **toy.ABOUT),
         lambda: kata.save(u_slice, forbidden_dir),
     ]
@@ -316,7 +316,7 @@ def test_recipe_extend_and_character_apply_steps(tmp_path: Path) -> None:
         used.at("u/load").apply_steps([(toy.shift, "p/M", {"delta": 1})])
 
 
-def test_freeze_and_submit_preserve_character_immutability_and_receipts(tmp_path: Path) -> None:
+def test_freezing_values_found_and_given_preserves_character_immutability_and_receipts(tmp_path: Path) -> None:
     import importlib.util  # noqa: PLC0415
 
     # Freeze does not mutate the original Character's store.kept.
@@ -327,7 +327,7 @@ def test_freeze_and_submit_preserve_character_immutability_and_receipts(tmp_path
     assert len(frozen.store.kept) == 1
     assert base.store is not frozen.store
 
-    # Submit on a cold pending Character keeps the original pending and computes an accurate receipt.
+    # A value given to a cold pending Character keeps the original pending and computes an accurate receipt.
     file = tmp_path / "trim_imm.py"
     file.write_text(
         "from kata.core.value import Geometry\n"
@@ -345,21 +345,21 @@ def test_freeze_and_submit_preserve_character_immutability_and_receipts(tmp_path
     shutil.rmtree(base.library.roots[0] / "agent")
     cold_pending = kata.Character(base.library, with_trim.recipe)
 
-    submitted = cold_pending.submit("trim", toy.points(0.6, 10.6))
+    given = cold_pending.freeze("trim", toy.points(0.6, 10.6))
     assert cold_pending.store.kept == {}
     assert cold_pending.pending == ["trim"]
     assert toy.xs(cold_pending["M"]) == [1.8, 11.8]
-    assert submitted.pending == []
-    assert toy.xs(submitted["M"]) == [1.6, 11.6]
-    assert "M" in submitted.receipt.changed
-    assert "after" in submitted.receipt.recomputed
+    assert given.pending == []
+    assert toy.xs(given["M"]) == [1.6, 11.6]
+    assert "M" in given.receipt.changed
+    assert "after" in given.receipt.recomputed
 
-    # On a warm pending Character whose upstream cache is already populated, submit recomputes only downstream steps.
+    # On a warm pending Character whose upstream cache is already populated, only downstream steps recompute.
     warm_pending = kata.Character(base.library, with_trim.recipe)
     _ = warm_pending.values
-    warm_submitted = warm_pending.submit("trim", toy.points(0.6, 10.6))
+    warm_given = warm_pending.freeze("trim", toy.points(0.6, 10.6))
     assert warm_pending.store.kept == {}
-    assert warm_submitted.receipt.recomputed == ("after",)
+    assert warm_given.receipt.recomputed == ("after",)
 
 
 def test_evaluate_preserves_cached_properties_on_apply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

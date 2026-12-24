@@ -121,6 +121,11 @@ def render_skill() -> str:
             "`kata.compare(a, b)` gives `warnings_added` and `warnings_removed`. Read them before handing work over; "
             "whether one matters is yours to judge from the picture."
         ),
+        (
+            "- **A pending step** has no code or asset here and is passed over, whatever is cached. Add a folder that "
+            "holds it to the `Library`, or give the step its value with `Character.freeze(id, value)`; "
+            "`freeze(id)` alone keeps the value a step has. Either stays until `unfreeze(id)`."
+        ),
         "- **Discover in one call**: inspect APIs, filtered summaries, or full parameter specs from live code:",
         "",
         "```python",
