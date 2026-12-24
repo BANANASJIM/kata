@@ -3,7 +3,7 @@ use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Cage, float, outer, regularize::Fans};
+use super::{Cage, EVEN_PULL_M, float, outer, regularize::Fans};
 use crate::project::Projector;
 use crate::subd::{
     Row, Surface, apply, blend,
@@ -11,6 +11,7 @@ use crate::subd::{
 };
 use crate::topology::edge_key;
 
+const TOLERANCE_M: f64 = 1.5e-4;
 const NORMAL_TOLERANCE_DEG: f64 = 5.;
 /// Sine of the smallest angle between a normal and its curve that still says which way the surface turns.
 const ALONG: f64 = 1e-6;
@@ -55,7 +56,7 @@ pub(super) struct Site {
     /// lengths would reward the solve for shrinking them.
     pub(super) tangents: Vec<(Row, f64)>,
     /// The curve parameter this site follows, or starts from.
-    t: f64,
+    pub(super) t: f64,
     hold: Hold,
     /// Curve length this site stands for, in cage edges.
     pub(super) weight: f64,
@@ -77,8 +78,6 @@ enum Hold {
 pub(super) struct Chain {
     pub(super) controls: Vec<usize>,
     stations: Vec<f64>,
-    /// Closed, like its curve.
-    looped: bool,
 }
 
 /// What a curve wants at a site.
@@ -98,9 +97,9 @@ pub(super) struct Mark {
 }
 
 impl<'a> Line<'a> {
-    pub(super) fn new(name: &'a str, spec: &'a Spec, default_m: f64) -> Result<Self, String> {
+    pub(super) fn new(name: &'a str, spec: &'a Spec, shared_m: Option<f64>) -> Result<Self, String> {
         let fail = |e: String| format!("curve {name}: {e}");
-        let tolerance = spec.tolerance_m.unwrap_or(default_m);
+        let tolerance = spec.tolerance_m.or(shared_m).unwrap_or(TOLERANCE_M);
         let degrees = spec.normal_tolerance_deg.unwrap_or(NORMAL_TOLERANCE_DEG);
         if !(tolerance > 0. && degrees > 0.) {
             return Err(fail("tolerance_m and normal_tolerance_deg must be positive".into()));
@@ -108,13 +107,12 @@ impl<'a> Line<'a> {
         let path = spec.curve.path().map_err(fail)?;
         let arc = path.arc(tolerance * 0.1).map_err(fail)?;
         let points: Vec<_> = arc.t.iter().map(|&t| path.point(t)).collect();
-        if spec.paired {
-            let expected = spec.curve.order.len() + usize::from(spec.curve.closed);
-            if spec.vertices.as_ref().is_none_or(|v| v.len() != expected) {
-                return Err(fail(format!(
-                    "paired needs vertices, one for each of its {expected} points"
-                )));
-            }
+        let count = spec.curve.order.len();
+        let fits = |v: &Vec<usize>| v.len() == count || spec.curve.closed && v.len() == count + 1;
+        if spec.paired && !spec.vertices.as_ref().is_some_and(fits) {
+            return Err(fail(format!(
+                "paired needs vertices, one for each of its {count} points"
+            )));
         }
         let mut line = Self {
             name,
@@ -135,16 +133,29 @@ impl<'a> Line<'a> {
         let Some(vertices) = &self.spec.vertices else {
             return Ok(None);
         };
+        let fail = |e: &str| Err(format!("curve {}: {e}", self.name));
         if vertices.len() < 2 {
-            return Err(format!("curve {}: vertices needs at least two cage points", self.name));
+            return fail("vertices needs at least two cage points");
         }
-        let chain = cage.controls(vertices)?;
+        let mut chain = cage.controls(vertices)?;
         let edges = cage.edges();
         if let Some(e) = chain.windows(2).find(|e| !edges.contains(&edge_key(e[0], e[1]))) {
             return Err(format!(
                 "curve {}: vertices must follow cage edges, and none joins points {} and {}",
                 self.name, cage.point_ids[e[0]], cage.point_ids[e[1]]
             ));
+        }
+        let [first, last] = [chain[0], chain[chain.len() - 1]];
+        // A loop may come with its first point repeated or not, as from topology.trace_loop.
+        if self.looped && chain.len() > 2 && edges.contains(&edge_key(first, last)) {
+            chain.push(first);
+        }
+        if self.looped != (chain[0] == chain[chain.len() - 1]) {
+            return fail(if self.looped {
+                "it is closed, but its vertices are not a closed chain of cage edges; add the missing points, or give an open curve"
+            } else {
+                "its vertices close into a loop, but it is open; close the curve, or give the points of one stretch"
+            });
         }
         if !self.normals.is_empty() && chain.windows(2).any(|e| cage.creased(e[0], e[1])) {
             return Err(format!(
@@ -161,7 +172,6 @@ impl<'a> Line<'a> {
             self.spread(&chain, &cage.positions)
         };
         Ok(Some(Chain {
-            looped: self.loops(&chain),
             controls: chain,
             stations,
         }))
@@ -203,10 +213,6 @@ impl<'a> Line<'a> {
         (at(s + step) - at(s - step)).normalize_or_zero()
     }
 
-    const fn loops(&self, chain: &[usize]) -> bool {
-        self.looped && chain[0] == chain[chain.len() - 1]
-    }
-
     /// Lay a chain out over the whole curve with the spacing it has at `x`, in the direction, and for two loops from
     /// the place, where it is closest.
     fn spread(&self, chain: &[usize], x: &[DVec3]) -> Vec<f64> {
@@ -216,7 +222,7 @@ impl<'a> Line<'a> {
             along.push(along[along.len() - 1] + pair[0].distance(pair[1]));
         }
         let length = along[along.len() - 1].max(f64::MIN_POSITIVE);
-        let turns = if self.loops(chain) { STARTS } else { 1 };
+        let turns = if self.looped { STARTS } else { 1 };
         (0..2 * turns)
             .map(|c| {
                 let shift = (c / 2) as f64 / turns as f64;
@@ -283,6 +289,11 @@ impl<'a> Line<'a> {
         }
     }
 
+    /// Whether the curve lies on this chain of cage points, not anywhere on the surface.
+    pub(super) const fn chained(&self) -> bool {
+        self.spec.vertices.is_some()
+    }
+
     /// The point of the curve that a report compares `p` with, and the wanted normal and parameter there. A chain
     /// counts as on its curve wherever it lies on it.
     pub(super) fn compare(&self, site: &Site, p: DVec3) -> Mark {
@@ -298,7 +309,7 @@ impl<'a> Line<'a> {
         }
     }
 
-    fn closest(&self, p: DVec3) -> (DVec3, f64) {
+    pub(super) fn closest(&self, p: DVec3) -> (DVec3, f64) {
         let mut best = (f64::INFINITY, DVec3::ZERO, 0.);
         for (pair, t) in self.points.windows(2).zip(self.arc.t.windows(2)) {
             let edge = pair[1] - pair[0];
@@ -354,7 +365,7 @@ impl<'a> Line<'a> {
                     row: surface.rows[*sample].clone(),
                     tangents: weigh(tangents.get(sample).cloned().unwrap_or_default(), x),
                     t: self.at_fraction((b - a).mul_add(f, a)),
-                    hold: if self.spec.paired || !chain.looped && (k == 0 || k == last) {
+                    hold: if self.spec.paired || !self.looped && (k == 0 || k == last) {
                         Hold::Fixed
                     } else {
                         Hold::Along
@@ -365,7 +376,7 @@ impl<'a> Line<'a> {
             .collect()
     }
 
-    /// Sites under evenly spaced points of the curve, each at the closest place on the view of a surface.
+    /// Sites under evenly spaced points of the curve, each at its place on a surface.
     pub(super) fn under(&self, line: usize, edge_m: f64, level: u32, view: &View) -> Result<Vec<Site>, String> {
         let length = self.arc.length();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -374,7 +385,7 @@ impl<'a> Line<'a> {
         (0..steps + usize::from(open))
             .map(|k| {
                 let t = self.arc.parameter((length * k as f64 / steps as f64).min(length))?;
-                let (row, tangents) = view.closest(self.path.point(t));
+                let (row, tangents) = view.place(self.path.point(t));
                 Ok(Site {
                     line,
                     row,
@@ -387,13 +398,13 @@ impl<'a> Line<'a> {
             .collect()
     }
 
-    /// How strongly this curve pulls, for a surface target that pulls with weight 1 at `reference_m`.
-    pub(super) fn pull(&self, reference_m: f64) -> f64 {
-        (reference_m / self.tolerance).powi(2)
+    /// How strongly this curve pulls. A smaller tolerance pulls harder.
+    pub(super) fn pull(&self) -> f64 {
+        (EVEN_PULL_M / self.tolerance).powi(2)
     }
 
-    pub(super) fn tilt_pull(&self, reference_m: f64) -> f64 {
-        (reference_m / self.normal_tolerance).powi(2)
+    pub(super) fn tilt_pull(&self) -> f64 {
+        (EVEN_PULL_M / self.normal_tolerance).powi(2)
     }
 
     pub(super) const fn normal_tolerance_deg(&self) -> f64 {
@@ -401,28 +412,63 @@ impl<'a> Line<'a> {
     }
 }
 
-/// A surface at given controls, to look up the closest place.
+/// Which way a surface faces, around it as well as on it.
+pub(super) struct Facing(Vec<(DVec3, DVec3)>);
+
+impl Facing {
+    /// `positions` are those of the surface. Each of its cage faces gives one middle and one area vector.
+    pub(super) fn new(surface: &Surface, positions: &[DVec3]) -> Self {
+        let mut faces = vec![(DVec3::ZERO, DVec3::ZERO, 0.); surface.parents.iter().max().map_or(0, |i| i + 1)];
+        for (f, &parent) in surface.faces.iter().zip(&surface.parents) {
+            let [a, b, c, d] = [0, 1, 2, 3].map(|k| positions[f[k]]);
+            let face = &mut faces[parent];
+            face.0 += (a + b + c + d) / 4.;
+            face.1 += (c - a).cross(d - b) / 2.;
+            face.2 += 1.;
+        }
+        Self(faces.into_iter().map(|(p, n, count)| (p / count, n)).collect())
+    }
+
+    /// Near a sheet this is its normal. Between the two sides of a ridge they share it, so it leads to the ridge, where
+    /// the closest point would jump from one side to the other.
+    pub(super) fn at(&self, p: DVec3) -> DVec3 {
+        self.0
+            .iter()
+            .map(|&(center, area)| area / (center.distance_squared(p) + area.length()).powi(2))
+            .sum::<DVec3>()
+            .normalize_or_zero()
+    }
+}
+
+/// A surface at given controls, to look up the place of a curve on it.
 pub(super) struct View<'a> {
     surface: &'a Surface,
     x: &'a [DVec3],
     projector: Projector,
     fans: Fans,
+    facing: Facing,
 }
 
 impl<'a> View<'a> {
     pub(super) fn new(surface: &'a Surface, x: &'a [DVec3]) -> Result<Self, String> {
-        let positions: Vec<_> = surface.positions(x).into_iter().map(float).collect();
+        let positions = surface.positions(x);
+        let points: Vec<_> = positions.iter().map(|&p| float(p)).collect();
         Ok(Self {
             surface,
             x,
-            projector: Projector::from_triangles(&positions, surface.triangles()?, None)?,
+            projector: Projector::from_triangles(&points, surface.triangles()?, None)?,
             fans: Fans::new(&surface.faces, surface.rows.len()),
+            facing: Facing::new(surface, &positions),
         })
     }
 
-    /// Stencil of the closest place, and of two tangents there.
-    fn closest(&self, p: DVec3) -> (Row, Vec<(Row, f64)>) {
-        let hit = self.projector.closest(float(p)).anchor;
+    /// Stencil of the place that belongs to `p`, and of two tangents there. Past a border it is the closest one.
+    fn place(&self, p: DVec3) -> (Row, Vec<(Row, f64)>) {
+        let hit = self
+            .projector
+            .along(float(p), self.facing.at(p).as_vec3())
+            .unwrap_or_else(|| self.projector.closest(float(p)))
+            .anchor;
         let [_, q, r] = hit.barycentric.map(f64::from);
         let (u, v) = if hit.face.is_multiple_of(2) {
             (q + r, r)

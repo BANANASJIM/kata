@@ -27,10 +27,13 @@ use regularize::regularizers;
 
 const AUTO_GPU_PROBES: usize = 16_384;
 /// A step below this ends a stage.
-const SETTLED_M: f64 = 1e-7;
+const SETTLED_M: f64 = 1e-6;
 /// Steps in which the pulls of curves alone follow the moving surface. Then they hold, or a tight spot could flip one
 /// back and forth forever.
 const TURNS: usize = 5;
+/// Tolerance at which a curve pulls as hard per cage edge as a target pulls per cage face.
+const EVEN_PULL_M: f64 = 5e-4;
+const REGION_TOLERANCE_M: f64 = 5e-4;
 
 #[derive(Default, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,17 +104,11 @@ pub struct Settings {
     fixed: Vec<usize>,
     slides: Vec<Slide>,
     reach_m: Option<f64>,
-    tolerance_m: f64,
+    /// Distance to allow where a curve or region does not say.
+    tolerance_m: Option<f64>,
     pub feature_m: f64,
     pub(super) cg_iterations: usize,
-    maps: bool,
-}
-
-impl Settings {
-    #[must_use]
-    pub const fn tolerance(&self, feature: bool) -> f64 {
-        if feature { self.feature_m } else { self.tolerance_m }
-    }
+    details: bool,
 }
 
 impl Default for Settings {
@@ -127,10 +124,10 @@ impl Default for Settings {
             fixed: Vec::new(),
             slides: Vec::new(),
             reach_m: None,
-            tolerance_m: 0.0005,
+            tolerance_m: None,
             feature_m: 0.00015,
             cg_iterations: 1000,
-            maps: false,
+            details: false,
         }
     }
 }
@@ -191,9 +188,6 @@ impl Settings {
     }
 
     fn validate(&self, cage: &Cage, stages: &[Stage]) -> Result<(), String> {
-        if self.tolerance_m <= 0. || self.feature_m <= 0. || self.feature_m >= self.tolerance_m {
-            return Err("require 0 < feature_m < tolerance_m (meters)".into());
-        }
         if stages.is_empty() || self.cg_iterations == 0 {
             return Err("give at least one stage and positive cg_iterations".into());
         }
@@ -254,7 +248,7 @@ impl<'a> Goal<'a> {
         let lines = settings
             .curves
             .iter()
-            .map(|(name, spec)| Line::new(name, spec, settings.feature_m))
+            .map(|(name, spec)| Line::new(name, spec, settings.tolerance_m))
             .collect::<Result<Vec<_>, _>>()?;
         let mut chains = BTreeMap::new();
         for (i, line) in lines.iter().enumerate() {
@@ -324,6 +318,10 @@ impl<'a> Goal<'a> {
     fn cover(&mut self, target: &Mesh) -> Result<(), String> {
         target.validate()?;
         let (cage, settings) = (self.cage, self.settings);
+        let coarse = settings.tolerance_m.unwrap_or(REGION_TOLERANCE_M);
+        if settings.feature_m <= 0. || settings.feature_m >= coarse {
+            return Err("require 0 < feature_m < tolerance_m (meters)".into());
+        }
         let unmarked = (cage.unmarked(), BTreeSet::new());
         let mut patches = Vec::<Patch>::new();
         let mut owner = vec![0; cage.faces.len()];
@@ -334,9 +332,11 @@ impl<'a> Goal<'a> {
         for (name, faces) in std::iter::once((&unmarked.0, &unmarked.1)).chain(&cage.regions) {
             let rule = settings.regions.get(name).unwrap_or(&default);
             let feature = rule.feature.unwrap_or_else(|| settings.feature_regions.contains(name));
-            let tolerance = rule.tolerance_m.unwrap_or_else(|| settings.tolerance(feature));
+            let tolerance = rule
+                .tolerance_m
+                .unwrap_or(if feature { settings.feature_m } else { coarse });
             let weight = rule.weight.unwrap_or(if feature { 4. } else { 1. });
-            if tolerance <= 0. || feature && tolerance >= settings.tolerance_m || weight < 0. {
+            if tolerance <= 0. || feature && tolerance >= coarse || weight < 0. {
                 return Err(format!(
                     "{name}: use positive tolerance_m (features below global tolerance), nonnegative weight"
                 ));
@@ -412,8 +412,8 @@ impl<'a> Goal<'a> {
             .collect()
     }
 
-    /// Find where each curve sits on the surface at `x`. This depends on that curve and `x` only, so a curve keeps its
-    /// place when another one changes.
+    /// Find where each curve sits on the surface at `x`. This depends on that curve and `x` only. The solve asks once,
+    /// for the start, so a curve keeps its place whatever another one does.
     fn sites(&self, grid: &Grid, x: &[DVec3]) -> Result<Vec<Site>, String> {
         let mut out = self.chain_sites(grid, x);
         if self.chains.len() < self.lines.len() {
@@ -470,17 +470,16 @@ impl<'a> Goal<'a> {
 
     /// Terms that pull the surface to the curves and turn it to their normals.
     fn curve_terms<'s>(&self, sites: &'s [Site], aims: &[Aim]) -> Vec<Term<'s>> {
-        let reference = self.settings.tolerance_m;
         let mut terms = Vec::new();
         for (site, aim) in sites.iter().zip(aims) {
             let line = &self.lines[site.line];
             terms.push(Term {
                 row: &site.row,
-                metric: aim.metric * (site.weight * line.pull(reference)),
+                metric: aim.metric * (site.weight * line.pull()),
                 goal: aim.point,
             });
             if let Some(n) = aim.normal {
-                let weight = site.weight * line.tilt_pull(reference);
+                let weight = site.weight * line.tilt_pull();
                 terms.extend(site.tangents.iter().map(|(row, w)| Term {
                     row,
                     metric: outer(n) * (w * weight),
@@ -573,27 +572,6 @@ impl Goal<'_> {
         Ok(x)
     }
 
-    /// Two views of the start: with the chains of cage points on their curves, where the other curves find their place,
-    /// and with all curves met, where the closest points of a target can be trusted.
-    ///
-    /// Without the first, a curve can land on the wrong side of an opening that has yet to move.
-    fn pose(&self) -> Result<[Vec<DVec3>; 2], String> {
-        let start = self.cage.positions.clone();
-        let stage = &self.settings.schedule(false)[0];
-        let grid = self.sample(stage.level)?;
-        let bound = if self.chains.is_empty() || self.chains.len() == self.lines.len() {
-            start.clone()
-        } else {
-            self.settle(stage, &self.chain_sites(&grid, &start), start.clone())?
-        };
-        let met = if self.targets.is_empty() || self.lines.is_empty() {
-            start
-        } else {
-            self.settle(stage, &self.sites(&grid, &bound)?, start)?
-        };
-        Ok([bound, met])
-    }
-
     fn step(&self, terms: &[Term], x: &[DVec3]) -> Result<Vec<DVec3>, String> {
         let dx = solve::step(terms, &self.free, x, self.settings.cg_iterations);
         if dx.iter().any(|v| !v.is_finite()) {
@@ -677,9 +655,7 @@ impl Goal<'_> {
                 break;
             }
         }
-        Ok(
-            json!({"projector":projector(batch, failed),"stage":stage,"max_steps_m":trace,"fold_stall":stalled,"result":self.report(grid,x,false)?}),
-        )
+        Ok(json!({"projector":projector(batch, failed),"stage":stage,"max_steps_m":trace,"fold_stall":stalled}))
     }
 }
 
@@ -699,7 +675,7 @@ pub fn measure(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings, level: u
     let cage = Cage::new(mesh)?;
     let goal = Goal::new(&cage, target, settings)?;
     let grid = goal.sample(level)?;
-    let mut report = goal.audit(&grid, &cage.positions, target, settings.maps)?;
+    let mut report = goal.audit(&grid, &cage.positions, target)?.0;
     report["level"] = json!(level);
     Ok(report)
 }
@@ -718,9 +694,14 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     super::saved_level(mesh)?;
     let level = goal.stages.last().expect("validated stages").level;
     let final_grid = goal.sample(level)?;
-    let before = goal.audit(&final_grid, &cage.positions, target, false)?;
-    // Curves are bound once, on the start. Moving one of them then leaves distant places alone.
-    let [bound, mut x] = goal.pose()?;
+    let start = &cage.positions;
+    let places = goal.sites(&final_grid, start)?;
+    // Let the curves bring the cage near before the closest points of a target count.
+    let mut x = if target.is_some() && !goal.lines.is_empty() {
+        goal.settle(&settings.schedule(false)[0], &places, start.clone())?
+    } else {
+        start.clone()
+    };
     let mut history = Vec::new();
     let (batch, gpu_error) = match (target, settings.backend) {
         (None, _) | (_, Backend::Cpu) => (None, None),
@@ -732,15 +713,16 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
         (Some(target), Backend::Gpu) => (Some(Batch::new(target, &goal.targets)?), None),
     };
     for stage in &goal.stages {
-        let grid;
-        let use_grid = if stage.level == level {
-            &final_grid
+        let other;
+        let (grid, sites) = if stage.level == level {
+            (&final_grid, &places)
         } else {
-            grid = goal.sample(stage.level)?;
-            &grid
+            let grid = goal.sample(stage.level)?;
+            let sites = goal.sites(&grid, start)?;
+            other = (grid, sites);
+            (&other.0, &other.1)
         };
-        let sites = goal.sites(use_grid, &bound)?;
-        history.push(goal.optimize(batch.as_ref(), gpu_error.as_deref(), stage, use_grid, &sites, &mut x)?);
+        history.push(goal.optimize(batch.as_ref(), gpu_error.as_deref(), stage, grid, sites, &mut x)?);
     }
     let separation = goal.separate(mesh, &mut x)?;
     // Report the actual saved f32 control mesh, including quantization.
@@ -751,17 +733,14 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     super::set_level(&mut result, level)?;
     result.positions = cage.column.iter().map(|&i| float(x[i])).collect();
     result.normals = Some(crate::mesh::vertex_normals(&result.positions, &result.indices));
-    let after = goal.audit(&final_grid, &x, target, settings.maps)?;
-    let conflicts = goal.conflicts(&final_grid, &x)?;
-    let folded = goal.folds(&final_grid.surface, &x);
-    let ranked = goal.ranked(&after["curves"]);
-    let warnings = Goal::warnings(&ranked, &after["curves"], &conflicts, folded.len());
-    let mut report = json!({"level":level,"separation":separation,"before":before,"history":history,"after":after,
-        "worst_curves":ranked.iter().map(|line| line.name).collect::<Vec<_>>(),
-        "conflicts":conflicts.iter().map(report::Conflict::json).collect::<Vec<_>>(),
-        "folded_face_ids":folded.iter().map(|&f| cage.face_ids[f]).collect::<Vec<_>>()});
-    if !warnings.is_empty() {
-        report["warnings"] = json!(warnings);
+    let (after, tracks) = goal.audit(&final_grid, &x, target)?;
+    let mut report = goal.review(&final_grid, &places, &x, &after, &tracks);
+    report["level"] = json!(level);
+    report["separation"] = json!(separation);
+    report["history"] = json!(history);
+    if settings.details {
+        report["before"] = goal.audit(&final_grid, start, target)?.0;
     }
+    report["after"] = after;
     Ok((result, report))
 }

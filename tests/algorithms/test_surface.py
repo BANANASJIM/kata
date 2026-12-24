@@ -1258,7 +1258,7 @@ def test_subd_fit_edit_stays_near_the_edited_curve(tmp_path: Path) -> None:
         .apply(surface.subd_fit, "sheet", id="fit", settings={"curves": lines})
     )
     moved = lines | {"x3": {"curve": _named([-0.09, 0.06, 0.004], [0, 0.06, 0.010], [0.09, 0.06, 0.004])}}
-    with pytest.warns(kata.StepWarning, match=r"x3 \(control p1\) and y1"):
+    with pytest.warns(kata.StepWarning, match="x3 at p1 and y1 at p2"):
         edited = character.revise("fit", settings={"curves": moved})
 
     def points(character: kata.Character) -> NDArray[np.float32]:
@@ -1275,7 +1275,7 @@ def test_subd_fit_edit_stays_near_the_edited_curve(tmp_path: Path) -> None:
 
     # One more step on the finished sheet moves only what lies within reach of its curve.
     bump = {"curves": {"dent": {"curve": _named([-0.01, 0, 0.004], [0, 0, 0.008], [0.01, 0, 0.004])}}, "reach_m": 0.03}
-    with pytest.warns(kata.StepWarning, match="dent up to"):
+    with pytest.warns(kata.StepWarning, match="border|tolerance_m on average: dent"):
         touched = points(character.apply(surface.subd_fit, "sheet", id="touch", settings=bump))
     still = np.hypot(np.maximum(np.abs(before[:, 0]) - 0.01, 0), before[:, 1]) > 0.031
     np.testing.assert_array_equal(touched[still], before[still])
@@ -1301,7 +1301,7 @@ def test_subd_fit_names_the_curves_that_disagree() -> None:
     assert set(report["worst_curves"][:2]) == {"along", "across"}
     assert report["after"]["curves"]["along"]["worst"]["control"] == "p1"
     said = " ".join(report["warnings"])
-    assert "across (control p1) and along (control p1)" in said
+    assert "across at p1 and along at p1" in said
     assert "aside" not in said
 
 
@@ -1339,6 +1339,169 @@ def test_subd_fit_lays_a_chain_along_its_whole_curve_whichever_way_it_runs() -> 
         ValueError, match=r"curve rim: vertices must follow cage edges, and none joins points \d+ and \d+"
     ):
         surface.subd_fit(tube, settings={"curves": {"rim": settings["curves"]["rim"] | {"vertices": [rim[0], rim[5]]}}})
+
+
+def _ridged_tube() -> kata.Geometry:
+    """A closed column, mirrored in X, with a thin ridge that runs down its front and stands out most halfway."""
+    turn = np.linspace(0, 2 * np.pi, 32, endpoint=False)
+    turn += 0.6 * np.sin(-turn) / 1.6  # more columns at the front, where the ridge is
+    rows = []
+    for y in np.linspace(-0.06, 0.06, 13):
+        reach = 0.05 + 0.03 * np.exp(-((turn - np.round(turn / (2 * np.pi)) * 2 * np.pi) ** 2) / 0.02) * np.exp(
+            -((y / 0.03) ** 2)
+        )
+        rows.append(np.stack([reach * np.sin(turn), np.full(32, y), reach * np.cos(turn)], 1).tolist())
+    cage: kata.Geometry = surface.subd_cage(rows, closed=True)
+    return cage
+
+
+def test_subd_fit_places_a_curve_on_a_ridge_whatever_else_moves() -> None:
+    cage = _ridged_tube()
+    points = cage.point["position"]
+    ids = cage.point["id"].reshape(13, 32)
+    twin = [int(np.argmin(np.linalg.norm(points - p * [-1, 1, 1], axis=1))) for p in points]
+    # The profile lies 5 to 8 mm inside the ridge, as near to its left side as to its right.
+    profile = _named([0, -0.05, 0.047], [0, -0.02, 0.058], [0, 0, 0.070], [0, 0.02, 0.058], [0, 0.05, 0.047])
+    rim = [[0.052 * np.cos(a), 0.063, 0.052 * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 32, endpoint=False)]
+    opening = surface.curve_fit(rim, [f"o{i}" for i in range(8)], closed=True)["curve"]
+
+    def fit(opening: dict[str, Any]) -> NDArray[np.float32]:
+        curves = {"profile": {"curve": profile}, "opening": {"curve": opening, "vertices": [*ids[-1], ids[-1][0]]}}
+        bent, _ = surface.subd_fit(cage, settings={"curves": curves})
+        positions: NDArray[np.float32] = bent.point["position"]
+        return positions
+
+    base = fit(opening)
+    np.testing.assert_allclose(base[twin] * [-1, 1, 1], base, atol=5e-5)
+    front = np.abs(points[:, 1]) < 0.035
+    for control, shift in (("o1", [1e-4, 0, 0]), ("o3", [0, 2e-4, 1e-4]), ("o6", [-3e-4, 0, 0])):
+        controls = opening["controls"] | {control: (np.array(opening["controls"][control]) + shift).tolist()}
+        moved = np.linalg.norm(fit(opening | {"controls": controls}) - base, axis=1)
+        assert moved[front].max() < 1e-4
+
+
+def test_subd_fit_says_where_a_curve_has_no_steady_place() -> None:
+    # Two sheets back to back, and a curve that crosses from beside one to beside the other.
+    front, back = _sheet(12).point["position"] + [0, 0, 0.01], _sheet(12).point["position"] - [0, 0, 0.01]
+    corners = _sheet(12).corner["point"].reshape(-1, 4)
+    slab = kata.Geometry.polygons(np.concatenate([front, back]), np.concatenate([corners, corners[:, ::-1] + 169]), 4)
+    through = {"curve": _named([-0.04, 0, 0.008], [0.04, 0, -0.008])}
+    _, report = surface.subd_fit(slab, settings={"curves": {"through": through}})
+    assert report["warnings"][0].startswith("through (from p0 to p1): the place on the start jumps there")
+    level = {"curve": _named([-0.04, 0, 0.008], [0.04, 0, 0.012])}
+    assert "warnings" not in surface.subd_fit(slab, settings={"curves": {"level": level}})[1]
+
+
+def test_subd_fit_curves_that_meet_do_not_disagree() -> None:
+    # Six stiff arms leave one peak that the sheet cannot follow. The arms still agree with each other.
+    tip = [0, 0, 0.03]
+    ends = [[0.05 * np.cos(a), 0.05 * np.sin(a), 0] for a in np.linspace(0, 2 * np.pi, 6, endpoint=False)]
+    curves = {f"arm{i}": {"curve": {**_named(tip, end), "linear": True}} for i, end in enumerate(ends)}
+    _, report = surface.subd_fit(_sheet(12), settings={"curves": curves})
+    assert report["after"]["curves"]["arm0"]["max_m"] > 1e-3
+    assert report["conflicts"] == []
+    curves["arm0"]["curve"] = {**_named([-0.01, 0, 0.034], ends[0]), "linear": True}
+    _, report = surface.subd_fit(_sheet(12), settings={"curves": curves})
+    assert report["conflicts"]
+    assert all("arm0" in clash["curves"] for clash in report["conflicts"])
+
+
+def test_subd_fit_curves_that_want_the_same_cage_points_disagree() -> None:
+    cage = _sheet(12)
+    chain = cage.point["id"].reshape(13, 13)[6]
+    curves = {
+        name: {"curve": _named([-0.06, y, 0], [0.06, y, 0]), "vertices": chain}
+        for name, y in (("low", 0), ("high", 0.01))
+    }
+    _, report = surface.subd_fit(cage, settings={"curves": curves})
+    [clash] = report["conflicts"]
+    assert clash["gap_m"] == pytest.approx(0.01)
+    assert "high at" in report["warnings"][0]
+    assert "low at" in report["warnings"][0]
+
+
+def test_subd_fit_warnings_name_the_cause_and_stay_put() -> None:
+    cage = _sheet(12)
+    ids = cage.point["id"].reshape(13, 13)
+
+    def said(curves: dict[str, Any], settings: dict[str, Any] | None = None) -> list[str]:
+        _, report = surface.subd_fit(cage, settings={"curves": curves, **(settings or {})})
+        warnings: list[str] = report.get("warnings", [])
+        return warnings
+
+    arch = _named([-0.04, 0, 0], [0, 0, 0.02], [0.04, 0, 0])
+    long = {"long": {"curve": _named([-0.2, 0, 0], [0, 0, 0.01], [0.2, 0, 0])}}
+    assert [w.split(":")[0] for w in said(long)] == ["these curves run past the border of the cage"]
+    for held in ({"fixed": ids[6].tolist() + ids[5].tolist() + ids[7].tolist()}, {"reach_m": 0.006}):
+        assert "reach_m holds the cage where these curves miss most: arch" in said({"arch": {"curve": arch}}, held)[0]
+
+    # The words carry no numbers, so an edit that leaves the trouble as it is does not announce it again.
+    longer = {"long": {"curve": _named([-0.21, 0, 0], [0, 0, 0.011], [0.2, 0, 0])}}
+    assert said(longer) == said(long)
+
+
+def test_subd_fit_says_when_the_surface_misses_the_normals() -> None:
+    beside = {f"line{y}": {"curve": _named([-0.05, y, 0], [0.05, y, 0])} for y in (-0.01, 0.01)}
+    steep = {"curve": _named([-0.05, 0, 0], [0.05, 0, 0]), "normals": {"p0": [0, 0.8, 0.6], "p1": [0, 0.8, 0.6]}}
+    _, report = surface.subd_fit(_sheet(12), settings={"curves": {**beside, "tilted": steep}})
+    assert report["after"]["curves"]["tilted"]["normals"]["mean_deg"] > 45
+    assert "does not turn to the normals of tilted" in report["warnings"][0]
+
+
+def test_subd_fit_to_a_target_alone_gives_no_advice_about_curves() -> None:
+    cage = _ridged_tube()
+    squeezed = cage.replace(point={"position": cage.point["position"] * np.array([0.3, 1, 1], np.float32)})
+    _, report = surface.subd_fit(cage, squeezed, settings={"backend": "cpu"})
+    assert report["folded_face_ids"]
+    [warning] = report["warnings"]
+    assert "start closer to the target" in warning
+    assert "curve" not in warning
+
+
+def test_subd_fit_tolerance_loosens_wherever_it_is_given() -> None:
+    arch = {"curve": _named([-0.055, 0, 0], [0, 0, 0.02], [0.055, 0, 0])}
+    misses = [
+        surface.subd_fit(_sheet(12), settings=settings)[1]["after"]["curves"]["arch"]["mean_m"]
+        for settings in (
+            {"curves": {"arch": arch}},
+            {"curves": {"arch": arch}, "tolerance_m": 2e-3},
+            {"curves": {"arch": {**arch, "tolerance_m": 2e-3}}},
+        )
+    ]
+    assert misses[0] < 0.5 * misses[1]
+    assert misses[1] == misses[2]
+
+
+def test_subd_fit_takes_a_traced_loop_as_it_comes() -> None:
+    cage = _ridged_tube()
+    ids = cage.point["id"].reshape(13, 32)
+    loop = kata.algorithms.topology.trace_loop(cage, [int(ids[2, 0]), int(ids[2, 1])])
+    ring = [[0.07 * np.cos(a), -0.04, 0.07 * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 32, endpoint=False)]
+    curve = surface.curve_fit(ring, list("abcdefgh"), closed=True)["curve"]
+    traced, closed = (
+        surface.subd_fit(cage, settings={"curves": {"ring": {"curve": curve, "vertices": chain}}})[0]
+        for chain in (loop["point_ids"], [*loop["point_ids"], loop["point_ids"][0]])
+    )
+    np.testing.assert_array_equal(traced.point["position"], closed.point["position"])
+    for match, spec in (
+        ("curve ring: it is closed, but its vertices are not", {"curve": curve, "vertices": loop["point_ids"][:9]}),
+        (
+            "curve ring: its vertices close into a loop, but it is open",
+            {"points": ring[:9], "vertices": [*loop["point_ids"], loop["point_ids"][0]]},
+        ),
+    ):
+        with pytest.raises(ValueError, match=match):
+            surface.subd_fit(cage, settings={"curves": {"ring": spec}})
+
+
+def test_subd_fit_report_is_short_unless_details_are_wanted() -> None:
+    curves = {"arch": {"curve": _named([-0.05, 0, 0], [0, 0, 0.01], [0.05, 0, 0])}}
+    _, short = surface.subd_fit(_sheet(12), settings={"curves": curves})
+    _, full = surface.subd_fit(_sheet(12), settings={"curves": curves, "details": True})
+    assert set(short["after"]["curves"]["arch"]["worst"]) == {"at_m", "delta_m", "t", "control"}
+    assert "before" not in short
+    assert full["before"]["curves"]["arch"]["mean_m"] > full["after"]["curves"]["arch"]["mean_m"]
+    assert full["after"]["curves"]["arch"]["worst"]["controls"]
 
 
 def test_subd_fit_can_free_the_faces_without_a_region() -> None:

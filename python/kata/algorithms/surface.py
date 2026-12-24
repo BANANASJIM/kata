@@ -279,7 +279,7 @@ class SubdFitSettings(TypedDict, total=False):
     tolerance_m: float
     feature_m: float
     cg_iterations: int
-    maps: bool
+    details: bool
     separate: Mapping[str, Any]
     coverage: Mapping[str, Any]
 
@@ -307,19 +307,23 @@ def subd_fit(
 
     - one source: `curve` (named controls, as for `curve_sample`), `points` (an XYZ polyline whose controls are named
       "0", "1", ...) or `target_region` (a named open chain or loop of `target.edge`).
-    - `vertices`, optional: stable IDs of a chain of cage edges that runs along the whole curve and slides on it. Give
-      them for openings, borders and creases. A curve without them holds the closest place on the input cage, once.
-      `paired` ties vertex k to control k.
+    - `vertices`, optional: stable IDs of a chain of cage edges that runs along the whole curve and slides on it, such
+      as `point_ids` from `topology.trace_loop`. Give them for openings, borders and creases. A curve without them
+      takes its place on the input cage, whatever the other curves do. `paired` ties vertex k to control k.
     - `normals`, optional: surface normals by control name, blended between them, within `normal_tolerance_deg`.
-    - `tolerance_m`: the distance the surface may keep on average. A smaller one pulls harder.
+    - `tolerance_m`: the distance the surface may keep on average. A smaller one pulls harder. The one beside `curves`
+      is for all curves and regions without their own.
 
     A curve is passed smoothly. For a ridge, run `topology.crease` on its chain first and give that chain as `vertices`.
+    Where the openings of the start are far from their curves, fit those alone in one step and the rest in the next.
     To change one line of a finished cage, add a step with that curve alone and `reach_m`: cage points further from it,
-    measured over the surface, stay where they are. `fixed` and `slides` hold more points by stable ID.
+    measured over the surface, stay where they are. `fixed` and `slides` hold more points by stable ID. For a mirrored
+    shape give one side, hold the midline with `slides`, and copy it with `shape.symmetrize(source=...)`.
 
-    `worst_curves` in the report ranks the curves, `after["curves"]` says how far each is and at which control, and
-    `conflicts` lists pairs that pass one place at different heights. A small mean distance does not prove a curve
-    right, because the surface bends towards a wrong one.
+    The warnings name the curves that need attention, why, and what to do. `worst_curves` ranks all of them,
+    `after["curves"]` says how far each is and at which control, and `conflicts` how far two curves miss each other. A
+    small distance does not prove a curve right, because the surface bends towards a wrong one. `details` adds the state
+    before, the cage points behind each worst place and every distance to the target.
 
     In `stages`, `bend` and `stretch` smooth the move, while `fair` and `hinge` smooth the shape itself and wear its
     features down. With a target, `regions` pairs named faces, and "unmarked" stands for the faces without a region;
