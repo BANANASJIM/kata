@@ -9,7 +9,7 @@ import pytest
 
 import kata
 from kata.algorithms.source import load
-from kata.core.store import LruCache, Store
+from kata.core.store import Entry, LruCache, Store
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -149,6 +149,26 @@ def test_undoing_to_a_cached_result_runs_nothing(tmp_path: Path) -> None:
     assert undone.receipt.recomputed == ()
     assert undone.receipt.warnings_removed == ()
     assert undone.warnings == ("weld: seam a",)
+
+
+def test_a_change_after_reopening_reads_only_the_results_it_touches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = _part(tmp_path)
+    for step in range(5):
+        c = c.apply(toy.shift, "M", id=f"nudge{step}", delta=1)
+    kata.save(c, tmp_path / "saved", cache="reachable")
+    opened = kata.open(tmp_path / "saved", c.library)
+    read: set[str] = set()
+    entry = Store.entry
+
+    def seen(store: Store, fingerprint: str) -> Entry | None:
+        read.add(fingerprint)
+        return entry(store, fingerprint)
+
+    monkeypatch.setattr(Store, "entry", seen)
+    opened.apply(toy.shift, "M", id="last", delta=1)
+    assert len(read) <= 2
 
 
 def test_a_submitted_result_takes_the_warnings_of_the_one_it_replaces(tmp_path: Path) -> None:

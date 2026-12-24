@@ -656,13 +656,16 @@ class Evaluation:
         """Whether a step is frozen to a result that is not in the store, so nothing can tell its report."""
         return self.steps[self.index[id]].freeze is not None and fingerprint not in self.store.kept
 
-    def warnings(self) -> dict[str, tuple[str, ...] | None]:
+    def warnings(self, only: Collection[str] | None = None) -> dict[str, tuple[str, ...] | None]:
         """What the results of each reachable step warn of and why a step is pending, each line led by the step ID.
 
-        None for a step with a result whose warnings are not known here. Nothing runs to find out.
+        None for a step with a result whose warnings are not known here. Nothing runs to find out, but a result still
+        on disk is read, so give `only` the steps you need.
         """
         found: dict[str, tuple[str, ...] | None] = {}
         for id, fingerprint in self.reachable:
+            if only is not None and id not in only:
+                continue
             said, before = self.store.warned(fingerprint), found.get(id, ())
             known = None if said is None or before is None else (*before, *(f"{id}: {line}" for line in said))
             found[id] = None if known is None else tuple(dict.fromkeys(known))

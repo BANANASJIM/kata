@@ -345,13 +345,18 @@ class Character:
     def _receipt_since(self, before: Character, ran: Mapping[str, Any]) -> receipts.Receipt:
         was, now = before._evaluation, self._evaluation
         moved = {step for step, _ in was.reachable.keys() ^ now.reachable.keys()}
+        pending = now.pending()
+        # A submitted result takes the place of another under the same fingerprint.
+        kept, held = before.store.kept, self.store.kept
+        replaced = {step for step, mark in now.reachable if kept.get(mark) is not held.get(mark)}
+        told = {*moved, *replaced, *was.pending(), *pending}
         return receipts.compare(
             before.values,
             self.values,
             recomputed=tuple(ran),
-            pending=tuple(now.pending()),
+            pending=tuple(pending),
             reports={step: report for step, report in ran.items() if report is not None},
-            warnings=(was.warnings(), now.warnings()),
+            warnings=(was.warnings(told), now.warnings(told)),
             moved=moved,
         )
 
