@@ -51,4 +51,4 @@ repos:
         name: clang-format
         entry: pixi run clang-format --dry-run --Werror
         language: system
-        files: ^crates/(kata-stark|kata-geodesic)/cpp/.*\.(cpp|h)$
+        files: ^crates/(kata-stark|kata-geodesic|kata-dembones)/cpp/.*\.(cpp|h)$

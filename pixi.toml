@@ -65,7 +65,7 @@ lint-actions = "actionlint"
 lint-json = """git ls-files -z '*.json' | xargs -0 python -c 'import json, sys; [json.load(open(f, encoding="utf-8")) for f in sys.argv[1:]]'"""
 lint-extra = { depends-on = ["lint-toml", "lint-spelling", "lint-md", "lint-actions", "lint-json"] }
 lint-board = "biome ci"
-fmt-cpp = "clang-format --dry-run --Werror crates/kata-stark/cpp/*.cpp crates/kata-stark/cpp/*.h crates/kata-geodesic/cpp/*.cpp crates/kata-dembones/cpp/*.cpp"
+fmt-cpp = "clang-format --dry-run --Werror crates/kata-stark/cpp/*.cpp crates/kata-stark/cpp/*.h crates/kata-geodesic/cpp/*.cpp crates/kata-geodesic/cpp/*.h crates/kata-dembones/cpp/*.cpp"
 deny = "cargo deny --locked check --hide-inclusion-graph"
 test-wgsl = "cargo test --workspace --locked --lib wgsl"
 check-static = { depends-on = [

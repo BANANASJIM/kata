@@ -5,13 +5,13 @@ Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling,
 ## Build
 
 ```sh
-git submodule update --init --recursive   # third_party: Stark (soft bodies), geometry-central (sliding points), and theirs
+git submodule update --init --recursive   # third_party/stark (soft bodies), third_party/geometry-central (sliding points), third_party/dem-bones (SSDR), and theirs
 pixi run develop   # build the extension into the pixi environment
 pixi run check     # every gate: format, lints, types, stubs, tests
 pixi run wheel     # the Python wheel
 ```
 
-`soft_solve` runs Stark as a separate program built with the extension. Stark compiles its energy code with a C++ compiler on first use (cached under `~/.cache/kata/stark`); the pixi environment has one.
+`soft_solve` runs Stark as a separate program built with the extension. Stark compiles its energy code with a C++ compiler on first use (cached under `~/.cache/kata/stark`); the pixi environment has one. An optional `uipc` CUDA backend (`crates/kata-uipc`) is also available through the `pixi.toml` `[feature.cuda]` environment.
 
 ## The new core
 
@@ -71,6 +71,7 @@ The [anatomy inventory](examples/anatomy/atlas.md) shows how to check a local so
 | `anatomy` | Read anatomy and standardize imported parts |
 | `body` | Fit segment anatomy and edit body proportions |
 | `connect` | Make one geometry follow supports (`bind`, `follow`) |
+| `curve` | Directed-tree curve resampling, fairing, braids, helices, clumping, field deformation, overlap resolution, and curvature queries |
 | `deform` | Deformation fields, volumetric/surface cages, contact conform, multi-obstacle clearance, displacement |
 | `expression` | Bake expression controls, compose named poses, audit surface motion |
 | `face` | Head construction, eye fitting, and facial measurements |
@@ -82,7 +83,7 @@ The [anatomy inventory](examples/anatomy/atlas.md) shows how to check a local so
 | `sculpt` | Soft selection, sculpt brushes, and partial point holds |
 | `shading` | OpenPBR/toon/draw materials, face material assignment, corner/proxy/outline normals |
 | `shape` | Transforms, surface-frame offsets, fairing, and symmetrization |
-| `simulate` | Soft-body material setup and Stark physics solver |
+| `simulate` | Soft-body material setup and physics solvers (Stark and optional `uipc` CUDA backend) |
 | `skin` | Skin weights, painting, smoothing, transfer, SSDR bone-transform fitting, and correctives |
 | `source` | Ingest assets into character slots (`load`) |
 | `surface` | Curves, subdivision cages, lofts/sweeps, panels, offsets/shells, clearance, and settle |
