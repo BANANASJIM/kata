@@ -1,39 +1,22 @@
 use glam::{DVec3, Vec3};
 
-use super::{ACTIVE_WEIGHT_EPS, FairParams, FairResult, FairStats, finalize_result, volume_deltas};
+use super::{
+    ACTIVE_WEIGHT_EPS, FairParams, FairResult, FairStats, WeightedTri, finalize_result, push_polygon_weighted_tris,
+    volume_deltas,
+};
 
-fn build_uniform_adjacency(
-    num_verts: usize,
-    faces: &[[u32; 3]],
-    twins: &[u32],
-    edges: Option<&[[u32; 2]]>,
-) -> (Vec<Vec<usize>>, Vec<bool>) {
-    let mut raw: Vec<(usize, usize)> = edges.map_or_else(
-        || {
-            let mut out = Vec::with_capacity(faces.len() * 3);
-            for face in faces {
-                let [a, b, c] = face.map(|v| twins[v as usize] as usize);
-                if a == b || b == c || c == a {
-                    continue;
-                }
-                out.push((a.min(b), a.max(b)));
-                out.push((b.min(c), b.max(c)));
-                out.push((c.min(a), c.max(a)));
+fn build_uniform_adjacency(num_verts: usize, polys: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<bool>) {
+    let mut raw: Vec<(usize, usize)> = Vec::new();
+    for poly in polys {
+        let k = poly.len();
+        for i in 0..k {
+            let a = poly[i];
+            let b = poly[(i + 1) % k];
+            if a != b {
+                raw.push((a.min(b), a.max(b)));
             }
-            out
-        },
-        |edge_list| {
-            let mut out = Vec::with_capacity(edge_list.len());
-            for &[a, b] in edge_list {
-                let ca = twins[a as usize] as usize;
-                let cb = twins[b as usize] as usize;
-                if ca != cb {
-                    out.push((ca.min(cb), ca.max(cb)));
-                }
-            }
-            out
-        },
-    );
+        }
+    }
     raw.sort_unstable();
     let mut is_boundary = vec![false; num_verts];
     let mut adj = vec![Vec::new(); num_verts];
@@ -84,13 +67,12 @@ fn apply_uniform_step(
 /// Reports `solver_iters` as the outer explicit iteration count and `solver_residual` as `0.0`.
 pub(super) fn fair_uniform(
     positions: &[[f32; 3]],
-    faces: &[[u32; 3]],
-    edges: Option<&[[u32; 2]]>,
+    polys: &[Vec<usize>],
     twins: &[u32],
     canon_weight: &[f64],
     params: FairParams,
 ) -> FairResult {
-    let (adj, is_boundary) = build_uniform_adjacency(positions.len(), faces, twins, edges);
+    let (adj, is_boundary) = build_uniform_adjacency(positions.len(), polys);
     let is_active: Vec<bool> = (0..positions.len())
         .map(|u| canon_weight[u] > ACTIVE_WEIGHT_EPS && !adj[u].is_empty() && !(params.fix_boundary && is_boundary[u]))
         .collect();
@@ -125,14 +107,13 @@ pub(super) fn fair_uniform(
         }
     }
 
-    let touched_tris: Vec<[usize; 3]> = faces
-        .iter()
-        .filter_map(|face| {
-            let [a, b, c] = face.map(|v| twins[v as usize] as usize);
-            (a != b && b != c && c != a && (is_active[a] || is_active[b] || is_active[c])).then_some([a, b, c])
-        })
-        .collect();
-    let volume = volume_deltas(positions, faces, twins, &orig_pos, &cur_pos, &touched_tris);
+    let mut touched_tris: Vec<WeightedTri> = Vec::new();
+    for poly in polys {
+        if poly.iter().any(|&v| is_active[v]) {
+            push_polygon_weighted_tris(poly, &mut touched_tris);
+        }
+    }
+    let volume = volume_deltas(positions, polys, &orig_pos, &cur_pos, &touched_tris);
     finalize_result(
         twins,
         &orig_pos,

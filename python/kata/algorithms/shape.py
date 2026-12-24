@@ -964,7 +964,7 @@ def fair(  # noqa: PLR0913
     if missing:
         warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")
 
-    edges = _polygon_edges(geometry) if fair_mode == "uniform" else None
+    polygon_sizes = geometry.face["size"] if _has_faces(geometry) else None
     deltas_f32, stats = native.fair(
         geometry.point["position"],
         _triangles(geometry),
@@ -972,7 +972,7 @@ def fair(  # noqa: PLR0913
         radius_m=radius,
         mode=fair_mode,
         relax=relax_f,
-        edges=edges,
+        polygon_sizes=polygon_sizes,
         preserve_volume=preserve,
         iterations=iters,
         fix_boundary=fix_boundary,

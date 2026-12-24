@@ -235,7 +235,7 @@ def kernel_fair(
     radius_m: float = 0.0,
     mode: str = "cotangent",
     relax: float = 0.5,
-    edges: ArrayLike | None = None,
+    polygon_sizes: ArrayLike | None = None,
     preserve_volume: float = 0.6,
     iterations: int = 1,
     fix_boundary: bool = True,

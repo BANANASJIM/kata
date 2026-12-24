@@ -35,21 +35,8 @@ fn make_grid(side: u32, spacing: f32) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
     (positions, faces)
 }
 
-fn make_quad_edges(side: u32) -> Vec<[u32; 2]> {
-    let mut edges = Vec::new();
-    for y in 0..(side - 1) {
-        for x in 0..(side - 1) {
-            let a = y * side + x;
-            let b = a + 1;
-            let c = a + side + 1;
-            let d = a + side;
-            edges.push([a, b]);
-            edges.push([b, c]);
-            edges.push([c, d]);
-            edges.push([d, a]);
-        }
-    }
-    edges
+fn make_quad_sizes(side: u32) -> Vec<u32> {
+    vec![4; ((side - 1) * (side - 1)) as usize]
 }
 
 fn make_icosphere(subdivisions: usize) -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {

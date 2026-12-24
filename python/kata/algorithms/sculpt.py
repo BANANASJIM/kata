@@ -52,11 +52,15 @@ def _triangles(geometry: Geometry) -> NDArray[Any]:
 
 
 def _selection_mesh(geometry: Geometry) -> dict[str, Any]:
-    return {
+    has_faces = "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
+    mesh: dict[str, Any] = {
         "positions": geometry.point["position"],
-        "indices": _triangles(geometry),
+        "indices": packing.triangles(geometry) if has_faces else np.empty((0, 3), dtype=np.uint32),
         "point_ids": geometry.point["id"],
     }
+    if has_faces:
+        mesh["polygon_sizes"] = geometry.face["size"]
+    return mesh
 
 
 def _fold_mesh(geometry: Geometry) -> dict[str, Any]:

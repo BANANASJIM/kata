@@ -2,12 +2,12 @@ use glam::Vec3;
 
 use crate::fair::{FairMode, FairParams, fair_mesh};
 
-use super::{identity_twins, is_zero, make_grid, make_icosphere, make_quad_edges};
+use super::{identity_twins, is_zero, make_grid, make_icosphere, make_quad_sizes};
 
 #[test]
 fn uniform_quad_grid_uses_only_four_neighbors() {
     let (mut positions, faces) = make_grid(5, 0.1);
-    let edges = make_quad_edges(5);
+    let quad_sizes = make_quad_sizes(5);
     let center = 2 * 5 + 2;
     let diag = 5 + 1;
     positions[center][2] = 0.08;
@@ -23,7 +23,7 @@ fn uniform_quad_grid_uses_only_four_neighbors() {
         fix_boundary: true,
     };
 
-    let quad = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&edges)).expect("uniform quad");
+    let quad = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&quad_sizes)).expect("uniform quad");
     let quad_z = positions[center][2] + quad.deltas[center][2];
     assert!(
         (quad_z - 0.04).abs() < 1e-6,
@@ -46,7 +46,7 @@ fn uniform_quad_grid_uses_only_four_neighbors() {
 #[test]
 fn uniform_open_boundary_fixed_vs_free() {
     let (mut positions, faces) = make_grid(5, 0.1);
-    let edges = make_quad_edges(5);
+    let quad_sizes = make_quad_sizes(5);
     let border_mid = 2;
     positions[border_mid][2] = 0.05;
     let twins = identity_twins(positions.len());
@@ -65,7 +65,7 @@ fn uniform_open_boundary_fixed_vs_free() {
             iterations: 1,
             fix_boundary: true,
         },
-        Some(&edges),
+        Some(&quad_sizes),
     )
     .expect("fixed boundary");
     assert!(is_zero(fixed.deltas[border_mid]));
@@ -83,7 +83,7 @@ fn uniform_open_boundary_fixed_vs_free() {
             iterations: 1,
             fix_boundary: false,
         },
-        Some(&edges),
+        Some(&quad_sizes),
     )
     .expect("free boundary");
     assert!((free.deltas[border_mid][2] + 0.025).abs() < 1e-6);
@@ -93,7 +93,7 @@ fn uniform_open_boundary_fixed_vs_free() {
 #[test]
 fn uniform_weight_mask_pins_zero_and_scales_partial() {
     let (mut positions, faces) = make_grid(5, 0.1);
-    let edges = make_quad_edges(5);
+    let quad_sizes = make_quad_sizes(5);
     let center = 2 * 5 + 2;
     positions[center][2] = 0.08;
     let twins = identity_twins(positions.len());
@@ -107,12 +107,12 @@ fn uniform_weight_mask_pins_zero_and_scales_partial() {
         fix_boundary: true,
     };
 
-    let pinned = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&edges)).expect("pinned");
+    let pinned = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&quad_sizes)).expect("pinned");
     assert_eq!(pinned.stats.moved, 0);
     assert!(is_zero(pinned.deltas[center]));
 
     weights[center] = 0.25;
-    let partial = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&edges)).expect("partial");
+    let partial = fair_mesh(&positions, &faces, &twins, &weights, params, Some(&quad_sizes)).expect("partial");
     assert_eq!(partial.stats.active, 1);
     assert_eq!(partial.stats.moved, 1);
     assert!((partial.deltas[center][2] + 0.01).abs() < 1e-6);
@@ -126,7 +126,7 @@ fn uniform_weight_mask_pins_zero_and_scales_partial() {
 #[test]
 fn uniform_uv_seam_twin_welding_stays_bit_identical() {
     let (base_pos, base_faces) = make_grid(5, 0.1);
-    let base_edges = make_quad_edges(5);
+    let quad_sizes = make_quad_sizes(5);
     let mut positions = base_pos;
     let mut twins = identity_twins(positions.len());
     let mut seam_dup = [0_u32; 5];
@@ -148,17 +148,6 @@ fn uniform_uv_seam_twin_welding_stays_bit_identical() {
         }
         faces.push(face);
     }
-    let mut edges = Vec::new();
-    for mut edge in base_edges {
-        if edge.iter().any(|&v| v % 5 > 2) {
-            for corner in &mut edge {
-                if *corner % 5 == 2 {
-                    *corner = seam_dup[(*corner / 5) as usize];
-                }
-            }
-        }
-        edges.push(edge);
-    }
     let seam_orig = 2 * 5 + 2;
     let seam_copy = seam_dup[2] as usize;
     positions[seam_orig][2] = 0.05;
@@ -173,7 +162,7 @@ fn uniform_uv_seam_twin_welding_stays_bit_identical() {
         fix_boundary: true,
     };
     let all_one = vec![1.0_f32; positions.len()];
-    let welded = fair_mesh(&positions, &faces, &twins, &all_one, params, Some(&edges)).expect("welded uniform");
+    let welded = fair_mesh(&positions, &faces, &twins, &all_one, params, Some(&quad_sizes)).expect("welded uniform");
     assert_eq!(
         welded.deltas[seam_orig].map(f32::to_bits),
         welded.deltas[seam_copy].map(f32::to_bits)
@@ -182,8 +171,8 @@ fn uniform_uv_seam_twin_welding_stays_bit_identical() {
 
     let mut pinned_one_side = all_one;
     pinned_one_side[seam_copy] = 0.0;
-    let pinned =
-        fair_mesh(&positions, &faces, &twins, &pinned_one_side, params, Some(&edges)).expect("pinned uniform seam");
+    let pinned = fair_mesh(&positions, &faces, &twins, &pinned_one_side, params, Some(&quad_sizes))
+        .expect("pinned uniform seam");
     assert!(is_zero(pinned.deltas[seam_orig]));
     assert!(is_zero(pinned.deltas[seam_copy]));
 }
@@ -239,7 +228,7 @@ fn uniform_volume_preservation_reduces_sphere_shrinkage() {
 #[test]
 fn uniform_validation_and_noop() {
     let (positions, faces) = make_grid(5, 0.1);
-    let edges = make_quad_edges(5);
+    let quad_sizes = make_quad_sizes(5);
     let twins = identity_twins(positions.len());
     let ones = vec![1.0_f32; positions.len()];
 
@@ -256,7 +245,7 @@ fn uniform_validation_and_noop() {
             iterations: 2,
             fix_boundary: true,
         },
-        Some(&edges),
+        Some(&quad_sizes),
     )
     .expect("noop relax");
     assert_eq!(noop.stats.moved, 0);
@@ -277,13 +266,13 @@ fn uniform_validation_and_noop() {
                     iterations: 1,
                     fix_boundary: true,
                 },
-                Some(&edges),
+                Some(&quad_sizes),
             )
             .is_err()
         );
     }
 
-    let bad_edges = [[0_u32, 999_u32]];
+    let bad_sizes = [2_u32];
     assert!(
         fair_mesh(
             &positions,
@@ -298,7 +287,27 @@ fn uniform_validation_and_noop() {
                 iterations: 1,
                 fix_boundary: true,
             },
-            Some(&bad_edges),
+            Some(&bad_sizes),
+        )
+        .is_err()
+    );
+
+    let short_sizes = [4_u32; 2];
+    assert!(
+        fair_mesh(
+            &positions,
+            &faces,
+            &twins,
+            &ones,
+            FairParams {
+                mode: FairMode::Uniform,
+                radius_m: 0.0,
+                relax: 0.5,
+                preserve_volume: 0.0,
+                iterations: 1,
+                fix_boundary: true,
+            },
+            Some(&short_sizes),
         )
         .is_err()
     );
@@ -307,7 +316,7 @@ fn uniform_validation_and_noop() {
 #[test]
 fn uniform_high_relax_with_volume_preservation_stays_stable() {
     let (mut grid_pos, grid_faces) = make_grid(5, 0.1);
-    let edges = make_quad_edges(5);
+    let quad_sizes = make_quad_sizes(5);
     for y in 1..4 {
         for x in 1..4 {
             grid_pos[y * 5 + x][2] = if (x + y) % 2 == 0 { 0.05 } else { -0.05 };
@@ -331,7 +340,7 @@ fn uniform_high_relax_with_volume_preservation_stays_stable() {
             fix_boundary: true,
         };
         let grid_res =
-            fair_mesh(&grid_pos, &grid_faces, &grid_twins, &grid_w, params, Some(&edges)).expect("stable grid");
+            fair_mesh(&grid_pos, &grid_faces, &grid_twins, &grid_w, params, Some(&quad_sizes)).expect("stable grid");
         assert!(grid_res.deltas.iter().flatten().all(|c| c.is_finite()));
         let max_abs_z = grid_pos
             .iter()

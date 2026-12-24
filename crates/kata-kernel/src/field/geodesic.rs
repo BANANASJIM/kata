@@ -1,30 +1,68 @@
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BTreeSet, BinaryHeap, HashMap};
 
 use glam::Vec3;
 use kata_model::Mesh;
 
 use super::referenced;
 
-// Weld exact seam duplicates, then connect edge midpoints across each
-// triangle. The graph admits interior chords, including both diagonals
-// of a planar square regardless of which diagonal the mesh uses.
+const LARGE_NGON_THRESHOLD: usize = 8;
+
+fn seed_vertices_from_faces(mesh: &Mesh, faces: &[u32]) -> Vec<usize> {
+    if mesh.polygon_sizes.is_none() {
+        return mesh.face_vertices(faces).into_iter().map(|v| v as usize).collect();
+    }
+    let mut sorted_faces: Vec<usize> = faces.iter().map(|&f| f as usize).collect();
+    sorted_faces.sort_unstable();
+    sorted_faces.dedup();
+    let mut seeds = BTreeSet::new();
+    for poly in mesh.polygons() {
+        let pos = sorted_faces.partition_point(|&f| f < poly.triangles.start);
+        if pos < sorted_faces.len() && sorted_faces[pos] < poly.triangles.end {
+            seeds.extend(poly.corners.into_iter().map(|v| v as usize));
+        }
+    }
+    seeds.into_iter().collect()
+}
+
+fn add_undirected_edge(neighbors: &mut [Vec<usize>], a: usize, b: usize) {
+    if a != b {
+        neighbors[a].push(b);
+        neighbors[b].push(a);
+    }
+}
+
+// Weld exact seam duplicates, then connect polygon boundary edge midpoints
+// and interior chords across each polygon so distances are independent of
+// arbitrary fan-triangulation diagonals on quads and n-gons.
 pub(super) fn detours(mesh: &Mesh, twins: &[u32], origin: Vec3, faces: Option<&[u32]>) -> Vec<Option<f32>> {
     let used = referenced(mesh);
     let points = &mesh.positions;
     let seeds = faces.map_or_else(
         || {
+            let mut min_d = f32::INFINITY;
+            let mut max_coord = 0.0_f32;
+            for (v, &is_used) in used.iter().enumerate() {
+                if !is_used {
+                    continue;
+                }
+                let p = Vec3::from(points[v]);
+                let dist = p.distance(origin);
+                if dist < min_d {
+                    min_d = dist;
+                }
+                max_coord = max_coord.max(p.abs().max_element());
+            }
+            if !min_d.is_finite() {
+                return Vec::new();
+            }
+            let coord_scale = max_coord.max(origin.abs().max_element());
+            let tie_tol = 1e-5_f32.mul_add(min_d, 1e-6_f32 * coord_scale);
             (0..used.len())
-                .filter(|&v| used[v])
-                .min_by(|&a, &b| {
-                    Vec3::from(points[a])
-                        .distance_squared(origin)
-                        .total_cmp(&Vec3::from(points[b]).distance_squared(origin))
-                })
-                .into_iter()
+                .filter(|&v| used[v] && Vec3::from(points[v]).distance(origin) <= min_d + tie_tol)
                 .collect::<Vec<_>>()
         },
-        |faces| mesh.face_vertices(faces).into_iter().map(|v| v as usize).collect(),
+        |faces| seed_vertices_from_faces(mesh, faces),
     );
     let distances = distances(
         mesh,
@@ -49,22 +87,57 @@ pub fn distances(mesh: &Mesh, twins: &[u32], seeds: impl IntoIterator<Item = (us
     let mut points: Vec<Vec3> = mesh.positions.iter().copied().map(Vec3::from).collect();
     let mut neighbors = vec![Vec::new(); points.len()];
     let mut midpoints = HashMap::new();
-    for face in mesh.indices.iter() {
-        let corners = face.map(|v| twins[v as usize] as usize);
-        let mids = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| {
-            let (a, b) = (corners[i], corners[j]);
-            *midpoints.entry((a.min(b), a.max(b))).or_insert_with(|| {
-                points.push((points[a] + points[b]) * 0.5);
-                neighbors.push(Vec::new());
-                points.len() - 1
+    for poly in mesh.polygons() {
+        let corners: Vec<usize> = poly.corners.iter().map(|&v| twins[v as usize] as usize).collect();
+        let k = corners.len();
+        if k < 3 {
+            continue;
+        }
+        let mids: Vec<usize> = (0..k)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % k]);
+                *midpoints.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                    points.push((points[a] + points[b]) * 0.5);
+                    neighbors.push(Vec::new());
+                    points.len() - 1
+                })
             })
-        });
-        for &mid in &mids {
-            for &v in corners.iter().chain(&mids) {
-                if mid != v {
-                    neighbors[mid].push(v);
-                    neighbors[v].push(mid);
+            .collect();
+        if k <= LARGE_NGON_THRESHOLD {
+            for &mid in &mids {
+                for &corner in &corners {
+                    add_undirected_edge(&mut neighbors, mid, corner);
                 }
+            }
+            for i in 0..k {
+                for j in (i + 1)..k {
+                    add_undirected_edge(&mut neighbors, mids[i], mids[j]);
+                }
+            }
+            if k >= 4 {
+                for i in 0..k {
+                    for j in (i + 2)..k {
+                        if i == 0 && j == k - 1 {
+                            continue;
+                        }
+                        add_undirected_edge(&mut neighbors, corners[i], corners[j]);
+                    }
+                }
+            }
+        } else {
+            // Keep large n-gon caps O(k) and strictly D_k-symmetric via a centroid hub.
+            #[allow(clippy::cast_precision_loss)]
+            let center = corners.iter().fold(Vec3::ZERO, |acc, &v| acc + points[v]) / (k as f32);
+            let hub = points.len();
+            points.push(center);
+            neighbors.push(Vec::new());
+            for i in 0..k {
+                let next = (i + 1) % k;
+                add_undirected_edge(&mut neighbors, mids[i], corners[i]);
+                add_undirected_edge(&mut neighbors, mids[i], corners[next]);
+                add_undirected_edge(&mut neighbors, mids[i], mids[next]);
+                add_undirected_edge(&mut neighbors, hub, corners[i]);
+                add_undirected_edge(&mut neighbors, hub, mids[i]);
             }
         }
     }
@@ -485,5 +558,128 @@ mod tests {
         let (d_steep, t_steep) = closest_on_offset_segment(Vec3::ZERO, a, Vec3::new(0.0, 0.001, 0.0), 0.005, 0.0);
         assert!((t_steep - 1.0).abs() < 1e-6);
         assert!((d_steep - 0.001).abs() < 1e-6);
+    }
+
+    #[test]
+    fn detours_on_sheared_quad_mesh_preserve_mirror_symmetry() {
+        // Even-column (6x5) curved sheared quad mesh: no midline vertex, and -X quads are wound
+        // in reverse order so fan diagonals flip across X = 0.
+        let nx = 6_usize;
+        let ny = 5_usize;
+        let mut positions = Vec::with_capacity(nx * ny);
+        for row in 0..ny {
+            let row_f = f32::from(u16::try_from(row).expect("small grid"));
+            let yf = row_f * 0.015;
+            for col in 0..nx {
+                let gx = f32::from(u16::try_from(col).expect("small grid")) - 2.5;
+                let xf = gx * 0.012;
+                let y_sheared = 0.01_f32.mul_add(gx.abs(), yf);
+                let z = 0.02_f32.mul_add(0.06_f32.mul_add(-(gx * gx), 1.0), -0.005 * (row_f - 2.0).powi(2));
+                positions.push([xf, y_sheared, z]);
+            }
+        }
+        let mut indices = Vec::new();
+        let mut polygon_sizes = Vec::new();
+        for row in 0..(ny - 1) {
+            for col in 0..(nx - 1) {
+                let v0 = u32::try_from(row * nx + col).expect("u32");
+                let v1 = u32::try_from(row * nx + col + 1).expect("u32");
+                let v2 = u32::try_from((row + 1) * nx + col + 1).expect("u32");
+                let v3 = u32::try_from((row + 1) * nx + col).expect("u32");
+                let quad = if col < nx / 2 {
+                    [v3, v2, v1, v0]
+                } else {
+                    [v0, v1, v2, v3]
+                };
+                indices.push([quad[0], quad[1], quad[2]]);
+                indices.push([quad[0], quad[2], quad[3]]);
+                polygon_sizes.push(4_u32);
+            }
+        }
+        let mesh = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            polygon_sizes: Some(polygon_sizes.into()),
+            ..Mesh::default()
+        };
+        let twins: Vec<u32> = (0..(nx * ny)).map(|i| u32::try_from(i).expect("u32")).collect();
+
+        // Midline origin equidistant to mirrored vertices (col=2 and col=3).
+        let center_detours = detours(&mesh, &twins, Vec3::new(0.0, 0.035, 0.02), None);
+        for row in 0..ny {
+            for col in 0..(nx / 2) {
+                let l = center_detours[row * nx + col].expect("connected");
+                let r = center_detours[row * nx + (nx - 1 - col)].expect("connected");
+                assert!(
+                    (l - r).abs() < 1e-6,
+                    "center detour mismatch at ({col},{row}): {l} vs {r}"
+                );
+            }
+        }
+
+        // Mirrored off-axis origins produce exact mirrored detour fields.
+        let pos_detours = detours(&mesh, &twins, Vec3::new(0.02, 0.04, 0.01), None);
+        let neg_detours = detours(&mesh, &twins, Vec3::new(-0.02, 0.04, 0.01), None);
+        for row in 0..ny {
+            for col in 0..nx {
+                let a = pos_detours[row * nx + col].expect("connected");
+                let b = neg_detours[row * nx + (nx - 1 - col)].expect("connected");
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "mirrored detour mismatch at ({col},{row}): {a} vs {b}"
+                );
+            }
+        }
+
+        // Face-seeded detours expand to the full enclosing polygon so mirrored flipped-winding
+        // quads produce identical detour fields regardless of which fan triangle was hit.
+        let pos_quad = 2 * (nx - 1) + 4;
+        let neg_quad = 2 * (nx - 1);
+        let pos_tri = u32::try_from(pos_quad * 2).expect("u32");
+        let neg_tri = u32::try_from(neg_quad * 2 + 1).expect("u32");
+        let face_pos = detours(&mesh, &twins, Vec3::new(0.025, 0.045, 0.01), Some(&[pos_tri]));
+        let face_neg = detours(&mesh, &twins, Vec3::new(-0.025, 0.045, 0.01), Some(&[neg_tri]));
+        for row in 0..ny {
+            for col in 0..nx {
+                let a = face_pos[row * nx + col].expect("connected");
+                let b = face_neg[row * nx + (nx - 1 - col)].expect("connected");
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "face-seeded detour mismatch at ({col},{row}): {a} vs {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn large_ngon_cap_uses_symmetric_hub_with_exact_mirror_symmetry() {
+        // Regular 12-gon (> LARGE_NGON_THRESHOLD) symmetric across X = 0.
+        let n_sides = 12_usize;
+        let mut positions = Vec::with_capacity(n_sides);
+        for i in 0..n_sides {
+            let angle = (f32::from(u16::try_from(i).expect("small")) + 0.5) * std::f32::consts::TAU
+                / f32::from(u16::try_from(n_sides).expect("small"));
+            positions.push([angle.cos(), angle.sin(), 0.0]);
+        }
+        let indices: Vec<[u32; 3]> = (1..(n_sides - 1))
+            .map(|i| [0, u32::try_from(i).expect("u32"), u32::try_from(i + 1).expect("u32")])
+            .collect();
+        let mesh = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            polygon_sizes: Some(vec![u32::try_from(n_sides).expect("u32")].into()),
+            ..Mesh::default()
+        };
+        let twins: Vec<u32> = (0..n_sides).map(|i| u32::try_from(i).expect("u32")).collect();
+        let d = detours(&mesh, &twins, Vec3::new(0.0, 1.0, 0.0), None);
+        for i in 0..(n_sides / 2) {
+            let mirror_i = (n_sides / 2 + n_sides - 1 - i) % n_sides;
+            let a = d[i].expect("connected");
+            let b = d[mirror_i].expect("connected");
+            assert!(
+                (a - b).abs() < 1e-6,
+                "12-gon hub asymmetry at ({i},{mirror_i}): {a} vs {b}"
+            );
+        }
     }
 }
