@@ -90,7 +90,7 @@ impl Report {
         for (i, pick) in self.picks.iter().enumerate() {
             if pick.off_surface_m > DEPTH_M {
                 self.warnings.push(format!(
-                    "point {i} is {} off the surface, so its depth is probably wrong: look from another side, or take it with Picture.pick",
+                    "point {i} is {} off the surface, so its depth is probably wrong: look from another side, or take it with Picture.points_at",
                     mm(pick.off_surface_m)
                 ));
             }
@@ -158,9 +158,11 @@ impl Report {
             "it may fade out there or lie further away: look, then pick closer to it or raise reach_m".to_owned()
         };
         let left = if mostly(found, Found::Turn) {
-            ""
+            // It is carried there by the parts beside it that found something.
+            let most = near.iter().map(|&i| self.picks[i].moved_m).fold(0., f64::max);
+            format!(", where the line passes up to {} from them", mm(most))
         } else {
-            ", so the line was left as picked"
+            ", so the line was left as picked".to_owned()
         };
         self.warnings.push(format!(
             "no clear {} within {} on {}% of the line, near points {}{left}; {advice}",

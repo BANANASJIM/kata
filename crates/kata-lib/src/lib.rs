@@ -19,6 +19,7 @@ mod pmx;
 pub mod polyline;
 pub mod project;
 pub mod rays;
+pub mod rings;
 pub mod scatter;
 pub mod seat;
 pub mod section;

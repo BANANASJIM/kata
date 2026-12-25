@@ -27,12 +27,53 @@ pub struct Segment {
 pub struct Line {
     pub points: Vec<Point>,
     pub closed: bool,
+    pub length_m: f32,
+}
+
+impl Line {
+    fn new(points: Vec<Point>, closed: bool) -> Self {
+        let mut line = Self {
+            points,
+            closed,
+            length_m: 0.,
+        };
+        line.length_m = line.steps().map(|[a, b]| a.distance(b)).sum();
+        line
+    }
+
+    /// The stretches between its points, with the one back to the start.
+    pub(crate) fn steps(&self) -> impl Iterator<Item = [Vec3; 2]> {
+        let next = self.points.iter().cycle().skip(1);
+        let count = self.points.len() - usize::from(!self.closed);
+        self.points
+            .iter()
+            .zip(next)
+            .take(count)
+            .map(|(&a, &b)| [a.into(), b.into()])
+    }
+
+    /// The place on it nearest to a point, with the stretch that has it and how far away it is.
+    pub(crate) fn nearest(&self, to: Vec3) -> (Vec3, usize, f32) {
+        self.steps()
+            .enumerate()
+            .map(|(i, [a, b])| {
+                let step = b - a;
+                let on = a + step * ((to - a).dot(step) / step.length_squared()).clamp(0., 1.);
+                (on, i, on.distance(to))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .expect("a line has a stretch")
+    }
+
+    pub(crate) fn middle(&self) -> Vec3 {
+        self.steps().map(|[a, b]| (a + b) / 2. * a.distance(b)).sum::<Vec3>() / self.length_m
+    }
 }
 
 #[derive(Serialize)]
 pub struct Section {
     pub segments: Vec<Segment>,
-    pub lines: Vec<Line>,
+    pub outlines: Vec<Line>,
     pub radii: Vec<Vec<f32>>,
 }
 
@@ -90,11 +131,17 @@ pub fn section(mesh: &Mesh, plane: &Plane) -> Result<Section, String> {
         hits.sort_by(f32::total_cmp);
         radii.push(hits);
     }
-    let lines = chain(&segments);
-    Ok(Section { segments, lines, radii })
+    let mut outlines = chain(&segments);
+    // The bits of floats that are not negative sort as they do.
+    outlines.sort_by_cached_key(|line| line.nearest(origin).2.to_bits());
+    Ok(Section {
+        segments,
+        outlines,
+        radii,
+    })
 }
 
-/// Join segments at equal ends, the longest line first. Both faces of an edge cut it at the same point.
+/// Join segments at equal ends. Both faces of an edge cut it at the same point.
 fn chain(segments: &[Segment]) -> Vec<Line> {
     let key = |p: Point| p.map(|v| (v + 0.).to_bits());
     let mut ends: HashMap<_, Vec<usize>> = HashMap::new();
@@ -115,7 +162,7 @@ fn chain(segments: &[Segment]) -> Vec<Line> {
         }
         points
     };
-    let mut lines: Vec<_> = (0..segments.len())
+    (0..segments.len())
         .filter_map(|i| {
             let start = left[i].then(|| segments[i].points[0])?;
             let mut points = walk(start, &mut left);
@@ -129,15 +176,7 @@ fn chain(segments: &[Segment]) -> Vec<Line> {
                 before.append(&mut points);
                 points = before;
             }
-            Some(Line { points, closed })
+            Some(Line::new(points, closed))
         })
-        .collect();
-    let length = |line: &Line| {
-        line.points
-            .windows(2)
-            .map(|w| Vec3::from(w[0]).distance(w[1].into()))
-            .sum::<f32>()
-    };
-    lines.sort_by(|a, b| length(b).total_cmp(&length(a)));
-    lines
+        .collect()
 }

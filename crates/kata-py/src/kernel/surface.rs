@@ -14,6 +14,7 @@ use kata_lib::{
     facets,
     loft::{self, Grid, GridPatch},
     mesh::joined_borders,
+    rings::rings,
     section::section,
     subd::{
         self,
@@ -215,6 +216,11 @@ pub(super) fn kernel_surface_section<'py>(
     plane: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     to_python(py, &section(&mesh.0, &from_python(plane, "plane")?).map_err(input)?)
+}
+
+#[pyfunction]
+pub(super) fn kernel_surface_rings(py: Python<'_>, mesh: Geometry, along: Vec<[f32; 3]>) -> PyResult<Bound<'_, PyAny>> {
+    to_python(py, &py.detach(|| rings(&mesh.0, &along)).map_err(input)?)
 }
 
 #[pyfunction]

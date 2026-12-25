@@ -16,6 +16,7 @@ from kata.kernels.mesh import assemble as mesh_assemble
 from kata.kernels.mesh import cap as mesh_cap
 from kata.kernels.mesh import combine as mesh_combine
 from kata.kernels.mesh import extract as mesh_extract
+from kata.kernels.mesh import locate as mesh_locate
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import queries as mesh_queries
 from kata.kernels.mesh import seam as mesh_seam
@@ -25,6 +26,10 @@ from kata.kernels.mesh import topology as mesh_topology
 TRIANGLE = mesh_topology.TRIANGLE
 _XYZ = 3
 _FEW = 8
+# How much `locate` shows of what is round a patch, in sizes of it.
+_SEEN = 3.0
+# Length of a sum of unit normals from which it says a way.
+_EVEN = 1e-3
 
 
 def _tables(geometry: Geometry) -> mesh_topology.MeshTables:
@@ -33,6 +38,11 @@ def _tables(geometry: Geometry) -> mesh_topology.MeshTables:
 
 def _triangles_and_faces(geometry: Geometry) -> tuple[NDArray[Any], NDArray[np.intp]]:
     return packing.triangles(geometry), packing.triangle_faces(geometry)
+
+
+def _triangle_face_ids(geometry: Geometry) -> NDArray[np.uint64]:
+    ids: NDArray[np.uint64] = geometry.face["id"][packing.triangle_faces(geometry)]
+    return ids
 
 
 def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
@@ -197,19 +207,95 @@ def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
     return [geometry.point["id"][rows] for rows in loops]
 
 
+@query(id="locate")
+def locate(geometry: Geometry, faces: str | Sequence[int | str] | ArrayLike) -> list[dict[str, Any]]:
+    """Tell which place of the model faces are, and how to look at it: for the IDs a report or a query gives.
+
+    `faces` are stable IDs, as in `folded_face_ids` of `surface.subd_fit` or from `intersecting_faces`, or names of
+    face regions. The result has one entry for each patch of faces that touch, the largest first:
+
+    - `faces`, their IDs, and `size_m`, how far the patch reaches across;
+    - `regions`, the names of the face regions it is in, and `lines`, the nearest named lines and how far they are in
+      metres, 0 where they pass through it;
+    - `position`, its middle, which the front view of `kata.render` with a `grid` shows at `(x, y)` in millimetres;
+    - `camera`, for `kata.render(values, place["camera"])`, which looks at the patch with some of its surroundings from
+      where it shows best, and `shown`, how much of it that shows, from 0 to 1;
+    - `cut_away`, None, or for a place that shows from nowhere outside, such as one inside a closed mouth, the `regions`
+      and `lines` that are in the way. The camera then has a `near` that cuts the surface open just before the
+      patch, or through the middle of one that closes round on itself, such as a whole mouth. At most half of
+      such a patch shows: give its faces in parts to see all of it.
+
+    Only `geometry` itself is looked past. Leave out other parts that cover the place with `look={"only": [slot]}`.
+    See also: `Picture.pick`, the way back from a picture.
+
+    >>> from kata.core.value import Geometry
+    >>> corners = [[x, y, 0] for y in (0, 1) for x in range(4)]
+    >>> strip = Geometry.polygons(corners, [[x, x + 1, x + 5, x + 4] for x in range(3)], 4)
+    >>> strip = strip.replace(face={"region/end": [False, False, True]})
+    >>> [(place["faces"], place["regions"], place["position"]) for place in locate(strip, strip.face["id"][[0, 2]])]
+    [([0], [], [0.5, 0.5, 0.0]), ([2], ['end'], [2.5, 0.5, 0.0])]
+    """
+    ids = np.unique(np.asarray(selection.face_ids(geometry, faces), dtype=np.uint64))
+    rows, found = selection.match_ids(geometry.face["id"], ids)
+    if not found.all():
+        message = f"no face has the ID {ids[~found].tolist()}; give IDs of this geometry, not rows"
+        raise ValueError(message)
+    corners = selection.corner_points(geometry, rows)
+    normals = vertex_normals(geometry)
+    surface = mesh_locate.Surface(
+        geometry.point["position"], geometry.face, geometry.edge, *_triangles_and_faces(geometry)
+    )
+    patches = [rows[patch] for patch in mesh_locate.patches(corners)]
+    straight = []
+    for patch in patches:
+        points = np.unique(np.concatenate(selection.corner_points(geometry, patch)))
+        toward = normals[points].sum(axis=0, dtype=np.float64)
+        # The two sides of a flat fold face opposite ways and leave none.
+        straight.append(toward / length if (length := np.linalg.norm(toward)) > _EVEN else np.array([0.0, 0.0, 1.0]))
+    places = []
+    for patch, look in zip(patches, mesh_locate.looks(surface, patches, straight), strict=True):
+        at = geometry.point["position"][np.concatenate(selection.corner_points(geometry, patch))].astype(np.float64)
+        middle, size = (at.min(axis=0) + at.max(axis=0)) / 2, float(np.linalg.norm(np.ptp(at, axis=0)))
+        camera = {
+            "look_at": middle.tolist(),
+            "position": (middle + look.toward * _SEEN * size).tolist(),
+            "height": _SEEN * size,
+        }
+        if look.cut_m is not None:
+            camera["near"] = _SEEN * size - look.cut_m
+        places.append(
+            {
+                "faces": geometry.face["id"][patch].tolist(),
+                **mesh_locate.names(surface, patch),
+                "position": middle.tolist(),
+                "size_m": size,
+                "camera": camera,
+                "shown": look.shown,
+                "cut_away": None if look.cut_m is None else mesh_locate.names(surface, look.cut_away),
+            }
+        )
+    return places
+
+
 @query(id="intersecting_faces")
 def intersecting_faces(
     a: Geometry, b: Geometry | None = None, *, touch: float | None = None
-) -> dict[str, NDArray[np.uint32]]:
-    """Pairs `[face_a, face_b]` of crossing triangles split into `crossing` and `touching` by `touch`.
+) -> dict[str, NDArray[np.uint64]]:
+    """Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once.
 
-    Returned indices refer to rows of `packing.triangles(a)` (and `packing.triangles(b)` when given), not polygon
-    `face` rows.
+    `crossing` has the pairs that reach more than `touch` metres into each other, and `touching` the others. Give the
+    IDs to `locate` to learn which place of the model they are and to see it.
+
+    >>> from kata.core.value import Geometry
+    >>> a = Geometry.polygons([[0, 0, 0], [2, 0, -1], [2, 0, 1]], [0, 1, 2], face_ids=[7])
+    >>> b = Geometry.polygons([[0, 0, 0], [1, -1, 0], [1, 1, 0]], [0, 1, 2], face_ids=[9])
+    >>> intersecting_faces(a, b)["crossing"].tolist()
+    [[7, 9]]
     """
-    if b is None:
-        return native.intersecting_faces(a.point["position"], packing.triangles(a), touch=touch)
-    return native.intersecting_faces(
-        a.point["position"], packing.triangles(a), b.point["position"], packing.triangles(b), touch=touch
+    second = () if b is None else (b.point["position"], packing.triangles(b))
+    raw = native.intersecting_faces(a.point["position"], packing.triangles(a), *second, touch=touch)
+    return mesh_queries.face_pairs(
+        raw, _triangle_face_ids(a), _triangle_face_ids(a if b is None else b), self_mode=b is None
     )
 
 
@@ -227,7 +313,7 @@ def intersecting_pairs(  # noqa: PLR0913
 
     When `pairs` is None, checks every unique unordered pair `(a, b)` in sorted key order (plus `(a, a)` for each
     geometry when `self_check=True`). Explicit `pairs` may also include self-pairs `(a, a)`. Returns only pairs
-    with at least one crossing or touching hit, with the same `crossing` / `touching` triangle index semantics as
+    with at least one crossing or touching hit, with `crossing` and `touching` pairs of stable face IDs as from
     `intersecting_faces`. Set `detail=True` to include `units` (`"m"`), `tolerance_m`, and per-pair
     `classification` (`"crossing"` or `"touching"`), `min_distance_m`, `max_penetration_m`, and sample
     deepest-first `face_pairs` / `triangle_pairs` capped at `max_pairs`.
@@ -263,15 +349,11 @@ def intersecting_pairs(  # noqa: PLR0913
             }
         return {"pairs": {}, "checked": 0, "crossing": 0, "touching": 0}
     mesh_inputs = [(geometries[name].point["position"], packing.triangles(geometries[name])) for name in names]
+    tri_face_ids = {row: _triangle_face_ids(geometries[name]) for row, name in enumerate(names)}
     if not detail:
         raw_hits = native.intersecting_pairs(mesh_inputs, pair_indices, touch=touch)
-        return mesh_queries.aggregate_pair_hits(names, raw_hits, len(pair_indices))
+        return mesh_queries.aggregate_pair_hits(names, raw_hits, tri_face_ids, len(pair_indices))
     detailed_hits, tolerance_m = native.intersecting_pairs_detailed(mesh_inputs, pair_indices, touch=touch)
-    hit_mesh_indices = {idx for i, j, _ in detailed_hits for idx in (i, j)}
-    tri_face_ids = {
-        idx: geometries[names[idx]].face["id"][packing.triangle_faces(geometries[names[idx]])]
-        for idx in hit_mesh_indices
-    }
     return mesh_queries.aggregate_detailed_pair_hits(
         names,
         detailed_hits,
@@ -441,15 +523,6 @@ def seam_sync(  # noqa: PLR0913
     return (target.replace(**changes) if changes else target), report
 
 
-def _face_pair_sets(
-    a: Geometry, b: Geometry | None, *, touch: float | None
-) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
-    raw = intersecting_faces(a, b, touch=touch)
-    ids_a = a.face["id"][packing.triangle_faces(a)]
-    ids_b = ids_a if b is None else b.face["id"][packing.triangle_faces(b)]
-    return mesh_queries.face_pair_sets(raw, ids_a, ids_b, self_mode=b is None)
-
-
 @query(id="intersecting_faces_diff")
 def intersecting_faces_diff(
     before_a: Geometry,
@@ -461,8 +534,8 @@ def intersecting_faces_diff(
 ) -> dict[str, Any]:
     """Compare crossing and touching polygon face pairs before and after an edit by stable face ID.
 
-    Maps triangle intersection indices back to polygon `face["id"]`, canonicalizes and deduplicates pairs,
-    and partitions both `crossing` and `touching` into `introduced`, `resolved`, and `inherited`.
+    Takes the pairs of `intersecting_faces` on both and partitions `crossing` and `touching` into `introduced`,
+    `resolved`, and `inherited`.
 
     >>> from kata.core.value import Geometry
     >>> base = Geometry.polygons(
@@ -482,9 +555,9 @@ def intersecting_faces_diff(
     if (before_b is None) != (after_b is None):
         message = "before_b and after_b must both be provided or both be None"
         raise ValueError(message)
-    return mesh_queries.diff_face_pair_sets(
-        _face_pair_sets(before_a, before_b, touch=touch),
-        _face_pair_sets(after_a, after_b, touch=touch),
+    return mesh_queries.diff_face_pairs(
+        intersecting_faces(before_a, before_b, touch=touch),
+        intersecting_faces(after_a, after_b, touch=touch),
         self_mode=before_b is None,
     )
 

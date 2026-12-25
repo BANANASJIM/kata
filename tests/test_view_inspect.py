@@ -42,15 +42,32 @@ def _box(center: tuple[float, float, float] = (0.0, 0.5, 0.0), half: float = 0.3
     return kata.Geometry.polygons(positions, quads, 4)
 
 
+@pytest.mark.gpu
+@pytest.mark.parametrize("size", [(200, 200), (400, 200), (100, 200)])
+def test_a_picture_is_as_high_as_the_camera_says_whatever_its_shape(size: tuple[int, int]) -> None:
+    square = kata.Geometry.polygons(
+        [[-0.01, -0.01, 0], [0.01, -0.01, 0], [0.01, 0.01, 0], [-0.01, 0.01, 0]], range(4), 4
+    )
+    lens = {"distance_m": 0.5, "fov_deg": math.degrees(2 * math.atan(0.05 / 0.5))}
+    place = {"look_at": [0, 0, 0], "position": [0, 0, 1], "height": 0.1}
+    for camera in (kata.orbit_camera([0, 0, 0], height_m=0.1), kata.orbit_camera([0, 0, 0], **lens), place):
+        shown = kata.render({"square": square}, camera, size=size).images["id"].pixels[..., 0] >= 0
+        # 0.1 m over 200 pixels, up and across alike.
+        assert [int(shown.any(axis=axis).sum()) for axis in (0, 1)] == [40, 40]
+    # A camera with a shape of its own keeps it, and the picture adds to it on two sides.
+    kept = kata.orbit_camera([0, 0, 0], height_m=0.1, aspect=1.0)
+    shown = kata.render({"square": square}, kept, size=(100, 200)).images["id"].pixels[..., 0] >= 0
+    assert [int(shown.any(axis=axis).sum()) for axis in (0, 1)] == [20, 20]
+
+
 def test_orbit_camera_geometry_poles_lens_and_roll() -> None:
     target = (0.1, 0.8, -0.2)
     front = kata.orbit_camera(target, azimuth_deg=0.0, elevation_deg=0.0, distance_m=2.0)
-    assert set(front) == {"position", "look_at", "up", "fov", "aspect"}
+    assert set(front) == {"position", "look_at", "up", "fov"}
     assert np.allclose(front["position"], [0.1, 0.8, 1.8])
     assert np.allclose(front["look_at"], target)
     assert np.allclose(front["up"], [0.0, 1.0, 0.0])
     assert math.isclose(front["fov"], 35.0)
-    assert math.isclose(front["aspect"], 1.0)
 
     right = kata.orbit_camera(target, azimuth_deg=90.0, elevation_deg=0.0, distance_m=2.0)
     assert np.allclose(right["position"], [2.1, 0.8, -0.2], atol=1e-12)

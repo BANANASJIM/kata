@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    import numpy as np
     from numpy.typing import NDArray
 
 _PAIR_ARITY = 2
@@ -57,24 +58,37 @@ def resolve_intersecting_pair_indices(
     return resolved
 
 
+def face_pairs(
+    raw: Mapping[str, NDArray[np.uint32]], ids_a: NDArray[Any], ids_b: NDArray[Any], *, self_mode: bool
+) -> dict[str, NDArray[np.uint64]]:
+    """Rows of triangles that hit as pairs of face IDs, each once; what crosses is not among what touches."""
+
+    def pairs(rows: NDArray[np.uint32]) -> NDArray[np.uint64]:
+        found = np.stack((ids_a[rows[:, 0]], ids_b[rows[:, 1]]), axis=1).astype(np.uint64)
+        return np.unique(np.sort(found, axis=1) if self_mode else found, axis=0)
+
+    crossing, touching = pairs(raw["crossing"]), pairs(raw["touching"])
+    known = set(map(tuple, crossing.tolist()))
+    only = np.array([pair not in known for pair in map(tuple, touching.tolist())], dtype=bool)
+    return {"crossing": crossing, "touching": touching[only]}
+
+
 def aggregate_pair_hits(
     names: Sequence[str],
     raw_hits: Sequence[tuple[int, int, dict[str, NDArray[np.uint32]]]],
+    tri_face_ids: Mapping[int, NDArray[Any]],
     checked: int,
 ) -> dict[str, Any]:
     """Assemble named pair-hit mapping and total crossing/touching counts from native hits."""
-    hits_by_pair: dict[tuple[str, str], dict[str, NDArray[np.uint32]]] = {}
-    total_crossing = 0
-    total_touching = 0
-    for i, j, hits in raw_hits:
-        hits_by_pair[(names[i], names[j])] = hits
-        total_crossing += len(hits["crossing"])
-        total_touching += len(hits["touching"])
+    hits_by_pair = {
+        (names[i], names[j]): face_pairs(hits, tri_face_ids[i], tri_face_ids[j], self_mode=i == j)
+        for i, j, hits in raw_hits
+    }
     return {
         "pairs": hits_by_pair,
         "checked": checked,
-        "crossing": total_crossing,
-        "touching": total_touching,
+        "crossing": sum(len(hits["crossing"]) for hits in hits_by_pair.values()),
+        "touching": sum(len(hits["touching"]) for hits in hits_by_pair.values()),
     }
 
 
@@ -123,65 +137,31 @@ def aggregate_detailed_pair_hits(  # noqa: PLR0913
     max_pairs: int,
 ) -> dict[str, Any]:
     """Assemble enriched per-pair contact diagnostics with classification, penetration, and sample face IDs."""
-    hits_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
-    total_crossing = 0
-    total_touching = 0
+    found = aggregate_pair_hits(names, raw_hits, tri_face_ids, checked)
     for i, j, hits in raw_hits:
-        crossing = hits["crossing"]
-        touching = hits["touching"]
-        total_crossing += len(crossing)
-        total_touching += len(touching)
-        face_pairs, triangle_pairs, truncated = _ranked_conflict_pairs(
+        pair = found["pairs"][(names[i], names[j])]
+        deepest, triangle_pairs, truncated = _ranked_conflict_pairs(
             hits,
             tri_face_ids[i],
             tri_face_ids[j],
             self_mode=i == j,
             max_pairs=max_pairs,
         )
-        hits_by_pair[(names[i], names[j])] = {
-            "crossing": crossing,
-            "touching": touching,
-            "classification": "crossing" if len(crossing) > 0 else "touching",
+        pair |= {
+            "classification": "crossing" if len(pair["crossing"]) else "touching",
             "units": "m",
             "tolerance_m": tolerance_m,
             "min_distance_m": 0.0,
             "max_penetration_m": float(hits["max_penetration_m"]),
-            "face_pairs": face_pairs,
+            "face_pairs": deepest,
             "triangle_pairs": triangle_pairs,
             "face_pairs_truncated": truncated,
         }
-    return {
-        "pairs": hits_by_pair,
-        "checked": checked,
-        "crossing": total_crossing,
-        "touching": total_touching,
-        "units": "m",
-        "tolerance_m": tolerance_m,
-    }
+    return found | {"units": "m", "tolerance_m": tolerance_m}
 
 
-def face_pair_sets(
-    raw: Mapping[str, NDArray[np.uint32]],
-    ids_a: NDArray[Any],
-    ids_b: NDArray[Any],
-    *,
-    self_mode: bool,
-) -> tuple[set[tuple[int, int]], set[tuple[int, int]]]:
-    """Map raw triangle hit rows to canonicalized, crossing-disjoint polygon face-ID pair sets."""
-
-    def to_set(rows: NDArray[np.uint32]) -> set[tuple[int, int]]:
-        pairs: set[tuple[int, int]] = set()
-        for t0, t1 in rows:
-            f0, f1 = int(ids_a[int(t0)]), int(ids_b[int(t1)])
-            pairs.add((min(f0, f1), max(f0, f1)) if self_mode else (f0, f1))
-        return pairs
-
-    crossing = to_set(raw["crossing"])
-    touching = to_set(raw["touching"]) - crossing
-    return crossing, touching
-
-
-def _diff_pairs(before: set[tuple[int, int]], after: set[tuple[int, int]]) -> dict[str, list[list[int]]]:
+def _diff_pairs(old: NDArray[np.uint64], new: NDArray[np.uint64]) -> dict[str, list[list[int]]]:
+    before, after = set(map(tuple, old.tolist())), set(map(tuple, new.tolist()))
     return {
         "introduced": [[a, b] for a, b in sorted(after - before)],
         "resolved": [[a, b] for a, b in sorted(before - after)],
@@ -189,17 +169,15 @@ def _diff_pairs(before: set[tuple[int, int]], after: set[tuple[int, int]]) -> di
     }
 
 
-def diff_face_pair_sets(
-    before: tuple[set[tuple[int, int]], set[tuple[int, int]]],
-    after: tuple[set[tuple[int, int]], set[tuple[int, int]]],
+def diff_face_pairs(
+    before: Mapping[str, NDArray[np.uint64]],
+    after: Mapping[str, NDArray[np.uint64]],
     *,
     self_mode: bool,
 ) -> dict[str, Any]:
     """Partition before/after crossing and touching face-ID pairs into introduced, resolved, and inherited."""
-    before_crossing, before_touching = before
-    after_crossing, after_touching = after
-    crossing = _diff_pairs(before_crossing, after_crossing)
-    touching = _diff_pairs(before_touching, after_touching)
+    crossing = _diff_pairs(before["crossing"], after["crossing"])
+    touching = _diff_pairs(before["touching"], after["touching"])
     introduced_pairs = crossing["introduced"] + touching["introduced"]
     if self_mode:
         introduced_ids: dict[str, list[int]] = {"a": sorted({fid for pair in introduced_pairs for fid in pair})}

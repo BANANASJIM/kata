@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from kata.core.value import Geometry
 
 MM_PER_M = 1000.0
+# The cells of the grid have at least this many pixels, and one of these sizes times a power of ten.
+_GRID_PX = 40
+_GRID_STEPS = (1, 2, 5, 10)
 _AXES = "xyz"
 _AXIS_EPS = 5e-4
 
@@ -87,6 +90,18 @@ class PicturePlane:
         """The rows `right`, `up` and `1` that turn millimetres into pixel positions."""
         corners = self.pixels(self.places(np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])))[0]
         return np.stack((corners[1] - corners[0], corners[2] - corners[0], corners[0]))
+
+    @cached_property
+    def pixel_mm(self) -> float:
+        """The side of a pixel in the plane, in millimetres; the longer one where they differ."""
+        return 1 / float(np.linalg.norm(self.to_pixels[:2], axis=1).min())
+
+    @cached_property
+    def grid_mm(self) -> float:
+        """The side of a cell of the grid."""
+        least = _GRID_PX * self.pixel_mm
+        tens = 10.0 ** np.floor(np.log10(least))
+        return float(next(tens * step for step in _GRID_STEPS if tens * step >= least))
 
     def axis(self, direction: NDArray[np.float64]) -> str:
         """A direction in terms of the world axes, such as `x`, `-z` or `0.71x-0.71z`."""

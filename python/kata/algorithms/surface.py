@@ -154,8 +154,9 @@ def curve_trace(  # noqa: PLR0913
 ) -> dict[str, Any]:
     """Draw a smooth named curve on a surface through a few picked points, and say how well it lies there.
 
-    Look at a `kata.render` of the surface and take points with `Picture.pick(x, y)["position"]`, more of them where
-    the line bends. On a low-poly reference trace on `round_facets(reference)[0]`, or the line follows its flat faces.
+    Look at a `kata.render` of the surface with `look={"grid": True}` and take places on it with `Picture.points_at`,
+    more of them where the line bends: with `edge=True` for a rim or an outline, which needs no `follow`. On a
+    low-poly reference trace on `round_facets(reference)[0]`, or the line follows its flat faces.
 
     Without `follow` the line passes through the points. With `follow` they only show the way: the line slides sideways
     to the place where the surface folds in most ("groove") or out most ("ridge"), within about `reach_m`, by default
@@ -264,19 +265,65 @@ def surface_relief(features: Mapping[str, Any], points: ArrayLike) -> dict[str, 
     return native.surface_relief(features, points)
 
 
+class _Section(dict[str, Any]):
+    def __missing__(self, key: str) -> Any:
+        message = (
+            f"a section has no {key!r}, only {', '.join(self)}. Its lines are `outlines`: the first is the one at the "
+            "origin, and the longest is max(outlines, key=lambda line: line['length_m'])"
+        )
+        raise KeyError(message)
+
+
 @query(id="surface_section")
 def surface_section(geometry: Geometry, plane: Mapping[str, Any]) -> dict[str, Any]:
     """Intersect a plane (origin, normal, optional region and rays) with triangles.
 
-    `lines` has the cut as polylines, the longest first, each with its `points` in order and `closed`. `segments` has it
-    piece by piece; each seg["face"] indexes packing.triangles(geometry).
+    `outlines` has the cut as polylines, each with its `points` in order, `closed` and `length_m`. The one nearest to
+    the origin comes first: with an origin on or in a finger that is the finger, though the plane cuts its neighbours
+    too. For the profile of a whole head take the longest, `max(outlines, key=lambda line: line["length_m"])`.
+    `segments` has the cut piece by piece; each seg["face"] indexes packing.triangles(geometry).
+    See also: `surface_rings`, which finds the planes square to a limb itself.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]])
     >>> len(surface_section(g, {"origin":[0.5,0,0], "normal":[1,0,0]})["segments"])
     1
     """
-    return native.surface_section(packing.surface(geometry), plane)
+    return _Section(native.surface_section(packing.surface(geometry), plane))
+
+
+@query(id="surface_rings")
+def surface_rings(geometry: Geometry, along: ArrayLike) -> dict[str, Any]:
+    """Measure round a finger, a toe, an arm or a neck: one ring square across it at each place picked along it.
+
+    `along` has two or more points one after the other along the limb, on its skin or inside, such as five places down
+    the back of a finger from `Picture.points_at`. The way the limb runs and its middle come from the surface at each
+    place alone, so that one ring at a root spoils no other. Only the outline at the picked place is taken, not that of
+    the finger beside it. On a low-poly reference cut `round_facets(reference)[0]`.
+
+    `rings` has for each place its `points`, in order from the picked place on and right-handed about `normal`, which
+    points the way the picks run; `closed`, `length_m` round it and `center`. `warnings` names each ring that
+
+    - is long for how thick the limb is under the pick. At the root of a finger it runs on into the palm or the next
+      finger: cut it at a slant there yourself, with a normal of your own in `surface_section`, whose first outline is
+      the one at the origin. On a limb that is flat, more than twice as wide as thick, or has a layer inside, such as a
+      lined sleeve, the ring is right: draw it to see which;
+    - may stand at a slant, because the limb is joined to something or ends too close beside it to tell how it runs. It
+      then goes the shortest way round from the pick;
+    - is open, or much longer or shorter than the others;
+
+    and points that do not follow one another along the limb.
+    To use a ring, `curve_trace(geometry, ring["points"], name, closed=True)`.
+
+    >>> import math
+    >>> from kata.algorithms.surface import subd_cage
+    >>> ring = [(math.cos(i * math.pi / 8), math.sin(i * math.pi / 8)) for i in range(16)]
+    >>> tube = subd_cage([[[x, y, z] for x, y in ring] for z in range(9)], closed=True)
+    >>> first, second = surface_rings(tube, [[1, 0, 2.5], [1, 0, 4]])["rings"]
+    >>> round(second["center"][2], 2), round(second["length_m"], 1), first["closed"]
+    (4.0, 6.2, True)
+    """
+    return native.surface_rings(packing.surface(geometry), along)
 
 
 @register(id="subd_cage")

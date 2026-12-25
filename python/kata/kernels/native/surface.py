@@ -72,6 +72,10 @@ def surface_section(mesh: Mesh, plane: Mapping[str, Any]) -> dict[str, Any]:
     return _kata.kernel_surface_section(_part(mesh), plane)
 
 
+def surface_rings(mesh: Mesh, along: ArrayLike) -> dict[str, Any]:
+    return _kata.kernel_surface_rings(_part(mesh), along)
+
+
 def subd_cage(rows: ArrayLike, *, closed: bool) -> Mesh:
     return _mesh(_kata.kernel_subd_cage(rows, closed))
 

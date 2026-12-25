@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree as ET
@@ -12,7 +13,7 @@ import pytest
 
 import kata
 from kata import view
-from kata.algorithms import surface, topology
+from kata.algorithms import mesh, surface, topology
 from kata.kernels import native
 from kata.view import overlay
 
@@ -36,6 +37,15 @@ def _bump(z: float = 0.0, height: float = 0.03) -> kata.Geometry:
 def _panel(half: float, z: float) -> kata.Geometry:
     corners = [[-half, -half, z], [half, -half, z], [half, half, z], [-half, half, z]]
     return kata.Geometry.polygons(corners, [0, 1, 2, 3], 4)
+
+
+def _is_mark(text: str) -> bool:
+    return re.fullmatch(r"#?\d+", text) is not None
+
+
+def _row(text: str) -> int:
+    """The row that a mark says. The IDs of these cages are their rows, or too long to be shown."""
+    return int(text.removeprefix("#"))
 
 
 def _color(picture: kata.Picture) -> NDArray[np.uint8]:
@@ -101,17 +111,17 @@ def test_numbers_and_grid_stand_where_they_say(drawn: list[_Drawn]) -> None:
         return width / 2 + (right_m - centre_right) * scale, height / 2 - (up_m - centre_up) * scale
 
     limit = overlay.smooth_cage("cage", cage).point["position"][: len(cage.point["id"])]
-    numbers = {int(text): (x, y) for text, x, y in drawn[0].texts("cage0") if text.isdigit()}
+    numbers = {_row(text): (x, y) for text, x, y in drawn[0].texts("cage0") if _is_mark(text)}
     assert set(numbers) == set(range(20))
     dots = drawn[0].lines("point cage0")[:, 0]
     for row, (x, y) in numbers.items():
         at = place(-limit[row, 2], limit[row, 1])
         np.testing.assert_allclose((x, y), (at[0] + 3, at[1] - 3), atol=0.11)
         assert np.abs(dots - at).sum(axis=1).min() < 0.2
-    marks = [text for style in ("caption", "cage0") for text, _, _ in drawn[0].texts(style) if not text.isdigit()]
+    marks = [text for style in ("caption", "cage0") for text, _, _ in drawn[0].texts(style) if not _is_mark(text)]
     assert marks == [
         "mm: right is -z, up is y",
-        'number n is cage.point["id"][n]',
+        '#n is the point cage.point["id"][n]',
         "20 of 20 points here numbered",
     ]
 
@@ -149,7 +159,7 @@ def test_a_thin_part_far_away_shows_its_near_side(drawn: list[_Drawn], azimuth: 
     camera = kata.orbit_camera([0, 0, 0], azimuth_deg=azimuth, height_m=0.6)
     kata.render({"shell": _shell(0.0005)}, camera, look={**CLAY, "cage": "shell"}, size=(400, 400))
     border = {n + 25 * side for n in range(25) for side in (0, 1) if n % 5 in {0, 4} or n // 5 in {0, 4}}
-    numbers = {int(text) for text, _, _ in drawn[0].texts("cage0") if text.isdigit()}
+    numbers = {_row(text) for text, _, _ in drawn[0].texts("cage0") if _is_mark(text)}
     assert numbers - border
     assert min(numbers - border) >= 25
     # Of two border points in one place the one in front has the number.
@@ -163,7 +173,7 @@ def test_of_two_layers_in_one_place_the_front_one_is_numbered(drawn: list[_Drawn
     layers = kata.Geometry.polygons(np.concatenate([far.point["position"], near.point["position"]]), corners, 4)
     camera = kata.orbit_camera([0, 0, 0], height_m=0.25)
     kata.render({"layers": layers}, camera, look={**CLAY, "cage": "layers"}, size=SIZE)
-    numbers = {int(text) for text, _, _ in drawn[0].texts("cage0") if text.isdigit()}
+    numbers = {_row(text) for text, _, _ in drawn[0].texts("cage0") if _is_mark(text)}
     assert numbers
     assert min(numbers) >= 25
 
@@ -182,7 +192,7 @@ def test_the_way_a_surface_is_wound_hides_no_number(drawn: list[_Drawn], azimuth
     look = {**CLAY, "cage": "cage"}
     kata.render({"cage": cage}, camera, look=look, size=(600, 600))
     alone = drawn[0].texts("cage0")
-    assert sum(text.isdigit() for text, _, _ in alone) >= 24
+    assert sum(_is_mark(text) for text, _, _ in alone) >= 24
     for ways in ((1,), (-1,), (1, -1)):
         kata.render({"cage": cage, "form": _wound(cage, *ways)}, camera, look=look, size=(600, 600))
         assert drawn[-1].texts("cage0") == alone
@@ -196,19 +206,19 @@ def test_a_layer_that_is_culled_hides_nothing(drawn: list[_Drawn]) -> None:
         turned_in = turned_in.replace(corner={"point": turned_in.corner["point"].reshape(-1, 4)[:, ::-1].ravel()})
         kata.render({"shell": turned_in}, camera, look=look, size=(600, 600))
         inner = {n for n in numbers if n % 5 in {1, 2, 3} and n % 25 // 5 in {1, 2, 3}}
-        assert inner <= {int(text) for text, _, _ in drawn[-1].texts("cage0") if text.isdigit()}
+        assert inner <= {_row(text) for text, _, _ in drawn[-1].texts("cage0") if _is_mark(text)}
 
 
 def test_captions_stand_below_the_picture_and_not_on_it(drawn: list[_Drawn]) -> None:
     # The cage fills the picture to its foot.
     camera = kata.orbit_camera([0, 0, 0], height_m=0.101)
     marked = kata.render({"cage": _bump(0, 0)}, camera, look={**CLAY, "cage": "cage", "grid": True}, size=(400, 400))
-    assert {0, 1, 2, 3} <= {int(text) for text, _, _ in drawn[0].texts("cage0") if text.isdigit()}
+    assert {0, 1, 2, 3} <= {_row(text) for text, _, _ in drawn[0].texts("cage0") if _is_mark(text)}
     paper = native.decode_image(marked.png)
     assert paper.shape[0] > 400 + 3 * 12
     np.testing.assert_array_equal(paper[:400], marked.images["color"].pixels)
     assert marked.images["color"].pixels.shape == (400, 400, 4)
-    foot = max(y for style in ("caption", "cage0") for text, _, y in drawn[0].texts(style) if not text.isdigit())
+    foot = max(y for style in ("caption", "cage0") for text, _, y in drawn[0].texts(style) if not _is_mark(text))
     assert 0 < foot < paper.shape[0] - 400
 
     # A value that no pixel shows changes the words of the scale and nothing that is compared.
@@ -234,7 +244,7 @@ def test_what_hides_a_point_is_named_and_counted(drawn: list[_Drawn]) -> None:
         "cage": _bump(0.0, 0.0),
     }
     kata.render(values, camera, look={**CLAY, "cage": "cage"}, size=(480, 480))
-    numbers = {int(text) for text, _, _ in drawn[0].texts("cage0") if text.isdigit()}
+    numbers = {_row(text) for text, _, _ in drawn[0].texts("cage0") if _is_mark(text)}
     assert numbers == {n for n in range(25) if n % 5 > 2}
     assert drawn[0].texts("cage0")[-1][0] == "10 of 25 points here numbered, 15 hidden by wall"
     # The wall ends 40 pixels right of the middle, and no line goes on behind it.
@@ -244,7 +254,7 @@ def test_what_hides_a_point_is_named_and_counted(drawn: list[_Drawn]) -> None:
     # From further away all of them show, and not all of the numbers have room.
     far = kata.orbit_camera([0, 0, 0], height_m=0.5)
     kata.render({"sheet": values["sheet"], "cage": values["cage"]}, far, look={**CLAY, "cage": "cage"}, size=SIZE)
-    count = sum(text.isdigit() for text, _, _ in drawn[1].texts("cage0"))
+    count = sum(_is_mark(text) for text, _, _ in drawn[1].texts("cage0"))
     assert drawn[1].texts("cage0")[-1][0] == f"{count} of 25 points here numbered, {25 - count} without room, zoom in"
     assert 0 < count < 25
 
@@ -259,12 +269,12 @@ def test_two_cages_are_told_apart(drawn: list[_Drawn]) -> None:
     left, right = _bump(), _bump(0.02)
     right = right.replace(point={"position": right.point["position"] + np.array([0.11, 0, 0], np.float32)})
     camera = kata.orbit_camera([0.05, 0, 0], height_m=0.24)
-    kata.render({"left": left, "头/cage": right}, camera, look={**CLAY, "cage": ["left", "*/cage"]}, size=(480, 480))
+    kata.render({"left": left, "头/cage": right}, camera, look={**CLAY, "cage": ["left", "*/cage"]}, size=(640, 640))
     for style, side in (("cage0", -1), ("cage1", 1)):
-        numbers = [x for text, x, _ in drawn[0].texts(style) if text.isdigit()]
+        numbers = [x for text, x, _ in drawn[0].texts(style) if _is_mark(text)]
         assert len(numbers) == 25
-        assert all((x - 3 - 240) * side >= -0.1 for x in numbers)
-    assert drawn[0].texts("cage1")[-2][0] == 'number n is \\u5934/cage.point["id"][n]'
+        assert all((x - 3 - 320) * side >= -0.1 for x in numbers)
+    assert drawn[0].texts("cage1")[-2][0] == '#n is the point \\u5934/cage.point["id"][n]'
 
 
 def test_a_continuous_attribute_shows_its_scale(drawn: list[_Drawn]) -> None:
@@ -374,10 +384,19 @@ def test_a_cage_with_no_surface_to_lie_on_brings_its_own() -> None:
         kata.render(values, look={"cage": True})
 
 
-def test_two_numbers_give_a_whole_row() -> None:
-    cage = _bump()
-    row = topology.trace_loop(cage, cage.point["id"][[11, 12]])["point_ids"]
-    assert row == cage.point["id"][10:15].tolist()
+def test_marks_are_the_ids_that_other_calls_take(drawn: list[_Drawn]) -> None:
+    ids = np.arange(25, dtype=np.uint64) * 7 + 100
+    ids[3] = 2**63
+    cage = _bump().replace(point={"id": ids})
+    camera = kata.orbit_camera([0, 0, 0], height_m=0.12)
+    kata.render({"cage": cage}, camera, look={**CLAY, "cage": "cage"}, size=(480, 480))
+    marks = {text: (x, y) for text, x, y in drawn[0].texts("cage0") if _is_mark(text)}
+    assert set(marks) == {*map(str, np.delete(ids, 3).tolist()), "#3"}
+    assert drawn[0].texts("cage0")[-2][0] == 'numbers are point IDs of cage; #n is the point cage.point["id"][n]'
+    # Two marks side by side in the middle row give all of it, from left to right.
+    middle = sorted((x, int(text)) for text, (x, y) in marks.items() if abs(y - 237) < 3 and text != "#3")
+    row = topology.trace_loop(cage, [middle[1][1], middle[2][1]])["point_ids"]
+    assert row == [point for _, point in middle] == ids[10:15].tolist()
 
 
 @pytest.mark.parametrize("view", [{"height_m": 0.12}, {"distance_m": 0.5, "fov_deg": 20}])
@@ -399,16 +418,229 @@ def test_points_at_reads_the_grid(view: dict[str, float]) -> None:
     assert picture.points_at([mm, mm, mm]).shape == (3, 3)
 
 
+LID, BALL = 0.02, 0.012
+"""How far forward a lid with a round opening is, and the ball seen through it."""
+
+
+def _lid(radius: float = 0.01, sides: int = 48) -> kata.Geometry:
+    """A sheet 60 mm wide with an opening in its middle."""
+    turn = np.arange(sides) * 2 * np.pi / sides
+    way = np.stack((np.cos(turn), np.sin(turn), np.zeros(sides)), axis=1)
+    rim, border = way * radius, way * 0.03 / np.abs(way).max(axis=1, keepdims=True)
+    row, after = np.arange(sides), np.roll(np.arange(sides), -1)
+    faces = np.stack((row + sides, after + sides, after, row), axis=1)
+    return kata.Geometry.polygons(np.concatenate((rim, border)) + np.array([0, 0, LID]), faces, 4)
+
+
+def _eye(**look: Any) -> kata.Picture:  # noqa: ANN401
+    values = {"lid": _lid(), "ball": _panel(0.02, BALL)}
+    return kata.render(values, kata.orbit_camera([0, 0, 0], height_m=0.05), look={**CLAY, **look}, size=(1000, 1000))
+
+
+def _around(radius_mm: float, count: int = 9) -> NDArray[np.float64]:
+    turn = np.arange(count) * 2 * np.pi / count + 0.1
+    return radius_mm * np.stack((np.cos(turn), np.sin(turn)), axis=1)
+
+
+@pytest.mark.parametrize("read_mm", [9.6, 9.97, 10.4])
+def test_an_edge_is_taken_on_the_part_before_it(read_mm: float) -> None:
+    # The grid has cells of 2 mm here. A reading up to a quarter of one on either side of the rim is brought to it.
+    points = _eye().points_at(_around(read_mm), edge=True)
+    np.testing.assert_allclose(points[:, 2], LID, atol=1e-6)
+    away = np.linalg.norm(points[:, :2], axis=1)
+    # The rim has 48 straight sides, and the nearest place is looked for in 16 ways.
+    assert np.abs(away - 0.01).max() < 5e-5
+    moved = np.linalg.norm(points[:, :2] * 1000 - _around(read_mm), axis=1)
+    assert moved.max() < abs(read_mm - 10) * 1.05 + 0.05
+
+
+def test_an_edge_is_found_with_a_lens() -> None:
+    values = {"lid": _lid(), "ball": _panel(0.02, BALL)}
+    camera = kata.orbit_camera([0, 0, 0], distance_m=0.3, fov_deg=10)
+    picture = kata.render(values, camera, look=CLAY, size=(1000, 1000))
+    # The rim is 0.28 m away, and the grid is read 0.3 m away.
+    points = picture.points_at(_around(10 * 0.3 / 0.28 + 0.2), edge=True)
+    np.testing.assert_allclose(points[:, 2], LID, atol=1e-6)
+    assert np.abs(np.linalg.norm(points[:, :2], axis=1) - 0.01).max() < 5e-5
+
+
+def test_an_edge_against_nothing_is_an_outline() -> None:
+    picture = _eye()
+    np.testing.assert_allclose(
+        picture.points_at([(30.4, 5), (29.7, -8)], edge=True)[:, [0, 2]], [[0.03, LID]] * 2, atol=1e-5
+    )
+    with pytest.raises(
+        ValueError, match=r"place 0 at \(30.4, 5\) mm in this view; 1 of them lie just outside an outline"
+    ):
+        picture.points_at([(30.4, 5)])
+
+
+def test_no_edge_is_made_up() -> None:
+    with pytest.raises(ValueError, match=r"nothing ends within 0.5 mm.* place 1 at \(9, 0\) mm; read"):
+        _eye().points_at([(10.1, 0), (9, 0)], edge=True)
+    # A slope as steep as a wall has depth all the way.
+    profile = ((-0.02, 0), (0, 0), (0.0001, 0.01), (0.02, 0.01))
+    wall = kata.Geometry.polygons(
+        [[x, y, z] for y in (-0.02, 0.02) for x, z in profile], [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6]], 4
+    )
+    picture = kata.render({"wall": wall}, kata.orbit_camera([0, 0, 0], height_m=0.05), look=CLAY, size=(1000, 1000))
+    with pytest.raises(ValueError, match="nothing ends"):
+        picture.points_at([(-0.1, 0)], edge=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        picture.points_at([(-0.1, 0), (0.05, 0)])
+
+
+def _strip(left: float, right: float, z: float, tilt: float = 0.0) -> kata.Geometry:
+    """A sheet from one x to another, in millimetres, 40 mm high; it lies `tilt` further forward at its left border."""
+    corners = [[left, -20, z + tilt], [right, -20, z], [right, 20, z], [left, 20, z + tilt]]
+    return kata.Geometry.polygons(np.array(corners) / 1000, [0, 1, 2, 3], 4)
+
+
+def _strips(**parts: kata.Geometry) -> kata.Picture:
+    """Seen from the front with 0.05 mm to a pixel and cells of 2 mm."""
+    return kata.render(parts, kata.orbit_camera([0, 0, 0], height_m=0.05), look=CLAY, size=(1000, 1000))
+
+
+def test_two_edges_about_as_near_are_told_with_their_parts() -> None:
+    # From the left: a lash that ends at -0.4 mm, the lid 2 mm behind it that ends at 0, and the eye.
+    picture = _strips(eye=_strip(-20, 20, 0), lid=_strip(-20, 0, 4), lash=_strip(-20, -0.4, 6))
+    with pytest.warns(UserWarning, match="closer picture") as told:
+        points = picture.points_at([(-0.25, 0), (-0.02, 0), (-0.17, 1)], edge=True)
+    np.testing.assert_allclose(points[:, 0], [-0.0004, 0, 0], atol=2e-7)
+    np.testing.assert_allclose(points[:, 2], [0.006, 0.004, 0.004], atol=1e-7)
+    lines = str(told[0].message).split("\n  ")
+    assert lines[0] == (
+        "place 0 at (-0.25, 0) mm: 0.15 mm from an edge of 'lash', where the point is, and 0.25 mm from one of 'lid' "
+        "2.0 mm behind it"
+    )
+    assert lines[1].startswith("place 2 at (-0.17, 1) mm: 0.17 mm from an edge of 'lid'")
+    assert lines[1].endswith("0.23 mm from one of 'lash' 2.0 mm before it")
+    assert len(lines) == 3
+    assert told[0].filename == __file__
+    assert picture.parts_at([(-0.25, 0), (-0.02, 0), (5, 0)], edge=True) == ["lash", "lid", None]
+    assert picture.parts_at([(-0.25, 0), (-1, 0), (0.1, 0), (23, 0)]) == ["lid", "lash", "eye", None]
+
+
+def test_one_edge_or_two_at_one_depth_are_no_question() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # The two sides of a thin strip, a rim that runs back at a slant, and parts only a hair apart in depth.
+        _strips(eye=_strip(-20, 20, 0), rim=_strip(-0.1, 0.1, 5)).points_at([(0.05, 0)], edge=True)
+        slanted = _strip(-20, 0, 4).replace(
+            point={"position": [[x, y, y + 0.02] for x, y in ((-0.02, -0.02), (0, -0.02), (0, 0.02), (-0.02, 0.02))]}
+        )
+        _strips(eye=_strip(-20, 20, -40), lid=slanted).points_at([(-0.1, 0), (0.1, 3)], edge=True)
+        _strips(eye=_strip(-20, 20, 0), a=_strip(-20, 0, 4), b=_strip(-20, -0.1, 4.15)).points_at(
+            [(-0.05, 0)], edge=True
+        )
+        # The other edge is a good deal further off than the one that was read.
+        _strips(eye=_strip(-20, 20, 0), a=_strip(-20, 0, 4), b=_strip(-20, -0.35, 6)).points_at([(0.02, 0)], edge=True)
+
+
+def test_a_step_counts_from_two_pixels_on() -> None:
+    for step, found in ((0.09, False), (0.12, True)):
+        picture = _strips(low=_strip(-20, 20, 0), up=_strip(-20, 0, step))
+        assert picture.parts_at([(0.1, 0)], edge=True) == ["up" if found else None]
+
+
+def test_a_slip_says_whose_edge_and_how_far_behind() -> None:
+    # The eye runs back from 0 at x = 20 mm: 1 mm at x = 0 and 2 mm at -20.
+    eye = _strip(-20, 20, 0, tilt=-2)
+    picture = _strips(eye=eye, lid=_strip(-20, 0, 4), brow=_strip(10, 20, 3))
+    with pytest.warns(UserWarning, match="edge=True") as told:
+        picture.points_at([(0.1, 0), (9.9, 0)])
+    lines = str(told[0].message).split("\n  ")
+    assert lines[0] == "place 0 at (0.1, 0) mm: 0.10 mm beside an edge of 'lid', so it is on 'eye' 5.0 mm behind"
+    assert lines[1] == "place 1 at (9.9, 0) mm: 0.10 mm beside an edge of 'brow', so it is on 'eye' 3.5 mm behind"
+
+
+def test_what_a_near_plane_cuts_away_is_not_hit() -> None:
+    camera = kata.orbit_camera([0, 0, 0], height_m=0.05, distance_m=0.1)
+    values = {"wall": _strip(-20, 20, 20), "back": _strip(-20, 20, 0)}
+    cut = kata.render(values, {**camera, "near": 0.09}, look=CLAY, size=SIZE)
+    assert (cut.pick(120, 120) or {})["slot"] == "back"
+    np.testing.assert_allclose(cut.points_at((1, 2)), [0.001, 0.002, 0], atol=1e-7)
+
+
+def test_a_place_that_slipped_past_an_edge_is_told() -> None:
+    picture = _eye()
+    with pytest.warns(UserWarning, match="edge=True") as told:
+        points = picture.points_at([(9.9, 0), (0, 0), (10.1, 0), (0, -9.95)])
+    # The points are where the rays went all the same.
+    np.testing.assert_allclose(points[:, 2], [BALL, BALL, LID, BALL], atol=1e-6)
+    lines = str(told[0].message).split("\n  ")
+    assert lines[0] == "place 0 at (9.9, 0) mm: 0.10 mm beside an edge of 'lid', so it is on 'ball' 8.0 mm behind"
+    assert lines[1].startswith("place 3 at (0, -9.95) mm: 0.0")
+    assert len(lines) == 3
+    assert told[0].filename == __file__
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # Clear of the edge, on the part before it, and past a part that is not drawn.
+        picture.points_at([(9.7, 0), (0, 0), (10.05, 0)])
+        kata.render(dict(picture.shown), picture.camera, look={**CLAY, "hide": ["lid"]}, size=(1000, 1000)).points_at(
+            [(9.9, 0)]
+        )
+
+
+def test_two_pictures_place_what_no_ray_reaches() -> None:
+    front, side = (
+        kata.render(
+            {"wall": _panel(0.1, 0.05)},
+            kata.orbit_camera([0, 0, 0], azimuth_deg=azimuth, height_m=0.1),
+            look=CLAY,
+            size=(1000, 1000),
+        )
+        for azimuth in (0, 60)
+    )
+    hidden = np.array([[0.01, 0.02, -0.03], [-0.005, 0.0, 0.01]])
+    right = hidden @ [np.cos(np.pi / 3), 0, -np.sin(np.pi / 3)]
+    here, there = hidden[:, :2] * 1000, np.stack((right, hidden[:, 1]), axis=1) * 1000
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        np.testing.assert_allclose(front.points_at(here, also=(side, there)), hidden, atol=1e-7)
+        assert front.points_at(here[0], also=(side, there[0])).shape == (3,)
+    there[1, 1] += 4
+    with pytest.warns(UserWarning, match=r"place 1, \(-5, 0\) mm here and .* pass 4.00 mm apart") as told:
+        points = front.points_at(here, also=(side, there))
+    np.testing.assert_allclose(points, hidden + np.array([[0, 0, 0], [0, 0.002, 0]]), atol=1e-7)
+    assert "place 0" not in str(told[0].message)
+    with pytest.raises(ValueError, match="one for one, got 2 here and 1"):
+        front.points_at(here, also=(side, there[:1]))
+    with pytest.raises(ValueError, match="less than 25 degrees apart"):
+        front.points_at(here, also=(front, here))
+    with pytest.raises(ValueError, match="not both"):
+        front.points_at(here, also=(side, there), edge=True)
+    for given in (side, (side,), (there, side)):
+        with pytest.raises(TypeError, match=r"also=\(side, \[\(48, 65\)"):
+            front.points_at(here, also=given)  # type: ignore[arg-type]
+
+
 def test_points_at_in_the_front_view_reads_x_and_y() -> None:
     values = {"front": _panel(0.1, 0.02), "back": _panel(0.2, -150.0)}
     picture = kata.render(values, [0, 0], look=CLAY, size=SIZE)
     np.testing.assert_allclose(
         picture.points_at([(34, 77), (-120, 5)]), [[0.034, 0.077, 0.02], [-0.12, 0.005, -150]], atol=1e-5
     )
-    with pytest.raises(ValueError, match=r"no surface at \[\[300.0, 0.0\]\] mm"):
+    with pytest.raises(ValueError, match=r"no surface at place 1 at \(300, 0\) mm in this view; draw it"):
         picture.points_at([(34, 77), (300, 0)])
     with pytest.raises(ValueError, match="pairs"):
         picture.points_at([1, 2, 3])
+
+
+def test_a_pick_says_what_the_place_is_called() -> None:
+    cage = _bump(height=0)
+    ids = cage.point["id"].reshape(5, 5)
+    cage = mesh.tag_region(cage, "left", faces=cage.face["id"].reshape(4, 4)[:, :2].ravel().tolist())[0]
+    for name, line in (("middle", ids[:, 2]), ("edge", ids[:, 4]), ("foot", ids[0]), ("top", ids[4])):
+        cage = mesh.tag_region(cage, name, line=line.tolist())[0]
+    picture = kata.render({"cage": cage}, kata.orbit_camera([0, 0, 0], height_m=0.12), look=CLAY, size=SIZE)
+    # 0.5 mm a pixel: the first place is in the face left of the middle line, one face above the foot.
+    left, right = picture.pick(120 - 20, 120 + 30) or {}, picture.pick(120 + 80, 120 + 30) or {}
+    assert left["regions"] == ["left"]
+    assert left["lines"] == pytest.approx({"middle": 0, "foot": 0.025, "edge": 0.05}, abs=1e-7)
+    assert right["regions"] == []
+    assert right["lines"] == pytest.approx({"edge": 0, "middle": 0.025, "foot": 0.025}, abs=1e-7)
 
 
 def test_culled_faces_are_neither_drawn_nor_picked() -> None:

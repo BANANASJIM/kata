@@ -5,8 +5,10 @@ from __future__ import annotations
 import difflib
 import fnmatch
 import math
+import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -14,6 +16,7 @@ import numpy as np
 from kata.core import events, packing
 from kata.core.value import Data, Geometry, Image, only_values
 from kata.kernels import native
+from kata.kernels.mesh import locate
 from kata.view import overlay
 from kata.view.colorize import (
     COLORMAPS,
@@ -24,7 +27,8 @@ from kata.view.colorize import (
     apply_part_colors,
     is_faceless_curves,
 )
-from kata.view.plane import PicturePlane, first_hits
+from kata.view.places import Sight, crossing
+from kata.view.plane import PicturePlane
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -71,6 +75,7 @@ _LOOK_KEYS = (
 _DRAWN_WITHOUT: dict[str | None, Literal["front", "back"] | None] = {None: None, "back": "front", "front": "back"}
 _DISPLAY_CHANNELS = frozenset({"color", "present"})
 _GROUP_BY_MODES = frozenset({"part", "regions", "component"})
+_PAIR = 2
 _REGION_GLOB = "region/*"
 
 
@@ -177,7 +182,8 @@ class Picture:
     def pick(self, x: int, y: int) -> dict[str, Any] | None:
         """What the pixel shows: slot, face stable ID (None for faceless curves), point stable IDs, position and depth.
 
-        None where the pixel shows no geometry.
+        `regions` has the names of the face regions there and `lines` the nearest named lines, with how far they are in
+        metres. None where the pixel shows no geometry. See also: `mesh.locate`, which looks up faces by their IDs.
         """
         row, prim = self.images["id"].pixels[y, x]
         if row < 0:
@@ -194,6 +200,8 @@ class Picture:
                 "points": [int(geometry.point["id"][u]), int(geometry.point["id"][v])],
                 "position": position,
                 "depth": depth,
+                "regions": [],
+                "lines": {},
             }
         face = packing.triangle_faces(geometry)[prim]
         return {
@@ -202,38 +210,169 @@ class Picture:
             "points": [int(point) for point in geometry.point["id"][packing.triangles(geometry)[prim]]],
             "position": position,
             "depth": depth,
+            **locate.names(
+                locate.Surface(
+                    geometry.point["position"],
+                    geometry.face,
+                    geometry.edge,
+                    packing.triangles(geometry),
+                    packing.triangle_faces(geometry),
+                ),
+                np.array([face]),
+            ),
         }
 
-    def points_at(self, mm: ArrayLike) -> NDArray[np.float64]:
-        """The surface points seen at `(right, up)` millimetres of the grid that `look={"grid": True}` draws.
+    def points_at(
+        self, mm: ArrayLike, *, edge: bool = False, also: tuple[Picture, ArrayLike] | None = None
+    ) -> NDArray[np.float64]:
+        """The points of the scene at `(right, up)` millimetres of the grid that `look={"grid": True}` draws.
 
         Read places off such a picture and give one pair or many, as `picture.points_at([(34, 77), (28, 70)])`: the
-        result has a world point for each, ready for `surface.curve_trace` or `curve_fit`. They come from exact rays
-        and not from pixels, and may lie outside the frame. Hidden parts and culled faces are passed through. With
-        parallel rays, which `[yaw, pitch]` and `orbit_camera(height_m=...)` give, the front view reads x and y.
+        result has a world point for each, ready for `surface.curve_trace`, `curve_fit` or `surface_rings`. Exact rays
+        find them on the surface, not pixels, so they may lie outside the frame. Hidden parts and culled faces are
+        passed through. With parallel rays, which `[yaw, pitch]` and `orbit_camera(height_m=...)` give, the front view
+        reads x and y. A line that goes round a corner is read in two pictures: `[*front.points_at(...),
+        *side.points_at(...)]`.
+
+        - `edge=True` is for what ends in the picture: the rim of an opening, a lid, the outline of a nose, an ear or a
+          finger. Each point goes to the nearest place, within a quarter of a cell of the grid, where one thing passes
+          before another, and onto the one in front. Without it a place a hair beside the rim lies on what is behind;
+          a warning says so where that is in doubt. Look closely before you read an edge: with cells of 10 mm, as in a
+          picture of a whole head, a point may move 2.5 mm, and lashes, lid and eye are nearer together than that. A
+          warning names a place with two edges about as near, and `parts_at` tells whose edge each place is on.
+        - `also=(other, places)` is for what no ray reaches, as the slit between lips or a joint inside a finger. Give
+          the same places, one for one, as read in another picture from further round. Each point is where the two
+          sight lines cross, on a surface or not, and a warning names readings that do not meet. It cannot see
+          everything: from the front and from the side two places at one height can be swapped unnoticed, since only
+          their heights are read twice. Draw the points back into both pictures.
         """
+        places = self._places(mm)
+        rows = places.reshape(-1, 2)
+        if also is not None:
+            if edge:
+                message = "give edge=True or also=..., not both: an edge has its depth from the part it belongs to"
+                raise ValueError(message)
+            if not (isinstance(also, Sequence) and len(also) == _PAIR and isinstance(also[0], Picture)):
+                message = (
+                    "also needs another picture and the same places as read in it: also=(side, [(48, 65), (47, 60)])"
+                )
+                raise TypeError(message)
+            points = self._crossed(rows, *also)
+        elif edge:
+            points = self._on_edges(rows)
+        else:
+            points = self._on_surfaces(rows)
+        return points.reshape(*places.shape[:-1], 3)
+
+    def parts_at(self, mm: ArrayLike, *, edge: bool = False) -> list[str | None]:
+        """The slots of the parts that `points_at` puts these places on, None where there is none.
+
+        With `edge=True` these are the parts whose edges they are, such as the lashes or the lid.
+        """
+        places, slots = self._places(mm).reshape(-1, 2), list(self._sight.surfaces)
+        if edge:
+            edges = self._sight.edges(places, self._sight.edge_reach_mm)
+            part, there = edges.part, np.isfinite(edges.away_mm)
+        else:
+            _, depth, part = self._sight.meet(places)
+            there = np.isfinite(depth)
+        return [slots[row] if found else None for row, found in zip(part.tolist(), there.tolist(), strict=True)]
+
+    @staticmethod
+    def _places(mm: ArrayLike) -> NDArray[np.float64]:
         places = np.asarray(mm, dtype=np.float64)
         if places.shape[-1:] != (2,) or not np.isfinite(places).all():
             message = f"points_at needs (right, up) pairs in millimetres, got shape {places.shape}"
             raise ValueError(message)
+        return places
+
+    @cached_property
+    def _sight(self) -> Sight:
         height, width = self.images["depth"].pixels.shape
-        plane = PicturePlane(self.camera.value, (width, height))
-        surfaces = [geometry for geometry in self.shown.values() if not is_faceless_curves(geometry)]
-        start, ray = plane.rays(places.reshape(-1, 2))
-        if plane.parallel and surfaces:
-            ahead = min(float((g.point["position"] @ plane.forward).min()) for g in surfaces) - 1
-            start += ray * ((ahead - start @ plane.forward) / (ray @ plane.forward))[:, None]
-        drawn = _DRAWN_WITHOUT[self.look.value.get("cull")]
-        nearest = np.full(len(start), np.inf)
-        for geometry in surfaces:
-            nearest = np.minimum(nearest, first_hits(geometry, start, ray, drawn=drawn))
-        if missed := places.reshape(-1, 2)[np.isinf(nearest)].tolist():
+        return Sight(
+            PicturePlane(self.camera.value, (width, height)),
+            {slot: geometry for slot, geometry in self.shown.items() if not is_faceless_curves(geometry)},
+            _DRAWN_WITHOUT[self.look.value.get("cull")],
+        )
+
+    def _on_surfaces(self, places: NDArray[np.float64]) -> NDArray[np.float64]:
+        sight = self._sight
+        points, depth, part = sight.meet(places)
+        missed = np.isinf(depth)
+        slots = list(sight.surfaces)
+        if missed.any():
+            beside = np.isfinite(sight.edges(places[missed], sight.edge_reach_mm).away_mm) if slots else np.zeros(1)
+            advice = (
+                f"{beside.sum()} of them lie just outside an outline, where edge=True takes the outline"
+                if beside.any()
+                else "draw it with look={'grid': True} to see where they are"
+            )
+            message = f"no surface at {_named(places, missed)} in this view; {advice}"
+            raise ValueError(message)
+        edges = sight.edges(places, sight.in_doubt_mm)
+        if (doubt := edges.beyond & np.isfinite(edges.away_mm)).any():
+            behind = depth - sight.meet(edges.mm)[1]
+            told = [
+                f"place {row} at {_pair(places[row])} mm: {edges.away_mm[row]:.2f} mm beside an edge of "
+                f"{slots[edges.part[row]]!r}, so it is on {slots[part[row]]!r} {behind[row]:.1f} mm behind"
+                for row in np.flatnonzero(doubt)
+            ]
+            told.append("where the edge itself is meant, take those places with edge=True")
+            warnings.warn("\n  ".join(told), stacklevel=3)
+        return points
+
+    def _on_edges(self, places: NDArray[np.float64]) -> NDArray[np.float64]:
+        sight = self._sight
+        edges = sight.edges(places, sight.edge_reach_mm)
+        if (lost := np.isinf(edges.away_mm)).any():
             message = (
-                f"no surface at {missed} mm in this view; draw it with look={{'grid': True}} to see where they are"
+                f"nothing ends within {sight.edge_reach_mm:g} mm, a quarter of a cell of the grid, of "
+                f"{_named(places, lost)}; read them again in a closer picture, or leave edge out where the surface "
+                "goes on. A slit or a crease is no edge: read it in two pictures with also=..., or trace it with "
+                "surface.curve_trace(..., follow='groove')"
             )
             raise ValueError(message)
-        points: NDArray[np.float64] = (start + ray * nearest[:, None]).reshape(*places.shape[:-1], 3)
+        slots = list(sight.surfaces)
+        told = [
+            f"place {row} at {_pair(places[row])} mm: {edges.away_mm[row]:.2f} mm from an edge of "
+            f"{slots[edges.part[row]]!r}, where the point is, and {away:.2f} mm from one of {slots[part]!r} "
+            f"{abs(deeper):.1f} mm {'behind' if deeper > 0 else 'before'} it"
+            for row, (part, away, deeper) in sorted(edges.rival.items())
+        ]
+        if told:
+            told.append(
+                "read those in a closer picture, or leave out the part that is not meant with look={'hide': ...}"
+            )
+            warnings.warn("\n  ".join(told), stacklevel=3)
+        return sight.meet(edges.mm)[0]
+
+    def _crossed(self, places: NDArray[np.float64], other: Picture, mm: ArrayLike) -> NDArray[np.float64]:
+        there = self._places(mm).reshape(-1, 2)
+        if len(there) != len(places):
+            message = (
+                f"also needs the same places one for one, got {len(places)} here and {len(there)} in the other picture"
+            )
+            raise ValueError(message)
+        one, two = self._sight, other._sight
+        points, apart = crossing(one.rays(places), two.rays(there))
+        if (off := apart > one.in_doubt_mm + two.in_doubt_mm).any():
+            told = [
+                f"place {row}, {_pair(places[row])} mm here and {_pair(there[row])} mm there: the sight lines pass "
+                f"{apart[row]:.2f} mm apart"
+                for row in np.flatnonzero(off)
+            ]
+            told.append("so these are not one place of the scene; the point is midway. Read them again")
+            warnings.warn("\n  ".join(told), stacklevel=3)
         return points
+
+
+def _pair(place: NDArray[np.float64]) -> str:
+    return f"({place[0]:g}, {place[1]:g})"
+
+
+def _named(places: NDArray[np.float64], chosen: NDArray[np.bool_]) -> str:
+    """The chosen places by number and reading."""
+    return ", ".join(f"place {row} at {_pair(places[row])} mm" for row in np.flatnonzero(chosen))
 
 
 def _curve_mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str, Any]:
@@ -612,8 +751,9 @@ def render(
     To see where something is and name it in the next call:
 
     - `cage` names a part that is a subdivision cage. It is drawn as the lines its edges make on the smooth surface,
-      with a number at each point: number n is `cage.point["id"][n]`, so `cage.point["id"][[116, 117, 118]]` are the
-      stable IDs of three of them, and `topology.trace_loop(cage, cage.point["id"][[116, 117]])` gives the whole row.
+      with its stable ID at each point, as other calls take it: `topology.trace_loop(cage, [117, 118])` gives the whole
+      row through the points marked 117 and 118. A point made by a step has an ID too long to show and is marked by its
+      row instead, as in #12: its ID is `cage.point["id"][12]`.
       Give the surface as another part, plain or coloured by an `attribute`; with none drawn, the cage brings its own.
       Only what no part covers is drawn: over a reference that lies further out, a cage does not show. The picture
       says how many points are hidden, and by what, and how many numbers had no room: zoom in for those.
