@@ -485,11 +485,7 @@ def cluster_chains(  # noqa: PLR0913
 
 
 def _region_point_indices(geometry: Geometry, region_name: str) -> list[int]:
-    col = f"{selection.REGION_PREFIX}{region_name}"
-    if col not in geometry.face:
-        message = f"unknown face region {region_name!r}"
-        raise ValueError(message)
-    face_mask = np.asarray(geometry.face[col], dtype=bool)
+    face_mask = selection.region_face_mask(geometry, region_name)
     tris = packing.triangles(geometry)
     tri_faces = packing.triangle_faces(geometry)
     sel_tris = tris[face_mask[tri_faces]]

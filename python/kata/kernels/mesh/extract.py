@@ -33,20 +33,6 @@ def extract_mask_by_faces(face_ids: NDArray[np.uint64], wanted: NDArray[np.uint6
     return mask
 
 
-def extract_mask_by_region(face: Mapping[str, Any], region: str) -> NDArray[np.bool_]:
-    """Boolean face selection mask from a named `face['region/<region>']` column."""
-    key = f"region/{region}"
-    if key not in face:
-        known = sorted(name.removeprefix("region/") for name in face if name.startswith("region/"))
-        message = f"no region {region!r} in geometry; available: {known}"
-        raise ValueError(message)
-    mask = np.asarray(face[key], dtype=bool)
-    if not bool(mask.any()):
-        message = f"region {region!r} selects no faces"
-        raise ValueError(message)
-    return mask
-
-
 def validate_seam_ids(seam_ids: NDArray[np.uint64]) -> None:
     """Validate seam point ID array length and uniqueness."""
     if len(seam_ids) < TRIANGLE:
@@ -110,6 +96,47 @@ def extract_mask_by_seam(
             message = f"seam does not partition the mesh at edge ({int(point_ids[u])}, {int(point_ids[v])})"
             raise ValueError(message)
     return kept
+
+
+def mask_inside_border(
+    tables: MeshTables, border: NDArray[np.intp], seeds: NDArray[np.bool_] | None
+) -> NDArray[np.bool_]:
+    """Faces on one side of closed lines of point row pairs: the side of the seed faces, else the smaller one."""
+    poly_faces = polygon_faces(tables.corner, tables.face)
+    face_edges, edge_to_faces = face_edge_adjacency(poly_faces)
+    point_ids = np.asarray(tables.point["id"], dtype=np.uint64)
+    walls = {(int(min(u, v)), int(max(u, v))) for u, v in border}
+    for u, v in walls:
+        if (u, v) not in edge_to_faces:
+            message = f"border: no polygon edge between points {int(point_ids[u])} and {int(point_ids[v])}"
+            raise ValueError(message)
+
+    def side(start: list[int]) -> NDArray[np.bool_]:
+        kept: NDArray[np.bool_] = flood_fill_faces(len(poly_faces), start, face_edges, edge_to_faces, walls)
+        return kept
+
+    if seeds is not None:
+        found = side(np.flatnonzero(seeds).tolist())
+    else:
+        sides: list[NDArray[np.bool_]] = []
+        for face in sorted({f for wall in walls for f in edge_to_faces[wall]}):
+            if not any(known[face] for known in sides):
+                sides.append(side([face]))
+        if len(sides) > MANIFOLD_EDGE_FACES:
+            message = f"border: these lines leave {len(sides)} sides; give a point or face of the one you mean"
+            raise ValueError(message)
+        points = np.asarray(tables.point["position"], dtype=np.float64)
+        areas = np.array([np.linalg.norm(_area_vector(points[verts])) for verts in poly_faces])
+        found = min(sides, key=lambda one: float(areas[one].sum()))
+    if any(all(found[f] for f in edge_to_faces[wall]) and len(edge_to_faces[wall]) > 1 for wall in walls):
+        message = "border: these lines do not close, so there is no inside; check that they meet end to end"
+        raise ValueError(message)
+    return found
+
+
+def _area_vector(ring: NDArray[np.float64]) -> NDArray[np.float64]:
+    spokes = ring[1:] - ring[0]
+    return np.asarray(np.cross(spokes[:-1], spokes[1:]).sum(axis=0) / 2)
 
 
 def _extract_edges(

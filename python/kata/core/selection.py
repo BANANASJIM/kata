@@ -1,9 +1,10 @@
-"""Stable-ID lookup, region mask/triangle queries, and unit point-weight resolution on Geometry values."""
+"""Stable-ID and name lookup, region mask/triangle queries, and unit point-weight resolution on Geometry values."""
 
 from __future__ import annotations
 
+import difflib
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 import numpy as np
@@ -23,6 +24,8 @@ _POS_NDIM = 2
 _POS_COLS = 3
 _MAX_CHAIN_DEGREE = 2
 _OPEN_CHAIN_ENDPOINTS = 2
+# Weight of one corner in a landmark from which the landmark means that point.
+_ON_POINT = 0.99
 
 
 def match_ids(table_ids: NDArray[Any], wanted: Any) -> tuple[NDArray[np.intp], NDArray[np.bool_]]:
@@ -94,6 +97,24 @@ def lookup_ids(  # noqa: PLR0913
     raise ValueError(message)
 
 
+def region_names(columns: Iterable[str]) -> list[str]:
+    """The names of the `region/*` columns, sorted."""
+    return sorted(name.removeprefix(REGION_PREFIX) for name in columns if name.startswith(REGION_PREFIX))
+
+
+def did_you_mean(name: str, known: Iterable[str]) -> str:
+    """The end of a message about an unknown name: names close to it, or nothing."""
+    close = difflib.get_close_matches(name, list(known), n=3)
+    return f"; did you mean {' or '.join(map(repr, close))}?" if close else ""
+
+
+def _unknown_region(geometry: Geometry, name: str) -> str:
+    known = region_names(geometry.face)
+    if f"{REGION_PREFIX}{name}" in geometry.edge:
+        return f"{name!r} names a line (an edge region), and faces are needed; available: {known}"
+    return f"no region {name!r} in geometry{did_you_mean(name, known)}; available: {known}"
+
+
 def region_face_mask(geometry: Geometry, region: str, *, strip_prefix: bool = False) -> NDArray[np.bool_]:
     """Return the boolean polygon mask for `face['region/<region>']`, raising on unknown region."""
     if not isinstance(region, str):
@@ -102,9 +123,7 @@ def region_face_mask(geometry: Geometry, region: str, *, strip_prefix: bool = Fa
     normalized = region.removeprefix(REGION_PREFIX) if strip_prefix else region
     key = f"{REGION_PREFIX}{normalized}"
     if key not in geometry.face:
-        known = sorted(name.removeprefix(REGION_PREFIX) for name in geometry.face if name.startswith(REGION_PREFIX))
-        message = f"no region {region!r} in geometry; available: {known}"
-        raise ValueError(message)
+        raise ValueError(_unknown_region(geometry, normalized))
     return np.asarray(geometry.face[key], dtype=bool)
 
 
@@ -263,10 +282,11 @@ def _region_edges(geometry: Geometry, region: str, *, label: str) -> NDArray[np.
     name = _normalize_edge_region_name(region, label=label)
     key = f"{REGION_PREFIX}{name}"
     if "point" not in geometry.edge or key not in geometry.edge:
-        edge_known = sorted(col.removeprefix(REGION_PREFIX) for col in geometry.edge if col.startswith(REGION_PREFIX))
+        known = region_names(geometry.edge)
         face_hint = f" (note: {name!r} exists as a face region, not an edge region)" if key in geometry.face else ""
         message = (
-            f"{label}: no edge region {region!r} in target geometry{face_hint}; available edge regions: {edge_known}"
+            f"{label}: no edge region {region!r} in target geometry{face_hint}{did_you_mean(name, known)}; "
+            f"available edge regions: {known}"
         )
         raise ValueError(message)
 
@@ -308,6 +328,90 @@ def region_edge_polyline(
         message = f"{label}: edge region {region!r} has zero total length"
         raise ValueError(message)
     return coords, closed
+
+
+def _by_name(given: Any) -> list[Any] | None:
+    """What a caller gave, as a list, if a name is in it."""
+    if isinstance(given, str):
+        return [given]
+    if isinstance(given, Sequence) and any(isinstance(item, str) for item in given):
+        return list(given)
+    return None
+
+
+def chain_ids(
+    geometry: Geometry, vertices: str | Sequence[int], *, closed: bool = False, label: str = "vertices"
+) -> tuple[Sequence[int], bool]:
+    """Stable point IDs along a chain of edges, and whether it closes. A line named in `edge['region/*']` knows both."""
+    if not isinstance(vertices, str):
+        return vertices, closed
+    rows, closed = region_edge_chain(geometry, vertices, label=label)
+    return [int(pid) for pid in geometry.point["id"][rows]], closed
+
+
+def edge_ids(geometry: Geometry, edges: Any, *, label: str = "edges") -> Any:
+    """Pairs of stable point IDs, with each name replaced by the edges of that line in `edge['region/*']`."""
+    items = _by_name(edges)
+    if items is None:
+        return edges
+    pairs: list[Any] = []
+    for item in items:
+        if isinstance(item, str):
+            pairs += geometry.point["id"][_region_edges(geometry, item, label=label)].tolist()
+        else:
+            pairs.append(item)
+    return pairs
+
+
+def face_ids(geometry: Geometry, faces: Any) -> Any:
+    """Stable face IDs, with each name replaced by the faces of that `face['region/*']`."""
+    items = _by_name(faces)
+    if items is None:
+        return faces
+    found: list[int] = []
+    for item in items:
+        if isinstance(item, str):
+            mask = region_face_mask(geometry, item, strip_prefix=True)
+            if not mask.any():
+                message = f"region {item!r} has no faces"
+                raise ValueError(message)
+            found += geometry.face["id"][mask].tolist()
+        else:
+            found.append(int(item))
+    return list(dict.fromkeys(found))
+
+
+def _landmark_point(geometry: Geometry, name: str, *, label: str) -> int:
+    anchor = packing.anchor_rows(geometry, [geometry.whole["landmarks"][name]])[0]
+    weights = anchor["barycentric"]
+    if max(weights) < _ON_POINT:
+        message = f"{label}: landmark {name!r} lies inside a face, not on a point"
+        raise ValueError(message)
+    return int(geometry.point["id"][packing.triangles(geometry)[anchor["face"]][int(np.argmax(weights))]])
+
+
+def point_ids(geometry: Geometry, points: Any, *, label: str = "ids") -> Any:
+    """Stable point IDs, with each name replaced by the point of that landmark or the points of that line."""
+    items = _by_name(points)
+    if items is None:
+        return points
+    marks = geometry.whole.get("landmarks", {})
+    found: list[int] = []
+    for item in items:
+        if not isinstance(item, str):
+            found.append(int(item))
+        elif item in marks:
+            found.append(_landmark_point(geometry, item, label=label))
+        elif f"{REGION_PREFIX}{item.removeprefix(REGION_PREFIX)}" in geometry.edge:
+            found += geometry.point["id"][np.unique(_region_edges(geometry, item, label=label))].tolist()
+        else:
+            lines = region_names(geometry.edge)
+            message = (
+                f"{label}: no line or landmark {item!r}{did_you_mean(item, [*lines, *marks])}; "
+                f"lines: {lines}, landmarks: {sorted(marks)}"
+            )
+            raise ValueError(message)
+    return list(dict.fromkeys(found))
 
 
 def validate_unit_float(value: Any, name: str) -> float:
@@ -402,7 +506,7 @@ def _scatter_mapping_weights(
 def resolve_point_weights(
     geometry: Geometry,
     *,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     default_all: Literal[True] = True,
@@ -419,7 +523,7 @@ def resolve_point_weights(
 def resolve_point_weights(
     geometry: Geometry,
     *,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     default_all: Literal[False],
@@ -435,7 +539,7 @@ def resolve_point_weights(
 def resolve_point_weights(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     default_all: bool = True,
@@ -446,7 +550,10 @@ def resolve_point_weights(  # noqa: PLR0913
     require_nonempty_region: bool = False,
     ids_label: str = "ids point",
 ) -> tuple[NDArray[np.float64] | None, list[int]]:
-    """Resolve mutually exclusive `ids`, `region`, or `weights` into a dense float64 `(N,)` weight array in `[0, 1]`."""
+    """Resolve mutually exclusive `ids`, `region`, or `weights` into a dense float64 `(N,)` weight array in `[0, 1]`.
+
+    `ids` are stable point IDs, or names of lines and landmarks.
+    """
     if sum(item is not None for item in (ids, region, weights)) > 1:
         message = "give at most one of ids, region, or weights"
         raise ValueError(message)
@@ -456,7 +563,7 @@ def resolve_point_weights(  # noqa: PLR0913
     if ids is not None:
         rows, missing = lookup_ids(
             geometry.point["id"],
-            ids,
+            point_ids(geometry, ids),
             name="ids",
             label=ids_label,
             allow_missing=allow_missing_ids,

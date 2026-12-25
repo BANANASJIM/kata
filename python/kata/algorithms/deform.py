@@ -697,7 +697,7 @@ def _resolve_cage_options(method: str, volume: Data | None, exterior: str) -> st
 
 def _resolve_cage_bind_rows(
     geometry: Geometry,
-    ids: Sequence[int] | NDArray[np.uint64] | None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None,
     region: str | None,
 ) -> NDArray[np.intp] | None:
     if ids is not None and region is not None:
@@ -710,7 +710,8 @@ def _resolve_cage_bind_rows(
             raise ValueError(message)
         return np.asarray(used_rows, dtype=np.intp)
     if ids is not None:
-        rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="ids", label="point", allow_empty=False)
+        wanted = selection.point_ids(geometry, ids)
+        rows, _ = selection.lookup_ids(geometry.point["id"], wanted, name="ids", label="point", allow_empty=False)
         return np.unique(rows)
     return None
 
@@ -719,7 +720,7 @@ def _resolve_cage_deform_weights(
     geometry: Geometry,
     weights: Mapping[str, Any] | ArrayLike | None,
     region: str | None,
-    ids: Sequence[int] | NDArray[np.uint64] | None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None,
 ) -> tuple[NDArray[np.float64] | None, list[int]]:
     return selection.resolve_point_weights(
         geometry,
@@ -744,7 +745,7 @@ def cage_bind(  # noqa: PLR0913
     volume: Data | None = None,
     method: Literal["auto", "tet", "mvc", "green"] = "auto",
     exterior: Literal["rigid", "affine"] = "rigid",
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:
     """Bind target `geometry` points to a tetrahedral or closed-surface `cage`.
@@ -864,7 +865,7 @@ def cage_deform(  # noqa: PLR0913
     gap: float | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     region: str | None = None,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`.
 
@@ -1000,7 +1001,7 @@ def surface_conform(  # noqa: PLR0913
     support: Geometry,
     *,
     region: str | None = None,
-    points: Sequence[int] | None = None,
+    points: str | Sequence[int] | None = None,
     support_region: str | None = None,
     offset_m: float | ArrayLike = 0.0,
     falloff: Literal["arap", "poisson", "harmonic"] = "arap",
@@ -1038,6 +1039,7 @@ def surface_conform(  # noqa: PLR0913
     if iterations < 0:
         message = f"iterations must be non-negative, got {iterations}"
         raise ValueError(message)
+    points = None if points is None else selection.point_ids(geometry, points, label="points")
     contact_ids = _resolve_conform_contacts(geometry, region, points)
     mesh = packing.from_geometry(geometry)
     offsets = _resolve_conform_offsets(geometry, mesh["point_ids"], offset_m, points)
@@ -1148,7 +1150,7 @@ def resolve_clearance(  # noqa: PLR0913
     *,
     clearance_m: float = 0.002,
     falloff_m: float = 0.015,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     smooth_iters: int = 3,
@@ -1573,11 +1575,11 @@ def _parse_id_pairs(
 def _parse_explicit_feature_edges(
     geometry: Geometry,
     poly_edges: set[tuple[int, int]],
-    feature_edges: Sequence[Sequence[int]] | NDArray[Any] | None,
+    feature_edges: str | Sequence[Sequence[int]] | NDArray[Any] | None,
 ) -> set[tuple[int, int]]:
     if feature_edges is None:
         return set()
-    id_pairs = _parse_id_pairs(feature_edges, name="feature_edges")
+    id_pairs = _parse_id_pairs(selection.edge_ids(geometry, feature_edges, label="feature_edges"), name="feature_edges")
     if len(id_pairs) == 0:
         return set()
     rows, _ = selection.lookup_ids(
@@ -1606,7 +1608,7 @@ def _resolve_feature_edges(
     *,
     preserve_creases: bool,
     preserve_seams: bool,
-    feature_edges: Sequence[Sequence[int]] | NDArray[Any] | None,
+    feature_edges: str | Sequence[Sequence[int]] | NDArray[Any] | None,
     feature_regions: Sequence[str] | None,
 ) -> NDArray[np.uint64] | None:
     if not isinstance(preserve_creases, bool | np.bool_):
@@ -1643,17 +1645,17 @@ def surface_relax(  # noqa: PLR0913
     step: float = 0.4,
     mode: Literal["laplacian", "equalize", "isotropic"] = "laplacian",
     max_aspect: float = 3.5,
-    fixed: Sequence[int] | NDArray[np.uint64] | None = None,
+    fixed: str | Sequence[int] | NDArray[np.uint64] | None = None,
     slides: Sequence[Mapping[str, Any]] | None = None,
     preserve_creases: bool = False,
     preserve_seams: bool = False,
-    feature_edges: Sequence[Sequence[int]] | NDArray[Any] | None = None,
+    feature_edges: str | Sequence[Sequence[int]] | NDArray[Any] | None = None,
     feature_regions: Sequence[str] | None = None,
     corner_angle_deg: float = 45.0,
     boundary: Literal["fix", "slide", "free"] = "fix",
     max_slide_m: float | None = None,
     min_normal_dot: float = 0.2,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     transport: Literal["surface", "vertex"] = "surface",
@@ -1730,7 +1732,7 @@ def surface_relax(  # noqa: PLR0913
     if fixed is not None:
         fixed_rows, _ = selection.lookup_ids(
             geometry.point["id"],
-            fixed,
+            selection.point_ids(geometry, fixed, label="fixed"),
             name="fixed",
             label="fixed point",
             allow_empty=True,
@@ -1976,7 +1978,7 @@ def envelope_relief(  # noqa: PLR0913
     max_outward_m: float | None = 0.006,
     max_inward_m: float | None = 0.004,
     min_clearance_m: float | None = 0.0015,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     update_rest: bool = True,
@@ -2150,7 +2152,7 @@ def transfer_morphs(  # noqa: PLR0913
     target: Geometry,
     *,
     morphs: Sequence[str] | None = None,
-    anchor_ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    anchor_ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     contact_pairs: Sequence[Sequence[int]] | NDArray[Any] | None = None,
     regularization: float = 1e-6,
     zero_threshold: float = 1e-7,

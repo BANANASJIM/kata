@@ -898,7 +898,7 @@ def _parse_fair_params(
 
 def _resolve_fair_weights(
     geometry: Geometry,
-    ids: Sequence[int] | None,
+    ids: str | Sequence[int] | None,
     weights: Mapping[str, Any] | ArrayLike | None,
 ) -> tuple[NDArray[np.float32], list[int]]:
     if ids is not None and weights is not None:
@@ -923,7 +923,7 @@ def fair(  # noqa: PLR0913
     radius_m: float | None = None,
     mode: Literal["cotangent", "uniform"] = "cotangent",
     relax: float | None = None,
-    ids: Sequence[int] | None = None,
+    ids: str | Sequence[int] | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     preserve_volume: float = 0.6,
     iterations: int = 1,
@@ -1141,7 +1141,7 @@ def symmetrize(  # noqa: PLR0913
     blend: float = 1.0,
     tolerance_m: float = 1e-4,
     pairs: Mapping[str, Any] | ArrayLike | None = None,
-    ids: Sequence[int] | None = None,
+    ids: str | Sequence[int] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     update_rest: bool = False,

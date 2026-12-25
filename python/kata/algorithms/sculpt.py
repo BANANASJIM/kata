@@ -177,7 +177,7 @@ def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
             region_w, _ = _raw_select(geometry, region=str(pin["region"]))
             free *= (1.0 - np.clip(region_w * scale, 0.0, 1.0)).astype(np.float32)
             return free
-        pin_ids = packing.parse_uint64_ids(pin["ids"], name="pin['ids']")
+        pin_ids = packing.parse_uint64_ids(selection.point_ids(geometry, pin["ids"]), name="pin['ids']")
         raw_w = pin.get("weights")
         if raw_w is None:
             pin_w = np.ones(len(pin_ids), dtype=np.float32)
@@ -188,7 +188,7 @@ def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
             pin_w = np.asarray(raw_w, dtype=np.float32).reshape(len(pin_ids))
     else:
         scale = 1.0
-        pin_ids = packing.parse_uint64_ids(pin, name="pin")
+        pin_ids = packing.parse_uint64_ids(selection.point_ids(geometry, pin, label="pin"), name="pin")
         pin_w = np.ones(len(pin_ids), dtype=np.float32)
     rows_by_id = packing.rows_by_id(geometry.point["id"])
     for pid, w in zip(pin_ids, pin_w, strict=True):
@@ -211,7 +211,7 @@ class PinSpec(TypedDict, total=False):
     """Structured protection pin specification for `soft_select`, `sculpt`, and `stroke`."""
 
     region: str
-    ids: Sequence[int]
+    ids: str | Sequence[int]
     weights: Sequence[float]
     scale: float
 
@@ -707,7 +707,7 @@ def _wanted_ids(reference: Geometry, ids: Any, region: str | None) -> list[int]:
         raise ValueError(message)
     wanted: set[int] = set()
     if ids is not None:
-        wanted.update(int(pid) for pid in packing.parse_uint64_ids(ids, name="ids"))
+        wanted.update(int(pid) for pid in packing.parse_uint64_ids(selection.point_ids(reference, ids), name="ids"))
     if region is not None:
         raw_w, _ = _raw_select(reference, region=region)
         wanted.update(int(pid) for pid in reference.point["id"][raw_w > 0.0])

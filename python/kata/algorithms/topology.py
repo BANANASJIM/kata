@@ -1,4 +1,4 @@
-"""Polygon cage queries and edits addressed by stable point and face IDs."""
+"""Polygon cage queries and edits addressed by stable point and face IDs, or by the names of lines and regions."""
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
@@ -39,13 +39,41 @@ def _arrays(cage: Geometry) -> dict[str, Any]:
     }
 
 
-def _rows(cage: Geometry, ids: Iterable[int], level: str = "point") -> list[int]:
+def _rows(cage: Geometry, given: str | Iterable[Any], level: str = "point") -> list[int]:
+    ids = selection.face_ids(cage, given) if level == "face" else selection.point_ids(cage, given, label="point")
     lookup = packing.rows_by_id(getattr(cage, level)["id"])
     try:
         return [lookup[int(v)][-1] for v in ids]
     except KeyError as error:
         msg = f"unknown {level} ID {error.args[0]}"
         raise ValueError(msg) from error
+
+
+def _edge_rows(cage: Geometry, edge: str | Sequence[Point]) -> list[int]:
+    """The two point rows of one edge."""
+    if isinstance(edge, str):
+        pairs = selection.edge_ids(cage, edge, label="edge")
+        if len(pairs) != 1:
+            msg = f"edge: the line {edge!r} has {len(pairs)} edges, and one is needed; give its two points: {pairs[0]}"
+            raise ValueError(msg)
+        edge = pairs[0]
+    if len(edge) != _EDGE_ARITY:
+        msg = f"edge must contain exactly {_EDGE_ARITY} point IDs, got {len(edge)}"
+        raise ValueError(msg)
+    return [_point_row(cage, point) for point in edge]
+
+
+def _chain_rows(cage: Geometry, vertices: Chain, *, closed: bool) -> tuple[list[int], bool]:
+    ids, closed = selection.chain_ids(cage, vertices, closed=closed)
+    return _rows(cage, ids), closed
+
+
+def _point_row(cage: Geometry, point: Point) -> int:
+    rows = _rows(cage, [point])
+    if len(rows) != 1:
+        msg = f"point: {point!r} names {len(rows)} points, and one is needed"
+        raise ValueError(msg)
+    return rows[0]
 
 
 def _edit(cage: Geometry, name: str, **params: Any) -> tuple[Geometry, dict[str, Any]]:
@@ -73,7 +101,7 @@ def cage_topology(cage: Geometry) -> dict[str, Any]:
 
 
 @query(id="trace_loop")
-def trace_loop(cage: Geometry, edge: Sequence[int], mode: Literal["loop", "ring"] = "loop") -> dict[str, Any]:
+def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loop") -> dict[str, Any]:
     """Trace a quad edge loop or parallel face ring from a seed edge of two stable point IDs.
 
     `mode="loop"` traces forward and backward across regular vertices until returning to the start
@@ -91,39 +119,43 @@ def trace_loop(cage: Geometry, edge: Sequence[int], mode: Literal["loop", "ring"
     >>> trace_loop(g, (3, 4))["point_ids"]
     [3, 4, 5]
     """
-    if isinstance(edge, str | bytes):
-        msg = f"edge must be a 2-element sequence of point IDs, got {edge!r}"
-        raise TypeError(msg)
-    pair = list(edge)
-    if len(pair) != _EDGE_ARITY:
-        msg = f"edge must contain exactly {_EDGE_ARITY} point IDs, got {len(pair)}"
-        raise ValueError(msg)
-    rows = _rows(cage, pair)
-    return native.trace_loop(_arrays(cage), (rows[0], rows[1]), mode)
+    if isinstance(edge, str) and mode == "loop":  # every edge of a line lies on its loop
+        edge = selection.edge_ids(cage, edge, label="edge")[0]
+    a, b = _edge_rows(cage, edge)
+    return native.trace_loop(_arrays(cage), (a, b), mode)
 
 
 @register(id="ring_insert")
-def ring_insert(cage: Geometry, *, edge: Edge, fraction: float = 0.5) -> tuple[Geometry, dict[str, Any]]:
-    """Split a quad strip at a fraction along the directed seed edge.
+def ring_insert(
+    cage: Geometry, *, edge: str | Sequence[Point], fraction: float = 0.5
+) -> tuple[Geometry, dict[str, Any]]:
+    """Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge.
+
+    To put a row beside a ridge or a rim, or between two lines, seed with an edge that runs from one to the other. The
+    cut goes on through quads to a border or around to its start. Points and lines that were there keep IDs, names and
+    places. See also: `densify` for part of a strip, `bevel` for support loops on both sides, `ring_remove`.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
     >>> ring_insert(g,edge=(0,1))[1]["after"]["points"]
     6
     """
-    return _edit(cage, "ring_insert", edge=_rows(cage, edge), fraction=fraction)
+    return _edit(cage, "ring_insert", edge=_edge_rows(cage, edge), fraction=fraction)
 
 
 @register(id="ring_remove")
-def ring_remove(cage: Geometry, *, vertices: Sequence[int], closed: bool = False) -> tuple[Geometry, dict[str, Any]]:
-    """Dissolve an ordered point chain between two quad strips.
+def ring_remove(cage: Geometry, *, vertices: Chain, closed: bool = False) -> tuple[Geometry, dict[str, Any]]:
+    """Remove an edge loop: dissolve a line of points between two strips of quads.
+
+    `vertices` is the name of the line, or stable point IDs in order, such as `point_ids` from `trace_loop`.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[x,y,0] for y in range(2) for x in range(3)],[[0,1,4,3],[1,2,5,4]],4)
     >>> ring_remove(g,vertices=[1,4])[1]["after"]["polygons"]
     1
     """
-    return _edit(cage, "ring_remove", vertices=_rows(cage, vertices), closed=closed)
+    rows, closed = _chain_rows(cage, vertices, closed=closed)
+    return _edit(cage, "ring_remove", vertices=rows, closed=closed)
 
 
 @register(id="quad_patch")
@@ -159,7 +191,7 @@ def quad_patch(sides: Sequence[ArrayLike], *, region: str | None = None) -> tupl
 def resample(  # noqa: PLR0913
     cage: Geometry,
     *,
-    vertices: Sequence[int],
+    vertices: Chain,
     count: int,
     closed: bool = False,
     transition: int | None = None,
@@ -176,44 +208,51 @@ def resample(  # noqa: PLR0913
     >>> len(resample(g,vertices=[0,1],count=3)[1]["row"])
     3
     """
-    return _edit(
+    rows, closed = _chain_rows(cage, vertices, closed=closed)
+    result, report = _edit(
         cage,
         "resample",
-        vertices=_rows(cage, vertices),
+        vertices=rows,
         count=count,
         closed=closed,
         transition=transition,
         all_quad=all_quad,
     )
+    before = transfer.pairs_along(rows, closed=closed)
+    after = transfer.pairs_along(_rows(result, report["row"]), closed=closed)
+    for name in selection.region_names(cage.edge):
+        if transfer.has_line(cage, name, before):
+            result = transfer.name_line(result, name, after, add=True)
+    return result, report
 
 
 @register(id="densify")
-def densify(cage: Geometry, *, edges: Sequence[Edge], stops: Sequence[int] = ()) -> tuple[Geometry, dict[str, Any]]:
-    """Cut nonoverlapping strips, optionally terminating at specified face IDs.
+def densify(cage: Geometry, *, edges: Edges, stops: Faces = ()) -> tuple[Geometry, dict[str, Any]]:
+    """Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
     >>> densify(g,edges=[(0,1)])[1]["after"]["polygons"]
     2
     """
-    points = _rows(cage, (v for a, b in edges for v in (a, b)))
+    points = _rows(cage, [v for a, b in selection.edge_ids(cage, edges) for v in (a, b)])
     return _edit(cage, "densify", edges=list(batched(points, 2)), stops=_rows(cage, stops, "face"))
 
 
 @register(id="reroute")
-def reroute(cage: Geometry, *, edge: Edge, to: int) -> tuple[Geometry, dict[str, Any]]:
-    """Rotate a shared edge to a new endpoint on a triangle or quad pair.
+def reroute(cage: Geometry, *, edge: str | Sequence[Point], to: Point) -> tuple[Geometry, dict[str, Any]]:
+    """Turn an edge between two faces to another pair of corners, to change where the flow of edges leads.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],[[0,1,2],[0,2,3]])
     >>> reroute(g,edge=(0,2),to=1)[1]["new_edge"]
     [1, 3]
     """
-    return _edit(cage, "reroute", edge=_rows(cage, edge), to=_rows(cage, [to])[0])
+    return _edit(cage, "reroute", edge=_edge_rows(cage, edge), to=_point_row(cage, to))
 
 
 @register(id="pole_move")
-def pole_move(cage: Geometry, *, pole: int, toward: int) -> tuple[Geometry, dict[str, Any]]:
+def pole_move(cage: Geometry, *, pole: Point, toward: Point) -> tuple[Geometry, dict[str, Any]]:
     """Move a three- or five-pole to an adjacent regular interior point.
 
     >>> from kata import Geometry
@@ -237,15 +276,20 @@ def roll_in(
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
     >>> roll_in(g,vertices=[0,1,2,3],offsets=[[[0,0,1]]])[1]["after"]["points"]
     8
+    >>> corners = {"a": [0.2, 0.2, -1], "b": [0.8, 0.2, -1], "c": [0.8, 0.8, -1], "d": [0.2, 0.8, -1]}
+    >>> floor = {"order": list(corners), "controls": corners, "closed": True, "linear": True}
+    >>> pit, report = roll_in(g, vertices=[0, 1, 2, 3], rings=[("floor", floor)], close=True, region="pit")
+    >>> report["after"]["loops"], int(pit.face["region/pit"].sum()), int(pit.edge["region/floor"].sum())
+    ([], 5, 4)
     """
     return _edit(cage, "roll_in", vertices=_rows(cage, vertices), offsets=offsets, region=region)
 
 
 @register(id="patch_replace")
 def patch_replace(
-    cage: Geometry, *, faces: Sequence[int], patch: Geometry, all_quad: bool = True
+    cage: Geometry, *, faces: Faces, patch: Geometry, all_quad: bool = True
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Replace selected face IDs with the patch polygons and bridge the two boundaries.
+    """Replace a patch of faces with other geometry, such as a prepared piece of edge flow, and bridge around it.
 
     With `all_quad=True` (default), even-parity unequal boundary counts bridge with pure-quad
     `3:1` step-down transitions and odd-parity mismatches raise `ValueError`. Pass
@@ -258,22 +302,21 @@ def patch_replace(
     5
     """
     polygons = np.split(patch.corner["point"], np.cumsum(patch.face["size"])[:-1])
+    replaced = _rows(cage, faces, "face")
     result, report = _edit(
         cage,
         "patch_replace",
-        polygons=_rows(cage, faces, "face"),
+        polygons=replaced,
         positions=patch.point["position"],
         faces=polygons,
         all_quad=all_quad,
     )
-    report["replaced_faces"] = list(map(int, faces))
+    report["replaced_faces"] = cage.face["id"][replaced].tolist()
     return result, report
 
 
 @register(id="surface_layer")
-def surface_layer(
-    cage: Geometry, *, faces: Sequence[int], offset: Vector, region: str
-) -> tuple[Geometry, dict[str, Any]]:
+def surface_layer(cage: Geometry, *, faces: Faces, offset: Vector, region: str) -> tuple[Geometry, dict[str, Any]]:
     """Copy selected faces into a new region translated by offset.
 
     >>> from kata import Geometry
@@ -397,13 +440,13 @@ def subdivide_region(  # noqa: PLR0913
 @register(id="inset")
 def inset(
     cage: Geometry,
-    faces: Sequence[int],
+    faces: Faces,
     *,
     thickness_m: float,
     depth_m: float = 0.0,
     boundary: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Inset or extrude a selected face region with all-quad border walls and per-sector manifold splitting.
+    """Inset or extrude faces, by name or stable ID, with a border of quads around them.
 
     Set `thickness_m > 0` to offset the rim inward along an even-thickness miter bisector, `depth_m != 0` to
     displace the inset region along its smoothed normal (supporting pure extrude when `thickness_m=0.0`), and
@@ -437,16 +480,16 @@ def inset(
 def bevel(
     cage: Geometry,
     *,
-    vertices: Sequence[int],
+    vertices: Chain,
     width_m: float,
     closed: bool = False,
     segments: int = 1,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Bevel an ordered interior edge chain into an all-quad strip (`segments=1`) or dual support loops (`segments=2`).
+    """Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`).
 
-    Compatible with `trace_loop(cage, seed_edge)["point_ids"]`. Use `segments=1` on closed loops or
-    boundary-to-boundary open chains; use `segments=2` to preserve the center chain and add all-quad kite
-    terminations at interior endpoints.
+    `vertices` is the name of the line, or point IDs such as `trace_loop(cage, seed_edge)["point_ids"]`. Use
+    `segments=1` on closed loops or open lines from border to border; `segments=2` keeps the line in the middle and ends
+    it with quads inside the mesh.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons(
@@ -465,10 +508,11 @@ def bevel(
     if segments not in (1, 2):
         msg = f"bevel segments must be 1 or 2, got {segments}"
         raise ValueError(msg)
+    rows, closed = _chain_rows(cage, vertices, closed=closed)
     return _edit(
         cage,
         "bevel",
-        vertices=_rows(cage, vertices),
+        vertices=rows,
         width_m=width,
         closed=bool(closed),
         segments=int(segments),
@@ -490,15 +534,19 @@ def _controls(cage: Geometry) -> dict[str, Any]:
 
 @register(id="crease")
 def crease(
-    cage: Geometry, *, sharpness: float, edges: Sequence[Edge] = (), vertices: Sequence[int] = ()
+    cage: Geometry, *, sharpness: float, edges: Edges = (), vertices: str | Sequence[Point] = ()
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Set subdivision sharpness on edges and point corners, using zero to clear it.
+    """Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0.
+
+    `edges` is a named line, several, or pairs of stable point IDs; `vertices` are landmarks, lines or point IDs. A
+    sharpness of 1 leaves a tight round edge, 3 and more a hard one.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],range(3))
     >>> crease(g,sharpness=1,vertices=[0])[0].point["corner_sharpness"].tolist()
     [1.0, 0.0, 0.0]
     """
+    edges, corner_rows = selection.edge_ids(cage, edges), _rows(cage, vertices)
     if not len(edges) and not len(vertices):
         msg = "select crease edges or corners"
         raise ValueError(msg)
@@ -516,21 +564,32 @@ def crease(
         result = result.replace(edge={"crease": values})
     if len(vertices):
         corners = result.point.get("corner_sharpness", np.zeros(len(result.point["id"]))).copy()
-        corners[_rows(cage, vertices)] = sharpness
+        corners[corner_rows] = sharpness
         result = result.replace(point={"corner_sharpness": corners})
-    report.update(edges=len(edges), vertices=len(vertices), sharpness=sharpness)
+    report.update(edges=len(edges), vertices=len(corner_rows), sharpness=sharpness)
     return result, report
+
+
+def _along(cage: Geometry, line: str, curve: Mapping[str, Any]) -> list[int]:
+    """Point IDs of a named line in the direction of a curve, a closed one from the point nearest the curve's start."""
+    ids, closed = selection.chain_ids(cage, line)
+    goals = native.curve_sample(curve, None, len(ids), None, None)["samples"]
+    at, goal = cage.point["position"][_rows(cage, ids)], np.array([sample["point"] for sample in goals])
+    turns = [np.roll(np.arange(len(ids)), -k) for k in range(len(ids) if closed else 1)]
+    ways = [*turns, *(turn[::-1] for turn in turns)]
+    best = min(ways, key=lambda way: float(np.square(at[way] - goal).sum()))
+    return [ids[k] for k in best]
 
 
 @register(id="curve_bind")
 def curve_bind(  # noqa: PLR0913
     cage: Geometry,
     *,
-    vertices: Sequence[int],
+    vertices: Chain,
     curve: Mapping[str, Any],
     t: Sequence[float] | None = None,
-    marks: Mapping[str, int] | None = None,
-    pins: Sequence[int] = (),
+    marks: Mapping[str, Point] | None = None,
+    pins: str | Sequence[Point] = (),
     plane: Mapping[str, Any] | None = None,
     divisions: int = 1,
     level: int = 1,
@@ -545,11 +604,15 @@ def curve_bind(  # noqa: PLR0913
     >>> len(report["stations"])
     3
     """
+    if isinstance(vertices, str):
+        vertices = _along(cage, vertices, curve)
     spec: dict[str, Any] = {
         "vertices": list(map(int, vertices)),
         "t": None if t is None else list(map(float, t)),
-        "marks": {} if marks is None else {str(name): int(pid) for name, pid in marks.items()},
-        "pins": list(map(int, pins)),
+        "marks": {}
+        if marks is None
+        else {str(k): int(cage.point["id"][_point_row(cage, v)]) for k, v in marks.items()},
+        "pins": list(map(int, selection.point_ids(cage, pins, label="pins"))),
         "divisions": divisions,
     }
     stencil, refined = native.curve_bind_refine(_arrays(cage), curve, spec)

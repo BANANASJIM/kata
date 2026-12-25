@@ -1,14 +1,13 @@
-"""Pure-data helpers for batched mesh intersection, ray-hit subset, and face-pair diff queries."""
+"""Pure-data helpers for batched mesh intersection and face-pair diff queries."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    import numpy as np
     from numpy.typing import NDArray
 
 _PAIR_ARITY = 2
@@ -159,20 +158,6 @@ def aggregate_detailed_pair_hits(  # noqa: PLR0913
         "units": "m",
         "tolerance_m": tolerance_m,
     }
-
-
-def region_triangle_subset(
-    face: Mapping[str, Any],
-    tri_faces: NDArray[np.intp],
-    region: str,
-) -> NDArray[np.uint32]:
-    """Triangle row indices belonging to `face['region/<region>']`."""
-    key = f"region/{region}"
-    if key not in face:
-        known = sorted(name.removeprefix("region/") for name in face if name.startswith("region/"))
-        message = f"no region {region}; regions: {known}"
-        raise ValueError(message)
-    return np.flatnonzero(face[key][tri_faces]).astype(np.uint32)
 
 
 def face_pair_sets(

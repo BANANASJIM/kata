@@ -1145,7 +1145,7 @@ def transfer_proxy_normals(  # noqa: PLR0913
     transfer_flow: bool = False,
     flow_up_axis: Sequence[float] = (0.0, 1.0, 0.0),
     transfer_tangent: bool = False,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     write_outline: bool = False,

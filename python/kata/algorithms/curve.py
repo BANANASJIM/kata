@@ -34,7 +34,7 @@ def _to_float_list(value: float | Sequence[float]) -> list[float]:
 def _resolve_curve_weights(
     curves: Geometry,
     *,
-    ids: Sequence[int] | NDArray[np.uint64] | None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None,
     region: str | None,
     weights: Mapping[str, Any] | ArrayLike | None,
 ) -> list[float] | None:
@@ -562,7 +562,7 @@ def curve_fair(  # noqa: PLR0913
     pin_tips: bool = False,
     pin_junctions: bool = True,
     pin_tangents: bool = False,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     fair_attributes: bool = True,

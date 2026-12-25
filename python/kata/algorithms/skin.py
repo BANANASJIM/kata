@@ -25,17 +25,8 @@ def _matrices(skeleton: Skeleton, rest: Skeleton | None) -> NDArray[Any]:
     return skin_kernel.skin_matrices(packing.from_skeleton(skeleton), rest_rig)
 
 
-def _region_mask(geometry: Geometry, region: str) -> NDArray[np.bool_]:
-    face_mask = geometry.face.get(f"region/{region}")
-    if face_mask is None:
-        message = f"Unknown face region {region!r}"
-        raise ValueError(message)
-    return np.asarray(face_mask, dtype=bool)
-
-
 def _faces(g: Geometry, region: str | None) -> NDArray[Any]:
-    faces = packing.triangle_faces(g)
-    return np.arange(len(faces)) if region is None else np.flatnonzero(g.face["region/" + region][faces])
+    return np.arange(len(packing.triangles(g))) if region is None else selection.region_triangles(g, region)
 
 
 def _mesh(g: Geometry) -> dict[str, Any]:
@@ -732,7 +723,7 @@ def bind_chains(  # noqa: PLR0913
     root_blend_m: float = 0.03,
     smooth_iters: int = 2,
     max_influences: int = 4,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     isolate_groups: bool = False,
@@ -870,18 +861,18 @@ def extend_joints(geometry: Geometry, skeleton: Skeleton) -> Geometry:
     return geometry.replace(whole=w) if cleaned is None else geometry.replace(point={"skin_joint": cleaned}, whole=w)
 
 
-def _smooth_selection(geometry: Geometry, ids: ArrayLike | None, region: str | None) -> NDArray[np.bool_]:
+def _smooth_selection(geometry: Geometry, ids: str | ArrayLike | None, region: str | None) -> NDArray[np.bool_]:
     if ids is not None and region is not None:
         message = "Choose ids or region"
         raise ValueError(message)
     point_ids = geometry.point["id"]
     if ids is not None:
-        wanted = packing.parse_uint64_ids(ids, name="ids", allow_empty=True)
+        wanted = packing.parse_uint64_ids(selection.point_ids(geometry, ids), name="ids", allow_empty=True)
         return skin_kernel.select_point_ids(len(point_ids), packing.rows_by_id(point_ids), wanted)
     if region is None:
         return np.ones(len(point_ids), dtype=bool)
     return skin_kernel.select_region_points(
-        len(point_ids), geometry.corner["point"], geometry.face["size"], _region_mask(geometry, region)
+        len(point_ids), geometry.corner["point"], geometry.face["size"], selection.region_face_mask(geometry, region)
     )
 
 
@@ -890,7 +881,7 @@ def smooth_weights(  # noqa: PLR0913
     geometry: Geometry,
     skeleton: Skeleton,
     *,
-    ids: ArrayLike | None = None,
+    ids: str | ArrayLike | None = None,
     region: str | None = None,
     iterations: int = 3,
     relax: float = 0.5,
@@ -1013,7 +1004,6 @@ def _build_bone_fit_submesh(
     partial = region is not None
     reg_tris = None
     if region is not None:
-        _region_mask(geometry, region)
         reg_tris = _faces(geometry, region)
     sub_pts, region_local, sub_tris, lock_w = skin_kernel.extract_submesh(
         packing.triangles(geometry), len(geometry.point["id"]), reg_tris, prior_lock, region
