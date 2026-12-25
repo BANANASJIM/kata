@@ -139,19 +139,20 @@ pub(super) fn kernel_pose(
     Ok(Skeleton::with_meta(out, s))
 }
 
-#[pyfunction(signature = (positions, edges, skeleton, parent, count, *, joints_per_chain = 5, prefix = "chain", symmetry_axis = None, groups = None))]
+#[pyfunction(signature = (positions, widths, edges, skeleton, parent, count, *, joints_per_chain, name, symmetry_axis = None, start = 0.0))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_cluster_chains<'py>(
     py: Python<'py>,
     positions: &Bound<'py, PyAny>,
+    widths: Vec<f64>,
     edges: &Bound<'py, PyAny>,
     skeleton: &Skeleton,
     parent: &str,
     count: usize,
     joints_per_chain: usize,
-    prefix: &str,
+    name: &str,
     symmetry_axis: Option<&str>,
-    groups: Option<&Bound<'py, PyAny>>,
+    start: f64,
 ) -> PyResult<(Skeleton, Bound<'py, PyAny>)> {
     let pts: Vec<[f32; 3]> = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
     let edge_pairs: Vec<[u32; 2]> = column::<u32, 2>(edges, "edges", "uint32")?.to_vec();
@@ -165,32 +166,26 @@ pub(super) fn kernel_cluster_chains<'py>(
             }
         }
     };
-    let parsed_groups: Option<BTreeMap<String, Vec<usize>>> = from_python_opt(groups, "groups")?;
     let skel = skeleton.inner.clone();
     let parent_name = parent.to_owned();
-    let prefix_name = prefix.to_owned();
+    let chain_name = name.to_owned();
     let result = py
         .detach(|| {
             kata_rig::chains::cluster_chains(
                 &pts,
+                &widths,
                 &edge_pairs,
                 &skel,
                 &parent_name,
                 count,
                 joints_per_chain,
-                &prefix_name,
+                &chain_name,
                 sym,
-                parsed_groups.as_ref(),
+                start,
             )
         })
         .map_err(input)?;
-    let report = serde_json::json!({
-        "chains": result.chains,
-        "cluster_sizes": result.cluster_sizes,
-        "leaf_joints": result.leaf_joints,
-        "curve_assignments": result.curve_assignments,
-    });
-    Ok((Skeleton::from_model(result.skeleton), to_python(py, &report)?))
+    Ok((Skeleton::from_model(result.skeleton), to_python(py, &result.chains)?))
 }
 
 #[pyfunction(signature = (positions, skeleton, joint_subsets, *, kind = "auto", margin_m = 0.005, max_colliders_per_joint = 1, capsule_aspect = 1.35, groups = None))]

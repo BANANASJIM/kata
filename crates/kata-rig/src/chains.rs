@@ -5,10 +5,16 @@ use glam::DVec3;
 use kata_kernel::skeleton::append_chains;
 use kata_kernel::world_matrices;
 use kata_model::{Skeleton, SkinColumns, SkinRows};
+use serde::Serialize;
 
 use crate::Error;
 
-const SYMMETRY_EPS: f64 = 1e-6;
+/// A curve that keeps this close to the plane of symmetry lies in the middle.
+const MIDDLE_M: f64 = 5e-3;
+/// Curves that differ by no more than this from each other's mirror image are a pair.
+const MIRRORED_M: f64 = 5e-3;
+/// Curves with no more than this between their edges move as one.
+const TOUCHING_M: f64 = 1e-2;
 const MIN_ARC_LEN: f64 = 1e-6;
 const MIN_LEAF_LEN: f64 = 0.01;
 const LEAF_FRACTION: f64 = 0.25;
@@ -18,10 +24,30 @@ const MIN_STATIONS: usize = 16;
 #[derive(Debug)]
 pub struct ClusterOutput {
     pub skeleton: Skeleton,
-    pub chains: BTreeMap<String, Vec<String>>,
-    pub cluster_sizes: BTreeMap<String, usize>,
-    pub leaf_joints: Vec<String>,
-    pub curve_assignments: Vec<String>,
+    pub chains: Vec<Chain>,
+}
+
+/// A chain of joints and the curves it moves.
+#[derive(Debug, Serialize)]
+pub struct Chain {
+    pub name: String,
+    /// Root to end, the bare end joint last.
+    pub joints: Vec<String>,
+    /// The points of each curve it moves, root to tip.
+    pub curves: Vec<Vec<usize>>,
+    /// The side its curves lie on, `both` where they lie on more than one, and none without a plane of symmetry.
+    pub side: Option<&'static str>,
+    pub length_m: f64,
+    /// How far the farthest of its curves runs from it, on average along the curve.
+    pub farthest_m: f64,
+    /// How far the nearest one is from it, less half its width.
+    pub nearest_m: f64,
+    /// The numbers of its curves in groups that touch each other.
+    pub groups: Vec<Vec<usize>>,
+    /// The widest gap that parts one group from all others.
+    pub gap_m: f64,
+    /// The widest angle round the chain without a curve in it: small inside a hollow tail, 180 between two bunches.
+    pub opening_deg: f64,
 }
 
 #[derive(Debug)]
@@ -179,12 +205,57 @@ fn axis_index(axis: char) -> Result<usize, Error> {
     }
 }
 
-fn curve_axis_coord(curve: &[DVec3], ax: usize) -> f64 {
-    let root = curve[0][ax];
-    if root.abs() > SYMMETRY_EPS {
-        return root;
+/// The side of the plane of symmetry a curve lies on, by all of its length: roots often start across a parting.
+fn side_of(stations: &[DVec3], ax: usize) -> &'static str {
+    let along = stations.iter().map(|p| p[ax]).sum::<f64>() / usize_to_f64(stations.len());
+    if along > MIDDLE_M {
+        "L"
+    } else if along < -MIDDLE_M {
+        "R"
+    } else {
+        "C"
     }
-    curve.iter().map(|p| p[ax]).sum::<f64>() / usize_to_f64(curve.len())
+}
+
+/// How far a curve runs from another one, on average along its length.
+fn mean_distance(curve: &[DVec3], other: &[DVec3]) -> f64 {
+    let nearest = |p: DVec3| {
+        let to = |pair: &[DVec3]| {
+            let along = pair[1] - pair[0];
+            let share = ((p - pair[0]).dot(along) / along.length_squared().max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+            p.distance(pair[0] + along * share)
+        };
+        other.windows(2).map(to).fold(f64::INFINITY, f64::min)
+    };
+    curve.iter().map(|&p| nearest(p)).sum::<f64>() / usize_to_f64(curve.len())
+}
+
+/// Curves in groups that touch each other, and the widest gap that parts one group from all others.
+fn touching_groups(curves: &[&[DVec3]], half_widths: &[f64]) -> (Vec<Vec<usize>>, f64) {
+    let gap = |a: usize, b: usize| {
+        mean_distance(curves[a], curves[b]).min(mean_distance(curves[b], curves[a])) - half_widths[a] - half_widths[b]
+    };
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for curve in 0..curves.len() {
+        let touched = |group: &Vec<usize>| group.iter().any(|&other| gap(curve, other) <= TOUCHING_M);
+        let (joined, mut apart): (Vec<_>, Vec<_>) = groups.into_iter().partition(touched);
+        let mut whole: Vec<usize> = joined.into_iter().flatten().chain([curve]).collect();
+        whole.sort_unstable();
+        apart.push(whole);
+        groups = apart;
+    }
+    groups.sort_unstable();
+    let to_others = |group: &Vec<usize>| {
+        let others = groups.iter().filter(|other| *other != group).flatten();
+        let pairs = others.flat_map(|&b| group.iter().map(move |&a| gap(a, b)));
+        pairs.fold(f64::INFINITY, f64::min)
+    };
+    let widest = groups
+        .iter()
+        .map(to_others)
+        .filter(|gap| gap.is_finite())
+        .fold(0.0, f64::max);
+    (groups, widest)
 }
 
 fn allocate_bucket_counts(bucket_sizes: &[usize], target_total: usize) -> Result<Vec<usize>, Error> {
@@ -408,10 +479,31 @@ fn ward_cluster(features: &[Vec<f64>], k: usize) -> Vec<Vec<usize>> {
     cut_ward_dendrogram(n, k, merges)
 }
 
+fn widest_opening(line: &[DVec3], curves: &[&[DVec3]]) -> f64 {
+    let along = (line[line.len() - 1] - line[0]).try_normalize().unwrap_or(DVec3::NEG_Y);
+    let (u, v) = along.any_orthonormal_pair();
+    let angle = |curve: &&[DVec3]| {
+        let aside: DVec3 = curve.iter().zip(line).map(|(p, q)| *p - *q).sum();
+        aside.dot(v).atan2(aside.dot(u)).to_degrees()
+    };
+    let mut angles: Vec<f64> = curves.iter().map(angle).collect();
+    angles.sort_by(f64::total_cmp);
+    let round = angles[0] + 360.0;
+    let next = angles.iter().skip(1).copied().chain([round]);
+    next.zip(&angles).map(|(b, a)| b - a).fold(0.0, f64::max)
+}
+
+fn common_side(members: &[usize], sides: &[&'static str]) -> &'static str {
+    let first = sides[members[0]];
+    let same = members.iter().all(|&curve| sides[curve] == first);
+    if same { first } else { "both" }
+}
+
 struct CurveBucket {
-    group: String,
     side: Option<&'static str>,
     curves: Vec<usize>,
+    /// Curves in the middle that two sides share where there are no chains for the middle itself.
+    shared: Vec<usize>,
 }
 
 struct ClusterCentroid {
@@ -421,131 +513,103 @@ struct ClusterCentroid {
     centroid: Vec<DVec3>,
 }
 
-fn build_buckets(
-    curve_pts: &[Vec<DVec3>],
-    groups: Option<&BTreeMap<String, Vec<usize>>>,
-    symmetry_axis: Option<char>,
-    count: usize,
-) -> Result<Vec<CurveBucket>, Error> {
-    let n_curves = curve_pts.len();
-    let grouped: Vec<(String, Vec<usize>)> = if let Some(map) = groups {
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        for (name, indices) in map {
-            if name.is_empty() {
-                return Err(Error("group names must be non-empty".into()));
-            }
-            for &idx in indices {
-                if idx >= n_curves {
-                    return Err(Error(format!(
-                        "group {name:?} references curve index {idx} out of range for {n_curves} curves"
-                    )));
-                }
-                if !seen.insert(idx) {
-                    return Err(Error(format!("curve index {idx} is assigned to more than one group")));
-                }
-            }
-            if !indices.is_empty() {
-                let mut sorted = indices.clone();
-                sorted.sort_unstable();
-                out.push((name.clone(), sorted));
-            }
-        }
-        let remaining: Vec<usize> = (0..n_curves).filter(|idx| !seen.contains(idx)).collect();
-        if !remaining.is_empty() {
-            let mut fallback = "ungrouped".to_owned();
-            let mut suffix = 2_usize;
-            while map.contains_key(&fallback) {
-                fallback = format!("ungrouped_{suffix}");
-                suffix += 1;
-            }
-            out.push((fallback, remaining));
-        }
-        if out.is_empty() {
-            return Err(Error("groups contain no curves".into()));
-        }
-        out
-    } else {
-        vec![(String::new(), (0..n_curves).collect())]
+/// Curves on both sides of the plane of symmetry never share a chain, where there are chains enough to keep them apart.
+fn build_buckets(sides: Option<&[&'static str]>, curves: usize, count: usize) -> Vec<CurveBucket> {
+    let of = |wanted: &str| -> Vec<usize> {
+        let sides = sides.unwrap_or_default().iter().enumerate();
+        sides
+            .filter(|&(_, side)| *side == wanted)
+            .map(|(curve, _)| curve)
+            .collect()
     };
-
-    let Some(axis) = symmetry_axis else {
-        return Ok(grouped
-            .into_iter()
-            .map(|(group, curves)| CurveBucket {
-                group,
-                side: None,
-                curves,
-            })
-            .collect());
+    let filled = |names: &[&'static str], shared: &[usize]| -> Vec<CurveBucket> {
+        let buckets = names.iter().map(|&side| CurveBucket {
+            side: Some(side),
+            curves: of(side),
+            shared: shared.to_vec(),
+        });
+        buckets.filter(|bucket| !bucket.curves.is_empty()).collect()
     };
-    let ax = axis_index(axis)?;
-
-    let mut split_three = Vec::new();
-    let mut split_two = Vec::new();
-    for (group, idxs) in &grouped {
-        let (mut pos, mut neg, mut mid) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut pos_ge, mut neg_lt) = (Vec::new(), Vec::new());
-        for &idx in idxs {
-            let coord = curve_axis_coord(&curve_pts[idx], ax);
-            if coord > SYMMETRY_EPS {
-                pos.push(idx);
-            } else if coord < -SYMMETRY_EPS {
-                neg.push(idx);
-            } else {
-                mid.push(idx);
-            }
-            if coord >= 0.0 {
-                pos_ge.push(idx);
-            } else {
-                neg_lt.push(idx);
-            }
-        }
-        for (side, curves) in [("L", pos), ("R", neg), ("C", mid)] {
-            if !curves.is_empty() {
-                split_three.push(CurveBucket {
-                    group: group.clone(),
-                    side: Some(side),
-                    curves,
-                });
-            }
-        }
-        for (side, curves) in [("L", pos_ge), ("R", neg_lt)] {
-            if !curves.is_empty() {
-                split_two.push(CurveBucket {
-                    group: group.clone(),
-                    side: Some(side),
-                    curves,
-                });
+    if sides.is_some() {
+        for buckets in [filled(&["L", "R", "C"], &[]), filled(&["L", "R"], &of("C"))] {
+            if !buckets.is_empty() && buckets.len() <= count {
+                return buckets;
             }
         }
     }
-    if split_three.len() <= count {
-        Ok(split_three)
-    } else {
-        Ok(split_two)
+    vec![CurveBucket {
+        side: None,
+        curves: (0..curves).collect(),
+        shared: Vec::new(),
+    }]
+}
+
+/// The clusters on the left with every curve replaced by its mirror on the right, where all of them have one.
+fn mirrored_clusters(
+    left: &[Vec<usize>],
+    right: &[usize],
+    resampled: &[Vec<DVec3>],
+    ax: usize,
+) -> Option<Vec<Vec<usize>>> {
+    if left.iter().map(Vec::len).sum::<usize>() != right.len() {
+        return None;
+    }
+    let mut free = right.to_vec();
+    let mut pairs = BTreeMap::new();
+    for &curve in left.iter().flatten() {
+        let mirrored = resampled[curve].iter().map(|&p| {
+            let mut q = p;
+            q[ax] = -q[ax];
+            q
+        });
+        let mirrored: Vec<DVec3> = mirrored.collect();
+        let apart = |other: usize| {
+            let pairs = mirrored.iter().zip(&resampled[other]);
+            pairs.map(|(a, b)| a.distance(*b)).fold(0.0, f64::max)
+        };
+        let (slot, &other) = free
+            .iter()
+            .enumerate()
+            .min_by(|a, b| apart(*a.1).total_cmp(&apart(*b.1)))?;
+        if apart(other) > MIRRORED_M {
+            return None;
+        }
+        pairs.insert(curve, other);
+        free.swap_remove(slot);
+    }
+    let mirror = |members: &Vec<usize>| members.iter().map(|curve| pairs[curve]).collect();
+    Some(left.iter().map(mirror).collect())
+}
+
+/// The same number of chains for two sides that mirror each other; one that is over goes to the middle.
+fn balance_sides(buckets: &[CurveBucket], alloc: &mut [usize]) {
+    let at = |side: &str| buckets.iter().position(|bucket| bucket.side == Some(side));
+    if let (Some(left), Some(right)) = (at("L"), at("R"))
+        && buckets[left].curves.len() == buckets[right].curves.len()
+        && alloc[left] != alloc[right]
+    {
+        let even = alloc[left].min(alloc[right]);
+        let over = alloc[left].max(alloc[right]) - even;
+        (alloc[left], alloc[right]) = (even, even);
+        if let Some(middle) = at("C") {
+            alloc[middle] = (alloc[middle] + over).min(buckets[middle].curves.len());
+        }
     }
 }
 
-fn chain_label(prefix: &str, group: &str, side: Option<&str>, index: usize) -> String {
-    let mut parts = vec![prefix];
-    if !group.is_empty() {
-        parts.push(group);
-    }
-    if let Some(side_tag) = side {
-        parts.push(side_tag);
-    }
-    format!("{}_{index:02}", parts.join("_"))
+fn chain_label(name: &str, side: Option<&str>, index: Option<usize>) -> String {
+    let side = side.map_or_default(|tag| format!(".{tag}"));
+    let index = index.map_or_default(|k| format!(".{}", k + 1));
+    format!("{name}{side}{index}")
 }
 
-fn cluster_bucket_centroids(
+fn partition_curves(
     bucket_curves: &[usize],
     k_bucket: usize,
     curve_pts: &[Vec<DVec3>],
     resampled: &[Vec<DVec3>],
-    arc_lengths: &[f64],
     ref_xz: [f64; 2],
-) -> Vec<ClusterCentroid> {
+) -> Vec<Vec<usize>> {
     let stations = resampled[0].len();
     let inv_sqrt_s = 1.0 / usize_to_f64(stations).sqrt();
     let r_scale: f64 = bucket_curves
@@ -573,11 +637,23 @@ fn cluster_bucket_centroids(
             feat
         })
         .collect();
+    let clusters = ward_cluster(&features, k_bucket).into_iter();
+    clusters
+        .map(|members| members.iter().map(|&m| bucket_curves[m]).collect())
+        .collect()
+}
 
-    let mut out: Vec<ClusterCentroid> = ward_cluster(&features, k_bucket)
+fn cluster_centroids(
+    clusters: Vec<Vec<usize>>,
+    resampled: &[Vec<DVec3>],
+    arc_lengths: &[f64],
+    ref_xz: [f64; 2],
+    mirrored: bool,
+) -> Vec<ClusterCentroid> {
+    let stations = resampled[0].len();
+    let mut out: Vec<ClusterCentroid> = clusters
         .into_iter()
-        .map(|members| {
-            let global_members: Vec<usize> = members.iter().map(|&m| bucket_curves[m]).collect();
+        .map(|global_members| {
             let mut centroid = vec![DVec3::ZERO; stations];
             let mut weight_sum = 0.0_f64;
             for &ci in &global_members {
@@ -591,8 +667,9 @@ fn cluster_bucket_centroids(
                 *acc /= weight_sum;
             }
             let root = centroid[0];
+            let middle = centroid.iter().sum::<DVec3>() / usize_to_f64(stations);
             ClusterCentroid {
-                azimuth: (root.x - ref_xz[0]).atan2(root.z - ref_xz[1]),
+                azimuth: (middle.x - ref_xz[0]).atan2(middle.z - ref_xz[1]),
                 root: [root.x, root.y, root.z],
                 members: global_members,
                 centroid,
@@ -600,9 +677,11 @@ fn cluster_bucket_centroids(
         })
         .collect();
 
+    // Both sides count from front to back, so a chain and its mirror have the same number.
+    let around = |item: &ClusterCentroid| if mirrored { -item.azimuth } else { item.azimuth };
     out.sort_by(|a, b| {
-        a.azimuth
-            .total_cmp(&b.azimuth)
+        around(a)
+            .total_cmp(&around(b))
             .then_with(|| a.root[0].total_cmp(&b.root[0]))
             .then_with(|| a.root[1].total_cmp(&b.root[1]))
             .then_with(|| a.root[2].total_cmp(&b.root[2]))
@@ -610,13 +689,22 @@ fn cluster_bucket_centroids(
     out
 }
 
-struct ChainJoints {
-    spec: Vec<(String, [f32; 3])>,
-    names: Vec<String>,
-    leaf: String,
+/// The part of a polyline from `start`, a share of its length, to its end.
+fn polyline_from(points: &[DVec3], start: f64) -> Vec<DVec3> {
+    let mut skip = start * polyline_arc_length(points);
+    for (k, pair) in points.windows(2).enumerate() {
+        let length = (pair[1] - pair[0]).length();
+        if skip < length {
+            let mut rest = vec![pair[0].lerp(pair[1], skip / length)];
+            rest.extend_from_slice(&points[k + 1..]);
+            return rest;
+        }
+        skip -= length;
+    }
+    points.to_vec()
 }
 
-fn build_chain_joints(cname: &str, centroid: &[DVec3], joints_per_chain: usize) -> ChainJoints {
+fn build_chain_joints(cname: &str, centroid: &[DVec3], joints_per_chain: usize) -> Vec<(String, [f32; 3])> {
     let joints_pos = resample_polyline(centroid, joints_per_chain);
     let seg_total = polyline_arc_length(&joints_pos);
     let mean_seg = seg_total / usize_to_f64(joints_per_chain - 1);
@@ -626,49 +714,43 @@ fn build_chain_joints(cname: &str, centroid: &[DVec3], joints_per_chain: usize) 
     let leaf_len = (LEAF_FRACTION * mean_seg).max(MIN_LEAF_LEN);
     let leaf_pos = joints_pos[joints_per_chain - 1] + end_tan * leaf_len;
 
-    let mut spec = Vec::with_capacity(joints_per_chain + 1);
-    let mut jnames = Vec::with_capacity(joints_per_chain + 1);
-    for (j, pos) in joints_pos.iter().enumerate() {
-        let jname = format!("{cname}_{j:02}");
-        #[allow(clippy::cast_possible_truncation)]
-        spec.push((jname.clone(), [pos.x as f32, pos.y as f32, pos.z as f32]));
-        jnames.push(jname);
-    }
-    let leaf_name = format!("{cname}_leaf");
-    #[allow(clippy::cast_possible_truncation)]
-    spec.push((
-        leaf_name.clone(),
-        [leaf_pos.x as f32, leaf_pos.y as f32, leaf_pos.z as f32],
-    ));
-    jnames.push(leaf_name.clone());
-    ChainJoints {
-        spec,
-        names: jnames,
-        leaf: leaf_name,
-    }
+    joints_pos
+        .iter()
+        .enumerate()
+        .map(|(j, &pos)| (format!("{cname}.{:02}", j + 1), pos))
+        .chain([(format!("{cname}.end"), leaf_pos)])
+        .map(|(name, pos)| (name, pos.as_vec3().to_array()))
+        .collect()
 }
 
-/// Cluster directed curve polylines into non-overlapping VRM-1.0-compliant joint chains under `parent`.
+/// Cluster directed curve polylines into `count` chains of joints under `parent`, named `name` and running from `start`,
+/// a share of the length, to the tips.
 #[allow(clippy::too_many_arguments)]
 pub fn cluster_chains(
     positions: &[[f32; 3]],
+    widths: &[f64],
     edges: &[[u32; 2]],
     skeleton: &Skeleton,
     parent: &str,
     count: usize,
     joints_per_chain: usize,
-    prefix: &str,
+    name: &str,
     symmetry_axis: Option<char>,
-    groups: Option<&BTreeMap<String, Vec<usize>>>,
+    start: f64,
 ) -> Result<ClusterOutput, Error> {
     if count == 0 {
-        return Err(Error("count must be >= 1".into()));
+        return Err(Error(format!("{name}: count must be at least 1")));
     }
     if joints_per_chain < 2 {
-        return Err(Error("joints_per_chain must be >= 2".into()));
+        return Err(Error(format!("{name}: a chain needs at least 2 joints")));
     }
-    if prefix.is_empty() {
-        return Err(Error("prefix must be non-empty".into()));
+    if name.is_empty() {
+        return Err(Error("the name of a chain must be non-empty".into()));
+    }
+    if !(0.0..1.0).contains(&start) {
+        return Err(Error(format!(
+            "{name}: start must be at least 0 and below 1; got {start}"
+        )));
     }
     let parent_idx = skeleton
         .index(parent)
@@ -689,36 +771,64 @@ pub fn cluster_chains(
         })
         .collect();
     let arc_lengths: Vec<f64> = curve_pts.iter().map(|pts| polyline_arc_length(pts)).collect();
+    let mean_half = |line: &Vec<usize>| line.iter().map(|&v| widths[v]).sum::<f64>() / (2.0 * usize_to_f64(line.len()));
+    let half_widths: Vec<f64> = polylines.iter().map(mean_half).collect();
 
-    let buckets = build_buckets(&curve_pts, groups, symmetry_axis, count)?;
+    let ax = symmetry_axis.map(axis_index).transpose()?;
+    let stations = (joints_per_chain * 2).max(MIN_STATIONS);
+    let resampled: Vec<Vec<DVec3>> = curve_pts.iter().map(|pts| resample_polyline(pts, stations)).collect();
+    let sides: Option<Vec<&'static str>> = ax.map(|ax| resampled.iter().map(|curve| side_of(curve, ax)).collect());
+    let buckets = build_buckets(sides.as_deref(), n_curves, count);
     let bucket_sizes: Vec<usize> = buckets.iter().map(|b| b.curves.len()).collect();
-    let alloc = allocate_bucket_counts(&bucket_sizes, count.min(n_curves))?;
+    let mut alloc = allocate_bucket_counts(&bucket_sizes, count.min(n_curves))?;
+    balance_sides(&buckets, &mut alloc);
 
     let worlds = world_matrices(skeleton);
     let pw = worlds[parent_idx];
     let ref_xz = [f64::from(pw[0][3]), f64::from(pw[2][3])];
-    let stations = (joints_per_chain * 2).max(MIN_STATIONS);
-    let resampled: Vec<Vec<DVec3>> = curve_pts.iter().map(|pts| resample_polyline(pts, stations)).collect();
 
     let mut append_specs = Vec::new();
-    let mut chains = BTreeMap::new();
-    let mut cluster_sizes = BTreeMap::new();
-    let mut leaf_joints = Vec::new();
-    let mut curve_assignments = vec![String::new(); n_curves];
-
+    let mut chains = Vec::new();
+    let mut left: Vec<Vec<usize>> = Vec::new();
+    let one_side = buckets.len() == 1;
     for (bucket, &k_bucket) in buckets.iter().zip(alloc.iter()) {
-        let clustered =
-            cluster_bucket_centroids(&bucket.curves, k_bucket, &curve_pts, &resampled, &arc_lengths, ref_xz);
+        let right = bucket.side == Some("R");
+        let clusters = ax
+            .filter(|_| right && left.len() == k_bucket)
+            .and_then(|ax| mirrored_clusters(&left, &bucket.curves, &resampled, ax))
+            .unwrap_or_else(|| partition_curves(&bucket.curves, k_bucket, &curve_pts, &resampled, ref_xz));
+        if bucket.side == Some("L") {
+            left.clone_from(&clusters);
+        }
+        let clustered = cluster_centroids(clusters, &resampled, &arc_lengths, ref_xz, right);
+        let alone = clustered.len() == 1;
         for (local_i, item) in clustered.into_iter().enumerate() {
-            let cname = chain_label(prefix, &bucket.group, bucket.side, local_i);
-            let built = build_chain_joints(&cname, &item.centroid, joints_per_chain);
-            for &ci in &item.members {
-                curve_assignments[ci].clone_from(&cname);
-            }
-            cluster_sizes.insert(cname.clone(), item.members.len());
-            chains.insert(cname, built.names);
-            leaf_joints.push(built.leaf);
-            append_specs.push(built.spec);
+            let side = bucket.side.filter(|_| !one_side);
+            let cname = chain_label(name, side, (!alone).then_some(local_i));
+            let line = polyline_from(&item.centroid, start);
+            let spec = build_chain_joints(&cname, &line, joints_per_chain);
+            let moved: Vec<usize> = item.members.iter().chain(&bucket.shared).copied().collect();
+            let joints = spec.iter().map(|(joint, _)| joint.clone()).collect();
+            let runs: Vec<&[DVec3]> = moved.iter().map(|&curve| resampled[curve].as_slice()).collect();
+            let half: Vec<f64> = moved.iter().map(|&curve| half_widths[curve]).collect();
+            let (groups, gap_m) = touching_groups(&runs, &half);
+            let near = |(run, half): (&&[DVec3], &f64)| mean_distance(&line, run) - half;
+            chains.push(Chain {
+                name: cname,
+                joints,
+                curves: moved.iter().map(|&curve| polylines[curve].clone()).collect(),
+                side: sides.as_ref().map(|sides| common_side(&item.members, sides)),
+                length_m: polyline_arc_length(&line),
+                farthest_m: runs
+                    .iter()
+                    .map(|run| mean_distance(run, &item.centroid))
+                    .fold(0.0, f64::max),
+                nearest_m: runs.iter().zip(&half).map(near).fold(f64::INFINITY, f64::min),
+                groups,
+                gap_m,
+                opening_deg: widest_opening(&item.centroid, &runs),
+            });
+            append_specs.push(spec);
         }
     }
 
@@ -727,9 +837,6 @@ pub fn cluster_chains(
     Ok(ClusterOutput {
         skeleton: out_skeleton,
         chains,
-        cluster_sizes,
-        leaf_joints,
-        curve_assignments,
     })
 }
 
@@ -1176,12 +1283,10 @@ pub fn bind_chains(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use glam::Mat4;
     use kata_model::Skeleton;
 
-    use super::{bind_chains, cluster_chains, skin_row};
+    use super::{Chain, bind_chains, cluster_chains, skin_row};
 
     fn root_skeleton() -> Skeleton {
         let id = Mat4::IDENTITY.to_cols_array_2d();
@@ -1225,16 +1330,39 @@ mod tests {
             }
         }
         let skel = root_skeleton();
-        let out = cluster_chains(&positions, &edges, &skel, "anchor", 4, 5, "strand", Some('x'), None)
-            .expect("cluster_chains succeeds");
+        let out = cluster_chains(
+            &positions,
+            &vec![0.0; positions.len()],
+            &edges,
+            &skel,
+            "anchor",
+            4,
+            5,
+            "strand",
+            Some('x'),
+            0.0,
+        )
+        .expect("cluster_chains succeeds");
         assert_eq!(out.chains.len(), 4);
-        assert_eq!(out.leaf_joints.len(), 4);
-        assert_eq!(out.curve_assignments.len(), 24);
-        assert_eq!(out.chains.keys().filter(|k| k.contains("_L_")).count(), 2);
-        assert_eq!(out.chains.keys().filter(|k| k.contains("_R_")).count(), 2);
-        for (cname, joints) in &out.chains {
+        assert_eq!(out.chains.iter().map(|chain| chain.curves.len()).sum::<usize>(), 24);
+        let names: Vec<&str> = out.chains.iter().map(|chain| chain.name.as_str()).collect();
+        assert_eq!(names, ["strand.L.1", "strand.L.2", "strand.R.1", "strand.R.2"]);
+        for Chain {
+            name: cname, joints, ..
+        } in &out.chains
+        {
             assert_eq!(joints.len(), 6, "{cname} must have 5 active + 1 leaf joint");
-            assert!(out.leaf_joints.contains(joints.last().expect("leaf")));
+            assert_eq!(joints[0], format!("{cname}.01"));
+            assert_eq!(joints[5], format!("{cname}.end"));
+            // A chain and its mirror have the same number.
+            let mirror = joints[0].replace(".R.", ".L.");
+            let [here, there] = [&joints[0], &mirror]
+                .map(|name| out.skeleton.translations[out.skeleton.index(name).expect("a joint of the chain")]);
+            assert!(
+                (here[0].abs() - there[0].abs()).abs() < 1e-6,
+                "{cname}: {here:?} {there:?}"
+            );
+            assert!((here[2] - there[2]).abs() < 1e-6, "{cname}: {here:?} {there:?}");
             let first = out.skeleton.index(&joints[0]).expect("first");
             assert_eq!(out.skeleton.parents[first], 1, "root of chain must parent to anchor");
             for pair in joints.windows(2) {
@@ -1257,9 +1385,20 @@ mod tests {
             [0.02, 0.8, 0.0],
         ];
         let edges = vec![[0, 1], [1, 2], [3, 4], [4, 5]];
-        let clustered =
-            cluster_chains(&positions, &edges, &skel, "anchor", 2, 3, "curtain", Some('x'), None).expect("cluster");
-        let chain_lists: Vec<Vec<String>> = clustered.chains.values().cloned().collect();
+        let clustered = cluster_chains(
+            &positions,
+            &vec![0.0; positions.len()],
+            &edges,
+            &skel,
+            "anchor",
+            2,
+            3,
+            "curtain",
+            Some('x'),
+            0.0,
+        )
+        .expect("cluster");
+        let chain_lists: Vec<Vec<String>> = clustered.chains.iter().map(|chain| chain.joints.clone()).collect();
 
         // Curtain quad spanning between the two chains from root (y=1.0) to tip (y=0.8).
         let mesh_pts = vec![
@@ -1323,26 +1462,209 @@ mod tests {
         );
     }
 
-    #[test]
-    fn groups_isolate_distinct_buckets_and_reject_undersized_count() {
-        let skel = root_skeleton();
-        let positions = vec![[0.0, 1.0, 0.1], [0.0, 0.8, 0.1], [0.01, 1.0, 0.1], [0.01, 0.8, 0.1]];
-        let edges = vec![[0, 1], [2, 3]];
-        let mut groups = BTreeMap::new();
-        groups.insert("front".into(), vec![0]);
-        groups.insert("back".into(), vec![1]);
-        assert!(cluster_chains(&positions, &edges, &skel, "anchor", 1, 2, "c", None, Some(&groups)).is_err());
-        let ok = cluster_chains(&positions, &edges, &skel, "anchor", 2, 2, "c", None, Some(&groups)).expect("ok");
-        assert_eq!(ok.chains.len(), 2);
-        assert_ne!(ok.curve_assignments[0], ok.curve_assignments[1]);
+    /// Straight curves from `root` to `tip`, 9 points each.
+    fn straight(curves: &[([f32; 3], [f32; 3])]) -> (Vec<[f32; 3]>, Vec<[u32; 2]>) {
+        let mut positions = Vec::new();
+        let mut edges = Vec::new();
+        for &(root, tip) in curves {
+            let first = u32::try_from(positions.len()).expect("few points");
+            for k in 0_u16..9 {
+                let at = glam::Vec3::from(root).lerp(tip.into(), f32::from(k) / 8.0);
+                positions.push(at.to_array());
+            }
+            edges.extend((first..first + 8).map(|k| [k, k + 1]));
+        }
+        (positions, edges)
+    }
 
-        // User group named "ungrouped" does not collide with synthetic remaining bucket.
-        let mut col_groups = BTreeMap::new();
-        col_groups.insert("ungrouped".into(), vec![0]);
-        let col_ok =
-            cluster_chains(&positions, &edges, &skel, "anchor", 2, 2, "c", None, Some(&col_groups)).expect("no clash");
-        assert_eq!(col_ok.chains.len(), 2);
-        assert!(col_ok.chains.keys().any(|k| k.contains("ungrouped_2")));
+    fn chains_of(positions: &[[f32; 3]], edges: &[[u32; 2]], count: usize) -> (Skeleton, Vec<Chain>) {
+        let widths = vec![0.03; positions.len()];
+        let made = cluster_chains(
+            positions,
+            &widths,
+            edges,
+            &root_skeleton(),
+            "anchor",
+            count,
+            5,
+            "c",
+            Some('x'),
+            0.0,
+        )
+        .expect("chains");
+        (made.skeleton, made.chains)
+    }
+
+    #[test]
+    fn the_side_of_a_curve_is_where_it_hangs_and_not_where_its_root_starts() {
+        let lock = |root: f32, tip: f32| ([root, 1.0, 0.0], [tip, 0.5, 0.0]);
+        // The roots reach 1.5 mm across the parting, as strips cut from a surface do.
+        let (positions, edges) = straight(&[
+            lock(-0.0015, 0.2),
+            lock(0.05, 0.25),
+            lock(0.0015, -0.2),
+            lock(-0.05, -0.25),
+        ]);
+        let (skeleton, chains) = chains_of(&positions, &edges, 2);
+        for (chain, side, sign) in [(&chains[0], "L", 1.0), (&chains[1], "R", -1.0)] {
+            assert_eq!(
+                (chain.name.as_str(), chain.side),
+                (format!("c.{side}").as_str(), Some(side))
+            );
+            let world = kata_kernel::world_matrices(&skeleton);
+            for joint in &chain.joints {
+                let x = world[skeleton.index(joint).expect("joint")][0][3];
+                assert!(sign * x > 0.02, "{joint} of {side} is at x = {x}");
+            }
+            assert_eq!(chain.curves.len(), 2);
+        }
+    }
+
+    #[test]
+    fn mirrored_sides_get_mirrored_chains() {
+        for (pleats, count) in [(12_u16, 8), (16, 8), (16, 6), (24, 8), (10, 4), (20, 6)] {
+            let pleat = |k: u16| {
+                let angle = std::f32::consts::TAU * f32::from(k) / f32::from(pleats);
+                let at = |r: f32, y: f32| [r * angle.sin(), y, r * angle.cos()];
+                (at(0.13, 1.0), at(0.2, 0.6))
+            };
+            let (positions, edges) = straight(&(0..pleats).map(pleat).collect::<Vec<_>>());
+            let (skeleton, chains) = chains_of(&positions, &edges, count);
+            let world = kata_kernel::world_matrices(&skeleton);
+            let at = |joint: &str| world[skeleton.index(joint).expect("joint")].map(|row| row[3]);
+            let left: Vec<_> = chains.iter().filter(|chain| chain.side == Some("L")).collect();
+            let right = chains.iter().filter(|chain| chain.side == Some("R")).count();
+            assert_eq!(left.len(), right, "{pleats} pleats, {count} chains");
+            assert!(chains.len() <= count);
+            assert_eq!(
+                chains.iter().map(|chain| chain.curves.len()).sum::<usize>(),
+                usize::from(pleats)
+            );
+            for joint in left.iter().flat_map(|chain| &chain.joints) {
+                let ([x, y, z, _], [mx, my, mz, _]) = (at(joint), at(&joint.replace(".L", ".R")));
+                let apart = (x + mx).abs().max((y - my).abs()).max((z - mz).abs());
+                assert!(
+                    apart < 1e-5,
+                    "{pleats} pleats, {count} chains: {joint} is {apart} off its mirror"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_chain_says_what_it_moves_and_when_it_hangs_between_two_bunches() {
+        let lock = |x: f32| ([x, 1.0, 0.0], [x, 0.5, 0.0]);
+        let (positions, edges) = straight(&[lock(0.1), lock(0.12), lock(-0.1), lock(-0.12)]);
+        let (_, chains) = chains_of(&positions, &edges, 1);
+        let chain = &chains[0];
+        assert_eq!(
+            (chain.side, chain.groups.clone()),
+            (Some("both"), vec![vec![0, 1], vec![2, 3]])
+        );
+        assert_eq!(chain.curves[1], (9..18).collect::<Vec<_>>());
+        for (value, expected) in [(chain.farthest_m, 0.12), (chain.nearest_m, 0.085), (chain.gap_m, 0.17)] {
+            assert!((value - expected).abs() < 1e-6, "{value} {expected}");
+        }
+        assert!((chain.opening_deg - 180.0).abs() < 1e-6, "{}", chain.opening_deg);
+        // Six thin locks all round a chain.
+        let around = |k: u16| {
+            let (sin, cos) = (std::f32::consts::TAU * f32::from(k) / 6.0).sin_cos();
+            ([0.08 * sin, 1.0, 0.08 * cos], [0.08 * sin, 0.5, 0.08 * cos])
+        };
+        let (positions, edges) = straight(&(0..6).map(around).collect::<Vec<_>>());
+        let (_, chains) = chains_of(&positions, &edges, 1);
+        assert_eq!(chains[0].groups.len(), 6);
+        assert!((chains[0].opening_deg - 60.0).abs() < 1e-3, "{}", chains[0].opening_deg);
+        // A lock that hangs a little beside the middle belongs to the middle.
+        let (positions, edges) = straight(&[lock(0.1), lock(0.002), lock(-0.1)]);
+        let (_, chains) = chains_of(&positions, &edges, 3);
+        assert_eq!(
+            chains.iter().map(|chain| chain.side).collect::<Vec<_>>(),
+            [Some("L"), Some("R"), Some("C")]
+        );
+        // Side by side they are one bunch, however wide.
+        let (positions, edges) = straight(&[lock(-0.06), lock(-0.03), lock(0.0), lock(0.03), lock(0.06)]);
+        let (_, chains) = chains_of(&positions, &edges, 1);
+        assert_eq!((chains[0].groups.len(), chains[0].gap_m), (1, 0.0));
+        // Two chains share the one in the middle and do not lean towards it.
+        let (skeleton, chains) = chains_of(&positions, &edges, 2);
+        let world = kata_kernel::world_matrices(&skeleton);
+        let x = |joint: &str| world[skeleton.index(joint).expect("joint")][0][3];
+        assert!((x("c.L.01") - 0.045).abs() < 1e-6 && (x("c.R.01") + 0.045).abs() < 1e-6);
+        assert_eq!(
+            chains.iter().map(|chain| chain.curves.len()).collect::<Vec<_>>(),
+            [3, 3]
+        );
+    }
+
+    #[test]
+    fn a_chain_begins_where_it_is_told_and_takes_a_side_only_where_there_are_chains_for_both() {
+        let skel = root_skeleton();
+        let positions = vec![[0.1, 1.0, 0.0], [0.1, 0.5, 0.0], [-0.1, 1.0, 0.0], [-0.1, 0.5, 0.0]];
+        let edges = vec![[0, 1], [2, 3]];
+        let one = cluster_chains(
+            &positions,
+            &vec![0.0; positions.len()],
+            &edges,
+            &skel,
+            "anchor",
+            1,
+            2,
+            "c",
+            Some('x'),
+            0.4,
+        )
+        .expect("one chain");
+        assert_eq!(one.chains[0].name, "c");
+        let at = |name: &str| {
+            kata_kernel::world_matrices(&one.skeleton)[one.skeleton.index(name).expect("joint")].map(|row| row[3])
+        };
+        assert!((at("c.01")[1] - 0.8).abs() < 1e-6, "{:?}", at("c.01"));
+        assert!((at("c.02")[1] - 0.5).abs() < 1e-6, "{:?}", at("c.02"));
+        assert!(at("c.01")[0].abs() < 1e-6);
+        let two = cluster_chains(
+            &positions,
+            &vec![0.0; positions.len()],
+            &edges,
+            &skel,
+            "anchor",
+            2,
+            2,
+            "c",
+            Some('x'),
+            0.0,
+        )
+        .expect("two chains");
+        assert_eq!([&two.chains[0].name, &two.chains[1].name], ["c.L", "c.R"]);
+        // One side alone counts from front to back too, as its mirror does.
+        let right = [
+            [-0.05, 1.0, 0.1],
+            [-0.05, 0.5, 0.1],
+            [-0.05, 1.0, -0.1],
+            [-0.05, 0.5, -0.1],
+        ];
+        let side =
+            cluster_chains(&right, &[0.0; 4], &edges, &skel, "anchor", 2, 2, "c", Some('x'), 0.0).expect("one side");
+        assert_eq!([&side.chains[0].name, &side.chains[1].name], ["c.1", "c.2"]);
+        let front = side.skeleton.index("c.1.01").expect("joint");
+        assert!((side.skeleton.translations[front][2] - 0.1).abs() < 1e-6);
+        for start in [-0.1, 1.0, f64::NAN] {
+            assert!(
+                cluster_chains(
+                    &positions,
+                    &vec![0.0; positions.len()],
+                    &edges,
+                    &skel,
+                    "anchor",
+                    1,
+                    2,
+                    "c",
+                    None,
+                    start
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -1350,6 +1672,7 @@ mod tests {
         let skel = root_skeleton();
         let clustered = cluster_chains(
             &[[0.0, 1.0, 0.0], [0.0, 0.8, 0.0]],
+            &[0.0; 2],
             &[[0, 1]],
             &skel,
             "anchor",
@@ -1357,10 +1680,10 @@ mod tests {
             3,
             "c",
             None,
-            None,
+            0.0,
         )
         .expect("cluster");
-        let chain_lists: Vec<Vec<String>> = clustered.chains.values().cloned().collect();
+        let chain_lists: Vec<Vec<String>> = clustered.chains.iter().map(|chain| chain.joints.clone()).collect();
         let mesh_pts = vec![[0.0, 0.8, 0.0], [0.05, 0.8, 0.0], [0.0, 0.85, 0.0]];
         let corners = vec![0, 1, 2];
         let sizes = vec![3];
@@ -1512,26 +1835,16 @@ mod tests {
 
     #[test]
     fn bind_chains_group_isolation_prevents_cross_group_bleed() {
-        let skel = root_skeleton();
-        let positions = vec![
-            [-0.002, 1.0, 0.0],
-            [-0.002, 0.8, 0.0],
-            [0.002, 1.0, 0.0],
-            [0.002, 0.8, 0.0],
-        ];
-        let edges = vec![[0, 1], [2, 3]];
-        let clustered =
-            cluster_chains(&positions, &edges, &skel, "anchor", 2, 3, "g", Some('x'), None).expect("cluster");
-        let chain_lists: Vec<Vec<String>> = clustered.chains.values().cloned().collect();
-        let anchor_u16 = u16::try_from(clustered.skeleton.index("anchor").expect("anchor")).expect("u16");
-        let c0_joints: std::collections::BTreeSet<u16> = chain_lists[0][..chain_lists[0].len() - 1]
-            .iter()
-            .map(|n| u16::try_from(clustered.skeleton.index(n).expect("j")).expect("u16"))
-            .collect();
-        let c1_joints: std::collections::BTreeSet<u16> = chain_lists[1][..chain_lists[1].len() - 1]
-            .iter()
-            .map(|n| u16::try_from(clustered.skeleton.index(n).expect("j")).expect("u16"))
-            .collect();
+        let lock = |x: f32| ([x, 1.0, 0.0], [x, 0.8, 0.0]);
+        let (positions, edges) = straight(&[lock(-0.002), lock(0.002)]);
+        let (skeleton, chains) = chains_of(&positions, &edges, 2);
+        let chain_lists: Vec<Vec<String>> = chains.iter().map(|chain| chain.joints.clone()).collect();
+        let anchor_u16 = u16::try_from(skeleton.index("anchor").expect("anchor")).expect("u16");
+        let moving = |chain: &[String]| -> std::collections::BTreeSet<u16> {
+            let rows = chain[..chain.len() - 1].iter().map(|n| skeleton.index(n).expect("j"));
+            rows.map(|row| u16::try_from(row).expect("u16")).collect()
+        };
+        let [c0_joints, c1_joints] = [&chain_lists[0], &chain_lists[1]].map(|chain| moving(chain));
 
         // Two adjacent quads sharing an edge so Laplacian smoothing would bleed if not group-filtered.
         let mesh_pts = vec![
@@ -1551,7 +1864,7 @@ mod tests {
             &mesh_pts,
             &corners,
             &sizes,
-            &clustered.skeleton,
+            &skeleton,
             &chain_lists,
             "anchor",
             0.05,
@@ -1583,7 +1896,7 @@ mod tests {
             &mesh_pts,
             &corners,
             &sizes,
-            &clustered.skeleton,
+            &skeleton,
             &chain_lists,
             "anchor",
             0.05,

@@ -879,9 +879,11 @@ def _curtain_fixture() -> tuple[Geometry, Skeleton, dict[str, Any]]:
         },
         edge={"point": np.array([[0, 1], [1, 2], [2, 3], [4, 5], [5, 6], [6, 7]], dtype=np.uint32)},
     )
-    skel, cl_rep = rig.cluster_chains(
-        curves, base_skel, parent="anchor", count=2, joints_per_chain=4, prefix="curtain", symmetry_axis="x"
-    )
+    rigged, _ = rig.cluster_chains(curves, base_skel, parent="anchor", chains={"curtain": {"count": 2, "joints": 4}})
+    skel, table = rigged["skeleton"], rigged["chains"]
+    assert isinstance(skel, Skeleton)
+    assert isinstance(table, Data)
+    chains = {name: list(row["joints"]) for name, row in table.value.items()}
     xs = [-0.03, 0.0, 0.03]
     ys = [1.5, 1.35, 1.2, 1.05]
     pts = np.array([[x, y, 0.0] for y in ys for x in xs], dtype=np.float32)
@@ -910,7 +912,7 @@ def _curtain_fixture() -> tuple[Geometry, Skeleton, dict[str, Any]]:
         face={"region/lower": np.array([False, False, True, True, True, True], dtype=bool)},
         whole={"materials": ("material/curtain",), "smooth_grazing": True},
     )
-    return curtain, skel, cl_rep
+    return curtain, skel, {"chains": chains}
 
 
 def test_bind_chains_curtain_weights_root_blend_and_attribute_conservation() -> None:
@@ -936,7 +938,7 @@ def test_bind_chains_curtain_weights_root_blend_and_attribute_conservation() -> 
     np.testing.assert_allclose(w_arr.sum(axis=1), 1.0, atol=1e-6)
     assert np.all(j_arr[w_arr == 0.0] == 0)
 
-    leaf_indices = {skel.names.index(leaf) for leaf in cl_rep["leaf_joints"]}
+    leaf_indices = {skel.names.index(joints[-1]) for joints in cl_rep["chains"].values()}
     assert not (set(j_arr[w_arr > 0.0].tolist()) & leaf_indices)
 
     anchor_idx = skel.names.index("anchor")
@@ -945,8 +947,8 @@ def test_bind_chains_curtain_weights_root_blend_and_attribute_conservation() -> 
     assert np.all(root_anchor_w > 0.5)
     assert np.all(tip_anchor_w < 0.05)
 
-    left_set = {skel.names.index(n) for k, v in cl_rep["chains"].items() if "_L_" in k for n in v[:-1]}
-    right_set = {skel.names.index(n) for k, v in cl_rep["chains"].items() if "_R_" in k for n in v[:-1]}
+    left_set = {skel.names.index(n) for k, v in cl_rep["chains"].items() if k == "curtain.L" for n in v[:-1]}
+    right_set = {skel.names.index(n) for k, v in cl_rep["chains"].items() if k == "curtain.R" for n in v[:-1]}
     assert sum(float(w) for j, w in zip(j_arr[7], w_arr[7], strict=True) if int(j) in left_set) > 0.2
     assert sum(float(w) for j, w in zip(j_arr[7], w_arr[7], strict=True) if int(j) in right_set) > 0.2
 
@@ -1092,183 +1094,47 @@ def test_bind_chains_fractional_masks_relax_scaling_mean_root_and_validation() -
         )
 
 
-def test_bind_chains_structure_isolation_prevents_cross_group_bleed() -> None:
-    base_skel = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("anchor", [0.0, 1.5, 0.0])]])
+def test_bind_chains_moves_strands_by_the_table_and_no_others() -> None:
+    base = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("anchor", [0.0, 1.5, 0.0])]])
+    # Three strips side by side, 2 mm apart, which is far less than the falloff.
+    xs = {"front": -0.003, "back": 0.0, "stay": 0.003}
+    pts = [[x + side, y, 0.0] for x in xs.values() for side, y in ((0, 1.5), (0.001, 1.5), (0.001, 1.1), (0, 1.1))]
+    strips = Geometry.polygons(np.array(pts, dtype=np.float32), np.arange(12), 4).replace(
+        face={f"region/{name}": np.arange(3) == k for k, name in enumerate(xs)}
+    )
     curves = Geometry(
-        point={
-            "id": np.arange(6, dtype=np.uint64),
-            "position": np.array(
-                [
-                    [-0.002, 1.5, 0.0],
-                    [-0.002, 1.3, 0.0],
-                    [-0.002, 1.1, 0.0],
-                    [0.002, 1.5, 0.0],
-                    [0.002, 1.3, 0.0],
-                    [0.002, 1.1, 0.0],
-                ],
-                dtype=np.float32,
-            ),
-        },
-        edge={
-            "point": np.array([[0, 1], [1, 2], [3, 4], [4, 5]], dtype=np.uint32),
-            "region/front": np.array([True, True, False, False], dtype=bool),
-            "region/back": np.array([False, False, True, True], dtype=bool),
-        },
+        point={"id": np.arange(6), "position": [[x, y, 0.0] for x in xs.values() for y in (1.5, 1.1)]},
+        edge={"point": [[0, 1], [2, 3], [4, 5]]} | {f"region/{n}": np.arange(3) == k for k, n in enumerate(xs)},
     )
-    skel, cl_rep = rig.cluster_chains(curves, base_skel, parent="anchor", count=2, joints_per_chain=3, prefix="part")
-    front_name = next(k for k in cl_rep["chains"] if "_front_" in k)
-    back_name = next(k for k in cl_rep["chains"] if "_back_" in k)
-    front_joints = {skel.names.index(j) for j in cl_rep["chains"][front_name][:-1]}
-    back_joints = {skel.names.index(j) for j in cl_rep["chains"][back_name][:-1]}
+    chains: dict[str, rig.ChainSpec] = {"a": {"strands": "front"}, "b": {"strands": "back"}}
+    rigged, report = rig.cluster_chains(curves, base, parent="anchor", chains=chains)
+    skel, table = rigged["skeleton"], rigged["chains"]
+    assert isinstance(skel, Skeleton)
+    assert isinstance(table, Data)
+    assert report["still"] == ["stay"]
 
-    # Two adjacent quads separated by 2 mm (much smaller than falloff_m=0.05).
-    pts = np.array(
-        [
-            [-0.003, 1.5, 0.0],
-            [-0.001, 1.5, 0.0],
-            [-0.001, 1.1, 0.0],
-            [-0.003, 1.1, 0.0],
-            [0.001, 1.5, 0.0],
-            [0.003, 1.5, 0.0],
-            [0.003, 1.1, 0.0],
-            [0.001, 1.1, 0.0],
-        ],
-        dtype=np.float32,
-    )
-    mesh_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
-        point={"structure_id": np.array([10, 10, 10, 10, 20, 20, 20, 20], dtype=np.int32)},
-        face={
-            "region/front": np.array([True, False], dtype=bool),
-            "region/back": np.array([False, True], dtype=bool),
-        },
-    )
+    def share(bound: Geometry, points: range, joints: set[str]) -> float:
+        rows = {skel.names.index(name) for name in joints}
+        weight = np.where(np.isin(bound.point["skin_joint"], list(rows)), bound.point["skin_weight"], 0)
+        return float(weight[points].sum(axis=1).min())
 
-    # Default (isolate_groups=False) blends across both close quads as before.
-    unisolated, _ = skin.bind_chains(
-        mesh_geo, skel, chains=cl_rep["chains"], root_joint="anchor", falloff_m=0.05, root_blend_m=0.0, smooth_iters=2
-    )
-    u_j, u_w = unisolated.point["skin_joint"], unisolated.point["skin_weight"]
-    bleed_default = sum(float(w) for j, w in zip(u_j[0], u_w[0], strict=True) if int(j) in back_joints)
-    assert bleed_default > 0.2
+    bound, told = skin.bind_chains(strips, skel, chains=table, root_blend_m=0.0, smooth_iters=3)
+    assert told["still"] == ["stay"]
+    for k, name in enumerate("ab"):
+        assert share(bound, range(4 * k, 4 * k + 4), set(table.value[name]["joints"])) == pytest.approx(1.0)
+    assert share(bound, range(8, 12), {"anchor"}) == 1.0
 
-    # isolate_groups=True matches face["region/*"] to chain names with strict zero cross-group bleed.
-    isolated, _ = skin.bind_chains(
-        mesh_geo,
-        skel,
-        chains=cl_rep["chains"],
-        root_joint="anchor",
-        falloff_m=0.05,
-        root_blend_m=0.0,
-        smooth_iters=3,
-        isolate_groups=True,
-    )
-    i_j, i_w = isolated.point["skin_joint"], isolated.point["skin_weight"]
-    for v in range(4):
-        assert sum(float(w) for j, w in zip(i_j[v], i_w[v], strict=True) if int(j) in back_joints) == 0.0
-        assert sum(float(w) for j, w in zip(i_j[v], i_w[v], strict=True) if int(j) in front_joints) == pytest.approx(
-            1.0, abs=1e-5
-        )
-    for v in range(4, 8):
-        assert sum(float(w) for j, w in zip(i_j[v], i_w[v], strict=True) if int(j) in front_joints) == 0.0
-        assert sum(float(w) for j, w in zip(i_j[v], i_w[v], strict=True) if int(j) in back_joints) == pytest.approx(
-            1.0, abs=1e-5
-        )
+    # Plain lists of joints go by nearness alone.
+    lists = {name: list(row["joints"]) for name, row in table.value.items()}
+    near, _ = skin.bind_chains(strips, skel, chains=lists, root_joint="anchor", root_blend_m=0.0)
+    assert share(near, range(8, 12), {"anchor"}) == 0.0
+    assert share(near, range(4), set(lists["b"])) > 0.2
 
-    # Explicit group_attr + chain_groups isolates cleanly by integer point attribute.
-    by_attr, _ = skin.bind_chains(
-        mesh_geo,
-        skel,
-        chains=[cl_rep["chains"][front_name], cl_rep["chains"][back_name]],
-        root_joint="anchor",
-        falloff_m=0.05,
-        root_blend_m=0.0,
-        smooth_iters=3,
-        group_attr="structure_id",
-        chain_groups=[10, 20],
-    )
-    np.testing.assert_allclose(by_attr.point["skin_weight"], isolated.point["skin_weight"], atol=1e-6)
-    np.testing.assert_array_equal(by_attr.point["skin_joint"], isolated.point["skin_joint"])
-
-    # Overlapping unmatched region (e.g. role tag on both faces) does not hijack matched structural regions.
-    with_overlap = mesh_geo.replace(face={"region/bundle_flank": np.array([True, True], dtype=bool)})
-    ov_iso, _ = skin.bind_chains(
-        with_overlap,
-        skel,
-        chains=cl_rep["chains"],
-        root_joint="anchor",
-        falloff_m=0.05,
-        root_blend_m=0.0,
-        smooth_iters=3,
-        isolate_groups=True,
-    )
-    np.testing.assert_allclose(ov_iso.point["skin_weight"], isolated.point["skin_weight"], atol=1e-6)
-    np.testing.assert_array_equal(ov_iso.point["skin_joint"], isolated.point["skin_joint"])
-
-    # Explicit group_regions enforces exact region subset & priority.
-    by_regions, _ = skin.bind_chains(
-        with_overlap,
-        skel,
-        chains=cl_rep["chains"],
-        root_joint="anchor",
-        falloff_m=0.05,
-        root_blend_m=0.0,
-        smooth_iters=3,
-        group_regions=["front", "back"],
-    )
-    np.testing.assert_allclose(by_regions.point["skin_weight"], isolated.point["skin_weight"], atol=1e-6)
-    np.testing.assert_array_equal(by_regions.point["skin_joint"], isolated.point["skin_joint"])
-
-    # Unassigned vertices (-1) stay 100% on root_joint when all provided chains match a valid group.
-    partial_region_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
-        face={"region/front": np.array([True, False], dtype=bool)},
-    )
-    sentinel_out, _ = skin.bind_chains(
-        partial_region_geo,
-        skel,
-        chains={front_name: cl_rep["chains"][front_name]},
-        root_joint="anchor",
-        falloff_m=0.05,
-        root_blend_m=0.0,
-        smooth_iters=3,
-        isolate_groups=True,
-    )
-    anchor_idx = skel.names.index("anchor")
-    s_j, s_w = sentinel_out.point["skin_joint"], sentinel_out.point["skin_weight"]
-    for v in range(4, 8):
-        anchor_w = sum(float(w) for j, w in zip(s_j[v], s_w[v], strict=True) if int(j) == anchor_idx)
-        assert anchor_w == pytest.approx(1.0, abs=1e-6)
-
-    # Unmatched chains under isolate_groups=True raise actionable ValueError instead of silently welding to root.
-    unmatched_chains = {front_name: cl_rep["chains"][front_name], "unrelated_00": cl_rep["chains"][back_name]}
-    with pytest.raises(ValueError, match="unrelated_00"):
-        skin.bind_chains(
-            partial_region_geo,
-            skel,
-            chains=unmatched_chains,
-            root_joint="anchor",
-            falloff_m=0.05,
-            root_blend_m=0.0,
-            smooth_iters=3,
-            isolate_groups=True,
-        )
-
-    # Typo in explicit chain_groups raises ValueError cleanly instead of silently matching unassigned vertices.
-    with pytest.raises(ValueError, match="unknown group"):
-        skin.bind_chains(
-            partial_region_geo,
-            skel,
-            chains=cl_rep["chains"],
-            root_joint="anchor",
-            chain_groups={front_name: "front", back_name: "typo_region"},
-            isolate_groups=True,
-        )
-
-    # Validation errors.
-    bare_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4)
-    with pytest.raises(ValueError, match="region"):
-        skin.bind_chains(bare_geo, skel, chains=cl_rep["chains"], root_joint="anchor", isolate_groups=True)
-    with pytest.raises(ValueError, match="unknown group_attr"):
-        skin.bind_chains(mesh_geo, skel, chains=cl_rep["chains"], root_joint="anchor", group_attr="missing")
+    # The strands of a part that has none of the names, and a missing root, are said.
+    with pytest.raises(ValueError, match="this geometry has the strands"):
+        skin.bind_chains(strips.replace(face={"region/front": None, "region/back": None}), skel, chains=table)
+    with pytest.raises(ValueError, match="root_joint is needed"):
+        skin.bind_chains(strips, skel, chains=lists)
 
 
 @pytest.mark.gpu
@@ -1289,265 +1155,6 @@ def test_pose_skin_transforms_curve_normal_on_faceless_curves(*, bake: bool) -> 
     np.testing.assert_allclose(out.point["position"], [[0.0, 1.0, 0.0], [0.0, 2.0, 0.0], [0.0, 3.0, 0.0]], atol=1e-5)
     np.testing.assert_allclose(out.point["curve_normal"], [[0.0, 1.0, 0.0]] * 3, atol=1e-5)
     np.testing.assert_array_equal(out.edge["point"], curves.edge["point"])
-
-
-def test_bind_chains_isolate_groups_never_uses_inner_outer_or_silently_welds_to_root() -> None:
-    from kata.algorithms import mesh  # noqa: PLC0415
-
-    # Two distinct braids (each starting at curve_structure=0) combined -> disjoint curve_structure {0, 1}.
-    def _braid_curves(x: float) -> Geometry:
-        pts = np.array(
-            [
-                [x, 1.0, 0.0],
-                [x, 0.85, 0.0],
-                [x, 0.70, 0.0],
-                [x + 0.01, 1.0, 0.0],
-                [x + 0.01, 0.85, 0.0],
-                [x + 0.01, 0.70, 0.0],
-            ],
-            dtype=np.float32,
-        )
-        edges = np.array([[0, 1], [1, 2], [3, 4], [4, 5]], dtype=np.uint32)
-        return Geometry(
-            point={
-                "id": np.arange(6, dtype=np.uint64),
-                "position": pts,
-                "curve_structure": np.zeros(6, dtype=np.int32),
-                "curve_group": np.array([0, 0, 0, 1, 1, 1], dtype=np.int32),
-            },
-            edge={"point": edges},
-        )
-
-    combined, _ = mesh.combine(order=["left", "right"], left=_braid_curves(-0.02), right=_braid_curves(0.02))
-    base_skel = rig.append_chains(chains=[[("head", [0.0, 1.05, 0.0])]])
-    skel, cl_rep = rig.cluster_chains(combined, base_skel, parent="head", count=2, joints_per_chain=3, prefix="braid")
-    assert cl_rep["group_source"] == "auto:attr:curve_structure"
-    assert cl_rep["chain_groups"] == {"braid_g0_00": 0, "braid_g1_00": 1}
-
-    # Build a close pair of quads carrying region/inner and region/outer (as hair_cards does).
-    pts = np.array(
-        [
-            [-0.02, 1.0, 0.0],
-            [-0.01, 1.0, 0.0],
-            [-0.01, 0.7, 0.0],
-            [-0.02, 0.7, 0.0],
-            [0.02, 1.0, 0.0],
-            [0.03, 1.0, 0.0],
-            [0.03, 0.7, 0.0],
-            [0.02, 0.7, 0.0],
-        ],
-        dtype=np.float32,
-    )
-    inner_outer_only = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
-        face={
-            "region/outer": np.array([True, True], dtype=bool),
-            "region/inner": np.array([False, False], dtype=bool),
-        }
-    )
-
-    # 1. Mesh with ONLY region/inner & region/outer MUST raise ValueError (never silently weld 100% to head!).
-    with pytest.raises(ValueError, match=r"inner|outer|structural"):
-        skin.bind_chains(
-            inner_outer_only,
-            skel,
-            chains=cl_rep["chains"],
-            root_joint="head",
-            isolate_groups=True,
-        )
-
-    # 2. Mesh carrying face["curve_structure"] binds cleanly BOTH with explicit chain_groups and auto g<id> match.
-    with_struct = inner_outer_only.replace(face={"curve_structure": np.array([0, 1], dtype=np.int32)})
-    bound_explicit, rep_exp = skin.bind_chains(
-        with_struct,
-        skel,
-        chains=cl_rep["chains"],
-        root_joint="head",
-        falloff_m=0.08,
-        root_blend_m=0.02,
-        smooth_iters=2,
-        isolate_groups=True,
-        chain_groups=cl_rep["chain_groups"],
-    )
-    bound_auto, rep_auto = skin.bind_chains(
-        with_struct,
-        skel,
-        chains=cl_rep["chains"],
-        root_joint="head",
-        falloff_m=0.08,
-        root_blend_m=0.02,
-        smooth_iters=2,
-        isolate_groups=True,
-    )
-    assert rep_exp["mean_root_weight"] < 0.6
-    assert rep_exp["group_source"] == "auto:attr:curve_structure"
-    assert rep_auto["group_source"] == "auto:attr:curve_structure"
-    np.testing.assert_allclose(bound_explicit.point["skin_weight"], bound_auto.point["skin_weight"], atol=1e-6)
-    np.testing.assert_array_equal(bound_explicit.point["skin_joint"], bound_auto.point["skin_joint"])
-    # Strict zero cross-bleed between structure 0 (verts 0..3) and structure 1 (verts 4..7).
-    g1_joints = {skel.names.index(j) for j in cl_rep["chains"]["braid_g1_00"][:-1]}
-    for v in range(4):
-        bleed = sum(
-            float(w)
-            for j, w in zip(bound_auto.point["skin_joint"][v], bound_auto.point["skin_weight"][v], strict=True)
-            if int(j) in g1_joints
-        )
-        assert bleed == 0.0
-
-    # 3. Mesh where 0 active vertices match any chain group raises ValueError instead of silent root weld.
-    all_unassigned = inner_outer_only.replace(face={"curve_structure": np.array([-1, -1], dtype=np.int32)})
-    with pytest.raises(ValueError, match=r"failed to match|0 active vertices|unknown group"):
-        skin.bind_chains(
-            all_unassigned,
-            skel,
-            chains=cl_rep["chains"],
-            root_joint="head",
-            isolate_groups=True,
-            group_attr="curve_structure",
-        )
-
-    # 4. Auto-attr skips all-(-1) curve_structure and falls through to curve_group, matching cluster_chains.
-    fallback_curves = combined.replace(
-        point={
-            "curve_structure": np.full(len(combined.point["position"]), -1, dtype=np.int32),
-            "curve_group": np.array([0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1], dtype=np.int32),
-        }
-    )
-    skel_fb, cl_fb = rig.cluster_chains(
-        fallback_curves, base_skel, parent="head", count=2, joints_per_chain=3, prefix="grp"
-    )
-    assert cl_fb["group_source"] == "auto:attr:curve_group"
-    fallback_mesh = inner_outer_only.replace(
-        face={
-            "curve_structure": np.array([-1, -1], dtype=np.int32),
-            "curve_group": np.array([0, 1], dtype=np.int32),
-        }
-    )
-    bound_fb, rep_fb = skin.bind_chains(
-        fallback_mesh,
-        skel_fb,
-        chains=cl_fb["chains"],
-        root_joint="head",
-        falloff_m=0.08,
-        root_blend_m=0.02,
-        smooth_iters=2,
-        isolate_groups=True,
-        chain_groups=cl_fb["chain_groups"],
-    )
-    assert rep_fb["group_source"] == "auto:attr:curve_group"
-    assert rep_fb["mean_root_weight"] < 0.6
-    g1_fb_joints = {skel_fb.names.index(j) for j in cl_fb["chains"]["grp_g1_00"][:-1]}
-    for v in range(4):
-        bleed = sum(
-            float(w)
-            for j, w in zip(bound_fb.point["skin_joint"][v], bound_fb.point["skin_weight"][v], strict=True)
-            if int(j) in g1_fb_joints
-        )
-        assert bleed == 0.0
-
-
-def test_bind_chains_isolate_groups_prefix_collision_and_unmapped_region_coverage() -> None:
-    base_skel = rig.append_chains(chains=[[("head", [0.0, 1.5, 0.0])]])
-    curves = Geometry(
-        point={
-            "id": np.arange(6, dtype=np.uint64),
-            "position": np.array(
-                [
-                    [-0.02, 1.5, 0.0],
-                    [-0.02, 1.3, 0.0],
-                    [-0.02, 1.1, 0.0],
-                    [0.02, 1.5, 0.0],
-                    [0.02, 1.3, 0.0],
-                    [0.02, 1.1, 0.0],
-                ],
-                dtype=np.float32,
-            ),
-        },
-        edge={
-            "point": np.array([[0, 1], [1, 2], [3, 4], [4, 5]], dtype=np.uint32),
-            "region/hair": np.array([True, True, False, False], dtype=bool),
-            "region/side": np.array([False, False, True, True], dtype=bool),
-        },
-    )
-    # Chain prefix "hair" collides with region name "hair": produces "hair_hair_00" and "hair_side_00".
-    skel, cl_rep = rig.cluster_chains(curves, base_skel, parent="head", count=2, joints_per_chain=3, prefix="hair")
-    assert set(cl_rep["chains"]) == {"hair_hair_00", "hair_side_00"}
-
-    pts = np.array(
-        [
-            [-0.03, 1.5, 0.0],
-            [-0.01, 1.5, 0.0],
-            [-0.01, 1.1, 0.0],
-            [-0.03, 1.1, 0.0],
-            [0.01, 1.5, 0.0],
-            [0.03, 1.5, 0.0],
-            [0.03, 1.1, 0.0],
-            [0.01, 1.1, 0.0],
-        ],
-        dtype=np.float32,
-    )
-    mesh_geo = Geometry.polygons(pts, [[0, 1, 2, 3], [4, 5, 6, 7]], 4).replace(
-        face={
-            "region/hair": np.array([True, False], dtype=bool),
-            "region/side": np.array([False, True], dtype=bool),
-        },
-    )
-
-    bound, rep = skin.bind_chains(
-        mesh_geo,
-        skel,
-        chains=cl_rep["chains"],
-        root_joint="head",
-        falloff_m=0.05,
-        root_blend_m=0.0,
-        smooth_iters=2,
-        isolate_groups=True,
-    )
-    assert rep["warnings"] == []
-    hair_joints = {skel.names.index(j) for j in cl_rep["chains"]["hair_hair_00"][:-1]}
-    side_joints = {skel.names.index(j) for j in cl_rep["chains"]["hair_side_00"][:-1]}
-    j_arr, w_arr = bound.point["skin_joint"], bound.point["skin_weight"]
-    for v in range(4):
-        assert sum(float(w) for j, w in zip(j_arr[v], w_arr[v], strict=True) if int(j) in hair_joints) == pytest.approx(
-            1.0, abs=1e-5
-        )
-        assert sum(float(w) for j, w in zip(j_arr[v], w_arr[v], strict=True) if int(j) in side_joints) == 0.0
-    for v in range(4, 8):
-        assert sum(float(w) for j, w in zip(j_arr[v], w_arr[v], strict=True) if int(j) in side_joints) == pytest.approx(
-            1.0, abs=1e-5
-        )
-        assert sum(float(w) for j, w in zip(j_arr[v], w_arr[v], strict=True) if int(j) in hair_joints) == 0.0
-
-    # Unknown region token with colliding prefix ("hair_bangs_00") must NOT match prefix "hair".
-    with pytest.raises(ValueError, match="hair_bangs_00"):
-        skin.bind_chains(
-            mesh_geo,
-            skel,
-            chains={
-                "hair_hair_00": cl_rep["chains"]["hair_hair_00"],
-                "hair_bangs_00": cl_rep["chains"]["hair_side_00"],
-            },
-            root_joint="head",
-            isolate_groups=True,
-        )
-
-    # Unmapped region warns under auto isolate_groups and raises under explicit group_regions.
-    _, warn_rep = skin.bind_chains(
-        mesh_geo,
-        skel,
-        chains={"hair_hair_00": cl_rep["chains"]["hair_hair_00"]},
-        root_joint="head",
-        isolate_groups=True,
-    )
-    assert any("side" in w and "no matching chains" in w for w in warn_rep["warnings"])
-
-    with pytest.raises(ValueError, match="side"):
-        skin.bind_chains(
-            mesh_geo,
-            skel,
-            chains={"hair_hair_00": cl_rep["chains"]["hair_hair_00"]},
-            root_joint="head",
-            group_regions=["hair", "side"],
-        )
 
 
 def test_skin_paint_rejects_partial_unskinned_and_pose_skin_rejects_zero_weights() -> None:

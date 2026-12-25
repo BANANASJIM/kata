@@ -22,6 +22,18 @@ if TYPE_CHECKING:
 
 TOOLS = Path(__file__).parents[2] / "tools"
 
+
+def settle(
+    skeleton: Skeleton, *, max_steps: int = 240, tolerance_m: float = 1e-5, **springs: object
+) -> tuple[Skeleton, dict[str, Any]]:
+    """The springs of these chains at rest."""
+    made, _ = rig.spring_bones(**springs)
+    out: tuple[Skeleton, dict[str, Any]] = simulate.spring_settle(
+        skeleton, spring_bones=made, max_steps=max_steps, tolerance_m=tolerance_m
+    )
+    return out
+
+
 HUMANOID_JOINTS: dict[str, tuple[str, str | None, list[float]]] = {
     "pelvis": ("Hips", None, [0.0, 1.0, 0.0]),
     "spine": ("Spine", "pelvis", [0.0, 0.2, 0.0]),
@@ -245,7 +257,7 @@ def test_spring_settle_determinism_gravity_and_collider_clearance() -> None:
     )
 
     # 1. Pure gravity equilibrium + strict bit-for-bit determinism.
-    settled_a, rep_a = simulate.spring_settle(
+    settled_a, rep_a = settle(
         skel,
         chains={"strand": ["c0", "c1", "c2", "c_leaf"]},
         stiffness_force=0.0,
@@ -254,7 +266,7 @@ def test_spring_settle_determinism_gravity_and_collider_clearance() -> None:
         max_steps=400,
         tolerance_m=1e-6,
     )
-    settled_b, rep_b = simulate.spring_settle(
+    settled_b, rep_b = settle(
         skel,
         chains={"strand": ["c0", "c1", "c2", "c_leaf"]},
         stiffness_force=0.0,
@@ -277,7 +289,7 @@ def test_spring_settle_determinism_gravity_and_collider_clearance() -> None:
     blocker = _sphere_mesh((0.05, 0.85, 0.0), 0.11)
     cols_data, _ = rig.fit_colliders(blocker, skel, joints=["root"], kind="sphere", margin_m=0.005)
     hit_r = 0.02
-    settled_c, rep_c = simulate.spring_settle(
+    settled_c, rep_c = settle(
         skel,
         chains=[["c0", "c1", "c2", "c_leaf"]],
         colliders=cols_data,
@@ -428,20 +440,24 @@ def test_proxy_curtain_soft_solve_cage_deform_bake_and_vrm_export(tmp_path: Path
     )
     assert max_strand_move > 0.004
 
-    skel_chains, cluster_rep = rig.cluster_chains(
-        guides, base_skel, parent="Head", count=2, joints_per_chain=4, prefix="strand", symmetry_axis="x"
+    rigged, _ = rig.cluster_chains(
+        guides, base_skel, parent="Head", chains={"strand": {"count": 2, "joints": 4}}, prefix="spring"
     )
+    skel_chains, table = rigged["skeleton"], rigged["chains"]
+    assert isinstance(skel_chains, Skeleton)
+    assert isinstance(table, Data)
+    chains = {name: list(row["joints"]) for name, row in table.value.items()}
     skinned_strands, bind_rep = skin.bind_chains(
         strands_mesh,
         skel_chains,
-        chains=cluster_rep["chains"],
+        chains=chains,
         root_joint="Head",
         falloff_m=0.06,
         root_blend_m=0.02,
     )
     assert bind_rep["bound_points"] == len(strands_mesh.point["position"])
 
-    active_chain_joints = [j for chain in cluster_rep["chains"].values() for j in chain[:-1]]
+    active_chain_joints = [j for chain in chains.values() for j in chain[:-1]]
     baked_out, fit_rep = skin.fit_bone_transforms(
         skinned_strands,
         skel_chains,
@@ -469,7 +485,7 @@ def test_proxy_curtain_soft_solve_cage_deform_bake_and_vrm_export(tmp_path: Path
         groups={"body": ["Head", "Spine"]},
     )
     assert col_rep["collider_count"] == 2
-    full_sb = _build_spring_bones_data(fitted_cols, cluster_rep["chains"])
+    full_sb = _build_spring_bones_data(fitted_cols, chains)
 
     settled_vrm_skel, settle_rep = simulate.spring_settle(skel_chains, spring_bones=full_sb)
     assert settle_rep["converged"] is True
@@ -547,7 +563,7 @@ def test_spring_settle_skipped_intermediate_joint_exclusivity_and_low_max_steps(
     mid_rot_before = posed_mid.joint["rotation"][mid_idx].copy()
 
     # 1. Chain skipping rotated intermediate joint `mid`: settles cleanly downward and preserves `mid` rotation.
-    settled, rep = simulate.spring_settle(
+    settled, rep = settle(
         posed_mid,
         chains=[["a", "b", "c"]],
         stiffness_force=0.0,
@@ -570,11 +586,11 @@ def test_spring_settle_skipped_intermediate_joint_exclusivity_and_low_max_steps(
 
     # 2. Overlapping skipped intermediate joint claimed by two springs must be rejected.
     with pytest.raises(ValueError, match="already claimed"):
-        simulate.spring_settle(posed_mid, chains=[["a", "b", "c"], ["mid", "side"]])
+        settle(posed_mid, chains=[["a", "b", "c"], ["mid", "side"]])
 
     # 3. max_steps < 8 on an already-equilibrated vertical chain must converge cleanly without warning.
     vertical = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0]), ("v0", [0.0, 1.0, 0.0]), ("v1", [0.0, 0.9, 0.0])]])
-    _, short_rep = simulate.spring_settle(
+    _, short_rep = settle(
         vertical,
         chains=[["v0", "v1"]],
         stiffness_force=1.0,
@@ -636,7 +652,7 @@ def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None
 
     # Stiff root (3.0) -> soft tip (0.1) with same gravity bends more at the tip than uniform stiff (3.0)
     # and less at the root than uniform soft (0.1).
-    stiff_uniform, _ = simulate.spring_settle(
+    stiff_uniform, _ = settle(
         skel,
         chains=[["c0", "c1", "c2", "c_leaf"]],
         stiffness_force=3.0,
@@ -645,7 +661,7 @@ def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None
         max_steps=400,
         tolerance_m=1e-6,
     )
-    soft_uniform, _ = simulate.spring_settle(
+    soft_uniform, _ = settle(
         skel,
         chains=[["c0", "c1", "c2", "c_leaf"]],
         stiffness_force=0.1,
@@ -654,7 +670,7 @@ def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None
         max_steps=400,
         tolerance_m=1e-6,
     )
-    tapered, rep_taper = simulate.spring_settle(
+    tapered, rep_taper = settle(
         skel,
         chains=[["c0", "c1", "c2", "c_leaf"]],
         stiffness_force=(3.0, 0.1),
@@ -665,7 +681,7 @@ def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None
         max_steps=400,
         tolerance_m=1e-6,
     )
-    per_joint, rep_pj = simulate.spring_settle(
+    per_joint, rep_pj = settle(
         skel,
         chains=[["c0", "c1", "c2", "c_leaf"]],
         stiffness_force=[3.0, 1.55, 0.1, 0.1],
@@ -689,11 +705,11 @@ def test_spring_settle_root_to_tip_profiles_and_center_reference_frame() -> None
 
     # Invalid profile length, bool entries, or invalid center rejected cleanly.
     with pytest.raises(ValueError, match="profile"):
-        simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[1.0, 0.5, 0.2])
+        settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[1.0, 0.5, 0.2])
     with pytest.raises(TypeError, match="real numbers"):
-        simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[True, False])
+        settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], stiffness_force=[True, False])
     with pytest.raises(ValueError, match="center"):
-        simulate.spring_settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], center="c1")
+        settle(skel, chains=[["c0", "c1", "c2", "c_leaf"]], center="c1")
 
 
 def test_spring_settle_merges_explicit_colliders_with_spring_bones() -> None:
@@ -722,8 +738,7 @@ def test_spring_settle_merges_explicit_colliders_with_spring_bones() -> None:
     cols_data, _ = rig.fit_colliders(blocker, skel, joints=["root"], kind="sphere", margin_m=0.005)
     settled, rep = simulate.spring_settle(
         skel,
-        spring_bones=sb_no_cols,
-        colliders=cols_data,
+        spring_bones=rig.spring_bones(base=sb_no_cols, colliders=cols_data)[0],
         max_steps=400,
         tolerance_m=1e-6,
     )
@@ -753,7 +768,7 @@ def test_spring_settle_breaks_unstable_180_vertical_equilibrium() -> None:
             ]
         ]
     )
-    settled_a, rep_a = simulate.spring_settle(
+    settled_a, rep_a = settle(
         skel,
         chains={"ahoge": ["c0", "c1", "c_leaf"]},
         stiffness_force=0.0,
@@ -762,7 +777,7 @@ def test_spring_settle_breaks_unstable_180_vertical_equilibrium() -> None:
         max_steps=400,
         tolerance_m=1e-6,
     )
-    settled_b, _ = simulate.spring_settle(
+    settled_b, _ = settle(
         skel,
         chains={"ahoge": ["c0", "c1", "c_leaf"]},
         stiffness_force=0.0,
@@ -824,7 +839,7 @@ def test_fit_colliders_non_uniform_scale_matches_spring_settle_radius() -> None:
         chains=[[("c0", [0.0, 1.0, 0.0]), ("c1", [0.1, 1.0, 0.0]), ("c_leaf", [0.2, 1.0, 0.0])]],
     )
     cols2, _ = rig.fit_colliders(blocker, skel_with_chain, joints=["scaled_body"], kind="sphere", margin_m=margin)
-    settled, settle_rep = simulate.spring_settle(
+    settled, settle_rep = settle(
         skel_with_chain,
         chains=[["c0", "c1", "c_leaf"]],
         colliders=cols2,
@@ -857,7 +872,7 @@ def test_spring_settle_nested_chains_turning_point_anisotropic_scale_and_overrid
             ]
         ]
     )
-    settled_nested, rep_nested = simulate.spring_settle(
+    settled_nested, rep_nested = settle(
         nested_skel,
         chains=[["C", "D"], ["A", "B"]],
         stiffness_force=0.0,
@@ -872,7 +887,7 @@ def test_spring_settle_nested_chains_turning_point_anisotropic_scale_and_overrid
     np.testing.assert_allclose(cd, [0.0, -0.1, 0.0], atol=2e-3)
 
     # 2. Undamped pendulum turning point must not falsely report converged=True.
-    _, rep_osc = simulate.spring_settle(
+    _, rep_osc = settle(
         nested_skel,
         chains=[["A", "B"]],
         stiffness_force=0.0,
@@ -888,11 +903,4 @@ def test_spring_settle_nested_chains_turning_point_anisotropic_scale_and_overrid
     scales[0] = np.array([1.0, 0.5, 1.0], dtype=np.float32)
     aniso_skel = Skeleton(nested_skel.names, dict(nested_skel.joint) | {"scale": scales})
     with pytest.raises(ValueError, match="non-uniform"):
-        simulate.spring_settle(aniso_skel, chains=[["A", "B"]], stiffness_force=0.0, gravity_power=1.0)
-
-    # 4. Passing per-chain override kwargs alongside spring_bones must raise ValueError.
-    sb_data, _ = rig.spring_bones(nested_skel, chains=[["A", "B"]], stiffness_force=0.5, gravity_power=1.0)
-    with pytest.raises(ValueError, match="stiffness_force"):
-        simulate.spring_settle(nested_skel, spring_bones=sb_data, stiffness_force=0.1)
-    with pytest.raises(ValueError, match="gravity_power"):
-        simulate.spring_settle(nested_skel, spring_bones=sb_data, gravity_power=2.0)
+        settle(aniso_skel, chains=[["A", "B"]], stiffness_force=0.0, gravity_power=1.0)

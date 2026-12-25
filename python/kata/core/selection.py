@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import fnmatch
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -106,6 +107,14 @@ def did_you_mean(name: str, known: Iterable[str]) -> str:
     """The end of a message about an unknown name: names close to it, or nothing."""
     close = difflib.get_close_matches(name, list(known), n=3)
     return f"; did you mean {' or '.join(map(repr, close))}?" if close else ""
+
+
+def names_like(patterns: str | Iterable[str], known: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The names that any of `patterns` stands for (`tail*.L`), and the patterns that stand for none."""
+    given = [patterns] if isinstance(patterns, str) else list(patterns)
+    names = list(known)
+    found = {pattern: fnmatch.filter(names, pattern) for pattern in given}
+    return [name for name in names if any(name in row for row in found.values())], [p for p in given if not found[p]]
 
 
 def _unknown_region(geometry: Geometry, name: str) -> str:

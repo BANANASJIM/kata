@@ -11,7 +11,6 @@ from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
-from kata.kernels import spring as spring_kernel
 
 MODULI = {"solid": ("soft_moduli_pa", "mu_pa", "kappa_pa"), "membrane": ("soft_moduli_n_m", "tension_n_m", "area_n_m")}
 _BARY_ZERO_EPS = 1e-7
@@ -1193,85 +1192,78 @@ def _unwrap_mapping(raw: Data | Mapping[str, Any], label: str) -> dict[str, Any]
 
 
 @register(id="spring_settle")
-def spring_settle(  # noqa: PLR0913
+def spring_settle(
     skeleton: Skeleton,
     *,
-    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]] | None = None,
-    spring_bones: Data | Mapping[str, Any] | None = None,
-    colliders: Data | Mapping[str, Any] | None = None,
-    stiffness_force: float | Sequence[float] | None = None,
-    drag_force: float | Sequence[float] | None = None,
-    gravity_power: float | Sequence[float] | None = None,
-    gravity_dir: Sequence[float] | None = None,
-    hit_radius: float | Sequence[float] | None = None,
-    center: str | None = None,
+    spring_bones: Data | Mapping[str, Any],
     dt: float = 1.0 / 60.0,
     max_steps: int = 240,
     tolerance_m: float = 1e-5,
 ) -> tuple[Skeleton, dict[str, Any]]:
-    """Settle spring bone chains deterministically under gravity, stiffness, drag, and colliders.
+    """Let the springs of a posed skeleton come to rest: how hair, ribbons or a skirt hang in a pose that is held.
 
-    Accepts either `chains` (from `rig.cluster_chains`) plus optional `colliders` (from `rig.fit_colliders`),
-    or a full `VRMC_springBone` 1.0 `spring_bones` `Data`/mapping (e.g. from `rig.spring_bones`, with optional
-    extra `colliders` merged and attached to its springs). When using `chains`, omitted chain parameters default
-    to `stiffness_force=1.0`, `drag_force=0.4`, `gravity_power=0.5`, `gravity_dir=(0.0, -1.0, 0.0)`, and
-    `hit_radius=0.02`; each scalar parameter also accepts a `(root, tip)` linear gradient pair or a per-joint
-    sequence matching chain length, and optional `center` names the `VRMC_springBone` reference-frame joint.
-    Passing per-chain override kwargs alongside `spring_bones` raises `ValueError`. Solves damped Verlet/PBD
-    equilibrium with exact bone-length preservation and bit-identical determinism, returning the posed `Skeleton`
-    and a convergence receipt (`converged`, `iterations`, `max_displacement_m`, `collider_contacts`).
+    Turn the head or the body with `rig.pose_skeleton` first. `spring_bones` are those of `rig.spring_bones`, which are
+    also what is exported. `spring_swing` shows the same while it still moves. See the result with
+    `kata.render(kata.posed(character, skeleton), camera)`. `skin.strand_trial` measures what gets into the body.
 
-    >>> from kata.algorithms.rig import append_chains
+    Keeps the length of every bone and gives the same result each time. The report has `converged`,
+    `max_displacement_m`, `displacement_m` for each spring, and `collider_contacts`.
+
+    >>> from kata.algorithms.rig import append_chains, spring_bones
     >>> s = append_chains(chains=[[("root", [0, 1, 0]), ("c0", [0, 1, 0]), ("c1", [0.1, 1, 0])]])
-    >>> posed, report = spring_settle(s, chains=[["c0", "c1"]], stiffness_force=0.0, gravity_power=1.0)
+    >>> springs, _ = spring_bones(chains=[["c0", "c1"]], stiffness_force=0.0, gravity_power=1.0)
+    >>> posed, report = spring_settle(s, spring_bones=springs)
     >>> report["converged"], report["chains"]
     (True, 1)
     """
-    if chains is None and spring_bones is None:
-        msg = "provide either chains or spring_bones"
-        raise ValueError(msg)
-    if chains is not None and spring_bones is not None:
-        msg = "provide only one of chains or spring_bones"
-        raise ValueError(msg)
-    if spring_bones is not None:
-        overrides = [
-            name
-            for name, val in (
-                ("stiffness_force", stiffness_force),
-                ("drag_force", drag_force),
-                ("gravity_power", gravity_power),
-                ("gravity_dir", gravity_dir),
-                ("hit_radius", hit_radius),
-                ("center", center),
-            )
-            if val is not None
-        ]
-        if overrides:
-            msg = (
-                f"{', '.join(overrides)} cannot be set when using spring_bones; "
-                "specify per-joint spring settings inside spring_bones or pass chains instead"
-            )
-            raise ValueError(msg)
     if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
         msg = f"max_steps must be an integer >= 1, got {max_steps!r}"
         raise ValueError(msg)
-
-    sb = spring_kernel.merge_spring_bones(
-        chains=chains,
-        base_spring_bones=None if spring_bones is None else _unwrap_mapping(spring_bones, "spring_bones"),
-        colliders=None if colliders is None else _unwrap_mapping(colliders, "colliders"),
-        stiffness_force=1.0 if stiffness_force is None else stiffness_force,
-        drag_force=0.4 if drag_force is None else drag_force,
-        gravity_power=0.5 if gravity_power is None else gravity_power,
-        gravity_dir=(0.0, -1.0, 0.0) if gravity_dir is None else gravity_dir,
-        hit_radius=0.02 if hit_radius is None else hit_radius,
-        center=center,
-    )
-
     spec = {"dt": float(dt), "max_steps": int(max_steps), "tolerance_m": float(tolerance_m)}
-    settled_rig, report = native.spring_settle(packing.from_skeleton(skeleton), sb, spec)
-    updated = Skeleton(
-        skeleton.names,
-        dict(skeleton.joint) | {key: settled_rig[field] for key, field in packing.JOINT_FIELDS.items()},
+    settled, report = native.spring_settle(
+        packing.from_skeleton(skeleton), _unwrap_mapping(spring_bones, "spring_bones"), spec
     )
-    return updated, report
+    return _moved(skeleton, settled), report
+
+
+def _moved(skeleton: Skeleton, rig: Mapping[str, Any]) -> Skeleton:
+    return Skeleton(
+        skeleton.names, dict(skeleton.joint) | {key: rig[field] for key, field in packing.JOINT_FIELDS.items()}
+    )
+
+
+@register(id="spring_swing")
+def spring_swing(  # noqa: PLR0913
+    start: Skeleton,
+    end: Skeleton,
+    *,
+    spring_bones: Data | Mapping[str, Any],
+    over_s: float = 0.3,
+    at_s: float | None = None,
+    dt: float = 1.0 / 60.0,
+) -> tuple[Skeleton, dict[str, Any]]:
+    """One moment of a motion with its springs swinging behind: hair in the middle of a quick turn of the head.
+
+    The body goes from the pose `start` to `end` in `over_s` seconds, slow at both ends and by the shorter way.
+    The skeleton returned is `at_s` seconds after the start: by default when the body stops, later while the hair
+    still swings on. Look at a few of them, since what tears or cuts into the body on the way is not to be seen in the
+    settled pose. The springs start at rest where `start` has them.
+
+    The report has `lag_m`, how far each spring is from where it would be without swinging.
+
+    >>> from kata.algorithms.rig import append_chains, pose_skeleton, spring_bones
+    >>> s = append_chains(chains=[[("root", [0, 1, 0]), ("c0", [0, 1, 0]), ("c1", [0.1, 1, 0])]])
+    >>> springs, _ = spring_bones(chains={"lock": ["c0", "c1"]})
+    >>> turned = pose_skeleton(s, turns={"root": {"axis": [0, 1, 0], "degrees": 60}})
+    >>> _, report = spring_swing(s, turned, spring_bones=springs, over_s=0.2)
+    >>> report["lag_m"]["lock"] > 0.01
+    True
+    """
+    spec = {"dt": float(dt), "over_s": float(over_s), "at_s": float(over_s if at_s is None else at_s)}
+    swung, report = native.spring_swing(
+        packing.from_skeleton(start),
+        packing.from_skeleton(end),
+        _unwrap_mapping(spring_bones, "spring_bones"),
+        spec,
+    )
+    return _moved(end, swung), report

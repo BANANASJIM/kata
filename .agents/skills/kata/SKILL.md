@@ -36,6 +36,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right, each curve paired with a line of the cage -> read its warnings, render the drawing of `surface.subd_measure` -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a `subd_fit` step with it and `reach_m` |
 | Put pieces together and export | `piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot (`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest and its materials apart -> `rig.attach_joints` into the slot `skeleton` -> `rig.pose_rigid(..., rest=its skeleton)` moves each part in its own slot, `skin.transfer_weights` for parts without weights -> `kata.export_vrm(c, meta=...)`: read `report['exported']` and `report['warnings']`, settle what they ask with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |
 | Hair, pleats or ribbons on a shape | named lines from root to tip -> `surface.surface_loft` -> `surface.surface_grid_curves` with `strips` (which lines each covers, where its tip lands) and `body` -> `hair.hair_cards`; to change the shape later, `revise` a line |
+| Make strands move | join the cards with `mesh.combine` -> `rig.cluster_chains(..., chains={'tail.L': {'strands': 'tail*.L'}, 'back': {'strands': 'back*', 'count': 5, 'start': 0.3}})` into the slots `skeleton` and `chains`; strands it does not name stay -> `skin.bind_chains(..., chains=kata.Live('chains'))` -> `rig.fit_colliders(body, ..., clear=kata.Live('chains'))` -> `rig.spring_bones(..., strands=...)` into the slot `spring_bones` -> `skin.strand_trial(..., head=..., body=...)` tries poses and tells what gets into the body; read `Character.warnings` and the sides and strands in the report of the chains -> look at `kata.render(kata.posed(c, skeleton), camera)` with the skeleton of `rig.pose_skeleton` -> `simulate.spring_settle`, or of `simulate.spring_swing` in the middle of a quick turn |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
 | Find the cage points of a row | `kata.render(values, camera, look={'cage': slot})` numbers them: number n is `cage.point['id'][n]` -> `topology.trace_loop` |
 | Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or `border=[line, line]` for the faces inside -> give the name in place of IDs: `topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)`. Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, `surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, `points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`; not by `connect`, `simulate`, `garment`, `body` or `mesh.set_landmarks`, and in the settings of `subd_*` only as the `start` of a curve |
@@ -70,6 +71,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `kata.export_mtlx` | `export_mtlx(target: 'Character \| Mapping[str, Value]', *, image_files: 'Mapping[str, str] \| None' = None) -> 'tuple[dict[str, str], dict[str, Any]]'` | Export materials from a character or value mapping to standard `open_pbr_surface` `.mtlx` XML. |
 | `kata.export_usd` | `export_usd(target: 'Character \| Mapping[str, Value]', *, path: 'str \| Path \| None' = None, format: "Literal['usd', 'usda', 'usdc', 'usdz'] \| None" = None, image_files: 'Mapping[str, str] \| None' = None, include_non_deliver: 'bool' = False) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report. |
 | `kata.map_for_export` | `map_for_export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1']") -> 'tuple[dict[str, Value], dict[str, Any]]'` | What an export would hold, for `kata.render`: the parts and skeleton, with materials as it shows them. |
+| `kata.posed` | `posed(target: 'Character \| Mapping[str, Value]', skeleton: 'Skeleton', *, pose: 'Data \| None' = None) -> 'dict[str, Value]'` | The values with every part that has weights moved to a posed skeleton, for `kata.render`. |
 | `kata.spec` | `spec(id: 'str \| Algorithm \| Asset \| None' = None, version: 'int \| None' = None, *, library: 'Library \| None' = None, module: 'str \| None' = None, search: 'str \| None' = None, input_type: 'str \| None' = None, summary: 'bool' = False) -> 'Any'` | Inspect one algorithm, query, API function/method, shared recipe, `'api'`, or filter the built-in catalog. |
 | `kata.note` | `note(text: 'str', *, detail: 'str \| None' = None, images: 'Sequence[str \| Path] \| None' = None, ask: 'bool' = False, done: 'bool' = False) -> 'None'` | Mark the current model on the timeline, optionally attaching images or asking for review. |
 | `kata.read_image` | `read_image(path: 'str \| Path', *, colorspace: 'ImageColorspace' = 'srgb') -> 'Image'` | Read an image file (8-bit/16-bit PNG, JPEG, BMP, or TGA) into an `Image` value. |
@@ -292,7 +294,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | --- | --- | --- |
 | `append_chains` | step | Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt. |
 | `attach_joints` | step | Hang the joints another skeleton has below `joint` under the same joint here, as they stand relative to it. |
-| `cluster_chains` | step | Cluster directed edge polylines into disjoint VRM-1.0-compliant joint chains under `parent`. |
+| `cluster_chains` | step | Give the strands that shall move chains of joints below `parent`: locks of hair, a pony tail, ribbons, a skirt. |
 | `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. |
 | `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |
 | `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. |
@@ -302,7 +304,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | `retarget` | step | Merge weights onto the nearest mapped ancestor and replace the skin palette. |
 | `rig_pose` | step | Sample two-axis coupling grids and apply their glide constraints. |
 | `rig_refit` | step | Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot. |
-| `spring_bones` | step | Build or merge a `VRMC_springBone` 1.0 `Data` value from chains and optional colliders. |
+| `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. |
 | `twist_chain` | step | Add evenly spaced twist joints from `parent` to its child joint, and the drivers that share out the child's roll. |
 | `world_matrices` | query | Return model matrices in joint order. |
 
@@ -358,7 +360,8 @@ Solving for where soft bodies rest. Import via `from kata.algorithms.simulate im
 | `soft_state` | step | Bundle named results from `soft_solve` into one `start` value for a later solve. |
 | `soft_volumes` | step | Bundle named `Volume` `Data` values into one `volumes` input for `soft_solve`. |
 | `soften` | step | Make a geometry a soft body: store its material, and its shape now as the rest shape if it has none. |
-| `spring_settle` | step | Settle spring bone chains deterministically under gravity, stiffness, drag, and colliders. |
+| `spring_settle` | step | Let the springs of a posed skeleton come to rest: how hair, ribbons or a skirt hang in a pose that is held. |
+| `spring_swing` | step | One moment of a motion with its springs swinging behind: hair in the middle of a quick turn of the head. |
 
 ### `kata.algorithms.skin`
 
@@ -366,7 +369,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `bind_chains` | step | Bind vertices smoothly across multiple joint chains with capsule-segment Gaussian falloff and root blending. |
+| `bind_chains` | step | Bind strands to the chains of joints that move them: hair, ribbons, a skirt, a tail. |
 | `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. |
 | `closest_points` | query | Closest place on a surface for each point: where it is, how far, and on which side of the surface the point lies. |
 | `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. |
@@ -379,6 +382,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 | `skin_report` | query | Measure point errors, stretch, surface gradients and bending against a reference. |
 | `skin_sample` | step | Pair solver or posed point IDs and positions with named skin transforms. |
 | `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. |
+| `strand_trial` | step | Try the springs in a few poses and tell which strands get into the body, in which pose and how deep. |
 | `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. |
 
 ### `kata.algorithms.source`

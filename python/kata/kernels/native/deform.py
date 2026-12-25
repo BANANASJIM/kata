@@ -298,6 +298,17 @@ def spring_settle(
     return _rig(settled), report
 
 
+def spring_swing(
+    start: Mapping[str, Any],
+    rig: Mapping[str, Any],
+    spring_bones: Mapping[str, Any],
+    spec: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The pose on the way from `start` to `rig`, with the springs swinging behind."""
+    swung, report = _kata.kernel_spring_swing(_skeleton(start), _skeleton(rig), spring_bones, spec)
+    return _rig(swung), report
+
+
 def transfer_morphs(  # noqa: PLR0913
     source_positions: ArrayLike,
     target_positions: ArrayLike,
