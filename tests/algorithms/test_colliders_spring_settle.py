@@ -311,7 +311,7 @@ def _build_proxy_curtain_and_strands() -> tuple[Geometry, Data, Geometry, Geomet
     cage_geom, _ = surface.surface_shell(curtain_quad, thickness_m=0.025)
     cage_vol, _ = volume.tet_mesh(cage_geom)
 
-    guides, _ = surface.surface_grid_curves(curtain_quad, mode="grid", count=4, steps=5)
+    guides, _ = surface.surface_grid_curves(curtain_quad, strips=4, steps=5)
     cage_z_mid = float(cage_geom.point["position"][:, 2].mean())
     guides = guides.replace(
         point={

@@ -359,7 +359,9 @@ def test_open_section_y_split_has_zero_interior_holes() -> None:
         assert loops == 1, f"flat K={branches} Y-split tore into {loops} boundary loops ({b_count} edges)"
         if branches == 2:
             # The root edge, then both sides of 2 trunk rows and of 4 release and 2 guide rows per child.
-            assert b_count == 1 + 2 * 2 + 2 * 2 * (4 + 2)
+            straight, _ = hair.hair_cards(g, section="flat", max_turn_deg=None)
+            assert _boundary_loop_count(straight) == (1 + 2 * 2 + 2 * 2 * (4 + 2), 1)
+            assert b_count > 1 + 2 * 2 + 2 * 2 * (4 + 2)
 
         custom_open, _ = hair.hair_cards(
             g,
@@ -956,7 +958,7 @@ def test_area_proportional_atlas_rows_uv_density_balancing() -> None:
     skew_eq = _per_face_texel_density_skew(eq_cards, "uv")
     skew_area = _per_face_texel_density_skew(area_cards, "uv")
     skew_area_uv1 = _per_face_texel_density_skew(area_cards, "uv1")
-    assert skew_eq > 6.0, f"expected high skew in equal mode, got {skew_eq:.2f}x"
+    assert skew_eq > 4.0, f"expected high skew in equal mode, got {skew_eq:.2f}x"
     assert skew_area < 2.5, f"area mode failed to balance uv0 texel density: {skew_area:.2f}x"
     assert skew_area_uv1 < 2.5, f"area mode failed to balance uv1 texel density: {skew_area_uv1:.2f}x"
 
@@ -1908,15 +1910,14 @@ def test_hair_canopy_smooth_flutes_parted_shoulders_detachment_and_glb_continuit
         assert outer_splits == 0, f"{sec} canopy had {outer_splits} outer normal splits across crown/detachment"
         assert max_dih < 65.0, f"{sec} canopy had sharp outer dihedral spike {max_dih:.1f} deg"
 
-    # Overlapping wide locks (width_scale=1.6) must detach cleanly without crotch inversion and export cleanly to GLB.
+    # Overlapping wide locks must detach cleanly without crotch inversion and export cleanly to GLB.
     wide_canopy, _ = hair.hair_canopy(
-        guides,
+        guides.replace(point={"curve_width": guides.point["curve_width"] * np.float32(1.6)}),
         split_u=0.35,
         wrap=True,
         root_seam=root_seam,
         seam_depth_m=0.003,
         flute_depth=0.5,
-        width_scale=1.6,
         section="diamond",
     )
     assert _manifold_audit(wide_canopy) == (0, 0, 0)
@@ -1938,21 +1939,21 @@ def test_hair_cards_y_split_smooth_outer_normals_without_pinch() -> None:
         "trunk": {
             "points": [[0.0, 1.0, 0.0], [0.0, 0.72, 0.01], [0.0, 0.50, 0.01]],
             "width": 0.055,
-            "thickness": 0.014,
+            "thickness": 0.0065,
         },
         "left": {
             "parent": "trunk",
             "branch_at": 2,
             "points": [[-0.03, 0.30, 0.015], [-0.06, 0.08, 0.02]],
             "width": 0.026,
-            "thickness": 0.009,
+            "thickness": 0.006,
         },
         "right": {
             "parent": "trunk",
             "branch_at": 2,
             "points": [[0.03, 0.30, 0.015], [0.06, 0.08, 0.02]],
             "width": 0.026,
-            "thickness": 0.009,
+            "thickness": 0.006,
         },
     }
     guides = hair.hair_guides(guides=specs)

@@ -7,7 +7,7 @@
 //!   `tufted_fiedler` (automatic fallback on non-manifold components or when no anchor
 //!   surface is given) with level-set persistence pruning;
 //! - Open-sheet fallback: wide open sheet components are emitted untouched into
-//!   a fallback proxy shell mesh for downstream `surface_grid_curves(mode="stripes")`.
+//!   a fallback proxy shell mesh for downstream `surface_grid_curves`.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 

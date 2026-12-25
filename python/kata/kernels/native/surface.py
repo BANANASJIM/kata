@@ -235,8 +235,10 @@ def surface_trace_guides(
     return _mesh(part), report
 
 
-def surface_grid_curves(surface: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    part, report = _kata.kernel_surface_grid_curves(_part(surface), spec)
+def surface_grid_curves(
+    surface: Mesh, spec: Mapping[str, Any], *, body: Mesh | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_surface_grid_curves(_part(surface), spec, body=None if body is None else _part(body))
     return _mesh(part), report
 
 

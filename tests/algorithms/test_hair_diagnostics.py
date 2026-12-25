@@ -213,7 +213,7 @@ def test_former_defects_are_gone() -> None:
     assert all(zone["inverted_faces"] == 0 for zone in short_seam["diagnostics"]["zones"])
 
     _, _, forked = hair_fixtures.sweep("f5")
-    # A child's own 26 x 10 mm crescent already folds by 24.5 degrees between two strips.
+    # A child's own 26 x 7 mm crescent already folds by 24.5 degrees between two strips.
     assert forked["forks"][0]["max_fold_deg"]["value"] < _zone(forked, "body")["max_fold_deg"]["value"]
     # The last trunk interval is 60 mm long; the longest edge is a diagonal of it.
     assert 0.060 < forked["forks"][0]["stitch_span_m"] < 0.0625
@@ -252,14 +252,14 @@ def test_steps_and_turns_of_a_known_guide() -> None:
     """Measure a taper from 40 to 20 mm width and a right-angle bend, whose steps follow by hand."""
     points = [[0.0, 1.0, 0.0], [0.0, 0.9, 0.0], [0.0, 0.8, 0.0]]
     taper = {"points": points, "normal": [0.0, 0.0, 1.0], "width": [0.04, 0.02, 0.02], "thickness": 0.01}
-    _, report = hair.hair_cards(hair.hair_guides(guides={"taper": taper}))
+    _, report = hair.hair_cards(hair.hair_guides(guides={"taper": taper}), tip_width=1.0, max_turn_deg=None)
     step = report["diagnostics"]["max_lateral_step_m"]
     assert step["value"] == pytest.approx(0.01, abs=1e-7)
     assert (step["strand"], step["station"], step["curve_u"]) == (0, 0, 0.0)
     assert report["diagnostics"]["max_normal_step_m"]["value"] == pytest.approx(0.0, abs=1e-7)
 
     bend = {"points": [[0.0, 1.0, 0.0], [0.0, 0.9, 0.0], [0.1, 0.9, 0.0]], "normal": [0.0, 0.0, 1.0]}
-    _, report = hair.hair_cards(hair.hair_guides(guides={"bend": bend}))
+    _, report = hair.hair_cards(hair.hair_guides(guides={"bend": bend}), max_turn_deg=None)
     turn = report["diagnostics"]["max_segment_turn_deg"]
     assert turn["value"] == pytest.approx(90.0, abs=1e-4)
     assert (turn["station"], turn["curve_u"]) == (1, pytest.approx(0.5))

@@ -9,8 +9,10 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 
-def hair_cards(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    part, report = _kata.kernel_hair_cards(_part(curves), spec)
+def hair_cards(
+    curves: Mesh, spec: Mapping[str, Any], *, body: Mesh | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_hair_cards(_part(curves), spec, body=None if body is None else _part(body))
     return _mesh(part), report
 
 

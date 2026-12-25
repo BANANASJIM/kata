@@ -1,14 +1,15 @@
 //! Strand-by-strand card sweep.
 
-use kata_lib::curve::CurveGraph;
 use kata_model::Mesh;
 
 use crate::builder::split_cap_v_ranges;
 use crate::diag::measure;
+use crate::findings::warnings;
 use crate::report::CardsReport;
 use crate::section::TipMode;
 use crate::spec::CardsSpec;
 use crate::sweep::{BranchState, SweepContext, SweepTotals, alloc_strip_groups, sweep_segment};
+use crate::taper::guides;
 use crate::uv::bands::CleftBand;
 
 /// Sweeps directed-tree edge-curve `Geometry` IR into anime hair cards.
@@ -16,10 +17,12 @@ use crate::uv::bands::CleftBand;
 /// Supports closed 6-8-vert cross-sections, crease-split ridge normals, manifold `out_degree >= 2`
 /// Y-splits, clean anime tips, dual UV0/UV1 (`single_row`, `atlas_rows`, `shared_slots`), `tangent`,
 /// `flow`, `curve_u`, `curve_index`, `region/outer`, `region/inner`, and `morph/*` propagation.
+///
+/// With `body`, the report warns of strands that run under its skin.
 #[allow(clippy::similar_names)]
-pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), String> {
+pub fn cards(curves: &Mesh, spec: &CardsSpec, body: Option<&Mesh>) -> Result<(Mesh, CardsReport), String> {
     let resolved = spec.resolve()?;
-    let graph = CurveGraph::from_mesh(curves)?;
+    let graph = guides(curves, spec, resolved.tip_mode, |_| 0.0)?;
     let ctx = SweepContext::new(&graph, spec, resolved);
     let root_segs = ctx.root_segments();
     let (uv_slots, phys_aspects) = ctx.uv_slots(&root_segs);
@@ -65,6 +68,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();
     let measured = measure(&ctx, &builder, 0, totals.forks.len());
+    let warnings = warnings(&ctx, &root_segs, &builder, &measured, spec.max_turn_deg, body)?;
     let mesh = builder.build()?;
     let polygons = mesh.polygon_count();
 
@@ -83,6 +87,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec) -> Result<(Mesh, CardsReport), Str
         min_uv_width_px_at_1k,
         min_uv1_width_px_at_1k,
         max_aspect_distortion,
+        warnings,
         forks: totals.measured_forks(&measured),
         diagnostics: measured.sweep,
     };

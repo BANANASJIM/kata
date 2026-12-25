@@ -33,7 +33,7 @@ pub fn child_slots(ctx: &SweepContext<'_>, children: &[usize], junction: DVec3, 
 
     let widths: Vec<f64> = ordered
         .iter()
-        .map(|&(segment, _)| (f64::from(ctx.graph.widths[first_vertex(segment)]) * ctx.spec.width_scale).max(1e-4))
+        .map(|&(segment, _)| f64::from(ctx.graph.widths[first_vertex(segment)]).max(1e-4))
         .collect();
     let total: f64 = widths.iter().sum();
     let mut start = 0.0;

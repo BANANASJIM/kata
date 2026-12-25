@@ -8,7 +8,7 @@ use kata_model::{Attribute, Carry, Level, Mesh, Morph, Values};
 
 use crate::diag::{Event, FaceTag};
 use crate::report::Zone;
-use crate::section::{SectionProfile, TipMode};
+use crate::section::{CHISEL_HEIGHT, CHISEL_WIDTH, SectionProfile, TipMode};
 
 const MIN_VEC_SQ: f64 = 1e-20;
 
@@ -721,8 +721,8 @@ impl CardBuilder {
             }
             TipMode::QuadChisel => {
                 // Narrow sharp chisel blade at tip, capped with all-quad closure on closed sections.
-                let chisel_hw = (hw * 0.14).max(1e-4);
-                let chisel_hth = (hth * 0.18).max(1e-4);
+                let chisel_hw = (hw * CHISEL_WIDTH).max(1e-4);
+                let chisel_hth = (hth * CHISEL_HEIGHT).max(1e-4);
                 let tip_ring = self.emit_ring(
                     section, tip_center, s_tip, r_tip, chisel_hw, chisel_hth, v_tip, tip_morphs,
                 );

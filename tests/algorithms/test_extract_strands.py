@@ -264,10 +264,9 @@ def test_wide_open_sheet_fallback_and_stripes_handoff() -> None:
     assert fallback_shell.whole.get("deliver") is False
     assert len(fallback_shell.face["size"]) > 0
 
-    # Feed the emitted fallback shell straight into PR-H1's surface_grid_curves(mode="stripes")!
+    # Feed the emitted fallback shell straight into PR-H1's surface_grid_curves!
     stripe_curves, stripe_rep = surface.surface_grid_curves(
         fallback_shell,
-        mode="stripes",
         spacing_m=0.05,
         steps=8,
         root_point=[0.0, 0.25, 0.11],

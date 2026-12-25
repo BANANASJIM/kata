@@ -41,7 +41,7 @@ impl Fixture {
     pub fn sweep_with(&self, overrides: &Value) -> (Mesh, Value) {
         match &self.sweep {
             Sweep::Cards(spec) => {
-                let (mesh, report) = cards(&self.guides, &replaced(spec, overrides)).expect(self.name);
+                let (mesh, report) = cards(&self.guides, &replaced(spec, overrides), None).expect(self.name);
                 (mesh, json!(report))
             }
             Sweep::Canopy(spec, seam) => {
@@ -170,7 +170,7 @@ fn fork(lateral: &[f64], bend_deg: f64, twist_deg: f64) -> Mesh {
     }
     let twists: Vec<f32> = (0..4).map(|i| to_f32(twist_deg * f64::from(i) / 3.0)).collect();
     let mut curves = Curves::default();
-    curves.push(None, &trunk, 0.05, 0.012, &twists);
+    curves.push(None, &trunk, 0.05, 0.00852, &twists);
     let (down, normal, turn) = (heading(bend_deg), outward(bend_deg), twist_deg.to_radians());
     let across = DVec3::X * turn.cos() + normal * turn.sin();
     let out = normal * turn.cos() - DVec3::X * turn.sin();
@@ -182,7 +182,7 @@ fn fork(lateral: &[f64], bend_deg: f64, twist_deg: f64) -> Mesh {
                 (position + offset, normal)
             })
             .collect();
-        curves.push(Some(3), &child, 0.026, 0.010, &[to_f32(twist_deg); 3]);
+        curves.push(Some(3), &child, 0.026, 0.0071, &[to_f32(twist_deg); 3]);
     }
     curves.mesh()
 }
@@ -219,14 +219,14 @@ fn forked(name: &'static str, guides: Mesh) -> Fixture {
 /// F1 with guides so fine that their own facets do not show in a step.
 #[must_use]
 pub fn smooth_f1() -> Fixture {
-    let guides = sampled_banks(&BANK_AZIMUTHS, 12.0, &[0.012; 10], 4 * SCALP_POINTS);
+    let guides = sampled_banks(&BANK_AZIMUTHS, 12.0, &[0.00852; 10], 4 * SCALP_POINTS);
     parted("smooth_f1", guides, seam(0.02, 5), &json!({}))
 }
 
 /// F1 to F7, then F1 again with an arched custom section.
 #[must_use]
 pub fn all() -> Vec<Fixture> {
-    let even = [0.012_f32; 10];
+    let even = [0.00852_f32; 10];
     let mut thick_strand = even;
     thick_strand[7] *= 2.0;
     let staggered = [0.5, 0.392, 0.346, 0.346, 0.016].repeat(2);

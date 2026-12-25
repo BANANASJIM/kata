@@ -626,15 +626,16 @@ pub(super) fn kernel_surface_trace_guides<'py>(
     Ok((Part(mesh), to_python(py, &report)?))
 }
 
-#[pyfunction]
+#[pyfunction(signature = (surface, spec, *, body = None))]
 pub(super) fn kernel_surface_grid_curves<'py>(
     py: Python<'py>,
     surface: Geometry,
     spec: &Bound<'py, PyAny>,
+    body: Option<Geometry>,
 ) -> PyResult<Edit<'py>> {
     let spec: GridCurvesSpec = from_python(spec, "spec")?;
     let (mesh, report) = py
-        .detach(|| surface_curves::surface_grid_curves(&surface.0, &spec))
+        .detach(|| surface_curves::surface_grid_curves(&surface.0, &spec, body.as_ref().map(|body| &body.0)))
         .map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
