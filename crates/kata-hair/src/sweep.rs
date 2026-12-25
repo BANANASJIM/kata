@@ -9,6 +9,7 @@ use kata_lib::curve::{CurveGraph, Segment};
 use crate::builder::{
     CardBuilder, DiscreteIntSource, collect_discrete_int_columns, read_curve_root_uv, subset_discrete_ints,
 };
+use crate::cut::{Outline, capped, draw_back};
 use crate::diag::{Event, Measurement};
 use crate::fork::{Trunk, emit_fork};
 use crate::report::{ForkRecord, Zone};
@@ -165,6 +166,12 @@ impl<'a> SweepContext<'a> {
         self.tips.get(self.segments[seg_idx].vertices.last()?).copied()
     }
 
+    /// The outline of a strand's end where the strand gives one.
+    pub fn cut_of(&self, seg_idx: usize) -> Option<Outline> {
+        let last = *self.segments[seg_idx].vertices.last()?;
+        self.tips.contains_key(&last).then(|| self.graph.cut(last)).flatten()
+    }
+
     /// Whether any end below a segment is closed by a cap.
     pub fn has_capped_end(&self, seg_idx: usize) -> bool {
         let own = self.tip_of(seg_idx).is_some_and(|tip| tip != TipMode::WeldedPoint);
@@ -308,8 +315,9 @@ pub fn sweep_segment(
     state: &BranchState,
     clefts: &mut CleftBand,
     totals: &mut SweepTotals,
-) {
+) -> Result<(), String> {
     let seg = &ctx.segments[seg_idx];
+    let cut = ctx.cut_of(seg_idx);
     let frames = &ctx.seg_frames[seg_idx];
     let children = &ctx.children_of_seg[seg_idx];
     let has_children = !children.is_empty();
@@ -405,6 +413,10 @@ pub fn sweep_segment(
         span_edge_idx.push(seg.edge_indices[i - 1]);
     }
 
+    if let Some(cut) = &cut {
+        draw_back(builder, &ctx.section, &rings, cut)?;
+    }
+
     builder.set_zone(Zone::Body, None);
     for (pair, &span_edge) in rings.windows(2).zip(&span_edge_idx) {
         let (a, b) = (&pair[0], &pair[1]);
@@ -440,7 +452,7 @@ pub fn sweep_segment(
         let (branches, record) = emit_fork(ctx, builder, &trunk, children, clefts);
         totals.forks.push(record);
         for (child, child_state) in branches {
-            sweep_segment(ctx, builder, child, &child_state, clefts, totals);
+            sweep_segment(ctx, builder, child, &child_state, clefts, totals)?;
         }
     } else {
         let vl = seg.vertices[n - 1];
@@ -449,8 +461,9 @@ pub fn sweep_segment(
         let (tl, rl, sl) = rotated_frame(frames[n - 1], ctx.graph.twists[vl]);
         if tip == TipMode::BluntCap {
             if ctx.section.closed {
+                let section = cut.as_ref().map(|_| capped(&ctx.section));
                 builder.cap_closed_ring(
-                    &ctx.section,
+                    section.as_ref().unwrap_or(&ctx.section),
                     &last_ring.points,
                     state.u0_range,
                     state.v0_range,
@@ -490,4 +503,5 @@ pub fn sweep_segment(
             );
         }
     }
+    Ok(())
 }

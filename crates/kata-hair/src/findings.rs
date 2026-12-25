@@ -8,8 +8,9 @@ use kata_lib::signed_surface::SignedSurface;
 use kata_model::Mesh;
 
 use crate::builder::CardBuilder;
+use crate::cover::check;
 use crate::diag::Measurement;
-use crate::report::Zone;
+use crate::report::{CoverReport, Zone};
 use crate::sweep::SweepContext;
 
 /// Depth below the body's skin that still counts as lying on it.
@@ -19,7 +20,7 @@ const COARSE: f64 = 3.0;
 /// Depth below it that counts for the edge of a card, which hugs the body closer than its middle.
 const RIM_M: f64 = 1e-3;
 /// Up to this many strands with the same trouble are told one by one; of more, only the worst, and the names of the first.
-const APART: usize = 3;
+pub const APART: usize = 3;
 const LISTED: usize = 12;
 /// Distance at which a line down a card is held against the body.
 const STEP_M: f64 = 2e-3;
@@ -68,16 +69,23 @@ pub fn coarse(
         .collect()
 }
 
-/// Strands that fold over themselves or bend too tightly for their rings, and strands that run under the skin of
-/// `body`. Strands may cross each other: layered hair does.
+/// What the hair is held against: strands run over `body` and under `cover`, another layer of hair.
+#[derive(Clone, Copy, Default)]
+pub struct Around<'a> {
+    pub body: Option<&'a Mesh>,
+    pub cover: Option<&'a Mesh>,
+}
+
+/// Strands that fold over themselves or bend too tightly for their rings, strands that run under the skin of the body
+/// and strands that lie outside the layer over them. Strands may cross each other: layered hair does.
 pub fn warnings(
     ctx: &SweepContext<'_>,
     strands: &[usize],
     builder: &CardBuilder,
     measured: &Measurement,
     max_turn_deg: Option<f64>,
-    body: Option<&Mesh>,
-) -> Result<Vec<String>, String> {
+    around: Around<'_>,
+) -> Result<(Vec<String>, Option<CoverReport>), String> {
     let names = strand_names(ctx, strands);
     let name = |strand: i32| usize::try_from(strand).map_or("strand", |i| names[i].as_str());
     let folded = &measured.folded;
@@ -92,16 +100,21 @@ pub fn warnings(
         })
         .collect();
     out.extend(coarse(ctx, strands, measured, max_turn_deg));
-    let Some(body) = body else {
-        return Ok(out);
-    };
-    let skin = SignedSurface::from_region(body, None)?.surface;
     let section = &ctx.section;
     let middle = (0..section.right_edge)
         .find(|&j| section.lateral(j + 1) >= 0.0)
         .unwrap_or(0);
     let [left, right] = [section.lateral(middle), section.lateral(middle + 1)];
     let middles = lines(builder, middle, -left / (right - left));
+    let covered = around.cover.map(|cover| check(cover, &middles, name)).transpose()?;
+    let covered = covered.map(|(report, told)| {
+        out.extend(told);
+        report
+    });
+    let Some(body) = around.body else {
+        return Ok((out, covered));
+    };
+    let skin = SignedSurface::from_region(body, None)?.surface;
     let rims = [lines(builder, 0, 0.0), lines(builder, section.right_edge - 1, 1.0)];
     let mut whole = Vec::new();
     let mut under: [Vec<(&str, Buried)>; 2] = Default::default();
@@ -162,11 +175,11 @@ pub fn warnings(
             }));
         }
     }
-    Ok(out)
+    Ok((out, covered))
 }
 
 /// Names of strands in one phrase.
-fn listed(names: &[&str]) -> String {
+pub fn listed(names: &[&str]) -> String {
     let short: Vec<&str> = names
         .iter()
         .map(|name| name.trim_start_matches("strand "))
@@ -188,10 +201,10 @@ struct Buried {
 }
 
 /// Where a line goes back under the skin, once it is out of it or past the parameter `from`.
-fn buried(skin: &SignedSurface, line: &[(DVec3, f64)], from: Option<f64>) -> Option<Buried> {
+fn buried(skin: &SignedSurface, line: &[Spot], from: Option<f64>) -> Option<Buried> {
     let below: Vec<(f64, f64)> = line
         .iter()
-        .filter_map(|&(point, u)| skin.signed_clearance(point).map(|(height, _, _)| (-height, u)))
+        .filter_map(|spot| skin.signed_clearance(spot.at).map(|(height, _, _)| (-height, spot.u)))
         .collect();
     let out = |&(depth, u): &(f64, f64)| from.map_or(depth <= SKIN_M, |from| u >= from);
     let out_at = below.iter().position(out);
@@ -203,44 +216,62 @@ fn buried(skin: &SignedSurface, line: &[(DVec3, f64)], from: Option<f64>) -> Opt
     })
 }
 
+/// A point of a line down the outer wall of a strand.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    pub at: DVec3,
+    /// Its curve parameter.
+    pub u: f64,
+    /// Where the wall looks.
+    pub out: DVec3,
+}
+
+pub type Line = Vec<Spot>;
+
 /// The same line with a point at least every [`STEP_M`], since a card may cross the body between two of its rings.
-fn filled(line: &[(DVec3, f64)]) -> Vec<(DVec3, f64)> {
-    let mut out: Vec<(DVec3, f64)> = line.first().copied().into_iter().collect();
+fn filled(line: &[Spot]) -> Line {
+    let mut out: Line = line.first().copied().into_iter().collect();
     for pair in line.windows(2) {
-        let [(from, u), (to, v)] = [pair[0], pair[1]];
-        let steps = (from.distance(to) / STEP_M).ceil().max(1.0);
+        let [from, to] = [pair[0], pair[1]];
+        let steps = (from.at.distance(to.at) / STEP_M).ceil().max(1.0);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         for k in 1..=(steps as u32) {
             let t = f64::from(k) / steps;
-            out.push((from.lerp(to, t), (v - u).mul_add(t, u)));
+            out.push(Spot {
+                at: from.at.lerp(to.at, t),
+                u: (to.u - from.u).mul_add(t, from.u),
+                out: from.out.lerp(to.out, t),
+            });
         }
     }
     out
 }
 
-/// Points down the outer wall of every strand with their curve parameters, root to tip: `share` of the way from column
-/// `strip` of the section to the next.
-fn lines(builder: &CardBuilder, strip: usize, share: f64) -> BTreeMap<i32, Vec<(DVec3, f64)>> {
-    let mut lines: BTreeMap<i32, Vec<(DVec3, f64)>> = BTreeMap::new();
+/// Points down the outer wall of every strand, root to tip: `share` of the way from column `strip` of the section to the
+/// next.
+fn lines(builder: &CardBuilder, strip: usize, share: f64) -> BTreeMap<i32, Line> {
+    let mut lines: BTreeMap<i32, Line> = BTreeMap::new();
     for face in builder.faces() {
         if !face.is_outer || face.tag.column as usize != strip || !matches!(face.tag.zone, Zone::Body | Zone::Tip) {
             continue;
         }
         // Strips run [a_j, b_j, b_j+1, a_j+1] from one ring to the next, or [a_j, apex, a_j+1] to the tip.
         let points: Vec<u64> = face.corners.iter().map(|corner| corner.point_id).collect();
+        let [first, second, last] = [0, 1, points.len() - 1].map(|k| builder.point(points[k]));
+        let out = (second - first).cross(last - first).normalize_or_zero();
         for (a, b) in [
             (points[0], points[points.len() - 1]),
             (points[1], points[points.len() - 2]),
         ] {
-            let place = builder.point(a).lerp(builder.point(b), share);
-            lines
-                .entry(face.strand_index)
-                .or_default()
-                .push((place, f64::from(builder.point_u(a))));
+            lines.entry(face.strand_index).or_default().push(Spot {
+                at: builder.point(a).lerp(builder.point(b), share),
+                u: f64::from(builder.point_u(a)),
+                out,
+            });
         }
     }
     for line in lines.values_mut() {
-        line.sort_by(|a, b| a.1.total_cmp(&b.1));
+        line.sort_by(|a, b| a.u.total_cmp(&b.u));
         *line = filled(line);
     }
     lines

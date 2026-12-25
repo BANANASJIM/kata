@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import difflib
 import re
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
 from kata.kernels.mesh.topology import TRIANGLE
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable
 
     from numpy.typing import NDArray
 
@@ -82,6 +84,113 @@ def swap_side_name(name: str) -> str:
     return _SIDE_TOKEN.sub(lambda match: _SIDE_SWAP[match.group(0)], name)
 
 
+def need_sides(names: Iterable[str]) -> None:
+    """Refuse names of which none says a side, for then there is nothing to mirror."""
+    if all(swap_side_name(name) == name for name in names):
+        message = f"mirror: no name says a side, such as ear.L, so there is nothing to mirror: {', '.join(names)}"
+        raise ValueError(message)
+
+
+class Sides(NamedTuple):
+    """What was made of items that are written for one side: the items of both, and where each comes from.
+
+    `mirrored` are the names of plain mirror images, `own` what the others that follow a mirror image give themselves,
+    and `left_out` the names that None stands for.
+    """
+
+    items: dict[str, dict[str, Any]]
+    mirrored: list[str]
+    own: dict[str, list[str]]
+    left_out: list[str]
+
+    def report(self) -> dict[str, Any]:
+        """Where the items come from, as a step tells it."""
+        return {"mirrored": self.mirrored, "own": self.own, "left_out": self.left_out}
+
+    def told(self, error: ValueError) -> ValueError:
+        """The error with a word on the items in it that nobody wrote."""
+        text = str(error)
+        made = [name for name in self.mirrored if name in text]
+        notes = [f"{name!r} is the mirror image of {swap_side_name(name)!r}" for name in made]
+        return ValueError(f"{text} ({'; '.join(notes)})") if notes else error
+
+
+def _is_left(name: str) -> bool:
+    found = _SIDE_TOKEN.search(name)
+    return found is not None and found.group(0).lower().startswith("l")
+
+
+def _over(image: Mapping[str, Any], own: Mapping[str, Any], *, inside: bool) -> dict[str, Any]:
+    """A mirror image with what the item gives itself, where None is the usual value.
+
+    With `inside`, a mapping changes only its own keys.
+    """
+    out = dict(image)
+    for key, value in own.items():
+        given = out.get(key)
+        out[key] = {**given, **value} if inside and isinstance(given, Mapping) and isinstance(value, Mapping) else value
+    return {key: value for key, value in out.items() if value is not None}
+
+
+def _nothing_to_follow(name: str, names: Iterable[str], what: str) -> ValueError:
+    made = [swap_side_name(other) for other in names if name not in {other, swap_side_name(other)}]
+    near = difflib.get_close_matches(name, made, n=1)
+    meant = f"; did you mean {near[0]!r}?" if near else ""
+    return ValueError(f"{name!r} {what}, and there is no {swap_side_name(name)!r} that it could follow{meant}")
+
+
+def both_sides(
+    items: Mapping[str, Mapping[str, Any] | None],
+    key: str,
+    flip: Callable[[Mapping[str, Any], str], dict[str, Any]],
+) -> Sides:
+    """Named items with those of the other side. `flip` makes the mirror image of an item, given the item and its name.
+
+    The right one follows the left one: it is the mirror image but for the keys it gives itself. If only the right one
+    has `key`, which says where an item is, the left one follows. None leaves a side out.
+    """
+    if unread := unread_sides(items):
+        message = f"mirror: cannot tell the side of {unread[0]!r}; write it like ear.L or ear_L"
+        raise ValueError(message)
+    made = Sides({}, [], {}, [])
+    middle = {name: item for name, item in items.items() if swap_side_name(name) == name}
+    made.items.update(one_by_one(middle, key).items)
+    for name, item in items.items():
+        if name in middle:
+            continue
+        other = swap_side_name(name)
+        pair = items.get(other)
+        has_place, pair_has = (each is not None and each.get(key) is not None for each in (item, pair))
+        if item is None:
+            if other not in items:
+                raise _nothing_to_follow(name, items, "is None, which leaves out a mirror image")
+            made.left_out.append(name)
+        elif has_place and (_is_left(name) or not pair_has):
+            made.items[name] = _over({}, item, inside=False)
+            if other not in items:
+                made.items[other] = flip(made.items[name], name)
+                made.mirrored.append(other)
+        elif pair is not None and pair_has:
+            made.items[name] = _over(flip(_over({}, pair, inside=False), other), item, inside=not has_place)
+            made.own[name] = sorted(item)
+        else:
+            raise _nothing_to_follow(name, items, f"gives no `{key}`")
+    return made
+
+
+def one_by_one(items: Mapping[str, Mapping[str, Any] | None], key: str) -> Sides:
+    """Named items as they are, each of which has to give `key`."""
+    for name, item in items.items():
+        if item is None or item.get(key) is None:
+            other = swap_side_name(name)
+            message = f"{name!r} is None, which leaves out a mirror image, and it has none"
+            message = message if item is None else f"{name!r} gives no `{key}`"
+            if other in items and other != name:
+                message += f"; with mirror=True it would follow {other!r}"
+            raise ValueError(message)
+    return Sides({name: _over({}, item or {}, inside=False) for name, item in items.items()}, [], {}, [])
+
+
 def _reflect_tangent(array: NDArray[Any], col: int, *, uv_mode: str) -> NDArray[Any]:
     reflected = array.copy()
     if uv_mode == "flip":
@@ -96,6 +205,16 @@ def _reflect_tangent(array: NDArray[Any], col: int, *, uv_mode: str) -> NDArray[
     return reflected
 
 
+def _turned_outlines(array: NDArray[Any]) -> NDArray[Any]:
+    """Outlines of ends from their other side: pairs of a share of the width and one of the length, 0 past the last."""
+    pairs = array.reshape(len(array), -1, 2)
+    count = np.count_nonzero(pairs[..., 1] > 0, axis=1)[:, None]
+    column = np.arange(pairs.shape[1])
+    turned = np.take_along_axis(pairs, np.where(column < count, count - 1 - column, column)[..., None], axis=1)
+    turned[..., 0] = np.where(column < count, 1 - turned[..., 0], turned[..., 0])
+    return np.asarray(turned.reshape(array.shape))
+
+
 def _mirror_points(point_table: Mapping[str, Any], col: int, *, uv_mode: str) -> dict[str, Any]:
     point: dict[str, Any] = {}
     for name, array in point_table.items():
@@ -107,6 +226,8 @@ def _mirror_points(point_table: Mapping[str, Any], col: int, *, uv_mode: str) ->
             point[name] = reflected
         elif name in _MIRROR_POINT_PSEUDOSCALARS:
             point[name] = -array
+        elif name == "curve_cut":
+            point[name] = _turned_outlines(array)
     return point
 
 

@@ -53,6 +53,9 @@ pub struct Strip {
     /// Share of its width that is left at its tip.
     #[serde(default)]
     pub tip_width: Option<f64>,
+    /// Outline of its end: shares of its width from left to right as seen from outside, and of its length.
+    #[serde(default)]
+    pub cut: Option<Vec<[f64; 2]>>,
 }
 
 /// Share of a strip above which it keeps to the surface by default. It leaves its lines from the root on.
@@ -122,16 +125,25 @@ struct Course {
     bend_from: Option<f64>,
     taper_from: Option<f64>,
     tip_width: Option<f64>,
+    cut: Option<Vec<[f64; 2]>>,
 }
 
 impl Course {
     fn new(name: &str, strip: &Strip, sheet: &Sheet) -> Result<Self, String> {
         let number = |place: &Place| sheet.number(place).map_err(|e| format!("strip {name}: {e}"));
-        let [a, b] = [number(&strip.across[0])?, number(&strip.across[1])?];
-        let tip = match &strip.tip {
+        let [a, mut b] = [number(&strip.across[0])?, number(&strip.across[1])?];
+        if sheet.is_closed() && b <= a {
+            b += sheet.span;
+        }
+        let middle = f64::midpoint(a, b);
+        let mut tip = match &strip.tip {
             Some((place, length)) => [number(place)?, *length],
-            None => [f64::midpoint(a, b), 1.0],
+            None => [middle, 1.0],
         };
+        if sheet.is_closed() {
+            // Around a closed surface a line has a number for every turn. The tip lies on the near one.
+            tip[0] = sheet.span.mul_add(((middle - tip[0]) / sheet.span).round(), tip[0]);
+        }
         let curl_deg = strip.curl_deg.angles();
         let root = strip.root.unwrap_or(0.0);
         let bend_from = strip.bend_from.unwrap_or(0.0);
@@ -188,6 +200,7 @@ impl Course {
             bend_from: strip.bend_from,
             taper_from: strip.taper_from,
             tip_width: strip.tip_width,
+            cut: strip.cut.clone(),
         })
     }
 
@@ -454,6 +467,7 @@ pub fn cut(
                     bend_from: None,
                     taper_from: None,
                     tip_width: None,
+                    cut: None,
                 })
                 .collect()
         }
@@ -482,6 +496,7 @@ pub fn cut(
         report.warnings.extend(fine.warnings(&strip.name));
         let (mut chain, length_m) = fine.chain(&strip.name, named, layer);
         (chain.taper_from, chain.tip_width) = (strip.taper_from, strip.tip_width);
+        chain.cut.clone_from(&strip.cut);
         let width_m = fine.widths.iter().copied().fold(0.0, f64::max);
         report
             .strips

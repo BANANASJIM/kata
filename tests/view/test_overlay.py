@@ -685,3 +685,76 @@ def test_grid_needs_a_plane_to_lie_in() -> None:
     kata.render({**values, "cage": _bump()}, camera, look={"cage": "cage"})
     with pytest.raises(TypeError, match="True or False"):
         kata.render(values, look={"grid": 5})
+
+
+def _locks() -> kata.Geometry:
+    """Three panels side by side, 0.03 m wide each, that are named apart and together."""
+    corners = [
+        [x + dx, y, 0] for x in (-0.05, -0.015, 0.02) for dx, y in ((0, -0.02), (0.03, -0.02), (0.03, 0.02), (0, 0.02))
+    ]
+    each = np.eye(3, dtype=bool)
+    names = {"a.L": each[0], "m": each[1], "a.R": each[2], "every": each.any(axis=0)}
+    # Cards have two walls, which are no names of locks, however small.
+    names |= {"outer": each[0], "inner": each[1]}
+    panels = kata.Geometry.polygons(corners, list(range(12)), 4)
+    return panels.replace(face={f"region/{name}": rows for name, rows in names.items()})
+
+
+FRONT = kata.orbit_camera([0, 0, 0], azimuth_deg=0, height_m=0.12)
+
+
+def test_names_stand_on_their_pieces(drawn: list[_Drawn]) -> None:
+    values = {"hair": _locks(), "wall": _panel(0.05, -0.01)}
+    picture = kata.render(values, FRONT, look={**CLAY, "names": "hair"}, size=(480, 480))
+    # A glyph is about 6 px wide, so the middle of the text is the middle of the piece.
+    middles = {text: (x + 3 * len(text), y) for text, x, y in drawn[0].texts("cage0") if ":" not in text}
+    assert set(middles) == {"a.L", "m", "a.R"}, "the smallest region says most, not the one that holds them all"
+    for name, x in {"a.L": -0.035, "m": 0, "a.R": 0.035}.items():
+        np.testing.assert_allclose(middles[name], (240 + x * 4000, 240), atol=8)
+    assert picture.report.value["defaults"][-1] == "hair: 3 of 3 names here"
+
+
+def test_names_say_how_many_had_no_room(drawn: list[_Drawn]) -> None:
+    far = kata.orbit_camera([0, 0, 0], azimuth_deg=0, height_m=2)
+    picture = kata.render({"hair": _locks()}, far, look={**CLAY, "names": "hair"}, size=(240, 240))
+    written = [text for text, _, _ in drawn[0].texts("cage0") if ":" not in text]
+    without = 3 - len(written)
+    assert without > 0
+    assert picture.report.value["defaults"][-1].endswith(f"{without} without room, zoom in or leave some out with only")
+
+
+@pytest.mark.parametrize(
+    ("look", "seen", "wall"),
+    [
+        ({"only": ["hair:a.*"]}, [True, False, True], False),
+        ({"only": ["hair:a.L", "wall"]}, [True, False, False], True),
+        ({"only": ["hair", "hair:a.L"]}, [True, True, True], False),
+        ({"hide": ["hair:m"]}, [True, False, True], True),
+        ({"hide": "hair:m"}, [True, False, True], True),
+        ({"only": "hair:a.L"}, [True, False, False], False),
+        ({"hide": ["hair:a.L", "wall", "hair:m"]}, [False, False, True], False),
+    ],
+)
+def test_only_and_hide_take_pieces_of_a_part(look: dict[str, Any], seen: list[bool], *, wall: bool) -> None:
+    values = {"hair": _locks(), "wall": _panel(0.05, -0.01)}
+    picture = kata.render(values, FRONT, look={**CLAY, **look}, size=(240, 240))
+    hits = [picture.pick(x, 120) for x in (50, 120, 190)]
+    assert [hit and hit["slot"] for hit in hits] == ["hair" if here else "wall" if wall else None for here in seen]
+
+
+def test_a_piece_that_is_not_there_is_named_with_those_that_are_like_it() -> None:
+    with pytest.raises(ValueError, match=r"'hair:a\.l'.*did you mean 'a\.[LR]'"):
+        kata.render({"hair": _locks()}, FRONT, look={"only": ["hair:a.l"]}, size=(32, 32))
+    with pytest.raises(ValueError, match="no such part; parts: hair"):
+        kata.render({"hair": _locks()}, FRONT, look={"hide": ["hat:m"]}, size=(32, 32))
+
+
+def test_the_names_of_curves_show_too(drawn: list[_Drawn]) -> None:
+    points = [[-0.03, -0.04, 0], [-0.03, 0.04, 0], [0.03, -0.04, 0], [0.03, 0.04, 0]]
+    curves = kata.Geometry(
+        point={"id": list(range(4)), "position": points, "curve_width": [0.02] * 4},
+        edge={"point": [[0, 1], [2, 3]], "region/left": [True, False], "region/right": [False, True]},
+    )
+    kata.render({"lines": curves}, FRONT, look={**CLAY, "names": "lines"}, size=(240, 240))
+    places = {text: x for text, x, _ in drawn[0].texts("cage0") if ":" not in text}
+    assert places["left"] < 120 < places["right"]

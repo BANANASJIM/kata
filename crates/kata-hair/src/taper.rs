@@ -78,6 +78,7 @@ pub fn guides(curves: &Mesh, spec: &CardsSpec, tip: TipShape, held: impl Fn(usiz
     let mut graph = CurveGraph::from_mesh(smooth.as_ref().map_or(curves, |(mesh, _)| mesh))?;
     let taper = Taper {
         tip,
+        asked_width: spec.tip_width,
         from,
         asked: spec.tip_width.is_some() || spec.taper_from.is_some(),
     };
@@ -88,6 +89,8 @@ pub fn guides(curves: &Mesh, spec: &CardsSpec, tip: TipShape, held: impl Fn(usiz
 struct Taper {
     tip: TipShape,
     from: f64,
+    /// Share of the width that the author asked for at every tip.
+    asked_width: Option<f64>,
     /// Whether the author asked for it, so that it also narrows widths given point by point.
     asked: bool,
 }
@@ -118,7 +121,15 @@ impl Taper {
                 .fold([f32::MAX, 0.0], |[low, high], w| [low.min(w), high.max(w)]);
             let own_from = graph.given(TAPER_FROM, last);
             let own_left = graph.given(TIP_WIDTH, last);
-            let TipShape { mode, left } = own_left.map_or(self.tip, |left| self.tip.with(left));
+            let own = own_left.map_or(self.tip, |left| self.tip.with(left));
+            // An outline says how the end narrows, so the card runs down to it as wide as it is.
+            let TipShape { mode, left } = match graph.cut(last) {
+                Some(_) => TipShape {
+                    mode: TipMode::BluntCap,
+                    left: own_left.or(self.asked_width).unwrap_or(1.0),
+                },
+                None => own,
+            };
             tips.insert(last, mode);
             if left >= 1.0 {
                 if own_from.is_some() {

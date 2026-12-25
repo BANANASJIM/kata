@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::{Attribute, Carry, Level, Mesh, Morph, Values};
 
@@ -257,6 +257,18 @@ impl CardBuilder {
     pub fn point(&self, id: u64) -> DVec3 {
         #[allow(clippy::cast_possible_truncation)]
         self.points[id as usize]
+    }
+
+    /// Moves a point to another place of its strand, `t` of the way from one ring to the next, each given by a point.
+    ///
+    /// It keeps the parameter of its own ring, by which the points of a ring are known later, as when bones are bound.
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn reseat(&mut self, id: u64, place: DVec3, rings: [u64; 2], t: f64) {
+        self.points[id as usize] = place;
+        for deltas in &mut self.morph_deltas {
+            let [a, b] = rings.map(|ring| Vec3::from(deltas[ring as usize]));
+            deltas[id as usize] = a.lerp(b, t as f32).to_array();
+        }
     }
 
     /// Marks subsequently allocated points as part of ring `station` of their strand.

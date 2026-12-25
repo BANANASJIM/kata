@@ -11,17 +11,21 @@ from numpy.typing import NDArray
 from kata.core import packing
 from kata.core.algorithm import register
 from kata.core.value import Geometry
-from kata.kernels import native
+from kata.kernels import native, strands
+from kata.kernels.mesh import mirror as mesh_mirror
 
 _MIN_POINTS = 2
 _POINTS_NDIM = 2
 _VEC3_DIM = 3
 _NORM_EPS = 1e-9
 _AXIS_DOT_LIMIT = 0.9
+_MIRROR_X = (-1.0, 1.0, 1.0)
+# A mirrored guide nearer to the middle than this share of its width lies on the one it is made from.
+_ON_ITSELF = 0.25
 _DEFAULT_WIDTH_M = 0.02
 _THICKNESS_OF_WIDTH = 0.25
 _GUIDE_SPEC_KEYS = frozenset(
-    {"points", "parent", "branch_at", "width", "thickness", "twist", "normal", "taper_from", "tip_width"}
+    {"points", "parent", "branch_at", "width", "thickness", "twist", "normal", "taper_from", "tip_width", "cut"}
 )
 
 
@@ -40,13 +44,21 @@ def _own_share(name: str, key: str, spec: Mapping[str, Any]) -> float:
     return 1 + share
 
 
+def _cut_column(cuts: Sequence[Any], counts: Sequence[int]) -> dict[str, NDArray[np.float32]]:
+    """The outlines of the ends as their column holds them, 0 where there are no more corners."""
+    if all(cut is None for cut in cuts):
+        return {}
+    rows = np.zeros((len(cuts), 2 * strands.CUT_CORNERS), dtype=np.float32)
+    for row, cut in zip(rows, cuts, strict=True):
+        if cut is not None:
+            row[: 2 * len(cut)] = np.ravel(cut)
+    return {"curve_cut": np.repeat(rows, counts, axis=0)}
+
+
 def _validate_guide_spec_keys(name: str, spec: Mapping[str, Any]) -> None:
     if not isinstance(spec, Mapping):
         message = f"{name}: guide spec must be a mapping, got {type(spec).__name__}"
         raise TypeError(message)
-    if "points" not in spec:
-        message = f"{name}: guide spec is missing required key 'points'"
-        raise ValueError(message)
     unknown = sorted(set(spec.keys()) - _GUIDE_SPEC_KEYS)
     if unknown:
         allowed = sorted(_GUIDE_SPEC_KEYS)
@@ -335,13 +347,29 @@ def _resolve_junction_vertex(name: str, spec: Mapping[str, Any], guide_vertices:
     return parent_verts[branch_at]
 
 
+def _mirrored_guide(spec: Mapping[str, Any], _name: str) -> dict[str, Any]:
+    out = {**spec, "points": np.asarray(spec["points"], dtype=np.float64) * _MIRROR_X}
+    if spec.get("normal") is not None:
+        out["normal"] = np.asarray(spec["normal"], dtype=np.float64) * _MIRROR_X
+    if "twist" in spec:
+        out["twist"] = -np.asarray(spec["twist"], dtype=np.float64)
+    if spec.get("cut") is not None:
+        out["cut"] = strands.turned(spec["cut"])
+    if spec.get("parent") is not None:
+        out["parent"] = mesh_mirror.swap_side_name(str(spec["parent"]))
+    return out
+
+
 @register(id="hair_guides")
-def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
+def hair_guides(*, guides: Mapping[str, Mapping[str, Any] | None], mirror: bool = False) -> Geometry:
     """Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks.
 
     Each named guide specifies `points` (at least 2 for roots, or 1+ when branching from `parent` at
     `branch_at`), optional `width`, `thickness` (default a quarter of the width), `twist` (degrees), and `normal`
     (outward reference normal). `taper_from` and `tip_width` are those of `hair_cards` for this guide alone.
+    `cut` is the outline of its end from left to right as seen from outside. `hair_cards` has a table of the ends.
+    With `mirror=True`, `"lock.L"` makes a `"lock.R"` across x = 0. A `"lock.R"` of your own gives only what is
+    different there, `"points"` as well as any other key, and follows `"lock.L"` in the rest. None leaves it out.
     A few points and one width are enough for `hair_cards`: it runs a smooth curve through the points and narrows the
     lock to its tip. For locks that lie on a shape, use `surface.surface_grid_curves`.
     Outputs standard `curve_width`, `curve_thickness`, `curve_twist`, `curve_normal`, `edge["region/<name>"]`, and
@@ -355,8 +383,30 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
         message = "Give at least one guide"
         raise ValueError(message)
     for name, spec in guides.items():
-        _validate_guide_spec_keys(name, spec)
+        if spec is not None:
+            _validate_guide_spec_keys(name, spec)
+    checked = strands.outlined(guides)
+    if mirror:
+        mesh_mirror.need_sides(guides)
+    made = (
+        mesh_mirror.both_sides(checked, "points", _mirrored_guide)
+        if mirror
+        else mesh_mirror.one_by_one(checked, "points")
+    )
+    for name in made.mirrored:
+        spec = made.items[name]
+        if np.abs(np.asarray(spec["points"])[:, 0]).max() < _ON_ITSELF * np.max(spec.get("width", _DEFAULT_WIDTH_M)):
+            other = mesh_mirror.swap_side_name(name)
+            message = f"{name!r} would lie on {other!r}: a guide in the middle needs no side in its name"
+            raise ValueError(message)
+    try:
+        return _tree(made.items)
+    except ValueError as error:
+        raise made.told(error) from None
 
+
+def _tree(guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
+    """The curves of guides, each with its own points."""
     positions: list[NDArray[np.float32]] = []
     point_ids: list[int] = []
     widths: list[NDArray[np.float32]] = []
@@ -367,6 +417,7 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
     edge_owners: list[str] = []
     guide_vertices: dict[str, list[int]] = {}
     offset = 0
+    cuts = [guides[name].get("cut") for name in _order_guide_specs(guides)]
     tips: dict[str, list[NDArray[np.float32]]] = {
         key: [] for key in _TIP_COLUMNS if any(key in spec for spec in guides.values())
     }
@@ -417,6 +468,7 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
             "curve_twist": np.concatenate(twists),
             "curve_normal": np.concatenate(normals, axis=0),
             **{_TIP_COLUMNS[key]: np.concatenate(column) for key, column in tips.items()},
+            **_cut_column(cuts, [len(points) for points in positions]),
         },
         edge=edge_table,
         whole={"deliver": False},
@@ -432,11 +484,12 @@ def _pack_curves(curves: Geometry) -> dict[str, Any]:
     return packing.from_geometry(curves)
 
 
-@register(id="hair_cards", live=("guides", "body"))
+@register(id="hair_cards", live=("guides", "body", "cover"))
 def hair_cards(  # noqa: PLR0913
     guides: Geometry,
     *,
     body: Geometry | None = None,
+    cover: Geometry | None = None,
     section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
     tip: Literal["welded_point", "quad_chisel", "blunt_cap"] | None = None,
     tip_width: float | None = None,
@@ -459,12 +512,28 @@ def hair_cards(  # noqa: PLR0913
     `max_turn_deg` from one to the next, down to a twentieth of its width apart. `max_turn_deg=None` sweeps straight
     from point to point. `curve_width` and `curve_thickness` are the width and height of the finished card.
 
-    A strand with one width, or cut from a surface with `surface.surface_grid_curves`, narrows from `taper_from` of its
-    length (default 0.5) until `tip_width` of its width is left at the tip, by default nothing. It ends in a point if
-    nothing is left, and flat otherwise. Give `tip` for another end: `"blunt_cap"` keeps the whole width by default, and
-    `"welded_point"` draws whatever is left together in the last ring. Widths that were given point by point are kept,
-    unless `tip_width` or `taper_from` is given. Strands of one call may differ: `taper_from` and `tip_width` of a strip
-    or guide go before what is given here, so `"tip_width": 0` is a point among flat ones.
+    How strands end. `tip_width` and `taper_from` are for all strands here, or for one in its strip or guide, which goes
+    first. `cut` is only for one.
+
+    | End | Write |
+    | --- | --- |
+    | a point | nothing, or `"tip_width": 0` for one among flat ones |
+    | straight, half as wide as the strand | `tip_width=0.5` |
+    | straight, as wide as the strand | `tip="blunt_cap"`, or `"tip_width": 1` for one |
+    | narrow only from 0.8 of the length on (0.5 by default) | `taper_from=0.8` |
+    | aslant | `"cut": [[0, 1], [1, 0.9]]` |
+    | two points with a hollow between them | `"cut": [[0, 1], [0.5, 0.85], [1, 0.97]]` |
+    | three points | `"cut": [[0, 0.96], [0.25, 0.85], [0.5, 1], [0.75, 0.87], [1, 0.93]]` |
+    | narrower and cut | `cut` and a `"tip_width"` above 0 |
+    | a small chisel, or drawn together in the last ring | `tip="quad_chisel"`, `tip="welded_point"` |
+
+    A corner of `cut` is a share of the width, from left to right as seen from outside, and the share of the length down
+    to which the strand goes there. A section takes as many corners as it has points across: 5 in a crescent, 2 if flat.
+    Widths that were given point by point are kept, unless `tip_width` or `taper_from` is given.
+
+    `cover` is the layer of cards that lies over these strands. It changes nothing: `report["warnings"]` then names each
+    strand whose middle lies outside one of its locks, from the root on or where it comes through, and `report["cover"]`
+    counts how many `strands` were held against it, how many run `under` it and how many lie `outside`.
 
     `report["warnings"]` names strands that fold over themselves, strands that bend too tightly for their width to get
     the rings `max_turn_deg` asks for and, given a `body`, strands whose middle or edge runs under its skin
@@ -521,7 +590,8 @@ def hair_cards(  # noqa: PLR0913
         **_release_spec(release_aspect, release_rings),
     }
     skin = None if body is None else packing.surface(body)
-    mesh, report = native.hair_cards(_pack_curves(guides), spec, body=skin)
+    over = None if cover is None else packing.surface(cover)
+    mesh, report = native.hair_cards(_pack_curves(guides), spec, body=skin, cover=over)
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 

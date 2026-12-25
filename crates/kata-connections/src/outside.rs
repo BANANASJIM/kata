@@ -17,6 +17,8 @@ const PLACES: [usize; 2] = [16, 32];
 const ROUND: f64 = 0.005;
 /// Least share of its places' pull by which a side has to win, all in all and of what speaks for either side.
 const CLEAR: [f64; 2] = [0.1, 0.4];
+/// How far towards the body a layer looks, as [`Facing::away_from_body`] has it, if the point it faces away from is wrong.
+const AT_BODY: f64 = -0.5;
 /// Least share of its normals that a layer has in common to face one way.
 const ONE_WAY: f64 = 0.35;
 
@@ -184,10 +186,20 @@ pub fn outside(grid: &QuadGrid, wearer: Wearer<'_>, guess: f64) -> Outside {
     let way_out = "Look whether that is right, or settle it with `away_from`: a point that the layer faces away from, such \
                    as the middle of the head, or of a tail";
     let warning = if wearer.away_from.is_some() {
-        (before.abs() < CLEAR[0] * beside).then(|| {
-            "`away_from` lies beside the layer, neither before it nor behind it, so its outer side is a guess"
-                .to_owned()
-        })
+        if before.abs() < CLEAR[0] * beside {
+            Some(
+                "`away_from` lies beside the layer, neither before it nor behind it, so its outer side is a guess"
+                    .to_owned(),
+            )
+        } else {
+            (lifted * sign < AT_BODY).then(|| {
+                format!(
+                    "the strips face the body, {}, as `away_from` says: the point may lie on the outer side of the layer, \
+                     or not be in metres",
+                    facing.faces
+                )
+            })
+        }
     } else if away.is_some() {
         (!clear).then(|| {
             format!(

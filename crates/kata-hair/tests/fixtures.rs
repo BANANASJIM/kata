@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use glam::DVec3;
-use kata_hair::{CanopySpec, CardsSpec, canopy, cards};
+use kata_hair::{Around, CanopySpec, CardsSpec, canopy, cards};
 use kata_lib::curve::{CurveGraph, to_f32};
 use kata_model::Mesh;
 use serde::Serialize;
@@ -41,7 +41,8 @@ impl Fixture {
     pub fn sweep_with(&self, overrides: &Value) -> (Mesh, Value) {
         match &self.sweep {
             Sweep::Cards(spec) => {
-                let (mesh, report) = cards(&self.guides, &replaced(spec, overrides), None).expect(self.name);
+                let (mesh, report) =
+                    cards(&self.guides, &replaced(spec, overrides), Around::default()).expect(self.name);
                 (mesh, json!(report))
             }
             Sweep::Canopy(spec, seam) => {

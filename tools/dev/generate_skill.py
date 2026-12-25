@@ -174,7 +174,8 @@ def render_skill() -> str:
         (
             "| Hair, pleats or ribbons on a shape | named lines from root to tip -> `surface.surface_loft` -> "
             "`surface.surface_grid_curves` with `strips` (which lines each covers, where its tip lands) and `body` -> "
-            "`hair.hair_cards`; to change the shape later, `revise` a line |"
+            "`hair.hair_cards`, with the layer above as `cover`; write one side (`lock.L`) and give `mirror=True`; see "
+            "which lock is which with `look={'names': slot}`; to change the shape later, `revise` a line |"
         ),
         (
             "| Make strands move | join the cards with `mesh.combine` -> `rig.cluster_chains(..., chains={'tail.L': "

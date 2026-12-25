@@ -138,8 +138,20 @@ pub struct CardsReport {
     pub min_uv1_width_px_at_1k: f64,
     pub max_aspect_distortion: f64,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<CoverReport>,
     pub diagnostics: SweepDiagnostics,
     pub forks: Vec<ForkRecord>,
+}
+
+/// How the strands lie under the layer that is to cover them.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct CoverReport {
+    /// How many were held against it.
+    pub strands: usize,
+    /// How many run under it somewhere, and how many lie outside it somewhere.
+    pub under: usize,
+    pub outside: usize,
 }
 
 /// Report returned by [`canopy`](crate::canopy()).

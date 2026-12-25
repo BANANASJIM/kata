@@ -1,21 +1,28 @@
 use kata_hair::loft::{SheetSpec, sheet};
-use kata_hair::{CanopySpec, CardsSpec, canopy, cards};
+use kata_hair::{Around, CanopySpec, CardsSpec, canopy, cards};
 use pyo3::prelude::*;
 
 use super::super::{Part, to_python};
 use super::{from_python, input};
 
 #[pyfunction]
-#[pyo3(signature = (curves, spec, *, body = None))]
+#[pyo3(signature = (curves, spec, *, body = None, cover = None))]
 pub(super) fn kernel_hair_cards<'py>(
     py: Python<'py>,
     curves: &Part,
     spec: &Bound<'py, PyAny>,
     body: Option<&Part>,
+    cover: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: CardsSpec = from_python(spec, "spec")?;
     let (mesh, report) = py
-        .detach(|| cards(&curves.0, &spec, body.map(|part| &part.0)))
+        .detach(|| {
+            let around = Around {
+                body: body.map(|part| &part.0),
+                cover: cover.map(|part| &part.0),
+            };
+            cards(&curves.0, &spec, around)
+        })
         .map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }

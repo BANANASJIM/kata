@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use glam::DVec3;
-use kata_hair::{CardsSpec, cards};
+use kata_hair::{Around, CardsSpec, cards};
 use kata_lib::curve::CurveGraph;
 use kata_model::Mesh;
 
@@ -117,7 +117,7 @@ fn closed_sections_and_all_tips_are_watertight_manifold() {
                 release_aspect: 1.0,
                 release_rings: 4,
             };
-            let (mesh, rep) = cards(&curves, &spec, None).expect("cards");
+            let (mesh, rep) = cards(&curves, &spec, Around::default()).expect("cards");
             assert!(rep.polygons > 0);
             let (boundary, non_manifold, bad_orient) = manifold_edge_audit(&mesh);
             assert_eq!(boundary, 0, "{sec}/{tip} had {boundary} open boundary edges");
@@ -156,7 +156,7 @@ fn bifurcation_and_trifurcation_are_watertight_manifold() {
                 release_aspect: 1.0,
                 release_rings: 4,
             };
-            let (mesh, rep) = cards(&curves, &spec, None).expect("split cards");
+            let (mesh, rep) = cards(&curves, &spec, Around::default()).expect("split cards");
             assert_eq!(rep.splits, 1);
             let (boundary, non_manifold, bad_orient) = manifold_edge_audit(&mesh);
             assert_eq!(boundary, 0, "K={branches} {sec} had {boundary} open boundary edges");
@@ -220,7 +220,7 @@ fn y_split_and_canopy_preserve_smooth_outer_normals() {
             release_aspect: 1.0,
             release_rings: 4,
         };
-        let (mesh, _) = cards(&curves, &spec, None).expect("y_split cards");
+        let (mesh, _) = cards(&curves, &spec, Around::default()).expect("y_split cards");
         assert_eq!(manifold_edge_audit(&mesh), (0, 0, 0));
         assert_eq!(
             outer_normal_split_count(&mesh),

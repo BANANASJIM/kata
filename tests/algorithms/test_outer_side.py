@@ -466,8 +466,16 @@ def test_a_point_settles_the_outer_side() -> None:
         for point, side in (([0, 0.1, -0.16], 1), ([0, 0.1, -0.03], -1)):
             curves, report = surface.surface_grid_curves(hung(hollow.lines), strips=4, body=body, away_from=point)
             assert np.sign(curves.point["curve_normal"][:, 2]).mean() == side
-            assert report["warnings"] == []
             assert report["outer"]["faces"] == ("front" if side > 0 else "back")
+            if body is None or side < 0:
+                assert report["warnings"] == []
+            else:
+                assert "the strips face the body, front, as `away_from` says" in report["warnings"][0]
+    # Behind the hair instead of in the head, or in millimetres.
+    long = next(case for case in CASES if case.name == "back, 140 degrees round")
+    for behind in ([0, 0.1, -0.5], [0, 100.0, -500.0]):
+        _, report = surface.surface_grid_curves(hung(long.lines), strips=4, body=head(), away_from=behind)
+        assert "or not be in metres" in report["warnings"][0]
     _, report = surface.surface_grid_curves(hung(hollow.lines), strips=4, away_from=[5, 0.1, -0.14])
     assert "`away_from` lies beside the layer" in report["warnings"][0]
     with pytest.raises(ValueError, match="away_from: no effect without `strips`"):

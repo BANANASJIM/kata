@@ -17,7 +17,7 @@ use self::rings::Station;
 use crate::blend::sample_profile;
 use crate::builder::CardBuilder;
 use crate::diag::{Measurement, measure};
-use crate::findings::coarse;
+use crate::findings::{coarse, strand_name};
 use crate::report::{CanopyReport, PartingRecord, SeamRecord};
 use crate::sheet::opening::SeamSchedule;
 use crate::sheet::ring::LobeRing;
@@ -179,7 +179,7 @@ fn sweep_locks(
     handoffs: Vec<DetachedHandoff>,
     clefts: &mut [CleftBand],
     totals: &mut SweepTotals,
-) {
+) -> Result<(), String> {
     let ctx = shell.ctx;
     for handoff in handoffs {
         let strand = &shell.strands[handoff.strand];
@@ -210,8 +210,15 @@ fn sweep_locks(
             &state,
             &mut clefts[handoff.strand],
             totals,
-        );
+        )
+        .map_err(|error| {
+            format!(
+                "{}: {error}",
+                strand_name(ctx.graph, ctx.segments[strand.segment].edge_indices[0], handoff.strand)
+            )
+        })?;
     }
+    Ok(())
 }
 
 /// The seams in authored order, with the extremes measured on their faces.
@@ -423,7 +430,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     }
 
     let mut totals = SweepTotals::new();
-    sweep_locks(&shell, &mut builder, handoffs, &mut cleft_bands, &mut totals);
+    sweep_locks(&shell, &mut builder, handoffs, &mut cleft_bands, &mut totals)?;
 
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();

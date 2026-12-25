@@ -7,6 +7,8 @@ pub mod section;
 mod blend;
 mod canopy;
 mod cards;
+mod cover;
+mod cut;
 mod diag;
 mod findings;
 mod fork;
@@ -20,6 +22,7 @@ mod uv;
 
 pub use canopy::canopy;
 pub use cards::cards;
+pub use findings::Around;
 pub use report::{
     CanopyReport, CardsReport, Extreme, ForkRecord, PartingRecord, SeamRecord, SweepDiagnostics, Zone, ZoneFold,
 };
