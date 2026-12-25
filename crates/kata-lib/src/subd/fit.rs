@@ -4,37 +4,54 @@ mod fair;
 mod hinge;
 mod lines;
 pub use fair::{Smoothing, fair};
-pub use lines::TOLERANCE_M;
-use lines::{Aim, Chain, Line, Site, View};
+use lines::{Aim, HARDEST, Line, Site, Smooth, Start, TOLERANCE, View};
 mod regularize;
 mod report;
+use report::Look;
 mod separation;
+mod twins;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::{DMat3, DVec3};
+use glam::{DMat3, DQuat, DVec3};
 use kata_model::Mesh;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Cage, Row, Surface, apply, double, float,
+    Cage, Edge, Row, Surface, apply, double, float,
     solve::{self, Term},
 };
+use crate::cage::polar_rotation;
 use crate::project::{Projector, gpu::Batch};
+use crate::topology::edge_key;
 pub(super) use regularize::fair_strips;
 use regularize::regularizers;
+use twins::Twins;
 
 const AUTO_GPU_PROBES: usize = 16_384;
 /// A step below this ends a stage.
 const SETTLED_M: f64 = 1e-6;
-/// Steps in which the pulls of curves alone follow the moving surface. Then they hold, or a tight spot could flip one
-/// back and forth forever.
-const TURNS: usize = 5;
-/// Tolerance at which a curve pulls as hard per cage edge as a target pulls per cage face.
-const EVEN_PULL_M: f64 = 5e-4;
+/// The same for curves alone, as a part of the tightest tolerance.
+const SETTLED: f64 = 0.25;
+/// Steps in which places slide along their curves, and pulls without a start turn with the moving surface. Then both
+/// hold, or a tight spot could throw one back and forth forever.
+const TURNS: usize = 12;
+/// Tolerance, as a part of a cage edge, at which a curve pulls as hard per edge as a target pulls per cage face.
+const EVEN_PULL: f64 = 0.15;
+/// Pull along a curve towards the place that belongs there, as a part of the pull onto it.
+const SPACING: f64 = 0.01;
+/// Pull that keeps neighbors on a curve as far apart as on the start, as a part of the first pull onto it. Without it
+/// points of the cage pile up where curves beside this one tug at some of them.
+const EVENLY: f64 = 0.3;
+/// Part of the start that curves have to span, along each axis, to move it as a whole.
+const COVERS: f64 = 0.5;
+/// Rounds of pairing the curves with the start and bringing it to them. Each looks at it from the side it ended on.
+const ROUNDS: usize = 2;
 const REGION_TOLERANCE_M: f64 = 5e-4;
+/// Part of an edge within which a place counts as on the mirror plane.
+const MIDDLE: f64 = 1e-3;
 /// Tolerance of a feature region as a part of the general one.
 const FEATURE: f64 = 0.3;
 
@@ -94,7 +111,7 @@ struct Slide {
     normal: Option<[f64; 3]>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     separate: Option<separation::Separation>,
@@ -107,32 +124,14 @@ pub struct Settings {
     fixed: Vec<usize>,
     slides: Vec<Slide>,
     reach_m: Option<f64>,
+    /// Pull both sides of a cage that is the same on both sides of x = 0 alike.
+    mirror: bool,
+    /// Factor on the size of the start before the pull.
+    size: Option<f64>,
     /// Distance to allow where a curve or region does not say.
     tolerance_m: Option<f64>,
     feature_m: Option<f64>,
-    pub(super) cg_iterations: usize,
     details: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            separate: None,
-            coverage: None,
-            backend: Backend::Auto,
-            stages: None,
-            regions: BTreeMap::new(),
-            feature_regions: BTreeSet::new(),
-            curves: BTreeMap::new(),
-            fixed: Vec::new(),
-            slides: Vec::new(),
-            reach_m: None,
-            tolerance_m: None,
-            feature_m: None,
-            cg_iterations: 1000,
-            details: false,
-        }
-    }
 }
 
 impl Settings {
@@ -152,7 +151,7 @@ impl Settings {
             } else {
                 vec![Stage {
                     level: 2,
-                    iterations: 40,
+                    iterations: 32,
                     bend: 1.,
                     stretch: 0.01,
                     tangent: Stage::default().tangent,
@@ -190,9 +189,20 @@ impl Settings {
         Ok(free)
     }
 
+    /// Whether a part of the cage has to stay where it is.
+    const fn held(&self) -> bool {
+        self.reach_m.is_some() || !self.fixed.is_empty() || !self.slides.is_empty()
+    }
+
     fn validate(&self, cage: &Cage, stages: &[Stage]) -> Result<(), String> {
-        if stages.is_empty() || self.cg_iterations == 0 {
-            return Err("give at least one stage and positive cg_iterations".into());
+        if stages.is_empty() {
+            return Err("give at least one stage".into());
+        }
+        if self.size.is_some_and(|size| size.is_nan() || size <= 0. || self.held()) {
+            return Err(
+                "size must be positive, and it moves the whole start, so give it without reach_m, fixed and slides"
+                    .into(),
+            );
         }
         for s in stages {
             if s.iterations == 0
@@ -232,6 +242,9 @@ struct Patch {
 
 struct Goal<'a> {
     cage: &'a Cage,
+    /// Mean length of an edge of the start, and of the edges at each control.
+    edge: f64,
+    edges: Vec<f64>,
     settings: &'a Settings,
     stages: Vec<Stage>,
     patches: Vec<Patch>,
@@ -239,37 +252,99 @@ struct Goal<'a> {
     /// Empty without a target surface.
     targets: Vec<Projector>,
     lines: Vec<Line<'a>>,
-    /// Lines on a chain of cage edges.
-    chains: BTreeMap<usize, Chain>,
+    /// Edges across which the move may turn: the starts of folds.
+    folds: BTreeSet<Edge>,
+    /// For each control the one on the other side, when both sides are pulled alike.
+    twins: Option<Twins>,
     free: Vec<DMat3>,
+    /// The start as a whole brought to its curves. The pull goes from here.
+    rest: Vec<DVec3>,
+    whole: Whole,
+    /// For each line, how its points move along the curve to meet the curves they cross.
+    pins: Vec<Smooth>,
+}
+
+/// How the start moved as a whole.
+struct Whole {
+    size: f64,
+    turn: DMat3,
+    shift: DVec3,
+    /// Why it kept its place, where it did.
+    kept: Option<&'static str>,
+}
+
+impl Whole {
+    const fn still(why: &'static str) -> Self {
+        Self {
+            size: 1.,
+            turn: DMat3::IDENTITY,
+            shift: DVec3::ZERO,
+            kept: Some(why),
+        }
+    }
+
+    fn apply(&self, p: DVec3) -> DVec3 {
+        self.turn * p * self.size + self.shift
+    }
+
+    /// The turn in degrees.
+    fn angle(&self) -> f64 {
+        let spin = DQuat::from_mat3(&self.turn);
+        2. * spin.xyz().length().atan2(spin.w.abs()).to_degrees()
+    }
 }
 
 impl<'a> Goal<'a> {
     fn new(cage: &'a Cage, target: Option<&Mesh>, settings: &'a Settings) -> Result<Self, String> {
+        if settings.tolerance_m.is_some_and(|m| m.is_nan() || m <= 0.) {
+            return Err("tolerance_m must be positive".into());
+        }
         let stages = settings.schedule(target.is_some());
         settings.validate(cage, &stages)?;
         let lines = settings
             .curves
             .iter()
-            .map(|(name, spec)| Line::new(name, spec, settings.tolerance_m))
+            .map(|(name, spec)| Line::new(name, spec, cage))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut chains = BTreeMap::new();
-        for (i, line) in lines.iter().enumerate() {
-            if let Some(chain) = line.chain(cage)? {
-                chains.insert(i, chain);
-            }
+        let mut folds = BTreeSet::new();
+        for (line, _) in lines.iter().zip(settings.curves.values()).filter(|(_, spec)| spec.fold) {
+            let Start::Chain(chain) = &line.start else {
+                return Err(format!(
+                    "curve {}: a fold runs along cage edges, so its start must be a chain of cage points",
+                    line.name
+                ));
+            };
+            folds.extend(chain.windows(2).map(|e| edge_key(e[0], e[1])));
+        }
+        let twins = settings.mirror.then(|| Twins::new(cage)).transpose()?;
+        let mut free = settings.motion(cage)?;
+        if let Some(twins) = &twins {
+            folds.extend(
+                folds
+                    .clone()
+                    .into_iter()
+                    .map(|(a, b)| edge_key(twins.of(a), twins.of(b))),
+            );
+            twins.share(&mut free);
         }
         let mut goal = Self {
             cage,
+            edge: cage.mean_edge(),
+            edges: cage.edges_at(),
             settings,
             stages,
             patches: Vec::new(),
             owner: Vec::new(),
             targets: Vec::new(),
             lines,
-            chains,
-            free: settings.motion(cage)?,
+            folds,
+            twins,
+            free,
+            rest: cage.positions.clone(),
+            whole: Whole::still("it is compared as it is"),
+            pins: Vec::new(),
         };
+        goal.pins = goal.spread(&goal.sample(1)?);
         if let Some(reach) = settings.reach_m {
             goal.confine(reach)?;
         }
@@ -291,8 +366,25 @@ impl<'a> Goal<'a> {
             return Err("reach_m limits how far curves move the cage; give curves and a positive distance".into());
         }
         let x = &self.cage.positions;
-        let from: Vec<_> = self
-            .sites(&self.sample(1)?, x)?
+        let far = self.distances(&self.sites(&self.sample(1)?, x)?);
+        for (free, d) in self.free.iter_mut().zip(&far) {
+            if *d > reach {
+                *free = DMat3::ZERO;
+            }
+        }
+        if self.free.iter().all(|m| *m == DMat3::ZERO) {
+            return Err(format!(
+                "no cage point is free to move within reach_m {reach}; cage edges are {:.4} m long on average",
+                self.edge
+            ));
+        }
+        Ok(())
+    }
+
+    /// Way over the start from each control to the nearest curve.
+    fn distances(&self, sites: &[Site]) -> Vec<f64> {
+        let x = &self.cage.positions;
+        let mut from: Vec<_> = sites
             .iter()
             .flat_map(|site| {
                 let p = apply(&site.row, x);
@@ -302,19 +394,10 @@ impl<'a> Goal<'a> {
                     .map(move |&(i, _)| (i, x[i].distance(p)))
             })
             .collect();
-        let far = self.cage.distances(&from);
-        for (free, d) in self.free.iter_mut().zip(&far) {
-            if *d > reach {
-                *free = DMat3::ZERO;
-            }
+        if let Some(twins) = &self.twins {
+            from.extend(from.clone().into_iter().map(|(i, d)| (twins.of(i), d)));
         }
-        if self.free.iter().all(|m| *m == DMat3::ZERO) {
-            return Err(format!(
-                "no cage point is free to move within reach_m {reach}; cage edges are {:.4} m long on average",
-                self.cage.mean_edge()
-            ));
-        }
-        Ok(())
+        self.cage.distances(&from)
     }
 
     /// Pair the faces of the cage with the target surface.
@@ -377,7 +460,7 @@ impl<'a> Goal<'a> {
     fn sample(&self, level: u32) -> Result<Grid, String> {
         let surface = self
             .cage
-            .surface(level, self.chains.values().map(|c| c.controls.clone()).collect(), false)?;
+            .surface(level, self.lines.iter().filter_map(Line::cage_chain).collect(), false)?;
         let mut masses = BTreeMap::new();
         if !self.targets.is_empty() {
             let mut count = vec![0; self.cage.faces.len()];
@@ -406,28 +489,218 @@ impl<'a> Goal<'a> {
         Ok(Grid { surface, level, probes })
     }
 
-    fn chain_sites(&self, grid: &Grid, x: &[DVec3]) -> Vec<Site> {
-        self.chains
-            .iter()
-            .zip(&grid.surface.chains)
-            .flat_map(|((&line, chain), samples)| self.lines[line].along(line, chain, samples, &grid.surface, x))
-            .collect()
+    /// Places of the curves on the surface, those without a start at the nearest one with the cage at `near`.
+    fn sites(&self, grid: &Grid, near: &[DVec3]) -> Result<Vec<Site>, String> {
+        let mut out = self.paired(grid)?;
+        self.look_up(grid, near, &mut out, |start| matches!(start, Start::Nearest))?;
+        self.weigh(&mut out);
+        Ok(out)
     }
 
-    /// Find where each curve sits on the surface at `x`. This depends on that curve and `x` only. The solve asks once,
-    /// for the start, so a curve keeps its place whatever another one does.
-    fn sites(&self, grid: &Grid, x: &[DVec3]) -> Result<Vec<Site>, String> {
-        let mut out = self.chain_sites(grid, x);
-        if self.chains.len() < self.lines.len() {
+    /// Say at each site how far the surface may stay from the curve, and so how strongly it is pulled there.
+    fn weigh(&self, sites: &mut [Site]) {
+        let edge = self.edge * self.whole.size;
+        for site in sites {
+            let given = self.lines[site.line].given_m().or(self.settings.tolerance_m);
+            site.tolerance = given.unwrap_or_else(|| self.edge_at(&site.row) * TOLERANCE);
+            site.pull = (EVEN_PULL * edge / site.tolerance).powi(2).min(HARDEST);
+        }
+    }
+
+    /// Add places for the lines with such a start, each at the nearest one with the cage at `x`.
+    fn look_up(&self, grid: &Grid, x: &[DVec3], out: &mut Vec<Site>, such: fn(&Start) -> bool) -> Result<(), String> {
+        if self.lines.iter().any(|line| such(&line.start)) {
             let view = View::new(&grid.surface, x)?;
-            let edge = self.cage.mean_edge();
-            for (i, line) in self.lines.iter().enumerate() {
-                if !self.chains.contains_key(&i) {
-                    out.extend(line.under(i, edge, grid.level, &view)?);
+            for (i, line) in self.lines.iter().enumerate().filter(|(_, line)| such(&line.start)) {
+                // A drawn line is as large as the start, a goal as large as what comes out.
+                let drawn = matches!(line.start, Start::Drawn(..));
+                let edge = if drawn { self.edge } else { self.edge * self.whole.size };
+                out.extend(line.upon(i, edge, grid.level, &view, &self.rest)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Places of the curves that have a line on the start. Each depends on that line only, whatever another one does.
+    fn paired(&self, grid: &Grid) -> Result<Vec<Site>, String> {
+        let mut samples = grid.surface.chains.iter();
+        let mut out = Vec::new();
+        for (i, line) in self.lines.iter().enumerate() {
+            if let Start::Chain(chain) = &line.start {
+                let samples = samples.next().expect("one for each chain");
+                out.extend(line.along(i, chain, samples, &grid.surface, &self.rest, &self.pins[i]));
+            }
+        }
+        self.look_up(grid, &self.cage.positions, &mut out, |start| {
+            matches!(start, Start::Drawn(..))
+        })?;
+        self.weigh(&mut out);
+        Ok(out)
+    }
+
+    /// Where curves without a start look for their places: the start, pulled by the others.
+    fn near(&self, grid: &Grid) -> Result<Vec<DVec3>, String> {
+        let mut near = self.rest.clone();
+        let paired = self.paired(grid)?;
+        if !paired.is_empty() && self.lines.iter().any(|line| matches!(line.start, Start::Nearest)) {
+            self.optimize(None, &self.settings.schedule(false)[0], grid, &paired, &mut near)?;
+        }
+        Ok(near)
+    }
+
+    /// Bring the start as a whole to its curves, so that parts without a curve keep in proportion.
+    fn bring(&mut self) -> Result<(), String> {
+        let grid = self.sample(1)?;
+        for _ in 0..ROUNDS {
+            self.whole = self.place(&self.paired(&grid)?);
+            self.rest = self.cage.positions.iter().map(|&p| self.whole.apply(p)).collect();
+            self.pins = self.spread(&grid);
+        }
+        if let Some(twins) = &self.twins {
+            twins.even(&mut self.rest, &self.free);
+        }
+        Ok(())
+    }
+
+    /// The size, turn and shift that bring the start nearest to its curves.
+    fn place(&self, sites: &[Site]) -> Whole {
+        if self.settings.held() {
+            return Whole::still("fixed, slides or reach_m hold a part of it");
+        }
+        if sites.is_empty() {
+            return Whole::still("no curve says where it lies on the start");
+        }
+        let mut count = vec![0.; self.lines.len()];
+        for site in sites {
+            count[site.line] += site.weight;
+        }
+        let mut pairs = Vec::new();
+        for site in sites {
+            let line = &self.lines[site.line];
+            let (p, q) = (apply(&site.row, &self.cage.positions), line.station(site.home));
+            let weight = line.length() * site.weight / count[site.line];
+            pairs.push((p, q, weight));
+            // A place on x = 0 is its own image and counts once.
+            if self.twins.is_some() && self.beside(p) {
+                pairs.push((twins::flip(p), twins::flip(q), weight));
+            }
+        }
+        let total: f64 = pairs.iter().map(|k| k.2).sum();
+        let from = pairs.iter().map(|k| k.0 * k.2).sum::<DVec3>() / total;
+        let to = pairs.iter().map(|k| k.1 * k.2).sum::<DVec3>() / total;
+        let extent = |points: &mut dyn Iterator<Item = DVec3>| {
+            let ends = points.fold([DVec3::INFINITY, DVec3::NEG_INFINITY], |e, p| {
+                [e[0].min(p), e[1].max(p)]
+            });
+            (ends[1] - ends[0]).to_array()
+        };
+        let whole = extent(&mut self.cage.positions.iter().copied());
+        let spanned = extent(&mut pairs.iter().map(|k| k.0));
+        let kept = if !self.targets.is_empty() {
+            Some("a target shows its size and place")
+        } else if spanned.iter().zip(whole).any(|(part, whole)| *part < COVERS * whole) {
+            Some("the curves only cover a part of it")
+        } else {
+            None
+        };
+        if kept.is_some() {
+            let size = self.settings.size.unwrap_or(1.);
+            return Whole {
+                size,
+                turn: DMat3::IDENTITY,
+                shift: from * (1. - size),
+                kept,
+            };
+        }
+        let outer = |q: DVec3, p: DVec3| DMat3::from_cols(q * p.x, q * p.y, q * p.z);
+        let across = pairs
+            .iter()
+            .map(|k| outer(k.1 - to, k.0 - from) * k.2)
+            .fold(DMat3::ZERO, |a, b| a + b);
+        let turn = polar_rotation(across);
+        let spread: f64 = pairs.iter().map(|k| k.2 * (k.0 - from).length_squared()).sum();
+        let alike: f64 = pairs.iter().map(|k| k.2 * (turn * (k.0 - from)).dot(k.1 - to)).sum();
+        let size = self.settings.size.unwrap_or(alike / spread);
+        Whole {
+            size,
+            turn,
+            shift: to - turn * from * size,
+            kept,
+        }
+    }
+
+    /// Whether a place on the start lies beside the plane x = 0.
+    fn beside(&self, p: DVec3) -> bool {
+        p.x.abs() > self.edge * MIDDLE
+    }
+
+    /// Mean length of the cage edges around a place, on the start as a whole brought to its curves.
+    fn edge_at(&self, row: &Row) -> f64 {
+        let weight: f64 = row.iter().map(|k| k.1).sum();
+        row.iter().map(|&(i, w)| w * self.edges[i]).sum::<f64>() / weight * self.whole.size
+    }
+
+    /// How the points of each chain move along its curve. Where two chains cross, both curves have the place where they
+    /// meet, and the points between such places are spread as on the start.
+    fn spread(&self, grid: &Grid) -> Vec<Smooth> {
+        let chains: Vec<_> = self.lines.iter().map(Line::cage_chain).collect();
+        let mut samples = grid.surface.chains.iter();
+        let mut base = Vec::new();
+        for (line, chain) in self.lines.iter().zip(&chains) {
+            base.push(chain.as_ref().map_or_else(Vec::new, |chain| {
+                let samples = samples.next().expect("one for each chain");
+                let places: Vec<_> = samples
+                    .iter()
+                    .map(|&k| apply(&grid.surface.rows[k], &self.rest))
+                    .collect();
+                let stride = (samples.len() - 1) / (chain.len() - 1);
+                line.spread(&places).into_iter().step_by(stride).collect()
+            }));
+        }
+        let mut users = BTreeMap::<usize, Vec<(usize, usize)>>::new();
+        for (i, chain) in chains.iter().enumerate() {
+            let chain = chain.as_deref().unwrap_or_default();
+            // A loop has its first point twice.
+            let count = if self.lines[i].looped() {
+                chain.len().saturating_sub(1)
+            } else {
+                chain.len()
+            };
+            for (k, &control) in chain[..count].iter().enumerate() {
+                users.entry(control).or_default().push((i, k));
+            }
+        }
+        let mut meets = vec![Vec::new(); self.lines.len()];
+        for users in users.values().filter(|users| users.len() > 1) {
+            for &one in users {
+                for &two in users.iter().filter(|two| two.0 != one.0) {
+                    let station = self.crossing(&chains, &base, one, two);
+                    meets[one.0].extend(station.map(|station| (one.1, station)));
                 }
             }
         }
-        Ok(out)
+        let lines = self.lines.iter().zip(&base).zip(&meets);
+        lines.map(|((line, base), meets)| line.pin(base, meets)).collect()
+    }
+
+    /// The station at which a curve meets another one, for the point that their chains share. None where the chains run
+    /// side by side.
+    fn crossing(
+        &self,
+        chains: &[Option<Vec<usize>>],
+        stations: &[Vec<f64>],
+        (i, k): (usize, usize),
+        (j, l): (usize, usize),
+    ) -> Option<f64> {
+        let [one, two] = [&self.lines[i], &self.lines[j]];
+        let [own, other] = [i, j].map(|i| chains[i].as_deref().unwrap_or_default());
+        let beside =
+            |chain: &[usize], k: usize| [k.checked_sub(1), Some(k + 1)].map(|k| k.and_then(|k| chain.get(k).copied()));
+        let along = beside(own, k)
+            .iter()
+            .flatten()
+            .any(|i| beside(other, l).contains(&Some(*i)));
+        (!along).then(|| one.fraction(two.meet(one, two.parameter(stations[j][l])).1.t))
     }
 
     fn correspond(&self, grid: &Grid, positions: &[DVec3]) -> Vec<Hit> {
@@ -462,33 +735,74 @@ impl<'a> Goal<'a> {
     }
 
     /// What each site is pulled to with the cage at `x`, starting from the `last` answer.
-    fn aims(&self, stage: &Stage, sites: &[Site], x: &[DVec3], last: &[Aim]) -> Vec<Aim> {
-        sites
-            .iter()
-            .enumerate()
-            .map(|(k, site)| self.lines[site.line].aim(site, x, last.get(k).map(|aim| aim.t), stage.tangent))
-            .collect()
+    fn aims(&self, stage: &Stage, sites: &[Site], x: &[DVec3], last: Vec<Aim>, still: bool) -> Vec<Aim> {
+        let mut last = last.into_iter();
+        let mut out = Vec::<Aim>::with_capacity(sites.len());
+        for (k, site) in sites.iter().enumerate() {
+            let line = &self.lines[site.line];
+            let before = k.checked_sub(1).filter(|&j| sites[j].line == site.line);
+            let before = before.map(|j| [sites[j].home, out[j].station]);
+            out.push(line.aim(site, x, last.next(), stage.tangent, before, still));
+        }
+        out
     }
 
-    /// Terms that pull the surface to the curves and turn it to their normals.
-    fn curve_terms<'s>(&self, sites: &'s [Site], aims: &[Aim]) -> Vec<Term<'s>> {
+    /// Terms that keep neighbors on a curve as far apart as on the start.
+    fn spacings(&self, sites: &[Site], aims: &[Aim]) -> Vec<(Row, DMat3, DVec3)> {
+        let pairs = sites.windows(2).zip(aims.windows(2));
+        let mut terms = pairs
+            .filter_map(|(s, a)| self.spacing([&s[0], &s[1]], [&a[0], &a[1]]))
+            .collect();
+        self.both_sides(&mut terms);
+        terms
+    }
+
+    /// Add the mirror images of terms where both sides are pulled alike.
+    fn both_sides(&self, terms: &mut Vec<(Row, DMat3, DVec3)>) {
+        if let Some(twins) = &self.twins {
+            let mut other: Vec<_> = terms.iter().map(|term| twins.image(term)).collect();
+            for (one, two) in terms.iter_mut().zip(&mut other).filter(|(one, two)| one.0 == two.0) {
+                // A place on x = 0 is its own image and still counts once.
+                one.1 *= 0.5;
+                two.1 *= 0.5;
+            }
+            terms.extend(other);
+        }
+    }
+
+    /// A term that keeps two neighbors on a curve as far apart as on the start. Both may still slide together.
+    fn spacing(&self, [a, b]: [&Site; 2], [p, q]: [&Aim; 2]) -> Option<(Row, DMat3, DVec3)> {
+        if a.line != b.line || !(a.runs() && b.runs()) {
+            return None;
+        }
+        let gap = b.home - a.home;
+        let way = (q.point - p.point).normalize_or_zero() * (gap * (q.station - p.station)).signum();
+        let mut row = BTreeMap::new();
+        for (site, sign) in [(a, -1.), (b, 1.)] {
+            for &(i, w) in &site.row {
+                *row.entry(i).or_insert(0.) += if sign < 0. { -w } else { w };
+            }
+        }
+        let weight = EVENLY * a.pull.min(b.pull) / a.weight.max(b.weight);
+        let length = gap.abs() * self.lines[a.line].length();
+        Some((row.into_iter().collect(), outer(way) * weight, way * length))
+    }
+
+    /// Terms that pull the surface to the curves and turn it to their normals, on both sides of a mirrored cage.
+    fn curve_terms(&self, sites: &[Site], aims: &[Aim]) -> Vec<(Row, DMat3, DVec3)> {
         let mut terms = Vec::new();
         for (site, aim) in sites.iter().zip(aims) {
             let line = &self.lines[site.line];
-            terms.push(Term {
-                row: &site.row,
-                metric: aim.metric * (site.weight * line.pull()),
-                goal: aim.point,
-            });
+            let pull = site.weight * site.pull;
+            let metric = (aim.onto + aim.along * SPACING) * (aim.firm * pull);
+            terms.push((site.row.clone(), metric, aim.point + aim.back));
             if let Some(n) = aim.normal {
-                let weight = site.weight * line.tilt_pull();
-                terms.extend(site.tangents.iter().map(|(row, w)| Term {
-                    row,
-                    metric: outer(n) * (w * weight),
-                    goal: DVec3::ZERO,
-                }));
+                let weight = site.weight * line.tilt_pull(self.edge * self.whole.size);
+                let turned = site.tangents.iter();
+                terms.extend(turned.map(|(row, w)| (row.clone(), outer(n) * (w * weight), DVec3::ZERO)));
             }
         }
+        self.both_sides(&mut terms);
         terms
     }
 }
@@ -533,89 +847,59 @@ pub(super) fn preserves_faces(faces: &[Vec<usize>], x: &[DVec3], y: &[DVec3]) ->
 
 impl Goal<'_> {
     /// Rows, weights and goals that keep the result smooth: how it bends away from the start, and how the shape bends.
-    fn prior(&self, stage: &Stage) -> Vec<(Row, f64, DVec3)> {
-        let start = &self.cage.positions;
-        let mut out: Vec<_> = regularizers(self.cage, stage)
+    fn prior(&self, stage: &Stage) -> Vec<(Row, DMat3, DVec3)> {
+        let rest = &self.rest;
+        let mut out: Vec<_> = regularizers(self.cage, stage, &self.folds)
             .into_iter()
             .map(|(row, weight)| {
-                let goal = apply(&row, start);
-                (row, weight, goal)
+                let goal = apply(&row, rest);
+                (row, DMat3::IDENTITY * weight, goal)
             })
             .collect();
         if stage.fair > 0. {
             let rows = fair_strips(self.cage, &[]);
-            out.extend(rows.into_iter().map(|row| (row, stage.fair, DVec3::ZERO)));
+            out.extend(
+                rows.into_iter()
+                    .map(|row| (row, DMat3::IDENTITY * stage.fair, DVec3::ZERO)),
+            );
         }
         if stage.hinge > 0. {
-            let rows = hinge::Hinges::new(self.cage, &[]).slopes(start);
-            out.extend(rows.into_iter().map(|row| (row, stage.hinge, DVec3::ZERO)));
+            let rows = hinge::Hinges::new(self.cage, &[]).slopes(rest);
+            out.extend(
+                rows.into_iter()
+                    .map(|row| (row, DMat3::IDENTITY * stage.hinge, DVec3::ZERO)),
+            );
         }
         out
     }
 
-    /// Let the curves alone pull the cage from `x`, holding each at its sites.
-    fn settle(&self, stage: &Stage, sites: &[Site], mut x: Vec<DVec3>) -> Result<Vec<DVec3>, String> {
-        let prior = self.prior(stage);
-        let mut aims = Vec::new();
-        for k in 0..stage.iterations {
-            if k < TURNS {
-                aims = self.aims(stage, sites, &x, &aims);
-            }
-            let mut terms = self.curve_terms(sites, &aims);
-            terms.extend(prior.iter().map(hold));
-            let dx = self.step(&terms, &x)?;
-            for (p, d) in x.iter_mut().zip(&dx) {
-                *p += d;
-            }
-            if longest(&dx) < SETTLED_M {
-                break;
-            }
-        }
-        Ok(x)
-    }
-
-    fn step(&self, terms: &[Term], x: &[DVec3]) -> Result<Vec<DVec3>, String> {
-        let dx = solve::step(terms, &self.free, x, self.settings.cg_iterations);
-        if dx.iter().any(|v| !v.is_finite()) {
-            return Err("nonfinite fit step, check weights and positions".into());
-        }
-        Ok(dx)
-    }
-
+    /// Pull the cage from `x` for one stage. Without a `search` only the curves count, not the target.
     fn optimize(
         &self,
-        mut batch: Option<&Batch>,
-        gpu_error: Option<&str>,
+        mut search: Option<&mut Search>,
         stage: &Stage,
         grid: &Grid,
         sites: &[Site],
         x: &mut Vec<DVec3>,
     ) -> Result<Value, String> {
         let prior = self.prior(stage);
-        let mut failed = gpu_error.map(str::to_owned);
+        let searching = search.is_some();
         let mut trace = Vec::new();
         let mut stalled = false;
         let mut pos = grid.surface.positions(x);
-        let searching = !self.targets.is_empty();
         let mut aims = Vec::new();
+        let mut settled_down = false;
+        let tightest = sites.iter().map(|site| site.tolerance).fold(f64::INFINITY, f64::min);
+        let settled = if searching { SETTLED_M } else { SETTLED * tightest };
         for k in 0..stage.iterations {
-            if k < TURNS || searching {
-                aims = self.aims(stage, sites, x, &aims);
+            aims = self.aims(stage, sites, x, aims, k >= TURNS);
+            let hits = search.as_mut().map_or(Ok(Vec::new()), |s| s.hits(self, grid, &pos))?;
+            let mut curves = self.curve_terms(sites, &aims);
+            // The faces of a target hold the points beside a curve.
+            if !searching {
+                curves.extend(self.spacings(sites, &aims));
             }
-            let hits = match batch {
-                None => self.correspond(grid, &pos),
-                Some(b) => match self.gpu_hits(b, grid, &pos) {
-                    Ok(h) => h,
-                    Err(e) if self.settings.backend == Backend::Auto => {
-                        batch = None;
-                        failed = Some(e);
-                        self.correspond(grid, &pos)
-                    }
-                    Err(e) => return Err(e),
-                },
-            };
-            let mut terms = self.curve_terms(sites, &aims);
-            terms.extend(prior.iter().map(hold));
+            let mut terms: Vec<_> = curves.iter().chain(&prior).map(term).collect();
             for (probe, hit) in grid.probes.iter().zip(hits) {
                 let d = pos[probe.sample].distance(hit.point);
                 let robust = stage.huber_m / d.max(stage.huber_m);
@@ -625,9 +909,14 @@ impl Goal<'_> {
                     goal: hit.point,
                 });
             }
-            let dx = self.step(&terms, x)?;
+            let dx = match &self.twins {
+                Some(twins) => solve::step_mirrored(&terms, &self.free, x, twins.all())?,
+                None => solve::step(&terms, &self.free, x)?,
+            };
             let max = longest(&dx);
-            if max < SETTLED_M {
+            let done = !aims.iter().any(|aim| aim.short);
+            if max < SETTLED_M && done {
+                settled_down = true;
                 break;
             }
             // The closest points of a target only hold for a short step without folds. Curves keep their place on the
@@ -653,18 +942,63 @@ impl Goal<'_> {
                     break;
                 }
             }
-            if stalled {
+            if stalled || max < settled && done {
+                settled_down = !stalled;
                 break;
             }
         }
-        Ok(json!({"projector":projector(batch, failed),"stage":stage,"max_steps_m":trace,"fold_stall":stalled}))
+        if let Some(twins) = &self.twins {
+            twins.even(x, &self.free);
+        }
+        Ok(json!({"stage":stage,"max_steps_m":trace,"fold_stall":stalled,"settled":settled_down}))
     }
 }
 
-fn hold((row, weight, goal): &(Row, f64, DVec3)) -> Term<'_> {
+/// Looks up the closest points of the target, on the GPU while that works.
+struct Search {
+    batch: Option<Batch>,
+    failed: Option<String>,
+    backend: Backend,
+}
+
+impl Search {
+    fn new(target: &Mesh, goal: &Goal, probes: usize) -> Result<Self, String> {
+        let backend = goal.settings.backend;
+        let wanted = backend == Backend::Gpu || backend == Backend::Auto && probes >= AUTO_GPU_PROBES;
+        let (batch, failed) = match wanted.then(|| Batch::new(target, &goal.targets)).transpose() {
+            Err(e) if backend == Backend::Auto => (None, Some(e)),
+            batch => (batch?, None),
+        };
+        Ok(Self { batch, failed, backend })
+    }
+
+    fn hits(&mut self, goal: &Goal, grid: &Grid, pos: &[DVec3]) -> Result<Vec<Hit>, String> {
+        match self.batch.as_ref().map(|batch| goal.gpu_hits(batch, grid, pos)) {
+            Some(Err(e)) if self.backend == Backend::Auto => {
+                self.batch = None;
+                self.failed = Some(e);
+                Ok(goal.correspond(grid, pos))
+            }
+            Some(hits) => hits,
+            None => Ok(goal.correspond(grid, pos)),
+        }
+    }
+
+    /// The GPU adapter, or the CPU with the reason the GPU failed under auto.
+    fn name(&self) -> String {
+        let cpu = || {
+            self.failed
+                .as_ref()
+                .map_or_else(|| "cpu".to_owned(), |e| format!("cpu: {e}"))
+        };
+        self.batch.as_ref().map_or_else(cpu, |batch| batch.name().to_owned())
+    }
+}
+
+const fn term((row, metric, goal): &(Row, DMat3, DVec3)) -> Term<'_> {
     Term {
         row,
-        metric: DMat3::IDENTITY * *weight,
+        metric: *metric,
         goal: *goal,
     }
 }
@@ -673,58 +1007,67 @@ fn longest(steps: &[DVec3]) -> f64 {
     steps.iter().map(|v| v.length()).fold(0., f64::max)
 }
 
-pub fn measure(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings, level: u32) -> Result<Value, String> {
-    let cage = Cage::new(mesh)?;
-    let goal = Goal::new(&cage, target, settings)?;
+/// Compare a cage with the curves and the target. `start` is the cage it was fitted from, on which the curves find
+/// their places; without it they find them on the cage itself.
+pub fn measure(
+    mesh: &Mesh,
+    start: Option<&Mesh>,
+    target: Option<&Mesh>,
+    settings: &Settings,
+    level: u32,
+) -> Result<Value, String> {
+    let fitted = Cage::new(mesh)?;
+    let cage = start.map_or_else(|| Cage::new(mesh), Cage::new)?;
+    if cage.point_ids != fitted.point_ids || cage.faces != fitted.faces {
+        return Err("start must have the points and faces of the cage, which was fitted from it".into());
+    }
+    let mut goal = Goal::new(&cage, target, settings)?;
+    if start.is_some() {
+        goal.bring()?;
+    }
     let grid = goal.sample(level)?;
-    let mut report = goal.audit(&grid, &cage.positions, target)?.0;
+    let x = &fitted.positions;
+    let sites = goal.sites(&grid, &if start.is_some() { goal.near(&grid)? } else { x.clone() })?;
+    let look = Look::new(&goal, &grid, &sites, x)?;
+    let mut report = goal.audit(&look, target)?;
     report["level"] = json!(level);
+    report["whole"] = goal.moved();
+    report["lines"] = goal.lines_on(&look)?;
+    report["reach_m"] = json!(goal.undecided(&sites));
+    report["edge_m"] = json!(goal.edge);
     Ok(report)
-}
-
-/// The projector a stage used: the GPU adapter, or the CPU with the reason the GPU failed under auto.
-fn projector(batch: Option<&Batch>, failed: Option<String>) -> String {
-    batch.map_or_else(
-        || failed.map_or_else(|| "cpu".to_owned(), |e| format!("cpu: {e}")),
-        |batch| batch.name().to_owned(),
-    )
 }
 
 pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(Mesh, Value), String> {
     let cage = Cage::new(mesh)?;
-    let goal = Goal::new(&cage, target, settings)?;
+    let mut goal = Goal::new(&cage, target, settings)?;
+    goal.bring()?;
     super::saved_level(mesh)?;
     let level = goal.stages.last().expect("validated stages").level;
     let final_grid = goal.sample(level)?;
-    let start = &cage.positions;
-    let places = goal.sites(&final_grid, start)?;
-    // Let the curves bring the cage near before the closest points of a target count.
-    let mut x = if target.is_some() && !goal.lines.is_empty() {
-        goal.settle(&settings.schedule(false)[0], &places, start.clone())?
-    } else {
-        start.clone()
-    };
+    let near = goal.near(&final_grid)?;
+    let places = goal.sites(&final_grid, &near)?;
+    let mut x = goal.rest.clone();
+    let mut search = target
+        .map(|target| Search::new(target, &goal, final_grid.probes.len()))
+        .transpose()?;
     let mut history = Vec::new();
-    let (batch, gpu_error) = match (target, settings.backend) {
-        (None, _) | (_, Backend::Cpu) => (None, None),
-        (Some(_), Backend::Auto) if final_grid.probes.len() < AUTO_GPU_PROBES => (None, None),
-        (Some(target), Backend::Auto) => match Batch::new(target, &goal.targets) {
-            Ok(batch) => (Some(batch), None),
-            Err(e) => (None, Some(e)),
-        },
-        (Some(target), Backend::Gpu) => (Some(Batch::new(target, &goal.targets)?), None),
-    };
+    // Let the curves bring the cage near before the closest points of a target count.
+    if search.is_some() && !goal.lines.is_empty() {
+        let alone = &settings.schedule(false)[0];
+        history.push(goal.optimize(None, alone, &final_grid, &places, &mut x)?);
+    }
     for stage in &goal.stages {
         let other;
         let (grid, sites) = if stage.level == level {
             (&final_grid, &places)
         } else {
             let grid = goal.sample(stage.level)?;
-            let sites = goal.sites(&grid, start)?;
+            let sites = goal.sites(&grid, &near)?;
             other = (grid, sites);
             (&other.0, &other.1)
         };
-        history.push(goal.optimize(batch.as_ref(), gpu_error.as_deref(), stage, grid, sites, &mut x)?);
+        history.push(goal.optimize(search.as_mut(), stage, grid, sites, &mut x)?);
     }
     let separation = goal.separate(mesh, &mut x)?;
     // Report the actual saved f32 control mesh, including quantization.
@@ -735,14 +1078,20 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     super::set_level(&mut result, level)?;
     result.positions = cage.column.iter().map(|&i| float(x[i])).collect();
     result.normals = Some(crate::mesh::vertex_normals(&result.positions, &result.indices));
-    let (after, tracks) = goal.audit(&final_grid, &x, target)?;
-    let mut report = goal.review(&final_grid, &places, &x, &after, &tracks);
+    let look = Look::new(&goal, &final_grid, &places, &x)?;
+    let mut report = goal.audit(&look, target)?;
+    goal.review(&look, &near, &history, &mut report)?;
     report["level"] = json!(level);
-    report["separation"] = json!(separation);
-    report["history"] = json!(history);
-    if settings.details {
-        report["before"] = goal.audit(&final_grid, start, target)?.0;
+    report["whole"] = goal.moved();
+    if let Some(separation) = separation {
+        report["separation"] = separation;
     }
-    report["after"] = after;
+    if let Some(search) = search {
+        report["projector"] = json!(search.name());
+    }
+    if settings.details {
+        let look = Look::new(&goal, &final_grid, &places, &cage.positions)?;
+        report["before"] = goal.audit(&look, target)?;
+    }
     Ok((result, report))
 }

@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 const STATION_MATCH_TOL: f64 = 1e-12;
+/// Refinements when a cage is worked out from its limit.
+const INVERSE_STEPS: usize = 60;
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -362,7 +364,7 @@ impl Patch {
         identify(&mut mesh, &self.columns, &self.rows);
         tag_curve_regions(&mut mesh, &self.form, &self.columns, &self.rows, closed)?;
         if self.space == Space::Limit {
-            let (cage, error) = super::interpolate(&mut mesh, super::solve::ITERATIONS)?;
+            let (cage, error) = super::interpolate(&mut mesh, INVERSE_STEPS)?;
             mesh.positions = cage.into();
             report["inverse_max_mm"] = json!(error * f64::from(kata_model::MM_PER_M));
         }

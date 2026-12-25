@@ -208,7 +208,7 @@ def test_traced_curves_pull_a_cage_as_they_are() -> None:
     traced = surface.curve_trace(hill, [[0.03, 0, 0], [0.012, 0, 0.005], [0, 0, 0.01]], "over", mirror=True)
     flat = surface.subd_cage([[[x / 100, y / 100, 0] for x in range(-4, 5)] for y in range(-4, 5)])
     pulled, report = surface.subd_fit(flat, settings={"curves": traced["curves"]})
-    assert set(report["after"]["curves"]) == {"over", "over.mirror"}
+    assert set(report["curves"]) == {"over", "over.mirror"}
     top = skin.closest_points(surface.subd_evaluate(pulled, level=3)[0], [[0, 0, 0.01]])["distance"][0]
     assert top < 1e-3
 

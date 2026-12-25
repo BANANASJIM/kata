@@ -25,7 +25,6 @@ const STIFF: f64 = 8.;
 const KEPT: f64 = 0.02;
 /// Least weight of a turn that stands out so little that the stations around it decide.
 const GENTLE: f64 = 1e-3;
-const ITERATIONS: usize = 2000;
 /// Move, in windows, from which a border passed on the way matters.
 const SKIPPED: f64 = 0.25;
 
@@ -157,7 +156,7 @@ impl Target {
 }
 
 /// The stations moved to a line as straight as their targets allow.
-fn settle(targets: &[Target], ends: Ends) -> Vec<DVec3> {
+fn settle(targets: &[Target], ends: Ends) -> Result<Vec<DVec3>, String> {
     let count = targets.len();
     let mut free = vec![DMat3::IDENTITY; count];
     let mut rows: Vec<(Row, DMat3)> = targets
@@ -193,14 +192,20 @@ fn settle(targets: &[Target], ends: Ends) -> Vec<DVec3> {
         })
         .collect();
     let start: Vec<_> = targets.iter().map(|t| t.point).collect();
-    let moves = solve::step(&terms, &free, &start, ITERATIONS);
-    start.iter().zip(moves).map(|(&p, d)| p + d).collect()
+    let moves = solve::step(&terms, &free, &start)?;
+    Ok(start.iter().zip(moves).map(|(&p, d)| p + d).collect())
 }
 
 impl Ground {
     /// Slide the line sideways to the groove or ridge, looking up to `range` away. Returns stations along it, and what
     /// each of them found.
-    pub(super) fn slide(&self, line: &[Place], ends: Ends, search: &Search, range: f64) -> (Vec<Place>, Vec<Found>) {
+    pub(super) fn slide(
+        &self,
+        line: &[Place],
+        ends: Ends,
+        search: &Search,
+        range: f64,
+    ) -> Result<(Vec<Place>, Vec<Found>), String> {
         let (s, length) = arc(line, ends);
         let window = search.window;
         let wanted = ((2. * length / window).ceil() as usize).clamp(LEAST_STATIONS, MOST_STATIONS);
@@ -242,7 +247,7 @@ impl Ground {
                 }
             })
             .collect();
-        let places = settle(&targets, ends)
+        let places = settle(&targets, ends)?
             .into_iter()
             .zip(&picks)
             .map(|(p, &i)| {
@@ -258,7 +263,7 @@ impl Ground {
             None if cut.spans(range + window) => Found::Nothing,
             None => Found::Border,
         });
-        (places, found.collect())
+        Ok((places, found.collect()))
     }
 
     /// Whether an open border lies nearer to the picked line at `i` than the line it slid to.

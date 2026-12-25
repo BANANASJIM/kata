@@ -1,9 +1,9 @@
-use super::{Cage, Row, Stage};
+use super::{Cage, Edge, Row, Stage};
 use crate::topology::edge_key;
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn regularizers(cage: &Cage, stage: &Stage) -> Vec<(Row, f64)> {
+pub(super) fn regularizers(cage: &Cage, stage: &Stage, folds: &BTreeSet<Edge>) -> Vec<(Row, f64)> {
     let mut neighbors = vec![BTreeSet::new(); cage.first.len()];
     let mut border = BTreeSet::new();
     for face in &cage.faces {
@@ -20,12 +20,12 @@ pub(super) fn regularizers(cage: &Cage, stage: &Stage) -> Vec<(Row, f64)> {
     let mut rows = Vec::new();
     for (i, ring) in neighbors.iter().enumerate() {
         if !ring.is_empty() && stage.bend > 0. {
-            // The displacement may bend freely across a crease and ends freely at a border, so a control there only
-            // looks along them. At a corner it has nothing to look along.
+            // The displacement may bend freely across a crease or fold and ends freely at a border, so a control there
+            // only looks along them. At a corner it has nothing to look along.
             let along: Vec<_> = ring
                 .iter()
                 .copied()
-                .filter(|&j| cage.creased(i, j) || border.contains(&edge_key(i, j)))
+                .filter(|&j| cage.creased(i, j) || border.contains(&edge_key(i, j)) || folds.contains(&edge_key(i, j)))
                 .collect();
             let around = match along.len() {
                 0 | 1 => ring.iter().copied().collect(),

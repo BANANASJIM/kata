@@ -13,6 +13,7 @@ categories.workspace = true
 kata-model.workspace = true
 bytemuck.workspace = true
 data-url = "0.3"
+faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
 kata-gpu.workspace = true
 glam.workspace = true
 parry3d-f64 = "0.31.1"

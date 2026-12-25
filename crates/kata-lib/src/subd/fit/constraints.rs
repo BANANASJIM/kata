@@ -74,7 +74,7 @@ impl Settings {
         let mut curves = BTreeMap::new();
         for (name, curve) in &self.curves {
             let ids = cage
-                .controls(curve.vertices.as_deref().unwrap_or_default())?
+                .controls(curve.chain.as_deref().unwrap_or_default())?
                 .into_iter()
                 .map(|v| keys[cage.first[v]])
                 .collect();
@@ -130,6 +130,12 @@ impl Constraints {
             separate: None,
             curves: BTreeMap::new(),
         }
+    }
+
+    /// Whether nothing has to stay in place.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty() && self.separate.is_none()
     }
 
     #[must_use]

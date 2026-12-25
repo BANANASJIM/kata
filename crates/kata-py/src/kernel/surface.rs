@@ -301,7 +301,10 @@ pub(super) fn kernel_subd_fit<'py>(
         .detach(|| {
             let (mut result, mut report) = subd::fit(&mesh, target.as_ref().map(|t| &t.0), &settings)?;
             result.attributes.remove(subd::LEVEL_KEY);
-            report["constraints"] = settings.constraints(&mesh)?.check(&result);
+            let constraints = settings.constraints(&mesh)?;
+            if !constraints.is_empty() {
+                report["constraints"] = constraints.check(&result);
+            }
             Ok::<_, String>((result, report))
         })
         .map_err(input)?;
@@ -312,14 +315,16 @@ pub(super) fn kernel_subd_fit<'py>(
 pub(super) fn kernel_subd_measure<'py>(
     py: Python<'py>,
     geometry: Geometry,
+    start: Option<Geometry>,
     target: Option<Geometry>,
     level: u32,
     options: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let mesh = cage(geometry);
     let settings = settings(options)?;
+    let start = start.map(cage);
     let report = py
-        .detach(|| subd::measure(&mesh, target.as_ref().map(|t| &t.0), &settings, level))
+        .detach(|| subd::measure(&mesh, start.as_ref(), target.as_ref().map(|t| &t.0), &settings, level))
         .map_err(input)?;
     to_python(py, &report)
 }

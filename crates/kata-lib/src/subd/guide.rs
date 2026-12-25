@@ -134,7 +134,7 @@ impl Guide<'_> {
                 goal,
             })
             .collect();
-        let delta = solve::step(&terms, &free, &x, solve::ITERATIONS);
+        let delta = solve::step(&terms, &free, &x)?;
         for &i in &grid.chain {
             x[i] = double(float(x[i] + delta[i]));
         }
