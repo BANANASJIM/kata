@@ -791,12 +791,12 @@ def export_glb(
     """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report.
 
     A part of a character stays only when the file would miss nothing: it is bare (no material, weights or morphs) and
-    another part was made from it, or a later part holds all of it. A standard part name (`kata.spec("standard")`) keeps
-    a bare one in. Everything else leaves, and a part others were made from is warned of, as it may be a step on the
-    way. `mesh.set_deliver` settles any of it. The skeleton is the slot `skeleton`, or else the finished one; a posed
-    skeleton and a part posed by it are only looks. A value mapping exports every part in it whose `whole["deliver"]` is
-    not False. `report["exported"]` says what the file holds and from which slot, `report["skipped"]` why each other
-    part stayed.
+    another part was made from it, or it was copied in place into a slot that is still the same part, with its faces,
+    materials, weights and morph values. A standard part name (`kata.spec("standard")`) keeps a bare one in. Everything
+    else leaves, and a part others were made from is warned of, as it may be a step on the way. `mesh.set_deliver`
+    settles any of it. The skeleton is the slot `skeleton`, or else the finished one; a posed skeleton and a part posed
+    by it are only looks. A value mapping exports every part in it whose `whole["deliver"]` is not False.
+    `report["exported"]` says what the file holds and from which slot, `report["skipped"]` why each other part stayed.
 
     `mapping`, `drivers`, and `spring_bones` (`VRMC_springBone` 1.0) default to matching `Data` slots in `target`
     (such as those returned by `kata.io.external.read`) when not passed explicitly.
@@ -840,8 +840,8 @@ def export_vrm(  # noqa: PLR0913
 
     Which parts and skeleton leave is as in `export_glb`. Standard names need no `mapping`: without `bones` in it each
     joint named by the Kata standard is that bone. Without `expressions` each morph named by a standard expression
-    (`eye.blink`, `mouth.aa`) is bound to it on every part that has it, the slot `expression` adds poses put together
-    from several morphs (`{name: {"morphs": [{"slot", "morph", "weight"}]}}`, as `eye_rig` reports them), and compounds
+    (`eye.blink`, `mouth.aa`) is bound to it on every part that has it, the slot `expression` adds those made of
+    several morphs (`{name: {"morphs": [{"morph", "weight"}]}}`, as `eye_rig` gives them), and compounds
     such as `happy` follow when all they are made of is there. The report names the morphs nothing drives.
 
     `meta` requires `name` (str) and `authors` (list[str]); `version` is optional and `licenseUrl` defaults to

@@ -6,14 +6,16 @@ protocol's compounds (`happy`) follow once every expression they are made of is 
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from kata.core.value import Data
 from kata.io.export.common import _manifest_entry, _thaw
+from kata.io.export.geometry import _CollectedParts, _remap_bind
 from kata.kernels import native
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from kata.core.value import Skeleton
 
 type Binds = list[dict[str, Any]]
@@ -42,17 +44,35 @@ def _named(controls: list[str], parts: Mapping[str, Mapping[str, Any]], told: li
     return found
 
 
-def _composed(held: Any, parts: Mapping[str, Mapping[str, Any]], told: list[str]) -> dict[str, Binds]:
-    internal = native.protocol()["internal_morphs"]
+def _pose_binds(rows: list[dict[str, Any]], collected: _CollectedParts) -> Binds:
+    """A part a row names moves by that row; every other part that has the morph moves by the first row of it."""
+    binds: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        named = {bind["part"] for bind in _remap_bind({"part": row.get("slot")}, collected)}
+        for bind in _bind(collected.parts, row["morph"], float(row["weight"])):
+            key = (bind["part"], bind["morph"])
+            if bind["part"] in named or key not in binds:
+                binds[key] = bind
+    return list(binds.values())
+
+
+def _composed(held: Any, collected: _CollectedParts, told: list[str]) -> dict[str, Binds]:
+    if held is None:
+        return {}
+    table = _thaw(held.value) if isinstance(held, Data) else None
+    if not isinstance(table, dict) or not all(isinstance(pose, dict) and "morphs" in pose for pose in table.values()):
+        message = (
+            'the slot expression needs {name: {"morphs": [{"morph", "weight"}, ...], "joints": {...}}}; from '
+            "face.eye_rig take its table of expressions alone, not the whole report"
+        )
+        raise ValueError(message)
     found: dict[str, Binds] = {}
-    for name, pose in _thaw(held.value).items() if isinstance(held, Data) and isinstance(held.value, Mapping) else ():
-        if name in internal["names"]:
-            continue
-        weights = {row["morph"]: float(row["weight"]) for row in pose["morphs"]}
-        binds = [row for morph, weight in weights.items() for row in _bind(parts, morph, weight)]
-        if lost := [morph for morph in weights if not any(row["morph"] == morph for row in binds)]:
-            told.append(f"{name} lacks {', '.join(lost)}, which no exported part has")
-        if pose.get("joints"):
+    internal = native.protocol()["internal_morphs"]["names"]
+    for name in [name for name in table if name not in internal]:
+        binds = _pose_binds(table[name]["morphs"], collected)
+        if lost := {row["morph"] for row in table[name]["morphs"]} - {bind["morph"] for bind in binds}:
+            told.append(f"{name} lacks {', '.join(sorted(lost))}, which no exported part has")
+        if table[name].get("joints"):
             told.append(f"the joint turns of {name} are left out")
         if binds:
             found[name] = binds
@@ -104,11 +124,11 @@ def standard_mapping(
     mapping: Mapping[str, Any] | None,
     held: Any,
     skeleton: Skeleton | None,
-    parts: Mapping[str, Mapping[str, Any]],
+    collected: _CollectedParts,
     manifest: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """The mapping with each section it leaves out filled by standard names; `held` is the `expression` value."""
-    protocol = native.protocol()
+    protocol, parts = native.protocol(), collected.parts
     given = dict(mapping or {})
     if "bones" not in given:
         joints = set() if skeleton is None else set(skeleton.names)
@@ -118,7 +138,7 @@ def standard_mapping(
     if "expressions" not in given:
         told: list[str] = []
         controls = [name for names in protocol["expressions"]["controls"].values() for name in names]
-        found = _named(controls, parts, told) | _composed(held, parts, told)
+        found = _named(controls, parts, told) | _composed(held, collected, told)
         given["expressions"] = _compounds(found, parts, told) | found
         named = ", ".join(given["expressions"]) or "none"
         _manifest_entry(manifest, "defaulted", "mapping.expressions", f"from names: {named}")

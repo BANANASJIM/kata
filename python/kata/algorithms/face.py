@@ -31,8 +31,8 @@ def eye_rig(
 
     `face` needs the landmarks `eye.L.inner`, `eye.L.outer`, `eye.R.inner` and `eye.R.outer` on its open eye rims
     (`mesh.set_landmarks`). Give a `skeleton` with `head` where the skull sits on the neck; without one, `head` is at
-    the origin. Write the result to `head/face`, the slot the reported binds name. `report["expression_binds"]`, loaded
-    as `Data` into the slot `expression`, gives `kata.export_vrm` the poses made of several morphs, such as `eye.half`.
+    the origin. Write the result to `head/face`, the slot the reported binds name. Its
+    expressions made of several morphs, such as `eye.half`, reach `kata.export_vrm` through the slot `expression`.
 
     >>> from kata import Geometry
     >>> rim = [(-1, 0), (0, .5), (1, 0), (0, -.5)]

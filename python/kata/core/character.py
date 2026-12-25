@@ -612,7 +612,10 @@ class Character:
             prefix,
             dict(outer or {}),
         )
-        return self.changed(self.recipe.append(item), op="use", id=item.id)
+        made = self.changed(self.recipe.append(item), op="use", id=item.id)
+        lines = evaluate.overwrites(made.recipe, self.library)
+        tell("a use writes over earlier work", [line for line in lines if line.startswith(f"{item.id}: ")])
+        return made
 
     def _bundle_arrays(self, id: str, content: Mapping[str, Any]) -> dict[str, NDArray[Any]]:
         targets = [
@@ -800,7 +803,9 @@ class Character:
 
     @cached_property
     def warnings(self) -> tuple[str, ...]:
-        """Every warning the steps of this recipe give, and why any is pending, each led by its step ID.
+        """Every warning of the steps of this recipe, why any is pending, and which use writes over earlier work.
+
+        Each is led by the ID of the step or use.
 
         The same whether the results were just computed, came from a cache or were read back by `kata.open`. A warning
         tells what an algorithm noticed; whether it matters is yours to judge. `receipt` tells what one change added.
@@ -810,7 +815,8 @@ class Character:
         for (id, fingerprint), node in evaluation.reachable.items():
             if evaluation.warned(id, fingerprint) is None:
                 self.store.warnings[fingerprint] = evaluation.result(node).warnings
-        return tuple(line for lines in evaluation.warnings().values() for line in lines or ())
+        told = (line for lines in evaluation.warnings().values() for line in lines or ())
+        return (*told, *evaluate.overwrites(self.recipe, self.library))
 
     def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
         """The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order."""

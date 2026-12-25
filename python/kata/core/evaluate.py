@@ -135,6 +135,23 @@ def expand(given: recipe.Recipe, library: Library, trail: tuple[tuple[str, int],
     return steps
 
 
+def overwrites(given: recipe.Recipe, library: Library) -> list[str]:
+    """A line for each use that writes a slot of its own over one an earlier entry wrote, led by the use's ID."""
+    writer: dict[str, str] = {}
+    lines = []
+    for entry in given.entries:
+        steps = (entry,) if isinstance(entry, recipe.Step) else expand(replace(given, entries=(entry,)), library)
+        slots = list(dict.fromkeys(slot for step in steps for slot in step.writes.values()))
+        if isinstance(entry, recipe.Use):
+            outer = library.get(entry.recipe, entry.version).content.get("outer", {})
+            shared = {entry.outer.get(path, about.get("default")) for path, about in outer.items()}
+            for by in dict.fromkeys(writer[slot] for slot in slots if slot in writer and slot not in shared):
+                lost = ", ".join(slot for slot in slots if writer.get(slot) == by and slot not in shared)
+                lines.append(f"{entry.id}: writes {lost} over what {by!r} wrote there; give the use another prefix")
+        writer |= dict.fromkeys(slots, entry.id)
+    return lines
+
+
 def _rewrite_sequence_reads(
     entries: tuple[tuple[str, Any], ...],
     use_id: str,
@@ -216,7 +233,9 @@ def expand_with_arrays(
 
         inner_steps, inner_arrays = _inside_with_arrays(shared, library, item, (*trail, (item.recipe, item.version)))
         arrays |= inner_arrays
-        looks = {path for step in inner_steps for path in step.writes.values() if path.startswith(_LOOKS)}
+        given_outside = [path for path in outer if item.outer.get(path, outer[path].get("default")) is not None]
+        written = [path for step in inner_steps for path in step.writes.values()]
+        looks = {path for path in (*written, *given_outside) if path.startswith(_LOOKS)}
         steps += [
             replace(
                 step,
@@ -382,6 +401,10 @@ class Read(NamedTuple):
     step: int | None = None
     horizon: int = 0
     output: str = ""
+
+
+def _nothing() -> None:
+    return None
 
 
 class Making(NamedTuple):
@@ -610,6 +633,7 @@ class Evaluation:
     def making(self, slot: str) -> Iterator[Making]:
         """How a slot came to its value: the step that wrote it last, then each before it whose value that one read."""
         cut: int | None = len(self.steps) - 1
+        kept = False
         while cut is not None:
             index = self._writer(slot, cut)
             while index is not None and self.steps[index].id in self.pending:
@@ -617,13 +641,14 @@ class Evaluation:
             if index is None:
                 return
             cuts = self._cuts(index)
-            # A frozen step needs nothing it read, so only values the character has anyway are offered.
+            value = _nothing if kept else functools.partial(self.value, slot, index)
+            # A frozen step needs nothing before it, so a value the character has no more is not computed again.
+            kept = kept or bool(self.steps[index].freeze)
             reads = {
-                name: functools.partial(self.value, name, at)
+                name: functools.partial(self.value, name, at) if not kept or self.writers[name][-1] <= at else _nothing
                 for name, at in cuts.items()
-                if not self.steps[index].freeze or self.writers[name][-1] <= at
             }
-            yield Making(self.steps[index], functools.partial(self.value, slot, index), reads)
+            yield Making(self.steps[index], value, reads)
             cut = cuts.get(slot)
 
     def _results(self, index: int) -> Mapping[str, Entry]:

@@ -11,6 +11,7 @@ from kata.io.export.common import (
     _MATERIAL_PREFIX,
     _build_report,
     _material_name,
+    _missing_look,
     _thaw,
 )
 from kata.io.export.deliver import NO_ORIGIN, Origin, pick, with_faces
@@ -85,7 +86,7 @@ def _collect_materials(
     for mat_slot in sorted(referenced):
         if mat_slot not in values:
             known = sorted(k for k, v in values.items() if isinstance(v, Data) and k.startswith(_MATERIAL_PREFIX))
-            message = f"geometry references missing material slot {mat_slot!r}; available: {known}"
+            message = f"geometry references missing {_missing_look('material', mat_slot, known)}"
             raise ValueError(message)
         structured = _validate_material_data(mat_slot, values[mat_slot])
         name = _material_name(mat_slot)
@@ -209,7 +210,7 @@ def export_vrm(  # noqa: PLR0913
         _remap_mapping(_resolve_optional_data(values, "mapping", mapping, manifest), collected, manifest),
         values.get("expression"),
         skeleton,
-        collected.parts,
+        collected,
         manifest,
     )
     resolved_drivers = _resolve_optional_data(values, "drivers", drivers, manifest)

@@ -97,7 +97,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.changed` | `changed(changed: 'Recipe', *, op: 'str' = 'changed', **summary: 'Any') -> 'Character'` | The character with another recipe, and the receipt of the difference; raises if it cannot be built. |
 | `Character.report` | `report(step_id: 'str') -> 'dict[str, Any] \| None'` | The report dictionary produced by `step_id`, or None when that step returns no report. |
 | `Character.reports` | `@property reports -> dict[str, dict[str, Any]]` | Every non-None reachable step report in recipe order, keyed by step id (skipping pending steps). |
-| `Character.warnings` | `@property warnings -> tuple[str, ...]` | Every warning the steps of this recipe give, and why any is pending, each led by its step ID. |
+| `Character.warnings` | `@property warnings -> tuple[str, ...]` | Every warning of the steps of this recipe, why any is pending, and which use writes over earlier work. |
 | `Character.trace` | `trace(slot: 'str', point_ids: 'Iterable[int]') -> 'list[str]'` | The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order. |
 | `Character.to_dot` | `to_dot(*, name: 'str' = 'recipe') -> 'str'` | The evaluated recipe graph as read-only Graphviz DOT text. |
 | `Character.plan` | `plan(changed: 'Recipe') -> 'list[str]'` | The steps another recipe would run, by fingerprint alone. |

@@ -10,6 +10,7 @@ import pytest
 import kata
 from kata import Data, Geometry, Image, Library, Live, Skeleton
 from kata.algorithms import deform, mesh, rig, shading, shape, skin, source, surface
+from kata.io.export.deliver import is_same
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -100,12 +101,22 @@ def test_a_bare_part_used_for_a_different_one_is_named_in_the_warnings(tmp_path:
     line = next(line for line in report["warnings"] if line.startswith("left out"))
     assert "body" in line
     assert "deliver=True" in line
+    drawn = kata.algorithm.publish(c.library, outline, id="agent/outline", source="t", author="t", license="MIT")
+    lines = c.apply(drawn, "lines", id="draw", geometry="other")
+    assert "other, body:" in "".join(kata.export_glb(lines)[1]["warnings"])
     many = _start(tmp_path / "many", **{f"p{k}": _quad(k) for k in range(10)})
     many = many.apply(deform.resolve_clearance, "p9", obstacles=[f"p{k}" for k in range(9)])
     line = next(line for line in kata.export_glb(many)[1]["warnings"] if line.startswith("left out"))
-    # The last made comes first.
-    assert line.index("p8") < line.index("p1")
+    # With nothing finished yet all are named, the last made first.
+    assert "p8, p7, p6, p5, p4, p3, p2, p1, p0:" in line
+    dressed = many.apply(source.load, "body", value=_add(many.library, "body", _skinned(_quad(9.0), _bones())))
+    line = next(line for line in kata.export_glb(dressed)[1]["warnings"] if line.startswith("left out"))
     assert "p1, 1 more" in line
+
+
+def outline(geometry: Geometry) -> Geometry:
+    """The first edge of a part, without faces."""
+    return Geometry(point=dict(geometry.point), edge={"point": [[0, 1]]})
 
 
 @pytest.mark.parametrize("how", ["weights", "offset", "mirror", "moved", "list", "agent", "frozen"])
@@ -149,62 +160,111 @@ def beside(geometry: Geometry, ref: Geometry) -> Geometry:
     return geometry
 
 
-def test_a_part_stays_when_a_later_one_holds_all_of_it(tmp_path: Path) -> None:
+def alter(geometry: Geometry, how: str) -> Geometry:
+    """A part changed in one way."""
+    joint, weight = (geometry.point[name] for name in ("skin_joint", "skin_weight"))
+    pair = {"skin_joint": np.hstack([joint, joint + 1])}
+    columns: dict[str, dict[str, Any]] = {
+        "morph": {"morph/eye.blink": geometry.point["morph/eye.blink"] * 0.5},
+        "weights": pair | {"skin_weight": np.hstack([weight * 0.5, weight * 0.5])},
+        "padded": pair | {"skin_weight": np.hstack([weight, weight * 0.0])},
+        "joint": {"skin_joint": joint + 1},
+        "no weights": {"skin_joint": None, "skin_weight": None},
+        "no morph": {"morph/eye.blink": None},
+    }
+    if how in columns:
+        return geometry.replace(point=columns[how])
+    corners = geometry.corner["point"]
+    corners = corners[::-1] if how == "turned" else corners[:3]
+    made = Geometry.polygons(geometry.point["position"], corners, len(corners))
+    kept = {name: rows for name, rows in geometry.point.items() if name != "id"}
+    return made.replace(point=kept, whole=dict(geometry.whole))
+
+
+def _painted(tmp_path: Path) -> kata.Character:
     bones = _bones()
-    raw = _skinned(_quad(size=0.3), bones).replace(point={"morph/eye.blink": np.full((4, 3), 0.01)})
-    c = (
+    bent = _quad(size=0.3).point["position"] + np.diag([0.0, 0.0, 0.1, 0.0])[:, :3]
+    raw = _skinned(_quad(size=0.3), bones).replace(
+        point={"position": bent, "morph/eye.blink": [[0, 0.01, 0], [0, 0.02, 0], [0.01, 0, 0], [0, 0, 0.03]]}
+    )
+    return (
         _start(tmp_path, raw=raw, hat=_skinned(_quad(0.5), bones), skeleton=bones)
         .apply(shading.material_set, "material/a", open_pbr={"base_color": [0.9, 0.8, 0.7]})
         .apply(shading.material_set, "material/b", open_pbr={"base_color": [0.1, 0.8, 0.7]})
         .apply(shading.assign_material, "painted", id="paint", geometry="raw", material="material/a")
     )
+
+
+def _alter(c: kata.Character) -> kata.Algorithm:
+    return kata.algorithm.publish(c.library, alter, id="agent/alter", source="t", author="t", license="MIT")
+
+
+def test_a_part_stays_when_it_was_copied_and_the_copy_still_is_the_same(tmp_path: Path) -> None:
+    c = _painted(tmp_path)
     _, report = kata.export_glb(c)
-    assert report["skipped"] == {"raw": "'painted' holds all of it"}
-    assert not _suspects(report, "raw")
-    one = c.apply(mesh.combine, "whole", id="join", a="painted", b="hat")
-    assert kata.export_glb(one)[1]["skipped"] == dict.fromkeys(["raw", "hat"], "'whole' holds all of it") | {
-        "raw": "'painted' holds all of it",
-        "painted": "'whole' holds all of it",
-    }
-    # Another material, a part of it, or a mark against the later one: something would be missed.
-    other = c.apply(shading.assign_material, "again", geometry="painted", material="material/b")
-    assert {"painted", "again"} <= kata.export_glb(other)[1]["exported"].keys()
-    assert "painted" in kata.export_glb(c.apply(_without_weights(c), "bare", geometry="painted"))[1]["exported"]
+    assert report["skipped"] == {"raw": "'painted' is the same part"}
+    # Painted for the first time, it has lost nothing.
+    assert not [row for row in report["manifest"] if row["kind"] == "suspect" and "raw" in f"{row}"]
+    # Turned and moved in its own slot it still is, and so is one with room for more joints.
+    turned = [[0, 0, 1, 0.3], [0, 1, 0, 0.2], [-1, 0, 0, 0.1], [0, 0, 0, 1]]
+    placed = c.apply(shape.transform, "painted", id="place", matrix=turned)
+    assert kata.export_glb(placed)[1]["skipped"] == {"raw": "'painted' is the same part"}
+    padded = c.apply(_alter(c), "painted", id="pad", how="padded")
+    assert kata.export_glb(padded)[1]["skipped"] == {"raw": "'painted' is the same part"}
+    # Of a chain only the last one leaves, unless a mark is against it.
+    chain = c.apply(shading.recompute_normals, "last", geometry="painted")
+    skipped = {"raw": "'painted' is the same part", "painted": "'last' is the same part"}
+    assert kata.export_glb(chain)[1]["skipped"] == skipped
     against = c.apply(mesh.set_deliver, "painted", deliver=False)
     assert "raw" in kata.export_glb(against)[1]["exported"]
 
 
-def _without_weights(c: kata.Character) -> kata.Algorithm:
-    return kata.algorithm.publish(c.library, unbind, id="agent/unbind", source="t", author="t", license="MIT")
+@pytest.mark.parametrize(
+    "how", ["morph", "weights", "joint", "no weights", "no morph", "turned", "cut", "scaled", "mirrored", "repainted"]
+)
+@pytest.mark.parametrize("where", ["in the new slot", "on the way there"])
+def test_a_part_leaves_when_the_copy_became_another(tmp_path: Path, how: str, where: str) -> None:
+    c = _painted(tmp_path)
+    if where == "in the new slot":
+        c = c.apply(shading.recompute_normals, "try", id="copy", geometry="painted")
+    read = {} if where == "in the new slot" else {"geometry": "painted"}
+    if how == "scaled":
+        c = c.apply(shape.transform, "try", id="change", matrix=np.diag([1.1, 1.1, 1.1, 1.0]).tolist(), **read)
+    elif how == "mirrored":
+        c = c.apply(shape.transform, "try", id="change", matrix=np.diag([1.0, 1.0, -1.0, 1.0]).tolist(), **read)
+    elif how == "repainted":
+        c = c.apply(shading.assign_material, "try", id="change", material="material/b", **read)
+    else:
+        c = c.apply(_alter(c), "try", id="change", how=how, **read)
+    _, report = kata.export_glb(c)
+    assert {"painted", "try"} <= report["exported"].keys()
+    assert "may be a step on the way" in _suspects(report, "painted")
 
 
-def unbind(geometry: Geometry) -> Geometry:
-    """Drop the weights."""
-    return geometry.replace(point={"skin_joint": None, "skin_weight": None})
+def test_a_copy_moved_elsewhere_leaves_beside_the_first(tmp_path: Path) -> None:
+    c = _painted(tmp_path).apply(shape.transform, "other", id="copy", geometry="painted", matrix=_shift(1.0))
+    _, report = kata.export_glb(c)
+    assert {"painted", "other"} <= report["exported"].keys()
+    assert "'other' (step 'copy')" in _suspects(report, "painted")
 
 
-def test_a_slot_changed_further_is_the_later_version_of_what_went_into_it(tmp_path: Path) -> None:
-    raw = _skinned(_quad(size=0.3), _bones())
+def test_a_slot_written_over_holds_nothing_of_what_went_in_before(tmp_path: Path) -> None:
+    c = _painted(tmp_path).apply(shape.transform, "painted", id="over", geometry="hat", matrix=_shift(1.0))
+    assert "raw" in kata.export_glb(c)[1]["exported"]
+
+
+def test_materials_on_other_faces_are_told(tmp_path: Path) -> None:
+    coat = _skinned(_two_quads(), _bones())
     c = (
-        _start(tmp_path, raw=raw, hat=_skinned(_quad(2.0), _bones()))
+        _start(tmp_path, coat=coat, skeleton=_bones())
         .apply(shading.material_set, "material/a", open_pbr={"base_color": [0.9, 0.8, 0.7]})
-        .apply(shading.assign_material, "body", id="paint", geometry="raw", material="material/a")
-        .apply(shape.transform, "body", id="place", matrix=_shift(1.0))
+        .apply(shading.material_set, "material/b", open_pbr={"base_color": [0.1, 0.8, 0.7]})
+        .apply(shading.assign_material, "coat", id="a", material="material/a")
+        .apply(shading.assign_material, "coat2", id="b", geometry="coat", material="material/b", faces=[1])
     )
-    assert kata.export_glb(c)[1]["skipped"] == {"raw": "'body' holds all of it"}
-    # Written over by something else, the slot holds none of it any more.
-    over = c.apply(shape.transform, "body", id="over", geometry="hat", matrix=_shift(1.0))
-    assert "raw" in kata.export_glb(over)[1]["exported"]
-    # Stripped bare and used up in turn, it stays, and nothing holds the first one.
-    made = kata.algorithm.publish(c.library, strip, id="agent/strip", source="t", author="t", license="MIT")
-    worn = c.apply(made, "body", id="strip").apply(shape.transform, "x", geometry="body", matrix=_shift(1.0))
-    assert {"raw", "x"} <= kata.export_glb(worn)[1]["exported"].keys()
-
-
-def strip(geometry: Geometry) -> Geometry:
-    """Drop the material and the weights."""
-    bare = geometry.replace(point={"skin_joint": None, "skin_weight": None}, face={"material": None})
-    return Geometry(bare.point, bare.corner, bare.face, bare.edge)
+    _, report = kata.export_glb(c)
+    assert report["skipped"] == {"coat": "'coat2' is the same part"}
+    assert any("coat (now coat2)" in line and "materials on other faces" in line for line in report["warnings"])
 
 
 def test_a_mark_holds_for_its_own_slot(tmp_path: Path) -> None:
@@ -218,6 +278,24 @@ def test_a_mark_holds_for_its_own_slot(tmp_path: Path) -> None:
     # A later change of the marked slot keeps the mark.
     later = c.apply(shape.transform, "scrap", id="later", matrix=_shift(2.0))
     assert "scrap" in kata.export_glb(later)[1]["skipped"]
+
+
+def test_a_mark_does_not_travel_through_a_frozen_step_or_a_plain_mapping_untold(tmp_path: Path) -> None:
+    c = (
+        _start(tmp_path, scrap=_quad(), hat=_quad(3.0))
+        .apply(mesh.set_deliver, "scrap", deliver=False)
+        .apply(shape.transform, "made", id="make", geometry="scrap", matrix=_shift(1.0))
+        .freeze("make")
+        .apply(shape.transform, "scrap", id="later", matrix=_shift(2.0))
+    )
+    assert kata.export_glb(c)[1]["exported"].keys() == {"made", "hat"}
+    # Changed further in its slot, a frozen part keeps what was said of it.
+    own = c.apply(mesh.set_deliver, "made", deliver=False).apply(shape.transform, "made", id="on", matrix=_shift(1.0))
+    assert kata.export_glb(own.freeze("on"))[1]["exported"].keys() == {"hat"}
+    _, report = kata.export_glb(c.values)
+    assert any("scrap, made" in line and "export the character itself" in line for line in report["warnings"])
+    _, report = kata.export_glb({"scrap": c.values["scrap"], "hat": c.values["hat"]})
+    assert not [line for line in report["warnings"] if "export the character itself" in line]
 
 
 def test_a_value_used_before_it_was_changed_is_still_finished(tmp_path: Path) -> None:
@@ -240,7 +318,7 @@ def test_a_standard_part_name_keeps_a_part_in(tmp_path: Path) -> None:
     bones = _bones()
     parts = {"cloth__top": _skinned(_quad(), bones), "cloth__skirt": _skinned(_quad(0.3), bones)}
     joined = _start(tmp_path / "two", **parts).apply(mesh.combine, "outfit", a="cloth/top", b="cloth/skirt")
-    assert "'outfit' holds all of it" in _suspects(kata.export_glb(joined)[1], "cloth/top")
+    assert "all its points are also in outfit" in _suspects(kata.export_glb(joined)[1], "cloth/top")
 
 
 def test_an_exported_part_that_looks_left_over_is_named(tmp_path: Path) -> None:
@@ -310,13 +388,41 @@ def test_made_into_follows_values_of_one_kind(tmp_path: Path) -> None:
         "body2": {"hat2": "clear"},
         "hat": {"hat2": "clear"},
     }
-    # Read in the very step after it was last written, and not once it is written again.
+    # A step that writes the slot it reads beside another one leaves nothing of the first value to use.
+    both = _start(tmp_path / "both", hat=_quad())
+    parted = kata.algorithm.publish(both.library, split, id="agent/split", source="t", author="t", license="MIT")
+    both = both.apply(parted, {"geometry": "hat", "rest": "rest"}, id="split")
+    assert "rest" in both.values
+    assert both.made_into == {}
+    # Written again right after it was read, it is another value.
+    at_once = _start(tmp_path / "once", hat=_quad()).apply(shape.transform, "copy", geometry="hat", matrix=_shift(1.0))
+    assert at_once.apply(shape.transform, "hat", id="move", matrix=_shift(1.0)).made_into == {}
     again = c.apply(shape.transform, "hat", id="move", matrix=_shift(1.0))
     assert "hat" not in again.made_into
     assert [making.step.id for making in again.making("hat")] == ["move", "load_hat"]
     assert next(again.making("hat2")).reads.keys() == {"hat", "body", "body2"}
     # A frozen step runs nothing upstream: the hat it read is gone, and is not computed again to tell.
-    assert next(again.freeze("clear").making("hat2")).reads.keys() == {"body", "body2"}
+    kept = next(again.freeze("clear").making("hat2")).reads
+    assert [kept[slot]() is None for slot in ("hat", "body", "body2")] == [True, False, False]
+    on = c.apply(shape.transform, "hat2", id="on", matrix=_shift(1.0)).freeze("on")
+    assert [making.value() is None for making in on.making("hat2")] == [False, True]
+
+
+def split(geometry: Geometry) -> dict[str, Geometry]:
+    """A part and what is left of it."""
+    return {"geometry": geometry, "rest": geometry}
+
+
+def test_the_same_part_is_turned_and_moved_but_not_scaled_mirrored_or_cut() -> None:
+    points = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0.5], [2, 0, 1], [0, 3, 1]], float) * 0.1
+    part = Geometry.polygons(points, [0, 1, 2, 3, 4, 5], [3, 3])
+    turned = [[0, 0, 1, 5.0], [0, 1, 0, 0.2], [-1, 0, 0, 0.1], [0, 0, 0, 1]]
+    assert is_same(shape.transform(part, matrix=turned), part)
+    for scales in ([1.001, 1.001, 1.001, 1], [-1, 1, 1, 1], [-1, -1, -1, 1]):
+        other = part.replace(point={"position": points * scales[:3]})
+        assert not is_same(other, part)
+    assert not is_same(Geometry.polygons(points, [0, 1, 2, 3, 4, 5], [6]), part)
+    assert not is_same(Geometry.polygons([*points, [9, 9, 9]], [0, 1, 2, 3, 4, 5], [3, 3]), part)
 
 
 def test_one_skeleton_leaves(tmp_path: Path) -> None:
@@ -333,6 +439,20 @@ def test_one_skeleton_leaves(tmp_path: Path) -> None:
     # Two pieces made on one skeleton bring it twice.
     twice = _start(tmp_path / "twice", a__rig=_bones(), b__rig=_bones(), part=_quad())
     assert kata.export_glb(twice)[1]["skipped"] == {"a/rig": "'b/rig' has the same joints in the same places"}
+
+
+def test_a_baked_pose_taken_for_the_finished_skeleton_is_told(tmp_path: Path) -> None:
+    turn = {"head": {"axis": [0, 0, 1], "degrees": 60}}
+    c = _start(tmp_path, rig__body=_bones(), part=_quad())
+    c = c.apply(rig.pose_skeleton, "test/a", id="bake", skeleton="rig/body", turns=turn, bake=True)
+    _, report = kata.export_glb(c)
+    assert report["exported"]["skeleton"] == "test/a"
+    assert any("stands differently from 'rig/body'" in line and "'skeleton'" in line for line in report["warnings"])
+    more = _start(tmp_path / "more", rig__body=_bones(), part=_quad())
+    more = more.apply(
+        rig.append_chains, "rig/all", skeleton="rig/body", parent="head", chains=[[("eye.L", [0, 1.6, 0])]]
+    )
+    assert not [line for line in kata.export_glb(more)[1]["warnings"] if "stands differently" in line]
 
 
 def test_the_slot_skeleton_leaves_whatever_else_was_made_from_it(tmp_path: Path) -> None:
@@ -399,6 +519,46 @@ def test_a_piece_keeps_its_materials_under_a_prefix(tmp_path: Path) -> None:
     front = nested["n/a/front"]
     assert isinstance(front, Geometry)
     assert front.whole["materials"] == ("material/n/a/hair",)
+
+
+def test_an_outer_material_follows_where_the_use_puts_it(tmp_path: Path) -> None:
+    piece = (
+        _start(tmp_path, part=_quad())
+        .apply(shading.material_set, "material/mine", open_pbr={"base_color": [1.0, 0.0, 0.0]})
+        .apply(shading.assign_material, "part", id="paint", material="material/ext")
+    )
+    about: dict[str, Any] = {"source": "t", "author": "t", "license": "MIT"}
+    shared = piece.share("piece", outer={"material/ext": {"default": "material/skin"}}, **about)
+    host = kata.Character(piece.library).apply(
+        shading.material_set, "material/skin", open_pbr={"base_color": [0, 1, 0]}
+    )
+    host = host.apply(shading.material_set, "material/red", id="red", open_pbr={"base_color": [1, 0, 0]})
+    default = host.use(shared, prefix="a")["a/part"]
+    given = host.use(shared, prefix="a", outer={"material/ext": "material/red"})["a/part"]
+    assert isinstance(default, Geometry)
+    assert isinstance(given, Geometry)
+    assert (default.whole["materials"], given.whole["materials"]) == (("material/skin",), ("material/red",))
+    # A name inside a loaded value stays as it is, and the error says so.
+    loaded = _start(tmp_path / "own", part=_quad().replace(whole={"materials": ("material/skin",)}))
+    loaded = loaded.apply(shading.material_set, "material/skin", open_pbr={"base_color": [1.0, 0.0, 0.0]})
+    used = kata.Character(loaded.library).use(loaded.share("own", **about), prefix="q")
+    with pytest.raises(ValueError, match=r"'material/skin'; available: \['material/q/skin'\].*prefix"):
+        kata.export_glb(used)
+
+
+def test_a_use_that_writes_over_earlier_work_is_told(tmp_path: Path) -> None:
+    piece = _start(tmp_path, part=_quad())
+    about: dict[str, Any] = {"source": "t", "author": "t", "license": "MIT"}
+    shared = piece.share("piece", **about)
+    c = kata.Character(piece.library).use(shared, id="one", prefix="a")
+    with pytest.warns(kata.StepWarning, match="two: writes a/part over what 'one' wrote there"):
+        twice = c.use(shared, id="two", prefix="a")
+    assert [line for line in twice.warnings if line.startswith("two: writes a/part")]
+    apart = c.use(shared, id="two", prefix="b").apply(shape.transform, "a/part", matrix=_shift(1.0))
+    assert not apart.warnings
+    # An outer slot is meant to be written.
+    outer = piece.share("outer", outer={"part": {"default": "a/part"}}, **about)
+    assert not c.use(outer, id="on").warnings
 
 
 def test_pending_steps_are_told(tmp_path: Path) -> None:
@@ -490,6 +650,32 @@ def test_expressions_made_of_several_morphs(tmp_path: Path) -> None:
     assert "happy is left out, as it also needs eye.smile" in told
     assert "odd lacks nope" in told
     assert "joint turns of odd" in told
+
+
+def test_a_part_an_expression_names_moves_by_its_own_weight(tmp_path: Path) -> None:
+    bones = _bones()
+    moved = {"morph/eye.smile": np.full((4, 3), 0.01)}
+    slots = {"head/face": 0.0, "eye/lid": 0.2, "eye/line": 0.4}
+    values: dict[str, Value] = {
+        "skeleton": bones,
+        **{slot: _skinned(_quad(x), bones).replace(point=moved) for slot, x in slots.items()},
+    }
+    rows = [{"slot": slot, "morph": "eye.smile", "weight": w} for slot, w in (("head.face", 1.0), ("eye/lid", 0.25))]
+    loose = [{"morph": "eye.smile", "weight": 0.5}]
+    held = {"eye.smile": {"morphs": rows, "joints": {}}, "eye.half": {"morphs": loose, "joints": {}}}
+    data, report = kata.export_vrm({**values, "expression": Data(held)}, meta=META)
+    (tmp_path / "out.vrm").write_bytes(data)
+    back = kata.io.external.read(tmp_path / "out.vrm")[0]["mapping"]
+    assert isinstance(back, Data)
+    found = {
+        name: {row["part"]: row["weight"] for row in rows} for name, rows in back.to_plain()["expressions"].items()
+    }
+    # The line is not named, so it goes with the first.
+    assert found["eye.smile"] == {"head.face": 1.0, "eye.lid": 0.25, "eye.line": 1.0}
+    assert found["eye.half"] == {"head.face": 0.5, "eye.lid": 0.5, "eye.line": 0.5}
+    assert any("mapping.expressions: from names: eye.smile, eye.half" in line for line in report["defaults"])
+    with pytest.raises(ValueError, match=r"slot expression needs .* not the whole report"):
+        kata.export_vrm({**values, "expression": Data({"design": {}, "expression_binds": held})}, meta=META)
 
 
 def test_spec_lists_the_standard_names() -> None:

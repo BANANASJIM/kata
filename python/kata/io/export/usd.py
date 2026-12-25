@@ -21,6 +21,7 @@ from kata.io.export.common import (
     _is_number,
     _manifest_entry,
     _material_name,
+    _missing_look,
     _thaw,
     _warn_srgb_data_binding,
 )
@@ -673,7 +674,7 @@ def export_usd(  # noqa: PLR0913
     named = _named_parts({slot: part for slot, part in delivery.parts.items() if "position" in part.point})
     known = material_slots(values, delivery)
     if missing := sorted(delivery.materials - set(known)):
-        message = f"geometry references missing material slot {missing[0]!r}; available: {sorted(known)}"
+        message = f"geometry references missing {_missing_look('material', missing[0], known)}"
         raise ValueError(message)
     materials, image_slots = _collect_materials(values, known, manifest)
     unwritten_fmt = resolved_fmt if resolved_fmt != "usdz" and out_path is None else None

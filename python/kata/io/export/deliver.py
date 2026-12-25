@@ -1,8 +1,8 @@
 """Which parts and which skeleton leave Kata, worked out from the values and the recipe.
 
 A part stays only when the file would miss nothing: it is bare, with no material, weights or morphs, and another part
-was made from it, or a part made from it holds all it has. Everything else leaves, with a warning where it looks like a
-step on the way. `whole["deliver"]` settles it either way for the slot it was set on.
+was made from it; or it was copied in place into a slot that is still the same part. Everything else leaves, with a
+warning where it looks like a step on the way. `whole["deliver"]` settles it either way for the slot it was set on.
 """
 
 from __future__ import annotations
@@ -27,6 +27,8 @@ from kata.kernels import native
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
+    from numpy.typing import NDArray
+
     from kata.core.recipe import Step
     from kata.core.value import Value
 
@@ -35,6 +37,8 @@ _SKELETON_SLOT = "skeleton"
 _TWIN = 0.01
 # A joint this far off its bind matrix is posed.
 _POSED = 1e-3
+# Points of one part turned or moved into another agree within this share of its size, and weights to this much.
+_SAME = 1e-5
 # How many names a warning gives before it only counts.
 _NAMED = 8
 _SETTLE = "mesh.set_deliver settles it: deliver=False keeps it out, deliver=True ends this warning"
@@ -85,12 +89,15 @@ def _some(names: Sequence[str]) -> str:
     return ", ".join([*names[:_NAMED], *more])
 
 
+def _materials_by_face(geometry: Geometry) -> list[str]:
+    slots = [_canonical_material_slot(ref) if ref else "" for ref in geometry.whole.get("materials", ())]
+    if "material" in geometry.face:
+        return [slots[index] if index < len(slots) else "" for index in geometry.face["material"].tolist()]
+    return slots[:1] * len(geometry.face.get("size", ())) if len(slots) == 1 else []
+
+
 def _material_slots(geometry: Geometry) -> set[str]:
-    slots = tuple(geometry.whole.get("materials", ()))
-    if "material" in geometry.face and len(geometry.face["material"]) > 0:
-        used = {int(index) for index in set(geometry.face["material"].tolist())}
-        return {_canonical_material_slot(slots[i]) for i in used if 0 <= i < len(slots) and slots[i]}
-    return {_canonical_material_slot(ref) for ref in slots if ref}
+    return set(_materials_by_face(geometry)) - {""}
 
 
 def _morphs(geometry: Geometry) -> set[str]:
@@ -106,15 +113,53 @@ def _skinned(geometry: Geometry) -> bool:
     return "skin_joint" in geometry.point
 
 
-def _holds(later: Geometry, part: Geometry) -> bool:
-    """Whether nothing of `part` would be missed beside `later`: every point is there in place, and all its finish."""
-    if not _finish(part) <= _finish(later):
-        return False
+def _in_place(later: Geometry, part: Geometry) -> bool:
+    """Whether every point of `part` is also one of `later`."""
     ours, theirs = part.point["position"], later.point["position"]
     if ours.shape == theirs.shape and np.array_equal(ours, theirs):
         return True
     rows = [{place.tobytes() for place in np.ascontiguousarray(places)} for places in (ours, theirs)]
     return rows[0] <= rows[1]
+
+
+def is_same(later: Geometry, part: Geometry) -> bool:
+    """Whether `later` still is `part`: its faces, its points in place or turned and moved as one, its weights, the
+    values of its morphs, and at least its materials.
+    """
+    if not (
+        np.array_equal(later.face.get("size", ()), part.face.get("size", ()))
+        and np.array_equal(later.corner.get("point", ()), part.corner.get("point", ()))
+        and len(later.point["position"]) == len(part.point["position"])
+        and _finish(part) <= _finish(later)
+    ):
+        return False
+    ours, theirs = (np.asarray(held.point["position"], dtype=float) for held in (part, later))
+    ours, theirs = ours - ours.mean(0), theirs - theirs.mean(0)
+    left, _, right = np.linalg.svd(ours.T @ theirs)
+    turn = left @ np.diag([1.0, 1.0, np.sign(np.linalg.det(left @ right))]) @ right
+    near = _SAME * float(np.abs(ours).max(initial=0.0))
+    if np.abs(ours @ turn - theirs).max(initial=0.0) > near:
+        return False
+    columns = [f"{packing.MORPH}{name}" for name in _morphs(part)]
+    return _same_weights(later, part) and all(
+        np.abs(part.point[name] @ turn - later.point[name]).max(initial=0.0) <= near for name in columns
+    )
+
+
+def _same_weights(later: Geometry, part: Geometry) -> bool:
+    if not _skinned(part):
+        return True
+    ours, theirs = (_weights_by_joint(held) for held in (part, later))
+    return ours.keys() == theirs.keys() and all(np.abs(ours[name] - theirs[name]).max() <= _SAME for name in ours)
+
+
+def _weights_by_joint(geometry: Geometry) -> dict[Any, NDArray[np.float64]]:
+    rows = len(geometry.point["position"])
+    joints = np.reshape(geometry.point["skin_joint"], (rows, -1))
+    weights = np.reshape(geometry.point["skin_weight"], (rows, -1)).astype(float)
+    names = geometry.whole.get("joints")
+    used = np.unique(joints[weights > 0]).tolist()
+    return {index if names is None else names[index]: (weights * (joints == index)).sum(1) for index in used}
 
 
 def _is_standard(slot: str) -> bool:
@@ -170,10 +215,12 @@ def _mark(slot: str, part: Geometry, origin: Origin) -> bool | None:
     for making in origin.making(slot):
         if "deliver" in making.step.parameters:
             return bool(mark)
-        held = {name: read() for name, read in making.reads.items()}
-        same = {name for name, item in held.items() if isinstance(item, Geometry) and item.whole.get("deliver") == mark}
-        if slot not in same:
-            return None if same else bool(mark)
+        if slot in making.reads:
+            continue
+        # What a frozen step read may be gone, and with it whether the mark came along.
+        held = [read() for read in making.reads.values()]
+        came_along = any(isinstance(item, Geometry) and item.whole.get("deliver") == mark for item in held)
+        return None if came_along or making.step.freeze else bool(mark)
     return bool(mark)
 
 
@@ -184,9 +231,9 @@ class _Choice:
         self.parts, self.skeleton, self.origin = parts, skeleton, origin
         self.marks = {slot: _mark(slot, part, origin) for slot, part in parts.items()}
         self.poses = {slot: why for slot in parts if self.marks[slot] is None and (why := self._pose_of(slot))}
-        self.later: dict[str, str | None] = {}
-        # What is odd about a part that leaves.
+        # What is odd about a part that leaves, and the parts left out whose later one has materials on other faces.
         self.odd: dict[str, str] = {}
+        self.repainted: list[str] = []
 
     def _pose_of(self, slot: str) -> str:
         """Why a part is only a look at another one in some pose, or ""."""
@@ -204,70 +251,74 @@ class _Choice:
             return ""
         return f"{sources[0]!r} in the pose of {posed[0]!r} (step {making.step.id!r})"
 
-    def _carried_on(self, slot: str) -> str | None:
-        """The slot a step wrote with all this part has, if that slot leaves or is carried on itself.
+    def _later(self, slot: str) -> str | None:
+        """The slot this part was copied into in place and that still is the same part, however it was moved since.
 
-        What the slot became by later steps of its own is the later version of the same part.
+        That slot leaves, or a later one is the same part in turn.
         """
-        if slot not in self.later:
-            self.later[slot] = next(
-                (
-                    out
-                    for out, step in self.origin.made_into.get(slot, {}).items()
-                    if _finish(self.parts[slot])
-                    and self._takes_over(out, step, self.parts[slot])
-                    and self._goes_on(out)
-                ),
-                None,
-            )
-        return self.later[slot]
-
-    def _takes_over(self, out: str, step: str, part: Geometry) -> bool:
-        wrote = next((making.value() for making in self.origin.making(out) if making.step.id == step), None)
-        return isinstance(wrote, Geometry) and _holds(wrote, part)
-
-    def _goes_on(self, slot: str) -> bool:
-        if (mark := self.marks[slot]) is not None:
-            return mark
-        if slot in self.poses:
-            return False
-        used = slot in self.origin.made_into
-        return not used or _is_standard(slot) or bool(_finish(self.parts[slot])) or self._carried_on(slot) is not None
+        part = self.parts[slot]
+        for out, step in self.origin.made_into.get(slot, {}).items():
+            if out not in self.parts or out in self.poses or self.marks[out] is False:
+                continue
+            wrote = next((making.value() for making in self.origin.making(out) if making.step.id == step), None)
+            if isinstance(wrote, Geometry) and _in_place(wrote, part) and is_same(self.parts[out], part):
+                return out
+        return None
 
     def why_not(self, slot: str) -> str:
         """Why a part stays in Kata, or "" when it leaves."""
         mark = self.marks[slot]
         if mark is not None:
             return "" if mark else "whole['deliver'] is False"
-        made = [out for out in self.origin.made_into.get(slot, {}) if out not in self.poses]
+        made = [out for out in self._made(slot) if out not in self.poses]
         if slot in self.poses or not made:
             return self.poses.get(slot, "")
-        later = self._carried_on(slot)
+        part, told = self.parts[slot], self.origin.told(slot)
         if _is_standard(slot):
-            if later is not None:
-                self.odd[slot] = f"leaves for its standard name, though {later!r} holds all of it"
+            if joined := [out for out in made if self.marks[out] is not False and _in_place(self.parts[out], part)]:
+                self.odd[slot] = f"leaves for its standard name, and all its points are also in {_some(joined)}"
             return ""
-        if later is not None:
-            return f"{later!r} holds all of it"
-        told = self.origin.told(slot)
-        if not _finish(self.parts[slot]):
+        if not _finish(part):
             return f"bare and used for {told}"
+        if (later := self._later(slot)) is not None:
+            pairs = zip(_materials_by_face(part), _materials_by_face(self.parts[later]), strict=False)
+            if any(was and was != now for was, now in pairs):
+                self.repainted.append(f"{slot} (now {later})")
+            return f"{later!r} is the same part"
         if any(len(self.parts[out].face.get("size", ())) for out in made):
             self.odd[slot] = f"was used for {told}, so it may be a step on the way"
         return ""
 
-    def tell_bare(self, skipped: Mapping[str, str], manifest: list[dict[str, Any]]) -> None:
-        """Name the bare parts that no later one holds, the last made first: only their maker knows if one is done."""
-        used = [
-            slot
-            for slot, why in reversed([*skipped.items()])
-            if why.startswith("bare")
-            and not any(_holds(self.parts[out], self.parts[slot]) for out in self.origin.made_into[slot])
-        ]
-        if used:
-            note = f"{_some(used)}: each has no material, weights or morphs, and another part was made from it"
+    def tell_left_out(self, skipped: Mapping[str, str], manifest: list[dict[str, Any]]) -> None:
+        """Name what only its maker can judge: bare parts that were used, and parts painted differently since."""
+        bare = [slot for slot, why in reversed([*skipped.items()]) if why.startswith("bare") and not self._copied(slot)]
+        if bare:
+            # With nothing finished yet there is no telling which one matters, so all are named.
+            named = _some(bare) if any(map(_finish, self.parts.values())) else ", ".join(bare)
+            note = f"{named}: each has no material, weights or morphs, and another part was made from it"
             fix = "mesh.set_deliver(deliver=True) exports one that is finished"
             _manifest_entry(manifest, "suspect", "left out", f"{note}; {fix}")
+        if self.repainted:
+            note = f"{_some(self.repainted)}: each is the same part with materials on other faces"
+            fix = "mesh.set_deliver(deliver=True) exports the earlier one too"
+            _manifest_entry(manifest, "suspect", "left out", f"{note}; {fix}")
+
+    def _copied(self, slot: str) -> bool:
+        part, made = self.parts[slot], (self.parts[out] for out in self._made(slot))
+        return any(_in_place(later, part) and is_same(later, part) for later in made)
+
+    def _made(self, slot: str) -> list[str]:
+        return [out for out in self.origin.made_into.get(slot, {}) if out in self.parts]
+
+
+def _tell_restanced(
+    chosen: str, earlier: Mapping[str, Skeleton], skeleton: Skeleton, manifest: list[dict[str, Any]]
+) -> None:
+    """Warn when the skeleton that leaves has the joints of an earlier one in another stance: a baked test pose does."""
+    for slot, held in earlier.items():
+        if {*held.names} <= {*skeleton.names} and not _same_stance(held, skeleton):
+            note = f"stands differently from {slot!r}, which it was made from; if it is only a test pose, write the"
+            _manifest_entry(manifest, "suspect", f"skeleton {chosen}", f"{note} finished one to {_SKELETON_SLOT!r}")
 
 
 def _pick_skeleton(
@@ -300,6 +351,7 @@ def _pick_skeleton(
             "or join them with rig.attach_joints"
         )
         raise ValueError(message)
+    _tell_restanced(last[0], {slot: found[slot] for slot in used}, found[last[0]], manifest)
     return last[0], skipped
 
 
@@ -346,8 +398,8 @@ def pick(
     if not every_part:
         why = {slot: note for slot in geometries if (note := choice.why_not(slot))}
         # What may be missed comes first.
-        stay |= dict(sorted(why.items(), key=lambda row: "holds all" in row[1]))
-        choice.tell_bare(stay, manifest)
+        stay |= dict(sorted(why.items(), key=lambda row: "is the same part" in row[1]))
+        choice.tell_left_out(stay, manifest)
     delivery = Delivery(
         {slot: item for slot, item in values.items() if slot not in stay},
         skeleton,
@@ -358,6 +410,10 @@ def pick(
     if origin.pending:
         note = f"steps {list(origin.pending)} are pending, so what they make is missing here; see Character.warnings"
         _manifest_entry(manifest, "suspect", "recipe", note)
+    marked = [slot for slot, why in stay.items() if "deliver" in why and len(geometries[slot].face.get("size", ()))]
+    if origin is NO_ORIGIN and len(marked) > 1:
+        note = f"{_some(marked)}: whole['deliver'] is False, and it goes along into parts made from a marked one"
+        _manifest_entry(manifest, "suspect", "left out", f"{note}; export the character itself, which can tell")
     if geometries and not delivery.parts:
         _manifest_entry(manifest, "suspect", "parts", f"none is exported: {stay}")
     _tell_odd(delivery, choice, manifest)
