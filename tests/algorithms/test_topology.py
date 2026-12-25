@@ -1,12 +1,13 @@
 from collections.abc import Sequence
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import source, surface
+from kata.algorithms import mesh, shading, source, surface
 from kata.algorithms import topology as topo
 
 
@@ -833,3 +834,96 @@ def test_trace_loop_edge_loop_and_face_ring() -> None:
         topo.trace_loop(g, (100,))
     with pytest.raises(ValueError, match="unknown mode"):
         topo.trace_loop(g, (100, 101), mode="diagonal")  # type: ignore[arg-type]
+
+
+def _ring(z: float, radius: float, *, start: float = 0.0, reverse: bool = False) -> dict[str, Any]:
+    turns = start + np.arange(6) * np.pi / 3
+    points = [[radius * np.cos(a), radius * np.sin(a), z] for a in (turns[::-1] if reverse else turns)]
+    return {"order": list("abcdef"), "controls": dict(zip("abcdef", points, strict=True)), "closed": True}
+
+
+def _named_tube(n: int = 12) -> kata.Geometry:
+    tube: kata.Geometry = mesh.tag_region(_tube(n), "rim", line=range(100, 100 + n), closed=True)[0]
+    return tube
+
+
+@pytest.mark.parametrize(("start", "reverse"), [(0.0, False), (1.9, False), (0.7, True)])
+def test_roll_in_meets_rings_wherever_they_start(start: float, reverse: bool) -> None:  # noqa: FBT001
+    tube = _named_tube().replace(point={"morph/lift": np.tile([0.0, 0.0, 1.0], (60, 1))})
+    rings = [
+        (name, _ring(z, r, start=start, reverse=reverse)) for name, z, r in (("lip", -0.1, 0.9), ("deep", 2.0, 0.6))
+    ]
+    done, report = topo.roll_in(tube, vertices="rim", rings=rings, close=True, region="pocket")
+    after = report["after"]
+    assert (after["valid"], after["quad_ratio"], len(after["loops"])) == (True, 1.0, 1)
+    at = dict(zip(done.point["id"].tolist(), done.point["position"], strict=True))
+    rows = np.array([[at[i] for i in row] for row in report["rows"]])
+    angle = np.arctan2(rows[..., 1], rows[..., 0])
+    assert np.abs(np.angle(np.exp(1j * (angle - angle[0])))).max() < 0.01
+    np.testing.assert_allclose(rows[2][:, 2], 2.0, atol=1e-6)
+    # What was there stays, and what is new has names.
+    np.testing.assert_array_equal(done.point["id"][:60], tube.point["id"])
+    np.testing.assert_array_equal(done.point["position"][:60], tube.point["position"])
+    assert [int(done.edge[f"region/{name}"].sum()) for name in ("rim", "lip", "deep")] == [12, 12, 12]
+    assert int(done.face["region/pocket"].sum()) == 24 + 9
+    np.testing.assert_allclose(done.point["morph/lift"][60:], [[0, 0, 1]] * (24 + 4), atol=1e-5)
+
+
+def test_roll_in_tells_shut_lips_apart() -> None:
+    # An almond hole in a sheet, shut: the upper and the lower points of its rim lie on one another.
+    n = 12
+    turns = np.arange(n) * 2 * np.pi / n
+    points = [[np.cos(a), 0, 0] for a in turns] + [[2 * np.cos(a), 2 * np.sin(a), 0] for a in turns]
+    faces = [[i, n + i, n + (i + 1) % n, (i + 1) % n] for i in range(n)]
+    sheet = kata.Geometry.polygons(points, faces, 4, point_ids=np.arange(2 * n) + 100)
+    for reverse in (False, True):
+        rings = [("inner", _ring(-1, 0.8, start=0.4, reverse=reverse))]
+        done, _ = topo.roll_in(sheet, vertices=range(100, 100 + n), rings=rings)
+        ring = done.point["position"][-n:]
+        assert (ring[1:6, 1] > 0.3).all()
+        assert (ring[7:, 1] < -0.3).all()
+
+
+def test_closing_an_opening_turns_with_the_faces_around_it() -> None:
+    n = 10
+    tube = _named_tube(n)
+    done, report = topo.roll_in(tube, vertices="rim", close=True)
+    assert report["after"]["flipped_faces"] == []
+    floor = done.face["id"][np.isin(done.face["id"], tube.face["id"], invert=True)]
+    sheet, _ = mesh.extract_faces(done, faces=floor)
+    # The tube looks outward, and its floor, at the lower end, down.
+    assert (mesh.vertex_normals(sheet)[:, 2] < -0.99).all()
+    flat = sheet.point["position"]
+    assert np.abs(flat[:, 2]).max() < 1e-6
+    # The rim is alike on both sides of x = 0, and so is the floor.
+    apart = np.linalg.norm(flat[:, None] - flat[None] * [-1, 1, 1], axis=2)
+    assert apart.min(axis=1).max() < 1e-5
+
+
+def test_roll_in_explains_what_it_cannot_do() -> None:
+    tube = _named_tube(9)
+    with pytest.raises(ValueError, match="even number of points, 4 or more, around the opening, not 9"):
+        topo.roll_in(tube, vertices="rim", close=True)
+    with pytest.raises(ValueError, match="'lip' is an open curve"):
+        topo.roll_in(tube, vertices="rim", rings=[("lip", _ring(0, 1) | {"closed": False})])
+    with pytest.raises(ValueError, match="not both"):
+        topo.roll_in(tube, vertices="rim", rings=[("lip", _ring(0, 1))], offsets=[[[0, 0, 1]]])
+    with pytest.raises(ValueError, match="new name for the ring 'rim'"):
+        topo.roll_in(tube, vertices="rim", rings=[("rim", _ring(0, 1))])
+    with pytest.raises(ValueError, match="or close the opening"):
+        topo.roll_in(tube, vertices="rim")
+    side, _ = mesh.tag_region(tube, "side", line=[100, 109, 118])
+    with pytest.raises(ValueError, match="'side' is open"):
+        topo.roll_in(side, vertices="side", close=True)
+
+
+def test_a_quad_patch_joins_a_mesh_without_a_warning() -> None:
+    sheet = shading.recompute_normals(_grid(3))
+    side = [[2, y, 0] for y in range(3)]
+    patch, _ = topo.quad_patch(
+        [side[::-1], [[2, 0, 0], [3, 0, 0]], [[3, y, 0] for y in range(3)], [[3, 2, 0], [2, 2, 0]]], region="wing"
+    )
+    np.testing.assert_allclose(patch.corner["normal"], [[0, 0, 1]] * 8)
+    joined, report = mesh.combine(weld_tolerance_m=1e-5, tag_parts=False, sheet=sheet, patch=patch)
+    assert report["warnings"] == []
+    assert int(joined.face["region/wing"].sum()) == 2

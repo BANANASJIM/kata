@@ -6,7 +6,7 @@ from itertools import batched
 from typing import Any, Literal
 
 import numpy as np
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
 from kata.core.algorithm import query, register
@@ -14,9 +14,17 @@ from kata.core.value import Geometry
 from kata.kernels import native
 
 type Edge = tuple[int, int]
+# Stable IDs, or a name: a line of `edge["region/*"]`, a `face["region/*"]`, or a landmark for one point.
+type Edges = str | Sequence[Edge | str]
+type Chain = str | Sequence[int]
+type Faces = str | Sequence[int | str]
+type Point = int | str
+type Ring = tuple[str, Mapping[str, Any]]
 type Vector = Sequence[float]
 _EDGE_ARITY = 2
 _MAX_SUBDIVIDE_LEVELS = 3
+# Least number of places on a ring tried for its start.
+_RING_STARTS = 256
 _SUBDIVIDE_MODES = frozenset({"3x", "2x"})
 
 
@@ -262,15 +270,102 @@ def pole_move(cage: Geometry, *, pole: Point, toward: Point) -> tuple[Geometry, 
     >>> rotated,_=reroute(g,edge=(23,24),to=16)
     >>> moved,_=pole_move(rotated,pole=16,toward=9)
     """
-    a, b = _rows(cage, [pole, toward])
-    return _edit(cage, "pole_move", pole=a, toward=b)
+    return _edit(cage, "pole_move", pole=_point_row(cage, pole), toward=_point_row(cage, toward))
+
+
+def _facing(cage: Geometry, rows: list[int]) -> NDArray[np.float64]:
+    """The points of an opening, each drawn towards the faces behind it: that tells the lips of a shut one apart."""
+    at = np.asarray(cage.point["position"], dtype=np.float64)
+    corners = np.asarray(cage.corner["point"])
+    owner = np.repeat(np.arange(len(cage.face["size"])), cage.face["size"])
+    drawn = at[rows].copy()
+    for k, row in enumerate(rows):
+        around = np.unique(corners[np.isin(owner, owner[corners == row])])
+        behind = np.setdiff1d(around, rows)
+        if len(behind):
+            drawn[k] += (at[behind].mean(axis=0) - at[row]) / 2
+    return drawn
+
+
+def _along_ring(
+    curve: Mapping[str, Any], shares: NDArray[np.float64], goal: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Points at these shares of a closed curve's length, from the start and in the direction that fit `goal` best."""
+
+    def sample(count: int | None = None, s_m: list[float] | None = None) -> tuple[NDArray[np.float64], float]:
+        found = native.curve_sample(curve, None, count, None, s_m)
+        return np.array([one["point"] for one in found["samples"]], dtype=np.float64), found["length_m"]
+
+    def miss(at: NDArray[np.float64]) -> NDArray[np.float64]:
+        off = (at - at.mean(axis=-2, keepdims=True)) - (goal - goal.mean(axis=0))
+        return np.asarray(np.square(off).sum(axis=(-2, -1)))
+
+    count = max(_RING_STARTS, 8 * len(shares))
+    table, length = sample(count=count)
+    starts = np.arange(count)[:, None]
+    near = {way: miss(table[(starts + np.rint(way * shares * count).astype(int)) % count]) for way in (1, -1)}
+    way = min(near, key=lambda one: float(near[one].min()))
+    start, step = float(near[way].argmin()) / count, 1.0 / count
+
+    def at(where: float) -> NDArray[np.float64]:
+        return sample(s_m=(((where + way * shares) % 1.0) * length).tolist())[0]
+
+    for _ in range(3):
+        before, here, after = (float(miss(at(start + k * step))) for k in (-1, 0, 1))
+        bend = before - 2 * here + after
+        start += step * float(np.clip((before - after) / (2 * bend), -1, 1)) if bend > 0 else 0.0
+        step /= 8
+    return at(start)
+
+
+def _ring_offsets(cage: Geometry, rows: list[int], rings: Sequence[Ring]) -> list[list[list[float]]]:
+    """How far each point of the opening is from its place on every ring."""
+    opening = np.asarray(cage.point["position"], dtype=np.float64)[rows]
+    lengths = np.linalg.norm(np.roll(opening, -1, axis=0) - opening, axis=1)
+    if not lengths.all():
+        msg = "two neighbouring points of the opening lie on one another"
+        raise ValueError(msg)
+    given = np.r_[0, np.cumsum(lengths)[:-1]] / lengths.sum()
+    even = np.arange(len(rows)) / len(rows)
+    offsets, goal = [], _facing(cage, rows)
+    for k, (name, curve) in enumerate(rings, 1):
+        if not curve.get("closed"):
+            msg = f"the ring {name!r} is an open curve; it needs 'closed': True"
+            raise ValueError(msg)
+        goal = _along_ring(curve, given + (even - given) * (k / len(rings)), goal)
+        offsets.append((goal - opening).tolist())
+    return offsets
 
 
 @register(id="roll_in")
-def roll_in(
-    cage: Geometry, *, vertices: Sequence[int], offsets: Sequence[Sequence[Vector]], region: str | None = None
+def roll_in(  # noqa: PLR0913
+    cage: Geometry,
+    *,
+    vertices: Chain,
+    rings: Sequence[Ring] = (),
+    offsets: Sequence[Sequence[Vector]] = (),
+    close: bool = False,
+    region: str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Extend a boundary loop by rows of offsets from the original points, one vector per row or point.
+    """Grow new rows of quads from an opening, through rings you draw, and close them off at the end.
+
+    For a mouth cavity behind the lips, an eye socket, a nostril, an ear hole, the hem of a sleeve or a sock, or to
+    fill a hole. `vertices` is the whole opening: the name of its line, or stable point IDs in order. Give the shape as
+
+    - `rings`: pairs of a name and a closed curve, in the order in which the surface runs through them. A curve is
+      `{"order": [...], "controls": {...}, "closed": True}`, as for `curve_sample` and `surface_loft`. It needs no match
+      with the points: each ring starts and turns where it fits the one before best, and points lie on it as on the
+      opening, more evenly towards the last. A ring becomes a line of its name, `edge["region/<name>"]`, that
+      `subd_fit` and others can take.
+    - or `offsets`: rows of XYZ moves away from the opening, one for the whole row or one for each point.
+
+    `close` lays quads across the last ring, or across the opening itself if there are neither rings nor offsets. The
+    opening then needs an even number of points.
+
+    New faces turn the same way as the ones around the opening, and take the name `region`. What was there keeps its
+    IDs, names and shape. Morphs and skin run on from the opening. A new line has no crease; `crease` the opening where
+    the edge should stay sharp. Texture coordinates run on without a chart of their own, so unwrap again after.
+    See also: `quad_patch`, `mesh.cap_holes` (triangles), `inset`.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
@@ -282,7 +377,22 @@ def roll_in(
     >>> report["after"]["loops"], int(pit.face["region/pit"].sum()), int(pit.edge["region/floor"].sum())
     ([], 5, 4)
     """
-    return _edit(cage, "roll_in", vertices=_rows(cage, vertices), offsets=offsets, region=region)
+    rows, closed = _chain_rows(cage, vertices, closed=True)
+    if not closed:
+        msg = f"the line {vertices!r} is open; give the whole opening, as mesh.boundary_loops returns it"
+        raise ValueError(msg)
+    if len(rings) and len(offsets):
+        msg = "give rings or offsets, not both"
+        raise ValueError(msg)
+    if taken := [name for name, _ in rings if f"region/{name}" in cage.edge]:
+        msg = f"choose a new name for the ring {taken[0]!r}; a line has it"
+        raise ValueError(msg)
+    if len(rings):
+        offsets = _ring_offsets(cage, rows, rings)
+    result, report = _edit(cage, "roll_in", vertices=rows, offsets=offsets, region=region, close=close)
+    for (name, _), ids in zip(rings, report["rows"][1:], strict=False):
+        result = transfer.name_line(result, name, transfer.pairs_along(_rows(result, ids), closed=True))
+    return result, report
 
 
 @register(id="patch_replace")
