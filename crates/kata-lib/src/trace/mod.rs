@@ -158,7 +158,7 @@ struct Slid {
 }
 
 /// The line moved to the groove or ridge beside it. It stays where little was found.
-fn slid(ground: &Ground, line: &[Place], ends: Ends, follow: Follow, scale: &Scale) -> Slid {
+fn slid(ground: &Ground, line: &[Place], ends: Ends, follow: Follow, scale: &Scale) -> Result<Slid, String> {
     let search = Search {
         follow,
         window: scale.window,
@@ -169,7 +169,7 @@ fn slid(ground: &Ground, line: &[Place], ends: Ends, follow: Follow, scale: &Sca
     // The later passes have sections square to the groove instead of to the picks.
     for range in [scale.reach, scale.window, scale.window] {
         let stations;
-        (stations, found) = ground.slide(&now, ends, &search, range);
+        (stations, found) = ground.slide(&now, ends, &search, range)?;
         now = ground.fill(stations, ends).0;
     }
     if !mostly(&found, Found::Turn) {
@@ -179,7 +179,7 @@ fn slid(ground: &Ground, line: &[Place], ends: Ends, follow: Follow, scale: &Sca
         .map(|k| k as f64 / LOOKS as f64)
         .filter(|s| ground.skipped(line, (s * (line.len() - 1) as f64) as usize, ends, &now, scale.window))
         .collect();
-    Slid { line: now, found, past }
+    Ok(Slid { line: now, found, past })
 }
 
 /// The mirror plane: whether each end lies on it, and whether the whole line does. An end a little past it was meant to
@@ -218,7 +218,10 @@ pub fn trace(mesh: &Mesh, spec: &Spec) -> Result<Traced, String> {
     };
     let (start, off) = land(&ground, &picked, on_plane)?;
     let (mut line, strays) = ground.fill(start, ends);
-    let slid = spec.follow.map(|follow| slid(&ground, &line, ends, follow, &scale));
+    let slid = spec
+        .follow
+        .map(|follow| slid(&ground, &line, ends, follow, &scale))
+        .transpose()?;
     if let Some(slid) = &slid {
         line.clone_from(&slid.line);
     }

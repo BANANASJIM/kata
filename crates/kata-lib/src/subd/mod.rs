@@ -16,7 +16,8 @@ pub mod relief;
 pub(crate) mod solve;
 mod view;
 
-pub use fit::{Constraints, Settings, Smoothing, Stage, TOLERANCE_M, fair, fit, measure};
+pub use curve::TOLERANCE_M;
+pub use fit::{Constraints, Settings, Smoothing, Stage, fair, fit, measure};
 pub use view::{Basis, Evaluation, Sampling, evaluate, sampling};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -169,6 +170,20 @@ impl Cage {
             }
         }
         out
+    }
+
+    /// Mean length of the edges at each control.
+    fn edges_at(&self) -> Vec<f64> {
+        let mut out = vec![(0., 0.); self.positions.len()];
+        for (a, b) in self.edges() {
+            let length = self.positions[a].distance(self.positions[b]);
+            for i in [a, b] {
+                out[i] = (out[i].0 + length, out[i].1 + 1.);
+            }
+        }
+        out.into_iter()
+            .map(|(sum, count): (f64, f64)| sum / count.max(1.))
+            .collect()
     }
 
     fn mean_edge(&self) -> f64 {

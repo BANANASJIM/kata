@@ -33,7 +33,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | External UV / sculpt round-trip | `kata.io.external.read` -> `texture.apply_uv` / `shape.capture_offset` -> `shape.offset(**cap)` |
 | Soft-body cage & clearance | `volume.enclosing_cage` -> `volume.tet_mesh` -> `deform.cage_bind` -> `deform.resolve_clearance` |
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
-| Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right -> read its warnings -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a `subd_fit` step with it and `reach_m` |
+| Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right, each curve paired with a line of the cage -> read its warnings, render the drawing of `surface.subd_measure` -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a `subd_fit` step with it and `reach_m` |
 | Put pieces together and export | `piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot (`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest and its materials apart -> `rig.attach_joints` into the slot `skeleton` -> `rig.pose_rigid(..., rest=its skeleton)` moves each part in its own slot, `skin.transfer_weights` for parts without weights -> `kata.export_vrm(c, meta=...)`: read `report['exported']` and `report['warnings']`, settle what they ask with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
 | Find the cage points of a row | `kata.render(values, camera, look={'cage': slot})` numbers them: number n is `cage.point['id'][n]` -> `topology.trace_loop` |
@@ -397,7 +397,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. |
 | `subd_fair` | step | Smooth selected cage vertices, each held within max_move_m. Optional keep chains protect limit samples. |
 | `subd_fit` | step | Pull a cage by named curves, a target surface or both, so that its subdivision surface follows them smoothly. |
-| `subd_measure` | query | Measure distances from limit samples to a target and from curves, with the settings of `subd_fit`. |
+| `subd_measure` | query | Measure and draw how a cage follows curves and a target, with the settings of `subd_fit`. |
 | `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. |
 | `surface_contact_review` | query | Measure surface strain, self-crossings and contact clearance against frozen collider geometries. |
 | `surface_grid_curves` | step | Extract editable directed edge-curve `Geometry` from a quad-grid or sculpted manifold surface shell. |

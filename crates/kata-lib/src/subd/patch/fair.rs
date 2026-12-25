@@ -61,11 +61,10 @@ impl Grid<'_> {
     }
 
     // A sweep must retain each authored profile. Solve for one translation per row.
-    fn update(&self, terms: &[Term], free: &[DMat3]) -> Vec<DVec3> {
+    fn update(&self, terms: &[Term], free: &[DMat3]) -> Result<Vec<DVec3>, String> {
         let x = &self.cage.positions;
-        let iterations = solve::ITERATIONS;
         if !self.sweep {
-            return solve::step(terms, free, x, iterations);
+            return solve::step(terms, free, x);
         }
         let width = self.width.div_ceil(2);
         let mask = free.iter().step_by(width).copied().collect::<Vec<_>>();
@@ -88,8 +87,8 @@ impl Grid<'_> {
                 goal: term.goal - apply(term.row, x),
             })
             .collect::<Vec<_>>();
-        let delta = solve::step(&system, &mask, &vec![DVec3::ZERO; mask.len()], iterations);
-        (0..x.len()).map(|i| delta[i / width]).collect()
+        let delta = solve::step(&system, &mask, &vec![DVec3::ZERO; mask.len()])?;
+        Ok((0..x.len()).map(|i| delta[i / width]).collect())
     }
 
     pub fn solve(&self, request: &Request, enforce: bool) -> Result<(Vec<DVec3>, Value), String> {
@@ -124,7 +123,7 @@ impl Grid<'_> {
                 }
             }
         }
-        let dx = self.update(&terms, &free);
+        let dx = self.update(&terms, &free)?;
         let before = self.surface.positions(x);
         let (mut lower, mut scale) = (0.0_f64, 1.0_f64);
         // The coarse preview reports budget violations without constraining its larger cells.

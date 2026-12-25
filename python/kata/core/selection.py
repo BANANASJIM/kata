@@ -245,17 +245,21 @@ def _point_positions_and_ids(geometry: Geometry, *, label: str) -> tuple[NDArray
     return positions, point_ids
 
 
-def region_edge_polyline(
+def region_edge_chain(
     geometry: Geometry,
     region: str,
     *,
     label: str = "target_region",
-) -> tuple[NDArray[np.float64], bool]:
-    """Extract an ordered `(M, 3)` float64 polyline and `closed` flag from `edge['region/<name>']`.
+) -> tuple[list[int], bool]:
+    """Point rows along `edge['region/<name>']` in order, and whether they close. See `region_edge_polyline`."""
+    selected = _region_edges(geometry, region, label=label)
+    _, point_ids = _point_positions_and_ids(geometry, label=label)
+    adj = _edge_region_adjacency(selected, point_ids, region=region, label=label)
+    return _walk_edge_chain(adj, point_ids, region=region, label=label)
 
-    Accepts bare `<name>` or `'region/<name>'`. Rejects missing, empty, branched, disconnected,
-    non-finite, or zero-length edge regions. Ordering is deterministic by stable `point['id']`.
-    """
+
+def _region_edges(geometry: Geometry, region: str, *, label: str) -> NDArray[np.intp]:
+    """Point rows `(E, 2)` of the edges in `edge['region/<name>']`."""
     name = _normalize_edge_region_name(region, label=label)
     key = f"{REGION_PREFIX}{name}"
     if "point" not in geometry.edge or key not in geometry.edge:
@@ -272,15 +276,26 @@ def region_edge_polyline(
         message = f"{label}: edge region {region!r} shape {mask.shape} does not match edge['point'] {edge_pts.shape}"
         raise ValueError(message)
 
-    selected = edge_pts[mask]
+    selected: NDArray[np.intp] = edge_pts[mask]
     if len(selected) == 0:
         message = f"{label}: edge region {region!r} has no selected edges"
         raise ValueError(message)
+    return selected
 
-    positions, point_ids = _point_positions_and_ids(geometry, label=label)
-    adj = _edge_region_adjacency(selected, point_ids, region=region, label=label)
-    order, closed = _walk_edge_chain(adj, point_ids, region=region, label=label)
 
+def region_edge_polyline(
+    geometry: Geometry,
+    region: str,
+    *,
+    label: str = "target_region",
+) -> tuple[NDArray[np.float64], bool]:
+    """Extract an ordered `(M, 3)` float64 polyline and `closed` flag from `edge['region/<name>']`.
+
+    Accepts bare `<name>` or `'region/<name>'`. Rejects missing, empty, branched, disconnected,
+    non-finite, or zero-length edge regions. Ordering is deterministic by stable `point['id']`.
+    """
+    order, closed = region_edge_chain(geometry, region, label=label)
+    positions, _ = _point_positions_and_ids(geometry, label=label)
     coords = np.asarray(positions[order], dtype=np.float64)
     if not bool(np.isfinite(coords).all()):
         message = f"{label}: edge region {region!r} contains non-finite vertex positions"

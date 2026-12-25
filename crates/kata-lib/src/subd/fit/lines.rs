@@ -1,35 +1,37 @@
-//! Named curves the fitted surface should pass through.
+//! Named curves the fitted surface should pass through, each with the line on the start that goes there.
 use glam::{DMat3, DVec3};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Cage, EVEN_PULL_M, double, float, outer, regularize::Fans};
+use super::{Cage, EVEN_PULL, float, outer, regularize::Fans};
 use crate::project::Projector;
 use crate::subd::{
     Row, Surface, apply, blend,
     curve::{ArcTable, Curve, Path, project_segment},
+    double,
 };
 use crate::topology::edge_key;
 
-/// How far a surface may stay from a curve where nobody says.
-pub const TOLERANCE_M: f64 = 1.5e-4;
+/// How far a surface may stay from a curve where nobody says, as a part of the cage edges there. Curves measured on a
+/// reference disagree a little where they cross, and a coarse part of a cage that follows each to a hair shows it as dents.
+pub(super) const TOLERANCE: f64 = 0.1;
+/// Part of a curve's extent below which nothing on it matters.
+const FINE: f64 = 1e-3;
+/// Part of its tolerance that a place is brought within once it is pulled harder.
+const WITHIN: f64 = 0.8;
+/// Most times harder that one place is pulled, and the pull that any place may get however loose its tolerance. Without
+/// an end curves that contradict each other would tear the surface.
+const FIRMEST: f64 = 100.;
+pub(super) const HARDEST: f64 = 1e3;
+/// Part of a curve that a place may slide in all.
+const SLIDE: f64 = 0.4;
+/// Rounds of closest points between two curves. Each takes the pair nearer to where the curves meet.
+const MEET: usize = 20;
 const NORMAL_TOLERANCE_DEG: f64 = 5.;
 /// Sine of the smallest angle between a normal and its curve that still says which way the surface turns.
 const ALONG: f64 = 1e-6;
-/// Places to try as the start of a loop of cage points on a closed curve.
-const STARTS: usize = 256;
-/// Square of the distance, in multiples of its area, from which a part of the surface counts like a point.
-const FAR: f64 = 16.;
-/// Least height over a triangle, in multiples of its outline, that keeps the integral over it finite.
-const FLAT: f64 = 1e-4;
-/// A place along the facing direction holds up to the first multiple of the closest distance. Past the second, as in a
-/// sheet with its border far away, the closest place takes over. In between they blend, so that neither one jumps.
-const DETOUR: [f64; 2] = [3., 6.];
-/// Least agreement on the facing direction where the closest place is one of two about as near.
-const AGREED: f64 = 0.2;
+/// Places to try as the start of a loop on a closed curve, and again around the best of them.
+const STARTS: u32 = 256;
 /// Part of a face within which a place counts as on its edge.
 const EDGE: f64 = 1e-3;
 
@@ -37,19 +39,36 @@ const EDGE: f64 = 1e-3;
 #[serde(deny_unknown_fields)]
 pub(super) struct Spec {
     curve: Curve,
+    /// The line on the start as a chain of cage vertices.
     #[serde(default)]
-    pub(super) vertices: Option<Vec<usize>>,
+    pub(super) chain: Option<Vec<usize>>,
+    /// The line on the start as a curve that lies on it.
     #[serde(default)]
-    paired: bool,
+    drawn: Option<Curve>,
+    #[serde(default)]
+    pub(super) fold: bool,
+    /// The cage point of the chain that goes to a control.
+    #[serde(default)]
+    at: BTreeMap<String, usize>,
     #[serde(default)]
     normals: BTreeMap<String, [f64; 3]>,
     tolerance_m: Option<f64>,
     normal_tolerance_deg: Option<f64>,
 }
 
+/// Where a curve sits on the start.
+pub(super) enum Start<'a> {
+    /// Controls of the cage.
+    Chain(Vec<usize>),
+    Drawn(Path<'a>, ArcTable),
+    /// Nobody says.
+    Nearest,
+}
+
 pub(super) struct Line<'a> {
     pub(super) name: &'a str,
     spec: &'a Spec,
+    pub(super) start: Start<'a>,
     path: Path<'a>,
     arc: ArcTable,
     /// Dense points on the curve, one for each entry of `arc.t`.
@@ -58,7 +77,10 @@ pub(super) struct Line<'a> {
     looped: bool,
     /// Given normals with their distance along the curve, counted in controls.
     normals: Vec<(f64, DVec3)>,
-    pub(super) tolerance: f64,
+    /// Diagonal of the box around its controls.
+    pub(super) extent: f64,
+    /// Places in the chain whose station the curve names.
+    pins: Vec<(usize, f64)>,
     normal_tolerance: f64,
 }
 
@@ -72,12 +94,16 @@ pub(super) struct Site {
     pub(super) tangents: Vec<(Row, f64)>,
     /// On the border of the cage, which is as near to the curve as the surface gets.
     pub(super) border: bool,
-    /// False where two parts of the surface are about as near.
-    pub(super) steady: bool,
-    /// The curve parameter this site follows, or starts from.
-    pub(super) t: f64,
+    /// Station of the curve that belongs here, as a part of its length. On a loop it may leave 0..1 and wraps around.
+    pub(super) home: f64,
     hold: Hold,
-    /// Curve length this site stands for, in cage edges.
+    /// How far the surface may stay from the curve here.
+    pub(super) tolerance: f64,
+    /// How far the place was from the line that looked for it.
+    pub(super) off: f64,
+    /// How strongly the curve pulls here at first.
+    pub(super) pull: f64,
+    /// Length on the start that this site stands for, in cage edges.
     pub(super) weight: f64,
 }
 
@@ -86,29 +112,32 @@ pub(super) struct Site {
 enum Hold {
     /// The surface may slide under the curve.
     Under,
-    /// On a chain of cage points, which may slide along the curve but not leave it.
+    /// The place may slide along the curve but not leave it.
     Along,
-    /// A point of a chain with a fixed place on the curve.
-    Fixed,
-}
-
-/// Points of a cage chain, each with its distance along the curve as a fraction of its length. On a loop these may
-/// leave 0..1 and wrap around.
-pub(super) struct Chain {
-    pub(super) controls: Vec<usize>,
-    stations: Vec<f64>,
+    /// An end of the curve.
+    End,
 }
 
 /// What a curve wants at a site.
 pub(super) struct Aim {
     pub(super) point: DVec3,
-    /// Weight of each direction of the distance to `point`.
-    pub(super) metric: DMat3,
+    /// Way along the curve back to the spacing of the start.
+    pub(super) back: DVec3,
+    /// Directions of the distance to `point`: onto the curve, and along it where the place may slide.
+    pub(super) onto: DMat3,
+    pub(super) along: DMat3,
     pub(super) normal: Option<DVec3>,
-    pub(super) t: f64,
+    pub(super) station: f64,
+    /// It ran off along the curve, as where curves contradict each other, and keeps to the spacing of the start since.
+    pub(super) strayed: bool,
+    /// How many times harder than at first the site is pulled.
+    pub(super) firm: f64,
+    /// Outside its tolerance, and pulled harder in the next step.
+    pub(super) short: bool,
 }
 
 /// A place on a curve, with the normal wanted there.
+#[derive(Clone, Copy)]
 pub(super) struct Mark {
     pub(super) point: DVec3,
     pub(super) normal: Option<DVec3>,
@@ -116,53 +145,90 @@ pub(super) struct Mark {
 }
 
 impl<'a> Line<'a> {
-    pub(super) fn new(name: &'a str, spec: &'a Spec, shared_m: Option<f64>) -> Result<Self, String> {
+    pub(super) fn new(name: &'a str, spec: &'a Spec, cage: &Cage) -> Result<Self, String> {
         let fail = |e: String| format!("curve {name}: {e}");
-        let tolerance = spec.tolerance_m.or(shared_m).unwrap_or(TOLERANCE_M);
         let degrees = spec.normal_tolerance_deg.unwrap_or(NORMAL_TOLERANCE_DEG);
-        if !(tolerance > 0. && degrees > 0.) {
+        if !(spec.tolerance_m.is_none_or(|m| m > 0.) && degrees > 0.) {
             return Err(fail("tolerance_m and normal_tolerance_deg must be positive".into()));
         }
         let path = spec.curve.path().map_err(fail)?;
-        let arc = path.arc(tolerance * 0.1).map_err(fail)?;
-        let points: Vec<_> = arc.t.iter().map(|&t| path.point(t)).collect();
-        let count = spec.curve.order.len();
-        let fits = |v: &Vec<usize>| v.len() == count || spec.curve.closed && v.len() == count + 1;
-        if spec.paired && !spec.vertices.as_ref().is_some_and(fits) {
-            return Err(fail(format!(
-                "paired needs vertices, one for each of its {count} points"
-            )));
+        let controls = || spec.curve.controls.values().map(|&p| DVec3::from(p));
+        let ends = [
+            controls().fold(DVec3::INFINITY, DVec3::min),
+            controls().fold(DVec3::NEG_INFINITY, DVec3::max),
+        ];
+        let extent = ends[0].distance(ends[1]);
+        if extent.is_nan() || extent <= 0. {
+            return Err(fail("its controls all lie in one place".into()));
         }
+        let arc = path.arc(extent * FINE * 0.1).map_err(fail)?;
+        let points: Vec<_> = arc.t.iter().map(|&t| path.point(t)).collect();
         let mut line = Self {
             name,
             spec,
+            start: Start::Nearest,
             path,
             arc,
             looped: spec.curve.closed || points.first() == points.last(),
             points,
             normals: Vec::new(),
-            tolerance,
+            extent,
+            pins: Vec::new(),
             normal_tolerance: degrees.to_radians(),
         };
         line.normals = line.place(&spec.normals).map_err(fail)?;
+        if let Some(chain) = &spec.chain {
+            let chain = line.chain(chain, cage).map_err(fail)?;
+            line.pins = line.pins(&chain, cage).map_err(fail)?;
+            line.start = Start::Chain(chain);
+        } else if let Some(drawn) = &spec.drawn {
+            let path = drawn.path().map_err(|e| fail(format!("its start: {e}")))?;
+            if line.looped != (drawn.closed || path.point(0.) == path.point(1.)) {
+                return Err(fail("it and its start must both be closed, or both open".into()));
+            }
+            let arc = path.arc(extent * FINE * 0.1).map_err(fail)?;
+            line.start = Start::Drawn(path, arc);
+        }
+        if line.pins.len() < spec.at.len() {
+            return Err(fail(
+                "at names points of its start, so give the start as a chain of cage points".into(),
+            ));
+        }
         Ok(line)
     }
 
-    pub(super) fn chain(&self, cage: &Cage) -> Result<Option<Chain>, String> {
-        let Some(vertices) = &self.spec.vertices else {
-            return Ok(None);
-        };
-        let fail = |e: &str| Err(format!("curve {}: {e}", self.name));
+    pub(super) fn cage_chain(&self) -> Option<Vec<usize>> {
+        match &self.start {
+            Start::Chain(chain) => Some(chain.clone()),
+            _ => None,
+        }
+    }
+
+    fn chain(&self, vertices: &[usize], cage: &Cage) -> Result<Vec<usize>, String> {
         if vertices.len() < 2 {
-            return fail("vertices needs at least two cage points");
+            return Err("its start needs at least two cage points".into());
         }
         let mut chain = cage.controls(vertices)?;
         let edges = cage.edges();
-        if let Some(e) = chain.windows(2).find(|e| !edges.contains(&edge_key(e[0], e[1]))) {
-            return Err(format!(
-                "curve {}: vertices must follow cage edges, and none joins points {} and {}",
-                self.name, cage.point_ids[e[0]], cage.point_ids[e[1]]
-            ));
+        let mut seen = BTreeSet::new();
+        for (k, e) in chain.windows(2).enumerate() {
+            let edge = edge_key(e[0], e[1]);
+            let [a, b] = [e[0], e[1]].map(|i| cage.point_ids[i]);
+            let place = format!("points {a} and {b}, {k} and {} in its list", k + 1);
+            if a == b {
+                return Err(format!(
+                    "its start has point {a} twice in a row, {k} and {} in its list",
+                    k + 1
+                ));
+            }
+            if !edges.contains(&edge) {
+                return Err(format!("its start must follow cage edges, and none joins {place}"));
+            }
+            if !seen.insert(edge) {
+                return Err(format!(
+                    "its start runs over one cage edge twice, the second time at {place}"
+                ));
+            }
         }
         let [first, last] = [chain[0], chain[chain.len() - 1]];
         // A loop may come with its first point repeated or not, as from topology.trace_loop.
@@ -170,30 +236,50 @@ impl<'a> Line<'a> {
             chain.push(first);
         }
         if self.looped != (chain[0] == chain[chain.len() - 1]) {
-            return fail(if self.looped {
-                "it is closed, but its vertices are not a closed chain of cage edges; add the missing points, or give an open curve"
+            return Err(if self.looped {
+                "it is closed, but its start is not a closed chain of cage edges; add the missing points, or give an open curve"
             } else {
-                "its vertices close into a loop, but it is open; close the curve, or give the points of one stretch"
-            });
+                "its start closes into a loop, but it is open; close the curve, or give the points of one stretch"
+            }
+            .into());
         }
-        if !self.normals.is_empty() && chain.windows(2).any(|e| cage.creased(e[0], e[1])) {
-            return Err(format!(
-                "curve {}: its vertices follow a crease, where the surface has two normals; remove the normals or the crease",
-                self.name
-            ));
+        let sharp = self.spec.fold || chain.windows(2).any(|e| cage.creased(e[0], e[1]));
+        if !self.normals.is_empty() && sharp {
+            return Err(
+                "its start follows a fold or crease, where the surface has two normals; remove the normals or the fold"
+                    .into(),
+            );
         }
-        let stations = if self.spec.paired {
-            let spans = self.path.spans() as f64;
-            (0..chain.len())
-                .map(|k| self.arc.distance(k as f64 / spans) / self.arc.length())
-                .collect()
-        } else {
-            self.spread(&chain, &cage.positions)
-        };
-        Ok(Some(Chain {
-            controls: chain,
-            stations,
-        }))
+        Ok(chain)
+    }
+
+    /// Stations for the points of the chain that the curve names, in the order of the chain.
+    fn pins(&self, chain: &[usize], cage: &Cage) -> Result<Vec<(usize, f64)>, String> {
+        let order = &self.spec.curve.order;
+        let mut out = Vec::new();
+        for (control, vertex) in &self.spec.at {
+            let i = cage.controls(&[*vertex])?[0];
+            let k = chain.iter().position(|&j| j == i).ok_or_else(|| {
+                format!(
+                    "at sends point {} to {control}, but its start does not pass it",
+                    cage.point_ids[i]
+                )
+            })?;
+            let place = order
+                .iter()
+                .position(|name| name == control)
+                .ok_or_else(|| format!("at names unknown control {control}, available: {order:?}"))?;
+            let t = place as f64 / self.path.spans() as f64;
+            out.push((k, self.arc.distance(t) / self.arc.length()));
+        }
+        out.sort_by_key(|pin| pin.0);
+        // Around a loop the stations start over once.
+        let turns = out.windows(2).map(|pair| pair[1].1 - pair[0].1);
+        let [rises, falls] = [1., -1.].map(|way| turns.clone().filter(|turn| turn * way > 0.).count());
+        if rises.min(falls) > usize::from(self.looped) || rises + falls + 1 < out.len() {
+            return Err("the points in at follow each other in another order than their controls".into());
+        }
+        Ok(out)
     }
 
     /// Order the given normals along the curve. On a closed one the first and last repeat, to blend across the seam.
@@ -224,7 +310,7 @@ impl<'a> Line<'a> {
     /// Direction of the curve, taken over a short piece around `t`: one side alone would favor it at a corner.
     fn tangent(&self, t: f64) -> DVec3 {
         let s = self.arc.distance(t) / self.arc.length();
-        let step = self.tolerance / self.arc.length();
+        let step = self.extent * FINE / self.arc.length();
         let at = |f: f64| {
             self.path
                 .point(self.at_fraction(if self.looped { f } else { f.clamp(0., 1.) }))
@@ -232,33 +318,113 @@ impl<'a> Line<'a> {
         (at(s + step) - at(s - step)).normalize_or_zero()
     }
 
-    /// Lay a chain out over the whole curve with the spacing it has at `x`, in the direction, and for two loops from
-    /// the place, where it is closest.
-    fn spread(&self, chain: &[usize], x: &[DVec3]) -> Vec<f64> {
-        let points: Vec<_> = chain.iter().map(|&i| x[i]).collect();
+    /// Stations of the curve for places that follow each other along the start, with the spacing they have there. The
+    /// direction, and for two loops the first place, are those in which the two lines are most alike.
+    pub(super) fn spread(&self, places: &[DVec3]) -> Vec<f64> {
         let mut along = vec![0.];
-        for pair in points.windows(2) {
+        for pair in places.windows(2) {
             along.push(along[along.len() - 1] + pair[0].distance(pair[1]));
         }
         let length = along[along.len() - 1].max(f64::MIN_POSITIVE);
-        let turns = if self.looped { STARTS } else { 1 };
-        (0..2 * turns)
-            .map(|c| {
-                let shift = (c / 2) as f64 / turns as f64;
-                let stations: Vec<_> = along
-                    .iter()
-                    .map(|s| shift + if c % 2 == 0 { s / length } else { 1. - s / length })
-                    .collect();
-                let miss: f64 = points
-                    .iter()
-                    .zip(&stations)
-                    .map(|(p, &f)| p.distance_squared(self.path.point(self.at_fraction(f))))
-                    .sum();
-                (miss, stations)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .expect("at least two layouts")
-            .1
+        let center = places.iter().sum::<DVec3>() / places.len() as f64;
+        let lay = |shift: f64, forward: bool| -> Vec<f64> {
+            let part = |s: &f64| shift + if forward { s / length } else { 1. - s / length };
+            along.iter().map(part).collect()
+        };
+        let alike = |stations: &[f64]| -> f64 {
+            let pairs = places.iter().zip(stations);
+            pairs.map(|(&p, &f)| (p - center).dot(self.station(f))).sum()
+        };
+        let best = |shifts: &mut dyn Iterator<Item = f64>, ways: &[bool]| {
+            shifts
+                .flat_map(|shift| ways.iter().map(move |&way| (shift, way)))
+                .map(|(shift, way)| (alike(&lay(shift, way)), shift, way))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .expect("at least two layouts")
+        };
+        let turn = 1. / f64::from(STARTS);
+        let rises = self.pins.windows(2).filter(|pair| pair[1].1 > pair[0].1).count();
+        let ways: &[bool] = if self.pins.len() < 2 + usize::from(self.looped) {
+            &[true, false]
+        } else {
+            &[2 * rises >= self.pins.len() - 1]
+        };
+        let (_, mut shift, way) = if self.looped {
+            best(&mut (0..STARTS).map(|k| f64::from(k) * turn), ways)
+        } else {
+            best(&mut std::iter::once(0.), ways)
+        };
+        if self.looped {
+            let near = shift;
+            (_, shift, _) = best(
+                &mut (0..=2 * STARTS).map(|k| f64::from(k).mul_add(turn, -1.).mul_add(turn, near)),
+                &[way],
+            );
+        }
+        lay(shift, way)
+    }
+
+    /// How to move the `stations` of the points of the chain so that points come to the ones they are said to have, and
+    /// the others follow evenly. `meets` holds places in the chain with their stations. One that would turn the order of
+    /// the points around is left out.
+    pub(super) fn pin(&self, stations: &[f64], meets: &[(usize, f64)]) -> Smooth {
+        let knot = |&(k, s): &(usize, f64)| {
+            let turns = if self.looped { (stations[k] - s).round() } else { 0. };
+            (stations[k], s + turns)
+        };
+        let mut knots: Vec<_> = self.pins.iter().map(knot).collect();
+        if !self.looped {
+            for end in [0., 1.] {
+                if knots.iter().all(|knot| (knot.0 - end).abs() > f64::EPSILON) {
+                    knots.push((end, end));
+                }
+            }
+        }
+        knots.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let turns: &[f64] = if self.looped { &[-1., 0., 1.] } else { &[0.] };
+        for (u, v) in meets.iter().map(knot) {
+            let after = |other: &(f64, f64), turn: f64| (v - other.1 - turn) * (u - other.0 - turn) > 0.;
+            if knots.iter().all(|other| turns.iter().all(|&turn| after(other, turn))) {
+                knots.insert(knots.partition_point(|other| other.0 < u), (u, v));
+            }
+        }
+        Smooth::new(knots, self.looped)
+    }
+
+    /// The nearest places of two curves around a place on this one, by their parameters.
+    pub(super) fn meet(&self, other: &Self, t: f64) -> (Mark, Mark) {
+        let (mut one, mut two) = (self.path.point(t), DVec3::ZERO);
+        let (mut t, mut u) = (t, 0.);
+        for _ in 0..MEET {
+            (two, u) = other.closest(one);
+            (one, t) = self.closest(two);
+        }
+        let mark = |point, t| Mark { point, normal: None, t };
+        (mark(one, t), mark(two, u))
+    }
+
+    /// Places all along the curve.
+    pub(super) fn marks(&self) -> impl Iterator<Item = Mark> {
+        let marks = self.points.iter().zip(&self.arc.t);
+        marks.map(|(&point, &t)| Mark { point, normal: None, t })
+    }
+
+    pub(super) const fn looped(&self) -> bool {
+        self.looped
+    }
+
+    /// Parameter at a station, and the other way.
+    pub(super) fn parameter(&self, station: f64) -> f64 {
+        self.at_fraction(station)
+    }
+
+    pub(super) fn fraction(&self, t: f64) -> f64 {
+        self.arc.distance(t) / self.arc.length()
+    }
+
+    /// The point at a part of the length, wrapping around.
+    pub(super) fn station(&self, f: f64) -> DVec3 {
+        self.path.point(self.at_fraction(f))
     }
 
     /// Parameter at a fraction of the length, wrapping around.
@@ -282,42 +448,94 @@ impl<'a> Line<'a> {
         across(n, self.tangent(t))
     }
 
-    /// What the solve pulls a site to with the cage at `x`. `last` is the parameter it was pulled to before, and
-    /// `slack` the weight of directions in which the surface may slide.
-    pub(super) fn aim(&self, site: &Site, x: &[DVec3], last: Option<f64>, slack: f64) -> Aim {
-        let t = match (site.hold, last) {
-            (Hold::Along, Some(t)) => {
-                let ahead = (apply(&site.row, x) - self.path.point(t)).dot(self.tangent(t));
-                let f = (self.arc.distance(t) + ahead) / self.arc.length();
-                self.at_fraction(if self.looped { f } else { f.clamp(0., 1.) })
-            }
-            (_, last) => last.unwrap_or(site.t),
+    /// What the solve pulls a site to with the cage at `x`. `last` is what it was pulled to before, and `slack` the
+    /// weight of directions in which the surface may slide under a curve. `before` is the home and the station of the
+    /// site before this one, which it may not pass. A `still` site keeps its place, and only how hard it pulls changes.
+    pub(super) fn aim(
+        &self,
+        site: &Site,
+        x: &[DVec3],
+        last: Option<Aim>,
+        slack: f64,
+        before: Option<[f64; 2]>,
+        still: bool,
+    ) -> Aim {
+        let p = apply(&site.row, x);
+        let away = |aim: &Aim| {
+            let gap = p - aim.point;
+            gap.dot(aim.onto * gap).sqrt() / site.tolerance
         };
-        let normal = self.normal(t);
-        let across = |v: DVec3| DMat3::IDENTITY * slack + outer(v) * (1. - slack);
-        let metric = match site.hold {
-            Hold::Under => across(normal.unwrap_or_else(|| site.normal(x))),
-            Hold::Along => DMat3::IDENTITY - outer(self.tangent(t)) * (1. - slack),
-            Hold::Fixed => DMat3::IDENTITY,
+        let (mut aim, first) = match last {
+            Some(last) if still => (last, false),
+            last => {
+                let first = last.is_none();
+                (self.find(site, x, p, last, slack, before), first)
+            }
+        };
+        // The first answer is not near anything yet.
+        let miss = if first { 0. } else { away(&aim) };
+        aim.short = miss > 1.;
+        if aim.short {
+            // A place that holds still only waits for this, so it goes twice as fast.
+            let more = if still { (miss / WITHIN).powi(2) } else { miss / WITHIN };
+            let firm = (aim.firm * more).min(FIRMEST.max(HARDEST / site.pull));
+            aim.short = firm > aim.firm;
+            aim.firm = firm;
+        }
+        aim
+    }
+
+    fn find(&self, site: &Site, x: &[DVec3], p: DVec3, last: Option<Aim>, slack: f64, before: Option<[f64; 2]>) -> Aim {
+        let mut station = last.as_ref().map_or(site.home, |aim| aim.station);
+        let mut strayed = last.as_ref().is_some_and(|aim| aim.strayed);
+        if site.hold == Hold::Along && last.is_some() && !strayed {
+            let t = self.at_fraction(station);
+            let step = (p - self.path.point(t)).dot(self.tangent(t)) / self.arc.length();
+            station += step;
+            strayed = (station - site.home).abs() > SLIDE;
+            if let Some([home, other]) = before {
+                station = if home <= site.home {
+                    station.max(other)
+                } else {
+                    station.min(other)
+                };
+            }
+        }
+        if strayed {
+            station = site.home;
+        } else if !self.looped {
+            station = station.clamp(0., 1.);
+        }
+        let t = self.at_fraction(station);
+        let (point, tangent, normal) = (self.path.point(t), self.tangent(t), self.normal(t));
+        let slides = site.hold == Hold::Along && !strayed;
+        let onto = match site.hold {
+            Hold::Under => {
+                let n = normal.unwrap_or_else(|| site.normal(x));
+                DMat3::IDENTITY * slack + outer(n) * (1. - slack)
+            }
+            Hold::Along if slides => DMat3::IDENTITY - outer(tangent),
+            Hold::Along | Hold::End => DMat3::IDENTITY,
         };
         Aim {
-            point: self.path.point(t),
-            metric,
+            point,
+            back: tangent * ((site.home - station) * self.arc.length()),
+            onto,
+            along: if slides { outer(tangent) } else { DMat3::ZERO },
             normal,
-            t,
+            station,
+            strayed,
+            firm: last.map_or(1., |aim| aim.firm),
+            short: false,
         }
     }
 
-    /// Whether the curve lies on this chain of cage points, not anywhere on the surface.
-    pub(super) const fn chained(&self) -> bool {
-        self.spec.vertices.is_some()
-    }
-
-    /// The point of the curve that a report compares `p` with, and the wanted normal and parameter there. A chain
-    /// counts as on its curve wherever it lies on it.
+    /// The point of the curve that a report compares `p` with, and the wanted normal and parameter there. The line on
+    /// the surface may lie anywhere along the curve. Past a border it ends, but the curve goes on.
     pub(super) fn compare(&self, site: &Site, p: DVec3) -> Mark {
-        let (point, t) = if site.hold == Hold::Under {
-            (self.path.point(site.t), site.t)
+        let (point, t) = if site.hold == Hold::Under && site.border {
+            let t = self.at_fraction(site.home);
+            (self.path.point(t), t)
         } else {
             self.closest(p)
         };
@@ -355,13 +573,13 @@ impl<'a> Line<'a> {
     pub(super) fn along(
         &self,
         line: usize,
-        chain: &Chain,
+        chain: &[usize],
         samples: &[usize],
         surface: &Surface,
         x: &[DVec3],
+        pins: &Smooth,
     ) -> Vec<Site> {
-        let last = samples.len() - 1;
-        let stride = last / (chain.stations.len() - 1);
+        let stride = (samples.len() - 1) / (chain.len() - 1);
         let mut tangents = BTreeMap::<usize, Vec<Row>>::new();
         if !self.normals.is_empty() {
             let on: BTreeSet<_> = samples.iter().collect();
@@ -372,209 +590,142 @@ impl<'a> Line<'a> {
                 }
             }
         }
-        samples
-            .iter()
+        let places = samples.iter().map(|&sample| Place {
+            row: surface.rows[sample].clone(),
+            tangents: weigh(tangents.remove(&sample).unwrap_or_default(), x),
+            border: false,
+            off: 0.,
+        });
+        let on: Vec<_> = samples.iter().map(|&k| apply(&surface.rows[k], x)).collect();
+        let homes: Vec<_> = self.spread(&on).into_iter().map(|u| pins.at(u)).collect();
+        let mut sites = self.sites(line, places.collect(), &homes, 1. / stride as f64, Hold::Along);
+        for &(k, _) in &self.pins {
+            sites[k * stride].hold = Hold::End;
+        }
+        sites
+    }
+
+    /// Sites for a curve that has no chain, each at the nearest place on a surface: evenly along its start, or under
+    /// the curve itself where it has none.
+    /// `rest` is the start brought to the size of the curves.
+    pub(super) fn upon(
+        &self,
+        line: usize,
+        edge_m: f64,
+        level: u32,
+        view: &View,
+        rest: &[DVec3],
+    ) -> Result<Vec<Site>, String> {
+        let (path, arc) = if let Start::Drawn(path, arc) = &self.start {
+            (path, arc)
+        } else {
+            (&self.path, &self.arc)
+        };
+        let length = arc.length();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let steps = (length / edge_m * f64::from(1_u32 << level)).ceil().max(2.) as usize;
+        let points = (0..=steps)
+            .map(|k| Ok(path.point(arc.parameter((length * k as f64 / steps as f64).min(length))?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        let places: Vec<_> = points.into_iter().map(|p| view.place(p)).collect();
+        let (homes, hold) = if matches!(self.start, Start::Drawn(..)) {
+            let along: Vec<_> = places.iter().map(|place| apply(&place.row, rest)).collect();
+            (self.spread(&along), Hold::Along)
+        } else {
+            ((0..=steps).map(|k| k as f64 / steps as f64).collect(), Hold::Under)
+        };
+        Ok(self.sites(line, places, &homes, length / edge_m / steps as f64, hold))
+    }
+
+    fn sites(&self, line: usize, places: Vec<Place>, homes: &[f64], weight: f64, hold: Hold) -> Vec<Site> {
+        let last = homes.len() - 1;
+        places
+            .into_iter()
+            .zip(homes)
             .enumerate()
-            .map(|(k, sample)| {
-                let from = (k / stride).min(chain.stations.len() - 2);
-                let [a, b] = [chain.stations[from], chain.stations[from + 1]];
-                let f = (k - from * stride) as f64 / stride as f64;
+            .map(|(k, (place, &home))| {
+                let end = k == 0 || k == last;
                 Site {
                     line,
-                    row: surface.rows[*sample].clone(),
-                    tangents: weigh(tangents.get(sample).cloned().unwrap_or_default(), x),
-                    border: false,
-                    steady: true,
-                    t: self.at_fraction((b - a).mul_add(f, a)),
-                    hold: if self.spec.paired || !self.looped && (k == 0 || k == last) {
-                        Hold::Fixed
+                    row: place.row,
+                    tangents: place.tangents,
+                    border: place.border,
+                    off: place.off,
+                    tolerance: f64::INFINITY,
+                    pull: 0.,
+                    home,
+                    hold: if end && hold == Hold::Along && !self.looped {
+                        Hold::End
                     } else {
-                        Hold::Along
+                        hold
                     },
-                    weight: if k == 0 || k == last { 0.5 } else { 1. } / stride as f64,
+                    weight: if end { weight / 2. } else { weight },
                 }
             })
             .collect()
     }
 
-    /// Sites under evenly spaced points of the curve, each at its place on a surface.
-    pub(super) fn under(&self, line: usize, edge_m: f64, level: u32, view: &View) -> Result<Vec<Site>, String> {
-        let length = self.arc.length();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let steps = (length / edge_m * f64::from(1_u32 << level)).ceil().max(2.) as usize;
-        let open = !self.spec.curve.closed;
-        (0..steps + usize::from(open))
-            .map(|k| {
-                let t = self.arc.parameter((length * k as f64 / steps as f64).min(length))?;
-                let place = view.place(self.path.point(t));
-                Ok(Site {
-                    line,
-                    row: place.row,
-                    tangents: place.tangents,
-                    border: place.border,
-                    steady: place.steady,
-                    t,
-                    hold: Hold::Under,
-                    weight: length / edge_m / steps as f64 * if open && (k == 0 || k == steps) { 0.5 } else { 1. },
-                })
-            })
-            .collect()
+    /// Pull that turns the surface to a normal, with cage edges of this length.
+    pub(super) fn tilt_pull(&self, edge_m: f64) -> f64 {
+        (EVEN_PULL * edge_m / self.normal_tolerance).powi(2)
     }
 
-    /// How strongly this curve pulls. A smaller tolerance pulls harder.
-    pub(super) fn pull(&self) -> f64 {
-        (EVEN_PULL_M / self.tolerance).powi(2)
-    }
-
-    pub(super) fn tilt_pull(&self) -> f64 {
-        (EVEN_PULL_M / self.normal_tolerance).powi(2)
+    /// The tolerance that the curve itself gives.
+    pub(super) const fn given_m(&self) -> Option<f64> {
+        self.spec.tolerance_m
     }
 
     pub(super) const fn normal_tolerance_deg(&self) -> f64 {
         self.normal_tolerance.to_degrees()
     }
-}
 
-/// Which way a surface faces, around it as well as on it.
-pub(super) struct Facing {
-    triangles: Vec<[DVec3; 3]>,
-    faces: Vec<Patch>,
-}
-
-/// The part of the surface over one cage face. Its triangles follow one another.
-#[derive(Default)]
-struct Patch {
-    triangles: Range<usize>,
-    center: DVec3,
-    /// Area times normal.
-    area: DVec3,
-}
-
-impl Facing {
-    /// `positions` are those of the surface.
-    pub(super) fn new(surface: &Surface, positions: &[DVec3]) -> Self {
-        let mut triangles = Vec::with_capacity(surface.faces.len() * 2);
-        let mut faces: Vec<Patch> = Vec::new();
-        for (f, &parent) in surface.faces.iter().zip(&surface.parents) {
-            let [a, b, c, d] = [0, 1, 2, 3].map(|k| positions[f[k]]);
-            if faces.len() == parent {
-                let start = triangles.len();
-                faces.push(Patch {
-                    triangles: start..start,
-                    ..Patch::default()
-                });
-            }
-            triangles.extend([[a, b, c], [a, c, d]]);
-            faces[parent].triangles.end = triangles.len();
-        }
-        for face in &mut faces {
-            let own = &triangles[face.triangles.clone()];
-            face.center = own.iter().flatten().sum::<DVec3>() / (3 * own.len()) as f64;
-            face.area = own.iter().map(area).sum();
-        }
-        Self { triangles, faces }
+    pub(super) fn length(&self) -> f64 {
+        self.arc.length()
     }
-
-    /// Direction in which the surface around `p` faces, and how far its parts agree on it, from 0 to 1.
-    ///
-    /// Every part counts by the inverse fourth power of its distance. So near a sheet this is its normal, however close
-    /// the other side of a thin part is. Between the two sides of a ridge they share it, and it leads to the ridge,
-    /// where the closest point would jump from one side to the other.
-    pub(super) fn at(&self, p: DVec3) -> (DVec3, f64) {
-        let mut sum = DVec3::ZERO;
-        let mut total = 0.;
-        let mut add = |area: DVec3, weight: f64| {
-            sum += area.normalize_or_zero() * weight;
-            total += weight;
-        };
-        let far = |center: DVec3, area: DVec3| center.distance_squared(p) > FAR * area.length();
-        for face in &self.faces {
-            if far(face.center, face.area) {
-                add(face.area, face.area.length() / face.center.distance_squared(p).powi(2));
-                continue;
-            }
-            for t in &self.triangles[face.triangles.clone()] {
-                let (center, area) = (t.iter().sum::<DVec3>() / 3., area(t));
-                if far(center, area) {
-                    add(area, area.length() / center.distance_squared(p).powi(2));
-                } else if area != DVec3::ZERO {
-                    add(area, nearness(t, area.normalize(), p));
-                }
-            }
-        }
-        (
-            sum.normalize_or_zero(),
-            if total > 0. { sum.length() / total } else { 0. },
-        )
-    }
-}
-
-fn area([a, b, c]: &[DVec3; 3]) -> DVec3 {
-    (b - a).cross(c - a) / 2.
-}
-
-/// Integral of the inverse fourth power of the distance to `p` over a triangle with unit normal `n`. In polar
-/// coordinates around the foot of `p` it reduces to one term per edge.
-fn nearness(t: &[DVec3; 3], n: DVec3, p: DVec3) -> f64 {
-    let outline = t[0].distance(t[1]) + t[1].distance(t[2]) + t[2].distance(t[0]);
-    let height = (p - t[0]).dot(n).abs().max(outline * FLAT);
-    let sum: f64 = (0..3)
-        .map(|k| {
-            let (a, b) = (t[k] - p, t[(k + 1) % 3] - p);
-            let along = (b - a).normalize_or_zero();
-            let side = a.dot(along.cross(n));
-            let reach = side.hypot(height);
-            side / reach * ((b.dot(along) / reach).atan() - (a.dot(along) / reach).atan())
-        })
-        .sum();
-    (sum / (2. * height * height)).max(0.)
 }
 
 struct Place {
     row: Row,
     tangents: Vec<(Row, f64)>,
     border: bool,
-    steady: bool,
+    off: f64,
 }
 
-/// A surface at given controls, to look up the place of a curve on it.
+/// A surface at given controls, to look up places on it.
 pub(super) struct View<'a> {
     surface: &'a Surface,
     x: &'a [DVec3],
     projector: Projector,
     fans: Fans,
-    facing: Facing,
 }
 
 impl<'a> View<'a> {
     pub(super) fn new(surface: &'a Surface, x: &'a [DVec3]) -> Result<Self, String> {
-        let positions = surface.positions(x);
-        let points: Vec<_> = positions.iter().map(|&p| float(p)).collect();
+        let points: Vec<_> = surface.positions(x).into_iter().map(float).collect();
         Ok(Self {
             surface,
             x,
             projector: Projector::from_triangles(&points, surface.triangles()?, None)?,
             fans: Fans::new(&surface.faces, surface.rows.len()),
-            facing: Facing::new(surface, &positions),
         })
     }
 
-    /// The place that belongs to `p`. Past a border it is the closest one.
+    /// Normal of the surface at the place nearest to `p`.
+    pub(super) fn normal(&self, p: DVec3) -> DVec3 {
+        self.projector
+            .oriented(float(p))
+            .1
+            .map_or(DVec3::ZERO, glam::Vec3::as_dvec3)
+    }
+
+    pub(super) fn closest(&self, p: DVec3) -> DVec3 {
+        double(self.projector.closest(float(p)).point)
+    }
+
     fn place(&self, p: DVec3) -> Place {
-        let (facing, agreed) = self.facing.at(p);
-        let closest = self.projector.closest(float(p));
-        let (mut hit, mut steady) = (closest.anchor, true);
-        if let Some(ridge) = self.projector.along(float(p), facing.as_vec3()) {
-            let [near, there] = [closest.point, ridge.point].map(double);
-            let detour = there.distance(p) / near.distance(p).max(f64::MIN_POSITIVE);
-            let back = ((detour - DETOUR[0]) / (DETOUR[1] - DETOUR[0])).clamp(0., 1.);
-            hit = if back == 0. {
-                ridge.anchor
-            } else {
-                self.projector.closest(float(there.lerp(near, back))).anchor
-            };
-            steady = back == 0. || agreed > AGREED;
-        }
+        let hit = self.projector.closest(float(p));
+        let off = double(hit.point).distance(p);
+        let hit = hit.anchor;
         let [_, q, r] = hit.barycentric.map(f64::from);
         let (u, v) = if hit.face.is_multiple_of(2) {
             (q + r, r)
@@ -609,12 +760,17 @@ impl<'a> View<'a> {
                 self.x,
             ),
             border,
-            steady,
+            off,
         }
     }
 }
 
 impl Site {
+    /// Whether the place may run along its curve.
+    pub(super) fn runs(&self) -> bool {
+        self.hold != Hold::Under
+    }
+
     /// Unit normal of the surface where two tangents describe it.
     pub(super) fn normal(&self, x: &[DVec3]) -> DVec3 {
         let [(u, _), (v, _)] = &self.tangents[..] else {
@@ -633,6 +789,58 @@ impl Site {
             .min(1.)
             .asin()
             .to_degrees()
+    }
+}
+
+/// A rising curve through given knots, without waves between them.
+pub(super) struct Smooth {
+    knots: Vec<(f64, f64)>,
+    slopes: Vec<f64>,
+    looped: bool,
+}
+
+impl Smooth {
+    /// Slopes after Fritsch and Butland, which keep it rising. On a loop the knots repeat, one length further on.
+    fn new(mut knots: Vec<(f64, f64)>, looped: bool) -> Self {
+        if looped {
+            knots = knots.into_iter().map(|(u, v)| (u - u.floor(), v - u.floor())).collect();
+            knots.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let turned = |turn: f64| move |&(u, v): &(f64, f64)| (u + turn, v + turn);
+            let next: Vec<_> = knots.iter().map(turned(1.)).collect();
+            let before: Vec<_> = knots.iter().map(turned(-1.)).collect();
+            knots = [before, knots, next].concat();
+        }
+        let steps: Vec<_> = knots.windows(2).map(|k| (k[1].0 - k[0].0, k[1].1 - k[0].1)).collect();
+        let slope = |k: usize| steps[k].1 / steps[k].0;
+        let slopes = (0..knots.len())
+            .map(|k| match (k.checked_sub(1), steps.get(k)) {
+                (Some(j), Some(_)) => {
+                    let (a, b) = (steps[j].0, steps[k].0);
+                    let (one, two) = (b + b + a, a + a + b);
+                    (one + two) / (one / slope(j) + two / slope(k))
+                }
+                (None, _) => slope(0),
+                (Some(j), None) => slope(j),
+            })
+            .collect();
+        Self { knots, slopes, looped }
+    }
+
+    pub(super) fn at(&self, u: f64) -> f64 {
+        if self.knots.is_empty() {
+            return u;
+        }
+        let turns = if self.looped { u.floor() } else { 0. };
+        let u = u - turns;
+        let k = self
+            .knots
+            .partition_point(|knot| knot.0 <= u)
+            .clamp(1, self.knots.len() - 1);
+        let ((a, p), (b, q)) = (self.knots[k - 1], self.knots[k]);
+        let (h, f) = (b - a, (u - a) / (b - a));
+        let bend = |f: f64, slope: f64| f * (1. - f).powi(2) * h * slope;
+        let rise = f * f * 2.0_f64.mul_add(-f, 3.);
+        (q - p).mul_add(rise, p) + bend(f, self.slopes[k - 1]) - bend(1. - f, self.slopes[k]) + turns
     }
 }
 

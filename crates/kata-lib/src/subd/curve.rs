@@ -9,6 +9,8 @@ use super::{Row, apply, solve};
 use crate::loft;
 
 pub const ARC_TOLERANCE_M: &str = "1e-6";
+/// How near to its points or its surface a curve is drawn where nobody says.
+pub const TOLERANCE_M: f64 = 1.5e-4;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -518,7 +520,7 @@ fn fit_at(
         free[0] = DMat3::ZERO;
         free[end] = DMat3::ZERO;
     }
-    let delta = solve::step(&terms, &free, &poles, solve::ITERATIONS);
+    let delta = solve::step(&terms, &free, &poles)?;
     for ((name, point), dx) in curve.order.iter().zip(&mut poles).zip(delta) {
         *point += dx;
         curve.controls.insert(name.clone(), point.to_array());
