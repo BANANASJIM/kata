@@ -384,7 +384,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `curve_trace` | query | Draw a smooth named curve on a surface through a few picked points, and say how well it lies there. |
 | `extract_strands` | step | Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh. |
 | `heat_distance` | query | Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method. |
-| `round_facets` | step | Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles. |
+| `round_facets` | query | Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles. |
 | `scatter_points` | step | Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface. |
 | `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. |
 | `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. |

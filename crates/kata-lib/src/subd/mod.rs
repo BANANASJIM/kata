@@ -13,7 +13,7 @@ mod interpolate;
 pub mod offset;
 pub mod patch;
 pub mod relief;
-mod solve;
+pub(crate) mod solve;
 mod view;
 
 pub use fit::{Constraints, Settings, Smoothing, Stage, TOLERANCE_M, fair, fit, measure};
@@ -28,7 +28,7 @@ use kata_model::{Attribute, Carry, Level, Mesh, Values};
 
 use crate::topology::edge_key;
 
-type Row = Vec<(usize, f64)>;
+pub(crate) type Row = Vec<(usize, f64)>;
 type Edge = (usize, usize);
 
 fn blend<'a>(rows: impl IntoIterator<Item = (f64, &'a Row)>) -> Row {

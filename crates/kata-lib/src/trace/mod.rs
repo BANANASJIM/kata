@@ -23,7 +23,7 @@ use serde::Deserialize;
 use self::{
     ground::{Ground, single},
     line::{Ends, Place, arc, nearest},
-    report::{Pick, Report, mostly},
+    report::{Pick, Report, disorder, mostly},
     slide::{Found, Search},
 };
 use crate::subd::{
@@ -37,12 +37,25 @@ const REACH: f64 = 0.5;
 const WINDOW: f64 = 0.5;
 /// How near to x = 0 a pick lies in the mirror plane, in distances between picks.
 const ON_PLANE: f64 = 0.1;
+/// How far past x = 0 an end may lie that was meant to be on it, in distances between picks.
+const PAST: f64 = 0.5;
+/// Stretches between places where a slid line is compared with the picked one.
+const LOOKS: usize = 20;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Follow {
     Groove,
     Ridge,
+}
+
+impl Follow {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Groove => "groove",
+            Self::Ridge => "ridge",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -92,6 +105,7 @@ struct Scale {
     reach: f64,
     window: f64,
     on_plane: f64,
+    past: f64,
 }
 
 impl Scale {
@@ -106,6 +120,7 @@ impl Scale {
             reach,
             window: WINDOW * reach,
             on_plane: ON_PLANE * spacing,
+            past: PAST * spacing,
         })
     }
 }
@@ -120,7 +135,7 @@ fn land(ground: &Ground, picked: &[DVec3], on_plane: [bool; 2]) -> Result<(Vec<P
         .collect();
     for (end, i) in [0, picked.len() - 1].into_iter().enumerate() {
         if on_plane[end] {
-            places[i] = ground.lay(picked[i].with_x(0.), Some(places[i].normal));
+            places[i] = ground.lay_on_plane(picked[i], places[i].normal);
         }
     }
     if let Some(i) = places.windows(2).position(|w| w[0].point == w[1].point) {
@@ -132,8 +147,16 @@ fn land(ground: &Ground, picked: &[DVec3], on_plane: [bool; 2]) -> Result<(Vec<P
     Ok((places, off))
 }
 
-/// The line moved to the groove or ridge beside it, with what was found along it. It stays where little was.
-fn slid(ground: &Ground, line: &[Place], ends: Ends, follow: Follow, scale: &Scale) -> (Vec<Place>, Vec<Found>) {
+/// What following a groove or ridge came to.
+struct Slid {
+    line: Vec<Place>,
+    found: Vec<Found>,
+    /// Places along the line, as parts of it, where a border lay nearer than the groove or ridge.
+    past: Vec<f64>,
+}
+
+/// The line moved to the groove or ridge beside it. It stays where little was found.
+fn slid(ground: &Ground, line: &[Place], ends: Ends, follow: Follow, scale: &Scale) -> Slid {
     let search = Search {
         follow,
         window: scale.window,
@@ -150,33 +173,52 @@ fn slid(ground: &Ground, line: &[Place], ends: Ends, follow: Follow, scale: &Sca
     if !mostly(&found, Found::Turn) {
         now = line.to_vec();
     }
-    (now, found)
+    let past = (0..=LOOKS)
+        .map(|k| k as f64 / LOOKS as f64)
+        .filter(|s| ground.skipped(line, (s * (line.len() - 1) as f64) as usize, ends, &now, scale.window))
+        .collect();
+    Slid { line: now, found, past }
+}
+
+/// The mirror plane: whether each end lies on it, and whether the whole line does. An end a little past it was meant to
+/// be on it.
+fn plane(picked: &[DVec3], scale: &Scale, closed: bool) -> Result<([bool; 2], bool), String> {
+    let near = |p: &DVec3| p.x.abs() <= scale.on_plane;
+    let far = picked.iter().map(|p| p.x).max_by(|a, b| a.abs().total_cmp(&b.abs()));
+    let side = far.unwrap_or(0.).signum();
+    let last = picked.len() - 1;
+    let end = |i: usize| i == 0 || i == last;
+    let across = |p: &DVec3| !near(p) && p.x * side < 0.;
+    let past = |i: usize| !closed && end(i) && picked[i].x.abs() <= scale.past;
+    if let Some(i) = (0..=last).find(|&i| across(&picked[i]) && !past(i)) {
+        return Err(format!(
+            "with mirror, give points of one side only: point {i} is {:.1} mm across x = 0. A line that crosses it needs the half from there on; one that differs on the two sides needs no mirror",
+            picked[i].x.abs() * 1e3
+        ));
+    }
+    let on = |i: usize| !closed && (near(&picked[i]) || across(&picked[i]));
+    Ok(([on(0), on(last)], picked.iter().all(near)))
 }
 
 pub fn trace(mesh: &Mesh, spec: &Spec) -> Result<Traced, String> {
     let picked: Vec<_> = spec.points.iter().map(|&p| DVec3::from(p)).collect();
     distinct(&picked, spec.closed)?;
-    if spec.mirror && spec.closed {
-        return Err(
-            "mirror needs an open line; pick one half of a loop that crosses x = 0, from there to there".into(),
-        );
-    }
     let scale = Scale::new(&picked, spec.reach_m)?;
-    let near = |p: &DVec3| spec.mirror && p.x.abs() <= scale.on_plane;
-    let last = picked.len() - 1;
-    // An end past the plane was meant to be on it.
-    let on_plane = [(0, 1), (last, last - 1)]
-        .map(|(end, before)| near(&picked[end]) || spec.mirror && picked[end].x * picked[before].x < 0.);
-    let ground = Ground::new(mesh, picked.iter().all(near))?;
+    let (on_plane, flat) = if spec.mirror {
+        plane(&picked, &scale, spec.closed)?
+    } else {
+        ([false; 2], false)
+    };
+    let ground = Ground::new(mesh, flat)?;
     let ends = Ends {
         closed: spec.closed,
         mirrored: on_plane.map(|end| end && !ground.flat),
     };
     let (start, off) = land(&ground, &picked, on_plane)?;
     let (mut line, strays) = ground.fill(start, ends);
-    let mut found = Vec::new();
-    if let Some(follow) = spec.follow {
-        (line, found) = slid(&ground, &line, ends, follow, &scale);
+    let slid = spec.follow.map(|follow| slid(&ground, &line, ends, follow, &scale));
+    if let Some(slid) = &slid {
+        line.clone_from(&slid.line);
     }
     for (end, i, next) in [(0, 0, 1), (1, line.len() - 1, line.len() - 2)] {
         if ends.mirrored[end] {
@@ -187,7 +229,8 @@ pub fn trace(mesh: &Mesh, spec: &Spec) -> Result<Traced, String> {
     let (s, length_m) = arc(&line, ends);
     let tolerance = spec.tolerance_m.unwrap_or(TOLERANCE_M);
     let points: Vec<_> = line.iter().map(|p| p.point.to_array()).collect();
-    let curve = curve::fit_within(&points, &spec.name, spec.closed, None, tolerance)?.curve;
+    let fitted = curve::fit_within(&points, &spec.name, spec.closed, None, tolerance)?;
+    let curve = fitted.curve;
     let (off_surface_m, worst) = ground.farthest(&curve)?;
     let mirrored = spec.mirror.then(|| ground.farthest(&curve.mirrored())).transpose()?;
     let pick = |(&p, off_surface_m): (&DVec3, f64)| {
@@ -203,14 +246,22 @@ pub fn trace(mesh: &Mesh, spec: &Spec) -> Result<Traced, String> {
         length_m,
         off_surface_m,
         worst: control(&curve, worst).to_owned(),
-        mirror_off_surface_m: mirrored.map(|m| m.0),
         reach_m: scale.reach,
         picks: picked.iter().zip(off).map(pick).collect(),
-        warnings: Vec::new(),
+        warnings: disorder(&picked, spec.closed),
     };
-    report.warn(&strays, scale.window, tolerance);
-    if let Some(follow) = spec.follow {
-        report.warn_lost(follow, &found);
+    report.warn(&strays, mirrored.map(|m| m.0), tolerance);
+    if fitted.max_m > tolerance {
+        report.warnings.push(format!(
+            "{} controls leave the curve {:.2} mm off the line near {}, more than tolerance_m allows; trace it in parts, or raise tolerance_m",
+            curve.order.len(),
+            fitted.max_m * 1e3,
+            control(&curve, fitted.t[fitted.worst])
+        ));
+    }
+    if let (Some(follow), Some(slid)) = (spec.follow, &slid) {
+        report.warn_lost(follow, &slid.found);
+        report.warn_past(follow, &slid.past);
     }
     Ok(Traced {
         curve,

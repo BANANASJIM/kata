@@ -134,7 +134,7 @@ def test_mirrored_line_meets_its_other_side_without_a_corner() -> None:
     assert abs(step[1]) < 0.05 * abs(step[0])
     assert set(traced["drawing"]) == {"rim.L", "rim.R"}
     assert traced["curves"]["rim.R"]["curve"]["order"][0] == "rim.R.0"
-    assert traced["mirror_off_surface_m"] == pytest.approx(traced["off_surface_m"], abs=2e-5)
+    assert traced["warnings"] == []
 
 
 def test_mirror_of_a_line_in_the_plane_and_of_a_lopsided_surface() -> None:
@@ -184,7 +184,8 @@ def test_line_across_a_hole_and_beside_a_border_says_so() -> None:
         ([[0, 0]], {}, "at least two points"),
         ([[0, 0], [1, 0], [1, 0]], {}, "points 1 and 2 are the same"),
         ([[0, 0], [1, 0], [1, 1], [0, 0]], {"closed": True}, "repeats the first"),
-        ([[0, 0], [1, 0], [1, 1]], {"closed": True, "mirror": True}, "mirror needs an open line"),
+        ([[-1, 0], [1, 0], [1, 1]], {"closed": True, "mirror": True}, "point 0 is 10.0 mm across x = 0"),
+        ([[3, 0], [-2, 1], [2, 2]], {"mirror": True}, "point 1 is 20.0 mm across x = 0"),
         ([[0, 0], [1, 0]], {"reach_m": 0}, "reach_m must be positive"),
         ([[0, 0], [1, 0]], {"follow": "valley"}, "expected `groove` or `ridge`"),
         ([[0, 0], [1, 0]], {"name": ""}, "name must be"),
@@ -212,6 +213,94 @@ def test_traced_curves_pull_a_cage_as_they_are() -> None:
     assert top < 1e-3
 
 
+@pytest.mark.parametrize("over", [0.0, 1e-6, -1e-6, -7e-5, -1e-3])
+def test_an_end_near_the_mirror_plane_never_pulls_the_other_end_to_it(over: float) -> None:
+    bowl = _sheet(lambda x, y: 5 * (x * x + y * y))
+    traced = surface.curve_trace(bowl, [[0.03, -0.01, 0.005], [over, 0.01, 0.0005]], "rim.L", mirror=True)
+    first, last = _points(traced, "rim.L")[[0, -1]]
+    assert first == pytest.approx([0.03, -0.01, 0.005], abs=1e-5)
+    assert last == pytest.approx([0, 0.01, 0.0005], abs=1e-5)
+
+
+def test_a_loop_on_one_side_is_mirrored_whole() -> None:
+    bowl = _sheet(lambda x, y: 5 * (x * x + y * y))
+    ring = [[0.015 + 0.01 * math.cos(a), 0.01 * math.sin(a), 0.0] for a in (0.5, 2.0, 3.6, 5.2)]
+    picks = [[x, y, 5 * (x * x + y * y)] for x, y, _ in ring]
+    traced = surface.curve_trace(bowl, picks, "eye.L", closed=True, mirror=True)
+    assert traced["curves"]["eye.R"]["curve"]["closed"]
+    assert _points(traced, "eye.R") == pytest.approx(_points(traced, "eye.L") * [-1, 1, 1])
+    assert traced["warnings"] == []
+
+
+def _parts(gap: float, right: Callable[[float], float]) -> Geometry:
+    """Two sheets that meet in a V at x = 0, the right one `gap` away."""
+    rows = [i * 0.002 for i in range(21)]
+    left = surface.subd_cage([[[x - 0.04, y - 0.02, 0.9 * (0.04 - x)] for x in rows] for y in rows])
+    other = surface.subd_cage([[[x + gap, y - 0.02, right(x)] for x in rows] for y in rows])
+    corners = [np.asarray(part.corner["point"], dtype=np.int64) for part in (left, other)]
+    points = np.concatenate((left.point["position"], other.point["position"]))
+    return Geometry.polygons(points, np.concatenate((corners[0], corners[1] + len(left.point["id"]))), 4)
+
+
+def test_parts_that_nearly_touch_are_one_surface() -> None:
+    parts = _parts(5e-6, lambda x: 0.9 * x)
+    smooth, report = surface.round_facets(parts)
+    for reference in (parts, smooth):
+        for beside in (-0.002, 0.0, 0.003):
+            picks = [[beside, y, 0.9 * abs(beside)] for y in (-0.018, 0, 0.018)]
+            traced = surface.curve_trace(reference, picks, "seam", follow="groove")
+            assert np.abs(_points(traced, "seam")[:, 0]).max() < 1e-4
+            assert traced["picks"][1]["across_deg"] < -80
+            assert traced["warnings"] == []
+    assert report["joined"] == 21
+
+
+def test_a_narrow_opening_in_one_part_stays_open() -> None:
+    points = [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [2, 1, 0], [0, -1, 0], [2, -1, 0], [1, 5e-5, 0]]
+    faces = [[0, 7, 3], [7, 2, 4], [7, 4, 3], [0, 5, 1], [1, 5, 6], [1, 6, 2]]
+    assert surface.round_facets(Geometry.polygons(points, faces))[1]["joined"] == 0
+
+
+def test_a_gap_nearer_than_the_groove_found_is_named() -> None:
+    parts = _parts(1e-3, lambda x: 0.4 * abs(x - 0.004))
+    picks = [[0.0015, y, 0.4 * 0.0035] for y in (-0.018, 0, 0.018)]
+    traced = surface.curve_trace(parts, picks, "seam", follow="groove", reach_m=0.005)
+    assert np.abs(_points(traced, "seam")[:, 0] - 0.005).max() < 5e-4
+    assert any("the surface ends nearer to points 0, 1, 2 than the groove" in text for text in traced["warnings"])
+
+
+def test_wrong_depth_is_named_however_far_apart_the_points_are() -> None:
+    traced = surface.curve_trace(_sheet(lambda _x, _y: 0.0), [[-0.03, 0, 0.014], [0.03, 0, 0.0]], "a")
+    assert "point 0 is 14.0 mm off the surface" in traced["warnings"][0]
+
+
+@pytest.mark.parametrize(
+    ("order", "message"),
+    [([0, 2, 1, 3], "points 1 and 2 look out of order"), ([1, 0, 2, 3], "runs back on itself at point 1")],
+)
+def test_points_out_of_order_are_named(order: list[int], message: str) -> None:
+    line = [[-0.03, 0, 0], [-0.01, 0.002, 0], [0.01, 0.0, 0], [0.03, 0.002, 0]]
+    sheet = _sheet(lambda _x, _y: 0.0)
+    assert surface.curve_trace(sheet, line, "a")["warnings"] == []
+    (warning,) = surface.curve_trace(sheet, [line[i] for i in order], "a")["warnings"]
+    assert message in warning
+
+
+def test_a_gentle_ridge_gives_a_smooth_line() -> None:
+    hill = _sheet(lambda x, _y: -x * x / 0.06)
+    picks = [[0.003, -0.03, 0], [-0.002, 0, 0], [0.004, 0.03, 0]]
+    across = _points(surface.curve_trace(hill, picks, "top", follow="ridge"), "top")[:, 0]
+    assert np.abs(across).max() < 3e-4
+
+
+def test_curves_are_told_apart_and_print_short() -> None:
+    sheet = _sheet(lambda _x, _y: 0.0)
+    drawn = [surface.curve_trace(sheet, [[-0.02, y, 0], [0.02, y, 0]], name) for name, y in (("a", 0.0), ("b", 0.01))]
+    groups = [int(line["drawing"][name].point["curve_group"][0]) for line, name in zip(drawn, "ab", strict=True)]
+    assert groups[0] != groups[1]
+    assert len(str(drawn[0])) < 1500
+
+
 def test_section_lines_join_the_segments() -> None:
     ring = surface.surface_section(_tube(), {"origin": [0, 0, 0.025], "normal": [0, 0, 1]})
     (loop,) = ring["lines"]
@@ -231,9 +320,10 @@ def test_curve_fit_chooses_controls_and_gathers_them_at_a_turn() -> None:
     bend = [[t, 0, 0] for t in np.linspace(-1, -0.05, 60)]
     bend += [[0.05 * math.sin(a) - 0.05, 0.05 - 0.05 * math.cos(a), 0] for a in np.linspace(0.1, math.pi / 2, 20)]
     bend += [[0, y, 0] for y in np.linspace(0.06, 1, 60)]
-    fit = surface.curve_fit(bend, "k", tolerance_m=0.01)
+    fit = surface.curve_fit(bend, "k", tolerance_m=0.002)
     names = fit["curve"]["order"]
-    assert fit["max_m"] <= 0.01
+    assert fit["max_m"] <= 0.002
+    assert fit["warnings"] == []
     assert names[0] == "k.0"
     evenly = surface.curve_fit(bend, [str(i) for i in range(len(names))])
     assert evenly["max_m"] > 2 * fit["max_m"]
@@ -244,3 +334,32 @@ def test_curve_fit_chooses_controls_and_gathers_them_at_a_turn() -> None:
         surface.curve_fit(bend, ["a", "b"], tolerance_m=0.01)
     with pytest.raises(ValueError, match="tolerance_m must be positive"):
         surface.curve_fit(bend, "a", tolerance_m=0)
+
+
+def test_curve_fit_stays_with_the_line_between_uneven_points() -> None:
+    along = np.array([0, 0.1, 0.3, 4, 4.1, 9, 9.2, 9.25, 15, 15.1, 15.2, 22, 30, 30.1, 38]) * 1e-3
+    points = np.stack([along, 0.006 * np.sin(along * 150), np.zeros_like(along)], axis=1)
+    fit = surface.curve_fit(points, "a")
+    steps = np.linspace(0, 1, 2000)
+    curve = np.array([sample["point"] for sample in surface.curve_sample(fit["curve"], t=steps.tolist())["samples"]])
+    heights = np.interp(curve[:, 0], points[:, 0], points[:, 1])
+    assert np.all(np.diff(curve[:, 0]) > 0)
+    assert np.abs(curve[:, 1] - heights).max() < 1.5e-3
+    assert fit["warnings"] == []
+
+
+def test_curve_fit_says_when_no_sensible_number_of_controls_is_enough() -> None:
+    noise = np.random.default_rng(3).normal(size=(200, 3)) * 5e-4
+    points = np.stack([np.linspace(0, 0.1, 200), np.zeros(200), np.zeros(200)], axis=1) + noise
+    fit = surface.curve_fit(points, "a")
+    assert len(fit["curve"]["order"]) <= 50
+    assert fit["max_m"] > 1.5e-4
+    (warning,) = fit["warnings"]
+    assert "more than tolerance_m allows" in warning
+    traced = surface.curve_trace(
+        _sheet(lambda x, y: 0.004 * math.sin(700 * x) * math.cos(300 * y)),
+        [[-0.038, -0.03, 0], [0.038, 0.03, 0]],
+        "a",
+        tolerance_m=1e-6,
+    )
+    assert any("trace it in parts" in text for text in traced["warnings"])

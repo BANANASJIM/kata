@@ -1,9 +1,11 @@
 //! What to tell about a traced line.
 use std::collections::BTreeSet;
 
+use glam::DVec3;
 use serde::Serialize;
 
 use super::{Follow, ground::Strays, slide::Found};
+use crate::subd::TOLERANCE_M;
 
 #[derive(Serialize)]
 pub struct Pick {
@@ -23,21 +25,70 @@ pub struct Report {
     /// Largest distance from the curve to the surface, and the control nearest to it.
     pub off_surface_m: f64,
     pub worst: String,
-    /// The same for the mirrored curve.
-    pub mirror_off_surface_m: Option<f64>,
     pub reach_m: f64,
     pub picks: Vec<Pick>,
     pub warnings: Vec<String>,
+}
+
+const JOIN: &str = "join its parts with mesh.combine(weld_tolerance_m=...), lower reach_m, or leave follow out and pick the line itself";
+
+fn list(points: &BTreeSet<usize>) -> String {
+    points.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
 fn mm(metres: f64) -> String {
     format!("{:.1} mm", metres * 1e3)
 }
 
+/// Farther off the surface than a pick from a picture of it, or a corner of the low-poly model it was rounded from.
+const DEPTH_M: f64 = 10. * TOLERANCE_M;
+/// Part of the way that taking two points the other way round has to save to be worth a word.
+const SAVED: f64 = 0.1;
+/// Cosine of the turn at a point from which the line runs back on itself.
+const BACK: f64 = -0.5;
+
+/// Points that look out of order.
+pub(super) fn disorder(points: &[DVec3], closed: bool) -> Vec<String> {
+    let count = points.len();
+    let at = |i: usize| (closed || i < count).then(|| points[i % count]);
+    let mut warnings = Vec::new();
+    let mut swapped = BTreeSet::new();
+    for i in 0..count {
+        let Some([a, b, c, d]) = at(i)
+            .zip(at(i + 1))
+            .zip(at(i + 2))
+            .zip(at(i + 3))
+            .map(|(((a, b), c), d)| [a, b, c, d])
+        else {
+            continue;
+        };
+        if count > 3 && a.distance(c) + b.distance(d) < (1. - SAVED) * (a.distance(b) + c.distance(d)) {
+            let (p, q) = ((i + 1) % count, (i + 2) % count);
+            warnings.push(format!(
+                "points {p} and {q} look out of order: the other way round the line is shorter"
+            ));
+            swapped.extend([p, q]);
+        }
+    }
+    if !closed {
+        for i in 1..count - 1 {
+            let turn = (points[i] - points[i - 1])
+                .normalize()
+                .dot((points[i + 1] - points[i]).normalize());
+            if turn < BACK && !swapped.contains(&i) {
+                warnings.push(format!(
+                    "the line runs back on itself at point {i}; check the order of the points around it"
+                ));
+            }
+        }
+    }
+    warnings
+}
+
 impl Report {
-    pub(super) fn warn(&mut self, strays: &Strays, depth: f64, tolerance: f64) {
+    pub(super) fn warn(&mut self, strays: &Strays, mirror_off: Option<f64>, tolerance: f64) {
         for (i, pick) in self.picks.iter().enumerate() {
-            if pick.off_surface_m > depth {
+            if pick.off_surface_m > DEPTH_M {
                 self.warnings.push(format!(
                     "point {i} is {} off the surface, so its depth is probably wrong: look from another side, or take it with Picture.pick",
                     mm(pick.off_surface_m)
@@ -66,10 +117,7 @@ impl Report {
                 self.worst
             ));
         }
-        if let Some(off) = self
-            .mirror_off_surface_m
-            .filter(|&off| off > 2. * tolerance.max(self.off_surface_m))
-        {
+        if let Some(off) = mirror_off.filter(|&off| off > 2. * tolerance.max(self.off_surface_m)) {
             self.warnings.push(format!(
                 "the mirrored curve is up to {} off the surface, which is not mirrored there; trace the other side on its own if that matters",
                 mm(off)
@@ -77,22 +125,40 @@ impl Report {
         }
     }
 
-    pub(super) fn warn_lost(&mut self, follow: Follow, found: &[Found]) {
-        let away = |i: usize, s: f64| (self.picks[i].s_m - s).abs();
-        let near: BTreeSet<_> = (0..found.len())
-            .filter(|&k| found[k] != Found::Turn)
-            .map(|k| self.length_m * k as f64 / (found.len() - 1) as f64)
-            .filter_map(|s| (0..self.picks.len()).min_by(|&a, &b| away(a, s).total_cmp(&away(b, s))))
-            .collect();
+    /// `past` holds places along the line, as parts of it, where it slid past an open border.
+    pub(super) fn warn_past(&mut self, follow: Follow, past: &[f64]) {
+        let near = self.beside(past);
         if near.is_empty() {
             return;
         }
-        let what = if follow == Follow::Groove { "groove" } else { "ridge" };
-        let lost: Vec<_> = found.iter().copied().filter(|&f| f != Found::Turn).collect();
-        let advice = if mostly(&lost, Found::Border) {
-            "the surface ends within reach there: join its parts with mesh.combine(weld_tolerance_m=...), lower reach_m, or leave follow out and pick the line itself"
+        self.warnings.push(format!(
+            "the surface ends nearer to points {} than the {} the line went to, so a gap between parts may be the one you mean: {JOIN}",
+            list(&near),
+            follow.name(),
+        ));
+    }
+
+    /// The picks nearest to places along the line, given as parts of it.
+    fn beside(&self, places: &[f64]) -> BTreeSet<usize> {
+        let away = |i: usize, s: f64| s.mul_add(-self.length_m, self.picks[i].s_m).abs();
+        places
+            .iter()
+            .filter_map(|&s| (0..self.picks.len()).min_by(|&a, &b| away(a, s).total_cmp(&away(b, s))))
+            .collect()
+    }
+
+    pub(super) fn warn_lost(&mut self, follow: Follow, found: &[Found]) {
+        let lost: Vec<_> = (0..found.len()).filter(|&k| found[k] != Found::Turn).collect();
+        let places: Vec<_> = lost.iter().map(|&k| k as f64 / (found.len() - 1) as f64).collect();
+        let near = self.beside(&places);
+        if near.is_empty() {
+            return;
+        }
+        let kinds: Vec<_> = lost.iter().map(|&k| found[k]).collect();
+        let advice = if mostly(&kinds, Found::Border) {
+            format!("the surface ends within reach there: {JOIN}")
         } else {
-            "it may fade out there or lie further away: look, then pick closer to it or raise reach_m"
+            "it may fade out there or lie further away: look, then pick closer to it or raise reach_m".to_owned()
         };
         let left = if mostly(found, Found::Turn) {
             ""
@@ -100,10 +166,11 @@ impl Report {
             ", so the line was left as picked"
         };
         self.warnings.push(format!(
-            "no clear {what} within {} on {}% of the line, near points {}{left}; {advice}",
+            "no clear {} within {} on {}% of the line, near points {}{left}; {advice}",
+            follow.name(),
             mm(self.reach_m),
             100 * lost.len() / found.len(),
-            near.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "),
+            list(&near),
         ));
     }
 }

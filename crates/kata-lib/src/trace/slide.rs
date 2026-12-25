@@ -1,11 +1,12 @@
 //! Sliding a line sideways to the groove or ridge beside it.
-use glam::DVec3;
+use glam::{DMat3, DVec3};
 
 use super::{
     Follow,
     ground::{Ground, Section},
-    line::{Ends, Place, arc, direction},
+    line::{Ends, Place, arc, direction, nearest},
 };
+use crate::subd::{Row, solve};
 
 /// Places tried across the line at each station, on each side.
 const PLACES: usize = 20;
@@ -17,7 +18,16 @@ const HOMING: f64 = 0.1;
 const FADED: f64 = 0.25;
 /// Turn, in degrees, below which a cross section counts as straight.
 const STRAIGHT_DEG: f64 = 2.;
-const SMOOTHING: usize = 8;
+/// Weight of a straight way from station to station, beside a sharp turn with 1. The less the turn stands out, the more
+/// stations around it decide.
+const STIFF: f64 = 8.;
+/// Weight of the line as it was where there is no turn to go by.
+const KEPT: f64 = 0.02;
+/// Least weight of a turn that stands out so little that the stations around it decide.
+const GENTLE: f64 = 1e-3;
+const ITERATIONS: usize = 2000;
+/// Move, in windows, from which a border passed on the way matters.
+const SKIPPED: f64 = 0.25;
 
 /// What a cross section has within reach.
 #[derive(Clone, Copy, PartialEq)]
@@ -80,8 +90,18 @@ fn path(strength: &[Vec<Option<f64>>], step: f64, spacing: f64) -> Vec<usize> {
     path
 }
 
-/// Each station with its sideways move, or none where the groove or ridge has faded out.
-fn offsets(turns: &[Vec<Option<f64>>], step: f64, spacing: f64) -> Vec<Option<f64>> {
+/// Where a cross section turns most.
+#[derive(Clone, Copy)]
+struct Peak {
+    turn: f64,
+    offset: f64,
+    /// How much less it turns a little to the side, from 0 where it turns alike to 1.
+    sharp: f64,
+}
+
+/// The turn each station moves to, or none where the groove or ridge has faded out. `side` is how many places away to
+/// see how sharp a turn is.
+fn peaks(turns: &[Vec<Option<f64>>], step: f64, spacing: f64, side: usize) -> Vec<Option<Peak>> {
     let strength: Vec<Vec<_>> = turns
         .iter()
         .map(|row| {
@@ -104,52 +124,77 @@ fn offsets(turns: &[Vec<Option<f64>>], step: f64, spacing: f64) -> Vec<Option<f6
             }
             let (a, b, c) = (value(top.wrapping_sub(1))?, value(top)?, value(top + 1)?);
             let curve = 2f64.mul_add(-b, a + c);
-            (curve < 0.).then(|| (b, (top as f64 - half + (a - c) / (2. * curve)) * step))
+            let beside: Vec<_> = [top.wrapping_sub(side), top + side]
+                .into_iter()
+                .filter_map(value)
+                .collect();
+            let less = beside.iter().sum::<f64>() / beside.len().max(1) as f64;
+            (curve < 0.).then(|| Peak {
+                turn: b,
+                offset: (top as f64 - half + (a - c) / (2. * curve)) * step,
+                sharp: (1. - less / b).clamp(0., 1.),
+            })
         })
         .collect();
-    let mut sizes: Vec<_> = peaks.iter().flatten().map(|p| p.0).collect();
+    let mut sizes: Vec<_> = peaks.iter().flatten().map(|p| p.turn).collect();
     sizes.sort_by(f64::total_cmp);
     let least = sizes.get(sizes.len() / 2).map_or(0., |m| m * FADED).max(STRAIGHT_DEG);
-    peaks
-        .into_iter()
-        .map(|p| p.filter(|p| p.0 >= least).map(|p| p.1))
-        .collect()
+    peaks.into_iter().map(|p| p.filter(|p| p.turn >= least)).collect()
 }
 
-/// Fill gaps from their two sides, then smooth.
-fn even(offsets: &[Option<f64>], closed: bool) -> Vec<f64> {
-    let known: Vec<_> = offsets
+/// Where a station wants to be: across the line, on the surface, as much as its weight says, and otherwise in any case.
+struct Target {
+    point: DVec3,
+    weight: f64,
+    across: DVec3,
+}
+
+impl Target {
+    fn metric(&self) -> DMat3 {
+        let [x, y, z] = self.across.to_array().map(|v| self.across * v);
+        DMat3::IDENTITY - DMat3::from_cols(x, y, z) * (1. - self.weight)
+    }
+}
+
+/// The stations moved to a line as straight as their targets allow.
+fn settle(targets: &[Target], ends: Ends) -> Vec<DVec3> {
+    let count = targets.len();
+    let mut free = vec![DMat3::IDENTITY; count];
+    let mut rows: Vec<(Row, DMat3)> = targets
         .iter()
         .enumerate()
-        .filter_map(|(i, o)| o.map(|o| (i, o)))
+        .map(|(k, target)| (vec![(k, 1.)], target.metric()))
         .collect();
-    if known.is_empty() {
-        return vec![0.; offsets.len()];
+    let bend = DMat3::IDENTITY * STIFF;
+    let inner = if ends.closed { 0..count } else { 1..count - 1 };
+    rows.extend(inner.map(|k| {
+        (
+            vec![((k + count - 1) % count, 1.), (k, -2.), ((k + 1) % count, 1.)],
+            bend,
+        )
+    }));
+    for (end, k, next) in [(0, 0, 1), (1, count - 1, count - 2)] {
+        if ends.mirrored[end] {
+            // Its other neighbour is the mirror image of this one, and it stays between them.
+            free[k] = DMat3::from_diagonal(DVec3::new(0., 1., 1.));
+            rows.push((
+                vec![(next, 2.), (k, -2.)],
+                DMat3::from_diagonal(DVec3::new(0., STIFF, STIFF)),
+            ));
+        }
     }
-    let mut row: Vec<_> = (0..offsets.len())
-        .map(|i| {
-            let after = known.partition_point(|&(k, _)| k < i);
-            match (after.checked_sub(1).map(|k| known[k]), known.get(after)) {
-                (Some((a, x)), Some(&(b, y))) => (y - x).mul_add((i - a) as f64 / (b - a) as f64, x),
-                (Some((_, x)), None) | (None, Some(&(_, x))) => x,
-                (None, None) => 0.,
-            }
+    let terms: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (row, metric))| solve::Term {
+            row,
+            metric: *metric,
+            goal: targets.get(i).map_or(DVec3::ZERO, |t| t.point),
         })
         .collect();
-    let last = row.len() - 1;
-    for _ in 0..SMOOTHING {
-        let count = row.len();
-        row = (0..count)
-            .map(|i| {
-                // The ends of an open line stay.
-                if !closed && (i == 0 || i == last) {
-                    return row[i];
-                }
-                row[i].mul_add(0.5, (row[(i + count - 1) % count] + row[(i + 1) % count]) / 4.)
-            })
-            .collect();
-    }
-    row
+    let start: Vec<_> = targets.iter().map(|t| t.point).collect();
+    let moves = solve::step(&terms, &free, &start, ITERATIONS);
+    start.iter().zip(moves).map(|(&p, d)| p + d).collect()
 }
 
 impl Ground {
@@ -181,19 +226,45 @@ impl Ground {
             .iter()
             .map(|cut| (0..=2 * PLACES).map(|k| turn(cut, k)).collect())
             .collect();
-        let found = offsets(&turns, step, spacing);
-        let places = even(&found, ends.closed)
-            .into_iter()
+        let side = (window / 2. / step).round() as usize;
+        let found = peaks(&turns, step, spacing, side);
+        let targets: Vec<_> = found
+            .iter()
             .zip(&sections)
             .zip(&picks)
-            .map(|((offset, cut), &i)| self.lay(cut.point(offset).unwrap_or(line[i].point), Some(line[i].normal)))
+            .map(|((peak, cut), &i)| {
+                let at = peak.and_then(|p| Some((cut.point(p.offset)?, p.offset, p.sharp.max(GENTLE))));
+                let (point, offset, weight) = at.unwrap_or((line[i].point, 0., KEPT));
+                Target {
+                    point,
+                    weight,
+                    across: cut.across(offset, step),
+                }
+            })
             .collect();
-        let found = found.iter().zip(&sections).map(|(offset, cut)| match offset {
+        let places = settle(&targets, ends)
+            .into_iter()
+            .zip(&picks)
+            .map(|(p, &i)| {
+                let end = [i == 0, i + 1 == line.len()];
+                if (0..2).any(|k| end[k] && ends.mirrored[k]) {
+                    return self.lay_on_plane(p, line[i].normal);
+                }
+                self.lay(p, Some(line[i].normal))
+            })
+            .collect();
+        let found = found.iter().zip(&sections).map(|(peak, cut)| match peak {
             Some(_) => Found::Turn,
             None if cut.spans(range + window) => Found::Nothing,
             None => Found::Border,
         });
         (places, found.collect())
+    }
+
+    /// Whether an open border lies nearer to the picked line at `i` than the line it slid to.
+    pub(super) fn skipped(&self, line: &[Place], i: usize, ends: Ends, slid: &[Place], window: f64) -> bool {
+        let moved = slid[nearest(slid, line[i].point)].point.distance(line[i].point);
+        moved > SKIPPED * window && !self.section(line[i], direction(line, i, ends, 1), moved).spans(moved)
     }
 
     pub(super) fn across(&self, line: &[Place], i: usize, ends: Ends, window: f64) -> Option<f64> {

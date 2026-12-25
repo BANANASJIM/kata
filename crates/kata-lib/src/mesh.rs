@@ -1,7 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 
+use glam::Vec3;
 use kata_model::Column;
 use meshopt::{generate_normals_decoder, generate_position_remap_decoder};
+
+use crate::{
+    bvh::{Aabb, AabbBvh},
+    topology::edge_key,
+};
 
 #[must_use]
 pub fn vertex_normals(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3]> {
@@ -16,6 +22,70 @@ pub fn vertex_normals(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32
 #[must_use]
 pub fn position_remap(positions: &[[f32; 3]]) -> Vec<u32> {
     generate_position_remap_decoder(positions)
+}
+
+/// The part of the shorter border edge there within which two border points of separate parts are one point.
+const JOINED: f64 = 0.01;
+
+/// The first point at each place, where border points of separate parts that nearly meet count as one place too.
+///
+/// Game models come apart like that where the material changes. An opening within one part, such as closed lips, stays
+/// open.
+#[must_use]
+pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
+    let mut first = position_remap(positions);
+    let mut part: Vec<u32> = (0..).take(positions.len()).collect();
+    let root = |part: &mut Vec<u32>, mut i: u32| {
+        while part[i as usize] != i {
+            part[i as usize] = part[part[i as usize] as usize];
+            i = part[i as usize];
+        }
+        i
+    };
+    let mut edges: HashMap<_, u32> = HashMap::new();
+    for face in faces {
+        let [a, b, c] = face.map(|v| first[v as usize]);
+        if a == b || b == c || c == a {
+            continue;
+        }
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            *edges.entry(edge_key(u, v)).or_default() += 1;
+            let roots = [u, v].map(|i| root(&mut part, i));
+            part[roots[0].max(roots[1]) as usize] = roots[0].min(roots[1]);
+        }
+    }
+    let at = |i: u32| Vec3::from(positions[i as usize]).as_dvec3();
+    let mut border: BTreeMap<u32, f64> = BTreeMap::new();
+    for ((a, b), _) in edges.into_iter().filter(|&(_, count)| count == 1) {
+        for i in [a, b] {
+            let shortest = border.entry(i).or_insert(f64::INFINITY);
+            *shortest = shortest.min(at(a).distance(at(b)));
+        }
+    }
+    let border: Vec<_> = border.into_iter().map(|(i, edge)| (i, edge * JOINED)).collect();
+    let boxes: Vec<_> = border
+        .iter()
+        .map(|&(i, near)| Aabb::from_points([at(i)]).padded(near))
+        .collect();
+    let bvh = AabbBvh::build(&boxes);
+    let mut close = Vec::new();
+    let mut leader = first.clone();
+    for &(i, near) in &border {
+        bvh.query(at(i), 0., &mut close);
+        let other = close
+            .iter()
+            .map(|&k| border[k])
+            .filter(|&(j, reach)| j < i && at(i).distance(at(j)) <= near.min(reach))
+            .filter(|&(j, _)| root(&mut part, i) != root(&mut part, j))
+            .min_by(|a, b| at(i).distance(at(a.0)).total_cmp(&at(i).distance(at(b.0))));
+        if let Some((j, _)) = other {
+            leader[i as usize] = leader[j as usize];
+        }
+    }
+    for i in &mut first {
+        *i = leader[*i as usize];
+    }
+    first
 }
 
 /// Simple cycles of singly incident edges after welding. Follow the winding

@@ -13,6 +13,7 @@ use kata_garment::{
 use kata_lib::{
     facets,
     loft::{self, Grid, GridPatch},
+    mesh::joined_borders,
     section::section,
     subd::{
         self,
@@ -82,6 +83,18 @@ pub(super) fn kernel_curve_trace<'py>(
         traced.flat,
         to_python(py, &traced.report)?,
     ))
+}
+
+#[pyfunction]
+pub(super) fn kernel_joined_borders<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    let first = py.detach(|| joined_borders(&positions, &faces));
+    owned(py, &first, &[first.len()])
 }
 
 /// Positions and triangles of the rounded surface, the triangles in the order of the ones they come from.

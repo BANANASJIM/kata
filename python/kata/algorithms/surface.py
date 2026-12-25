@@ -1,6 +1,7 @@
 """Curve queries, surface construction and subdivision cages."""
 
 import math
+import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Literal, Required, TypedDict
 
@@ -14,8 +15,9 @@ from kata.kernels import native
 from kata.kernels import normals as normals_kernel
 from kata.kernels.mesh import mirror as mesh_mirror
 
-# Width of a drawn curve, in lengths of it.
+# Width of a drawn curve, in lengths of it, and how many colours tell curves apart.
 _DRAWN_WIDTH = 0.008
+_DRAWN_GROUPS = 1 << 16
 
 
 @query(id="curve_fit")
@@ -29,8 +31,9 @@ def curve_fit(
 ) -> dict[str, Any]:
     """Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
 
-    Give one name for all `controls` to get as few as keep the curve within `tolerance_m` (0.00015) of the points,
-    closer together where it turns: "a" gives "a.0", "a.1", ... A list of names gives that many, evenly spaced.
+    Give one name for all `controls` to get as few as keep the curve within `tolerance_m` (0.00015) of the points and
+    of a smooth line through them, closer together where it turns: "a" gives "a.0", "a.1", ... Where 50 are too few,
+    `warnings` says so. A list of names gives that many, evenly spaced, and looks at the points only.
     Supply two endpoint tangents for open curves. The result includes the curve, observation
     parameters t, RMS and maximum errors in metres, and the worst observation index.
     To draw a line on a surface from a few points, use `curve_trace`.
@@ -44,15 +47,18 @@ def curve_fit(
     return native.curve_fit(points, controls, closed, tangents, tolerance_m)
 
 
-@register(id="round_facets")
+@query(id="round_facets")
 def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geometry, dict[str, Any]]:
     """Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles.
 
-    A game model is flat faces that only look round. Measured as it is, a line on it picks up the flats and corners.
+    For looking at a reference and measuring it: a game model is flat faces that only look round, and a line measured
+    on it as it is picks up the flats and corners. A query and no step, since a reference has no place in a recipe.
     Edges that turn by more than `angle_deg` stay sharp. The normals are worked out from the points, since those stored
-    in game models are often edited. Weld parts that should be one surface first, with `mesh.combine`.
+    in game models are often edited. Border points of separate parts that nearly meet, within a hundredth of the edges
+    there, become one point; join parts further apart first, with `mesh.combine(weld_tolerance_m=...)`.
     Face columns such as `region/*` carry over; points are new, without UVs or weights. The report has `moved_m`, the
-    largest distance from a point of the input to the result, `moved_point`, the stable ID of that point, and `faces`.
+    largest distance from a point of the input to the result, `moved_point`, the stable ID of that point, `joined`, how
+    many border points met one of another part, and `faces`.
     See also: `curve_trace`, `surface_section`, `skin.closest_points`, which measure on the result.
 
     >>> import math
@@ -64,7 +70,9 @@ def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geomet
     (True, [16, 512])
     """
     triangles = packing.triangles(geometry)
-    positions = geometry.point["position"]
+    given = geometry.point["position"]
+    first = native.joined_borders(given, triangles)
+    positions = given[first]
     corners = triangles.ravel().astype(np.intp)
     data = normals_kernel.polygon_corner_data(positions.astype(np.float64), corners, np.full(len(triangles), 3))
     groups = normals_kernel.position_groups(positions)[corners]
@@ -76,20 +84,19 @@ def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geomet
     whole = {name: value for name, value in geometry.whole.items() if name != "landmarks"}
     result = result.replace(face=columns, whole=whole)
     used = np.unique(corners)
-    moved = native.closest_points({"positions": points, "indices": small}, positions[used], np.arange(len(small)))[
+    moved = native.closest_points({"positions": points, "indices": small}, given[used], np.arange(len(small)))[
         "distance"
     ]
     worst = int(np.argmax(moved))
     return result, {
         "moved_m": float(moved[worst]),
         "moved_point": int(geometry.point["id"][used[worst]]),
+        "joined": int(np.any(positions != given, axis=1).sum()),
         "faces": [len(geometry.face["size"]), len(small)],
     }
 
 
-def _line_drawing(
-    points: NDArray[Any], normals: NDArray[Any], length_m: float, *, closed: bool, group: int
-) -> Geometry:
+def _line_drawing(name: str, points: NDArray[Any], normals: NDArray[Any], length_m: float, *, closed: bool) -> Geometry:
     # Half a width above the surface, so that the ribbon is not cut by it.
     width = length_m * _DRAWN_WIDTH
     count = len(points)
@@ -100,7 +107,7 @@ def _line_drawing(
             "id": np.arange(count, dtype=np.uint64),
             "position": points + normals * (width / 2),
             "curve_width": np.full(count, width, dtype=np.float32),
-            "curve_group": np.full(count, group, dtype=np.int32),
+            "curve_group": np.full(count, zlib.crc32(name.encode()) % _DRAWN_GROUPS, dtype=np.int32),
         },
         edge={"point": edges if closed else edges[:-1]},
         whole={"deliver": False},
@@ -136,25 +143,26 @@ def curve_trace(  # noqa: PLR0913
     the line bends. On a low-poly reference trace on `round_facets(reference)[0]`, or the line follows its flat faces.
 
     Without `follow` the line passes through the points. With `follow` they only show the way: the line slides sideways
-    to the place where the surface folds in most ("groove") or out most ("ridge"), at most `reach_m` away, by default
+    to the place where the surface folds in most ("groove") or out most ("ridge"), within about `reach_m`, by default
     half the mean distance between points. Turns are measured over half of `reach_m` to both sides, so pick closer
     together, or lower it, for a fine line.
-    `closed` returns to the first point. `mirror` is for a surface mirrored across x = 0: the other side comes along,
-    named by swapping `L` and `R` in `name` or else with `.mirror` after it, and an end on x = 0 or past it meets its
-    mirror image there without a corner.
+    A wide, gentle ridge or groove has no clear line: there the result is smooth, but its place says little. Leave
+    `follow` out where you know better where the line belongs.
+    `closed` returns to the first point. `mirror` is for a surface mirrored across x = 0: pick one side, and the other
+    comes along, named by swapping `L` and `R` in `name` or else with `.mirror` after it. An end on x = 0, or a little
+    past it, meets its mirror image there without a corner.
 
     The result has:
 
     - `curves`: `{name: {"curve": ...}}`, ready for `subd_fit(cage, settings={"curves": ...})`. The controls are as few
       as keep within `tolerance_m` (0.00015) of the line, closer together where it turns, and named "name.0", ...
     - `drawing`: `{name: Geometry}` to see it on the surface: `kata.render({"ref": surface, **drawing}, camera,
-      look={"shader": "polygroup", "attribute": "curve_group"})` colours it over a grey surface.
+      look={"shader": "polygroup", "attribute": "curve_group"})` colours it by its name over a grey surface.
     - `picks`: for each point `off_surface_m`, how far it was from the surface, `moved_m`, how far the line passes from
       it, `s_m`, where along the line, and `across_deg`, how much the surface turns across the line there, over half of
       `reach_m` to both sides: positive on a ridge, negative in a groove, near 0 on plain surface, None at an open
       border.
-    - `length_m`, `reach_m`, `off_surface_m`, the most the curve is off the surface, `worst`, the control there, and
-      `mirror_off_surface_m`, the same for the other side.
+    - `length_m`, `reach_m`, `off_surface_m`, the most the curve is off the surface, and `worst`, the control there.
     - `warnings`: places to look at. A line can lie well and still be the wrong one, such as a material seam taken for
       a groove: compare `across_deg` along it and look at the drawing from two sides.
 
@@ -183,13 +191,13 @@ def curve_trace(  # noqa: PLR0913
     }
     curve, line, normals, flat, report = native.curve_trace(packing.surface(surface), spec)
     curves = {name: {"curve": curve}}
-    drawing = {name: _line_drawing(line, normals, report["length_m"], closed=closed, group=0)}
+    drawing = {name: _line_drawing(name, line, normals, report["length_m"], closed=closed)}
     if mirror and not flat:
         swapped = mesh_mirror.swap_side_name(name)
         other = f"{name}.mirror" if swapped == name else swapped
         flip = np.array([-1, 1, 1], dtype=np.float32)
         curves[other] = {"curve": _mirrored_curve(curve, name, other)}
-        drawing[other] = _line_drawing(line * flip, normals * flip, report["length_m"], closed=closed, group=1)
+        drawing[other] = _line_drawing(other, line * flip, normals * flip, report["length_m"], closed=closed)
     return {"curves": curves, "drawing": drawing, **report}
 
 

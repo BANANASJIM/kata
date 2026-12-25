@@ -5,7 +5,7 @@ use glam::{DVec3, Vec3};
 use kata_model::Mesh;
 
 use super::line::{Ends, Place};
-use crate::{mesh::position_remap, project::Projector, subd::curve::Curve, topology::edge_key};
+use crate::{mesh::joined_borders, project::Projector, subd::curve::Curve, topology::edge_key};
 
 /// The laid line has at least this many steps.
 const STEPS: usize = 200;
@@ -13,6 +13,8 @@ const STEPS: usize = 200;
 const TURNED: f64 = 0.25;
 /// Cosine to the surface normal under which the way from a point to its nearest place says that this is on a border.
 const SIDEWAYS: f64 = 0.5;
+/// Times a place goes back and forth between the mirror plane and the surface.
+const LANDINGS: usize = 8;
 /// Part of the way to the middle of its face by which the start of a cross section moves.
 const INWARDS: f64 = 1e-3;
 
@@ -37,7 +39,7 @@ pub(super) struct Ground {
 
 impl Ground {
     pub(super) fn new(mesh: &Mesh, flat: bool) -> Result<Self, String> {
-        let first = position_remap(&mesh.positions);
+        let first = joined_borders(&mesh.positions, &mesh.indices);
         let faces: Vec<_> = mesh.indices.iter().map(|t| t.map(|i| first[i as usize])).collect();
         let mut around: HashMap<_, Vec<usize>> = HashMap::new();
         for (f, t) in faces.iter().enumerate() {
@@ -46,7 +48,7 @@ impl Ground {
             }
         }
         Ok(Self {
-            projector: Projector::from_triangles(&mesh.positions, mesh.indices.to_vec(), None)?,
+            projector: Projector::from_triangles(&mesh.positions, faces.clone(), None)?,
             positions: mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect(),
             faces,
             beside: around
@@ -69,6 +71,16 @@ impl Ground {
         }
         let normal = face.map_or_else(|| normal.unwrap_or(DVec3::ZERO), Vec3::as_dvec3);
         Place { point, normal }
+    }
+
+    /// The nearest place in the mirror plane.
+    pub(super) fn lay_on_plane(&self, point: DVec3, normal: DVec3) -> Place {
+        let mut place = self.lay(point.with_x(0.), Some(normal));
+        for _ in 0..LANDINGS {
+            place = self.lay(place.point.with_x(0.), Some(normal));
+        }
+        place.point.x = 0.;
+        place
     }
 
     /// Put a point in the middle of each step until the steps are short.
@@ -175,6 +187,15 @@ impl Section {
         }
         let (a, p) = *self.row.get(i.checked_sub(1)?)?;
         Some(p.lerp(q, (s - a) / (b - a)))
+    }
+
+    /// The way the cut runs at `s`, seen over `step` to both sides.
+    pub(super) fn across(&self, s: f64, step: f64) -> DVec3 {
+        let end = |s: f64| self.point(s).or_else(|| self.point(0.));
+        match (end(s - step), end(s + step)) {
+            (Some(a), Some(b)) => (b - a).normalize_or_zero(),
+            _ => DVec3::ZERO,
+        }
     }
 
     /// Turn at `s` between the chords to `window` on either side, in degrees, positive on a ridge.
