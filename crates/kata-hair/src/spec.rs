@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::section::{SectionProfile, TipMode};
+use crate::taper::TipShape;
 
 /// Bounds the face count of one release.
 const MAX_RELEASE_RINGS: usize = 64;
@@ -56,8 +57,9 @@ pub struct CardsSpec {
     pub custom_section: Option<Vec<[f64; 2]>>,
     #[serde(default = "default_true")]
     pub custom_closed: bool,
-    #[serde(default = "default_tip")]
-    pub tip: String,
+    /// How strands end; `None` is a point, or flat where some of the width is left at the tip.
+    #[serde(default)]
+    pub tip: Option<String>,
     /// Share of its width a strand keeps at its tip; `None` keeps all of it for a blunt cap and nothing otherwise.
     #[serde(default)]
     pub tip_width: Option<f64>,
@@ -119,8 +121,9 @@ pub struct CanopySpec {
     pub custom_section: Option<Vec<[f64; 2]>>,
     #[serde(default = "default_true")]
     pub custom_closed: bool,
-    #[serde(default = "default_tip")]
-    pub tip: String,
+    /// How strands end; `None` is a point, or flat where some of the width is left at the tip.
+    #[serde(default)]
+    pub tip: Option<String>,
     /// Share of its width a strand keeps at its tip; `None` keeps all of it for a blunt cap and nothing otherwise.
     #[serde(default)]
     pub tip_width: Option<f64>,
@@ -185,23 +188,28 @@ pub fn parse_uv_density(raw: &str) -> Result<UvDensity, String> {
 /// The parsed form of the names in a [`CardsSpec`].
 pub struct ResolvedSpec {
     pub section: SectionProfile,
-    pub tip_mode: TipMode,
+    /// How the strands end that do not say how wide their tip is.
+    pub tip: TipShape,
     pub uv_layout: UvLayout,
     pub uv_density: UvDensity,
 }
 
 impl CardsSpec {
-    /// Share of its width a strand keeps at its tip.
-    pub(crate) fn tip_left(&self, tip: TipMode) -> f64 {
-        self.tip_width
-            .unwrap_or(if tip == TipMode::BluntCap { 1.0 } else { 0.0 })
+    fn tip_shape(&self) -> Result<TipShape, String> {
+        let asked = self.tip.as_deref().map(TipMode::parse).transpose()?;
+        let whole = asked == Some(TipMode::BluntCap);
+        let left = self.tip_width.unwrap_or_else(|| f64::from(u8::from(whole)));
+        Ok(match asked {
+            Some(mode) if left > 0.0 || mode != TipMode::BluntCap => TipShape { mode, left },
+            _ => TipShape::of(left),
+        })
     }
 
     /// Checks every parameter and parses the section, tip and UV names.
     pub(crate) fn resolve(&self) -> Result<ResolvedSpec, String> {
         let resolved = ResolvedSpec {
             section: SectionProfile::resolve(&self.section, self.custom_section.as_deref(), self.custom_closed)?,
-            tip_mode: TipMode::parse(&self.tip)?,
+            tip: self.tip_shape()?,
             uv_layout: parse_uv_layout(&self.uv_layout)?,
             uv_density: parse_uv_density(&self.uv_density)?,
         };
@@ -214,7 +222,7 @@ impl CardsSpec {
             if !(0.0..1.0).contains(&share) {
                 return Err("taper_from is a share of the length, from 0 to below 1".into());
             }
-            if self.tip_left(resolved.tip_mode) >= 1.0 {
+            if resolved.tip.left >= 1.0 {
                 return Err(
                     "taper_from has no effect on a tip that keeps its whole width; give `tip_width` below 1".into(),
                 );

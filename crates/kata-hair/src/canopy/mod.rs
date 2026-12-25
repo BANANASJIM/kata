@@ -17,8 +17,8 @@ use self::rings::Station;
 use crate::blend::sample_profile;
 use crate::builder::CardBuilder;
 use crate::diag::{Measurement, measure};
+use crate::findings::coarse;
 use crate::report::{CanopyReport, PartingRecord, SeamRecord};
-use crate::section::TipMode;
 use crate::sheet::opening::SeamSchedule;
 use crate::sheet::ring::LobeRing;
 use crate::spec::CanopySpec;
@@ -264,14 +264,15 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         return Err("seam_depth_m must be finite and nonnegative".into());
     }
 
-    let graph = guides(curves, &cards_spec, resolved.tip_mode, |strand| {
+    let tip = resolved.tip.mode;
+    let guides = guides(curves, &cards_spec, resolved.tip, |strand| {
         let own = spec
             .split_u_per_strand
             .as_ref()
             .and_then(|per| per.get(strand).copied());
         own.unwrap_or(spec.split_u)
     })?;
-    let ctx = SweepContext::new(&graph, &cards_spec, resolved);
+    let ctx = SweepContext::new(&guides, &cards_spec, resolved);
     let section = &ctx.section;
     let guide_segs = ctx.root_segments();
     let n_strands = guide_segs.len();
@@ -338,7 +339,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
                 &uv_slots[i],
                 wall_spans.iter().flatten().count() + ctx.fork_walls(root_segs[i]),
                 (spec.cap_roots || has_parting) && closed,
-                closed && ctx.tip_mode != TipMode::WeldedPoint,
+                ctx.has_capped_end(root_segs[i]),
                 has_crown_dome_cap,
             );
             let clefts = wall_spans.map(|span| span.map(|span| band.take(span, builder.alloc_group())));
@@ -427,6 +428,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();
     let measured = measure(&ctx, &builder, n_seams, totals.forks.len());
+    warnings.extend(coarse(&ctx, &guide_segs, &measured, spec.max_turn_deg));
     let mesh = builder.build()?;
     let polygons = mesh.polygon_count();
     let [min_uv_width_px_at_1k, min_uv1_width_px_at_1k] = totals.min_widths_px_at_1k();
@@ -437,7 +439,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         wrap: spec.wrap,
         parted: has_parting,
         section: section.name.clone(),
-        tip: spec.tip.clone(),
+        tip,
         uv_layout: spec.uv_layout.clone(),
         uv_density: spec.uv_density.clone(),
         polygons,

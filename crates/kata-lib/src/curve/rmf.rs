@@ -6,7 +6,9 @@ use glam::DVec3;
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
-use super::{CurveGraph, EdgeCarryBuilder, PointCarryBuilder, polyline_curvatures, stable_orthogonal, to_f32};
+use super::{
+    CurveGraph, EdgeCarryBuilder, PointCarryBuilder, TAPER_FROM, polyline_curvatures, stable_orthogonal, to_f32,
+};
 
 const MIN_VEC_SQ: f64 = 1e-20;
 const COLLINEAR_SIN_SQ: f64 = 1e-6;
@@ -970,12 +972,14 @@ fn table(xs: &[f64], ys: &[f64], x: f64) -> f64 {
     (ys[i] - ys[i - 1]).mul_add(t, ys[i - 1])
 }
 
-/// The given arc lengths and, below the share `from` of a segment that ends in a tip, enough others for a taper.
+/// The given arc lengths and, below the share `from` or its own of a segment that ends in a tip, enough others for a taper.
 #[allow(clippy::cast_precision_loss)]
 fn arcs_with_tip(graph: &CurveGraph, seg_verts: &[usize], given: &[f64], from: f64) -> Vec<f64> {
     let mut arcs = given.to_vec();
     let total = given[given.len() - 1];
-    if graph.out_degree(seg_verts[seg_verts.len() - 1]) == 0 && total > MIN_SEG_LEN {
+    let tip = seg_verts[seg_verts.len() - 1];
+    if graph.out_degree(tip) == 0 && total > MIN_SEG_LEN {
+        let from = graph.given(TAPER_FROM, tip).unwrap_or(from);
         let span = (1.0 - from) * total / TIP_SPANS as f64;
         for k in 0..TIP_SPANS {
             let arc = span.mul_add(k as f64, from * total);

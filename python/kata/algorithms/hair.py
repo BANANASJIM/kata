@@ -20,7 +20,24 @@ _NORM_EPS = 1e-9
 _AXIS_DOT_LIMIT = 0.9
 _DEFAULT_WIDTH_M = 0.02
 _THICKNESS_OF_WIDTH = 0.25
-_GUIDE_SPEC_KEYS = frozenset({"points", "parent", "branch_at", "width", "thickness", "twist", "normal"})
+_GUIDE_SPEC_KEYS = frozenset(
+    {"points", "parent", "branch_at", "width", "thickness", "twist", "normal", "taper_from", "tip_width"}
+)
+
+
+# What a guide says of its own tip, and the point column that holds 1 more than it, or 0 where a guide says nothing: so
+# do guides that come from another part without the column.
+_TIP_COLUMNS = {"taper_from": "curve_taper_from", "tip_width": "curve_tip_width"}
+
+
+def _own_share(name: str, key: str, spec: Mapping[str, Any]) -> float:
+    if spec.get(key) is None:
+        return 0.0
+    share = float(spec[key])
+    if not 0 <= share <= 1 or (key == "taper_from" and share == 1):
+        message = f"{name}: {key} is a share from 0 to {'below 1' if key == 'taper_from' else '1'}, not {share}"
+        raise ValueError(message)
+    return 1 + share
 
 
 def _validate_guide_spec_keys(name: str, spec: Mapping[str, Any]) -> None:
@@ -324,8 +341,9 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
 
     Each named guide specifies `points` (at least 2 for roots, or 1+ when branching from `parent` at
     `branch_at`), optional `width`, `thickness` (default a quarter of the width), `twist` (degrees), and `normal`
-    (outward reference normal). A few points and one width are enough for `hair_cards`: it runs a smooth curve through
-    the points and narrows the lock to its tip. For locks that lie on a shape, use `surface.surface_grid_curves`.
+    (outward reference normal). `taper_from` and `tip_width` are those of `hair_cards` for this guide alone.
+    A few points and one width are enough for `hair_cards`: it runs a smooth curve through the points and narrows the
+    lock to its tip. For locks that lie on a shape, use `surface.surface_grid_curves`.
     Outputs standard `curve_width`, `curve_thickness`, `curve_twist`, `curve_normal`, `edge["region/<name>"]`, and
     `whole["deliver"] == False`.
 
@@ -349,6 +367,9 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
     edge_owners: list[str] = []
     guide_vertices: dict[str, list[int]] = {}
     offset = 0
+    tips: dict[str, list[NDArray[np.float32]]] = {
+        key: [] for key in _TIP_COLUMNS if any(key in spec for spec in guides.values())
+    }
 
     for name in _order_guide_specs(guides):
         spec = guides[name]
@@ -362,6 +383,8 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
         widths.append(width)
         thicknesses.append(_broadcast_scalar_column(thickness, len(pts), f"{name}.thickness"))
         twists.append(_broadcast_scalar_column(spec.get("twist", 0.0), len(pts), f"{name}.twist"))
+        for key, column in tips.items():
+            column.append(np.full(len(pts), _own_share(name, key, spec), dtype=np.float32))
         if is_root:
             normals.append(_broadcast_normals(spec.get("normal"), pts))
             chain_ids = new_ids
@@ -393,6 +416,7 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
             "curve_thickness": np.concatenate(thicknesses),
             "curve_twist": np.concatenate(twists),
             "curve_normal": np.concatenate(normals, axis=0),
+            **{_TIP_COLUMNS[key]: np.concatenate(column) for key, column in tips.items()},
         },
         edge=edge_table,
         whole={"deliver": False},
@@ -414,7 +438,7 @@ def hair_cards(  # noqa: PLR0913
     *,
     body: Geometry | None = None,
     section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
-    tip: Literal["welded_point", "quad_chisel", "blunt_cap"] = "welded_point",
+    tip: Literal["welded_point", "quad_chisel", "blunt_cap"] | None = None,
     tip_width: float | None = None,
     taper_from: float | None = None,
     max_turn_deg: float | None = 10.0,
@@ -436,12 +460,15 @@ def hair_cards(  # noqa: PLR0913
     from point to point. `curve_width` and `curve_thickness` are the width and height of the finished card.
 
     A strand with one width, or cut from a surface with `surface.surface_grid_curves`, narrows from `taper_from` of its
-    length (default 0.5) until `tip_width` of its width is left at the tip: by default nothing, or all of it with
-    `tip="blunt_cap"`. Widths that were given point by point are kept, unless `tip_width` or `taper_from` is given.
+    length (default 0.5) until `tip_width` of its width is left at the tip, by default nothing. It ends in a point if
+    nothing is left, and flat otherwise. Give `tip` for another end: `"blunt_cap"` keeps the whole width by default, and
+    `"welded_point"` draws whatever is left together in the last ring. Widths that were given point by point are kept,
+    unless `tip_width` or `taper_from` is given. Strands of one call may differ: `taper_from` and `tip_width` of a strip
+    or guide go before what is given here, so `"tip_width": 0` is a point among flat ones.
 
     `report["warnings"]` names strands that fold over themselves, strands that bend too tightly for their width to get
-    the rings `max_turn_deg` asks for and, given a `body`, strands whose middle runs under its skin below the
-    root. Strands that cross each other are not listed: layered hair does that.
+    the rings `max_turn_deg` asks for and, given a `body`, strands whose middle or edge runs under its skin
+    below the root, in one line if there are many. Strands that cross each other are not listed: layered hair does that.
 
     Honors per-point `curve_normal` projected onto each vertex's tangent plane (falling back to Bishop RMF
     only when absent or collinear). Supports closed 6-8-vert curved-flank anime cross-sections (`"crescent"`,
@@ -509,7 +536,7 @@ def hair_canopy(  # noqa: PLR0913
     bank: Sequence[int] | str | None = None,
     seam_depth_m: float | None = None,
     section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
-    tip: Literal["welded_point", "quad_chisel", "blunt_cap"] = "welded_point",
+    tip: Literal["welded_point", "quad_chisel", "blunt_cap"] | None = None,
     tip_width: float | None = None,
     taper_from: float | None = None,
     max_turn_deg: float | None = 10.0,

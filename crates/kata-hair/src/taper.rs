@@ -1,9 +1,12 @@
 //! Turns guides into the curves a card is swept along: smooth between the given points, and narrow at the tip.
 
-use kata_lib::curve::rmf::{ResampleSpec, curve_resample};
-use kata_lib::curve::{CurveGraph, UNTAPERED, to_f32};
-use kata_model::{Mesh, Values};
+use std::collections::BTreeMap;
 
+use kata_lib::curve::rmf::{ResampleSpec, curve_resample};
+use kata_lib::curve::{CurveGraph, TAPER_FROM, TIP_WIDTH, to_f32};
+use kata_model::Mesh;
+
+use crate::findings::strand_name;
 use crate::section::{CHISEL_WIDTH, TipMode};
 use crate::spec::CardsSpec;
 
@@ -12,17 +15,48 @@ const FULL_SHARE: f64 = 0.5;
 /// Relative difference up to which widths count as one.
 const SAME: f32 = 1e-4;
 
+/// How a strand ends.
+#[derive(Clone, Copy)]
+pub struct TipShape {
+    pub mode: TipMode,
+    /// Share of its width that is left at the tip.
+    pub left: f64,
+}
+
+impl TipShape {
+    /// A point, or flat where some of the width is left.
+    pub fn of(left: f64) -> Self {
+        let mode = if left > 0.0 {
+            TipMode::BluntCap
+        } else {
+            TipMode::WeldedPoint
+        };
+        Self { mode, left }
+    }
+
+    /// The end of a strand that says itself how much is left.
+    fn with(self, left: f64) -> Self {
+        if self.mode == TipMode::QuadChisel && left > 0.0 {
+            Self { left, ..self }
+        } else {
+            Self::of(left)
+        }
+    }
+}
+
+/// Curves as the sweep follows them.
+pub struct Guides {
+    pub graph: CurveGraph,
+    /// How the strand ends at each last point.
+    pub tips: BTreeMap<usize, TipMode>,
+}
+
 /// The guides of `curves` as the sweep follows them.
 ///
 /// A strand narrows if its width is one number or that of a surface it was cut from. Widths that were given point by
-/// point are kept, unless `spec` asks for a tip. `held[k]` is the parameter down to which the `k`-th strand keeps its full
-/// width in any case.
-pub fn guides(
-    curves: &Mesh,
-    spec: &CardsSpec,
-    tip: TipMode,
-    held: impl Fn(usize) -> f64,
-) -> Result<CurveGraph, String> {
+/// point are kept, unless `spec` or the strand itself asks for a tip. What a strand says of its own tip goes first.
+/// `held[k]` is the parameter down to which the `k`-th strand keeps its full width in any case.
+pub fn guides(curves: &Mesh, spec: &CardsSpec, tip: TipShape, held: impl Fn(usize) -> f64) -> Result<Guides, String> {
     let from = spec.taper_from.unwrap_or(FULL_SHARE);
     let smooth = spec
         .max_turn_deg
@@ -42,37 +76,29 @@ pub fn guides(
         })
         .transpose()?;
     let mut graph = CurveGraph::from_mesh(smooth.as_ref().map_or(curves, |(mesh, _)| mesh))?;
-    let left = spec.tip_left(tip);
-    if left < 1.0 {
-        let asked = spec.tip_width.is_some() || spec.taper_from.is_some();
-        Taper { tip, left, from, asked }.apply(&mut graph, &held);
-    }
-    Ok(graph)
+    let taper = Taper {
+        tip,
+        from,
+        asked: spec.tip_width.is_some() || spec.taper_from.is_some(),
+    };
+    let tips = taper.apply(&mut graph, &held)?;
+    Ok(Guides { graph, tips })
 }
 
 struct Taper {
-    tip: TipMode,
-    /// Share of the width that is left at the tip.
-    left: f64,
+    tip: TipShape,
     from: f64,
     /// Whether the author asked for it, so that it also narrows widths given point by point.
     asked: bool,
 }
 
 impl Taper {
-    fn apply(&self, graph: &mut CurveGraph, held: &impl Fn(usize) -> f64) {
+    fn apply(&self, graph: &mut CurveGraph, held: &impl Fn(usize) -> f64) -> Result<BTreeMap<usize, TipMode>, String> {
         let (_, u) = graph.vertex_arc_parameters();
         let segments = graph.segments();
-        let untapered: Option<Vec<f32>> =
-            graph
-                .extra_point_attrs
-                .get(UNTAPERED)
-                .and_then(|column| match &column.values {
-                    Values::F32(values) => Some(values.to_vec()),
-                    Values::I32(_) => None,
-                });
         let mut strand = vec![0; segments.len()];
         let mut roots = 0;
+        let mut tips = BTreeMap::new();
         for (i, segment) in segments.iter().enumerate() {
             if let Some(parent) = segment.parent_segment {
                 strand[i] = strand[parent];
@@ -90,13 +116,31 @@ impl Taper {
                 .iter()
                 .map(|&v| graph.widths[v])
                 .fold([f32::MAX, 0.0], |[low, high], w| [low.min(w), high.max(w)]);
-            let whole = untapered.as_ref().is_some_and(|marks| marks[last] > 0.5);
-            if !(self.asked || whole || wide - narrow <= SAME * wide) {
+            let own_from = graph.given(TAPER_FROM, last);
+            let own_left = graph.given(TIP_WIDTH, last);
+            let TipShape { mode, left } = own_left.map_or(self.tip, |left| self.tip.with(left));
+            tips.insert(last, mode);
+            if left >= 1.0 {
+                if own_from.is_some() {
+                    return Err(format!(
+                        "{} gives `taper_from`, but its tip keeps its whole width; give it a `tip_width` below 1, or 0 \
+                         for a point",
+                        strand_name(graph, segment.edge_indices[0], strand[i])
+                    ));
+                }
                 continue;
             }
-            let start = self.from.max(u[segment.vertices[0]]).max(held(strand[i]));
-            let chisel = self.tip == TipMode::QuadChisel;
-            let end = if chisel { self.left.max(CHISEL_WIDTH) } else { self.left };
+            let asked = self.asked || own_from.is_some() || own_left.is_some();
+            let whole = graph.is_untapered(last);
+            if !(asked || whole || wide - narrow <= SAME * wide) {
+                continue;
+            }
+            let start = own_from
+                .unwrap_or(self.from)
+                .max(u[segment.vertices[0]])
+                .max(held(strand[i]));
+            let chisel = mode == TipMode::QuadChisel;
+            let end = if chisel { left.max(CHISEL_WIDTH) } else { left };
             for &v in &segment.vertices {
                 // The chisel itself takes its share of the full size at the tip.
                 if u[v] > start && !(chisel && v == last) {
@@ -107,5 +151,6 @@ impl Taper {
                 }
             }
         }
+        Ok(tips)
     }
 }

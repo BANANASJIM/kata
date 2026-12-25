@@ -6,7 +6,6 @@ use crate::builder::split_cap_v_ranges;
 use crate::diag::measure;
 use crate::findings::warnings;
 use crate::report::CardsReport;
-use crate::section::TipMode;
 use crate::spec::CardsSpec;
 use crate::sweep::{BranchState, SweepContext, SweepTotals, alloc_strip_groups, sweep_segment};
 use crate::taper::guides;
@@ -22,8 +21,9 @@ use crate::uv::bands::CleftBand;
 #[allow(clippy::similar_names)]
 pub fn cards(curves: &Mesh, spec: &CardsSpec, body: Option<&Mesh>) -> Result<(Mesh, CardsReport), String> {
     let resolved = spec.resolve()?;
-    let graph = guides(curves, spec, resolved.tip_mode, |_| 0.0)?;
-    let ctx = SweepContext::new(&graph, spec, resolved);
+    let tip = resolved.tip.mode;
+    let guides = guides(curves, spec, resolved.tip, |_| 0.0)?;
+    let ctx = SweepContext::new(&guides, spec, resolved);
     let root_segs = ctx.root_segments();
     let (uv_slots, phys_aspects) = ctx.uv_slots(&root_segs);
     let buckets = ctx.section.strip_smooth_buckets();
@@ -45,7 +45,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec, body: Option<&Mesh>) -> Result<(Me
         let (mut uv1_inner_v_range, uv1_root_cap_v, uv1_tip_cap_v) = split_cap_v_ranges(
             slot.uv1_v_range,
             ctx.section.closed && spec.cap_roots,
-            ctx.section.closed && ctx.tip_mode != TipMode::WeldedPoint,
+            ctx.has_capped_end(si),
         );
         let mut clefts = CleftBand::reserve(slot.uv1_inner_u, &mut uv1_inner_v_range, ctx.fork_walls(si));
         let state = BranchState {
@@ -78,7 +78,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec, body: Option<&Mesh>) -> Result<(Me
         segments: ctx.segments.len(),
         splits: totals.forks.len(),
         section: ctx.section.name,
-        tip: spec.tip.clone(),
+        tip,
         uv_layout: spec.uv_layout.clone(),
         uv_density: spec.uv_density.clone(),
         polygons,

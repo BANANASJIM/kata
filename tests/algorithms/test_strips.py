@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import hair, surface
+from kata.algorithms import hair, mesh, surface
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -230,7 +230,9 @@ def test_a_tail_beside_the_body_faces_away_from_its_own_middle(arc: int, facing:
     tail, _ = surface.surface_loft(lines, list(lines), columns=16, rows=4)
     for body in (head, None):
         curves, report = surface.surface_grid_curves(tail, strips=4, body=body)
-        assert report["warnings"] == []
+        # Little more than half a tail shows its inside about as well as its outside.
+        if arc != 200 or body is None:
+            assert report["warnings"] == []
         outward = radial(curves.point["position"] - middle)
         assert np.sum(curves.point["curve_normal"] * outward, axis=1).min() > 0.9
 
@@ -240,25 +242,57 @@ def hung(lines: dict[str, Any]) -> Geometry:
     return out
 
 
-def test_a_surface_bent_against_the_body_follows_it_and_says_so_when_much_bent() -> None:
-    head = ball(0.1, (0, 0, 0))
-    for arc, told in ((40, False), (110, True)):
-        bent = np.radians(np.linspace(-arc / 2, arc / 2, 7))
-        # The hollow side of these arcs looks to -z, away from the head.
-        panel = hung(
-            {
-                str(k): [[0.03 * math.sin(a), y, 0.03 * math.cos(a) - 0.14] for y in (0.05, 0, -0.05)]
-                for k, a in enumerate(bent)
-            }
-        )
-        curves, report = surface.surface_grid_curves(panel, strips={"lock": {"across": [2, 4]}}, body=head)
-        assert curves.point["curve_normal"][:, 2].max() < -0.9
-        assert [warning.startswith("the surface bends round its lines") for warning in report["warnings"]] == [
-            True
-        ] * told
-        curves, report = surface.surface_grid_curves(panel, strips={"lock": {"across": [2, 4]}})
-        assert curves.point["curve_normal"][:, 2].min() > 0.9
-        assert report["warnings"] == []
+@pytest.mark.parametrize("arc", [40, 110])
+def test_a_surface_that_shows_its_hollow_side_faces_that_way(arc: int) -> None:
+    # The hollow side of these arcs looks to -z, away from the head.
+    bent = np.radians(np.linspace(-arc / 2, arc / 2, 7))
+    panel = hung(
+        {
+            str(k): [[0.03 * math.sin(a), y, 0.03 * math.cos(a) - 0.14] for y in (0.05, 0, -0.05)]
+            for k, a in enumerate(bent)
+        }
+    )
+    strips: Any = {"lock": {"across": [2, 4]}}
+    curves, report = surface.surface_grid_curves(panel, strips=strips, body=ball(0.1, (0, 0, 0)))
+    assert curves.point["curve_normal"][:, 2].max() < -0.9
+    assert report["warnings"] == []
+    curves, report = surface.surface_grid_curves(panel, strips=strips)
+    assert curves.point["curve_normal"][:, 2].min() > 0.9
+    assert report["warnings"] == []
+
+
+@pytest.mark.parametrize("sides", [1, 2])
+def test_hair_flat_on_the_head_stays_turned_out_however_far_its_edges_curl(sides: int) -> None:
+    """Its edges turn out into a gutter, past the point where the whole surface bends the other way."""
+    for turn in range(10, 170 // sides + 6, 10):
+        bends = np.radians(np.linspace(0, turn, 5)[1:])
+        edge = [[0.04 + 0.02 * math.sin(a), -0.125 + 0.02 * math.cos(a)] for a in bends]
+        flat = [[x, -0.105] for x in (-0.04, 0, 0.04)]
+        section = [*([[-x, z] for x, z in reversed(edge)] if sides > 1 else []), *flat, *edge]
+        middle = 4 * (sides - 1) + 1
+        panel = hung({str(k): [[x, y, z] for y in (0.05, 0, -0.05)] for k, (x, z) in enumerate(section)})
+        strips: Any = {"lock": {"across": [middle - 0.5, middle + 0.5]}}
+        curves, report = surface.surface_grid_curves(panel, strips=strips, body=ball(0.1, (0, 0, 0)))
+        assert curves.point["curve_normal"][:, 2].max() < -0.9, turn
+        assert turn > 150 or report["warnings"] == [], turn
+
+
+def test_a_side_that_the_body_does_not_tell_is_a_guess() -> None:
+    # Half a tail that bulges towards the head, and a panel that hangs right below it.
+    half = np.radians(np.linspace(-90, 90, 7))
+    tail = hung(
+        {
+            str(k): [[0.03 * math.sin(a), y, 0.03 * math.cos(a) - 0.14] for y in (0.05, -0.05)]
+            for k, a in enumerate(half)
+        }
+    )
+    strand = hung({str(x): [[x, y, 0.005] for y in (-0.3, -0.5)] for x in (0.03, 0, -0.03)})
+    for shape in (tail, strand):
+        curves, report = surface.surface_grid_curves(shape, strips=1, body=ball(0.1, (0, 0, 0)))
+        assert len(report["warnings"]) == 1
+        assert f"the outer side is a guess, {report['outer']['faces']}: " in report["warnings"][0]
+        assert "`away_from`" in report["warnings"][0]
+    assert curves.point["curve_normal"][:, 2].min() > 0.9
 
 
 def test_the_part_of_a_surface_near_the_body_tells_its_outer_side() -> None:
@@ -697,6 +731,143 @@ def test_many_close_points_do_not_multiply_the_rings() -> None:
     assert len(np.unique(card.point["curve_u"])) < 220
 
 
+def test_every_strip_may_narrow_in_its_own_way() -> None:
+    strips: Any = {
+        "plain": {"across": [0, 1]},
+        "late": {"across": [1, 2], "taper_from": 0.8},
+        "wide": {"across": [2, 3], "tip_width": 1},
+        "early": {"across": [3, 4], "taper_from": 0.2, "tip_width": 0.4},
+    }
+    curves, _ = surface.surface_grid_curves(arc_shell(), strips=strips)
+
+    def share(card: Geometry, strand: int, at: float) -> float:
+        """Width of a card at a share of its length, next to that near its root."""
+        own = np.unique(card.corner["point"][np.repeat(card.face["curve_index"] == strand, card.face["size"])])
+        u, place = card.point["curve_u"][own], card.point["position"][own]
+        widths = {float(v): float(np.ptp(place[u == v], axis=0).max()) for v in np.unique(u)}
+        rows = sorted(widths)
+        return float(np.interp(at, rows, [widths[v] for v in rows])) / widths[rows[1]]
+
+    for options, plain in (({}, 0.5), ({"taper_from": 0.6}, 0.6), ({"tip_width": 0.7}, None)):
+        card, report = hair.hair_cards(curves, **options)
+        assert report["warnings"] == []
+        assert share(card, 1, 0.8) == pytest.approx(1, abs=0.02)
+        assert share(card, 1, 0.97) < (0.8 if plain is None else 0.4)
+        assert share(card, 2, 0.97) == pytest.approx(1, abs=0.02)
+        assert share(card, 3, 0.6) == pytest.approx(1 - 0.6 * 0.5**2, abs=0.03)
+        assert share(card, 3, 0.97) == pytest.approx(1 - 0.6 * (0.77 / 0.8) ** 2, abs=0.04)
+        if plain is not None:
+            assert share(card, 0, plain) == pytest.approx(1, abs=0.02)
+            assert share(card, 0, plain + 0.2) < 0.9
+    canopy, _ = hair.hair_canopy(curves, split_u=0.3)
+    assert share(canopy, 1, 0.8) > share(canopy, 0, 0.8) + 0.2
+
+
+def test_a_guide_says_how_its_own_tip_narrows() -> None:
+    line = [[0, 0.2, 0], [0, 0.1, 0], [0, 0, 0]]
+    given: Any = {"points": line, "width": [0.02, 0.02, 0.01], "taper_from": 0.7}
+    other: Any = {"points": np.add(np.array(line), [0.1, 0, 0]), "width": [0.02, 0.02, 0.01]}
+    guides = hair.hair_guides(guides={"own": given, "plain": other})
+    card, _ = hair.hair_cards(guides)
+    beside = card.point["position"][:, 0] > 0.05
+    for own, width in ((~beside, 0.0045), (beside, 0.0105)):
+        low = own & (np.abs(card.point["curve_u"] - 0.95) < 0.03)
+        assert np.ptp(card.point["position"][low, 0]) == pytest.approx(width, rel=0.4) if low.any() else own is beside
+    for key, share in (("taper_from", 1.0), ("tip_width", 1.5), ("taper_from", -0.1)):
+        with pytest.raises(ValueError, match=f"own: {key} is a share from 0"):
+            hair.hair_guides(guides={"own": given | {key: share}})
+        with pytest.raises(ValueError, match=f"strip lock: `{key}` is a share"):
+            surface.surface_grid_curves(arc_shell(), strips={"lock": {"across": [0, 1], key: share}})
+    strip: Any = {"lock": {"across": [0, 1], "taper_from": 0.3}}
+    with pytest.raises(ValueError, match="strand lock gives `taper_from`, but its tip keeps its whole width"):
+        hair.hair_cards(surface.surface_grid_curves(arc_shell(), strips=strip)[0], tip="blunt_cap")
+
+
+def end_width(card: Geometry, name: str = "lock") -> tuple[float, float]:
+    """Width of the last ring, and of the one before the end is closed, as shares of the widest."""
+    _, width, _ = ring_sizes(card, name)
+    return float(width[-1] / width.max()), float(width[-2] / width.max())
+
+
+def test_an_end_is_flat_where_some_of_the_width_is_left() -> None:
+    given: dict[str, Any] = {"points": [[0, 0.2, 0], [0, 0.1, 0], [0, 0, 0]], "normal": [0, 0, 1]}
+    even, uneven = {**given, "width": 0.03}, {**given, "width": [0.02, 0.03, 0.025]}
+    for shape, left in ((even, 0.5), (uneven, 0.5 * 25 / 30)):
+        # Said for the layer or by the lock itself.
+        layer = hair.hair_cards(hair.hair_guides(guides={"lock": shape}), tip_width=0.5)[0]
+        own = hair.hair_cards(hair.hair_guides(guides={"lock": {**shape, "tip_width": 0.5}}))[0]
+        for card in (layer, own):
+            assert end_width(card)[0] == pytest.approx(left, abs=0.02)
+        np.testing.assert_allclose(own.point["position"], layer.point["position"], atol=1e-7)
+    assert end_width(hair.hair_cards(lock(width=0.03))[0])[0] == 0
+    drawn_together = end_width(hair.hair_cards(lock(width=0.03), tip="welded_point", tip_width=0.5)[0])
+    assert drawn_together[0] == 0
+    assert drawn_together[1] > 0.5
+
+
+def test_flat_and_pointed_ends_in_one_layer() -> None:
+    own = lock(width=0.03, tip_width=0.5)
+    own = own.replace(edge={"region/own": own.edge["region/lock"]})
+    strips: Any = {"flat": {"across": [0, 1]}, "point": {"across": [2, 3], "tip_width": 0, "taper_from": 0.3}}
+    curves, _ = surface.surface_grid_curves(arc_shell(), strips=strips)
+    mixed, report = hair.hair_cards(curves, tip="blunt_cap")
+    assert report["diagnostics"]["open_boundary_edges"] == 0
+    assert report["diagnostics"]["nonmanifold_edges"] == 0
+    assert end_width(mixed, "flat")[0] > 0.98
+    assert end_width(mixed, "point")[0] == 0
+    # The faces that close an end have a place of their own in the second UV set, away from the inner wall.
+    for name, card in (("flat", mixed), ("own", hair.hair_cards(own, section="crescent")[0])):
+        corners = np.cumsum(card.face["size"])[:-1]
+        ends = np.array([(u == 1).all() for u in np.split(card.point["curve_u"][card.corner["point"]], corners)])
+        within = card.face[f"region/{name}"] & ~card.face["region/outer"]
+        rows = [
+            np.vstack([uv for uv, held in zip(np.split(card.corner["uv1"], corners), mask, strict=True) if held])[:, 1]
+            for mask in (within & ends, within & ~ends)
+        ]
+        assert min(rows[0]) >= max(rows[1]) - 1e-6 or max(rows[0]) <= min(rows[1]) + 1e-6
+    chiseled = hair.hair_cards(curves, tip="quad_chisel")[0]
+    assert end_width(chiseled, "point")[0] == 0
+    assert 0 < end_width(chiseled, "flat")[0] < 0.3
+    canopy = hair.hair_canopy(curves, tip="blunt_cap")[0]
+    assert end_width(canopy, "point")[0] == 0
+    left = [ring_sizes(card, "flat")[1][-1] for card in (canopy, mixed)]
+    assert left[0] == pytest.approx(left[1], rel=0.02)
+
+
+def test_strands_that_say_nothing_of_their_tip_still_say_nothing_beside_others() -> None:
+    def cut(strips: Any) -> Geometry:  # noqa: ANN401
+        curves: Geometry = surface.surface_grid_curves(arc_shell(), strips=strips)[0]
+        return curves
+
+    plain, own = {"plain": {"across": [0, 1]}}, {"own": {"across": [2, 3], "taper_from": 0.8, "tip_width": 0.5}}
+    alone = {name: ring_sizes(hair.hair_cards(cut(given))[0], name) for name, given in (("plain", plain), ("own", own))}
+    joined, _ = mesh.combine(a=cut(own), b=cut(plain))
+    for curves in (cut({**plain, **own}), joined):
+        card, _ = hair.hair_cards(curves)
+        for name, sizes in alone.items():
+            for one, other in zip(ring_sizes(card, name), sizes, strict=True):
+                np.testing.assert_allclose(one, other, atol=1e-6)
+
+
+def test_a_canopy_names_a_curl_that_is_too_tight() -> None:
+    strips: Any = {f"s{k}": {"across": [k, k + 1], "curl_deg": 720 * (k == 1)} for k in range(4)}
+    curves, _ = surface.surface_grid_curves(arc_shell(), strips=strips)
+    (line,) = hair.hair_canopy(curves)[1]["warnings"]
+    assert line.startswith("strand s1 turns 5")
+
+
+def test_an_edge_that_dips_into_the_body_is_named() -> None:
+    skin = [[0.0, 0.055 * math.cos(t), 0.055 * math.sin(t)] for t in np.linspace(0.3, 2.4, 9)]
+    normal = [[0, y / 0.055, z / 0.055] for _, y, z in skin]
+    lying: Any = {"points": skin, "normal": normal, "width": 0.04, "thickness": 0.002}
+    guides = hair.hair_guides(guides={"flat": lying, "tilted": lying | {"twist": 35}, "other": lying | {"twist": -35}})
+    found = sorted(hair.hair_cards(guides, body=ball(0.05, (0, 0, 0)))[1]["warnings"])
+    assert [line.split(" mm")[0].rsplit(" ", 1)[0] for line in found] == [
+        "strand other dips an edge",
+        "strand tilted dips an edge",
+    ]
+
+
 def test_a_curl_too_tight_for_its_width_is_named() -> None:
     def warnings(curl: float, max_turn_deg: float | None = 10.0) -> list[str]:
         strip: Any = {"across": [1.5, 2.5], "curl_deg": curl}
@@ -778,3 +949,22 @@ def test_a_long_card_is_held_against_the_body_between_its_rings() -> None:
     inside = hair.hair_guides(guides={"lost": {"points": [[0, 0.03, 0], [0, -0.03, 0]], "width": 0.005}})
     report = hair.hair_cards(inside, body=ball(0.05, (0, 0, 0)))[1]
     assert report["warnings"] == ["strand lost lies inside the body over its whole length"]
+
+
+def test_many_strands_in_the_skin_are_told_in_one_line() -> None:
+    def lock(turn: float, depth: float) -> dict[str, Any]:
+        out = np.array([math.sin(turn), 0, math.cos(turn)])
+        down = [(0.04, 1.2), (0.02, 1.2), (0, 1.2), (-0.01, 1 - depth), (-0.02, 1 - depth)]
+        points = [0.05 * larger * out + [0, y, 0] for y, larger in down]
+        return {"points": points, "normal": out.tolist(), "width": 0.004}
+
+    def found(count: int) -> list[str]:
+        locks = {f"l{k:02}": lock(k * 0.4, 0.1 + 0.02 * (k == 1)) for k in range(count)}
+        report = hair.hair_cards(hair.hair_guides(guides=locks), body=ball(0.05, (0, 0, 0)))[1]
+        warnings: list[str] = report["warnings"]
+        return warnings
+
+    assert len(found(3)) == 3
+    (told,) = found(14)
+    assert told.startswith("14 strands (l00, l01, l02")
+    assert "l11 and 2 more) go into the body, strand l01 the furthest: " in told

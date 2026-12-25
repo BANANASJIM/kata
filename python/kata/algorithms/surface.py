@@ -1472,6 +1472,8 @@ class StripSpec(TypedDict, total=False):
     tip: Sequence[LinePlace]
     curl_deg: float | Sequence[float]
     bend_from: float
+    taper_from: float
+    tip_width: float
     root: float
     lift_m: float
 
@@ -1482,6 +1484,7 @@ def surface_grid_curves(  # noqa: PLR0913
     *,
     strips: Mapping[str, StripSpec] | int | None = None,
     body: Geometry | None = None,
+    away_from: Sequence[float] | None = None,
     lift_m: float = 0.0,
     tilt_deg: float = _TILT_DEG,
     thickness: float = 0.25,
@@ -1504,6 +1507,8 @@ def surface_grid_curves(  # noqa: PLR0913
       angles is reached one after the other: `[50, -20]` flicks out and comes back in.
     - `bend_from`: the share of its length above which it runs straight. Below, it bends to its tip and curls, so a late
       start gives a hook. By default it bends sideways from the root on and curls from 0.4.
+    - `taper_from` and `tip_width`: the share of its length above which it keeps its width, and the share of its width
+      left at its tip: 0 for a point, more for a flat end. Without them it goes by those of `hair.hair_cards`.
     - `root`: the length it starts at. Default: 2 mm past the root edge, which closes a parting. A strip that starts
       further down comes out from under its neighbors.
     - `lift_m`: its distance from the surface, on top of the layer's.
@@ -1511,23 +1516,24 @@ def surface_grid_curves(  # noqa: PLR0913
     Lines are the named lines of the surface, such as the sections of `surface_loft`. Give a line by its name, by its
     name and an offset towards the next one (`["ear", 0.5]` lies halfway), or by its number from 0. Numbers shift when a
     line is added in between, names do not. An offset counts lines, so keep it below 1, or it shifts as well.
-    `report["lines"]` lists them in order: that of the sections, or on a surface
-    not made by a loft from left to right as seen from outside with the root edge on top. The borders of a surface
+    `report["lines"]` lists them in order: that of the sections, or on a surface not made by a loft from left to right
+    as seen from outside with the root edge on top. To rename a line, change the strips that name it in the same call:
+    `c.revise({"shell": {"curves": curves}, "locks": {"strips": strips}})`. The borders of a surface
     without named lines are 0 and 1. Around a closed surface the count goes on past the seam.
-
-    A line and the strips that name it are renamed in one edit, as `c.revise` of either step alone fails.
-    `c.recipe.revise` takes all parameters of a step:
-    `r = c.recipe; c.changed(r.revise("shell", parameters=r.get("shell").parameters | {"curves": curves})`
-    `.revise("strips", parameters=r.get("strips").parameters | {"strips": strips}))`, here for steps with these IDs.
 
     Lengths run from 0 at the root edge to 1 at the far one, and on beyond it. A lofted surface has its root edge at
     the first points of its open sections, or at its first closed one. On other surfaces it is the highest edge.
     `root_point` picks the edge nearest to it instead. `strips=8` cuts eight equal strips. The surface must be a quad
     grid.
 
-    Strips face away from `body`, the head or figure that wears them. A surface that wraps round a middle of its own,
-    such as a pony tail, faces away from that, with or without `body`. Without `body`, others face the side to which
-    they bend across their lines, and for one that is flat that way a warning asks for `body`.
+    Strips face the outer side of the surface. With `body`, the head or figure that wears it, that is the side to which
+    the layer can be lifted off it, and for a tail or a tube the one away from its own middle. Clothes that `body` wears
+    make no difference, not even a hood over the hair. Give the whole figure if the surface reaches beyond the head.
+    Without `body` it is the side to which the surface bends across its lines. A warning says where that is a guess. To
+    settle it yourself, give `away_from`: a point that the strips face away from, such as the middle of the head, or of
+    the tail. `report["outer"]` says how it came out, so look at it once: `faces` in words (+x is left, +z front),
+    `away_from_body`, how far lifting the layer takes it away from the body (1 straight away, -1 straight at it), and
+    `from_body_m`, the mean distance of the strips from the body, below 0 inside it.
 
     `lift_m` moves the whole layer off the surface, negative inwards, growing from 0 at the root edge. Strips that
     overlap lean by `tilt_deg` like roof tiles: those nearer the middle of the surface lie on top, mirrored on both
@@ -1548,7 +1554,12 @@ def surface_grid_curves(  # noqa: PLR0913
     (['ear', 'mid', 'end'], 0.57, [])
     """
     if strips is None:
-        idle = {"body": body is not None, "lift_m": lift_m != 0, "tilt_deg": tilt_deg != _TILT_DEG}
+        idle = {
+            "body": body is not None,
+            "away_from": away_from is not None,
+            "lift_m": lift_m != 0,
+            "tilt_deg": tilt_deg != _TILT_DEG,
+        }
     else:
         idle = {
             "spacing_m": spacing_m is not None,
@@ -1566,6 +1577,7 @@ def surface_grid_curves(  # noqa: PLR0913
         "lift_m": lift_m,
         "tilt_deg": tilt_deg,
         "root_point": None if root_point is None else list(root_point),
+        "away_from": None if away_from is None else list(away_from),
         "width_overlap": width_overlap,
         "thickness": thickness,
         "spacing_m": spacing_m,

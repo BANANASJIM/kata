@@ -717,3 +717,35 @@ def test_a_result_with_its_report_is_not_taken_for_the_result() -> None:
     with pytest.raises(TypeError, match="'support' is a pair"):
         toy.bind(line, support=(line, {}))
     assert toy.xs(toy.scale(line, factor=2)) == [0, 2]
+
+
+def test_steps_that_go_together_are_revised_in_one_call(tmp_path: Path) -> None:
+    def lines(*names: str) -> dict[str, Any]:
+        return {name: [[x, 1, 0], [x, 0, 0]] for x, name in enumerate(names)}
+
+    c = kata.Character(kata.Library(tmp_path)).apply(
+        surface.surface_loft, "shell", id="shell", curves=lines("a", "b"), sections=["a", "b"], columns=2, rows=2
+    )
+    c = c.apply(
+        surface.surface_grid_curves, "locks", id="locks", surface=Live("shell"), strips={"l": {"across": ["a", "b"]}}
+    )
+    renamed: dict[str, Any] = {"curves": lines("a", "ear"), "sections": ["a", "ear"]}
+    with pytest.raises(kata.Failed, match=r"no line is named \"b\"(.|\n)*c\.revise\({'shell': {\.\.\.}, other"):
+        c.revise("shell", **renamed)
+    both = c.revise({"shell": renamed, "locks": {"strips": {"l": {"across": ["a", "ear"]}}}})
+    shell = both["shell"]
+    assert isinstance(shell, Geometry)
+    assert "region/ear" in shell.edge
+    # An error of the step itself has no other one to change.
+    with pytest.raises(kata.Failed) as own:
+        c.revise("locks", strips={"l": {"across": ["a", "ear"]}})
+    assert "same call" not in str(own.value)
+    with pytest.raises(Refused, match="give the parameters"):
+        c.revise({"shell": renamed}, columns=3)
+    for wrong in (["shell"], {"shell": [1]}):
+        with pytest.raises(Refused, match=r"\{step: \{parameter: value\}\} for several steps"):
+            c.revise(wrong)  # type: ignore[arg-type]
+
+    c = c.apply(surface.surface_grid_curves, "wisps", id="wisps", surface=Live("shell"), strips=1)
+    with pytest.raises(kata.Failed, match=r"no line is named \"b\"(.|\n)*Only 'shell', 'wisps' changed(.|\n)*other: "):
+        c.revise({"shell": renamed, "wisps": {"strips": 2}})

@@ -9,37 +9,66 @@ use kata_model::Mesh;
 
 use crate::builder::CardBuilder;
 use crate::diag::Measurement;
-use crate::report::{Extreme, Zone};
+use crate::report::Zone;
 use crate::sweep::SweepContext;
 
 /// Depth below the body's skin that still counts as lying on it.
 const SKIN_M: f64 = 5e-4;
 /// A strand is coarse where it turns by more than this many times `max_turn_deg` from one ring to the next.
 const COARSE: f64 = 3.0;
-/// Distance at which the middle of a card is held against the body.
+/// Depth below it that counts for the edge of a card, which hugs the body closer than its middle.
+const RIM_M: f64 = 1e-3;
+/// Up to this many strands with the same trouble are told one by one; of more, only the worst, and the names of the first.
+const APART: usize = 3;
+const LISTED: usize = 12;
+/// Distance at which a line down a card is held against the body.
 const STEP_M: f64 = 2e-3;
 
-/// The most specific region of each strand's first edge, or its number.
-fn strand_names(graph: &CurveGraph, ctx: &SweepContext<'_>, strands: &[usize]) -> Vec<String> {
+/// The most specific region of a strand's first edge, or its number.
+pub fn strand_name(graph: &CurveGraph, edge: usize, number: usize) -> String {
+    graph
+        .edge_regions
+        .iter()
+        .filter(|(_, held)| held[edge])
+        .min_by_key(|(_, held)| held.iter().filter(|&&h| h).count())
+        .map_or_else(
+            || format!("strand {number}"),
+            |(name, _)| format!("strand {}", name.trim_start_matches("region/")),
+        )
+}
+
+fn strand_names(ctx: &SweepContext<'_>, strands: &[usize]) -> Vec<String> {
     strands
         .iter()
         .enumerate()
-        .map(|(number, &segment)| {
-            let edge = ctx.segments[segment].edge_indices[0];
-            graph
-                .edge_regions
-                .iter()
-                .filter(|(_, held)| held[edge])
-                .min_by_key(|(_, held)| held.iter().filter(|&&h| h).count())
-                .map_or_else(
-                    || format!("strand {number}"),
-                    |(name, _)| format!("strand {}", name.trim_start_matches("region/")),
-                )
+        .map(|(number, &segment)| strand_name(ctx.graph, ctx.segments[segment].edge_indices[0], number))
+        .collect()
+}
+
+/// Strands of the guides that bend too tightly for the rings `max_turn_deg` asks for, leaving out those that fold.
+pub fn coarse(
+    ctx: &SweepContext<'_>,
+    strands: &[usize],
+    measured: &Measurement,
+    max_turn_deg: Option<f64>,
+) -> Vec<String> {
+    let limit = max_turn_deg.map_or(f64::INFINITY, |given| COARSE * given);
+    let names = strand_names(ctx, strands);
+    names
+        .iter()
+        .zip(&measured.turns)
+        .filter(|(_, turn)| turn.value > limit && !measured.folded.contains_key(&turn.strand))
+        .map(|(name, turn)| {
+            format!(
+                "{name} turns {:.0} degrees from one ring to the next at {:.2} of its length: it bends too tightly for \
+                 its width. Curl it less, make it narrower or give it more points",
+                turn.value, turn.curve_u
+            )
         })
         .collect()
 }
 
-/// Strands that fold over themselves or bend too tightly for their rings, and strands whose middle runs under the skin of
+/// Strands that fold over themselves or bend too tightly for their rings, and strands that run under the skin of
 /// `body`. Strands may cross each other: layered hair does.
 pub fn warnings(
     ctx: &SweepContext<'_>,
@@ -49,7 +78,7 @@ pub fn warnings(
     max_turn_deg: Option<f64>,
     body: Option<&Mesh>,
 ) -> Result<Vec<String>, String> {
-    let names = strand_names(ctx.graph, ctx, strands);
+    let names = strand_names(ctx, strands);
     let name = |strand: i32| usize::try_from(strand).map_or("strand", |i| names[i].as_str());
     let folded = &measured.folded;
     let mut out: Vec<String> = folded
@@ -62,45 +91,116 @@ pub fn warnings(
             )
         })
         .collect();
-    let limit = max_turn_deg.map_or(f64::INFINITY, |given| COARSE * given);
-    let coarse = |turn: &&Extreme| turn.value > limit && !folded.contains_key(&turn.strand);
-    out.extend(measured.turns.iter().filter(coarse).map(|turn| {
-        format!(
-            "{} turns {:.0} degrees from one ring to the next at {:.2} of its length: it bends too tightly for its width. \
-             Curl it less, make it narrower or give it more points",
-            name(turn.strand),
-            turn.value,
-            turn.curve_u
-        )
-    }));
+    out.extend(coarse(ctx, strands, measured, max_turn_deg));
     let Some(body) = body else {
         return Ok(out);
     };
     let skin = SignedSurface::from_region(body, None)?.surface;
-    for (strand, middle) in middles(ctx, builder) {
-        let depth = |&(point, u): &(DVec3, f64)| {
-            let (height, _, _) = skin.signed_clearance(point)?;
-            Some((-height, u))
-        };
-        // A root may sit in the scalp. What counts is where the strand goes back under it.
-        let below: Vec<(f64, f64)> = middle.iter().filter_map(depth).collect();
-        let Some(out_at) = below.iter().position(|&(depth, _)| depth <= SKIN_M) else {
-            if !below.is_empty() {
-                out.push(format!("{} lies inside the body over its whole length", name(strand)));
-            }
+    let section = &ctx.section;
+    let middle = (0..section.right_edge)
+        .find(|&j| section.lateral(j + 1) >= 0.0)
+        .unwrap_or(0);
+    let [left, right] = [section.lateral(middle), section.lateral(middle + 1)];
+    let middles = lines(builder, middle, -left / (right - left));
+    let rims = [lines(builder, 0, 0.0), lines(builder, section.right_edge - 1, 1.0)];
+    let mut whole = Vec::new();
+    let mut under: [Vec<(&str, Buried)>; 2] = Default::default();
+    for (strand, line) in middles {
+        let Some(found) = buried(&skin, &line, None) else {
             continue;
         };
-        if let Some(&(depth, u)) = below[out_at..].iter().max_by(|a, b| a.0.total_cmp(&b.0))
-            && depth > SKIN_M
+        let Some(out_at) = found.out_at else {
+            whole.push(name(strand));
+            continue;
+        };
+        if found.depth > SKIN_M {
+            under[0].push((name(strand), found));
+        } else if let Some(edge) = rims
+            .iter()
+            .filter_map(|rim| buried(&skin, rim.get(&strand)?, Some(out_at)))
+            .max_by(|a, b| a.depth.total_cmp(&b.depth))
+            && edge.depth > RIM_M
         {
-            out.push(format!(
-                "{} goes {:.1} mm into the body at {u:.2} of its length",
-                name(strand),
-                depth * 1e3
-            ));
+            under[1].push((name(strand), edge));
+        }
+    }
+    if whole.len() > APART {
+        out.push(format!(
+            "{} lie inside the body over their whole length",
+            listed(&whole)
+        ));
+    } else {
+        out.extend(
+            whole
+                .iter()
+                .map(|name| format!("{name} lies inside the body over its whole length")),
+        );
+    }
+    for (found, [one, many]) in under.iter().zip([["goes", "go"], ["dips an edge", "dip an edge"]]) {
+        if found.len() > APART {
+            let names: Vec<&str> = found.iter().map(|&(name, _)| name).collect();
+            out.extend(
+                found
+                    .iter()
+                    .max_by(|a, b| a.1.depth.total_cmp(&b.1.depth))
+                    .map(|(name, at)| {
+                        format!(
+                            "{} {many} into the body, {name} the furthest: {:.1} mm at {:.2} of its length",
+                            listed(&names),
+                            at.depth * 1e3,
+                            at.u
+                        )
+                    }),
+            );
+        } else {
+            out.extend(found.iter().map(|(name, at)| {
+                format!(
+                    "{name} {one} {:.1} mm into the body at {:.2} of its length",
+                    at.depth * 1e3,
+                    at.u
+                )
+            }));
         }
     }
     Ok(out)
+}
+
+/// Names of strands in one phrase.
+fn listed(names: &[&str]) -> String {
+    let short: Vec<&str> = names
+        .iter()
+        .map(|name| name.trim_start_matches("strand "))
+        .take(LISTED)
+        .collect();
+    let more = match names.len().saturating_sub(LISTED) {
+        0 => String::new(),
+        rest => format!(" and {rest} more"),
+    };
+    format!("{} strands ({}{more})", names.len(), short.join(", "))
+}
+
+/// How deep a line down a strand lies in the body, and the curve parameter there.
+struct Buried {
+    depth: f64,
+    u: f64,
+    /// Where it comes out of the scalp, or `None` if it never does.
+    out_at: Option<f64>,
+}
+
+/// Where a line goes back under the skin, once it is out of it or past the parameter `from`.
+fn buried(skin: &SignedSurface, line: &[(DVec3, f64)], from: Option<f64>) -> Option<Buried> {
+    let below: Vec<(f64, f64)> = line
+        .iter()
+        .filter_map(|&(point, u)| skin.signed_clearance(point).map(|(height, _, _)| (-height, u)))
+        .collect();
+    let out = |&(depth, u): &(f64, f64)| from.map_or(depth <= SKIN_M, |from| u >= from);
+    let out_at = below.iter().position(out);
+    let (depth, u) = *below[out_at.unwrap_or(0)..].iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some(Buried {
+        depth,
+        u,
+        out_at: out_at.map(|k| below[k].1),
+    })
 }
 
 /// The same line with a point at least every [`STEP_M`], since a card may cross the body between two of its rings.
@@ -118,15 +218,10 @@ fn filled(line: &[(DVec3, f64)]) -> Vec<(DVec3, f64)> {
     out
 }
 
-/// Points down the middle of every strand's outer wall with their curve parameters, root to tip.
-fn middles(ctx: &SweepContext<'_>, builder: &CardBuilder) -> BTreeMap<i32, Vec<(DVec3, f64)>> {
-    let section = &ctx.section;
-    let strip = (0..section.right_edge)
-        .find(|&j| section.lateral(j + 1) >= 0.0)
-        .unwrap_or(0);
-    let [left, right] = [section.lateral(strip), section.lateral(strip + 1)];
-    let share = -left / (right - left);
-    let mut middles: BTreeMap<i32, Vec<(DVec3, f64)>> = BTreeMap::new();
+/// Points down the outer wall of every strand with their curve parameters, root to tip: `share` of the way from column
+/// `strip` of the section to the next.
+fn lines(builder: &CardBuilder, strip: usize, share: f64) -> BTreeMap<i32, Vec<(DVec3, f64)>> {
+    let mut lines: BTreeMap<i32, Vec<(DVec3, f64)>> = BTreeMap::new();
     for face in builder.faces() {
         if !face.is_outer || face.tag.column as usize != strip || !matches!(face.tag.zone, Zone::Body | Zone::Tip) {
             continue;
@@ -138,15 +233,15 @@ fn middles(ctx: &SweepContext<'_>, builder: &CardBuilder) -> BTreeMap<i32, Vec<(
             (points[1], points[points.len() - 2]),
         ] {
             let place = builder.point(a).lerp(builder.point(b), share);
-            middles
+            lines
                 .entry(face.strand_index)
                 .or_default()
                 .push((place, f64::from(builder.point_u(a))));
         }
     }
-    for middle in middles.values_mut() {
-        middle.sort_by(|a, b| a.1.total_cmp(&b.1));
-        *middle = filled(middle);
+    for line in lines.values_mut() {
+        line.sort_by(|a, b| a.1.total_cmp(&b.1));
+        *line = filled(line);
     }
-    middles
+    lines
 }

@@ -4,26 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 use glam::DVec3;
-use kata_lib::signed_surface::SignedSurface;
 use kata_lib::subd::patch::SURFACE_PLACE;
 use kata_model::{Level, Mesh, Values, bare_name};
 use serde::Deserialize;
 
+use crate::outside::{Facing, Outside, Wearer, outside};
 use crate::quad_grid::QuadGrid;
-
-/// Least turn of the surface around its lines, in radians, that tells its outer side: hair goes round a head, a skirt
-/// round a waist. How the lines run says nothing, for they swing out and in.
-const ROUND: f64 = 0.25;
-/// Turn around its lines, in radians, from which a surface wraps round a middle of its own, like a tail or a tied lock.
-/// Such a middle lies inside, wherever the body is. The steps of a coarse grid turn a little less than the shape, so
-/// this is less than half a turn.
-const WRAPS: f64 = 2.5;
-/// Turn, in radians, up to which a surface may bend towards the body without a word: hair that lies in a hollow.
-const HOLLOW: f64 = 1.0;
-/// Least mean cosine between the surface and the way out of the body that tells its outer side.
-const AWAY: f64 = 0.1;
-/// Distance from the body, in metres, at which a point of the surface counts half as much as on the skin.
-const NEAR_M: f64 = 0.01;
 
 /// A place across the surface.
 #[derive(Clone, Debug, Deserialize)]
@@ -114,6 +100,7 @@ pub struct Sheet {
     pub span: f64,
     /// Sign that turns the cross product of along and across to the outer side.
     pub outer: f64,
+    pub facing: Facing,
     pub warnings: Vec<String>,
 }
 
@@ -182,65 +169,8 @@ fn named_columns(surface: &Mesh, grid: &QuadGrid) -> BTreeMap<usize, String> {
     named
 }
 
-/// Mean angle by which the surface turns outward from its first line to its last, as its normals see it.
-fn turn_across(grid: &QuadGrid) -> f64 {
-    let columns = grid.grid[0].len();
-    let steps = columns - usize::from(!grid.periodic);
-    let (mut turn, mut width) = (0.0, 0.0);
-    for row in &grid.grid {
-        let mut row_turn = 0.0;
-        let mut row_width = 0.0;
-        for c in 0..steps {
-            let [a, b] = [row[c], row[(c + 1) % columns]];
-            let step = grid.positions[b] - grid.positions[a];
-            row_turn += (grid.normals[b] - grid.normals[a]).dot(step.normalize_or_zero());
-            row_width += step.length();
-        }
-        turn = row_width.mul_add(row_turn, turn);
-        width += row_width;
-    }
-    turn / width
-}
-
-/// How far the normals of a grid point away from `body`, from -1 to 1, most of all where it is near.
-fn away_from(grid: &QuadGrid, body: &Mesh) -> Result<f64, String> {
-    let skin = SignedSurface::from_region(body, None)?.surface;
-    let (mut away, mut weight) = (0.0, 0.0);
-    for &v in grid.grid.iter().flatten() {
-        if let Some((height, _, out)) = skin.signed_clearance(grid.positions[v]) {
-            let near = NEAR_M / (NEAR_M + height.abs());
-            away = near.mul_add(grid.normals[v].dot(out), away);
-            weight += near;
-        }
-    }
-    Ok(if weight > 0.0 { away / weight } else { 0.0 })
-}
-
-/// 1 where the normals of the grid point to its outer side and -1 where they point inward, with a warning where the body
-/// and the shape say the opposite. `None` where neither tells.
-///
-/// A surface that wraps round a middle of its own tells by itself. The body cannot: the near side of a tail faces it.
-/// Less curved ones lie on the body, which then knows better than their bend.
-fn outer_side(grid: &QuadGrid, body: Option<&Mesh>) -> Result<(Option<f64>, Option<&'static str>), String> {
-    let turn = turn_across(grid);
-    if let Some(body) = body
-        && turn.abs() < WRAPS
-    {
-        let away = away_from(grid, body)?;
-        if away.abs() > AWAY {
-            let unsure = turn * away < 0.0 && turn.abs() > HOLLOW;
-            let warning = unsure.then_some(
-                "the surface bends round its lines with its hollow side away from `body`, so its outer side is a guess: \
-                 the hollow one, away from `body`. To have the strips face the other way, leave `body` out here",
-            );
-            return Ok((Some(away.signum()), warning));
-        }
-    }
-    Ok(((turn.abs() > ROUND).then(|| turn.signum()), None))
-}
-
 impl Sheet {
-    pub fn new(surface: &Mesh, root_point: Option<[f64; 3]>, body: Option<&Mesh>) -> Result<Self, String> {
+    pub fn new(surface: &Mesh, root_point: Option<[f64; 3]>, wearer: Wearer<'_>) -> Result<Self, String> {
         let places = surface.column(Level::Point, SURFACE_PLACE).and_then(|column| {
             if let Values::F32(values) = &column.values {
                 Some(values.as_chunks::<3>().0)
@@ -271,7 +201,6 @@ impl Sheet {
                 grid.normals[grid.grid[0][c]].dot((below - b).cross(b - a))
             })
             .sum();
-        let (known, unsure) = outer_side(&grid, body)?;
         let start = lofted.as_deref().map(|places| loft_order(places, grid.periodic));
         // Where nothing tells the outer side, the lines run from left to right on it. That holds while the shape is edited.
         let guess = rightward.signum()
@@ -280,7 +209,11 @@ impl Sheet {
             } else {
                 1.0
             };
-        let side = known.unwrap_or(guess);
+        let Outside {
+            sign: side,
+            facing,
+            warning,
+        } = outside(&grid, wearer, guess);
         let (first, forward) = start.unwrap_or((0, rightward * side > 0.0));
         for row in &mut grid.grid {
             row.rotate_left(first);
@@ -292,14 +225,8 @@ impl Sheet {
             }
         }
         let mut sheet = Self::measured(surface, grid, side)?;
-        sheet.warnings.extend(unsure.map(str::to_owned));
-        if known.is_none() {
-            sheet.warnings.push(
-                "the surface is flat across its lines, so its outer side is a guess: the one on which the lines count \
-                 from left to right with the root edge on top. Give `body`, and the strips face away from it"
-                    .into(),
-            );
-        }
+        sheet.facing = facing;
+        sheet.warnings.extend(warning);
         Ok(sheet)
     }
 
@@ -358,6 +285,7 @@ impl Sheet {
             stops,
             outer: side * turn.signum(),
             grid,
+            facing: Facing::default(),
             warnings: Vec::new(),
         })
     }
