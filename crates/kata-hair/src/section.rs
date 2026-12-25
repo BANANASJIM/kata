@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 /// One vertex along a cross-section profile in normalized `(x, y)` coordinates.
 ///
-/// `x` spans `[-1, 1]` along the local transverse binormal (`0.5 * width`), and `y` scales by `0.5 * thickness`
-/// along the local outward RMF normal.
+/// `x` runs along the local transverse binormal and scales by `0.5 * width`, `y` along the local outward RMF normal and
+/// scales by `0.5 * thickness`. Both span 2 once [`SectionProfile::resolve`] returns.
 #[derive(Clone, Copy, Debug)]
 pub struct ProfileVertex {
     pub x: f64,
@@ -46,6 +46,10 @@ pub struct SectionProfile {
     /// Strictly outward-facing tip-cap faces (CCW in 2D `(x, y)`, reversed for root caps).
     pub cap_faces: Vec<Vec<usize>>,
 }
+
+/// Size of a chiseled tip as shares of the strand's width and height.
+pub const CHISEL_WIDTH: f64 = 0.14;
+pub const CHISEL_HEIGHT: f64 = 0.18;
 
 /// Tip closure mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -228,8 +232,27 @@ fn ear_clip_cap_faces(verts: &[ProfileVertex]) -> Vec<Vec<usize>> {
 }
 
 impl SectionProfile {
-    /// Builds one of the built-in anime cross-sections or a custom 2D profile.
+    /// Builds one of the built-in anime cross-sections or a custom 2D profile, as wide as `width` and as high as
+    /// `thickness`.
     pub fn resolve(name: &str, custom: Option<&[[f64; 2]]>, custom_closed: bool) -> Result<Self, String> {
+        let mut profile = Self::drawn(name, custom, custom_closed)?;
+        let extent = |of: fn(&ProfileVertex) -> f64| {
+            let [low, high] = profile
+                .vertices
+                .iter()
+                .map(of)
+                .fold([f64::MAX, f64::MIN], |[low, high], x| [low.min(x), high.max(x)]);
+            if high > low { 2.0 / (high - low) } else { 1.0 }
+        };
+        let (x_scale, y_scale) = (extent(|v| v.x), extent(|v| v.y));
+        for vertex in &mut profile.vertices {
+            vertex.x *= x_scale;
+            vertex.y *= y_scale;
+        }
+        Ok(profile)
+    }
+
+    fn drawn(name: &str, custom: Option<&[[f64; 2]]>, custom_closed: bool) -> Result<Self, String> {
         if let Some(pts) = custom {
             return Self::from_custom(pts, custom_closed);
         }

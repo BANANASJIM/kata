@@ -13,10 +13,17 @@ use kata_model::{Attribute, Carry, Level, Mesh, Values, element_id, insert_colum
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::f64::consts::{PI, TAU};
 
 const STATION_MATCH_TOL: f64 = 1e-12;
 /// Refinements when a cage is worked out from its limit.
 const INVERSE_STEPS: usize = 60;
+/// Point column with every point's place on the surface it was built as.
+///
+/// It holds the cosine and sine of the angle across, and the share of the way along. The angle runs once round a closed
+/// surface and halfway round over an open one. Unlike a share, it stays right where a later step averages two points on
+/// both sides of a seam.
+pub const SURFACE_PLACE: &str = "surface_place";
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -280,6 +287,91 @@ fn tag_curve_regions(
     Ok(())
 }
 
+/// Writes [`SURFACE_PLACE`]. Along runs with the open sections of a loft, across its closed ones, and with the rail of a
+/// sweep.
+fn mark_places(mesh: &mut Mesh, form: &Form, columns: &[f64], rows: &[f64], closed: [bool; 2]) {
+    let along_columns = matches!(form, Form::Loft { .. }) && !closed[0];
+    let turn = if closed[usize::from(along_columns)] { TAU } else { PI };
+    let places: Vec<f32> = rows
+        .iter()
+        .flat_map(|&v| {
+            columns
+                .iter()
+                .map(move |&u| if along_columns { [v, u] } else { [u, v] })
+        })
+        .flat_map(|[across, along]| {
+            let (sin, cos) = (turn * across).sin_cos();
+            [cos, sin, along]
+        })
+        .map(crate::curve::to_f32)
+        .collect();
+    insert_column(
+        &mut mesh.attributes,
+        SURFACE_PLACE,
+        Attribute {
+            level: Level::Point,
+            carry: Carry::Linear,
+            width: 3,
+            values: Values::F32(places.into()),
+            edges: None,
+        },
+    );
+}
+
+/// Named lines that lie beside the grid, so that nothing marks them on the surface.
+fn unmarked(form: &Form, columns: &[f64], rows: &[f64]) -> Vec<String> {
+    let Form::Loft { sections, guides, .. } = form else {
+        return Vec::new();
+    };
+    let beside = |lines: &Stations, grid: &[f64], kind: &str, axis: &str| {
+        lines
+            .iter()
+            .filter(|&(_, &at)| grid.iter().all(|x| (x - at).abs() > STATION_MATCH_TOL))
+            .map(|(name, at)| {
+                format!(
+                    "{kind} {name} at {at} is not one of the {axis}, so nothing marks its line on the surface; add it to \
+                     `{axis}` or give an integer"
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    [
+        beside(sections, rows, "section", "rows"),
+        beside(guides, columns, "guide", "columns"),
+    ]
+    .concat()
+}
+
+/// Open sections that run against the others. Of two neighbors, the start of one is then nearer to the end of the other.
+fn backward(form: &Form, wires: &Wires<'_>) -> Vec<String> {
+    let Form::Loft { sections, .. } = form else {
+        return Vec::new();
+    };
+    let mut names: Vec<(&f64, &String)> = sections.iter().map(|(name, at)| (at, name)).collect();
+    names.sort_by(|a, b| a.0.total_cmp(b.0));
+    let mut forward = true;
+    let runs: Vec<(&String, bool)> = names
+        .iter()
+        .enumerate()
+        .map(|(k, &(_, name))| {
+            if k > 0 {
+                let ends = |name: &String| [0.0, 1.0].map(|t| wires[name].at(t));
+                let ([a, b], [c, d]) = (ends(names[k - 1].1), ends(name));
+                forward ^= a.distance(c) + b.distance(d) > a.distance(d) + b.distance(c);
+            }
+            (name, forward)
+        })
+        .collect();
+    let count = runs.iter().filter(|(_, forward)| *forward).count();
+    let most = 2 * count >= runs.len();
+    runs.into_iter()
+        .filter(|&(_, forward)| forward != most)
+        .map(|(name, _)| {
+            format!("section {name} runs the other way than its neighbors, so the surface crosses itself; reverse its points")
+        })
+        .collect()
+}
+
 impl Patch {
     fn wires(&self) -> Result<Wires<'_>, String> {
         if self.alignment.keys().any(|key| !self.curves.contains_key(key)) {
@@ -363,6 +455,7 @@ impl Patch {
         let mut mesh = super::grid(&points, self.columns.len(), closed[0], closed[1])?;
         identify(&mut mesh, &self.columns, &self.rows);
         tag_curve_regions(&mut mesh, &self.form, &self.columns, &self.rows, closed)?;
+        mark_places(&mut mesh, &self.form, &self.columns, &self.rows, closed);
         if self.space == Space::Limit {
             let (cage, error) = super::interpolate(&mut mesh, INVERSE_STEPS)?;
             mesh.positions = cage.into();
@@ -397,6 +490,11 @@ impl Patch {
         }
         mesh.normals = Some(crate::mesh::vertex_normals(&mesh.positions, &mesh.indices));
         measure::audit(&sampled, &target, &u, &v, closed, &mut report);
+        let mut warnings = unmarked(&self.form, &self.columns, &self.rows);
+        if !closed[0] {
+            warnings.extend(backward(&self.form, &curves));
+        }
+        report["warnings"] = json!(warnings);
         if let Some(request) = &self.fairness {
             measure::budget(&mut report, request.max_error_m);
         }

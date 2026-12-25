@@ -123,7 +123,6 @@ impl<'a> SweepContext<'a> {
     #[allow(clippy::cast_precision_loss)]
     fn strand_physical_dims(&self, root_seg: usize) -> (f64, f64, f64) {
         let graph = self.graph;
-        let width_scale = self.spec.width_scale;
         let mut max_len = 0.0_f64;
         let mut area_sum = 0.0_f64;
         let mut w_sum = 0.0_f64;
@@ -134,13 +133,12 @@ impl<'a> SweepContext<'a> {
             let mut seg_len = prefix_len;
             for pair in seg.vertices.windows(2) {
                 let ds = graph.positions[pair[0]].distance(graph.positions[pair[1]]);
-                let avg_w =
-                    f64::midpoint(f64::from(graph.widths[pair[0]]), f64::from(graph.widths[pair[1]])) * width_scale;
+                let avg_w = f64::midpoint(f64::from(graph.widths[pair[0]]), f64::from(graph.widths[pair[1]]));
                 seg_len += ds;
                 area_sum = ds.mul_add(avg_w.max(1e-4), area_sum);
             }
             for &v in &seg.vertices {
-                w_sum = f64::from(graph.widths[v]).mul_add(width_scale, w_sum);
+                w_sum += f64::from(graph.widths[v]);
                 w_cnt += 1;
             }
             if self.children_of_seg[si].is_empty() {

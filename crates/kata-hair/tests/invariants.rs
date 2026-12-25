@@ -128,7 +128,7 @@ fn i1_every_section_and_tip_sweeps_closed_and_outward() {
 
 #[test]
 fn i2_the_first_free_ring_has_the_authored_width() {
-    let (mesh, report) = fixture("f1").sweep_with(&json!({}));
+    let (mesh, report) = fixture("f1").sweep_with(&json!({"tip_width": 1.0}));
     let surface = Surface::new(&mesh);
     let end = number(&report["seams"][0]["release_end_u"]);
     for (strand, points) in &surface.outer {

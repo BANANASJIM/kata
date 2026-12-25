@@ -172,6 +172,11 @@ def render_skill() -> str:
             "with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |"
         ),
         (
+            "| Hair, pleats or ribbons on a shape | named lines from root to tip -> `surface.surface_loft` -> "
+            "`surface.surface_grid_curves` with `strips` (which lines each covers, where its tip lands) and `body` -> "
+            "`hair.hair_cards`; to change the shape later, `revise` a line |"
+        ),
+        (
             "| Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> "
             "`kata.export_glb` / `kata.export_vrm` |"
         ),

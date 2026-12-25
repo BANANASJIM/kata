@@ -135,6 +135,7 @@ pub struct CardsReport {
     pub min_uv_width_px_at_1k: f64,
     pub min_uv1_width_px_at_1k: f64,
     pub max_aspect_distortion: f64,
+    pub warnings: Vec<String>,
     pub diagnostics: SweepDiagnostics,
     pub forks: Vec<ForkRecord>,
 }

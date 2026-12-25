@@ -105,8 +105,9 @@ fn closed_sections_and_all_tips_are_watertight_manifold() {
                 custom_section: None,
                 custom_closed: true,
                 tip: tip.into(),
-                width_scale: 1.0,
-                thickness_scale: 1.0,
+                tip_width: Some(1.0),
+                taper_from: None,
+                max_turn_deg: None,
                 root_thickness_floor: 0.01,
                 uv_pad: 0.005,
                 uv_layout: "atlas_rows".into(),
@@ -116,7 +117,7 @@ fn closed_sections_and_all_tips_are_watertight_manifold() {
                 release_aspect: 1.0,
                 release_rings: 4,
             };
-            let (mesh, rep) = cards(&curves, &spec).expect("cards");
+            let (mesh, rep) = cards(&curves, &spec, None).expect("cards");
             assert!(rep.polygons > 0);
             let (boundary, non_manifold, bad_orient) = manifold_edge_audit(&mesh);
             assert_eq!(boundary, 0, "{sec}/{tip} had {boundary} open boundary edges");
@@ -143,8 +144,9 @@ fn bifurcation_and_trifurcation_are_watertight_manifold() {
                 custom_section: None,
                 custom_closed: true,
                 tip: "welded_point".into(),
-                width_scale: 1.0,
-                thickness_scale: 1.0,
+                tip_width: Some(1.0),
+                taper_from: None,
+                max_turn_deg: None,
                 root_thickness_floor: 0.01,
                 uv_pad: 0.005,
                 uv_layout: "atlas_rows".into(),
@@ -154,7 +156,7 @@ fn bifurcation_and_trifurcation_are_watertight_manifold() {
                 release_aspect: 1.0,
                 release_rings: 4,
             };
-            let (mesh, rep) = cards(&curves, &spec).expect("split cards");
+            let (mesh, rep) = cards(&curves, &spec, None).expect("split cards");
             assert_eq!(rep.splits, 1);
             let (boundary, non_manifold, bad_orient) = manifold_edge_audit(&mesh);
             assert_eq!(boundary, 0, "K={branches} {sec} had {boundary} open boundary edges");
@@ -206,8 +208,9 @@ fn y_split_and_canopy_preserve_smooth_outer_normals() {
             custom_section: None,
             custom_closed: true,
             tip: "welded_point".into(),
-            width_scale: 1.0,
-            thickness_scale: 1.0,
+            tip_width: Some(1.0),
+            taper_from: None,
+            max_turn_deg: None,
             root_thickness_floor: 0.01,
             uv_pad: 0.005,
             uv_layout: "atlas_rows".into(),
@@ -217,7 +220,7 @@ fn y_split_and_canopy_preserve_smooth_outer_normals() {
             release_aspect: 1.0,
             release_rings: 4,
         };
-        let (mesh, _) = cards(&curves, &spec).expect("y_split cards");
+        let (mesh, _) = cards(&curves, &spec, None).expect("y_split cards");
         assert_eq!(manifold_edge_audit(&mesh), (0, 0, 0));
         assert_eq!(
             outer_normal_split_count(&mesh),

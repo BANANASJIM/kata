@@ -8,7 +8,6 @@ mod order;
 mod parting;
 mod rings;
 
-use kata_lib::curve::CurveGraph;
 use kata_model::Mesh;
 
 use self::flute::resolve_seam_flute_profiles;
@@ -25,6 +24,7 @@ use crate::sheet::ring::LobeRing;
 use crate::spec::CanopySpec;
 use crate::station::{edge_regions, sample_segment};
 use crate::sweep::{BranchState, SweepContext, SweepRing, SweepTotals, sweep_segment};
+use crate::taper::guides;
 use crate::uv::bands::{CleftBand, CleftSlot, StrandCanopyUv, build_canopy_uv_bands};
 
 /// One root strand of the shell.
@@ -264,7 +264,13 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         return Err("seam_depth_m must be finite and nonnegative".into());
     }
 
-    let graph = CurveGraph::from_mesh(curves)?;
+    let graph = guides(curves, &cards_spec, resolved.tip_mode, |strand| {
+        let own = spec
+            .split_u_per_strand
+            .as_ref()
+            .and_then(|per| per.get(strand).copied());
+        own.unwrap_or(spec.split_u)
+    })?;
     let ctx = SweepContext::new(&graph, &cards_spec, resolved);
     let section = &ctx.section;
     let guide_segs = ctx.root_segments();

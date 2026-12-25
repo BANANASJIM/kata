@@ -11,6 +11,8 @@ use crate::report::{Extreme, SweepDiagnostics, Zone, ZoneFold};
 use crate::sweep::SweepContext;
 
 const MIN_VEC_SQ: f64 = 1e-20;
+/// Inverted share of a strand's surface below which nobody sees it, such as a sliver where locks fan out from one point.
+const VISIBLE_SHARE: f64 = 0.002;
 
 fn angle_deg(a: DVec3, b: DVec3) -> f64 {
     a.cross(b).length().atan2(a.dot(b)).to_degrees()
@@ -68,6 +70,10 @@ pub struct EventExtremes {
 
 pub struct Measurement {
     pub sweep: SweepDiagnostics,
+    /// The first inverted body or tip face of every strand that shows any, by area.
+    pub folded: BTreeMap<i32, Extreme>,
+    /// The sharpest turn of every strand from one ring to the next, leaving out the corners of its forks.
+    pub turns: Vec<Extreme>,
     pub seams: Vec<EventExtremes>,
     pub forks: Vec<EventExtremes>,
 }
@@ -113,12 +119,21 @@ impl Survey<'_> {
         }
     }
 
-    fn face_normal(&self, face: &PolyFace) -> Option<DVec3> {
+    /// Twice the face's area along its normal.
+    fn area_vector(&self, face: &PolyFace) -> DVec3 {
         let origin = self.position(face.corners[0].point_id);
-        let area: DVec3 = face.corners[1..]
+        face.corners[1..]
             .windows(2)
             .map(|pair| (self.position(pair[0].point_id) - origin).cross(self.position(pair[1].point_id) - origin))
-            .sum();
+            .sum()
+    }
+
+    fn area(&self, face: &PolyFace) -> f64 {
+        0.5 * self.area_vector(face).length()
+    }
+
+    fn face_normal(&self, face: &PolyFace) -> Option<DVec3> {
+        let area = self.area_vector(face);
         (area.length_squared() > MIN_VEC_SQ).then(|| area.normalize())
     }
 
@@ -175,9 +190,10 @@ pub fn measure(ctx: &SweepContext<'_>, builder: &CardBuilder, n_seams: usize, n_
         lateral_step_m: Extreme::none(0.0),
         stitch_span_m: 0.0,
     };
+    let (largest_turn, turns) = guide_turns(ctx);
     let mut out = Measurement {
         sweep: SweepDiagnostics {
-            max_segment_turn_deg: guide_turn(ctx),
+            max_segment_turn_deg: largest_turn,
             max_normal_step_m: Extreme::none(0.0),
             max_lateral_step_m: Extreme::none(0.0),
             zones: Vec::new(),
@@ -185,6 +201,8 @@ pub fn measure(ctx: &SweepContext<'_>, builder: &CardBuilder, n_seams: usize, n_
             open_boundary_edges: 0,
             nonmanifold_edges: 0,
         },
+        folded: BTreeMap::new(),
+        turns,
         seams: (0..n_seams).map(|_| no_event()).collect(),
         forks: (0..n_forks).map(|_| no_event()).collect(),
     };
@@ -201,7 +219,11 @@ pub fn measure(ctx: &SweepContext<'_>, builder: &CardBuilder, n_seams: usize, n_
 
 fn measure_faces(survey: &Survey<'_>, columns: usize, out: &mut Measurement, zones: &mut BTreeMap<Zone, ZoneFold>) {
     let station = |point: u64| survey.builder.point_station(point);
+    let mut areas: BTreeMap<i32, f64> = BTreeMap::new();
+    let mut folded: BTreeMap<i32, (f64, Extreme)> = BTreeMap::new();
     for (face, normal) in survey.builder.faces().iter().zip(&survey.normals) {
+        let area = survey.area(face);
+        *areas.entry(face.strand_index).or_default() += area;
         // Corner frames store `tangent_u = +-s` and `tangent_v = -t`, so `s x -t = r` on the outer wall.
         let outward: DVec3 = face.corners.iter().map(|c| c.tangent_u.cross(c.tangent_v)).sum();
         if face.is_outer
@@ -211,8 +233,12 @@ fn measure_faces(survey: &Survey<'_>, columns: usize, out: &mut Measurement, zon
             let points: Vec<u64> = face.corners.iter().map(|c| c.point_id).collect();
             let zone = zones.get_mut(&face.tag.zone).expect("zone of a face");
             zone.inverted_faces += 1;
-            zone.first_inverted
-                .get_or_insert_with(|| survey.at(angle_deg(*normal, outward), face, &points));
+            let place = survey.at(angle_deg(*normal, outward), face, &points);
+            zone.first_inverted.get_or_insert(place);
+            if matches!(face.tag.zone, Zone::Body | Zone::Tip) {
+                let fold = folded.entry(face.strand_index).or_insert((0.0, place));
+                fold.0 += area;
+            }
         }
 
         // Strip quads run [a_j, b_j, b_j+1, a_j+1] from one ring to the next.
@@ -245,6 +271,11 @@ fn measure_faces(survey: &Survey<'_>, columns: usize, out: &mut Measurement, zon
             }
         }
     }
+    out.folded = folded
+        .into_iter()
+        .filter(|(strand, (area, _))| *area > VISIBLE_SHARE * areas[strand])
+        .map(|(strand, (_, first))| (strand, first))
+        .collect();
 }
 
 fn measure_edges(survey: &Survey<'_>, out: &mut Measurement, zones: &mut BTreeMap<Zone, ZoneFold>) {
@@ -301,11 +332,14 @@ fn measure_edges(survey: &Survey<'_>, out: &mut Measurement, zones: &mut BTreeMa
     out.sweep.open_boundary_loops = count_loops(&open);
 }
 
-/// Largest angle between consecutive guide segments, over every strand and into every child.
+/// Largest angle between consecutive guide segments: over every strand and into every child, and by strand within its
+/// segments.
 #[allow(clippy::cast_possible_truncation)]
-fn guide_turn(ctx: &SweepContext<'_>) -> Extreme {
+fn guide_turns(ctx: &SweepContext<'_>) -> (Extreme, Vec<Extreme>) {
     let mut largest = Extreme::none(0.0);
+    let mut by_strand = Vec::new();
     for (strand, root) in ctx.root_segments().into_iter().enumerate() {
+        let mut own = Extreme::none(0.0);
         let mut stack = vec![root];
         while let Some(index) = stack.pop() {
             stack.extend(&ctx.children_of_seg[index]);
@@ -316,16 +350,21 @@ fn guide_turn(ctx: &SweepContext<'_>) -> Extreme {
             for (i, corner) in chain.windows(3).enumerate() {
                 let [a, b, c] = [corner[0], corner[1], corner[2]].map(|v| ctx.graph.positions[v]);
                 let turn = angle_deg(b - a, c - b);
-                largest.raise(Extreme {
+                let found = Extreme {
                     value: turn,
                     strand: i32::try_from(strand).unwrap_or(i32::MAX),
                     segment: index as u32,
                     station: (i + usize::from(before.is_none())) as u32,
                     curve_u: ctx.u_norm[corner[1]],
                     column: 0,
-                });
+                };
+                largest.raise(found);
+                if i > 0 || before.is_none() {
+                    own.raise(found);
+                }
             }
         }
+        by_strand.push(own);
     }
-    largest
+    (largest, by_strand)
 }

@@ -48,7 +48,7 @@ def banks(azimuths: tuple[float, ...], root_deg: float, *, thick: str = "") -> G
         for index, azimuth in enumerate(azimuths):
             name = f"{side_name}{index}"
             points, normals = scalp_guide(azimuth, side, root_deg)
-            thickness = 0.024 if name == thick else 0.012
+            thickness = 0.01704 if name == thick else 0.00852
             specs[name] = {"points": points, "normal": normals, "width": 0.05, "thickness": thickness}
     guides: Geometry = hair.hair_guides(guides=specs)
     return guides
@@ -82,7 +82,7 @@ def fork(lateral: tuple[float, ...], bend_deg: float, twist_deg: float) -> Geome
             "points": trunk,
             "normal": normals,
             "width": 0.05,
-            "thickness": 0.012,
+            "thickness": 0.00852,
             "twist": [twist_deg * i / 3.0 for i in range(4)],
         }
     }
@@ -100,7 +100,7 @@ def fork(lateral: tuple[float, ...], bend_deg: float, twist_deg: float) -> Geome
             ],
             "normal": normal,
             "width": 0.026,
-            "thickness": 0.010,
+            "thickness": 0.0071,
             "twist": twist_deg,
         }
     guides: Geometry = hair.hair_guides(guides=specs)

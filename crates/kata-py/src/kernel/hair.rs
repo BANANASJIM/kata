@@ -6,13 +6,17 @@ use super::super::{Part, to_python};
 use super::{from_python, input};
 
 #[pyfunction]
+#[pyo3(signature = (curves, spec, *, body = None))]
 pub(super) fn kernel_hair_cards<'py>(
     py: Python<'py>,
     curves: &Part,
     spec: &Bound<'py, PyAny>,
+    body: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: CardsSpec = from_python(spec, "spec")?;
-    let (mesh, report) = py.detach(|| cards(&curves.0, &spec)).map_err(input)?;
+    let (mesh, report) = py
+        .detach(|| cards(&curves.0, &spec, body.map(|part| &part.0)))
+        .map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
 

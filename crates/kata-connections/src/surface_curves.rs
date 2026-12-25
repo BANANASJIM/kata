@@ -8,17 +8,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use glam::{DQuat, DVec3, Vec3};
 use kata_geodesic::Surface as GeodesicSurface;
 use kata_lib::clearance::ObstacleSet;
-use kata_lib::mesh::{position_remap, vertex_normals};
+use kata_lib::curve::UNTAPERED;
+use kata_lib::mesh::vertex_normals;
 use kata_lib::project::Projector;
 use kata_lib::signed_surface::SignedSurface;
-use kata_model::{Attribute, Carry, Level, Mesh, Values};
+use kata_model::{Attribute, Carry, Level, Mesh, Values, insert_column};
 use serde::{Deserialize, Serialize};
+
+use crate::strips::{self, Cut, Layer, Strip, StripsReport};
 
 const DEFAULT_WIDTH_M: f64 = 0.02;
 const DEFAULT_THICKNESS_M: f64 = 0.005;
 const DEFAULT_LENGTH_M: f64 = 0.2;
 const DEFAULT_STEP_M: f64 = 0.02;
 const DEFAULT_SPACING_M: f64 = 0.02;
+const DEFAULT_STRIP_STEPS: usize = 17;
 const OBSTACLE_RAMP_END_U: f64 = 0.15;
 const MAX_CLEARANCE_ITERS: usize = 48;
 const CLEARANCE_POLISH_ITERS: usize = 6;
@@ -46,12 +50,6 @@ const fn default_width() -> f64 {
 }
 const fn default_thickness() -> f64 {
     DEFAULT_THICKNESS_M
-}
-fn default_mode() -> String {
-    "grid".to_owned()
-}
-const fn default_overlap() -> f64 {
-    1.0
 }
 
 /// Interpolates sparse 3D tangent vector constraints across a manifold triangle mesh via Vector Heat.
@@ -744,12 +742,19 @@ pub fn stripe_polylines(
     stripe_polylines_vertices(&pos, &surface.indices, tangent_field, frequency)
 }
 
-struct CurveChain {
-    points: Vec<DVec3>,
-    widths: Vec<f32>,
-    thicknesses: Vec<f32>,
-    twists: Vec<f32>,
-    normals: Vec<DVec3>,
+#[derive(Clone, Default)]
+pub struct CurveChain {
+    pub points: Vec<DVec3>,
+    pub widths: Vec<f32>,
+    pub thicknesses: Vec<f32>,
+    pub twists: Vec<f32>,
+    pub normals: Vec<DVec3>,
+    /// Edge region that holds the curve.
+    pub name: Option<String>,
+    /// Point IDs, or `None` to number the points through.
+    pub ids: Option<Vec<u64>>,
+    /// Whether `widths` are those of the surface, still to be narrowed towards the tip.
+    pub untapered: bool,
 }
 
 fn build_curve_mesh(chains: &[CurveChain]) -> Result<Mesh, String> {
@@ -765,6 +770,8 @@ fn build_curve_mesh(chains: &[CurveChain]) -> Result<Mesh, String> {
     let mut normals = Vec::with_capacity(total_pts * 3);
     let mut edge_values = Vec::with_capacity(total_edges * 2);
     let mut edge_ids = Vec::with_capacity(total_edges);
+    let mut point_ids = Vec::with_capacity(total_pts);
+    let mut regions: BTreeMap<&str, Vec<[u64; 2]>> = BTreeMap::new();
 
     let mut base = 0_usize;
     for chain in chains {
@@ -778,69 +785,57 @@ fn build_curve_mesh(chains: &[CurveChain]) -> Result<Mesh, String> {
             twists.push(chain.twists[i]);
             let n = chain.normals[i].try_normalize().unwrap_or(DVec3::Y).as_vec3();
             normals.extend_from_slice(&n.to_array());
+            point_ids.push(chain.ids.as_ref().map_or((base + i) as u64, |ids| ids[i]));
         }
         for i in 0..(chain.points.len() - 1) {
             let a = base + i;
             let b = base + i + 1;
             edge_values.push(i32::try_from(a).map_err(|e| e.to_string())?);
             edge_values.push(i32::try_from(b).map_err(|e| e.to_string())?);
-            edge_ids.push([a as u64, b as u64]);
+            edge_ids.push([point_ids[a], point_ids[b]]);
+        }
+        if let Some(name) = &chain.name {
+            regions
+                .entry(name)
+                .or_default()
+                .extend(&edge_ids[edge_ids.len() + 1 - chain.points.len()..]);
         }
         base += chain.points.len();
     }
 
-    let point_ids: Vec<u64> = (0..positions.len() as u64).collect();
-    let mut attributes = BTreeMap::new();
-    attributes.insert(
-        "point".to_owned(),
-        Attribute {
-            level: Level::Edge,
-            carry: Carry::Derive,
-            width: 2,
-            values: Values::I32(edge_values.into()),
-            edges: Some(edge_ids.into()),
-        },
-    );
-    attributes.insert(
-        "curve_width".to_owned(),
-        Attribute {
-            level: Level::Point,
-            carry: Carry::Linear,
-            width: 1,
-            values: Values::F32(widths.into()),
-            edges: None,
-        },
-    );
-    attributes.insert(
-        "curve_thickness".to_owned(),
-        Attribute {
-            level: Level::Point,
-            carry: Carry::Linear,
-            width: 1,
-            values: Values::F32(thicknesses.into()),
-            edges: None,
-        },
-    );
-    attributes.insert(
-        "curve_twist".to_owned(),
-        Attribute {
-            level: Level::Point,
-            carry: Carry::Linear,
-            width: 1,
-            values: Values::F32(twists.into()),
-            edges: None,
-        },
-    );
-    attributes.insert(
-        "curve_normal".to_owned(),
-        Attribute {
-            level: Level::Point,
-            carry: Carry::Linear,
-            width: 3,
-            values: Values::F32(normals.into()),
-            edges: None,
-        },
-    );
+    let point_column = |width: usize, values: Vec<f32>| Attribute {
+        level: Level::Point,
+        carry: Carry::Linear,
+        width,
+        values: Values::F32(values.into()),
+        edges: None,
+    };
+    let edge_column = |carry: Carry, width: usize, values: Vec<i32>, edges: Vec<[u64; 2]>| Attribute {
+        level: Level::Edge,
+        carry,
+        width,
+        values: Values::I32(values.into()),
+        edges: Some(edges.into()),
+    };
+    let mut attributes = BTreeMap::from([
+        ("point".to_owned(), edge_column(Carry::Derive, 2, edge_values, edge_ids)),
+        ("curve_width".to_owned(), point_column(1, widths)),
+        ("curve_thickness".to_owned(), point_column(1, thicknesses)),
+        ("curve_twist".to_owned(), point_column(1, twists)),
+        ("curve_normal".to_owned(), point_column(3, normals)),
+    ]);
+    for (name, edges) in regions {
+        let marks = vec![1; edges.len()];
+        let column = edge_column(Carry::EdgeSplit, 1, marks, edges);
+        insert_column(&mut attributes, &format!("region/{name}"), column);
+    }
+    if chains.iter().any(|chain| chain.untapered) {
+        let marks = chains
+            .iter()
+            .flat_map(|chain| std::iter::repeat_n(f32::from(u8::from(chain.untapered)), chain.points.len()))
+            .collect();
+        attributes.insert(UNTAPERED.to_owned(), point_column(1, marks));
+    }
 
     let mesh = Mesh {
         positions: positions.into(),
@@ -1423,6 +1418,7 @@ fn trace_single_guide(ctx: &TraceContext<'_>, root_raw: [f64; 3]) -> (CurveChain
         thicknesses: vec![to_f32(ctx.spec.thickness_m); n_pts],
         twists: vec![0.0_f32; n_pts],
         normals,
+        ..CurveChain::default()
     };
     (chain, cursor.hit_boundary, max_push, root_err)
 }
@@ -1548,22 +1544,25 @@ pub fn trace_surface_guides(
     ))
 }
 
-/// Parameters for [`surface_grid_curves`].
+/// Parameters for [`surface_grid_curves`]. Without `strips` and `count`, curves follow the flow of the surface.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GridCurvesSpec {
-    #[serde(default = "default_mode")]
-    pub mode: String,
+    /// Named strips of a quad grid.
+    #[serde(default)]
+    pub strips: Option<BTreeMap<String, Strip>>,
+    /// Number of equal strips of a quad grid.
     #[serde(default)]
     pub count: Option<usize>,
     #[serde(default)]
     pub steps: Option<usize>,
+    pub lift_m: f64,
+    pub tilt_deg: f64,
     #[serde(default)]
     pub root_point: Option<[f64; 3]>,
-    #[serde(default = "default_overlap")]
     pub width_overlap: f64,
-    #[serde(default = "default_thickness")]
-    pub thickness_m: f64,
+    /// Height of a curve's card as a share of its width.
+    pub thickness: f64,
     #[serde(default)]
     pub spacing_m: Option<f64>,
     #[serde(default)]
@@ -1575,23 +1574,18 @@ pub struct GridCurvesSpec {
 /// Summary metrics returned by [`surface_grid_curves`].
 #[derive(Debug, Serialize)]
 pub struct GridCurvesReport {
-    pub mode: String,
     pub curves: usize,
     pub points: usize,
     pub edges: usize,
     pub mean_length_m: f64,
     pub mean_width_m: f64,
+    #[serde(flatten)]
+    pub cut: StripsReport,
 }
 
 fn resample_chain(chain: &CurveChain, steps: usize) -> CurveChain {
     if steps < 2 || chain.points.len() < 2 {
-        return CurveChain {
-            points: chain.points.clone(),
-            widths: chain.widths.clone(),
-            thicknesses: chain.thicknesses.clone(),
-            twists: chain.twists.clone(),
-            normals: chain.normals.clone(),
-        };
+        return chain.clone();
     }
     let mut arc = Vec::with_capacity(chain.points.len());
     arc.push(0.0_f64);
@@ -1606,6 +1600,7 @@ fn resample_chain(chain: &CurveChain, steps: usize) -> CurveChain {
             thicknesses: vec![chain.thicknesses[0]; steps],
             twists: vec![chain.twists[0]; steps],
             normals: vec![chain.normals[0]; steps],
+            ..CurveChain::default()
         };
     }
     let mut points = Vec::with_capacity(steps);
@@ -1641,391 +1636,8 @@ fn resample_chain(chain: &CurveChain, steps: usize) -> CurveChain {
         thicknesses,
         twists,
         normals,
+        ..CurveChain::default()
     }
-}
-
-struct CanonicalQuads {
-    quads: Vec<[usize; 4]>,
-    pos: Vec<DVec3>,
-    nrm: Vec<DVec3>,
-}
-
-fn canonical_quads(surface: &Mesh) -> Result<CanonicalQuads, String> {
-    let polys = surface.polygons();
-    if polys.is_empty() {
-        return Err("surface_grid_curves(mode='grid') requires a quad-grid surface".into());
-    }
-    let remap = position_remap(&surface.positions);
-    let raw_normals = vertex_normals(&surface.positions, &surface.indices);
-    let mut canon_id_of_raw = vec![0_usize; surface.positions.len()];
-    let mut canon_pos: Vec<DVec3> = Vec::new();
-    let mut canon_nrm_sum: Vec<DVec3> = Vec::new();
-    let mut first_to_canon: HashMap<u32, usize> = HashMap::new();
-    for (i, &r) in remap.iter().enumerate() {
-        let cid = *first_to_canon.entry(r).or_insert_with(|| {
-            let id = canon_pos.len();
-            canon_pos.push(Vec3::from(surface.positions[r as usize]).as_dvec3());
-            canon_nrm_sum.push(DVec3::ZERO);
-            id
-        });
-        canon_id_of_raw[i] = cid;
-        canon_nrm_sum[cid] += Vec3::from(raw_normals[i]).as_dvec3();
-    }
-    let canon_nrm: Vec<DVec3> = canon_nrm_sum
-        .into_iter()
-        .map(|s| s.try_normalize().unwrap_or(DVec3::Y))
-        .collect();
-
-    let mut quads = Vec::with_capacity(polys.len());
-    for (qi, poly) in polys.iter().enumerate() {
-        if poly.corners.len() != 4 {
-            return Err(format!(
-                "surface_grid_curves(mode='grid') requires all-quad faces (polygon {qi} has {} corners); use mode='stripes' for triangle meshes",
-                poly.corners.len()
-            ));
-        }
-        let q = [
-            canon_id_of_raw[poly.corners[0] as usize],
-            canon_id_of_raw[poly.corners[1] as usize],
-            canon_id_of_raw[poly.corners[2] as usize],
-            canon_id_of_raw[poly.corners[3] as usize],
-        ];
-        if q[0] == q[1] || q[1] == q[2] || q[2] == q[3] || q[3] == q[0] || q[0] == q[2] || q[1] == q[3] {
-            return Err(format!("quad {qi} has repeated vertices"));
-        }
-        quads.push(q);
-    }
-    Ok(CanonicalQuads {
-        quads,
-        pos: canon_pos,
-        nrm: canon_nrm,
-    })
-}
-
-fn boundary_cycles(edge_quads: &BTreeMap<[usize; 2], Vec<(usize, usize)>>) -> Result<Vec<Vec<usize>>, String> {
-    let mut adj: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (&[a, b], inc) in edge_quads {
-        if inc.len() == 1 {
-            adj.entry(a).or_default().push(b);
-            adj.entry(b).or_default().push(a);
-        }
-    }
-    if adj.is_empty() {
-        return Err(
-            "surface_grid_curves(mode='grid') requires an open quad-grid surface with a boundary; use mode='stripes' for closed surfaces"
-                .into(),
-        );
-    }
-    if adj.values().any(|nbs| nbs.len() != 2) {
-        return Err(
-            "quad-grid boundary has non-manifold vertices (degree != 2); use mode='stripes' for irregular topology"
-                .into(),
-        );
-    }
-    let mut visited = BTreeMap::<usize, bool>::new();
-    let mut loops = Vec::new();
-    for &start in adj.keys() {
-        if *visited.get(&start).unwrap_or(&false) {
-            continue;
-        }
-        let mut ring = vec![start];
-        visited.insert(start, true);
-        let mut prev = start;
-        let mut cur = adj[&start][0];
-        while cur != start {
-            ring.push(cur);
-            visited.insert(cur, true);
-            let nbs = &adj[&cur];
-            let next = if nbs[0] == prev { nbs[1] } else { nbs[0] };
-            prev = cur;
-            cur = next;
-        }
-        loops.push(ring);
-    }
-    Ok(loops)
-}
-
-fn score_chain(chain: &[usize], pos: &[DVec3], root_point: Option<DVec3>) -> f64 {
-    #[allow(clippy::cast_precision_loss)]
-    let centroid = chain.iter().map(|&v| pos[v]).sum::<DVec3>() / (chain.len() as f64);
-    root_point.map_or(-centroid.y, |rp| centroid.distance_squared(rp))
-}
-
-fn opposite_edge(quad: [usize; 4], u: usize, v: usize) -> Result<(usize, usize), String> {
-    for k in 0..4 {
-        let a = quad[k];
-        let b = quad[(k + 1) % 4];
-        if a == u && b == v {
-            return Ok((quad[(k + 3) % 4], quad[(k + 2) % 4]));
-        }
-        if a == v && b == u {
-            return Ok((quad[(k + 2) % 4], quad[(k + 3) % 4]));
-        }
-    }
-    Err("edge not found in quad".into())
-}
-
-struct QuadGrid {
-    grid: Vec<Vec<usize>>,
-    periodic_u: bool,
-    pos: Vec<DVec3>,
-    nrm: Vec<DVec3>,
-}
-
-fn choose_root_boundary(
-    loops: Vec<Vec<usize>>,
-    vert_quad_count: &[usize],
-    pos: &[DVec3],
-    root_pt: Option<DVec3>,
-) -> Result<(Vec<usize>, bool), String> {
-    match loops.len() {
-        2 => {
-            let best = loops
-                .into_iter()
-                .min_by(|a, b| score_chain(a, pos, root_pt).total_cmp(&score_chain(b, pos, root_pt)))
-                .expect("2 loops");
-            Ok((best, true))
-        }
-        1 => {
-            let ring = &loops[0];
-            let corners: Vec<usize> = ring
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, &v)| (vert_quad_count[v] == 1).then_some(idx))
-                .collect();
-            if corners.len() != 4 {
-                return Err(format!(
-                    "open quad sheet has {} corner(s) (expected 4 for a regular grid); use mode='stripes' for irregular topology",
-                    corners.len()
-                ));
-            }
-            let mut sides = Vec::with_capacity(4);
-            for s in 0..4 {
-                let start = corners[s];
-                let end = corners[(s + 1) % 4];
-                let mut side = Vec::new();
-                let mut idx = start;
-                loop {
-                    side.push(ring[idx]);
-                    if idx == end {
-                        break;
-                    }
-                    idx = (idx + 1) % ring.len();
-                }
-                sides.push(side);
-            }
-            let best = sides
-                .into_iter()
-                .min_by(|a, b| score_chain(a, pos, root_pt).total_cmp(&score_chain(b, pos, root_pt)))
-                .expect("4 sides");
-            Ok((best, false))
-        }
-        n => Err(format!(
-            "quad surface has {n} boundary loops (expected 1 or 2 for a regular quad grid); use mode='stripes'"
-        )),
-    }
-}
-
-fn build_quad_grid(surface: &Mesh, root_point: Option<[f64; 3]>) -> Result<QuadGrid, String> {
-    let CanonicalQuads { quads, pos, nrm } = canonical_quads(surface)?;
-    let mut edge_quads: BTreeMap<[usize; 2], Vec<(usize, usize)>> = BTreeMap::new();
-    let mut vert_quad_count = vec![0_usize; pos.len()];
-    for (qi, &q) in quads.iter().enumerate() {
-        for k in 0..4 {
-            vert_quad_count[q[k]] += 1;
-            let a = q[k];
-            let b = q[(k + 1) % 4];
-            let key = [a.min(b), a.max(b)];
-            let entry = edge_quads.entry(key).or_default();
-            entry.push((qi, k));
-            if entry.len() > 2 {
-                return Err("quad surface is non-manifold along an edge".into());
-            }
-        }
-    }
-
-    let loops = boundary_cycles(&edge_quads)?;
-    let (root_chain, periodic_u) = choose_root_boundary(loops, &vert_quad_count, &pos, root_point.map(DVec3::from))?;
-    let n_u = root_chain.len();
-    let n_strips = if periodic_u { n_u } else { n_u - 1 };
-    let mut visited_quads = vec![false; quads.len()];
-    let mut strip_rows: Vec<Vec<(usize, usize)>> = Vec::with_capacity(n_strips);
-
-    for s in 0..n_strips {
-        let mut u = root_chain[s];
-        let mut v = root_chain[(s + 1) % n_u];
-        let mut rows = vec![(u, v)];
-        let key = [u.min(v), u.max(v)];
-        let mut cur_q = edge_quads
-            .get(&key)
-            .and_then(|inc| (inc.len() == 1).then_some(inc[0].0))
-            .ok_or_else(|| "root boundary edge is not a boundary edge".to_owned())?;
-        loop {
-            if visited_quads[cur_q] {
-                return Err("quad strip walk encountered a cycle; use mode='stripes'".into());
-            }
-            visited_quads[cur_q] = true;
-            let (nu, nv) = opposite_edge(quads[cur_q], u, v)?;
-            rows.push((nu, nv));
-            let next_key = [nu.min(nv), nu.max(nv)];
-            let inc = &edge_quads[&next_key];
-            if inc.len() == 1 {
-                break;
-            }
-            cur_q = if inc[0].0 == cur_q { inc[1].0 } else { inc[0].0 };
-            u = nu;
-            v = nv;
-        }
-        strip_rows.push(rows);
-    }
-
-    if visited_quads.iter().any(|&v| !v) {
-        return Err("surface is not a single regular quad grid; use mode='stripes'".into());
-    }
-    let n_v = strip_rows[0].len();
-    if strip_rows.iter().any(|r| r.len() != n_v) {
-        return Err("quad strips have inconsistent row counts; use mode='stripes'".into());
-    }
-
-    // Verify adjacent strips agree along shared lateral seams at every row.
-    for r in 0..n_v {
-        for s in 0..n_strips {
-            if s + 1 < n_strips && strip_rows[s][r].1 != strip_rows[s + 1][r].0 {
-                return Err("quad strips have mismatched lateral seam vertices; use mode='stripes'".into());
-            }
-        }
-        if periodic_u && strip_rows[n_strips - 1][r].1 != strip_rows[0][r].0 {
-            return Err("periodic quad strips fail to close along seam; use mode='stripes'".into());
-        }
-    }
-
-    let mut grid = vec![vec![0_usize; n_u]; n_v];
-    for r in 0..n_v {
-        for s in 0..n_strips {
-            grid[r][s] = strip_rows[s][r].0;
-        }
-        if !periodic_u {
-            grid[r][n_u - 1] = strip_rows[n_strips - 1][r].1;
-        }
-    }
-
-    Ok(QuadGrid {
-        grid,
-        periodic_u,
-        pos,
-        nrm,
-    })
-}
-
-impl QuadGrid {
-    fn sample(&self, row: usize, u_param: f64) -> (DVec3, DVec3) {
-        let n_u = self.grid[0].len();
-        let (lo, hi, t) = if self.periodic_u {
-            #[allow(clippy::cast_precision_loss)]
-            let wrapped = u_param.rem_euclid(n_u as f64);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let lo = (wrapped.floor() as usize) % n_u;
-            (lo, (lo + 1) % n_u, wrapped - wrapped.floor())
-        } else {
-            #[allow(clippy::cast_precision_loss)]
-            let clamped = u_param.clamp(0.0, (n_u - 1) as f64);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let lo = (clamped.floor() as usize).min(n_u - 1);
-            #[allow(clippy::cast_precision_loss)]
-            let frac = clamped - (lo as f64);
-            (lo, (lo + 1).min(n_u - 1), frac)
-        };
-        let p = self.pos[self.grid[row][lo]].lerp(self.pos[self.grid[row][hi]], t);
-        let n = self.nrm[self.grid[row][lo]]
-            .lerp(self.nrm[self.grid[row][hi]], t)
-            .try_normalize()
-            .unwrap_or(self.nrm[self.grid[row][lo]]);
-        (p, n)
-    }
-}
-
-fn extract_quad_grid_curves(surface: &Mesh, spec: &GridCurvesSpec) -> Result<Vec<CurveChain>, String> {
-    let qgrid = build_quad_grid(surface, spec.root_point)?;
-    let n_v = qgrid.grid.len();
-    let n_u = qgrid.grid[0].len();
-    let n_strips = if qgrid.periodic_u { n_u } else { n_u - 1 };
-
-    let curve_params: Vec<f64> = match spec.count {
-        None => (0..n_u)
-            .map(|i| {
-                #[allow(clippy::cast_precision_loss)]
-                let val = i as f64;
-                val
-            })
-            .collect(),
-        Some(0) => return Err("count must be positive".into()),
-        Some(k) => (0..k)
-            .map(|i| {
-                #[allow(clippy::cast_precision_loss)]
-                if qgrid.periodic_u {
-                    (i as f64) * (n_u as f64) / (k as f64)
-                } else {
-                    ((i as f64) + 0.5) * ((n_u - 1) as f64) / (k as f64)
-                }
-            })
-            .collect(),
-    };
-
-    let n_curves = curve_params.len();
-    let mut curve_pts = vec![Vec::with_capacity(n_v); n_curves];
-    let mut curve_nrms = vec![Vec::with_capacity(n_v); n_curves];
-    for r in 0..n_v {
-        for (c, &u_p) in curve_params.iter().enumerate() {
-            let (p, n) = qgrid.sample(r, u_p);
-            curve_pts[c].push(p);
-            curve_nrms[c].push(n);
-        }
-    }
-
-    let mut curve_widths = vec![vec![0.0_f32; n_v]; n_curves];
-    for r in 0..n_v {
-        let row_span: f64 = (0..n_strips)
-            .map(|s| qgrid.pos[qgrid.grid[r][s]].distance(qgrid.pos[qgrid.grid[r][(s + 1) % n_u]]))
-            .sum();
-        for c in 0..n_curves {
-            let spacing = if n_curves == 1 {
-                row_span
-            } else if qgrid.periodic_u {
-                let prev = (c + n_curves - 1) % n_curves;
-                let next = (c + 1) % n_curves;
-                f64::midpoint(
-                    curve_pts[c][r].distance(curve_pts[prev][r]),
-                    curve_pts[c][r].distance(curve_pts[next][r]),
-                )
-            } else if c == 0 {
-                curve_pts[0][r].distance(curve_pts[1][r])
-            } else if c + 1 == n_curves {
-                curve_pts[c][r].distance(curve_pts[c - 1][r])
-            } else {
-                f64::midpoint(
-                    curve_pts[c][r].distance(curve_pts[c - 1][r]),
-                    curve_pts[c][r].distance(curve_pts[c + 1][r]),
-                )
-            };
-            curve_widths[c][r] = to_f32(spacing.max(1e-5) * spec.width_overlap);
-        }
-    }
-
-    let mut chains = Vec::with_capacity(n_curves);
-    for c in 0..n_curves {
-        let base = CurveChain {
-            points: std::mem::take(&mut curve_pts[c]),
-            widths: std::mem::take(&mut curve_widths[c]),
-            thicknesses: vec![to_f32(spec.thickness_m); n_v],
-            twists: vec![0.0_f32; n_v],
-            normals: std::mem::take(&mut curve_nrms[c]),
-        };
-        chains.push(match spec.steps {
-            Some(s) => resample_chain(&base, s),
-            None => base,
-        });
-    }
-    Ok(chains)
 }
 
 fn scalar_gradient_field(surface: &Mesh, pos: &[[f64; 3]], values: &[f64]) -> Result<Vec<[f64; 3]>, String> {
@@ -2130,7 +1742,7 @@ fn extract_stripe_curves(surface: &Mesh, spec: &GridCurvesSpec) -> Result<Vec<Cu
     let raw_lines = stripe_polylines_vertices(&pos, &surface.indices, &tangent_field, frequency)?;
     let signed_surface = SignedSurface::from_region(surface, None)?.surface;
     let width_val = to_f32(spacing * spec.width_overlap);
-    let thickness_val = to_f32(spec.thickness_m);
+    let thickness_val = to_f32(spacing * spec.width_overlap * spec.thickness);
 
     let mut chains = Vec::new();
     for line in raw_lines {
@@ -2170,6 +1782,7 @@ fn extract_stripe_curves(surface: &Mesh, spec: &GridCurvesSpec) -> Result<Vec<Cu
             thicknesses: vec![thickness_val; n_pts],
             twists: vec![0.0_f32; n_pts],
             normals,
+            ..CurveChain::default()
         };
         chains.push(match spec.steps {
             Some(s) => resample_chain(&base, s),
@@ -2183,14 +1796,23 @@ fn extract_stripe_curves(surface: &Mesh, spec: &GridCurvesSpec) -> Result<Vec<Cu
     Ok(chains)
 }
 
-/// Extracts editable directed edge-curve `Geometry` from a quad-grid surface (`mode="grid"`) or
-/// an arbitrary sculpted manifold surface (`mode="stripes"`).
-pub fn surface_grid_curves(surface: &Mesh, spec: &GridCurvesSpec) -> Result<(Mesh, GridCurvesReport), String> {
+/// Extracts editable directed edge-curve `Geometry`: strips of a quad-grid surface, or curves along the flow of any
+/// manifold surface.
+///
+/// Strips face away from `body`.
+pub fn surface_grid_curves(
+    surface: &Mesh,
+    spec: &GridCurvesSpec,
+    body: Option<&Mesh>,
+) -> Result<(Mesh, GridCurvesReport), String> {
     if !spec.width_overlap.is_finite() || spec.width_overlap <= 0.0 {
         return Err("width_overlap must be finite and positive".into());
     }
-    if !spec.thickness_m.is_finite() || spec.thickness_m <= 0.0 {
-        return Err("thickness_m must be finite and positive".into());
+    if !spec.thickness.is_finite() || spec.thickness <= 0.0 {
+        return Err("thickness must be finite and positive".into());
+    }
+    if !spec.lift_m.is_finite() || !spec.tilt_deg.is_finite() {
+        return Err("lift_m and tilt_deg must be finite".into());
     }
     if let Some(s) = spec.steps
         && s < 2
@@ -2203,14 +1825,17 @@ pub fn surface_grid_curves(surface: &Mesh, spec: &GridCurvesSpec) -> Result<(Mes
         return Err("root_point must be finite".into());
     }
 
-    let chains = match spec.mode.as_str() {
-        "grid" => extract_quad_grid_curves(surface, spec)?,
-        "stripes" => extract_stripe_curves(surface, spec)?,
-        other => {
-            return Err(format!(
-                "unknown surface_grid_curves mode {other:?}; expected 'grid' or 'stripes'"
-            ));
-        }
+    let layer = Layer {
+        steps: spec.steps.unwrap_or(DEFAULT_STRIP_STEPS),
+        width_overlap: spec.width_overlap,
+        thickness: spec.thickness,
+        lift_m: spec.lift_m,
+        tilt_deg: spec.tilt_deg,
+    };
+    let (chains, report) = match (&spec.strips, spec.count) {
+        (Some(named), _) => strips::cut(surface, spec.root_point, body, &Cut::Named(named), &layer)?,
+        (None, Some(count)) => strips::cut(surface, spec.root_point, body, &Cut::Equal(count), &layer)?,
+        (None, None) => (extract_stripe_curves(surface, spec)?, StripsReport::default()),
     };
 
     let mesh = build_curve_mesh(&chains)?;
@@ -2233,12 +1858,12 @@ pub fn surface_grid_curves(surface: &Mesh, spec: &GridCurvesSpec) -> Result<(Mes
     Ok((
         mesh,
         GridCurvesReport {
-            mode: spec.mode.clone(),
             curves: n_curves,
             points: total_pts,
             edges: total_edges,
             mean_length_m,
             mean_width_m,
+            cut: report,
         },
     ))
 }
@@ -2459,24 +2084,27 @@ mod tests {
     }
 
     #[test]
-    fn grid_curves_extracts_quad_grid_and_stripes_modes() {
+    fn grid_curves_extracts_strips_and_flow() {
         let sheet = quad_grid_sheet(4, 5);
         let grid_spec = GridCurvesSpec {
-            mode: "grid".into(),
+            strips: None,
             count: Some(4),
+            lift_m: 0.0,
+            tilt_deg: 8.0,
             steps: Some(6),
             root_point: Some([0.5, 1.0, 0.0]),
             width_overlap: 1.0,
-            thickness_m: 0.004,
+            thickness: 0.25,
             spacing_m: None,
             field_constraints: None,
             field: None,
         };
-        let (grid_curves, grid_report) = surface_grid_curves(&sheet, &grid_spec).expect("grid mode");
+        let (grid_curves, grid_report) = surface_grid_curves(&sheet, &grid_spec, None).expect("grid mode");
         assert_eq!(grid_report.curves, 4);
         assert_eq!(grid_report.points, 24);
         assert_eq!(grid_report.edges, 20);
-        assert!((grid_report.mean_length_m - 1.0).abs() < 1e-4);
+        // The sheet is 1 m long, and a strip starts 2 mm above it.
+        assert!((grid_report.mean_length_m - 1.002).abs() < 1e-4);
         assert!((grid_report.mean_width_m - 0.25).abs() < 1e-4);
         assert!(grid_curves.attributes.contains_key("curve_width"));
         assert!(grid_curves.attributes.contains_key("curve_thickness"));
@@ -2485,17 +2113,19 @@ mod tests {
 
         let dome = dome_mesh(12, 24, 0.15);
         let stripe_spec = GridCurvesSpec {
-            mode: "stripes".into(),
+            strips: None,
             count: None,
+            lift_m: 0.0,
+            tilt_deg: 8.0,
             steps: Some(8),
             root_point: Some([0.0, 0.15, 0.0]),
             width_overlap: 1.0,
-            thickness_m: 0.004,
+            thickness: 0.25,
             spacing_m: Some(0.05),
             field_constraints: None,
             field: None,
         };
-        let (stripe_curves, stripe_report) = surface_grid_curves(&dome, &stripe_spec).expect("stripes mode");
+        let (stripe_curves, stripe_report) = surface_grid_curves(&dome, &stripe_spec, None).expect("stripes mode");
         assert!(stripe_report.curves >= 2, "got {} stripe curves", stripe_report.curves);
         assert!(stripe_curves.attributes.contains_key("curve_normal"));
     }

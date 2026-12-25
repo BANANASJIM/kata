@@ -1,9 +1,11 @@
 """Curve queries, surface construction and subdivision cages."""
 
+import itertools
 import math
+import operator
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Any, Literal, Required, TypedDict
+from typing import Any, Literal, Required, SupportsIndex, TypedDict, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -24,6 +26,8 @@ _LOOSE_EDGES = 6
 _MISSED = 2.0
 _MET = 0.15
 _DRAWN_GROUPS = 1 << 16
+_MIN_SECTIONS = 2
+_TILT_DEG = 8.0
 
 
 @query(id="curve_fit")
@@ -706,7 +710,38 @@ def surface_loft_grid(  # noqa: PLR0913
     )
 
 
+def _curves(curves: Mapping[str, Any]) -> dict[str, Any]:
+    """Name the points of curves that are given as plain points."""
+    return {
+        name: curve
+        if isinstance(curve, Mapping)
+        else {"order": [str(i) for i in range(len(curve))], "controls": {str(i): p for i, p in enumerate(curve)}}
+        for name, curve in curves.items()
+    }
+
+
+def _whole(value: Any, name: str) -> int | None:
+    """Return `value` as an int if it is a whole number of any type, and None for lists and mappings."""
+    if isinstance(value, (Mapping, Iterable)):
+        return None
+    if isinstance(value, bool) or not isinstance(value, SupportsIndex) or operator.index(value) < 1:
+        message = f"{name} takes a whole number from 1 or a collection, not {value!r}"
+        raise ValueError(message)
+    return operator.index(value)
+
+
+def _stations(spans: Sequence[float] | int, lines: Iterable[float], name: str, *, closed: bool) -> Sequence[float]:
+    """Cut the stretch between neighboring lines into `spans` equal parts, so that every line gets a station."""
+    count = _whole(spans, name)
+    if count is None:
+        return cast("Sequence[float]", spans)
+    knots = sorted({0.0, 1.0, *lines})
+    cut = [a + (b - a) * k / count for a, b in itertools.pairwise(knots) for k in range(count)]
+    return cut if closed else [*cut, 1.0]
+
+
 def _patch(**fields: Any) -> tuple[Geometry, dict[str, Any]]:
+    fields["curves"] = _curves(fields["curves"])
     mesh, report = native.surface_patch({key: value for key, value in fields.items() if value is not None})
     return packing.to_geometry(mesh), report
 
@@ -714,10 +749,10 @@ def _patch(**fields: Any) -> tuple[Geometry, dict[str, Any]]:
 @register(id="surface_loft")
 def surface_loft(  # noqa: PLR0913
     curves: Mapping[str, Any],
-    sections: Mapping[str, float],
+    sections: Mapping[str, float] | Sequence[str],
     *,
-    columns: Sequence[float],
-    rows: Sequence[float],
+    columns: Sequence[float] | int,
+    rows: Sequence[float] | int,
     guides: Mapping[str, float] | None = None,
     ruled: bool = False,
     alignment: Mapping[str, Any] | None = None,
@@ -728,24 +763,36 @@ def surface_loft(  # noqa: PLR0913
 
     For any body drawn by its sections, such as a tongue, a tooth or a row of teeth, a horn, a sleeve or a skirt.
 
-    Both axes run from 0 to 1, omitting 1 on closed axes. Open longitudinal guides work with both
-    open and closed sections (periodic C2 Gordon blending across the u seam on closed sections).
+    A curve is a list of points, or a mapping with named points. A list of section names spaces them evenly. Both axes
+    run from 0 to 1, omitting 1 on closed axes. An integer for `rows` or `columns` cuts the stretch between neighboring
+    sections or guides into that many parts, which puts every named line on the grid. Open longitudinal guides work with
+    both open and closed sections (periodic C2 Gordon blending across the u seam on closed sections).
     Grid edges lying along each section (at matching `rows` stations) and each guide (at matching
     `columns` stations) are tagged as `edge["region/<name>"]` and preserved through `subd_evaluate`.
+    `surface_grid_curves` cuts strips by these lines. It reads their order and direction from `point["surface_place"]`:
+    along open sections, or from the first closed one to the last.
     Use ruled=True for linear interpolation. Alignment maps curve names to reverse, phase or marks.
     Fairness takes strength, max_error_m and optional borders to keep. The report includes limit
-    errors and cage crossings.
+    errors and cage crossings. `report["warnings"]` names lines that the grid misses, and sections whose points run the
+    other way than their neighbors'.
 
-    >>> def line(y):
-    ...     return {"order":["a","b"], "controls":{"a":[0,y,0], "b":[1,y,0]}, "linear":True}
-    >>> cage, report = surface_loft({"a":line(0),"b":line(1)}, {"a":0,"b":1}, columns=[0,1], rows=[0,1])
+    >>> lines = {"a": [[0, 0, 0], [1, 0, 0]], "b": [[0, 1, 0], [1, 1, 0]]}
+    >>> cage, report = surface_loft(lines, ["a", "b"], columns=2, rows=1)
+    >>> report["shape"]
+    [2, 3]
     """
+    if len(sections) < _MIN_SECTIONS:
+        message = f"a loft needs at least {_MIN_SECTIONS} sections, not {len(sections)}"
+        raise ValueError(message)
+    if not isinstance(sections, Mapping):
+        sections = {name: i / (len(sections) - 1) for i, name in enumerate(sections)}
+    closed = any(isinstance(curve := curves.get(name), Mapping) and curve.get("closed", False) for name in sections)
     return _patch(
         kind="loft",
         curves=curves,
         sections=sections,
-        columns=columns,
-        rows=rows,
+        columns=_stations(columns, (guides or {}).values(), "columns", closed=closed),
+        rows=_stations(rows, sections.values(), "rows", closed=False),
         guides=guides,
         ruled=ruled,
         alignment=alignment,
@@ -1367,46 +1414,116 @@ def surface_trace_guides(  # noqa: PLR0913
     return traced, report
 
 
-@register(id="surface_grid_curves")
+LinePlace = float | str | Sequence[str | float]
+
+
+class StripSpec(TypedDict, total=False):
+    """One strip of a surface, for `surface.surface_grid_curves`. A place is a line's number, its name, or both parts of
+    `[name, offset]`."""
+
+    across: Required[Sequence[LinePlace]]
+    tip: Sequence[LinePlace]
+    curl_deg: float | Sequence[float]
+    bend_from: float
+    root: float
+    lift_m: float
+
+
+@register(id="surface_grid_curves", live=("surface", "body"))
 def surface_grid_curves(  # noqa: PLR0913
     surface: Geometry,
     *,
-    mode: Literal["grid", "stripes"] = "grid",
-    count: int | None = None,
+    strips: Mapping[str, StripSpec] | int | None = None,
+    body: Geometry | None = None,
+    lift_m: float = 0.0,
+    tilt_deg: float = _TILT_DEG,
+    thickness: float = 0.25,
+    width_overlap: float = 1.0,
     steps: int | None = None,
     root_point: Sequence[float] | None = None,
-    width_overlap: float = 1.0,
-    thickness_m: float = 0.005,
     spacing_m: float | None = None,
     field_constraints: Sequence[tuple[ArrayLike, ArrayLike]] | None = None,
     field: ArrayLike | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Extract editable directed edge-curve `Geometry` from a quad-grid or sculpted manifold surface shell.
+    """Cut a surface into strips, given as directed edge curves for `hair.hair_cards` and the `curve` algorithms.
 
-    In `mode="grid"`, traces meridian quad chains from the open boundary nearest `root_point` (or highest
-    `+Y`) and computes per-station `curve_width` from local lateral spacing times `width_overlap`.
-    In `mode="stripes"`, solves a tangent field and extracts evenly spaced flow-aligned polylines via
-    Stripe Patterns oriented root to tip. Outputs `whole["deliver"] == False` with standard curve columns.
+    Say which part of the surface each strip covers and where its tip lands. It then lies on the surface, faces out,
+    takes its width from the surface and bends more towards its tip. Change the surface and every strip follows. This
+    works for locks of hair as for pleats and ribbons. The keys of a strip:
 
-    >>> from kata.algorithms.surface import subd_cage
-    >>> sheet = subd_cage([[[x * 0.1, (2 - y) * 0.1, 0.0] for x in range(3)] for y in range(3)])
-    >>> curves, report = surface_grid_curves(sheet, mode="grid", count=3, steps=4)
-    >>> report["curves"], curves.whole["deliver"]
-    (3, False)
+    - `across`: from which line to which it covers the surface, e.g. `[["ear", 0.25], "back"]` or `[2.25, 3]`.
+    - `tip`: the line and the length its tip lands on, e.g. `["back", 0.9]`. Default: straight down to 1.
+    - `curl_deg`: how far its lower end turns away from the surface. Negative curls it in. Its length stays. A list of
+      angles is reached one after the other: `[50, -20]` flicks out and comes back in.
+    - `bend_from`: the share of its length above which it runs straight. Below, it bends to its tip and curls, so a late
+      start gives a hook. By default it bends sideways from the root on and curls from 0.4.
+    - `root`: the length it starts at. Default: 2 mm past the root edge, which closes a parting. A strip that starts
+      further down comes out from under its neighbors.
+    - `lift_m`: its distance from the surface, on top of the layer's.
+
+    Lines are the named lines of the surface, such as the sections of `surface_loft`. Give a line by its name, by its
+    name and an offset towards the next one (`["ear", 0.5]` lies halfway), or by its number from 0. Numbers shift when a
+    line is added in between, names do not. An offset counts lines, so keep it below 1, or it shifts as well. Renaming a
+    line and the strips that name it is one edit, `c.changed(c.recipe.revise(...).revise(...))`: a single `c.revise` of
+    either step fails. `report["lines"]` lists them in order: that of the sections, or on a surface
+    not made by a loft from left to right as seen from outside with the root edge on top. The borders of a surface
+    without named lines are 0 and 1. Around a closed surface the count goes on past the seam.
+
+    Lengths run from 0 at the root edge to 1 at the far one, and on beyond it. A lofted surface has its root edge at
+    the first points of its open sections, or at its first closed one. On other surfaces it is the highest edge.
+    `root_point` picks the edge nearest to it instead. `strips=8` cuts eight equal strips. The surface must be a quad
+    grid.
+
+    Strips face away from `body`, the head or figure that wears them. A surface that wraps round a middle of its own,
+    such as a pony tail, faces away from that, with or without `body`. Without `body`, others face the side to which
+    they bend across their lines, and for one that is flat that way a warning asks for `body`.
+
+    `lift_m` moves the whole layer off the surface, negative inwards, growing from 0 at the root edge. Strips that
+    overlap lean by `tilt_deg` like roof tiles: those nearer the middle of the surface lie on top, mirrored on both
+    sides. A negative angle puts them below. `thickness` is the height of a strip as a share of its width.
+
+    `report["warnings"]` names strips that are too narrow or turn over. `report["strips"]` has their sizes. The curves
+    come in the order in which they lie side by side.
+
+    Without `strips`, curves follow the flow of any manifold surface, `spacing_m` apart. The flow leads away from
+    `root_point`, or from the highest point, unless `field_constraints` or `field` give its direction.
+
+    >>> from kata.algorithms.surface import surface_loft
+    >>> lines = {name: [[x, 1, z], [x, 0, z]] for name, x, z in (("ear", 0, 0), ("mid", 0.4, 0.2), ("end", 1, 0))}
+    >>> shell, _ = surface_loft(lines, list(lines), columns=8, rows=4)
+    >>> strips = {"lock": {"across": ["ear", ["mid", 0.2]], "tip": [["mid", -0.2], 0.9]}}
+    >>> curves, report = surface_grid_curves(shell, strips=strips)
+    >>> report["lines"], round(report["strips"]["lock"]["width_m"], 2), report["warnings"]
+    (['ear', 'mid', 'end'], 0.57, [])
     """
+    if strips is None:
+        idle = {"body": body is not None, "lift_m": lift_m != 0, "tilt_deg": tilt_deg != _TILT_DEG}
+    else:
+        idle = {
+            "spacing_m": spacing_m is not None,
+            "field_constraints": field_constraints is not None,
+            "field": field is not None,
+        }
+    if given := [name for name, is_given in idle.items() if is_given]:
+        message = f"{', '.join(given)}: no effect {'without' if strips is None else 'with'} `strips`; leave it out"
+        raise ValueError(message)
+    count = None if strips is None else _whole(strips, "strips")
     spec: dict[str, Any] = {
-        "mode": mode,
+        "strips": strips if count is None else None,
         "count": count,
         "steps": steps,
+        "lift_m": lift_m,
+        "tilt_deg": tilt_deg,
         "root_point": None if root_point is None else list(root_point),
         "width_overlap": width_overlap,
-        "thickness_m": thickness_m,
+        "thickness": thickness,
         "spacing_m": spacing_m,
         "field_constraints": field_constraints,
         "field": field,
     }
-    packed = packing.surface(surface) if mode == "stripes" else packing.from_geometry(surface)
-    mesh, report = native.surface_grid_curves(packed, spec)
+    packed = packing.surface(surface) if strips is None else packing.from_geometry(surface)
+    skin = None if body is None else packing.surface(body)
+    mesh, report = native.surface_grid_curves(packed, spec, body=skin)
     return packing.to_geometry(mesh, {"deliver": False}), report
 
 
@@ -1455,7 +1572,7 @@ def extract_strands(  # noqa: PLR0913
     - Tier 2 (geodesic / spectral): uses anchor-surface `heat_distance` on manifold components or falls back
       to `tufted_fiedler` on non-manifold components (or when `surface` is omitted) with persistence pruning.
     - Open-sheet fallback: wide open sheets whose width-to-length ratio exceeds `max_aspect_ratio` are emitted
-      into `fallback_shell` (tagged by `region/component_<id>`) for downstream `surface_grid_curves(mode="stripes")`.
+      into `fallback_shell` (tagged by `region/component_<id>`) for `surface_grid_curves`.
 
     Returns `({"curves": Geometry, "fallback_shell": Geometry}, report)` where both outputs carry
     `whole["deliver"] == False` and `curves` populates `edge["point"]`, `curve_width`, `curve_thickness`,

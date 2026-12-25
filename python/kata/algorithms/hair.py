@@ -19,7 +19,7 @@ _VEC3_DIM = 3
 _NORM_EPS = 1e-9
 _AXIS_DOT_LIMIT = 0.9
 _DEFAULT_WIDTH_M = 0.02
-_DEFAULT_THICKNESS_M = 0.005
+_THICKNESS_OF_WIDTH = 0.25
 _GUIDE_SPEC_KEYS = frozenset({"points", "parent", "branch_at", "width", "thickness", "twist", "normal"})
 
 
@@ -323,9 +323,11 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
     """Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks.
 
     Each named guide specifies `points` (at least 2 for roots, or 1+ when branching from `parent` at
-    `branch_at`), optional `width`, `thickness`, `twist` (degrees), and `normal` (outward reference
-    normal). Outputs standard `curve_width`, `curve_thickness`, `curve_twist`, `curve_normal`,
-    `edge["region/<name>"]`, and `whole["deliver"] == False`.
+    `branch_at`), optional `width`, `thickness` (default a quarter of the width), `twist` (degrees), and `normal`
+    (outward reference normal). A few points and one width are enough for `hair_cards`: it runs a smooth curve through
+    the points and narrows the lock to its tip. For locks that lie on a shape, use `surface.surface_grid_curves`.
+    Outputs standard `curve_width`, `curve_thickness`, `curve_twist`, `curve_normal`, `edge["region/<name>"]`, and
+    `whole["deliver"] == False`.
 
     >>> g = hair_guides(guides={"bang": {"points": [[0, 1, 0], [0, 0, 0]], "width": 0.04}})
     >>> g.edge["point"].tolist(), g.whole["deliver"], bool(g.edge["region/bang"].all())
@@ -355,10 +357,10 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
         new_ids = list(range(offset, offset + len(pts)))
         positions.append(pts)
         point_ids.extend(_stable_guide_point_id(name, sample_idx) for sample_idx in range(len(pts)))
-        widths.append(_broadcast_scalar_column(spec.get("width", _DEFAULT_WIDTH_M), len(pts), f"{name}.width"))
-        thicknesses.append(
-            _broadcast_scalar_column(spec.get("thickness", _DEFAULT_THICKNESS_M), len(pts), f"{name}.thickness")
-        )
+        width = _broadcast_scalar_column(spec.get("width", _DEFAULT_WIDTH_M), len(pts), f"{name}.width")
+        thickness = spec.get("thickness", width * _THICKNESS_OF_WIDTH)
+        widths.append(width)
+        thicknesses.append(_broadcast_scalar_column(thickness, len(pts), f"{name}.thickness"))
         twists.append(_broadcast_scalar_column(spec.get("twist", 0.0), len(pts), f"{name}.twist"))
         if is_root:
             normals.append(_broadcast_normals(spec.get("normal"), pts))
@@ -406,14 +408,16 @@ def _pack_curves(curves: Geometry) -> dict[str, Any]:
     return packing.from_geometry(curves)
 
 
-@register(id="hair_cards", live=("guides",))
+@register(id="hair_cards", live=("guides", "body"))
 def hair_cards(  # noqa: PLR0913
     guides: Geometry,
     *,
+    body: Geometry | None = None,
     section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
     tip: Literal["welded_point", "quad_chisel", "blunt_cap"] = "welded_point",
-    width_scale: float = 1.0,
-    thickness_scale: float = 1.0,
+    tip_width: float | None = None,
+    taper_from: float | None = None,
+    max_turn_deg: float | None = 10.0,
     root_thickness_floor: float = 0.01,
     uv_pad: float = 0.005,
     uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
@@ -426,6 +430,18 @@ def hair_cards(  # noqa: PLR0913
     custom_closed: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV.
+
+    A card runs along a smooth curve through the guide points. It gets more rings where the curve turns by more than
+    `max_turn_deg` from one to the next, down to a twentieth of its width apart. `max_turn_deg=None` sweeps straight
+    from point to point. `curve_width` and `curve_thickness` are the width and height of the finished card.
+
+    A strand with one width, or cut from a surface with `surface.surface_grid_curves`, narrows from `taper_from` of its
+    length (default 0.5) until `tip_width` of its width is left at the tip: by default nothing, or all of it with
+    `tip="blunt_cap"`. Widths that were given point by point are kept, unless `tip_width` or `taper_from` is given.
+
+    `report["warnings"]` names strands that fold over themselves, strands that bend too tightly for their width to get
+    the rings `max_turn_deg` asks for and, given a `body`, strands whose middle runs under its skin below the
+    root. Strands that cross each other are not listed: layered hair does that.
 
     Honors per-point `curve_normal` projected onto each vertex's tangent plane (falling back to Bishop RMF
     only when absent or collinear). Supports closed 6-8-vert curved-flank anime cross-sections (`"crescent"`,
@@ -454,7 +470,7 @@ def hair_cards(  # noqa: PLR0913
     with `release_len_m`, `stitch_span_m`, `max_fold_deg` and `max_normal_step_m`.
 
     >>> from kata.algorithms.hair import hair_guides
-    >>> g = hair_guides(guides={"bang": {"points": [[0, 1, 0], [0, 0.5, 0], [0, 0, 0]], "width": 0.04}})
+    >>> g = hair_guides(guides={"bang": {"points": [[0, 0.2, 0], [0.01, 0.1, 0.02], [0, 0, 0]], "width": 0.03}})
     >>> cards, report = hair_cards(g, section="crescent", tip="welded_point")
     >>> report["strands"], {"uv", "uv1", "tangent", "flow"} <= cards.corner.keys()
     (1, True)
@@ -466,8 +482,9 @@ def hair_cards(  # noqa: PLR0913
         "custom_section": None if custom_section is None else [[float(p[0]), float(p[1])] for p in custom_section],
         "custom_closed": custom_closed,
         "tip": tip,
-        "width_scale": width_scale,
-        "thickness_scale": thickness_scale,
+        "tip_width": tip_width,
+        "taper_from": taper_from,
+        "max_turn_deg": max_turn_deg,
         "root_thickness_floor": root_thickness_floor,
         "uv_pad": uv_pad,
         "uv_layout": uv_layout,
@@ -476,7 +493,8 @@ def hair_cards(  # noqa: PLR0913
         "cap_roots": cap_roots,
         **_release_spec(release_aspect, release_rings),
     }
-    mesh, report = native.hair_cards(_pack_curves(guides), spec)
+    skin = None if body is None else packing.surface(body)
+    mesh, report = native.hair_cards(_pack_curves(guides), spec, body=skin)
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 
@@ -492,8 +510,9 @@ def hair_canopy(  # noqa: PLR0913
     seam_depth_m: float | None = None,
     section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
     tip: Literal["welded_point", "quad_chisel", "blunt_cap"] = "welded_point",
-    width_scale: float = 1.0,
-    thickness_scale: float = 1.0,
+    tip_width: float | None = None,
+    taper_from: float | None = None,
+    max_turn_deg: float | None = 10.0,
     root_thickness_floor: float = 0.01,
     uv_pad: float = 0.005,
     uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
@@ -527,6 +546,8 @@ def hair_canopy(  # noqa: PLR0913
     `wrap=True` to close a 360-degree crown ring. Emits the full `hair_cards` attribute contract (`uv`, zero-overlap
     `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `curve_index`, `region/outer`, `region/inner`, discrete
     curve integer attributes, `morph/*`, and `whole["materials"]`).
+
+    `tip_width`, `taper_from` and `max_turn_deg` work as in `hair_cards`; no lock narrows above its `split_u`.
 
     `report["diagnostics"]` and `report["forks"]` hold the raw measurements that `hair_cards` describes.
     `report["seams"]` has one record per welded seam, in per-seam `flute_depth` order, with `split_u`,
@@ -578,8 +599,9 @@ def hair_canopy(  # noqa: PLR0913
         "custom_section": None if custom_section is None else [[float(p[0]), float(p[1])] for p in custom_section],
         "custom_closed": custom_closed,
         "tip": tip,
-        "width_scale": width_scale,
-        "thickness_scale": thickness_scale,
+        "tip_width": tip_width,
+        "taper_from": taper_from,
+        "max_turn_deg": max_turn_deg,
         "root_thickness_floor": root_thickness_floor,
         "uv_pad": uv_pad,
         "uv_layout": uv_layout,

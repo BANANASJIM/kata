@@ -8,12 +8,14 @@ mod blend;
 mod canopy;
 mod cards;
 mod diag;
+mod findings;
 mod fork;
 mod report;
 mod sheet;
 mod spec;
 mod station;
 mod sweep;
+mod taper;
 mod uv;
 
 pub use canopy::canopy;

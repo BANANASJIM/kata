@@ -48,8 +48,8 @@ pub fn rotated_frame(frame: RmfFrame, twist_deg: f32) -> (DVec3, DVec3, DVec3) {
 }
 
 fn half_dims(ctx: &SweepContext<'_>, width: f64, thickness: f64, u: f64) -> (f64, f64) {
-    let hw = (0.5 * width * ctx.spec.width_scale).max(1e-4);
-    let raw_hth = 0.5 * thickness * ctx.spec.thickness_scale;
+    let hw = (0.5 * width).max(1e-4);
+    let raw_hth = 0.5 * thickness;
     // Root thickness floor tapers linearly from full floor at root (u = 0) to 0 at tip (u = 1) so roots keep
     // solid volume while tips taper cleanly without a blunt thickness shelf.
     let root_floor = hw * ctx.spec.root_thickness_floor * (1.0 - u.clamp(0.0, 1.0));

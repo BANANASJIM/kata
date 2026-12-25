@@ -323,24 +323,24 @@ def test_surface_trace_guides_pole_and_part_line_flush_tangent_launch() -> None:
     assert float(right_curves.point["position"][:, 0].min()) < -0.08
 
 
-def test_surface_grid_curves_grid_periodic_and_stripes_modes() -> None:
+def test_surface_grid_curves_strips_periodic_and_flow() -> None:
     # 1. Open quad sheet.
     sheet = surface.subd_cage([[[x * 0.1, (4 - y) * 0.1, 0.0] for x in range(5)] for y in range(5)])
     grid_curves, grid_report = surface.surface_grid_curves(
         sheet,
-        mode="grid",
-        count=4,
+        strips=4,
         steps=6,
         root_point=[0.2, 0.4, 0.0],
         width_overlap=1.1,
-        thickness_m=0.004,
+        thickness=0.04,
     )
     _assert_standard_curve_ir(grid_curves)
-    assert grid_report["mode"] == "grid"
+    np.testing.assert_allclose(grid_curves.point["curve_thickness"], 0.04 * grid_curves.point["curve_width"])
     assert grid_report["curves"] == 4
     assert grid_report["points"] == 24
     assert grid_report["edges"] == 20
-    assert grid_report["mean_length_m"] == pytest.approx(0.4, abs=1e-4)
+    # A strip starts 2 mm above the root edge.
+    assert grid_report["mean_length_m"] == pytest.approx(0.402, abs=1e-4)
     assert grid_report["mean_width_m"] == pytest.approx(0.1 * 1.1, abs=1e-4)
     # Verify directed root -> tip orientation (highest Y -> lowest Y).
     edges = grid_curves.edge["point"]
@@ -358,30 +358,28 @@ def test_surface_grid_curves_grid_periodic_and_stripes_modes() -> None:
             ring.append([0.1 * math.cos(phi), y, 0.1 * math.sin(phi)])
         rows.append(ring)
     cyl = surface.subd_cage(rows, closed=True)
-    cyl_curves, cyl_report = surface.surface_grid_curves(cyl, mode="grid", count=6, steps=5)
+    cyl_curves, cyl_report = surface.surface_grid_curves(cyl, strips=6, steps=5)
     _assert_standard_curve_ir(cyl_curves)
     assert cyl_report["curves"] == 6
     assert cyl_report["points"] == 30
 
-    # 3. Arbitrary sculpted dome with mode="stripes".
+    # 3. Arbitrary sculpted dome without strips.
     dome = _dome_geometry(rings=12, sectors=24, radius=0.15)
     stripe_curves, stripe_report = surface.surface_grid_curves(
         dome,
-        mode="stripes",
         spacing_m=0.045,
         steps=8,
         root_point=[0.0, 0.15, 0.0],
         width_overlap=1.05,
-        thickness_m=0.003,
+        thickness=0.1,
     )
     _assert_standard_curve_ir(stripe_curves)
-    assert stripe_report["mode"] == "stripes"
     assert stripe_report["curves"] >= 2
     assert stripe_report["mean_width_m"] == pytest.approx(0.045 * 1.05, abs=1e-4)
 
-    # Non-manifold rejection on stripes mode.
+    # Non-manifold rejection.
     with pytest.raises(ValueError, match=r"manifold|non-manifold|edge"):
-        surface.surface_grid_curves(_non_manifold_fin(), mode="stripes", spacing_m=0.1)
+        surface.surface_grid_curves(_non_manifold_fin(), spacing_m=0.1)
 
 
 def test_live_volume_shell_connect_bind_and_follow_on_curve_ir(tmp_path: Path) -> None:
@@ -390,7 +388,7 @@ def test_live_volume_shell_connect_bind_and_follow_on_curve_ir(tmp_path: Path) -
     char = (
         kata.Character(kata.Library(tmp_path))
         .apply(surface.subd_cage, "shell", rows=rows)
-        .apply(surface.surface_grid_curves, "guides", surface=kata.At("shell"), mode="grid", count=3, steps=4)
+        .apply(surface.surface_grid_curves, "guides", surface=kata.At("shell"), strips=3, steps=4)
         .apply(connect.bind, "bind_guides", driven=kata.At("guides"), shell=kata.At("shell"))
         .apply(
             connect.follow,
@@ -431,7 +429,7 @@ def test_live_volume_shell_connect_bind_and_follow_on_curve_ir(tmp_path: Path) -
 
 def test_live_volume_cage_deform_curve_normal_and_transport_none(tmp_path: Path) -> None:
     sheet = surface.subd_cage([[[x * 0.1, (3 - y) * 0.1, 0.0] for x in range(4)] for y in range(4)])
-    curves, _ = surface.surface_grid_curves(sheet, mode="grid", count=3, steps=4)
+    curves, _ = surface.surface_grid_curves(sheet, strips=3, steps=4)
     _assert_standard_curve_ir(curves)
     cage, vol = _enclosing_tet_cage(curves)
 
@@ -509,7 +507,7 @@ def test_live_volume_cage_deform_curve_normal_and_transport_none(tmp_path: Path)
 
 def test_curve_normal_transforms_and_mirrors_cleanly() -> None:
     sheet = surface.subd_cage([[[x * 0.1 + 0.1, (2 - y) * 0.1, 0.0] for x in range(3)] for y in range(3)])
-    curves, _ = surface.surface_grid_curves(sheet, mode="grid", count=2, steps=3)
+    curves, _ = surface.surface_grid_curves(sheet, strips=2, steps=3)
     # Give curve_normal an asymmetric direction and non-zero curve_twist to verify rotation and reflection.
     n_pts = len(curves.point["id"])
     asym = np.tile(np.array([[0.6, 0.0, 0.8]], dtype=np.float32), (n_pts, 1))
@@ -595,7 +593,7 @@ def _with_uv_seams(dome: Geometry, *, multi_island: bool = False) -> Geometry:
     return dome.replace(corner={"uv": uvs})
 
 
-def test_surface_grid_curves_stripes_uv_seamed_and_multi_island() -> None:
+def test_surface_grid_curves_flow_uv_seamed_and_multi_island() -> None:
     dome = _dome_geometry(rings=12, sectors=24, radius=0.15)
     for multi_island in (False, True):
         seamed = _with_uv_seams(dome, multi_island=multi_island)
@@ -606,7 +604,6 @@ def test_surface_grid_curves_stripes_uv_seamed_and_multi_island() -> None:
         field = surface.vector_heat_field(seamed, [([0.05, 0.14, 0.0], [1.0, -0.35, 0.0])])
         curves_f, rep_f = surface.surface_grid_curves(
             seamed,
-            mode="stripes",
             field=field,
             spacing_m=0.045,
             steps=8,
@@ -617,7 +614,6 @@ def test_surface_grid_curves_stripes_uv_seamed_and_multi_island() -> None:
         # 2. Default radial mode operates on the welded manifold surface without UV-island splitting.
         curves_r, rep_r = surface.surface_grid_curves(
             seamed,
-            mode="stripes",
             spacing_m=0.045,
             steps=8,
             root_point=[0.0, 0.15, 0.0],
@@ -658,7 +654,7 @@ def test_adversarial_bowtie_and_cage_deform_edge_cases() -> None:
 
     # 2. cage_deform with inverted/degenerate tets and fractional weights on curve_normal.
     sheet = surface.subd_cage([[[x * 0.1, (2 - y) * 0.1, 0.0] for x in range(3)] for y in range(3)])
-    curves, _ = surface.surface_grid_curves(sheet, mode="grid", count=2, steps=3)
+    curves, _ = surface.surface_grid_curves(sheet, strips=2, steps=3)
     cage, vol = _enclosing_tet_cage(curves)
     binding, _ = deform.cage_bind(curves, cage, volume=vol)
 
@@ -723,10 +719,10 @@ def test_adversarial_isolines_and_grid_rejections() -> None:
     np.testing.assert_allclose(loop_pts[0], loop_pts[-1], atol=1e-6)
     np.testing.assert_allclose(loop_pts[:, 1], 0.08, atol=1e-4)
 
-    # 4. surface_grid_curves(mode="grid") rejects non-quad, closed-manifold, irregular-boundary,
+    # 4. surface_grid_curves with strips rejects non-quad, closed-manifold, irregular-boundary,
     # and irregular-valence lateral-seam-mismatched quad meshes.
     with pytest.raises(ValueError, match="quad"):
-        surface.surface_grid_curves(dome, mode="grid", count=4, steps=4)
+        surface.surface_grid_curves(dome, strips=4, steps=4)
 
     # Closed quad cube (6 quads, 0 boundary edges).
     cube_pts = [
@@ -749,7 +745,7 @@ def test_adversarial_isolines_and_grid_rejections() -> None:
     ]
     cube = Geometry.polygons(cube_pts, cube_quads, 4)
     with pytest.raises(ValueError, match="boundary"):
-        surface.surface_grid_curves(cube, mode="grid", count=4, steps=4)
+        surface.surface_grid_curves(cube, strips=4, steps=4)
 
     # L-shaped quad sheet (3 quads in an L: 6 boundary corners instead of 4).
     l_pts = [
@@ -765,7 +761,7 @@ def test_adversarial_isolines_and_grid_rejections() -> None:
     l_quads = [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6]]
     l_sheet = Geometry.polygons(l_pts, l_quads, 4)
     with pytest.raises(ValueError, match=r"stripes|rectangular|grid|row"):
-        surface.surface_grid_curves(l_sheet, mode="grid", count=2, steps=3)
+        surface.surface_grid_curves(l_sheet, strips=2, steps=3)
 
     # Irregular-valence quad sheet: two adjacent 2-row strips sharing top edge but splitting
     # into separate lateral seam vertices at row 1/2 (matching row counts, broken lateral seam).
@@ -790,7 +786,7 @@ def test_adversarial_isolines_and_grid_rejections() -> None:
     ]
     split_sheet = Geometry.polygons(split_pts, split_quads, 4)
     with pytest.raises(ValueError, match=r"stripes|lateral seam|boundary|grid"):
-        surface.surface_grid_curves(split_sheet, mode="grid", count=2, steps=3)
+        surface.surface_grid_curves(split_sheet, strips=2, steps=3)
 
 
 def test_vector_heat_field_parting_to_surface_trace_guides_never_crosses_barrier(tmp_path: Path) -> None:
@@ -939,17 +935,15 @@ def test_deterministic_stripes_flat_patch_vector_heat_multicomponent_distance_an
     np.testing.assert_allclose(vf[:, 1], 0.0, atol=1e-5)
     np.testing.assert_allclose(vf[:, 2], 0.0, atol=1e-5)
 
-    # 2. surface_grid_curves(mode="stripes") must be bit-exact deterministic across repeated calls.
+    # 2. surface_grid_curves must be bit-exact deterministic across repeated calls.
     dome = _dome_geometry(rings=10, sectors=20, radius=0.15)
     s1, r1 = surface.surface_grid_curves(
         dome,
-        mode="stripes",
         spacing_m=0.05,
         field_constraints=[([0.05, 0.14, 0.0], [1.0, -0.3, 0.0])],
     )
     s2, r2 = surface.surface_grid_curves(
         dome,
-        mode="stripes",
         spacing_m=0.05,
         field_constraints=[([0.05, 0.14, 0.0], [1.0, -0.3, 0.0])],
     )

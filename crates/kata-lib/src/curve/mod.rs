@@ -20,6 +20,8 @@ use kata_model::{Attribute, Carry, Level, Mesh, Morph, SkinRows, Values, bare_na
 
 pub const DEFAULT_CURVE_WIDTH: f32 = 0.02;
 pub const DEFAULT_CURVE_THICKNESS: f32 = 0.005;
+/// Point column that is 1 where `curve_width` is the full width of a strand that is still to narrow towards its tip.
+pub const UNTAPERED: &str = "curve_untapered";
 pub const MAX_CURVATURE_AMP: f64 = 0.85;
 const MIN_EDGE_LEN: f64 = 1e-9;
 
