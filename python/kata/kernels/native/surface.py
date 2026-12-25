@@ -12,11 +12,6 @@ if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
 
 
-def layer_strip(driver: Mesh, rows: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    part, anchors = _kata.kernel_layer_strip(_part(driver), rows)
-    return _mesh(part), anchors
-
-
 def layer_seat(
     mesh: Mesh, driver: Mesh, settings: Mapping[str, Any], region: str | None
 ) -> tuple[NDArray[np.float32], dict[str, Any]]:

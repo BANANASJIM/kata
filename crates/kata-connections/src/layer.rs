@@ -1,55 +1,5 @@
-use glam::Vec3;
-use kata_kernel::{
-    field::morph_target,
-    spec::{landmarks, point},
-    weights,
-};
-use kata_lib::strip::Strip;
+use kata_kernel::{field::morph_target, spec::point, weights};
 use kata_model::{Anchor, DROPPED_WEIGHT, Mesh};
-use serde::{Deserialize, Serialize};
-
-type Rows = Vec<[f32; 3]>;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Row {
-    curve: String,
-    offsets: Rows,
-    v: f32,
-}
-
-pub fn expanded(values: &[[f32; 3]], count: usize) -> Result<Rows, String> {
-    match values {
-        [one] => Ok(vec![*one; count]),
-        all if all.len() == count => Ok(values.to_vec()),
-        _ => Err(format!("expected one or {count} vectors, got {}", values.len())),
-    }
-}
-
-pub fn strip_on(driver: &Mesh, rows: &[Row]) -> Result<(Mesh, Vec<Anchor>), String> {
-    if rows.len() < 2 {
-        return Err("give at least two rows".into());
-    }
-    let mut strip = Strip::default();
-    let mut anchors = Vec::new();
-    for (i, row) in rows.iter().enumerate() {
-        let chain = landmarks(driver, &row.curve);
-        if chain.is_empty() {
-            return Err(format!("no marks on curve {}", row.curve));
-        }
-        let offsets = expanded(&row.offsets, chain.len())?;
-        let points: Rows = chain
-            .into_iter()
-            .zip(offsets)
-            .map(|((_, a), d)| {
-                anchors.push(a);
-                (point(driver, &driver.positions, a) + Vec3::from(d)).to_array()
-            })
-            .collect();
-        strip.row(&points, row.v, i == 0).map_err(|e| format!("row {i}: {e}"))?;
-    }
-    Ok((strip.finish(), anchors))
-}
 
 pub fn bind_skin(mesh: &mut Mesh, driver: &Mesh, anchors: &[Anchor], seam: bool) -> Result<(), String> {
     mesh.joints = None;

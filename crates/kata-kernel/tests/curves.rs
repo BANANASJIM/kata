@@ -34,3 +34,12 @@ fn relaxation_respects_fixed_and_moving_pins() {
     Graph::new(&mesh).relax(&mesh, &mut shifts, &[true, true, false], &settings(3));
     assert_eq!(shifts, [[0.; 3], [0., 0., 0.5], [0., 0., 0.25]]);
 }
+
+#[test]
+fn a_corner_across_from_two_that_meet_is_not_thrown_away() {
+    let mesh = triangle();
+    // The pinned corners come together, so no place of the free one gives the triangle its area back.
+    let mut shifts = vec![[0.; 3], [-0.9999, 0., 0.], [0., 0., 0.]];
+    Graph::new(&mesh).relax(&mesh, &mut shifts, &[true, true, false], &settings(0));
+    assert!(shifts[2].iter().all(|d| d.abs() < 1.), "{:?}", shifts[2]);
+}

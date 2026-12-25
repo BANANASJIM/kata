@@ -1,6 +1,7 @@
 use glam::{DVec2, DVec3};
 
 use super::data::{Data, Design};
+use super::lids::{BLINK, sided};
 use super::math::lstsq;
 use super::opening::{Opening, SIDES};
 use super::patch::{Follow, Patch, strip};
@@ -16,7 +17,6 @@ pub struct Eye<'a> {
     pub center: DVec3,
     pub scale: DVec3,
     pub xyz: Vec<DVec3>,
-    skin: Vec<[DVec3; 3]>,
     /// The caller's own vertices near this eye, and whether this eye's joint turns each.
     pub own: Vec<(DVec3, bool)>,
     pub slope: DVec2,
@@ -69,14 +69,14 @@ impl<'a> Eye<'a> {
                 .filter(|&(p, _)| near(p))
                 .collect()
         });
-        let mut skin = Vec::new();
         let mut clearance = Clearance::default();
+        let closed_name = sided(BLINK, o.side);
         if let Some((mesh, rig)) = face {
             let local: Vec<bool> = xyz.iter().map(|p| p.abs().max_element() < 1.).collect();
             let triangles = mesh.indices.iter().filter(|tri| tri.iter().any(|&v| local[v as usize]));
-            skin = triangles.clone().map(|tri| tri.map(|v| xyz[v as usize])).collect();
+            let skin: Vec<_> = triangles.clone().map(|tri| tri.map(|v| xyz[v as usize])).collect();
             if !support.moving_white()
-                && let Some((_, blink)) = mesh.morphs.iter().find(|(name, _)| name == "eye.blink")
+                && let Some((_, blink)) = mesh.morphs.iter().find(|(name, _)| *name == closed_name)
             {
                 let closed: Vec<_> = triangles
                     .map(|tri| {
@@ -97,7 +97,6 @@ impl<'a> Eye<'a> {
             center,
             scale,
             xyz,
-            skin,
             own,
             slope,
             support,
@@ -141,13 +140,6 @@ impl<'a> Eye<'a> {
         };
         patch.flip();
         patch
-    }
-
-    /// Lift points out of the skin around the opening so a strip does not sink into a steep brow.
-    pub(super) fn drape(&self, points: &mut [DVec3], clearance: f64) {
-        for p in points {
-            p.z = p.z.max(skin_front(&self.skin, p.truncate()) + clearance);
-        }
     }
 }
 

@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use kata_model::Mesh;
+
+use super::{lids::Lid, opening::Opening};
 use crate::{Error, bundled, input};
 
 const DATA: &str = include_str!("../../../../assets/eyes.json");
@@ -18,10 +21,7 @@ pub fn data() -> Result<Data, Error> {
 const MAX_DISK_STEPS: usize = 512;
 const MAX_DISK_RINGS: usize = 64;
 const MAX_SOCKET_ROWS: usize = 128;
-const MAX_RIBBON_SAMPLES: usize = 512;
 const MAX_SHADOW_SAMPLES: usize = 256;
-const MAX_WING_STEPS: usize = 64;
-const MAX_BROW_SAMPLES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,10 +29,7 @@ pub struct Tessellation {
     pub iris: [usize; 2],
     pub other: [usize; 2],
     pub socket_rows: usize,
-    pub ribbon_samples: usize,
     pub shadow_samples: usize,
-    pub wing_steps: usize,
-    pub brow_samples: usize,
 }
 
 impl Tessellation {
@@ -52,24 +49,9 @@ impl Tessellation {
                 "tessellation.socket_rows must be in 1..={MAX_SOCKET_ROWS}"
             )));
         }
-        if !(5..=MAX_RIBBON_SAMPLES).contains(&self.ribbon_samples) {
-            return Err(input(format!(
-                "tessellation.ribbon_samples must be in 5..={MAX_RIBBON_SAMPLES}"
-            )));
-        }
         if !(2..=MAX_SHADOW_SAMPLES).contains(&self.shadow_samples) {
             return Err(input(format!(
                 "tessellation.shadow_samples must be in 2..={MAX_SHADOW_SAMPLES}"
-            )));
-        }
-        if !(2..=MAX_WING_STEPS).contains(&self.wing_steps) {
-            return Err(input(format!(
-                "tessellation.wing_steps must be in 2..={MAX_WING_STEPS}"
-            )));
-        }
-        if !(2..=MAX_BROW_SAMPLES).contains(&self.brow_samples) {
-            return Err(input(format!(
-                "tessellation.brow_samples must be in 2..={MAX_BROW_SAMPLES}"
             )));
         }
         Ok(())
@@ -92,7 +74,8 @@ pub struct Data {
     pub moving: Vec<String>,
     pub joints: Joints,
     pub envelope: EnvelopeSampling,
-    pub design: Value,
+    pub design: BTreeMap<String, Field>,
+    pub lids: BTreeMap<String, Lid>,
     pub positive: Vec<String>,
     pub motion: Motion,
     pub tessellation: TessellationTable,
@@ -105,13 +88,6 @@ pub struct Data {
     pub disk: Disk,
     pub socket: Socket,
     pub shadow: Shadow,
-    pub ribbon: Ribbon,
-    pub brows: Brows,
-    pub wing: Wing,
-    pub drape: f64,
-    pub optic_shade: [f32; 3],
-    pub ink_shade: [f32; 3],
-    pub materials: BTreeMap<String, RoleMaterial>,
 }
 
 #[derive(Deserialize)]
@@ -150,75 +126,39 @@ pub struct Shadow {
     pub depth: f64,
 }
 
-#[derive(Deserialize)]
-pub struct Taper {
-    pub power: f64,
-    pub floor: f64,
+/// One key of the eye design: what it is for and the value it has unless given, or the keys inside it.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Field {
+    Value(FieldValue),
+    Group(FieldGroup),
 }
 
-#[derive(Deserialize)]
-pub struct Start {
-    pub upper: f64,
-    pub lower: f64,
-    pub fold: [f64; 2],
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldValue {
+    pub default: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub doc: String,
 }
 
-#[derive(Deserialize)]
-pub struct Lower {
-    pub scale: [f64; 4],
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldGroup {
+    pub doc: String,
+    pub fields: BTreeMap<String, Field>,
 }
 
-#[derive(Deserialize)]
-pub struct Fold {
-    pub keep: f64,
-    pub floor: usize,
-    pub x: f64,
-    pub degree: usize,
-}
-
-#[derive(Deserialize)]
-pub struct Clearance {
-    pub upper: f64,
-    pub lower: f64,
-}
-
-#[derive(Deserialize)]
-pub struct Ribbon {
-    pub taper: Taper,
-    pub corner: f64,
-    pub reach: f64,
-    pub span: f64,
-    pub start: Start,
-    pub lower: Lower,
-    pub fold: Fold,
-    pub rows: Vec<[f64; 2]>,
-    pub v: Vec<f64>,
-    pub clearance: Clearance,
-    pub sweep: f64,
-}
-
-#[derive(Deserialize)]
-pub struct WingUv {
-    pub pair: [[f64; 2]; 2],
-    pub tip: [f64; 2],
-    pub lower_v: f64,
-}
-
-#[derive(Deserialize)]
-pub struct Wing {
-    pub upper: Vec<[f64; 5]>,
-    pub lower: Vec<[f64; 5]>,
-    pub curl: [f64; 2],
-    pub taper: f64,
-    pub uv: WingUv,
-}
-
-#[derive(Deserialize)]
-pub struct RoleMaterial {
-    pub layer: String,
-    pub color: [f32; 4],
-    #[serde(default)]
-    pub blend: bool,
+fn defaults(fields: &BTreeMap<String, Field>) -> Value {
+    let value = |field: &Field| match field {
+        Field::Value(field) => field.default.clone(),
+        Field::Group(group) => defaults(&group.fields),
+    };
+    fields
+        .iter()
+        .map(|(name, field)| (name.clone(), value(field)))
+        .collect()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -232,29 +172,12 @@ pub struct Glint {
 
 #[derive(Deserialize)]
 pub struct Motion {
-    pub pitch: f64,
     pub clearance_steps: usize,
     pub relax: kata_kernel::curves::Relaxation,
     pub spread: f64,
-    pub closure: f64,
     pub retract: f64,
     pub pupil_small: f64,
     pub half: f32,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Recess {
-    pub upper: Vec<f64>,
-    pub lower: Vec<f64>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Contour {
-    pub recess: Option<Recess>,
-    pub upper: Vec<[f64; 2]>,
-    pub lower: Vec<[f64; 2]>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -269,14 +192,10 @@ pub struct Follow {
 pub struct Anatomy {
     pub lid_radius: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub lid_pitch: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub iris_flatten: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub iris_side_wrap: Option<[f64; 2]>,
     pub iris_slope: [f64; 2],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub corner_forward: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lid_flare: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -319,57 +238,19 @@ pub struct Surfaces {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Brow {
-    pub height: f64,
-    pub width: f64,
-    pub thickness: f64,
-    pub arch: f64,
-    pub tilt: f64,
-}
-
-#[derive(Deserialize)]
-pub struct Brows {
-    pub clearance: f64,
-    pub taper: [f64; 2],
-    pub poses: BTreeMap<String, [f64; 3]>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LidPoses {
-    pub wide: [f64; 3],
-    pub squint: [f64; 3],
-    pub angry: [f64; 3],
-    pub sad: [f64; 3],
-    pub smile: f64,
-    pub wink: f64,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Design {
-    pub lid_poses: Option<LidPoses>,
-    pub brow: Option<Brow>,
     pub anatomy: Option<Anatomy>,
     #[serde(default)]
     pub support: Option<Surfaces>,
-    pub contour: Option<Contour>,
-    pub socket_depth: f64,
-    pub corner_recess: f64,
     pub ball_depth: f64,
     pub ball_flatten: f64,
     pub iris_recess: f64,
-    pub lid_overhang: f64,
     pub lid_follow: Follow,
     pub toe_out: f64,
-    pub blink_arc: f64,
-    #[serde(default)]
-    pub lower_blink_arc: f64,
-    #[serde(default)]
-    pub blink_corners: [f64; 2],
-    pub lower_lift: f64,
     pub sclera_depth: f64,
     pub sclera_bulge: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_box: Option<[f64; 4]>,
     pub iris_width: f64,
     pub iris_height: f64,
     pub iris_out: f64,
@@ -384,20 +265,29 @@ pub struct Design {
     pub glint_lift: f64,
     pub lid_depth: f64,
     pub lid_inset: f64,
-    pub liner: f64,
-    pub lower_liner: f64,
-    pub wing: f64,
-    pub fold_gap: f64,
-    pub fold_width: f64,
     pub lid_shadow: f64,
     pub sclera_flare: f64,
-    pub lower_wing: f64,
-    pub lash_reveal: f64,
+    pub turn_deg: f64,
 }
 
 impl Design {
-    pub(super) fn traced_depth(&self) -> bool {
-        self.contour.as_ref().is_some_and(|c| c.recess.is_some())
+    /// Turn an iris given in head space into shares of the opening it stands in.
+    pub fn place(&mut self, left: &Opening, face: &Mesh) -> Result<(), Error> {
+        let Some([x0, y0, x1, y1]) = self.iris_box.take() else {
+            return Ok(());
+        };
+        let middle = left.middle(face);
+        self.iris_width = (x1 - x0) / left.width;
+        self.iris_height = (y1 - y0) / left.width;
+        self.iris_out = (f64::midpoint(x0, x1) - middle.x) / left.width;
+        self.iris_up = (f64::midpoint(y0, y1) - middle.y) / left.width;
+        let near = self.iris_out.abs().max(self.iris_up.abs()) < 1.;
+        if !(near && self.iris_width > 0. && self.iris_height > 0.) {
+            return Err(input(
+                "iris_box is [left, bottom, right, top] of the left iris in metres, in front of the left opening",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn lid_flare(&self) -> f64 {
@@ -442,38 +332,30 @@ impl Data {
         Ok(resolved)
     }
 
-    /// A complete design replaces the rig's design rather than patching it.
-    #[must_use]
-    pub fn recorded(value: &Value) -> bool {
-        Design::deserialize(value).is_ok()
-    }
-
-    /// A new eye names its construction: a generated white through `anatomy`
-    /// (null for the moving white) or the caller's own parts through `support`.
-    pub fn construct(&self, given: Option<&Value>) -> Result<Design, Error> {
-        let named = given.is_some_and(|d| d.get("anatomy").is_some() || d.get("support").is_some_and(Value::is_object));
-        if !named {
-            return Err(input(
-                "a new eye needs a design with anatomy (null for a moving white) or support for your own parts",
-            ));
-        }
-        self.resolve(given)
-    }
-
-    /// Resolve recorded dimensions without adding new shape controls.
-    pub fn resolve(&self, given: Option<&Value>) -> Result<Design, Error> {
-        let mut merged = self.design.clone();
+    /// The given keys over those of an eye that is there already, or over the defaults.
+    pub fn resolve(&self, known: Option<&Value>, given: Option<&Value>) -> Result<Design, Error> {
+        let standard = defaults(&self.design);
+        let mut merged = known.unwrap_or(&standard).clone();
         match given {
             None | Some(Value::Null) => {}
-            Some(patch @ Value::Object(_)) => kata_lib::json::merge(&mut merged, patch),
+            Some(patch @ Value::Object(own)) => {
+                if let Some(key) = own.keys().find(|key| !self.design.contains_key(*key)) {
+                    let known: Vec<_> = self.design.keys().map(String::as_str).collect();
+                    return Err(input(format!(
+                        "design has no {key}. Lids are lines in lids of eye_rig; lashes, eyeliner, crease and brow are \
+                         strokes of layer_strip. The keys of design are {}",
+                        known.join(", ")
+                    )));
+                }
+                // Parts of the caller's own take the place of the generated white.
+                if own.get("support").is_some_and(Value::is_object) && !own.contains_key("anatomy") {
+                    merged["anatomy"] = Value::Null;
+                } else if own.get("anatomy").is_some_and(Value::is_object) && merged["anatomy"].is_null() {
+                    merged["anatomy"] = standard["anatomy"].clone();
+                }
+                kata_lib::json::merge(&mut merged, patch);
+            }
             Some(_) => return Err(input("design is an object of eye dimensions")),
-        }
-        if let Some(a) = merged["anatomy"].as_object()
-            && !(a.contains_key("lid_radius") && a.contains_key("iris_slope"))
-        {
-            return Err(input(
-                "switching a moving white to anatomy requires lid_radius and iris_slope together on eye_rig",
-            ));
         }
         let design: Design = crate::typed("design", &merged)?;
         if let Some(own) = &design.support {
@@ -494,20 +376,9 @@ impl Data {
                 return Err(input("support.pivot needs finite [out, up, forward] in opening widths"));
             }
         }
-        if let Some(b) = &design.brow
-            && (b.width <= 0. || b.thickness <= 0.)
-        {
-            return Err(input("brow width and thickness must be positive"));
-        }
-        if let Some(contour) = &design.contour {
-            contour.validate()?;
-        }
         if let Some(a) = &design.anatomy {
             if a.lid_radius <= 0. {
                 return Err(input("anatomy.lid_radius must be positive"));
-            }
-            if a.lid_pitch.is_some_and(|p| p.abs() >= 90.) {
-                return Err(input("anatomy.lid_pitch must be between -90 and 90 degrees"));
             }
             if a.iris_flatten.is_some_and(|k| !(0. ..=1.).contains(&k)) {
                 return Err(input("anatomy.iris_flatten must be in [0, 1]"));
@@ -530,10 +401,13 @@ impl Data {
         if design.ball_flatten > 1. {
             return Err(input("use ball_flatten in (0,1]"));
         }
+        if !(design.turn_deg > 0. && design.turn_deg < 90.) {
+            return Err(input("turn_deg must be between 0 and 90 degrees"));
+        }
         let numbers = merged.as_object().expect("bundled design").iter().filter(|(name, _)| {
             !matches!(
                 name.as_str(),
-                "glints" | "contour" | "lid_follow" | "anatomy" | "support" | "blink_corners" | "brow" | "lid_poses"
+                "glints" | "lid_follow" | "anatomy" | "support" | "iris_box"
             )
         });
         for (name, value) in numbers {

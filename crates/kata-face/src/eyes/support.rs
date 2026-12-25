@@ -18,18 +18,10 @@ struct Cap {
 }
 
 impl Cap {
-    /// Positive pitch raises the pivot about the corner chord, tipping the upper lid forward.
-    fn through(a: DVec3, b: DVec3, anatomy: &Anatomy, traced: bool) -> Self {
+    fn through(a: DVec3, b: DVec3, anatomy: &Anatomy) -> Self {
         let radius = anatomy.lid_radius;
         let half = (b - a) / 2.;
-        let mut forward = half.cross(DVec3::Y).normalize();
-        // A measured rim already carries the tilt of the lids.
-        if !traced
-            && let Some(pitch) = anatomy.lid_pitch
-            && let Some(axis) = half.try_normalize()
-        {
-            forward = glam::DQuat::from_axis_angle(axis, pitch.to_radians()) * forward;
-        }
+        let forward = half.cross(DVec3::Y).normalize();
         let distance = (radius * radius - half.length_squared()).sqrt();
         Self {
             center: a + half - forward * distance,
@@ -128,6 +120,12 @@ fn white_axes(t: &Data, d: &Design) -> DVec2 {
 }
 
 impl Eye<'_> {
+    /// How far the middle of the iris rises when the eye turns up by `turn_deg`.
+    pub(super) fn gaze_rise(&self) -> f64 {
+        let front = self.support.ahead().unwrap_or_else(|| self.iris(DVec2::ZERO));
+        front.distance(self.support.pivot) * self.d.turn_deg.to_radians().sin()
+    }
+
     pub fn back(&self, rim: &[DVec3], margin: &[DVec3]) -> Vec<DVec3> {
         let d = self.d;
         match self.support.shape {
@@ -186,7 +184,7 @@ impl Eye<'_> {
         let pivot = self.support.pivot;
         let forward = (self.iris(DVec2::ZERO) - pivot).normalize();
         let white = white_axes(self.t, self.d);
-        let angle = self.t.motion.pitch;
+        let angle = self.d.turn_deg;
         let [samples, rings] = self.t.probe.iris;
         let disk: Vec<_> = disk_points(samples, rings).map(|p| self.iris(p) - pivot).collect();
         let mut gap: f64 = 0.;
@@ -289,7 +287,7 @@ impl Support {
             return Self::own(rim, o, d, t, offset, own);
         }
         if let Some(a) = &d.anatomy {
-            let mut cap = Cap::through(rim[0], rim[o.upper.len() - 1], a, d.traced_depth());
+            let mut cap = Cap::through(rim[0], rim[o.upper.len() - 1], a);
             cap.center.z -= rim.iter().map(|p| cap.front(p.truncate(), 0.) - p.z).fold(0., f64::max);
             return Ok(Self {
                 shape: Shape::Cap(cap),
@@ -395,7 +393,7 @@ impl Support {
             .skip(1)
             .map(|p| shared.surface(p * axes) - self.pivot)
             .collect();
-        let angles = [-t.motion.pitch, 0., t.motion.pitch];
+        let angles = [-rig.turn_deg, 0., rig.turn_deg];
         let mut setback: f64 = 0.;
         for yaw in angles {
             for pitch in angles {
@@ -454,14 +452,9 @@ impl Support {
         };
         // Across a tall opening a flattened iris uses up the radial gap before
         // the lids even start moving. Reserve the lost curvature over that span.
-        let optics = if rig.traced_depth() {
-            self.optic_setback(cap, t, rig, &skin)
-        } else if rig.lid_poses.is_none() {
-            0.
-        } else {
-            let rise = sag(cap.radius, 1., DVec2::Y * height / 2.);
-            cap.flatten * (rise + rig.lid_depth - rig.iris_depth)
-        };
+        let rise = sag(cap.radius, 1., DVec2::Y * height / 2.);
+        let optics =
+            (cap.flatten * (rise + rig.lid_depth - rig.iris_depth)).max(self.optic_setback(cap, t, rig, &skin));
         let skin_depth = required(rig);
         let setback = skin_depth.max(optics);
         // A socket override cannot move the other groups or their pivot.
@@ -556,43 +549,6 @@ impl Support {
         xy.extend(z)
     }
 
-    pub fn fit_rim(&self, points: &mut [DVec3], d: &Design, o: &Opening, upper: bool, t: &[f64]) -> Result<(), Error> {
-        let a = points[0] - DVec3::Z * d.socket_depth;
-        let depth = d.corner_recess * o.spacing / o.width;
-        let b = points[points.len() - 1].truncate().extend(a.z - depth);
-        match self.shape {
-            Shape::Cap(_) => {
-                let anatomy = d.anatomy.as_ref().expect("cap support");
-                let cap = Cap::through(a, b, anatomy, false);
-                if !cap.center.is_finite() || cap.center.z >= a.z.min(b.z) {
-                    return Err(input("anatomy.lid_radius must cover both corners"));
-                }
-                let forward = anatomy.corner_forward.unwrap_or_default();
-                for p in points.iter_mut() {
-                    let x = (p.x - a.x) / (b.x - a.x);
-                    p.z = cap.front(p.truncate(), 0.) + forward * (2. * x - 1.).powi(2);
-                }
-            }
-            // The caller's face keeps its own rest depth.
-            Shape::Field(_) => return Ok(()),
-            Shape::Globe { radius, flatten } => {
-                let height = |p: DVec3| sag(radius, flatten, p.truncate() - self.at);
-                let slope = height(b) - height(a) - depth;
-                let chord = (b - a).truncate();
-                for p in points.iter_mut() {
-                    let along = (p.truncate() - a.truncate()).dot(chord) / chord.length_squared();
-                    p.z = a.z + height(a) + slope * along - height(*p);
-                }
-            }
-        }
-        if upper {
-            for (p, &s) in points.iter_mut().zip(t) {
-                p.z += d.lid_overhang * (s * std::f64::consts::PI).sin();
-            }
-        }
-        Ok(())
-    }
-
     pub const fn moving_white(&self) -> bool {
         matches!(self.shape, Shape::Globe { .. })
     }
@@ -617,23 +573,22 @@ impl Support {
         ((p.y - pivot.y).powi(2) - (y - pivot.y).powi(2)) * flatten / (2. * (p.z - pivot.z))
     }
 
-    pub fn close(&self, top: DVec3, bottom: DVec3, t: f64) -> DVec3 {
-        let mut close = top.lerp(bottom, t);
-        match self.shape {
-            Shape::Globe { flatten, .. } => close.z = top.z + self.sweep(top, close.y, flatten),
-            shape => close.z += shape.rise(top, bottom, t).expect("lid surface"),
-        }
-        close
+    /// The surface the lids slide over, when it does not turn with the eye.
+    pub fn front(&self, xy: DVec2) -> Option<f64> {
+        self.shape.front(xy)
     }
 
-    pub fn raised(&self, bottom: DVec3, seam: DVec3, dy: f64) -> DVec3 {
-        let mut raised = seam + self.lift(seam, dy);
-        // A linear morph cuts inside the curved support. Keep the rising
-        // lower lid on its arc halfway through, with one common endpoint.
-        if let Some(rise) = self.shape.rise(bottom, raised, 0.5) {
-            raised.z += 2. * rise;
+    /// The depth of a lid edge that slides from `from` to `xy`, keeping `off` in front of the surface.
+    pub fn depth(&self, from: DVec3, xy: DVec2, off: f64) -> f64 {
+        match self.shape {
+            Shape::Globe { flatten, .. } => from.z + self.sweep(from, xy.y, flatten),
+            shape => shape.front(xy).expect("a lid surface") + off,
         }
-        raised
+    }
+
+    /// How far the surface stands ahead of a straight way from a to b at its middle.
+    pub fn rise(&self, a: DVec3, b: DVec3) -> f64 {
+        self.shape.rise(a, b, 0.5).unwrap_or_default()
     }
 
     pub fn lift(&self, p: DVec3, dy: f64) -> DVec3 {
@@ -644,28 +599,28 @@ impl Support {
         delta
     }
 
-    pub fn arc(&self, p: DVec3, close: DVec3, dy: f64) -> DVec3 {
-        let mut delta = self.lift(p.lerp(close, 0.5), dy);
-        if let Some(rise) = self.shape.rise(p, close, 0.5) {
-            delta.z += rise;
-        }
-        delta
+    /// What a straight way from p to close lacks at its middle to stay on the surface.
+    pub fn arc(&self, p: DVec3, close: DVec3) -> DVec3 {
+        DVec3::Z * self.rise(p, close)
     }
 
-    /// The center the lids turn about when following the gaze.
-    const fn hinge(&self) -> DVec3 {
+    /// The center the lids turn about.
+    pub const fn hinge(&self) -> DVec3 {
         match self.shape {
             Shape::Cap(cap) => cap.center,
             Shape::Field(_) | Shape::Globe { .. } => self.pivot,
         }
     }
 
-    pub fn look(&self, p: DVec3, angle: f64) -> DVec3 {
-        let center = self.hinge();
-        let dy = (p.z - center.z) * angle.sin() + (p.y - center.y) * (angle.cos() - 1.);
+    /// A lid edge going a share of the way the iris goes, which rises by `rise` when the eye turns by `degrees`.
+    pub fn look(&self, p: DVec3, share: f64, rise: f64, degrees: f64) -> DVec3 {
         match self.shape {
-            Shape::Globe { flatten, .. } => DVec3::new(0., dy, self.sweep(p, p.y + dy, flatten)),
-            Shape::Cap(_) | Shape::Field(_) => self.lift(p, dy),
+            Shape::Globe { flatten, .. } => {
+                let angle = share * degrees.to_radians();
+                let dy = (p.z - self.pivot.z) * angle.sin() + (p.y - self.pivot.y) * (angle.cos() - 1.);
+                DVec3::new(0., dy, self.sweep(p, p.y + dy, flatten))
+            }
+            Shape::Cap(_) | Shape::Field(_) => self.lift(p, share * rise),
         }
     }
 

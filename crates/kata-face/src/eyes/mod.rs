@@ -6,18 +6,16 @@
     clippy::many_single_char_names,
     clippy::suboptimal_flops
 )]
-//! Layered eyes: iris, pupil, highlights, sclera, lids and lashes, each a part that follows the face.
+//! Lids that move, and layered eyes: iris, pupil, highlights, sclera and the inner lids, each a part that follows the face.
 pub mod assemble;
 mod ball;
 pub mod binding;
-mod brow;
 mod clearance;
-mod contour;
 pub mod data;
 pub mod frame;
 pub mod gaze;
-mod ink;
 mod layers;
+pub mod lids;
 pub mod local;
 mod math;
 pub mod motion;
@@ -30,17 +28,6 @@ use crate::{Error, input};
 use kata_model::PartTree;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-pub const POSES: [&str; 8] = [
-    "eye.wide",
-    "eye.squint",
-    "eye.angry",
-    "eye.sad",
-    "eye.wink.L",
-    "eye.wink.R",
-    "eye.smile.L",
-    "eye.smile.R",
-];
-
 fn joint(tree: &PartTree, name: &str) -> Result<u16, Error> {
     let target = tree.mapping.bones.get(name).map_or(name, String::as_str);
     tree.skeleton
@@ -65,6 +52,40 @@ fn clearance_mm(mm: f64) -> String {
 }
 
 impl FitReport {
+    /// Targets the face came with that a default state would have replaced.
+    pub fn kept(&mut self, names: &[String]) {
+        if !names.is_empty() {
+            // A pair by the name both sides share.
+            let mut told: Vec<_> = names
+                .iter()
+                .map(|name| match lids::parted(name) {
+                    (base, Some(_))
+                        if opening::SIDES
+                            .iter()
+                            .all(|(s, _)| names.contains(&lids::sided(base, s))) =>
+                    {
+                        base
+                    }
+                    _ => name.as_str(),
+                })
+                .collect();
+            told.sort_unstable();
+            told.dedup();
+            self.warnings.push(format!(
+                "{} stay as the face has them, on their own lines. Draw them with lids to make them anew.",
+                told.join(", ")
+            ));
+        }
+    }
+
+    /// Resting lids drawn across one another.
+    pub fn crossed(&mut self, side: &str, [from, to]: [f64; 2], most: f64) {
+        self.warnings.push(format!(
+            "eye.{side} lids cross at rest from x {from:.4} to {to:.4}, by up to {} mm. Keep the upper line of rest above the lower one there.",
+            clearance_mm(most * f64::from(kata_model::MM_PER_M))
+        ));
+    }
+
     pub fn setback(&mut self, eye: &frame::Eye<'_>) {
         let side = eye.o.side;
         let mm = eye.clearance.setback * eye.o.width * f64::from(kata_model::MM_PER_M);
@@ -116,7 +137,7 @@ impl FitReport {
             let mm = overlap * eye.o.width * f64::from(kata_model::MM_PER_M);
             self.warnings.push(format!(
                 "eye.{} iris reaches {} mm behind the fitted white on a {} degree turn. Check anatomy.pivot and sclera_depth.",
-                eye.o.side, clearance_mm(mm), eye.t.motion.pitch
+                eye.o.side, clearance_mm(mm), eye.d.turn_deg
             ));
         }
         if eye
@@ -149,9 +170,48 @@ impl FitReport {
     pub fn annotate(self, notes: &mut Value) {
         if !self.readings.is_empty() || !self.warnings.is_empty() {
             notes["readings"] = json!(self.readings);
-            notes["warnings"] = json!(self.warnings);
+            notes["warnings"] = json!(paired(self.warnings));
         }
     }
+}
+
+/// The warnings with those both eyes have as one, where the numbers of the right eye follow those of the left.
+fn paired(warnings: Vec<String>) -> Vec<String> {
+    let (left, right) = ("eye.L ", "eye.R ");
+    let mut told: Vec<String> = Vec::new();
+    for warning in warnings {
+        let same = warning.strip_prefix(right).and_then(|text| {
+            told.iter_mut()
+                .find_map(|other| Some((both(other.strip_prefix(left)?, text)?, other)))
+        });
+        match same {
+            Some((text, other)) => *other = format!("eye.L/R {text}"),
+            None => told.push(warning),
+        }
+    }
+    told
+}
+
+/// Two texts that differ in numbers alone as one, with both numbers.
+fn both(left: &str, right: &str) -> Option<String> {
+    let [a, b] = [left, right].map(|text| text.split(' ').collect::<Vec<_>>());
+    let number = |word: &str| {
+        word.trim_matches(|c: char| !(c.is_ascii_digit() || c == '-'))
+            .parse::<f64>()
+            .is_ok()
+    };
+    let words = a.iter().zip(&b).map(|(&p, &q)| match p {
+        _ if p == q => Some(p.to_owned()),
+        // A mark before or after the numbers stands once.
+        _ if number(p) && number(q) => Some(format!(
+            "{}/{}",
+            p.trim_end_matches(|c: char| !c.is_ascii_digit()),
+            q.trim_start_matches('(')
+        )),
+        _ => None,
+    });
+    let words: Option<Vec<_>> = words.collect();
+    (a.len() == b.len()).then_some(words)?.map(|words| words.join(" "))
 }
 
 /// Only a generated construction has optics and a socket to build.
@@ -160,8 +220,7 @@ pub fn generated(shared: &data::Design, groups: &BTreeSet<String>) -> Result<(),
         && let Some(group) = ["optics", "socket"].into_iter().find(|g| groups.contains(*g))
     {
         return Err(input(format!(
-            "{group} builds a generated white and optics, but this rig closes over its support parts. \
-             Choose groups from ink and brows"
+            "{group} builds a white and optics, but this rig closes over its support parts, which are the eye already"
         )));
     }
     Ok(())

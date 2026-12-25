@@ -1,96 +1,161 @@
 {
   "prefix": "eye",
   "face": "head.face",
-  "groups": {
-    "optics": ["iris", "pupil", "highlight", "cornea"],
-    "socket": ["sclera", "lid", "lid_shadow"],
-    "ink": ["lashes", "line"],
-    "brows": ["brow"]
-  },
+  "groups": {"optics": ["iris", "pupil", "highlight", "cornea"], "socket": ["sclera", "lid", "lid_shadow"]},
   "moving": ["iris", "pupil", "highlight", "sclera", "cornea"],
   "joints": {"fixed": "head", "moving": "eye."},
+  "design": {
+    "iris_box": {
+      "default": null,
+      "unit": "metre",
+      "doc": "The left iris in front view, [left, bottom, right, top] as read off a picture with a grid. Takes the place of iris_width, iris_height, iris_out and iris_up, which the report then has"
+    },
+    "iris_width": {"default": 0.6, "unit": "opening width", "doc": "Width of the iris"},
+    "iris_height": {"default": 0.625, "unit": "opening width", "doc": "Height of the iris"},
+    "iris_out": {
+      "default": -0.05,
+      "unit": "opening width",
+      "doc": "Where the middle of the iris is, out from the middle of the opening; negative is towards the nose"
+    },
+    "iris_up": {
+      "default": 0.04,
+      "unit": "opening width",
+      "doc": "Where the middle of the iris is, up from the middle of the opening"
+    },
+    "iris_depth": {
+      "default": 0.071,
+      "unit": "opening width",
+      "doc": "How far the iris lies behind the ball the lids slide over"
+    },
+    "iris_recess": {"default": 0.016, "unit": "opening width", "doc": "How far the whole iris sinks below its own rim"},
+    "concavity": {
+      "default": 0.0,
+      "unit": "opening width",
+      "doc": "How far the middle of the iris sinks more than its rim"
+    },
+    "iris_wrap": {"default": 1.12, "doc": "White that turns: how much of the slant of the opening the iris takes"},
+    "pupil_width": {"default": 0.14, "unit": "opening width", "doc": "Width of the pupil"},
+    "pupil_height": {"default": 0.205, "unit": "opening width", "doc": "Height of the pupil"},
+    "pupil_taper": {"default": 0.0, "doc": "How much the lower half of the pupil narrows, 0 to 1"},
+    "glints": {
+      "default": [{"x": -0.5, "y": 0.2, "rx": 0.16, "ry": 0.12}],
+      "unit": "half the iris",
+      "doc": "Highlights: middle x to the right in the picture and y up, and half sizes rx and ry"
+    },
+    "glint_lift": {
+      "default": 0.015,
+      "unit": "opening width",
+      "doc": "How far the highlights float in front of the cornea"
+    },
+    "sclera_depth": {
+      "default": 0.091,
+      "unit": "opening width",
+      "doc": "How far the white lies behind the ball the lids slide over; deeper than the iris"
+    },
+    "sclera_flare": {"default": 1.035, "doc": "How far the white reaches behind the lids, as a scale"},
+    "sclera_bulge": {
+      "default": 0.085,
+      "unit": "opening width",
+      "doc": "White that turns: how far it swells between the iris and its rim"
+    },
+    "ball_depth": {
+      "default": 0.36,
+      "unit": "distance between the eyes",
+      "doc": "White that turns: how far the pivot lies behind the opening"
+    },
+    "ball_flatten": {"default": 0.74, "doc": "White that turns: 1 for a round ball, less for a flatter one"},
+    "toe_out": {"default": 0.0, "unit": "degree", "doc": "White that turns: how far the resting eyes point outwards"},
+    "lid_depth": {
+      "default": 0.012,
+      "unit": "opening width",
+      "doc": "Thickness of the lid edge, and the least room between the skin and the white"
+    },
+    "lid_inset": {"default": 0.011, "doc": "How much the inner lid narrows the opening behind the edge, as a share"},
+    "lid_shadow": {
+      "default": 0.2,
+      "unit": "opening height",
+      "doc": "How far the shadow of the upper lid reaches down the opening; 0 for none"
+    },
+    "lid_follow": {
+      "doc": "How much of the way the iris goes each lid goes along when the eye looks up or down",
+      "fields": {
+        "upper": {"default": 0.48, "doc": "Share for the upper lid"},
+        "lower": {"default": 0.48, "doc": "Share for the lower lid"}
+      }
+    },
+    "turn_deg": {
+      "default": 15.0,
+      "unit": "degree",
+      "doc": "How far this eye turns at most. The lids follow in full there, and the checks for showing through the skin look that far"
+    },
+    "anatomy": {
+      "doc": "A white fixed in the head with an iris that turns in front of it. Give None for a white that turns with the eye",
+      "fields": {
+        "lid_radius": {
+          "default": 1.0,
+          "unit": "opening width",
+          "doc": "Radius of the ball the lids slide over; larger is flatter"
+        },
+        "iris_flatten": {"default": 1.0, "doc": "0 leaves the iris on the ball, 1 makes it a plane"},
+        "iris_side_wrap": {
+          "default": [0.0, 0.0],
+          "unit": "half the iris",
+          "doc": "Width of the band at the nose side and the temple side that bends back to the ball, so the iris keeps some width from the side"
+        },
+        "iris_slope": {
+          "default": [0.0, 0.0],
+          "doc": "Slant of the iris: how much it comes forward going out and going up"
+        },
+        "lid_flare": {
+          "default": 2.0,
+          "doc": "How far the inner lid opens away from the iris behind the edge, for each depth it goes back. Less shows a pale band under the iris from above"
+        },
+        "pivot": {
+          "default": null,
+          "unit": "opening width",
+          "doc": "Where the eye turns, [out, up, forward] of the middle of the opening. Without it the middle of the ball"
+        }
+      }
+    },
+    "support": {
+      "default": null,
+      "doc": "Parts of your own instead of a white: {parts: [names passed as inputs], pivot: [out, up, forward] or 'joint'}. The lids close over them"
+    }
+  },
+  "lids": {
+    "eye.blink": [[0, 0], [0.25, 0.27], [0.5, 0.27], [0.75, 0.27], [1, 0]],
+    "eye.smile": [[0, 0], [0.25, 0.63], [0.5, 0.68], [0.75, 0.63], [1, 0]],
+    "eye.wink": [[0, 0], [0.25, 0.52], [0.5, 0.56], [0.75, 0.52], [1, 0]],
+    "eye.wide": {"upper": [[0, 1.16], [1, 1.16]], "lower": [[0, -0.08], [1, -0.08]]},
+    "eye.squint": {"upper": [[0, 0.82], [1, 0.82]], "lower": [[0, 0.3], [1, 0.3]]},
+    "eye.angry": {"upper": [[0, 0.27], [1, 1.31]], "lower": [[0, 0.06], [1, 0.06]]},
+    "eye.sad": {"upper": [[0, 1.28], [1, 0.46]], "lower": [[0, 0.08], [1, 0.08]]}
+  },
   "envelope": {"grid": 25, "margin": 0.05, "reach": 1.0, "min_samples": 12, "max_radius": 3.0, "turning_weight": 0.5},
   "motion": {
-    "pitch": 15,
     "clearance_steps": 4,
     "relax": {"smooth": 8, "min_area_ratio": 0.08, "iterations": 64},
-    "spread": 0.57,
-    "closure": 0.675,
+    "spread": 0.46,
     "retract": 0.065,
     "pupil_small": 0.55,
     "half": 0.5
   },
-  "design": {
-    "contour": null,
-    "socket_depth": 0.0,
-    "corner_recess": 0.13,
-    "ball_depth": 0.36,
-    "ball_flatten": 0.74,
-    "iris_recess": 0.021,
-    "lid_overhang": 0.016,
-    "lid_follow": {"upper": 0.82, "lower": 0.2},
-    "toe_out": 0.0,
-    "blink_arc": 0.048,
-    "lower_blink_arc": 0.0,
-    "blink_corners": [0.0, 0.0],
-    "lower_lift": 0.024,
-    "sclera_depth": 0.175,
-    "sclera_bulge": 0.085,
-    "iris_width": 0.61,
-    "iris_height": 0.69,
-    "iris_out": -0.045,
-    "iris_up": 0.025,
-    "iris_depth": 0.035,
-    "iris_wrap": 1.12,
-    "concavity": 0.011,
-    "pupil_width": 0.16,
-    "pupil_height": 0.22,
-    "pupil_taper": 0.0,
-    "glints": [{"x": -0.5, "y": 0.2, "rx": 0.16, "ry": 0.12}],
-    "glint_lift": 0.015,
-    "lid_depth": 0.022,
-    "lid_inset": 0.026,
-    "liner": 0.068,
-    "lower_liner": 0.009,
-    "wing": 0.075,
-    "fold_gap": 0.047,
-    "fold_width": 0.012,
-    "lid_shadow": 0.20,
-    "sclera_flare": 1.18,
-    "lower_wing": 0.0,
-    "lash_reveal": 0.0
-  },
-  "positive": ["ball_depth", "ball_flatten", "iris_width", "iris_height", "pupil_width", "pupil_height", "lid_depth", "liner", "sclera_flare"],
+  "positive": [
+    "ball_depth",
+    "ball_flatten",
+    "iris_width",
+    "iris_height",
+    "pupil_width",
+    "pupil_height",
+    "lid_depth",
+    "sclera_flare"
+  ],
   "tessellation": {
     "default": "standard",
     "presets": {
-      "coarse": {
-        "iris": [16, 2],
-        "other": [12, 1],
-        "socket_rows": 3,
-        "ribbon_samples": 11,
-        "shadow_samples": 9,
-        "wing_steps": 2,
-        "brow_samples": 11
-      },
-      "standard": {
-        "iris": [36, 5],
-        "other": [24, 3],
-        "socket_rows": 8,
-        "ribbon_samples": 49,
-        "shadow_samples": 21,
-        "wing_steps": 3,
-        "brow_samples": 21
-      },
-      "fine": {
-        "iris": [96, 12],
-        "other": [48, 6],
-        "socket_rows": 18,
-        "ribbon_samples": 145,
-        "shadow_samples": 49,
-        "wing_steps": 5,
-        "brow_samples": 41
-      }
+      "coarse": {"iris": [16, 2], "other": [12, 1], "socket_rows": 3, "shadow_samples": 9},
+      "standard": {"iris": [36, 5], "other": [24, 3], "socket_rows": 8, "shadow_samples": 21},
+      "fine": {"iris": [96, 12], "other": [48, 6], "socket_rows": 18, "shadow_samples": 49}
     }
   },
   "disk": {
@@ -99,49 +164,5 @@
     "lift": {"pupil": 0.006, "cornea": 0.009}
   },
   "socket": {"floor": [0.5, 0.54], "uv": [0.65, -0.8]},
-  "shadow": {"margin": 0.01, "depth": 0.8},
-  "ribbon": {
-    "taper": {"power": 0.56, "floor": 0.01},
-    "corner": 0.116,
-    "reach": 0.74,
-    "span": 0.59,
-    "start": {"upper": 0.62, "lower": 0.38, "fold": [0.13, 0.56]},
-    "lower": {"scale": [0.37, 0.76, 0.44, 0.146]},
-    "fold": {"keep": 0.72, "floor": 4, "x": 0.36, "degree": 3},
-    "rows": [[0.0, 1.0], [0.55, 1.8], [1.0, 1.0]],
-    "v": [0.99, 0.5, 0.01],
-    "clearance": {"upper": 0.024, "lower": 0.002},
-    "sweep": 1.11
-  },
-  "wing": {
-    "upper": [[0.906, 0.094, 2.92, 0.52, -0.73], [0.786, 0.072, 1.77, 1.12, 0.98], [0.613, 0.078, 1.25, 1.15, 2.28]],
-    "lower": [[0.75, 0.039, 1.0, -0.35, 0.65], [0.665, 0.031, 0.68, -0.4, 0.84], [0.59, 0.023, 0.49, -0.51, 1.13]],
-    "curl": [0.22, 0.78],
-    "taper": 1.2,
-    "uv": {"pair": [[0.82, 0.36], [0.88, 0.61]], "tip": [0.97, 0.5], "lower_v": 0.5}
-  },
-  "drape": 0.008,
-  "optic_shade": [1.0, 1.0, 1.0],
-  "ink_shade": [0.94, 0.89, 0.92],
-  "brows": {
-    "clearance": 0.027, "taper": [0.45, 0.94],
-    "poses": {
-      "brow.up": [0.135, 0.085, 0.01],
-      "brow.down": [-0.125, -0.085, 0.0],
-      "brow.angry": [-0.19, 0.038, -0.061],
-      "brow.sad": [0.14, -0.112, -0.057]
-    }
-  },
-  "materials": {
-    "brow": {"layer": "lashes", "color": [0.115, 0.046, 0.076, 1.0]},
-    "cornea": {"layer": "highlight", "color": [0.55, 0.67, 0.97, 0.045], "blend": true},
-    "iris": {"layer": "iris", "color": [0.03, 0.04, 0.12, 1.0]},
-    "pupil": {"layer": "lashes", "color": [0.012, 0.009, 0.036, 1.0]},
-    "highlight": {"layer": "highlight", "color": [1.0, 1.0, 1.0, 1.0]},
-    "sclera": {"layer": "sclera", "color": [1.0, 0.97, 0.96, 1.0]},
-    "lid": {"layer": "lashes", "color": [0.75, 0.45, 0.42, 1.0]},
-    "lid_shadow": {"layer": "lid_shadow", "color": [0.05, 0.02, 0.07, 0.42], "blend": true},
-    "lashes": {"layer": "lashes", "color": [0.052, 0.024, 0.038, 1.0]},
-    "line": {"layer": "lashes", "color": [0.37, 0.18, 0.18, 1.0]}
-  }
+  "shadow": {"margin": 0.01, "depth": 0.8}
 }

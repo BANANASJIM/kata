@@ -7,7 +7,7 @@ from kata import _kata
 from kata.kernels.native.conversion import Mesh, _mesh, _optional_skeleton, _part, _rig, _skeleton
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping
 
 
 def _marked(part: Any) -> dict[str, Any]:
@@ -18,25 +18,37 @@ def _parts(parts: Mapping[str, Mesh]) -> dict[str, Any]:
     return {name: _part(mesh) for name, mesh in parts.items()}
 
 
+def eye_design() -> dict[str, Any]:
+    """Every key of the eye design with its default, unit and meaning."""
+    return _kata.kernel_eye_design()
+
+
 def eye_rig(  # noqa: PLR0913, PLR0917
     face: Mesh,
     skeleton: Mesh | None,
-    design: Mesh,
-    keep_rims: Sequence[str],
+    known: Mapping[str, Any] | None,
+    design: Mesh | None,
+    lids: Mapping[str, Any],
     joints: Mapping[str, str],
     supports: Mapping[str, Mesh],
-) -> tuple[Mesh, Mesh, dict[str, Any]]:
-    part, rig, report = _kata.kernel_eye_rig(
-        _part(face), _optional_skeleton(skeleton), design, keep_rims, dict(joints), _parts(supports)
+) -> tuple[Mesh, Mesh, dict[str, list[tuple[str, float]]], dict[str, Any], dict[str, Any]]:
+    part, rig, expressions, report, eyes = _kata.kernel_eye_rig(
+        _part(face), _optional_skeleton(skeleton), known, design, lids, dict(joints), _parts(supports)
     )
-    return _marked(part), _rig(rig), report
+    return _marked(part), _rig(rig), expressions, report, eyes
 
 
 def eye_layers(  # noqa: PLR0913, PLR0917
-    face: Mesh, skeleton: Mesh, design: Mesh, selection: Mesh, joints: Mapping[str, str], supports: Mapping[str, Mesh]
+    face: Mesh,
+    skeleton: Mesh,
+    known: Mapping[str, Any],
+    design: Mesh | None,
+    selection: Mesh,
+    joints: Mapping[str, str],
+    supports: Mapping[str, Mesh],
 ) -> tuple[dict[str, Mesh], dict[str, Any]]:
     parts, report = _kata.kernel_eye_layers(
-        _part(face), _skeleton(skeleton), design, selection, dict(joints), _parts(supports)
+        _part(face), _skeleton(skeleton), known, design, selection, dict(joints), _parts(supports)
     )
     return {role: _marked(part) for role, part in parts.items()}, report
 

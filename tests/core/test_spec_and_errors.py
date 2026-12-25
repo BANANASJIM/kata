@@ -527,3 +527,18 @@ def test_publish_without_source_file_raises_clear_value_error(tmp_path: Path) ->
 
     with pytest.raises(ValueError, match="real Python source file"):
         kata.algorithm.publish(lib, len, id="agent/builtin", source="test", author="test", license="MIT")
+
+
+@pytest.mark.parametrize(
+    ("words", "id"),
+    [
+        ("eyelash", "layer_strip"),
+        ("lashes", "layer_strip"),
+        ("eyebrow", "layer_strip"),
+        ("eyelid", "eye_rig"),
+        ("blink closed lid", "eye_rig"),
+        ("iris", "eye_layers"),
+    ],
+)
+def test_the_eye_is_found_by_the_words_for_it(words: str, id: str) -> None:
+    assert id in {entry["id"] for entry in kata.spec(search=words)["steps"]}

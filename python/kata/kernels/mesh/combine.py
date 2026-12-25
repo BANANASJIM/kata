@@ -868,4 +868,7 @@ def combine_whole(
             whole["soft"] = first_soft
         else:
             ctx.warnings.append("input parts have differing or partial whole['soft']; dropped")
+    # Only a face has them, and the rest of the head does not take them away.
+    if len(eyes := [t.whole["eyes"] for t in ctx.tables if "eyes" in t.whole]) == 1:
+        whole["eyes"] = eyes[0]
     return whole

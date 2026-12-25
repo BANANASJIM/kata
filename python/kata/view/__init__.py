@@ -292,6 +292,12 @@ def _image_entry(image: Any) -> tuple[Any, str]:
 
 def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]:
     if isinstance(values, Mapping):
+        for slot, value in values.items():
+            if isinstance(value, tuple):
+                message = (
+                    f"{slot!r} holds a pair, a value with its report as the step returned them; give its first item"
+                )
+                raise TypeError(message)
         return values
     resolved = getattr(values, "values", None)
     if isinstance(resolved, Mapping):

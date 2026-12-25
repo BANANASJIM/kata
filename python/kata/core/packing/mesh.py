@@ -38,6 +38,14 @@ FIELDS = {
     ("face", "size"): "polygon_sizes",
 }
 MORPH = "morph/"
+HINGE = "hinge"
+
+
+def is_step(name: str) -> bool:
+    """Whether a point column is a way to go from each point, which turns and scales with the points themselves."""
+    return name == HINGE or name.startswith(MORPH)
+
+
 _WORD_DTYPES: dict[int, np.dtype[Any]] = {
     1: np.dtype(np.uint8),
     2: np.dtype(np.uint16),

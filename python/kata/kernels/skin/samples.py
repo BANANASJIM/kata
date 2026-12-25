@@ -63,7 +63,7 @@ def collect_active_morphs(
     active = dict(morphs or {})
     if pose_morphs is not None:
         for bind in pose_morphs:
-            if part is None or bind["slot"] == part:
+            if part is None or bind.get("slot", part) == part:
                 name = str(bind["morph"])
                 active[name] = active.get(name, 0.0) + float(bind["weight"])
     return active

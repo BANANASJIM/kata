@@ -7,7 +7,7 @@ import inspect
 import types
 import typing
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -238,6 +238,8 @@ class Algorithm:
     sha256: str
     live: frozenset[str] = frozenset()
     parallel: bool = False
+    # What each key of a mapping parameter means, its unit and its default, read when `spec` is asked.
+    fields: Mapping[str, Callable[[], Mapping[str, Any]]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # What `help` and `inspect` read. The signature leads the text because `help` prints none for an object.
@@ -394,6 +396,8 @@ class Algorithm:
         signature = self.signature
         inputs = self.inputs
         params, schemas = _parameter_specs(signature, self._type_hints, exclude=inputs)
+        for name, read in self.fields.items():
+            params[name]["fields"] = dict(read())
         out: dict[str, Any] = {
             "id": self.id,
             "kind": "step",
@@ -426,13 +430,23 @@ class Algorithm:
 
 
 def register[F: Callable[..., Any]](
-    *, id: str, version: int = 1, live: tuple[str, ...] = (), parallel: bool = False
+    *,
+    id: str,
+    version: int = 1,
+    live: tuple[str, ...] = (),
+    parallel: bool = False,
+    fields: Mapping[str, Callable[[], Mapping[str, Any]]] | None = None,
 ) -> Callable[[F], Algorithm]:
-    """Register a built-in step algorithm under an id and version."""
+    """Register a built-in step algorithm under an id and version.
+
+    `fields` gives, for a parameter that is a mapping, what reads the default, unit and meaning of its keys.
+    """
 
     def registered(function: F) -> Algorithm:
         code = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
-        made = TABLE[id, version] = Algorithm(id, version, function, code, frozenset(live), parallel=parallel)
+        made = TABLE[id, version] = Algorithm(
+            id, version, function, code, frozenset(live), parallel=parallel, fields=fields or {}
+        )
         return made
 
     return registered

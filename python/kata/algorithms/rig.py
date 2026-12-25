@@ -1035,7 +1035,7 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
     )
     m = world_matrices(skeleton)[i] @ inverse
     linear = m[:3, :3]
-    point = {key: delta @ linear.T for key, delta in geometry.point.items() if key.startswith(packing.MORPH)}
+    point = {key: offset @ linear.T for key, offset in geometry.point.items() if packing.is_step(key)}
     point["position"] = geometry.point["position"] @ linear.T + m[:3, 3]
     corner: dict[str, Any] = {}
     if (
