@@ -21,7 +21,7 @@ kata.spec("api")  # top-level, types, and Character signatures
 kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API
 kata.spec("standard")  # the part slots, joints, expressions and landmarks a finished character uses
 kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup
-kata.spec(search="usd")  # relevance-ranked search across steps, queries, and api
+kata.spec(search="insert an edge loop")  # what you want to do; best first, not every word has to match
 kata.spec(module="shading")  # filter by algorithm module
 kata.spec(input_type="Skeleton")  # filter by accepted value type
 ```
@@ -57,7 +57,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `kata.render` | `render(values: 'Mapping[str, Any] \| _HasValues', camera: 'Any' = None, *, look: 'Data \| Mapping[str, Any] \| None' = None, size: 'tuple[int, int] \| None' = None) -> 'Picture'` | Draw the Geometry values from `camera` with `look`. |
 | `kata.orbit_camera` | `orbit_camera(target: 'Sequence[float] \| NDArray[Any]', *, azimuth_deg: 'float' = 0.0, elevation_deg: 'float' = 0.0, distance_m: 'float \| None' = None, fov_deg: 'float' = 35.0, lens_mm: 'float \| None' = None, height_m: 'float \| None' = None, roll_deg: 'float' = 0.0, aspect: 'float' = 1.0) -> 'dict[str, Any]'` | Build a gimbal-lock-free orbit camera dict consumable directly by `kata.render`. |
 | `kata.compare_images` | `compare_images(a: 'Image \| Picture', b: 'Image \| Picture', *, mode: 'CompareMode' = 'triptych', overlay: 'OverlayMode' = 'red_cyan') -> 'Image'` | Compare two `Image` or `Picture` values visually. |
-| `kata.render_orbit` | `render_orbit(values: 'Mapping[str, Any] \| _HasValues', *, target: 'Sequence[float] \| NDArray[Any] \| None' = None, azimuths: 'Iterable[float]' = range(0, 360, 30), elevation_deg: 'float' = 0.0, distance_m: 'float \| None' = None, fov_deg: 'float' = 35.0, looks: 'Sequence[Data \| Mapping[str, Any] \| None]' = (None, {'shader': 'zebra'}), size: 'tuple[int, int]' = (512, 512)) -> 'list[Picture]'` | Render an orbit sweep across `azimuths` for each entry in `looks`. |
+| `kata.render_orbit` | `render_orbit(values: 'Mapping[str, Any] \| _HasValues', *, target: 'Sequence[float] \| NDArray[Any] \| None' = None, azimuths: 'Iterable[float]' = range(0, 360, 30), elevation_deg: 'float' = 0.0, distance_m: 'float \| None' = None, fov_deg: 'float' = 35.0, looks: 'Sequence[Data \| Mapping[str, Any] \| None]' = (None, {'shader': 'zebra'}), size: 'tuple[int, int]' = (512, 512)) -> 'list[Picture]'` | Render an orbit sweep across `azimuths` for each entry in `looks`: a turntable, one picture per angle. |
 | `kata.export` | `export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz'] \| Path", *, mapping: 'Data \| Mapping[str, Any] \| None' = None, drivers: 'Data \| Mapping[str, Any] \| None' = None, spring_bones: 'Data \| Mapping[str, Any] \| None' = None, meta: 'Mapping[str, Any] \| None' = None, image_files: 'Mapping[str, str] \| None' = None, path: 'str \| Path \| None' = None, normals: "Literal['transform', 'recompute']" = 'transform', shading_normals: "Literal['bake_to_normal', 'keep']" = 'bake_to_normal', look_at_output_scale: 'float \| None' = None, include_non_deliver: 'bool' = False) -> 'tuple[bytes, dict[str, Any]] \| tuple[dict[str, str], dict[str, Any]]'` | Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD. |
 | `kata.export_glb` | `export_glb(target: 'Character \| Mapping[str, Value]', *, mapping: 'Data \| Mapping[str, Any] \| None' = None, drivers: 'Data \| Mapping[str, Any] \| None' = None, spring_bones: 'Data \| Mapping[str, Any] \| None' = None, shading_normals: "Literal['bake_to_normal', 'keep']" = 'bake_to_normal') -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report. |
 | `kata.export_vrm` | `export_vrm(target: 'Character \| Mapping[str, Value]', *, meta: 'Mapping[str, Any]', mapping: 'Data \| Mapping[str, Any] \| None' = None, drivers: 'Data \| Mapping[str, Any] \| None' = None, spring_bones: 'Data \| Mapping[str, Any] \| None' = None, profile: 'str \| Path' = 'vrm1', normals: "Literal['transform', 'recompute']" = 'transform', shading_normals: "Literal['bake_to_normal', 'keep']" = 'bake_to_normal', look_at_output_scale: 'float \| None' = None) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report. |
@@ -284,7 +284,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `append_chains` | step | Append chains of named model-space pivots under a common parent. |
+| `append_chains` | step | Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt. |
 | `attach_joints` | step | Hang the joints another skeleton has below `joint` under the same joint here, as they stand relative to it. |
 | `cluster_chains` | step | Cluster directed edge polylines into disjoint VRM-1.0-compliant joint chains under `parent`. |
 | `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. |
@@ -440,7 +440,7 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 | `uv_project` | step | Project deterministic coordinates onto `corner[uv_set]` or sample `point["curve_root_uv"]` from a surface. |
 | `uv_rectify` | step | Straighten curved quad strips or grids into axis-aligned UV rectangles using deterministic BFS arc length. |
 | `uv_template` | query | Render an inspection UV wireframe template over optional island fill into an sRGB RGBA8 Image. |
-| `uv_unwrap` | step | Unwrap polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs. |
+| `uv_unwrap` | step | Unwrap (unfold) polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs. |
 
 ### `kata.algorithms.topology`
 

@@ -29,6 +29,7 @@ def eye_rig(
 ) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:
     """Fit lids and pivots. Preserve the named L or R rims and report expression binds separately.
 
+    It gives the eyelids their motion: blink, wink, smile, squint and the lid that follows the gaze.
     `face` needs the landmarks `eye.L.inner`, `eye.L.outer`, `eye.R.inner` and `eye.R.outer` on its open eye rims
     (`mesh.set_landmarks`). Give a `skeleton` with `head` where the skull sits on the neck; without one, `head` is at
     the origin. Write the result to `head/face`, the slot the reported binds name. Its
@@ -75,6 +76,8 @@ def eye_layers(  # noqa: PLR0913
     **supports: Geometry,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Build groups or individual roles with configurable tessellation presets (`coarse`, `standard`, `fine`) or counts.
+
+    The layers of an eye: white, iris, pupil, highlight, upper and lower eyelashes, eyeliner, and the eyebrows.
 
     >>> from kata.algorithms.face import eye_rig
     >>> from kata import Geometry

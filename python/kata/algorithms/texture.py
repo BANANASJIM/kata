@@ -1137,7 +1137,7 @@ def uv_unwrap(  # noqa: PLR0913
     grid_size: int = 512,
     uv_set: str = "uv",
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Unwrap polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs.
+    """Unwrap (unfold) polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs.
 
     Cuts along existing `edge["seam"]` flags merged with any optional explicit `seams` (names of lines, or pairs of
     stable point IDs), parameterizes each topological-disk island via SLIM (Symmetric Dirichlet with analytic flip-free

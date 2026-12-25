@@ -726,6 +726,8 @@ def surface_loft(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Loft named sections at v stations with optional guides at u stations. Use cage or limit space.
 
+    For any body drawn by its sections, such as a tongue, a tooth or a row of teeth, a horn, a sleeve or a skirt.
+
     Both axes run from 0 to 1, omitting 1 on closed axes. Open longitudinal guides work with both
     open and closed sections (periodic C2 Gordon blending across the u seam on closed sections).
     Grid edges lying along each section (at matching `rows` stations) and each guide (at matching
@@ -1556,6 +1558,7 @@ def coverage_raycast(
 ) -> dict[str, Any]:
     """Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage.
 
+    For skin that shows where hair or cloth should hide it, such as a bald spot on a scalp.
     Pure read-only diagnostic returning `total_count`, `covered_count`, `uncovered_count`, `uncovered_ratio`,
     `max_gap_pos` (world XYZ of the deepest uncovered sample, or `None` when fully covered), and
     `max_gap_distance_m`.

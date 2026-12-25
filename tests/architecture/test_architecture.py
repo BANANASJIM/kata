@@ -15,6 +15,7 @@ ROOT = Path(kata.__file__).parent
 ALLOWED = {
     "core.events": set(),
     "record": {"core.events", "core.value", "core.packing", "kernels"},
+    "search": set(),
     "core.error": set(),
     "core.material_schema": set(),
     "core.standard": set(),

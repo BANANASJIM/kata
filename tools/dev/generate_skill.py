@@ -135,7 +135,7 @@ def render_skill() -> str:
         'kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API',
         'kata.spec("standard")  # the part slots, joints, expressions and landmarks a finished character uses',
         'kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup',
-        'kata.spec(search="usd")  # relevance-ranked search across steps, queries, and api',
+        'kata.spec(search="insert an edge loop")  # what you want to do; best first, not every word has to match',
         'kata.spec(module="shading")  # filter by algorithm module',
         'kata.spec(input_type="Skeleton")  # filter by accepted value type',
         "```",
