@@ -1,6 +1,9 @@
 """Kernel mesh packing keeps every element's columns, including names several elements share."""
 
+from unittest.mock import Mock
+
 import numpy as np
+import pytest
 
 import kata
 from kata.algorithms import curve, surface
@@ -82,3 +85,32 @@ def test_curve_kernels_keep_point_and_edge_columns_of_one_name() -> None:
 def test_scatter_reads_the_face_region_when_an_edge_region_shares_its_name() -> None:
     roots, _ = surface.scatter_points(_shared_names(), count=16, region_attr="lip", seed=1)
     assert set(np.unique(roots.point["region"])) <= {0, 1}
+
+
+def test_many_named_lines_cost_one_look_at_the_edges(monkeypatch: pytest.MonkeyPatch) -> None:
+    grid = Geometry.polygons(
+        [[i % 5, i // 5, 0] for i in range(25)],
+        [[i, i + 1, i + 6, i + 5] for i in range(20) if i % 5 != 4],
+        4,
+    )
+    pairs = np.array([[i, i + 1] for i in range(24) if i % 5 != 4] + [[i, i + 5] for i in range(20)], np.uint32)
+    lines = {f"region/{k}": np.arange(len(pairs)) == k for k in range(len(pairs))}
+    named = grid.replace(edge={"point": pairs, **lines})
+    look = Mock(wraps=packing.id_rows)
+    monkeypatch.setattr("kata.core.packing.mesh.id_rows", look)
+    counts, views = [], []
+    for part in (grid.replace(edge={"point": pairs, "region/0": lines["region/0"]}), named):
+        packed = packing.from_geometry(part)["attributes"]
+        lists = {id(spec["edges"]) for name, spec in packed.items() if name.startswith("region/")}
+        look.reset_mock()
+        views.append(surface.subd_evaluate(part, level=2)[0])
+        counts.append((len(lists), look.call_count))
+    assert counts[0] == counts[1]
+    np.testing.assert_array_equal(views[0].edge["region/0"], views[1].edge["region/0"])
+    # Each edge became four, and each name is on those of its own.
+    names = np.stack([views[1].edge[name] for name in lines])
+    np.testing.assert_array_equal(names.sum(axis=1), 4)
+    assert names.sum(axis=0).max() == 1
+    x, y = views[1].point["position"][views[1].edge["point"][views[1].edge["region/0"]]].reshape(-1, 3)[:, :2].T
+    assert x.max() < 1.1
+    assert y.max() < 0.3

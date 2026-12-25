@@ -214,6 +214,7 @@ def _pack_attribute(
     element: str,
     name: str,
     values: NDArray[Any],
+    pairs: NDArray[np.uint64] | None,
 ) -> dict[str, Any] | None:
     if (element, name) == ("edge", "point"):
         if len(values) == 0:
@@ -229,7 +230,7 @@ def _pack_attribute(
     if carry:
         spec["carry"] = carry
     if element == "edge":
-        spec["edges"] = np.sort(geometry.point["id"][geometry.edge["point"]], axis=1)
+        spec["edges"] = pairs
     return spec
 
 
@@ -268,6 +269,10 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
         "morphs": {},
         "attributes": {},
     }
+    # All columns of edges share one list of them.
+    pairs = None
+    if any(name != "point" for name in geometry.edge):
+        pairs = np.sort(geometry.point["id"][geometry.edge["point"]], axis=1)
     for element in standard.ELEMENTS:
         for name, array in getattr(geometry, element).items():
             if element == "corner" and name == "point":
@@ -278,32 +283,44 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
             elif element == "point" and name.startswith(MORPH):
                 mesh["morphs"][name.removeprefix(MORPH)] = values
             else:
-                spec = _pack_attribute(geometry, element, name, values)
+                spec = _pack_attribute(geometry, element, name, values, pairs)
                 if spec is not None:
                     _add_column(mesh["attributes"], name, spec)
     return mesh
 
 
+def _edge_lists(edges: Mapping[str, Mapping[str, Any]]) -> tuple[list[NDArray[Any]], dict[str, int]]:
+    """The different lists of edges under these columns, each pair sorted, and which of them each column has."""
+    given: list[NDArray[Any]] = []
+    held: dict[str, int] = {}
+    for name, spec in edges.items():
+        pairs = spec["edges"]
+        known = (k for k, other in enumerate(given) if other is pairs or np.array_equal(other, pairs))
+        held[name] = next(known, len(given))
+        if held[name] == len(given):
+            given.append(pairs)
+    return [np.sort(pairs, axis=1) for pairs in given], held
+
+
 def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any]) -> dict[str, Any]:
+    # A part can have hundreds of named lines over one list of edges, which is looked up once.
+    lists, held = _edge_lists({name: spec for name, spec in edges.items() if name != "point"})
     if "point" in edges:
         pairs = edges["point"]["edges"]
-        canonical = {name: np.sort(spec["edges"], axis=1) for name, spec in edges.items() if name != "point"}
     else:
-        canonical = {name: np.sort(spec["edges"], axis=1) for name, spec in edges.items()}
-        all_edges = np.concatenate(list(canonical.values()))
+        all_edges = np.concatenate(lists)
         pairs = all_edges[first_unique(edge_keys(all_edges))]
     columns: dict[str, Any] = {"point": id_rows(point_ids, pairs)}
-    if not canonical:
+    if not held:
         return columns
     keys = edge_keys(np.sort(pairs, axis=1))
     order = np.argsort(keys)
-    for name, spec in edges.items():
-        if name == "point":
-            continue
-        values = spec["values"]
+    rows = [id_rows(keys, edge_keys(pairs), order=order) for pairs in lists]
+    for name, k in held.items():
+        values = edges[name]["values"]
         values = values[:, 0] if values.shape[1:] == (1,) else values
-        out = np.zeros((len(pairs), *values.shape[1:]), dtype=values.dtype)
-        out[id_rows(keys, edge_keys(canonical[name]), order=order)] = values
+        out = np.zeros((len(keys), *values.shape[1:]), dtype=values.dtype)
+        out[rows[k]] = values
         columns[name] = out
     return columns
 
