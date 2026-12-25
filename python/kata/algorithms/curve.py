@@ -238,6 +238,7 @@ def curve_helix(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Apply a local-RMF spiral or drill-curl offset with eccentricity, radius profile, taper, and root pinning.
 
+    It makes curls and ringlets of straight locks.
     `eccentricity=0` produces circular cylindrical or conical spirals; `eccentricity=1` produces planar
     transverse waves. Smoothly ramps from zero at `start_u` so roots stay pinned, clamps radius against
     local spine curvature to avoid foldback, and validates at least 6 edges per turn so undersampled
@@ -346,6 +347,7 @@ def curve_gather(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Gather a bundle of directed curves smoothly toward a cinch point or ring with asymmetric waist falloff.
 
+    For a ponytail, a bun or a tied sash.
     Supports `mode="u"` (where `width_before` and `width_after` are in normalized arc-parameter `u` units
     around `gather_u`) and `mode="world_plane"` (where `width_before` and `width_after` are in meters `m`
     along `axis` from `center` so mixed-length chains cinch into the exact same plane). When

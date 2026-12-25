@@ -96,7 +96,7 @@ def append_chains(
     parent: str | None = None,
     chains: Sequence[Sequence[tuple[str, Sequence[float]]]],
 ) -> Skeleton:
-    """Append chains of named model-space pivots under a common parent.
+    """Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt.
 
     >>> append_chains(chains=[[("root", [0, 0, 0])]]).names
     ('root',)
@@ -785,6 +785,7 @@ def spring_bones(  # noqa: PLR0913
 ) -> tuple[Data, dict[str, Any]]:
     """Build or merge a `VRMC_springBone` 1.0 `Data` value from chains and optional colliders.
 
+    With it hair, skirts, ears and other soft parts sway, bounce and jiggle in a game engine.
     Shares the exact `(root, tip)` linear ramp / per-joint profile interpolation (`stiffness_force`, `drag_force`,
     `gravity_power`, `hit_radius`) and `center` reference-frame normalization with `simulate.spring_settle`, so
     preview and VRM/GLB export use one consistent spring-bone definition. Pass `base` to append additional spring

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from kata import algorithms, io, record
+from kata import search as _search
 from kata.core import algorithm, evaluate, events, receipt
 from kata.core.algorithm import QUERIES, TABLE, Algorithm
 from kata.core.asset import Asset, Library
@@ -266,42 +267,6 @@ def _module_matches(mod: str, module_filter: str | None) -> bool:
     return module_filter is None or mod == module_filter or mod.rsplit(".", 1)[-1] == module_filter
 
 
-_SEARCH_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "bald": ("coverage", "raycast", "scalp", "expose"),
-    "combine": ("merge", "join", "weld"),
-    "curves": ("curve", "basiscurves", "strand", "guide", "polyline", "usd"),
-    "export": ("usd", "glb", "vrm", "mtlx"),
-    "join": ("combine", "merge", "weld"),
-    "merge": ("combine", "join", "weld"),
-    "meshes": ("mesh", "geometry", "polygon", "part"),
-    "ponytail": ("gather", "tie", "cinch", "bundle"),
-    "scalp": ("coverage", "raycast", "surface_trace_guides", "surface_grid_curves", "guide"),
-    "spring": ("spring_bones", "spring_settle", "collider", "vrmc_springbone"),
-    "texture": ("image", "bake_attribute", "uv", "map"),
-    "turntable": ("orbit", "render_orbit", "orbit_camera"),
-}
-
-
-def _tokenize_search(text: str) -> list[str]:
-    return [tok for tok in text.replace("-", " ").replace("_", " ").split() if tok]
-
-
-def _token_variants(token: str) -> tuple[str, ...]:
-    variants = [token]
-    if len(token) > 3 and token.endswith("es"):  # noqa: PLR2004
-        variants.append(token[:-2])
-    if len(token) > 2 and token.endswith("s"):  # noqa: PLR2004
-        variants.append(token[:-1])
-    for syn in _SEARCH_SYNONYMS.get(token, ()):
-        if syn not in variants:
-            variants.append(syn)
-    if len(token) > 2 and token.endswith("s"):  # noqa: PLR2004
-        for syn in _SEARCH_SYNONYMS.get(token[:-1], ()):
-            if syn not in variants:
-                variants.append(syn)
-    return tuple(variants)
-
-
 def _known_modules(*, include_api: bool) -> tuple[set[str], list[str]]:
     full_mods: set[str] = set()
     short_alg_mods: set[str] = set()
@@ -323,98 +288,18 @@ def _known_modules(*, include_api: bool) -> tuple[set[str], list[str]]:
     return full_mods, sorted(short_alg_mods)
 
 
-def _token_search_rank(needle: str, header: str, haystack: str) -> int | None:
-    tokens = _tokenize_search(needle)
-    if not tokens:
-        return None
-    if len(tokens) > 1:
-        variant_sets = [_token_variants(tok) for tok in tokens]
-        if all(any(v in header for v in vs) for vs in variant_sets):
-            return 4
-        return 5 if all(any(v in haystack for v in vs) for vs in variant_sets) else None
-    extra = _token_variants(tokens[0])[1:]
-    if not extra:
-        return None
-    if any(v in header for v in extra):
-        return 4
-    return 5 if any(v in haystack for v in extra) else None
+def _entry_fields(entry: Algorithm | Query) -> _search.Fields:
+    module = entry.function.__module__.rsplit(".", 1)[-1]
+    return f"{entry.id} {entry.function.__name__}", entry.summary, f"{module}\n{_inspect.getdoc(entry.function) or ''}"
 
 
-def _search_rank(
-    needle: str,
-    *,
-    exact_keys: tuple[str, ...],
-    name_keys: tuple[str, ...],
-    summary: str,
-    body: str,
-) -> int | None:
-    if needle in exact_keys:
-        return 0
-    if any(needle in key for key in name_keys):
-        return 1
-    if needle in summary:
-        return 2
-    if needle in body:
-        return 3
-    header = " ".join((*name_keys, summary))
-    return _token_search_rank(needle, header, f"{header}\n{body}")
+def _api_fields(name: str, obj: Any) -> _search.Fields:
+    target = _api_doc_target(obj)
+    return name.removeprefix("kata."), algorithm.doc_summary(target), _inspect.getdoc(target) or ""
 
 
-def _entry_rank(
-    entry: Algorithm | Query,
-    *,
-    module: str | None,
-    needle: str | None,
-    value_cls: type | None,
-) -> int | None:
-    mod = entry.function.__module__
-    if not _module_matches(mod, module):
-        return None
-    if value_cls is not None and value_cls not in entry.input_types:
-        return None
-    if needle is None:
-        return 0
-    id_lower = entry.id.lower()
-    fn_lower = entry.function.__name__.lower()
-    doc_lower = (_inspect.getdoc(entry.function) or "").lower()
-    return _search_rank(
-        needle,
-        exact_keys=(id_lower, fn_lower),
-        name_keys=(id_lower, fn_lower),
-        summary=entry.summary.lower(),
-        body=f"{mod.lower()}\n{doc_lower}",
-    )
-
-
-def _search_api_entries(
-    needle: str,
-    *,
-    module: str | None,
-    value_cls: type | None,
-) -> list[dict[str, Any]]:
-    if value_cls is not None:
-        return []
-    ranked: list[tuple[int, str, dict[str, Any]]] = []
-    for name, obj, drop_self in _all_api_targets():
-        doc_target = _api_doc_target(obj)
-        if not _module_matches(getattr(doc_target, "__module__", ""), module):
-            continue
-        name_lower = name.lower()
-        bare_lower = name_lower.removeprefix("kata.")
-        leaf_lower = name_lower.rsplit(".", 1)[-1]
-        summary_lower = algorithm.doc_summary(doc_target).lower()
-        doc_lower = (_inspect.getdoc(doc_target) or "").lower()
-        rank = _search_rank(
-            needle,
-            exact_keys=(name_lower, bare_lower, leaf_lower),
-            name_keys=(name_lower,),
-            summary=summary_lower,
-            body=doc_lower,
-        )
-        if rank is not None:
-            ranked.append((rank, name, _api_entry(name, obj, drop_self=drop_self)))
-    ranked.sort(key=lambda item: (item[0], item[1]))
-    return [entry for _, _, entry in ranked]
+def _entry_matches(entry: Algorithm | Query, *, module: str | None, value_cls: type | None) -> bool:
+    return _module_matches(entry.function.__module__, module) and (value_cls is None or value_cls in entry.input_types)
 
 
 def _summary_entry(entry: Algorithm | Query) -> dict[str, str]:
@@ -436,6 +321,12 @@ def _validate_catalog_filters(*, module: str | None, search: str | None, summary
     if search is not None and not isinstance(search, str):
         message = f"search must be a str or None, got {type(search).__name__}"
         raise Refused(message)
+    if search is not None and not _search.wanted(search):
+        message = (
+            f"search reads English words, and {search!r} has none that say what you want; "
+            'use a few, as kata.spec(search="insert an edge loop")'
+        )
+        raise Refused(message)
     if module is not None:
         known, alg_modules = _known_modules(include_api=search is not None)
         if module not in known:
@@ -446,38 +337,38 @@ def _validate_catalog_filters(*, module: str | None, search: str | None, summary
 def _spec_catalog(
     *,
     module: str | None,
-    search: str | None,
+    wanted: str | None,
     input_type: str | None,
     summary: bool,
 ) -> dict[str, Any]:
-    _validate_catalog_filters(module=module, search=search, summary=summary)
-    if not summary and module is None and search is None and input_type is None:
+    _validate_catalog_filters(module=module, search=wanted, summary=summary)
+    if not summary and module is None and wanted is None and input_type is None:
         return {"steps": sorted({name for name, _ in TABLE}), "queries": sorted(QUERIES)}
     value_cls = _resolve_input_type(input_type)
-    needle = None if search is None else search.lower()
-
-    ranked_steps: list[tuple[int, str, dict[str, str]]] = []
-    for entry in _latest_algorithms():
-        rank = _entry_rank(entry, module=module, needle=needle, value_cls=value_cls)
-        if rank is not None:
-            ranked_steps.append((rank, entry.id, _summary_entry(entry)))
-    ranked_steps.sort(key=lambda item: (item[0], item[1]))
-
-    ranked_queries: list[tuple[int, str, dict[str, str]]] = []
-    for name in sorted(QUERIES):
-        q_entry = QUERIES[name]
-        rank = _entry_rank(q_entry, module=module, needle=needle, value_cls=value_cls)
-        if rank is not None:
-            ranked_queries.append((rank, q_entry.id, _summary_entry(q_entry)))
-    ranked_queries.sort(key=lambda item: (item[0], item[1]))
-
-    result: dict[str, Any] = {
-        "steps": [item for _, _, item in ranked_steps],
-        "queries": [item for _, _, item in ranked_queries],
+    steps = {e.id: e for e in _latest_algorithms() if _entry_matches(e, module=module, value_cls=value_cls)}
+    queries = {
+        name: QUERIES[name]
+        for name in sorted(QUERIES)
+        if _entry_matches(QUERIES[name], module=module, value_cls=value_cls)
     }
-    if needle is not None:
-        result["api"] = _search_api_entries(needle, module=module, value_cls=value_cls)
-    return result
+    if wanted is None:
+        return {
+            "steps": [_summary_entry(entry) for entry in steps.values()],
+            "queries": [_summary_entry(entry) for entry in queries.values()],
+        }
+    api = {
+        name: (obj, drop_self)
+        for name, obj, drop_self in _all_api_targets()
+        if value_cls is None and _module_matches(getattr(_api_doc_target(obj), "__module__", ""), module)
+    }
+    fields = {id: _entry_fields(entry) for id, entry in (steps | queries).items()}
+    found, unknown = _search.rank(wanted, fields | {name: _api_fields(name, obj) for name, (obj, _) in api.items()})
+    result: dict[str, Any] = {
+        "steps": [_summary_entry(steps[key]) for key in found if key in steps],
+        "queries": [_summary_entry(queries[key]) for key in found if key in queries],
+        "api": [_api_entry(key, api[key][0], drop_self=api[key][1]) for key in found if key in api],
+    }
+    return result | ({"unknown": unknown} if unknown else {})
 
 
 def _api_aliases(canonical: str) -> set[str]:
@@ -604,7 +495,9 @@ def spec(  # noqa: PLR0913
     Catalog modes (`id=None`):
     - `kata.spec()` (`summary=False`, no filters): compact `{"steps": [id, ...], "queries": [id, ...]}`.
     - `kata.spec(summary=True)` or filtered by `module=` / `input_type=`: `{id, module, fn, summary}` entries.
-    - `kata.spec(search=...)`: relevance-ranked `{"steps", "queries", "api"}` entries (id/name > summary > doc).
+    - `kata.spec(search="...")`: what you want to do, in a few words. Best first, `{"steps", "queries", "api"}` entries
+      that share any of the words, and under `unknown` the words that nothing here uses, with the nearest it does.
+      The words are English.
 
     Single lookup (`id` given): accepts a step/query id (`"recompute_normals"` or `"shading.recompute_normals"`),
     an API name (`"export_vrm"`, `"external.read"`, `"Library.add"`, `"Geometry.polygons"`, `"Character.apply"`,
@@ -632,7 +525,7 @@ def spec(  # noqa: PLR0913
         if version is not None:
             message = "pass an algorithm id when naming a version"
             raise Refused(message)
-        return _spec_catalog(module=module, search=search, input_type=input_type, summary=summary)
+        return _spec_catalog(module=module, wanted=search, input_type=input_type, summary=summary)
     if isinstance(id, str):
         return _spec_id(id, version, library)
     message = f"expected an algorithm id, query id, Algorithm, Asset or None, got {type(id).__name__}"

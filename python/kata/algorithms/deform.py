@@ -1164,6 +1164,7 @@ def resolve_clearance(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Push `geometry` vertices outward to maintain `clearance_m` from one or more obstacle geometries.
 
+    For clothes or hair that clip through the skin.
     Accepts a single `Geometry`, a sequence or mapping of `Geometry` objects via `obstacles`, and/or named
     obstacle slots via keyword arguments (for multi-obstacle `Character` recipes). Uses per-obstacle Parry3D
     BVHs to resolve all obstacles simultaneously without double-pushing, propagates smooth harmonic falloff

@@ -792,6 +792,7 @@ def outline_normals(
 ) -> Geometry:
     """Bake angle-weighted normals welded across equal positions into `point["outline_normal"]`.
 
+    They give an outline its direction, and with `widths` its thickness at each point.
     `widths` accepts:
     - a non-negative finite scalar float applied uniformly to all points,
     - a mapping `{region_name: multiplier}` where the smallest multiplier wins across shared points and equal

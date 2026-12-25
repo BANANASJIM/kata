@@ -320,7 +320,7 @@ def render_orbit(  # noqa: PLR0913
     looks: Sequence[Data | Mapping[str, Any] | None] = (None, {"shader": "zebra"}),
     size: tuple[int, int] = (512, 512),
 ) -> list[Picture]:
-    """Render an orbit sweep across `azimuths` for each entry in `looks`.
+    """Render an orbit sweep across `azimuths` for each entry in `looks`: a turntable, one picture per angle.
 
     Infers `target` (geometry bounding-box center) and `distance_m` (bounding-sphere framing distance with
     margin) when omitted so every angle and look shares one consistent camera ring. Returns a `list[Picture]`
