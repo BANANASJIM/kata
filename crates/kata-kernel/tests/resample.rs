@@ -299,6 +299,44 @@ fn quarter(base: u32, face: usize, indices: &mut Vec<[u32; 3]>, parents: &mut Ve
     }
 }
 
+/// A head has hundreds of named lines, and working out where its edges went costs far more than one column of them.
+#[test]
+fn columns_over_one_list_of_edges_follow_it_once() {
+    let mut cube = cube();
+    let list = [[100_u64, 101], [101, 103]];
+    let line = |edges: &[[u64; 2]], values: &[i32]| Attribute {
+        level: Level::Edge,
+        carry: Carry::EdgeSplit,
+        width: 1,
+        values: Values::I32(values.into()),
+        edges: Some(edges.into()),
+    };
+    let columns = [
+        ("region/a", line(&list, &[1, 0])),
+        ("region/b", line(&list, &[0, 1])),
+        ("region/c", line(&list[1..], &[1])),
+    ];
+    for (name, column) in columns {
+        cube.mesh.attributes.insert(name.into(), column);
+    }
+    let split = resample(&cube.mesh, &catmull_clark(&cube, 7)).expect("subdivided").mesh;
+    let rows = (0..).take(cube.mesh.positions.len()).collect::<Vec<u32>>();
+    let kept = Stencil::select(&cube.mesh, &rows, cube.mesh.indices.clone());
+    let kept = resample(&cube.mesh, &kept).expect("selected").mesh;
+    for (new, halves) in [(split, 2), (kept, 1)] {
+        let [a, b, c] = ["region/a", "region/b", "region/c"].map(|name| &new.attributes[name]);
+        let [of_a, of_b, of_c] = [a, b, c].map(|column| column.edges.as_ref().expect("edges"));
+        assert!(std::sync::Arc::ptr_eq(of_a, of_b));
+        assert_eq!(of_a.len(), 2 * halves);
+        assert_eq!(of_a[halves..], of_c[..]);
+        let Values::I32(marks) = &a.values else {
+            panic!("integers stay integers")
+        };
+        assert_eq!(marks.iter().sum::<i32>(), i32::try_from(halves).expect("small"));
+        assert!(marks[..halves].iter().all(|&mark| mark == 1));
+    }
+}
+
 #[test]
 fn a_catmull_clark_stencil_carries_every_column_by_its_rule() {
     let cube = cube();

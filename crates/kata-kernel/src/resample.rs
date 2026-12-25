@@ -1,6 +1,7 @@
 mod landmarks;
 use landmarks::{Unmoved, landmark, polygon_children};
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use kata_model::standard::core_standard;
@@ -154,10 +155,12 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
     out.point_ids.clone_from(&points.ids);
     out.face_ids.clone_from(&polygons.ids);
     let mut dropped = Vec::new();
+    let mut attributes = BTreeMap::new();
+    let mut edges = Edges::new(&points, &out, rows);
     for (name, attribute) in &mesh.attributes {
-        match carried(attribute, by_level(attribute.level), &points, &polygons, &out) {
+        match carried(attribute, by_level(attribute.level), &polygons, &mut edges) {
             Some(attribute) => {
-                out.attributes.insert(name.clone(), attribute);
+                attributes.insert(name.clone(), attribute);
             }
             None => dropped.push(format!(
                 "attributes.{} ({:?})",
@@ -166,6 +169,7 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
             )),
         }
     }
+    out.attributes = attributes;
     let mut children = children(mesh.indices.len(), &stencil.parents);
     out.regions = mesh
         .regions
@@ -528,9 +532,8 @@ fn unique(under: &[usize]) -> Option<usize> {
 fn carried(
     attribute: &Attribute,
     rows: &[Vec<(u32, f32)>],
-    points: &Points,
     polygons: &Polygons,
-    new: &Mesh,
+    edges: &mut Edges<'_>,
 ) -> Option<Attribute> {
     let width = attribute.width;
     let values = match attribute.level {
@@ -540,10 +543,7 @@ fn carried(
         },
         Level::Face => face_values(attribute, &polygons.parents)?,
         Level::Part => attribute.values.clone(),
-        Level::Edge if !points.placed && rows.iter().all(|sources| copied(sources).is_some()) => {
-            return kept_edges(attribute, points, new);
-        }
-        Level::Edge => return edge_attribute(attribute, points, new),
+        Level::Edge => return edges.carried(attribute),
     };
     Some(Attribute {
         values,
@@ -593,71 +593,109 @@ fn face_values(attribute: &Attribute, parents: &[Vec<usize>]) -> Option<Values> 
     })
 }
 
-fn kept_edges(attribute: &Attribute, points: &Points, new: &Mesh) -> Option<Attribute> {
-    let old = attribute.edges.as_ref()?;
-    let mut surviving: BTreeSet<[u64; 2]> = BTreeSet::new();
-    for polygon in new.polygons() {
-        let corners: Vec<u64> = polygon.corners.iter().map(|&row| points.keys[row as usize]).collect();
-        for (index, &a) in corners.iter().enumerate() {
-            let b = corners[(index + 1) % corners.len()];
-            surviving.insert([a.min(b), a.max(b)]);
-        }
-    }
-    let rows: Vec<usize> = (0..old.len())
-        .filter(|&row| {
-            let [a, b] = old[row];
-            surviving.contains(&[a.min(b), a.max(b)])
-        })
-        .collect();
-    Some(Attribute {
-        values: attribute.values.select(attribute.width, &rows),
-        edges: Some(rows.iter().map(|&row| old[row]).collect()),
-        ..attribute.clone()
-    })
+type Pair = [u64; 2];
+
+const fn sorted([a, b]: Pair) -> Pair {
+    if a <= b { [a, b] } else { [b, a] }
 }
 
-fn edge_attribute(attribute: &Attribute, points: &Points, new: &Mesh) -> Option<Attribute> {
-    let old = attribute.edges.as_ref()?;
-    let mut children: BTreeMap<[u64; 2], BTreeSet<[u64; 2]>> = BTreeMap::new();
-    for polygon in new.polygons() {
-        let corners: Vec<u64> = polygon.corners.iter().map(|&row| points.keys[row as usize]).collect();
-        for (index, &a) in corners.iter().enumerate() {
-            let b = corners[(index + 1) % corners.len()];
-            let union: BTreeSet<u64> = points.parents[&a].union(&points.parents[&b]).copied().collect();
-            if let [p, q] = union.iter().copied().collect::<Vec<_>>().as_slice() {
-                children.entry([*p, *q]).or_default().insert([a.min(b), a.max(b)]);
-            }
+/// Where the edges of the old part went. A part can have hundreds of named lines over one list of edges, so each list
+/// is followed once for all its columns.
+struct Edges<'a> {
+    points: &'a Points,
+    new: &'a Mesh,
+    /// Every new row copies an old one, so an edge is still there or gone, and none is split.
+    copies: bool,
+    /// The new edges under each old one.
+    children: OnceCell<BTreeMap<Pair, BTreeSet<Pair>>>,
+    followed: Vec<Followed>,
+}
+
+/// The new edges of one list of old edges, each with the old row it has its value from. `None` when a list whose
+/// edges must stay whole has one that is split.
+struct Followed {
+    old: Column<Pair>,
+    whole: bool,
+    new: Option<(Vec<usize>, Column<Pair>)>,
+}
+
+impl<'a> Edges<'a> {
+    fn new(points: &'a Points, new: &'a Mesh, rows: &[Vec<(u32, f32)>]) -> Self {
+        Self {
+            points,
+            new,
+            copies: !points.placed && rows.iter().all(|sources| copied(sources).is_some()),
+            children: OnceCell::new(),
+            followed: Vec::new(),
         }
     }
-    let width = attribute.width;
-    let mut edges = Vec::new();
-    let mut rows = Vec::new();
-    for (row, &[a, b]) in old.iter().enumerate() {
-        for &child in children.get(&[a.min(b), a.max(b)]).into_iter().flatten() {
-            if matches!(attribute.carry, Carry::Derive | Carry::Recompute) && child != [a.min(b), a.max(b)] {
-                return None;
-            }
-            edges.push(child);
-            rows.push(row);
-        }
+
+    fn carried(&mut self, attribute: &Attribute) -> Option<Attribute> {
+        let old = attribute.edges.as_ref()?;
+        let whole = !self.copies && matches!(attribute.carry, Carry::Derive | Carry::Recompute);
+        let known = self
+            .followed
+            .iter()
+            .position(|list| list.whole == whole && list.old == *old);
+        let index = known.unwrap_or_else(|| {
+            let new = self.follow(old, whole);
+            self.followed.push(Followed {
+                old: old.clone(),
+                whole,
+                new,
+            });
+            self.followed.len() - 1
+        });
+        let (rows, edges) = self.followed[index].new.as_ref()?;
+        Some(Attribute {
+            values: attribute.values.select(attribute.width, rows),
+            edges: Some(edges.clone()),
+            ..attribute.clone()
+        })
     }
-    let values = match &attribute.values {
-        Values::F32(values) => Values::F32(
-            rows.iter()
-                .flat_map(|&row| values[row * width..(row + 1) * width].iter().copied())
-                .collect(),
-        ),
-        Values::I32(values) => Values::I32(
-            rows.iter()
-                .flat_map(|&row| values[row * width..(row + 1) * width].iter().copied())
-                .collect(),
-        ),
-    };
-    Some(Attribute {
-        values,
-        edges: Some(edges.into()),
-        ..attribute.clone()
-    })
+
+    fn follow(&self, old: &[Pair], whole: bool) -> Option<(Vec<usize>, Column<Pair>)> {
+        let children = self.children.get_or_init(|| self.descents());
+        let mut rows = Vec::new();
+        let mut edges = Vec::new();
+        for (row, &pair) in old.iter().enumerate() {
+            for &child in children.get(&sorted(pair)).into_iter().flatten() {
+                if whole && child != sorted(pair) {
+                    return None;
+                }
+                rows.push(row);
+                // An edge that is still there keeps its direction.
+                edges.push(if self.copies { pair } else { child });
+            }
+        }
+        Some((rows, edges.into()))
+    }
+
+    fn descents(&self) -> BTreeMap<Pair, BTreeSet<Pair>> {
+        let mut children: BTreeMap<Pair, BTreeSet<Pair>> = BTreeMap::new();
+        for polygon in self.new.polygons() {
+            let corners: Vec<u64> = polygon
+                .corners
+                .iter()
+                .map(|&row| self.points.keys[row as usize])
+                .collect();
+            for (index, &a) in corners.iter().enumerate() {
+                let child = sorted([a, corners[(index + 1) % corners.len()]]);
+                if self.copies {
+                    children.entry(child).or_default().insert(child);
+                    continue;
+                }
+                let union: BTreeSet<u64> = self.points.parents[&child[0]]
+                    .union(&self.points.parents[&child[1]])
+                    .copied()
+                    .collect();
+                if let [p, q] = union.into_iter().collect::<Vec<_>>()[..] {
+                    children.entry([p, q]).or_default().insert(child);
+                }
+            }
+        }
+        children
+    }
 }
 
 fn children(faces: usize, parents: &[Option<u32>]) -> Vec<Vec<u32>> {
