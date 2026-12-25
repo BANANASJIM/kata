@@ -4,7 +4,7 @@ use kata_model::Mesh;
 
 use crate::builder::split_cap_v_ranges;
 use crate::diag::measure;
-use crate::findings::warnings;
+use crate::findings::{Around, strand_name, warnings};
 use crate::report::CardsReport;
 use crate::spec::CardsSpec;
 use crate::sweep::{BranchState, SweepContext, SweepTotals, alloc_strip_groups, sweep_segment};
@@ -17,9 +17,9 @@ use crate::uv::bands::CleftBand;
 /// Y-splits, clean anime tips, dual UV0/UV1 (`single_row`, `atlas_rows`, `shared_slots`), `tangent`,
 /// `flow`, `curve_u`, `curve_index`, `region/outer`, `region/inner`, and `morph/*` propagation.
 ///
-/// With `body`, the report warns of strands that run under its skin.
+/// The report warns of strands that run into what is `around` them.
 #[allow(clippy::similar_names)]
-pub fn cards(curves: &Mesh, spec: &CardsSpec, body: Option<&Mesh>) -> Result<(Mesh, CardsReport), String> {
+pub fn cards(curves: &Mesh, spec: &CardsSpec, around: Around<'_>) -> Result<(Mesh, CardsReport), String> {
     let resolved = spec.resolve()?;
     let tip = resolved.tip.mode;
     let guides = guides(curves, spec, resolved.tip, |_| 0.0)?;
@@ -62,13 +62,18 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec, body: Option<&Mesh>) -> Result<(Me
             start_vertex_idx: 1,
             strip_groups: alloc_strip_groups(&mut builder, &buckets),
         };
-        sweep_segment(&ctx, &mut builder, si, &state, &mut clefts, &mut totals);
+        sweep_segment(&ctx, &mut builder, si, &state, &mut clefts, &mut totals).map_err(|error| {
+            format!(
+                "{}: {error}",
+                strand_name(ctx.graph, ctx.segments[si].edge_indices[0], ri)
+            )
+        })?;
     }
 
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();
     let measured = measure(&ctx, &builder, 0, totals.forks.len());
-    let warnings = warnings(&ctx, &root_segs, &builder, &measured, spec.max_turn_deg, body)?;
+    let (warnings, cover) = warnings(&ctx, &root_segs, &builder, &measured, spec.max_turn_deg, around)?;
     let mesh = builder.build()?;
     let polygons = mesh.polygon_count();
 
@@ -88,6 +93,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec, body: Option<&Mesh>) -> Result<(Me
         min_uv1_width_px_at_1k,
         max_aspect_distortion,
         warnings,
+        cover,
         forks: totals.measured_forks(&measured),
         diagnostics: measured.sweep,
     };

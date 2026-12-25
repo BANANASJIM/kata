@@ -998,12 +998,12 @@ def test_attribute_diagnostic_look_continuous_categorical_face_curve_and_errors(
             look={"shader": "attribute", "attribute": "ao", "only": ["nonexistent"]},
             size=(32, 32),
         )
-    # Non-sequence `only` string is rejected by native look schema validation instead of iterated char-by-char.
-    with pytest.raises(ValueError, match="sequence"):
+    # One name needs no list.
+    with pytest.raises(ValueError, match='"nothing" matches no part'):
         kata.render(
             {"panel": quad},
             cam,
-            look={"shader": "attribute", "attribute": "ao", "only": "panel"},
+            look={"shader": "attribute", "attribute": "ao", "only": "nothing"},
             size=(32, 32),
         )
 

@@ -10,9 +10,14 @@ if TYPE_CHECKING:
 
 
 def hair_cards(
-    curves: Mesh, spec: Mapping[str, Any], *, body: Mesh | None = None
+    curves: Mesh, spec: Mapping[str, Any], *, body: Mesh | None = None, cover: Mesh | None = None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    part, report = _kata.kernel_hair_cards(_part(curves), spec, body=None if body is None else _part(body))
+    part, report = _kata.kernel_hair_cards(
+        _part(curves),
+        spec,
+        body=None if body is None else _part(body),
+        cover=None if cover is None else _part(cover),
+    )
     return _mesh(part), report
 
 

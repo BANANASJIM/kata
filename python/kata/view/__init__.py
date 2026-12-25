@@ -7,7 +7,7 @@ import fnmatch
 import math
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -17,7 +17,7 @@ from kata.core import events, packing
 from kata.core.value import Data, Geometry, Image, only_values
 from kata.kernels import native
 from kata.kernels.mesh import locate
-from kata.view import overlay
+from kata.view import named, overlay
 from kata.view.colorize import (
     COLORMAPS,
     Scale,
@@ -61,6 +61,7 @@ _NATIVE_LOOK_KEYS = (
 _LOOK_KEYS = (
     *_NATIVE_LOOK_KEYS,
     "cage",
+    "names",
     "grid",
     "attribute",
     "group_by",
@@ -122,10 +123,10 @@ def _without_absent(
     return native_look
 
 
-def _cage_slots(patterns: Sequence[str], geometries: Mapping[str, Geometry]) -> list[str]:
+def _slots_of(key: str, patterns: Sequence[str], geometries: Mapping[str, Geometry]) -> list[str]:
     for pattern in patterns:
         if not any(_matches_part_pattern(pattern, slot) for slot in geometries):
-            message = f"look['cage'] {pattern!r} matches no geometry; geometry slots: {', '.join(sorted(geometries))}"
+            message = f"look[{key!r}] {pattern!r} matches no geometry; geometry slots: {', '.join(sorted(geometries))}"
             raise ValueError(message)
     return [slot for slot in geometries if any(_matches_part_pattern(pattern, slot) for pattern in patterns)]
 
@@ -450,6 +451,7 @@ class _ParsedLook:
     colormap: str | None
     value_range: tuple[float, float] | None
     cage: list[str]
+    names: list[str]
     grid: bool
     morphs: dict[str, float]
 
@@ -556,6 +558,15 @@ def _validate_morphs(raw: Any) -> dict[str, float]:
     return {str(name): float(weight) for name, weight in given.items()}
 
 
+def _parts_to_mark(look_dict: dict[str, Any], key: str) -> list[str]:
+    raw = look_dict.pop(key, None)
+    parts = [raw] if isinstance(raw, str) else _pattern_list(raw)
+    if parts is None:
+        message = f"look[{key!r}] must name a part, or list several, got {raw!r}"
+        raise ValueError(message)
+    return parts
+
+
 def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     if look is None:
         look_dict: dict[str, Any] = {}
@@ -573,17 +584,14 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
             meant = f"; did you mean {close[0]!r}?" if close else "."
             message = f"look has no {key!r}{meant} Its keys: {', '.join(_LOOK_KEYS)}"
             raise ValueError(message)
+    look_dict |= {key: [raw] for key in ("only", "hide") if isinstance(raw := look_dict.get(key), str)}
     if not isinstance(cull := look_dict.get("cull"), str | None) or cull not in _DRAWN_WITHOUT:
         message = f"look['cull'] must be 'back', to leave out faces seen from behind, or 'front'; got {cull!r}"
         raise ValueError(message)
     explicit_materials = look_dict.pop("materials", None) or {}
     explicit_images = look_dict.pop("images", None) or {}
     assign: dict[str, str] = dict(look_dict.pop("assign", None) or {})
-    raw_cage = look_dict.pop("cage", None)
-    cage = [raw_cage] if isinstance(raw_cage, str) else _pattern_list(raw_cage)
-    if cage is None:
-        message = f"look['cage'] must name a part, or list several, got {raw_cage!r}"
-        raise ValueError(message)
+    cage, names = (_parts_to_mark(look_dict, key) for key in ("cage", "names"))
     grid = look_dict.pop("grid", False)
     if not isinstance(grid, bool):
         message = f"look['grid'] must be True or False, got {grid!r}"
@@ -607,7 +615,18 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     for name, image in explicit_images.items():
         extra_images[name] = _image_entry(image)
     return _ParsedLook(
-        look_dict, look_materials, extra_images, assign, attribute, group_by, colormap, value_range, cage, grid, morphs
+        look_dict,
+        look_materials,
+        extra_images,
+        assign,
+        attribute,
+        group_by,
+        colormap,
+        value_range,
+        cage,
+        names,
+        grid,
+        morphs,
     )
 
 
@@ -672,6 +691,7 @@ def _build_picture(
         "colormap": parsed.colormap,
         "range": parsed.value_range and list(parsed.value_range),
         "cage": parsed.cage,
+        "names": parsed.names,
         "grid": parsed.grid,
         "morphs": parsed.morphs,
     }
@@ -727,6 +747,18 @@ def _pack_scene_meshes(
     return meshes, skipped_empty
 
 
+def _materials_and_images(
+    values: Mapping[str, Any], parsed: _ParsedLook
+) -> tuple[dict[str, Any], dict[str, tuple[Any, str]]]:
+    return {
+        slot: value.value for slot, value in values.items() if isinstance(value, Data) and slot.startswith("material/")
+    } | parsed.look_materials, {
+        slot: (value.pixels, value.colorspace)
+        for slot, value in values.items()
+        if isinstance(value, Image) and slot.startswith("image/")
+    } | parsed.extra_images
+
+
 def render(
     values: Mapping[str, Any] | _HasValues,
     camera: Any = None,
@@ -741,8 +773,8 @@ def render(
     into camera-facing ribbons using `point["curve_width"]` (falling back to a default width recorded in
     `report.defaults`). `camera` is None (front view framing everything drawn), `[yaw, pitch]` in degrees, a
     direction vector, or camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding
-    any of `only`, `hide`, `cull`, `cage`, `grid`, `morphs`, `shader`, `normals`, `attribute`, `group_by`, `colormap`,
-    `range`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`,
+    any of `only`, `hide`, `cull`, `cage`, `names`, `grid`, `morphs`, `shader`, `normals`, `attribute`, `group_by`,
+    `colormap`, `range`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`,
     `materials`, `images` and `assign`.
 
     `morphs` draws a shape other than the rest shape: `{"mouth.aa": 1.0, "eye.blink": 0.5}` moves every part that has a
@@ -757,6 +789,9 @@ def render(
       Give the surface as another part, plain or coloured by an `attribute`; with none drawn, the cage brings its own.
       Only what no part covers is drawn: over a reference that lies further out, a cage does not show. The picture
       says how many points are hidden, and by what, and how many numbers had no room: zoom in for those.
+    - `names` names parts and writes on their named pieces, the `region/*`, what they are called: `{"names": "hair"}`
+      shows which lock is which. `only` and `hide` take pieces as well: `{"only": ["hair/back:lock.*", "head"]}`.
+      One name needs no list.
     - `grid: True` draws a grid in millimetres, right and up from the world origin, and says which world axes these
       are. `Picture.points_at` takes places read off it and gives the surface points there.
     - `cull: "back"` leaves out faces seen from behind, in `pick` too, so that an opening of a closed model shows no
@@ -801,23 +836,18 @@ def render(
     camera_data = camera.value if isinstance(camera, Data) else camera
     parsed = _parse_look(look)
 
-    geometries = {slot: _morphed(value, parsed.morphs) for slot, value in values.items() if isinstance(value, Geometry)}
+    given = {slot: _morphed(value, parsed.morphs) for slot, value in values.items() if isinstance(value, Geometry)}
+    geometries, look_dict = named.picked(given, parsed.look_dict, _matches_part_pattern)
+    parsed = replace(parsed, look_dict=look_dict)
     missing = sorted(parsed.assign.keys() - geometries.keys())
     if missing:
         known = ", ".join(sorted(geometries))
         message = f"look.assign names unknown geometry slot(s): {', '.join(missing)}; geometry slots: {known}"
         raise ValueError(message)
 
-    materials: dict[str, Any] = {
-        slot: value.value for slot, value in values.items() if isinstance(value, Data) and slot.startswith("material/")
-    } | parsed.look_materials
-    images: dict[str, tuple[Any, str]] = {
-        slot: (value.pixels, value.colorspace)
-        for slot, value in values.items()
-        if isinstance(value, Image) and slot.startswith("image/")
-    } | parsed.extra_images
-
-    cage_slots = _cage_slots(parsed.cage, geometries)
+    materials, images = _materials_and_images(values, parsed)
+    cage_slots = _slots_of("cage", parsed.cage, geometries)
+    named_slots = _slots_of("names", parsed.names, geometries)
     cages = {slot: (geometries[slot], overlay.smooth_cage(slot, geometries[slot])) for slot in cage_slots}
     others = {slot: geometry for slot, geometry in geometries.items() if slot not in cages}
     if cages and all(
@@ -858,11 +888,17 @@ def render(
             raise ValueError(message) from err
         raise
 
-    if cages or parsed.grid or scale:
+    if cages or named_slots or parsed.grid or scale:
         extra_defaults += overlay.mark(
             drawn,
             geometries,
-            overlay.Marks(cages, grid=parsed.grid, scale=scale, drawn=_DRAWN_WITHOUT[parsed.look_dict.get("cull")]),
+            overlay.Marks(
+                cages,
+                grid=parsed.grid,
+                scale=scale,
+                drawn=_DRAWN_WITHOUT[parsed.look_dict.get("cull")],
+                names={slot: given[slot] for slot in named_slots},
+            ),
         )
     picture = _build_picture(drawn, geometries, parsed, extra_warnings, extra_defaults)
     if events.has_listeners():

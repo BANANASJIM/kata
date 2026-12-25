@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use glam::{DQuat, DVec3, Vec3};
 use kata_geodesic::Surface as GeodesicSurface;
 use kata_lib::clearance::ObstacleSet;
-use kata_lib::curve::{TAPER_FROM, TIP_WIDTH, UNTAPERED};
+use kata_lib::curve::{CUT, CUT_CORNERS, TAPER_FROM, TIP_WIDTH, UNTAPERED};
 use kata_lib::mesh::vertex_normals;
 use kata_lib::project::Projector;
 use kata_lib::signed_surface::SignedSurface;
@@ -759,6 +759,8 @@ pub struct CurveChain {
     /// What the strand says of its own tip, as `TAPER_FROM` and `TIP_WIDTH` have it.
     pub taper_from: Option<f64>,
     pub tip_width: Option<f64>,
+    /// The outline of its end from left to right as seen from outside.
+    pub cut: Option<Vec<[f64; 2]>>,
 }
 
 fn point_column(width: usize, values: Vec<f32>) -> Attribute {
@@ -793,6 +795,19 @@ fn mark_ends(chains: &[CurveChain], attributes: &mut BTreeMap<String, Attribute>
                 .collect();
             attributes.insert(name.to_owned(), point_column(1, values));
         }
+    }
+
+    if chains.iter().any(|chain| chain.cut.is_some()) {
+        let mut values =
+            Vec::with_capacity(2 * CUT_CORNERS * chains.iter().map(|chain| chain.points.len()).sum::<usize>());
+        for chain in chains {
+            let mut own: Vec<f32> = chain.cut.iter().flatten().flatten().copied().map(to_f32).collect();
+            own.resize(2 * CUT_CORNERS, 0.0);
+            for _ in &chain.points {
+                values.extend_from_slice(&own);
+            }
+        }
+        attributes.insert(CUT.to_owned(), point_column(2 * CUT_CORNERS, values));
     }
 }
 

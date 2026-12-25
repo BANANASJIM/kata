@@ -28,6 +28,10 @@ pub const UNTAPERED: &str = "curve_untapered";
 /// comes from another part without the column.
 pub const TAPER_FROM: &str = "curve_taper_from";
 pub const TIP_WIDTH: &str = "curve_tip_width";
+/// Point column with the outline of a strand's end: up to [`CUT_CORNERS`] pairs of a share of the width and one of the
+/// length, which is 0 where there are no more.
+pub const CUT: &str = "curve_cut";
+pub const CUT_CORNERS: usize = 6;
 pub const MAX_CURVATURE_AMP: f64 = 0.85;
 const MIN_EDGE_LEN: f64 = 1e-9;
 
@@ -649,6 +653,23 @@ impl CurveGraph {
             return None;
         };
         values.get(vertex).map(|&x| f64::from(x))
+    }
+
+    /// The outline of the end of the strand that `vertex` is on, if it gives one.
+    #[must_use]
+    pub fn cut(&self, vertex: usize) -> Option<Vec<[f64; 2]>> {
+        let Values::F32(values) = &self.extra_point_attrs.get(CUT)?.values else {
+            return None;
+        };
+        let own = values.get(vertex * 2 * CUT_CORNERS..(vertex + 1) * 2 * CUT_CORNERS)?;
+        let corners: Vec<[f64; 2]> = own
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| pair.map(f64::from))
+            .take_while(|pair| pair[1] > 0.0)
+            .collect();
+        (corners.len() > 1).then_some(corners)
     }
 
     /// Parse and validate a directed-forest edge-curve `Mesh`, preserving all custom attributes and metadata.

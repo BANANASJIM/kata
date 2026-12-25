@@ -5,7 +5,7 @@ import math
 import operator
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Any, Literal, Required, SupportsIndex, TypedDict, cast
+from typing import Any, Literal, NamedTuple, Required, SupportsIndex, TypedDict, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -13,7 +13,7 @@ from numpy.typing import ArrayLike, NDArray
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry, Skeleton
-from kata.kernels import native
+from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
 from kata.kernels.mesh import mirror as mesh_mirror
 
@@ -28,6 +28,8 @@ _MET = 0.15
 _DRAWN_GROUPS = 1 << 16
 _MIN_SECTIONS = 2
 _TILT_DEG = 8.0
+# Share of its width by which a strip may lie on its own mirror image.
+_MOSTLY = 0.5
 
 
 @query(id="curve_fit")
@@ -131,7 +133,7 @@ def _mirrored_name(name: str) -> str:
 
 def _mirrored_curve(curve: Mapping[str, Any], name: str, other: str) -> dict[str, Any]:
     def renamed(control: str) -> str:
-        return other + control.removeprefix(name)
+        return other + control.removeprefix(name) if control.startswith(name) else control
 
     controls = {renamed(key): [-x, y, z] for key, (x, y, z) in curve["controls"].items()}
     mirrored = {**curve, "order": [renamed(key) for key in curve["order"]], "controls": controls}
@@ -761,7 +763,7 @@ def _curves(curves: Mapping[str, Any]) -> dict[str, Any]:
     """Name the points of curves that are given as plain points."""
     return {
         name: curve
-        if isinstance(curve, Mapping)
+        if curve is None or isinstance(curve, Mapping)
         else {"order": [str(i) for i in range(len(curve))], "controls": {str(i): p for i, p in enumerate(curve)}}
         for name, curve in curves.items()
     }
@@ -787,6 +789,42 @@ def _stations(spans: Sequence[float] | int, lines: Iterable[float], name: str, *
     return cut if closed else [*cut, 1.0]
 
 
+class _BothSides(NamedTuple):
+    """The curves, sections and guides of a loft with those of the other side, and which are made."""
+
+    made: mesh_mirror.Sides
+    sections: Mapping[str, float] | Sequence[str]
+    guides: dict[str, float] | None
+
+
+def _lines_of_both_sides(
+    curves: Mapping[str, Any], sections: Mapping[str, float] | Sequence[str], guides: Mapping[str, float] | None
+) -> _BothSides:
+    swap = mesh_mirror.swap_side_name
+    mesh_mirror.need_sides(curves)
+    made = mesh_mirror.both_sides(
+        _curves(curves), "order", lambda curve, name: _mirrored_curve(curve, name, swap(name))
+    )
+    if guides is not None:
+        there = {swap(name): 1 - u for name, u in guides.items() if swap(name) not in guides}
+        guides = {**guides} | {name: u for name, u in there.items() if name in made.items}
+    beyond = [swap(name) for name in reversed([*sections]) if swap(name) not in sections and swap(name) in made.items]
+    if not beyond:
+        return _BothSides(made, sections, guides)
+    if isinstance(sections, Mapping):
+        message = "with mirror=True give the sections as a list of names, from one side to the middle"
+        raise TypeError(message)
+    if both := [name for name in sections if swap(name) != name and swap(name) in sections]:
+        message = (
+            f"sections: give those of one side up to the middle, or those of both; {both[0]!r} and its opposite are"
+        )
+        message += f" there, {beyond[0]!r} is not"
+        raise ValueError(message)
+    # The two halves join where they are nearest to the middle.
+    first, last = (np.abs([at[0] for at in made.items[sections[end]]["controls"].values()]).mean() for end in (0, -1))
+    return _BothSides(made, [*beyond, *sections] if first < last else [*sections, *beyond], guides)
+
+
 def _patch(**fields: Any) -> tuple[Geometry, dict[str, Any]]:
     fields["curves"] = _curves(fields["curves"])
     mesh, report = native.surface_patch({key: value for key, value in fields.items() if value is not None})
@@ -801,6 +839,7 @@ def surface_loft(  # noqa: PLR0913
     columns: Sequence[float] | int,
     rows: Sequence[float] | int,
     guides: Mapping[str, float] | None = None,
+    mirror: bool = False,
     ruled: bool = False,
     alignment: Mapping[str, Any] | None = None,
     space: Literal["cage", "limit"] = "cage",
@@ -814,6 +853,10 @@ def surface_loft(  # noqa: PLR0913
     run from 0 to 1, omitting 1 on closed axes. An integer for `rows` or `columns` cuts the stretch between neighboring
     sections or guides into that many parts, which puts every named line on the grid. Open longitudinal guides work with
     both open and closed sections (periodic C2 Gordon blending across the u seam on closed sections).
+    `mirror=True` adds the other side across x = 0: `ear.R` from `ear.L`. The sections then run from one side to the
+    middle, as in `["ear.L", "back"]`. A side that differs in a few points gives these by their number, or name, and
+    follows in the others: `"ear.R": {"controls": {"3": [-0.11, 0.1, 0.02]}}`. A list of points is a line of its own,
+    and None leaves it out. `report["sides"]` says which lines were made.
     Grid edges lying along each section (at matching `rows` stations) and each guide (at matching
     `columns` stations) are tagged as `edge["region/<name>"]` and preserved through `subd_evaluate`.
     `surface_grid_curves` cuts strips by these lines. It reads their order and direction from `point["surface_place"]`:
@@ -828,13 +871,17 @@ def surface_loft(  # noqa: PLR0913
     >>> report["shape"]
     [2, 3]
     """
+    made = None
+    if mirror:
+        made, sections, guides = _lines_of_both_sides(curves, sections, guides)
+        curves = made.items
     if len(sections) < _MIN_SECTIONS:
         message = f"a loft needs at least {_MIN_SECTIONS} sections, not {len(sections)}"
         raise ValueError(message)
     if not isinstance(sections, Mapping):
         sections = {name: i / (len(sections) - 1) for i, name in enumerate(sections)}
     closed = any(isinstance(curve := curves.get(name), Mapping) and curve.get("closed", False) for name in sections)
-    return _patch(
+    loft, report = _patch(
         kind="loft",
         curves=curves,
         sections=sections,
@@ -846,6 +893,7 @@ def surface_loft(  # noqa: PLR0913
         space=space,
         fairness=fairness,
     )
+    return loft, report if made is None else report | {"sides": made.report()}
 
 
 @register(id="surface_sweep")
@@ -1468,21 +1516,87 @@ class StripSpec(TypedDict, total=False):
     """One strip of a surface, for `surface.surface_grid_curves`. A place is a line's number, its name, or both parts of
     `[name, offset]`."""
 
-    across: Required[Sequence[LinePlace]]
+    across: Sequence[LinePlace]
     tip: Sequence[LinePlace]
     curl_deg: float | Sequence[float]
     bend_from: float
     taper_from: float
     tip_width: float
+    cut: Sequence[Sequence[float]]
     root: float
     lift_m: float
+
+
+def _mirrored_place(place: LinePlace, name: str) -> LinePlace:
+    if isinstance(place, str):
+        return mesh_mirror.swap_side_name(place)
+    if isinstance(place, Sequence):
+        line, offset = place
+        return [mesh_mirror.swap_side_name(str(line)), -float(offset)]
+    message = f"strip {name}: only places by the name of a line can be mirrored, not the number {place}"
+    raise ValueError(message)
+
+
+def _mirrored_strip(strip: Mapping[str, Any], name: str) -> dict[str, Any]:
+    left, right = strip["across"]
+    out = {**strip, "across": [_mirrored_place(right, name), _mirrored_place(left, name)]}
+    if "tip" in strip:
+        out["tip"] = [_mirrored_place(strip["tip"][0], name), strip["tip"][1]]
+    if "cut" in strip:
+        out["cut"] = strands.turned(strip["cut"])
+    return out
+
+
+def _checked_strips(strips: Mapping[str, Any]) -> dict[str, dict[str, Any] | None]:
+    for name, strip in strips.items():
+        across = None if strip is None else strip.get("across")
+        if across is not None and (isinstance(across, str) or len(across) != len(("from", "to"))):
+            message = f"strip {name}: `across` takes two places, from which line to which it runs, not {across!r}"
+            raise ValueError(message)
+    return strands.outlined({f"{name}": strip for name, strip in strips.items()})
+
+
+def _oddly_named(made: mesh_mirror.Sides, lines: Sequence[str]) -> list[str]:
+    """Warnings of strips over the middle that say a side, and of strips beside it that say none."""
+    swap = mesh_mirror.swap_side_name
+
+    def onto_itself(places: Sequence[LinePlace]) -> bool:
+        """Whether a strip and its mirror image mostly lie on one another."""
+        named = [(place, 0.0) if isinstance(place, str) else place for place in places]
+        if not all(isinstance(place, Sequence) and swap(str(place[0])) in lines for place in named):
+            return False
+        ends = [[lines.index(str(line)), float(offset)] for line, offset in cast("list[tuple[str, float]]", named)]
+        there = [[lines.index(swap(str(line))), -float(offset)] for line, offset in cast("list[Any]", named)]
+        (a, b), (d, c) = map(sum, ends), map(sum, there)
+        return bool(min(b, d) - max(a, c) > _MOSTLY * min(b - a, d - c))
+
+    found = [
+        f"strip {name} lies on {swap(name)}, which it is the mirror image of: a strip over the middle needs no side in "
+        "its name"
+        for name in made.mirrored
+        if onto_itself(made.items[name]["across"])
+    ]
+    alone = [
+        name
+        for name, strip in made.items.items()
+        if swap(name) == name
+        and not any(isinstance(place, (int, float)) for place in strip["across"])
+        and not onto_itself(strip["across"])
+    ]
+    if alone:
+        found.append(
+            "these strips lie beside the middle and have no mirror image, since their names say no side as "
+            f"{alone[0]}.L does: {', '.join(alone)}"
+        )
+    return found
 
 
 @register(id="surface_grid_curves", live=("surface", "body"))
 def surface_grid_curves(  # noqa: PLR0913
     surface: Geometry,
     *,
-    strips: Mapping[str, StripSpec] | int | None = None,
+    strips: Mapping[str, StripSpec | None] | int | None = None,
+    mirror: bool = False,
     body: Geometry | None = None,
     away_from: Sequence[float] | None = None,
     lift_m: float = 0.0,
@@ -1509,9 +1623,18 @@ def surface_grid_curves(  # noqa: PLR0913
       start gives a hook. By default it bends sideways from the root on and curls from 0.4.
     - `taper_from` and `tip_width`: the share of its length above which it keeps its width, and the share of its width
       left at its tip: 0 for a point, more for a flat end. Without them it goes by those of `hair.hair_cards`.
+    - `cut`: the outline of its end where that is neither a point nor straight, from left to right as seen from outside
+      with the root on top, as corners of a share of its width and one of its length: `[[0, 1], [1, 0.9]]` is aslant.
+      `hair.hair_cards` has a table of the ends.
     - `root`: the length it starts at. Default: 2 mm past the root edge, which closes a parting. A strip that starts
       further down comes out from under its neighbors.
     - `lift_m`: its distance from the surface, on top of the layer's.
+
+    Say one side and the other one comes by itself. With `mirror=True`, `"lock.L"` makes a `"lock.R"` between the lines
+    of the opposite names. Where that one differs, give only what is different, be it `across` or anything else, as in
+    `"lock.R": {"curl_deg": 30}`: all else follows `"lock.L"`, also when that changes. None for a key takes the usual
+    value, and `"lock.R": None` leaves the strip out. `report["sides"]` says which strips were made and what others give
+    themselves.
 
     Lines are the named lines of the surface, such as the sections of `surface_loft`. Give a line by its name, by its
     name and an offset towards the next one (`["ear", 0.5]` lies halfway), or by its number from 0. Numbers shift when a
@@ -1533,7 +1656,8 @@ def surface_grid_curves(  # noqa: PLR0913
     settle it yourself, give `away_from`: a point that the strips face away from, such as the middle of the head, or of
     the tail. `report["outer"]` says how it came out, so look at it once: `faces` in words (+x is left, +z front),
     `away_from_body`, how far lifting the layer takes it away from the body (1 straight away, -1 straight at it), and
-    `from_body_m`, the mean distance of the strips from the body, below 0 inside it.
+    `from_body_m`, the mean distance of the strips from the body, below 0 inside it. For a tail or a tube, and for what
+    hangs straight below the body, `away_from_body` is near 0, and that is right.
 
     `lift_m` moves the whole layer off the surface, negative inwards, growing from 0 at the root edge. Strips that
     overlap lean by `tilt_deg` like roof tiles: those nearer the middle of the surface lie on top, mirrored on both
@@ -1559,6 +1683,7 @@ def surface_grid_curves(  # noqa: PLR0913
             "away_from": away_from is not None,
             "lift_m": lift_m != 0,
             "tilt_deg": tilt_deg != _TILT_DEG,
+            "mirror": mirror,
         }
     else:
         idle = {
@@ -1570,8 +1695,19 @@ def surface_grid_curves(  # noqa: PLR0913
         message = f"{', '.join(given)}: no effect {'without' if strips is None else 'with'} `strips`; leave it out"
         raise ValueError(message)
     count = None if strips is None else _whole(strips, "strips")
+    if mirror and count is not None:
+        message = "mirror: no effect on a number of strips; name them"
+        raise ValueError(message)
+    made = None
+    if isinstance(strips, Mapping) and strips:
+        checked = _checked_strips(strips)
+        made = (
+            mesh_mirror.both_sides(checked, "across", _mirrored_strip)
+            if mirror
+            else mesh_mirror.one_by_one(checked, "across")
+        )
     spec: dict[str, Any] = {
-        "strips": strips if count is None else None,
+        "strips": strips if made is None and count is None else made and made.items,
         "count": count,
         "steps": steps,
         "lift_m": lift_m,
@@ -1586,7 +1722,15 @@ def surface_grid_curves(  # noqa: PLR0913
     }
     packed = packing.surface(surface) if strips is None else packing.from_geometry(surface)
     skin = None if body is None else packing.surface(body)
-    mesh, report = native.surface_grid_curves(packed, spec, body=skin)
+    try:
+        mesh, report = native.surface_grid_curves(packed, spec, body=skin)
+    except ValueError as error:
+        raise error if made is None else made.told(error) from None
+    if made is not None and mirror:
+        report = report | {
+            "sides": made.report(),
+            "warnings": [*report["warnings"], *_oddly_named(made, report["lines"])],
+        }
     return packing.to_geometry(mesh, {"deliver": False}), report
 
 

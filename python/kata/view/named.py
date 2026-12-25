@@ -1,0 +1,116 @@
+"""The named pieces of a part, its `region/*` columns: drawing only some, and which one is where in a picture."""
+
+from __future__ import annotations
+
+import difflib
+import fnmatch
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from kata.core import packing
+from kata.core.value import Geometry
+from kata.kernels import strands
+from kata.kernels.mesh import extract, topology
+from kata.view.colorize import is_faceless_curves
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Mapping
+
+    from numpy.typing import NDArray
+
+_PREFIX = "region/"
+# Between the pattern of a part and that of a piece of it, in `only` and `hide`.
+_OF = ":"
+_CLOSE = 3
+
+
+def _pieces(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
+    """The faces of each named region, or for curves the edges."""
+    table = geometry.edge if is_faceless_curves(geometry) else geometry.face
+    return {
+        name.removeprefix(_PREFIX): np.asarray(mask, dtype=bool)
+        for name, mask in table.items()
+        if name.startswith(_PREFIX)
+    }
+
+
+def _keep(geometry: Geometry, kept: NDArray[np.bool_]) -> Geometry:
+    if is_faceless_curves(geometry):
+        return Geometry(
+            point=geometry.point,
+            edge={name: np.asarray(rows)[kept] for name, rows in geometry.edge.items()},
+            whole=geometry.whole,
+        )
+    tables = topology.MeshTables(geometry.point, geometry.corner, geometry.face, geometry.edge, geometry.whole)
+    return Geometry(**extract.compact_extracted(tables, kept)[0])
+
+
+def _asked(
+    key: str, patterns: Iterable[str], geometries: Mapping[str, Geometry], matches: Callable[[str, str], bool]
+) -> dict[str, NDArray[np.bool_]]:
+    """For each part of which `patterns` name pieces, the faces or edges of these."""
+    asked: dict[str, NDArray[np.bool_]] = {}
+    for pattern in patterns:
+        part, _, piece = pattern.partition(_OF)
+        slots = {slot: geometry for slot, geometry in geometries.items() if matches(part, slot)}
+        found = {
+            slot: masks
+            for slot, geometry in slots.items()
+            if (masks := [mask for name, mask in _pieces(geometry).items() if fnmatch.fnmatchcase(name, piece)])
+        }
+        if not found:
+            raise ValueError(_unknown(key, pattern, piece, slots, geometries))
+        for slot, masks in found.items():
+            asked[slot] = np.logical_or.reduce([*masks, *([asked[slot]] if slot in asked else [])])
+    return asked
+
+
+def picked(
+    geometries: Mapping[str, Geometry], look: Mapping[str, Any], matches: Callable[[str, str], bool]
+) -> tuple[dict[str, Geometry], dict[str, Any]]:
+    """The parts with only the pieces that `only` and `hide` ask for, and the look with what is left for whole parts.
+
+    `"hair/back:lock.*"` is about the regions `lock.*` of the part `hair/back`.
+    """
+    out, rest = dict(geometries), dict(look)
+    for key in ("only", "hide"):
+        patterns = look.get(key)
+        if not patterns or not any(_OF in str(pattern) for pattern in patterns):
+            continue
+        whole = [pattern for pattern in patterns if _OF not in pattern]
+        asked = _asked(key, [pattern for pattern in patterns if _OF in pattern], geometries, matches)
+        for slot, mask in asked.items():
+            if not any(matches(pattern, slot) for pattern in whole):
+                out[slot] = _keep(out[slot], mask if key == "only" else ~mask)
+        rest[key] = [*whole, *(asked if key == "only" else [])]
+        if not rest[key]:
+            del rest[key]
+    return out, rest
+
+
+def _unknown(key: str, pattern: str, piece: str, slots: Mapping[str, Geometry], every: Iterable[str]) -> str:
+    if not slots:
+        return f"look[{key!r}] {pattern!r}: no such part; parts: {', '.join(sorted(every))}"
+    names = sorted({name for geometry in slots.values() for name in _pieces(geometry)})
+    close = difflib.get_close_matches(piece, names, n=_CLOSE)
+    meant = f"did you mean {' or '.join(map(repr, close))}?" if close else f"it has {', '.join(names) or 'none'}"
+    return f"look[{key!r}] {pattern!r}: {', '.join(slots)} has no region {piece!r}; {meant}"
+
+
+def names_at(
+    geometry: Geometry, primitives: NDArray[np.intp], whole: Geometry
+) -> tuple[list[str], NDArray[np.intp], int]:
+    """The names of the pieces, which one each triangle or edge of a curve is on, -1 for none, and how many there are.
+
+    Of pieces that hold one another it is the smallest in `whole`, the part before some were left out. The two walls of
+    a card are not named.
+    """
+    pieces = {name: mask for name, mask in _pieces(geometry).items() if name not in strands.SIDES}
+    sizes = {name: int(mask.sum()) for name, mask in _pieces(whole).items()}
+    rows = primitives if is_faceless_curves(geometry) else packing.triangle_faces(geometry)[primitives]
+    names = sorted(pieces, key=lambda name: -sizes[name])
+    own = np.full(len(next(iter(pieces.values()), ())), -1, dtype=np.intp)
+    for row, name in enumerate(names):
+        own[pieces[name]] = row
+    return names, own[rows] if names else np.full(len(rows), -1, dtype=np.intp), len(np.unique(own[own >= 0]))

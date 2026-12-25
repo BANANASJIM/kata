@@ -143,7 +143,7 @@ def kernel_curve_align_normal(
     curves: Part, surface: Part, spec: Mapping[str, Any], *, outer_shell: Part | None = None
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_hair_cards(
-    curves: Part, spec: Mapping[str, Any], *, body: Part | None = None
+    curves: Part, spec: Mapping[str, Any], *, body: Part | None = None, cover: Part | None = None
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_hair_canopy(
     curves: Part, spec: Mapping[str, Any], *, root_seam: Part | None = None

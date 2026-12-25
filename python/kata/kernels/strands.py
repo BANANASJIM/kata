@@ -16,6 +16,48 @@ _SAME_PLACE = 1e-6
 SIDES = frozenset({"inner", "outer"})
 
 
+# Most corners of the outline of an end, as `curve_cut` holds it.
+CUT_CORNERS = 6
+_PAIR = 2
+
+
+def outline(cut: Any) -> list[list[float]]:
+    """The corners of the outline of an end, from left to right as seen from outside."""
+    try:
+        corners = np.asarray(cut, dtype=np.float64)
+    except (TypeError, ValueError):
+        corners = np.empty(0)
+    if corners.ndim == _PAIR and corners.shape[1] == _PAIR and _PAIR <= len(corners) <= CUT_CORNERS:
+        across, along = corners.T
+        if across[0] == 0 and across[-1] == 1 and (np.diff(across) > 0).all() and ((along > 0) & (along <= 1)).all():
+            return [[float(x), float(y)] for x, y in corners]
+    message = (
+        f"`cut` takes 2 to {CUT_CORNERS} corners [share of the width, share of the length] from left to right, the "
+        "first at width 0, the last at 1 and the lengths above 0 and up to 1, such as [[0, 1], [1, 0.9]] for an end "
+        f"cut aslant, not {cut!r}"
+    )
+    raise ValueError(message)
+
+
+def outlined(items: Mapping[str, Mapping[str, Any] | None]) -> dict[str, dict[str, Any] | None]:
+    """The strips or guides by name, each `cut` checked."""
+    out: dict[str, dict[str, Any] | None] = {}
+    for name, item in items.items():
+        out[name] = None if item is None else dict(item)
+        if isinstance(item, Mapping) and item.get("cut") is not None:
+            try:
+                out[name] = {**item, "cut": outline(item["cut"])}
+            except ValueError as error:
+                message = f"{name}: {error}"
+                raise ValueError(message) from None
+    return out
+
+
+def turned(cut: Sequence[Sequence[float]]) -> list[list[float]]:
+    """The outline of an end in a mirror."""
+    return [[1 - across, along] for across, along in reversed(cut)]
+
+
 class Lines(NamedTuple):
     """Lines through the middles of strands: a point for each ring, and edges that run from root to tip.
 

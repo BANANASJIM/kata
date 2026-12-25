@@ -552,7 +552,7 @@ def test_strips_follow_a_changed_line_and_keep_their_point_ids(tmp_path: Path) -
         ),
         ({"across": [1, 2], "tip": [1, -0.5]}, "strip lock: its tip at length -0.5 must lie below its root"),
         ({"across": [1, 2], "tipp": [1, 1]}, "unknown field `tipp`, expected one of `across`, `tip`"),
-        ({"tip": [1, 1]}, "missing field `across`"),
+        ({"tip": [1, 1]}, "'lock' gives no `across`"),
     ],
 )
 def test_wrong_strips_are_refused_by_name(strip: dict[str, Any], message: str) -> None:
