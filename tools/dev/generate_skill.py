@@ -159,8 +159,9 @@ def render_skill() -> str:
         (
             "| Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right, each curve "
             "paired with a line of the cage -> read its warnings, render the drawing of `surface.subd_measure` -> "
-            "`surface.subd_evaluate`; to change one line later, `revise` that curve or add a `subd_fit` step with it "
-            "and `reach_m` |"
+            "`surface.subd_evaluate`. With a reference, draw only the lines that matter, give it as `target` outside "
+            "the recipe, look at `subd_measure`, and `surface.subd_curves` finds the other lines. To change a line "
+            "later, add a `subd_fit` step with that curve alone and `reach_m` |"
         ),
         (
             "| Put pieces together and export | "

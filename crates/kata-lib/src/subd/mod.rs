@@ -17,7 +17,7 @@ pub(crate) mod solve;
 mod view;
 
 pub use curve::TOLERANCE_M;
-pub use fit::{Constraints, Settings, Smoothing, Stage, fair, fit, measure};
+pub use fit::{Constraints, Settings, Smoothing, Stage, fair, fit, measure, read, shapes};
 pub use view::{Basis, Evaluation, Sampling, evaluate, sampling};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -321,6 +321,19 @@ impl Topology {
         Ok(Self { rings, edges })
     }
 
+    /// Where a line that comes from `a` goes on beyond `b`: straight across a point with four edges, or along the border.
+    fn next(&self, a: usize, b: usize) -> Option<usize> {
+        let ring = &self.rings[b];
+        let faces = &self.edges[&edge_key(a, b)];
+        if faces.len() == 1 {
+            let along = ring.boundary.iter().copied().find(|&c| c != a);
+            return along.filter(|_| ring.neighbors.len() == 3);
+        }
+        let across = |c: &usize| self.edges[&edge_key(b, *c)].iter().all(|f| !faces.contains(f));
+        let regular = ring.boundary.is_empty() && ring.neighbors.len() == 4;
+        ring.neighbors.iter().copied().find(across).filter(|_| regular)
+    }
+
     fn check_fans(&self, s: &Surface, first: &[usize]) -> Result<(), String> {
         for (i, ring) in self.rings.iter().enumerate() {
             if ring.neighbors.is_empty() {
@@ -460,6 +473,18 @@ impl Surface {
 
     fn positions(&self, values: &[DVec3]) -> Vec<DVec3> {
         self.rows.iter().map(|r| apply(r, values)).collect()
+    }
+
+    /// Unit normals with its points at these `positions`.
+    fn normals(&self, positions: &[DVec3]) -> Vec<DVec3> {
+        let mut out = vec![DVec3::ZERO; positions.len()];
+        for f in &self.faces {
+            let n = (positions[f[2]] - positions[f[0]]).cross(positions[f[3]] - positions[f[1]]);
+            for &i in f {
+                out[i] += n;
+            }
+        }
+        out.into_iter().map(DVec3::normalize_or_zero).collect()
     }
 }
 

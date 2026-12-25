@@ -1,10 +1,15 @@
 mod constraints;
 pub use constraints::Constraints;
+mod against;
+mod crossings;
+pub use crossings::shapes;
 mod fair;
 mod hinge;
 mod lines;
 pub use fair::{Smoothing, fair};
 use lines::{Aim, HARDEST, Line, Site, Smooth, Start, TOLERANCE, View};
+mod read;
+pub use read::read;
 mod regularize;
 mod report;
 use report::Look;
@@ -24,7 +29,7 @@ use super::{
     solve::{self, Term},
 };
 use crate::cage::polar_rotation;
-use crate::project::{Projector, gpu::Batch};
+use crate::project::{Projection, Projector, gpu::Batch};
 use crate::topology::edge_key;
 pub(super) use regularize::fair_strips;
 use regularize::regularizers;
@@ -47,11 +52,24 @@ const SPACING: f64 = 0.01;
 const EVENLY: f64 = 0.3;
 /// Part of the start that curves have to span, along each axis, to move it as a whole.
 const COVERS: f64 = 0.5;
+/// The same beside a target, which then corrects the rest.
+const COVERS_BESIDE: f64 = 0.25;
 /// Rounds of pairing the curves with the start and bringing it to them. Each looks at it from the side it ended on.
 const ROUNDS: usize = 2;
 const REGION_TOLERANCE_M: f64 = 5e-4;
 /// Part of an edge within which a place counts as on the mirror plane.
 const MIDDLE: f64 = 1e-3;
+/// Part of the way from the cage to its nearest place on the target that this place has to have to the cage as well.
+const PARTNER: f64 = 0.5;
+/// Edges of the cage over which a target lets go towards its end, and the part of its pull that is left there.
+const LET_GO: f64 = 4.;
+const LOOSEST: f64 = 1e-3;
+/// How much further than the nearest place, and than an edge of the cage, one that faces the same way may be.
+const AROUND: f64 = 4.;
+/// Edges of the cage around a place that would turn over within which the others slow down for it, and how often a step
+/// is halved there before the place stops.
+const SLOWER: usize = 4;
+const HALVINGS: usize = 6;
 /// Tolerance of a feature region as a part of the general one.
 const FEATURE: f64 = 0.3;
 
@@ -146,8 +164,15 @@ impl Settings {
                 tangent: 0.2,
                 ..Stage::default()
             };
-            if target {
+            if target && self.curves.is_empty() {
                 vec![smooth, Stage::default()]
+            } else if target {
+                // Far from the curves the start still has some way to go, in steps that a tight spot shortens.
+                let long = |stage: Stage| Stage {
+                    iterations: 4 * stage.iterations,
+                    ..stage
+                };
+                vec![smooth, long(Stage::default())]
             } else {
                 vec![Stage {
                     level: 2,
@@ -415,6 +440,7 @@ impl<'a> Goal<'a> {
         let mut targets = vec![Projector::new(target, None)?];
         let mut selected = BTreeMap::new();
         let default = Region::default();
+        let freed = |name: &String| settings.regions.get(name).is_some_and(|rule| rule.weight == Some(0.));
         // The faces without a region come first: every face starts there, and any region takes it over.
         for (name, faces) in std::iter::once((&unmarked.0, &unmarked.1)).chain(&cage.regions) {
             let rule = settings.regions.get(name).unwrap_or(&default);
@@ -437,7 +463,12 @@ impl<'a> Goal<'a> {
             };
             for &id in faces {
                 let old = &patches[owner[id]];
+                // What the settings free stays free, whatever else covers it.
+                if freed(&old.name) {
+                    continue;
+                }
                 if owner[id] == 0
+                    || freed(name)
                     || tolerance < old.tolerance
                     || (tolerance.total_cmp(&old.tolerance).is_eq() && weight > old.weight)
                 {
@@ -549,10 +580,11 @@ impl<'a> Goal<'a> {
     }
 
     /// Bring the start as a whole to its curves, so that parts without a curve keep in proportion.
-    fn bring(&mut self) -> Result<(), String> {
+    /// Where they cover a smaller part of it than `least` along an axis it stays.
+    fn bring(&mut self, least: f64) -> Result<(), String> {
         let grid = self.sample(1)?;
         for _ in 0..ROUNDS {
-            self.whole = self.place(&self.paired(&grid)?);
+            self.whole = self.place(&self.paired(&grid)?, least);
             self.rest = self.cage.positions.iter().map(|&p| self.whole.apply(p)).collect();
             self.pins = self.spread(&grid);
         }
@@ -563,7 +595,7 @@ impl<'a> Goal<'a> {
     }
 
     /// The size, turn and shift that bring the start nearest to its curves.
-    fn place(&self, sites: &[Site]) -> Whole {
+    fn place(&self, sites: &[Site], least: f64) -> Whole {
         if self.settings.held() {
             return Whole::still("fixed, slides or reach_m hold a part of it");
         }
@@ -596,9 +628,7 @@ impl<'a> Goal<'a> {
         };
         let whole = extent(&mut self.cage.positions.iter().copied());
         let spanned = extent(&mut pairs.iter().map(|k| k.0));
-        let kept = if !self.targets.is_empty() {
-            Some("a target shows its size and place")
-        } else if spanned.iter().zip(whole).any(|(part, whole)| *part < COVERS * whole) {
+        let kept = if spanned.iter().zip(whole).any(|(part, whole)| *part < least * whole) {
             Some("the curves only cover a part of it")
         } else {
             None
@@ -703,17 +733,99 @@ impl<'a> Goal<'a> {
         (!along).then(|| one.fraction(two.meet(one, two.parameter(stations[j][l])).1.t))
     }
 
-    fn correspond(&self, grid: &Grid, positions: &[DVec3]) -> Vec<Hit> {
+    /// The place of the target that belongs to each probe, where there is one.
+    fn correspond(&self, grid: &Grid, positions: &[DVec3]) -> Result<Vec<Option<Hit>>, String> {
+        self.matched(grid, positions, self.closest(grid, positions))
+    }
+
+    /// For each probe the nearest place of the target that faces the same way, given the nearest one of all. A place that
+    /// has a nearer partner on the cage itself is left out, as where the target ends or a finger lies beside the next.
+    fn matched(&self, grid: &Grid, positions: &[DVec3], nearest: Vec<Hit>) -> Result<Vec<Option<Hit>>, String> {
+        let own = Self::own(grid, positions)?;
+        let normals = grid.surface.normals(positions);
+        let meet = |(probe, near): (&Probe, Hit)| {
+            let (p, up) = (positions[probe.sample], normals[probe.sample]);
+            let hit = if up.dot(near.normal) > 0. {
+                near
+            } else {
+                #[allow(clippy::cast_possible_truncation)]
+                let most = AROUND.mul_add(p.distance(near.point), AROUND * self.edges_near(probe)) as f32;
+                let projector = &self.targets[self.patches[probe.patch].projector];
+                Hit::of(&projector.closest_aligned(float(p), up.as_vec3(), 0., most)?)
+            };
+            let back = own.closest(float(hit.point));
+            (f64::from(back.distance) >= PARTNER.mul_add(p.distance(hit.point), -SETTLED_M)).then_some(hit)
+        };
+        Ok(grid.probes.par_iter().zip(nearest).map(meet).collect())
+    }
+
+    /// Whether the target has something for each face of the cage, and the controls of the large parts of the cage for
+    /// which it has nothing, as a skull under hair and not an eye.
+    fn missing(&self, grid: &Grid, hits: &[Option<Hit>]) -> (Vec<bool>, BTreeSet<usize>) {
+        let mut has = vec![false; self.cage.faces.len()];
+        for (probe, hit) in grid.probes.iter().zip(hits) {
+            has[probe.polygon] |= hit.is_some();
+        }
+        let faces = || has.iter().zip(&self.cage.faces);
+        let inside = self.beyond(faces().filter(|(has, _)| **has).map(|k| k.1));
+        let deep = |face: &[usize]| face.iter().any(|&i| inside[i] > LET_GO * self.edge);
+        // Everything without a place on the target that hangs together with a deep part.
+        let hidden = || faces().filter(|(has, _)| !**has).map(|k| k.1);
+        let mut large: BTreeSet<_> = hidden().filter(|face| deep(face)).flatten().copied().collect();
+        loop {
+            let count = large.len();
+            for face in hidden() {
+                if face.iter().any(|i| large.contains(i)) {
+                    large.extend(face);
+                }
+            }
+            if large.len() == count {
+                return (has, large);
+            }
+        }
+    }
+
+    /// Way over the start from these faces to each control.
+    fn beyond<'f>(&self, faces: impl Iterator<Item = &'f Vec<usize>>) -> Vec<f64> {
+        self.cage
+            .distances(&faces.flatten().map(|&i| (i, 0.)).collect::<Vec<_>>())
+    }
+
+    /// Part of its pull that the target keeps on each face of the cage. It lets go over the last edges before a large part
+    /// that it does not have: a border that nobody sees is seldom right, and the surface goes over into the shape of the
+    /// start. The edge of a small hole, as an eye, is drawn on purpose.
+    fn ease(&self, grid: &Grid, hits: &[Option<Hit>]) -> Vec<f64> {
+        let (has, large) = self.missing(grid, hits);
+        let ends = has.iter().zip(&self.cage.faces);
+        let far = self.beyond(
+            ends.filter(|(has, face)| !**has && large.contains(&face[0]))
+                .map(|k| k.1),
+        );
+        let part = |face: &Vec<usize>| {
+            let mean = |of: &[f64]| face.iter().map(|&i| of[i]).sum::<f64>() / face.len() as f64;
+            let way = (mean(&far) / (LET_GO * mean(&self.edges))).min(1.);
+            LOOSEST.max(way * way * 2_f64.mul_add(-way, 3.))
+        };
+        self.cage.faces.iter().map(part).collect()
+    }
+
+    fn own(grid: &Grid, positions: &[DVec3]) -> Result<Projector, String> {
+        let points: Vec<_> = positions.iter().copied().map(float).collect();
+        Projector::from_triangles(&points, grid.surface.triangles()?, None)
+    }
+
+    /// Mean length of the cage edges around the face of a probe.
+    fn edges_near(&self, probe: &Probe) -> f64 {
+        let face = &self.cage.faces[probe.polygon];
+        face.iter().map(|&i| self.edges[i]).sum::<f64>() / face.len() as f64 * self.whole.size
+    }
+
+    fn closest(&self, grid: &Grid, positions: &[DVec3]) -> Vec<Hit> {
         grid.probes
             .par_iter()
             .map(|probe| {
                 let p = positions[probe.sample];
-                let (proj, normal) = self.targets[self.patches[probe.patch].projector].oriented(float(p));
-                Hit {
-                    point: double(proj.point),
-                    normal: normal.map_or(DVec3::ZERO, glam::Vec3::as_dvec3),
-                    index: proj.anchor.face as usize,
-                }
+                Hit::of(&self.targets[self.patches[probe.patch].projector].oriented(float(p)))
             })
             .collect()
     }
@@ -835,14 +947,29 @@ struct Hit {
     index: usize,
 }
 
-pub(super) fn preserves_faces(faces: &[Vec<usize>], x: &[DVec3], y: &[DVec3]) -> bool {
-    faces.iter().all(|f| {
-        (1..f.len() - 1).all(|k| {
+impl Hit {
+    fn of((place, normal): &(Projection, Option<glam::Vec3>)) -> Self {
+        Self {
+            point: double(place.point),
+            normal: normal.map_or(DVec3::ZERO, glam::Vec3::as_dvec3),
+            index: place.anchor.face as usize,
+        }
+    }
+}
+
+/// Faces that turn over, or nearly vanish, on the way from `x` to `y`.
+fn turned_over<'f>(faces: &'f [Vec<usize>], x: &'f [DVec3], y: &'f [DVec3]) -> impl Iterator<Item = &'f Vec<usize>> {
+    faces.iter().filter(|f| {
+        (1..f.len() - 1).any(|k| {
             let normal = |p: &[DVec3]| (p[f[k]] - p[f[0]]).cross(p[f[k + 1]] - p[f[0]]);
             let n = normal(x);
-            n.dot(normal(y)) >= 0.1 * n.length_squared()
+            n.dot(normal(y)) < 0.1 * n.length_squared()
         })
     })
+}
+
+pub(super) fn preserves_faces(faces: &[Vec<usize>], x: &[DVec3], y: &[DVec3]) -> bool {
+    turned_over(faces, x, y).next().is_none()
 }
 
 impl Goal<'_> {
@@ -885,7 +1012,7 @@ impl Goal<'_> {
         let prior = self.prior(stage);
         let searching = search.is_some();
         let mut trace = Vec::new();
-        let mut stalled = false;
+        let mut held = Vec::new();
         let mut pos = grid.surface.positions(x);
         let mut aims = Vec::new();
         let mut settled_down = false;
@@ -900,12 +1027,14 @@ impl Goal<'_> {
                 curves.extend(self.spacings(sites, &aims));
             }
             let mut terms: Vec<_> = curves.iter().chain(&prior).map(term).collect();
+            let ease = self.ease(grid, &hits);
             for (probe, hit) in grid.probes.iter().zip(hits) {
+                let Some(hit) = hit else { continue };
                 let d = pos[probe.sample].distance(hit.point);
                 let robust = stage.huber_m / d.max(stage.huber_m);
                 terms.push(Term {
                     row: &grid.surface.rows[probe.sample],
-                    metric: toward(hit.normal, stage.tangent) * (probe.weight * robust),
+                    metric: toward(hit.normal, stage.tangent) * (probe.weight * robust * ease[probe.polygon]),
                     goal: hit.point,
                 });
             }
@@ -919,38 +1048,68 @@ impl Goal<'_> {
                 settled_down = true;
                 break;
             }
-            // The closest points of a target only hold for a short step without folds. Curves keep their place on the
-            // surface, and a shortened step would let one tight spot hold back the whole surface.
-            let mut alpha = if searching { (stage.step_m / max).min(1.) } else { 1. };
-            // Shorten the entire step together so that a near-fold cannot
-            // tear a ring or break a slide by clamping individual axes.
-            loop {
-                let next: Vec<_> = x.iter().zip(&dx).map(|(&p, &d)| p + alpha * d).collect();
-                let new_pos = grid.surface.positions(&next);
-                if !searching
-                    || preserves_faces(&self.cage.faces, x, &next)
-                        && preserves_faces(&grid.surface.faces, &pos, &new_pos)
-                {
-                    *x = next;
-                    pos = new_pos;
-                    trace.push(max * alpha);
-                    break;
-                }
-                alpha *= 0.5;
-                if alpha * max < SETTLED_M {
-                    stalled = true;
-                    break;
-                }
-            }
-            if stalled || max < settled && done {
-                settled_down = !stalled;
+            let (next, at, tight) = if searching {
+                self.careful(grid, x, &pos, &dx, stage.step_m)
+            } else {
+                let next: Vec<_> = x.iter().zip(&dx).map(|(&p, &d)| p + d).collect();
+                let at = grid.surface.positions(&next);
+                (next, at, Vec::new())
+            };
+            trace.push(x.iter().zip(&next).map(|(p, q)| p.distance(*q)).fold(0., f64::max));
+            (*x, pos, held) = (next, at, tight);
+            if max < settled && done {
+                settled_down = true;
                 break;
             }
         }
         if let Some(twins) = &self.twins {
             twins.even(x, &self.free);
         }
-        Ok(json!({"stage":stage,"max_steps_m":trace,"fold_stall":stalled,"settled":settled_down}))
+        let held: Vec<_> = held.into_iter().map(|i| self.cage.point_ids[i]).collect();
+        Ok(json!({"stage":stage,"max_steps_m":trace,"held_point_ids":held,"settled":settled_down}))
+    }
+
+    /// A step towards a target, whose closest points only hold for a short one. Where faces would turn over it gets
+    /// shorter, down to none, and less so around them, so that one tight spot neither tears nor holds back the rest. With
+    /// the cage and the surface after it, the controls that stopped.
+    fn careful(
+        &self,
+        grid: &Grid,
+        x: &[DVec3],
+        pos: &[DVec3],
+        dx: &[DVec3],
+        most: f64,
+    ) -> (Vec<DVec3>, Vec<DVec3>, Vec<usize>) {
+        let mut part: Vec<_> = dx.iter().map(|d| (most / d.length()).min(1.)).collect();
+        let edges = self.cage.edges();
+        for round in 0.. {
+            for _ in 0..SLOWER {
+                for &(a, b) in &edges {
+                    let slow = part[a].min(part[b]) + 1. / SLOWER as f64;
+                    part[a] = part[a].min(slow);
+                    part[b] = part[b].min(slow);
+                }
+            }
+            if let Some(twins) = &self.twins {
+                part = (0..part.len()).map(|i| part[i].min(part[twins.of(i)])).collect();
+            }
+            let next: Vec<_> = (0..x.len()).map(|i| x[i] + dx[i] * part[i]).collect();
+            let at = grid.surface.positions(&next);
+            let mut tight: BTreeSet<_> = turned_over(&self.cage.faces, x, &next).flatten().copied().collect();
+            for face in turned_over(&grid.surface.faces, pos, &at) {
+                let rows = face.iter().flat_map(|&k| &grid.surface.rows[k]);
+                tight.extend(rows.filter(|c| c.1 != 0.).map(|c| c.0));
+            }
+            tight.retain(|&i| part[i] > 0.);
+            if tight.is_empty() {
+                let stopped = (0..x.len()).filter(|&i| part[i] == 0. && dx[i].length() > SETTLED_M);
+                return (next, at, stopped.collect());
+            }
+            for i in tight {
+                part[i] = if round < HALVINGS { part[i] / 2. } else { 0. };
+            }
+        }
+        unreachable!("each round stops some of the controls")
     }
 }
 
@@ -972,15 +1131,20 @@ impl Search {
         Ok(Self { batch, failed, backend })
     }
 
-    fn hits(&mut self, goal: &Goal, grid: &Grid, pos: &[DVec3]) -> Result<Vec<Hit>, String> {
+    fn hits(&mut self, goal: &Goal, grid: &Grid, pos: &[DVec3]) -> Result<Vec<Option<Hit>>, String> {
+        let hits = self.closest(goal, grid, pos)?;
+        goal.matched(grid, pos, hits)
+    }
+
+    fn closest(&mut self, goal: &Goal, grid: &Grid, pos: &[DVec3]) -> Result<Vec<Hit>, String> {
         match self.batch.as_ref().map(|batch| goal.gpu_hits(batch, grid, pos)) {
             Some(Err(e)) if self.backend == Backend::Auto => {
                 self.batch = None;
                 self.failed = Some(e);
-                Ok(goal.correspond(grid, pos))
+                Ok(goal.closest(grid, pos))
             }
             Some(hits) => hits,
-            None => Ok(goal.correspond(grid, pos)),
+            None => Ok(goal.closest(grid, pos)),
         }
     }
 
@@ -1023,7 +1187,8 @@ pub fn measure(
     }
     let mut goal = Goal::new(&cage, target, settings)?;
     if start.is_some() {
-        goal.bring()?;
+        // The target is only compared with.
+        goal.bring(COVERS)?;
     }
     let grid = goal.sample(level)?;
     let x = &fitted.positions;
@@ -1033,42 +1198,84 @@ pub fn measure(
     report["level"] = json!(level);
     report["whole"] = goal.moved();
     report["lines"] = goal.lines_on(&look)?;
-    report["reach_m"] = json!(goal.undecided(&sites));
+    report["reach_m"] = json!(goal.undecided(&look)?);
     report["edge_m"] = json!(goal.edge);
+    report["crossings"] = goal.crossings_on(&look)?;
+    if target.is_some() {
+        report["against"] = goal.offs(&look)?;
+        if let Some(word) = goal.strangers() {
+            report["warnings"] = json!([word]);
+        }
+    }
     Ok(report)
+}
+
+/// A cage after the pull, with what a report on it needs.
+struct Pulled {
+    x: Vec<DVec3>,
+    grid: Grid,
+    sites: Vec<Site>,
+    near: Vec<DVec3>,
+    history: Vec<Value>,
+    search: Option<Search>,
+}
+
+impl Goal<'_> {
+    /// Bring the start to its curves and pull it through all stages.
+    fn pull(&mut self, target: Option<&Mesh>) -> Result<Pulled, String> {
+        self.bring(if target.is_some() { COVERS_BESIDE } else { COVERS })?;
+        let level = self.stages.last().expect("validated stages").level;
+        let grid = self.sample(level)?;
+        let near = self.near(&grid)?;
+        let sites = self.sites(&grid, &near)?;
+        let mut x = self.rest.clone();
+        let search = target.map(|target| Search::new(target, self, grid.probes.len()));
+        let mut search = search.transpose()?;
+        let mut history = Vec::new();
+        // Let the curves bring the cage near before the closest points of a target count.
+        if search.is_some() && !self.lines.is_empty() {
+            let alone = &self.settings.schedule(false)[0];
+            history.push(self.optimize(None, alone, &grid, &sites, &mut x)?);
+        }
+        if target.is_some() {
+            self.facing(&grid, &x)?;
+        }
+        for stage in &self.stages {
+            let other;
+            let (grid, sites) = if stage.level == level {
+                (&grid, &sites)
+            } else {
+                let grid = self.sample(stage.level)?;
+                let sites = self.sites(&grid, &near)?;
+                other = (grid, sites);
+                (&other.0, &other.1)
+            };
+            history.push(self.optimize(search.as_mut(), stage, grid, sites, &mut x)?);
+        }
+        Ok(Pulled {
+            x,
+            grid,
+            sites,
+            near,
+            history,
+            search,
+        })
+    }
 }
 
 pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(Mesh, Value), String> {
     let cage = Cage::new(mesh)?;
     let mut goal = Goal::new(&cage, target, settings)?;
-    goal.bring()?;
     super::saved_level(mesh)?;
-    let level = goal.stages.last().expect("validated stages").level;
-    let final_grid = goal.sample(level)?;
-    let near = goal.near(&final_grid)?;
-    let places = goal.sites(&final_grid, &near)?;
-    let mut x = goal.rest.clone();
-    let mut search = target
-        .map(|target| Search::new(target, &goal, final_grid.probes.len()))
-        .transpose()?;
-    let mut history = Vec::new();
-    // Let the curves bring the cage near before the closest points of a target count.
-    if search.is_some() && !goal.lines.is_empty() {
-        let alone = &settings.schedule(false)[0];
-        history.push(goal.optimize(None, alone, &final_grid, &places, &mut x)?);
-    }
-    for stage in &goal.stages {
-        let other;
-        let (grid, sites) = if stage.level == level {
-            (&final_grid, &places)
-        } else {
-            let grid = goal.sample(stage.level)?;
-            let sites = goal.sites(&grid, &near)?;
-            other = (grid, sites);
-            (&other.0, &other.1)
-        };
-        history.push(goal.optimize(search.as_mut(), stage, grid, sites, &mut x)?);
-    }
+    let Pulled {
+        mut x,
+        grid,
+        sites,
+        near,
+        history,
+        search,
+    } = goal.pull(target)?;
+    let level = grid.level;
     let separation = goal.separate(mesh, &mut x)?;
     // Report the actual saved f32 control mesh, including quantization.
     for p in &mut x {
@@ -1078,7 +1285,7 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     super::set_level(&mut result, level)?;
     result.positions = cage.column.iter().map(|&i| float(x[i])).collect();
     result.normals = Some(crate::mesh::vertex_normals(&result.positions, &result.indices));
-    let look = Look::new(&goal, &final_grid, &places, &x)?;
+    let look = Look::new(&goal, &grid, &sites, &x)?;
     let mut report = goal.audit(&look, target)?;
     goal.review(&look, &near, &history, &mut report)?;
     report["level"] = json!(level);
@@ -1090,7 +1297,7 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
         report["projector"] = json!(search.name());
     }
     if settings.details {
-        let look = Look::new(&goal, &final_grid, &places, &cage.positions)?;
+        let look = Look::new(&goal, &grid, &sites, &cage.positions)?;
         report["before"] = goal.audit(&look, target)?;
     }
     Ok((result, report))

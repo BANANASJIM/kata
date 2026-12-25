@@ -377,6 +377,42 @@ fn filled(points: &[[f64; 3]], chord: &[f64], closed: bool) -> (Vec<[f64; 3]>, V
     (line, given)
 }
 
+/// A smooth line through `points`, with straight steps between many places on it.
+///
+/// A given point is called by its row and a place between two by how far on it is: "3.5" lies halfway from "3" to "4".
+/// A line that ends where it starts closes.
+pub fn through(points: &[[f64; 3]]) -> Result<Curve, String> {
+    let closed = points.len() > 3 && points.first() == points.last();
+    let points = &points[..points.len() - usize::from(closed)];
+    let (line, given) = filled(points, &chord(points, closed)?, closed);
+    let mut order = Vec::with_capacity(line.len());
+    for (i, &row) in given.iter().enumerate() {
+        let end = given.get(i + 1).copied().unwrap_or(line.len());
+        order.push(i.to_string());
+        order.extend((row + 1..end).map(|k| {
+            let place = i as f64 + (k - row) as f64 / (end - row) as f64;
+            format!("{place:.3}").trim_end_matches('0').to_owned()
+        }));
+    }
+    Ok(Curve {
+        controls: order.iter().cloned().zip(line).collect(),
+        order,
+        closed,
+        linear: true,
+        tangents: None,
+    })
+}
+
+/// End tangents with the length that suits a parameter from 0 to 1, from directions of any length.
+fn paced(tangents: Option<[[f64; 3]; 2]>, points: &[[f64; 3]]) -> Result<Option<[[f64; 3]; 2]>, String> {
+    let length: f64 = points.windows(2).map(|p| DVec3::from(p[0]).distance(p[1].into())).sum();
+    let scale = |t| -> Result<_, String> {
+        let way = DVec3::from(t).try_normalize().ok_or("a tangent needs a direction")?;
+        Ok((way * length).to_array())
+    };
+    tangents.map(|[a, b]| Ok([scale(a)?, scale(b)?])).transpose()
+}
+
 /// Move each parameter to the place of the curve nearest to its point, one Gauss-Newton step at a time (Hoschek,
 /// "Intrinsic Parametrization for Approximation", 1988), so that a fit pays only for the distance to the curve and not for
 /// how fast it runs.
@@ -425,6 +461,7 @@ pub fn fit_within(
         return Err("tolerance_m must be positive".into());
     }
     let (line, rows) = filled(given, &chord(given, closed)?, closed);
+    let tangents = paced(tangents, &line)?;
     let points = line.as_slice();
     let chord = chord(points, closed)?;
     let least = 2 + usize::from(closed);
@@ -481,7 +518,7 @@ pub fn fit(
         return Err("give at least one observation per control".into());
     }
     let t = chord(points, closed)?;
-    fit_at(points, t, names, closed, tangents)
+    fit_at(points, t, names, closed, paced(tangents, points)?)
 }
 
 fn fit_at(

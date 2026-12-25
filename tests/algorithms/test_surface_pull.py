@@ -1,7 +1,9 @@
 """Pulling a cage by curves that say where its own lines should go."""
 
 import itertools
+import json
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -158,6 +160,21 @@ def test_a_fold_takes_the_change_of_its_angle_alone() -> None:
         pulled, _ = surface.subd_fit(cage, settings={"curves": goals})
         bulge[fold] = float(np.abs(pulled.point["position"].reshape(13, 13, 3)[1:5, :, 2]).max())
     assert bulge[True] < 0.4 * bulge[False]
+
+
+def test_a_ridge_waves_unless_it_is_a_fold() -> None:
+    rows = np.linspace(-0.06, 0.06, 13)
+    cage = surface.subd_cage([[[x, y, 0.003 * max(0, 1 - abs(y) / 0.02)] for x in rows] for y in rows])
+    ids = cage.point["id"].reshape(13, 13)
+    ends = [[-0.06, 0, 0], [0.06, 0, 0]]
+    goals: dict[str, Any] = {
+        f"r{k}": {"curve": _curve(np.add(ends, [0, rows[k], 0.01 * (k == 6)])), "start": ids[k]}
+        for k in range(0, 13, 2)
+    }
+    for fold in (False, True):
+        goals["r6"]["fold"] = fold
+        _, report = surface.subd_fit(cage, settings={"curves": goals})
+        assert {wave["nearest"] for wave in report["waves"]} == (set() if fold else {"r6"})
 
 
 def test_the_wrong_curve_comes_first() -> None:
@@ -328,7 +345,7 @@ def test_curves_of_a_part_leave_the_whole_as_it_is_and_say_so() -> None:
     np.testing.assert_array_equal(_points(held)[0], _points(cage)[0])
 
 
-def test_a_target_says_the_size() -> None:
+def test_a_short_curve_does_not_size_the_start_beside_a_target() -> None:
     cage = _tube()
     target = surface.subd_evaluate(cage)[0]
     # Twice as wide as its line on the start.
@@ -338,14 +355,10 @@ def test_a_target_says_the_size() -> None:
     pulled, report = surface.subd_fit(cage, target, settings=settings)
     assert report["whole"]["size"] == 1
     assert report["regions"]["unmarked"]["max_m"] < 1e-3
-    # Curves of another size all over do not move the start away from the target either.
-    small = _lifted(cage, lambda points: points * 0.8, (0, 5, 10, 15))
-    _, other = surface.subd_fit(cage, target, settings={"backend": "cpu", "curves": small})
-    assert (other["whole"]["size"], other["whole"]["kept"]) == (1, "a target shows its size and place")
-    # The target decides everywhere, so nothing is loose or blue.
+    # The target decides everywhere, so nothing is loose, and the picture shows how little is left.
     assert report["loose"] == []
     shown = surface.subd_measure(pulled, target, start=cage, settings=settings)
-    assert shown["drawing"]["surface"].point["fit"].min() == 0
+    assert 0 < np.abs(shown["drawing"]["surface"].point["fit"]).max() < 1e-3
 
 
 @pytest.mark.parametrize("deg", [35, 120])
@@ -576,7 +589,7 @@ def test_a_start_is_named_or_refused_with_the_way_to_give_it() -> None:
             surface.subd_fit(cage, settings={"curves": {"x": {"curve": line, "start": start}}})
     with pytest.raises(ValueError, match="from curve_trace give the inner one"):
         surface.subd_fit(cage, settings={"curves": {"front": {"curve": entry}}})
-    with pytest.raises(ValueError, match="its controls all lie in one place"):
+    with pytest.raises(ValueError, match=r"curves\['front'\]\['points'\]: give distinct adjacent points"):
         surface.subd_fit(cage, settings={"curves": {"front": {"points": [[0, 0, 0], [0, 0, 0]]}}})
 
 
@@ -615,8 +628,11 @@ def test_a_surface_that_passes_through_itself_at_a_fold_is_said() -> None:
     # The front goes out through the back. No edge turns all the way back onto itself.
     goals["front"] = {"curve": _curve([[0, 0, 0.05], [0, 0.15, -0.1], [0, 0.3, 0.05]])}
     _, report = surface.subd_fit(cage, settings={"curves": goals})
-    assert report["folded_face_ids"]
-    assert _warned(report, "the surface passes through itself at folded_face_ids, beside")
+    between = {tuple(crossing["between"]): crossing for crossing in report["crossings"]}
+    crossing = between["back", "front"]
+    assert not crossing["on_start"]
+    assert set(crossing["face_ids"]) <= set(cage.face["id"].tolist())
+    assert _warned(report, "the surface passes through itself where the start does not: ")
 
 
 @pytest.mark.parametrize("seed", [0, 6])
@@ -698,14 +714,14 @@ def test_the_report_says_what_moved_beside_an_edit() -> None:
 def test_the_report_holds_what_was_asked_for() -> None:
     cage = _tube()
     settings: dict[str, Any] = {"curves": {"ring5": _ring(0.06, 0.1), "ring0": _ring(0.05, 0.0)}}
-    always = {"curves", "conflicts", "loose", "whole", "folded_face_ids", "level"}
+    always = {"curves", "conflicts", "loose", "whole", "waves", "crossings", "folded_face_ids", "level"}
     _, report = surface.subd_fit(cage, settings=settings)
     assert set(report) - {"warnings"} == always
     _, report = surface.subd_fit(cage, settings=settings | {"details": True})
     assert set(report) - {"warnings"} == always | {"before", "strain", "corners", "history"}
     target = surface.subd_evaluate(cage)[0]
     _, report = surface.subd_fit(cage, target, settings=settings | {"backend": "cpu", "fixed": _ids(cage)[0].tolist()})
-    assert set(report) - {"warnings"} == always | {"regions", "projector", "constraints"}
+    assert set(report) - {"warnings"} == always | {"regions", "off", "turned", "projector", "constraints"}
 
 
 def test_curves_that_miss_by_less_than_they_are_drawn_to_ask_for_tolerance() -> None:
@@ -795,3 +811,549 @@ def test_a_miss_smaller_than_curves_are_drawn_to_asks_for_tolerance() -> None:
         _, report = surface.subd_fit(cage, settings=settings)
         assert bool(_warned(report, "raise tolerance_m, or add an edge loop")) == said
         assert not _warned(report, "correct a curve")
+
+
+def _hidden(cage: kata.Geometry, faces: Callable[[NDArray[Any]], NDArray[Any]]) -> kata.Geometry:
+    """The surface of a cage as a reference, without the parts where `faces` says no."""
+    skin = surface.subd_evaluate(cage)[0]
+    middle = skin.point["position"][skin.corner["point"]].reshape(-1, 4, 3).mean(1)
+    part: kata.Geometry = mesh.extract_faces(skin, faces=skin.face["id"][faces(middle)].tolist())[0]
+    return part
+
+
+def _wide(points: NDArray[Any]) -> NDArray[Any]:
+    """The tube as a wider one with a waist, and a third larger."""
+    bulge = 1.25 - 0.25 * np.cos(points[..., 1:2] * 2 * np.pi / 0.3)
+    wide: NDArray[Any] = points * np.concatenate([bulge, np.ones_like(bulge), bulge], axis=-1) * 4 / 3
+    return wide
+
+
+def test_the_start_goes_on_where_the_target_ends() -> None:
+    cage = _tube()
+    whole = cage.replace(point={"position": _wide(cage.point["position"]).astype(np.float32)})
+    target = _hidden(whole, lambda middle: middle[:, 1] < 0.26)
+    curves = _lifted(cage, _wide, (0, 6))
+    settings = {"backend": "cpu", "curves": curves, "mirror": True}
+    laid, report = surface.subd_fit(cage, target, settings=settings)
+    assert report["regions"]["unmarked"]["max_m"] < 1.5e-3
+    assert report["regions"]["unmarked"]["beside"] > 100
+    # The rows above it keep their distance instead of crowding at its border, and their width follows from below.
+    rows = _points(laid)
+    np.testing.assert_allclose(np.diff(rows[8:, 0, 1]), 0.02 * 4 / 3, rtol=0.25)
+    assert np.hypot(rows[-1, :, 0], rows[-1, :, 2]).min() > 0.05
+    # Every place without a counterpart is left out of the distances and stays open.
+    shown = surface.subd_measure(laid, target, start=cage, settings=settings)
+    assert max(abs(place["off_m"]) for place in shown["off"]) < 1.5e-3
+    parts = shown["drawing"]
+    assert parts["surface"].point["position"][:, 1].max() < 0.27
+    assert parts["beside"].point["position"][:, 1].max() > 0.3
+    # It has no value to be taken for a good one, and is drawn gray.
+    assert "fit" not in parts["beside"].point
+    colors = np.asarray(kata.render(parts, look=shown["look"], size=(40, 40)).images["color"].pixels)[..., :3].astype(
+        int
+    )
+    assert np.any(np.ptp(colors[4:10], axis=-1) < 4)
+
+
+def _wall(x: float, *, facing: bool = True) -> kata.Geometry:
+    """A sheet of nine by nine points across x, looking towards +x or away."""
+    rows = [[[x, 0.001 * (j - 4), 0.001 * (i - 4)] for j in range(9)] for i in range(9)]
+    wall: kata.Geometry = surface.subd_cage(rows[::-1] if facing else rows)
+    return wall
+
+
+def test_a_wall_goes_to_its_own_side_and_not_to_the_neighbor() -> None:
+    # The own side lies a millimetre behind, the next finger 0.4 mm ahead, all over.
+    target, _ = mesh.combine(own=_wall(-0.001), other=_wall(0.0004, facing=False))
+    laid, _ = surface.subd_fit(_wall(0.0), target, settings={"backend": "cpu"})
+    np.testing.assert_allclose(laid.point["position"][:, 0], -0.001, atol=1e-5)
+    # A neighbor of the cage itself, already there, keeps the place on it.
+    pair, _ = mesh.combine(a=_wall(0.0), b=_wall(0.0021, facing=False))
+    goal, _ = mesh.combine(a=_wall(0.001), b=_wall(0.0021, facing=False))
+    laid, _ = surface.subd_fit(pair, goal, settings={"backend": "cpu"})
+    np.testing.assert_allclose(laid.point["position"][:81, 0], 0.001, atol=1e-5)
+
+
+def test_a_target_that_looks_inwards_is_refused() -> None:
+    cage = _tube()
+    target = surface.subd_evaluate(cage.replace(point={"position": cage.point["position"] * np.float32(1.04)}))[0]
+    turned = mesh.flip_faces(target)[0]
+    with pytest.raises(ValueError, match=r"look the other way than those of the cage .* mesh\.flip_faces"):
+        surface.subd_fit(cage, turned, settings={"backend": "cpu"})
+    laid, _ = surface.subd_fit(cage, mesh.flip_faces(turned)[0], settings={"backend": "cpu"})
+    assert np.hypot(*_points(laid)[8, :, ::2].T).mean() == pytest.approx(0.052, abs=1e-3)
+    # Turned over in part, that part is left out and said.
+    half = mesh.flip_faces(target, faces=target.face["id"][: len(target.face["id"]) * 2 // 5].tolist())[0]
+    _, report = surface.subd_fit(cage, half, settings={"backend": "cpu"})
+    assert _warned(report, "only faces of the target beside it that look the other way")
+
+
+def test_a_target_of_another_size_is_said_and_no_curve_is_blamed() -> None:
+    cage = _tube()
+    curves = _lifted(cage, lambda points: points, (0, 5, 10, 15))
+    right = surface.subd_evaluate(cage)[0]
+    for size, shift in ((1.3, 0), (1, 0.02), (1000, 0)):
+        moved = right.point["position"].astype(float) * size + np.array([0, 0, shift])
+        wrong = right.replace(point={"position": moved.astype(np.float32)})
+        for report in (
+            surface.subd_fit(cage, wrong, settings={"backend": "cpu", "curves": curves})[1],
+            surface.subd_measure(cage, wrong, start=cage, settings={"backend": "cpu", "curves": curves}),
+        ):
+            assert _warned(report, "or more off it, so the surface follows neither")
+            assert not _warned(report, "does not reach")
+            # Three parts of the surface, and not one part three times.
+            for one, two in itertools.combinations([np.array(place["at_m"]) for place in report["off"]], 2):
+                assert np.linalg.norm(one - two) > 0.04
+    _, report = surface.subd_fit(cage, right, settings={"backend": "cpu", "curves": curves})
+    assert "warnings" not in report
+
+
+def test_one_tight_spot_does_not_hold_back_the_rest() -> None:
+    # A few points crowd in one corner, where the target is crumpled. All of it lies 12 mm higher.
+    line = np.concatenate(
+        [np.linspace(-0.06, -0.04, 5), np.linspace(-0.0355, -0.0345, 6), np.linspace(-0.03, 0.06, 19)]
+    )
+    cage = surface.subd_cage([[[x, y, 0.0] for x in line] for y in line])
+
+    def height(x: float, y: float) -> float:
+        near = np.exp(-((x + 0.035) ** 2 + (y + 0.035) ** 2) / 0.002**2)
+        return float(0.012 + 0.004 * near * np.sin((x + y) / 0.0008))
+
+    fine = np.unique(np.concatenate([np.linspace(-0.08, 0.08, 81), np.linspace(-0.042, -0.028, 141)]))
+    target = surface.subd_cage([[[x, y, height(x, y)] for x in fine] for y in fine])
+    laid, report = surface.subd_fit(cage, target, settings={"backend": "cpu"})
+    points = cage.point["position"]
+    away = np.hypot(points[:, 0] + 0.035, points[:, 1] + 0.035) > 0.03
+    np.testing.assert_allclose(laid.point["position"][away, 2], 0.012, atol=1e-4)
+    [warning] = _warned(report, "stopped short of the target where its faces would have turned over: unmarked near (-3")
+    assert "or free that region" in warning
+
+
+def test_curves_lead_a_cage_past_what_is_nearer() -> None:
+    cage = _tube(0.03)
+
+    def bent(points: NDArray[Any]) -> NDArray[Any]:
+        """The upper end leans over by 9 cm."""
+        lean = 0.09 * (np.clip(points[..., 1:2] / 0.3, 0, 1) ** 2)
+        moved: NDArray[Any] = points + lean * np.array([1, 0, 0])
+        return moved
+
+    own = cage.replace(point={"position": bent(cage.point["position"]).astype(np.float32)})
+    # Another one stands where the start does, a little thinner.
+    target, _ = mesh.combine(own=own, other=_tube(0.028))
+    curves = {
+        name: {"curve": _curve(bent(_points(cage))[:, column])}
+        for name, column in (("front", 0), ("back", 12), ("side.L", 6), ("side.R", 18))
+    }
+    settings = {"backend": "cpu", "curves": curves, "tolerance_m": 1e-3}
+    laid, report = surface.subd_fit(cage, surface.subd_evaluate(target)[0], settings=settings)
+    np.testing.assert_allclose(_points(laid)[-1].mean(0), [0.09, 0.3, 0], atol=2e-3)
+    assert report["regions"]["unmarked"]["max_m"] < 1e-3
+
+
+def test_a_far_target_is_reached_and_sizes_the_start() -> None:
+    cage = _tube()
+    # Rings at the lower end only, a third of the way up. The rest is six times as wide as the start.
+    points = cage.point["position"].astype(float) * 0.8
+    flare = 1 + 1.6 * np.clip((points[:, 1:2] - 0.08) / 0.16, 0, 1) ** 2
+    points *= np.concatenate([flare, np.ones_like(flare), flare], axis=1)
+    target = surface.subd_evaluate(cage.replace(point={"position": points.astype(np.float32)}))[0]
+    settings = {"backend": "cpu", "curves": _lifted(cage, lambda ring: ring * 0.8, (0, 5))}
+    laid, report = surface.subd_fit(cage, target, settings=settings)
+    assert report["whole"]["size"] == pytest.approx(0.8, abs=0.01)
+    np.testing.assert_allclose(np.hypot(*_points(laid)[-1, :, ::2].T), 0.104, atol=0.025)
+    assert report["regions"]["unmarked"]["mean_m"] < 2e-4
+    assert "warnings" not in report
+    # Without the target the rest of the cage is none of their business.
+    _, report = surface.subd_fit(cage, settings=settings)
+    assert report["whole"]["kept"] == "the curves only cover a part of it"
+
+
+def test_a_finger_does_not_go_to_the_next_one() -> None:
+    cage, other = _tube(0.03), _tube(0.03)
+    pair, _ = mesh.combine(
+        a=cage, b=other.replace(point={"position": other.point["position"] + np.array([0.07, 0, 0], dtype=np.float32)})
+    )
+    # Both are to be thinner, so that the nearest skin for the side of one is the next one.
+    thin = pair.point["position"] - np.where(pair.point["position"][:, :1] > 0.035, 0.07, 0) * np.array([1, 0, 0])
+    thin = thin * [0.5, 1, 0.5] + np.where(pair.point["position"][:, :1] > 0.035, 0.045, 0) * np.array([1, 0, 0])
+    goal = pair.replace(point={"position": thin.astype(np.float32)})
+    laid, _ = surface.subd_fit(pair, surface.subd_evaluate(goal)[0], settings={"backend": "cpu"})
+    count = len(cage.point["id"])
+    for part in (slice(count), slice(count, None)):
+        points = laid.point["position"][part]
+        assert np.ptp(points[:, 0]) < 0.036
+        np.testing.assert_allclose(np.ptp(points[:, 0]), np.ptp(points[:, 2]), atol=4e-3)
+
+
+def test_curves_read_off_a_cage_pull_the_start_to_it() -> None:
+    cage = _tube()
+    whole = cage.replace(point={"position": _wide(cage.point["position"]).astype(np.float32)})
+    drawn = {**_lifted(cage, _wide, (0,)), "front": {"curve": _curve(_wide(_points(cage))[:, 0])}}
+    settings = {"backend": "cpu", "curves": drawn, "mirror": True}
+    laid, _ = surface.subd_fit(cage, surface.subd_evaluate(whole)[0], settings=settings)
+    alone, _ = surface.subd_fit(cage, settings=settings)
+    found = surface.subd_curves(laid, start=cage, settings=settings)
+    assert {name: found["curves"][name] for name in drawn} == drawn
+    plain = json.loads(json.dumps(found["curves"], default=lambda ids: ids.tolist()))
+    again, _ = surface.subd_fit(cage, settings={**settings, "curves": plain})
+    limit = [surface.subd_evaluate(one)[0].point["position"] for one in (laid, again, alone)]
+    off = np.linalg.norm(limit[1] - limit[0], axis=1).max()
+    assert off < 1.5e-3 < np.linalg.norm(limit[2] - limit[0], axis=1).max() / 3
+    assert found["max_m"] < 1.5e-3
+    assert found["warnings"] == []
+    # As few as that takes, of the 29 there are.
+    assert len(found["curves"]) < 15
+    # Lines with a name pair by it, the others say their points, and one side is enough.
+    for name, spec in found["curves"].items():
+        if name not in drawn:
+            assert ("start" in spec) == (f"region/{name}" not in cage.edge)
+            assert "side.R" not in name
+            if "start" in spec:
+                assert name == f"{spec['start'][0]}-{spec['start'][1]}"
+                columns = [cage.point["id"].tolist().index(point) % 24 for point in spec["start"]]
+                assert max(columns) <= 12
+    assert found["tolerance_m"] == pytest.approx(0.05 * 0.0215, rel=0.2)
+    assert all(spec["tolerance_m"] < 1.5e-3 for name, spec in found["curves"].items() if name not in drawn)
+    assert found["added"] == [name for name in found["curves"] if name not in drawn]
+    assert found["nearest"] in found["curves"]
+    # A curve that says something else than the cage is left alone, and named, instead of everything around it added.
+    other = {**drawn, "front": {"curve": _curve(_wide(_points(cage))[:, 0] + [0, 0, 0.006])}}
+    odd = surface.subd_curves(laid, start=cage, settings={**settings, "curves": other})
+    assert odd["max_m"] > 4e-3
+    assert odd["nearest"] == "front"
+    assert odd["at_m"][2] > 0.05
+    # With a finer tolerance there are more of them, and each holds to it.
+    fine = surface.subd_curves(laid, start=cage, settings=settings, tolerance_m=2e-4)
+    assert len(fine["curves"]) > len(found["curves"])
+    assert fine["max_m"] < found["max_m"]
+
+
+def test_one_line_is_read_as_it_lies() -> None:
+    cage = _tube()
+    whole = cage.replace(point={"position": _wide(cage.point["position"]).astype(np.float32)})
+    found = surface.subd_curves(whole, ["ring5", "side.L"])
+    assert set(found["curves"]) == {"ring5", "side.L"}
+    skin = surface.subd_evaluate(whole)[0].point["position"]
+    ring = skin[_rows(cage, 5)]
+    read = surface.curve_sample(found["curves"]["ring5"]["curve"], count=3000)["samples"]
+    gaps = np.linalg.norm(ring[:, None] - np.array([sample["point"] for sample in read]), axis=2).min(1)
+    assert gaps.max() < 5e-4
+    # A whole line of the name comes back, however many there are to choose from.
+    assert set(surface.subd_curves(whole)["curves"]) == {key[7:] for key in cage.edge if key.startswith("region/")}
+    with pytest.raises(ValueError, match="no edge region 'ring6'"):
+        surface.subd_curves(whole, ["ring6"])
+    with pytest.raises(ValueError, match="start must have the points and faces of the cage"):
+        surface.subd_curves(whole, start=surface.subd_cage(LEVELS[:, None, None] * np.ones((16, 3, 3))))
+
+
+def _rows(cage: kata.Geometry, row: int) -> NDArray[np.intp]:
+    skin = surface.subd_evaluate(cage)[0].point["id"].tolist()
+    return np.array([skin.index(point) for point in _ids(cage)[row].tolist()])
+
+
+def test_the_target_is_only_looked_at_when_measured() -> None:
+    cage = _tube()
+    settings = {"backend": "cpu", "curves": _lifted(cage, lambda points: points, (0, 5, 10, 15))}
+    target = surface.subd_evaluate(
+        cage.replace(point={"position": cage.point["position"] * np.array([1.02, 1, 1.02], dtype=np.float32)})
+    )
+    shown = surface.subd_measure(cage, target[0], start=cage, settings=settings)
+    assert shown["curves"] == surface.subd_measure(cage, start=cage, settings=settings)["curves"]
+    # It lies a millimetre inside all over, in metres on the picture, with the curves plain.
+    fits = {name: geometry.point["fit"] for name, geometry in shown["drawing"].items()}
+    np.testing.assert_allclose(fits.pop("surface"), -1e-3, atol=3e-4)
+    assert all(not np.any(fit) for fit in fits.values())
+    assert all(place["off_m"] < 0 for place in shown["off"])
+    low, high = shown["look"]["range"]
+    assert low == -high < -1e-3
+
+
+def test_points_are_places_the_surface_passes() -> None:
+    cage = _tube()
+    corners = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+    ring = [[0.06 * np.sin(a), 0.1, 0.06 * np.cos(a)] for a in corners]
+    goals = _lifted(cage, lambda points: points, (0, 10, 15)) | {
+        "ring5": {"points": [*ring, ring[0]], "tolerance_m": 2e-4}
+    }
+    pulled, report = surface.subd_fit(cage, settings={"curves": goals})
+    skin = surface.subd_evaluate(pulled)[0].point["position"][_rows(cage, 5)]
+    np.testing.assert_allclose(np.hypot(skin[:, 0], skin[:, 2]), 0.06, atol=6e-4)
+    assert 0 <= float(report["curves"]["ring5"]["control"]) < 8
+    # The same places as the controls of a closed curve lie outside it.
+    inside = {
+        "order": [f"c{i}" for i in range(8)],
+        "controls": {f"c{i}": p for i, p in enumerate(ring)},
+        "closed": True,
+    }
+    sample = surface.curve_sample(inside, count=16)["samples"][0]["point"]
+    assert np.hypot(sample[0], sample[2]) < 0.055
+
+
+def test_a_dent_between_curves_that_disagree_is_said() -> None:
+    cage = _tube()
+
+    def off(row: int) -> float:
+        return 1 + 0.03 * (row == 8)
+
+    goals = {}
+    for row in range(16):
+        points = _points(cage)[row, ::2] * [off(row), 1, off(row)]
+        goals[f"r{row}"] = {"curve": _curve(points, closed=True), "start": _ids(cage)[row], "tolerance_m": 1e-4}
+    _, report = surface.subd_fit(cage, settings={"curves": goals})
+    assert "warnings" not in report
+    assert report["waves"]
+    assert all(wave["nearest"] in ("r7", "r8", "r9") and wave["deg"] > 2 for wave in report["waves"])
+    assert report["waves"][0]["nearest"] == "r8"
+    # A tube that widens evenly bends as well, and waves nowhere.
+    _, report = surface.subd_fit(cage, settings={"curves": _lifted(cage, _wide, tuple(range(16)))})
+    assert report["waves"] == []
+
+
+def test_a_new_part_through_an_old_crossing_is_new() -> None:
+    # Two sheets cross on the start. A third one comes through at the same faces of the first.
+    flat = surface.subd_cage([[[x, y, 0.0] for x in range(7)] for y in range(7)])
+    turned = flat.replace(
+        point={"position": flat.point["position"][:, [0, 2, 1]] + np.array([0, 3.37, -2.6], np.float32)}
+    )
+    third = turned.replace(point={"position": turned.point["position"] + np.array([0, 0.2, 8], np.float32)})
+    cage, _ = mesh.combine(a=flat, b=turned, c=third)
+    ids = cage.point["id"].reshape(3, 7, 7)
+    place = cage.point["position"].reshape(3, 7, 7, 3).astype(float)
+    curves = {
+        f"r{row}": {"curve": _curve(place[2, row, [0, 3, 6]] - [0, 0, 8]), "start": ids[2, row]} for row in (0, 3, 6)
+    }
+    settings = {"curves": curves, "fixed": ids[:2].ravel().tolist()}
+    _, report = surface.subd_fit(cage, settings=settings)
+    found = {tuple(crossing["between"]): crossing["on_start"] for crossing in report["crossings"]}
+    assert found["a", "b"]
+    assert not found["a", "c"]
+
+
+def test_the_report_tells_new_crossings_from_old_ones() -> None:
+    inner, outer = _tube(0.05), _tube(0.052)
+    tilted = outer.point["position"] + np.array([0, 0, 0.01], dtype=np.float32) * (
+        outer.point["position"][:, 1:2] < 0.05
+    )
+    cage, _ = mesh.combine(inner=inner, outer=outer.replace(point={"position": tilted.astype(np.float32)}))
+    ids = cage.point["id"][: len(inner.point["id"])].reshape(len(LEVELS), len(TURN))
+    goals = {
+        f"r{row}": {**_ring(radius, LEVELS[row]), "start": ids[row]}
+        for row, radius in ((0, 0.05), (6, 0.05), (11, 0.06), (15, 0.05))
+    }
+    _, report = surface.subd_fit(cage, settings={"curves": goals, "size": 1.0})
+    found = {crossing["on_start"]: crossing for crossing in report["crossings"]}
+    assert set(found) == {True, False}
+    assert not report["crossings"][0]["on_start"]
+    assert all(crossing["between"] == ["inner", "outer"] for crossing in found.values())
+    assert found[True]["at_m"][1] < 0.08
+    assert found[False]["at_m"][1] > 0.12
+    [warning] = _warned(report, "passes through itself")
+    assert "inner through outer" in warning
+
+
+def test_lines_that_end_on_the_wrong_row_are_named_and_not_the_row() -> None:
+    cage = _tube()
+    ids = _ids(cage)
+    goals: dict[str, Any] = {name: _ring(0.05, y) for name, y in (("ring0", 0.0), ("ring5", 0.1), ("ring15", 0.3))}
+    goals["above"] = {**_ring(0.05, LEVELS[7]), "start": ids[7]}
+
+    def upwards(first: float) -> dict[str, Any]:
+        """Six columns of the start from row 5 upwards, drawn from another height."""
+        places = {column: _points(cage)[0, column] for column in range(0, 24, 4)}
+        return {
+            f"up{column}": {"curve": _curve([[x, y, z] for y in (first, 0.17, 0.2)]), "start": ids[5:11, column]}
+            for column, (x, _, z) in places.items()
+        }
+
+    _, report = surface.subd_fit(cage, settings={"curves": goals | upwards(LEVELS[7])})
+    assert {name for clash in report["conflicts"] for name in clash["curves"]} >= {"ring5", "up0", "up20"}
+    [warning] = [word for word in report["warnings"] if "ring5" in word]
+    assert warning.startswith("on the start these lines end on ring5, but their curves end on above: up0, up12, ")
+    assert not _warned(report, "does not reach up")
+    # Drawn up to where they belong there is nothing to say.
+    _, report = surface.subd_fit(cage, settings={"curves": goals | upwards(LEVELS[5])})
+    assert not _warned(report, "end on")
+
+
+def test_a_smaller_character_needs_no_word() -> None:
+    cage = _tube()
+    _, report = surface.subd_fit(cage, settings={"curves": _lifted(cage, lambda points: points * 0.6, (0, 5, 10, 15))})
+    assert report["whole"]["size"] == pytest.approx(0.6, abs=0.01)
+    assert "warnings" not in report
+
+
+def test_curves_that_changed_sides_are_named_together() -> None:
+    cage = _tube()
+    # Ring 6 comes to lie below ring 5, which stays. Everything else is where it was.
+    goals = _lifted(cage, lambda points: points, (0, 5, 12, 15))
+    goals["r6"] = {**_ring(0.05, LEVELS[5] - 0.004), "start": _ids(cage)[6]}
+    _, report = surface.subd_fit(cage, settings={"curves": goals, "tolerance_m": 2e-4})
+    [warning] = _warned(report, "changed sides")
+    assert "r5 at p" in warning
+    assert "r6 at p" in warning
+    assert "(by about 4 mm)" in warning
+    # Close together, but in order, they leave each other in peace.
+    goals["r6"] = {**_ring(0.05, LEVELS[5] + 0.004), "start": _ids(cage)[6]}
+    _, report = surface.subd_fit(cage, settings={"curves": goals, "tolerance_m": 2e-4})
+    assert not _warned(report, "changed sides")
+    # A strip that its columns roll into a tube turns them around, and nothing passes anything.
+    strip = surface.subd_cage([[[x, y, 0] for x in range(9)] for y in range(5)])
+    turn = np.radians(32) * np.arange(9)
+    columns = {
+        f"c{x}": {
+            "points": [[1.8 * np.sin(turn[x]), y, 1.8 * (1 - np.cos(turn[x]))] for y in range(5)],
+            "start": strip.point["id"].reshape(5, 9)[:, x],
+            "tolerance_m": 0.05,
+        }
+        for x in range(9)
+    }
+    _, report = surface.subd_fit(strip, settings={"curves": columns})
+    assert max(stats["max_m"] for stats in report["curves"].values()) < 0.06
+    assert not _warned(report, "changed sides")
+
+
+def test_one_wrong_number_in_a_curve_is_named() -> None:
+    cage = _tube()
+    goals = _lifted(cage, _wide, (0, 5, 10, 15))
+    front = _wide(_points(cage))[::2, 0]
+    goals["front"] = {"curve": _curve(front)}
+    _, report = surface.subd_fit(cage, settings={"curves": goals})
+    assert not _warned(report, "stands out")
+    for out in ([0, 0, 0.02], [0, 0, -0.02]):
+        for given in ("curve", "points"):
+            wrong = front.copy()
+            wrong[4] += out
+            goals["front"] = {"curve": _curve(wrong)} if given == "curve" else {"points": wrong.tolist()}
+            _, report = surface.subd_fit(cage, settings={"curves": goals})
+            [warning] = _warned(report, "a control stands out of the line of those beside it")
+            assert f"{'p4' if given == 'curve' else '4'} of front near (0, " in warning
+            assert "check that number" in warning
+
+
+@pytest.mark.parametrize("other", ["a.whole", "z.whole"])
+def test_a_freed_region_stays_free_under_another_one(other: str) -> None:
+    cage = _tube()
+    low = cage.point["position"][cage.corner["point"]].reshape(-1, 4, 3)[..., 1].max(1) < 0.1
+    named = cage.replace(face={f"region/{other}": np.ones(len(low), dtype=bool), "region/low": low})
+    target = surface.subd_evaluate(
+        cage.replace(point={"position": cage.point["position"] * np.array([1.2, 1, 1.2], np.float32)})
+    )
+    settings = {"backend": "cpu", "regions": {"low": {"weight": 0}}}
+    laid, report = surface.subd_fit(named, target[0], settings=settings)
+    width = np.hypot(_points(laid)[..., 0], _points(laid)[..., 2]).mean(1)
+    assert width[0] < 0.0575
+    assert width[-1] > 0.0595
+    assert "low" in report["regions"]
+
+
+def _below(level: float, middle: NDArray[Any]) -> NDArray[Any]:
+    below: NDArray[Any] = middle[:, 1] < level
+    return below
+
+
+def test_a_ridge_where_the_target_ends_is_said() -> None:
+    cage = _tube()
+    # The lower half has a target, which flares at its end, as a neck does under the hair. The upper end stays.
+    points = cage.point["position"].astype(float)
+    flare = 1 + 3 * np.clip((points[:, 1:2] - 0.15) / 0.05, 0, None)
+    points *= np.concatenate([flare, np.ones_like(flare), flare], axis=1)
+    flared = cage.replace(point={"position": points.astype(np.float32)})
+    curves = _lifted(cage, lambda ring: ring, (0, 4, 15))
+    settings = {"backend": "cpu", "curves": curves, "size": 1.0}
+    for level in (0.18, 0.13):
+        target = _hidden(flared, partial(_below, level))
+        _, report = surface.subd_fit(cage, target, settings=settings)
+        words = _warned(report, "bends where the target ends, for that goes another way than the start")
+        assert len(words) == (level == 0.18)
+
+
+def test_a_surface_that_is_near_but_faces_elsewhere_is_said() -> None:
+    cage = _tube()
+    points = cage.point["position"]
+    ripple = 1 + 0.04 * np.sin(points[:, 1:2] * 2 * np.pi / 0.06) * (points[:, 1:2] > 0.15)
+    target = surface.subd_evaluate(
+        cage.replace(point={"position": (points * [1, 0, 1] * ripple + points * [0, 1, 0])})
+    )[0]
+    settings = {"backend": "cpu", "curves": _lifted(cage, lambda points: points, (0, 15))}
+    shown = surface.subd_measure(cage, target, start=cage, settings=settings)
+    assert max(abs(place["off_m"]) for place in shown["off"]) < 2.4e-3
+    assert shown["turned"][0]["deg"] > 6
+    assert all(place["at_m"][1] > 0.13 for place in shown["turned"])
+    turn = shown["drawing"]["surface"].point["turn"]
+    height = shown["drawing"]["surface"].point["position"][:, 1]
+    # The flat faces of the target differ by themselves, by half the angle between two of them.
+    assert turn[height < 0.12].max() < 2
+    assert turn.max() > 6
+    look = {**shown["look"], "attribute": "turn", "range": [-12, 12]}
+    colors = np.asarray(kata.render(shown["drawing"], look=look, size=(32, 32)).images["color"].pixels)
+    assert len(np.unique(colors.reshape(-1, colors.shape[-1]), axis=0)) > 3
+
+
+def test_half_a_curve_takes_the_half_of_its_line() -> None:
+    cage = _tube()
+    whole = {name: _ring(0.06, y) for name, y in (("ring0", 0.0), ("ring5", 0.1), ("ring15", 0.3))}
+    wanted, _ = surface.subd_fit(cage, settings={"curves": whole, "mirror": True})
+    half = {}
+    for name, y in (("ring0", 0.0), ("ring5", 0.1), ("ring15", 0.3)):
+        # The names stand for whole rings, and each curve is one side of them, from the front to the back.
+        half[name] = {"curve": _curve([[0.06 * np.sin(a), y, 0.06 * np.cos(a)] for a in np.linspace(0, np.pi, 9)])}
+        half[name]["curve"]["controls"]["p0"][0] = half[name]["curve"]["controls"]["p8"][0] = 0.0
+    pulled, report = surface.subd_fit(cage, settings={"curves": half, "mirror": True})
+    assert "warnings" not in report
+    np.testing.assert_allclose(_points(pulled), _points(wanted), atol=1e-3)
+    with pytest.raises(ValueError, match="its start closes into a loop, but it is open"):
+        surface.subd_fit(cage, settings={"curves": half})
+    # A curve across the middle keeps the whole of an open line.
+    edges = np.zeros(len(cage.edge["point"]), dtype=bool)
+    across = {int(row) for row in np.flatnonzero(np.isin(cage.point["id"], _ids(cage)[8, [21, 22, 23, 0, 1, 2, 3]]))}
+    edges[[k for k, ends in enumerate(cage.edge["point"].tolist()) if set(ends) <= across]] = True
+    named = cage.replace(edge={"region/brow": edges})
+    wide = {**whole, "brow": {"curve": _arc(0.06, LEVELS[8])}}
+    pulled, report = surface.subd_fit(named, settings={"curves": wide, "mirror": True})
+    assert "warnings" not in report
+    np.testing.assert_allclose(np.hypot(*_points(pulled)[8, [21, 0, 3], ::2].T), 0.06, atol=1.5e-3)
+
+
+def test_the_shapes_of_a_cage_follow_its_pull() -> None:
+    left, right = _tube(0.03), _tube(0.03)
+    lean = np.zeros_like(left.point["position"])
+    lean[:, 0] = 0.02 * left.point["position"][:, 1] / 0.3
+    left = left.replace(point={"morph/lean": lean})
+    right = right.replace(
+        point={"position": right.point["position"] + np.array([0.1, 0, 0], dtype=np.float32), "morph/lean": 0 * lean}
+    )
+    cage, _ = mesh.combine(left=left, right=right)
+    count = len(left.point["id"])
+    ids = cage.point["id"].reshape(2, len(LEVELS), len(TURN))
+    rest = cage.point["position"].reshape(2, len(LEVELS), len(TURN), 3).astype(float)
+
+    def goals(size: float, gap: float) -> dict[str, Any]:
+        place = {}
+        for side, shift in ((0, 0.0), (1, gap - 0.1 * size)):
+            for row in (0, 5, 10, 15):
+                points = rest[side, row, ::2] * size + [shift, 0, 0]
+                place[f"{side}{row}"] = {"curve": _curve(points, closed=True), "start": ids[side, row]}
+        return place
+
+    # A shape is as much larger as the cage, and leans no further into the one beside it.
+    larger, report = surface.subd_fit(cage, settings={"curves": goals(2.0, 0.2)})
+    np.testing.assert_allclose(larger.point["morph/lean"][:count], 2 * lean, atol=1.5e-3)
+    assert report["morphs"] == {"lean": {"crossings": []}}
+    assert "warnings" not in report
+    kept, report = surface.subd_fit(cage, settings={"curves": goals(2.0, 0.2), "keep_morphs": True})
+    np.testing.assert_array_equal(kept.point["morph/lean"][:count], lean)
+    np.testing.assert_array_equal(kept.point["position"], larger.point["position"])
+    assert "morphs" not in report
+    # With the other tube nearer it leans into it.
+    _, report = surface.subd_fit(cage, settings={"curves": goals(1.0, 0.07)})
+    assert report["crossings"] == []
+    [crossing] = report["morphs"]["lean"]["crossings"]
+    assert crossing["between"] == ["left", "right"]
+    assert crossing["at_m"][1] > 0.12
+    assert _warned(report, "do not on the start: lean (left through right, near (")
+    # Not where the shape does so on the start.
+    near = goals(1.0, 0.07)
+    touching = surface.subd_fit(cage, settings={"curves": near})[0]
+    _, report = surface.subd_fit(touching, settings={"curves": near})
+    assert report["morphs"] == {"lean": {"crossings": []}}

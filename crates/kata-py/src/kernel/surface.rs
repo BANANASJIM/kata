@@ -60,6 +60,12 @@ pub(super) fn kernel_curve_fit<'py>(
     to_python(py, &fitted.map_err(input)?)
 }
 
+#[pyfunction]
+pub(super) fn kernel_curve_through<'py>(py: Python<'py>, points: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let points: Vec<_> = from_python(points, "points")?;
+    to_python(py, &curve::through(&points).map_err(input)?)
+}
+
 type Lines<'py> = (
     Bound<'py, PyAny>,
     Bound<'py, PyAny>,
@@ -333,6 +339,42 @@ pub(super) fn kernel_subd_measure<'py>(
         .detach(|| subd::measure(&mesh, start.as_ref(), target.as_ref().map(|t| &t.0), &settings, level))
         .map_err(input)?;
     to_python(py, &report)
+}
+
+#[pyfunction]
+pub(super) fn kernel_subd_curves<'py>(
+    py: Python<'py>,
+    geometry: Geometry,
+    lines: BTreeMap<String, Vec<usize>>,
+    start: Option<Geometry>,
+    options: Option<&Bound<'py, PyAny>>,
+    tolerance_m: Option<f64>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let mesh = cage(geometry);
+    let settings = settings(options)?;
+    let start = start.map(cage);
+    let found = py
+        .detach(|| subd::read(&mesh, start.as_ref(), settings, &lines, tolerance_m))
+        .map_err(input)?;
+    to_python(py, &found)
+}
+
+#[pyfunction]
+pub(super) fn kernel_subd_shapes<'py>(
+    py: Python<'py>,
+    start: Geometry,
+    geometry: Geometry,
+    shapes: Vec<[Bound<'py, PyAny>; 2]>,
+    level: u32,
+) -> PyResult<Bound<'py, PyAny>> {
+    let points = |shape: &Bound<'py, PyAny>| column::<f32, 3>(shape, "shapes", "float32");
+    let shapes = shapes.iter().map(|[a, b]| Ok([points(a)?, points(b)?]));
+    let shapes = shapes.collect::<PyResult<Vec<_>>>()?;
+    let (start, mesh) = (cage(start), cage(geometry));
+    let found = py
+        .detach(|| subd::shapes(&start, &mesh, &shapes, level))
+        .map_err(input)?;
+    to_python(py, &found)
 }
 
 #[pyfunction]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -264,7 +265,7 @@ def test_fit_constraints_and_measurement() -> None:
     assert fitted.point["position"][4, 2] == 0
     assert fitted.point["position"][0, 2] > 0
     assert "subd_level" not in fitted.whole
-    assert "crossings" not in report
+    assert report["crossings"] == []
     measured = surface.subd_measure(fitted, target, settings=settings, level=1)
     assert measured["regions"]["left"] == report["regions"]["left"]
     assert surface.subd_measure(fitted, target)["level"] == 2
@@ -344,10 +345,23 @@ def test_target_region_selects_second_sheet() -> None:
 
 def test_tangents_and_finite_inputs() -> None:
     points = [[0, 0, 0], [1, 0, 0]]
-    tangents = [[1, 1, 0], [1, -1, 0]]
-    fit = surface.curve_fit(points, ["a", "b"], tangents=tangents)
-    samples = surface.curve_sample(fit["curve"], t=[0, 1])["samples"]
-    np.testing.assert_allclose([row["d1"] for row in samples], tangents)
+    # Directions, whatever their length: the curve runs through at the pace of its own.
+    for scale in (1e-3, 1, 50):
+        tangents = np.array([[1, 1, 0], [1, -1, 0]]) * scale
+        for names in (["a", "b"], "a"):
+            fit = surface.curve_fit(points, names, tangents=tangents)
+            samples = surface.curve_sample(fit["curve"], t=[0, 1])["samples"]
+            np.testing.assert_allclose([row["tangent"] for row in samples], tangents / scale / np.sqrt(2), atol=1e-6)
+            assert max(row["point"][1] for row in surface.curve_sample(fit["curve"], count=9)["samples"]) < 0.3
+    small, large = (
+        surface.curve_sample(surface.curve_fit(np.array(points) * k, "a", tangents=tangents)["curve"], count=9)
+        for k in (1, 40)
+    )
+    np.testing.assert_allclose(
+        [np.array(row["point"]) * 40 for row in small["samples"]], [row["point"] for row in large["samples"]], atol=1e-4
+    )
+    with pytest.raises(ValueError, match="a tangent needs a direction"):
+        surface.curve_fit(points, "a", tangents=[[0, 0, 0], [1, 0, 0]])
     for invalid in (np.nan, np.inf):
         with pytest.raises(ValueError, match="tangents"):
             surface.curve_fit(points, ["a", "b"], tangents=np.array([[invalid, 0, 0], [1, 0, 0]]))
@@ -992,6 +1006,11 @@ def test_loft_and_sweep_edge_regions_survive_subd_evaluate() -> None:
     assert int(shelled.edge["region/rim"].sum()) > 0
 
 
+def _straight(points: NDArray[np.float64]) -> dict[str, Any]:
+    controls = {str(i): point for i, point in enumerate(points.tolist())}
+    return {"order": list(controls), "controls": controls, "linear": True}
+
+
 def test_subd_fit_and_measure_target_region_open_closed_symmetry_and_errors() -> None:
     # Open curved symmetric loft target across X=0.
     def arc(y: float, z_mid: float) -> dict[str, Any]:
@@ -1119,7 +1138,7 @@ def test_subd_fit_and_measure_target_region_open_closed_symmetry_and_errors() ->
     measured = surface.subd_measure(fitted, target, settings=settings_region, level=report["level"])
     assert measured["curves"]["mid_bar"] == report["curves"]["mid_bar"]
 
-    # Literal points continue to work identically.
+    # The same line written out gives the same.
     mid_poly, _ = kata.core.selection.region_edge_polyline(target, "mid")
     top_poly, _ = kata.core.selection.region_edge_polyline(target, "top")
     settings_literal = {
@@ -1129,8 +1148,8 @@ def test_subd_fit_and_measure_target_region_open_closed_symmetry_and_errors() ->
             {"level": 2, "iterations": 16, "step_m": 0.01, "huber_m": 0.005, "bend": 0.0, "stretch": 0.0},
         ],
         "curves": {
-            "mid_bar": {"start": ids[2], "points": mid_poly.tolist(), "tolerance_m": 1e-4},
-            "top_bar": {"start": ids[4], "points": top_poly.tolist(), "tolerance_m": 1e-4},
+            "mid_bar": {"start": ids[2], "curve": _straight(mid_poly), "tolerance_m": 1e-4},
+            "top_bar": {"start": ids[4], "curve": _straight(top_poly), "tolerance_m": 1e-4},
         },
     }
     fitted_lit, _ = surface.subd_fit(cage, target, settings=settings_literal)
@@ -1187,8 +1206,8 @@ def test_subd_fit_target_region_closed_loop_and_errors() -> None:
         with pytest.raises((TypeError, ValueError), match=match):
             surface.subd_fit(cyl_cage, target, settings={"curves": {"c": spec}})
 
-    line = {"points": mid_poly.tolist()}
-    rejected("exactly one of .* got \\['points', 'target_region'\\]", {**line, "target_region": "mid"})
+    line = {"curve": _straight(mid_poly)}
+    rejected("exactly one of .* got \\['curve', 'target_region'\\]", {**line, "target_region": "mid"})
     rejected("exactly one of .* got \\['start'\\]", {"start": mid_loop_ids})
     rejected("fold: invalid type", {**line, "fold": "yes"})
     rejected("curve c: a fold runs along cage edges", {**line, "fold": True})
@@ -1453,11 +1472,15 @@ def test_subd_fit_warnings_name_the_cause_and_stay_put() -> None:
     long = {"long": {"curve": _named([-0.2, 0, 0], [0, 0, 0.01], [0.2, 0, 0])}}
     assert "the curve goes on past the border of the cage" in said(long)[0]
     held = said({"arch": {"curve": arch, "start": ids[6][2:11]}}, {"fixed": ids[4:9, 4:9].ravel().tolist()})
-    assert held[0].startswith("the surface does not reach arch at p1 (about 20 mm): fixed, slides or reach_m holds")
+    assert held[0].startswith(
+        "the surface does not reach arch at p1 near (-5, 0, 0) mm (about 20 mm): fixed, slides or"
+    )
 
     # Distances have one digit, so an edit that leaves the trouble as it is does not announce it again.
     longer = {"long": {"curve": _named([-0.2, 0, 0], [0, 0, 0.0095], [0.2, 0, 0])}}
-    assert said(longer) == said(long)
+    # The places in them are round as well, which only a border between two steps can change.
+    placeless = [[re.sub(r"near \(.*?\) mm", "", word) for word in said(curves)] for curves in (longer, long)]
+    assert placeless[0] == placeless[1]
 
 
 def test_subd_fit_says_when_the_surface_misses_the_normals() -> None:
@@ -1518,7 +1541,7 @@ def test_subd_fit_report_is_short_unless_details_are_wanted() -> None:
     curves = {"arch": {"curve": _named([-0.05, 0, 0], [0, 0, 0.01], [0.05, 0, 0])}}
     _, short = surface.subd_fit(_sheet(12), settings={"curves": curves})
     _, full = surface.subd_fit(_sheet(12), settings={"curves": curves, "details": True})
-    assert set(short["curves"]["arch"]) == {"max_m", "mean_m", "control", "t", "at_m", "start", "tolerance_m"}
+    assert set(short["curves"]["arch"]) == {"max_m", "mean_m", "control", "at_m", "start", "tolerance_m"}
     assert "before" not in short
     assert full["before"]["curves"]["arch"]["mean_m"] > full["curves"]["arch"]["mean_m"]
     assert full["curves"]["arch"]["worst"]["controls"]

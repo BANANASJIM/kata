@@ -56,6 +56,7 @@ def curve_bind_fit(cage: Mesh, spec: Mapping[str, Any]) -> tuple[Mesh, dict[str,
 
 curve_fit = _kata.kernel_curve_fit
 curve_sample = _kata.kernel_curve_sample
+curve_through = _kata.kernel_curve_through
 joined_borders = _kata.kernel_joined_borders
 round_facets = _kata.kernel_round_facets
 surface_basis = _kata.kernel_surface_basis
@@ -109,6 +110,22 @@ def subd_measure(
 ) -> dict[str, Any]:
     first, second = (None if mesh is None else _part(mesh) for mesh in (start, target))
     return _kata.kernel_subd_measure(_part(cage), first, second, level, settings)
+
+
+def subd_curves(
+    cage: Mesh,
+    lines: Mapping[str, Sequence[int]],
+    start: Mesh | None,
+    settings: Mapping[str, Any] | None,
+    tolerance_m: float | None,
+) -> dict[str, Any]:
+    first = None if start is None else _part(start)
+    return _kata.kernel_subd_curves(_part(cage), lines, first, settings, tolerance_m)
+
+
+def subd_shapes(start: Mesh, cage: Mesh, shapes: Sequence[tuple[ArrayLike, ArrayLike]], level: int) -> list[Any]:
+    """Where each shape of a cage passes through itself and the same shape of the start does not."""
+    return _kata.kernel_subd_shapes(_part(start), _part(cage), shapes, level)
 
 
 def subd_fair(cage: Mesh, settings: Mapping[str, Any], level: int) -> tuple[Mesh, dict[str, Any]]:
