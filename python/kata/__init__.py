@@ -685,9 +685,10 @@ def export_glb(
 
     A part of a character stays only when the file would miss nothing: it is bare (no material, weights or morphs) and
     another part was made from it, or it was copied in place into a slot that is still the same part, with its faces,
-    materials, weights and morph values. A standard part name (`kata.spec("standard")`) keeps a bare one in. Everything
-    else leaves, and a part others were made from is warned of, as it may be a step on the way. `mesh.set_deliver`
-    settles any of it. The skeleton is the slot `skeleton`, or else the finished one; a posed skeleton and a part posed
+    materials, weights and morph values. A standard part name (`kata.spec("standard")`) keeps a bare one in. A left side
+    and the right one mirrored from it leave together, and so do a part and its copies in other places. Everything else
+    leaves, and a part others were made from is warned of, as it may be a step on the way. `mesh.set_deliver` settles
+    any of it. The skeleton is the slot `skeleton`, or else the finished one; a posed skeleton and a part posed
     by it are only looks. A value mapping exports every part in it whose `whole["deliver"]` is not False.
     `report["exported"]` says what the file holds and from which slot, `report["skipped"]` why each other part stayed.
 
