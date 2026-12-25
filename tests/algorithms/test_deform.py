@@ -10,7 +10,8 @@ import pytest
 from numpy.typing import NDArray
 
 import kata
-from kata.algorithms import connect, deform, face, shape, source, topology, volume
+from kata.algorithms import connect, deform, shape, source, topology, volume
+from tests.algorithms.face_fixtures import face_mask
 
 
 def _cylinder(
@@ -549,7 +550,7 @@ def test_empty_mesh_uv_seam_query_tuple_specs_and_immutable_folds() -> None:
     np.testing.assert_array_equal(deformed.point["position"][4:], seamed.point["position"][4:])
 
 
-def test_deform_field_resolves_canonical_head_surface_landmarks_with_control_set() -> None:
+def test_deform_field_resolves_face_landmarks_with_control_set() -> None:
     def _eye_term(side: str) -> dict[str, Any]:
         return {
             "at": {
@@ -584,7 +585,7 @@ def test_deform_field_resolves_canonical_head_surface_landmarks_with_control_set
             }
         }
     }
-    head, _ = face.head_surface(design={"version": "kata.head@2"})
+    head = face_mask()
     field, _ = deform.deform_field(
         controls={"eye_spacing": 0.002},
         control_set=control_set,

@@ -46,8 +46,6 @@ from kata.kernels.native.face import (
     eye_layers,
     eye_rig,
     face_measure,
-    head_spec,
-    head_surface,
     protocol_version,
 )
 from kata.kernels.native.garment import (
@@ -262,8 +260,6 @@ __all__ = [
     "hair_canopy",
     "hair_cards",
     "hair_sheet",
-    "head_spec",
-    "head_surface",
     "heat_distance",
     "import_file",
     "intersecting_faces",

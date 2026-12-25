@@ -17,15 +17,6 @@ def _parts(parts: Mapping[str, Mesh]) -> dict[str, Any]:
     return {name: _part(mesh) for name, mesh in parts.items()}
 
 
-def head_spec() -> dict[str, Any]:
-    return _kata.kernel_head_spec()
-
-
-def head_surface(design: Mapping[str, Any], *, derivatives: bool) -> tuple[Mesh, dict[str, Any]]:
-    face, report = _kata.kernel_head_surface(design, derivatives)
-    return _marked(face), report
-
-
 def eye_rig(  # noqa: PLR0913, PLR0917
     face: Mesh,
     skeleton: Mesh | None,

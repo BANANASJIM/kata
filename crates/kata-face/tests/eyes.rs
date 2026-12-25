@@ -1,20 +1,81 @@
 use std::collections::BTreeMap;
 
-use glam::DVec3;
-use kata_face::{
-    eyes::{
-        build::{self, Context, Selection},
-        data, gaze,
-    },
-    head,
+use glam::{DVec2, DVec3};
+use kata_face::eyes::{
+    build::{self, Context, Selection},
+    data, gaze,
 };
-use kata_model::{Mapping, MorphBind, PartTree};
+use kata_model::{Anchor, Mapping, Mesh, MorphBind, PartTree};
 use serde_json::json;
 
-fn default_head() -> kata_model::Mesh {
-    let spec = head::spec().expect("head spec");
-    let (mesh, _) = head::build(&json!({"version": spec["version"]}), false).expect("head mesh");
-    mesh
+const COLUMNS: u32 = 48;
+const ROWS: u32 = 44;
+// Half the columns and rows of cells an eye opening removes, and the row of its center.
+const HALF: [u32; 2] = [4, 2];
+const EYE_ROW: u32 = 24;
+
+/// The front of an egg, mirrored about x = 0, with two elliptic eye openings.
+fn mask() -> Mesh {
+    let vertex = |i: u32, j: u32| j * (COLUMNS + 1) + i;
+    let eyes = [("R", 15, ["outer", "inner"]), ("L", 33, ["inner", "outer"])];
+    let mut positions = Vec::new();
+    for j in 0..=ROWS {
+        for i in 0..=COLUMNS {
+            let mut at = DVec2::new(i.into(), j.into());
+            for (_, column, _) in eyes {
+                let (center, half) = (
+                    DVec2::new(column.into(), EYE_ROW.into()),
+                    glam::UVec2::from(HALF).as_dvec2(),
+                );
+                let out = (at - center) / half;
+                if out.abs().max_element().to_bits() == 1f64.to_bits() {
+                    at = center + half * out.normalize();
+                }
+            }
+            let turn = (2. * at / DVec2::new(COLUMNS.into(), ROWS.into()) - 1.) * 85f64.to_radians();
+            let (across, up) = (DVec2::from_angle(turn.x), DVec2::from_angle(turn.y));
+            let p = DVec3::new(across.y * up.x, up.y, across.x * up.x) * DVec3::new(0.075, 0.07, 0.08);
+            positions.push(p.as_vec3().to_array());
+        }
+    }
+    let open = |i: u32, j: u32| {
+        (EYE_ROW - HALF[1]..EYE_ROW + HALF[1]).contains(&j)
+            && eyes
+                .iter()
+                .any(|&(_, column, _)| (column - HALF[0]..column + HALF[0]).contains(&i))
+    };
+    let mut indices = Vec::new();
+    for (i, j) in (0..ROWS)
+        .flat_map(|j| (0..COLUMNS).map(move |i| (i, j)))
+        .filter(|&(i, j)| !open(i, j))
+    {
+        let [a, b, c, d] = [vertex(i, j), vertex(i + 1, j), vertex(i + 1, j + 1), vertex(i, j + 1)];
+        indices.extend([[a, b, c], [a, c, d]]);
+    }
+    let mut landmarks = BTreeMap::new();
+    for (side, column, names) in eyes {
+        for (name, i) in names.into_iter().zip([column - HALF[0], column + HALF[0]]) {
+            let corner = vertex(i, EYE_ROW);
+            let face = indices
+                .iter()
+                .position(|tri| tri.contains(&corner))
+                .expect("a rim face");
+            landmarks.insert(
+                format!("eye.{side}.{name}"),
+                Anchor {
+                    face: u32::try_from(face).expect("a small mesh"),
+                    barycentric: indices[face].map(|v| f32::from(u8::from(v == corner))),
+                },
+            );
+        }
+    }
+    Mesh {
+        positions: positions.into(),
+        polygon_sizes: Some(vec![4; indices.len() / 2].into()),
+        indices: indices.into(),
+        landmarks,
+        ..Mesh::default()
+    }
 }
 
 const fn empty_context(skeleton: Option<kata_model::Skeleton>) -> Context {
@@ -27,7 +88,7 @@ const fn empty_context(skeleton: Option<kata_model::Skeleton>) -> Context {
 
 #[test]
 fn blink_arc_splits_cleanly_into_independent_left_and_right_morphs() {
-    let face = default_head();
+    let face = mask();
     let design = json!({"anatomy": None::<()>, "blink_arc": 0.05});
     let (rigged, skeleton, report) = build::rig(face, empty_context(None), &design, &[]).expect("eye rig");
 
@@ -88,7 +149,7 @@ fn blink_arc_splits_cleanly_into_independent_left_and_right_morphs() {
 
 #[test]
 fn eye_layers_tessellation_presets_and_overrides_control_triangle_budget() {
-    let face = default_head();
+    let face = mask();
     let design = json!({
         "anatomy": None::<()>,
         "brow": {"height": 0.5, "width": 1.0, "thickness": 0.06, "arch": 0.08, "tilt": 0.04}
@@ -107,7 +168,7 @@ fn eye_layers_tessellation_presets_and_overrides_control_triangle_budget() {
 
     assert_eq!(default_report["tessellation"], standard_report["tessellation"]);
 
-    let count_tris = |parts: &BTreeMap<String, kata_model::Mesh>, skip_lid: bool| -> usize {
+    let count_tris = |parts: &BTreeMap<String, Mesh>, skip_lid: bool| -> usize {
         parts
             .iter()
             .filter(|(role, _)| !skip_lid || role.as_str() != "lid")
@@ -159,7 +220,7 @@ fn eye_layers_tessellation_presets_and_overrides_control_triangle_budget() {
 
 #[test]
 fn eye_layers_clearance_and_iris_center_are_invariant_across_tessellation_presets() {
-    let face = default_head();
+    let face = mask();
     let design = json!({
         "anatomy": {"lid_radius": 1.0, "iris_slope": [0.0, 0.0], "iris_flatten": 1.0},
         "sclera_depth": 0.09,

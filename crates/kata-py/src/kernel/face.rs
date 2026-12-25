@@ -1,23 +1,9 @@
 use super::super::Skeleton;
 use super::{Geometry, Part, Parts, anatomy::meshes, from_python, input, to_python};
-use kata_face::{eyes::build, head, review};
+use kata_face::{eyes::build, review};
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
 
-#[pyfunction]
-pub(super) fn kernel_head_spec(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    to_python(py, &head::spec().map_err(input)?)
-}
-
-#[pyfunction]
-pub(super) fn kernel_head_surface<'py>(
-    py: Python<'py>,
-    design: &Bound<'py, PyAny>,
-    derivatives: bool,
-) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let (face, report) = head::build(&from_python(design, "design")?, derivatives).map_err(input)?;
-    Ok((Part(face), to_python(py, &report)?))
-}
 fn context(skeleton: Option<&Skeleton>, supports: Parts, joints: BTreeMap<String, String>) -> PyResult<build::Context> {
     Ok(build::Context {
         supports: meshes(supports)?,

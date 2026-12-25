@@ -197,7 +197,7 @@ Bake expression controls, compose named poses and audit surface motion. Import v
 
 ### `kata.algorithms.face`
 
-Head construction, eye fitting and facial measurements. Import via `from kata.algorithms.face import <fn>`.
+Eye fitting and facial measurements. Import via `from kata.algorithms.face import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
@@ -206,8 +206,6 @@ Head construction, eye fitting and facial measurements. Import via `from kata.al
 | `eye_layers` | step | Build groups or individual roles with configurable tessellation presets (`coarse`, `standard`, `fine`) or counts. |
 | `eye_rig` | step | Fit lids and pivots. Preserve the named L or R rims and report expression binds separately. |
 | `face_measure` | query | Measure an explicit rig, optionally sampling expression closures and iris travel. |
-| `head_spec` | query | Read the structural head, skull and ear tables and available controls. |
-| `head_surface` | step | Build a quad head from a versioned design. Request derivatives for the control basis. |
 
 ### `kata.algorithms.garment`
 

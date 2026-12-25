@@ -75,7 +75,7 @@ The [anatomy inventory](examples/anatomy/atlas.md) shows how to check a local so
 | `curve` | Directed-tree curve resampling, fairing, braids, helices, clumping, field deformation, overlap resolution, and curvature queries |
 | `deform` | Deformation fields, volumetric/surface cages, contact conform, multi-obstacle clearance, displacement |
 | `expression` | Bake expression controls, compose named poses, audit surface motion |
-| `face` | Head construction, eye fitting, and facial measurements |
+| `face` | Eye fitting and facial measurements |
 | `garment` | Pattern assembly, membrane soft setup, alignment, folds, shells, and inspection |
 | `hair` | Editable hair guides, cards, and sheet builds |
 | `layer` | Build, seat, and transfer motion to surface layers |

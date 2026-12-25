@@ -13,6 +13,7 @@ from kata.algorithms import expression, face, layer
 from kata.core import material_schema, packing, standard
 from kata.io.export import common as export_common
 from kata.kernels import native
+from tests.algorithms.face_fixtures import face_mask
 from tests.algorithms.test_face import EYES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -198,7 +199,7 @@ def test_built_in_morphs_are_registered() -> None:
     names = {name for group in protocol["expressions"]["controls"].values() for name in group} | set(internal["names"])
     prefixes = tuple(f"{prefix}." for prefix in internal["prefixes"])
 
-    head, _ = face.head_surface(design={"version": face.head_spec()["version"]})
+    head = face_mask()
     # A white that turns with the globe also gets the retract and yaw morphs.
     moving_white = {**EYES, "anatomy": None}
     parts = []
