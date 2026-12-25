@@ -205,6 +205,25 @@ def render_skill() -> str:
             "`kata.render(character, look={'morphs': {'mouth.aa': 1.0}})` |"
         ),
         (
+            "| Make the other side | `mesh.mirror` on the part, on its skeleton and on its twist drivers, each into a "
+            "slot of its own; the names of joints, morphs, lines and landmarks change sides with them. For one file, "
+            "`rig.attach_joints` both rigs under a joint of no side in the slot `skeleton` |"
+        ),
+        (
+            "| Bind a part to its joints | fingers, toes, arms and legs: `skin.bind_lines` with the named line where "
+            "each joint bends; hair, tails and cloth: `skin.bind_chains` by distance; clothes and pieces on a bound "
+            "body: `skin.transfer_weights`; what is left by hand: `skin.skin_paint`, then `skin.smooth_weights` |"
+        ),
+        (
+            "| Pull a finished head or hand into another character | `surface.subd_fit` on the cage -> "
+            "`deform.transfer_morphs(source=cage before, target=cage after)` for its mouth shapes -> `connect.follow` "
+            "for teeth and tongue, `deform.deform_skeleton` for joints |"
+        ),
+        (
+            "| See the weight of a joint | "
+            "`kata.render(part, camera, look={'shader': 'attribute', 'attribute': 'weight/hand.L'})` |"
+        ),
+        (
             "| Take points off a reference | "
             "`pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), "
             "look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres "

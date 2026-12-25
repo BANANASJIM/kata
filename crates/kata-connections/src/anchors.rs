@@ -1,4 +1,4 @@
-//! Surface samples stay on the captured triangle even if another face becomes nearer.
+//! Surface samples stay on the captured triangle even if another face becomes nearer, or the support's faces change.
 use crate::attachment::Target;
 use glam::Vec3;
 use kata_kernel::{field::Similarity, surface};
@@ -18,6 +18,9 @@ pub struct Sample {
     /// For a sliding point, where it landed on its support when it started sliding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landed: Option<crate::slide::Reference>,
+    /// Rows of `keys` on the support it was captured on, and then, by `Attachment::find`, on the one that is followed.
+    #[serde(skip)]
+    pub rows: [u32; 3],
 }
 
 type Triangle = [u64; 3];
@@ -26,6 +29,106 @@ fn canonical(mut ids: Triangle) -> (Triangle, usize) {
     let first = (0..3).min_by_key(|&i| ids[i]).expect("three corners");
     ids.rotate_left(first);
     (ids, first)
+}
+
+fn cross(mesh: &Mesh, rows: [u32; 3]) -> Vec3 {
+    let [a, b, c] = rows.map(|row| Vec3::from(mesh.positions[row as usize]));
+    (b - a).cross(c - a)
+}
+
+/// Why a support that was mirrored since the bind cannot be followed.
+#[must_use]
+pub fn mirrored(id: &str, support: &str) -> String {
+    format!(
+        "connection {id}: the faces of {support} are wound the other way since the bind. If {support} was mirrored, \
+         mirror the driven part too instead of following; if its faces were flipped, bind again. If neither, \
+         look whether the part stands where {support} folds over: bind it beside the fold"
+    )
+}
+
+/// What to know where faces of the support were cut since the bind.
+#[must_use]
+pub fn cut_since(id: &str, support: &str, cut: usize, points: usize) -> String {
+    let all = if cut == points {
+        ". If this is a subdivided cage, follow the cage: its points lie elsewhere on the smooth surface"
+    } else {
+        ""
+    };
+    format!(
+        "{id}: {cut} of its {points} points stand on faces of {support} that were cut since the bind; they follow the \
+         three points each face had{all}"
+    )
+}
+
+/// The faces and points of a support by stable ID, to find captured triangles on it again.
+pub struct Places {
+    rows: HashMap<u64, u32>,
+    faces: HashMap<Triangle, (u32, usize)>,
+    /// The way the faces around each point look, longer the larger they are.
+    outward: HashMap<u64, Vec3>,
+}
+
+/// What became of a captured triangle.
+pub enum Found {
+    /// It is this face, which begins with this corner of it.
+    Face(u32, usize),
+    /// Its points are there, and no face joins the three.
+    Cut,
+    /// The face of its points is wound the other way.
+    Turned,
+}
+
+impl Places {
+    #[must_use]
+    pub fn new(support: &Mesh) -> Self {
+        let keys = support.point_keys();
+        let mut rows = HashMap::new();
+        for (row, &key) in (0..).zip(keys.iter()) {
+            rows.entry(key).or_insert(row);
+        }
+        let faces = (0..)
+            .zip(support.indices.iter())
+            .map(|(i, face)| {
+                let (key, turn) = canonical(face.map(|row| keys[row as usize]));
+                (key, (i, turn))
+            })
+            .collect();
+        let mut outward = HashMap::new();
+        for face in support.indices.iter() {
+            let normal = cross(support, *face);
+            for row in *face {
+                *outward.entry(keys[row as usize]).or_insert(Vec3::ZERO) += normal;
+            }
+        }
+        Self { rows, faces, outward }
+    }
+
+    /// How far a triangle whose points are at `rows`, in the order it was captured in, looks the way the support's
+    /// faces around them do. It is negative where the support was mirrored, even if no face joins the three any more.
+    #[must_use]
+    pub fn agrees(&self, support: &Mesh, tri: Triangle, rows: [u32; 3]) -> f32 {
+        let around = tri.iter().filter_map(|key| self.outward.get(key)).sum::<Vec3>();
+        cross(support, rows).normalize_or_zero().dot(around.normalize_or_zero())
+    }
+
+    #[must_use]
+    pub fn row(&self, key: u64) -> Option<u32> {
+        self.rows.get(&key).copied()
+    }
+
+    #[must_use]
+    pub fn find(&self, tri: Triangle) -> Found {
+        let (key, turn) = canonical(tri);
+        if let Some(&(face, start)) = self.faces.get(&key) {
+            return Found::Face(face, (turn + 3 - start) % 3);
+        }
+        let [a, b, c] = key;
+        if self.faces.contains_key(&[a, c, b]) {
+            Found::Turned
+        } else {
+            Found::Cut
+        }
+    }
 }
 
 fn explicit(support: &Mesh, keys: &[u64], tris: &[Triangle], weights: &[[f32; 3]]) -> Result<Vec<Anchor>, String> {
@@ -96,6 +199,7 @@ impl Target {
                     distance: foot.distance(p.into()),
                     shift: [0.; 3],
                     landed: None,
+                    rows: support.indices[anchor.face as usize],
                 })
             })
             .collect()
@@ -107,12 +211,10 @@ impl Sample {
         self.landed.as_ref().ok_or_else(|| "missing sliding reference".into())
     }
 
-    pub(crate) fn position(&self, support: &Mesh, keys: &[u64]) -> Result<[[f32; 3]; 3], String> {
-        if corners(support, keys, self.anchor)? != self.keys {
-            return Err(format!("attachment face {} changed topology", self.anchor.face));
-        }
-        surface::frame(support, self.anchor)?;
-        Ok(triangle(support, self.anchor))
+    pub(crate) fn position(&self, support: &Mesh) -> Result<[[f32; 3]; 3], String> {
+        let corners = self.rows.map(|row| support.positions[row as usize]);
+        surface::frame_of(corners.map(Vec3::from), self.anchor.barycentric)?;
+        Ok(corners)
     }
 
     pub(super) fn shifts(&self, now: [[f32; 3]; 3]) -> [(Vec3, Vec3); 3] {

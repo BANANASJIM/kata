@@ -152,7 +152,7 @@ def test_combine_says_when_the_seams_were_not_checked() -> None:
 
 def test_combine_mirror_centerline_open_chain_and_stable_id_invariance() -> None:
     half = _quad_tile(0.0, 0.0, id_base=50, u_span=(0.5, 1.0))
-    mirrored = mesh.mirror(half, axis="x", uv_mode="flip")
+    mirrored = mesh.mirror(half, axis="x", uv_mode="flip")[0]
     merged, report = mesh.combine(weld_tolerance_m=1e-5, left=half, right=mirrored)
     assert report["vertices"] == [8, 6]
     assert report["welded_points"] == 2

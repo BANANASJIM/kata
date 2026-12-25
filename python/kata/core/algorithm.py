@@ -178,6 +178,13 @@ def format_annotation(annotation: Any) -> str:
 _format_annotation = format_annotation
 
 
+def _is_result_pair(given: Any) -> bool:
+    match given:
+        case (first, Mapping()):
+            return isinstance(first, (*VALUES, Mapping))
+    return False
+
+
 @dataclass(frozen=True)
 class Query:
     """A read-only query function: discoverable through `kata.spec()`, not runnable as a recipe step."""
@@ -248,6 +255,13 @@ class Algorithm:
         self.__dict__.update(__doc__=doc, __module__=function.__module__, __wrapped__=function)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        for name, given in (*zip(self.signature.parameters, args, strict=False), *kwargs.items()):
+            if self.takes(name) and _is_result_pair(given):
+                message = (
+                    f"{self.id}: {name!r} is a pair, the result of a step and its report; give its first item, as in "
+                    "`result, report = step(...)`"
+                )
+                raise TypeError(message)
         return self.function(*args, **kwargs)
 
     def __repr__(self) -> str:

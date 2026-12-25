@@ -2068,38 +2068,26 @@ def _align_same_topology(
     target: Geometry,
 ) -> tuple[NDArray[np.float32], NDArray[np.uint32], NDArray[np.intp] | None]:
     src_pos = np.asarray(source.point["position"], dtype=np.float32)
-    dst_pos = np.asarray(target.point["position"], dtype=np.float32)
-    if len(src_pos) != len(dst_pos):
-        message = (
-            f"source has {len(src_pos)} points and target has {len(dst_pos)}; "
-            "transfer_morphs requires identical topology"
-        )
-        raise ValueError(message)
-    if (
-        "point" not in source.corner
-        or "size" not in source.face
-        or "point" not in target.corner
-        or "size" not in target.face
-    ):
-        message = "source and target must have identical non-empty triangle topology"
+    counts = [(len(g.point["id"]), len(g.face.get("size", ()))) for g in (source, target)]
+    message = (
+        "source and target need the same points and faces, in other places only; source has {} points and {} faces, "
+        "target {} and {}. Put transfer_morphs before the steps that add or cut edges, such as inset, ring_insert or "
+        "subd_evaluate: they carry morphs along"
+    ).format(*counts[0], *counts[1])
+    if counts[0] != counts[1] or not counts[0][1]:
         raise ValueError(message)
     src_tris = np.asarray(packing.triangles(source), dtype=np.uint32)
     dst_tris = np.asarray(packing.triangles(target), dtype=np.uint32)
-    if src_tris.shape != dst_tris.shape or len(dst_tris) == 0:
-        message = "source and target must have identical non-empty triangle topology"
-        raise ValueError(message)
     if np.array_equal(src_tris, dst_tris):
         return src_pos, dst_tris, None
 
-    src_ids = np.asarray(source.point["id"], dtype=np.uint64)
-    dst_ids = np.asarray(target.point["id"], dtype=np.uint64)
-    src_rows, found = selection.match_ids(src_ids, dst_ids)
-    if bool(found.all()) and len(np.unique(src_rows)) == len(dst_ids):
+    dst_ids = target.point["id"]
+    src_rows, found = selection.match_ids(source.point["id"], dst_ids)
+    if bool(found.all()) and len(np.unique(src_rows)) == len(dst_ids) and src_tris.shape == dst_tris.shape:
         inv = np.empty(len(dst_ids), dtype=np.uint32)
         inv[src_rows] = np.arange(len(dst_ids), dtype=np.uint32)
         if np.array_equal(inv[src_tris], dst_tris):
             return np.asarray(src_pos[src_rows], dtype=np.float32), dst_tris, src_rows
-    message = "source and target must have identical triangle topology"
     raise ValueError(message)
 
 
@@ -2162,7 +2150,19 @@ def transfer_morphs(  # noqa: PLR0913
     regularization: float = 1e-6,
     zero_threshold: float = 1e-7,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Transfer same-topology `morph/*` targets from `source` onto `target` via Poisson deformation transfer.
+    """Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh.
+
+    A morph is how far each point goes, so after `surface.subd_fit` pulls a cage into another face its morphs are still
+    those of the old one: too wide a mouth, a jaw that opens past the chin. Give the cage before the pull as `source`
+    and the pulled one as `target`, before any step that changes its points:
+
+        c = c.apply(surface.subd_fit, "face/cage", id="pull", cage="start/cage", settings=her_curves)
+        c = c.apply(deform.transfer_morphs, "face/cage", source="start/cage", target=At("face/cage", "pull"))
+
+    Each part of the surface turns and stretches as it did on `source`, on the proportions of `target`. Morphs are
+    replaced by name. Look at each at full weight, and check it with `mesh.intersecting_faces`: a smaller head has less
+    room behind the lips. Teeth and a tongue that `connect.follow` brings along keep their own morphs.
+    See also: `shape.morph`, for a shape made for this face, `subd_fit`, to redraw one by curves.
 
     Computes frame-covariant per-triangle deformation gradients from each source morph and solves the
     target Poisson normal equations `A^T W A x = A^T W b`, assembling the target SPD operator once across

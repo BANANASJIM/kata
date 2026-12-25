@@ -34,6 +34,7 @@ _POLYGROUP_VAL_BASE = 0.78
 _POLYGROUP_VAL_SPAN = 0.12
 _PREVIEW_LIMIT = 6
 _GLOB_CHARS = frozenset("*?[")
+_WEIGHT_PREFIX = "weight/"
 _TOPOLOGY_COLUMNS = frozenset({("corner", "point"), ("edge", "point")})
 
 # 9-stop Viridis colormap in sRGB, decoded to linear RGB for the linear renderer.
@@ -304,6 +305,15 @@ def _assign_level_rgba(
     _set_vertex_rgb(mesh, rgba)
 
 
+def _joint_weight(geometry: Geometry, joint: str) -> NDArray[np.float32] | None:
+    """How much of each point's skin weight is on a joint, or None where the part does not know the joint."""
+    names = tuple(geometry.whole.get("joints", ()))
+    if joint not in names or "skin_joint" not in geometry.point:
+        return None
+    held = np.where(geometry.point["skin_joint"] == names.index(joint), geometry.point["skin_weight"], 0)
+    return np.asarray(held.reshape(len(held), -1).sum(axis=1), dtype=np.float32)
+
+
 def _lookup_scalar_attribute(
     slot: str,
     geometry: Geometry,
@@ -314,6 +324,9 @@ def _lookup_scalar_attribute(
         if is_faceless_curves(geometry)
         else (("point", geometry.point), ("face", geometry.face), ("corner", geometry.corner))
     )
+    if attr_name.startswith(_WEIGHT_PREFIX):
+        weight = _joint_weight(geometry, attr_name.removeprefix(_WEIGHT_PREFIX))
+        return None if weight is None else ("point", weight)
     for level, table in tables:
         if (level, attr_name) in _TOPOLOGY_COLUMNS or attr_name not in table:
             continue
@@ -324,6 +337,7 @@ def _lookup_scalar_attribute(
             message = (
                 f"attribute {attr_name!r} on {slot!r} ({level}) has shape {arr.shape}; "
                 "requires a 1D scalar float, int, or bool column"
+                + (f"; for one joint give '{_WEIGHT_PREFIX}<joint name>'" if attr_name.startswith("skin_") else "")
             )
             raise ValueError(message)
         if arr.dtype.kind not in ("f", "i", "u", "b"):
@@ -353,6 +367,8 @@ def _available_scalar_attributes(geometries: Mapping[str, Geometry], slots: list
                 is_scalar = arr.ndim == 1 or (arr.ndim == _SCALAR_2D_NDIM and arr.shape[1] == 1)
                 if is_scalar and arr.dtype.kind in ("f", "i", "u", "b"):
                     names.add(col)
+        if "skin_joint" in geometry.point:
+            names.update(_WEIGHT_PREFIX + joint for joint in geometry.whole.get("joints", ()))
     return sorted(names)
 
 

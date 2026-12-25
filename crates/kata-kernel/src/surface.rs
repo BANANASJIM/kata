@@ -5,15 +5,19 @@ use kata_model::{ANCHOR, Anchor, Attribute, Mesh, OFFSET};
 use serde::Serialize;
 
 use crate::field::Axes;
-use crate::spec::point;
 
 pub fn frame(mesh: &Mesh, anchor: Anchor) -> Result<(Vec3, Axes), String> {
     let indices = mesh
         .indices
         .get(anchor.face as usize)
         .ok_or_else(|| format!("no attachment face {}", anchor.face))?;
-    let [a, b, c] = indices.map(|vertex| Vec3::from(mesh.positions[vertex as usize]));
-    let bad = || format!("degenerate attachment face {}", anchor.face);
+    let corners = indices.map(|vertex| Vec3::from(mesh.positions[vertex as usize]));
+    frame_of(corners, anchor.barycentric).map_err(|e| format!("{e} {}", anchor.face))
+}
+
+/// The foot and axes of a triangle given by its corners.
+pub fn frame_of([a, b, c]: [Vec3; 3], weights: [f32; 3]) -> Result<(Vec3, Axes), String> {
+    let bad = || "degenerate attachment face".to_owned();
     let edge = (b - a).try_normalize().ok_or_else(bad)?;
     let across = (c - a).try_normalize().ok_or_else(bad)?;
     let cross = edge.cross(across);
@@ -21,10 +25,8 @@ pub fn frame(mesh: &Mesh, anchor: Anchor) -> Result<(Vec3, Axes), String> {
         return Err(bad());
     }
     let normal = cross.normalize();
-    Ok((
-        point(mesh, &mesh.positions, anchor),
-        Axes([edge, normal.cross(edge), normal]),
-    ))
+    let foot = a * weights[0] + b * weights[1] + c * weights[2];
+    Ok((foot, Axes([edge, normal.cross(edge), normal])))
 }
 
 pub fn offset(surface: &Mesh, anchor: Anchor, at: Vec3) -> Result<Vec3, String> {

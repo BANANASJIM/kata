@@ -1,6 +1,7 @@
 //! Evaluate a captured placement against current support meshes.
 use crate::{
-    Attachment, Channel, Connections, End, Kind, Rigid, Rows, count_split_faces, grouped_shells, labels, meet::Meet,
+    Attachment, Channel, Connections, End, Kind, Places, Rigid, Rows, count_split_faces, grouped_shells, labels,
+    meet::Meet,
 };
 use glam::{DMat3, Vec3};
 use kata_kernel::field::{displace_mesh, morph_target, referenced};
@@ -112,12 +113,20 @@ impl Policy {
 
     pub fn follow<'a>(
         &self,
-        attachments: Vec<Attachment>,
+        mut attachments: Vec<Attachment>,
         mesh: &Mesh,
         rows: &Rows,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
         cover: Option<Coverage<'_>>,
     ) -> Result<(Mesh, Value), String> {
+        let mut warnings = Vec::new();
+        for group in &mut attachments {
+            let support = resolve(&group.support)?;
+            let cut = group.find(support, &Places::new(support))?;
+            if cut > 0 {
+                warnings.push(crate::cut_since(&group.id, &group.support, cut, group.points.len()));
+            }
+        }
         let links = Connections { groups: attachments };
         let mut report = json!({});
         let mut active = links.active_ids();
@@ -126,7 +135,10 @@ impl Policy {
             let mut out = if active.is_empty() {
                 mesh.clone()
             } else {
-                let (mut moved, notes) = links.follow_in(mesh, rows, &self.fixed, resolve, Channel::Rest)?;
+                let (mut moved, mut notes) = links.follow_in(mesh, rows, &self.fixed, resolve, Channel::Rest)?;
+                if let Some(Value::Array(told)) = notes.as_object_mut().and_then(|notes| notes.remove("warnings")) {
+                    warnings.extend(told.iter().filter_map(Value::as_str).map(str::to_owned));
+                }
                 report["attachment"] = notes;
                 report["morphs"] = json!(links.inherit_from(mesh, rows, &self.fixed, resolve, &mut moved, None)?);
                 moved
@@ -145,7 +157,17 @@ impl Policy {
             }
             out
         } else if self.mode == Mode::RigidPerShell {
-            self.follow_rigid_per_shell(&links, mesh, rows, &keys, &active, resolve, cover, &mut report)?
+            self.follow_rigid_per_shell(
+                &links,
+                mesh,
+                rows,
+                &keys,
+                &active,
+                resolve,
+                cover,
+                &mut report,
+                &mut warnings,
+            )?
         } else {
             let (mut ends, frames) = links.rigid_ends_in(mesh, rows, resolve, Channel::Rest)?;
             push_cover_end(&mut ends, mesh, &keys, &active, cover);
@@ -180,6 +202,9 @@ impl Policy {
             notes.push(close(&mut out, rows, meet)?);
         }
         report["meets"] = Value::Array(notes);
+        if !warnings.is_empty() {
+            report["warnings"] = json!(warnings);
+        }
         Ok((out, report))
     }
 
@@ -194,6 +219,7 @@ impl Policy {
         resolve: impl Fn(&str) -> Result<&'a Mesh, String> + Copy,
         cover: Option<Coverage<'_>>,
         report: &mut Value,
+        warnings: &mut Vec<String>,
     ) -> Result<Mesh, String> {
         let (twins, _) = labels(&[], mesh, rows)?;
         let shells = grouped_shells(mesh, &twins, self.group_attr.as_deref())?;
@@ -206,9 +232,9 @@ impl Policy {
         if let Some(attr_name) = &self.group_attr {
             let split_faces = count_split_faces(mesh, &twins, &shell_of);
             if split_faces > 0 {
-                report["warnings"] = json!([format!(
+                warnings.push(format!(
                     "{split_faces} face(s) span multiple {attr_name:?} rigid groups and will stretch between independent rigid frames"
-                )]);
+                ));
             }
         }
         let (fits, unbound) = self.solve_shell_fits(

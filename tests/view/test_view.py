@@ -1941,3 +1941,28 @@ def test_render_refuses_a_value_still_paired_with_its_report() -> None:
     g = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
     with pytest.raises(TypeError, match=r"'face' holds a pair.*first item"):
         kata.render({"face": (g, {"warnings": []})})
+
+
+def test_a_joint_is_drawn_by_name_in_whatever_column_it_is() -> None:
+    skin = {
+        "skin_joint": [[1, 0], [0, 1], [0, 1], [1, 0]],
+        "skin_weight": [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0], [1.0, 0.0]],
+    }
+    quad = _quad(ids=(10, 100)).replace(point=skin, whole={"joints": ("hand.L", "tip.L")})
+    cam = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0}
+
+    def drawn(joint: str) -> kata.Picture:
+        look = {"shader": "attribute", "attribute": joint, "range": [0, 1]}
+        return kata.render(
+            {"panel": quad, "bare": _quad(ids=(200, 300))}, cam, look={**look, "hide": ["bare"]}, size=(48, 48)
+        )
+
+    tip, hand = (
+        drawn(f"weight/{joint}").images["color"].pixels[24, 24, :3].astype(int) for joint in ("tip.L", "hand.L")
+    )
+    assert tip[0] > 220
+    assert hand[0] < 100
+    with pytest.raises(ValueError, match="for one joint give 'weight/<joint name>'"):
+        drawn("skin_weight")
+    with pytest.raises(ValueError, match=r"weight/hand\.L, weight/tip\.L"):
+        drawn("weight/hand.R")

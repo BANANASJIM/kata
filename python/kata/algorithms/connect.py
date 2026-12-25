@@ -102,8 +102,15 @@ def follow(
 
     `driven` is the geometry the binding was captured on, so this step comes right after the bind on the driven
     slot. The supports go by the names the bind gave them and are read live. Morphs of the supports that the
-    connections name come along as morphs of `driven`. Override fat_m, patches, fixed, smooth or details
-    in cover to adjust the captured coverage. Fat changes are relative to the original binding.
+    connections name come along as morphs of `driven`.
+
+    A support may have changed its faces since the bind, as by `inset`, `ring_insert` or an edit elsewhere on it: each
+    driven point goes with the three points of the support that it stood on, found by stable ID. A warning counts those
+    whose face was cut. It is refused where such a point is gone, and where the support was mirrored: mirror `driven`
+    as well instead.
+
+    Override fat_m, patches, fixed, smooth or details in cover to adjust the captured coverage. Fat changes are
+    relative to the original binding.
 
     >>> from kata.algorithms.connect import bind
     >>> from kata.core.value import Geometry

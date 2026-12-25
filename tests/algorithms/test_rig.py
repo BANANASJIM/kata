@@ -980,3 +980,27 @@ def test_fit_colliders_unskinned_subset_matches_full_skeleton_voronoi() -> None:
     assert float(head_sub["radius"]) == pytest.approx(float(head_all["radius"]), abs=1e-6)
     assert float(head_sub["radius"]) == pytest.approx(0.105, abs=1e-3)
     np.testing.assert_allclose(head_sub["offset"], head_all["offset"], atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("turn", "message"),
+    [
+        ({"mid": ["z", 90]}, r"turns\['mid'\] is \{\"axis\": \[x, y, z\], \"degrees\": 30\}"),
+        ({"mid": {"axis": [0, 0, 1], "angle": 90}}, r"turns\['mid'\] is"),
+        ({"mid": {"axis": [0, 0, 0], "degrees": 90}}, r"turns\['mid'\] is"),
+        ({"mid": {"axis": [0, 0, 1], "degrees": np.nan}}, r"turns\['mid'\] is"),
+        ({"midd": {"axis": [0, 0, 1], "degrees": 90}}, "no joint 'midd'.*did you mean 'mid'"),
+        ({"tip": {"axis": [0, 0, 1], "degrees": 90}}, "'tip' is moved by its driver; turn 'root'"),
+    ],
+)
+def test_a_wrong_turn_is_answered_with_the_right_form(turn: dict[str, Any], message: str) -> None:
+    s = rig.append_chains(chains=[CHAIN])
+    with pytest.raises(ValueError, match=message):
+        rig.pose_skeleton(s, turns=turn, drivers={"tip": {"source": "root", "weight": 0.5}})
+
+
+def test_the_spec_gives_the_form_of_a_turn() -> None:
+    schemas = kata.spec("pose_skeleton")["schemas"]
+    assert set(schemas["Turn"]) == {"axis", "degrees"}
+    assert schemas["Reach"]["pole"]["required"]
+    assert "move" in schemas["Move"]

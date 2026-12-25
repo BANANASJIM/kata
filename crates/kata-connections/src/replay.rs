@@ -156,11 +156,9 @@ impl Connections {
                     .or_insert_with(|| with_morph(rest, name)),
                 _ => rest,
             };
-            let keys = support.point_keys();
-
             for (id, sample) in &g.points {
                 let pose = sample
-                    .position(support, &keys)
+                    .position(support)
                     .map_err(|e| format!("connection {} on {}: {e}", g.id, g.support))?;
                 if poses.insert(*id, pose).is_some() {
                     return Err(format!("overlapping point ID {id}"));

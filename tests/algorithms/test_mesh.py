@@ -9,8 +9,9 @@ import pytest
 from numpy.typing import ArrayLike, NDArray
 
 import kata
-from kata.algorithms import mesh, shading, shape, surface
+from kata.algorithms import mesh, rig, shading, shape, skin, surface
 from kata.core import packing
+from kata.core.value import digest as value_digest
 from kata.kernels import native
 from kata.kernels.mesh import seam_curve
 
@@ -860,7 +861,7 @@ def test_mirror_reflects_attributes_reverses_winding_and_is_involution() -> None
     vol_orig = _signed_volume(g)
     assert vol_orig > 1.5
 
-    mirrored = mesh.mirror(g)
+    mirrored = mesh.mirror(g)[0]
     np.testing.assert_array_equal(mirrored.point["position"][:, 0], -g.point["position"][:, 0])
     np.testing.assert_array_equal(mirrored.point["position"][:, 1:], g.point["position"][:, 1:])
     np.testing.assert_array_equal(mirrored.point["rest"][:, 0], -g.point["rest"][:, 0])
@@ -883,7 +884,7 @@ def test_mirror_reflects_attributes_reverses_winding_and_is_involution() -> None
     )
 
     # Double mirror is an exact identity across positions, winding, UVs, normals, morphs and joints.
-    twice = mesh.mirror(mirrored)
+    twice = mesh.mirror(mirrored)[0]
     np.testing.assert_array_equal(twice.point["position"], g.point["position"])
     np.testing.assert_array_equal(twice.point["rest"], g.point["rest"])
     np.testing.assert_array_equal(twice.point["morph/a"], g.point["morph/a"])
@@ -894,17 +895,17 @@ def test_mirror_reflects_attributes_reverses_winding_and_is_involution() -> None
     assert twice.whole["joints"] == g.whole["joints"]
 
     # Toggle options and other axes.
-    no_flip = mesh.mirror(g, uv_mode="keep", swap_sides=False)
+    no_flip = mesh.mirror(g, uv_mode="keep", swap_sides=False)[0]
     assert no_flip.whole["joints"] == g.whole["joints"]
-    np.testing.assert_allclose(mesh.mirror(no_flip, uv_mode="keep", swap_sides=False).corner["uv"], g.corner["uv"])
+    np.testing.assert_allclose(mesh.mirror(no_flip, uv_mode="keep", swap_sides=False)[0].corner["uv"], g.corner["uv"])
     assert not np.allclose(no_flip.corner["uv"][:, 0], mirrored.corner["uv"][:, 0])
 
-    offset_u = mesh.mirror(g, uv_mode="offset_u", swap_sides=False)
+    offset_u = mesh.mirror(g, uv_mode="offset_u", swap_sides=False)[0]
     np.testing.assert_allclose(offset_u.corner["uv"][:, 0], no_flip.corner["uv"][:, 0] + 1.0, atol=1e-6)
     np.testing.assert_allclose(offset_u.corner["uv"][:, 1], no_flip.corner["uv"][:, 1], atol=1e-6)
 
     for axis, col in (("y", 1), ("z", 2)):
-        m_axis = mesh.mirror(g, axis=axis)
+        m_axis = mesh.mirror(g, axis=axis)[0]
         np.testing.assert_array_equal(m_axis.point["position"][:, col], -g.point["position"][:, col])
         assert _signed_volume(m_axis) == pytest.approx(vol_orig, rel=1e-5)
 
@@ -959,7 +960,7 @@ def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None
         whole={"joints": joints},
     )
 
-    mirrored = mesh.mirror(g)
+    mirrored = mesh.mirror(g)[0]
     np.testing.assert_array_equal(mirrored.edge["point"], edges)
     np.testing.assert_array_equal(mirrored.edge["crease"], creases)
     np.testing.assert_array_equal(mirrored.edge["seam"], seams)
@@ -973,7 +974,7 @@ def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None
     np.testing.assert_array_equal(mirrored.corner["flow"][:4, 0], -flow[[0, 3, 2, 1], 0])
     np.testing.assert_array_equal(mirrored.corner["flow"][:4, 1], flow[[0, 3, 2, 1], 1])
 
-    no_flip = mesh.mirror(g, uv_mode="keep")
+    no_flip = mesh.mirror(g, uv_mode="keep")[0]
     np.testing.assert_array_equal(no_flip.corner["flow"][:4], flow[[0, 3, 2, 1]])
     np.testing.assert_array_equal(no_flip.corner["tangent"][:4, 0], -tangent[[0, 3, 2, 1], 0])
     np.testing.assert_array_equal(no_flip.corner["tangent"][:4, 1:], tangent[[0, 3, 2, 1], 1:])
@@ -992,7 +993,7 @@ def test_mirror_edges_custom_corners_shading_and_swap_sides_edge_cases() -> None
         "arm-L-01",
     )
 
-    twice = mesh.mirror(mirrored)
+    twice = mesh.mirror(mirrored)[0]
     np.testing.assert_array_equal(twice.point["outline_normal"], outline_n)
     np.testing.assert_array_equal(twice.corner["tangent"], tangent)
     np.testing.assert_array_equal(twice.corner["flow"], flow)
@@ -1042,16 +1043,16 @@ def test_mirror_remaps_landmarks_across_triangles_quads_and_ngons() -> None:
         "ear_l": "ear_r",
     }
     for axis, col in (("x", 0), ("y", 1), ("z", 2)):
-        mirrored = mesh.mirror(g, axis=axis)
+        mirrored = mesh.mirror(g, axis=axis)[0]
         assert set(mirrored.whole["landmarks"]) == set(expected_swap.values())
         for orig_name, swapped_name in expected_swap.items():
             expected_pos = _landmark_world_pos(g, orig_name)
             expected_pos[col] = -expected_pos[col]
             np.testing.assert_allclose(_landmark_world_pos(mirrored, swapped_name), expected_pos, atol=1e-5)
-        twice = mesh.mirror(mirrored, axis=axis)
+        twice = mesh.mirror(mirrored, axis=axis)[0]
         assert twice.whole["landmarks"] == g.whole["landmarks"]
 
-    no_swap = mesh.mirror(g, swap_sides=False)
+    no_swap = mesh.mirror(g, swap_sides=False)[0]
     assert set(no_swap.whole["landmarks"]) == set(landmarks)
     for name in landmarks:
         expected_pos = _landmark_world_pos(g, name)
@@ -1092,7 +1093,7 @@ def test_mirror_tangent_and_handedness_exact_across_uv_modes_and_axes(axis: str,
     pt_tan[base.corner["point"]] = tan_true
     base = base.replace(point={"tangent": pt_tan}, corner={"tangent": tan_true})
 
-    mirrored = mesh.mirror(base, axis=axis, uv_mode=uv_mode)
+    mirrored = mesh.mirror(base, axis=axis, uv_mode=uv_mode)[0]
     expected = _analytic_tangent4(mirrored)
     got_corner = mirrored.corner["tangent"]
     dots = np.einsum("ij,ij->i", got_corner[:, :3].astype(np.float64), expected[:, :3].astype(np.float64))
@@ -1105,7 +1106,7 @@ def test_mirror_tangent_and_handedness_exact_across_uv_modes_and_axes(axis: str,
     np.testing.assert_array_equal(got_point[:, 3], expected[:, 3])
 
     if uv_mode in {"flip", "keep"}:
-        twice = mesh.mirror(mirrored, axis=axis, uv_mode=uv_mode)
+        twice = mesh.mirror(mirrored, axis=axis, uv_mode=uv_mode)[0]
         np.testing.assert_allclose(twice.corner["tangent"], base.corner["tangent"], atol=1e-6)
         np.testing.assert_allclose(twice.point["tangent"], base.point["tangent"], atol=1e-6)
 
@@ -1847,7 +1848,7 @@ def test_mirror_flips_tangent_handedness_and_combine_zeroes_unused_skin_and_reje
             "tangent": np.tile([[1.0, 0.0, 0.0, 1.0]], (3, 1)).astype(np.float32),
         }
     )
-    mirrored_keep = mesh.mirror(tri, axis="x", uv_mode="keep")
+    mirrored_keep = mesh.mirror(tri, axis="x", uv_mode="keep")[0]
     n_mir = mirrored_keep.corner["normal"]
     t_mir = mirrored_keep.corner["tangent"]
     np.testing.assert_allclose(n_mir, np.tile([[0.0, 0.0, 1.0]], (3, 1)), atol=1e-6)
@@ -1858,7 +1859,7 @@ def test_mirror_flips_tangent_handedness_and_combine_zeroes_unused_skin_and_reje
     np.testing.assert_allclose(bitangent, np.tile([[0.0, 1.0, 0.0]], (3, 1)), atol=1e-6)
 
     # Under default uv_mode="flip" (u' = 1 - u), T' = -M T = +X and w' = +1, keeping bitangent +Y.
-    mirrored_flip = mesh.mirror(tri, axis="x", uv_mode="flip")
+    mirrored_flip = mesh.mirror(tri, axis="x", uv_mode="flip")[0]
     tf = mirrored_flip.corner["tangent"]
     np.testing.assert_allclose(tf[:, :3], np.tile([[1.0, 0.0, 0.0]], (3, 1)), atol=1e-6)
     np.testing.assert_allclose(tf[:, 3], 1.0, atol=1e-6)
@@ -1960,7 +1961,7 @@ def _mirrored_vneck_half_panel(half_angle_deg: float, *, edge_len: float = 0.05)
 def test_seam_check_partial_chain_mirrored_open_neck_half_torso() -> None:
     # Variant 1: open neck + closed bottom -> 1 single boundary loop on each half, 1 shared midline chain.
     half_neck = _half_torso_quad_mesh(cap_bottom=True)
-    mirrored_neck = mesh.mirror(half_neck, axis="x", uv_mode="flip")
+    mirrored_neck = mesh.mirror(half_neck, axis="x", uv_mode="flip")[0]
 
     # Default partial=False does NOT silently fall back; it fails full-loop matching and prints a partial=True hint.
     default_rep = mesh.seam_check(half_neck, mirrored_neck)
@@ -1988,7 +1989,7 @@ def test_seam_check_partial_chain_mirrored_open_neck_half_torso() -> None:
 
     # Variant 2: open neck + open waist -> 1 single boundary loop on each half, 2 disjoint midline chains.
     half_open = _half_torso_quad_mesh(cap_bottom=False)
-    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")
+    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")[0]
     rep_open = mesh.seam_check(half_open, mirrored_open, check_subd=True, partial=True, expected_open_loops=2)
     assert rep_open["compatible"] is True
     assert rep_open["partial"] is True
@@ -2004,7 +2005,7 @@ def test_seam_check_partial_chain_mirrored_open_neck_half_torso() -> None:
 
 def test_seam_check_partial_chain_defects_and_explicit_override() -> None:
     half_open = _half_torso_quad_mesh(cap_bottom=False)
-    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")
+    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")[0]
 
     # Defect on partial chain (reversed face winding on mirrored half) is still caught.
     inv_corners = mirrored_open.corner["point"].reshape(-1, 4)[:, ::-1].reshape(-1)
@@ -2110,7 +2111,7 @@ def test_seam_check_partial_midline_tears_bulged_tjunctions_vnecks_and_isolated(
     tol = 1e-5
     # 1. Partial-seam (partial=True, expected_open_loops=2): interior midline tear at 2*tol, 0.55*L, and 0.7*L.
     half_open = _half_torso_quad_mesh(cap_bottom=False)
-    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")
+    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")[0]
     mid_edge_len = float(np.linalg.norm(mirrored_open.point["position"][18] - mirrored_open.point["position"][9]))
     for shift in (2.0 * tol, 0.55 * mid_edge_len, 0.7 * mid_edge_len):
         slit_pos = mirrored_open.point["position"].copy()
@@ -2159,7 +2160,7 @@ def test_seam_check_partial_midline_tears_bulged_tjunctions_vnecks_and_isolated(
         (25.0, 0.015, 5e-3),
     ):
         vneck_half = _mirrored_vneck_half_panel(half_angle, edge_len=edge_len)
-        vneck_mir = mesh.mirror(vneck_half, axis="x")
+        vneck_mir = mesh.mirror(vneck_half, axis="x")[0]
         rep_vneck = mesh.seam_check(vneck_half, vneck_mir, tolerance_m=vneck_tol, partial=True, expected_open_loops=1)
         assert rep_vneck["compatible"] is True
         assert rep_vneck["partial"] is True
@@ -2188,7 +2189,7 @@ def test_seam_check_partial_isolated_touch_and_variable_density_half_torsos() ->
     )
     iso_faces = [[j, 5 + j, 6 + j, j + 1] for j in range(4)]
     iso_half = kata.Geometry.polygons(iso_pos, iso_faces, 4)
-    iso_mir = mesh.mirror(iso_half, axis="x")
+    iso_mir = mesh.mirror(iso_half, axis="x")[0]
     rep_iso = mesh.seam_check(iso_half, iso_mir, tolerance_m=tol, partial=True)
     assert rep_iso["compatible"] is False
     assert rep_iso["partial"] is True
@@ -2198,7 +2199,7 @@ def test_seam_check_partial_isolated_touch_and_variable_density_half_torsos() ->
     # Clean coarse and dense mirrored open-neck/open-waist half-torsos still pass without false positives.
     for segs_theta, segs_y in ((6, 2), (16, 4), (32, 2)):
         half_var = _half_torso_quad_mesh(cap_bottom=False, segs_theta=segs_theta, segs_y=segs_y)
-        mir_var = mesh.mirror(half_var, axis="x", uv_mode="flip")
+        mir_var = mesh.mirror(half_var, axis="x", uv_mode="flip")[0]
         rep_var = mesh.seam_check(
             half_var, mir_var, tolerance_m=tol, check_subd=True, partial=True, expected_open_loops=2
         )
@@ -2209,7 +2210,7 @@ def test_seam_check_partial_isolated_touch_and_variable_density_half_torsos() ->
 
 def test_seam_check_partial_chain_subd_handles_duplicate_point_id_seam_copy() -> None:
     half_open = _half_torso_quad_mesh(cap_bottom=False)
-    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")
+    mirrored_open = mesh.mirror(half_open, axis="x", uv_mode="flip")[0]
 
     # Prepend a duplicate point["id"] seam copy at row 0 (testing both row 0 and interior midline row 18).
     for dup_src in (0, 18):
@@ -2362,7 +2363,7 @@ def test_mirror_flips_numbered_uvs_and_swaps_region_sides() -> None:
         },
     )
 
-    mirrored = mesh.mirror(g, axis="x", uv_mode="flip", swap_sides=True)
+    mirrored = mesh.mirror(g, axis="x", uv_mode="flip", swap_sides=True)[0]
     order = [0, 3, 2, 1, 4, 7, 6, 5]
     for uv_key, orig in (("uv", uv0), ("uv1", uv1), ("uv2", uv2)):
         expected = orig[order].copy()
@@ -2382,7 +2383,7 @@ def test_mirror_flips_numbered_uvs_and_swaps_region_sides() -> None:
     assert mirrored.edge["region/shared"].tolist() == [True, True]
 
     # Double mirror is an exact identity on all UV sets and region tags.
-    twice = mesh.mirror(mirrored, axis="x", uv_mode="flip", swap_sides=True)
+    twice = mesh.mirror(mirrored, axis="x", uv_mode="flip", swap_sides=True)[0]
     for uv_key, orig in (("uv", uv0), ("uv1", uv1), ("uv2", uv2)):
         np.testing.assert_allclose(twice.corner[uv_key], orig, atol=1e-6)
     assert set(twice.face) == set(g.face)
@@ -2393,7 +2394,7 @@ def test_mirror_flips_numbered_uvs_and_swaps_region_sides() -> None:
         np.testing.assert_array_equal(twice.edge[key], g.edge[key])
 
     # uv_mode="keep" and swap_sides=False preserve unflipped uv1/uv2 values and original region names.
-    plain = mesh.mirror(g, axis="x", uv_mode="keep", swap_sides=False)
+    plain = mesh.mirror(g, axis="x", uv_mode="keep", swap_sides=False)[0]
     np.testing.assert_allclose(plain.corner["uv1"], uv1[order], atol=1e-6)
     np.testing.assert_allclose(plain.corner["uv2"], uv2[order], atol=1e-6)
     assert "region/arm.L" in plain.face
@@ -2402,7 +2403,7 @@ def test_mirror_flips_numbered_uvs_and_swaps_region_sides() -> None:
     assert "region/seam.R" not in plain.edge
 
     # uv_mode="offset_u" shifts every UV set by +1.0 along U into [1, 2].
-    offset = mesh.mirror(g, axis="x", uv_mode="offset_u", swap_sides=False)
+    offset = mesh.mirror(g, axis="x", uv_mode="offset_u", swap_sides=False)[0]
     for uv_key, orig in (("uv", uv0), ("uv1", uv1), ("uv2", uv2)):
         expected = orig[order].copy()
         expected[:, 0] += 1.0
@@ -3045,3 +3046,92 @@ def test_flip_faces_turns_what_has_a_sign_at_points_of_turned_faces_only() -> No
     assert out.point["normal"][:, 2].tolist() == [1, 1, -1, 1, 1, 1, -1, 1]
     with pytest.raises(ValueError, match="needs a geometry with faces"):
         mesh.flip_faces(kata.Geometry(point={"id": np.arange(2, dtype=np.uint64), "position": np.zeros((2, 3))}))
+
+
+ARM = [("arm.L", [0.1, 0.0, 0.0]), ("hand.L", [0.4, 0.1, 0.0]), ("tip.L", [0.6, 0.1, 0.1])]
+
+
+def _sleeve() -> tuple[kata.Geometry, kata.Skeleton, kata.Data]:
+    chain = rig.twist_chain(rig.append_chains(chains=[ARM]), "arm.L", "hand.L")
+    skeleton, drivers = chain["skeleton"], chain["drivers"]
+    g = kata.Geometry.polygons(
+        [[x, y, 0.1 * x] for x in (0.1, 0.3, 0.5) for y in (0, 0.1)], [0, 1, 3, 2, 2, 3, 5, 4], 4
+    )
+    skin = {"skin_joint": [[0, 1], [0, 2], [3, 1], [4, 1], [1, 2], [2, 1]], "skin_weight": [[0.75, 0.25]] * 6}
+    g = g.replace(point={**skin, "morph/fist.L": np.eye(6, 3) * 0.02}, whole={"joints": skeleton.names})
+    return g, skeleton, drivers
+
+
+@pytest.mark.parametrize("axis", ["x", "y", "z"])
+def test_the_mirrored_part_skeleton_and_drivers_belong_together(axis: str) -> None:
+    g, skeleton, drivers = _sleeve()
+    right, right_rig, right_drivers = (mesh.mirror(value, axis=axis)[0] for value in (g, skeleton, drivers))
+    assert right_rig.names == right.whole["joints"] == ("arm.R", "hand.R", "tip.R", "twist.arm.R.01", "twist.arm.R.02")
+    turn = np.array([0.3, 0.8, -0.5])
+    flip = np.where(np.arange(3) == "xyz".index(axis), 1.0, -1.0)
+    posed = rig.pose_skeleton(skeleton, turns={"hand.L": {"axis": turn, "degrees": 70}}, drivers=drivers)
+    ours = rig.pose_skeleton(right_rig, turns={"hand.R": {"axis": turn * flip, "degrees": 70}}, drivers=right_drivers)
+    np.testing.assert_allclose(
+        rig.world_matrices(mesh.mirror(posed, axis=axis)[0]), rig.world_matrices(ours), atol=1e-6
+    )
+    np.testing.assert_allclose(np.linalg.det(rig.world_matrices(ours)[:, :3, :3]), 1, atol=1e-5)
+    moved = skin.pose_skin(right, ours, morphs={"fist.R": 1.0})
+    wanted = mesh.mirror(skin.pose_skin(g, posed, morphs={"fist.L": 1.0}), axis=axis)[0]
+    np.testing.assert_allclose(moved.point["position"], wanted.point["position"], atol=1e-6)
+    assert np.abs(wanted.point["position"] - right.point["position"]).max() > 0.05
+    for before, after in ((skeleton, right_rig), (drivers, right_drivers), (g, right)):
+        back = mesh.mirror(after, axis=axis)[0]
+        assert value_digest(back) == value_digest(before)
+
+
+def test_mirror_can_leave_names_and_takes_no_other_data() -> None:
+    g, skeleton, drivers = _sleeve()
+    assert mesh.mirror(skeleton, swap_sides=False)[0].names == skeleton.names
+    assert mesh.mirror(drivers, swap_sides=False)[0] is drivers
+    assert "morph/fist.L" in mesh.mirror(g, swap_sides=False)[0].point
+    assert [name for name in mesh.mirror(g)[0].point if name.startswith("morph/")] == ["morph/fist.R"]
+    with pytest.raises(ValueError, match="pose one side and mirror"):
+        mesh.mirror(kata.Data({"joints": {"hand.L": {"axis": [1, 0, 0], "degrees": 5}}}))
+    with pytest.raises(ValueError, match="axis must be one of"):
+        mesh.mirror(skeleton, axis="w")
+
+
+def test_mirrored_morphs_of_two_sides_change_places() -> None:
+    g = kata.Geometry.polygons([[1, 0, 0], [2, 0, 0], [1, 1, 0]], [0, 1, 2]).replace(
+        point={"morph/brow.L": [[1, 0, 0]] * 3, "morph/brow.R": [[0, 1, 0]] * 3}
+    )
+    out = mesh.mirror(g)[0]
+    assert out.point["morph/brow.R"][0].tolist() == [-1, 0, 0]
+    assert out.point["morph/brow.L"][0].tolist() == [0, 1, 0]
+
+
+def test_mirror_says_how_many_names_changed_and_when_none_did() -> None:
+    g, skeleton, drivers = _sleeve()
+    assert [mesh.mirror(value)[1] for value in (g, skeleton, drivers)] == [
+        {"renamed": 6},
+        {"renamed": 5},
+        {"renamed": 2},
+    ]
+    assert mesh.mirror(g, swap_sides=False)[1] == {"renamed": 0}
+    assert mesh.mirror(g.replace(point={"morph/fist.L": None}, whole={"joints": None}))[1] == {"renamed": 0}
+
+
+def test_mirror_tells_of_names_that_look_like_a_side_and_of_no_others() -> None:
+    odd = ["handL", "arm:R", "lf_arm", "左手", "toe.L2"]
+    plain = ["spine", "upright", "handedness", "bright.eye", "Lip", "rim", "chest"]
+    skeleton = rig.append_chains(chains=[[(name, [0, y, 0]) for y, name in enumerate([*plain, *odd, "hand.L"])]])
+    _, report = mesh.mirror(skeleton)
+    assert report["renamed"] == 1
+    assert str(odd) in report["warnings"][0]
+    assert mesh.mirror(rig.prune_joints(skeleton, keep=plain))[1] == {"renamed": 0}
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [("Bip001 L Hand", "Bip001 R Hand"), ("L Hand", "R Hand"), ("hand L", "hand R"), ("J_Bip_L_Hand", "J_Bip_R_Hand")],
+)
+def test_a_side_set_off_by_spaces_is_a_side(left: str, right: str) -> None:
+    skeleton = rig.append_chains(chains=[[(left, [1, 0, 0])]])
+    there = mesh.mirror(skeleton)[0]
+    assert there.names == (right,)
+    assert mesh.mirror(there)[0].names == (left,)

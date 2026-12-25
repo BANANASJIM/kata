@@ -233,6 +233,20 @@ def unpack(meta: Mapping[str, Any], arrays: Arrays) -> Value:
     return KINDS[meta["kind"]]._unpack(meta, arrays)  # noqa: SLF001
 
 
+def only_values(slots: Mapping[str, Any]) -> Mapping[str, Value]:
+    """The mapping as it is; TypeError when a slot holds anything but one of the four kinds."""
+    for slot, held in slots.items():
+        if isinstance(held, tuple(KINDS.values())):
+            continue
+        message = f"{slot!r} holds a {type(held).__name__}, not a Geometry, Skeleton, Image or Data"
+        if isinstance(held, tuple):
+            message = f"{slot!r} holds a pair, a value with its report as the step returned them; give its first item"
+        elif isinstance(held, Mapping):
+            message += "; wrap plain data as kata.Data(...)"
+        raise TypeError(message)
+    return slots
+
+
 def digest(value: Value) -> str:
     """The content check of a value: SHA-256 over its plain data and arrays."""
     meta, arrays = pack(value)

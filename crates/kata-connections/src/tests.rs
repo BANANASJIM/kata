@@ -1,5 +1,5 @@
-use super::{Channel, Connections, Rows};
-use glam::Vec3;
+use super::{Channel, Connections, Found, Places, Rows, slide::Reference};
+use glam::{DVec3, Vec3};
 use kata_model::Mesh;
 use serde_json::json;
 
@@ -1591,4 +1591,76 @@ fn rigid_per_shell_slide_looks_up_each_shells_own_slide_reference() -> Result<()
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_captured_triangle_is_found_again_from_whatever_corner_its_face_begins() {
+    let first = Mesh {
+        positions: [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 1.]].into(),
+        indices: [[0, 1, 2], [1, 3, 2]].into(),
+        point_ids: Some([10, 20, 30, 40].into()),
+        ..Mesh::default()
+    };
+    for (indices, face) in [
+        ([[0, 1, 2], [1, 3, 2]], 0),
+        ([[1, 3, 2], [1, 2, 0]], 1),
+        ([[3, 2, 1], [2, 0, 1]], 1),
+    ] {
+        let now = Mesh {
+            indices: indices.into(),
+            ..first.clone()
+        };
+        let mut sliding = Reference {
+            face: 0,
+            bary: [0.2, 0.3, 0.5],
+            foot: [0.; 3],
+            normal: [0.; 3],
+            offset: [0.; 3],
+            base: [0.; 3],
+        };
+        sliding.stand(&now, &Places::new(&now).find([10, 20, 30]), [0, 1, 2]);
+        assert_eq!(sliding.face, face);
+        let corners = now.indices[face as usize].map(|v| Vec3::from(now.positions[v as usize]).as_dvec3());
+        let foot: DVec3 = corners.iter().zip(sliding.bary).map(|(&p, w)| p * w).sum();
+        assert!(foot.abs_diff_eq(DVec3::new(0.3, 0.5, 0.), 1e-9), "{foot}");
+    }
+    let places = |indices: [[u32; 3]; 2]| {
+        Places::new(&Mesh {
+            indices: indices.into(),
+            ..first.clone()
+        })
+    };
+    assert!(matches!(
+        places([[0, 2, 1], [1, 2, 3]]).find([10, 20, 30]),
+        Found::Turned
+    ));
+    assert!(matches!(places([[0, 1, 3], [0, 3, 2]]).find([10, 20, 30]), Found::Cut));
+}
+
+#[test]
+fn the_faces_around_all_three_points_say_whether_a_cut_triangle_still_looks_the_same_way() {
+    // The larger face beside the first point is turned over, and those beside the other two are not.
+    let now = Mesh {
+        positions: [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [1., 1., 0.],
+            [0., -1.5, 0.],
+            [-1., 0., 0.],
+        ]
+        .into(),
+        indices: [[1, 3, 2], [0, 4, 5]].into(),
+        point_ids: Some([10, 20, 30, 40, 50, 60].into()),
+        ..Mesh::default()
+    };
+    let places = Places::new(&now);
+    for (tri, rows) in [
+        ([10, 20, 30], [0, 1, 2]),
+        ([20, 30, 10], [1, 2, 0]),
+        ([30, 10, 20], [2, 0, 1]),
+    ] {
+        assert!(places.agrees(&now, tri, rows) > 0.);
+        assert!(places.agrees(&now, [tri[0], tri[2], tri[1]], [rows[0], rows[2], rows[1]]) < 0.);
+    }
 }

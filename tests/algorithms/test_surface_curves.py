@@ -524,7 +524,7 @@ def test_curve_normal_transforms_and_mirrors_cleanly() -> None:
     np.testing.assert_allclose(reflected.point["curve_normal"], asym * np.array([-1.0, 1.0, 1.0]), atol=1e-5)
     np.testing.assert_allclose(reflected.point["curve_twist"], -twist, atol=1e-6)
 
-    mirrored = mesh.mirror(curves, axis="x")
+    mirrored = mesh.mirror(curves, axis="x")[0]
     np.testing.assert_allclose(mirrored.point["curve_normal"], asym * np.array([-1.0, 1.0, 1.0]), atol=1e-5)
     np.testing.assert_allclose(mirrored.point["curve_twist"], -twist, atol=1e-6)
     np.testing.assert_array_equal(mirrored.point["curve_width"], curves.point["curve_width"])

@@ -29,6 +29,7 @@ pub mod uv_unwrap;
 
 use amount::{Amount, Channel, Inherit};
 use anchors::Sample;
+pub use anchors::{Found, Places, cut_since, mirrored};
 pub use attachment::Attachment;
 pub use follow::selected_rows;
 pub use kata_geodesic::{Flip, Flipped, flip_caps};

@@ -41,6 +41,10 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or `border=[line, line]` for the faces inside -> give the name in place of IDs: `topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)`. Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, `surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, `points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`; not by `connect`, `simulate`, `garment`, `body` or `mesh.set_landmarks`, and in the settings of `subd_*` only as the `start` of a curve |
 | Grow a cavity, a hem or a finger from an opening | `topology.roll_in(cage, vertices='mouth_slit', rings=[('lip_back', curve), ...], close=True)` |
 | Keep a shape as a morph and look at it | pull or pose the cage in a slot of its own -> `shape.morph(cage, **{'mouth.aa': shape})` -> `surface.subd_evaluate` -> `kata.render(character, look={'morphs': {'mouth.aa': 1.0}})` |
+| Make the other side | `mesh.mirror` on the part, on its skeleton and on its twist drivers, each into a slot of its own; the names of joints, morphs, lines and landmarks change sides with them. For one file, `rig.attach_joints` both rigs under a joint of no side in the slot `skeleton` |
+| Bind a part to its joints | fingers, toes, arms and legs: `skin.bind_lines` with the named line where each joint bends; hair, tails and cloth: `skin.bind_chains` by distance; clothes and pieces on a bound body: `skin.transfer_weights`; what is left by hand: `skin.skin_paint`, then `skin.smooth_weights` |
+| Pull a finished head or hand into another character | `surface.subd_fit` on the cage -> `deform.transfer_morphs(source=cage before, target=cage after)` for its mouth shapes -> `connect.follow` for teeth and tongue, `deform.deform_skeleton` for joints |
+| See the weight of a joint | `kata.render(part, camera, look={'shader': 'attribute', 'attribute': 'weight/hand.L'})` |
 | Take points off a reference | `pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres of the grid -> `surface.curve_trace` |
 | Give a head eyes | `face.eye_rig(head)` -> `face.eye_layers` with its `face` and `skeleton` -> `layer.layer_strip` for lashes on `eye.L.upper`, crease and brow -> `face.eye_gaze(skeleton, expressions, blink=0.5)` -> `rig.pose_skeleton` -> `skin.pose_skin` on every part, whose morphs share names |
 | See how far in or out of a reference | `skin.closest_points(ref, geometry.point['position'])['signed_distance']` as a point column -> `look={'shader': 'attribute', 'attribute': name, 'colormap': 'diverging', 'range': [-0.002, 0.002]}` |
@@ -92,8 +96,8 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `kata.Live` | `Live(slot: 'str') -> None` | Read a slot as it is now: the reading step runs again whenever the slot changes. |
 | `kata.core.recipe.Recipe` | `Recipe(attributes: 'int', protocol: 'int', entries: 'tuple[Entry, ...]' = ()) -> None` | The ordered sequence of steps and shared-recipe uses that defines a character build. |
 | `kata.core.recipe.Step` | `Step(id: 'str', algorithm: 'str', version: 'int' = 1, sha256: 'str' = '', writes: 'dict[str, str]' = <factory>, parameters: 'dict[str, Any]' = <factory>, previous: 'dict[str, str]' = <factory>, at: 'dict[str, tuple[str, str \| None]]' = <factory>, live: 'dict[str, str]' = <factory>, sequences: 'dict[str, tuple[tuple[str, Any], ...]]' = <factory>, freeze: 'str \| None' = None, note: 'Any' = None) -> None` | One call of an algorithm. |
-| `Character.step` | `step(found: 'Algorithm', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Step'` | A step that calls an algorithm, not yet in the recipe. |
-| `Character.apply` | `apply(found: 'Algorithm', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Append a step calling `found` to the recipe and return the updated character with a receipt. |
+| `Character.step` | `step(found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Step'` | A step that calls an algorithm, a built-in one or an asset from `library.get(id)`, not yet in the recipe. |
+| `Character.apply` | `apply(found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Append a step calling `found` to the recipe and return the updated character with a receipt. |
 | `Character.apply_steps` | `apply_steps(steps: 'Iterable[StepSpec]') -> 'Character'` | The character with several steps appended in a single evaluation and receipt. |
 | `Character.revise` | `revise(id: 'str', **parameters: 'Any') -> 'Character'` | Change parameters of a step or a use. |
 | `Character.remove` | `remove(id: 'str') -> 'Character'` | The character with the named entry deleted from its recipe. |
@@ -194,7 +198,7 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | `resolve_clearance` | step | Push `geometry` vertices outward to maintain `clearance_m` from one or more obstacle geometries. |
 | `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |
 | `surface_relax` | step | Relax `geometry` tangentially along `target` with optional 1D feature-curve locks, preserving attributes. |
-| `transfer_morphs` | step | Transfer same-topology `morph/*` targets from `source` onto `target` via Poisson deformation transfer. |
+| `transfer_morphs` | step | Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh. |
 
 ### `kata.algorithms.expression`
 
@@ -268,7 +272,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `intersecting_faces` | query | Pairs `[face_a, face_b]` of crossing triangles split into `crossing` and `touching` by `touch`. |
 | `intersecting_faces_diff` | query | Compare crossing and touching polygon face pairs before and after an edit by stable face ID. |
 | `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. |
-| `mirror` | step | Reflect a polygon geometry across a coordinate plane and reverse per-face corner winding. |
+| `mirror` | step | Make the other side: a right hand, foot, eye, ear or sleeve from the left one, with its skeleton and its names. |
 | `ray_hits` | query | Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit. |
 | `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. |
 | `seam_sync` | step | Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes. |
@@ -292,7 +296,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. |
 | `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |
 | `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. |
-| `pose_skeleton` | step | Apply a resolved pose, fitted sample, axis-angle turns or a transform and target solve. Bake resets the bind. |
+| `pose_skeleton` | step | Pose a skeleton: turn joints by name, reach for places, or take a pose from `rig_pose` or a fitted sample. |
 | `prune_joints` | step | Keep named joints in hierarchy order while preserving model-space frames. |
 | `rename_joints` | step | Rename joints without changing the rows. |
 | `retarget` | step | Merge weights onto the nearest mapped ancestor and replace the skin palette. |
@@ -363,6 +367,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `bind_chains` | step | Bind vertices smoothly across multiple joint chains with capsule-segment Gaussian falloff and root blending. |
+| `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. |
 | `closest_points` | query | Closest place on a surface for each point: where it is, how far, and on which side of the surface the point lies. |
 | `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. |
 | `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. |

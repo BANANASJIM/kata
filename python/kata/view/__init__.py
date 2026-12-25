@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from kata.core import events, packing
-from kata.core.value import Data, Geometry, Image
+from kata.core.value import Data, Geometry, Image, only_values
 from kata.kernels import native
 from kata.view import overlay
 from kata.view.colorize import (
@@ -292,13 +292,7 @@ def _image_entry(image: Any) -> tuple[Any, str]:
 
 def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]:
     if isinstance(values, Mapping):
-        for slot, value in values.items():
-            if isinstance(value, tuple):
-                message = (
-                    f"{slot!r} holds a pair, a value with its report as the step returned them; give its first item"
-                )
-                raise TypeError(message)
-        return values
+        return only_values(values)
     resolved = getattr(values, "values", None)
     if isinstance(resolved, Mapping):
         return resolved
@@ -644,7 +638,8 @@ def render(
     `group_by="regions"` for `region/*` boolean mask combinations, `group_by="component"` for topological connected
     components, or `attribute=<column|glob>` for scalar IDs / `region/*` masks with neutral matte gray `#D6D8DB` on
     unassigned elements), `"attribute"` (unlit scalar `point`/`face`/`corner`/`edge` column or boolean mask glob
-    visualization via `look["attribute"]` with `colormap="viridis"` (default) or `"diverging"` (Blue `-` -> White `0`
+    visualization via `look["attribute"]`, where `"weight/<joint>"` is the skin weight on a joint, by its name, with
+    `colormap="viridis"` (default) or `"diverging"` (Blue `-` -> White `0`
     -> Red `+`, anchoring `0` at neutral white even for asymmetric or single-sign ranges), optional fixed
     `range=[lo, hi]` for identical cross-mesh comparison scales, and high-contrast categorical colors for ints/bools),
     hybrid variants `"cel"`, `"pbr"`, `"mtoon"`, and `"debug.<channel>"` (`color`, `shadow`, `specular`, `matcap`,

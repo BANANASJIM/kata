@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 
 from kata.core import packing
-from kata.core.value import Data, Geometry, Skeleton
+from kata.core.value import Data, Geometry, Skeleton, only_values
 from kata.io.export.common import (
     _MATERIAL_PREFIX,
     _canonical_material_slot,
@@ -549,7 +549,7 @@ def pick(
     values: Mapping[str, Value], origin: Origin, manifest: list[dict[str, Any]], *, every_part: bool = False
 ) -> Delivery:
     """Choose what leaves. `every_part` takes each part whatever the recipe and `whole["deliver"]` say."""
-    geometries = {slot: held for slot, held in values.items() if isinstance(held, Geometry)}
+    geometries = {slot: held for slot, held in only_values(values).items() if isinstance(held, Geometry)}
     skeleton_slot, stay = _pick_skeleton(values, origin, manifest)
     held = None if skeleton_slot is None else values[skeleton_slot]
     skeleton = held if isinstance(held, Skeleton) else None

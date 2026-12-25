@@ -130,6 +130,26 @@ impl<'a> Skin<'a> {
     }
 }
 
+impl Binding {
+    /// For each support how many sites stand on a face that was cut, and on how many. Refuses a mirrored support.
+    fn stands(&self, surfaces: &[Option<Surface<'_>>]) -> Result<BTreeMap<String, [usize; 2]>, String> {
+        let mut cut = BTreeMap::new();
+        for (row, (name, surface)) in self.supports.iter().zip(surfaces).enumerate() {
+            let Some(surface) = surface else { continue };
+            let sites = self.sites.iter().filter(|site| site.support == row);
+            let found: Vec<_> = sites.filter_map(|site| site.stands(surface)).collect();
+            if found.iter().map(|(_, agrees)| agrees).sum::<f32>() < 0. {
+                return Err(kata_connections::mirrored("cover", name));
+            }
+            let gone = found.iter().filter(|(whole, _)| !whole).count();
+            if gone > 0 {
+                cut.insert(name.clone(), [gone, found.len()]);
+            }
+        }
+        Ok(cut)
+    }
+}
+
 impl Settings {
     fn selection(&self) -> Option<u64> {
         self.point_ids
@@ -220,6 +240,7 @@ impl Settings {
         let mut free = vec![false; fat.len()];
         let mut lost = Vec::new();
         let mut tracked = Vec::new();
+        let cut = binding.stands(&surfaces)?;
         for site in &binding.sites {
             let Some(s) = surfaces.get(site.support) else {
                 return Err("unknown support index in binding".into());
@@ -294,7 +315,7 @@ impl Settings {
         }
         Ok((
             positions,
-            json!({"bound":bound,"paused":binding.held.keys().collect::<Vec<_>>(),"min_gap_m":min_gap,"moved":moved,"peak_m":peak,"samples":samples,"conflicts":conflicts,"lost":lost}),
+            json!({"bound":bound,"paused":binding.held.keys().collect::<Vec<_>>(),"min_gap_m":min_gap,"moved":moved,"peak_m":peak,"samples":samples,"conflicts":conflicts,"lost":lost,"cut":cut}),
         ))
     }
 }

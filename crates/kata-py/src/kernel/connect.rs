@@ -23,10 +23,10 @@ struct Binding {
 }
 
 fn support<'a>(parts: &'a Parts, name: &str) -> Result<&'a Mesh, String> {
-    parts
-        .get(name)
-        .map(|p| &p.0)
-        .ok_or_else(|| format!("missing support {name}"))
+    parts.get(name).map(|p| &p.0).ok_or_else(|| {
+        let given = parts.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+        format!("no support {name}, which the bind names; give it as {name}=..., the supports given are: {given}")
+    })
 }
 
 fn surfaces<'a>(parts: &'a Parts, settings: &cover::Settings) -> PyResult<Vec<&'a Mesh>> {
@@ -117,15 +117,18 @@ pub(super) fn kernel_connect_follow<'py>(
         )
         .map_err(input)?;
     if let Some((_, _, notes)) = coverage {
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<Value> = report["warnings"].as_array().cloned().unwrap_or_default();
         if notes["bound"] == 0 {
-            warnings.push("No eligible cover points. Check selection, reach and winding.".to_owned());
+            warnings.push("No eligible cover points. Check selection, reach and winding.".into());
+        }
+        for (name, counts) in notes["cut"].as_object().into_iter().flatten() {
+            let [cut, points]: [usize; 2] = serde_json::from_value(counts.clone()).map_err(input)?;
+            warnings.push(kata_connections::cut_since("cover", name, cut, points).into());
         }
         let conflicts = notes["conflicts"].as_array().expect("conflict IDs").len();
         if conflicts > 0 {
-            warnings.push(format!(
-                "{conflicts} cover conflicts. Inspect lost anchors, fixed points and clearance."
-            ));
+            warnings
+                .push(format!("{conflicts} cover conflicts. Inspect lost anchors, fixed points and clearance.").into());
         }
         report["warnings"] = Value::from(warnings);
         report["cover"] = notes;

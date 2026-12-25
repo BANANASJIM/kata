@@ -296,7 +296,7 @@ def test_mesh_mirror_combine_and_extract_faces_conserve_attributes() -> None:
     base = _rich_quad_mesh()
 
     # mesh.mirror reflects shading_normal, outline_normal, normal, and transforms tangent per uv_mode.
-    mirrored = mesh.mirror(base, axis="x")
+    mirrored = mesh.mirror(base, axis="x")[0]
     _assert_canonical_invariants(mirrored, label="mesh.mirror")
     assert mirrored.corner["shading_normal"][0, 0] == pytest.approx(-base.corner["shading_normal"][0, 0])
     assert mirrored.corner["shading_normal"][0, 1] == pytest.approx(base.corner["shading_normal"][0, 1])
@@ -310,7 +310,7 @@ def test_mesh_mirror_combine_and_extract_faces_conserve_attributes() -> None:
     assert mirrored.whole["joints"] == ("root", "upper.R", "upper.L")
 
     # Under uv_mode="keep" (u' = u), T' = +M T and handedness w' = -w.
-    mirrored_keep = mesh.mirror(base, axis="x", uv_mode="keep")
+    mirrored_keep = mesh.mirror(base, axis="x", uv_mode="keep")[0]
     assert mirrored_keep.corner["tangent"][0, 3] == -base.corner["tangent"][0, 3]
     np.testing.assert_allclose(
         mirrored_keep.corner["tangent"][0, :3], base.corner["tangent"][0, :3] * [-1, 1, 1], atol=1e-5

@@ -30,7 +30,9 @@ if TYPE_CHECKING:
 _PACKAGE = f"{Path(__file__).parents[1]}{os.sep}"
 
 type StepSpec = (
-    Step | tuple[Algorithm, str | Mapping[str, str]] | tuple[Algorithm, str | Mapping[str, str], Mapping[str, Any]]
+    Step
+    | tuple[Algorithm | asset.Asset, str | Mapping[str, str]]
+    | tuple[Algorithm | asset.Asset, str | Mapping[str, str], Mapping[str, Any]]
 )
 
 
@@ -207,6 +209,14 @@ def _record_input(
         fields["sequences"][name] = _record_sequence_input(found, name, given, default_live=default_live)
         return
     _record_direct_input(found, fields, name, given, default_live=default_live)
+
+
+def _loaded(found: asset.Asset) -> Algorithm:
+    if found.kind == "algorithm" and found.form == "code":
+        return algorithm.from_asset(found)
+    how = "append it with Character.use" if found.form == "recipe" else "put it in a slot with source.load(value=asset)"
+    message = f"asset {found.id!r} is a {found.kind}, not an algorithm; {how}"
+    raise Refused(message)
 
 
 def _validate_note(note: Any) -> None:
@@ -468,7 +478,7 @@ class Character:
 
     def _make_step(  # noqa: PLR0913
         self,
-        found: Algorithm,
+        found: Algorithm | asset.Asset,
         writes: str | Mapping[str, str],
         *,
         id: str | None = None,
@@ -477,6 +487,8 @@ class Character:
         taken: set[str] | None = None,
         written: set[str] | None = None,
     ) -> Step:
+        if isinstance(found, asset.Asset):
+            found = _loaded(found)
         if not isinstance(found, algorithm.Algorithm):
             message = (
                 f"step expects an Algorithm, got {type(found).__name__} ({found!r}); "
@@ -528,14 +540,14 @@ class Character:
 
     def step(
         self,
-        found: Algorithm,
+        found: Algorithm | asset.Asset,
         writes: str | Mapping[str, str],
         *,
         id: str | None = None,
         note: Any = None,
         **arguments: Any,
     ) -> Step:
-        """A step that calls an algorithm, not yet in the recipe.
+        """A step that calls an algorithm, a built-in one or an asset from `library.get(id)`, not yet in the recipe.
 
         `writes` is a slot, or a mapping of output name to slot. Each argument goes by the algorithm's parameter
         name. A data input takes a slot path, `At`, `Live` or an asset; a bare path reads live where the
@@ -547,7 +559,7 @@ class Character:
 
     def apply(
         self,
-        found: Algorithm,
+        found: Algorithm | asset.Asset,
         writes: str | Mapping[str, str],
         *,
         id: str | None = None,
@@ -555,6 +567,8 @@ class Character:
         **arguments: Any,
     ) -> Character:
         """Append a step calling `found` to the recipe and return the updated character with a receipt.
+
+        `found` is a built-in algorithm, one from `kata.algorithm.publish`, or its asset from `library.get(id)`.
 
         `writes` is a slot path or `{output_name: slot}` mapping. Each keyword argument matches a parameter of
         `found`: a data input takes a slot path, `At(slot, step)`, `Live(slot)`, or an `Asset` (a bare path reads

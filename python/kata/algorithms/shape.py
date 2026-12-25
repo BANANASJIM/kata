@@ -263,8 +263,9 @@ def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, A
     Give morphs to a cage before `subd_evaluate`, which carries them to the smooth surface. Parts that move together,
     as skin, teeth and tongue, take the same name. Other morphs stay, one of the same name is replaced. The report has
     `moved` with the number of points and `max_m` for each name.
-    See also: `expression_mix`, to combine them into expressions, `deform.transfer_morphs`, to bring them to another
-    character, `skin.pose_skin`, to apply them for good.
+    A step that gives the geometry another shape, as a pull into another face does, leaves its morphs as they are: fit
+    them to it with `deform.transfer_morphs`.
+    See also: `expression_mix`, to combine them into expressions, `skin.pose_skin`, to apply them for good.
 
     >>> from kata.core.value import Geometry
     >>> rest = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])

@@ -1,19 +1,31 @@
 """Skin weights, posed samples and surface errors."""
 
 import re
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing, selection
+from kata.core import packing, selection, transfer
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels import skin as skin_kernel
+from kata.kernels.cage import split_components
+from kata.kernels.mesh import extract as mesh_extract
+from kata.kernels.mesh import topology as mesh_topology
 
 _MIN_CHAIN_JOINTS = 2
+_INFLUENCES = 4
+_FEW = 8
+_WHOLE_EPS = 1e-3
+_AHEAD = 1e3
+_NO_WAY = 1e-3
+# How far a line may lie from its joint, in widths of the line.
+_FAR_WIDTHS = 0.5
 _MAX_ANGLE_DEG = 180.0
 _STRUCTURAL_GROUP_ATTRS = ("curve_structure", "curve_group")
 _SURFACE_SIDE_REGIONS = frozenset({"inner", "outer"})
@@ -733,6 +745,9 @@ def bind_chains(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Bind vertices smoothly across multiple joint chains with capsule-segment Gaussian falloff and root blending.
 
+    It goes by the distance to a bone, for hair, tails and cloth. Fingers, toes, elbows and knees take weight from what
+    lies close by and bulge: bind those with `bind_lines`, at the lines where they bend.
+
     Computes shortest point-to-segment distances to every non-leaf bone segment across `chains`, assigns smooth
     Gaussian weights `exp(-(d / falloff_m)^2)` across neighboring chains, smoothly transitions near-root vertices
     into `root_joint` over `root_blend_m`, runs `smooth_iters` passes of polygon 1-ring Laplacian smoothing, clamps
@@ -803,6 +818,274 @@ def bind_chains(  # noqa: PLR0913
     report["group_source"] = group_source
     report["warnings"] = group_warnings
     return _with_skin(geometry, skeleton, out_joints, out_weights), report
+
+
+def _beyond(geometry: Geometry, joint: str, line: NDArray[np.intp], toward: NDArray[Any]) -> NDArray[np.bool_]:
+    """The points past a closed line of point row pairs, on the side of it that `toward` points to, with the line."""
+    tables = mesh_topology.MeshTables(geometry.point, geometry.corner, geometry.face, geometry.edge, geometry.whole)
+    try:
+        far = mesh_extract.mask_past_line(tables, line, toward)
+    except ValueError as err:
+        message = f"lines[{joint!r}]: {err}; a joint bends at a line that goes all the way round"
+        raise ValueError(message) from err
+    points = np.zeros(len(geometry.point["id"]), dtype=bool)
+    points[geometry.corner["point"][np.repeat(far, geometry.face["size"])]] = True
+    points[line] = True
+    return points
+
+
+def _held_shares(geometry: Geometry, skeleton: Skeleton) -> tuple[NDArray[np.float64], list[str]]:
+    """The skin weights a geometry has, a column per joint and one in all per point, and what to know of them."""
+    shares = np.zeros((len(geometry.point["id"]), len(skeleton.names)))
+    if "skin_joint" not in geometry.point:
+        return shares, []
+    _check_joint_palette(geometry, skeleton, partial=True)
+    rows = np.arange(len(shares))[:, None]
+    np.add.at(shares, (rows, geometry.point["skin_joint"]), geometry.point["skin_weight"])
+    whole, ids = shares.sum(axis=1), geometry.point["id"]
+    if not whole.any():
+        return shares, []
+    if len(bare := ids[whole <= 0]):
+        message = (
+            f"{len(bare)} points have no weight on any joint, such as {bare[:_FEW].tolist()}, and the others have; "
+            "paint those too, or bind before painting"
+        )
+        raise ValueError(message)
+    off, told = np.flatnonzero(np.abs(whole - 1) > _WHOLE_EPS), []
+    if len(off):
+        such = f"{whole[off[0]]:.3g} at point {ids[off[0]]}"
+        told.append(f"the weights of {len(off)} points summed to other than 1, such as {such}, and count as whole")
+    return shares / whole[:, None], told
+
+
+def _bones(skeleton: Skeleton, joint: int) -> NDArray[np.float64]:
+    """The bones that meet at a joint, `(B, 2, 3)`: on to its children or straight ahead, and its parent."""
+    at = native.world_matrices(packing.from_skeleton(skeleton))[:, :3, 3].astype(np.float64)
+    parents = skeleton.joint["parent"]
+    here, above = at[joint], at[parents[joint]] if parents[joint] >= 0 else None
+    ends = list(at[np.flatnonzero(parents == joint)])
+    if above is not None:
+        ends = [*(ends or [here + _AHEAD * (here - above)]), above]
+    if not ends:
+        message = f"lines[{skeleton.names[joint]!r}]: this joint has no parent and no child, so no way that it bends"
+        raise ValueError(message)
+    return np.array([[here, end] for end in ends])
+
+
+def _toward(skeleton: Skeleton, joint: int) -> NDArray[np.float64]:
+    """The way a joint leads, of length one: to the middle of its children, or for the last of a chain on ahead."""
+    bones = _bones(skeleton, joint)
+    on = bones[:-1] if skeleton.joint["parent"][joint] >= 0 else bones
+    ways = on[:, 1] - on[:, 0]
+    way, longest = ways.mean(axis=0), np.linalg.norm(ways, axis=1).max()
+    if not np.linalg.norm(way) > _NO_WAY * longest:
+        message = (
+            f"lines[{skeleton.names[joint]!r}]: this joint leads nowhere: its bones have no length or point opposite "
+            "ways, so nothing says which side of the line is its own; move it, or give lines to its children instead"
+        )
+        raise ValueError(message)
+    return np.asarray(way / np.linalg.norm(way))
+
+
+def _ancestors(skeleton: Skeleton, joint: int) -> list[int]:
+    """The joints above one, its parent first."""
+    found = []
+    while (joint := int(skeleton.joint["parent"][joint])) >= 0:
+        found.append(joint)
+    return found
+
+
+def _blend(geometry: Geometry, line: NDArray[np.intp], beyond: NDArray[np.bool_], rows: int) -> NDArray[np.float64]:
+    """The share of each point past a line: half on it, and a smooth step over `rows` rows on both sides."""
+    steps = np.full(len(beyond), rows + 1)
+    steps[line] = 0
+    a, b = skin_kernel.polygon_edges(geometry.corner["point"], geometry.face["size"])
+    ends, others = np.concatenate([a, b]), np.concatenate([b, a])
+    for _ in range(rows):
+        np.minimum.at(steps, ends, steps[others] + 1)
+    ramp = 0.5 + 0.5 * np.where(beyond, steps, -steps) / (rows + 1)
+    return np.asarray(ramp * ramp * (3 - 2 * ramp), dtype=np.float64)
+
+
+@dataclass(frozen=True)
+class _Bend:
+    joint: int
+    label: str
+    line: NDArray[np.intp]
+    beyond: NDArray[np.bool_]
+    share: NDArray[np.float64]
+
+
+def _bends(
+    geometry: Geometry, skeleton: Skeleton, lines: Mapping[str, str | Sequence[str]], rows: int
+) -> dict[str, _Bend]:
+    found = {}
+    for name, given in lines.items():
+        joint = skin_kernel.joint_index(skeleton.names, name)
+        ids, closed = selection.chain_ids(geometry, given, label=f"lines[{name!r}]")
+        line = transfer.pairs_along(packing.id_rows(geometry.point["id"], np.asarray(ids, np.uint64)), closed=closed)
+        beyond = _beyond(geometry, name, line, _toward(skeleton, joint))
+        label = given if isinstance(given, str) else " + ".join(map(str, given))
+        found[name] = _Bend(joint, label, np.unique(line), beyond, _blend(geometry, line, beyond, rows))
+    return found
+
+
+def _ahead(geometry: Geometry, skeleton: Skeleton, bend: _Bend) -> tuple[float, float]:
+    """How far the middle of a line lies beyond its joint along the bone, and how wide the line is."""
+    ring = geometry.point["position"][bend.line].astype(np.float64)
+    middle = ring.mean(axis=0)
+    ahead = (middle - _bones(skeleton, bend.joint)[0, 0]) @ _toward(skeleton, bend.joint)
+    return float(ahead), 2 * float(np.linalg.norm(ring - middle, axis=1).mean())
+
+
+def _odd_lines(geometry: Geometry, skeleton: Skeleton, bends: Mapping[str, _Bend]) -> list[str]:
+    """Lines that do not fit their joints: out of the order of the chain, not around the bone, or far from the joint."""
+    told, far = [], []
+    for name, bend in bends.items():
+        above = next((up for row in _ancestors(skeleton, bend.joint) if (up := skeleton.names[row]) in bends), None)
+        if above is not None and np.array_equal(bend.beyond, bends[above].beyond):
+            told.append(
+                f"{name}: its line {bend.label} is that of {above} above it in the skeleton, so the two share what "
+                "lies past it; give each the line where it bends"
+            )
+        elif above is not None and (bend.beyond & ~bends[above].beyond).any():
+            told.append(
+                f"{name}: its line {bend.label} is not past {bends[above].label}, the line of {above} above it in the "
+                "skeleton; look whether the two are swapped"
+            )
+        if not (bend.share > 0.5).any():  # noqa: PLR2004
+            told.append(
+                f"{name}: nothing lies past its line {bend.label}, which is on an open edge of the mesh, so it only "
+                "moves that edge by half; take a line further in"
+            )
+        middle = geometry.point["position"][bend.line].astype(np.float64).mean(axis=0)
+        ahead, width = _ahead(geometry, skeleton, bend)
+        off = skin_kernel.distance_to_segments(middle, _bones(skeleton, bend.joint))
+        if off > width / 2:
+            told.append(
+                f"{name}: its line {bend.label} does not go round its bone, which passes {off * 1000:.1f} mm from the "
+                f"middle of a line {width * 1000:.1f} mm wide; look whether it is the line of another joint"
+            )
+        elif abs(ahead) > _FAR_WIDTHS * width:
+            side = "beyond" if ahead > 0 else "before"
+            far.append(f"{name} {abs(ahead) * 1000:.1f} mm {side}, {abs(ahead) / width:.1f} widths of {bend.label}")
+    if far:
+        told.append(
+            f"lines that lie far from where their joint turns: {'; '.join(far)}. The skin bulges and pinches there "
+            "when the joint bends; take or name a line that goes round the joint"
+        )
+    return told
+
+
+def _before_lines(skeleton: Skeleton, bends: Mapping[str, _Bend]) -> int:
+    """The joint for the points before every line: the parent of the first joints that have one."""
+    joints = {bend.joint for bend in bends.values()}
+    ways = {bend.joint: _ancestors(skeleton, bend.joint) for bend in bends.values()}
+    first = {joint: way for joint, way in ways.items() if not joints & set(way)}
+    parents = {way[0] if way else -1 for way in first.values()}
+    if len(parents) == 1 and -1 not in parents:
+        return parents.pop()
+    names = skeleton.names
+    under = ", ".join(f"{names[joint]} is under {names[way[0]] if way else 'nothing'}" for joint, way in first.items())
+    shared = [up for up in next(iter(first.values())) if all(up in way for way in first.values())]
+    # Below the joint they share, each needs a line where its branch leaves.
+    branches = {([joint, *way][way.index(shared[0])]) for joint, way in first.items()} - joints if shared else set()
+    advice = (
+        f"Give {' and '.join(sorted(names[row] for row in branches))} a line too, for {names[shared[0]]} to take what "
+        "lies before, or paint"
+        if shared
+        else "Paint"
+    )
+    message = (
+        f"no one joint is above all to take the points before the lines: {under}. {advice} every point first with "
+        "skin_paint, and bind_lines goes over it"
+    )
+    raise ValueError(message)
+
+
+def _apart(geometry: Geometry, bends: Mapping[str, _Bend]) -> list[dict[str, int]]:
+    """The pieces of the mesh, not joined to the rest by faces, that no line is on."""
+    near = np.concatenate([bend.line for bend in bends.values()])
+    pieces = split_components(len(geometry.point["id"]), packing.triangles(geometry))
+    return [
+        {"points": len(piece), "point": int(geometry.point["id"][piece[0]])}
+        for piece, _ in pieces
+        if not np.isin(piece, near).any()
+    ]
+
+
+@register(id="bind_lines")
+def bind_lines(
+    geometry: Geometry, skeleton: Skeleton, *, lines: Mapping[str, str | Sequence[str]], rows: int = 1
+) -> tuple[Geometry, dict[str, Any]]:
+    """Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve.
+
+    `lines` gives each joint the named line, all the way round, across which it bends:
+
+        lines = {"finger.L.index.01": "index_root.L", "finger.L.index.02": "index_pip.L", ...}
+
+    What lies past the line goes with the joint, or with one whose line lies further out. The points of the line go
+    halfway, and `rows` rows on both sides blend. Weights follow the mesh and not the distance to a bone, so a thumb
+    takes nothing of the finger beside it; from 3 rows on, the blend of a finger reaches the roots of its neighbours.
+    Points before every line keep the weights they had, or without any go to the parent of the first joints.
+    A joint that no line goes round gets nothing here, such as the first bone of a thumb: bind first, then give it its
+    points with `skin_paint` and `smooth_weights`.
+    Weights stay through pulls, subdivision and mirroring: bind the cage once.
+
+    A line belongs where the joint turns. The first joint of a finger turns at the knuckle, in the palm: a line further
+    out, at the web of the fingers, makes the palm side bulge and pinch when it bends.
+
+    The report has `ahead_m`, how far each line lies from its joint along the bone, below 0 before it: the nearer to 0
+    the better, and it warns of more than half the width of the line. It has `past`, how many points each joint leads,
+    and `apart`, the pieces that no line is on, such as a cuff or a nail of its own, by size and the ID of a point. It
+    also warns of a line that is not past the line of the joint above, or not around the bone of its joint.
+    See also: `mesh.tag_region`, to name a line, `bind_chains`, which goes by distance, for hair and cloth.
+    `look={"shader": "attribute", "attribute": "weight/<joint>"}` shows the weights of a joint.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> from kata.algorithms.surface import surface_loft
+    >>> square = [[1, 0], [0, -1], [-1, 0], [0, 1]]
+    >>> def ring(y):
+    ...     return {"order": [*"abcd"], "controls": {k: [x, y, z] for k, (x, z) in zip("abcd", square)}, "closed": True}
+    >>> sleeve, _ = surface_loft({f"r{y}": ring(y) for y in range(5)}, [f"r{y}" for y in range(5)], columns=4, rows=1)
+    >>> s = append_chains(chains=[[("arm", [0, 0, 0]), ("hand", [0, 2, 0])]])
+    >>> bound, report = bind_lines(sleeve, s, lines={"hand": "r2"})
+    >>> hand = (bound.point["skin_joint"] * bound.point["skin_weight"]).sum(axis=1).reshape(5, -1)[:, 0]
+    >>> [round(float(share), 2) for share in hand]
+    [0.0, 0.16, 0.5, 0.84, 1.0]
+    """
+    if not lines or rows != int(rows) or rows < 0:
+        message = f"give lines as {{joint: name of the line where it bends}}, and rows as 0, 1, 2 or more, got {rows}"
+        raise ValueError(message)
+    bends = _bends(geometry, skeleton, lines, int(rows))
+    warnings = _odd_lines(geometry, skeleton, bends)
+    shares, told = _held_shares(geometry, skeleton)
+    warnings += told
+    apart = _apart(geometry, bends)
+    if not shares.any():
+        rest = _before_lines(skeleton, bends)
+        shares[:, rest] = 1.0
+        if apart:
+            pieces = ", ".join(f"{piece['points']} points at {piece['point']}" for piece in apart[:_FEW])
+            warnings.append(
+                f"{len(apart)} piece(s) that no line is on went whole to {skeleton.names[rest]}: {pieces}; take their "
+                "weights from what they lie on with skin.transfer_weights, or paint them"
+            )
+    # The shape says which line lies further out, not the skeleton: twist joints stand beside the hand they lead to.
+    levels: defaultdict[int, list[_Bend]] = defaultdict(list)
+    for bend in bends.values():
+        inside = (other for other in bends.values() if not (bend.beyond & ~other.beyond).any())
+        levels[sum(bool((other.beyond & ~bend.beyond).any()) for other in inside)].append(bend)
+    for _, level in sorted(levels.items()):
+        joints, taken = [bend.joint for bend in level], np.stack([bend.share for bend in level], axis=1)
+        whole = taken.sum(axis=1, keepdims=True)
+        shares *= np.maximum(1 - whole, 0)
+        shares[:, joints] += taken / np.maximum(whole, 1)
+    joint_rows, weights = skin_kernel.strongest(shares, _INFLUENCES)
+    past = {name: int((bend.share > 0.5).sum()) for name, bend in bends.items()}  # noqa: PLR2004
+    ahead = {name: _ahead(geometry, skeleton, bend)[0] for name, bend in bends.items()}
+    report = {"past": past, "ahead_m": ahead, "apart": apart} | ({"warnings": warnings} if warnings else {})
+    return _with_skin(geometry, skeleton, joint_rows, weights), report
 
 
 @register(id="skin_paint")

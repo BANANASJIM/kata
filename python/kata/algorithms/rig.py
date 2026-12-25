@@ -1,7 +1,7 @@
 """Skeleton construction, binding and posing."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,6 +17,7 @@ type Settings = Mapping[str, Any]
 _MAT_NDIM = 3
 _MAT_SIZE = 4
 _MIN_CHAIN_JOINTS = 2
+_AXES = 3
 _ROLL_AXES = ("X", "Y", "Z")
 _STRUCTURAL_GROUP_ATTRS = ("curve_structure", "curve_group")
 
@@ -934,6 +935,51 @@ def retarget(
     return geometry.replace(point=skin, whole={"joints": target.names})
 
 
+class Turn(TypedDict):
+    """A turn about an axis through the joint, in model axes and degrees, on top of what its parents do."""
+
+    axis: Sequence[float]
+    degrees: float
+
+
+type Rotation = Turn | Sequence[float]
+
+
+class Move(TypedDict, total=False):
+    """What `transforms` does to a joint: `move` in metres and `rotation`, a `Turn`, XYZ degrees or a quaternion."""
+
+    move: Sequence[float]
+    rotation: Rotation
+    local: bool
+    near: Turn
+
+
+class Reach(TypedDict, total=False):
+    """A chain of two bones that puts its `end` joint `at` a place, its `middle` joint bent toward `pole`."""
+
+    middle: Required[str]
+    end: Required[str]
+    at: Required[Sequence[float]]
+    pole: Required[Sequence[float]]
+    normal: Sequence[float]
+    orient: Rotation
+
+
+def _check_turns(skeleton: Skeleton, turns: Mapping[str, Any], drivers: Mapping[str, Any]) -> None:
+    for name, turn in turns.items():
+        if name not in skeleton.names:
+            hint = selection.did_you_mean(name, skeleton.names)
+            message = f"turns: no joint {name!r} in the skeleton{hint}; it has {list(skeleton.names)}"
+            raise ValueError(message)
+        if name in drivers:
+            message = f"turns: {name!r} is moved by its driver; turn {drivers[name]['source']!r}, which it follows"
+            raise ValueError(message)
+        fit = isinstance(turn, Mapping) and turn.keys() == {"axis", "degrees"} and np.shape(turn["axis"]) == (_AXES,)
+        if not fit or not np.any(turn["axis"]) or not np.isfinite([*turn["axis"], turn["degrees"]]).all():
+            message = f'turns[{name!r}] is {{"axis": [x, y, z], "degrees": 30}}, an axis in the model, got {turn!r}'
+            raise ValueError(message)
+
+
 def _pose_from_sample(skeleton: Skeleton, sample: Data, *, bake: bool) -> Skeleton:
     if not isinstance(sample.value, Mapping) or "names" not in sample.value or "matrices" not in sample.arrays:
         message = "sample must supply value['names'] and arrays['matrices']"
@@ -963,23 +1009,28 @@ def pose_skeleton(  # noqa: PLR0913
     *,
     pose: Data | None = None,
     sample: Data | None = None,
-    turns: Settings | None = None,
-    transforms: Settings | None = None,
-    targets: Sequence[Settings] | None = None,
+    turns: Mapping[str, Turn] | None = None,
+    transforms: Mapping[str, Move] | None = None,
+    targets: Sequence[Reach] | None = None,
     drivers: Data | Settings | None = None,
     bake: bool = False,
 ) -> Skeleton:
-    """Apply a resolved pose, fitted sample, axis-angle turns or a transform and target solve. Bake resets the bind.
+    """Pose a skeleton: turn joints by name, reach for places, or take a pose from `rig_pose` or a fitted sample.
 
-    Turns use model axes and degrees. Transforms can move and rotate named joints. Scale is unsupported.
-    A sample reconstructs local rigid joint transforms from relative skinning matrices, preserving rest scale.
-    A reach target names the middle and end joints and supplies an at point and pole.
-    Drivers apply local rest-relative turns after the solve, as `twist_chain` makes them or as a mapping.
+        bent = pose_skeleton(s, turns={"finger.L.index.02": {"axis": [1, 0, 0], "degrees": 60}}, drivers=drivers)
 
-    >>> from kata.algorithms.rig import append_chains
-    >>> s = append_chains(chains=[[("a", [0, 0, 0])]])
-    >>> pose_skeleton(s, turns={}, bake=True).names
-    ('a',)
+    `turns` gives each joint an `axis` in the model at rest and `degrees`, right-handed about it. A parent takes its
+    children along, so the turn of a child is on top. For the other side, turn one and `mesh.mirror` the result.
+    `transforms` moves and rotates joints, and `targets` puts the end of an arm or leg at a place; the two go together.
+    `drivers`, from `twist_chain`, apply afterwards. Scale is unsupported. A `sample` reconstructs local rigid joint
+    transforms from relative skinning matrices, preserving rest scale. `bake` makes the pose the new rest.
+    See also: `skin.pose_skin`, which moves the parts, `pose_rigid`.
+
+    >>> from kata.algorithms.rig import append_chains, world_matrices
+    >>> s = append_chains(chains=[[("arm", [0, 0, 0]), ("hand", [1, 0, 0])]])
+    >>> up = pose_skeleton(s, turns={"arm": {"axis": [0, 0, 1], "degrees": 90}})
+    >>> float(world_matrices(up)[1, 1, 3].round(3))
+    1.0
     """
     sources = (pose is not None, sample is not None, turns is not None, transforms is not None or targets is not None)
     if sum(sources) > 1:
@@ -995,6 +1046,7 @@ def pose_skeleton(  # noqa: PLR0913
         message = "pose_skeleton does not support scale transforms"
         raise ValueError(message)
     resolved = pose.value.get("joints", {}) if pose is not None else turns or {}
+    _check_turns(skeleton, resolved, driven)
     return _updated(
         skeleton,
         native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, driven, bake=bake),
