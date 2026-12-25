@@ -11,6 +11,7 @@ description: Build, deform, rig, skin, shade, render, and export 3D anime charac
 - **`Character` recipe DAG**: ordered steps over named slots with `kata.At(slot, step)` and `kata.Live(slot)` reads; edits return a new `Character` and `Receipt` (overwrite a slot in place with `At(slot, prev_step)` rather than `Live(slot)`).
 - **`Library` and persistence**: `Library` holds versioned immutable assets added via `Library.add` (keyword-only `kind`, `source`, `author`, `license`); `kata.save` and `kata.open` persist a `Character` with content-fingerprinted caching.
 - **Read the warnings**: `Character.warnings` lists what every step of the recipe noticed, also after later edits, cache hits and `kata.open`. A change tells its new ones once as `kata.StepWarning`, and `kata.compare(a, b)` gives `warnings_added` and `warnings_removed`. Read them before handing work over; whether one matters is yours to judge from the picture.
+- **A pending step** has no code or asset here and is passed over, whatever is cached. Add a folder that holds it to the `Library`, or give the step its value with `Character.freeze(id, value)`; `freeze(id)` alone keeps the value a step has. Either stays until `unfreeze(id)`.
 - **Discover in one call**: inspect APIs, filtered summaries, or full parameter specs from live code:
 
 ```python
@@ -95,16 +96,15 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.trace` | `trace(slot: 'str', point_ids: 'Iterable[int]') -> 'list[str]'` | The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order. |
 | `Character.to_dot` | `to_dot(*, name: 'str' = 'recipe') -> 'str'` | The evaluated recipe graph as read-only Graphviz DOT text. |
 | `Character.plan` | `plan(changed: 'Recipe') -> 'list[str]'` | The steps another recipe would run, by fingerprint alone. |
-| `Character.freeze` | `freeze(id: 'str') -> 'Character'` | Keep the value a step has now: steps before it can change without it running again. |
-| `Character.unfreeze` | `unfreeze(id: 'str') -> 'Character'` | The character with a frozen step unfrozen so it recomputes normally. |
-| `Character.submit` | `submit(id: 'str', outputs: 'value.Value \| dict[str, value.Value]') -> 'Character'` | Hand back the result of a pending step; it stands for the step while its fingerprint stays the same. |
+| `Character.freeze` | `freeze(id: 'str', value: 'value.Value \| dict[str, value.Value] \| None' = None, *, note: 'Any' = None) -> 'Character'` | Keep a step's value from now on: the one it has, or `value`, which is how to fill a pending step. |
+| `Character.unfreeze` | `unfreeze(id: 'str') -> 'Character'` | The character with a frozen step going by its algorithm again: computed, or pending without its code. |
 | `Character.share` | `share(id: 'str', recipe: 'Recipe \| None' = None, *, outer: 'Mapping[str, Mapping[str, Any]] \| None' = None, parameters: 'Mapping[str, Mapping[str, Any]] \| None' = None, **about: 'Any') -> 'asset.Asset'` | Store a recipe, this character's unless another is given, in the Library as a shared recipe. |
 | `Character.use` | `use(shared: 'asset.Asset', *, id: 'str \| None' = None, prefix: 'str' = '', outer: 'Mapping[str, str] \| None' = None, **parameters: 'Any') -> 'Character'` | Append a use of a shared recipe. |
 | `Character.writers` | `writers(slot: 'str') -> 'list[str]'` | The steps that write a slot, in order. |
 | `Character.attributes` | `attributes(slot: 'str') -> 'dict[str, dict[str, Any]]'` | The attributes of a slot's value: element, type and rows of each. |
 | `Character.steps` | `@property steps -> tuple[Step, ...]` | The recipe with every use expanded. |
 | `Character.values` | `@property values -> Mapping[str, value.Value]` | Every slot and its value. |
-| `Character.pending` | `@property pending -> list[str]` | The step IDs that cannot run yet because code or an asset is missing and no result is stored. |
+| `Character.pending` | `@property pending -> list[str]` | The step IDs passed over because their code or an asset is missing here and no value was given by `freeze`. |
 | `Character.parts` | `@property parts -> dict[str, list[dict[str, Any]]]` | Each slot that holds a Geometry, and the assets its steps name. |
 | `Character.connections` | `@property connections -> list[dict[str, Any]]` | Each step that reads another slot live: its id, what it writes, and what it reads. |
 

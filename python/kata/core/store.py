@@ -145,6 +145,8 @@ def is_ref(item: Any) -> bool:
 
 def refs(parameter: Any) -> list[str]:
     """The store array digests nested inside a parameter, deduplicated in encounter order."""
+    if isinstance(parameter, (float, int, str)):
+        return []
     if is_ref(parameter):
         return [str(parameter[MARK])]
     if _is_escaped(parameter):
@@ -167,9 +169,9 @@ class Entry:
     outputs: Mapping[str, Value]
     report: Any = None
 
-
-def _warned(entry: Entry) -> tuple[str, ...]:
-    return tuple(entry.report.get("warnings", ())) if isinstance(entry.report, dict) else ()
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        return tuple(self.report.get("warnings", ())) if isinstance(self.report, dict) else ()
 
 
 def entry_bytes(entry: Entry) -> int:
@@ -248,33 +250,25 @@ class LruCache(MutableMapping[str, Entry]):
 class Store:
     """Entries are only ever added, under the check of their own content, so characters can share one store.
 
-    `arrays` are large parameters by SHA-256; `kept` (frozen and handed-back results) and `cache` hold entries by
-    fingerprint. Only the cache may be dropped. `warnings` remembers what each result warned of after its entry left
-    the cache.
+    `arrays` are large parameters by SHA-256; `kept` holds the values of frozen steps by the content check their
+    `freeze` records; `cache` holds what Kata computed, by fingerprint. Only the cache may be dropped: it never changes
+    a result. `warnings` remembers what each computed result warned of after its entry left the cache.
     """
 
     arrays: dict[str, NDArray[Any]] = field(default_factory=dict)
-    kept: MutableMapping[str, Entry] = field(default_factory=dict)
+    kept: dict[str, Entry] = field(default_factory=dict)
     cache: MutableMapping[str, Entry] = field(default_factory=LruCache)
     warnings: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
-    def has_entry(self, fingerprint: str) -> bool:
-        return fingerprint in self.kept or fingerprint in self.cache
-
-    def entry(self, fingerprint: str) -> Entry | None:
-        return self.kept.get(fingerprint) or self.cache.get(fingerprint)
-
     def put(self, fingerprint: str, entry: Entry) -> Entry:
         self.cache[fingerprint] = entry
-        self.warnings[fingerprint] = _warned(entry)
+        self.warnings[fingerprint] = entry.warnings
         return entry
 
     def warned(self, fingerprint: str) -> tuple[str, ...] | None:
-        """What the result under a fingerprint warned of; None when that is not known here."""
-        if (kept := self.kept.get(fingerprint)) is not None:
-            return _warned(kept)
-        if fingerprint not in self.warnings and (entry := self.entry(fingerprint)) is not None:
-            self.warnings[fingerprint] = _warned(entry)
+        """What the computed result under a fingerprint warned of; None when that is not known here."""
+        if fingerprint not in self.warnings and (entry := self.cache.get(fingerprint)) is not None:
+            self.warnings[fingerprint] = entry.warnings
         return self.warnings.get(fingerprint)
 
     def _put_array(self, array: NDArray[Any], *, copy_if_writeable: bool = True) -> str:

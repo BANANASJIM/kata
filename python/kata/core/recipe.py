@@ -20,7 +20,7 @@ class Step:
     `writes` maps each output name to a slot. Data inputs are read three ways, each by parameter name:
     `previous` is a written slot as it was just before this step; `at` is [slot, step id], the slot as it was
     after that step, or just before this one when the step id is None; `live` is a slot as it is now.
-    `freeze` holds a fingerprint whose kept value stands in for this step.
+    `freeze` is the content check of the kept value that stands in for this step.
     """
 
     id: str
@@ -43,7 +43,9 @@ class Use:
 
     `outer` points the shared recipe's outer slots at paths out here; its other slots get `prefix`.
     `changes` edit the shared recipe by its own step ids before it expands: each is {"revise": id, "parameters":
-    {...}}, {"remove": id}, {"replace": id, "step": {...}} or {"add": {...}, "after": id}.
+    {...}}, {"remove": id}, {"replace": id, "step": {...}}, {"add": {...}, "after": id} or {"freeze": id, "kept":
+    name, "note": note}, which sets the `freeze`, and the `note` when it has one, of a step at any depth once all is
+    expanded.
     """
 
     id: str
@@ -213,7 +215,10 @@ class Recipe:
         return replace(self, entries=(*self.entries, *added))
 
     def revise(self, id: str, **fields: Any) -> Recipe:
-        """The entry with some fields replaced."""
+        """The entry with some fields replaced.
+
+        Moving a step or a use to another `version` takes the `sha256` of that version as well.
+        """
         index = self._index(id)
         return replace(
             self, entries=(*self.entries[:index], replace(self.entries[index], **fields), *self.entries[index + 1 :])

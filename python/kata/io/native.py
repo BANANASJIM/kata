@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import importlib.util
@@ -391,106 +392,16 @@ class _LazyCache(MutableMapping[str, Entry]):
         return _LazyCache(live_refs, loaded, max_bytes=self._max_bytes, max_entries=self._max_entries)
 
 
-class _LazyKept(MutableMapping[str, Entry]):
-    """On-demand reader for `kept/` that touches only requested fingerprints without scanning unrelated refs."""
-
-    def __init__(self, refs_dir: Path, blobs_dir: Path) -> None:
-        self._refs_dir = refs_dir
-        self._blobs_dir = blobs_dir
-        self._loaded: dict[str, Entry] = {}
-
-    def _ref_path(self, key: str) -> Path | None:
-        if not key or "/" in key or "\\" in key or key in (".", ".."):
-            return None
-        return self._refs_dir / f"{key}.ref"
-
-    def _load_one(self, key: str) -> Entry:
-        ref_file = self._ref_path(key)
-        if ref_file is None:
-            raise KeyError(key)
-        try:
-            blob_sha = _read_ref(ref_file)
-        except FileNotFoundError as err:
-            raise KeyError(key) from err
-        blob_file = self._blobs_dir / f"{blob_sha}.npz"
-        try:
-            verify_file(blob_file, blob_sha)
-            entry = Entry(*value.load(blob_file))
-        except FileNotFoundError as err:
-            message = f"missing store blob {blob_file.name} referenced by {ref_file.name}"
-            raise ValueError(message) from err
-        self._loaded[key] = entry
-        return entry
-
-    def __contains__(self, key: object) -> bool:
-        if key in self._loaded:
-            return True
-        if not isinstance(key, str):
-            return False
-        ref_file = self._ref_path(key)
-        if ref_file is None:
-            return False
-        try:
-            blob_sha = _read_ref(ref_file)
-        except FileNotFoundError:
-            return False
-        return (self._blobs_dir / f"{blob_sha}.npz").is_file()
-
-    def __getitem__(self, key: str) -> Entry:
-        if key in self._loaded:
-            return self._loaded[key]
-        return self._load_one(key)
-
-    def __setitem__(self, key: str, item: Entry) -> None:
-        self._loaded[key] = item
-
-    def __delitem__(self, key: str) -> None:
-        if key in self._loaded:
-            del self._loaded[key]
-            return
-        raise KeyError(key)
-
-    def _disk_keys(self) -> tuple[str, ...]:
-        if not self._refs_dir.is_dir():
-            return ()
-        return tuple(p.stem for p in sorted(self._refs_dir.glob("*.ref")) if p.stem not in self._loaded)
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(tuple(self._loaded) + self._disk_keys())
-
-    def __len__(self) -> int:
-        return len(self._loaded) + len(self._disk_keys())
-
-
-def _load_kept_entry(kept: Mapping[str, Entry], fingerprint: str, *, is_required: bool) -> Entry | None:
-    if is_required:
-        try:
-            return kept[fingerprint]
-        except KeyError as err:
-            message = f"missing store kept ref {fingerprint}.ref referenced by frozen step"
-            raise ValueError(message) from err
-    if fingerprint not in kept:
-        return None
-    try:
-        return kept[fingerprint]
-    except KeyError:
-        return None
-
-
-def materialize_kept(
-    kept: Mapping[str, Entry],
-    fingerprints: Collection[str],
-    *,
-    required: Collection[str] = (),
-) -> dict[str, Entry]:
-    """Load and SHA-256-verify only the kept entries belonging to this character into a plain dict."""
-    required_set = set(required)
-    out: dict[str, Entry] = {}
-    for fp in sorted(set(fingerprints) | required_set):
-        entry = _load_kept_entry(kept, fp, is_required=fp in required_set)
-        if entry is not None:
-            out[fp] = entry
-    return out
+def read_kept(root: Path, names: Collection[str]) -> dict[str, Entry]:
+    """The kept values under these names that the folder holds, each checked by SHA-256."""
+    kept: dict[str, Entry] = {}
+    for name in sorted(names):
+        with contextlib.suppress(FileNotFoundError):
+            blob_sha = _read_ref(root / KEPT / f"{name}.ref")
+            blob = root / BLOBS / f"{blob_sha}.npz"
+            verify_file(blob, blob_sha)
+            kept[name] = Entry(*value.load(blob))
+    return kept
 
 
 def filter_cache(cache: MutableMapping[str, Entry], keys: Collection[str]) -> MutableMapping[str, Entry]:
@@ -574,7 +485,7 @@ def write(folder: Path, recipe: Recipe, store: Store, *, store_dir: Path | None 
 
 
 def read(folder: Path, *, store_dir: Path | None = None) -> tuple[Recipe, Store]:
-    """Open a saved character. Cache entries written under another Kata build stamp are left unread."""
+    """Open a saved character, but for its kept values. Cache entries of another Kata build stamp are left unread."""
     root = folder if store_dir is None else store_dir
     recipe = Recipe.from_json(json.loads((folder / RECIPE).read_text(encoding="utf-8")))
     arrays_dir = root / ARRAYS
@@ -584,10 +495,7 @@ def read(folder: Path, *, store_dir: Path | None = None) -> tuple[Recipe, Store]
             file = arrays_dir / f"{sha}.npy"
             if file.is_file():
                 arrays[sha] = _load_array(file)
-    blobs_dir = root / BLOBS
-    kept: MutableMapping[str, Entry] = _LazyKept(root / KEPT, blobs_dir)
-    cache: MutableMapping[str, Entry] = _LazyCache.from_folder(root / CACHE / _stamp_hash(), blobs_dir)
-    return recipe, Store(arrays, kept, cache)
+    return recipe, Store(arrays, cache=_LazyCache.from_folder(root / CACHE / _stamp_hash(), root / BLOBS))
 
 
 class _StepGraph:
@@ -728,27 +636,18 @@ class _StepGraph:
             fp, children = self._memo[node]
             fps.add(fp)
             todo.extend(children)
-        fps.update(step.freeze for step in self.steps if step.freeze)
         return fps
 
 
-def _recipe_reachable_fingerprints(
-    recipe: Recipe,
-    *,
-    root: Path | None = None,
-    expand_recipe: Callable[[Recipe], tuple[Step, ...]] | None = None,
-) -> set[str] | None:
-    has_use = any(isinstance(item, Use) for item in recipe.entries)
-    if has_use and expand_recipe is None:
-        loc = f"gc root {root}" if root is not None else "recipe"
-        message = f"{loc} contains shared-recipe Use entries; pass library=... to expand them"
+def _root_steps(
+    recipe: Recipe, root: Path, expand_recipe: Callable[[Recipe], tuple[Step, ...]] | None
+) -> tuple[Step, ...]:
+    if expand_recipe is not None:
+        return expand_recipe(recipe)
+    if any(isinstance(item, Use) for item in recipe.entries):
+        message = f"gc root {root} contains shared-recipe Use entries; pass library=... to expand them"
         raise ValueError(message)
-    steps = (
-        expand_recipe(recipe)
-        if expand_recipe is not None
-        else tuple(item for item in recipe.entries if isinstance(item, Step))
-    )
-    return _StepGraph(steps).reachable()
+    return tuple(item for item in recipe.entries if isinstance(item, Step))
 
 
 @dataclass
@@ -801,21 +700,21 @@ def _scan_gc_roots(
     root_paths: list[Path] | None,
     *,
     expand_recipe: Callable[[Recipe], tuple[Step, ...]] | None = None,
-) -> tuple[set[str] | None, set[str] | None]:
-    if root_paths is None:
-        return None, None
+) -> tuple[set[str] | None, set[str], set[str]]:
+    """The fingerprints, frozen values and large parameters in use; the fingerprints are None when not known."""
     live_arrays: set[str] = set()
+    live_kept: set[str] = set()
+    if root_paths is None:
+        return None, live_kept, live_arrays
     live_fps: set[str] | None = set()
     for root in root_paths:
         recipe = Recipe.from_json(json.loads((root / RECIPE).read_text(encoding="utf-8")))
         live_arrays.update(_recipe_array_refs(recipe))
-        if live_fps is not None:
-            fps = _recipe_reachable_fingerprints(recipe, root=root, expand_recipe=expand_recipe)
-            if fps is None:
-                live_fps = None
-            else:
-                live_fps.update(fps)
-    return live_fps, live_arrays
+        steps = _root_steps(recipe, root, expand_recipe)
+        live_kept.update(step.freeze for step in steps if step.freeze)
+        fps = _StepGraph(steps).reachable()
+        live_fps = None if live_fps is None or fps is None else live_fps | fps
+    return live_fps, live_kept, live_arrays
 
 
 def _try_remove_file(path: Path, cutoff: float, min_age_seconds: float, stats: _GcStats) -> bool:
@@ -910,15 +809,13 @@ def _prune_cache(
 
 def _prune_kept(
     kept_dir: Path,
-    live_fps: set[str] | None,
+    live_kept: set[str],
     cutoff: float,
     min_age_seconds: float,
     stats: _GcStats,
 ) -> None:
-    if live_fps is None or not kept_dir.is_dir():
-        return
     for ref_file in kept_dir.glob("*.ref"):
-        if ref_file.stem not in live_fps and _try_remove_file(ref_file, cutoff, min_age_seconds, stats):
+        if ref_file.stem not in live_kept and _try_remove_file(ref_file, cutoff, min_age_seconds, stats):
             stats.removed_kept_refs += 1
 
 
@@ -956,13 +853,11 @@ def _prune_blobs(
 
 def _prune_arrays(
     arrays_dir: Path,
-    live_arrays: set[str] | None,
+    live_arrays: set[str],
     cutoff: float,
     min_age_seconds: float,
     stats: _GcStats,
 ) -> None:
-    if live_arrays is None or not arrays_dir.is_dir():
-        return
     for arr_file in arrays_dir.glob("*.npy"):
         if arr_file.stem not in live_arrays and _try_remove_file(arr_file, cutoff, min_age_seconds, stats):
             stats.removed_arrays += 1
@@ -986,13 +881,13 @@ def gc(  # noqa: PLR0913
         raise ValueError(message)
     store_root = Path(store_or_folder)
     root_paths = _resolve_gc_roots(store_root, roots, require_roots=include_arrays or include_kept)
-    live_fps, live_arrays = _scan_gc_roots(root_paths, expand_recipe=expand_recipe)
+    live_fps, live_kept, live_arrays = _scan_gc_roots(root_paths, expand_recipe=expand_recipe)
     cutoff = time.time() - min_age_seconds
     stats = _GcStats()
     _prune_cache(store_root / CACHE, live_fps, cutoff, min_age_seconds, stats)
     _sweep_tmp(store_root / KEPT, cutoff, min_age_seconds, stats)
     if include_kept:
-        _prune_kept(store_root / KEPT, live_fps, cutoff, min_age_seconds, stats)
+        _prune_kept(store_root / KEPT, live_kept, cutoff, min_age_seconds, stats)
     live_blobs = _referenced_blobs(store_root)
     _sweep_tmp(store_root / BLOBS, cutoff, min_age_seconds, stats)
     _prune_blobs(store_root / BLOBS, live_blobs, cutoff, min_age_seconds, stats)

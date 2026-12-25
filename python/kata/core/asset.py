@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import errno
+import functools
 import hashlib
 import json
 import os
@@ -30,6 +31,11 @@ def _file_sig(path: Path) -> _FileSig | None:
     except OSError:
         return None
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+@functools.lru_cache(maxsize=4096)
+def _recorded_sha256(described: Path, _sig: _FileSig) -> str:
+    return str(json.loads(described.read_text())["sha256"])
 
 
 def _disk_sig(folders: tuple[Path, ...], form: str) -> _DiskSig | None:
@@ -304,19 +310,25 @@ class Library:
             self._cache[key] = (fresh_sig, stored)
         return loaded
 
-    def missing(self, parameter: Any) -> list[tuple[str, int]]:
-        """The id and version of each asset the parameter names that the Library does not hold."""
-        if is_ref(parameter):
-            named = (parameter[MARK], parameter["version"])
-            return [] if named[1] in self.versions(named[0]) else [named]
-        items = (
-            parameter.values()
-            if isinstance(parameter, Mapping)
-            else parameter
-            if isinstance(parameter, (list, tuple))
-            else ()
-        )
-        return list(dict.fromkeys(named for item in items for named in self.missing(item)))
+    def lacking(self, parameter: Any) -> str:
+        """Which assets the parameter names that the Library cannot give, and how to supply them; "" for none."""
+        absent: dict[str, None] = {}
+        other: dict[str, None] = {}
+        for ref in refs(parameter):
+            files = [root / ref[MARK] / str(ref["version"]) / "asset.json" for root in self.roots]
+            recorded = {_recorded_sha256(file, sig) for file in files if (sig := _file_sig(file))}
+            if recorded != {ref["sha256"]}:
+                (other if recorded else absent)[f"asset {ref[MARK]} version {ref['version']}"] = None
+        told = []
+        if absent:
+            told.append(f"the Library lacks {', '.join(absent)}; add a folder that holds it to the Library")
+        if other:
+            named = ", ".join(other)
+            told.append(
+                f"the Library holds other content as {named} than the recipe records; "
+                "use the folder the recipe was made with instead"
+            )
+        return "; ".join(told)
 
     def resolve(self, parameter: Any) -> Any:
         """The parameter with each asset reference replaced by that asset's content."""

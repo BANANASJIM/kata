@@ -640,8 +640,8 @@ def test_shared_store_kept_isolation_gc_and_frozen_integrity(tmp_path: Path) -> 
     assert list((shared_store / "kept").glob("*.ref")) == []
     assert toy.xs(kata.open(dir_b, base.library, store=shared_store)["M"]) == [0.8, 20.8]
 
-    # Opening Branch A after its frozen kept ref was deleted raises ValueError immediately.
-    with pytest.raises(ValueError, match="missing store kept ref"):
+    # Opening Branch A after its frozen kept ref was deleted is refused immediately.
+    with pytest.raises(kata.Refused, match="step 'push_a': the value it is frozen to"):
         kata.open(dir_a, base.library, store=shared_store)
 
     # Unfreezing a frozen step after changing upstream and re-saving drops the stale kept entry.

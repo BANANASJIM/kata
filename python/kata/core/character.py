@@ -235,14 +235,25 @@ def _prepare_parameter(given: Any) -> Any:
     return given
 
 
-def _tell(change: receipts.Receipt) -> None:
-    """Warn the caller of what a change newly warns of."""
-    if not (news := change.news()):
+def _kept_name(id: str, entry: Entry) -> str:
+    try:
+        return value.digests(entry.outputs, entry.report)
+    except (TypeError, ValueError) as error:
+        message = (
+            f"the value of step {id!r} cannot be saved: {error}; "
+            "in Data and in a report use only finite numbers, and text for every key"
+        )
+        raise Refused(message) from error
+
+
+def tell(what: str, news: Iterable[str]) -> None:
+    """Warn the caller outside Kata of what a change or an opened file newly warns of."""
+    if not news:
         return
     frame = sys._getframe()  # noqa: SLF001
     while frame.f_back is not None and frame.f_code.co_filename.startswith(_PACKAGE):
         frame = frame.f_back
-    message = "\n  ".join(["a change brought step warnings; Character.warnings lists all there are", *news])
+    message = "\n  ".join([f"{what}; Character.warnings lists all there are", *news])
     # Every change is news. `warnings.warn` would show the same words from the same line only once.
     warnings.warn_explicit(
         message, StepWarning, frame.f_code.co_filename, frame.f_lineno, frame.f_globals.get("__name__")
@@ -290,8 +301,11 @@ class Character:
 
     @property
     def pending(self) -> list[str]:
-        """The step IDs that cannot run yet because code or an asset is missing and no result is stored."""
-        return list(self._evaluation.pending())
+        """The step IDs passed over because their code or an asset is missing here and no value was given by `freeze`.
+
+        The Library and the recipe alone decide it. `warnings` says what each one lacks.
+        """
+        return list(self._evaluation.pending)
 
     def _require_editable(self, op: str) -> None:
         if self.upto is not None:
@@ -301,15 +315,23 @@ class Character:
             )
             raise Refused(message)
 
+    def _step(self, id: str) -> Step:
+        """A step by its ID, `use id/step id` for one inside a use."""
+        if (found := next((step for step in self.steps if step.id == id), None)) is None:
+            inside = [step.id for step in self.steps if step.id.startswith(f"{id}/")]
+            message = f"{id!r} is a use; name a step inside it: {inside}"
+            if not inside:
+                message = f"no step {id!r} in the recipe; steps are {[step.id for step in self.steps]}"
+            raise Refused(message)
+        return found
+
     def at(self, step: str) -> Character:
         """The character as it was after `step`.
 
         For a top-level `Step`, returns a branched character whose recipe is truncated at `step` so later edits and
         `kata.save` build from that point. For an expanded step inside a `Use`, returns a read-only time slice.
         """
-        if not any(item.id == step for item in self.steps):
-            message = f"no step {step!r} in the recipe; steps are {[item.id for item in self.steps]}"
-            raise Refused(message)
+        self._step(step)
         if any(isinstance(item, Step) and item.id == step for item in self.recipe.entries):
             return replace(self, recipe=self.recipe.truncate(step), upto=None, receipt=receipts.Receipt())
         return replace(self, upto=step, receipt=receipts.Receipt())
@@ -329,7 +351,7 @@ class Character:
         self._require_editable(op)
         if not events.has_listeners():
             result = self._evaluate(changed, store=store)
-            _tell(result.receipt)
+            tell("a change brought step warnings", result.receipt.news())
             return result
         token = object()
         events.emit("change.started", {"token": token, "op": op, "args": dict(summary or {}), "before": self})
@@ -339,22 +361,18 @@ class Character:
             events.emit("change.ended", {"token": token, "error": error})
             raise
         events.emit("change.ended", {"token": token, "after": result})
-        _tell(result.receipt)
+        tell("a change brought step warnings", result.receipt.news())
         return result
 
     def _receipt_since(self, before: Character, ran: Mapping[str, Any]) -> receipts.Receipt:
         was, now = before._evaluation, self._evaluation
         moved = {step for step, _ in was.reachable.keys() ^ now.reachable.keys()}
-        pending = now.pending()
-        # A submitted result takes the place of another under the same fingerprint.
-        kept, held = before.store.kept, self.store.kept
-        replaced = {step for step, mark in now.reachable if kept.get(mark) is not held.get(mark)}
-        told = {*moved, *replaced, *was.pending(), *pending}
+        told = {*moved, *was.pending, *now.pending}
         return receipts.compare(
             before.values,
             self.values,
             recomputed=tuple(ran),
-            pending=tuple(pending),
+            pending=tuple(now.pending),
             reports={step: report for step, report in ran.items() if report is not None},
             warnings=(was.warnings(told), now.warnings(told)),
             moved=moved,
@@ -629,21 +647,15 @@ class Character:
         """
         self._require_editable("share")
         target = self.recipe if recipe is None else recipe
-        if frozen := [entry.id for entry in target.entries if isinstance(entry, Step) and entry.freeze]:
-            message = (
-                f"cannot share recipe {id!r} with frozen step(s) {frozen}; "
-                "unfreeze them first so the shared recipe can rebuild without this store"
-            )
-            raise Refused(message)
         declared = self._parameter(parameters) if parameters else {}
         content = target.to_json() | {
             "outer": outer or {},
             "parameters": declared,
         }
         expanded = evaluate.inside(content, self.library)
-        if frozen_inner := [step.id for step in expanded if step.freeze]:
+        if frozen := [step.id for step in expanded if step.freeze]:
             message = (
-                f"cannot share recipe {id!r} with frozen step(s) {frozen_inner}; "
+                f"cannot share recipe {id!r} with frozen step(s) {frozen}; "
                 "unfreeze them first so the shared recipe can rebuild without this store"
             )
             raise Refused(message)
@@ -663,7 +675,7 @@ class Character:
         self._require_editable("revise")
         entry = self.recipe.get(id)
         if isinstance(entry, Step):
-            found = algorithm.find(entry.algorithm, entry.version, self.library)
+            found = algorithm.find(entry.algorithm, entry.version, self.library, entry.sha256)
             slot_inputs = entry.previous.keys() | entry.at.keys() | entry.live.keys() | entry.sequences.keys()
             for name, given in parameters.items():
                 if name in slot_inputs or (
@@ -693,44 +705,77 @@ class Character:
         self._require_editable("move")
         return self.changed(self.recipe.move(id, before=before), op="move", id=id, before=before)
 
-    def freeze(self, id: str) -> Character:
-        """Keep the value a step has now: steps before it can change without it running again."""
+    def freeze(
+        self, id: str, value: value.Value | dict[str, value.Value] | None = None, *, note: Any = None
+    ) -> Character:
+        """Keep a step's value from now on: the one it has, or `value`, which is how to fill a pending step.
+
+        The steps before it can change without it running again, until `unfreeze`; the steps after it run once more,
+        from the kept value. A pending step has no value of its own, so give one, such as a result computed elsewhere
+        or made by hand; for a step that writes several slots give {output name: value}. Kata does not check a given
+        value against what the step reads. The recipe records it, so it stays with this character when saved and
+        reaches no other. A step inside a use goes by `use id/step id`. `note` says where the value comes from and
+        becomes the step's note. Inside a use it goes with the value. A step of the recipe itself keeps it through
+        `unfreeze` and through a later value given without one, so give a new value its own.
+
+        To make the value of a pending step, start from what it reads, as `steps` lists it: `c.at(id)[slot]` is a slot
+        as it was just before the step, `c.at(step)[slot]` one read at an earlier step and `c[slot]` one read live.
+
+        >>> import tempfile
+        >>> from kata import Character, Geometry, Library
+        >>> from kata.algorithms.source import load
+        >>> with tempfile.TemporaryDirectory() as root:
+        ...     lib = Library(root)
+        ...     tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+        ...     mesh = lib.add("tri", tri, kind="geometry", source="test", author="test", license="MIT")
+        ...     c = Character(lib).apply(load, "a", value=mesh)
+        ...     given = c.freeze("load", Geometry.polygons([[0, 0, 0], [2, 0, 0], [0, 2, 0]], [[0, 1, 2]]))
+        ...     float(given["a"].point["position"].max()), float(given.unfreeze("load")["a"].point["position"].max())
+        (2.0, 1.0)
+        """
         self._require_editable("freeze")
-        entry = self.recipe.get(id)
-        if not isinstance(entry, Step):
-            message = f"{id!r} is a use; only a step can be frozen"
-            raise Refused(message)
-        fingerprint = self._evaluation.fingerprint(id)
-        kept = {**self.store.kept, fingerprint: self._evaluation.entry(id)}
-        new_store = replace(self.store, kept=kept)
+        _validate_note(note)
+        step = self._step(id)
+        if value is None:
+            entry = self._evaluation.entry(id)
+        else:
+            entry = Entry(dict(evaluate.check_outputs(step, value, source="freeze received")))
+        name = _kept_name(id, entry)
         return self._commit(
-            self.recipe.revise(id, freeze=fingerprint), store=new_store, op="freeze", summary={"id": id}
+            self._with_freeze(id, name, note),
+            store=replace(self.store, kept={**self.store.kept, name: entry}),
+            op="freeze",
+            summary={"id": id},
         )
 
     def unfreeze(self, id: str) -> Character:
-        """The character with a frozen step unfrozen so it recomputes normally."""
+        """The character with a frozen step going by its algorithm again: computed, or pending without its code."""
         self._require_editable("unfreeze")
-        entry = self.recipe.get(id)
-        if not isinstance(entry, Step):
-            message = f"{id!r} is a use; only a step can be unfrozen"
-            raise Refused(message)
-        return self.changed(self.recipe.revise(id, freeze=None), op="unfreeze", id=id)
+        self._step(id)
+        return self.changed(self._with_freeze(id, None), op="unfreeze", id=id)
 
-    def submit(self, id: str, outputs: value.Value | dict[str, value.Value]) -> Character:
-        """Hand back the result of a pending step; it stands for the step while its fingerprint stays the same."""
-        self._require_editable("submit")
-        if any(isinstance(item, Use) and item.id == id for item in self.recipe.entries):
-            message = f"{id!r} is a use; hand back results for the steps inside it"
-            raise Refused(message)
-        step = next((item for item in self.steps if item.id == id), None)
-        if step is None:
-            message = f"no step {id!r} in the recipe; steps are {[item.id for item in self.steps]}"
-            raise Refused(message)
-        given = evaluate.check_outputs(step, outputs, source="submit received")
-        fingerprint = self._evaluation.fingerprint(id)
-        kept = {**self.store.kept, fingerprint: Entry(given)}
-        new_store = replace(self.store, kept=kept)
-        return self._commit(self.recipe, store=new_store, op="submit", summary={"id": id})
+    def _with_freeze(self, id: str, name: str | None, note: Any = None) -> Recipe:
+        """The recipe with one step's `freeze` set, and its note if given; inside a use that is a change of the use."""
+        noted = {} if note is None else {"note": note}
+        entries: list[Step | Use] = []
+        for entry in self.recipe.entries:
+            inner = id.removeprefix(f"{entry.id}/")
+            if isinstance(entry, Step):
+                entries.append(replace(entry, freeze=name, **noted) if entry.id == id else entry)
+            elif inner == id:
+                entries.append(entry)
+            else:
+                changes = tuple(change for change in entry.changes if change.get("freeze") != inner)
+                same = {"freeze": inner, "kept": name}
+                before = next((change for change in entry.changes if same.items() <= change.items()), same)
+                alone = replace(self.recipe, entries=(replace(entry, changes=changes),))
+                own = {step.id: step.freeze for step in evaluate.expand(alone, self.library)}
+                if id in own and name:
+                    changes = (*changes, {**before, **noted})
+                elif own.get(id):
+                    changes = (*changes, {"freeze": inner, "kept": None})
+                entries.append(replace(entry, changes=changes))
+        return replace(self.recipe, entries=tuple(entries))
 
     def writers(self, slot: str) -> list[str]:
         """The steps that write a slot, in order."""
@@ -741,9 +786,7 @@ class Character:
 
         Also see `Character.reports` for all non-None step reports indexed by step id.
         """
-        if not any(item.id == step_id for item in self.steps):
-            message = f"no step {step_id!r} in the recipe; steps are {[item.id for item in self.steps]}"
-            raise Refused(message)
+        self._step(step_id)
         found = self._evaluation.entry(step_id).report
         return None if found is None else dict(found)
 
@@ -752,11 +795,7 @@ class Character:
         """Every non-None reachable step report in recipe order, keyed by step id (skipping pending steps)."""
         _ = self.values
         evaluation = self._evaluation
-        found = {
-            id: evaluation.result(node).report
-            for (id, fingerprint), node in evaluation.reachable.items()
-            if not evaluation.lost(id, fingerprint)
-        }
+        found = {id: evaluation.result(node).report for (id, _), node in evaluation.reachable.items()}
         return {id: dict(report) for id, report in found.items() if report is not None}
 
     @cached_property
@@ -769,8 +808,8 @@ class Character:
         _ = self.values
         evaluation = self._evaluation
         for (id, fingerprint), node in evaluation.reachable.items():
-            if self.store.warned(fingerprint) is None and not evaluation.lost(id, fingerprint):
-                evaluation.result(node)
+            if evaluation.warned(id, fingerprint) is None:
+                self.store.warnings[fingerprint] = evaluation.result(node).warnings
         return tuple(line for lines in evaluation.warnings().values() for line in lines or ())
 
     def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
@@ -834,7 +873,6 @@ class Character:
     def to_dot(self, *, name: str = "recipe") -> str:
         """The evaluated recipe graph as read-only Graphviz DOT text."""
         evaluation = self._evaluation
-        pending = evaluation.pending()
         lines = [
             f'digraph "{_dot_escape(name)}" {{',
             "  rankdir=LR;",
@@ -842,7 +880,7 @@ class Character:
         ]
         for step in evaluation.steps:
             mark = evaluation.mark(step.id)
-            lines.append(_dot_node(step, is_pending=step.id in pending))
+            lines.append(_dot_node(step, is_pending=step.id in evaluation.pending))
             for input_name, read in mark.reads.items():
                 if read.step is not None:
                     lines.append(_dot_edge(step, input_name, evaluation.steps[read.step].id))

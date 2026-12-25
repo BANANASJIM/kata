@@ -174,41 +174,39 @@ def test_an_agent_algorithm_is_a_middle_step_like_any_other(character: kata.Char
     assert trim(toy.points(1, 11), toy.points(0, 10), amount=0.5).point["position"][0, 0] == 0.5
 
 
-def test_a_step_whose_code_is_missing_uses_the_cache_or_is_pending(character: kata.Character, tmp_path: Path) -> None:
+def test_a_step_without_code_is_pending_whatever_the_cache_holds(character: kata.Character, tmp_path: Path) -> None:
     made, _ = _with_agent_step(character, tmp_path)
     shutil.rmtree(made.library.roots[0] / "agent")
 
     cached = kata.Character(made.library, made.recipe, made.store)
-    assert toy.xs(cached["M"]) == [0.7, 20.7]
-    assert cached.pending == []
+    assert toy.xs(cached["M"]) == [0.8, 20.8]
+    assert cached.pending == ["trim"]
 
     longer = cached.revise("longer", factor=3)
     assert longer.pending == ["trim"]
     assert toy.xs(longer["M"]) == [0.8, 30.8]
-    assert any("trim: pending" in warning for warning in longer.receipt.warnings)
+    (told,) = (warning for warning in longer.receipt.warnings if "trim: pending" in warning)
+    assert "add a folder that holds it to the Library, or give this step's value with freeze('trim', value)" in told
 
     after = longer.apply(toy.shift, "M", id="after", delta=1)
     assert toy.xs(after["M"]) == [1.8, 31.8]
 
-    back = after.submit("trim", toy.points(0.7, 30.7))
+    back = after.freeze("trim", toy.points(0.7, 30.7))
     assert back.pending == []
     assert toy.xs(back["M"]) == [1.7, 31.7]
     assert back.receipt.recomputed == ("after",)
 
 
-def test_a_missing_asset_uses_the_store_or_passes_its_step_over(character: kata.Character) -> None:
+def test_a_step_whose_asset_is_missing_is_passed_over_whatever_the_cache_holds(character: kata.Character) -> None:
     character.library.add("muscle", toy.points(5, 15), kind="geometry", **toy.ABOUT)
     shutil.rmtree(character.library.roots[0] / "muscle" / "1")
 
-    cached = kata.Character(character.library, character.recipe, character.store)
-    assert toy.xs(cached["M"]) == [0.8, 10.8]
-    assert cached.pending == []
-
-    bare = kata.Character(character.library).changed(character.recipe)
-    assert bare.pending == ["muscle", "bind", "follow", "thin"]
-    assert "M" not in bare.values
-    assert any("muscle: pending" in w and "asset muscle version 1" in w for w in bare.receipt.warnings)
-    assert any("bind: pending" in w and "left empty" in w for w in bare.receipt.warnings)
+    cached = kata.Character(character.library, store=character.store).changed(character.recipe)
+    for bare in (cached, kata.Character(character.library).changed(character.recipe)):
+        assert bare.pending == ["muscle", "bind", "follow", "thin"]
+        assert "M" not in bare.values
+        assert any("muscle: pending" in w and "asset muscle version 1" in w for w in bare.receipt.warnings)
+        assert any("bind: pending" in w and "left empty" in w for w in bare.receipt.warnings)
 
 
 def test_trace_lists_only_the_steps_that_changed_the_named_points(character: kata.Character, tmp_path: Path) -> None:
@@ -316,8 +314,11 @@ def test_two_libraries_isolate_algorithms_with_same_id_and_version(tmp_path: Pat
     c_b = kata.Character(lib_b).apply(load, "M", id="load", value=b_mesh).apply(bump_b, "M", id="bump")
     assert toy.xs(c_a["M"]) == [1.0, 2.0]
     assert toy.xs(c_b["M"]) == [5.0, 6.0]
-    # Re-evaluating c_a's recipe against lib_b runs lib_b's implementation, not a polluted global TABLE entry.
-    assert toy.xs(kata.Character(lib_b, c_a.recipe)["M"]) == [5.0, 6.0]
+    # Each Library gives its own code, not a polluted global TABLE entry, and lib_b's is not what c_a was made with.
+    assert toy.xs(kata.Character(lib_a, c_a.recipe)["M"]) == [1.0, 2.0]
+    assert toy.xs(kata.Character(lib_b, c_b.recipe)["M"]) == [5.0, 6.0]
+    crossed = kata.Character(lib_b, c_a.recipe)
+    assert (crossed.pending, toy.xs(crossed["M"])) == (["bump"], [0.0, 1.0])
 
 
 def test_immutability_of_store_arrays_and_frozen_plain_values(character: kata.Character, tmp_path: Path) -> None:
@@ -381,10 +382,10 @@ def test_nested_asset_parameters_in_apply_and_revise(tmp_path: Path) -> None:
     assert toy.xs(revised["M"]) == [3.0, 4.0]
 
 
-def test_submit_inside_use_and_output_freeze_at_and_spec_contracts(character: kata.Character, tmp_path: Path) -> None:
+def test_freeze_at_and_spec_refusals(character: kata.Character, tmp_path: Path) -> None:
     import importlib.util  # noqa: PLC0415
 
-    # Submit to a pending step inside a Use succeeds; top-level Use and bad outputs are refused.
+    # A pending step inside a Use takes a value; top-level Use and bad outputs are refused.
     lib = character.library
     file = tmp_path / "trim_use.py"
     file.write_text(AGENT)
@@ -410,22 +411,22 @@ def test_submit_inside_use_and_output_freeze_at_and_spec_contracts(character: ka
     assert pending.pending == ["u/trim"]
 
     with pytest.raises(kata.Refused, match="is a use"):
-        pending.submit("u", toy.points(0.9, 10.9))
-    with pytest.raises(kata.Refused, match="submit received"):
-        pending.submit("u/trim", "not-a-value")  # type: ignore[arg-type]
+        pending.freeze("u", toy.points(0.9, 10.9))
+    with pytest.raises(kata.Refused, match="freeze received"):
+        pending.freeze("u/trim", "not-a-value")  # type: ignore[arg-type]
     assert pending.store.kept == {}
-    with pytest.raises(kata.Refused, match="submit received"):
-        pending.submit("u/trim", {"wrong_key": toy.points(0.9, 10.9)})
+    with pytest.raises(kata.Refused, match="freeze received"):
+        pending.freeze("u/trim", {"wrong_key": toy.points(0.9, 10.9)})
     assert pending.store.kept == {}
 
-    submitted = pending.submit("u/trim", toy.points(0.9, 10.9))
-    assert submitted.pending == []
-    assert toy.xs(submitted["p/M"]) == [0.9, 10.9]
+    given = pending.freeze("u/trim", toy.points(0.9, 10.9))
+    assert given.pending == []
+    assert toy.xs(given["p/M"]) == [0.9, 10.9]
 
-    # Multi-write step rejects bare Value in submit.
+    # A step that writes several slots needs a value for each.
     split_char = character.apply(toy.split, {"low": "M/low", "high": "M/high"}, id="sp", geometry="M", gap=1)
     with pytest.raises(kata.Refused, match="needs a dict"):
-        split_char.submit("sp", toy.points(0, 1))
+        split_char.freeze("sp", toy.points(0, 1))
 
     # freeze/unfreeze refuse Use ids; at() immediately refuses unknown step ids.
     with pytest.raises(kata.Refused, match="is a use"):

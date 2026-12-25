@@ -85,7 +85,6 @@ def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
         "Character.plan",
         "Character.freeze",
         "Character.unfreeze",
-        "Character.submit",
         "Character.share",
         "Character.use",
         "Character.writers",

@@ -2,8 +2,8 @@
 
 A step reads a slot it writes as it was just before the step (`previous`), another slot as it was after a named
 step (`at`), or a slot as it is now (`live`). Its fingerprint comes from its algorithm, parameters and the
-fingerprints of what it reads, so it is known without running anything; a step whose fingerprint the store
-already holds does not run.
+fingerprints of what it reads, so it is known without running anything; a step whose fingerprint is in the cache
+does not run. A frozen step gives the kept value its recipe names, and that name is its fingerprint.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from bisect import bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kata.core import algorithm, asset, recipe
 from kata.core.error import Failed, Refused
@@ -69,6 +69,9 @@ def _shared_arrays(shared: Mapping[str, Any], library: Library, label: str) -> d
         if not asset.is_ref(ref):
             message = f"{label} has an invalid 'arrays' reference: {ref!r}"
             raise Refused(message)
+        if lacking := library.lacking(ref):
+            message = f"{label} needs its arrays: {lacking}"
+            raise Refused(message)
         resolved = library.resolve(ref)
         if not isinstance(resolved, Data):
             message = (
@@ -88,14 +91,24 @@ def _shared_arrays(shared: Mapping[str, Any], library: Library, label: str) -> d
     return bundled
 
 
-def _check_step_arrays(step: recipe.Step, store: Store, shared_arrays: Mapping[str, NDArray[Any]]) -> None:
-    for name, given in step.parameters.items():
-        if absent := store.missing(given, extra=shared_arrays):
-            message = (
-                f"step {step.id!r} parameter {name!r} references store array(s) "
-                f"not in the store or shared recipes: {absent}"
-            )
-            raise Refused(message)
+def _check_stored(steps: Iterable[recipe.Step], store: Store, shared_arrays: Mapping[str, NDArray[Any]]) -> None:
+    """A recipe is whole only with its kept values and large parameters, whatever is cached."""
+    lost = []
+    for step in steps:
+        if step.freeze:
+            if step.freeze not in store.kept:
+                lost.append(f"step {step.id!r}: the value it is frozen to, {step.freeze}")
+            continue
+        for name, given in step.parameters.items():
+            if absent := store.missing(given, extra=shared_arrays):
+                lost.append(f"step {step.id!r}: its large parameter {name!r}, {', '.join(absent)}")
+    if lost:
+        message = (
+            "the store lacks what the recipe rests on:\n" + "\n".join(lost) + "\nOpen the character from the whole "
+            "folder it was saved to, with store=... when it shares one, or go on from the character it came from. "
+            "recipe.json is text and can be read as it is"
+        )
+        raise Refused(message)
 
 
 def _check_unique_step_ids(steps: Iterable[recipe.Step]) -> None:
@@ -150,17 +163,15 @@ def expand_with_arrays(
         if (item.recipe, item.version) in trail:
             message = f"shared recipes use each other in a circle: {[*trail, (item.recipe, item.version)]}"
             raise Refused(message)
+        ref = {asset.MARK: item.recipe, "version": item.version, "sha256": item.sha256}
+        if lacking := library.lacking(ref):
+            message = f"use {item.id!r} needs a shared recipe that is not here: {lacking}"
+            raise Refused(message)
         loaded = library.get(item.recipe, item.version)
         if loaded.form != "recipe":
             message = (
                 f"use {item.id!r} references {item.recipe} version {item.version} "
                 f"with form {loaded.form!r}, not 'recipe'"
-            )
-            raise Refused(message)
-        if loaded.sha256 != item.sha256:
-            message = (
-                f"use {item.id!r} expects shared recipe {item.recipe} version {item.version} "
-                f"with sha256 {item.sha256}, but the Library holds {loaded.sha256}"
             )
             raise Refused(message)
         shared = loaded.content
@@ -244,7 +255,23 @@ def _inside_with_arrays(
     )
     if bad := unreadable(steps, shared.get("outer", {})):
         raise Refused("the shared recipe does not hold together:\n" + "\n".join(bad))
-    return steps, arrays
+    return (_frozen(steps, use) if use else steps), arrays
+
+
+def _frozen(steps: tuple[recipe.Step, ...], use: recipe.Use) -> tuple[recipe.Step, ...]:
+    kept = {change["freeze"]: change for change in use.changes if "freeze" in change}
+    if gone := sorted(kept.keys() - {step.id for step in steps}):
+        message = (
+            f"use {use.id!r} freezes step(s) {gone}, which {use.recipe} version {use.version} does not have; "
+            "unfreeze them before taking them away"
+        )
+        raise Refused(message)
+    return tuple(
+        replace(step, freeze=change["kept"], note=change.get("note", step.note))
+        if (change := kept.get(step.id))
+        else step
+        for step in steps
+    )
 
 
 def _changed(
@@ -268,7 +295,7 @@ def _changed(
             del entries[where(change["remove"])]
         elif "replace" in change:
             entries[where(change["replace"])] = recipe.entry(change["step"], algorithms=algorithms)
-        else:
+        elif "freeze" not in change:
             entries.insert(
                 where(change["after"]) + 1 if "after" in change else len(entries),
                 recipe.entry(change["add"], algorithms=algorithms),
@@ -360,13 +387,14 @@ class Evaluation:
         self.steps, self.library, self.store = steps, library, store
         self.shared_arrays: Mapping[str, NDArray[Any]] = dict(shared_arrays) if shared_arrays else {}
         self.index = {step.id: index for index, step in enumerate(steps)}
-        self.algorithms = [algorithm.find(step.algorithm, step.version, library) for step in steps]
+        self.algorithms = [algorithm.find(step.algorithm, step.version, library, step.sha256) for step in steps]
         self.writers: dict[str, list[int]] = {}
         for index, step in enumerate(steps):
             for slot in step.writes.values():
                 self.writers.setdefault(slot, []).append(index)
         if bad := unreadable(steps):
             raise Refused("the recipe does not hold together:\n" + "\n".join(bad))
+        _check_stored(steps, store, self.shared_arrays)
         self._live_sensitive: list[bool] = []
         self._first_live_writer: dict[str, int] = {}
         for index, step in enumerate(steps):
@@ -383,6 +411,14 @@ class Evaluation:
         self.executed: dict[str, Any] = {}
         self._marks: dict[Any, Any] = {}
         self._entries: dict[Any, Any] = {}
+        for slot in self.writers:
+            self._final(slot)
+        # Taken before any other step is asked about: asking marks steps no slot rests on.
+        self.pending: dict[str, str] = {
+            steps[key[1]].id: f"pending, the slot keeps its earlier value: {mark.pending}"
+            for key, mark in self._marks.items()
+            if key[0] == "step" and mark.pending
+        }
 
     def _horizon(self, index: int, horizon: int) -> int:
         return horizon if self._live_sensitive[index] else index
@@ -490,27 +526,37 @@ class Evaluation:
                     for name, entries in step.sequences.items()
                 }
             )
-        fingerprint = hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
-        return Mark(fingerprint, self._pending(index, fingerprint, empty), reads)
+        text = json.dumps(described, sort_keys=True)
+        return Mark(hashlib.sha256(text.encode()).hexdigest(), self._pending(index, empty, text), reads)
 
-    def _pending(self, index: int, fingerprint: str, empty: list[str]) -> str:
-        """Why a step cannot run and the store has no result for it, or "" when it can give a value."""
-        if empty:
-            return f"it reads {empty}, left empty by an earlier pending step"
-        if self.store.has_entry(fingerprint):
-            return ""
-        step, supply = self.steps[index], "or hand back this step's result with submit"
-        if self.algorithms[index] is None:
-            return f"its algorithm {step.algorithm} version {step.version} has no code here; publish it {supply}"
-        seq_assets = [target for entries in step.sequences.values() for kind, target in entries if kind == "asset"]
-        if missing := self.library.missing([step.parameters, seq_assets]):
-            named = ", ".join(f"asset {id} version {version}" for id, version in missing)
-            return f"the Library lacks {named}; add a folder that holds it to the Library {supply}"
-        return ""
+    def _pending(self, index: int, empty: list[str], text: str) -> str:
+        """Why a step cannot run here, or "". The cache has no say: it may go at any time.
 
-    def _cached_entry(self, index: int, mark: Mark) -> Entry | None:
+        `text` is the step as JSON. Looking there for a reference first spares walking long parameters that hold none.
+        """
         step = self.steps[index]
-        return self.store.kept.get(mark.fingerprint) if step.freeze else self.store.entry(mark.fingerprint)
+        seq_assets = [target for entries in step.sequences.values() for kind, target in entries if kind == "asset"]
+        if empty:
+            why = f"it reads {empty}, left empty by an earlier pending step; fill that one"
+        elif self.algorithms[index] is None:
+            why = (
+                f"its algorithm {step.algorithm} version {step.version} has no code here; "
+                "add a folder that holds it to the Library"
+            )
+            if step.version in self.library.versions(step.algorithm):
+                why = (
+                    f"its algorithm {step.algorithm} version {step.version} has other content here than the recipe "
+                    "records; use the folder the recipe was made with instead"
+                )
+        elif f'"{asset.MARK}"' in text and (lacking := self.library.lacking([step.parameters, seq_assets])):
+            why = lacking
+        else:
+            return ""
+        return f"{why}, or give this step's value with freeze({step.id!r}, value)"
+
+    def _results(self, index: int) -> Mapping[str, Entry]:
+        """Where the result of a step is looked up: a kept value counts only for a step frozen to it."""
+        return self.store.kept if self.steps[index].freeze else self.store.cache
 
     def _resolve_sequence_args(
         self,
@@ -551,12 +597,7 @@ class Evaluation:
         resolved_inputs: Mapping[str, Entry],
     ) -> tuple[algorithm.Algorithm, dict[str, Any]]:
         step = self.steps[index]
-        found = self.algorithms[index]
-        if step.freeze or found is None or mark.pending:
-            reason = "its frozen value is not in the store" if step.freeze else mark.pending
-            message = f"step {step.id!r} ({step.algorithm} version {step.version}) cannot give a value: {reason}"
-            raise Refused(message)
-        _check_step_arrays(step, self.store, self.shared_arrays)
+        found = cast("algorithm.Algorithm", self.algorithms[index])
         arguments = self.store.resolve(self.library.resolve(step.parameters), extra=self.shared_arrays)
         seq_read_keys = {
             f"{name}[{pos}]"
@@ -591,14 +632,12 @@ class Evaluation:
     def _run(self, index: int, horizon: int) -> Generator[Any, Entry, Entry]:
         step = self.steps[index]
         mark: Mark = self._drive(self._marks, self._visit, ("step", index, horizon))
-        entry = self._cached_entry(index, mark)
+        if mark.pending:
+            message = f"step {step.id!r} is pending and has no value: {mark.pending}"
+            raise Refused(message)
+        entry = self._results(index).get(mark.fingerprint)
         if entry is not None:
             return entry
-        found = self.algorithms[index]
-        if step.freeze or found is None or mark.pending:
-            reason = "its frozen value is not in the store" if step.freeze else mark.pending
-            message = f"step {step.id!r} ({step.algorithm} version {step.version}) cannot give a value: {reason}"
-            raise Refused(message)
         resolved_inputs: dict[str, Entry] = {}
         for name, read in mark.reads.items():
             resolved_inputs[name] = yield (read.step, read.horizon)
@@ -624,7 +663,7 @@ class Evaluation:
             if read.step is None or (read.step, read.horizon) in seen:
                 continue
             mark = seen[read.step, read.horizon] = self._marks["step", read.step, read.horizon]
-            if not self.store.has_entry(mark.fingerprint):
+            if mark.fingerprint not in self._results(read.step):
                 todo += mark.reads.values()
         return sorted(((index, mark) for (index, _), mark in seen.items()), key=lambda item: item[0])
 
@@ -652,9 +691,10 @@ class Evaluation:
     def reachable_fingerprints(self) -> set[str]:
         return {fingerprint for _, fingerprint in self.reachable}
 
-    def lost(self, id: str, fingerprint: str) -> bool:
-        """Whether a step is frozen to a result that is not in the store, so nothing can tell its report."""
-        return self.steps[self.index[id]].freeze is not None and fingerprint not in self.store.kept
+    def warned(self, id: str, fingerprint: str) -> tuple[str, ...] | None:
+        """What a result of a step warned of; None when that is not known here."""
+        frozen = self.steps[self.index[id]].freeze
+        return self.store.kept[frozen].warnings if frozen else self.store.warned(fingerprint)
 
     def warnings(self, only: Collection[str] | None = None) -> dict[str, tuple[str, ...] | None]:
         """What the results of each reachable step warn of and why a step is pending, each line led by the step ID.
@@ -666,27 +706,17 @@ class Evaluation:
         for id, fingerprint in self.reachable:
             if only is not None and id not in only:
                 continue
-            said, before = self.store.warned(fingerprint), found.get(id, ())
+            said, before = self.warned(id, fingerprint), found.get(id, ())
             known = None if said is None or before is None else (*before, *(f"{id}: {line}" for line in said))
             found[id] = None if known is None else tuple(dict.fromkeys(known))
-        for id, why in self.pending().items():
-            found[id] = (*(found.get(id) or ()), f"{id}: pending, the slot keeps its earlier value: {why}")
+        for id, why in self.pending.items():
+            found[id] = (*(found.get(id) or ()), f"{id}: {why}")
         return found
 
     def plan(self) -> list[str]:
         """The steps that would run, found by fingerprint alone."""
-        ids = [self.steps[index].id for index, mark in self._reached() if not self.store.has_entry(mark.fingerprint)]
+        ids = [self.steps[index].id for index, mark in self._reached() if mark.fingerprint not in self._results(index)]
         return list(dict.fromkeys(ids))
-
-    def pending(self) -> dict[str, str]:
-        """The steps passed over, each with why: code or an asset is missing and the store has no result for it."""
-        for slot in self.writers:
-            self._final(slot)
-        return {
-            self.steps[index].id: mark.pending
-            for (kind, index, *_), mark in self._marks.items()
-            if kind == "step" and mark.pending
-        }
 
     def mark(self, id: str) -> Mark:
         """The mark of a step with live reads seeing the whole recipe."""
@@ -736,7 +766,7 @@ class Evaluation:
                 index, horizon = node
                 mark: Mark = self._drive(self._marks, self._visit, ("step", index, horizon))
                 if not expanded:
-                    cached = self._cached_entry(index, mark)
+                    cached = self._results(index).get(mark.fingerprint)
                     if cached is not None:
                         self._entries[node] = cached
                         continue
@@ -770,7 +800,7 @@ class Evaluation:
         same_fp: dict[str, list[tuple[int, int]]] = {}
         for node in ready:
             mark = marks[node]
-            cached = self._cached_entry(node[0], mark)
+            cached = self._results(node[0]).get(mark.fingerprint)
             if cached is not None:
                 self._entries[node] = cached
                 continue

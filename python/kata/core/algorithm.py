@@ -478,11 +478,16 @@ def from_asset(asset: Asset) -> Algorithm:
     return made
 
 
-def find(id: str, version: int, library: Library) -> Algorithm | None:
-    """The algorithm a step names, from the built-in table or else from the Library; None when its code is nowhere."""
+def find(id: str, version: int, library: Library, sha256: str = "") -> Algorithm | None:
+    """The algorithm a step names, from the built-in table or else from the Library; None when its code is nowhere.
+
+    Code of the Library counts only with the content the step records, when it records one.
+    """
     if (id, version) in TABLE:
         return TABLE[id, version]
     if version not in library.versions(id):
+        return None
+    if sha256 and library.lacking({"asset": id, "version": version, "sha256": sha256}):
         return None
     found = library.get(id, version)
     return from_asset(found) if found.kind == "algorithm" and found.form == "code" else None
