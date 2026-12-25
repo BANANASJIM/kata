@@ -58,11 +58,6 @@ impl Grid {
         Ok(())
     }
 
-    pub fn names(&self, name: &str) -> impl Iterator<Item = String> {
-        let width = self.width();
-        (0..width * self.v.len()).map(move |i| format!("{name}.{}.{}", i / width, i % width))
-    }
-
     #[must_use]
     pub fn row(&self, [x, y]: [f64; 2]) -> Vec<(usize, f64)> {
         let gain = self
@@ -85,7 +80,7 @@ impl Grid {
 
 /// Cubic Hermite segments with centered secants and stationary ends.
 #[must_use]
-pub fn section(knots: &[f64], x: f64) -> Vec<(usize, f64)> {
+pub(crate) fn section(knots: &[f64], x: f64) -> Vec<(usize, f64)> {
     hermite(knots, x, false)
 }
 
@@ -127,7 +122,7 @@ fn product(columns: &[(usize, f64)], rows: &[(usize, f64)], width: usize) -> Vec
 /// Uniform periodic cubic B-spline on a unit turn.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
-pub fn periodic(t: f64, n: usize) -> [(usize, f64); 4] {
+pub(crate) fn periodic(t: f64, n: usize) -> [(usize, f64); 4] {
     let phase = t.rem_euclid(1.) * n as f64;
     let s = phase.fract();
     let a = 1. - s;

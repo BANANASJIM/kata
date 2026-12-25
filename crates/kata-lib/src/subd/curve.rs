@@ -56,23 +56,6 @@ pub fn chord(points: &[[f64; 3]], closed: bool) -> Result<Vec<f64>, String> {
 }
 
 impl Curve {
-    #[must_use]
-    pub fn polyline(points: impl IntoIterator<Item = DVec3>, closed: bool) -> Self {
-        let (mut order, mut controls) = (Vec::new(), BTreeMap::new());
-        for (i, p) in points.into_iter().enumerate() {
-            let name = i.to_string();
-            controls.insert(name.clone(), p.to_array());
-            order.push(name);
-        }
-        Self {
-            order,
-            controls,
-            closed,
-            linear: true,
-            tangents: None,
-        }
-    }
-
     /// The curve on the other side of x = 0, with the same control names.
     #[must_use]
     pub fn mirrored(&self) -> Self {

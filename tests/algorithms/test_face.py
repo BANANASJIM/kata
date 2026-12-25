@@ -6,6 +6,7 @@ import pytest
 from kata.algorithms import face, rig, skin
 from kata.core import algorithm, packing
 from kata.core.value import Data, Geometry, Skeleton
+from tests.algorithms.face_fixtures import face_mask
 
 EYES: dict[str, Any] = {
     "iris_width": 0.60,
@@ -124,33 +125,26 @@ RIG: dict[str, Any] = {
 
 @pytest.fixture(scope="module")
 def head() -> Geometry:
-    geometry, _ = face.head_surface(design={"version": face.head_spec()["version"]})
-    assert isinstance(geometry, Geometry)
-    return geometry
+    return face_mask()
 
 
-def test_head_tables_quads_regions_and_stable_landmarks(head: Geometry) -> None:
-    assert {"head_surface", "eye_rig", "eye_layers", "eye_gaze"} <= {name for name, _ in algorithm.TABLE}
-    assert {"head_spec", "eye_fit", "face_measure"} <= algorithm.QUERIES.keys()
-    spec = face.head_spec()
-    assert {"skull", "ears", "controls"} <= spec.keys()
-    assert np.all(head.face["size"] == 4)
-    assert len(head.corner["normal"]) == len(head.corner["point"])
-    regions = [mask for name, mask in head.face.items() if name.startswith("region/")]
-    assert np.all(np.sum(regions, axis=0) == 1)
-    assert "smooth_grazing" not in head.whole
-    assert "eye.L.inner" in head.whole["landmarks"]
-    anchors = list(head.whole["landmarks"].values())
-    rows = packing.anchor_rows(head, anchors)
+def test_rig_keeps_quads_regions_and_stable_landmarks(head: Geometry) -> None:
+    assert {"eye_rig", "eye_layers", "eye_gaze"} <= {name for name, _ in algorithm.TABLE}
+    assert {"eye_fit", "face_measure"} <= algorithm.QUERIES.keys()
+    g = face.eye_rig(head, design=EYES)[0]["face"]
+    assert isinstance(g, Geometry)
+    assert np.all(g.face["size"] == 4)
+    assert len(g.corner["normal"]) == len(g.corner["point"])
+    np.testing.assert_array_equal(g.face["id"], head.face["id"])
+    for name in ("region/nose", "region/skin"):
+        np.testing.assert_array_equal(g.face[name], head.face[name])
+    assert g.whole["landmarks"].keys() == head.whole["landmarks"].keys()
+    anchors = list(g.whole["landmarks"].values())
+    rows = packing.anchor_rows(g, anchors)
     for anchor, row in zip(anchors, rows, strict=True):
         assert set(anchor) == {"face", "triangle", "barycentric"}
-        assert anchor["face"] == int(head.face["id"][row["face"] // 2])
+        assert anchor["face"] == int(g.face["id"][row["face"] // 2])
         assert anchor["triangle"] == row["face"] % 2
-    with pytest.raises(ValueError, match="version"):
-        face.head_surface(design={})
-    _, report = face.head_surface(design={"version": spec["version"], "controls": {"nose.tip": 1}}, derivatives=True)
-    assert report["design"]["controls"]["nose.tip"] == 1
-    assert "basis" in report
 
 
 def test_rig_preserves_named_rims_and_reports_bindings(head: Geometry) -> None:

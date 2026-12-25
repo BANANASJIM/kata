@@ -3,20 +3,21 @@ from pathlib import Path
 
 import pytest
 
-from kata.algorithms import anatomy, face
+from kata.algorithms import anatomy
 from kata.core import algorithm, packing
 from kata.core.value import Data, Geometry
+from tests.algorithms.face_fixtures import face_mask
 
 STANDARD = json.loads((Path(__file__).parents[2] / "assets/reference_heuristics.json").read_text())["anatomy"]
 
 
 def test_extract_uses_stable_polygon_ids() -> None:
     assert {"anatomy", "annotate"} <= algorithm.QUERIES.keys()
-    head, _ = face.head_surface(design={"version": face.head_spec()["version"]})
+    head = face_mask()
     result = anatomy.anatomy({"head.face": head}, standard=Data(STANDARD).value)
     assert result["target"] == "head"
     known = [v for v in result["landmarks"].values() if "face" in v]
-    assert known
+    assert len(known) == len(STANDARD["targets"]["head"]["landmarks"])
     assert packing.anchor_rows(head, known)
     with pytest.raises(ValueError, match="no target"):
         anatomy.anatomy({"head.face": head}, standard=STANDARD, target="missing")

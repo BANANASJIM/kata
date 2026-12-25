@@ -17,7 +17,6 @@ pub(crate) mod solve;
 mod view;
 
 pub use fit::{Constraints, Settings, Smoothing, Stage, TOLERANCE_M, fair, fit, measure};
-pub use interpolate::interpolate;
 pub use view::{Basis, Evaluation, Sampling, evaluate, sampling};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +26,7 @@ use glam::DVec3;
 use kata_model::{Attribute, Carry, Level, Mesh, Values};
 
 use crate::topology::edge_key;
+use interpolate::interpolate;
 
 pub(crate) type Row = Vec<(usize, f64)>;
 type Edge = (usize, usize);
@@ -454,8 +454,8 @@ pub fn cage(points: &[[f32; 3]], columns: usize, closed: bool) -> Result<Mesh, S
     grid(points, columns, closed, false)
 }
 
-/// Local indices, row major. Consumers can bind a border to an existing loop.
-pub fn quads(columns: usize, rows: usize, closed: bool, wrap_rows: bool) -> impl Iterator<Item = [usize; 4]> {
+/// Local indices, row major.
+fn quads(columns: usize, rows: usize, closed: bool, wrap_rows: bool) -> impl Iterator<Item = [usize; 4]> {
     (0..rows.saturating_sub(usize::from(!wrap_rows))).flat_map(move |r| {
         (0..columns.saturating_sub(usize::from(!closed))).map(move |i| {
             let j = (i + 1) % columns;

@@ -279,23 +279,6 @@ fn tag_curve_regions(
 }
 
 impl Patch {
-    #[must_use]
-    pub const fn ruled(curves: BTreeMap<String, Curve>, sections: Stations, columns: Vec<f64>, rows: Vec<f64>) -> Self {
-        Self {
-            curves,
-            columns,
-            rows,
-            alignment: BTreeMap::new(),
-            space: Space::Cage,
-            fairness: None,
-            form: Form::Loft {
-                sections,
-                guides: Stations::new(),
-                ruled: true,
-            },
-        }
-    }
-
     fn wires(&self) -> Result<Wires<'_>, String> {
         if self.alignment.keys().any(|key| !self.curves.contains_key(key)) {
             return Err("alignment refers to an unknown curve".into());
@@ -330,12 +313,6 @@ impl Patch {
             }
         }
         Ok(())
-    }
-
-    /// Evaluate the design in f64 before stitching it into a larger cage.
-    pub fn stations(&self) -> Result<Vec<DVec3>, String> {
-        let (curves, _) = self.checked()?;
-        self.form.sample(&curves, &self.columns, &self.rows, &mut Value::Null)
     }
 
     pub fn coarse(mut self, stride: usize) -> Result<Value, String> {
@@ -385,7 +362,7 @@ impl Patch {
         identify(&mut mesh, &self.columns, &self.rows);
         tag_curve_regions(&mut mesh, &self.form, &self.columns, &self.rows, closed)?;
         if self.space == Space::Limit {
-            let (cage, error) = super::interpolate(&mut mesh, super::solve::ITERATIONS, points.len())?;
+            let (cage, error) = super::interpolate(&mut mesh, super::solve::ITERATIONS)?;
             mesh.positions = cage.into();
             report["inverse_max_mm"] = json!(error * f64::from(kata_model::MM_PER_M));
         }

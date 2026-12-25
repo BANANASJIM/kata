@@ -1,4 +1,4 @@
-"""Head construction, eye fitting and facial measurements."""
+"""Eye fitting and facial measurements."""
 
 import math
 from collections.abc import Mapping, Sequence
@@ -11,28 +11,6 @@ from kata.core import packing
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
-
-
-@query(id="head_spec")
-def head_spec() -> dict[str, Any]:
-    """Read the structural head, skull and ear tables and available controls.
-
-    >>> head_spec()["version"]
-    'kata.head@2'
-    """
-    return native.head_spec()
-
-
-@register(id="head_surface")
-def head_surface(*, design: Mapping[str, Any], derivatives: bool = False) -> tuple[Geometry, dict[str, Any]]:
-    """Build a quad head from a versioned design. Request derivatives for the control basis.
-
-    >>> g, report = head_surface(design={"version":"kata.head@2"})
-    >>> set(g.face["size"].tolist()) == {4}
-    True
-    """
-    mesh, report = native.head_surface(design, derivatives=derivatives)
-    return packing.marked_geometry(mesh), report
 
 
 def _parts(parts: Mapping[str, Geometry]) -> dict[str, Any]:
@@ -51,8 +29,13 @@ def eye_rig(
 ) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:
     """Fit lids and pivots. Preserve the named L or R rims and report expression binds separately.
 
-    >>> from kata.algorithms.face import head_surface
-    >>> g, _ = head_surface(design={"version":"kata.head@2"})
+    >>> from kata import Geometry
+    >>> rim = [(-1, 0), (0, .5), (1, 0), (0, -.5)]
+    >>> points = [[x + r*a, r*b, 0] for x in (.03, -.03) for r in (.01, .02) for a, b in rim]
+    >>> quads = [[o+i, o+(i+1)%4, o+4+(i+1)%4, o+4+i] for o in (0, 8) for i in range(4)]
+    >>> corners = {"eye.L.inner": 0, "eye.L.outer": 2, "eye.R.inner": 6, "eye.R.outer": 4}
+    >>> marks = {name: dict(face=f, triangle=0, barycentric=[1, 0, 0]) for name, f in corners.items()}
+    >>> g = Geometry.polygons(points, quads, 4).replace(whole={"landmarks": marks})
     >>> values, report = eye_rig(g, design={"anatomy": None})
     >>> sorted(values)
     ['face', 'skeleton']
@@ -88,8 +71,14 @@ def eye_layers(  # noqa: PLR0913
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Build groups or individual roles with configurable tessellation presets (`coarse`, `standard`, `fine`) or counts.
 
-    >>> from kata.algorithms.face import head_surface, eye_rig
-    >>> g, _ = head_surface(design={"version":"kata.head@2"})
+    >>> from kata.algorithms.face import eye_rig
+    >>> from kata import Geometry
+    >>> rim = [(-1, 0), (0, .5), (1, 0), (0, -.5)]
+    >>> points = [[x + r*a, r*b, 0] for x in (.03, -.03) for r in (.01, .02) for a, b in rim]
+    >>> quads = [[o+i, o+(i+1)%4, o+4+(i+1)%4, o+4+i] for o in (0, 8) for i in range(4)]
+    >>> corners = {"eye.L.inner": 0, "eye.L.outer": 2, "eye.R.inner": 6, "eye.R.outer": 4}
+    >>> marks = {name: dict(face=f, triangle=0, barycentric=[1, 0, 0]) for name, f in corners.items()}
+    >>> g = Geometry.polygons(points, quads, 4).replace(whole={"landmarks": marks})
     >>> d = {"anatomy": None}
     >>> rig, _ = eye_rig(g, design=d)
     >>> layers, _ = eye_layers(**rig, design=d, roles=["iris"])
@@ -120,8 +109,10 @@ def face_measure(  # noqa: PLR0913
 ) -> dict[str, Any]:
     """Measure an explicit rig, optionally sampling expression closures and iris travel.
 
-    >>> from kata.algorithms.face import head_surface
-    >>> g, _ = head_surface(design={"version":"kata.head@2"})
+    >>> from kata import Geometry
+    >>> marks = {"mouth.upper": dict(face=0, triangle=1, barycentric=[0, 0, 1]),
+    ...          "mouth.lower": dict(face=0, triangle=0, barycentric=[0, 1, 0])}
+    >>> g = Geometry.polygons([[-1,0,0],[0,-1,0],[1,0,0],[0,1,0]], [0,1,2,3], 4).replace(whole={"landmarks": marks})
     >>> rig = {"part":"head.face","features":{"mouth":{"marks":["mouth.upper","mouth.lower"]}},
     ...        "measured":["mouth"], "iterations":1, "closure":0.1}
     >>> face_measure({"head.face":g},rig=rig)["missing_features"]

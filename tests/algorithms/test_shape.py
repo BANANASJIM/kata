@@ -12,6 +12,7 @@ import pytest
 import kata
 from kata.algorithms import mesh, sculpt, shape, simulate, source
 from kata.core import packing
+from tests.algorithms.face_fixtures import face_mask
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -1364,8 +1365,6 @@ def _max_mirror_error(geom: kata.Geometry, mapping: dict[str, object]) -> tuple[
 
 
 def test_fair_cotangent_preserves_bilateral_symmetry_on_quad_cages_and_ngons() -> None:
-    from kata.algorithms import face  # noqa: PLC0415
-
     cage = _sheared_symmetric_quad_cage()
     cage_rot = _sheared_symmetric_quad_cage(rotate_corners=True)
     mapping = mesh.symmetry_map(cage)
@@ -1404,19 +1403,18 @@ def test_fair_cotangent_preserves_bilateral_symmetry_on_quad_cages_and_ngons() -
     out_pb, _ = shape.fair(pent_b, radius_m=0.05, iterations=2, preserve_volume=0.0, boundary="free")
     np.testing.assert_allclose(out_pa.point["position"], out_pb.point["position"], atol=1e-6)
 
-    # Real bilateral quad head cage (regression for multi-millimeter drift on jaw fairing).
-    spec = face.head_spec()
-    head, _ = face.head_surface(design={"version": spec["version"]})
+    # Bilateral quad face with openings, all quads wound from the same corner (regression for drift on jaw fairing).
+    head = face_mask()
     head_map = mesh.symmetry_map(head)
     assert len(head_map["unmatched"]) == 0
     jaw_w = sculpt.soft_select(
-        head, at=[0, 0.023, -0.029], extent=0.065, shape=[1.25, 0.53, 0.88], falloff=[0.23, 1.0], geodesic=False
+        head, at=[0, -0.07, 0.07], extent=0.065, shape=[1.25, 0.53, 0.88], falloff=[0.23, 1.0], geodesic=False
     )
     faired_head, head_rep = shape.fair(head, radius_m=0.004, weights=jaw_w, iterations=2, preserve_volume=0.28)
     assert head_rep["moved"] > 0
     head_pair_err, head_mid_err = _max_mirror_error(faired_head, head_map)
-    assert head_pair_err < 1e-6, f"head_surface fair mirror drift {head_pair_err}"
-    assert head_mid_err < 1e-6, f"head_surface fair midline drift {head_mid_err}"
+    assert head_pair_err < 1e-6, f"face fair mirror drift {head_pair_err}"
+    assert head_mid_err < 1e-6, f"face fair midline drift {head_mid_err}"
 
     # Asymmetric mesh must stay asymmetric (no post-hoc symmetrization).
     asym_pos = cage.point["position"].copy()
