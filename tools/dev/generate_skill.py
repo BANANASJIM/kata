@@ -206,6 +206,11 @@ def render_skill() -> str:
             "of the grid -> `surface.curve_trace` |"
         ),
         (
+            "| Give a head eyes | `face.eye_rig(head)` -> `face.eye_layers` with its `face` and `skeleton` -> "
+            "`layer.layer_strip` for lashes on `eye.L.upper`, crease and brow -> `face.eye_gaze(skeleton, expressions, "
+            "blink=0.5)` -> `rig.pose_skeleton` -> `skin.pose_skin` on every part, whose morphs share names |"
+        ),
+        (
             "| See how far in or out of a reference | "
             "`skin.closest_points(ref, geometry.point['position'])['signed_distance']` as a point column -> "
             "`look={'shader': 'attribute', 'attribute': name, 'colormap': 'diverging', 'range': [-0.002, 0.002]}` |"

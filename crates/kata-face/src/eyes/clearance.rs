@@ -7,6 +7,7 @@ use super::{
     FitReport, clearance_mm,
     frame::{Eye, skin_hit, standing_out},
     gaze,
+    lids::{BLINK, sided},
     motion::falloff,
     patch::disk_points,
 };
@@ -76,7 +77,7 @@ impl Eye<'_> {
         let pivot = self.world_pivot();
         let forward = (self.pole() - pivot).normalize();
         let (fixed, turning) = self.probes(pivot);
-        let angles = [-self.t.motion.pitch, 0., self.t.motion.pitch];
+        let angles = [-self.d.turn_deg, 0., self.d.turn_deg];
         angles.map(|pitch| {
             let mut points: Vec<_> = fixed.iter().map(|&p| (p, 0.)).collect();
             for yaw in angles {
@@ -95,8 +96,9 @@ impl Eye<'_> {
         }
     }
 
-    /// Warn where the caller's parts show through the lids as they close, the gaze following as in `eye_gaze`.
-    pub fn check_closure(&self, mesh: &Mesh, influence: &[f64], report: &mut FitReport) {
+    /// Warn where the eye shows through the lids on the way into a blink and into the states in `fixed`, the gaze
+    /// following as in `eye_gaze`.
+    pub fn check_closure(&self, mesh: &Mesh, influence: &[f64], fixed: &[&str], report: &mut FitReport) {
         let faces: Vec<_> = mesh
             .indices
             .iter()
@@ -106,38 +108,48 @@ impl Eye<'_> {
         let rest = |i: usize| DVec3::from(mesh.positions[i].map(f64::from));
         let motion = |key: &str| mesh.morphs.iter().find(|(n, _)| n == key).map(|(_, m)| m);
         let steps = self.t.motion.clearance_steps;
-        let mut shut = Crossing::default();
         let look_up = format!("eye.look_up.{}", self.o.side);
-        let lower_lift = format!("eye.lower_lift.{}", self.o.side);
         let look_down = format!("eye.look_down.{}", self.o.side);
         let arc = format!("eye.blink_arc.{}", self.o.side);
-        for (pitch, points) in self.gazes() {
-            let follow: &[&str] = if pitch > 0. {
-                &[look_up.as_str(), lower_lift.as_str()]
-            } else if pitch < 0. {
-                &[look_down.as_str()]
-            } else {
-                &[]
-            };
-            for step in 1..=steps {
-                let weight = step as f64 / steps as f64;
-                let mix = [("eye.blink", weight), (arc.as_str(), 4. * weight * (1. - weight))]
-                    .into_iter()
-                    .chain(follow.iter().map(|&name| (name, 1. - weight)));
-                let shapes: Vec<_> = mix.filter_map(|(name, w)| Some((motion(name)?, w))).collect();
-                let point = |i: usize| shapes.iter().fold(rest(i), |p, (m, w)| p + *w * shift(m, i));
-                let skin: Vec<_> = faces.iter().map(|tri| tri.map(point)).collect();
-                for &(q, yaw) in &points {
-                    if let Some(depth) = standing_out(&skin, q) {
-                        shut.record(depth, pitch, yaw, weight);
+        let gazes = self.gazes();
+        for &pose in std::iter::once(&BLINK).chain(fixed) {
+            let mut shut = Crossing::default();
+            let state = sided(pose, self.o.side);
+            for (pitch, points) in &gazes {
+                let pitch = *pitch;
+                let follow: &[&str] = if pitch > 0. {
+                    &[look_up.as_str()]
+                } else if pitch < 0. {
+                    &[look_down.as_str()]
+                } else {
+                    &[]
+                };
+                for step in 1..=steps {
+                    let weight = step as f64 / steps as f64;
+                    // Only a blink has a way of its own, and only it takes the lids off the gaze.
+                    let (bend, along) = if pose == BLINK {
+                        (4. * weight * (1. - weight), 1. - weight)
+                    } else {
+                        (0., 1.)
+                    };
+                    let mix = [(state.as_str(), weight), (arc.as_str(), bend)]
+                        .into_iter()
+                        .chain(follow.iter().map(|&name| (name, along)));
+                    let shapes: Vec<_> = mix.filter_map(|(name, w)| Some((motion(name)?, w))).collect();
+                    let point = |i: usize| shapes.iter().fold(rest(i), |p, (m, w)| p + *w * shift(m, i));
+                    let skin: Vec<_> = faces.iter().map(|tri| tri.map(point)).collect();
+                    for &(q, yaw) in points {
+                        if let Some(depth) = standing_out(&skin, q) {
+                            shut.record(depth, pitch, yaw, weight);
+                        }
                     }
                 }
             }
+            shut.warn(report, self.o.side, pose, self.depth_hint());
         }
-        shut.warn(report, self.o.side, "eye.blink", self.depth_hint());
     }
 
-    pub fn clear_raised_lids(&self, mesh: &mut Mesh, influence: &[f64], authored: &[&str], report: &mut FitReport) {
+    pub fn clear_raised_lids(&self, mesh: &mut Mesh, influence: &[f64], raised: &[&str], report: &mut FitReport) {
         let faces: Vec<_> = mesh
             .indices
             .iter()
@@ -148,11 +160,10 @@ impl Eye<'_> {
         let motion = |key: &str| &mesh.morphs.iter().find(|(n, _)| n == key).expect("installed motion").1;
         let mut open = Crossing::default();
         let look_up = format!("eye.look_up.{}", self.o.side);
-        let lower_lift = format!("eye.lower_lift.{}", self.o.side);
         let look_down = format!("eye.look_down.{}", self.o.side);
         let gazes = self.gazes().map(|(pitch, points)| {
             let follow: &[&str] = if pitch > 0. {
-                &[look_up.as_str(), lower_lift.as_str()]
+                &[look_up.as_str()]
             } else if pitch < 0. {
                 &[look_down.as_str()]
             } else {
@@ -176,11 +187,8 @@ impl Eye<'_> {
         });
         let depth = self.depth_hint();
         open.warn(report, self.o.side, "open", depth);
-        for pose in ["eye.smile", "eye.wink"] {
+        for &pose in raised {
             let name = format!("{pose}.{}", self.o.side);
-            if authored.contains(&name.as_str()) {
-                continue;
-            }
             let (_, target) = mesh.morphs.iter_mut().find(|(n, _)| *n == name).expect("raised lid");
             let mut lift = vec![0.0_f64; influence.len()];
             let mut contacts = Vec::new();

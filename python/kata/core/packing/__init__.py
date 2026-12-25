@@ -17,9 +17,11 @@ from kata.core.packing.expression import expression_poses, morph_bindings
 from kata.core.packing.ids import EDGE_PAIR, id_rows, parse_uint64_ids, rows_by_id, split_uint64_ids
 from kata.core.packing.mesh import (
     FIELDS,
+    HINGE,
     MORPH,
     column,
     from_geometry,
+    is_step,
     marked_geometry,
     marked_mesh,
     surface,
@@ -49,6 +51,7 @@ from kata.core.packing.volume import from_volume, surface_positions_digest, surf
 __all__ = [
     "EDGE_PAIR",
     "FIELDS",
+    "HINGE",
     "JOINT_FIELDS",
     "MORPH",
     "OPTIONAL_JOINT_FIELDS",
@@ -62,6 +65,7 @@ __all__ = [
     "from_skeleton",
     "from_volume",
     "id_rows",
+    "is_step",
     "local_rigid_trs",
     "marked_geometry",
     "marked_mesh",

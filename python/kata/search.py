@@ -10,7 +10,8 @@ type Fields = tuple[str, str, str]
 # What a word is worth in the name of an entry, in its summary line and in the rest of its text.
 _FIELD_WORTH = (4.0, 2.0, 1.0)
 # What a match of parts of words is worth, as lash in eyelash, and the least length of a part at the start and the end.
-_PART_WORTH = 0.5
+# Below a half, so that the whole word in a summary beats a part of it in a name.
+_PART_WORTH = 0.45
 _START_LETTERS = 3
 _END_LETTERS = 4
 # An entry below this share of the best one is left out: a word in a text stays beside the same word in a name.

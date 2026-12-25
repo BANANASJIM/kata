@@ -1,8 +1,8 @@
-"""Eye fitting and facial measurements."""
+"""Eyes that blink, look and smile, and facial measurements."""
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,26 +14,62 @@ from kata.kernels import native
 
 
 def _parts(parts: Mapping[str, Geometry]) -> dict[str, Any]:
+    if strange := sorted(name for name, part in parts.items() if not isinstance(part, Geometry)):
+        message = f"no parameter {', '.join(strange)}. Any other name is a part of the eye and takes a Geometry"
+        raise TypeError(message)
     return {name.removeprefix("part/"): packing.marked_mesh(g) for name, g in parts.items()}
 
 
-@register(id="eye_rig")
+type Line = Sequence[Sequence[float]]
+
+
+class Lids(TypedDict, total=False):
+    """A line for each lid where the two do not meet. A lid left out stays as it is."""
+
+    upper: Line
+    lower: Line
+
+
+@register(id="eye_rig", fields={"design": native.eye_design})
 def eye_rig(
     face: Geometry,
     skeleton: Skeleton | None = None,
     *,
-    design: Mapping[str, Any],
-    keep_rims: Sequence[str] = (),
+    design: Mapping[str, Any] | None = None,
+    lids: Mapping[str, Line | Lids | None] | None = None,
     joints: Mapping[str, str] | None = None,
     **supports: Geometry,
-) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:
-    """Fit lids and pivots. Preserve the named L or R rims and report expression binds separately.
+) -> tuple[dict[str, Geometry | Skeleton | Data], dict[str, Any]]:
+    """Make the eyelids of a face blink, smile and follow the gaze, and give it joints for the eyes.
 
-    It gives the eyelids their motion: blink, wink, smile, squint and the lid that follows the gaze.
-    `face` needs the landmarks `eye.L.inner`, `eye.L.outer`, `eye.R.inner` and `eye.R.outer` on its open eye rims
-    (`mesh.set_landmarks`). Give a `skeleton` with `head` where the skull sits on the neck; without one, `head` is at
-    the origin. Write the result to `head/face`, the slot the reported binds name. Its
-    expressions made of several morphs, such as `eye.half`, reach `kata.export_vrm` through the slot `expression`.
+    The face needs an open eye on each side with the landmarks `eye.L.inner`, `eye.L.outer`, `eye.R.inner` and
+    `eye.R.outer` on its rim (`mesh.set_landmarks`). Nothing else has to be given. A `skeleton` has `head` where the
+    skull sits on the neck; without one, `head` is at the origin.
+
+    `lids` says where the lid edges are in a state, by lines from the inner to the outer corner of the left eye: one
+    line where the lids meet, closed on it without a gap, or `{"upper": line, "lower": line}`. A point is `[x, y]` in
+    metres in front view, and the tool finds the depth on the eye, or `[x, y, z]`, as `Picture.points_at` reads it. The
+    right eye mirrors it, unless the name ends in `.L` or `.R`. Any name does. There are lines already for `eye.blink`,
+    `eye.smile`, `eye.wink`, `eye.wide`, `eye.squint`, `eye.angry` and `eye.sad`. One of the same name replaces them and
+    `None` leaves them out. `eye.half` is where the lids are halfway through a blink. `rest` is the shape of the open
+    eye itself: `{"upper": line, "lower": line}` moves the rim and the skin around it there before anything else.
+
+    `design` is the size and depth of the eye behind the lids. Every key has a default;
+    `kata.spec("eye_rig")["parameters"]["design"]["fields"]` lists them with their units.
+
+    Returns `face`, `skeleton` and `expressions`, the table `eye_gaze` and `expression_mix` take. For a smile, give
+    `eye_gaze` a `mix={"eye.smile": 1}`. An expression moves every part that has morphs of its names; in the slot
+    `expression` the table is what `kata.export_vrm` writes. A bind with `lid` moves the lids of that eye. The face gets
+    the lid edges as the curves `eye.L.upper`, `eye.L.lower` and so on, for `layer_strip` to hang lashes on, and keeps
+    the design for `eye_layers`. The report has the `design` with every default and the `lids` of every state and of
+    `rest`, in the form they are given in: read a line there, move its points and give it back.
+
+    On a face that has eyes from this step already it makes everything again with what you change: the design keys and
+    the lines you do not name stay. A new `rest` takes along an iris placed earlier; give its `iris_box` again to hold
+    it. Changes made by hand to the morphs of this step are lost. Targets the face brought along itself stay, and a
+    warning names them.
+
+    See also: `eye_layers` for the iris and white, `layer_strip` for lashes, eyeliner, crease and brow, `eye_gaze`.
 
     >>> from kata import Geometry
     >>> rim = [(-1, 0), (0, .5), (1, 0), (0, -.5)]
@@ -42,42 +78,61 @@ def eye_rig(
     >>> corners = {"eye.L.inner": 0, "eye.L.outer": 2, "eye.R.inner": 6, "eye.R.outer": 4}
     >>> marks = {name: dict(face=f, triangle=0, barycentric=[1, 0, 0]) for name, f in corners.items()}
     >>> g = Geometry.polygons(points, quads, 4).replace(whole={"landmarks": marks})
-    >>> values, report = eye_rig(g, design={"anatomy": None})
-    >>> sorted(values)
-    ['face', 'skeleton']
+    >>> values, report = eye_rig(g, lids={"eye.blink": [[.02, 0], [.03, -.002], [.04, 0]]})
+    >>> sorted(values), float(values["face"].point["morph/eye.blink.L"][1, 1].round(3))
+    (['expressions', 'face', 'skeleton'], -0.007000000216066837)
     """
-    mesh, rig, report = native.eye_rig(
+    mesh, rig, binds, report, known = native.eye_rig(
         packing.marked_mesh(face),
         packing.from_skeleton(skeleton) if skeleton else None,
+        face.whole.get("eyes"),
         design,
-        keep_rims,
+        lids or {},
         joints or {},
         _parts(supports),
     )
     result = packing.appended_skeleton(skeleton, rig)
-    report["expression_binds"] = packing.expression_poses(report["expression_binds"], "")
+    expressions: dict[str, Any] = {
+        name: {
+            "morphs": [
+                {"morph": morph, "weight": weight} | ({"lid": morph[-1]} if morph in known["morphs"] else {})
+                for morph, weight in rows
+            ],
+            "joints": {},
+        }
+        for name, rows in binds.items()
+    }
+    # The lids follow in full at this angle, so the expression turns the eyes by it and `eye_gaze` reads it back.
+    degrees = report["design"]["turn_deg"]
+    eyes = [(joints or {}).get(name, name) for name in ("eye.L", "eye.R")]
+    for name, x in (("eye.look_up", -1.0), ("eye.look_down", 1.0)):
+        expressions[name]["joints"] = {eye: {"axis": [x, 0.0, 0.0], "degrees": degrees} for eye in eyes}
     return {
-        "face": packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names}),
+        "face": packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names, "eyes": known}),
         "skeleton": result,
+        "expressions": Data(expressions),
     }, report
 
 
-@register(id="eye_layers")
+@register(id="eye_layers", fields={"design": native.eye_design})
 def eye_layers(  # noqa: PLR0913
     face: Geometry,
     skeleton: Skeleton,
     *,
-    design: Mapping[str, Any],
-    overrides: Mapping[str, Any] | None = None,
+    design: Mapping[str, Any] | None = None,
     groups: Sequence[str] | None = None,
     roles: Sequence[str] | None = None,
     tessellation: str | Mapping[str, Any] | None = None,
     joints: Mapping[str, str] | None = None,
     **supports: Geometry,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
-    """Build groups or individual roles with configurable tessellation presets (`coarse`, `standard`, `fine`) or counts.
+    """Build the eye behind the lids of a face from `eye_rig`: iris, pupil, highlight, cornea, white, inner lid, shadow.
 
-    The layers of an eye: white, iris, pupil, highlight, upper and lower eyelashes, eyeliner, and the eyebrows.
+    The face knows its design from `eye_rig`. `design` changes keys of it for these layers alone, such as `glints`; one
+    the lids go by too is changed with `eye_rig`. Choose `roles` one by one, or the `groups`
+    `optics` (iris, pupil, highlight, cornea) and `socket` (sclera, lid, lid_shadow). One picture of a whole iris goes
+    on `iris` alone, in front view with its middle at the middle of the image and its radius 0.48 of it. `tessellation`
+    is `coarse`, `standard`, `fine` or counts. `layer_strip` draws the lashes, eyeliner, crease and brow.
 
     >>> from kata.algorithms.face import eye_rig
     >>> from kata import Geometry
@@ -87,15 +142,23 @@ def eye_layers(  # noqa: PLR0913
     >>> corners = {"eye.L.inner": 0, "eye.L.outer": 2, "eye.R.inner": 6, "eye.R.outer": 4}
     >>> marks = {name: dict(face=f, triangle=0, barycentric=[1, 0, 0]) for name, f in corners.items()}
     >>> g = Geometry.polygons(points, quads, 4).replace(whole={"landmarks": marks})
-    >>> d = {"anatomy": None}
-    >>> rig, _ = eye_rig(g, design=d)
-    >>> layers, _ = eye_layers(**rig, design=d, roles=["iris"])
+    >>> rig, _ = eye_rig(g)
+    >>> layers, _ = eye_layers(rig["face"], rig["skeleton"], roles=["iris"])
     >>> list(layers)
     ['iris']
     """
-    selection = {"groups": groups, "roles": roles, "overrides": overrides, "tessellation": tessellation}
+    if "eyes" not in face.whole:
+        message = "this face has no eyes yet. Give it to eye_rig and build the layers on the face that comes back"
+        raise ValueError(message)
+    selection = {"groups": groups, "roles": roles, "tessellation": tessellation}
     meshes, report = native.eye_layers(
-        packing.marked_mesh(face), packing.from_skeleton(skeleton), design, selection, joints or {}, _parts(supports)
+        packing.marked_mesh(face),
+        packing.from_skeleton(skeleton),
+        face.whole["eyes"],
+        design,
+        selection,
+        joints or {},
+        _parts(supports),
     )
     layers = {name: packing.marked_geometry(mesh, {"joints": skeleton.names}) for name, mesh in meshes.items()}
     layers.update({role: Geometry(whole={"deliver": False}) for role in report["empty"]})
@@ -126,9 +189,11 @@ def face_measure(  # noqa: PLR0913
     >>> face_measure({"head.face":g},rig=rig)["missing_features"]
     []
     """
-    mapping = {"bones": joints or {}, "expressions": packing.morph_bindings(expressions.value) if expressions else {}}
     options = {"rig": rig, "samples": samples, "strict": strict, "pitch": pitch_deg if measure_travel else None}
     meshes = _parts({path: g for path, g in parts.items() if g.point})
+    morphs = {path: mesh["morphs"] for path, mesh in meshes.items()}
+    binds = packing.morph_bindings(expressions.value, morphs) if expressions else {}
+    mapping = {"bones": joints or {}, "expressions": binds}
     if skeleton is None:
         if measure_travel:
             message = "iris travel requires a skeleton"
@@ -155,14 +220,14 @@ def _angles(vector: NDArray[Any]) -> tuple[float, float]:
 
 _EYE_PAIR = 2
 _SYMMETRY_TOL_DEG = 1e-6
+# Where the lids of a face from elsewhere follow in full.
+_FOLLOW_DEG = 15.0
 _UNILATERAL_FOLLOW_KEYS = frozenset(
     {
         "eye.look_up.L",
         "eye.look_up.R",
         "eye.look_down.L",
         "eye.look_down.R",
-        "eye.lower_lift.L",
-        "eye.lower_lift.R",
     }
 )
 
@@ -234,7 +299,6 @@ def _lid_follow_weights(  # noqa: PLR0913
         follow = (1.0 - blinks["L"]) * abs(angle) / pitch_scale_deg
         if angle > 0:
             _set_paired_follow(weights, available, "eye.look_up", follow)
-            _set_paired_follow(weights, available, "eye.lower_lift", follow)
         else:
             _set_paired_follow(weights, available, "eye.look_down", follow)
         return
@@ -243,7 +307,7 @@ def _lid_follow_weights(  # noqa: PLR0913
             angle = vertical[side]
             follow = (1.0 - blinks[side]) * abs(angle) / pitch_scale_deg
             if angle > 0:
-                weights[f"eye.look_up.{side}"] = weights[f"eye.lower_lift.{side}"] = follow
+                weights[f"eye.look_up.{side}"] = follow
             else:
                 weights[f"eye.look_down.{side}"] = follow
         return
@@ -253,24 +317,79 @@ def _lid_follow_weights(  # noqa: PLR0913
         0.5 * ((1.0 - blinks["L"]) * abs(vertical["L"]) + (1.0 - blinks["R"]) * abs(vertical["R"])) / pitch_scale_deg
     )
     if angle > 0:
-        weights["eye.look_up"] = weights["eye.lower_lift"] = follow
+        weights["eye.look_up"] = follow
     else:
         weights["eye.look_down"] = follow
+
+
+type Morphs = dict[tuple[str | None, str], float]
 
 
 def _expand_gaze_morphs(
     active_expressions: Mapping[str, float],
     available: Mapping[str, Any],
+    combined: Morphs,
 ) -> list[dict[str, Any]]:
-    combined: dict[tuple[str, str], float] = {}
     for name, weight in active_expressions.items():
         entry = available.get(name)
         if not isinstance(entry, Mapping):
             continue
         for bind in entry.get("morphs", ()):
-            key = (str(bind["slot"]), str(bind["morph"]))
+            key = (bind.get("slot"), str(bind["morph"]))
             combined[key] = combined.get(key, 0.0) + float(weight) * float(bind["weight"])
-    return [{"slot": slot, "morph": morph, "weight": weight} for (slot, morph), weight in combined.items() if weight]
+    return [
+        ({} if slot is None else {"slot": slot}) | {"morph": morph, "weight": weight}
+        for (slot, morph), weight in combined.items()
+        if weight
+    ]
+
+
+_GAZE_OWN = frozenset({"eye.blink", "eye.blink_arc", "eye.yaw_sin", "eye.yaw_arc"})
+
+
+def _mixed(
+    mix: Mapping[str, float],
+    available: Mapping[str, Any],
+    blinks: Mapping[str, float],
+    eyes: Mapping[str, str],
+) -> tuple[dict[str, float], Morphs, dict[str, Any]]:
+    """What the expressions beside the gaze weigh, their morphs, and the turns of their joints."""
+    weights: dict[str, float] = {}
+    morphs: Morphs = {}
+    turns: dict[str, NDArray[Any]] = {}
+    # By morph, so that the lids of an expression mixed from others are known too.
+    lids = {
+        bind["morph"]: bind["lid"] for entry in available.values() for bind in entry.get("morphs", ()) if "lid" in bind
+    }
+    for name, weight in mix.items():
+        if name not in available:
+            message = f"no expression {name!r}; expressions has {sorted(available)}"
+            raise ValueError(message)
+        if not (_is_real_scalar(weight) and math.isfinite(weight)):
+            message = f"mix {name} needs a finite number"
+            raise ValueError(message)
+        joints = available[name].get("joints", {})
+        if name.removesuffix(".L").removesuffix(".R") in _GAZE_OWN or joints.keys() & set(eyes.values()):
+            message = f"{name} is what yaw, pitch and blink are for; mix takes the others"
+            raise ValueError(message)
+        # The lids leave an expression on the way into a blink, as they leave the gaze, and close on one line.
+        shares = set()
+        for bind in available[name].get("morphs", ()):
+            share = 1 - blinks[lids[bind["morph"]]] if bind["morph"] in lids else 1.0
+            shares.add(share)
+            place = (bind.get("slot"), str(bind["morph"]))
+            morphs[place] = morphs.get(place, 0.0) + share * float(weight) * float(bind["weight"])
+        if len(shares) > 1 and {f"{name}.L", f"{name}.R"} <= available.keys():
+            told = {f"{name}.{side}": 1 - blinks[side] for side in blinks}
+        else:
+            told = {name: max(shares, default=1.0)}
+        for key, share in told.items():
+            weights[key] = weights.get(key, 0.0) + share * float(weight)
+        for joint, turn in joints.items():
+            turns[joint] = turns.get(joint, np.zeros(3)) + _unit(turn["axis"]) * float(turn["degrees"]) * float(weight)
+    sums = {joint: (vector, float(np.linalg.norm(vector))) for joint, vector in turns.items()}
+    turned = {joint: {"axis": (v / size).tolist(), "degrees": size} for joint, (v, size) in sums.items() if size}
+    return weights, morphs, turned
 
 
 @register(id="eye_gaze")
@@ -281,21 +400,35 @@ def eye_gaze(  # noqa: PLR0913
     yaw: float = 0.0,
     pitch: float = 0.0,
     blink: float | Sequence[float] = 0.0,
+    mix: Mapping[str, float] | None = None,
     forward_axis: Sequence[float] = (0.0, 0.0, 1.0),
     target: Sequence[float] | None = None,
     joints: Mapping[str, str] | None = None,
-    pitch_scale_deg: float = 15.0,
+    pitch_scale_deg: float | None = None,
 ) -> Data:
-    """Turn the eyes by degrees or aim at a world point. Include available lid and yaw controls.
+    """Turn the eyes by degrees or aim at a world point, blink, smile, and take the lids along.
+
+    `expressions` is the table from `eye_rig`; without it only the joints turn. Pass the pose to `rig.pose_skeleton` and
+    then to `skin.pose_skin` for every part, which moves each morph of the names in it. `blink` is one number or `(left,
+    right)`. `mix` puts other expressions of the table on top, by name: `{"eye.smile": 1}`, or `"eye.smile.L"` for one
+    eye. What `eye_rig` made of the lids gives way to a blink, whatever its name. The lids follow in full at
+    `pitch_scale_deg`, which is what `eye_rig` was given as `turn_deg`.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("eye.L",[1,0,0])],[("eye.R",[-1,0,0])]])
     >>> sorted(eye_gaze(s,yaw=10).value["joints"])
     ['eye.L', 'eye.R']
+    >>> from kata import Data
+    >>> table = Data({"eye.smile": {"morphs": [{"morph": "eye.smile.L", "weight": 1}], "joints": {}}})
+    >>> eye_gaze(s, table, mix={"eye.smile": .5}).value["expressions"]["eye.smile"]
+    0.5
     """
+    available = expressions.value if expressions else {}
+    if pitch_scale_deg is None:
+        looks = available.get("eye.look_up", {}).get("joints", {}).values()
+        pitch_scale_deg = max((float(turn["degrees"]) for turn in looks), default=_FOLLOW_DEG)
     blink_l, blink_r, symmetric_blink = _validate_gaze_params(yaw, pitch, blink, target, pitch_scale_deg)
     world = native.world_matrices(packing.from_skeleton(skeleton))
-    available = expressions.value if expressions else {}
     turns = {}
     vertical: dict[str, float] = {}
     blinks = {"L": blink_l, "R": blink_r}
@@ -308,9 +441,8 @@ def eye_gaze(  # noqa: PLR0913
     else:
         weights["eye.blink.L"] = blink_l
         weights["eye.blink.R"] = blink_r
-    for side in ("L", "R"):
-        key = f"eye.{side}"
-        joint = (joints or {}).get(key, key)
+    eyes = {side: (joints or {}).get(f"eye.{side}", f"eye.{side}") for side in ("L", "R")}
+    for side, joint in eyes.items():
         rest = world[skeleton.names.index(joint)]
         forward = _unit(rest[:3, :3] @ np.asarray(forward_axis, float))
         azimuth, elevation = _angles(forward)
@@ -340,44 +472,60 @@ def eye_gaze(  # noqa: PLR0913
         symmetric_blink=symmetric_blink,
         pitch_scale_deg=pitch_scale_deg,
     )
+    mixed, moved, turned = _mixed(mix or {}, available, blinks, eyes)
+    turns |= turned
     active_expressions = {k: v for k, v in weights.items() if v and k in available}
-    morphs = _expand_gaze_morphs(active_expressions, available)
+    morphs = _expand_gaze_morphs(active_expressions, available, moved)
+    for name, weight in mixed.items():
+        if weight:
+            active_expressions[name] = active_expressions.get(name, 0.0) + weight
     return Data({"name": "gaze", "joints": turns, "expressions": active_expressions, "morphs": morphs})
 
 
-def _rim_recess(profile: Mapping[str, Any], rim: Mapping[str, Any], contour: dict[str, Any]) -> dict[str, list[float]]:
-    if "corner_px" in profile or "spacing_px" in profile:
-        message = "rim_px replaces corner_px and spacing_px"
+def _recess(profile: Mapping[str, Any], contour: Mapping[str, Any]) -> dict[str, list[float]]:
+    """How far each traced point lies behind the inner corner, in opening widths."""
+    if unknown := profile.keys() - {"width_px", "rim_px"}:
+        message = f"profile has no {', '.join(sorted(unknown))}. It takes width_px and rim_px"
         raise ValueError(message)
-    width = float(profile.get("width_px", 0))
-    if not (math.isfinite(width) and width > 0) or any(len(rim[side]) != len(contour[side]) for side in contour):
-        message = "rim_px needs positive finite width_px and one depth per contour point"
+    width, rim = float(profile.get("width_px", 0)), profile.get("rim_px", {})
+    if not (math.isfinite(width) and width > 0) or any(
+        len(rim.get(side, ())) != len(contour[side]) for side in contour
+    ):
+        message = "profile needs a positive finite width_px and in rim_px one depth for each point of both lids"
         raise ValueError(message)
-    rim_arrays = {side: np.asarray(rim[side], dtype=float) for side in contour}
-    if any(not np.isfinite(arr).all() for arr in rim_arrays.values()):
+    depths = {side: np.asarray(rim[side], dtype=float) for side in contour}
+    if any(not np.isfinite(rows).all() for rows in depths.values()):
         message = "rim_px depths must be finite"
         raise ValueError(message)
-    if any(rim_arrays["upper"][i] != rim_arrays["lower"][i] for i in (0, -1)):
+    if any(depths["upper"][i] != depths["lower"][i] for i in (0, -1)):
         message = "rim depths must agree at both corners"
         raise ValueError(message)
-    origin = rim_arrays["upper"][0]
-    return {side: ((arr - origin) / width).tolist() for side, arr in rim_arrays.items()}
+    return {side: ((rows - depths["upper"][0]) / width).tolist() for side, rows in depths.items()}
 
 
-def _depths(profile: Mapping[str, Any], contour: dict[str, Any]) -> dict[str, float]:
-    depths = {}
-    rim = profile.get("rim_px")
-    if rim is not None:
-        contour["recess"] = _rim_recess(profile, rim, contour)
-    for key, scale, name in (("socket_px", "width_px", "socket_depth"), ("corner_px", "spacing_px", "corner_recess")):
-        if key in profile:
-            scale_val = float(profile.get(scale, 0))
-            val = float(profile[key])
-            if not (math.isfinite(scale_val) and scale_val > 0 and math.isfinite(val)):
-                message = f"{key} needs finite value and positive finite {scale} calibration"
-                raise ValueError(message)
-            depths[name] = val / scale_val
-    return depths
+def _in_head(
+    lids: Mapping[str, NDArray[Any]],
+    corners: Sequence[Sequence[float]],
+    recess: Mapping[str, Sequence[float]] | None,
+) -> dict[str, Any]:
+    """Traced lids as the `rest` line of `eye_rig`, with their corners where those of the eye are."""
+    at = np.asarray(corners, dtype=float)
+    count = 3 if recess else 2
+    if at.ndim != _EYE_PAIR or len(at) != _EYE_PAIR or at.shape[1] < count or not np.isfinite(at).all():
+        message = f"corners needs the inner and the outer corner in metres, each with {count} numbers or more"
+        raise ValueError(message)
+    ends = lids["upper"][[0, -1]]
+    scale = (at[1, 0] - at[0, 0]) / (ends[1, 0] - ends[0, 0])
+    size = np.array([scale, -abs(scale)])
+    middle, there = ends.mean(axis=0), at[:, :2].mean(axis=0)
+    width = abs(scale) * float(np.ptp(np.concatenate(list(lids.values()))[:, 0]))
+    lines = {}
+    for side, lid in lids.items():
+        points = there + (lid - middle) * size
+        if recess:
+            points = np.c_[points, at[0, 2] - width * np.asarray(recess[side])]
+        lines[side] = points.round(6).tolist()
+    return {"rest" if at[:, 0].mean() > 0 else "rest.R": lines}
 
 
 def _box(rect: Sequence[float], center: NDArray[Any], scale: NDArray[Any]) -> dict[str, Any]:
@@ -486,21 +634,25 @@ def eye_fit(  # noqa: PLR0913
     pupil: Sequence[float] | None = None,
     glints: Sequence[Sequence[float]] | None = None,
     profile: Mapping[str, Any] | None = None,
+    corners: Sequence[Sequence[float]] | None = None,
     prior: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Normalize inner-to-outer pixel traces and boxes by opening width. A prior produces a fitted design.
+    """Read an eye off a drawing: lids traced in pixels from the inner to the outer corner, and boxes around its parts.
 
-    >>> eye_fit([[0,0],[5,-2],[10,0]], [[0,0],[5,2],[10,0]])["frame"]["side"]
-    'L'
+    `trace` has them in opening widths. With `corners`, where the inner and the outer corner of that eye are in the head
+    in metres, `lids` has the resting lids for `eye_rig`. With a design as `prior`, `design` is that one with what the
+    drawing shows. `profile` gives the depth of the traced points from a side view, `{"width_px", "rim_px"}`: the width
+    of the eye at that scale, and the pixels of each point of `{"upper", "lower"}` towards the back.
+
+    >>> fit = eye_fit([[0,0],[5,-2],[10,0]], [[0,0],[5,2],[10,0]], corners=[[.02, .08], [.05, .08]])
+    >>> fit["frame"]["side"], fit["lids"]["rest"]["upper"][1]
+    ('L', [0.035, 0.086])
     """
     contour, parameters, center, scale = _contour(upper, lower)
     sign = np.sign(scale[0])
     width = 1 / abs(scale[0])
-    patch: dict[str, Any] = {"contour": contour, **_depths(profile or {}, contour)}
-    trace: dict[str, Any] = {
-        "contour": contour,
-        "depth": {"socket": patch.get("socket_depth"), "corner": patch.get("corner_recess")},
-    }
+    recess = _recess(profile, contour) if profile else None
+    trace: dict[str, Any] = {"contour": contour} | ({"recess": recess} if recess else {})
     for part, box in (("iris", iris), ("pupil", pupil)):
         if box is not None:
             trace[part] = _box(box, center, scale)
@@ -508,7 +660,10 @@ def eye_fit(  # noqa: PLR0913
         trace["glints"] = [_box(box, center, scale) for box in glints]
     frame = {"side": "L" if sign > 0 else "R", "center_px": center.tolist(), "width_px": width}
     out: dict[str, Any] = {"trace": trace, "t": parameters, "frame": frame}
+    if corners is not None:
+        out["lids"] = _in_head({"upper": np.asarray(upper, float), "lower": np.asarray(lower, float)}, corners, recess)
     if prior is not None:
+        patch: dict[str, Any] = {}
         _optics(trace, patch, frame, prior, scale)
         out.update(design={**prior, **patch}, observed=sorted(patch), inherited=sorted(prior.keys() - patch.keys()))
     return out

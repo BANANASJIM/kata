@@ -22,7 +22,7 @@ _NDIM_2D = 2
 _TANGENT4_DIM = 4
 _MIRROR_CORNER_VECTORS = frozenset({"normal", "shading_normal", "tangent"})
 _FACE_NORMALS = frozenset({"normal", "shading_normal", "outline_normal"})
-_MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal", "curve_normal", "tangent"})
+_MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal", "curve_normal", "tangent", "hinge"})
 _MIRROR_POINT_PSEUDOSCALARS = frozenset({"curve_twist"})
 _SIDE_SWAP = {
     "L": "R",

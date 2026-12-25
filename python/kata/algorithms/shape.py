@@ -91,18 +91,19 @@ def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: st
         point_rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
         out_mesh, notes = native.displace_mesh(mesh, deltas[point_rows].astype(np.float32), transport=transport)
         out = packing.to_geometry(out_mesh, whole=geometry.whole)
-        if "tangent" in geometry.point:
+        if "tangent" in geometry.point or packing.HINGE in geometry.point:
             rot, touched = _local_rotations(
                 geometry.point["position"].astype(np.float64),
                 out.point["position"].astype(np.float64),
                 _triangles(geometry),
             )
-            pt_tangent = (
-                _rotate_tangents_masked(geometry.point["tangent"], rot[touched], touched)
-                if np.any(touched)
-                else geometry.point["tangent"]
-            )
-            out = out.replace(point={"tangent": pt_tangent})
+            source = {key: geometry.point[key] for key in ("tangent", packing.HINGE) if key in geometry.point}
+            turned: dict[str, Any] = {}
+            if np.any(touched):
+                _apply_local_rotations(
+                    source, turned, [key for key in source if key != "tangent"], rot[touched], touched
+                )
+            out = out.replace(point=source | turned)
     else:
         out, notes = geometry, {}
 
@@ -200,8 +201,8 @@ def _transform_normals(
 def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> Geometry:
     """Move every point by a 4 by 4 matrix (row-major, applied to column vectors).
 
-    Transforms `point["morph/*"]`, `corner["tangent"]`, and `point["tangent"]` (flipping handedness `w` on
-    reflections) by the linear part and renormalizes `point["normal"]`, `corner["normal"]`,
+    Transforms `point["morph/*"]`, `point["hinge"]`, `corner["tangent"]`, and `point["tangent"]` (flipping handedness
+    `w` on reflections) by the linear part and renormalizes `point["normal"]`, `corner["normal"]`,
     `corner["shading_normal"]`, `point["outline_normal"]`, and `point["curve_normal"]` by the inverse transpose.
     Negates axial twist pseudoscalars on reflections. Set `update_rest=True` to also transform `point["rest"]`
     (default False preserves pose semantics).
@@ -221,7 +222,7 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
     if update_rest and "rest" in geometry.point:
         point_updates["rest"] = (geometry.point["rest"].astype(np.float64) @ linear.T + offset).astype(np.float32)
     for key, delta in geometry.point.items():
-        if key.startswith(MORPH_PREFIX):
+        if packing.is_step(key):
             point_updates[key] = (delta.astype(np.float64) @ linear.T).astype(np.float32)
     corner_updates = _transform_normals(geometry, linear, point_updates)
     for columns, updates in ((geometry.corner, corner_updates), (geometry.point, point_updates)):
@@ -864,9 +865,7 @@ def _transport_placed(
 ) -> None:
     normal_corners = [key for key in ("normal", "shading_normal") if key in geometry.corner]
     point_keys = [
-        key
-        for key in geometry.point
-        if key in ("normal", "outline_normal", "curve_normal") or key.startswith(MORPH_PREFIX)
+        key for key in geometry.point if key in ("normal", "outline_normal", "curve_normal") or packing.is_step(key)
     ]
     has_corner_vectors = bool(normal_corners) or "tangent" in geometry.corner
     has_point_vectors = bool(point_keys) or "tangent" in geometry.point
@@ -1183,7 +1182,7 @@ def _symmetrize_attributes(
     if update_rest and "rest" in geometry.point:
         point_updates["rest"] = symmetry_kernel.symmetrize_points(geometry.point["rest"], spec)
     for key, arr in geometry.point.items():
-        if key.startswith(MORPH_PREFIX):
+        if packing.is_step(key):
             point_updates[key] = symmetry_kernel.symmetrize_vectors(arr, spec, unit=False)
         elif key in ("normal", "outline_normal", "curve_normal"):
             point_updates[key] = symmetry_kernel.symmetrize_vectors(arr, spec, unit=True)

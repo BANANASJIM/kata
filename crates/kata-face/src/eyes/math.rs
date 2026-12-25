@@ -26,28 +26,3 @@ pub fn lstsq(rows: &[Vec<f64>], y: &[f64]) -> Vec<f64> {
     }
     x
 }
-
-/// The polynomial of this degree that fits `y` over `t`, evaluated at `t`.
-pub fn polyfit(t: &[f64], y: &[f64], degree: usize) -> Vec<f64> {
-    let power = |t: f64| {
-        (0..=degree)
-            .map(|k| t.powi(i32::try_from(k).expect("small degree")))
-            .collect()
-    };
-    let coefficients = lstsq(&t.iter().map(|&t| power(t)).collect::<Vec<_>>(), y);
-    t.iter()
-        .map(|&t| power(t).iter().zip(&coefficients).map(|(p, c): (&f64, _)| p * c).sum())
-        .collect()
-}
-
-/// `numpy.gradient` along the first axis with unit spacing.
-pub fn gradient(points: &[glam::DVec2]) -> Vec<glam::DVec2> {
-    let n = points.len();
-    (0..n)
-        .map(|i| match i {
-            0 => points[1] - points[0],
-            i if i == n - 1 => points[i] - points[i - 1],
-            i => (points[i + 1] - points[i - 1]) / 2.,
-        })
-        .collect()
-}

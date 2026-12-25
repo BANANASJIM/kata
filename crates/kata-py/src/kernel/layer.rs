@@ -1,20 +1,9 @@
-use kata_connections::layer::{Row, bind_skin, inherit_morphs, strip_on};
+use kata_connections::layer::{bind_skin, inherit_morphs};
 use kata_lib::{project::Projector, seat::Seat};
 use kata_model::Anchor;
 use pyo3::prelude::*;
 
 use super::{Geometry, Part, from_python, from_python_opt, input, to_python};
-
-#[pyfunction]
-pub(super) fn kernel_layer_strip<'py>(
-    py: Python<'py>,
-    driver: Geometry,
-    rows: &Bound<'_, PyAny>,
-) -> PyResult<(Part, Bound<'py, PyAny>)> {
-    let rows: Vec<Row> = from_python(rows, "rows")?;
-    let (mesh, anchors) = strip_on(&driver.0, &rows).map_err(input)?;
-    Ok((Part(mesh), to_python(py, &anchors)?))
-}
 
 #[pyfunction]
 pub(super) fn kernel_layer_seat<'py>(

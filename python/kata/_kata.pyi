@@ -148,18 +148,21 @@ def kernel_hair_canopy(
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_hair_sheet(rails: Part, spec: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_world(s: Skeleton | None) -> list[list[list[float]]]: ...
+def kernel_eye_design() -> dict[str, Any]: ...
 def kernel_eye_rig(
     face: Part,
     skeleton: Skeleton | None,
-    design: Mapping[str, Any],
-    keep_rims: Sequence[str],
+    known: Mapping[str, Any] | None,
+    design: Mapping[str, Any] | None,
+    lids: Mapping[str, Any],
     joints: Mapping[str, str],
     supports: Mapping[str, Part],
-) -> tuple[Part, Skeleton, dict[str, Any]]: ...
+) -> tuple[Part, Skeleton, dict[str, list[tuple[str, float]]], dict[str, Any], dict[str, Any]]: ...
 def kernel_eye_layers(
     face: Part,
     skeleton: Skeleton,
-    design: Mapping[str, Any],
+    known: Mapping[str, Any],
+    design: Mapping[str, Any] | None,
     selection: Mapping[str, Any],
     joints: Mapping[str, str],
     supports: Mapping[str, Part],
@@ -527,7 +530,6 @@ def kernel_curve_bind_refine(
     cage: Mapping[str, Any], curve: Mapping[str, Any], spec: Mapping[str, Any]
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]: ...
 def kernel_curve_bind_fit(geometry: Part, spec: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
-def kernel_layer_strip(driver: Part, rows: Sequence[Mapping[str, Any]]) -> tuple[Part, list[dict[str, Any]]]: ...
 def kernel_layer_seat(
     geometry: Part, driver: Part, settings: Mapping[str, Any], region: str | None
 ) -> tuple[Part, dict[str, Any]]: ...

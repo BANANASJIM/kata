@@ -1,13 +1,17 @@
 use super::{
     data::{Data, Design},
     frame::Eye,
+    lids::{self, BLINK, Ends, HALF, Lid, Lids, REST, State, sided},
     opening::Opening,
     surfaces::Surfaces,
 };
 use crate::Error;
 use glam::DVec3;
 use kata_model::{Mesh, Morph};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 // Reuse the same closest segment for rest fitting and every expression. A rim vertex
 // gets its own displacement exactly, while the surrounding skin fades to rest.
@@ -64,83 +68,96 @@ impl Eye<'_> {
         }
     }
 
-    fn motions(&self, field: &[Influence], morphs: &mut BTreeMap<String, Vec<DVec3>>) -> Vec<(usize, f64)> {
-        let mut pitch = Vec::new();
-        let motion = &self.t.motion;
-        let mut offsets = BTreeMap::new();
+    /// The displacement of each point in every state of this eye, and the way each lid follows the gaze.
+    fn motions(&self, field: &[Influence], states: &BTreeMap<String, State>, mesh: &Mesh) -> Result<Moved, Error> {
         let count = self.xyz.len();
-        for (ids, upper) in [(&self.o.upper, true), (&self.o.lower, false)] {
-            let gain = if upper {
-                self.d.lid_follow.upper
-            } else {
-                self.d.lid_follow.lower
-            };
-            let ts: Vec<_> = (0..ids.len()).map(|i| i as f64 / (ids.len() - 1) as f64).collect();
-            let other = if upper { &self.o.lower } else { &self.o.upper };
-            let opposite = self.basis(other, &ts);
-            for ((&v, &t), row) in ids.iter().zip(&ts).zip(opposite) {
-                let corner = t == 0. || t == 1.;
-                let end = self.d.blink_corners[usize::from(t > 0.5)];
-                if corner && end == 0. {
-                    continue;
-                }
+        let chains = [
+            (&self.o.upper, self.d.lid_follow.upper),
+            (&self.o.lower, self.d.lid_follow.lower),
+        ];
+        let mut moved = Moved::default();
+        let mut offsets = BTreeMap::new();
+        let mut shut = BTreeMap::new();
+        for (name, state) in states {
+            shut.insert(name.clone(), self.shut(name, state)?);
+        }
+        // Halfway through a blink that is the face's own.
+        let own = mesh.morphs.iter().find(|(name, _)| *name == sided(BLINK, self.o.side));
+        let own = own.filter(|_| states.contains_key(HALF)).map(|(_, target)| {
+            move |v: usize| self.xyz[v] + DVec3::from(target.positions[v].map(f64::from)) / self.scale
+        });
+        for (edge, (ids, gain)) in chains.into_iter().enumerate() {
+            let last = (ids.len() - 1) as f64;
+            for (i, &v) in ids.iter().enumerate() {
                 let p = self.xyz[v];
-                let q: DVec3 = other.iter().zip(row).map(|(&id, w)| self.xyz[id] * w).sum();
-                let taper = if corner { 0. } else { (std::f64::consts::PI * t).sin() };
-                let height = taper.powi(2);
-                let shift = end * (1. - height);
-                let (top, bottom) = if upper { (p, q) } else { (q, p) };
-                let mut close = self.support.close(top, bottom, motion.closure);
-                close += self.support.lift(close, shift);
                 let mut add = |name: &str, delta: DVec3| {
                     offsets
-                        .entry(name.to_owned())
+                        .entry(sided(name, self.o.side))
                         .or_insert_with(|| vec![DVec3::ZERO; count])[v] = delta;
                 };
-                add("eye.blink", close - p);
-                add(&format!("eye.blink.{}", self.o.side), close - p);
-                if let Some(poses) = &self.d.lid_poses {
-                    let gap = top.y - bottom.y;
-                    for (name, [high, low, tilt]) in [
-                        ("eye.wide", poses.wide),
-                        ("eye.squint", poses.squint),
-                        ("eye.angry", poses.angry),
-                        ("eye.sad", poses.sad),
-                    ] {
-                        let fraction = if upper { high + tilt * (2. * t - 1.) } else { low };
-                        add(name, self.support.lift(p, fraction * gap));
+                let end = |name: &str| shut.get(name).and_then(|ends| ends[edge].as_ref()).map(|line| line[i]);
+                for name in states.keys().filter(|name| *name != HALF) {
+                    // The corners are on both lids and go with the one that moves.
+                    if let Some(q) = end(name) {
+                        add(name, q - p);
                     }
-                    // Both margins must travel to the very same raised seam.
-                    let smile = self.support.raised(bottom, close, poses.smile * gap * taper) - p;
-                    let wink = self.support.raised(bottom, close, poses.wink * gap * height) - p;
-                    add(&format!("eye.smile.{}", self.o.side), smile);
-                    add(&format!("eye.wink.{}", self.o.side), wink);
                 }
-                let arc = if upper {
-                    self.d.blink_arc
-                } else {
-                    self.d.lower_blink_arc
-                };
-                add(
-                    &format!("eye.blink_arc.{}", self.o.side),
-                    self.support.arc(p, close, arc * height),
-                );
-                if !upper {
-                    add(
-                        &format!("eye.lower_lift.{}", self.o.side),
-                        self.support.lift(p, self.d.lower_lift * height),
-                    );
+                if let Some(close) = end(BLINK).or_else(|| own.as_ref().map(|own| own(v))) {
+                    let way = end(HALF).map_or_else(|| self.support.arc(p, close), |half| half - p.lerp(close, 0.5));
+                    add(BLINK_ARC, way);
                 }
-                pitch.push((v, gain * motion.pitch.to_radians() * taper));
+                let taper = (std::f64::consts::PI * i as f64 / last).sin();
+                moved.follow.push((v, gain * taper));
             }
         }
         for (name, delta) in offsets {
-            let out = morphs.entry(name).or_insert_with(|| vec![DVec3::ZERO; count]);
-            self.spread(field, &delta, out);
+            let mut out = vec![DVec3::ZERO; count];
+            self.spread(field, &delta, &mut out);
+            moved.morphs.insert(name, out);
         }
-        pitch
+        moved.ends = shut;
+        Ok(moved)
+    }
+
+    /// Add the lines of this eye to the report: one for both eyes where the right one mirrors the left.
+    fn tell(
+        &self,
+        states: &BTreeMap<String, State>,
+        ends: &BTreeMap<String, Ends>,
+        told: &mut Told,
+    ) -> Result<(), Error> {
+        let rest = [&self.o.upper, &self.o.lower].map(|ids| Some(ids.iter().map(|&v| self.xyz[v]).collect()));
+        let resting = std::iter::once((REST, None, &rest));
+        let moving = states
+            .iter()
+            .map(|(name, state)| (name.as_str(), Some(state), &ends[name]));
+        for (name, state, ends) in resting.chain(moving) {
+            let left = sided(name, "L");
+            if self.o.side == "R" && told.get(&left).is_some_and(|lid| self.mirrors(name, lid, ends)) {
+                let lid = told.remove(&left).expect("the left line");
+                told.insert(name.to_owned(), lid);
+            } else {
+                let lid = state.map_or_else(|| self.resting(), |state| self.lines(name, state, ends))?;
+                told.insert(sided(name, self.o.side), lid);
+            }
+        }
+        Ok(())
     }
 }
+
+const BLINK_ARC: &str = "eye.blink_arc";
+
+#[derive(Default)]
+struct Moved {
+    morphs: BTreeMap<String, Vec<DVec3>>,
+    /// Each rim vertex with its share of the iris's rise.
+    follow: Vec<(usize, f64)>,
+    /// Where the rim is in each state, upper lid first.
+    ends: BTreeMap<String, Ends>,
+}
+
+/// The lines of every state in head space, as `lids` takes them.
+pub type Told = BTreeMap<String, Lid>;
 
 fn morph(delta: Vec<DVec3>) -> Morph {
     Morph {
@@ -149,53 +166,116 @@ fn morph(delta: Vec<DVec3>) -> Morph {
     }
 }
 
+fn points(mesh: &Mesh) -> Vec<DVec3> {
+    mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect()
+}
+
+/// Move the resting lids onto the lines drawn for them. Without any, the face stays as it is.
+pub fn reshape(
+    mesh: &mut Mesh,
+    openings: &[Opening],
+    d: &Design,
+    data: &Data,
+    drawn: &Lids,
+    surfaces: Option<&Surfaces>,
+    report: &mut super::FitReport,
+) -> Result<bool, Error> {
+    let rest = points(mesh);
+    let mut positions = rest.clone();
+    let mut any = false;
+    for o in openings {
+        let Some(state) = lids::line(drawn, REST, o.side) else {
+            continue;
+        };
+        let eye = Eye::new(&rest, None, o, d, data, surfaces)?;
+        let mut delta = vec![DVec3::ZERO; rest.len()];
+        let rims = eye.redrawn(&state)?;
+        if let Some((x, most)) = eye.crossing(&rims) {
+            report.crossed(o.side, x, most);
+        }
+        for (ids, ends) in [&o.upper, &o.lower].into_iter().zip(rims) {
+            for (&v, p) in ids.iter().zip(ends) {
+                delta[v] = p - eye.xyz[v];
+            }
+        }
+        // The line the report has, given back, leaves the face as it is.
+        if delta.iter().any(|d| d.truncate().length() * o.width > 2. * lids::CLOSE) {
+            any = true;
+            eye.spread(&eye.field(), &delta, &mut positions);
+        }
+    }
+    if any {
+        mesh.positions = positions.iter().map(|p| p.as_vec3().to_array()).collect();
+        mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
+        // Lids that met in a target the face came with go on meeting there.
+        for (name, target) in &mut mesh.morphs {
+            let base = lids::parted(name).0;
+            let share = match data.lids.get(base) {
+                Some(Lid::Both(_)) => 1.,
+                _ if base == BLINK_ARC => 0.5,
+                _ => continue,
+            };
+            for ((delta, old), new) in Arc::make_mut(&mut target.positions)
+                .iter_mut()
+                .zip(&rest)
+                .zip(&positions)
+            {
+                *delta = (DVec3::from(delta.map(f64::from)) + share * (*old - *new))
+                    .as_vec3()
+                    .to_array();
+            }
+        }
+    }
+    Ok(any)
+}
+
+pub struct Fitted {
+    pub told: Told,
+    /// The morphs written, by name.
+    pub made: BTreeSet<String>,
+}
+
 pub fn fit(
     mesh: &mut Mesh,
     openings: &[Opening],
     d: &Design,
     data: &Data,
-    drivers: &BTreeMap<String, String>,
+    drawn: &Lids,
     surfaces: Option<&Surfaces>,
-) -> Result<super::FitReport, Error> {
-    let rest: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
-    let mut positions = rest.clone();
-    let mut fields = Vec::new();
+    report: &mut super::FitReport,
+) -> Result<Fitted, Error> {
+    let rest = points(mesh);
+    let mut pinned = vec![true; rest.len()];
+    let mut moves = Vec::new();
+    let mut kept = Vec::new();
+    let mut told = Told::new();
     for o in openings {
         let eye = Eye::new(&rest, None, o, d, data, surfaces)?;
-        let field = eye.field();
-        if !drivers.contains_key(o.side) {
-            let mut delta = vec![DVec3::ZERO; rest.len()];
-            for (ids, upper) in [(&o.upper, true), (&o.lower, false)] {
-                for (&v, p) in ids.iter().zip(eye.fitted(ids, upper)?) {
-                    delta[v] = p - eye.xyz[v];
-                }
-            }
-            eye.spread(&field, &delta, &mut positions);
-        }
-        fields.push(field);
-    }
-    mesh.positions = positions.iter().map(|p| p.as_vec3().to_array()).collect();
-    mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
-    let mut morphs = BTreeMap::new();
-    let mut pinned = vec![true; rest.len()];
-    for row in fields.iter().flatten() {
-        pinned[row.vertex] = false;
-    }
-    let openings = super::opening::openings(mesh)?;
-    let mut pitch = Vec::new();
-    for (o, field) in openings.iter().zip(&fields) {
-        let eye = Eye::new(&positions, None, o, d, data, surfaces)?;
         eye.support.check(&eye.rim(), d)?;
-        for id in o.ring() {
-            pinned[id] = true;
+        let field = eye.field();
+        for row in &field {
+            pinned[row.vertex] = false;
         }
-        pitch.push(eye.motions(field, &mut morphs));
+        // A target the face came with belongs to its author, unless a line is drawn for it here.
+        let own = |name: &str| mesh.morphs.iter().any(|(n, _)| *n == name || *n == sided(name, o.side));
+        let states = lids::states(&data.lids, drawn, o.side, own);
+        let stay = data.lids.keys().filter(|name| own(name) && !states.contains_key(*name));
+        kept.extend(stay.map(|name| sided(name, o.side)));
+        let motion = eye.motions(&field, &states, mesh)?;
+        eye.tell(&states, &motion.ends, &mut told)?;
+        moves.push((motion, states, field));
     }
+    for v in openings.iter().flat_map(Opening::ring) {
+        pinned[v] = true;
+    }
+    report.kept(&kept);
     let graph = kata_kernel::curves::Graph::new(mesh);
-    let install = |mesh: &mut Mesh, name: String, delta: Vec<DVec3>| {
+    let mut made = BTreeSet::new();
+    let mut install = |mesh: &mut Mesh, name: String, delta: Vec<DVec3>| {
         let mut shifts = delta.into_iter().map(|p| p.as_vec3().to_array()).collect();
         graph.relax(mesh, &mut shifts, &pinned, &data.motion.relax);
         mesh.morphs.retain(|(n, _)| *n != name);
+        made.insert(name.clone());
         mesh.morphs.push((
             name,
             Morph {
@@ -206,51 +286,50 @@ pub fn fit(
     };
     // Closure depends only on the rim. Fit under the closed skin before
     // computing lid follow, which also depends on the final pivot depth.
-    let (blink, delta) = morphs.remove_entry("eye.blink").expect("paired lids");
-    install(mesh, blink, delta);
-    let mut report = super::FitReport::default();
-    let mut frames = Vec::new();
-    for ((o, field), angles) in openings.iter().zip(&fields).zip(pitch) {
-        let eye = Eye::new(&positions, Some((mesh, d)), o, d, data, surfaces)?;
+    for (o, (moved, ..)) in openings.iter().zip(&mut moves) {
+        if let Some((blink, delta)) = moved.morphs.remove_entry(&sided(BLINK, o.side)) {
+            install(mesh, blink, delta);
+        }
+    }
+    for (o, (mut moved, states, field)) in openings.iter().zip(moves) {
+        let eye = Eye::new(&rest, Some((mesh, d)), o, d, data, surfaces)?;
         eye.support.check(&eye.rim(), d)?;
         report.setback(&eye);
         report.deviation(&eye);
         report.iris(&eye);
+        let rise = eye.gaze_rise();
         for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
             let mut delta = vec![DVec3::ZERO; rest.len()];
-            for &(v, angle) in &angles {
-                delta[v] = eye.support.look(eye.xyz[v], sign * angle);
+            for &(v, share) in &moved.follow {
+                delta[v] = eye.support.look(eye.xyz[v], sign * share, rise, d.turn_deg);
             }
-            let out = morphs
-                .entry(format!("{name}.{}", o.side))
-                .or_insert_with(|| vec![DVec3::ZERO; rest.len()]);
-            eye.spread(field, &delta, out);
+            let mut out = vec![DVec3::ZERO; rest.len()];
+            eye.spread(&field, &delta, &mut out);
+            moved.morphs.entry(sided(name, o.side)).or_insert(out);
         }
-        frames.push(eye);
-    }
-    // A pre-rig target with the same name belongs to the author, including
-    // its depth trajectory. The clearance pass only fits new presets.
-    let authored: Vec<_> = super::POSES
-        .into_iter()
-        .filter(|key| mesh.morphs.iter().any(|(name, _)| name == key))
-        .collect();
-    morphs.retain(|name, _| !authored.contains(&name.as_str()));
-    for (name, delta) in morphs {
-        install(mesh, name, delta);
-    }
-    for (eye, field) in frames.iter().zip(&fields) {
-        let mut influence = vec![0.; positions.len()];
-        for row in field {
+        for (name, delta) in moved.morphs {
+            install(mesh, name, delta);
+        }
+        let mut influence = vec![0.; rest.len()];
+        for row in &field {
             influence[row.vertex] = row.weight;
         }
-        if d.lid_poses.is_some() && (d.anatomy.is_some() || d.support.is_some()) {
-            eye.clear_raised_lids(mesh, &influence, &authored, &mut report);
-        }
-        if d.support.is_some() {
-            eye.check_closure(mesh, &influence, &mut report);
+        if d.anatomy.is_some() || d.support.is_some() {
+            let raised: Vec<_> = states
+                .iter()
+                .filter(|(n, s)| s.raises(n))
+                .map(|(n, _)| n.as_str())
+                .collect();
+            eye.clear_raised_lids(mesh, &influence, &raised, report);
+            let fixed: Vec<_> = states
+                .iter()
+                .filter(|(n, s)| s.fixed(n))
+                .map(|(n, _)| n.as_str())
+                .collect();
+            eye.check_closure(mesh, &influence, &fixed, report);
         }
     }
-    Ok(report)
+    Ok(Fitted { told, made })
 }
 
 #[must_use]

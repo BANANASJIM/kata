@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use glam::{DAffine3, DMat3, DMat4, DQuat, DVec3, Mat4, Quat};
-use kata_kernel::{matrix, rows, skeleton::append_chains, world_matrices};
+use kata_kernel::{Pose, Turn, matrix, rows, skeleton::append_chains, world_matrices};
 use kata_model::{PartTree, Skeleton};
 
 use super::data::Data;
@@ -130,67 +130,41 @@ pub(super) fn turn(forward: DVec3, yaw: f64, pitch: f64) -> DQuat {
     DQuat::from_rotation_arc(forward, direction(forward, yaw, pitch))
 }
 
-pub(super) fn direction(forward: DVec3, yaw: f64, pitch: f64) -> DVec3 {
+fn direction(forward: DVec3, yaw: f64, pitch: f64) -> DVec3 {
     let azimuth = forward.x.atan2(forward.z) + yaw.to_radians();
     let tilt = (elevation(forward) + pitch).to_radians();
     DQuat::from_rotation_y(azimuth) * DQuat::from_rotation_x(-tilt) * DVec3::Z
 }
-use kata_kernel::{Pose, Turn};
-use std::collections::BTreeMap;
-pub fn gaze(
-    tree: &PartTree,
-    data: &Data,
-    [yaw, pitch]: [f64; 2],
-    blink: f64,
-    target: Option<DVec3>,
-    forward_axis: DVec3,
-) -> Result<Pose, Error> {
-    if target.is_some() && (yaw != 0. || pitch != 0.) {
-        return Err(input("choose either target or yaw and pitch"));
-    }
-    if !(0.0..=1.0).contains(&blink) {
-        return Err(input("blink must be between 0 and 1"));
-    }
+/// The eyes turned by yaw and pitch, with the lids following in full.
+pub fn gaze(tree: &PartTree, data: &Data, [yaw, pitch]: [f64; 2]) -> Result<Pose, Error> {
     let world = tree.skeleton.as_ref().map_or_default(world_matrices);
-    let mut bones = BTreeMap::new();
-    let mut joints = BTreeMap::new();
-    let mut vertical = 0.;
-    let mut expressions = BTreeMap::new();
+    let mut pose = Pose {
+        name: "gaze".into(),
+        ..Pose::default()
+    };
     let mut apply = |name: &str, weight: f64| {
         if weight != 0. && tree.mapping.expressions.contains_key(name) {
-            expressions.insert(name.to_owned(), weight as f32);
+            pose.expressions.insert(name.to_owned(), weight as f32);
         }
     };
-    for (key, (side, _)) in eyes(data).into_iter().zip(SIDES) {
-        let rest = matrix(&world[usize::from(joint(tree, &key)?)]).as_dmat4();
-        let forward = rest
-            .transform_vector3(forward_axis)
-            .try_normalize()
-            .ok_or_else(|| input(format!("forward_axis must give a nonzero direction for {key}")))?;
-        let direction = if let Some(point) = target {
-            let aim = (point - rest.w_axis.truncate())
-                .try_normalize()
-                .ok_or_else(|| input(format!("target coincides with the {key} pivot")))?;
-            vertical += elevation(aim) - elevation(forward);
-            aim
-        } else {
-            vertical += pitch;
-            direction(forward, yaw, pitch)
-        };
-        let turn = if target.is_some() {
-            direction.x.atan2(direction.z) - forward.x.atan2(forward.z)
-        } else {
-            yaw.to_radians()
-        };
+    let turn = yaw.to_radians();
+    for (side, _) in SIDES {
         let [sin, arc] = super::motion::yaw_controls(side);
         apply(&sin, -turn.sin());
         apply(&arc, 1. - turn.cos());
-        let (axis, angle) = DQuat::from_rotation_arc(forward, direction).to_axis_angle();
+    }
+    if pitch != 0. {
+        apply(if pitch > 0. { "eye.look_up" } else { "eye.look_down" }, 1.);
+    }
+    for key in eyes(data) {
+        let rest = matrix(&world[usize::from(joint(tree, &key)?)]).as_dmat4();
+        let forward = rest.transform_vector3(DVec3::Z).normalize();
+        let (axis, angle) = DQuat::from_rotation_arc(forward, direction(forward, yaw, pitch)).to_axis_angle();
         if angle != 0. {
             let turns = if tree.mapping.bones.contains_key(&key) {
-                &mut bones
+                &mut pose.bones
             } else {
-                &mut joints
+                &mut pose.joints
             };
             turns.insert(
                 key,
@@ -201,24 +175,5 @@ pub fn gaze(
             );
         }
     }
-    let angle = vertical / SIDES.len() as f64;
-    let follow = (1. - blink) * angle.abs() / data.motion.pitch;
-    apply("eye.blink", blink);
-    let arc = 4. * blink * (1. - blink);
-    for (side, _) in SIDES {
-        apply(&format!("eye.blink_arc.{side}"), arc);
-    }
-    if angle > 0. {
-        apply("eye.look_up", follow);
-        apply("eye.lower_lift", follow);
-    } else {
-        apply("eye.look_down", follow);
-    }
-    Ok(Pose {
-        name: "gaze".into(),
-        bones,
-        joints,
-        expressions,
-        ..Pose::default()
-    })
+    Ok(pose)
 }

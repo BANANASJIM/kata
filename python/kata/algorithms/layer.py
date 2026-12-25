@@ -1,30 +1,328 @@
-"""Build, seat and transfer motion to surface layers."""
+"""Draw strokes on a surface, and seat or transfer motion to layers over it."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Required, TypedDict
 
-from kata.core import packing
+import numpy as np
+from numpy.typing import NDArray
+
+from kata.core import packing, selection
 from kata.core.algorithm import register
 from kata.core.value import Geometry
 from kata.kernels import native
+from kata.kernels import stroke as stroke_kernel
+from kata.kernels.mesh import topology as mesh_topology
+
+type Places = Sequence[Sequence[float]]
+type Widths = float | Sequence[float]
+
+
+class Stroke(TypedDict, total=False):
+    """One stroke of `layer_strip`. Lengths are in metres."""
+
+    points: Required[Places]
+    on: str
+    width: Widths
+    depth: Widths
+    poses: Mapping[str, Places]
+    uv: Sequence[float]
+
+
+SIDES = {"L": 1.0, "R": -1.0}
+_PLACE = (2, 3, 4)
+_BOX = 4
+_INFLUENCES = 4
+# A length this many times what a stroke is drawn on is one in other units.
+_TOO_LONG = 10.0
+_ZERO = np.zeros(1)
+
+
+def _numbers(values: Any, what: str, least: float = -np.inf) -> NDArray[np.float64]:
+    found = np.atleast_1d(np.asarray(values, dtype=float))
+    if found.ndim != 1 or not len(found) or not np.isfinite(found).all() or found.min() < least:
+        message = f"{what} needs a finite number of {least:g} or more, or several along the stroke"
+        raise ValueError(message)
+    return found
+
+
+def _places(rows: Any, what: str) -> NDArray[np.float64]:
+    try:
+        found = np.asarray(rows, dtype=float)
+    except ValueError:
+        found = np.empty(0)
+    if found.ndim != len(("place", "number")) or found.shape[1] not in _PLACE or not np.isfinite(found).all():
+        message = f"{what} needs rows that are all [x, y], all [x, y, z], or all [t, out, up, forward] on a curve"
+        raise ValueError(message)
+    if len(found) < len(("start", "end")):
+        message = f"{what} needs at least two places"
+        raise ValueError(message)
+    if found.shape[1] == max(_PLACE) and not (found[:, 0].min() >= 0 and found[:, 0].max() <= 1):
+        message = f"{what}: t in [t, out, up, forward] is how far along the curve, 0 to 1"
+        raise ValueError(message)
+    return found
+
+
+def _curves(driver: Geometry) -> dict[str, list[dict[str, Any]]]:
+    """The numbered landmarks of a driver in order, by the name they share, as triangle rows and weights."""
+    found: dict[str, dict[int, Any]] = {}
+    for name, anchor in driver.whole.get("landmarks", {}).items():
+        stem, _, number = name.rpartition(".")
+        if stem and number.isdigit():
+            found.setdefault(stem, {})[int(number)] = anchor
+    lines = {stem: [marks[i] for i in sorted(marks)] for stem, marks in found.items() if len(marks) > 1}
+    rows = iter(packing.anchor_rows(driver, [mark for marks in lines.values() for mark in marks]))
+    return {stem: [next(rows) for _ in marks] for stem, marks in lines.items()}
+
+
+class _Desk:
+    """Turns the strokes as written into strokes to draw, for one side."""
+
+    def __init__(self, driver: Geometry, strokes: Mapping[str, Stroke], lift_m: float, spacing_m: float) -> None:
+        self.driver, self.strokes, self.lift, self.spacing = driver, strokes, lift_m, spacing_m
+        states = {
+            name.removeprefix(packing.MORPH): np.asarray(shift, dtype=float)
+            for name, shift in driver.point.items()
+            if name.startswith(packing.MORPH)
+        }
+        points = np.asarray(driver.point["position"], dtype=float)
+        hinge = np.asarray(driver.point.get("hinge", np.zeros_like(points)), dtype=float)
+        self.surface = stroke_kernel.Surface(points, packing.triangles(driver), states, hinge)
+        self.marks = _curves(driver)
+        self.size = float(np.linalg.norm(np.ptp(points, axis=0)))
+        self._made: dict[tuple[str, str], stroke_kernel.Stroke] = {}
+        # The names poses were given by, for the states they became.
+        self.poses: dict[tuple[str, str], dict[str, str]] = {}
+
+    def _curve(self, name: str) -> stroke_kernel.Curve:
+        if name in self.marks:
+            points = self.surface.triangles[[row["face"] for row in self.marks[name]]]
+            weights = np.array([row["barycentric"] for row in self.marks[name]], dtype=float)
+            return stroke_kernel.Curve(self.surface, stroke_kernel.Anchors(points, weights))
+        if f"region/{name}" in self.driver.edge:
+            order, closed = selection.region_edge_chain(self.driver, name, label="on")
+            points = np.repeat(np.array([*order, order[0]] if closed else order)[:, None], 3, axis=1)
+            weights = np.tile([1.0, 0.0, 0.0], (len(points), 1))
+            return stroke_kernel.Curve(self.surface, stroke_kernel.Anchors(points, weights))
+        regions = [key.removeprefix("region/") for key in self.driver.edge if key.startswith("region/")]
+        message = f"no curve or stroke {name!r}; curves here: {sorted([*self.marks, *regions])}"
+        raise ValueError(message)
+
+    def state(self, name: str, side: str, on: str) -> str | None:
+        """The morph a pose is written to, or None when it is for the other eye, hand or hem."""
+        if name in self.surface.states:
+            return name if name[-2:] not in {f".{s}" for s in SIDES if s != side} or not side else None
+        if side:
+            return name if name.endswith(f".{side}") else f"{name}.{side}"
+        sided = [f"{name}.{s}" for s in SIDES if f"{name}.{s}" in self.surface.states]
+        ends = [s for s in SIDES if s in on.split(".")]
+        if sided and not ends:
+            message = f"the driver has {sided} and no {name!r}; name the one this stroke is on"
+            raise ValueError(message)
+        return f"{name}.{ends[0]}" if sided else name
+
+    def stroke(self, name: str, side: str, chain: tuple[str, ...] = ()) -> stroke_kernel.Stroke:
+        """A stroke ready to draw, with the curve or the stroke it hangs on."""
+        if (name, side) not in self._made:
+            self._made[name, side] = self._make(name, side, chain)
+        return self._made[name, side]
+
+    def _make(self, name: str, side: str, chain: tuple[str, ...]) -> stroke_kernel.Stroke:
+        if name in chain:
+            message = f"strokes hang on one another: {' on '.join((*chain, name))}"
+            raise ValueError(message)
+        spec = self.strokes[name]
+        if unknown := spec.keys() - Stroke.__annotations__.keys():
+            message = f"unknown keys {sorted(unknown)}; a stroke takes {sorted(Stroke.__annotations__)}"
+            raise ValueError(message)
+        on = spec.get("on")
+        base: stroke_kernel.Curve | stroke_kernel.Stroke | None = None
+        if on is not None:
+            there = ".".join(side if part == "L" and side else part for part in on.split("."))
+            base = self.stroke(on, side, (*chain, name)) if on in self.strokes else self._curve(there)
+        named = {
+            state: pose for pose in spec.get("poses", {}) if (state := self.state(pose, side, on or "")) is not None
+        }
+        self.poses[name, side] = named
+        poses = {state: _places(spec["poses"][pose], f"pose {pose!r}") for state, pose in named.items()}
+        places = _places(spec["points"], "points")
+        if short := [pose for pose, rows in poses.items() if len(rows) != len(places)]:
+            message = f"poses {short} need {len(places)} points, one for each at rest"
+            raise ValueError(message)
+        width, depth = (None if spec.get(key) is None else _numbers(spec[key], key, 0.0) for key in ("width", "depth"))
+        if width is not None and not width.any():
+            message = "width is 0 all along, so there is nothing to see"
+            raise ValueError(message)
+        offsets = [rows[:, 1:] for rows in (places, *poses.values()) if rows.shape[1] == max(_PLACE)]
+        longest = max(
+            float(abs(rows).max()) for rows in (*offsets, *(v for v in (width, depth) if v is not None), _ZERO)
+        )
+        if longest > _TOO_LONG * self.size:
+            message = f"a length of {longest:g} on a surface {self.size:.3g} across; lengths are in metres"
+            raise ValueError(message)
+        return stroke_kernel.Stroke(
+            self.surface, places, poses, width, depth, base, SIDES.get(side, 1.0), self.lift, self.spacing
+        )
+
+
+def _skin(driver: Geometry, drawn: Mapping[str, stroke_kernel.Drawn], charts: Mapping[str, Any]) -> dict[str, Any]:
+    """The driver's skin weights where each row hangs, in the order the sheets are built in."""
+    joints = np.asarray(driver.point["skin_joint"]).reshape(len(driver.point["id"]), -1)
+    used, slot = np.unique(joints, return_inverse=True)
+    dense = np.zeros((len(joints), len(used)))
+    weights = np.asarray(driver.point["skin_weight"], dtype=float).reshape(joints.shape)
+    np.add.at(dense, (np.arange(len(joints))[:, None], slot.reshape(joints.shape)), weights)
+    rows = []
+    for name in sorted(charts, key=lambda key: charts[key]["start"]):
+        chart = charts[name]
+        followed = drawn[name].follow(dense)
+        columns = [k % followed.shape[1] for k in range(chart["columns"])]
+        rows.append(followed[:, columns].reshape(-1, len(used)))
+    held = np.concatenate(rows)
+    order = np.argsort(-held, axis=1, kind="stable")[:, :_INFLUENCES]
+    kept = np.take_along_axis(held, order, axis=1)
+    pad = _INFLUENCES - kept.shape[1]
+    kept = np.pad(kept / kept.sum(axis=1, keepdims=True), ((0, 0), (0, pad)))
+    named = np.pad(used[order], ((0, 0), (0, pad)))
+    return {"joints": np.where(kept > 0, named, 0).astype(np.uint16), "weights": kept.astype(np.float32)}
+
+
+def _told(desk: _Desk, name: str, sides: Sequence[str], drawn: Mapping[str, stroke_kernel.Drawn]) -> dict[str, Any]:
+    """A stroke as places on its curve, its poses by the names they were given."""
+    poses: dict[str, Any] = {}
+    for side in reversed(sides):
+        rows = {state: places.round(5).tolist() for state, places in drawn[_grid(name, side)].relative.items()}
+        poses |= {pose: rows[state] for state, pose in desk.poses[name, side].items()}
+    return {"points": rows[stroke_kernel.REST]} | ({"poses": poses} if poses else {})
+
+
+def _grid(name: str, side: str) -> str:
+    return f"{name}.{side}" if side else name
+
+
+def _warnings(desk: _Desk, sides: Sequence[str], drawn: Mapping[str, stroke_kernel.Drawn]) -> list[str]:
+    """What would otherwise only show in a picture."""
+    found = []
+    for name, spec in desk.strokes.items():
+        one = drawn[_grid(name, sides[0])]
+        if deep := stroke_kernel.hidden(desk.surface, one):
+            found.append(
+                f"stroke {name!r} lies under the skin, up to {1000 * deep:.1f} mm deep, and does not show. Move its "
+                "points forward, or give [x, y] and it lies on the skin"
+            )
+        if spec.get("on") is None and (tear := stroke_kernel.torn(one)):
+            state, gap = tear
+            when = f"in {state}" if state else "at rest"
+            found.append(
+                f"stroke {name!r} is torn {when}: two of its rows are {1000 * gap:.1f} mm apart, as over an open eye "
+                "or mouth. Keep it to one side"
+            )
+        strange = {pose for state, pose in desk.poses[name, sides[0]].items() if state not in desk.surface.states}
+        if strange and desk.surface.states:
+            known = sorted(
+                {state[:-2] if state[-2:] in {f".{s}" for s in SIDES} else state for state in desk.surface.states}
+            )
+            found.append(
+                f"stroke {name!r} has poses {sorted(strange)} that the surface under it does not take, so it moves "
+                f"alone in them. The surface takes {known}"
+            )
+    return found
 
 
 @register(id="layer_strip")
-def layer_strip(driver: Geometry, *, rows: Sequence[Mapping[str, Any]]) -> tuple[Geometry, dict[str, Any]]:
-    """Join landmark curves into a UV strip. Each row gives curve, one or per-mark offsets and v.
-    The report supplies explicit driver anchors for layer_transfer.
+def layer_strip(
+    driver: Geometry,
+    *,
+    strokes: Mapping[str, Stroke],
+    mirror: bool = False,
+    lift_m: float = 0.0003,
+    spacing_m: float = 0.0008,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim.
+
+    Each stroke is `{"points", "on"?, "width"?, "depth"?, "poses"?, "uv"?}`, in metres.
+
+    - `points`: `[x, y, z]`, as `Picture.points_at` reads them off a picture, or `[x, y]` in front view, which takes the
+      depth of the skin, or of the curve it is on where that is further forward. On a curve also
+      `[t, out, up, forward]`: how far along it, 0 to 1, and how far off it. The report has `strokes` in this last form,
+      which fits another face too.
+    - `on`: what it hangs on: numbered landmarks such as `eye.L.upper`, which `eye_rig` names, an `edge["region/*"]`, or
+      another stroke. Without it the stroke lies on the skin.
+    - `width`: one number, or several from start to end; `[0.003, 0]` runs out in a point. A stroke on a curve without a
+      width fills from the curve out to its points, as the body of a lash does.
+    - `depth`: thickness. A filling stroke has it at the curve and thins to its edge.
+    - A stroke on another one is drawn out of its edge, or out of the side of one with a width, and begins inside it, so
+      the two look like one piece: a lash with its points. They stay two shells. Its width is how much of the edge it
+      takes, then narrower.
+    - `poses`: the same points in another state, for what turns over: `{"eye.blink": [...]}`. In every state without
+      points the stroke goes with what it hangs on.
+    - `uv`: `[u0, v0, u1, v1]`, its place in an image, all of it unless given. `u` runs along the stroke and `v` across
+      it. On a thick one `v` goes over the front to 0.5 and back behind it to 1; of a lash the front is the lower face,
+      from the lid to the edge, and the back the upper one.
+
+    Makeup with an edge is a stroke; what fades out belongs in the picture of the face. Keep a stroke on the skin to one
+    side of a slit that opens, such as a mouth, or it is torn with it.
+
+    `mirror` draws the left side again on the right, with `eye.L.upper` read as `eye.R.upper`. The part has a region for
+    each name up to its first dot, so `lash.1` and `lash.2` are both `lash`, and `lash.L`, `lash.R` when mirrored.
+    Its morphs have the names of the driver's, so the same expressions move both. `report["expressions"]` has those the
+    driver does not know, for `expression_mix(binds=...)`.
+
+    See also: `eye_rig`, `mesh.sheets`, `layer_transfer`.
 
     >>> from kata import Geometry
-    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
-    >>> marks = {f"rim.{i}":dict(face=0,triangle=0,barycentric=b) for i,b in enumerate([[1,0,0],[0,1,0]])}
-    >>> strip, report = layer_strip(g.replace(whole={"landmarks":marks}),
-    ...     rows=[dict(curve="rim", offsets=[[0,v,0]], v=v) for v in (0,1)])
-    >>> len(report["anchors"])
-    4
+    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]], [0,1,2,3], 4)
+    >>> strip, _ = layer_strip(g, strokes={"line": {"points": [[.2,.5],[.8,.5]], "width": [0,.1,0]}}, lift_m=.1)
+    >>> strip.point["position"][:, 2].min().round(3), "region/line" in strip.face
+    (np.float32(0.1), True)
     """
-    mesh, anchors = native.layer_strip(packing.surface(driver), rows)
-    packing.polygon_anchors(driver, anchors)
-    return packing.to_geometry(mesh), {"anchors": anchors}
+    if not strokes:
+        message = "strokes is empty; give at least one by name"
+        raise ValueError(message)
+    desk = _Desk(driver, strokes, lift_m, spacing_m)
+    sides = tuple(SIDES) if mirror else ("",)
+    drawn: dict[str, stroke_kernel.Drawn] = {}
+    sheets: dict[str, Any] = {}
+    stems: dict[str, set[str]] = {}
+    for name, spec in strokes.items():
+        for side in sides:
+            grid = _grid(name, side)
+            try:
+                drawn[grid] = desk.stroke(name, side).drawn
+                box = None if spec.get("uv") is None else _numbers(spec["uv"], "uv")
+                if box is not None and len(box) != _BOX:
+                    message = "uv needs [u0, v0, u1, v1]"
+                    raise ValueError(message)  # noqa: TRY301
+            except ValueError as error:
+                message = f"stroke {name!r}: {error}"
+                raise ValueError(message) from error
+            sheets[grid] = drawn[grid].sheet(box)
+            stem = name.split(".")[0]
+            for region in (stem, f"{stem}.{side}") if side else (stem,):
+                stems.setdefault(region, set()).add(grid)
+    built = native.sheets(sheets)
+    skin = _skin(driver, drawn, built["charts"]) if "skin_joint" in driver.point else {}
+    geometry = packing.to_geometry(mesh_topology.sheets_pack_dict(built) | skin)
+    regions: dict[str, Any] = {f"region/{grid}": None for grid in sheets}
+    regions |= {
+        f"region/{stem}": np.any([geometry.face[f"region/{grid}"] for grid in grids], axis=0)
+        for stem, grids in stems.items()
+    }
+    whole = {"joints": driver.whole["joints"]} if "joints" in driver.whole else {}
+    fresh: dict[str, set[str]] = {}
+    for morph in {state for one in drawn.values() for state in one.states} - desk.surface.states.keys():
+        if morph:
+            pose = morph[:-2] if mirror else morph
+            fresh.setdefault(pose, set()).add(morph)
+    report: dict[str, Any] = {
+        "strokes": {name: _told(desk, name, sides, drawn) for name in strokes if drawn[_grid(name, sides[0])].relative},
+        "expressions": {
+            pose: {"morphs": [{"morph": morph, "weight": 1.0} for morph in sorted(morphs)]}
+            for pose, morphs in sorted(fresh.items())
+        },
+    }
+    if warnings := _warnings(desk, sides, drawn):
+        report["warnings"] = warnings
+    return geometry.replace(face=regions, whole=whole), report
 
 
 @register(id="layer_seat")

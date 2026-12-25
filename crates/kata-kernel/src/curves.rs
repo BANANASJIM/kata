@@ -151,6 +151,9 @@ pub fn reversals(before: &Mesh, after: &Mesh) -> Vec<(usize, f64)> {
         .collect()
 }
 
+/// Share of a triangle's own size below which its area stops answering to a corner.
+const YIELD: f64 = 0.05;
+
 // Each step is the least-norm correction of the linearized constraint.
 // Conflicting constraints may remain.
 fn area_pass(mesh: &Mesh, shifts: &mut [[f32; 3]], ratio: f32, free: impl Fn(usize) -> bool) -> bool {
@@ -174,8 +177,13 @@ fn area_pass(mesh: &Mesh, shifts: &mut [[f32; 3]], ratio: f32, free: impl Fn(usi
                     *g = DVec3::ZERO;
                 }
             }
-            let den: f64 = gradient.iter().map(|g| g.length_squared()).sum();
-            if den > 0. {
+            let moved: f64 = gradient.iter().map(|g| g.length_squared()).sum();
+            if moved > 0. {
+                // Where the pinned corners fall together the area no longer answers to the free one, and the least step
+                // would be without bounds.
+                let own = [rest[1] - rest[0], rest[2] - rest[1], rest[0] - rest[2]];
+                let size: f64 = own.iter().map(|edge| edge.length_squared()).sum();
+                let den = (YIELD * at).powi(2).mul_add(size, moved);
                 for (id, g) in ids.into_iter().zip(gradient) {
                     shifts[id] = (Vec3::from(shifts[id]) + (g * (deficit / den)).as_vec3()).to_array();
                 }

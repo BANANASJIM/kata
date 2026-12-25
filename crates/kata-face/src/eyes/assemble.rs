@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use glam::{DQuat, DVec3};
+use glam::DVec3;
 use kata_kernel::weights::normalized;
 use kata_model::{Anchor, Column, Mesh, Morph, PartTree};
 
@@ -29,7 +29,7 @@ impl Face<'_> {
         Some((self.0.joints.as_ref()?.get(v)?, self.0.weights.as_ref()?.get(v)?))
     }
 
-    fn follow(&self, patch: &Patch, start: usize, rows: &mut Rows, lash: Option<&Eye<'_>>) {
+    fn follow(&self, patch: &Patch, start: usize, rows: &mut Rows) {
         match &patch.follow {
             Follow::Vertex(ids) => {
                 for (at, id) in ids.iter().enumerate().filter_map(|(at, id)| Some((start + at, (*id)?))) {
@@ -53,7 +53,7 @@ impl Face<'_> {
                         rows.skin[start + at] = normalized(influences);
                     }
                 }
-                for (m, (name, morph)) in self.0.morphs.iter().enumerate() {
+                for (m, (_, morph)) in self.0.morphs.iter().enumerate() {
                     if ids.iter().any(|&id| morph.positions[id] != [0.; 3]) {
                         for (at, basis) in weights.iter().enumerate() {
                             let interpolate = |points: &[[f32; 3]]| -> DVec3 {
@@ -62,12 +62,7 @@ impl Face<'_> {
                                     .map(|(&id, &w)| DVec3::from(points[id].map(f64::from)) * w)
                                     .sum()
                             };
-                            let mut delta = interpolate(&morph.positions);
-                            if let Some(lash) = lash.filter(|_| name.starts_with("eye.")) {
-                                let root = interpolate(&self.0.positions);
-                                delta += lash.lash_sweep(patch.xyz[at] - root, root, delta);
-                            }
-                            rows.offset(m, start + at, delta.as_vec3().to_array());
+                            rows.offset(m, start + at, interpolate(&morph.positions).as_vec3().to_array());
                         }
                     }
                 }
@@ -122,14 +117,6 @@ impl Eye<'_> {
             *row = (self.center + self.scale * tucked - base).as_vec3().to_array();
         }
     }
-
-    fn pitch(&self, p: DVec3) -> f64 {
-        self.support.pitch((p - self.center) / self.scale)
-    }
-
-    fn lash_sweep(&self, offset: DVec3, root: DVec3, delta: DVec3) -> DVec3 {
-        DQuat::from_rotation_x(self.pitch(root) - self.pitch(root + delta)) * offset - offset
-    }
 }
 
 struct Layer<'a> {
@@ -152,7 +139,6 @@ fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>]) -> Result<Mes
     let source = Face(face);
     for Layer { eye, joint, patches } in eyes {
         let side = eye.o.side;
-        let lash = (role == "lashes").then_some(*eye);
         let first = count(indices.len())?;
         if moving && role != "sclera" {
             landmarks.insert(
@@ -170,7 +156,7 @@ fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>]) -> Result<Mes
             uvs.extend(patch.uv.iter().map(|p| p.as_vec2().to_array()));
             indices.extend(patch.triangles.iter().map(|t| t.map(|v| v + base)));
             rows.skin[start..positions.len()].fill(vec![(*joint, 1.)]);
-            source.follow(patch, start, &mut rows, lash);
+            source.follow(patch, start, &mut rows);
             if role == "lid" && !eye.support.moving_white() {
                 for delta in rows.offsets.values_mut() {
                     eye.wall_motion(&patch.xyz, &mut delta[start..positions.len()]);
@@ -178,12 +164,7 @@ fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>]) -> Result<Mes
             }
         }
         let region: Column<u32> = (first..count(indices.len())?).collect();
-        let key = if role == "brow" {
-            format!("brow.{side}")
-        } else {
-            format!("eye.{side}.{role}")
-        };
-        regions.insert(key, region);
+        regions.insert(format!("eye.{side}.{role}"), region);
     }
     let morphs = rows
         .offsets
@@ -244,9 +225,6 @@ pub fn build(
     let mut mesh = part(face, role, moving, &eyes)?;
     if moving {
         super::motion::optics(&mut mesh, role, frames, head);
-    }
-    if role == "brow" {
-        super::brow::poses(&mut mesh, face, frames);
     }
     Ok(mesh)
 }

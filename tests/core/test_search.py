@@ -72,8 +72,10 @@ def test_unknown_words_come_with_near_ones() -> None:
 @pytest.mark.parametrize(
     ("question", "tool"),
     [
-        ("eyelash", "eye_layers"),
-        ("brow", "eye_layers"),
+        ("eyelash", "layer_strip"),
+        ("brow", "layer_strip"),
+        ("makeup", "layer_strip"),
+        ("smile", "eye_gaze"),
         ("teeth", "surface_loft"),
         ("viseme", "morph"),
         ("morph from two shapes", "morph"),

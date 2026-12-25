@@ -47,14 +47,14 @@ def _check_pose(name: str, pose: Mapping[str, Any]) -> None:
 
 
 def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
-    morphs: dict[tuple[str, str], float] = defaultdict(float)
+    morphs: dict[tuple[str | None, str], float] = defaultdict(float)
     rotations: dict[str, Any] = defaultdict(lambda: np.zeros(3))
     for name, weight in weights.items():
         pose = poses[name]
         _check_finite(name, "mix weight", weight)
         _check_pose(name, pose)
         for bind in pose["morphs"]:
-            morphs[bind["slot"], bind["morph"]] += weight * bind["weight"]
+            morphs[bind.get("slot"), bind["morph"]] += weight * bind["weight"]
         for joint, turn in pose["joints"].items():
             degrees = turn["degrees"] * weight
             if degrees == 0:
@@ -70,7 +70,8 @@ def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
         degrees = float(np.linalg.norm(vector))
         if degrees:
             joints[joint] = {"axis": (vector / degrees).tolist(), "degrees": degrees}
-    return {"morphs": [{"slot": s, "morph": m, "weight": w} for (s, m), w in morphs.items()], "joints": joints}
+    binds = [({} if s is None else {"slot": s}) | {"morph": m, "weight": w} for (s, m), w in morphs.items()]
+    return {"morphs": binds, "joints": joints}
 
 
 @register(id="expression_mix")
@@ -80,8 +81,9 @@ def expression_mix(
     """Name expressions, such as happy or angry, and mix them from morphs, joint turns and other expressions.
 
     Replace named poses with binds, then expand weighted recipes in dependency order.
-    Binds contain morphs (slot, morph, weight) and optional joints (axis, degrees).
-    The `slot` identifies the geometry targeted by the expression, matching `rig_pose` morphs.
+    Binds contain morphs (morph, weight, optional slot) and optional joints (axis, degrees).
+    A bind without a `slot` moves every geometry that has the morph, so parts whose morphs share a name move together.
+    One with a `slot` moves that geometry alone, as `rig_pose` morphs do.
     Joint contributions add as rotation vectors.
 
     >>> poses, report = expression_mix(binds={"rest":{"morphs":[]}},mixes={"soft":{"rest":0.5}})
@@ -109,9 +111,12 @@ def expression_mix(
 def _motion(parts: Mapping[str, Geometry], pose: Mapping[str, Any]) -> tuple[dict[str, float], dict[str, Any]]:
     deltas: dict[str, Any] = {}
     for bind in pose["morphs"]:
-        slot = bind["slot"]
-        delta = parts[slot].point[packing.MORPH + bind["morph"]]
-        deltas[slot] = deltas.get(slot, 0) + delta * bind["weight"]
+        column = packing.MORPH + bind["morph"]
+        slots = [bind["slot"]] if "slot" in bind else [slot for slot, g in parts.items() if column in g.point]
+        if not slots:
+            raise KeyError(column)
+        for slot in slots:
+            deltas[slot] = deltas.get(slot, 0) + parts[slot].point[column] * bind["weight"]
     moved = {}
     turns = {}
     for slot, delta in deltas.items():

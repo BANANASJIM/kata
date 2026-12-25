@@ -1,43 +1,49 @@
 use glam::DVec3;
-use kata_lib::subd::{
-    TOLERANCE_M,
-    curve::{self, Curve},
-};
-use kata_model::Mesh;
-use serde_json::{Value, json};
+use kata_lib::subd::curve::Curve;
+use kata_model::{Anchor, Mesh};
 
 use super::{frame::Eye, opening::Opening};
-use crate::{Error, input};
 
-fn arc(points: impl Iterator<Item = (String, DVec3)>) -> Curve {
-    let mut order = Vec::new();
-    let mut controls = std::collections::BTreeMap::new();
-    for (name, p) in points {
-        controls.insert(name.clone(), p.to_array());
-        order.push(name);
-    }
+/// A smooth line through points in order.
+pub(super) fn arc(points: &[DVec3]) -> Curve {
+    let order: Vec<_> = (0..points.len()).map(|i| i.to_string()).collect();
     Curve {
+        controls: order.iter().cloned().zip(points.iter().map(DVec3::to_array)).collect(),
         order,
-        controls,
         closed: false,
         linear: false,
         tangents: None,
     }
 }
 
-#[must_use]
-pub fn describe(face: &Mesh, openings: &[Opening]) -> Value {
-    let keys = face.point_keys();
-    let mut arcs = json!({});
-    for o in openings {
-        for (edge, ids) in [("upper", &o.upper), ("lower", &o.lower)] {
-            let path = arc(ids
-                .iter()
-                .map(|&v| (keys[v].to_string(), DVec3::from(face.positions[v].map(f64::from)))));
-            arcs[format!("eye.{}.{edge}", o.side)] = json!(path);
+/// Name both lid edges on the face, inner to outer: `eye.L.upper.00`, `eye.L.upper.01` and so on.
+pub fn name(face: &mut Mesh, openings: &[Opening]) {
+    let mut first = std::collections::HashMap::new();
+    for (face, tri) in (0..).zip(face.indices.iter()) {
+        for (corner, &v) in tri.iter().enumerate() {
+            first.entry(v as usize).or_insert((face, corner));
         }
     }
-    arcs
+    for o in openings {
+        for (edge, ids) in [("upper", &o.upper), ("lower", &o.lower)] {
+            let stem = format!("eye.{}.{edge}.", o.side);
+            let numbered = |key: &str| {
+                key.strip_prefix(&stem)
+                    .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+            };
+            face.landmarks.retain(|key, _| !numbered(key));
+            for (i, v) in ids.iter().enumerate() {
+                let (face_row, corner) = first[v];
+                let mut barycentric = [0.; 3];
+                barycentric[corner] = 1.;
+                let anchor = Anchor {
+                    face: face_row,
+                    barycentric,
+                };
+                face.landmarks.insert(format!("{stem}{i:02}"), anchor);
+            }
+        }
+    }
 }
 
 pub fn identify(wall: &mut Mesh, face: &Mesh, openings: &[Opening]) {
@@ -64,7 +70,7 @@ pub fn identify(wall: &mut Mesh, face: &Mesh, openings: &[Opening]) {
 
 impl Eye<'_> {
     pub(super) fn basis(&self, ids: &[usize], u: &[f64]) -> Vec<Vec<f64>> {
-        let curve = arc(ids.iter().map(|&v| (v.to_string(), self.xyz[v])));
+        let curve = arc(&ids.iter().map(|&v| self.xyz[v]).collect::<Vec<_>>());
         let path = curve.path().expect("distinct vertices on a lid arc");
         u.iter()
             .map(|&t| {
@@ -75,37 +81,5 @@ impl Eye<'_> {
                 row
             })
             .collect()
-    }
-
-    pub(super) fn fitted(&self, ids: &[usize], upper: bool) -> Result<Vec<DVec3>, Error> {
-        let d = self.d;
-        let mut points: Vec<_> = ids.iter().map(|&v| self.xyz[v]).collect();
-        let t = curve::chord(&points.iter().map(DVec3::to_array).collect::<Vec<_>>(), false).map_err(input)?;
-        if let Some(contour) = &d.contour {
-            let trace = if upper { &contour.upper } else { &contour.lower };
-            let curve = arc(trace
-                .iter()
-                .enumerate()
-                .map(|(i, &[x, y])| (i.to_string(), DVec3::new(x, y, 0.))));
-            let path = curve.path().map_err(input)?;
-            let table = path.arc(TOLERANCE_M / self.o.width).map_err(input)?;
-            let inner = points[0].z - d.socket_depth;
-            let depth = contour.recess.as_ref().map(|r| if upper { &r.upper } else { &r.lower });
-            for (p, &s) in points.iter_mut().zip(&t) {
-                // The front arc owns correspondence. Changing depth must not slide a control in XY.
-                let u = table.parameter(s * table.length()).map_err(input)?;
-                let q = path.point(u);
-                p.x = q.x;
-                p.y = q.y;
-                if let Some(z) = depth {
-                    p.z = inner - path.row(u).iter().map(|&(i, weight)| z[i] * weight).sum::<f64>();
-                }
-            }
-            if depth.is_some() {
-                return Ok(points);
-            }
-        }
-        self.support.fit_rim(&mut points, d, self.o, upper, &t)?;
-        Ok(points)
     }
 }

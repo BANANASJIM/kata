@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, source
+from kata.algorithms import connect, rig, skin, source
 from kata.algorithms.expression import expression_bind, expression_check, expression_mix
 
 BIND = {"slot": "face", "morph": "expression.up", "weight": 1.0}
@@ -127,3 +127,26 @@ def test_mix_rejects_non_finite_weights_and_degrees(bad: float) -> None:
         expression_mix(binds={"turn": turn(0.0)}, mixes={"soft": {"turn": bad}})
     with pytest.raises(ValueError, match=r"morph expression\.up weight"):
         expression_mix(binds={"up": {"morphs": [{**BIND, "weight": bad}]}})
+
+
+def test_a_bind_without_a_slot_moves_every_part_that_has_the_morph() -> None:
+    face = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
+        point={"morph/wide": np.ones((3, 3))}
+    )
+    parts = {"head": face, "lash": face, "ear": face.replace(point={"morph/wide": None})}
+    poses, _ = expression_mix(
+        binds={"wide": {"morphs": [{"morph": "wide", "weight": 1.0}]}}, mixes={"half": {"wide": 0.5}}
+    )
+    assert poses.value["half"]["morphs"] == ({"morph": "wide", "weight": 0.5},)
+    checked = expression_check(parts, poses, standard={"controls": {"eye": ["wide"]}})
+    assert checked["moved_m"]["wide"].keys() == {"head", "lash"}
+    root = rig.append_chains(chains=[[("root", [0, 0, 0])]])
+    still = skin.pose_skin(
+        face,
+        root,
+        pose=kata.Data({"morphs": [{"slot": "head", "morph": "wide", "weight": 1.0}]}),
+        part="lash",
+    )
+    moved = skin.pose_skin(face, root, pose=kata.Data({"morphs": [{"morph": "wide", "weight": 1.0}]}), part="lash")
+    np.testing.assert_allclose(still.point["position"], face.point["position"])
+    np.testing.assert_allclose(moved.point["position"], face.point["position"] + 1)

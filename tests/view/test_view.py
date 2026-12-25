@@ -1935,3 +1935,9 @@ def test_a_closed_part_that_turns_inward_is_named_whatever_its_normals_say() -> 
     tunnel, _ = mesh.extract_faces(inside, faces=[f for f in inside.face["id"].tolist() if f not in {0, 1}])
     assert told(tunnel) == []
     assert told(mesh.flip_faces(inside)[0]) == []
+
+
+def test_render_refuses_a_value_still_paired_with_its_report() -> None:
+    g = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(TypeError, match=r"'face' holds a pair.*first item"):
+        kata.render({"face": (g, {"warnings": []})})

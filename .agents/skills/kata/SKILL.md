@@ -41,6 +41,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Grow a cavity, a hem or a finger from an opening | `topology.roll_in(cage, vertices='mouth_slit', rings=[('lip_back', curve), ...], close=True)` |
 | Keep a shape as a morph and look at it | pull or pose the cage in a slot of its own -> `shape.morph(cage, **{'mouth.aa': shape})` -> `surface.subd_evaluate` -> `kata.render(character, look={'morphs': {'mouth.aa': 1.0}})` |
 | Take points off a reference | `pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres of the grid -> `surface.curve_trace` |
+| Give a head eyes | `face.eye_rig(head)` -> `face.eye_layers` with its `face` and `skeleton` -> `layer.layer_strip` for lashes on `eye.L.upper`, crease and brow -> `face.eye_gaze(skeleton, expressions, blink=0.5)` -> `rig.pose_skeleton` -> `skin.pose_skin` on every part, whose morphs share names |
 | See how far in or out of a reference | `skin.closest_points(ref, geometry.point['position'])['signed_distance']` as a point column -> `look={'shader': 'attribute', 'attribute': name, 'colormap': 'diverging', 'range': [-0.002, 0.002]}` |
 | Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` (both show the form itself; add `'normals': 'stored'` to inspect the stored normals) |
 | Inspect signed curvature heatmap | `surface.curvature` -> `kata.render(character, look={'shader': 'attribute', 'attribute': 'mean_curvature', 'colormap': 'diverging', 'range': [-v, v]})` |
@@ -69,7 +70,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `kata.read_image` | `read_image(path: 'str \| Path', *, colorspace: 'ImageColorspace' = 'srgb') -> 'Image'` | Read an image file (8-bit/16-bit PNG, JPEG, BMP, or TGA) into an `Image` value. |
 | `kata.write_image` | `write_image(image: 'Image', path: 'str \| Path') -> 'None'` | Write an `Image` value to `.png` (8-bit or 16-bit, 1-4 channels) or `.jpg`/`.jpeg` (8-bit, 1 or 3 channels). |
 | `kata.io.external.read` | `read(file: 'str \| Path', *, mmd_unit_meters: 'float \| None' = None) -> 'tuple[dict[str, Value], dict[str, list[str]]]'` | Read an external file (OpenUSD, glTF/GLB, VRM, FBX, PMX) into `{name: Value}` and a loss report. |
-| `kata.algorithm.register` | `register(*, id: 'str', version: 'int' = 1, live: 'tuple[str, ...]' = (), parallel: 'bool' = False) -> 'Callable[[F], Algorithm]'` | Register a built-in step algorithm under an id and version. |
+| `kata.algorithm.register` | `register(*, id: 'str', version: 'int' = 1, live: 'tuple[str, ...]' = (), parallel: 'bool' = False, fields: 'Mapping[str, Callable[[], Mapping[str, Any]]] \| None' = None) -> 'Callable[[F], Algorithm]'` | Register a built-in step algorithm under an id and version. |
 | `kata.algorithm.query` | `query(*, id: 'str') -> 'Callable[[F], F]'` | Register a read-only query function so `kata.spec()` discovers it without making it a recipe step. |
 | `kata.algorithm.publish` | `publish(library: 'Library', function: 'Callable[..., Any]', *, id: 'str', live: 'tuple[str, ...]' = (), **about: 'Any') -> 'Algorithm'` | Store the file that defines `function` in the Library as an algorithm asset, and return it. |
 | `kata.Character` | `Character(library: 'asset.Library', recipe: 'Recipe' = <factory>, store: 'Store' = <factory>, receipt: 'receipts.Receipt' = <factory>, upto: 'str \| None' = None) -> None` | Immutable character holding a recipe, store, Library and receipt; every edit returns a new Character. |
@@ -206,14 +207,14 @@ Bake expression controls, compose named poses and audit surface motion. Import v
 
 ### `kata.algorithms.face`
 
-Eye fitting and facial measurements. Import via `from kata.algorithms.face import <fn>`.
+Eyes that blink, look and smile, and facial measurements. Import via `from kata.algorithms.face import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `eye_fit` | query | Normalize inner-to-outer pixel traces and boxes by opening width. A prior produces a fitted design. |
-| `eye_gaze` | step | Turn the eyes by degrees or aim at a world point. Include available lid and yaw controls. |
-| `eye_layers` | step | Build groups or individual roles with configurable tessellation presets (`coarse`, `standard`, `fine`) or counts. |
-| `eye_rig` | step | Fit lids and pivots. Preserve the named L or R rims and report expression binds separately. |
+| `eye_fit` | query | Read an eye off a drawing: lids traced in pixels from the inner to the outer corner, and boxes around its parts. |
+| `eye_gaze` | step | Turn the eyes by degrees or aim at a world point, blink, smile, and take the lids along. |
+| `eye_layers` | step | Build the eye behind the lids of a face from `eye_rig`: iris, pupil, highlight, cornea, white, inner lid, shadow. |
+| `eye_rig` | step | Make the eyelids of a face blink, smile and follow the gaze, and give it joints for the eyes. |
 | `face_measure` | query | Measure an explicit rig, optionally sampling expression closures and iris travel. |
 
 ### `kata.algorithms.garment`
@@ -243,12 +244,12 @@ Anime hair guide construction, closed-section card sweeping, continuous canopy d
 
 ### `kata.algorithms.layer`
 
-Build, seat and transfer motion to surface layers. Import via `from kata.algorithms.layer import <fn>`.
+Draw strokes on a surface, and seat or transfer motion to layers over it. Import via `from kata.algorithms.layer import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `layer_seat` | step | Seat a rigid base region along the outward axis on a driver region. |
-| `layer_strip` | step | Join landmark curves into a UV strip. Each row gives curve, one or per-mark offsets and v. |
+| `layer_strip` | step | Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim. |
 | `layer_transfer` | step | Take skin and morphs from a driver, at stable face anchors or at the nearest points of one of its regions. |
 
 ### `kata.algorithms.mesh`

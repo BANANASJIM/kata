@@ -97,7 +97,7 @@ pub fn append(report: &mut Value, tree: &PartTree, rig: &Rig, pitch: Option<f64>
     let Ok(pair) = openings(face) else {
         return Ok(());
     };
-    let mut data = data()?;
+    let data = data()?;
     let world = tree.skeleton.as_ref().map_or_default(kata_kernel::world_matrices);
     let mut projected = [0.; 2];
     for (o, width) in pair.iter().zip(&mut projected) {
@@ -112,8 +112,7 @@ pub fn append(report: &mut Value, tree: &PartTree, rig: &Rig, pitch: Option<f64>
         *width = span;
     }
     if let Some(angle) = pitch {
-        data.motion.pitch = angle;
-        travel(report, tree, rig, &pair, &data)?;
+        travel(report, tree, rig, &pair, &data, angle)?;
     }
     let [near, far] = projected;
     report["far_near_45"] = json!((near > 0.).then(|| far / near));
@@ -126,6 +125,7 @@ fn travel(
     rig: &Rig,
     pair: &[Opening],
     data: &super::data::Data,
+    angle: f64,
 ) -> Result<(), Error> {
     let neutral = kata_kernel::skinning(tree);
     let mut sources = Vec::new();
@@ -144,14 +144,13 @@ fn travel(
     if sources.is_empty() {
         return Ok(());
     }
-    let angle = data.motion.pitch;
     for (name, turn) in [
         ("left", [angle, 0.]),
         ("right", [-angle, 0.]),
         ("up", [0., angle]),
         ("down", [0., -angle]),
     ] {
-        let pose = super::gaze::gaze(tree, data, turn, 0., None, DVec3::Z)?;
+        let pose = super::gaze::gaze(tree, data, turn)?;
         let posed = kata_kernel::pose(tree, &pose, Some(&tree.mapping)).map_err(input)?;
         let skin = kata_kernel::skinning(&posed);
         let face = (name == "down")

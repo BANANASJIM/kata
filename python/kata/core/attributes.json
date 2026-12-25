@@ -29,6 +29,7 @@
       "morph/*": {"type": "float32", "width": 3, "transfer": "linear"},
       "skin_joint": {"type": "uint16", "transfer": "weights"},
       "skin_weight": {"type": "float32", "transfer": "weights"},
+      "hinge": {"type": "float32", "width": 3, "transfer": "linear"},
       "outline_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal"},
       "outline_width": {"type": "float32", "transfer": "linear"},
       "outline_z": {"type": "float32", "transfer": "linear"},
@@ -71,7 +72,8 @@
       "deliver": {"type": "bool", "transfer": "keep"},
       "soft": {"type": "data", "transfer": "keep"},
       "pattern": {"type": "data", "transfer": "keep"},
-      "smooth_grazing": {"type": "bool", "transfer": "keep"}
+      "smooth_grazing": {"type": "bool", "transfer": "keep"},
+      "eyes": {"type": "data", "transfer": "keep"}
     }
   },
   "skeleton": {

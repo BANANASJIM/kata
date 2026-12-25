@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use glam::{DVec2, DVec3};
 use kata_face::eyes::{
     build::{self, Context, Selection},
-    data, gaze,
+    lids::Lids,
 };
-use kata_model::{Anchor, Mapping, Mesh, MorphBind, PartTree};
+use kata_model::{Anchor, Mesh};
 use serde_json::json;
 
 const COLUMNS: u32 = 48;
@@ -86,79 +86,282 @@ const fn empty_context(skeleton: Option<kata_model::Skeleton>) -> Context {
     }
 }
 
+fn morph<'a>(mesh: &'a Mesh, name: &str) -> &'a [[f32; 3]] {
+    &mesh.morphs.iter().find(|(n, _)| n == name).expect(name).1.positions
+}
+
 #[test]
-fn blink_arc_splits_cleanly_into_independent_left_and_right_morphs() {
-    let face = mask();
-    let design = json!({"anatomy": None::<()>, "blink_arc": 0.05});
-    let (rigged, skeleton, report) = build::rig(face, empty_context(None), &design, &[]).expect("eye rig");
-
-    let names: Vec<&str> = rigged.morphs.iter().map(|(n, _)| n.as_str()).collect();
+fn each_state_is_one_morph_per_eye_and_the_pair_an_expression() {
+    let (rigged, _, found) =
+        build::rig(mask(), empty_context(None), None, None, &Lids::new()).expect("a face is enough");
     assert!(
-        !names.contains(&"eye.blink_arc"),
-        "bilateral eye.blink_arc must not exist"
+        rigged
+            .morphs
+            .iter()
+            .all(|(name, _)| name.rsplit('.').next().is_some_and(|side| side == "L" || side == "R"))
     );
-    assert!(names.contains(&"eye.blink_arc.L"));
-    assert!(names.contains(&"eye.blink_arc.R"));
-
-    let left = &rigged.morphs.iter().find(|(n, _)| n == "eye.blink_arc.L").expect("L").1;
-    let right = &rigged.morphs.iter().find(|(n, _)| n == "eye.blink_arc.R").expect("R").1;
-    let left_active: Vec<usize> = left
-        .positions
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| d.iter().any(|&v| v.abs() > 0.0))
-        .map(|(i, _)| i)
-        .collect();
-    let right_active: Vec<usize> = right
-        .positions
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| d.iter().any(|&v| v.abs() > 0.0))
-        .map(|(i, _)| i)
-        .collect();
-    assert_ne!(left_active.len(), 0);
-    assert_ne!(right_active.len(), 0);
-    // Left and right blink arcs must affect opposite sides of the face.
-    assert!(left_active.iter().all(|&i| rigged.positions[i][0] >= -1e-4));
-    assert!(right_active.iter().all(|&i| rigged.positions[i][0] <= 1e-4));
-
-    // eye.half binds eye.blink plus both unilateral blink_arc targets.
-    let half_binds: Vec<MorphBind> =
-        serde_json::from_value(report["expression_binds"]["eye.half"].clone()).expect("eye.half binds");
-    let half_morphs: Vec<&str> = half_binds.iter().map(|b| b.morph.as_str()).collect();
-    assert_eq!(half_morphs, vec!["eye.blink", "eye.blink_arc.L", "eye.blink_arc.R"]);
-
-    // gaze::gaze drives eye.blink plus both eye.blink_arc.L and eye.blink_arc.R.
-    let expressions: BTreeMap<String, Vec<MorphBind>> =
-        serde_json::from_value(report["expression_binds"].clone()).expect("expression binds");
-    let tree = PartTree {
-        skeleton: Some(skeleton),
-        mapping: Mapping {
-            expressions,
-            ..Mapping::default()
-        },
-        ..PartTree::default()
+    let reached = |name: &str| -> Vec<f32> {
+        morph(&rigged, name)
+            .iter()
+            .zip(rigged.positions.iter())
+            .filter(|(d, _)| d.iter().any(|v| v.abs() > 0.))
+            .map(|(_, p)| p[0])
+            .collect()
     };
-    let eye_data = data::data().expect("eye data");
-    let pose = gaze::gaze(&tree, &eye_data, [0.0, 0.0], 0.5, None, DVec3::Z).expect("gaze");
-    assert_eq!(pose.expressions.get("eye.blink").copied(), Some(0.5));
-    assert_eq!(pose.expressions.get("eye.blink_arc.L").copied(), Some(1.0));
-    assert_eq!(pose.expressions.get("eye.blink_arc.R").copied(), Some(1.0));
-    assert!(!pose.expressions.contains_key("eye.blink_arc"));
+    for state in ["eye.blink", "eye.blink_arc", "eye.smile", "eye.wide"] {
+        let [left, right] = ["L", "R"].map(|side| reached(&format!("{state}.{side}")));
+        assert!(!left.is_empty() && left.iter().all(|&x| x >= -1e-4), "{state}.L");
+        assert!(!right.is_empty() && right.iter().all(|&x| x <= 1e-4), "{state}.R");
+        let both = ["L", "R"].map(|side| (format!("{state}.{side}"), 1.));
+        assert_eq!(found.expressions[state], both);
+    }
+    let half = &found.expressions["eye.half"];
+    assert_eq!(half.iter().map(|(_, w)| *w).collect::<Vec<_>>(), [0.5, 0.5, 1., 1.]);
+}
+
+#[test]
+fn lids_meet_on_the_line_drawn_for_them() {
+    let face = mask();
+    let rim = kata_face::eyes::opening::openings(&face).expect("openings");
+    let at = |v: usize| face.positions[v];
+    let (inner, outer) = (at(rim[0].upper[0]), at(*rim[0].upper.last().expect("a corner")));
+    // Off the corners and slanted, so a lid that kept its corners or closed at a share of the opening would miss it.
+    let y = |x: f32| ((x - inner[0]) / (outer[0] - inner[0])).mul_add(0.002, inner[1] - 0.001);
+    let line = [inner[0], outer[0]].map(|x| vec![f64::from(x), f64::from(y(x))]);
+    let lids: Lids = serde_json::from_value(json!({"eye.blink": line, "eye.smile": null})).expect("lids");
+    let (rigged, _, _) = build::rig(face.clone(), empty_context(None), None, None, &lids).expect("eye rig");
+    assert!(rigged.morphs.iter().all(|(name, _)| !name.starts_with("eye.smile")));
+    for (side, sign) in [(0, 1.), (1, -1.)] {
+        let closed = |v: usize| {
+            let d = morph(&rigged, if side == 0 { "eye.blink.L" } else { "eye.blink.R" })[v];
+            [0, 1, 2].map(|k| rigged.positions[v][k] + d[k])
+        };
+        for lid in [&rim[side].upper, &rim[side].lower] {
+            for &v in lid {
+                let p = closed(v);
+                assert!((p[1] - y(sign * p[0])).abs() < 1e-5, "vertex {v} closes at {p:?}");
+            }
+        }
+        // At any place across, both lids are at one depth.
+        let upper: Vec<_> = rim[side].upper.iter().map(|&v| closed(v)).collect();
+        for p in rim[side].lower.iter().map(|&v| closed(v)) {
+            let depth = upper
+                .windows(2)
+                .find(|pair| (pair[0][0] - p[0]) * (pair[1][0] - p[0]) <= 0.)
+                .map(|pair| pair[0][2] + (pair[1][2] - pair[0][2]) * (p[0] - pair[0][0]) / (pair[1][0] - pair[0][0]))
+                .expect("a stretch of the upper lid over it");
+            // Straight stretches between points as far apart as here differ by this much on their own.
+            assert!(
+                (depth - p[2]).abs() < 2.5e-4,
+                "the lids leave a slit of {} at {p:?}",
+                depth - p[2]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_line_far_from_the_eye_or_backwards_is_refused() {
+    let refused = |lids: serde_json::Value| {
+        let lids: Lids = serde_json::from_value(lids).expect("lids");
+        build::rig(mask(), empty_context(None), None, None, &lids)
+            .err()
+            .expect("refused")
+            .to_string()
+    };
+    assert!(refused(json!({"eye.blink": [[20., 76.], [50., 76.]]})).contains("metres"));
+    let far = refused(json!({"eye.blink": {"upper": [[0.05, 0.01], [0.03, 0.01]]}}));
+    assert!(far.contains("inner corner to the outer"), "{far}");
+}
+
+/// Where a rim vertex of the left eye is in some mix of morphs.
+fn posed(mesh: &Mesh, mix: &[(&str, f32)], v: usize) -> DVec3 {
+    let rest = DVec3::from(mesh.positions[v].map(f64::from));
+    mix.iter().fold(rest, |p, (name, weight)| {
+        p + DVec3::from(morph(mesh, name)[v].map(|d| f64::from(weight * d)))
+    })
+}
+
+fn rigged(face: Mesh, design: &serde_json::Value, lids: &serde_json::Value) -> (Mesh, build::Rigged) {
+    let lids: Lids = serde_json::from_value(lids.clone()).expect("lids");
+    let (mesh, _, found) = build::rig(face, empty_context(None), None, Some(design), &lids).expect("eye rig");
+    (mesh, found)
+}
+
+#[test]
+fn the_lids_turn_about_the_ball_and_stay_out_of_it_on_the_way() {
+    // Both states meet on one line high up, so the lower lid goes far.
+    let line = json!([[0.0235, 0.010], [0.037, 0.016], [0.0525, 0.010]]);
+    // Nothing of the eye comes near the lids, so only the ball decides how far forward they are.
+    let deep = json!({"iris_depth": 0.3, "sclera_depth": 0.35});
+    let (mesh, found) = rigged(mask(), &deep, &json!({"eye.blink": line, "eye.smile": line}));
+    let radius = found.report["design"]["anatomy"]["lid_radius"]
+        .as_f64()
+        .expect("a radius");
+    let hinge = mesh
+        .vertex_column("hinge")
+        .and_then(kata_model::Attribute::as_floats)
+        .expect("hinges");
+    for eye in kata_face::eyes::opening::openings(&mesh).expect("openings") {
+        let center = |v: usize| {
+            let arm: [f32; 3] = hinge[3 * v..3 * v + 3].try_into().expect("three numbers");
+            posed(&mesh, &[], v) + DVec3::from(arm.map(f64::from))
+        };
+        let middle = center(eye.upper[0]);
+        let side = eye.side;
+        let [smile, blink, arc] = ["smile", "blink", "blink_arc"].map(|name| format!("eye.{name}.{side}"));
+        let far = |p: DVec3| (p - middle).length() / eye.width;
+        for v in eye.ring() {
+            assert!(center(v).distance(middle) < 1e-6, "one ball for the whole rim");
+            assert!(center(v).z < posed(&mesh, &[], v).z, "and behind it");
+            for way in [
+                posed(&mesh, &[(&smile, 0.5)], v),
+                posed(&mesh, &[(&blink, 0.5), (&arc, 1.)], v),
+                posed(&mesh, &[(&blink, 1.)], v),
+            ] {
+                assert!(far(way) > radius - 2e-3, "{side} goes through the ball at {way:?}");
+            }
+        }
+        // The smile has to end further forward to pass outside the ball. The blink goes there by its arc.
+        let middle = eye.upper[eye.upper.len() / 2];
+        let [smiled, blinked] = [&smile, &blink].map(|name| posed(&mesh, &[(name, 1.)], middle));
+        assert!(smiled.z > blinked.z + 5e-4, "{smiled:?} {blinked:?}");
+    }
+}
+
+#[test]
+fn lines_for_one_eye_with_depth_and_halfway_are_each_followed() {
+    let face = mask();
+    let rim = kata_face::eyes::opening::openings(&face).expect("openings");
+    let [left, right] = [0, 1].map(|i| {
+        let ends = [rim[i].upper[0], *rim[i].upper.last().expect("a corner")];
+        ends.map(|v| face.positions[v].map(f64::from))
+    });
+    let line = |ends: [[f64; 3]; 2], up: f64| ends.map(|p| vec![p[0], p[1] + up]).to_vec();
+    let deep = left.map(|p| vec![p[0], p[1], p[2] + 0.004]).to_vec();
+    let lids = json!({
+        "eye.blink": line(left, -0.001), "eye.blink.R": line(right, 0.001), "eye.half": line(left, 0.0005), "deep": deep,
+    });
+    let (mesh, found) = rigged(face, &json!({}), &lids);
+    let v = rim[0].upper[rim[0].upper.len() / 2];
+    let w = rim[1].upper[rim[1].upper.len() / 2];
+    let share = (posed(&mesh, &[], v).x - left[0][0]) / (left[1][0] - left[0][0]);
+    let on = |k: usize| share.mul_add(left[1][k] - left[0][k], left[0][k]);
+    assert!((posed(&mesh, &[("eye.blink.L", 1.)], v).y - (on(1) - 0.001)).abs() < 1e-5);
+    assert!((posed(&mesh, &[("eye.blink.R", 1.)], w).y - (on(1) + 0.001)).abs() < 1e-5);
+    let way = posed(&mesh, &[("eye.blink.L", 0.5), ("eye.blink_arc.L", 1.)], v);
+    assert!((way.y - (on(1) + 0.0005)).abs() < 1e-5, "{way:?}");
+    let end = posed(&mesh, &[("deep.L", 1.)], v);
+    assert!((end.z - (on(2) + 0.004)).abs() < 1e-5, "{end:?}");
+    // The report has each the way it was given, and the state is an expression whatever its name.
+    assert!(found.report["lids"]["deep"][0].as_array().is_some_and(|p| p.len() == 3));
+    assert!(
+        found.report["lids"]["eye.blink.R"][0][0]
+            .as_f64()
+            .is_some_and(|x| x < 0.)
+    );
+    assert_eq!(found.expressions["deep"].len(), 2);
+}
+
+#[test]
+fn a_default_state_leaves_the_corners_gently() {
+    let (mesh, _) = rigged(mask(), &json!({}), &json!({}));
+    let eye = &kata_face::eyes::opening::openings(&mesh).expect("openings")[0];
+    let rise = |i: usize| f64::from(morph(&mesh, "eye.wide.L")[eye.upper[i]][1]);
+    let open = |i: usize| f64::from(mesh.positions[eye.upper[i]][1] - mesh.positions[eye.lower[i]][1]);
+    let middle = eye.upper.len() / 2;
+    assert!(rise(0).abs() < 1e-7);
+    assert!(rise(1) / open(1) < 0.8 * rise(middle) / open(middle));
+}
+
+#[test]
+fn the_lids_follow_as_far_as_the_eye_turns() {
+    let up = |degrees: f64, anatomy: &serde_json::Value| {
+        let mut design = json!({"turn_deg": degrees});
+        if anatomy.is_null() {
+            design["anatomy"] = json!(null);
+        }
+        let (mesh, _) = rigged(mask(), &design, &json!({}));
+        let eye = &kata_face::eyes::opening::openings(&mesh).expect("openings")[0];
+        f64::from(morph(&mesh, "eye.look_up.L")[eye.upper[eye.upper.len() / 2]][1])
+    };
+    // Over a white that stays, and with one that turns.
+    for anatomy in [json!({}), json!(null)] {
+        let share = up(5., &anatomy) / up(15., &anatomy);
+        let turned = 5f64.to_radians().sin() / 15f64.to_radians().sin();
+        assert!((share - turned).abs() < 0.02, "{share}");
+    }
+}
+
+#[test]
+fn lids_that_meet_over_a_forward_iris_make_room_for_it() {
+    let far = json!({"iris_depth": 0.0, "turn_deg": 25, "anatomy": {"pivot": [0., 0., -0.6]}});
+    let (_, found) = rigged(mask(), &far, &json!({}));
+    let effects = found.report["readings"]["effects"].as_array().expect("effects");
+    assert!(
+        effects
+            .iter()
+            .any(|e| e["name"] == "eye.smile.L lid clearance adjustment"),
+        "{effects:?}"
+    );
+    // What is left shows, for the blink as for the other states.
+    let warnings = found.report["warnings"].to_string();
+    assert!(warnings.contains("through the skin at eye.blink"), "{warnings}");
+}
+
+#[test]
+fn what_the_rig_made_is_made_again_and_what_the_face_brought_stays() {
+    let lids: Lids =
+        serde_json::from_value(json!({"eye.sad": null, "eye.blink": [[0.024, 0.006], [0.053, 0.008]]})).expect("lids");
+    let mut face = mask();
+    let count = face.positions.len();
+    face.morphs.push((
+        "eye.wide.L".into(),
+        kata_model::Morph {
+            positions: vec![[0., 0.001, 0.]; count].into(),
+            normals: None,
+        },
+    ));
+    let (once, skeleton, found) = build::rig(face, empty_context(None), None, None, &lids).expect("eye rig");
+    assert!(
+        morph(&once, "eye.wide.L")
+            .iter()
+            .all(|d| d[1].to_bits() == 0.001f32.to_bits())
+    );
+    assert!(found.report["warnings"].to_string().contains("eye.wide.L"));
+    let rest: Lids =
+        serde_json::from_value(json!({"rest": {"upper": [[0.0235, 0.0085], [0.037, 0.021], [0.053, 0.0085]]}}))
+            .expect("lids");
+    let (twice, _, _) = build::rig(once, empty_context(Some(skeleton)), Some(found.known), None, &rest).expect("again");
+    assert!(
+        twice.morphs.iter().all(|(name, _)| !name.starts_with("eye.sad")),
+        "left out for good"
+    );
+    let eye = &kata_face::eyes::opening::openings(&twice).expect("openings")[0];
+    // Made for the lids as they were, the blink would miss its line by what they moved.
+    for v in eye.ring() {
+        let p = posed(&twice, &[("eye.blink.L", 1.)], v);
+        let y = ((p.x - 0.024) / (0.053 - 0.024)).mul_add(0.002, 0.006);
+        assert!((p.y - y).abs() < 1e-5, "{p:?}");
+    }
 }
 
 #[test]
 fn eye_layers_tessellation_presets_and_overrides_control_triangle_budget() {
     let face = mask();
-    let design = json!({
-        "anatomy": None::<()>,
-        "brow": {"height": 0.5, "width": 1.0, "thickness": 0.06, "arch": 0.08, "tilt": 0.04}
-    });
-    let (rigged, skeleton, _) = build::rig(face, empty_context(None), &design, &[]).expect("eye rig");
+    let design = json!({"anatomy": None::<()>});
+    let (rigged, skeleton, found) =
+        build::rig(face, empty_context(None), None, Some(&design), &Lids::new()).expect("eye rig");
 
     let build_with = |tessellation: serde_json::Value| {
         let selection: Selection = serde_json::from_value(json!({"tessellation": tessellation})).expect("selection");
-        build::layers(&rigged, empty_context(Some(skeleton.clone())), &design, selection)
+        build::layers(
+            &rigged,
+            empty_context(Some(skeleton.clone())),
+            &found.known,
+            None,
+            selection,
+        )
     };
 
     let (_default_parts, default_report) = build_with(json!(null)).expect("default");
@@ -185,8 +388,8 @@ fn eye_layers_tessellation_presets_and_overrides_control_triangle_budget() {
     let fine_total = count_tris(&fine_parts, false);
 
     assert!(
-        (400..=1200).contains(&coarse_non_lid),
-        "coarse preset non-lid eye roles should stay in ~500-1200 tri budget, got {coarse_non_lid}"
+        (300..=600).contains(&coarse_non_lid),
+        "coarse preset non-lid eye roles should stay light, got {coarse_non_lid}"
     );
     assert!(
         coarse_optics_sclera <= 500,
@@ -194,7 +397,7 @@ fn eye_layers_tessellation_presets_and_overrides_control_triangle_budget() {
     );
     assert!(coarse_non_lid < standard_total && standard_total < fine_total);
     assert!(
-        fine_total > 20_000,
+        fine_total > 15_000,
         "fine preset should preserve high-res detail, got {fine_total}"
     );
 
@@ -211,10 +414,6 @@ fn eye_layers_tessellation_presets_and_overrides_control_triangle_budget() {
     assert!(build_with(json!({"iris": [1000, 12]})).is_err());
     assert!(build_with(json!({"iris": [16, 100]})).is_err());
     assert!(build_with(json!({"socket_rows": 500})).is_err());
-    assert!(build_with(json!({"ribbon_samples": 3})).is_err());
-    assert!(build_with(json!({"ribbon_samples": 1000})).is_err());
-    assert!(build_with(json!({"wing_steps": 100})).is_err());
-    assert!(build_with(json!({"brow_samples": 500})).is_err());
     assert!(build_with(json!({"unknown_key": 8})).is_err());
 }
 
@@ -227,12 +426,20 @@ fn eye_layers_clearance_and_iris_center_are_invariant_across_tessellation_preset
         "iris_depth": 0.07,
         "lid_depth": 0.012
     });
-    let (rigged, skeleton, _) = build::rig(face, empty_context(None), &design, &[]).expect("anatomy eye rig");
+    let (rigged, skeleton, found) =
+        build::rig(face, empty_context(None), None, Some(&design), &Lids::new()).expect("anatomy eye rig");
 
     let build_iris = |preset: &str| {
         let selection: Selection =
             serde_json::from_value(json!({"roles": ["iris", "sclera"], "tessellation": preset})).expect("selection");
-        build::layers(&rigged, empty_context(Some(skeleton.clone())), &design, selection).expect("layers")
+        build::layers(
+            &rigged,
+            empty_context(Some(skeleton.clone())),
+            &found.known,
+            None,
+            selection,
+        )
+        .expect("layers")
     };
 
     let (coarse, _) = build_iris("coarse");

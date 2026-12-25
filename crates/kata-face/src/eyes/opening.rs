@@ -1,3 +1,4 @@
+use glam::DVec3;
 use kata_lib::mesh::boundary_loops;
 use kata_model::Mesh;
 
@@ -17,6 +18,13 @@ pub struct Opening {
 }
 
 impl Opening {
+    /// The middle of the box around the opening.
+    #[must_use]
+    pub fn middle(&self, face: &Mesh) -> DVec3 {
+        let [low, high] = kata_model::bounds(self.ring().iter().map(|&v| face.positions[v]));
+        DVec3::from(low.map(f64::from)).midpoint(DVec3::from(high.map(f64::from)))
+    }
+
     #[must_use]
     pub fn ring(&self) -> Vec<usize> {
         let inner = &self.lower[1..self.lower.len() - 1];
@@ -109,11 +117,7 @@ pub fn openings(face: &Mesh) -> Result<Vec<Opening>, Error> {
             })
         })
         .collect::<Result<_, Error>>()?;
-    let center = |o: &Opening| {
-        let [low, high] = kata_model::bounds(o.ring().iter().map(|&v| face.positions[v]));
-        f64::midpoint(f64::from(low[0]), f64::from(high[0]))
-    };
-    let spacing = center(&openings[0]) - center(&openings[1]);
+    let spacing = openings[0].middle(face).x - openings[1].middle(face).x;
     if spacing <= 0. {
         return Err(input("expected eye.L on the positive-X side of eye.R"));
     }

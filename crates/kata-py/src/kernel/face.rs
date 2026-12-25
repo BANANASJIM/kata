@@ -1,6 +1,9 @@
 use super::super::Skeleton;
-use super::{Geometry, Part, Parts, anatomy::meshes, from_python, input, to_python};
-use kata_face::{eyes::build, review};
+use super::{Geometry, Part, Parts, anatomy::meshes, from_python, from_python_opt, input, to_python};
+use kata_face::{
+    eyes::{build, data},
+    review,
+};
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
 
@@ -12,31 +15,51 @@ fn context(skeleton: Option<&Skeleton>, supports: Parts, joints: BTreeMap<String
     })
 }
 
+/// The face, its skeleton, the expressions, the report and what the face remembers of its eyes.
+type Rigged<'py> = (Part, Skeleton, Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>);
+
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_eye_rig<'py>(
     py: Python<'py>,
     face: Geometry,
     skeleton: Option<&Skeleton>,
-    design: &Bound<'py, PyAny>,
-    keep_rims: Vec<String>,
+    known: Option<&Bound<'py, PyAny>>,
+    design: Option<&Bound<'py, PyAny>>,
+    lids: &Bound<'py, PyAny>,
     joints: BTreeMap<String, String>,
     supports: Parts,
-) -> PyResult<(Part, Skeleton, Bound<'py, PyAny>)> {
-    let (mesh, rig, report) = build::rig(
+) -> PyResult<Rigged<'py>> {
+    let (mesh, rig, found) = build::rig(
         face.0,
         context(skeleton, supports, joints)?,
-        &from_python(design, "design")?,
-        &keep_rims,
+        from_python_opt(known, "eyes")?,
+        from_python_opt(design, "design")?.as_ref(),
+        &from_python(lids, "lids")?,
     )
     .map_err(input)?;
-    Ok((Part(mesh), Skeleton::from_model(rig), to_python(py, &report)?))
+    Ok((
+        Part(mesh),
+        Skeleton::from_model(rig),
+        to_python(py, &found.expressions)?,
+        to_python(py, &found.report)?,
+        to_python(py, &found.known)?,
+    ))
 }
+/// Every key of the eye design with its default, unit and meaning.
 #[pyfunction]
+pub(super) fn kernel_eye_design(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    to_python(py, &data::data().map_err(input)?.design)
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_eye_layers<'py>(
     py: Python<'py>,
     face: Geometry,
     skeleton: &Skeleton,
-    design: &Bound<'py, PyAny>,
+    known: &Bound<'py, PyAny>,
+    design: Option<&Bound<'py, PyAny>>,
     selection: &Bound<'py, PyAny>,
     joints: BTreeMap<String, String>,
     supports: Parts,
@@ -44,7 +67,8 @@ pub(super) fn kernel_eye_layers<'py>(
     let (parts, report) = build::layers(
         &face.0,
         context(Some(skeleton), supports, joints)?,
-        &from_python(design, "design")?,
+        &from_python(known, "eyes")?,
+        from_python_opt(design, "design")?.as_ref(),
         from_python(selection, "selection")?,
     )
     .map_err(input)?;

@@ -197,6 +197,8 @@ def test_built_in_morphs_are_registered() -> None:
     protocol = _load(PROTOCOL_JSON)
     internal = protocol["internal_morphs"]
     names = {name for group in protocol["expressions"]["controls"].values() for name in group} | set(internal["names"])
+    # A control for a pair may come as a morph for each side.
+    names |= {f"{name}.{side}" for name in names for side in protocol["skeleton"]["sides"]}
     prefixes = tuple(f"{prefix}." for prefix in internal["prefixes"])
 
     head = face_mask()
@@ -205,13 +207,13 @@ def test_built_in_morphs_are_registered() -> None:
     parts = []
     for design in (EYES, moving_white):
         rigged, _ = face.eye_rig(head, design=design)
-        layers, _ = face.eye_layers(**rigged, design=design)
+        layers, _ = face.eye_layers(rigged["face"], rigged["skeleton"], design=design)
         parts += [rigged["face"], *layers.values()]
-    lift = {"basis": {"eye.blink": 0.5}}
+    lift = {"basis": {"eye.blink.L": 0.5}}
     parts.append(expression.expression_bind(rigged["face"], iterations=1, controls={"lift": lift})[0])
 
     emitted = {name.removeprefix(packing.MORPH) for g in parts for name in g.point if name.startswith(packing.MORPH)}
-    assert {"eye.blink_arc.L", "eye.lower_lift.L", "eye.yaw_sin.L", "retract.L"} <= emitted
+    assert {"eye.blink_arc.L", "eye.look_up.L", "eye.yaw_sin.L", "retract.L"} <= emitted
     assert "expression.lift" in emitted
     unregistered = {name for name in emitted if name not in names and not name.startswith(prefixes)}
     assert not unregistered, "register these in assets/protocol.json as controls or internal_morphs"

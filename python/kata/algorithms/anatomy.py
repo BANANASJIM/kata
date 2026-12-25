@@ -40,11 +40,13 @@ def anatomy(
     no target head; targets:
     """
     surfaces = {path.removeprefix("part/"): g for path, g in parts.items()}
+    meshes = {path: packing.marked_mesh(g) for path, g in surfaces.items()}
+    morphs = {path: mesh["morphs"] for path, mesh in meshes.items()}
     report = native.anatomy_extract(
-        {path: packing.marked_mesh(g) for path, g in surfaces.items()},
+        meshes,
         standard,
         target,
-        packing.morph_bindings(expressions.value) if expressions else {},
+        packing.morph_bindings(expressions.value, morphs) if expressions else {},
         hints or {},
     )
     grouped: dict[str, list[dict[str, Any]]] = {}
