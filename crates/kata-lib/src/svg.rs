@@ -1,5 +1,22 @@
-//! Deterministic CPU SVG rasterization via `resvg` (no system fonts).
+//! Deterministic CPU SVG rasterization via `resvg`. All text is in one bundled font of printable ASCII, so that a
+//! picture is the same on every machine.
+use std::sync::{Arc, LazyLock};
+
 use resvg::{tiny_skia, usvg};
+
+const FONT: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSansMono-Bold.ttf");
+
+static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
+    let mut fonts = usvg::fontdb::Database::new();
+    fonts.load_font_data(FONT.to_vec());
+    let family = fonts.faces().next().expect("the bundled font has a face").families[0]
+        .0
+        .clone();
+    fonts.set_sans_serif_family(&family);
+    fonts.set_serif_family(&family);
+    fonts.set_monospace_family(&family);
+    Arc::new(fonts)
+});
 
 #[allow(clippy::cast_possible_truncation)]
 fn axis_scale(target: u32, source: f32) -> f32 {
@@ -11,13 +28,35 @@ fn unpremultiply(channel: u8, alpha: u8) -> u8 {
     u8::try_from(scaled.min(255)).unwrap_or(u8::MAX)
 }
 
+/// The first character of any text that the font has no glyph for, which would be left out in silence.
+fn undrawable(group: &usvg::Group) -> Option<char> {
+    group.children().iter().find_map(|node| match node {
+        usvg::Node::Group(group) => undrawable(group),
+        usvg::Node::Text(text) => text
+            .chunks()
+            .iter()
+            .flat_map(|chunk| chunk.text().chars())
+            .find(|&c| !c.is_ascii() && !c.is_whitespace()),
+        _ => None,
+    })
+}
+
 /// Rasterize an SVG document into straight-alpha RGBA8 pixels `(height * width * 4)`.
 pub fn raster_svg(svg: &str, width: u32, height: u32, background: Option<[u8; 4]>) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 {
         return Err("width and height must be positive".to_owned());
     }
-    let options = usvg::Options::default();
+    let options = usvg::Options {
+        fontdb: Arc::clone(&FONTS),
+        font_family: "monospace".to_owned(),
+        ..usvg::Options::default()
+    };
     let tree = usvg::Tree::from_str(svg, &options).map_err(|err| format!("svg parse error: {err}"))?;
+    if let Some(missing) = undrawable(tree.root()) {
+        return Err(format!(
+            "svg text has {missing:?}, which the bundled font of printable ASCII lacks; draw it as a path"
+        ));
+    }
     let size = tree.size();
     if !size.width().is_finite() || !size.height().is_finite() || size.width() <= 0.0 || size.height() <= 0.0 {
         return Err("svg has non-positive dimensions".to_owned());
@@ -87,9 +126,26 @@ mod tests {
     }
 
     #[test]
+    fn raster_draws_text_in_the_bundled_font_whatever_family_is_asked() {
+        let ink = |family: &str| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><text x="2" y="16"{family}>42</text></svg>"#
+            );
+            raster_svg(&svg, 40, 20, None).expect("valid svg")
+        };
+        let plain = ink("");
+        assert!(plain.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 128).count() > 20);
+        assert_eq!(plain, ink(r#" font-family="monospace""#));
+        assert_eq!(plain, ink(r#" font-family="No Such Font, sans-serif""#));
+    }
+
+    #[test]
     fn raster_rejects_bad_inputs() {
         assert!(raster_svg(RECT_SVG, 0, 4, None).is_err());
         assert!(raster_svg(RECT_SVG, 4, 0, None).is_err());
         assert!(raster_svg("<not-svg", 4, 4, None).is_err());
+        let text = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><g><text>A&#233;</text></g></svg>"#;
+        let missing = raster_svg(text, 9, 9, None).expect_err("no glyph");
+        assert!(missing.contains('\u{e9}'), "{missing}");
     }
 }

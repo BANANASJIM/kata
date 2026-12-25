@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 use kata_model::{Attribute, ColorSpace, Column, Mesh};
 use kata_view::{
-    Backend, Error as ViewError, Frames, LightingChoice, Normals, Options, OutlineScale, Output, PartInput, Present,
-    Recipe, SceneInput, ShadingChoice, Shadows, TextureData, png_rgba,
+    Backend, CullFace, Error as ViewError, Frames, LightingChoice, Normals, Options, OutlineScale, Output, PartInput,
+    Present, Recipe, SceneInput, ShadingChoice, Shadows, TextureData, png_rgba,
 };
 use numpy::PyReadonlyArrayDyn;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -21,6 +21,7 @@ use super::{from_python_opt, input};
 struct Look {
     only: Option<Vec<String>>,
     hide: Vec<String>,
+    cull: Option<CullFace>,
     shader: Option<ShadingChoice>,
     normals: Option<Normals>,
     lighting: Option<LightingChoice>,
@@ -49,6 +50,8 @@ struct EffectiveLook<'a> {
     only: Option<&'a [String]>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     hide: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cull: Option<CullFace>,
     #[serde(skip_serializing_if = "Option::is_none")]
     outline: Option<OutlineScale>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -296,6 +299,7 @@ fn pack_output<'py>(
         backend: options.backend,
         only: recipe.only.as_deref(),
         hide: &recipe.hide,
+        cull: recipe.cull,
         outline: recipe.outline,
         present: recipe.present,
         frames,
@@ -366,6 +370,7 @@ pub(super) fn kernel_render<'py>(
     let recipe = Recipe {
         hide: look.hide,
         only: look.only,
+        cull: look.cull,
         shading: look.shader,
         normals: look.normals,
         lighting: look.lighting,

@@ -37,6 +37,40 @@ def test_projection_and_transfer_keep_original_triangle_numbers() -> None:
     np.testing.assert_allclose(transferred.point["skin_weight"][:, 0], 1)
 
 
+def test_closest_points_tell_the_sides_of_an_open_surface() -> None:
+    # A ridge of two walls, whose points along the ridge are double, as at a texture seam.
+    ridge = Geometry.polygons(
+        [[-1, 0, -1], [0, 0, 0], [0, 2, 0], [-1, 2, -1], [0, 0, 0], [1, 0, -1], [1, 2, -1], [0, 2, 0]],
+        [[0, 1, 2, 3], [4, 5, 6, 7]],
+        4,
+    )
+    points = np.array([[0, 1, 0.5], [0, 1, -0.5], [0.5, 1, 0.5], [2, 1, -2], [0, 3, 0.5]])
+    found = skin.closest_points(ridge, points)
+    np.testing.assert_allclose(
+        found["signed_distance"], [0.5, -np.sqrt(0.125), np.sqrt(0.5), np.nan, np.nan], atol=1e-6
+    )
+    np.testing.assert_allclose(found["distance"][3:], [np.sqrt(2), np.sqrt(1.25)], atol=1e-6)
+
+
+def test_faces_on_one_another_that_face_both_ways_have_no_side() -> None:
+    at = [[x, y, 0.1 * x * y] for y in range(4) for x in range(4)]
+    quads = np.array([[i, i + 1, i + 5, i + 4] for i in (0, 1, 2, 4, 5, 6, 8, 9, 10)])
+    points = np.array([[1.4, 1.6, 1.0], [2.3, 2.6, -1.0], [9, 1, 0]])
+
+    def sides(faces: Any, size: int = 4) -> Any:  # noqa: ANN401
+        found = skin.closest_points(Geometry.polygons(at, faces, size), points)
+        return np.sign(found["signed_distance"])
+
+    triangles = quads[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3)
+    for faces, size in ((quads, 4), (triangles, 3)):
+        np.testing.assert_array_equal(sides(faces, size), [1, -1, np.nan])
+        # The same faces twice are one surface, and with the back of each the two sides are alike.
+        np.testing.assert_array_equal(sides(np.concatenate([faces, faces]), size), [1, -1, np.nan])
+        np.testing.assert_array_equal(sides(np.concatenate([faces, faces[:, ::-1]]), size), [np.nan] * 3)
+        # Only where they lie on one another.
+        np.testing.assert_array_equal(sides(np.concatenate([faces, faces[-1:, ::-1]]), size), [1, np.nan, np.nan])
+
+
 def test_paint_stable_ids_and_tie_order() -> None:
     rows = Data([{"point": 10, "weights": {"tip": 3, "root": 3}}]).value
     g = weighted()

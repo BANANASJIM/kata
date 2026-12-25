@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+import pydoc
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -14,6 +16,16 @@ from tests.core import toy
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_help_on_a_step_shows_its_function() -> None:
+    text = pydoc.plain(pydoc.render_doc(mesh.weld))
+    assert "weld(geometry: " in text
+    assert "module kata.algorithms.mesh" in text
+    assert mesh.weld.summary in text
+    assert "A registered function" not in text
+    assert inspect.signature(mesh.weld) == mesh.weld.signature
+    assert repr(mesh.weld) == "<step algorithm 'weld' version 1>"
 
 
 def test_spec_entry_includes_module_summary_and_returns() -> None:

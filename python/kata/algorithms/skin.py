@@ -169,14 +169,37 @@ def pose_skin(  # noqa: PLR0913
 
 @query(id="closest_points")
 def closest_points(geometry: Geometry, points: ArrayLike, *, region: str | None = None) -> dict[str, NDArray[Any]]:
-    """Closest points and barycentric coordinates. Triangle rows index packing.triangles.
+    """Closest place on a surface for each point: where it is, how far, and on which side of the surface the point lies.
+
+    The result has a row per point: `point`, the XYZ of the closest place, `distance`, `signed_distance`, and the place
+    as `triangle`, a row of `packing.triangles(geometry)`, with its `barycentric` weights.
+    `signed_distance` is positive on the side the faces turn to and negative behind them, in a closed surface outside
+    and inside. It is NaN where no side can be told: the closest place is on the open border of the surface, beyond
+    which there is nothing to compare with, or on two faces that lie on one another and face both ways.
+
+    To see how far a model is from a reference, and whether it is in or out, colour the model by it: red out, blue in,
+    white where they meet, gray where the reference ends.
+
+        reference = round_facets(mesh.combine(face=face, neck=neck)[0])[0]
+        off = closest_points(reference, head.point["position"])["signed_distance"]
+        look = {"shader": "attribute", "attribute": "off", "colormap": "diverging", "range": [-0.002, 0.002]}
+        kata.render({"head": head.replace(point={"off": off})}, camera, look=look)
+
+    Look at the reference first. It has to face outward: with `{"cull": "back"}` it still shows, and otherwise red and
+    blue are swapped. Of a reference with an outer and an inner layer give the outer one alone
+    (`mesh.extract_faces`), or a point that lies deep is compared with the inner one. Where the reference has nothing
+    near a point, the closest place is on some other part of it and says little.
+
+    See also: `surface.round_facets`, `mesh.ray_hits`, `Picture.points_at`.
 
     >>> from kata.core.value import Geometry
-    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
-    >>> closest_points(g, [[0,0,1]])["distance"].tolist()
-    [1.0]
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> found = closest_points(g, [[0.2, 0.2, 1], [0.2, 0.2, -1], [2, 0, 0]])
+    >>> found["distance"].tolist(), found["signed_distance"].tolist()
+    ([1.0, 1.0, 1.0], [1.0, -1.0, nan])
     """
-    return native.closest_points(_mesh(geometry), points, _faces(geometry, region))
+    mesh = _mesh(geometry) | {"polygon_sizes": geometry.face["size"]}
+    return native.closest_points(mesh, points, _faces(geometry, region))
 
 
 @register(id="transfer_weights")

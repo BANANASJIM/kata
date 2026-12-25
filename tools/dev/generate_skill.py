@@ -165,6 +165,22 @@ def render_skill() -> str:
             "`kata.export_glb` / `kata.export_vrm` |"
         ),
         (
+            "| Find the cage points of a row | "
+            "`kata.render(values, camera, look={'cage': slot})` numbers them: number n is `cage.point['id'][n]` -> "
+            "`topology.trace_loop` |"
+        ),
+        (
+            "| Take points off a reference | "
+            "`pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), "
+            "look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres "
+            "of the grid -> `surface.curve_trace` |"
+        ),
+        (
+            "| See how far in or out of a reference | "
+            "`skin.closest_points(ref, geometry.point['position'])['signed_distance']` as a point column -> "
+            "`look={'shader': 'attribute', 'attribute': name, 'colormap': 'diverging', 'range': [-0.002, 0.002]}` |"
+        ),
+        (
             "| Inspect surface continuity | "
             "`kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` "
             "(both show the form itself; add `'normals': 'stored'` to inspect the stored normals) |"

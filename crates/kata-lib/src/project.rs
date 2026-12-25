@@ -1,11 +1,13 @@
 pub(crate) mod gpu;
 pub const TRIANGLE_WGSL: &str = include_str!("project/triangle.wgsl");
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 use kata_model::{Anchor, Column, Mesh, element_id};
 use parry3d::math::Vector;
 use parry3d::query::{PointQueryWithLocation, Ray, RayCast};
-use parry3d::shape::{TriMesh, TriMeshFlags};
+use parry3d::shape::{TriMesh, TriMeshFlags, TrianglePointLocation};
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::mesh::position_remap;
@@ -19,6 +21,7 @@ pub struct Projection {
     #[serde(flatten)]
     pub anchor: Anchor,
     pub distance: f32,
+    /// Negative inside. None on an open surface, unless its projector has sides and the closest place is off its rim.
     pub signed_distance: Option<f32>,
     /// The point is on the back side of the closest face, by its winding; the side test an open surface has.
     #[serde(skip)]
@@ -29,6 +32,84 @@ pub struct Projector {
     surface: TriMesh,
     faces: Option<Column<u32>>,
     closed: bool,
+    rim: Option<Rim>,
+}
+
+/// What an open surface leaves undecided: its rim, and faces that lie on one another and face both ways.
+struct Rim {
+    /// Edges of one face, and their ends. Faces that lie on one another count once.
+    edges: BTreeSet<[u32; 2]>,
+    points: BTreeSet<u32>,
+    /// Per triangle, whether its face has another on it that faces the other way.
+    doubled: Vec<bool>,
+}
+
+/// The edges round one polygon, sorted and each from its lower end, and whether the first is run through that way.
+fn outline(triangles: &[[u32; 3]]) -> (Vec<[u32; 2]>, bool) {
+    let sides: Vec<_> = triangles
+        .iter()
+        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+        .collect();
+    let mut round: Vec<_> = sides
+        .iter()
+        .filter(|&&[a, b]| !sides.contains(&[b, a]))
+        .map(|&edge| (sorted(edge), edge[0] < edge[1]))
+        .collect();
+    round.sort_unstable();
+    let forward = round.first().is_some_and(|&(_, forward)| forward);
+    (round.into_iter().map(|(edge, _)| edge).collect(), forward)
+}
+
+impl Rim {
+    /// `polygons` names the polygon of each triangle; those of one follow each other.
+    fn of(triangles: &[[u32; 3]], polygons: &[u32]) -> Self {
+        let mut faces = HashMap::<Vec<[u32; 2]>, [Vec<Range<usize>>; 2]>::new();
+        let mut start = 0;
+        for run in polygons.chunk_by(|a, b| a == b) {
+            let range = start..start + run.len();
+            start = range.end;
+            let (edges, forward) = outline(&triangles[range.clone()]);
+            faces.entry(edges).or_default()[usize::from(forward)].push(range);
+        }
+        let mut uses = HashMap::<[u32; 2], usize>::new();
+        let mut doubled = vec![false; triangles.len()];
+        for (edges, sides) in &faces {
+            for &edge in edges {
+                *uses.entry(edge).or_default() += 1;
+            }
+            if sides.iter().all(|side| !side.is_empty()) {
+                for range in sides.iter().flatten() {
+                    doubled[range.clone()].fill(true);
+                }
+            }
+        }
+        let edges: BTreeSet<_> = uses
+            .into_iter()
+            .filter(|&(_, n)| n == 1)
+            .map(|(edge, _)| edge)
+            .collect();
+        let points = edges.iter().flatten().copied().collect();
+        Self { edges, points, doubled }
+    }
+
+    /// Whether nothing tells the sides apart where the closest place is.
+    fn hides(&self, id: usize, triangle: [u32; 3], location: TrianglePointLocation) -> bool {
+        if self.doubled[id] {
+            return true;
+        }
+        match location {
+            TrianglePointLocation::OnVertex(i) => self.points.contains(&triangle[i as usize]),
+            TrianglePointLocation::OnEdge(i, _) => {
+                let [i, next] = [i as usize, (i as usize + 1) % 3];
+                self.edges.contains(&sorted([triangle[i], triangle[next]]))
+            }
+            TrianglePointLocation::OnFace(..) | TrianglePointLocation::OnSolid => false,
+        }
+    }
+}
+
+fn sorted([a, b]: [u32; 2]) -> [u32; 2] {
+    [a.min(b), a.max(b)]
 }
 
 impl Projector {
@@ -56,7 +137,29 @@ impl Projector {
         if closed {
             surface.set_flags(TriMeshFlags::ORIENTED).map_err(|e| e.to_string())?;
         }
-        Ok(Self { surface, faces, closed })
+        Ok(Self {
+            surface,
+            faces,
+            closed,
+            rim: None,
+        })
+    }
+
+    /// Tell the two sides of an open surface apart, by the way its triangles are wound. `polygons` names the polygon
+    /// of each triangle of the mesh.
+    #[must_use]
+    pub fn with_sides(mut self, polygons: &[u32]) -> Self {
+        if !self.closed {
+            self.surface
+                .set_flags(TriMeshFlags::ORIENTED)
+                .expect("no topology to fail");
+            let own = self
+                .faces
+                .as_ref()
+                .map(|faces| faces.iter().map(|&face| polygons[face as usize]).collect::<Vec<_>>());
+            self.rim = Some(Rim::of(self.surface.indices(), own.as_deref().unwrap_or(polygons)));
+        }
+        self
     }
 
     #[must_use]
@@ -64,10 +167,20 @@ impl Projector {
         self.project(point).0
     }
 
+    #[must_use]
+    pub fn closest_to_all(&self, points: &[[f32; 3]]) -> Vec<Projection> {
+        points.par_iter().map(|&point| self.closest(point)).collect()
+    }
+
     fn project(&self, point: [f32; 3]) -> (Projection, u32) {
         let p = Vector::from(point);
         let (hit, (id, location)) = self.surface.project_local_point_and_get_location(p, false);
         let distance = p.distance(hit.point);
+        let sided = self.closed
+            || self
+                .rim
+                .as_ref()
+                .is_some_and(|rim| !rim.hides(id as usize, self.surface.indices()[id as usize], location));
         let behind = self
             .surface
             .triangle(id)
@@ -81,7 +194,7 @@ impl Projector {
                     barycentric: location.barycentric_coordinates().expect("non-solid query"),
                 },
                 distance,
-                signed_distance: self.closed.then_some(if hit.is_inside { -distance } else { distance }),
+                signed_distance: sided.then_some(if hit.is_inside { -distance } else { distance }),
                 behind,
             },
             id,

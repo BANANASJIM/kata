@@ -1,18 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::layout::Layouts;
-use super::{ID, STENCIL, SURFACE, ZBUFFER};
+use super::{ID, STENCIL, SURFACE, View, ZBUFFER};
 use crate::Error;
 use crate::draw::{Draw, PipelineKey, ShaderPipelineKey};
 use crate::material::{BlendMode, CompareOp, StencilKey, StencilOp};
-use crate::program::{self, CullFace, Program};
+use crate::program::{self, CullFace};
 use crate::vertices::Vertex;
 
 /// Build pipelines for the geometry pass, optional shadow pass, and every unique GPU state needed by `commands`.
 pub(super) fn pipelines(
     device: &wgpu::Device,
     layouts: &Layouts,
-    program: &Program,
+    view: &View,
     active: &BTreeSet<String>,
     commands: &[Draw],
     format: wgpu::TextureFormat,
@@ -22,7 +22,10 @@ pub(super) fn pipelines(
     let geom_module = module(device, &program::geometry_module());
     let mut result = BTreeMap::new();
     for ribbon in [false, true] {
-        let key = PipelineKey::Geometry { ribbon };
+        let key = PipelineKey::Geometry {
+            ribbon,
+            cull: view.cull,
+        };
         result.insert(
             key,
             pipeline(
@@ -43,14 +46,14 @@ pub(super) fn pipelines(
             result.insert(key, pipeline(device, &groups[..2], &geom_module, &[], key, 1));
         }
     }
-    let shader = module(device, &program.module(active));
+    let shader = module(device, &view.program.module(active));
     for command in commands {
         result
             .entry(command.pipeline)
             .or_insert_with(|| pipeline(device, &groups, &shader, &[format], command.pipeline, samples));
     }
     if let Some(error) = kata_gpu::block_on(scope.pop()) {
-        return Err(Error::Pipeline(format!("{}: {error}", program.manifest.name)));
+        return Err(Error::Pipeline(format!("{}: {error}", view.program.manifest.name)));
     }
     Ok(result)
 }
@@ -199,17 +202,14 @@ const fn depth_compare(key: PipelineKey) -> wgpu::CompareFunction {
 
 const fn cull_mode(key: PipelineKey) -> Option<wgpu::Face> {
     match key {
-        PipelineKey::Geometry { .. }
-        | PipelineKey::Shadow { .. }
-        | PipelineKey::Shader(ShaderPipelineKey { cull: None, .. }) => None,
-        PipelineKey::Shader(ShaderPipelineKey {
-            cull: Some(CullFace::Front),
-            ..
-        }) => Some(wgpu::Face::Front),
-        PipelineKey::Shader(ShaderPipelineKey {
-            cull: Some(CullFace::Back),
-            ..
-        }) => Some(wgpu::Face::Back),
+        PipelineKey::Geometry { ribbon: false, cull } | PipelineKey::Shader(ShaderPipelineKey { cull, .. }) => {
+            match cull {
+                None => None,
+                Some(CullFace::Front) => Some(wgpu::Face::Front),
+                Some(CullFace::Back) => Some(wgpu::Face::Back),
+            }
+        }
+        PipelineKey::Geometry { ribbon: true, .. } | PipelineKey::Shadow { .. } => None,
     }
 }
 

@@ -79,7 +79,8 @@ def trace_loop(cage: Geometry, edge: Sequence[int], mode: Literal["loop", "ring"
     `mode="loop"` traces forward and backward across regular vertices until returning to the start
     (`closed=True`) or stopping at a pole or boundary (`closed=False`), returning
     `{"mode", "point_ids", "closed"}`. `mode="ring"` crosses opposite edges of adjacent quads, returning
-    `{"mode", "edges", "face_ids", "closed"}`.
+    `{"mode", "edges", "face_ids", "closed"}`. To find the edge, draw the cage with `kata.render(..., look={"cage":
+    slot})`: the edge between the numbers 116 and 117 is `cage.point["id"][[116, 117]]`.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons(

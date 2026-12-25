@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -13,18 +14,23 @@ import numpy as np
 from kata.core import events, packing
 from kata.core.value import Data, Geometry, Image
 from kata.kernels import native
+from kata.view import overlay
 from kata.view.colorize import (
     COLORMAPS,
+    Scale,
     apply_attribute_colors,
     apply_component_colors,
     apply_glob_mask_colors,
     apply_part_colors,
     is_faceless_curves,
 )
+from kata.view.plane import PicturePlane
 
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import Protocol
+
+    from numpy.typing import ArrayLike, NDArray
 
     class _HasValues(Protocol):
         @property
@@ -32,6 +38,34 @@ if TYPE_CHECKING:
 
 
 _MESH_FIELDS = ("positions", "indices", "polygon_sizes", "point_ids", "face_ids", "normals", "uvs")
+_NATIVE_LOOK_KEYS = (
+    "only",
+    "hide",
+    "cull",
+    "shader",
+    "normals",
+    "lighting",
+    "outline",
+    "shadows",
+    "msaa",
+    "present",
+    "frames",
+    "base",
+    "background",
+    "backend",
+)
+_LOOK_KEYS = (
+    *_NATIVE_LOOK_KEYS,
+    "cage",
+    "grid",
+    "attribute",
+    "group_by",
+    "colormap",
+    "range",
+    "materials",
+    "images",
+    "assign",
+)
 _DISPLAY_CHANNELS = frozenset({"color", "present"})
 _GROUP_BY_MODES = frozenset({"part", "regions", "component"})
 _REGION_GLOB = "region/*"
@@ -59,26 +93,33 @@ def _pattern_list(raw: Any) -> list[str] | None:
     return list(raw)
 
 
-def _filter_hidden_empty(
-    look_dict: Mapping[str, Any],
-    meshes: Mapping[str, Any],
-    skipped_empty: Sequence[str],
+def _without_absent(
+    look_dict: Mapping[str, Any], key: str, meshes: Iterable[str], absent: Sequence[str]
 ) -> dict[str, Any]:
+    """The look without the patterns under `key` that match only parts not drawn as a surface."""
     native_look = dict(look_dict)
-    raw_hide = _pattern_list(native_look.get("hide"))
-    if raw_hide is None or not skipped_empty:
+    patterns = _pattern_list(native_look.get(key))
+    if not patterns or not absent:
         return native_look
-    filtered_hide = [
+    kept = [
         pat
-        for pat in raw_hide
+        for pat in patterns
         if any(_matches_part_pattern(pat, slot) for slot in meshes)
-        or not any(_matches_part_pattern(pat, slot) for slot in skipped_empty)
+        or not any(_matches_part_pattern(pat, slot) for slot in absent)
     ]
-    if filtered_hide:
-        native_look["hide"] = filtered_hide
+    if kept:
+        native_look[key] = kept
     else:
-        native_look.pop("hide", None)
+        native_look.pop(key)
     return native_look
+
+
+def _cage_slots(patterns: Sequence[str], geometries: Mapping[str, Geometry]) -> list[str]:
+    for pattern in patterns:
+        if not any(_matches_part_pattern(pattern, slot) for slot in geometries):
+            message = f"look['cage'] {pattern!r} matches no geometry; geometry slots: {', '.join(sorted(geometries))}"
+            raise ValueError(message)
+    return [slot for slot in geometries if any(_matches_part_pattern(pattern, slot) for pattern in patterns)]
 
 
 def _is_slot_excluded(slot: str, look_dict: Mapping[str, Any]) -> bool:
@@ -160,6 +201,42 @@ class Picture:
             "depth": depth,
         }
 
+    def points_at(self, mm: ArrayLike) -> NDArray[np.float64]:
+        """The surface points seen at `(right, up)` millimetres of the grid that `look={"grid": True}` draws.
+
+        Read places off such a picture and give one pair or many, as `picture.points_at([(34, 77), (28, 70)])`: the
+        result has a world point for each, ready for `surface.curve_trace` or `curve_fit`. They come from exact rays
+        and not from pixels, and may lie outside the frame. Hidden parts and culled faces are passed through. With
+        parallel rays, which `[yaw, pitch]` and `orbit_camera(height_m=...)` give, the front view reads x and y.
+        """
+        places = np.asarray(mm, dtype=np.float64)
+        if places.shape[-1:] != (2,) or not np.isfinite(places).all():
+            message = f"points_at needs (right, up) pairs in millimetres, got shape {places.shape}"
+            raise ValueError(message)
+        height, width = self.images["depth"].pixels.shape
+        plane = PicturePlane(self.camera.value, (width, height))
+        surfaces = [geometry for geometry in self.shown.values() if not is_faceless_curves(geometry)]
+        start, ray = plane.rays(places.reshape(-1, 2))
+        if plane.parallel and surfaces:
+            ahead = min(float((g.point["position"] @ plane.forward).min()) for g in surfaces) - 1
+            start += ray * ((ahead - start @ plane.forward) / (ray @ plane.forward))[:, None]
+        nearest = np.full(len(start), np.inf)
+        cull = self.look.value.get("cull")
+        for geometry in surfaces:
+            hits = native.ray_hits(
+                geometry.point["position"], packing.triangles(geometry), start, ray, all_hits=cull is not None
+            )
+            along = (hits["normal"] * ray[hits["ray"]]).sum(axis=1)
+            kept = np.ones(len(along), dtype=bool) if cull is None else (along < 0) == (cull == "back")
+            np.minimum.at(nearest, hits["ray"][kept], hits["distance"][kept])
+        if missed := places.reshape(-1, 2)[np.isinf(nearest)].tolist():
+            message = (
+                f"no surface at {missed} mm in this view; draw it with look={{'grid': True}} to see where they are"
+            )
+            raise ValueError(message)
+        points: NDArray[np.float64] = (start + ray * nearest[:, None]).reshape(*places.shape[:-1], 3)
+        return points
+
 
 def _curve_mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str, Any]:
     positions = np.asarray(geometry.point["position"], dtype=np.float32)
@@ -235,6 +312,8 @@ class _ParsedLook:
     group_by: str | None
     colormap: str | None
     value_range: tuple[float, float] | None
+    cage: list[str]
+    grid: bool
 
 
 def _require_attribute_name(attribute: Any, message: str) -> str:
@@ -339,9 +418,29 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
         look_dict = dict(look)
         look_arrays = {}
 
+    for key in look_dict:
+        if key not in _LOOK_KEYS:
+            close = difflib.get_close_matches(str(key), _LOOK_KEYS, n=1)
+            meant = f"; did you mean {close[0]!r}?" if close else "."
+            message = f"look has no {key!r}{meant} Its keys: {', '.join(_LOOK_KEYS)}"
+            raise ValueError(message)
+    if look_dict.get("cull") not in {None, "back", "front"}:
+        message = (
+            f"look['cull'] must be 'back', to leave out faces seen from behind, or 'front'; got {look_dict['cull']!r}"
+        )
+        raise ValueError(message)
     explicit_materials = look_dict.pop("materials", None) or {}
     explicit_images = look_dict.pop("images", None) or {}
     assign: dict[str, str] = dict(look_dict.pop("assign", None) or {})
+    raw_cage = look_dict.pop("cage", None)
+    cage = [raw_cage] if isinstance(raw_cage, str) else _pattern_list(raw_cage)
+    if cage is None:
+        message = f"look['cage'] must name a part, or list several, got {raw_cage!r}"
+        raise ValueError(message)
+    grid = look_dict.pop("grid", False)
+    if not isinstance(grid, bool):
+        message = f"look['grid'] must be True or False, got {grid!r}"
+        raise TypeError(message)
     raw_attribute = look_dict.pop("attribute", None)
     raw_group_by = look_dict.pop("group_by", None)
     raw_colormap = look_dict.pop("colormap", None)
@@ -359,7 +458,9 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
         extra_images[name] = (pixels, colorspace)
     for name, image in explicit_images.items():
         extra_images[name] = _image_entry(image)
-    return _ParsedLook(look_dict, look_materials, extra_images, assign, attribute, group_by, colormap, value_range)
+    return _ParsedLook(
+        look_dict, look_materials, extra_images, assign, attribute, group_by, colormap, value_range, cage, grid
+    )
 
 
 def _apply_diagnostic_colors(
@@ -367,7 +468,7 @@ def _apply_diagnostic_colors(
     geometries: Mapping[str, Geometry],
     meshes: dict[str, dict[str, Any]],
     visible: list[str],
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], Scale | None]:
     is_polygroup = parsed.look_dict.get("shader") == "polygroup"
     if parsed.attribute is not None:
         return apply_attribute_colors(
@@ -380,12 +481,27 @@ def _apply_diagnostic_colors(
             value_range=parsed.value_range,
         )
     if parsed.group_by == "part":
-        return apply_part_colors(meshes, visible)
+        return *apply_part_colors(meshes, visible), None
     if parsed.group_by == "regions":
-        return apply_glob_mask_colors(_REGION_GLOB, geometries, meshes, visible, polygroup=True)
+        return *apply_glob_mask_colors(_REGION_GLOB, geometries, meshes, visible, polygroup=True), None
     if parsed.group_by == "component":
-        return apply_component_colors(geometries, meshes, visible)
-    return [], []
+        return *apply_component_colors(geometries, meshes, visible), None
+    return [], [], None
+
+
+def _require_attribute_off_cages(
+    attribute: str | None, cages: Mapping[str, tuple[Geometry, Geometry]], surfaces: Iterable[Geometry]
+) -> None:
+    def has(geometry: Geometry) -> bool:
+        return any(attribute in table for table in (geometry.point, geometry.face, geometry.corner, geometry.edge))
+
+    holders = [slot for slot, (cage, _) in cages.items() if has(cage)]
+    if holders and not any(has(surface) for surface in surfaces):
+        message = (
+            f"attribute {attribute!r} is on {holders[0]!r}, which look['cage'] draws as lines; give the smooth surface "
+            f"as another part, with a {attribute!r} for each of its own points"
+        )
+        raise ValueError(message)
 
 
 def _build_picture(
@@ -400,19 +516,17 @@ def _build_picture(
     channel_images = {
         name: Image(drawn[name], "srgb" if name in _DISPLAY_CHANNELS else "linear") for name in channel_names
     }
-    effective_look = dict(drawn["look"])
-    if parsed.look_materials:
-        effective_look["materials"] = parsed.look_materials
-    if parsed.assign:
-        effective_look["assign"] = parsed.assign
-    if parsed.attribute is not None:
-        effective_look["attribute"] = parsed.attribute
-    if parsed.group_by is not None:
-        effective_look["group_by"] = parsed.group_by
-    if parsed.colormap is not None:
-        effective_look["colormap"] = parsed.colormap
-    if parsed.value_range is not None:
-        effective_look["range"] = [parsed.value_range[0], parsed.value_range[1]]
+    here = {
+        "materials": parsed.look_materials,
+        "assign": parsed.assign,
+        "attribute": parsed.attribute,
+        "group_by": parsed.group_by,
+        "colormap": parsed.colormap,
+        "range": parsed.value_range and list(parsed.value_range),
+        "cage": parsed.cage,
+        "grid": parsed.grid,
+    }
+    effective_look = drawn["look"] | {key: value for key, value in here.items() if value}
     look_image_arrays = {f"{colorspace}:{name}": pixels for name, (pixels, colorspace) in parsed.extra_images.items()}
     report = dict(drawn["report"])
     if extra_warnings:
@@ -457,8 +571,28 @@ def render(
     into camera-facing ribbons using `point["curve_width"]` (falling back to a default width recorded in
     `report.defaults`). `camera` is None (front view framing everything drawn), `[yaw, pitch]` in degrees, a
     direction vector, or camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding
-    any of `only`, `hide`, `shader`, `normals`, `attribute`, `group_by`, `colormap`, `range`, `lighting`, `outline`,
-    `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`, `materials`, `images` and `assign`.
+    any of `only`, `hide`, `cull`, `cage`, `grid`, `shader`, `normals`, `attribute`, `group_by`, `colormap`, `range`,
+    `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`, `materials`,
+    `images` and `assign`.
+
+    To see where something is and name it in the next call:
+
+    - `cage` names a part that is a subdivision cage. It is drawn as the lines its edges make on the smooth surface,
+      with a number at each point: number n is `cage.point["id"][n]`, so `cage.point["id"][[116, 117, 118]]` are the
+      stable IDs of three of them, and `topology.trace_loop(cage, cage.point["id"][[116, 117]])` gives the whole row.
+      Give the surface as another part, plain or coloured by an `attribute`; with none drawn, the cage brings its own.
+      Only what no part covers is drawn: over a reference that lies further out, a cage does not show. The picture
+      says how many points are hidden, and by what, and how many numbers had no room: zoom in for those.
+    - `grid: True` draws a grid in millimetres, right and up from the world origin, and says which world axes these
+      are. `Picture.points_at` takes places read off it and gives the surface points there.
+    - `cull: "back"` leaves out faces seen from behind, in `pick` too, so that an opening of a closed model shows no
+      inside, as in a reference that is open behind.
+
+    A continuous `attribute` adds its colour scale and the least and greatest value at the foot of the picture.
+    The lines, numbers, grid and scale are over the displayed image only: `pick` and the measured channels do not
+    see them.
+    For true size give parallel rays, with `[yaw, pitch]` or `orbit_camera(target, azimuth_deg=45, height_m=0.05)`.
+
     `frames` maps any name but `"camera"` to the world `[right, up, forward]` axes of something posed, which must be
     unit length, perpendicular and right-handed (`right x up = forward`). A light, a shadow layer and a
     material's `kata_toon.reference_frame` refer to a frame by its name; `"camera"` is always there, with forward
@@ -506,15 +640,29 @@ def render(
         if isinstance(value, Image) and slot.startswith("image/")
     } | parsed.extra_images
 
+    cage_slots = _cage_slots(parsed.cage, geometries)
+    cages = {slot: (geometries[slot], overlay.smooth_cage(slot, geometries[slot])) for slot in cage_slots}
+    others = {slot: geometry for slot, geometry in geometries.items() if slot not in cages}
+    if cages and all(
+        _is_slot_excluded(slot, parsed.look_dict) or not _is_renderable_mesh(geometry)
+        for slot, geometry in others.items()
+    ):
+        geometries = {**others, **{slot: smooth for slot, (_, smooth) in cages.items()}}
+    else:
+        geometries = others
     meshes, skipped_empty = _pack_scene_meshes(geometries, parsed.assign)
     warned_empty = [slot for slot in skipped_empty if not _is_slot_excluded(slot, parsed.look_dict)]
     extra_warnings = [f"skipped empty geometry slot {slot!r} (no faces or edges)" for slot in warned_empty]
     extra_defaults: list[str] = []
-    native_look = _filter_hidden_empty(parsed.look_dict, meshes, skipped_empty)
+    lines_only = [slot for slot in cages if slot not in geometries]
+    native_look = _without_absent(parsed.look_dict, "hide", meshes, [*skipped_empty, *lines_only])
+    native_look = _without_absent(native_look, "only", meshes, lines_only)
+    scale = None
     if parsed.attribute is not None or parsed.group_by is not None:
         visible = _visible_slots(list(meshes), native_look)
         if visible:
-            color_warnings, color_defaults = _apply_diagnostic_colors(parsed, geometries, meshes, visible)
+            _require_attribute_off_cages(parsed.attribute, cages, [geometries[slot] for slot in visible])
+            color_warnings, color_defaults, scale = _apply_diagnostic_colors(parsed, geometries, meshes, visible)
             extra_warnings.extend(color_warnings)
             extra_defaults.extend(color_defaults)
 
@@ -532,6 +680,8 @@ def render(
             raise ValueError(message) from err
         raise
 
+    if cages or parsed.grid or scale:
+        extra_defaults += overlay.mark(drawn, geometries, cages, grid=parsed.grid, scale=scale)
     picture = _build_picture(drawn, geometries, parsed, extra_warnings, extra_defaults)
     if events.has_listeners():
         events.emit("view.rendered", {"camera": drawn["camera"], "size": size, "png": picture.png, "values": values})
