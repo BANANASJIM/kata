@@ -46,7 +46,8 @@ from kata.kernels.native.face import (
     eye_layers,
     eye_rig,
     face_measure,
-    protocol_version,
+    part_role,
+    protocol,
 )
 from kata.kernels.native.garment import (
     garment_align,
@@ -275,11 +276,12 @@ __all__ = [
     "muscle_profile",
     "muscle_shape",
     "noise_2d",
+    "part_role",
     "pose_skeleton",
     "pose_skin",
     "position_remap",
     "profile_mtoon_ranges",
-    "protocol_version",
+    "protocol",
     "prune",
     "quad_patch",
     "ray_hits",

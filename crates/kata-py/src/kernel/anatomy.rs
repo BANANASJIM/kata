@@ -41,8 +41,13 @@ pub(super) fn kernel_anatomy_extract<'py>(
 }
 
 #[pyfunction]
-pub(super) fn kernel_protocol_version() -> u32 {
-    kata_model::protocol::protocol().version
+pub(super) fn kernel_protocol(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    to_python(py, kata_model::protocol::protocol())
+}
+
+#[pyfunction]
+pub(super) fn kernel_part_role(path: &str) -> Option<&'static str> {
+    kata_model::protocol::protocol().part_role(path)
 }
 
 #[pyfunction]

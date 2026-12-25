@@ -849,6 +849,22 @@ class Character:
         }
 
     @property
+    def made_into(self) -> dict[str, dict[str, str]]:
+        """Each slot other values of its kind were made from: `{slot: {slot made from it: step id}}`.
+
+        Only what was made from the slot's value as it stands counts, not from one a later step replaced. Export takes
+        such a value for work in progress and leaves it out, unless its slot has a standard part name.
+        """
+        values = self.values
+        kinds = {slot: type(held) for slot, held in values.items()}
+        rows = {
+            slot: {out: step for out, step in made.items() if kinds.get(out) is kinds.get(slot)}
+            for slot, made in self._evaluation.made_into().items()
+            if slot in kinds
+        }
+        return {slot: made for slot, made in rows.items() if made}
+
+    @property
     def connections(self) -> list[dict[str, Any]]:
         """Each step that reads another slot live: its id, what it writes, and what it reads."""
         rows: list[dict[str, Any]] = []

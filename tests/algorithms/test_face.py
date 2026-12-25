@@ -3,7 +3,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from kata.algorithms import face, rig, skin
+from kata.algorithms import face, mesh, rig, skin
 from kata.core import algorithm, packing
 from kata.core.value import Data, Geometry, Skeleton
 from tests.algorithms.face_fixtures import face_mask
@@ -145,6 +145,28 @@ def test_rig_keeps_quads_regions_and_stable_landmarks(head: Geometry) -> None:
         assert set(anchor) == {"face", "triangle", "barycentric"}
         assert anchor["face"] == int(g.face["id"][row["face"] // 2])
         assert anchor["triangle"] == row["face"] % 2
+
+
+def test_corners_can_be_named_by_place(head: Geometry) -> None:
+    marks = dict(head.whole["landmarks"])
+    corners = {name: marks.pop(name) for name in ("eye.L.inner", "eye.L.outer", "eye.R.inner", "eye.R.outer")}
+    bare = head.replace(whole={"landmarks": {"chin": marks["chin"]} if "chin" in marks else {}})
+    with pytest.raises(ValueError, match=r"missing head.face landmark eye\.L\.inner; set it with mesh\.set_landmarks"):
+        face.eye_rig(bare, design=EYES)
+    triangles = packing.triangles(head)
+    rows = packing.anchor_rows(head, corners.values())
+    at = {
+        name: head.point["position"][triangles[row["face"]][np.argmax(row["barycentric"])]] + [0, 0, 1e-3]
+        for name, row in zip(corners, rows, strict=True)
+    }
+    named = mesh.set_landmarks(bare, points={name: place.tolist() for name, place in at.items()})
+    expected = face.eye_rig(head, design=EYES)[0]["face"]
+    np.testing.assert_array_equal(
+        face.eye_rig(named, design=EYES)[0]["face"].point["position"], expected.point["position"]
+    )
+    inside = mesh.set_landmarks(named, points={"eye.L.inner": [0.0, 0.0, 1.0]})
+    with pytest.raises(ValueError, match=r"landmark eye\.L\.inner is not on an open edge"):
+        face.eye_rig(inside, design=EYES)
 
 
 def test_rig_preserves_named_rims_and_reports_bindings(head: Geometry) -> None:

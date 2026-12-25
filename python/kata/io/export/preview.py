@@ -13,8 +13,9 @@ from kata.io.export.common import (
     _build_report,
     _manifest_entry,
     _material_name,
+    _normalize_path,
 )
-from kata.io.export.geometry import _select_material_slots
+from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick
 from kata.io.export.mtoon import _map_kata_toon_to_mtoon
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
 from kata.io.export.textures import _ImageRegistry
@@ -164,6 +165,8 @@ def _draw_from_gltf_mat(mat: Mapping[str, Any]) -> dict[str, Any]:
 def map_for_export(
     values: Mapping[str, Value],
     format: Literal["gltf", "vrm1"],  # noqa: A002
+    *,
+    origin: Origin = NO_ORIGIN,
 ) -> tuple[dict[str, Value], dict[str, Any]]:
     """Pure value transform translating `material/*` and `image/*` to target format approximations for preview.
 
@@ -174,12 +177,12 @@ def map_for_export(
         raise ValueError(message)
     for_vrm = format == "vrm1"
     manifest: list[dict[str, Any]] = []
-    selected_mats, skipped = _select_material_slots(values)
-    skipped_set = set(skipped)
+    delivery = pick(values, origin, manifest)
+    selected_mats = material_slots(values, delivery)
     mapped: dict[str, Value] = {
         slot: val
-        for slot, val in values.items()
-        if slot not in skipped_set and not (isinstance(val, Data) and slot.startswith(_MATERIAL_PREFIX))
+        for slot, val in delivery.values.items()
+        if not (isinstance(val, Data) and slot.startswith(_MATERIAL_PREFIX))
     }
     images = _ImageRegistry(values, manifest)
     for mat_slot in selected_mats:
@@ -200,4 +203,5 @@ def map_for_export(
         mapped[mat_slot] = Data({"open_pbr": open_pbr, "kata_toon": kata_toon, "draw": draw})
     for key, pixels in images.rgba8.items():
         mapped[f"{_IMAGE_PREFIX}{key}"] = Image(pixels, images.spaces[key])
-    return mapped, _build_report(manifest, skipped)
+    exported = delivery.exported({_normalize_path(slot): slot for slot in delivery.parts})
+    return mapped, _build_report(manifest, exported=exported, skipped=delivery.skipped)

@@ -29,6 +29,10 @@ def eye_rig(
 ) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:
     """Fit lids and pivots. Preserve the named L or R rims and report expression binds separately.
 
+    `face` needs the landmarks `eye.L.inner`, `eye.L.outer`, `eye.R.inner` and `eye.R.outer` on its open eye rims
+    (`mesh.set_landmarks`). Give a `skeleton` with `head` where the skull sits on the neck; without one, `head` is at
+    the origin. Write the result to `head/face`, the slot the reported binds name.
+
     >>> from kata import Geometry
     >>> rim = [(-1, 0), (0, .5), (1, 0), (0, -.5)]
     >>> points = [[x + r*a, r*b, 0] for x in (.03, -.03) for r in (.01, .02) for a, b in rim]

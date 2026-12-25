@@ -418,6 +418,20 @@ pub fn export_mtoon(
             humanoid.len()
         ),
     );
+    let absent: Vec<&str> = profile
+        .humanoid
+        .iter()
+        .filter(|bone| !humanoid.contains_key(&bone.name))
+        .map(|bone| humanoid::kata(profile, &bone.name))
+        .collect();
+    if !absent.is_empty() {
+        entry(
+            &mut manifest,
+            Kind::Defaulted,
+            "skeleton",
+            format!("humanoid bones without a joint: {}", absent.join(", ")),
+        );
+    }
     let mut prepared = tree.clone();
     drop_faceless_parts(&mut prepared, &mut manifest);
     let backward = faces_backward(&prepared, profile, &humanoid, &mut manifest)?;

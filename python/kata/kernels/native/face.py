@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING, Any
 
 from kata import _kata
@@ -50,8 +51,15 @@ def anatomy_extract(
     return _kata.kernel_anatomy_extract(_parts(parts), standard, target, expressions, hints)
 
 
-def protocol_version() -> int:
-    return _kata.kernel_protocol_version()
+@functools.lru_cache(maxsize=1)
+def protocol() -> dict[str, Any]:
+    """The names and rest pose a delivered character follows, from `assets/protocol.json`. Read it, never change it."""
+    return _kata.kernel_protocol()
+
+
+def part_role(path: str) -> str | None:
+    """The role of a part path the protocol gives, such as `head.face`, `eye.L.iris` or `hair.front`, else None."""
+    return _kata.kernel_part_role(path)
 
 
 def annotate(

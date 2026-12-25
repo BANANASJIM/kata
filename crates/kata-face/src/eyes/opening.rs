@@ -24,18 +24,23 @@ impl Opening {
     }
 }
 
-fn vertex(face: &Mesh, key: &str) -> Result<usize, Error> {
+/// The rim vertex a landmark names. One placed on the surface by position lies between vertices, so the heaviest rim
+/// corner of its triangle is taken.
+fn vertex(face: &Mesh, loops: &[Vec<u32>], key: &str) -> Result<usize, Error> {
     let anchor = face.landmarks.get(key).ok_or_else(|| {
+        let known: Vec<&str> = face.landmarks.keys().map(String::as_str).collect();
         input(format!(
-            "missing head.face landmark {key}; annotate the rest head or add the corner"
+            "missing head.face landmark {key}; set it with mesh.set_landmarks (landmarks: {})",
+            known.join(", ")
         ))
     })?;
-    let corner = anchor
-        .barycentric
+    face.indices[anchor.face as usize]
         .iter()
-        .position(|&w| w == 1.)
-        .ok_or_else(|| input(format!("expected a vertex landmark at {key}")))?;
-    Ok(face.indices[anchor.face as usize][corner] as usize)
+        .zip(anchor.barycentric)
+        .filter(|&(v, weight)| weight > 0. && loops.iter().any(|ring| ring.contains(v)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(&v, _)| v as usize)
+        .ok_or_else(|| input(format!("landmark {key} is not on an open edge of head.face")))
 }
 
 /// Both openings of the face, found on its open boundary from the corner and chain landmarks.
@@ -46,8 +51,8 @@ pub fn openings(face: &Mesh) -> Result<Vec<Opening>, Error> {
         .map(|&(side, sign)| {
             let stem = format!("eye.{side}.");
             let (inner, outer) = (
-                vertex(face, &format!("{stem}inner"))?,
-                vertex(face, &format!("{stem}outer"))?,
+                vertex(face, &loops, &format!("{stem}inner"))?,
+                vertex(face, &loops, &format!("{stem}outer"))?,
             );
             let mut rings = loops
                 .iter()
@@ -89,7 +94,7 @@ pub fn openings(face: &Mesh) -> Result<Vec<Opening>, Error> {
             for (edge, ids) in [("upper", &upper), ("lower", &lower)] {
                 let prefix = format!("{stem}{edge}.");
                 for key in face.landmarks.keys().filter(|key| key.starts_with(&prefix)) {
-                    if !ids.contains(&vertex(face, key)?) {
+                    if !ids.contains(&vertex(face, &loops, key)?) {
                         return Err(input(format!("check {stem}{edge} landmarks against the open boundary")));
                     }
                 }

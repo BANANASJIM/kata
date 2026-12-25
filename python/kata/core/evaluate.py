@@ -554,6 +554,28 @@ class Evaluation:
             return ""
         return f"{why}, or give this step's value with freeze({step.id!r}, value)"
 
+    def _reads_final(self, index: int) -> set[str]:
+        """The slots a step reads as they are at the end. The recipe says so even for a frozen step."""
+        step = self.steps[index]
+        cuts = [(slot, None) for slot in step.previous.values()] + [*step.at.values()]
+        live = {*step.live.values()}
+        for kind, target in (entry for entries in step.sequences.values() for entry in entries):
+            if kind == "at":
+                cuts.append(target)
+            elif kind == "live":
+                live.add(target)
+        return live | {
+            slot for slot, at in cuts if self.writers[slot][-1] <= (index - 1 if at is None else self.index[at])
+        }
+
+    def made_into(self) -> dict[str, dict[str, str]]:
+        """For each slot, the other slots that steps wrote from its final value, each with the step's ID."""
+        found: dict[str, dict[str, str]] = {}
+        for index, step in enumerate(self.steps):
+            for slot in self._reads_final(index):
+                found.setdefault(slot, {}).update({out: step.id for out in step.writes.values() if out != slot})
+        return found
+
     def _results(self, index: int) -> Mapping[str, Entry]:
         """Where the result of a step is looked up: a kept value counts only for a step frozen to it."""
         return self.store.kept if self.steps[index].freeze else self.store.cache

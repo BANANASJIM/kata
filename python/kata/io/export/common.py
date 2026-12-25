@@ -86,8 +86,7 @@ def _warn_srgb_data_binding(
 
 
 def _build_report(
-    manifest: list[dict[str, Any]],
-    skipped: list[str],
+    manifest: list[dict[str, Any]], *, exported: Mapping[str, str], skipped: Mapping[str, str]
 ) -> dict[str, Any]:
     losses: list[str] = []
     defaults: list[str] = []
@@ -107,7 +106,8 @@ def _build_report(
         "losses": losses,
         "defaults": defaults,
         "warnings": warnings,
-        "skipped": list(skipped),
+        "exported": dict(exported),
+        "skipped": dict(skipped),
         "manifest": manifest,
     }
 

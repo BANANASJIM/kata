@@ -108,6 +108,40 @@ def append_chains(
     )
 
 
+@register(id="attach_joints")
+def attach_joints(skeleton: Skeleton, branch: Skeleton, *, joint: str) -> Skeleton:
+    """Hang the joints another skeleton has below `joint` under the same joint here, as they stand relative to it.
+
+    For a piece made with a small skeleton of its own, such as a head rigged with `head`, `eye.L` and `eye.R`. Bring its
+    parts along with `pose_rigid(part, skeleton, joint=joint, rest=branch)`; their weights go by joint name.
+
+    >>> from kata.algorithms.rig import append_chains, world_matrices
+    >>> body = append_chains(chains=[[("neck", [0, 1, 0]), ("head", [0, 1.5, 0])]])
+    >>> eyes = append_chains(chains=[[("head", [0, 0, 0]), ("eye", [0, 0.1, 0.1])]])
+    >>> whole = attach_joints(body, eyes, joint="head")
+    >>> whole.names, world_matrices(whole)[-1][:3, 3].round(3).tolist()
+    (('neck', 'head', 'eye'), [0.0, 1.600000023841858, 0.10000000149011612])
+    """
+    here = skin_kernel.joint_index(skeleton.names, joint)
+    there = skin_kernel.joint_index(branch.names, joint, label="branch skeleton")
+    added: list[int] = []
+    fresh = [there]
+    while fresh := np.flatnonzero(np.isin(branch.joint["parent"], fresh)).tolist():
+        added += fresh
+    if taken := [branch.names[row] for row in added if branch.names[row] in skeleton.names]:
+        message = f"both skeletons have {taken} below {joint!r}; rename or prune one side first"
+        raise ValueError(message)
+    placed = {there: here} | {row: len(skeleton.names) + k for k, row in enumerate(added)}
+    ours, theirs = (packing.to_skeleton(_columns(item)).joint for item in (skeleton, branch))
+    move = world_matrices(branch)[there] @ np.linalg.inv(world_matrices(skeleton)[here])
+    columns = {name: column[added] for name, column in theirs.items()}
+    columns["parent"] = np.array([placed[row] for row in theirs["parent"][added]])
+    columns["follow"] = np.array([placed.get(row, -1) for row in theirs["follow"][added]])
+    columns["inverse_bind"] = theirs["inverse_bind"][added] @ move
+    names = (*skeleton.names, *(branch.names[row] for row in added))
+    return Skeleton(names, {name: np.concatenate((ours[name], columns[name])) for name in ours})
+
+
 def _validated_edge_graph(n_pts: int, edges: NDArray[np.uint32]) -> tuple[list[list[tuple[int, list[int]]]], list[int]]:
     if edges.ndim != _MIN_CHAIN_JOINTS or edges.shape[1] != _MIN_CHAIN_JOINTS:
         message = f"edge['point'] must have shape (E, 2), got {edges.shape}"

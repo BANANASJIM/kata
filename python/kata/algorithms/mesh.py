@@ -1,4 +1,4 @@
-"""Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extract_faces, tag_region) and queries."""
+"""Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliver and others) and queries."""
 
 import functools
 from collections.abc import Mapping, Sequence
@@ -662,6 +662,57 @@ def tag_region(  # noqa: PLR0913
     key = f"region/{region_name}"
     mask = np.asarray(geometry.face[key], dtype=bool) | selected if not replace and key in geometry.face else selected
     return geometry.replace(face={key: mask}), {"region": region_name, "faces": int(mask.sum())}
+
+
+@register(id="set_deliver")
+def set_deliver(geometry: Geometry, *, deliver: bool) -> Geometry:
+    """Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file.
+
+    Without this, export takes each part that no step made another part from, and always one in a slot with a standard
+    part name such as `head/face`. So it is only for what that gets wrong, for example a leftover nothing was made
+    from. It writes `whole["deliver"]`. See also: `Character.made_into`, `kata.map_for_export`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> set_deliver(g, deliver=False).whole["deliver"]
+    False
+    """
+    return geometry.replace(whole={"deliver": bool(deliver)})
+
+
+@register(id="set_landmarks")
+def set_landmarks(geometry: Geometry, *, points: Mapping[str, int | Sequence[float]]) -> Geometry:
+    """Name places on the surface: each landmark at a stable point ID, or at the surface point closest to an XYZ.
+
+    Adds to `whole["landmarks"]` and replaces those of the same name. The standard names are the ones `anatomy.annotate`
+    writes; `face.eye_rig` reads `eye.L.inner`, `eye.L.outer`, `eye.R.inner` and `eye.R.outer`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[70, 80, 90])
+    >>> named = set_landmarks(g, points={"tip": 80, "middle": [0.25, 0.25, 0.1]})
+    >>> [named.whole["landmarks"][name]["barycentric"] for name in ("tip", "middle")]
+    [(0.0, 1.0, 0.0), (0.5, 0.25, 0.25)]
+    """
+    triangles = packing.triangles(geometry)
+    by_id = {name: at for name, at in points.items() if isinstance(at, (int, np.integer))}
+    by_place = {name: at for name, at in points.items() if name not in by_id}
+    anchors: dict[str, dict[str, Any]] = {}
+    rows = packing.id_rows(geometry.point["id"], np.array(list(by_id.values()), dtype=np.uint64))
+    for name, row in zip(by_id, rows, strict=True):
+        corners = triangles == row
+        if not corners.any():
+            message = f"landmark {name!r}: point {by_id[name]} is on no face"
+            raise ValueError(message)
+        face = int(corners.any(axis=1).argmax())
+        anchors[name] = {"face": face, "barycentric": corners[face].astype(float).tolist()}
+    if by_place:
+        surface = {"positions": geometry.point["position"], "indices": triangles}
+        places = np.asarray(list(by_place.values()), dtype=np.float32)
+        found = native.closest_points(surface, places, np.arange(len(triangles)))
+        for name, face, weights in zip(by_place, found["triangle"], found["barycentric"], strict=True):
+            anchors[name] = {"face": int(face), "barycentric": weights.tolist()}
+    packing.polygon_anchors(geometry, anchors.values())
+    return geometry.replace(whole={"landmarks": {**geometry.whole.get("landmarks", {}), **anchors}})
 
 
 @query(id="symmetry_map")
