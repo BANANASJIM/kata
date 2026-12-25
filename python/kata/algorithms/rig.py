@@ -1,7 +1,8 @@
 """Skeleton construction, binding and posing."""
 
-from collections.abc import Mapping, Sequence
-from typing import Any, Literal, Required, TypedDict
+import itertools
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any, Literal, NamedTuple, Required, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -12,6 +13,7 @@ from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
+from kata.kernels import strands as strand_kernel
 
 type Settings = Mapping[str, Any]
 _MAT_NDIM = 3
@@ -19,7 +21,17 @@ _MAT_SIZE = 4
 _MIN_CHAIN_JOINTS = 2
 _AXES = 3
 _ROLL_AXES = ("X", "Y", "Z")
-_STRUCTURAL_GROUP_ATTRS = ("curve_structure", "curve_group")
+_CHAIN_JOINTS = 5
+# A chain this close to a strand is not in the empty space beside it.
+_REACHES_M = 0.02
+# Strands that leave no wider opening round a chain than this enclose it, as in a hollow tail.
+_ALL_ROUND_DEG = 150.0
+_SHOWN = 4
+# A collider that lost more than this to make room for a chain no longer stands for the body.
+_SHRUNK = 0.7
+# Colliders that are looked for and not asked for are at least this big, which leaves out fingers.
+_SMALL_M = 0.02
+_REST_SHIFT_M = 0.003
 
 
 def _columns(skeleton: Skeleton) -> Settings:
@@ -151,252 +163,106 @@ def attach_joints(skeleton: Skeleton, branch: Skeleton, *, joint: str) -> tuple[
     return whole, {"added": [branch.names[row] for row in added], "warnings": told}
 
 
-def _validated_edge_graph(n_pts: int, edges: NDArray[np.uint32]) -> tuple[list[list[tuple[int, list[int]]]], list[int]]:
-    if edges.ndim != _MIN_CHAIN_JOINTS or edges.shape[1] != _MIN_CHAIN_JOINTS:
-        message = f"edge['point'] must have shape (E, 2), got {edges.shape}"
+class ChainSpec(TypedDict, total=False):
+    """One kind of strands that move, for `rig.cluster_chains`."""
+
+    strands: str | Sequence[str]
+    count: int
+    joints: int
+    start: float
+
+
+class _StrandLines(NamedTuple):
+    """Points and edges from root to tip, how wide the strands are there, and the edges of each name."""
+
+    position: NDArray[np.float32]
+    width: NDArray[np.float64]
+    edge: NDArray[np.uint32]
+    region: dict[str, NDArray[np.bool_]]
+
+
+def _strand_lines(curves: Geometry) -> _StrandLines:
+    """The lines of curves, or those through the middle of cards."""
+    if "curve_u" in curves.point and len(curves.face.get("size", ())):
+        names = [name for name in selection.region_names(curves.face) if name not in strand_kernel.SIDES]
+        made = strand_kernel.lines(
+            curves.point["position"],
+            curves.point["curve_u"],
+            curves.corner["point"],
+            curves.face["size"],
+            strand=curves.face.get("curve_index", np.zeros(len(curves.face["size"]), dtype=np.int32)),
+            regions={name: curves.face[f"{selection.REGION_PREFIX}{name}"] for name in names},
+            inner=curves.face.get(f"{selection.REGION_PREFIX}inner"),
+        )
+        return _StrandLines(made.position, made.width, made.edge, made.region)
+    if "point" not in curves.edge or len(curves.edge["point"]) == 0:
+        message = "curves needs edges that run from root to tip, or cards of hair.hair_cards"
         raise ValueError(message)
-    pair_indices: dict[tuple[int, int], list[int]] = {}
-    in_deg = [0] * n_pts
-    for ei, (u, v) in enumerate(edges.tolist()):
-        if u < 0 or v < 0 or u >= n_pts or v >= n_pts:
-            message = f"edge {ei} references vertex out of range ({u}, {v}) for {n_pts} points"
-            raise ValueError(message)
-        if u == v:
-            message = f"edge {ei} is a self-loop on vertex {u}"
-            raise ValueError(message)
-        pair_indices.setdefault((u, v), []).append(ei)
-        in_deg[v] += 1
-    out_edges: list[list[tuple[int, list[int]]]] = [[] for _ in range(n_pts)]
-    for (u, v), idxs in sorted(pair_indices.items()):
-        out_edges[u].append((v, idxs))
-    return out_edges, in_deg
+    names = selection.region_names(curves.edge)
+    return _StrandLines(
+        np.asarray(curves.point["position"], dtype=np.float32),
+        np.asarray(curves.point.get("curve_width", np.zeros(len(curves.point["position"]))), dtype=np.float64),
+        np.asarray(curves.edge["point"], dtype=np.uint32),
+        {name: np.asarray(curves.edge[f"{selection.REGION_PREFIX}{name}"], dtype=bool) for name in names},
+    )
 
 
-def _trace_curve_polylines(n_pts: int, edges: NDArray[np.uint32]) -> tuple[list[list[int]], list[list[int]]]:
-    out_edges, in_deg = _validated_edge_graph(n_pts, edges)
-    roots = [u for u in range(n_pts) if in_deg[u] == 0 and out_edges[u]]
-    curve_edge_lists: list[list[int]] = []
-    curve_vert_lists: list[list[int]] = []
+def _names_of_curves(made: _StrandLines, curves: Sequence[NDArray[np.intp]], asked: Sequence[str]) -> list[str]:
+    """What each curve is called: the name with the fewest edges that holds all of its own, one `asked` for first."""
+    row_of = {(int(a), int(b)): row for row, (a, b) in enumerate(made.edge)}
+    by_size = sorted(made.region, key=lambda name: (int(made.region[name].sum()), name not in asked, name))
 
-    def _walk(u: int, e_acc: list[int], v_acc: list[int], stack: set[int]) -> None:
-        if u in stack:
-            return
-        if not out_edges[u]:
-            if e_acc:
-                curve_edge_lists.append(list(e_acc))
-                curve_vert_lists.append(list(v_acc))
-            return
-        stack.add(u)
-        for nxt, idxs in out_edges[u]:
-            e_acc.extend(idxs)
-            v_acc.append(nxt)
-            _walk(nxt, e_acc, v_acc, stack)
-            v_acc.pop()
-            del e_acc[-len(idxs) :]
-        stack.remove(u)
+    def name_of(curve: NDArray[np.intp]) -> str:
+        rows = [row_of[pair] for pair in itertools.pairwise(curve.tolist())]
+        return next((name for name in by_size if made.region[name][rows].all()), "unnamed")
 
-    for root in roots:
-        _walk(root, [], [root], set())
-    return curve_edge_lists, curve_vert_lists
+    return [name_of(curve) for curve in curves]
 
 
-def _curve_groups_from_attr(
-    curves: Geometry,
-    edges: NDArray[np.uint32],
-    attr_name: str,
-) -> tuple[dict[str, list[int]] | None, dict[int, int]]:
-    if not isinstance(attr_name, str) or not attr_name:
-        message = f"group_attr must be a non-empty string or None, got {attr_name!r}"
-        raise ValueError(message)
-    n_pts = len(curves.point["position"])
-    curve_edges, curve_verts = _trace_curve_polylines(n_pts, edges)
-    if attr_name in curves.edge:
-        raw = np.asarray(curves.edge[attr_name])
-        if raw.ndim != 1 or len(raw) != len(edges) or not np.issubdtype(raw.dtype, np.integer):
-            message = f"edge[{attr_name!r}] must be a 1D integer array of length {len(edges)}"
-            raise ValueError(message)
-        samples = [raw[e_ids] for e_ids in curve_edges]
-    elif attr_name in curves.point:
-        raw = np.asarray(curves.point[attr_name])
-        if raw.ndim != 1 or len(raw) != n_pts or not np.issubdtype(raw.dtype, np.integer):
-            message = f"point[{attr_name!r}] must be a 1D integer array of length {n_pts}"
-            raise ValueError(message)
-        samples = [raw[v_ids] for v_ids in curve_verts]
-    else:
-        message = f"unknown group_attr {attr_name!r} on curves.edge or curves.point"
-        raise ValueError(message)
-    grouped: dict[str, list[int]] = {}
-    curve_to_group: dict[int, int] = {}
-    for ci, vals in enumerate(samples):
-        if len(vals) == 0:
-            continue
-        uniq, counts = np.unique(vals, return_counts=True)
-        winner = int(uniq[int(np.argmax(counts))])
-        if winner >= 0:
-            grouped.setdefault(f"g{winner}", []).append(ci)
-            curve_to_group[ci] = winner
-    return (grouped or None), curve_to_group
-
-
-def _explicit_edge_region_cols(curves: Geometry, group_regions: Sequence[str]) -> list[str]:
-    cols: list[str] = []
-    for name in group_regions:
-        if not isinstance(name, str) or not name:
-            message = f"group_regions entries must be non-empty strings, got {name!r}"
-            raise ValueError(message)
-        col = name if name.startswith(selection.REGION_PREFIX) else f"{selection.REGION_PREFIX}{name}"
-        if col not in curves.edge:
-            message = f"unknown edge region {name!r} in group_regions"
-            raise ValueError(message)
-        if col not in cols:
-            cols.append(col)
-    return cols
-
-
-def _select_edge_region_cols(
-    curves: Geometry,
-    group_regions: Sequence[str] | None,
-    group_prefix: str | None,
-) -> list[str]:
-    if group_regions is not None:
-        return _explicit_edge_region_cols(curves, group_regions)
-    cols = [
-        name
-        for name in sorted(curves.edge)
-        if name.startswith(selection.REGION_PREFIX)
-        and (group_prefix is None or name.removeprefix(selection.REGION_PREFIX).startswith(group_prefix))
-    ]
-    if group_prefix is None and cols:
-        primary = [c for c in cols if not c.removeprefix(selection.REGION_PREFIX).startswith("bundle_")]
-        if primary:
-            return primary
-    return cols
-
-
-def _region_spatial_spread(
-    region_cols: Sequence[str],
-    masks: Mapping[str, NDArray[np.bool_]],
-    curve_edges: Sequence[Sequence[int]],
-    curve_roots: NDArray[np.float64],
-) -> dict[str, float]:
-    spread: dict[str, float] = {}
-    for col in region_cols:
-        mask = masks[col]
-        members = [ci for ci, e_ids in enumerate(curve_edges) if bool(mask[e_ids].any())]
-        if len(members) <= 1:
-            spread[col] = 0.0
-        else:
-            pts = curve_roots[members]
-            centered = pts - pts.mean(axis=0, keepdims=True)
-            spread[col] = float(np.mean(np.sum(centered * centered, axis=1)))
-    return spread
-
-
-def _edge_region_groups(
-    curves: Geometry,
-    edges: NDArray[np.uint32],
-    *,
-    group_regions: Sequence[str] | None = None,
-    group_prefix: str | None = None,
-) -> dict[str, list[int]] | None:
-    region_cols = _select_edge_region_cols(curves, group_regions, group_prefix)
-    if not region_cols or len(edges) == 0:
+def _between_bunches(chain: str, row: Mapping[str, Any], names: Sequence[str]) -> str | None:
+    """A chain that stands for bunches of strands which lie apart hangs in the empty space between them."""
+    if len(row["groups"]) == 1 or row["nearest_m"] <= _REACHES_M or row["opening_deg"] < _ALL_ROUND_DEG:
         return None
-    masks = {col: np.asarray(curves.edge[col], dtype=bool) for col in region_cols}
-    totals = {col: int(mask.sum()) for col, mask in masks.items()}
-    positions = np.asarray(curves.point["position"], dtype=np.float64)
-    curve_edges, curve_verts = _trace_curve_polylines(len(positions), edges)
-    curve_roots = np.array([positions[v_ids[0]] for v_ids in curve_verts], dtype=np.float64)
-    explicit_priority = group_regions is not None
-    spread = {} if explicit_priority else _region_spatial_spread(region_cols, masks, curve_edges, curve_roots)
-    grouped: dict[str, list[int]] = {}
-    for ci, edge_ids in enumerate(curve_edges):
-        if explicit_priority:
-            best_hits, _, best_col = max(
-                ((int(masks[col][edge_ids].sum()), -priority, col) for priority, col in enumerate(region_cols)),
-                key=lambda item: (item[0], item[1]),
-            )
-        else:
-            best_hits, _, _, best_col = max(
-                ((int(masks[col][edge_ids].sum()), -round(spread[col], 12), -totals[col], col) for col in region_cols),
-                key=lambda item: (item[0], item[1], item[2]),
-            )
-        if best_hits > 0:
-            grouped.setdefault(best_col.removeprefix(selection.REGION_PREFIX), []).append(ci)
-    return grouped or None
+    bunches = [" ".join(dict.fromkeys(names[k] for k in group)) for group in row["groups"]]
+    shown = " | ".join(bunches[:_SHOWN]) + (f" | {len(bunches) - _SHOWN} more" if len(bunches) > _SHOWN else "")
+    return (
+        f"{chain} hangs between strands that lie apart, {1000 * row['nearest_m']:.0f} mm from the nearest: {shown}, "
+        f"{1000 * row['gap_m']:.0f} mm between them. Give each bunch an entry of its own, or the entry a larger count"
+    )
 
 
-def _validate_cluster_params(
-    count: int,
-    joints_per_chain: int,
-    prefix: str,
-    symmetry_axis: str | None,
-) -> None:
-    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
-        message = f"count must be an integer >= 1, got {count!r}"
+def _strands_of_chains(
+    chains: Mapping[str, ChainSpec], regions: Mapping[str, NDArray[np.bool_]], edges: int
+) -> tuple[dict[str, NDArray[np.bool_]], list[str]]:
+    """The edges each entry moves, and the strands that none does."""
+    if not chains:
+        message = 'chains is empty: say what moves, such as {"tail": {"strands": "tail*"}}'
         raise ValueError(message)
-    if (
-        isinstance(joints_per_chain, bool)
-        or not isinstance(joints_per_chain, int)
-        or joints_per_chain < _MIN_CHAIN_JOINTS
-    ):
-        message = f"joints_per_chain must be an integer >= 2, got {joints_per_chain!r}"
+    if len(rest := [name for name, spec in chains.items() if "strands" not in spec]) > 1:
+        message = f"only one of {rest} can go without strands and take what the others leave"
         raise ValueError(message)
-    if not isinstance(prefix, str) or not prefix:
-        message = f"prefix must be a non-empty string, got {prefix!r}"
-        raise ValueError(message)
-    if symmetry_axis is not None and symmetry_axis.lower() not in ("x", "y", "z"):
-        message = f"symmetry_axis must be 'x', 'y', 'z', or None, got {symmetry_axis!r}"
-        raise ValueError(message)
-
-
-def _auto_cluster_groups(
-    curves: Geometry,
-    edges: NDArray[np.uint32],
-) -> tuple[dict[str, list[int]] | None, str, dict[int, str | int], bool]:
-    for attr_name in _STRUCTURAL_GROUP_ATTRS:
-        if attr_name in curves.edge or attr_name in curves.point:
-            attr_groups, int_map = _curve_groups_from_attr(curves, edges, attr_name)
-            if attr_groups is not None:
-                return attr_groups, f"auto:attr:{attr_name}", dict(int_map), True
-    reg_groups = _edge_region_groups(curves, edges)
-    if reg_groups is not None:
-        curve_map: dict[int, str | int] = {ci: gname for gname, idxs in reg_groups.items() for ci in idxs}
-        return reg_groups, "auto:regions", curve_map, False
-    return None, "none", {}, False
-
-
-def _resolve_cluster_groups(  # noqa: PLR0913
-    curves: Geometry,
-    edges: NDArray[np.uint32],
-    *,
-    groups: Mapping[str, Sequence[int]] | None,
-    group_attr: str | None,
-    group_regions: Sequence[str] | None,
-    group_prefix: str | None,
-) -> tuple[dict[str, list[int]] | None, str, dict[int, str | int], bool]:
-    if sum(x is not None for x in (groups, group_attr, group_regions, group_prefix)) > 1:
-        message = "pass at most one of groups, group_attr, group_regions, or group_prefix"
-        raise ValueError(message)
-    if group_prefix is not None and (not isinstance(group_prefix, str) or not group_prefix):
-        message = f"group_prefix must be a non-empty string or None, got {group_prefix!r}"
-        raise ValueError(message)
-    if groups is not None:
-        if not isinstance(groups, Mapping):
-            message = f"groups must be a mapping or None, got {type(groups).__name__}"
-            raise TypeError(message)
-        parsed = {str(k): [int(i) for i in v] for k, v in groups.items()}
-        curve_map: dict[int, str | int] = {ci: gname for gname, idxs in parsed.items() for ci in idxs}
-        return parsed, "groups", curve_map, False
-    if group_attr is not None:
-        attr_groups, int_map = _curve_groups_from_attr(curves, edges, group_attr)
-        return attr_groups, f"attr:{group_attr}", dict(int_map), True
-    if group_regions is not None or group_prefix is not None:
-        reg_groups = _edge_region_groups(curves, edges, group_regions=group_regions, group_prefix=group_prefix)
-        source = "regions" if group_regions is not None else f"region_prefix:{group_prefix}"
-        curve_map = {ci: gname for gname, idxs in (reg_groups or {}).items() for ci in idxs}
-        return reg_groups, source, curve_map, False
-    return _auto_cluster_groups(curves, edges)
+    masks: dict[str, NDArray[np.bool_]] = {}
+    for name, spec in chains.items():
+        if unknown := sorted(set(spec) - ChainSpec.__annotations__.keys()):
+            message = f"chain {name!r} has unknown keys {unknown}; it takes {sorted(ChainSpec.__annotations__)}"
+            raise ValueError(message)
+        found, missed = selection.names_like(spec.get("strands", ()), regions)
+        if missed:
+            near = selection.did_you_mean(missed[0], regions)
+            message = f"chain {name!r}: no strand is named {missed[0]!r}{near}; the strands are {sorted(regions)}"
+            raise ValueError(message)
+        mask = np.any([regions[strand] for strand in found], axis=0) if found else np.zeros(edges, dtype=bool)
+        for other, earlier in masks.items():
+            if (earlier & mask).any():
+                both = [strand for strand in found if (regions[strand] & earlier).any()]
+                message = f"chains {other!r} and {name!r} both move {both}; a strand goes with one of them"
+                raise ValueError(message)
+        masks[name] = mask
+    moved = np.any(list(masks.values()), axis=0)
+    if rest:
+        masks[rest[0]] = ~moved
+        return masks, []
+    return masks, [strand for strand, mask in regions.items() if not (mask & moved).any()]
 
 
 @register(id="cluster_chains")
@@ -405,84 +271,73 @@ def cluster_chains(  # noqa: PLR0913
     skeleton: Skeleton,
     *,
     parent: str,
-    count: int,
-    joints_per_chain: int = 5,
-    prefix: str = "chain",
-    symmetry_axis: Literal["x", "y", "z"] | None = None,
-    groups: Mapping[str, Sequence[int]] | None = None,
-    group_attr: str | None = None,
-    group_regions: Sequence[str] | None = None,
-    group_prefix: str | None = None,
-) -> tuple[Skeleton, dict[str, Any]]:
-    """Cluster directed edge polylines into disjoint VRM-1.0-compliant joint chains under `parent`.
+    chains: Mapping[str, ChainSpec],
+    prefix: str = "spring.hair",
+    symmetry_axis: Literal["x", "y", "z"] | None = "x",
+) -> tuple[dict[str, Skeleton | Data], dict[str, Any]]:
+    """Give the strands that shall move chains of joints below `parent`: locks of hair, a pony tail, ribbons, a skirt.
 
-    Extracts ordered root-to-tip polylines from `curves.edge["point"]`, resamples each curve to uniform arc
-    stations, runs deterministic Ward hierarchical clustering on `(root_azimuth, sampled_curve_L2)` within each
-    isolated group/hemisphere bucket, computes each cluster's arc-length-weighted centroid polyline, samples
-    `joints_per_chain` active joints plus one terminal leaf joint along the end tangent, and appends strict
-    non-overlapping descendant chains under `parent`.
+    `curves` are curves that run from root to tip, or the finished cards of `hair.hair_cards`, joined with
+    `mesh.combine` where they lie in several slots. Strands have the names they were cut or drawn with. `chains` says
+    which of them move, and everything it does not name stays with `parent`:
 
-    When `symmetry_axis` is `"x"`, `"y"`, or `"z"`, curves on opposite sides of the symmetry plane are isolated
-    and never merged across zero. Curves can be grouped explicitly via `groups` (`{name: [curve_indices]}`),
-    `group_attr` (an integer column on `curves.edge` or `curves.point`), `group_regions` (an ordered list of
-    `edge["region/*"]` names defining both selection and tie-break priority), or `group_prefix` (matching
-    `edge["region/<group_prefix>*"]`). When none is supplied, canonical structural attributes
-    (`curve_structure`, `curve_group`) take precedence over `edge["region/*"]` (ignoring secondary `bundle_*`
-    role masks whenever primary regions exist), and overlapping regions break equal-hit ties by spatial compactness.
+    - `strands`: names, where `*` stands for anything: `"tail*.L"`, `["a.*", "b.*"]`. One entry may leave it out and
+      take what the others leave.
+    - `count`: over how many chains side by side they are shared out, by where they lie; 1 unless given. One for a
+      tail or a braid that moves as a whole, several for a wide sheet of hair.
+    - `start`: the share of their length, from the root, that stays with `parent`: 0.4 where a fringe lies on the
+      forehead and only its ends swing, 0 for a tail, about where long hair leaves the skull.
+    - `joints`: how many joints a chain has, 5 unless given, and a bare one at its end.
 
-    Returns `(skeleton, report)` where `report` contains `chains` (`{chain_name: [joint_names...]}`),
-    `chain_groups` (`{chain_name: group_id_or_name}` ready for `skin.bind_chains(..., chain_groups=...)`),
-    `group_source` (which grouping source was selected), `cluster_sizes` (`{chain_name: int}`),
-    `leaf_joints` (`[leaf_joint_name, ...]`), and `curve_assignments` (`[chain_name_for_curve_i, ...]`).
+    The table `chains` it returns names the joints of every chain and what they move. Keep it in a slot and read it
+    `Live` in `skin.bind_chains`, `rig.fit_colliders` and `rig.spring_bones`, and all of them follow the strands.
+    Joints are called `{prefix}.tail.01` to `{prefix}.tail.end`, or `{prefix}.back.L.1.01` where an entry has several
+    chains: with `symmetry_axis` those of one side never take strands of the other, and mirrored ones share a number.
 
+    Read the report before going on. For each chain it names the `strands` it moves and says on which `side` they lie,
+    `both` where one chain serves two sides, and how far the farthest of them is from it, `farthest_m`. `still` names
+    the strands that do not move. It warns of a chain that hangs between bunches of strands that lie apart, as when a
+    name is there on both sides.
+
+    >>> from kata.algorithms.hair import hair_guides
     >>> from kata.algorithms.rig import append_chains
-    >>> from kata.core.value import Geometry
-    >>> skel = append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
-    >>> pts = [[0.1, 1.0, 0.0], [0.1, 0.7, 0.0], [-0.1, 1.0, 0.0], [-0.1, 0.7, 0.0]]
-    >>> curves = Geometry(point={"id": [0, 1, 2, 3], "position": pts}, edge={"point": [[0, 1], [2, 3]]})
-    >>> out, report = cluster_chains(curves, skel, parent="root", count=2, joints_per_chain=3, symmetry_axis="x")
-    >>> len(report["chains"]), len(report["leaf_joints"]), report["group_source"]
-    (2, 2, 'none')
+    >>> head = append_chains(chains=[[("head", [0, 1, 0])]])
+    >>> locks = {n: {"points": [[x, 1.1, 0], [x, .8, 0]], "width": .02} for n, x in (("a", .1), ("b", .12), ("top", 0))}
+    >>> moves = {"side": {"strands": "[ab]"}}
+    >>> out, report = cluster_chains(hair_guides(guides=locks), head, parent="head", chains=moves)
+    >>> out["skeleton"].names[1], out["chains"].value["side"]["joints"][-1], report["still"]
+    ('spring.hair.side.01', 'spring.hair.side.end', ['top'])
     """
-    _validate_cluster_params(count, joints_per_chain, prefix, symmetry_axis)
-    skin_kernel.joint_index(skeleton.names, parent)
-    if "point" not in curves.edge or len(curves.edge["point"]) == 0:
-        message = "curves geometry must contain at least one edge in edge['point']"
-        raise ValueError(message)
-
-    edges = np.asarray(curves.edge["point"], dtype=np.uint32)
-    resolved_groups, group_source, curve_to_group, is_int_group = _resolve_cluster_groups(
-        curves,
-        edges,
-        groups=groups,
-        group_attr=group_attr,
-        group_regions=group_regions,
-        group_prefix=group_prefix,
-    )
-
-    raw_rig, report = native.cluster_chains(
-        curves.point["position"],
-        edges,
-        _columns(skeleton),
-        parent,
-        count,
-        joints_per_chain=joints_per_chain,
-        prefix=prefix,
-        symmetry_axis=None if symmetry_axis is None else symmetry_axis.lower(),
-        groups=resolved_groups,
-    )
-    chain_groups: dict[str, str | int] = {}
-    if resolved_groups is not None:
-        first_curve: dict[str, int] = {}
-        for ci, cname in enumerate(report["curve_assignments"]):
-            first_curve.setdefault(cname, ci)
-        fallback_group: str | int = -1 if is_int_group else "ungrouped"
-        for cname in report["chains"]:
-            first_ci = first_curve.get(cname)
-            chain_groups[cname] = fallback_group if first_ci is None else curve_to_group.get(first_ci, fallback_group)
-    report["chain_groups"] = chain_groups
-    report["group_source"] = group_source
-    return packing.appended_skeleton(skeleton, raw_rig), report
+    lines = _strand_lines(curves)
+    masks, still = _strands_of_chains(chains, lines.region, len(lines.edge))
+    table: dict[str, Any] = {}
+    told: dict[str, Any] = {}
+    warnings: list[str] = []
+    for name, spec in chains.items():
+        asked = selection.names_like(spec.get("strands", ()), lines.region)[0]
+        points, compact = np.unique(lines.edge[masks[name]], return_inverse=True)
+        raw, made = native.cluster_chains(
+            lines.position[points],
+            lines.width[points].tolist(),
+            compact.reshape(-1, 2).astype(np.uint32),
+            _columns(skeleton),
+            parent,
+            count=spec.get("count", 1),
+            joints_per_chain=spec.get("joints", _CHAIN_JOINTS),
+            name=f"{prefix}.{name}",
+            symmetry_axis=symmetry_axis,
+            start=spec.get("start", 0.0),
+        )
+        skeleton = packing.appended_skeleton(skeleton, raw)
+        for row in made:
+            chain = row["name"].removeprefix(f"{prefix}.")
+            names = _names_of_curves(lines, [points[curve].astype(np.intp) for curve in row["curves"]], asked)
+            table[chain] = {"joints": row["joints"], "parent": parent, "strands": spec.get("strands")}
+            told[chain] = {"strands": sorted(names)} | {key: row[key] for key in ("side", "length_m", "farthest_m")}
+            warnings += filter(None, [_between_bunches(chain, row, names)])
+        if len(made) < spec.get("count", 1):
+            warnings.append(f"{name} has {len(made)} chains and not {spec['count']}: that is all its strands give")
+    return {"skeleton": skeleton, "chains": Data(table)}, {"chains": told, "still": still, "warnings": warnings}
 
 
 def _region_point_indices(geometry: Geometry, region_name: str) -> list[int]:
@@ -577,6 +432,26 @@ def _subsets_from_skin_or_voronoi(
     else:
         subsets = _subsets_from_voronoi(geometry, skeleton, target_names)
     return {name: idxs for name, idxs in subsets.items() if idxs} if requested is None else subsets
+
+
+def _joint_subsets(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    joints: Sequence[str] | Mapping[str, str | Sequence[int]] | None,
+    regions: Mapping[str, str] | None,
+    min_weight: float,
+) -> dict[str, list[int]]:
+    if regions is not None:
+        if isinstance(joints, Mapping):
+            message = "pass either a joints mapping or regions, not both"
+            raise ValueError(message)
+        subsets = _subsets_from_mapping(geometry, skeleton, regions)
+        if extra := [name for name in joints or () if name not in subsets]:
+            subsets |= _subsets_from_skin_or_voronoi(geometry, skeleton, extra, min_weight)
+        return subsets
+    if isinstance(joints, Mapping):
+        return _subsets_from_mapping(geometry, skeleton, joints)
+    return _subsets_from_skin_or_voronoi(geometry, skeleton, joints, min_weight)
 
 
 def _twist_shares(count: int, weights: Sequence[float] | None) -> NDArray[np.float64]:
@@ -675,9 +550,20 @@ def fit_colliders(  # noqa: PLR0913
     max_colliders_per_joint: int = 1,
     capsule_aspect: float = 1.35,
     min_weight: float = 0.25,
+    clear: Data | Mapping[str, Any] | Sequence[Sequence[str]] | None = None,
+    base: Data | Mapping[str, Any] | None = None,
     groups: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[Data, dict[str, Any]]:
     """Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames.
+
+    `clear` names chains that hang free where they are now: the table of `rig.cluster_chains`. With it and without
+    `joints` or `regions`, every joint whose skin the chains can get to has a collider, save for fingers and the like;
+    where they get to none, as short hair does, `report["note"]` says so. Wide hair beside the arms is pushed far aside
+    by their colliders with the smallest turn of the head. To let it follow closely, name `joints` without the arms.
+    A collider that reaches any of their joints is made smaller, until `margin_m` is left between them. A ball round a
+    head always sticks out of the skull somewhere, and would push away the hair that lies there. `report["cleared"]`
+    has the radii before, and a warning tells of one that lost much of its size.
+    `base` holds the colliders of an earlier call, of the head say, to add those of the body to.
 
     Associates mesh vertices with skeleton joints via explicit `regions` (`{joint: region_name}`), an explicit
     `joints` mapping (`{joint: region_name | [point_ids]}`), a `joints` sequence using skin weights (`>= min_weight`)
@@ -712,21 +598,14 @@ def fit_colliders(  # noqa: PLR0913
         message = f"min_weight must be in [0, 1], got {min_weight!r}"
         raise ValueError(message)
 
-    joint_subsets: dict[str, list[int]]
-    if regions is not None:
-        if isinstance(joints, Mapping):
-            message = "pass either a joints mapping or regions, not both"
-            raise ValueError(message)
-        joint_subsets = _subsets_from_mapping(geometry, skeleton, regions)
-        if joints is not None:
-            extra_names = [name for name in joints if name not in joint_subsets]
-            if extra_names:
-                joint_subsets |= _subsets_from_skin_or_voronoi(geometry, skeleton, extra_names, float(min_weight))
-    elif isinstance(joints, Mapping):
-        joint_subsets = _subsets_from_mapping(geometry, skeleton, joints)
-    else:
-        joint_subsets = _subsets_from_skin_or_voronoi(geometry, skeleton, joints, float(min_weight))
-
+    joint_subsets = _joint_subsets(geometry, skeleton, joints, regions, float(min_weight))
+    table = {} if clear is None else strand_kernel.rows(clear.value if isinstance(clear, Data) else clear)
+    if by_reach := bool(table) and joints is None and regions is None:
+        joint_subsets = _joints_in_reach(geometry, skeleton, joint_subsets, table)
+        if not joint_subsets:
+            nothing = {"colliders": {}, "collider_groups": {}} if base is None else _unwrap_plain_mapping(base, "base")
+            told = {"collider_count": 0, "per_collider": {}, "cleared": {}, "warnings": []}
+            return Data(nothing), told | {"note": "the chains do not reach this body, so no collider is added"}
     parsed_groups = None if groups is None else {str(k): [str(j) for j in v] for k, v in groups.items()}
     sb_dict, report = native.fit_colliders(
         geometry.point["position"],
@@ -738,7 +617,86 @@ def fit_colliders(  # noqa: PLR0913
         capsule_aspect=float(capsule_aspect),
         groups=parsed_groups,
     )
+    report["cleared"] = {}
+    if by_reach:
+        small = [name for name, row in report["per_collider"].items() if row["radius_m"] < _SMALL_M]
+        _without_colliders(sb_dict, report, small)
+    if table:
+        _clear_chains(sb_dict, report, skeleton, table, margin_m)
+    if base is not None:
+        before = _unwrap_plain_mapping(base, "base")
+        sb_dict = spring_kernel.merge_spring_bones(
+            base_spring_bones=before, colliders=_renamed(sb_dict, before.get("colliders", {}))
+        )
     return Data(sb_dict), report
+
+
+def _renamed(sb: Mapping[str, Any], taken: Iterable[str]) -> dict[str, Any]:
+    """The colliders under names that are free: a joint can have one of the head and one of the body."""
+    names: dict[str, str] = {}
+    for name in sb["colliders"]:
+        tries = (name if k == 1 else f"{name}.{k}" for k in itertools.count(1))
+        names[name] = next(free for free in tries if free not in {*taken, *names.values()})
+    return {
+        "colliders": {names[name]: row for name, row in sb["colliders"].items()},
+        "collider_groups": {group: [names[name] for name in rows] for group, rows in sb["collider_groups"].items()},
+    }
+
+
+def _joints_in_reach(
+    geometry: Geometry, skeleton: Skeleton, subsets: Mapping[str, list[int]], table: Mapping[str, Mapping[str, Any]]
+) -> dict[str, list[int]]:
+    """The joints whose skin the chains can get to, their own left out."""
+    at = dict(zip(skeleton.names, world_matrices(skeleton)[:, :3, 3].astype(np.float64), strict=True))
+    own = {joint for row in table.values() for joint in row["joints"]}
+    near = np.zeros(len(geometry.point["position"]), dtype=bool)
+    for row in table.values():
+        line = np.array([at[joint] for joint in row["joints"]])
+        length = np.linalg.norm(np.diff(line, axis=0), axis=1).sum()
+        near |= np.linalg.norm(geometry.point["position"] - line[0], axis=1) <= length
+    return {joint: rows for joint, rows in subsets.items() if joint not in own and near[rows].any()}
+
+
+def _without_colliders(sb: Mapping[str, Any], report: Mapping[str, Any], names: Iterable[str]) -> None:
+    for name in names:
+        for table in (sb["colliders"], report["per_collider"]):
+            del table[name]
+        for group, members in sb["collider_groups"].items():
+            sb["collider_groups"][group] = [member for member in members if member != name]
+
+
+def _clear_chains(
+    sb: Mapping[str, Any],
+    report: Mapping[str, Any],
+    skeleton: Skeleton,
+    table: Mapping[str, Mapping[str, Any]],
+    margin_m: float,
+) -> None:
+    """Make the colliders of `sb` smaller until the chains hang free of them."""
+    worlds = dict(zip(skeleton.names, world_matrices(skeleton), strict=True))
+    near: dict[str, tuple[float, str]] = {}
+    for joint in (joint for row in table.values() for joint in row["joints"][1:]):
+        skin_kernel.joint_index(skeleton.names, joint)
+        for name, (gap, _) in spring_kernel.clearances(worlds, sb["colliders"], worlds[joint][:3, 3]).items():
+            near[name] = min(near.get(name, (np.inf, "")), (gap, joint))
+    inside = []
+    for name, (gap, joint) in near.items():
+        shape = sb["colliders"][name]["shape"]
+        if gap >= margin_m:
+            continue
+        before, radius = shape["radius"], shape["radius"] + gap - margin_m
+        if radius <= 0.0:
+            inside.append(name)
+            report["warnings"].append(f"{name} is left out: {joint} hangs in the middle of it")
+            continue
+        report["cleared"][name] = before
+        shape["radius"] = report["per_collider"][name]["radius_m"] = radius
+        if radius < _SHRUNK * before:
+            report["warnings"].append(
+                f"{name} went from {1000 * before:.0f} to {1000 * radius:.0f} mm to clear {joint}, and no longer keeps "
+                "other strands out there; see where that chain hangs, start it lower or leave it out of `clear`"
+            )
+    _without_colliders(sb, report, inside)
 
 
 def _unwrap_plain_mapping(raw: Data | Mapping[str, Any], label: str) -> dict[str, Any]:
@@ -769,35 +727,69 @@ def _validate_spring_bones_against_skeleton(skeleton: Skeleton, sb: Mapping[str,
             skin_kernel.joint_index(skeleton.names, str(center), label=f"spring[{idx}].center")
 
 
-@register(id="spring_bones")
+def _points_of_joints(strands: Geometry) -> dict[str, NDArray[np.float32]]:
+    """The points each joint moves more than any other does."""
+    main = np.take_along_axis(strands.point["skin_joint"], strands.point["skin_weight"].argmax(axis=1)[:, None], axis=1)
+    names = strands.whole["joints"]
+    return {names[joint]: strands.point["position"][main[:, 0] == joint] for joint in np.unique(main)}
+
+
+def _rest_warnings(shift: Mapping[str, float], pushed: Mapping[str, str]) -> list[str]:
+    """What an engine will show at rest instead of the shape that was modelled."""
+    moved = {name: far for name, far in shift.items() if far > _REST_SHIFT_M}
+    told = []
+    if sinks := {name: far for name, far in moved.items() if name not in pushed}:
+        far = ", ".join(f"{name} {1000 * shift_m:.0f} mm" for name, shift_m in sinks.items())
+        told.append(f"gravity pulls these out of shape at rest: {far}; less gravity_power or more stiffness_force")
+    if into := {name: far for name, far in moved.items() if name in pushed}:
+        far = ", ".join(f"{name} {1000 * shift_m:.0f} mm off {pushed[name]}" for name, shift_m in into.items())
+        told.append(
+            f"colliders push these out of shape at rest: {far}; rig.fit_colliders(clear=chains) leaves them room"
+        )
+    return told
+
+
+@register(id="spring_bones", live=("skeleton", "chains", "colliders", "strands"))
 def spring_bones(  # noqa: PLR0913
     skeleton: Skeleton | None = None,
     *,
-    chains: Mapping[str, Sequence[str]] | Sequence[Sequence[str]] | None = None,
+    chains: Data | Mapping[str, Any] | Sequence[Sequence[str]] | None = None,
     colliders: Data | Mapping[str, Any] | None = None,
+    strands: Geometry | None = None,
     base: Data | Mapping[str, Any] | None = None,
     collider_groups: Sequence[str] | Mapping[str, Sequence[str]] | None = None,
-    stiffness_force: float | Sequence[float] = 1.0,
-    drag_force: float | Sequence[float] = 0.4,
-    gravity_power: float | Sequence[float] = 0.5,
+    stiffness_force: spring_kernel.Profiles | None = None,
+    drag_force: spring_kernel.Profiles | None = None,
+    gravity_power: spring_kernel.Profiles | None = None,
     gravity_dir: Sequence[float] = (0.0, -1.0, 0.0),
-    hit_radius: float | Sequence[float] = 0.02,
+    hit_radius: spring_kernel.Profiles | None = None,
     center: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:
-    """Build or merge a `VRMC_springBone` 1.0 `Data` value from chains and optional colliders.
+    """Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails.
 
-    With it hair, skirts, ears and other soft parts sway, bounce and jiggle in a game engine.
-    Shares the exact `(root, tip)` linear ramp / per-joint profile interpolation (`stiffness_force`, `drag_force`,
-    `gravity_power`, `hit_radius`) and `center` reference-frame normalization with `simulate.spring_settle`, so
-    preview and VRM/GLB export use one consistent spring-bone definition. Pass `base` to append additional spring
-    chains or colliders onto an existing `spring_bones` `Data`. When `skeleton` is provided, every referenced
-    joint name is validated against `skeleton.names`.
+    `chains` is the table of `rig.cluster_chains`, or names with their joints; `colliders` are those of
+    `rig.fit_colliders`. The value is what `VRMC_springBone` 1.0 has. In the slot `spring_bones` it is exported, and
+    `simulate.spring_settle` and `simulate.spring_swing` show what it does.
+
+    Each of the four numbers is one for all, a pair from root to tip, one for each joint, or a mapping by the names of
+    chains, `{"tail*": 0.4, "fringe*": (2, 1)}`; chains it does not name keep the default:
+
+    - `stiffness_force` (1): how hard a chain is pulled back to the shape it was modelled in. Below 0.5 is loose.
+    - `drag_force` (0.4): how fast a swing dies down, 0 to 1.
+    - `gravity_power` (0): the pull along `gravity_dir`. Without it a style hangs at rest as it was modelled; with it
+      hair hangs down when the head tips, and sinks at rest too.
+    - `hit_radius` (0.02 m, or what there is room for at rest): how far the joints keep from colliders. Give the bound
+      `strands`, and it reaches as far towards the body as the cards around the joint do, up to 0.06 m.
+
+    `center` names a joint whose own motion does not make the chains swing. `base` holds springs and colliders to add
+    these to. Give the `skeleton` in its rest pose: the names are checked against it, the report has `rest_shift_m`,
+    how far each chain moves from its modelled shape as soon as the springs work, and a warning says why.
 
     >>> from kata.algorithms.rig import append_chains, spring_bones
-    >>> s = append_chains(chains=[[("root", [0, 1, 0]), ("c0", [0, 0.9, 0]), ("c1", [0, 0.7, 0])]])
+    >>> s = append_chains(chains=[[("root", [0, 1, 0]), ("c0", [0, 0.9, 0]), ("c1", [0.1, 0.7, 0])]])
     >>> sb, rep = spring_bones(s, chains={"strand": ["c0", "c1"]}, stiffness_force=(1.2, 0.4), center="root")
-    >>> rep["springs"], [j["stiffness"] for j in sb.value["springs"][0]["joints"]]
-    (1, [1.2, 0.4])
+    >>> round(rep["rest_shift_m"]["strand"], 6), [j["stiffness"] for j in sb.value["springs"][0]["joints"]]
+    (0.0, [1.2, 0.4])
     """
     if chains is None and colliders is None and base is None:
         message = "provide at least one of chains, colliders, or base"
@@ -805,8 +797,10 @@ def spring_bones(  # noqa: PLR0913
     if chains is None and center is not None:
         message = "center can only be set when building springs from chains"
         raise ValueError(message)
+    worlds = None if skeleton is None else dict(zip(skeleton.names, world_matrices(skeleton), strict=True))
+    around = None if strands is None else _points_of_joints(strands)
     sb = spring_kernel.merge_spring_bones(
-        chains=chains,
+        chains=chains.value if isinstance(chains, Data) else chains,
         base_spring_bones=None if base is None else _unwrap_plain_mapping(base, "base"),
         colliders=None if colliders is None else _unwrap_plain_mapping(colliders, "colliders"),
         collider_groups=collider_groups,
@@ -816,15 +810,22 @@ def spring_bones(  # noqa: PLR0913
         gravity_dir=gravity_dir,
         hit_radius=hit_radius,
         center=center,
+        worlds=worlds,
+        around=around,
     )
-    if skeleton is not None:
-        _validate_spring_bones_against_skeleton(skeleton, sb)
-    report = {
+    report: dict[str, Any] = {
         "springs": len(sb["springs"]),
         "spring_joints": sum(len(s.get("joints", ())) for s in sb["springs"]),
         "colliders": len(sb["colliders"]),
         "collider_groups": sorted(sb["collider_groups"]),
+        "warnings": [],
     }
+    if skeleton is not None and worlds is not None:
+        _validate_spring_bones_against_skeleton(skeleton, sb)
+        if sb["springs"]:
+            _, settled = native.spring_settle(_columns(skeleton), sb, {})
+            report["rest_shift_m"] = settled["displacement_m"]
+            report["warnings"] = _rest_warnings(settled["displacement_m"], spring_kernel.pushed_at_rest(sb, worlds))
     return Data(sb), report
 
 

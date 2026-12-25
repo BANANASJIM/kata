@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools as _functools
 import inspect as _inspect
+import warnings as _warnings
 from collections.abc import Mapping as _Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -72,6 +73,7 @@ __all__ = [
     "note",
     "open",
     "orbit_camera",
+    "posed",
     "read_image",
     "render",
     "render_orbit",
@@ -188,6 +190,7 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.export_mtlx", export_mtlx),
         ("kata.export_usd", export_usd),
         ("kata.map_for_export", map_for_export),
+        ("kata.posed", posed),
         ("kata.spec", spec),
         ("kata.note", note),
         ("kata.read_image", read_image),
@@ -822,6 +825,49 @@ def map_for_export(
     Render the result to see before exporting what leaves; the report is the export's.
     """
     return io_export.map_for_export(_values(target), format, origin=_origin(target))
+
+
+def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: Data | None = None) -> dict[str, Value]:
+    """The values with every part that has weights moved to a posed skeleton, for `kata.render`.
+
+    `skeleton` is the character's own one as `rig.pose_skeleton`, `simulate.spring_settle` or `simulate.spring_swing`
+    returns it. `pose`, from `face.eye_gaze` or `rig.rig_pose`, also moves the morphs it names, on every part that has
+    them. Materials and images stay as they are. So do parts without weights, and a `StepWarning` names them.
+
+    >>> import kata
+    >>> from kata.algorithms import rig, simulate, skin
+    >>> chain = [("head", [0, 1, 0]), ("a", [0, 1, 0]), ("b", [0.2, 1, 0])]
+    >>> springs = {"lock": ["a", "b"]}
+    >>> sk = rig.append_chains(chains=[chain])
+    >>> lock = kata.Geometry.polygons([[0, 1, 0], [0.2, 1, 0], [0.2, 1, 0.1]], [0, 1, 2])
+    >>> parts = {"hair": skin.bind_chains(lock, sk, chains=springs, root_joint="head")[0], "skeleton": sk}
+    >>> turned = rig.pose_skeleton(sk, turns={"head": {"axis": [0, 0, 1], "degrees": -90}})
+    >>> held, _ = simulate.spring_settle(turned, spring_bones=rig.spring_bones(sk, chains=springs)[0])
+    >>> float(kata.posed(parts, held)["hair"].point["position"][1, 1].round(2))
+    0.800000011920929
+    """
+    moves_morphs = pose is not None and bool(pose.value.get("morphs"))
+
+    def move(value: Value) -> Value:
+        if not isinstance(value, Geometry) or not (moves_morphs or "skin_joint" in value.point):
+            return value
+        out: Geometry = algorithms.skin.pose_skin(value, skeleton, pose=pose)
+        return out
+
+    values = _values(target)
+    on_the_way = target.made_into if isinstance(target, Character) else {}
+    if left := [
+        slot
+        for slot, value in values.items()
+        if isinstance(value, Geometry)
+        and len(value.face.get("size", ()))
+        and "skin_joint" not in value.point
+        and slot not in on_the_way
+        and value.whole.get("deliver", True)
+    ]:
+        message = f"no weights, so they stay where they are: {', '.join(left)}; skin.transfer_weights gives them some"
+        _warnings.warn(message, StepWarning, stacklevel=2)
+    return {slot: move(value) for slot, value in values.items()}
 
 
 def _unwrap_export_mapping(val: Data | Mapping[str, Any] | None, label: str) -> Mapping[str, Any] | None:

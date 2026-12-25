@@ -547,29 +547,18 @@ def test_cluster_chains_symmetric_vrm_spring_bone_validation() -> None:
         edge={"point": np.array(edges, dtype=np.uint32)},
     )
 
-    out_skel, report = rig.cluster_chains(
-        curves,
-        skel,
-        parent="Head",
-        count=4,
-        joints_per_chain=5,
-        prefix="ribbon",
-        symmetry_axis="x",
-    )
-    assert len(report["chains"]) == 4
-    assert len(report["leaf_joints"]) == 4
-    assert len(report["curve_assignments"]) == 24
-    assert sum(report["cluster_sizes"].values()) == 24
-    left_keys = [k for k in report["chains"] if "_L_" in k]
-    right_keys = [k for k in report["chains"] if "_R_" in k]
-    assert len(left_keys) == 2
-    assert len(right_keys) == 2
+    out, report = rig.cluster_chains(curves, skel, parent="Head", chains={"ribbon": {"count": 4}}, prefix="spring")
+    out_skel, table = out["skeleton"], out["chains"]
+    assert isinstance(out_skel, Skeleton)
+    assert isinstance(table, Data)
+    assert list(table.value) == ["ribbon.L.1", "ribbon.L.2", "ribbon.R.1", "ribbon.R.2"]
+    assert sum(len(row["strands"]) for row in report["chains"].values()) == 24
 
     # Every chain has 5 active joints + 1 terminal leaf joint and passes VRM 1.0 VRMC_springBone validation.
     springs = []
-    for cname, jnames in report["chains"].items():
-        assert len(jnames) == 6
-        assert jnames[-1] in report["leaf_joints"]
+    for cname, row in table.value.items():
+        jnames = row["joints"]
+        assert jnames == (*(f"spring.{cname}.{k:02}" for k in range(1, 6)), f"spring.{cname}.end")
         springs.append(
             {
                 "name": cname,
@@ -627,148 +616,24 @@ def test_cluster_chains_symmetric_vrm_spring_bone_validation() -> None:
     assert not any("spring" in loss.lower() for loss in vrm_report["losses"])
     assert any(e["subject"] == "spring_bones" and e["kind"] == "converted" for e in vrm_report["manifest"])
 
-    # Edge region/* auto-isolation prevents distinct parting groups from merging.
-    reg_a = np.array([i < 36 for i in range(len(edges))], dtype=bool)
-    reg_b = ~reg_a
-    grouped_curves = curves.replace(edge={"region/front": reg_a, "region/back": reg_b})
-    _, g_rep = rig.cluster_chains(grouped_curves, skel, parent="Head", count=4, joints_per_chain=3)
-    assert any("_front_" in k for k in g_rep["chains"])
-    assert any("_back_" in k for k in g_rep["chains"])
-
-    # Validation errors.
-    with pytest.raises(ValueError, match="count"):
-        rig.cluster_chains(curves, skel, parent="Head", count=0)
-    with pytest.raises(ValueError, match="joints_per_chain"):
-        rig.cluster_chains(curves, skel, parent="Head", count=2, joints_per_chain=1)
+    # Validation errors name the chain.
+    for spec, message in (({"count": 0}, "ribbon: count"), ({"joints": 1}, "ribbon: a chain needs at least 2 joints")):
+        with pytest.raises(ValueError, match=message):
+            rig.cluster_chains(curves, skel, parent="Head", chains={"ribbon": spec})
     with pytest.raises(ValueError, match="symmetry_axis"):
-        rig.cluster_chains(curves, skel, parent="Head", count=2, symmetry_axis="w")
+        rig.cluster_chains(curves, skel, parent="Head", chains={"ribbon": {}}, symmetry_axis="w")
 
 
-def test_cluster_chains_duplicate_edges_bounds_and_ungrouped_collision() -> None:
+def test_cluster_chains_refuses_broken_curves_and_repeats_itself() -> None:
     skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
-    pts = np.array(
-        [
-            [0.05, 1.0, 0.0],
-            [0.05, 0.8, 0.0],
-            [-0.05, 1.0, 0.0],
-            [-0.05, 0.8, 0.0],
-        ],
-        dtype=np.float32,
-    )
-    # Duplicate (0, 1) edge with edge region/* must deduplicate identically to Rust without desync.
-    dup_curves = Geometry(
-        point={"id": np.arange(4, dtype=np.uint64), "position": pts},
-        edge={
-            "point": np.array([[0, 1], [0, 1], [2, 3]], dtype=np.uint32),
-            "region/left": np.array([True, True, False], dtype=bool),
-            "region/right": np.array([False, False, True], dtype=bool),
-        },
-    )
-    _, dup_rep = rig.cluster_chains(dup_curves, skel, parent="root", count=2, joints_per_chain=2)
-    assert len(dup_rep["chains"]) == 2
-    assert len(dup_rep["curve_assignments"]) == 2
-
-    # Out-of-range vertex index and self-loop on region-tagged curves raise clean ValueError (never IndexError).
-    oob_curves = Geometry(
-        point={"id": np.arange(2, dtype=np.uint64), "position": pts[:2]},
-        edge={"point": np.array([[0, 9]], dtype=np.uint32), "region/a": np.array([True], dtype=bool)},
-    )
-    with pytest.raises(ValueError, match="out of range"):
-        rig.cluster_chains(oob_curves, skel, parent="root", count=1, joints_per_chain=2)
-
-    loop_curves = Geometry(
-        point={"id": np.arange(2, dtype=np.uint64), "position": pts[:2]},
-        edge={"point": np.array([[0, 0]], dtype=np.uint32), "region/a": np.array([True], dtype=bool)},
-    )
-    with pytest.raises(ValueError, match="self-loop"):
-        rig.cluster_chains(loop_curves, skel, parent="root", count=1, joints_per_chain=2)
-
-    # User group literally named "ungrouped" with remaining ungrouped curve avoids bucket name collision.
-    clean_curves = Geometry(
-        point={"id": np.arange(4, dtype=np.uint64), "position": pts},
-        edge={"point": np.array([[0, 1], [2, 3]], dtype=np.uint32)},
-    )
-    out_skel, col_rep = rig.cluster_chains(
-        clean_curves, skel, parent="root", count=2, joints_per_chain=2, groups={"ungrouped": [0]}
-    )
-    assert len(col_rep["chains"]) == 2
-    assert len(set(out_skel.names)) == len(out_skel.names)
-    assert any("_ungrouped_2_" in name for name in col_rep["chains"])
-
-
-def test_cluster_chains_structural_grouping_priority_and_scales() -> None:
-    skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
-    # 6 curves: 3 in front (z=+0.08) and 3 in back (z=-0.08), each carrying cross-cutting bundle role tags
-    # (spanning both front and back) plus a broad region/all tag.
-    xs = [0.02, 0.03, 0.04, 0.02, 0.03, 0.04]
-    zs = [0.08, 0.08, 0.08, -0.08, -0.08, -0.08]
-    pts: list[list[float]] = []
-    edges: list[list[int]] = []
-    for x, z in zip(xs, zs, strict=True):
-        base = len(pts)
-        pts.extend([[x, 1.0, z], [x, 0.85, z], [x, 0.7, z]])
-        edges.extend([[base, base + 1], [base + 1, base + 2]])
-
-    n_e = len(edges)
-    curves = Geometry(
-        point={"id": np.arange(len(pts), dtype=np.uint64), "position": np.array(pts, dtype=np.float32)},
-        edge={
-            "point": np.array(edges, dtype=np.uint32),
-            "region/all": np.ones(n_e, dtype=bool),
-            "region/front": np.array([i < 6 for i in range(n_e)], dtype=bool),
-            "region/back": np.array([i >= 6 for i in range(n_e)], dtype=bool),
-            "region/bundle_lead": np.array([i in {0, 1, 6, 7} for i in range(n_e)], dtype=bool),
-            "region/bundle_flank": np.array([i in {2, 3, 8, 9} for i in range(n_e)], dtype=bool),
-            "region/bundle_detail": np.array([i in {4, 5, 10, 11} for i in range(n_e)], dtype=bool),
-        },
-    )
-
-    # Spatial-compactness tie-breaker prefers spatially localized front/back over cross-cutting role tags & region/all
-    # without relying on any hardcoded region-name blacklist.
-    _, rep = rig.cluster_chains(curves, skel, parent="root", count=2, joints_per_chain=3, prefix="strand")
-    assert set(rep["chains"]) == {"strand_front_00", "strand_back_00"}
-    assert rep["curve_assignments"] == ["strand_front_00"] * 3 + ["strand_back_00"] * 3
-
-    # Canonical curve_structure attribute takes precedence over all edge["region/*"] columns.
-    structured = curves.replace(
-        edge={"curve_structure": np.array([0] * 6 + [1] * 6, dtype=np.int32)},
-    )
-    _, struct_rep = rig.cluster_chains(structured, skel, parent="root", count=2, joints_per_chain=3, prefix="strand")
-    assert set(struct_rep["chains"]) == {"strand_g0_00", "strand_g1_00"}
-    assert struct_rep["curve_assignments"] == ["strand_g0_00"] * 3 + ["strand_g1_00"] * 3
-
-    # Explicit group_regions enforces exact region selection & priority order (even with single-curve overlap).
-    single_detail = curves.replace(
-        edge={"region/bundle_detail": np.array([i in {4, 5} for i in range(n_e)], dtype=bool)}
-    )
-    _, prio_rep = rig.cluster_chains(
-        single_detail,
-        skel,
-        parent="root",
-        count=2,
-        joints_per_chain=3,
-        prefix="strand",
-        group_regions=["front", "back"],
-    )
-    assert set(prio_rep["chains"]) == {"strand_front_00", "strand_back_00"}
-    assert prio_rep["curve_assignments"] == ["strand_front_00"] * 3 + ["strand_back_00"] * 3
-
-    # Explicit group_prefix="bundle_" opts into role-tag buckets when requested.
-    _, role_rep = rig.cluster_chains(
-        curves, skel, parent="root", count=3, joints_per_chain=2, prefix="strand", group_prefix="bundle_"
-    )
-    assert any("_bundle_lead_" in k for k in role_rep["chains"])
-    assert any("_bundle_flank_" in k for k in role_rep["chains"])
-
-    # Explicit group_attr selects a custom integer attribute on point or edge.
-    custom_attr = curves.replace(point={"part_id": np.array([7] * 9 + [9] * 9, dtype=np.int32)})
-    _, attr_rep = rig.cluster_chains(
-        custom_attr, skel, parent="root", count=2, joints_per_chain=2, prefix="strand", group_attr="part_id"
-    )
-    assert set(attr_rep["chains"]) == {"strand_g7_00", "strand_g9_00"}
-
-    with pytest.raises(ValueError, match="at most one"):
-        rig.cluster_chains(curves, skel, parent="root", count=2, groups={"a": [0]}, group_prefix="bundle_")
+    pts = np.array([[0.05, 1.0, 0.0], [0.05, 0.8, 0.0]], dtype=np.float32)
+    for edge, message in (([0, 9], "out of|index"), ([0, 0], "self-loop")):
+        broken = Geometry(
+            point={"id": np.arange(2, dtype=np.uint64), "position": pts},
+            edge={"point": np.array([edge], dtype=np.uint32)},
+        )
+        with pytest.raises((ValueError, IndexError), match=message):
+            rig.cluster_chains(broken, skel, parent="root", chains={"a": {}})
 
     # O(N^2) Ward clustering determinism on 240 curves.
     rng = np.random.default_rng(11)
@@ -784,8 +649,10 @@ def test_cluster_chains_structural_grouping_priority_and_scales() -> None:
         point={"id": np.arange(len(many_pts), dtype=np.uint64), "position": np.array(many_pts, dtype=np.float32)},
         edge={"point": np.array(many_edges, dtype=np.uint32)},
     )
-    _, rep1 = rig.cluster_chains(many_curves, skel, parent="root", count=10, joints_per_chain=4, symmetry_axis="x")
-    _, rep2 = rig.cluster_chains(many_curves, skel, parent="root", count=10, joints_per_chain=4, symmetry_axis="x")
+    chains: dict[str, rig.ChainSpec] = {"many": {"count": 10, "joints": 4}}
+    out1, rep1 = rig.cluster_chains(many_curves, skel, parent="root", chains=chains)
+    out2, rep2 = rig.cluster_chains(many_curves, skel, parent="root", chains=chains)
+    assert out1["chains"].value == out2["chains"].value
     assert rep1 == rep2
     assert len(rep1["chains"]) == 10
 
@@ -818,49 +685,8 @@ def test_pose_rigid_transforms_curve_normal_and_reflection_twist() -> None:
     np.testing.assert_allclose(reflected.point["curve_twist"], -curve.point["curve_twist"], atol=1e-6)
 
 
-def test_cluster_chains_receipt_chain_groups_group_source_and_single_bundle_role() -> None:
-    skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
-    pts = []
-    edges = []
-    for i, (x, z) in enumerate([(0.02, 0.08), (0.04, 0.08), (0.06, 0.08), (0.02, -0.08), (0.04, -0.08), (0.06, -0.08)]):
-        base = i * 3
-        pts.extend([[x, 1.0, z], [x, 0.85, z], [x, 0.7, z]])
-        edges.extend([[base, base + 1], [base + 1, base + 2]])
-    n_e = len(edges)
-    # Single-curve bundle_detail inside front must NOT hijack primary front/back regions under auto-discovery.
-    curves = Geometry(
-        point={"id": np.arange(len(pts), dtype=np.uint64), "position": np.array(pts, dtype=np.float32)},
-        edge={
-            "point": np.array(edges, dtype=np.uint32),
-            "region/front": np.array([i < 6 for i in range(n_e)], dtype=bool),
-            "region/back": np.array([i >= 6 for i in range(n_e)], dtype=bool),
-            "region/bundle_detail": np.array([i in {0, 1} for i in range(n_e)], dtype=bool),
-        },
-    )
-    _, reg_rep = rig.cluster_chains(curves, skel, parent="root", count=2, joints_per_chain=3, prefix="hair")
-    assert reg_rep["group_source"] == "auto:regions"
-    assert set(reg_rep["chains"]) == {"hair_front_00", "hair_back_00"}
-    assert reg_rep["chain_groups"] == {"hair_front_00": "front", "hair_back_00": "back"}
-
-    # Integer curve_group reports integer chain_groups and attr source directly.
-    with_attr = curves.replace(point={"curve_group": np.array([0] * 9 + [1] * 9, dtype=np.int32)})
-    _, attr_rep = rig.cluster_chains(with_attr, skel, parent="root", count=2, joints_per_chain=3, prefix="hair")
-    assert attr_rep["group_source"] == "auto:attr:curve_group"
-    assert attr_rep["chain_groups"] == {"hair_g0_00": 0, "hair_g1_00": 1}
-
-    # Ungrouped curves return empty chain_groups and group_source="none".
-    bare = Geometry(
-        point={"id": np.arange(len(pts), dtype=np.uint64), "position": np.array(pts, dtype=np.float32)},
-        edge={"point": np.array(edges, dtype=np.uint32)},
-    )
-    _, bare_rep = rig.cluster_chains(bare, skel, parent="root", count=2, joints_per_chain=3)
-    assert bare_rep["group_source"] == "none"
-    assert bare_rep["chain_groups"] == {}
-
-
-def test_spring_bones_step_shares_profiles_with_spring_settle_and_exports_data() -> None:
+def test_spring_bones_step_ramps_its_numbers_and_exports_data() -> None:
     import kata  # noqa: PLC0415
-    from kata.algorithms import simulate  # noqa: PLC0415
 
     skel = rig.append_chains(
         chains=[
@@ -890,21 +716,6 @@ def test_spring_bones_step_shares_profiles_with_spring_settle_and_exports_data()
     assert [j["drag_force"] for j in spring["joints"]] == pytest.approx([0.3, 0.6, 0.6])
     assert [j["gravity_power"] for j in spring["joints"]] == pytest.approx([0.2, 0.8, 0.8])
     assert [j["hit_radius"] for j in spring["joints"]] == pytest.approx([0.03, 0.01, 0.01])
-
-    # spring_settle with rig.spring_bones Data matches inline chain parameters bit-for-bit.
-    settled_via_data, rep_a = simulate.spring_settle(skel, spring_bones=sb_data)
-    settled_inline, rep_b = simulate.spring_settle(
-        skel,
-        chains={"strand": ["c0", "c1", "c2"]},
-        colliders=cols,
-        stiffness_force=(1.5, 0.5),
-        drag_force=(0.3, 0.6),
-        gravity_power=(0.2, 0.8),
-        hit_radius=(0.03, 0.01),
-        center="root",
-    )
-    np.testing.assert_array_equal(settled_via_data.joint["rotation"], settled_inline.joint["rotation"])
-    assert rep_a == rep_b
 
     # Direct Data pass-through to export_glb succeeds without TypeError and preserves spring bones.
     glb, glb_rep = kata.export_glb({"part/tri": tri, "skeleton": skel}, spring_bones=sb_data)

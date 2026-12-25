@@ -1278,6 +1278,7 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
+ "serde",
  "thiserror 2.0.21",
 ]
 

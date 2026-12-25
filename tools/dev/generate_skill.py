@@ -177,6 +177,17 @@ def render_skill() -> str:
             "`hair.hair_cards`; to change the shape later, `revise` a line |"
         ),
         (
+            "| Make strands move | join the cards with `mesh.combine` -> `rig.cluster_chains(..., chains={'tail.L': "
+            "{'strands': 'tail*.L'}, 'back': {'strands': 'back*', 'count': 5, 'start': 0.3}})` into the slots "
+            "`skeleton` and `chains`; strands it does not name stay -> "
+            "`skin.bind_chains(..., chains=kata.Live('chains'))` -> "
+            "`rig.fit_colliders(body, ..., clear=kata.Live('chains'))` -> `rig.spring_bones(..., strands=...)` into "
+            "the slot `spring_bones` -> `skin.strand_trial(..., head=..., body=...)` tries poses and tells what gets "
+            "into the body; read `Character.warnings` and the sides and strands in the report of the chains -> look at "
+            "`kata.render(kata.posed(c, skeleton), camera)` with the skeleton of `rig.pose_skeleton` -> "
+            "`simulate.spring_settle`, or of `simulate.spring_swing` in the middle of a quick turn |"
+        ),
+        (
             "| Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> "
             "`kata.export_glb` / `kata.export_vrm` |"
         ),

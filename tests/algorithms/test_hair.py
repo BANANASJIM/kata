@@ -12,7 +12,7 @@ import pytest
 import kata
 from kata.algorithms import connect, curve, hair, rig, shading, shape, skin, source, surface, texture
 from kata.core import packing
-from kata.core.value import Geometry, Image, Skeleton
+from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.io.export import export_glb
 from tests.core import toy
 
@@ -280,14 +280,13 @@ def test_end_to_end_pr_h1_h2_h3_pipeline_and_glb_export() -> None:
     )
     assert "shading_normal" in shaded.corner
     skel = rig.append_chains(chains=[[("head", [0.0, 0.0, 0.0])]])
-    skel_with_chains, rig_rep = rig.cluster_chains(
-        styled, skel, parent="head", count=2, joints_per_chain=3, prefix="hair", symmetry_axis="x"
-    )
+    rigged, _ = rig.cluster_chains(shaded, skel, parent="head", chains={"lock": {"count": 2, "joints": 3}})
+    skel_with_chains = rigged["skeleton"]
     assert isinstance(skel_with_chains, Skeleton)
-    assert len(rig_rep["chains"]) == 2
-    skinned, skin_rep = skin.bind_chains(
-        shaded, skel_with_chains, root_joint="head", chains=rig_rep["chains"], max_influences=4
-    )
+    table = rigged["chains"]
+    assert isinstance(table, Data)
+    assert list(table.value) == ["lock.L", "lock.R"]
+    skinned, skin_rep = skin.bind_chains(shaded, skel_with_chains, chains=table)
     assert skin_rep["bound_points"] == len(skinned.point["position"])
     np.testing.assert_allclose(skinned.point["skin_weight"].sum(axis=1), 1.0, atol=1e-5)
 

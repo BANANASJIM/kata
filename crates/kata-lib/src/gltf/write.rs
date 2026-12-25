@@ -436,6 +436,40 @@ impl Out {
         index
     }
 
+    /// The offsets of a morph. One that moves a small part of the mesh lists the points it moves, since a blink on a
+    /// whole head is nearly all zeros.
+    fn deltas(&mut self, items: &[[f32; 3]]) -> usize {
+        let moved: Vec<u32> = (0..)
+            .zip(items)
+            .filter_map(|(row, item)| (glam::Vec3::from(*item) != glam::Vec3::ZERO).then_some(row))
+            .collect();
+        if moved.is_empty() || moved.len() * (size_of::<u32>() + size_of::<[f32; 3]>()) >= size_of_val(items) {
+            return self.vec3(items);
+        }
+        let values: Vec<[f32; 3]> = moved
+            .iter()
+            .map(|&row| items[usize::try_from(row).expect("a row of the mesh")])
+            .collect();
+        let [rows, values] = [
+            self.view(bytemuck::cast_slice(&moved), None),
+            self.view(bytemuck::cast_slice(&values), None),
+        ];
+        let [low, high] = kata_model::bounds(items.iter().copied());
+        self.accessors.push(json!({
+            "componentType": ComponentType::F32.as_gl_enum(),
+            "count": items.len(),
+            "type": Type::Vec3,
+            "min": low,
+            "max": high,
+            "sparse": {
+                "count": moved.len(),
+                "indices": {"bufferView": rows, "componentType": ComponentType::U32.as_gl_enum()},
+                "values": {"bufferView": values},
+            },
+        }));
+        self.accessors.len() - 1
+    }
+
     fn push_skin_attributes(
         &mut self,
         path: &SemanticPath,
@@ -603,9 +637,9 @@ impl Out {
         if !mesh.morphs.is_empty() {
             let mut targets = Vec::new();
             for (_, morph) in &mesh.morphs {
-                let mut target = json!({Semantic::Positions.to_string(): self.vec3(&morph.positions)});
+                let mut target = json!({Semantic::Positions.to_string(): self.deltas(&morph.positions)});
                 if let Some(normals) = &morph.normals {
-                    target[Semantic::Normals.to_string()] = json!(self.vec3(normals));
+                    target[Semantic::Normals.to_string()] = json!(self.deltas(normals));
                 }
                 targets.push(target);
             }

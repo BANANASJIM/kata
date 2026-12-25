@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
 
 
 _SKIN_NDIM = 2
+_NUMBER = re.compile(r"\.\d+$")
 
 
 def _remap_skin_joints(geometry: Geometry, skeleton: Skeleton | None, slot: str) -> Geometry:
@@ -173,6 +176,12 @@ def _named_parts(parts: Mapping[str, Geometry], collected: _CollectedParts) -> l
     return named
 
 
+def _rows_as_one(names: Iterable[str]) -> list[str]:
+    """Names with the points of a curve, `eye.L.upper.00` to `.96`, told as `eye.L.upper.* (97)`."""
+    rows = Counter(_NUMBER.sub(".*", str(name)) for name in names)
+    return sorted(f"{name} ({count})" if name.endswith(".*") else name for name, count in rows.items())
+
+
 def _collect_parts(
     parts: Mapping[str, Geometry],
     skeleton: Skeleton | None,
@@ -186,7 +195,7 @@ def _collect_parts(
                 manifest,
                 "dropped",
                 f"part {path}",
-                f"landmarks: {', '.join(sorted(str(k) for k in marks))}",
+                f"landmarks: {', '.join(_rows_as_one(marks))}",
             )
         geo = _remap_skin_joints(val, skeleton, slot)
         mat_slots = tuple(geo.whole.get("materials", ()))

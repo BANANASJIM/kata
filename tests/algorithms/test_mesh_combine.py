@@ -459,10 +459,13 @@ def test_combine_preserves_directed_curve_trees_and_attributes() -> None:
     resampled, _ = curve.curve_resample(combined, count=5)
     assert len(resampled.edge["point"]) > 0
     skel = rig.append_chains(chains=[[("root", [0.0, 1.0, 0.0])]])
-    _, cl_rep = rig.cluster_chains(combined, skel, parent="root", count=2, joints_per_chain=3)
-    assert len(cl_rep["chains"]) == 2
-    assert any("_front_" in k for k in cl_rep["chains"])
-    assert any("_back_" in k for k in cl_rep["chains"])
+    _, cl_rep = rig.cluster_chains(
+        combined, skel, parent="root", chains={"fringe": {"strands": "front"}, "tail": {"strands": "back"}}
+    )
+    assert {name: row["strands"] for name, row in cl_rep["chains"].items()} == {
+        "fringe": ["front", "front"],
+        "tail": ["back"],
+    }
 
 
 def test_combine_offsets_colliding_discrete_group_ids_and_preserves_minus_one_sentinel() -> None:

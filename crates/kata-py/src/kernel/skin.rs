@@ -53,8 +53,10 @@ pub(super) fn kernel_closest_points(
     points: Points,
     faces: Vec<u32>,
 ) -> PyResult<Bound<'_, PyAny>> {
-    let surface = projector(&mesh.0, faces)?.with_sides(&mesh.0.triangle_polygons());
-    let hits = py.detach(|| surface.closest_to_all(&points));
+    let hits = py.detach(|| {
+        let surface = projector(&mesh.0, faces)?.with_sides(&mesh.0.triangle_polygons());
+        Ok::<_, PyErr>(surface.closest_to_all(&points))
+    })?;
     let out = PyDict::new(py);
     let n = hits.len();
     out.set_item("point", vectors(py, &hits.iter().map(|h| h.point).collect::<Vec<_>>())?)?;

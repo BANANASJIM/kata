@@ -270,7 +270,25 @@ fn map_normal_and_outline_attributes(
     shading_normals: ShadingNormalPolicy,
     manifest: &mut Manifest,
 ) {
+    let mut with_flow = Vec::new();
     for (path, mesh) in &mut tree.parts {
+        let empty = |normals: &Column<[f32; 3]>| {
+            normals
+                .iter()
+                .filter(|&&n| Vec3::from(n).try_normalize().is_none())
+                .count()
+        };
+        if let Some((normals, count)) = mesh
+            .normals
+            .as_ref()
+            .map(|n| (n, empty(n)))
+            .filter(|&(_, count)| count > 0)
+        {
+            mesh.normals = Some(unit_vec3_column(normals.as_flattened()));
+            let note =
+                format!("{count} normals of no length, where faces have no area, point to +Z: glTF needs unit ones");
+            entry(manifest, Kind::Defaulted, format!("part {path}"), note);
+        }
         if let Some(attr) = take_vertex_floats(mesh, "shading_normal", 3) {
             let values = attr.as_floats().expect("vertex floats");
             match shading_normals {
@@ -334,14 +352,17 @@ fn map_normal_and_outline_attributes(
                 *col = sanitized.into();
             }
             put_vertex_column(mesh, "_FLOW", attr);
-            entry(
-                manifest,
-                Kind::Converted,
-                format!("part {path}"),
-                "exported flow as custom glTF attribute _FLOW (VEC2); standard external viewers such as three-vrm / \
-                 MToon 1.0 may ignore _FLOW unless read by a custom shader",
-            );
+            with_flow.push(path.to_string());
         }
+    }
+    if !with_flow.is_empty() {
+        entry(
+            manifest,
+            Kind::Converted,
+            format!("parts {}", with_flow.join(", ")),
+            "exported flow as custom glTF attribute _FLOW (VEC2); standard external viewers such as three-vrm / \
+             MToon 1.0 may ignore _FLOW unless read by a custom shader",
+        );
     }
 }
 

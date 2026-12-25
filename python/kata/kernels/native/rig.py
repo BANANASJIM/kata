@@ -36,28 +36,30 @@ def append_chains(rig: Mapping[str, Any] | None, parent: int | None, chains: Seq
 
 def cluster_chains(  # noqa: PLR0913
     positions: ArrayLike,
+    widths: Sequence[float],
     edges: ArrayLike,
     rig: Mapping[str, Any],
     parent: str,
-    count: int,
     *,
-    joints_per_chain: int = 5,
-    prefix: str = "chain",
-    symmetry_axis: str | None = None,
-    groups: Mapping[str, Sequence[int]] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    skeleton, report = _kata.kernel_cluster_chains(
+    count: int,
+    joints_per_chain: int,
+    name: str,
+    symmetry_axis: str | None,
+    start: float,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    skeleton, chains = _kata.kernel_cluster_chains(
         positions,
+        widths,
         edges,
         _skeleton(rig),
         parent,
         count,
         joints_per_chain=joints_per_chain,
-        prefix=prefix,
+        name=name,
         symmetry_axis=symmetry_axis,
-        groups=groups,
+        start=start,
     )
-    return _rig(skeleton), report
+    return _rig(skeleton), chains
 
 
 def fit_colliders(  # noqa: PLR0913

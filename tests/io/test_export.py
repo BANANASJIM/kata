@@ -1378,6 +1378,19 @@ def test_export_glb_and_vrm_native_flow_attribute(tmp_path: Path) -> None:
     assert expected_rows <= exported_rows
 
 
+def test_normals_of_no_length_leave_as_unit_ones_and_are_told() -> None:
+    # The tip of a stroke that runs out in a point has faces without area, and no normal of its own.
+    sheet = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0], [2, 0, 0]], [0, 1, 2, 1, 3, 3])
+    normals = np.array([[0, 0.6, 0.8]] * 3 + [[0, 0, 0]] * 3, np.float32)
+    glb, report = kata.export_glb({"part/lash": sheet.replace(corner={"normal": normals})})
+    size = struct.unpack("<I", glb[12:16])[0]
+    primitive = json.loads(glb[20 : 20 + size])["meshes"][0]["primitives"][0]
+    written = _read_glb_accessor_vec(glb, primitive["attributes"]["NORMAL"])
+    np.testing.assert_allclose(np.linalg.norm(written, axis=1), 1, atol=1e-6)
+    np.testing.assert_allclose(np.unique(written, axis=0), [[0.0, 0.0, 1.0], [0.0, 0.6, 0.8]], atol=1e-6)
+    assert any("normals of no length" in line for line in report["defaults"])
+
+
 def test_export_glb_and_vrm_skip_faceless_curves_without_zero_count_accessors(tmp_path: Path) -> None:
     values = _humanoid_values()
     curves = Geometry(

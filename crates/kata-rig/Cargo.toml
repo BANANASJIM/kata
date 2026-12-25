@@ -16,6 +16,7 @@ kata-kernel.workspace = true
 kata-lib.workspace = true
 kata-dembones.workspace = true
 glam.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [lints]

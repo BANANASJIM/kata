@@ -192,16 +192,17 @@ def kernel_coupling(s: Skeleton | None, rules: Mapping[str, Any], controls: Mapp
 def kernel_chains(s: Skeleton | None, parent: int | None, chains: Sequence[Any]) -> Skeleton: ...
 def kernel_cluster_chains(
     positions: ArrayLike,
+    widths: Sequence[float],
     edges: ArrayLike,
     skeleton: Skeleton,
     parent: str,
     count: int,
     *,
-    joints_per_chain: int = 5,
-    prefix: str = "chain",
+    joints_per_chain: int,
+    name: str,
     symmetry_axis: str | None = None,
-    groups: Mapping[str, Sequence[int]] | None = None,
-) -> tuple[Skeleton, dict[str, Any]]: ...
+    start: float = 0.0,
+) -> tuple[Skeleton, list[dict[str, Any]]]: ...
 def kernel_fit_colliders(
     positions: ArrayLike,
     skeleton: Skeleton,
@@ -630,6 +631,9 @@ def kernel_soft_solve(
 ) -> dict[str, Any]: ...
 def kernel_spring_settle(
     skeleton: Skeleton, spring_bones: Mapping[str, Any], spec: Mapping[str, Any]
+) -> tuple[Skeleton, dict[str, Any]]: ...
+def kernel_spring_swing(
+    start: Skeleton, skeleton: Skeleton, spring_bones: Mapping[str, Any], spec: Mapping[str, Any]
 ) -> tuple[Skeleton, dict[str, Any]]: ...
 def kernel_tet_audit(points: ArrayLike, cells: ArrayLike) -> dict[str, Any]: ...
 def kernel_tet_boundary(cells: ArrayLike) -> NDArray[np.uint32]: ...

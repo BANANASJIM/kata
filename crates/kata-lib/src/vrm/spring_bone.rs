@@ -309,6 +309,7 @@ impl EncodeContext<'_> {
         if active_colliders.is_empty() {
             return;
         }
+        let mut deepest: Option<(f64, String)> = None;
         for k in 0..(indices.len() - 1) {
             let pivot = self.worlds[indices[k]].w_axis.truncate();
             let tail = self.worlds[indices[k + 1]].w_axis.truncate();
@@ -324,13 +325,19 @@ impl EncodeContext<'_> {
                 let penetration = (col_radius + hit_radius) - dist;
                 if penetration > PENETRATION_TOL_M {
                     self.diagnostics.initial_penetrations += 1;
-                    self.warnings.push(format!(
-                        "{label}: rest-pose collider penetration ({:.1} mm) at tail joint {:?} against collider {cname:?}",
-                        penetration * 1000.0,
-                        spring.joints[k + 1].joint
-                    ));
+                    if deepest.as_ref().is_none_or(|(most, _)| penetration > *most) {
+                        let joint = &spring.joints[k + 1].joint;
+                        deepest = Some((penetration, format!("tail joint {joint:?} against collider {cname:?}")));
+                    }
                 }
             }
+        }
+        if let Some((depth, place)) = deepest {
+            self.warnings.push(format!(
+                "{label}: rest-pose collider penetration, deepest ({:.1} mm) at {place}: an engine pushes it out of the \
+                 shape it was modelled in",
+                depth * 1000.0
+            ));
         }
     }
 
@@ -341,12 +348,6 @@ impl EncodeContext<'_> {
         if spring.joints.len() == 1 {
             self.warnings.push(format!(
                 "{label} has only 1 joint; spring chains need at least 2 joints to simulate"
-            ));
-        }
-        if spring.center.is_none() && spring.joints.len() >= LONG_CHAIN_JOINTS {
-            self.warnings.push(format!(
-                "{label} has {} joints without a center reference joint; fast root motion may cause excessive whipping",
-                spring.joints.len()
             ));
         }
         let mut indices = Vec::with_capacity(spring.joints.len());
@@ -468,6 +469,14 @@ pub fn encode_with_diagnostics(
             .as_deref()
             .map_or_else(|| format!("spring[{i}]"), |name| format!("spring {name:?}"));
         springs_json.push(ctx.encode_spring(spring, &label)?);
+    }
+    let free = |spring: &&Spring| spring.center.is_none() && spring.joints.len() >= LONG_CHAIN_JOINTS;
+    let whipping = spring_bones.springs.iter().filter(free).count();
+    if whipping > 0 {
+        ctx.warnings.push(format!(
+            "{whipping} long springs without a center reference joint: they also swing when the whole character moves, \
+             and may whip when it moves fast"
+        ));
     }
     for name in spring_bones.colliders.keys() {
         if !used_colliders.contains(name) {
@@ -1100,7 +1109,7 @@ mod tests {
                 .iter()
                 .filter(|w| w.contains("rest-pose collider penetration"))
                 .count(),
-            diag.initial_penetrations
+            1
         );
     }
 }
