@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from xml.sax.saxutils import escape
 
 import numpy as np
@@ -12,7 +12,7 @@ import numpy as np
 from kata.core import packing
 from kata.kernels import native
 from kata.view.colorize import is_faceless_curves
-from kata.view.plane import PicturePlane
+from kata.view.plane import PicturePlane, first_hits
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -33,6 +33,8 @@ _GRID_STEPS = (1, 2, 5, 10)
 # How far behind the surface under its pixel a mark may lie and still be on it, in pixels, facing and at a slant.
 _ON_SURFACE_PX = 1.5
 _GRAZING = 0.05
+# How far off its own point a ray starts, in lengths of an edge, so that the faces round the point are not in its way.
+_OWN_FACES = 1e-3
 # How many parts that hide points of a cage are named.
 _HIDERS = 3
 
@@ -83,71 +85,75 @@ def _curve_width(geometry: Geometry) -> float:
     return float(geometry.point["curve_width"].max()) if drawn_as_curve else 0.0
 
 
-def _turn(corners: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Which way round polygons of pixel positions run, as a sign: two that show the same side have the same."""
-    x, y = np.moveaxis(corners, -1, 0)
-    turn: NDArray[np.float64] = np.sign((x * np.roll(y, -1, axis=1) - y * np.roll(x, -1, axis=1)).sum(axis=1))
-    return turn
+def _under(
+    pixels: NDArray[np.float64], drawn: Mapping[str, Any]
+) -> tuple[NDArray[np.intp], NDArray[np.float32], NDArray[np.float32]]:
+    """The part, depth and normal a picture shows at these positions in it; just outside an outline, those beside it.
 
-
-@dataclass(frozen=True)
-class _Under:
-    """What a picture shows under some pixel positions; just outside an outline, the surface beside it."""
-
-    part: NDArray[np.intp]
-    depth: NDArray[np.float32]
-    facing: NDArray[np.float32]
-    turn: NDArray[np.float64]
-
-
-def _under(plane: PicturePlane, pixels: NDArray[np.float64], drawn: Mapping[str, Any]) -> _Under:
-    """`pixels` lie in the picture. `part` is -1, and `depth` minus infinity, where nothing is near."""
+    The part is -1, and the depth minus infinity, where nothing is near.
+    """
     column, row = pixels.astype(np.intp).T
     around = np.pad(np.where(np.isfinite(drawn["depth"]), drawn["depth"], -np.inf), 1, constant_values=-np.inf)
     near = np.stack([around[row + down, column + across] for down in range(3) for across in range(3)])
     own = 4
     chosen = np.where(np.isfinite(near[own]), own, near.argmax(axis=0))
     depth = np.take_along_axis(near, chosen[None], axis=0)[0]
-    row, column = row + chosen // 3 - 1, column + chosen % 3 - 1
-    row, column = np.where(np.isfinite(depth), row, 0), np.where(np.isfinite(depth), column, 0)
-    part, triangle = np.where(np.isfinite(depth)[:, None], drawn["id"][row, column], -1).T
-    turn = np.zeros(len(pixels))
-    for index, geometry in enumerate(drawn["shown"]):
-        here = part == index
-        # A curve faces every way.
-        if here.any() and not is_faceless_curves(geometry):
-            corners = geometry.point["position"][packing.triangles(geometry)[triangle[here]]]
-            turn[here] = _turn(plane.pixels(corners)[0])
-    facing = np.abs(drawn["normal"][row, column] @ plane.forward).clip(_GRAZING, 1)
-    return _Under(part, depth, facing, turn)
+    found = np.isfinite(depth)
+    row, column = np.where(found, row + chosen // 3 - 1, 0), np.where(found, column + chosen % 3 - 1, 0)
+    return np.where(found, drawn["id"][row, column, 0], -1), depth, drawn["normal"][row, column]
+
+
+def _turned_away(
+    plane: PicturePlane, smooth: Geometry, inside: NDArray[np.intp], sides: Literal["front", "back"] | None
+) -> NDArray[np.bool_]:
+    """Which of these points of a surface it does not show itself: another layer is before them, however near.
+
+    With `sides`, faces turned the other way are not drawn. They hide nothing, and their points do not show.
+    """
+    points = smooth.point["position"].astype(np.float64)
+    ray = plane.nearest(points) - points
+    length = np.linalg.norm(ray, axis=1)
+    ray /= length[:, None]
+    quads = smooth.corner["point"].reshape(-1, 4)
+    a, b, c, d = np.moveaxis(points[quads], 1, 0)
+    drawn = np.ones(len(points), dtype=bool)
+    if sides is not None:
+        front = (np.cross(c - a, d - b) * ray[quads[:, 0]]).sum(axis=1) > 0
+        drawn[:] = False
+        drawn[quads[front == (sides == "front")]] = True
+    clear = _OWN_FACES * float(np.median(np.linalg.norm(b - a, axis=1)))
+    # These rays run to the viewer, so what turns its front to the picture turns its back to them.
+    toward: dict[str | None, Literal["front", "back"] | None] = {None: None, "front": "back", "back": "front"}
+    ray, start, length = ray[inside], (points + clear * ray)[inside], length[inside]
+    covered: NDArray[np.bool_] = first_hits(smooth, start, ray, drawn=toward[sides]) < length - clear
+    return covered | ~drawn[inside]
 
 
 def _seen(
-    plane: PicturePlane,
-    smooth: Geometry,
-    placed: tuple[NDArray[np.float64], NDArray[np.float64]],
-    inside: NDArray[np.intp],
-    drawn: Mapping[str, Any],
+    plane: PicturePlane, at: tuple[NDArray[np.float64], NDArray[np.float64]], drawn: Mapping[str, Any]
 ) -> tuple[NDArray[np.bool_], NDArray[np.intp]]:
-    """Of the points of a surface that lie in the picture, which are not behind something, and the part shown there."""
-    pixels, depth = placed
-    quads = smooth.corner["point"].reshape(-1, 4)
-    turn = _turn(pixels[quads])
-    ways = np.zeros((2, len(pixels)), dtype=bool)
-    for way, sign in zip(ways, (1, -1), strict=True):
-        way[quads[turn == sign]] = True
-    under = _under(plane, pixels[inside], drawn)
-    slack = _ON_SURFACE_PX * plane.pixel_m(depth[inside]) * (1 + np.sqrt(1 - under.facing**2) / under.facing)
+    """Which points, at these pixels and depths in the picture, are on or before what it shows, and the part there."""
+    pixels, depth = at
+    part, shown, normal = _under(pixels, drawn)
+    facing = np.abs(normal @ plane.forward).clip(_GRAZING, 1)
+    slack = _ON_SURFACE_PX * plane.pixel_m(depth) * (1 + np.sqrt(1 - facing**2) / facing)
     # A curve drawn on the surface lies above it by up to its width, and is not in the way of a mark there.
-    slack += np.array([*map(_curve_width, drawn["shown"]), 0.0])[under.part]
-    behind = depth[inside] - under.depth
-    # Within the slack the far side of a thin part would pass for the near one, were it not turned away.
-    same_side = (under.turn == 0) | np.where(under.turn > 0, *ways[:, inside])
-    return (behind < -slack) & (under.part >= 0) | (np.abs(behind) <= slack) & same_side, under.part
+    slack += np.array([*map(_curve_width, drawn["shown"]), 0.0])[part]
+    return depth <= shown + slack, part
 
 
-class _Marks:
-    """SVG marks of one picture. Text keeps clear of the text that is there."""
+@dataclass(frozen=True)
+class Marks:
+    """What to mark: cages with their smooth surfaces, a grid, a scale; and which sides of faces the picture has."""
+
+    cages: Mapping[str, tuple[Geometry, Geometry]]
+    grid: bool
+    scale: Scale | None
+    drawn: Literal["front", "back"] | None
+
+
+class _Layer:
+    """SVG marks of one image. Text keeps clear of the text that is there."""
 
     def __init__(self, width: int, height: int) -> None:
         self.width, self.height = width, height
@@ -185,7 +191,15 @@ class _Marks:
         return native.svg_raster(svg, self.width, self.height)
 
 
-def _draw_grid(marks: _Marks, plane: PicturePlane) -> str:
+def _over(pixels: NDArray[np.uint8], marks: NDArray[np.uint8]) -> NDArray[np.uint8]:
+    """The marks laid over an opaque 8-bit image."""
+    alpha = marks[..., 3:] / np.float32(255)
+    out = pixels.copy()
+    out[..., :3] = np.rint(pixels[..., :3] * (1 - alpha) + marks[..., :3] * alpha)
+    return out
+
+
+def _draw_grid(marks: _Layer, plane: PicturePlane) -> str:
     to_mm = np.linalg.inv(np.c_[plane.to_pixels, [0, 0, 1]])[:, :2]
     ends = np.array([[x, y, 1] for x in (0, marks.width) for y in (0, marks.height)]) @ to_mm
     low, high = ends.min(axis=0), ends.max(axis=0)
@@ -207,14 +221,16 @@ def _draw_grid(marks: _Marks, plane: PicturePlane) -> str:
 
 
 def _draw_cage(
-    marks: _Marks, plane: PicturePlane, part: tuple[Geometry, Geometry], drawn: Mapping[str, Any], style: str
+    marks: _Layer, plane: PicturePlane, part: tuple[Geometry, Geometry], drawn: Mapping[str, Any], style: str
 ) -> str:
     """Draw the lines and numbers that fit, and say what became of the points in the picture."""
     cage, smooth = part
     pixels, depth = plane.pixels(smooth.point["position"])
     ahead = plane.parallel | (depth > 0)
     inside = np.flatnonzero(((pixels >= 0) & (pixels < plane.size)).all(axis=1) & ahead)
-    shows, over = _seen(plane, smooth, (pixels, depth), inside, drawn)
+    shows, over = _seen(plane, (pixels[inside], depth[inside]), drawn)
+    itself = _turned_away(plane, smooth, inside, drawn["sides"])
+    shows &= ~itself
     seen, crossing = np.zeros((2, len(pixels)), dtype=bool)
     seen[inside[shows]] = True
     crossing[:] = ahead
@@ -224,8 +240,6 @@ def _draw_cage(
     used = np.isin(inside, cage.corner["point"])
     rows = inside[used & shows]
     marks.lines(f"point {style}", np.repeat(pixels[rows], 2, axis=0))
-    # The nearest first: where two points meet in the picture, the number is that of the one in front.
-    rows = rows[np.argsort(depth[rows], kind="stable")]
     beside = pixels[rows] + [_NUMBER_OFFSET_PX, -_NUMBER_OFFSET_PX]
     fit = [
         marks.text(style, x, y, str(row), needs_room=True)
@@ -234,15 +248,17 @@ def _draw_cage(
     said = [f"{sum(fit)} of {used.sum()} points here numbered"]
     if not all(fit):
         said.append(f"{len(fit) - sum(fit)} without room, zoom in")
+    if turned := (used & itself).sum():
+        said.append(f"{turned} on unseen sides of the cage")
     names = [f"hidden by {slot}" for slot in drawn["parts"]] + ["over nothing drawn"]
-    hidden = Counter(over[used & ~shows].tolist())
+    hidden = Counter(over[used & ~shows & ~itself].tolist())
     said += [f"{count} {names[index]}" for index, count in hidden.most_common(_HIDERS)]
     if more := sum(hidden.values()) - sum(count for _, count in hidden.most_common(_HIDERS)):
         said.append(f"{more} by others")
     return ", ".join(said)
 
 
-def _draw_scale(marks: _Marks, y: float, scale: Scale) -> str:
+def _draw_scale(marks: _Layer, y: float, scale: Scale) -> str:
     left, right = f"{scale.attribute}: {scale.low:.4g}", f"{scale.high:.4g}; {scale.values}"
     start = _MARGIN_PX + (len(left) + 1) * _GLYPH_PX
     marks.text("caption", _MARGIN_PX, y, left)
@@ -251,39 +267,29 @@ def _draw_scale(marks: _Marks, y: float, scale: Scale) -> str:
     return f"{left} to {right}"
 
 
-def mark(
-    drawn: dict[str, Any],
-    shown: Mapping[str, Geometry],
-    cages: Mapping[str, tuple[Geometry, Geometry]],
-    *,
-    grid: bool,
-    scale: Scale | None,
-) -> list[str]:
-    """Mark the display channels of a render in place. Returns the captions, which say how to read the marks."""
+def mark(drawn: dict[str, Any], shown: Mapping[str, Geometry], marks: Marks) -> list[str]:
+    """Mark the display channels of a render, and caption its PNG in a strip below. Returns the captions."""
     height, width = drawn["depth"].shape
     plane = PicturePlane(drawn["camera"], (width, height))
-    marks = _Marks(width, height)
-    lines = (scale is not None) + grid + 2 * len(cages)
-    feet = [height - _MARGIN_PX - (lines - 1 - line) * _LINE_PX for line in range(lines)]
-    marks.taken[max(int(feet[0] - _TEXT_PX), 0) :] = True
-    captions = [_draw_scale(marks, feet[0], scale)] if scale else []
-    styles = ["caption"] * (lines - 2 * len(cages))
-    if grid:
-        captions.append(_draw_grid(marks, plane))
-    drawn["shown"] = [shown[slot] for slot in drawn["parts"]]
-    for index, (slot, part) in enumerate(cages.items()):
+    scene = drawn | {"shown": [shown[slot] for slot in drawn["parts"]], "sides": marks.drawn}
+    picture = _Layer(width, height)
+    captions = [("caption", _draw_grid(picture, plane))] if marks.grid else []
+    for index, (slot, part) in enumerate(marks.cages.items()):
         style = f"cage{index % len(_CAGE_COLORS)}"
-        said = _draw_cage(marks, plane, part, drawn, style)
-        captions += [f'number n is {slot}.point["id"][n]', said]
-        styles += [style, style]
-    for y, style, caption in list(zip(feet, styles, captions, strict=True))[scale is not None :]:
-        marks.text(style, _MARGIN_PX, y, caption)
-    over = marks.raster()
-    alpha = over[..., 3:] / np.float32(255)
-    for name in ("color", "present"):
-        if name in drawn:
-            pixels = drawn[name].copy()
-            pixels[..., :3] = np.rint(pixels[..., :3] * (1 - alpha) + over[..., :3] * alpha)
-            drawn[name] = pixels
-            drawn["png"] = native.encode_image(pixels, "png")
-    return captions
+        said = _draw_cage(picture, plane, part, scene, style)
+        captions += [(style, f'number n is {slot}.point["id"][n]'), (style, said)]
+    if picture.marks:
+        over = picture.raster()
+        for name in {"color", "present"} & drawn.keys():
+            drawn[name] = _over(drawn[name], over)
+
+    lines = len(captions) + (marks.scale is not None)
+    strip = _Layer(width, round(lines * _LINE_PX) + 2 * _MARGIN_PX)
+    feet = [_MARGIN_PX + _TEXT_PX - 2 + line * _LINE_PX for line in range(lines)]
+    words = [_draw_scale(strip, feet.pop(0), marks.scale)] if marks.scale else []
+    for y, (style, caption) in zip(feet, captions, strict=True):
+        strip.text(style, _MARGIN_PX, y, caption)
+    paper = np.full((strip.height, width, 4), 255, dtype=np.uint8)
+    image = drawn.get("present", drawn["color"])
+    drawn["png"] = native.encode_image(np.concatenate([image, _over(paper, strip.raster())]), "png")
+    return words + [caption for _, caption in captions]

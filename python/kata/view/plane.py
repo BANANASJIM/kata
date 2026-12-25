@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+
+from kata.core import packing
+from kata.kernels import native
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from numpy.typing import ArrayLike, NDArray
+
+    from kata.core.value import Geometry
 
 MM_PER_M = 1000.0
 _AXES = "xyz"
@@ -56,13 +61,18 @@ class PicturePlane:
         places: NDArray[np.float64] = self.origin + mm / MM_PER_M @ np.stack((self.right, self.up))
         return places
 
+    def nearest(self, points: NDArray[np.float64]) -> NDArray[np.float64]:
+        """The points of the near plane that cover these in the picture."""
+        clip = np.c_[points, np.ones(len(points))] @ self.matrix.T
+        near = np.c_[clip[:, :2] / clip[:, 3:], np.zeros(len(points)), np.ones(len(points))]
+        near = near @ np.linalg.inv(self.matrix).T
+        places: NDArray[np.float64] = near[:, :3] / near[:, 3:]
+        return places
+
     def rays(self, mm: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """A point and the unit direction away from the viewer of the ray through each place of the plane."""
         places = self.places(mm)
-        inverse = np.linalg.inv(self.matrix)
-        clip = np.c_[places, np.ones(len(places))] @ self.matrix.T
-        near = np.c_[clip[:, :2] / clip[:, 3:], np.zeros(len(places)), np.ones(len(places))] @ inverse.T
-        start = near[:, :3] / near[:, 3:]
+        start = self.nearest(places)
         ray = places - start
         ray *= np.where((ray @ self.forward)[:, None] < 0, -1, 1) / np.linalg.norm(ray, axis=1, keepdims=True)
         return start, ray
@@ -84,3 +94,20 @@ class PicturePlane:
         if len(named) == 1:
             return ("-" if named[0][0] < 0 else "") + named[0][1]
         return "".join(f"{value:+.2f}{axis}" for value, axis in named).removeprefix("+")
+
+
+def first_hits(
+    geometry: Geometry, start: NDArray[np.float64], ray: NDArray[np.float64], *, drawn: Literal["front", "back"] | None
+) -> NDArray[np.float64]:
+    """How far along each ray it meets the geometry, infinity where it does not.
+
+    `drawn` counts only the faces that turn their front or their back to where the rays start.
+    """
+    hits = native.ray_hits(
+        geometry.point["position"], packing.triangles(geometry), start, ray, all_hits=drawn is not None
+    )
+    against = (hits["normal"] * ray[hits["ray"]]).sum(axis=1) < 0
+    kept = np.ones(len(against), dtype=bool) if drawn is None else against == (drawn == "front")
+    nearest = np.full(len(start), np.inf)
+    np.minimum.at(nearest, hits["ray"][kept], hits["distance"][kept])
+    return nearest

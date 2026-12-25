@@ -79,7 +79,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `kata.Data` | `Data(value: 'Any' = None, arrays: 'Arrays' = <factory>) -> None` | Plain data that JSON can hold, with named arrays beside it. |
 | `Data.to_plain` | `to_plain() -> 'Any'` | Return a mutable plain-Python copy of `self.value` (dicts and lists) safe for JSON and export APIs. |
 | `kata.Picture` | `Picture(images: 'Mapping[str, Image]', camera: 'Data', look: 'Data', shown: 'Mapping[str, Geometry]', png: 'bytes', report: 'Data') -> None` | One drawing: channel images, camera, look, drawn geometry, PNG bytes and renderer report. |
-| `Picture.save` | `save(file: 'str \| Path') -> 'None'` | Write the displayed image (`present` when configured, else `color`) as a PNG. |
+| `Picture.save` | `save(file: 'str \| Path') -> 'None'` | Write the displayed image (`present` when configured, else `color`) as a PNG, its captions below it. |
 | `Picture.pick` | `pick(x: 'int', y: 'int') -> 'dict[str, Any] \| None'` | What the pixel shows: slot, face stable ID (None for faceless curves), point stable IDs, position and depth. |
 | `kata.At` | `At(slot: 'str', step: 'str \| None' = None) -> None` | Read a slot as it was after `step`; with no step, as it was just before the reading step. |
 | `kata.Live` | `Live(slot: 'str') -> None` | Read a slot as it is now: the reading step runs again whenever the slot changes. |
