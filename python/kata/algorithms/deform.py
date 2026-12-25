@@ -1015,7 +1015,8 @@ def surface_conform(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff.
 
-    Select contacts with `region` or `points` (omitting both conforms all referenced vertices). `support` is
+    Select contacts with `region` or `points` (omitting both conforms all referenced vertices). `offset_m` is one
+    distance, one for each point of the geometry, or one for each of `points` where those are IDs. `support` is
     read at its current step (`At`) by default so recipes can follow with `connect.bind` and `connect.follow`
     without cycles. Preserves quads, UV seams, hard normals, `morph/*`, and optional `point["rest"]`.
     See also: `deform.resolve_clearance`, `surface.clearance`, `surface.surface_settle`.
@@ -1039,10 +1040,13 @@ def surface_conform(  # noqa: PLR0913
     if iterations < 0:
         message = f"iterations must be non-negative, got {iterations}"
         raise ValueError(message)
-    points = None if points is None else selection.point_ids(geometry, points, label="points")
-    contact_ids = _resolve_conform_contacts(geometry, region, points)
+    ids = None if points is None else selection.point_ids(geometry, points, label="points")
+    # An offset for every point of the geometry is in the order of its table, whatever is selected.
+    if points is not None and np.ndim(offset_m) == 1 and len(np.asarray(offset_m)) != len(geometry.point["id"]):
+        ids, offset_m = selection.point_ids_of(geometry, points, offset_m, label="points")
+    contact_ids = _resolve_conform_contacts(geometry, region, ids)
     mesh = packing.from_geometry(geometry)
-    offsets = _resolve_conform_offsets(geometry, mesh["point_ids"], offset_m, points)
+    offsets = _resolve_conform_offsets(geometry, mesh["point_ids"], offset_m, ids)
     support_mesh = packing.from_geometry(support)
     if support_region is not None:
         support_mesh["regions"] = {support_region: selection.region_triangles(support, support_region)}
@@ -2186,7 +2190,7 @@ def transfer_morphs(  # noqa: PLR0913
     if anchor_ids is not None:
         rows, _ = selection.lookup_ids(
             target.point["id"],
-            anchor_ids,
+            selection.point_ids(target, anchor_ids, label="anchor_ids"),
             name="anchor_ids",
             label="anchor point",
             allow_empty=True,

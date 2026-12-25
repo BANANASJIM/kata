@@ -67,6 +67,7 @@ pub struct Stencil {
     cage: Cage,
     point_sources: Sources,
     point_origins: Vec<Vec<u64>>,
+    edge_origins: Vec<(plan::Key, BTreeSet<plan::Key>)>,
     corner_sources: Sources,
     face_parents: Vec<Vec<u32>>,
     new_region: Option<(String, usize)>,

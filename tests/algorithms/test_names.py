@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from kata import Geometry
-from kata.algorithms import mesh, shading, shape, surface, texture
+from kata.algorithms import deform, mesh, sculpt, shading, shape, surface, texture
 from kata.algorithms import topology as topo
 from kata.core import selection
 
@@ -162,7 +162,12 @@ def test_a_named_line_follows_the_direction_of_its_curve() -> None:
     top, low = tube.point["position"][[N * (ROWS - 1), 0]].tolist()
     curve = {"order": ["top", "low"], "controls": {"top": top, "low": low}, "linear": True}
     _, report = topo.curve_bind(tube, vertices="side", curve=curve)
-    assert [station["point_id"] for station in report["stations"]] == [100 + k * N for k in reversed(range(ROWS))]
+    down = [100 + k * N for k in reversed(range(ROWS))]
+    assert [station["point_id"] for station in report["stations"]] == down
+    parts, _ = mesh.tag_region(tube, "lower", line=down[3:])
+    parts, _ = mesh.tag_region(parts, "upper", line=down[:4])
+    _, report = topo.curve_bind(parts, vertices=["lower", "upper"], curve=curve)
+    assert [station["point_id"] for station in report["stations"]] == down
 
 
 def test_a_list_of_names_is_a_chain_that_knows_whether_it_closes() -> None:
@@ -201,14 +206,96 @@ def test_lines_that_share_a_part_of_a_new_spaced_ring_keep_their_places(count: i
     np.testing.assert_array_equal(done.edge["crease"] > 0, done.edge["region/upper"])
 
 
+def _uneven_grid() -> Geometry:
+    """Six by six quads whose points are a little off a regular grid, with a line through the middle and a box."""
+    points = np.array([[x, y, 0.0] for y in range(7) for x in range(7)])
+    points[:, :2] += 0.02 * np.random.default_rng(3).uniform(-1, 1, (49, 2))
+    quads = [[y * 7 + x, y * 7 + x + 1, y * 7 + x + 8, y * 7 + x + 7] for y in range(6) for x in range(6)]
+    grid = Geometry.polygons(points, quads, 4)
+    grid, _ = mesh.tag_region(grid, "mid", line=[y * 7 + 3 for y in range(7)])
+    grid, _ = topo.crease(grid, edges="mid", sharpness=2)
+    box, _ = mesh.tag_region(grid, "box", faces=[y * 6 + x for y in range(1, 5) for x in range(1, 5)])
+    assert isinstance(box, Geometry)
+    return box
+
+
+@pytest.mark.parametrize("sizes", [{"thickness_m": 0.2}, {"thickness_m": 0.0, "depth_m": 0.2}])
+def test_a_line_and_its_crease_cross_the_border_of_an_inset(sizes: dict[str, float]) -> None:
+    out, report = topo.inset(_uneven_grid(), "box", **sizes)
+    rows, closed = selection.region_edge_chain(out, "mid")
+    assert (len(rows), closed) == (9, False)
+    np.testing.assert_array_equal(out.edge["crease"] > 0, out.edge["region/mid"])
+    assert "warnings" not in report
+
+
+def test_a_line_that_only_touches_the_border_of_an_inset_from_inside_stays_one_line() -> None:
+    # Face 15 stays out, so that point 24 is on the border, with both edges of the line inside.
+    grid, _ = mesh.tag_region(_uneven_grid(), "corner", line=[22, 23, 24, 31, 38])
+    out, report = topo.inset(grid, [face for face in range(36) if face != 15], thickness_m=0.1, boundary=False)
+    rows, closed = selection.region_edge_chain(out, "corner")
+    assert (len(rows), closed, "warnings" in report) == (5, False, False)
+
+
+def test_a_creased_border_is_sharp_at_both_ends_of_its_wall() -> None:
+    grid, _ = topo.crease(_uneven_grid(), edges="mid", sharpness=0)
+    rim = [[8, 9], [9, 10], [10, 11], [11, 12]]
+    grid, _ = topo.crease(grid, edges=rim, sharpness=3)
+    out, _ = topo.inset(grid, "box", thickness_m=0, depth_m=0.2)
+    assert (
+        sorted(out.point["position"][out.edge["point"][out.edge["crease"] == 3]][:, 0, 2].round(3))
+        == [0] * 4 + [0.2] * 4
+    )
+
+
+def test_a_crease_runs_on_where_a_row_of_points_is_taken() -> None:
+    tube, _ = topo.crease(_tube(), edges="side", sharpness=2)
+    tube = tube.replace(edge={"seam": tube.edge["region/side"]})
+    for out, report in (
+        topo.ring_remove(tube, vertices=_row(2), closed=True),
+        topo.bevel(tube, vertices="ring", width_m=0.1),
+    ):
+        np.testing.assert_array_equal(out.edge["crease"] > 0, out.edge["region/side"])
+        np.testing.assert_array_equal(out.edge["seam"], out.edge["region/side"])
+        assert "warnings" not in report
+
+
 def test_an_edit_that_breaks_a_line_or_takes_it_says_so() -> None:
     tube, _ = mesh.tag_region(_tube(), "dash", line=_row(0)[2:4])
-    _, report = topo.inset(tube, "below", thickness_m=0, depth_m=0.1)
-    assert any("into pieces: side" in line for line in report["warnings"])
     _, report = topo.resample(tube, vertices="rim", count=4)
     assert any("no edge of these named lines: dash" in line for line in report["warnings"])
     _, report = topo.ring_remove(tube, vertices="ring")
     assert "warnings" not in report
+    # A line that ended on the points taken ends one point before them.
+    upper, _ = mesh.tag_region(_tube(), "upper", line=[100 + k * N for k in range(2, ROWS)])
+    out, report = topo.ring_remove(upper, vertices=_row(2), closed=True)
+    assert len(selection.region_edge_chain(out, "upper")[0]) == ROWS - 3
+    assert "warnings" not in report
+
+
+def test_an_edit_that_opens_or_shortens_a_line_says_so() -> None:
+    ring, side = _row(3), [row[0] for row in map(_row, range(ROWS))]
+    tube = _tube()
+    out, report = topo.reroute(tube, edge=ring[2:4], to=_row(2)[2])
+    assert selection.region_edge_chain(out, "ring")[1] is False
+    assert any("broke or shortened these named lines: ring" in line for line in report["warnings"])
+    # A gap between points that are all new.
+    fine, report = topo.subdivide_region(tube, region="below")
+    a, b = fine.point["id"][fine.edge["point"].T]
+    new = ~np.isin(a, tube.point["id"]) & ~np.isin(b, tube.point["id"])
+    ring_edges = fine.edge["region/ring"].copy()
+    ring_edges[np.flatnonzero(ring_edges & new)[0]] = False
+    topo._tell_lines(tube, fine.replace(edge={"region/ring": ring_edges}), report)  # noqa: SLF001
+    assert any("these named lines: ring" in line for line in report["warnings"])
+    # A crease without a name is told as well, by where it stops now.
+    plain, _ = topo.crease(tube, edges=[ring[k : k + 2] for k in range(1, 4)], sharpness=2)
+    _, report = topo.reroute(plain, edge=ring[2:4], to=_row(2)[2])
+    assert any(f"creases at points {ring[2:4]}" in line for line in report["warnings"])
+    # The last edge of an open line, where both of its points stay.
+    _, report = topo.reroute(tube, edge=side[1:3], to=_row(1)[1])
+    assert any("these named lines: side" in line for line in report["warnings"])
+    short, _ = mesh.tag_region(tube, "side", line=side[1:4])
+    _, report = topo.reroute(short, edge=side[1:3], to=_row(1)[1])
+    assert any("these named lines: side" in line for line in report["warnings"])
 
 
 def test_a_name_takes_one_value_for_all_its_points() -> None:
@@ -229,6 +316,32 @@ def test_a_name_takes_one_value_for_all_its_points() -> None:
         shape.fair(tube, mode="uniform", relax=0.5, weights={"ids": "ring", "weights": np.linspace(0, 1, N)})
     with pytest.raises(ValueError, match="which the name 'rim' does not say"):
         topo.roll_in(tube, vertices="rim", offsets=[rising])
+    share = {"ids": "ring", "weights": 0.5, "mirror_share": np.linspace(0, 1, N)}
+    with pytest.raises(ValueError, match="does not say in which order"):
+        sculpt.sculpt(tube, brush={"kind": "inflate", "amount_m": 0.1}, weights=share)
+    with pytest.raises(ValueError, match="does not say in which order"):
+        shape.offset(tube, ids="ring", delta=up, world=rising)
+    with pytest.raises(ValueError, match="does not say in which order"):
+        sculpt.soft_select(tube, at=[0, 0, 1.2], extent=9.0, pin={"ids": "ring", "weights": np.linspace(0, 1, N)})
+    pinned = [
+        sculpt.soft_select(tube, at=[0, 0, 1.2], extent=9.0, geodesic=False, pin={"ids": ids, "weights": weights})
+        for ids, weights in (("ring", 0.5), (ring, [0.5] * N))
+    ]
+    np.testing.assert_array_equal(pinned[0]["weights"], pinned[1]["weights"])
+
+
+def test_offsets_from_a_surface_by_name() -> None:
+    tube = _tube()
+    wide = tube.replace(point={"position": tube.point["position"] * np.array([2, 2, 1])})
+    rising = np.linspace(0, 0.5, len(tube.point["id"]))
+    with pytest.raises(ValueError, match="does not say in which order"):
+        deform.surface_conform(tube, wide, points="ring", offset_m=rising[:N])
+    # One for every point of the geometry goes by its table, also with a name.
+    by_name, by_id = (
+        deform.surface_conform(tube, wide, points=points, offset_m=rising, iterations=2)[0].point["position"]
+        for points in ("ring", _row(3))
+    )
+    np.testing.assert_array_equal(by_name, by_id)
 
 
 def test_faces_are_taken_by_name() -> None:
@@ -245,8 +358,13 @@ def test_a_name_that_could_mean_two_things_is_refused() -> None:
     marks = {"side": {"face": 900, "triangle": 0, "barycentric": [1, 0, 0]}}
     tube = _tube().replace(whole={"landmarks": marks})
     fair: dict[str, Any] = {"mode": "uniform", "relax": 0.5}
-    with pytest.raises(ValueError, match="both a landmark and a line"):
+    with pytest.raises(ValueError, match="both a landmark and a line; 'region/side' is the line"):
         shape.fair(tube, ids="side", **fair)
+    line = [100 + k * N for k in range(ROWS)]
+    np.testing.assert_array_equal(
+        shape.fair(tube, ids="region/side", **fair)[0].point["position"],
+        shape.fair(tube, ids=line, **fair)[0].point["position"],
+    )
     with pytest.raises(ValueError, match="'below' names faces, and points are needed"):
         shape.fair(tube, ids="below", **fair)
     inside = {"tip": {"face": 900, "triangle": 0, "barycentric": [0.4, 0.3, 0.3]}}

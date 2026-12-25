@@ -555,6 +555,10 @@ def _parse_offset_inputs(
         message = f"unknown frame {frame!r}; expected 'surface' or 'world'"
         raise ValueError(message)
     raw_delta = np.asarray(delta, dtype=np.float64).reshape(-1, 3)
+    if world is not None:
+        _, world = selection.point_ids_of(
+            geometry, ids, np.asarray(world, dtype=np.float64).reshape(-1, 3), label="ids"
+        )
     ids, raw_delta = selection.point_ids_of(geometry, ids, raw_delta, label="ids")
     ids_arr = packing.parse_uint64_ids(ids, name="ids")
     delta_arr = np.broadcast_to(raw_delta, (len(ids_arr), 3)) if len(ids_arr) else np.empty((0, 3))

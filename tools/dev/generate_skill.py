@@ -187,7 +187,8 @@ def render_skill() -> str:
             "Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, "
             "`surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, "
             "`points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`; not "
-            "by `connect`, `simulate`, `garment`, `body` or the settings of `subd_*` |"
+            "by `connect`, `simulate`, `garment`, `body` or `mesh.set_landmarks`, and in the settings of `subd_*` only "
+            "as the `start` of a curve |"
         ),
         (
             "| Grow a cavity, a hem or a finger from an opening | "

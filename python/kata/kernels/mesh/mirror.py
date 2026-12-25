@@ -206,9 +206,9 @@ def flip_tables(tables: MeshTables, turned: NDArray[np.bool_]) -> dict[str, Mapp
     held = np.zeros(len(tables.point["id"]), dtype=bool)
     held[tables.corner["point"][~corners]] = True
     held[np.setdiff1d(np.arange(len(held)), tables.corner["point"])] = True
-    point = {name: tables.point[name].copy() for name in _FACE_NORMALS & tables.point.keys()}
-    for normals in point.values():
-        normals[~held] *= -1
+    point = {name: tables.point[name].copy() for name in (_FACE_NORMALS | {"mean_curvature"}) & tables.point.keys()}
+    for signed in point.values():
+        signed[~held] *= -1
     changes: dict[str, Mapping[str, Any]] = {"corner": corner, "point": point}
     if marks := tables.whole.get("landmarks"):
         over = set(np.asarray(tables.face["id"])[turned].tolist())

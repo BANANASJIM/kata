@@ -641,6 +641,37 @@ fn collect_sector_table(
     })
 }
 
+/// The inner copy of a rim point has its attributes from wherever it slid to, which does not say its edges. An edge
+/// into the selection goes on over the border quad, and one of the rim stays on the rim and, extruded, on its copy.
+fn record_edge_origins(
+    plan: &mut Plan<'_>,
+    selected: &BTreeSet<usize>,
+    rim_set: &RimSet,
+    inner: &BTreeMap<(usize, u32), u32>,
+    extruded: bool,
+) {
+    let mut origins: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for &f in selected {
+        for [a, b] in sides(&plan.faces[f].corners) {
+            let (old, rim) = (plan.key([a, b]), rim_set.contains(&(f, a, b)));
+            let [a_inner, b_inner] = [a, b].map(|v| inner[&(f, v)]);
+            if (a_inner, b_inner) == (a, b) {
+                continue;
+            }
+            let across = [[a, a_inner], [b, b_inner]].into_iter().filter(|[v, copy]| v != copy);
+            for edge in across.map(|edge| plan.key(edge)) {
+                origins.entry(edge).or_default().extend((!rim).then_some(old));
+            }
+            let along = plan.key([a_inner, b_inner]);
+            origins
+                .entry(along)
+                .or_default()
+                .extend((!rim || extruded).then_some(old));
+        }
+    }
+    plan.edge_origins = origins;
+}
+
 pub fn inset(
     plan: &mut Plan<'_>,
     polygons: &[usize],
@@ -719,6 +750,8 @@ pub fn inset(
     for (v, pos) in interior_shifts {
         plan.positions[v as usize] = pos;
     }
+
+    record_edge_origins(plan, &selected, &rim_set, &face_vert_map, thickness_m == 0.0);
 
     let mut inner_faces = Vec::with_capacity(selected.len());
     for &f in &selected {

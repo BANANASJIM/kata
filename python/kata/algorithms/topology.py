@@ -23,6 +23,8 @@ type Ring = tuple[str, Mapping[str, Any]]
 type Vector = Sequence[float]
 _EDGE_ARITY = 2
 _MAX_SUBDIVIDE_LEVELS = 3
+# Point IDs that a warning lists.
+_FEW = 4
 # Least number of places on a ring tried for its start.
 _RING_STARTS = 256
 # Area of a ring over the square of its length below which it runs around nothing.
@@ -92,16 +94,26 @@ def _point_row(cage: Geometry, point: Point) -> int:
     return rows[0]
 
 
-def _is_line(geometry: Geometry, name: str) -> bool:
-    try:
-        selection.region_edge_chain(geometry, name)
-    except ValueError:
-        return False
-    return True
+def _stops(geometry: Geometry, key: str) -> tuple[set[int], set[int]]:
+    """IDs of the points on the lines of an edge column, and of those where one stops."""
+    if key not in geometry.edge:
+        return set(), set()
+    points, counts = np.unique(geometry.edge["point"][geometry.edge[key] > 0], return_counts=True)
+    ids = geometry.point["id"]
+    return set(ids[points].tolist()), set(ids[points[counts == 1]].tolist())
+
+
+def _cut(before: Geometry, after: Geometry, key: str) -> set[int]:
+    """IDs of points at which a line of an edge column now stops, or that it no longer reaches."""
+    (was, ends), (now, stops) = _stops(before, key), _stops(after, key)
+    kept = set(after.point["id"].tolist())
+    # Where an edit takes the end of a line, the line stops at the point before it.
+    short = (stops & was) - ends
+    return ((ends & kept) - now) | (short if len(short) > len(ends - kept) else set())
 
 
 def _tell_lines(before: Geometry, after: Geometry, report: dict[str, Any], meant: Sequence[int] = ()) -> None:
-    """Warn of named lines that an edit left in pieces or without an edge, but for one that it was `meant` to take."""
+    """Warn of named lines and creases that an edit cut or left without an edge, but for one it was `meant` to take."""
     broken, gone = [], []
     for name in selection.region_names(before.edge):
         key = f"region/{name}"
@@ -110,13 +122,15 @@ def _tell_lines(before: Geometry, after: Geometry, report: dict[str, Any], meant
         if not after.edge[key].any():
             if not set(before.edge["point"][before.edge[key].astype(bool)].ravel().tolist()) <= set(meant):
                 gone.append(name)
-        elif _is_line(before, name) and not _is_line(after, name):
+        elif _cut(before, after, key) or len(_stops(after, key)[1]) > len(_stops(before, key)[1]):
             broken.append(name)
     told = []
     if broken:
-        told.append(f"broke these named lines into pieces: {', '.join(broken)}; name them again with mesh.tag_region")
+        told.append(f"broke or shortened these named lines: {', '.join(broken)}; name them again with mesh.tag_region")
     if gone:
         told.append(f"left no edge of these named lines: {', '.join(gone)}")
+    if cut := sorted(_cut(before, after, "crease")):
+        told.append(f"broke or shortened creases at points {cut[:_FEW]}; set them again with topology.crease")
     if told:
         report["warnings"] = [*report.get("warnings", ()), *(f"the edit {text}" for text in told)]
 
@@ -648,7 +662,6 @@ def subdivide_region(  # noqa: PLR0913
     report["dropped_attributes"] = dropped
     if dropped:
         report["warnings"].append(f"dropped attributes: {', '.join(dropped)}")
-    _tell_lines(cage, result, report)
     if report["after"]["pole_sites"] and any(key.startswith("region/") for key in result.face):
         report["after"] = native.cage_topology(_arrays(result))
         report["max_valence"] = report["after"]["max_valence"]
@@ -789,7 +802,7 @@ def crease(
     return result, report
 
 
-def _along(cage: Geometry, line: str, curve: Mapping[str, Any]) -> list[int]:
+def _along(cage: Geometry, line: Chain, curve: Mapping[str, Any]) -> list[int]:
     """Point IDs of a named line in the direction of a curve, a closed one from the point nearest the curve's start."""
     ids, closed = selection.chain_ids(cage, line)
     goals = native.curve_sample(curve, None, len(ids), None, None)["samples"]
@@ -823,7 +836,7 @@ def curve_bind(  # noqa: PLR0913
     >>> len(report["stations"])
     3
     """
-    if isinstance(vertices, str):
+    if isinstance(vertices, str) or any(isinstance(name, str) for name in vertices):
         vertices = _along(cage, vertices, curve)
     spec: dict[str, Any] = {
         "vertices": list(map(int, vertices)),

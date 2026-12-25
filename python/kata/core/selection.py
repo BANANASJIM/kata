@@ -414,7 +414,7 @@ def point_ids(geometry: Geometry, points: Any, *, label: str = "ids") -> Any:
         if not isinstance(item, str):
             found.append(int(item))
         elif item in marks and item in lines:
-            message = f"{label}: {item!r} is both a landmark and a line; rename one, or give point IDs"
+            message = f"{label}: {item!r} is both a landmark and a line; 'region/{item}' is the line"
             raise ValueError(message)
         elif item in marks:
             found.append(_landmark_point(geometry, item, label=label))
@@ -438,7 +438,7 @@ def point_ids_of(geometry: Geometry, points: Any, values: Any, *, label: str) ->
         return points, values
     ids = point_ids(geometry, points, label=label)
     rows = np.atleast_1d(np.asarray(values))
-    if len(rows) > 1 and not (rows == rows[0]).all():
+    if len(rows) != 1 and not (len(rows) and (rows == rows[0]).all()):
         message = (
             f"{label}: a name does not say in which order its points come, so give one value for all of {points!r}, "
             "or list the point IDs in the order of the values"

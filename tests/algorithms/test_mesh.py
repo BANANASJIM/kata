@@ -3029,3 +3029,19 @@ def test_flip_faces_turns_a_named_piece_and_leaves_the_rest() -> None:
     assert report == {"faces": 1}
     assert out.corner["point"].tolist() == [0, 1, 4, 3, 1, 4, 5, 2]
     assert out.corner["normal"][:, 2].tolist() == [1] * 4 + [-1] * 4
+
+
+def test_flip_faces_turns_what_has_a_sign_at_points_of_turned_faces_only() -> None:
+    sheet = kata.Geometry.polygons([[x, y, 0] for y in range(2) for x in range(4)], [[0, 1, 5, 4], [2, 3, 7, 6]], 4)
+    up = np.tile(np.array([0, 0, 1], np.float32), (8, 1))
+    sheet = sheet.replace(point={"normal": up, "mean_curvature": np.ones(8, np.float32)})
+    out, _ = mesh.flip_faces(sheet, faces=[1])
+    turned = [1, 1, -1, -1] * 2
+    assert out.point["normal"][:, 2].tolist() == turned
+    assert out.point["mean_curvature"].tolist() == turned
+    # Points 1 and 5 are now shared with a face that did not turn, and have no side of their own.
+    joined = kata.Geometry.polygons(sheet.point["position"], [[0, 1, 5, 4], [1, 2, 6, 5]], 4)
+    out, _ = mesh.flip_faces(joined.replace(point={"normal": up}), faces=[1])
+    assert out.point["normal"][:, 2].tolist() == [1, 1, -1, 1, 1, 1, -1, 1]
+    with pytest.raises(ValueError, match="needs a geometry with faces"):
+        mesh.flip_faces(kata.Geometry(point={"id": np.arange(2, dtype=np.uint64), "position": np.zeros((2, 3))}))

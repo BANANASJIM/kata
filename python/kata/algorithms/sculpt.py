@@ -178,15 +178,19 @@ def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
             region_w, _ = _raw_select(geometry, region=str(pin["region"]))
             free *= (1.0 - np.clip(region_w * scale, 0.0, 1.0)).astype(np.float32)
             return free
-        pin_ids = packing.parse_uint64_ids(selection.point_ids(geometry, pin["ids"]), name="pin['ids']")
         raw_w = pin.get("weights")
-        if raw_w is None:
-            pin_w = np.ones(len(pin_ids), dtype=np.float32)
-        else:
-            if isinstance(raw_w, str | bytes | bytearray) or _contains_bool(raw_w):
-                message = "pin['weights'] must be numeric, not bool"
-                raise TypeError(message)
-            pin_w = np.asarray(raw_w, dtype=np.float32).reshape(len(pin_ids))
+        if isinstance(raw_w, str | bytes | bytearray) or (raw_w is not None and _contains_bool(raw_w)):
+            message = "pin['weights'] must be numeric, not bool"
+            raise TypeError(message)
+        given, values = selection.point_ids_of(
+            geometry, pin["ids"], 1.0 if raw_w is None else raw_w, label="pin['ids']"
+        )
+        pin_ids = packing.parse_uint64_ids(given, name="pin['ids']")
+        pin_w = (
+            np.ones(len(pin_ids), dtype=np.float32)
+            if raw_w is None
+            else np.asarray(values, dtype=np.float32).reshape(len(pin_ids))
+        )
     else:
         scale = 1.0
         pin_ids = packing.parse_uint64_ids(selection.point_ids(geometry, pin, label="pin"), name="pin")
@@ -366,11 +370,11 @@ def _resolve_weights(
         ids = packing.parse_uint64_ids(given, name="weights['ids']")
         vals = np.asarray(values, dtype=np.float32).reshape(len(ids))
         raw_share = weights.get("mirror_share")
-        shares = (
-            np.zeros(len(ids), dtype=np.float32)
-            if raw_share is None
-            else np.asarray(raw_share, dtype=np.float32).reshape(len(ids))
-        )
+        if raw_share is None:
+            shares = np.zeros(len(ids), dtype=np.float32)
+        else:
+            _, raw_share = point_ids_of(geometry, weights["ids"], raw_share, label="weights['mirror_share']")
+            shares = np.asarray(raw_share, dtype=np.float32).reshape(len(ids))
         _check_nonneg_finite(vals, shares)
         count = len(geometry.point["id"])
         dense_w = np.zeros(count, dtype=np.float32)

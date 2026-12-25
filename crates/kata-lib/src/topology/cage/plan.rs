@@ -28,6 +28,8 @@ pub struct Plan<'a> {
     pub step: u64,
     pub details: Value,
     pub region: Option<String>,
+    /// Old edges that new ones come from, where the sources of their points do not say it.
+    pub edge_origins: BTreeMap<Key, BTreeSet<Key>>,
     fresh: BTreeSet<u64>,
     removed: BTreeSet<usize>,
     added: Vec<(Vec<u32>, Vec<u32>)>,
@@ -50,6 +52,7 @@ impl<'a> Plan<'a> {
             rows: (0..).take(old.positions.len()).map(|i| vec![(i, 1.)]).collect(),
             details: json!({}),
             region: None,
+            edge_origins: BTreeMap::new(),
             fresh: BTreeSet::new(),
         };
         for (i, poly) in plan.faces.iter().enumerate() {
@@ -407,6 +410,7 @@ impl<'a> Plan<'a> {
                 cage,
                 point_sources: Sources::new(rows),
                 point_origins,
+                edge_origins: self.edge_origins.into_iter().collect(),
                 corner_sources: Sources::new(corners),
                 face_parents: parents,
                 new_region: self.region.map(|name| (name, first)),

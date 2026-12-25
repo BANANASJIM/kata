@@ -139,6 +139,9 @@ def flip_faces(
     >>> over.corner["point"].tolist(), report
     ([0, 3, 2, 1], {'faces': 1})
     """
+    if "size" not in geometry.face or not len(geometry.face["size"]):
+        message = "flip_faces needs a geometry with faces"
+        raise ValueError(message)
     turned = np.ones(len(geometry.face["id"]), dtype=bool)
     if faces is not None:
         turned[:] = False
