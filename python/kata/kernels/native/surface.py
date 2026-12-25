@@ -61,8 +61,16 @@ def curve_bind_fit(cage: Mesh, spec: Mapping[str, Any]) -> tuple[Mesh, dict[str,
 
 curve_fit = _kata.kernel_curve_fit
 curve_sample = _kata.kernel_curve_sample
+joined_borders = _kata.kernel_joined_borders
+round_facets = _kata.kernel_round_facets
 surface_basis = _kata.kernel_surface_basis
 surface_relief = _kata.kernel_surface_relief
+
+
+def curve_trace(
+    mesh: Mesh, spec: Mapping[str, Any]
+) -> tuple[dict[str, Any], NDArray[np.float32], NDArray[np.float32], bool, dict[str, Any]]:
+    return _kata.kernel_curve_trace(_part(mesh), spec)
 
 
 def surface_section(mesh: Mesh, plane: Mapping[str, Any]) -> dict[str, Any]:
@@ -92,13 +100,13 @@ def subd_evaluate(cage: Mesh, level: int, *, derivatives: bool) -> tuple[Mesh, d
     return {**_mesh(part), "landmarks": part.landmarks}, report
 
 
-def subd_fit(cage: Mesh, target: Mesh, settings: Mapping[str, Any] | None) -> tuple[Mesh, dict[str, Any]]:
-    part, report = _kata.kernel_subd_fit(_part(cage), _part(target), settings)
+def subd_fit(cage: Mesh, target: Mesh | None, settings: Mapping[str, Any] | None) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_subd_fit(_part(cage), None if target is None else _part(target), settings)
     return _mesh(part), report
 
 
-def subd_measure(cage: Mesh, target: Mesh, level: int, settings: Mapping[str, Any] | None) -> dict[str, Any]:
-    return _kata.kernel_subd_measure(_part(cage), _part(target), level, settings)
+def subd_measure(cage: Mesh, target: Mesh | None, level: int, settings: Mapping[str, Any] | None) -> dict[str, Any]:
+    return _kata.kernel_subd_measure(_part(cage), None if target is None else _part(target), level, settings)
 
 
 def subd_fair(cage: Mesh, settings: Mapping[str, Any], level: int) -> tuple[Mesh, dict[str, Any]]:

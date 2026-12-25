@@ -1,3 +1,4 @@
+use super::super::{column, owned};
 use super::{Geometry, Part, Parts, from_python, from_python_opt, input, to_python, vectors};
 use glam::Vec3;
 use kata_connections::{
@@ -10,7 +11,9 @@ use kata_garment::{
     fit::{self, Collider, Contact, Solve},
 };
 use kata_lib::{
+    facets,
     loft::{self, Grid, GridPatch},
+    mesh::joined_borders,
     section::section,
     subd::{
         self,
@@ -18,6 +21,7 @@ use kata_lib::{
         patch::Patch,
         relief::{self, Ridge, RidgeSpec},
     },
+    trace::trace,
 };
 use kata_model::{Level, Mesh, Values, bare_name};
 use pyo3::prelude::*;
@@ -25,17 +29,90 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 
+/// A name for each control, or one that numbers them.
+#[derive(FromPyObject)]
+pub(super) enum Controls {
+    Prefix(String),
+    Each(Vec<String>),
+}
+
 #[pyfunction]
 pub(super) fn kernel_curve_fit<'py>(
     py: Python<'py>,
     points: &Bound<'py, PyAny>,
-    controls: Vec<String>,
+    controls: Controls,
     closed: bool,
     tangents: Option<&Bound<'py, PyAny>>,
+    tolerance_m: Option<f64>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let points: Vec<[f64; 3]> = from_python(points, "points")?;
     let tangents = from_python_opt(tangents, "tangents")?;
-    to_python(py, &curve::fit(&points, controls, closed, tangents).map_err(input)?)
+    let fitted = match (controls, tolerance_m) {
+        (Controls::Each(names), None) => curve::fit(&points, names, closed, tangents),
+        (Controls::Each(_), Some(_)) => {
+            Err("tolerance_m chooses the controls, so give controls as one name for all of them".into())
+        }
+        (Controls::Prefix(name), tolerance) => {
+            curve::fit_within(&points, &name, closed, tangents, tolerance.unwrap_or(subd::TOLERANCE_M))
+        }
+    };
+    to_python(py, &fitted.map_err(input)?)
+}
+
+type Lines<'py> = (
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    Bound<'py, PyAny>,
+    bool,
+    Bound<'py, PyAny>,
+);
+
+/// The curve, the dense line with its normals, whether that lies in the mirror plane, and the report.
+#[pyfunction]
+pub(super) fn kernel_curve_trace<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<Lines<'py>> {
+    let spec = from_python(spec, "spec")?;
+    let traced = py.detach(|| trace(&mesh.0, &spec)).map_err(input)?;
+    Ok((
+        to_python(py, &traced.curve)?,
+        vectors(py, &traced.points)?,
+        vectors(py, &traced.normals)?,
+        traced.flat,
+        to_python(py, &traced.report)?,
+    ))
+}
+
+#[pyfunction]
+pub(super) fn kernel_joined_borders<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    let first = py.detach(|| joined_borders(&positions, &faces));
+    owned(py, &first, &[first.len()])
+}
+
+/// Positions and triangles of the rounded surface, the triangles in the order of the ones they come from.
+#[pyfunction]
+pub(super) fn kernel_round_facets<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    triangles: &Bound<'py, PyAny>,
+    normals: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let triangles = column::<u32, 3>(triangles, "triangles", "uint32")?;
+    let normals = column::<f32, 3>(normals, "normals", "float32")?;
+    let rounded = py.detach(|| facets::round(&positions, &triangles, normals.as_chunks::<3>().0));
+    Ok((
+        vectors(py, &rounded.positions)?,
+        owned(py, rounded.triangles.as_flattened(), &[rounded.triangles.len(), 3])?,
+    ))
 }
 
 #[pyfunction]
@@ -215,14 +292,14 @@ fn settings(raw: Option<&Bound<'_, PyAny>>) -> PyResult<subd::Settings> {
 pub(super) fn kernel_subd_fit<'py>(
     py: Python<'py>,
     geometry: Geometry,
-    target: Geometry,
+    target: Option<Geometry>,
     options: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Edit<'py>> {
     let mesh = cage(geometry);
     let settings = settings(options)?;
     let (result, report) = py
         .detach(|| {
-            let (mut result, mut report) = subd::fit(&mesh, &target.0, &settings)?;
+            let (mut result, mut report) = subd::fit(&mesh, target.as_ref().map(|t| &t.0), &settings)?;
             result.attributes.remove(subd::LEVEL_KEY);
             report["constraints"] = settings.constraints(&mesh)?.check(&result);
             Ok::<_, String>((result, report))
@@ -235,14 +312,14 @@ pub(super) fn kernel_subd_fit<'py>(
 pub(super) fn kernel_subd_measure<'py>(
     py: Python<'py>,
     geometry: Geometry,
-    target: Geometry,
+    target: Option<Geometry>,
     level: u32,
     options: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let mesh = cage(geometry);
     let settings = settings(options)?;
     let report = py
-        .detach(|| subd::measure(&mesh, &target.0, &settings, level))
+        .detach(|| subd::measure(&mesh, target.as_ref().map(|t| &t.0), &settings, level))
         .map_err(input)?;
     to_python(py, &report)
 }

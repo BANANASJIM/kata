@@ -32,6 +32,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | External UV / sculpt round-trip | `kata.io.external.read` -> `texture.apply_uv` / `shape.capture_offset` -> `shape.offset(**cap)` |
 | Soft-body cage & clearance | `volume.enclosing_cage` -> `volume.tet_mesh` -> `deform.cage_bind` -> `deform.resolve_clearance` |
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
+| Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right -> read its warnings -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a `subd_fit` step with it and `reach_m` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
 | Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` (both show the form itself; add `'normals': 'stored'` to inspect the stored normals) |
 | Inspect signed curvature heatmap | `surface.curvature` -> `kata.render(character, look={'shader': 'attribute', 'attribute': 'mean_curvature', 'colormap': 'diverging', 'range': [-v, v]})` |
@@ -380,14 +381,16 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `curvature` | step | Compute discrete signed mean curvature (`1/m`) and Gaussian curvature (`1/m^2`) as point attributes. |
 | `curve_fit` | query | Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit. |
 | `curve_sample` | query | Sample at equal distances, normalized parameters or distances in metres. Omit all three for arc table samples. |
+| `curve_trace` | query | Draw a smooth named curve on a surface through a few picked points, and say how well it lies there. |
 | `extract_strands` | step | Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh. |
 | `heat_distance` | query | Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method. |
+| `round_facets` | query | Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles. |
 | `scatter_points` | step | Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface. |
 | `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. |
 | `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. |
 | `subd_fair` | step | Smooth selected cage vertices, each held within max_move_m. Optional keep chains protect limit samples. |
-| `subd_fit` | step | Fit controls to a target mesh. Use stable cage point IDs in fixed, slide vertices and curve vertices. |
-| `subd_measure` | query | Measure distances from limit samples to a target, with optional region, curve and coverage settings. |
+| `subd_fit` | step | Pull a cage by named curves, a target surface or both, so that its subdivision surface follows them smoothly. |
+| `subd_measure` | query | Measure distances from limit samples to a target and from curves, with the settings of `subd_fit`. |
 | `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. |
 | `surface_contact_review` | query | Measure surface strain, self-crossings and contact clearance against frozen collider geometries. |
 | `surface_grid_curves` | step | Extract editable directed edge-curve `Geometry` from a quad-grid or sculpted manifold surface shell. |

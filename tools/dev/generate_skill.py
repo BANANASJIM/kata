@@ -156,6 +156,11 @@ def render_skill() -> str:
             "`deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |"
         ),
         (
+            "| Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right -> "
+            "read its warnings -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a "
+            "`subd_fit` step with it and `reach_m` |"
+        ),
+        (
             "| Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> "
             "`kata.export_glb` / `kata.export_vrm` |"
         ),

@@ -5,7 +5,10 @@ use glam::{DMat3, DVec3};
 
 use super::{Row, apply};
 
-pub(super) struct Term<'a> {
+/// Enough for the small, well held solves of lofts, curves and local smoothing. A fit to curves needs far more.
+pub(super) const ITERATIONS: usize = 60;
+
+pub struct Term<'a> {
     pub row: &'a Row,
     pub metric: DMat3,
     pub goal: DVec3,
@@ -32,7 +35,7 @@ fn product(terms: &[Term], free: &[DMat3], x: &[DVec3], y: &mut [DVec3]) {
 
 // Block Jacobi, including the point-to-plane cross terms within each block.
 // A tiny ridge on step size handles unsupported controls in partial scans.
-pub(super) fn step(terms: &[Term], free: &[DMat3], x: &[DVec3], iterations: usize) -> Vec<DVec3> {
+pub fn step(terms: &[Term], free: &[DMat3], x: &[DVec3], iterations: usize) -> Vec<DVec3> {
     let n = x.len();
     let mut inv = vec![DMat3::IDENTITY * 1e-7; n];
     let mut r = vec![DVec3::ZERO; n];

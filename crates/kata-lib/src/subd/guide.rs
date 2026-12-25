@@ -6,7 +6,7 @@ use kata_model::{MM_PER_M, Mesh};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Cage, Row, Settings, apply, curve::Curve, double, float, solve};
+use super::{Cage, Row, apply, curve::Curve, double, float, solve};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,7 +134,7 @@ impl Guide<'_> {
                 goal,
             })
             .collect();
-        let delta = solve::step(&terms, &free, &x, Settings::default().cg_iterations);
+        let delta = solve::step(&terms, &free, &x, solve::ITERATIONS);
         for &i in &grid.chain {
             x[i] = double(float(x[i] + delta[i]));
         }

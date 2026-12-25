@@ -87,6 +87,14 @@ class Geometry:
             object.__setattr__(self, element, _frozen(getattr(self, element), standard.GEOMETRY[element]))
         object.__setattr__(self, "whole", _freeze_plain(dict(self.whole)))
 
+    def __repr__(self) -> str:
+        # Printing a value lists what it has, not thousands of numbers.
+        columns = [
+            f"{name}={list(getattr(self, name))}" for name in (*standard.ELEMENTS, "whole") if getattr(self, name)
+        ]
+        points, faces = len(self.point.get("position", ())), len(self.face.get("size", ()))
+        return f"Geometry({points} points, {faces} faces, {', '.join(columns)})"
+
     @classmethod
     def polygons(
         cls,
