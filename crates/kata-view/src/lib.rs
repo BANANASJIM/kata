@@ -248,6 +248,7 @@ fn render_core(
         lit: &lit,
         frames,
         outline: recipe.outline,
+        cull: recipe.cull,
         shadows: &recipe.shadows,
         msaa: recipe.msaa && !program.manifest.raw,
         program,

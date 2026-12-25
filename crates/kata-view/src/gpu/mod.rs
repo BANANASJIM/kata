@@ -26,7 +26,7 @@ use uniforms::camera_group;
 use crate::draw::{Draw, PipelineKey, VertexEntry, schedule};
 use crate::light::{Frames, Lit};
 use crate::material::StructuredMaterial;
-use crate::program::Program;
+use crate::program::{CullFace, Program};
 use crate::recipe::Options;
 use crate::scene::Scene;
 use crate::vertices::{self, Vertex};
@@ -51,6 +51,8 @@ pub struct View<'a> {
     /// The camera's matrix with the depth range to draw in.
     pub matrix: glam::Mat4,
     pub outline: Option<crate::OutlineScale>,
+    /// The side of faces to leave out of every pass but the shadows.
+    pub cull: Option<CullFace>,
     pub shadows: &'a crate::Shadows,
     pub msaa: bool,
     /// Per part of the scene before batches, the normals to shade by in place of the mesh's own.
@@ -90,7 +92,7 @@ fn draw_with(
     let clay = matches!(program.manifest.name.as_str(), "clay" | "polygroup");
     let surface = clay.then(|| vec![None; materials.len()]);
     let appearance = surface.as_ref().unwrap_or(&materials);
-    let commands = schedule(scene, camera, appearance, program);
+    let commands = schedule(scene, camera, appearance, program, view.cull);
     let blend = commands
         .iter()
         .any(|d| matches!(d.pipeline, PipelineKey::Shader(key) if key.blend.is_some()));
@@ -100,7 +102,7 @@ fn draw_with(
         LINEAR
     };
     let samples = if view.msaa { 4 } else { 1 };
-    let pipelines = pipelines(device, &layouts, program, &active, &commands, format, samples)?;
+    let pipelines = pipelines(device, &layouts, view, &active, &commands, format, samples)?;
     let camera_group = camera_group(device, &layouts.camera, view, view.matrix);
     let views = load_images(context, images, scene, &materials, program, &active)?;
     let smooth = scene.shown.iter().map(|part| part.mesh.smooth_grazing == Some(true));
@@ -131,7 +133,7 @@ fn draw_with(
         .background
         .map(|channel| f64::from(crate::image::decode(channel)));
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    let (geometry, id_clear) = measurement_pass(scene);
+    let (geometry, id_clear) = measurement_pass(scene, view.cull);
     let passes = [
         (
             geometry,
@@ -240,7 +242,7 @@ fn geometry(
     )
 }
 
-fn measurement_pass(scene: &Scene) -> (Vec<Draw>, wgpu::Color) {
+fn measurement_pass(scene: &Scene, cull: Option<CullFace>) -> (Vec<Draw>, wgpu::Color) {
     let id_clear = wgpu::Color {
         r: f64::from(u32::MAX),
         g: f64::from(u32::MAX),
@@ -255,6 +257,7 @@ fn measurement_pass(scene: &Scene) -> (Vec<Draw>, wgpu::Color) {
             part,
             pipeline: PipelineKey::Geometry {
                 ribbon: shown.is_curves(),
+                cull,
             },
             reference: 0,
         })

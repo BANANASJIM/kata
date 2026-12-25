@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ShadingChoice;
+use crate::{CullFace, ShadingChoice};
 
 pub const MAX_SHADOW_LAYERS: usize = 4;
 
@@ -34,6 +34,9 @@ pub struct Recipe {
     /// Draw these parts alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<String>>,
+    /// Leave out the faces seen from this side, whatever the materials say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cull: Option<CullFace>,
     /// None is `options.shading.program`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<ShadingChoice>,

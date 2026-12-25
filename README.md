@@ -48,6 +48,7 @@ The recipe and value model live in `python/kata/core/`. Use `kata.io.external.re
 - Use `kata.At(slot, step)` for the value at a particular step and `kata.Live(slot)` for the latest value. Before applying a revised recipe, call `c.plan(recipe)` to see which steps would run. A step can reuse its cached result when its input fingerprint matches.
 - A step whose algorithm or asset is not here is pending: its slot keeps the earlier value, and `c.warnings` says what is missing. Add a Library folder that holds it, or give the step a value with `c.freeze(id, value)`, which stays until `c.unfreeze(id)`.
 - Compare renders from the same camera. Pass a previous picture's `camera` to `kata.render` and use `picture.pick` to inspect a pixel.
+- Read a picture and write what you read: `look={"cage": slot}` draws a cage with numbered points, `look={"grid": True}` a millimetre grid whose places `picture.points_at` turns into surface points, and `skin.closest_points` tells how far in or out of a reference each point is.
 - Reopen the saved recipe and store with `kata.open("arm.kata", lib)`. For delivery, `kata.export_glb(c)` and `kata.export_vrm(c, meta=...)` return bytes and a loss report.
 
 The [anatomy inventory](examples/anatomy/atlas.md) shows how to check a local source model before fitting.
@@ -61,7 +62,7 @@ The [anatomy inventory](examples/anatomy/atlas.md) shows how to check a local so
 | `kata.save(c, dir)` / `kata.open(dir, lib)` | Persist and reopen recipe + content-addressed store |
 | `kata.io.external.read(path)` | Read external OpenUSD, GLB/glTF, VRM, FBX, or PMX into plain values + loss report |
 | `kata.read_image(path)` / `kata.write_image(img, path)` | Read and write standalone image files (8/16-bit PNG, JPEG) as `Image` values |
-| `kata.render(c, camera, look=...)` | Headless render returning `Picture` (`images`, `camera`, `pick`, `save`) |
+| `kata.render(c, camera, look=...)` | Headless render returning `Picture` (`images`, `camera`, `pick`, `points_at`, `save`) |
 | `kata.export` / `export_glb` / `export_vrm` / `export_mtlx` / `export_usd` | Export to glTF/GLB, VRM 1.0, MaterialX, or OpenUSD with loss reports |
 | `kata.map_for_export(c, format)` | Preview target-format material/texture approximations via `kata.render` |
 

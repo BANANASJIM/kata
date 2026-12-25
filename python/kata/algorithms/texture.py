@@ -489,7 +489,10 @@ def image_from_svg(
     colorspace: str = "srgb",
     background: Sequence[float] | None = None,
 ) -> Image:
-    """Rasterize an SVG document deterministically (no system fonts) into a straight-alpha RGBA Image.
+    """Rasterize an SVG document deterministically into a straight-alpha RGBA Image.
+
+    Text is drawn in one bundled monospace font of printable ASCII, whatever family it names; other characters are
+    refused, so draw them as paths.
 
     >>> svg = (
     ...     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4">'

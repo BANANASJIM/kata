@@ -34,6 +34,9 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
 | Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right -> read its warnings -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a `subd_fit` step with it and `reach_m` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
+| Find the cage points of a row | `kata.render(values, camera, look={'cage': slot})` numbers them: number n is `cage.point['id'][n]` -> `topology.trace_loop` |
+| Take points off a reference | `pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres of the grid -> `surface.curve_trace` |
+| See how far in or out of a reference | `skin.closest_points(ref, geometry.point['position'])['signed_distance']` as a point column -> `look={'shader': 'attribute', 'attribute': name, 'colormap': 'diverging', 'range': [-0.002, 0.002]}` |
 | Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` (both show the form itself; add `'normals': 'stored'` to inspect the stored normals) |
 | Inspect signed curvature heatmap | `surface.curvature` -> `kata.render(character, look={'shader': 'attribute', 'attribute': 'mean_curvature', 'colormap': 'diverging', 'range': [-v, v]})` |
 | Inspect discrete groups in shaded clay | `kata.render(character, look={'shader': 'polygroup'})` / `group_by='regions'\|'component'` / `attribute='curve_index'\|'region/*'` |
@@ -47,7 +50,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `kata.gc` | `gc(store_or_folder: 'str \| Path', *, roots: 'Iterable[str \| Path] \| None' = None, library: 'Library \| None' = None, min_age_seconds: 'float' = 3600.0, include_arrays: 'bool' = False, include_kept: 'bool' = False) -> 'dict[str, int]'` | Collect unreferenced cache refs, expired build stamps, and orphaned blobs in a native store. |
 | `kata.compare` | `compare(before: 'Character \| Mapping[str, Value]', after: 'Character \| Mapping[str, Value]') -> 'Receipt'` | Compare two characters (or value mappings) and return a `Receipt` of slot and attribute differences. |
 | `kata.render` | `render(values: 'Mapping[str, Any] \| _HasValues', camera: 'Any' = None, *, look: 'Data \| Mapping[str, Any] \| None' = None, size: 'tuple[int, int] \| None' = None) -> 'Picture'` | Draw the Geometry values from `camera` with `look`. |
-| `kata.orbit_camera` | `orbit_camera(target: 'Sequence[float] \| NDArray[Any]', *, azimuth_deg: 'float' = 0.0, elevation_deg: 'float' = 0.0, distance_m: 'float \| None' = None, fov_deg: 'float' = 35.0, lens_mm: 'float \| None' = None, roll_deg: 'float' = 0.0, aspect: 'float' = 1.0) -> 'dict[str, Any]'` | Build a gimbal-lock-free orbit camera dict consumable directly by `kata.render`. |
+| `kata.orbit_camera` | `orbit_camera(target: 'Sequence[float] \| NDArray[Any]', *, azimuth_deg: 'float' = 0.0, elevation_deg: 'float' = 0.0, distance_m: 'float \| None' = None, fov_deg: 'float' = 35.0, lens_mm: 'float \| None' = None, height_m: 'float \| None' = None, roll_deg: 'float' = 0.0, aspect: 'float' = 1.0) -> 'dict[str, Any]'` | Build a gimbal-lock-free orbit camera dict consumable directly by `kata.render`. |
 | `kata.compare_images` | `compare_images(a: 'Image \| Picture', b: 'Image \| Picture', *, mode: 'CompareMode' = 'triptych', overlay: 'OverlayMode' = 'red_cyan') -> 'Image'` | Compare two `Image` or `Picture` values visually. |
 | `kata.render_orbit` | `render_orbit(values: 'Mapping[str, Any] \| _HasValues', *, target: 'Sequence[float] \| NDArray[Any] \| None' = None, azimuths: 'Iterable[float]' = range(0, 360, 30), elevation_deg: 'float' = 0.0, distance_m: 'float \| None' = None, fov_deg: 'float' = 35.0, looks: 'Sequence[Data \| Mapping[str, Any] \| None]' = (None, {'shader': 'zebra'}), size: 'tuple[int, int]' = (512, 512)) -> 'list[Picture]'` | Render an orbit sweep across `azimuths` for each entry in `looks`. |
 | `kata.export` | `export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1', 'mtlx', 'usd', 'usda', 'usdc', 'usdz'] \| Path", *, mapping: 'Data \| Mapping[str, Any] \| None' = None, drivers: 'Data \| Mapping[str, Any] \| None' = None, spring_bones: 'Data \| Mapping[str, Any] \| None' = None, meta: 'Mapping[str, Any] \| None' = None, image_files: 'Mapping[str, str] \| None' = None, path: 'str \| Path \| None' = None, normals: "Literal['transform', 'recompute']" = 'transform', shading_normals: "Literal['bake_to_normal', 'keep']" = 'bake_to_normal', look_at_output_scale: 'float \| None' = None, include_non_deliver: 'bool' = False) -> 'tuple[bytes, dict[str, Any]] \| tuple[dict[str, str], dict[str, Any]]'` | Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD. |
@@ -347,7 +350,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `bind_chains` | step | Bind vertices smoothly across multiple joint chains with capsule-segment Gaussian falloff and root blending. |
-| `closest_points` | query | Closest points and barycentric coordinates. Triangle rows index packing.triangles. |
+| `closest_points` | query | Closest place on a surface for each point: where it is, how far, and on which side of the surface the point lies. |
 | `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. |
 | `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. |
 | `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. |
@@ -415,7 +418,7 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 | `bake_attribute` | step | Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`. |
 | `bake_threshold_map` | step | Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks. |
 | `image_composite` | step | Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`. |
-| `image_from_svg` | step | Rasterize an SVG document deterministically (no system fonts) into a straight-alpha RGBA Image. |
+| `image_from_svg` | step | Rasterize an SVG document deterministically into a straight-alpha RGBA Image. |
 | `image_noise` | step | Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`. |
 | `image_pack` | step | Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`). |
 | `image_solid` | step | Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`). |

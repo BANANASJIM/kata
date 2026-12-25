@@ -19,7 +19,7 @@ pub enum VertexEntry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PipelineKey {
-    Geometry { ribbon: bool },
+    Geometry { ribbon: bool, cull: Option<CullFace> },
     Shadow { ribbon: bool },
     Shader(ShaderPipelineKey),
 }
@@ -51,7 +51,7 @@ impl PipelineKey {
     #[must_use]
     pub const fn vertex_entry(self) -> &'static str {
         match self {
-            Self::Geometry { ribbon: true }
+            Self::Geometry { ribbon: true, .. }
             | Self::Shadow { ribbon: true }
             | Self::Shader(ShaderPipelineKey {
                 vertex: VertexEntry::Ribbon,
@@ -104,6 +104,7 @@ fn extra_pass_draw(
     pass_index: usize,
     pass: &Pass,
     material: Option<&StructuredMaterial>,
+    cull: Option<CullFace>,
 ) -> Option<Draw> {
     if is_ribbon && pass.vertex == VertexMode::Extrude {
         return None;
@@ -144,7 +145,10 @@ fn extra_pass_draw(
         cull: if is_ribbon {
             None
         } else {
-            pass.cull.or_else(|| part_cull(material))
+            // A hull shows its inside on purpose.
+            cull.filter(|_| pass.vertex != VertexMode::Extrude)
+                .or(pass.cull)
+                .or_else(|| part_cull(material))
         },
         blend: pass.blend,
         depth_write: pass.depth_write.unwrap_or_else(|| pass.blend.is_none()),
@@ -170,6 +174,7 @@ pub fn schedule(
     camera: &Camera,
     materials: &[Option<&StructuredMaterial>],
     program: &Program,
+    cull: Option<CullFace>,
 ) -> Vec<Draw> {
     let is_blend = |i: usize| materials[i].is_some_and(|m| m.draw.alpha_mode == AlphaMode::Blend);
     let queue = |i: usize| materials[i].map_or(0, |m| m.draw.render_queue);
@@ -226,7 +231,7 @@ pub fn schedule(
             cull: if is_ribbon {
                 None
             } else {
-                surface_pass.cull.or_else(|| part_cull(mat))
+                cull.or(surface_pass.cull).or_else(|| part_cull(mat))
             },
             blend,
             depth_write,
@@ -242,6 +247,17 @@ pub fn schedule(
         }
     };
 
+    let extra = |part: usize, pass_index, pass| {
+        extra_pass_draw(
+            part,
+            scene.shown[part].is_curves(),
+            pass_index,
+            pass,
+            materials[part],
+            cull,
+        )
+    };
+
     let mut draws = Vec::new();
     for &part in &opaque {
         draws.push(make_surface(part, false));
@@ -251,11 +267,7 @@ pub fn schedule(
     for (pass_index, pass) in program.manifest.passes.iter().enumerate().skip(1) {
         if pass.effective_phase(pass_index) == PassPhase::PostOpaque {
             for &part in &ordered {
-                if let Some(cmd) =
-                    extra_pass_draw(part, scene.shown[part].is_curves(), pass_index, pass, materials[part])
-                {
-                    draws.push(cmd);
-                }
+                draws.extend(extra(part, pass_index, pass));
             }
         }
     }
@@ -267,11 +279,7 @@ pub fn schedule(
     for (pass_index, pass) in program.manifest.passes.iter().enumerate().skip(1) {
         if pass.effective_phase(pass_index) == PassPhase::Overlay {
             for &part in &ordered {
-                if let Some(cmd) =
-                    extra_pass_draw(part, scene.shown[part].is_curves(), pass_index, pass, materials[part])
-                {
-                    draws.push(cmd);
-                }
+                draws.extend(extra(part, pass_index, pass));
             }
         }
     }
@@ -347,7 +355,8 @@ mod tests {
             let prepared = material::prepare(&input, &scene, [0.5; 3]).expect("materials");
             let pass: Pass =
                 serde_json::from_value(json!({"id": "over", "entry": "shade", "blend": blend})).expect("pass");
-            let draw = extra_pass_draw(0, false, 1, &pass, Some(&prepared.materials["material/m"])).expect("drawn");
+            let draw =
+                extra_pass_draw(0, false, 1, &pass, Some(&prepared.materials["material/m"]), None).expect("drawn");
             let PipelineKey::Shader(key) = draw.pipeline else {
                 panic!("an extra pass draws with a shader");
             };
@@ -415,6 +424,7 @@ mod tests {
             &camera,
             &[Some(mat_q0), Some(mat_q0), Some(mat_q0), Some(mat_q0)],
             &program,
+            None,
         );
         let order: Vec<usize> = draws.iter().map(|d| d.part).collect();
         // Descending depth: part 1 (+2.0), part 3 (+0.5), part 0 (-0.5), part 2 (-2.0).
@@ -426,6 +436,7 @@ mod tests {
             &camera,
             &[Some(mat_q0), Some(mat_q1), Some(mat_q0), Some(mat_q0)],
             &program,
+            None,
         );
         let q_order: Vec<usize> = queued.iter().map(|d| d.part).collect();
         assert_eq!(q_order, vec![3, 0, 2, 1]);

@@ -239,8 +239,17 @@ class Algorithm:
     live: frozenset[str] = frozenset()
     parallel: bool = False
 
+    def __post_init__(self) -> None:
+        # What `help` and `inspect` read. The signature leads the text because `help` prints none for an object.
+        function = self.function
+        doc = f"{function.__name__}{self.signature}\n\n{inspect.getdoc(function) or ''}"
+        self.__dict__.update(__doc__=doc, __module__=function.__module__, __wrapped__=function)
+
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self.function(*args, **kwargs)
+
+    def __repr__(self) -> str:
+        return f"<step algorithm {self.id!r} version {self.version}>"
 
     @cached_property
     def signature(self) -> inspect.Signature:

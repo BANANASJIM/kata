@@ -56,6 +56,10 @@ def test_orbit_camera_geometry_poles_lens_and_roll() -> None:
     assert np.allclose(right["position"], [2.1, 0.8, -0.2], atol=1e-12)
     assert np.allclose(right["up"], [0.0, 1.0, 0.0], atol=1e-12)
 
+    parallel = kata.orbit_camera(target, azimuth_deg=90.0, height_m=0.05)
+    assert parallel["height"] == 0.05
+    assert "fov" not in parallel
+
     # Gimbal-lock-free orthonormal frames at both +-90 deg poles across azimuth and roll.
     for el in (90.0, -90.0):
         for az in (0.0, 45.0, 90.0, 180.0):
@@ -103,6 +107,8 @@ def test_orbit_camera_validation() -> None:
         kata.orbit_camera((0.0, 0.0, 0.0), fov_deg=180.0)
     with pytest.raises(ValueError, match="positive"):
         kata.orbit_camera((0.0, 0.0, 0.0), lens_mm=0.0)
+    with pytest.raises(ValueError, match="height_m must be positive"):
+        kata.orbit_camera((0.0, 0.0, 0.0), height_m=0.0)
     with pytest.raises(ValueError, match="positive"):
         kata.orbit_camera((0.0, 0.0, 0.0), aspect=0.0)
     with pytest.raises(TypeError, match="finite number"):

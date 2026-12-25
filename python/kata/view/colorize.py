@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import colorsys
 import fnmatch
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -18,7 +19,6 @@ if TYPE_CHECKING:
     from kata.core.value import Geometry
 
 _NEUTRAL_GRAY_RGBA = np.array([0.5, 0.5, 0.5, 1.0], dtype=np.float32)
-_NONFINITE_RGBA = np.array([1.0, 0.0, 1.0, 1.0], dtype=np.float32)
 _UNASSIGNED_RGBA = np.array([0.18, 0.18, 0.18, 1.0], dtype=np.float32)
 _BOOL_FALSE_RGBA = np.array([0.15, 0.17, 0.22, 1.0], dtype=np.float32)
 _BOOL_TRUE_RGBA = np.array([0.95, 0.65, 0.08, 1.0], dtype=np.float32)
@@ -193,7 +193,7 @@ def _continuous_rgba(
     out[:, 3] = 1.0
     finite = np.isfinite(values)
     if bool((~finite).any()):
-        out[~finite] = _NONFINITE_RGBA
+        out[~finite] = _NEUTRAL_GRAY_RGBA
     if not bool(finite.any()):
         return out
     t = _normalize_continuous(values[finite], vmin, vmax, colormap)
@@ -477,17 +477,34 @@ def _packed_corner_values(geometry: Geometry, attr_name: str) -> NDArray[Any]:
     return np.asarray(packing.column(packed, "corner", attr_name)["values"]).reshape(-1)
 
 
-def _resolve_attribute_bounds(
+@dataclass(frozen=True)
+class Scale:
+    """How the numbers of an attribute became colours, and what the numbers were."""
+
+    attribute: str
+    low: float
+    high: float
+    colormap: str
+    values: str
+
+    def colors(self, count: int) -> list[str]:
+        """The colours of `count` even steps from `low` to `high`, as `#rrggbb`."""
+        steps = _continuous_rgba(np.linspace(self.low, self.high, count), self.low, self.high, self.colormap)
+        linear = steps[:, :3].astype(np.float64)
+        srgb = np.where(linear <= _SRGB_LINEAR_THRESHOLD / 12.92, linear * 12.92, 1.055 * linear ** (1 / 2.4) - 0.055)
+        return [f"#{red:02x}{green:02x}{blue:02x}" for red, green, blue in np.rint(srgb * 255).astype(int).tolist()]
+
+
+def _resolve_scale(
     attr_name: str,
     found: Mapping[str, tuple[str, NDArray[Any]]],
     *,
     polygroup: bool,
     colormap: str | None,
     value_range: tuple[float, float] | None,
-) -> tuple[tuple[float, float] | None, str, list[str]]:
-    is_continuous = any(arr.dtype.kind == "f" for _, arr in found.values())
-    active_cmap = "viridis" if colormap is None else colormap
-    if not is_continuous:
+) -> tuple[Scale | None, list[str]]:
+    """The scale of a continuous attribute, None for a discrete one, and what was chosen for the caller."""
+    if not any(arr.dtype.kind == "f" for _, arr in found.values()):
         if colormap is not None or value_range is not None:
             message = (
                 f"look['colormap'] and look['range'] require a continuous float attribute; {attr_name!r} is discrete"
@@ -495,31 +512,23 @@ def _resolve_attribute_bounds(
             raise ValueError(message)
         unique_all = {int(code) for _, arr in found.values() for code in np.unique(arr)}
         palette_name = "polygroup pastel" if polygroup else "categorical"
-        return (
-            None,
-            active_cmap,
-            [f"attribute {attr_name!r}: {palette_name} palette ({len(unique_all)} unique value(s))"],
-        )
+        return None, [f"attribute {attr_name!r}: {palette_name} palette ({len(unique_all)} unique value(s))"]
+    active_cmap = "viridis" if colormap is None else colormap
+    numbers = np.concatenate([arr.astype(np.float64) for _, arr in found.values()])
+    finite = numbers[np.isfinite(numbers)]
+    vmin, vmax = (float(finite.min()), float(finite.max())) if len(finite) else (0.0, 1.0)
+    values = f"values {vmin:.4g} to {vmax:.4g}" if len(finite) else "no values"
+    if missing := len(numbers) - len(finite):
+        values += f", {missing} of {len(numbers)} not finite and gray"
     if value_range is not None:
         defaults = [f"attribute {attr_name!r}: colormap {active_cmap}"] if colormap is None else []
-        return value_range, active_cmap, defaults
-    chunks = [
-        fin
-        for _, arr in found.values()
-        if len(arr) > 0 and len(fin := arr.astype(np.float64)[np.isfinite(arr.astype(np.float64))]) > 0
-    ]
-    vmin = float(min(c.min() for c in chunks)) if chunks else 0.0
-    vmax = float(max(c.max() for c in chunks)) if chunks else 1.0
+        return Scale(attr_name, *value_range, active_cmap, values), defaults
     if active_cmap == "diverging":
-        abs_max = max(abs(vmin), abs(vmax))
-        bounds = (-abs_max, abs_max) if abs_max > 0.0 else (-1.0, 1.0)
-    else:
-        bounds = (vmin, vmax)
-    return (
-        bounds,
-        active_cmap,
-        [f"attribute {attr_name!r}: continuous range [{bounds[0]:.6g}, {bounds[1]:.6g}] ({active_cmap})"],
-    )
+        abs_max = max(abs(vmin), abs(vmax)) or 1.0
+        vmin, vmax = -abs_max, abs_max
+    return Scale(attr_name, vmin, vmax, active_cmap, values), [
+        f"attribute {attr_name!r}: continuous range [{vmin:.6g}, {vmax:.6g}] ({active_cmap})"
+    ]
 
 
 def apply_attribute_colors(  # noqa: PLR0913
@@ -531,12 +540,12 @@ def apply_attribute_colors(  # noqa: PLR0913
     polygroup: bool,
     colormap: str | None = None,
     value_range: tuple[float, float] | None = None,
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[str], list[str], Scale | None]:
     if _has_glob(attr_name):
         if colormap is not None or value_range is not None:
             message = "look['colormap'] and look['range'] require a continuous float scalar attribute, not a mask glob"
             raise ValueError(message)
-        return apply_glob_mask_colors(attr_name, geometries, meshes, visible, polygroup=polygroup)
+        return *apply_glob_mask_colors(attr_name, geometries, meshes, visible, polygroup=polygroup), None
 
     found = {
         slot: hit
@@ -550,9 +559,8 @@ def apply_attribute_colors(  # noqa: PLR0913
         raise ValueError(message)
 
     has_int = any(arr.dtype.kind in ("i", "u") for _, arr in found.values())
-    bounds, active_cmap, defaults = _resolve_attribute_bounds(
-        attr_name, found, polygroup=polygroup, colormap=colormap, value_range=value_range
-    )
+    scale, defaults = _resolve_scale(attr_name, found, polygroup=polygroup, colormap=colormap, value_range=value_range)
+    bounds, active_cmap = ((scale.low, scale.high), scale.colormap) if scale else (None, "viridis")
     warnings: list[str] = []
     neutral = _neutral_rgba(polygroup=polygroup)
     for slot, mesh in meshes.items():
@@ -574,7 +582,7 @@ def apply_attribute_colors(  # noqa: PLR0913
         else:
             rgba = _map_attribute_rgba(arr, bounds, polygroup=polygroup, colormap=active_cmap, force_int=has_int)
             _assign_level_rgba(geometries[slot], mesh, level, rgba)
-    return warnings, defaults
+    return warnings, defaults, scale
 
 
 def apply_part_colors(

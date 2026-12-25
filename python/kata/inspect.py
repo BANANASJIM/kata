@@ -126,6 +126,7 @@ def orbit_camera(  # noqa: PLR0913
     distance_m: float | None = None,
     fov_deg: float = 35.0,
     lens_mm: float | None = None,
+    height_m: float | None = None,
     roll_deg: float = 0.0,
     aspect: float = 1.0,
 ) -> dict[str, Any]:
@@ -133,7 +134,9 @@ def orbit_camera(  # noqa: PLR0913
 
     `azimuth_deg` turns around +Y from +Z toward +X; `elevation_deg` tilts above the horizon and stays
     orthonormal at +-90 degree poles; `roll_deg` rolls around the view axis. When `lens_mm` is given, it
-    overrides `fov_deg` using a 24 mm vertical full-frame sensor height.
+    overrides `fov_deg` using a 24 mm vertical full-frame sensor height. `height_m` makes the rays parallel instead,
+    and the picture that many metres high: the camera for measuring, for `look={"grid": True}` and for comparing two
+    models at true size. Then `distance_m`, `fov_deg` and `lens_mm` change nothing.
     """
     tx, ty, tz = _vec3("target", target)
     az = _finite_float("azimuth_deg", azimuth_deg)
@@ -149,7 +152,7 @@ def orbit_camera(  # noqa: PLR0913
         "position": [_plain(float(pos[0])), _plain(float(pos[1])), _plain(float(pos[2]))],
         "look_at": [tx, ty, tz],
         "up": [_plain(float(up[0])), _plain(float(up[1])), _plain(float(up[2]))],
-        "fov": _plain(fov),
+        **({"fov": _plain(fov)} if height_m is None else {"height": _positive_float("height_m", height_m)}),
         "aspect": _plain(resolved_aspect),
     }
 
