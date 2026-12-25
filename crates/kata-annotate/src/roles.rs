@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use kata_model::heuristics::inference;
 use kata_model::protocol::Protocol;
 use kata_model::source::SourceMap;
-use kata_model::within;
 use kata_model::{Column, Mesh, PartTree, SemanticPath, Skeleton};
 
 use crate::joints::Joints;
@@ -85,26 +84,6 @@ fn share_of(shares: &BTreeMap<String, f32>, classes: &[String]) -> f32 {
     classes.iter().filter_map(|class| shares.get(class)).sum()
 }
 
-fn authored_role<'a>(path: &SemanticPath, protocol: &'a Protocol) -> Option<&'a str> {
-    protocol
-        .parts
-        .iter()
-        .filter(|(role, kind)| {
-            let Some(rest) = path.as_str().strip_prefix(role.as_str()) else {
-                return false;
-            };
-            let mut segments = rest.split('.').skip(1).peekable();
-            if kind.sided {
-                segments.next_if(|segment| protocol.skeleton.sides.contains_key(*segment));
-            }
-            segments.next_if(|segment| kind.slots.iter().any(|slot| slot == segment));
-            segments.next_if(|segment| segment.chars().all(|c| c.is_ascii_digit()));
-            within(path.as_str(), role) && segments.next().is_none()
-        })
-        .max_by_key(|(role, _)| role.len())
-        .map(|(role, _)| role.as_str())
-}
-
 fn describe(shares: &BTreeMap<String, f32>) -> String {
     let mut sorted: Vec<_> = shares.iter().collect();
     sorted.sort_by(|a, b| b.1.total_cmp(a.1));
@@ -141,7 +120,7 @@ impl Context<'_> {
             evidence: Vec::new(),
             regions: BTreeMap::new(),
         };
-        if let Some(role) = authored_role(path, protocol) {
+        if let Some(role) = protocol.part_role(path.as_str()) {
             found.role = Some(role.to_owned());
             found.status = Status::Authored;
             found.confidence = 1.0;

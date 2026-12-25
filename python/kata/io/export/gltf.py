@@ -6,17 +6,18 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from kata.core import packing
-from kata.core.value import Data, Geometry
+from kata.core.value import Data
 from kata.io.export.common import (
     _MATERIAL_PREFIX,
     _build_report,
-    _manifest_entry,
     _material_name,
-    _normalize_path,
+    _missing_look,
     _thaw,
 )
-from kata.io.export.geometry import _collect_parts, _extract_skeleton, _remap_mapping, _resolve_optional_data
+from kata.io.export.deliver import NO_ORIGIN, Origin, pick, with_faces
+from kata.io.export.geometry import _collect_parts, _remap_mapping, _resolve_optional_data
 from kata.io.export.mtoon import _map_kata_toon_to_mtoon
+from kata.io.export.names import standard_mapping
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
 from kata.io.export.textures import _ImageRegistry
 from kata.kernels import native
@@ -72,31 +73,6 @@ def _validate_part_material_texcoords(
             raise ValueError(message)
 
 
-def _filter_faceless_geometries(
-    values: Mapping[str, Value],
-    manifest: list[dict[str, Any]],
-) -> dict[str, Value]:
-    filtered: dict[str, Value] = {}
-    for slot, val in values.items():
-        if isinstance(val, Geometry) and val.whole.get("deliver") is not False:
-            has_positions = "position" in val.point and len(val.point["position"]) > 0
-            has_faces = "size" in val.face and len(val.face["size"]) > 0
-            if not has_positions or not has_faces:
-                path = _normalize_path(slot)
-                has_edges = "point" in val.edge and len(val.edge["point"]) > 0
-                note = (
-                    "faceless edge-curve geometry skipped: mesh-only glTF/VRM does not support "
-                    "faceless curve primitives"
-                    if has_edges
-                    else "faceless geometry skipped: mesh-only glTF/VRM requires at least one triangle "
-                    "and forbids count=0 accessors"
-                )
-                _manifest_entry(manifest, "dropped", f"part {path}", note)
-                continue
-        filtered[slot] = val
-    return filtered
-
-
 def _collect_materials(
     values: Mapping[str, Value],
     referenced: set[str],
@@ -110,7 +86,7 @@ def _collect_materials(
     for mat_slot in sorted(referenced):
         if mat_slot not in values:
             known = sorted(k for k, v in values.items() if isinstance(v, Data) and k.startswith(_MATERIAL_PREFIX))
-            message = f"geometry references missing material slot {mat_slot!r}; available: {known}"
+            message = f"geometry references missing {_missing_look('material', mat_slot, known)}"
             raise ValueError(message)
         structured = _validate_material_data(mat_slot, values[mat_slot])
         name = _material_name(mat_slot)
@@ -122,9 +98,10 @@ def _collect_materials(
     return materials, mtoons
 
 
-def export_glb(
+def export_glb(  # noqa: PLR0913
     values: Mapping[str, Value],
     *,
+    origin: Origin = NO_ORIGIN,
     mapping: Data | Mapping[str, Any] | None = None,
     drivers: Data | Mapping[str, Any] | None = None,
     spring_bones: Data | Mapping[str, Any] | None = None,
@@ -146,15 +123,15 @@ def export_glb(
       `"keep"` (keeps geometric `NORMAL` and exports `shading_normal` as custom `_SHADING_NORMAL`). Custom
       `_OUTLINE_NORMAL`, `_OUTLINE_WIDTH`, `_OUTLINE_Z`, and `_FLOW` (`VEC2`) attributes are exported when present.
 
-    Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    Returns `(glb_bytes, report)`; `report` has `losses`, `defaults`, `warnings`, `exported`, `skipped` and `manifest`.
     """
     if shading_normals not in ("bake_to_normal", "keep"):
         message = f"unknown shading_normals policy {shading_normals!r}; expected 'bake_to_normal' or 'keep'"
         raise ValueError(message)
     manifest: list[dict[str, Any]] = []
-    skeleton = _extract_skeleton(values)
-    export_values = _filter_faceless_geometries(values, manifest)
-    collected = _collect_parts(export_values, skeleton, manifest)
+    delivery = pick(values, origin, manifest)
+    skeleton = delivery.skeleton
+    collected = _collect_parts(with_faces(delivery.parts, manifest), skeleton, manifest)
     resolved_mapping = _remap_mapping(
         _resolve_optional_data(values, "mapping", mapping, manifest),
         collected,
@@ -176,12 +153,13 @@ def export_glb(
         shading_normals=shading_normals,
     )
     manifest.extend(native_manifest)
-    return data, _build_report(manifest, collected.skipped)
+    return data, _build_report(manifest, exported=delivery.exported(collected.slots()), skipped=delivery.skipped)
 
 
 def export_vrm(  # noqa: PLR0913
     values: Mapping[str, Value],
     *,
+    origin: Origin = NO_ORIGIN,
     meta: Mapping[str, Any],
     mapping: Data | Mapping[str, Any] | None = None,
     drivers: Data | Mapping[str, Any] | None = None,
@@ -213,7 +191,7 @@ def export_vrm(  # noqa: PLR0913
     `look_at_output_scale` is how far the eye joints turn, in degrees up to 90, at the largest VRM gaze angle; the
     profile sets it when omitted (10 in `vrm1`). Match it to the travel the eyes were fitted for. It needs both eye
     joints in `mapping`: gaze expressions have no turn range.
-    Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `exported`, `skipped`, `manifest`.
     """
     if normals not in ("transform", "recompute"):
         message = f"unknown normals policy {normals!r}; expected 'transform' or 'recompute'"
@@ -225,11 +203,13 @@ def export_vrm(  # noqa: PLR0913
         message = f"look_at_output_scale must be a number of degrees, got {look_at_output_scale!r}"
         raise TypeError(message)
     manifest: list[dict[str, Any]] = []
-    skeleton = _extract_skeleton(values)
-    export_values = _filter_faceless_geometries(values, manifest)
-    collected = _collect_parts(export_values, skeleton, manifest)
-    resolved_mapping = _remap_mapping(
-        _resolve_optional_data(values, "mapping", mapping, manifest),
+    delivery = pick(values, origin, manifest)
+    skeleton = delivery.skeleton
+    collected = _collect_parts(with_faces(delivery.parts, manifest), skeleton, manifest)
+    resolved_mapping = standard_mapping(
+        _remap_mapping(_resolve_optional_data(values, "mapping", mapping, manifest), collected, manifest),
+        values.get("expression"),
+        skeleton,
         collected,
         manifest,
     )
@@ -254,4 +234,4 @@ def export_vrm(  # noqa: PLR0913
         look_at_output_scale=look_at_output_scale,
     )
     manifest.extend(native_manifest)
-    return data, _build_report(manifest, collected.skipped)
+    return data, _build_report(manifest, exported=delivery.exported(collected.slots()), skipped=delivery.skipped)

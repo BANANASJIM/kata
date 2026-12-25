@@ -13,15 +13,23 @@ pub(super) fn polygon_children(mesh: &Mesh, children: &mut [Vec<u32>]) {
     }
 }
 
-fn corners(mesh: &Mesh, face: u32) -> [Vec3; 3] {
-    mesh.indices[face as usize].map(|row| Vec3::from(mesh.positions[row as usize]))
+/// The new triangles as they lie on the old surface, before anything moved them.
+pub(super) struct Unmoved<'a> {
+    pub positions: &'a [[f32; 3]],
+    pub indices: &'a [[u32; 3]],
 }
 
-pub(super) fn landmark(old: &Mesh, new: &Mesh, children: &[Vec<u32>], anchor: Anchor) -> Option<Anchor> {
-    let was = corners(old, anchor.face);
+impl Unmoved<'_> {
+    fn corners(&self, face: u32) -> [Vec3; 3] {
+        self.indices[face as usize].map(|row| Vec3::from(self.positions[row as usize]))
+    }
+}
+
+pub(super) fn landmark(old: &Mesh, new: &Unmoved<'_>, children: &[Vec<u32>], anchor: Anchor) -> Option<Anchor> {
+    let was = old.indices[anchor.face as usize].map(|row| Vec3::from(old.positions[row as usize]));
     let bits = |corner: Vec3| corner.to_array().map(f32::to_bits);
     let kept = children[anchor.face as usize].iter().find_map(|&child| {
-        let barycentric = corners(new, child).map(|corner| {
+        let barycentric = new.corners(child).map(|corner| {
             was.iter()
                 .position(|&old| bits(old) == bits(corner))
                 .map(|slot| anchor.barycentric[slot])
@@ -49,8 +57,9 @@ pub(super) fn landmark(old: &Mesh, new: &Mesh, children: &[Vec<u32>], anchor: An
     candidates
         .iter()
         .map(|&face| {
-            let barycentric = closest(corners(new, face), at);
-            let point = corners(new, face)
+            let barycentric = closest(new.corners(face), at);
+            let point = new
+                .corners(face)
                 .iter()
                 .zip(barycentric)
                 .map(|(&corner, weight)| corner * weight)

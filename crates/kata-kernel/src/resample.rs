@@ -1,5 +1,5 @@
 mod landmarks;
-use landmarks::{landmark, polygon_children};
+use landmarks::{Unmoved, landmark, polygon_children};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -73,7 +73,8 @@ type Sources = [(u32, f32)];
 /// weights over the same points are one point. A point or polygon that copies one parent keeps its ID; others derive
 /// theirs from the step and their parents. A triangle keeps its parent's regions. A landmark keeps its barycentric
 /// when a child of its triangle has the same corner positions, and otherwise moves to the closest point on the
-/// children (on any triangle when there are none).
+/// children (on any triangle when there are none), measured where they lie on the old part. So one on a point stays on
+/// it, however far smoothing moves the point.
 pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
     check(mesh, stencil)?;
     let rows = &stencil.rows;
@@ -177,11 +178,21 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
     if stencil.placement.is_some() && !mesh.landmarks.is_empty() {
         polygon_children(mesh, &mut children);
     }
-    out.landmarks = mesh
+    // Smoothing moves the points off the old surface. The corner rows still tell where on it each one lies.
+    let flat = stencil.corners.as_ref().map(|corners| {
+        let values = blend(corners, mesh.positions.as_flattened(), 3, pos_spec.carry, pos_spec.unit);
+        values.expect("built-in columns blend")
+    });
+    let unmoved = Unmoved {
+        positions: flat.as_ref().map_or(&out.positions, |values| values.as_chunks().0),
+        indices: &out.indices,
+    };
+    let landmarks = mesh
         .landmarks
         .iter()
-        .filter_map(|(name, &anchor)| Some((name.clone(), landmark(mesh, &out, &children, anchor)?)))
+        .filter_map(|(name, &anchor)| Some((name.clone(), landmark(mesh, &unmoved, &children, anchor)?)))
         .collect();
+    out.landmarks = landmarks;
     out.validate()?;
     Ok(Resampled { mesh: out, dropped })
 }

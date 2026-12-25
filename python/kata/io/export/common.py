@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, TypeGuard
 
 from kata.core import material_schema
@@ -86,8 +86,7 @@ def _warn_srgb_data_binding(
 
 
 def _build_report(
-    manifest: list[dict[str, Any]],
-    skipped: list[str],
+    manifest: list[dict[str, Any]], *, exported: Mapping[str, str], skipped: Mapping[str, str]
 ) -> dict[str, Any]:
     losses: list[str] = []
     defaults: list[str] = []
@@ -107,7 +106,8 @@ def _build_report(
         "losses": losses,
         "defaults": defaults,
         "warnings": warnings,
-        "skipped": list(skipped),
+        "exported": dict(exported),
+        "skipped": dict(skipped),
         "manifest": manifest,
     }
 
@@ -143,3 +143,10 @@ def _canonical_material_slot(ref: str) -> str:
 
 def _material_name(slot: str) -> str:
     return slot.removeprefix(_MATERIAL_PREFIX)
+
+
+def _missing_look(kind: str, slot: str, known: Iterable[str]) -> str:
+    return (
+        f"{kind} slot {slot!r}; available: {sorted(known)}. Under the prefix of a use these slots are "
+        "<kind>/<prefix>/<name>: names in the parameters of its steps follow, names inside a loaded value do not"
+    )

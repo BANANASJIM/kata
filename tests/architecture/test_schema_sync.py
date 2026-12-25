@@ -182,7 +182,7 @@ def test_schema_protocol_and_heuristics_are_separate_files(tmp_path: Path) -> No
 
     recipe = kata.Character(kata.Library(tmp_path)).recipe
     assert (recipe.attributes, recipe.protocol) == (attributes["version"], protocol["version"])
-    assert native.protocol_version() == standard.PROTOCOL_VERSION
+    assert native.protocol()["version"] == standard.PROTOCOL_VERSION
     assert protocol["version"] == standard.PROTOCOL_VERSION
 
 

@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from kata.core.value import Image
+from kata.core.value import Image, Skeleton
 from kata.io.export.common import _build_report, _manifest_entry, _material_name, _warn_srgb_data_binding
-from kata.io.export.geometry import _select_material_slots
+from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick
 from kata.io.export.pbr import _validate_material_data
 from kata.kernels import materialx
 
@@ -16,11 +16,13 @@ if TYPE_CHECKING:
 def export_mtlx(
     values: Mapping[str, Value],
     *,
+    origin: Origin = NO_ORIGIN,
     image_files: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     """Export structured materials to standard zero-config `open_pbr_surface` `.mtlx` XML documents."""
     manifest: list[dict[str, Any]] = []
-    selected, skipped = _select_material_slots(values)
+    delivery = pick({slot: held for slot, held in values.items() if not isinstance(held, Skeleton)}, origin, manifest)
+    selected = material_slots(values, delivery)
     files = dict(image_files or {})
     image_spaces = {slot: val.colorspace for slot, val in values.items() if isinstance(val, Image)}
     schema = materialx.open_pbr_schema()
@@ -56,4 +58,5 @@ def export_mtlx(
                         subject,
                         f"open_pbr.{key}.image {img_slot!r} not in image_files; wrote slot path verbatim",
                     )
-    return documents, _build_report(manifest, skipped)
+    exported = {_material_name(slot): slot for slot in selected}
+    return documents, _build_report(manifest, exported=exported, skipped=delivery.skipped)

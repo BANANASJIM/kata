@@ -6,9 +6,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import packing
-from kata.core.value import Data, Geometry, Skeleton
+from kata.core.value import Data, Geometry
 from kata.io.export.common import (
-    _MATERIAL_PREFIX,
     _TRI_CORNERS,
     _canonical_material_slot,
     _manifest_entry,
@@ -22,18 +21,7 @@ from kata.io.export.common import (
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from kata.core.value import Value
-
-
-def _extract_skeleton(values: Mapping[str, Value]) -> Skeleton | None:
-    found = [(slot, val) for slot, val in values.items() if isinstance(val, Skeleton)]
-    if not found:
-        return None
-    if len(found) == 1:
-        return found[0][1]
-    slots = [slot for slot, _ in found]
-    message = f"expected at most one Skeleton slot, found {slots}"
-    raise ValueError(message)
+    from kata.core.value import Skeleton, Value
 
 
 _SKIN_NDIM = 2
@@ -118,12 +106,15 @@ def _unique_sub_path(base: str, segment: str, taken: set[str]) -> str:
 class _CollectedParts:
     def __init__(self) -> None:
         self.parts: dict[str, dict[str, Any]] = {}
-        self.skipped: list[str] = []
         self.referenced_materials: set[str] = set()
         self.taken_paths: set[str] = set()
         self.slot_to_targets: dict[str, list[str]] = {}
         self.path_to_targets: dict[str, list[str]] = {}
         self.still_morphs: dict[str, set[str]] = {}
+
+    def slots(self) -> dict[str, str]:
+        """Each exported part name with the slot it comes from."""
+        return {target: slot for slot, targets in self.slot_to_targets.items() for target in targets}
 
 
 def _split_part_materials(
@@ -168,43 +159,27 @@ def _split_part_materials(
     return sub_paths
 
 
-def _geometry_material_slots(geometry: Geometry) -> set[str]:
-    slots = tuple(geometry.whole.get("materials", ()))
-    if "material" in geometry.face and len(geometry.face["material"]) > 0:
-        used = {int(i) for i in np.unique(geometry.face["material"])}
-        return {_canonical_material_slot(slots[i]) for i in used if 0 <= i < len(slots) and slots[i]}
-    return {_canonical_material_slot(ref) for ref in slots if ref}
-
-
-def _collect_deliverables(
-    values: Mapping[str, Value],
-    collected: _CollectedParts,
-) -> list[tuple[str, str, Geometry]]:
+def _named_parts(parts: Mapping[str, Geometry], collected: _CollectedParts) -> list[tuple[str, str, Geometry]]:
     seen_paths: dict[str, str] = {}
-    deliverables: list[tuple[str, str, Geometry]] = []
-    for slot, val in values.items():
-        if not isinstance(val, Geometry):
-            continue
-        if val.whole.get("deliver") is False:
-            collected.skipped.append(slot)
-            continue
+    named: list[tuple[str, str, Geometry]] = []
+    for slot, val in parts.items():
         path = _normalize_path(slot)
         if path in seen_paths:
             message = f"geometry slots {seen_paths[path]!r} and {slot!r} collide at SemanticPath {path!r}"
             raise ValueError(message)
         seen_paths[path] = slot
         collected.taken_paths.add(path)
-        deliverables.append((slot, path, val))
-    return deliverables
+        named.append((slot, path, val))
+    return named
 
 
 def _collect_parts(
-    values: Mapping[str, Value],
+    parts: Mapping[str, Geometry],
     skeleton: Skeleton | None,
     manifest: list[dict[str, Any]],
 ) -> _CollectedParts:
     collected = _CollectedParts()
-    for slot, path, val in _collect_deliverables(values, collected):
+    for slot, path, val in _named_parts(parts, collected):
         marks = val.whole.get("landmarks")
         if isinstance(marks, Mapping) and marks:
             _manifest_entry(
@@ -295,25 +270,3 @@ def _remap_mapping(
                 note = f"morph {bind['morph']} moves no point of part {bind['part']}; omitted the bind"
                 _manifest_entry(manifest, "dropped", f"expression {name}", note)
     return {**mapping, "expressions": remapped_exprs}
-
-
-def _select_material_slots(values: Mapping[str, Value]) -> tuple[list[str], list[str]]:
-    skipped: list[str] = []
-    delivered_mats: set[str] = set()
-    skipped_mats: set[str] = set()
-    for slot, val in values.items():
-        if not isinstance(val, Geometry):
-            continue
-        mats = _geometry_material_slots(val)
-        if val.whole.get("deliver") is False:
-            skipped.append(slot)
-            skipped_mats |= mats
-        else:
-            delivered_mats |= mats
-    excluded = skipped_mats - delivered_mats
-    selected = [
-        slot
-        for slot, val in values.items()
-        if isinstance(val, Data) and slot.startswith(_MATERIAL_PREFIX) and slot not in excluded
-    ]
-    return selected, skipped

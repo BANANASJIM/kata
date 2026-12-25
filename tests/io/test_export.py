@@ -180,8 +180,8 @@ def test_glb_round_trip_losses_defaults_and_deliver_skip(tmp_path: Path) -> None
     values["drivers"] = Data({"UpperChest": {"source": "Spine", "weight": 0.5}})
 
     glb, report = kata.export(values, "gltf")
-    assert set(report) == {"losses", "defaults", "warnings", "skipped", "manifest"}
-    assert report["skipped"] == ["part/cage"]
+    assert set(report) == {"losses", "defaults", "warnings", "exported", "skipped", "manifest"}
+    assert report["skipped"] == {"part/cage": "whole['deliver'] is False"}
     assert any("mapping: defaulted from values['mapping']" in d for d in report["defaults"])
     assert any("drivers: defaulted from values['drivers']" in d for d in report["defaults"])
     assert any(e["kind"] == "defaulted" and e["subject"] == "mapping" for e in report["manifest"])
@@ -234,7 +234,7 @@ def test_character_export_does_not_mutate_character_or_recipe(tmp_path: Path) ->
     glb, report = kata.export(character, "gltf")
     assert glb[:4] == b"glTF"
     assert character.steps == steps_before
-    assert report["skipped"] == []
+    assert report["skipped"] == {}
 
 
 def test_slot_normalization_collision_raises() -> None:
@@ -383,7 +383,7 @@ def test_export_mtlx_outputs_zero_config_open_pbr_and_reports_losses_and_default
     values = _humanoid_values(include_helper=True)
     docs, report = kata.export(values, "mtlx", image_files={"image/albedo": "textures/albedo.png"})
     assert set(docs) == {"skin"}
-    assert report["skipped"] == ["part/cage"]
+    assert report["skipped"] == {"part/cage": "whole['deliver'] is False"}
     assert "kata_toon" not in docs["skin"]
     assert "open_pbr_surface" in docs["skin"]
     parsed, parse_report = materialx.from_mtlx(docs["skin"])
@@ -429,7 +429,7 @@ def test_map_for_export_gltf_and_vrm1_preview_transforms() -> None:
 
     mapped_gltf, report_gltf = kata.map_for_export(values, "gltf")
     assert "part/cage" not in mapped_gltf
-    assert report_gltf["skipped"] == ["part/cage"]
+    assert report_gltf["skipped"] == {"part/cage": "whole['deliver'] is False"}
     skin_gltf = mapped_gltf["material/skin"]
     assert isinstance(skin_gltf, Data)
     assert skin_gltf.value["kata_toon"] == {}
@@ -539,7 +539,7 @@ def test_vrm_export_passes_the_vrm_validator(tmp_path: Path) -> None:
     vrm.write_bytes(data)
     _validate_vrm(vrm)
 
-    assert report["skipped"] == ["part/cage"]
+    assert report["skipped"] == {"part/cage": "whole['deliver'] is False"}
     root = _gltf_json(data)
     assert "KATA_materials_toon" not in root["extensionsUsed"]
     assert {"VRMC_vrm", "VRMC_materials_mtoon", "VRMC_node_constraint"} <= set(root["extensionsUsed"])

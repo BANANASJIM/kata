@@ -159,6 +159,27 @@ impl Protocol {
         self.skeleton.joints.iter().find(|joint| joint.name == name)
     }
 
+    /// The role of a part whose path is one the protocol gives: role, then side, slot and number where it has them.
+    #[must_use]
+    pub fn part_role(&self, path: &str) -> Option<&str> {
+        self.parts
+            .iter()
+            .filter(|(role, kind)| {
+                let Some(rest) = path.strip_prefix(role.as_str()) else {
+                    return false;
+                };
+                let mut segments = rest.split('.').skip(1).peekable();
+                if kind.sided {
+                    segments.next_if(|segment| self.skeleton.sides.contains_key(*segment));
+                }
+                segments.next_if(|segment| kind.slots.iter().any(|slot| slot == segment));
+                segments.next_if(|segment| segment.chars().all(|c| c.is_ascii_digit()));
+                within(path, role) && segments.next().is_none()
+            })
+            .max_by_key(|(role, _)| role.len())
+            .map(|(role, _)| role.as_str())
+    }
+
     #[must_use]
     pub fn is_expression(&self, name: &str) -> bool {
         self.expressions.compounds.contains_key(name)

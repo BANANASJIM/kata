@@ -10,6 +10,7 @@ import pytest
 
 import kata
 from kata.algorithms import surface
+from kata.core import packing
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -144,6 +145,24 @@ def test_seam_skin_morph_region_landmark_and_jacobian() -> None:
     np.testing.assert_allclose(matrix.sum(axis=1), 1)
     for name in ("position", "morph/lift"):
         np.testing.assert_allclose(matrix @ cage.point[name], view.point[name], atol=1e-7)
+
+
+def test_a_landmark_on_a_point_stays_on_it_however_far_smoothing_moves_it() -> None:
+    rows = [[[x, y, (x - 2) ** 2 + (y % 2)] for x in range(5)] for y in range(5)]
+    cage = surface.subd_cage(rows)
+    corners = packing.triangles(cage)
+    marks: dict[str, Any] = {}
+    for row in range(len(cage.point["id"])):
+        face, corner = np.argwhere(corners == row)[0]
+        marks[str(row)] = {"face": int(face), "barycentric": np.eye(3)[corner].tolist()}
+    packing.polygon_anchors(cage, marks.values())
+    for level in (1, 3):
+        view, _ = surface.subd_evaluate(cage.replace(whole={"landmarks": marks}), level=level)
+        ids = view.point["id"][packing.triangles(view)]
+        moved = view.whole["landmarks"]
+        for name, anchor in zip(moved, packing.anchor_rows(view, moved.values()), strict=True):
+            assert max(anchor["barycentric"]) == 1
+            assert ids[anchor["face"], np.argmax(anchor["barycentric"])] == cage.point["id"][int(name)]
 
 
 def test_sharpness_and_fairing_use_original_controls() -> None:

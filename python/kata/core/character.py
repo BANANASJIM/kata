@@ -21,7 +21,7 @@ from kata.core.store import Entry, Store
 from kata.core.store import refs as store_refs
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
 
     from numpy.typing import NDArray
 
@@ -612,7 +612,10 @@ class Character:
             prefix,
             dict(outer or {}),
         )
-        return self.changed(self.recipe.append(item), op="use", id=item.id)
+        made = self.changed(self.recipe.append(item), op="use", id=item.id)
+        lines = evaluate.overwrites(made.recipe, self.library)
+        tell("a use writes over earlier work", [line for line in lines if line.startswith(f"{item.id}: ")])
+        return made
 
     def _bundle_arrays(self, id: str, content: Mapping[str, Any]) -> dict[str, NDArray[Any]]:
         targets = [
@@ -800,7 +803,9 @@ class Character:
 
     @cached_property
     def warnings(self) -> tuple[str, ...]:
-        """Every warning the steps of this recipe give, and why any is pending, each led by its step ID.
+        """Every warning of the steps of this recipe, why any is pending, and which use writes over earlier work.
+
+        Each is led by the ID of the step or use.
 
         The same whether the results were just computed, came from a cache or were read back by `kata.open`. A warning
         tells what an algorithm noticed; whether it matters is yours to judge. `receipt` tells what one change added.
@@ -810,7 +815,8 @@ class Character:
         for (id, fingerprint), node in evaluation.reachable.items():
             if evaluation.warned(id, fingerprint) is None:
                 self.store.warnings[fingerprint] = evaluation.result(node).warnings
-        return tuple(line for lines in evaluation.warnings().values() for line in lines or ())
+        told = (line for lines in evaluation.warnings().values() for line in lines or ())
+        return (*told, *evaluate.overwrites(self.recipe, self.library))
 
     def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
         """The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order."""
@@ -847,6 +853,25 @@ class Character:
             for slot, held in self.values.items()
             if isinstance(held, value.Geometry)
         }
+
+    @property
+    def made_into(self) -> dict[str, dict[str, str]]:
+        """Each slot other values of its kind were made from: `{slot: {slot made from it: step id}}`.
+
+        Only what was made from the slot's value as it stands counts, not from one a later step replaced.
+        """
+        values = self.values
+        kinds = {slot: type(held) for slot, held in values.items()}
+        rows = {
+            slot: {out: step for out, step in made.items() if kinds.get(out) is kinds.get(slot)}
+            for slot, made in self._evaluation.made_into().items()
+            if slot in kinds
+        }
+        return {slot: made for slot, made in rows.items() if made}
+
+    def making(self, slot: str) -> Iterator[evaluate.Making]:
+        """How a slot came to its value, last first: each step that wrote it, with calls for its values."""
+        return self._evaluation.making(slot)
 
     @property
     def connections(self) -> list[dict[str, Any]]:

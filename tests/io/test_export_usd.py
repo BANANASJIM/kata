@@ -543,7 +543,7 @@ def test_formats_round_trip_compliance_deliver_skip_and_errors(tmp_path: Path) -
 
     usdz_mem, report_mem = kata.export_usd(character)
     assert character.steps == steps_before
-    assert report_mem["skipped"] == ["part/cage"]
+    assert report_mem["skipped"] == {"part/cage": "whole['deliver'] is False"}
     assert zipfile.is_zipfile(io.BytesIO(usdz_mem))
 
     formats: tuple[Literal["usda", "usdc", "usd", "usdz"], ...] = ("usda", "usdc", "usd", "usdz")
@@ -552,7 +552,7 @@ def test_formats_round_trip_compliance_deliver_skip_and_errors(tmp_path: Path) -
         target_file = target_dir / f"model.{ext}"
         exported, report = kata.export(character, ext, path=target_file)
         assert target_file.read_bytes() == exported
-        assert report["skipped"] == ["part/cage"]
+        assert report["skipped"] == {"part/cage": "whole['deliver'] is False"}
         if ext != "usdz":
             assert (target_dir / "textures" / "base.png").is_file()
         stage = Usd.Stage.Open(str(target_file))
@@ -1441,16 +1441,15 @@ def test_usd_export_include_non_deliver_warnings_and_edge_curve_attrs(tmp_path: 
         whole={"deliver": False},
     )
 
-    # Default export skips deliver=False parts and warns explicitly (especially when exported stage is empty).
+    # Default export skips deliver=False parts and warns when that leaves the stage empty.
     _, rep_default = kata.export_usd({"part/guides": curves}, format="usda")
-    assert rep_default["skipped"] == ["part/guides"]
-    assert any("deliver" in w and "include_non_deliver=True" in w for w in rep_default["warnings"])
-    assert any("no geometry" in w for w in rep_default["warnings"])
+    assert rep_default["skipped"] == {"part/guides": "whole['deliver'] is False"}
+    assert any("none is exported" in w and "part/guides" in w for w in rep_default["warnings"])
 
     # include_non_deliver=True exports the BasisCurves with edge["curve_*"] attributes and logs dropped columns.
     out_path = tmp_path / "guides.usda"
     _, rep_inc = kata.export_usd({"part/guides": curves}, path=out_path, include_non_deliver=True)
-    assert rep_inc["skipped"] == []
+    assert rep_inc["skipped"] == {}
     assert any("edge.custom_dropped omitted from USD" in loss for loss in rep_inc["losses"])
     assert not any("curve_group" in loss or "curve_weight" in loss for loss in rep_inc["losses"])
 
@@ -1476,7 +1475,7 @@ def test_usd_export_include_non_deliver_warnings_and_edge_curve_attrs(tmp_path: 
 
     # kata.export(..., "usda", include_non_deliver=True) forwards the option cleanly.
     _, rep_top = kata.export({"part/guides": curves}, "usda", include_non_deliver=True)
-    assert rep_top["skipped"] == []
+    assert rep_top["skipped"] == {}
 
 
 def test_usd_edge_seam_lossless_roundtrip_with_and_without_creases(tmp_path: Path) -> None:
