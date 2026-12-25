@@ -38,7 +38,7 @@ def test_spec_entry_includes_module_summary_and_returns() -> None:
     query_spec = kata.spec("ray_hits")
     assert query_spec["kind"] == "query"
     assert query_spec["module"] == "kata.algorithms.mesh"
-    assert query_spec["summary"].startswith("Intersections of rays")
+    assert query_spec["summary"].startswith("Shoot rays")
     assert "dict" in query_spec["returns"]
 
 

@@ -328,7 +328,7 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
     directions = [[0, 0, -3], [0, 0, 4], [0, 0, 1], [0, 0, -1], [1, 0, 0], [0, 0, -1]]
     hits = mesh.ray_hits(g, origins, directions)
     assert hits["ray"].tolist() == [0, 1, 3]
-    assert hits["face"].tolist() == [3, 0, 0]
+    assert hits["triangle"].tolist() == [3, 0, 0]
     assert hits["distance"].tolist() == [1, 1, 0]
     assert hits["normal"].tolist() == [[0, 0, 1]] * 3
     np.testing.assert_allclose(hits["point"], np.array([[1.5, 0, 1], [1.5, 0, 0], [0, -1, 0]]), atol=1e-7)
@@ -337,9 +337,9 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
     # Region mask and ordered subset tie-breaking on shared edge.
     pair_o, pair_d = [[6, 0, 3], [1, 0, 3]], [[0, 0, -1]] * 2
     by_region = mesh.ray_hits(g, pair_o, pair_d, region="outer", all_hits=True)
-    assert by_region["face"].tolist() == [4, 5]
+    assert by_region["triangle"].tolist() == [4, 5]
     ordered = native.ray_hits(g.point["position"], packing.triangles(g), pair_o, pair_d, subset=[5, 4], all_hits=True)
-    assert ordered["face"].tolist() == [5, 4]
+    assert ordered["triangle"].tolist() == [5, 4]
     assert ordered["distance"].tolist() == [1, 1]
 
     # Nearest vs all_hits ordering.
@@ -347,10 +347,10 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
     d4 = [[0, 0, -3], [0, 0, 1], [0, 0, 4], [0, 0, -1]]
     every = mesh.ray_hits(g, o4, d4, all_hits=True)
     assert _by_ray(every, "distance", 4) == [[1, 2], [], [1, 2], [0, 1]]
-    assert _by_ray(every, "face", 4) == [[3, 0], [], [0, 3], [3, 0]]
+    assert _by_ray(every, "triangle", 4) == [[3, 0], [], [0, 3], [3, 0]]
     nearest = mesh.ray_hits(g, o4, d4)
     first = np.flatnonzero(np.diff(every["ray"], prepend=-1))
-    for key in ["ray", "face", "distance", "barycentric", "point", "normal"]:
+    for key in ["ray", "triangle", "distance", "barycentric", "point", "normal"]:
         np.testing.assert_array_equal(nearest[key], every[key][first])
 
     # Deep stack of 513 triangles keeps every hit in distance order.
@@ -359,7 +359,7 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
     stack_pts[:, 2] = np.repeat(heights, 3)
     stack_faces = np.arange(len(stack_pts), dtype=np.uint32).reshape(-1, 3)
     stack_hits = native.ray_hits(stack_pts, stack_faces, [[0.5, 0.5, -1]], [[0, 0, 1]], all_hits=True)
-    np.testing.assert_array_equal(stack_hits["face"], np.argsort(heights))
+    np.testing.assert_array_equal(stack_hits["triangle"], np.argsort(heights))
 
     # Flat and degenerate faces are never hit.
     degen = kata.Geometry.polygons(
@@ -372,7 +372,7 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
         [[0, 0, -1], [0, 0, 1], [0, 1, 0], [1, 0, 0]],
     )
     assert degen_hits["ray"].tolist() == [0, 1]
-    assert degen_hits["face"].tolist() == [1, 0]
+    assert degen_hits["triangle"].tolist() == [1, 0]
     assert degen_hits["normal"].tolist() == [[0, 0, -1], [0, 0, 1]]
 
     # Empty rays and empty region.
@@ -395,7 +395,7 @@ def test_ray_hits_random_soup_matches_brute_force() -> None:
     for i in range(len(origins)):
         expected = _brute_force(points, faces, origins[i], units[i])
         np.testing.assert_allclose(every["distance"][every["ray"] == i], expected, rtol=1e-5, atol=1e-6)
-    a, b, c = (points[faces[every["face"], k]] for k in range(3))
+    a, b, c = (points[faces[every["triangle"], k]] for k in range(3))
     w = every["barycentric"]
     np.testing.assert_allclose(w[:, :1] * a + w[:, 1:2] * b + w[:, 2:] * c, every["point"], atol=1e-5)
     np.testing.assert_allclose(
@@ -409,7 +409,7 @@ def test_ray_hits_random_soup_matches_brute_force() -> None:
         ([[0, 0, 0]], np.empty((0, 3)), None, "one direction per origin"),
         ([[0, 0, 0]], [[0, 0, 0]], None, "direction 0"),
         ([[np.nan, 0, 0]], [[0, 0, 1]], None, "origin 0"),
-        ([[0, 0, 0]], [[0, 0, 1]], "missing", "no region missing"),
+        ([[0, 0, 0]], [[0, 0, 1]], "missing", "no region 'missing'"),
     ],
 )
 def test_ray_hits_invalid_inputs_explain_why(

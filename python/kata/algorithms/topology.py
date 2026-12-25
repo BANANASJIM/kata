@@ -127,13 +127,16 @@ def ring_remove(cage: Geometry, *, vertices: Sequence[int], closed: bool = False
 
 
 @register(id="quad_patch")
-def quad_patch(sides: Sequence[ArrayLike]) -> tuple[Geometry, dict[str, Any]]:
-    """Fill a closed loop of 2..6 ordered XYZ point chains with an all-quad pattern mesh.
+def quad_patch(sides: Sequence[ArrayLike], *, region: str | None = None) -> tuple[Geometry, dict[str, Any]]:
+    """Fill a closed loop of 2..6 ordered XYZ point chains with quads, as a mesh of its own.
+
+    To close a hole of a mesh you have, use `roll_in` with `close=True`: it keeps the IDs and names there.
 
     Each entry in `sides` is an ordered `(k + 1, 3)` polyline (`k >= 1`) whose last point meets
     the first point of the next side around the closed boundary loop. The total perimeter edge
     count must be even and at least 4. Interior positions are solved harmonically from the
     boundary using valence 3..5 patterns (never emitting triangles, ngons or valence >= 6 poles).
+    The faces turn to the side from which the loop runs counterclockwise, and take the name `region`.
 
     >>> sides = [
     ...     [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]],
@@ -146,7 +149,10 @@ def quad_patch(sides: Sequence[ArrayLike]) -> tuple[Geometry, dict[str, Any]]:
     (1.0, True)
     """
     mesh, report = native.quad_patch(sides)
-    return packing.to_geometry(mesh), report
+    patch = packing.to_geometry(mesh)
+    normals = native.vertex_normals(patch.point["position"], packing.triangles(patch))[patch.corner["point"]]
+    named = {} if region is None else {f"region/{region}": np.ones(len(patch.face["id"]), dtype=bool)}
+    return patch.replace(corner={"normal": normals}, face=named), report
 
 
 @register(id="resample")

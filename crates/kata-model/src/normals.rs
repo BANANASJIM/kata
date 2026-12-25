@@ -200,6 +200,41 @@ pub fn shape_normals(meshes: &[Shaded<'_>], hard_edge_deg: f32) -> Vec<ShapeNorm
         .collect()
 }
 
+/// Share of a surface's area that its faces' directions may leave over for it to look closed.
+const CLOSED_AREA: f64 = 1e-3;
+
+/// Whether the triangles close, across points split at one position, and all turn to the inside.
+#[must_use]
+pub fn closed_inside_out(points: &[[f32; 3]], faces: &[[u32; 3]]) -> bool {
+    let Some(&first) = faces.first() else {
+        return false;
+    };
+    let at = |v: u32| Vec3::from(points[v as usize]).as_dvec3();
+    let origin = at(first[0]);
+    let (mut volume, mut left, mut area) = (0., DVec3::ZERO, 0.);
+    for face in faces {
+        let [a, b, c] = face.map(|v| at(v) - origin);
+        let turned = (b - a).cross(c - a);
+        volume += a.dot(turned);
+        left += turned;
+        area += turned.length();
+    }
+    if volume >= 0. || left.length() > CLOSED_AREA * area {
+        return false;
+    }
+    let (group_of, _) = position_groups(points);
+    let mut open: HashMap<[usize; 2], i32> = HashMap::new();
+    for face in faces {
+        let [a, b, c] = face.map(|v| group_of[v as usize]);
+        for [u, v] in [[a, b], [b, c], [c, a]] {
+            if u != v {
+                *open.entry([u.min(v), u.max(v)]).or_default() += if u < v { 1 } else { -1 };
+            }
+        }
+    }
+    open.values().all(|&count| count == 0)
+}
+
 /// Angle-weighted smooth unit vertex normals over polygons, welded across equal 3D positions.
 #[must_use]
 pub fn smooth_vertex_normals(mesh: &Mesh) -> Column<[f32; 3]> {

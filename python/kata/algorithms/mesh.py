@@ -258,15 +258,11 @@ def ray_hits(
     region: str | None = None,
     all_hits: bool = False,
 ) -> dict[str, NDArray[Any]]:
-    """Intersections of rays `(origins, directions)` with a geometry's triangles (or one `face["region/<name>"]`).
+    """Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit.
 
     Returned `face` indices refer to rows of `packing.triangles(geometry)`, not polygon `face` rows.
     """
-    subset = (
-        None
-        if region is None
-        else mesh_queries.region_triangle_subset(geometry.face, packing.triangle_faces(geometry), region)
-    )
+    subset = None if region is None else selection.region_triangles(geometry, region)
     return native.ray_hits(
         geometry.point["position"],
         packing.triangles(geometry),

@@ -223,6 +223,18 @@ fn inside_out<'a>(scene: &Scene, shaped: impl Iterator<Item = &'a kata_model::Sh
         .collect()
 }
 
+/// Every closed part whose faces turn inward. Drawn from both sides it looks right, so nothing else tells.
+fn turned_inward(scene: &Scene) -> impl Iterator<Item = String> {
+    let closed = |part: &&scene::Shown| kata_model::closed_inside_out(part.points, &part.mesh.indices);
+    scene.shown.iter().filter(closed).map(|part| {
+        format!(
+            "{}: it is closed and its faces turn inward, so an outline, cull or an engine that hides back faces shows \
+             its inside; wind its faces the other way",
+            part.name
+        )
+    })
+}
+
 fn render_core(
     scenes: (&Scene, &Scene),
     prepared: material::Prepared,
@@ -243,6 +255,7 @@ fn render_core(
     let normals = recipe.normals.unwrap_or(program.manifest.normals);
     let shaped = (normals == Normals::Shape).then(|| scene.shape_normals(options.shading.hard_edge_deg));
     let mut warnings = inside_out(scene, shaped.iter().flatten());
+    warnings.extend(turned_inward(scene));
     let view = gpu::View {
         camera: &camera,
         lit: &lit,
