@@ -35,10 +35,7 @@ def test_mix_expands_dependencies_and_replaces_frozen_binds() -> None:
 
 
 def test_audit_reversals_stationary_and_missing() -> None:
-    face, report = expression_bind(
-        _face(), iterations=2, controls={"up": {"offsets": [[0, 0, 0], [0, 0, 0], [0, -2, 0]]}}
-    )
-    assert report["residual_m"] == {"up": 0}
+    face = _face().replace(point={"morph/expression.up": [[0, 0, 0], [0, 0, 0], [0, -2, 0]]})
     poses, _ = expression_mix(binds={"up": {"morphs": [BIND]}, "still": {"morphs": []}})
     audit = expression_check(
         {"face": face},

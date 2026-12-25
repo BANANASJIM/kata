@@ -25,9 +25,8 @@ def test_strip_round_trips_fan_anchors_and_inherits_skin() -> None:
     )
     strip, report = layer_strip(driver, rows=[{"curve": "rim", "v": v, "offsets": [[0, 0, v]]} for v in (0, 1)])
     assert report["anchors"] == list(marks.values()) * 2
-    layer = layer_transfer(strip, driver, anchors=Data(report["anchors"]).value, responses={"blink": [[0, 0, 1]]})
+    layer = layer_transfer(strip, driver, anchors=Data(report["anchors"]).value)
     np.testing.assert_allclose(layer.point["morph/a"], np.eye(4, 3)[[2, 3, 2, 3]])
-    np.testing.assert_allclose(layer.point["morph/response.blink"][:, 2], 1)
     np.testing.assert_array_equal(layer.point["skin_joint"][:, 0], 2)
     assert "uv" in layer.corner
     np.testing.assert_allclose(np.linalg.norm(strip.corner["normal"], axis=1), 1)
@@ -49,7 +48,7 @@ def test_seating_and_nearest_transfer() -> None:
         layer_transfer(trim, driver, anchors=[])
 
 
-def test_keep_skin_preserves_local_data_and_rejects_response_collisions() -> None:
+def test_keep_skin_preserves_local_data() -> None:
     trim = _quad().replace(
         point={
             "skin_joint": np.tile([3, 0, 0, 0], (4, 1)),
@@ -57,12 +56,9 @@ def test_keep_skin_preserves_local_data_and_rejects_response_collisions() -> Non
             "morph/local": np.ones((4, 3)),
         }
     )
-    driver = _quad().replace(point={"morph/response.up": np.ones((4, 3))})
-    layer = layer_transfer(trim, driver, keep_skin=True)
+    layer = layer_transfer(trim, _quad(), keep_skin=True)
     np.testing.assert_array_equal(layer.point["skin_joint"], trim.point["skin_joint"])
     np.testing.assert_array_equal(layer.point["morph/local"], trim.point["morph/local"])
-    with pytest.raises(ValueError, match="conflicts"):
-        layer_transfer(trim, driver, responses={"up": [[0, 0, 1]]})
 
 
 def test_three_pins_tilt_trim_to_match_sloped_driver() -> None:

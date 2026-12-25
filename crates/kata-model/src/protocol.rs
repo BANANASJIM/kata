@@ -149,7 +149,7 @@ pub struct Expressions {
 #[serde(deny_unknown_fields)]
 pub struct InternalMorphs {
     pub names: Vec<String>,
-    /// First segments kept for morphs named by the caller, as in `response.lift`.
+    /// First segments kept for morphs named by the caller, as in `expression.lift`.
     pub prefixes: Vec<String>,
 }
 

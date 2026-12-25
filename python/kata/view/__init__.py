@@ -62,6 +62,7 @@ _LOOK_KEYS = (
     "group_by",
     "colormap",
     "range",
+    "morphs",
     "materials",
     "images",
     "assign",
@@ -311,6 +312,7 @@ class _ParsedLook:
     value_range: tuple[float, float] | None
     cage: list[str]
     grid: bool
+    morphs: dict[str, float]
 
 
 def _require_attribute_name(attribute: Any, message: str) -> str:
@@ -404,6 +406,14 @@ def _validate_color_mode(
     return None, None, None, None
 
 
+def _validate_morphs(raw: Any) -> dict[str, float]:
+    morphs = {str(name): float(weight) for name, weight in (raw or {}).items()}
+    if not all(map(math.isfinite, morphs.values())):
+        message = f"look['morphs'] needs a finite weight for each name, got {morphs}"
+        raise ValueError(message)
+    return morphs
+
+
 def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     if look is None:
         look_dict: dict[str, Any] = {}
@@ -436,6 +446,7 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     if not isinstance(grid, bool):
         message = f"look['grid'] must be True or False, got {grid!r}"
         raise TypeError(message)
+    morphs = _validate_morphs(look_dict.pop("morphs", None))
     raw_attribute = look_dict.pop("attribute", None)
     raw_group_by = look_dict.pop("group_by", None)
     raw_colormap = look_dict.pop("colormap", None)
@@ -454,7 +465,7 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     for name, image in explicit_images.items():
         extra_images[name] = _image_entry(image)
     return _ParsedLook(
-        look_dict, look_materials, extra_images, assign, attribute, group_by, colormap, value_range, cage, grid
+        look_dict, look_materials, extra_images, assign, attribute, group_by, colormap, value_range, cage, grid, morphs
     )
 
 
@@ -520,6 +531,7 @@ def _build_picture(
         "range": parsed.value_range and list(parsed.value_range),
         "cage": parsed.cage,
         "grid": parsed.grid,
+        "morphs": parsed.morphs,
     }
     effective_look = drawn["look"] | {key: value for key, value in here.items() if value}
     look_image_arrays = {f"{colorspace}:{name}": pixels for name, (pixels, colorspace) in parsed.extra_images.items()}
@@ -536,6 +548,27 @@ def _build_picture(
         png=drawn["png"],
         report=Data(report),
     )
+
+
+def _morphed(geometry: Geometry, weights: Mapping[str, float]) -> Geometry:
+    here = {name: weight for name, weight in weights.items() if weight and packing.MORPH + name in geometry.point}
+    if not here:
+        return geometry
+    plain = geometry.replace(point={key: None for key in ("skin_joint", "skin_weight") if key in geometry.point})
+    moved = native.pose_skin(packing.from_geometry(plain), np.empty((0, 4, 4), dtype=np.float32), here, bake=False)
+    return packing.to_geometry(moved, geometry.whole)
+
+
+def _unknown_morphs(names: Iterable[str], geometries: Mapping[str, Geometry]) -> list[str]:
+    columns = {key for geometry in geometries.values() for key in geometry.point}
+    known = sorted(key.removeprefix(packing.MORPH) for key in columns if key.startswith(packing.MORPH))
+    warnings = []
+    for name in names:
+        if name not in known:
+            close = difflib.get_close_matches(name, known, n=3)
+            meant = f"did you mean {' or '.join(map(repr, close))}?" if close else f"they have {known}"
+            warnings.append(f"look['morphs'] {name!r}: no part has this morph, so nothing moves; {meant}")
+    return warnings
 
 
 def _pack_scene_meshes(
@@ -566,9 +599,12 @@ def render(
     into camera-facing ribbons using `point["curve_width"]` (falling back to a default width recorded in
     `report.defaults`). `camera` is None (front view framing everything drawn), `[yaw, pitch]` in degrees, a
     direction vector, or camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding
-    any of `only`, `hide`, `cull`, `cage`, `grid`, `shader`, `normals`, `attribute`, `group_by`, `colormap`, `range`,
-    `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`, `materials`,
-    `images` and `assign`.
+    any of `only`, `hide`, `cull`, `cage`, `grid`, `morphs`, `shader`, `normals`, `attribute`, `group_by`, `colormap`,
+    `range`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`,
+    `materials`, `images` and `assign`.
+
+    `morphs` draws a shape other than the rest shape: `{"mouth.aa": 1.0, "eye.blink": 0.5}` moves every part that has a
+    morph of that name, by that weight, and leaves the others. A name that no part has is in the report's `warnings`.
 
     To see where something is and name it in the next call:
 
@@ -621,7 +657,7 @@ def render(
     camera_data = camera.value if isinstance(camera, Data) else camera
     parsed = _parse_look(look)
 
-    geometries = {slot: value for slot, value in values.items() if isinstance(value, Geometry)}
+    geometries = {slot: _morphed(value, parsed.morphs) for slot, value in values.items() if isinstance(value, Geometry)}
     missing = sorted(parsed.assign.keys() - geometries.keys())
     if missing:
         known = ", ".join(sorted(geometries))
@@ -650,6 +686,7 @@ def render(
     meshes, skipped_empty = _pack_scene_meshes(geometries, parsed.assign)
     warned_empty = [slot for slot in skipped_empty if not _is_slot_excluded(slot, parsed.look_dict)]
     extra_warnings = [f"skipped empty geometry slot {slot!r} (no faces or edges)" for slot in warned_empty]
+    extra_warnings += _unknown_morphs(parsed.morphs, {k: v for k, v in values.items() if isinstance(v, Geometry)})
     extra_defaults: list[str] = []
     lines_only = [slot for slot in cages if slot not in geometries]
     native_look = _without_absent(parsed.look_dict, "hide", meshes, [*skipped_empty, *lines_only])

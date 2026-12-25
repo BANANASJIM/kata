@@ -9,7 +9,7 @@ from typing import Any
 
 import kata
 from kata import _kata
-from kata.algorithms import expression, face, layer
+from kata.algorithms import expression, face
 from kata.core import material_schema, packing, standard
 from kata.io.export import common as export_common
 from kata.kernels import native
@@ -207,13 +207,11 @@ def test_built_in_morphs_are_registered() -> None:
         rigged, _ = face.eye_rig(head, design=design)
         layers, _ = face.eye_layers(**rigged, design=design)
         parts += [rigged["face"], *layers.values()]
-    triangle = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
-    lift = [[0, 0, 1]] * 3
-    parts.append(expression.expression_bind(triangle, iterations=1, controls={"lift": {"offsets": lift}})[0])
-    parts.append(layer.layer_transfer(triangle, triangle, responses={"lift": lift}))
+    lift = {"basis": {"eye.blink": 0.5}}
+    parts.append(expression.expression_bind(rigged["face"], iterations=1, controls={"lift": lift})[0])
 
     emitted = {name.removeprefix(packing.MORPH) for g in parts for name in g.point if name.startswith(packing.MORPH)}
     assert {"eye.blink_arc.L", "eye.lower_lift.L", "eye.yaw_sin.L", "retract.L"} <= emitted
-    assert {"expression.lift", "response.lift"} <= emitted
+    assert "expression.lift" in emitted
     unregistered = {name for name in emitted if name not in names and not name.startswith(prefixes)}
     assert not unregistered, "register these in assets/protocol.json as controls or internal_morphs"

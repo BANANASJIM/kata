@@ -755,7 +755,6 @@ def test_fair_and_place_preserve_uint64_ids_straddling_int64_max() -> None:
         [1.5],
         [True],
         [np.bool_(1)],
-        "12",
         b"12",
         bytearray(b"12"),
         np.array([], dtype=np.float64),
@@ -764,6 +763,8 @@ def test_fair_and_place_preserve_uint64_ids_straddling_int64_max() -> None:
     for bad_type in bad_types:
         with pytest.raises(TypeError, match="ids must"):
             shape.fair(quad, mode="uniform", ids=bad_type)
+    with pytest.raises(ValueError, match="no line or landmark '12'"):
+        shape.fair(quad, mode="uniform", ids="12")
     for bad_value in ([-1], [1 << 64]):
         with pytest.raises(ValueError, match="non-negative integers"):
             shape.fair(quad, mode="uniform", ids=bad_value)
@@ -1429,3 +1430,56 @@ def test_fair_cotangent_preserves_bilateral_symmetry_on_quad_cages_and_ngons() -
     assert 0.002 < z_plus < 0.03
     assert z_plus > 10.0 * abs(z_minus)
     assert abs(z_minus) < 5e-4
+
+
+def _patch(shift: float = 0.0) -> kata.Geometry:
+    points = [[0, 0, 0], [1, 0, 0], [1, 1, shift], [0, 1, 0]]
+    return kata.Geometry.polygons(points, range(4), 4, point_ids=[40, 30, 20, 10])
+
+
+def test_morph_pairs_points_by_stable_id_and_keeps_the_others() -> None:
+    rest = _patch().replace(point={"morph/old": np.ones((4, 3))})
+    turned = kata.Geometry.polygons(
+        [[0, 1, 0], [1, 1, 0.5], [1, 0, 0], [0, 0, 0]], range(4), 4, point_ids=range(10, 50, 10)
+    )
+    out, report = shape.morph(rest, **{"mouth.aa": turned, "mouth.ih": _patch(0.25)})
+    np.testing.assert_allclose(out.point["morph/mouth.aa"], np.array([[0, 0, 0], [0, 0, 0], [0, 0, 0.5], [0, 0, 0]]))
+    np.testing.assert_allclose(out.point["morph/mouth.ih"][2], [0, 0, 0.25])
+    np.testing.assert_array_equal(out.point["morph/old"], rest.point["morph/old"])
+    np.testing.assert_array_equal(out.point["position"], rest.point["position"])
+    assert report == {"moved": {"mouth.aa": {"points": 1, "max_m": 0.5}, "mouth.ih": {"points": 1, "max_m": 0.25}}}
+
+
+def test_morph_says_which_points_a_shape_lacks_and_what_looks_wrong() -> None:
+    rest = _patch()
+    other = kata.Geometry.polygons(rest.point["position"], range(4), 4, point_ids=[40, 30, 21, 11])
+    with pytest.raises(
+        ValueError, match=r"'aa' is not a shape of this geometry: it lacks 2 of its 4 points.*\[20, 10\]"
+    ):
+        shape.morph(rest, aa=other)
+    with pytest.raises(ValueError, match="give the shapes"):
+        shape.morph(rest)
+    more = kata.Geometry.polygons([*rest.point["position"], [2, 2, 2]], range(4), 4, point_ids=[40, 30, 20, 10, 99])
+    _, report = shape.morph(rest, aa=more)
+    assert report["warnings"][0] == "aa: the shape has 1 points that the geometry has not, [99]"
+    assert "moves nothing" in report["warnings"][1]
+
+
+def test_one_step_keeps_many_shapes_and_follows_them(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path)
+    asset = lib.add("patch", _patch(), **toy.ABOUT, kind="geometry")
+    lift = np.eye(4)
+    lift[2, 3] = 0.1
+    c = (
+        kata.Character(lib)
+        .apply(source.load, "face", id="rest", value=asset)
+        .apply(shape.transform, "shape/up", id="up", geometry=kata.At("face", "rest"), matrix=lift.tolist())
+        .apply(shape.morph, "face", id="shapes", **{"brow.up": kata.At("shape/up", "up")})
+    )
+    face = c["face"]
+    assert isinstance(face, kata.Geometry)
+    np.testing.assert_allclose(face.point["morph/brow.up"][:, 2], 0.1)
+    lift[2, 3] = 0.2
+    face = c.revise("up", matrix=lift.tolist())["face"]
+    assert isinstance(face, kata.Geometry)
+    np.testing.assert_allclose(face.point["morph/brow.up"][:, 2], 0.2)

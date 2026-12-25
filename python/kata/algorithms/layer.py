@@ -3,8 +3,6 @@
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-import numpy as np
-
 from kata.core import packing
 from kata.core.algorithm import register
 from kata.core.value import Geometry
@@ -76,16 +74,16 @@ def layer_transfer(  # noqa: PLR0913
     region: str | None = None,
     keep_skin: bool = False,
     morphs: Sequence[str] | None = None,
-    responses: Mapping[str, Any] | None = None,
 ) -> Geometry:
-    """Sample skin and selected morphs at stable face anchors or nearest points in a driver region.
-    Responses give one or per-point displacement vectors per name.
+    """Take skin and morphs from a driver, at stable face anchors or at the nearest points of one of its regions.
+
+    A layer then moves with the surface it lies on. For a motion of its own, keep its moved shape with `shape.morph`.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
-    >>> layer = layer_transfer(g,g,responses={"lift":[[0,0,1]]})
-    >>> layer.point["morph/response.lift"].shape
-    (3, 3)
+    >>> driver = g.replace(point={"morph/lift": [[0,0,1]]*3})
+    >>> layer_transfer(g,driver,morphs=["lift"]).point["morph/lift"][:, 2].tolist()
+    [1.0, 1.0, 1.0]
     """
     if anchors is not None and region is not None:
         message = "anchors and region are mutually exclusive"
@@ -102,10 +100,4 @@ def layer_transfer(  # noqa: PLR0913
     changes = {packing.MORPH + k: v for k, v in mesh["morphs"].items()}
     if not keep_skin:
         changes.update(skin_joint=mesh["joints"], skin_weight=mesh["weights"])
-    for name, values in (responses or {}).items():
-        key = f"morph/response.{name}"
-        if key in changes:
-            message = f"response conflicts with inherited {key}"
-            raise ValueError(message)
-        changes[key] = np.broadcast_to(np.asarray(values, dtype=np.float32), geometry.point["position"].shape)
     return geometry.replace(point=changes)

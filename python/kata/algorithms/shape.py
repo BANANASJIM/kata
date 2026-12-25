@@ -239,6 +239,63 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
 _MATCH_MODES = frozenset({"auto", "id", "topology"})
 
 
+_MISSING_PREVIEW = 8
+
+
+def _some(ids: NDArray[np.uint64]) -> str:
+    more = f" and {len(ids) - _MISSING_PREVIEW} more" if len(ids) > _MISSING_PREVIEW else ""
+    return f"{ids[:_MISSING_PREVIEW].tolist()}{more}"
+
+
+@register(id="morph")
+def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, Any]]:
+    """Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, a corrective, any blendshape.
+
+    Each keyword is the name of a morph and gives the whole shape at weight 1. Make that shape with any tool from the
+    same geometry, in a slot of its own: a pull, a transform, a sculpt, another loft of the same sections. The morph is
+    how far each point goes, paired by stable ID. Names have dots, so they go in with `**`:
+
+        c = c.apply(surface.subd_fit, "shape/aa", id="aa", cage=At("face/cage", "lips"), settings=open_mouth)
+        c = c.apply(shape.morph, "face/cage", geometry=At("face/cage", "lips"), **{"mouth.aa": At("shape/aa", "aa")})
+        kata.render(c, camera, look={"morphs": {"mouth.aa": 1.0}})
+
+    Give morphs to a cage before `subd_evaluate`, which carries them to the smooth surface. Parts that move together,
+    as skin, teeth and tongue, take the same name. Other morphs stay, one of the same name is replaced. The report has
+    `moved` with the number of points and `max_m` for each name.
+    See also: `expression_mix`, to combine them into expressions, `deform.transfer_morphs`, to bring them to another
+    character, `skin.pose_skin`, to apply them for good.
+
+    >>> from kata.core.value import Geometry
+    >>> rest = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> lifted = rest.replace(point={"position": [[0, 0, 0], [1, 0, 0], [0, 1, 0.5]]})
+    >>> g, report = morph(rest, **{"brow.up": lifted})
+    >>> g.point["morph/brow.up"].tolist()[2], report["moved"]
+    ([0.0, 0.0, 0.5], {'brow.up': {'points': 1, 'max_m': 0.5}})
+    """
+    if not shapes:
+        message = 'give the shapes to keep, as morph(geometry, **{"mouth.aa": shape})'
+        raise ValueError(message)
+    ids, start = geometry.point["id"], geometry.point["position"].astype(np.float64)
+    columns, moved, warnings = {}, {}, []
+    for name, shape in shapes.items():
+        rows, found = selection.match_ids(shape.point["id"], ids)
+        if not found.all():
+            message = (
+                f"{name!r} is not a shape of this geometry: it lacks {int((~found).sum())} of its {len(ids)} points, "
+                f"with IDs {_some(ids[~found])}; make both from one cage, with no edit of its points or edges between"
+            )
+            raise ValueError(message)
+        if len(extra := np.setdiff1d(shape.point["id"], ids)):
+            warnings.append(f"{name}: the shape has {len(extra)} points that the geometry has not, {_some(extra)}")
+        delta = shape.point["position"].astype(np.float64)[rows] - start
+        length = np.linalg.norm(delta, axis=1)
+        columns[MORPH_PREFIX + name] = delta.astype(np.float32)
+        moved[name] = {"points": int((length > 0).sum()), "max_m": float(length.max(initial=0))}
+        if not length.any():
+            warnings.append(f"{name}: the shape is the geometry as it is, so this morph moves nothing")
+    return geometry.replace(point=columns), {"moved": moved} | ({"warnings": warnings} if warnings else {})
+
+
 def _topology_mismatch(before: Geometry, after: Geometry) -> str | None:
     if len(before.point["position"]) != len(after.point["position"]):
         return f"point count differs ({len(before.point['position'])} vs {len(after.point['position'])})"
