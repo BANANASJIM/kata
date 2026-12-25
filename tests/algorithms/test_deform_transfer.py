@@ -231,7 +231,7 @@ def test_transfer_morphs_contact_pairs_and_subset_selection() -> None:
 def test_transfer_morphs_validation_errors() -> None:
     g1 = _curved_quad_grid(4, 4)
     g2 = _curved_quad_grid(5, 5)
-    with pytest.raises(ValueError, match="identical topology"):
+    with pytest.raises(ValueError, match="Put transfer_morphs before the steps that add or cut edges"):
         deform.transfer_morphs(g1, g2)
     with pytest.raises(ValueError, match="no morph"):
         deform.transfer_morphs(g1, g1, morphs=["missing"])
@@ -241,7 +241,7 @@ def test_transfer_morphs_validation_errors() -> None:
     cloud = kata.Geometry(
         point={"id": np.array([0, 1, 2], np.uint64), "position": np.zeros((3, 3), np.float32)},
     )
-    with pytest.raises(ValueError, match="identical non-empty triangle topology"):
+    with pytest.raises(ValueError, match="need the same points and faces"):
         deform.transfer_morphs(cloud, cloud)
     # Malformed contact_pairs must cite contact_pairs in its error message.
     with pytest.raises(ValueError, match="contact_pairs"):

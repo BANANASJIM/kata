@@ -4,7 +4,7 @@
 //! vertices whatever the triangulation, and reaches a fold only by walking over it. Past a boundary
 //! it goes on in the plane of the last face. A support that is not manifold cannot be traced; its
 //! sliding points hold where they are, with the reason.
-use crate::anchors::Sample;
+use crate::{Found, anchors::Sample};
 use glam::{DQuat, DVec3, Vec3};
 use kata_lib::project::{Projector, triangle_weights};
 use kata_model::Mesh;
@@ -27,6 +27,31 @@ impl Reference {
     /// The point where it sat, plus the free motion since.
     pub(super) fn placed(&self, free: DVec3) -> DVec3 {
         DVec3::from(self.foot) + DVec3::from(self.offset) + free - DVec3::from(self.base)
+    }
+
+    /// Stands the reference on the support as it is now: on its face, or where that was cut, on the face around its
+    /// three points, now at `rows`, that is nearest to its foot.
+    pub(super) fn stand(&mut self, support: &Mesh, found: &Found, rows: [u32; 3]) {
+        if let Found::Face(face, turn) = *found {
+            self.face = face;
+            self.bary.rotate_left(turn);
+            return;
+        }
+        let at = |face: [u32; 3]| face.map(|row| Vec3::from(support.positions[row as usize]));
+        let foot: DVec3 = at(rows).iter().zip(self.bary).map(|(p, w)| p.as_dvec3() * w).sum();
+        let foot = foot.as_vec3();
+        let nearest = (0..)
+            .zip(support.indices.iter())
+            .filter(|(_, face)| face.iter().any(|row| rows.contains(row)))
+            .map(|(face, &corners)| {
+                let weights = triangle_weights(at(corners), foot);
+                let place: Vec3 = at(corners).iter().zip(weights).map(|(&p, w)| p * w).sum();
+                (place.distance_squared(foot), face, weights)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, face, weights)) = nearest {
+            (self.face, self.bary) = (face, weights.map(f64::from));
+        }
     }
 
     pub(super) fn gap(&self) -> f64 {

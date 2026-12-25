@@ -192,6 +192,22 @@ def clean_unpaletted_joints(
     return cleaned
 
 
+def distance_to_segments(point: NDArray[np.float64], segments: NDArray[np.float64]) -> float:
+    """How far a point is from the nearest of the segments `(S, 2, 3)`."""
+    start, way = segments[:, 0], segments[:, 1] - segments[:, 0]
+    length = np.maximum((way * way).sum(axis=1), np.finfo(np.float64).tiny)
+    along = np.clip(((point - start) * way).sum(axis=1) / length, 0, 1)
+    return float(np.linalg.norm(start + along[:, None] * way - point, axis=1).min())
+
+
+def strongest(shares: NDArray[np.float64], limit: int) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
+    """The `limit` largest of the shares `(points, joints)`, largest first, summing to one, and their joints."""
+    order = np.argsort(-shares, axis=1, kind="stable")[:, :limit]
+    weights = np.take_along_axis(shares, order, axis=1)
+    weights /= weights.sum(axis=1, keepdims=True)
+    return np.where(weights > 0, order, 0).astype(np.uint16), weights.astype(np.float32)
+
+
 def polygon_edges(corner_points: NDArray[Any], face_sizes: NDArray[Any]) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
     """Unique undirected original polygon edges `(u, v)` excluding fan triangulation diagonals."""
     if len(face_sizes) == 0 or len(corner_points) == 0:

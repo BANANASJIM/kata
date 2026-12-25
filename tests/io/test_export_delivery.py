@@ -13,6 +13,7 @@ from kata.algorithms import deform, mesh, rig, shading, shape, skin, source, sur
 from kata.io.export.deliver import is_mirrored, is_same
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from kata.core.value import Value
@@ -323,7 +324,7 @@ def test_a_mirror_image_is_told_from_a_moved_copy() -> None:
     points = [[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0.5], [3, 0, 1]]
     part = Geometry.polygons(points, [0, 1, 2, 3, 1, 4, 2], [4, 3])
     turned = [[0, 0, 1, 5.0], [0, 1, 0, 0.2], [-1, 0, 0, 0.1], [0, 0, 0, 1]]
-    assert is_mirrored(mesh.mirror(part), part)
+    assert is_mirrored(mesh.mirror(part)[0], part)
     assert is_mirrored(part.replace(point={"position": part.point["position"] * [-1, 1, 1]}), part)
     assert not is_mirrored(shape.transform(part, matrix=turned), part)
     assert not is_mirrored(part, part)
@@ -915,3 +916,24 @@ def test_spec_lists_the_standard_names() -> None:
     assert "eye.blink" in names["expressions"]["eye"]
     assert "eye.L.inner" in names["landmarks"]["head"]
     assert any(row["name"] == "kata.spec" for row in kata.spec(search="standard names")["api"])
+
+
+@pytest.mark.parametrize("export", ["glb", "vrm", "usd", "usd all", "mtlx", "map", "render"])
+def test_what_is_no_value_is_refused_and_not_left_out_in_silence(export: str) -> None:
+    part = _box()
+    calls: dict[str, Callable[[dict[str, Any]], Any]] = {
+        "glb": kata.export_glb,
+        "vrm": lambda held: kata.export_vrm(held, meta=META),
+        "usd": kata.export_usd,
+        "usd all": lambda held: kata.export_usd(held, include_non_deliver=True),
+        "mtlx": kata.export_mtlx,
+        "map": lambda held: kata.map_for_export(held, "gltf"),
+        "render": lambda held: kata.render(held, [0, 0]),
+    }
+    held: dict[str, Any] = {"left": part, "right": mesh.mirror(part)}
+    with pytest.raises(TypeError, match=r"'right' holds a pair, a value with its report.*give its first item"):
+        calls[export](held)
+    with pytest.raises(TypeError, match="'skeleton' holds a pair"):
+        calls[export]({"left": part, "skeleton": mesh.mirror(_bones())})
+    with pytest.raises(TypeError, match=r"'material/skin' holds a dict.*wrap plain data as kata\.Data"):
+        calls[export]({"left": part, "material/skin": {"open_pbr": {}}})

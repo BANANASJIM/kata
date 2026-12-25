@@ -1,13 +1,15 @@
 use glam::Vec3;
-use kata_kernel::surface::{frame, place};
+use kata_connections::{Found, Places};
+use kata_kernel::surface::{frame, frame_of, place};
 use kata_lib::project::Projector;
-use kata_model::{Anchor, Mesh, bounds, element_id};
+use kata_model::{Mesh, bounds};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 pub(super) struct Surface<'a> {
     mesh: &'a Mesh,
     ids: Cow<'a, [u64]>,
+    places: std::cell::OnceCell<Places>,
     low: Vec3,
     high: Vec3,
     projector: std::cell::OnceCell<Projector>,
@@ -18,8 +20,9 @@ pub(super) struct Surface<'a> {
 pub struct Site {
     pub point_id: u64,
     pub support: usize,
-    pub anchor: Anchor,
-    corners: u64,
+    /// Stable IDs of the corners of the support's triangle, which place the site however its faces change.
+    corners: [u64; 3],
+    barycentric: [f32; 3],
     local: [f32; 3],
     rest: [f32; 3],
 }
@@ -30,6 +33,7 @@ impl<'a> Surface<'a> {
         Self {
             mesh,
             ids: mesh.point_keys(),
+            places: std::cell::OnceCell::new(),
             low,
             high,
             projector: std::cell::OnceCell::new(),
@@ -42,6 +46,10 @@ impl<'a> Surface<'a> {
         }
         let built = Projector::new(self.mesh, None)?;
         Ok(self.projector.get_or_init(|| built))
+    }
+
+    fn places(&self) -> &Places {
+        self.places.get_or_init(|| Places::new(self.mesh))
     }
 
     pub fn gap(&self, position: Vec3) -> Result<f32, String> {
@@ -78,8 +86,8 @@ pub(super) fn bind(surfaces: &[Surface<'_>], point_id: u64, p: Vec3, outward: Ve
         best = Some(Site {
             point_id,
             support,
-            anchor,
-            corners: element_id(&surface.mesh.indices[anchor.face as usize].map(|i| surface.ids[i as usize])),
+            corners: surface.mesh.indices[anchor.face as usize].map(|i| surface.ids[i as usize]),
+            barycentric: anchor.barycentric,
             local: local.into(),
             rest: place(surface.mesh, anchor, local).ok()?.into(),
         });
@@ -88,17 +96,29 @@ pub(super) fn bind(surfaces: &[Surface<'_>], point_id: u64, p: Vec3, outward: Ve
 }
 
 impl Site {
-    #[must_use]
-    pub fn corners(&self, mesh: &Mesh, keys: &[u64]) -> Option<[u64; 3]> {
-        let ids = mesh.indices.get(self.anchor.face as usize)?.map(|i| keys[i as usize]);
-        (element_id(&ids) == self.corners).then_some(ids)
+    fn rows(&self, surface: &Surface<'_>) -> Option<[u32; 3]> {
+        let [a, b, c] = self.corners.map(|id| surface.places().row(id));
+        Some([a?, b?, c?])
+    }
+
+    /// Whether the support's triangle is still a face, and if its points are there, whether it looks the way it did.
+    pub(super) fn stands(&self, surface: &Surface<'_>) -> Option<(bool, f32)> {
+        let rows = self.rows(surface)?;
+        Some(match surface.places().find(self.corners) {
+            Found::Face(..) => (true, 1.),
+            Found::Turned => (true, -1.),
+            Found::Cut => (false, surface.places().agrees(surface.mesh, self.corners, rows)),
+        })
     }
 
     // Carry tangent offsets at edges through twist, without inheriting support stretch.
     pub(super) fn motion(&self, surface: &Surface<'_>, change: f32) -> Option<Vec3> {
-        self.corners(surface.mesh, &surface.ids)?;
+        let corners = self
+            .rows(surface)?
+            .map(|row| Vec3::from(surface.mesh.positions[row as usize]));
+        let (foot, axes) = frame_of(corners, self.barycentric).ok()?;
         let local = Vec3::from(self.local);
         let offset = local + local.try_normalize().unwrap_or(Vec3::Z) * change;
-        Some(place(surface.mesh, self.anchor, offset).ok()? - Vec3::from(self.rest))
+        Some(foot + axes.world(offset) - Vec3::from(self.rest))
     }
 }

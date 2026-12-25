@@ -686,3 +686,34 @@ def test_a_recipe_put_together_by_hand_takes_arrays_as_revise_does(tmp_path: Pat
     # What the recipe already held stays as it was.
     again = by_hand.changed(by_hand.recipe.revise("shell", parameters=dict(by_hand.recipe.get("shell").parameters)))
     assert again.recipe == by_hand.recipe
+
+
+def test_an_algorithm_from_the_library_is_applied_as_it_is(tmp_path: Path) -> None:
+    base = toy.bone_and_muscle(tmp_path)
+    code = (
+        "from kata.core.value import Geometry\n"
+        "def lift(geometry: Geometry, *, by: float) -> Geometry:\n"
+        "    return geometry.replace(point={'position': geometry.point['position'] + [by, 0, 0]})\n"
+    )
+    base.library.add("agent/lift", code, kind="algorithm", extra={"entry": "lift", "live": []}, **toy.ABOUT)
+    found = base.library.get("agent/lift")
+    lifted = base.apply(found, "M", id="lift", by=2.0)
+    assert lifted.pending == []
+    assert toy.xs(lifted["M"]) == [x + 2.0 for x in toy.xs(base["M"])]
+    assert toy.xs(base.apply_steps([(found, "M", {"by": 2.0})])["M"]) == toy.xs(lifted["M"])
+
+    base.library.add("agent/tri", toy.points(0, 1), kind="geometry", **toy.ABOUT)
+    with pytest.raises(Refused, match=r"'agent/tri' is a geometry, not an algorithm; .*source.load"):
+        base.apply(base.library.get("agent/tri"), "M")
+    shared = base.share("agent/all", **toy.ABOUT)
+    with pytest.raises(Refused, match=r"append it with Character.use"):
+        base.apply(shared, "M")
+
+
+def test_a_result_with_its_report_is_not_taken_for_the_result() -> None:
+    line = toy.points(0, 1)
+    with pytest.raises(TypeError, match=r"toy.scale: 'geometry' is a pair, .*give its first item"):
+        toy.scale((line, {"moved": 2}), factor=2)
+    with pytest.raises(TypeError, match="'support' is a pair"):
+        toy.bind(line, support=(line, {}))
+    assert toy.xs(toy.scale(line, factor=2)) == [0, 2]

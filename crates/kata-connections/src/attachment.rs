@@ -1,10 +1,10 @@
-use crate::{Amount, Connections, Inherit, Kind, Rows, Sample, selected_rows};
+use crate::{Amount, Connections, Found, Inherit, Kind, Places, Rows, Sample, selected_rows};
 use glam::Vec3;
 use kata_kernel::{field::referenced, surface};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +29,49 @@ impl Attachment {
 
     pub(super) fn rest_share(&self, id: u64) -> f32 {
         self.weight.as_ref().map_or(1., |w| w.at(id))
+    }
+
+    /// Finds each captured triangle on the support as it is now, by the stable IDs of its points, and returns how
+    /// many points stand on one that is no longer a face.
+    pub(super) fn find(&mut self, support: &Mesh, places: &Places) -> Result<usize, String> {
+        let (mut gone, mut turned, mut cut, mut agreed) = (BTreeSet::new(), false, 0, 0.);
+        for (_, sample) in &mut self.points {
+            for (row, &key) in sample.rows.iter_mut().zip(&sample.keys) {
+                match places.row(key) {
+                    Some(found) => *row = found,
+                    None => {
+                        gone.insert(key);
+                    }
+                }
+            }
+            let found = places.find(sample.keys);
+            match found {
+                Found::Face(..) => {}
+                Found::Cut => {
+                    cut += 1;
+                    agreed += places.agrees(support, sample.keys, sample.rows);
+                }
+                Found::Turned => turned = true,
+            }
+            if gone.is_empty()
+                && let Some(landed) = &mut sample.landed
+            {
+                landed.stand(support, &found, sample.rows);
+            }
+        }
+        let (id, name) = (&self.id, &self.support);
+        if !gone.is_empty() {
+            let some: Vec<_> = gone.iter().take(8).collect();
+            return Err(format!(
+                "connection {id}: {} points that it stands on are no longer in {name}, such as {some:?}. Follow {name} \
+                 as it was before the step that removed them, or bind to it as it is now",
+                gone.len()
+            ));
+        }
+        if turned || agreed < 0. {
+            return Err(crate::mirrored(id, name));
+        }
+        Ok(cut)
     }
 
     pub(super) fn morph_share(&self, name: &str, id: u64) -> Option<f32> {

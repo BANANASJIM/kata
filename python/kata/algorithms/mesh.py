@@ -9,7 +9,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
 from kata.core.algorithm import query, register
-from kata.core.value import Geometry
+from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import assemble as mesh_assemble
@@ -24,6 +24,7 @@ from kata.kernels.mesh import topology as mesh_topology
 
 TRIANGLE = mesh_topology.TRIANGLE
 _XYZ = 3
+_FEW = 8
 
 
 def _tables(geometry: Geometry) -> mesh_topology.MeshTables:
@@ -509,35 +510,90 @@ def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dic
     return (geometry, report) if changes is None else (geometry.replace(**changes), report)
 
 
+def _mirror_drivers(drivers: Data) -> Data:
+    given = drivers.value
+    if not isinstance(given, Mapping) or not all(isinstance(d, Mapping) and "source" in d for d in given.values()):
+        message = (
+            "of plain data, mirror takes the drivers of rig.twist_chain, {joint: {source, weight, roll}}; for a pose, "
+            "pose one side and mirror that skeleton"
+        )
+        raise ValueError(message)
+    # A roll is a share of the source's own, about the same local axis, so only the names change.
+    swap = mesh_mirror.swap_side_name
+    return Data({swap(name): {**driver, "source": swap(driver["source"])} for name, driver in given.items()})
+
+
+def _names(value: Geometry | Skeleton | Data) -> list[str]:
+    """The names in a value that can say a side."""
+    if isinstance(value, Skeleton):
+        return list(value.names)
+    if isinstance(value, Data):
+        return list(value.value) if isinstance(value.value, Mapping) else []
+    columns = [*value.point, *value.face, *value.edge]
+    named = [column.partition("/")[2] for column in columns if column.startswith(("morph/", "region/"))]
+    return [*value.whole.get("joints", ()), *value.whole.get("landmarks", ()), *named]
+
+
 @register(id="mirror")
 def mirror(
-    geometry: Geometry,
+    geometry: Geometry | Skeleton | Data,
     *,
     axis: Literal["x", "y", "z"] = "x",
     uv_mode: Literal["flip", "offset_u", "keep"] = "flip",
     swap_sides: bool = True,
-) -> Geometry:
-    """Reflect a polygon geometry across a coordinate plane and reverse per-face corner winding.
+) -> tuple[Geometry | Skeleton | Data, dict[str, Any]]:
+    """Make the other side: a right hand, foot, eye, ear or sleeve from the left one, with its skeleton and its names.
 
-    Reflects `point["position"]`, `point["rest"]`, `point["morph/*"]`, `point["normal"]`,
-    `point["outline_normal"]`, `corner["normal"]`, and `corner["tangent"]` along `axis`. Reverses each
-    polygon keeping corner 0 fixed (`[v0, v_{m-1}, ..., v1]`) so winding stays outward and quad fan diagonals
-    stay unchanged, remaps `whole["landmarks"]` accordingly (`triangle = (m - 3) - k`,
-    `barycentric = [w0, w2, w1]`), transforms `corner["uv"]` (and numbered UV sets `uv1`, `uv2`, ...) per
-    `uv_mode` (`"flip"`: `1 - u` and negate `corner["flow"][:, 0]`; `"offset_u"`: shift `u += 1.0` into `[1, 2]`
-    for zero-overlap baking with Repeat sampling; `"keep"`: leave UVs unchanged), and optionally swaps
-    left/right tokens in `whole["joints"]`, `whole["landmarks"]`, `face["region/*"]`, and `edge["region/*"]`
-    when `swap_sides=True`.
-    See also: `mesh.symmetry_map`, `shape.symmetrize`.
+    Mirror each value of the part and the results belong together as the originals did, without binding again:
 
+        c = c.apply(mesh.mirror, "hand/skin.R", geometry="hand/skin.L")
+        c = c.apply(mesh.mirror, "hand/rig.R", geometry="hand/rig.L")
+        c = c.apply(mesh.mirror, "hand/drivers.R", geometry="hand/drivers.L")
+
+    Of a Geometry it reflects points, `rest`, morphs, normals and tangents, and turns the winding so that faces still
+    look outward. Of a Skeleton it reflects the joints and their bind, so a posed skeleton gives the same pose on the
+    other side. Of the drivers from `rig.twist_chain` it changes the names.
+
+    Left and right change places in the names of joints, morphs, landmarks, lines and regions. A side is an `L` or `R`
+    set off by a dot, underscore, hyphen, slash or space, as in `finger.L.index.01`, `J_Bip_L_Hand` or `Bip001 L Hand`,
+    or the word, as in `eye.left`, `LeftHand` or `blinkLeft`. The report has `renamed`, how many names changed, and
+    warns of names such as `handL` that look like a side and were not read as one. `swap_sides=False` leaves them.
+    The names of slots and materials are yours to give.
+
+    One file has one skeleton: to export both sides, hang both under a joint of no side with `rig.attach_joints`, such
+    as the chest of a body that has `forearm.L` and `forearm.R`, in the slot `skeleton`.
+
+    `uv_mode` `"flip"` turns the UVs over (`1 - u`), `"offset_u"` puts them on the next tile (`u + 1`), for baking
+    without overlap, and `"keep"` leaves them, so that both sides share one texture.
+    See also: `combine`, to join both sides, `rig.attach_joints`, `shape.symmetrize`, for a part that has both sides
+    already, `symmetry_map`.
+
+    >>> from kata.algorithms.rig import append_chains
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[1, 0, 0], [2, 0, 0], [1, 1, 0]], [0, 1, 2])
-    >>> m = mirror(g)
+    >>> m, _ = mirror(g)
     >>> m.point["position"][:, 0].tolist(), m.corner["point"].tolist()
     ([-1.0, -2.0, -1.0], [0, 2, 1])
+    >>> right, report = mirror(append_chains(chains=[[("hand.L", [1, 0, 0])]]))
+    >>> right.names, right.joint["translation"].tolist(), report
+    (('hand.R',), [[-1.0, 0.0, 0.0]], {'renamed': 1})
     """
+    names = _names(geometry) if swap_sides else []
+    report: dict[str, Any] = {"renamed": sum(mesh_mirror.swap_side_name(name) != name for name in names)}
+    if unread := mesh_mirror.unread_sides(names):
+        told = (
+            f"these names look like they say a side and did not change: {unread[:_FEW]}; write a side like hand.L, "
+            "hand_L, Bip L Hand or LeftHand, for instance with rig.rename_joints"
+        )
+        report["warnings"] = [told]
+    if isinstance(geometry, Skeleton):
+        swapped = map(mesh_mirror.swap_side_name, geometry.names) if swap_sides else geometry.names
+        joint = dict(geometry.joint) | mesh_mirror.mirror_joints(geometry.joint, axis=axis)
+        return Skeleton(tuple(swapped), joint), report
+    if isinstance(geometry, Data):
+        return _mirror_drivers(geometry) if swap_sides else geometry, report
     changes = mesh_mirror.mirror_tables(_tables(geometry), axis=axis, uv_mode=uv_mode, swap_sides=swap_sides)
-    return geometry.replace(**changes) if changes else geometry
+    return geometry.replace(**changes) if changes else geometry, report
 
 
 def _part_vertex_normals(geoms: Sequence[Geometry], index: int) -> NDArray[np.float32]:

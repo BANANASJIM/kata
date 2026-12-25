@@ -1,9 +1,12 @@
 """Connect algorithm tests over Kata values."""
 
+import re
+from typing import Any
+
 import numpy as np
 import pytest
 
-from kata.algorithms import connect
+from kata.algorithms import connect, mesh, surface, topology
 from kata.core.value import Geometry
 
 
@@ -262,3 +265,158 @@ def test_follow_rigid_per_shell_slide_preserves_distinct_shell_gaps() -> None:
     assert report["fitted_shells"] == 3
     for s, gap in enumerate(gaps):
         np.testing.assert_allclose(moved.point["position"][s * 3 : (s + 1) * 3, 2], gap + 0.10, atol=1e-4)
+
+
+GRID = Geometry.polygons(
+    [[x, y, 0.2 * x * y] for y in range(4) for x in range(4)],
+    [[y * 4 + x, y * 4 + x + 1, y * 4 + x + 5, y * 4 + x + 4] for y in range(3) for x in range(3)],
+    4,
+    point_ids=range(100, 116),
+    face_ids=range(9),
+)
+TOOTH = Geometry.polygons(
+    [[2.3, 2.2, 1.3], [2.6, 2.2, 1.3], [2.3, 2.7, 1.3], [2.4, 2.4, 1.9]],
+    [0, 1, 2, 0, 1, 3, 1, 2, 3, 2, 0, 3],
+    point_ids=[1, 2, 3, 4],
+)
+TURN = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _moved(geometry: Geometry, kind: str) -> Geometry:
+    # A sliding point keeps its distance and is free along the surface, so only a lift says where it has to be.
+    turn, size, shift = (np.eye(3), 1, [0, 0, 2]) if kind == "slide" else (TURN, 1.5, [0.3, 0.1, 2.0])
+    return geometry.replace(point={"position": geometry.point["position"] @ turn.T * size + shift})
+
+
+BINDINGS: dict[str, dict[str, Any]] = {
+    "stick": {},
+    "rigid": {"policy": {"mode": "rigid", "scale_mode": "uniform"}},
+    "per shell": {"policy": {"mode": "rigid_per_shell", "scale_mode": "uniform"}},
+    "slide": {"connections": [{"id": "s", "support": "gum", "point_ids": [1, 2, 3, 4], "kind": "slide"}]},
+    "cover": {"cover": {"supports": ["gum"], "reach_m": 2.0}},
+}
+
+
+@pytest.mark.parametrize("kind", BINDINGS)
+def test_a_part_follows_a_support_whose_faces_changed_elsewhere(kind: str) -> None:
+    gum = GRID
+    # The first faces go under new ones, so every later face has another row, and each begins at another corner.
+    cut, _ = topology.inset(gum, faces=[0], thickness_m=0.2)
+    order = np.roll(np.arange(len(cut.corner["point"])).reshape(-1, 4), 2, axis=1)[::-1].ravel()
+    cut = cut.replace(
+        corner={name: column[order] for name, column in cut.corner.items()},
+        face={name: column[::-1] for name, column in cut.face.items()},
+    )
+    binding = connect.bind(TOOTH, gum=gum, **BINDINGS[kind])
+    plain, _ = connect.follow(TOOTH, binding, gum=_moved(gum, kind))
+    moved, report = connect.follow(TOOTH, binding, gum=_moved(cut, kind))
+    assert np.abs(plain.point["position"] - TOOTH.point["position"]).max() > 1
+    np.testing.assert_allclose(moved.point["position"], plain.point["position"], atol=1e-5)
+    assert not report.get("warnings")
+
+
+@pytest.mark.parametrize("kind", BINDINGS)
+def test_a_part_follows_the_points_of_a_face_that_was_cut(kind: str) -> None:
+    binding = connect.bind(TOOTH, gum=GRID, **BINDINGS[kind])
+    cut, _ = topology.inset(GRID, faces=[8], thickness_m=0.1)
+    if kind == "slide":
+        # The new faces lean otherwise, and a lift would send the points another way along them.
+        plain, (moved, report) = TOOTH, connect.follow(TOOTH, binding, gum=cut)
+    else:
+        plain, _ = connect.follow(TOOTH, binding, gum=_moved(GRID, kind))
+        moved, report = connect.follow(TOOTH, binding, gum=_moved(cut, kind))
+    np.testing.assert_allclose(moved.point["position"], plain.point["position"], atol=0.03)
+    if kind != "cover":
+        assert "4 of its 4 points stand on faces of gum that were cut" in report["warnings"][0]
+
+
+def test_a_part_names_the_points_of_its_support_that_are_gone() -> None:
+    binding = connect.bind(TOOTH, gum=GRID)
+    less, _ = mesh.extract_faces(GRID, faces=[0, 1, 2])
+    with pytest.raises(ValueError, match=r"connection gum: \d points that it stands on are no longer in gum.*11\d"):
+        connect.follow(TOOTH, binding, gum=less)
+
+
+def _joined(first: Geometry, second: Geometry) -> Geometry:
+    """Both in one geometry, with the point IDs they have."""
+    return Geometry.polygons(
+        np.concatenate([first.point["position"], second.point["position"]]),
+        np.concatenate([first.corner["point"], second.corner["point"] + len(first.point["id"])]),
+        4,
+        point_ids=np.concatenate([first.point["id"], second.point["id"]]),
+    )
+
+
+def _cut(edit: str) -> Geometry:
+    made: dict[str, Geometry] = {
+        "whole": GRID,
+        "inset": topology.inset(GRID, faces=[8], thickness_m=0.1)[0],
+        "subdivided": surface.subd_evaluate(GRID)[0],
+    }
+    return made[edit]
+
+
+@pytest.mark.parametrize("edit", ["whole", "inset", "subdivided"])
+@pytest.mark.parametrize("kind", BINDINGS)
+def test_a_mirrored_support_is_not_followed_into_a_reflection(kind: str, edit: str) -> None:
+    binding = connect.bind(TOOTH, gum=GRID, **BINDINGS[kind])
+    with pytest.raises(ValueError, match="gum was mirrored, mirror the driven part too"):
+        connect.follow(TOOTH, binding, gum=mesh.mirror(_cut(edit))[0])
+    # Twice is a turn, which can be followed.
+    turned = mesh.mirror(mesh.mirror(_cut(edit))[0], axis="y")[0]
+    moved, _ = connect.follow(TOOTH, binding, gum=turned)
+    if kind not in ("slide", "cover"):
+        wanted = TOOTH.point["position"] * [-1, -1, 1]
+        np.testing.assert_allclose(moved.point["position"], wanted, atol=0.2 if edit == "subdivided" else 0.03)
+
+
+def test_a_cover_tells_of_faces_that_were_cut() -> None:
+    binding = connect.bind(TOOTH, gum=GRID, **BINDINGS["cover"])
+    _, report = connect.follow(TOOTH, binding, gum=_cut("inset"))
+    assert re.search(r"cover: \d of its \d points stand on faces of gum that were cut", report["warnings"][0])
+    _, report = connect.follow(TOOTH, binding, gum=GRID)
+    assert "warnings" not in report or not report["warnings"]
+
+
+def test_a_sliding_point_begins_beside_its_old_points_and_not_on_a_sheet_that_came_close() -> None:
+    links = [{"id": "s", "support": "gum", "point_ids": [1, 2, 3, 4], "kind": "slide"}]
+    flat = GRID.replace(point={"position": GRID.point["position"] * [1, 1, 0]})
+    tooth = TOOTH.replace(point={"position": TOOTH.point["position"] - [0, 0, 1]})
+    binding = connect.bind(tooth, gum=flat, connections=links)
+    cut, _ = topology.inset(flat, faces=[8], thickness_m=0.1, depth_m=-0.05)
+    sheet = Geometry.polygons(
+        [[2, 2, 0], [3, 2, 0], [3, 3, 0], [2, 3, 0]], [[0, 1, 2, 3]], 4, point_ids=range(900, 904)
+    )
+    alone, _ = connect.follow(tooth, binding, gum=cut)
+    beside, _ = connect.follow(tooth, binding, gum=_joined(cut, sheet))
+    np.testing.assert_allclose(beside.point["position"], alone.point["position"], atol=1e-6)
+
+
+def test_a_support_is_missed_by_name_and_the_given_ones_are_told() -> None:
+    binding = connect.bind(TOOTH, gum=GRID)
+    with pytest.raises(ValueError, match=r"no support gum, which the bind names.*given are: jaw"):
+        connect.follow(TOOTH, binding, jaw=GRID)
+
+
+def test_what_a_sliding_point_meets_is_a_warning_of_the_step() -> None:
+    links = [
+        {"id": "s", "support": "gum", "point_ids": [1], "kind": "slide"},
+        {"id": "t", "support": "jaw", "point_ids": [2, 3, 4]},
+    ]
+    binding = connect.bind(TOOTH, gum=GRID, jaw=GRID, connections=links)
+    away = GRID.replace(point={"position": GRID.point["position"] + [5, 0, 0]})
+    _, report = connect.follow(TOOTH, binding, gum=GRID, jaw=away)
+    assert "1 sliding points are past the edge of their support" in report["warnings"][0]
+
+
+def test_one_point_on_a_fold_does_not_make_a_mirrored_support() -> None:
+    binding = connect.bind(
+        TOOTH.replace(point={"position": [[0.1, 0.05, 0.1], [2.6, 2.2, 1.3], [2.3, 2.7, 1.3], [2.4, 2.4, 1.9]]}),
+        gum=GRID,
+    )
+    cut, _ = topology.inset(GRID, faces=[0, 8], thickness_m=0.1)
+    folded = cut.point["position"].copy()
+    # The corner of the sheet goes over to the other side of its triangle, which turns that around.
+    folded[cut.point["id"] == 100] = [1.5, 0.9, 0.1]
+    _, report = connect.follow(TOOTH, binding, gum=cut.replace(point={"position": folded}))
+    assert "4 of its 4 points stand on faces of gum that were cut" in report["warnings"][0]

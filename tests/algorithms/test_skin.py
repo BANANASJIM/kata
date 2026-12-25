@@ -1,3 +1,4 @@
+import itertools
 from pathlib import Path
 from typing import Any
 
@@ -5,7 +6,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import mesh, rig, simulate, skin, source
+from kata.algorithms import mesh, rig, simulate, skin, source, surface
 from kata.core.value import Data, Geometry, Skeleton
 from tests.core import toy
 
@@ -1608,7 +1609,7 @@ def test_pose_skin_remaps_whole_joints_palette_and_mirror_roundtrip() -> None:
         },
         whole={"joints": arm_skel.names},
     )
-    mirrored = mesh.mirror(left_arm, axis="x")
+    mirrored = mesh.mirror(left_arm, axis="x")[0]
     assert mirrored.whole["joints"] == ("root", "arm_R", "arm_L")
 
     posed_right = rig.pose_skeleton(arm_skel, transforms={"arm_R": {"move": [0.0, 0.0, 1.5]}})
@@ -1771,3 +1772,281 @@ def test_transfer_weights_robust_opposite_normal_rejection_and_validation() -> N
         skin.transfer_weights(sleeve, body, max_distance_ratio=-0.1)
     with pytest.raises(ValueError, match="max_normal_angle_deg"):
         skin.transfer_weights(sleeve, body, max_normal_angle_deg=200.0)
+
+
+FINGERS = {"a.02": "a_bend", "b.02": "b_bend", "a.01": "a_root", "b.01": "b_root"}
+
+
+def _two_fingers() -> tuple[Geometry, Skeleton]:
+    """Two square fingers, eight rows long and a hair apart, on a palm of one row."""
+    ring = [(0, 0), (0, 1), (1, 1), (1, 0)]
+    points: list[list[float]] = []
+    quads: list[list[int]] = []
+    rows: dict[str, np.ndarray] = {}
+    for name, x in (("a", 0.0), ("b", 1.05)):
+        first = len(points)
+        points += [[x + u, float(y), v] for y in range(9) for u, v in ring]
+        rows[name] = np.arange(first, len(points)).reshape(9, 4)
+        for low, high in itertools.pairwise(rows[name].tolist()):
+            quads += [[low[k], low[(k + 1) % 4], high[(k + 1) % 4], high[k]] for k in range(4)]
+    palm = len(points)
+    points += [[0, -1, 0], [0, -1, 1], [2.05, -1, 1], [2.05, -1, 0]]
+    a, b = rows["a"][0].tolist(), rows["b"][0].tolist()
+    quads += [[palm, palm + 1, a[1], a[0]], [palm + 2, palm + 3, b[3], b[2]]]
+    quads += [[palm + 1, palm + 2, b[2], b[1]], [palm + 1, b[1], a[2], a[1]]]
+    quads += [[palm + 3, palm, a[0], a[3]], [palm + 3, a[3], b[0], b[3]], [a[3], a[2], b[1], b[0]]]
+    g = Geometry.polygons(points, quads, 4, point_ids=np.arange(len(points)) + 500)
+    for name, at in rows.items():
+        g, _ = mesh.tag_region(g, f"{name}_root", line=(at[1] + 500).tolist(), closed=True)
+        g, _ = mesh.tag_region(g, f"{name}_bend", line=(at[5] + 500).tolist(), closed=True)
+    s = rig.append_chains(chains=[[("hand", [1, -1, 0.5])]])
+    chains = [[(f"{n}.01", [x, 1, 0.5]), (f"{n}.02", [x, 5, 0.5])] for n, x in (("a", 0.5), ("b", 1.55))]
+    return g, rig.append_chains(s, parent="hand", chains=chains)
+
+
+def _shares(geometry: Geometry, joint: str) -> np.ndarray:
+    held = geometry.point["skin_joint"] == geometry.whole["joints"].index(joint)
+    return np.where(held, geometry.point["skin_weight"], 0).sum(axis=1)
+
+
+def test_bind_lines_blends_by_rows_and_not_by_distance() -> None:
+    g, s = _two_fingers()
+    bound, report = skin.bind_lines(g, s, lines=FINGERS)
+    a = {name: _shares(bound, name)[:36].reshape(9, 4) for name in s.names}
+    ramp = [0.0, 0.0, 0.0, 0.0, 0.15625, 0.5, 0.84375, 1.0, 1.0]
+    np.testing.assert_allclose(a["a.02"], np.repeat(ramp, 4).reshape(9, 4), atol=1e-6)
+    np.testing.assert_allclose(a["a.01"][1:5, 0], [0.5, 0.84375, 1.0, 0.84375], atol=1e-6)
+    np.testing.assert_allclose(a["hand"][:3, 0], [0.84375, 0.5, 0.15625], atol=1e-6)
+    # The other finger lies a twentieth of a width away and lends nothing.
+    assert not a["b.01"][1:].any()
+    assert not a["b.02"].any()
+    np.testing.assert_allclose(bound.point["skin_weight"].sum(axis=1), 1, atol=1e-6)
+    np.testing.assert_allclose(_shares(bound, "hand")[-4:], 1)
+    assert report["past"] == {"a.02": 12, "b.02": 12, "a.01": 28, "b.01": 28}
+    hard, _ = skin.bind_lines(g, s, lines=FINGERS, rows=0)
+    np.testing.assert_allclose(_shares(hard, "a.02")[:36].reshape(9, 4)[:, 0], [0, 0, 0, 0, 0, 0.5, 1, 1, 1])
+
+
+def test_bind_lines_does_not_care_for_the_order_and_a_bend_of_the_mirror_is_the_same() -> None:
+    g, s = _two_fingers()
+    bound, _ = skin.bind_lines(g, s, lines=FINGERS, rows=2)
+    again, _ = skin.bind_lines(g, s, lines=dict(reversed(FINGERS.items())), rows=2)
+    for name in s.names:
+        np.testing.assert_allclose(_shares(again, name), _shares(bound, name), atol=1e-6)
+    # Between the fingers both roots pull, and neither gets more for coming first.
+    np.testing.assert_allclose(_shares(bound, "a.01")[2], _shares(bound, "b.01")[36 + 1], atol=1e-6)
+
+
+def test_bind_lines_keeps_what_was_painted_before_the_lines() -> None:
+    g, s = _two_fingers()
+    painted = skin.skin_paint(g, s, rows=[{"point": int(i), "weights": {"b.02": 1}} for i in g.point["id"]])
+    bound, _ = skin.bind_lines(painted, s, lines={"a.01": "a_root"})
+    np.testing.assert_allclose(_shares(bound, "b.02")[-4:], 1)
+    np.testing.assert_allclose(_shares(bound, "a.01")[12:36], 1)
+    np.testing.assert_allclose(_shares(bound, "b.02")[4:8], 0.5)
+
+
+def test_bind_lines_says_what_a_line_lacks() -> None:
+    g, s = _two_fingers()
+    side, _ = mesh.tag_region(g, "side", line=[500, 504, 508])
+    with pytest.raises(ValueError, match=r"lines\['a.01'\].*all the way round"):
+        skin.bind_lines(side, s, lines={"a.01": "side"})
+    with pytest.raises(ValueError, match="did you mean 'a_bend'"):
+        skin.bind_lines(g, s, lines={"a.01": "a_bent"})
+    with pytest.raises(
+        ValueError, match=r"a\.02 is under a\.01, b\.02 is under b\.01\. Give a\.01 and b\.01 a line too, for hand to"
+    ):
+        skin.bind_lines(g, s, lines={"a.02": "a_bend", "b.02": "b_bend"})
+    with pytest.raises(ValueError, match="unknown joint 'c'"):
+        skin.bind_lines(g, s, lines={"c": "a_bend"})
+    with pytest.raises(ValueError, match="where it bends"):
+        skin.bind_lines(g, s, lines={})
+
+
+def test_bind_lines_goes_the_way_of_the_children_and_shares_a_line() -> None:
+    g, s = _two_fingers()
+    # The root of a skeleton can lie on the far side of a joint, as under a foot or over a pelvis.
+    chain = rig.append_chains(chains=[[("root", [0.5, 9, 0.5]), ("a.01", [0.5, 1, 0.5]), ("a.02", [0.5, 5, 0.5])]])
+    bound, _ = skin.bind_lines(g, chain, lines={"a.01": "a_root"})
+    np.testing.assert_allclose(_shares(bound, "a.01")[[0, 4, 32]], [0.15625, 0.5, 1])
+    both, _ = skin.bind_lines(g, s, lines={"a.01": "a_root", "b.01": "a_root", "a.02": "a_bend"})
+    np.testing.assert_allclose([_shares(both, name)[20] for name in ("a.01", "b.01", "a.02")], [0.25, 0.25, 0.5])
+
+
+def _sleeve() -> tuple[Geometry, Skeleton]:
+    """An arm of twelve rows, with a cuff of its own over the wrist."""
+    ring = {"abcd"[k]: at for k, at in enumerate([(1, 0), (0, -1), (-1, 0), (0, 1)])}
+    curves = {
+        f"r{y}": {"order": list(ring), "controls": {k: [x, y, z] for k, (x, z) in ring.items()}, "closed": True}
+        for y in range(13)
+    }
+    arm, _ = surface.surface_loft(curves, list(curves), columns=4, rows=1)
+    s = rig.append_chains(chains=[[("up", [0, 0, 0]), ("fore", [0, 2, 0]), ("hand", [0, 8, 0]), ("tip", [0, 11, 0])]])
+    return arm, rig.twist_chain(s, "fore", "hand")["skeleton"]
+
+
+ARM_LINES = {"hand": "r8", "twist.fore.01": "r4", "fore": "r2", "twist.fore.02": "r6"}
+
+
+def test_the_line_further_out_leads_whatever_the_skeleton_says() -> None:
+    # Twist joints stand beside the hand, though their lines lie before its own.
+    g, s = _sleeve()
+    bound, report = skin.bind_lines(g, s, lines=ARM_LINES)
+    assert "warnings" not in report
+    at = {"fore": 0, "twist.fore.01": 0, "twist.fore.02": 0, "hand": 0}
+    assert report["ahead_m"] == pytest.approx(at, abs=1e-5)
+    assert skin.bind_lines(g, s, lines={"hand": "r9"})[1]["ahead_m"] == pytest.approx({"hand": 1}, abs=1e-5)
+    led = {name: _shares(bound, name).reshape(13, -1)[:, 0] for name in ("up", *ARM_LINES)}
+    np.testing.assert_allclose(led["hand"], [0, 0, 0, 0, 0, 0, 0, 0.16, 0.5, 0.84, 1, 1, 1], atol=0.01)
+    for name, middle in (("fore", 3), ("twist.fore.01", 5), ("twist.fore.02", 7)):
+        # Half on its own line, most between, half on the next.
+        np.testing.assert_allclose(led[name][middle - 1 : middle + 2], [0.5, 0.84 * 0.84, 0.5], atol=0.01)
+
+
+def test_a_line_that_does_not_fit_its_joint_is_told() -> None:
+    g, s = _two_fingers()
+    swapped = FINGERS | {"a.01": "a_bend", "a.02": "a_root"}
+    _, report = skin.bind_lines(g, s, lines=swapped)
+    assert [line for line in report["warnings"] if line.startswith("a.02: its line a_root is not past a_bend")]
+    crossed = {"a.01": "b_root", "a.02": "b_bend"}
+    _, report = skin.bind_lines(g, s, lines=crossed)
+    assert sum("does not go round its bone" in line for line in report["warnings"]) == 2
+    _, report = skin.bind_lines(g, s, lines=FINGERS)
+    assert "warnings" not in report
+    assert report["apart"] == []
+    with pytest.raises(ValueError, match="disconnected"):
+        skin.bind_lines(g, s, lines={"a.01": ["a_root", "b_root"]})
+
+
+def test_the_last_bone_of_a_chain_goes_on_ahead() -> None:
+    g, _ = _sleeve()
+    s = rig.append_chains(chains=[[("fore", [0, 0, 0]), ("twist", [0, 1, 0])]])
+    _, report = skin.bind_lines(g, s, lines={"twist": "r9"})
+    assert not any("go round its bone" in line for line in report["warnings"])
+
+
+def test_a_piece_without_a_line_is_told() -> None:
+    g, s = _sleeve()
+    cuff = Geometry.polygons([[2, 8, 0], [2, 9, 0], [2, 9, 1]], [0, 1, 2], point_ids=[70, 71, 72])
+    both, _ = mesh.combine(arm=g, cuff=cuff)
+    lines = {joint: next(k[7:] for k in both.edge if k.endswith(line)) for joint, line in ARM_LINES.items()}
+    bound, report = skin.bind_lines(both, s, lines=lines)
+    assert [piece["points"] for piece in report["apart"]] == [3]
+    assert "1 piece(s) that no line is on went whole to up: 3 points" in report["warnings"][0]
+    _, report = skin.bind_lines(bound, s, lines=lines)
+    assert "warnings" not in report
+
+
+def test_bind_lines_looks_at_the_weights_it_is_given() -> None:
+    g, s = _sleeve()
+    held = np.zeros((len(g.point["id"]), 1), np.uint16)
+    weight = np.ones(held.shape, np.float32)
+    painted = g.replace(point={"skin_joint": held, "skin_weight": weight}, whole={"joints": s.names})
+    weight[-1] = 0.5
+    half, report = skin.bind_lines(painted.replace(point={"skin_weight": weight}), s, lines={"fore": "r2"})
+    assert "the weights of 1 points summed to other than 1, such as 0.5" in report["warnings"][0]
+    np.testing.assert_allclose(half.point["skin_weight"].sum(axis=1), 1, atol=1e-6)
+    weight[:] = 0.5
+    half, _ = skin.bind_lines(painted.replace(point={"skin_weight": weight}), s, lines={"fore": "r2"})
+    np.testing.assert_allclose(_shares(half, "up")[8:12], 0.5)
+    weight[3] = 0
+    with pytest.raises(ValueError, match=f"1 points have no weight on any joint, such as .{g.point['id'][3]}"):
+        skin.bind_lines(painted.replace(point={"skin_weight": weight}), s, lines={"fore": "r2"})
+    with pytest.raises(ValueError, match="different joint palette"):
+        skin.bind_lines(painted.replace(whole={"joints": s.names[::-1]}), s, lines={"fore": "r2"})
+    with pytest.raises(ValueError, match=r"rows as 0, 1, 2 or more, got 1\.5"):
+        skin.bind_lines(g, s, lines={"fore": "r2"}, rows=1.5)
+    lone = rig.append_chains(chains=[[("only", [0, 2, 0])]])
+    with pytest.raises(ValueError, match="no parent and no child"):
+        skin.bind_lines(g, lone, lines={"only": "r2"})
+
+
+def test_the_side_of_a_line_is_judged_all_along_it() -> None:
+    g, s = _two_fingers()
+    # The line goes over the palm and up between the fingers, where the other finger stands higher.
+    at = g.point["position"].copy()
+    at[36:72, 1] += 3
+    g, _ = mesh.tag_region(
+        g.replace(point={"position": at}), "knuckle", line=[572, 573, 501, 502, 503, 500], closed=True
+    )
+    bound, _ = skin.bind_lines(g, s, lines={"a.01": "knuckle"}, rows=0)
+    led = _shares(bound, "a.01")
+    np.testing.assert_allclose(led[4:36], 1)
+    np.testing.assert_allclose(led[36:72], 0)
+
+
+def test_a_line_shared_by_two_bones_of_a_chain_is_told() -> None:
+    g, s = _sleeve()
+    _, report = skin.bind_lines(g, s, lines={"fore": "r2", "hand": "r2"})
+    assert "hand: its line r2 is that of fore above it in the skeleton" in report["warnings"][0]
+
+
+def test_a_line_on_an_open_edge_is_told() -> None:
+    g, s = _sleeve()
+    _, report = skin.bind_lines(g, s, lines={"hand": "r12"})
+    assert report["past"] == {"hand": 0}
+    assert "hand: nothing lies past its line r12" in report["warnings"][0]
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "told"),
+    [
+        (0.0, 5.5, None),
+        (0.5, 6.0, None),
+        (0.0, 4.0, "fore 2000.0 mm beyond, 1.5 widths of r6"),
+        (0.0, 8.0, "fore 2000.0 mm before, 1.5 widths of r6"),
+    ],
+)
+def test_a_line_far_from_its_joint_is_told_in_widths(x: float, y: float, told: str | None) -> None:
+    g, _ = _sleeve()
+    s = rig.append_chains(chains=[[("up", [x, 0, 0]), ("fore", [x, y, 0]), ("hand", [x, 11, 0])]])
+    _, report = skin.bind_lines(g, s, lines={"fore": "r6"})
+    warnings = report.get("warnings", [])
+    assert len(warnings) == (told is not None)
+    assert told is None or told in warnings[0]
+
+
+def test_a_joint_that_leads_nowhere_is_refused() -> None:
+    g, _ = _sleeve()
+    s = rig.append_chains(chains=[[("root", [0, 0, 0]), ("hips", [0, 6, 0]), ("spine", [0, 9, 0])]])
+    apart = rig.append_chains(s, parent="hips", chains=[[("leg", [0, 3, 0])]])
+    same = rig.append_chains(chains=[[("root", [0, 6, 0]), ("hips", [0, 6, 0])]])
+    for skeleton in (apart, same):
+        with pytest.raises(ValueError, match=r"lines\['hips'\]: this joint leads nowhere"):
+            skin.bind_lines(g, skeleton, lines={"hips": "r6"})
+
+
+def test_two_limbs_at_once_are_bound_the_way_the_message_says() -> None:
+    g, s = _two_fingers()
+    bends = {"a.02": "a_bend", "b.02": "b_bend"}
+    bound, _ = skin.bind_lines(g, s, lines=bends | {"a.01": "a_root", "b.01": "b_root"})
+    np.testing.assert_allclose(_shares(bound, "hand")[-4:], 1)
+    joints = ("a.01", "a.02")
+    alone = [rig.prune_joints(s, keep=[f"{side}.01", f"{side}.02"]) for side in "ab"]
+    apart = Skeleton(
+        (*joints, "b.01", "b.02"),
+        {k: np.concatenate([one.joint[k] for one in alone]) for k in alone[0].joint}
+        | {"parent": np.array([-1, 0, -1, 2], np.int32)},
+    )
+    with pytest.raises(ValueError, match=r"Paint every point first with skin_paint, and bind_lines goes over it"):
+        skin.bind_lines(g, apart, lines=bends)
+    first = [
+        {"point": int(i), "weights": {"b.01" if 36 <= row < 72 else "a.01": 1}} for row, i in enumerate(g.point["id"])
+    ]
+    bound, _ = skin.bind_lines(skin.skin_paint(g, apart, rows=first), apart, lines=bends)
+    np.testing.assert_allclose(_shares(bound, "a.02")[32:36], 1)
+    np.testing.assert_allclose(_shares(bound, "b.02")[68:72], 1)
+
+
+def test_no_single_edge_tells_the_side_of_a_line() -> None:
+    g, s = _two_fingers()
+    # The finger leans away from the web, where the other finger rises straighter than it. The walk begins at the web.
+    at, ids = g.point["position"].copy(), g.point["id"].copy()
+    at[:36, 0] -= 1.5 * at[:36, 1]
+    at[36:72, 1] += 3
+    ids[[2, 3]] = [1, 2]
+    knuckle = [572, 573, 501, 1, 2, 500]
+    g, _ = mesh.tag_region(g.replace(point={"position": at, "id": ids}), "knuckle", line=knuckle, closed=True)
+    bound, _ = skin.bind_lines(g, s, lines={"a.01": "knuckle"}, rows=0)
+    np.testing.assert_allclose(_shares(bound, "a.01")[4:36], 1)
+    np.testing.assert_allclose(_shares(bound, "a.01")[36:72], 0)

@@ -1149,6 +1149,10 @@ def uv_unwrap(  # noqa: PLR0913
     (dropping stale `corner["tangent"]` when replacing primary `uv`, and updating `edge["seam"]` when explicit
     `seams` are supplied).
 
+    Between its seams each island has to be a disk, with one border all round. A closed shape needs a line that opens
+    it, a tube one from end to end, and an island with a hole, such as a face around an eye, one from the hole to its
+    border: name such lines with `mesh.tag_region` and give the names as `seams`, or fill the hole for the unwrap.
+
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
     >>> unwrapped, report = uv_unwrap(g)

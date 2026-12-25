@@ -10,7 +10,7 @@ import numpy as np
 from kata.kernels.mesh.topology import TRIANGLE
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from numpy.typing import NDArray
 
@@ -37,13 +37,33 @@ _SIDE_SWAP = {
     "RIGHT": "LEFT",
 }
 _REGION_PREFIX = "region/"
+_MORPH_PREFIX = "morph/"
 _SIDE_TOKEN = re.compile(
     r"(?<![A-Za-z])(?:left|right|Left|Right|LEFT|RIGHT)(?![A-Za-z])"
-    r"|(?<=[._/-])[LlRr](?=[._/-]|$)"
-    r"|^[LlRr](?=[._/-])"
+    r"|(?<=[ ._/-])[LlRr](?=[ ._/-]|$)"
+    r"|^[LlRr](?=[ ._/-])"
     r"|(?<![A-Za-z])(?:Left|Right|left|right)(?=[A-Z])"
     r"|(?<=[a-z0-9])(?:Left|Right)(?![a-z])"
 )
+
+
+# Ways to write a side that `_SIDE_TOKEN` does not take, such as handL, hand:L, lf_arm or 左手.
+_LIKE_A_SIDE = re.compile(
+    r"左|右|(?<![A-Za-z])(?:[Ll]eft|[Rr]ight|LEFT|RIGHT)|(?<=[a-z0-9])[LR](?![A-Za-z])"
+    r"|(?<![A-Za-z])(?:[Ll][TtFf]?|[Rr][TtFf]?|[Ll][Ff][Tt]|[Rr][Gg][Tt])(?![A-Za-z])"
+)
+
+
+def unread_sides(names: Iterable[str]) -> list[str]:
+    """Names that look like they say a side and that `swap_side_name` leaves as they are."""
+    return [name for name in names if swap_side_name(name) == name and _LIKE_A_SIDE.search(name)]
+
+
+def _column(axis: str) -> int:
+    if axis not in AXES:
+        message = f"axis must be one of {sorted(AXES)}, got {axis!r}"
+        raise ValueError(message)
+    return AXES[axis]
 
 
 def reverse_face_corner_order(sizes: NDArray[Any]) -> NDArray[np.intp]:
@@ -81,7 +101,7 @@ def _mirror_points(point_table: Mapping[str, Any], col: int, *, uv_mode: str) ->
     for name, array in point_table.items():
         if name == "tangent":
             point[name] = _reflect_tangent(array, col, uv_mode=uv_mode)
-        elif name in _MIRROR_POINT_VECTORS or name.startswith("morph/"):
+        elif name in _MIRROR_POINT_VECTORS or name.startswith(_MORPH_PREFIX):
             reflected = array.copy()
             reflected[:, col] = -reflected[:, col]
             point[name] = reflected
@@ -94,22 +114,23 @@ def _is_uv_column(name: str) -> bool:
     return name == "uv" or (name.startswith("uv") and name[2:].isdigit())
 
 
-def _swap_region_key(key: str) -> str:
-    suffix = key.removeprefix(_REGION_PREFIX)
+def _swap_key(key: str, prefix: str) -> str:
+    suffix = key.removeprefix(prefix)
     if suffix in {"L", "R", "l", "r"}:
-        return f"{_REGION_PREFIX}{_SIDE_SWAP[suffix]}"
-    return f"{_REGION_PREFIX}{swap_side_name(suffix)}"
+        return f"{prefix}{_SIDE_SWAP[suffix]}"
+    return f"{prefix}{swap_side_name(suffix)}"
 
 
-def _mirror_regions(table: Mapping[str, Any], *, swap_sides: bool) -> dict[str, Any]:
+def _swap_columns(table: Mapping[str, Any], prefix: str = _REGION_PREFIX, *, swap_sides: bool) -> dict[str, Any]:
+    """The changes that give each `<prefix><name>` column the name of the other side."""
     if not swap_sides:
         return {}
     updates: dict[str, Any] = {}
     removed: set[str] = set()
     for key, array in table.items():
-        if not key.startswith(_REGION_PREFIX):
+        if not key.startswith(prefix):
             continue
-        swapped = _swap_region_key(key)
+        swapped = _swap_key(key, prefix)
         if swapped == key:
             continue
         updates[swapped] = array
@@ -178,6 +199,18 @@ def _mirror_landmarks(
     return remapped
 
 
+def mirror_joints(joint: Mapping[str, Any], *, axis: str = "x") -> dict[str, Any]:
+    """The joint columns reflected across a coordinate plane. Every frame stays right-handed."""
+    col = _column(axis)
+    sides = np.ones(TRIANGLE)
+    sides[col] = -1.0
+    # A turn is a pseudovector: its part along the plane's normal stays and the rest turns the other way.
+    turn = np.append(-sides, 1.0)
+    whole = np.append(sides, 1.0)
+    signs = {"translation": sides, "rotation": turn, "inverse_bind": np.outer(whole, whole)}
+    return {name: values * signs[name].astype(values.dtype) for name, values in joint.items() if name in signs}
+
+
 def _mirror_whole(
     face_table: Mapping[str, Any],
     whole_table: Mapping[str, Any],
@@ -227,24 +260,22 @@ def mirror_tables(
     swap_sides: bool = True,
 ) -> dict[str, Mapping[str, Any]]:
     """Compute replacement point, corner, face, edge, and whole tables for a mirrored polygon mesh."""
-    if axis not in AXES:
-        message = f"axis must be one of {sorted(AXES)}, got {axis!r}"
-        raise ValueError(message)
+    col = _column(axis)
     if uv_mode not in UV_MODES:
         message = f"uv_mode must be one of {sorted(UV_MODES)}, got {uv_mode!r}"
         raise ValueError(message)
-    col = AXES[axis]
     changes: dict[str, Mapping[str, Any]] = {}
     point = _mirror_points(tables.point, col, uv_mode=uv_mode)
+    point |= _swap_columns({**tables.point, **point}, _MORPH_PREFIX, swap_sides=swap_sides)
     if point:
         changes["point"] = point
     corner = _mirror_corners(tables.corner, tables.face, col, uv_mode=uv_mode)
     if corner:
         changes["corner"] = corner
-    face = _mirror_regions(tables.face, swap_sides=swap_sides)
+    face = _swap_columns(tables.face, swap_sides=swap_sides)
     if face:
         changes["face"] = face
-    edge = _mirror_regions(tables.edge, swap_sides=swap_sides)
+    edge = _swap_columns(tables.edge, swap_sides=swap_sides)
     if edge:
         changes["edge"] = edge
     whole = _mirror_whole(tables.face, tables.whole, swap_sides=swap_sides)

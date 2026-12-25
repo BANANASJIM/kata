@@ -771,7 +771,7 @@ def crease(
     """Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0.
 
     `edges` is a named line, several, or pairs of stable point IDs; `vertices` are landmarks, lines or point IDs. A
-    sharpness of 1 leaves a tight round edge, 3 and more a hard one.
+    sharpness goes from 0 to 3: 1 leaves a tight round edge, and 3, the most, a hard one.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],range(3))

@@ -392,7 +392,7 @@ def _posed(g: Geometry) -> Geometry:
     "move",
     [
         lambda g: shape.transform(g, matrix=[[0, 0, 10, 1], [0, 10, 0, 0], [-10, 0, 0, 0], [0, 0, 0, 1]]),
-        mesh.mirror,
+        lambda g: mesh.mirror(g)[0],
         _turned,
         _posed,
     ],
