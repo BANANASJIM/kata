@@ -57,6 +57,11 @@ def protocol() -> dict[str, Any]:
     return _kata.kernel_protocol()
 
 
+def landmark_names() -> dict[str, list[str]]:
+    """The standard landmark names, by the part of the body they are on."""
+    return _kata.kernel_landmark_names()
+
+
 def part_role(path: str) -> str | None:
     """The role of a part path the protocol gives, such as `head.face`, `eye.L.iris` or `hair.front`, else None."""
     return _kata.kernel_part_role(path)

@@ -2961,3 +2961,27 @@ def test_seam_sync_widens_skin_columns_and_ignores_nan_unused_slots() -> None:
     assert synced_w8.whole["joints"] == ("head", "j0", "j1", "j2", "j3", "j4", "j5")
     np.testing.assert_allclose(synced_w8.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
     assert bool(np.isfinite(synced_w8.point["skin_weight"]).all())
+
+
+def test_set_landmarks_tells_how_far_it_reached_and_refuses_what_is_no_place() -> None:
+    g = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [9, 9, 9]], [[0, 1, 2, 3]], 4, point_ids=[10, 20, 30, 40, 50]
+    ).replace(whole={"landmarks": {"old": {"face": 0, "triangle": 0, "barycentric": [1, 0, 0]}}})
+    named, report = mesh.set_landmarks(g, points={"last": 40, "near": [0.75, 0.25, 0.125], "far": [1.0, 0.0, 5.0]})
+    marks = named.whole["landmarks"]
+    assert set(marks) == {"old", "last", "near", "far"}
+    # Point 40 is the third corner of the second triangle of its quad.
+    assert (marks["last"]["triangle"], marks["last"]["barycentric"]) == (1, (0.0, 0.0, 1.0))
+    assert report["distance_m"] == pytest.approx({"near": 0.125, "far": 5.0})
+    (line,) = report["warnings"]
+    assert "landmark far is 5000.0 mm" in line
+    second = mesh.set_landmarks(g, points={"a": 20})[0].whole["landmarks"]["a"]
+    assert (second["triangle"], second["barycentric"]) == (0, (0.0, 1.0, 0.0))
+    for wrong, told in {
+        99: "landmark 'a': point 99 is not in this geometry",
+        50: "landmark 'a': point 50 is on no face",
+        (0.0, float("nan"), 0.0): "landmark 'a' needs a stable point ID or three finite coordinates",
+        (0.0, 1.0): "landmark 'a' needs",
+    }.items():
+        with pytest.raises(ValueError, match=told):
+            mesh.set_landmarks(g, points={"a": wrong})

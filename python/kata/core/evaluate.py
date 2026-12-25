@@ -8,10 +8,12 @@ does not run. A frozen step gives the kept value its recipe names, and that name
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
 from bisect import bisect_right
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -19,11 +21,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kata.core import algorithm, asset, recipe
 from kata.core.error import Failed, Refused
+from kata.core.material_schema import IMAGE_PREFIX, MATERIAL_PREFIX
 from kata.core.store import Entry, array_digest, refs
 from kata.core.value import Data
 
 _MAX_WAVE_WORKERS = 8
 _MIN_PARALLEL_BATCH = 2
+_LOOKS = (MATERIAL_PREFIX, IMAGE_PREFIX)
 
 
 def _wave_worker_limit(workers: int | None) -> int:
@@ -32,7 +36,7 @@ def _wave_worker_limit(workers: int | None) -> int:
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Generator, Iterable, Mapping
+    from collections.abc import Callable, Collection, Generator, Iterable, Iterator
 
     from numpy.typing import NDArray
 
@@ -148,6 +152,23 @@ def _rewrite_sequence_reads(
     return tuple(out)
 
 
+def _prefixed(path: str, prefix: str) -> str:
+    """A slot of a use. `material/` and `image/` stay in front, where everything that reads a slot by kind looks."""
+    kind = next((kind for kind in _LOOKS if path.startswith(kind)), "")
+    return f"{kind}{prefix}/{path.removeprefix(kind)}" if prefix else path
+
+
+def _with_looks(given: Any, moved: Mapping[str, str]) -> Any:
+    """Parameters with every material and image slot they name where the use puts it."""
+    if isinstance(given, str):
+        return moved.get(given, given)
+    if isinstance(given, Mapping):
+        return {key: _with_looks(item, moved) for key, item in given.items()}
+    if isinstance(given, (list, tuple)):
+        return [_with_looks(item, moved) for item in given]
+    return given
+
+
 def expand_with_arrays(
     given: recipe.Recipe,
     library: Library,
@@ -186,7 +207,7 @@ def expand_with_arrays(
 
         def slot(path: str, item: recipe.Use = item, outer: Mapping[str, Any] = outer) -> str:
             if path not in outer:
-                return f"{item.prefix}/{path}" if item.prefix else path
+                return _prefixed(path, item.prefix)
             target = item.outer.get(path, outer[path].get("default"))
             if target is None:
                 message = f"use {item.id!r} of {item.recipe} must say where its outer slot {path!r} points"
@@ -195,10 +216,12 @@ def expand_with_arrays(
 
         inner_steps, inner_arrays = _inside_with_arrays(shared, library, item, (*trail, (item.recipe, item.version)))
         arrays |= inner_arrays
+        looks = {path for step in inner_steps for path in step.writes.values() if path.startswith(_LOOKS)}
         steps += [
             replace(
                 step,
                 id=f"{item.id}/{step.id}",
+                parameters=_with_looks(step.parameters, {path: slot(path) for path in looks}),
                 writes={name: slot(path) for name, path in step.writes.items()},
                 previous={name: slot(path) for name, path in step.previous.items()},
                 at={name: (slot(path), at and f"{item.id}/{at}") for name, (path, at) in step.at.items()},
@@ -359,6 +382,14 @@ class Read(NamedTuple):
     step: int | None = None
     horizon: int = 0
     output: str = ""
+
+
+class Making(NamedTuple):
+    """One writing of a slot: the step, a call for the value it wrote, and one for each slot's value it read."""
+
+    step: recipe.Step
+    value: Callable[[], Value | None]
+    reads: Mapping[str, Callable[[], Value | None]]
 
 
 @dataclass(frozen=True)
@@ -554,27 +585,46 @@ class Evaluation:
             return ""
         return f"{why}, or give this step's value with freeze({step.id!r}, value)"
 
-    def _reads_final(self, index: int) -> set[str]:
-        """The slots a step reads as they are at the end. The recipe says so even for a frozen step."""
-        step = self.steps[index]
-        cuts = [(slot, None) for slot in step.previous.values()] + [*step.at.values()]
-        live = {*step.live.values()}
+    def _cuts(self, index: int) -> dict[str, int]:
+        """The slots a step reads and after which step, as the recipe says it, also of a frozen step."""
+        step, last = self.steps[index], len(self.steps) - 1
+        given = [(slot, None) for slot in step.previous.values()] + [*step.at.values()]
+        live = [*step.live.values()]
         for kind, target in (entry for entries in step.sequences.values() for entry in entries):
             if kind == "at":
-                cuts.append(target)
+                given.append(target)
             elif kind == "live":
-                live.add(target)
-        return live | {
-            slot for slot, at in cuts if self.writers[slot][-1] <= (index - 1 if at is None else self.index[at])
-        }
+                live.append(target)
+        cuts = {slot: index - 1 if at is None else self.index[at] for slot, at in given}
+        return cuts | dict.fromkeys(live, last)
 
     def made_into(self) -> dict[str, dict[str, str]]:
         """For each slot, the other slots that steps wrote from its final value, each with the step's ID."""
         found: dict[str, dict[str, str]] = {}
         for index, step in enumerate(self.steps):
-            for slot in self._reads_final(index):
-                found.setdefault(slot, {}).update({out: step.id for out in step.writes.values() if out != slot})
+            for slot, cut in self._cuts(index).items():
+                if self.writers[slot][-1] <= cut:
+                    found.setdefault(slot, {}).update({out: step.id for out in step.writes.values() if out != slot})
         return found
+
+    def making(self, slot: str) -> Iterator[Making]:
+        """How a slot came to its value: the step that wrote it last, then each before it whose value that one read."""
+        cut: int | None = len(self.steps) - 1
+        while cut is not None:
+            index = self._writer(slot, cut)
+            while index is not None and self.steps[index].id in self.pending:
+                index = self._writer(slot, index - 1)
+            if index is None:
+                return
+            cuts = self._cuts(index)
+            # A frozen step needs nothing it read, so only values the character has anyway are offered.
+            reads = {
+                name: functools.partial(self.value, name, at)
+                for name, at in cuts.items()
+                if not self.steps[index].freeze or self.writers[name][-1] <= at
+            }
+            yield Making(self.steps[index], functools.partial(self.value, slot, index), reads)
+            cut = cuts.get(slot)
 
     def _results(self, index: int) -> Mapping[str, Entry]:
         """Where the result of a step is looked up: a kept value counts only for a step frozen to it."""

@@ -46,6 +46,11 @@ pub(super) fn kernel_protocol(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyfunction]
+pub(super) fn kernel_landmark_names() -> BTreeMap<&'static str, Vec<&'static str>> {
+    kata_model::heuristics::landmarks().collect()
+}
+
+#[pyfunction]
 pub(super) fn kernel_part_role(path: &str) -> Option<&'static str> {
     kata_model::protocol::protocol().part_role(path)
 }

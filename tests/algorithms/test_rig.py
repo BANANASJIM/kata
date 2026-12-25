@@ -79,7 +79,8 @@ def test_attach_joints_hangs_a_branch_as_it_stands_under_the_joint() -> None:
         chains=[[("base", [0, 0, 0]), ("head", [0, 0.1, 0]), ("eye", [0, 0.2, 0.3]), ("lid", [0, 0.2, 0.4])]]
     )
     branch = Skeleton(branch.names, dict(branch.joint) | {"follow": [-1, -1, -1, 2]})
-    whole = rig.attach_joints(body, branch, joint="head")
+    whole, report = rig.attach_joints(body, branch, joint="head")
+    assert report == {"added": ["eye", "lid"], "warnings": []}
     assert whole.names == ("spine", "neck", "head", "eye", "lid")
     np.testing.assert_array_equal(whole.joint["parent"], [-1, 0, 1, 2, 3])
     np.testing.assert_array_equal(whole.joint["follow"], [-1, -1, -1, -1, 3])
@@ -101,6 +102,8 @@ def test_attach_joints_hangs_a_branch_as_it_stands_under_the_joint() -> None:
     )
     assert np.abs(there - placed.point["position"]).max() > 0.1
 
+    wide = rig.append_chains(branch, parent="base", chains=[[("jaw", [0, 0, 0.1])]])
+    assert "jaw of the branch" in rig.attach_joints(body, wide, joint="head")[1]["warnings"][0]
     with pytest.raises(ValueError, match=r"both skeletons have \['eye', 'lid'\] below 'head'"):
         rig.attach_joints(whole, branch, joint="head")
     with pytest.raises(ValueError, match="'jaw' in branch skeleton"):

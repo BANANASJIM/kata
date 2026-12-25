@@ -159,12 +159,14 @@ def test_corners_can_be_named_by_place(head: Geometry) -> None:
         name: head.point["position"][triangles[row["face"]][np.argmax(row["barycentric"])]] + [0, 0, 1e-3]
         for name, row in zip(corners, rows, strict=True)
     }
-    named = mesh.set_landmarks(bare, points={name: place.tolist() for name, place in at.items()})
+    named, report = mesh.set_landmarks(bare, points={name: place.tolist() for name, place in at.items()})
     expected = face.eye_rig(head, design=EYES)[0]["face"]
     np.testing.assert_array_equal(
         face.eye_rig(named, design=EYES)[0]["face"].point["position"], expected.point["position"]
     )
-    inside = mesh.set_landmarks(named, points={"eye.L.inner": [0.0, 0.0, 1.0]})
+    assert report["distance_m"].keys() == corners.keys()
+    assert not report["warnings"]
+    inside, _ = mesh.set_landmarks(named, points={"eye.L.inner": [0.0, 0.0, 1.0]})
     with pytest.raises(ValueError, match=r"landmark eye\.L\.inner is not on an open edge"):
         face.eye_rig(inside, design=EYES)
 

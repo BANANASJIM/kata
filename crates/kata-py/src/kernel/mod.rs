@@ -114,6 +114,7 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         anatomy::kernel_anatomy_extract,
         anatomy::kernel_annotate,
         anatomy::kernel_protocol,
+        anatomy::kernel_landmark_names,
         anatomy::kernel_part_role,
         face::kernel_eye_rig,
         face::kernel_eye_layers,

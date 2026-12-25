@@ -6,18 +6,17 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from kata.core import packing
-from kata.core.value import Data, Geometry
+from kata.core.value import Data
 from kata.io.export.common import (
     _MATERIAL_PREFIX,
     _build_report,
-    _manifest_entry,
     _material_name,
-    _normalize_path,
     _thaw,
 )
-from kata.io.export.deliver import NO_ORIGIN, Origin, pick, standard_mapping
+from kata.io.export.deliver import NO_ORIGIN, Origin, pick, with_faces
 from kata.io.export.geometry import _collect_parts, _remap_mapping, _resolve_optional_data
 from kata.io.export.mtoon import _map_kata_toon_to_mtoon
+from kata.io.export.names import standard_mapping
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
 from kata.io.export.textures import _ImageRegistry
 from kata.kernels import native
@@ -71,22 +70,6 @@ def _validate_part_material_texcoords(
                 f"but primitive provides TEXCOORD sets {sorted(available)}"
             )
             raise ValueError(message)
-
-
-def _with_faces(parts: Mapping[str, Geometry], manifest: list[dict[str, Any]]) -> dict[str, Geometry]:
-    kept: dict[str, Geometry] = {}
-    for slot, part in parts.items():
-        if len(part.point.get("position", ())) and len(part.face.get("size", ())):
-            kept[slot] = part
-            continue
-        note = (
-            "faceless edge-curve geometry skipped: mesh-only glTF/VRM does not support faceless curve primitives"
-            if len(part.edge.get("point", ()))
-            else "faceless geometry skipped: mesh-only glTF/VRM requires at least one triangle "
-            "and forbids count=0 accessors"
-        )
-        _manifest_entry(manifest, "dropped", f"part {_normalize_path(slot)}", note)
-    return kept
 
 
 def _collect_materials(
@@ -147,7 +130,7 @@ def export_glb(  # noqa: PLR0913
     manifest: list[dict[str, Any]] = []
     delivery = pick(values, origin, manifest)
     skeleton = delivery.skeleton
-    collected = _collect_parts(_with_faces(delivery.parts, manifest), skeleton, manifest)
+    collected = _collect_parts(with_faces(delivery.parts, manifest), skeleton, manifest)
     resolved_mapping = _remap_mapping(
         _resolve_optional_data(values, "mapping", mapping, manifest),
         collected,
@@ -221,9 +204,10 @@ def export_vrm(  # noqa: PLR0913
     manifest: list[dict[str, Any]] = []
     delivery = pick(values, origin, manifest)
     skeleton = delivery.skeleton
-    collected = _collect_parts(_with_faces(delivery.parts, manifest), skeleton, manifest)
+    collected = _collect_parts(with_faces(delivery.parts, manifest), skeleton, manifest)
     resolved_mapping = standard_mapping(
         _remap_mapping(_resolve_optional_data(values, "mapping", mapping, manifest), collected, manifest),
+        values.get("expression"),
         skeleton,
         collected.parts,
         manifest,

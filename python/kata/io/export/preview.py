@@ -4,7 +4,7 @@ import functools
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
-from kata.core.value import Data, Image
+from kata.core.value import Data, Geometry, Image
 from kata.io._mtoon import mtoon_to_structured
 from kata.io.export.common import (
     _EPS,
@@ -15,7 +15,7 @@ from kata.io.export.common import (
     _material_name,
     _normalize_path,
 )
-from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick
+from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick, with_faces
 from kata.io.export.mtoon import _map_kata_toon_to_mtoon
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
 from kata.io.export.textures import _ImageRegistry
@@ -179,10 +179,12 @@ def map_for_export(
     manifest: list[dict[str, Any]] = []
     delivery = pick(values, origin, manifest)
     selected_mats = material_slots(values, delivery)
+    parts = with_faces(delivery.parts, manifest)
     mapped: dict[str, Value] = {
         slot: val
         for slot, val in delivery.values.items()
-        if not (isinstance(val, Data) and slot.startswith(_MATERIAL_PREFIX))
+        if (slot in parts or not isinstance(val, Geometry))
+        and not (isinstance(val, Data) and slot.startswith(_MATERIAL_PREFIX))
     }
     images = _ImageRegistry(values, manifest)
     for mat_slot in selected_mats:
@@ -203,5 +205,5 @@ def map_for_export(
         mapped[mat_slot] = Data({"open_pbr": open_pbr, "kata_toon": kata_toon, "draw": draw})
     for key, pixels in images.rgba8.items():
         mapped[f"{_IMAGE_PREFIX}{key}"] = Image(pixels, images.spaces[key])
-    exported = delivery.exported({_normalize_path(slot): slot for slot in delivery.parts})
+    exported = delivery.exported({_normalize_path(slot): slot for slot in parts})
     return mapped, _build_report(manifest, exported=exported, skipped=delivery.skipped)

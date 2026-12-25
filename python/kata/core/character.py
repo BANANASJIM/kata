@@ -21,7 +21,7 @@ from kata.core.store import Entry, Store
 from kata.core.store import refs as store_refs
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
 
     from numpy.typing import NDArray
 
@@ -852,8 +852,7 @@ class Character:
     def made_into(self) -> dict[str, dict[str, str]]:
         """Each slot other values of its kind were made from: `{slot: {slot made from it: step id}}`.
 
-        Only what was made from the slot's value as it stands counts, not from one a later step replaced. Export takes
-        such a value for work in progress and leaves it out, unless its slot has a standard part name.
+        Only what was made from the slot's value as it stands counts, not from one a later step replaced.
         """
         values = self.values
         kinds = {slot: type(held) for slot, held in values.items()}
@@ -863,6 +862,10 @@ class Character:
             if slot in kinds
         }
         return {slot: made for slot, made in rows.items() if made}
+
+    def making(self, slot: str) -> Iterator[evaluate.Making]:
+        """How a slot came to its value, last first: each step that wrote it, with calls for its values."""
+        return self._evaluation.making(slot)
 
     @property
     def connections(self) -> list[dict[str, Any]]:

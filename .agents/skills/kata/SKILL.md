@@ -19,6 +19,7 @@ import kata
 
 kata.spec("api")  # top-level, types, and Character signatures
 kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API
+kata.spec("standard")  # the part slots, joints, expressions and landmarks a finished character uses
 kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup
 kata.spec(search="usd")  # relevance-ranked search across steps, queries, and api
 kata.spec(module="shading")  # filter by algorithm module
@@ -33,6 +34,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Soft-body cage & clearance | `volume.enclosing_cage` -> `volume.tet_mesh` -> `deform.cage_bind` -> `deform.resolve_clearance` |
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
 | Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right -> read its warnings -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a `subd_fit` step with it and `reach_m` |
+| Put pieces together and export | `piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot (`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest and its materials apart -> `rig.attach_joints` into the slot `skeleton` -> `rig.pose_rigid(..., rest=its skeleton)` moves each part in its own slot, `skin.transfer_weights` for parts without weights -> `kata.export_vrm(c, meta=...)`: read `report['exported']` and `report['warnings']`, settle what they ask with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
 | Find the cage points of a row | `kata.render(values, camera, look={'cage': slot})` numbers them: number n is `cage.point['id'][n]` -> `topology.trace_loop` |
 | Take points off a reference | `pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres of the grid -> `surface.curve_trace` |

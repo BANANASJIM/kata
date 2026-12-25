@@ -46,6 +46,7 @@ from kata.kernels.native.face import (
     eye_layers,
     eye_rig,
     face_measure,
+    landmark_names,
     part_role,
     protocol,
 )
@@ -268,6 +269,7 @@ __all__ = [
     "intersecting_pairs_detailed",
     "joined_borders",
     "joint_frames",
+    "landmark_names",
     "layer_seat",
     "layer_strip",
     "layer_transfer",

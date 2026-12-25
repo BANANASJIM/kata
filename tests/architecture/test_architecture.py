@@ -26,7 +26,15 @@ ALLOWED = {
     "core.asset": {"core.value", "core.error"},
     "core.algorithm": {"core.value", "core.asset"},
     "core.recipe": {"core.error"},
-    "core.evaluate": {"core.recipe", "core.algorithm", "core.asset", "core.store", "core.value", "core.error"},
+    "core.evaluate": {
+        "core.recipe",
+        "core.algorithm",
+        "core.asset",
+        "core.store",
+        "core.value",
+        "core.error",
+        "core.material_schema",
+    },
     "core.receipt": {"core.value"},
     "core.character": {
         "core.events",

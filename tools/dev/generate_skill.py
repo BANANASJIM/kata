@@ -133,6 +133,7 @@ def render_skill() -> str:
         "",
         'kata.spec("api")  # top-level, types, and Character signatures',
         'kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API',
+        'kata.spec("standard")  # the part slots, joints, expressions and landmarks a finished character uses',
         'kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup',
         'kata.spec(search="usd")  # relevance-ranked search across steps, queries, and api',
         'kata.spec(module="shading")  # filter by algorithm module',
@@ -159,6 +160,15 @@ def render_skill() -> str:
             "| Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right -> "
             "read its warnings -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a "
             "`subd_fit` step with it and `reach_m` |"
+        ),
+        (
+            "| Put pieces together and export | "
+            "`piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot "
+            "(`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest "
+            "and its materials apart -> `rig.attach_joints` into the slot `skeleton` -> `rig.pose_rigid(..., rest=its "
+            "skeleton)` moves each part in its own slot, `skin.transfer_weights` for parts without weights -> "
+            "`kata.export_vrm(c, meta=...)`: read `report['exported']` and `report['warnings']`, settle what they ask "
+            "with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |"
         ),
         (
             "| Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> "

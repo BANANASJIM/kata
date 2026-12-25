@@ -28,6 +28,7 @@ from kata.inspect import compare_images, orbit_camera, render_orbit
 from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
+from kata.kernels import native as native_kernels
 from kata.record import note
 from kata.view import Picture, render
 
@@ -541,12 +542,29 @@ def _spec_library_id(id: str, version: int | None, library: Library | None) -> d
     return _spec_asset(library.get(id, chosen), None)
 
 
+def _spec_standard() -> dict[str, Any]:
+    protocol = native_kernels.protocol()
+    return {
+        "parts": {
+            role: [f"{role.replace('.', '/')}/{slot}" for slot in kind.get("slots", ())] or [role.replace(".", "/")]
+            for role, kind in protocol["parts"].items()
+        },
+        "sided_parts": [role for role, kind in protocol["parts"].items() if kind.get("sided")],
+        "part_path": protocol["part_path"],
+        "joints": [row["name"] for row in protocol["skeleton"]["joints"]],
+        "joint_namespaces": [row["prefix"] for row in protocol["skeleton"]["namespaces"]],
+        "expressions": protocol["expressions"]["controls"],
+        "compounds": protocol["expressions"]["compounds"],
+        "landmarks": native_kernels.landmark_names(),
+    }
+
+
 def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str, Any]:
-    if id == "api":
+    if page := {"api": _spec_api, "standard": _spec_standard}.get(id):
         if version is not None:
-            message = "spec('api') is not versioned; omit version"
+            message = f"spec({id!r}) is not versioned; omit version"
             raise Refused(message)
-        return _spec_api()
+        return page()
     if versions := sorted(number for name, number in TABLE if name == id):
         chosen = versions[-1] if version is None else version
         if chosen not in versions:
@@ -591,6 +609,9 @@ def spec(  # noqa: PLR0913
     Single lookup (`id` given): accepts a step/query id (`"recompute_normals"` or `"shading.recompute_normals"`),
     an API name (`"export_vrm"`, `"external.read"`, `"Library.add"`, `"Geometry.polygons"`, `"Character.apply"`,
     `"register"`), `"api"`, or an `Algorithm`/`Asset` (pass `library=` to look up Library assets by id).
+
+    `kata.spec("standard")` lists the standard names: the part slots (`head/face`, `eye/iris`), joints, expressions and
+    landmarks a finished character uses. Export reads parts, joints and morphs by them without a mapping.
     """
     _check_version(version)
     if not isinstance(summary, bool):
@@ -752,7 +773,11 @@ def _values(target: Character | Mapping[str, Value]) -> Mapping[str, Value]:
 
 
 def _origin(target: Character | Mapping[str, Value]) -> io_export.Origin:
-    return io_export.Origin(target.made_into, target.pending) if isinstance(target, Character) else io_export.NO_ORIGIN
+    return (
+        io_export.Origin(target.made_into, target.pending, target.making)
+        if isinstance(target, Character)
+        else io_export.NO_ORIGIN
+    )
 
 
 def export_glb(
@@ -765,11 +790,13 @@ def export_glb(
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report.
 
-    A character exports its finished parts: each one no step made another part from, and each in a slot with a
-    standard part name such as `head/face`, `eye/iris` or `hair/front`, with the one finished skeleton.
-    `mesh.set_deliver` settles it for a part this gets wrong. A value mapping exports every part you put in it but those
-    with `whole["deliver"]` False. `report["exported"]` says what the file holds and which slot each comes from,
-    `report["skipped"]` why each other part stayed.
+    A part of a character stays only when the file would miss nothing: it is bare (no material, weights or morphs) and
+    another part was made from it, or a later part holds all of it. A standard part name (`kata.spec("standard")`) keeps
+    a bare one in. Everything else leaves, and a part others were made from is warned of, as it may be a step on the
+    way. `mesh.set_deliver` settles any of it. The skeleton is the slot `skeleton`, or else the finished one; a posed
+    skeleton and a part posed by it are only looks. A value mapping exports every part in it whose `whole["deliver"]` is
+    not False. `report["exported"]` says what the file holds and from which slot, `report["skipped"]` why each other
+    part stayed.
 
     `mapping`, `drivers`, and `spring_bones` (`VRMC_springBone` 1.0) default to matching `Data` slots in `target`
     (such as those returned by `kata.io.external.read`) when not passed explicitly.
@@ -812,8 +839,10 @@ def export_vrm(  # noqa: PLR0913
     """Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
 
     Which parts and skeleton leave is as in `export_glb`. Standard names need no `mapping`: without `bones` in it each
-    joint named by the Kata standard is that bone, and without `expressions` each morph named by a standard expression
-    (`eye.blink`, `mouth.aa`) is bound to it on every part that has it.
+    joint named by the Kata standard is that bone. Without `expressions` each morph named by a standard expression
+    (`eye.blink`, `mouth.aa`) is bound to it on every part that has it, the slot `expression` adds poses put together
+    from several morphs (`{name: {"morphs": [{"slot", "morph", "weight"}]}}`, as `eye_rig` reports them), and compounds
+    such as `happy` follow when all they are made of is there. The report names the morphs nothing drives.
 
     `meta` requires `name` (str) and `authors` (list[str]); `version` is optional and `licenseUrl` defaults to
     `https://vrm.dev/licenses/1.0/`. `mapping`, `drivers`, and `spring_bones` default to matching `Data` slots in
