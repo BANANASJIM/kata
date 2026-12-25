@@ -1092,13 +1092,13 @@ def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int | np.integer) and not isinstance(value, bool | np.bool_)
 
 
-def _resolve_explicit_seams(geometry: Geometry, seams: Sequence[Sequence[int]]) -> set[tuple[int, int]]:
+def _resolve_explicit_seams(geometry: Geometry, seams: str | Sequence[str | Sequence[int]]) -> set[tuple[int, int]]:
     if "id" not in geometry.point:
         message = "explicit seams require point['id'] on geometry"
         raise ValueError(message)
     row_lookup = packing.rows_by_id(geometry.point["id"])
     resolved: set[tuple[int, int]] = set()
-    for idx, pair in enumerate(seams):
+    for idx, pair in enumerate(selection.edge_ids(geometry, seams, label="seams")):
         if len(pair) != _UV_COMPONENTS:
             message = f"seams[{idx}] must be a [point_id_a, point_id_b] pair, got length {len(pair)}"
             raise ValueError(message)
@@ -1128,7 +1128,7 @@ def uv_unwrap(  # noqa: PLR0913
     geometry: Geometry,
     *,
     method: Literal["slim", "bff", "lscm"] = "slim",
-    seams: Sequence[Sequence[int]] | None = None,
+    seams: str | Sequence[str | Sequence[int]] | None = None,
     margin: float = 0.004,
     rotation: Literal["none", "cardinal", "free"] = "cardinal",
     align: Literal["upright_y", "min_bbox", "keep"] = "min_bbox",
@@ -1139,9 +1139,9 @@ def uv_unwrap(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Unwrap polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs.
 
-    Cuts along existing `edge["seam"]` flags merged with any optional explicit `seams` (`[point_id_a, point_id_b]`
-    pairs), parameterizes each topological-disk island via SLIM (Symmetric Dirichlet with analytic flip-free line
-    search), BFF, or LSCM with automatic Tutte convex-disk fallback, orients islands via `align` (when
+    Cuts along existing `edge["seam"]` flags merged with any optional explicit `seams` (names of lines, or pairs of
+    stable point IDs), parameterizes each topological-disk island via SLIM (Symmetric Dirichlet with analytic flip-free
+    line search), BFF, or LSCM with automatic Tutte convex-disk fallback, orients islands via `align` (when
     `rotation="none"` with default `align="min_bbox"`, orients each island so 3D `+Y` maps to UV `-V` under
     Kata's top-left V-down convention instead of rotating sideways), equalizes texel density across islands when
     `equalize_scale=True`, and packs exact concave island footprints into `[0, 1]^2` on a `grid_size` bitmap grid.

@@ -866,9 +866,10 @@ def _select_by_faces(
     positions: NDArray[np.float64],
     all_tris: NDArray[np.uint32],
     tri_faces: NDArray[np.intp],
-    faces: Sequence[int] | NDArray[np.uint64],
+    faces: str | Sequence[int] | NDArray[np.uint64],
 ) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
-    face_rows, _ = selection.lookup_ids(geometry.face["id"], faces, name="faces", label="face", allow_empty=False)
+    wanted = selection.face_ids(geometry, faces)
+    face_rows, _ = selection.lookup_ids(geometry.face["id"], wanted, name="faces", label="face", allow_empty=False)
     face_mask = np.zeros(len(geometry.face["size"]), dtype=bool)
     face_mask[face_rows] = True
     sel_tris = all_tris[face_mask[tri_faces]]
@@ -880,9 +881,10 @@ def _select_by_ids(
     positions: NDArray[np.float64],
     all_tris: NDArray[np.uint32],
     tri_faces: NDArray[np.intp],
-    ids: Sequence[int] | NDArray[np.uint64],
+    ids: str | Sequence[int] | NDArray[np.uint64],
 ) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
-    point_rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="ids", label="point", allow_empty=False)
+    wanted = selection.point_ids(geometry, ids)
+    point_rows, _ = selection.lookup_ids(geometry.point["id"], wanted, name="ids", label="point", allow_empty=False)
     point_mask = np.zeros(len(positions), dtype=bool)
     point_mask[point_rows] = True
     sizes = np.asarray(geometry.face["size"], dtype=np.int64)
@@ -898,9 +900,9 @@ def _select_by_ids(
 def _select_enclosing_surface(
     geometry: Geometry,
     *,
-    ids: Sequence[int] | NDArray[np.uint64] | None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None,
     region: str | None,
-    faces: Sequence[int] | NDArray[np.uint64] | None,
+    faces: str | Sequence[int] | NDArray[np.uint64] | None,
 ) -> tuple[NDArray[np.float64], NDArray[np.uint32], NDArray[np.float64]]:
     if sum(item is not None for item in (ids, region, faces)) > 1:
         msg = "pass at most one of ids, region, and faces"
@@ -1021,9 +1023,9 @@ def _enclosing_receipt(
 def enclosing_cage(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    ids: Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
-    faces: Sequence[int] | NDArray[np.uint64] | None = None,
+    faces: str | Sequence[int] | NDArray[np.uint64] | None = None,
     outer_margin_m: float = 0.008,
     inner_margin_m: float = 0.008,
     smooth_iters: int = 2,

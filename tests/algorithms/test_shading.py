@@ -390,7 +390,6 @@ def test_assign_material_uint64_face_ids_straddling_int64_max() -> None:
         [True],
         [np.bool_(1)],
         [1.5],
-        "12",
         b"12",
         bytearray(b"12"),
         np.array([], dtype=np.float64),

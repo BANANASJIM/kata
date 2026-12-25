@@ -861,7 +861,6 @@ def test_surface_conform_uint64_point_ids_and_validation() -> None:
         [True],
         [np.bool_(1)],
         [[1, 2]],
-        "12",
         b"12",
         bytearray(b"12"),
         np.array([], dtype=np.float64),

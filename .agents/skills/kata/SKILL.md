@@ -37,6 +37,9 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Put pieces together and export | `piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot (`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest and its materials apart -> `rig.attach_joints` into the slot `skeleton` -> `rig.pose_rigid(..., rest=its skeleton)` moves each part in its own slot, `skin.transfer_weights` for parts without weights -> `kata.export_vrm(c, meta=...)`: read `report['exported']` and `report['warnings']`, settle what they ask with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
 | Find the cage points of a row | `kata.render(values, camera, look={'cage': slot})` numbers them: number n is `cage.point['id'][n]` -> `topology.trace_loop` |
+| Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or `border=[line, line]` for the faces inside -> give the name in place of IDs: `topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)`. Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, `surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, `points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`; not by `connect`, `simulate`, `garment`, `body` or `mesh.set_landmarks`, and in the settings of `subd_*` only as the `start` of a curve |
+| Grow a cavity, a hem or a finger from an opening | `topology.roll_in(cage, vertices='mouth_slit', rings=[('lip_back', curve), ...], close=True)` |
+| Keep a shape as a morph and look at it | pull or pose the cage in a slot of its own -> `shape.morph(cage, **{'mouth.aa': shape})` -> `surface.subd_evaluate` -> `kata.render(character, look={'morphs': {'mouth.aa': 1.0}})` |
 | Take points off a reference | `pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres of the grid -> `surface.curve_trace` |
 | See how far in or out of a reference | `skin.closest_points(ref, geometry.point['position'])['signed_distance']` as a point column -> `look={'shader': 'attribute', 'attribute': name, 'colormap': 'diverging', 'range': [-0.002, 0.002]}` |
 | Inspect surface continuity | `kata.render(character, look={'shader': 'zebra'})` / `look={'shader': 'matcap'}` (both show the form itself; add `'normals': 'stored'` to inspect the stored normals) |
@@ -197,9 +200,9 @@ Bake expression controls, compose named poses and audit surface motion. Import v
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `expression_bind` | step | Bake named controls from basis morphs, landmark curves, regions and point offsets. |
+| `expression_bind` | step | Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`. |
 | `expression_check` | query | Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded. |
-| `expression_mix` | step | Replace named poses with binds, then expand weighted recipes in dependency order. |
+| `expression_mix` | step | Name expressions, such as happy or angry, and mix them from morphs, joint turns and other expressions. |
 
 ### `kata.algorithms.face`
 
@@ -246,7 +249,7 @@ Build, seat and transfer motion to surface layers. Import via `from kata.algorit
 | --- | --- | --- |
 | `layer_seat` | step | Seat a rigid base region along the outward axis on a driver region. |
 | `layer_strip` | step | Join landmark curves into a UV strip. Each row gives curve, one or per-mark offsets and v. |
-| `layer_transfer` | step | Sample skin and selected morphs at stable face anchors or nearest points in a driver region. |
+| `layer_transfer` | step | Take skin and morphs from a driver, at stable face anchors or at the nearest points of one of its regions. |
 
 ### `kata.algorithms.mesh`
 
@@ -256,23 +259,24 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | --- | --- | --- |
 | `boundary_loops` | query | Ordered stable point IDs of each closed open-boundary loop. UV seams are not boundaries. |
 | `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. |
-| `combine` | step | Combine two or more polygon geometries into one mesh with deterministic stable IDs and optional seam welding. |
+| `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. |
 | `extract_faces` | step | Extract a face subset by stable face IDs, a named face region, or a closed seam loop and kept point. |
 | `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. |
+| `flip_faces` | step | Turn faces over, so that they look the other way: reverse their winding and flip their normals. |
 | `intersecting_faces` | query | Pairs `[face_a, face_b]` of crossing triangles split into `crossing` and `touching` by `touch`. |
 | `intersecting_faces_diff` | query | Compare crossing and touching polygon face pairs before and after an edit by stable face ID. |
 | `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. |
 | `mirror` | step | Reflect a polygon geometry across a coordinate plane and reverse per-face corner winding. |
-| `ray_hits` | query | Intersections of rays `(origins, directions)` with a geometry's triangles (or one `face["region/<name>"]`). |
+| `ray_hits` | query | Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit. |
 | `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. |
-| `seam_sync` | step | Non-destructively synchronize `target`'s open boundary seam to `source` without altering topology or IDs. |
+| `seam_sync` | step | Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes. |
 | `set_deliver` | step | Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file. |
 | `set_landmarks` | step | Name places on the surface: each landmark at a stable point ID, or at the surface point closest to an XYZ. |
 | `sheets` | step | Connect named sample grids into one triangulated Geometry with station-based stable IDs. |
 | `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. |
-| `tag_region` | step | Write boolean `face["region/<name>"]` from stable `face["id"]` or faces touching stable `point["id"]`. |
+| `tag_region` | step | Name a line of edges or a group of faces, so that later steps can take the name for point, edge or face IDs. |
 | `vertex_normals` | query | Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams. |
-| `weld` | step | Merge points with equal positions into the first of them. |
+| `weld` | step | Merge points with equal positions into the first of them, to close seams that only look closed. |
 
 ### `kata.algorithms.rig`
 
@@ -313,7 +317,7 @@ Materials, per-face assignment, corner normals and outline normals. Import via `
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `assign_material` | step | Assign a `material/<name>` slot path to all faces, chosen face stable IDs, or a named region. |
+| `assign_material` | step | Assign a `material/<name>` slot path to all faces, chosen faces (stable IDs or names), or a named region. |
 | `bake_ao` | step | Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`. |
 | `material_from_mtlx` | step | Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value. |
 | `material_set` | step | Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`). |
@@ -329,6 +333,7 @@ Changing where points are. Import via `from kata.algorithms.shape import <fn>`.
 | --- | --- | --- |
 | `capture_offset` | query | Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors. |
 | `fair` | step | Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation. |
+| `morph` | step | Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, a corrective, any blendshape. |
 | `offset` | step | Move chosen points, named by stable ID, each by its own delta in meters. |
 | `place` | step | Put points where a result says: `result` holds the stable `id` and the `position` of each point it places. |
 | `symmetrize` | step | Symmetrize vertex positions, normals, `morph/*` deltas, and optional `rest` across `coord[axis] == center`. |
@@ -439,24 +444,24 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 
 ### `kata.algorithms.topology`
 
-Polygon cage queries and edits addressed by stable point and face IDs. Import via `from kata.algorithms.topology import <fn>`.
+Polygon cage queries and edits addressed by stable point and face IDs, or by the names of lines and regions. Import via `from kata.algorithms.topology import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `bevel` | step | Bevel an ordered interior edge chain into an all-quad strip (`segments=1`) or dual support loops (`segments=2`). |
+| `bevel` | step | Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`). |
 | `cage_topology` | query | Audit polygon cage topology, quality, and defects by stable ID without throwing on topology faults. |
-| `crease` | step | Set subdivision sharpness on edges and point corners, using zero to clear it. |
+| `crease` | step | Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0. |
 | `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. |
-| `densify` | step | Cut nonoverlapping strips, optionally terminating at specified face IDs. |
-| `inset` | step | Inset or extrude a selected face region with all-quad border walls and per-sector manifold splitting. |
-| `patch_replace` | step | Replace selected face IDs with the patch polygons and bridge the two boundaries. |
+| `densify` | step | Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces. |
+| `inset` | step | Inset or extrude faces, by name or stable ID, with a border of quads around them. |
+| `patch_replace` | step | Replace a patch of faces with other geometry, such as a prepared piece of edge flow, and bridge around it. |
 | `pole_move` | step | Move a three- or five-pole to an adjacent regular interior point. |
-| `quad_patch` | step | Fill a closed loop of 2..6 ordered XYZ point chains with an all-quad pattern mesh. |
-| `reroute` | step | Rotate a shared edge to a new endpoint on a triangle or quad pair. |
-| `resample` | step | Space samples by arc length, with optional closed transitions or all-quad step-down strips. |
-| `ring_insert` | step | Split a quad strip at a fraction along the directed seed edge. |
-| `ring_remove` | step | Dissolve an ordered point chain between two quad strips. |
-| `roll_in` | step | Extend a boundary loop by rows of offsets from the original points, one vector per row or point. |
+| `quad_patch` | step | Fill a closed loop of 2..6 ordered XYZ point chains with quads, as a mesh of its own. |
+| `reroute` | step | Turn an edge between two faces to another pair of corners, to change where the flow of edges leads. |
+| `resample` | step | Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it. |
+| `ring_insert` | step | Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge. |
+| `ring_remove` | step | Remove an edge loop: dissolve a line of points between two strips of quads. |
+| `roll_in` | step | Grow new rows of quads from an opening, through rings you draw, and close them off at the end. |
 | `subdivide_region` | step | Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions. |
 | `surface_layer` | step | Copy selected faces into a new region translated by offset. |
 | `trace_loop` | query | Trace a quad edge loop or parallel face ring from a seed edge of two stable point IDs. |

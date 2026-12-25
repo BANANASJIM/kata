@@ -380,7 +380,7 @@ pub(super) fn kernel_ray_hits<'py>(
     let distances: Vec<f32> = hits.iter().map(|h| h.distance).collect();
     let out = PyDict::new(py);
     out.set_item("ray", u32s(|h| h.ray)?)?;
-    out.set_item("face", u32s(|h| h.face)?)?;
+    out.set_item("triangle", u32s(|h| h.face)?)?;
     out.set_item("barycentric", rows(|h| h.barycentric)?)?;
     out.set_item("point", rows(|h| h.point)?)?;
     out.set_item("distance", owned(py, &distances, &[distances.len()])?)?;

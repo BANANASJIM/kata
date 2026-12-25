@@ -14,7 +14,9 @@ from kata.core.value import Geometry
 type Array = NDArray[Any]
 type Sources = tuple[Array, Array, Array]
 _NDIM_2D = 2
+_EDGE_ARITY = 2
 _TANGENT4_WIDTH = 4
+_NO_EDGES = np.empty((0, 2), dtype=np.uint32)
 
 
 def _sources(csr: Mapping[str, Any]) -> Sources:
@@ -83,10 +85,82 @@ def _edges(g: Geometry) -> Array:
     return np.unique(np.take_along_axis(pairs, order, axis=1), axis=0)
 
 
-def _edge_rows(old: Geometry, edges: Array, origins: list[list[int]]) -> list[int]:
-    ids = old.point["id"]
-    lookup = {frozenset(map(int, ids[pair])): i for i, pair in enumerate(old.edge.get("point", ()))}
-    return [lookup.get(frozenset(origins[a] + origins[b]), -1) for a, b in edges]
+def _edge_rows(old: Geometry, g: Geometry, edges: Array, stencil: Mapping[str, Any]) -> list[list[int]]:
+    """Rows of the old edges that each edge comes from."""
+    lookup = {frozenset(pair): i for i, pair in enumerate(old.point["id"][old.edge.get("point", _NO_EDGES)].tolist())}
+    origins = stencil["point_origins"]
+    told = {frozenset(pair): [frozenset(of) for of in olds] for pair, olds in stencil.get("edge_origins", ())}
+    ids = g.point["id"][edges].tolist()
+    given = [
+        told.get(frozenset(pair), [frozenset(origins[a] + origins[b])])
+        for pair, (a, b) in zip(ids, edges.tolist(), strict=True)
+    ]
+    return [[lookup[of] for of in olds if of in lookup] for olds in given]
+
+
+def _from_edges(values: Array, rows: list[list[int]]) -> Array:
+    """A column of the old edges on the new ones.
+
+    A new edge that comes from several leads from the point where they meet to where that point was before. Two of them
+    are one line that turns there and needs no more; a single one goes on along the new edge.
+    """
+    out = np.append(values, 0)[[of[0] if of else -1 for of in rows]]
+    for i, of in enumerate(rows):
+        if len(of) > 1:
+            held = values[of][values[of] != 0]
+            out[i] = held.max() if len(held) % 2 else 0
+    return out
+
+
+def _lines(old: Geometry, g: Geometry, edges: Array, stencil: Mapping[str, Any]) -> dict[str, Array]:
+    """Creases, seams, names and the like on the edges, so that a line stays one line.
+
+    Beside the halves of a cut edge, a line runs on where points in it are gone; and where an edge is still there, its
+    copies beside it take no name.
+    """
+    origins, rows = stencil["point_origins"], _edge_rows(old, g, edges, stencil)
+    kept, ids = set(g.point["id"].tolist()), g.point["id"][edges]
+    before = old.point["id"][old.edge.get("point", _NO_EDGES)].tolist()
+    there = {frozenset(pair) for pair in ids.tolist()}
+    alone = [
+        [row for row in of if frozenset(before[row]) not in there or frozenset(before[row]) == frozenset(pair)]
+        for of, pair in zip(rows, ids.tolist(), strict=True)
+    ]
+    ends: defaultdict[int, list[int]] = defaultdict(list)
+    for i, (a, b) in enumerate(edges.tolist()):
+        for point in {*origins[a], *origins[b]}:
+            ends[point].append(i)
+    columns = {}
+    for name, values in old.edge.items():
+        if standard.attribute(standard.GEOMETRY["edge"], name).get("transfer") != "edge_split":
+            continue
+        column = _from_edges(values, alone if name.startswith("region/") else rows)
+        for value in np.unique(values[values != 0]):
+            line = [pair for pair, on in zip(before, (values == value).tolist(), strict=True) if on]
+            for x, y in _joined_ends(line, kept):
+                for i in set(ends[x]) & set(ends[y]):
+                    a, b = (set(origins[end]) for end in edges[i])
+                    if (x in a and y in b) or (y in a and x in b):
+                        column[i] = value
+        columns[name] = column
+    return columns
+
+
+def _joined_ends(line: list[list[int]], kept: set[int]) -> list[tuple[int, int]]:
+    """Pairs of points that are still there and had only points between them, along the line, that are gone."""
+    beside: defaultdict[int, list[int]] = defaultdict(list)
+    for a, b in line:
+        beside[a].append(b)
+        beside[b].append(a)
+    pairs = []
+    for start in beside.keys() & kept:
+        for step in beside[start]:
+            last, here = start, step
+            while here not in kept and len(beside[here]) == _EDGE_ARITY:
+                last, here = here, next(point for point in beside[here] if point != last)
+            if here in kept and here > start and last != start:
+                pairs.append((start, here))
+    return pairs
 
 
 def _triangles(g: Geometry) -> list[Array]:
@@ -154,7 +228,6 @@ def apply(old: Geometry, stencil: Mapping[str, Any]) -> tuple[Geometry, list[str
     changes: dict[str, dict[str, Any]] = {key: {} for key in standard.GEOMETRY}
     changes["edge"]["point"] = edges
     dropped = []
-    edge_rows = _edge_rows(old, edges, stencil["point_origins"])
     for level, table in standard.GEOMETRY.items():
         dest = changes[level]
         for name, values in getattr(old, level).items():
@@ -168,15 +241,64 @@ def apply(old: Geometry, stencil: Mapping[str, Any]) -> tuple[Geometry, list[str
                 dest[name] = _landmarks(old, g, parents)
             elif rule == "weights" and name not in dest:
                 dest.update(_skin(old.point, sources[level]))
-            elif rule == "edge_split":
-                dest[name] = np.append(values, 0)[edge_rows]
             elif rule == "keep_id":
                 lookup = dict(zip(map(int, old.point["id"]), values, strict=True))
                 dest[name] = [lookup.get(int(v), 0.0) for v in g.point["id"]]
             elif rule in ("linear", "linear_in_island", "nearest", "majority") and name != "position":
                 dest[name] = _sample(values, sources[level], spec)
+    changes["edge"] |= _lines(old, g, edges, stencil)
     _region(changes["face"], stencil["new_region"], len(parents))
     return g.replace(**changes), sorted(dropped)
+
+
+def pairs_along(rows: Any, *, closed: bool) -> Array:
+    """The edges `(E, 2)` that join point rows in order, and the last to the first when closed."""
+    return np.column_stack([rows, np.roll(rows, -1)])[: len(rows) if closed else -1]
+
+
+def respace(old: Geometry, new: Geometry, rows: list[int], spaced: list[int], *, closed: bool) -> Geometry:
+    """`new` with the edge columns along a line that got new points, each edge as the old one at its middle was."""
+    if "point" not in old.edge:
+        return new
+    before, after = pairs_along(rows, closed=closed), pairs_along(spaced, closed=closed)
+    at = old.point["position"].astype(np.float64)
+    ends = np.cumsum(np.linalg.norm(at[before[:, 1]] - at[before[:, 0]], axis=1))
+    middles = (np.arange(len(after)) + 0.5) / len(after) * ends[-1]
+    source = before[np.searchsorted(ends, middles).clip(max=len(before) - 1)]
+    known = {frozenset(pair): i for i, pair in enumerate(old.edge["point"].tolist())}
+    here = {frozenset(pair): i for i, pair in enumerate(new.edge["point"].tolist())}
+    to = [here[frozenset(pair)] for pair in after.tolist()]
+    edge = {}
+    for name in old.edge.keys() & new.edge.keys() - {"point"}:
+        column = new.edge[name].copy()
+        column[to] = np.append(old.edge[name], 0)[[known.get(frozenset(pair), -1) for pair in source.tolist()]]
+        edge[name] = column
+    return new.replace(edge=edge)
+
+
+def name_line(g: Geometry, name: str, pairs: Array, *, add: bool = False) -> Geometry:
+    """Write `edge["region/<name>"]` on these edges, given as pairs of point rows. `add` keeps what the name had."""
+    ids = g.point["id"]
+    there = {frozenset(pair) for pair in _edges(g).tolist()}
+    table = g.edge.get("point", np.empty((0, 2), dtype=np.uint32))
+    rows = {frozenset(pair): i for i, pair in enumerate(table.tolist())}
+    fresh = []
+    for pair in pairs.tolist():
+        if frozenset(pair) not in there:
+            message = f"no edge between points {int(ids[pair[0]])} and {int(ids[pair[1]])}; a line follows the edges"
+            raise ValueError(message)
+        if frozenset(pair) not in rows:
+            rows[frozenset(pair)] = len(rows)
+            fresh.append(pair)
+    edge = {
+        key: np.concatenate([column, np.zeros((len(fresh), *column.shape[1:]), dtype=column.dtype)])
+        for key, column in g.edge.items()
+    }
+    edge["point"] = np.concatenate([table, np.array(fresh, dtype=np.uint32).reshape(-1, 2)])
+    key = f"region/{name}"
+    mask = edge[key].astype(bool) if add and key in edge else np.zeros(len(rows), dtype=bool)
+    mask[[rows[frozenset(pair)] for pair in pairs.tolist()]] = True
+    return g.replace(edge={**edge, key: mask})
 
 
 def _region(faces: dict[str, Any], region_spec: tuple[str, int] | None, count: int) -> None:

@@ -239,6 +239,68 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
 _MATCH_MODES = frozenset({"auto", "id", "topology"})
 
 
+_MISSING_PREVIEW = 8
+
+
+def _some(ids: NDArray[np.uint64]) -> str:
+    more = f" and {len(ids) - _MISSING_PREVIEW} more" if len(ids) > _MISSING_PREVIEW else ""
+    return f"{ids[:_MISSING_PREVIEW].tolist()}{more}"
+
+
+@register(id="morph")
+def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, Any]]:
+    """Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, a corrective, any blendshape.
+
+    Each keyword is the name of a morph and gives the whole shape at weight 1. Make that shape with any tool from the
+    same geometry, in a slot of its own: a pull, a transform, a sculpt, another loft of the same sections. The morph is
+    how far each point goes, paired by stable ID. Names have dots, so they go in with `**`:
+
+        c = c.apply(surface.subd_fit, "shape/aa", id="aa", cage=At("face/cage", "lips"), settings=open_mouth)
+        c = c.apply(shape.morph, "face/cage", geometry=At("face/cage", "lips"), **{"mouth.aa": At("shape/aa", "aa")})
+        kata.render(c, camera, look={"morphs": {"mouth.aa": 1.0}})
+
+    Give morphs to a cage before `subd_evaluate`, which carries them to the smooth surface. Parts that move together,
+    as skin, teeth and tongue, take the same name. Other morphs stay, one of the same name is replaced. The report has
+    `moved` with the number of points and `max_m` for each name.
+    See also: `expression_mix`, to combine them into expressions, `deform.transfer_morphs`, to bring them to another
+    character, `skin.pose_skin`, to apply them for good.
+
+    >>> from kata.core.value import Geometry
+    >>> rest = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> lifted = rest.replace(point={"position": [[0, 0, 0], [1, 0, 0], [0, 1, 0.5]]})
+    >>> g, report = morph(rest, **{"brow.up": lifted})
+    >>> g.point["morph/brow.up"].tolist()[2], report["moved"]
+    ([0.0, 0.0, 0.5], {'brow.up': {'points': 1, 'max_m': 0.5}})
+    """
+    if not shapes:
+        message = 'give the shapes to keep, as morph(geometry, **{"mouth.aa": shape})'
+        raise ValueError(message)
+    ids, start = geometry.point["id"], geometry.point["position"].astype(np.float64)
+    columns, moved, warnings = {}, {}, []
+    for name, shape in shapes.items():
+        selection.check_name(name, "morph", MORPH_PREFIX)
+        rows, found = selection.match_ids(shape.point["id"], ids)
+        if not found.all():
+            message = (
+                f"{name!r} is not a shape of this geometry: it lacks {int((~found).sum())} of its {len(ids)} points, "
+                f"with IDs {_some(ids[~found])}; make both from one cage, with no edit of its points or edges between"
+            )
+            raise ValueError(message)
+        if len(extra := np.setdiff1d(shape.point["id"], ids)):
+            warnings.append(f"{name}: the shape has {len(extra)} points that the geometry has not, {_some(extra)}")
+        delta = shape.point["position"].astype(np.float64)[rows] - start
+        length = np.linalg.norm(delta, axis=1)
+        columns[MORPH_PREFIX + name] = delta.astype(np.float32)
+        moved[name] = {"points": int((length > 0).sum()), "max_m": float(length.max(initial=0))}
+        if len(broken := ids[~np.isfinite(length)]):
+            warnings.append(
+                f"{name}: {len(broken)} points of the shape or the geometry are not finite, {_some(broken)}"
+            )
+        elif not length.any():
+            warnings.append(f"{name}: the shape is the geometry as it is, so this morph moves nothing")
+    return geometry.replace(point=columns), {"moved": moved} | ({"warnings": warnings} if warnings else {})
+
+
 def _topology_mismatch(before: Geometry, after: Geometry) -> str | None:
     if len(before.point["position"]) != len(after.point["position"]):
         return f"point count differs ({len(before.point['position'])} vs {len(after.point['position'])})"
@@ -487,14 +549,19 @@ def _parse_anchors(anchors: Mapping[str, Any] | None, count: int) -> _ParsedAnch
 
 
 def _parse_offset_inputs(
-    ids: Any, delta: Any, world: Any, frame: str
+    geometry: Geometry, ids: Any, delta: Any, world: Any, frame: str
 ) -> tuple[NDArray[np.uint64], NDArray[np.float64], NDArray[np.float64] | None]:
     if frame not in ("surface", "world"):
         message = f"unknown frame {frame!r}; expected 'surface' or 'world'"
         raise ValueError(message)
+    raw_delta = np.asarray(delta, dtype=np.float64).reshape(-1, 3)
+    if world is not None:
+        _, world = selection.point_ids_of(
+            geometry, ids, np.asarray(world, dtype=np.float64).reshape(-1, 3), label="ids"
+        )
+    ids, raw_delta = selection.point_ids_of(geometry, ids, raw_delta, label="ids")
     ids_arr = packing.parse_uint64_ids(ids, name="ids")
-    raw_delta = np.asarray(delta, dtype=np.float64)
-    delta_arr = np.broadcast_to(raw_delta.reshape(-1, 3), (len(ids_arr), 3)) if len(ids_arr) else np.empty((0, 3))
+    delta_arr = np.broadcast_to(raw_delta, (len(ids_arr), 3)) if len(ids_arr) else np.empty((0, 3))
     if not np.isfinite(delta_arr).all():
         message = "deltas must be finite"
         raise ValueError(message)
@@ -528,6 +595,7 @@ def offset(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Move chosen points, named by stable ID, each by its own delta in meters.
 
+    `ids` may be names of lines and landmarks, with one delta for all of their points.
     In the `surface` frame a delta is `[tangent, bitangent, normal]` of the point's neighbor-oriented surface
     frame, so the edit turns with the surface under it; in the `world` frame it is XYZ. When `anchors`
     (`{face_ids, triangles, barycentric, delta?, at?}`) are given, a lost point falls back to its polygon's
@@ -541,7 +609,7 @@ def offset(  # noqa: PLR0913
     >>> out.point["position"][0].tolist(), report["moved"]
     ([0.0, 0.0, 0.5], 1)
     """
-    ids_arr, delta_arr, world_arr = _parse_offset_inputs(ids, delta, world, frame)
+    ids_arr, delta_arr, world_arr = _parse_offset_inputs(geometry, ids, delta, world, frame)
     positions = geometry.point["position"].astype(np.float64)
     triangles = _triangles(geometry)
     rows_by_id = packing.rows_by_id(geometry.point["id"])
@@ -898,7 +966,7 @@ def _parse_fair_params(
 
 def _resolve_fair_weights(
     geometry: Geometry,
-    ids: Sequence[int] | None,
+    ids: str | Sequence[int] | None,
     weights: Mapping[str, Any] | ArrayLike | None,
 ) -> tuple[NDArray[np.float32], list[int]]:
     if ids is not None and weights is not None:
@@ -923,7 +991,7 @@ def fair(  # noqa: PLR0913
     radius_m: float | None = None,
     mode: Literal["cotangent", "uniform"] = "cotangent",
     relax: float | None = None,
-    ids: Sequence[int] | None = None,
+    ids: str | Sequence[int] | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     preserve_volume: float = 0.6,
     iterations: int = 1,
@@ -940,10 +1008,10 @@ def fair(  # noqa: PLR0913
     `preserve_volume > 0`, a second pass restores low-frequency volume in both modes. In `mode="uniform"`,
     `solver_iters` records the explicit iteration count and `solver_residual` is `0.0`.
 
-    Give at most one of `ids` (stable point IDs weighted at 1) or `weights` (`{ids, weights}` as returned by
-    `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole geometry. Welds UV
-    seams before solving so split seams never tear, preserves `morph/*`, `corner["normal"]`, and soft-body
-    `point["rest"]`, and reports moved/active counts, volume delta, solver stats, missing IDs, and folds.
+    Give at most one of `ids` (stable point IDs or names of lines and landmarks, weighted at 1) or `weights` (`{ids,
+    weights}` as returned by `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole
+    geometry. Welds UV seams before solving so split seams never tear, preserves `morph/*`, `corner["normal"]`, and
+    soft-body `point["rest"]`, and reports moved/active counts, volume delta, solver stats, missing IDs, and folds.
     See also: `surface.subd_fair`, `sculpt.sculpt`.
 
     >>> from kata.core.value import Geometry
@@ -1141,7 +1209,7 @@ def symmetrize(  # noqa: PLR0913
     blend: float = 1.0,
     tolerance_m: float = 1e-4,
     pairs: Mapping[str, Any] | ArrayLike | None = None,
-    ids: Sequence[int] | None = None,
+    ids: str | Sequence[int] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     update_rest: bool = False,
@@ -1152,8 +1220,9 @@ def symmetrize(  # noqa: PLR0913
     `-axis`), or `'negative'` (copy `-axis` onto `+axis`); midline points snap toward `center` along `axis`.
     Pass `pairs` from `mesh.symmetry_map` (dict with `pairs` and optional `midline`) or an explicit `(K, 2)`
     array/sequence of `(positive_id, negative_id)` IDs to symmetrize an already-asymmetric geometry by stable ID.
-    Mask with at most one of `ids`, `region`, or `weights` (dense 1D array in `[0, 1]` or `{ids, weights}`):
-    vertices with weight `0` stay bit-for-bit identical across `position`, normals, `morph/*`, and `rest`.
+    Mask with at most one of `ids` (stable point IDs or names of lines and landmarks), `region`, or `weights` (dense 1D
+    array in `[0, 1]` or `{ids, weights}`): vertices with weight `0` stay bit-for-bit identical across `position`,
+    normals, `morph/*`, and `rest`.
     See also: `mesh.symmetry_map`, `mesh.mirror`.
 
     >>> from kata.core.value import Geometry

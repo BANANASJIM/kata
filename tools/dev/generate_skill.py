@@ -181,6 +181,25 @@ def render_skill() -> str:
             "`topology.trace_loop` |"
         ),
         (
+            "| Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or "
+            "`border=[line, line]` for the faces inside -> give the name in place of IDs: "
+            "`topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)`. "
+            "Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, "
+            "`surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, "
+            "`points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`; not "
+            "by `connect`, `simulate`, `garment`, `body` or `mesh.set_landmarks`, and in the settings of `subd_*` only "
+            "as the `start` of a curve |"
+        ),
+        (
+            "| Grow a cavity, a hem or a finger from an opening | "
+            "`topology.roll_in(cage, vertices='mouth_slit', rings=[('lip_back', curve), ...], close=True)` |"
+        ),
+        (
+            "| Keep a shape as a morph and look at it | pull or pose the cage in a slot of its own -> "
+            "`shape.morph(cage, **{'mouth.aa': shape})` -> `surface.subd_evaluate` -> "
+            "`kata.render(character, look={'morphs': {'mouth.aa': 1.0}})` |"
+        ),
+        (
             "| Take points off a reference | "
             "`pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), "
             "look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres "

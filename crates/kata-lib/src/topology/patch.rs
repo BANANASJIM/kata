@@ -1,9 +1,9 @@
 //! Pattern-based all-quad patch quadrangulation (Takayama et al., SGP 2014) for 2..=6 sides.
-#![allow(clippy::cast_precision_loss)]
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use kata_model::{Mesh, element_id};
 use serde::Serialize;
 
@@ -823,6 +823,37 @@ fn reindex_topology(topo: &QuadMesh, perimeter: usize) -> (usize, Vec<[usize; 4]
         .map(|&q| q.map(|v| remap[v].expect("mapped vertex")))
         .collect();
     (next_idx, quads)
+}
+
+/// Point count and quads for sides of these edge counts: the boundary in order, then the inner points.
+pub(super) fn pattern(lengths: &[usize]) -> Result<(usize, Vec<[usize; 4]>), String> {
+    Ok(reindex_topology(&solve_topology(lengths)?, lengths.iter().sum()))
+}
+
+/// The boundary and the inner points that `solve_harmonic` places.
+pub(super) fn harmonic_points(num_verts: usize, quads: &[[usize; 4]], boundary: &[Vec3]) -> Vec<Vec3> {
+    let ring: Vec<_> = boundary.iter().map(|p| p.as_dvec3()).collect();
+    let solved = solve_harmonic(num_verts, ring.len(), quads, &ring);
+    solved.into_iter().map(DVec3::as_vec3).collect()
+}
+
+/// The share of each boundary point in each inner point, as `solve_harmonic` places them.
+pub(super) fn harmonic_shares(num_verts: usize, boundary_count: usize, quads: &[[usize; 4]]) -> Vec<Vec<f32>> {
+    let mut shares = vec![vec![0.; boundary_count]; num_verts - boundary_count];
+    // One solve carries three unit loads.
+    for first in (0..boundary_count).step_by(3) {
+        let mut loads = vec![DVec3::ZERO; boundary_count];
+        for (axis, load) in loads[first..].iter_mut().take(3).enumerate() {
+            load[axis] = 1.;
+        }
+        let solved = solve_harmonic(num_verts, boundary_count, quads, &loads);
+        for (row, found) in shares.iter_mut().zip(&solved[boundary_count..]) {
+            for (share, value) in row[first..].iter_mut().zip(found.to_array()) {
+                *share = value as f32;
+            }
+        }
+    }
+    shares
 }
 
 /// Quadrangulate a closed boundary of 2..=6 ordered point chains into an all-quad mesh.

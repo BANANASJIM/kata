@@ -9,7 +9,7 @@ import pytest
 from numpy.typing import ArrayLike, NDArray
 
 import kata
-from kata.algorithms import mesh, shape, surface
+from kata.algorithms import mesh, shading, shape, surface
 from kata.core import packing
 from kata.kernels import native
 from kata.kernels.mesh import seam_curve
@@ -328,7 +328,7 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
     directions = [[0, 0, -3], [0, 0, 4], [0, 0, 1], [0, 0, -1], [1, 0, 0], [0, 0, -1]]
     hits = mesh.ray_hits(g, origins, directions)
     assert hits["ray"].tolist() == [0, 1, 3]
-    assert hits["face"].tolist() == [3, 0, 0]
+    assert hits["triangle"].tolist() == [3, 0, 0]
     assert hits["distance"].tolist() == [1, 1, 0]
     assert hits["normal"].tolist() == [[0, 0, 1]] * 3
     np.testing.assert_allclose(hits["point"], np.array([[1.5, 0, 1], [1.5, 0, 0], [0, -1, 0]]), atol=1e-7)
@@ -337,9 +337,9 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
     # Region mask and ordered subset tie-breaking on shared edge.
     pair_o, pair_d = [[6, 0, 3], [1, 0, 3]], [[0, 0, -1]] * 2
     by_region = mesh.ray_hits(g, pair_o, pair_d, region="outer", all_hits=True)
-    assert by_region["face"].tolist() == [4, 5]
+    assert by_region["triangle"].tolist() == [4, 5]
     ordered = native.ray_hits(g.point["position"], packing.triangles(g), pair_o, pair_d, subset=[5, 4], all_hits=True)
-    assert ordered["face"].tolist() == [5, 4]
+    assert ordered["triangle"].tolist() == [5, 4]
     assert ordered["distance"].tolist() == [1, 1]
 
     # Nearest vs all_hits ordering.
@@ -347,10 +347,10 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
     d4 = [[0, 0, -3], [0, 0, 1], [0, 0, 4], [0, 0, -1]]
     every = mesh.ray_hits(g, o4, d4, all_hits=True)
     assert _by_ray(every, "distance", 4) == [[1, 2], [], [1, 2], [0, 1]]
-    assert _by_ray(every, "face", 4) == [[3, 0], [], [0, 3], [3, 0]]
+    assert _by_ray(every, "triangle", 4) == [[3, 0], [], [0, 3], [3, 0]]
     nearest = mesh.ray_hits(g, o4, d4)
     first = np.flatnonzero(np.diff(every["ray"], prepend=-1))
-    for key in ["ray", "face", "distance", "barycentric", "point", "normal"]:
+    for key in ["ray", "triangle", "distance", "barycentric", "point", "normal"]:
         np.testing.assert_array_equal(nearest[key], every[key][first])
 
     # Deep stack of 513 triangles keeps every hit in distance order.
@@ -359,7 +359,7 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
     stack_pts[:, 2] = np.repeat(heights, 3)
     stack_faces = np.arange(len(stack_pts), dtype=np.uint32).reshape(-1, 3)
     stack_hits = native.ray_hits(stack_pts, stack_faces, [[0.5, 0.5, -1]], [[0, 0, 1]], all_hits=True)
-    np.testing.assert_array_equal(stack_hits["face"], np.argsort(heights))
+    np.testing.assert_array_equal(stack_hits["triangle"], np.argsort(heights))
 
     # Flat and degenerate faces are never hit.
     degen = kata.Geometry.polygons(
@@ -372,7 +372,7 @@ def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
         [[0, 0, -1], [0, 0, 1], [0, 1, 0], [1, 0, 0]],
     )
     assert degen_hits["ray"].tolist() == [0, 1]
-    assert degen_hits["face"].tolist() == [1, 0]
+    assert degen_hits["triangle"].tolist() == [1, 0]
     assert degen_hits["normal"].tolist() == [[0, 0, -1], [0, 0, 1]]
 
     # Empty rays and empty region.
@@ -395,7 +395,7 @@ def test_ray_hits_random_soup_matches_brute_force() -> None:
     for i in range(len(origins)):
         expected = _brute_force(points, faces, origins[i], units[i])
         np.testing.assert_allclose(every["distance"][every["ray"] == i], expected, rtol=1e-5, atol=1e-6)
-    a, b, c = (points[faces[every["face"], k]] for k in range(3))
+    a, b, c = (points[faces[every["triangle"], k]] for k in range(3))
     w = every["barycentric"]
     np.testing.assert_allclose(w[:, :1] * a + w[:, 1:2] * b + w[:, 2:] * c, every["point"], atol=1e-5)
     np.testing.assert_allclose(
@@ -409,7 +409,7 @@ def test_ray_hits_random_soup_matches_brute_force() -> None:
         ([[0, 0, 0]], np.empty((0, 3)), None, "one direction per origin"),
         ([[0, 0, 0]], [[0, 0, 0]], None, "direction 0"),
         ([[np.nan, 0, 0]], [[0, 0, 1]], None, "origin 0"),
-        ([[0, 0, 0]], [[0, 0, 1]], "missing", "no region missing"),
+        ([[0, 0, 0]], [[0, 0, 1]], "missing", "no region 'missing'"),
     ],
 )
 def test_ray_hits_invalid_inputs_explain_why(
@@ -2985,3 +2985,63 @@ def test_set_landmarks_tells_how_far_it_reached_and_refuses_what_is_no_place() -
     }.items():
         with pytest.raises(ValueError, match=told):
             mesh.set_landmarks(g, points={"a": wrong})
+
+
+def test_flip_faces_turns_winding_normals_and_landmarks_and_back() -> None:
+    cube = kata.Geometry.polygons(
+        [[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)],
+        [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]],
+        4,
+    )
+    marks = {"tip": {"face": 0, "triangle": 1, "barycentric": [0.2, 0.3, 0.5]}}
+    cube = shading.recompute_normals(cube).replace(
+        corner={"uv": np.tile([[0, 0], [1, 0], [1, 1], [0, 1]], (6, 1)), "tangent": np.tile([1.0, 0, 0, 1], (24, 1))},
+        point={"outline_normal": mesh.vertex_normals(cube)},
+        whole={"landmarks": marks},
+    )
+    over, report = mesh.flip_faces(cube)
+    assert report == {"faces": 6}
+    np.testing.assert_allclose(mesh.vertex_normals(over), -mesh.vertex_normals(cube), atol=1e-6)
+    np.testing.assert_allclose(over.corner["normal"], shading.recompute_normals(over).corner["normal"], atol=1e-6)
+    np.testing.assert_allclose(over.point["outline_normal"], -cube.point["outline_normal"])
+    assert (over.corner["tangent"][:, 3] == -1).all()
+    # Every corner keeps the texture coordinates of its point.
+    uv = {(p, *c) for p, c in zip(cube.corner["point"].tolist(), cube.corner["uv"].tolist(), strict=True)}
+    assert uv == {(p, *c) for p, c in zip(over.corner["point"].tolist(), over.corner["uv"].tolist(), strict=True)}
+
+    def at(g: kata.Geometry) -> NDArray[Any]:
+        mark = g.whole["landmarks"]["tip"]
+        k = mark["triangle"]
+        corners = g.point["position"][g.corner["point"][[0, k + 1, k + 2]]]
+        return np.asarray(np.array(mark["barycentric"]) @ corners)
+
+    np.testing.assert_allclose(at(over), at(cube), atol=1e-6)
+    again, _ = mesh.flip_faces(over)
+    for level in ("point", "corner"):
+        for name, column in getattr(cube, level).items():
+            np.testing.assert_allclose(getattr(again, level)[name], column, atol=1e-6)
+
+
+def test_flip_faces_turns_a_named_piece_and_leaves_the_rest() -> None:
+    sheet = kata.Geometry.polygons([[x, y, 0] for y in range(2) for x in range(3)], [[0, 1, 4, 3], [1, 2, 5, 4]], 4)
+    sheet, _ = mesh.tag_region(shading.recompute_normals(sheet), "wrong", faces=[1])
+    out, report = mesh.flip_faces(sheet, faces="wrong")
+    assert report == {"faces": 1}
+    assert out.corner["point"].tolist() == [0, 1, 4, 3, 1, 4, 5, 2]
+    assert out.corner["normal"][:, 2].tolist() == [1] * 4 + [-1] * 4
+
+
+def test_flip_faces_turns_what_has_a_sign_at_points_of_turned_faces_only() -> None:
+    sheet = kata.Geometry.polygons([[x, y, 0] for y in range(2) for x in range(4)], [[0, 1, 5, 4], [2, 3, 7, 6]], 4)
+    up = np.tile(np.array([0, 0, 1], np.float32), (8, 1))
+    sheet = sheet.replace(point={"normal": up, "mean_curvature": np.ones(8, np.float32)})
+    out, _ = mesh.flip_faces(sheet, faces=[1])
+    turned = [1, 1, -1, -1] * 2
+    assert out.point["normal"][:, 2].tolist() == turned
+    assert out.point["mean_curvature"].tolist() == turned
+    # Points 1 and 5 are now shared with a face that did not turn, and have no side of their own.
+    joined = kata.Geometry.polygons(sheet.point["position"], [[0, 1, 5, 4], [1, 2, 6, 5]], 4)
+    out, _ = mesh.flip_faces(joined.replace(point={"normal": up}), faces=[1])
+    assert out.point["normal"][:, 2].tolist() == [1, 1, -1, 1, 1, 1, -1, 1]
+    with pytest.raises(ValueError, match="needs a geometry with faces"):
+        mesh.flip_faces(kata.Geometry(point={"id": np.arange(2, dtype=np.uint64), "position": np.zeros((2, 3))}))

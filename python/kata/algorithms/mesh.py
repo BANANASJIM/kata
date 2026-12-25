@@ -7,7 +7,7 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing
+from kata.core import packing, selection, transfer
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry
 from kata.kernels import native
@@ -65,14 +65,15 @@ def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], l
     )
 
 
-def _resolve_loop(geometry: Geometry, ids: ArrayLike, label: str) -> list[int]:
+def _resolve_loop(geometry: Geometry, given: str | ArrayLike, label: str) -> list[int]:
+    ids, _ = selection.chain_ids(geometry, given, label=label)
     wanted = packing.parse_uint64_ids(ids, name=label).tolist()
     return mesh_seam.resolve_point_loop(packing.rows_by_id(geometry.point["id"]), wanted, label)
 
 
 @register(id="weld")
 def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
-    """Merge points with equal positions into the first of them.
+    """Merge points with equal positions into the first of them, to close seams that only look closed.
 
     Returns the welded geometry and a report with `vertices` `[before, after]`, `differing` (point attributes
     whose merged rows differed from the kept row) and `degenerate_faces`. Corner attributes stay on corners;
@@ -119,6 +120,37 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     report = mesh_topology.flip_caps_report(geometry.point["id"], raw)
     corner = mesh_topology.remap_flipped_corners(geometry.corner, triangles, raw["faces"])
     return geometry.replace(corner=corner), report
+
+
+@register(id="flip_faces")
+def flip_faces(
+    geometry: Geometry, *, faces: str | Sequence[int] | NDArray[np.uint64] | None = None
+) -> tuple[Geometry, dict[str, Any]]:
+    """Turn faces over, so that they look the other way: reverse their winding and flip their normals.
+
+    For a part that `kata.render` says turns inward, or a piece that was made with its rows or sections the other way
+    round. `faces` are stable IDs or names of regions; without it every face turns. Shape, IDs, names, UVs and morphs
+    stay. A tangent keeps its direction and changes its handedness. The report has `faces`, how many turned.
+    See also: `mirror`, which turns faces as it reflects them, and `flip_caps`, which moves edges.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    >>> over, report = flip_faces(g)
+    >>> over.corner["point"].tolist(), report
+    ([0, 3, 2, 1], {'faces': 1})
+    """
+    if "size" not in geometry.face or not len(geometry.face["size"]):
+        message = "flip_faces needs a geometry with faces"
+        raise ValueError(message)
+    turned = np.ones(len(geometry.face["id"]), dtype=bool)
+    if faces is not None:
+        turned[:] = False
+        rows, _ = selection.lookup_ids(
+            geometry.face["id"], selection.face_ids(geometry, faces), name="faces", label="face", allow_empty=False
+        )
+        turned[rows] = True
+    changes = mesh_mirror.flip_tables(_tables(geometry), turned)
+    return geometry.replace(**changes), {"faces": int(turned.sum())}
 
 
 @register(id="sheets")
@@ -258,15 +290,20 @@ def ray_hits(
     region: str | None = None,
     all_hits: bool = False,
 ) -> dict[str, NDArray[Any]]:
-    """Intersections of rays `(origins, directions)` with a geometry's triangles (or one `face["region/<name>"]`).
+    """Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit.
 
-    Returned `face` indices refer to rows of `packing.triangles(geometry)`, not polygon `face` rows.
+    The result has a row per hit, the nearest of each ray or with `all_hits` every one: `ray`, the row of the ray,
+    `point`, the XYZ, `distance`, `normal`, and the place as `triangle`, a row of `packing.triangles(geometry)`, with
+    its `barycentric` weights. `packing.triangle_faces(geometry)[triangle]` is the polygon. A ray that misses has none.
+    See also: `skin.closest_points`, which names them alike, and `Picture.points_at`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> hit = ray_hits(g, [[0.2, 0.2, 1], [2, 2, 1]], [[0, 0, -1], [0, 0, -1]])
+    >>> hit["ray"].tolist(), hit["distance"].tolist(), hit["triangle"].tolist()
+    ([0], [1.0], [0])
     """
-    subset = (
-        None
-        if region is None
-        else mesh_queries.region_triangle_subset(geometry.face, packing.triangle_faces(geometry), region)
-    )
+    subset = None if region is None else selection.region_triangles(geometry, region)
     return native.ray_hits(
         geometry.point["position"],
         packing.triangles(geometry),
@@ -282,8 +319,8 @@ def seam_check(  # noqa: PLR0913
     a: Geometry,
     b: Geometry,
     *,
-    loop_a: ArrayLike | None = None,
-    loop_b: ArrayLike | None = None,
+    loop_a: str | ArrayLike | None = None,
+    loop_b: str | ArrayLike | None = None,
     tolerance_m: float = 1e-5,
     check_subd: bool = False,
     partial: bool = False,
@@ -293,7 +330,8 @@ def seam_check(  # noqa: PLR0913
 
     Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, aligns full closed loops by
     default (`partial=False`), or inspects shared partial boundary chains when `partial=True` (for example a
-    mirrored half-mesh with an open rim). Explicit loops are ordered stable point IDs, as `boundary_loops` returns.
+    mirrored half-mesh with an open rim). Explicit loops are names of lines, or ordered stable point IDs as
+    `boundary_loops` returns.
     Checks positions, normals, UVs, joint-name skin weights, simulated weld topology (including `expected_open_loops`
     when provided), and optional Catmull-Clark boundary agreement.
 
@@ -340,8 +378,8 @@ def seam_sync(  # noqa: PLR0913
     source: Geometry,
     target: Geometry,
     *,
-    source_loop: ArrayLike | None = None,
-    target_loop: ArrayLike | None = None,
+    source_loop: str | ArrayLike | None = None,
+    target_loop: str | ArrayLike | None = None,
     sync_position: bool = True,
     position_blend: float = 1.0,
     sync_normal: bool = True,
@@ -351,10 +389,10 @@ def seam_sync(  # noqa: PLR0913
     transition_rings: int = 1,
     max_distance_m: float = 0.02,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Non-destructively synchronize `target`'s open boundary seam to `source` without altering topology or IDs.
+    """Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes.
 
     Performs one-sided synchronization (leaving `source` untouched): automatically pairs the closest open boundary
-    loops (or uses explicit ordered stable point-ID loops `source_loop` / `target_loop`), supporting exact 1:1
+    loops (or uses `source_loop` / `target_loop`, each a named line or ordered stable point IDs), supporting exact 1:1
     vertex-count parity and integer subdivision parity (such as `30v <-> 120v`) evaluated along the smooth closed
     Catmull-Clark limit curve of `source`, including its `corner_sharpness` and creases. Optionally blends boundary
     positions (`position_blend`, updating `point["rest"]` consistently when present) and gives the seam the
@@ -523,7 +561,7 @@ def combine(
     order: Sequence[str] | None = None,
     **parts: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Combine two or more polygon geometries into one mesh with deterministic stable IDs and optional seam welding.
+    """Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck.
 
     Preserves polygon sizes (quads stay quads), per-corner UVs and normals across welded seams, `point["rest"]`,
     `point["morph/*"]`, unified `whole["joints"]`/`skin_joint`/`skin_weight`, `face["region/*"]`, unified
@@ -561,10 +599,13 @@ def combine(
 
 
 def _parse_seam_mask(
-    geometry: Geometry, seam: Sequence[int] | NDArray[np.uint64], keep_point: int
+    geometry: Geometry, seam: str | Sequence[int] | NDArray[np.uint64], keep_point: int | str
 ) -> NDArray[np.bool_]:
-    seam_ids = packing.parse_uint64_ids(seam, name="seam", allow_empty=False)
+    ids, _ = selection.chain_ids(geometry, seam, label="seam")
+    seam_ids = packing.parse_uint64_ids(ids, name="seam", allow_empty=False)
     mesh_extract.validate_seam_ids(seam_ids)
+    if isinstance(keep_point, str):
+        keep_point = selection.point_ids(geometry, keep_point, label="keep_point")[0]
     if isinstance(keep_point, bool | np.bool_) or not isinstance(keep_point, int | np.integer):
         message = f"keep_point must be a single non-negative integer point ID, got {keep_point!r}"
         raise TypeError(message)
@@ -576,10 +617,10 @@ def _parse_seam_mask(
 def extract_faces(
     geometry: Geometry,
     *,
-    faces: Sequence[int] | NDArray[np.uint64] | None = None,
+    faces: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
-    seam: Sequence[int] | NDArray[np.uint64] | None = None,
-    keep_point: int | None = None,
+    seam: str | Sequence[int] | NDArray[np.uint64] | None = None,
+    keep_point: int | str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Extract a face subset by stable face IDs, a named face region, or a closed seam loop and kept point.
 
@@ -604,10 +645,13 @@ def extract_faces(
         message = "give exactly one of faces, region, or seam+keep_point"
         raise ValueError(message)
     if faces is not None:
-        wanted = packing.parse_uint64_ids(faces, name="faces", allow_empty=False)
+        wanted = packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces", allow_empty=False)
         keep_face = mesh_extract.extract_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
     elif region is not None:
-        keep_face = mesh_extract.extract_mask_by_region(geometry.face, region)
+        keep_face = selection.region_face_mask(geometry, region)
+        if not keep_face.any():
+            message = f"region {region!r} selects no faces"
+            raise ValueError(message)
     elif seam is not None and keep_point is not None:
         keep_face = _parse_seam_mask(geometry, seam, keep_point)
     else:
@@ -617,21 +661,56 @@ def extract_faces(
     return Geometry(**out_tables), report
 
 
+def _line_pairs(geometry: Geometry, line: str | Sequence[int], *, closed: bool) -> NDArray[np.intp]:
+    ids, closed = selection.chain_ids(geometry, line, closed=closed, label="line")
+    rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="line", label="point", allow_empty=False)
+    if len(rows) < 2:  # noqa: PLR2004
+        message = "line needs two points or more, joined by edges"
+        raise ValueError(message)
+    return transfer.pairs_along(rows, closed=closed)
+
+
+def _chosen_faces(geometry: Geometry, faces: Any, points: Any, *, all_points: bool) -> NDArray[np.bool_]:
+    if faces is not None:
+        wanted = packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces", allow_empty=True)
+        return mesh_extract.tag_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
+    given = selection.point_ids(geometry, points, label="points")
+    wanted = packing.parse_uint64_ids(given, name="points", allow_empty=True)
+    return mesh_extract.tag_mask_by_points(_tables(geometry), wanted, all_points=all_points)
+
+
+def _inside(geometry: Geometry, border: str | Sequence[str], seeds: NDArray[np.bool_] | None) -> NDArray[np.bool_]:
+    pairs = selection.edge_ids(geometry, border, label="border")
+    rows, _ = selection.lookup_ids(geometry.point["id"], np.asarray(pairs, dtype=np.uint64).ravel(), name="border")
+    return mesh_extract.mask_inside_border(_tables(geometry), rows.reshape(-1, 2), seeds)
+
+
 @register(id="tag_region")
 def tag_region(  # noqa: PLR0913
     geometry: Geometry,
     name: str,
     *,
-    faces: Sequence[int] | NDArray[np.uint64] | None = None,
-    points: Sequence[int] | NDArray[np.uint64] | None = None,
+    line: str | Sequence[int] | None = None,
+    closed: bool = False,
+    border: str | Sequence[str] | None = None,
+    faces: str | Sequence[int] | NDArray[np.uint64] | None = None,
+    points: str | Sequence[int] | NDArray[np.uint64] | None = None,
     all_points: bool = False,
     replace: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Write boolean `face["region/<name>"]` from stable `face["id"]` or faces touching stable `point["id"]`.
+    """Name a line of edges or a group of faces, so that later steps can take the name for point, edge or face IDs.
 
-    Give exactly one of `faces` or `points`. When tagging by `points`, `all_points=False` (default) tags any face
-    touching at least one selected point, while `all_points=True` requires every vertex of the face to be selected.
-    Set `replace=False` to union into an existing `face["region/<name>"]` mask instead of overwriting it.
+    What others call a vertex group, a selection set or an edge set.
+
+    - `line`: stable point IDs in order, such as `point_ids` from `topology.trace_loop`, or of one from
+      `mesh.boundary_loops`, each joined to the next by an edge, and the last to the first when `closed`. It is written
+      to `edge["region/<name>"]`.
+    - `border`: lines, by name, that together close off some faces, such as the rims of an ear or of a panel. The faces
+      on the smaller side are written to `face["region/<name>"]`, or those on the side of `points` or `faces`.
+    - `faces`, or the faces that touch `points` (with `all_points`, that have only such points), written there too.
+
+    Names stay through edits, pulls, subdivision and mirroring: an edge that is cut leaves the name on both halves. A
+    name takes any text, and `.L` and `.R` at its end mark the sides. `replace=False` adds to what the name has.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -643,23 +722,29 @@ def tag_region(  # noqa: PLR0913
     >>> tagged, report = tag_region(g, "left", faces=[10])
     >>> tagged.face["region/left"].tolist(), report
     ([True, False], {'region': 'left', 'faces': 1})
+    >>> named, report = tag_region(g, "fold", line=[1, 2])
+    >>> report
+    {'region': 'fold', 'edges': 1}
     """
-    region_name = mesh_extract.validate_region_name(name)
-    if (faces is None) == (points is None):
-        message = "give exactly one of faces or points"
+    region_name = selection.check_name(name, "region")
+    given = [key for key, value in (("line", line), ("faces", faces), ("points", points)) if value is not None]
+    if len(given) > 1 or (border is not None and line is not None) or (border is None and not given):
+        message = (
+            "give exactly one of line, faces, points or border; a border also takes faces or points to say its side"
+        )
         raise ValueError(message)
     if all_points and points is None:
         message = "all_points is only valid when tagging by points"
         raise ValueError(message)
-    if faces is not None:
-        wanted = packing.parse_uint64_ids(faces, name="faces", allow_empty=True)
-        selected = mesh_extract.tag_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
-    elif points is not None:
-        wanted = packing.parse_uint64_ids(points, name="points", allow_empty=True)
-        selected = mesh_extract.tag_mask_by_points(_tables(geometry), wanted, all_points=all_points)
+    if line is not None:
+        pairs = _line_pairs(geometry, line, closed=closed)
+        named = transfer.name_line(geometry, region_name, pairs, add=not replace)
+        return named, {"region": region_name, "edges": int(named.edge[f"region/{region_name}"].sum())}
+    if border is None:
+        selected = _chosen_faces(geometry, faces, points, all_points=all_points)
     else:
-        message = "give exactly one of faces or points"
-        raise ValueError(message)
+        seeds = _chosen_faces(geometry, faces, points, all_points=all_points) if given else None
+        selected = _inside(geometry, border, seeds)
     key = f"region/{region_name}"
     mask = np.asarray(geometry.face[key], dtype=bool) | selected if not replace and key in geometry.face else selected
     return geometry.replace(face={key: mask}), {"region": region_name, "faces": int(mask.sum())}

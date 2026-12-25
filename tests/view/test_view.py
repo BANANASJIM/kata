@@ -1841,3 +1841,97 @@ def test_shape_normals_keep_hard_edges_and_cross_uv_and_part_seams() -> None:
     drawn = _color({"face": whole}, shader="clay")
     np.testing.assert_array_equal(_color({"face": whole.replace(corner={"uv": uv})}, shader="clay"), drawn)
     assert np.quantile(np.abs(_color(parts, shader="clay") - drawn), 0.995) <= 1
+
+
+def test_morphs_move_every_part_that_has_them() -> None:
+    camera = kata.orbit_camera([0, 0, 0], height_m=4.0)
+    lift = {"morph/up": np.tile([0.0, 1.0, 0.0], (4, 1)), "morph/tip": np.tile([0.0, 0.0, 1.0], (4, 1))}
+    parts = {
+        "skin": _quad((-1, 0), ids=(10, 100)).replace(point=lift),
+        "tooth": _quad((0, 0), ids=(20, 200)).replace(point={"morph/up": lift["morph/up"] / 2}),
+        "nail": _quad((1, 0), ids=(30, 300)),
+    }
+    size = (128, 128)
+    moved = {
+        "skin": parts["skin"].replace(point={"position": parts["skin"].point["position"] + [0, 1, 0]}),
+        "tooth": parts["tooth"].replace(point={"position": parts["tooth"].point["position"] + [0, 0.5, 0]}),
+        "nail": parts["nail"],
+    }
+    drawn = kata.render(parts, camera, look={"morphs": {"up": 1.0}}, size=size)
+    np.testing.assert_array_equal(
+        drawn.images["color"].pixels, kata.render(moved, camera, size=size).images["color"].pixels
+    )
+    assert drawn.report.value["warnings"] == ()
+    assert drawn.look.value["morphs"] == {"up": 1.0}
+    half = kata.render(parts, camera, look={"morphs": {"up": 0.5, "tip": -1}}, size=size)
+    np.testing.assert_allclose(
+        half.shown["skin"].point["position"] - parts["skin"].point["position"], [[0, 0.5, -1]] * 4
+    )
+    np.testing.assert_allclose(
+        half.shown["tooth"].point["position"] - parts["tooth"].point["position"], [[0, 0.25, 0]] * 4
+    )
+    hit = drawn.pick(32, 32)
+    assert hit is not None
+    assert hit["slot"] == "skin"
+    rest = kata.render(parts, camera, size=size)
+    assert rest.pick(32, 32) is None
+    np.testing.assert_array_equal(
+        kata.render(parts, camera, look={"morphs": {"up": 0.0}}, size=size).images["color"].pixels,
+        rest.images["color"].pixels,
+    )
+
+
+def test_a_morph_turns_stored_normals_and_the_lines_of_a_cage() -> None:
+    lean = np.array([[0, 0, 0], [0, 0, 1], [0, 0, 1], [0, 0, 0]], dtype=np.float32)
+    flat = shading.recompute_normals(_quad()).replace(point={"morph/lean": lean})
+    leant = shading.recompute_normals(flat.replace(point={"position": flat.point["position"] + lean}))
+    look = {"normals": "stored", "shader": "flat"}
+    a = _color({"p": flat}, **look, morphs={"lean": 1.0})
+    np.testing.assert_allclose(a, _color({"p": leant}, **look), atol=1)
+    creased = flat.replace(edge={"point": [[0, 1]], "crease": [2.0]})
+    pictures = [
+        kata.render({"p": part}, [0, 0], look={"cage": "p"} | extra, size=(96, 96)).images["color"].pixels
+        for part, extra in (
+            (creased, {"morphs": {"lean": 1.0}}),
+            (creased.replace(point={"position": leant.point["position"]}), {}),
+        )
+    ]
+    np.testing.assert_array_equal(pictures[0], pictures[1])
+
+
+def test_a_morph_that_no_part_has_is_named_with_near_ones() -> None:
+    part = _quad().replace(point={"morph/mouth.aa": np.ones((4, 3))})
+    told = kata.render({"p": part}, look={"morphs": {"mouth.ab": 1.0}}, size=(16, 16)).report.value["warnings"]
+    assert told == ("look['morphs'] 'mouth.ab': no part has this morph, so nothing moves; did you mean 'mouth.aa'?",)
+    told = kata.render({"p": part}, look={"morphs": {"morph/mouth.aa": 1}}, size=(16, 16)).report.value["warnings"]
+    assert "did you mean 'mouth.aa'?" in told[0]
+    for wrong in (["mouth.aa"], "mouth.aa", {"mouth.aa": None}):
+        with pytest.raises(ValueError, match="maps names to weights"):
+            kata.render({"p": part}, look={"morphs": wrong}, size=(16, 16))
+    with pytest.raises(ValueError, match="finite weight"):
+        kata.render({"p": part}, look={"morphs": {"mouth.aa": float("nan")}}, size=(16, 16))
+
+
+def test_a_closed_part_that_turns_inward_is_named_whatever_its_normals_say() -> None:
+    def turned(geometry: kata.Geometry) -> kata.Geometry:
+        corners = geometry.corner["point"].reshape(len(geometry.face["size"]), -1)[:, ::-1]
+        shaded: kata.Geometry = shading.recompute_normals(
+            kata.Geometry.polygons(geometry.point["position"], corners, corners.shape[1])
+        )
+        return shaded
+
+    def told(geometry: kata.Geometry, shader: str = "hybrid") -> list[str]:
+        warnings = kata.render({"box": geometry}, look={"shader": shader}, size=(16, 16)).report.value["warnings"]
+        return [line for line in warnings if "turn inward" in line]
+
+    box = shading.recompute_normals(_box())
+    inside = turned(box)
+    assert [line.split(":")[0] for line in told(inside)] == ["box"]
+    assert told(inside, shader="clay")
+    assert told(box) == []
+    # Open, it has no inside to tell.
+    opened, _ = mesh.extract_faces(inside, faces=inside.face["id"][1:])
+    assert told(opened) == []
+    tunnel, _ = mesh.extract_faces(inside, faces=[f for f in inside.face["id"].tolist() if f not in {0, 1}])
+    assert told(tunnel) == []
+    assert told(mesh.flip_faces(inside)[0]) == []

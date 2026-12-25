@@ -3,6 +3,7 @@ use kata_model::element_id;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::floor::{Floor, floor};
 use super::plan::{Edge, Plan, sides};
 
 fn oriented(plan: &Plan<'_>, face: usize, edge: Edge) -> Result<[u32; 4], String> {
@@ -130,7 +131,34 @@ pub fn chain(vertices: &[u32], closed: bool) -> Result<Vec<Edge>, String> {
     Ok(sides(vertices).take(vertices.len() - usize::from(!closed)).collect())
 }
 
-pub fn roll(plan: &mut Plan<'_>, vertices: &[u32], offsets: &[Vec<[f32; 3]>]) -> Result<(), String> {
+/// Quads across the last ring, wound with the faces around it. Attributes run in from the opening as positions do.
+fn lay_floor(plan: &mut Plan<'_>, opening: &[u32], ring: &[u32], patches: &[(usize, bool)]) -> Result<(), String> {
+    let at: Vec<_> = ring.iter().map(|&i| Vec3::from(plan.positions[i as usize])).collect();
+    let Floor { quads, weights, folded } = floor(&at)?;
+    let ids = plan.stable(ring);
+    let mut rows = ring.to_vec();
+    let mut nearest: Vec<usize> = (0..ring.len()).collect();
+    for (k, shares) in weights.iter().enumerate() {
+        let p: Vec3 = shares.iter().zip(&at).map(|(w, p)| *p * *w).sum();
+        let id = element_id(&[&[plan.step], ids.as_slice(), &[k as u64]].concat());
+        let sources = opening.iter().copied().zip(shares.iter().copied()).collect();
+        rows.push(plan.fresh_point(sources, id, p.to_array()));
+        nearest.push((0..ring.len()).fold(0, |best, i| if shares[i] > shares[best] { i } else { best }));
+    }
+    let mut laid = Vec::new();
+    for quad in quads {
+        let (patch, reverse) = patches[nearest[quad[0]]];
+        let mut face = quad.map(|i| rows[i]).to_vec();
+        if reverse {
+            face.reverse();
+        }
+        laid.push(plan.add_id(face, &[patch]));
+    }
+    plan.details["folded_face_ids"] = json!(folded.iter().map(|&i| laid[i]).collect::<Vec<_>>());
+    Ok(())
+}
+
+pub fn roll(plan: &mut Plan<'_>, vertices: &[u32], offsets: &[Vec<[f32; 3]>], close: bool) -> Result<(), String> {
     let edges = chain(vertices, true)?;
     let mut patches = Vec::new();
     for &edge in &edges {
@@ -141,8 +169,8 @@ pub fn roll(plan: &mut Plan<'_>, vertices: &[u32], offsets: &[Vec<[f32; 3]>]) ->
             .any(|e| plan.key(e) == plan.key(edge) && plan.ids[e[0] as usize] == plan.ids[edge[0] as usize]);
         patches.push((i, reverse));
     }
-    if offsets.is_empty() {
-        return Err("supply one or more offset rows".into());
+    if offsets.is_empty() && !close {
+        return Err("supply one or more rows, or close the opening".into());
     }
     let mut rows = vec![vertices.to_vec()];
     for (r, offset) in offsets.iter().enumerate() {
@@ -154,11 +182,8 @@ pub fn roll(plan: &mut Plan<'_>, vertices: &[u32], offsets: &[Vec<[f32; 3]>]) ->
             .enumerate()
             .map(|(k, &i)| {
                 let p = Vec3::from(plan.positions[i as usize]) + Vec3::from(offset[k % offset.len()]);
-                plan.point(
-                    vec![(i, 1.)],
-                    element_id(&[plan.step, plan.ids[i as usize], r as u64]),
-                    p.to_array(),
-                )
+                let id = element_id(&[plan.step, plan.ids[i as usize], r as u64]);
+                plan.fresh_point(vec![(i, 1.)], id, p.to_array())
             })
             .collect();
         let prev = &rows[r];
@@ -171,6 +196,9 @@ pub fn roll(plan: &mut Plan<'_>, vertices: &[u32], offsets: &[Vec<[f32; 3]>]) ->
             plan.add(q, &[i]);
         }
         rows.push(next);
+    }
+    if close {
+        lay_floor(plan, vertices, &rows[offsets.len()], &patches)?;
     }
     plan.details["rows"] = json!(rows.iter().map(|r| plan.stable(r)).collect::<Vec<_>>());
     Ok(())

@@ -28,6 +28,9 @@ pub struct Plan<'a> {
     pub step: u64,
     pub details: Value,
     pub region: Option<String>,
+    /// Old edges that new ones come from, where the sources of their points do not say it.
+    pub edge_origins: BTreeMap<Key, BTreeSet<Key>>,
+    fresh: BTreeSet<u64>,
     removed: BTreeSet<usize>,
     added: Vec<(Vec<u32>, Vec<u32>)>,
     pub(super) rows: Vec<Vec<(u32, f32)>>,
@@ -49,6 +52,8 @@ impl<'a> Plan<'a> {
             rows: (0..).take(old.positions.len()).map(|i| vec![(i, 1.)]).collect(),
             details: json!({}),
             region: None,
+            edge_origins: BTreeMap::new(),
+            fresh: BTreeSet::new(),
         };
         for (i, poly) in plan.faces.iter().enumerate() {
             for edge in sides(&poly.corners) {
@@ -81,6 +86,12 @@ impl<'a> Plan<'a> {
         self.ids.push(id);
         self.rows.push(weights);
         i
+    }
+
+    /// A point whose edges are new, so that they take no crease, seam or name from the edges beside them.
+    pub fn fresh_point(&mut self, weights: Vec<(u32, f32)>, id: u64, p: [f32; 3]) -> u32 {
+        self.fresh.insert(id);
+        self.point(weights, id, p)
     }
 
     pub fn blend(&mut self, weights: &[(u32, f32)], id: u64) -> u32 {
@@ -387,11 +398,11 @@ impl<'a> Plan<'a> {
         );
         let point_origins = rows
             .iter()
-            .map(|r| {
-                r.iter()
-                    .filter(|(_, w)| *w != 0.)
-                    .map(|&(i, _)| self.ids[i as usize])
-                    .collect()
+            .zip(&cage.point_ids)
+            .map(|(row, &id)| {
+                let sources = row.iter().filter(|(_, w)| *w != 0. && !self.fresh.contains(&id));
+                let ids: Vec<_> = sources.map(|&(i, _)| self.ids[i as usize]).collect();
+                if ids.is_empty() { vec![id] } else { ids }
             })
             .collect();
         Ok((
@@ -399,6 +410,7 @@ impl<'a> Plan<'a> {
                 cage,
                 point_sources: Sources::new(rows),
                 point_origins,
+                edge_origins: self.edge_origins.into_iter().collect(),
                 corner_sources: Sources::new(corners),
                 face_parents: parents,
                 new_region: self.region.map(|name| (name, first)),

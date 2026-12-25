@@ -19,11 +19,13 @@ type Mixes = Mapping[str, Mapping[str, float]]
 
 @register(id="expression_bind")
 def expression_bind(geometry: Geometry, *, iterations: int, controls: Profile) -> tuple[Geometry, dict[str, Any]]:
-    """Bake named controls from basis morphs, landmark curves, regions and point offsets.
+    """Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`.
+
+    To keep a shape you already have as a morph, use `shape.morph`.
 
     >>> from kata import Geometry
-    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
-    >>> face, report = expression_bind(g,iterations=1,controls={"lift":{"offsets":[[0,0,1]]*3}})
+    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2]).replace(point={"morph/up": [[0,0,1]]*3})
+    >>> face, report = expression_bind(g,iterations=1,controls={"lift":{"basis":{"up":0.5}}})
     >>> "morph/expression.lift" in face.point
     True
     """
@@ -75,7 +77,9 @@ def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
 def expression_mix(
     expressions: Data | None = None, *, binds: Profile | None = None, mixes: Mixes | None = None
 ) -> tuple[Data, dict[str, Any]]:
-    """Replace named poses with binds, then expand weighted recipes in dependency order.
+    """Name expressions, such as happy or angry, and mix them from morphs, joint turns and other expressions.
+
+    Replace named poses with binds, then expand weighted recipes in dependency order.
     Binds contain morphs (slot, morph, weight) and optional joints (axis, degrees).
     The `slot` identifies the geometry targeted by the expression, matching `rig_pose` morphs.
     Joint contributions add as rotation vectors.

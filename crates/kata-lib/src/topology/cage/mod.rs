@@ -5,6 +5,7 @@
 )]
 mod bevel;
 mod bridge;
+mod floor;
 pub mod guide;
 mod inset;
 mod inspect;
@@ -66,6 +67,7 @@ pub struct Stencil {
     cage: Cage,
     point_sources: Sources,
     point_origins: Vec<Vec<u64>>,
+    edge_origins: Vec<(plan::Key, BTreeSet<plan::Key>)>,
     corner_sources: Sources,
     face_parents: Vec<Vec<u32>>,
     new_region: Option<(String, usize)>,
@@ -169,9 +171,10 @@ impl Cage {
                 vertices,
                 offsets,
                 region,
+                close,
             } => {
                 p.region = region;
-                strip::roll(&mut p, &vertices, &offsets)?;
+                strip::roll(&mut p, &vertices, &offsets, close)?;
             }
             Action::PatchReplace {
                 polygons,
@@ -251,6 +254,7 @@ enum Action {
         vertices: Vec<u32>,
         offsets: Vec<Vec<[f32; 3]>>,
         region: Option<String>,
+        close: bool,
     },
     PatchReplace {
         polygons: Vec<usize>,

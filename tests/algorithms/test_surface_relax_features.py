@@ -657,7 +657,7 @@ def test_feature_lock_validation() -> None:
         deform.surface_relax(grid, plane, feature_edges=[[300, 301, 302]])
     with pytest.raises(ValueError, match=r"\(E, 2\)"):
         deform.surface_relax(grid, plane, feature_edges=np.array([300, 301], dtype=np.uint64))
-    with pytest.raises(TypeError, match="feature_edges"):
+    with pytest.raises(ValueError, match="no edge region '300,301'"):
         deform.surface_relax(grid, plane, feature_edges="300,301")
     with pytest.raises(TypeError, match="preserve_creases"):
         deform.surface_relax(grid, plane, preserve_creases="yes")

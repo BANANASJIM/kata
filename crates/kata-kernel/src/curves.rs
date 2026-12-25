@@ -15,7 +15,6 @@ pub struct Target {
     pub basis: BTreeMap<String, f32>,
     pub curves: BTreeMap<String, Curve>,
     pub regions: BTreeMap<String, Transform>,
-    pub offsets: Vec<[f32; 3]>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -283,12 +282,6 @@ impl Graph {
                 *d = (Vec3::from(*d) + Vec3::from(transform.shift) + (at(v) - center) * Vec3::from(transform.scale))
                     .to_array();
             }
-        }
-        if !target.offsets.is_empty() && target.offsets.len() != shifts.len() {
-            return Err(FieldError(format!("give {} vertex offsets", shifts.len())));
-        }
-        for (d, &v) in shifts.iter_mut().zip(&target.offsets) {
-            *d = (Vec3::from(*d) + Vec3::from(v)).to_array();
         }
         for (d, &v) in shifts.iter_mut().zip(&basis) {
             *d = (Vec3::from(*d) + Vec3::from(v)).to_array();

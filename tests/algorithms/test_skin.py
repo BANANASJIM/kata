@@ -824,7 +824,7 @@ def test_smooth_weights_locks_boundary_enforces_limit_and_replays_cold(tmp_path:
         skin.smooth_weights(g, s, ids=[4], region="mid")
     with pytest.raises(ValueError, match="Unknown point IDs"):
         skin.smooth_weights(g, s, ids=[999])
-    with pytest.raises(ValueError, match="Unknown face region"):
+    with pytest.raises(ValueError, match="no region"):
         skin.smooth_weights(g, s, region="missing")
     with pytest.raises(ValueError, match="different joint palette"):
         skin.smooth_weights(g.replace(whole={"joints": ("stale",)}), s)

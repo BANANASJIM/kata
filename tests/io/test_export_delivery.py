@@ -627,7 +627,7 @@ def _expressions(tmp_path: Path, *morphs: str, **more: Value) -> tuple[dict[str,
 
 
 def test_the_report_names_morphs_that_nothing_drives(tmp_path: Path) -> None:
-    found, report = _expressions(tmp_path, "blink", "eye.blink.L", "eye.blink_arc.L", "response.lift", "happy")
+    found, report = _expressions(tmp_path, "blink", "eye.blink.L", "eye.blink_arc.L", "expression.lift", "happy")
     # One eye is no blink, and internal morphs are driven by the rig.
     assert found == {"eye.blink.L": {"eye.blink.L": 1.0}, "happy": {"happy": 1.0}}
     assert any("eye.blink is left out, as only eye.blink.L was made" in line for line in report["defaults"])

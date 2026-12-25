@@ -866,12 +866,13 @@ def surface_shell(
     *,
     thickness_m: float,
     scale: str | None = None,
-    rim: Sequence[tuple[int, int]] | None = None,
+    rim: str | Sequence[str | tuple[int, int]] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions.
 
     Optional `scale` names a positive scalar point attribute multiplying `thickness_m`. Optional `rim`
-    lists undirected boundary edge pairs of stable point IDs to close (omit to close all boundary edges).
+    names the lines, or lists the pairs of stable point IDs, of the boundary edges to close (omit to close all). Named
+    lines stay on the outer sheet, which keeps its IDs.
     Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
     See also: `garment.garment_shell`, `surface.surface_offset`, `shape.offset`.
 
@@ -881,8 +882,12 @@ def surface_shell(
     >>> int(shell.face["region/rim"].sum()), report["limit"]["level"]
     (4, 1)
     """
-    mesh, report = native.surface_shell(packing.from_geometry(cage), thickness_m, scale=scale, rim=rim)
-    return packing.to_geometry(mesh, cage.whole), report
+    pairs = None if rim is None else selection.edge_ids(cage, rim, label="rim")
+    mesh, report = native.surface_shell(packing.from_geometry(cage), thickness_m, scale=scale, rim=pairs)
+    shell = packing.to_geometry(mesh, cage.whole)
+    lines = [name for name in shell.edge if name.startswith(selection.REGION_PREFIX)]
+    outer = np.isin(shell.point["id"], cage.point["id"])[shell.edge["point"]].all(axis=1) if lines else None
+    return shell.replace(edge={name: shell.edge[name] & outer for name in lines}), report
 
 
 @register(id="clearance")
@@ -892,12 +897,13 @@ def clearance(
     *,
     clearance_m: float | ArrayLike,
     region: str | None = None,
-    ids: Sequence[int] | None = None,
+    ids: str | Sequence[int] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`.
 
     Already-clear points stay bit-for-bit untouched. `clearance_m` may be a scalar or per-point array.
-    Optional `ids` restricts the push to a subset of stable point IDs. Transports normals and morphs.
+    Optional `ids` restricts the push to some points, by stable ID or the name of a line or landmark. Transports normals
+    and morphs.
     See also: `deform.resolve_clearance`, `deform.surface_conform`, `surface.surface_settle`.
 
     >>> from kata import Geometry
@@ -923,7 +929,7 @@ def clearance(
     if ids is not None:
         by_id = packing.rows_by_id(point_ids)
         selected = np.zeros(point_count, dtype=bool)
-        for pid in ids:
+        for pid in selection.point_ids(geometry, ids):
             found = by_id.get(int(pid))
             if found is None:
                 message = f"unknown point ID {pid}"

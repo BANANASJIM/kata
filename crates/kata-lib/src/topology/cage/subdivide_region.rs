@@ -1141,6 +1141,7 @@ fn build_stencil(cage: &Cage, orig_plan: &Plan<'_>, work: WorkCage) -> Result<St
         },
         point_sources: Sources::new(work.point_rows),
         point_origins,
+        edge_origins: Vec::new(),
         corner_sources: Sources::new(corner_rows),
         face_parents,
         new_region: None,
