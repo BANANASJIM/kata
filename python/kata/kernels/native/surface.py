@@ -61,8 +61,16 @@ def curve_bind_fit(cage: Mesh, spec: Mapping[str, Any]) -> tuple[Mesh, dict[str,
 
 curve_fit = _kata.kernel_curve_fit
 curve_sample = _kata.kernel_curve_sample
+joined_borders = _kata.kernel_joined_borders
+round_facets = _kata.kernel_round_facets
 surface_basis = _kata.kernel_surface_basis
 surface_relief = _kata.kernel_surface_relief
+
+
+def curve_trace(
+    mesh: Mesh, spec: Mapping[str, Any]
+) -> tuple[dict[str, Any], NDArray[np.float32], NDArray[np.float32], bool, dict[str, Any]]:
+    return _kata.kernel_curve_trace(_part(mesh), spec)
 
 
 def surface_section(mesh: Mesh, plane: Mapping[str, Any]) -> dict[str, Any]:

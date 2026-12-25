@@ -535,8 +535,19 @@ def kernel_layer_transfer(
     geometry: Part, driver: Part, keep_skin: bool, anchors: Sequence[Mapping[str, Any]] | None, region: str | None
 ) -> Part: ...
 def kernel_curve_fit(
-    points: ArrayLike, controls: Sequence[str], closed: bool, tangents: ArrayLike | None
+    points: ArrayLike,
+    controls: Sequence[str] | str,
+    closed: bool,
+    tangents: ArrayLike | None,
+    tolerance_m: float | None,
 ) -> dict[str, Any]: ...
+def kernel_curve_trace(
+    mesh: Part, spec: Mapping[str, Any]
+) -> tuple[dict[str, Any], NDArray[np.float32], NDArray[np.float32], bool, dict[str, Any]]: ...
+def kernel_joined_borders(positions: ArrayLike, faces: ArrayLike) -> NDArray[np.uint32]: ...
+def kernel_round_facets(
+    positions: ArrayLike, triangles: ArrayLike, normals: ArrayLike
+) -> tuple[NDArray[np.float32], NDArray[np.uint32]]: ...
 def kernel_curve_sample(
     curve: Mapping[str, Any],
     tolerance_m: float | None,
