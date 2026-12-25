@@ -41,6 +41,8 @@ const ON_PLANE: f64 = 0.1;
 const PAST: f64 = 0.5;
 /// Stretches between places where a slid line is compared with the picked one.
 const LOOKS: usize = 20;
+/// One part in this many of the line has to have a border beside it to be worth a word.
+const BESIDE: usize = 5;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -261,7 +263,10 @@ pub fn trace(mesh: &Mesh, spec: &Spec) -> Result<Traced, String> {
     }
     if let (Some(follow), Some(slid)) = (spec.follow, &slid) {
         report.warn_lost(follow, &slid.found);
-        report.warn_past(follow, &slid.past);
+        // A border across the end of the line, where the surface stops, is not a gap beside it.
+        if slid.past.len() * BESIDE > LOOKS {
+            report.warn_past(follow, &slid.past);
+        }
     }
     Ok(Traced {
         curve,

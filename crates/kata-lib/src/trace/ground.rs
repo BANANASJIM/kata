@@ -1,5 +1,8 @@
 //! The surface a line is laid on.
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    f64::consts::TAU,
+};
 
 use glam::{DVec3, Vec3};
 use kata_model::Mesh;
@@ -15,6 +18,8 @@ const TURNED: f64 = 0.25;
 const SIDEWAYS: f64 = 0.5;
 /// Times a place goes back and forth between the mirror plane and the surface.
 const LANDINGS: usize = 8;
+/// Turn below which a face on the same edge is the back of this one.
+const DOUBLED: f64 = 1e-3;
 /// Part of the way to the middle of its face by which the start of a cross section moves.
 const INWARDS: f64 = 1e-3;
 
@@ -31,8 +36,8 @@ pub(super) struct Ground {
     pub(super) projector: Projector,
     pub(super) positions: Vec<DVec3>,
     pub(super) faces: Vec<[u32; 3]>,
-    /// The faces of each edge that has two. Any other edge ends a cross section.
-    pub(super) beside: HashMap<(u32, u32), [usize; 2]>,
+    /// The faces of each edge. An edge of one face ends a cross section.
+    pub(super) beside: HashMap<(u32, u32), Vec<usize>>,
     /// The line stays in the mirror plane.
     pub(super) flat: bool,
 }
@@ -51,10 +56,7 @@ impl Ground {
             projector: Projector::from_triangles(&mesh.positions, faces.clone(), None)?,
             positions: mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect(),
             faces,
-            beside: around
-                .into_iter()
-                .filter_map(|(edge, f)| Some((edge, <[usize; 2]>::try_from(f).ok()?)))
-                .collect(),
+            beside: around,
             flat,
         })
     }
@@ -129,6 +131,8 @@ impl Ground {
                 crossing(edge.0, edge.1).map(|p| (edge, p))
             })
         };
+        // A quarter turn about this from the way the cut runs points out of the surface.
+        let axis = side.cross(place.normal);
         let mut row = vec![(0., place.point)];
         let start = self.projector.closest(single(place.point)).anchor.face as usize;
         let mut face = start;
@@ -140,12 +144,23 @@ impl Ground {
             if s >= length {
                 break;
             }
-            let Some(&[a, b]) = self.beside.get(&edge) else { break };
-            face = if a == face { b } else { a };
-            if face == start {
+            let way = (point - last).normalize_or_zero();
+            let out = axis.cross(way);
+            // Where several faces meet, the outermost goes on: hidden ones that close a part lie behind it.
+            let bend = |to: DVec3| {
+                let angle = (to - point).dot(out).atan2(-(to - point).dot(way));
+                if angle > DOUBLED { angle } else { angle + TAU }
+            };
+            let next = self.beside[&edge]
+                .iter()
+                .filter(|&&f| f != face)
+                .filter_map(|&f| Some((f, exits(f).find(|&(e, _)| e != edge)?)))
+                .min_by(|a, b| bend(a.1.1).total_cmp(&bend(b.1.1)));
+            let Some((f, to)) = next.filter(|n| n.0 != start) else {
                 break;
-            }
-            exit = exits(face).find(|&(e, _)| e != edge);
+            };
+            face = f;
+            exit = Some(to);
         }
         row
     }

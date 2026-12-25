@@ -232,14 +232,17 @@ def test_a_loop_on_one_side_is_mirrored_whole() -> None:
     assert traced["warnings"] == []
 
 
-def _parts(gap: float, right: Callable[[float], float]) -> Geometry:
-    """Two sheets that meet in a V at x = 0, the right one `gap` away."""
+def _parts(gap: float, right: Callable[[float], float], *, lid: bool = False) -> Geometry:
+    """Two sheets that meet in a V at x = 0, the right one `gap` away. A `lid` closes the left one from below."""
     rows = [i * 0.002 for i in range(21)]
     left = surface.subd_cage([[[x - 0.04, y - 0.02, 0.9 * (0.04 - x)] for x in rows] for y in rows])
     other = surface.subd_cage([[[x + gap, y - 0.02, right(x)] for x in rows] for y in rows])
     corners = [np.asarray(part.corner["point"], dtype=np.int64) for part in (left, other)]
-    points = np.concatenate((left.point["position"], other.point["position"]))
-    return Geometry.polygons(points, np.concatenate((corners[0], corners[1] + len(left.point["id"]))), 4)
+    points = np.concatenate((left.point["position"], other.point["position"], [[-0.04, 0, -0.01]]))
+    faces = np.concatenate((corners[0], corners[1] + len(left.point["id"]))).reshape(-1, 4).tolist()
+    if lid:
+        faces += [[k * 21 + 20, len(points) - 1, len(points) - 1, k * 21 + 41] for k in range(20)]
+    return Geometry.polygons(points, faces, 4)
 
 
 def test_parts_that_nearly_touch_are_one_surface() -> None:
@@ -255,6 +258,19 @@ def test_parts_that_nearly_touch_are_one_surface() -> None:
     assert report["joined"] == 21
 
 
+def test_a_hidden_face_that_closes_a_part_does_not_end_the_groove() -> None:
+    closed = _parts(5e-6, lambda x: 0.9 * x, lid=True)
+    smooth, report = surface.round_facets(closed)
+    assert report["joined"] == 21
+    for reference in (closed, smooth):
+        for beside in (-0.002, 0.003):
+            picks = [[beside, y, 0.9 * abs(beside)] for y in (-0.018, 0, 0.018)]
+            traced = surface.curve_trace(reference, picks, "seam", follow="groove")
+            assert np.abs(_points(traced, "seam")[:, 0]).max() < 2e-4
+            assert traced["picks"][1]["across_deg"] < -80
+            assert traced["warnings"] == []
+
+
 def test_a_narrow_opening_in_one_part_stays_open() -> None:
     points = [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [2, 1, 0], [0, -1, 0], [2, -1, 0], [1, 5e-5, 0]]
     faces = [[0, 7, 3], [7, 2, 4], [7, 4, 3], [0, 5, 1], [1, 5, 6], [1, 6, 2]]
@@ -267,6 +283,18 @@ def test_a_gap_nearer_than_the_groove_found_is_named() -> None:
     traced = surface.curve_trace(parts, picks, "seam", follow="groove", reach_m=0.005)
     assert np.abs(_points(traced, "seam")[:, 0] - 0.005).max() < 5e-4
     assert any("the surface ends nearer to points 0, 1, 2 than the groove" in text for text in traced["warnings"])
+
+
+def test_a_groove_that_runs_out_at_the_end_of_the_surface_has_no_gap_beside_it() -> None:
+    # The surface ends in a slanted border across the groove.
+    rows = [i * 0.002 for i in range(21)]
+    slanted = surface.subd_cage(
+        [[[x - 0.02, y + 0.5 * x, 0.5 * abs(x - 0.024)] for x in rows] for y in (k * 0.002 for k in range(26))]
+    )
+    picks = [[0.001, 0.0115, 0], [0.001, 0.035, 0], [0.001, 0.06, 0]]
+    traced = surface.curve_trace(slanted, [[x, y, 0.5 * 0.003] for x, y, _ in picks], "run", follow="groove")
+    assert np.abs(_points(traced, "run")[:, 0] - 0.004).max() < 5e-4
+    assert not any("the surface ends nearer" in text for text in traced["warnings"])
 
 
 def test_wrong_depth_is_named_however_far_apart_the_points_are() -> None:
@@ -284,6 +312,12 @@ def test_points_out_of_order_are_named(order: list[int], message: str) -> None:
     assert surface.curve_trace(sheet, line, "a")["warnings"] == []
     (warning,) = surface.curve_trace(sheet, [line[i] for i in order], "a")["warnings"]
     assert message in warning
+
+
+def test_a_sharp_corner_is_offered_as_two_lines() -> None:
+    tip = [[-0.02, 0.004, 0], [0.02, 0.0, 0], [-0.02, -0.004, 0]]
+    (warning,) = surface.curve_trace(_sheet(lambda _x, _y: 0.0), tip, "a")["warnings"]
+    assert "where it is a sharp corner, trace two lines that meet there" in warning
 
 
 def test_a_gentle_ridge_gives_a_smooth_line() -> None:

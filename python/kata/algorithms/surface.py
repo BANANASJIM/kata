@@ -54,11 +54,11 @@ def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geomet
     For looking at a reference and measuring it: a game model is flat faces that only look round, and a line measured
     on it as it is picks up the flats and corners. A query and no step, since a reference has no place in a recipe.
     Edges that turn by more than `angle_deg` stay sharp. The normals are worked out from the points, since those stored
-    in game models are often edited. Border points of separate parts that nearly meet, within a hundredth of the edges
-    there, become one point; join parts further apart first, with `mesh.combine(weld_tolerance_m=...)`.
+    in game models are often edited. A border point that nearly meets a point of another part, within a hundredth of the
+    edges there, becomes one with it; join parts further apart first, with `mesh.combine(weld_tolerance_m=...)`.
     Face columns such as `region/*` carry over; points are new, without UVs or weights. The report has `moved_m`, the
     largest distance from a point of the input to the result, `moved_point`, the stable ID of that point, `joined`, how
-    many border points met one of another part, and `faces`.
+    many points moved to one of another part, and `faces`.
     See also: `curve_trace`, `surface_section`, `skin.closest_points`, which measure on the result.
 
     >>> import math

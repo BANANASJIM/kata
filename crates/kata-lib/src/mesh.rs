@@ -24,13 +24,13 @@ pub fn position_remap(positions: &[[f32; 3]]) -> Vec<u32> {
     generate_position_remap_decoder(positions)
 }
 
-/// The part of the shorter border edge there within which two border points of separate parts are one point.
+/// The part of the shortest border edge at a border point within which a point of another part is the same point.
 const JOINED: f64 = 0.01;
 
-/// The first point at each place, where border points of separate parts that nearly meet count as one place too.
+/// The first point at each place, where a border point that nearly meets a point of another part counts as one place too.
 ///
 /// Game models come apart like that where the material changes. An opening within one part, such as closed lips, stays
-/// open.
+/// open. The other point need not be on a border: some models close their parts with hidden faces.
 #[must_use]
 pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
     let mut first = position_remap(positions);
@@ -62,28 +62,32 @@ pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
             *shortest = shortest.min(at(a).distance(at(b)));
         }
     }
-    let border: Vec<_> = border.into_iter().map(|(i, edge)| (i, edge * JOINED)).collect();
-    let boxes: Vec<_> = border
-        .iter()
-        .map(|&(i, near)| Aabb::from_points([at(i)]).padded(near))
+    let used: Vec<_> = (0..)
+        .zip(&first)
+        .filter(|&(i, &leader)| i == leader)
+        .map(|(i, _)| i)
         .collect();
+    let boxes: Vec<_> = used.iter().map(|&i| Aabb::from_points([at(i)])).collect();
     let bvh = AabbBvh::build(&boxes);
     let mut close = Vec::new();
-    let mut leader = first.clone();
-    for &(i, near) in &border {
-        bvh.query(at(i), 0., &mut close);
+    let mut leader: Vec<_> = (0..).take(positions.len()).collect();
+    for (&i, &edge) in &border {
+        let near = edge * JOINED;
+        bvh.query(at(i), near, &mut close);
         let other = close
             .iter()
-            .map(|&k| border[k])
-            .filter(|&(j, reach)| j < i && at(i).distance(at(j)) <= near.min(reach))
+            .map(|&k| used[k])
+            .map(|j| (j, at(i).distance(at(j))))
+            .filter(|&(j, far)| far <= near.min(border.get(&j).map_or(near, |edge| edge * JOINED)))
             .filter(|&(j, _)| root(&mut part, i) != root(&mut part, j))
-            .min_by(|a, b| at(i).distance(at(a.0)).total_cmp(&at(i).distance(at(b.0))));
+            .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((j, _)) = other {
-            leader[i as usize] = leader[j as usize];
+            let roots = [i, j].map(|i| root(&mut leader, i));
+            leader[roots[0].max(roots[1]) as usize] = roots[0].min(roots[1]);
         }
     }
     for i in &mut first {
-        *i = leader[*i as usize];
+        *i = root(&mut leader, *i);
     }
     first
 }

@@ -77,7 +77,7 @@ pub(super) fn disorder(points: &[DVec3], closed: bool) -> Vec<String> {
                 .dot((points[i + 1] - points[i]).normalize());
             if turn < BACK && !swapped.contains(&i) {
                 warnings.push(format!(
-                    "the line runs back on itself at point {i}; check the order of the points around it"
+                    "the line runs back on itself at point {i}: check the order of the points around it, or, where it is a sharp corner, trace two lines that meet there"
                 ));
             }
         }
@@ -128,9 +128,6 @@ impl Report {
     /// `past` holds places along the line, as parts of it, where it slid past an open border.
     pub(super) fn warn_past(&mut self, follow: Follow, past: &[f64]) {
         let near = self.beside(past);
-        if near.is_empty() {
-            return;
-        }
         self.warnings.push(format!(
             "the surface ends nearer to points {} than the {} the line went to, so a gap between parts may be the one you mean: {JOIN}",
             list(&near),
