@@ -39,8 +39,7 @@ def _panel(half: float, z: float) -> kata.Geometry:
 
 
 def _color(picture: kata.Picture) -> NDArray[np.uint8]:
-    # Without the lines of captions at the foot.
-    pixels: NDArray[np.uint8] = picture.images["color"].pixels[:-60]
+    pixels: NDArray[np.uint8] = picture.images["color"].pixels
     return pixels
 
 
@@ -63,13 +62,19 @@ class _Drawn:
 
 @pytest.fixture
 def drawn(monkeypatch: pytest.MonkeyPatch) -> list[_Drawn]:
+    """What each marked render drew, over the picture and in the strip below it."""
     made: list[_Drawn] = []
-    raster = native.svg_raster
+    mark, raster = overlay.mark, native.svg_raster
+
+    def begin(*args: Any) -> list[str]:  # noqa: ANN401
+        made.append(_Drawn(ET.Element("svg")))
+        return mark(*args)
 
     def keep(svg: str, width: int, height: int) -> NDArray[np.uint8]:
-        made.append(_Drawn(ET.fromstring(svg)))  # noqa: S314
+        made[-1].svg.extend(ET.fromstring(svg))  # noqa: S314
         return raster(svg, width, height)
 
+    monkeypatch.setattr(overlay, "mark", begin)
     monkeypatch.setattr(native, "svg_raster", keep)
     return made
 
@@ -122,7 +127,7 @@ def test_numbers_and_grid_stand_where_they_say(drawn: list[_Drawn]) -> None:
         for channel in ("color", "present"):
             changed = (picture.images[channel].pixels != plain.images[channel].pixels).any(axis=-1)
             for position in at:
-                line = changed[:-60, int(position)] if axis == 0 else changed[int(position), :]
+                line = changed[:, int(position)] if axis == 0 else changed[int(position), :]
                 assert line.mean() > 0.9
 
 
@@ -163,11 +168,60 @@ def test_of_two_layers_in_one_place_the_front_one_is_numbered(drawn: list[_Drawn
     assert min(numbers) >= 25
 
 
-def test_no_number_runs_into_the_captions(drawn: list[_Drawn]) -> None:
-    camera = kata.orbit_camera([0, 0, 0], height_m=0.105)
-    kata.render({"cage": _bump(0, 0)}, camera, look={**CLAY, "cage": "cage", "grid": True}, size=SIZE)
-    foot = min(y for _, _, y in drawn[0].texts("caption"))
-    assert max(y for text, _, y in drawn[0].texts("cage0") if text.isdigit()) < foot - 12
+def _wound(cage: kata.Geometry, *ways: int) -> kata.Geometry:
+    """The smooth surface of a cage, with its faces run through forward (1), backward (-1) or both."""
+    form = surface.subd_evaluate(cage, level=3)[0]
+    quads = form.corner["point"].reshape(-1, 4)
+    return kata.Geometry.polygons(form.point["position"], np.concatenate([quads[:, ::way] for way in ways]), 4)
+
+
+@pytest.mark.parametrize("azimuth", [0, 40, 180])
+def test_the_way_a_surface_is_wound_hides_no_number(drawn: list[_Drawn], azimuth: float) -> None:
+    cage = _bump()
+    camera = kata.orbit_camera([0, 0, 0], azimuth_deg=azimuth, height_m=0.13)
+    look = {**CLAY, "cage": "cage"}
+    kata.render({"cage": cage}, camera, look=look, size=(600, 600))
+    alone = drawn[0].texts("cage0")
+    assert sum(text.isdigit() for text, _, _ in alone) >= 24
+    for ways in ((1,), (-1,), (1, -1)):
+        kata.render({"cage": cage, "form": _wound(cage, *ways)}, camera, look=look, size=(600, 600))
+        assert drawn[-1].texts("cage0") == alone
+
+
+def test_a_layer_that_is_culled_hides_nothing(drawn: list[_Drawn]) -> None:
+    camera = kata.orbit_camera([0, 0, 0], azimuth_deg=180, height_m=0.2)
+    for cull, numbers in ((None, range(25)), ("back", range(25, 50))):
+        look = {**CLAY, "cage": "shell", "cull": cull}
+        turned_in = _shell(0.02)
+        turned_in = turned_in.replace(corner={"point": turned_in.corner["point"].reshape(-1, 4)[:, ::-1].ravel()})
+        kata.render({"shell": turned_in}, camera, look=look, size=(600, 600))
+        inner = {n for n in numbers if n % 5 in {1, 2, 3} and n % 25 // 5 in {1, 2, 3}}
+        assert inner <= {int(text) for text, _, _ in drawn[-1].texts("cage0") if text.isdigit()}
+
+
+def test_captions_stand_below_the_picture_and_not_on_it(drawn: list[_Drawn]) -> None:
+    # The cage fills the picture to its foot.
+    camera = kata.orbit_camera([0, 0, 0], height_m=0.101)
+    marked = kata.render({"cage": _bump(0, 0)}, camera, look={**CLAY, "cage": "cage", "grid": True}, size=(400, 400))
+    assert {0, 1, 2, 3} <= {int(text) for text, _, _ in drawn[0].texts("cage0") if text.isdigit()}
+    paper = native.decode_image(marked.png)
+    assert paper.shape[0] > 400 + 3 * 12
+    np.testing.assert_array_equal(paper[:400], marked.images["color"].pixels)
+    assert marked.images["color"].pixels.shape == (400, 400, 4)
+    foot = max(y for style in ("caption", "cage0") for text, _, y in drawn[0].texts(style) if not text.isdigit())
+    assert 0 < foot < paper.shape[0] - 400
+
+    # A value that no pixel shows changes the words of the scale and nothing that is compared.
+    corners = _panel(0.1, 0.0)
+    aside = np.r_[corners.point["position"], np.full((3, 3), 9, np.float32) + np.eye(3, dtype=np.float32)]
+    look = {"shader": "attribute", "attribute": "off", "colormap": "diverging", "range": [-1, 1]}
+    pictures = []
+    for value in (0.5, 0.7):
+        values = np.r_[np.linspace(-1, 1, 4), np.full(3, value)].astype(np.float32)
+        panel = kata.Geometry.polygons(aside, [0, 1, 2, 3, 4, 5, 6], [4, 3]).replace(point={"off": values * 3})
+        pictures.append(kata.render({"panel": panel}, camera, look=look, size=SIZE))
+    assert not kata.compare_images(*pictures, mode="diff").pixels.any()
+    assert pictures[0].png[:8] == marked.png[:8]
 
 
 def test_what_hides_a_point_is_named_and_counted(drawn: list[_Drawn]) -> None:
@@ -183,6 +237,10 @@ def test_what_hides_a_point_is_named_and_counted(drawn: list[_Drawn]) -> None:
     numbers = {int(text) for text, _, _ in drawn[0].texts("cage0") if text.isdigit()}
     assert numbers == {n for n in range(25) if n % 5 > 2}
     assert drawn[0].texts("cage0")[-1][0] == "10 of 25 points here numbered, 15 hidden by wall"
+    # The wall ends 40 pixels right of the middle, and no line goes on behind it.
+    lines = drawn[0].lines("cage")
+    assert lines[..., 0].min() >= 240 + 40
+    assert lines[..., 0].max() == pytest.approx(240 + 200, abs=0.1)
     # From further away all of them show, and not all of the numbers have room.
     far = kata.orbit_camera([0, 0, 0], height_m=0.5)
     kata.render({"sheet": values["sheet"], "cage": values["cage"]}, far, look={**CLAY, "cage": "cage"}, size=SIZE)
@@ -220,10 +278,13 @@ def test_a_continuous_attribute_shows_its_scale(drawn: list[_Drawn]) -> None:
     red, blue = (np.array([int(fill[i : i + 2], 16) for fill in fills]) for i in (1, 5))
     assert blue[0] > red[0]
     assert blue[-1] < red[-1]
+    flat = panel.replace(point={"off": np.full(4, 0.004 * 20 / 47 - 0.002 * 27 / 47, np.float32)})
+    shown = kata.render({"panel": flat}, look=look, size=SIZE).images["color"].pixels[120, 120, :3]
+    np.testing.assert_allclose([int(fills[20][i : i + 2], 16) for i in (1, 3, 5)], shown, atol=1)
     white = int(np.argmin(np.abs(red - blue)))
     assert abs(white / (len(fills) - 1) - 1 / 3) < 0.03
     kata.render({"panel": panel}, look=CLAY, size=SIZE)
-    assert len(drawn) == 1
+    assert len(drawn) == 2
 
 
 def test_look_keys_are_all_known_and_a_wrong_one_is_told() -> None:
@@ -232,6 +293,8 @@ def test_look_keys_are_all_known_and_a_wrong_one_is_told() -> None:
         kata.render(panel, look={"cages": "panel"})
     with pytest.raises(ValueError, match=r"'cull'\] must be 'back'.* got True"):
         kata.render(panel, look={"cull": True})
+    with pytest.raises(ValueError, match=r"'cull'\] must be 'back'.* got \['back'\]"):
+        kata.render(panel, look={"cull": ["back"]})
     with pytest.raises(ValueError, match="unknown field") as told:
         native.render({"meshes": {}}, look={"nonsense": 1})
     assert set(re.findall(r"`(\w+)`", str(told.value))) - {"nonsense"} == set(view._NATIVE_LOOK_KEYS)  # noqa: SLF001

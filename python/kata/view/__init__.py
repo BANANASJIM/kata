@@ -7,7 +7,7 @@ import fnmatch
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -24,7 +24,7 @@ from kata.view.colorize import (
     apply_part_colors,
     is_faceless_curves,
 )
-from kata.view.plane import PicturePlane
+from kata.view.plane import PicturePlane, first_hits
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -66,6 +66,8 @@ _LOOK_KEYS = (
     "images",
     "assign",
 )
+# The faces that are left to draw, by what `look["cull"]` leaves out.
+_DRAWN_WITHOUT: dict[str | None, Literal["front", "back"] | None] = {None: None, "back": "front", "front": "back"}
 _DISPLAY_CHANNELS = frozenset({"color", "present"})
 _GROUP_BY_MODES = frozenset({"part", "regions", "component"})
 _REGION_GLOB = "region/*"
@@ -167,7 +169,7 @@ class Picture:
     report: Data
 
     def save(self, file: str | Path) -> None:
-        """Write the displayed image (`present` when configured, else `color`) as a PNG."""
+        """Write the displayed image (`present` when configured, else `color`) as a PNG, its captions below it."""
         with open(file, "wb") as out:  # noqa: PTH123
             out.write(self.png)
 
@@ -220,15 +222,10 @@ class Picture:
         if plane.parallel and surfaces:
             ahead = min(float((g.point["position"] @ plane.forward).min()) for g in surfaces) - 1
             start += ray * ((ahead - start @ plane.forward) / (ray @ plane.forward))[:, None]
+        drawn = _DRAWN_WITHOUT[self.look.value.get("cull")]
         nearest = np.full(len(start), np.inf)
-        cull = self.look.value.get("cull")
         for geometry in surfaces:
-            hits = native.ray_hits(
-                geometry.point["position"], packing.triangles(geometry), start, ray, all_hits=cull is not None
-            )
-            along = (hits["normal"] * ray[hits["ray"]]).sum(axis=1)
-            kept = np.ones(len(along), dtype=bool) if cull is None else (along < 0) == (cull == "back")
-            np.minimum.at(nearest, hits["ray"][kept], hits["distance"][kept])
+            nearest = np.minimum(nearest, first_hits(geometry, start, ray, drawn=drawn))
         if missed := places.reshape(-1, 2)[np.isinf(nearest)].tolist():
             message = (
                 f"no surface at {missed} mm in this view; draw it with look={{'grid': True}} to see where they are"
@@ -424,10 +421,8 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
             meant = f"; did you mean {close[0]!r}?" if close else "."
             message = f"look has no {key!r}{meant} Its keys: {', '.join(_LOOK_KEYS)}"
             raise ValueError(message)
-    if look_dict.get("cull") not in {None, "back", "front"}:
-        message = (
-            f"look['cull'] must be 'back', to leave out faces seen from behind, or 'front'; got {look_dict['cull']!r}"
-        )
+    if not isinstance(cull := look_dict.get("cull"), str | None) or cull not in _DRAWN_WITHOUT:
+        message = f"look['cull'] must be 'back', to leave out faces seen from behind, or 'front'; got {cull!r}"
         raise ValueError(message)
     explicit_materials = look_dict.pop("materials", None) or {}
     explicit_images = look_dict.pop("images", None) or {}
@@ -588,9 +583,10 @@ def render(
     - `cull: "back"` leaves out faces seen from behind, in `pick` too, so that an opening of a closed model shows no
       inside, as in a reference that is open behind.
 
-    A continuous `attribute` adds its colour scale and the least and greatest value at the foot of the picture.
-    The lines, numbers, grid and scale are over the displayed image only: `pick` and the measured channels do not
-    see them.
+    The lines, numbers and grid are over the displayed image only: `pick` and the measured channels do not see them.
+    What they mean, and for a continuous `attribute` its colour scale with the least and greatest value, stands in a
+    strip below the picture in `png` and `save`. `images` have the size asked for and no strip, so `compare_images`
+    compares what is drawn; `report.defaults` has the same words.
     For true size give parallel rays, with `[yaw, pitch]` or `orbit_camera(target, azimuth_deg=45, height_m=0.05)`.
 
     `frames` maps any name but `"camera"` to the world `[right, up, forward]` axes of something posed, which must be
@@ -681,7 +677,11 @@ def render(
         raise
 
     if cages or parsed.grid or scale:
-        extra_defaults += overlay.mark(drawn, geometries, cages, grid=parsed.grid, scale=scale)
+        extra_defaults += overlay.mark(
+            drawn,
+            geometries,
+            overlay.Marks(cages, grid=parsed.grid, scale=scale, drawn=_DRAWN_WITHOUT[parsed.look_dict.get("cull")]),
+        )
     picture = _build_picture(drawn, geometries, parsed, extra_warnings, extra_defaults)
     if events.has_listeners():
         events.emit("view.rendered", {"camera": drawn["camera"], "size": size, "png": picture.png, "values": values})
