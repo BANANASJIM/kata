@@ -1483,3 +1483,13 @@ def test_one_step_keeps_many_shapes_and_follows_them(tmp_path: Path) -> None:
     face = c.revise("up", matrix=lift.tolist())["face"]
     assert isinstance(face, kata.Geometry)
     np.testing.assert_allclose(face.point["morph/brow.up"][:, 2], 0.2)
+
+
+def test_morph_names_and_points_that_are_not_finite_are_told() -> None:
+    rest = _patch()
+    for name in ("", "morph/aa", "a\nb"):
+        with pytest.raises(ValueError, match="morph name"):
+            shape.morph(rest, **{name: _patch(0.5)})
+    hole = rest.replace(point={"position": np.where(np.arange(4)[:, None] == 1, np.nan, rest.point["position"])})
+    _, report = shape.morph(rest, aa=hole)
+    assert report["warnings"] == ["aa: 1 points of the shape or the geometry are not finite, [30]"]

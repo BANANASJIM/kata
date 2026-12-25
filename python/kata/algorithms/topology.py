@@ -16,7 +16,7 @@ from kata.kernels import native
 type Edge = tuple[int, int]
 # Stable IDs, or a name: a line of `edge["region/*"]`, a `face["region/*"]`, or a landmark for one point.
 type Edges = str | Sequence[Edge | str]
-type Chain = str | Sequence[int]
+type Chain = str | Sequence[int | str]
 type Faces = str | Sequence[int | str]
 type Point = int | str
 type Ring = tuple[str, Mapping[str, Any]]
@@ -25,6 +25,14 @@ _EDGE_ARITY = 2
 _MAX_SUBDIVIDE_LEVELS = 3
 # Least number of places on a ring tried for its start.
 _RING_STARTS = 256
+# Area of a ring over the square of its length below which it runs around nothing.
+_NO_AREA = 1e-6
+# What the way from ring to ring counts against the side they run around in space: it decides from a bend of 90 degrees.
+_BEND_WEIGHT = 4.0
+# Cosine between the way to the next ring and the axes of both below which that ring lies beside, not ahead.
+_BESIDE = 0.48
+# Cosine of two directions without a smallest rotation between them.
+_OPPOSITE = -0.9999
 _SUBDIVIDE_MODES = frozenset({"3x", "2x"})
 
 
@@ -84,9 +92,40 @@ def _point_row(cage: Geometry, point: Point) -> int:
     return rows[0]
 
 
+def _is_line(geometry: Geometry, name: str) -> bool:
+    try:
+        selection.region_edge_chain(geometry, name)
+    except ValueError:
+        return False
+    return True
+
+
+def _tell_lines(before: Geometry, after: Geometry, report: dict[str, Any], meant: Sequence[int] = ()) -> None:
+    """Warn of named lines that an edit left in pieces or without an edge, but for one that it was `meant` to take."""
+    broken, gone = [], []
+    for name in selection.region_names(before.edge):
+        key = f"region/{name}"
+        if not before.edge[key].any():
+            continue
+        if not after.edge[key].any():
+            if not set(before.edge["point"][before.edge[key].astype(bool)].ravel().tolist()) <= set(meant):
+                gone.append(name)
+        elif _is_line(before, name) and not _is_line(after, name):
+            broken.append(name)
+    told = []
+    if broken:
+        told.append(f"broke these named lines into pieces: {', '.join(broken)}; name them again with mesh.tag_region")
+    if gone:
+        told.append(f"left no edge of these named lines: {', '.join(gone)}")
+    if told:
+        report["warnings"] = [*report.get("warnings", ()), *(f"the edit {text}" for text in told)]
+
+
 def _edit(cage: Geometry, name: str, **params: Any) -> tuple[Geometry, dict[str, Any]]:
     stencil, report = native.topology_edit(_arrays(cage), name, params)
     result, report["dropped_attributes"] = transfer.apply(cage, stencil)
+    if name != "resample":
+        _tell_lines(cage, result, report, params.get("vertices", ()))
     if report["after"]["pole_sites"] and any(key.startswith("region/") for key in result.face):
         report["after"] = native.cage_topology(_arrays(result))
     report["operation"] = name
@@ -127,10 +166,15 @@ def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loo
     >>> trace_loop(g, (3, 4))["point_ids"]
     [3, 4, 5]
     """
-    if isinstance(edge, str) and mode == "loop":  # every edge of a line lies on its loop
-        edge = selection.edge_ids(cage, edge, label="edge")[0]
-    a, b = _edge_rows(cage, edge)
-    return native.trace_loop(_arrays(cage), (a, b), mode)
+    if not isinstance(edge, str) or mode != "loop":
+        a, b = _edge_rows(cage, edge)
+        return native.trace_loop(_arrays(cage), (a, b), mode)
+    line = _rows(cage, [point for pair in selection.edge_ids(cage, edge, label="edge") for point in pair])
+    traced = native.trace_loop(_arrays(cage), (line[0], line[1]), mode)
+    if len(off := set(cage.point["id"][line].tolist()) - set(traced["point_ids"])):
+        msg = f"the line {edge!r} turns off the edge loop it starts on, at point {min(off)}; give one of its edges"
+        raise ValueError(msg)
+    return traced
 
 
 @register(id="ring_insert")
@@ -205,7 +249,9 @@ def resample(  # noqa: PLR0913
     transition: int | None = None,
     all_quad: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Space samples by arc length, with optional closed transitions or all-quad step-down strips.
+    """Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it.
+
+    Names and creases along the line stay where they were along its length, to the nearest new edge.
 
     A closed loop can place a two-edge transition at an offset on the shorter ring. Set
     `all_quad=True` to emit pure-quad `3:1` step-down transitions for any even edge-count delta
@@ -226,11 +272,8 @@ def resample(  # noqa: PLR0913
         transition=transition,
         all_quad=all_quad,
     )
-    before = transfer.pairs_along(rows, closed=closed)
-    after = transfer.pairs_along(_rows(result, report["row"]), closed=closed)
-    for name in selection.region_names(cage.edge):
-        if transfer.has_line(cage, name, before):
-            result = transfer.name_line(result, name, after, add=True)
+    result = transfer.respace(cage, result, rows, _rows(result, report["row"]), closed=closed)
+    _tell_lines(cage, result, report)
     return result, report
 
 
@@ -287,39 +330,71 @@ def _facing(cage: Geometry, rows: list[int]) -> NDArray[np.float64]:
     return drawn
 
 
+def _facing_of(ring: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The area vector of a closed ring of points, over the square of its length: which side it runs around."""
+    spokes = ring - ring.mean(axis=0)
+    after = np.roll(spokes, -1, axis=0)
+    area = np.cross(spokes, after).sum(axis=0) / 2
+    return np.asarray(area / max(float(np.linalg.norm(after - spokes, axis=1).sum()) ** 2, 1e-30))
+
+
+def _turn(a: NDArray[np.float64], b: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The smallest rotation, as a matrix, from one direction to another."""
+    a, b = a / np.linalg.norm(a), b / np.linalg.norm(b)
+    cosine, cross = float(a @ b), np.cross(a, b)
+    if cosine < _OPPOSITE:
+        return np.eye(3)
+    skew = np.array([[0, -cross[2], cross[1]], [cross[2], 0, -cross[0]], [-cross[1], cross[0], 0]])
+    return np.asarray(np.eye(3) + skew + skew @ skew / (1 + cosine))
+
+
 def _along_ring(
-    curve: Mapping[str, Any], shares: NDArray[np.float64], goal: NDArray[np.float64]
-) -> NDArray[np.float64]:
-    """Points at these shares of a closed curve's length, from the start and in the direction that fit `goal` best."""
+    curve: Mapping[str, Any], shares: NDArray[np.float64], before: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], bool]:
+    """Points at these shares of a closed curve's length, matched to the ring before it, and if it lies beside that.
+
+    The direction comes from which side the two rings run around: a tube that bends keeps the same side to the way it
+    goes, and rings one in the other keep the same side in space. The start is the one with the least twist.
+    """
 
     def sample(count: int | None = None, s_m: list[float] | None = None) -> tuple[NDArray[np.float64], float]:
         found = native.curve_sample(curve, None, count, None, s_m)
         return np.array([one["point"] for one in found["samples"]], dtype=np.float64), found["length_m"]
 
-    def miss(at: NDArray[np.float64]) -> NDArray[np.float64]:
-        off = (at - at.mean(axis=-2, keepdims=True)) - (goal - goal.mean(axis=0))
-        return np.asarray(np.square(off).sum(axis=(-2, -1)))
-
     count = max(_RING_STARTS, 8 * len(shares))
     table, length = sample(count=count)
+    side, facing, way = _facing_of(before), _facing_of(table), 1
+    goal, beside = before - before.mean(axis=0), False
+    if min(np.linalg.norm(side), np.linalg.norm(facing)) > _NO_AREA:
+        side, facing = side / np.linalg.norm(side), facing / np.linalg.norm(facing)
+        ahead = table.mean(axis=0) - before.mean(axis=0)
+        far = float(np.linalg.norm(ahead))
+        ahead /= max(far, 1e-30)
+        way = 1 if side @ facing + _BEND_WEIGHT * (side @ ahead) * (facing @ ahead) >= 0 else -1
+        seen = max(abs(float(side @ ahead)), abs(float(facing @ ahead)))
+        beside = seen < _BESIDE and far > float(np.linalg.norm(goal, axis=1).mean())
+        goal = goal @ _turn(side, way * facing).T
+
+    def miss(at: NDArray[np.float64]) -> NDArray[np.float64]:
+        return np.asarray(np.square(at - at.mean(axis=-2, keepdims=True) - goal).sum(axis=(-2, -1)))
+
     starts = np.arange(count)[:, None]
-    near = {way: miss(table[(starts + np.rint(way * shares * count).astype(int)) % count]) for way in (1, -1)}
-    way = min(near, key=lambda one: float(near[one].min()))
-    start, step = float(near[way].argmin()) / count, 1.0 / count
+    near = miss(table[(starts + np.rint(way * shares * count).astype(int)) % count])
+    start, step = float(near.argmin()) / count, 1.0 / count
 
     def at(where: float) -> NDArray[np.float64]:
         return sample(s_m=(((where + way * shares) % 1.0) * length).tolist())[0]
 
     for _ in range(3):
-        before, here, after = (float(miss(at(start + k * step))) for k in (-1, 0, 1))
-        bend = before - 2 * here + after
-        start += step * float(np.clip((before - after) / (2 * bend), -1, 1)) if bend > 0 else 0.0
+        back, here, on = (float(miss(at(start + k * step))) for k in (-1, 0, 1))
+        bend = back - 2 * here + on
+        start += step * float(np.clip((back - on) / (2 * bend), -1, 1)) if bend > 0 else 0.0
         step /= 8
-    return at(start)
+    return at(start), beside
 
 
-def _ring_offsets(cage: Geometry, rows: list[int], rings: Sequence[Ring]) -> list[list[list[float]]]:
-    """How far each point of the opening is from its place on every ring."""
+def _ring_offsets(cage: Geometry, rows: list[int], rings: Sequence[Ring]) -> tuple[list[list[list[float]]], list[str]]:
+    """How far each point of the opening is from its place on every ring, and what looks wrong."""
     opening = np.asarray(cage.point["position"], dtype=np.float64)[rows]
     lengths = np.linalg.norm(np.roll(opening, -1, axis=0) - opening, axis=1)
     if not lengths.all():
@@ -327,14 +402,35 @@ def _ring_offsets(cage: Geometry, rows: list[int], rings: Sequence[Ring]) -> lis
         raise ValueError(msg)
     given = np.r_[0, np.cumsum(lengths)[:-1]] / lengths.sum()
     even = np.arange(len(rows)) / len(rows)
-    offsets, goal = [], _facing(cage, rows)
+    offsets, warnings, goal = [], [], _facing(cage, rows)
     for k, (name, curve) in enumerate(rings, 1):
         if not curve.get("closed"):
             msg = f"the ring {name!r} is an open curve; it needs 'closed': True"
             raise ValueError(msg)
-        goal = _along_ring(curve, given + (even - given) * (k / len(rings)), goal)
+        goal, beside = _along_ring(curve, given + (even - given) * (k / len(rings)), goal)
         offsets.append((goal - opening).tolist())
-    return offsets
+        if beside:
+            warnings.append(
+                f"the ring {name!r} lies beside the one before and not ahead of it, so which way it joins is a guess; "
+                "put a ring between them where the surface bends"
+            )
+    return offsets, warnings
+
+
+def _check_rings(cage: Geometry, rings: Sequence[Ring]) -> None:
+    if isinstance(rings, Mapping) or not all(
+        isinstance(ring, Sequence) and len(ring) == 2 and isinstance(ring[1], Mapping)  # noqa: PLR2004
+        for ring in rings
+    ):
+        msg = (
+            "rings is a list of pairs, a name and a closed curve: [('hem', {'order': ..., 'controls': ..., ...}), ...]"
+        )
+        raise ValueError(msg)
+    names = [selection.check_name(name, "ring") for name, _ in rings]
+    for k, name in enumerate(names):
+        if f"region/{name}" in cage.edge or name in names[:k]:
+            msg = f"choose a new name for the ring {name!r}; {'another ring' if name in names[:k] else 'a line'} has it"
+            raise ValueError(msg)
 
 
 @register(id="roll_in")
@@ -355,9 +451,9 @@ def roll_in(  # noqa: PLR0913
     - `rings`: pairs of a name and a closed curve, in the order in which the surface runs through them. A curve is
       `{"order": [...], "controls": {...}, "closed": True}`, as for `curve_sample` and `surface_loft`. It needs no match
       with the points: each ring starts and turns where it fits the one before best, and points lie on it as on the
-      opening, more evenly towards the last. A ring becomes a line of its name, `edge["region/<name>"]`, that
-      `subd_fit` and others can take.
-    - or `offsets`: rows of XYZ moves away from the opening, one for the whole row or one for each point.
+      opening, more evenly towards the last. A ring becomes a line of its name, `edge["region/<name>"]`.
+    - or `offsets`: rows of XYZ moves away from the opening, one for the whole row, or one for each point if `vertices`
+      lists the points.
 
     `close` lays quads across the last ring, or across the opening itself if there are neither rings nor offsets. The
     opening then needs an even number of points.
@@ -384,12 +480,24 @@ def roll_in(  # noqa: PLR0913
     if len(rings) and len(offsets):
         msg = "give rings or offsets, not both"
         raise ValueError(msg)
-    if taken := [name for name, _ in rings if f"region/{name}" in cage.edge]:
-        msg = f"choose a new name for the ring {taken[0]!r}; a line has it"
+    if not isinstance(vertices[0], int | np.integer) and any(len(row) > 1 for row in offsets):
+        msg = (
+            f"offsets for each point need to know the order of the points, which the name {vertices!r} does not say; "
+            "give vertices=trace_loop(cage, name)['point_ids'] and offsets in that order, or a single vector per row"
+        )
         raise ValueError(msg)
+    _check_rings(cage, rings)
+    warnings: list[str] = []
     if len(rings):
-        offsets = _ring_offsets(cage, rows, rings)
+        offsets, warnings = _ring_offsets(cage, rows, rings)
     result, report = _edit(cage, "roll_in", vertices=rows, offsets=offsets, region=region, close=close)
+    if folded := report.get("folded_face_ids"):
+        warnings.append(
+            f"the floor folds over in {len(folded)} of its faces, see folded_face_ids: the ring it closes bends too "
+            "far in, or is shut; end on a rounder ring"
+        )
+    if warnings:
+        report["warnings"] = [*report.get("warnings", ()), *warnings]
     for (name, _), ids in zip(rings, report["rows"][1:], strict=False):
         result = transfer.name_line(result, name, transfer.pairs_along(_rows(result, ids), closed=True))
     return result, report
@@ -440,7 +548,7 @@ def surface_layer(cage: Geometry, *, faces: Faces, offset: Vector, region: str) 
 def _resolve_face_rows(
     cage: Geometry,
     *,
-    ids: Sequence[int] | None,
+    ids: Faces | None,
     region: str | None,
     mask: ArrayLike | None,
 ) -> list[int]:
@@ -451,7 +559,7 @@ def _resolve_face_rows(
     if ids is not None:
         rows, _ = selection.lookup_ids(
             cage.face["id"],
-            ids,
+            selection.face_ids(cage, ids),
             name="ids",
             label="face",
             allow_empty=False,
@@ -494,7 +602,7 @@ def _creased_edges(cage: Geometry) -> list[list[int]]:
 def subdivide_region(  # noqa: PLR0913
     cage: Geometry,
     *,
-    ids: Sequence[int] | None = None,
+    ids: Faces | None = None,
     region: str | None = None,
     mask: ArrayLike | None = None,
     levels: int = 1,
@@ -504,7 +612,7 @@ def subdivide_region(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions.
 
-    Select faces via exactly one of `ids` (stable face IDs), `region` (`face["region/<name>"]`), or boolean `mask`.
+    Select faces via exactly one of `ids` (stable face IDs or names), `region` (`face["region/<name>"]`), or `mask`.
     `mode="3x"` (default) uses parity-free 1-to-3 all-quad templates with zero selection expansion on any selection;
     `mode="2x"` uses 1-to-2 templates with minimal dual parity closure so every transition quad remains all-quad.
     `smooth=True` applies Catmull-Clark interior stencils; `preserve_boundary=True` keeps open and selection boundaries
@@ -540,6 +648,7 @@ def subdivide_region(  # noqa: PLR0913
     report["dropped_attributes"] = dropped
     if dropped:
         report["warnings"].append(f"dropped attributes: {', '.join(dropped)}")
+    _tell_lines(cage, result, report)
     if report["after"]["pole_sites"] and any(key.startswith("region/") for key in result.face):
         report["after"] = native.cage_topology(_arrays(result))
         report["max_valence"] = report["after"]["max_valence"]

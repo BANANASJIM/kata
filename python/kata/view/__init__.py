@@ -407,11 +407,14 @@ def _validate_color_mode(
 
 
 def _validate_morphs(raw: Any) -> dict[str, float]:
-    morphs = {str(name): float(weight) for name, weight in (raw or {}).items()}
-    if not all(map(math.isfinite, morphs.values())):
-        message = f"look['morphs'] needs a finite weight for each name, got {morphs}"
+    given = {} if raw is None else raw
+    if not isinstance(given, Mapping) or not all(isinstance(w, int | float | np.number) for w in given.values()):
+        message = f"look['morphs'] maps names to weights, as {{'mouth.aa': 1.0}}, got {raw!r}"
         raise ValueError(message)
-    return morphs
+    if not all(map(math.isfinite, given.values())):
+        message = f"look['morphs'] needs a finite weight for each name, got {given}"
+        raise ValueError(message)
+    return {str(name): float(weight) for name, weight in given.items()}
 
 
 def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
@@ -565,7 +568,7 @@ def _unknown_morphs(names: Iterable[str], geometries: Mapping[str, Geometry]) ->
     warnings = []
     for name in names:
         if name not in known:
-            close = difflib.get_close_matches(name, known, n=3)
+            close = difflib.get_close_matches(name.removeprefix(packing.MORPH), known, n=3)
             meant = f"did you mean {' or '.join(map(repr, close))}?" if close else f"they have {known}"
             warnings.append(f"look['morphs'] {name!r}: no part has this morph, so nothing moves; {meant}")
     return warnings

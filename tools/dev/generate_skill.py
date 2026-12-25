@@ -182,8 +182,12 @@ def render_skill() -> str:
         ),
         (
             "| Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or "
-            "`border=[line, line]` for the faces inside -> give the name wherever point, edge or face IDs are taken: "
-            "`topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)` |"
+            "`border=[line, line]` for the faces inside -> give the name in place of IDs: "
+            "`topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)`. "
+            "Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, "
+            "`surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, "
+            "`points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`; not "
+            "by `connect`, `simulate`, `garment`, `body` or the settings of `subd_*` |"
         ),
         (
             "| Grow a cavity, a hem or a finger from an opening | "

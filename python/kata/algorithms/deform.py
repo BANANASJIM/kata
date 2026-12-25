@@ -753,8 +753,8 @@ def cage_bind(  # noqa: PLR0913
     `method` is `auto` (`tet` when `volume` is supplied, else `mvc`), `tet`, `mvc` or `green`.
     For `tet`, pass a `Volume` `Data` (`tet_mesh`, `tet_volume`, or `tet_update`) whose surface
     matches `cage`. `exterior` is `rigid` (default; clamped foot with SO(3) polar rotation) or
-    `affine` (`tet` only). Pass `ids` or `region` to bind only a localized subset so unselected
-    vertices remain unmoved with zero extrapolation.
+    `affine` (`tet` only). Pass `ids` (stable, or names of lines and landmarks) or `region` to bind only a localized
+    subset so unselected vertices remain unmoved with zero extrapolation.
 
     >>> from kata.algorithms.volume import tet_volume
     >>> from kata.core.value import Geometry
@@ -1690,16 +1690,16 @@ def surface_relax(  # noqa: PLR0913
     - `feature_regions`: region names matching `edge["region/<name>"]` and/or boundary edges of
       `face["region/<name>"]`
 
-    Pin vertices bit-for-bit with `fixed` (stable point IDs; takes precedence over `slides`, feature curves,
-    and `boundary`). Constrain subsets to slide along planes or target polylines via `slides`, a list of
-    mappings with:
+    Pin vertices bit-for-bit with `fixed` (stable point IDs or names of lines and landmarks; takes precedence over
+    `slides`, feature curves, and `boundary`). Constrain subsets to slide along planes or target polylines via `slides`,
+    a list of mappings with:
     - plane slide: `{"ids": [...], "plane": [origin, normal]}` (e.g. `[[0, 0, 0], [1, 0, 0]]` for `X=0` midline)
     - curve slide: `{"ids": [...], "curve": [[x, y, z], ...], "closed": False}`
     - target-region curve slide: `{"ids": [...], "target_region": "<name>"}` (bare `<name>` or
       `'region/<name>'` extracting an unbranched open chain or closed loop from `target.edge["region/<name>"]`)
     `boundary` controls open polygon boundary loops not in `fixed`, `slides`, or feature curves: `"fix"`
     (default, pins loops), `"slide"` (slides along boundary tangent and re-projects onto target
-    boundary/surface), or `"free"`. Optionally localize with at most one of `ids`, `region`, or `weights`
+    boundary/surface), or `"free"`. Optionally localize with at most one of `ids` (as `fixed`), `region`, or `weights`
     (dense 1D array in `[0, 1]` or `{"ids", "weights"}`). Preserves quads, UV seams, `normal`,
     `shading_normal`, `outline_normal`, `tangent` (keeping `.w`), `uv*`, `color`, `morph/*`, `skin_*`, and
     optional `rest`.

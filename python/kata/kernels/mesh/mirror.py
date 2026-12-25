@@ -21,6 +21,7 @@ UV_MODES = frozenset({"flip", "offset_u", "keep"})
 _NDIM_2D = 2
 _TANGENT4_DIM = 4
 _MIRROR_CORNER_VECTORS = frozenset({"normal", "shading_normal", "tangent"})
+_FACE_NORMALS = frozenset({"normal", "shading_normal", "outline_normal"})
 _MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal", "curve_normal", "tangent"})
 _MIRROR_POINT_PSEUDOSCALARS = frozenset({"curve_twist"})
 _SIDE_SWAP = {
@@ -189,6 +190,33 @@ def _mirror_whole(
     if whole_table.get("landmarks"):
         whole["landmarks"] = _mirror_landmarks(face_table, whole_table, swap_sides=swap_sides)
     return whole
+
+
+def flip_tables(tables: MeshTables, turned: NDArray[np.bool_]) -> dict[str, Mapping[str, Any]]:
+    """Replacement point, corner and whole tables for a mesh whose `turned` faces look the other way."""
+    sizes = tables.face["size"]
+    corners = np.repeat(turned, sizes)
+    order = np.where(corners, reverse_face_corner_order(sizes), np.arange(len(corners)))
+    corner = {name: array[order].copy() for name, array in tables.corner.items()}
+    for name in _FACE_NORMALS & corner.keys():
+        corner[name][corners] *= -1
+    if "tangent" in corner and corner["tangent"].shape[1] == _TANGENT4_DIM:
+        corner["tangent"][corners, 3] *= -1
+    # A point between a turned and an unturned face has no side of its own.
+    held = np.zeros(len(tables.point["id"]), dtype=bool)
+    held[tables.corner["point"][~corners]] = True
+    held[np.setdiff1d(np.arange(len(held)), tables.corner["point"])] = True
+    point = {name: tables.point[name].copy() for name in _FACE_NORMALS & tables.point.keys()}
+    for normals in point.values():
+        normals[~held] *= -1
+    changes: dict[str, Mapping[str, Any]] = {"corner": corner, "point": point}
+    if marks := tables.whole.get("landmarks"):
+        over = set(np.asarray(tables.face["id"])[turned].tolist())
+        remapped = _mirror_landmarks(tables.face, tables.whole, swap_sides=False)
+        changes["whole"] = {
+            "landmarks": {name: remapped[name] if int(mark["face"]) in over else mark for name, mark in marks.items()}
+        }
+    return changes
 
 
 def mirror_tables(

@@ -35,7 +35,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right -> read its warnings -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a `subd_fit` step with it and `reach_m` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
 | Find the cage points of a row | `kata.render(values, camera, look={'cage': slot})` numbers them: number n is `cage.point['id'][n]` -> `topology.trace_loop` |
-| Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or `border=[line, line]` for the faces inside -> give the name wherever point, edge or face IDs are taken: `topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)` |
+| Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or `border=[line, line]` for the faces inside -> give the name in place of IDs: `topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)`. Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, `surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, `points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`; not by `connect`, `simulate`, `garment`, `body` or the settings of `subd_*` |
 | Grow a cavity, a hem or a finger from an opening | `topology.roll_in(cage, vertices='mouth_slit', rings=[('lip_back', curve), ...], close=True)` |
 | Keep a shape as a morph and look at it | pull or pose the cage in a slot of its own -> `shape.morph(cage, **{'mouth.aa': shape})` -> `surface.subd_evaluate` -> `kata.render(character, look={'morphs': {'mouth.aa': 1.0}})` |
 | Take points off a reference | `pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres of the grid -> `surface.curve_trace` |
@@ -259,6 +259,7 @@ Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extrac
 | `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. |
 | `extract_faces` | step | Extract a face subset by stable face IDs, a named face region, or a closed seam loop and kept point. |
 | `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. |
+| `flip_faces` | step | Turn faces over, so that they look the other way: reverse their winding and flip their normals. |
 | `intersecting_faces` | query | Pairs `[face_a, face_b]` of crossing triangles split into `crossing` and `touching` by `touch`. |
 | `intersecting_faces_diff` | query | Compare crossing and touching polygon face pairs before and after an edit by stable face ID. |
 | `intersecting_pairs` | query | Batched triangle intersection checks across named geometries, building each BVH once in parallel. |
@@ -310,7 +311,7 @@ Materials, per-face assignment, corner normals and outline normals. Import via `
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `assign_material` | step | Assign a `material/<name>` slot path to all faces, chosen face stable IDs, or a named region. |
+| `assign_material` | step | Assign a `material/<name>` slot path to all faces, chosen faces (stable IDs or names), or a named region. |
 | `bake_ao` | step | Bake deterministic hemisphere raycast ambient occlusion into `point["ao"]` in `[0.0, 1.0]`. |
 | `material_from_mtlx` | step | Convert an `.mtlx` XML text (typically from a Library preset asset) into a structured material Data value. |
 | `material_set` | step | Create or override fields of a structured `material/<name>` Data value (`open_pbr`, `kata_toon`, `draw`). |
@@ -451,7 +452,7 @@ Polygon cage queries and edits addressed by stable point and face IDs, or by the
 | `pole_move` | step | Move a three- or five-pole to an adjacent regular interior point. |
 | `quad_patch` | step | Fill a closed loop of 2..6 ordered XYZ point chains with quads, as a mesh of its own. |
 | `reroute` | step | Turn an edge between two faces to another pair of corners, to change where the flow of edges leads. |
-| `resample` | step | Space samples by arc length, with optional closed transitions or all-quad step-down strips. |
+| `resample` | step | Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it. |
 | `ring_insert` | step | Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge. |
 | `ring_remove` | step | Remove an edge loop: dissolve a line of points between two strips of quads. |
 | `roll_in` | step | Grow new rows of quads from an opening, through rings you draw, and close them off at the end. |

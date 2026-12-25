@@ -739,10 +739,11 @@ def bind_chains(  # noqa: PLR0913
     each vertex to at most `max_influences` (default 4) joints, and renormalizes strictly to `1.0`. Preserves all
     upstream geometry attributes (`id`, polygons, UVs, normals, `shading_normal`, `outline_normal`, morphs, `rest`).
 
-    Optional `ids`, `region`, or `weights` restrict binding to a subset or weighted mask while keeping untouched
-    vertices' existing skin weights bit-for-bit. Set `isolate_groups=True` (or supply `group_attr`,
-    `group_regions`, or `chain_groups`) to isolate independent structures by integer group columns or ordered
-    `region/*` masks so adjacent structures never bleed weights across each other during binding or smoothing.
+    Optional `ids` (stable, or names of lines and landmarks), `region`, or `weights` restrict binding to a subset or
+    weighted mask while keeping untouched vertices' existing skin weights bit-for-bit. Set `isolate_groups=True` (or
+    supply `group_attr`, `group_regions`, or `chain_groups`) to isolate independent structures by integer group columns
+    or ordered `region/*` masks so adjacent structures never bleed weights across each other during binding or
+    smoothing.
 
     >>> from kata.algorithms.rig import append_chains
     >>> from kata.core.value import Geometry

@@ -66,7 +66,7 @@ def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], l
 
 
 def _resolve_loop(geometry: Geometry, given: str | ArrayLike, label: str) -> list[int]:
-    ids = selection.chain_ids(geometry, given, label=label)[0] if isinstance(given, str) else given
+    ids, _ = selection.chain_ids(geometry, given, label=label)
     wanted = packing.parse_uint64_ids(ids, name=label).tolist()
     return mesh_seam.resolve_point_loop(packing.rows_by_id(geometry.point["id"]), wanted, label)
 
@@ -120,6 +120,34 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     report = mesh_topology.flip_caps_report(geometry.point["id"], raw)
     corner = mesh_topology.remap_flipped_corners(geometry.corner, triangles, raw["faces"])
     return geometry.replace(corner=corner), report
+
+
+@register(id="flip_faces")
+def flip_faces(
+    geometry: Geometry, *, faces: str | Sequence[int] | NDArray[np.uint64] | None = None
+) -> tuple[Geometry, dict[str, Any]]:
+    """Turn faces over, so that they look the other way: reverse their winding and flip their normals.
+
+    For a part that `kata.render` says turns inward, or a piece that was made with its rows or sections the other way
+    round. `faces` are stable IDs or names of regions; without it every face turns. Shape, IDs, names, UVs and morphs
+    stay. A tangent keeps its direction and changes its handedness. The report has `faces`, how many turned.
+    See also: `mirror`, which turns faces as it reflects them, and `flip_caps`, which moves edges.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
+    >>> over, report = flip_faces(g)
+    >>> over.corner["point"].tolist(), report
+    ([0, 3, 2, 1], {'faces': 1})
+    """
+    turned = np.ones(len(geometry.face["id"]), dtype=bool)
+    if faces is not None:
+        turned[:] = False
+        rows, _ = selection.lookup_ids(
+            geometry.face["id"], selection.face_ids(geometry, faces), name="faces", label="face", allow_empty=False
+        )
+        turned[rows] = True
+    changes = mesh_mirror.flip_tables(_tables(geometry), turned)
+    return geometry.replace(**changes), {"faces": int(turned.sum())}
 
 
 @register(id="sheets")
@@ -570,9 +598,8 @@ def combine(
 def _parse_seam_mask(
     geometry: Geometry, seam: str | Sequence[int] | NDArray[np.uint64], keep_point: int | str
 ) -> NDArray[np.bool_]:
-    if isinstance(seam, str):
-        seam = selection.chain_ids(geometry, seam, label="seam")[0]
-    seam_ids = packing.parse_uint64_ids(seam, name="seam", allow_empty=False)
+    ids, _ = selection.chain_ids(geometry, seam, label="seam")
+    seam_ids = packing.parse_uint64_ids(ids, name="seam", allow_empty=False)
     mesh_extract.validate_seam_ids(seam_ids)
     if isinstance(keep_point, str):
         keep_point = selection.point_ids(geometry, keep_point, label="keep_point")[0]
@@ -587,7 +614,7 @@ def _parse_seam_mask(
 def extract_faces(
     geometry: Geometry,
     *,
-    faces: Sequence[int] | NDArray[np.uint64] | None = None,
+    faces: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     seam: str | Sequence[int] | NDArray[np.uint64] | None = None,
     keep_point: int | str | None = None,
@@ -615,7 +642,7 @@ def extract_faces(
         message = "give exactly one of faces, region, or seam+keep_point"
         raise ValueError(message)
     if faces is not None:
-        wanted = packing.parse_uint64_ids(faces, name="faces", allow_empty=False)
+        wanted = packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces", allow_empty=False)
         keep_face = mesh_extract.extract_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
     elif region is not None:
         keep_face = selection.region_face_mask(geometry, region)
@@ -634,6 +661,9 @@ def extract_faces(
 def _line_pairs(geometry: Geometry, line: str | Sequence[int], *, closed: bool) -> NDArray[np.intp]:
     ids, closed = selection.chain_ids(geometry, line, closed=closed, label="line")
     rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="line", label="point", allow_empty=False)
+    if len(rows) < 2:  # noqa: PLR2004
+        message = "line needs two points or more, joined by edges"
+        raise ValueError(message)
     return transfer.pairs_along(rows, closed=closed)
 
 
@@ -693,7 +723,7 @@ def tag_region(  # noqa: PLR0913
     >>> report
     {'region': 'fold', 'edges': 1}
     """
-    region_name = mesh_extract.validate_region_name(name)
+    region_name = selection.check_name(name, "region")
     given = [key for key, value in (("line", line), ("faces", faces), ("points", points)) if value is not None]
     if len(given) > 1 or (border is not None and line is not None) or (border is None and not given):
         message = (

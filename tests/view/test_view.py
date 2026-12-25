@@ -1863,6 +1863,13 @@ def test_morphs_move_every_part_that_has_them() -> None:
     )
     assert drawn.report.value["warnings"] == ()
     assert drawn.look.value["morphs"] == {"up": 1.0}
+    half = kata.render(parts, camera, look={"morphs": {"up": 0.5, "tip": -1}}, size=size)
+    np.testing.assert_allclose(
+        half.shown["skin"].point["position"] - parts["skin"].point["position"], [[0, 0.5, -1]] * 4
+    )
+    np.testing.assert_allclose(
+        half.shown["tooth"].point["position"] - parts["tooth"].point["position"], [[0, 0.25, 0]] * 4
+    )
     hit = drawn.pick(32, 32)
     assert hit is not None
     assert hit["slot"] == "skin"
@@ -1896,6 +1903,11 @@ def test_a_morph_that_no_part_has_is_named_with_near_ones() -> None:
     part = _quad().replace(point={"morph/mouth.aa": np.ones((4, 3))})
     told = kata.render({"p": part}, look={"morphs": {"mouth.ab": 1.0}}, size=(16, 16)).report.value["warnings"]
     assert told == ("look['morphs'] 'mouth.ab': no part has this morph, so nothing moves; did you mean 'mouth.aa'?",)
+    told = kata.render({"p": part}, look={"morphs": {"morph/mouth.aa": 1}}, size=(16, 16)).report.value["warnings"]
+    assert "did you mean 'mouth.aa'?" in told[0]
+    for wrong in (["mouth.aa"], "mouth.aa", {"mouth.aa": None}):
+        with pytest.raises(ValueError, match="maps names to weights"):
+            kata.render({"p": part}, look={"morphs": wrong}, size=(16, 16))
     with pytest.raises(ValueError, match="finite weight"):
         kata.render({"p": part}, look={"morphs": {"mouth.aa": float("nan")}}, size=(16, 16))
 
@@ -1920,3 +1932,6 @@ def test_a_closed_part_that_turns_inward_is_named_whatever_its_normals_say() -> 
     # Open, it has no inside to tell.
     opened, _ = mesh.extract_faces(inside, faces=inside.face["id"][1:])
     assert told(opened) == []
+    tunnel, _ = mesh.extract_faces(inside, faces=[f for f in inside.face["id"].tolist() if f not in {0, 1}])
+    assert told(tunnel) == []
+    assert told(mesh.flip_faces(inside)[0]) == []

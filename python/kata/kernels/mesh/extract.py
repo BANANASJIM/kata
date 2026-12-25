@@ -210,23 +210,6 @@ def compact_extracted(tables: MeshTables, keep_face: NDArray[np.bool_]) -> tuple
     return out_tables, report
 
 
-def validate_region_name(name: str) -> str:
-    """Validate a region tag name (non-empty, stripped, without `'region/'` prefix)."""
-    if not isinstance(name, str):
-        message = f"region name must be a str, got {type(name).__name__}"
-        raise TypeError(message)
-    if not name or not name.strip():
-        message = "region name must be a non-empty string"
-        raise ValueError(message)
-    if name != name.strip():
-        message = f"region name {name!r} must not have leading or trailing whitespace"
-        raise ValueError(message)
-    if name.startswith("region/"):
-        message = f"region name {name!r} must not include the 'region/' prefix"
-        raise ValueError(message)
-    return name
-
-
 def tag_mask_by_faces(face_ids: NDArray[np.uint64], wanted: NDArray[np.uint64]) -> NDArray[np.bool_]:
     """Boolean face mask selecting `wanted` face IDs (allowing empty selection)."""
     selected = np.zeros(len(face_ids), dtype=bool)

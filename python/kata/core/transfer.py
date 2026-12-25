@@ -233,10 +233,24 @@ def pairs_along(rows: Any, *, closed: bool) -> Array:
     return np.column_stack([rows, np.roll(rows, -1)])[: len(rows) if closed else -1]
 
 
-def has_line(g: Geometry, name: str, pairs: Array) -> bool:
-    """Whether `edge["region/<name>"]` holds every one of these edges, given as pairs of point rows."""
-    named = {frozenset(pair) for pair in g.edge["point"][g.edge[f"region/{name}"].astype(bool)].tolist()}
-    return all(frozenset(pair) in named for pair in pairs.tolist())
+def respace(old: Geometry, new: Geometry, rows: list[int], spaced: list[int], *, closed: bool) -> Geometry:
+    """`new` with the edge columns along a line that got new points, each edge as the old one at its middle was."""
+    if "point" not in old.edge:
+        return new
+    before, after = pairs_along(rows, closed=closed), pairs_along(spaced, closed=closed)
+    at = old.point["position"].astype(np.float64)
+    ends = np.cumsum(np.linalg.norm(at[before[:, 1]] - at[before[:, 0]], axis=1))
+    middles = (np.arange(len(after)) + 0.5) / len(after) * ends[-1]
+    source = before[np.searchsorted(ends, middles).clip(max=len(before) - 1)]
+    known = {frozenset(pair): i for i, pair in enumerate(old.edge["point"].tolist())}
+    here = {frozenset(pair): i for i, pair in enumerate(new.edge["point"].tolist())}
+    to = [here[frozenset(pair)] for pair in after.tolist()]
+    edge = {}
+    for name in old.edge.keys() & new.edge.keys() - {"point"}:
+        column = new.edge[name].copy()
+        column[to] = np.append(old.edge[name], 0)[[known.get(frozenset(pair), -1) for pair in source.tolist()]]
+        edge[name] = column
+    return new.replace(edge=edge)
 
 
 def name_line(g: Geometry, name: str, pairs: Array, *, add: bool = False) -> Geometry:

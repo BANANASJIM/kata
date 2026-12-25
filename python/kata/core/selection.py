@@ -339,13 +339,23 @@ def _by_name(given: Any) -> list[Any] | None:
     return None
 
 
-def chain_ids(
-    geometry: Geometry, vertices: str | Sequence[int], *, closed: bool = False, label: str = "vertices"
-) -> tuple[Sequence[int], bool]:
-    """Stable point IDs along a chain of edges, and whether it closes. A line named in `edge['region/*']` knows both."""
-    if not isinstance(vertices, str):
+def chain_ids(geometry: Geometry, vertices: Any, *, closed: bool = False, label: str = "vertices") -> tuple[Any, bool]:
+    """Stable point IDs along a chain of edges, and whether it closes.
+
+    A line named in `edge['region/*']` knows both, and so do several that run on from one another.
+    """
+    names = _by_name(vertices)
+    if names is None:
         return vertices, closed
-    rows, closed = region_edge_chain(geometry, vertices, label=label)
+    if not all(isinstance(name, str) for name in names):
+        message = f"{label}: give names of lines or point IDs, not both, got {names}"
+        raise ValueError(message)
+    edges = np.concatenate([_region_edges(geometry, name, label=label) for name in names])
+    _, ids = _point_positions_and_ids(geometry, label=label)
+    region = " + ".join(names)
+    rows, closed = _walk_edge_chain(
+        _edge_region_adjacency(edges, ids, region=region, label=label), ids, region=region, label=label
+    )
     return [int(pid) for pid in geometry.point["id"][rows]], closed
 
 
@@ -353,6 +363,9 @@ def edge_ids(geometry: Geometry, edges: Any, *, label: str = "edges") -> Any:
     """Pairs of stable point IDs, with each name replaced by the edges of that line in `edge['region/*']`."""
     items = _by_name(edges)
     if items is None:
+        if isinstance(edges, Sequence) and any(isinstance(item, int | np.integer) for item in edges):
+            message = f"{label} takes names of lines or pairs of point IDs, such as [[a, b], [b, c]], got {edges}"
+            raise ValueError(message)
         return edges
     pairs: list[Any] = []
     for item in items:
@@ -395,23 +408,60 @@ def point_ids(geometry: Geometry, points: Any, *, label: str = "ids") -> Any:
     items = _by_name(points)
     if items is None:
         return points
-    marks = geometry.whole.get("landmarks", {})
+    marks, lines = geometry.whole.get("landmarks", {}), region_names(geometry.edge)
     found: list[int] = []
     for item in items:
         if not isinstance(item, str):
             found.append(int(item))
+        elif item in marks and item in lines:
+            message = f"{label}: {item!r} is both a landmark and a line; rename one, or give point IDs"
+            raise ValueError(message)
         elif item in marks:
             found.append(_landmark_point(geometry, item, label=label))
-        elif f"{REGION_PREFIX}{item.removeprefix(REGION_PREFIX)}" in geometry.edge:
+        elif item.removeprefix(REGION_PREFIX) in lines:
             found += geometry.point["id"][np.unique(_region_edges(geometry, item, label=label))].tolist()
+        elif item.removeprefix(REGION_PREFIX) in region_names(geometry.face):
+            message = f"{label}: {item!r} names faces, and points are needed; a step that takes region= takes it there"
+            raise ValueError(message)
         else:
-            lines = region_names(geometry.edge)
             message = (
                 f"{label}: no line or landmark {item!r}{did_you_mean(item, [*lines, *marks])}; "
                 f"lines: {lines}, landmarks: {sorted(marks)}"
             )
             raise ValueError(message)
     return list(dict.fromkeys(found))
+
+
+def point_ids_of(geometry: Geometry, points: Any, values: Any, *, label: str) -> tuple[Any, Any]:
+    """Point IDs and a value for each. A name takes one value for all its points, as it does not say their order."""
+    if _by_name(points) is None:
+        return points, values
+    ids = point_ids(geometry, points, label=label)
+    rows = np.atleast_1d(np.asarray(values))
+    if len(rows) > 1 and not (rows == rows[0]).all():
+        message = (
+            f"{label}: a name does not say in which order its points come, so give one value for all of {points!r}, "
+            "or list the point IDs in the order of the values"
+        )
+        raise ValueError(message)
+    return ids, np.broadcast_to(rows[0], (len(ids), *rows.shape[1:]))
+
+
+def check_name(name: str, what: str, prefix: str = REGION_PREFIX) -> str:
+    """A name for a new `<prefix>*` column, refused if it could not be told or typed again."""
+    if not isinstance(name, str):
+        message = f"{what} name must be a str, got {type(name).__name__}"
+        raise TypeError(message)
+    if not name.strip():
+        message = f"{what} name must be a non-empty string"
+        raise ValueError(message)
+    if name != name.strip() or not name.isprintable():
+        message = f"{what} name {name!r} must not have line breaks or leading or trailing whitespace"
+        raise ValueError(message)
+    if name.startswith(prefix):
+        message = f"{what} name {name!r} must not include the {prefix!r} prefix"
+        raise ValueError(message)
+    return name
 
 
 def validate_unit_float(value: Any, name: str) -> float:
@@ -478,11 +528,12 @@ def _scatter_mapping_weights(
     if "ids" not in weights or "weights" not in weights:
         message = "weights mapping must contain 'ids' and 'weights'"
         raise ValueError(message)
-    ids_arr = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
+    ids, values = point_ids_of(geometry, weights["ids"], weights["weights"], label="weights['ids']")
+    ids_arr = packing.parse_uint64_ids(ids, name="weights['ids']")
     if require_unique and len(np.unique(ids_arr)) != len(ids_arr):
         message = "weights['ids'] contains duplicate point IDs"
         raise ValueError(message)
-    vals = parse_unit_weights(weights["weights"], name="weights['weights']")
+    vals = parse_unit_weights(values, name="weights['weights']")
     if len(ids_arr) != len(vals):
         message = f"weights['ids'] length ({len(ids_arr)}) does not match weights['weights'] ({len(vals)})"
         raise ValueError(message)

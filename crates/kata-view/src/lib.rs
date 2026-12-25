@@ -229,7 +229,7 @@ fn turned_inward(scene: &Scene) -> impl Iterator<Item = String> {
     scene.shown.iter().filter(closed).map(|part| {
         format!(
             "{}: it is closed and its faces turn inward, so an outline, cull or an engine that hides back faces shows \
-             its inside; wind its faces the other way",
+             its inside; turn them with mesh.flip_faces",
             part.name
         )
     })

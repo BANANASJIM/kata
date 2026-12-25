@@ -9,7 +9,7 @@ import pytest
 from numpy.typing import ArrayLike, NDArray
 
 import kata
-from kata.algorithms import mesh, shape, surface
+from kata.algorithms import mesh, shading, shape, surface
 from kata.core import packing
 from kata.kernels import native
 from kata.kernels.mesh import seam_curve
@@ -2985,3 +2985,47 @@ def test_set_landmarks_tells_how_far_it_reached_and_refuses_what_is_no_place() -
     }.items():
         with pytest.raises(ValueError, match=told):
             mesh.set_landmarks(g, points={"a": wrong})
+
+
+def test_flip_faces_turns_winding_normals_and_landmarks_and_back() -> None:
+    cube = kata.Geometry.polygons(
+        [[x, y, z] for x in (0, 1) for y in (0, 1) for z in (0, 1)],
+        [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]],
+        4,
+    )
+    marks = {"tip": {"face": 0, "triangle": 1, "barycentric": [0.2, 0.3, 0.5]}}
+    cube = shading.recompute_normals(cube).replace(
+        corner={"uv": np.tile([[0, 0], [1, 0], [1, 1], [0, 1]], (6, 1)), "tangent": np.tile([1.0, 0, 0, 1], (24, 1))},
+        point={"outline_normal": mesh.vertex_normals(cube)},
+        whole={"landmarks": marks},
+    )
+    over, report = mesh.flip_faces(cube)
+    assert report == {"faces": 6}
+    np.testing.assert_allclose(mesh.vertex_normals(over), -mesh.vertex_normals(cube), atol=1e-6)
+    np.testing.assert_allclose(over.corner["normal"], shading.recompute_normals(over).corner["normal"], atol=1e-6)
+    np.testing.assert_allclose(over.point["outline_normal"], -cube.point["outline_normal"])
+    assert (over.corner["tangent"][:, 3] == -1).all()
+    # Every corner keeps the texture coordinates of its point.
+    uv = {(p, *c) for p, c in zip(cube.corner["point"].tolist(), cube.corner["uv"].tolist(), strict=True)}
+    assert uv == {(p, *c) for p, c in zip(over.corner["point"].tolist(), over.corner["uv"].tolist(), strict=True)}
+
+    def at(g: kata.Geometry) -> NDArray[Any]:
+        mark = g.whole["landmarks"]["tip"]
+        k = mark["triangle"]
+        corners = g.point["position"][g.corner["point"][[0, k + 1, k + 2]]]
+        return np.asarray(np.array(mark["barycentric"]) @ corners)
+
+    np.testing.assert_allclose(at(over), at(cube), atol=1e-6)
+    again, _ = mesh.flip_faces(over)
+    for level in ("point", "corner"):
+        for name, column in getattr(cube, level).items():
+            np.testing.assert_allclose(getattr(again, level)[name], column, atol=1e-6)
+
+
+def test_flip_faces_turns_a_named_piece_and_leaves_the_rest() -> None:
+    sheet = kata.Geometry.polygons([[x, y, 0] for y in range(2) for x in range(3)], [[0, 1, 4, 3], [1, 2, 5, 4]], 4)
+    sheet, _ = mesh.tag_region(shading.recompute_normals(sheet), "wrong", faces=[1])
+    out, report = mesh.flip_faces(sheet, faces="wrong")
+    assert report == {"faces": 1}
+    assert out.corner["point"].tolist() == [0, 1, 4, 3, 1, 4, 5, 2]
+    assert out.corner["normal"][:, 2].tolist() == [1] * 4 + [-1] * 4

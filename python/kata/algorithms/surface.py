@@ -902,7 +902,8 @@ def clearance(
     """Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`.
 
     Already-clear points stay bit-for-bit untouched. `clearance_m` may be a scalar or per-point array.
-    Optional `ids` restricts the push to a subset of stable point IDs. Transports normals and morphs.
+    Optional `ids` restricts the push to some points, by stable ID or the name of a line or landmark. Transports normals
+    and morphs.
     See also: `deform.resolve_clearance`, `deform.surface_conform`, `surface.surface_settle`.
 
     >>> from kata import Geometry

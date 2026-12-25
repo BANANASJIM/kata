@@ -134,7 +134,7 @@ pub fn chain(vertices: &[u32], closed: bool) -> Result<Vec<Edge>, String> {
 /// Quads across the last ring, wound with the faces around it. Attributes run in from the opening as positions do.
 fn lay_floor(plan: &mut Plan<'_>, opening: &[u32], ring: &[u32], patches: &[(usize, bool)]) -> Result<(), String> {
     let at: Vec<_> = ring.iter().map(|&i| Vec3::from(plan.positions[i as usize])).collect();
-    let Floor { quads, weights } = floor(&at)?;
+    let Floor { quads, weights, folded } = floor(&at)?;
     let ids = plan.stable(ring);
     let mut rows = ring.to_vec();
     let mut nearest: Vec<usize> = (0..ring.len()).collect();
@@ -145,14 +145,16 @@ fn lay_floor(plan: &mut Plan<'_>, opening: &[u32], ring: &[u32], patches: &[(usi
         rows.push(plan.fresh_point(sources, id, p.to_array()));
         nearest.push((0..ring.len()).fold(0, |best, i| if shares[i] > shares[best] { i } else { best }));
     }
+    let mut laid = Vec::new();
     for quad in quads {
         let (patch, reverse) = patches[nearest[quad[0]]];
         let mut face = quad.map(|i| rows[i]).to_vec();
         if reverse {
             face.reverse();
         }
-        plan.add(face, &[patch]);
+        laid.push(plan.add_id(face, &[patch]));
     }
+    plan.details["folded_face_ids"] = json!(folded.iter().map(|&i| laid[i]).collect::<Vec<_>>());
     Ok(())
 }
 

@@ -727,7 +727,7 @@ def assign_material(
     faces: Any = None,
     region: str | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Assign a `material/<name>` slot path to all faces, chosen face stable IDs, or a named region.
+    """Assign a `material/<name>` slot path to all faces, chosen faces (stable IDs or names), or a named region.
 
     Stores the unique material slot list in `whole["materials"]` and per-face `uint16` indices in `face["material"]`.
     Pair with `material_set` (structured `open_pbr`, `kata_toon`, `draw` slots) or `material_from_mtlx`.
@@ -756,7 +756,12 @@ def assign_material(
         mask = selection.region_face_mask(geometry, region)
     else:
         rows, missing = selection.lookup_ids(
-            geometry.face["id"], faces, name="faces", allow_missing=True, allow_out_of_range=True, allow_scalar=True
+            geometry.face["id"],
+            selection.face_ids(geometry, faces),
+            name="faces",
+            allow_missing=True,
+            allow_out_of_range=True,
+            allow_scalar=True,
         )
         mask = np.zeros(face_count, dtype=bool)
         mask[rows] = True

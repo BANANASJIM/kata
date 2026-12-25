@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use kata_model::{Mesh, element_id};
 use serde::Serialize;
 
@@ -828,6 +828,13 @@ fn reindex_topology(topo: &QuadMesh, perimeter: usize) -> (usize, Vec<[usize; 4]
 /// Point count and quads for sides of these edge counts: the boundary in order, then the inner points.
 pub(super) fn pattern(lengths: &[usize]) -> Result<(usize, Vec<[usize; 4]>), String> {
     Ok(reindex_topology(&solve_topology(lengths)?, lengths.iter().sum()))
+}
+
+/// The boundary and the inner points that `solve_harmonic` places.
+pub(super) fn harmonic_points(num_verts: usize, quads: &[[usize; 4]], boundary: &[Vec3]) -> Vec<Vec3> {
+    let ring: Vec<_> = boundary.iter().map(|p| p.as_dvec3()).collect();
+    let solved = solve_harmonic(num_verts, ring.len(), quads, &ring);
+    solved.into_iter().map(DVec3::as_vec3).collect()
 }
 
 /// The share of each boundary point in each inner point, as `solve_harmonic` places them.

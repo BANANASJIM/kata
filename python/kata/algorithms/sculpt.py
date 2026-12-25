@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
+from kata.core.selection import point_ids_of
 from kata.core.value import Geometry
 from kata.kernels import native
 
@@ -361,8 +362,9 @@ def _resolve_weights(
         dense_w, dense_s = _raw_select(geometry, **(dict(selection) if selection is not None else {}))
         missing: list[int] = []
     else:
-        ids = packing.parse_uint64_ids(weights["ids"], name="weights['ids']")
-        vals = np.asarray(weights["weights"], dtype=np.float32).reshape(len(ids))
+        given, values = point_ids_of(geometry, weights["ids"], weights["weights"], label="weights['ids']")
+        ids = packing.parse_uint64_ids(given, name="weights['ids']")
+        vals = np.asarray(values, dtype=np.float32).reshape(len(ids))
         raw_share = weights.get("mirror_share")
         shares = (
             np.zeros(len(ids), dtype=np.float32)
@@ -727,6 +729,7 @@ def hold_points(
     Pass `reference=kata.At(slot, step_id)` in a recipe to freeze a subset of points at an earlier step while
     letting the rest of the geometry follow upstream changes. Reports `{requested, held, missing, seam_m}` under
     `frozen`, where `seam_m` is the largest displacement of any free vertex sharing a triangle with a held point.
+    `ids` are stable point IDs or names of lines and landmarks.
 
     >>> from kata.core.value import Geometry
     >>> ref = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
