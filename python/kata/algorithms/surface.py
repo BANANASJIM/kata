@@ -139,54 +139,55 @@ def _controls(cage: Geometry) -> dict[str, Any]:
     return packing.from_geometry(cage.replace(corner={name: None for name in cage.corner if name != "point"}))
 
 
+def _polyline(points: Sequence[Sequence[float]], *, closed: bool = False) -> dict[str, Any]:
+    controls = {str(i): point for i, point in enumerate(points)}
+    return {"order": list(controls), "controls": controls, "closed": closed, "linear": True}
+
+
 def _resolve_curve_constraint(
-    name: str,
-    curve: Any,
-    target: Geometry | None,
-    rows: Callable[[Iterable[int]], list[int]],
+    name: str, spec: Any, target: Geometry | None, rows: Callable[[Iterable[int]], list[int]]
 ) -> dict[str, Any]:
-    if not isinstance(curve, Mapping):
-        message = f"curves[{name!r}] must be a mapping, got {type(curve).__name__}"
+    label = f"curves[{name!r}]"
+    if not isinstance(spec, Mapping):
+        message = f"{label} must be a mapping, got {type(spec).__name__}"
         raise TypeError(message)
-    if "vertices" not in curve:
-        message = f"curves[{name!r}] must contain 'vertices'"
+    sources = ("curve", "points", "target_region")
+    given = [key for key in sources if key in spec]
+    if len(given) != 1:
+        message = f"{label} needs exactly one of 'curve', 'points' or 'target_region', got {sorted(spec)}"
         raise ValueError(message)
-    has_points = "points" in curve
-    has_region = "target_region" in curve
-    if has_points == has_region:
-        detail = "not both" if has_points else "one is required"
-        message = f"curves[{name!r}] must specify exactly one of 'points' or 'target_region' ({detail})"
-        raise ValueError(message)
-    if "paired" in curve and not isinstance(curve["paired"], bool | np.bool_):
-        message = f"curves[{name!r}]['paired'] must be a bool, got {type(curve['paired']).__name__}"
-        raise TypeError(message)
-    if not has_region:
-        return {**curve, "vertices": rows(curve["vertices"])}
-    if target is None:
-        message = f"curves[{name!r}]['target_region'] requires a target geometry"
-        raise ValueError(message)
-    if bool(curve.get("paired", False)):
-        message = (
-            f"curves[{name!r}]: 'paired=True' is not supported with 'target_region'; "
-            "use literal 'points' for explicit vertex-to-point pairing"
+    resolved = {key: value for key, value in spec.items() if key not in sources}
+    if "vertices" in spec:
+        resolved["vertices"] = rows(spec["vertices"])
+    if "normals" in spec:
+        resolved["normals"] = {str(control): normal for control, normal in spec["normals"].items()}
+    if "curve" in spec:
+        resolved["curve"] = spec["curve"]
+    elif "points" in spec:
+        resolved["curve"] = _polyline(spec["points"])
+    else:
+        if target is None:
+            message = f"{label}['target_region'] reads an edge region of target, and no target is given"
+            raise ValueError(message)
+        points, closed = selection.region_edge_polyline(
+            target, spec["target_region"], label=f"{label}['target_region']"
         )
-        raise ValueError(message)
-    poly, closed = selection.region_edge_polyline(
-        target,
-        curve["target_region"],
-        label=f"curves[{name!r}]['target_region']",
-    )
-    pts = np.vstack([poly, poly[:1]]) if closed else poly
-    resolved = {key: value for key, value in curve.items() if key != "target_region"}
-    resolved["vertices"] = rows(curve["vertices"])
-    resolved["points"] = pts.tolist()
+        resolved["curve"] = _polyline(points.tolist(), closed=closed)
     return resolved
+
+
+def _curve_constraints(
+    curves: Any, target: Geometry | None, rows: Callable[[Iterable[int]], list[int]]
+) -> dict[str, Any]:
+    if not isinstance(curves, Mapping):
+        message = f"curves must map a name to each curve, got {type(curves).__name__}"
+        raise TypeError(message)
+    return {name: _resolve_curve_constraint(name, spec, target, rows) for name, spec in curves.items()}
 
 
 def _constraint_rows(
     cage: Geometry,
     settings: Mapping[str, Any] | None,
-    *,
     target: Geometry | None = None,
 ) -> dict[str, Any]:
     result = dict(settings or {})
@@ -212,9 +213,7 @@ def _constraint_rows(
     if "slides" in result:
         result["slides"] = [constraint(slide) for slide in result["slides"]]
     if "curves" in result:
-        result["curves"] = {
-            name: _resolve_curve_constraint(name, curve, target, rows) for name, curve in result["curves"].items()
-        }
+        result["curves"] = _curve_constraints(result["curves"], target, rows)
     return result
 
 
@@ -246,18 +245,16 @@ class SubdRegionSpec(TypedDict, total=False):
 
 
 class SubdCurveSpec(TypedDict, total=False):
-    """Target curve constraint on stable cage point IDs inside `SubdFitSettings`.
+    """One curve the surface passes, inside `SubdFitSettings`. Give one of `curve`, `points` or `target_region`."""
 
-    Supply exactly one of `points` (literal XYZ polyline) or `target_region` (named
-    `target.edge["region/<name>"]` unbranched open chain or closed loop).
-    """
-
-    vertices: Required[Sequence[int]]
+    curve: Mapping[str, Any]
     points: Sequence[Sequence[float]]
     target_region: str
+    vertices: Sequence[int]
     paired: bool
-    weight: float
+    normals: Mapping[str, Sequence[float]]
     tolerance_m: float
+    normal_tolerance_deg: float
 
 
 class SubdSlideSpec(TypedDict, total=False):
@@ -278,10 +275,11 @@ class SubdFitSettings(TypedDict, total=False):
     curves: Mapping[str, SubdCurveSpec]
     fixed: Sequence[int]
     slides: Sequence[SubdSlideSpec]
+    reach_m: float
     tolerance_m: float
     feature_m: float
     cg_iterations: int
-    maps: bool
+    details: bool
     separate: Mapping[str, Any]
     coverage: Mapping[str, Any]
 
@@ -298,27 +296,55 @@ class SettleContactSpec(TypedDict, total=False):
 
 @register(id="subd_fit")
 def subd_fit(
-    cage: Geometry, target: Geometry, *, settings: SubdFitSettings | Mapping[str, Any] | None = None
+    cage: Geometry, target: Geometry | None = None, *, settings: SubdFitSettings | Mapping[str, Any] | None = None
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit controls to a target mesh. Use stable cage point IDs in fixed, slide vertices and curve vertices.
+    """Pull a cage by named curves, a target surface or both, so that its subdivision surface follows them smoothly.
 
-    Set `regions` to match named cage and target face regions. Each entry in `curves` takes `vertices` and
-    either literal `points` or `target_region` (bare `<name>` or `'region/<name>'` reading an unbranched open
-    chain or closed loop from `target.edge["region/<name>"]`). Stages control the fit schedule. The result is not
-    checked for faces that pass through each other: call `mesh.intersecting_faces` on it where that matters.
+    The input cage is the reference. The result moves away from it as smoothly as the curves allow, so its own shape
+    survives between them, and so do its wrinkles: start from a cage that already looks right, or smooth the bad part
+    with `subd_fair` first. No target is needed.
 
-    >>> from kata.algorithms.surface import subd_cage, subd_evaluate
-    >>> cage = subd_cage([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]])
-    >>> target, _ = subd_evaluate(cage)
-    >>> fitted, report = subd_fit(cage, target, settings={"backend":"cpu", "fixed":[int(cage.point["id"][0])]})
-    >>> "constraints" in report
+    `settings["curves"]` maps a name to a curve with:
+
+    - one source: `curve` (named controls, as for `curve_sample`), `points` (an XYZ polyline whose controls are named
+      "0", "1", ...) or `target_region` (a named open chain or loop of `target.edge`).
+    - `vertices`, optional: stable IDs of a chain of cage edges that runs along the whole curve and slides on it, such
+      as `point_ids` from `topology.trace_loop`. Give them for openings, borders and creases. A curve without them
+      takes its place on the input cage, whatever the other curves do. `paired` ties vertex k to control k.
+    - `normals`, optional: surface normals by control name, blended between them, within `normal_tolerance_deg` (5).
+    - `tolerance_m`: the distance the surface may keep on average, 0.00015 unless given. A smaller one pulls harder. The
+      one beside `curves` is for all curves and regions without their own; regions otherwise have 0.0005.
+
+    A curve is passed smoothly. For a ridge, run `topology.crease` on its chain first and give that chain as `vertices`.
+    Where an opening has to move far, give `vertices` to the curves around it too; without them these hold the place
+    where they lie before it moves. If you cannot, move the opening in a step before, with `reach_m`.
+    To change one line of a finished cage, add a step with that curve alone and `reach_m`: cage points further from it,
+    measured over the surface, stay where they are. `fixed` and `slides` hold more points by stable ID. For a mirrored
+    shape give one side, hold the midline with `slides`, and copy it with `shape.symmetrize(source=...)`.
+
+    The warnings name the curves that need attention, why, and what to do. `worst_curves` ranks all of them,
+    `after["curves"]` says how far each is and at which control, and `conflicts` how far two curves miss each other. A
+    small distance does not prove a curve right, because the surface bends towards a wrong one. `details` adds the state
+    before, the cage points behind each worst place and every distance to the target.
+
+    In `stages`, `bend` and `stretch` smooth the move, while `fair` and `hinge` smooth the shape itself and wear its
+    features down. With a target, `regions` pairs named faces, and "unmarked" stands for the faces without a region;
+    `weight` 0 frees them. The result is not checked for faces that pass through each other: call
+    `mesh.intersecting_faces` on it where that matters.
+    See also: `topology.trace_loop`, `topology.crease`, `subd_fair`, `subd_measure`.
+
+    >>> from kata.algorithms.surface import subd_cage
+    >>> cage = subd_cage([[[x, y, 0] for x in range(5)] for y in range(5)])
+    >>> arch = {"order": ["a", "b", "c"], "controls": {"a": [0, 2, 0], "b": [2, 2, 1], "c": [4, 2, 0]}}
+    >>> curves = {"arch": {"curve": arch, "normals": {"b": [0, 0, 1]}, "tolerance_m": 0.05}}
+    >>> bent, report = subd_fit(cage, settings={"curves": curves})
+    >>> float(bent.point["position"][12, 2]) > 0.5
     True
+    >>> report["worst_curves"]
+    ['arch']
     """
-    if not isinstance(target, Geometry):
-        message = f"target must be a Geometry, got {type(target).__name__}"
-        raise TypeError(message)
     mesh, report = native.subd_fit(
-        _controls(cage), packing.surface(target), _constraint_rows(cage, settings, target=target)
+        _controls(cage), None if target is None else packing.surface(target), _constraint_rows(cage, settings, target)
     )
     return _moved(cage, mesh), report
 
@@ -326,15 +352,12 @@ def subd_fit(
 @query(id="subd_measure")
 def subd_measure(
     cage: Geometry,
-    target: Geometry,
+    target: Geometry | None = None,
     *,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
     level: int = 2,
 ) -> dict[str, Any]:
-    """Measure distances from limit samples to a target, with optional region, curve and coverage settings.
-
-    Use stable cage point IDs in fixed, slide vertices and curve vertices. Curve entries accept either literal
-    `points` or `target_region` reading `target.edge["region/<name>"]`.
+    """Measure distances from limit samples to a target and from curves, with the settings of `subd_fit`.
 
     >>> from kata.algorithms.surface import subd_cage, subd_evaluate
     >>> cage = subd_cage([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]])
@@ -342,11 +365,11 @@ def subd_measure(
     >>> subd_measure(cage, target)["level"]
     2
     """
-    if not isinstance(target, Geometry):
-        message = f"target must be a Geometry, got {type(target).__name__}"
-        raise TypeError(message)
     return native.subd_measure(
-        _controls(cage), packing.surface(target), level, _constraint_rows(cage, settings, target=target)
+        _controls(cage),
+        None if target is None else packing.surface(target),
+        level,
+        _constraint_rows(cage, settings, target),
     )
 
 

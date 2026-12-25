@@ -5,19 +5,38 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn regularizers(cage: &Cage, stage: &Stage) -> Vec<(Row, f64)> {
     let mut neighbors = vec![BTreeSet::new(); cage.first.len()];
+    let mut border = BTreeSet::new();
     for face in &cage.faces {
         for (k, &i) in face.iter().enumerate() {
             let j = face[(k + 1) % face.len()];
             neighbors[i].insert(j);
             neighbors[j].insert(i);
+            // Two faces share an edge inside the cage.
+            if !border.insert(edge_key(i, j)) {
+                border.remove(&edge_key(i, j));
+            }
         }
     }
     let mut rows = Vec::new();
     for (i, ring) in neighbors.iter().enumerate() {
         if !ring.is_empty() && stage.bend > 0. {
+            // The displacement may bend freely across a crease and ends freely at a border, so a control there only
+            // looks along them. At a corner it has nothing to look along.
+            let along: Vec<_> = ring
+                .iter()
+                .copied()
+                .filter(|&j| cage.creased(i, j) || border.contains(&edge_key(i, j)))
+                .collect();
+            let around = match along.len() {
+                0 | 1 => ring.iter().copied().collect(),
+                2 if ring.len() > 2 => along,
+                _ => Vec::new(),
+            };
             let mut row = vec![(i, 1.)];
-            row.extend(ring.iter().map(|&j| (j, -1. / ring.len() as f64)));
-            rows.push((row, stage.bend));
+            row.extend(around.iter().map(|&j| (j, -1. / around.len() as f64)));
+            if !around.is_empty() {
+                rows.push((row, stage.bend));
+            }
         }
         if stage.stretch > 0. {
             rows.extend(
@@ -57,19 +76,39 @@ fn third(ids: [usize; 4], x: &[DVec3]) -> Option<Row> {
     Some(row)
 }
 
-pub(in crate::subd) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Row> {
-    // At either end of an edge, its straight continuation is the unique
-    // neighbor not in a common corner. Stop at poles and across guides.
-    let mut rings = vec![BTreeMap::<usize, Vec<usize>>::new(); cage.first.len()];
-    for f in &cage.faces {
-        for (k, &i) in f.iter().enumerate() {
-            let a = f[(k + 1) % f.len()];
-            let b = f[(k + f.len() - 1) % f.len()];
-            rings[i].entry(a).or_default().push(b);
-            rings[i].entry(b).or_default().push(a);
+/// For each point, its neighbors and the ones they share a face corner with.
+pub(super) struct Fans(Vec<BTreeMap<usize, Vec<usize>>>);
+
+impl Fans {
+    pub(super) fn new(faces: &[Vec<usize>], points: usize) -> Self {
+        let mut rings = vec![BTreeMap::<usize, Vec<usize>>::new(); points];
+        for f in faces {
+            for (k, &i) in f.iter().enumerate() {
+                let a = f[(k + 1) % f.len()];
+                let b = f[(k + f.len() - 1) % f.len()];
+                rings[i].entry(a).or_default().push(b);
+                rings[i].entry(b).or_default().push(a);
+            }
         }
+        Self(rings)
     }
-    let mut guided = vec![false; rings.len()];
+
+    /// Whether only one face has the edge between two neighbors.
+    pub(super) fn border(&self, i: usize, j: usize) -> bool {
+        self.0[i][&j].len() == 1
+    }
+
+    /// The straight continuation of edge `j`, `i` past `i`: the only neighbor not in a common corner. None at a pole.
+    pub(super) fn opposite(&self, i: usize, j: usize) -> Option<usize> {
+        let ring = &self.0[i];
+        let mut options = ring.keys().copied().filter(|&k| k != j && !ring[&j].contains(&k));
+        options.next().filter(|_| options.next().is_none())
+    }
+}
+
+pub(in crate::subd) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Row> {
+    let fans = Fans::new(&cage.faces, cage.first.len());
+    let mut guided = vec![false; cage.first.len()];
     let mut along = BTreeSet::new();
     for &(a, b) in cage.sharp.edges.keys() {
         guided[a] = true;
@@ -85,20 +124,12 @@ pub(in crate::subd) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Ro
         }
     }
     let opposite = |i: usize, j: usize| {
-        let mut options = rings[i]
-            .keys()
-            .copied()
-            .filter(|&k| k != j && !rings[i][&j].contains(&k));
-        let k = options.next()?;
-        if options.next().is_some()
-            || guided[i] && !(along.contains(&edge_key(i, j)) && along.contains(&edge_key(i, k)))
-        {
-            return None;
-        }
-        Some(k)
+        // Stop across guides.
+        fans.opposite(i, j)
+            .filter(|&k| !guided[i] || along.contains(&edge_key(i, j)) && along.contains(&edge_key(i, k)))
     };
     let mut out = Vec::new();
-    for (i, ring) in rings.iter().enumerate() {
+    for (i, ring) in fans.0.iter().enumerate() {
         for &j in ring.keys().filter(|&&j| j > i) {
             if let (Some(a), Some(b)) = (opposite(i, j), opposite(j, i))
                 && let Some(row) = third([a, i, j, b], &cage.positions)

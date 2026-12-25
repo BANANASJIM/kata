@@ -1,6 +1,6 @@
 //! Fit the evaluated patch while suppressing changes in curvature along cage strips.
 use super::super::{
-    Cage, Row, Settings, Surface, apply, double, fit, float,
+    Cage, Row, Surface, apply, double, fit, float,
     solve::{self, Term},
 };
 use glam::{DMat3, DVec3};
@@ -63,7 +63,7 @@ impl Grid<'_> {
     // A sweep must retain each authored profile. Solve for one translation per row.
     fn update(&self, terms: &[Term], free: &[DMat3]) -> Vec<DVec3> {
         let x = &self.cage.positions;
-        let iterations = Settings::default().cg_iterations;
+        let iterations = solve::ITERATIONS;
         if !self.sweep {
             return solve::step(terms, free, x, iterations);
         }

@@ -97,6 +97,23 @@ impl Projector {
         (hit, (b - a).cross(c - a).try_normalize())
     }
 
+    /// Nearest place on the line through `point` along `direction`, on either side, where the surface faces that way.
+    #[must_use]
+    pub fn along(&self, point: [f32; 3], direction: glam::Vec3) -> Option<Projection> {
+        let unit = direction.try_normalize()?;
+        let hit = |way: glam::Vec3| {
+            let ray = Ray::new(Vector::from(point), Vector::from(way.to_array()));
+            let hit = self.surface.cast_local_ray_and_get_normal(&ray, f32::MAX, false)?;
+            let (place, normal) = self.oriented((glam::Vec3::from(point) + way * hit.time_of_impact).to_array());
+            (normal?.dot(unit) > 0.).then_some((hit.time_of_impact, place))
+        };
+        [hit(unit), hit(-unit)]
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, place)| place)
+    }
+
     /// Casts a non-solid ray from `origin` along `direction` to find the exit hit on the surface.
     #[must_use]
     pub fn cast_exit_ray(

@@ -3,7 +3,7 @@ use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Cage, Settings, Term, apply, double, fair_strips, float, hinge::Hinges, preserves_faces, solve};
+use super::{Cage, Term, apply, double, fair_strips, float, hinge::Hinges, preserves_faces, solve};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +30,7 @@ fn within(terms: &mut [Term], free: &[DMat3], x: &[DVec3], limit: f64) -> (Vec<D
     let mut pull = vec![1_f64; x.len()];
     let mut round = 0;
     loop {
-        let mut dx = solve::step(terms, free, x, Settings::default().cg_iterations);
+        let mut dx = solve::step(terms, free, x, solve::ITERATIONS);
         let most = dx.iter().map(|d| d.length()).fold(0., f64::max) / limit;
         round += 1;
         if most <= NEAR || round == ROUNDS {

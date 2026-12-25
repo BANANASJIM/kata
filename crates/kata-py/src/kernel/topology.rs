@@ -105,7 +105,7 @@ pub(super) fn kernel_curve_bind_fit<'py>(
     spec: &Bound<'py, PyAny>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: CurveBindFitSpec = from_python(spec, "spec")?;
-    let tolerance_m = spec.tolerance_m.unwrap_or_else(|| subd::Settings::default().feature_m);
+    let tolerance_m = spec.tolerance_m.unwrap_or(subd::TOLERANCE_M);
     if !tolerance_m.is_finite() || tolerance_m <= 0. {
         return Err(input("tolerance_m must be positive"));
     }

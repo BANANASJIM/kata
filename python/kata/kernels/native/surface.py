@@ -92,13 +92,13 @@ def subd_evaluate(cage: Mesh, level: int, *, derivatives: bool) -> tuple[Mesh, d
     return {**_mesh(part), "landmarks": part.landmarks}, report
 
 
-def subd_fit(cage: Mesh, target: Mesh, settings: Mapping[str, Any] | None) -> tuple[Mesh, dict[str, Any]]:
-    part, report = _kata.kernel_subd_fit(_part(cage), _part(target), settings)
+def subd_fit(cage: Mesh, target: Mesh | None, settings: Mapping[str, Any] | None) -> tuple[Mesh, dict[str, Any]]:
+    part, report = _kata.kernel_subd_fit(_part(cage), None if target is None else _part(target), settings)
     return _mesh(part), report
 
 
-def subd_measure(cage: Mesh, target: Mesh, level: int, settings: Mapping[str, Any] | None) -> dict[str, Any]:
-    return _kata.kernel_subd_measure(_part(cage), _part(target), level, settings)
+def subd_measure(cage: Mesh, target: Mesh | None, level: int, settings: Mapping[str, Any] | None) -> dict[str, Any]:
+    return _kata.kernel_subd_measure(_part(cage), None if target is None else _part(target), level, settings)
 
 
 def subd_fair(cage: Mesh, settings: Mapping[str, Any], level: int) -> tuple[Mesh, dict[str, Any]]:

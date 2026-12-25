@@ -16,7 +16,7 @@ pub mod relief;
 mod solve;
 mod view;
 
-pub use fit::{Constraints, Settings, Smoothing, Stage, fair, fit, measure};
+pub use fit::{Constraints, Settings, Smoothing, Stage, TOLERANCE_M, fair, fit, measure};
 pub use interpolate::interpolate;
 pub use view::{Basis, Evaluation, Sampling, evaluate, sampling};
 
@@ -128,6 +128,60 @@ impl Cage {
                     .ok_or_else(|| format!("no cage vertex {v}, expected 0..{}", self.column.len()))
             })
             .collect()
+    }
+
+    fn edges(&self) -> BTreeSet<Edge> {
+        self.faces
+            .iter()
+            .flat_map(|f| (0..f.len()).map(|k| edge_key(f[k], f[(k + 1) % f.len()])))
+            .collect()
+    }
+
+    /// Name for the faces without a region.
+    fn unmarked(&self) -> String {
+        let mut name = "unmarked".to_owned();
+        while self.regions.contains_key(&name) {
+            name.push('_');
+        }
+        name
+    }
+
+    /// Shortest way over the faces from given (control, distance) pairs to each control.
+    fn distances(&self, from: &[(usize, f64)]) -> Vec<f64> {
+        let mut near = vec![Vec::new(); self.positions.len()];
+        for f in &self.faces {
+            for &i in f {
+                near[i].extend(f.iter().copied().filter(|&j| j != i));
+            }
+        }
+        let mut out = vec![f64::INFINITY; self.positions.len()];
+        // Positive floats order like their bits.
+        let mut open: BTreeSet<_> = from.iter().map(|&(i, d)| (d.to_bits(), i)).collect();
+        while let Some((d, i)) = open.pop_first() {
+            let d = f64::from_bits(d);
+            if d < out[i] {
+                out[i] = d;
+                open.extend(
+                    near[i]
+                        .iter()
+                        .map(|&j| ((d + self.positions[i].distance(self.positions[j])).to_bits(), j)),
+                );
+            }
+        }
+        out
+    }
+
+    fn mean_edge(&self) -> f64 {
+        let edges = self.edges();
+        edges
+            .iter()
+            .map(|&(a, b)| self.positions[a].distance(self.positions[b]))
+            .sum::<f64>()
+            / edges.len() as f64
+    }
+
+    fn creased(&self, a: usize, b: usize) -> bool {
+        self.sharp.edge(edge_key(a, b)) > 0.
     }
 
     fn surface(&self, level: u32, chains: Vec<Vec<usize>>, corners: bool) -> Result<Surface, String> {
