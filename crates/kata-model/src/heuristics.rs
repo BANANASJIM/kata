@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -13,9 +14,29 @@ pub fn inference() -> &'static Inference {
     &BUNDLED.inference
 }
 
+/// The names of the landmarks read on a delivered character, by the part of the body they are on.
+pub fn landmarks() -> impl Iterator<Item = (&'static str, Vec<&'static str>)> {
+    BUNDLED
+        .anatomy
+        .targets
+        .iter()
+        .map(|(target, held)| (target.as_str(), held.landmarks.keys().map(String::as_str).collect()))
+}
+
 #[derive(Deserialize)]
 struct Heuristics {
     inference: Inference,
+    anatomy: Anatomy,
+}
+
+#[derive(Deserialize)]
+struct Anatomy {
+    targets: BTreeMap<String, Target>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    landmarks: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

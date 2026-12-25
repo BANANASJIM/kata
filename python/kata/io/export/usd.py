@@ -13,7 +13,6 @@ from kata.io.export.common import (
     _IMAGE_2D_NDIM,
     _IMAGE_3D_NDIM,
     _IMAGE_PREFIX,
-    _MATERIAL_PREFIX,
     _MAX_U16,
     _PART_PREFIX,
     _RGB_CHANNELS,
@@ -22,10 +21,12 @@ from kata.io.export.common import (
     _is_number,
     _manifest_entry,
     _material_name,
+    _missing_look,
     _thaw,
     _warn_srgb_data_binding,
 )
-from kata.io.export.geometry import _extract_skeleton, _geometry_material_slots, _remap_skin_joints
+from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick
+from kata.io.export.geometry import _remap_skin_joints
 from kata.io.export.pbr import _validate_material_data
 from kata.io.export.textures import _lookup_image, _tex_coord
 from kata.kernels import materialx, native, usd
@@ -142,21 +143,13 @@ def _validate_draw_section(draw: Mapping[str, Any], subject: str) -> None:
 
 def _collect_materials(
     values: Mapping[str, Value],
-    referenced: set[str],
-    excluded: set[str],
+    selected: list[str],
     manifest: list[dict[str, Any]],
 ) -> tuple[dict[str, dict[str, Any]], set[str]]:
-    known_slots = {k for k, v in values.items() if isinstance(v, Data) and k.startswith(_MATERIAL_PREFIX)}
-    missing = sorted(referenced - set(values))
-    if missing:
-        message = f"geometry references missing material slot {missing[0]!r}; available: {sorted(known_slots)}"
-        raise ValueError(message)
-
-    selected = sorted(referenced | (known_slots - excluded))
     schema = materialx.open_pbr_schema()
     materials: dict[str, dict[str, Any]] = {}
     image_slots: set[str] = set()
-    for mat_slot in selected:
+    for mat_slot in sorted(selected):
         structured = _thaw(_validate_material_data(mat_slot, values[mat_slot]))
         name = _material_name(mat_slot)
         subject = f"material {name}"
@@ -633,56 +626,21 @@ def _record_skeleton_and_top_level_losses(
             _manifest_entry(manifest, "dropped", key, f"{key} omitted from USD")
 
 
-def _collect_delivered_geometries(
-    values: Mapping[str, Value],
-    manifest: list[dict[str, Any]],
-    *,
-    include_non_deliver: bool = False,
-) -> tuple[list[tuple[str, str, Geometry]], list[str], set[str], set[str]]:
-    skipped: list[str] = []
-    delivered: list[tuple[str, str, Geometry]] = []
-    seen_raw: dict[str, str] = {}
-    referenced_mats: set[str] = set()
-    skipped_mats: set[str] = set()
-    for slot, val in values.items():
-        if not isinstance(val, Geometry):
-            continue
-        mats = _geometry_material_slots(val)
-        if "position" not in val.point:
-            skipped.append(slot)
-            skipped_mats |= mats
-            continue
-        if not include_non_deliver and val.whole.get("deliver") is False:
-            skipped.append(slot)
-            skipped_mats |= mats
-            _manifest_entry(
-                manifest,
-                "suspect",
-                f"part {slot}",
-                "skipped because whole['deliver'] is False; pass include_non_deliver=True to export it",
-            )
-            continue
-        raw_name = slot.removeprefix(_PART_PREFIX)
-        if raw_name in seen_raw:
-            message = f"geometry slots {seen_raw[raw_name]!r} and {slot!r} collide at part name {raw_name!r}"
+def _named_parts(parts: Mapping[str, Geometry]) -> dict[str, tuple[str, Geometry]]:
+    named: dict[str, tuple[str, Geometry]] = {}
+    for slot, part in parts.items():
+        name = slot.removeprefix(_PART_PREFIX)
+        if name in named:
+            message = f"geometry slots {named[name][0]!r} and {slot!r} collide at part name {name!r}"
             raise ValueError(message)
-        seen_raw[raw_name] = slot
-        delivered.append((slot, raw_name, val))
-        referenced_mats |= mats
-    if not delivered and skipped:
-        _manifest_entry(
-            manifest,
-            "suspect",
-            "export_usd",
-            f"exported stage has no geometry; skipped {len(skipped)} part(s): {', '.join(skipped)} "
-            "(pass include_non_deliver=True to include deliver=False parts)",
-        )
-    return delivered, skipped, referenced_mats, skipped_mats
+        named[name] = (slot, part)
+    return named
 
 
 def export_usd(  # noqa: PLR0913
     values: Mapping[str, Value],
     *,
+    origin: Origin = NO_ORIGIN,
     path: str | Path | None = None,
     format: UsdFormat | None = None,  # noqa: A002
     image_files: Mapping[str, str] | None = None,
@@ -698,13 +656,14 @@ def export_usd(  # noqa: PLR0913
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
     Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear
     `UsdGeom.BasisCurves` with `widths`, `curve_normal`, `point["curve_*"]` vertex primvars, `edge["curve_*"]`
-    attributes, and `edge["region/*"]` masks. Parts marked `whole["deliver"] is False` are skipped by default
-    (recorded in `report["skipped"]` and `report["warnings"]`); pass `include_non_deliver=True` to include them.
-    Returns `(usd_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    attributes, and `edge["region/*"]` masks. `include_non_deliver=True` exports every part, also those left out
+    otherwise.
+    Returns `(usd_bytes, report)` with keys `losses`, `defaults`, `warnings`, `exported`, `skipped`, `manifest`.
     """
     out_path, resolved_fmt = _resolve_format(path, format)
     manifest: list[dict[str, Any]] = []
-    skeleton = _extract_skeleton(values)
+    delivery = pick(values, origin, manifest, every_part=include_non_deliver)
+    skeleton = delivery.skeleton
     _record_skeleton_and_top_level_losses(
         values,
         skeleton,
@@ -712,10 +671,12 @@ def export_usd(  # noqa: PLR0913
         explicit_dropped={"mapping": mapping, "drivers": drivers, "spring_bones": spring_bones},
     )
 
-    delivered, skipped, referenced_mats, skipped_mats = _collect_delivered_geometries(
-        values, manifest, include_non_deliver=include_non_deliver
-    )
-    materials, image_slots = _collect_materials(values, referenced_mats, skipped_mats - referenced_mats, manifest)
+    named = _named_parts({slot: part for slot, part in delivery.parts.items() if "position" in part.point})
+    known = material_slots(values, delivery)
+    if missing := sorted(delivery.materials - set(known)):
+        message = f"geometry references missing {_missing_look('material', missing[0], known)}"
+        raise ValueError(message)
+    materials, image_slots = _collect_materials(values, known, manifest)
     unwritten_fmt = resolved_fmt if resolved_fmt != "usdz" and out_path is None else None
     textures, texture_assets, texture_spaces = _prepare_textures(
         values,
@@ -726,7 +687,7 @@ def export_usd(  # noqa: PLR0913
     )
 
     ctx = _UsdExportContext(skeleton=skeleton, materials=materials, manifest=manifest)
-    parts = {raw_name: _pack_part_for_usd(ctx, slot, raw_name, geo) for slot, raw_name, geo in delivered}
+    parts = {raw_name: _pack_part_for_usd(ctx, slot, raw_name, geo) for raw_name, (slot, geo) in named.items()}
     scene: dict[str, Any] = {
         "parts": parts,
         "materials": materials,
@@ -739,4 +700,6 @@ def export_usd(  # noqa: PLR0913
     data, reordered = usd.export_stage(scene, fmt=resolved_fmt, path=out_path)
     if reordered:
         _manifest_entry(manifest, "converted", "skeleton", "reordered skeleton joints into topological order")
-    return data, _build_report(manifest, skipped)
+    exported = delivery.exported({raw_name: slot for raw_name, (slot, _) in named.items()})
+    pointless = dict.fromkeys(delivery.parts.keys() - set(exported.values()), "it has no points")
+    return data, _build_report(manifest, exported=exported, skipped=delivery.skipped | pointless)

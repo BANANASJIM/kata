@@ -19,6 +19,7 @@ from kata.io.export.common import (
     _RGBA_CHANNELS,
     _SRGB_THRESHOLD,
     _manifest_entry,
+    _missing_look,
     _sanitize_segment,
     _warn_srgb_data_binding,
 )
@@ -84,7 +85,7 @@ def _lookup_image(values: Mapping[str, Value], slot: str) -> Image:
     held = values.get(slot)
     if held is None:
         known = sorted(k for k, v in values.items() if isinstance(v, Image))
-        message = f"material references missing image slot {slot!r}; available: {known}"
+        message = f"material references missing {_missing_look('image', slot, known)}"
         raise ValueError(message)
     if not isinstance(held, Image):
         message = f"image slot {slot!r} must hold an Image, got {type(held).__name__}"

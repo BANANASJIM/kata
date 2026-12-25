@@ -28,6 +28,7 @@ from kata.inspect import compare_images, orbit_camera, render_orbit
 from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
+from kata.kernels import native as native_kernels
 from kata.record import note
 from kata.view import Picture, render
 
@@ -127,6 +128,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "values",
     "pending",
     "parts",
+    "made_into",
     "connections",
 )
 
@@ -540,12 +542,29 @@ def _spec_library_id(id: str, version: int | None, library: Library | None) -> d
     return _spec_asset(library.get(id, chosen), None)
 
 
+def _spec_standard() -> dict[str, Any]:
+    protocol = native_kernels.protocol()
+    return {
+        "parts": {
+            role: [f"{role.replace('.', '/')}/{slot}" for slot in kind.get("slots", ())] or [role.replace(".", "/")]
+            for role, kind in protocol["parts"].items()
+        },
+        "sided_parts": [role for role, kind in protocol["parts"].items() if kind.get("sided")],
+        "part_path": protocol["part_path"],
+        "joints": [row["name"] for row in protocol["skeleton"]["joints"]],
+        "joint_namespaces": [row["prefix"] for row in protocol["skeleton"]["namespaces"]],
+        "expressions": protocol["expressions"]["controls"],
+        "compounds": protocol["expressions"]["compounds"],
+        "landmarks": native_kernels.landmark_names(),
+    }
+
+
 def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str, Any]:
-    if id == "api":
+    if page := {"api": _spec_api, "standard": _spec_standard}.get(id):
         if version is not None:
-            message = "spec('api') is not versioned; omit version"
+            message = f"spec({id!r}) is not versioned; omit version"
             raise Refused(message)
-        return _spec_api()
+        return page()
     if versions := sorted(number for name, number in TABLE if name == id):
         chosen = versions[-1] if version is None else version
         if chosen not in versions:
@@ -590,6 +609,9 @@ def spec(  # noqa: PLR0913
     Single lookup (`id` given): accepts a step/query id (`"recompute_normals"` or `"shading.recompute_normals"`),
     an API name (`"export_vrm"`, `"external.read"`, `"Library.add"`, `"Geometry.polygons"`, `"Character.apply"`,
     `"register"`), `"api"`, or an `Algorithm`/`Asset` (pass `library=` to look up Library assets by id).
+
+    `kata.spec("standard")` lists the standard names: the part slots (`head/face`, `eye/iris`), joints, expressions and
+    landmarks a finished character uses. Export reads parts, joints and morphs by them without a mapping.
     """
     _check_version(version)
     if not isinstance(summary, bool):
@@ -750,6 +772,14 @@ def _values(target: Character | Mapping[str, Value]) -> Mapping[str, Value]:
     return target.values if isinstance(target, Character) else target
 
 
+def _origin(target: Character | Mapping[str, Value]) -> io_export.Origin:
+    return (
+        io_export.Origin(target.made_into, target.pending, target.making)
+        if isinstance(target, Character)
+        else io_export.NO_ORIGIN
+    )
+
+
 def export_glb(
     target: Character | Mapping[str, Value],
     *,
@@ -759,6 +789,14 @@ def export_glb(
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to standard metallic-roughness GLB bytes and a loss report.
+
+    A part of a character stays only when the file would miss nothing: it is bare (no material, weights or morphs) and
+    another part was made from it, or it was copied in place into a slot that is still the same part, with its faces,
+    materials, weights and morph values. A standard part name (`kata.spec("standard")`) keeps a bare one in. Everything
+    else leaves, and a part others were made from is warned of, as it may be a step on the way. `mesh.set_deliver`
+    settles any of it. The skeleton is the slot `skeleton`, or else the finished one; a posed skeleton and a part posed
+    by it are only looks. A value mapping exports every part in it whose `whole["deliver"]` is not False.
+    `report["exported"]` says what the file holds and from which slot, `report["skipped"]` why each other part stayed.
 
     `mapping`, `drivers`, and `spring_bones` (`VRMC_springBone` 1.0) default to matching `Data` slots in `target`
     (such as those returned by `kata.io.external.read`) when not passed explicitly.
@@ -774,10 +812,11 @@ def export_glb(
       `"keep"` (keeps geometric `NORMAL` and exports `shading_normal` as custom `_SHADING_NORMAL`). Custom
       `_OUTLINE_NORMAL`, `_OUTLINE_WIDTH`, `_OUTLINE_Z`, and `_FLOW` (`VEC2`) attributes are exported when present.
 
-    Returns `(glb_bytes, report)` where `report` has keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    Returns `(glb_bytes, report)`; `report` has `losses`, `defaults`, `warnings`, `exported`, `skipped` and `manifest`.
     """
     return io_export.export_glb(
         _values(target),
+        origin=_origin(target),
         mapping=mapping,
         drivers=drivers,
         spring_bones=spring_bones,
@@ -798,6 +837,12 @@ def export_vrm(  # noqa: PLR0913
     look_at_output_scale: float | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
+
+    Which parts and skeleton leave is as in `export_glb`. Standard names need no `mapping`: without `bones` in it each
+    joint named by the Kata standard is that bone. Without `expressions` each morph named by a standard expression
+    (`eye.blink`, `mouth.aa`) is bound to it on every part that has it, the slot `expression` adds those made of
+    several morphs (`{name: {"morphs": [{"morph", "weight"}]}}`, as `eye_rig` gives them), and compounds
+    such as `happy` follow when all they are made of is there. The report names the morphs nothing drives.
 
     `meta` requires `name` (str) and `authors` (list[str]); `version` is optional and `licenseUrl` defaults to
     `https://vrm.dev/licenses/1.0/`. `mapping`, `drivers`, and `spring_bones` default to matching `Data` slots in
@@ -820,10 +865,11 @@ def export_vrm(  # noqa: PLR0913
     `look_at_output_scale` is how far the eye joints turn, in degrees up to 90, at the largest VRM gaze angle; the
     profile sets it when omitted (10 in `vrm1`). Match it to the travel the eyes were fitted for. It needs both eye
     joints in `mapping`: gaze expressions have no turn range.
-    Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `exported`, `skipped`, `manifest`.
     """
     return io_export.export_vrm(
         _values(target),
+        origin=_origin(target),
         meta=meta,
         mapping=mapping,
         drivers=drivers,
@@ -841,7 +887,7 @@ def export_mtlx(
     image_files: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     """Export materials from a character or value mapping to standard `open_pbr_surface` `.mtlx` XML."""
-    return io_export.export_mtlx(_values(target), image_files=image_files)
+    return io_export.export_mtlx(_values(target), origin=_origin(target), image_files=image_files)
 
 
 def export_usd(
@@ -859,12 +905,13 @@ def export_usd(
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
     Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear
     `UsdGeom.BasisCurves` with `widths`, `curve_normal`, `point["curve_*"]` vertex primvars, `edge["curve_*"]`
-    attributes, and `edge["region/*"]` masks. Parts marked `whole["deliver"] is False` are skipped by default
-    (recorded in `report["skipped"]` and `report["warnings"]`); pass `include_non_deliver=True` to include them.
-    Returns `(usd_bytes, report)` with keys `losses`, `defaults`, `warnings`, `skipped`, and `manifest`.
+    attributes, and `edge["region/*"]` masks. Which parts and skeleton leave is as in `export_glb`;
+    `include_non_deliver=True` exports every part, also those left out otherwise.
+    Returns `(usd_bytes, report)` with keys `losses`, `defaults`, `warnings`, `exported`, `skipped`, `manifest`.
     """
     return io_export.export_usd(
         _values(target),
+        origin=_origin(target),
         path=path,
         format=format,
         image_files=image_files,
@@ -876,8 +923,11 @@ def map_for_export(
     target: Character | Mapping[str, Value],
     format: Literal["gltf", "vrm1"],  # noqa: A002
 ) -> tuple[dict[str, Value], dict[str, Any]]:
-    """Translate `material/*` and `image/*` to target format approximations for preview via `kata.render`."""
-    return io_export.map_for_export(_values(target), format)
+    """What an export would hold, for `kata.render`: the parts and skeleton, with materials as it shows them.
+
+    Render the result to see before exporting what leaves; the report is the export's.
+    """
+    return io_export.map_for_export(_values(target), format, origin=_origin(target))
 
 
 def _unwrap_export_mapping(val: Data | Mapping[str, Any] | None, label: str) -> Mapping[str, Any] | None:
@@ -969,10 +1019,11 @@ def export(  # noqa: PLR0913
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
     """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD."""
-    values = _values(target)
+    values, origin = _values(target), _origin(target)
     if format == "vrm1" or isinstance(format, Path):
         return io_export.export_vrm(
             values,
+            origin=origin,
             meta=meta or {},
             mapping=mapping,
             drivers=drivers,
@@ -985,16 +1036,18 @@ def export(  # noqa: PLR0913
     if format == "gltf":
         return io_export.export_glb(
             values,
+            origin=origin,
             mapping=mapping,
             drivers=drivers,
             spring_bones=spring_bones,
             shading_normals=shading_normals,
         )
     if format == "mtlx":
-        return io_export.export_mtlx(values, image_files=image_files)
+        return io_export.export_mtlx(values, origin=origin, image_files=image_files)
     if format in ("usd", "usda", "usdc", "usdz"):
         return io_export.export_usd(
             values,
+            origin=origin,
             path=path,
             format=format,
             image_files=image_files,

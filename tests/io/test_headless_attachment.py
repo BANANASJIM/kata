@@ -569,7 +569,7 @@ def test_headless_attachment_usd_preserves_lossless_quads(tmp_path: Path) -> Non
 
     usd_path = tmp_path / "attached.usdz"
     _, report = kata.export_usd(_export_values(character), path=usd_path)
-    assert report["skipped"] == []
+    assert report["skipped"] == {}
 
     stage = Usd.Stage.Open(str(usd_path))
     mesh_prim = UsdGeom.Mesh(stage.GetPrimAtPath("/Character/Geometry/character"))

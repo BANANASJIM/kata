@@ -111,7 +111,8 @@ fn check_mapped(profile: &Profile, mapped: &BTreeMap<&str, &str>, joints: &[&str
         .collect();
     if !required.is_empty() {
         return invalid(format!(
-            "missing required {} humanoid bones: {}; map each Kata joint to a joint in mapping.bones (joints: {})",
+            "missing required {} humanoid bones: {}; name the skeleton's joints by the standard (rig.rename_joints), \
+             or say which joint each one is in mapping.bones (joints: {})",
             profile.name,
             required.join(", "),
             joints.join(", ")

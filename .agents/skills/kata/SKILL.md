@@ -19,6 +19,7 @@ import kata
 
 kata.spec("api")  # top-level, types, and Character signatures
 kata.spec("export_vrm")  # full docstring and signature of any top-level or Character API
+kata.spec("standard")  # the part slots, joints, expressions and landmarks a finished character uses
 kata.spec("shading.recompute_normals")  # qualified module.fn or bare id lookup
 kata.spec(search="usd")  # relevance-ranked search across steps, queries, and api
 kata.spec(module="shading")  # filter by algorithm module
@@ -33,6 +34,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Soft-body cage & clearance | `volume.enclosing_cage` -> `volume.tet_mesh` -> `deform.cage_bind` -> `deform.resolve_clearance` |
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
 | Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right, each curve paired with a line of the cage -> read its warnings, render the drawing of `surface.subd_measure` -> `surface.subd_evaluate`; to change one line later, `revise` that curve or add a `subd_fit` step with it and `reach_m` |
+| Put pieces together and export | `piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot (`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest and its materials apart -> `rig.attach_joints` into the slot `skeleton` -> `rig.pose_rigid(..., rest=its skeleton)` moves each part in its own slot, `skin.transfer_weights` for parts without weights -> `kata.export_vrm(c, meta=...)`: read `report['exported']` and `report['warnings']`, settle what they ask with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
 | Find the cage points of a row | `kata.render(values, camera, look={'cage': slot})` numbers them: number n is `cage.point['id'][n]` -> `topology.trace_loop` |
 | Take points off a reference | `pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres of the grid -> `surface.curve_trace` |
@@ -58,7 +60,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `kata.export_vrm` | `export_vrm(target: 'Character \| Mapping[str, Value]', *, meta: 'Mapping[str, Any]', mapping: 'Data \| Mapping[str, Any] \| None' = None, drivers: 'Data \| Mapping[str, Any] \| None' = None, spring_bones: 'Data \| Mapping[str, Any] \| None' = None, profile: 'str \| Path' = 'vrm1', normals: "Literal['transform', 'recompute']" = 'transform', shading_normals: "Literal['bake_to_normal', 'keep']" = 'bake_to_normal', look_at_output_scale: 'float \| None' = None) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report. |
 | `kata.export_mtlx` | `export_mtlx(target: 'Character \| Mapping[str, Value]', *, image_files: 'Mapping[str, str] \| None' = None) -> 'tuple[dict[str, str], dict[str, Any]]'` | Export materials from a character or value mapping to standard `open_pbr_surface` `.mtlx` XML. |
 | `kata.export_usd` | `export_usd(target: 'Character \| Mapping[str, Value]', *, path: 'str \| Path \| None' = None, format: "Literal['usd', 'usda', 'usdc', 'usdz'] \| None" = None, image_files: 'Mapping[str, str] \| None' = None, include_non_deliver: 'bool' = False) -> 'tuple[bytes, dict[str, Any]]'` | Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report. |
-| `kata.map_for_export` | `map_for_export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1']") -> 'tuple[dict[str, Value], dict[str, Any]]'` | Translate `material/*` and `image/*` to target format approximations for preview via `kata.render`. |
+| `kata.map_for_export` | `map_for_export(target: 'Character \| Mapping[str, Value]', format: "Literal['gltf', 'vrm1']") -> 'tuple[dict[str, Value], dict[str, Any]]'` | What an export would hold, for `kata.render`: the parts and skeleton, with materials as it shows them. |
 | `kata.spec` | `spec(id: 'str \| Algorithm \| Asset \| None' = None, version: 'int \| None' = None, *, library: 'Library \| None' = None, module: 'str \| None' = None, search: 'str \| None' = None, input_type: 'str \| None' = None, summary: 'bool' = False) -> 'Any'` | Inspect one algorithm, query, API function/method, shared recipe, `'api'`, or filter the built-in catalog. |
 | `kata.note` | `note(text: 'str', *, detail: 'str \| None' = None, images: 'Sequence[str \| Path] \| None' = None, ask: 'bool' = False, done: 'bool' = False) -> 'None'` | Mark the current model on the timeline, optionally attaching images or asking for review. |
 | `kata.read_image` | `read_image(path: 'str \| Path', *, colorspace: 'ImageColorspace' = 'srgb') -> 'Image'` | Read an image file (8-bit/16-bit PNG, JPEG, BMP, or TGA) into an `Image` value. |
@@ -95,7 +97,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.changed` | `changed(changed: 'Recipe', *, op: 'str' = 'changed', **summary: 'Any') -> 'Character'` | The character with another recipe, and the receipt of the difference; raises if it cannot be built. |
 | `Character.report` | `report(step_id: 'str') -> 'dict[str, Any] \| None'` | The report dictionary produced by `step_id`, or None when that step returns no report. |
 | `Character.reports` | `@property reports -> dict[str, dict[str, Any]]` | Every non-None reachable step report in recipe order, keyed by step id (skipping pending steps). |
-| `Character.warnings` | `@property warnings -> tuple[str, ...]` | Every warning the steps of this recipe give, and why any is pending, each led by its step ID. |
+| `Character.warnings` | `@property warnings -> tuple[str, ...]` | Every warning of the steps of this recipe, why any is pending, and which use writes over earlier work. |
 | `Character.trace` | `trace(slot: 'str', point_ids: 'Iterable[int]') -> 'list[str]'` | The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order. |
 | `Character.to_dot` | `to_dot(*, name: 'str' = 'recipe') -> 'str'` | The evaluated recipe graph as read-only Graphviz DOT text. |
 | `Character.plan` | `plan(changed: 'Recipe') -> 'list[str]'` | The steps another recipe would run, by fingerprint alone. |
@@ -109,6 +111,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.values` | `@property values -> Mapping[str, value.Value]` | Every slot and its value. |
 | `Character.pending` | `@property pending -> list[str]` | The step IDs passed over because their code or an asset is missing here and no value was given by `freeze`. |
 | `Character.parts` | `@property parts -> dict[str, list[dict[str, Any]]]` | Each slot that holds a Geometry, and the assets its steps name. |
+| `Character.made_into` | `@property made_into -> dict[str, dict[str, str]]` | Each slot other values of its kind were made from: `{slot: {slot made from it: step id}}`. |
 | `Character.connections` | `@property connections -> list[dict[str, Any]]` | Each step that reads another slot live: its id, what it writes, and what it reads. |
 
 ## Algorithms & Queries by Module
@@ -247,7 +250,7 @@ Build, seat and transfer motion to surface layers. Import via `from kata.algorit
 
 ### `kata.algorithms.mesh`
 
-Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extract_faces, tag_region) and queries. Import via `from kata.algorithms.mesh import <fn>`.
+Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliver and others) and queries. Import via `from kata.algorithms.mesh import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
@@ -263,6 +266,8 @@ Mesh geometry steps (weld, flip_caps, sheets, cap_holes, mirror, combine, extrac
 | `ray_hits` | query | Intersections of rays `(origins, directions)` with a geometry's triangles (or one `face["region/<name>"]`). |
 | `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. |
 | `seam_sync` | step | Non-destructively synchronize `target`'s open boundary seam to `source` without altering topology or IDs. |
+| `set_deliver` | step | Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file. |
+| `set_landmarks` | step | Name places on the surface: each landmark at a stable point ID, or at the surface point closest to an XYZ. |
 | `sheets` | step | Connect named sample grids into one triangulated Geometry with station-based stable IDs. |
 | `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. |
 | `tag_region` | step | Write boolean `face["region/<name>"]` from stable `face["id"]` or faces touching stable `point["id"]`. |
@@ -276,6 +281,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `append_chains` | step | Append chains of named model-space pivots under a common parent. |
+| `attach_joints` | step | Hang the joints another skeleton has below `joint` under the same joint here, as they stand relative to it. |
 | `cluster_chains` | step | Cluster directed edge polylines into disjoint VRM-1.0-compliant joint chains under `parent`. |
 | `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. |
 | `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |

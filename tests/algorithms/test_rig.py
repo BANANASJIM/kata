@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import rig
+from kata.algorithms import rig, skin
 from kata.core.value import Data, Geometry, Skeleton
 
 CHAIN = [("root", [0, 0, 0]), ("mid", [1, 0, 0]), ("tip", [2, 0, 0])]
@@ -70,6 +70,44 @@ def test_pose_bake_and_rigid_motion() -> None:
         rig.pose_skeleton(s, pose=Data({}), turns=TURN)
     with pytest.raises(ValueError, match="Choose"):
         rig.pose_skeleton(s, targets=[], turns=TURN)
+
+
+def test_attach_joints_hangs_a_branch_as_it_stands_under_the_joint() -> None:
+    body = rig.append_chains(chains=[[("spine", [0, 0, 0]), ("neck", [0, 1, 0]), ("head", [0, 1.5, 0])]])
+    body = rig.pose_skeleton(body, turns={"head": {"axis": [0, 1, 0], "degrees": 90}}, bake=True)
+    branch = rig.append_chains(
+        chains=[[("base", [0, 0, 0]), ("head", [0, 0.1, 0]), ("eye", [0, 0.2, 0.3]), ("lid", [0, 0.2, 0.4])]]
+    )
+    branch = Skeleton(branch.names, dict(branch.joint) | {"follow": [-1, -1, -1, 2]})
+    whole, report = rig.attach_joints(body, branch, joint="head")
+    assert report == {"added": ["eye", "lid"], "warnings": []}
+    assert whole.names == ("spine", "neck", "head", "eye", "lid")
+    np.testing.assert_array_equal(whole.joint["parent"], [-1, 0, 1, 2, 3])
+    np.testing.assert_array_equal(whole.joint["follow"], [-1, -1, -1, -1, 3])
+    # The quarter turn of the head carries +Z of the branch to +X.
+    np.testing.assert_allclose(rig.world_matrices(whole)[3:, :3, 3], [[0.3, 1.6, 0], [0.4, 1.6, 0]], atol=1e-6)
+    np.testing.assert_allclose(rig.world_matrices(whole) @ whole.joint["inverse_bind"], [np.eye(4)] * 5, atol=1e-6)
+
+    # A part made on the branch comes along and moves with the joint it was weighted to.
+    part = triangle().replace(
+        point={"skin_joint": [[2]] * 3, "skin_weight": [[1.0]] * 3}, whole={"joints": branch.names}
+    )
+    placed = rig.pose_rigid(part, whole, joint="head", rest=branch)
+    turn = {"eye": {"axis": [1, 0, 0], "degrees": 30}}
+    there = skin.pose_skin(placed, rig.pose_skeleton(whole, turns=turn), rest=whole).point["position"]
+    np.testing.assert_allclose(placed.point["position"][0], [0, 1.4, 0], atol=1e-6)
+    pivot = np.array([0.3, 1.6, 0])
+    np.testing.assert_allclose(
+        np.linalg.norm(there - pivot, axis=1), np.linalg.norm(placed.point["position"] - pivot, axis=1), atol=1e-6
+    )
+    assert np.abs(there - placed.point["position"]).max() > 0.1
+
+    wide = rig.append_chains(branch, parent="base", chains=[[("jaw", [0, 0, 0.1])]])
+    assert "jaw of the branch" in rig.attach_joints(body, wide, joint="head")[1]["warnings"][0]
+    with pytest.raises(ValueError, match=r"both skeletons have \['eye', 'lid'\] below 'head'"):
+        rig.attach_joints(whole, branch, joint="head")
+    with pytest.raises(ValueError, match="'jaw' in branch skeleton"):
+        rig.attach_joints(rig.rename_joints(body, names={"head": "jaw"}), branch, joint="jaw")
 
 
 def test_coupling_recomputes_and_optional_inputs_are_explicit(tmp_path: Path) -> None:
