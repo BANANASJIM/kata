@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from kata.core import algorithm, asset, evaluate, events, standard, value
 from kata.core import receipt as receipts
-from kata.core.error import Refused, StepWarning
+from kata.core.error import Failed, Refused, StepWarning
 from kata.core.recipe import Recipe, Step, Use
 from kata.core.store import Entry, Store
 from kata.core.store import refs as store_refs
@@ -700,9 +700,35 @@ class Character:
             about = {**about, "uses": uses}
         return self.library.add(id, content, kind="recipe", **about)
 
-    def revise(self, id: str, **parameters: Any) -> Character:
-        """Change parameters of a step or a use."""
+    def revise(self, id: str | Mapping[str, Mapping[str, Any]], **parameters: Any) -> Character:
+        """Change parameters of a step or a use, or of several at once, where one alone would not fit the others:
+        `c.revise({"shell": {"curves": curves}, "locks": {"strips": strips}})`.
+        """
         self._require_editable("revise")
+        changes = {id: parameters} if isinstance(id, str) else id
+        if not isinstance(changes, Mapping) or not all(isinstance(given, Mapping) for given in changes.values()):
+            message = "revise takes a step and its parameters, or {step: {parameter: value}} for several steps"
+            raise Refused(message)
+        if parameters and changes is id:
+            message = f"give the parameters {sorted(parameters)} beside the step they belong to: {{step: {{...}}}}"
+            raise Refused(message)
+        recipe = self.recipe
+        for name, given in changes.items():
+            recipe = recipe.revise(name, parameters=self._revised(name, given))
+        try:
+            return self.changed(recipe, op="revise", id=", ".join(changes))
+        except Failed as error:
+            if any(str(error).startswith(f"step {name!r} ") for name in changes):
+                raise
+            together = "".join(f"{name!r}: {{...}}, " for name in changes)
+            message = (
+                f"{error}\nOnly {', '.join(map(repr, changes))} changed. If that step has to change as well, do it in "
+                f"the same call: c.revise({{{together}other: {{...}}}})"
+            )
+            raise Failed(message) from error
+
+    def _revised(self, id: str, parameters: Mapping[str, Any]) -> dict[str, Any]:
+        """The parameters of a step or a use with some of them given anew."""
         entry = self.recipe.get(id)
         if isinstance(entry, Step):
             found = algorithm.find(entry.algorithm, entry.version, self.library, entry.sha256)
@@ -722,8 +748,7 @@ class Character:
                     raise Refused(message)
                 if found is not None:
                     _validate_keyword_and_literal(found, name, given)
-        merged = entry.parameters | {name: self._parameter(given) for name, given in parameters.items()}
-        return self.changed(self.recipe.revise(id, parameters=merged), op="revise", id=id)
+        return entry.parameters | {name: self._parameter(given) for name, given in parameters.items()}
 
     def remove(self, id: str) -> Character:
         """The character with the named entry deleted from its recipe."""

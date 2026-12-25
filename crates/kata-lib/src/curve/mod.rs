@@ -22,6 +22,12 @@ pub const DEFAULT_CURVE_WIDTH: f32 = 0.02;
 pub const DEFAULT_CURVE_THICKNESS: f32 = 0.005;
 /// Point column that is 1 where `curve_width` is the full width of a strand that is still to narrow towards its tip.
 pub const UNTAPERED: &str = "curve_untapered";
+/// Point columns with a strand's own say about its tip.
+///
+/// From which share of the length it narrows, and which share of its width is left at the tip. They hold 1 more than that, for 0 is what a strand has that says nothing, such as one that
+/// comes from another part without the column.
+pub const TAPER_FROM: &str = "curve_taper_from";
+pub const TIP_WIDTH: &str = "curve_tip_width";
 pub const MAX_CURVATURE_AMP: f64 = 0.85;
 const MIN_EDGE_LEN: f64 = 1e-9;
 
@@ -625,6 +631,26 @@ fn read_edge_attrs(
 }
 
 impl CurveGraph {
+    /// The number a strand gives in a point column that holds 1 more than it, such as [`TAPER_FROM`].
+    #[must_use]
+    pub fn given(&self, name: &str, vertex: usize) -> Option<f64> {
+        let held = self.scalar(name, vertex)?;
+        (held > 0.5).then(|| (held - 1.0).max(0.0))
+    }
+
+    /// Whether the width is the full one of a strand that is still to narrow, as [`UNTAPERED`] says.
+    #[must_use]
+    pub fn is_untapered(&self, vertex: usize) -> bool {
+        self.scalar(UNTAPERED, vertex).is_some_and(|mark| mark > 0.5)
+    }
+
+    fn scalar(&self, name: &str, vertex: usize) -> Option<f64> {
+        let Values::F32(values) = &self.extra_point_attrs.get(name)?.values else {
+            return None;
+        };
+        values.get(vertex).map(|&x| f64::from(x))
+    }
+
     /// Parse and validate a directed-forest edge-curve `Mesh`, preserving all custom attributes and metadata.
     pub fn from_mesh(mesh: &Mesh) -> Result<Self, String> {
         let n = mesh.positions.len();

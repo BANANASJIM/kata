@@ -13,6 +13,7 @@ mod harmonic;
 mod kinds;
 pub mod layer;
 mod meet;
+mod outside;
 pub mod placement;
 mod quad_grid;
 pub mod relax;

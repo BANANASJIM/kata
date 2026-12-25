@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+use crate::section::TipMode;
+
 /// An extreme value and its place; `segment` is 0 on the canopy shell and `column` is a section vertex index.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Extreme {
@@ -126,7 +128,7 @@ pub struct CardsReport {
     pub segments: usize,
     pub splits: usize,
     pub section: String,
-    pub tip: String,
+    pub tip: TipMode,
     pub uv_layout: String,
     pub uv_density: String,
     pub polygons: usize,
@@ -149,7 +151,7 @@ pub struct CanopyReport {
     pub wrap: bool,
     pub parted: bool,
     pub section: String,
-    pub tip: String,
+    pub tip: TipMode,
     pub uv_layout: String,
     pub uv_density: String,
     pub polygons: usize,

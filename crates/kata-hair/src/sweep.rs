@@ -15,6 +15,7 @@ use crate::report::{ForkRecord, Zone};
 use crate::section::{SectionProfile, TipMode, Wall};
 use crate::spec::{CardsSpec, ResolvedSpec, UvDensity, UvLayout};
 use crate::station::{edge_regions, morph_at_vertex, rotated_frame, station_dims};
+use crate::taper::Guides;
 use crate::uv::bands::CleftBand;
 use crate::uv::slots::{StrandUvSlot, compute_uv_slots};
 
@@ -25,7 +26,7 @@ pub struct SweepContext<'a> {
     pub section: SectionProfile,
     /// Strip coordinates of the outer and inner wall's vertices.
     pub wall_u: [Vec<f64>; 2],
-    pub tip_mode: TipMode,
+    tips: BTreeMap<usize, TipMode>,
     pub root_uvs: Option<Vec<[f32; 2]>>,
     pub segments: Vec<Segment>,
     pub seg_frames: Vec<Vec<RmfFrame>>,
@@ -38,7 +39,8 @@ pub struct SweepContext<'a> {
 }
 
 impl<'a> SweepContext<'a> {
-    pub fn new(graph: &'a CurveGraph, spec: &'a CardsSpec, resolved: ResolvedSpec) -> Self {
+    pub fn new(guides: &'a Guides, spec: &'a CardsSpec, resolved: ResolvedSpec) -> Self {
+        let graph = &guides.graph;
         let segments = graph.segments();
         let mut children_of_seg: Vec<Vec<usize>> = vec![Vec::new(); segments.len()];
         for (si, seg) in segments.iter().enumerate() {
@@ -58,7 +60,7 @@ impl<'a> SweepContext<'a> {
             spec,
             wall_u: [Wall::Outer, Wall::Inner].map(|wall| resolved.section.wall_u(wall)),
             section: resolved.section,
-            tip_mode: resolved.tip_mode,
+            tips: guides.tips.clone(),
             root_uvs: read_curve_root_uv(graph),
             seg_frames: resolve_graph_frames(graph),
             u_norm: graph.vertex_arc_parameters().1,
@@ -156,6 +158,18 @@ impl<'a> SweepContext<'a> {
         };
         let len = max_len.max(1e-4);
         (len, mean_w, area_sum.max(len * mean_w * 0.1).max(1e-8))
+    }
+
+    /// How a segment ends if no other goes on from it.
+    fn tip_of(&self, seg_idx: usize) -> Option<TipMode> {
+        self.tips.get(self.segments[seg_idx].vertices.last()?).copied()
+    }
+
+    /// Whether any end below a segment is closed by a cap.
+    pub fn has_capped_end(&self, seg_idx: usize) -> bool {
+        let own = self.tip_of(seg_idx).is_some_and(|tip| tip != TipMode::WeldedPoint);
+        let mut children = self.children_of_seg[seg_idx].iter();
+        self.section.closed && (own || children.any(|&child| self.has_capped_end(child)))
     }
 
     /// Curve parameter where a segment ends in a junction or tip.
@@ -299,6 +313,7 @@ pub fn sweep_segment(
     let frames = &ctx.seg_frames[seg_idx];
     let children = &ctx.children_of_seg[seg_idx];
     let has_children = !children.is_empty();
+    let tip = ctx.tip_of(seg_idx).unwrap_or(TipMode::WeldedPoint);
     let n = seg.vertices.len();
     let root_edge_regions = edge_regions(ctx, seg.edge_indices[0]);
     let end_edge_regions = edge_regions(ctx, seg.edge_indices[seg.edge_indices.len() - 1]);
@@ -364,7 +379,7 @@ pub fn sweep_segment(
         });
     }
 
-    let stop_before_end = has_children || ctx.tip_mode != TipMode::BluntCap;
+    let stop_before_end = has_children || tip != TipMode::BluntCap;
     let body_end = if stop_before_end { n - 1 } else { n };
     let first_idx = state.start_vertex_idx.max(1);
 
@@ -432,7 +447,7 @@ pub fn sweep_segment(
         builder.set_zone(Zone::Tip, None);
         builder.begin_ring(next_station(&rings));
         let (tl, rl, sl) = rotated_frame(frames[n - 1], ctx.graph.twists[vl]);
-        if ctx.tip_mode == TipMode::BluntCap {
+        if tip == TipMode::BluntCap {
             if ctx.section.closed {
                 builder.cap_closed_ring(
                     &ctx.section,
@@ -456,7 +471,7 @@ pub fn sweep_segment(
             }
             builder.finish_tip(
                 &ctx.section,
-                ctx.tip_mode,
+                tip,
                 &last_ring.points,
                 last_ring.v,
                 ctx.graph.positions[vl],

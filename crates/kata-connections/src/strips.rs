@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use glam::{DQuat, DVec3};
 use kata_lib::curve::to_f32;
 use kata_lib::loft;
+use kata_lib::signed_surface::SignedSurface;
 use kata_model::{Mesh, element_id};
 use serde::{Deserialize, Serialize};
 
+use crate::outside::{Facing, Wearer};
 use crate::sheet::{Place, Sheet};
 use crate::surface_curves::CurveChain;
 
@@ -45,6 +47,12 @@ pub struct Strip {
     /// Share of its length above which it runs straight down and keeps to the surface.
     #[serde(default)]
     pub bend_from: Option<f64>,
+    /// Share of its length above which it keeps its width.
+    #[serde(default)]
+    pub taper_from: Option<f64>,
+    /// Share of its width that is left at its tip.
+    #[serde(default)]
+    pub tip_width: Option<f64>,
 }
 
 /// Share of a strip above which it keeps to the surface by default. It leaves its lines from the root on.
@@ -97,6 +105,8 @@ pub struct StripSize {
 pub struct StripsReport {
     /// The surface's lines by number.
     pub lines: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outer: Option<Facing>,
     pub strips: BTreeMap<String, StripSize>,
     pub warnings: Vec<String>,
 }
@@ -110,6 +120,8 @@ struct Course {
     lift_m: f64,
     curl_deg: Vec<f64>,
     bend_from: Option<f64>,
+    taper_from: Option<f64>,
+    tip_width: Option<f64>,
 }
 
 impl Course {
@@ -156,10 +168,15 @@ impl Course {
                 tip[1]
             ));
         }
-        if !(0.0..1.0).contains(&bend_from) {
-            return Err(format!(
-                "strip {name}: `bend_from` is a share of its length from 0 to below 1"
-            ));
+        for (key, share) in [("bend_from", strip.bend_from), ("taper_from", strip.taper_from)] {
+            if share.is_some_and(|share| !(0.0..1.0).contains(&share)) {
+                return Err(format!(
+                    "strip {name}: `{key}` is a share of its length from 0 to below 1"
+                ));
+            }
+        }
+        if strip.tip_width.is_some_and(|share| !(0.0..=1.0).contains(&share)) {
+            return Err(format!("strip {name}: `tip_width` is a share of its width from 0 to 1"));
         }
         Ok(Self {
             name: name.to_owned(),
@@ -169,6 +186,8 @@ impl Course {
             lift_m: strip.lift_m,
             curl_deg,
             bend_from: strip.bend_from,
+            taper_from: strip.taper_from,
+            tip_width: strip.tip_width,
         })
     }
 
@@ -411,11 +430,11 @@ pub enum Cut<'a> {
 pub fn cut(
     surface: &Mesh,
     root_point: Option<[f64; 3]>,
-    body: Option<&Mesh>,
+    wearer: Wearer<'_>,
     cut: &Cut<'_>,
     layer: &Layer,
 ) -> Result<(Vec<CurveChain>, StripsReport), String> {
-    let mut sheet = Sheet::new(surface, root_point, body)?;
+    let mut sheet = Sheet::new(surface, root_point, wearer)?;
     let mut courses = match *cut {
         Cut::Named(strips) => strips
             .iter()
@@ -433,6 +452,8 @@ pub fn cut(
                     lift_m: 0.0,
                     curl_deg: vec![0.0],
                     bend_from: None,
+                    taper_from: None,
+                    tip_width: None,
                 })
                 .collect()
         }
@@ -459,12 +480,26 @@ pub fn cut(
     for (k, strip) in courses.iter().enumerate() {
         let fine = trace(&sheet, strip, layer, lean(&sheet, &courses, k));
         report.warnings.extend(fine.warnings(&strip.name));
-        let (chain, length_m) = fine.chain(&strip.name, named, layer);
+        let (mut chain, length_m) = fine.chain(&strip.name, named, layer);
+        (chain.taper_from, chain.tip_width) = (strip.taper_from, strip.tip_width);
         let width_m = fine.widths.iter().copied().fold(0.0, f64::max);
         report
             .strips
             .insert(strip.name.clone(), StripSize { length_m, width_m });
         chains.push(chain);
     }
+    let mut outer = sheet.facing;
+    if let Some(body) = wearer.body {
+        let skin = SignedSurface::from_region(body, None)?.surface;
+        let heights: Vec<f64> = chains
+            .iter()
+            .flat_map(|chain| &chain.points)
+            .filter_map(|&point| skin.signed_clearance(point).map(|(height, _, _)| height))
+            .collect();
+        #[allow(clippy::cast_precision_loss)]
+        let count = heights.len() as f64;
+        outer.from_body_m = (count > 0.0).then(|| heights.iter().sum::<f64>() / count);
+    }
+    report.outer = Some(outer);
     Ok((chains, report))
 }

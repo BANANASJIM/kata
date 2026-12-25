@@ -8,13 +8,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use glam::{DQuat, DVec3, Vec3};
 use kata_geodesic::Surface as GeodesicSurface;
 use kata_lib::clearance::ObstacleSet;
-use kata_lib::curve::UNTAPERED;
+use kata_lib::curve::{TAPER_FROM, TIP_WIDTH, UNTAPERED};
 use kata_lib::mesh::vertex_normals;
 use kata_lib::project::Projector;
 use kata_lib::signed_surface::SignedSurface;
 use kata_model::{Attribute, Carry, Level, Mesh, Values, insert_column};
 use serde::{Deserialize, Serialize};
 
+use crate::outside::Wearer;
 use crate::strips::{self, Cut, Layer, Strip, StripsReport};
 
 const DEFAULT_WIDTH_M: f64 = 0.02;
@@ -755,6 +756,44 @@ pub struct CurveChain {
     pub ids: Option<Vec<u64>>,
     /// Whether `widths` are those of the surface, still to be narrowed towards the tip.
     pub untapered: bool,
+    /// What the strand says of its own tip, as `TAPER_FROM` and `TIP_WIDTH` have it.
+    pub taper_from: Option<f64>,
+    pub tip_width: Option<f64>,
+}
+
+fn point_column(width: usize, values: Vec<f32>) -> Attribute {
+    Attribute {
+        level: Level::Point,
+        carry: Carry::Linear,
+        width,
+        values: Values::F32(values.into()),
+        edges: None,
+    }
+}
+
+/// Writes how each strip ends, for the strips that say so.
+fn mark_ends(chains: &[CurveChain], attributes: &mut BTreeMap<String, Attribute>) {
+    if chains.iter().any(|chain| chain.untapered) {
+        let marks = chains
+            .iter()
+            .flat_map(|chain| std::iter::repeat_n(f32::from(u8::from(chain.untapered)), chain.points.len()))
+            .collect();
+        attributes.insert(UNTAPERED.to_owned(), point_column(1, marks));
+    }
+    for (name, own) in [
+        (TAPER_FROM, (|chain| chain.taper_from) as fn(&CurveChain) -> Option<f64>),
+        (TIP_WIDTH, |chain| chain.tip_width),
+    ] {
+        if chains.iter().any(|chain| own(chain).is_some()) {
+            let values = chains
+                .iter()
+                .flat_map(|chain| {
+                    std::iter::repeat_n(to_f32(own(chain).map_or(0.0, |own| own + 1.0)), chain.points.len())
+                })
+                .collect();
+            attributes.insert(name.to_owned(), point_column(1, values));
+        }
+    }
 }
 
 fn build_curve_mesh(chains: &[CurveChain]) -> Result<Mesh, String> {
@@ -803,13 +842,6 @@ fn build_curve_mesh(chains: &[CurveChain]) -> Result<Mesh, String> {
         base += chain.points.len();
     }
 
-    let point_column = |width: usize, values: Vec<f32>| Attribute {
-        level: Level::Point,
-        carry: Carry::Linear,
-        width,
-        values: Values::F32(values.into()),
-        edges: None,
-    };
     let edge_column = |carry: Carry, width: usize, values: Vec<i32>, edges: Vec<[u64; 2]>| Attribute {
         level: Level::Edge,
         carry,
@@ -829,13 +861,7 @@ fn build_curve_mesh(chains: &[CurveChain]) -> Result<Mesh, String> {
         let column = edge_column(Carry::EdgeSplit, 1, marks, edges);
         insert_column(&mut attributes, &format!("region/{name}"), column);
     }
-    if chains.iter().any(|chain| chain.untapered) {
-        let marks = chains
-            .iter()
-            .flat_map(|chain| std::iter::repeat_n(f32::from(u8::from(chain.untapered)), chain.points.len()))
-            .collect();
-        attributes.insert(UNTAPERED.to_owned(), point_column(1, marks));
-    }
+    mark_ends(chains, &mut attributes);
 
     let mesh = Mesh {
         positions: positions.into(),
@@ -1560,6 +1586,9 @@ pub struct GridCurvesSpec {
     pub tilt_deg: f64,
     #[serde(default)]
     pub root_point: Option<[f64; 3]>,
+    /// A point that the strips face away from.
+    #[serde(default)]
+    pub away_from: Option<[f64; 3]>,
     pub width_overlap: f64,
     /// Height of a curve's card as a share of its width.
     pub thickness: f64,
@@ -1824,6 +1853,9 @@ pub fn surface_grid_curves(
     {
         return Err("root_point must be finite".into());
     }
+    if spec.away_from.is_some_and(|point| point.iter().any(|v| !v.is_finite())) {
+        return Err("away_from must be finite".into());
+    }
 
     let layer = Layer {
         steps: spec.steps.unwrap_or(DEFAULT_STRIP_STEPS),
@@ -1832,9 +1864,13 @@ pub fn surface_grid_curves(
         lift_m: spec.lift_m,
         tilt_deg: spec.tilt_deg,
     };
+    let wearer = Wearer {
+        body,
+        away_from: spec.away_from,
+    };
     let (chains, report) = match (&spec.strips, spec.count) {
-        (Some(named), _) => strips::cut(surface, spec.root_point, body, &Cut::Named(named), &layer)?,
-        (None, Some(count)) => strips::cut(surface, spec.root_point, body, &Cut::Equal(count), &layer)?,
+        (Some(named), _) => strips::cut(surface, spec.root_point, wearer, &Cut::Named(named), &layer)?,
+        (None, Some(count)) => strips::cut(surface, spec.root_point, wearer, &Cut::Equal(count), &layer)?,
         (None, None) => (extract_stripe_curves(surface, spec)?, StripsReport::default()),
     };
 
@@ -2093,6 +2129,7 @@ mod tests {
             tilt_deg: 8.0,
             steps: Some(6),
             root_point: Some([0.5, 1.0, 0.0]),
+            away_from: None,
             width_overlap: 1.0,
             thickness: 0.25,
             spacing_m: None,
@@ -2119,6 +2156,7 @@ mod tests {
             tilt_deg: 8.0,
             steps: Some(8),
             root_point: Some([0.0, 0.15, 0.0]),
+            away_from: None,
             width_overlap: 1.0,
             thickness: 0.25,
             spacing_m: Some(0.05),

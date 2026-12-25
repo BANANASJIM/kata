@@ -103,7 +103,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.step` | `step(found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Step'` | A step that calls an algorithm, a built-in one or an asset from `library.get(id)`, not yet in the recipe. |
 | `Character.apply` | `apply(found: 'Algorithm \| asset.Asset', writes: 'str \| Mapping[str, str]', *, id: 'str \| None' = None, note: 'Any' = None, **arguments: 'Any') -> 'Character'` | Append a step calling `found` to the recipe and return the updated character with a receipt. |
 | `Character.apply_steps` | `apply_steps(steps: 'Iterable[StepSpec]') -> 'Character'` | The character with several steps appended in a single evaluation and receipt. |
-| `Character.revise` | `revise(id: 'str', **parameters: 'Any') -> 'Character'` | Change parameters of a step or a use. |
+| `Character.revise` | `revise(id: 'str \| Mapping[str, Mapping[str, Any]]', **parameters: 'Any') -> 'Character'` | Change parameters of a step or a use, or of several at once, where one alone would not fit the others: |
 | `Character.remove` | `remove(id: 'str') -> 'Character'` | The character with the named entry deleted from its recipe. |
 | `Character.move` | `move(id: 'str', *, before: 'str \| None' = None) -> 'Character'` | The character with the named entry moved before another entry (or to the end). |
 | `Character.at` | `at(step: 'str') -> 'Character'` | The character as it was after `step`. |
