@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use glam::Vec3;
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
@@ -20,9 +22,17 @@ pub struct Segment {
     pub points: [Point; 2],
 }
 
+/// Segments that share their ends, in order.
+#[derive(Serialize)]
+pub struct Line {
+    pub points: Vec<Point>,
+    pub closed: bool,
+}
+
 #[derive(Serialize)]
 pub struct Section {
     pub segments: Vec<Segment>,
+    pub lines: Vec<Line>,
     pub radii: Vec<Vec<f32>>,
 }
 
@@ -80,5 +90,54 @@ pub fn section(mesh: &Mesh, plane: &Plane) -> Result<Section, String> {
         hits.sort_by(f32::total_cmp);
         radii.push(hits);
     }
-    Ok(Section { segments, radii })
+    let lines = chain(&segments);
+    Ok(Section { segments, lines, radii })
+}
+
+/// Join segments at equal ends, the longest line first. Both faces of an edge cut it at the same point.
+fn chain(segments: &[Segment]) -> Vec<Line> {
+    let key = |p: Point| p.map(|v| (v + 0.).to_bits());
+    let mut ends: HashMap<_, Vec<usize>> = HashMap::new();
+    for (i, segment) in segments.iter().enumerate() {
+        for p in segment.points {
+            ends.entry(key(p)).or_default().push(i);
+        }
+    }
+    let mut left = vec![true; segments.len()];
+    let walk = |from: Point, left: &mut Vec<bool>| {
+        let mut points = vec![from];
+        let mut at = from;
+        while let Some(&i) = ends[&key(at)].iter().find(|&&i| left[i]) {
+            left[i] = false;
+            let [a, b] = segments[i].points;
+            at = if key(a) == key(at) { b } else { a };
+            points.push(at);
+        }
+        points
+    };
+    let mut lines: Vec<_> = (0..segments.len())
+        .filter_map(|i| {
+            let start = left[i].then(|| segments[i].points[0])?;
+            let mut points = walk(start, &mut left);
+            let closed = points.len() > 2 && key(points[points.len() - 1]) == key(start);
+            if closed {
+                points.pop();
+            } else {
+                let mut before = walk(start, &mut left);
+                before.reverse();
+                before.pop();
+                before.append(&mut points);
+                points = before;
+            }
+            Some(Line { points, closed })
+        })
+        .collect();
+    let length = |line: &Line| {
+        line.points
+            .windows(2)
+            .map(|w| Vec3::from(w[0]).distance(w[1].into()))
+            .sum::<f32>()
+    };
+    lines.sort_by(|a, b| length(b).total_cmp(&length(a)));
+    lines
 }

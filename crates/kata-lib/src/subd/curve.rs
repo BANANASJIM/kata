@@ -73,6 +73,19 @@ impl Curve {
         }
     }
 
+    /// The curve on the other side of x = 0, with the same control names.
+    #[must_use]
+    pub fn mirrored(&self) -> Self {
+        let flip = |[x, y, z]: [f64; 3]| [-x, y, z];
+        Self {
+            order: self.order.clone(),
+            controls: self.controls.iter().map(|(name, &p)| (name.clone(), flip(p))).collect(),
+            tangents: self.tangents.map(|t| t.map(flip)),
+            closed: self.closed,
+            linear: self.linear,
+        }
+    }
+
     pub fn path(&self) -> Result<Path<'_>, String> {
         if self.tangents.is_some() && (self.closed || self.linear) {
             return Err("end tangents require an open cubic curve".into());
@@ -277,16 +290,145 @@ impl ArcTable {
     }
 }
 
+/// Curve parameters for `points` that bring the controls closer together where the points turn: half of the
+/// parameter goes by length and half by turn, measured between chords half as long as one of `spans` steps so that
+/// ripples smaller than that do not count.
+fn gathered(points: &[[f64; 3]], chord: &[f64], spans: usize, closed: bool) -> Vec<f64> {
+    let at = |s: f64| {
+        let s = if closed { s.rem_euclid(1.) } else { s.clamp(0., 1.) };
+        let i = chord.partition_point(|&c| c <= s) - 1;
+        let start = DVec3::from(points[i]);
+        let (next, end) = if i + 1 < points.len() {
+            (points[i + 1], chord[i + 1])
+        } else {
+            (points[0], 1.)
+        };
+        if end > chord[i] {
+            start.lerp(next.into(), (s - chord[i]) / (end - chord[i]))
+        } else {
+            start
+        }
+    };
+    let reach = 0.5 / spans as f64;
+    let turn = |s: f64| {
+        let [before, after] = [at(s) - at(s - reach), at(s + reach) - at(s)];
+        if before == DVec3::ZERO || after == DVec3::ZERO {
+            0.
+        } else {
+            before.angle_between(after)
+        }
+    };
+    let mut passed = vec![0.];
+    for pair in chord.windows(2) {
+        let share = turn(f64::midpoint(pair[0], pair[1])) * (pair[1] - pair[0]);
+        passed.push(passed[passed.len() - 1] + share);
+    }
+    let last = chord[chord.len() - 1];
+    let total = turn(f64::midpoint(last, 1.)).mul_add(1. - last, passed[passed.len() - 1]);
+    if total <= f64::EPSILON.sqrt() {
+        return chord.to_vec();
+    }
+    chord
+        .iter()
+        .zip(passed)
+        .map(|(&s, p)| f64::midpoint(s, p / total))
+        .collect()
+}
+
+/// Rounds of fitting and moving the parameters.
+const SETTLING: usize = 4;
+
+/// A curve fitted to points, with the parameter of each and the distances left between them.
+#[derive(Serialize)]
+pub struct Fitted {
+    pub curve: Curve,
+    pub t: Vec<f64>,
+    pub rms_m: f64,
+    pub max_m: f64,
+    pub worst: usize,
+}
+
+/// Move each parameter to the place of the curve nearest to its point, one Gauss-Newton step at a time (Hoschek,
+/// "Intrinsic Parametrization for Approximation", 1988), so that a fit pays only for the distance to the curve and not for
+/// how fast it runs.
+fn settled(fit: &Fitted, points: &[[f64; 3]]) -> Result<Vec<f64>, String> {
+    let (path, t) = (fit.curve.path()?, &fit.t);
+    let last = t.len() - 1;
+    Ok((0..t.len())
+        .map(|i| {
+            if i == 0 || i == last && !fit.curve.closed {
+                return t[i];
+            }
+            let along = path.derivatives(span(&path.knots, t[i]), t[i]).0;
+            let step = (DVec3::from(points[i]) - path.point(t[i])).dot(along) / along.length_squared();
+            // Halfway at most, so that the points keep their order.
+            let after = if i == last { 1. } else { t[i + 1] };
+            let step = if step.is_finite() { step } else { 0. };
+            t[i] + step.clamp((t[i - 1] - t[i]) * 0.45, (after - t[i]) * 0.45)
+        })
+        .collect())
+}
+
+/// The fewest controls that keep the curve within `tolerance` of the points, named `name.0`, `name.1` and so on.
+pub fn fit_within(
+    points: &[[f64; 3]],
+    name: &str,
+    closed: bool,
+    tangents: Option<[[f64; 3]; 2]>,
+    tolerance: f64,
+) -> Result<Fitted, String> {
+    if !(tolerance.is_finite() && tolerance > 0.) {
+        return Err("tolerance_m must be positive".into());
+    }
+    let chord = chord(points, closed)?;
+    let least = 2 + usize::from(closed);
+    let mut best: Option<Fitted> = None;
+    for count in least..=points.len().max(least) {
+        let names: Vec<_> = (0..count).map(|i| format!("{name}.{i}")).collect();
+        for mut t in [
+            chord.clone(),
+            gathered(points, &chord, count - usize::from(!closed), closed),
+        ] {
+            for _ in 0..SETTLING {
+                // Given for the parameter that goes by length.
+                let paced = tangents.map(|[a, b]| {
+                    let pace = |i: usize| (chord[i + 1] - chord[i]) / (t[i + 1] - t[i]);
+                    [a.map(|v| v * pace(0)), b.map(|v| v * pace(points.len() - 2))]
+                });
+                let fit = fit_at(points, t, names.clone(), closed, paced)?;
+                t = settled(&fit, points)?;
+                if best.as_ref().is_none_or(|b| fit.max_m < b.max_m) {
+                    best = Some(fit);
+                }
+            }
+        }
+        if best.as_ref().is_some_and(|b| b.max_m <= tolerance) {
+            break;
+        }
+    }
+    best.ok_or_else(|| "too few curve points".into())
+}
+
 pub fn fit(
     points: &[[f64; 3]],
     names: Vec<String>,
     closed: bool,
     tangents: Option<[[f64; 3]; 2]>,
-) -> Result<Value, String> {
+) -> Result<Fitted, String> {
     if points.len() < names.len() {
         return Err("give at least one observation per control".into());
     }
     let t = chord(points, closed)?;
+    fit_at(points, t, names, closed, tangents)
+}
+
+fn fit_at(
+    points: &[[f64; 3]],
+    t: Vec<f64>,
+    names: Vec<String>,
+    closed: bool,
+    tangents: Option<[[f64; 3]; 2]>,
+) -> Result<Fitted, String> {
     let slope = |i: usize| ((DVec3::from(points[i + 1]) - DVec3::from(points[i])) / (t[i + 1] - t[i])).to_array();
     let mut curve = Curve {
         tangents: tangents.or_else(|| (!closed).then(|| [slope(0), slope(points.len() - 2)])),
@@ -325,11 +467,18 @@ pub fn fit(
         .iter()
         .map(|term| term.goal.distance(apply(term.row, &poles)))
         .collect();
-    let rms = (errors.iter().map(|v| v * v).sum::<f64>() / errors.len() as f64).sqrt();
+    let rms_m = (errors.iter().map(|v| v * v).sum::<f64>() / errors.len() as f64).sqrt();
     let worst = errors
         .iter()
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(b.1))
         .expect("observations");
-    Ok(json!({"curve":curve,"t":t,"rms_m":rms,"max_m":worst.1,"worst":worst.0}))
+    let (worst, &max_m) = worst;
+    Ok(Fitted {
+        curve,
+        t,
+        rms_m,
+        max_m,
+        worst,
+    })
 }

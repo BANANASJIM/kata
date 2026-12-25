@@ -1,0 +1,228 @@
+//! A few picked points on a surface made into one smooth line that lies on it.
+//!
+//! The line is a natural cubic spline laid on the surface by repeated midpoint projection (Wallner and Dyn,
+//! "Convergence and C1 Analysis of Subdivision Schemes on Manifolds by Proximity", 2005). To follow a groove or a ridge
+//! it slides sideways to where the cross section turns most, and dynamic programming picks one path through the
+//! candidates of all sections (Amini et al., "Using Dynamic Programming for Solving Variational Problems in Vision",
+//! 1990). geometry-central's geodesics do not serve here: they need a manifold mesh and kink at every pick.
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names
+)]
+mod ground;
+mod line;
+mod report;
+mod slide;
+
+use glam::DVec3;
+use kata_model::Mesh;
+use serde::Deserialize;
+
+use self::{
+    ground::{Ground, single},
+    line::{Ends, Place, arc, nearest},
+    report::{Pick, Report, mostly},
+    slide::{Found, Search},
+};
+use crate::subd::{
+    TOLERANCE_M,
+    curve::{self, Curve},
+};
+
+/// How far from the picks to look for a groove or ridge, in distances between picks.
+const REACH: f64 = 0.5;
+/// Length on both sides over which a turn is measured, in reaches. Longer ones move the place of a turn beside another.
+const WINDOW: f64 = 0.5;
+/// How near to x = 0 a pick lies in the mirror plane, in distances between picks.
+const ON_PLANE: f64 = 0.1;
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Follow {
+    Groove,
+    Ridge,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    pub name: String,
+    pub points: Vec<[f64; 3]>,
+    #[serde(default)]
+    pub follow: Option<Follow>,
+    #[serde(default)]
+    pub closed: bool,
+    /// The surface is mirrored across x = 0.
+    #[serde(default)]
+    pub mirror: bool,
+    pub reach_m: Option<f64>,
+    pub tolerance_m: Option<f64>,
+}
+
+pub struct Traced {
+    pub curve: Curve,
+    /// The dense line the curve was fitted to, and the way the surface faces there.
+    pub points: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    /// The line lies in the mirror plane, so that it is its own mirror image.
+    pub flat: bool,
+    pub report: Report,
+}
+
+fn distinct(points: &[DVec3], closed: bool) -> Result<(), String> {
+    if points.len() < 2 + usize::from(closed) {
+        return Err("give at least two points, or three for a closed line".into());
+    }
+    if let Some(i) = points.iter().position(|p| !p.is_finite()) {
+        return Err(format!("point {i} is not finite"));
+    }
+    let next = points.iter().cycle().skip(1);
+    let pairs = points.len() - usize::from(!closed);
+    match points.iter().zip(next).take(pairs).position(|(a, b)| a == b) {
+        Some(i) if i + 1 == points.len() => Err("the last point repeats the first; leave it out".into()),
+        Some(i) => Err(format!("points {i} and {} are the same", i + 1)),
+        None => Ok(()),
+    }
+}
+
+/// Lengths that follow from how far apart the picks are.
+struct Scale {
+    reach: f64,
+    window: f64,
+    on_plane: f64,
+}
+
+impl Scale {
+    fn new(picked: &[DVec3], reach: Option<f64>) -> Result<Self, String> {
+        let chords: f64 = picked.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let spacing = chords / (picked.len() - 1) as f64;
+        let reach = reach.unwrap_or(REACH * spacing);
+        if !(reach.is_finite() && reach > 0.) {
+            return Err("reach_m must be positive".into());
+        }
+        Ok(Self {
+            reach,
+            window: WINDOW * reach,
+            on_plane: ON_PLANE * spacing,
+        })
+    }
+}
+
+/// The picks on the surface, and how far each was from it. Ends in the mirror plane are put in it.
+fn land(ground: &Ground, picked: &[DVec3], on_plane: [bool; 2]) -> Result<(Vec<Place>, Vec<f64>), String> {
+    let mut places: Vec<_> = picked.iter().map(|&p| ground.lay(p, None)).collect();
+    let off = picked
+        .iter()
+        .zip(&places)
+        .map(|(p, place)| place.point.distance(*p))
+        .collect();
+    for (end, i) in [0, picked.len() - 1].into_iter().enumerate() {
+        if on_plane[end] {
+            places[i] = ground.lay(picked[i].with_x(0.), Some(places[i].normal));
+        }
+    }
+    if let Some(i) = places.windows(2).position(|w| w[0].point == w[1].point) {
+        return Err(format!(
+            "points {i} and {} meet at one place of the surface; leave one out",
+            i + 1
+        ));
+    }
+    Ok((places, off))
+}
+
+/// The line moved to the groove or ridge beside it, with what was found along it. It stays where little was.
+fn slid(ground: &Ground, line: &[Place], ends: Ends, follow: Follow, scale: &Scale) -> (Vec<Place>, Vec<Found>) {
+    let search = Search {
+        follow,
+        window: scale.window,
+        reach: scale.reach,
+        home: line.iter().map(|p| p.point).collect(),
+    };
+    let (mut now, mut found) = (line.to_vec(), Vec::new());
+    // The later passes have sections square to the groove instead of to the picks.
+    for range in [scale.reach, scale.window, scale.window] {
+        let stations;
+        (stations, found) = ground.slide(&now, ends, &search, range);
+        now = ground.fill(stations, ends).0;
+    }
+    if !mostly(&found, Found::Turn) {
+        now = line.to_vec();
+    }
+    (now, found)
+}
+
+pub fn trace(mesh: &Mesh, spec: &Spec) -> Result<Traced, String> {
+    let picked: Vec<_> = spec.points.iter().map(|&p| DVec3::from(p)).collect();
+    distinct(&picked, spec.closed)?;
+    if spec.mirror && spec.closed {
+        return Err(
+            "mirror needs an open line; pick one half of a loop that crosses x = 0, from there to there".into(),
+        );
+    }
+    let scale = Scale::new(&picked, spec.reach_m)?;
+    let near = |p: &DVec3| spec.mirror && p.x.abs() <= scale.on_plane;
+    let last = picked.len() - 1;
+    // An end past the plane was meant to be on it.
+    let on_plane = [(0, 1), (last, last - 1)]
+        .map(|(end, before)| near(&picked[end]) || spec.mirror && picked[end].x * picked[before].x < 0.);
+    let ground = Ground::new(mesh, picked.iter().all(near))?;
+    let ends = Ends {
+        closed: spec.closed,
+        mirrored: on_plane.map(|end| end && !ground.flat),
+    };
+    let (start, off) = land(&ground, &picked, on_plane)?;
+    let (mut line, strays) = ground.fill(start, ends);
+    let mut found = Vec::new();
+    if let Some(follow) = spec.follow {
+        (line, found) = slid(&ground, &line, ends, follow, &scale);
+    }
+    for (end, i, next) in [(0, 0, 1), (1, line.len() - 1, line.len() - 2)] {
+        if ends.mirrored[end] {
+            // The first step square to the plane gives the curve its direction there.
+            line[next].point = line[i].point.with_x(line[next].point.x);
+        }
+    }
+    let (s, length_m) = arc(&line, ends);
+    let tolerance = spec.tolerance_m.unwrap_or(TOLERANCE_M);
+    let points: Vec<_> = line.iter().map(|p| p.point.to_array()).collect();
+    let curve = curve::fit_within(&points, &spec.name, spec.closed, None, tolerance)?.curve;
+    let (off_surface_m, worst) = ground.farthest(&curve)?;
+    let mirrored = spec.mirror.then(|| ground.farthest(&curve.mirrored())).transpose()?;
+    let pick = |(&p, off_surface_m): (&DVec3, f64)| {
+        let i = nearest(&line, p);
+        Pick {
+            off_surface_m,
+            moved_m: line[i].point.distance(p),
+            across_deg: ground.across(&line, i, ends, scale.window),
+            s_m: s[i],
+        }
+    };
+    let mut report = Report {
+        length_m,
+        off_surface_m,
+        worst: control(&curve, worst).to_owned(),
+        mirror_off_surface_m: mirrored.map(|m| m.0),
+        reach_m: scale.reach,
+        picks: picked.iter().zip(off).map(pick).collect(),
+        warnings: Vec::new(),
+    };
+    report.warn(&strays, scale.window, tolerance);
+    if let Some(follow) = spec.follow {
+        report.warn_lost(follow, &found);
+    }
+    Ok(Traced {
+        curve,
+        points: line.iter().map(|p| single(p.point)).collect(),
+        normals: line.iter().map(|p| single(p.normal)).collect(),
+        flat: ground.flat,
+        report,
+    })
+}
+
+/// Name of the control nearest to the parameter `t`.
+fn control(curve: &Curve, t: f64) -> &str {
+    let spans = curve.order.len() - usize::from(!curve.closed);
+    &curve.order[(t * spans as f64).round() as usize % curve.order.len()]
+}

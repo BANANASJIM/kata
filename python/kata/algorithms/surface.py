@@ -11,22 +11,186 @@ from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry, Skeleton
 from kata.kernels import native
+from kata.kernels import normals as normals_kernel
+from kata.kernels.mesh import mirror as mesh_mirror
+
+# Width of a drawn curve, in lengths of it.
+_DRAWN_WIDTH = 0.008
 
 
 @query(id="curve_fit")
 def curve_fit(
-    points: ArrayLike, controls: Sequence[str], *, closed: bool = False, tangents: ArrayLike | None = None
+    points: ArrayLike,
+    controls: Sequence[str] | str,
+    *,
+    closed: bool = False,
+    tangents: ArrayLike | None = None,
+    tolerance_m: float | None = None,
 ) -> dict[str, Any]:
     """Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
 
+    Give one name for all `controls` to get as few as keep the curve within `tolerance_m` (0.00015) of the points,
+    closer together where it turns: "a" gives "a.0", "a.1", ... A list of names gives that many, evenly spaced.
     Supply two endpoint tangents for open curves. The result includes the curve, observation
     parameters t, RMS and maximum errors in metres, and the worst observation index.
+    To draw a line on a surface from a few points, use `curve_trace`.
 
     >>> fit = curve_fit([[0,0,0], [1,0,0]], ["a", "b"])
     >>> fit["max_m"] < 1e-8
     True
+    >>> curve_fit([[0, 0, 0], [0.5, 0, 0], [1, 0, 0]], "a")["curve"]["order"]
+    ['a.0', 'a.1']
     """
-    return native.curve_fit(points, controls, closed, tangents)
+    return native.curve_fit(points, controls, closed, tangents, tolerance_m)
+
+
+@register(id="round_facets")
+def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geometry, dict[str, Any]]:
+    """Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles.
+
+    A game model is flat faces that only look round. Measured as it is, a line on it picks up the flats and corners.
+    Edges that turn by more than `angle_deg` stay sharp. The normals are worked out from the points, since those stored
+    in game models are often edited. Weld parts that should be one surface first, with `mesh.combine`.
+    Face columns such as `region/*` carry over; points are new, without UVs or weights. The report has `moved_m`, the
+    largest distance from a point of the input to the result, `moved_point`, the stable ID of that point, and `faces`.
+    See also: `curve_trace`, `surface_section`, `skin.closest_points`, which measure on the result.
+
+    >>> import math
+    >>> from kata.algorithms.surface import subd_cage
+    >>> ring = [(math.cos(i * math.pi / 4), math.sin(i * math.pi / 4)) for i in range(8)]
+    >>> tube = subd_cage([[[x, y, z] for x, y in ring] for z in (0, 1, 2)], closed=True)
+    >>> smooth, report = round_facets(tube)
+    >>> min(math.hypot(x, y) for x, y, _ in smooth.point["position"]) > 0.98, report["faces"]
+    (True, [16, 512])
+    """
+    triangles = packing.triangles(geometry)
+    positions = geometry.point["position"]
+    corners = triangles.ravel().astype(np.intp)
+    data = normals_kernel.polygon_corner_data(positions.astype(np.float64), corners, np.full(len(triangles), 3))
+    groups = normals_kernel.position_groups(positions)[corners]
+    normals = normals_kernel.crease_corner_normals(data, groups, math.cos(math.radians(angle_deg)))
+    points, small = native.round_facets(positions, triangles, normals)
+    parents = np.repeat(packing.triangle_faces(geometry), len(small) // max(len(triangles), 1))
+    result = Geometry.polygons(points, small.ravel(), 3)
+    columns = {name: values[parents] for name, values in geometry.face.items() if name not in ("id", "size")}
+    whole = {name: value for name, value in geometry.whole.items() if name != "landmarks"}
+    result = result.replace(face=columns, whole=whole)
+    used = np.unique(corners)
+    moved = native.closest_points({"positions": points, "indices": small}, positions[used], np.arange(len(small)))[
+        "distance"
+    ]
+    worst = int(np.argmax(moved))
+    return result, {
+        "moved_m": float(moved[worst]),
+        "moved_point": int(geometry.point["id"][used[worst]]),
+        "faces": [len(geometry.face["size"]), len(small)],
+    }
+
+
+def _line_drawing(
+    points: NDArray[Any], normals: NDArray[Any], length_m: float, *, closed: bool, group: int
+) -> Geometry:
+    # Half a width above the surface, so that the ribbon is not cut by it.
+    width = length_m * _DRAWN_WIDTH
+    count = len(points)
+    rows = np.arange(count, dtype=np.uint32)
+    edges = np.stack((rows, np.roll(rows, -1)), axis=1)
+    return Geometry(
+        point={
+            "id": np.arange(count, dtype=np.uint64),
+            "position": points + normals * (width / 2),
+            "curve_width": np.full(count, width, dtype=np.float32),
+            "curve_group": np.full(count, group, dtype=np.int32),
+        },
+        edge={"point": edges if closed else edges[:-1]},
+        whole={"deliver": False},
+    )
+
+
+def _mirrored_curve(curve: Mapping[str, Any], name: str, other: str) -> dict[str, Any]:
+    def renamed(control: str) -> str:
+        return other + control.removeprefix(name)
+
+    controls = {renamed(key): [-x, y, z] for key, (x, y, z) in curve["controls"].items()}
+    mirrored = {**curve, "order": [renamed(key) for key in curve["order"]], "controls": controls}
+    if "tangents" in curve:
+        mirrored["tangents"] = [[-x, y, z] for x, y, z in curve["tangents"]]
+    return mirrored
+
+
+@query(id="curve_trace")
+def curve_trace(  # noqa: PLR0913
+    surface: Geometry,
+    points: ArrayLike,
+    name: str,
+    *,
+    follow: Literal["groove", "ridge"] | None = None,
+    closed: bool = False,
+    mirror: bool = False,
+    reach_m: float | None = None,
+    tolerance_m: float | None = None,
+) -> dict[str, Any]:
+    """Draw a smooth named curve on a surface through a few picked points, and say how well it lies there.
+
+    Look at a `kata.render` of the surface and take points with `Picture.pick(x, y)["position"]`, more of them where
+    the line bends. On a low-poly reference trace on `round_facets(reference)[0]`, or the line follows its flat faces.
+
+    Without `follow` the line passes through the points. With `follow` they only show the way: the line slides sideways
+    to the place where the surface folds in most ("groove") or out most ("ridge"), at most `reach_m` away, by default
+    half the mean distance between points. Turns are measured over half of `reach_m` to both sides, so pick closer
+    together, or lower it, for a fine line.
+    `closed` returns to the first point. `mirror` is for a surface mirrored across x = 0: the other side comes along,
+    named by swapping `L` and `R` in `name` or else with `.mirror` after it, and an end on x = 0 or past it meets its
+    mirror image there without a corner.
+
+    The result has:
+
+    - `curves`: `{name: {"curve": ...}}`, ready for `subd_fit(cage, settings={"curves": ...})`. The controls are as few
+      as keep within `tolerance_m` (0.00015) of the line, closer together where it turns, and named "name.0", ...
+    - `drawing`: `{name: Geometry}` to see it on the surface: `kata.render({"ref": surface, **drawing}, camera,
+      look={"shader": "polygroup", "attribute": "curve_group"})` colours it over a grey surface.
+    - `picks`: for each point `off_surface_m`, how far it was from the surface, `moved_m`, how far the line passes from
+      it, `s_m`, where along the line, and `across_deg`, how much the surface turns across the line there, over half of
+      `reach_m` to both sides: positive on a ridge, negative in a groove, near 0 on plain surface, None at an open
+      border.
+    - `length_m`, `reach_m`, `off_surface_m`, the most the curve is off the surface, `worst`, the control there, and
+      `mirror_off_surface_m`, the same for the other side.
+    - `warnings`: places to look at. A line can lie well and still be the wrong one, such as a material seam taken for
+      a groove: compare `across_deg` along it and look at the drawing from two sides.
+
+    See also: `round_facets`, `curve_fit`, `subd_fit`, `surface_section`.
+
+    >>> from kata.algorithms.surface import subd_cage
+    >>> valley = subd_cage([[[x / 10, y / 10, abs(x - 3) / 10] for x in range(9)] for y in range(9)])
+    >>> line = curve_trace(valley, [[0.32, 0.1, 0.02], [0.28, 0.4, 0.02], [0.32, 0.7, 0.02]], "fold", follow="groove")
+    >>> curve = line["curves"]["fold"]["curve"]
+    >>> all(abs(x - 0.3) < 0.01 for x, _, _ in curve["controls"].values())
+    True
+    >>> line["picks"][1]["across_deg"] < -80, line["warnings"]
+    (True, [])
+    """
+    if not isinstance(name, str) or not name:
+        message = "name must be a nonempty string; the curve and its controls are called by it"
+        raise ValueError(message)
+    spec = {
+        "points": np.asarray(points, dtype=np.float64).tolist(),
+        "name": name,
+        "follow": follow,
+        "closed": closed,
+        "mirror": mirror,
+        "reach_m": reach_m,
+        "tolerance_m": tolerance_m,
+    }
+    curve, line, normals, flat, report = native.curve_trace(packing.surface(surface), spec)
+    curves = {name: {"curve": curve}}
+    drawing = {name: _line_drawing(line, normals, report["length_m"], closed=closed, group=0)}
+    if mirror and not flat:
+        swapped = mesh_mirror.swap_side_name(name)
+        other = f"{name}.mirror" if swapped == name else swapped
+        flip = np.array([-1, 1, 1], dtype=np.float32)
+        curves[other] = {"curve": _mirrored_curve(curve, name, other)}
+        drawing[other] = _line_drawing(line * flip, normals * flip, report["length_m"], closed=closed, group=1)
+    return {"curves": curves, "drawing": drawing, **report}
 
 
 @query(id="curve_sample")
@@ -81,7 +245,8 @@ def surface_relief(features: Mapping[str, Any], points: ArrayLike) -> dict[str, 
 def surface_section(geometry: Geometry, plane: Mapping[str, Any]) -> dict[str, Any]:
     """Intersect a plane (origin, normal, optional region and rays) with triangles.
 
-    Each seg["face"] indexes packing.triangles(geometry).
+    `lines` has the cut as polylines, the longest first, each with its `points` in order and `closed`. `segments` has it
+    piece by piece; each seg["face"] indexes packing.triangles(geometry).
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]])
@@ -331,7 +496,8 @@ def subd_fit(
     features down. With a target, `regions` pairs named faces, and "unmarked" stands for the faces without a region;
     `weight` 0 frees them. The result is not checked for faces that pass through each other: call
     `mesh.intersecting_faces` on it where that matters.
-    See also: `topology.trace_loop`, `topology.crease`, `subd_fair`, `subd_measure`.
+    See also: `curve_trace` for curves read off a reference, `topology.trace_loop`, `topology.crease`, `subd_fair`,
+    `subd_measure`.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[x, y, 0] for x in range(5)] for y in range(5)])

@@ -23,3 +23,5 @@ ByVertice = "ByVertice"
 nd = "nd"
 toi = "toi"
 alo = "alo"
+# Point-normal triangles.
+PN = "PN"

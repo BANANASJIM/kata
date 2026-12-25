@@ -257,6 +257,8 @@ fn register_curves_and_surfaces(module: &Bound<'_, PyModule>) -> PyResult<()> {
         curve::kernel_curve_align_normal,
         surface::kernel_curve_fit,
         surface::kernel_curve_sample,
+        surface::kernel_curve_trace,
+        surface::kernel_round_facets,
         surface::kernel_surface_basis,
         surface::kernel_surface_relief,
         surface::kernel_surface_section,
