@@ -186,7 +186,7 @@ impl Camera {
     }
 
     /// A camera from JSON: `null` frames from the front, an array frames from `[yaw, pitch]` or a vector,
-    /// and an object sets camera fields directly.
+    /// and an object sets camera fields directly, with the shape of the picture where it names none.
     pub fn from_value(given: &Value, points: &[[f32; 3]], size: [u32; 2]) -> Result<Self, Error> {
         if size.contains(&0) {
             return Err(Error::Size(size));
@@ -199,7 +199,17 @@ impl Camera {
                     serde_json::from_value(given.clone()).map_err(|error| Error::Camera(format!("camera: {error}")))?;
                 Self::frame_points(points, aim(&angles)?, aspect, FRAME_MARGIN)
             }
-            Value::Object(_) => Self::read(given),
+            Value::Object(fields) => {
+                // A height or an angle is that of the picture, whatever its shape, unless the camera has one of its own.
+                let shaped = ["aspect", "view", "projection", "matrix"]
+                    .iter()
+                    .any(|&key| fields.get(key).is_some_and(|value| !value.is_null()));
+                let mut fields = fields.clone();
+                if !shaped {
+                    fields.insert("aspect".to_owned(), aspect.into());
+                }
+                Self::read(&Value::Object(fields))
+            }
             _ => bad("camera: give [yaw, pitch] in degrees, a direction vector, or camera fields"),
         }
     }

@@ -128,7 +128,7 @@ def orbit_camera(  # noqa: PLR0913
     lens_mm: float | None = None,
     height_m: float | None = None,
     roll_deg: float = 0.0,
-    aspect: float = 1.0,
+    aspect: float | None = None,
 ) -> dict[str, Any]:
     """Build a gimbal-lock-free orbit camera dict consumable directly by `kata.render`.
 
@@ -136,7 +136,9 @@ def orbit_camera(  # noqa: PLR0913
     orthonormal at +-90 degree poles; `roll_deg` rolls around the view axis. When `lens_mm` is given, it
     overrides `fov_deg` using a 24 mm vertical full-frame sensor height. `height_m` makes the rays parallel instead,
     and the picture that many metres high: the camera for measuring, for `look={"grid": True}` and for comparing two
-    models at true size. Then `distance_m`, `fov_deg` and `lens_mm` change nothing.
+    models at true size. Then `distance_m`, `fov_deg` and `lens_mm` change nothing. The height and the angle are those
+    of the picture up and down, whatever `size` it is drawn at. Only a camera with an `aspect` of its own, width to
+    height, keeps what that shape shows and adds to it on two sides where the picture has another.
     """
     tx, ty, tz = _vec3("target", target)
     az = _finite_float("azimuth_deg", azimuth_deg)
@@ -144,7 +146,6 @@ def orbit_camera(  # noqa: PLR0913
     roll = _finite_float("roll_deg", roll_deg)
     dist = _DEFAULT_DISTANCE_M if distance_m is None else _positive_float("distance_m", distance_m)
     fov = _resolve_fov(fov_deg, lens_mm)
-    resolved_aspect = _positive_float("aspect", aspect)
 
     toward, up = _orbit_frame(az, el, roll)
     pos = np.array([tx, ty, tz], dtype=np.float64) + toward * dist
@@ -153,7 +154,7 @@ def orbit_camera(  # noqa: PLR0913
         "look_at": [tx, ty, tz],
         "up": [_plain(float(up[0])), _plain(float(up[1])), _plain(float(up[2]))],
         **({"fov": _plain(fov)} if height_m is None else {"height": _positive_float("height_m", height_m)}),
-        "aspect": _plain(resolved_aspect),
+        **({} if aspect is None else {"aspect": _plain(_positive_float("aspect", aspect))}),
     }
 
 

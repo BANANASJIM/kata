@@ -264,6 +264,7 @@ fn register_curves_and_surfaces(module: &Bound<'_, PyModule>) -> PyResult<()> {
         surface::kernel_surface_basis,
         surface::kernel_surface_relief,
         surface::kernel_surface_section,
+        surface::kernel_surface_rings,
         surface::kernel_subd_cage,
         surface::kernel_surface_loft_grid,
         surface::kernel_surface_patch,

@@ -1,5 +1,6 @@
 """Mesh algorithms (`weld`, `flip_caps`, `sheets`, `cap_holes`, `mirror`) and read-only mesh queries."""
 
+import math
 import shutil
 from pathlib import Path
 from typing import Any
@@ -310,6 +311,9 @@ def test_intersecting_faces_checks_self_and_pair_and_separates_touching() -> Non
         [*flat, [-0.5, -0.001, -0.2], [0.5, 0.001, -0.2], [0, 0.001, 0.3]], [0, 1, 2, 3, 4, 5]
     )
     assert mesh.intersecting_faces(shallow)["crossing"].tolist() == [[0, 1]]
+    # Pairs of IDs, the lesser one first, whatever way the mesh lists them.
+    named = shallow.replace(face={"id": np.array([2**60, 4], dtype=np.uint64)})
+    assert mesh.intersecting_faces(named)["crossing"].tolist() == [[4, 2**60]]
     hits = mesh.intersecting_faces(shallow, touch=0.002)
     assert (hits["crossing"].tolist(), hits["touching"].tolist()) == ([], [[0, 1]])
 
@@ -321,6 +325,137 @@ def test_intersecting_faces_checks_self_and_pair_and_separates_touching() -> Non
         native.intersecting_faces(a.point["position"], packing.triangles(a), b.point["position"])
     with pytest.raises(ValueError, match="a_faces reference vertex 9"):
         native.intersecting_faces(a.point["position"], [[0, 1, 9]])
+
+
+def test_locate_names_each_patch_and_looks_at_it() -> None:
+    # Two sheets a metre apart that face +X and do not hide each other, 6 by 6 faces of a centimetre, with long IDs.
+    rows = [[y / 100, z / 100] for y in range(7) for z in range(7)]
+    quads = [[r * 7 + c, r * 7 + c + 7, r * 7 + c + 8, r * 7 + c + 1] for r in range(6) for c in range(6)]
+    points = [[0, y, z] for y, z in rows] + [[1, y + 1, z] for y, z in rows]
+    faces = [*quads, *[[i + 49 for i in quad] for quad in quads]]
+    ids = np.arange(72, dtype=np.uint64) + 2**60
+    sheets = kata.Geometry.polygons(points, faces, 4, face_ids=ids)
+    sheets, _ = mesh.tag_region(sheets, "palm", faces=ids[36:].tolist())
+    for name, column in (("near", 3), ("far", 6)):
+        sheets, _ = mesh.tag_region(sheets, name, line=[row * 7 + column for row in range(7)])
+    asked = [int(ids[i]) for i in (36 + 14, 14, 15, 20, 5)]
+    places = mesh.locate(sheets, asked)
+    # Faces 14, 15 and 20 meet; 5 and 50 lie alone, and patches of one size come in the order of the mesh.
+    assert [place["faces"] for place in places] == [ids[[14, 15, 20]].tolist(), [ids[5]], [ids[50]]]
+    assert [place["regions"] for place in places] == [[], [], ["palm"]]
+    assert places[0]["lines"] == pytest.approx({"near": 0, "far": 0.02}, abs=1e-7)
+    assert places[1]["lines"] == pytest.approx({"far": 0, "near": 0.02}, abs=1e-7)
+    assert places[0]["position"] == pytest.approx([0, 0.03, 0.03], abs=1e-7)
+    assert places[0]["size_m"] == pytest.approx(np.hypot(0.02, 0.02), abs=1e-7)
+    # Of the lines that pass, the one that has most of the patch comes first.
+    crossed, _ = mesh.tag_region(sheets, "across", line=[2 * 7 + column for column in range(7)])
+    crossed, _ = mesh.tag_region(crossed, "along", line=[row * 7 + 2 for row in range(7)])
+    assert list(mesh.locate(crossed, ids[[8, 14, 20]].tolist())[0]["lines"]) == ["along", "near", "across"]
+    camera = places[0]["camera"]
+    assert camera["look_at"] == places[0]["position"]
+    assert "near" not in camera
+    assert (places[0]["shown"], places[0]["cut_away"]) == (pytest.approx(1), None)
+    assert np.subtract(camera["position"], camera["look_at"]) == pytest.approx([camera["height"], 0, 0], abs=1e-6)
+    assert mesh.locate(sheets, "palm")[0]["faces"] == ids[36:].tolist()
+    assert mesh.locate(sheets, []) == []
+    with pytest.raises(ValueError, match=r"no face has the ID \[14\]; give IDs of this geometry, not rows"):
+        mesh.locate(sheets, [14, int(ids[14])])
+
+
+@pytest.mark.gpu
+def test_the_camera_of_a_place_shows_it() -> None:
+    ball = surface.subd_evaluate(_closed_cube(), level=3)[0]
+    asked = ball.face["id"][[17]]
+    (place,) = mesh.locate(ball, asked)
+    picture = kata.render({"ball": ball}, place["camera"], size=(64, 64))
+    assert (picture.pick(32, 32) or {})["face"] == int(asked[0])
+
+
+def _boxes(*boxes: tuple[float, float]) -> kata.Geometry:
+    """Closed boxes one in another, by half their width and half their height; the inner ones face inward."""
+    cube = _closed_cube()
+    corners = cube.corner["point"].reshape(-1, 4).astype(np.int64)
+    points = np.concatenate([cube.point["position"] * [w, h, w] for w, h in boxes])
+    faces = np.concatenate([(corners if k == 0 else corners[:, ::-1]) + 8 * k for k in range(len(boxes))])
+    return kata.Geometry.polygons(points, faces, 4)
+
+
+@pytest.mark.gpu
+def test_a_covered_place_is_shown_from_the_side_or_cut_open() -> None:
+    # A wall stands before the front of a box, as wide as it.
+    box, wall = _closed_cube(), [[-1, -1, 1.2], [1, -1, 1.2], [1, 1, 1.2], [-1, 1, 1.2]]
+    covered = kata.Geometry.polygons(
+        np.concatenate([box.point["position"], wall]), [*box.corner["point"].tolist(), 8, 9, 10, 11], 4
+    )
+    front = int(covered.face["id"][5])
+    high = kata.Geometry.polygons(
+        np.concatenate([box.point["position"], np.array(wall) + np.array([0, 0, 1.5])]),
+        [*box.corner["point"].tolist(), 8, 9, 10, 11],
+        4,
+    )
+    (place,) = mesh.locate(high, [front])
+    assert place["cut_away"] is None
+    toward = np.subtract(place["camera"]["position"], place["position"])
+    # Past the wall, and no further to the side than it takes for half of the face to show: some 30 degrees, and up to a
+    # step more between the ways that are tried.
+    assert math.cos(math.radians(55)) < toward[2] / np.linalg.norm(toward) < math.cos(math.radians(20))
+    assert 0.5 <= place["shown"] < 0.9
+    picture = kata.render({"high": high}, place["camera"], size=(100, 100))
+    assert front in {(picture.pick(x, y) or {"face": None})["face"] for x in range(20, 80, 5) for y in range(20, 80, 5)}
+
+    # A sheet close behind another shows from its back alone, which is not the face that was asked for.
+    sheets = kata.Geometry.polygons(np.concatenate([wall, np.array(wall) + np.array([0, 0, 0.05])]), range(8), 4)
+    (place,) = mesh.locate(sheets, [int(sheets.face["id"][0])])
+    assert place["cut_away"] is not None
+    assert place["camera"]["position"][2] > place["position"][2]
+    # Nothing outside sees the inside of a closed box.
+    names = {"region/shell": np.arange(12) < 6, "region/lining": np.arange(12) >= 6}
+    closed = _boxes((1, 1), (0.5, 0.5)).replace(face=names)
+    inner = int(closed.face["id"][6 + 5])
+    (place,) = mesh.locate(closed, [inner])
+    assert place["regions"] == ["lining"]
+    assert place["shown"] == pytest.approx(1)
+    assert set(place["cut_away"]["regions"]) == {"shell", "lining"}
+    picture = kata.render({"closed": closed}, place["camera"], size=(100, 100))
+    assert (picture.pick(50, 50) or {})["face"] == inner
+
+
+def test_a_face_half_covered_is_not_said_to_show_whole() -> None:
+    corners = [
+        [x, y, z] for z, right in ((0, 1), (0.01, -0.2)) for x, y in ((-1, -1), (right, -1), (right, 1), (-1, 1))
+    ]
+    pair = kata.Geometry.polygons(corners, range(8), 4)
+    (place,) = mesh.locate(pair, [0])
+    # The cover ends 0.8 of the way over a face 2 wide.
+    assert place["shown"] == pytest.approx(0.6, abs=0.07)
+    assert place["cut_away"] is None
+
+
+def test_the_inside_of_a_closed_room_is_cut_through_its_middle() -> None:
+    room = _boxes((1, 1), (0.5, 0.5))
+    lining = room.face["id"][6:].tolist()
+    (place,) = mesh.locate(room, lining)
+    camera = place["camera"]
+    distance = np.linalg.norm(np.subtract(camera["position"], camera["look_at"]))
+    assert camera["near"] == pytest.approx(distance)
+    # The far wall and the far halves of the others that face the viewer.
+    assert 0.25 < place["shown"] <= 0.5
+    assert place["cut_away"] is not None
+
+
+def test_a_place_that_faces_every_way_has_a_camera_too() -> None:
+    cube = _closed_cube()
+    (place,) = mesh.locate(cube, cube.face["id"].tolist())
+    assert np.isfinite(place["camera"]["position"]).all()
+    # Three of the six sides show at once, from over a corner.
+    assert place["shown"] == pytest.approx(0.5)
+    assert place["cut_away"] is None
+
+
+def _closed_cube() -> kata.Geometry:
+    corners = [[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+    faces = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]
+    return kata.Geometry.polygons(corners, faces, 4)
 
 
 def test_ray_hits_nearest_all_hits_regions_and_degenerates() -> None:
@@ -696,8 +831,9 @@ def test_intersecting_faces_diff_quad_crossing_excludes_touching() -> None:
     mixed_b = kata.Geometry.polygons(mixed_pts, [0, 1, 2, 3], 4, face_ids=[20])
 
     raw = mesh.intersecting_faces(quad_a, mixed_b, touch=0.01)
-    assert raw["crossing"].tolist() == [[0, 0]]
-    assert raw["touching"].tolist() == [[1, 1]]
+    # One pair of triangles crosses and another touches; both are of these two faces.
+    assert raw["crossing"].tolist() == [[10, 20]]
+    assert raw["touching"].tolist() == []
 
     cross_diff = mesh.intersecting_faces_diff(quad_a, quad_a, clear_b, mixed_b, touch=0.01)
     assert cross_diff["crossing"] == {"introduced": [[10, 20]], "resolved": [], "inherited": []}
@@ -2299,7 +2435,9 @@ def test_intersecting_pairs_detail_diagnostics_and_capping() -> None:
     assert ab["max_penetration_m"] > touch
     assert ab["face_pairs"] == [[101, 201], [101, 202]]
     assert ab["face_pairs_truncated"] is False
-    assert len(ab["triangle_pairs"]) == len(ab["crossing"]) + len(ab["touching"])
+    assert ab["crossing"].tolist() == [[101, 201]]
+    assert ab["touching"].tolist() == [[101, 202]]
+    assert len(ab["triangle_pairs"]) == 4
 
     ac = res["pairs"][("a", "c")]
     assert ac["classification"] == "touching"

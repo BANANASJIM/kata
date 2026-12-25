@@ -28,8 +28,6 @@ _GLYPH_PX = 0.6 * _TEXT_PX
 _LINE_PX = 1.35 * _TEXT_PX
 _MARGIN_PX = 4
 _NUMBER_OFFSET_PX = 3
-_GRID_PX = 40
-_GRID_STEPS = (1, 2, 5, 10)
 # How far behind the surface under its pixel a mark may lie and still be on it, in pixels, facing and at a slant.
 _ON_SURFACE_PX = 1.5
 _GRAZING = 0.05
@@ -47,6 +45,8 @@ path.up {{ fill: none; stroke: #0090a8; stroke-opacity: 0.45 }}
 path.cage {{ fill: none; stroke: #14264d; stroke-opacity: 0.75 }}
 path.point {{ fill: none; stroke-width: 3; stroke-linecap: round }}
 """
+# IDs that steps make up have up to 20 digits, too long to stand in a picture or to be read off one.
+_SHORT_ID = 10**6
 # The numbers of each cage in turn, so that two in one picture are told apart.
 _CAGE_COLORS = ("#b0002a", "#0a4fb0", "#1a7a1a", "#7a1fa0")
 _STYLE += "".join(
@@ -203,9 +203,7 @@ def _draw_grid(marks: _Layer, plane: PicturePlane) -> str:
     to_mm = np.linalg.inv(np.c_[plane.to_pixels, [0, 0, 1]])[:, :2]
     ends = np.array([[x, y, 1] for x in (0, marks.width) for y in (0, marks.height)]) @ to_mm
     low, high = ends.min(axis=0), ends.max(axis=0)
-    scale = np.linalg.norm(plane.to_pixels[:2], axis=1).min()
-    tens = 10.0 ** np.floor(np.log10(_GRID_PX / scale))
-    step = next(tens * k for k in _GRID_STEPS if tens * k * scale >= _GRID_PX)
+    step = plane.grid_mm
     for axis, style in enumerate(("right", "up")):
         at = np.arange(np.ceil(low[axis] / step), np.floor(high[axis] / step) + 1) * step
         lines = np.ones((len(at), 2, 3))
@@ -241,8 +239,9 @@ def _draw_cage(
     rows = inside[used & shows]
     marks.lines(f"point {style}", np.repeat(pixels[rows], 2, axis=0))
     beside = pixels[rows] + [_NUMBER_OFFSET_PX, -_NUMBER_OFFSET_PX]
+    names = [str(point) if point < _SHORT_ID else f"#{row}" for row, point in enumerate(cage.point["id"].tolist())]
     fit = [
-        marks.text(style, x, y, str(row), needs_room=True)
+        marks.text(style, x, y, names[row], needs_room=True)
         for row, (x, y) in zip(rows.tolist(), beside.tolist(), strict=True)
     ]
     said = [f"{sum(fit)} of {used.sum()} points here numbered"]
@@ -250,9 +249,9 @@ def _draw_cage(
         said.append(f"{len(fit) - sum(fit)} without room, zoom in")
     if turned := (used & itself).sum():
         said.append(f"{turned} on unseen sides of the cage")
-    names = [f"hidden by {slot}" for slot in drawn["parts"]] + ["over nothing drawn"]
+    hiders = [f"hidden by {slot}" for slot in drawn["parts"]] + ["over nothing drawn"]
     hidden = Counter(over[used & ~shows & ~itself].tolist())
-    said += [f"{count} {names[index]}" for index, count in hidden.most_common(_HIDERS)]
+    said += [f"{count} {hiders[index]}" for index, count in hidden.most_common(_HIDERS)]
     if more := sum(hidden.values()) - sum(count for _, count in hidden.most_common(_HIDERS)):
         said.append(f"{more} by others")
     return ", ".join(said)
@@ -277,7 +276,10 @@ def mark(drawn: dict[str, Any], shown: Mapping[str, Geometry], marks: Marks) -> 
     for index, (slot, part) in enumerate(marks.cages.items()):
         style = f"cage{index % len(_CAGE_COLORS)}"
         said = _draw_cage(picture, plane, part, scene, style)
-        captions += [(style, f'number n is {slot}.point["id"][n]'), (style, said)]
+        known = part[0].point["id"] < _SHORT_ID
+        kinds = [f"numbers are point IDs of {slot}"] if known.any() else []
+        kinds += [] if known.all() else [f'#n is the point {slot}.point["id"][n]']
+        captions += [(style, "; ".join(kinds)), (style, said)]
     if picture.marks:
         over = picture.raster()
         for name in {"color", "present"} & drawn.keys():

@@ -169,7 +169,7 @@ def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loo
     (`closed=True`) or stopping at a pole or boundary (`closed=False`), returning
     `{"mode", "point_ids", "closed"}`. `mode="ring"` crosses opposite edges of adjacent quads, returning
     `{"mode", "edges", "face_ids", "closed"}`. To find the edge, draw the cage with `kata.render(..., look={"cage":
-    slot})`: the edge between the numbers 116 and 117 is `cage.point["id"][[116, 117]]`.
+    slot})`: `[116, 117]` is the edge between the points marked 116 and 117.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons(

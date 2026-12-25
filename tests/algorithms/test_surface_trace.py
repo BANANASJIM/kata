@@ -1,7 +1,8 @@
 """Lines traced on a surface from a few picks, and the smooth shape of a low-poly surface to trace them on."""
 
 import math
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -9,7 +10,7 @@ import pytest
 from numpy.typing import NDArray
 
 from kata import Geometry
-from kata.algorithms import skin, surface
+from kata.algorithms import mesh, skin, surface
 
 
 def _tube(sides: int = 12, rings: int = 7, radius: float = 0.03) -> Geometry:
@@ -104,6 +105,17 @@ def test_a_line_beside_the_fold_shows_in_the_turns_and_does_not_slide_out_of_rea
     (warning,) = lost["warnings"]
     assert "no clear groove within 4.0 mm" in warning
     assert "near points" in warning
+
+
+def test_where_a_groove_fades_out_it_is_told_how_far_the_line_was_carried() -> None:
+    fading = _sheet(lambda x, y: 0.5 * abs(x) * max(0, min(1, (0.018 - y) / 0.004)))
+    picks = [[0.003, y, 0] for y in (-0.036, -0.018, 0, 0.018, 0.036)]
+    traced = surface.curve_trace(fading, picks, "a", follow="groove", reach_m=0.004)
+    (warning,) = [text for text in traced["warnings"] if "no clear groove" in text]
+    told = re.search(r"near points 3, 4, where the line passes up to ([\d.]+) mm from them", warning)
+    assert told is not None
+    assert float(told[1]) == pytest.approx(traced["picks"][3]["moved_m"] * 1e3, abs=0.051)
+    assert float(told[1]) > 1
 
 
 def test_nothing_to_follow_leaves_the_line_as_picked() -> None:
@@ -337,17 +349,239 @@ def test_curves_are_told_apart_and_print_short() -> None:
 
 def test_section_lines_join_the_segments() -> None:
     ring = surface.surface_section(_tube(), {"origin": [0, 0, 0.025], "normal": [0, 0, 1]})
-    (loop,) = ring["lines"]
+    (loop,) = ring["outlines"]
     assert loop["closed"]
     assert len(loop["points"]) == len(ring["segments"]) == 24
     steps = np.diff(np.array([*loop["points"], loop["points"][0]]), axis=0)
     assert np.linalg.norm(steps, axis=1).sum() == pytest.approx(24 * 0.03 * math.sin(math.pi / 12), rel=1e-4)
     cut = surface.surface_section(_fold(), {"origin": [0, 0.001, 0], "normal": [0, 1, 0]})
-    (line,) = cut["lines"]
+    (line,) = cut["outlines"]
     across = np.array(line["points"])[:, 0]
     assert not line["closed"]
     assert len(across) == len(cut["segments"]) + 1
     assert np.all(np.diff(across) > 0) or np.all(np.diff(across) < 0)
+
+
+HAND = [(0.0, 0.007), (0.017, 0.0065), (0.034, 0.006)]
+"""Where three fingers stand side by side in x at their roots, and how thick they are there."""
+
+
+def _finger(at: float, radius: float, *, lean: float = 0.2, bend: float = 6.0) -> Geometry:
+    """A tube that leans sideways and bends forward as it goes up, thinner towards its end, closed at none."""
+    turn = np.arange(24) * math.pi / 12
+    rows = []
+    for up in np.linspace(0, 0.06, 40):
+        middle = np.array([at + lean * up, up, bend * up**2])
+        way = np.array([lean, 1, 2 * bend * up]) / math.hypot(lean, 1, 2 * bend * up)
+        side = np.cross(way, [0, 0, 1])
+        side /= np.linalg.norm(side)
+        out = np.cross(side, way)
+        round_ = radius * (1 - 6 * up)
+        rows.append([middle + round_ * (math.cos(a) * out + math.sin(a) * side) for a in turn])
+    tube: Geometry = surface.subd_cage(np.array(rows), closed=True)
+    return tube
+
+
+def _fingers() -> Geometry:
+    parts = [_finger(at, radius) for at, radius in HAND]
+    points = np.concatenate([part.point["position"] for part in parts])
+    rows = np.cumsum([0, *[len(part.point["id"]) for part in parts[:-1]]])
+    corners = np.concatenate([part.corner["point"] + row for part, row in zip(parts, rows, strict=True)])
+    return Geometry.polygons(points, corners, 4)
+
+
+def test_rings_run_square_round_the_finger_that_was_picked() -> None:
+    ups = np.array([0.01, 0.02, 0.035, 0.05])
+    at, radius = HAND[1]
+    # Picked in front view, on the skin toward the viewer and up to 2 mm beside its middle line.
+    middles = np.stack((at + 0.2 * ups, ups, 6 * ups**2), axis=1)
+    picks = middles + np.stack(([0.002, -0.001, 0, 0.001], np.zeros(4), np.full(4, 0.02)), axis=1)
+    hand = _fingers()
+    picks[:, 2] -= mesh.ray_hits(hand, picks, np.tile([0, 0, -1.0], (4, 1)))["distance"]
+    found = surface.surface_rings(hand, picks)
+    assert found["warnings"] == []
+    for ring, pick in zip(found["rings"], picks, strict=True):
+        # The middle line of the finger where it comes nearest to the middle of the ring.
+        up = np.linspace(0, 0.06, 6001)
+        line = np.stack((at + 0.2 * up, up, 6 * up**2), axis=1)
+        near = int(np.linalg.norm(line - ring["center"], axis=1).argmin())
+        assert np.linalg.norm(line[near] - ring["center"]) < 1.5e-4
+        way = line[near + 1] - line[near]
+        assert np.dot(ring["normal"], way / np.linalg.norm(way)) > math.cos(math.radians(3))
+        thick = radius * (1 - 6 * up[near])
+        points = np.array(ring["points"])
+        assert ring["closed"]
+        np.testing.assert_allclose(np.linalg.norm(points - ring["center"], axis=1), thick, rtol=0.05)
+        assert ring["length_m"] == pytest.approx(math.tau * thick, rel=0.02)
+        # In order from the picked place on, right-handed about the way the picks run.
+        np.testing.assert_allclose(points[0], pick, atol=1e-6)
+        turns = np.cross(points - ring["center"], np.roll(points, -1, axis=0) - ring["center"]) @ ring["normal"]
+        assert (turns > 0).all()
+        steps = np.linalg.norm(np.diff(points, axis=0), axis=1)
+        assert steps.max() < 2.5 * math.tau * thick / 24
+    backward = surface.surface_rings(hand, picks[::-1])["rings"][::-1]
+    for ring, back in zip(found["rings"], backward, strict=True):
+        assert np.dot(ring["normal"], back["normal"]) == pytest.approx(-1, abs=1e-5)
+        np.testing.assert_allclose(back["points"][1:], ring["points"][:0:-1], atol=2e-6)
+    traced = surface.curve_trace(hand, found["rings"][1]["points"], "pip", closed=True)
+    assert traced["warnings"] == []
+    assert traced["length_m"] == pytest.approx(found["rings"][1]["length_m"], rel=0.01)
+
+
+def _hand(*, open_tip: bool = False) -> Geometry:
+    """A palm with three fingers that grow out of it, as one smooth surface, in millimetres 14 thick."""
+    across, up = [0, 13, 18, 31, 36, 49], [0, 20, 40, 60, 72, 84, 96, 108]
+    solid = {(i, j) for i in range(5) for j in range(7) if j < 3 or i % 2 == 0}
+    faces: list[list[tuple[int, int, int]]] = []
+    for i, j in solid:
+        ring = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+        faces += [[(a, b, 1) for a, b in ring], [(a, b, 0) for a, b in ring[::-1]]]
+        for (a, b), (c, d), beside in zip(ring, ring[1:] + ring[:1], ((0, -1), (1, 0), (0, 1), (-1, 0)), strict=True):
+            end = (i + beside[0], j + beside[1])
+            if end not in solid and not (open_tip and end == (0, 7)):
+                faces.append([(a, b, 0), (c, d, 0), (c, d, 1), (a, b, 1)])
+    rows = {key: row for row, key in enumerate(sorted({key for face in faces for key in face}))}
+    points = [[across[a] / 1000, up[b] / 1000, (k - 0.5) * 0.014] for a, b, k in rows]
+    cage = Geometry.polygons(points, [[rows[key] for key in face] for face in faces], 4)
+    smooth: Geometry = surface.subd_evaluate(cage, level=3)[0]
+    return smooth
+
+
+def _on_back(hand: Geometry, mm: Sequence[tuple[float, float]]) -> NDArray[Any]:
+    start = np.array([[x / 1000, y / 1000, 0.05] for x, y in mm])
+    hit = mesh.ray_hits(hand, start, np.tile([0, 0, -1.0], (len(mm), 1)))
+    return np.asarray(hit["point"])
+
+
+def _tilt(one: dict[str, Any], other: Any) -> float:  # noqa: ANN401
+    return math.degrees(math.acos(min(1.0, float(np.dot(one["normal"], other)))))
+
+
+def test_a_ring_at_the_root_is_told_and_leaves_the_others_as_they_are() -> None:
+    hand = _hand()
+    for x, root in ((24.5, 55), (24.5, 40), (42.5, 45)):
+        picks = _on_back(hand, [(x, root), (x, 70), (x, 80), (x, 92)])
+        found, clear = surface.surface_rings(hand, picks), surface.surface_rings(hand, picks[1:])
+        assert clear["warnings"] == []
+        (warning,) = found["warnings"]
+        assert re.match(r"ring 0 is \d+ mm round, a long way for a limb \d+ mm thick under the pick", warning)
+        assert "runs on into what the limb grows from" in warning
+        for ring, alone in zip(found["rings"][1:], clear["rings"], strict=True):
+            assert _tilt(ring, alone["normal"]) < 0.05
+            assert _tilt(ring, [0, 1, 0]) < 1
+            assert ring["center"][0] == pytest.approx(x / 1000, abs=3e-4)
+            # The outline of this finger, some 13 by 14 mm with round corners.
+            assert 0.03 < ring["length_m"] < 0.045
+
+
+def test_every_ring_of_a_palm_is_told_however_many_there_are() -> None:
+    hand = _hand()
+    picks = _on_back(hand, [(24.5, 20), (24.5, 35), (24.5, 50), (24.5, 85)])
+    told = surface.surface_rings(hand, picks)["warnings"]
+    assert [text.split(" round")[0] for text in told] == [f"ring {k} is 112 mm" for k in range(3)]
+
+
+def _pipe(profile: Any, start: float, end: float) -> Geometry:  # noqa: ANN401
+    """An outline in x and z, in millimetres, pulled along y."""
+    rows = [[[x / 1000, y / 1000, z / 1000] for x, z in profile] for y in np.linspace(start, end, 21)]
+    pipe: Geometry = surface.subd_cage(np.array(rows), closed=True)
+    return pipe
+
+
+def test_an_outline_too_wide_or_too_long_for_the_limb_is_told_without_another_ring_to_compare() -> None:
+    turn = -np.arange(48) * math.pi / 24
+    # Two fingers in one skin, or a flat limb: a good two times as wide as thick, and no longer than the others.
+    flat = _pipe(np.stack((17.6 * np.sin(turn), 8 * np.cos(turn)), axis=1), 0, 60)
+    told = surface.surface_rings(flat, _on_back(flat, [(0, 20), (0, 40)]))["warnings"]
+    assert [text.split(" round")[0] for text in told] == [f"ring {k} is 83 mm" for k in range(2)]
+    assert all("or the limb is flat or has a layer inside" in text for text in told)
+    oval = _pipe(np.stack((10.4 * np.sin(turn), 8 * np.cos(turn)), axis=1), 0, 60)
+    assert surface.surface_rings(oval, _on_back(oval, [(0, 20), (0, 40)]))["warnings"] == []
+    # A finger that lies on a block and goes on past it. The block is as wide as it is thick.
+    ridge = [(5 * math.sin(a), 5 * math.cos(a)) for a in np.linspace(math.pi / 2, -math.pi / 2, 13)]
+    block = _pipe([*ridge, (-30, 0), (-30, -60), (30, -60), (30, 0)], 0, 40)
+    free = _pipe([(5 * math.sin(a), 5 * math.cos(a)) for a in turn], 40.5, 80)
+    points = np.concatenate([block.point["position"], free.point["position"]])
+    corners = np.concatenate([block.corner["point"], free.corner["point"] + len(block.point["id"])])
+    both = Geometry.polygons(points, corners, 4)
+    (warning,) = surface.surface_rings(both, _on_back(both, [(0, 20), (0, 55), (0, 65)]))["warnings"]
+    assert warning.startswith("ring 0 is 246 mm round, a long way for a limb 10 mm thick")
+
+
+def test_rings_that_are_open_or_slanted_or_out_of_turn_are_told() -> None:
+    # Close to the open end of a finger the ring still goes all the way round.
+    hand = _hand(open_tip=True)
+    found = surface.surface_rings(hand, _on_back(hand, [(6.5, 72), (6.5, 85), (6.5, 105)]))
+    assert [ring["closed"] for ring in found["rings"]] == [True, True, True]
+    assert all(_tilt(ring, [0, 1, 0]) < 1 for ring in found["rings"])
+    # A slit down the back of the finger opens a ring.
+    quads = hand.corner["point"].reshape(-1, 4)
+    middle = hand.point["position"][quads].mean(axis=1) * 1000
+    slit = (middle[:, 2] > 0) & (abs(middle[:, 0] - 6.5) < 1.5) & (abs(middle[:, 1] - 85) < 6)
+    cut = Geometry.polygons(hand.point["position"], quads[~slit], 4)
+    found = surface.surface_rings(cut, _on_back(cut, [(6.5, 70), (9.5, 85), (6.5, 100)]))
+    assert [ring["closed"] for ring in found["rings"]] == [True, False, True]
+    (warning,) = [text for text in found["warnings"] if "open" in text]
+    assert warning.startswith("ring 1 is open")
+    # Just above the web the cut below runs into the palm, and the one above still tells the way.
+    hand = _hand()
+    for x, up in ((6.5, 61), (22, 62)):
+        found = surface.surface_rings(hand, _on_back(hand, [(x, up), (x, 95)]))
+        assert found["warnings"] == []
+        assert _tilt(found["rings"][0], [0, 1, 0]) < 7
+    # Beside the web of an outer finger the shortest way round leads past the web, at a slant.
+    found = surface.surface_rings(hand, _on_back(hand, [(6.5, 55), (6.5, 80)]))
+    assert _tilt(found["rings"][0], [0, 1, 0]) > 10
+    assert found["rings"][0]["length_m"] < 0.055
+    (warning,) = found["warnings"]
+    assert warning.startswith("ring 0 is not known to be square to the limb")
+    # The same rings in whatever order, and the points that turn back.
+    ups = [(24.5, 95), (24.5, 70), (24.5, 82)]
+    found = surface.surface_rings(hand, _on_back(hand, ups))
+    assert found["warnings"][0].startswith("points 1 and 2 do not follow one another")
+    assert len(found["warnings"]) == 1
+    assert [round(ring["center"][1], 3) for ring in found["rings"]] == [0.095, 0.07, 0.082]
+
+
+def test_a_ring_much_longer_or_shorter_than_the_others_is_told() -> None:
+    turn = np.arange(24) * math.pi / 12
+    ups = np.linspace(0, 0.12, 61)
+    radii = np.interp(ups, [0, 0.02, 0.03, 0.08, 0.09, 0.12], [0.02, 0.02, 0.01, 0.01, 0.0035, 0.0035])
+    rows = [[[r * math.cos(a), y, -r * math.sin(a)] for a in turn] for y, r in zip(ups, radii, strict=True)]
+    tube = surface.subd_cage(np.array(rows), closed=True)
+    picks = [[0, y, float(np.interp(y, ups, radii))] for y in (0.01, 0.04, 0.055, 0.07, 0.105)]
+    told = surface.surface_rings(tube, picks)["warnings"]
+    assert [text.split(":")[0] for text in told] == [
+        "ring 0 is 2.0 times as long as the middle one",
+        "ring 4 is 0.4 times as long as the middle one",
+    ]
+    assert (
+        surface.surface_rings(
+            tube.replace(corner={"point": tube.corner["point"].reshape(-1, 4)[:, ::-1].ravel()}), picks
+        )["warnings"]
+        == told
+    )
+    with pytest.raises(ValueError, match="at least two points"):
+        surface.surface_rings(tube, picks[:1])
+    with pytest.raises(ValueError, match="points 0 and 1 are the same"):
+        surface.surface_rings(tube, [picks[0], picks[0]])
+    with pytest.raises(ValueError, match="no ring at point 1: no outline is cut there; is it past the end"):
+        surface.surface_rings(tube, [picks[0], [0, 0.2, 0]])
+
+
+def test_a_section_begins_with_the_line_at_its_origin() -> None:
+    hand = _fingers()
+    for at, radius in HAND:
+        lines = surface.surface_section(hand, {"origin": [at + 0.004, 0.02, 0.0024], "normal": [0, 1, 0]})["outlines"]
+        assert len(lines) == 3
+        assert np.mean(lines[0]["points"], axis=0)[0] == pytest.approx(at + 0.004, abs=5e-4)
+        assert lines[0]["length_m"] == pytest.approx(math.tau * radius * 0.88, rel=0.05)
+
+
+def test_a_section_asked_for_its_lines_says_what_took_their_place() -> None:
+    cut = surface.surface_section(_tube(), {"origin": [0, 0, 0.025], "normal": [0, 0, 1]})
+    with pytest.raises(KeyError, match=r"`outlines`: the first is the one at the origin.*length_m"):
+        cut["lines"]
 
 
 def test_curve_fit_chooses_controls_and_gathers_them_at_a_turn() -> None:

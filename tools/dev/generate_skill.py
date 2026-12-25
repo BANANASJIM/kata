@@ -193,8 +193,8 @@ def render_skill() -> str:
         ),
         (
             "| Find the cage points of a row | "
-            "`kata.render(values, camera, look={'cage': slot})` numbers them: number n is `cage.point['id'][n]` -> "
-            "`topology.trace_loop` |"
+            "`kata.render(values, camera, look={'cage': slot})` draws each with its ID -> "
+            "`topology.trace_loop(cage, [116, 117])` |"
         ),
         (
             "| Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or "
@@ -238,7 +238,18 @@ def render_skill() -> str:
             "| Take points off a reference | "
             "`pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), "
             "look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres "
-            "of the grid -> `surface.curve_trace` |"
+            "of the grid -> `surface.curve_trace` -> draw it back over the picture. A rim or an outline: "
+            "`points_at(..., edge=True)`. A slit or a joint inside: read it in two pictures, "
+            "`front.points_at(places, also=(side, places_there))` |"
+        ),
+        (
+            "| Measure round a finger, an arm or a neck | `pic.points_at` at some places along it -> "
+            "`surface.surface_rings(ref, points)['rings']` -> `surface.curve_trace(ref, ring['points'], name, "
+            "closed=True)` |"
+        ),
+        (
+            "| See where the faces of a report are | `mesh.locate(cage, report['folded_face_ids'])` names the place -> "
+            "`kata.render(values, place['camera'])` |"
         ),
         (
             "| Give a head eyes | `face.eye_rig(head)` -> `face.eye_layers` with its `face` and `skeleton` -> "

@@ -312,6 +312,14 @@ def _region_edges(geometry: Geometry, region: str, *, label: str) -> NDArray[np.
     return selected
 
 
+def corner_points(geometry: Geometry, faces: NDArray[np.intp]) -> list[NDArray[np.intp]]:
+    """The point rows at the corners of each of these rows of faces."""
+    sizes = np.asarray(geometry.face["size"], dtype=np.intp)
+    first = np.cumsum(sizes) - sizes
+    points = np.asarray(geometry.corner["point"], dtype=np.intp)
+    return [points[first[face] : first[face] + sizes[face]] for face in faces]
+
+
 def region_edge_polyline(
     geometry: Geometry,
     region: str,
