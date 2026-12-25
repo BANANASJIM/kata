@@ -338,7 +338,20 @@ class Character:
 
     def changed(self, changed: Recipe, *, op: str = "changed", **summary: Any) -> Character:
         """The character with another recipe, and the receipt of the difference; raises if it cannot be built."""
-        return self._commit(changed, op=op, summary=summary)
+        known = {id(entry) for entry in self.recipe.entries}
+        entries = tuple(
+            entry if id(entry) in known else replace(entry, parameters=self._stored(entry.parameters))
+            for entry in changed.entries
+        )
+        return self._commit(replace(changed, entries=entries), op=op, summary=summary)
+
+    def _stored(self, held: Any) -> Any:
+        """Parameters of a recipe put together by hand: its arrays and assets as a recipe holds them."""
+        if isinstance(held, Mapping):
+            return {name: self._stored(item) for name, item in held.items()}
+        if isinstance(held, (list, tuple)):
+            return [self._stored(item) for item in held]
+        return self._parameter(held)
 
     def _commit(
         self,

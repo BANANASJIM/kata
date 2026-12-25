@@ -1,8 +1,9 @@
 """Which parts and which skeleton leave Kata, worked out from the values and the recipe.
 
 A part stays only when the file would miss nothing: it is bare, with no material, weights or morphs, and another part
-was made from it; or it was copied in place into a slot that is still the same part. Everything else leaves, with a
-warning where it looks like a step on the way. `whole["deliver"]` settles it either way for the slot it was set on.
+was made from it; or it was copied in place into a slot that is still the same part. A part and its mirror image, or a
+copy of it elsewhere, leave together or not at all. Everything else leaves, with a warning where it looks like a step on
+the way. `whole["deliver"]` settles it either way for the slot it was set on.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from kata.io.export.common import (
 from kata.kernels import native
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
 _SKELETON_SLOT = "skeleton"
 # Two parts whose boxes agree within this share of the diagonal fill the same space.
 _TWIN = 0.01
+# Two parts lie in one place when at least this share of the points of one is in the box around the other.
+_MOST = 0.5
 # A joint this far off its bind matrix is posed.
 _POSED = 1e-3
 # Points of one part turned or moved into another agree within this share of its size, and weights to this much.
@@ -115,11 +118,63 @@ def _skinned(geometry: Geometry) -> bool:
 
 def _in_place(later: Geometry, part: Geometry) -> bool:
     """Whether every point of `part` is also one of `later`."""
-    ours, theirs = part.point["position"], later.point["position"]
+    # A mirrored zero is -0.0, which is another row of bytes.
+    ours, theirs = part.point["position"] + 0.0, later.point["position"] + 0.0
     if ours.shape == theirs.shape and np.array_equal(ours, theirs):
         return True
     rows = [{place.tobytes() for place in np.ascontiguousarray(places)} for places in (ours, theirs)]
     return rows[0] <= rows[1]
+
+
+def _share_inside(part: Geometry, other: Geometry) -> float:
+    """How many of the points of `part` lie in the box around `other`, from 0 to 1."""
+    ours, theirs = part.point["position"], other.point["position"]
+    low, high = theirs.min(0), theirs.max(0)
+    slack = _TWIN * np.linalg.norm(high - low)
+    return float(np.all((ours >= low - slack) & (ours <= high + slack), axis=1).mean())
+
+
+def _in_one_place(one: Geometry, other: Geometry) -> bool:
+    """Whether the middle of each lies in the box around the other."""
+    boxes = [(held.point["position"].min(0), held.point["position"].max(0)) for held in (one, other)]
+    middles = [(low + high) / 2 for low, high in boxes]
+    pairs = zip(middles, reversed(boxes), strict=True)
+    return all(bool(np.all((low <= middle) & (middle <= high))) for middle, (low, high) in pairs)
+
+
+def _overlap(one: Geometry, other: Geometry) -> bool:
+    return max(_share_inside(one, other), _share_inside(other, one)) >= _MOST
+
+
+def _faces_by_point(geometry: Geometry) -> tuple[NDArray[Any], NDArray[Any]]:
+    """The size and the points of every face, whichever way it is wound."""
+    size, point = geometry.face["size"], geometry.corner["point"]
+    return size, point[np.lexsort((point, np.repeat(np.arange(len(size)), size)))]
+
+
+def _same_mesh(other: Geometry, part: Geometry) -> bool:
+    if not len(part.face.get("size", ())) or not len(other.face.get("size", ())):
+        return False
+    return len(other.point["position"]) == len(part.point["position"]) and all(
+        map(np.array_equal, _faces_by_point(other), _faces_by_point(part))
+    )
+
+
+def _miss(later: Geometry, part: Geometry, *, mirrored: bool = False) -> tuple[NDArray[np.float64], float]:
+    """The turn that brings `part` closest to `later`, mirrored or not, and by how much of its size it still misses."""
+    ours, theirs = (np.asarray(held.point["position"], dtype=float) for held in (part, later))
+    ours, theirs = ours - ours.mean(0), theirs - theirs.mean(0)
+    left, _, right = np.linalg.svd(ours.T @ theirs)
+    turn = left @ np.diag([1.0, 1.0, np.sign(np.linalg.det(left @ right)) * (-1 if mirrored else 1)]) @ right
+    size = float(np.abs(ours).max(initial=0.0)) or 1.0
+    return turn, float(np.abs(ours @ turn - theirs).max(initial=0.0)) / size
+
+
+def is_mirrored(other: Geometry, part: Geometry) -> bool:
+    """Whether `other`, which has the mesh of `part`, is its mirror image: turned inside out, or fitting only so."""
+    if not np.array_equal(other.corner["point"], part.corner["point"]):
+        return True
+    return _miss(other, part)[1] > _SAME >= _miss(other, part, mirrored=True)[1]
 
 
 def is_same(later: Geometry, part: Geometry) -> bool:
@@ -133,13 +188,10 @@ def is_same(later: Geometry, part: Geometry) -> bool:
         and _finish(part) <= _finish(later)
     ):
         return False
-    ours, theirs = (np.asarray(held.point["position"], dtype=float) for held in (part, later))
-    ours, theirs = ours - ours.mean(0), theirs - theirs.mean(0)
-    left, _, right = np.linalg.svd(ours.T @ theirs)
-    turn = left @ np.diag([1.0, 1.0, np.sign(np.linalg.det(left @ right))]) @ right
-    near = _SAME * float(np.abs(ours).max(initial=0.0))
-    if np.abs(ours @ turn - theirs).max(initial=0.0) > near:
+    turn, miss = _miss(later, part)
+    if miss > _SAME:
         return False
+    near = _SAME * float(np.ptp(part.point["position"], axis=0).max(initial=0.0))
     columns = [f"{packing.MORPH}{name}" for name in _morphs(part)]
     return _same_weights(later, part) and all(
         np.abs(part.point[name] @ turn - later.point[name]).max(initial=0.0) <= near for name in columns
@@ -234,6 +286,8 @@ class _Choice:
         # What is odd about a part that leaves, and the parts left out whose later one has materials on other faces.
         self.odd: dict[str, str] = {}
         self.repainted: list[str] = []
+        self.mirrored: list[str] = []
+        self.whys: dict[str, str] = {}
 
     def _pose_of(self, slot: str) -> str:
         """Why a part is only a look at another one in some pose, or ""."""
@@ -265,33 +319,137 @@ class _Choice:
                 return out
         return None
 
+    def _held_back(self, out: str, part: Geometry) -> bool:
+        """Whether `out` is a copy that stays and stands for nothing: one elsewhere, or one made only to be marked.
+
+        A part marked where it was made is a later stage that is not wanted, and neither is `part` then.
+        """
+        if self.marks[out] is not False or not _same_mesh(self.parts[out], part):
+            return False
+        first = [*self.origin.making(out)][-1]
+        return "deliver" in first.step.parameters or not _in_place(self.parts[out], part)
+
+    def _began(self, out: str, slot: str) -> tuple[bool, Geometry | None]:
+        """Whether `out` began as something made from this part alone, and as what, if that is still known."""
+        first = [*self.origin.making(out)][-1]
+        # Of two parts with one mesh, such as a face and its shape for a morph, there is no telling which one it is of.
+        others = [read() for name, read in first.reads.items() if name != slot]
+        if slot not in first.reads or any(
+            isinstance(other, Geometry) and _same_mesh(other, self.parts[slot]) for other in others
+        ):
+            return False, None
+        wrote = first.value()
+        return True, wrote if isinstance(wrote, Geometry) else None
+
+    def _seconds(self, slot: str, made: Sequence[str]) -> dict[str, bool]:
+        """Which of `made` began as a second one of this part, and whether as its mirror image."""
+        part = self.parts[slot]
+        found: dict[str, bool] = {}
+        moved: dict[str, Geometry] = {}
+        for out in made:
+            alone, wrote = self._began(out, slot)
+            if not alone:
+                continue
+            if wrote is None:
+                # A step frozen later forgot it. What lies elsewhere cannot have taken this part's place.
+                if not _overlap(self.parts[out], part):
+                    found[out] = False
+            elif _same_mesh(wrote, part) and not _in_place(wrote, part):
+                if is_mirrored(wrote, part):
+                    found[out] = True
+                else:
+                    moved[out] = wrote
+        # Several copies, turned or moved, are a row of them. A single one that overlaps this part is this part, moved.
+        row = [out for out, wrote in moved.items() if _miss(wrote, part)[1] <= _SAME]
+        for out, wrote in moved.items():
+            if (len(row) > 1 and out in row) or not _overlap(wrote, part):
+                found[out] = False
+        return found
+
+    def _leaves_bare(self, slot: str, made: Sequence[str], seconds: Collection[str]) -> bool:
+        """Whether a bare part leaves although others were made from it, as the file would miss it."""
+        part = self.parts[slot]
+        if not made:
+            return True
+        solid = [out for out in made if len(self.parts[out].face.get("size", ()))]
+        if any(_in_place(self.parts[out], part) and not self.why_not(out) for out in solid):
+            return False
+        if any(_same_mesh(self.parts[out], part) and not self.why_not(out) for out in seconds):
+            return True
+        # Every second one went on as something else. If that came back to this place, it stands for this part too.
+        last = [self.parts[out] for out in self.origin.products(slot) if out in self.parts and not self.why_not(out)]
+        return len(seconds) == len(made) and not any(
+            _in_one_place(other, part) for other in last if len(other.face.get("size", ()))
+        )
+
+    def _tell_used(self, slot: str, made: Sequence[str], seconds: Mapping[str, bool]) -> None:
+        """Note how a part that leaves was used, unless it only has a mirror image."""
+        if not made:
+            self.odd[slot] = (
+                f"leaves: {self.origin.told(slot)} is a copy held back by deliver=False, which holds for that slot only"
+            )
+        elif all(seconds.get(out) for out in made):
+            self.mirrored.append(slot)
+            if over := [out for out in made if _overlap(self.parts[out], self.parts[slot])]:
+                self.odd[slot] = f"and its mirror image {_some(over)} overlap, and both leave"
+        elif seconds:
+            rest = [out for out in made if out not in seconds]
+            also = f", and was used for {self._steps(slot, rest)}" if rest else ""
+            what = "its mirror image" if all(seconds.values()) else "a copy of it in another place"
+            self.odd[slot] = f"leaves together with {self._steps(slot, [*seconds])}, {what}{also}"
+        elif any(len(self.parts[out].face.get("size", ())) for out in made):
+            self.odd[slot] = f"was used for {self._steps(slot, made)}, so it may be a step on the way"
+
+    def _steps(self, slot: str, made: Sequence[str]) -> str:
+        return _some([f"{out!r} (step {self.origin.made_into[slot][out]!r})" for out in made])
+
     def why_not(self, slot: str) -> str:
         """Why a part stays in Kata, or "" when it leaves."""
+        if slot not in self.whys:
+            self.whys[slot] = self._why_not(slot)
+        return self.whys[slot]
+
+    def _why_not(self, slot: str) -> str:
         mark = self.marks[slot]
         if mark is not None:
             return "" if mark else "whole['deliver'] is False"
         made = [out for out in self._made(slot) if out not in self.poses]
         if slot in self.poses or not made:
             return self.poses.get(slot, "")
-        part, told = self.parts[slot], self.origin.told(slot)
+        part = self.parts[slot]
         if _is_standard(slot):
             if joined := [out for out in made if self.marks[out] is not False and _in_place(self.parts[out], part)]:
                 self.odd[slot] = f"leaves for its standard name, and all its points are also in {_some(joined)}"
             return ""
-        if not _finish(part):
-            return f"bare and used for {told}"
+        made = [out for out in made if not self._held_back(out, part)]
+        seconds = self._seconds(slot, made)
+        if not _finish(part) and not self._leaves_bare(slot, made, seconds):
+            return f"bare and used for {self.origin.told(slot)}"
         if (later := self._later(slot)) is not None:
             pairs = zip(_materials_by_face(part), _materials_by_face(self.parts[later]), strict=False)
             if any(was and was != now for was, now in pairs):
                 self.repainted.append(f"{slot} (now {later})")
             return f"{later!r} is the same part"
-        if any(len(self.parts[out].face.get("size", ())) for out in made):
-            self.odd[slot] = f"was used for {told}, so it may be a step on the way"
+        self._tell_used(slot, made, seconds)
         return ""
 
     def tell_left_out(self, skipped: Mapping[str, str], manifest: list[dict[str, Any]]) -> None:
         """Name what only its maker can judge: bare parts that were used, and parts painted differently since."""
+        if self.mirrored:
+            note = f"{_some(self.mirrored)}: each leaves together with the mirror image made from it"
+            _manifest_entry(manifest, "defaulted", "both sides", note)
         bare = [slot for slot, why in reversed([*skipped.items()]) if why.startswith("bare") and not self._copied(slot)]
+        for slot in [*bare]:
+            like = [
+                out
+                for out in self._made(slot)
+                if out not in skipped and _same_mesh(self.parts[out], self.parts[slot]) and self._began(out, slot)[0]
+            ]
+            if like:
+                bare.remove(slot)
+                note = f"{_some(like)} is exported and {slot}, which it was made from, is not, as the two overlap"
+                fix = f"to export both: c.apply(mesh.set_deliver, {slot!r}, deliver=True)"
+                _manifest_entry(manifest, "suspect", "left out", f"{note}; {fix}")
         if bare:
             # With nothing finished yet there is no telling which one matters, so all are named.
             named = _some(bare) if any(map(_finish, self.parts.values())) else ", ".join(bare)
@@ -304,7 +462,8 @@ class _Choice:
             _manifest_entry(manifest, "suspect", "left out", f"{note}; {fix}")
 
     def _copied(self, slot: str) -> bool:
-        part, made = self.parts[slot], (self.parts[out] for out in self._made(slot))
+        part = self.parts[slot]
+        made = [self.parts[out] for out in self._made(slot) if self.marks[out] is not False]
         return any(_in_place(later, part) and is_same(later, part) for later in made)
 
     def _made(self, slot: str) -> list[str]:

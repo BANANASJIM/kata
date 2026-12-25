@@ -10,7 +10,7 @@ import pytest
 import kata
 from kata import Data, Geometry, Image, Library, Live, Skeleton
 from kata.algorithms import deform, mesh, rig, shading, shape, skin, source, surface
-from kata.io.export.deliver import is_same
+from kata.io.export.deliver import is_mirrored, is_same
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -95,9 +95,9 @@ def test_bare_work_in_progress_stays_and_finished_parts_leave(tmp_path: Path) ->
 
 
 def test_a_bare_part_used_for_a_different_one_is_named_in_the_warnings(tmp_path: Path) -> None:
-    c = _start(tmp_path, body=_quad(0.1, size=0.3)).apply(mesh.mirror, "other", id="flip", geometry="body")
+    c = _start(tmp_path, body=_quad(0.1, size=0.3)).apply(surface.subd_evaluate, "other", cage="body", level=1)
     _, report = kata.export_glb(c)
-    assert report["skipped"] == {"body": "bare and used for 'other' (step 'flip')"}
+    assert report["skipped"] == {"body": "bare and used for 'other' (step 'subd_evaluate')"}
     line = next(line for line in report["warnings"] if line.startswith("left out"))
     assert "body" in line
     assert "deliver=True" in line
@@ -112,6 +112,227 @@ def test_a_bare_part_used_for_a_different_one_is_named_in_the_warnings(tmp_path:
     dressed = many.apply(source.load, "body", value=_add(many.library, "body", _skinned(_quad(9.0), _bones())))
     line = next(line for line in kata.export_glb(dressed)[1]["warnings"] if line.startswith("left out"))
     assert "p1, 1 more" in line
+
+
+MIRROR = np.diag([-1.0, 1.0, 1.0, 1.0]).tolist()
+
+
+def _box(low: float = 0.1, high: float = 0.2) -> Geometry:
+    corners = [[x, y, z] for x in (low, high) for y in (0, 0.1) for z in (0, 0.1)]
+    walls = [0, 1, 3, 2, 4, 6, 7, 5, 0, 4, 5, 1, 2, 3, 7, 6, 0, 2, 6, 4, 1, 5, 7, 3]
+    return Geometry.polygons(corners, walls, 4)
+
+
+def _both_sides(report: dict[str, Any]) -> str:
+    return "".join(line for line in report["defaults"] if line.startswith("both sides"))
+
+
+@pytest.mark.parametrize(
+    "how", ["mirror", "transform", "place", "moved", "frozen", "changed later", "frozen later", "across the middle"]
+)
+@pytest.mark.parametrize("bare", [True, False])
+def test_a_part_and_the_other_side_made_from_it_both_leave(tmp_path: Path, how: str, *, bare: bool) -> None:
+    left = _box(-0.02, 0.05) if how == "across the middle" else _box()
+    c = _start(tmp_path, lock__left=left)
+    if not bare:
+        c = c.apply(shading.material_set, "material/hair", open_pbr={"base_color": [0.1, 0.1, 0.1]})
+        c = c.apply(shading.assign_material, "lock/left", id="paint", material="material/hair")
+    if how in ("transform", "moved"):
+        matrix = MIRROR if how == "transform" else _shift(-0.4)
+        c = c.apply(shape.transform, "lock/right", id="use", geometry="lock/left", matrix=matrix)
+    elif how == "place":
+        spots = Data({}, {"id": left.point["id"], "position": left.point["position"] * [-1, 1.02, 1]})
+        c = c.apply(shape.place, "lock/right", id="use", geometry="lock/left", result=_add(c.library, "spots", spots))
+    else:
+        c = c.apply(mesh.mirror, "lock/right", id="use", geometry="lock/left")
+        if how == "frozen":
+            c = c.freeze("use")
+        if "later" in how:
+            c = c.apply(surface.subd_evaluate, "lock/right", id="on", level=1)
+            c = c.freeze("on") if how == "frozen later" else c
+    for _, report in (kata.export_glb(c), kata.export_usd(c)):
+        assert set(report["exported"].values()) == {"lock/left", "lock/right"}
+        assert report["skipped"] == {}
+        assert not _suspects(report, "lock/right")
+        if how in ("moved", "place", "frozen later"):
+            assert "leaves together with 'lock/right' (step 'use')" in _suspects(report, "lock/left")
+            assert "deliver=False keeps it out" in _suspects(report, "lock/left")
+        else:
+            told = _suspects(report, "lock/left")
+            assert (
+                told.startswith("and its mirror image lock/right overlap") if how == "across the middle" else not told
+            )
+            assert "lock/left: each leaves together with the mirror image" in _both_sides(report)
+
+
+def test_many_mirrored_parts_are_told_in_one_line(tmp_path: Path) -> None:
+    c = _start(tmp_path, **{f"lock{k}": _box(0.1 + k, 0.2 + k) for k in range(12)})
+    for k in range(12):
+        c = c.apply(mesh.mirror, f"other{k}", id=f"flip{k}", geometry=f"lock{k}")
+    _, report = kata.export_glb(c)
+    assert len(report["exported"]) == 24
+    assert not [row for row in report["manifest"] if row["kind"] == "suspect"]
+    assert "4 more: each leaves" in _both_sides(report)
+
+
+@pytest.mark.parametrize("use", ["offset", "cut", "obstacle", "drawn"])
+def test_a_left_side_used_for_something_else_still_leaves_with_the_right_one(tmp_path: Path, use: str) -> None:
+    c = _start(tmp_path, hand__left=_box(), sleeve=_two_quads())
+    c = c.apply(mesh.mirror, "hand/right", id="flip", geometry="hand/left")
+    if use == "offset":
+        c = c.apply(surface.surface_offset, "more", id="use", cage="hand/left", distance_m=0.02)
+    elif use == "cut":
+        c = c.apply(mesh.extract_faces, "more", id="use", geometry="hand/left", faces=[0])
+    elif use == "obstacle":
+        c = c.apply(deform.resolve_clearance, "more", id="use", geometry="sleeve", obstacles=["hand/left"])
+    else:
+        drawn = kata.algorithm.publish(c.library, outline, id="agent/outline", source="t", author="t", license="MIT")
+        c = c.apply(drawn, "more", id="use", geometry="hand/left")
+    _, report = kata.export_glb(c)
+    assert {"hand.left", "hand.right"} <= report["exported"].keys()
+    told = _suspects(report, "hand/left")
+    assert "its mirror image, and was used for 'more' (step 'use')" in told
+    # A right side that is held back takes no left one along.
+    _, report = kata.export_glb(c.apply(mesh.set_deliver, "hand/right", deliver=False))
+    assert "hand/left" in report["skipped"]
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "finer",
+        "refined there",
+        "joined",
+        "joined with another",
+        "mirrored back",
+        "painted",
+        "smaller",
+        "moved twice and frozen",
+        "other faces",
+    ],
+)
+def test_what_went_on_as_another_part_stays(tmp_path: Path, use: str) -> None:
+    c = _start(tmp_path, cage__left=_box())
+    mirrored = c.apply(mesh.mirror, "cage/right", id="flip", geometry="cage/left")
+    right = mirrored.apply(surface.subd_evaluate, "skin/right", id="other", cage="cage/right", level=1)
+    if use == "finer":
+        c = right.apply(surface.subd_evaluate, "skin/left", cage="cage/left", level=1)
+    elif use == "refined there":
+        c = mirrored.apply(surface.subd_evaluate, "skin/left", cage="cage/left", level=1)
+        c = c.apply(surface.subd_evaluate, "cage/right", id="other", level=1)
+    elif use == "joined":
+        c = mirrored.apply(mesh.combine, "both", a="cage/left", b="cage/right")
+    elif use == "joined with another":
+        c = mirrored.apply(source.load, "cap", id="cap", value=_add(c.library, "cap", _box(5, 6)))
+        c = c.apply(mesh.combine, "capped", a="cage/left", b="cap")
+    elif use == "mirrored back":
+        c = right.apply(mesh.mirror, "skin/left", id="back", geometry="skin/right")
+    elif use == "painted":
+        c = mirrored.apply(shading.material_set, "material/skin", open_pbr={"base_color": [0.9, 0.8, 0.7]})
+        c = c.apply(shading.assign_material, "skin/left", geometry="cage/left", material="material/skin")
+    elif use == "moved twice and frozen":
+        c = c.apply(shape.transform, "skin/left", id="fit", geometry="cage/left", matrix=_shift(0.03))
+        c = c.apply(shape.transform, "skin/left", id="on", matrix=_shift(-0.01)).freeze("on")
+    elif use == "other faces":
+        made = kata.algorithm.publish(c.library, rewoven, id="agent/rewoven", source="t", author="t", license="MIT")
+        c = c.apply(made, "other", geometry="cage/left")
+    else:
+        c = _start(tmp_path / "large", cage__left=_quad(size=2.0))
+        c = c.apply(shape.transform, "fitted", geometry="cage/left", matrix=np.diag([0.01, 0.5, 1.0, 1.0]).tolist())
+    assert "cage/left" in kata.export_glb(c)[1]["skipped"]
+
+
+@pytest.mark.parametrize("into", ["teeth", "smiling"])
+def test_the_shape_of_a_morph_is_no_second_part(tmp_path: Path, into: str) -> None:
+    # The jaw drops the teeth by more than their height.
+    low = _quad(0.1).replace(point={"position": _quad(0.1).point["position"] - [0, 0.2, 0]})
+    c = _start(tmp_path, teeth=_quad(0.1), low=low).apply(shape.morph, into, geometry="teeth", smile="low")
+    assert "low" in kata.export_glb(c)[1]["skipped"]
+
+
+def test_a_part_only_drawn_from_stays(tmp_path: Path) -> None:
+    c = _start(tmp_path, cage=_box())
+    drawn = kata.algorithm.publish(c.library, outline, id="agent/outline", source="t", author="t", license="MIT")
+    assert "cage" in kata.export_glb(c.apply(drawn, "line", geometry="cage"))[1]["skipped"]
+
+
+def test_a_right_side_made_on_in_a_new_slot_leaves_with_the_left_one(tmp_path: Path) -> None:
+    c = _start(tmp_path, lock__left=_box()).apply(mesh.mirror, "raw/right", id="flip", geometry="lock/left")
+    c = c.apply(surface.subd_evaluate, "lock/right", cage="raw/right", level=1)
+    assert set(kata.export_glb(c)[1]["exported"].values()) == {"lock/left", "lock/right"}
+
+
+def test_a_part_that_is_its_own_mirror_image_leaves_once(tmp_path: Path) -> None:
+    middle = Geometry.polygons([[x, y, 0] for y in (0, 1, 2) for x in (-1, 0, 1)], [0, 1, 4, 3, 1, 2, 5, 4], 4)
+    c = _start(tmp_path, bun=middle).apply(mesh.mirror, "flipped", geometry="bun")
+    assert set(kata.export_glb(c)[1]["exported"]) == {"flipped"}
+
+
+def test_a_part_moved_a_little_is_told_and_a_row_of_copies_leaves_whole(tmp_path: Path) -> None:
+    first = _start(tmp_path, one=_box())
+    moved = first.apply(shape.transform, "two", geometry="one", matrix=_shift(0.03))
+    _, report = kata.export_glb(moved)
+    assert report["skipped"].keys() == {"one"}
+    (line,) = [line for line in report["warnings"] if line.startswith("left out")]
+    assert "two is exported and one, which it was made from, is not" in line
+    assert "c.apply(mesh.set_deliver, 'one', deliver=True)" in line
+    both = moved.apply(mesh.set_deliver, "one", deliver=True)
+    assert set(kata.export_glb(both)[1]["exported"]) == {"one", "two"}
+    row = moved.apply(shape.transform, "three", id="more", geometry="one", matrix=_shift(0.06))
+    assert set(kata.export_glb(row)[1]["exported"]) == {"one", "two", "three"}
+    # Less than half of it in the same place, a single copy is another part.
+    fine = first.apply(surface.subd_evaluate, "one", level=2)
+    dense = fine["one"]
+    assert isinstance(dense, Geometry)
+    width = float(np.ptp(dense.point["position"][:, 0]))
+    beside = fine.apply(shape.transform, "two", geometry="one", matrix=_shift(0.7 * width))
+    assert set(kata.export_glb(beside)[1]["exported"]) == {"one", "two"}
+    # A shape pulled from it twice is no row of copies.
+    pulled = first
+    for name, width in (("two", 1.1), ("three", 1.2)):
+        matrix = np.diag([width, 1.0, 1.0, 1.0]).tolist()
+        pulled = pulled.apply(shape.transform, name, id=name, geometry="one", matrix=matrix)
+    assert "one" in kata.export_glb(pulled)[1]["skipped"]
+
+
+@pytest.mark.parametrize("bare", [True, False])
+def test_a_copy_that_is_held_back_does_not_stand_for_the_part(tmp_path: Path, *, bare: bool) -> None:
+    part = _box() if bare else _skinned(_box(), _bones())
+    c = _start(tmp_path, part=part, skeleton=_bones()).apply(mesh.set_deliver, "try", geometry="part", deliver=False)
+    _, report = kata.export_glb(c)
+    assert report["exported"]["part"] == "part"
+    assert "'try' (step 'set_deliver') is a copy held back by deliver=False" in _suspects(report, "part")
+
+
+def test_a_right_side_that_is_held_back_leaves_the_left_one(tmp_path: Path) -> None:
+    c = _start(tmp_path, left=_box()).apply(mesh.mirror, "right", id="flip", geometry="left")
+    _, report = kata.export_glb(c.apply(mesh.set_deliver, "right", deliver=False))
+    assert report["exported"] == {"left": "left"}
+    assert "'right' (step 'flip') is a copy held back by deliver=False" in _suspects(report, "left")
+
+
+def test_a_later_stage_marked_in_its_own_slot_takes_the_earlier_one_along(tmp_path: Path) -> None:
+    c = _start(tmp_path, raw=_box(), hat=_skinned(_box(1, 2), _bones()), skeleton=_bones())
+    c = c.apply(shading.recompute_normals, "head", geometry="raw").apply(mesh.set_deliver, "head", deliver=False)
+    _, report = kata.export_glb(c)
+    assert report["exported"].keys() == {"hat", "skeleton"}
+    assert any(line.startswith("left out: raw: each has no material") for line in report["warnings"])
+
+
+def test_a_mirror_image_is_told_from_a_moved_copy() -> None:
+    points = [[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0.5], [3, 0, 1]]
+    part = Geometry.polygons(points, [0, 1, 2, 3, 1, 4, 2], [4, 3])
+    turned = [[0, 0, 1, 5.0], [0, 1, 0, 0.2], [-1, 0, 0, 0.1], [0, 0, 0, 1]]
+    assert is_mirrored(mesh.mirror(part), part)
+    assert is_mirrored(part.replace(point={"position": part.point["position"] * [-1, 1, 1]}), part)
+    assert not is_mirrored(shape.transform(part, matrix=turned), part)
+    assert not is_mirrored(part, part)
+
+
+def rewoven(geometry: Geometry) -> Geometry:
+    """Another mesh through the mirrored points."""
+    faces = np.roll(geometry.corner["point"], 1)
+    return Geometry.polygons(geometry.point["position"] * [-1, 1, 1], faces, 4)
 
 
 def outline(geometry: Geometry) -> Geometry:
@@ -144,8 +365,11 @@ def test_a_dressed_part_never_goes_missing(tmp_path: Path, how: str) -> None:
         c = c.apply(made, "hat", id="use", ref="body")
     _, report = kata.export_glb(c)
     assert report["exported"]["body"] == "body"
-    assert "'use'" in _suspects(report, "body")
-    assert "deliver=False" in _suspects(report, "body")
+    if how == "mirror":
+        assert "body" in _both_sides(report)
+    else:
+        assert "'use'" in _suspects(report, "body")
+        assert "deliver=False" in _suspects(report, "body")
     # Saying so ends the warning, and a mark says nothing of what is made from the part.
     for deliver in (True, False):
         _, report = kata.export_glb(c.apply(mesh.set_deliver, "body", deliver=deliver))
@@ -238,7 +462,10 @@ def test_a_part_leaves_when_the_copy_became_another(tmp_path: Path, how: str, wh
         c = c.apply(_alter(c), "try", id="change", how=how, **read)
     _, report = kata.export_glb(c)
     assert {"painted", "try"} <= report["exported"].keys()
-    assert "may be a step on the way" in _suspects(report, "painted")
+    if how == "mirrored" and where == "on the way there":
+        assert "painted" in _both_sides(report)
+    else:
+        assert "may be a step on the way" in _suspects(report, "painted")
 
 
 def test_a_copy_moved_elsewhere_leaves_beside_the_first(tmp_path: Path) -> None:

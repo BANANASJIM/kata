@@ -1463,11 +1463,15 @@ def surface_grid_curves(  # noqa: PLR0913
 
     Lines are the named lines of the surface, such as the sections of `surface_loft`. Give a line by its name, by its
     name and an offset towards the next one (`["ear", 0.5]` lies halfway), or by its number from 0. Numbers shift when a
-    line is added in between, names do not. An offset counts lines, so keep it below 1, or it shifts as well. Renaming a
-    line and the strips that name it is one edit, `c.changed(c.recipe.revise(...).revise(...))`: a single `c.revise` of
-    either step fails. `report["lines"]` lists them in order: that of the sections, or on a surface
+    line is added in between, names do not. An offset counts lines, so keep it below 1, or it shifts as well.
+    `report["lines"]` lists them in order: that of the sections, or on a surface
     not made by a loft from left to right as seen from outside with the root edge on top. The borders of a surface
     without named lines are 0 and 1. Around a closed surface the count goes on past the seam.
+
+    A line and the strips that name it are renamed in one edit, as `c.revise` of either step alone fails.
+    `c.recipe.revise` takes all parameters of a step:
+    `r = c.recipe; c.changed(r.revise("shell", parameters=r.get("shell").parameters | {"curves": curves})`
+    `.revise("strips", parameters=r.get("strips").parameters | {"strips": strips}))`, here for steps with these IDs.
 
     Lengths run from 0 at the root edge to 1 at the far one, and on beyond it. A lofted surface has its root edge at
     the first points of its open sections, or at its first closed one. On other surfaces it is the highest edge.
