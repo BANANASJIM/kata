@@ -14,7 +14,7 @@ import time
 from bisect import bisect_right
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
@@ -169,6 +169,36 @@ def _use_ref(item: recipe.Use) -> str:
     return f"use {item.id!r} ({item.source[0]})" if item.source else f"use {item.id!r}"
 
 
+def kept_name(id: str, entry: Entry, *, source: tuple[str, ...] = ()) -> str:
+    try:
+        return value.digests(entry.outputs, entry.report)
+    except (TypeError, ValueError) as error:
+        message = (
+            f"the value of step {id!r} cannot be saved: {error}; "
+            f"in Data and in a report use only finite numbers, and text for every key{_src_suffix(source)}"
+        )
+        raise Refused(message) from error
+
+
+def checked_kept(steps: Iterable[recipe.Step], store: Store) -> dict[str, Entry]:
+    """Check each local result against its recipe name before cache lookup or sharing."""
+    checked: dict[str, Entry] = {}
+    for step in steps:
+        sha = step.freeze
+        if not sha or sha in checked:
+            continue
+        entry = store.kept.get(sha)
+        if entry is None:
+            message = f"{_step_ref(step)} freezes to {sha!r}, which is not in the store"
+            raise Refused(message)
+        actual = kept_name(step.id, entry, source=step.source)
+        if actual != sha:
+            message = f"{_step_ref(step)} records kept digest {sha!r}, but store entry hashes to {actual!r}"
+            raise Refused(message)
+        checked[sha] = entry
+    return checked
+
+
 def _check_stored(
     steps: Iterable[recipe.Step],
     store: Store,
@@ -178,9 +208,13 @@ def _check_stored(
     """A recipe is whole only with its kept values and large parameters, whatever is cached."""
     lost: list[str] = []
     lost_steps: list[recipe.Step] = []
+    local: list[recipe.Step] = []
     for step in steps:
         if step.freeze:
-            if step.freeze not in store.kept and step.id not in shared_by_step:
+            if step.id in shared_by_step:
+                continue
+            local.append(step)
+            if step.freeze not in store.kept:
                 lost.append(f"step {step.id!r}: the value it is frozen to, {step.freeze}")
                 lost_steps.append(step)
             continue
@@ -197,6 +231,7 @@ def _check_stored(
             f"recipe.json is text and can be read as it is{tail}"
         )
         raise Refused(message)
+    checked_kept(local, store)
 
 
 def _check_unique_step_ids(steps: Iterable[recipe.Step]) -> None:
@@ -373,29 +408,14 @@ def inside_with_store(
     use: recipe.Use | None = None,
     trail: tuple[tuple[str, int], ...] = (),
 ) -> tuple[tuple[recipe.Step, ...], dict[str, NDArray[Any]], dict[str, Kept]]:
-    algorithms = shared.get("algorithms")
-    entries = [recipe.entry(data, algorithms=algorithms) for data in shared["entries"]]
+    original = recipe.Recipe.from_json(shared)
     own_kept: dict[str, Kept] = {}
     if use is not None:
         label = f"shared recipe {use.recipe} version {use.version}"
-        own_kept = _shared_kept(shared, library, label, entries)
-        entries = _changed(entries, use, algorithms=algorithms)
-    ids, chosen = [entry.id for entry in entries], use.parameters if use else {}
-    declared = shared.get("parameters", {})
-    if use is not None and (unknown := sorted(chosen.keys() - declared.keys())):
-        message = f"{_use_ref(use)} of {use.recipe} gives unknown parameter(s) {unknown}; declared: {sorted(declared)}"
-        raise Refused(message)
-    for name, parameter in declared.items():
-        for target, field in parameter["targets"]:
-            if target not in ids:
-                message = f"parameter {name!r} sets {field!r} of step {target!r}, which the shared recipe lacks"
-                raise Refused(message)
-            index = ids.index(target)
-            given = {field: chosen.get(name, parameter["default"])}
-            entries[index] = replace(entries[index], parameters=entries[index].parameters | given)
-    steps, arrays, kept_refs = expand_with_store(
-        recipe.Recipe(shared["attributes"], shared["protocol"], tuple(entries)), library, trail
-    )
+        own_kept = _shared_kept(shared, library, label, original.entries)
+    effective = _effective_entries(original, shared, use)
+    changed = replace(original, entries=tuple(item.entry for item in effective))
+    steps, arrays, kept_refs = expand_with_store(changed, library, trail)
     if bad := unreadable(steps, shared.get("outer", {})):
         raise Refused("the shared recipe does not hold together:\n" + "\n".join(bad))
     return (_frozen(steps, use) if use else steps), arrays, kept_refs | own_kept
@@ -417,33 +437,61 @@ def _frozen(steps: tuple[recipe.Step, ...], use: recipe.Use) -> tuple[recipe.Ste
     )
 
 
-def _changed(
-    entries: list[recipe.Entry],
-    use: recipe.Use,
-    *,
-    algorithms: Mapping[str, str] | None = None,
-) -> list[recipe.Entry]:
+@dataclass
+class _EffectiveEntry:
+    """An entry and the last writer of each edited field. None marks a direct revision."""
+
+    entry: recipe.Entry
+    action: str = ""
+    sources: dict[str, str | None] = field(default_factory=dict)
+
+    def assign(self, values: dict[str, Any], source: str | None) -> None:
+        self.entry = replace(self.entry, parameters=self.entry.parameters | values)
+        self.sources.update(dict.fromkeys(values, source))
+
+
+def _effective_entries(
+    original: recipe.Recipe, shared: Mapping[str, Any], use: recipe.Use | None
+) -> list[_EffectiveEntry]:
+    entries = [_EffectiveEntry(item) for item in original.entries]
+    declared = shared.get("parameters", {})
+    chosen = use.parameters if use else {}
+    if use is not None:
+        _apply_changes(entries, use, shared.get("algorithms"))
+        if unknown := sorted(chosen.keys() - declared.keys()):
+            message = (
+                f"{_use_ref(use)} of {use.recipe} gives unknown parameter(s) {unknown}; declared: {sorted(declared)}"
+            )
+            raise Refused(message)
+    by_id = {item.entry.id: item for item in entries}
+    for name, parameter in declared.items():
+        for target, key in parameter["targets"]:
+            if target not in by_id:
+                message = f"parameter {name!r} sets {key!r} of step {target!r}, which the shared recipe lacks"
+                raise Refused(message)
+            by_id[target].assign({key: chosen.get(name, parameter["default"])}, name)
+    return entries
+
+
+def _apply_changes(entries: list[_EffectiveEntry], use: recipe.Use, algorithms: Mapping[str, str] | None) -> None:
     def where(target: str) -> int:
-        for index, inner in enumerate(entries):
-            if inner.id == target:
-                return index
-        message = f"{_use_ref(use)} changes step {target!r}, which {use.recipe} version {use.version} does not have"
-        raise Refused(message)
+        index = next((i for i, item in enumerate(entries) if item.entry.id == target), None)
+        if index is None:
+            message = f"{_use_ref(use)} changes step {target!r}, which {use.recipe} version {use.version} does not have"
+            raise Refused(message)
+        return index
 
     for change in use.changes:
         if "revise" in change:
-            index = where(change["revise"])
-            entries[index] = replace(entries[index], parameters=entries[index].parameters | change["parameters"])
+            entries[where(change["revise"])].assign(change["parameters"], None)
         elif "remove" in change:
             del entries[where(change["remove"])]
         elif "replace" in change:
-            entries[where(change["replace"])] = recipe.entry(change["step"], algorithms=algorithms)
+            item = recipe.entry(change["step"], algorithms=algorithms)
+            entries[where(change["replace"])] = _EffectiveEntry(item, "replace")
         elif "freeze" not in change:
-            entries.insert(
-                where(change["after"]) + 1 if "after" in change else len(entries),
-                recipe.entry(change["add"], algorithms=algorithms),
-            )
-    return entries
+            index = where(change["after"]) + 1 if "after" in change else len(entries)
+            entries.insert(index, _EffectiveEntry(recipe.entry(change["add"], algorithms=algorithms), "add"))
 
 
 def _sequence_read_cuts(
@@ -1252,29 +1300,6 @@ def _unfrozen_reachability(evaluation: Evaluation) -> tuple[set[int], dict[int, 
     return can_reach_final, raw_children
 
 
-def _resolve_target_steps(
-    shared: Mapping[str, Any],
-    target_id: str,
-    field: str,
-    library: Library,
-    prefix: str,
-) -> list[str]:
-    by_id = {item.get("id"): item for item in shared.get("entries", ())}
-    entry = by_id.get(target_id)
-    if entry is None:
-        return []
-    if "recipe" not in entry:
-        return [f"{prefix}{target_id}"]
-    inner = library.get(entry["recipe"], entry.get("version", 1)).content
-    param_spec = inner.get("parameters", {}).get(field)
-    if not isinstance(param_spec, Mapping):
-        return []
-    out: list[str] = []
-    for inner_target, inner_field in param_spec.get("targets", ()):
-        out.extend(_resolve_target_steps(inner, inner_target, inner_field, library, f"{prefix}{target_id}/"))
-    return list(dict.fromkeys(out))
-
-
 def _format_shadowed(
     use_id: str,
     subject: str,
@@ -1321,84 +1346,45 @@ class _ShadowGraph:
                     queue.append(child)
         return [self.evaluation.steps[i].id for i in sorted(found)]
 
+    def _entry_targets(self, parent: str, item: _EffectiveEntry, lines: list[str]) -> dict[str, list[str]]:
+        inner = item.entry
+        path = f"{parent}/{inner.id}"
+        if isinstance(inner, recipe.Use):
+            return self.trace_use(replace(inner, id=path), lines, item.sources)
+        if item.action and (blocked := self.blockers(path, allow_self=False)):
+            lines.append(_format_shadowed(parent, f"change ({item.action})", path, blocked))
+        return {key: [path] for key in item.sources}
 
-def _shadowed_param_lines(
-    use: recipe.Use,
-    shared: Mapping[str, Any],
-    library: Library,
-    graph: _ShadowGraph,
-) -> list[str]:
-    lines: list[str] = []
-    declared = shared.get("parameters", {})
-    for param_name, given_value in use.parameters.items():
-        param_spec = declared.get(param_name)
-        if param_spec is None or _same_param(given_value, param_spec["default"]):
-            continue
-        targets = [
-            step_id
-            for target_id, field in param_spec["targets"]
-            for step_id in _resolve_target_steps(shared, target_id, field, library, f"{use.id}/")
-        ]
-        lines.extend(
-            _format_shadowed(use.id, f"parameter {param_name!r}", target_step, blockers)
-            for target_step in dict.fromkeys(targets)
-            if (blockers := graph.blockers(target_step, allow_self=True))
-        )
-    return lines
-
-
-def _shadowed_change_lines(
-    use: recipe.Use,
-    shared: Mapping[str, Any],
-    library: Library,
-    graph: _ShadowGraph,
-) -> list[str]:
-    lines: list[str] = []
-    for change in use.changes:
-        if "revise" in change:
-            target_id = change["revise"]
-            by_step: dict[str, list[str]] = {}
-            for field in change.get("parameters", {}):
-                resolved = _resolve_target_steps(shared, target_id, field, library, f"{use.id}/")
-                for target_step in resolved or [f"{use.id}/{target_id}"]:
-                    by_step.setdefault(target_step, []).append(field)
+    def trace_use(self, use: recipe.Use, lines: list[str], assigned: Collection[str] = ()) -> dict[str, list[str]]:
+        """Follow the effective assignments to leaf steps, returning targets to the forwarding use."""
+        shared = self.evaluation.library.get(use.recipe, use.version).content
+        targets: dict[str, list[str]] = {}
+        revisions: dict[str, set[str]] = {}
+        for item in _effective_entries(recipe.Recipe.from_json(shared), shared, use):
+            leaves = self._entry_targets(use.id, item, lines)
+            for key, source in item.sources.items():
+                for step in leaves.get(key, ()):
+                    if source is None:
+                        revisions.setdefault(step, set()).add(key)
+                    else:
+                        targets.setdefault(source, []).append(step)
+        for name, given in use.parameters.items():
+            if name in assigned or _same_param(given, shared["parameters"][name]["default"]):
+                continue
             lines.extend(
-                _format_shadowed(
-                    use.id,
-                    f"change revising {', '.join(repr(name) for name in sorted(fields))}",
-                    target_step,
-                    blockers,
-                )
-                for target_step, fields in by_step.items()
-                if (blockers := graph.blockers(target_step, allow_self=True))
+                _format_shadowed(use.id, f"parameter {name!r}", target, blocked)
+                for target in dict.fromkeys(targets.get(name, ()))
+                if (blocked := self.blockers(target, allow_self=True))
             )
-        elif "replace" in change or "add" in change:
-            action, entry = ("replace", change["step"]) if "replace" in change else ("add", change["add"])
-            target_step = f"{use.id}/{entry['id']}"
-            if blockers := graph.blockers(target_step, allow_self=False):
-                lines.append(_format_shadowed(use.id, f"change ({action})", target_step, blockers))
-    return lines
+        lines.extend(
+            _format_shadowed(use.id, f"change revising {', '.join(map(repr, sorted(keys)))}", target, blocked)
+            for target, keys in revisions.items()
+            if (blocked := self.blockers(target, allow_self=True))
+        )
+        return targets
 
 
-def _shadowed_use(use: recipe.Use, library: Library, graph: _ShadowGraph) -> list[str]:
-    shared = library.get(use.recipe, use.version).content
-    lines = _shadowed_param_lines(use, shared, library, graph)
-    lines.extend(_shadowed_change_lines(use, shared, library, graph))
-    # A field assigned here replaces the inner edit, including when a forwarded default wins.
-    assigned = {tuple(target) for param in shared.get("parameters", {}).values() for target in param["targets"]}
-    assigned.update(
-        (change["revise"], field) for change in use.changes if "revise" in change for field in change["parameters"]
-    )
-    entries = list(recipe.Recipe.from_json(shared).entries)
-    for item in _changed(entries, use, algorithms=shared.get("algorithms")):
-        if isinstance(item, recipe.Use):
-            own = {name: val for name, val in item.parameters.items() if (item.id, name) not in assigned}
-            nested = replace(item, id=f"{use.id}/{item.id}", parameters=own)
-            lines.extend(_shadowed_use(nested, library, graph))
-    return lines
-
-
-def shadowed(given: recipe.Recipe, library: Library, evaluation: Evaluation) -> list[str]:
+def shadowed(given: recipe.Recipe, evaluation: Evaluation) -> list[str]:
     """A line for each Use parameter or edit targeting a step shadowed by active frozen step(s)."""
     if not any(step.freeze for step in evaluation.steps):
         return []
@@ -1414,5 +1400,5 @@ def shadowed(given: recipe.Recipe, library: Library, evaluation: Evaluation) -> 
     )
     lines: list[str] = []
     for entry in uses:
-        lines.extend(_shadowed_use(entry, library, graph))
+        graph.trace_use(entry, lines)
     return list(dict.fromkeys(lines))

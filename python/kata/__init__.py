@@ -113,7 +113,7 @@ def _recipe_frozen(content: Mapping[str, Any], library: Library | None) -> dict[
         return frozen_notes(evaluate.inside(content, library))
     if "frozen" in content:
         return dict(content["frozen"])
-    if content.get("kept") and any("recipe" in item for item in content["entries"]):
+    if any("recipe" in item for item in content["entries"]):
         message = "pass library=... to inspect nested freezes in a recipe without a frozen step summary"
         raise Refused(message)
     return {item["id"]: item.get("note") for item in content["entries"] if item.get("freeze")}

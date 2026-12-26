@@ -359,18 +359,6 @@ def _prepare_parameter(given: Any) -> Any:
     return given
 
 
-def _kept_name(id: str, entry: Entry, *, source: tuple[str, ...] = ()) -> str:
-    try:
-        return value.digests(entry.outputs, entry.report)
-    except (TypeError, ValueError) as error:
-        where = f" ({source[0]})" if source else ""
-        message = (
-            f"the value of step {id!r} cannot be saved: {error}; "
-            f"in Data and in a report use only finite numbers, and text for every key{where}"
-        )
-        raise Refused(message) from error
-
-
 def tell(what: str, news: Iterable[str]) -> None:
     """Warn the caller outside Kata of what a change or an opened file newly warns of."""
     if not news:
@@ -510,10 +498,10 @@ class Character:
         return self._parameter(held)
 
     def _tell_shadowed(self, result: Character) -> None:
-        after = evaluate.shadowed(result.recipe, self.library, result._evaluation)
+        after = evaluate.shadowed(result.recipe, result._evaluation)
         if not after:
             return
-        before = set(evaluate.shadowed(self.recipe, self.library, self._evaluation))
+        before = set(evaluate.shadowed(self.recipe, self._evaluation))
         before_uses = {entry.id: entry for entry in self.recipe.entries if isinstance(entry, Use)}
         after_uses = {entry.id: entry for entry in result.recipe.entries if isinstance(entry, Use)}
         news: list[str] = []
@@ -861,41 +849,24 @@ class Character:
 
     def _prepare_kept(
         self,
-        id: str,
+        target: Recipe,
         expanded: tuple[Step, ...],
         inherited_kept: Mapping[str, evaluate.Kept],
     ) -> tuple[dict[str, evaluate.Kept], list[tuple[str, value.Data, list[str]]]]:
-        reused: dict[str, evaluate.Kept] = {}
-        to_publish: list[tuple[str, value.Data, list[str]]] = []
-        fallback_kept: Mapping[str, evaluate.Kept] | None = None
-        seen: set[str] = set()
-        for step in expanded:
-            sha = step.freeze
-            if not sha or sha in seen:
-                continue
-            seen.add(sha)
-            if sha in inherited_kept:
-                reused[sha] = inherited_kept[sha]
-                continue
-            if sha in self.store.kept:
-                entry = self.store.kept[sha]
-                actual = _kept_name(step.id, entry, source=step.source)
-                if actual != sha:
-                    message = (
-                        f"cannot share recipe {id!r}: frozen step {step.id!r} records kept digest {sha!r}, "
-                        f"but store entry hashes to {actual!r}"
-                    )
-                    raise Refused(message)
-                to_publish.append((sha, pack_kept(entry), list(entry.warnings)))
-                continue
-            if fallback_kept is None:
-                fallback_kept = self._expanded[2] if self.recipe.entries else {}
-            if sha in fallback_kept:
-                reused[sha] = fallback_kept[sha]
-                continue
-            message = f"shared recipe {id!r} step {step.id!r} freezes to {sha!r}, which is not in the store"
-            raise Refused(message)
-        return reused, to_publish
+        local = local_freezes(target.entries)
+        active = {step.freeze for step in expanded if step.freeze}
+        reused = {sha: item for sha, item in inherited_kept.items() if sha in active}
+        # A supplied recipe can contain the expanded steps of a use without the use itself.
+        if target is not self.recipe:
+            for item in target.entries:
+                if isinstance(item, Step) and item.freeze and item.freeze not in self.store.kept:
+                    shared = self._evaluation.shared_by_step.get(item.id)
+                    if shared is not None and self._step(item.id).freeze == item.freeze:
+                        reused[item.freeze] = shared
+                        del local[item.id]
+        entries = evaluate.checked_kept((step for step in expanded if step.id in local), self.store)
+        publish = [(sha, pack_kept(entry), list(entry.warnings)) for sha, entry in entries.items() if sha not in reused]
+        return reused, publish
 
     def _publish_kept(
         self,
@@ -948,15 +919,17 @@ class Character:
         expanded, _, inherited_kept = evaluate.inside_with_store(content, self.library)
         reused_kept: dict[str, evaluate.Kept] = {}
         to_publish_kept: list[tuple[str, value.Data, list[str]]] = []
-        if frozen := frozen_notes(expanded):
+        frozen = frozen_notes(expanded)
+        if frozen or any(isinstance(entry, Use) for entry in target.entries):
+            content["frozen"] = frozen
+        if frozen:
             if not include_frozen:
                 message = (
                     f"cannot share recipe {id!r} with frozen step(s) {list(frozen)}; "
                     "unfreeze them first or pass include_frozen=True to bundle their kept values in the Library"
                 )
                 raise Refused(message)
-            content["frozen"] = frozen
-            reused_kept, to_publish_kept = self._prepare_kept(id, expanded, inherited_kept)
+            reused_kept, to_publish_kept = self._prepare_kept(target, expanded, inherited_kept)
         bundled = self._bundle_arrays(id, content)
         uses = list(about.get("uses", ()))
         if bundled:
@@ -1069,7 +1042,7 @@ class Character:
             entry = self._evaluation.entry(id)
         else:
             entry = Entry(dict(evaluate.check_outputs(step, value, source="freeze received")))
-        name = _kept_name(id, entry, source=step.source)
+        name = evaluate.kept_name(id, entry, source=step.source)
         return self._commit(
             self._with_freeze(id, name, note),
             store=replace(self.store, kept={**self.store.kept, name: entry}),
@@ -1146,7 +1119,7 @@ class Character:
         return (
             *told,
             *evaluate.overwrites(self.recipe, self.library),
-            *evaluate.shadowed(self.recipe, self.library, evaluation),
+            *evaluate.shadowed(self.recipe, evaluation),
         )
 
     def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
