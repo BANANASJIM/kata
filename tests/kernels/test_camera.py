@@ -46,13 +46,18 @@ def test_camera_plane_projects_unprojects_and_rays_roundtrip(camera: dict[str, o
     np.testing.assert_allclose(reproj, px, atol=1e-10)
 
 
-def test_same_bundle_ortho_homography_zoom_pan_and_roll() -> None:
+@pytest.mark.parametrize("projective", [False, True])
+def test_same_bundle_ortho_homography_zoom_pan_and_roll(*, projective: bool) -> None:
     ref_size = (600, 800)
     dst_size = (320, 240)
     ref_cam = kata.orbit_camera([0.0, 0.9, 0.0], azimuth_deg=25.0, elevation_deg=5.0, height_m=1.8)
     dst_cam = kata.orbit_camera([0.12, 1.35, -0.05], azimuth_deg=25.0, elevation_deg=5.0, roll_deg=30.0, height_m=0.35)
     ref_plane = CameraPlane(ref_cam, ref_size)
     dst_plane = CameraPlane(dst_cam, dst_size)
+    if projective:
+        projection = dst_plane.projection.copy()
+        projection[3, :2] = [0.4, -0.6]
+        dst_plane = CameraPlane({"view": dst_plane.view, "projection": projection}, dst_size)
     homography = same_bundle_homography(ref_plane, dst_plane)
 
     rng = np.random.default_rng(42)

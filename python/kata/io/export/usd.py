@@ -32,8 +32,6 @@ from kata.io.export.textures import _lookup_image, _tex_coord
 from kata.kernels import materialx, native, usd
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from kata.core.value import Skeleton, Value
     from kata.kernels.usd import UsdFormat
 
@@ -118,18 +116,6 @@ def _encode_png(image: Image, slot: str, manifest: list[dict[str, Any]]) -> byte
     return native.encode_image(raw, "png")
 
 
-def _iter_image_bindings(node: Any) -> Iterator[Mapping[str, Any]]:
-    if isinstance(node, Mapping):
-        if isinstance(node.get("image"), str) and node["image"]:
-            yield node
-            return
-        for key in sorted(node):
-            yield from _iter_image_bindings(node[key])
-    elif isinstance(node, (list, tuple)):
-        for item in node:
-            yield from _iter_image_bindings(item)
-
-
 def _validate_draw_section(draw: Mapping[str, Any], subject: str) -> None:
     alpha_mode = draw.get("alpha_mode")
     if alpha_mode is not None and alpha_mode not in _ALPHA_MODES:
@@ -183,7 +169,7 @@ def _collect_materials(
                         subject,
                         f"open_pbr.{key}.sampler.{field} omitted from USD MaterialX",
                     )
-        for binding in _iter_image_bindings(structured["kata_toon"]):
+        for binding in packing.image_bindings(structured["kata_toon"]):
             _tex_coord(binding, subject)
             image_slots.add(str(binding["image"]))
         if "parallax" in structured["kata_toon"]:

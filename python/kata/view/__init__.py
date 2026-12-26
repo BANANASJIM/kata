@@ -922,13 +922,16 @@ def _pack_scene_meshes(
 def _materials_and_images(
     values: Mapping[str, Any], parsed: _ParsedLook
 ) -> tuple[dict[str, Any], dict[str, tuple[Any, str]]]:
-    return {
+    materials = {
         slot: value.value for slot, value in values.items() if isinstance(value, Data) and slot.startswith("material/")
-    } | parsed.look_materials, {
+    } | parsed.look_materials
+    images = {
         slot: (value.pixels, value.colorspace)
         for slot, value in values.items()
         if isinstance(value, Image) and slot.startswith("image/")
     } | parsed.extra_images
+    textures = {binding["image"] for binding in packing.image_bindings(materials)}
+    return materials, {slot: image for slot, image in images.items() if slot in textures}
 
 
 def _split_cages(
@@ -995,7 +998,7 @@ def render(
       One name needs no list.
     - `grid: True` draws a grid in millimetres, right and up from the world origin, and says which world axes these
       are. `Picture.points_at` takes places read off it and gives the surface points there.
-    - `backdrop` composites a 2D reference image into the display channels only (never altering `id`, `depth`,
+    - `backdrop` composites a 2D reference image into the display channels only (never altering `mask`, `id`, `depth`,
       `normal`, `position`, `pick`, or `points_at`): pass an `Image`, an `"image/<slot>"` name, or a dict
       `{"image": ..., "camera": optional_ref_cam, "mode": "behind"|"blend"|"contour", "opacity": 0.5}`. Without
       `camera`, `size=None` defaults to the backdrop's dimensions and >1% aspect mismatches are refused; with `camera`,
@@ -1038,8 +1041,9 @@ def render(
     game face hide its nose and mouth. Ask `"clay"` or `"matcap"` for it to inspect
     proxy or edited normals. An earlier `picture.look` holds `normals` only if it was given, so another shader brings
     its own.
-    Materials under `material/<name>` (`Data`) and textures under `image/<name>` (`Image`) in `values` are
-    collected automatically and can be overridden in `look`.
+    Materials under `material/<name>` (`Data`) and images under `image/<name>` (`Image`) in `values` are
+    collected automatically and can be overridden in `look`. Only images referenced by materials are loaded
+    as textures. A backdrop can use grayscale with alpha even though material textures require 1, 3 or 4 channels.
     """
     values = _resolve_values(values)
     camera_data = camera.value if isinstance(camera, Data) else camera

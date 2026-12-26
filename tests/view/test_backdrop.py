@@ -136,7 +136,7 @@ def test_backdrop_leaves_measurements_and_queries_bit_identical(mode: str) -> No
         look={**CLAY, "present": {"exposure": 0.0}, "backdrop": {"image": bg, "mode": mode, "opacity": 0.5}},
         size=(128, 128),
     )
-    for channel in ("id", "depth", "normal", "position"):
+    for channel in ("mask", "id", "depth", "normal", "position"):
         np.testing.assert_array_equal(plain.images[channel].pixels, with_bg.images[channel].pixels)
     assert plain.pick(64, 64) == with_bg.pick(64, 64)
     assert plain.pick(4, 4) == with_bg.pick(4, 4)
@@ -214,6 +214,28 @@ def test_backdrop_transparent_rgba_and_la_compositing() -> None:
     re_look = kata.Data({**pic.look.to_plain(), "background": [1.0, 1.0, 1.0]}, pic.look.arrays)
     re_pic = kata.render({}, pic.camera, look=re_look)
     np.testing.assert_array_equal(re_pic.images["color"].pixels[32, 16, :3], [255, 255, 255])
+
+
+@pytest.mark.parametrize("source", ["values", "look"])
+@pytest.mark.parametrize(
+    "image",
+    [
+        kata.Image(np.full((32, 64, 2), [200, 128], np.uint8), "srgb"),
+        kata.Image(np.full((32, 64, 2), [0.5, 0.25], np.float32), "linear"),
+    ],
+    ids=["srgb", "linear"],
+)
+def test_backdrop_la_slots_match_direct_image_and_replay(source: str, image: kata.Image) -> None:
+    cam = kata.orbit_camera([0, 0, 0], height_m=2)
+    background = [0.2, 0.4, 0.8]
+    direct = kata.render({}, cam, look={"background": background, "backdrop": image})
+    slots = {"image/ref": image}
+    values = slots if source == "values" else {}
+    look = {"background": background, "backdrop": "image/ref", "images": slots if source == "look" else {}}
+    pic = kata.render(values, cam, look=look)
+    replay = kata.render(values, pic.camera, look=pic.look)
+    for result in (pic, replay):
+        np.testing.assert_array_equal(result.images["color"].pixels, direct.images["color"].pixels)
 
 
 def test_backdrop_linear_colorspace_srgb_encoding() -> None:
@@ -297,6 +319,30 @@ def test_backdrop_camera_warp_alignment_and_mismatches() -> None:
             look={"backdrop": {"image": ref_img, "camera": ref_cam}},
             size=(100, 100),
         )
+
+
+@pytest.mark.parametrize("projective_reference", [True, False])
+def test_backdrop_parallel_warp_preserves_projective_divisor(*, projective_reference: bool) -> None:
+    size = (200, 200)
+    cam = kata.orbit_camera([0, 0, 0], height_m=2)
+    plane = CameraPlane(cam, size)
+    projection = plane.projection.copy()
+    coefficient = 0.25
+    projection[3, 0] = coefficient
+    matrix_cam = {"view": plane.view.tolist(), "projection": projection.tolist()}
+    projective = kata.render({}, matrix_cam, size=size).camera
+    ref, dst = (projective, cam) if projective_reference else (cam, projective)
+    y, x = np.indices(size, dtype=np.uint8)
+    ramp = kata.Image(np.stack((x, y, x), axis=-1), "srgb")
+    pic = kata.render({}, dst, look={"backdrop": {"image": ramp, "camera": ref}}, size=size)
+
+    # In these views the ramp encodes the source column and row at each destination pixel center.
+    samples = np.array([[100, 100], [40, 70], [150, 160]])
+    center = np.array(size) / 2
+    offset = samples + 0.5 - center
+    divisor = 1 + (coefficient if projective_reference else -coefficient) * offset[:, :1] / center[0]
+    expected = np.rint(center + offset / divisor - 0.5)
+    np.testing.assert_array_equal(pic.images["color"].pixels[samples[:, 1], samples[:, 0], :2], expected)
 
 
 def test_backdrop_perspective_warp_and_mismatches() -> None:

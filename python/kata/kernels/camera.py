@@ -412,7 +412,7 @@ class CameraPlane:
         return "".join(f"{value:+.2f}{axis}" for value, axis in named).removeprefix("+")
 
 
-def _ortho_homography(ref_plane: CameraPlane, dst_plane: CameraPlane) -> NDArray[np.float64]:
+def _parallel_maps(ref_plane: CameraPlane, dst_plane: CameraPlane) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     d_ref = ref_plane.pixel_rays([[0.5 * ref_plane.size[0], 0.5 * ref_plane.size[1]]])[1][0]
     d_dst = dst_plane.pixel_rays([[0.5 * dst_plane.size[0], 0.5 * dst_plane.size[1]]])[1][0]
     angle_deg = math.degrees(math.acos(float(np.clip(np.dot(d_ref, d_dst), -1.0, 1.0))))
@@ -423,24 +423,16 @@ def _ortho_homography(ref_plane: CameraPlane, dst_plane: CameraPlane) -> NDArray
         )
         raise ValueError(message)
     anchor = dst_plane.look_at if dst_plane.look_at is not None else ref_plane.look_at
-    depth_0 = (
-        float(np.dot(np.asarray(anchor, dtype=np.float64) - dst_plane.eye, dst_plane.forward))
-        if anchor is not None
-        else 0.0
-    )
-    w_dst, h_dst = float(dst_plane.size[0]), float(dst_plane.size[1])
-    samples = np.array([[0.0, 0.0], [w_dst, 0.0], [0.0, h_dst]], dtype=np.float64)
-    ref_px, _ = ref_plane.pixels(dst_plane.unproject(samples, depth_0))
-    origin = ref_px[0]
-    dx = (ref_px[1] - origin) / w_dst
-    dy = (ref_px[2] - origin) / h_dst
-    return np.array(
-        [[dx[0], dy[0], origin[0]], [dx[1], dy[1], origin[1]], [0.0, 0.0, 1.0]],
-        dtype=np.float64,
-    )
+    origin = dst_plane.eye if anchor is None else anchor
+    # Parallel rays share a transverse plane, but clip w can still vary across it.
+    basis = np.column_stack((dst_plane.right, dst_plane.up, origin))
+    plane = np.vstack((basis, [0.0, 0.0, 1.0]))
+    return ref_plane.matrix[[0, 1, 3]] @ plane, dst_plane.matrix[[0, 1, 3]] @ plane
 
 
-def _perspective_homography(ref_plane: CameraPlane, dst_plane: CameraPlane) -> NDArray[np.float64]:
+def _perspective_maps(
+    ref_plane: CameraPlane, dst_plane: CameraPlane
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     eye_dist = float(np.linalg.norm(ref_plane.eye - dst_plane.eye))
     if eye_dist > PERSPECTIVE_EYE_TOL_M:
         message = (
@@ -454,16 +446,7 @@ def _perspective_homography(ref_plane: CameraPlane, dst_plane: CameraPlane) -> N
         k_ref = -k_ref
     if float(k_dst[2] @ dst_plane.forward) < 0.0:
         k_dst = -k_dst
-    m_ndc = k_ref @ np.linalg.inv(k_dst)
-    w_dst, h_dst = float(dst_plane.size[0]), float(dst_plane.size[1])
-    w_ref, h_ref = float(ref_plane.size[0]), float(ref_plane.size[1])
-    dst_px_to_ndc = np.array([[2.0 / w_dst, 0.0, -1.0], [0.0, -2.0 / h_dst, 1.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-    ref_ndc_to_px = np.array(
-        [[0.5 * w_ref, 0.0, 0.5 * w_ref], [0.0, -0.5 * h_ref, 0.5 * h_ref], [0.0, 0.0, 1.0]],
-        dtype=np.float64,
-    )
-    out: NDArray[np.float64] = ref_ndc_to_px @ m_ndc @ dst_px_to_ndc
-    return out
+    return k_ref, k_dst
 
 
 def same_bundle_homography(ref_plane: CameraPlane, dst_plane: CameraPlane) -> NDArray[np.float64]:
@@ -476,9 +459,18 @@ def same_bundle_homography(ref_plane: CameraPlane, dst_plane: CameraPlane) -> ND
             "use matching projection types to warp the backdrop"
         )
         raise ValueError(message)
-    if ref_plane.parallel:
-        return _ortho_homography(ref_plane, dst_plane)
-    return _perspective_homography(ref_plane, dst_plane)
+    maps = _parallel_maps if ref_plane.parallel else _perspective_maps
+    k_ref, k_dst = maps(ref_plane, dst_plane)
+    m_ndc = k_ref @ np.linalg.inv(k_dst)
+    w_dst, h_dst = dst_plane.size
+    w_ref, h_ref = ref_plane.size
+    dst_px_to_ndc = np.array([[2.0 / w_dst, 0.0, -1.0], [0.0, -2.0 / h_dst, 1.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    ref_ndc_to_px = np.array(
+        [[0.5 * w_ref, 0.0, 0.5 * w_ref], [0.0, -0.5 * h_ref, 0.5 * h_ref], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    out: NDArray[np.float64] = ref_ndc_to_px @ m_ndc @ dst_px_to_ndc
+    return out
 
 
 def warp_image(
