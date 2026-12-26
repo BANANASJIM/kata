@@ -986,7 +986,8 @@ def map_for_export(
 def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: Data | None = None) -> dict[str, Value]:
     """The values with every part that has weights moved to a posed skeleton, for `kata.render`.
 
-    A Character omits hidden parts and intermediate meshes used for other visible parts. Use
+    A Character omits hidden parts, intermediate meshes and saved poses. The supplied skeleton's bind pose
+    identifies samples even when the character holds several rigs. Use
     `mesh.set_deliver(deliver=True)` to keep one, or pass `dict(c.values)` to pose every slot.
     `skeleton` is the character's own one as `rig.pose_skeleton`, `simulate.spring_settle` or `simulate.spring_swing`
     returns it. `pose`, from `face.eye_gaze` or `rig.rig_pose`, also moves the morphs it names, on every part that has
@@ -1014,7 +1015,7 @@ def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: 
 
     values = _values(target)
     if isinstance(target, Character):
-        values = io_export.pose_parts(values, _origin(target))
+        values = io_export.pose_parts(values, _origin(target), skeleton)
     if left := [
         slot
         for slot, value in values.items()

@@ -746,6 +746,31 @@ def test_one_skeleton_leaves(tmp_path: Path) -> None:
     assert kata.export_glb(twice)[1]["skipped"] == {"a/rig": "'b/rig' has the same joints in the same places"}
 
 
+@pytest.mark.parametrize("saved", [False, True])
+def test_pose_with_a_spare_rig_uses_the_requested_rig_only(tmp_path: Path, *, saved: bool) -> None:
+    rest = _bones()
+    piece = _skinned(_quad(), rest)
+    c = _start(tmp_path, rig__final=rest, piece=piece)
+    c = c.apply(rig.pose_skeleton, "bent", skeleton="rig/final", turns={"head": {"axis": [0, 0, 1], "degrees": 90}})
+    if saved:
+        c = c.apply(skin.pose_skin, "sample", geometry="piece", skeleton="bent")
+    bent = c["bent"]
+    assert isinstance(bent, Skeleton)
+    expected = skin.pose_skin(piece, bent)
+    spare = [[("foreign_root", [0, 0, 0])]]
+    for slot in ("spare", "skeleton"):
+        two = c.apply(rig.append_chains, slot, chains=spare)
+        posed = kata.posed(two, bent)
+        assert {key for key, item in posed.items() if isinstance(item, Geometry)} == {"piece"}
+        assert posed[slot] is two[slot]
+        assert isinstance(posed["piece"], Geometry)
+        np.testing.assert_array_equal(posed["piece"].point["position"], expected.point["position"])
+        assert kata.posed(dict(two.values), bent).keys() == two.values.keys()
+        if slot == "spare":
+            with pytest.raises(ValueError, match="a file holds one skeleton"):
+                kata.export_glb(two)
+
+
 def test_a_baked_pose_taken_for_the_finished_skeleton_is_told(tmp_path: Path) -> None:
     turn = {"head": {"axis": [0, 0, 1], "degrees": 60}}
     c = _start(tmp_path, rig__body=_bones(), part=_quad())
@@ -787,6 +812,8 @@ def test_a_test_pose_is_only_a_look(tmp_path: Path, slot: str) -> None:
     assert isinstance(sample, Geometry)
     posed = kata.posed(c, bent)
     assert "test/body" not in posed
+    extended = rig.append_chains(bones, parent="head", chains=[[("extra", [0, 1.6, 0])]])
+    assert "test/body" not in kata.posed(c, rig.pose_skeleton(extended, turns=turn))
     assert "test/body" in kata.posed(dict(c.values), bent)
     assert isinstance(posed["body"], Geometry)
     np.testing.assert_array_equal(posed["body"].point["position"], sample.point["position"])
@@ -805,6 +832,10 @@ def test_a_test_pose_is_only_a_look(tmp_path: Path, slot: str) -> None:
     baked = c.apply(rig.pose_skeleton, slot, id="bake", turns=turn, bake=True)
     _, report = kata.export_glb(baked)
     assert "test.body" in report["exported"]
+    # The same sample is at rest on a rig with this pose baked into its bind matrices.
+    new_rest = baked[slot]
+    assert isinstance(new_rest, Skeleton)
+    assert "test/body" in kata.posed(c, new_rest)
 
 
 def test_a_piece_keeps_its_materials_under_a_prefix(tmp_path: Path) -> None:

@@ -219,20 +219,31 @@ def _is_standard(slot: str) -> bool:
     return path is not None and native.part_role(path) is not None
 
 
-def _off_bind(skeleton: Skeleton) -> bool:
-    if not skeleton.names:
+def _off_bind(skeleton: Skeleton, bind: Skeleton | None = None) -> bool:
+    """Whether any shared joint stands away from its own or the supplied rig's bind pose."""
+    reference = skeleton if bind is None else bind
+    if not skeleton.names or not reference.names:
         return False
-    return bool(np.abs(_world(skeleton) @ skeleton.joint["inverse_bind"] - np.eye(4)).max() > _POSED)
+    worlds = _world(skeleton)
+    inverse = reference.joint["inverse_bind"]
+    if reference.names != skeleton.names:
+        left, right = _shared_rows(skeleton, reference)
+        worlds, inverse = worlds[left], inverse[right]
+    return bool(np.abs(worlds @ inverse - np.eye(4)).max(initial=0.0) > _POSED)
 
 
 def _world(skeleton: Skeleton) -> Any:
     return native.world_matrices(packing.from_skeleton(skeleton))
 
 
-def _same_stance(one: Skeleton, other: Skeleton) -> bool:
+def _shared_rows(one: Skeleton, other: Skeleton) -> tuple[list[int], list[int]]:
     shared = [name for name in one.names if name in other.names]
-    rows = [_world(held)[[held.names.index(name) for name in shared]] for held in (one, other)]
-    return bool(np.abs(rows[0] - rows[1]).max(initial=0.0) <= _POSED)
+    return [one.names.index(name) for name in shared], [other.names.index(name) for name in shared]
+
+
+def _same_stance(one: Skeleton, other: Skeleton) -> bool:
+    left, right = _shared_rows(one, other)
+    return bool(np.abs(_world(one)[left] - _world(other)[right]).max(initial=0.0) <= _POSED)
 
 
 def _covers(one: Skeleton, other: Skeleton) -> bool:
@@ -262,27 +273,31 @@ class Delivery:
 class _Choice:
     """The parts of one export, sorted into those that leave and those that stay."""
 
-    def __init__(self, parts: Mapping[str, Geometry], skeleton: Skeleton | None, origin: Origin) -> None:
-        self.parts, self.skeleton, self.origin = parts, skeleton, origin
+    def __init__(
+        self, parts: Mapping[str, Geometry], origin: Origin, away_from_rest: Callable[[Skeleton], bool]
+    ) -> None:
+        self.parts, self.origin = parts, origin
         self.marks = {slot: part.whole.get("deliver") for slot, part in parts.items()}
-        self.poses = {slot: why for slot in parts if self.marks[slot] is None and (why := self._pose_of(slot))}
+        self.poses = {
+            slot: why for slot in parts if self.marks[slot] is None and (why := self._pose_of(slot, away_from_rest))
+        }
         # What is odd about a part that leaves, and the parts left out whose later one has materials on other faces.
         self.odd: dict[str, str] = {}
         self.repainted: list[str] = []
         self.mirrored: list[str] = []
         self.whys: dict[str, str] = {}
 
-    def _pose_of(self, slot: str) -> str:
+    def _pose_of(self, slot: str, away_from_rest: Callable[[Skeleton], bool]) -> str:
         """Why a part is only a look at another one in some pose, or ""."""
         making = next(self.origin.making(slot), None)
-        if making is None or self.skeleton is None or slot in making.reads or not _skinned(self.parts[slot]):
+        if making is None or slot in making.reads or not _skinned(self.parts[slot]):
             return ""
         held = {name: read() for name, read in making.reads.items()}
         sources = [name for name, item in held.items() if isinstance(item, Geometry) and name in self.parts]
         posed = [
             name
             for name, item in held.items()
-            if isinstance(item, Skeleton) and _off_bind(item) and not _same_stance(item, self.skeleton)
+            if isinstance(item, Skeleton) and away_from_rest(item) and _off_bind(item)
         ]
         if not sources or not posed:
             return ""
@@ -458,12 +473,10 @@ class _Choice:
         return [out for out in self.origin.made_into.get(slot, {}) if out in self.parts]
 
 
-def pose_parts(values: Mapping[str, Value], origin: Origin) -> dict[str, Value]:
+def pose_parts(values: Mapping[str, Value], origin: Origin, skeleton: Skeleton) -> dict[str, Value]:
     """Keep finished parts and all non-geometry slots for a pose, including inputs used only for hidden references."""
     parts = {slot: part for slot, part in values.items() if isinstance(part, Geometry)}
-    slot, _ = _pick_skeleton(values, origin, [])
-    rest = values[slot] if slot is not None else None
-    choice = _Choice(parts, rest if isinstance(rest, Skeleton) else None, origin)
+    choice = _Choice(parts, origin, lambda sample: _off_bind(sample, skeleton))
 
     def visible(slot: str, part: Geometry) -> bool:
         if choice.why_not(slot):
@@ -564,7 +577,7 @@ def pick(
     skeleton_slot, stay = _pick_skeleton(values, origin, manifest)
     held = None if skeleton_slot is None else values[skeleton_slot]
     skeleton = held if isinstance(held, Skeleton) else None
-    choice = _Choice(geometries, skeleton, origin)
+    choice = _Choice(geometries, origin, lambda sample: skeleton is not None and not _same_stance(sample, skeleton))
     if not every_part:
         why = {slot: note for slot in geometries if (note := choice.why_not(slot))}
         # What may be missed comes first.
