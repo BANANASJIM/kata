@@ -100,8 +100,8 @@ def test_step_and_use_source_serialization_and_share_stripping(tmp_path: Path) -
     assert "source" not in nested_leaf
     assert nested_leaf["parameters"] == {"source": "keep-inner"}
     # Stripping must not mutate the original Use.changes entry.
-    assert u_src.changes[0]["add"]["source"] == ["local.py:9"]
-    assert u_src.changes[0]["add"]["changes"][0]["step"]["source"] == ["deep.py:3"]
+    assert u_src.changes[0]["add"]["source"] == ("local.py:9",)
+    assert u_src.changes[0]["add"]["changes"][0]["step"]["source"] == ("deep.py:3",)
 
     # Scalar string in JSON `"source"` wraps as 1-tuple (never character-iterated); non-list/non-str is refused.
     scalar_loaded = Recipe.from_json(

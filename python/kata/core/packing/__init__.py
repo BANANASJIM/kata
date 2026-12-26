@@ -48,7 +48,13 @@ from kata.core.packing.topology import (
     triangle_starts,
     triangles,
 )
-from kata.core.packing.volume import from_volume, surface_positions_digest, surface_topology_digest
+from kata.core.packing.volume import (
+    from_volume,
+    surface_positions_digest,
+    surface_topology_digest,
+    volume_cells,
+    volume_connectivity,
+)
 
 __all__ = [
     "EDGE_PAIR",
@@ -88,4 +94,6 @@ __all__ = [
     "triangle_starts",
     "triangles",
     "vertex_floats",
+    "volume_cells",
+    "volume_connectivity",
 ]

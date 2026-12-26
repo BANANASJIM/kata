@@ -311,8 +311,9 @@ def test_store_intern_isolates_readonly_numpy_views(tmp_path: Path) -> None:
     assert is_ref(ref)
     sha = ref["store"]
     stored = store.arrays[sha]
-    assert stored.base is None
-    assert stored.flags.owndata
+    assert not np.shares_memory(stored, a)
+    with pytest.raises(ValueError, match="WRITEABLE"):
+        stored.setflags(write=True)
     assert stored.flags.c_contiguous
     assert not stored.flags.writeable
 

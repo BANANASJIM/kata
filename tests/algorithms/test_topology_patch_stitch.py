@@ -786,12 +786,8 @@ def test_material_validation_bounds_and_single_material_convention() -> None:
     )
     with pytest.raises(ValueError, match="out of range"):
         topo.patch_replace(grid, faces="center", patch=oob_hi)
-    oob_neg = patch.replace(
-        face={"material": np.full(n_p_faces, -1, dtype=np.int32)},
-        whole={"materials": ("material/a", "material/b")},
-    )
-    with pytest.raises(ValueError, match="out of range"):
-        topo.patch_replace(grid, faces="center", patch=oob_neg)
+    with pytest.raises(ValueError, match="material must be non-negative"):
+        patch.replace(face={"material": np.full(n_p_faces, -1, dtype=np.int32)})
 
     # 4a. Single-material patch (whole['materials'] without face['material']) is honored onto multi-material cage.
     out_single, _ = topo.patch_replace(grid, faces="center", patch=named_single_patch)

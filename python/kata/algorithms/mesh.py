@@ -235,7 +235,7 @@ def locate(geometry: Geometry, faces: str | Sequence[int | str] | ArrayLike) -> 
     >>> [(place["faces"], place["regions"], place["position"]) for place in locate(strip, strip.face["id"][[0, 2]])]
     [([0], [], [0.5, 0.5, 0.0]), ([2], ['end'], [2.5, 0.5, 0.0])]
     """
-    ids = np.unique(np.asarray(selection.face_ids(geometry, faces), dtype=np.uint64))
+    ids = np.unique(packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces"))
     rows, found = selection.match_ids(geometry.face["id"], ids)
     if not found.all():
         message = f"no face has the ID {ids[~found].tolist()}; give IDs of this geometry, not rows"
@@ -1298,7 +1298,11 @@ def set_landmarks(
     """
     triangles = packing.triangles(geometry)
     ids = {int(point): row for row, point in enumerate(geometry.point["id"])}
-    by_id = {name: int(at) for name, at in points.items() if isinstance(at, (int, np.integer))}
+    by_id = {
+        name: int(packing.parse_uint64_ids(at, name=f"landmark {name!r}", allow_scalar=True)[0])
+        for name, at in points.items()
+        if isinstance(at, (int, np.integer)) and not isinstance(at, (bool, np.bool_))
+    }
     by_place = {name: _landmark_place(name, at) for name, at in points.items() if name not in by_id}
     anchors: dict[str, dict[str, Any]] = {}
     for name, point in by_id.items():

@@ -269,7 +269,7 @@ def test_declared_paths_skip_nested_asset_and_store_references(tmp_path: Path, f
     shared = c.share("with_array", outer={ref["store"]: {"default": "elsewhere"}}, **toy.ABOUT)
     used = kata.Character(lib).use(shared, prefix="copy")
     assert used.steps[-1].parameters["arrays"] == ref
-    assert used.steps[-1].parameters["refs"] == [part.ref]
+    assert used.steps[-1].parameters["refs"] == (part.ref,)
     assert _data(used, "copy/result") == [["copy/part", "other"], [{"slot": "copy/part", "text": "part"}]]
 
 

@@ -903,21 +903,24 @@ def _transport_placed(
 def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> tuple[Geometry, dict[str, Any]]:
     """Put points where a result says: `result` holds the stable `id` and the `position` of each point it places.
 
-    IDs the geometry no longer has are left out and listed in the report as `missing`. When `update_normals=True`,
+    Every row of a split ID moves to that position. `moved` counts rows. IDs the geometry no longer has are
+    left out and listed in the report as `missing`. When `update_normals=True`,
     local SO(3) rotations carry `point["normal"]`, `corner["normal"]`, `corner["shading_normal"]`,
     `point["outline_normal"]`, `point["curve_normal"]`, `corner["tangent"]`, `point["tangent"]`, and
     `point["morph/*"]` with the deformed pose while leaving `point["rest"]` untouched.
     """
-    rows, found = selection.match_ids(geometry.point["id"], result.arrays["id"])
+    ids = packing.parse_uint64_ids(result.arrays["id"], name="wanted")
+    targets = geometry.point["id"]
+    rows, matched = selection.match_ids(ids, targets)
     position = geometry.point["position"].copy()
-    position[rows] = result.arrays["position"][found]
+    position[matched] = result.arrays["position"][rows]
     point_updates: dict[str, Any] = {"position": position}
     corner_updates: dict[str, Any] = {}
     if update_normals and len(rows) > 0 and (_has_faces(geometry) or _has_edges(geometry)):
         _transport_placed(geometry, position, point_updates, corner_updates)
     return geometry.replace(point=point_updates, corner=corner_updates), {
         "moved": len(rows),
-        "missing": _missing(result.arrays["id"], found),
+        "missing": _missing(ids, np.isin(ids, targets)),
     }
 
 

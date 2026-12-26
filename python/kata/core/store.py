@@ -6,13 +6,15 @@ import hashlib
 import json
 import math
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Mapping, MutableMapping
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from kata.core import value
+from kata.core.buffer import _ArrayTable, _Slot, check_storage_dtype, snapshot
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -104,6 +106,7 @@ def _numeric_array(seq: list[Any] | tuple[Any, ...]) -> NDArray[Any] | None:
 
 def array_digest(array: NDArray[Any]) -> str:
     """The content check of one array: SHA-256 over its dtype, shape and bytes."""
+    check_storage_dtype(array.dtype)
     if array.dtype.hasobject:
         message = "object-dtype NumPy arrays cannot be hashed"
         raise TypeError(message)
@@ -171,9 +174,22 @@ class Entry:
     outputs: Mapping[str, Value]
     report: Any = None
 
+    def __post_init__(self) -> None:
+        _ = self.warnings
+
     @property
     def warnings(self) -> tuple[str, ...]:
-        return tuple(self.report.get("warnings", ())) if isinstance(self.report, dict) else ()
+        raw = self.report.get("warnings") if isinstance(self.report, Mapping) else None
+        if raw is None:
+            return ()
+        if (
+            not isinstance(raw, Sequence)
+            or isinstance(raw, (str, bytes, bytearray))
+            or not all(isinstance(item, str) for item in raw)
+        ):
+            message = "report.warnings must be a sequence of strings"
+            raise TypeError(message)
+        return tuple(raw)
 
 
 def entry_bytes(entry: Entry) -> int:
@@ -307,11 +323,16 @@ class Store:
     tracks fingerprints executed in this store rather than reused from a pre-existing cache.
     """
 
-    arrays: dict[str, NDArray[Any]] = field(default_factory=dict)
+    arrays: Mapping[str, NDArray[Any]] = field(default_factory=dict)
+    _slots: dict[str, _Slot] = field(init=False, repr=False)
     kept: dict[str, Entry] = field(default_factory=dict)
     cache: MutableMapping[str, Entry] = field(default_factory=LruCache)
     warnings: dict[tuple[str, frozenset[str]], tuple[str, ...]] = field(default_factory=dict)
     computed: dict[str, frozenset[str]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self._slots = {name: snapshot(array) for name, array in self.arrays.items()}
+        self.arrays = _ArrayTable(MappingProxyType(self._slots))
 
     def remember(self, fingerprint: str, entry: Entry) -> frozenset[str]:
         """A warning outlives eviction, so keep its output names with it."""
@@ -320,12 +341,14 @@ class Store:
         return names
 
     def put(self, fingerprint: str, entry: Entry, *, elapsed_s: float | None = None) -> Entry:
+        names, warnings = frozenset(entry.outputs), entry.warnings
         record = getattr(self.cache, "record", None)
         if callable(record):
             record(fingerprint, entry, elapsed_s)
         else:
             self.cache[fingerprint] = entry
-        self.computed[fingerprint] = self.remember(fingerprint, entry)
+        self.warnings[fingerprint, names] = warnings
+        self.computed[fingerprint] = names
         return entry
 
     def cached(self, fingerprint: str, outputs: AbstractSet[str]) -> Entry | None:
@@ -345,19 +368,10 @@ class Store:
                 return False
         return self.cached(fingerprint, outputs) is not None
 
-    def _put_array(self, array: NDArray[Any], *, copy_if_writeable: bool = True) -> str:
-        contiguous = np.ascontiguousarray(array)
-        owns_fresh = contiguous is not array and contiguous.base is None and contiguous.flags.owndata
-        if not owns_fresh and (
-            contiguous.base is not None
-            or not contiguous.flags.owndata
-            or (copy_if_writeable and contiguous.flags.writeable)
-        ):
-            contiguous = contiguous.copy()
-        if contiguous.flags.writeable:
-            contiguous.flags.writeable = False
-        sha = array_digest(contiguous)
-        self.arrays[sha] = contiguous
+    def _put_array(self, array: NDArray[Any]) -> str:
+        slot = snapshot(np.atleast_1d(array))
+        sha = array_digest(slot.view())
+        self._slots[sha] = slot
         return sha
 
     def intern(self, parameter: Any) -> Any:
@@ -368,6 +382,7 @@ class Store:
                 raise TypeError(message)
             return {MARK: self._put_array(parameter)}
         if isinstance(parameter, np.generic):
+            check_storage_dtype(parameter.dtype)
             return parameter.item()
         if isinstance(parameter, Mapping):
             out: dict[str, Any] = {}
@@ -382,7 +397,7 @@ class Store:
         if isinstance(parameter, (list, tuple)):
             array = _numeric_array(parameter)
             return (
-                {MARK: self._put_array(array, copy_if_writeable=False), AS: AS_LIST}
+                {MARK: self._put_array(array), AS: AS_LIST}
                 if array is not None
                 else [self.intern(item) for item in parameter]
             )
@@ -405,7 +420,7 @@ class Store:
                     found = extra[sha]
                 else:
                     raise KeyError(sha)
-                return found.tolist() if parameter.get(AS) == AS_LIST else found
+                return found.tolist() if parameter.get(AS) == AS_LIST else np.asarray(found)
             return {key: self.resolve(item, extra=extra) for key, item in parameter.items()}
         if isinstance(parameter, (list, tuple)):
             return [self.resolve(item, extra=extra) for item in parameter]

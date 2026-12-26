@@ -735,7 +735,7 @@ def test_a_recipe_put_together_by_hand_takes_arrays_as_revise_does(tmp_path: Pat
         surface.surface_loft, "shell", id="shell", curves=curves(0, 1), sections=["0", "1"], columns=2, rows=2
     )
     more = {"curves": curves(0, 2), "sections": ["0", "2"]}
-    by_hand = c.changed(c.recipe.revise("shell", parameters=c.recipe.get("shell").parameters | more))
+    by_hand = c.changed(c.recipe.revise("shell", parameters={**c.recipe.get("shell").parameters, **more}))
     assert by_hand.recipe == c.revise("shell", **more).recipe
     # What the recipe already held stays as it was.
     again = by_hand.changed(by_hand.recipe.revise("shell", parameters=dict(by_hand.recipe.get("shell").parameters)))

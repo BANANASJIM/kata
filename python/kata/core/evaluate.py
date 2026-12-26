@@ -331,15 +331,16 @@ def _rewrite_paths(given: Any, slot: Callable[[str], str], nested_key: str | Non
     return given
 
 
-def _rewrite_slot_parameters(step: recipe.Step, slot: Callable[[str], str], library: Library) -> dict[str, Any]:
+def _rewrite_slot_parameters(step: recipe.Step, slot: Callable[[str], str], library: Library) -> Mapping[str, Any]:
     found = resolve_step(step, library)
     if found is None or not found.slot_parameters:
         return step.parameters
-    return step.parameters | {
+    rewritten = {
         name: _rewrite_paths(step.parameters[name], slot, key)
         for name, key in found.slot_parameters.items()
         if name in step.parameters
     }
+    return {**step.parameters, **rewritten}
 
 
 def _expand_use(
@@ -481,8 +482,8 @@ class _EffectiveEntry:
     action: str = ""
     sources: dict[str, str | None] = field(default_factory=dict)
 
-    def assign(self, values: dict[str, Any], source: str | None) -> None:
-        self.entry = replace(self.entry, parameters=self.entry.parameters | values)
+    def assign(self, values: Mapping[str, Any], source: str | None) -> None:
+        self.entry = replace(self.entry, parameters={**self.entry.parameters, **values})
         self.sources.update(dict.fromkeys(values, source))
 
 
@@ -566,7 +567,7 @@ def unreadable(steps: tuple[recipe.Step, ...], present: Collection[str] = ()) ->
     found = []
     for number, step in enumerate(steps):
         where = _src_suffix(step.source)
-        reads = [(name, slot, number - 1) for name, slot in (step.previous | step.live).items()]
+        reads = [(name, slot, number - 1) for name, slot in {**step.previous, **step.live}.items()]
         for name, (slot, at) in step.at.items():
             if at is not None and index.get(at, number) >= number:
                 found.append(
@@ -1032,7 +1033,7 @@ class Evaluation(_MarkGraph):
         return self._drive(self._entries, self._run, node)  # type: ignore[no-any-return]
 
     def was_computed(self, id: str, fingerprint: str) -> bool:
-        return self.store.computed.get(fingerprint) == self.steps[self.index[id]].writes.keys()
+        return self.store.computed.get(fingerprint) == frozenset(self.steps[self.index[id]].writes)
 
     def was_cached(self, id: str, fingerprint: str) -> bool:
         index = self.index[id]
@@ -1323,16 +1324,6 @@ def _described(outputs: Any) -> str:
     return type(outputs).__name__
 
 
-def _same_param(left: Any, right: Any) -> bool:
-    if isinstance(left, bool) or isinstance(right, bool):
-        return type(left) is type(right) and left == right
-    if isinstance(left, Mapping) and isinstance(right, Mapping):
-        return left.keys() == right.keys() and all(_same_param(left[k], right[k]) for k in left)
-    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
-        return len(left) == len(right) and all(_same_param(x, y) for x, y in zip(left, right, strict=True))
-    return bool(left == right)
-
-
 def _raw_producers(evaluation: Evaluation, index: int) -> set[int]:
     step = evaluation.steps[index]
     last = len(evaluation.steps) - 1
@@ -1447,7 +1438,7 @@ class _ShadowGraph:
                     else:
                         targets.setdefault(source, []).append(step)
         for name, given in use.parameters.items():
-            if name in assigned or _same_param(given, shared["parameters"][name]["default"]):
+            if name in assigned or recipe.same_parameter(given, shared["parameters"][name]["default"]):
                 continue
             lines.extend(
                 _format_shadowed(use.id, f"parameter {name!r}", target, blocked)

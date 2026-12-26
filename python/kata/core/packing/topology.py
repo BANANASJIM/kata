@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core.packing.ids import rows_by_id
+from kata.core.value import is_int_element
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -109,6 +110,9 @@ def anchor_rows(geometry: Geometry, anchors: Iterable[Mapping[str, Any]]) -> lis
     result = []
     for anchor in anchors:
         face, k = anchor["face"], anchor["triangle"]
+        if not is_int_element(face) or not is_int_element(k):
+            message = "anchor face and triangle must be integers"
+            raise ValueError(message)
         found = rows.get(face)
         if found is None or not 0 <= k < int(geometry.face["size"][found[-1]]) - 2:
             message = f"unknown face {face} or triangle {k}"
@@ -123,5 +127,8 @@ def polygon_anchors(geometry: Geometry, anchors: Iterable[dict[str, Any]]) -> No
     faces = triangle_faces(geometry)
     for anchor in anchors:
         row = anchor["face"]
+        if not is_int_element(row) or not 0 <= row < len(faces):
+            message = f"anchor face must be a triangle row in [0, {len(faces)}), got {row!r}"
+            raise ValueError(message)
         index = faces[row]
         anchor.update(face=int(geometry.face["id"][index]), triangle=int(row - starts[index]))

@@ -273,18 +273,10 @@ def _parse_explicit_cells_and_interior(
     cells: Any,
     interior_rest: Any,
 ) -> tuple[NDArray[np.uint32], NDArray[np.float64]]:
-    cells_arr = np.ascontiguousarray(cells)
-    if (
-        cells_arr.dtype.kind not in {"i", "u"}
-        or cells_arr.ndim != 2  # noqa: PLR2004
-        or cells_arr.shape[1] != _TET_VERTS
-    ):
-        msg = f"cells must be an integer array of shape (T, 4); got {cells_arr.shape} ({cells_arr.dtype})"
+    cells_u32 = packing.volume_cells(cells)
+    if len(cells_u32) == 0:
+        msg = "cells must be non-empty"
         raise ValueError(msg)
-    if len(cells_arr) == 0 or int(cells_arr.min()) < 0:
-        msg = "cells must be non-empty with nonnegative vertex indices"
-        raise ValueError(msg)
-    cells_u32 = np.ascontiguousarray(cells_arr, dtype=np.uint32)
 
     if interior_rest is None:
         return cells_u32, np.empty((0, _DIM), dtype=np.float64)
@@ -708,7 +700,7 @@ def tet_quality(volume: Data, geometry: Geometry | None = None) -> dict[str, Any
             raise ValueError(msg)
         surf_rest = np.ascontiguousarray(volume.arrays["surface_rest"], dtype=np.float64)
         surf_pos = np.ascontiguousarray(volume.arrays["surface_position"], dtype=np.float64)
-        cells = np.ascontiguousarray(volume.arrays["cells"], dtype=np.uint32)
+        _, cells = packing.volume_connectivity(volume)
         int_rest = np.ascontiguousarray(volume.arrays["interior_rest"], dtype=np.float64).reshape(-1, _DIM)
         int_pos = np.ascontiguousarray(volume.arrays["interior_position"], dtype=np.float64).reshape(-1, _DIM)
         rest_matches = True

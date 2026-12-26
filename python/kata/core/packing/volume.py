@@ -8,9 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.core.packing.ids import id_rows
+from kata.core.packing.ids import id_rows, parse_uint64_ids
 from kata.core.packing.topology import TRIANGLE_SIZE, triangles
-from kata.core.value import Data, Geometry
+from kata.core.value import Data, Geometry, checked_int_array
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -48,8 +48,8 @@ def _optional_table(
 
 def surface_topology_digest(point_ids: NDArray[Any], tris: NDArray[Any]) -> str:
     """Canonical 16-hex SHA-256 digest of oriented surface triangles keyed by stable point IDs."""
-    ids = np.asarray(point_ids, dtype=np.uint64)
-    tri_arr = np.asarray(tris, dtype=np.intp).reshape(-1, TRIANGLE_SIZE)
+    ids = parse_uint64_ids(point_ids, name="point_ids")
+    tri_arr = checked_int_array(tris, np.dtype(np.uint32), name="triangles").reshape(-1, TRIANGLE_SIZE)
     if len(tri_arr) == 0:
         return hashlib.sha256(b"").hexdigest()[:16]
     tri_ids = ids[tri_arr]
@@ -65,7 +65,7 @@ def surface_topology_digest(point_ids: NDArray[Any], tris: NDArray[Any]) -> str:
 
 def surface_positions_digest(point_ids: NDArray[Any], positions: NDArray[Any]) -> str:
     """16-hex SHA-256 digest of float32 surface coordinates ordered by stable point ID."""
-    ids = np.asarray(point_ids, dtype=np.uint64)
+    ids = parse_uint64_ids(point_ids, name="point_ids")
     pos = np.asarray(positions, dtype=np.float32).reshape(-1, 3)
     order = np.argsort(ids)
     # Adding +0.0 canonicalizes IEEE-754 -0.0 to +0.0 without altering nonzero values.
@@ -125,14 +125,25 @@ def _validate_volume_header(volume: Data, geometry: Geometry) -> tuple[Mapping[s
     return meta, geom_ids
 
 
-def from_volume(volume: Data, geometry: Geometry) -> dict[str, Any]:
-    """Validate a `Volume` `Data` against `geometry` and return typed arrays aligned to `geometry.point`."""
-    meta, geom_ids = _validate_volume_header(volume, geometry)
-    vol_ids = np.asarray(volume.arrays["surface_point_id"], dtype=np.uint64)
+def volume_cells(given: Any) -> NDArray[np.uint32]:
+    """Validate tetrahedral indices before narrowing to the native cell table."""
+    cells = checked_int_array(given, np.dtype(np.uint32), name="cells")
+    return _require_table(cells, "cells", _CELL_VERTS, np.uint32)
+
+
+def volume_connectivity(volume: Data) -> tuple[NDArray[np.uint64], NDArray[np.uint32]]:
+    """Validate the surface IDs and cell indices even when no reference geometry is available."""
+    vol_ids = checked_int_array(volume.arrays["surface_point_id"], np.dtype(np.uint64), name="surface_point_id")
     if vol_ids.ndim != 1:
         msg = f"volume surface_point_id must be 1D; got {vol_ids.shape}"
         raise ValueError(msg)
-    raw_cells = _require_table(volume.arrays["cells"], "cells", _CELL_VERTS, np.uint32)
+    return vol_ids, volume_cells(volume.arrays["cells"])
+
+
+def from_volume(volume: Data, geometry: Geometry) -> dict[str, Any]:
+    """Validate a `Volume` `Data` against `geometry` and return typed arrays aligned to `geometry.point`."""
+    meta, geom_ids = _validate_volume_header(volume, geometry)
+    vol_ids, raw_cells = volume_connectivity(volume)
     interior_rest = _require_table(volume.arrays["interior_rest"], "interior_rest", _COORD_DIM, np.float64)
     interior_position = _require_table(volume.arrays["interior_position"], "interior_position", _COORD_DIM, np.float64)
     if interior_position.shape != interior_rest.shape:

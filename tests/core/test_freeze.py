@@ -12,8 +12,8 @@ import pytest
 
 import kata
 from kata.algorithms.source import load
-from kata.core import value
-from kata.core.store import Store
+from kata.core import evaluate, value
+from kata.core.store import Entry, Store
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -231,10 +231,9 @@ def test_a_value_for_a_step_with_code_takes_its_place(tmp_path: Path) -> None:
         c.apply(toy.shift, "L", id="after", delta=1).freeze("cut", {"low": kata.Data(1), "high": TWO})
 
 
-@pytest.mark.parametrize("plain", [{"a": float("nan")}, {1: 2, "b": 3}, {1: 2}])
-def test_a_value_that_cannot_be_saved_names_its_step(tmp_path: Path, plain: dict[object, object]) -> None:
+def test_a_report_that_cannot_be_saved_names_its_step() -> None:
     with pytest.raises(kata.Refused, match=r"step 'made' cannot be saved.*finite numbers, and text for every key"):
-        _waiting(tmp_path).freeze("made", kata.Data(plain))
+        evaluate.kept_name("made", Entry({"value": ONE}, {"score": float("nan")}))
 
 
 def test_a_value_fills_a_step_an_earlier_pending_step_left_empty(tmp_path: Path) -> None:

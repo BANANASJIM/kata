@@ -124,7 +124,7 @@ def test_seam_skin_morph_region_landmark_and_jacobian() -> None:
     cage = g.replace(
         point={
             "morph/lift": g.point["position"] * 0.125,
-            "skin_joint": np.zeros((9, 1)),
+            "skin_joint": np.zeros((9, 1), dtype=np.uint16),
             "skin_weight": np.ones((9, 1)),
         },
         whole={"joints": ["root"], "landmarks": {"tip": mark}},

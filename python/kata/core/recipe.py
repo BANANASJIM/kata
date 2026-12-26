@@ -4,18 +4,123 @@ from __future__ import annotations
 
 import hashlib
 import json
-from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
+
+from kata.core.buffer import _Slot, arrays_equal, check_storage_dtype, snapshot
 from kata.core.error import Refused
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable
 
 
-@dataclass(frozen=True)
-class Step:
+def same_parameter(left: Any, right: Any) -> bool:
+    if left is right:
+        return True
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return arrays_equal(left, right)
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        return left.keys() == right.keys() and all(same_parameter(left[k], right[k]) for k in left)
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(same_parameter(x, y) for x, y in zip(left, right, strict=True))
+    return isinstance(left, bool) == isinstance(right, bool) and bool(left == right)
+
+
+class _ParameterMap(dict[str, Any]):
+    __hash__ = None
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Mapping) and same_parameter(self, other)
+
+    def __ne__(self, other: object) -> bool:
+        return not self == other
+
+
+def _frozen_tree(item: Any, leaf: Callable[[Any], Any]) -> Any:
+    if isinstance(item, Mapping):
+        return MappingProxyType(
+            _ParameterMap((_frozen_tree(key, leaf), _frozen_tree(val, leaf)) for key, val in item.items())
+        )
+    if isinstance(item, (list, tuple)):
+        return tuple(_frozen_tree(val, leaf) for val in item)
+    return leaf(item)
+
+
+@dataclass(frozen=True, slots=True)
+class _ArrayTree:
+    tree: Any
+
+    def read(self) -> Any:
+        return _frozen_tree(self.tree, lambda x: x.view() if isinstance(x, _Slot) else x)
+
+
+def _freeze(item: Any) -> Any:
+    has_arrays = False
+
+    def capture(x: Any) -> Any:
+        nonlocal has_arrays
+        if isinstance(x, np.generic):
+            check_storage_dtype(x.dtype)
+        if isinstance(x, np.ndarray):
+            has_arrays = True
+            return snapshot(x)
+        return x
+
+    frozen = _frozen_tree(item, capture)
+    return _ArrayTree(frozen) if has_arrays else frozen
+
+
+@dataclass(frozen=True, slots=True)
+class _FrozenField:
+    name: str
+
+    def __set__(self, entry: Any, item: Any) -> None:
+        vars(entry)[self.name] = _freeze(item)
+
+    def __get__(self, entry: Any, owner: type) -> Any:
+        if entry is None:
+            return self
+        item = vars(entry)[self.name]
+        return item.read() if isinstance(item, _ArrayTree) else item
+
+
+def _frozen_fields[T](*names: str) -> Callable[[type[T]], type[T]]:
+    # Install after dataclass has recorded constructor defaults. Only raw arrays need fresh views on read.
+    def decorate(cls: type[T]) -> type[T]:
+        for name in names:
+            setattr(cls, name, _FrozenField(name))
+        return cls
+
+    return decorate
+
+
+def thaw(item: Any) -> Any:
+    """Return detached JSON containers for a recipe entry or fingerprint."""
+    if isinstance(item, Mapping):
+        return {key: thaw(val) for key, val in item.items()}
+    if isinstance(item, (list, tuple)):
+        return [thaw(val) for val in item]
+    return item
+
+
+@dataclass(frozen=True, eq=False)
+class _Entry:
+    __hash__ = None  # type: ignore[assignment]
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not type(self):
+            return NotImplemented
+        # Compare stored fields so nested arrays use slot equality without exposing fresh views.
+        return self is other or all(vars(self)[f.name] == vars(other)[f.name] for f in fields(self) if f.compare)
+
+
+@_frozen_fields("parameters", "sequences", "note")
+@dataclass(frozen=True, eq=False)
+class Step(_Entry):
     """One call of an algorithm.
 
     `writes` maps each output name to a slot. Data inputs are read three ways, each by parameter name:
@@ -28,16 +133,20 @@ class Step:
     algorithm: str
     version: int = 1
     sha256: str = ""
-    writes: dict[str, str] = field(default_factory=dict)
+    writes: Mapping[str, str] = field(default_factory=dict)
     origin: Literal["builtin", "library"] = "builtin"
-    parameters: dict[str, Any] = field(default_factory=dict)
-    previous: dict[str, str] = field(default_factory=dict)
-    at: dict[str, tuple[str, str | None]] = field(default_factory=dict)
-    live: dict[str, str] = field(default_factory=dict)
-    sequences: dict[str, tuple[tuple[str, Any], ...]] = field(default_factory=dict)
+    parameters: Mapping[str, Any] = field(default_factory=dict)
+    previous: Mapping[str, str] = field(default_factory=dict)
+    at: Mapping[str, tuple[str, str | None]] = field(default_factory=dict)
+    live: Mapping[str, str] = field(default_factory=dict)
+    sequences: Mapping[str, tuple[tuple[str, Any], ...]] = field(default_factory=dict)
     freeze: str | None = None
     note: Any = None
     source: tuple[str, ...] = field(default=(), compare=False)
+
+    def __post_init__(self) -> None:
+        for name in ("writes", "previous", "at", "live", "source"):
+            object.__setattr__(self, name, _freeze(getattr(self, name)))
 
     def wanted_reads(self, index: Mapping[str, int], horizon: int) -> dict[str, tuple[str, int, int]]:
         """Each input's slot, read position and live horizon, including grouped reads."""
@@ -92,12 +201,13 @@ class Step:
                     for name, entries in self.sequences.items()
                 }
             )
-        text = json.dumps(described, sort_keys=True)
+        text = json.dumps(thaw(described), sort_keys=True)
         return hashlib.sha256(text.encode()).hexdigest(), text
 
 
-@dataclass(frozen=True)
-class Use:
+@_frozen_fields("parameters", "changes")
+@dataclass(frozen=True, eq=False)
+class Use(_Entry):
     """A shared recipe brought in whole: one version of a recipe asset, expanded into steps before evaluating.
 
     `outer` points the shared recipe's outer slots at paths out here; its other slots get `prefix`.
@@ -111,11 +221,15 @@ class Use:
     recipe: str
     version: int = 1
     sha256: str = ""
-    parameters: dict[str, Any] = field(default_factory=dict)
+    parameters: Mapping[str, Any] = field(default_factory=dict)
     prefix: str = ""
-    outer: dict[str, str] = field(default_factory=dict)
-    changes: tuple[dict[str, Any], ...] = ()
+    outer: Mapping[str, str] = field(default_factory=dict)
+    changes: tuple[Mapping[str, Any], ...] = ()
     source: tuple[str, ...] = field(default=(), compare=False)
+
+    def __post_init__(self) -> None:
+        for name in ("outer", "source"):
+            object.__setattr__(self, name, _freeze(getattr(self, name)))
 
 
 type Entry = Step | Use
@@ -129,7 +243,7 @@ def _sequence_from_json(items: Iterable[Mapping[str, Any]]) -> tuple[tuple[str, 
         elif "live" in item:
             out.append(("live", item["live"]))
         else:
-            out.append(("asset", deepcopy(dict(item["asset"]))))
+            out.append(("asset", item["asset"]))
     return tuple(out)
 
 
@@ -141,7 +255,7 @@ def _sequence_to_json(items: tuple[tuple[str, Any], ...]) -> list[dict[str, Any]
         elif kind == "live":
             out.append({"live": item})
         else:
-            out.append({"asset": deepcopy(item)})
+            out.append({"asset": thaw(item)})
     return out
 
 
@@ -163,10 +277,10 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
             recipe=data["recipe"],
             version=data.get("version", 1),
             sha256=data.get("sha256", ""),
-            parameters=deepcopy(dict(data.get("parameters", {}))),
+            parameters=data.get("parameters", {}),
             prefix=data.get("prefix", ""),
-            outer=dict(data.get("outer", {})),
-            changes=tuple(deepcopy(dict(change)) for change in data.get("changes", ())),
+            outer=data.get("outer", {}),
+            changes=data.get("changes", ()),
             source=_source_from_json(data.get("source")),
         )
     origin = data.get("origin", "builtin")
@@ -182,21 +296,21 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
         origin=origin,
         version=version,
         sha256=sha256,
-        writes=dict(data.get("writes", {})),
-        parameters=deepcopy(dict(data.get("parameters", {}))),
-        previous=dict(data.get("previous", {})),
+        writes=data.get("writes", {}),
+        parameters=data.get("parameters", {}),
+        previous=data.get("previous", {}),
         at={name: (read[0], read[1]) for name, read in data.get("at", {}).items()},
-        live=dict(data.get("live", {})),
+        live=data.get("live", {}),
         sequences={name: _sequence_from_json(items) for name, items in data.get("sequences", {}).items()},
         freeze=data.get("freeze"),
-        note=deepcopy(data.get("note")),
+        note=data.get("note"),
         source=_source_from_json(data.get("source")),
     )
 
 
 def frozen_notes(steps: Iterable[Step]) -> dict[str, Any]:
     """Each active freeze in expansion order, including those without a note."""
-    return {step.id: step.note for step in steps if step.freeze}
+    return {step.id: thaw(step.note) for step in steps if step.freeze}
 
 
 def local_freezes(entries: Iterable[Entry]) -> dict[str, str]:
@@ -240,7 +354,7 @@ def _strip_entry_source(entry_dict: dict[str, Any]) -> None:
 
 
 def _change_to_json(change: Mapping[str, Any], *, include_source: bool) -> dict[str, Any]:
-    copied = deepcopy(dict(change))
+    copied: dict[str, Any] = thaw(change)
     if not include_source:
         for key in ("add", "step"):
             if isinstance(copied.get(key), dict):
@@ -255,7 +369,7 @@ def _use_to_json(item: Use, *, include_source: bool = True) -> dict[str, Any]:
     if item.sha256:
         out["sha256"] = item.sha256
     if item.parameters:
-        out["parameters"] = deepcopy(item.parameters)
+        out["parameters"] = thaw(item.parameters)
     if item.prefix:
         out["prefix"] = item.prefix
     if item.outer:
@@ -278,7 +392,7 @@ def _step_to_json(item: Step, algorithms: Mapping[str, str], *, include_source: 
         out["sha256"] = item.sha256
     out["writes"] = dict(item.writes)
     optional: tuple[tuple[str, Any], ...] = (
-        ("parameters", deepcopy(item.parameters) if item.parameters else None),
+        ("parameters", thaw(item.parameters) if item.parameters else None),
         ("previous", dict(item.previous) if item.previous else None),
         ("at", {name: [slot, step_id] for name, (slot, step_id) in item.at.items()} if item.at else None),
         ("live", dict(item.live) if item.live else None),
@@ -287,7 +401,7 @@ def _step_to_json(item: Step, algorithms: Mapping[str, str], *, include_source: 
             {name: _sequence_to_json(items) for name, items in item.sequences.items()} if item.sequences else None,
         ),
         ("freeze", item.freeze),
-        ("note", deepcopy(item.note) if item.note is not None else None),
+        ("note", thaw(item.note) if item.note is not None else None),
         ("source", list(item.source) if include_source and item.source else None),
     )
     out.update({name: val for name, val in optional if val is not None})
@@ -324,6 +438,9 @@ class Recipe:
     attributes: int
     protocol: int
     entries: tuple[Entry, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "entries", tuple(self.entries))
 
     def _index(self, id: str) -> int:
         for index, item in enumerate(self.entries):

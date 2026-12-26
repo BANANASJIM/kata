@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.core.value import checked_int_array, is_int_dtype, is_int_element
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -15,7 +17,7 @@ _UINT64_MAX = (1 << 64) - 1
 
 
 def _checked_int_id(item: Any, name: str) -> int:
-    if isinstance(item, bool | np.bool_) or not isinstance(item, int | np.integer):
+    if not is_int_element(item):
         message = f"{name} must be a 1D sequence of integer IDs"
         raise TypeError(message)
     return int(item)
@@ -59,7 +61,7 @@ def split_uint64_ids(
     """Validate integer IDs and return `(raw, in_range, uint64_ids)` without float64 rounding."""
     if isinstance(values, np.ndarray):
         _check_id_ndim(values, name, allow_scalar=allow_scalar)
-        if np.issubdtype(values.dtype, np.integer):
+        if is_int_dtype(values.dtype):
             flat = values.reshape(-1)
             in_range: NDArray[np.bool_] = np.asarray(flat >= 0, dtype=bool)
             raw: Any = flat
@@ -88,6 +90,13 @@ def parse_uint64_ids(
     allow_scalar: bool = False,
 ) -> NDArray[np.uint64]:
     """Validate non-negative uint64 IDs and return a 1D `uint64` array without float64 rounding."""
+    if (
+        isinstance(values, np.ndarray)
+        and values.ndim == 1
+        and values.dtype == np.uint64
+        and (allow_empty or values.size)
+    ):
+        return values
     _, in_range, pos_ids = split_uint64_ids(values, name=name, allow_empty=allow_empty, allow_scalar=allow_scalar)
     if not bool(in_range.all()):
         message = f"{name} must contain non-negative integers fitting in uint64"
@@ -107,6 +116,10 @@ def id_rows(
     order: NDArray[np.intp] | None = None,
 ) -> NDArray[np.intp]:
     """The row index in `ids` of each ID in `wanted` (every wanted ID must exist in `ids`)."""
+    paired = isinstance(ids, np.ndarray) and isinstance(wanted, np.ndarray) and ids.dtype == wanted.dtype == EDGE_PAIR
+    if not paired:
+        ids = parse_uint64_ids(ids)
+        wanted = checked_int_array(wanted, np.dtype(np.uint64), name="wanted")
     if wanted.size == 0:
         return np.empty(wanted.shape, dtype=np.intp)
     n = len(ids)
@@ -115,17 +128,16 @@ def id_rows(
         raise ValueError(message)
     if (
         order is None
-        and np.issubdtype(ids.dtype, np.integer)
-        and np.issubdtype(wanted.dtype, np.integer)
+        and not paired
         and int(ids[0]) == 0
         and int(ids[-1]) == n - 1
         and (n == 1 or bool(np.all(ids[:-1] < ids[1:])))
     ):
-        if (np.issubdtype(wanted.dtype, np.signedinteger) and bool(np.any(wanted < 0))) or bool(np.any(wanted >= n)):
+        if bool(np.any(wanted >= n)):
             message = "wanted ID(s) not found in ids"
             raise ValueError(message)
         return np.asarray(wanted, dtype=np.intp)
-    if order is None and (n == 1 or bool(np.all(ids[:-1] <= ids[1:]))):
+    if order is None and not paired and (n == 1 or bool(np.all(ids[:-1] <= ids[1:]))):
         pos = np.searchsorted(ids, wanted)
         rows = np.asarray(np.clip(pos, 0, n - 1), dtype=np.intp)
     else:
@@ -141,7 +153,7 @@ def id_rows(
 def rows_by_id(ids: NDArray[Any]) -> dict[int, list[int]]:
     """Map each integer ID in `ids` to all row indices where it occurs."""
     table: dict[int, list[int]] = {}
-    for row, pid in enumerate(ids):
+    for row, pid in enumerate(parse_uint64_ids(ids)):
         table.setdefault(int(pid), []).append(row)
     return table
 
@@ -166,4 +178,5 @@ def merge_points(ids: NDArray[Any], corner: NDArray[Any]) -> tuple[slice | NDArr
 
 def edge_keys(edges: NDArray[Any]) -> NDArray[Any]:
     """View `(E, 2)` uint64 edge pairs as a 1D structured key array."""
-    return np.ascontiguousarray(edges, dtype=np.uint64).view(EDGE_PAIR).ravel()
+    checked = checked_int_array(edges, np.dtype(np.uint64), name="edge IDs")
+    return np.ascontiguousarray(checked).view(EDGE_PAIR).ravel()
