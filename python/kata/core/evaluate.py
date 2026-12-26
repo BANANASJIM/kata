@@ -18,6 +18,8 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
+import numpy as np
+
 from kata.core import algorithm, asset, recipe, standard, value
 from kata.core.error import Failed, Refused
 from kata.core.store import Entry, array_digest, kept_outputs, refs, unpack_kept
@@ -590,9 +592,9 @@ class Read(NamedTuple):
     """Where a read lands: the fingerprint of the value, and the step, horizon and output that give it."""
 
     fingerprint: str
-    step: int | None = None
-    horizon: int = 0
-    output: str = ""
+    step: int
+    horizon: int
+    output: str
 
 
 def _nothing() -> None:
@@ -874,6 +876,78 @@ class Evaluation(_MarkGraph):
             }
             yield Making(self.steps[index], value, reads)
             cut = cuts.get(slot)
+
+    def _point_inputs(self, read: Read, mark: Mark, entry: Entry, wanted: set[int]) -> Iterator[tuple[Read, set[int]]]:
+        found = self.algorithms[read.step]
+        if (
+            found
+            and not found.point_sources
+            and len(mark.reads) == 1
+            and read.output in self.steps[read.step].edits(self.index)
+        ):
+            return
+        output = entry.outputs[read.output]
+        if not isinstance(output, value.Geometry) or "id" not in output.point:
+            return
+        ids = output.point["id"]
+        rows = np.flatnonzero(np.isin(ids, np.fromiter(wanted, dtype=np.uint64)))
+        if not len(rows):
+            return
+        inputs = {name: self.result((r.step, r.horizon)) for name, r in mark.reads.items()}
+        if found and found.point_sources:
+            _, arguments = self._prepare_call(read.step, mark, inputs)
+            selected = algorithm.PointRows(read.output, zip(rows.tolist(), ids[rows].tolist(), strict=True))
+            sources = found.point_sources(arguments, entry.report or {}, selected)
+        else:
+            surviving = set(ids[rows].tolist())
+            sources = dict.fromkeys(inputs, surviving)
+        for name, parent in mark.reads.items():
+            held = inputs[name].outputs[parent.output]
+            if isinstance(held, value.Geometry) and "id" in held.point and (points := sources.get(name)):
+                candidates = np.fromiter(points, dtype=np.uint64)
+                matched = candidates[np.isin(candidates, held.point["id"])]
+                if len(matched):
+                    yield parent, set(matched.tolist())
+
+    def _prior_write(self, read: Read, mark: Mark) -> Read | None:
+        step = self.steps[read.step]
+        if step.freeze:
+            return None
+        if (name := step.edits(self.index).get(read.output)) is not None:
+            return mark.reads[name]
+        # A replacement can remove points without reading the value it replaces.
+        key = self._slot_key(step.writes[read.output], read.step - 1, read.horizon)
+        prior: Read | None = None if key is None else self._drive(self._marks, self._visit, key)
+        return prior
+
+    def point_history(self, slot: str, wanted: set[int], *, follow_inputs: bool) -> list[tuple[str, recipe.Step]]:
+        """Walk evaluated reads, keeping historical live horizons distinct even for the same step."""
+        last = self._final(slot)
+        todo = [(last, wanted)] if last else []
+        visited: dict[Read, set[int]] = {}
+        changed: set[tuple[int, str]] = set()
+        while todo:
+            read, points = todo.pop()
+            seen = visited.setdefault(read, set())
+            if not (fresh := points - seen):
+                continue
+            seen.update(fresh)
+            step = self.steps[read.step]
+            path = step.writes[read.output]
+            node = read.step, read.horizon
+            mark: Mark = self._marks["step", *node]
+            entry = self.result(node)
+            before = None
+            if previous := self._prior_write(read, mark):
+                before = self.result((previous.step, previous.horizon)).outputs[previous.output]
+                # Keep walking the edited slot even for a point removed here.
+                todo.append((previous, fresh))
+            after = entry.outputs[read.output]
+            if before is not after and value.points_differ(before, after, tuple(fresh)):
+                changed.add((read.step, path))
+            if follow_inputs and mark.reads:
+                todo.extend(self._point_inputs(read, mark, entry, fresh))
+        return [(path, self.steps[index]) for index, path in sorted(changed)]
 
     def _kept_entry(self, id: str, sha: str) -> Entry:
         if id not in self.shared_by_step:

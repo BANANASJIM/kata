@@ -309,3 +309,95 @@ def test_point_ids_allow_face_regions_ambiguity_and_order_guard() -> None:
     for bad_uniform in ([], [0.5, 0.5], [0.5, 0.5, 0.5, 0.5]):
         with pytest.raises(ValueError, match=r"expected 1 value or 3 values"):
             selection.point_ids_of(geo, "front", bad_uniform, label="w", allow_face_regions=True)
+
+
+def _named_square() -> Geometry:
+    return Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+        [[0, 1, 2], [0, 2, 3]],
+        point_ids=[9, 2, 2**64 - 1, 4],
+        face_ids=[50, 60],
+    ).replace(
+        face={"region/lower": [True, False], "region/upper": [False, True]},
+        edge={"point": [[0, 1], [3, 2]], "region/rim": [True, True], "region/bottom": [True, False]},
+        whole={"landmarks": {"tip": {"face": 60, "triangle": 0, "barycentric": [0, 0, 1]}}},
+    )
+
+
+def test_nested_selectors_obey_face_region_permission() -> None:
+    g = _named_square()
+    expr = {"exclude": [{"intersect": ["lower", "bottom"]}]}
+    with pytest.raises(ValueError, match="'lower' names faces, and points are needed"):
+        selection.point_ids(g, expr, allow_face_regions=False)
+    with pytest.raises(ValueError, match="'lower' names faces, and points are needed"):
+        selection.point_ids_of(g, expr, 0.5, label="ids")
+    expected = [2**64 - 1, 4]
+    assert selection.point_ids(g, expr, allow_face_regions=True) == expected
+    ids, weights = selection.point_ids_of(g, expr, 0.5, label="ids", allow_face_regions=True)
+    assert ids == expected
+    np.testing.assert_array_equal(weights, [0.5, 0.5])
+
+
+def test_set_algebra_on_points_faces_and_undirected_edges() -> None:
+    g = _named_square()
+    high = (1 << 64) - 1
+    assert selection.point_ids(g, {"exclude": ["bottom", "tip"]}) == [high]
+    union = {"union": ["lower", "tip", 2], "exclude": [np.uint64(high)]}
+    assert selection.point_ids(g, union, allow_face_regions=True) == [9, 2, 4]
+    intersection = {"intersect": ["region/upper", "lower"], "exclude": [9]}
+    assert selection.point_ids(g, intersection, allow_face_regions=True) == [high]
+    nested = {"intersect": [{"union": ["bottom", "tip"]}, {"exclude": [[2, high]]}]}
+    assert selection.point_ids(g, nested) == [9, 4]
+    assert selection.point_ids(g, {"intersect": ["bottom", "tip"]}) == []
+    assert selection.point_ids(g, {"exclude": ["rim"]}) == []
+    assert selection.face_ids(g, {"union": ["upper", 50], "exclude": ["lower"]}) == [60]
+    assert selection.edge_ids(g, {"intersect": ["rim", [2, 9]]}) == [[2, 9]]
+    assert selection.edge_ids(g, {"exclude": ["rim"]}) == [[2, high], [4, 9], [9, high]]
+    assert selection.edge_ids(g, {"union": ["bottom"], "exclude": [[9, 2]]}) == []
+    ids, weights = selection.point_ids_of(g, nested, 0.5, label="ids")
+    assert ids == [9, 4]
+    np.testing.assert_array_equal(weights, [0.5, 0.5])
+    split = g.replace(point={"id": [9, 2, 9, 4]})
+    dense, _ = selection.resolve_point_weights(split, ids={"exclude": [2, 4]})
+    np.testing.assert_array_equal(dense, [1, 0, 1, 0])
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        {},
+        {"unknown": ["tip"]},
+        {"exclude": "tip"},
+        {"union": []},
+        {"intersect": None},
+        {"union": ["tip"], "exclude": []},
+        {"union": ["tip"], "intersect": ["upper"]},
+        {"exclude": [None]},
+        {"union": [[]]},
+        {"union": [{"exclude": ["missing"]}]},
+        {"union": [2, True]},
+        {"exclude": [np.bool_(0)]},
+        {"exclude": [[2, False]]},
+        {"intersect": [1.5]},
+        {"intersect": [np.inf]},
+        {"exclude": [np.nan]},
+        {"exclude": [-1]},
+        {"union": [2**64]},
+        {"union": [123]},
+    ],
+)
+def test_selector_refuses_invalid_operands(expression: object) -> None:
+    with pytest.raises((TypeError, ValueError), match="ids"):
+        selection.point_ids(_named_square(), expression)
+
+
+def test_selector_refuses_cycles_and_bad_face_and_edge_operands() -> None:
+    g = _named_square()
+    cycle: dict[str, object] = {}
+    cycle["exclude"] = [cycle]
+    with pytest.raises(ValueError, match="cyclic"):
+        selection.point_ids(g, cycle)
+    with pytest.raises(TypeError, match="faces"):
+        selection.face_ids(g, {"exclude": [True]})
+    with pytest.raises(TypeError, match="edges"):
+        selection.edge_ids(g, {"union": [[2, True]]})

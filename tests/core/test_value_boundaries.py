@@ -16,7 +16,7 @@ from kata.algorithms.texture import image_solid
 from kata.core import packing, selection, standard, value
 from kata.core.packing.ids import edge_keys
 from kata.core.recipe import Recipe, Step, Use
-from kata.core.store import Entry, Store, verify_array
+from kata.core.store import LIST_OFFLOAD_MIN, Entry, Store, verify_array
 from kata.io.native import DiskCache
 from tests.core import toy
 from tests.core.test_warnings import doubtful
@@ -691,3 +691,11 @@ def test_store_resolves_plain_arrays_with_independent_metadata() -> None:
     assert stored.shape == (3, 3)
     assert store.resolve(ref).shape == (3, 3)
     verify_array(ref["store"], stored)
+
+
+@pytest.mark.parametrize("stamp", [np.timedelta64(1, "ns"), np.datetime64(1, "ns")])
+def test_time_units_cannot_be_lost_in_plain_data_or_large_parameter_lists(stamp: object) -> None:
+    with pytest.raises(TypeError, match=r"convert .* to an explicit number"):
+        kata.Data({"coordinate": stamp})
+    with pytest.raises(TypeError, match=r"convert .* to an explicit number"):
+        Store().intern([0] * LIST_OFFLOAD_MIN + [stamp])

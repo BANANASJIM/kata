@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
-from kata.core.algorithm import query, register
+from kata.core.algorithm import points_from, query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels import skin as skin_kernel
@@ -247,7 +247,7 @@ def _closest_points(  # noqa: PLR0913
     )
 
 
-@register(id="transfer_weights")
+@register(id="transfer_weights", point_sources=points_from("geometry"))
 def transfer_weights(  # noqa: PLR0913
     geometry: Geometry,
     source: Geometry,

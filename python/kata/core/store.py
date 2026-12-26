@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import value
-from kata.core.buffer import _ArrayTable, _Slot, check_storage_dtype, snapshot
+from kata.core.buffer import _ArrayTable, _Slot, check_storage_dtype, plain_scalar, snapshot
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -54,7 +54,7 @@ def _scan_numeric(items: Iterable[Any]) -> tuple[bool, int | None, int | None] |
     for item in items:
         if isinstance(item, (bool, np.bool_)):
             return None
-        if isinstance(item, (int, np.integer)):
+        if value.is_int_element(item):
             num = int(item)
             lo = num if lo is None or num < lo else lo
             hi = num if hi is None or num > hi else hi
@@ -382,8 +382,7 @@ class Store:
                 raise TypeError(message)
             return {MARK: self._put_array(parameter)}
         if isinstance(parameter, np.generic):
-            check_storage_dtype(parameter.dtype)
-            return parameter.item()
+            return plain_scalar(parameter)
         if isinstance(parameter, Mapping):
             out: dict[str, Any] = {}
             for key, item in parameter.items():

@@ -20,6 +20,7 @@ ALLOWED = {
     "search": set(),
     "core.error": set(),
     "core.material_schema": set(),
+    "core.curve_schema": {"core.value", "core.packing", "core.selection", "kernels"},
     "core.standard": set(),
     "core.buffer": set(),
     "core.value": {"core.standard", "core.buffer"},
@@ -65,6 +66,7 @@ ALLOWED = {
     "inspect": {"core.value", "view"},
     "algorithms": {
         "core.algorithm",
+        "core.curve_schema",
         "core.material_schema",
         "core.value",
         "core.packing",

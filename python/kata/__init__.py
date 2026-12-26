@@ -158,6 +158,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "reports",
     "warnings",
     "trace",
+    "trace_details",
     "to_dot",
     "plan",
     "freeze",

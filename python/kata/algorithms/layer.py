@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import packing, selection
-from kata.core.algorithm import register
+from kata.core.algorithm import points_from, register
 from kata.core.value import Data, Geometry
 from kata.kernels import native
 from kata.kernels import stroke as stroke_kernel
@@ -474,7 +474,7 @@ def layer_strip(  # noqa: PLR0913
     return geometry.replace(face=regions, whole=whole), report
 
 
-@register(id="layer_seat")
+@register(id="layer_seat", point_sources=points_from("geometry"))
 def layer_seat(  # noqa: PLR0913
     geometry: Geometry,
     driver: Geometry,
@@ -512,7 +512,7 @@ def layer_seat(  # noqa: PLR0913
     return geometry.replace(point={"position": positions}, corner=corner), {"pins": report}
 
 
-@register(id="layer_transfer")
+@register(id="layer_transfer", point_sources=points_from("geometry"))
 def layer_transfer(  # noqa: PLR0913
     geometry: Geometry,
     driver: Geometry,

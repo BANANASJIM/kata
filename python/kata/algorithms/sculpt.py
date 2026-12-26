@@ -6,10 +6,10 @@ from typing import Any, Literal, Required, TypedDict
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing, selection
-from kata.core.algorithm import query, register
-from kata.core.selection import finite_real, point_ids_of
-from kata.core.value import Geometry
+from kata.core import curve_schema, packing, selection
+from kata.core.algorithm import points_from, query, register
+from kata.core.selection import finite_real
+from kata.core.value import Data, Geometry
 from kata.kernels import native
 from kata.kernels.mesh.topology import welded_maximum
 
@@ -67,7 +67,7 @@ def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
 def _face_id_triangles(geometry: Geometry, faces: Any) -> list[int]:
     face_rows, _ = selection.lookup_ids(
         geometry.face["id"],
-        faces,
+        selection.face_ids(geometry, faces) if isinstance(faces, Mapping) else faces,
         name="faces",
         label="face",
         allow_missing=False,
@@ -148,7 +148,7 @@ def _pin_weights(geometry: Geometry, pin: Any, *, respect_stiffness: bool) -> ND
         free -= welded_maximum(geometry.point["stiffness"], native.position_remap(geometry.point["position"]))
     if pin is None:
         return free
-    if isinstance(pin, Mapping):
+    if isinstance(pin, Mapping) and ("ids" in pin or "region" in pin):
         scale = finite_real(pin.get("scale", 1.0), "pin scale")
         if "region" in pin:
             region_w, _ = _raw_select(geometry, region=str(pin["region"]))
@@ -159,7 +159,7 @@ def _pin_weights(geometry: Geometry, pin: Any, *, respect_stiffness: bool) -> ND
             message = "pin['weights'] must be numeric, not bool"
             raise TypeError(message)
         given, values = selection.point_ids_of(
-            geometry, pin["ids"], 1.0 if raw_w is None else raw_w, label="pin['ids']"
+            geometry, pin["ids"], 1.0 if raw_w is None else raw_w, label="pin['ids']", allow_face_regions=True
         )
         pin_ids = packing.parse_uint64_ids(given, name="pin['ids']")
         pin_w = (
@@ -169,7 +169,9 @@ def _pin_weights(geometry: Geometry, pin: Any, *, respect_stiffness: bool) -> ND
         )
     else:
         scale = 1.0
-        pin_ids = packing.parse_uint64_ids(selection.point_ids(geometry, pin, label="pin"), name="pin")
+        pin_ids = packing.parse_uint64_ids(
+            selection.point_ids(geometry, pin, label="pin", allow_face_regions=True), name="pin"
+        )
         pin_w = np.ones(len(pin_ids), dtype=np.float32)
     rows_by_id = packing.rows_by_id(geometry.point["id"])
     for pid, w in zip(pin_ids, pin_w, strict=True):
@@ -192,7 +194,7 @@ class PinSpec(TypedDict, total=False):
     """Structured protection pin specification for `soft_select`, `sculpt`, and `stroke`."""
 
     region: str
-    ids: str | Sequence[int]
+    ids: str | Sequence[int] | selection.Selector
     weights: Sequence[float]
     scale: float
 
@@ -204,7 +206,7 @@ class SoftSelectionSpec(TypedDict, total=False):
     anchor: SurfaceAnchorSpec
     landmark: str
     region: str
-    faces: Sequence[int]
+    faces: Sequence[int] | selection.Selector
     extent: float
     shape: Sequence[float]
     axes: Sequence[Sequence[float]]
@@ -276,14 +278,14 @@ def soft_select(  # noqa: PLR0913
     anchor: SurfaceAnchorSpec | Mapping[str, Any] | None = None,
     landmark: str | None = None,
     region: str | None = None,
-    faces: Sequence[int] | ArrayLike | None = None,
+    faces: Sequence[int] | ArrayLike | selection.Selector | None = None,
     extent: float | None = None,
     shape: Sequence[float] | ArrayLike = (1.0, 1.0, 1.0),
     axes: Sequence[Sequence[float]] | ArrayLike | None = None,
     falloff: Sequence[float] | ArrayLike = (0.0, 1.0),
     geodesic: bool = True,
     mirror: bool = False,
-    pin: PinSpec | Sequence[int] | Mapping[str, Any] | None = None,
+    pin: PinSpec | selection.Selector | Sequence[int] | Mapping[str, Any] | None = None,
     respect_stiffness: bool = True,
 ) -> dict[str, Any]:
     """Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID.
@@ -345,7 +347,7 @@ def proximity_weights(  # noqa: PLR0913
     falloff: Literal["smoothstep", "cosine", "linear"] = "smoothstep",
     invert: bool = False,
     region: str | None = None,
-    pin: PinSpec | str | Sequence[int] | Mapping[str, Any] | None = None,
+    pin: PinSpec | selection.Selector | str | Sequence[int] | Mapping[str, Any] | None = None,
     respect_stiffness: bool = True,
 ) -> dict[str, Any]:
     """Select points by distance to another surface or to a nearby fold of the same mesh.
@@ -407,27 +409,33 @@ def _check_nonneg_finite(weights: NDArray[np.float32], shares: NDArray[np.float3
 
 def _resolve_weights(
     geometry: Geometry,
-    selection: Mapping[str, Any] | None,
+    chosen: Mapping[str, Any] | None,
     weights: Mapping[str, Any] | None,
     pin: Any,
     *,
     respect_stiffness: bool,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32], list[int]]:
-    if selection is not None and weights is not None:
+    if chosen is not None and weights is not None:
         message = "give selection or weights, not both"
         raise ValueError(message)
+    if chosen and chosen.keys() & selection.Selector.__annotations__.keys():
+        weights = {"ids": chosen, "weights": [1.0]}
     if weights is None:
-        dense_w, dense_s = _raw_select(geometry, **(dict(selection) if selection is not None else {}))
+        dense_w, dense_s = _raw_select(geometry, **(chosen or {}))
         missing: list[int] = []
     else:
-        given, values = point_ids_of(geometry, weights["ids"], weights["weights"], label="weights['ids']")
+        given, values = selection.point_ids_of(
+            geometry, weights["ids"], weights["weights"], label="weights['ids']", allow_face_regions=True
+        )
         ids = packing.parse_uint64_ids(given, name="weights['ids']")
         vals = np.asarray(values, dtype=np.float32).reshape(len(ids))
         raw_share = weights.get("mirror_share")
         if raw_share is None:
             shares = np.zeros(len(ids), dtype=np.float32)
         else:
-            _, raw_share = point_ids_of(geometry, weights["ids"], raw_share, label="weights['mirror_share']")
+            _, raw_share = selection.point_ids_of(
+                geometry, weights["ids"], raw_share, label="weights['mirror_share']", allow_face_regions=True
+            )
             shares = np.asarray(raw_share, dtype=np.float32).reshape(len(ids))
         _check_nonneg_finite(vals, shares)
         count = len(geometry.point["id"])
@@ -538,10 +546,10 @@ def sculpt(  # noqa: PLR0913
     geometry: Geometry,
     *,
     brush: SculptBrushSpec | Mapping[str, Any],
-    selection: SoftSelectionSpec | Mapping[str, Any] | None = None,
+    selection: SoftSelectionSpec | selection.Selector | Mapping[str, Any] | None = None,
     weights: FrozenWeightsSpec | Mapping[str, Any] | None = None,
     scale: float = 1.0,
-    pin: PinSpec | Sequence[int] | Mapping[str, Any] | None = None,
+    pin: PinSpec | selection.Selector | Sequence[int] | Mapping[str, Any] | None = None,
     respect_stiffness: bool = True,
     transport: Literal["surface", "vertex"] = "surface",
     folds: FoldPolicySpec | Mapping[str, float] | None = None,
@@ -549,12 +557,13 @@ def sculpt(  # noqa: PLR0913
     """Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices.
 
     Give either `weights` (from `soft_select`, frozen by stable point ID so upstream edits keep acting on the same
-    material points) or `selection` (recomputed on the current geometry; omit both for the whole geometry). `pinch`
+    material points) or `selection` (a soft selection or a set selector such as `{"exclude": ["rim"]}`, resolved
+    on the current geometry). Omit both for the whole geometry. `pinch`
     (`{strength, toward?}`) pulls vertices tangentially toward `toward` or each mirror lobe's weighted centroid
     without overshooting. `crease` (`{depth_m, pinch?, toward?}`) combines normal indentation (`-normal * depth_m`,
     so positive `depth_m` carves an inward groove and negative raises an outward ridge) with tangential pinch. `pin`
-    protects vertices from moving (point IDs, `{region, scale?}`, `{ids, weights?, scale?}`, or `soft_select`
-    output). By default `point["stiffness"]` scales brush weights by one minus stiffness. Use
+    protects vertices from moving (IDs, selectors as in `shape.fair`, `{region, scale?}`, `{ids, weights?, scale?}`, or
+    `soft_select` output). By default `point["stiffness"]` scales brush weights by one minus stiffness. Use
     `respect_stiffness=False` for weights that already include it. Transports morphs and normals, updates
     `rest` on soft bodies, and reports folded triangles.
     See also: `sculpt.stroke`, `shape.fair`, `surface.subd_fair`.
@@ -635,11 +644,35 @@ def _build_stroke_spec(  # noqa: PLR0913
     }
 
 
-@register(id="stroke")
+def _stroke_line(curve: ArrayLike | Data | Geometry, name: str | None, *, closed: bool) -> tuple[ArrayLike, bool]:
+    if not isinstance(curve, Data | Geometry):
+        if name is not None:
+            message = "curve_name requires a curve set or named edge geometry"
+            raise ValueError(message)
+        return curve, closed
+    curves = curve_schema.named_curves(curve)
+    if name is None and len(curves) == 1:
+        name = next(iter(curves))
+    if name is None or name not in curves:
+        message = f"choose curve_name from {sorted(curves)}, got {name!r}"
+        raise ValueError(message)
+    spec = curves[name]
+    if "points" in spec:
+        points = spec["points"]
+        if len(points) > _CURVE_MIN_POINTS and points[0] == points[-1]:
+            return points[:-1], True
+        return points, closed
+    path = spec["curve"]
+    samples = native.curve_sample(path, None, None, None, None)["samples"]
+    return [sample["point"] for sample in samples], closed or path.get("closed", False)
+
+
+@register(id="stroke", point_sources=points_from("geometry"))
 def stroke(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    curve: ArrayLike,
+    curve: ArrayLike | Data | Geometry,
+    curve_name: str | None = None,
     brush: Literal["crease", "pinch", "inflate", "flatten", "smooth"] = "crease",
     radius_m: float,
     depth_m: float = 0.0,
@@ -652,12 +685,16 @@ def stroke(  # noqa: PLR0913
     distance: Literal["geodesic", "euclidean"] = "geodesic",
     mirror: bool = False,
     region: str | None = None,
-    pin: PinSpec | Sequence[int] | Mapping[str, Any] | None = None,
+    pin: PinSpec | selection.Selector | Sequence[int] | Mapping[str, Any] | None = None,
     respect_stiffness: bool = True,
     transport: Literal["surface", "vertex"] = "surface",
     folds: FoldPolicySpec | Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff.
+
+    Give `curve` a polyline, a `surface.curve_set` or a Geometry with named edge lines. Use `curve_name` to
+    choose a line when there is more than one. A points list is a polyline, a fitted curve is sampled along
+    its arc, and loops stay closed. In a recipe, pass `curve=Live("guides")` to follow anchor changes.
 
     Projects `curve` onto `geometry` (restricted to `region` triangles when given) and evaluates one of five brushes:
     `crease` (inward groove for positive `depth_m`, outward ridge for negative, plus clamped tangential `pinch` toward
@@ -676,8 +713,9 @@ def stroke(  # noqa: PLR0913
     >>> bool(report["moved"] > 0 and out.point["position"][0, 2] < 0.0)
     True
     """
+    line, closed = _stroke_line(curve, curve_name, closed=closed)
     spec = _build_stroke_spec(
-        curve=curve,
+        curve=line,
         brush=brush,
         radius_m=radius_m,
         depth_m=depth_m,
@@ -778,7 +816,15 @@ def _wanted_ids(reference: Geometry, ids: Any, region: str | None) -> list[int]:
     return sorted(wanted)
 
 
-@register(id="hold_points")
+def _held_sources(
+    arguments: Mapping[str, Any], _report: Mapping[str, Any], rows: Mapping[int, int]
+) -> dict[str, set[int]]:
+    wanted = _wanted_ids(arguments["reference"], arguments.get("ids"), arguments.get("region"))
+    ids = set(rows.values())
+    return {"geometry": ids, "reference": ids.intersection(wanted)}
+
+
+@register(id="hold_points", point_sources=_held_sources)
 def hold_points(
     geometry: Geometry,
     reference: Geometry,

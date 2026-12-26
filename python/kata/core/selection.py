@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import fnmatch
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
 
 import numpy as np
 
@@ -14,9 +14,12 @@ from kata.core.packing.topology import TRIANGLE_SIZE
 from kata.core.value import is_int_element
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from numpy.typing import ArrayLike, NDArray
 
     from kata.core.value import Geometry
+
 
 REGION_PREFIX = "region/"
 _MISSING_PREVIEW = 8
@@ -425,8 +428,102 @@ def loop_rows(geometry: Geometry, given: str | ArrayLike, label: str) -> list[in
     return rows
 
 
+class Selector(TypedDict, total=False):
+    """Union or intersection of nonempty operands, minus exclusions. Exclusions alone start with everything."""
+
+    union: Sequence[str | int | Sequence[int] | Selector]
+    intersect: Sequence[str | int | Sequence[int] | Selector]
+    exclude: Sequence[str | int | Sequence[int] | Selector]
+
+
+def _operands(items: Any, key: str, label: str) -> Sequence[Any]:
+    if not isinstance(items, Sequence) or isinstance(items, str | bytes | bytearray) or not items:
+        message = f"{label}: {key!r} needs a non-empty sequence of selector operands"
+        raise ValueError(message)
+    return items
+
+
+def _select[T](expression: Mapping[str, Any], universe: set[T], resolve: Callable[[Any], set[T]], label: str) -> set[T]:
+    active: set[int] = set()
+
+    def operand(item: Any) -> set[T]:
+        if isinstance(item, Mapping):
+            return evaluate(item)
+        values = resolve(item)
+        if missing := values - universe:
+            message = f"{label}: unknown ID or edge {next(iter(missing))!r} in selector"
+            raise ValueError(message)
+        return values
+
+    def evaluate(node: Mapping[str, Any]) -> set[T]:
+        if id(node) in active:
+            message = f"{label}: cyclic selector"
+            raise ValueError(message)
+        active.add(id(node))
+        result = _apply_selector(node, universe, operand, label)
+        active.remove(id(node))
+        return result
+
+    return evaluate(expression)
+
+
+def _apply_selector[T](
+    node: Mapping[str, Any], universe: set[T], operand: Callable[[Any], set[T]], label: str
+) -> set[T]:
+    if not node or node.keys() - Selector.__annotations__.keys() or {"union", "intersect"} <= node.keys():
+        message = f"{label}: selector takes union or intersect and optional exclude, got {list(node)}"
+        raise ValueError(message)
+    if "union" in node:
+        result = set.union(*map(operand, _operands(node["union"], "union", label)))
+    elif "intersect" in node:
+        result = set.intersection(*map(operand, _operands(node["intersect"], "intersect", label)))
+    else:
+        result = universe
+    if "exclude" in node:
+        result = result.difference(*map(operand, _operands(node["exclude"], "exclude", label)))
+    return result
+
+
+def _selected_ids(
+    expression: Mapping[str, Any], ids: NDArray[Any], named: Callable[[str], list[int]], label: str
+) -> list[int]:
+    def resolve(item: Any) -> set[int]:
+        if isinstance(item, str):
+            return set(named(item))
+        return set(packing.parse_uint64_ids(item, name=label, allow_scalar=True, allow_empty=False).tolist())
+
+    ordered = dict.fromkeys(ids.tolist())
+    selected = _select(expression, set(ordered), resolve, label)
+    return [pid for pid in ordered if pid in selected]
+
+
+def _selected_edges(geometry: Geometry, expression: Mapping[str, Any], label: str) -> list[list[int]]:
+    ids = geometry.point["id"]
+
+    def pair(a: int, b: int) -> tuple[int, int]:
+        return (a, b) if a < b else (b, a)
+
+    def resolve(item: Any) -> set[tuple[int, int]]:
+        if isinstance(item, str):
+            return {pair(a, b) for a, b in ids[_region_edges(geometry, item, label=label)].tolist()}
+        edge = packing.parse_uint64_ids(item, name=label)
+        if len(edge) != _EDGE_COLS:
+            message = f"{label}: expected a pair of point IDs"
+            raise ValueError(message)
+        return {pair(*edge.tolist())}
+
+    edges = {pair(a, b) for a, b in ids[geometry.edge["point"]].tolist()} if "point" in geometry.edge else set()
+    if "size" in geometry.face:
+        for rows in corner_points(geometry, np.arange(len(geometry.face["size"]))):
+            ring = ids[rows].tolist()
+            edges.update(pair(a, b) for a, b in zip(ring, ring[1:] + ring[:1], strict=True))
+    return [list(edge) for edge in sorted(_select(expression, edges, resolve, label))]
+
+
 def edge_ids(geometry: Geometry, edges: Any, *, label: str = "edges") -> Any:
     """Pairs of stable point IDs, with each name replaced by the edges of that line in `edge['region/*']`."""
+    if isinstance(edges, Mapping):
+        return _selected_edges(geometry, edges, label)
     items = _by_name(edges)
     if items is None:
         if isinstance(edges, Sequence) and any(isinstance(item, int | np.integer) for item in edges):
@@ -444,6 +541,8 @@ def edge_ids(geometry: Geometry, edges: Any, *, label: str = "edges") -> Any:
 
 def face_ids(geometry: Geometry, faces: Any) -> Any:
     """Stable face IDs, with each name replaced by the faces of that `face['region/*']`."""
+    if isinstance(faces, Mapping):
+        return _selected_ids(faces, geometry.face["id"], lambda name: face_ids(geometry, name), "faces")
     items = _by_name(faces)
     if items is None:
         return faces
@@ -561,17 +660,26 @@ def point_ids(
 ) -> Any:
     """Stable point IDs, replacing names with their landmark, line, or (when allowed) face-region points.
 
+    A selector mapping takes `union` or `intersect` and optional `exclude`, or `exclude` alone for a complement.
+    Operands follow the same name rules as single selections, including `allow_face_regions`. They can also be IDs,
+    groups of IDs or nested selectors. Results follow point table order.
     With `landmark_support`, take every vertex contributing to a landmark by positive barycentric weight.
     """
     items = _by_name(points)
-    if items is None:
+    if items is None and not isinstance(points, Mapping):
         return points
     namespaces = (geometry.whole.get("landmarks", {}), region_names(geometry.edge), region_names(geometry.face))
     resolver = _resolve_point_name_with_faces if allow_face_regions else _resolve_point_name
+
+    def named(name: str) -> list[int]:
+        return resolver(geometry, name, namespaces, label=label, landmark_support=landmark_support)
+
+    if isinstance(points, Mapping):
+        return _selected_ids(points, geometry.point["id"], named, label)
     found: list[int] = []
-    for item in items:
+    for item in items or ():
         if isinstance(item, str):
-            found.extend(resolver(geometry, item, namespaces, label=label, landmark_support=landmark_support))
+            found.extend(named(item))
         elif not is_int_element(item):
             message = f"{label} must contain integer IDs or names, got {type(item).__name__}"
             raise TypeError(message)
@@ -589,7 +697,7 @@ def point_ids_of(
     allow_face_regions: bool = False,
 ) -> tuple[Any, Any]:
     """Point IDs and a value for each. A name takes one value for all its points, as it does not say their order."""
-    if _by_name(points) is None:
+    if not isinstance(points, Mapping) and _by_name(points) is None:
         return points, values
     ids = point_ids(geometry, points, label=label, allow_face_regions=allow_face_regions)
     rows = np.atleast_1d(np.asarray(values))
@@ -701,7 +809,13 @@ def _scatter_mapping_weights(
     if "ids" not in weights or "weights" not in weights:
         message = "weights mapping must contain 'ids' and 'weights'"
         raise ValueError(message)
-    ids, values = point_ids_of(geometry, weights["ids"], weights["weights"], label="weights['ids']")
+    ids, values = point_ids_of(
+        geometry,
+        weights["ids"],
+        weights["weights"],
+        label="weights['ids']",
+        allow_face_regions=isinstance(weights["ids"], Mapping),
+    )
     ids_arr = packing.parse_uint64_ids(ids, name="weights['ids']")
     if require_unique and len(np.unique(ids_arr)) != len(ids_arr):
         message = "weights['ids'] contains duplicate point IDs"
@@ -730,7 +844,7 @@ def _scatter_mapping_weights(
 def resolve_point_weights(
     geometry: Geometry,
     *,
-    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     default_all: Literal[True] = True,
@@ -747,7 +861,7 @@ def resolve_point_weights(
 def resolve_point_weights(
     geometry: Geometry,
     *,
-    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     default_all: Literal[False],
@@ -763,7 +877,7 @@ def resolve_point_weights(
 def resolve_point_weights(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
+    ids: str | Sequence[int] | NDArray[np.uint64] | Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     default_all: bool = True,
@@ -776,7 +890,8 @@ def resolve_point_weights(  # noqa: PLR0913
 ) -> tuple[NDArray[np.float64] | None, list[int]]:
     """Resolve mutually exclusive `ids`, `region`, or `weights` into a dense float64 `(N,)` weight array in `[0, 1]`.
 
-    `ids` are stable point IDs, or names of lines and landmarks.
+    `ids` takes stable point IDs, line or landmark names, or set expressions. A set expression can also
+    include face regions. Use `region` for a single face region.
     """
     if sum(item is not None for item in (ids, region, weights)) > 1:
         message = "give at most one of ids, region, or weights"
@@ -787,7 +902,7 @@ def resolve_point_weights(  # noqa: PLR0913
     if ids is not None:
         rows, missing = lookup_ids(
             geometry.point["id"],
-            point_ids(geometry, ids),
+            point_ids(geometry, ids, allow_face_regions=isinstance(ids, Mapping)),
             name="ids",
             label=ids_label,
             allow_missing=allow_missing_ids,
@@ -795,7 +910,7 @@ def resolve_point_weights(  # noqa: PLR0913
             require_unique=require_unique,
         )
         dense = np.zeros(count, dtype=np.float64)
-        dense[rows] = 1.0
+        dense[np.isin(geometry.point["id"], geometry.point["id"][rows])] = 1.0
         return dense, missing
     if region is not None:
         mask = region_point_mask(geometry, region)

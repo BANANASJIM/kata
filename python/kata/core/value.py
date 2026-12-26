@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import standard
-from kata.core.buffer import _ArrayTable, _Slot, check_storage_dtype, snapshot
+from kata.core.buffer import _ArrayTable, _Slot, check_storage_dtype, plain_scalar, snapshot
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -203,8 +203,7 @@ def _freeze_mapping(item: Mapping[Any, Any], path: str) -> Mapping[str, Any]:
 
 def _freeze_plain(item: Any, *, path: str = "$") -> Any:
     if isinstance(item, np.generic):
-        check_storage_dtype(item.dtype, path=path)
-        item = item.item()
+        item = plain_scalar(item, path=path)
     if item is None or isinstance(item, (bool, int, str)):
         return item
     if isinstance(item, float):

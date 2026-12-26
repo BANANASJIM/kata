@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import packing
-from kata.core.algorithm import register
+from kata.core.algorithm import points_from, register
 from kata.core.value import Geometry
 from kata.kernels import native, strands
 from kata.kernels.mesh import mirror as mesh_mirror
@@ -496,7 +496,7 @@ def _pack_curves(curves: Geometry) -> dict[str, Any]:
     return packing.from_geometry(curves)
 
 
-@register(id="hair_cards", live=("guides", "body", "cover"))
+@register(id="hair_cards", live=("guides", "body", "cover"), point_sources=points_from("guides"))
 def hair_cards(  # noqa: PLR0913
     guides: Geometry,
     *,
@@ -621,7 +621,7 @@ def hair_cards(  # noqa: PLR0913
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 
-@register(id="hair_canopy", live=("guides", "body", "cover"))
+@register(id="hair_canopy", live=("guides", "body", "cover"), point_sources=points_from("guides"))
 def hair_canopy(  # noqa: PLR0913
     guides: Geometry,
     *,
