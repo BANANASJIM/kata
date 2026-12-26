@@ -5,6 +5,7 @@ import math
 import operator
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from functools import partial
 from typing import Any, Literal, NamedTuple, Required, SupportsIndex, TypedDict, cast
 
 import numpy as np
@@ -20,9 +21,12 @@ from kata.kernels.mesh import mirror as mesh_mirror
 # Width of a drawn curve, in lengths of it or in edges of the cage it shapes, and how many colours tell curves apart.
 _DRAWN_WIDTH = 0.008
 _FITTED_WIDTH = 0.12
-# Where the colours of a fit are full: edges of the cage from any curve, and tolerances from its own. A curve that is
-# met still differs from the surface.
+# Where the colours of a fit are full: edges of the cage from any curve, edges off the target, and tolerances from its
+# own curve. A curve that is met still differs from the surface.
 _LOOSE_EDGES = 6
+_OFF_EDGES = 0.2
+# Part of its own reach across x = 0 within which a point of a line or curve counts as in the middle.
+_ON_MIDDLE = 1e-3
 _MISSED = 2.0
 _MET = 0.15
 _DRAWN_GROUPS = 1 << 16
@@ -46,9 +50,12 @@ def curve_fit(
     Give one name for all `controls` to get as few as keep the curve within `tolerance_m` (0.00015) of the points and
     of a smooth line through them, closer together where it turns: "a" gives "a.0", "a.1", ... Where 50 are too few,
     `warnings` says so. A list of names gives that many, evenly spaced, and looks at the points only.
-    Supply two endpoint tangents for open curves. The result includes the curve, observation
-    parameters t, RMS and maximum errors in metres, and the worst observation index.
-    To draw a line on a surface from a few points, use `curve_trace`.
+    An open curve passes its `controls`, but a closed one stays inside them, so a ring written as its controls comes out
+    smaller. Fit places here, or give them to `subd_fit` as `points`.
+    `tangents` are the directions in which an open curve leaves its first point and arrives at its last, of any length.
+    The result includes the curve, observation parameters t, RMS and maximum errors in metres, and the worst observation
+    index.
+    To draw a line on a surface from a few points, use `curve_trace`; to read one off a cage, `subd_curves`.
 
     >>> fit = curve_fit([[0,0,0], [1,0,0]], ["a", "b"])
     >>> fit["max_m"] < 1e-8
@@ -376,12 +383,36 @@ def _controls(cage: Geometry) -> dict[str, Any]:
     return packing.from_geometry(cage.replace(corner={name: None for name in cage.corner if name != "point"}))
 
 
-def _polyline(points: Sequence[Sequence[float]], *, closed: bool = False) -> dict[str, Any]:
+def _polyline(points: Sequence[Sequence[float]], *, closed: bool) -> dict[str, Any]:
     controls = {str(i): point for i, point in enumerate(points)}
     return {"order": list(controls), "controls": controls, "closed": closed, "linear": True}
 
 
-def _start_line(name: str, spec: Mapping[str, Any], cage: Geometry) -> tuple[list[int] | None, dict[str, Any]]:
+def _one_side(cage: Geometry, chain: list[int]) -> list[int]:
+    """The part of a line across the middle of a mirrored cage that lies on the side of positive x."""
+    across = cage.point["position"][chain, 0]
+    middle = float(np.abs(across).max()) * _ON_MIDDLE
+    if across.min() >= -middle or across.max() <= middle:
+        return chain
+    if chain[0] == chain[-1]:
+        # Begin a loop where it is on the other side, so that the part kept is in one piece.
+        first = int(np.argmin(across))
+        chain = [*chain[first:-1], *chain[: first + 1]]
+    return [row for row in chain if cage.point["position"][row, 0] >= -middle]
+
+
+def _on_one_side(curve: Mapping[str, Any]) -> bool:
+    """Whether an open curve lies on the side of positive x."""
+    order, controls = curve.get("order") or [None], curve["controls"]
+    if curve.get("closed") or controls.get(order[0]) == controls.get(order[-1]):
+        return False
+    across = [x for x, _, _ in controls.values()]
+    return bool(min(across) >= -_ON_MIDDLE * max(map(abs, across)))
+
+
+def _start_line(
+    name: str, spec: Mapping[str, Any], cage: Geometry, half: Callable[[list[int]], list[int]]
+) -> tuple[list[int] | None, dict[str, Any]]:
     """The line on the cage that goes to a curve: the IDs of a chain of its points, or a curve drawn on it."""
     given = spec.get("start")
     label = f"curves[{name!r}]['start']"
@@ -396,12 +427,16 @@ def _start_line(name: str, spec: Mapping[str, Any], cage: Geometry) -> tuple[lis
     if given is not None and not isinstance(given, str):
         return list(given), {}
     chain, closed = selection.region_edge_chain(cage, given or name, label=label)
-    return [int(cage.point["id"][row]) for row in ([*chain, chain[0]] if closed else chain)], {}
+    return [int(cage.point["id"][row]) for row in half([*chain, chain[0]] if closed else chain)], {}
 
 
 def _goal_curve(spec: Mapping[str, Any], target: Geometry | None, label: str) -> Mapping[str, Any]:
     if "points" in spec:
-        return _polyline(spec["points"])
+        try:
+            return native.curve_through(spec["points"])
+        except ValueError as exc:
+            message = f"{label}['points']: {exc}"
+            raise ValueError(message) from exc
     if "curve" in spec:
         curve: Mapping[str, Any] = spec["curve"]
         if "controls" not in curve:
@@ -417,8 +452,14 @@ def _goal_curve(spec: Mapping[str, Any], target: Geometry | None, label: str) ->
     return _polyline(points.tolist(), closed=closed)
 
 
-def _resolve_curve_constraint(
-    name: str, spec: Any, cage: Geometry, target: Geometry | None, rows: Callable[[Iterable[int]], list[int]]
+def _resolve_curve_constraint(  # noqa: PLR0913
+    name: str,
+    spec: Any,
+    cage: Geometry,
+    target: Geometry | None,
+    rows: Callable[[Iterable[int]], list[int]],
+    *,
+    mirror: bool,
 ) -> dict[str, Any]:
     label = f"curves[{name!r}]"
     if not isinstance(spec, Mapping):
@@ -433,7 +474,9 @@ def _resolve_curve_constraint(
         message = f"{label} needs exactly one of 'curve', 'points' or 'target_region', got {sorted(spec)}"
         raise ValueError(message)
     resolved = {key: value for key, value in spec.items() if key not in {*sources, "start", "at"}}
-    ids, line = _start_line(name, spec, cage)
+    resolved["curve"] = curve = _goal_curve(spec, target, label)
+    half = partial(_one_side, cage) if mirror and _on_one_side(curve) else list
+    ids, line = _start_line(name, spec, cage, half)
     resolved |= line
     if ids is not None:
         resolved["chain"] = rows(ids)
@@ -441,17 +484,18 @@ def _resolve_curve_constraint(
         resolved["at"] = dict(zip(map(str, spec["at"]), rows(spec["at"].values()), strict=True))
     if "normals" in spec:
         resolved["normals"] = {str(control): normal for control, normal in spec["normals"].items()}
-    resolved["curve"] = _goal_curve(spec, target, label)
     return resolved
 
 
 def _curve_constraints(
-    curves: Any, cage: Geometry, target: Geometry | None, rows: Callable[[Iterable[int]], list[int]]
+    curves: Any, cage: Geometry, target: Geometry | None, rows: Callable[[Iterable[int]], list[int]], *, mirror: bool
 ) -> dict[str, Any]:
     if not isinstance(curves, Mapping):
         message = f"curves must map a name to each curve, got {type(curves).__name__}"
         raise TypeError(message)
-    return {name: _resolve_curve_constraint(name, spec, cage, target, rows) for name, spec in curves.items()}
+    return {
+        name: _resolve_curve_constraint(name, spec, cage, target, rows, mirror=mirror) for name, spec in curves.items()
+    }
 
 
 def _constraint_rows(
@@ -459,7 +503,7 @@ def _constraint_rows(
     settings: Mapping[str, Any] | None,
     target: Geometry | None = None,
 ) -> dict[str, Any]:
-    result = dict(settings or {})
+    result = {key: value for key, value in (settings or {}).items() if key != "keep_morphs"}
     if result.keys().isdisjoint(("fixed", "vertices", "keep", "slides", "curves")):
         return result
     by_id = packing.rows_by_id(cage.point["id"])
@@ -482,7 +526,7 @@ def _constraint_rows(
     if "slides" in result:
         result["slides"] = [constraint(slide) for slide in result["slides"]]
     if "curves" in result:
-        result["curves"] = _curve_constraints(result["curves"], cage, target, rows)
+        result["curves"] = _curve_constraints(result["curves"], cage, target, rows, mirror=bool(result.get("mirror")))
     return result
 
 
@@ -551,6 +595,7 @@ class SubdFitSettings(TypedDict, total=False):
     tolerance_m: float
     feature_m: float
     details: bool
+    keep_morphs: bool
     separate: Mapping[str, Any]
     coverage: Mapping[str, Any]
 
@@ -572,6 +617,9 @@ def subd_fit(
     """Pull a cage by named curves, a target surface or both, so that its subdivision surface follows them smoothly.
 
     Start from a cage that already looks right: the result keeps its shape between the curves, wrinkles included.
+    With a reference to follow, draw the lines that matter, such as eyes, lips and the profile, give the reference as
+    `target` to lay the rest on it, and take the lines this finds with `subd_curves`. The step in a recipe then needs
+    the curves alone.
 
         settings = {"curves": {"jaw": {"curve": jaw}, "neck": {"curve": neck, "fold": True}}, "mirror": True}
         head, report = subd_fit(start, settings=settings)
@@ -579,10 +627,13 @@ def subd_fit(
         kata.render(fit["drawing"], [30, 0], look=fit["look"]).save("fit.png")
 
     Read `report["warnings"]` first: what is wrong, where, and what to do. Then look at the picture, because a small
-    miss does not prove a curve right: the surface bends towards a wrong one.
+    miss does not prove a curve right: the surface bends towards a wrong one. Dents come from curves drawn one by one
+    that disagree a little, and from a smooth curve for a line that turns a corner, as at a pole; curves read with
+    `subd_curves` have neither.
 
-    `settings["curves"]` maps a name to one goal, which is a `curve` (as from `curve_trace` or `curve_fit`), `points`
-    (a polyline whose controls are "0", "1", ...) or a `target_region` (a named line of `target.edge`), and to:
+    `settings["curves"]` maps a name to one goal, which is a `curve` (as from `curve_trace`, `curve_fit` or
+    `subd_curves`), `points` (places that a smooth line passes, called "0", "1", ...; repeat the first at the end to
+    close it) or a `target_region` (a named line of `target.edge`), and to:
 
     - `start`: the line of the cage that goes there: a name in `edge["region/<name>"]`, stable IDs of a chain of points
       as from `topology.trace_loop`, or a curve drawn on the start with `curve_trace`. Leave it out where the line has
@@ -596,10 +647,20 @@ def subd_fit(
       which otherwise have 0.0005.
     - `normals`: surface normals by control name, within `normal_tolerance_deg` (5).
 
-    Where curves cover most of the start and there is no target, the start is first scaled, turned and moved to them as
-    a whole; `size` sets the factor. `mirror` is for a cage that is the same on both sides of x = 0: give one side and
-    the midline. To change a line of a finished cage, add a step with that curve and `reach_m`: points further from it
-    over the surface stay. `fixed` and `slides` hold others by ID.
+    A `target` may be only a part, as a face without a skull, or lie close to another, as fingers do. Each place goes to
+    the nearest one that faces the same way, unless that belongs to another part of the cage. What has none, counted as
+    `beside` in `regions`, keeps the shape of the start and moves with the rest. Over the last edges before a large part
+    like that the target lets go. If it goes another way there than the start, as a neck that flares under the hair, a
+    soft ridge is left: the report says where, and cutting the target back removes it. Curves on such a part do the same
+    where they do not agree with the target. `settings["regions"]` pairs named faces of both, "unmarked" stands for the
+    faces without a region, and `weight` 0 frees them.
+
+    Where curves cover most of the start, it is first scaled, turned and moved to them as a whole; `size` sets the
+    factor. `mirror` is for a cage that is the same on both sides of x = 0: give one side and the midline.
+    To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further from it over the
+    surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it and its neighbors.
+    `fixed` and `slides` hold others by ID. The `morph/*` shapes of the cage follow, in the size of the new one, unless
+    `keep_morphs`.
 
     | report | |
     | --- | --- |
@@ -607,17 +668,19 @@ def subd_fit(
     | `whole` | `size`, `turn_deg` and `shift_m` of the start before the pull, or why it was `kept` |
     | `conflicts` | where two curves cross without meeting |
     | `loose` | places off the curves: `far_m` from them and `moved_m` by the pull, to choose `reach_m` by |
-    | `folded_face_ids` | cage faces where the surface turns back onto or passes through itself |
-    | `regions` | distance to the target |
+    | `waves` | up to three dents and bumps the start does not have; ears and lips that only differ are some, too |
+    | `crossings` | parts of the surface that pass through each other, and whether they do `on_start` |
+    | `folded_face_ids` | cage faces where the surface turns back onto itself |
+    | `regions`, `off`, `turned` | distance to the target, and the places that lie or face the furthest from it |
 
-    `details` adds the state before, `strain` (cage edges that got the most shorter and longer), `corners` (curves that
-    make a V with their mirror image) and the steps of the pull.
+    `morphs` has the `crossings` of each shape that followed, where it has none on the start. With `mirror`
+    only one side is reported. For a look at the faces of `crossings` or `folded_face_ids` give them to `mesh.locate`.
+    `details` adds more numbers to `curves` and `regions`, the state before, `strain` (cage edges that got the most
+    shorter and longer), `corners` (curves that make a V with their mirror image) and the steps of the pull.
 
     In `stages`, `bend` and `stretch` smooth the move, while `fair` and `hinge` smooth the shape itself and wear its
-    features down. With a target, `regions` pairs named faces, and "unmarked" stands for the faces without a region;
-    `weight` 0 frees them. Only folds are checked for faces that pass through each other: call
-    `mesh.intersecting_faces` where that matters.
-    See also: `curve_trace`, `topology.trace_loop`, `topology.crease`, `subd_fair`, `subd_measure`.
+    features down.
+    See also: `subd_curves`, `curve_trace`, `topology.trace_loop`, `topology.crease`, `subd_fair`, `subd_measure`.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[x, y, 0] for x in range(5)] for y in range(5)])
@@ -628,10 +691,37 @@ def subd_fit(
     >>> float(bent.point["position"][12, 2]) > 0.9, report["curves"]["arch"]["max_m"] < 0.06
     (True, True)
     """
-    mesh, report = native.subd_fit(
-        _controls(cage), None if target is None else packing.surface(target), _constraint_rows(cage, settings, target)
+    rows = _constraint_rows(cage, settings, target)
+    goal = None if target is None else packing.surface(target)
+    mesh, report = native.subd_fit(_controls(cage), goal, rows)
+    pulled = _moved(cage, mesh)
+    names = [key for key in cage.point if key.startswith(packing.MORPH)]
+    if not names or (settings or {}).get("keep_morphs"):
+        return pulled, report
+    deltas = [cage.point[key] for key in names]
+    carried, _ = native.transfer_morphs(
+        cage.point["position"], pulled.point["position"], packing.triangles(cage).astype(np.uint32), deltas
     )
-    return _moved(cage, mesh), report
+    pulled = pulled.replace(point=dict(zip(names, carried, strict=True)))
+    shapes = [key.removeprefix(packing.MORPH) for key in names]
+    torn = native.subd_shapes(
+        _controls(cage), _controls(pulled), list(zip(deltas, carried, strict=True)), report["level"]
+    )
+    report["morphs"] = {name: {"crossings": found} for name, found in zip(shapes, torn, strict=True)}
+    if words := [_torn(name, found) for name, found in zip(shapes, torn, strict=True) if found]:
+        report.setdefault("warnings", []).append(
+            f"shapes of the cage followed the pull, and some pass through themselves where they do not on the start: "
+            f"{', '.join(words)}; look at them, and give such a shape curves of its own"
+        )
+    return pulled, report
+
+
+def _torn(name: str, crossings: Sequence[Mapping[str, Any]]) -> str:
+    """A shape with the parts that came to pass through each other in it, and where."""
+    first = crossings[0]
+    place = ", ".join(f"{1000 * v:.0f}" for v in first["at_m"])
+    more = " and others" if len(crossings) > 1 else ""
+    return f"{name} ({' through '.join(first['between'])}{more}, near ({place}) mm)"
 
 
 def _fit_ribbon(line: Mapping[str, Any], width: float, flip: NDArray[Any]) -> Geometry:
@@ -654,24 +744,61 @@ def _fit_ribbon(line: Mapping[str, Any], width: float, flip: NDArray[Any]) -> Ge
     )
 
 
-def _fit_drawing(cage: Geometry, found: Mapping[str, Any], *, mirror: bool) -> dict[str, Geometry]:
-    """The surface and its curves, coloured by what holds them."""
+def _free(cage: Geometry, found: Mapping[str, Any]) -> tuple[Geometry, NDArray[np.float32]]:
+    """The surface, with how far each place of it is from what decides where it is: 1 is far."""
     view, info = subd_evaluate(cage, derivatives=True)
     spread, order = info["jacobian"], packing.rows_by_id(cage.point["id"])
     reach = (found["reach_m"][order[pid][-1]] for pid in info["controls"])
     far = np.array([np.inf if way is None else way for way in reach])
     loose = np.minimum(far / (found["edge_m"] * _LOOSE_EDGES), 1)[spread["indices"]] * spread["weights"]
-    free = np.add.reduceat(loose, spread["offsets"][:-1]).astype(np.float32)
-    drawing = {"surface": view.replace(point={"fit": -free})}
+    return view, np.add.reduceat(loose, spread["offsets"][:-1]).astype(np.float32)
+
+
+def _faces(view: Geometry, chosen: NDArray[np.bool_]) -> Geometry:
+    """Some of the quads of a surface with their points, to draw them."""
+    corners = view.corner["point"].reshape(-1, 4)[chosen]
+    used, corners = np.unique(corners, return_inverse=True)
+    points = view.point["position"][used]
+    part: Geometry = Geometry.polygons(points, corners.ravel().tolist(), 4)
+    return part.replace(point={key: view.point[key][used] for key in ("fit", "turn") if key in view.point})
+
+
+def _fit_drawing(
+    cage: Geometry, found: Mapping[str, Any], *, mirror: bool
+) -> tuple[dict[str, Geometry], dict[str, Any]]:
+    """The surface and its curves, and the look to draw them with.
+
+    Beside a target the surface has the colour of its distance and the curves are plain, or two scales would mix.
+    """
     width = found["edge_m"] * _FITTED_WIDTH
+    look = {"shader": "attribute", "attribute": "fit", "colormap": "diverging", "range": [-1.0, 1.0]}
+    compared = "against" in found
+    if compared:
+        view = subd_evaluate(cage, level=found["level"])[0]
+        place = np.array([[np.nan] * 2 if one is None else one for one in found["against"]], dtype=np.float32)
+        most = found["edge_m"] * _OFF_EDGES
+        look["range"] = [-most, most]
+        # A part without the attribute is drawn gray.
+        known = np.isfinite(place[view.corner["point"].reshape(-1, 4), 0]).all(axis=1)
+        drawing = {"beside": _faces(view, ~known)} if not known.all() else {}
+        if known.any():
+            drawing["surface"] = _faces(view.replace(point={"fit": place[:, 0], "turn": place[:, 1]}), known)
+    else:
+        view, free = _free(cage, found)
+        drawing = {"surface": view.replace(point={"fit": -free})}
     same, flip = np.array([[1, 1, 1], [-1, 1, 1]], dtype=np.float32)
     for name, line in found["lines"].items():
-        drawing[name] = _fit_ribbon(line, width, same)
+        ribbon = _fit_ribbon(line, width, same)
         across = np.array(line["points"])[:, 0]
         one_sided = min(across.max(), -across.min()) < width < np.abs(across).max()
+        both = {name: ribbon}
         if mirror and one_sided and _mirrored_name(name) not in found["lines"]:
-            drawing[_mirrored_name(name)] = _fit_ribbon(line, width, flip)
-    return drawing
+            both[_mirrored_name(name)] = _fit_ribbon(line, width, flip)
+        for key, geometry in both.items():
+            none = np.zeros(len(geometry.point["id"]), dtype=np.float32)
+            plain = {"fit": none, "turn": none} if compared else {}
+            drawing[key] = geometry.replace(point=plain)
+    return drawing, look
 
 
 @query(id="subd_measure")
@@ -688,9 +815,15 @@ def subd_measure(
     Give the cage that went into `subd_fit` as `start`, so that each curve is compared with the line that was pulled to
     it. Without it the curves look for their lines on `cage` as it is.
 
-    With curves the result also has `drawing`, a mapping for `kata.render`, and the `look` for it. The surface goes from
-    white, where curves or a target decide, to blue, where only the start does. Each curve goes from pale red, met, to
-    dark red, twice its tolerance away.
+    The target is only compared with: give the reference here after a pull by curves alone, to see where a line is still
+    missing. `off` has the places furthest from it, and `turned` those that face another way: a highlight runs wrong
+    there however near the surface is. To see that draw `look={**fit["look"], "attribute": "turn", "range": [-12, 12]}`.
+
+    `crossings` are as in `subd_fit`. `drawing` is a mapping for `kata.render`, with the `look` for it. With a target
+    the surface is red outside it and blue inside, in metres, white where both agree, and gray where the target has
+    nothing for it, which is the part `beside`; the curves are plain white. Without one it goes from white, where curves
+    decide, to blue, where only the start does, and each curve from pale red, met, to dark red, twice its tolerance
+    away.
     Each curve is a part of its own, so `Picture.pick(x, y)["slot"]` names the one under a pixel.
     To see whether a dent or wave comes from the start, render the start and the result with one `look`, such as
     `{"shader": "matcap"}`, side by side with `kata.compare_images`.
@@ -708,11 +841,84 @@ def subd_measure(
         level,
         _constraint_rows(cage if start is None else start, settings, target),
     )
-    found = {key: report.pop(key) for key in ("lines", "reach_m", "edge_m")}
-    if report["curves"]:
-        report["drawing"] = _fit_drawing(cage, found, mirror=bool((settings or {}).get("mirror")))
-        report["look"] = {"shader": "attribute", "attribute": "fit", "colormap": "diverging", "range": [-1.0, 1.0]}
+    found = {key: report.pop(key) for key in ("lines", "reach_m", "edge_m", "against") if key in report}
+    report["drawing"], report["look"] = _fit_drawing(
+        cage, found | {"level": level}, mirror=bool((settings or {}).get("mirror"))
+    )
     return report
+
+
+def _lines(cage: Geometry, lines: Sequence[str] | None, given: Mapping[str, Any]) -> dict[str, list[int]]:
+    """Chains of rows for the named lines, the closed ones with their first row twice."""
+    known = selection.region_names(cage.edge)
+    found = {}
+    for name in known if lines is None else lines:
+        if name in given:
+            continue
+        try:
+            chain, closed = selection.region_edge_chain(cage, name, label="lines")
+        except ValueError:
+            # A name for some edges that are no line, as those of a crease.
+            if lines is None:
+                continue
+            raise
+        found[name] = [*chain, chain[0]] if closed else chain
+    return found
+
+
+@query(id="subd_curves")
+def subd_curves(
+    cage: Geometry,
+    lines: Sequence[str] | None = None,
+    *,
+    start: Geometry | None = None,
+    settings: SubdFitSettings | Mapping[str, Any] | None = None,
+    tolerance_m: float | None = None,
+) -> dict[str, Any]:
+    """Read the lines of a cage as curves, with those a pull of `start` needs to give the same surface again.
+
+    This takes a reference out of a recipe. Draw the lines that matter, let `subd_fit` lay the rest on the reference,
+    and keep what it found as curves:
+
+        settings = {"curves": drawn, "mirror": True}
+        laid, _ = subd_fit(start, reference, settings=settings)
+        settings["curves"] = subd_curves(laid, start=start, settings=settings)["curves"]
+        character = character.apply(subd_fit, "head", cage=start, settings=settings)
+
+    With `start` the result has the curves of `settings` as they are and adds lines where the pull by the ones so far
+    misses `cage` the most, until its points stay within `tolerance_m`, a twentieth of the cage edges there unless
+    given. `added` names them. A line without a name is called by its region and first edge, as in "cheek.L/116-117",
+    and says its `start`. `tolerance_m` is the middle one used. `max_m`, `at_m` and the curve `nearest` say what is left
+    and where: much more than `tolerance_m` means that a given curve says something else than `cage` there.
+    Read once, when the cage is right: these lines hold each other in place, so change one later in a step of its own,
+    `subd_fit(head, settings={"curves": {name: changed}, "reach_m": 0.02})`.
+
+    Without `start` it reads `lines`, names in `edge["region/<name>"]`, or all of them: to change one line of a finished
+    cage, or to draw a morph with the lines of the shape it starts from.
+    See also: `subd_fit`, `curve_fit`, `topology.trace_loop`.
+
+    >>> from kata.algorithms.surface import subd_cage, subd_fit
+    >>> start = subd_cage([[[x, y, 0] for x in range(5)] for y in range(5)])
+    >>> bent = start.replace(point={"position": [[x, y, 0.1 * x * x] for x, y, _ in start.point["position"]]})
+    >>> found = subd_curves(bent, start=start)
+    >>> again, _ = subd_fit(start, settings={"curves": found["curves"]})
+    >>> bool(abs(again.point["position"] - bent.point["position"]).max() < 0.2), found["max_m"] < 0.1
+    (True, True)
+    """
+    given = dict((settings or {}).get("curves", {}))
+    named = _lines(cage, lines, given)
+    first = cage if start is None else start
+    found = native.subd_curves(
+        _controls(cage),
+        named,
+        None if start is None else _controls(start),
+        None if start is None else _constraint_rows(start, settings),
+        tolerance_m,
+    )
+    for name, spec in found["curves"].items():
+        if name in named and f"{selection.REGION_PREFIX}{name}" in first.edge:
+            del spec["start"]
+    return found | {"curves": given | found["curves"], "added": list(found["curves"])}
 
 
 @register(id="subd_fair")

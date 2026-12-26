@@ -56,6 +56,21 @@ pub(super) struct Spec {
     normal_tolerance_deg: Option<f64>,
 }
 
+impl Spec {
+    pub(super) const fn on(chain: Vec<usize>, curve: Curve, tolerance_m: f64) -> Self {
+        Self {
+            curve,
+            chain: Some(chain),
+            drawn: None,
+            fold: false,
+            at: BTreeMap::new(),
+            normals: BTreeMap::new(),
+            tolerance_m: Some(tolerance_m),
+            normal_tolerance_deg: None,
+        }
+    }
+}
+
 /// Where a curve sits on the start.
 pub(super) enum Start<'a> {
     /// Controls of the cage.
@@ -567,6 +582,16 @@ impl<'a> Line<'a> {
         let away = |i: usize| (i as f64 / self.path.spans() as f64 - t).abs();
         let nearest = (0..=self.path.spans()).min_by(|&a, &b| away(a).total_cmp(&away(b)));
         &order[nearest.expect("a curve has spans") % order.len()]
+    }
+
+    /// The controls that were given, with their stations. Those of a line through points have more between them, which are
+    /// called by a fraction.
+    pub(super) fn given(&self) -> Vec<(&str, f64)> {
+        let whole = |name: &str| name.parse::<f64>().is_err() || name.parse::<usize>().is_ok();
+        let spans = self.path.spans() as f64;
+        let stations = self.spec.curve.order.iter().enumerate();
+        let stations = stations.map(|(i, name)| (name.as_str(), self.fraction(i as f64 / spans)));
+        stations.filter(|k| whole(k.0)).collect()
     }
 
     /// Sites for a chain of cage edges, at its `samples` on the refined surface.

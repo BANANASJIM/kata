@@ -1,0 +1,347 @@
+//! How the surface lies against the target, and what keeps it from there.
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::DVec3;
+use serde_json::{Value, json};
+
+use super::report::{Bends, FAR, Look, PLACES, about, list};
+use super::{AROUND, Goal, Grid, Hit, PARTNER, SETTLED_M, TOLERANCE, apply, float, lines::Line};
+
+/// Degrees that the surface bends more than the start, from one edge of the cage to the next, for a ridge.
+const RIDGE_DEG: f64 = 10.;
+/// Part of the surface that has to be left out because the target faces the other way for a word about it.
+const BACKWARDS: f64 = 0.1;
+/// Places along each curve that are compared with the target.
+const STATIONS: usize = 16;
+/// Cosine of the angle to the normal of the target up to which a place lies over it.
+const ASLANT: f64 = std::f64::consts::FRAC_1_SQRT_2;
+/// Edges of the cage between most curves and the target beyond which they do not belong together.
+const STRANGE: f64 = 0.2;
+/// Times what a curve may stay off that the surface may stay off the target, and the part of it beyond that for a word.
+const LATE: f64 = 1.;
+const MUCH_OF_IT: f64 = 0.1;
+
+/// The surface against the target, for each probe of a grid.
+pub(super) struct Against {
+    pub(super) hits: Vec<Option<Hit>>,
+    pub(super) places: Vec<DVec3>,
+    normals: Vec<DVec3>,
+    /// Part of the surface that would have a place on the target if that faced the other way.
+    backwards: f64,
+}
+
+/// A place of the surface with one on the target.
+struct Place<'a> {
+    probe: usize,
+    region: &'a str,
+    at: DVec3,
+    /// Distance outside the target, or inside with a minus.
+    off: f64,
+    /// Angle between the two surfaces.
+    deg: f64,
+    /// Distance that a curve may stay off there.
+    allowed: f64,
+    /// Area of the cage face, which says how much of the picture it is.
+    area: f64,
+}
+
+impl Goal<'_> {
+    pub(super) fn against(&self, grid: &Grid, x: &[DVec3]) -> Result<Against, String> {
+        let places = grid.surface.positions(x);
+        let normals = grid.surface.normals(&places);
+        let nearest = self.closest(grid, &places);
+        let own = Self::own(grid, &places)?;
+        let mut lost = 0.;
+        let mut all = 0.;
+        let backward: Vec<_> = grid
+            .probes
+            .iter()
+            .zip(&nearest)
+            .map(|(probe, hit)| {
+                let gap = places[probe.sample].distance(hit.point);
+                let back = f64::from(own.closest(float(hit.point)).distance);
+                normals[probe.sample].dot(hit.normal) < 0.
+                    && back >= PARTNER * gap
+                    && gap < AROUND * self.edges_near(probe)
+            })
+            .collect();
+        let hits = self.matched(grid, &places, nearest)?;
+        for ((probe, hit), backward) in grid.probes.iter().zip(&hits).zip(backward) {
+            // Only what has some place there counts.
+            if hit.is_some() || backward {
+                all += probe.weight;
+            }
+            if hit.is_none() && backward {
+                lost += probe.weight;
+            }
+        }
+        Ok(Against {
+            hits,
+            places,
+            normals,
+            backwards: lost / all.max(f64::MIN_POSITIVE),
+        })
+    }
+
+    /// Refuse a target whose faces look inwards: its far side would pull instead.
+    pub(super) fn facing(&self, grid: &Grid, x: &[DVec3]) -> Result<(), String> {
+        let backwards = self.against(grid, x)?.backwards;
+        if backwards < 0.5 {
+            return Ok(());
+        }
+        Err(format!(
+            "the faces of the target look the other way than those of the cage beside {:.0} % of it; turn them over with mesh.flip_faces",
+            backwards * 100.
+        ))
+    }
+
+    fn placed<'s>(&'s self, look: &'s Look) -> Result<Vec<Place<'s>>, String> {
+        let against = look.against(self)?;
+        let area = |polygon: usize| {
+            let p = |k: usize| look.x[self.cage.faces[polygon][k]];
+            let last = self.cage.faces[polygon].len() - 1;
+            (p(2) - p(0)).cross(p(last) - p(1)).length() / 2.
+        };
+        let pairs = look.grid.probes.iter().enumerate().zip(&against.hits);
+        let found = pairs
+            .filter(|((_, probe), _)| probe.weight > 0.)
+            .filter_map(|((i, probe), hit)| {
+                let (at, hit) = (against.places[probe.sample], hit.as_ref()?);
+                let gap = at - hit.point;
+                Some(Place {
+                    probe: i,
+                    region: &self.patches[probe.patch].name,
+                    at,
+                    off: gap.length().copysign(gap.dot(hit.normal)),
+                    deg: against.normals[probe.sample].angle_between(hit.normal).to_degrees(),
+                    allowed: TOLERANCE * self.edges_near(probe),
+                    area: area(probe.polygon),
+                })
+            });
+        Ok(found.collect())
+    }
+
+    /// For each sample of the surface how far it is outside the target, or inside with a minus, and by how many degrees it
+    /// faces another way. None where the target has nothing for it.
+    pub(super) fn offs(&self, look: &Look) -> Result<Value, String> {
+        let mut out = vec![None; look.grid.surface.rows.len()];
+        for place in self.placed(look)? {
+            out[look.grid.probes[place.probe].sample] = Some([place.off, place.deg]);
+        }
+        Ok(json!(out))
+    }
+
+    /// Distances by region, and the places that lie or face the furthest from the target.
+    pub(super) fn compared(&self, look: &Look) -> Result<Value, String> {
+        let details = self.settings.details;
+        let against = look.against(self)?;
+        let places = self.placed(look)?;
+        let mut regions = BTreeMap::<usize, (Vec<&Place>, usize)>::new();
+        for (probe, hit) in look.grid.probes.iter().zip(&against.hits) {
+            regions.entry(probe.patch).or_default().1 += usize::from(hit.is_none());
+        }
+        for place in &places {
+            regions
+                .entry(look.grid.probes[place.probe].patch)
+                .or_default()
+                .0
+                .push(place);
+        }
+        let mut out = json!({"regions":{}});
+        for (patch, (mut places, beside)) in regions {
+            let patch = &self.patches[patch];
+            // The other side of a mirrored cage says the same.
+            if !details && self.twins.is_some() && places.iter().all(|place| !self.counts(place.at)) {
+                continue;
+            }
+            let mut stats = json!({"tolerance_m":patch.tolerance});
+            places.sort_by(|a, b| a.off.abs().total_cmp(&b.off.abs()));
+            if let Some(worst) = places.last() {
+                let count = places.len();
+                let far = |place: &&&Place| place.off.abs() > patch.tolerance;
+                stats["over"] = json!(places.iter().filter(far).count());
+                stats["mean_m"] = json!(places.iter().map(|place| place.off.abs()).sum::<f64>() / count as f64);
+                stats["max_m"] = json!(worst.off.abs());
+                if details {
+                    let probe = &look.grid.probes[worst.probe];
+                    let hit = against.hits[worst.probe].as_ref().expect("a place has one");
+                    stats["count"] = json!(count);
+                    stats["p95_m"] = json!(places[(95 * count).div_ceil(100) - 1].off.abs());
+                    stats["worst"] = self.worst(&look.grid.surface.rows[probe.sample], worst.at, hit.point);
+                    stats["worst"]["face_id"] = json!(self.cage.face_ids[probe.polygon]);
+                    stats["worst"]["target_triangle"] = json!(hit.index);
+                }
+            }
+            if beside > 0 {
+                stats["beside"] = json!(beside);
+            }
+            out["regions"][&patch.name] = stats;
+        }
+        out["off"] = self.furthest(look, &places, "off_m", |place| place.off, |place| place.off.abs());
+        // An angle on a tiny face, as in the fold of an ear, is no highlight that anyone sees.
+        let seen = |place: &Place| place.deg * place.area.sqrt();
+        out["turned"] = self.furthest(look, &places, "deg", |place| place.deg, seen);
+        Ok(out)
+    }
+
+    /// The first places by `rank`, each with its region and the curve nearest to it.
+    fn furthest(
+        &self,
+        look: &Look,
+        places: &[Place],
+        name: &str,
+        value: impl Fn(&Place) -> f64,
+        rank: impl Fn(&Place) -> f64,
+    ) -> Value {
+        let mut order: Vec<_> = places.iter().filter(|place| self.counts(place.at)).collect();
+        order.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
+        let mut picked = Vec::<&Place>::new();
+        for place in order {
+            let apart = |other: &&Place| other.at.distance(place.at) > FAR * self.edge * self.whole.size;
+            if picked.len() < PLACES && picked.iter().all(apart) {
+                picked.push(place);
+            }
+        }
+        let place = |place: &&Place| {
+            let mut out =
+                json!({"at_m":float(place.at),"region":place.region,"nearest":self.nearest(&look.tracks, place.at)});
+            out[name] = json!(value(place));
+            out
+        };
+        picked.iter().map(place).collect()
+    }
+
+    /// Whether the curves and the target say different things: most of the curves lie far from it.
+    pub(super) fn strangers(&self) -> Option<String> {
+        let target = self.targets.first()?;
+        let edge = self.edge * self.whole.size;
+        // Where the target ends its nearest place lies aside, and a curve there is none of its business.
+        let over = |p: DVec3| {
+            let hit = Hit::of(&target.oriented(float(p)));
+            let gap = p - hit.point;
+            let far = gap.length();
+            (far <= SETTLED_M || gap.dot(hit.normal).abs() >= ASLANT * far).then_some(far)
+        };
+        let gap = |line: &Line| {
+            let places = (0..STATIONS).map(|k| line.station(k as f64 / STATIONS as f64));
+            let mut gaps: Vec<_> = places.filter_map(over).collect();
+            gaps.sort_by(f64::total_cmp);
+            (gaps.len() > STATIONS / 2).then(|| gaps[gaps.len() / 2])
+        };
+        let mut gaps: Vec<_> = self.lines.iter().filter_map(gap).collect();
+        gaps.sort_by(f64::total_cmp);
+        let middle = *gaps.get(gaps.len() / 2)?;
+        (middle > STRANGE * edge).then(|| {
+            format!(
+                "half of the curves beside the target lie {} or more off it, so the surface follows neither: one of the two has another size, unit or place, or looks the other way",
+                about(middle)
+            )
+        })
+    }
+
+    /// Why the surface is not where the target is, and the furthest that it stopped short of it. `held` are controls that
+    /// stopped before faces turned over.
+    pub(super) fn apart(&self, look: &Look, held: &BTreeSet<usize>) -> Result<(Vec<String>, f64), String> {
+        let (mut out, mut most) = (Vec::new(), 0.);
+        if self.targets.is_empty() {
+            return Ok((out, most));
+        }
+        let against = look.against(self)?;
+        if against.backwards > BACKWARDS {
+            out.push(format!(
+                "{:.0} % of the surface has only faces of the target beside it that look the other way, and was left out: turn those over with mesh.flip_faces",
+                against.backwards * 100.
+            ));
+        }
+        let places = self.placed(look)?;
+        let (mut all, mut late) = (0., Vec::new());
+        for place in &places {
+            let weight = look.grid.probes[place.probe].weight;
+            all += weight;
+            if place.off.abs() > LATE * place.allowed {
+                late.push((place, weight));
+            }
+        }
+        let stuck = |place: &Place| {
+            let face = &self.cage.faces[look.grid.probes[place.probe].polygon];
+            face.iter().any(|i| held.contains(i))
+        };
+        let (stopped, free): (Vec<_>, Vec<_>) = late.into_iter().partition(|(place, _)| stuck(place));
+        let mut parts = BTreeMap::<&str, &Place>::new();
+        for (place, _) in stopped.iter().filter(|(place, _)| self.counts(place.at)) {
+            let worst = parts.entry(place.region).or_insert(place);
+            if place.off.abs() > worst.off.abs() {
+                *worst = place;
+            }
+        }
+        if !parts.is_empty() {
+            let mut parts: Vec<_> = parts.into_values().collect();
+            parts.sort_by(|a, b| b.off.abs().total_cmp(&a.off.abs()));
+            most = parts[0].off.abs();
+            let word = |place: &&Place| {
+                format!(
+                    "{} {} ({})",
+                    place.region,
+                    self.whereabouts(place.at),
+                    about(place.off.abs())
+                )
+            };
+            out.push(format!(
+                "the surface stopped short of the target where its faces would have turned over: {}; draw lines there that say where the points go, or free that region with weight 0",
+                list(parts.iter().map(word).collect())
+            ));
+        }
+        let part = free.iter().map(|k| k.1).sum::<f64>() / f64::max(all, f64::MIN_POSITIVE);
+        if part > MUCH_OF_IT {
+            let worst = free
+                .iter()
+                .max_by(|a, b| a.0.off.abs().total_cmp(&b.0.off.abs()))
+                .expect("some are late");
+            let mut offs: Vec<_> = free.iter().map(|k| k.0.off.abs()).collect();
+            offs.sort_by(f64::total_cmp);
+            out.push(format!(
+                "{:.0} % of the surface that has a place on the target is not there yet, by {} in the middle and the most {} in {}: give the last stage more iterations, or draw a line there",
+                part * 100.,
+                about(offs[offs.len() / 2]),
+                self.whereabouts(worst.0.at),
+                worst.0.region
+            ));
+        }
+        Ok((out, most))
+    }
+
+    /// Ridges where the target ends: the surface follows it up to there, and it goes another way than the start does on.
+    pub(super) fn ridges(&self, look: &Look, bends: &Bends) -> Result<Option<String>, String> {
+        if self.targets.is_empty() {
+            return Ok(None);
+        }
+        let (has, large) = self.missing(look.grid, &look.against(self)?.hits);
+        let mut on = BTreeSet::new();
+        for (face, _) in self.cage.faces.iter().zip(&has).filter(|(_, has)| **has) {
+            on.extend(face.iter().copied());
+        }
+        let border = |i: usize| on.contains(&i) && large.contains(&i);
+        let mut found = BTreeMap::<&str, (f64, DVec3)>::new();
+        for (&[from, i], bend) in bends {
+            let at = apply(&look.grid.surface.rows[i], look.x);
+            // The line there runs on from one side to the other.
+            let ends = border(i) && !border(from);
+            if ends && self.counts(at) && bend.more.abs() > RIDGE_DEG && bend.more.abs() > bend.was.abs() {
+                let name = self.nearest(&look.tracks, at).unwrap_or_default();
+                let most = found.entry(name).or_insert((0., at));
+                if bend.more.abs() > most.0 {
+                    *most = (bend.more.abs(), at);
+                }
+            }
+        }
+        let mut found: Vec<_> = found.into_iter().collect();
+        found.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+        Ok((!found.is_empty()).then(|| {
+            let word = |(name, (deg, at)): &(&str, (f64, DVec3))| format!("{} beside {name} (by {deg:.0} degrees)", self.whereabouts(*at));
+            format!(
+                "the surface bends where the target ends, for that goes another way than the start does from there: {}; cut the target back to where it is right, or draw a line across",
+                list(found.iter().map(word).collect())
+            )
+        }))
+    }
+}
