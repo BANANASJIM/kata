@@ -703,6 +703,7 @@ struct RelaxContext<'a> {
     orig_pos: &'a [DVec3],
     initial_s: &'a [f64],
     canon_w: &'a [f64],
+    stiffness: Option<&'a [f32]>,
     topo: &'a PolygonTopology,
     constraints: &'a [VertexConstraint],
     curves: &'a [CurvePolyline],
@@ -886,9 +887,11 @@ impl RelaxContext<'_> {
         n_src: DVec3,
         alpha: f64,
     ) -> (DVec3, f64, bool) {
-        let w = self.canon_w[u];
         let constraint = self.constraints[u];
-        let step_scale = self.opts.step * w;
+        let step_scale = self.opts.step * self.canon_w[u];
+        // Dampen the projected step once. Feature curves advance directly in arc length.
+        let compliance = self.stiffness.map_or(1., |s| 1. - f64::from(s[u]));
+        let w = self.canon_w[u] * compliance;
         let max_base = self.base_dist[u]
             .mul_add(2.0, self.topo.mean_edge_len[u])
             .max(SEARCH_MIN_M);
@@ -902,7 +905,7 @@ impl RelaxContext<'_> {
             } => {
                 let curve = &self.feature_curves[curve_idx];
                 let (_, tangent) = curve.eval_at_s(cur_s);
-                let delta_s = delta_tan.dot(tangent) * (alpha * step_scale);
+                let delta_s = delta_tan.dot(tangent) * (alpha * step_scale * compliance);
                 let (cand, next_s) =
                     curve.advance(cur_s, delta_s, self.orig_pos[u], plane, s_range, self.opts.max_slide_m);
                 (cand, next_s, false)
@@ -1409,6 +1412,7 @@ fn solve_and_apply(
     orig_pos: &[DVec3],
     initial_s: &[f64],
     canon_w: &[f64],
+    stiffness: Option<&[f32]>,
     topo: &PolygonTopology,
     constraints: &[VertexConstraint],
     curves: &[CurvePolyline],
@@ -1424,6 +1428,7 @@ fn solve_and_apply(
         orig_pos,
         initial_s,
         canon_w,
+        stiffness,
         topo,
         constraints,
         curves,
@@ -1493,7 +1498,15 @@ pub fn relax(
     let topo = PolygonTopology::build(mesh, &twins, &orig_pos);
     let cv_before = edge_length_cv(&orig_pos, &topo.unique_edges);
     let quad_before = quad_metrics(&orig_pos, &topo.quads);
-    let canon_w = canonical_weights(&twins, weights);
+    let mut canon_w = canonical_weights(&twins, weights);
+    let stiffness = mesh.stiffness();
+    if let Some(field) = stiffness.as_deref() {
+        for (w, &s) in canon_w.iter_mut().zip(field) {
+            if s >= 1. {
+                *w = 0.;
+            }
+        }
+    }
     let (slide_map, curves) = parse_slide_constraints(slides, &lookup, &twins, &used)?;
     let features = build_feature_network(
         feature_edges,
@@ -1543,6 +1556,7 @@ pub fn relax(
         &orig_pos,
         &initial_s,
         &canon_w,
+        stiffness.as_deref(),
         &topo,
         &constraints,
         &curves,

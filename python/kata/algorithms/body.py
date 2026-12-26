@@ -36,9 +36,12 @@ def structure_align(
 
 @register(id="body_proportion")
 def body_proportion(
-    *, layout: Any, controls: Any, skeleton: Skeleton | None = None, **parts: Geometry
+    *, layout: Any, controls: Any, skeleton: Skeleton | None = None, respect_stiffness: bool = True, **parts: Geometry
 ) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:
     """Edit segment lengths, profiles and joint targets. Passing a rig reserves the output key `skeleton`.
+
+    By default, `point["stiffness"]` blends stretch and profile edits toward the rigid segment frame.
+    A value of 1 follows only segment translation and rotation. Set `respect_stiffness=False` for full deformation.
 
     >>> from kata.core.value import Geometry
     >>> bone = Geometry.polygons([[0,0,0],[0,1,0],[1,0,0]], [0,1,2])
@@ -53,6 +56,7 @@ def body_proportion(
         controls,
         {k: packing.from_geometry(v) for k, v in parts.items()},
         None if skeleton is None else packing.from_skeleton(skeleton),
+        respect_stiffness=respect_stiffness,
     )
     result: dict[str, Geometry | Skeleton] = {k: packing.to_geometry(v, parts[k].whole) for k, v in moved.items()}
     if skeleton is not None:

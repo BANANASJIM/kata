@@ -379,8 +379,19 @@ impl RbfWarp {
 pub fn warp_mesh(mesh: &Mesh, warp: &RbfWarp, carry_morphs: bool, update_rest: bool) -> (Mesh, RbfReport) {
     let mut working = mesh.clone();
     let saved_morphs = (!carry_morphs).then(|| std::mem::take(&mut working.morphs));
-    let shift = |_v: usize, p: Vec3| warp.eval_displacement(p.as_dvec3()).as_vec3();
-    let jac = |_v: usize, p: Vec3| warp.eval_jacobian(p.as_dvec3());
+    let stiffness = mesh.stiffness();
+    let compliance = |v: usize| stiffness.as_deref().map_or(1., |s| 1. - f64::from(s[v]));
+    let shift = |v: usize, p: Vec3| (warp.eval_displacement(p.as_dvec3()) * compliance(v)).as_vec3();
+    let jac = |v: usize, p: Vec3| {
+        let full = warp.eval_jacobian(p.as_dvec3());
+        if let Some(s) = &stiffness
+            && s[v] > 0.
+        {
+            DMat3::IDENTITY + (full - DMat3::IDENTITY) * compliance(v)
+        } else {
+            full
+        }
+    };
 
     let mut out = displace_mesh_with_jacobian(&working, &shift, &jac).unwrap_or(working);
     if update_rest {

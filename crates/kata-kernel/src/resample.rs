@@ -333,19 +333,36 @@ fn blend(rows: &[Vec<(u32, f32)>], values: &[f32], width: usize, carry: Carry, u
         }
         match carry {
             Carry::Linear | Carry::LinearInIsland | Carry::EdgeSplit => {
-                let summed: Vec<f32> = (0..width)
+                let total = sources.iter().map(|&(_, w)| f64::from(w)).sum::<f64>();
+                let convex = total > 0. && sources.iter().all(|&(_, w)| w >= 0.);
+                let mut summed: Vec<_> = (0..width)
                     .map(|axis| {
-                        sources.iter().fold(0.0, |total: f32, &(index, weight)| {
-                            weight.mul_add(row(index as usize)[axis], total)
-                        })
+                        let mut sum = 0.;
+                        let mut low = f64::INFINITY;
+                        let mut high = f64::NEG_INFINITY;
+                        for &(index, weight) in sources {
+                            let value = f64::from(row(index as usize)[axis]);
+                            sum = f64::from(weight).mul_add(value, sum);
+                            low = low.min(value);
+                            high = high.max(value);
+                        }
+                        if convex && sum.is_finite() {
+                            (sum / total).clamp(low, high)
+                        } else {
+                            sum
+                        }
                     })
                     .collect();
-                let length = summed.iter().map(|x| x * x).sum::<f32>().sqrt();
-                if unit && length > 0.0 {
-                    out.extend(summed.iter().map(|x| x / length));
-                } else {
-                    out.extend(summed);
+                if unit {
+                    let length = summed.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    if length > 0. {
+                        for value in &mut summed {
+                            *value /= length;
+                        }
+                    }
                 }
+                #[allow(clippy::cast_possible_truncation)]
+                out.extend(summed.into_iter().map(|x| x as f32));
             }
             Carry::Majority => {
                 let same = |a: usize, b: usize| row(a).iter().zip(row(b)).all(|(x, y)| x.to_bits() == y.to_bits());
@@ -712,7 +729,14 @@ fn children(faces: usize, parents: &[Option<u32>]) -> Vec<Vec<u32>> {
 mod tests {
     use kata_model::{Attribute, Carry, Level, Mesh, Values};
 
-    use super::{Stencil, resample};
+    use super::{Stencil, blend, resample};
+
+    #[test]
+    fn convex_stencils_keep_constants_and_normalize_each_row() {
+        let rows = vec![vec![(0, 0.1); 10], vec![(0, 0.25), (1, 0.5)], vec![(0, -1.), (1, 2.)]];
+        let out = blend(&rows, &[1., 0., 1., 1.], 2, Carry::Linear, false).expect("linear transfer");
+        assert_eq!(out, [1., 0., 1., 2. / 3., 1., 2.]);
+    }
 
     #[test]
     fn check_rejects_invalid_polygon_sizes_and_kept_edges_drops_removed_edges() {

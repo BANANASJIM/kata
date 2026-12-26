@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from kata.core import standard
 from kata.core.value import Geometry
 
+POINT_RULES = MappingProxyType(standard.GEOMETRY["point"])
 WHOLE_POLICIES = MappingProxyType(
     {key: spec["merge"] for key, spec in standard.GEOMETRY["whole"].items() if "merge" in spec}
 )
@@ -32,12 +33,28 @@ def _arrays(offsets: Any, indices: Any, weights: Any) -> Sources:
     return np.asarray(offsets), np.asarray(indices), np.asarray(weights)
 
 
+def _linear(values: Array, sources: Sources) -> Array:
+    offsets, indices, weights = sources
+    starts = offsets[:-1]
+    weights = weights.astype(np.float64, copy=False)
+    samples = values[indices]
+    shape = (-1,) + (1,) * (values.ndim - 1)
+    out = np.add.reduceat(samples * weights.reshape(shape), starts, axis=0)
+    # Only convex stencils interpolate. Signed stencils can deliberately extrapolate.
+    total = np.add.reduceat(weights, starts)
+    convex = ((total > 0) & (np.minimum.reduceat(weights, starts) >= 0)).reshape(shape)
+    np.divide(out, total.reshape(shape), out=out, where=convex)
+    low = np.minimum.reduceat(samples, starts, axis=0)
+    high = np.maximum.reduceat(samples, starts, axis=0)
+    np.clip(out, low, high, out=out, where=convex)
+    return out
+
+
 def _sample(values: Array, sources: Sources, spec: Mapping[str, Any]) -> Array:
     offsets, indices, weights = sources
     rule = spec["transfer"]
     if rule in ("linear", "linear_in_island"):
-        scale = weights.reshape((-1,) + (1,) * (values.ndim - 1))
-        out = np.add.reduceat(values[indices] * scale, offsets[:-1], axis=0)
+        out = _linear(values, sources)
         unit = spec.get("unit")
         if unit == "xyz" and out.ndim == _NDIM_2D and out.shape[1] >= _TANGENT4_WIDTH:
             xyz = out[:, :3]

@@ -192,6 +192,7 @@ def surface_conform(  # noqa: PLR0913
     update_rest: bool = True,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    respect_stiffness: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Conform a kernel mesh onto a support surface with ARAP, Poisson, or harmonic falloff."""
     part, report = _kata.kernel_surface_conform(
@@ -208,6 +209,7 @@ def surface_conform(  # noqa: PLR0913
         update_rest=update_rest,
         folds=folds,
         gap=gap,
+        respect_stiffness=respect_stiffness,
     )
     return _mesh(part), report
 
@@ -233,6 +235,7 @@ def surface_relax(  # noqa: PLR0913
     update_rest: bool = True,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    respect_stiffness: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Relax a kernel mesh tangentially along a target surface with optional plane/curve/feature locks."""
     part, report = _kata.kernel_surface_relax(
@@ -255,6 +258,7 @@ def surface_relax(  # noqa: PLR0913
         update_rest=update_rest,
         folds=folds,
         gap=gap,
+        respect_stiffness=respect_stiffness,
     )
     return _mesh(part), report
 
@@ -265,11 +269,20 @@ def connect_bind(driven: Mesh, supports: Mapping[str, Mesh], spec: Mapping[str, 
 
 
 def connect_follow(
-    driven: Mesh, supports: Mapping[str, Mesh], binding: Mapping[str, Any], cover: Mapping[str, Any] | None = None
+    driven: Mesh,
+    supports: Mapping[str, Mesh],
+    binding: Mapping[str, Any],
+    cover: Mapping[str, Any] | None = None,
+    *,
+    respect_stiffness: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """`driven` where the supports now carry it, with the morphs it inherits from them."""
     part, report = _kata.kernel_connect_follow(
-        _part(driven), {name: _part(mesh) for name, mesh in supports.items()}, binding, cover
+        _part(driven),
+        {name: _part(mesh) for name, mesh in supports.items()},
+        binding,
+        cover,
+        respect_stiffness=respect_stiffness,
     )
     return _mesh(part), report
 
@@ -348,6 +361,7 @@ def rbf_warp_mesh(  # noqa: PLR0913
     support_radius: float | None = None,
     carry_morphs: bool = True,
     update_rest: bool = True,
+    respect_stiffness: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Warp a kernel mesh with a 3D RBF + affine spatial warp and analytical Jacobian transport."""
     part, report = _kata.kernel_rbf_warp_mesh(
@@ -359,6 +373,7 @@ def rbf_warp_mesh(  # noqa: PLR0913
         support_radius=support_radius,
         carry_morphs=carry_morphs,
         update_rest=update_rest,
+        respect_stiffness=respect_stiffness,
     )
     return _mesh(part), report
 

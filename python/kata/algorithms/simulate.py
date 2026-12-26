@@ -521,8 +521,31 @@ def _resolve_contact_faces(part: Geometry, raw: Any, *, label: str) -> Any:
     return list(dict.fromkeys(found))
 
 
+def _bending_regions(factors: Any) -> dict[str, float]:
+    if not isinstance(factors, Mapping):
+        msg = "bending_regions must map region names to multipliers"
+        raise TypeError(msg)
+    normalized: dict[str, float] = {}
+    for key, factor in factors.items():
+        if (
+            not isinstance(key, str)
+            or not (region := key.removeprefix(selection.REGION_PREFIX))
+            or region in normalized
+        ):
+            msg = f"bending_regions requires unique nonempty region names, got {key!r}"
+            raise ValueError(msg)
+        scale = selection.finite_real(factor, f"bending_regions[{key!r}]")
+        if scale < 0:
+            msg = f"bending_regions[{key!r}] must be nonnegative"
+            raise ValueError(msg)
+        normalized[region] = scale
+    return normalized
+
+
 def _resolve_soft_body(part: Geometry, name: str, cfg: Mapping[str, Any]) -> dict[str, Any]:
     resolved = dict(cfg)
+    if "bending_regions" in resolved:
+        resolved["bending_regions"] = _bending_regions(resolved["bending_regions"])
     if "fixed" in resolved and resolved["fixed"] is not None:
         label = f"bodies[{name!r}]['fixed']"
         fixed_ids = selection.point_ids(part, resolved["fixed"], label=label, allow_face_regions=True)
@@ -603,6 +626,7 @@ class SoftBodySpec(TypedDict, total=False):
     pins: Sequence[SoftPinSpec]
     surface_moduli_n_m: SoftSurfaceModuliSpec
     bending_nm: float
+    bending_regions: Mapping[str, float]
     density_kg_m3: float
     density_kg_m2: float
     loads_n: Mapping[str, Sequence[float]]
@@ -723,7 +747,13 @@ def soft_solve(  # noqa: PLR0913
       hard-pins within tolerance).
     - `surface_moduli_n_m: {"tension_n_m": float, "area_n_m": float}`: solids only; adds a 2D composite membrane skin
       over surface triangles (dict with both positive keys required).
-    - `bending_nm: float`: discrete-shell bending stiffness (N*m) about rest fold angles.
+    - `bending_nm: float` sets discrete-shell stiffness (N*m) about signed rest angles. Each interior edge
+      multiplies it by the mean of `point["bending_scale"]` at its two endpoints (default 1, zero disables bending).
+      Copies of the same stable point ID share the maximum scale. Welding also takes the maximum
+      across merged points. Weld seam copies before solving.
+      `bending_regions` maps face region names to dimensionless multipliers applied once per incident point.
+      Overlapping regions multiply together with the point field. All scales must be finite and nonnegative.
+      Spatial variation requires Stark. Explicit `hinges` replace implicit bending and keep their own stiffness.
     - `density_kg_m3: float` (volume density for solids), `density_kg_m2: float` (surface density for membranes or
       composite solids with `surface_moduli_n_m`).
     - `loads_n: {"<point_id>": [fx, fy, fz]}` (stringified point IDs, required for recipe step parameters; external

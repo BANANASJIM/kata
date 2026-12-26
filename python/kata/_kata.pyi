@@ -104,7 +104,12 @@ class Skeleton:
 
 def kernel_connect_bind(driven: Part, supports: Mapping[str, Part], spec: Mapping[str, Any]) -> dict[str, Any]: ...
 def kernel_connect_follow(
-    driven: Part, supports: Mapping[str, Part], binding: Mapping[str, Any], cover: Mapping[str, Any] | None = None
+    driven: Part,
+    supports: Mapping[str, Part],
+    binding: Mapping[str, Any],
+    cover: Mapping[str, Any] | None = None,
+    *,
+    respect_stiffness: bool = True,
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_vertex_normals(positions: ArrayLike, faces: ArrayLike) -> NDArray[np.float32]: ...
 def kernel_curl_noise_3d(
@@ -483,6 +488,7 @@ def kernel_surface_conform(
     update_rest: bool = True,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    respect_stiffness: bool = True,
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_surface_relax(
     mesh: Part,
@@ -505,6 +511,7 @@ def kernel_surface_relax(
     update_rest: bool = True,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    respect_stiffness: bool = True,
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_transfer_morphs(
     source_positions: ArrayLike,
@@ -527,6 +534,7 @@ def kernel_rbf_warp_mesh(
     support_radius: float | None = None,
     carry_morphs: bool = True,
     update_rest: bool = True,
+    respect_stiffness: bool = True,
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_rbf_warp_skeleton(
     skeleton: Skeleton,
@@ -544,7 +552,12 @@ def kernel_structure_align(
     skin: Part, layout: Mapping[str, Any], joints: Mapping[str, Any], meshes: Mapping[str, Part]
 ) -> tuple[dict[str, Part], dict[str, Any]]: ...
 def kernel_body_proportion(
-    layout: Mapping[str, Any], controls: Mapping[str, Any], meshes: Mapping[str, Part], skeleton: Skeleton | None
+    layout: Mapping[str, Any],
+    controls: Mapping[str, Any],
+    meshes: Mapping[str, Part],
+    skeleton: Skeleton | None,
+    *,
+    respect_stiffness: bool = True,
 ) -> tuple[dict[str, Part], Skeleton | None, dict[str, Any]]: ...
 def kernel_contact_gap(moving: Part, fixed: Part) -> float: ...
 def kernel_soft_material(material: Mapping[str, Any]) -> None: ...

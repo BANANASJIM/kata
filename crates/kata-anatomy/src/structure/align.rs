@@ -77,6 +77,11 @@ impl Transform {
         self.apply_section(point, |_| [1.; 2])
     }
 
+    pub(crate) fn rigid(&self, point: DVec3) -> DVec3 {
+        let local = DMat3::from_cols_array_2d(&self.source).transpose() * (point - DVec3::from(self.start));
+        DVec3::from(self.end) + DMat3::from_cols_array_2d(&self.target) * local
+    }
+
     pub(crate) fn roll(&mut self, radians: f64) {
         let target = DMat3::from_cols_array_2d(&self.target);
         self.target = (target * DMat3::from_rotation_x(radians)).to_cols_array_2d();

@@ -266,7 +266,7 @@ def bind(
 
 @register(id="follow", live=("supports",))
 def follow(
-    driven: Geometry, binding: Data, *, cover: Any = None, **supports: Geometry
+    driven: Geometry, binding: Data, *, cover: Any = None, respect_stiffness: bool = True, **supports: Geometry
 ) -> tuple[Geometry, dict[str, Any]]:
     """Carry `driven` with its supports from where the binding captured them.
 
@@ -280,7 +280,9 @@ def follow(
     as well instead.
 
     Override fat_m, patches, fixed, smooth or details in cover to adjust the captured coverage. Fat changes are
-    relative to the original binding.
+    relative to the original binding. In soft mode, `point["stiffness"]` blends harmonic motion toward the
+    best rigid transform of each shell (the bind frame for fixed shells) and reduces cover displacement.
+    Set `respect_stiffness=False` for full deformation. Rigid placement modes ignore the field.
 
     >>> from kata.algorithms.connect import bind
     >>> from kata.core.value import Geometry
@@ -296,5 +298,6 @@ def follow(
         {name: packing.from_geometry(support) for name, support in supports.items()},
         binding.value,
         _resolve_cover(driven, cover),
+        respect_stiffness=respect_stiffness,
     )
     return packing.to_geometry(moved, driven.whole), report

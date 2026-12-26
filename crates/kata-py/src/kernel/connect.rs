@@ -77,13 +77,14 @@ pub(super) fn kernel_connect_bind<'py>(
     )
 }
 
-#[pyfunction(signature=(driven, supports, binding, cover=None))]
+#[pyfunction(signature=(driven, supports, binding, cover=None, *, respect_stiffness=true))]
 pub(super) fn kernel_connect_follow<'py>(
     py: Python<'py>,
     driven: Geometry,
     supports: Parts,
     binding: &Bound<'py, PyAny>,
     cover: Option<&Bound<'py, PyAny>>,
+    respect_stiffness: bool,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let mut saved: Binding = from_python(binding, "binding")?;
     if let Some(cover) = cover {
@@ -106,15 +107,16 @@ pub(super) fn kernel_connect_follow<'py>(
     } else {
         None
     };
-    let (out, mut report) = saved
-        .policy
-        .follow(
-            saved.connections,
-            &driven.0,
-            &lookup(&driven.0),
-            |name| support(&supports, name),
-            coverage.as_ref().map(|(p, s, _)| (p.as_slice(), s)),
-        )
+    let (out, mut report) = driven
+        .deform(respect_stiffness, |mesh| {
+            saved.policy.follow(
+                saved.connections,
+                mesh,
+                &lookup(mesh),
+                |name| support(&supports, name),
+                coverage.as_ref().map(|(p, s, _)| (p.as_slice(), s)),
+            )
+        })
         .map_err(input)?;
     if let Some((_, _, notes)) = coverage {
         let mut warnings: Vec<Value> = report["warnings"].as_array().cloned().unwrap_or_default();

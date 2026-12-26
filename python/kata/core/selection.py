@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
-import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -611,13 +610,25 @@ def check_name(name: str, what: str, prefix: str = REGION_PREFIX) -> str:
     return name
 
 
-def validate_unit_float(value: Any, name: str) -> float:
-    """Validate a finite real scalar in `[0, 1]`, rejecting booleans."""
+def _real(value: Any, name: str) -> float:
     if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
         message = f"{name} must be a real numeric value, got {type(value).__name__}"
         raise TypeError(message)
-    result = float(value)
-    if not math.isfinite(result) or not (0.0 <= result <= 1.0):
+    return float(value)
+
+
+def finite_real(value: Any, name: str) -> float:
+    out = _real(value, name)
+    if not np.isfinite(out):
+        message = f"{name} must be finite, got {value!r}"
+        raise ValueError(message)
+    return out
+
+
+def validate_unit_float(value: Any, name: str) -> float:
+    """Validate a finite real scalar in `[0, 1]`, rejecting booleans."""
+    result = _real(value, name)
+    if not (0.0 <= result <= 1.0):
         message = f"{name} must be finite and in [0, 1], got {value!r}"
         raise ValueError(message)
     return result

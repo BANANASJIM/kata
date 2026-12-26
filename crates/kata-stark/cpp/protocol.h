@@ -76,7 +76,8 @@ struct Body {
     double solid_kappa = 0.0;                          // 3D tet bulk modulus (Pa)
     double membrane_mu = 0.0;                          // 2D surface shear modulus (N/m)
     double membrane_kappa = 0.0;                       // 2D surface area modulus (N/m)
-    double bending = 0.0;                              // discrete-shell bending stiffness (N m)
+    std::vector<double> bending_scale;
+    double bending = 0.0; // discrete-shell bending stiffness (N m)
     std::vector<std::array<int, 4>> tets;
     std::vector<double> shape; // per tet: row-major 3x3, rest edges inverse times the inverse active stretch
     std::vector<double> volume;
@@ -116,7 +117,7 @@ struct Reply {
 };
 
 constexpr uint32_t MAGIC = 0x4B53544B;
-constexpr uint32_t VERSION = 7;
+constexpr uint32_t VERSION = 8;
 
 Request read_request(std::FILE* in);
 void write_reply(std::FILE* out, const Reply& reply);

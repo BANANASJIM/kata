@@ -1,7 +1,7 @@
 use super::{Body, BodyVolume, InteriorRef, Material, NodeRef, Object, Start, material, volume::Cell, weld};
 use glam::{DVec3, Vec3};
 use kata_kernel::tet::tet_boundary;
-use kata_model::Mesh;
+use kata_model::{Level, Mesh};
 use kata_physics::{Hinge, Kind, PinGroup, Segment};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -39,7 +39,7 @@ pub fn body(
     let (fixed, pin_tolerance, pin_groups, anchored) =
         build_pins(body, rigid, surface, &ids, &mut target, default_pin)?;
     let pinned = fixed.iter().all(|f| *f);
-    bending(mesh, body, kind, pinned)?;
+    let bending = bending(mesh, body, kind, pinned)?;
     let mut loads = vec![];
     for (id, load) in &body.loads_n {
         let idx = ids.get(id).copied().ok_or_else(|| format!("unknown point ID {id}"))?;
@@ -95,6 +95,7 @@ pub fn body(
                 loads,
                 segments,
                 hinges,
+                bending,
             ),
             None,
         )
@@ -145,6 +146,7 @@ fn soft_body(
     loads: Vec<(u32, [f64; 3])>,
     segments: Vec<Segment>,
     hinges: Vec<Hinge>,
+    (bending_nm, bending_scale): (f64, Vec<f64>),
 ) -> kata_physics::Body {
     let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
     kata_physics::Body {
@@ -163,7 +165,8 @@ fn soft_body(
         surface_density,
         solid_moduli,
         membrane_moduli,
-        bending_nm: body.bending_nm,
+        bending_nm,
+        bending_scale,
         tets: cells.iter().map(|c| c.ids.map(u32_index)).collect(),
         shape: cells.iter().map(Cell::row_major).collect(),
         volume: cells.iter().map(|c| c.volume).collect(),
@@ -466,22 +469,76 @@ fn forces(body: &Body, mat: Material, touches: bool) -> Result<(f64, f64), Strin
     Ok(densities)
 }
 
-fn bending(mesh: &Mesh, body: &Body, kind: Kind, pinned: bool) -> Result<(), String> {
+fn bending_scales(mesh: &Mesh, regions: &BTreeMap<String, f64>) -> Result<Vec<f64>, String> {
+    let column = mesh.column(Level::Point, "bending_scale");
+    if column.is_none() && regions.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut scales: Vec<f64> = if let Some(attr) = column {
+        let values = attr
+            .as_floats()
+            .filter(|v| attr.width == 1 && v.len() == mesh.positions.len())
+            .ok_or("bending_scale needs one float per surface point")?;
+        if values.iter().any(|&v| !v.is_finite() || v < 0.) {
+            return Err("bending_scale must be finite and nonnegative".into());
+        }
+        values.iter().map(|&v| f64::from(v)).collect()
+    } else {
+        let default = kata_model::standard::core_standard().geometry.point["bending_scale"]
+            .default
+            .expect("scale default");
+        vec![f64::from(default); mesh.positions.len()]
+    };
+    for (name, &factor) in regions {
+        if !factor.is_finite() || factor < 0. {
+            return Err(format!("bending_regions.{name} must be finite and nonnegative"));
+        }
+        let faces = mesh
+            .regions
+            .get(name)
+            .ok_or_else(|| format!("bending_regions: unknown region {name:?}"))?;
+        let points: BTreeSet<_> = faces.iter().flat_map(|&f| mesh.indices[f as usize]).collect();
+        for point in points {
+            scales[point as usize] *= factor;
+        }
+    }
+    if !scales.iter().all(|v| v.is_finite()) {
+        return Err("combined bending_scale must be finite".into());
+    }
+    Ok(scales)
+}
+
+fn bending(mesh: &Mesh, body: &Body, kind: Kind, pinned: bool) -> Result<(f64, Vec<f64>), String> {
     let bending_nm = body.bending_nm;
     if !bending_nm.is_finite() || bending_nm < 0. {
         return Err(format!("bending_nm must be nonnegative, got {bending_nm}"));
     }
+    let scales = bending_scales(mesh, &body.bending_regions)?;
     if bending_nm == 0. {
-        return Ok(());
+        return Ok((0., vec![]));
     }
     if kind == Kind::Pinned {
         return Err("bending_nm requires a soft body".into());
     }
     if pinned || !body.hinges.is_empty() {
-        Ok(())
-    } else {
-        hinges(mesh)
+        return Ok((0., vec![]));
     }
+    // Keep uniform materials on the scalar path, including backends without spatial bending.
+    if let Some(&first) = scales.first()
+        && scales.iter().all(|v| v.to_bits() == first.to_bits())
+    {
+        if first == 0. {
+            return Ok((0., vec![]));
+        }
+        let uniform = bending_nm * first;
+        if !uniform.is_finite() || uniform == 0. {
+            return Err("unrepresentable scaled bending_nm".into());
+        }
+        hinges(mesh)?;
+        return Ok((uniform, vec![]));
+    }
+    hinges(mesh)?;
+    Ok((bending_nm, scales))
 }
 
 /// Refuses a surface whose edges discrete-shell bending cannot hinge, naming the edges and any points with
@@ -615,6 +672,7 @@ fn pinned_body(
         solid_moduli: [0., 0.],
         membrane_moduli: [0., 0.],
         bending_nm: 0.,
+        bending_scale: vec![],
         tets: vec![],
         shape: vec![],
         volume: vec![],
@@ -765,6 +823,28 @@ fn check_surface(mesh: &Mesh, cells: &[[u32; 4]]) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::PinSpec;
+
+    #[test]
+    fn bending_scales_compose_once_per_region_and_surface_point() {
+        let mut mesh = Mesh {
+            positions: [[0.; 3]; 4].into(),
+            indices: [[0, 1, 2], [1, 0, 3]].into(),
+            regions: BTreeMap::from([("all".into(), [0, 1].into()), ("one".into(), [1].into())]),
+            ..Mesh::default()
+        };
+        let body: Body =
+            serde_json::from_str(r#"{"bending_nm":0.01,"bending_regions":{"all":2,"one":3}}"#).expect("body");
+        let column = |rows| kata_model::Attribute::floats(1, rows);
+        mesh.attributes
+            .insert("bending_scale".into(), column([1., 0.5, 1., 0.]));
+        let (_, scales) = bending(&mesh, &body, Kind::Soft, false).expect("scales");
+        assert_eq!(scales, [6., 3., 2., 0.]);
+        for invalid in [-1., f32::NAN, f32::INFINITY] {
+            mesh.attributes
+                .insert("bending_scale".into(), column([1., invalid, 1., 1.]));
+            assert!(bending(&mesh, &body, Kind::Soft, false).is_err());
+        }
+    }
 
     #[test]
     fn zero_pin_tolerance_is_soft_elastic_pin() {

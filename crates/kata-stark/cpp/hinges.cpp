@@ -113,6 +113,15 @@ void Energies::add_hinges(const stark::PointSetHandler& set, const Body& body) {
         }
         const auto& l = first[0];
         const auto& r = first[1];
+        const auto& scale = body.bending_scale;
+        const double factor = scale.empty() ? 1. : 0.5 * scale[l.a] + 0.5 * scale[l.b];
+        if (factor == 0.) {
+            continue;
+        }
+        const double stiffness = body.bending * factor;
+        if (!std::isfinite(stiffness) || stiffness == 0.) {
+            throw std::invalid_argument("Unrepresentable scaled bending_nm for " + edge(l.a, l.b));
+        }
         if (l.a != r.b) {
             throw std::invalid_argument(
                 "bending_nm: inconsistent face winding for " + edge(l.a, l.b) +
@@ -132,7 +141,7 @@ void Energies::add_hinges(const stark::PointSetHandler& set, const Body& body) {
             const double length = 0.5 * (l.length + r.length);
             weight = 3. * length * length / (l.area + r.area);
         }
-        add({{l.a, l.b, l.opposite, r.opposite}, std::atan2(fold->sine, fold->cosine), weight, body.bending});
+        add({{l.a, l.b, l.opposite, r.opposite}, std::atan2(fold->sine, fold->cosine), weight, stiffness});
     }
 }
 

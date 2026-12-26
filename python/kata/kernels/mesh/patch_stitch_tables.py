@@ -38,7 +38,8 @@ _UNIT_POINT_VECTORS = frozenset({"normal", "outline_normal", "curve_normal"})
 _ZERO_INTERIOR_POINT_ATTRS = frozenset({"corner_sharpness"})
 _LINEAR_POINT_ATTRS = frozenset(
     {
-        "sculpt_pin",
+        "stiffness",
+        "bending_scale",
         "surface_place",
         "curve_width",
         "curve_thickness",

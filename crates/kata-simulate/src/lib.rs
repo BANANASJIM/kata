@@ -623,6 +623,8 @@ pub struct Body {
     /// Discrete-shell bending stiffness (N m) about the rest shape's fold angles.
     #[serde(default)]
     bending_nm: f64,
+    #[serde(default)]
+    bending_regions: BTreeMap<String, f64>,
     /// Solids only: optional override for the volume's fiber direction(s).
     #[serde(default)]
     fiber: Option<Fiber>,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import weakref
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -21,7 +22,7 @@ from kata.core.packing.topology import (
     triangles,
     unfan,
 )
-from kata.core.value import Geometry
+from kata.core.value import Geometry, point_scalar
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -349,6 +350,17 @@ def _unpack_edges(edges: Mapping[str, Mapping[str, Any]], point_ids: NDArray[Any
     return columns
 
 
+def _unpack_column(
+    name: str, spec: Mapping[str, Any], rows: slice | NDArray[np.intp], mesh: Mapping[str, Any]
+) -> NDArray[Any]:
+    values = spec["values"]
+    if values.shape[1:] == (1,):
+        values = values[:, 0]
+    if spec["level"] == "point" and not isinstance(rows, slice) and "seam" in standard.GEOMETRY["point"].get(name, {}):
+        values = point_scalar(name, values, mesh["positions"], mesh["point_ids"])
+    return np.asarray(values[rows])
+
+
 def to_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None) -> Geometry:
     """The geometry of a kernel mesh, its rows merged back into points by stable ID, with `whole` as given."""
     ids = mesh["point_ids"]
@@ -375,8 +387,7 @@ def to_geometry(mesh: Mapping[str, Any], whole: Mapping[str, Any] | None = None)
         if level == "edge":
             edges[name] = spec
             continue
-        values = spec["values"][rows[level]]
-        columns[level][name] = values[:, 0] if values.shape[1:] == (1,) else values
+        columns[level][name] = _unpack_column(name, spec, rows[level], mesh)
     if edges:
         columns["edge"] = _unpack_edges(edges, ids[first])
     return Geometry(**columns, whole=whole or {})
@@ -394,6 +405,38 @@ def _annotations(geometry: Geometry) -> dict[str, Any]:
         },
         "landmarks": {name: (a["face"], tuple(a["barycentric"])) for name, a in zip(marks, anchors, strict=True)},
     }
+
+
+def selection_mesh(geometry: Geometry) -> dict[str, Any]:
+    has_faces = "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
+    mesh: dict[str, Any] = {
+        "positions": geometry.point["position"],
+        "indices": triangles(geometry) if has_faces else np.empty((0, 3), dtype=np.uint32),
+        "point_ids": geometry.point["id"],
+    }
+    if has_faces:
+        mesh["polygon_sizes"] = geometry.face["size"]
+    return mesh
+
+
+def proximity_targets(against: Geometry | Sequence[Geometry] | None, *, label: str) -> list[dict[str, Any]] | None:
+    if against is None:
+        return None
+    if isinstance(against, Geometry):
+        against = [against]
+    if isinstance(against, str | bytes | bytearray) or not isinstance(against, Sequence):
+        message = f"{label} must be a Geometry or sequence of Geometry, got {type(against).__name__}"
+        raise TypeError(message)
+    packed: list[dict[str, Any]] = []
+    for idx, part in enumerate(against):
+        if not isinstance(part, Geometry):
+            message = f"{label}[{idx}] must be a Geometry, got {type(part).__name__}"
+            raise TypeError(message)
+        if not {"id", "position"} <= part.point.keys():
+            message = f"{label}[{idx}] must have point IDs and positions"
+            raise ValueError(message)
+        packed.append(selection_mesh(part))
+    return packed
 
 
 def surface(geometry: Geometry) -> dict[str, Any]:

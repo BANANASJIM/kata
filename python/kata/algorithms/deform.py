@@ -1015,8 +1015,12 @@ def surface_conform(  # noqa: PLR0913
     update_rest: bool = True,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff.
+
+    By default, `point["stiffness"]` damps point motion by `1 - stiffness`.
+    A value of 1 pins the point. Set `respect_stiffness=False` to ignore the field.
 
     Select contacts with `region` or `points` (omitting both conforms all referenced vertices). `offset_m` is one
     distance, one for each point of the geometry, or one for each of `points` where those are IDs. `support` is
@@ -1065,6 +1069,7 @@ def surface_conform(  # noqa: PLR0913
         enforce_clearance=enforce_clearance,
         transport=transport,
         update_rest=update_rest,
+        respect_stiffness=respect_stiffness,
         folds=_folds_dict(folds),
         gap=gap,
     )
@@ -1676,8 +1681,12 @@ def surface_relax(  # noqa: PLR0913
     update_rest: bool = True,
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Relax `geometry` tangentially along `target` with optional 1D feature-curve locks, preserving attributes.
+
+    By default, `point["stiffness"]` damps each relaxation step by `1 - stiffness`.
+    A value of 1 pins the point. Set `respect_stiffness=False` to ignore the field.
 
     `mode` selects the tangential step objective:
     - `"laplacian"` (default): polygon 1-ring uniform Laplacian (excluding triangulation diagonals on quads
@@ -1787,6 +1796,7 @@ def surface_relax(  # noqa: PLR0913
         weights=mesh_weights,
         transport=transport,
         update_rest=upd_rest,
+        respect_stiffness=respect_stiffness,
         folds=_folds_dict(folds),
         gap=gap,
     )
@@ -2254,8 +2264,12 @@ def rbf_warp(  # noqa: PLR0913
     support_radius: float | None = None,
     carry_morphs: bool = True,
     update_rest: bool = True,
+    respect_stiffness: bool = True,
 ) -> tuple[Geometry | Skeleton, dict[str, Any]]:
     """Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp.
+
+    By default, `point["stiffness"]` damps point motion by `1 - stiffness`.
+    A value of 1 pins the point. Set `respect_stiffness=False` to ignore the field.
 
     Solves the saddle-point RBF + affine system mapping `source_points` `(K, 3)` to `target_points` `(K, 3)`
     (`K >= 4` non-coplanar, distinct points). Supports `"thin_plate"` (`r^2 ln r`), `"biharmonic"` (`-r`),
@@ -2303,6 +2317,7 @@ def rbf_warp(  # noqa: PLR0913
             support_radius=radius_val,
             carry_morphs=bool(carry_morphs),
             update_rest=bool(update_rest),
+            respect_stiffness=respect_stiffness,
         )
         return packing.to_geometry(moved, geometry.whole), report
     if isinstance(geometry, Skeleton):

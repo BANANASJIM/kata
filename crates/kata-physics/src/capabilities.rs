@@ -15,6 +15,8 @@ pub struct Capabilities {
     pub explicit_tri_rest: bool,
     /// Explicit dihedral hinges (`Body.hinges`, arbitrary rest angles / edge-over-height).
     pub explicit_rest_angle: bool,
+    /// Per-point scaling of implicit shell hinges.
+    pub spatial_bending: bool,
     /// Unilateral tension-only 1D segments or cross-links.
     pub tension_only: bool,
     /// Explicit body-pair contact enable matrix and per-pair friction (`pairs` / `pair_friction`).
@@ -49,6 +51,7 @@ impl Capabilities {
             active_prestrain: true,
             explicit_tri_rest: true,
             explicit_rest_angle: true,
+            spatial_bending: true,
             tension_only: true,
             pair_contact_matrix: true,
             quasistatic: true,
@@ -70,6 +73,7 @@ impl Capabilities {
             && (!required.active_prestrain || self.active_prestrain)
             && (!required.explicit_tri_rest || self.explicit_tri_rest)
             && (!required.explicit_rest_angle || self.explicit_rest_angle)
+            && (!required.spatial_bending || self.spatial_bending)
             && (!required.tension_only || self.tension_only)
             && (!required.pair_contact_matrix || self.pair_contact_matrix)
             && (!required.quasistatic || self.quasistatic)
@@ -96,6 +100,7 @@ impl Capabilities {
                 required.explicit_rest_angle,
                 self.explicit_rest_angle,
             ),
+            ("spatial_bending", required.spatial_bending, self.spatial_bending),
             ("tension_only", required.tension_only, self.tension_only),
             (
                 "pair_contact_matrix",
@@ -207,6 +212,7 @@ fn accumulate_body_capabilities(body: &Body, gravity_nonzero: bool, caps: &mut C
     caps.active_prestrain |= has_tets && has_active_prestrain(body);
     caps.explicit_tri_rest |= !body.tri_rest.is_empty();
     caps.explicit_rest_angle |= has_hinges;
+    caps.spatial_bending |= has_implicit_bending && !body.bending_scale.is_empty();
     caps.segments |= has_segments;
     caps.tension_only |= body.segments.iter().any(|s| s.tension_only);
     caps.nodal_loads |= !body.loads.is_empty();

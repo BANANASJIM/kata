@@ -113,9 +113,16 @@ impl Solution {
         else {
             return Ok(mesh.clone());
         };
-        let displace = |_: usize, p: glam::Vec3| {
+        let stiffness = mesh.stiffness();
+        let displace = |i: usize, p: glam::Vec3| {
             let point = p.as_dvec3();
-            (t.apply(point) - point).as_vec3()
+            let mut moved = t.apply(point);
+            if let Some(s) = &stiffness
+                && s[i] > 0.
+            {
+                moved = moved.lerp(t.frame.rigid(point), f64::from(s[i]));
+            }
+            (moved - point).as_vec3()
         };
         let mut out = displace_mesh(mesh, &displace).unwrap_or_else(|| mesh.clone());
         if out.column(Level::Point, "rest").is_some() {
@@ -545,6 +552,23 @@ mod tests {
         }
         assert_eq!(bar.positions[3], positions[3]);
         assert_ne!(got[1], bar.positions[1]);
+
+        mesh.attributes
+            .insert("stiffness".into(), kata_model::Attribute::floats(1, [0., 0.5, 1., 0.]));
+        let resisted = pose.apply("bar", &mesh)?;
+        let carried = resisted.attributes["rest"]
+            .as_floats()
+            .expect("floats")
+            .as_chunks::<3>()
+            .0;
+        for (actual, original, full) in [
+            (carried, rest, got),
+            (resisted.positions.as_ref(), positions, bar.positions.as_ref()),
+        ] {
+            assert_eq!(actual[0], full[0]);
+            assert!((actual[1][0] - f32::midpoint(original[1][0], full[1][0])).abs() < 1e-6);
+            assert_eq!(actual[2], original[2]);
+        }
         Ok(())
     }
 }

@@ -149,6 +149,7 @@ pub fn conform(
     let orig_normals = contact_surface_normals(mesh, &twins, &is_contact);
     let keys = mesh.point_keys();
 
+    let stiffness = mesh.stiffness();
     let mut canon_shifts = vec![DVec3::ZERO; twins.len()];
     let mut unbound_component_ids = Vec::new();
     let mut clearance_rounds = 0_usize;
@@ -172,7 +173,7 @@ pub fn conform(
         clearance_rounds += solved.clearance_rounds;
         clearance_pins += solved.clearance_pins;
         for (&global, delta) in rows.iter().zip(solved.displacements) {
-            canon_shifts[global] = delta;
+            canon_shifts[global] = delta * stiffness.as_deref().map_or(1., |s| 1. - f64::from(s[global]));
         }
     }
 

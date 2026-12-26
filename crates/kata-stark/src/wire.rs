@@ -4,7 +4,7 @@ use kata_physics::{BackendMeta, Body, Config, Error, Kind, Problem, Reply};
 use std::path::Path;
 
 const MAGIC: u32 = 0x4B53_544B;
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
 struct Writer(Vec<u8>);
 
@@ -71,6 +71,7 @@ fn encode_body(w: &mut Writer, b: &Body) {
     w.f64(b.membrane_moduli[0]);
     w.f64(b.membrane_moduli[1]);
     w.f64(b.bending_nm);
+    w.f64s(&b.bending_scale);
     w.indices(&b.tets);
     for v in b.shape.iter().flatten().chain(&b.volume) {
         w.f64(*v);
@@ -279,6 +280,7 @@ mod tests {
             solid_moduli: [0., 0.],
             membrane_moduli: [0., 0.],
             bending_nm: 0.,
+            bending_scale: vec![],
             tets: vec![],
             shape: vec![],
             volume: vec![],
@@ -329,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    fn wire_v7_validates_and_encodes_primitives() {
+    fn wire_validates_and_encodes_primitives() {
         let mut a = sample_body(Kind::Soft, 3);
         a.triangles = vec![[0, 1, 2]];
         a.contact_triangles = vec![[0, 1, 2]];

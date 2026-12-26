@@ -46,7 +46,14 @@ _PATCH_UV_MODES = frozenset({"auto", "fit", "patch"})
 
 
 def _mesh_tables(geometry: Geometry) -> MeshTables:
-    return MeshTables(geometry.point, geometry.corner, geometry.face, geometry.edge, geometry.whole)
+    return MeshTables(
+        geometry.point,
+        geometry.corner,
+        geometry.face,
+        geometry.edge,
+        geometry.whole,
+        point_rules=transfer.POINT_RULES,
+    )
 
 
 def _arrays(cage: Geometry) -> dict[str, Any]:

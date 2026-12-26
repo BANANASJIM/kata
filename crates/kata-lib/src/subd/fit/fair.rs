@@ -108,6 +108,7 @@ fn smooth(
     terms: &mut [Term],
     free: &[DMat3],
     limit: f64,
+    mut part: Vec<f64>,
 ) -> Result<Step, String> {
     let x = &cage.positions;
     let mut base = vec![1.; x.len()];
@@ -115,7 +116,6 @@ fn smooth(
     let mut hits = vec![0_u8; x.len()];
     let (mut dx, mut pull, mut clamped) = within(terms, &active, x, limit, &base)?;
     let intended: Vec<_> = dx.iter().map(|d| d.length()).collect();
-    let mut part = vec![1.; x.len()];
     let mut edges = None;
     for round in 0.. {
         let positions: Vec<_> = (0..x.len()).map(|i| quantize(x[i], dx[i] * part[i], limit)).collect();
@@ -165,6 +165,30 @@ fn smooth(
     unreachable!("after halving, every round stops at least one control")
 }
 
+fn mobility(mesh: &Mesh, cage: &Cage, surface: &Surface, vertices: &[usize]) -> Result<(Vec<DMat3>, Vec<f64>), String> {
+    let stiffness = mesh.stiffness();
+    let compliance: Vec<_> = cage
+        .first
+        .iter()
+        .map(|&i| stiffness.as_deref().map_or(1., |s| 1. - f64::from(s[i])))
+        .collect();
+    let mut free = vec![DMat3::ZERO; cage.first.len()];
+    for i in cage.controls(vertices)? {
+        if compliance[i] > 0. {
+            free[i] = DMat3::IDENTITY;
+        }
+    }
+    // Fix the complete support so even limit samples between marked controls stay put.
+    for &i in surface.chains.iter().flatten() {
+        for &(j, w) in &surface.rows[i] {
+            if w != 0. {
+                free[j] = DMat3::ZERO;
+            }
+        }
+    }
+    Ok((free, compliance))
+}
+
 pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value), String> {
     if request.vertices.is_empty() || request.fair < 0. || request.hinge < 0. || request.max_move_m <= 0. {
         return Err("give movable vertices, nonnegative fair and hinge, and positive max_move_m".into());
@@ -181,18 +205,7 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
         })
         .collect::<Result<Vec<_>, _>>()?;
     let surface = cage.surface(level, chains.clone(), false)?;
-    let mut free = vec![DMat3::ZERO; cage.first.len()];
-    for i in cage.controls(&request.vertices)? {
-        free[i] = DMat3::IDENTITY;
-    }
-    // Fix the complete support so even limit samples between marked controls stay put.
-    for &i in surface.chains.iter().flatten() {
-        for &(j, w) in &surface.rows[i] {
-            if w != 0. {
-                free[j] = DMat3::ZERO;
-            }
-        }
-    }
+    let (free, compliance) = mobility(mesh, &cage, &surface, &request.vertices)?;
     let x = &cage.positions;
     let hinges = Hinges::new(&cage, &chains);
     let strips = fair_strips(&cage, &chains);
@@ -222,7 +235,15 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
         clamped,
         damped: damped_points,
         fraction: step_fraction,
-    } = smooth(&cage, &surface, &before, &mut terms, &free, request.max_move_m)?;
+    } = smooth(
+        &cage,
+        &surface,
+        &before,
+        &mut terms,
+        &free,
+        request.max_move_m,
+        compliance,
+    )?;
     let movement = (0..x.len())
         .filter(|&i| free[i] != DMat3::ZERO)
         .map(|i| x[i].distance(out[i]));
