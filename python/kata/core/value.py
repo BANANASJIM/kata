@@ -613,7 +613,9 @@ def for_slot(result: Any, arguments: Mapping[str, Any], previous: Any) -> Any:
     if not isinstance(result, Geometry) or not len(result.face.get("size", ())):
         return result
     changes = {}
-    for key in _SLOT_ATTRIBUTES - arguments.keys():
+    for key in _SLOT_ATTRIBUTES:
+        if isinstance(arguments.get(key), bool):
+            continue
         if isinstance(previous, Geometry) and key in previous.whole:
             if result.whole.get(key) != previous.whole[key]:
                 changes[key] = previous.whole[key]

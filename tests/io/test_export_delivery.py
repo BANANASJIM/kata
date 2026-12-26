@@ -527,6 +527,47 @@ def test_frozen_and_plain_values_keep_only_their_own_marks(tmp_path: Path) -> No
     assert report["skipped"].keys() == {"scrap"}
 
 
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("current", [None, "hide"])
+def test_slot_mark_uses_the_latest_read_in_either_order(tmp_path: Path, current: str | None, *, reverse: bool) -> None:
+    c = _start(tmp_path, raw=_quad().replace(whole={"deliver": True}))
+    c = c.apply(shape.transform, "raw", id="move", matrix=_shift(0.02))
+    c = c.apply(mesh.set_deliver, "raw", id="hide", deliver=False)
+    now, old = kata.At("raw", current), kata.At("raw", "load_raw")
+    if reverse:
+        edited = c.apply(shape.morph, "raw", old=old, geometry=now)
+    else:
+        edited = c.apply(shape.morph, "raw", geometry=now, old=old)
+    raw = edited["raw"]
+    assert isinstance(raw, Geometry)
+    assert raw.whole["deliver"] is False
+    assert not kata.export_glb(edited)[1]["exported"]
+
+
+def test_deliver_as_a_morph_name_does_not_set_a_mark(tmp_path: Path) -> None:
+    c = _start(tmp_path, raw=_quad()).apply(shape.transform, "raw", matrix=_shift(0.02))
+    c = c.apply(mesh.set_deliver, "raw", deliver=False)
+    made = c.apply(shape.morph, "new", geometry="raw", deliver=kata.At("raw", "load_raw"))
+    assert kata.export_glb(made)[1]["exported"] == {"new": "new"}
+
+
+@pytest.mark.parametrize("group", [{"g": Live("raw")}, [kata.At("raw")]])
+def test_delivery_through_keyed_and_sequence_reads(tmp_path: Path, group: object) -> None:
+    @kata.algorithm.register(id="test.grouped")
+    def moved(*, group: dict[str, Geometry] | list[Geometry]) -> Geometry:
+        part = group["g"] if isinstance(group, dict) else group[0]
+        return part.replace(point={"position": part.point["position"] + [0.02, 0, 0]})
+
+    try:
+        c = _start(tmp_path, raw=_quad()).apply(mesh.set_deliver, "raw", deliver=False)
+        made = c.apply(moved, "new", group=group)
+        assert kata.export_glb(made)[1]["exported"] == {"new": "new"}
+        edited = c.apply(moved, "raw", group={"g": kata.At("raw")} if isinstance(group, dict) else group)
+        assert not kata.export_glb(edited)[1]["exported"]
+    finally:
+        del kata.algorithm.TABLE[moved.id, moved.version]
+
+
 def test_marks_on_an_edit_and_a_copy_do_not_alias_in_the_cache(tmp_path: Path) -> None:
     c = _start(tmp_path, raw=_quad()).apply(mesh.set_deliver, "raw", deliver=False)
     c = c.apply(source.load, "copy", value="raw")
@@ -740,6 +781,15 @@ def test_a_test_pose_is_only_a_look(tmp_path: Path, slot: str) -> None:
     assert report["exported"] == {"body": "body", "skeleton": slot}
     assert "stand off their bind" in report["skipped"]["test/a"]
     assert report["skipped"]["test/body"] == "'body' in the pose of 'test/a' (step 'look')"
+    bent = c["test/a"]
+    sample = c["test/body"]
+    assert isinstance(bent, Skeleton)
+    assert isinstance(sample, Geometry)
+    posed = kata.posed(c, bent)
+    assert "test/body" not in posed
+    assert "test/body" in kata.posed(dict(c.values), bent)
+    assert isinstance(posed["body"], Geometry)
+    np.testing.assert_array_equal(posed["body"].point["position"], sample.point["position"])
     assert not _suspects(report, "body")
     assert data == plain
     # A pose that happens not to move the part is still no later version of it.

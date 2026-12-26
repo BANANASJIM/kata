@@ -449,7 +449,7 @@ def test_cull_faces_cover_region_filtering_and_errors() -> None:
         mesh.cull_faces(body, cover, cover_region="empty")
 
 
-def test_cull_faces_preserves_all_attributes_edges_and_landmarks() -> None:
+def test_cull_faces_preserves_all_attributes_edges_and_landmarks(tmp_path: Path) -> None:
     # 3-face mixed polygon strip (triangle, quad, quad) with high-bit uint64 IDs and full canonical attributes.
     big_pts = np.arange(8, dtype=np.uint64) + np.uint64((1 << 63) + 10)
     big_faces = np.array([(1 << 63) + 100, (1 << 63) + 200, (1 << 63) + 300], dtype=np.uint64)
@@ -553,9 +553,20 @@ def test_cull_faces_preserves_all_attributes_edges_and_landmarks() -> None:
     # Whole attributes & landmarks filtered cleanly.
     assert culled.whole["joints"] == ("root", "chest")
     assert culled.whole["materials"] == ("material/skin", "material/trim")
-    assert culled.whole["deliver"] is True
+    assert "deliver" not in culled.whole
+    assert "deliver" not in extracted.whole
     assert culled.whole["smooth_grazing"] is True
     assert set(culled.whole["landmarks"]) == {"kept_lm"}
+
+    # Delivery stays on the slot when the same cut is made in place.
+    lib = kata.Library(tmp_path)
+    part = lib.add("part", g, kind="geometry", source="test", author="test", license="MIT")
+    mask = lib.add("mask", cover, kind="geometry", source="test", author="test", license="MIT")
+    edited = kata.Character(lib).apply(source.load, "part", value=part).apply(mesh.cull_faces, "part", cover=mask)
+    result = edited["part"]
+    assert isinstance(result, Geometry)
+    assert result.whole["deliver"] is True
+    np.testing.assert_array_equal(result.face["id"], culled.face["id"])
 
     # removed_face_ids composes directly with mesh.locate on the pre-cull geometry.
     places = mesh.locate(g, rep["removed_face_ids"])

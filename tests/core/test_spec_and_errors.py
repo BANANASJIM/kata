@@ -110,6 +110,13 @@ def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
         kata.spec("api", version=1)
 
 
+def test_spec_lists_keyed_reads_for_hybrid_inputs() -> None:
+    assert kata.spec("soft_solve")["parameters"]["bodies"]["value_types"] == ["Data"]
+    obstacles = kata.spec("resolve_clearance")["inputs"]["obstacles"]
+    assert obstacles["sequence"]
+    assert obstacles["value_types"] == ["Geometry"]
+
+
 def test_spec_summary_and_filters() -> None:
     default = kata.spec()
     assert isinstance(default["steps"][0], str)

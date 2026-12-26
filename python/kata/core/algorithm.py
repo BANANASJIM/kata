@@ -280,20 +280,6 @@ class Query:
         return out
 
 
-def slot_results(result: Any, arguments: Mapping[str, Any], edits: Mapping[str, str]) -> Any:
-    """Apply attribute transfer before a result is returned or cached, leaving its report untouched."""
-    outputs = result[0] if isinstance(result, tuple) else result
-    if isinstance(outputs, dict):
-        outputs = {
-            name: value.for_slot(item, arguments, arguments.get(edits[name]) if name in edits else None)
-            for name, item in outputs.items()
-        }
-    else:
-        previous = arguments.get(next(iter(edits.values()))) if edits else None
-        outputs = value.for_slot(outputs, arguments, previous)
-    return (outputs, result[1]) if isinstance(result, tuple) else outputs
-
-
 @dataclass(frozen=True)
 class Algorithm:
     """A registered function. Parameters annotated with a value type are data inputs; the rest are JSON parameters.
@@ -327,7 +313,26 @@ class Algorithm:
                     "`result, report = step(...)`"
                 )
                 raise TypeError(message)
-        return slot_results(self.function(*args, **kwargs), arguments, {})
+        return self.slot_results(self.function(*args, **kwargs), arguments, {})
+
+    def slot_results(self, result: Any, arguments: Mapping[str, Any], edits: Mapping[str, str]) -> Any:
+        """Match direct and grouped values to the input names used by the recipe."""
+        inputs = dict(arguments)
+        for name, given in arguments.items():
+            if name in self.mapping_inputs and isinstance(given, Mapping):
+                inputs.update({f"{name}[{key}]": item for key, item in given.items()})
+            elif name in self.sequence_inputs and isinstance(given, list | tuple):
+                inputs.update({f"{name}[{i}]": item for i, item in enumerate(given)})
+        outputs = result[0] if isinstance(result, tuple) else result
+        if isinstance(outputs, dict):
+            outputs = {
+                name: value.for_slot(item, inputs, inputs[edits[name]] if name in edits else None)
+                for name, item in outputs.items()
+            }
+        else:
+            previous = inputs[next(iter(edits.values()))] if edits else None
+            outputs = value.for_slot(outputs, inputs, previous)
+        return (outputs, result[1]) if isinstance(result, tuple) else outputs
 
     def __repr__(self) -> str:
         return f"<step algorithm {self.id!r} version {self.version}>"
@@ -473,9 +478,6 @@ class Algorithm:
         signature = self.signature
         inputs = self.inputs
         params, schemas = _parameter_specs(signature, self._type_hints, exclude=inputs)
-        for name, kinds in self.mapping_inputs.items():
-            if name in params:
-                params[name]["value_types"] = [kind.__name__ for kind in kinds]
         for name, read in self.fields.items():
             params[name]["fields"] = dict(read())
         out: dict[str, Any] = {
@@ -504,6 +506,9 @@ class Algorithm:
             },
             "parameters": params,
         }
+        for name, kinds in self.mapping_inputs.items():
+            entry = params[name] if name in params else out["inputs"][name]
+            entry["value_types"] = [kind.__name__ for kind in kinds]
         if schemas:
             out["schemas"] = schemas
         return out

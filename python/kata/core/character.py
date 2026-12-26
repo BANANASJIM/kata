@@ -719,6 +719,7 @@ class Character:
         algorithm says so and otherwise as the slot is just before the step. A required data input left out reads
         the written slot as it was before the step. An optional one keeps its default. For a mapping parameter
         with `value_types` in its spec, use `At` or `Live` for individual entries alongside literal values.
+        The algorithm receives these entries in key order, independent of the read mode.
         """
         return self._make_step(found, writes, id=id, note=note, source=_capture_source(), arguments=arguments)
 

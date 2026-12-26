@@ -1014,7 +1014,7 @@ def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: 
 
     values = _values(target)
     if isinstance(target, Character):
-        values = io_export.pose_parts(values, _origin(target), skeleton)
+        values = io_export.pose_parts(values, _origin(target))
     if left := [
         slot
         for slot, value in values.items()

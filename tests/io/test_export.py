@@ -1030,6 +1030,29 @@ def test_vrm_preview_matches_split_turned_arm_and_spring_report(tmp_path: Path, 
         assert shown.whole["materials"] == written.whole["materials"]
 
 
+def test_custom_rest_turn_of_a_leg_does_not_blame_the_arm(tmp_path: Path) -> None:
+    values = _apose_arm_values()
+    values["skeleton"] = rig.append_chains(
+        values["skeleton"],
+        parent="Head",
+        chains=[[("ChainA", [0.55, 1.05, 0]), ("ChainB", [0.55, 0.95, 0]), ("ChainC", [0.55, 0.85, 0])]],
+    )
+    _, springs = _humanoid_with_spring_chain()
+    springs["colliders"] = {
+        "knee": {"joint": "Thigh.L", "shape": {"kind": "sphere", "offset": [0, -0.45, 0], "radius": 0.01}}
+    }
+    springs["collider_groups"] = {"body": ["knee"]}
+    values["spring_bones"] = Data(springs)
+    profile = json.loads(VRM1_PROFILE.read_text())
+    profile["rest"]["aims"].append({"bone": "leftUpperLeg", "toward": "leftLowerLeg", "direction": [1, 0, 0]})
+    path = tmp_path / "custom.json"
+    path.write_text(json.dumps(profile))
+    _, report = kata.export_vrm(values, meta=META, profile=path)
+    note = next(line for line in report["warnings"] if "introduced" in line and "knee" in line)
+    assert "Thigh.L" in note
+    assert "arm turn" not in note
+
+
 def test_export_vrm_normals_recompute_policy_and_validation(tmp_path: Path) -> None:
     values = _apose_arm_values()
     vrm_tf, report_tf = kata.export_vrm(values, meta=META)

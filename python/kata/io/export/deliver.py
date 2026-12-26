@@ -458,10 +458,12 @@ class _Choice:
         return [out for out in self.origin.made_into.get(slot, {}) if out in self.parts]
 
 
-def pose_parts(values: Mapping[str, Value], origin: Origin, skeleton: Skeleton) -> dict[str, Value]:
+def pose_parts(values: Mapping[str, Value], origin: Origin) -> dict[str, Value]:
     """Keep finished parts and all non-geometry slots for a pose, including inputs used only for hidden references."""
     parts = {slot: part for slot, part in values.items() if isinstance(part, Geometry)}
-    choice = _Choice(parts, skeleton, origin)
+    slot, _ = _pick_skeleton(values, origin, [])
+    rest = values[slot] if slot is not None else None
+    choice = _Choice(parts, rest if isinstance(rest, Skeleton) else None, origin)
 
     def visible(slot: str, part: Geometry) -> bool:
         if choice.why_not(slot):

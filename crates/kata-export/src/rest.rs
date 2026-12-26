@@ -75,11 +75,11 @@ pub fn rest(
         .collect();
     let rested = rest_to(tree, &targets, rest.tolerance, normals)?;
     let results = &rested.results;
-    let turned: Vec<String> = aims
+    let turned: Vec<_> = aims
         .iter()
         .zip(results)
         .filter_map(|(aim, result)| match result {
-            Aimed::Turned(degrees) => Some(format!("{} {degrees:.1}", kata(profile, &aim.bone))),
+            Aimed::Turned(degrees) => Some((humanoid[&aim.bone], kata(profile, &aim.bone), *degrees)),
             _ => None,
         })
         .collect();
@@ -100,9 +100,13 @@ pub fn rest(
             "turned to the {} {} (degrees): {}; {carried}; each bone keeps its roll",
             profile.name,
             rest.name,
-            turned.join(", ")
+            turned
+                .iter()
+                .map(|(_, name, degrees)| format!("{name} {degrees:.1}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
-        overlap_notes(tree, &rested.tree, &rest.name, &mut notes);
+        overlap_notes(tree, &rested.tree, &rest.name, &turned, &mut notes);
         if !unmapped.is_empty() {
             notes.push(format!(
                 "not aimed, as the mapping names no bone they point toward: {}",
@@ -148,7 +152,13 @@ pub fn rest(
     Ok(rested.tree)
 }
 
-fn overlap_notes(tree: &PartTree, rested: &PartTree, pose: &str, notes: &mut Vec<String>) {
+fn overlap_notes(
+    tree: &PartTree,
+    rested: &PartTree,
+    pose: &str,
+    turned: &[(usize, &str, f32)],
+    notes: &mut Vec<String>,
+) {
     let springs = &tree.spring_bones;
     if springs.colliders.is_empty() {
         return;
@@ -157,8 +167,25 @@ fn overlap_notes(tree: &PartTree, rested: &PartTree, pose: &str, notes: &mut Vec
     let after = rested.skeleton.as_ref().expect("a skeleton");
     for (tail, collider) in introduced_penetrations(before, after, springs) {
         let joint = &springs.colliders[collider].joint;
+        let on_chain = |name: &str, index| {
+            before
+                .index(name)
+                .is_some_and(|i| i == index || before.ancestors(i).any(|parent| parent == index))
+        };
+        let mut relative = turned
+            .iter()
+            .filter(|&&(index, _, _)| on_chain(joint, index) != on_chain(tail, index))
+            .peekable();
+        let arm = relative.peek().is_some()
+            && relative.all(|&(_, name, _)| {
+                protocol()
+                    .regions
+                    .iter()
+                    .any(|(region, joints)| region.starts_with("arm.") && joints.iter().any(|bone| bone == name))
+            });
+        let change = if arm { "arm turn" } else { "rest conversion" };
         notes.push(format!(
-            "{pose} arm turn introduced rest-pose collider penetration at tail joint {tail:?} against collider \
+            "{pose} {change} introduced rest-pose collider penetration at tail joint {tail:?} against collider \
              {collider:?} on {joint:?}"
         ));
     }
