@@ -173,10 +173,125 @@ def test_clearance_distinguishes_introduced_and_inherited_self_crossings() -> No
     assert any("introduced 1 self-crossing" in warning for warning in report["warnings"])
 
 
-def test_clearance_reports_inversion_against_fixed_point() -> None:
-    cloth = Geometry.polygons([[-0.1, 0, -0.001], [0.1, 0, -0.001], [0, 0, 0.001]], [0, 1, 2])
+@pytest.mark.parametrize("face_id", [42, 2**63 + 99])
+def test_clearance_reports_inversion_against_fixed_point(face_id: int) -> None:
+    cloth = Geometry.polygons([[-0.1, 0, -0.001], [0.1, 0, -0.001], [0, 0, 0.001]], [0, 1, 2], face_ids=[face_id])
     out, report = deform.resolve_clearance(cloth, _floor(), ids=[0, 1], clearance_m=0.003)
     np.testing.assert_array_equal(out.point["position"][2], cloth.point["position"][2])
     assert report["folds"]["inverted"] == 1
-    assert report["folds"]["faces"]["rest"] == [0]
+    assert report["folds"]["faces"]["rest"] == [face_id]
+    assert list(mesh.locate(out, report["folds"]["faces"]["rest"])[0]["faces"]) == [face_id]
     assert any("1 inverted" in warning for warning in report["warnings"])
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("angle", [0.0, 0.01])
+def test_tilted_normal_cone_includes_parallel_and_rejects_outside(angle: float, *, fallback: bool) -> None:
+    vertices = [[0, 0, 0], [1, 0, 0], [0, 1, -1]]
+    faces = [[0, 1, 2]]
+    if fallback:
+        vertices += [[0, 0, 1], [1, 0, 1], [0, 1, 0]]
+        faces.append([5, 4, 3])
+    wall = Geometry.polygons(vertices, faces, face_ids=[42, 73][: len(faces)])
+    point = [0.25, 0.25, 0.75 if fallback else -0.25]
+    if fallback:
+        assert skin.closest_points(wall, [point])["face"].item() == 73
+    angles = np.radians([0, angle * 0.99, angle + 0.0001])
+    normals = np.column_stack([np.sqrt(2) * np.tan(angles), np.ones((len(angles), 2))])
+    hits = skin.closest_points(wall, [point] * len(angles), normals=normals, max_angle_deg=angle)
+    assert hits["matched"].tolist() == [True, True, False]
+    assert hits["face"][:2].tolist() == [42, 42]
+
+
+def test_zero_reach_accepts_coplanar_point_but_not_off_plane_or_outside() -> None:
+    face = Geometry.polygons([[-2, -2, 0], [2, -2, 0], [0, 2, 0]], [0, 1, 2])
+    points = [[0.1, 0.1, 0.0], [0.1, 0.1, 1e-8], [0.1, 0.1, -1e-8], [2.0, 2.0, 0.0]]
+    hits = skin.closest_points(face, points, max_distance_m=0.0)
+    assert hits["matched"].tolist() == [True, False, False, False]
+    np.testing.assert_array_equal(hits["point"][0], np.asarray(points[0], dtype=np.float32))
+    assert hits["distance"][0] == 0.0
+
+
+def test_empty_query_batch_needs_three_columns() -> None:
+    empty = np.empty((0, 3))
+    for normals in (None, empty):
+        hits = skin.closest_points(_walls(), empty, normals=normals)
+        assert hits["point"].shape == hits["barycentric"].shape == (0, 3)
+        for key in ("matched", "triangle", "face", "distance", "signed_distance"):
+            assert hits[key].shape == (0,)
+    with pytest.raises(ValueError, match=r"points.*shape"):
+        skin.closest_points(_walls(), [])
+
+
+@pytest.mark.parametrize("connected", [True, False])
+@pytest.mark.parametrize("closed", [True, False])
+@pytest.mark.parametrize("right", [20, 50])
+def test_wider_top_cannot_pass_through_linked_pleats(*, connected: bool, closed: bool, right: int) -> None:
+    obstacle = _closed_box_obstacle((-0.5, -0.5, -0.5), (0.5, 0.5, 0.0)) if closed else _floor()
+    section = [(-20, -6), (20, -6), (20, -4), (-20, -4), (-50, -2), (right, -2)]
+    cloth = Geometry.polygons(
+        [[x * 0.001, y, z * 0.001] for x, z in section for y in (-0.02, 0.02)],
+        [[i, i + 2, i + 3, i + 1] for i in range(0, 10, 2 if connected else 4)],
+        4,
+    )
+    out, report = deform.resolve_clearance(cloth, obstacle, clearance_m=0.003)
+    z = out.point["position"][:, 2].reshape(3, 4)
+    np.testing.assert_allclose(np.diff(z, axis=0), 0.002, atol=1e-6)
+    assert z.min() >= 0.003
+    assert report["self_crossing_pairs_after"] == report["crossing_pairs_after"] == 0
+    assert not len(mesh.intersecting_faces(out, touch=0)["crossing"])
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.025])
+def test_overlapping_rectangles_without_overlapping_corners_keep_gap(offset: float) -> None:
+    cloth = Geometry.polygons(
+        [
+            [x * s + dx, y * t, z]
+            for s, t, z, dx in [(0.02, 0.05, -0.006, offset), (0.05, 0.02, -0.004, 0.0)]
+            for x, y in [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        ],
+        np.arange(8),
+        4,
+    )
+    out, _ = deform.resolve_clearance(cloth, _floor(), clearance_m=0.003)
+    z = out.point["position"][:, 2]
+    np.testing.assert_allclose(z[4:] - z[:4], 0.002, atol=1e-6)
+
+
+def test_clearance_audits_unchanged_cloth_without_usable_obstacles() -> None:
+    cloth = Geometry.polygons(
+        [[-1, -1, 0], [1, -1, 0], [0, 1, 0], [0, -0.4, -0.5], [0, 0.4, -0.5], [0, 0, 0.5]], np.arange(6)
+    )
+    out, report = deform.resolve_clearance(cloth, Geometry.polygons([[0, 0, 0]], []))
+    assert report["obstacles_checked"] == report["moved_points"] == report["self_crossing_pairs_introduced"] == 0
+    assert report["self_crossing_pairs_before"] == report["self_crossing_pairs_after"] == 1
+    assert any("self-crossing" in msg for msg in report["warnings"])
+    np.testing.assert_array_equal(out.point["position"], cloth.point["position"])
+
+
+def test_clearance_fold_ids_follow_fan_triangles_and_kinds() -> None:
+    cloth = Geometry.polygons(
+        [[-0.1, 0, -0.001], [0.1, 0, -0.001], [0.1, 0, 0.001], [-0.1, 0, 0.001]],
+        [0, 1, 2, 3],
+        4,
+        face_ids=[_FRONT],
+    )
+    out, report = deform.resolve_clearance(cloth, _floor(), ids=[0, 1], clearance_m=0.003)
+    folds = report["folds"]
+    assert folds["inverted"] == 2
+    assert folds["kinds"]["rest"] == ["inverted", "inverted"]
+    assert folds["faces"]["rest"] == [_FRONT, _FRONT]
+    assert list(mesh.locate(out, folds["faces"]["rest"])[0]["faces"]) == [_FRONT]
+
+
+def test_one_aligned_edge_does_not_hide_the_rest_of_an_overlapping_face() -> None:
+    corners = [(-0.02, -0.02), (0.02, -0.02), (0.02, 0.02), (-0.02, 0.02)]
+    wider = [(-0.02, -0.02), (0.05, -0.02), (0.05, 0.02), (-0.02, 0.02)]
+    cloth = Geometry.polygons(
+        [[x, y, z] for z, xy in [(-0.006, corners), (-0.004, corners), (-0.002, wider)] for x, y in xy],
+        np.arange(12),
+        4,
+    )
+    out, report = deform.resolve_clearance(cloth, _floor(), clearance_m=0.003)
+    np.testing.assert_allclose(np.diff(out.point["position"][:, 2].reshape(3, 4), axis=0), 0.002, atol=1e-6)
+    assert report["self_crossing_pairs_after"] == 0

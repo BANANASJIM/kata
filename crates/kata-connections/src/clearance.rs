@@ -11,7 +11,7 @@ use crate::{
 use glam::{DVec3, Vec3};
 use kata_kernel::field::{DEFAULT_GAP, Transport, curve_edges, displace_mesh_arrays, referenced};
 use kata_kernel::fit::rows_by_id;
-use kata_kernel::fold::{MeshFolds, Policy};
+use kata_kernel::fold::Policy;
 use kata_kernel::laplacian::{FreeLaplacian, Vec3PcgScratch};
 use kata_lib::bvh::Aabb;
 use kata_lib::clearance::{AuditResolve, ObstacleSet};
@@ -46,7 +46,7 @@ pub struct ClearanceReport {
     pub self_crossing_pairs_before: usize,
     pub self_crossing_pairs_after: usize,
     pub self_crossing_pairs_introduced: usize,
-    pub folds: MeshFolds,
+    pub folds: audit::FoldReport,
     pub moved_points: usize,
     pub max_shift_m: f64,
     pub warnings: Vec<String>,
@@ -727,7 +727,7 @@ fn compute_canonical_displacements(
     initial: &AuditResolve,
     obstacle_set: &ObstacleSet,
     opts: Options,
-) -> Result<Vec<DVec3>, String> {
+) -> Vec<DVec3> {
     let raw_pushes: Vec<DVec3> = initial
         .pushes
         .iter()
@@ -739,7 +739,7 @@ fn compute_canonical_displacements(
         .filter_map(|(u, push)| (push.length_squared() > 0.0).then_some(u))
         .collect();
     if seeds.is_empty() {
-        return Ok(vec![DVec3::ZERO; canon.twins.len()]);
+        return vec![DVec3::ZERO; canon.twins.len()];
     }
 
     let (local_shells, in_shell) = build_local_shells(canon.mesh, canon.twins, canon.positions, &seeds, opts.falloff_m);
@@ -773,11 +773,11 @@ fn compute_canonical_displacements(
             canon_disp[global] = delta;
         }
     }
-    layers::share_pushes(canon, &mut canon_disp, opts.clearance_m)?;
+    layers::share_pushes(canon, &mut canon_disp, opts.clearance_m);
     for (delta, &weight) in canon_disp.iter_mut().zip(canon.canon_w) {
         *delta = clamp_shift(*delta * weight, opts.max_shift_m);
     }
-    Ok(canon_disp)
+    canon_disp
 }
 
 fn build_vertex_shifts(
@@ -827,10 +827,11 @@ pub fn resolve(
              Local normals have limited reach behind the surface. Check winding or cap the boundaries."
         ));
     }
-    if obstacle_set.is_empty() || mesh.positions.is_empty() {
-        return Ok((mesh.clone(), report));
-    }
-    let out = resolve_vertices(mesh, &obstacle_set, weights, opts, &mut report)?;
+    let out = if obstacle_set.is_empty() || mesh.positions.is_empty() {
+        mesh.clone()
+    } else {
+        resolve_vertices(mesh, &obstacle_set, weights, opts, &mut report)?
+    };
     report.audit_faces(mesh, &out, obstacles);
     Ok((out, report))
 }
@@ -867,7 +868,7 @@ fn resolve_vertices(
         canon_w: &canon_w,
         active_canon: &active_canon,
     };
-    let canon_disp = compute_canonical_displacements(&canon, &initial, obstacle_set, opts)?;
+    let canon_disp = compute_canonical_displacements(&canon, &initial, obstacle_set, opts);
     let frozen: Vec<bool> =
         weights.map_or_else(|| vec![false; twins.len()], |ws| ws.iter().map(|&w| w <= 0.0).collect());
     let keys = mesh.point_keys();
@@ -905,7 +906,7 @@ fn resolve_vertices(
         .collect();
     let (penetrating_after, _) = obstacle_set.audit_points(&after_pos, &post_active, opts.clearance_m);
     report.penetrating_after = penetrating_after;
-    report.folds = mesh_report.folds;
+    report.folds = audit::FoldReport::from_triangles(mesh, mesh_report.folds);
     report.warnings.extend(mesh_report.warnings);
     if penetrating_after > 0 {
         report.warnings.push(format!(

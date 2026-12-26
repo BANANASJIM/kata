@@ -53,7 +53,7 @@ pub(super) fn kernel_closest_points<'py>(
     points: &Bound<'py, PyAny>,
     faces: Vec<u32>,
     normals: Option<&Bound<'py, PyAny>>,
-    max_angle_deg: Option<f32>,
+    max_angle_deg: Option<f64>,
     max_distance_m: Option<f32>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let points = column::<f32, 3>(points, "points", "float32")?;
@@ -81,8 +81,10 @@ pub(super) fn kernel_closest_points<'py>(
         if normals.is_none() && max_distance_m.is_none() {
             return Ok::<Vec<_>, PyErr>(surface.closest_to_all(&points).into_iter().map(Some).collect());
         }
-        let min_dot =
-            max_angle_deg.map_or_else(|| if normals.is_some() { 0.0 } else { -1.0 }, |a| a.to_radians().cos());
+        let min_dot = max_angle_deg.map_or_else(
+            || if normals.is_some() { 0.0 } else { -1.0 },
+            |a| (90.0 - a).to_radians().sin(),
+        );
         let reach = max_distance_m.unwrap_or(f32::INFINITY);
         Ok(points
             .iter()

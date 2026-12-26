@@ -6,7 +6,7 @@ use std::ops::Range;
 use kata_model::{Anchor, Column, Mesh, element_id};
 use parry3d::math::Vector;
 use parry3d::query::{PointQueryWithLocation, Ray, RayCast};
-use parry3d::shape::{TriMesh, TriMeshFlags, TrianglePointLocation};
+use parry3d::shape::{TriMesh, TriMeshFlags, Triangle, TrianglePointLocation};
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -112,6 +112,21 @@ fn sorted([a, b]: [u32; 2]) -> [u32; 2] {
     [a.min(b), a.max(b)]
 }
 
+// A projected foot rebuilt from f32 barycentrics can miss a coplanar input by a few ulps.
+// At zero reach test the represented coordinates directly, without admitting a nearby layer.
+fn on_triangle(triangle: &Triangle, point: Vector) -> bool {
+    let coord = |v: Vector| robust::Coord3D { x: v.x, y: v.y, z: v.z };
+    let Some(normal) = triangle.normal() else { return false };
+    let sides = crate::intersect::sides(
+        coord(point),
+        coord(point + normal),
+        [triangle.a, triangle.b, triangle.c].map(coord),
+    );
+    sides.ends[0] == 0.0
+        && sides.ends[1] != 0.0
+        && (sides.edges.iter().all(|&s| s >= 0.0) || sides.edges.iter().all(|&s| s <= 0.0))
+}
+
 impl Projector {
     #[must_use]
     pub const fn is_closed(&self) -> bool {
@@ -205,9 +220,7 @@ impl Projector {
     #[must_use]
     pub fn oriented(&self, point: [f32; 3]) -> (Projection, Option<glam::Vec3>) {
         let (hit, id) = self.project(point);
-        let tri = self.surface.triangle(id);
-        let [a, b, c] = [tri.a, tri.b, tri.c].map(|p| glam::Vec3::from_array(p.to_array()));
-        (hit, (b - a).cross(c - a).try_normalize())
+        (hit, self.surface.triangle(id).normal())
     }
 
     /// Casts a non-solid ray from `origin` along `direction` to find the exit hit on the surface.
@@ -241,9 +254,10 @@ impl Projector {
         &self,
         point: [f32; 3],
         normal: glam::Vec3,
-        min_normal_dot: f32,
+        min_normal_dot: impl Into<f64>,
         max_distance: f32,
     ) -> Option<(Projection, Option<glam::Vec3>)> {
+        let min_normal_dot = min_normal_dot.into();
         if point.iter().any(|c| !c.is_finite())
             || max_distance.is_nan()
             || max_distance < 0.0
@@ -251,23 +265,42 @@ impl Projector {
         {
             return None;
         }
-        let n_ref = if min_normal_dot <= -1.0 {
-            None
-        } else {
-            Some(normal.try_normalize()?)
-        };
-        let (fast_hit, fast_normal) = self.oriented(point);
+        let p = Vector::from(point);
+        let (mut fast_hit, fast_id) = self.project(point);
+        let triangle = self.surface.triangle(fast_id);
+        if max_distance == 0.0 {
+            if !on_triangle(&triangle, p) {
+                return None;
+            }
+            fast_hit.point = point;
+            fast_hit.distance = 0.0;
+            fast_hit.signed_distance = fast_hit.signed_distance.map(|_| 0.0);
+            fast_hit.behind = false;
+        }
         if fast_hit.distance > max_distance {
             return None;
         }
-        let Some(n_ref) = n_ref else {
-            return Some((fast_hit, fast_normal));
+        if min_normal_dot <= -1.0 {
+            return Some((fast_hit, triangle.normal()));
+        }
+        let reference = normal.as_dvec3();
+        if !reference.is_finite() || reference == glam::DVec3::ZERO {
+            return None;
+        }
+        // Keep the cross product unnormalized. The dot of two parallel f32 unit vectors can
+        // round below one, and a narrow cone's f32 cosine can round up to one.
+        let angle = min_normal_dot.acos();
+        let aligned = |tri: &Triangle| {
+            let raw = tri.scaled_normal();
+            let axis = raw.as_dvec3();
+            (axis.cross(reference).length().atan2(axis.dot(reference)) <= angle)
+                .then(|| raw.try_normalize())
+                .flatten()
         };
-        if fast_normal.is_some_and(|n| n.dot(n_ref) >= min_normal_dot) {
-            return Some((fast_hit, fast_normal));
+        if let Some(n) = aligned(&triangle) {
+            return Some((fast_hit, Some(n)));
         }
 
-        let p = Vector::from(point);
         let max_cost = if max_distance.is_finite() {
             max_distance.mul_add(1.0 + 1e-6, 1e-6)
         } else {
@@ -278,18 +311,19 @@ impl Projector {
             |node, _| p.clamp(node.mins(), node.maxs()).distance(p),
             |tri_id, best_cost| {
                 let tri = self.surface.triangle(tri_id);
-                let [a, b, c] = [tri.a, tri.b, tri.c].map(|q| glam::Vec3::from_array(q.to_array()));
-                let fnorm = (b - a).cross(c - a).try_normalize()?;
-                if fnorm.dot(n_ref) < min_normal_dot {
-                    return None;
-                }
+                let fnorm = aligned(&tri)?;
                 let (proj, loc) = tri.project_local_point_and_get_location(p, false);
-                let dist = p.distance(proj.point);
+                let foot = if max_distance == 0.0 {
+                    on_triangle(&tri, p).then_some(p)?
+                } else {
+                    proj.point
+                };
+                let dist = p.distance(foot);
                 if dist >= best_cost {
                     return None;
                 }
                 let bary = loc.barycentric_coordinates()?;
-                Some((dist, (proj.point, bary, fnorm)))
+                Some((dist, (foot, bary, fnorm)))
             },
         )?;
         if distance > max_distance {
@@ -497,6 +531,41 @@ pub fn clearance_shifts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_tilted_normals_pass_both_search_paths_at_zero_angle() {
+        let positions = [
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., -1.],
+            [0., 0., 1.],
+            [1., 0., 1.],
+            [0., 1., 0.],
+        ];
+        let projector = Projector::from_triangles(&positions, vec![[0, 1, 2], [5, 4, 3]], None).expect("tilted walls");
+        let parallel = glam::Vec3::new(0., 1., 1.);
+        let outside = glam::Vec3::new(0.00025, 1., 1.);
+        for point in [[0.25, 0.25, -0.25], [0.25, 0.25, 0.75]] {
+            for limit in [1.0, 0.01_f64.to_radians().cos()] {
+                let (hit, _) = projector.closest_aligned(point, parallel, limit, 1.).expect("parallel");
+                assert_eq!(hit.anchor.face, 0);
+                assert!(projector.closest_aligned(point, outside, limit, 1.).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn zero_reach_tests_contact_despite_projection_roundoff() {
+        let projector =
+            Projector::from_triangles(&[[-2., -2., 0.], [2., -2., 0.], [0., 2., 0.]], vec![[0, 1, 2]], None)
+                .expect("triangle");
+        let query = |p| projector.closest_aligned(p, glam::Vec3::Z, 1., 0.);
+        let point = [0.1, 0.1, 0.];
+        assert_eq!(query(point).expect("on plane").0.point, point);
+        assert!(query([0.1, 0.1, 1e-8]).is_none());
+        assert!(query([0., 0., 1e-25]).is_none());
+        assert!(query([2., 2., 0.]).is_none());
+    }
 
     #[test]
     fn closest_aligned_keeps_original_fan_rows_and_polygon_ids() {
