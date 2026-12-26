@@ -132,7 +132,8 @@ def garment_prepare_soft(  # noqa: PLR0913
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
     """Prepare a membrane with panel-local rest metrics, grain springs, pleat hinges, and machine/elastic cords.
 
-    Pass `parts["body"].value` to `soft_solve` under the part name (`bodies={name: parts["body"].value}`).
+    Pass `bodies={"cloth": parts["body"]}` to `soft_solve`. In a recipe write the `body` output to a slot and
+    read it as `bodies={"cloth": kata.Live("cloth_cfg")}` so edits to the cut, fabric and gravity reach the solve.
 
     `fabric` is a `Data` dict with `stretch_n_m: [warp, weft]`, `shear_n_m: float`, `bend_nm: float | [warp, weft]`,
     `density_kg_m2: float` (> 0), and `thickness_m: float` (overridable via `thickness_m=`). Uses shear for tension

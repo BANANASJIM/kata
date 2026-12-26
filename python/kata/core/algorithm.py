@@ -305,14 +305,34 @@ class Algorithm:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         _check_keywords(self.signature, self.id, kwargs)
-        for name, given in (*zip(self.signature.parameters, args, strict=False), *kwargs.items()):
+        arguments = dict(zip(self.signature.parameters, args, strict=False)) | kwargs
+        for name, given in arguments.items():
             if self.takes(name) and _is_result_pair(given):
                 message = (
                     f"{self.id}: {name!r} is a pair, the result of a step and its report; give its first item, as in "
                     "`result, report = step(...)`"
                 )
                 raise TypeError(message)
-        return self.function(*args, **kwargs)
+        return self.slot_results(self.function(*args, **kwargs), arguments, {})
+
+    def slot_results(self, result: Any, arguments: Mapping[str, Any], edits: Mapping[str, str]) -> Any:
+        """Match direct and grouped values to the input names used by the recipe."""
+        inputs = dict(arguments)
+        for name, given in arguments.items():
+            if name in self.mapping_inputs and isinstance(given, Mapping):
+                inputs.update({f"{name}[{key}]": item for key, item in given.items()})
+            elif name in self.sequence_inputs and isinstance(given, list | tuple):
+                inputs.update({f"{name}[{i}]": item for i, item in enumerate(given)})
+        outputs = result[0] if isinstance(result, tuple) else result
+        if isinstance(outputs, dict):
+            outputs = {
+                name: value.for_slot(item, inputs, inputs[edits[name]] if name in edits else None)
+                for name, item in outputs.items()
+            }
+        else:
+            previous = inputs[next(iter(edits.values()))] if edits else None
+            outputs = value.for_slot(outputs, inputs, previous)
+        return (outputs, result[1]) if isinstance(result, tuple) else outputs
 
     def __repr__(self) -> str:
         return f"<step algorithm {self.id!r} version {self.version}>"
@@ -339,6 +359,21 @@ class Algorithm:
             kinds = _direct_value_types(hints.get(name))
             if kinds:
                 found[name] = kinds
+        return found
+
+    @cached_property
+    def mapping_inputs(self) -> dict[str, tuple[type, ...]]:
+        """String-keyed parameters whose individual entries can read values."""
+        found = {}
+        for name in self.signature.parameters:
+            for branch in _flatten_hint(self._type_hints.get(name)):
+                if (
+                    typing.get_origin(branch) in (Mapping, dict)
+                    and (args := typing.get_args(branch))
+                    and args[0] is str
+                    and (kinds := _direct_value_types(args[1]))
+                ):
+                    found[name] = kinds
         return found
 
     @cached_property
@@ -471,6 +506,9 @@ class Algorithm:
             },
             "parameters": params,
         }
+        for name, kinds in self.mapping_inputs.items():
+            entry = params[name] if name in params else out["inputs"][name]
+            entry["value_types"] = [kind.__name__ for kind in kinds]
         if schemas:
             out["schemas"] = schemas
         return out

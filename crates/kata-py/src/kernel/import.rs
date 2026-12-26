@@ -33,14 +33,10 @@ struct Loaded {
     report: Report,
 }
 
-fn read_file(file: &Path, mmd_unit_meters: Option<f32>) -> Result<Loaded, ReadError> {
-    let bytes = std::fs::read(file).map_err(|source| ReadError::Io {
-        file: file.to_path_buf(),
-        source,
-    })?;
+fn read(bytes: &[u8], base: Option<&Path>, mmd_unit_meters: Option<f32>) -> Result<Loaded, ReadError> {
     let options = mmd_unit_meters.map_or_else(Options::default, |mmd_unit_meters| Options { mmd_unit_meters });
     let (tree, mut report) =
-        kata_lib::import::read(&bytes, file.parent(), options).map_err(|err| ReadError::Import(err.to_string()))?;
+        kata_lib::import::read(bytes, base, options).map_err(|err| ReadError::Import(err.to_string()))?;
     if let Some(skeleton) = &tree.skeleton {
         skeleton.validate().map_err(ReadError::Import)?;
     }
@@ -62,12 +58,24 @@ fn read_file(file: &Path, mmd_unit_meters: Option<f32>) -> Result<Loaded, ReadEr
 }
 
 #[pyfunction(signature = (file, *, mmd_unit_meters = None))]
-pub(super) fn kernel_import(
-    py: Python<'_>,
-    file: PathBuf,
+pub(super) fn kernel_import<'py>(
+    py: Python<'py>,
+    file: &Bound<'py, PyAny>,
     mmd_unit_meters: Option<f32>,
-) -> PyResult<Bound<'_, PyDict>> {
-    let loaded = py.detach(|| read_file(&file, mmd_unit_meters))?;
+) -> PyResult<Bound<'py, PyDict>> {
+    let loaded = if let Ok(data) = file.cast::<PyBytes>() {
+        let bytes = data.as_bytes();
+        py.detach(|| read(bytes, None, mmd_unit_meters))?
+    } else {
+        let path: PathBuf = file.extract()?;
+        py.detach(|| {
+            let bytes = std::fs::read(&path).map_err(|source| ReadError::Io {
+                file: path.clone(),
+                source,
+            })?;
+            read(&bytes, path.parent(), mmd_unit_meters)
+        })?
+    };
     let parts = PyDict::new(py);
     for (path, mesh) in loaded.tree.parts {
         parts.set_item(path.as_str(), Part(mesh))?;

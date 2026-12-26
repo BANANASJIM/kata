@@ -18,6 +18,7 @@ from kata.core.character import At, Character, Live
 from kata.core.error import Refused
 from kata.core.value import Data, Geometry, Image, Skeleton, Value
 from tests.core import toy
+from tests.core.collect_values import collect_values
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -596,6 +597,57 @@ def test_character_reports_skips_pending_steps(tmp_path: Path) -> None:
     reports = c_pending.reports
     assert "disp" in reports
     assert "ghost" not in reports
+
+
+def test_rewiring_a_mapping_preserves_order_with_and_without_cache(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    c = Character(lib, cache=False)
+    for name, number in [("one", 1), ("two", 2)]:
+        c = c.apply(load, name, id=name, value=lib.add(name, Data(number), kind="number", **toy.ABOUT))
+    collect = algorithm.publish(lib, collect_values, id="test/collect", **toy.ABOUT)
+    original = c.apply(collect, "result", items={"a": Live("one"), "b": Live("two")})
+    mixed = c.step(collect, "result", items={"a": Live("one"), "b": At("two", "two")})
+    revised = original.changed(c.recipe.append(mixed))
+    assert not revised.receipt.recomputed
+    for mode in ("reachable", "none"):
+        folder = tmp_path / mode
+        kata.save(revised, folder, cache=mode)
+        reopened = kata.open(folder, lib, cache=False)
+        assert not reopened.pending
+        result = reopened["result"]
+        assert isinstance(result, Data)
+        assert result.value == (1, 2)
+    assert (tmp_path / "none/recipe.json").read_bytes() == (tmp_path / "reachable/recipe.json").read_bytes()
+
+
+def test_named_value_reads_mix_live_at_and_literal_entries(tmp_path: Path) -> None:
+    @algorithm.register(id="toy.total")
+    def total(*, amounts: dict[str, Data | int]) -> Data:
+        return Data(sum(item.value if isinstance(item, Data) else item for item in amounts.values()))
+
+    try:
+        lib = toy.library(tmp_path)
+        one = lib.add("one", Data(1), kind="number", **toy.ABOUT)
+        two = lib.add("two", Data(2), kind="number", **toy.ABOUT)
+        c = Character(lib).apply(load, "n", id="first", value=one)
+        c = c.apply(total, "sum", amounts={"was": At("n", "first"), "now": Live("n"), "more": 3}, id="add")
+        changed = c.apply(load, "n", id="second", value=two)
+        result = changed["sum"]
+        assert isinstance(result, Data)
+        assert result.value == 6
+        assert changed.connections[-1]["live"] == {"amounts[now]": "n"}
+        assert changed.connections[-1]["at"] == {"amounts[was]": ("n", "first")}
+        shared = changed.share("addition", **toy.ABOUT)
+        replay = Character(lib).use(shared, prefix="copy")["copy/sum"]
+        assert isinstance(replay, Data)
+        assert replay.value == result.value
+        with pytest.raises(Refused, match="both as a parameter and as a slot read"):
+            c.revise("add", amounts={"now": 4})
+        bad = lib.add("bad", toy.points(1), kind="geometry", **toy.ABOUT)
+        with pytest.raises(Refused, match=r"Data as 'amounts\[now\]'.*Geometry.*'n'"):
+            c.apply(load, "n", value=bad)
+    finally:
+        del algorithm.TABLE[total.id, total.version]
 
 
 def test_revise_accepts_hybrid_plain_parameters(tmp_path: Path) -> None:

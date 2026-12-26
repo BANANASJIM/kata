@@ -268,13 +268,13 @@ fn build_pins(
         if !body.fixed_interior.is_empty() || !body.pins.is_empty() {
             return Err("fixed_interior and pins require a soft body".into());
         }
+        // The solver constrains the entire obstacle. Audit only the pins the caller requested.
+        let mut pin_tolerance = vec![None; total];
         for id in &body.fixed {
-            if !ids.contains_key(id) {
-                return Err(format!("unknown point ID {id}"));
-            }
+            let &idx = ids.get(id).ok_or_else(|| format!("unknown point ID {id}"))?;
+            pin_tolerance[idx] = Some(default_tolerance);
         }
         let fixed = vec![true; total];
-        let pin_tolerance = vec![Some(default_tolerance); total];
         return Ok((fixed.clone(), pin_tolerance, vec![], fixed));
     }
 

@@ -741,6 +741,8 @@ def test_write_entries_skips_concurrently_vanished_lazy_cache_blob(
     assert isinstance(cache, native._LazyCache)  # noqa: SLF001
     vanished_fp = next(iter(cache))
     vanished_blob = cache._refs[vanished_fp][1]  # noqa: SLF001
+    # Different steps can store identical values in the same blob.
+    survivors = {fp for fp, (_, blob) in cache._refs.items() if blob != vanished_blob}  # noqa: SLF001
 
     real_source_blob = native._LazyCache.source_blob  # noqa: SLF001
 
@@ -752,7 +754,7 @@ def test_write_entries_skips_concurrently_vanished_lazy_cache_blob(
     monkeypatch.setattr(native._LazyCache, "source_blob", unlink_on_first)  # noqa: SLF001
     kata.save(opened, dst, cache="reachable")
     assert not (_stamp_cache_dir(dst) / f"{vanished_fp}.ref").exists()
-    assert len(list(_stamp_cache_dir(dst).glob("*.ref"))) == 4
+    assert {ref.stem for ref in _stamp_cache_dir(dst).glob("*.ref")} == survivors
 
 
 def test_recipe_json_and_shared_content_json_use_compact_one_line_per_entry_format(tmp_path: Path) -> None:

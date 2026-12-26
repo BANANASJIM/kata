@@ -971,30 +971,6 @@ class _StepGraph:
         output = next(name for name, path in self.steps[writer].writes.items() if path == slot)
         return writer, step_horizon, output
 
-    def _wanted_reads(self, idx: int, horizon: int) -> dict[str, tuple[str, int, int]] | None:
-        step = self.steps[idx]
-        wanted: dict[str, tuple[str, int, int]] = {
-            name: (slot, idx - 1, horizon) for name, slot in step.previous.items()
-        }
-        for name, (slot, at) in step.at.items():
-            if at is not None and at not in self.index:
-                return None
-            cut = idx - 1 if at is None else self.index[at]
-            wanted[name] = (slot, cut, cut)
-        wanted |= {name: (slot, horizon, horizon) for name, slot in step.live.items()}
-        for name, entries in step.sequences.items():
-            for pos, (kind, target) in enumerate(entries):
-                rkey = f"{name}[{pos}]"
-                if kind == "at":
-                    slot, at = target
-                    if at is not None and at not in self.index:
-                        return None
-                    cut = idx - 1 if at is None else self.index[at]
-                    wanted[rkey] = (slot, cut, cut)
-                elif kind == "live":
-                    wanted[rkey] = (target, horizon, horizon)
-        return wanted
-
     def _compute_reads(
         self,
         wanted: Mapping[str, tuple[str, int, int]],
@@ -1023,7 +999,11 @@ class _StepGraph:
         if step.freeze:
             self._memo[key] = (step.freeze, ())
             return step.freeze
-        if key in active or (wanted := self._wanted_reads(idx, horizon)) is None:
+        if key in active:
+            return None
+        try:
+            wanted = step.wanted_reads(self.index, horizon)
+        except KeyError:
             return None
         active.add(key)
         try:
@@ -1033,17 +1013,7 @@ class _StepGraph:
         if computed is None:
             return None
         reads_fp, children = computed
-        described: list[Any] = [step.algorithm, step.version, step.sha256, step.parameters, reads_fp]
-        if step.sequences:
-            described.append(
-                {
-                    name: [
-                        target if kind == "asset" else f"{name}[{pos}]" for pos, (kind, target) in enumerate(entries)
-                    ]
-                    for name, entries in step.sequences.items()
-                }
-            )
-        fp = hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
+        fp, _ = step.fingerprint(step.sha256, reads_fp, self.index)
         self._memo[key] = (fp, children)
         return fp
 

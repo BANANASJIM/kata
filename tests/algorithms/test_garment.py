@@ -1,12 +1,14 @@
 """Pattern stations, garment edits and Stark handoff."""
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+import kata
 from kata import Data, Geometry
-from kata.algorithms import garment, mesh, shape, simulate
+from kata.algorithms import garment, mesh, shape, simulate, skin
 from kata.core import packing
 from kata.kernels import native
 
@@ -98,6 +100,17 @@ def test_pinned_fold_and_shell() -> None:
     assert shell.face["region/rim"].sum() == 8
 
 
+def test_hidden_cut_does_not_hide_the_fold_shell_or_skin() -> None:
+    cut, _ = garment.garment_assemble(pattern=SINGLE, deliver=False)
+    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
+    folded = garment.garment_fold(cut, folds={"crease": fold})
+    shell = garment.garment_shell(cut, thickness_m=0.002)
+    source = cut.replace(point={"skin_joint": [[0]] * 4, "skin_weight": [[1.0]] * 4})
+    weighted, _ = skin.transfer_weights(cut, source, method="closest")
+    assert all("deliver" not in part.whole for part in (folded, shell, weighted))
+    assert cut.whole["deliver"] is False
+
+
 def test_directed_clearance() -> None:
     g, _ = garment.garment_assemble(pattern=SINGLE)
     body = g.replace(point={"position": g.point["position"] - [0, 0, 0.01]})
@@ -107,11 +120,79 @@ def test_directed_clearance() -> None:
 
 
 @pytest.mark.solver
+@pytest.mark.parametrize("read", [kata.Live("config"), kata.At("config", "prep")])
+def test_solve_tracks_prepared_loads_and_resolution(tmp_path: Path, read: kata.Live | kata.At) -> None:
+    lib = kata.Library(tmp_path / "lib")
+    fabric = lib.add("fabric", FABRIC, kind="fabric", source="test", author="test", license="MIT")
+    c = kata.Character(lib).apply(garment.garment_assemble, "cut", id="cut", pattern=SINGLE)
+    c = c.apply(
+        garment.garment_prepare_soft,
+        {"geometry": "film", "body": "config"},
+        id="prep",
+        geometry="cut",
+        fabric=fabric,
+        guide_n_m=10,
+        gravity=[0, 0, 0],
+    )
+    c = c.apply(
+        simulate.soft_solve,
+        {"cloth": "solved"},
+        id="solve",
+        bodies={"cloth": read},
+        iterations=100,
+        tolerance_n=1e-5,
+        cloth="film",
+    )
+    rest = c["solved"]
+    assert isinstance(rest, Data)
+    loaded = c.revise("prep", gravity=[0, -9.81, 0])
+    moved = loaded["solved"]
+    assert isinstance(moved, Data)
+    assert "solve" in loaded.receipt.recomputed
+    assert np.all(moved.arrays["position"][:, 1] < rest.arrays["position"][:, 1])
+    fine = loaded.revise("cut", pattern={"panels": {"a": {**panel(), "resolution": [6, 6]}}})
+    result = fine["solved"]
+    assert isinstance(result, Data)
+    assert len(result.arrays["position"]) == 36
+    path = tmp_path / "sheet.kata"
+    kata.save(fine, path, cache="none")
+    recipe = (path / "recipe.json").read_text()
+    assert len(recipe.encode()) < 4096
+    assert "tri_rest" not in recipe
+    assert "loads_n" not in recipe
+    reopened = kata.open(path, lib)["solved"]
+    assert isinstance(reopened, Data)
+    np.testing.assert_allclose(reopened.arrays["position"], result.arrays["position"])
+
+
+@pytest.mark.solver
+@pytest.mark.parametrize("explicit", [False, True])
+def test_rigid_panel_tracks_only_requested_pins(*, explicit: bool) -> None:
+    obstacle, _ = garment.garment_assemble(pattern=SINGLE)
+    point = int(obstacle.point["id"][0])
+    film, _ = garment.garment_prepare_soft(obstacle, FABRIC, gravity=[0, 0, 0], guide_n_m=1)
+    sheet = film["geometry"].replace(point={"position": obstacle.point["position"] + [0, 0, 0.01]})
+    _, report = simulate.soft_solve(
+        bodies={"sheet": film["body"].value, "layer": {"thickness_m": 0.001, "fixed": [point] if explicit else []}},
+        contacts=[["sheet", "layer"]],
+        sheet=sheet,
+        layer=obstacle,
+        iterations=50,
+        tolerance_n=1e-5,
+    )
+    reached = report["progress"]["reached"]
+    assert ("layer" in reached) is explicit
+    if explicit:
+        assert reached["layer"]["point_id"] == point
+    assert not any("layer: fixed points" in line for line in report["warnings"])
+
+
+@pytest.mark.solver
 def test_single_panel_equilibrium() -> None:
     g, r = garment.garment_assemble(pattern=SINGLE)
     parts, _ = garment.garment_prepare_soft(g, FABRIC, fixed=r["panel_point_ids"]["a"][:2])
     solved, _ = simulate.soft_solve(
-        bodies={"cloth": parts["body"].value}, iterations=100, tolerance_n=1e-5, cloth=parts["geometry"]
+        bodies={"cloth": parts["body"]}, iterations=100, tolerance_n=1e-5, cloth=parts["geometry"]
     )
     posed, _ = shape.place(g, solved["cloth"])
     review = garment.garment_measure(posed, pattern=SINGLE)
@@ -247,6 +328,8 @@ def test_pair_friction_reduces_sliding_on_pinned_surface() -> None:
             floor=floor,
         )
         assert info["progress"]["converged"]
+        assert "floor" not in info["progress"]["reached"]
+        assert not any("floor: fixed points" in line for line in info["warnings"])
         xyz = result["cloth"].arrays["position"]
         assert xyz[:, 2].min() > floor.point["position"][0, 2]
         return float((xyz - g.point["position"])[:, 0].mean())

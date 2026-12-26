@@ -9,8 +9,6 @@ does not run. A frozen step gives the kept value its recipe names, and that name
 from __future__ import annotations
 
 import functools
-import hashlib
-import json
 import os
 import time
 from bisect import bisect_right
@@ -568,20 +566,7 @@ class Evaluation:
         step = self.steps[index]
         if step.freeze:
             return Mark(step.freeze, pending="", reads={})
-        wanted = {name: (slot, index - 1, horizon) for name, slot in step.previous.items()}
-        for name, (slot, at) in step.at.items():
-            cut = index - 1 if at is None else self.index[at]
-            wanted[name] = (slot, cut, cut)
-        wanted |= {name: (slot, horizon, horizon) for name, slot in step.live.items()}
-        for name, entries in step.sequences.items():
-            for pos, (kind, target) in enumerate(entries):
-                rkey = f"{name}[{pos}]"
-                if kind == "at":
-                    slot, at = target
-                    cut = index - 1 if at is None else self.index[at]
-                    wanted[rkey] = (slot, cut, cut)
-                elif kind == "live":
-                    wanted[rkey] = (target, horizon, horizon)
+        wanted = step.wanted_reads(self.index, horizon)
         reads: dict[str, Read] = {}
         empty = []
         for name, (slot, cut, seen) in wanted.items():
@@ -593,24 +578,8 @@ class Evaluation:
                 reads[name] = read
         found = self.algorithms[index]
         code = found.sha256 if found else step.sha256
-        described: list[Any] = [
-            step.algorithm,
-            step.version,
-            code,
-            step.parameters,
-            {name: read[0] for name, read in reads.items()},
-        ]
-        if step.sequences:
-            described.append(
-                {
-                    name: [
-                        target if kind == "asset" else f"{name}[{pos}]" for pos, (kind, target) in enumerate(entries)
-                    ]
-                    for name, entries in step.sequences.items()
-                }
-            )
-        text = json.dumps(described, sort_keys=True)
-        return Mark(hashlib.sha256(text.encode()).hexdigest(), self._pending(index, empty, text), reads)
+        fingerprint, text = step.fingerprint(code, {name: read.fingerprint for name, read in reads.items()}, self.index)
+        return Mark(fingerprint, self._pending(index, empty, text), reads)
 
     def _pending(self, index: int, empty: list[str], text: str) -> str:
         """Why a step cannot run here, or "". The cache has no say: it may go at any time.
@@ -639,16 +608,7 @@ class Evaluation:
 
     def _cuts(self, index: int) -> dict[str, int]:
         """The slots a step reads and after which step, as the recipe says it, also of a frozen step."""
-        step, last = self.steps[index], len(self.steps) - 1
-        given = [(slot, None) for slot in step.previous.values()] + [*step.at.values()]
-        live = [*step.live.values()]
-        for kind, target in (entry for entries in step.sequences.values() for entry in entries):
-            if kind == "at":
-                given.append(target)
-            elif kind == "live":
-                live.append(target)
-        cuts = {slot: index - 1 if at is None else self.index[at] for slot, at in given}
-        return cuts | dict.fromkeys(live, last)
+        return {slot: cut for slot, (cut, _) in self.steps[index].latest_reads(self.index).items()}
 
     def made_into(self) -> dict[str, dict[str, str]]:
         """For each slot, the other slots that steps wrote from its final value, each with the step's ID."""
@@ -733,25 +693,38 @@ class Evaluation:
         }
         for name, read in mark.reads.items():
             if name not in seq_read_keys:
-                arguments[name] = resolved_inputs[name].outputs[read.output]
-                taken = found.takes(name)
-                if taken and not isinstance(arguments[name], taken[0]):
-                    wanted = " or ".join(kind.__name__ for kind in taken[0])
+                item = resolved_inputs[name].outputs[read.output]
+                group, bracket, key = name.removesuffix("]").partition("[")
+                if bracket and name.endswith("]") and group in found.mapping_inputs:
+                    kinds = found.mapping_inputs[group]
+                    if key in arguments[group]:
+                        message = f"{_step_ref(step)} sets {name!r} both as a parameter and as a slot read"
+                        raise Refused(message)
+                    arguments[group][key] = item
+                else:
+                    arguments[name] = item
+                    taken = found.takes(name)
+                    kinds = taken[0] if taken else ()
+                if kinds and not isinstance(item, kinds):
+                    wanted = " or ".join(kind.__name__ for kind in kinds)
                     slot = _read_slot(step, name)
                     from_slot = "" if slot is None else f" from slot {slot!r}"
                     message = (
                         f"{_step_ref(step)} takes a {wanted} as {name!r} and was given a "
-                        f"{type(arguments[name]).__name__}{from_slot}"
+                        f"{type(item).__name__}{from_slot}"
                     )
                     raise Refused(message)
+        # Fingerprints treat a mapping as keyed data, independent of how literals, At and Live were interleaved.
+        for name in found.mapping_inputs:
+            if isinstance(grouped := arguments.get(name), Mapping):
+                arguments[name] = dict(sorted(grouped.items()))
         arguments.update(self._resolve_sequence_args(step, found, mark, resolved_inputs))
         return found, arguments
 
-    @staticmethod
-    def _invoke(step: recipe.Step, found: algorithm.Algorithm, arguments: dict[str, Any]) -> tuple[Any, float]:
+    def _invoke(self, step: recipe.Step, found: algorithm.Algorithm, arguments: dict[str, Any]) -> tuple[Any, float]:
         start = time.perf_counter()
         try:
-            out = found.function(**arguments)
+            out = found.slot_results(found.function(**arguments), arguments, step.edits(self.index))
         except Exception as error:
             where = f"{step.source[0]}, " if step.source else ""
             message = f"step {step.id!r} ({where}{step.algorithm} version {step.version}) raised {error!r}"

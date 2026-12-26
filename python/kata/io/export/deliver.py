@@ -219,20 +219,31 @@ def _is_standard(slot: str) -> bool:
     return path is not None and native.part_role(path) is not None
 
 
-def _off_bind(skeleton: Skeleton) -> bool:
-    if not skeleton.names:
+def _off_bind(skeleton: Skeleton, bind: Skeleton | None = None) -> bool:
+    """Whether any shared joint stands away from its own or the supplied rig's bind pose."""
+    reference = skeleton if bind is None else bind
+    if not skeleton.names or not reference.names:
         return False
-    return bool(np.abs(_world(skeleton) @ skeleton.joint["inverse_bind"] - np.eye(4)).max() > _POSED)
+    worlds = _world(skeleton)
+    inverse = reference.joint["inverse_bind"]
+    if reference.names != skeleton.names:
+        left, right = _shared_rows(skeleton, reference)
+        worlds, inverse = worlds[left], inverse[right]
+    return bool(np.abs(worlds @ inverse - np.eye(4)).max(initial=0.0) > _POSED)
 
 
 def _world(skeleton: Skeleton) -> Any:
     return native.world_matrices(packing.from_skeleton(skeleton))
 
 
-def _same_stance(one: Skeleton, other: Skeleton) -> bool:
+def _shared_rows(one: Skeleton, other: Skeleton) -> tuple[list[int], list[int]]:
     shared = [name for name in one.names if name in other.names]
-    rows = [_world(held)[[held.names.index(name) for name in shared]] for held in (one, other)]
-    return bool(np.abs(rows[0] - rows[1]).max(initial=0.0) <= _POSED)
+    return [one.names.index(name) for name in shared], [other.names.index(name) for name in shared]
+
+
+def _same_stance(one: Skeleton, other: Skeleton) -> bool:
+    left, right = _shared_rows(one, other)
+    return bool(np.abs(_world(one)[left] - _world(other)[right]).max(initial=0.0) <= _POSED)
 
 
 def _covers(one: Skeleton, other: Skeleton) -> bool:
@@ -259,47 +270,34 @@ class Delivery:
         return dict(parts) | ({} if self.skeleton_slot is None else {_SKELETON_SLOT: self.skeleton_slot})
 
 
-def _mark(slot: str, part: Geometry, origin: Origin) -> bool | None:
-    """`whole["deliver"]` as it was set on this very slot. One carried over from another part says nothing here."""
-    mark = part.whole.get("deliver")
-    if mark is None or not len(part.face.get("size", ())):
-        return mark
-    for making in origin.making(slot):
-        if "deliver" in making.step.parameters:
-            return bool(mark)
-        if slot in making.reads:
-            continue
-        # What a frozen step read may be gone, and with it whether the mark came along.
-        held = [read() for read in making.reads.values()]
-        came_along = any(isinstance(item, Geometry) and item.whole.get("deliver") == mark for item in held)
-        return None if came_along or making.step.freeze else bool(mark)
-    return bool(mark)
-
-
 class _Choice:
     """The parts of one export, sorted into those that leave and those that stay."""
 
-    def __init__(self, parts: Mapping[str, Geometry], skeleton: Skeleton | None, origin: Origin) -> None:
-        self.parts, self.skeleton, self.origin = parts, skeleton, origin
-        self.marks = {slot: _mark(slot, part, origin) for slot, part in parts.items()}
-        self.poses = {slot: why for slot in parts if self.marks[slot] is None and (why := self._pose_of(slot))}
+    def __init__(
+        self, parts: Mapping[str, Geometry], origin: Origin, away_from_rest: Callable[[Skeleton], bool]
+    ) -> None:
+        self.parts, self.origin = parts, origin
+        self.marks = {slot: part.whole.get("deliver") for slot, part in parts.items()}
+        self.poses = {
+            slot: why for slot in parts if self.marks[slot] is None and (why := self._pose_of(slot, away_from_rest))
+        }
         # What is odd about a part that leaves, and the parts left out whose later one has materials on other faces.
         self.odd: dict[str, str] = {}
         self.repainted: list[str] = []
         self.mirrored: list[str] = []
         self.whys: dict[str, str] = {}
 
-    def _pose_of(self, slot: str) -> str:
+    def _pose_of(self, slot: str, away_from_rest: Callable[[Skeleton], bool]) -> str:
         """Why a part is only a look at another one in some pose, or ""."""
         making = next(self.origin.making(slot), None)
-        if making is None or self.skeleton is None or slot in making.reads or not _skinned(self.parts[slot]):
+        if making is None or slot in making.reads or not _skinned(self.parts[slot]):
             return ""
         held = {name: read() for name, read in making.reads.items()}
         sources = [name for name, item in held.items() if isinstance(item, Geometry) and name in self.parts]
         posed = [
             name
             for name, item in held.items()
-            if isinstance(item, Skeleton) and _off_bind(item) and not _same_stance(item, self.skeleton)
+            if isinstance(item, Skeleton) and away_from_rest(item) and _off_bind(item)
         ]
         if not sources or not posed:
             return ""
@@ -388,7 +386,12 @@ class _Choice:
             self.odd[slot] = (
                 f"leaves: {self.origin.told(slot)} is a copy held back by deliver=False, which holds for that slot only"
             )
-        elif all(seconds.get(out) for out in made):
+            return
+        made = [out for out in made if self.marks[out] is not False]
+        if not made:
+            return
+        seconds = {out: seconds[out] for out in made if out in seconds}
+        if all(seconds.get(out) for out in made):
             self.mirrored.append(slot)
             if over := [out for out in made if _overlap(self.parts[out], self.parts[slot])]:
                 self.odd[slot] = f"and its mirror image {_some(over)} overlap, and both leave"
@@ -468,6 +471,27 @@ class _Choice:
 
     def _made(self, slot: str) -> list[str]:
         return [out for out in self.origin.made_into.get(slot, {}) if out in self.parts]
+
+
+def pose_parts(values: Mapping[str, Value], origin: Origin, skeleton: Skeleton) -> dict[str, Value]:
+    """Keep finished parts and all non-geometry slots for a pose, including inputs used only for hidden references."""
+    parts = {slot: part for slot, part in values.items() if isinstance(part, Geometry)}
+    choice = _Choice(parts, origin, lambda sample: _off_bind(sample, skeleton))
+
+    def visible(slot: str, part: Geometry) -> bool:
+        if choice.why_not(slot):
+            return False
+        if choice.marks[slot] is True:
+            return True
+        # A skinned source can lend weights to another part without becoming part of it.
+        return not any(
+            out not in choice.poses
+            and choice.marks[out] is not False
+            and (not _skinned(part) or _in_place(parts[out], part))
+            for out in origin.made_into.get(slot, {})
+        )
+
+    return {slot: item for slot, item in values.items() if not isinstance(item, Geometry) or visible(slot, item)}
 
 
 def _tell_restanced(
@@ -553,7 +577,7 @@ def pick(
     skeleton_slot, stay = _pick_skeleton(values, origin, manifest)
     held = None if skeleton_slot is None else values[skeleton_slot]
     skeleton = held if isinstance(held, Skeleton) else None
-    choice = _Choice(geometries, skeleton, origin)
+    choice = _Choice(geometries, origin, lambda sample: skeleton is not None and not _same_stance(sample, skeleton))
     if not every_part:
         why = {slot: note for slot in geometries if (note := choice.why_not(slot))}
         # What may be missed comes first.
@@ -569,10 +593,6 @@ def pick(
     if origin.pending:
         note = f"steps {list(origin.pending)} are pending, so what they make is missing here; see Character.warnings"
         _manifest_entry(manifest, "suspect", "recipe", note)
-    marked = [slot for slot, why in stay.items() if "deliver" in why and len(geometries[slot].face.get("size", ()))]
-    if origin is NO_ORIGIN and len(marked) > 1:
-        note = f"{_some(marked)}: whole['deliver'] is False, and it goes along into parts made from a marked one"
-        _manifest_entry(manifest, "suspect", "left out", f"{note}; export the character itself, which can tell")
     if geometries and not delivery.parts:
         _manifest_entry(manifest, "suspect", "parts", f"none is exported: {stay}")
     _tell_odd(delivery, choice, manifest)

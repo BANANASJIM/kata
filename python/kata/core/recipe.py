@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -36,6 +37,53 @@ class Step:
     freeze: str | None = None
     note: Any = None
     source: tuple[str, ...] = field(default=(), compare=False)
+
+    def wanted_reads(self, index: Mapping[str, int], horizon: int) -> dict[str, tuple[str, int, int]]:
+        """Each input's slot, read position and live horizon, including grouped reads."""
+        prior = index[self.id] - 1
+        wanted = {name: (slot, prior, horizon) for name, slot in self.previous.items()}
+        for name, (slot, at) in self.at.items():
+            cut = prior if at is None else index[at]
+            wanted[name] = (slot, cut, cut)
+        wanted |= {name: (slot, horizon, horizon) for name, slot in self.live.items()}
+        for name, entries in self.sequences.items():
+            for pos, (kind, target) in enumerate(entries):
+                rkey = f"{name}[{pos}]"
+                if kind == "at":
+                    slot, at = target
+                    cut = prior if at is None else index[at]
+                    wanted[rkey] = (slot, cut, cut)
+                elif kind == "live":
+                    wanted[rkey] = (target, horizon, horizon)
+        return wanted
+
+    def latest_reads(self, index: Mapping[str, int]) -> dict[str, tuple[int, str]]:
+        """The latest read of each slot. A historical reference must not displace a more recent edit."""
+        latest: dict[str, tuple[int, str]] = {}
+        for name, (slot, cut, _) in self.wanted_reads(index, len(index) - 1).items():
+            if slot not in latest or (cut, name) > latest[slot]:
+                latest[slot] = cut, name
+        return latest
+
+    def edits(self, index: Mapping[str, int]) -> dict[str, str]:
+        """Which outputs edit an input in its own slot."""
+        inputs = self.latest_reads(index)
+        return {out: inputs[slot][1] for out, slot in self.writes.items() if slot in inputs}
+
+    def fingerprint(self, code: str, reads: Mapping[str, str], index: Mapping[str, int]) -> tuple[str, str]:
+        """The cache key and the exact text it describes, shared by evaluation and cache collection."""
+        described: list[Any] = [self.algorithm, self.version, code, self.parameters, self.edits(index), reads]
+        if self.sequences:
+            described.append(
+                {
+                    name: [
+                        target if kind == "asset" else f"{name}[{pos}]" for pos, (kind, target) in enumerate(entries)
+                    ]
+                    for name, entries in self.sequences.items()
+                }
+            )
+        text = json.dumps(described, sort_keys=True)
+        return hashlib.sha256(text.encode()).hexdigest(), text
 
 
 @dataclass(frozen=True)

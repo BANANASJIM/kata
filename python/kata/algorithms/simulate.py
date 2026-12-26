@@ -548,10 +548,7 @@ def _resolve_soft_body(part: Geometry, name: str, cfg: Mapping[str, Any]) -> dic
 
 
 def _resolve_soft_bodies(bodies: Mapping[str, Any], parts: Mapping[str, Geometry]) -> dict[str, Any]:
-    return {
-        name: _resolve_soft_body(parts[name], name, cfg) if name in parts and isinstance(cfg, Mapping) else cfg
-        for name, cfg in bodies.items()
-    }
+    return {name: _resolve_soft_body(parts[name], name, cfg) if name in parts else cfg for name, cfg in bodies.items()}
 
 
 class SoftSurfaceModuliSpec(TypedDict):
@@ -675,7 +672,7 @@ class SoftSolverSpec(TypedDict, total=False):
     edge_edge_enabled: bool
 
 
-type SoftBodies = Mapping[str, SoftBodySpec | Mapping[str, Any]]
+type SoftBodies = Mapping[str, SoftBodySpec | Mapping[str, Any] | Data]
 type SoftSeams = Sequence[SoftSeamSpec | Mapping[str, Any]]
 type SoftAttachments = Sequence[SoftAttachmentSpec | Mapping[str, Any]]
 type SoftLinks = Sequence[SoftLinkSpec | Mapping[str, Any]]
@@ -709,6 +706,11 @@ def soft_solve(  # noqa: PLR0913
     Each part passed via `**parts` has its material `kind` (`solid` with `mu_pa`/`kappa_pa`, `membrane` with
     `tension_n_m`/`area_n_m`, or `rigid`) and `rest` set by `soften`. Solid bodies take their tetrahedral mesh via
     `volumes` (one `Volume` `Data` when `parts` has one solid, or a `soft_volumes` bundle for multiple solids).
+
+    Pass a mapping or the body `Data` from `garment_prepare_soft` for each name. In a recipe use
+    `bodies={"cloth": kata.Live("cloth_cfg"), "wall": {"thickness_m": 0.001}}` to keep the loads and rest
+    metrics live. `kata.At("cloth_cfg", "prep")` reads them at a particular step. A part without soft
+    material is a rigid obstacle even if it has rest positions. Only requested pins enter the drift report.
 
     Per-body schema (`bodies[name]`):
     - `thickness_m: float`: contact barrier offset in metres (**every body appearing in `contacts` — including solids
@@ -762,8 +764,9 @@ def soft_solve(  # noqa: PLR0913
     >>> first, _ = soft_solve(**poses, film=film)  # doctest: +SKIP
     >>> second, _ = soft_solve(**poses, film=posed_film, start=first["film"])  # doctest: +SKIP
     """
-    gravity_vec = _validate_soft_solve_inputs(bodies, gravity, continuation_steps, backend)
-    resolved_bodies = _resolve_soft_bodies(bodies, parts)
+    configs = {name: _unwrap_mapping(cfg, f"bodies[{name!r}]") for name, cfg in bodies.items()}
+    gravity_vec = _validate_soft_solve_inputs(configs, gravity, continuation_steps, backend)
+    resolved_bodies = _resolve_soft_bodies(configs, parts)
     all_attachments = list(attachments)
     if bindings is not None:
         all_attachments = _bindings_payload(bindings) + all_attachments

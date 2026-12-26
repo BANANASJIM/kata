@@ -1,64 +1,25 @@
 from __future__ import annotations
 
-import functools
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core.value import Data, Geometry, Image
-from kata.io._mtoon import mtoon_to_structured
+from kata.io import external
 from kata.io.export.common import (
     _EPS,
     _IMAGE_PREFIX,
     _MATERIAL_PREFIX,
     _build_report,
-    _manifest_entry,
     _material_name,
     _normalize_path,
 )
 from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick, with_faces
-from kata.io.export.mtoon import _map_kata_toon_to_mtoon
+from kata.io.export.gltf import export_vrm
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
 from kata.io.export.textures import _ImageRegistry
-from kata.kernels import native
 
 if TYPE_CHECKING:
     from kata.core.value import Value
-
-
-def _clamp_scalar(value: float, low: float | None, high: float | None) -> float:
-    out = max(value, low) if low is not None else value
-    return min(out, high) if high is not None else out
-
-
-@functools.lru_cache(maxsize=1)
-def _vrm1_mtoon_ranges() -> dict[str, tuple[float | None, float | None]]:
-    return native.profile_mtoon_ranges("vrm1")
-
-
-def _clamp_mtoon_preview(
-    name: str,
-    mtoon: dict[str, Any],
-    manifest: list[dict[str, Any]],
-) -> dict[str, Any]:
-    out = dict(mtoon)
-    subject = f"material {name}"
-    for field, (low, high) in _vrm1_mtoon_ranges().items():
-        if field not in out:
-            continue
-        asked = out[field]
-        clamped: Any
-        if isinstance(asked, list):
-            clamped = [_clamp_scalar(float(v), low, high) for v in asked]
-        elif isinstance(asked, int) and not isinstance(asked, bool):
-            clamped = int(_clamp_scalar(float(asked), low, high))
-        else:
-            clamped = _clamp_scalar(float(asked), low, high)
-        if clamped != asked:
-            out[field] = clamped
-            _manifest_entry(
-                manifest, "converted", subject, f"mtoon.{field} {asked} is outside what vrm1 allows; wrote {clamped}"
-            )
-    return out
 
 
 def _tex_ref_to_binding(
@@ -175,7 +136,15 @@ def map_for_export(
     if format not in ("gltf", "vrm1"):
         message = f"map_for_export format must be 'gltf' or 'vrm1', got {format!r}"
         raise ValueError(message)
-    for_vrm = format == "vrm1"
+    if format == "vrm1":
+        data, report = export_vrm(values, origin=origin, meta={}, _preview=True)
+        scene, _ = external.read_model(data)
+        # A single part keeps its slot for picking. Splits take the names in the file.
+        for path, slot in report["exported"].items():
+            if path != "skeleton" and path == _normalize_path(slot):
+                scene[slot] = scene.pop(f"part/{path}")
+        return scene, report
+
     manifest: list[dict[str, Any]] = []
     delivery = pick(values, origin, manifest)
     selected_mats = material_slots(values, delivery)
@@ -191,18 +160,11 @@ def map_for_export(
         structured = _validate_material_data(mat_slot, values[mat_slot])
         name = _material_name(mat_slot)
         gltf_mat, has_rough_tex, has_metal_tex = _translate_pbr_material(
-            name, structured, images, manifest, for_vrm=for_vrm
+            name, structured, images, manifest, for_vrm=False
         )
         open_pbr = _pbr_to_open_pbr_preview(gltf_mat, has_rough_tex=has_rough_tex, has_metal_tex=has_metal_tex)
         draw = _draw_from_gltf_mat(gltf_mat)
-        kata_toon: dict[str, Any] = {}
-        if for_vrm:
-            raw_mtoon = _map_kata_toon_to_mtoon(name, structured["kata_toon"], structured["draw"], images)
-            if raw_mtoon is not None:
-                clamped = _clamp_mtoon_preview(name, raw_mtoon, manifest)
-                kata_toon, draw_extra = mtoon_to_structured(clamped)
-                draw |= draw_extra
-        mapped[mat_slot] = Data({"open_pbr": open_pbr, "kata_toon": kata_toon, "draw": draw})
+        mapped[mat_slot] = Data({"open_pbr": open_pbr, "kata_toon": {}, "draw": draw})
     for key, pixels in images.rgba8.items():
         mapped[f"{_IMAGE_PREFIX}{key}"] = Image(pixels, images.spaces[key])
     exported = delivery.exported({_normalize_path(slot): slot for slot in parts})

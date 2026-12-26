@@ -235,7 +235,7 @@ def apply(old: Geometry, stencil: Mapping[str, Any]) -> tuple[Geometry, list[str
             rule = spec.get("transfer", "drop")
             if rule == "drop":
                 dropped.append(f"{level}.{name}")
-            elif rule == "keep":
+            elif rule in ("keep", "slot"):
                 dest[name] = values
             elif rule == "derive" and name == "landmarks":
                 dest[name] = _landmarks(old, g, parents)

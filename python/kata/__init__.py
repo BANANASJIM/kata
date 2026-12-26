@@ -976,7 +976,9 @@ def map_for_export(
 ) -> tuple[dict[str, Value], dict[str, Any]]:
     """What an export would hold, for `kata.render`: the parts and skeleton, with materials as it shows them.
 
-    Render the result to see before exporting what leaves; the report is the export's.
+    VRM previews read the in-memory export, including its T-pose, material splits and spring checks. Split parts
+    use `part/<exported name>`. The report maps each name to its source slot. Preview also works before all
+    required humanoid bones and publication metadata are present.
     """
     return io_export.map_for_export(_values(target), format, origin=_origin(target))
 
@@ -984,6 +986,9 @@ def map_for_export(
 def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: Data | None = None) -> dict[str, Value]:
     """The values with every part that has weights moved to a posed skeleton, for `kata.render`.
 
+    A Character omits hidden parts, intermediate meshes and saved poses. The supplied skeleton's bind pose
+    identifies samples even when the character holds several rigs. Use
+    `mesh.set_deliver(deliver=True)` to keep one, or pass `dict(c.values)` to pose every slot.
     `skeleton` is the character's own one as `rig.pose_skeleton`, `simulate.spring_settle` or `simulate.spring_swing`
     returns it. `pose`, from `face.eye_gaze` or `rig.rig_pose`, also moves the morphs it names, on every part that has
     them. Materials and images stay as they are. So do parts without weights, and a `StepWarning` names them.
@@ -1009,14 +1014,14 @@ def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: 
         return out
 
     values = _values(target)
-    on_the_way = target.made_into if isinstance(target, Character) else {}
+    if isinstance(target, Character):
+        values = io_export.pose_parts(values, _origin(target), skeleton)
     if left := [
         slot
         for slot, value in values.items()
         if isinstance(value, Geometry)
         and len(value.face.get("size", ()))
         and "skin_joint" not in value.point
-        and slot not in on_the_way
         and value.whole.get("deliver", True)
     ]:
         message = f"no weights, so they stay where they are: {', '.join(left)}; skin.transfer_weights gives them some"

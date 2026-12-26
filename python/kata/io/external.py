@@ -322,6 +322,13 @@ def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dic
     """
     if Path(file).suffix.lower() in _USD_EXTS:
         return _read_usd(file)
+    return read_model(file, mmd_unit_meters=mmd_unit_meters)
+
+
+def read_model(
+    file: str | Path | bytes, *, mmd_unit_meters: float | None = None
+) -> tuple[dict[str, Value], dict[str, list[str]]]:
+    """Read a model from a file or from the bytes of an in-memory export."""
     raw = native.import_file(file, mmd_unit_meters=mmd_unit_meters)
     report: dict[str, list[str]] = {k: list(v) for k, v in raw["report"].items()}
     values: dict[str, Value] = {}

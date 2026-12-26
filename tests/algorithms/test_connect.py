@@ -23,7 +23,7 @@ def test_follow_inherits_support_morphs_across_uv_seam() -> None:
         point_ids=[10, 11, 12, 13, 14, 15],
     ).replace(
         corner={"uv": [[0.0, 0.0], [0.4, 0.0], [0.4, 1.0], [0.0, 1.0], [0.6, 0.0], [1.0, 0.0], [1.0, 1.0], [0.6, 1.0]]},
-        whole={"deliver": True},
+        whole={"deliver": True, "smooth_grazing": True},
     )
     binding = connect.bind(
         driven,
@@ -35,7 +35,7 @@ def test_follow_inherits_support_morphs_across_uv_seam() -> None:
     assert moved.point["morph/lift"].shape == (6, 3)
     assert moved.point["morph/lift"] == pytest.approx(np.tile([0.0, 0.0, 0.02], (6, 1)), abs=1e-4)
     assert np.array_equal(moved.corner["uv"], driven.corner["uv"])
-    assert dict(moved.whole) == {"deliver": True}
+    assert dict(moved.whole) == {"smooth_grazing": True}
 
 
 BASE = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
