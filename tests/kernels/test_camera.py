@@ -8,6 +8,7 @@ import pytest
 import kata
 from kata.kernels.camera import (
     CameraPlane,
+    closest_sight_lines,
     resize_image,
     same_bundle_homography,
     warp_image,
@@ -173,3 +174,70 @@ def test_camera_plane_infers_aspect_validates_fields_and_ortho_range() -> None:
     assert ortho_near.projection[2, 3] == pytest.approx(0.09 / (0.09 - 100.0))
     with pytest.raises(ValueError, match="must exceed"):
         CameraPlane({**ortho_base, "near": 150.0}, (128, 128))
+
+
+def test_closest_sight_lines_require_matching_rays_and_measure_parallel_gaps() -> None:
+    origins = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    direction = np.array([[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]])
+    other = np.array([[0.003, 0.004, 1.0], [-0.004, 0.003, 3.0]])
+    with pytest.raises(ValueError, match="matching"):
+        closest_sight_lines((origins, direction), (other[:1], direction[:1]))
+    _, gaps, angles = closest_sight_lines((origins, direction), (other, direction * [[1], [-1]]))
+    np.testing.assert_allclose(gaps, 0.005, atol=1e-12)
+    np.testing.assert_array_equal(angles, 0.0)
+
+
+def test_projective_parallel_horizon_has_no_finite_ray() -> None:
+    projection = np.diag([1.0, 1.0, -1.0, 1.0])
+    projection[3, 0] = 2.0
+    plane = CameraPlane({"view": np.eye(4), "projection": projection}, (200, 200))
+    with pytest.raises(ValueError, match="singular at a requested pixel"):
+        plane.pixel_rays([[150.0, 100.0]])
+
+
+@pytest.mark.parametrize("shear_y", [0.5, 0.0])
+def test_mixed_camera_directions_ignore_homogeneous_scale(shear_y: float) -> None:
+    projection = np.diag([10.0, 10.0, -1.0, 1.0])
+    projection[:2, 2] = [0.5, shear_y]
+    projection[3, :2] = [1, -1]
+    size = (400, 400)
+    camera = {"view": np.eye(4), "projection": projection, "aspect": 1.0}
+    reference = CameraPlane(camera, size)
+    xyz = np.array([[0.01, -0.03, -0.06], [0.02, 0.03, -0.04]])
+    for scale in (1e-8, 1e-14, 1e8):
+        plane = CameraPlane({**camera, "projection": scale * projection}, size)
+        assert plane.parallel == reference.parallel
+        np.testing.assert_allclose(plane.view, reference.view, atol=1e-12)
+        pixels, depth = plane.pixels(xyz)
+        np.testing.assert_allclose(pixels, reference.pixels(xyz)[0], atol=1e-10)
+        np.testing.assert_allclose(plane.unproject(pixels, depth), xyz, atol=1e-12)
+
+
+def test_matrix_camera_requires_invertible_affine_view_and_invertible_projection() -> None:
+    projection = np.diag([10.0, 10.0, -1.0, 1.0])
+    view = np.eye(4)
+    view[3, 0] = 0.25
+    with pytest.raises(ValueError, match="last row"):
+        CameraPlane({"view": view, "projection": projection}, (400, 400))
+    singular = np.eye(4)
+    singular[1] = singular[0]
+    with pytest.raises(ValueError, match=r"view.*singular"):
+        CameraPlane({"view": singular, "projection": projection}, (400, 400))
+    with pytest.raises(ValueError, match=r"projection.*singular"):
+        CameraPlane({"view": np.eye(4), "projection": singular, "aspect": 1.0}, (400, 400))
+
+
+def test_reflected_view_resolves_to_right_handed_camera() -> None:
+    view = np.diag([-1.0, 1.0, 1.0, 1.0])
+    projection = np.diag([10.0, 10.0, -1.0, 1.0])
+    plane = CameraPlane({"view": view, "projection": projection}, (400, 400))
+    assert np.linalg.det(plane.view[:3, :3]) == pytest.approx(1)
+    np.testing.assert_allclose(plane.matrix, projection @ view, atol=1e-12)
+
+
+def test_depth_reflection_preserves_ray_order_across_factorizations() -> None:
+    view = np.diag([1.0, 1.0, -1.0, 1.0])
+    projection = np.diag([10.0, 10.0, -1.0, 1.0])
+    for v, p in ((view, projection), (np.eye(4), projection @ view)):
+        plane = CameraPlane({"view": v, "projection": p}, (400, 400))
+        np.testing.assert_allclose(plane.center_ray, [0.0, 0.0, 1.0], atol=1e-12)
