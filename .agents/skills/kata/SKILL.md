@@ -344,7 +344,7 @@ Changing where points are. Import via `from kata.algorithms.shape import <fn>`.
 | --- | --- | --- |
 | `capture_offset` | query | Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors. |
 | `fair` | step | Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation. |
-| `morph` | step | Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, a corrective, any blendshape. |
+| `morph` | step | Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, any blendshape. |
 | `offset` | step | Move chosen points, named by stable ID, each by its own delta in meters. |
 | `place` | step | Put points where a result says: `result` holds the stable `id` and the `position` of each point it places. |
 | `symmetrize` | step | Symmetrize vertex positions, normals, `morph/*` deltas, and optional `rest` across `coord[axis] == center`. |
@@ -449,6 +449,7 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 | `image_noise` | step | Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`. |
 | `image_pack` | step | Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`). |
 | `image_solid` | step | Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`). |
+| `paint` | step | Paint makeup on a face as it looks from the front: eyeshadow, blush, lip colour, freckles, a tattoo. |
 | `uv_bleed` | step | Dilate masked UV-island pixels outward up to `radius` pixels via exact Voronoi nearest-pixel copy. |
 | `uv_inspect` | query | Inspect a UV channel on any polygon geometry and return quantitative atlas quality metrics. |
 | `uv_mask` | step | Rasterize a geometry's UV islands (or one named face region) into a linear `uint8` `(height, width)` mask. |

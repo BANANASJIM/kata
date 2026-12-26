@@ -115,15 +115,18 @@ class Surface:
     states: Mapping[str, Array]
     # From a point to the centre its skin turns about. Zero for skin that only shifts.
     hinge: Array
+    # Shapes it is drawn on that are no states of what is drawn.
+    poses: dict[str, Array] = field(default_factory=dict)
     _points: dict[str, Array] = field(default_factory=dict)
     _normals: dict[str, Array] = field(default_factory=dict)
 
     def at(self, state: str) -> Array:
         """The points in one state."""
-        if state not in self.states:
+        shift = self.states.get(state, self.poses.get(state))
+        if shift is None:
             return self.positions
         if state not in self._points:
-            self._points[state] = self.positions + self.states[state]
+            self._points[state] = self.positions + shift
         return self._points[state]
 
     def normals(self, state: str) -> Array:
@@ -199,6 +202,10 @@ class Curve:
     def at(self) -> Array:
         """How far along each point stands, 0 to 1."""
         return share_along(self.points(REST))
+
+    def on(self, t: Array, state: str) -> Array:
+        """Places so far along the line in one state."""
+        return read_at(self.points(state), self.at, t)
 
     def moves(self, state: str) -> bool:
         """Whether a state of the driver moves this line."""

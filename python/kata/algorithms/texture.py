@@ -3,6 +3,7 @@
 import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
+from xml.etree import ElementTree as ET
 
 import numpy as np
 from numpy.typing import NDArray
@@ -605,6 +606,264 @@ def image_composite(
     out_values = _composite_channels(base, overlay, out_rgb, out_a)
     target_dtype = np.dtype(np.float32) if base.pixels.dtype == np.dtype(np.float64) else base.pixels.dtype
     return Image(_from_unit_float(out_values, target_dtype), base.colorspace)
+
+
+# Metres per pixel of the drawing `paint` lays on a surface, and its longest side in pixels.
+_DRAWN = 8e-5
+_DRAWN_MOST = 6144
+# How far around the surface a drawing is looked for, in sizes of it, and in how many pixels.
+_AROUND = 4.0
+_LOOKED = 1024
+# How much a surface has to face the front to take all of the drawing, and from where it takes some.
+_FACING = (0.08, 0.35)
+_CLEAR_M = 2e-5
+# How far a painted island goes on past its edge, in pixels.
+_BLEED = 8
+# Pixels each way of a painted picture that has no base to take its size from.
+_PAINTED = 2048
+# Less of a drawing than this on the surface is told, and more than this left out or on pixels both sides share.
+_LANDED = 0.5
+_SHARED = 0.05
+# SVG in units of a millimetre: some of its readers round what is smaller.
+_UNIT = 1000.0
+
+
+def _upright(elements: str) -> str:
+    """SVG elements with y up whose text and pictures are not on their heads for it."""
+    if "<svg" in elements:
+        message = "give the elements that go inside an <svg>, with coordinates in metres of the head, y up"
+        raise ValueError(message)
+    try:
+        root = ET.fromstring(f'<g xmlns:xlink="http://www.w3.org/1999/xlink">{elements}</g>')  # noqa: S314
+    except ET.ParseError as error:
+        message = f"svg is what goes inside an <svg>, as XML: {error}"
+        raise ValueError(message) from error
+    for tag in ("text", "image"):
+        for one in root.iter(tag):
+            foot = 2 * float(one.get("y", "0").split()[0]) + float(one.get("height", "0"))
+            one.set("transform", f"{one.get('transform', '')} matrix(1 0 0 -1 0 {foot!r})".strip())
+    return ET.tostring(root, encoding="unicode")
+
+
+def _front_drawing(
+    elements: str, low: NDArray[Any], high: NDArray[Any], fine: float, most: int
+) -> tuple[NDArray[np.uint8], float]:
+    """SVG elements in metres, y up, as a picture of a box, and its pixels per metre."""
+    size = high - low
+    scale = min(1.0 / fine, most / float(size.max()))
+    width, height = (max(1, math.ceil(float(side) * scale)) for side in size)
+    box = " ".join(repr(float(v) * _UNIT) for v in (low[0], -high[1], width / scale, height / scale))
+    page = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{box}">'
+        f'<g transform="scale({_UNIT} {-_UNIT})">{elements}</g></svg>'
+    )
+    return np.asarray(native.svg_raster(page, width, height)), scale
+
+
+def _sampled(picture: NDArray[np.uint8], at: NDArray[np.float64]) -> NDArray[np.float32]:
+    """A picture read between its pixels at column and row places, as linear premultiplied RGBA; nothing outside it."""
+    height, width = picture.shape[:2]
+    corner = np.floor(at - 0.5).astype(np.int64)
+    part = (at - 0.5 - corner).astype(np.float32)
+    out = np.zeros((len(at), picture.shape[2]), dtype=np.float32)
+    for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        x, y = corner[:, 0] + dx, corner[:, 1] + dy
+        inside = np.flatnonzero((x >= 0) & (x < width) & (y >= 0) & (y < height))
+        pixels = picture[y[inside], x[inside]]
+        shown = pixels[:, _RGB_CHANNELS] > 0
+        inside, values = inside[shown], _as_unit_float(pixels[shown], "svg")
+        weight = np.abs(1 - dx - part[inside, 0]) * np.abs(1 - dy - part[inside, 1]) * values[:, _RGB_CHANNELS]
+        out[inside, :_RGB_CHANNELS] += weight[:, None] * _srgb_to_linear(values[:, :_RGB_CHANNELS])
+        out[inside, _RGB_CHANNELS] += weight
+    return out
+
+
+class _Drawing:
+    """SVG elements laid on a surface from the front."""
+
+    def __init__(
+        self,
+        points: NDArray[np.float64],
+        faces: NDArray[Any],
+        facing: NDArray[np.float64],
+        elements: str,
+        *,
+        mirror: bool,
+    ) -> None:
+        self.points, self.faces, self.facing, self.elements, self.mirror = points, faces, facing, elements, mirror
+        self.low, self.high = points[:, :2].min(axis=0), points[:, :2].max(axis=0)
+
+    def _hits(self, start: NDArray[np.float64], way: float) -> dict[str, Any]:
+        ways = np.tile([0.0, 0.0, way], (len(start), 1))
+        return native.ray_hits(self.points.astype(np.float32), self.faces, start, ways)
+
+    def landed(self) -> tuple[float, float]:
+        """How much of the drawing lies on the surface where that is seen and faces the front, and how much is left out.
+
+        With `mirror` the right side is left out, unless it is drawn as the left one.
+        """
+        reach = _AROUND * float((self.high - self.low).max()) / 2
+        middle = np.array([0.0 if self.mirror else (self.low[0] + self.high[0]) / 2, (self.low[1] + self.high[1]) / 2])
+        picture, scale = _front_drawing(self.elements, middle - reach, middle + reach, 1e-12, _LOOKED)
+        amount = picture[..., _RGB_CHANNELS].astype(float)
+        if not (total := float(amount.sum())):
+            return 0.0, 0.0
+        out = 0.0
+        if self.mirror:
+            right = amount[:, : amount.shape[1] // 2]
+            out = float(np.maximum(right - amount[:, ::-1][:, : amount.shape[1] // 2], 0).sum()) / total
+            amount[:, : amount.shape[1] // 2] = 0
+        rows, columns = np.nonzero(amount)
+        x, y = middle[0] - reach + (columns + 0.5) / scale, middle[1] + reach - (rows + 0.5) / scale
+        hits = self._hits(np.c_[x, y, np.full(len(x), self.points[:, 2].max() + 1.0)], -1.0)
+        order = np.lexsort((hits["distance"], hits["ray"]))
+        ray, first = np.unique(hits["ray"][order], return_index=True)
+        good = ray[self.facing[self.faces[hits["triangle"][order[first]]]].mean(axis=1) > _FACING[0]]
+        return float(amount[rows[good], columns[good]].sum() / max(float(amount.sum()), 1.0)), out
+
+    def on(
+        self, geometry: Geometry, uvs: NDArray[Any], mask: NDArray[np.bool_] | None, size: tuple[int, int]
+    ) -> tuple[NDArray[np.float32], bool]:
+        """The drawing as linear premultiplied RGBA at every pixel of a picture, and whether two sides share those."""
+        corners = np.asarray(geometry.corner["point"], dtype=np.intp)
+        values = np.c_[self.points, self.facing, np.ones(len(self.points))].astype(np.float32)[corners]
+        nothing = [0.0] * values.shape[1]
+
+        def baked(tris: NDArray[Any], bleed: int) -> NDArray[np.float32]:
+            return np.asarray(
+                native.uv_bake_attribute(uvs, values, tris, *size, bleed_radius=bleed, background=nothing)
+            ).reshape(-1, values.shape[1])
+
+        every = _uv_corner_triangles(uvs, geometry.face["size"], None)
+        own = every if mask is None else _uv_corner_triangles(uvs, geometry.face["size"], mask)
+        if len(own) == 0:
+            message = "the region has no faces to paint"
+            raise ValueError(message)
+        taken = baked(every, 0)[:, 4] > 0
+        picture, scale = _front_drawing(self.elements, self.low - _DRAWN, self.high + _DRAWN, _DRAWN, _DRAWN_MOST)
+        color = np.zeros((size[0] * size[1], _RGBA_CHANNELS), dtype=np.float32)
+        left = self.points[corners[own]][..., 0].mean(axis=1) > 0
+        sides = [own[side] for side in (left, ~left) if side.any()]
+        covered = [baked(tris, 0)[:, 4] > 0 for tris in sides]
+        for tris, inside in zip(sides, covered, strict=True):
+            # Past the edge of an island, but not into the next one.
+            texels = baked(tris, _BLEED)
+            rows = np.flatnonzero((texels[:, 4] > 0) & (inside | ~taken) & (texels[:, 3] > _FACING[0]))
+            found = self._seen(texels[rows], picture, scale)
+            stronger = found[:, _RGB_CHANNELS] > color[rows, _RGB_CHANNELS]
+            color[rows[stronger]] = found[stronger]
+        both = float(np.logical_and.reduce(covered).sum()) if len(covered) > 1 else 0.0
+        return color, both > _SHARED * min(float(one.sum()) for one in covered)
+
+    def _seen(self, texels: NDArray[np.float32], picture: NDArray[np.uint8], scale: float) -> NDArray[np.float32]:
+        place = texels[:, :3].astype(np.float64)
+        across = np.abs(place[:, 0]) if self.mirror else place[:, 0]
+        at = np.c_[across - (self.low[0] - _DRAWN), self.high[1] + _DRAWN - place[:, 1]] * scale
+        color = _sampled(picture, at)
+        drawn = np.flatnonzero(color[:, _RGB_CHANNELS] > 0)
+        color[drawn[np.unique(self._hits(place[drawn] + [0.0, 0.0, _CLEAR_M], 1.0)["ray"])]] = 0
+        ease = np.clip((texels[:, 3] - _FACING[0]) / (_FACING[1] - _FACING[0]), 0, 1)
+        return np.asarray(color * (ease * ease * (3 - 2 * ease))[:, None], dtype=np.float32)
+
+
+def _ground(base: Image | Sequence[float] | None, width: int, height: int) -> tuple[NDArray[Any], str]:
+    """Pixels to paint on, of at least three channels, and their colour space."""
+    if base is None:
+        return np.zeros((height, width, _RGBA_CHANNELS), dtype=np.uint8), "srgb"
+    if isinstance(base, Image):
+        pixels = base.pixels.reshape(height, width, -1)
+        return np.repeat(pixels, _RGB_CHANNELS, axis=2) if pixels.shape[2] == 1 else pixels.copy(), base.colorspace
+    solid = (*base, 1.0) if len(base) == _RGB_CHANNELS else base
+    return image_solid(width=width, height=height, color=solid).pixels.copy(), "srgb"
+
+
+@register(id="paint")
+def paint(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    svg: str,
+    base: Image | Sequence[float] | None = None,
+    state: str | Mapping[str, float] | None = None,
+    mirror: bool = False,
+    region: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    uv: str = "uv",
+) -> tuple[Image, dict[str, Any]]:
+    """Paint makeup on a face as it looks from the front: eyeshadow, blush, lip colour, freckles, a tattoo.
+
+    `svg` is what goes inside an `<svg>`, drawn over the front view in metres, y up and x above 0 on the character's
+    left, as `layer_strip` takes its points: `<circle cx=".03" cy=".05" r=".008" fill="#e8605a"/>`. The grid of
+    `kata.render(..., look={"grid": True})` counts millimetres; put `<g transform="scale(.001)">` around what is
+    written in those. The result is a picture for the UVs of the geometry, for `open_pbr.base_color`: over `base`, a
+    picture or an sRGB colour, or transparent without one. The drawing goes on what faces the front and is seen from
+    there, and fades out where the surface turns away.
+
+    `state` paints on the geometry in one of its states: `"eye.blink"` for eyeshadow, which then lies right on the shut
+    lid and folds away with it when the eye opens, or several by weight, `{"eye.blink": 0.5}`. `mirror` draws what is on
+    the character's left on the right too. `region` keeps to one region of faces, such as `lips`. The picture is as
+    large as `base`, or 2048 pixels each way.
+
+    The report has `landed`, how much of the drawing is on the surface, 0 to 1, whatever the `region`. A warning says
+    when that is little.
+
+    See also: `layer.layer_strip` for lines with an edge, `image_composite` to put several on one another.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[-.01, 0, 0], [.01, 0, 0], [.01, .02, 0], [-.01, .02, 0]], [0, 1, 2, 3], 4)
+    >>> g = g.replace(corner={"uv": [[0, 1], [1, 1], [1, 0], [0, 0]]})
+    >>> spot = '<circle cx=".005" cy=".015" r=".003" fill="#ff0000"/>'
+    >>> image, report = paint(g, svg=spot, base=[1, 1, 1], width=40, height=40)
+    >>> image.pixels[10, 30].tolist(), image.pixels[30, 30].tolist()
+    ([255, 0, 0, 255], [255, 255, 255, 255])
+    """
+    size = base.pixels.shape[1::-1] if isinstance(base, Image) else (_PAINTED, _PAINTED)
+    width, height = (own if given is None else given for own, given in zip(size, (width, height), strict=True))
+    _check_positive_size(width, height)
+    if isinstance(base, Image) and (width, height) != size:
+        message = f"base is {size[0]} by {size[1]} pixels; leave width and height out to paint on it"
+        raise ValueError(message)
+    points = np.asarray(geometry.point["position"], dtype=np.float64) + packing.in_state(geometry, state or {})
+    faces = packing.triangles(geometry)
+    normals = np.asarray(native.vertex_normals(points.astype(np.float32), faces), dtype=np.float64)
+    mask = _region_face_mask(geometry, region)
+    drawing = _Drawing(points, faces, normals[:, 2], _upright(svg), mirror=mirror)
+    landed, out = drawing.landed()
+    if not landed:
+        low, high = points[:, :2].min(axis=0), points[:, :2].max(axis=0)
+        message = (
+            f"the drawing falls on no surface that faces the front. This geometry is seen from x {low[0]:.3g} to "
+            f"{high[0]:.3g} and y {low[1]:.3g} to {high[1]:.3g} metres"
+            + (", and drawn from x 0 up with mirror" if mirror else "")
+            + '. Over an open eye there is none: draw in a state such as "eye.blink". Around what is written in '
+            'millimetres put <g transform="scale(.001)">'
+        )
+        raise ValueError(message)
+    color, shared = drawing.on(geometry, _uv_array(geometry, uv), mask, (width, height))
+    seen = np.flatnonzero(color[:, _RGB_CHANNELS] > 0)
+    if not len(seen):
+        message = f"nothing of the drawing is on region {region!r}"
+        raise ValueError(message)
+    report: dict[str, Any] = {"landed": round(landed, 4)}
+    warnings = []
+    if landed < _LANDED:
+        warnings.append(f"only {landed:.0%} of the drawing is on the surface where it is seen from the front")
+    if out > _SHARED:
+        warnings.append(
+            f"{out:.0%} of the drawing is at x below 0 and left out, since mirror draws the left side twice"
+        )
+    if shared and not mirror:
+        warnings.append("left and right share their UVs, so what is drawn on one shows on the other too")
+    if warnings:
+        report["warnings"] = warnings
+    rgb = _linear_to_srgb(color[seen, :_RGB_CHANNELS] / color[seen, _RGB_CHANNELS:])
+    strokes = _from_unit_float(np.c_[rgb, color[seen, _RGB_CHANNELS:]], np.dtype(np.uint8))
+    pixels, space = _ground(base, width, height)
+    # Only what the drawing covers changes.
+    rows, columns = np.divmod(seen, width)
+    under = Image(pixels[rows, columns][None], space)
+    pixels[rows, columns] = image_composite(under, Image(strokes[None], "srgb")).pixels[0]
+    return Image(pixels, space), report
 
 
 @register(id="image_pack")

@@ -126,7 +126,7 @@ pub fn rig(
         pair = openings(&face)?;
     }
     d.place(&pair[0], &face)?;
-    let fitted = motion::fit(&mut face, &pair, &d, &data, &drawn, own.as_ref(), &mut fit)?;
+    let fitted = motion::fit(&mut face, &pair, &mut d, &data, &drawn, own.as_ref(), &mut fit)?;
     sync(&mut tree, &mut face, &d, &data, &pair, own.as_ref())?;
     rim::name(&mut face, &pair);
     let expressions = expressions(face.morphs.iter().map(|(name, _)| name.as_str()), &fitted.made, &data);

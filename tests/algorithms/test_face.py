@@ -1,12 +1,16 @@
+import itertools
+import json
+import re
 from typing import Any
 
 import numpy as np
 import pytest
 
-from kata.algorithms import expression, face, mesh, rig, shape, skin
+from kata.algorithms import expression, face, layer, mesh, rig, shape, skin
 from kata.core import algorithm, packing
 from kata.core.value import Data, Geometry, Skeleton
 from tests.algorithms.face_fixtures import face_mask
+from tests.algorithms.strokes import off_skin, spans
 
 EYES: dict[str, Any] = {
     "iris_width": 0.60,
@@ -238,6 +242,221 @@ def test_eyes_are_made_again_on_a_face_that_has_them(head: Geometry) -> None:
     assert "eye.smile" not in warning
 
 
+def test_lines_and_regions_keep_their_names(head: Geometry) -> None:
+    corners = head.corner["point"].reshape(-1, 4)
+    pairs = np.unique(np.sort(np.stack([corners, np.roll(corners, -1, axis=1)], axis=2).reshape(-1, 2)), axis=0)
+    seam = np.arange(len(pairs)) % 7 == 0
+    named = head.replace(edge={"point": pairs, "region/seam": seam}, face={"region/cheek": head.face["id"] % 3 == 0})
+    g = face.eye_rig(named)[0]["face"]
+    assert isinstance(g, Geometry)
+
+    def line(g: Geometry) -> set[tuple[int, ...]]:
+        ends = g.point["id"][g.edge["point"][g.edge["region/seam"]]]
+        return {tuple(sorted(pair)) for pair in ends.tolist()}
+
+    assert line(g) == line(named)
+    assert len(line(g)) == seam.sum()
+    np.testing.assert_array_equal(g.face["region/cheek"], named.face["region/cheek"])
+
+
+def test_a_corner_named_beside_a_point_of_the_rim_means_that_point(head: Geometry) -> None:
+    # As a landmark lies after the face was subdivided and moved on: inside a face at the rim.
+    marks = dict(head.whole["landmarks"])
+    for name in ("eye.L.inner", "eye.L.outer"):
+        weights = 0.7 * np.asarray(marks[name]["barycentric"], dtype=float) + 0.1
+        marks[name] = {**marks[name], "barycentric": weights.tolist()}
+    beside, _ = face.eye_rig(head.replace(whole={"landmarks": marks}))
+    exact, _ = face.eye_rig(head)
+    for name, values in exact["face"].point.items():
+        np.testing.assert_array_equal(beside["face"].point[name], values, err_msg=name)
+
+
+def test_what_was_changed_by_hand_stays_until_its_line_is_drawn_anew(head: Geometry) -> None:
+    line = [[0.024, 0.006], [0.038, 0.002], [0.053, 0.008]]
+    first, report = face.eye_rig(head)
+    assert "by hand" not in str(report)
+    key, points = "morph/eye.smile.L", head.point["position"]
+    near = np.linalg.norm(points - _rim(first["face"], "L", "upper")[3], axis=1)[:, None]
+    bump = np.exp(-((near / 0.01) ** 2)) * [0.0, 0.0, 0.003]
+    sculpted = first["face"].replace(point={key: first["face"].point[key] + bump})
+    # Another line, the lines of the report given back, and once more on what came out.
+    again, told = face.eye_rig(sculpted, first["skeleton"], lids={"eye.blink": line})
+    fresh, _ = face.eye_rig(head, lids={"eye.blink": line})
+    for run in (
+        again["face"],
+        face.eye_rig(sculpted, first["skeleton"], lids={**report["lids"], "eye.blink": line})[0]["face"],
+        face.eye_rig(again["face"], first["skeleton"])[0]["face"],
+    ):
+        np.testing.assert_allclose(run.point[key], fresh["face"].point[key] + bump, atol=1.5e-4)
+        np.testing.assert_allclose(run.point["morph/eye.blink.L"], fresh["face"].point["morph/eye.blink.L"], atol=3e-6)
+    (warning,) = [text for text in told["warnings"] if "by hand" in text]
+    assert warning.startswith("eye.smile.L were changed")
+    # A face that was only made larger has nothing changed by hand; one changed and made larger keeps it, as large.
+    double = [[2, 0, 0, 0], [0, 2, 0, 0], [0, 0, 2, 0], [0, 0, 0, 1]]
+    _, told = face.eye_rig(shape.transform(first["face"], matrix=double), first["skeleton"])
+    assert "by hand" not in str(told)
+    larger, told = face.eye_rig(shape.transform(sculpted, matrix=double), first["skeleton"])
+    assert "eye.smile.L were changed" in str(told["warnings"])
+    plain = 2 * first["face"].point[key]
+    np.testing.assert_allclose(larger["face"].point[key], plain + 2 * bump, atol=2e-5)
+    # A face that was pulled into another shape since: the smile still closes, with what was sculpted on top.
+    near = np.linalg.norm(points - _rim(first["face"], "L", "upper").mean(axis=0), axis=1)[:, None]
+    pull = np.exp(-((near / 0.014) ** 2)) * [0.0, 0.003, 0.0]
+    pulled, told = face.eye_rig(sculpted.replace(point={"position": points + pull}), first["skeleton"])
+    anew, _ = face.eye_rig(head.replace(point={"position": points + pull}))
+    np.testing.assert_allclose(pulled["face"].point[key], anew["face"].point[key] + bump, atol=3e-6)
+    assert "eye.smile.L were changed" in str(told["warnings"])
+    # Every morph changed at once, also on a face made larger since.
+    names = first["face"].whole["eyes"]["morphs"]
+    keys = [f"morph/{name}" for name in names]
+    every = first["face"].replace(point={one: first["face"].point[one] + bump for one in keys})
+    for g, size in ((every, 1), (shape.transform(every, matrix=double), 2)):
+        again, _ = face.eye_rig(g, first["skeleton"])
+        for one in keys:
+            np.testing.assert_allclose(again["face"].point[one], g.point[one], atol=5e-5 * size**2, err_msg=one)
+    # With other points than it had, or more, there is nothing to compare them with.
+    g = first["face"]
+    more = {name: np.concatenate([values, values[-1:]]) for name, values in g.point.items()}
+    more["id"] = np.r_[g.point["id"], np.uint64(1 << 40)]
+    ball = Geometry.polygons([[0, 0.2, 0], [0.01, 0.2, 0], [0, 0.21, 0]], [0, 1, 2])
+    for other in (
+        mesh.combine(face=sculpted, cap=ball)[0],
+        Geometry(point=more, corner=g.corner, face=g.face, edge=g.edge, whole=g.whole),
+    ):
+        _, told = face.eye_rig(other, first["skeleton"])
+        assert "before the points of the face were changed" in str(told["warnings"])
+    # One that does not say what the step had made of it cannot tell, and says so.
+    unnoted = {name: value for name, value in sculpted.whole["eyes"].items() if name != "made"}
+    older, told = face.eye_rig(sculpted.replace(whole={"eyes": unnoted}), first["skeleton"])
+    np.testing.assert_allclose(older["face"].point[key], first["face"].point[key], atol=3e-6)
+    assert "what was changed by hand in their morphs is made anew" in str(told["warnings"])
+    # The line drawn anew is what counts.
+    drawn, told = face.eye_rig(sculpted, first["skeleton"], lids={"eye.smile": line})
+    fresh, _ = face.eye_rig(head, lids={"eye.smile": line})
+    np.testing.assert_allclose(drawn["face"].point[key], fresh["face"].point[key], atol=3e-6)
+    assert "take the place of what was changed by hand in eye.smile.L" in str(told["warnings"])
+
+
+def test_a_face_of_any_size_that_nobody_changed_is_as_it_was(head: Geometry) -> None:
+    first, _ = face.eye_rig(head)
+    keys = [f"morph/{name}" for name in first["face"].whole["eyes"]["morphs"]]
+    for size in (2, 10):
+        scale = np.diag([size, size, size, 1.0]).tolist()
+        again, told = face.eye_rig(shape.transform(first["face"], matrix=scale), first["skeleton"])
+        fresh, _ = face.eye_rig(shape.transform(head, matrix=scale))
+        assert "by hand" not in str(told)
+        for one in keys:
+            np.testing.assert_allclose(
+                again["face"].point[one], fresh["face"].point[one], atol=2e-6 * size, err_msg=one
+            )
+        # What the step makes of a large face is noted as well as of a small one.
+        assert "by hand" not in str(face.eye_rig(fresh["face"], fresh["skeleton"])[1])
+
+
+def test_a_pivot_of_its_own_keeps_the_iris_in_or_says_what_would(head: Geometry) -> None:
+    def rigged(pivot: list[float] | None, turn: float = 15) -> tuple[dict[str, Any], list[str]]:
+        anatomy = {"anatomy": {"pivot": pivot}} if pivot else {}
+        values, report = face.eye_rig(head, design={"turn_deg": turn} | anatomy)
+        return values, report.get("warnings", [])
+
+    width = float(np.ptp([_rim(head, "L", edge)[:, 0] for edge in ("upper", "lower")]))
+    _, plain = rigged(None)
+    assert not any("comes out" in text for text in plain)
+    _, (warning,) = rigged([-0.83, -0.04, -1.68])
+    nearer, middle = (re.search(rf"{words} (\[.*?\])", warning) for words in ("pivot of", "ball at"))
+    turn = re.search(r"turn_deg of (\d+)", warning)
+    assert nearer
+    assert middle
+    assert turn
+    assert -1.68 < json.loads(nearer[1])[2] < json.loads(middle[1])[2]
+    # The turn is the largest whole one that needs no more than half of what the eye may sink.
+    sunk = []
+    for angle in (0.01, float(turn[1]), float(turn[1]) + 1):
+        _, report = face.eye_rig(head, design={"turn_deg": angle, "anatomy": {"pivot": [-0.83, -0.04, -1.68]}})
+        sunk.append(max(one["actual"] for one in report["readings"]["effects"] if "setback" in one["name"]) / 1000)
+    assert sunk[1] - sunk[0] < 0.03 * width < sunk[2] - sunk[0]
+    # The middle is where the eye turns without one.
+    ball, stated = (rigged(one)[0]["skeleton"].joint["translation"][1] for one in (None, json.loads(middle[1])))
+    np.testing.assert_allclose(stated, ball, atol=0.012 * width)
+    # Whatever it says helps.
+    for pivot, angle in (
+        (json.loads(middle[1]), 15),
+        (json.loads(nearer[1]), 15),
+        ([-0.83, -0.04, -1.68], float(turn[1])),
+    ):
+        values, told = rigged(pivot, angle)
+        assert not any("comes out" in text or "protrude" in text for text in told), (pivot, angle)
+        # What the eye turns about is what was asked for.
+        other, _ = rigged([pivot[0], pivot[1], pivot[2] + 0.1], angle)
+        at, ahead = (one["skeleton"].joint["translation"][1] for one in (values, other))
+        np.testing.assert_allclose(ahead - at, [0, 0, 0.1 * width], atol=1e-5)
+
+
+def test_an_iris_with_a_pivot_of_its_own_lies_under_the_lids_as_they_follow_it_or_is_told_of(head: Geometry) -> None:
+    width = float(np.ptp([_rim(head, "L", edge)[:, 0] for edge in ("upper", "lower")]))
+    for pivot, fits in (([-0.5, -0.2, -0.9], True), ([-0.55, -0.35, -1.2], False)):
+        design = {"turn_deg": 15, "lid_follow": {"upper": 1.0, "lower": 1.0}, "anatomy": {"pivot": pivot}}
+        values, report = face.eye_rig(head, design=design)
+        skeleton = values["skeleton"]
+        iris = face.eye_layers(values["face"], skeleton, roles=["iris"])[0]["iris"]
+        under = []
+        for yaw, pitch in itertools.product((-15, 0, 15), repeat=2):
+            gaze = face.eye_gaze(skeleton, values["expressions"], yaw=yaw, pitch=pitch)
+            bones = rig.pose_skeleton(skeleton, pose=gaze)
+            turned, lids = (skin.pose_skin(one, bones, pose=gaze, rest=skeleton) for one in (iris, values["face"]))
+            behind = turned.point["position"].astype(float) - [0, 0, 0.03]
+            hits = mesh.ray_hits(lids, origins=behind, directions=np.tile([0, 0, 1.0], (len(behind), 1)))
+            under.append(float(hits["distance"].min()) - 0.03)
+        # No deeper than it has to be either: the skin over it is as thick as a lid where it comes closest.
+        assert (min(under) == pytest.approx(report["design"]["lid_depth"] * width, rel=0.03)) == fits
+        assert ("comes out under the skin" in str(report.get("warnings"))) == (not fits)
+
+
+def test_the_white_makes_room_for_an_iris_with_a_pivot_of_its_own(head: Geometry) -> None:
+    values, report = face.eye_rig(head, design={"turn_deg": 6, "anatomy": {"pivot": [-0.5, 0, -0.7]}})
+    g, skeleton = values["face"], values["skeleton"]
+    layers, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera"])
+    for look in ({"yaw": 6}, {"yaw": -6}, {"pitch": 6}, {"pitch": -6}):
+        gaze = face.eye_gaze(skeleton, values["expressions"], **look)
+        turned = skin.pose_skin(layers["iris"], rig.pose_skeleton(skeleton, pose=gaze), pose=gaze, rest=skeleton)
+        at = turned.point["position"].astype(float)
+        hits = mesh.ray_hits(layers["sclera"], origins=at, directions=np.tile([0, 0, 1.0], (len(at), 1)))
+        assert len(hits["ray"]) == 0, look
+    (told,) = [one for one in report["readings"]["effects"] if one["name"] == "white moved back for the pivot"]
+    assert 0 < told["actual"] < 1
+
+
+def test_a_scar_over_the_eye_is_one_line_when_it_is_shut(head: Geometry) -> None:
+    values, _ = face.eye_rig(head)
+    g = values["face"]
+    x = 0.038
+    shut = _rim(g, "L", "upper", "eye.blink")
+    y = float(np.interp(x, shut[:, 0], shut[:, 1]))
+    line = [[x, y + 0.02], [x, y], [x, y - 0.015]]
+    stroke = {"points": line, "width": 0.002, "state": "eye.blink.L"}
+    scar, report = layer.layer_strip(g, strokes={"scar": stroke}, lift_m=2e-4)
+    assert "warnings" not in report
+    # One even line down the shut eye, as it was drawn, and none over the open one.
+    shown = spans(scar, x=x, state="eye.blink.L")
+    np.testing.assert_allclose((shown[0][0], shown[-1][1]), (y - 0.015, y + 0.02), atol=1.5e-4)
+    # It stands off each lid the way that faces, so a hair is open between them.
+    assert all(after[0] - before[1] < 1.2e-4 for before, after in itertools.pairwise(shown))
+    upper, lower = (_rim(g, "L", edge) for edge in ("upper", "lower"))
+    below, above = spans(scar, x=x)
+    rims = [np.interp(x, edge[:, 0], edge[:, 1]) for edge in (lower, upper)]
+    np.testing.assert_allclose((below[1], above[0]), rims, atol=1.5e-4)
+    for state in (None, "eye.blink.L", "eye.smile.L"):
+        assert off_skin(scar, g, state).max() < 2.2e-4
+    # A slanting one ends right along the edge of each lid.
+    wide = {"points": [[x - 0.003, y + 0.02], [x, y], [x + 0.003, y - 0.015]], "width": 0.004, "state": "eye.blink.L"}
+    scar, _ = layer.layer_strip(g, strokes={"scar": wide}, lift_m=2e-4)
+    place = scar.point["position"].astype(float)
+    for edge, way in ((upper, 1), (lower, -1)):
+        above = way * (place[:, 1] - np.interp(place[:, 0], edge[:, 0], edge[:, 1]))
+        near = np.sort(above[np.abs(above) < 0.003])
+        assert -1e-4 < near[0] <= near[2] < 1e-4
+
+
 def test_closed_lids_cover_the_iris_or_say_where_it_shows(head: Geometry) -> None:
     tall = [0.029, -0.006, 0.047, 0.022]
     low = [[0.024, 0.003], [0.031, -0.002], [0.039, -0.004], [0.047, -0.002], [0.053, 0.004]]
@@ -261,10 +480,6 @@ def test_closed_lids_cover_the_iris_or_say_where_it_shows(head: Geometry) -> Non
         told = [text for text in report.get("warnings", ()) if "protrude" in text]
         assert len(told) == (1 if back else 0)
         assert all(text.startswith("eye.L/R ") and " at nap " in text for text in told)
-    # With a pivot of its own the eye is not moved back, so what shows is told.
-    fixed = {"iris_box": tall, "iris_depth": 0.0, "anatomy": {"pivot": [0, 0, -0.8]}}
-    _, report = face.eye_rig(head, design=fixed, lids={"eye.blink": low})
-    assert any("protrude" in text and "eye.blink" in text for text in report["warnings"])
 
 
 def test_the_face_knows_its_design(head: Geometry) -> None:
@@ -409,8 +624,8 @@ def test_the_eye_turns_as_far_as_it_says(head: Geometry) -> None:
     # An iris shows through the lids when it turns far, and not when it turns little.
     deep = {"anatomy": {"pivot": [0, 0, -0.4]}, "iris_depth": 0.12, "sclera_depth": 0.15}
     far, near = (face.eye_rig(head, design=deep | {"turn_deg": angle})[1].get("warnings", []) for angle in (30, 2))
-    assert any("protrude" in text and "yaw 30" in text for text in far)
-    assert not any("protrude" in text for text in near)
+    assert any("comes out under the skin" in text and "turn_deg" in text for text in far)
+    assert not near
 
 
 def test_layer_keys_follow_selection_even_when_geometry_is_absent(head: Geometry) -> None:

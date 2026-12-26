@@ -2316,6 +2316,21 @@ def test_vrm_keeps_pbr_shading_for_materials_without_kata_toon() -> None:
     assert mtoon["renderQueueOffsetNumber"] == -1
 
 
+@pytest.mark.parametrize("toon", [{}, {"shading_toony": 0.9}])
+def test_parallax_stays_behind_and_the_loss_is_told(toon: dict[str, Any]) -> None:
+    pbr = {"open_pbr": {"base_color": [0.9, 0.9, 1.0]}, "draw": {"render_queue": -1}}
+    data = {**pbr, "kata_toon": {**toon, "parallax": {"depth": 0.1}}}
+    vrm, report = kata.export_vrm(_humanoid_values(material_data=data), meta=META)
+    # On its own it does not turn a lit material into a toon one.
+    assert ("VRMC_materials_mtoon" in _gltf_json(vrm)["materials"][0].get("extensions", {})) == bool(toon)
+    (loss,) = [loss for loss in report["losses"] if "parallax" in loss]
+    assert loss.startswith("material skin: kata_toon.parallax unsupported in VRM 1.0")
+    _, report = kata.export_glb(_humanoid_values(material_data=data))
+    assert any("kata_toon" in loss and "parallax" in loss for loss in report["losses"])
+    _, report = kata.export_usd(_humanoid_values(material_data=data))
+    assert any("parallax" in text and "flat" in text for text in (*report["losses"], *report.get("warnings", ())))
+
+
 @pytest.mark.parametrize("materials", [("material/skin",), ("material/skin", "material/iris")])
 def test_export_omits_morphs_that_move_no_point_with_or_without_a_split(materials: tuple[str, ...]) -> None:
     values = _humanoid_values()

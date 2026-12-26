@@ -262,6 +262,21 @@ def _check_shadow_transition(fields: Any) -> None:
         raise ValueError(message)
 
 
+def _check_parallax(fields: Any) -> None:
+    label = "kata_toon.parallax"
+    known = isinstance(fields, Mapping) and "depth" in fields and fields.keys() <= {"depth", "height"}
+    if not known or not isinstance(fields.get("height", {}), Mapping):
+        message = (
+            f'{label} needs a depth, as {{"depth": 0.1}}, and may have a height map, as "height": '
+            f'{{"image": "image/<name>"}}; got {fields!r}'
+        )
+        raise ValueError(message)
+    depth = _parse_real_scalar(fields["depth"], f"{label}.depth")
+    if not 0.0 <= depth <= 1.0:
+        message = f"{label}.depth is a share of the width of the picture, 0 to 1, got {depth:g}"
+        raise ValueError(message)
+
+
 def _check_reference_frame(name: Any) -> None:
     if not isinstance(name, str) or not name.strip():
         message = f"kata_toon.reference_frame must name a frame, got {name!r}"
@@ -670,12 +685,18 @@ def material_set(
       `rim: {"color": [r,g,b] | {"image": "image/<name>", "factor": [r,g,b]}, "lighting_mix", "fresnel_power",
       "lift"}`, `outline: {"mode": "none"|"hull", "width", "width_texture", "unit": "screen_ratio"|"world_mm",
       "color", "lighting_mix", "recess"}`, `uv_animation: {"mask", "scroll_x", "scroll_y", "rotation"}`,
+      `parallax: {"depth", "height"?}`,
       `ramp: {"stops": [{"at": float, "color": "shade"|"mid"|"base"|[r,g,b], "cool": ...}],
       "interpolation": "linear"|"smooth"|"step", "rows": {"<id>": {"stops": [...], "interpolation": ...}}}`
       (indexed ramp rows and texture bindings under `image/<name>` paths), `shadow_threshold`,
       `shadow_threshold_mask`, `shadow_transition: {"width", "grazing_width", "horizontal_start",
       "horizontal_end"}`, `reference_frame`, and
       `specular_band: {"strength", "width", "shift", "color", "sharpness"}`.
+      `parallax` sinks the base colour picture below the surface, so that the pattern of an iris moves as the view
+      turns: `{"depth": 0.1}` puts the middle of the picture a tenth of its width deep, with its edge on the surface.
+      An iris looks right from about 0.05 to 0.15, and 0 turns it off. `height` is a map from 0, that deep, to 1, on the
+      surface, in place of that bowl. It shows with the `hybrid` shader. Every export says that other programs show the
+      picture flat; OpenUSD carries the values for Kata to read back.
       `reference_frame` names the entry of the render look's `frames` that `shadow_threshold` measures the light in;
       without it the map follows the camera. The map is painted for light from the frame's right, and light from its
       left samples it at `(1 - u, v)`, so its UV chart (`texcoord` 1 by convention) must be mirror-symmetric about
@@ -713,6 +734,8 @@ def material_set(
     _check_kata_toon_image_slots(merged_toon)
     if "shadow_transition" in merged_toon:
         _check_shadow_transition(merged_toon["shadow_transition"])
+    if "parallax" in merged_toon:
+        _check_parallax(merged_toon["parallax"])
     if "reference_frame" in merged_toon:
         _check_reference_frame(merged_toon["reference_frame"])
     _check_draw(merged_draw)

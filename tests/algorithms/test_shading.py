@@ -143,6 +143,25 @@ def test_material_set_accepts_shadow_transition_numbers_and_textures() -> None:
     assert set(material.value["kata_toon"]["shadow_transition"]) == set(given)
 
 
+@pytest.mark.parametrize(
+    ("value", "error", "match"),
+    [
+        (0.1, ValueError, "needs a depth"),
+        ({"height": 0.5}, ValueError, "needs a depth"),
+        ({"depth": 0.1, "scale": 2}, ValueError, "may have a height map"),
+        ({"depth": 0.1, "height": 0.5}, ValueError, "may have a height map"),
+        ({"depth": 3}, ValueError, "0 to 1, got 3"),
+        ({"depth": "deep"}, (TypeError, ValueError), "parallax.depth"),
+        ({"depth": 0.1, "height": {"image": "iris.png"}}, ValueError, "image/<name>"),
+    ],
+)
+def test_material_set_parallax_validation(value: object, error: type[Exception], match: str) -> None:
+    with pytest.raises(error, match=match):
+        shading.material_set(kata_toon={"parallax": value})
+    sunk = {"depth": 0.1, "height": {"image": "image/height"}}
+    assert shading.material_set(kata_toon={"parallax": sunk}).to_plain()["kata_toon"]["parallax"] == sunk
+
+
 @pytest.mark.parametrize("name", ["", "  ", 3])
 def test_material_set_reference_frame_must_be_a_name(name: object) -> None:
     with pytest.raises(ValueError, match="reference_frame must name a frame"):

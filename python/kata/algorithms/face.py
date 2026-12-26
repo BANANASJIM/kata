@@ -1,13 +1,15 @@
 """Eyes that blink, look and smile, and facial measurements."""
 
+import base64
 import math
+import zlib
 from collections.abc import Mapping, Sequence
 from typing import Any, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
@@ -28,6 +30,69 @@ class Lids(TypedDict, total=False):
 
     upper: Line
     lower: Line
+
+
+# The share of the width of an eye under which a morph is the same.
+_SAME = 1e-3
+# How often what was sculpted is weighed anew against how the whole face was moved.
+_ROUNDS = 12
+
+
+def _noted(face: Geometry, names: Sequence[str]) -> dict[str, Any]:
+    """Some morphs of a face in a few letters, to tell later what was changed by hand."""
+    morphs = np.stack([face.point[packing.MORPH + name] for name in names], axis=1)
+    rows = np.flatnonzero(np.any(morphs, axis=(1, 2)))
+    # One that a larger face is measured in is larger, too.
+    step = (float(np.abs(morphs).max(initial=0)) or 1.0) / float(np.iinfo(np.int16).max)
+    steps = np.rint(morphs[rows] / step).astype(np.int16)
+    raw = np.asarray(face.point["id"], dtype=np.uint64)[rows].tobytes() + steps.tobytes()
+    data = base64.b64encode(zlib.compress(raw)).decode()
+    return {"count": len(face.point["id"]), "names": list(names), "step": step, "data": data}
+
+
+def _by_hand(face: Geometry, width: float) -> tuple[dict[str, NDArray[Any]], str]:
+    """How far the morphs of `eye_rig` are from what it wrote where someone changed them, and why none can be told."""
+    eyes = face.whole.get("eyes")
+    if not eyes:
+        return {}, ""
+    if not (note := eyes.get("made")):
+        return {}, "a build that did not note what it made"
+    names = note["names"]
+    raw = zlib.decompress(base64.b64decode(note["data"]))
+    size = len(raw) // (np.dtype(np.uint64).itemsize + 3 * len(names) * np.dtype(np.int16).itemsize)
+    ids = np.frombuffer(raw, dtype=np.uint64, count=size)
+    steps = np.frombuffer(raw, dtype=np.int16, offset=ids.nbytes).reshape(size, len(names), 3)
+    rows, found = selection.match_ids(face.point["id"], ids)
+    if not found.all() or note["count"] != len(face.point["id"]):
+        return {}, "eye_rig before the points of the face were changed"
+    there = [k for k, name in enumerate(names) if packing.MORPH + name in face.point]
+    now = np.stack([np.asarray(face.point[packing.MORPH + names[k]], dtype=np.float64) for k in there])
+    then = np.zeros_like(now)
+    then[:, rows] = steps.transpose(1, 0, 2)[there] * note["step"]
+    turn = _turned(then[:, rows], now[:, rows], note["step"])
+    delta = now - then @ turn
+    peak = np.linalg.norm(delta, axis=2).max(axis=1, initial=0)
+    return {names[k]: delta[i] for i, k in enumerate(there) if peak[i] > _SAME * width}, ""
+
+
+def _turned(then: NDArray[np.float64], now: NDArray[np.float64], least: float) -> NDArray[np.float64]:
+    """How a face was turned and made larger, by its morphs, of which some may have been changed by hand as well."""
+    before, after = then.reshape(-1, 3), now.reshape(-1, 3)
+    weight = np.ones((len(before), 1))
+    turn = np.eye(3)
+    for _ in range(_ROUNDS):
+        # What was sculpted is off by far and counts for little; the rest settles it.
+        turn = np.linalg.lstsq(before * weight, after * weight, rcond=None)[0]
+        off = np.linalg.norm(after - before @ turn, axis=1, keepdims=True)
+        weight = 1 / np.sqrt(np.maximum(off, least))
+    return np.asarray(turn)
+
+
+def _eye_width(face: Geometry) -> float:
+    ends = packing.anchor_rows(face, [face.whole["landmarks"][f"eye.L.{end}"] for end in ("inner", "outer")])
+    corners = face.point["position"][packing.triangles(face)[[end["face"] for end in ends]]]
+    inner, outer = np.einsum("nk,nkc->nc", [end["barycentric"] for end in ends], corners)
+    return float(np.linalg.norm(outer - inner))
 
 
 @register(id="eye_rig", fields={"design": native.eye_design})
@@ -66,8 +131,8 @@ def eye_rig(
 
     On a face that has eyes from this step already it makes everything again with what you change: the design keys and
     the lines you do not name stay. A new `rest` takes along an iris placed earlier; give its `iris_box` again to hold
-    it. Changes made by hand to the morphs of this step are lost. Targets the face brought along itself stay, and a
-    warning names them.
+    it. Changes made by hand to a morph of this step, such as a sculpted `eye.smile.L`, stay on top of what is made
+    anew, until its line is drawn again; a warning names them. So do targets the face brought along itself.
 
     See also: `eye_layers` for the iris and white, `layer_strip` for lashes, eyeliner, crease and brow, `eye_gaze`.
 
@@ -82,10 +147,12 @@ def eye_rig(
     >>> sorted(values), float(values["face"].point["morph/eye.blink.L"][1, 1].round(3))
     (['expressions', 'face', 'skeleton'], -0.007000000216066837)
     """
+
+    known: dict[str, Any]
     mesh, rig, binds, report, known = native.eye_rig(
         packing.marked_mesh(face),
         packing.from_skeleton(skeleton) if skeleton else None,
-        face.whole.get("eyes"),
+        _remembered(face) if "eyes" in face.whole else None,
         design,
         lids or {},
         joints or {},
@@ -107,11 +174,39 @@ def eye_rig(
     eyes = [(joints or {}).get(name, name) for name in ("eye.L", "eye.R")]
     for name, x in (("eye.look_up", -1.0), ("eye.look_down", 1.0)):
         expressions[name]["joints"] = {eye: {"axis": [x, 0.0, 0.0], "degrees": degrees} for eye in eyes}
+    made = packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names})
+    known["made"] = _noted(made, known["morphs"])
+    known["told"] = report["lids"]
+    changes, lost = _by_hand(face, _eye_width(face))
+    # A line given back as the report had it is not a new one.
+    given = Data(dict(lids or {})).to_plain()
+    before = face.whole.get("eyes", {}).get("told", {})
+    drawn = {name for name, line in given.items() if name not in before or line != Data(before[name]).to_plain()}
+    dropped = sorted(name for name in changes if name in drawn or name[:-2] in drawn)
+    kept = sorted(changes.keys() - dropped)
+    told = []
+    if lost:
+        told.append(f"The eyes of this face are from {lost}, so what was changed by hand in their morphs is made anew.")
+    if kept:
+        told.append(f"{', '.join(kept)} were changed by hand; the changes stay on top. Draw a line anew to drop them.")
+    if dropped:
+        told.append(f"The new lines take the place of what was changed by hand in {', '.join(dropped)}.")
+    if told:
+        report["warnings"] = [*report.get("warnings", ()), *told]
+    rows = selection.match_ids(face.point["id"], made.point["id"])[0] if kept else None
+    columns = {
+        key: made.point[key] + changes[name][rows] for name in kept if (key := packing.MORPH + name) in made.point
+    }
     return {
-        "face": packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names, "eyes": known}),
+        "face": made.replace(whole={"eyes": known}, point=columns),
         "skeleton": result,
         "expressions": Data(expressions),
     }, report
+
+
+def _remembered(face: Geometry) -> dict[str, Any]:
+    """What the kernel needs of the eyes a face has."""
+    return {key: value for key, value in face.whole["eyes"].items() if key not in {"made", "told"}}
 
 
 @register(id="eye_layers", fields={"design": native.eye_design})
@@ -131,8 +226,9 @@ def eye_layers(  # noqa: PLR0913
     The face knows its design from `eye_rig`. `design` changes keys of it for these layers alone, such as `glints`; one
     the lids go by too is changed with `eye_rig`. Choose `roles` one by one, or the `groups`
     `optics` (iris, pupil, highlight, cornea) and `socket` (sclera, lid, lid_shadow). One picture of a whole iris goes
-    on `iris` alone, in front view with its middle at the middle of the image and its radius 0.48 of it. `tessellation`
-    is `coarse`, `standard`, `fine` or counts. `layer_strip` draws the lashes, eyeliner, crease and brow.
+    on `iris` alone, in front view with its middle at the middle of the image and its radius 0.48 of it; its pattern
+    moves with the view when the material has `"kata_toon": {"parallax": {"depth": 0.1}}`. `tessellation` is `coarse`,
+    `standard`, `fine` or counts. `layer_strip` draws the lashes, eyeliner, crease and brow.
 
     >>> from kata.algorithms.face import eye_rig
     >>> from kata import Geometry
@@ -154,7 +250,7 @@ def eye_layers(  # noqa: PLR0913
     meshes, report = native.eye_layers(
         packing.marked_mesh(face),
         packing.from_skeleton(skeleton),
-        face.whole["eyes"],
+        _remembered(face),
         design,
         selection,
         joints or {},

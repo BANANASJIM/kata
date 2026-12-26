@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -644,3 +644,178 @@ def test_bake_threshold_map_rejects_nan_masks_float_bleed_and_1d_images() -> Non
     bad_1d = Image(np.ones((4,), dtype=np.float32), "linear")
     with pytest.raises(ValueError, match="2D or 3D"):
         texture.bake_threshold_map([bad_1d, bad_1d])
+
+
+def _panel(columns: int = 20) -> Geometry:
+    """A sheet 100 mm wide and 50 mm high whose UVs are its front view, with a state that folds its top half back."""
+    x, y = np.linspace(-0.05, 0.05, columns + 1), np.linspace(0, 0.05, 11)
+    points = np.array([[a, b, 0.0] for b in y for a in x])
+    at = np.arange(len(points)).reshape(11, columns + 1)
+    quads = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1)
+    uv = np.c_[points[:, 0] * 10 + 0.5, 1 - points[:, 1] * 20]
+    lift = np.where(points[:, 1:2] > 0.024, [[0.0, 0.01, 0.0]], 0.0)
+    g = Geometry.polygons(points, quads, 4).replace(corner={"uv": uv[quads]})
+    left = points[quads.reshape(-1, 4)].mean(axis=1)[:, 0] > 0
+    side = points[:, :1] > 0
+    return g.replace(point={"morph/lift.L": lift * side, "morph/lift.R": lift * ~side}, face={"region/left": left})
+
+
+def _painted(image: Image, x: float, y: float) -> list[int]:
+    """The colour of a picture at a place of the panel in millimetres."""
+    height, width = image.pixels.shape[:2]
+    row, column = round((1 - y / 50) * height - 0.5), round((x / 100 + 0.5) * width - 0.5)
+    return list(image.pixels[row, column].tolist())
+
+
+def test_paint_goes_where_the_front_view_shows_it() -> None:
+    red, white = [255, 0, 0, 255], [255, 255, 255, 255]
+    dot = '<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>'
+    sized: dict[str, Any] = {"base": [1, 1, 1], "width": 200, "height": 100}
+    image, report = texture.paint(_panel(), svg=dot, **sized)
+    assert _painted(image, 30, 40) == _painted(image, 30, 36) == red
+    assert _painted(image, 30, 33) == _painted(image, -30, 40) == white
+    assert report == {"landed": pytest.approx(1, abs=0.01)}
+    both, _ = texture.paint(_panel(), svg=dot, mirror=True, **sized)
+    assert _painted(both, 30, 40) == _painted(both, -30, 40) == red
+    # In a state that lifts both sides by a centimetre the same place is another one of the skin.
+    lifted, _ = texture.paint(_panel(), svg=dot, state="lift", mirror=True, **sized)
+    weighed, _ = texture.paint(_panel(), svg=dot, state={"lift": 1}, mirror=True, **sized)
+    np.testing.assert_array_equal(weighed.pixels, lifted.pixels)
+    assert _painted(lifted, 30, 30) == _painted(lifted, -30, 30) == red
+    assert _painted(lifted, 30, 40) == white
+    wide = '<rect x="-0.02" y="0.01" width="0.04" height="0.01" fill="#ff0000"/>'
+    kept, report = texture.paint(_panel(), svg=wide, region="left", **sized)
+    assert report == {"landed": pytest.approx(1, abs=0.01)}
+    # Not a pixel of what lies beside the region is touched, and the picture goes on past the edge of an island.
+    assert (kept.pixels[60:80, 60:100] == 255).all()
+    assert (kept.pixels[60:80, 101:139] == red).all()
+    assert _painted(kept, 15, 15) == red
+    assert _painted(kept, -15, 15) == white
+    # Painted on what is there, as large as that is; without anything it is clear around the drawing.
+    faint = '<rect x="0.01" y="0.01" width="0.02" height="0.02" fill="#0000ff" fill-opacity="0.5"/>'
+    second, _ = texture.paint(_panel(), svg=faint, base=image)
+    assert second.pixels.shape == image.pixels.shape
+    assert _painted(second, 30, 40) == red
+    np.testing.assert_allclose(_painted(second, 15, 15), [188, 188, 255, 255], atol=1)
+    np.testing.assert_array_equal(_painted(image, 15, 15), white)
+    clear, _ = texture.paint(_panel(), svg=faint, width=200, height=100)
+    assert _painted(clear, 30, 40) == [0, 0, 0, 0]
+    np.testing.assert_allclose(_painted(clear, 15, 15), [0, 0, 255, 128], atol=1)
+
+
+def test_paint_keeps_to_what_is_seen_from_the_front() -> None:
+    panel = _panel()
+    # A second sheet stands in front of the left half, and the right half of that turns away.
+    points = np.r_[panel.point["position"], panel.point["position"] * [0.5, 1, 1] + [0.025, 0, 0.02]]
+    corners = np.r_[panel.corner["point"], panel.corner["point"] + len(panel.point["id"])]
+    uv = np.r_[panel.corner["uv"] * [0.5, 1], panel.corner["uv"] * [0.5, 1] + [0.5, 0]]
+    both = Geometry.polygons(points, corners, 4).replace(corner={"uv": uv})
+    band = '<rect x="-0.06" y="0.02" width="0.12" height="0.01" fill="#ff0000"/>'
+    image, report = texture.paint(both, svg=band, width=400, height=100)
+    row = image.pixels[50, :, 3]
+    assert (row[4:96] == 255).all()
+    assert (row[104:196] == 0).all()
+    assert (row[204:396] == 255).all()
+    # The band is 120 mm wide over 100 mm of skin.
+    assert report["landed"] == pytest.approx(100 / 120, abs=0.02)
+    for lean, least, most in ((60, 250, 255), (78, 20, 230), (88, 0, 0)):
+        turn = np.radians(lean)
+        shown = panel.point["position"] @ np.array([[1, 0, 0], [0, np.cos(turn), -np.sin(turn)], [0, 0, 1]])
+        leaning = panel.replace(point={"position": shown})
+        if most == 0:
+            with pytest.raises(ValueError, match="falls on no surface"):
+                texture.paint(
+                    leaning, svg='<rect x="-0.06" y="-0.06" width="0.12" height="0.12"/>', width=40, height=40
+                )
+            continue
+        image, _ = texture.paint(
+            leaning, svg='<rect x="-0.06" y="-0.06" width="0.12" height="0.12"/>', width=40, height=40
+        )
+        assert least <= image.pixels[20, 20, 3] <= most
+
+
+def test_paint_goes_on_past_the_edge_of_an_island_and_faces_as_the_state_does() -> None:
+    panel = _panel()
+    small = panel.replace(corner={"uv": panel.corner["uv"] * 0.5 + 0.25})
+    everywhere = '<rect x="-0.06" y="-0.01" width="0.12" height="0.07"/>'
+    image, _ = texture.paint(small, svg=everywhere, width=200, height=200)
+    # The island goes from 50 to 150 pixels.
+    assert image.pixels[100, 45:155, 3].min() == 255
+    assert image.pixels[100, [35, 165], 3].max() == 0
+    # Laid down flat at rest, upright in the state it is painted in.
+    points = panel.point["position"]
+    flat = panel.replace(point={"position": points[:, [0, 2, 1]] * [1, 1, -1], "morph/up": np.zeros_like(points)})
+    flat = flat.replace(point={"morph/up": points - flat.point["position"]})
+    image, report = texture.paint(flat, svg=everywhere, state="up", width=40, height=40)
+    assert image.pixels[..., 3].min() == 255
+    assert report["landed"] == pytest.approx(5 / 8.4, abs=0.02)
+
+
+def test_paint_tells_what_is_wrong_with_what_it_got() -> None:
+    dot = '<circle cx="0.03" cy="0.04" r="0.005" fill="#ff0000"/>'
+    for given, words in (
+        ({"svg": '<circle cx="0.3" cy="0.04" r="0.005"/>'}, "from x -0.05 to 0.05 and y 0 to 0.05 metres"),
+        ({"svg": f"<svg>{dot}</svg>"}, "inside an <svg>"),
+        ({"svg": dot, "state": {"shut": 1}}, r"no state 'shut'.*'lift'"),
+        ({"svg": dot, "region": "nose"}, "nose"),
+        ({"svg": dot, "base": texture.image_solid(width=8, height=8, color=[1, 1, 1]), "width": 16}, "8 by 8 pixels"),
+    ):
+        with pytest.raises(ValueError, match=words):
+            texture.paint(_panel(), **given)
+
+
+def test_paint_tells_how_much_of_a_drawing_landed() -> None:
+    wide: dict[str, Any] = {"width": 200, "height": 100}
+    beside = '<rect x="0.03" y="0.01" width="0.1" height="0.02"/>'
+    _, report = texture.paint(_panel(), svg=beside, **wide)
+    assert report["landed"] == pytest.approx(0.2, abs=0.02)
+    (warning,) = report["warnings"]
+    assert warning.startswith("only 20% of the drawing")
+    # On the right side with mirror there is nothing of it, and a drawing in millimetres is far away.
+    right = '<circle cx="-0.03" cy="0.02" r="0.005"/>'
+    with pytest.raises(ValueError, match="from x 0 up with mirror"):
+        texture.paint(_panel(), svg=right, mirror=True, **wide)
+    with pytest.raises(ValueError, match=r"metres.*millimetres.*scale\(\.001\)"):
+        texture.paint(_panel(), svg='<circle cx="30" cy="20" r="5"/>', **wide)
+    # Half of it on the right is told of, unless it is what mirror makes of the left.
+    pair = right + right.replace('cx="-', 'cx="')
+    for svg, count in ((right.replace("0.02", "0.04") + right.replace('cx="-', 'cx="'), 1), (pair, 0)):
+        _, report = texture.paint(_panel(), svg=svg, mirror=True, **wide)
+        assert report["landed"] == pytest.approx(1, abs=0.01)
+        assert len([text for text in report.get("warnings", ()) if text.startswith("50% of the drawing")]) == count
+    # One over an opening is not beside the face.
+    panel = _panel()
+    middle = panel.point["position"][panel.corner["point"].reshape(-1, 4)].mean(axis=1)
+    kept = np.repeat(np.linalg.norm(middle[:, :2] - [0.03, 0.02], axis=1) > 0.012, 4)
+    window = Geometry.polygons(panel.point["position"], panel.corner["point"][kept], 4)
+    window = window.replace(corner={"uv": panel.corner["uv"][kept]})
+    with pytest.raises(ValueError, match=r"Over an open eye there is none.*eye\.blink"):
+        texture.paint(window, svg='<circle cx="0.03" cy="0.02" r="0.005"/>', **wide)
+    scaled = '<g transform="scale(.001)"><circle cx="30" cy="20" r="5"/></g>'
+    one, _ = texture.paint(_panel(), svg=scaled, **wide)
+    other, _ = texture.paint(_panel(), svg='<circle cx="0.03" cy="0.02" r="0.005"/>', **wide)
+    assert np.abs(one.pixels.astype(int) - other.pixels).max() <= 1
+
+
+def test_paint_on_sides_that_share_their_uvs() -> None:
+    panel = _panel()
+    folded = panel.corner["uv"].copy()
+    folded[:, 0] = np.abs(folded[:, 0] - 0.5) * 2
+    both = panel.replace(corner={"uv": folded})
+    dot = '<circle cx="{}" cy="0.02" r="0.005"/>'
+    for x in (0.03, -0.03):
+        image, report = texture.paint(both, svg=dot.format(x), width=100, height=100)
+        assert image.pixels[60, 60, 3] == 255
+        assert "share their UVs" in report["warnings"][0]
+    _, report = texture.paint(both, svg=dot.format(0.03), mirror=True, width=100, height=100)
+    assert "warnings" not in report
+
+
+def test_painted_text_and_pictures_stand_upright() -> None:
+    text = '<text x="-0.02" y="0.01" font-size="0.03">L</text>'
+    image, _ = texture.paint(_panel(), svg=text, width=400, height=200)
+    rows, columns = np.nonzero(image.pixels[..., 3] > 128)
+    # The foot of an L is at the bottom, on the line it is written on.
+    foot = rows > rows.max() - 20
+    assert columns[foot].max() > columns[~foot].max() + 10
+    assert (1 - rows.max() / 200) * 50 == pytest.approx(10, abs=0.6)

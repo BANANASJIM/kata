@@ -295,7 +295,7 @@ fn the_lids_follow_as_far_as_the_eye_turns() {
 
 #[test]
 fn lids_that_meet_over_a_forward_iris_make_room_for_it() {
-    let far = json!({"iris_depth": 0.0, "turn_deg": 25, "anatomy": {"pivot": [0., 0., -0.6]}});
+    let far = json!({"iris_depth": 0.0, "turn_deg": 25, "anatomy": {"iris_flatten": 0.0}});
     let (_, found) = rigged(mask(), &far, &json!({}));
     let effects = found.report["readings"]["effects"].as_array().expect("effects");
     assert!(
