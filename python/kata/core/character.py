@@ -28,7 +28,7 @@ from kata.core.store import refs as store_refs
 
 if TYPE_CHECKING:
     import types
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Collection, Iterable, Iterator
 
     from numpy.typing import NDArray
 
@@ -251,11 +251,13 @@ def _record_direct_input(
     name: str,
     given: Any,
     *,
-    default_live: bool,
+    written_slots: Collection[str] = (),
 ) -> None:
     if found.takes_direct(name) is None and found.takes_sequence(name) is not None:
         message = f"input {name!r} of {found.id!r} expects a sequence of slot reads (e.g. [At(...)])"
         raise Refused(message)
+    taken = found.takes(name)
+    default_live = taken is not None and taken[1]
     if isinstance(given, Live):
         fields["live"][name] = given.slot
     elif isinstance(given, At):
@@ -263,6 +265,8 @@ def _record_direct_input(
     elif isinstance(given, str):
         if default_live:
             fields["live"][name] = given
+        elif given in written_slots:
+            fields["previous"][name] = given
         else:
             fields["at"][name] = (given, None)
     else:
@@ -288,7 +292,7 @@ def _record_input(
     name: str,
     given: Any,
     *,
-    default_live: bool,
+    written_slots: Collection[str] = (),
 ) -> None:
     if given is None:
         if not found.allows_none(name):
@@ -302,9 +306,11 @@ def _record_input(
         if found.takes_sequence(name) is None:
             message = f"input {name!r} of {found.id!r} takes a slot path, At, Live or Asset, not {type(given).__name__}"
             raise Refused(message)
+        taken = found.takes(name)
+        default_live = taken is not None and taken[1]
         fields["sequences"][name] = _record_sequence_input(found, name, given, default_live=default_live)
         return
-    _record_direct_input(found, fields, name, given, default_live=default_live)
+    _record_direct_input(found, fields, name, given, written_slots=written_slots)
 
 
 def _mapping_reads(found: Algorithm, fields: dict[str, dict[str, Any]], arguments: Mapping[str, Any], name: str) -> Any:
@@ -344,6 +350,29 @@ def _validate_note(note: Any) -> None:
     except (TypeError, ValueError) as err:
         message = f"The note must be JSON-serializable with finite numbers: {err}"
         raise Refused(message) from err
+
+
+def _has_slot_read(given: Any) -> bool:
+    stack = [given]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        if isinstance(item, (At, Live)):
+            return True
+        if isinstance(item, Mapping):
+            obj_id = id(item)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            obj_id = id(item)
+            if obj_id in seen:
+                continue
+            seen.add(obj_id)
+            stack.extend(item)
+    return False
 
 
 def _prepare_parameter(given: Any) -> Any:
@@ -617,7 +646,7 @@ class Character:
                     raise Refused(message)
                 fields["parameters"][name] = self._parameter(given)
             else:
-                _record_input(found, fields, name, given, default_live=taken[1])
+                _record_input(found, fields, name, given, written_slots=writes.values())
         available = {slot for step in self.steps for slot in step.writes.values()} if written is None else written
         required = [
             name
@@ -740,10 +769,12 @@ class Character:
 
         `writes` is a slot, or a mapping of output name to slot. Each argument goes by the algorithm's parameter
         name. A data input takes a slot path, `At`, `Live` or an asset; a bare path reads live where the
-        algorithm says so and otherwise as the slot is just before the step. A required data input left out reads
-        the written slot as it was before the step. An optional one keeps its default. For a mapping parameter
-        with `value_types` in its spec, use `At` or `Live` for individual entries alongside literal values.
-        The algorithm receives these entries in key order, independent of the read mode.
+        algorithm says so, as an in-place (`previous`) edit preserving upstream live updates when it names a slot
+        written by this step, and otherwise as the slot is just before the step (pass `At(slot)` explicitly to pin
+        the live horizon). A required data input left out reads the written slot as it was before the step. An
+        optional one keeps its default. For a mapping parameter with `value_types` in its spec, use `At` or `Live`
+        for individual entries alongside literal values. The algorithm receives these entries in key order,
+        independent of the read mode.
         """
         return self._make_step(found, writes, id=id, note=note, source=_capture_source(), arguments=arguments)
 
@@ -762,10 +793,12 @@ class Character:
 
         `writes` is a slot path or `{output_name: slot}` mapping. Each keyword argument matches a parameter of
         `found`: a data input takes a slot path, `At(slot, step)`, `Live(slot)`, or an `Asset` (a bare path reads
-        live when the algorithm declares it live, otherwise as the slot was just before this step). An omitted
-        required data input reads the written slot as it was just before this step; pass `At(slot, prev_step)` to
-        overwrite a slot from a specific earlier step. Mapping parameters with `value_types` in their spec accept
-        individual `At` and `Live` entries alongside JSON values (see also `Character.step`).
+        live when the algorithm declares it live, as an in-place `previous` edit preserving upstream live updates
+        when it names a written slot, and otherwise as the slot was just before this step; pass `At(slot)` to pin
+        the live horizon). An omitted required data input reads the written slot as it was just before this step;
+        pass `At(slot, prev_step)` to overwrite a slot from a specific earlier step. Mapping parameters with
+        `value_types` in their spec accept individual `At` and `Live` entries alongside JSON values (see also
+        `Character.step`).
         """
         self._require_editable("apply")
         made = self.step(found, writes, id=id, note=note, **arguments)
@@ -981,6 +1014,194 @@ class Character:
             )
             raise Failed(message) from error
 
+    def _written_before(self, entry_index: int) -> set[str]:
+        prior = self.recipe.entries[:entry_index]
+        if not prior:
+            return set()
+        if any(isinstance(item, Use) for item in prior):
+            steps = evaluate.expand(replace(self.recipe, entries=prior), self.library)
+        else:
+            steps = tuple(item for item in prior if isinstance(item, Step))
+        return {slot for step in steps for slot in step.writes.values()}
+
+    def _make_use(
+        self,
+        shared: asset.Asset,
+        entry_id: str,
+        arguments: Mapping[str, Any],
+        *,
+        defaults: Use | None = None,
+        source: tuple[str, ...],
+    ) -> Use:
+        params = dict(arguments)
+        prefix = params.pop("prefix", defaults.prefix if defaults is not None else "")
+        outer = params.pop("outer", defaults.outer if defaults is not None else None)
+        has_changes = "changes" in params
+        raw_changes = params.pop("changes", defaults.changes if defaults is not None else ())
+        if not isinstance(prefix, str):
+            message = f"use 'prefix' must be a str, got {type(prefix).__name__}"
+            raise Refused(message)
+        if outer is not None and (
+            not isinstance(outer, Mapping)
+            or not all(isinstance(k, str) and isinstance(v, str) for k, v in outer.items())
+        ):
+            message = f"use 'outer' must be a mapping of str to str or None, got {type(outer).__name__}"
+            raise Refused(message)
+        if _has_slot_read(params):
+            message = f"use {entry_id!r} parameters cannot contain At/Live slot reads"
+            raise Refused(message)
+        if has_changes:
+            if not isinstance(raw_changes, (list, tuple)):
+                message = f"use 'changes' must be a sequence of change mappings, got {type(raw_changes).__name__}"
+                raise Refused(message)
+            validated_changes: list[Mapping[str, Any]] = []
+            for item in raw_changes:
+                if not isinstance(item, Mapping):
+                    message = f"use 'changes' entries must be mappings, got {type(item).__name__}"
+                    raise Refused(message)
+                if _has_slot_read(item):
+                    message = f"use {entry_id!r} 'changes' cannot contain At/Live slot reads"
+                    raise Refused(message)
+                validated_changes.append(self._parameter(item))
+            changes: tuple[Mapping[str, Any], ...] = tuple(validated_changes)
+        else:
+            changes = tuple(raw_changes)
+        return Use(
+            entry_id,
+            shared.id,
+            shared.version,
+            shared.sha256,
+            self._parameter(params),
+            prefix,
+            dict(outer or {}),
+            changes,
+            source=source,
+        )
+
+    def _tell_use_overwrites(self, made: Character, item: Use) -> None:
+        lines = evaluate.overwrites(made.recipe, self.library)
+        use_sources = {item.id: item.source} if item.source else {}
+        tell(
+            "a use writes over earlier work",
+            receipts.outline_warnings([line for line in lines if line.startswith(f"{item.id}: ")], use_sources),
+        )
+
+    def replace(
+        self,
+        id: str,
+        found: Algorithm | asset.Asset,
+        writes: str | Mapping[str, str] | None = None,
+        *,
+        note: Any = ...,
+        **arguments: Any,
+    ) -> Character:
+        """Replace an existing step or use in place while keeping its `id` and position.
+
+        Available slots for implicit `previous` reads are checked strictly against entries before `id`.
+        When replacing a step, `writes` defaults to the replaced step's outputs and `note` is preserved
+        unless passed. Pass a recipe `Asset` to replace an entry with (or upgrade) a `Use`.
+        """
+        self._require_editable("replace")
+        old = self.recipe.get(id)
+        entry_idx = self.recipe._index(id)  # noqa: SLF001
+        source = _capture_source()
+        if isinstance(found, asset.Asset) and found.form == "recipe":
+            if writes is not None:
+                message = "replace with a recipe asset does not take 'writes'; pass prefix= or outer= instead"
+                raise Refused(message)
+            if note is not ...:
+                message = "replace with a recipe asset does not take 'note'"
+                raise Refused(message)
+            item = self._make_use(
+                found,
+                id,
+                arguments,
+                defaults=old if isinstance(old, Use) else None,
+                source=source,
+            )
+            made = self.changed(self.recipe.replace(id, item), op="replace", id=id)
+            self._tell_use_overwrites(made, item)
+            return made
+        if writes is None:
+            if not isinstance(old, Step):
+                message = f"cannot infer 'writes' when replacing use {id!r} with a step; pass writes explicitly"
+                raise Refused(message)
+            resolved_writes: str | Mapping[str, str] = dict(old.writes)
+        else:
+            resolved_writes = writes
+        resolved_note = (old.note if isinstance(old, Step) else None) if note is ... else note
+        taken = {entry.id for entry in self.recipe.entries} - {id}
+        step = self._make_step(
+            found,
+            resolved_writes,
+            id=id,
+            note=resolved_note,
+            source=source,
+            arguments=arguments,
+            taken=taken,
+            written=self._written_before(entry_idx),
+        )
+        return self.changed(self.recipe.replace(id, step), op="replace", id=id, algorithm=step.algorithm)
+
+    def insert(  # noqa: PLR0913
+        self,
+        found: Algorithm | asset.Asset,
+        writes: str | Mapping[str, str] | None = None,
+        *,
+        before: str | None = None,
+        after: str | None = None,
+        id: str | None = None,
+        note: Any = None,
+        **arguments: Any,
+    ) -> Character:
+        """Insert a new step or shared-recipe use immediately `before` or `after` an existing entry.
+
+        Available slots for implicit `previous` reads are checked strictly against entries before the insertion
+        point. Pass a recipe `Asset` (omitting `writes`) to insert a `Use`.
+        """
+        self._require_editable("insert")
+        if before is None and after is None:
+            message = "insert requires either 'before' or 'after'; use apply or use to append at the end"
+            raise Refused(message)
+        if before is not None and after is not None:
+            message = "pass either 'before' or 'after' to insert, not both"
+            raise Refused(message)
+        if id is not None and any(entry.id == id for entry in self.recipe.entries):
+            message = f"the recipe already has an entry {id!r}; give this one another id"
+            raise Refused(message)
+        insert_idx = self.recipe._index(before) if before is not None else self.recipe._index(after) + 1  # type: ignore[arg-type]  # noqa: SLF001
+        source = _capture_source()
+        if isinstance(found, asset.Asset) and found.form == "recipe":
+            if writes is not None:
+                message = "insert with a recipe asset does not take 'writes'; pass prefix= or outer= instead"
+                raise Refused(message)
+            if note is not None:
+                message = "insert with a recipe asset does not take 'note'"
+                raise Refused(message)
+            item = self._make_use(found, self._id(id or found.id), arguments, source=source)
+            made = self.changed(self.recipe.insert(item, before=before, after=after), op="insert", id=item.id)
+            self._tell_use_overwrites(made, item)
+            return made
+        if writes is None:
+            message = "insert requires 'writes' when inserting a step"
+            raise Refused(message)
+        step = self._make_step(
+            found,
+            writes,
+            id=id,
+            note=note,
+            source=source,
+            arguments=arguments,
+            written=self._written_before(insert_idx),
+        )
+        return self.changed(
+            self.recipe.insert(step, before=before, after=after),
+            op="insert",
+            id=step.id,
+            algorithm=step.algorithm,
+            writes=writes,
+        )
+
     def _revised(self, id: str, parameters: Mapping[str, Any]) -> dict[str, Any]:
         """The parameters of a step or a use with some of them given anew."""
         entry = self.recipe.get(id)
@@ -988,21 +1209,33 @@ class Character:
             found = evaluate.resolve_step(entry, self.library)
             slot_inputs = entry.previous.keys() | entry.at.keys() | entry.live.keys() | entry.sequences.keys()
             for name, given in parameters.items():
-                if name in slot_inputs or (
-                    found is not None
-                    and found.takes(name) is not None
-                    and not (isinstance(given, asset.Asset) or asset.is_ref(given))
-                    and not _is_hybrid_parameter(found, name, given)
-                    and not (given is None and found.allows_none(name))
+                if (
+                    name in slot_inputs
+                    or _has_slot_read(given)
+                    or (
+                        found is not None
+                        and found.takes(name) is not None
+                        and not (isinstance(given, asset.Asset) or asset.is_ref(given))
+                        and not _is_hybrid_parameter(found, name, given)
+                        and not (given is None and found.allows_none(name))
+                    )
                 ):
                     where = f" ({entry.source[0]})" if entry.source else ""
                     message = (
                         f"step {id!r}{where} input {name!r} is a data input; "
-                        "revise updates step parameters only (replace the step to edit slot inputs)"
+                        "revise updates step parameters only (use Character.replace to edit slot inputs)"
                     )
                     raise Refused(message)
                 if found is not None:
                     _validate_keyword_and_literal(found, name, given)
+        else:
+            for name, given in parameters.items():
+                if _has_slot_read(given):
+                    message = (
+                        f"use {id!r} parameter {name!r} cannot contain At/Live slot reads; "
+                        "revise updates plain parameters only"
+                    )
+                    raise Refused(message)
         updates = {name: self._parameter(given) for name, given in parameters.items()}
         return {**entry.parameters, **updates}
 

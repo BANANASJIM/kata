@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import kata
@@ -184,3 +185,179 @@ def test_text_assets_remain_strings_when_resolved_and_reopened(tmp_path: Path) -
     assert asset.content == text
     assert lib.resolve(asset.ref) == text
     assert kata.Library(tmp_path).resolve(asset.ref) == text
+
+
+def test_library_dedup_checks_metadata_without_loading_unrelated_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kata.core import value as core_value  # noqa: PLC0415
+
+    root = tmp_path / "lib"
+    writer = kata.Library(root)
+    v1 = writer.add("mesh", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    writer.add("mesh", toy.points(3, 4), kind="geometry", **toy.ABOUT)
+
+    # Corrupt unrelated v2 content.npz on disk; adding v3 must still succeed without loading v1 or v2.
+    (root / "mesh" / "2" / "content.npz").unlink()
+
+    loads = 0
+    real_load = core_value.load
+
+    def counting_load(file: Path) -> tuple[dict[str, core_value.Value], object]:
+        nonlocal loads
+        loads += 1
+        return real_load(file)
+
+    monkeypatch.setattr(core_value, "load", counting_load)
+
+    cold = kata.Library(root)
+    v3 = cold.add("mesh", toy.points(5, 6), kind="geometry", **toy.ABOUT)
+    assert v3.version == 3
+    assert loads == 0
+    assert ("mesh", 1) not in cold._cache  # noqa: SLF001
+    assert ("mesh", 2) not in cold._cache  # noqa: SLF001
+
+    # Re-adding content matching v1 verifies and returns v1 (1 load for the matched version only).
+    reused = cold.add("mesh", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    assert reused == v1
+    assert loads == 1
+
+
+def test_library_cache_lru_byte_budget_and_purity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from kata.core import value as core_value  # noqa: PLC0415
+
+    with pytest.raises(ValueError, match="max_cache_bytes"):
+        kata.Library(tmp_path, max_cache_bytes=0)
+    with pytest.raises(ValueError, match="max_cache_bytes"):
+        kata.Library(tmp_path, max_cache_bytes=True)
+
+    root = tmp_path / "lib"
+    d1 = kata.Data(1, {"buf": np.zeros(100, dtype=np.uint8)})
+    d2 = kata.Data(2, {"buf": np.ones(100, dtype=np.uint8)})
+    d3 = kata.Data(3, {"buf": np.full(100, 2, dtype=np.uint8)})
+    big = kata.Data(4, {"buf": np.full(500, 3, dtype=np.uint8)})
+
+    # Budget fits two 100-byte entries (200 bytes), rejects oversized 500-byte entry without displacing smaller ones.
+    lib = kata.Library(root, max_cache_bytes=200)
+    a1 = lib.add("d1", d1, kind="data", **toy.ABOUT)
+    a2 = lib.add("d2", d2, kind="data", **toy.ABOUT)
+    assert lib.cache_bytes == 200
+    assert lib.max_cache_bytes == 200
+
+    # Touch d1 so d2 becomes LRU, then add d3 -> d2 is evicted, d1 + d3 remain.
+    assert lib.get("d1", 1) == a1
+    a3 = lib.add("d3", d3, kind="data", **toy.ABOUT)
+    assert lib.cache_bytes == 200
+    assert ("d1", 1) in lib._cache  # noqa: SLF001
+    assert ("d2", 1) not in lib._cache  # noqa: SLF001
+    assert ("d3", 1) in lib._cache  # noqa: SLF001
+
+    # Adding oversized entry does not displace d1 or d3.
+    a_big = lib.add("big", big, kind="data", **toy.ABOUT)
+    assert ("d1", 1) in lib._cache  # noqa: SLF001
+    assert ("d3", 1) in lib._cache  # noqa: SLF001
+    assert ("big", 1) not in lib._cache  # noqa: SLF001
+    assert lib.cache_bytes == 200
+
+    # Decision 0033 purity: evicted d2 and uncached big reload identically from disk.
+    loads = 0
+    real_load = core_value.load
+
+    def counting_load(file: Path) -> tuple[dict[str, core_value.Value], object]:
+        nonlocal loads
+        loads += 1
+        return real_load(file)
+
+    monkeypatch.setattr(core_value, "load", counting_load)
+    assert lib.get("d2", 1) == a2
+    assert lib.get("big", 1) == a_big
+    assert lib.get("d3", 1) == a3
+    assert loads == 2
+    assert lib.cache_bytes <= 200
+
+
+def test_library_ids_discovery_and_id_validation(tmp_path: Path) -> None:
+    r1, r2 = tmp_path / "r1", tmp_path / "r2"
+    l1 = kata.Library(r1)
+    l2 = kata.Library(r2)
+    l1.add("parts/body", toy.points(0, 1), kind="geometry", **toy.ABOUT)
+    l1.add("notes/info", "hello", kind="document", **toy.ABOUT)
+    l2.add("recipes/sub", {"attributes": 1, "protocol": 1, "entries": []}, kind="recipe", **toy.ABOUT)
+    l2.add("parts/body", toy.points(0, 1), kind="geometry", **toy.ABOUT)
+    l2.add("agent/op", "def f(): pass\n", kind="algorithm", extra={"entry": "f"}, **toy.ABOUT)
+    # Hidden staging dir is ignored by ids().
+    (r1 / "parts" / "body" / ".tmp.999.abc").mkdir(parents=True)
+
+    both = kata.Library(r1, r2)
+    assert both.ids() == ["agent/op", "notes/info", "parts/body", "recipes/sub"]
+    assert both.ids(kind="geometry") == ["parts/body"]
+    assert both.ids(kind="recipe") == ["recipes/sub"]
+    assert both.ids(form="code") == ["agent/op"]
+    assert both.ids(form="text") == ["notes/info"]
+    assert both.ids(kind="geometry", form="value") == ["parts/body"]
+    assert both.ids(kind="geometry", form="text") == []
+    with pytest.raises(kata.Refused, match="unknown asset form"):
+        both.ids(form="binary")
+
+    # Reject invalid asset IDs (path traversal, absolute, empty/numeric/tmp segments, control chars, whitespace).
+    for bad_id in (
+        "",
+        " ",
+        "   ",
+        " body",
+        "body ",
+        "a/ /b",
+        "a b",
+        "a\tb",
+        "/abs",
+        "mesh/",
+        "a//b",
+        ".",
+        "..",
+        "../escape",
+        "a/../b",
+        "a\\b",
+        "a\x00b",
+        "1",
+        "body/1",
+        "body/2/sub",
+        "a/.tmp.x",
+    ):
+        with pytest.raises(kata.Refused, match="asset id"):
+            l1.add(bad_id, toy.points(0, 1), kind="geometry", **toy.ABOUT)
+        assert l1.versions(bad_id) == []
+
+    # Valid hex kept IDs and nested POSIX IDs are accepted.
+    kept_asset = l1.add("kept/" + "a" * 64, kata.Data(1), kind="kept", **toy.ABOUT)
+    assert kept_asset.version == 1
+    assert ("kept/" + "a" * 64) in l1.ids(kind="kept")
+
+
+def test_library_lacking_rejects_traversal_and_invalid_versions(tmp_path: Path) -> None:
+    outside = kata.Library(tmp_path / "outside")
+    secret_txt = outside.add("secret", "hello", kind="document", **toy.ABOUT)
+    (tmp_path / "lib").mkdir()
+    inside = kata.Library(tmp_path / "lib")
+
+    # Traversal ref must be rejected before joining against self.roots (never report present).
+    traversal_ref = {"asset": "../outside/secret", "version": 1, "sha256": secret_txt.sha256}
+    with pytest.raises(kata.Refused, match="asset id"):
+        inside.lacking(traversal_ref)
+
+    # Non-positive versions must be rejected in lacking().
+    for bad_version in (0, -1):
+        with pytest.raises(kata.Refused, match="asset version"):
+            inside.lacking({"asset": "secret", "version": bad_version, "sha256": secret_txt.sha256})
+
+
+def test_library_ignores_non_ascii_digit_version_dirs(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    lib = kata.Library(root)
+    lib.add("foo", kata.Data(1), kind="data", **toy.ABOUT)
+    # Non-ASCII superscript digit directory on disk must not crash ids() or versions().
+    bad_dir = root / "foo" / "\u00b2"
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "asset.json").write_text("{}", encoding="utf-8")
+
+    assert lib.versions("foo") == [1]
+    assert lib.ids() == ["foo"]

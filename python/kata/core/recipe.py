@@ -481,6 +481,28 @@ class Recipe:
             self, entries=(*self.entries[:index], replace(self.entries[index], **fields), *self.entries[index + 1 :])
         )
 
+    def replace(self, id: str, item: Entry) -> Recipe:
+        """The recipe with entry `id` replaced in place by `item`."""
+        index = self._index(id)
+        if item.id != id and any(other.id == item.id for i, other in enumerate(self.entries) if i != index):
+            message = f"the recipe already has an entry {item.id!r}; give this one another id"
+            raise Refused(message)
+        return replace(self, entries=(*self.entries[:index], item, *self.entries[index + 1 :]))
+
+    def insert(self, item: Entry, *, before: str | None = None, after: str | None = None) -> Recipe:
+        """The recipe with `item` inserted immediately `before` or `after` an existing entry."""
+        if before is None and after is None:
+            message = "insert requires either 'before' or 'after'; use append to add at the end"
+            raise Refused(message)
+        if before is not None and after is not None:
+            message = "pass either 'before' or 'after' to insert, not both"
+            raise Refused(message)
+        if any(other.id == item.id for other in self.entries):
+            message = f"the recipe already has an entry {item.id!r}; give this one another id"
+            raise Refused(message)
+        index = self._index(before) if before is not None else self._index(after) + 1  # type: ignore[arg-type]
+        return replace(self, entries=(*self.entries[:index], item, *self.entries[index:]))
+
     def remove(self, id: str) -> Recipe:
         index = self._index(id)
         return replace(self, entries=self.entries[:index] + self.entries[index + 1 :])

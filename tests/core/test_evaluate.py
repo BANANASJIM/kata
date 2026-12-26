@@ -2,6 +2,7 @@
 
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -610,3 +611,334 @@ def test_wave_parallel_execution_matches_serial_and_deduplicates_wave(tmp_path: 
             ev_fail.values(workers=4)
     finally:
         kata.algorithm.TABLE.pop(("toy.parallel_bump", 1), None)
+
+
+def test_explicit_and_multi_input_in_place_edits_preserve_live_chains(character: kata.Character) -> None:
+    @kata.algorithm.register(id="toy.combine_shift")
+    def combine_shift(target: kata.Geometry, reference: kata.Geometry, *, bias: float = 0.0) -> kata.Geometry:
+        # Uses both required inputs: shifts target by bias while touching reference.
+        ref_offset = float(reference.point["position"][0, 0]) * 0.0
+        return target.replace(point={"position": target.point["position"] + [bias + ref_offset, 0.0, 0.0]})
+
+    try:
+        # Single-input implicit vs explicit bare slot string produce identical Step, fingerprint, and live behavior.
+        implicit_step = character.step(toy.shift, "M", id="nudge", delta=2.0)
+        explicit_step = character.step(toy.shift, "M", id="nudge", geometry="M", delta=2.0)
+        assert implicit_step == explicit_step
+        assert explicit_step.previous == {"geometry": "M"}
+        assert explicit_step.at == {}
+
+        c_imp = character.apply(toy.shift, "M", id="nudge", delta=2.0)
+        c_exp = character.apply(toy.shift, "M", id="nudge", geometry="M", delta=2.0)
+        assert c_exp.receipt.recomputed == ()
+        assert '"thin" -> "nudge" [label="M"];' in c_exp.to_dot()
+        assert toy.xs(c_exp.apply(toy.scale, "B", id="longer", factor=2)["M"]) == [2.8, 22.8]
+        assert toy.xs(c_imp.apply(toy.scale, "B", id="longer", factor=2)["M"]) == [2.8, 22.8]
+
+        # Multi-input in-place edit records bare written slot in `previous` and propagates upstream Live edits.
+        c_multi = character.apply(combine_shift, "M", id="multi", target="M", reference="B", bias=1.0)
+        multi_step = c_multi.recipe.get("multi")
+        assert isinstance(multi_step, kata.core.recipe.Step)
+        assert multi_step.previous == {"target": "M"}
+        assert multi_step.at == {"reference": ("B", None)}
+        assert toy.xs(c_multi["M"]) == [1.8, 11.8]
+        grown = c_multi.apply(toy.scale, "B", id="longer", factor=3)
+        assert toy.xs(grown["M"]) == [1.8, 31.8]
+        assert grown.receipt.recomputed == ("longer", "follow", "thin", "multi")
+
+        # Explicit At(slot) remains the deliberate escape hatch to pin the live horizon.
+        c_pinned = character.apply(combine_shift, "M", id="pin", target=kata.At("M"), reference="B", bias=1.0)
+        pin_step = c_pinned.recipe.get("pin")
+        assert isinstance(pin_step, kata.core.recipe.Step)
+        assert pin_step.previous == {}
+        assert pin_step.at == {"target": ("M", None), "reference": ("B", None)}
+        grown_pinned = c_pinned.apply(toy.scale, "B", id="longer", factor=4)
+        assert toy.xs(grown_pinned["M"]) == [1.8, 11.8]
+        assert grown_pinned.receipt.recomputed == ("longer",)
+    finally:
+        kata.algorithm.TABLE.pop(("toy.combine_shift", 1), None)
+
+
+def test_dynamic_dag_scheduler_launches_children_without_wave_barrier(tmp_path: Path) -> None:
+    import threading  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    child_started = threading.Event()
+
+    @kata.algorithm.register(id="toy.dyn_step", parallel=True)
+    def dyn_step(
+        geometry: kata.Geometry,
+        *,
+        delta: float,
+        mode: str = "fast",
+        fail_after: float = -1.0,
+    ) -> kata.Geometry:
+        if mode == "wait_for_child":
+            assert child_started.wait(timeout=3.0), "wave barrier stalled child_b behind slow_a"
+        elif mode == "signal_child":
+            child_started.set()
+        if fail_after >= 0.0:
+            time.sleep(fail_after)
+            msg = f"fail:{mode}"
+            raise RuntimeError(msg)
+        return geometry.replace(point={"position": geometry.point["position"] + [delta, 0.0, 0.0]})
+
+    try:
+        lib = toy.library(tmp_path)
+        g_asset = lib.add("g", toy.points(0.0, 1.0), kind="geometry", **toy.ABOUT)
+        base = kata.Character(lib).apply(load, "base", id="base", value=g_asset)
+        # slow_a blocks until fast_b's child (child_b) has started; a wave barrier would deadlock.
+        recipe = base.recipe.extend(
+            [
+                base.step(dyn_step, "a0", id="slow_a", geometry="base", delta=1.0, mode="wait_for_child"),
+                base.step(dyn_step, "b0", id="fast_b", geometry="base", delta=2.0, mode="fast"),
+                base.step(dyn_step, "b1", id="child_b", geometry="b0", delta=3.0, mode="signal_child"),
+                base.step(dyn_step, "a1", id="child_a", geometry="a0", delta=4.0, mode="fast"),
+            ]
+        )
+        ev = kata.core.evaluate.Evaluation(kata.core.evaluate.expand(recipe, lib), lib, kata.core.store.Store())
+        vals = ev.values(workers=4)
+        assert toy.xs(vals["a1"]) == [5.0, 6.0]
+        assert toy.xs(vals["b1"]) == [5.0, 6.0]
+
+        # Deterministic earliest order_rank error even when a later-rank branch fails first.
+        fail_recipe = base.recipe.extend(
+            [
+                base.step(dyn_step, "e0", id="e0", geometry="base", delta=0.0, mode="slow_fail", fail_after=0.05),
+                base.step(dyn_step, "e1", id="e1", geometry="base", delta=0.0, mode="fast_fail", fail_after=0.0),
+            ]
+        )
+        ev_fail = kata.core.evaluate.Evaluation(
+            kata.core.evaluate.expand(fail_recipe, lib), lib, kata.core.store.Store()
+        )
+        with pytest.raises(kata.Failed, match=r"step 'e0'.*fail:slow_fail"):
+            ev_fail.values(workers=4)
+    finally:
+        kata.algorithm.TABLE.pop(("toy.dyn_step", 1), None)
+
+
+def test_dynamic_dag_scheduler_rank_orders_failed_and_refused(tmp_path: Path) -> None:
+    import time  # noqa: PLC0415
+
+    @kata.algorithm.register(id="toy.err_race", parallel=True)
+    def err_race(
+        a: kata.Data,
+        *,
+        delay: float = 0.0,
+        fail: bool = False,
+        bad_out: bool = False,
+    ) -> kata.Data:
+        if delay:
+            time.sleep(delay)
+        if fail:
+            msg = f"boom:{delay}"
+            raise RuntimeError(msg)
+        if bad_out:
+            return "not_a_value"  # type: ignore[return-value]
+        return a
+
+    try:
+        lib = toy.library(tmp_path)
+        seed = lib.add("s", kata.Data(1), kind="data", **toy.ABOUT)
+        geo = lib.add("g", toy.points(0.0, 1.0), kind="geometry", **toy.ABOUT)
+        base = kata.Character(lib).apply(load, "r", id="r", value=seed).apply(load, "g", id="g", value=geo)
+
+        # Case 1: slow rank-0 Failed vs fast rank-1 Refused (check_outputs).
+        rec_fail_first = base.recipe.extend(
+            [
+                base.step(err_race, "e0", id="e0", a="r", delay=0.06, fail=True),
+                base.step(err_race, "e1", id="e1", a="r", delay=0.0, bad_out=True),
+            ]
+        )
+        for workers in (1, 4):
+            ev = kata.core.evaluate.Evaluation(
+                kata.core.evaluate.expand(rec_fail_first, lib), lib, kata.core.store.Store()
+            )
+            with pytest.raises(kata.Failed, match=r"step 'e0'.*boom:0\.06"):
+                ev.values(workers=workers)
+
+        # Case 2: slow rank-0 Refused (check_outputs) vs fast rank-1 Failed.
+        rec_refused_first = base.recipe.extend(
+            [
+                base.step(err_race, "e0", id="e0", a="r", delay=0.06, bad_out=True),
+                base.step(err_race, "e1", id="e1", a="r", delay=0.0, fail=True),
+            ]
+        )
+        for workers in (1, 4):
+            ev = kata.core.evaluate.Evaluation(
+                kata.core.evaluate.expand(rec_refused_first, lib), lib, kata.core.store.Store()
+            )
+            with pytest.raises(kata.Refused, match=r"step 'e0'.*returned"):
+                ev.values(workers=workers)
+
+        # Case 3: slow rank-0 Failed vs immediate rank-1 Refused in _prepare_call (wrong input type).
+        rec_prepare_refused = base.recipe.extend(
+            [
+                base.step(err_race, "e0", id="e0", a="r", delay=0.06, fail=True),
+                base.step(err_race, "e1", id="e1", a="g", delay=0.0),
+            ]
+        )
+        for workers in (1, 4):
+            ev = kata.core.evaluate.Evaluation(
+                kata.core.evaluate.expand(rec_prepare_refused, lib), lib, kata.core.store.Store()
+            )
+            with pytest.raises(kata.Failed, match=r"step 'e0'.*boom:0\.06"):
+                ev.values(workers=workers)
+    finally:
+        kata.algorithm.TABLE.pop(("toy.err_race", 1), None)
+
+
+def _build_alias_rank_recipe(
+    base: kata.Character,
+    alias_var: kata.algorithm.Algorithm,
+    alias_op: kata.algorithm.Algorithm,
+    case: str,
+) -> kata.core.recipe.Recipe:
+    prefix = [
+        base.step(alias_var, "d0", id="d0", a="r", tag="P"),
+        base.step(alias_var, "f1", id="f1", a="r", tag="f1"),
+        base.step(alias_var, "f2", id="f2", a="r", tag="f2"),
+        base.step(alias_var, "f3", id="f3", a="r", tag="f3"),
+        base.step(alias_var, "d1", id="d1", a="r", tag="P"),
+    ]
+    tails = {
+        "child_fail": [
+            base.step(alias_op, "e1", id="e1", a="d1", tag="X"),
+            base.step(alias_op, "e1_fail", id="e1_fail", a="e1", fail=True, tag="e1_fail"),
+            base.step(alias_op, "e_mid", id="e_mid", a="r", fail=True, tag="e_mid"),
+            base.step(alias_op, "e0", id="e0", a="d0", tag="X"),
+        ],
+        "shared_fail_race": [
+            base.step(alias_op, "e1", id="e1", a="d1", fail=True, tag="X"),
+            base.step(alias_op, "e_mid", id="e_mid", a="r", fail=True, tag="e_mid"),
+            base.step(alias_op, "e0", id="e0", a="d0", fail=True, tag="X"),
+        ],
+        "executed_order": [
+            base.step(alias_op, "e1", id="e1", a="d1", tag="X"),
+            base.step(alias_op, "e0", id="e0", a="d0", tag="X"),
+        ],
+        "shared_fail_message": [
+            base.step(alias_op, "e1", id="e1", a="d1", fail=True, tag="X"),
+            base.step(alias_op, "e0", id="e0", a="d0", fail=True, tag="X"),
+        ],
+        "shared_refused_race": [
+            base.step(alias_op, "e1", id="e1", a="d1", bad_out=True, tag="X"),
+            base.step(alias_op, "e_mid", id="e_mid", a="r", fail=True, tag="e_mid"),
+            base.step(alias_op, "e0", id="e0", a="d0", bad_out=True, tag="X"),
+        ],
+    }
+    return base.recipe.extend([*prefix, *tails[case]])
+
+
+def _run_alias_rank_eval(
+    rec: kata.core.recipe.Recipe,
+    lib: kata.Library,
+    state: dict[str, Any],
+    workers: int,
+) -> tuple[object, list[str], int]:
+    import threading  # noqa: PLC0415
+
+    state["p_calls"] = 0
+    state["x_calls"] = 0
+    state["sync"] = workers > 1
+    state["e0_started"] = threading.Event()
+    cache = kata.core.store.LruCache(max_bytes=1)
+    ev = kata.core.evaluate.Evaluation(kata.core.evaluate.expand(rec, lib), lib, kata.core.store.Store(cache=cache))
+    try:
+        vals = ev.values(workers=workers)
+    except (kata.Failed, kata.Refused) as exc:
+        return exc, list(ev.executed), state["x_calls"]
+    return vals, list(ev.executed), state["x_calls"]
+
+
+def _assert_alias_rank_outcome(
+    res1: object,
+    exec1: list[str],
+    res4: object,
+    exec4: list[str],
+    expected: tuple[type[Exception] | None, str | None, str | None],
+) -> None:
+    expected_exc, expected_step, expected_cause = expected
+    if expected_exc is None:
+        assert isinstance(res1, dict)
+        assert isinstance(res4, dict)
+        assert exec4 == exec1 == ["r", "d0", "f1", "f2", "f3", "d1", "e1"]
+        return
+    assert isinstance(res1, expected_exc)
+    assert type(res4) is type(res1)
+    assert str(res4) == str(res1)
+    assert f"step {expected_step!r}" in str(res4)
+    if expected_cause is not None:
+        assert isinstance(res4, Exception)
+        assert isinstance(res4.__cause__, RuntimeError)
+        assert str(res4.__cause__) == expected_cause
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("child_fail", (kata.Failed, "e1_fail", "boom:e1_fail")),
+        ("shared_fail_race", (kata.Failed, "e1", "boom:X")),
+        ("executed_order", (None, None, None)),
+        ("shared_fail_message", (kata.Failed, "e1", "boom:X")),
+        ("shared_refused_race", (kata.Refused, "e1", None)),
+    ],
+)
+def test_dynamic_dag_scheduler_in_flight_fp_alias_rank_parity(
+    tmp_path: Path,
+    case: str,
+    expected: tuple[type[Exception] | None, str | None, str | None],
+) -> None:
+    import threading  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    import numpy as np  # noqa: PLC0415
+
+    state: dict[str, Any] = {
+        "p_calls": 0,
+        "x_calls": 0,
+        "sync": False,
+        "e0_started": threading.Event(),
+    }
+
+    @kata.algorithm.register(id="toy.alias_var", parallel=True)
+    def alias_var(a: kata.Data, *, tag: str = "") -> kata.Data:
+        _ = a
+        if tag == "P":
+            state["p_calls"] += 1
+            if state["sync"] and state["p_calls"] == 2:
+                assert state["e0_started"].wait(timeout=2.0), "higher-rank e0 never started before d1"
+        return kata.Data({"tag": tag}, {"arr": np.zeros(16, dtype=np.float64)})
+
+    @kata.algorithm.register(id="toy.alias_op", parallel=True)
+    def alias_op(a: kata.Data, *, fail: bool = False, bad_out: bool = False, tag: str = "") -> kata.Data:
+        _ = a
+        if tag == "X":
+            state["x_calls"] += 1
+            if state["sync"]:
+                state["e0_started"].set()
+                time.sleep(0.08)
+        elif tag == "e_mid" and state["sync"]:
+            assert state["e0_started"].wait(timeout=2.0), "higher-rank e0 never started before e_mid"
+            time.sleep(0.02)
+        if fail:
+            msg = f"boom:{tag}"
+            raise RuntimeError(msg)
+        if bad_out:
+            return "not_a_value"  # type: ignore[return-value]
+        return kata.Data({"v": 2, "tag": tag})
+
+    try:
+        lib = toy.library(tmp_path)
+        seed = lib.add("s", kata.Data(1), kind="data", **toy.ABOUT)
+        base = kata.Character(lib).apply(load, "r", id="r", value=seed)
+        rec = _build_alias_rank_recipe(base, alias_var, alias_op, case)
+
+        res1, exec1, x1 = _run_alias_rank_eval(rec, lib, state, workers=1)
+        res4, exec4, x4 = _run_alias_rank_eval(rec, lib, state, workers=4)
+        assert x1 == 1
+        assert x4 == 1
+        _assert_alias_rank_outcome(res1, exec1, res4, exec4, expected)
+    finally:
+        kata.algorithm.TABLE.pop(("toy.alias_var", 1), None)
+        kata.algorithm.TABLE.pop(("toy.alias_op", 1), None)

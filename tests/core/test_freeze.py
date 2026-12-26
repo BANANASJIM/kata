@@ -323,7 +323,7 @@ def test_a_recipe_with_a_kept_value_is_not_shared(
     for held, id in ((freeze(c, "made"), "made"), (freeze(used, "u/made"), "u/made")):
         with pytest.raises(kata.Refused, match=rf"frozen step\(s\) \['{id}'\]; unfreeze"):
             held.share("s", **toy.ABOUT)
-        held.unfreeze(id).share(f"free/{len(id)}", **toy.ABOUT)
+        held.unfreeze(id).share(f"free/s{len(id)}", **toy.ABOUT)
 
 
 def test_gc_keeps_the_kept_values_of_its_roots_and_no_others(tmp_path: Path) -> None:

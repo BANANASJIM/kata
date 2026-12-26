@@ -9,11 +9,12 @@ does not run. A frozen step gives the kept value its recipe names, and that name
 from __future__ import annotations
 
 import functools
+import heapq
 import os
 import time
 from bisect import bisect_right
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -173,6 +174,14 @@ def _src_suffix(source: tuple[str, ...]) -> str:
 
 def _step_ref(step: recipe.Step) -> str:
     return f"step {step.id!r} ({step.source[0]})" if step.source else f"step {step.id!r}"
+
+
+def _step_failed(step: recipe.Step, error: BaseException) -> Failed:
+    where = f"{step.source[0]}, " if step.source else ""
+    message = f"step {step.id!r} ({where}{step.algorithm} version {step.version}) raised {error!r}"
+    failed = Failed(message)
+    failed.__cause__ = error
+    return failed
 
 
 def _use_ref(item: recipe.Use) -> str:
@@ -1072,9 +1081,7 @@ class Evaluation(_MarkGraph):
         try:
             out = found.slot_results(found.function(**arguments), arguments, step.edits(self.index))
         except Exception as error:
-            where = f"{step.source[0]}, " if step.source else ""
-            message = f"step {step.id!r} ({where}{step.algorithm} version {step.version}) raised {error!r}"
-            raise Failed(message) from error
+            raise _step_failed(step, error) from error
         return out, time.perf_counter() - start
 
     def _run(self, index: int, horizon: int) -> Generator[Any, Entry, Entry]:
@@ -1104,7 +1111,9 @@ class Evaluation(_MarkGraph):
 
     def result(self, node: tuple[int | None, int]) -> Entry:
         """What a step gives, by its (index, horizon), running whatever that needs."""
-        return self._drive(self._entries, self._run, node)  # type: ignore[no-any-return]
+        if node in self._entries:
+            return self._entries[node]  # type: ignore[no-any-return]
+        return self._drive(dict(self._entries), self._run, node)  # type: ignore[no-any-return]
 
     def was_computed(self, id: str, fingerprint: str) -> bool:
         return self.store.computed.get(fingerprint) == frozenset(self.steps[self.index[id]].writes)
@@ -1175,7 +1184,9 @@ class Evaluation(_MarkGraph):
         return self.result((read.step, read.horizon)).outputs[read.output]
 
     def _uncached_dag(
-        self, finals: Mapping[str, Read | None]
+        self,
+        finals: Mapping[str, Read | None],
+        working: dict[tuple[int, int], Entry],
     ) -> tuple[dict[tuple[int, int], Mark], dict[tuple[int, int], list[tuple[int, int]]], dict[tuple[int, int], int]]:
         marks: dict[tuple[int, int], Mark] = {}
         deps: dict[tuple[int, int], list[tuple[int, int]]] = {}
@@ -1184,26 +1195,26 @@ class Evaluation(_MarkGraph):
             if read is None or read.step is None:
                 continue
             root = (read.step, read.horizon)
-            if root in self._entries or root in order_rank:
+            if root in working or root in order_rank:
                 continue
             stack: list[tuple[tuple[int, int], bool]] = [(root, False)]
             while stack:
                 node, expanded = stack.pop()
-                if node in self._entries or node in order_rank:
+                if node in working or node in order_rank:
                     continue
                 index, horizon = node
                 mark: Mark = self._drive(self._marks, self._visit, ("step", index, horizon))
                 if not expanded:
                     cached = self._lookup_entry(index, mark.fingerprint)
                     if cached is not None:
-                        self._entries[node] = cached
+                        working[node] = cached
                         continue
                     stack.append((node, True))
                     children = [
                         (r.step, r.horizon)
                         for r in mark.reads.values()
                         if r.step is not None
-                        and (r.step, r.horizon) not in self._entries
+                        and (r.step, r.horizon) not in working
                         and (r.step, r.horizon) not in order_rank
                     ]
                     stack.extend((child, False) for child in reversed(children))
@@ -1213,150 +1224,241 @@ class Evaluation(_MarkGraph):
                         dict.fromkeys(
                             (r.step, r.horizon)
                             for r in mark.reads.values()
-                            if r.step is not None and (r.step, r.horizon) not in self._entries
+                            if r.step is not None and (r.step, r.horizon) not in working
                         )
                     )
                     order_rank[node] = len(order_rank)
         return marks, deps, order_rank
 
-    def _dedup_wave(
-        self,
-        ready: list[tuple[int, int]],
-        marks: Mapping[tuple[int, int], Mark],
-    ) -> tuple[list[tuple[int, int]], dict[str, list[tuple[int, int]]]]:
-        primary_nodes: list[tuple[int, int]] = []
-        same_fp: dict[str, list[tuple[int, int]]] = {}
-        for node in ready:
-            mark = marks[node]
-            cached = self._lookup_entry(node[0], mark.fingerprint)
-            if cached is not None:
-                self._entries[node] = cached
-                continue
-            fp = mark.fingerprint
-            if fp in same_fp:
-                same_fp[fp].append(node)
-            else:
-                same_fp[fp] = [node]
-                primary_nodes.append(node)
-        return primary_nodes, same_fp
-
-    def _execute_batches(
-        self,
-        prepared: list[tuple[tuple[int, int], algorithm.Algorithm, dict[str, Any]]],
-        order_rank: Mapping[tuple[int, int], int],
-        pool_limit: int,
-        pool: ThreadPoolExecutor | None,
-    ) -> tuple[ThreadPoolExecutor | None, dict[tuple[int, int], Any]]:
-        concurrent_batch = [item for item in prepared if item[1].parallel]
-        serial_batch = [item for item in prepared if not item[1].parallel]
-        raw_results: dict[tuple[int, int], Any] = {}
-        errors: dict[tuple[int, int], Failed] = {}
-
-        if pool_limit >= _MIN_PARALLEL_BATCH and len(concurrent_batch) >= _MIN_PARALLEL_BATCH:
-            if pool is None:
-                pool = ThreadPoolExecutor(max_workers=pool_limit)
-            futures = {
-                node: pool.submit(self._invoke, self.steps[node[0]], found, arguments)
-                for node, found, arguments in concurrent_batch
-            }
-            for node, _, _ in concurrent_batch:
-                try:
-                    raw_results[node] = futures[node].result()
-                except Failed as err:
-                    errors[node] = err
-        else:
-            serial_batch = [*concurrent_batch, *serial_batch]
-
-        earliest_err = min((order_rank[n] for n in errors), default=None)
-        for node, found, arguments in sorted(serial_batch, key=lambda item: order_rank[item[0]]):
-            if earliest_err is not None and order_rank[node] > earliest_err:
-                break
-            try:
-                raw_results[node] = self._invoke(self.steps[node[0]], found, arguments)
-            except Failed as err:
-                errors[node] = err
-                earliest_err = order_rank[node]
-                break
-
-        if errors:
-            raise errors[min(errors, key=order_rank.__getitem__)]
-        return pool, raw_results
-
-    def _run_wave(
-        self,
-        ready: list[tuple[int, int]],
-        marks: Mapping[tuple[int, int], Mark],
-        order_rank: Mapping[tuple[int, int], int],
-        pool_limit: int,
-        pool: ThreadPoolExecutor | None,
-    ) -> tuple[ThreadPoolExecutor | None, list[tuple[int, str, Any]]]:
-        primary_nodes, same_fp = self._dedup_wave(ready, marks)
-        prepared = [
-            (
-                node,
-                *self._prepare_call(
-                    node[0],
-                    marks[node],
-                    {
-                        name: self._entries[read.step, read.horizon]
-                        for name, read in marks[node].reads.items()
-                        if read.step is not None
-                    },
-                ),
-            )
-            for node in primary_nodes
-        ]
-        pool, raw_results = self._execute_batches(prepared, order_rank, pool_limit, pool)
-        wave_records: list[tuple[int, str, Any]] = []
-        for node, _, _ in prepared:
-            step = self.steps[node[0]]
-            mark = marks[node]
-            result, elapsed_s = raw_results[node]
-            result, report = result if isinstance(result, tuple) else (result, None)
-            outputs = check_outputs(step, result)
-            entry = self.store.put(mark.fingerprint, Entry(outputs, report), elapsed_s=elapsed_s)
-            for alias in same_fp[mark.fingerprint]:
-                self._entries[alias] = entry
-            wave_records.append((order_rank[node], step.id, report))
-        return pool, wave_records
-
     def values(self, *, workers: int | None = None) -> dict[str, Value]:
         finals = {slot: self._final(slot) for slot in self.writers}
-        marks, deps, order_rank = self._uncached_dag(finals)
+        final_nodes = {
+            (read.step, read.horizon) for read in finals.values() if read is not None and read.step is not None
+        }
+        working: dict[tuple[int, int], Entry] = dict(self._entries)
+        marks, deps, order_rank = self._uncached_dag(finals, working)
         if marks:
-            dependents: dict[tuple[int, int], list[tuple[int, int]]] = {node: [] for node in marks}
-            indegree: dict[tuple[int, int], int] = {}
-            for node, node_deps in deps.items():
-                indegree[node] = len(node_deps)
-                for parent in node_deps:
-                    dependents[parent].append(node)
-            ready = sorted((node for node, deg in indegree.items() if deg == 0), key=order_rank.__getitem__)
-            pool_limit = _wave_worker_limit(workers)
-            pool: ThreadPoolExecutor | None = None
-            executed_records: list[tuple[int, str, Any]] = []
-            try:
-                while ready:
-                    pool, wave_records = self._run_wave(ready, marks, order_rank, pool_limit, pool)
-                    executed_records.extend(wave_records)
-                    next_ready: list[tuple[int, int]] = []
-                    for node in ready:
-                        for child in dependents[node]:
-                            indegree[child] -= 1
-                            if indegree[child] == 0:
-                                next_ready.append(child)
-                    ready = sorted(next_ready, key=order_rank.__getitem__)
-            finally:
-                if pool is not None:
-                    pool.shutdown(wait=True)
+            scheduler = _DagScheduler(
+                self,
+                marks=marks,
+                deps=deps,
+                order_rank=order_rank,
+                working=working,
+                final_nodes=final_nodes,
+                pool_limit=_wave_worker_limit(workers),
+            )
+            executed_records = scheduler.run()
             executed_records.sort(key=lambda item: item[0])
             for _, step_id, report in executed_records:
                 self.executed[step_id] = report
 
+        self._entries = {node: working[node] for node in final_nodes if node in working}
         return {
             slot: self._entries[read.step, read.horizon].outputs[read.output]
             for slot, read in finals.items()
             if read is not None and read.step is not None
         }
+
+
+class _DagScheduler:
+    """Dynamic ready-queue DAG runner that frees intermediate entries once their last consumer prepares."""
+
+    def __init__(  # noqa: PLR0913
+        self,
+        evaluation: Evaluation,
+        *,
+        marks: Mapping[tuple[int, int], Mark],
+        deps: Mapping[tuple[int, int], list[tuple[int, int]]],
+        order_rank: Mapping[tuple[int, int], int],
+        working: dict[tuple[int, int], Entry],
+        final_nodes: set[tuple[int, int]],
+        pool_limit: int,
+    ) -> None:
+        self._ev = evaluation
+        self._marks = marks
+        self._order_rank = order_rank
+        self._working = working
+        self._pool_limit = pool_limit
+        self._dependents: dict[tuple[int, int], list[tuple[int, int]]] = {node: [] for node in marks}
+        self._indegree: dict[tuple[int, int], int] = {}
+        self._parents: dict[tuple[int, int], tuple[tuple[int, int], ...]] = {}
+        self._remaining: dict[tuple[int, int], int] = dict.fromkeys(final_nodes, 1)
+        for node, mark in marks.items():
+            node_parents = tuple(dict.fromkeys((r.step, r.horizon) for r in mark.reads.values() if r.step is not None))
+            self._parents[node] = node_parents
+            for parent in node_parents:
+                self._remaining[parent] = self._remaining.get(parent, 0) + 1
+        for node, node_deps in deps.items():
+            self._indegree[node] = len(node_deps)
+            for parent in node_deps:
+                self._dependents[parent].append(node)
+        self._ready_parallel: list[tuple[int, tuple[int, int]]] = []
+        self._ready_serial: list[tuple[int, tuple[int, int]]] = []
+        self._in_flight: dict[Future[tuple[Any, float]], tuple[tuple[int, int], str]] = {}
+        self._in_flight_fp: dict[str, list[tuple[int, int]]] = {}
+        self._executed: list[tuple[int, str, Any]] = []
+        self._errors: dict[tuple[int, int], Failed | Refused] = {}
+        self._earliest_err: int | None = None
+        for node, deg in self._indegree.items():
+            if deg == 0:
+                self._enqueue(node)
+
+    def _enqueue(self, node: tuple[int, int]) -> None:
+        rank = self._order_rank[node]
+        if self._earliest_err is not None and rank >= self._earliest_err:
+            return
+        found = cast("algorithm.Algorithm", self._ev.algorithms[node[0]])
+        heap = (
+            self._ready_parallel if (self._pool_limit >= _MIN_PARALLEL_BATCH and found.parallel) else self._ready_serial
+        )
+        heapq.heappush(heap, (rank, node))
+
+    def _pop_ready(self, heap: list[tuple[int, tuple[int, int]]]) -> tuple[int, int] | None:
+        while heap:
+            rank, node = heapq.heappop(heap)
+            if self._earliest_err is None or rank < self._earliest_err:
+                return node
+        return None
+
+    def _release_parents(self, node: tuple[int, int]) -> None:
+        for parent in self._parents[node]:
+            rem = self._remaining[parent] - 1
+            self._remaining[parent] = rem
+            if rem == 0:
+                self._working.pop(parent, None)
+
+    def _complete(self, node: tuple[int, int], entry: Entry) -> None:
+        if self._remaining.get(node, 0) > 0:
+            self._working[node] = entry
+        for child in self._dependents[node]:
+            self._indegree[child] -= 1
+            if self._indegree[child] == 0:
+                self._enqueue(child)
+
+    def _record_error(self, node: tuple[int, int], err: Failed | Refused) -> None:
+        self._errors[node] = err
+        rank = self._order_rank[node]
+        if self._earliest_err is None or rank < self._earliest_err:
+            self._earliest_err = rank
+
+    def _prepare(self, node: tuple[int, int]) -> tuple[algorithm.Algorithm, dict[str, Any]] | None:
+        mark = self._marks[node]
+        fp = mark.fingerprint
+        cached = self._ev._lookup_entry(node[0], fp)  # noqa: SLF001
+        if cached is not None:
+            self._release_parents(node)
+            self._complete(node, cached)
+            return None
+        if fp in self._in_flight_fp:
+            self._release_parents(node)
+            self._in_flight_fp[fp].append(node)
+            return None
+        inputs = {name: self._working[r.step, r.horizon] for name, r in mark.reads.items() if r.step is not None}
+        prepared = self._ev._prepare_call(node[0], mark, inputs)  # noqa: SLF001
+        self._release_parents(node)
+        return prepared
+
+    def _store_result(self, node: tuple[int, int], fp: str, result: Any, elapsed_s: float) -> Entry:
+        step = self._ev.steps[node[0]]
+        output_val, report = result if isinstance(result, tuple) else (result, None)
+        outputs = check_outputs(step, output_val)
+        entry = self._ev.store.put(fp, Entry(outputs, report), elapsed_s=elapsed_s)
+        self._executed.append((self._order_rank[node], step.id, report))
+        return entry
+
+    def _harvest(self, done_futures: Iterable[Future[tuple[Any, float]]]) -> None:
+        for fut in sorted(
+            done_futures,
+            key=lambda f: min(self._order_rank[a] for a in self._in_flight_fp[self._in_flight[f][1]]),
+        ):
+            primary, fp = self._in_flight.pop(fut)
+            aliases = self._in_flight_fp.pop(fp)
+            earliest = min(aliases, key=self._order_rank.__getitem__)
+            try:
+                result, elapsed_s = fut.result()
+            except (Failed, Refused) as err:
+                if earliest != primary and isinstance(err, Failed) and err.__cause__ is not None:
+                    err = _step_failed(self._ev.steps[earliest[0]], err.__cause__)
+                self._record_error(earliest, err)
+                continue
+            if self._earliest_err is not None and self._order_rank[earliest] >= self._earliest_err:
+                continue
+            try:
+                entry = self._store_result(earliest, fp, result, elapsed_s)
+            except Refused as err:
+                self._record_error(earliest, err)
+                continue
+            for alias in aliases:
+                self._complete(alias, entry)
+
+    def _submit_ready_parallel(self, pool: ThreadPoolExecutor | None) -> ThreadPoolExecutor | None:
+        while self._ready_parallel and len(self._in_flight) < self._pool_limit:
+            solo_parallel = (
+                pool is None
+                and not self._in_flight
+                and not self._ready_serial
+                and len(self._ready_parallel) < _MIN_PARALLEL_BATCH
+            )
+            if solo_parallel:
+                break
+            node = self._pop_ready(self._ready_parallel)
+            if node is None:
+                break
+            try:
+                prepared = self._prepare(node)
+            except (Failed, Refused) as err:
+                self._record_error(node, err)
+                continue
+            if prepared is None:
+                continue
+            if pool is None:
+                pool = ThreadPoolExecutor(max_workers=self._pool_limit)
+            found, arguments = prepared
+            fp = self._marks[node].fingerprint
+            self._in_flight_fp[fp] = [node]
+            fut = pool.submit(self._ev._invoke, self._ev.steps[node[0]], found, arguments)  # noqa: SLF001
+            self._in_flight[fut] = (node, fp)
+        return pool
+
+    def _run_inline(self, node: tuple[int, int]) -> None:
+        try:
+            prepared = self._prepare(node)
+        except (Failed, Refused) as err:
+            self._record_error(node, err)
+            return
+        if prepared is None:
+            return
+        found, arguments = prepared
+        try:
+            result, elapsed_s = self._ev._invoke(self._ev.steps[node[0]], found, arguments)  # noqa: SLF001
+            entry = self._store_result(node, self._marks[node].fingerprint, result, elapsed_s)
+        except (Failed, Refused) as err:
+            self._record_error(node, err)
+            return
+        self._complete(node, entry)
+
+    def run(self) -> list[tuple[int, str, Any]]:
+        pool: ThreadPoolExecutor | None = None
+        try:
+            while self._ready_parallel or self._ready_serial or self._in_flight:
+                if done_now := [fut for fut in self._in_flight if fut.done()]:
+                    self._harvest(done_now)
+                pool = self._submit_ready_parallel(pool)
+                inline_node = self._pop_ready(self._ready_serial)
+                if inline_node is None and pool is None and not self._in_flight:
+                    inline_node = self._pop_ready(self._ready_parallel)
+                if inline_node is not None:
+                    self._run_inline(inline_node)
+                    continue
+                if self._in_flight:
+                    done, _ = wait(self._in_flight, return_when=FIRST_COMPLETED)
+                    self._harvest(done)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
+        if self._errors:
+            raise self._errors[min(self._errors, key=self._order_rank.__getitem__)]
+        return self._executed
 
 
 def check_outputs(

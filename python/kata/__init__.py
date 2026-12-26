@@ -150,6 +150,8 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "apply",
     "apply_steps",
     "revise",
+    "replace",
+    "insert",
     "remove",
     "move",
     "at",
@@ -250,6 +252,7 @@ def _core_type_api() -> tuple[tuple[str, Any, bool], ...]:
         ("kata.Library", Library, False),
         ("Library.add", Library.add, True),
         ("Library.get", Library.get, True),
+        ("Library.ids", Library.ids, True),
         ("kata.Geometry", Geometry, False),
         ("Geometry.polygons", Geometry.polygons, False),
         ("Geometry.replace", Geometry.replace, True),
@@ -263,6 +266,8 @@ def _core_type_api() -> tuple[tuple[str, Any, bool], ...]:
         ("kata.At", At, False),
         ("kata.Live", Live, False),
         ("kata.core.recipe.Recipe", Recipe, False),
+        ("Recipe.replace", Recipe.replace, True),
+        ("Recipe.insert", Recipe.insert, True),
         ("kata.core.recipe.Step", Step, False),
     )
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import inspect
+import sys
 import types
 import typing
 from collections.abc import Iterable, Mapping, Sequence
@@ -102,18 +103,82 @@ def _literal_spec(hint: Any) -> tuple[tuple[Any, ...], bool] | None:
     return (tuple(options), allows_none) if options else None
 
 
-def _collect_typeddict_schemas(hint: Any, schemas: dict[str, dict[str, Any]], seen: set[type]) -> None:
+def _type_hint_globals(hint: type, fallback: dict[str, Any] | None) -> dict[str, Any] | None:
+    mod_name = getattr(hint, "__module__", "")
+    if (mod := sys.modules.get(mod_name)) is not None:
+        return vars(mod)
+    if fallback is not None:
+        builtins_ns = fallback.get("__builtins__")
+        importer = builtins_ns.get("__import__") if isinstance(builtins_ns, Mapping) else None
+        loaded = getattr(importer, "loaded", None)
+        if isinstance(loaded, Mapping):
+            for sibling in loaded.values():
+                if isinstance(sibling, types.ModuleType) and sibling.__name__ == mod_name:
+                    return vars(sibling)
+    return fallback
+
+
+def _typeddict_lineage(hint: type) -> list[type]:
+    order: list[type] = []
+    seen: set[type] = set()
+
+    def visit(cur: type) -> None:
+        if cur in seen or not typing.is_typeddict(cur):
+            return
+        seen.add(cur)
+        for base in getattr(cur, "__orig_bases__", ()):
+            origin = typing.get_origin(base) or base
+            if isinstance(origin, type) and typing.is_typeddict(origin):
+                visit(origin)
+        for base in reversed(getattr(cur, "__mro__", ())):
+            if base is not cur and typing.is_typeddict(base):
+                visit(base)
+        order.append(cur)
+
+    visit(hint)
+    return order
+
+
+def _typeddict_hints(hint: type, fallback: dict[str, Any] | None) -> dict[str, Any]:
+    lineage = _typeddict_lineage(hint)
+    if len(lineage) <= 1:
+        return typing.get_type_hints(hint, globalns=_type_hint_globals(hint, fallback))
+    resolved: dict[str, Any] = {}
+    raw_seen: dict[str, Any] = {}
+    for cls in lineage:
+        ann = getattr(cls, "__annotations__", None)
+        if not isinstance(ann, Mapping):
+            continue
+        own = {
+            name: raw
+            for name, raw in ann.items()
+            if name not in raw_seen or (raw_seen[name] is not raw and raw_seen[name] != raw)
+        }
+        if own:
+            holder = types.SimpleNamespace(__annotations__=own)
+            resolved.update(typing.get_type_hints(holder, globalns=_type_hint_globals(cls, fallback)))
+            raw_seen.update(own)
+    return resolved
+
+
+def _collect_typeddict_schemas(
+    hint: Any,
+    schemas: dict[str, dict[str, Any]],
+    seen: set[type],
+    *,
+    globalns: dict[str, Any] | None = None,
+) -> None:
     if hint is None:
         return
     if isinstance(hint, typing.TypeAliasType):
-        _collect_typeddict_schemas(hint.__value__, schemas, seen)
+        _collect_typeddict_schemas(hint.__value__, schemas, seen, globalns=globalns)
         return
     if typing.is_typeddict(hint):
         if hint in seen:
             return
         seen.add(hint)
         required_keys: frozenset[str] = getattr(hint, "__required_keys__", frozenset())
-        field_hints = typing.get_type_hints(hint)
+        field_hints = _typeddict_hints(hint, globalns)
         fields: dict[str, Any] = {}
         for field_name, field_type in field_hints.items():
             entry: dict[str, Any] = {
@@ -124,11 +189,11 @@ def _collect_typeddict_schemas(hint: Any, schemas: dict[str, dict[str, Any]], se
             if lit is not None:
                 entry["options"] = list(lit[0])
             fields[field_name] = entry
-            _collect_typeddict_schemas(field_type, schemas, seen)
+            _collect_typeddict_schemas(field_type, schemas, seen, globalns=globalns)
         schemas[hint.__name__] = fields
         return
     for arg in typing.get_args(hint):
-        _collect_typeddict_schemas(arg, schemas, seen)
+        _collect_typeddict_schemas(arg, schemas, seen, globalns=globalns)
 
 
 def _parameter_specs(
@@ -136,6 +201,7 @@ def _parameter_specs(
     hints: Mapping[str, Any],
     *,
     exclude: Iterable[str] = (),
+    globalns: dict[str, Any] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     excluded = set(exclude)
     params: dict[str, dict[str, Any]] = {}
@@ -151,7 +217,7 @@ def _parameter_specs(
         lit = _literal_spec(hint)
         if lit is not None:
             entry["options"] = list(lit[0])
-        _collect_typeddict_schemas(hint, schemas, seen)
+        _collect_typeddict_schemas(hint, schemas, seen, globalns=globalns)
         params[name] = entry
     return params, dict(sorted(schemas.items()))
 
@@ -266,7 +332,9 @@ class Query:
     @property
     def spec(self) -> dict[str, Any]:
         signature = self.signature
-        params, schemas = _parameter_specs(signature, self._type_hints)
+        params, schemas = _parameter_specs(
+            signature, self._type_hints, globalns=getattr(self.function, "__globals__", None)
+        )
         out: dict[str, Any] = {
             "id": self.id,
             "kind": "query",
@@ -482,7 +550,9 @@ class Algorithm:
         """Everything an agent needs to call it, read from the function itself."""
         signature = self.signature
         inputs = self.inputs
-        params, schemas = _parameter_specs(signature, self._type_hints, exclude=inputs)
+        params, schemas = _parameter_specs(
+            signature, self._type_hints, exclude=inputs, globalns=getattr(self.function, "__globals__", None)
+        )
         for name, read in self.fields.items():
             params[name]["fields"] = dict(read())
         out: dict[str, Any] = {

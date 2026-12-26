@@ -232,3 +232,124 @@ def test_failed_sibling_exec_restores_private_module(
         with pytest.raises(RuntimeError, match="failed helper"):
             op()
         assert sys.modules[name] is prior
+
+
+def test_published_algorithm_typeddict_schemas_resolve_without_polluting_sys_modules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "helper.py").write_text(
+        "from __future__ import annotations\n"
+        "from collections.abc import Sequence\n"
+        "from typing import Literal, TypedDict\n"
+        "\n"
+        "class HelperSpec(TypedDict, total=False):\n"
+        "    weights: Sequence[float]\n"
+        "    mode: Literal['soft', 'hard']\n"
+    )
+    script = source / "typed_step.py"
+    script.write_text(
+        "from __future__ import annotations\n"
+        "from collections.abc import Sequence\n"
+        "from typing import Literal, TypedDict\n"
+        "from kata import Data\n"
+        "from helper import HelperSpec\n"
+        "\n"
+        "class LocalOpts(TypedDict):\n"
+        "    offsets: Sequence[float]\n"
+        "    kind: Literal['fast', 'accurate']\n"
+        "    nested: HelperSpec\n"
+        "\n"
+        "def run_typed(*, opts: LocalOpts) -> Data:\n"
+        "    return Data(dict(opts))\n"
+    )
+    before_modules = {name for name in sys.modules if name.startswith("kata_asset_")}
+    lib = kata.Library(tmp_path / "lib")
+    monkeypatch.syspath_prepend(str(source))
+    try:
+        ns = runpy.run_path(str(script))
+    finally:
+        sys.modules.pop("helper", None)
+    op = kata.algorithm.publish(
+        lib,
+        ns["run_typed"],
+        id="agent/typed_step",
+        modules=["helper.py"],
+        **toy.ABOUT,
+    )
+    spec_direct = kata.spec(op)
+    spec_lib = kata.spec("agent/typed_step", library=lib)
+    assert spec_direct == spec_lib
+    assert set(spec_direct["schemas"]) == {"HelperSpec", "LocalOpts"}
+    assert spec_direct["schemas"]["LocalOpts"]["kind"]["options"] == ["fast", "accurate"]
+    assert spec_direct["schemas"]["LocalOpts"]["offsets"]["required"] is True
+    assert spec_direct["schemas"]["HelperSpec"]["mode"]["options"] == ["soft", "hard"]
+    assert spec_direct["schemas"]["HelperSpec"]["weights"]["required"] is False
+    assert {name for name in sys.modules if name.startswith("kata_asset_")} == before_modules
+    assert "helper" not in sys.modules
+
+
+def test_published_algorithm_inherited_sibling_typeddict_schemas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "leaf.py").write_text(
+        "from __future__ import annotations\n"
+        "from typing import Literal, TypedDict\n"
+        "\n"
+        "LeafTag = Literal['a', 'b']\n"
+        "\n"
+        "class LeafSpec(TypedDict, total=False):\n"
+        "    tag: LeafTag\n"
+    )
+    (source / "mid.py").write_text(
+        "from __future__ import annotations\n"
+        "from typing import Literal, TypedDict\n"
+        "from leaf import LeafSpec\n"
+        "\n"
+        "MidKind = Literal['x', 'y']\n"
+        "\n"
+        "class MidBase(TypedDict):\n"
+        "    kind: MidKind\n"
+        "    leaf: LeafSpec\n"
+    )
+    script = source / "entry.py"
+    script.write_text(
+        "from __future__ import annotations\n"
+        "from kata import Data\n"
+        "from mid import MidBase\n"
+        "\n"
+        "class DerivedOpts(MidBase):\n"
+        "    scale: float\n"
+        "\n"
+        "def run_inherited(*, opts: DerivedOpts) -> Data:\n"
+        "    return Data(dict(opts))\n"
+    )
+    before_modules = {name for name in sys.modules if name.startswith("kata_asset_")}
+    lib = kata.Library(tmp_path / "lib")
+    monkeypatch.syspath_prepend(str(source))
+    try:
+        ns = runpy.run_path(str(script))
+    finally:
+        sys.modules.pop("mid", None)
+        sys.modules.pop("leaf", None)
+    op = kata.algorithm.publish(
+        lib,
+        ns["run_inherited"],
+        id="agent/inherited_typed",
+        modules=["leaf.py", "mid.py"],
+        **toy.ABOUT,
+    )
+    spec_direct = kata.spec(op)
+    spec_lib = kata.spec("agent/inherited_typed", library=lib)
+    assert spec_direct == spec_lib
+    assert set(spec_direct["schemas"]) == {"DerivedOpts", "LeafSpec"}
+    assert spec_direct["schemas"]["DerivedOpts"]["kind"]["options"] == ["x", "y"]
+    assert spec_direct["schemas"]["DerivedOpts"]["scale"]["required"] is True
+    assert spec_direct["schemas"]["LeafSpec"]["tag"]["options"] == ["a", "b"]
+    assert spec_direct["schemas"]["LeafSpec"]["tag"]["required"] is False
+    assert {name for name in sys.modules if name.startswith("kata_asset_")} == before_modules
+    assert "mid" not in sys.modules
+    assert "leaf" not in sys.modules

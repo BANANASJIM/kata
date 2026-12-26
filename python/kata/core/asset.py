@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import uuid
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -21,7 +22,11 @@ from kata.core.error import Refused
 MARK = "asset"
 REF_KEYS = frozenset({MARK, "version", "sha256"})
 FILES = {"value": "content.npz", "recipe": "content.json", "code": "content.txt", "text": "content.txt"}
+DEFAULT_CACHE_MAX_BYTES = 512 * 1024 * 1024
 _DIGEST_CACHE_SIZE = 4096
+_ASCII_CTRL_MAX = 32
+_ASCII_DEL = 127
+_MIN_ASSET_REL_PARTS = 2
 type _FileSig = tuple[int, int, int, int, int]
 type _DiskSig = tuple[tuple[Path, ...], tuple[_FileSig, ...], _FileSig]
 
@@ -46,6 +51,103 @@ def _recorded(described: Path, _sig: _FileSig) -> tuple[str, str]:
         return str(meta["sha256"]), str(meta["form"])
     except (OSError, ValueError, KeyError, TypeError):
         return "", ""
+
+
+@functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
+def _recorded_kind_form(described: Path, _sig: _FileSig) -> tuple[str, str]:
+    try:
+        meta = json.loads(described.read_text())
+        return str(meta["kind"]), str(meta["form"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "", ""
+
+
+def _is_ascii_digits(text: str) -> bool:
+    return bool(text) and text.isascii() and text.isdigit()
+
+
+def _validate_asset_id(id: str) -> None:
+    if not isinstance(id, str) or not id:
+        message = f"asset id must be a non-empty string, got {id!r}"
+        raise Refused(message)
+    if (
+        id.startswith("/")
+        or id.endswith("/")
+        or "\\" in id
+        or Path(id).is_absolute()
+        or any(ord(ch) < _ASCII_CTRL_MAX or ord(ch) == _ASCII_DEL or ch.isspace() for ch in id)
+    ):
+        message = (
+            f"invalid asset id {id!r}: use a relative '/'-separated path without whitespace, "
+            "backslashes, or control chars"
+        )
+        raise Refused(message)
+    for part in id.split("/"):
+        if not part or part in {".", ".."} or part.startswith(".tmp."):
+            message = f"invalid asset id {id!r}: segment {part!r} is not allowed"
+            raise Refused(message)
+        if _is_ascii_digits(part):
+            message = f"invalid asset id {id!r}: numeric segment {part!r} would collide with version directories"
+            raise Refused(message)
+
+
+def _is_valid_asset_id(id: str) -> bool:
+    try:
+        _validate_asset_id(id)
+    except Refused:
+        return False
+    return True
+
+
+def _asset_bytes(asset: Asset) -> int:
+    if asset.form == "value" and isinstance(asset.content, (value.Geometry, value.Skeleton, value.Image, value.Data)):
+        return max(value.nbytes(asset.content), 1)
+    if asset.form == "text" and isinstance(asset.content, str):
+        return max(len(asset.content.encode("utf-8")), 1)
+    if asset.form == "recipe":
+        return max(len(json.dumps(asset.content, separators=(",", ":"), allow_nan=False).encode("utf-8")), 1)
+    return 1
+
+
+class _AssetCache:
+    """Byte-bounded LRU cache for loaded Library assets."""
+
+    def __init__(self, max_bytes: int | None) -> None:
+        if max_bytes is not None and (isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0):
+            message = "max_cache_bytes must be a positive integer or None"
+            raise ValueError(message)
+        self.max_bytes = max_bytes
+        self._entries: OrderedDict[tuple[str, int], tuple[_DiskSig, Asset, int]] = OrderedDict()
+        self.total_bytes = 0
+
+    def get(self, key: tuple[str, int]) -> tuple[_DiskSig, Asset] | None:
+        found = self._entries.get(key)
+        if found is None:
+            return None
+        self._entries.move_to_end(key)
+        return found[0], found[1]
+
+    def put(self, key: tuple[str, int], sig: _DiskSig, item: Asset) -> None:
+        size = _asset_bytes(item)
+        self.pop(key)
+        if self.max_bytes is not None and size > self.max_bytes:
+            return
+        self._entries[key] = (sig, item, size)
+        self.total_bytes += size
+        while self.max_bytes is not None and self.total_bytes > self.max_bytes and self._entries:
+            _, (_, _, evicted) = self._entries.popitem(last=False)
+            self.total_bytes -= evicted
+
+    def pop(self, key: tuple[str, int]) -> None:
+        removed = self._entries.pop(key, None)
+        if removed is not None:
+            self.total_bytes -= removed[2]
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._entries
 
 
 def _disk_sig(folders: tuple[Path, ...], form: str) -> _DiskSig | None:
@@ -216,16 +318,84 @@ class Library:
     """Assets under the folders the agent names, searched in order. Versions are only ever added, to the first."""
 
     roots: tuple[Path, ...]
-    _cache: dict[tuple[str, int], tuple[_DiskSig, Asset]] = field(init=False, repr=False, compare=False, hash=False)
+    _cache: _AssetCache = field(init=False, repr=False, compare=False, hash=False)
 
-    def __init__(self, root: str | Path, *more: str | Path) -> None:
+    def __init__(
+        self,
+        root: str | Path,
+        *more: str | Path,
+        max_cache_bytes: int | None = DEFAULT_CACHE_MAX_BYTES,
+    ) -> None:
         object.__setattr__(self, "roots", tuple(Path(folder) for folder in (root, *more)))
-        object.__setattr__(self, "_cache", {})
+        object.__setattr__(self, "_cache", _AssetCache(max_cache_bytes))
+
+    @property
+    def max_cache_bytes(self) -> int | None:
+        """Maximum byte footprint retained in the in-memory asset cache, or None when unbounded."""
+        return self._cache.max_bytes
+
+    @property
+    def cache_bytes(self) -> int:
+        """Current byte footprint of assets held in the in-memory asset cache."""
+        return self._cache.total_bytes
+
+    def _scan_latest_versions(self) -> dict[str, int]:
+        found: dict[str, int] = {}
+        for root in self.roots:
+            if not root.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [name for name in dirnames if not name.startswith(".tmp.")]
+                if "asset.json" not in filenames:
+                    continue
+                rel = Path(dirpath).relative_to(root).parts
+                if len(rel) < _MIN_ASSET_REL_PARTS or not _is_ascii_digits(rel[-1]):
+                    continue
+                asset_id = "/".join(rel[:-1])
+                if not _is_valid_asset_id(asset_id):
+                    continue
+                version = int(rel[-1])
+                if version > found.get(asset_id, -1):
+                    found[asset_id] = version
+                dirnames.clear()
+        return found
+
+    def _matches_filter(self, asset_id: str, latest: int, *, kind: str | None, form: str | None) -> bool:
+        latest_name = str(latest)
+        for root in self.roots:
+            meta_path = root / asset_id / latest_name / "asset.json"
+            sig = _file_sig(meta_path)
+            if sig is None:
+                continue
+            rec_kind, rec_form = _recorded_kind_form(meta_path, sig)
+            return (kind is None or rec_kind == kind) and (form is None or rec_form == form)
+        return False
+
+    def ids(self, *, kind: str | None = None, form: str | None = None) -> list[str]:
+        """List sorted asset IDs available across Library folders, optionally filtered by `kind` or `form`."""
+        if kind is not None and not isinstance(kind, str):
+            message = f"kind must be a str or None, got {type(kind).__name__}"
+            raise Refused(message)
+        if form is not None and (not isinstance(form, str) or form not in FILES):
+            message = f"unknown asset form {form!r}; expected one of {sorted(FILES)}"
+            raise Refused(message)
+        found = self._scan_latest_versions()
+        if kind is None and form is None:
+            return sorted(found)
+        return [
+            asset_id
+            for asset_id in sorted(found)
+            if self._matches_filter(asset_id, found[asset_id], kind=kind, form=form)
+        ]
 
     def versions(self, id: str) -> list[int]:
         """The versions of `id` across every folder."""
+        if not _is_valid_asset_id(id):
+            return []
         folders = [root / id for root in self.roots if (root / id).is_dir()]
-        return sorted({int(path.name) for folder in folders for path in folder.iterdir() if path.name.isdigit()})
+        return sorted(
+            {int(path.name) for folder in folders for path in folder.iterdir() if _is_ascii_digits(path.name)}
+        )
 
     def _publish_dir(self, tmp_dir: Path, id_dir: Path, template: Asset) -> tuple[Asset, Path]:
         while True:
@@ -248,19 +418,23 @@ class Library:
 
     def _find_matching_version(self, template: Asset) -> Asset | None:
         for version in reversed(self.versions(template.id)):
-            existing = self.get(template.id, version)
+            try:
+                _, folders = self._resolve_folders(template.id, version)
+                info = self._read_meta(template.id, version, folders)
+            except Refused:
+                continue
             if (
-                existing.kind == template.kind
-                and existing.form == template.form
-                and existing.sha256 == template.sha256
-                and existing.source == template.source
-                and existing.author == template.author
-                and existing.license == template.license
-                and existing.public == template.public
-                and existing.uses == template.uses
-                and existing.extra == template.extra
+                info.kind == template.kind
+                and info.form == template.form
+                and info.sha256 == template.sha256
+                and info.source == template.source
+                and info.author == template.author
+                and info.license == template.license
+                and info.public == template.public
+                and info.uses == template.uses
+                and info.extra == template.extra
             ):
-                return existing
+                return self.get(template.id, version)
         return None
 
     def add(  # noqa: PLR0913
@@ -285,6 +459,7 @@ class Library:
         For `kind="algorithm"`, a `str` supplies the source. Optional `public`, `uses`, and `extra` record provenance
         and dependencies.
         """
+        _validate_asset_id(id)
         if kind == "algorithm" and isinstance(content, str):
             content = code.Code(content)
         form = _form(content)
@@ -325,10 +500,11 @@ class Library:
         if sig is not None:
             cached_content = json.loads(recipe_text) if form == "recipe" else content
             cached = replace(asset, extra=copy.deepcopy(dict(asset.extra)), content=cached_content)
-            self._cache[id, asset.version] = (sig, cached)
+            self._cache.put((id, asset.version), sig, cached)
         return asset
 
     def _resolve_folders(self, id: str, version: int | None) -> tuple[int, tuple[Path, ...]]:
+        _validate_asset_id(id)
         if version is None:
             versions = self.versions(id)
             if not versions:
@@ -343,7 +519,7 @@ class Library:
         )
         if not folders:
             if valid:
-                self._cache.pop((id, version), None)
+                self._cache.pop((id, version))
             versions = self.versions(id)
             message = f"asset {id} version {version} is not in the Library at {self.roots}; it has versions {versions}"
             raise Refused(message)
@@ -425,7 +601,7 @@ class Library:
                 if cached_asset.form == "recipe":
                     return replace(cached_asset, extra=extra_copy, content=copy.deepcopy(cached_asset.content))
                 return replace(cached_asset, extra=extra_copy)
-            self._cache.pop(key, None)
+            self._cache.pop(key)
         loaded = self._load_asset(id, resolved, folders)
         fresh_sig = _disk_sig(folders, loaded.form)
         if fresh_sig is not None:
@@ -434,7 +610,7 @@ class Library:
                 extra=copy.deepcopy(dict(loaded.extra)),
                 content=copy.deepcopy(loaded.content) if loaded.form == "recipe" else loaded.content,
             )
-            self._cache[key] = (fresh_sig, stored)
+            self._cache.put(key, fresh_sig, stored)
         return loaded
 
     def lacking(self, parameter: Any) -> str:
@@ -442,12 +618,17 @@ class Library:
         absent: dict[str, None] = {}
         other: dict[str, None] = {}
         for ref in refs(parameter):
-            files = [root / ref[MARK] / str(ref["version"]) / "asset.json" for root in self.roots]
+            _validate_asset_id(ref[MARK])
+            version = ref["version"]
+            if not isinstance(version, int) or isinstance(version, bool) or version <= 0:
+                message = f"invalid asset version {version!r} for asset {ref[MARK]!r}"
+                raise Refused(message)
+            files = [root / ref[MARK] / str(version) / "asset.json" for root in self.roots]
             recorded = [_recorded(file, sig) for file in files if (sig := _file_sig(file))]
             if {sha for sha, _ in recorded} != {ref["sha256"]}:
-                (other if recorded else absent)[f"asset {ref[MARK]} version {ref['version']}"] = None
+                (other if recorded else absent)[f"asset {ref[MARK]} version {version}"] = None
             elif recorded[0][1] == "value":
-                self.inspect_value(ref[MARK], ref["version"])
+                self.inspect_value(ref[MARK], version)
         told = []
         if absent:
             told.append(f"the Library lacks {', '.join(absent)}; add a folder that holds it to the Library")
