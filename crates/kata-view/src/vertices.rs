@@ -2,7 +2,7 @@
 use glam::Vec3;
 use kata_model::{Attribute, Column, Level, Mesh, smooth_normals};
 
-use crate::scene::Shown;
+use crate::scene::{Checker, Shown};
 
 fn row<const N: usize>(column: Option<&Attribute>, i: usize) -> Option<[f32; N]> {
     let column = column.filter(|a| a.width == N)?;
@@ -28,6 +28,7 @@ struct Columns<'a> {
     flow: Option<&'a Attribute>,
     tangent: Option<&'a Attribute>,
     color: Option<&'a Attribute>,
+    checker: Option<Checker<'a>>,
     /// Hull directions of a mesh without `outline_normal`.
     smooth: Option<Column<[f32; 3]>>,
 }
@@ -47,6 +48,7 @@ impl<'a> Columns<'a> {
             flow: mesh.vertex_column("flow"),
             tangent: mesh.vertex_column("tangent"),
             color: mesh.vertex_column("color"),
+            checker: part.checker,
             smooth: (extrude && outline_normal.is_none()).then(|| smooth_normals(part.points, &mesh.indices)),
         }
     }
@@ -66,8 +68,8 @@ impl<'a> Columns<'a> {
         let [tx, ty, tz, tw] = opaque(self.tangent, idx).unwrap_or_default();
         let [u1, v1] = row(self.uv1, idx).unwrap_or([u0, v0]);
         let base_color = opaque(self.color, idx).unwrap_or([1.0; 4]);
-        let [cr, cg, cb, ca] =
-            color_override.map_or(base_color, |rgba| [rgba[0], rgba[1], rgba[2], rgba[3] * base_color[3]]);
+        let rgba = color_override.map_or(base_color, |rgba| [rgba[0], rgba[1], rgba[2], rgba[3] * base_color[3]]);
+        let [cr, cg, cb, ca] = self.checker.map_or(rgba, |checker| checker.color(idx, rgba[3]));
         [
             x, y, z, nx, ny, nz, u0, v0, ax, ay, az, dx, dy, dz, width, bias, fu, fv, tx, ty, tz, tw, u1, v1, cr, cg,
             cb, ca,
@@ -187,6 +189,7 @@ pub fn append_ribbon(out: &mut Vec<Vertex>, indices: &mut Vec<u32>, part: &Shown
         let p_u = part.points[u];
         let p_v = part.points[v];
         let make = |p: [f32; 3], t: [f32; 3], uv: [f32; 2], art: [f32; 3], signed_hw: f32, c: [f32; 4]| -> Vertex {
+            let c = part.checker.map_or(c, |_| [0., 0., 0., c[3]]);
             [
                 p[0], p[1], p[2], t[0], t[1], t[2], uv[0], uv[1], art[0], art[1], art[2], 0.0, 0.0, 0.0, signed_hw,
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, uv[0], uv[1], c[0], c[1], c[2], c[3],

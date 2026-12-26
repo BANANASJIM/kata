@@ -721,9 +721,10 @@ def test_what_is_left_out_does_not_make_a_piece_smaller(drawn: list[_Drawn]) -> 
 
 
 def test_names_say_how_many_had_no_room(drawn: list[_Drawn]) -> None:
-    far = kata.orbit_camera([0, 0, 0], azimuth_deg=0, height_m=2)
+    # Keep all three pieces above the visible pixel threshold but too close to label together.
+    far = kata.orbit_camera([0, 0, 0], azimuth_deg=0, height_m=1.2)
     picture = kata.render({"hair": _locks()}, far, look={**CLAY, "names": "hair"}, size=(240, 240))
-    written = [text for text, _, _ in drawn[0].texts("cage0") if ":" not in text]
+    written = [text for text, _, _ in drawn[0].texts("cage0") if text in {"a.L", "m", "a.R"}]
     without = 3 - len(written)
     assert without > 0
     assert picture.report.value["defaults"][-1].endswith(f"{without} without room, zoom in or leave some out with only")
@@ -764,3 +765,53 @@ def test_the_names_of_curves_show_too(drawn: list[_Drawn]) -> None:
     kata.render({"lines": curves}, FRONT, look={**CLAY, "names": "lines"}, size=(240, 240))
     places = {text: x for text, x, _ in drawn[0].texts("cage0") if ":" not in text}
     assert places["left"] < 120 < places["right"]
+
+
+def _named_rect(name: str, x: int, y: int, width: int, height: int) -> kata.Geometry:
+    points = [[col, row, 0] for col, row in ((x, y), (x + width, y), (x + width, y + height), (x, y + height))]
+    return kata.Geometry.polygons(np.array(points) / 512, [0, 1, 2, 3], 4).replace(face={f"region/{name}": [True]})
+
+
+def test_names_rank_across_slots_and_retry_inside_each_visible_region(drawn: list[_Drawn]) -> None:
+    parts = {"first": _named_rect("narrow", -20, -60, 8, 120), "second": _named_rect("widest", -10, -80, 24, 160)}
+    camera = kata.orbit_camera([0, 0, 0], azimuth_deg=0, height_m=1)
+    picture = kata.render(parts, camera, look={"names": "*"}, size=(512, 512))
+    for index, (slot, name) in enumerate(zip(parts, ("narrow", "widest"), strict=True)):
+        [(left, base)] = [(x, y) for text, x, y in drawn[0].texts(f"cage{index}") if text == name]
+        x, y = int(left + 3.6 * len(name)), int(base - 4)
+        assert picture.images["id"].pixels[y, x, 0] == list(picture.shown).index(slot)
+        if slot == "second":
+            assert abs(y - 256) <= 1
+        else:
+            assert abs(y - 256) > 15
+
+
+def test_names_filter_slivers_and_wrap_long_captions(drawn: list[_Drawn]) -> None:
+    slot = "layer/" + "repeated." * 10
+    parts = {
+        slot: _named_rect("panel", -180, -100, 120, 200),
+        "edge": _named_rect("one", 60, 0, 1, 5),
+        "limit": _named_rect("two", 100, 0, 4, 6),
+    }
+    camera = kata.orbit_camera([0, 0, 0], azimuth_deg=0, height_m=1)
+    picture = kata.render(parts, camera, look={"names": "*"}, size=(512, 512))
+    assert "one" not in [text for text, _, _ in drawn[0].texts("cage1")]
+    assert "two" in [text for text, _, _ in drawn[0].texts("cage2")]
+    lines = [(text, x) for text, x, _ in drawn[0].texts("cage0") if text != "panel"]
+    assert len(lines) >= 2
+    assert all(x + len(text) * 7.23 <= 512 for text, x in lines)
+    assert "".join(text for text, _ in lines).startswith(slot)
+    assert f"{slot}: 1 of 1 names here" in picture.report.value["defaults"]
+    strip = native.decode_image(picture.png)[512:, :, :3]
+    assert (strip[:, -2:] == 255).all()
+
+
+def test_name_anchor_avoids_an_occluded_centroid(drawn: list[_Drawn]) -> None:
+    back = _named_rect("ring", -120, -120, 240, 240)
+    parts = {"panel": back, "front": _panel(0.12, 0.01)}
+    camera = kata.orbit_camera([0, 0, 0], azimuth_deg=0, height_m=1)
+    picture = kata.render(parts, camera, look={"names": "panel"}, size=(512, 512))
+    [(left, base)] = [(x, y) for text, x, y in drawn[0].texts("cage0") if text == "ring"]
+    hit = picture.pick(int(left + 3.6 * len("ring")), int(base - 4))
+    assert hit is not None
+    assert hit["slot"] == "panel"

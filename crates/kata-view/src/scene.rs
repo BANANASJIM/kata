@@ -25,11 +25,39 @@ pub struct Scene<'a> {
     pub hidden: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
+pub struct Checker<'a> {
+    uv: Option<&'a [[f32; 2]]>,
+}
+
+impl<'a> Checker<'a> {
+    pub fn new(mesh: &'a Mesh, set: &str) -> Result<Self, Error> {
+        let uv = if set == "uv" {
+            mesh.uvs.as_deref()
+        } else if let Some(column) = mesh.column(Level::Corner, set) {
+            let Some(values) = column.as_floats().filter(|_| column.width == 2) else {
+                return Err(Error::Geometry(format!("uv_set {set:?} needs two floats per corner")));
+            };
+            Some(values.as_chunks::<2>().0)
+        } else {
+            None
+        };
+        Ok(Self { uv })
+    }
+
+    // Carry the coordinates separately from the two UV sets used for material opacity.
+    pub fn color(self, index: usize, alpha: f32) -> [f32; 4] {
+        self.uv
+            .map_or([0., 0., 0., alpha], |uv| [uv[index][0], uv[index][1], 1., alpha])
+    }
+}
+
 #[derive(Clone)]
 pub struct Shown<'a> {
     pub material: Option<&'a str>,
     pub triangles: Vec<usize>,
     pub original: usize,
+    pub checker: Option<Checker<'a>>,
     slots: &'a [String],
     assignments: &'a [usize],
     pub name: &'a str,
@@ -121,6 +149,7 @@ impl<'a> Scene<'a> {
                 slots: part.slots,
                 assignments: part.assignments,
                 original,
+                checker: None,
                 triangles: vec![],
                 material: None,
                 name: part.name,

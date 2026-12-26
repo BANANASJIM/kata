@@ -1,7 +1,7 @@
 //! Value-based rendering kernel: plain mesh arrays, materials, images, camera and look straight to `kata-view`.
 use std::collections::BTreeMap;
 
-use kata_model::{Attribute, ColorSpace, Column, Mesh};
+use kata_model::{Attribute, ColorSpace, Column, Level, Mesh};
 use kata_view::{
     Backend, CullFace, Error as ViewError, Frames, LightingChoice, Normals, Options, OutlineScale, Output, PartInput,
     Present, Recipe, SceneInput, ShadingChoice, Shadows, TextureData, png_rgba,
@@ -23,6 +23,8 @@ struct Look {
     hide: Vec<String>,
     cull: Option<CullFace>,
     shader: Option<ShadingChoice>,
+    uv_set: Option<String>,
+    checker_tiles: Option<f32>,
     normals: Option<Normals>,
     lighting: Option<LightingChoice>,
     outline: Option<OutlineScale>,
@@ -38,6 +40,10 @@ struct Look {
 #[derive(Serialize)]
 struct EffectiveLook<'a> {
     shader: &'a ShadingChoice,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uv_set: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checker_tiles: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     normals: Option<Normals>,
     lighting: &'a LightingChoice,
@@ -116,6 +122,7 @@ fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<ExtractedPart>
         let attrs = attrs
             .cast::<PyDict>()
             .map_err(|_| input(format!("meshes[{name:?}]['attributes'] must be a dict")))?;
+        let corners = opt("corner_attributes")?;
         for (attr_name, attr_val) in attrs.iter() {
             let key: String = attr_name.extract()?;
             let attr_label = format!("meshes[{name:?}]['attributes'][{key:?}]");
@@ -129,7 +136,13 @@ fn extract_mesh(name: &str, value: &Bound<'_, PyAny>) -> PyResult<ExtractedPart>
                 }
             };
             let values = array::<f32>(&given, &attr_label, "float32", &shape[1..])?;
-            mesh.attributes.insert(key, Attribute::floats(width, values));
+            let mut attribute = Attribute::floats(width, values);
+            if let Some(names) = &corners
+                && names.contains(&attr_name)?
+            {
+                attribute.level = Level::Corner;
+            }
+            mesh.attributes.insert(key, attribute);
         }
     }
     mesh.validate()
@@ -290,6 +303,8 @@ fn pack_output<'py>(
         .unwrap_or_else(|| LightingChoice::Named(options.shading.lighting.clone()));
     let effective_look = EffectiveLook {
         shader: &shader,
+        uv_set: recipe.uv_set.as_deref(),
+        checker_tiles: recipe.checker_tiles,
         normals: recipe.normals,
         lighting: &lighting,
         msaa: recipe.msaa,
@@ -372,6 +387,8 @@ pub(super) fn kernel_render<'py>(
         only: look.only,
         cull: look.cull,
         shading: look.shader,
+        uv_set: look.uv_set,
+        checker_tiles: look.checker_tiles,
         normals: look.normals,
         lighting: look.lighting,
         outline: look.outline,

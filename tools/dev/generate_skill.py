@@ -201,6 +201,12 @@ def render_skill() -> str:
             "`kata.export_glb` / `kata.export_vrm` |"
         ),
         (
+            "| Inspect UV orientation and polygon flow | "
+            "`kata.render(values, look={'shader': 'uv_checker', 'wireframe': True, 'poles': True})` "
+            "shows +U in orange and +V in green. Set `uv_set` and `checker_tiles` to inspect another column or scale. "
+            "Use `names` with `only` or `hide` to identify visible regions. |"
+        ),
+        (
             "| Find the cage points of a row | "
             "`kata.render(values, camera, look={'cage': slot})` draws each with its ID -> "
             "`topology.trace_loop(cage, [116, 117])` |"

@@ -236,22 +236,19 @@ fn turned_inward(scene: &Scene) -> impl Iterator<Item = String> {
 }
 
 fn render_core(
-    scenes: (&Scene, &Scene),
-    prepared: material::Prepared,
-    images: &BTreeMap<String, TextureData>,
+    scene: &Scene,
+    input: &SceneInput,
+    program: &Program,
     given: &Camera,
     recipe: &Recipe,
     options: &Options,
     frames: &Frames,
 ) -> Result<Output, Error> {
-    let (scene, visible) = scenes;
+    let visible = &scene.batches()?;
+    let prepared = material::prepare(input, visible, options.shading.base)?;
     let size = options.size;
     let camera = given.fill(size);
     let lit = light::resolve(recipe, options, frames, &camera)?;
-    let program = &recipe
-        .shading
-        .as_ref()
-        .map_or_else(|| Program::builtin(&options.shading.program), Program::choose)?;
     let normals = recipe.normals.unwrap_or(program.manifest.normals);
     let shaped = (normals == Normals::Shape).then(|| scene.shape_normals(options.shading.hard_edge_deg));
     let mut warnings = inside_out(scene, shaped.iter().flatten());
@@ -271,7 +268,7 @@ fn render_core(
     };
 
     let materials = &prepared.materials;
-    let mut drawn = gpu::draw(materials, images, visible, &view, options)?;
+    let mut drawn = gpu::draw(materials, input.images, visible, &view, options)?;
     visible.remap(&mut drawn.id);
     if camera.mirrored() {
         drawn.mirror(size);
@@ -359,7 +356,13 @@ pub fn render_values(
         return Err(Error::Size(options.size));
     }
     check_display(recipe)?;
-    let scene = Scene::from_parts(&input.parts, recipe)?;
+    let mut scene = Scene::from_parts(&input.parts, recipe)?;
+    let (program, uv_set) = recipe.program(options)?;
+    if let Some(set) = uv_set {
+        for part in &mut scene.shown {
+            part.checker = Some(scene::Checker::new(part.mesh, set)?);
+        }
+    }
     let points: Vec<[f32; 3]> = if camera.is_object() {
         Vec::new()
     } else {
@@ -381,17 +384,7 @@ pub fn render_values(
         pts
     };
     let given = Camera::from_value(camera, &points, options.size)?;
-    let batches = scene.batches()?;
-    let prepared = material::prepare(input, &batches, options.shading.base)?;
-    render_core(
-        (&scene, &batches),
-        prepared,
-        input.images,
-        &given,
-        recipe,
-        options,
-        frames,
-    )
+    render_core(&scene, input, &program, &given, recipe, options, frames)
 }
 
 impl Output {
