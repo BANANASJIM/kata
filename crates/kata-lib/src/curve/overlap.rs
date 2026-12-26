@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::bvh::{Aabb, AabbBvh};
+use crate::distance::closest_segments;
 use crate::signed_surface::SignedSurface;
 
 use super::rmf::{RmfFrame, compute_vertex_rmf, transport_graph_normals, transport_normal_across_tangent};
@@ -155,47 +156,6 @@ fn validate_spec(spec: &ResolveOverlapSpec) -> Result<RadiusMode, String> {
         return Err(format!("transport must be 'rmf' or 'none', got {:?}", spec.transport));
     }
     Ok(mode)
-}
-
-/// Closest parameters `(s, t)` on segments `(p0, p1)` and `(q0, q1)` (Ericson, Real-Time Collision Detection 5.1.9).
-#[allow(clippy::similar_names)]
-fn closest_segment_params(p0: DVec3, p1: DVec3, q0: DVec3, q1: DVec3) -> (f64, f64) {
-    let dir_a = p1 - p0;
-    let dir_b = q1 - q0;
-    let offset = p0 - q0;
-    let len_a_sq = dir_a.length_squared();
-    let len_b_sq = dir_b.length_squared();
-    let dot_b_off = dir_b.dot(offset);
-
-    if len_a_sq <= MIN_LEN_SQ && len_b_sq <= MIN_LEN_SQ {
-        return (0.0, 0.0);
-    }
-    if len_a_sq <= MIN_LEN_SQ {
-        return (0.0, (dot_b_off / len_b_sq).clamp(0.0, 1.0));
-    }
-    let dot_a_off = dir_a.dot(offset);
-    if len_b_sq <= MIN_LEN_SQ {
-        return ((-dot_a_off / len_a_sq).clamp(0.0, 1.0), 0.0);
-    }
-
-    let dot_ab = dir_a.dot(dir_b);
-    let denom = dot_ab.mul_add(-dot_ab, len_a_sq * len_b_sq);
-    let mut param_a = if denom > MIN_LEN_SQ {
-        dot_a_off.mul_add(-len_b_sq, dot_ab * dot_b_off) / denom
-    } else {
-        0.0
-    };
-    param_a = param_a.clamp(0.0, 1.0);
-
-    let mut param_b = dot_ab.mul_add(param_a, dot_b_off) / len_b_sq;
-    if param_b < 0.0 {
-        param_b = 0.0;
-        param_a = (-dot_a_off / len_a_sq).clamp(0.0, 1.0);
-    } else if param_b > 1.0 {
-        param_b = 1.0;
-        param_a = ((dot_ab - dot_a_off) / len_a_sq).clamp(0.0, 1.0);
-    }
-    (param_a, param_b)
 }
 
 /// Computes tree metadata: per-vertex root id, parent vertex, and depth from root.
@@ -634,7 +594,7 @@ impl SolverContext<'_> {
         }
         let (p0, p1) = (positions[ua], positions[va]);
         let (q0, q1) = (positions[ub], positions[vb]);
-        let (s, t) = closest_segment_params(p0, p1, q0, q1);
+        let (s, t, _) = closest_segments(p0, p1, q0, q1);
 
         let mob_a = (self.mobility[va] - self.mobility[ua]).mul_add(s, self.mobility[ua]);
         let mob_b = (self.mobility[vb] - self.mobility[ub]).mul_add(t, self.mobility[ub]);
@@ -863,7 +823,7 @@ impl SolverContext<'_> {
                 }
                 let (p0, p1) = (positions[ua], positions[va]);
                 let (q0, q1) = (positions[ub], positions[vb]);
-                let (s, t) = closest_segment_params(p0, p1, q0, q1);
+                let (s, t, _) = closest_segments(p0, p1, q0, q1);
                 let ca = p0.lerp(p1, s);
                 let cb = q0.lerp(q1, t);
                 let ta = (p1 - p0).try_normalize().unwrap_or(DVec3::NEG_Y);

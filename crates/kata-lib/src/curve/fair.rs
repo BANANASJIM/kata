@@ -690,22 +690,23 @@ fn solve_segment(
     })
 }
 
-/// Restores total arc length of an interior free run bracketed by pinned endpoints `a` and `b`
+/// Restores total arc length of an interior free run between pinned endpoints
 /// via global affine transverse scaling so C2 smoothness is preserved without local buckling.
-fn restore_bracketed_run(positions: &mut [DVec3], faired: &[DVec3], a: usize, b: usize, rest_lens: &[f64]) {
-    let target_len: f64 = rest_lens[a..b].iter().sum();
-    let pa = faired[a];
-    let pb = faired[b];
+pub(super) fn restore_bracketed_run(positions: &mut [DVec3], rest_lens: &[f64], relative_tolerance: f64) {
+    let last = positions.len() - 1;
+    let target_len: f64 = rest_lens.iter().sum();
+    let pa = positions[0];
+    let pb = positions[last];
     let chord = pb - pa;
     let chord_len = chord.length();
     if target_len <= chord_len + MIN_LEN {
         return;
     }
     let chord_dir = chord.try_normalize().unwrap_or(DVec3::NEG_Y);
-    let mut base_proj = Vec::with_capacity(b - a + 1);
-    let mut transverse = Vec::with_capacity(b - a + 1);
+    let mut base_proj = Vec::with_capacity(positions.len());
+    let mut transverse = Vec::with_capacity(positions.len());
     let mut max_trans = 0.0_f64;
-    for p in &faired[a..=b] {
+    for p in positions.iter() {
         let rel = *p - pa;
         let along = chord_dir * rel.dot(chord_dir);
         let perp = rel - along;
@@ -719,7 +720,7 @@ fn restore_bracketed_run(positions: &mut [DVec3], faired: &[DVec3], a: usize, b:
     }
     let eval_len = |scale: f64| -> f64 {
         let mut total = 0.0;
-        for k in 0..(b - a) {
+        for k in 0..last {
             let p0 = base_proj[k] + transverse[k] * scale;
             let p1 = base_proj[k + 1] + transverse[k + 1] * scale;
             total += p0.distance(p1);
@@ -727,7 +728,7 @@ fn restore_bracketed_run(positions: &mut [DVec3], faired: &[DVec3], a: usize, b:
         total
     };
     let cur_len = eval_len(1.0);
-    if (cur_len - target_len).abs() <= 1e-6 * target_len {
+    if (cur_len - target_len).abs() <= relative_tolerance * target_len {
         return;
     }
     let (mut lo, mut hi) = if cur_len < target_len {
@@ -738,15 +739,15 @@ fn restore_bracketed_run(positions: &mut [DVec3], faired: &[DVec3], a: usize, b:
             hi_s *= 2.0;
         }
         if eval_len(hi_s) <= target_len {
-            for k in 1..(b - a) {
-                positions[a + k] = base_proj[k] + transverse[k] * hi_s;
+            for k in 1..last {
+                positions[k] = base_proj[k] + transverse[k] * hi_s;
             }
             return;
         }
         (lo_s, hi_s)
     } else {
         if eval_len(0.0) >= target_len {
-            positions[(a + 1)..b].copy_from_slice(&base_proj[1..(b - a)]);
+            positions[1..last].copy_from_slice(&base_proj[1..last]);
             return;
         }
         (0.0_f64, 1.0_f64)
@@ -760,8 +761,8 @@ fn restore_bracketed_run(positions: &mut [DVec3], faired: &[DVec3], a: usize, b:
         }
     }
     let scale = f64::midpoint(lo, hi);
-    for k in 1..(b - a) {
-        positions[a + k] = base_proj[k] + transverse[k] * scale;
+    for k in 1..last {
+        positions[k] = base_proj[k] + transverse[k] * scale;
     }
 }
 
@@ -818,7 +819,7 @@ fn restore_segment_lengths(positions: &mut [DVec3], pinned: &[bool], rest_lens: 
 
     for span in pinned_indices.windows(2) {
         if span[1] > span[0] + 1 {
-            restore_bracketed_run(positions, &faired, span[0], span[1], rest_lens);
+            restore_bracketed_run(&mut positions[span[0]..=span[1]], &rest_lens[span[0]..span[1]], 1e-6);
         }
     }
 }

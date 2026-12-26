@@ -10,7 +10,7 @@ use crate::report::CoverReport;
 
 /// Height above a lock of the cover from which the middle of a strand shows, and from which an edge does.
 const SHOWS_M: [f64; 2] = [1e-3, 2e-3];
-/// Shortest stretch over which it does.
+/// Shortest stretch over which it does, unless the line crosses the cover.
 const SHOWS_LONG_M: [f64; 2] = [5e-3, 1e-2];
 /// Farthest that a lock of the cover belongs to the strand below or above it.
 const REACH_M: f64 = 0.03;
@@ -98,7 +98,7 @@ impl<'a> Cover<'a> {
         }
         let shown = found
             .into_values()
-            .filter(|(_, length)| *length >= SHOWS_LONG_M[usize::from(edge)]);
+            .filter(|(_, length)| under || *length >= SHOWS_LONG_M[usize::from(edge)]);
         Ok((shown.map(|(held, _)| held).collect(), under))
     }
 }
@@ -124,14 +124,14 @@ pub fn check<'a>(
     let mut found = Vec::new();
     for (&strand, line) in lines.middles {
         let (mut outside, mut under) = cover.hold(line, false)?;
-        if outside.is_empty() {
-            for line in lines.edges.iter().filter_map(|edge| edge.get(&strand)) {
-                let (edge, below) = cover.hold(line, true)?;
-                under |= below;
-                if edge.iter().map(|at| at.height).fold(0.0, f64::max)
-                    > outside.iter().map(|at: &Outside<'_>| at.height).fold(0.0, f64::max)
-                {
-                    outside = edge;
+        for rim in lines.edges.iter().filter_map(|edge| edge.get(&strand)) {
+            let (shown, below) = cover.hold(rim, true)?;
+            under |= below;
+            for edge in shown {
+                match outside.iter_mut().find(|spot| spot.lock == edge.lock) {
+                    Some(spot) if spot.edge && spot.height < edge.height => *spot = edge,
+                    Some(_) => (),
+                    None => outside.push(edge),
                 }
             }
         }

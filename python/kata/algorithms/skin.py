@@ -15,12 +15,14 @@ from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels import skin as skin_kernel
+from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
 from kata.kernels.cage import split_components
 from kata.kernels.mesh import extract as mesh_extract
 from kata.kernels.mesh import topology as mesh_topology
 
 _INFLUENCES = 4
+_DROP_WARNING = 0.10
 _FEW = 8
 _WHOLE_EPS = 1e-3
 _AHEAD = 1e3
@@ -340,13 +342,41 @@ def _validate_bind_scalars(
     return float(falloff_m), float(root_blend_m), int(smooth_iters), int(max_influences)
 
 
+def _isolated_groups(
+    table: Mapping[str, Mapping[str, Any]],
+    moved: NDArray[np.int32],
+    groups: list[int],
+    isolate_by: str,
+    masks: Mapping[Any, NDArray[np.bool_]],
+) -> tuple[NDArray[np.int32], list[list[int]]]:
+    key = f"{isolate_by}s"
+    if any(key not in row for row in table.values()):
+        message = f"isolate_by={isolate_by!r} needs a rig.cluster_chains table with {key}"
+        raise ValueError(message)
+    isolated = np.full_like(moved, -1)
+    of_chain: list[list[int]] = [[] for _ in groups]
+    number = 0
+    for label, mask in sorted(masks.items(), key=lambda pair: -int(pair[1].sum())):
+        for group in np.unique(moved[mask & (moved >= 0)]):
+            owners = [i for i, row in enumerate(table.values()) if groups[i] == group and label in row[key]]
+            if owners:
+                isolated[mask & (moved == group)] = number
+                for i in owners:
+                    of_chain[i].append(number)
+                number += 1
+    if not number:
+        message = f"isolate_by={isolate_by!r} found no matching {key} on the geometry and chains"
+        raise ValueError(message)
+    return isolated, of_chain
+
+
 def _chain_groups(
-    geometry: Geometry, table: Mapping[str, Mapping[str, Any]]
-) -> tuple[NDArray[np.int32], NDArray[np.int32], list[str]]:
+    geometry: Geometry, table: Mapping[str, Mapping[str, Any]], isolate_by: Literal["region", "structure"] | None
+) -> tuple[NDArray[np.int32], list[list[int]], list[str]]:
     """Which strands' chains move each point, the same number for each chain, and the strands that none does."""
     faces = "point" in geometry.corner and len(geometry.face.get("size", ())) > 0
     elements = geometry.face if faces else geometry.edge
-    here = [name for name in selection.region_names(elements) if name not in strand_kernel.SIDES]
+    here = [name for name in selection.authored_regions(geometry, elements) if name not in strand_kernel.SIDES]
     points = len(geometry.point["position"])
 
     def on(strands: Sequence[str]) -> NDArray[np.bool_]:
@@ -375,7 +405,15 @@ def _chain_groups(
         )
         message = f"the chains move {entries}, and this geometry has the strands {here}; {fix}"
         raise ValueError(message)
-    of_chain = np.array([entries.index(row.get("strands")) for row in table.values()], dtype=np.int32)
+    groups = [entries.index(row.get("strands")) for row in table.values()]
+    of_chain = [[group] for group in groups]
+    if isolate_by is not None:
+        masks: Mapping[Any, NDArray[np.bool_]] = (
+            strand_kernel.structure_masks(geometry.point, geometry.corner, geometry.face, geometry.edge)
+            if isolate_by == "structure"
+            else {name: on([name]) for name in here}
+        )
+        moved, of_chain = _isolated_groups(table, moved, groups, isolate_by, masks)
     return moved, of_chain, [name for name in here if not (moved[on([name])] >= 0).any()]
 
 
@@ -383,7 +421,7 @@ def _strand_lines(geometry: Geometry) -> strand_kernel.Lines | None:
     """The rings of cards, which know how far along their strand each point lies."""
     if "curve_u" not in geometry.point or not len(geometry.face.get("size", ())):
         return None
-    names = [name for name in selection.region_names(geometry.face) if name not in strand_kernel.SIDES]
+    names = [name for name in selection.authored_regions(geometry, geometry.face) if name not in strand_kernel.SIDES]
     return strand_kernel.lines(
         geometry.point["position"],
         geometry.point["curve_u"],
@@ -431,6 +469,7 @@ def bind_chains(  # noqa: PLR0913
     *,
     chains: Data | Mapping[str, Any] | Sequence[Sequence[str]],
     root_joint: str | None = None,
+    isolate_by: Literal["structure", "region"] | None = None,
     falloff_m: float = 0.04,
     root_blend_m: float = 0.03,
     smooth_iters: int = 2,
@@ -439,12 +478,14 @@ def bind_chains(  # noqa: PLR0913
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Bind strands to the chains of joints that move them: hair, ribbons, a skirt, a tail.
+    """Bind strands to chains of joints, optionally isolating weights by region or structure.
 
     `chains` is the table that `rig.cluster_chains` makes. Every strand goes with the chains of its entry and with no
     other, so locks that lie side by side do not pull at each other. Strands the table does not name stay with
     `root_joint`, which is the parent of the chains unless given, and `report["still"]` lists them. Bind each part of
-    the hair with the same table.
+    the hair with the same table. Within an entry, `isolate_by="region"` restricts binding and smoothing to
+    the named members of each chain. `"structure"` uses matching `curve_structure` IDs instead. Points without
+    a match stay with the parent. The report warns when truncation drops more than 10% of a point's weight.
 
     It goes by the distance to a bone. Fingers, toes, elbows and knees take weight from what lies close by and bulge:
     bind those with `bind_lines`, at the lines where they bend.
@@ -485,8 +526,11 @@ def bind_chains(  # noqa: PLR0913
     )
     point_groups = chain_groups = None
     still: list[str] = []
-    if any("strands" in row for row in table.values()):
-        point_groups, chain_groups, still = _chain_groups(geometry, table)
+    if isolate_by not in (None, "region", "structure"):
+        message = f"isolate_by must be 'structure', 'region' or None, got {isolate_by!r}"
+        raise ValueError(message)
+    if isolate_by is not None or any("strands" in row for row in table.values()):
+        point_groups, chain_groups, still = _chain_groups(geometry, table, isolate_by)
 
     existing_joints = None
     existing_weights = None
@@ -519,6 +563,11 @@ def bind_chains(  # noqa: PLR0913
     )
     bound = _with_skin(geometry, skeleton, out_joints, out_weights)
     told = []
+    if (dropped := report["max_dropped_weight"]) > _DROP_WARNING:
+        told.append(
+            f"Keeping {max_inf_val} influences dropped up to {dropped:.1%} of a point's weight. "
+            "Reduce falloff_m, isolate strands or increase max_influences"
+        )
     if made and (stiff := _stiff_strands(made, bound, skeleton, table)):
         told.append(
             f"too few rings to bend with their bones: {', '.join(stiff)}; give their curves more points "
@@ -545,11 +594,45 @@ def _bare(geometry: Geometry) -> Geometry:
     return Geometry(kept, {"point": geometry.corner["point"]}, face, {}, whole)
 
 
-def _depth(strands: Geometry, body: Mapping[str, Geometry], pose: Skeleton) -> dict[str, NDArray[np.float64]]:
-    """How far under the skin of each part each point of the strands is in a pose."""
+@dataclass
+class _Contact:
+    points: NDArray[Any]
+    depth: NDArray[np.float64]
+    triangle: NDArray[Any]
+
+
+def _depth(strands: Geometry, body: Mapping[str, Geometry], pose: Skeleton) -> dict[str, _Contact]:
+    """Where and how far under each part the strands are in this pose."""
     points = _pose_skin(strands, pose).point["position"]
-    deep = {name: -_closest_points(_pose_skin(part, pose), points)["signed_distance"] for name, part in body.items()}
-    return {name: np.fmax(depth, 0.0) for name, depth in deep.items()}
+    contacts = {}
+    for name, part in body.items():
+        hit = _closest_points(_pose_skin(part, pose), points)
+        contacts[name] = _Contact(points, np.fmax(-hit["signed_distance"], 0.0), hit["triangle"])
+    return contacts
+
+
+def _contact_location(
+    part: Geometry, pose: Skeleton, colliders: Mapping[str, Any], contact: _Contact, index: int
+) -> dict[str, Any]:
+    at = contact.points[index]
+    triangle = contact.triangle[index]
+    face = packing.triangle_faces(part)[triangle]
+    regions = [name for name in selection.region_names(part.face) if part.face[selection.REGION_PREFIX + name][face]]
+    tags = part.whole.get("part_tags", ())
+    region = min(
+        regions, key=lambda name: (int(part.face[selection.REGION_PREFIX + name].sum()), name in tags), default=None
+    )
+    worlds = dict(zip(pose.names, native.world_matrices(packing.from_skeleton(pose)), strict=True))
+    gaps = spring_kernel.clearances(worlds, colliders, at)
+    collider = min(gaps, key=lambda name: abs(gaps[name][0]), default=None)
+    joint = None
+    if "skin_joint" in part.point:
+        vertices = packing.triangles(part)[triangle]
+        palette = part.whole.get("joints", pose.names)
+        influences = part.point["skin_joint"][vertices][part.point["skin_weight"][vertices] > 0]
+        candidates = [palette[j] for j in np.unique(influences)]
+        joint = min(candidates, key=lambda name: float(np.linalg.norm(worlds[name][:3, 3] - at)), default=None)
+    return {"at": at.tolist(), "collider": collider, "region": region, "joint": joint}
 
 
 def _trial_poses(table: Mapping[str, Mapping[str, Any]]) -> dict[str, Turns]:
@@ -588,7 +671,7 @@ def strand_trial(  # noqa: PLR0913
     over_s: float = 0.2,
     **body: Geometry,
 ) -> tuple[Data, dict[str, Any]]:
-    """Try the springs in a few poses and tell which strands get into the body, in which pose and how deep.
+    """Try the springs in several poses and locate the deepest penetration of each chain in world space.
 
     Springs keep the joints of a chain out of the colliders. The cards around them are wider, and a body has more shape
     than its colliders, so this measures the cards against the skin. `strands` are bound with `bind_chains`, `chains`
@@ -603,7 +686,9 @@ def strand_trial(  # noqa: PLR0913
     the body stops after moving there in `over_s` seconds, and where the strands come to rest.
 
     Only what gets deeper than it was modelled counts. `report["inside"]` has the worst of each chain, with `depth_m`,
-    the `part`, the `pose` and `when`, and a warning names them. The value has the depth in every pose. As a step it
+    the `part`, the `pose` and `when`. `at` is the posed strand point in world space. The report names the closest
+    `collider` surface, the smallest `region` of the closest body face and the nearest `joint` influencing that
+    triangle, each None when unavailable. The value has the depth in every pose. As a step it
     tells again whenever the hair changes. What helps: a collider for the place, chains nearer to it, a larger
     `hit_radius`, or fewer strands there.
 
@@ -631,28 +716,33 @@ def strand_trial(  # noqa: PLR0913
     for number, row in enumerate(table.values()):
         chain_of[[skin_kernel.joint_index(skeleton.names, joint) for joint in row["joints"]]] = number
     still = [name for name, part in body.items() if "skin_joint" not in part.point]
-    strands, body = _bare(strands), {name: _bare(part) for name, part in body.items()}
+    strands, surfaces = _bare(strands), {name: _bare(part) for name, part in body.items()}
     ready = _prepare_pose_skin(strands, skeleton)[0]
     # The chain that has the most of a point, however much its root joint has.
     of_joint = chain_of[ready.point["skin_joint"]]
     share = np.where(of_joint >= 0, ready.point["skin_weight"], 0)
     moved = np.take_along_axis(of_joint, share.argmax(axis=1)[:, None], axis=1)[:, 0]
-    modelled = _depth(strands, body, skeleton)
+    modelled = _depth(strands, surfaces, skeleton)
 
     depths: dict[str, dict[str, Any]] = {}
     inside: dict[str, dict[str, Any]] = {}
     moments = list(_trial_moments(skeleton, springs, poses or _trial_poses(table), float(over_s)))
     with ThreadPoolExecutor(max_workers=8) as pool:
-        measured = list(pool.map(lambda moment: _depth(strands, body, moment[2]), moments))
-    for (name, when, _), deep_in in zip(moments, measured, strict=True):
-        for part, depth in deep_in.items():
-            sunk = np.where(moved >= 0, depth - modelled[part], 0.0)
+        measured = list(pool.map(lambda moment: _depth(strands, surfaces, moment[2]), moments))
+    locations: dict[str, tuple[Skeleton, _Contact, int]] = {}
+    for (name, when, pose), deep_in in zip(moments, measured, strict=True):
+        for part, contact in deep_in.items():
+            sunk = contact.depth - modelled[part].depth
             for number, chain in enumerate(table):
                 if (deep := float(sunk[moved == number].max(initial=0.0))) <= _INSIDE_M:
                     continue
                 depths.setdefault(name, {}).setdefault(when, {}).setdefault(part, {})[chain] = deep
                 if deep > inside.get(chain, {}).get("depth_m", 0.0):
                     inside[chain] = {"depth_m": deep, "part": part, "pose": name, "when": when}
+                    locations[chain] = (pose, contact, int(np.argmax(np.where(moved == number, sunk, 0.0))))
+    for chain, (pose, contact, index) in locations.items():
+        entry = inside[chain]
+        entry.update(_contact_location(body[entry["part"]], pose, springs.get("colliders", {}), contact, index))
     worst = sorted(inside.items(), key=lambda item: -item[1]["depth_m"])
     lines = [f"{c} {1000 * r['depth_m']:.0f} mm into {r['part']} ({r['pose']}, {r['when']})" for c, r in worst]
     told = [f"strands get into the body: {'; '.join(lines)}"] if lines else []

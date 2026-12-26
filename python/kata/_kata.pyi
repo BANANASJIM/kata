@@ -154,7 +154,12 @@ def kernel_hair_cards(
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_strand_thickness(widths: list[float], shares: list[float]) -> list[float]: ...
 def kernel_hair_canopy(
-    curves: Part, spec: Mapping[str, Any], *, root_seam: Part | None = None
+    curves: Part,
+    spec: Mapping[str, Any],
+    *,
+    root_seam: Part | None = None,
+    body: Part | None = None,
+    cover: Part | None = None,
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_hair_sheet(rails: Part, spec: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_world(s: Skeleton | None) -> list[list[list[float]]]: ...
@@ -210,6 +215,7 @@ def kernel_cluster_chains(
     name: str,
     symmetry_axis: str | None = None,
     start: float = 0.0,
+    structures: Sequence[int] | None = None,
 ) -> tuple[Skeleton, list[dict[str, Any]]]: ...
 def kernel_fit_colliders(
     positions: ArrayLike,
@@ -313,7 +319,7 @@ def kernel_bind_chains(
     existing_joints: ArrayLike | None = None,
     existing_weights: ArrayLike | None = None,
     point_groups: ArrayLike | None = None,
-    chain_groups: ArrayLike | None = None,
+    chain_groups: Sequence[Sequence[int]] | None = None,
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]: ...
 def kernel_flip_caps(positions: ArrayLike, faces: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
 def kernel_boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...

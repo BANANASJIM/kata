@@ -107,7 +107,9 @@ def assemble_combined(
         ctx, derived_face_ids, tag_parts=options.tag_parts, discrete_offsets=discrete_offsets
     )
     edge = mesh_combine.combine_edges(ctx, pt_offsets, weld_res.remap, differing, tag_parts=options.tag_parts)
-    whole = mesh_combine.combine_whole(ctx, face_id_remaps, (unified_joints, unified_mats), options.whole_policies)
+    whole = mesh_combine.combine_whole(
+        ctx, face_id_remaps, (unified_joints, unified_mats), options.whole_policies, tag_parts=options.tag_parts
+    )
 
     seams: list[dict[str, Any]] | None = None
     if options.validate_seams and options.tol is not None:

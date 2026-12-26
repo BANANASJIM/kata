@@ -552,7 +552,8 @@ def test_cluster_chains_symmetric_vrm_spring_bone_validation() -> None:
     assert isinstance(out_skel, Skeleton)
     assert isinstance(table, Data)
     assert list(table.value) == ["ribbon.L.1", "ribbon.L.2", "ribbon.R.1", "ribbon.R.2"]
-    assert sum(len(row["strands"]) for row in report["chains"].values()) == 24
+    assert sum(row["curve_count"] for row in report["chains"].values()) == 24
+    assert all(row["strands"] == ["unnamed"] for row in report["chains"].values())
 
     # Every chain has 5 active joints + 1 terminal leaf joint and passes VRM 1.0 VRMC_springBone validation.
     springs = []

@@ -453,7 +453,7 @@ pub(super) fn kernel_bind_chains<'py>(
     existing_joints: Option<&Bound<'py, PyAny>>,
     existing_weights: Option<&Bound<'py, PyAny>>,
     point_groups: Option<&Bound<'py, PyAny>>,
-    chain_groups: Option<&Bound<'py, PyAny>>,
+    chain_groups: Option<Vec<Vec<i32>>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let pts: Vec<[f32; 3]> = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
     let corners: Vec<u32> = array::<u32>(corner_points, "corner_points", "uint32", &[])?;
@@ -477,10 +477,6 @@ pub(super) fn kernel_bind_chains<'py>(
         .filter(|v| !v.is_none())
         .map(|v| array::<i32>(v, "point_groups", "int32", &[]))
         .transpose()?;
-    let cg: Option<Vec<i32>> = chain_groups
-        .filter(|v| !v.is_none())
-        .map(|v| array::<i32>(v, "chain_groups", "int32", &[]))
-        .transpose()?;
     let skel = skeleton.inner.clone();
     let root_name = root_joint.to_owned();
     let result = py
@@ -500,7 +496,7 @@ pub(super) fn kernel_bind_chains<'py>(
                 mask.as_deref(),
                 existing,
                 pg.as_deref(),
-                cg.as_deref(),
+                chain_groups.as_deref(),
             )
         })
         .map_err(input)?;

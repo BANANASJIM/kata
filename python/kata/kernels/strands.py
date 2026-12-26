@@ -58,6 +58,33 @@ def turned(cut: Sequence[Sequence[float]]) -> list[list[float]]:
     return [[1 - across, along] for across, along in reversed(cut)]
 
 
+def structures(
+    point: Mapping[str, NDArray[Any]],
+    corner: Mapping[str, NDArray[Any]],
+    face: Mapping[str, NDArray[Any]],
+    edge: Mapping[str, NDArray[Any]],
+) -> NDArray[np.int32]:
+    """Structure of each point, with -1 for points outside any structure."""
+    if "curve_structure" in point:
+        return np.asarray(point["curve_structure"], dtype=np.int32)
+    result = np.full(len(point["position"]), -1, dtype=np.int32)
+    if "curve_structure" in face:
+        result[corner["point"]] = np.repeat(face["curve_structure"], face["size"])
+    elif "curve_structure" in edge:
+        result[edge["point"]] = edge["curve_structure"][:, None]
+    return result
+
+
+def structure_masks(
+    point: Mapping[str, NDArray[Any]],
+    corner: Mapping[str, NDArray[Any]],
+    face: Mapping[str, NDArray[Any]],
+    edge: Mapping[str, NDArray[Any]],
+) -> dict[int, NDArray[np.bool_]]:
+    labels = structures(point, corner, face, edge)
+    return {int(label): labels == label for label in np.unique(labels) if label >= 0}
+
+
 class Lines(NamedTuple):
     """Lines through the middles of strands: a point for each ring, and edges that run from root to tip.
 

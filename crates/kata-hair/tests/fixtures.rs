@@ -47,7 +47,8 @@ impl Fixture {
             }
             Sweep::Canopy(spec, seam) => {
                 let spec: CanopySpec = replaced(spec.as_ref(), overrides);
-                let (mesh, report) = canopy(&self.guides, &spec, Some(seam)).expect(self.name);
+                let (mesh, report) =
+                    canopy(&self.guides, &spec, Some(seam), kata_hair::Around::default()).expect(self.name);
                 (mesh, json!(report))
             }
         }

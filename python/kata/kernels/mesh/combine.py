@@ -763,10 +763,11 @@ def _append_part_edges(
     offset, remap = remap_slice
     remapped = remap[raw_pts.astype(np.intp) + offset].tolist()
     tag_set = set(table.part_tags)
+    polygonal = len(tables.face.get("size", ())) > 0
     for row_idx, (u, v) in enumerate(remapped):
         if u == v:
             continue
-        ekey = (u, v) if u < v else (v, u)
+        ekey = (v, u) if polygonal and u > v else (u, v)
         vals = {
             key: _edge_attr_value(tables, key, row_idx, meta, shift=part_shifts.get(key, 0))
             for key, meta in table.attr_meta.items()
@@ -776,7 +777,6 @@ def _append_part_edges(
             vals[tag] = tag == part_tag
         if ekey not in table.edge_index:
             table.edge_index[ekey] = len(table.edge_pairs)
-            # Preserve directed edge orientation (u, v); use undirected ekey only for deduplication lookup.
             table.edge_pairs.append((u, v))
             for key, val in vals.items():
                 table.attr_rows[key].append(val)
@@ -854,11 +854,28 @@ def _same_metadata(left: object, right: object) -> bool:
     return isinstance(left, bool) == isinstance(right, bool) and left == right
 
 
+def _part_tags(ctx: CombineContext, *, tag_parts: bool) -> list[str]:
+    tags = set(ctx.names) if tag_parts else set()
+    authored: set[str] = set()
+    for table in ctx.tables:
+        inherited = set(table.whole.get("part_tags", ()))
+        tags.update(inherited)
+        for columns in (table.face, table.edge):
+            names = {key.removeprefix("region/") for key in columns if key.startswith("region/")}
+            authored.update(names - inherited)
+    if conflicts := tags & authored:
+        message = f"part tags conflict with authored regions {sorted(conflicts)}. Rename the regions or source parts"
+        raise ValueError(message)
+    return sorted(tags)
+
+
 def combine_whole(
     ctx: CombineContext,
     face_id_remaps: Sequence[Mapping[int, int]],
     unified_tables: tuple[list[str] | None, list[str] | None],
     whole_policies: Mapping[str, WholePolicy],
+    *,
+    tag_parts: bool = False,
 ) -> dict[str, Any]:
     """Remap structural fields and keep metadata where the inputs agree."""
     unified_joints, unified_materials = unified_tables
@@ -872,7 +889,9 @@ def combine_whole(
         whole["landmarks"] = landmarks
     if all(not len(t.face.get("size", ())) and t.whole.get("deliver") is False for t in ctx.tables):
         whole["deliver"] = False
-    structural = {"joints", "materials", "landmarks", "deliver"}
+    if part_tags := _part_tags(ctx, tag_parts=tag_parts):
+        whole["part_tags"] = part_tags
+    structural = {"joints", "materials", "landmarks", "deliver", "part_tags"}
     for key in sorted({key for table in ctx.tables for key in table.whole} - structural):
         values = [table.whole[key] for table in ctx.tables if key in table.whole]
         require_all = whole_policies.get(key, "single_or_equal") == "all_equal"

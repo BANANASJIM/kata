@@ -46,6 +46,7 @@ def cluster_chains(  # noqa: PLR0913
     name: str,
     symmetry_axis: str | None,
     start: float,
+    structures: Sequence[int] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     skeleton, chains = _kata.kernel_cluster_chains(
         positions,
@@ -58,6 +59,7 @@ def cluster_chains(  # noqa: PLR0913
         name=name,
         symmetry_axis=symmetry_axis,
         start=start,
+        structures=structures,
     )
     return _rig(skeleton), chains
 
@@ -101,7 +103,7 @@ def bind_chains(  # noqa: PLR0913
     existing_joints: ArrayLike | None = None,
     existing_weights: ArrayLike | None = None,
     point_groups: ArrayLike | None = None,
-    chain_groups: ArrayLike | None = None,
+    chain_groups: Sequence[Sequence[int]] | None = None,
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]:
     return _kata.kernel_bind_chains(
         positions,

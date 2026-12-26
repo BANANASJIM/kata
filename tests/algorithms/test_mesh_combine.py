@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import mesh, shape, source
+from kata.algorithms import hair, mesh, shape, source
 from kata.core import packing
 
 
@@ -464,7 +464,7 @@ def test_combine_preserves_directed_curve_trees_and_attributes() -> None:
         combined, skel, parent="root", chains={"fringe": {"strands": "front"}, "tail": {"strands": "back"}}
     )
     assert {name: row["strands"] for name, row in cl_rep["chains"].items()} == {
-        "fringe": ["front", "front"],
+        "fringe": ["front"],
         "tail": ["back"],
     }
 
@@ -642,3 +642,25 @@ def test_combine_mixed_shading_normals_tangents_outline_ao_and_skin_never_zero_f
 
     for token in ("shading_normal", "outline_normal", "point['ao']", "corner['tangent']", "no skin weights"):
         assert any(token in w for w in report["warnings"]), (token, report["warnings"])
+
+
+def test_opposite_curve_edges_keep_their_own_rows() -> None:
+    line = kata.Geometry.polygons([[0, 0, 0], [0, 1, 0]], []).replace(
+        edge={"point": [[1, 0], [0, 1]], "curve_member": [4, 9]}
+    )
+    combined, _ = mesh.combine(a=line, b=line)
+    assert combined.edge["point"].tolist() == [[1, 0], [0, 1], [3, 2], [2, 3]]
+    assert combined.edge["curve_member"].tolist() == [4, 9, 4, 9]
+
+
+@pytest.mark.parametrize("tag_parts", [True, False])
+@pytest.mark.parametrize("cards", [True, False])
+def test_inherited_tag_cannot_hide_an_authored_region(*, tag_parts: bool, cards: bool) -> None:
+    def part(name: str) -> kata.Geometry:
+        guide = hair.hair_guides(guides={name: {"points": [[0, 1, 0], [0, 0, 0]]}})
+        result: kata.Geometry = hair.hair_cards(guide)[0] if cards else guide
+        return result
+
+    group, _ = mesh.combine(tail_piece=part("tail0"), top=part("cap"))
+    with pytest.raises(ValueError, match="tail_piece"):
+        mesh.combine(first=group, second=part("tail_piece"), tag_parts=tag_parts)

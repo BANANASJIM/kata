@@ -223,6 +223,9 @@ def curve_field_deform(  # noqa: PLR0913
 def curve_helix(  # noqa: PLR0913
     curves: Geometry,
     *,
+    region: str | None = None,
+    ids: Any = None,
+    mirror: bool = False,
     radius_m: float | Sequence[float] = 0.02,
     turns: float = 2.0,
     pitch_m: float | None = None,
@@ -236,9 +239,11 @@ def curve_helix(  # noqa: PLR0913
     handedness: float = 1.0,
     outward_normal: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Apply a local-RMF spiral or drill-curl offset with eccentricity, radius profile, taper, and root pinning.
+    """Curl selected strands into spirals or ringlets with a local rotation-minimizing frame and pinned roots.
 
-    It makes curls and ringlets of straight locks.
+    Select an edge `region` or stable point `ids` to curl only those points. With `mirror=True`, right
+    strands (`.R`, or negative X for unnamed sides) get the reflected curl, including phase and handedness.
+
     `eccentricity=0` produces circular cylindrical or conical spirals; `eccentricity=1` produces planar
     transverse waves. Smoothly ramps from zero at `start_u` so roots stay pinned, clamps radius against
     local spine curvature to avoid foldback, and validates at least 6 edges per turn so undersampled
@@ -252,7 +257,10 @@ def curve_helix(  # noqa: PLR0913
     >>> bool(report["max_offset_m"] > 0.01), out.point["position"][0].tolist()
     (True, [0.0, 1.0, 0.0])
     """
+    selected = _resolve_curve_weights(curves, ids=ids, region=region, weights=None)
     spec: dict[str, Any] = {
+        "selected": None if selected is None else list(map(bool, selected)),
+        "mirror": mirror,
         "radius_m": _to_float_list(radius_m),
         "turns": turns,
         "pitch_m": pitch_m,
@@ -313,7 +321,9 @@ def curve_braid(  # noqa: PLR0913
     A root beyond an open rim stays in place and `report["warnings"]` identifies its `curve_structure` and
     `curve_member`. Projection leaves the core weave and feeder tips in place.
 
-    The spine follows a centripetal Catmull-Rom spline. The weave narrows on tight bends and closes at `end_u`.
+    The spine follows a centripetal Catmull-Rom spline. The weave narrows on tight bends and closes at or
+    just before `end_u`. Automatic sampling reserves space for the weave. A fixed `samples` count must leave
+    at least one interior sample between `start_u` and the last station at or before `end_u`.
     The report's `min_strand_clearance_m` measures the gap between core strands, negative where they overlap.
     Each strand gets a `point["curve_member"]` index. The output keeps `curve_group` and edge regions and
     preserves or assigns `curve_structure` tags. Branched or cyclic spines raise `ValueError`.
@@ -351,9 +361,12 @@ def curve_braid(  # noqa: PLR0913
 def curve_gather(  # noqa: PLR0913
     curves: Geometry,
     *,
+    region: str | None = None,
+    ids: Any = None,
+    mirror: bool = False,
     center: Sequence[float],
     axis: Sequence[float] | None = None,
-    mode: Literal["u", "world_plane"] = "u",
+    cinch_mode: Literal["u_norm", "plane"] = "u_norm",
     radius_m: float = 0.015,
     gather_u: float = 0.35,
     width_before: float = 0.25,
@@ -364,14 +377,18 @@ def curve_gather(  # noqa: PLR0913
     flare: float = 0.0,
     min_clearance_m: float = 0.0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Gather a bundle of directed curves smoothly toward a cinch point or ring with asymmetric waist falloff.
+    """Gather selected curves into a ponytail or tied bundle at a fraction of each length or a shared plane.
 
-    For a ponytail, a bun or a tied sash.
-    Supports `mode="u"` (where `width_before` and `width_after` are in normalized arc-parameter `u` units
-    around `gather_u`) and `mode="world_plane"` (where `width_before` and `width_after` are in meters `m`
+    Select an edge `region` or stable point `ids` to move only those points. With `mirror=True`, right
+    strands (`.R`, or negative X for unnamed sides) pack separately around the reflected center and axis.
+
+    Supports `cinch_mode="u_norm"` (where `width_before` and `width_after` are in normalized arc-parameter `u` units
+    around `gather_u`) and `cinch_mode="plane"` (where `width_before` and `width_after` are in meters `m`
     along `axis` from `center` so mixed-length chains cinch into the exact same plane). When
-    `min_clearance_m > 0`, aligns angular slots by circular-mean phase so radial packing introduces zero
-    net bundle twist while preserving arc length. Reports effective `axis` and `width_units` (`"u"` or `"m"`).
+    `min_clearance_m > 0`, check separation between selected trees at the tie and at their final plane
+    crossings. `report["warnings"]` identifies unresolved clearance. With `preserve_length`, unselected
+    neighbors anchor both ends of a partial span. A taut span stays in place with a warning.
+    The report gives the effective `axis` and `width_units` (`"u"` or `"m"`).
 
     >>> from kata import Geometry
     >>> pts = [[-0.1, 1.0, 0.0], [-0.1, 0.5, 0.0], [-0.1, 0.0, 0.0],
@@ -382,10 +399,13 @@ def curve_gather(  # noqa: PLR0913
     >>> bool(report["max_displacement_m"] > 0.05), report["roots"], report["width_units"]
     (True, 2, 'u')
     """
+    selected = _resolve_curve_weights(curves, ids=ids, region=region, weights=None)
     spec: dict[str, Any] = {
+        "selected": None if selected is None else list(map(bool, selected)),
+        "mirror": mirror,
         "center": list(center),
         "axis": None if axis is None else list(axis),
-        "mode": mode,
+        "cinch_mode": cinch_mode,
         "radius_m": radius_m,
         "gather_u": gather_u,
         "width_before": width_before,

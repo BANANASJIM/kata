@@ -29,16 +29,24 @@ pub(super) fn kernel_hair_cards<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (curves, spec, *, root_seam = None))]
+#[pyo3(signature = (curves, spec, *, root_seam = None, body = None, cover = None))]
 pub(super) fn kernel_hair_canopy<'py>(
     py: Python<'py>,
     curves: &Part,
     spec: &Bound<'py, PyAny>,
     root_seam: Option<&Part>,
+    body: Option<&Part>,
+    cover: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: CanopySpec = from_python(spec, "spec")?;
     let seam_mesh = root_seam.map(|part| &part.0);
-    let (mesh, report) = py.detach(|| canopy(&curves.0, &spec, seam_mesh)).map_err(input)?;
+    let around = Around {
+        body: body.map(|part| &part.0),
+        cover: cover.map(|part| &part.0),
+    };
+    let (mesh, report) = py
+        .detach(|| canopy(&curves.0, &spec, seam_mesh, around))
+        .map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
 

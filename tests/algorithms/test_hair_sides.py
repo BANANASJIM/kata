@@ -627,3 +627,40 @@ def test_mirrored_across_override_on_closed_tube_keeps_tip_across_seam() -> None
 
     assert angular_shift(moved, "s.R") == pytest.approx(angular_shift(usual, "s.R"), abs=0.02)
     assert line(moved, "s.R")[-1, 0] < 0, "tip must stay on the -x side, not flip 180 deg across the cylinder"
+
+
+def test_cover_tests_both_rims_as_well_as_a_protruding_middle() -> None:
+    guides = hair.hair_guides(
+        guides={"strip": {"points": [[0, 0.2, 0], [0, 0, 0]], "width": 0.04, "normal": [0, 0, 1], "thickness": 0.002}}
+    )
+    points = [
+        [x + dx, y, -0.006]
+        for x in (-0.02, 0, 0.02)
+        for dx, y in ((-0.007, -0.1), (0.007, -0.1), (0.007, 0.3), (-0.007, 0.3))
+    ]
+    cover = kata.Geometry.polygons(points, np.arange(12), 4).replace(
+        face={f"region/{name}": np.arange(3) == i for i, name in enumerate(("left", "center", "right"))}
+    )
+    _, report = hair.hair_cards(guides, tip="blunt_cap", cover=cover)
+    assert report["cover"] == {"strands": 1, "under": 0, "outside": 1}
+    for side in ("left", "right"):
+        assert any(f"edge outside {side} of the cover" in line for line in report["warnings"])
+    assert any("lies outside center of the cover" in line for line in report["warnings"])
+
+
+def test_canopy_clearance_uses_swept_geometry_without_changing_it() -> None:
+    guides = hair.hair_guides(
+        guides={
+            name: {"points": [[x, 0.2, 0], [x, 0, 0]], "width": 0.04, "normal": [0, 0, 1]}
+            for name, x in (("first", -0.02), ("second", 0.02))
+        }
+    )
+    wall = kata.Geometry.polygons([[-1, -1, 0.01], [1, -1, 0.01], [1, 1, 0.01], [-1, 1, 0.01]], [0, 1, 2, 3], 4)
+    cover = wall.replace(point={"position": wall.point["position"] - [0, 0, 0.02]})
+    bare, _ = hair.hair_canopy(guides)
+    checked, report = hair.hair_canopy(guides, body=wall, cover=cover)
+    np.testing.assert_array_equal(checked.point["position"], bare.point["position"])
+    assert report["cover"] == {"strands": 2, "under": 0, "outside": 2}
+    for name in ("first", "second"):
+        assert any(name in line and "inside the body" in line for line in report["warnings"])
+        assert any(name in line and "outside the cover" in line for line in report["warnings"])

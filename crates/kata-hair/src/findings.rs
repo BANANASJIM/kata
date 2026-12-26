@@ -198,10 +198,21 @@ pub fn warnings(
     around: Around<'_>,
 ) -> Result<(Vec<String>, Option<CoverReport>), String> {
     let names = strand_names(ctx, strands);
-    let name = by_index(&names);
     let mut out = sweep_warnings(ctx, &names, measured, input_spans, builder.faces().len());
+    let cover = clearance(ctx, builder, &names, around, &mut out)?;
+    Ok((out, cover))
+}
+
+pub fn clearance(
+    ctx: &SweepContext<'_>,
+    builder: &CardBuilder,
+    names: &[String],
+    around: Around<'_>,
+    out: &mut Vec<String>,
+) -> Result<Option<CoverReport>, String> {
+    let name = by_index(names);
     if around.body.is_none() && around.cover.is_none() {
-        return Ok((out, None));
+        return Ok(None);
     }
     let (middles, rims) = card_lines(ctx, builder);
     let held = Lines {
@@ -214,7 +225,7 @@ pub fn warnings(
         report
     });
     let Some(body) = around.body else {
-        return Ok((out, covered));
+        return Ok(covered);
     };
     let skin = SignedSurface::from_obstacle(body)?;
     let mut whole = Vec::new();
@@ -276,7 +287,7 @@ pub fn warnings(
             }));
         }
     }
-    Ok((out, covered))
+    Ok(covered)
 }
 
 /// Names of strands in one phrase.
@@ -364,7 +375,10 @@ fn look_like(edge: &mut Line, middle: &Line) {
 fn lines(builder: &CardBuilder, strip: usize, share: f64) -> BTreeMap<i32, Line> {
     let mut lines: BTreeMap<i32, Line> = BTreeMap::new();
     for face in builder.faces() {
-        if !face.is_outer || face.tag.column as usize != strip || !matches!(face.tag.zone, Zone::Body | Zone::Tip) {
+        if !face.is_outer
+            || face.tag.column as usize != strip
+            || !matches!(face.tag.zone, Zone::Body | Zone::Release | Zone::Tip)
+        {
             continue;
         }
         // Strips run [a_j, b_j, b_j+1, a_j+1] from one ring to the next, or [a_j, apex, a_j+1] to the tip.

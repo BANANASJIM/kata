@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import hair, mesh, rig, simulate, skin, source
+from kata.algorithms import curve, hair, mesh, rig, simulate, skin, source
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import strands
 from kata.kernels.spring import clearances
@@ -164,7 +164,7 @@ def test_a_chain_between_two_bunches_is_told_and_one_inside_a_bunch_is_not() -> 
     both, _ = mesh.combine(l=left, r=cards(s0=(-0.1, 0), s1=(-0.13, 0)))
     _, _, report = rigged(both, {"side": {"strands": "s*"}})
     row = report["chains"]["side"]
-    assert (row["strands"], row["side"]) == (["s0", "s0", "s1", "s1"], "both")
+    assert (row["strands"], row["side"]) == (["s0", "s1"], "both")
     assert row["farthest_m"] == pytest.approx(0.13, abs=1e-3)
     (told,) = report["warnings"]
     assert told.startswith("side hangs between strands that lie apart, 76 mm from the nearest: s0 s1 | s0 s1, 151 mm")
@@ -333,16 +333,28 @@ def test_a_trial_names_the_strands_that_get_into_the_body_and_the_pose() -> None
     locks = cards(back=(0, -0.1), side=(0.4, 0))
     skeleton, table, _ = rigged(locks, {"back": {"strands": "back"}, "side": {"strands": "side"}})
     bound, _ = skin.bind_chains(locks, skeleton, chains=table)
-    springs, _ = rig.spring_bones(skeleton, chains=table)
+    spheres = {
+        name: {"joint": "neck", "shape": {"kind": "sphere", "offset": [x, 0, 0], "radius": 0.01}}
+        for name, x in (("far", 3.0), ("near", 0.8))
+    }
+    colliders = Data({"colliders": spheres, "collider_groups": {"all": list(spheres)}})
+    springs, _ = rig.spring_bones(skeleton, chains=table, colliders=colliders)
     # A flat back just in front of the hair, which hangs from the neck.
     wall = [[x, y, -0.05] for x, y in ((-1, -1), (-1, 0.45), (1, 0.45), (1, -1))]
     trunk = Geometry.polygons(wall, [0, 1, 2, 3], 4).replace(
         point={"skin_joint": np.zeros((4, 1), np.uint16), "skin_weight": np.ones((4, 1), np.float32)},
         whole={"joints": ("neck",)},
     )
+    away = trunk.replace(point={"position": trunk.point["position"] + [4, 0, 0]})
+    trunk, _ = mesh.combine(wall=trunk, away=away)
     depth, report = skin.strand_trial(bound, skeleton, spring_bones=springs, chains=table, trunk=trunk)
     worst = report["inside"]["back"]
     assert (worst["part"], worst["pose"]) == ("trunk", "down")
+    assert (worst["region"], worst["joint"], worst["collider"]) == ("wall", "neck", "near")
+    x, y, z = worst["at"]
+    assert abs(x) < 0.04
+    assert -1 < y < 0.45
+    assert z + 0.05 == pytest.approx(worst["depth_m"], abs=1e-6)
     assert depth.value["down"][worst["when"]]["trunk"]["back"] == worst["depth_m"] > 0.02
     up = [parts["trunk"].get("back", 0) for parts in depth.value.get("up", {}).values()]
     assert max(up, default=0) < 0.6 * worst["depth_m"]
@@ -691,3 +703,57 @@ def test_the_crown_of_a_canopy_is_not_taken_for_one_wide_strand() -> None:
     for k in range(6):
         own = np.setdiff1d(points_of(bound, f"s{k}"), np.flatnonzero(~tips))
         assert weight_of(bound, list(table.value[f"s{k}"]["joints"]))[own].min() > 0.99
+
+
+def test_part_tags_do_not_move_unmatched_strands_even_after_another_combine() -> None:
+    group, _ = mesh.combine(tail_piece=cards(tail0=(0.1, 0), cap=(0.12, 0)), other=cards(still=(0.2, 0)))
+    joined, _ = mesh.combine(tail_all=group, last=cards(end=(0, 0.1)))
+    skeleton, table, report = rigged(joined, {"swing": {"strands": "tail*"}})
+    assert report["chains"]["swing"]["strands"] == ["tail0"]
+    assert set(report["still"]) == {"cap", "still", "end"}
+    assert "tail_piece" in report["warnings"][0]
+    bound, told = skin.bind_chains(joined, skeleton, chains=table)
+    assert set(told["still"]) == set(report["still"])
+    np.testing.assert_array_equal(weight_of(bound, ["head"])[points_of(joined, "cap")], 1)
+
+
+def test_short_members_do_not_shorten_a_woven_structure() -> None:
+    spine = hair.hair_guides(
+        guides={"weave": {"points": [[0, 0.5, 0], [0, 0.3, 0], [0, 0.1, 0]], "width": 0.04, "normal": [0, 0, 1]}}
+    )
+    woven, _ = curve.curve_braid(spine, pattern="french", crossings=5, samples=49, feed_pairs=3, feed_end_u=0.65)
+    for geometry in [woven, hair.hair_cards(woven)[0]]:
+        skeleton, table, report = rigged(geometry, {"all": {"strands": "weave"}})
+        assert report["chains"]["all"]["strands"] == ["weave"]
+        assert report["chains"]["all"]["curve_count"] == 9
+        assert len(table.value["all"]["structures"]) == 1
+        tip = pivot(skeleton, table.value["all"]["joints"][-2])
+        np.testing.assert_allclose(tip, [0, 0.1, 0], atol=0.002)
+
+
+@pytest.mark.parametrize("isolate_by", ["region", "structure"])
+def test_isolation_keeps_sibling_chains_off_each_others_strands(isolate_by: str) -> None:
+    locks = cards(a=(0.1, 0), b=(0.11, 0))
+    locks = locks.replace(face={"curve_structure": np.where(locks.face["region/a"], 9, 17)})
+    skeleton, table, report = rigged(locks, {"both": {"count": 2}})
+    blended, _ = skin.bind_chains(locks, skeleton, chains=table, falloff_m=0.2)
+    isolated, _ = skin.bind_chains(locks, skeleton, chains=table, isolate_by=isolate_by, falloff_m=0.2)
+    for chain, row in report["chains"].items():
+        other = "b" if row["strands"] == ["a"] else "a"
+        points = points_of(locks, other)
+        joints = list(table.value[chain]["joints"])
+        assert weight_of(blended, joints)[points].max() > 0.1
+        assert weight_of(isolated, joints)[points].max() == 0
+
+
+def test_truncation_keeps_mirror_pairs_and_warns_about_lost_weight() -> None:
+    locks = cards(**{"s.L": (0.02, 0), "s.R": (-0.02, 0), "mid": (0, 0)})
+    skeleton, table, _ = rigged(locks, {"all": {"count": 3, "joints": 4}})
+    bound, report = skin.bind_chains(locks, skeleton, chains=table, falloff_m=0.2)
+    assert report["max_dropped_weight"] > 0.10
+    assert any("dropped" in warning and "falloff_m" in warning for warning in report["warnings"])
+    middle = points_of(locks, "mid")
+    left, right = (table.value[f"all.{side}"]["joints"] for side in ("L", "R"))
+    assert weight_of(bound, list(left))[middle].max() > 0.1
+    for a, b in zip(left, right, strict=True):
+        np.testing.assert_allclose(weight_of(bound, [a])[middle], weight_of(bound, [b])[middle], atol=1e-6)

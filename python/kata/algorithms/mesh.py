@@ -821,6 +821,9 @@ def combine(
     Preserves polygon sizes (quads stay quads), per-corner UVs and normals across welded seams, `point["rest"]`,
     `point["morph/*"]`, unified `whole["joints"]`/`skin_joint`/`skin_weight`, `face["region/*"]`, unified
     `whole["materials"]`/`face["material"]`, deduplicated `edge/*`, and remapped `whole["landmarks"]`.
+    Edges of faceless curves keep their direction. `tag_parts` adds a region per input and records its name
+    in `whole["part_tags"]` so strand selection can exclude these regions even after another combine.
+    A part tag and an authored region cannot share a name, including tags inherited from earlier joins.
     Other metadata is kept when the parts that supply it agree. Every part must supply identical `soft` settings.
     The report names conflicting or incomplete fields that were dropped.
     `report["seams"]` has one record per welded seam, with its normal angle and UV and skin gaps, and what looks wrong

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 import pytest
 
-from kata.algorithms import curve, surface
+from kata.algorithms import curve, hair, surface
 from kata.core.value import Geometry
 
 if TYPE_CHECKING:
@@ -647,9 +647,10 @@ def test_curve_braid_zero_end_residual_curvature_clamp_feedins_and_new_patterns(
 
         pos = braid.point["position"]
         strands = [pos[k * 49 : (k + 1) * 49] for k in range(core_count)]
-        # Exact zero weave residual at u >= end_u (last 3 samples lie at x=0, z=0 on spine).
         for s_pts in strands:
-            assert float(np.hypot(s_pts[-1, 0], s_pts[-1, 2])) < 1e-5, f"{pattern} left residual offset at end_u"
+            tie = 0.8 * s_pts[43] + 0.2 * s_pts[44]
+            np.testing.assert_allclose(tie, [0, 0.1, 0], atol=1e-6, err_msg=pattern)
+            np.testing.assert_allclose(s_pts[44:, [0, 2]], 0, atol=1e-6, err_msg=pattern)
         # Strict non-zero separation in active interior across all strand pairs.
         min_dist = float("inf")
         for i in range(core_count):
@@ -720,6 +721,9 @@ def test_curve_braid_sparse_spine_no_control_point_pinch() -> None:
         edge={"point": np.array([[i, i + 1] for i in range(arc_n - 1)], dtype=np.uint32)},
         whole={"deliver": False},
     )
+    helix, _ = curve.curve_helix(tight_arc, turns=1, radius_m=2 * radius)
+    offsets = np.linalg.norm(helix.point["position"] - tight_arc.point["position"], axis=1)
+    assert 0.8 < offsets.max() / radius < 0.86
     curved_braid, _ = curve.curve_braid(
         tight_arc, pattern="three_strand", crossings=4.0, width_m=0.06, depth_m=0.02, samples=49
     )
@@ -765,7 +769,7 @@ def test_curve_gather_world_plane_mixed_lengths_and_coupled_length_clearance() -
         mixed,
         center=[0.0, 0.55, 0.0],
         axis=[0.0, -1.0, 0.0],
-        mode="world_plane",
+        cinch_mode="plane",
         radius_m=0.015,
         width_before=0.12,
         width_after=0.15,
@@ -773,7 +777,7 @@ def test_curve_gather_world_plane_mixed_lengths_and_coupled_length_clearance() -
         preserve_length=True,
     )
     _assert_curve_ir_valid(gathered)
-    assert rep["mode"] == "world_plane"
+    assert rep["cinch_mode"] == "plane"
     assert rep["width_units"] == "m"
     np.testing.assert_allclose(rep["axis"], [0.0, -1.0, 0.0], atol=1e-6)
     pos = gathered.point["position"].astype(np.float64)
@@ -1913,3 +1917,75 @@ def test_braid_feeders_keep_the_guide_side_over_a_tiny_interval(delta: float) ->
     assert report["warnings"] == []
     for member in range(3, 9):
         assert braid.point["position"][braid.point["curve_member"] == member][0, 2] < 0
+
+
+@pytest.mark.parametrize("modifier", ["gather", "helix"])
+def test_curve_selection_and_reflection(modifier: str) -> None:
+    points = [[0.1 + i * 0.002, 1 - i * 0.02, 0.03] for i in range(21)]
+    guides = hair.hair_guides(guides={"side.L": {"points": points, "normal": [0, 0, 1]}}, mirror=True)
+    guides = guides.replace(point={"id": np.arange(100, 142, dtype=np.uint64)})
+    original = guides.point["position"]
+    left, right = (np.unique(guides.edge["point"][guides.edge[f"region/side.{side}"]]) for side in ("L", "R"))
+
+    def modify(**selection: object) -> Geometry:
+        result: Geometry
+        if modifier == "helix":
+            result, _ = curve.curve_helix(guides, phase_deg=17, spatial_phase=5, **selection)
+        else:
+            result, _ = curve.curve_gather(
+                guides, center=[0.07, 0.8, 0], axis=[0.1, -1, 0], min_clearance_m=0.02, **selection
+            )
+        return result
+
+    mirrored = modify(mirror=True)
+    for column in ("position", "curve_normal"):
+        values = mirrored.point[column]
+        np.testing.assert_allclose(values[right], values[left] * [-1, 1, 1], atol=1e-6)
+    assert np.max(np.abs(mirrored.point["position"][left] - original[left])) > 0.01
+    for scoped in (modify(region="side.L"), modify(ids=guides.point["id"][left])):
+        np.testing.assert_array_equal(scoped.point["position"][right], original[right])
+        np.testing.assert_allclose(scoped.point["position"][left], mirrored.point["position"][left], atol=1e-6)
+        np.testing.assert_array_equal(scoped.point["id"], guides.point["id"])
+    with pytest.raises(ValueError, match="at most one"):
+        modify(ids=[101], region="side.L")
+
+
+def test_plane_cinch_ties_mixed_lengths_at_the_same_height() -> None:
+    guides = hair.hair_guides(
+        guides={
+            "a": {"points": [[0.1, 1, 0], [0.1, 0.6, 0], [0.1, 0.2, 0]]},
+            "b": {"points": [[-0.1, 0.7, 0], [-0.1, 0.6, 0], [-0.1, 0, 0]]},
+        }
+    )
+    tied, _ = curve.curve_gather(
+        guides,
+        center=[0, 0.6, 0],
+        axis=[0, -2, 0],
+        cinch_mode="plane",
+        radius_m=0,
+        width_before=0.05,
+        width_after=0.05,
+        preserve_length=False,
+    )
+    np.testing.assert_allclose(tied.point["position"][[1, 4]], [[0, 0.6, 0]] * 2, atol=1e-6)
+
+
+@pytest.mark.parametrize("roots", [(-0.002, 0.002), (0.04, 0.0401)])
+def test_gather_clearance_and_rest_lengths_hold_together(roots: tuple[float, float]) -> None:
+    guides = hair.hair_guides(
+        guides={str(i): {"points": [[x, 1 - k * 0.01, 0] for k in range(101)]} for i, x in enumerate(roots)}
+    )
+    tied, _ = curve.curve_gather(
+        guides,
+        center=[0, 0.5, 0],
+        axis=[0, -1, 0],
+        radius_m=0,
+        gather_u=0.5,
+        min_clearance_m=0.04,
+        preserve_length=True,
+    )
+    positions = tied.point["position"]
+    assert np.linalg.norm(positions[50] - positions[151]) >= 0.04 - 1e-6
+    edges = tied.edge["point"]
+    lengths = np.linalg.norm(positions[edges[:, 0]] - positions[edges[:, 1]], axis=1)
+    np.testing.assert_allclose(lengths, 0.01, atol=1e-6)

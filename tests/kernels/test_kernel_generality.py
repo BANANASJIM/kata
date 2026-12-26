@@ -9,7 +9,9 @@ from numpy.typing import NDArray
 
 from kata import Geometry
 from kata.algorithms import layer, mesh
-from kata.core import transfer
+from kata.core import packing, transfer
+from kata.kernels.mesh.combine import CombineContext, combine_whole
+from kata.kernels.mesh.topology import MeshTables
 from kata.kernels.stroke import REST, Stroke, Surface
 from kata.kernels.stroke.slide import Sliding
 
@@ -112,11 +114,12 @@ def test_merge_metadata_conflicts_are_reported(key: str) -> None:
     assert report["warnings"] == [f"input parts have conflicting whole[{key!r}]; dropped"]
 
 
-def test_merge_reports_every_discarded_field() -> None:
+@pytest.mark.parametrize("tag_parts", [False, True])
+def test_merge_reports_every_discarded_field(*, tag_parts: bool) -> None:
     left = _part(0).replace(whole={"soft": {"kind": "rigid"}, "smooth_grazing": False, "custom": 1})
     right = _part(2).replace(whole={"smooth_grazing": True, "custom": 2})
-    merged, report = mesh.combine(left=left, right=right)
-    assert not merged.whole
+    merged, report = mesh.combine(left=left, right=right, tag_parts=tag_parts)
+    assert merged.whole == ({"part_tags": ("left", "right")} if tag_parts else {})
     for key in left.whole:
         assert any(f"whole[{key!r}]" in warning for warning in report["warnings"])
 
@@ -130,3 +133,9 @@ def test_merge_distinguishes_booleans_from_numbers(a: object, b: object) -> None
     merged, report = mesh.combine(left=left, right=right)
     assert "custom" not in merged.whole
     assert report["warnings"] == ["input parts have conflicting whole['custom']; dropped"]
+
+
+def test_combine_whole_defaults_to_untagged_pair_assembly() -> None:
+    tables = [MeshTables(g.point, g.corner, g.face, g.edge, g.whole) for g in (_part(0), _part(2))]
+    ctx = CombineContext(["a", "b"], tables, [], packing.remap_skin_joints, lambda _: np.empty((0, 3), np.float32))
+    assert combine_whole(ctx, [{}, {}], (None, None), transfer.WHOLE_POLICIES) == {}

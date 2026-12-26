@@ -112,6 +112,12 @@ def region_names(columns: Iterable[str]) -> list[str]:
     return sorted(name.removeprefix(REGION_PREFIX) for name in columns if name.startswith(REGION_PREFIX))
 
 
+def authored_regions(geometry: Geometry, columns: Iterable[str]) -> list[str]:
+    """Region names other than the part tags added by mesh.combine."""
+    tags = geometry.whole.get("part_tags", ())
+    return [name for name in region_names(columns) if name not in tags]
+
+
 def did_you_mean(name: str, known: Iterable[str]) -> str:
     """The end of a message about an unknown name: names close to it, or nothing."""
     close = difflib.get_close_matches(name, list(known), n=3)

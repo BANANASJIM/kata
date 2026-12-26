@@ -17,7 +17,7 @@ use self::rings::Station;
 use crate::blend::sample_profile;
 use crate::builder::CardBuilder;
 use crate::diag::{Measurement, measure};
-use crate::findings::{coarse, strand_name, strand_names};
+use crate::findings::{Around, clearance, coarse, strand_name, strand_names};
 use crate::report::{CanopyReport, PartingRecord, SeamRecord};
 use crate::sheet::opening::SeamSchedule;
 use crate::sheet::ring::LobeRing;
@@ -262,7 +262,12 @@ fn seam_records(shell: &Shell<'_>, u_grid: &[f64], measured: &Measurement) -> Ve
 /// per-seam and longitudinal `flute_depth`, all `hair_cards` sections/tips, and downstream `out_degree >= 2`
 /// Y-splits below `split_u`.
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss, clippy::similar_names)]
-pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Result<(Mesh, CanopyReport), String> {
+pub fn canopy(
+    curves: &Mesh,
+    spec: &CanopySpec,
+    root_seam: Option<&Mesh>,
+    around: Around<'_>,
+) -> Result<(Mesh, CanopyReport), String> {
     let cards_spec = spec.cards();
     let resolved = cards_spec.resolve()?;
     if let Some(d) = spec.seam_depth_m
@@ -437,6 +442,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     let measured = measure(&ctx, &builder, n_seams, totals.forks.len());
     let names = strand_names(&ctx, &guide_segs);
     warnings.extend(coarse(names.iter().zip(&measured.turns), spec.max_turn_deg));
+    let cover = clearance(&ctx, &builder, &names, around, &mut warnings)?;
     let mesh = builder.build()?;
     let polygons = mesh.polygon_count();
     let [min_uv_width_px_at_1k, min_uv1_width_px_at_1k] = totals.min_widths_px_at_1k();
@@ -456,6 +462,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
         min_uv_width_px_at_1k,
         min_uv1_width_px_at_1k,
         warnings,
+        cover,
         seams: seam_records(&shell, &u_grid, &measured),
         forks: totals.measured_forks(&measured),
         parting: parting_record,
