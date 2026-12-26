@@ -48,14 +48,13 @@ struct Place<'a> {
 }
 
 impl Goal<'_> {
-    /// A second forward-facing sheet across the probe makes a nearest match
-    /// ambiguous when it is about as close, or better aligned across a fold.
+    /// Compare distances to the two forward-facing sheets. Refining the
+    /// cage changes edge lengths without changing which wall owns a sample.
     fn walls(&self, probe: &Probe, at: DVec3, up: DVec3, hit: &Hit) -> Option<[usize; 2]> {
         let to = hit.point - at;
         let gap = to.length();
         let along = to.dot(up);
-        let reach = AROUND * self.edges_near(probe);
-        if probe.weight == 0. || along.abs() <= SETTLED_M || gap >= reach {
+        if probe.weight == 0. || along.abs() <= SETTLED_M {
             return None;
         }
         let target = &self.targets[self.patches[probe.patch].projector];
@@ -64,10 +63,9 @@ impl Goal<'_> {
         let other_up = normal?.as_dvec3();
         let distance = f64::from(distance);
         (other.anchor.face as usize != hit.index
-            && distance + gap <= reach
-            && other_up.dot(up) >= ASLANT
-            && other_up.dot(hit.normal) > 0.
-            && (distance <= AROUND * gap || up.dot(hit.normal) < ASLANT))
+            && distance <= AROUND * gap
+            && other_up.dot(up) > 0.
+            && other_up.dot(hit.normal) > 0.)
             .then_some([hit.index, other.anchor.face as usize])
     }
 

@@ -28,7 +28,9 @@ fn bend(i: usize, around: &[usize], x: &[DVec3], stage: &Stage, rows: &mut Vec<(
     let Ok(svd) = edges.thin_svd() else { return };
     let mut weights = vec![1.; around.len()];
     let span = svd.S()[0];
-    let tolerance = span * f64::EPSILON * edges.nrows().max(edges.ncols()) as f64;
+    // Control positions were rounded to f32 before the edge subtraction.
+    // A distant origin can make that noise larger than an ulp of the span.
+    let tolerance = f64::from(f32::EPSILON) * (x[i].length() + span) * (around.len() as f64).sqrt();
     let mut bend = stage.bend;
     for axis in 0..svd.U().ncols() {
         if svd.S()[axis] <= tolerance {

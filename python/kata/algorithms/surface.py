@@ -638,6 +638,15 @@ class SettleContactSpec(TypedDict, total=False):
     reach: float | None
 
 
+def _wall_faces(report: dict[str, Any], target: Geometry | None) -> None:
+    if target is None:
+        return
+    for result in (report, report.get("before", {})):
+        if walls := result.get("wall_conflicts"):
+            rows = packing.triangle_faces(target)[walls["target_triangles"]]
+            walls["target_face_ids"] = target.face["id"][rows].tolist()
+
+
 @register(id="subd_fit")
 def subd_fit(
     cage: Geometry, target: Geometry | None = None, *, settings: SubdFitSettings | Mapping[str, Any] | None = None
@@ -683,7 +692,8 @@ def subd_fit(
     where they do not agree with the target. `settings["regions"]` pairs named faces of both, "unmarked" stands for the
     faces without a region, and `weight` 0 frees them. Where two close, forward-facing walls compete across a
     sample after the curves have pulled, its controls stay there. `wall_conflicts` gives the sample count,
-    affected cage `face_ids` and one example with `at_m` and `target_triangles`. Pair the region to choose a wall.
+    affected cage `face_ids` and one example with `at_m`, `target_triangles` and their `target_face_ids` for
+    `mesh.locate(target, ...)`. Pair the region to choose a wall.
 
     Where curves cover most of the start, it is first scaled, turned and moved to them as a whole; `size` sets the
     factor. `mirror` is for a cage that is the same on both sides of x = 0: give one side and the midline.
@@ -724,6 +734,7 @@ def subd_fit(
     rows = _constraint_rows(cage, settings, target)
     goal = None if target is None else packing.surface(target)
     mesh, report = native.subd_fit(_controls(cage), goal, rows)
+    _wall_faces(report, target)
     pulled = _moved(cage, mesh)
     names = [key for key in cage.point if key.startswith(packing.MORPH)]
     if not names or (settings or {}).get("keep_morphs"):
@@ -871,6 +882,7 @@ def subd_measure(
         level,
         _constraint_rows(cage if start is None else start, settings, target),
     )
+    _wall_faces(report, target)
     found = {key: report.pop(key) for key in ("lines", "reach_m", "edge_m", "against") if key in report}
     report["drawing"], report["look"] = _fit_drawing(
         cage, found | {"level": level}, mirror=bool((settings or {}).get("mirror"))

@@ -4,7 +4,11 @@ use glam::Vec3;
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
+use crate::topology::edge_key;
+
 type Point = [f32; 3];
+type End = (u32, u32);
+type Corner = (u32, Vec3, f32);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +33,8 @@ pub struct SectionQuery {
 pub struct Segment {
     pub face: usize,
     pub points: [Point; 2],
+    #[serde(skip)]
+    ends: [End; 2],
 }
 
 /// Segments that share their ends, in order.
@@ -100,6 +106,14 @@ pub(crate) fn section(mesh: &Mesh, plane: &Plane) -> Result<Section, String> {
 
 /// Half-open cut: a vertex on the plane belongs to the nonnegative side.
 /// Interpolate in the same direction on both faces of a shared edge.
+fn crossing(a: Corner, b: Corner) -> Option<(End, Vec3)> {
+    let ((i, lo, low), (j, hi, high)) = if a.2 < b.2 { (a, b) } else { (b, a) };
+    if low >= 0. || high < 0. {
+        return None;
+    }
+    Some((edge_key(i, j), hi.lerp(lo, high / (high - low))))
+}
+
 fn cut(mesh: &Mesh, plane: &Plane, near: Vec3, radius: Option<f32>, connected: bool) -> Result<Section, String> {
     let origin = Vec3::from(plane.origin);
     let normal = Vec3::from(plane.normal)
@@ -107,16 +121,17 @@ fn cut(mesh: &Mesh, plane: &Plane, near: Vec3, radius: Option<f32>, connected: b
         .ok_or("give a nonzero plane normal")?;
     let mut segments = Vec::new();
     let mut cut = |face: usize| {
-        let corners = mesh.indices[face].map(|i| Vec3::from(mesh.positions[i as usize]));
-        let [a, b, c] = corners.map(|p| (p, (p - origin).dot(normal)));
-        let mut hits = [(a, b), (b, c), (c, a)].into_iter().filter_map(|(u, v)| {
-            let ((lo, low), (hi, high)) = if u.1 < v.1 { (u, v) } else { (v, u) };
-            (low < 0.0 && high >= 0.0).then(|| hi.lerp(lo, high / (high - low)).to_array())
+        let [a, b, c] = mesh.indices[face].map(|i| {
+            let p = Vec3::from(mesh.positions[i as usize]);
+            (i, p, (p - origin).dot(normal))
         });
-        if let (Some(p), Some(q)) = (hits.next(), hits.next())
-            && Vec3::from(p) != Vec3::from(q)
-        {
-            segments.push(Segment { face, points: [p, q] });
+        let mut hits = [(a, b), (b, c), (c, a)].into_iter().filter_map(|(u, v)| crossing(u, v));
+        if let (Some((from, start)), Some((to, finish))) = (hits.next(), hits.next()) {
+            segments.push(Segment {
+                face,
+                points: [start.to_array(), finish.to_array()],
+                ends: [from, to],
+            });
         }
     };
     if let Some(region) = &plane.region {
@@ -142,17 +157,15 @@ fn cut(mesh: &Mesh, plane: &Plane, near: Vec3, radius: Option<f32>, connected: b
     if connected {
         lines.truncate(1);
     }
-    if connected || radius.is_some() {
-        let mut keep = vec![false; segments.len()];
-        for &id in lines.iter().flat_map(|(_, _, ids)| ids) {
-            keep[id] = true;
-        }
-        segments = segments
-            .into_iter()
-            .zip(keep)
-            .filter_map(|(s, keep)| keep.then_some(s))
-            .collect();
+    let mut keep = vec![false; segments.len()];
+    for &id in lines.iter().flat_map(|(_, _, ids)| ids) {
+        keep[id] = true;
     }
+    let segments: Vec<_> = segments
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(s, keep)| keep.then_some(s))
+        .collect();
     let outlines = lines.into_iter().map(|(_, line, _)| line).collect();
     let mut radii = Vec::new();
     for (i, &ray) in plane.rays.iter().enumerate() {
@@ -182,44 +195,48 @@ fn cut(mesh: &Mesh, plane: &Plane, near: Vec3, radius: Option<f32>, connected: b
     })
 }
 
-/// Join segments at equal ends. Both faces of an edge cut it at the same point.
+/// Join across shared mesh edges. Distinct sheets may touch at the same XYZ.
 fn chain(segments: &[Segment]) -> Vec<(Line, Vec<usize>)> {
-    let key = |p: Point| p.map(|v| (v + 0.).to_bits());
     let mut ends: HashMap<_, Vec<usize>> = HashMap::new();
     for (i, segment) in segments.iter().enumerate() {
-        for p in segment.points {
-            ends.entry(key(p)).or_default().push(i);
+        for end in segment.ends {
+            ends.entry(end).or_default().push(i);
         }
     }
     let mut left = vec![true; segments.len()];
-    let walk = |from: Point, left: &mut Vec<bool>, ids: &mut Vec<usize>| {
-        let mut points = vec![from];
-        let mut at = from;
-        while let Some(&i) = ends[&key(at)].iter().find(|&&i| left[i]) {
+    let walk = |start: &Segment, left: &mut Vec<bool>, ids: &mut Vec<usize>| {
+        let mut points = vec![start.points[0]];
+        let mut at = start.ends[0];
+        while let Some(&i) = ends[&at].iter().find(|&&i| left[i]) {
             left[i] = false;
-            ids.push(i);
-            let [a, b] = segments[i].points;
-            at = if key(a) == key(at) { b } else { a };
-            points.push(at);
+            let next = usize::from(segments[i].ends[0] == at);
+            at = segments[i].ends[next];
+            // Near a vertex two edge hits can round to the same point.
+            // Walk across that triangle without emitting a zero-length segment.
+            if Vec3::from(segments[i].points[0]) != Vec3::from(segments[i].points[1]) {
+                ids.push(i);
+                points.push(segments[i].points[next]);
+            }
+            if at == start.ends[0] {
+                points.pop();
+                return (points, true);
+            }
         }
-        points
+        (points, false)
     };
     (0..segments.len())
         .filter_map(|i| {
-            let start = left[i].then(|| segments[i].points[0])?;
+            let start = left[i].then_some(&segments[i])?;
             let mut ids = Vec::new();
-            let mut points = walk(start, &mut left, &mut ids);
-            let closed = points.len() > 2 && key(points[points.len() - 1]) == key(start);
-            if closed {
-                points.pop();
-            } else {
-                let mut before = walk(start, &mut left, &mut ids);
+            let (mut points, closed) = walk(start, &mut left, &mut ids);
+            if !closed {
+                let (mut before, _) = walk(start, &mut left, &mut ids);
                 before.reverse();
                 before.pop();
                 before.append(&mut points);
                 points = before;
             }
-            Some((Line::new(points, closed), ids))
+            (!ids.is_empty()).then(|| (Line::new(points, closed), ids))
         })
         .collect()
 }
