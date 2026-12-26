@@ -1,12 +1,12 @@
-//! Persistent Python/CUDA worker process management and framed JSON IPC.
+//! Persistent Python/CUDA worker process management and binary IPC.
+use crate::frame::{self, Request};
 use kata_physics::{BackendMeta, Config, Error, Problem, Reply};
-use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     env,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
@@ -15,6 +15,7 @@ use std::{
 const WORKER_SCRIPT: &str = include_str!("../worker/uipc_worker.py");
 const PROBE_SCRIPT: &str = "\
 import ctypes, sys, uipc
+assert uipc.build_info()['cuda_backend'] and uipc.build_info()['version'] == sys.argv[1]
 lib = ctypes.CDLL('nvcuda.dll' if sys.platform == 'win32' else 'libcuda.so.1')
 assert lib.cuInit(0) == 0
 count = ctypes.c_int(0)
@@ -22,38 +23,28 @@ assert lib.cuDeviceGetCount(ctypes.byref(count)) == 0 and count.value > 0
 ";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const STDERR_TAIL_LINES: usize = 40;
-const MAX_FRAME_BYTES: usize = 512 * 1024 * 1024;
+static POOL: Mutex<Option<Worker>> = Mutex::new(None);
 
-#[derive(Serialize)]
-struct WorkerRequest<'a> {
-    problem: &'a Problem,
-    config: &'a Config,
-}
-
-#[derive(Deserialize)]
-struct WorkerReplyPayload {
-    converged: bool,
-    newton_steps: u32,
-    retries: u32,
-    residual_n: f64,
-    seconds: f64,
-    positions: Vec<Vec<[f64; 3]>>,
-}
-
-#[derive(Deserialize)]
-struct WorkerResponse {
-    ok: bool,
-    reply: Option<WorkerReplyPayload>,
-    error: Option<String>,
+/// Interpreter used by the persistent worker, independent of later environment changes.
+#[must_use]
+pub fn worker_python() -> Option<PathBuf> {
+    POOL.lock().ok()?.as_ref().map(|worker| worker.python.clone())
 }
 
 /// Resolves the Python interpreter that hosts `pyuipc` (checked in order:
 /// `KATA_UIPC_PYTHON`, active `CONDA_PREFIX`, then `python3`/`python` on `PATH`).
-pub fn resolve_python() -> Option<PathBuf> {
+#[must_use]
+fn resolve_python() -> Option<PathBuf> {
     if let Some(explicit) = env::var_os("KATA_UIPC_PYTHON")
         && !explicit.is_empty()
     {
-        return Some(PathBuf::from(explicit));
+        let path = PathBuf::from(explicit);
+        if path.components().count() > 1 {
+            return std::path::absolute(path).ok();
+        }
+        return env::split_paths(&env::var_os("PATH")?)
+            .map(|dir| dir.join(&path))
+            .find(|candidate| candidate.is_file());
     }
     if let Some(prefix) = env::var_os("CONDA_PREFIX") {
         let bin = if cfg!(windows) {
@@ -88,22 +79,20 @@ pub fn probe_available() -> bool {
     let Some(python) = resolve_python() else {
         return false;
     };
-    if let Ok(guard) = CACHE.lock()
-        && let Some((cached_path, cached_ok)) = guard.as_ref()
+    let mut guard = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((cached_path, cached_ok)) = guard.as_ref()
         && *cached_path == python
     {
         return *cached_ok;
     }
     let ok = run_probe(&python);
-    if let Ok(mut guard) = CACHE.lock() {
-        *guard = Some((python, ok));
-    }
+    *guard = Some((python, ok));
     ok
 }
 
 pub fn run_probe(python: &Path) -> bool {
     let Ok(mut child) = Command::new(python)
-        .args(["-c", PROBE_SCRIPT])
+        .args(["-c", PROBE_SCRIPT, crate::VERSION])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -125,86 +114,28 @@ pub fn run_probe(python: &Path) -> bool {
     }
 }
 
-pub fn encode_frame(problem: &Problem, config: &Config) -> Result<Vec<u8>, Error> {
-    let payload = serde_json::to_vec(&WorkerRequest { problem, config })
-        .map_err(|e| Error::Failed(format!("failed to serialize uipc request: {e}")))?;
-    let len =
-        u32::try_from(payload.len()).map_err(|_| Error::Failed("uipc request exceeds 4 GiB frame limit".into()))?;
-    let mut frame = Vec::with_capacity(4 + payload.len());
-    frame.extend_from_slice(&len.to_le_bytes());
-    frame.extend_from_slice(&payload);
-    Ok(frame)
-}
-
-pub fn decode_response(bytes: &[u8], problem: &Problem, meta: BackendMeta) -> Result<Reply, Error> {
-    let response: WorkerResponse =
-        serde_json::from_slice(bytes).map_err(|e| Error::Failed(format!("invalid uipc worker reply JSON: {e}")))?;
-    if !response.ok {
-        let msg = response
-            .error
-            .unwrap_or_else(|| "uipc worker returned an unspecified error".into());
-        return Err(Error::Failed(format!("uipc solve failed: {msg}")));
-    }
-    let payload = response
-        .reply
-        .ok_or_else(|| Error::Failed("uipc worker reply missing payload".into()))?;
-    if payload.positions.len() != problem.bodies.len() {
-        return Err(Error::Failed(format!(
-            "uipc reply body count {} does not match request {}",
-            payload.positions.len(),
-            problem.bodies.len()
-        )));
-    }
-    for (idx, (solved, body)) in payload.positions.iter().zip(&problem.bodies).enumerate() {
-        if solved.len() != body.rest.len() {
-            return Err(Error::Failed(format!(
-                "uipc reply body {idx} point count {} does not match request {}",
-                solved.len(),
-                body.rest.len()
-            )));
-        }
-        if solved.iter().flatten().any(|v| !v.is_finite()) {
-            return Err(Error::Failed(format!("uipc reply body {idx} has non-finite positions")));
-        }
-    }
-    if !payload.residual_n.is_finite() || !payload.seconds.is_finite() {
-        return Err(Error::Failed("uipc reply has non-finite residual or timing".into()));
-    }
-    Ok(Reply {
-        backend: meta,
-        converged: payload.converged,
-        newton_steps: payload.newton_steps,
-        retries: payload.retries,
-        bisections: 0,
-        target_fraction: 1.,
-        residual_n: payload.residual_n,
-        seconds: payload.seconds,
-        positions: payload.positions,
-    })
-}
-
 struct Worker {
     python: PathBuf,
     child: Child,
-    stdin: ChildStdin,
-    replies: mpsc::Receiver<Result<Vec<u8>, String>>,
+    requests: mpsc::Sender<Request>,
+    replies: mpsc::Receiver<std::io::Result<Vec<u8>>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl Worker {
-    fn spawn(python: PathBuf) -> Result<Self, Error> {
+    fn spawn(python: PathBuf, script: &str) -> Result<Self, Error> {
         let mut child = Command::new(&python)
-            .args(["-u", "-c", WORKER_SCRIPT])
+            .args(["-u", "-c", script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| Error::Unavailable(format!("cannot start uipc worker with {}: {e}", python.display())))?;
-        let stdin = child
+        let mut stdin = child
             .stdin
             .take()
             .ok_or_else(|| Error::Failed("uipc worker stdin pipe unavailable".into()))?;
-        let stdout = child
+        let mut stdout = child
             .stdout
             .take()
             .ok_or_else(|| Error::Failed("uipc worker stdout pipe unavailable".into()))?;
@@ -215,12 +146,22 @@ impl Worker {
 
         let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_TAIL_LINES)));
         spawn_stderr_drain(stderr, Arc::clone(&stderr_tail));
-        let replies = spawn_frame_reader(stdout);
+        // Include blocked pipe writes in the same deadline as the solve and reply.
+        let (requests, incoming) = mpsc::channel::<Request>();
+        let (outgoing, replies) = mpsc::channel();
+        thread::spawn(move || {
+            for request in incoming {
+                let result = request.write(&mut stdin).and_then(|()| frame::read(&mut stdout));
+                if outgoing.send(result).is_err() {
+                    break;
+                }
+            }
+        });
 
         Ok(Self {
             python,
             child,
-            stdin,
+            requests,
             replies,
             stderr_tail,
         })
@@ -237,31 +178,18 @@ impl Worker {
         guard.iter().cloned().collect::<Vec<_>>().join("\n")
     }
 
-    fn exchange(&mut self, frame: &[u8], timeout: Duration) -> Result<Vec<u8>, Error> {
-        self.stdin
-            .write_all(frame)
-            .and_then(|()| self.stdin.flush())
-            .map_err(|e| {
-                let tail = self.stderr_summary();
-                Error::Failed(format!("failed sending request to uipc worker: {e}\n{tail}"))
-            })?;
+    fn exchange(&self, frame: Request, timeout: Duration) -> Result<Vec<u8>, Error> {
+        self.requests
+            .send(frame)
+            .map_err(|_| Error::Failed("uipc worker exited".into()))?;
         match self.replies.recv_timeout(timeout) {
             Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(msg)) => {
-                let tail = self.stderr_summary();
-                Err(Error::Failed(format!("uipc worker terminated: {msg}\n{tail}")))
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let tail = self.stderr_summary();
-                Err(Error::Failed(format!(
-                    "uipc worker timed out after {:.1} s\n{tail}",
-                    timeout.as_secs_f64()
-                )))
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let tail = self.stderr_summary();
-                Err(Error::Failed(format!("uipc worker exited unexpectedly\n{tail}")))
-            }
+            Ok(Err(err)) => Err(Error::Failed(format!("uipc worker I/O failed: {err}"))),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::Failed(format!(
+                "uipc worker timed out after {:.1} s",
+                timeout.as_secs_f64()
+            ))),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(Error::Failed("uipc worker exited unexpectedly".into())),
         }
     }
 }
@@ -295,43 +223,10 @@ fn spawn_stderr_drain(mut stderr: impl Read + Send + 'static, tail: Arc<Mutex<Ve
     });
 }
 
-fn spawn_frame_reader(mut stdout: ChildStdout) -> mpsc::Receiver<Result<Vec<u8>, String>> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut header = [0u8; 4];
-        loop {
-            if let Err(err) = stdout.read_exact(&mut header) {
-                let _ = tx.send(Err(format!("stdout read failed: {err}")));
-                break;
-            }
-            let len = u32::from_le_bytes(header) as usize;
-            if len > MAX_FRAME_BYTES {
-                let _ = tx.send(Err(format!("reply frame exceeds maximum size ({len} bytes)")));
-                break;
-            }
-            let mut body = vec![0u8; len];
-            if let Err(err) = stdout.read_exact(&mut body) {
-                let _ = tx.send(Err(format!("stdout payload read failed: {err}")));
-                break;
-            }
-            if tx.send(Ok(body)).is_err() {
-                break;
-            }
-        }
-    });
-    rx
-}
-
 /// Runs a solve on the single persistent CUDA worker, restarting automatically after a crash or timeout.
 pub fn solve_persistent(problem: &Problem, config: &Config, meta: BackendMeta) -> Result<Reply, Error> {
-    static POOL: Mutex<Option<Worker>> = Mutex::new(None);
-
     let python = resolve_python()
         .ok_or_else(|| Error::Unavailable("no Python interpreter found for kata-uipc (set KATA_UIPC_PYTHON)".into()))?;
-    let frame = encode_frame(problem, config)?;
-    let timeout = Duration::try_from_secs_f64(config.timeout_s)
-        .map_err(|e| Error::Failed(format!("invalid uipc timeout_s {}: {e}", config.timeout_s)))?;
-
     let mut guard = match POOL.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
@@ -340,24 +235,46 @@ pub fn solve_persistent(problem: &Problem, config: &Config, meta: BackendMeta) -
             recovered
         }
     };
+    run(&mut guard, &python, WORKER_SCRIPT, problem, config, meta)
+}
+
+fn run(
+    guard: &mut Option<Worker>,
+    python: &Path,
+    script: &str,
+    problem: &Problem,
+    config: &Config,
+    meta: BackendMeta,
+) -> Result<Reply, Error> {
+    let frame = Request::encode(problem, config)?;
+    let timeout = Duration::try_from_secs_f64(config.timeout_s)
+        .map_err(|e| Error::Failed(format!("invalid uipc timeout_s {}: {e}", config.timeout_s)))?;
+
     let needs_spawn = guard
         .as_mut()
         .is_none_or(|worker| worker.python != python || !worker.is_alive());
     if needs_spawn {
-        *guard = Some(Worker::spawn(python)?);
+        *guard = None;
+        *guard = Some(Worker::spawn(python.to_owned(), script)?);
     }
 
     let worker = guard
         .as_mut()
         .ok_or_else(|| Error::Failed("uipc worker failed to initialize".into()))?;
-    let raw = match worker.exchange(&frame, timeout) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            // Drop dead or timed-out worker so the next call gets a clean process.
-            *guard = None;
-            return Err(err);
-        }
-    };
-    drop(guard);
-    decode_response(&raw, problem, meta)
+    let result = worker
+        .exchange(frame, timeout)
+        .and_then(|raw| frame::decode(&raw, problem, meta));
+    if let Err(err) = result {
+        let msg = format!(
+            "{err} [worker Python: {}]\n{}",
+            worker.python.display(),
+            worker.stderr_summary()
+        );
+        *guard = None;
+        return Err(Error::Failed(msg));
+    }
+    result
 }
+
+#[cfg(test)]
+mod tests;

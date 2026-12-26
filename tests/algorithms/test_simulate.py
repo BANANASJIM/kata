@@ -270,6 +270,29 @@ def test_spatial_bending_matches_uniform_and_free_signed_folds() -> None:
     np.testing.assert_array_equal(solve(1e-2, [0, 0, 5, 5]), free)
 
 
+@pytest.mark.solver
+def test_uipc_spatial_bending_recovers_mirrored_fold() -> None:
+    if not _uipc_cuda_available():
+        pytest.skip("CUDA unavailable")
+    wing = _wing([[0, 1, 2], [0, 3, 1]]).replace(point={"bending_scale": [0, 2, 0, 0]})
+    start = simulate.soft_state(wing=_mirrored_wing(wing))
+    tips = []
+    for backend in ("stark", "uipc"):
+        result, report = simulate.soft_solve(
+            bodies={"wing": {"fixed": [0, 1, 2], "bending_nm": 1e-2}},
+            start=start,
+            iterations=120,
+            tolerance_n=1e-6,
+            backend=backend,
+            wing=wing,
+        )
+        assert report["solver"]["name"] == backend
+        assert report["progress"]["converged"]
+        tips.append(result["wing"].arrays["position"][3])
+    assert tips[1][2] < 0
+    np.testing.assert_allclose(tips[0], tips[1], atol=1e-4)
+
+
 def _split_wing(order: list[int]) -> Geometry:
     positions = np.array([[0, 0, 0], [0.2, 0, 0], [0, 0.2, 0], [0, 0, 0], [0.1, -0.2, 0], [0.2, 0, 0]])
     ids = np.array([40, 10, 50, 40, 1000, 10], dtype=np.uint64)
@@ -1566,6 +1589,118 @@ def test_passive_muscle_shortening_continuation_and_uipc_stark_parity() -> None:
 
 
 @pytest.mark.solver
+def test_uipc_stiff_barycentric_equilibrium_balances_support_torque() -> None:
+    if not _uipc_cuda_available():
+        pytest.skip("CUDA unavailable")
+
+    material = {"kind": "membrane", **SURFACE}
+    a = simulate.soften(
+        Geometry.polygons([[0.04, 0.04, 0.002], [0.14, 0.04, 0.002], [0.04, 0.14, 0.002]], [0, 1, 2]),
+        material=material,
+    )
+    b = simulate.soften(Geometry.polygons([[0, 0, 0], [0.2, 0, 0], [0, 0.2, 0]], [0, 1, 2]), material=material)
+    weights = [0.6, 0.2, 0.2]
+    attachment = {
+        "body": "a",
+        "support": "b",
+        "kind": "point_triangle",
+        "points": [0],
+        "targets": [[0, 1, 2]],
+        "bary": [weights],
+    }
+    tol = 1e-6
+    for stiffness, tolerance in [(1e6, None), (10.0, 1e-5), (10.0, None)]:
+        positions = {}
+        for backend in ("stark", "uipc"):
+            result, report = simulate.soft_solve(
+                bodies={"a": {"guide_n_m": 5.0, "loads_n": {0: [0, 0, 0.1]}}, "b": {"guide_n_m": 10.0}},
+                attachments=[{**attachment, "stiffness_n_m": stiffness, "tolerance_m": tolerance}],
+                a=a,
+                b=b,
+                backend=backend,
+                continuation_steps=1,
+                iterations=150,
+                tolerance_n=tol,
+            )
+            assert report["solver"]["name"] == backend
+            assert report["progress"]["converged"]
+            assert report["progress"]["residual_n"] <= tol
+            x = result["b"].arrays["position"].astype(np.float64)
+            positions[backend] = x
+            # Internal forces and the attachment have no net moment about its anchor.
+            arms = x - weights @ x
+            guides = 10 * (b.point["position"] - x)
+            moment = np.linalg.norm(np.cross(arms, guides).sum(axis=0))
+            assert moment <= tol * np.linalg.norm(arms, axis=1).sum()
+        np.testing.assert_allclose(positions["uipc"], positions["stark"], atol=1e-5)
+
+
+@pytest.mark.solver
+def test_uipc_hard_pin_retries_before_accepting_composite_motion() -> None:
+    if not _uipc_cuda_available():
+        pytest.skip("CUDA unavailable")
+    pad = simulate.soften(_pad(), material=SOLID)
+    vol = _pad_volume(pad, subdivided=True)
+    goal = [0, 0, 0.11]
+    tolerance = 1e-5
+    body = {
+        "fixed": [0, 1, 2],
+        "pins": [{"points": [3], "targets": [goal], "stiffness_n_m": 1e6, "tolerance_m": tolerance}],
+        "density_kg_m3": 0.0,
+        "surface_moduli_n_m": {"tension_n_m": 400.0, "area_n_m": 800.0},
+        "loads_n": {3: [0, 0, -20.0]},
+    }
+    for backend, attempts in [("stark", 30), ("uipc", 30), ("uipc", 1)]:
+        result, report = simulate.soft_solve(
+            bodies={"pad": body},
+            pad=pad,
+            volumes=vol,
+            gravity=[0, -9.81, 0],
+            solver={"attempts": attempts},
+            backend=backend,
+            continuation_steps=2,
+            iterations=150,
+            tolerance_n=1e-6,
+        )
+        assert report["solver"]["name"] == backend
+        progress = report["progress"]
+        if attempts == 1:
+            assert not progress["converged"]
+            assert progress["retries"] == 0
+            assert progress["target_fraction"] == 0.5
+        else:
+            assert progress["converged"]
+            assert progress["retries"] > 0
+            assert progress["target_fraction"] == 1.0
+            assert np.linalg.norm(result["pad"].arrays["position"][3] - goal) <= tolerance
+
+
+@pytest.mark.solver
+def test_masked_near_rim_contact_routes_to_stark() -> None:
+    top = np.array([[-0.03, 0.01, -0.03], [0, 0.01, 0.03], [0.03, 0.01, -0.03]])
+    base = Geometry.polygons(top * [1.01, 0, 1.01], [0, 1, 2])
+    tips = simulate.soften(Geometry.polygons(top, [0, 1, 2]), material={"kind": "membrane", **SURFACE})
+    pin = {"points": [0, 1, 2], "targets": (top - [0, 0.02, 0]).tolist(), "stiffness_n_m": 5.0, "tolerance_m": 0.0}
+    settings: dict[str, Any] = {
+        "bodies": {"base": {"thickness_m": 0.001}, "tips": {"thickness_m": 0.001, "density_kg_m2": 0.1, "pins": [pin]}},
+        "base": base,
+        "tips": tips,
+        "contacts": [["base", "tips"]],
+        "pair_friction": [0.0],
+        "solver": {"triangle_point_enabled": True, "edge_edge_enabled": False},
+        "iterations": 120,
+        "tolerance_n": 1e-5,
+    }
+    with pytest.raises(ValueError, match="contact_primitive_filter"):
+        simulate.soft_solve(backend="uipc", **settings)
+    result, report = simulate.soft_solve(backend="auto", **settings)
+    assert report["solver"]["name"] == "stark"
+    assert report["progress"]["converged"]
+    assert report["geometry"]["crossing_free"]
+    assert result["tips"].arrays["position"][:, 1].min() > 0.0018
+
+
+@pytest.mark.solver
 def test_uipc_and_stark_attachments_parity_fem_rigid_and_fem_fem() -> None:
     backends: list[Literal["stark", "uipc"]] = ["stark"]
     if _uipc_cuda_available():
@@ -2044,7 +2179,7 @@ def test_uipc_nodal_loads_links_and_contact_regions() -> None:
         np.testing.assert_allclose(tip_pos["uipc"], tip_pos["stark"], atol=1.5e-3)
 
     # 2. Per-body contact_regions on live CUDA (included region stops on floor, excluded region passes through).
-    if not _uipc_cuda_available():
+    if "uipc" not in backends:
         return
     floor = Geometry.polygons(
         [[-0.4, 0.0, -0.4], [0.4, 0.0, -0.4], [0.4, 0.0, 0.4], [-0.4, 0.0, 0.4]],
@@ -2208,8 +2343,6 @@ def test_uipc_worker_quasistatic_step_metrics_and_dt() -> None:
 
         state = mod._BodyState(  # noqa: SLF001
             slot=None,
-            rest_slot=None,
-            rest_sc=None,
             fixed_mask=np.array([True, False], dtype=bool),
             nodal_mass=np.array([2.0, 0.5], dtype=np.float64),
         )

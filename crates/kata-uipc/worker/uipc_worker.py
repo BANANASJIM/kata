@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import time
+import zlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -30,16 +31,10 @@ MAX_NEWTON_CAP = 256
 NEWTON_VEL_TOL_MIN = 1e-6
 NEWTON_VEL_TOL_MAX = 1e-4
 PCG_TOL_RATE = 1e-4
-HARD_PIN_MIN_STRENGTH_RATE = 5e4
 HARD_PIN_MIN_STIFFNESS_N_M = 1e6
-MAX_STRENGTH_RATE = 1e8
-AFFINE_TRANSFORM_STRENGTH = 1e6
 RIGID_FIT_TOL_M = 1e-5
-STITCH_SEPARATION_M = 1e-5
 ANCHOR_POINT_RADIUS_M = 0.05
-KINEMATIC_SHELL_MU = 1.0
-KINEMATIC_SHELL_KAPPA = 2.0
-MIN_RIGID_POINTS = 3
+MIN_RIGID_POINTS = 2
 ZERO_EPS = 1e-12
 NEAR_ZERO_EPS = 1e-6
 
@@ -108,14 +103,13 @@ class _PinnedTrajectory:
 class _SpringTerm:
     indices: np.ndarray
     stiffness: np.ndarray
-    hard: bool
-    aim_fn: Callable[[float], np.ndarray]
+    aim: np.ndarray
 
 
 @dataclass
 class _SoftPinPlan:
     static_fixed: np.ndarray
-    terms: list[_SpringTerm]
+    targets: np.ndarray
     constrained_indices: np.ndarray
     strength_ratio: np.ndarray
 
@@ -127,41 +121,186 @@ class _SoftPinPlan:
 @dataclass
 class _BodyState:
     slot: Any
-    rest_slot: Any
-    rest_sc: Any
     fixed_mask: np.ndarray
     nodal_mass: np.ndarray
     static_positions: np.ndarray | None = None
-    affine_start: np.ndarray | None = None
 
     def positions(self) -> np.ndarray:
         if self.static_positions is not None:
             return self.static_positions.copy()
-        if self.affine_start is not None:
-            from uipc import builtin, view  # noqa: PLC0415
-
-            tr = view(self.slot.geometry().instances().find(builtin.transform)).reshape(4, 4)
-            return self.affine_start @ tr[:3, :3].T + tr[:3, 3]
         return self.slot.geometry().positions().view().reshape(-1, 3).copy()
 
+    def add_force(self, nodes: np.ndarray, force: np.ndarray) -> None:
+        from uipc import view  # noqa: PLC0415
 
-def _read_exact(stream: BinaryIO, count: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < count:
-        chunk = stream.read(count - len(buf))
-        if not chunk:
-            if not buf:
-                return b""
-            msg = f"unexpected EOF after {len(buf)} of {count} bytes"
+        if not self.fixed_mask.all():
+            forces = view(self.slot.geometry().vertices().find("external_force")).reshape(-1, 3)
+            np.add.at(forces, nodes, force)
+
+
+@dataclass
+class _BarycentricStitch:
+    """Compliant augmented Lagrangian for g = x - sum(w_i y_i)."""
+
+    a: int
+    b: int
+    points: np.ndarray
+    targets: np.ndarray
+    weights: np.ndarray
+    stiffness: float
+    implicit: float
+
+    def _anchor(self, y: np.ndarray) -> np.ndarray:
+        return np.einsum("ij,ijk->ik", self.weights, y)
+
+    def initialize(self, states: list[_BodyState]) -> None:
+        y = states[self.b].positions()[self.targets]
+        self.arms = y - self._anchor(y)[:, None]
+        self.reaction = np.zeros((len(self.points), 3))
+        # Native positive stitches also pull each support vertex towards
+        # its centroid. Cancel that force without negative pair Hessians,
+        # which CUDA projects independently before assembling the system.
+        states[self.b].add_force(self.targets, self.implicit * self.weights[..., None] * self.arms)
+
+    def update(self, states: list[_BodyState], positions: list[np.ndarray], residuals: dict[int, np.ndarray]) -> None:
+        y = positions[self.b][self.targets]
+        anchor = self._anchor(y)
+        gap = positions[self.a][self.points] - anchor
+        arms = y - anchor[:, None]
+        lag = self.implicit * (arms - self.arms)
+        # The solved force is p*g + reaction. At the fixed point it must
+        # equal k*g. Accumulate the missing nodal forces before updating loads.
+        error = (self.stiffness - self.implicit) * gap - self.reaction
+        support_error = self.weights[..., None] * (error[:, None] + lag)
+        np.add.at(residuals[self.a], self.points, -error)
+        np.add.at(residuals[self.b], self.targets, support_error)
+        delta = (self.implicit / self.stiffness) * error
+        self.reaction += delta
+        self.arms = arms
+        states[self.a].add_force(self.points, -delta)
+        states[self.b].add_force(self.targets, self.weights[..., None] * (delta[:, None] + lag))
+
+
+FRAME_LIMIT = 512 * 1024 * 1024
+VERSION = 1
+U32 = struct.Struct("<I")
+FRAME_HEADER = struct.Struct("<II")
+
+
+def _read_exact(stream: BinaryIO, count: int) -> bytearray:
+    buf = bytearray(count)
+    remaining = memoryview(buf)
+    while remaining:
+        n = stream.readinto(remaining)
+        if not n:
+            msg = f"unexpected EOF after {count - len(remaining)} of {count} bytes"
             raise EOFError(msg)
-        buf.extend(chunk)
-    return bytes(buf)
+        remaining = remaining[n:]
+    return buf
 
 
-def _write_frame(stream: BinaryIO, payload: dict[str, Any]) -> None:
-    data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    stream.write(struct.pack("<I", len(data)))
-    stream.write(data)
+def _read_frame(stream: BinaryIO) -> dict[str, Any] | None:
+    first = stream.read(1)
+    if not first:
+        return None
+    size = U32.unpack(first + _read_exact(stream, U32.size - 1))[0]
+    if not FRAME_HEADER.size < size <= FRAME_LIMIT:
+        msg = f"invalid frame length {size}"
+        raise ValueError(msg)
+    header_size, check = FRAME_HEADER.unpack(_read_exact(stream, FRAME_HEADER.size))
+    if not 0 < header_size <= size - FRAME_HEADER.size:
+        msg = f"invalid header length {header_size}"
+        raise ValueError(msg)
+    encoded = _read_exact(stream, header_size)
+    data = _read_exact(stream, size - header_size - FRAME_HEADER.size)
+    if zlib.adler32(data, zlib.adler32(encoded)) != check:
+        msg = "corrupt uipc request checksum"
+        raise ValueError(msg)
+    request = json.loads(encoded.decode("utf-8"))
+    if type(request["version"]) is not int or request["version"] != VERSION:
+        msg = "unsupported uipc frame version"
+        raise ValueError(msg)
+    _unpack_arrays(request["problem"], data)
+    return request
+
+
+def _unpack_arrays(problem: dict[str, Any], data: bytearray) -> None:
+    offset = 0
+
+    def unpack(obj: dict[str, Any], name: str, dtype: str, width: int = 1) -> None:
+        nonlocal offset
+        desc = obj[name]
+        count = desc["count"]
+        if (
+            type(count) is not int
+            or count < 0
+            or count % width
+            or type(desc["offset"]) is not int
+            or desc != {"offset": offset, "count": count, "dtype": dtype}
+        ):
+            msg = f"invalid array descriptor for {name}"
+            raise ValueError(msg)
+        values = np.frombuffer(data, dtype=dtype, count=count, offset=offset)
+        if dtype == "<f8" and not np.isfinite(values).all():
+            msg = f"non-finite {name}"
+            raise ValueError(msg)
+        offset += values.nbytes
+        obj[name] = values if width == 1 else values.reshape(-1, width)
+
+    for body in problem["bodies"]:
+        for group in body["pin_groups"]:
+            unpack(group, "points", "<u4")
+            unpack(group, "targets", "<f8", 3)
+        unpack(body, "rest", "<f8", 3)
+        unpack(body, "start", "<f8", 3)
+        unpack(body, "target", "<f8", 3)
+        unpack(body, "triangles", "<u4", 3)
+        unpack(body, "contact_triangles", "<u4", 3)
+        unpack(body, "tets", "<u4", 4)
+        unpack(body, "volume", "<f8")
+        unpack(body, "cell_moduli", "<f8", 2)
+        unpack(body, "bending_scale", "<f8")
+        unpack(body, "segments", "<u4", 2)
+        unpack(body, "segment_params", "<f8", 2)
+        unpack(body, "load_nodes", "<u4")
+        unpack(body, "forces", "<f8", 3)
+    for att in problem["attachments"]:
+        unpack(att, "points_a", "<u4")
+        unpack(att, "targets_b", "<u4")
+        unpack(att, "bary_b", "<f8")
+    unpack(problem, "links", "<u4", 4)
+    unpack(problem, "link_params", "<f8", 2)
+    unpack(problem, "pairs", "<u4", 2)
+    unpack(problem, "pair_friction", "<f8")
+    if offset != len(data):
+        msg = "unexpected trailing uipc payload"
+        raise ValueError(msg)
+
+
+def _write_frame(stream: BinaryIO, reply: dict[str, Any] | None = None, *, error: str | None = None) -> None:
+    header: dict[str, Any] = {"version": VERSION}
+    buffers = []
+    offset = 0
+    if reply is None:
+        header["error"] = error
+    else:
+        descriptors = []
+        for points in reply["positions"]:
+            array = np.ascontiguousarray(points, dtype="<f8")
+            descriptors.append({"offset": offset, "count": array.size, "dtype": array.dtype.str})
+            buffers.append(memoryview(array.reshape(-1)).cast("B"))
+            offset += array.nbytes
+        header["reply"] = {**reply, "positions": descriptors}
+    encoded = json.dumps(header, separators=(",", ":"), allow_nan=False).encode()
+    size = FRAME_HEADER.size + len(encoded) + offset
+    if size > FRAME_LIMIT:
+        msg = "uipc response exceeds frame limit"
+        raise ValueError(msg)
+    check = zlib.adler32(encoded)
+    for buf in buffers:
+        check = zlib.adler32(buf, check)
+    stream.write(U32.pack(size) + FRAME_HEADER.pack(len(encoded), check) + encoded)
+    stream.writelines(buffers)
     stream.flush()
 
 
@@ -204,26 +343,30 @@ def _fit_rigid(start: np.ndarray, target: np.ndarray) -> _AffineMotion | None:
     y = target - c1
     if float(np.sum(x * x)) < ZERO_EPS:
         return None
-    u, _, vt = np.linalg.svd(x.T @ y)
-    rot = vt.T @ u.T
-    if float(np.linalg.det(rot)) < 0.0:
-        vt[-1, :] *= -1.0
-        rot = vt.T @ u.T
-    err = float(np.linalg.norm((x @ rot.T + c1) - target, axis=1).max())
-    if err > RIGID_FIT_TOL_M:
+    # Horn's symmetric eigenproblem. Project identity into the top eigenspace
+    # to pick the shortest turn when two pins leave rotation about their axis free.
+    cov = x.T @ y
+    trace = np.trace(cov)
+    skew = cov - cov.T
+    horn = np.empty((4, 4))
+    horn[0, 0] = trace
+    horn[0, 1:] = horn[1:, 0] = (skew[1, 2], skew[2, 0], skew[0, 1])
+    horn[1:, 1:] = cov + cov.T - trace * np.eye(3)
+    vals, vecs = np.linalg.eigh(horn)
+    basis = vecs[:, vals >= vals[-1] - ZERO_EPS * abs(vals[-1])]
+    q = basis @ basis[0]
+    norm = np.linalg.norm(q)
+    q = q / norm if norm > ZERO_EPS else basis[:, -1]
+    sine = np.linalg.norm(q[1:])
+    axis = q[1:] / sine if sine > ZERO_EPS else np.zeros(3)
+    angle = 2.0 * math.atan2(sine, max(float(q[0]), 0.0))
+    motion = _AffineMotion(c0, c1, axis, angle)
+    if np.linalg.norm(motion.points(start, 1.0) - target, axis=1).max() > RIGID_FIT_TOL_M:
         return None
-    axis, angle = _rotation_to_axis_angle(rot)
-    return _AffineMotion(c0=c0, c1=c1, axis=axis, angle=angle)
+    return motion
 
 
 def _fit_affine(start: np.ndarray, target: np.ndarray) -> _AffineMotion | None:
-    if len(start) == 0:
-        return _AffineMotion(
-            c0=np.zeros(3, dtype=np.float64),
-            c1=np.zeros(3, dtype=np.float64),
-            axis=np.array([1.0, 0.0, 0.0], dtype=np.float64),
-            angle=0.0,
-        )
     delta = target - start
     if float(np.linalg.norm(delta - delta[0], axis=1).max()) <= RIGID_FIT_TOL_M:
         c0 = start.mean(axis=0)
@@ -233,7 +376,7 @@ def _fit_affine(start: np.ndarray, target: np.ndarray) -> _AffineMotion | None:
             axis=np.array([1.0, 0.0, 0.0], dtype=np.float64),
             angle=0.0,
         )
-    if len(start) < MIN_RIGID_POINTS + 1:
+    if len(start) < start.shape[1] + 1:
         return None
     design = np.hstack([start, np.ones((len(start), 1), dtype=np.float64)])
     coeffs, _, _, _ = np.linalg.lstsq(design, target, rcond=None)
@@ -268,22 +411,25 @@ def _build_pinned_trajectory(body: dict[str, Any]) -> _PinnedTrajectory:
     return _PinnedTrajectory(start=start, target=target, motion=motion, is_moving=True)
 
 
-def _make_point_aim_fn(start: np.ndarray, target: np.ndarray) -> Callable[[float], np.ndarray]:
-    if len(start) == 0 or float(np.abs(target - start).max()) <= ZERO_EPS:
-        fixed = target.copy()
-        return lambda _t: fixed
+def _interpolate(start: np.ndarray, target: np.ndarray, t: float) -> np.ndarray:
+    if not len(start) or np.abs(target - start).max() <= ZERO_EPS:
+        return target
     rigid = _fit_rigid(start, target)
     if rigid is not None:
-        return lambda t: rigid.points(start, t)
-    return lambda t: (1.0 - t) * start + t * target
+        return rigid.points(start, t)
+    return (1.0 - t) * start + t * target
 
 
 def _is_shell_body(body: dict[str, Any]) -> bool:
-    return bool(body["kind"] == "Soft" and not body["tets"])
+    return bool(body["kind"] == "Soft" and not len(body["tets"]))
+
+
+def _needs_overlay(body: dict[str, Any]) -> bool:
+    return bool(len(body["tets"]) and (body["membrane_moduli"][0] or body["bending_nm"] or body["surface_density"]))
 
 
 def _compute_d_hat(bodies: list[dict[str, Any]], pairs: list[list[int]], shell_indices: set[int]) -> float:
-    if not pairs:
+    if not len(pairs):
         return 1e-3
     used = {int(idx) for pair in pairs for idx in pair}
     positives = [float(bodies[i]["thickness_m"]) for i in used if float(bodies[i]["thickness_m"]) > 0.0]
@@ -308,7 +454,7 @@ def _compute_d_hat(bodies: list[dict[str, Any]], pairs: list[list[int]], shell_i
 
 
 def _select_dt(problem: dict[str, Any]) -> float:
-    return DEFAULT_DT_S if problem["pairs"] else CONTACT_FREE_DT_S
+    return DEFAULT_DT_S if len(problem["pairs"]) else CONTACT_FREE_DT_S
 
 
 def _configure_scene(problem: dict[str, Any], d_hat: float, dt: float) -> dict[str, Any]:
@@ -321,7 +467,7 @@ def _configure_scene(problem: dict[str, Any], d_hat: float, dt: float) -> dict[s
 
     pairs = problem["pairs"]
     contact_params = problem["contact"]
-    cfg["contact"]["enable"] = 1 if pairs else 0
+    cfg["contact"]["enable"] = int(len(pairs) > 0)
     cfg["contact"]["constitution"] = "ipc"
     cfg["contact"]["d_hat"] = d_hat
     cfg["contact"]["eps_velocity"] = max(float(contact_params["friction_stick_slide_threshold"]), 1e-4)
@@ -329,7 +475,8 @@ def _configure_scene(problem: dict[str, Any], d_hat: float, dt: float) -> dict[s
     tol_n = float(problem["tolerance_n"])
     vel_tol = min(max(0.1 * tol_n, NEWTON_VEL_TOL_MIN), NEWTON_VEL_TOL_MAX)
     cfg["linear_system"]["solver"] = "fused_pcg"
-    cfg["linear_system"]["fem_preconditioner"] = "mas"
+    # MAS can translate fixed FEM nodes under inter-primitive forces in 1.0.1.
+    cfg["linear_system"]["fem_preconditioner"] = "diag"
     cfg["linear_system"]["tol_rate"] = min(vel_tol, PCG_TOL_RATE)
 
     cfg["newton"]["max_iter"] = max(min(int(problem["iterations"]), MAX_NEWTON_CAP), 64)
@@ -360,29 +507,11 @@ def _shell_nodal_mass(
     return rho, nodal_mass
 
 
-def _pinned_attachment_aim_fn(
-    start_a: np.ndarray,
-    traj_b: _PinnedTrajectory,
-    targets_b: np.ndarray,
-    bary_b: np.ndarray | None,
-) -> Callable[[float], np.ndarray]:
-    def anchor_at(t: float) -> np.ndarray:
-        pts_b = traj_b.points(t)
-        if bary_b is None:
-            return pts_b[targets_b]
-        return np.einsum("ij,ijk->ik", bary_b, pts_b[targets_b])
-
-    offset0 = start_a - anchor_at(0.0)
-    if not traj_b.is_moving and float(np.abs(offset0).max()) <= ZERO_EPS:
-        fixed = anchor_at(1.0)
-        return lambda _t: fixed
-    return lambda t: anchor_at(t) + (1.0 - t) * offset0
-
-
 def _collect_pin_group_terms(
     body: dict[str, Any],
     start: np.ndarray,
     target: np.ndarray,
+    pin_scale: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[_SpringTerm]]:
     n_verts = len(start)
     static_fixed = np.zeros(n_verts, dtype=bool)
@@ -397,7 +526,7 @@ def _collect_pin_group_terms(
         pinned_any[pts] = True
         g_start = start[pts]
         raw_targets = group.get("targets", [])
-        g_target = np.asarray(raw_targets, dtype=np.float64) if raw_targets else target[pts]
+        g_target = np.asarray(raw_targets, dtype=np.float64) if len(raw_targets) else target[pts]
         tol = float(group["tolerance_m"])
         stiff = float(group["stiffness_n_m"])
         if tol <= 0.0:
@@ -405,8 +534,7 @@ def _collect_pin_group_terms(
                 _SpringTerm(
                     indices=pts,
                     stiffness=np.full(len(pts), stiff, dtype=np.float64),
-                    hard=False,
-                    aim_fn=_make_point_aim_fn(g_start, g_target),
+                    aim=g_target,
                 )
             )
             continue
@@ -415,13 +543,12 @@ def _collect_pin_group_terms(
         static_fixed[pts[~moved]] = True
         if np.any(moved):
             m_pts = pts[moved]
-            k_eff = max(stiff, HARD_PIN_MIN_STIFFNESS_N_M)
+            k_eff = stiff * pin_scale
             terms.append(
                 _SpringTerm(
                     indices=m_pts,
                     stiffness=np.full(len(m_pts), k_eff, dtype=np.float64),
-                    hard=True,
-                    aim_fn=_make_point_aim_fn(g_start[moved], g_target[moved]),
+                    aim=g_target[moved],
                 )
             )
     return static_fixed, hard_pinned, pinned_any, terms
@@ -432,11 +559,12 @@ def _compile_soft_pins(
     nodal_mass: np.ndarray,
     dt: float,
     extra_terms: list[_SpringTerm],
+    pin_scale: float,
 ) -> _SoftPinPlan:
     start = np.asarray(body["start"], dtype=np.float64)
     target = np.asarray(body["target"], dtype=np.float64)
     n_verts = len(start)
-    static_fixed, hard_pinned, pinned_any, terms = _collect_pin_group_terms(body, start, target)
+    static_fixed, hard_pinned, pinned_any, terms = _collect_pin_group_terms(body, start, target, pin_scale)
 
     guide_k = float(body.get("guide_n_m", 0.0))
     if guide_k > 0.0:
@@ -446,8 +574,7 @@ def _compile_soft_pins(
                 _SpringTerm(
                     indices=free,
                     stiffness=np.full(len(free), guide_k, dtype=np.float64),
-                    hard=False,
-                    aim_fn=_make_point_aim_fn(start[free], target[free]),
+                    aim=target[free],
                 )
             )
 
@@ -455,65 +582,53 @@ def _compile_soft_pins(
     if prox_k > 0.0:
         free = np.flatnonzero(~hard_pinned)
         if len(free) > 0:
-            fixed_start = start[free].copy()
             terms.append(
                 _SpringTerm(
                     indices=free,
                     stiffness=np.full(len(free), prox_k, dtype=np.float64),
-                    hard=False,
-                    aim_fn=lambda _t, s=fixed_start: s,
+                    aim=start[free],
                 )
             )
 
     terms.extend(extra_terms)
 
     k_total = np.zeros(n_verts, dtype=np.float64)
-    hard_mask = np.zeros(n_verts, dtype=bool)
+    aim = np.zeros_like(start)
     for term in terms:
         np.add.at(k_total, term.indices, term.stiffness)
-        if term.hard:
-            hard_mask[term.indices] = True
-    k_total[static_fixed] = 0.0
-    constrained = np.flatnonzero(k_total > 0.0)
+        np.add.at(aim, term.indices, term.stiffness[:, None] * term.aim)
+    constrained = np.flatnonzero((k_total > 0.0) & ~static_fixed)
+    mass = nodal_mass[constrained]
+    if np.any(mass <= 0):
+        msg = "position constraints require positive FEM integration mass"
+        raise ValueError(msg)
+    # SoftPositionConstraint uses mass * strength_ratio in the incremental
+    # potential. Preserve the entire spring coefficient, including retries.
     strength_ratio = np.zeros(n_verts, dtype=np.float64)
-    if len(constrained) > 0:
-        mass = np.maximum(nodal_mass[constrained], ZERO_EPS)
-        ratio = k_total[constrained] * (dt * dt) / mass
-        ratio = np.where(hard_mask[constrained], np.maximum(ratio, HARD_PIN_MIN_STRENGTH_RATE), ratio)
-        strength_ratio[constrained] = np.clip(ratio, NEAR_ZERO_EPS, MAX_STRENGTH_RATE)
-
-    return _SoftPinPlan(
-        static_fixed=static_fixed,
-        terms=terms,
-        constrained_indices=constrained,
-        strength_ratio=strength_ratio,
-    )
+    strength_ratio[constrained] = k_total[constrained] * dt**2 / mass
+    targets = aim[constrained] / k_total[constrained, None]
+    if (
+        not np.isfinite(strength_ratio).all()
+        or not np.isfinite(targets).all()
+        or np.any(strength_ratio[constrained] <= 0)
+    ):
+        msg = "unrepresentable position constraint"
+        raise ValueError(msg)
+    return _SoftPinPlan(static_fixed, targets, constrained, strength_ratio)
 
 
-def _evaluate_pin_aim(plan: _SoftPinPlan, n_verts: int, t: float) -> np.ndarray:
-    num = np.zeros((n_verts, 3), dtype=np.float64)
-    den = np.zeros(n_verts, dtype=np.float64)
-    for term in plan.terms:
-        aim = term.aim_fn(t)
-        np.add.at(num, term.indices, term.stiffness[:, None] * aim)
-        np.add.at(den, term.indices, term.stiffness)
-    out = np.zeros((n_verts, 3), dtype=np.float64)
-    idx = plan.constrained_indices
-    out[idx] = num[idx] / den[idx, None]
-    return out
-
-
-def _collect_nodal_loads(body: dict[str, Any], n_verts: int, static_fixed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    loads = np.zeros((n_verts, 3), dtype=np.float64)
-    for raw_idx, force in body.get("loads", []):
-        loads[int(raw_idx)] += np.asarray(force, dtype=np.float64)
-    active = np.any(np.abs(loads) > ZERO_EPS, axis=1) & ~static_fixed
+def _collect_nodal_loads(
+    body: dict[str, Any], static_fixed: np.ndarray, *, reactions: bool
+) -> tuple[np.ndarray, np.ndarray]:
+    loads = np.zeros((len(static_fixed), 3), dtype=np.float64)
+    np.add.at(loads, body["load_nodes"], body["forces"])
+    active = ~static_fixed if reactions else np.any(np.abs(loads) > ZERO_EPS, axis=1) & ~static_fixed
     return loads, np.flatnonzero(active)
 
 
 def _apply_contact_subset(sc: object, body: dict[str, Any], contact_elem_id: int) -> None:
     contact_tris = body.get("contact_triangles", [])
-    if not contact_tris:
+    if not len(contact_tris):
         return
     from uipc import builtin, view  # noqa: PLC0415
 
@@ -562,186 +677,118 @@ def _apply_contact_subset(sc: object, body: dict[str, Any], contact_elem_id: int
 
 
 class _SceneBuilder:
-    def __init__(self, problem: dict[str, Any], dt: float, continuation_steps: int) -> None:
+    def __init__(self, problem: dict[str, Any], dt: float, penalty: float, pin_scale: float) -> None:
         from uipc import Scene, constitution  # noqa: PLC0415
 
         self.problem = problem
         self.dt = dt
-        self.continuation_steps = continuation_steps
+        self.penalty = penalty
+        self.pin_scale = pin_scale
         bodies = problem["bodies"]
         pairs = problem["pairs"]
         self.contact_bodies = {int(idx) for pair in pairs for idx in pair}
         self.paired_with_zero = {int(a) for a, b in pairs if float(bodies[int(b)]["thickness_m"]) <= 0.0} | {
             int(b) for a, b in pairs if float(bodies[int(a)]["thickness_m"]) <= 0.0
         }
-        self.pinned_trajs: dict[int, _PinnedTrajectory] = {
-            i: _build_pinned_trajectory(b) for i, b in enumerate(bodies) if b["kind"] == "Pinned"
+        # A moving contact surface has FEM degrees of freedom. Only a body
+        # without a scene slot can be replaced by its prescribed targets.
+        self.static_targets = {
+            i: b["target"] for i, b in enumerate(bodies) if b["kind"] == "Pinned" and i not in self.contact_bodies
         }
-        self.pinned_att_terms, self.stitch_specs = self._partition_attachments(bodies)
-        self.soft_links, self.pinned_links = self._partition_links(bodies)
-        shell_indices = {
-            i
-            for i, b in enumerate(bodies)
-            if _is_shell_body(b)
-            or (
-                b["kind"] == "Pinned"
-                and i in self.contact_bodies
-                and (b["triangles"] or b["contact_triangles"])
-                and not self._pinned_uses_affine(i, b)
-            )
+        self.pinned_att_terms, self.stitch_specs = self._partition_attachments()
+        self.barycentric: list[_BarycentricStitch] = []
+        self.reaction_bodies = {
+            att[key] for att in self.stitch_specs if len(att["bary_b"]) for key in ("body_a", "body_b")
         }
-
+        self.live_links, self.pinned_links = self._partition_links()
+        shell_indices = {i for i, b in enumerate(bodies) if not len(b["tets"])}
         self.d_hat = _compute_d_hat(bodies, pairs, shell_indices)
         self.scene = Scene(_configure_scene(problem, self.d_hat, dt))
-        self.abshell = constitution.AffineBodyShell()
         self.snh = constitution.StableNeoHookean()
         self.nhs = constitution.NeoHookeanShell()
         self.dsb = constitution.DiscreteShellBending()
         self.empty_fem = constitution.Empty()
         self.feef = constitution.FiniteElementExternalForce()
         self.spc = constitution.SoftPositionConstraint()
-        self.stc = constitution.SoftTransformConstraint()
         self.svs = constitution.SoftVertexStitch()
-        self.sves = constitution.SoftVertexEdgeStitch()
-        self.svts = constitution.SoftVertexTriangleStitch()
+        self.layers: list[tuple[int, _BodyState]] = []
         self._register_constitutions(bodies)
         self.contact_elems, self.self_collide = self._register_contacts(problem)
 
-    def _pinned_uses_affine(self, body_idx: int, body: dict[str, Any]) -> bool:
-        if not (body["triangles"] or body["contact_triangles"]):
-            return False
-        traj = self.pinned_trajs[body_idx]
-        return (not traj.is_moving) or (traj.transform(1.0) is not None)
-
     def _partition_links(
-        self, bodies: list[dict[str, Any]]
+        self,
     ) -> tuple[
         dict[tuple[int, int], list[tuple[int, int, float, float]]],
         list[tuple[int, int, int, int, float, float]],
     ]:
-        soft_links: dict[tuple[int, int], list[tuple[int, int, float, float]]] = {}
+        live_links: dict[tuple[int, int], list[tuple[int, int, float, float]]] = {}
         pinned_links: list[tuple[int, int, int, int, float, float]] = []
-        for link in self.problem.get("links", []):
-            a, b = int(link["body_a"]), int(link["body_b"])
-            na, nb = int(link["node_a"]), int(link["node_b"])
-            kappa = float(link["stiffness_n_m"])
-            rest_len = float(link["rest_m"])
-            kind_a, kind_b = bodies[a]["kind"], bodies[b]["kind"]
-            if kind_a == "Pinned" and kind_b == "Pinned":
+        for nodes, params in zip(self.problem["links"], self.problem["link_params"], strict=True):
+            a, na, b, nb = map(int, nodes)
+            kappa, rest_len = map(float, params)
+            if a in self.static_targets and b in self.static_targets:
                 continue
-            if kind_a == "Soft" and kind_b == "Soft":
+            if a not in self.static_targets and b not in self.static_targets:
                 if a > b:
                     a, b, na, nb = b, a, nb, na
-                soft_links.setdefault((a, b), []).append((na, nb, kappa, rest_len))
-            elif kind_a == "Soft":
+                live_links.setdefault((a, b), []).append((na, nb, kappa, rest_len))
+            elif a not in self.static_targets:
                 pinned_links.append((a, na, b, nb, kappa, rest_len))
             else:
                 pinned_links.append((b, nb, a, na, kappa, rest_len))
-        return soft_links, pinned_links
+        return live_links, pinned_links
 
     def _partition_attachments(
-        self, bodies: list[dict[str, Any]]
+        self,
     ) -> tuple[dict[int, list[_SpringTerm]], list[dict[str, Any]]]:
         pinned_terms: dict[int, list[_SpringTerm]] = {}
         stitches: list[dict[str, Any]] = []
 
         for att in self.problem.get("attachments", []):
-            if not att["points_a"]:
+            if not len(att["points_a"]):
                 continue
             a, b = int(att["body_a"]), int(att["body_b"])
-            kind = str(att["kind"])
-            body_a, body_b = bodies[a], bodies[b]
-            if body_a["kind"] == "Pinned" and body_b["kind"] == "Pinned":
+            if a in self.static_targets and b in self.static_targets:
                 continue
-            if kind == "PointPoint":
-                if body_a["kind"] == "Soft" and body_b["kind"] == "Soft":
-                    stitches.append(att)
-                else:
-                    soft_idx, pin_idx = (a, b) if body_a["kind"] == "Soft" else (b, a)
-                    soft_pts = np.asarray(
-                        att["points_a"] if body_a["kind"] == "Soft" else att["targets_b"], dtype=np.int64
-                    )
-                    pin_pts = np.asarray(
-                        att["targets_b"] if body_a["kind"] == "Soft" else att["points_a"], dtype=np.int64
-                    )
-                    start_soft = np.asarray(bodies[soft_idx]["start"], dtype=np.float64)[soft_pts]
-                    tol = float(att["tolerance_m"])
-                    stiff = (
-                        max(float(att["stiffness_n_m"]), HARD_PIN_MIN_STIFFNESS_N_M)
-                        if tol > 0.0
-                        else float(att["stiffness_n_m"])
-                    )
-                    pinned_terms.setdefault(soft_idx, []).append(
-                        _SpringTerm(
-                            indices=soft_pts,
-                            stiffness=np.full(len(soft_pts), stiff, dtype=np.float64),
-                            hard=tol > 0.0,
-                            aim_fn=_pinned_attachment_aim_fn(start_soft, self.pinned_trajs[pin_idx], pin_pts, None),
-                        )
-                    )
-                continue
-
-            if body_a["kind"] == "Soft" and body_b["kind"] == "Pinned":
-                arity = 2 if kind == "PointEdge" else 3
-                pts_a = np.asarray(att["points_a"], dtype=np.int64)
-                tgts_b = np.asarray(att["targets_b"], dtype=np.int64).reshape(len(pts_a), arity)
-                bary_b = np.asarray(att["bary_b"], dtype=np.float64).reshape(len(pts_a), arity)
-                start_a = np.asarray(body_a["start"], dtype=np.float64)[pts_a]
-                tol = float(att["tolerance_m"])
-                stiff = (
-                    max(float(att["stiffness_n_m"]), HARD_PIN_MIN_STIFFNESS_N_M)
-                    if tol > 0.0
-                    else float(att["stiffness_n_m"])
-                )
-                pinned_terms.setdefault(a, []).append(
-                    _SpringTerm(
-                        indices=pts_a,
-                        stiffness=np.full(len(pts_a), stiff, dtype=np.float64),
-                        hard=tol > 0.0,
-                        aim_fn=_pinned_attachment_aim_fn(start_a, self.pinned_trajs[b], tgts_b, bary_b),
-                    )
-                )
-            else:
+            pts, targets = att["points_a"], att["targets_b"]
+            if att["kind"] == "PointPoint" and a in self.static_targets:
+                a, b, pts, targets = b, a, targets, pts
+            if b not in self.static_targets:
                 stitches.append(att)
+                continue
+            aim = self.static_targets[b][targets]
+            if len(att["bary_b"]):
+                weights = att["bary_b"].reshape(len(pts), -1)
+                aim = np.einsum("ij,ijk->ik", weights, aim.reshape(len(pts), -1, 3))
+            hard = att["tolerance_m"] > 0
+            stiff = att["stiffness_n_m"]
+            if hard:
+                stiff = max(stiff, self.penalty)
+            pinned_terms.setdefault(a, []).append(_SpringTerm(pts, np.full(len(pts), stiff), aim))
 
         return pinned_terms, stitches
 
-    def _pinned_modes(self, bodies: list[dict[str, Any]]) -> tuple[bool, bool, bool]:
-        has_affine = False
-        has_stc = False
-        has_kinematic_shell = False
-        for i, body in enumerate(bodies):
-            has_tris = bool(body["triangles"] or body["contact_triangles"])
-            if body["kind"] != "Pinned" or i not in self.contact_bodies or not has_tris:
-                continue
-            if self._pinned_uses_affine(i, body):
-                has_affine = True
-                has_stc = has_stc or self.pinned_trajs[i].is_moving
-            else:
-                has_kinematic_shell = True
-        return has_affine, has_stc, has_kinematic_shell
-
     def _register_constitutions(self, bodies: list[dict[str, Any]]) -> None:
         tab = self.scene.constitution_tabular()
-        has_affine, has_stc, has_kinematic_shell = self._pinned_modes(bodies)
-        stitch_kinds = {att["kind"] for att in self.stitch_specs}
-        has_loads = any(
-            b["kind"] == "Soft" and any(any(abs(float(v)) > ZERO_EPS for v in f) for _, f in b.get("loads", []))
-            for b in bodies
-        )
-        has_links = bool(self.soft_links or self.pinned_links)
+        has_segments = any(len(b["segments"]) for b in bodies)
+        has_overlay = any(_needs_overlay(b) for b in bodies)
+        has_loads = any(b["kind"] == "Soft" and len(b["forces"]) for b in bodies)
+        has_links = bool(self.live_links or self.pinned_links)
+        anchors = self.pinned_links or any(a["body_a"] in self.static_targets for a in self.stitch_specs)
         for needed, const in (
-            (has_affine, self.abshell),
-            (has_stc, self.stc),
-            (any(b["kind"] == "Soft" and b["tets"] for b in bodies), self.snh),
-            (has_kinematic_shell or any(_is_shell_body(b) for b in bodies), self.nhs),
-            (any(_is_shell_body(b) and float(b["bending_nm"]) > 0.0 for b in bodies), self.dsb),
-            (bool(self.pinned_links), self.empty_fem),
-            (has_loads, self.feef),
+            (any(b["kind"] == "Soft" and len(b["tets"]) for b in bodies), self.snh),
+            (any(b["membrane_moduli"][0] > 0 for b in bodies), self.nhs),
+            (any(float(b["bending_nm"]) > 0.0 for b in bodies), self.dsb),
+            (
+                anchors
+                or any(bodies[i]["kind"] == "Pinned" for i in self.contact_bodies)
+                or any(_is_shell_body(b) and not b["membrane_moduli"][0] for b in bodies)
+                or has_overlay,
+                self.empty_fem,
+            ),
+            (has_loads or self.reaction_bodies, self.feef),
             (True, self.spc),
-            ("PointPoint" in stitch_kinds or has_links, self.svs),
-            ("PointEdge" in stitch_kinds, self.sves),
-            ("PointTriangle" in stitch_kinds, self.svts),
+            (self.stitch_specs or has_links or has_segments or has_overlay, self.svs),
         ):
             if needed:
                 tab.insert(const)
@@ -792,162 +839,79 @@ class _SceneBuilder:
             if th_attr is not None:
                 view(th_attr)[:] = self._contact_radius(body_idx, body)
 
-    def _apply_nodal_loads(self, sc: object, loads: np.ndarray, loaded_idx: np.ndarray) -> None:
-        from uipc import view  # noqa: PLC0415
-
-        if len(loaded_idx) == 0:
-            return
-        self.feef.apply_to(sc, np.zeros((3, 1), dtype=np.float64), enable=False)
-        view(sc.vertices().find("external_force/is_constrained"))[loaded_idx] = 1  # type: ignore[attr-defined]
-        init_scale = 1.0 if self.continuation_steps <= 1 else 0.0
-        view(sc.vertices().find("external_force"))[loaded_idx] = (  # type: ignore[attr-defined]
-            init_scale * loads[loaded_idx]
-        ).reshape(-1, 3, 1)
-
-    def _attach_soft_animator(
-        self,
-        obj: object,
-        plan: _SoftPinPlan,
-        n_verts: int,
-        loads: np.ndarray,
-        loaded_idx: np.ndarray,
+    def _apply_boundary_conditions(
+        self, sc: object, plan: _SoftPinPlan, loads: np.ndarray, loaded_idx: np.ndarray
     ) -> None:
         from uipc import builtin, view  # noqa: PLC0415
 
-        steps = self.continuation_steps
-        has_pins = plan.has_constraints
-        has_loads = len(loaded_idx) > 0
+        vertices = sc.vertices()  # type: ignore[attr-defined]
+        if plan.has_constraints:
+            self.spc.apply_to(sc, 100.0)
+            view(vertices.find("strength_ratio"))[:] = plan.strength_ratio
+        view(vertices.find(builtin.is_fixed))[plan.static_fixed] = 1
+        if len(loaded_idx) == 0:
+            return
+        self.feef.apply_to(sc, np.zeros((3, 1), dtype=np.float64), enable=False)
+        view(vertices.find("external_force/is_constrained"))[loaded_idx] = 1
+        view(vertices.find("external_force"))[loaded_idx] = loads[loaded_idx].reshape(-1, 3, 1)
+
+    def _attach_soft_animator(self, obj: object, plan: _SoftPinPlan) -> None:
+        from uipc import builtin, view  # noqa: PLC0415
+
         constrained = plan.constrained_indices
+        aim = plan.targets.reshape(-1, 3, 1)
 
         def animate(info: object) -> None:
-            t = min(float(info.frame()) / float(steps), 1.0)  # type: ignore[attr-defined]
             geo = info.geo_slots()[0].geometry()  # type: ignore[attr-defined]
-            if has_pins:
-                ic = view(geo.vertices().find(builtin.is_constrained))
-                ic[:] = 0
-                ic[constrained] = 1
-                aim = _evaluate_pin_aim(plan, n_verts, t)
-                view(geo.vertices().find(builtin.aim_position))[constrained] = aim[constrained].reshape(-1, 3, 1)
-            if has_loads:
-                f_ic = view(geo.vertices().find("external_force/is_constrained"))
-                f_ic[:] = 0
-                f_ic[loaded_idx] = 1
-                view(geo.vertices().find("external_force"))[loaded_idx] = (t * loads[loaded_idx]).reshape(-1, 3, 1)
+            view(geo.vertices().find(builtin.is_constrained))[constrained] = 1
+            view(geo.vertices().find(builtin.aim_position))[constrained] = aim
 
         self.scene.animator().insert(obj, animate)
 
     def build_body(self, body_idx: int, body: dict[str, Any]) -> _BodyState:
         if body["kind"] == "Pinned":
             return self._build_pinned(body_idx, body)
-        if body["tets"]:
-            return self._build_tet(body_idx, body)
-        return self._build_shell(body_idx, body)
+        if not len(body["tets"]):
+            return self._build_shell(body_idx, body)
+        solid = self._build_tet(body_idx, body)
+        if _needs_overlay(body):
+            # One base FEM constitution per complex. Tie a contact-free membrane
+            # to the solid surface with native zero-length harmonic stitches.
+            layer = self._build_shell(body_idx, self._surface_layer(body), overlay=True)
+            self.layers.append((body_idx, layer))
+            ids = np.arange(body["surface_points"], dtype=np.int32)
+            geo = self.svs.create_geometry((solid.slot, layer.slot), np.column_stack((ids, ids)), self.penalty)
+            self.scene.objects().create(f"surface_ties_{body_idx}").geometries().create(geo)
+        return solid
 
     def _build_pinned(self, body_idx: int, body: dict[str, Any]) -> _BodyState:
-        traj = self.pinned_trajs[body_idx]
-        n_verts = len(traj.start)
-        raw_tris = body["triangles"] or body["contact_triangles"]
-        if body_idx not in self.contact_bodies or not raw_tris:
+        n_verts = len(body["start"])
+        raw_tris = body["triangles"] if len(body["triangles"]) else body["contact_triangles"]
+        if body_idx in self.static_targets:
             return _BodyState(
                 slot=None,
-                rest_slot=None,
-                rest_sc=None,
                 fixed_mask=np.ones(n_verts, dtype=bool),
                 nodal_mass=np.zeros(n_verts),
-                static_positions=traj.target,
+                static_positions=body["target"],
             )
-        tris = np.asarray(raw_tris, dtype=np.int32)
-        if self._pinned_uses_affine(body_idx, body):
-            return self._build_pinned_affine(body_idx, body, traj, tris)
-        return self._build_pinned_kinematic(body_idx, body, traj, tris)
+        # In 1.0.1 the affine CUDA reporter omits vertex thickness although
+        # startup checks include it. FEM uses the same radii for both.
+        return self._build_shell(body_idx, {**body, "triangles": raw_tris})
 
-    def _build_pinned_affine(
-        self, body_idx: int, body: dict[str, Any], traj: _PinnedTrajectory, tris: np.ndarray
-    ) -> _BodyState:
-        from uipc import builtin, geometry, view  # noqa: PLC0415
+    def _set_mass(self, sc: object, mass: np.ndarray, density: float, isolated: np.ndarray | None = None) -> None:
+        from uipc import builtin, view  # noqa: PLC0415
 
-        n_verts = len(traj.start)
-        sc = geometry.trimesh(traj.start, tris)
-        sc_rest = geometry.trimesh(traj.start, tris)
-        for s in (sc, sc_rest):
-            geometry.label_surface(s)
-            self.abshell.apply_to(s, 1e8, 1000.0, DEFAULT_SHELL_RADIUS_M)
-            if traj.is_moving:
-                self.stc.apply_to(s, np.array([AFFINE_TRANSFORM_STRENGTH, AFFINE_TRANSFORM_STRENGTH]))
-            else:
-                view(s.instances().find(builtin.is_fixed))[:] = 1
-            self._apply_contact(s, body_idx, body, allow_self=False, set_thickness=True)
-        obj = self.scene.objects().create(f"pinned_{body_idx}")
-        slot, rest_slot = obj.geometries().create(sc, sc_rest)
-        if traj.is_moving:
-            steps = self.continuation_steps
-
-            def animate_affine(info: object, tr: _PinnedTrajectory = traj) -> None:
-                t = min(float(info.frame()) / float(steps), 1.0)  # type: ignore[attr-defined]
-                mat = tr.transform(t)
-                if mat is None:
-                    return
-                geo = info.geo_slots()[0].geometry()  # type: ignore[attr-defined]
-                view(geo.instances().find(builtin.is_constrained))[:] = 1
-                view(geo.instances().find(builtin.aim_transform))[:] = mat.reshape(1, 4, 4)
-
-            self.scene.animator().insert(obj, animate_affine)
-        return _BodyState(
-            slot=slot,
-            rest_slot=rest_slot,
-            rest_sc=sc_rest,
-            fixed_mask=np.ones(n_verts, dtype=bool),
-            nodal_mass=np.zeros(n_verts),
-            affine_start=traj.start,
-        )
-
-    def _build_pinned_kinematic(
-        self, body_idx: int, body: dict[str, Any], traj: _PinnedTrajectory, tris: np.ndarray
-    ) -> _BodyState:
-        from uipc import builtin, constitution, geometry, view  # noqa: PLC0415
-
-        n_verts = len(traj.start)
-        r_shell = max(self._contact_radius(body_idx, body), 1e-5)
-        thickness_h = 2.0 * r_shell
-        mod2d = constitution.ElasticModuli2D.lame(
-            (KINEMATIC_SHELL_KAPPA - KINEMATIC_SHELL_MU) / thickness_h, KINEMATIC_SHELL_MU / thickness_h
-        )
-        _, nodal_mass = _shell_nodal_mass(body, traj.start, tris, thickness_h)
-        mass = np.maximum(nodal_mass, ZERO_EPS)
-        strength_ratio = np.clip(
-            np.maximum(HARD_PIN_MIN_STIFFNESS_N_M * (self.dt * self.dt) / mass, HARD_PIN_MIN_STRENGTH_RATE),
-            NEAR_ZERO_EPS,
-            MAX_STRENGTH_RATE,
-        )
-        sc = geometry.trimesh(traj.start, tris)
-        sc_rest = geometry.trimesh(traj.start, tris)
-        for s in (sc, sc_rest):
-            geometry.label_surface(s)
-            self.nhs.apply_to(s, mod2d, VIRTUAL_DENSITY_KG_M3, r_shell)
-            self.spc.apply_to(s, 100.0)
-            view(s.vertices().find("strength_ratio"))[:] = strength_ratio
-            self._apply_contact(s, body_idx, body, allow_self=False, set_thickness=False)
-        obj = self.scene.objects().create(f"pinned_kin_{body_idx}")
-        slot, rest_slot = obj.geometries().create(sc, sc_rest)
-        steps = self.continuation_steps
-
-        def animate_kin(info: object, tr: _PinnedTrajectory = traj) -> None:
-            t = min(float(info.frame()) / float(steps), 1.0)  # type: ignore[attr-defined]
-            geo = info.geo_slots()[0].geometry()  # type: ignore[attr-defined]
-            view(geo.vertices().find(builtin.is_constrained))[:] = 1
-            view(geo.vertices().find(builtin.aim_position))[:] = tr.points(t).reshape(-1, 3, 1)
-
-        self.scene.animator().insert(obj, animate_kin)
-        return _BodyState(
-            slot=slot,
-            rest_slot=rest_slot,
-            rest_sc=sc_rest,
-            fixed_mask=np.ones(n_verts, dtype=bool),
-            nodal_mass=np.zeros(n_verts),
-        )
+        vertices = sc.vertices()  # type: ignore[attr-defined]
+        view(vertices.create("mass", 0.0))[:] = mass
+        # The numerical inertia used by BDF1 must never create weight.
+        if density == 0:
+            vertices.create(builtin.gravity, np.zeros((3, 1)))
+        elif isolated is not None and isolated.any():
+            gravity = np.array(self.problem["gravity"], dtype=float).reshape(3, 1)
+            view(vertices.create(builtin.gravity, gravity))[isolated] = 0.0
 
     def _build_tet(self, body_idx: int, body: dict[str, Any]) -> _BodyState:
-        from uipc import builtin, constitution, geometry, view  # noqa: PLC0415
+        from uipc import constitution, geometry, view  # noqa: PLC0415
 
         rest = np.asarray(body["rest"], dtype=np.float64)
         start = np.asarray(body["start"], dtype=np.float64)
@@ -956,54 +920,64 @@ class _SceneBuilder:
         sc_rest = geometry.tetmesh(rest, tets)
 
         rho, nodal_mass = _tet_nodal_mass(body, tets, len(rest))
-        plan = _compile_soft_pins(body, nodal_mass, self.dt, self.pinned_att_terms.get(body_idx, []))
-        loads, loaded_idx = _collect_nodal_loads(body, len(rest), plan.static_fixed)
+        plan = _compile_soft_pins(body, nodal_mass, self.dt, self.pinned_att_terms.get(body_idx, []), self.pin_scale)
+        loads, loaded_idx = _collect_nodal_loads(body, plan.static_fixed, reactions=body_idx in self.reaction_bodies)
         cell_moduli = body.get("cell_moduli", [])
-        mod_arr = np.asarray(cell_moduli, dtype=np.float64) if cell_moduli else None
+        mod_arr = np.asarray(cell_moduli, dtype=np.float64) if len(cell_moduli) else None
         mu0, kappa0 = (
             (float(mod_arr[0, 0]), float(mod_arr[0, 1]))
             if mod_arr is not None
             else (float(body["solid_moduli"][0]), float(body["solid_moduli"][1]))
         )
         mod3d = constitution.ElasticModuli.lame(kappa0 - (2.0 / 3.0) * mu0, mu0)
-        static_pinned = np.flatnonzero(plan.static_fixed)
 
         for sc in (sc_start, sc_rest):
             geometry.label_surface(sc)
             geometry.label_triangle_orient(sc)
             self.snh.apply_to(sc, mod3d, rho)
+            self._set_mass(sc, nodal_mass, body["volume_density"])
             if mod_arr is not None:
                 # StableNeoHookean stores lambda_snh = lambda + mu = kappa + mu / 3.
                 view(sc.tetrahedra().find("mu"))[:] = mod_arr[:, 0]
                 view(sc.tetrahedra().find("lambda"))[:] = mod_arr[:, 1] + mod_arr[:, 0] / 3.0
-            if plan.has_constraints:
-                self.spc.apply_to(sc, 100.0)
-                view(sc.vertices().find("strength_ratio"))[:] = plan.strength_ratio
-            self._apply_nodal_loads(sc, loads, loaded_idx)
+            self._apply_boundary_conditions(sc, plan, loads, loaded_idx)
             self._apply_contact(sc, body_idx, body, allow_self=True, set_thickness=True)
-            if len(static_pinned) > 0:
-                view(sc.vertices().find(builtin.is_fixed))[static_pinned] = 1
 
         obj = self.scene.objects().create(f"solid_{body_idx}")
-        slot, rest_slot = obj.geometries().create(sc_start, sc_rest)
-        if plan.has_constraints or (len(loaded_idx) > 0 and self.continuation_steps > 1):
-            self._attach_soft_animator(obj, plan, len(rest), loads, loaded_idx)
+        slot, _ = obj.geometries().create(sc_start, sc_rest)
+        if plan.has_constraints:
+            self._attach_soft_animator(obj, plan)
         return _BodyState(
             slot=slot,
-            rest_slot=rest_slot,
-            rest_sc=sc_rest,
             fixed_mask=plan.static_fixed,
             nodal_mass=nodal_mass,
         )
 
-    def _build_shell(self, body_idx: int, body: dict[str, Any]) -> _BodyState:
-        from uipc import builtin, constitution, geometry, view  # noqa: PLC0415
+    @staticmethod
+    def _surface_layer(body: dict[str, Any]) -> dict[str, Any]:
+        n = body["surface_points"]
+        return {
+            **body,
+            "pin_groups": [],
+            "guide_n_m": 0.0,
+            "proximal_n_m": 0.0,
+            **{key: body[key][:n] for key in ("rest", "start", "target")},
+            "load_nodes": body["load_nodes"][:0],
+            "forces": body["forces"][:0],
+        }
 
-        rest = np.asarray(body["rest"], dtype=np.float64)
-        start = np.asarray(body["start"], dtype=np.float64)
-        tris = np.asarray(body["triangles"], dtype=np.int32)
-        sc_start = geometry.trimesh(start, tris)
-        sc_rest = geometry.trimesh(rest, tris)
+    def _build_shell(self, body_idx: int, body: dict[str, Any], *, overlay: bool = False) -> _BodyState:
+        from uipc import constitution, geometry  # noqa: PLC0415
+
+        rest, start = body["rest"], body["start"]
+        tris = body["triangles"].astype(np.int32)
+        if len(tris):
+            sc_start = geometry.trimesh(start, tris)
+            sc_rest = geometry.trimesh(rest, tris)
+        else:
+            edges = body["segments"].astype(np.int32)
+            sc_start = geometry.linemesh(start, edges)
+            sc_rest = geometry.linemesh(rest, edges)
 
         # NeoHookeanShell takes one-sided radius r_shell (physical thickness h = 2 * r_shell) and
         # reads vertices["thickness"] at solve time for membrane energy; never overwrite it after apply_to.
@@ -1014,85 +988,107 @@ class _SceneBuilder:
         thickness_h = 2.0 * r_shell
 
         rho, nodal_mass = _shell_nodal_mass(body, rest, tris, thickness_h)
-        plan = _compile_soft_pins(body, nodal_mass, self.dt, self.pinned_att_terms.get(body_idx, []))
-        loads, loaded_idx = _collect_nodal_loads(body, len(rest), plan.static_fixed)
+        # Cord nodes without area need inertia for relaxation only.
+        isolated = nodal_mass == 0
+        nodal_mass[isolated] = VIRTUAL_DENSITY_KG_M3 * thickness_h**3
+        terms = [] if overlay else self.pinned_att_terms.get(body_idx, [])
+        plan = _compile_soft_pins(body, nodal_mass, self.dt, terms, self.pin_scale)
+        loads, loaded_idx = _collect_nodal_loads(
+            body, plan.static_fixed, reactions=not overlay and body_idx in self.reaction_bodies
+        )
         mu_2d, kappa_2d = float(body["membrane_moduli"][0]), float(body["membrane_moduli"][1])
         mod2d = constitution.ElasticModuli2D.lame((kappa_2d - mu_2d) / thickness_h, mu_2d / thickness_h)
         bending = float(body["bending_nm"])
-        static_pinned = np.flatnonzero(plan.static_fixed)
 
         for sc in (sc_start, sc_rest):
             geometry.label_surface(sc)
-            self.nhs.apply_to(sc, mod2d, rho, r_shell)
-            if bending > 0.0:
-                self.dsb.apply_to(sc, bending)
-            if plan.has_constraints:
-                self.spc.apply_to(sc, 100.0)
-                view(sc.vertices().find("strength_ratio"))[:] = plan.strength_ratio
-            self._apply_nodal_loads(sc, loads, loaded_idx)
-            self._apply_contact(sc, body_idx, body, allow_self=True, set_thickness=False)
-            if len(static_pinned) > 0:
-                view(sc.vertices().find(builtin.is_fixed))[static_pinned] = 1
+            if mu_2d:
+                self.nhs.apply_to(sc, mod2d, rho, r_shell)
+            else:
+                self.empty_fem.apply_to(sc, rho, r_shell)
+            self._set_mass(sc, nodal_mass, body["surface_density"], isolated)
+            if bending > 0:
+                self._apply_bending(sc, bending, body["bending_scale"])
+            self._apply_boundary_conditions(sc, plan, loads, loaded_idx)
+            if not overlay and len(tris):
+                self._apply_contact(
+                    sc, body_idx, body, allow_self=body["kind"] == "Soft", set_thickness=body["kind"] == "Pinned"
+                )
 
         obj = self.scene.objects().create(f"shell_{body_idx}")
-        slot, rest_slot = obj.geometries().create(sc_start, sc_rest)
-        if plan.has_constraints or (len(loaded_idx) > 0 and self.continuation_steps > 1):
-            self._attach_soft_animator(obj, plan, len(rest), loads, loaded_idx)
+        slot, _ = obj.geometries().create(sc_start, sc_rest)
+        if plan.has_constraints:
+            self._attach_soft_animator(obj, plan)
         return _BodyState(
             slot=slot,
-            rest_slot=rest_slot,
-            rest_sc=sc_rest,
             fixed_mask=plan.static_fixed,
             nodal_mass=nodal_mass,
         )
 
+    def _apply_bending(self, sc: object, bending: float, scale: np.ndarray) -> None:
+        from uipc import view  # noqa: PLC0415
+
+        self.dsb.apply_to(sc, bending)
+        if len(scale):
+            edges = sc.edges()  # type: ignore[attr-defined]
+            ends = edges.topo().view().reshape(-1, 2)
+            view(edges.find("bending_stiffness"))[:] = bending * (0.5 * scale[ends]).sum(axis=1)
+
+    def _support_stiffness(self, state: _BodyState, idx: int, targets: np.ndarray) -> float:
+        support = self.problem["bodies"][idx]
+        # A prescribed collider is restrained by its pins, not membrane elasticity.
+        if support["kind"] == "Pinned":
+            return self.pin_scale * min(group["stiffness_n_m"] for group in support["pin_groups"])
+        inertia = float(state.nodal_mass[targets].max()) / self.dt**2
+        return max(inertia, support["membrane_moduli"][0], support["guide_n_m"])
+
     def build_stitches(self, states: list[_BodyState]) -> None:
-        edge_maps: dict[int, dict[tuple[int, int], int]] = {}
-        tri_maps: dict[int, dict[tuple[int, int, int], int]] = {}
+        for idx, body in enumerate(self.problem["bodies"]):
+            if len(body["segments"]):
+                # HookeanSpring infers rest length from the embedding. Distance
+                # stitches use the supplied rest length and k in N/m exactly.
+                params = body["segment_params"]
+                slot = states[idx].slot
+                self._springs(f"segments_{idx}", (slot, slot), body["segments"], params[:, 0], params[:, 1])
 
         for idx, att in enumerate(self.stitch_specs):
-            a, b = int(att["body_a"]), int(att["body_b"])
-            st_a, st_b = states[a], states[b]
-            kind = str(att["kind"])
-            pts_a = np.asarray(att["points_a"], dtype=np.int32)
-            if kind == "PointPoint":
-                tgts_b = np.asarray(att["targets_b"], dtype=np.int32)
-                pairs = np.stack([pts_a, tgts_b], axis=1)
-                stiff = float(att["stiffness_n_m"])
-                if float(att["tolerance_m"]) > 0.0:
-                    stiff = max(stiff, HARD_PIN_MIN_STIFFNESS_N_M)
-                geo = self.svs.create_geometry((st_a.slot, st_b.slot), pairs, stiff, 0.0)
-                self.scene.objects().create(f"stitch_pp_{idx}").geometries().create(geo)
-            elif kind == "PointEdge":
-                if b not in edge_maps:
-                    edges = st_b.rest_sc.edges().topo().view().reshape(-1, 2)
-                    edge_maps[b] = {(min(int(u), int(v)), max(int(u), int(v))): i for i, (u, v) in enumerate(edges)}
-                emap = edge_maps[b]
-                tgts_b = np.asarray(att["targets_b"], dtype=np.int32).reshape(-1, 2)
-                e_ids = np.array([emap[(min(int(u), int(v)), max(int(u), int(v)))] for u, v in tgts_b], dtype=np.int32)
-                pairs = np.stack([pts_a, e_ids], axis=1)
-                geo = self.sves.create_geometry(
-                    (st_a.slot, st_b.slot),
-                    (st_a.rest_slot, st_b.rest_slot),
-                    pairs,
-                    min_separate_distance=STITCH_SEPARATION_M,
+            a, b = att["body_a"], att["body_b"]
+            pts = att["points_a"]
+            k = att["stiffness_n_m"]
+            if att["tolerance_m"] > 0:
+                k = max(k, self.penalty)
+            targets = att["targets_b"].reshape(len(pts), -1)
+            weights = att["bary_b"].reshape(targets.shape) if len(att["bary_b"]) else np.ones_like(targets, dtype=float)
+            if targets.shape[1] > 1:
+                implicit = min(k, self._support_stiffness(states[b], b, targets))
+                stitch = _BarycentricStitch(a, b, pts, targets, weights, k, implicit)
+                stitch.initialize(states)
+                self.barycentric.append(stitch)
+                k = implicit
+            pairs = np.column_stack((np.repeat(pts, targets.shape[1]), targets.ravel()))
+            if a in self.static_targets:
+                self.pinned_links.extend(
+                    (b, int(y), a, int(x), float(stiff), 0.0)
+                    for (x, y), stiff in zip(pairs, k * weights.ravel(), strict=True)
                 )
-                self.scene.objects().create(f"stitch_pe_{idx}").geometries().create(geo)
             else:
-                if b not in tri_maps:
-                    tris = st_b.rest_sc.triangles().topo().view().reshape(-1, 3)
-                    tri_maps[b] = {tuple(sorted((int(u), int(v), int(w)))): i for i, (u, v, w) in enumerate(tris)}
-                tmap = tri_maps[b]
-                tgts_b = np.asarray(att["targets_b"], dtype=np.int32).reshape(-1, 3)
-                t_ids = np.array([tmap[tuple(sorted((int(u), int(v), int(w))))] for u, v, w in tgts_b], dtype=np.int32)
-                pairs = np.stack([pts_a, t_ids], axis=1)
-                geo = self.svts.create_geometry(
-                    (st_a.slot, st_b.slot),
-                    (st_a.rest_slot, st_b.rest_slot),
-                    pairs,
-                    min_separate_distance=STITCH_SEPARATION_M,
-                )
-                self.scene.objects().create(f"stitch_pt_{idx}").geometries().create(geo)
+                self._springs(f"attach_{idx}", (states[a].slot, states[b].slot), pairs, k * weights.ravel())
+
+    def _springs(
+        self,
+        name: str,
+        slots: tuple[Any, Any],
+        pairs: np.ndarray,
+        stiffness: np.ndarray,
+        rest: np.ndarray | None = None,
+    ) -> None:
+        from uipc import view  # noqa: PLC0415
+
+        geo = self.svs.create_geometry(slots, pairs.astype(np.int32), 1.0)
+        view(geo.instances().find("kappa"))[:] = stiffness
+        if rest is not None:
+            view(geo.instances().find("rest_length"))[:] = rest
+        self.scene.objects().create(name).geometries().create(geo)
 
     def _create_link_stitch(
         self,
@@ -1101,42 +1097,9 @@ class _SceneBuilder:
         slot_b: object,
         entries: list[tuple[int, int, float, float]],
     ) -> None:
-        from uipc import view  # noqa: PLC0415
-
         pairs = np.array([(na, nb) for na, nb, _, _ in entries], dtype=np.int32)
-        kappas = np.array([k for _, _, k, _ in entries], dtype=np.float64)
-        rests = np.array([r for _, _, _, r in entries], dtype=np.float64)
-        geo = self.svs.create_geometry((slot_a, slot_b), pairs, 1.0, 0.0)
-        view(geo.instances().find("kappa"))[:] = kappas
-        view(geo.instances().find("rest_length"))[:] = rests
-        self.scene.objects().create(name).geometries().create(geo)
-
-    def _attach_anchor_animator(
-        self,
-        obj: object,
-        moving_idx: np.ndarray,
-        moving_keys: list[tuple[int, int]],
-    ) -> None:
-        from uipc import builtin, view  # noqa: PLC0415
-
-        steps = self.continuation_steps
-        trajs = self.pinned_trajs
-
-        def animate_anchors(info: object) -> None:
-            t = min(float(info.frame()) / float(steps), 1.0)  # type: ignore[attr-defined]
-            geo = info.geo_slots()[0].geometry()  # type: ignore[attr-defined]
-            ic = view(geo.vertices().find(builtin.is_constrained))
-            ic[:] = 0
-            ic[moving_idx] = 1
-            pts_cache: dict[int, np.ndarray] = {}
-            aims = np.empty((len(moving_keys), 3), dtype=np.float64)
-            for j, (pin_idx, pin_node) in enumerate(moving_keys):
-                if pin_idx not in pts_cache:
-                    pts_cache[pin_idx] = trajs[pin_idx].points(t)
-                aims[j] = pts_cache[pin_idx][pin_node]
-            view(geo.vertices().find(builtin.aim_position))[moving_idx] = aims.reshape(-1, 3, 1)
-
-        self.scene.animator().insert(obj, animate_anchors)
+        params = np.array([(k, r) for _, _, k, r in entries])
+        self._springs(name, (slot_a, slot_b), pairs, params[:, 0], params[:, 1])
 
     def _build_pinned_link_anchors(self) -> tuple[object, dict[tuple[int, int], int]]:
         from uipc import builtin, geometry, view  # noqa: PLC0415
@@ -1149,47 +1112,18 @@ class _SceneBuilder:
                 anchor_map[key] = len(anchor_keys)
                 anchor_keys.append(key)
 
-        start_pts = np.array(
-            [self.pinned_trajs[pin_idx].start[pin_node] for pin_idx, pin_node in anchor_keys],
-            dtype=np.float64,
-        )
-        moving_mask = np.array(
-            [
-                self.pinned_trajs[pin_idx].is_moving
-                and float(
-                    np.abs(
-                        self.pinned_trajs[pin_idx].target[pin_node] - self.pinned_trajs[pin_idx].start[pin_node]
-                    ).max()
-                )
-                > ZERO_EPS
-                for pin_idx, pin_node in anchor_keys
-            ],
-            dtype=bool,
-        )
-        static_idx = np.flatnonzero(~moving_mask)
-        moving_idx = np.flatnonzero(moving_mask)
-
-        pc = geometry.pointcloud(start_pts)
-        pc_rest = geometry.pointcloud(start_pts)
-        for s in (pc, pc_rest):
-            self.empty_fem.apply_to(s, VIRTUAL_DENSITY_KG_M3, ANCHOR_POINT_RADIUS_M)
-            sc_attr = s.meta().find(builtin.self_collision)
-            if sc_attr is not None:
-                view(sc_attr)[:] = 0
-            if len(moving_idx) > 0:
-                self.spc.apply_to(s, MAX_STRENGTH_RATE)
-            if len(static_idx) > 0:
-                view(s.vertices().find(builtin.is_fixed))[static_idx] = 1
-
+        # Only the current equilibrium target matters for contact-free anchors.
+        pts = np.array([self.static_targets[i][v] for i, v in anchor_keys])
+        pc = geometry.pointcloud(pts)
+        self.empty_fem.apply_to(pc, VIRTUAL_DENSITY_KG_M3, ANCHOR_POINT_RADIUS_M)
+        view(pc.vertices().find(builtin.is_fixed))[:] = 1
+        view(pc.meta().find(builtin.self_collision))[:] = 0
         obj = self.scene.objects().create("pinned_link_anchors")
-        anchor_slot, _ = obj.geometries().create(pc, pc_rest)
-        if len(moving_idx) > 0:
-            moving_keys = [anchor_keys[int(i)] for i in moving_idx]
-            self._attach_anchor_animator(obj, moving_idx, moving_keys)
+        anchor_slot, _ = obj.geometries().create(pc, pc)
         return anchor_slot, anchor_map
 
     def build_links(self, states: list[_BodyState]) -> None:
-        for idx, ((a, b), entries) in enumerate(self.soft_links.items()):
+        for idx, ((a, b), entries) in enumerate(self.live_links.items()):
             self._create_link_stitch(f"cross_links_ss_{idx}", states[a].slot, states[b].slot, entries)
         if not self.pinned_links:
             return
@@ -1199,6 +1133,17 @@ class _SceneBuilder:
             by_soft.setdefault(soft_idx, []).append((soft_node, anchor_map[(pin_idx, pin_node)], kappa, rest_len))
         for idx, (soft_idx, entries) in enumerate(by_soft.items()):
             self._create_link_stitch(f"cross_links_sp_{idx}", states[soft_idx].slot, anchor_slot, entries)
+
+
+def _update_stitches(states: list[_BodyState], curr: list[np.ndarray], stitches: list[_BarycentricStitch]) -> float:
+    affected = {i for stitch in stitches for i in (stitch.a, stitch.b)}
+    residuals = {i: np.zeros_like(curr[i]) for i in affected}
+    for stitch in stitches:
+        stitch.update(states, curr, residuals)
+    return max(
+        (float(np.linalg.norm(f[~states[i].fixed_mask], axis=1).max(initial=0.0)) for i, f in residuals.items()),
+        default=0.0,
+    )
 
 
 def _step_metrics(
@@ -1251,7 +1196,6 @@ def _make_velocity_quencher(world: object) -> Callable[[], None] | None:
 @dataclass(frozen=True)
 class _SettleConfig:
     dt: float
-    continuation_steps: int
     max_frames: int
     min_check_frame: int
     tol_n: float
@@ -1261,6 +1205,7 @@ def _run_settle_loop(
     world: object,
     states: list[_BodyState],
     cfg: _SettleConfig,
+    stitches: list[_BarycentricStitch],
 ) -> tuple[bool, int, float, list[np.ndarray]]:
     quench_fem = _make_velocity_quencher(world)
     prev = [st.positions() for st in states]
@@ -1273,44 +1218,64 @@ def _run_settle_loop(
     for frame in range(1, cfg.max_frames + 1):
         world.advance()  # type: ignore[attr-defined]
         world.retrieve()  # type: ignore[attr-defined]
+        if not world.is_valid():  # type: ignore[attr-defined]
+            msg = "CUDA world invalid after advance"
+            raise RuntimeError(msg)
         frames_run = frame
         curr = [st.positions() for st in states]
         if any(not np.all(np.isfinite(arr)) for arr in curr):
             msg = "uipc produced non-finite vertex positions"
             raise RuntimeError(msg)
         max_disp, residual_n, ke, v_curr = _step_metrics(states, curr, prev, v_prev, cfg.dt)
+        # Bound the peak residual by the sum of the BDF1 and attachment force peaks.
+        if stitches:
+            residual_n += _update_stitches(states, curr, stitches)
         prev = curr
         if frame >= cfg.min_check_frame and max_disp < SETTLE_DISP_TOL_M and residual_n <= cfg.tol_n:
             converged = True
             break
 
-        # Kinetic damping (Cundall dynamic relaxation) after continuation completes:
-        # quench FEM velocities once continuation finishes and at every kinetic-energy peak
-        # so low-frequency modes settle rapidly without impeding monotonic fall or contact approach.
-        quench_now = quench_fem is not None and (
-            (cfg.continuation_steps > 1 and frame == cfg.continuation_steps)
-            or (frame > cfg.continuation_steps and prev_ke > 0.0 and ke < prev_ke)
-        )
-        if quench_now and quench_fem is not None:
+        # Quench at kinetic energy peaks during dynamic relaxation.
+        if quench_fem is not None and 0.0 < ke < prev_ke:
             quench_fem()
             v_prev = [np.zeros_like(v) for v in v_curr]
             prev_ke = 0.0
         else:
             v_prev = v_curr
-            prev_ke = ke if frame >= cfg.continuation_steps else 0.0
+            prev_ke = ke
 
     return converged, frames_run, residual_n, prev
 
 
-def solve_problem(problem: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+def _constraint_ratio(problem: dict[str, Any], positions: list[np.ndarray]) -> float:
+    worst = 0.0
+    for body, solved in zip(problem["bodies"], positions, strict=True):
+        for group in body["pin_groups"]:
+            pts, tol = group["points"], group["tolerance_m"]
+            if len(pts) and tol > 0:
+                target = group["targets"] if len(group["targets"]) else body["target"][pts]
+                gap = np.linalg.norm(solved[pts] - target, axis=1)
+                worst = max(worst, float(gap.max()) / tol)
+    for att in problem["attachments"]:
+        pts, tol = att["points_a"], att["tolerance_m"]
+        if not len(pts) or not tol:
+            continue
+        anchor = positions[att["body_b"]][att["targets_b"]]
+        if len(att["bary_b"]):
+            weights = att["bary_b"].reshape(len(pts), -1)
+            anchor = np.einsum("ij,ijk->ik", weights, anchor.reshape(len(pts), -1, 3))
+        gap = np.linalg.norm(positions[att["body_a"]][pts] - anchor, axis=1)
+        worst = max(worst, float(gap.max()) / tol)
+    return worst
+
+
+def _attempt(problem: dict[str, Any], config: dict[str, Any], pin_scale: float) -> tuple[dict[str, Any], float]:
     from uipc import Engine, Logger, World  # noqa: PLC0415
 
     Logger.set_level(Logger.Level.Warn)
-    t0 = time.perf_counter()
-
     dt = _select_dt(problem)
-    continuation_steps = max(int(config.get("continuation_steps", 1)), 1)
-    builder = _SceneBuilder(problem, dt, continuation_steps)
+    penalty = pin_scale * max(config["pin_stiffness_n_m"], HARD_PIN_MIN_STIFFNESS_N_M)
+    builder = _SceneBuilder(problem, dt, penalty, pin_scale)
     states = [builder.build_body(i, body) for i, body in enumerate(problem["bodies"])]
     builder.build_stitches(states)
     builder.build_links(states)
@@ -1318,9 +1283,8 @@ def solve_problem(problem: dict[str, Any], config: dict[str, Any]) -> dict[str, 
     settle_budget = max(int(problem["iterations"]), 1)
     settle_cfg = _SettleConfig(
         dt=dt,
-        continuation_steps=continuation_steps,
-        max_frames=continuation_steps + settle_budget,
-        min_check_frame=continuation_steps + min(MIN_SETTLE_FRAMES, settle_budget),
+        max_frames=1 + settle_budget,
+        min_check_frame=1 + min(MIN_SETTLE_FRAMES, settle_budget),
         tol_n=float(problem["tolerance_n"]),
     )
 
@@ -1333,41 +1297,133 @@ def solve_problem(problem: dict[str, Any], config: dict[str, Any]) -> dict[str, 
             msg = f"uipc World failed SanityCheck: {suffix}"
             raise RuntimeError(msg)
 
-        converged, frames_run, residual_n, positions = _run_settle_loop(world, states, settle_cfg)
+        all_states = [*states, *(layer for _, layer in builder.layers)]
+        converged, frames_run, residual_n, positions = _run_settle_loop(
+            world, all_states, settle_cfg, builder.barycentric
+        )
+        ratio = _constraint_ratio(problem, positions[: len(states)])
+        for (idx, _), layer in zip(builder.layers, positions[len(states) :], strict=True):
+            gap = np.linalg.norm(positions[idx][: len(layer)] - layer, axis=1)
+            ratio = max(ratio, float(gap.max()) / config["pin_tolerance_m"])
 
-    elapsed = time.perf_counter() - t0
     if not math.isfinite(residual_n):
         msg = f"uipc residual is non-finite: {residual_n}"
         raise RuntimeError(msg)
     return {
         "converged": converged,
         "newton_steps": frames_run,
-        "retries": 0,
         "residual_n": residual_n,
-        "seconds": elapsed,
-        "positions": [arr.tolist() for arr in positions],
-    }
+        "positions": positions[: len(states)],
+    }, ratio
+
+
+def _equilibrium(problem: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    pin_scale = 1.0
+    frames = retries = 0
+    while True:
+        result, ratio = _attempt(problem, config, pin_scale)
+        frames += result["newton_steps"]
+        if ratio <= 1 or not result["converged"] or retries + 1 >= config["attempts"]:
+            return {
+                **result,
+                "converged": result["converged"] and ratio <= 1,
+                "newton_steps": frames,
+                "retries": retries,
+            }
+        pin_scale *= 2 * ratio
+        retries += 1
+
+
+def _pinned_trial(body: dict[str, Any], current: np.ndarray, t: float, config: dict[str, Any]) -> dict[str, Any]:
+    target = body["target"].copy()
+    unassigned = np.ones(len(current), dtype=bool)
+    groups = []
+    for group in body["pin_groups"]:
+        points = group["points"]
+        unassigned[points] = False
+        if len(group["targets"]):
+            target[points] = group["targets"]
+        # Empty group targets refer to the body's interpolated target by point index.
+        groups.append({**group, "targets": []})
+    if unassigned.any():
+        groups.append(
+            {
+                "points": np.flatnonzero(unassigned),
+                "targets": [],
+                "stiffness_n_m": config["pin_stiffness_n_m"],
+                "tolerance_m": config["pin_tolerance_m"],
+            }
+        )
+    if t < 1.0:
+        target = _build_pinned_trajectory({**body, "target": target}).points(t)
+    return {**body, "rest": current, "start": current, "target": target, "pin_groups": groups}
+
+
+def _trial_body(body: dict[str, Any], current: np.ndarray, t: float, config: dict[str, Any]) -> dict[str, Any]:
+    if body["kind"] == "Pinned":
+        return _pinned_trial(body, current, t, config)
+    if t == 1.0:
+        return {**body, "start": current}
+    start, target = body["start"], body["target"]
+    groups = []
+    for group in body["pin_groups"]:
+        pts = group["points"]
+        goal = group["targets"] if len(group["targets"]) else target[pts]
+        groups.append({**group, "targets": _interpolate(start[pts], goal, t)})
+    aim = _interpolate(start, target, t)
+    return {**body, "start": current, "target": aim, "pin_groups": groups}
+
+
+def solve_problem(problem: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    started = time.perf_counter()
+    steps = config["continuation_steps"]
+    bodies = problem["bodies"]
+    current = [body["start"] for body in bodies]
+    accepted = 0.0
+    frames = splits = retries = 0
+    for step in range(1, steps + 1):
+        pending = [step / steps]
+        while pending:
+            t = pending.pop()
+            # Rebuild from the last equilibrium so rejected velocities, contact
+            # history and iterates cannot become the next warm start.
+            trial = [_trial_body(b, x, t, config) for b, x in zip(bodies, current, strict=True)]
+            result = _equilibrium({**problem, "bodies": trial}, config)
+            frames += result["newton_steps"]
+            retries += result["retries"]
+            if not result["converged"] and splits < config["max_bisections"]:
+                splits += 1
+                pending.extend((t, (accepted + t) / 2))
+                continue
+            if not result["converged"] or t == 1.0:
+                return {
+                    **result,
+                    "newton_steps": frames,
+                    "bisections": splits,
+                    "retries": retries,
+                    "target_fraction": t,
+                    "seconds": time.perf_counter() - started,
+                }
+            accepted = t
+            current = result["positions"]
+    msg = "continuation_steps must be positive"
+    raise ValueError(msg)
 
 
 def main() -> None:
-    # Reserve the original stdout pipe for framed JSON replies and route C/CUDA stdout logs to stderr.
+    # Keep native CUDA logs off the protocol pipe. Buffered output handles short writes.
     proto_fd = os.dup(1)
     os.dup2(2, 1)
-    proto_out = os.fdopen(proto_fd, "wb", buffering=0)
-    proto_in = sys.stdin.buffer
-
-    while True:
-        header = _read_exact(proto_in, 4)
-        if not header:
-            break
-        (length,) = struct.unpack("<I", header)
-        raw = _read_exact(proto_in, length)
-        try:
-            req = json.loads(raw.decode("utf-8"))
-            reply = solve_problem(req["problem"], req.get("config", {}))
-            _write_frame(proto_out, {"ok": True, "reply": reply})
-        except Exception as exc:  # noqa: BLE001
-            _write_frame(proto_out, {"ok": False, "error": str(exc)})
+    with os.fdopen(proto_fd, "wb") as proto_out:
+        while (req := _read_frame(sys.stdin.buffer)) is not None:
+            try:
+                reply = solve_problem(req["problem"], req["config"])
+            except Exception as exc:  # noqa: BLE001
+                _write_frame(proto_out, error=str(exc))
+            else:
+                _write_frame(proto_out, reply)
+                del reply
+            del req
 
 
 if __name__ == "__main__":

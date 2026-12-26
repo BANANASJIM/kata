@@ -188,11 +188,7 @@ mod tests {
 
     #[test]
     fn live_uipc_and_stark_agree_on_gravity_tet_equilibrium() {
-        if !kata_uipc::Uipc.available() {
-            assert!(
-                env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         let rest = vec![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]];
@@ -277,11 +273,7 @@ mod tests {
 
     #[test]
     fn live_uipc_and_stark_agree_on_hanging_cloth_gravity_stretch() {
-        if !kata_uipc::Uipc.available() {
-            assert!(
-                env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         // Hanging 0.1m x 0.1m cloth square pinned along the top edge (y = 0.1), no floor support.
@@ -439,11 +431,7 @@ mod tests {
 
     #[test]
     fn live_uipc_and_stark_agree_on_fem_rigid_and_fem_fem_attachments() {
-        if !kata_uipc::Uipc.available() {
-            assert!(
-                env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         let cfg = Config {
@@ -526,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn live_separated_barycentric_point_triangle_routes_to_stark() {
+    fn live_separated_barycentric_point_triangle_tracks_the_moving_target() {
         let cfg = Config {
             threads: 1,
             attempts: 10,
@@ -583,18 +571,15 @@ mod tests {
                 pair_friction: vec![],
                 pairs: vec![],
             };
-            let uipc_err = select(BACKENDS, &problem.required_capabilities(), Some("uipc"))
-                .err()
-                .expect("uipc must refuse non-coincident Soft<->Soft PointTriangle");
-            assert!(
-                matches!(uipc_err, Error::Invalid(ref m) if m.contains("arbitrary_barycentric_attachments")),
-                "{label}: unexpected uipc error {uipc_err:?}"
-            );
-            let auto_reply = select(BACKENDS, &problem.required_capabilities(), Some("auto"))
-                .expect("auto routes to stark")
-                .solve(&problem, &cfg)
-                .expect("stark solve");
-            assert_eq!(auto_reply.backend.name, "stark", "{label}: expected stark backend");
+            assert!(problem.required_capabilities().arbitrary_barycentric_attachments);
+            let reference = solve(&problem, &cfg, Some("stark")).expect("Stark equilibrium");
+            let auto_reply = solve(&problem, &cfg, None).expect("auto equilibrium");
+            assert!(auto_reply.converged && reference.converged);
+            assert_eq!(auto_reply.backend.name, if gpu_available() { "uipc" } else { "stark" });
+            // Only the attached point is determined. The triangle can freely rotate about it.
+            for k in 0..3 {
+                assert!((auto_reply.positions[1][0][k] - reference.positions[1][0][k]).abs() < 1e-4);
+            }
             let z = auto_reply.positions[1][0][2];
             assert!(
                 (z - 0.02).abs() < 2e-4,
@@ -862,13 +847,217 @@ mod tests {
         }
     }
 
+    fn gpu_available() -> bool {
+        let available = kata_uipc::Uipc.available();
+        assert!(available || env::var_os("KATA_REQUIRE_UIPC").is_none(), "CUDA required");
+        available
+    }
+
+    fn fixture(bodies: Vec<Body>) -> Problem {
+        Problem {
+            tolerance_n: 1e-5,
+            iterations: 120,
+            gravity: [0.; 3],
+            contact: ContactParams::default(),
+            bodies,
+            attachments: vec![],
+            links: vec![],
+            pair_friction: vec![],
+            pairs: vec![],
+        }
+    }
+
+    fn compare(problem: &Problem, config: &Config, tolerance_m: f64) -> Reply {
+        let reference = solve(problem, config, Some("stark")).expect("Stark equilibrium");
+        let gpu = solve(problem, config, Some("uipc")).expect("CUDA equilibrium");
+        assert!(
+            reference.converged && gpu.converged,
+            "Stark {reference:?} vs CUDA {gpu:?}"
+        );
+        let error = reference
+            .positions
+            .iter()
+            .flatten()
+            .zip(gpu.positions.iter().flatten())
+            .map(|(x, y)| (0..3).map(|k| (x[k] - y[k]).powi(2)).sum::<f64>().sqrt())
+            .fold(0.0_f64, f64::max);
+        eprintln!(
+            "max position error {error:.6e} m, CUDA residual {:.6e} N, {} frames",
+            gpu.residual_n, gpu.newton_steps
+        );
+        assert!(error < tolerance_m, "Stark {reference:?} vs CUDA {gpu:?}");
+        gpu
+    }
+
+    #[test]
+    fn contact_primitive_masks_route_to_stark_before_cuda_probe() {
+        for (triangle, edge) in [(true, false), (false, true), (false, false)] {
+            let mut problem = fixture(vec![loaded_shell_body()]);
+            problem.contact.triangle_point_enabled = triangle;
+            problem.contact.edge_edge_enabled = edge;
+            let required = problem.required_capabilities();
+            assert_eq!(select(BACKENDS, &required, None).expect("Stark").name(), "stark");
+            assert!(matches!(
+                select(BACKENDS, &required, Some("uipc")),
+                Err(Error::Invalid(message)) if message.contains("contact_primitive_filter")
+            ));
+        }
+    }
+
+    #[test]
+    fn live_uipc_segment_rest_lengths_and_elastic_compliance() {
+        if !gpu_available() {
+            return;
+        }
+        let rest = vec![[0.; 3], [0.1, 0., 0.], [0.2, 0., 0.]];
+        let mut cord = attachment_shell(Kind::Soft, rest.clone(), rest, false);
+        cord.triangles.clear();
+        cord.surface_density = 0.;
+        cord.membrane_moduli = [0.; 2];
+        cord.segments = vec![
+            kata_physics::Segment {
+                a: 0,
+                b: 1,
+                rest_m: 0.09,
+                stiffness_n_m: 100.,
+                tension_only: false,
+            },
+            kata_physics::Segment {
+                a: 1,
+                b: 2,
+                rest_m: 0.1,
+                stiffness_n_m: 200.,
+                tension_only: false,
+            },
+        ];
+        cord.pin_groups.push(PinGroup {
+            points: vec![0],
+            targets: vec![],
+            stiffness_n_m: 1e6,
+            tolerance_m: 1e-6,
+        });
+        cord.loads = vec![(2, [0.2, 0., 0.])];
+        let mut problem = fixture(vec![cord]);
+        problem.gravity = [0., -9.81, 0.];
+        let reply = compare(&problem, &test_continuation_config(1), 1e-5);
+        assert!((reply.positions[0][2][0] - 0.193).abs() < 1e-5);
+    }
+
+    #[test]
+    fn live_uipc_signed_spatial_bending() {
+        if !gpu_available() {
+            return;
+        }
+        let mut shell = loaded_shell_body();
+        shell.pin_groups[0].points.push(2);
+        shell.bending_nm = 0.001;
+        shell.loads = vec![(3, [0., 0., -0.01])];
+        shell.rest[3][2] = 0.01;
+        shell.target.clone_from(&shell.rest);
+        shell.start[3][2] = -0.01;
+        let mut problem = fixture(vec![shell]);
+        let mut previous = -1.;
+        for scale in [1., 5.] {
+            problem.bodies[0].bending_scale = vec![0., 0., 2. * scale, 0.];
+            let reply = compare(&problem, &test_continuation_config(1), 1e-4);
+            let z = reply.positions[0][3][2];
+            assert!(z > previous && z > 0.0);
+            previous = z;
+        }
+    }
+
+    #[test]
+    fn live_uipc_composite_surface_mass_and_membrane() {
+        if !gpu_available() {
+            return;
+        }
+        let mut tet = shifted_tet_body(0., [2000., 6000.], vec![(3, [0., -0.1, 0.])]);
+        tet.surface_density = 0.3;
+        tet.membrane_moduli = [50., 100.];
+        let mut problem = fixture(vec![tet]);
+        problem.gravity = [0., -9.81, 0.];
+        let reply = compare(&problem, &test_continuation_config(1), 3e-4);
+        let y = reply.positions[0][3][1];
+        assert!(y < -1e-3);
+        problem.bodies[0].membrane_moduli = [0.; 2];
+        let no_membrane = compare(&problem, &test_continuation_config(1), 3e-4);
+        assert!(no_membrane.positions[0][3][1] < y - 1e-3);
+    }
+
+    #[test]
+    fn live_uipc_massless_quasistatic_motion() {
+        if !gpu_available() {
+            return;
+        }
+        let mut tet = shifted_tet_body(0., [2000., 6000.], vec![(3, [0., -0.1, 0.])]);
+        tet.volume_density = 0.;
+        tet.pin_groups[0].targets = tet.start[..3].iter().map(|&[x, y, z]| [-y, x, z]).collect();
+        let mut problem = fixture(vec![tet]);
+        problem.gravity = [0., -9.81, 0.];
+        let mut config = test_continuation_config(4);
+        config.max_bisections = 2;
+        let reply = compare(&problem, &config, 1e-4);
+        assert!(reply.positions[0][3][1] < -0.002);
+        assert!(reply.newton_steps >= 4);
+        assert!((reply.target_fraction - 1.).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn live_uipc_barycentric_soft_attachment_with_gap() {
+        if !gpu_available() {
+            return;
+        }
+        let a = shifted_tet_body(0., [2000., 6000.], vec![]);
+        let b = shifted_tet_body(0.01, [2000., 6000.], vec![]);
+        let mut problem = fixture(vec![a, b]);
+        problem.attachments.push(AttachmentGroup {
+            body_a: 0,
+            body_b: 1,
+            kind: AttachmentKind::PointEdge,
+            points_a: vec![3],
+            targets_b: vec![0, 3],
+            bary_b: vec![0.2, 0.8],
+            stiffness_n_m: 5.,
+            tolerance_m: 0.,
+        });
+        let reply = compare(&problem, &test_continuation_config(1), 2e-4);
+        assert!(reply.positions[0][3][0] > 0.001);
+        assert!(reply.positions[1][3][0] < 0.0095);
+    }
+
+    #[test]
+    fn live_uipc_non_topological_self_attachment_and_pinned_source() {
+        if !gpu_available() {
+            return;
+        }
+        let shell = loaded_shell_body();
+        let mut problem = fixture(vec![shell]);
+        problem.bodies[0].loads.clear();
+        problem.bodies[0].guide_n_m = 50.;
+        problem.attachments.push(AttachmentGroup {
+            body_a: 0,
+            body_b: 0,
+            kind: AttachmentKind::PointEdge,
+            points_a: vec![2],
+            targets_b: vec![0, 3],
+            bary_b: vec![0.4, 0.6],
+            stiffness_n_m: 1.,
+            tolerance_m: 0.,
+        });
+        let reply = compare(&problem, &test_continuation_config(1), 1e-4);
+        assert!(reply.positions[0][2][0] > 1e-4);
+        let anchor = vec![[0.08, 0.05, 0.01], [0.1, 0.05, 0.01], [0.08, 0.07, 0.01]];
+        problem
+            .bodies
+            .push(attachment_shell(Kind::Pinned, anchor.clone(), anchor, true));
+        problem.attachments[0].body_a = 1;
+        let reply = compare(&problem, &test_continuation_config(1), 1e-4);
+        assert!(reply.positions[0][3][2] > 1e-5);
+    }
+
     #[test]
     fn live_uipc_and_stark_agree_on_nodal_loads_tet_and_shell() {
-        if !kata_uipc::Uipc.available() {
-            assert!(
-                env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         let cfg = test_continuation_config(4);
@@ -941,11 +1130,7 @@ mod tests {
 
     #[test]
     fn live_uipc_and_stark_agree_on_cross_links_soft_soft_and_soft_pinned() {
-        if !kata_uipc::Uipc.available() {
-            assert!(
-                env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         let cfg = test_continuation_config(4);
@@ -1007,9 +1192,19 @@ mod tests {
             .expect("stark cross_links");
 
         for b_idx in [0usize, 1usize] {
+            // A free tip travels up to 40% of the tet height. SNK and isochoric
+            // Neo-Hookean match at small strain but differ at this extension.
+            for i in 0..3 {
+                for k in 0..3 {
+                    assert!(
+                        (u_reply.positions[b_idx][i][k] - problem.bodies[b_idx].start[i][k]).abs()
+                            < cfg.pin_tolerance_m
+                    );
+                }
+            }
             for k in 0..3 {
                 assert!(
-                    (u_reply.positions[b_idx][3][k] - s_reply.positions[b_idx][3][k]).abs() < 1.5e-3,
+                    (u_reply.positions[b_idx][3][k] - s_reply.positions[b_idx][3][k]).abs() < 2e-3,
                     "cross_link body {b_idx} axis {k} mismatch: uipc={:?} stark={:?}",
                     u_reply.positions[b_idx][3],
                     s_reply.positions[b_idx][3]
@@ -1170,11 +1365,7 @@ mod tests {
 
     #[test]
     fn coupled_dual_lobe_membrane_self_contact_forms_valley() {
-        if !kata_uipc::Uipc.available() {
-            assert!(
-                env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         let (problem, midline_pins) = build_dual_lobe_problem();
