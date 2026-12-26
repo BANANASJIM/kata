@@ -57,8 +57,8 @@ def test_to_dot_typed_edges_previous_at_and_live(tmp_path: Path) -> None:
     # at edge: dashed, labeled input (at)
     assert '"muscle" -> "push.M" [label="before (at)", style=dashed];' in dot
     assert '"thin" -> "push.M" [label="now (at)", style=dashed];' in dot
-    # node labels carry id, algorithm@version and writes
-    assert '"longer" [label="longer\\ntoy.scale@1\\nB"];' in dot
+    # node labels carry id, algorithm@version, writes, and source line
+    assert '"longer" [label="longer\\ntoy.scale@1\\nB\\ntests/core/test_character.py:' in dot
 
 
 def test_to_dot_use_expansion_prefixes(tmp_path: Path) -> None:
@@ -68,8 +68,8 @@ def test_to_dot_use_expansion_prefixes(tmp_path: Path) -> None:
     shared = inner.share("sub", **toy.ABOUT)
     outer = kata.Character(lib).use(shared, id="u", prefix="p")
     dot = outer.to_dot()
-    assert '"u/src" [label="u/src\\nload@1\\np/S"];' in dot
-    assert '"u/nudge" [label="u/nudge\\ntoy.shift@1\\np/S"];' in dot
+    assert '"u/src" [label="u/src\\nload@1\\np/S\\ntests/core/test_character.py:' in dot
+    assert '"u/nudge" [label="u/nudge\\ntoy.shift@1\\np/S\\ntests/core/test_character.py:' in dot
     assert '"u/src" -> "u/nudge" [label="p/S"];' in dot
 
 
@@ -78,7 +78,8 @@ def test_to_dot_freeze_and_pending_styling(tmp_path: Path) -> None:
     frozen = character.freeze("follow")
     frozen_dot = frozen.to_dot()
     assert "[frozen]" in frozen_dot
-    assert '"follow" [label="follow\\ntoy.follow@1\\nM\\n[frozen]", style="filled,dashed"' in frozen_dot
+    assert '"follow" [label="follow\\ntoy.follow@1\\nM\\ntests/core/toy.py:' in frozen_dot
+    assert '\\n[frozen]", style="filled,dashed"' in frozen_dot
     # Frozen steps cut incoming evaluation edges.
     assert '-> "follow"' not in frozen_dot
 
@@ -87,9 +88,10 @@ def test_to_dot_freeze_and_pending_styling(tmp_path: Path) -> None:
     bare = kata.Character(character.library, character.recipe)
     pending_dot = bare.to_dot()
     pending_style = 'style="filled,dashed",fillcolor="#fee2e2",color="#b91c1c"'
-    assert f'"muscle" [label="muscle\\nload@1\\nM\\n[pending]", {pending_style}];' in pending_dot
-    assert f'"bind" [label="bind\\ntoy.bind@1\\nbind/c1\\n[pending]", {pending_style}];' in pending_dot
-    assert f'"follow" [label="follow\\ntoy.follow@1\\nM\\n[pending]", {pending_style}];' in pending_dot
+    assert '"muscle" [label="muscle\\nload@1\\nM\\ntests/core/toy.py:' in pending_dot
+    assert f'\\n[pending]", {pending_style}];' in pending_dot
+    assert '"bind" [label="bind\\ntoy.bind@1\\nbind/c1\\ntests/core/toy.py:' in pending_dot
+    assert '"follow" [label="follow\\ntoy.follow@1\\nM\\ntests/core/toy.py:' in pending_dot
 
 
 def test_to_dot_escapes_special_characters_and_is_read_only(tmp_path: Path) -> None:

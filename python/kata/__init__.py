@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import functools as _functools
 import inspect as _inspect
+import json as _json
 import warnings as _warnings
+import zipfile as _zipfile
 from collections.abc import Mapping as _Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 from kata import algorithms, io, record
 from kata import search as _search
 from kata.core import algorithm, evaluate, events, receipt
+from kata.core import store as _store
 from kata.core.algorithm import QUERIES, TABLE, Algorithm
 from kata.core.asset import Asset, Library
 from kata.core.character import At, Character, Live
@@ -35,12 +38,27 @@ from kata.record import note
 from kata.view import Picture, render
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping, MutableMapping
 
     from kata.core.algorithm import Query
     from kata.core.value import Value
 
 record.install()
+
+
+def _resolve_cache_dir(*, cache: str | Path | bool | None) -> Path | None:
+    try:
+        return native.resolve_cache_dir(cache=cache)
+    except (TypeError, ValueError) as err:
+        raise Refused(str(err)) from err
+
+
+def _default_cache_factory(cache: _store.CacheSetting) -> MutableMapping[str, _store.Entry]:
+    cache_dir = _resolve_cache_dir(cache=cache)
+    return _store.LruCache() if cache_dir is None else native.DiskCache(cache_dir)
+
+
+_store.set_default_cache_factory(_default_cache_factory)
 
 __all__ = [
     "Algorithm",
@@ -128,6 +146,7 @@ _CHARACTER_API_METHODS: tuple[str, ...] = (
     "writers",
     "attributes",
     "steps",
+    "sources",
     "values",
     "pending",
     "parts",
@@ -535,14 +554,129 @@ def spec(  # noqa: PLR0913
     raise Refused(message)
 
 
+def _cached_step_count(character: Character, *, exclude: Collection[str] = ()) -> int:
+    evaluation = character._evaluation  # noqa: SLF001
+    return len(
+        {
+            step_id
+            for step_id, fp in evaluation.reachable
+            if step_id not in exclude
+            and not evaluation.steps[evaluation.index[step_id]].freeze
+            and fp not in character.store.computed
+            and fp in character.store.cache
+        }
+    )
+
+
+def _save_summary_receipt(character: Character, *, first_save: bool = False, note: str = "") -> Receipt:
+    evaluation = character._evaluation  # noqa: SLF001
+    created = (
+        tuple(sorted(slot for slot in evaluation.writers if evaluation._final(slot) is not None))  # noqa: SLF001
+        if first_save
+        else ()
+    )
+    recomputed = tuple(dict.fromkeys(step_id for step_id, fp in evaluation.reachable if fp in character.store.computed))
+    cached = _cached_step_count(character, exclude=set(recomputed))
+    pending = tuple(evaluation.pending)
+    known_warnings: list[str] = []
+    for step_id, fp in evaluation.reachable:
+        frozen = evaluation.steps[evaluation.index[step_id]].freeze
+        step_warns = character.store.kept[frozen].warnings if frozen else character.store.warnings.get(fp)
+        if step_warns:
+            known_warnings.extend(f"{step_id}: {line}" for line in step_warns)
+    for step_id, why in evaluation.pending.items():
+        known_warnings.append(f"{step_id}: {why}")
+    warns = tuple(dict.fromkeys(known_warnings))
+    return Receipt(
+        created=created,
+        recomputed=recomputed,
+        pending=pending,
+        warnings=warns,
+        warnings_added=warns if first_save else (),
+        warnings_unsure=warns if not first_save else (),
+        cached=cached,
+        sources=character.sources,
+        note=note,
+    )
+
+
+def _preload_previous_finals(prev_eval: evaluate.Evaluation) -> bool:
+    for slot in prev_eval.writers:
+        read = prev_eval._final(slot)  # noqa: SLF001
+        if read is None or read.step is None:
+            continue
+        root = (read.step, read.horizon)
+        if root in prev_eval._entries:  # noqa: SLF001
+            continue
+        mark = prev_eval._marks["step", read.step, read.horizon]  # noqa: SLF001
+        entry = prev_eval._results(read.step).get(mark.fingerprint)  # noqa: SLF001
+        if entry is None:
+            return False
+        prev_eval._entries[root] = entry  # noqa: SLF001
+    return True
+
+
+def _diff_previous_save(character: Character, folder: Path, store_root: Path) -> Receipt:
+    if not (folder / native.RECIPE).is_file():
+        return _save_summary_receipt(character, first_save=True)
+    not_cached = "slot diff skipped: prior saved build is not cached for this Kata version"
+    unreadable = "slot diff skipped: prior saved build could not be opened without recomputing"
+    pending_mismatch = "slot diff skipped: prior saved build has pending steps under the current Library"
+    try:
+        prev_recipe, prev_store = native.read(folder, store_dir=store_root)
+        prev_store.cache = native.read_only_cache(prev_store.cache, character.store.cache)
+        prev = Character(character.library, prev_recipe, prev_store)
+        prev_store.kept = native.read_kept(store_root, {step.freeze for step in prev.steps if step.freeze})
+        prev_eval = prev._evaluation  # noqa: SLF001
+        evaluation = character._evaluation  # noqa: SLF001
+        if any(evaluation.pending.get(step_id) != why for step_id, why in prev_eval.pending.items()):
+            return _save_summary_receipt(character, note=pending_mismatch)
+        if prev_eval.plan() or not _preload_previous_finals(prev_eval):
+            return _save_summary_receipt(character, note=not_cached)
+        if (
+            prev.recipe == character.recipe
+            and prev_eval.reachable == evaluation.reachable
+            and "values" not in character.__dict__
+        ):
+            return Receipt(
+                pending=tuple(evaluation.pending),
+                cached=_cached_step_count(character),
+                sources=character.sources,
+            )
+        _ = character.values
+        ran = {
+            step_id: evaluation.result(node).report
+            for (step_id, fp), node in evaluation.reachable.items()
+            if (step_id, fp) not in prev_eval.reachable and fp in character.store.computed
+        }
+        return character._receipt_since(prev, ran, cached=_cached_step_count(character, exclude=set(ran)))  # noqa: SLF001
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        EOFError,
+        KeyError,
+        _zipfile.BadZipFile,
+        _json.JSONDecodeError,
+        Refused,
+        Failed,
+    ):
+        return _save_summary_receipt(character, note=unreadable)
+
+
 def save(
     character: Character,
     folder: str | Path,
     *,
     cache: Literal["reachable", "all", "none"] = "reachable",
     store: str | Path | None = None,
-) -> None:
-    """Write a character atomically in the native format: its recipe and content-addressed store.
+) -> Receipt:
+    """Write a character atomically in the native format and return a `Receipt` summarizing the build or diff.
+
+    When `folder` already contains a saved `recipe.json` whose prior outputs are cached for this Kata version,
+    returns a slot-level diff `Receipt` against that prior build without running any old algorithms; otherwise
+    returns a build summary `Receipt` with a note explaining why the slot diff was skipped.
 
     `cache` controls which cached step entries are persisted:
     - `"reachable"` (default): only entries reachable from the character's current recipe evaluation;
@@ -556,7 +690,10 @@ def save(
         message = f"unknown cache mode {cache!r}; expected 'reachable', 'all', or 'none'"
         raise ValueError(message)
     character._require_editable("save")  # noqa: SLF001
+    folder_path = Path(folder)
+    store_path = folder_path if store is None else Path(store)
     evaluation = character._evaluation  # noqa: SLF001
+    save_receipt = _diff_previous_save(character, folder_path, store_path)
     scoped_kept = {step.freeze: character.store.kept[step.freeze] for step in character.steps if step.freeze}
     if cache == "all":
         scoped_cache = character.store.cache
@@ -566,9 +703,10 @@ def save(
         scoped_cache = native.filter_cache(character.store.cache, evaluation.reachable_fingerprints())
     scoped_arrays = native.filter_arrays(character.store.arrays, character.recipe)
     store_obj = replace(character.store, arrays=scoped_arrays, kept=scoped_kept, cache=scoped_cache)
-    native.write(Path(folder), character.recipe, store_obj, store_dir=None if store is None else Path(store))
+    native.write(folder_path, character.recipe, store_obj, store_dir=None if store is None else Path(store))
     if events.has_listeners():
-        events.emit("native.saved", {"folder": Path(folder).name, "character": character})
+        events.emit("native.saved", {"folder": folder_path.name, "character": character})
+    return save_receipt
 
 
 def open(
@@ -576,18 +714,26 @@ def open(
     library: Library,
     *,
     store: str | Path | None = None,
+    cache: str | Path | bool | None = "auto",
 ) -> Character:
     """Read a character saved by `save` (from `store` when shared). Cached steps do not run again.
 
-    Steps that are pending here are told as a `StepWarning`, with how to go on. Refused when a large parameter or a
-    kept value the recipe rests on is not in the folder, or a shared recipe not in the Library.
+    `cache` layers a persistent disk cache (`"auto"`, a folder path, or `False`/`None` to use only the saved
+    folder's cache). Steps that are pending here are told as a `StepWarning`, with how to go on. Refused when a
+    large parameter or a kept value the recipe rests on is not in the folder, or a shared recipe not in the Library.
     """
+    cache_dir = _resolve_cache_dir(cache=cache)
     root = Path(folder if store is None else store)
     recipe, loaded_store = native.read(Path(folder), store_dir=root)
+    if cache_dir is not None:
+        loaded_store.cache = native.layer_cache(loaded_store.cache, native.DiskCache(cache_dir))
     character = Character(library, recipe, loaded_store)
     loaded_store.kept = native.read_kept(root, {step.freeze for step in character.steps if step.freeze})
     pending = character._evaluation.pending  # noqa: SLF001
-    _tell("the character has pending steps", receipt.outline([f"{id}: {why}" for id, why in pending.items()]))
+    _tell(
+        "the character has pending steps",
+        receipt.outline_warnings([f"{id}: {why}" for id, why in pending.items()], character.sources),
+    )
     if events.has_listeners():
         events.emit("native.opened", {"folder": Path(folder).name, "character": character})
     return character
@@ -660,7 +806,13 @@ def compare(
     if isinstance(before, Character) and isinstance(after, Character):
         # Reading them works out what neither store remembers, so none is missed.
         _ = before.warnings, after.warnings
-        return after._receipt_since(before, {})  # noqa: SLF001
+        was, now = before._evaluation, after._evaluation  # noqa: SLF001
+        ran: dict[str, Any] = {}
+        for (step_id, fp), node in now.reachable.items():
+            if (step_id, fp) not in was.reachable and fp in after.store.computed:
+                ran[step_id] = now.result(node).report
+        cached = _cached_step_count(after, exclude=set(ran))
+        return after._receipt_since(before, ran, cached=cached)  # noqa: SLF001
     return receipt.compare(_values(before), _values(after))
 
 

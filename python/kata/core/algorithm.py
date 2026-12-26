@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import hashlib
+import importlib.util
 import inspect
+import os
+import sys
+import sysconfig
 import types
 import typing
+import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -16,6 +23,7 @@ from kata.core import value
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from importlib.machinery import ModuleSpec
 
     from kata.core.asset import Asset, Library
 
@@ -476,6 +484,100 @@ def query[F: Callable[..., Any]](*, id: str) -> Callable[[F], F]:
     return registered
 
 
+def _safe_import_prefixes() -> tuple[str, ...]:
+    paths = sysconfig.get_paths()
+    candidates = [
+        paths.get("stdlib"),
+        paths.get("platstdlib"),
+        paths.get("purelib"),
+        paths.get("platlib"),
+        str(Path(os.__file__).parent),
+    ]
+    prefixes: list[str] = []
+    for raw in candidates:
+        if not raw:
+            continue
+        norm = os.path.normpath(raw)
+        prefixes.append(f"{norm}{os.sep}")
+        with contextlib.suppress(OSError):
+            prefixes.append(f"{Path(norm).resolve()}{os.sep}")
+    return tuple(dict.fromkeys(prefixes))
+
+
+_SAFE_IMPORT_PREFIXES = _safe_import_prefixes()
+
+
+def _is_type_checking_guard(test: ast.expr) -> bool:
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+    )
+
+
+def _iter_runtime_imports(node: ast.AST) -> Iterable[ast.Import | ast.ImportFrom]:
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        yield node
+        return
+    if isinstance(node, ast.If) and _is_type_checking_guard(node.test):
+        for stmt in node.orelse:
+            yield from _iter_runtime_imports(stmt)
+        return
+    for child in ast.iter_child_nodes(node):
+        yield from _iter_runtime_imports(child)
+
+
+def _is_safe_origin(origin: str) -> bool:
+    norm = os.path.normpath(origin)
+    if f"{os.sep}site-packages{os.sep}" in norm or f"{os.sep}dist-packages{os.sep}" in norm:
+        return True
+    if any(f"{norm}{os.sep}".startswith(prefix) for prefix in _SAFE_IMPORT_PREFIXES):
+        return True
+    try:
+        resolved = f"{Path(norm).resolve()}{os.sep}"
+    except OSError:
+        return False
+    return any(resolved.startswith(prefix) for prefix in _SAFE_IMPORT_PREFIXES)
+
+
+def _spec_is_local(spec: ModuleSpec | None) -> bool:
+    if spec is None:
+        return True
+    if spec.origin in ("built-in", "frozen"):
+        return False
+    if spec.origin:
+        return not _is_safe_origin(spec.origin)
+    locations = spec.submodule_search_locations
+    return not (locations and all(_is_safe_origin(str(loc)) for loc in locations))
+
+
+def _is_local_module(top: str, source_dir: Path) -> bool:
+    if top in ("__future__", "kata") or top in sys.stdlib_module_names or top in sys.builtin_module_names:
+        return False
+    if (source_dir / f"{top}.py").is_file() or (source_dir / top / "__init__.py").is_file():
+        return True
+    try:
+        spec = importlib.util.find_spec(top)
+    except (ImportError, ValueError):
+        return True
+    return _spec_is_local(spec)
+
+
+def _local_helper_imports(path: Path, code: str) -> list[str]:
+    try:
+        tree = ast.parse(code, filename=str(path))
+    except SyntaxError:
+        return []
+    found: list[str] = []
+    for node in _iter_runtime_imports(tree):
+        if isinstance(node, ast.ImportFrom) and node.level > 0:
+            found.append(f"{'.' * node.level}{node.module or ''}")
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if _is_local_module(node.module.split(".")[0], path.parent):
+                found.append(node.module)
+        elif isinstance(node, ast.Import):
+            found.extend(alias.name for alias in node.names if _is_local_module(alias.name.split(".")[0], path.parent))
+    return list(dict.fromkeys(found))
+
+
 def publish(
     library: Library, function: Callable[..., Any], *, id: str, live: tuple[str, ...] = (), **about: Any
 ) -> Algorithm:
@@ -494,6 +596,14 @@ def publish(
         message = f"cannot publish {name!r}: published algorithms must be defined in a real Python source file"
         raise ValueError(message)
     code = path.read_text(encoding="utf-8")
+    if local := _local_helper_imports(path, code):
+        warnings.warn(
+            f"published algorithm {id!r} ({path.name}) imports local module(s) {', '.join(local)}; "
+            "edits to helper modules will not change this asset's sha256 or invalidate cached steps. "
+            "Keep published algorithms self-contained in one file.",
+            UserWarning,
+            stacklevel=2,
+        )
     extra = {"entry": function.__name__, "live": list(live)}
     return from_asset(library.add(id, code, kind="algorithm", extra=extra, **about))
 

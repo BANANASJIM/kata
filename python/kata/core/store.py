@@ -14,11 +14,16 @@ import numpy as np
 from kata.core import value
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from numpy.typing import NDArray
 
     from kata.core.value import Value
+
+    type CacheFactory = Callable[[CacheSetting], MutableMapping[str, Entry]]
+
+type CacheSetting = str | Path | bool | None
 
 MARK = "store"
 AS = "as"
@@ -246,23 +251,48 @@ class LruCache(MutableMapping[str, Entry]):
         return len(self._entries)
 
 
+_DEFAULT_CACHE_FACTORY: CacheFactory | None = None
+
+
+def set_default_cache_factory(factory: CacheFactory | None) -> None:
+    """Register the process-level cache factory used by `make_cache`."""
+    global _DEFAULT_CACHE_FACTORY  # noqa: PLW0603
+    _DEFAULT_CACHE_FACTORY = factory
+
+
+def make_cache(cache: CacheSetting = "auto") -> MutableMapping[str, Entry]:
+    """Create a cache mapping according to `cache` ('auto', path, False, or None)."""
+    if cache is False or cache is None:
+        return LruCache()
+    if _DEFAULT_CACHE_FACTORY is not None:
+        return _DEFAULT_CACHE_FACTORY(cache)
+    return LruCache()
+
+
 @dataclass
 class Store:
     """Entries are only ever added, under the check of their own content, so characters can share one store.
 
     `arrays` are large parameters by SHA-256; `kept` holds the values of frozen steps by the content check their
     `freeze` records; `cache` holds what Kata computed, by fingerprint. Only the cache may be dropped: it never changes
-    a result. `warnings` remembers what each computed result warned of after its entry left the cache.
+    a result. `warnings` remembers what each computed result warned of after its entry left the cache. `computed`
+    tracks fingerprints executed in this store rather than reused from a pre-existing cache.
     """
 
     arrays: dict[str, NDArray[Any]] = field(default_factory=dict)
     kept: dict[str, Entry] = field(default_factory=dict)
     cache: MutableMapping[str, Entry] = field(default_factory=LruCache)
     warnings: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    computed: set[str] = field(default_factory=set)
 
-    def put(self, fingerprint: str, entry: Entry) -> Entry:
-        self.cache[fingerprint] = entry
+    def put(self, fingerprint: str, entry: Entry, *, elapsed_s: float | None = None) -> Entry:
+        record = getattr(self.cache, "record", None)
+        if callable(record):
+            record(fingerprint, entry, elapsed_s)
+        else:
+            self.cache[fingerprint] = entry
         self.warnings[fingerprint] = entry.warnings
+        self.computed.add(fingerprint)
         return entry
 
     def warned(self, fingerprint: str) -> tuple[str, ...] | None:

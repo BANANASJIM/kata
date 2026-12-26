@@ -38,27 +38,48 @@ class Receipt:
     warnings_removed: tuple[str, ...] = ()
     warnings_unsure: tuple[str, ...] = ()
     warnings_unknown: tuple[str, ...] = ()
+    cached: int = field(default=0, compare=False)
+    sources: Mapping[str, tuple[str, ...]] = field(default_factory=dict, compare=False)
+    note: str = field(default="", compare=False)
 
     def news(self) -> list[str]:
         """The warnings the change brought, and those it may have, in outline."""
-        return [f"new: {line}" for line in outline(self.warnings_added)] + [
-            f"new or not: {line}" for line in outline(self.warnings_unsure)
+        return [f"new: {line}" for line in outline_warnings(self.warnings_added, self.sources)] + [
+            f"new or not: {line}" for line in outline_warnings(self.warnings_unsure, self.sources)
         ]
+
+    def _step_lines(self) -> list[str]:
+        lines: list[str] = []
+        if self.recomputed:
+            tagged = tuple(_tag_step(step, self.sources) for step in self.recomputed)
+            from_cache = f" ({self.cached} from cache)" if self.cached else ""
+            lines.append(
+                f"recomputed: {counted(len(self.recomputed), 'step')}{from_cache}: {', '.join(outline(tagged))}"
+            )
+        elif self.cached:
+            lines.append(f"recomputed: 0 steps ({self.cached} from cache)")
+        if self.pending:
+            tagged_pending = tuple(_tag_step(step, self.sources) for step in self.pending)
+            lines.append(f"pending: {counted(len(self.pending), 'step')}: {', '.join(outline(tagged_pending))}")
+        if self.reports:
+            report_names = tuple(self.reports)
+            lines.append(f"reports: {counted(len(report_names), 'step')}: {', '.join(outline(report_names))}")
+        return lines
 
     def __repr__(self) -> str:
         added, removed, unsure = self.warnings_added, self.warnings_removed, self.warnings_unsure
         unknown = self.warnings_unknown
-        lines = [*self.news(), *(f"gone: {line}" for line in outline(removed))]
+        lines = [*self.news(), *(f"gone: {line}" for line in outline_warnings(removed, self.sources))]
         if unknown:
-            named = ", ".join(outline(unknown))
+            named = ", ".join(outline([_tag_step(step, self.sources) for step in unknown]))
             lines.append(f"gone or not: earlier warnings not known of {counted(len(unknown), 'step')}: {named}")
+        if self.note:
+            lines.append(f"note: {self.note}")
         changed = tuple(f"{slot} ({', '.join(outline(_told(found)))})" for slot, found in self.changed.items())
-        slots = {"created": self.created, "removed": self.removed, "changed": changed}
-        steps = {"recomputed": self.recomputed, "pending": self.pending, "reports": tuple(self.reports)}
-        for unit, lists in (("slot", slots), ("step", steps)):
-            for label, names in lists.items():
-                if names:
-                    lines.append(f"{label}: {counted(len(names), unit)}: {', '.join(outline(names))}")
+        for label, names in (("created", self.created), ("removed", self.removed), ("changed", changed)):
+            if names:
+                lines.append(f"{label}: {counted(len(names), 'slot')}: {', '.join(outline(names))}")
+        lines.extend(self._step_lines())
         told = f"{counted(len(self.warnings), 'warning')} on the steps that changed"
         told = f"Receipt: {told}, {len(added)} new, {'at least ' if unknown else ''}{len(removed)} gone"
         return "\n  ".join([f"{told}, {len(unsure)} not known to be either" if unsure else told, *lines])
@@ -81,9 +102,39 @@ _SHOWN = 8
 _WIDTH = 320
 
 
+def _step_source(step_id: str, sources: Mapping[str, tuple[str, ...]]) -> str:
+    frames = sources.get(step_id)
+    return f" ({frames[0]})" if frames else ""
+
+
+def _tag_step(step_id: str, sources: Mapping[str, tuple[str, ...]]) -> str:
+    return f"{step_id}{_step_source(step_id, sources)}"
+
+
+def _cut_with_suffix(line: str, suffix: str) -> str:
+    if not suffix:
+        return line if len(line) <= _WIDTH else f"{line[:_WIDTH]}..."
+    budget = max(0, _WIDTH - len(suffix))
+    if len(line) <= budget:
+        return f"{line}{suffix}"
+    return f"{line[:budget]}...{suffix}"
+
+
 def outline(lines: Sequence[str]) -> list[str]:
     """The first lines, each cut to a width, then how many more there are."""
     cut = [line if len(line) <= _WIDTH else f"{line[:_WIDTH]}..." for line in lines[:_SHOWN]]
+    return [*cut, f"{len(lines) - _SHOWN} more"] if len(lines) > _SHOWN else cut
+
+
+def outline_warnings(lines: Sequence[str], sources: Mapping[str, tuple[str, ...]]) -> list[str]:
+    """Outline warning lines with trailing `(file:line)` provenance when known for the leading step ID."""
+    if not sources:
+        return outline(lines)
+    cut = []
+    for line in lines[:_SHOWN]:
+        step_id, sep, _ = line.partition(": ")
+        suffix = _step_source(step_id, sources) if sep else ""
+        cut.append(_cut_with_suffix(line, suffix))
     return [*cut, f"{len(lines) - _SHOWN} more"] if len(lines) > _SHOWN else cut
 
 
@@ -139,7 +190,9 @@ def _difference(before: value.Value, after: value.Value) -> dict[str, Any]:
     return found
 
 
-def _sort_warnings(then: StepWarnings, now: StepWarnings, touched: Collection[str]) -> tuple[tuple[str, ...], ...]:
+def _sort_warnings(
+    then: StepWarnings, now: StepWarnings, touched: Collection[str]
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
     """The warnings on the touched steps, the added, the removed and the unsure ones, and the steps not known before."""
     here: list[str] = []
     added: list[str] = []
@@ -173,12 +226,16 @@ def compare(  # noqa: PLR0913
     reports: Mapping[str, Any] | None = None,
     warnings: tuple[StepWarnings, StepWarnings] | None = None,
     moved: Collection[str] = (),
+    cached: int = 0,
+    sources: Mapping[str, tuple[str, ...]] | None = None,
+    note: str = "",
 ) -> Receipt:
     """The receipt of a change; `warnings` are those of the steps it may affect, as they were and as they are."""
     changed = {}
     for slot in before.keys() & after.keys():
         if before[slot] is not after[slot] and (found := _difference(before[slot], after[slot])):
             changed[slot] = found
+    here, added, removed, unsure, unknown = _sort_warnings(*(warnings or ({}, {})), {*moved, *pending})
     return Receipt(
         tuple(sorted(after.keys() - before.keys())),
         tuple(sorted(before.keys() - after.keys())),
@@ -186,5 +243,12 @@ def compare(  # noqa: PLR0913
         recomputed,
         pending,
         reports or {},
-        *_sort_warnings(*(warnings or ({}, {})), {*moved, *pending}),
+        here,
+        added,
+        removed,
+        unsure,
+        unknown,
+        cached=cached,
+        sources=dict(sources) if sources else {},
+        note=note,
     )

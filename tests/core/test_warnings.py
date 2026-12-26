@@ -253,7 +253,8 @@ def test_printing_a_receipt_puts_warnings_first_and_stays_short(tmp_path: Path) 
 
     swapped = _quiet(c.remove("fit"), doubtful, "M", id="weld", doubts=["seam a"])
     lines = repr(kata.compare(c, swapped)).splitlines()
-    assert lines[1:3] == ["  new: weld: seam a", "  gone: fit: stretch 0"]
+    assert lines[1].startswith("  new: weld: seam a (tests/core/test_warnings.py:")
+    assert lines[2].startswith("  gone: fit: stretch 0 (tests/core/test_warnings.py:")
     plain = c.remove("fit").remove("a_rather_long_step_name_0").receipt
     assert repr(plain).splitlines()[1:] == ["  removed: 1 slot: copy/0"]
     shifted = _part(tmp_path / "moved").apply(toy.shift, "M", id="nudge", delta=0.25)

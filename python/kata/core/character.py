@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import inspect
 import json
 import os
 import sys
+import sysconfig
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -17,10 +20,11 @@ from kata.core import algorithm, asset, evaluate, events, standard, value
 from kata.core import receipt as receipts
 from kata.core.error import Failed, Refused, StepWarning
 from kata.core.recipe import Recipe, Step, Use
-from kata.core.store import Entry, Store
+from kata.core.store import Entry, Store, make_cache
 from kata.core.store import refs as store_refs
 
 if TYPE_CHECKING:
+    import types
     from collections.abc import Iterable, Iterator
 
     from numpy.typing import NDArray
@@ -28,6 +32,93 @@ if TYPE_CHECKING:
     from kata.core.algorithm import Algorithm
 
 _PACKAGE = f"{Path(__file__).parents[1]}{os.sep}"
+_MAX_SOURCE_FRAMES = 3
+_SKIP_MODULES = frozenset(
+    {
+        "kata",
+        "pytest",
+        "_pytest",
+        "pluggy",
+        "doctest",
+        "unittest",
+        "importlib",
+        "runpy",
+    }
+)
+
+
+def _is_internal_module(module_name: str) -> bool:
+    return module_name.split(".", 1)[0] in _SKIP_MODULES
+
+
+def _skip_prefixes() -> tuple[str, ...]:
+    paths = sysconfig.get_paths()
+    candidates = [
+        _PACKAGE,
+        paths.get("stdlib"),
+        paths.get("platstdlib"),
+        paths.get("purelib"),
+        paths.get("platlib"),
+        str(Path(os.__file__).parent),
+    ]
+    prefixes: list[str] = []
+    for raw in candidates:
+        if not raw:
+            continue
+        norm = os.path.normpath(raw)
+        prefixes.append(f"{norm}{os.sep}")
+        with contextlib.suppress(OSError):
+            prefixes.append(f"{Path(norm).resolve()}{os.sep}")
+    return tuple(dict.fromkeys(prefixes))
+
+
+_SKIP_PREFIXES = _skip_prefixes()
+
+
+@functools.lru_cache(maxsize=512)
+def _is_internal_file(filename: str) -> bool:
+    if not filename or filename.startswith("<"):
+        return True
+    norm = os.path.normpath(filename)
+    if f"{os.sep}site-packages{os.sep}" in norm or f"{os.sep}dist-packages{os.sep}" in norm:
+        return True
+    if any(f"{norm}{os.sep}".startswith(prefix) for prefix in _SKIP_PREFIXES):
+        return True
+    try:
+        resolved = f"{Path(norm).resolve()}{os.sep}"
+    except OSError:
+        return False
+    return any(resolved.startswith(prefix) for prefix in _SKIP_PREFIXES)
+
+
+@functools.lru_cache(maxsize=512)
+def _format_file(filename: str, cwd: str) -> str:
+    path = Path(filename)
+    if cwd:
+        cwd_path = Path(cwd)
+        abs_path = path if path.is_absolute() else cwd_path / path
+        with contextlib.suppress(ValueError):
+            return Path(os.path.normpath(str(abs_path))).relative_to(cwd_path).as_posix()
+        with contextlib.suppress(OSError, ValueError):
+            return path.resolve().relative_to(cwd_path.resolve()).as_posix()
+    return path.name
+
+
+def _capture_source() -> tuple[str, ...]:
+    try:
+        cwd = str(Path.cwd())
+    except OSError:
+        cwd = ""
+    frames: list[str] = []
+    frame: types.FrameType | None = sys._getframe(1)  # noqa: SLF001
+    while frame is not None and len(frames) < _MAX_SOURCE_FRAMES:
+        filename = frame.f_code.co_filename
+        module_name = str(frame.f_globals.get("__name__", ""))
+        if not _is_internal_module(module_name) and not _is_internal_file(filename):
+            frames.append(f"{_format_file(filename, cwd)}:{frame.f_lineno}")
+        frame = frame.f_back
+    return tuple(frames)
+
 
 type StepSpec = (
     Step
@@ -68,6 +159,8 @@ def _dot_node(step: Step, *, is_pending: bool) -> str:
     parts = [_dot_escape(step.id), _dot_escape(f"{step.algorithm}@{step.version}")]
     if writes:
         parts.append(_dot_escape(writes))
+    if step.source:
+        parts.append(_dot_escape(step.source[0]))
     if tags:
         parts.append(" ".join(tags))
     node_label = "\\n".join(parts)
@@ -245,13 +338,14 @@ def _prepare_parameter(given: Any) -> Any:
     return given
 
 
-def _kept_name(id: str, entry: Entry) -> str:
+def _kept_name(id: str, entry: Entry, *, source: tuple[str, ...] = ()) -> str:
     try:
         return value.digests(entry.outputs, entry.report)
     except (TypeError, ValueError) as error:
+        where = f" ({source[0]})" if source else ""
         message = (
             f"the value of step {id!r} cannot be saved: {error}; "
-            "in Data and in a report use only finite numbers, and text for every key"
+            f"in Data and in a report use only finite numbers, and text for every key{where}"
         )
         raise Refused(message) from error
 
@@ -266,23 +360,47 @@ def tell(what: str, news: Iterable[str]) -> None:
     message = "\n  ".join([f"{what}; Character.warnings lists all there are", *news])
     # Every change is news. `warnings.warn` would show the same words from the same line only once.
     warnings.warn_explicit(
-        message, StepWarning, frame.f_code.co_filename, frame.f_lineno, frame.f_globals.get("__name__")
+        message, StepWarning, frame.f_code.co_filename, frame.f_lineno, frame.f_globals.get("__name__") or ""
     )
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, init=False)
 class Character:
     """Immutable character holding a recipe, store, Library and receipt; every edit returns a new Character.
 
     `receipt` reports the change that made it; an earlier character is still whole, so undo is keeping the old one
-    and a branch is two variables.
+    and a branch is two variables. `cache` configures persistent disk caching (`"auto"`, a folder path, or `False`/
+    `None` for in-memory LRU only).
     """
 
     library: asset.Library
-    recipe: Recipe = field(default_factory=lambda: Recipe(standard.ATTRIBUTES_VERSION, standard.PROTOCOL_VERSION))
-    store: Store = field(default_factory=Store)
-    receipt: receipts.Receipt = field(default_factory=receipts.Receipt)
+    recipe: Recipe
+    store: Store
+    receipt: receipts.Receipt
     upto: str | None = None
+
+    def __init__(  # noqa: PLR0913
+        self,
+        library: asset.Library,
+        recipe: Recipe | None = None,
+        store: Store | None = None,
+        receipt: receipts.Receipt | None = None,
+        upto: str | None = None,
+        *,
+        cache: str | Path | bool | None = "auto",
+    ) -> None:
+        if store is not None and cache != "auto":
+            message = "pass either store or cache to Character, not both"
+            raise Refused(message)
+        object.__setattr__(self, "library", library)
+        object.__setattr__(
+            self,
+            "recipe",
+            Recipe(standard.ATTRIBUTES_VERSION, standard.PROTOCOL_VERSION) if recipe is None else recipe,
+        )
+        object.__setattr__(self, "store", Store(cache=make_cache(cache)) if store is None else store)
+        object.__setattr__(self, "receipt", receipts.Receipt() if receipt is None else receipt)
+        object.__setattr__(self, "upto", upto)
 
     @cached_property
     def _expanded(self) -> tuple[tuple[Step, ...], dict[str, NDArray[Any]]]:
@@ -308,6 +426,11 @@ class Character:
 
     def __getitem__(self, slot: str) -> value.Value:
         return self.values[slot]
+
+    @property
+    def sources(self) -> dict[str, tuple[str, ...]]:
+        """Call-site provenance for each expanded step that recorded one (`step id -> (file:line, ...)`)."""
+        return {step.id: step.source for step in self.steps if step.source}
 
     @property
     def pending(self) -> list[str]:
@@ -387,10 +510,11 @@ class Character:
         tell("a change brought step warnings", result.receipt.news())
         return result
 
-    def _receipt_since(self, before: Character, ran: Mapping[str, Any]) -> receipts.Receipt:
+    def _receipt_since(self, before: Character, ran: Mapping[str, Any], *, cached: int = 0) -> receipts.Receipt:
         was, now = before._evaluation, self._evaluation
         moved = {step for step, _ in was.reachable.keys() ^ now.reachable.keys()}
         told = {*moved, *was.pending, *now.pending}
+        sources = {**before.sources, **self.sources}
         return receipts.compare(
             before.values,
             self.values,
@@ -399,6 +523,8 @@ class Character:
             reports={step: report for step, report in ran.items() if report is not None},
             warnings=(was.warnings(told), now.warnings(told)),
             moved=moved,
+            cached=cached,
+            sources=sources,
         )
 
     def _evaluate(self, changed: Recipe, *, store: Store | None = None) -> Character:
@@ -483,6 +609,7 @@ class Character:
         *,
         id: str | None = None,
         note: Any = None,
+        source: tuple[str, ...] = (),
         arguments: Mapping[str, Any],
         taken: set[str] | None = None,
         written: set[str] | None = None,
@@ -504,10 +631,18 @@ class Character:
             found.sha256,
             mapped,
             note=note,
+            source=source,
             **self._reads(found, mapped, arguments, written=written),
         )
 
-    def _spec_to_step(self, item: StepSpec, *, taken: set[str], written: set[str]) -> Step:
+    def _spec_to_step(
+        self,
+        item: StepSpec,
+        *,
+        taken: set[str],
+        written: set[str],
+        source: tuple[str, ...],
+    ) -> Step:
         if isinstance(item, Step):
             return item
         if isinstance(item, tuple):
@@ -536,7 +671,16 @@ class Character:
             message = f"step id must be a str or None, got {type(step_id).__name__}"
             raise Refused(message)
         note = args.pop("note", None)
-        return self._make_step(found, writes, id=step_id, note=note, arguments=args, taken=taken, written=written)
+        return self._make_step(
+            found,
+            writes,
+            id=step_id,
+            note=note,
+            source=source,
+            arguments=args,
+            taken=taken,
+            written=written,
+        )
 
     def step(
         self,
@@ -555,7 +699,7 @@ class Character:
         the written slot as it was before the step; an optional one keeps its default. Every other argument is a
         parameter.
         """
-        return self._make_step(found, writes, id=id, note=note, arguments=arguments)
+        return self._make_step(found, writes, id=id, note=note, source=_capture_source(), arguments=arguments)
 
     def apply(
         self,
@@ -606,11 +750,12 @@ class Character:
         ['load', 'load.2']
         """
         self._require_editable("apply_steps")
+        batch_source = _capture_source()
         taken = {item.id for item in self.recipe.entries}
         written = {slot for step in self.steps for slot in step.writes.values()}
         built: list[Step] = []
         for item in steps:
-            step = self._spec_to_step(item, taken=taken, written=written)
+            step = self._spec_to_step(item, taken=taken, written=written, source=batch_source)
             taken.add(step.id)
             written.update(step.writes.values())
             built.append(step)
@@ -638,10 +783,15 @@ class Character:
             self._parameter(parameters),
             prefix,
             dict(outer or {}),
+            source=_capture_source(),
         )
         made = self.changed(self.recipe.append(item), op="use", id=item.id)
         lines = evaluate.overwrites(made.recipe, self.library)
-        tell("a use writes over earlier work", [line for line in lines if line.startswith(f"{item.id}: ")])
+        use_sources = {item.id: item.source} if item.source else {}
+        tell(
+            "a use writes over earlier work",
+            receipts.outline_warnings([line for line in lines if line.startswith(f"{item.id}: ")], use_sources),
+        )
         return made
 
     def _bundle_arrays(self, id: str, content: Mapping[str, Any]) -> dict[str, NDArray[Any]]:
@@ -678,7 +828,7 @@ class Character:
         self._require_editable("share")
         target = self.recipe if recipe is None else recipe
         declared = self._parameter(parameters) if parameters else {}
-        content = target.to_json() | {
+        content = target.to_json(include_source=False) | {
             "outer": outer or {},
             "parameters": declared,
         }
@@ -741,8 +891,9 @@ class Character:
                     and not _is_hybrid_parameter(found, name, given)
                     and not (given is None and found.allows_none(name))
                 ):
+                    where = f" ({entry.source[0]})" if entry.source else ""
                     message = (
-                        f"step {id!r} input {name!r} is a data input; "
+                        f"step {id!r}{where} input {name!r} is a data input; "
                         "revise updates step parameters only (replace the step to edit slot inputs)"
                     )
                     raise Refused(message)
@@ -795,7 +946,7 @@ class Character:
             entry = self._evaluation.entry(id)
         else:
             entry = Entry(dict(evaluate.check_outputs(step, value, source="freeze received")))
-        name = _kept_name(id, entry)
+        name = _kept_name(id, entry, source=step.source)
         return self._commit(
             self._with_freeze(id, name, note),
             store=replace(self.store, kept={**self.store.kept, name: entry}),
