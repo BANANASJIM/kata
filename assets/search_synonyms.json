@@ -1,0 +1,8 @@
+{
+  "kata.orbit_camera": ["orthographic", "ortho", "parallel projection"],
+  "kata.image_camera": ["ortho", "image alignment"],
+  "kata.render_orbit": ["turntable"],
+  "symmetrize": ["bilateral symmetry"],
+  "combine": ["join meshes"],
+  "resolve_clearance": ["collision removal"]
+}

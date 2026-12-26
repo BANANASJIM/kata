@@ -1,9 +1,11 @@
 """Rank entries of a catalog by the words of a question."""
 
 import difflib
+import json
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
 
 type Fields = tuple[str, str, str]
 
@@ -21,6 +23,30 @@ _COMMON = frozenset(["a", "an", "and", "are", "as", "at", "be", "by", "do", "for
 _COMMON |= frozenset(["is", "it", "its", "my", "of", "on", "or", "so", "that", "the", "to", "with"])
 _ENDINGS = (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""), ("y", ""), ("e", ""))
 _STEM_LETTERS = 3
+
+
+def suggestions(name: str, ids: Iterable[str]) -> str:
+    close = difflib.get_close_matches(name, ids)
+    return f" Did you mean {', '.join(map(repr, close))}?" if close else ""
+
+
+def _synonyms(path: Path) -> dict[str, list[str]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(
+        name.strip()
+        and isinstance(terms, list)
+        and terms
+        and all(isinstance(term, str) and term.strip() for term in terms)
+        for name, terms in data.items()
+    ):
+        message = f"{path} must map catalog names to nonempty lists of search phrases"
+        raise ValueError(message)
+    return data
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+_ASSET = Path("assets/search_synonyms.json")
+_SYNONYMS = _synonyms((_ROOT if (_ROOT / _ASSET).is_file() else _ROOT.parent) / _ASSET)
 
 
 def words(text: str) -> list[str]:
@@ -62,6 +88,10 @@ def rank(question: str, entries: Mapping[str, Fields]) -> tuple[list[str], dict[
     """
     asked = wanted(question)
     stems = {key: [{stem(word) for word in words(field)} for field in fields] for key, fields in entries.items()}
+    named = {key for key, fields in stems.items() if fields[0] == {stem(word) for word in asked}}
+    for name, phrases in _SYNONYMS.items():
+        if name in stems:
+            stems[name][0].update(stem(word) for phrase in phrases for word in words(phrase))
     worth = {key: [_worth(stem(word), fields) for word in asked] for key, fields in stems.items()}
     rarity = [math.log(1 + len(entries) / max(1, sum(row[k] > 0 for row in worth.values()))) for k in range(len(asked))]
     score = {}
@@ -71,7 +101,6 @@ def rank(question: str, entries: Mapping[str, Fields]) -> tuple[list[str], dict[
             total = sum(value * weight for value, weight in zip(row, rarity, strict=True))
             score[key] = total * matched / len(asked)
     least = _KEPT_SHARE * max(score.values(), default=0.0)
-    named = {key for key, fields in stems.items() if fields[0] == {stem(word) for word in asked}}
     kept = [key for key, value in score.items() if value >= least]
     best = sorted(kept, key=lambda key: (key not in named, -round(score[key], 9), key))
     whole = set().union(*(found for fields in stems.values() for found in fields))

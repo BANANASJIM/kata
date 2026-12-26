@@ -34,6 +34,7 @@ _MISSED = 2.0
 _MET = 0.15
 _DRAWN_GROUPS = 1 << 16
 _MIN_SECTIONS = 2
+_MIN_CLOSED_COLUMNS = 3
 _SUBD_LEVEL = 2
 _TILT_DEG = 8.0
 # Share of its width by which a strip may lie on its own mirror image.
@@ -1690,6 +1691,7 @@ def surface_loft(  # noqa: PLR0913
     run from 0 to 1, omitting 1 on closed axes. An integer for `rows` or `columns` cuts the stretch between neighboring
     sections or guides into that many parts, which puts every named line on the grid. Open longitudinal guides work with
     both open and closed sections (periodic C2 Gordon blending across the u seam on closed sections).
+    Closed sections need at least three column stations around the loop.
     `mirror=True` adds the other side across x = 0: `ear.R` from `ear.L`. The sections then run from one side to the
     middle, as in `["ear.L", "back"]`. A side that differs in a few points gives these by their number, or name, and
     follows in the others: `"ear.R": {"controls": {"3": [-0.11, 0.1, 0.02]}}`. A list of points is a line of its own,
@@ -1719,11 +1721,17 @@ def surface_loft(  # noqa: PLR0913
     if not isinstance(sections, Mapping):
         sections = {name: i / (len(sections) - 1) for i, name in enumerate(sections)}
     closed = any(isinstance(curve := curves.get(name), Mapping) and curve.get("closed", False) for name in sections)
+    stations = _stations(columns, (guides or {}).values(), "columns", closed=closed)
+    if closed and len(stations) < _MIN_CLOSED_COLUMNS:
+        message = (
+            f"closed sections require columns >= {_MIN_CLOSED_COLUMNS} around the loop, omitting the seam endpoint"
+        )
+        raise ValueError(message)
     loft, report = _patch(
         kind="loft",
         curves=curves,
         sections=sections,
-        columns=_stations(columns, (guides or {}).values(), "columns", closed=closed),
+        columns=stations,
         rows=_stations(rows, sections.values(), "rows", closed=False),
         guides=guides,
         ruled=ruled,

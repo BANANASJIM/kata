@@ -1699,3 +1699,10 @@ def test_fair_counts_a_single_clamp_even_inside_the_solver_tolerance() -> None:
     actual = np.linalg.norm(moved.point["position"][12].astype(float) - cage.point["position"][12])
     assert report["mean_moved_m"] == report["max_moved_m"] == pytest.approx(actual)
     assert actual == pytest.approx(limit)
+
+
+@pytest.mark.parametrize("columns", [2, [0.0, 0.5]])
+def test_closed_loft_requires_three_column_stations(columns: int | list[float]) -> None:
+    curves, sections, _ = _periodic_network([])
+    with pytest.raises(ValueError, match="closed sections require columns >= 3"):
+        surface.surface_loft(curves, sections, columns=columns, rows=1)

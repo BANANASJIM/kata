@@ -3,6 +3,12 @@ use glam::{DVec3, Vec3};
 use kata_model::Mesh;
 use serde_json::json;
 
+macro_rules! target {
+    ($spec:tt) => {
+        serde_json::from_value::<super::Target>(json!($spec)).expect("connection target")
+    };
+}
+
 fn tile(width: f32, z: f32) -> Mesh {
     Mesh {
         positions: [[-width, 0., z], [width, 0., z], [0., 1., z]].into(),
@@ -21,12 +27,31 @@ fn rows(mesh: &Mesh) -> Rows {
 }
 
 #[test]
+fn bind_decodes_per_point_amounts_and_rejects_invalid_nested_values() -> Result<(), String> {
+    let mesh = tile(1., 0.);
+    let target = target!({
+        "id":"pin", "support":"base", "point_ids":[20,10],
+        "weight":[0.25,1], "morphs":{"lift":[0,0.5]}
+    });
+    let saved = Connections::capture(&mesh, &rows(&mesh), vec![target], |_| Ok(&mesh))?;
+    let pin = &saved.groups[0];
+    assert_eq!(pin.morph_share("lift", 10), Some(0.5));
+    assert_eq!(pin.morph_share("lift", 20), Some(0.));
+    assert!((pin.rest_share(20) - 0.25).abs() < f32::EPSILON);
+    for bad in [json!([true, 1]), json!([0, 2]), json!("all")] {
+        let spec = json!({"id":"pin","support":"base","point_ids":[20,10],"morphs":{"lift":bad}});
+        assert!(serde_json::from_value::<super::Target>(spec).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_weight_passes_on_that_share_of_the_support_motion() -> Result<(), String> {
     let input = tile(0.5, 0.25);
     let rest = tile(1., 0.);
     let lifted = tile(1., 0.1);
     for (weight, rise) in [(0., 0.), (0.25, 0.025), (1., 0.1)] {
-        let change = json!({"id":"edge","support":"base","point_ids":[10,20,30],"weight":weight});
+        let change = target!({"id":"edge","support":"base","point_ids":[10,20,30],"weight":weight});
         let saved = Connections::capture(&input, &rows(&input), vec![change], |_| Ok(&rest))?;
         let (moved, _) = saved.follow_in(&input, &rows(&input), &[], |_| Ok(&lifted), Channel::Rest)?;
         for (a, b) in moved.positions.iter().zip(input.positions.iter()) {
@@ -47,7 +72,7 @@ fn an_inherited_morph_follows_the_support_morph_by_its_own_weight() -> Result<()
             normals: None,
         },
     ));
-    let change = json!({"id":"edge","support":"base","point_ids":[10,20,30],"morphs":{"blink":0.5}});
+    let change = target!({"id":"edge","support":"base","point_ids":[10,20,30],"morphs":{"blink":0.5}});
     let saved = Connections::capture(&input, &rows(&input), vec![change], |_| Ok(&rest))?;
     let lookup = rows(&input);
     let (mut out, _) = saved.follow_in(&input, &lookup, &[], |_| Ok(&rest), Channel::Rest)?;
@@ -253,7 +278,7 @@ fn under() -> Mesh {
 fn a_sliding_point_keeps_its_distance_moves_along_freely_and_stays_on_its_side_of_a_fold() -> Result<(), String> {
     let input = under();
     let rest = hairpin(0., 0.);
-    let change = json!({"id":"s","support":"pin","point_ids":[10,20,30],"kind":"slide"});
+    let change = target!({"id":"s","support":"pin","point_ids":[10,20,30],"kind":"slide"});
     let saved = Connections::capture(&input, &rows(&input), vec![change], |_| Ok(&rest))?;
     let lookup = rows(&input);
     let along = hairpin(0., 0.5);
@@ -278,7 +303,7 @@ fn a_pivot_follows_its_place_but_not_the_support_turning() -> Result<(), String>
         positions: [[-1., 0., 0.], [1., 0., 0.], [0., 0., 1.]].into(),
         ..tile(1., 0.)
     };
-    let change = json!({"id":"p","support":"base","point_ids":[10,20,30],"kind":"pivot"});
+    let change = target!({"id":"p","support":"base","point_ids":[10,20,30],"kind":"pivot"});
     let saved = Connections::capture(&input, &rows(&input), vec![change], |_| Ok(&rest))?;
     let (moved, _) = saved.follow_in(&input, &rows(&input), &[], |_| Ok(&tilted), Channel::Rest)?;
     for (a, b) in moved
@@ -351,8 +376,8 @@ fn nearly_coplanar_pivots_stay_bounded_and_preserve_pin_motion() -> Result<(), S
         &input,
         &rows(&input),
         vec![
-            json!({"id":"bone_a","support":"a","point_ids":[10,11,12],"kind":"pivot"}),
-            json!({"id":"bone_b","support":"b","point_ids":[13,14,15],"kind":"pivot"}),
+            target!({"id":"bone_a","support":"a","point_ids":[10,11,12],"kind":"pivot"}),
+            target!({"id":"bone_b","support":"b","point_ids":[13,14,15],"kind":"pivot"}),
         ],
         rest_resolve,
     )?;
@@ -453,9 +478,9 @@ fn multi_shell_reports_underconstrained_shell_separately() -> Result<(), String>
         _ => Ok(&plate_b1),
     };
     let targets = vec![
-        json!({"id":"shell_a","support":"a","point_ids":[100,101,102,103],"kind":"pivot"}),
-        json!({"id":"shell_b0","support":"b0","point_ids":[200,201],"kind":"pivot"}),
-        json!({"id":"shell_b1","support":"b1","point_ids":[202],"kind":"pivot"}),
+        target!({"id":"shell_a","support":"a","point_ids":[100,101,102,103],"kind":"pivot"}),
+        target!({"id":"shell_b0","support":"b0","point_ids":[200,201],"kind":"pivot"}),
+        target!({"id":"shell_b1","support":"b1","point_ids":[202],"kind":"pivot"}),
     ];
     let saved = Connections::capture(&input, &rows(&input), targets, rest_resolve)?;
 
@@ -521,7 +546,7 @@ fn elevated_flat_planar_shell_is_not_falsely_underconstrained() -> Result<(), St
     let saved = Connections::capture(
         &driven,
         &rows(&driven),
-        vec![json!({"id":"flat","support":"s","point_ids":[10,11,12],"kind":"stick"})],
+        vec![target!({"id":"flat","support":"s","point_ids":[10,11,12],"kind":"stick"})],
         |_| Ok(&support),
     )?;
     let (_, notes) = saved.follow_in(&driven, &rows(&driven), &[], |_| Ok(&moved_support), Channel::Rest)?;
@@ -651,8 +676,8 @@ fn curved_two_bone_muscle_has_no_cliff_or_inversion() -> Result<(), String> {
         &driven,
         &rows(&driven),
         vec![
-            json!({"id":"origin","support":"scapula","point_ids":[100,101,102,103,104,105]}),
-            json!({"id":"insert","support":"humerus","point_ids":[124,125,126,127,128,129]}),
+            target!({"id":"origin","support":"scapula","point_ids":[100,101,102,103,104,105]}),
+            target!({"id":"insert","support":"humerus","point_ids":[124,125,126,127,128,129]}),
         ],
         rest_resolve,
     )?;
@@ -755,8 +780,8 @@ fn long_muscle_local_rotation_avoids_lever_arm_fling() -> Result<(), String> {
         &driven,
         &rows(&driven),
         vec![
-            json!({"id":"prox","support":"prox","point_ids":prox_ids}),
-            json!({"id":"dist","support":"dist","point_ids":dist_ids}),
+            target!({"id":"prox","support":"prox","point_ids":prox_ids}),
+            target!({"id":"dist","support":"dist","point_ids":dist_ids}),
         ],
         rest_resolve,
     )?;
@@ -844,8 +869,8 @@ fn two_bone_axial_twist_preserves_mid_section_radius() -> Result<(), String> {
         &driven,
         &rows(&driven),
         vec![
-            json!({"id":"a","support":"a","point_ids":start_ring}),
-            json!({"id":"b","support":"b","point_ids":end_ring}),
+            target!({"id":"a","support":"a","point_ids":start_ring}),
+            target!({"id":"b","support":"b","point_ids":end_ring}),
         ],
         rest_resolve,
     )?;
@@ -911,8 +936,8 @@ fn check_non_manifold_and_obtuse(plate_a: &Mesh, plate_b: &Mesh) -> Result<(), S
         &driven,
         &rows(&driven),
         vec![
-            json!({"id":"a","support":"a","point_ids":[400]}),
-            json!({"id":"b","support":"b","point_ids":[403]}),
+            target!({"id":"a","support":"a","point_ids":[400]}),
+            target!({"id":"b","support":"b","point_ids":[403]}),
         ],
         rest_resolve,
     )?;
@@ -971,8 +996,8 @@ fn check_curve_mesh(plate_a: &Mesh, plate_b: &Mesh) -> Result<(), String> {
         &curve,
         &rows(&curve),
         vec![
-            json!({"id":"start","support":"a","point_ids":[500]}),
-            json!({"id":"end","support":"b","point_ids":[504]}),
+            target!({"id":"start","support":"a","point_ids":[500]}),
+            target!({"id":"end","support":"b","point_ids":[504]}),
         ],
         rest_resolve,
     )?;
@@ -1031,8 +1056,8 @@ fn rotating_stick_with_passive_slide_preserves_rigid_rotation() -> Result<(), St
         &driven,
         &rows(&driven),
         vec![
-            json!({"id":"stick","support":"base","point_ids":[10],"kind":"stick"}),
-            json!({"id":"slide","support":"base","point_ids":[20],"kind":"slide"}),
+            target!({"id":"stick","support":"base","point_ids":[10],"kind":"stick"}),
+            target!({"id":"slide","support":"base","point_ids":[20],"kind":"slide"}),
         ],
         |_| Ok(&support_rest),
     )?;
@@ -1097,7 +1122,7 @@ fn three_class_scale_and_rotation_interpolation_stays_smooth_and_exact() -> Resu
     };
     let targets = [("g0", "s0", 600_u64), ("g1", "s1", 601), ("g2", "s2", 602)]
         .into_iter()
-        .map(|(id, sup, pid)| json!({"id":id,"support":sup,"point_ids":[pid]}))
+        .map(|(id, sup, pid)| target!({"id":id,"support":sup,"point_ids":[pid]}))
         .collect();
     let saved = Connections::capture(&driven, &rows(&driven), targets, rest_resolve)?;
 
@@ -1175,7 +1200,7 @@ fn overlapping_shells_report_underconstrained_per_shell() -> Result<(), String> 
     let saved = Connections::capture(
         &driven,
         &rows(&driven),
-        vec![json!({"id":"both","support":"s","point_ids":[100,101,102,103,200,201]})],
+        vec![target!({"id":"both","support":"s","point_ids":[100,101,102,103,200,201]})],
         |_| Ok(&support),
     )?;
     let (moved, notes) = saved.follow_in(&driven, &rows(&driven), &[], |_| Ok(&lifted), Channel::Rest)?;
@@ -1254,7 +1279,7 @@ fn rigid_per_shell_preserves_each_shell_rigidity_on_bent_sheared_support() -> Re
 
     let policy: crate::placement::Policy =
         serde_json::from_value(json!({"mode": "rigid_per_shell"})).map_err(|e| e.to_string())?;
-    let targets = vec![json!({"id": "all", "support": "host", "point_ids": point_ids})];
+    let targets = vec![target!({"id": "all", "support": "host", "point_ids": point_ids})];
     let attachments = policy.bind(&driven, &rows(&driven), targets, |_| Ok(&support), false)?;
     let (moved, report) = policy.follow(attachments, &driven, &rows(&driven), |_| Ok(&deformed), None)?;
 
@@ -1327,7 +1352,7 @@ fn rigid_per_shell_single_anchor_and_uniform_scale() -> Result<(), String> {
     let attachments = policy.bind(
         &driven,
         &rows(&driven),
-        vec![json!({"id": "pin", "support": "host", "point_ids": [10]})],
+        vec![target!({"id": "pin", "support": "host", "point_ids": [10]})],
         |_| Ok(&support),
         false,
     )?;
@@ -1402,7 +1427,7 @@ fn rigid_per_shell_rotates_shading_outline_and_tangent_by_exact_so3() -> Result<
     let attachments = policy.bind(
         &driven,
         &rows(&driven),
-        vec![json!({"id": "all", "support": "host", "point_ids": [10, 11, 12]})],
+        vec![target!({"id": "all", "support": "host", "point_ids": [10, 11, 12]})],
         |_| Ok(&support),
         false,
     )?;
@@ -1451,7 +1476,7 @@ fn rigid_uniform_scale_and_split_group_face_warning() -> Result<(), String> {
     let att = rigid_policy.bind(
         &tri,
         &rows(&tri),
-        vec![json!({"id": "all", "support": "host", "point_ids": [1, 2, 3]})],
+        vec![target!({"id": "all", "support": "host", "point_ids": [1, 2, 3]})],
         |_| Ok(&support),
         false,
     )?;
@@ -1480,7 +1505,7 @@ fn rigid_uniform_scale_and_split_group_face_warning() -> Result<(), String> {
     let g_att = group_policy.bind(
         &split,
         &rows(&split),
-        vec![json!({"id": "all", "support": "host", "point_ids": [1, 2, 3]})],
+        vec![target!({"id": "all", "support": "host", "point_ids": [1, 2, 3]})],
         |_| Ok(&support),
         false,
     )?;
@@ -1570,7 +1595,7 @@ fn rigid_per_shell_slide_looks_up_each_shells_own_slide_reference() -> Result<()
     let attachments = policy.bind(
         &driven,
         &rows(&driven),
-        vec![json!({"id": "slides", "support": "host", "point_ids": point_ids, "kind": "slide"})],
+        vec![target!({"id": "slides", "support": "host", "point_ids": point_ids, "kind": "slide"})],
         |_| Ok(&support),
         false,
     )?;

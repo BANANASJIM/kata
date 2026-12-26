@@ -18,6 +18,7 @@ usd = ["usd-core>=26.11,<27"]
 manifest-path = "crates/kata-py/Cargo.toml"
 python-source = "python"
 module-name = "kata._kata"
+include = ["assets/search_synonyms.json"]
 
 [tool.ruff]
 line-length = 120

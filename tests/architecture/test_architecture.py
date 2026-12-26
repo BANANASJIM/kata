@@ -1,6 +1,7 @@
 """The decoupling rules of the core, held by reading its source."""
 
 import ast
+import hashlib
 import importlib
 import re
 from functools import cache
@@ -28,8 +29,9 @@ ALLOWED = {
     "core.selection": {"core.value", "core.packing"},
     "core.transfer": {"core.standard", "core.value"},
     "core.store": {"core.value", "core.buffer"},
-    "core.asset": {"core.value", "core.error"},
-    "core.algorithm": {"core.value", "core.asset"},
+    "core.code": set(),
+    "core.asset": {"core.value", "core.error", "core.code"},
+    "core.algorithm": {"core.value", "core.asset", "core.code"},
     "core.recipe": {"core.error", "core.buffer"},
     "core.evaluate": {
         "core.recipe",
@@ -578,9 +580,27 @@ def test_kernel_import_owners() -> None:
 def test_kata_py_exposure_hygiene() -> None:
     native = importlib.import_module("kata._kata")
     public = [name for name in dir(native) if not name.startswith("_")]
-    allowed_classes = {"Part", "Morph", "Skeleton"}
-    unexpected = [name for name in public if name not in allowed_classes and not name.startswith("kernel_")]
+    allowed = {"Part", "Morph", "Skeleton", "ABI_FINGERPRINT"}
+    unexpected = [name for name in public if name not in allowed and not name.startswith("kernel_")]
     assert not unexpected, unexpected
+
+
+def test_native_abi_matches_python_declarations() -> None:
+    stub = (ROOT / "_kata.pyi").read_text(encoding="utf-8")
+    native = importlib.import_module("kata._kata")
+    assert hashlib.sha256(stub.encode()).hexdigest() == native.ABI_FINGERPRINT
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_native_import_refuses_stale_extension(monkeypatch: pytest.MonkeyPatch, *, missing: bool) -> None:
+    native = importlib.import_module("kata._kata")
+    guard = importlib.import_module("kata.kernels.native._abi")
+    if missing:
+        monkeypatch.delattr(native, "ABI_FINGERPRINT")
+    else:
+        monkeypatch.setattr(native, "ABI_FINGERPRINT", "stale")
+    with pytest.raises(ImportError, match=r"ABI mismatch.*pixi run develop"):
+        importlib.reload(guard)
 
 
 def test_kata_py_four_way_name_parity() -> None:

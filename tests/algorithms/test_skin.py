@@ -1,4 +1,5 @@
 import itertools
+import json
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,7 @@ def test_projection_and_transfer_keep_original_triangle_numbers() -> None:
     np.testing.assert_allclose(hit["point"], [[0.5, 0.5, 0]])
     assert np.isnan(hit["signed_distance"]).all()
     transferred, report = skin.transfer_weights(sheet(), g, region="right", limit=1)
-    assert report["dropped"][0] == pytest.approx(0.5)
+    assert report["max_dropped_weight"] == pytest.approx(0.5)
     np.testing.assert_array_equal(transferred.point["skin_joint"][:, 0], [0, 0, 1, 1])
     np.testing.assert_allclose(transferred.point["skin_weight"][:, 0], 1)
 
@@ -1711,3 +1712,21 @@ def test_skin_paint_named_selections_and_joint_error_hints() -> None:
         match=r"Unknown joint 'rot'; did you mean 'root'\?; available joints: \['root', 'tip'\]",
     ):
         skin.skin_paint(g, s, rows=[{"point": 40, "weights": {"rot": 1.0}}])
+
+
+@pytest.mark.parametrize("method", ["closest", "robust"])
+def test_transfer_report_summarizes_actual_distances_and_limits_ids(method: str) -> None:
+    count = 2048
+    heights = np.linspace(0.0, 1.0, count)
+    target = Geometry.polygons(
+        np.column_stack((heights * 0, heights * 0, heights)),
+        np.empty((0, 3), dtype=int),
+        point_ids=np.arange(count) + 100,
+    )
+    _, report = skin.transfer_weights(target, weighted(), method=method)
+    assert not {"point_ids", "distances", "dropped"} & report.keys()
+    assert len(json.dumps(report)) < 512
+    assert report["p95_distance_m"] == pytest.approx(0.95)
+    assert report["max_distance_m"] == pytest.approx(1.0)
+    assert report["worst_point_ids"] == target.point["id"][-16:][::-1].tolist()
+    assert report["confident_vertices"] + report["inpainted_vertices"] + report["fallback_vertices"] == count

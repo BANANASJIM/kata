@@ -30,6 +30,26 @@ pub struct Settings {
     details: bool,
 }
 
+/// Only the solve parameters can change without capturing the binding again.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Overrides {
+    #[serde(default, deserialize_with = "provided")]
+    fat_m: Option<f32>,
+    #[serde(default, deserialize_with = "provided")]
+    fixed: Option<BTreeSet<u64>>,
+    #[serde(default, deserialize_with = "provided")]
+    patches: Option<BTreeMap<String, Patch>>,
+    #[serde(default, deserialize_with = "provided")]
+    smooth: Option<usize>,
+    #[serde(default, deserialize_with = "provided")]
+    details: Option<bool>,
+}
+
+fn provided<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(de: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
@@ -151,6 +171,24 @@ impl Binding {
 }
 
 impl Settings {
+    pub fn apply(&mut self, changes: Overrides) {
+        if let Some(value) = changes.fat_m {
+            self.fat_m = value;
+        }
+        if let Some(value) = changes.fixed {
+            self.fixed = value;
+        }
+        if let Some(value) = changes.patches {
+            self.patches = value;
+        }
+        if let Some(value) = changes.smooth {
+            self.smooth = value;
+        }
+        if let Some(value) = changes.details {
+            self.details = value;
+        }
+    }
+
     fn selection(&self) -> Option<u64> {
         self.point_ids
             .as_ref()

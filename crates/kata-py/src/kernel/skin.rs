@@ -125,7 +125,10 @@ pub(super) fn kernel_closest_points<'py>(
     Ok(out.into_any())
 }
 
-fn weight_columns(py: Python<'_>, rows: impl Iterator<Item = weights::Weights>) -> PyResult<Bound<'_, PyDict>> {
+fn weight_columns(
+    py: Python<'_>,
+    rows: impl Iterator<Item = weights::Weights>,
+) -> PyResult<(Bound<'_, PyDict>, Vec<f32>)> {
     let mut joints = Vec::new();
     let mut weights = Vec::new();
     let mut dropped = Vec::new();
@@ -138,7 +141,17 @@ fn weight_columns(py: Python<'_>, rows: impl Iterator<Item = weights::Weights>) 
     let shape = [dropped.len(), weights::INFLUENCES];
     out.set_item("skin_joint", owned(py, &joints, &shape)?)?;
     out.set_item("skin_weight", owned(py, &weights, &shape)?)?;
-    out.set_item("dropped", dropped)?;
+    Ok((out, dropped))
+}
+
+fn transfer_columns<'py>(
+    py: Python<'py>,
+    rows: Vec<weights::Weights>,
+    distances: &[f32],
+) -> PyResult<Bound<'py, PyDict>> {
+    let (out, dropped) = weight_columns(py, rows.into_iter())?;
+    out.set_item("max_dropped_weight", dropped.into_iter().fold(0., f32::max))?;
+    out.set_item("distances", owned(py, distances, &[distances.len()])?)?;
     Ok(out)
 }
 
@@ -151,14 +164,21 @@ pub(super) fn kernel_transfer_weights(
     limit: usize,
 ) -> PyResult<Bound<'_, PyAny>> {
     let surface = projector(&mesh.0, faces)?;
+    let mut distances = Vec::with_capacity(points.len());
     let rows = points
         .into_iter()
         .map(|p| {
-            let weights = weights::interpolate(&mesh.0, surface.closest(p).anchor).map_err(input)?;
+            let hit = surface.closest(p);
+            distances.push(hit.distance);
+            let weights = weights::interpolate(&mesh.0, hit.anchor).map_err(input)?;
             weights::pack_row(weights, limit).map_err(input)
         })
         .collect::<PyResult<Vec<_>>>()?;
-    Ok(weight_columns(py, rows.into_iter())?.into_any())
+    let out = transfer_columns(py, rows, &distances)?;
+    out.set_item("confident_vertices", distances.len())?;
+    out.set_item("inpainted_vertices", 0)?;
+    out.set_item("fallback_vertices", 0)?;
+    Ok(out.into_any())
 }
 
 #[pyfunction(signature = (mesh, target_positions, target_triangles, source_faces, limit, *, max_distance_ratio = 0.05, max_normal_angle_deg = 30.0))]
@@ -183,12 +203,11 @@ pub(super) fn kernel_transfer_weights_robust<'py>(
     let result = py
         .detach(|| kata_rig::transfer::robust_transfer_weights(&mesh.0, &source_faces, &positions, &triangles, &params))
         .map_err(input)?;
-    let out = weight_columns(py, result.rows.into_iter())?;
+    let out = transfer_columns(py, result.rows, &result.distances)?;
     out.set_item("confident_vertices", result.confident_vertices)?;
     out.set_item("inpainted_vertices", result.inpainted_vertices)?;
     out.set_item("fallback_vertices", result.fallback_vertices)?;
     out.set_item("confidence_ratio", result.confidence_ratio)?;
-    out.set_item("max_distance_m", result.max_distance_m)?;
     out.set_item("max_inpaint_residual", result.max_inpaint_residual)?;
     Ok(out.into_any())
 }
@@ -196,7 +215,7 @@ pub(super) fn kernel_transfer_weights_robust<'py>(
 #[pyfunction]
 pub(super) fn kernel_skin_compress(py: Python<'_>, mesh: Geometry, limit: usize) -> PyResult<Bound<'_, PyAny>> {
     let rows = weights::compress(&mesh.0, limit).map_err(input)?;
-    let out = weight_columns(
+    let (out, dropped) = weight_columns(
         py,
         rows.iter().map(|row| weights::Weights {
             joints: row.joints.map(|j| u16::try_from(j).expect("skin joint")),
@@ -204,6 +223,7 @@ pub(super) fn kernel_skin_compress(py: Python<'_>, mesh: Geometry, limit: usize)
             dropped: row.dropped,
         }),
     )?;
+    out.set_item("dropped", dropped)?;
     out.set_item("mass", rows.iter().map(|r| r.mass).collect::<Vec<_>>())?;
     Ok(out.into_any())
 }

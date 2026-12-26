@@ -1,6 +1,6 @@
 use super::{Geometry, Mesh, Part, Parts, from_python, input, lookup, to_python};
 use kata_anatomy::cover;
-use kata_connections::{Attachment, placement::Policy};
+use kata_connections::{Attachment, Target, placement::Policy};
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -9,7 +9,7 @@ use serde_json::Value;
 #[serde(deny_unknown_fields)]
 struct Spec {
     #[serde(default)]
-    connections: Vec<Value>,
+    connections: Vec<Target>,
     #[serde(default)]
     policy: Policy,
     cover: Option<cover::Settings>,
@@ -88,16 +88,9 @@ pub(super) fn kernel_connect_follow<'py>(
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let mut saved: Binding = from_python(binding, "binding")?;
     if let Some(cover) = cover {
-        let changes: serde_json::Map<String, Value> = from_python(cover, "cover")?;
+        let changes: cover::Overrides = from_python(cover, "cover")?;
         let (settings, _) = saved.cover.as_mut().ok_or_else(|| input("binding has no cover"))?;
-        let mut merged = serde_json::json!(settings);
-        for (key, value) in changes {
-            match key.as_str() {
-                "fat_m" | "patches" | "fixed" | "smooth" | "details" => merged[key] = value,
-                _ => return Err(input(format!("cannot override cover.{key}"))),
-            }
-        }
-        *settings = serde_json::from_value(merged).map_err(input)?;
+        settings.apply(changes);
     }
     let coverage = if let Some((settings, capture)) = &saved.cover {
         let (positions, report) = settings
