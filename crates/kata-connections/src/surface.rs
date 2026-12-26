@@ -9,7 +9,7 @@ use kata_lib::mesh::{position_remap, vertex_normals};
 use kata_lib::panels::face_range;
 use kata_lib::project::clearance_shifts;
 use kata_lib::subd::{self, offset};
-use kata_model::{Attribute, Carry, Level, Mesh, Values, bare_name, insert_column};
+use kata_model::{Attribute, Carry, Level, Mesh, Values, bare_name, insert_column, smooth_vertex_normals};
 use serde_json::{Value, json};
 
 fn filter_omitted(mesh: &Mesh, dropped: Vec<String>) -> Vec<String> {
@@ -62,7 +62,7 @@ pub fn subd_evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<(Mesh
     for name in [subd::LEVEL_KEY, subd::crease::EDGE_KEY, subd::crease::CORNER_KEY] {
         view.attributes.remove(name);
     }
-    view.normals = Some(vertex_normals(&view.positions, &view.indices));
+    view.normals = Some(smooth_vertex_normals(&view));
 
     let mut info = if derivatives {
         eval.basis.derivatives(mesh)
@@ -469,6 +469,43 @@ mod tests {
                 !edge_attr.edges.as_ref().expect("edges").is_empty(),
                 "empty edge region/{edge_label}"
             );
+        }
+    }
+
+    #[test]
+    fn subd_evaluate_emits_polygon_native_smooth_normals() {
+        let pts = vec![
+            [-1.0_f32, -1.0, -1.0],
+            [1.0, -1.0, -1.0],
+            [1.0, 1.0, -1.0],
+            [-1.0, 1.0, -1.0],
+            [-1.0, -1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [-1.0, 1.0, 1.0],
+        ];
+        let quads: [[u32; 4]; 6] = [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [2, 3, 7, 6],
+            [1, 2, 6, 5],
+            [3, 0, 4, 7],
+        ];
+        let tris: Vec<[u32; 3]> = quads.iter().flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]]).collect();
+        let cage = Mesh {
+            positions: pts.into(),
+            indices: tris.into(),
+            polygon_sizes: Some(vec![4; 6].into()),
+            ..Mesh::default()
+        };
+        let (view, _) = subd_evaluate(&cage, 2, false).expect("subd_evaluate");
+        let normals = view.normals.as_ref().expect("normals");
+        let expected = kata_model::smooth_vertex_normals(&view);
+        assert_eq!(normals.len(), expected.len());
+        for (a, b) in normals.iter().zip(expected.iter()) {
+            let dot = glam::Vec3::from(*a).dot(glam::Vec3::from(*b));
+            assert!(dot > 0.999_999, "normal mismatch: {a:?} vs {b:?}");
         }
     }
 }

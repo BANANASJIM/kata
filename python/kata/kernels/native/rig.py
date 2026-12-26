@@ -151,8 +151,9 @@ def pose_skeleton(  # noqa: PLR0913
     drivers: Mapping[str, Any],
     *,
     bake: bool,
+    space: str = "model",
 ) -> dict[str, Any]:
-    return _rig(_kata.kernel_pose(_optional_skeleton(rig), turns, transforms, targets, drivers, bake))
+    return _rig(_kata.kernel_pose(_optional_skeleton(rig), turns, transforms, targets, drivers, bake, space))
 
 
 def measure_rest(mesh: Mesh) -> dict[str, Any]:

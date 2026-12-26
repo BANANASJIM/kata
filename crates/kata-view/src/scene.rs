@@ -143,7 +143,7 @@ impl<'a> Scene<'a> {
         let meshes: Vec<kata_model::Shaded> = self
             .shown
             .iter()
-            .map(|part| (&part.points[..], &part.mesh.indices[..], &part.normals[..]))
+            .map(|part| (&part.points[..], part.mesh, &part.normals[..]))
             .collect();
         kata_model::shape_normals(&meshes, hard_edge_deg)
     }

@@ -63,6 +63,8 @@ fn position_groups(points: &[[f32; 3]]) -> (Vec<usize>, usize) {
     (group_of, groups.len())
 }
 
+const REFLEX_EPS: f64 = 1e-12;
+
 fn accumulate_polygon(
     points: &[[f32; 3]],
     corners: &[u32],
@@ -93,7 +95,11 @@ fn accumulate_polygon(
         let p_next = Vec3::from(points[next]).as_dvec3();
         let e_next = p_next - p_cur;
         let e_prev = p_prev - p_cur;
-        let angle = e_next.cross(e_prev).length().atan2(e_next.dot(e_prev));
+        let cross = e_next.cross(e_prev);
+        let mut angle = cross.length().atan2(e_next.dot(e_prev));
+        if cross.dot(face_normal) < -REFLEX_EPS * e_next.length() * e_prev.length() {
+            angle = std::f64::consts::TAU - angle;
+        }
         sums[group_of[cur]] += face_normal * angle;
         if let Some(ref mut fb) = fallback {
             fb[cur].get_or_insert(face_normal);
@@ -122,8 +128,8 @@ pub fn smooth_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3
         .collect()
 }
 
-/// One mesh as `shape_normals` reads it: points, triangles and the mesh's own normal per point.
-pub type Shaded<'a> = (&'a [[f32; 3]], &'a [[u32; 3]], &'a [[f32; 3]]);
+/// Positions in the current pose, the mesh with its polygon topology, and the stored normal per point.
+pub type Shaded<'a> = (&'a [[f32; 3]], &'a Mesh, &'a [[f32; 3]]);
 
 /// What `shape_normals` finds for one mesh.
 pub struct ShapeNormals {
@@ -136,7 +142,7 @@ pub struct ShapeNormals {
 /// normals, as hair cards do, come to about 0.
 const AGAINST: f32 = -0.5;
 
-/// Area-weighted unit normals of the shape the points form, over several meshes at once.
+/// Angle-weighted polygon normals of the shape the points form, over several meshes at once.
 ///
 /// Faces that meet at a position blend where the meshes' own normals there are within `hard_edge_deg` of each other:
 /// hard edges stay hard, and points split only for a UV seam or between two meshes stay smooth. A point without a face
@@ -163,14 +169,11 @@ pub fn shape_normals(meshes: &[Shaded<'_>], hard_edge_deg: f32) -> Vec<ShapeNorm
             grouped.collect()
         })
         .collect();
-    let mut sums = vec![Vec3::ZERO; count];
-    for (&(points, faces, _), group_of) in meshes.iter().zip(&groups) {
-        add_areas(
-            &mut sums,
-            faces,
-            |v| points[v as usize].into(),
-            |v| group_of[v as usize],
-        );
+    let mut sums = vec![DVec3::ZERO; count];
+    for (&(points, mesh, _), group_of) in meshes.iter().zip(&groups) {
+        for face in mesh.polygons() {
+            accumulate_polygon(points, &face.corners, group_of, &mut sums, None);
+        }
     }
     meshes
         .iter()
@@ -179,7 +182,11 @@ pub fn shape_normals(meshes: &[Shaded<'_>], hard_edge_deg: f32) -> Vec<ShapeNorm
             let mut shaped: Vec<Vec3> = group_of
                 .iter()
                 .zip(normals)
-                .map(|(&group, &own)| sums[group].try_normalize().unwrap_or_else(|| Vec3::from(own)))
+                .map(|(&group, &own)| {
+                    sums[group]
+                        .try_normalize()
+                        .map_or_else(|| Vec3::from(own), DVec3::as_vec3)
+                })
                 .collect();
             let over: f32 = shaped
                 .iter()
@@ -265,4 +272,30 @@ pub fn smooth_vertex_normals(mesh: &Mesh) -> Column<[f32; 3]> {
                 .to_array()
         })
         .collect()
+}
+
+#[test]
+fn reflex_corner_weights_the_full_interior_angle_against_a_vertical_face() {
+    let mesh = Mesh {
+        positions: vec![
+            [0., 0., 0.],
+            [4., 0., 0.],
+            [4., 1., 0.],
+            [1., 1., 0.],
+            [1., 4., 0.],
+            [0., 4., 0.],
+            [4., 1., 2.],
+            [1., 1., 2.],
+        ]
+        .into(),
+        indices: vec![[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5], [3, 2, 6], [3, 6, 7]].into(),
+        polygon_sizes: Some(vec![6, 4].into()),
+        ..Mesh::default()
+    };
+    let expected = Vec3::new(0., -1., 3.).normalize();
+    let smooth = smooth_vertex_normals(&mesh);
+    let shape = shape_normals(&[(&mesh.positions, &mesh, &smooth)], 60.);
+    for normals in [&smooth, &shape[0].normals] {
+        assert!(Vec3::from(normals[3]).distance(expected) < 1e-6, "{:?}", normals[3]);
+    }
 }

@@ -114,7 +114,7 @@ fn sorted([a, b]: [u32; 2]) -> [u32; 2] {
 
 // A projected foot rebuilt from f32 barycentrics can miss a coplanar input by a few ulps.
 // Test the represented coordinates directly, without admitting a nearby layer.
-fn on_triangle(triangle: &Triangle, point: Vector) -> bool {
+pub(crate) fn on_triangle(triangle: &Triangle, point: Vector) -> bool {
     let coord = |v: Vector| robust::Coord3D { x: v.x, y: v.y, z: v.z };
     let Some(normal) = triangle.normal() else { return false };
     let sides = crate::intersect::sides(

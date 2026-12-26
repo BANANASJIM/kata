@@ -31,8 +31,9 @@ pub use bake::{
 pub use kata_model::smooth_vertex_normals;
 use pose::worlds;
 pub use pose::{
-    Aimed, NormalPolicy, Pose, PoseError, Rested, Turn, aim, evaluate, facing_sign, inverse_binds, inverted,
-    joint_positions, matrix, pose, posed_skeleton, resolve, rest_to, rotation, rows, skinning, turned, world_matrices,
+    Aimed, NormalPolicy, Pose, PoseError, Rested, Turn, TurnSpace, aim, evaluate, facing_sign, inverse_binds, inverted,
+    joint_positions, matrix, pose, posed_skeleton, resolve, rest_to, rotation, rows, skinning, turned, turned_in,
+    world_matrices,
 };
 
 #[cfg(test)]

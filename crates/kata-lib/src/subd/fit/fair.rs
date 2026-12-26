@@ -3,7 +3,10 @@ use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Cage, Term, apply, double, fair_strips, float, hinge::Hinges, preserves_faces, solve};
+use super::{
+    Cage, HALVINGS, Surface, Term, apply, double, fair_strips, float, folding_controls, hinge::Hinges, slow_neighbors,
+    solve,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,33 +20,147 @@ pub struct Smoothing {
 }
 
 /// Rounds of raising the pull of controls that go too far, and how near the limit is near enough.
-const ROUNDS: usize = 32;
+const ROUNDS: usize = 48;
 const NEAR: f64 = 1.01;
+/// Local fold-damping rounds before falling back to local step halving, and hits before locking a vertex.
+const FOLD_ROUNDS: usize = 12;
+const LOCK_AFTER_HITS: u8 = 5;
+const DAMP_FACTOR: f64 = 4.0;
+const MAX_PULL: f64 = 1e12;
 
-/// The smoothing step with every control within `limit`, and how many controls the limit holds back.
+fn quantize(p: DVec3, step: DVec3, limit: f64) -> DVec3 {
+    let mut q = float(p + step);
+    // Rounding a step exactly at the limit to the mesh precision can put it outside the allowed sphere.
+    if p.distance(double(q)) > limit {
+        for (v, origin) in q.iter_mut().zip(float(p)) {
+            if *v > origin {
+                *v = v.next_down();
+            } else if *v < origin {
+                *v = v.next_up();
+            }
+        }
+    }
+    double(q)
+}
+
+/// The smoothing step with every control within `limit`, the converged pulls, and how many controls the limit holds.
 ///
 /// `terms` starts with one term per control that pulls it to where it is. A control that would go too far gets a
-/// stronger pull and everything is solved again, so the others arrange themselves around it. Cutting such steps short
-/// instead would crease the surface along the cut. Staying put costs nothing at any pull, so no round gives a surface
-/// that is less fair than the one it started from, nor does taking only a part of its step.
-fn within(terms: &mut [Term], free: &[DMat3], x: &[DVec3], limit: f64) -> Result<(Vec<DVec3>, usize), String> {
-    let mut pull = vec![1_f64; x.len()];
+/// stronger pull and everything is solved again, so the others arrange themselves around it.
+fn within(
+    terms: &mut [Term],
+    free: &[DMat3],
+    x: &[DVec3],
+    limit: f64,
+    base_pull: &[f64],
+) -> Result<(Vec<DVec3>, Vec<f64>, usize), String> {
+    let mut pull = base_pull.to_vec();
+    for (term, &p) in terms.iter_mut().zip(&pull) {
+        term.metric = DMat3::IDENTITY * p;
+    }
     let mut round = 0;
     loop {
         let mut dx = solve::step(terms, free, x)?;
         let most = dx.iter().map(|d| d.length()).fold(0., f64::max) / limit;
         round += 1;
         if most <= NEAR || round == ROUNDS {
-            for d in &mut dx {
-                *d /= most.max(1.);
+            let mut clamped = 0;
+            for ((d, &p), &base) in dx.iter_mut().zip(&pull).zip(base_pull) {
+                let length = d.length();
+                if p > base || length > limit {
+                    clamped += 1;
+                }
+                if length > limit {
+                    *d *= limit / length;
+                }
             }
-            return Ok((dx, pull.iter().filter(|&&pull| pull > 1.).count()));
+            return Ok((dx, pull, clamped));
         }
-        for ((term, pull), d) in terms.iter_mut().zip(&mut pull).zip(&dx) {
-            *pull = (*pull * d.length() / limit).max(1.);
-            term.metric = DMat3::IDENTITY * *pull;
+        for (((term, p), &base), d) in terms.iter_mut().zip(&mut pull).zip(base_pull).zip(&dx) {
+            let ratio = d.length() / limit;
+            let next = if ratio > 2. {
+                *p * ratio * 1.5
+            } else if ratio > 1. {
+                *p * ratio
+            } else {
+                *p * ratio.sqrt()
+            };
+            *p = next.clamp(base, MAX_PULL);
+            term.metric = DMat3::IDENTITY * *p;
         }
     }
+}
+
+struct Step {
+    positions: Vec<DVec3>,
+    samples: Vec<DVec3>,
+    clamped: usize,
+    damped: usize,
+    fraction: f64,
+}
+
+fn smooth(
+    cage: &Cage,
+    surface: &Surface,
+    before: &[DVec3],
+    terms: &mut [Term],
+    free: &[DMat3],
+    limit: f64,
+) -> Result<Step, String> {
+    let x = &cage.positions;
+    let mut base = vec![1.; x.len()];
+    let mut active = free.to_vec();
+    let mut hits = vec![0_u8; x.len()];
+    let (mut dx, mut pull, mut clamped) = within(terms, &active, x, limit, &base)?;
+    let intended: Vec<_> = dx.iter().map(|d| d.length()).collect();
+    let mut part = vec![1.; x.len()];
+    let mut edges = None;
+    for round in 0.. {
+        let positions: Vec<_> = (0..x.len()).map(|i| quantize(x[i], dx[i] * part[i], limit)).collect();
+        let samples = surface.positions(&positions);
+        let mut bad = folding_controls(cage, surface, x, &positions, before, &samples);
+        bad.retain(|&i| active[i] != DMat3::ZERO && part[i] > 0.);
+        if bad.is_empty() {
+            let damped = hits.iter().filter(|&&n| n > 0).count();
+            let fraction = if damped == 0 {
+                1.
+            } else {
+                let achieved: f64 = (0..x.len()).map(|i| x[i].distance(positions[i]).min(intended[i])).sum();
+                achieved / intended.iter().sum::<f64>()
+            };
+            return Ok(Step {
+                positions,
+                samples,
+                clamped,
+                damped,
+                fraction,
+            });
+        }
+
+        if round < FOLD_ROUNDS {
+            for i in bad {
+                hits[i] += 1;
+                if hits[i] >= LOCK_AFTER_HITS {
+                    active[i] = DMat3::ZERO;
+                } else {
+                    base[i] = (pull[i] * DAMP_FACTOR).min(MAX_PULL);
+                }
+            }
+            (dx, pull, clamped) = within(terms, &active, x, limit, &base)?;
+        } else {
+            // If folds keep spreading to new controls, stop re-solving and shorten only the remaining trouble spots.
+            for i in bad {
+                hits[i] = hits[i].max(1);
+                part[i] = if round < FOLD_ROUNDS + HALVINGS {
+                    part[i] / 2.
+                } else {
+                    0.
+                };
+            }
+            slow_neighbors(edges.get_or_insert_with(|| cage.edges()), &mut part);
+        }
+    }
+    unreachable!("after halving, every round stops at least one control")
 }
 
 pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value), String> {
@@ -95,24 +212,21 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
             metric: DMat3::IDENTITY * w,
         }));
     }
-    let (dx, held) = within(&mut terms, &free, x, request.max_move_m)?;
-    let mut step_fraction = 1.;
+
     let before = surface.positions(x);
-    let (out, after) = loop {
-        let y: Vec<_> = x
-            .iter()
-            .zip(&dx)
-            .map(|(&p, &d)| double(float(p + d * step_fraction)))
-            .collect();
-        let pos = surface.positions(&y);
-        if preserves_faces(&cage.faces, x, &y) && preserves_faces(&surface.faces, &before, &pos) {
-            break (y, pos);
-        }
-        step_fraction *= 0.5;
-        if step_fraction < f64::EPSILON {
-            return Err("cannot smooth without folding triangles".into());
-        }
-    };
+    let Step {
+        positions: out,
+        samples: after,
+        clamped,
+        damped: damped_points,
+        fraction: step_fraction,
+    } = smooth(&cage, &surface, &before, &mut terms, &free, request.max_move_m)?;
+    let movement = (0..x.len())
+        .filter(|&i| free[i] != DMat3::ZERO)
+        .map(|i| x[i].distance(out[i]));
+    let max_moved = movement.clone().fold(0., f64::max);
+    let mean_moved = movement.clone().sum::<f64>() / movement.count().max(1) as f64;
+
     let energy = |p: &[DVec3]| strips.iter().map(|row| apply(row, p).length_squared()).sum::<f64>();
     let drift = surface
         .chains
@@ -122,15 +236,140 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
         .fold(0., f64::max);
     let mut result = mesh.clone();
     result.positions = cage.column.iter().map(|&i| float(out[i])).collect();
-    result.normals = Some(crate::mesh::vertex_normals(&result.positions, &result.indices));
-    let mut report = json!({"before":hinges.inspect(&cage,x),"after":hinges.inspect(&cage,&out),
-        "strip_energy_m2":[energy(x),energy(&out)],"structure_drift_m":drift,
-        "max_move_m":x.iter().zip(&out).map(|(a,b)|a.distance(*b)).fold(0.,f64::max),
-        "held":held,"step_fraction":step_fraction});
-    if step_fraction < 1. {
+    result.normals = Some(kata_model::smooth_vertex_normals(&result));
+    let mut report = json!({
+        "before": hinges.inspect(&cage, x),
+        "after": hinges.inspect(&cage, &out),
+        "strip_energy_m2": [energy(x), energy(&out)],
+        "structure_drift_m": drift,
+        "max_moved_m": max_moved,
+        "mean_moved_m": mean_moved,
+        "clamped_points": clamped,
+        "damped_points": damped_points,
+        "step_fraction": step_fraction,
+    });
+    if damped_points > 0 {
         report["warnings"] = json!([format!(
-            "moved only {step_fraction} of the smoothing step, a longer one folds triangles; lower fair or max_move_m, or smooth fewer vertices"
+            "moved only {step_fraction} of the smoothing step: locally damped {damped_points} controls to avoid folding triangles"
         )]);
     }
     Ok((result, report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::subd;
+
+    #[test]
+    fn large_grid_with_tight_spot_and_many_clamped_points_makes_real_progress() {
+        // 30x30 = 900 vertices (784 interior free vertices) with sinusoidal ripples that all want to exceed max_move_m,
+        // plus one severely crowded vertex whose incident quad wants to fold.
+        let side = 30_usize;
+        let mut pts = Vec::with_capacity(side * side);
+        for y in 0..side {
+            for x in 0..side {
+                let fx = x as f32 * 0.01;
+                let fy = y as f32 * 0.01;
+                // High-frequency ripples across the whole grid so 600+ interior points exceed max_move_m.
+                let z = 0.0025 * (x as f32 * 1.3).sin() * (y as f32 * 1.3).cos();
+                pts.push([fx, fy, z]);
+            }
+        }
+        // Crowd one interior vertex right against its neighbor so a global step would fold that local face.
+        let tight = 15 * side + 15;
+        pts[tight][0] = pts[tight + 1][0] - 0.0001;
+        pts[tight][2] += 0.008;
+
+        let mesh = subd::cage(&pts, side, false).expect("cage");
+        let free: Vec<usize> = (1..side - 1)
+            .flat_map(|y| (1..side - 1).map(move |x| y * side + x))
+            .collect();
+        let req = Smoothing {
+            vertices: free,
+            keep: vec![],
+            fair: 5.0,
+            hinge: 0.0,
+            max_move_m: 0.00025,
+        };
+        let (out, report) = fair(&mesh, &req, 2).expect("fair");
+        let e0 = report["strip_energy_m2"][0].as_f64().expect("e0");
+        let e1 = report["strip_energy_m2"][1].as_f64().expect("e1");
+        let max_moved = report["max_moved_m"].as_f64().expect("max_moved_m");
+        let mean_moved = report["mean_moved_m"].as_f64().expect("mean_moved_m");
+        let step_fraction = report["step_fraction"].as_f64().expect("step_fraction");
+        let clamped = report["clamped_points"].as_u64().expect("clamped_points");
+
+        assert!(e1 < e0 * 0.85, "expected real energy drop, got {e0} -> {e1}");
+        assert!(max_moved <= 0.00026, "exceeded max_move_m: {max_moved}");
+        assert!(mean_moved > 0.00015, "free points stalled: mean_moved={mean_moved}");
+        assert!(
+            step_fraction > 0.8,
+            "global stall detected: step_fraction={step_fraction}"
+        );
+        assert!(clamped > 400, "expected many clamped points, got {clamped}");
+
+        // Verify zero folded cage or limit faces.
+        let cage = Cage::new(&mesh).expect("cage");
+        let x0 = &cage.positions;
+        let x1: Vec<DVec3> = cage.first.iter().map(|&i| double(out.positions[i])).collect();
+        assert!(super::super::turned_over(&cage.faces, x0, &x1).next().is_none());
+        let surf = cage.surface(2, vec![], false).expect("surface");
+        let b = surf.positions(x0);
+        let a = surf.positions(&x1);
+        assert!(super::super::turned_over(&surf.faces, &b, &a).next().is_none());
+    }
+
+    #[test]
+    fn local_fold_damping_does_not_starve_distant_vertices() {
+        // 15x15 wavy grid with one sharply crowded spike in the middle that wants to fold its incident quad.
+        let side = 15_usize;
+        let mut pts = Vec::with_capacity(side * side);
+        for y in 0..side {
+            for x in 0..side {
+                let z = 0.12 * (x as f32 * 0.9).sin() * (y as f32 * 0.9).cos();
+                pts.push([x as f32, y as f32, z]);
+            }
+        }
+        let center = (side / 2) * side + (side / 2);
+        pts[center] = [pts[center + 1][0] - 0.01, pts[center][1], 0.2];
+
+        let mesh = subd::cage(&pts, side, false).expect("cage");
+        let free: Vec<usize> = (1..side - 1)
+            .flat_map(|y| (1..side - 1).map(move |x| y * side + x))
+            .collect();
+        let req = Smoothing {
+            vertices: free,
+            keep: vec![],
+            fair: 50.0,
+            hinge: 0.0,
+            max_move_m: 0.3,
+        };
+        let (out, report) = fair(&mesh, &req, 2).expect("fair");
+        let e0 = report["strip_energy_m2"][0].as_f64().expect("e0");
+        let e1 = report["strip_energy_m2"][1].as_f64().expect("e1");
+        let damped = report["damped_points"].as_u64().expect("damped_points");
+        let step_fraction = report["step_fraction"].as_f64().expect("step_fraction");
+
+        assert!(damped > 0, "expected local fold damping to activate");
+        assert!(damped < 30, "damping spread too widely: damped={damped}");
+        assert!(
+            step_fraction > 0.8,
+            "local fold starved the rest of the mesh: step_fraction={step_fraction}, damped={damped}, e={e0}->{e1}"
+        );
+        assert!(
+            e1 < e0 * 0.75,
+            "expected real fairing progress across mesh: {e0} -> {e1}"
+        );
+
+        // Verify zero folded cage or limit faces.
+        let cage = Cage::new(&mesh).expect("cage");
+        let x0 = &cage.positions;
+        let x1: Vec<DVec3> = cage.first.iter().map(|&i| double(out.positions[i])).collect();
+        assert!(super::super::turned_over(&cage.faces, x0, &x1).next().is_none());
+        let surf = cage.surface(2, vec![], false).expect("surface");
+        let b = surf.positions(x0);
+        let a = surf.positions(&x1);
+        assert!(super::super::turned_over(&surf.faces, &b, &a).next().is_none());
+    }
 }

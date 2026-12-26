@@ -645,16 +645,18 @@ def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Geometry:
 def subd_evaluate(cage: Geometry, *, level: int = 2, derivatives: bool = False) -> tuple[Geometry, dict[str, Any]]:
     """Sample the subdivision limit, optionally with its Jacobian.
 
-    The view faces follow the cage faces in order, `size * 4 ** (level - 1)` of them for each. With `derivatives` the
-    report has the sparse `jacobian`, which maps cage points directly to view points with one row per point across UV
-    seams, and `controls`, the stable cage point ID of each of its columns.
-    Named `edge["region/*"]` masks are inherited across Catmull-Clark edge splits onto the refined surface.
+    The view faces follow the cage faces in order, `size * 4 ** (level - 1)` of them for each. Smooth polygon-native
+    angle-weighted `corner["normal"]` vectors are computed directly on the evaluated quad surface (welded across UV
+    seams), so `matcap`, `zebra`, and `"stored"` normal shading work immediately without calling
+    `shading.recompute_normals`. With `derivatives` the report has the sparse `jacobian`, which maps cage points
+    directly to view points with one row per point across UV seams, and `controls`, the stable cage point ID of each of
+    its columns. Named `edge["region/*"]` masks are inherited across Catmull-Clark edge splits onto the refined surface.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]])
     >>> view, info = subd_evaluate(cage, level=1)
-    >>> info["level"]
-    1
+    >>> info["level"], "normal" in view.corner
+    (1, True)
     """
     packed = packing.from_geometry(cage)
     if marks := cage.whole.get("landmarks"):
@@ -1232,20 +1234,25 @@ def subd_curves(
 
 @register(id="subd_fair")
 def subd_fair(cage: Geometry, *, settings: Mapping[str, Any], level: int = 2) -> tuple[Geometry, dict[str, Any]]:
-    """Smooth selected cage vertices, each held within max_move_m. Optional keep chains protect limit samples.
+    """Smooth selected cage vertices within a movement limit and protect limit samples along optional chains.
 
-    Both vertices and the chains in keep take stable cage point IDs. Vertices that would go beyond `max_move_m` stop
-    there and the others settle around them, so the result is never less fair than the cage; the report counts them
-    as `held`. It also gives `step_fraction`, below 1 when the whole step was shortened, with a warning, because it
-    would have folded triangles. A lone spike held by a tight limit pulls the good surface around it instead: select
-    only the spike, or raise the limit. The result is not checked for faces that pass through each other: call
-    `mesh.intersecting_faces` on it where that matters.
-    See also: `shape.fair`, `sculpt.sculpt`.
+    In `settings`, give stable cage point IDs for `vertices` and for each chain in `keep`. Set `max_move_m` to the
+    largest allowed displacement. The other vertices settle around controls that reach the limit. To smooth a lone
+    spike without pulling its surroundings toward it, select only the spike or raise the limit.
+
+    The report gives `max_moved_m` and `mean_moved_m` over movable controls and counts the controls constrained by
+    the limit in `clamped_points`. Where cage or limit triangles would fold, the solver damps nearby controls and
+    reports `damped_points` with a warning. `step_fraction` measures how much of the proposed movement survived
+    damping, capped at the proposed distance per control. To check for self-intersections, use
+    `mesh.intersecting_faces`.
+    See also: `shape.fair`, `sculpt.sculpt`, `sculpt.proximity_weights`.
 
     >>> from kata.algorithms.surface import subd_cage
     >>> cage = subd_cage([[[x,y,0] for x in range(3)] for y in range(3)])
     >>> settings = {"vertices":[int(cage.point["id"][4])], "fair":0.2, "hinge":0, "max_move_m":0.01}
     >>> result, report = subd_fair(cage, settings=settings)
+    >>> report["max_moved_m"], report["clamped_points"]
+    (0.0, 0)
     """
     mesh, report = native.subd_fair(_controls(cage), _constraint_rows(cage, settings), level)
     return _moved(cage, mesh), report
