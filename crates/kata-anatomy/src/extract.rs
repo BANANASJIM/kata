@@ -32,11 +32,19 @@ pub fn extract_parts(
     hints: &Hints,
 ) -> Result<Report, Error> {
     let spec = self::target(standard, target)?;
-    let [left, right] = &spec.openings.eyes;
-    if left == right || spec.openings.eyes.contains(&spec.openings.mouth) {
+    if let Some(body) = &spec.body {
+        return crate::body_extract::extract_body(meshes, positions, spec, body, target, parts, hints);
+    }
+    let openings = spec.openings.as_ref().ok_or_else(|| {
+        Error(format!(
+            "target {target} requires either openings (head) or body specification"
+        ))
+    })?;
+    let [left, right] = &openings.eyes;
+    if left == right || openings.eyes.contains(&openings.mouth) {
         return Err(Error("the eye and mouth opening names must be distinct".into()));
     }
-    let surface = Surface::new(meshes, expressions, positions, parts, &spec.openings, hints)?;
+    let surface = Surface::new(meshes, expressions, positions, parts, Some(openings), hints)?;
     let mut reader = Reader::new(surface, spec, hints);
     let landmarks = spec
         .landmarks
@@ -125,7 +133,7 @@ impl<'a> Reader<'a> {
     fn opening(&mut self, name: &str) -> Result<Opening, String> {
         self.scaled()?;
         let eyes = self.eyes.as_ref().expect("a scale has eyes");
-        let rules = &self.spec.openings;
+        let rules = self.spec.openings.as_ref().expect("head target has openings");
         if let Some(i) = rules.eyes.iter().position(|n| n == name) {
             Ok(eyes[i].clone())
         } else if name == rules.mouth {
@@ -223,6 +231,9 @@ impl<'a> Reader<'a> {
                     }),
                 _ => Found::missing(format!("{of} is not a support curve in the standard")),
             },
+            Find::BodyJoint(_) | Find::BodySection { .. } => {
+                Found::missing("body landmark find rules require a body target")
+            }
         }
     }
 
@@ -277,12 +288,17 @@ impl<'a> Reader<'a> {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("no section {name} in the standard"))?;
-        let (limit, confidence) = self.front(&def.front)?;
+        let front = def
+            .front
+            .as_ref()
+            .ok_or_else(|| format!("section {name} requires front depth settings"))?;
+        let degrees = def.degrees.unwrap_or(45.0);
+        let (limit, confidence) = self.front(front)?;
         let (left, right) = self
             .ends(def.level, limit)
             .map_err(|why| format!("section {name}: {why}"))?;
         let support =
-            [Side::Left, Side::Right].map(|side| self.support(def.level, side, def.degrees).map(|(_, value)| value));
+            [Side::Left, Side::Right].map(|side| self.support(def.level, side, degrees).map(|(_, value)| value));
         let [Ok(l), Ok(r)] = support else {
             return Err(format!("section {name} at t {} misses one side", def.level));
         };
@@ -323,6 +339,8 @@ impl<'a> Reader<'a> {
             Ok(cross) => Found::Known(Section {
                 level: cross.level,
                 width: cross.left.p.x - cross.right.p.x,
+                depth: None,
+                circumference_m: None,
                 left: self.surface_point(&cross.left),
                 right: self.surface_point(&cross.right),
                 support: cross.support,
@@ -409,6 +427,7 @@ impl<'a> Reader<'a> {
                     vec![format!("{:?} end of each section", def.side).to_lowercase()],
                 ))
             }
+            CurveKind::BodyCuff(_) => Err("body cuff curves require a body target".into()),
         }
     }
 
@@ -555,6 +574,17 @@ impl<'a> Reader<'a> {
                 let (value, confidence) = self.bow(curves, None)?;
                 Ok((value, confidence, curves.clone()))
             }
+            Measure::BodyHeightN
+            | Measure::BodyTotalHeight
+            | Measure::BodyLegRatio
+            | Measure::BodyJointSpan { .. }
+            | Measure::BodySectionWidth(_)
+            | Measure::BodySectionCircumference { .. }
+            | Measure::BodySectionRatio { .. }
+            | Measure::BodyBustProjection { .. }
+            | Measure::BodyArmAngle { .. }
+            | Measure::BodyCuffVertices(_)
+            | Measure::BodyCuffSymmetryError => Err("body metrics require a body target".into()),
         }
     }
 
@@ -587,19 +617,25 @@ impl<'a> Reader<'a> {
                 unit: def.unit.clone(),
                 confidence,
                 evidence,
-                band: bands.pooled.metrics.get(name).map(|&[p10, p50, p90]| Band {
-                    p10,
-                    p50,
-                    p90,
-                    n: bands.pooled.n,
-                    position: if value < p10 {
-                        Position::Below
-                    } else if value > p90 {
-                        Position::Above
-                    } else {
-                        Position::Within
-                    },
-                }),
+                band: bands
+                    .as_ref()
+                    .and_then(|b| b.pooled.metrics.get(name))
+                    .map(|&[p10, p50, p90]| {
+                        let n = bands.as_ref().map_or(0, |b| b.pooled.n);
+                        Band {
+                            p10,
+                            p50,
+                            p90,
+                            n,
+                            position: if value < p10 {
+                                Position::Below
+                            } else if value > p90 {
+                                Position::Above
+                            } else {
+                                Position::Within
+                            },
+                        }
+                    }),
             }),
         }
     }

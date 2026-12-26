@@ -122,6 +122,9 @@ impl Goal<'_> {
         if !self.point_goals.is_empty() {
             report["points"] = self.points_report(look);
         }
+        if !self.settings.meets.is_empty() {
+            report["meets"] = self.meets_report(grid, x);
+        }
         if let Some(target) = target {
             let regions = self.compared(look)?;
             for (key, value) in regions.as_object().expect("a report") {

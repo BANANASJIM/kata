@@ -1,5 +1,5 @@
 //! Keep the affine constraints of a fit in the original bind frame. Targets and guide samples stay external.
-use super::{Cage, DVec3, Mesh, Settings, Slide, double};
+use super::{Cage, DMat3, DVec3, Mesh, Settings, Slide, Topology, boundary, double, polar_rotation};
 use kata_model::MM_PER_M;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,10 +13,20 @@ struct Group {
 }
 
 #[derive(Serialize, Deserialize)]
+struct BoundaryLock {
+    mode: boundary::Mode,
+    points: Vec<(u64, [f64; 3])>,
+    center: [f64; 3],
+    normal: Option<[f64; 3]>,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct Constraints {
     groups: BTreeMap<String, Group>,
     separate: Option<super::separation::Separation>,
     curves: BTreeMap<String, BTreeSet<u64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    boundary_locks: BTreeMap<String, BoundaryLock>,
 }
 
 impl Slide {
@@ -80,10 +90,46 @@ impl Settings {
                 .collect();
             curves.insert(name.clone(), ids);
         }
+        let mut boundary_locks = BTreeMap::new();
+        if !self.boundary_locks.is_empty() {
+            let topology = Topology::new(&cage.base(Vec::new(), false))?;
+            for (name, spec) in &self.boundary_locks {
+                let controls = spec
+                    .controls(&cage, &topology)
+                    .map_err(|why| format!("boundary_locks[{name:?}]: {why}"))?;
+                let origin = boundary::center(&cage.positions, &controls);
+                let normal = if spec.mode == boundary::Mode::Planar {
+                    Some(
+                        boundary::plane(&cage.positions, &controls, origin)
+                            .map_err(|why| format!("boundary_locks[{name:?}]: {why}"))?
+                            .to_array(),
+                    )
+                } else {
+                    None
+                };
+                let pts = controls
+                    .iter()
+                    .map(|&i| {
+                        let v = cage.first[i];
+                        (keys[v], double(mesh.positions[v]).to_array())
+                    })
+                    .collect();
+                boundary_locks.insert(
+                    name.clone(),
+                    BoundaryLock {
+                        mode: spec.mode,
+                        points: pts,
+                        center: origin.to_array(),
+                        normal,
+                    },
+                );
+            }
+        }
         Ok(Constraints {
             groups,
             curves,
             separate: self.separate.clone(),
+            boundary_locks,
         })
     }
 }
@@ -129,13 +175,14 @@ impl Constraints {
             groups,
             separate: None,
             curves: BTreeMap::new(),
+            boundary_locks: BTreeMap::new(),
         }
     }
 
     /// Whether nothing has to stay in place.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.groups.is_empty() && self.separate.is_none()
+        self.groups.is_empty() && self.separate.is_none() && self.boundary_locks.is_empty()
     }
 
     #[must_use]
@@ -186,6 +233,104 @@ impl Constraints {
             ok &= check["violated"] == 0;
             groups["separate"] = check;
         }
+        for (name, lock) in &self.boundary_locks {
+            let (lock_ok, entry) = self.check_boundary_lock(lock, mesh, &positions);
+            ok &= lock_ok;
+            groups[format!("boundary_locks.{name}")] = entry;
+        }
         json!({"satisfied":ok,"groups":groups,"target":"unknown","guide_distances":"unknown"})
+    }
+
+    fn check_boundary_lock(
+        &self,
+        lock: &BoundaryLock,
+        mesh: &Mesh,
+        positions: &BTreeMap<u64, Vec<usize>>,
+    ) -> (bool, Value) {
+        struct Present {
+            id: u64,
+            origin: DVec3,
+            coords: Vec<(usize, DVec3)>,
+        }
+
+        let mut missing = Vec::new();
+        let mut present = Vec::new();
+        for &(id, origin) in &lock.points {
+            let Some(vertices) = positions.get(&id) else {
+                missing.push(id);
+                continue;
+            };
+            let coords = vertices.iter().map(|&v| (v, double(mesh.positions[v]))).collect();
+            present.push(Present {
+                id,
+                origin: DVec3::from(origin),
+                coords,
+            });
+        }
+        let rigid_frame = if lock.mode == boundary::Mode::Rigid && !present.is_empty() {
+            let rest_center = DVec3::from(lock.center);
+            let cur_center = present.iter().map(|p| p.coords[0].1).sum::<DVec3>() / present.len() as f64;
+            let across = present.iter().fold(DMat3::ZERO, |m, item| {
+                let q = item.coords[0].1 - cur_center;
+                let p = item.origin - rest_center;
+                m + DMat3::from_cols(q * p.x, q * p.y, q * p.z)
+            });
+            Some((cur_center, rest_center, polar_rotation(across)))
+        } else {
+            None
+        };
+        let mut violated = 0;
+        let mut worst = Value::Null;
+        let mut max = None;
+        let center = DVec3::from(lock.center);
+        for item in &present {
+            let mut failed = false;
+            for &(v, point) in &item.coords {
+                let error = match lock.mode {
+                    boundary::Mode::Fixed => point - item.origin,
+                    boundary::Mode::Planar => {
+                        (point - center).project_onto_normalized(DVec3::from(lock.normal.expect("planar normal")))
+                    }
+                    boundary::Mode::Rigid => {
+                        let (to, from, turn) = rigid_frame.expect("nonempty rigid lock");
+                        point - (to + turn * (item.origin - from))
+                    }
+                };
+                let distance = error.length();
+                let scale = point.length().max(item.origin.length()).max(1.0);
+                let factor = if lock.mode == boundary::Mode::Rigid { 8.0 } else { 1.0 };
+                let rounding = f64::from(f32::EPSILON) * scale * factor;
+                failed |= distance > rounding;
+                if max.is_none_or(|m| distance > m) {
+                    let curves: Vec<_> = self
+                        .curves
+                        .iter()
+                        .filter(|(_, ids)| ids.contains(&item.id))
+                        .map(|(n, _)| n)
+                        .collect();
+                    max = Some(distance);
+                    worst = json!({
+                        "point_id": item.id,
+                        "vertex": v,
+                        "curves": curves,
+                        "residual_mm": (error * f64::from(MM_PER_M)).to_array(),
+                        "rounding_m": rounding,
+                    });
+                }
+            }
+            violated += usize::from(failed);
+        }
+        let ok = missing.is_empty() && violated == 0;
+        let entry = json!({
+            "mode": lock.mode,
+            "points": lock.points.len(),
+            "normal": lock.normal,
+            "direction": Value::Null,
+            "violated": violated,
+            "missing_ids": missing,
+            "max_mm": max.map(|m| m * f64::from(MM_PER_M)),
+            "worst": worst,
+        });
+        (ok, entry)
     }
 }

@@ -3,7 +3,7 @@ use kata_model::interpolated_percentile;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Cage, Row};
+use super::{Cage, Edge, Row};
 use crate::topology::edge_key;
 
 pub(super) struct Hinges {
@@ -11,11 +11,7 @@ pub(super) struct Hinges {
 }
 
 impl Hinges {
-    pub(super) fn new(cage: &Cage, chains: &[Vec<usize>]) -> Self {
-        let guides: BTreeSet<_> = chains
-            .iter()
-            .flat_map(|chain| chain.windows(2).map(|e| edge_key(e[0], e[1])))
-            .collect();
+    pub(super) fn new(cage: &Cage, barriers: &BTreeSet<Edge>) -> Self {
         let mut across = BTreeMap::new();
         let mut rows = Vec::new();
         for f in &cage.faces {
@@ -25,7 +21,7 @@ impl Hinges {
                     let [i, j, u] = tri;
                     let e = edge_key(i, j);
                     if let Some(v) = across.remove(&e) {
-                        rows.push(([i, j, u, v], guides.contains(&e) || cage.sharp.edge(e) > 0.));
+                        rows.push(([i, j, u, v], barriers.contains(&e)));
                     } else {
                         across.insert(e, u);
                     }

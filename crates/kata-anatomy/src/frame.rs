@@ -91,8 +91,8 @@ fn check_corners(eyes: &[Opening; 2], facing: &crate::Facing, turn: bool) -> Res
     Ok(())
 }
 
-fn check_nose(surface: &Surface, spec: &Target, eyes: &[Opening; 2]) -> Result<(), String> {
-    let name = &spec.facing.nose;
+fn check_nose(surface: &Surface, spec: &Target, facing: &crate::Facing, eyes: &[Opening; 2]) -> Result<(), String> {
+    let name = &facing.nose;
     let Some(Find::Front(window)) = spec.landmarks.get(name).map(|def| &def.find) else {
         return Err(format!("facing needs a front window for {name} in the standard"));
     };
@@ -102,7 +102,7 @@ fn check_nose(surface: &Surface, spec: &Target, eyes: &[Opening; 2]) -> Result<(
         || tip.p.y >= window[1]
         || eyes.iter().any(|eye| {
             let offset = tip.p - eye.center();
-            offset.z < spec.facing.min_projection || -offset.y < spec.facing.min_down_slope * offset.z
+            offset.z < facing.min_projection || -offset.y < facing.min_down_slope * offset.z
         })
     {
         return Err(format!(
@@ -113,6 +113,18 @@ fn check_nose(surface: &Surface, spec: &Target, eyes: &[Opening; 2]) -> Result<(
 }
 
 pub fn fit(surface: &mut Surface, spec: &Target, hints: &Hints) -> Result<(Scale, [Opening; 2], Point), String> {
+    let openings_spec = spec
+        .openings
+        .as_ref()
+        .ok_or_else(|| "head target requires openings specification".to_string())?;
+    let facing = spec
+        .facing
+        .as_ref()
+        .ok_or_else(|| "head target requires facing specification".to_string())?;
+    let chin_spec = spec
+        .chin
+        .as_ref()
+        .ok_or_else(|| "head target requires chin specification".to_string())?;
     let turn = if hints.turn {
         DMat3::from_diagonal(DVec3::new(-1.0, 1.0, -1.0))
     } else {
@@ -121,7 +133,7 @@ pub fn fit(surface: &mut Surface, spec: &Target, hints: &Hints) -> Result<(Scale
     let mut axes = turn * DMat3::from_rotation_x(hints.pitch.to_radians());
     surface.reframe(axes, DVec3::ZERO, 1.0);
     let mut eyes =
-        openings::eyes(surface, &spec.openings, hints).map_err(|why| format!("E needs both eye openings: {why}"))?;
+        openings::eyes(surface, openings_spec, hints).map_err(|why| format!("E needs both eye openings: {why}"))?;
 
     // The eye line fixes the lateral axis. Pitch about that line is not
     // identifiable from the two openings alone. Use the import up convention
@@ -136,7 +148,7 @@ pub fn fit(surface: &mut Surface, spec: &Target, hints: &Hints) -> Result<(Scale
     axes *= basis;
     surface.reframe(basis, DVec3::ZERO, 1.0);
     relocate(surface, &mut eyes);
-    check_corners(&eyes, &spec.facing, hints.turn)?;
+    check_corners(&eyes, facing, hints.turn)?;
     let (left, right) = (eyes[0].center(), eyes[1].center());
     let center = (left + right) * 0.5;
     let spacing = left.x - right.x;
@@ -144,15 +156,15 @@ pub fn fit(surface: &mut Surface, spec: &Target, hints: &Hints) -> Result<(Scale
         return Err("overlapping eye outlines; pass separate ordered eye landmarks".into());
     }
     let (hit, confidence, reasons) =
-        bottom(surface, &spec.chin, center, spacing, hints).map_err(|why| format!("E needs the chin bottom: {why}"))?;
+        bottom(surface, chin_spec, center, spacing, hints).map_err(|why| format!("E needs the chin bottom: {why}"))?;
     let e = center.y - hit.p.y;
-    if !e.is_finite() || e <= 0.0 || (hit.p.x - center.x).abs() > spec.chin.lateral * spacing {
+    if !e.is_finite() || e <= 0.0 || (hit.p.x - center.x).abs() > chin_spec.lateral * spacing {
         return Err(format!("E needs a finite positive drop to a midline chin; {CHIN}"));
     }
     let origin = DVec3::new(center.x, hit.p.y, hit.p.z);
     surface.reframe(DMat3::IDENTITY, origin, e);
     relocate(surface, &mut eyes);
-    check_nose(surface, spec, &eyes)?;
+    check_nose(surface, spec, facing, &eyes)?;
 
     let mut evidence = eyes[0].evidence.clone();
     if eyes[1].evidence != evidence {

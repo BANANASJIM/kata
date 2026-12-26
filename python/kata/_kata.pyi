@@ -571,7 +571,20 @@ def kernel_body_proportion(
     skeleton: Skeleton | None,
     *,
     respect_stiffness: bool = True,
+    skin: Part | None = None,
+    mirror: bool = False,
+    pinned_cuffs: Sequence[Mapping[str, Any]] | None = None,
+    cuff_mode: str = "rigid",
 ) -> tuple[dict[str, Part], Skeleton | None, dict[str, Any]]: ...
+def kernel_body_cuff_check(
+    mesh: Part,
+    *,
+    cuffs: Mapping[str, Sequence[int]] | None = None,
+    reference: Part | None = None,
+    reference_cuffs: Mapping[str, Sequence[int]] | None = None,
+    joints: Mapping[str, Sequence[float]] | None = None,
+    symmetry_axis: int = 0,
+) -> dict[str, Any]: ...
 def kernel_contact_gap(moving: Part, fixed: Part) -> float: ...
 def kernel_soft_material(material: Mapping[str, Any]) -> None: ...
 def kernel_expression_bind(

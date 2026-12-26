@@ -896,6 +896,44 @@ def _point_goals(points: Any, rows: Callable[[Iterable[int]], list[int]]) -> lis
     return goals
 
 
+def _meet_constraints(meets: Any, cage: Geometry, rows: Callable[[Iterable[int]], list[int]]) -> list[dict[str, Any]]:
+    if isinstance(meets, (str, bytes, bytearray, Mapping)) or not isinstance(meets, Sequence):
+        message = f"meets must be a sequence of contact specs, got {type(meets).__name__}"
+        raise TypeError(message)
+    allowed = SubdMeetSpec.__annotations__.keys()
+    resolved: list[dict[str, Any]] = []
+    for index, spec in enumerate(meets):
+        label = f"meets[{index}]"
+        if not isinstance(spec, Mapping):
+            message = f"{label} must be a mapping, got {type(spec).__name__}"
+            raise TypeError(message)
+        if unknown := sorted(spec.keys() - allowed):
+            message = f"{label} has no setting {unknown[0]!r}; it takes {', '.join(sorted(allowed))}"
+            raise ValueError(message)
+        for end in ("a", "b"):
+            if end not in spec:
+                message = f"{label} needs {end!r}"
+                raise ValueError(message)
+        mode = spec.get("mode", "seal")
+        if mode not in ("seal", "clear"):
+            message = f"{label}['mode'] must be 'seal' or 'clear', got {mode!r}"
+            raise ValueError(message)
+        _numbers(gap_m=spec.get("gap_m"), tolerance_m=spec.get("tolerance_m"))
+        chain_a, closed_a = selection.chain_ids(cage, spec["a"], label=f"{label}['a']")
+        chain_b, closed_b = selection.chain_ids(cage, spec["b"], label=f"{label}['b']")
+        entry: dict[str, Any] = {
+            "a": rows([*chain_a, chain_a[0]] if closed_a else chain_a),
+            "b": rows([*chain_b, chain_b[0]] if closed_b else chain_b),
+            "mode": mode,
+        }
+        if spec.get("gap_m") is not None:
+            entry["gap_m"] = float(spec["gap_m"])
+        if spec.get("tolerance_m") is not None:
+            entry["tolerance_m"] = float(spec["tolerance_m"])
+        resolved.append(entry)
+    return resolved
+
+
 def _fit_numbers(settings: Mapping[str, Any]) -> None:
     numeric = (
         "size",
@@ -911,6 +949,14 @@ def _fit_numbers(settings: Mapping[str, Any]) -> None:
         _numbers(weight=region.get("weight"), tolerance_m=region.get("tolerance_m"))
 
 
+def _resolve_slide(
+    slide: Mapping[str, Any],
+    selected: Callable[[Any, str], list[int]],
+) -> dict[str, Any]:
+    _numbers(direction=slide.get("direction"), normal=slide.get("normal"))
+    return {**slide, "vertices": selected(slide["vertices"], "slides.vertices")}
+
+
 def _constraint_rows(
     cage: Geometry,
     settings: Mapping[str, Any] | None,
@@ -924,25 +970,23 @@ def _constraint_rows(
             raise ValueError(message)
         result["curves"] = curve_schema.named_curves(curves)
     _fit_numbers(result)
-    if result.keys().isdisjoint(("fixed", "slides", "curves", "points")):
+    if result.keys().isdisjoint(("fixed", "slides", "curves", "points", "meets")):
         return result
     rows = _cage_rows(cage.point["id"], "point")
 
     def selected(given: Any, label: str) -> list[int]:
         return rows(selection.point_ids(cage, given, label=label, allow_face_regions=True))
 
-    def constraint(spec: Mapping[str, Any]) -> dict[str, Any]:
-        _numbers(direction=spec.get("direction"), normal=spec.get("normal"))
-        return {**spec, "vertices": selected(spec["vertices"], "slides.vertices")}
-
-    if "fixed" in result:
-        result["fixed"] = selected(result["fixed"], "fixed")
-    if "slides" in result:
-        result["slides"] = [constraint(slide) for slide in result["slides"]]
-    if "curves" in result:
-        result["curves"] = _curve_constraints(result["curves"], cage, target, rows, mirror=bool(result.get("mirror")))
-    if "points" in result:
-        result["points"] = _point_goals(result["points"], rows)
+    resolvers: dict[str, Callable[[Any], Any]] = {
+        "fixed": lambda v: selected(v, "fixed"),
+        "slides": lambda v: [_resolve_slide(slide, selected) for slide in v],
+        "curves": lambda v: _curve_constraints(v, cage, target, rows, mirror=bool(result.get("mirror"))),
+        "points": lambda v: _point_goals(v, rows),
+        "meets": lambda v: _meet_constraints(v, cage, rows),
+    }
+    for key, resolve in resolvers.items():
+        if key in result:
+            result[key] = resolve(result[key])
     return result
 
 
@@ -1017,6 +1061,16 @@ class SubdSlideSpec(TypedDict, total=False):
     normal: Sequence[float]
 
 
+class SubdMeetSpec(TypedDict, total=False):
+    """Paired same-mesh limit-curve contact rule (`seal` or `clear`) for `subd_fit`."""
+
+    a: Required[str | Sequence[int]]
+    b: Required[str | Sequence[int]]
+    gap_m: float
+    tolerance_m: float
+    mode: Literal["seal", "clear"]
+
+
 class SubdFitSettings(TypedDict, total=False):
     """Structured settings schema for `subd_fit` and `subd_measure`."""
 
@@ -1025,6 +1079,7 @@ class SubdFitSettings(TypedDict, total=False):
     regions: Mapping[str, SubdRegionSpec]
     feature_regions: Sequence[str]
     curves: Mapping[str, SubdCurveSpec]
+    meets: Sequence[SubdMeetSpec]
     points: Mapping[int | str, Sequence[float]]
     fixed: str | Sequence[int] | selection.Selector
     slides: Sequence[SubdSlideSpec]
@@ -1142,6 +1197,7 @@ def subd_fit(  # noqa: PLR0913
     | report | |
     | --- | --- |
     | `curves` | for each, the one furthest beyond its tolerance first: `max_m`, with `control` and `at_m` |
+    | `meets` | per paired contact (`seal` / `clear`): `min_signed_gap_m`, `max_gap_m`, `max_violation_m`, `crossings` |
     | `points` | `count`, `max_m`, `mean_m`, `worst_point_id`, `at_m`, `tolerance_m` and, with `details`, `misses` |
     | `whole` | `size`, `turn_deg` and `shift_m` of the start before the pull, or why it was `kept` |
     | `conflicts` | where two curves cross without meeting |
@@ -1157,7 +1213,9 @@ def subd_fit(  # noqa: PLR0913
     shorter and longer), `corners` (curves that make a V with their mirror image) and the steps of the pull.
 
     In `stages`, `bend` smooths the move and leaves affine changes free even on uneven rows. `stretch` resists
-    differences in how far neighbours move. `fair` and `hinge` smooth the shape itself and wear its features down.
+    differences in how far neighbours move. `fair` and `hinge` smooth the shape itself while stopping across
+    creases and `fold: True` chains. `settings["meets"]` pairs same-mesh chains (`a`, `b`, `gap_m`, `mode`
+    `"seal"` or `"clear"`) so opposing lip or eyelid rims seal cleanly or maintain clearance without crossing.
     See also: `subd_curves`, `curve_trace`, `topology.trace_loop`, `topology.crease`, `subd_fair`, `subd_measure`.
 
     >>> from kata.algorithms.surface import subd_cage

@@ -521,3 +521,410 @@ def test_proportion_each_output_traces_its_own_input(tmp_path: "Path") -> None:
     )
     assert c.trace("long_a", [1]) == ["load_a", "body_proportion"]
     assert c.trace("long_b", [1]) == ["load_b", "body_proportion"]
+
+
+def _quad_tube(
+    radii: list[float],
+    ys: list[float],
+    *,
+    x_center: float = 0.0,
+    segs: int = 8,
+) -> Geometry:
+    angles = np.linspace(0.0, 2.0 * np.pi, segs, endpoint=False)
+    pts = [
+        [x_center + radii[r] * float(np.cos(a)), y, radii[r] * float(np.sin(a))]
+        for r, y in enumerate(ys)
+        for a in angles
+    ]
+    quads = [
+        [r * segs + c, r * segs + (c + 1) % segs, (r + 1) * segs + (c + 1) % segs, (r + 1) * segs + c]
+        for r in range(len(ys) - 1)
+        for c in range(segs)
+    ]
+    return Geometry.polygons(np.array(pts, dtype=np.float32), quads, 4)
+
+
+def test_cuff_check_measures_loops_symmetry_and_reference_alignment() -> None:
+    torso = _quad_tube([0.12, 0.08, 0.06], [0.0, 0.5, 1.0], segs=12)
+    wrist_l = _quad_tube([0.04, 0.035], [0.6, 0.8], x_center=0.4, segs=8)
+    wrist_r = _quad_tube([0.04, 0.035], [0.6, 0.8], x_center=-0.4, segs=8)
+    # Use a single combined mesh with symmetric left/right loops and midline neck/base loops.
+    from kata.algorithms import mesh  # noqa: PLC0415
+
+    combined, _ = mesh.combine(torso=torso, wrist_l=wrist_l, wrist_r=wrist_r)
+    report = body.cuff_check(combined)
+    assert report["loop_count"] == 6
+    assert len(report["cuffs"]) == 6
+    # Midline cuffs report near-zero midline symmetry error and uniform edge lengths.
+    neck_cuff = next(c for c in report["cuffs"].values() if abs(c["centroid_m"][1] - 1.0) < 1e-4)
+    assert neck_cuff["vertex_count"] == 12
+    assert neck_cuff["planarity_max_m"] < 1e-5
+    assert neck_cuff["edge_length_m"]["ratio"] == pytest.approx(1.0, abs=1e-4)
+    assert neck_cuff["midline_symmetry_error_m"] < 1e-5
+    assert neck_cuff["adjacent_quad_fraction"] == pytest.approx(1.0)
+    assert neck_cuff["adjacent_pole_count"] == 0
+    # Bilateral pairs match left and right open loops across X=0.
+    assert len(report["pairs"]) >= 2
+    for pair in report["pairs"].values():
+        assert pair["vertex_count_diff"] == 0
+        assert pair["mirror_position_max_m"] < 1e-5
+
+    # Cross-part mating alignment against a shifted head cuff.
+    head = _quad_tube([0.06, 0.09], [1.005, 1.2], segs=12)
+    align = body.cuff_check(torso, reference=head)
+    neck_align = next(v for k, v in align["alignment"].items() if abs(align["cuffs"][k]["centroid_m"][1] - 1.0) < 1e-4)
+    assert neck_align["vertex_count_diff"] == 0
+    assert neck_align["centroid_offset_m"] == pytest.approx(0.005, abs=1e-5)
+    assert neck_align["nearest_vertex_max_m"] == pytest.approx(0.005, abs=1e-5)
+    assert neck_align["perimeter_ratio"] == pytest.approx(1.0, abs=1e-4)
+
+
+def test_body_proportion_coupled_skin_mirror_and_pinned_cuffs(tmp_path: "Path") -> None:
+    skin = _quad_tube([0.10, 0.10, 0.08, 0.06, 0.05], [0.0, 0.25, 0.5, 0.75, 1.0], segs=12)
+    top_ring = list(range(4 * 12, 5 * 12))
+    bot_ring = list(range(12))
+    top_edges = [[top_ring[k], top_ring[(k + 1) % 12]] for k in range(12)]
+    bot_edges = [[bot_ring[k], bot_ring[(k + 1) % 12]] for k in range(12)]
+    skin = skin.replace(
+        edge={
+            "point": np.array(top_edges + bot_edges, dtype=np.uint32),
+            "region/cuff_neck": np.array([True] * 12 + [False] * 12),
+            "region/cuff_base": np.array([False] * 12 + [True] * 12),
+        }
+    )
+
+    sym_layout = {
+        "landmarks": {
+            "pelvis": [0.0, 0.0, 0.0],
+            "waist": [0.0, 0.5, 0.0],
+            "neck": [0.0, 1.0, 0.0],
+            "sh.L": [0.2, 0.8, 0.0],
+            "sh.R": [-0.2, 0.8, 0.0],
+            "el.L": [0.4, 0.6, 0.0],
+            "el.R": [-0.4, 0.6, 0.0],
+        },
+        "segments": [
+            {"name": "lower", "axis": ["pelvis", "waist"], "kind": "long", "side": [1, 0, 0], "parts": []},
+            {"name": "upper", "axis": ["waist", "neck"], "kind": "long", "side": [1, 0, 0], "parts": []},
+            {"name": "arm.L", "axis": ["sh.L", "el.L"], "kind": "long", "side": [0, 0, 1], "parts": []},
+            {"name": "arm.R", "axis": ["sh.R", "el.R"], "kind": "long", "side": [0, 0, 1], "parts": []},
+        ],
+        "ends": 0.2,
+    }
+    # Edit only arm.L with mirror=True -> arm.R mirrors automatically, and neck cuff stays rigid (radius preserved).
+    controls = {
+        "length_scale": {"lower": 1.2, "arm.L": 1.3},
+        "profiles": {"upper": {"width": 1.4, "depth": 1.4}},
+    }
+    result, report = body.body_proportion(
+        layout=sym_layout,
+        controls=controls,
+        skin=skin,
+        mirror=True,
+        pinned_cuffs=["cuff_neck"],
+        cuff_mode="rigid",
+    )
+    moved_skin = result["skin"]
+    assert isinstance(moved_skin, Geometry)
+    # Mirrored arm length matches arm.L.
+    assert report["lengths_m"]["arm.L"] == pytest.approx(report["lengths_m"]["arm.R"], abs=1e-6)
+    assert report["mirror"]["max_asymmetry_after_m"] < 1e-6
+    assert "cuff_neck" in report["pinned_cuffs"]
+    assert report["pinned_cuffs"]["cuff_neck"]["mode"] == "rigid"
+
+    # Rigid cuff preserves exact original neck cuff perimeter and radius despite profile stretch on upper torso.
+    before_cuff = body.cuff_check(skin, cuffs={"neck": "cuff_neck"})["cuffs"]["neck"]
+    after_cuff = body.cuff_check(moved_skin, cuffs={"neck": "cuff_neck"})["cuffs"]["neck"]
+    assert after_cuff["perimeter_m"] == pytest.approx(before_cuff["perimeter_m"], abs=1e-4)
+    assert after_cuff["centroid_m"][1] > before_cuff["centroid_m"][1] + 0.05
+
+    # Fixed cuff mode holds cuff vertices at their exact rest positions.
+    fixed_res, _ = body.body_proportion(
+        layout=sym_layout,
+        controls={"length_scale": {"lower": 1.2}},
+        skin=skin,
+        pinned_cuffs={"base": "cuff_base"},
+        cuff_mode="fixed",
+    )
+    fixed_skin = fixed_res["skin"]
+    assert isinstance(fixed_skin, Geometry)
+    np.testing.assert_allclose(fixed_skin.point["position"][bot_ring], skin.point["position"][bot_ring], atol=1e-6)
+
+    # Verify point provenance traces skin output to skin input in a Character recipe.
+    lib = toy.library(tmp_path)
+    skin_asset = lib.add("skin", skin, kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(source.load, "skin_in", value=skin_asset, id="load_skin")
+    c = c.apply(
+        body.body_proportion,
+        {"skin": "skin_out"},
+        skin="skin_in",
+        layout=sym_layout,
+        controls={"length_scale": {"lower": 1.1}},
+        mirror=True,
+    )
+    assert c.trace("skin_out", [0]) == ["load_skin", "body_proportion"]
+
+
+@pytest.mark.parametrize(
+    ("axis", "expected_normal"),
+    [
+        (0, np.array([1.0, 0.0, 0.0])),
+        (1, np.array([0.0, 1.0, 0.0])),
+        (2, np.array([0.0, 0.0, 1.0])),
+    ],
+)
+def test_cuff_check_wavy_circular_cuffs_exact_plane_normal_all_axes(
+    axis: int, expected_normal: "NDArray[np.float64]"
+) -> None:
+    segs = 16
+    angles = np.linspace(0.0, 2.0 * np.pi, segs, endpoint=False)
+    u_ax = (axis + 1) % 3
+    v_ax = (axis + 2) % 3
+    pts = []
+    for s in (0.0, 0.2):
+        for a in angles:
+            p = [0.0, 0.0, 0.0]
+            p[axis] = s + 0.005 * float(np.cos(2.0 * a))
+            p[u_ax] = 0.06 * float(np.cos(a))
+            p[v_ax] = 0.06 * float(np.sin(a))
+            pts.append(p)
+    quads = [[k, (k + 1) % segs, segs + (k + 1) % segs, segs + k] for k in range(segs)]
+    tube = Geometry.polygons(np.array(pts, dtype=np.float32), quads, 4)
+    report = body.cuff_check(tube)
+    assert report["loop_count"] == 2
+    for cuff in report["cuffs"].values():
+        normal = np.asarray(cuff["plane_normal"], dtype=np.float64)
+        angle_deg = float(np.rad2deg(np.arccos(np.clip(abs(np.dot(normal, expected_normal)), 0.0, 1.0))))
+        assert angle_deg < 1.0
+        assert cuff["planarity_max_m"] == pytest.approx(0.005, abs=1e-4)
+        assert cuff["circularity_ratio"] == pytest.approx(1.0, abs=1e-3)
+
+
+def test_body_proportion_uv_seam_mirror_no_tear_and_real_asymmetry() -> None:
+    segs = 8
+    angles = np.linspace(0.0, 2.0 * np.pi, segs, endpoint=False)
+    pts = [
+        [0.1 * float(np.cos(angles[k % segs])), y, 0.1 * float(np.sin(angles[k % segs]))]
+        for y in (0.0, 0.5, 1.0)
+        for k in range(segs + 1)
+    ]
+    stride = segs + 1
+    quads = [
+        [r * stride + k, r * stride + k + 1, (r + 1) * stride + k + 1, (r + 1) * stride + k]
+        for r in range(2)
+        for k in range(segs)
+    ]
+    uv_skin = Geometry.polygons(np.array(pts, dtype=np.float32), quads, 4)
+    sym_layout = {
+        "landmarks": {"bot": [0, 0, 0], "top": [0, 1, 0], "side_a": [0.2, 0.5, 0], "side_b": [0.4, 0.5, 0]},
+        "segments": [
+            {"name": "trunk", "axis": ["bot", "top"], "kind": "long", "side": [1, 0, 0], "parts": []},
+            {"name": "lump", "axis": ["side_a", "side_b"], "kind": "long", "side": [0, 1, 0], "parts": []},
+        ],
+        "ends": 0.2,
+    }
+    res, rep = body.body_proportion(
+        layout=sym_layout, controls={"shift_m": {"side_b": [0.2, 0.1, 0.0]}}, skin=uv_skin, mirror=True
+    )
+    out = res["skin"].point["position"]
+    seam_gap = max(float(np.linalg.norm(out[r * stride] - out[r * stride + segs])) for r in range(3))
+    assert seam_gap < 1e-6
+    assert rep["mirror"]["max_asymmetry_before_m"] > 0.005
+    assert rep["mirror"]["max_asymmetry_after_m"] < 1e-6
+    # Verify actual vertex mirror symmetry across every raw point.
+    for row in out:
+        mirrored = np.array([-row[0], row[1], row[2]])
+        assert float(np.linalg.norm(out - mirrored, axis=1).min()) < 1e-6
+
+
+def test_body_proportion_pinned_cuffs_under_mirror() -> None:
+    from kata.algorithms import mesh  # noqa: PLC0415
+
+    arm_l = _quad_tube([0.05, 0.05, 0.05], [0.0, 0.5, 1.0], x_center=0.3, segs=8)
+    arm_r = _quad_tube([0.05, 0.05, 0.05], [0.0, 0.5, 1.0], x_center=-0.3, segs=8)
+    arms, _ = mesh.combine(arm_l=arm_l, arm_r=arm_r)
+    pos = arms.point["position"]
+    ids = arms.point["id"]
+    l_top_mask = (pos[:, 0] > 0.0) & (pos[:, 1] > 0.99)
+    r_top_mask = (pos[:, 0] < 0.0) & (pos[:, 1] > 0.99)
+    l_top_ids = [int(pid) for pid in ids[l_top_mask].tolist()]
+    r_top_ids = [int(pid) for pid in ids[r_top_mask].tolist()]
+    arm_layout = {
+        "landmarks": {
+            "sh.L": [0.3, 0.0, 0.0],
+            "wr.L": [0.3, 1.0, 0.0],
+            "sh.R": [-0.3, 0.0, 0.0],
+            "wr.R": [-0.3, 1.0, 0.0],
+        },
+        "segments": [
+            {"name": "arm.L", "axis": ["sh.L", "wr.L"], "kind": "long", "side": [0, 0, 1], "parts": []},
+            {"name": "arm.R", "axis": ["sh.R", "wr.R"], "kind": "long", "side": [0, 0, 1], "parts": []},
+        ],
+        "ends": 0.1,
+    }
+    controls = {"profiles": {"arm.L": {"width": 2.0, "depth": 2.0}}}
+
+    # One-sided pinned cuff under mirror=True is cleanly rejected instead of silently drifting.
+    with pytest.raises(ValueError, match="mirror=True requires matching mirrored pinned cuff"):
+        body.body_proportion(
+            layout=arm_layout,
+            controls=controls,
+            skin=arms,
+            mirror=True,
+            pinned_cuffs={"wrist_l": l_top_ids},
+            cuff_mode="fixed",
+        )
+
+    # Symmetric bilateral fixed cuffs stay strictly at rest (0.0 m drift) and bilaterally symmetric.
+    fixed_res, fixed_rep = body.body_proportion(
+        layout=arm_layout,
+        controls=controls,
+        skin=arms,
+        mirror=True,
+        pinned_cuffs={"wrist_l": l_top_ids, "wrist_r": r_top_ids},
+        cuff_mode="fixed",
+    )
+    fixed_out = fixed_res["skin"].point["position"]
+    np.testing.assert_allclose(fixed_out[l_top_mask], pos[l_top_mask], atol=0.0)
+    np.testing.assert_allclose(fixed_out[r_top_mask], pos[r_top_mask], atol=0.0)
+    assert fixed_rep["mirror"]["max_asymmetry_after_m"] < 1e-6
+
+    # Symmetric bilateral rigid cuffs preserve exact ring shape and bilateral symmetry.
+    rigid_res, rigid_rep = body.body_proportion(
+        layout=arm_layout,
+        controls={**controls, "length_scale": {"arm.L": 1.2}},
+        skin=arms,
+        mirror=True,
+        pinned_cuffs={"wrist_l": l_top_ids, "wrist_r": r_top_ids},
+        cuff_mode="rigid",
+    )
+    rigid_out = rigid_res["skin"].point["position"]
+    before_rad_l = np.linalg.norm(pos[l_top_mask] - pos[l_top_mask].mean(axis=0), axis=1)
+    after_rad_l = np.linalg.norm(rigid_out[l_top_mask] - rigid_out[l_top_mask].mean(axis=0), axis=1)
+    after_rad_r = np.linalg.norm(rigid_out[r_top_mask] - rigid_out[r_top_mask].mean(axis=0), axis=1)
+    np.testing.assert_allclose(after_rad_l, before_rad_l, atol=1e-5)
+    np.testing.assert_allclose(after_rad_r, before_rad_l, atol=1e-5)
+    assert rigid_rep["mirror"]["max_asymmetry_after_m"] < 1e-6
+
+
+def test_body_proportion_two_sided_profile_mirror_and_oob_skin_joints() -> None:
+    from kata.algorithms import mesh  # noqa: PLC0415
+
+    arm_l = _quad_tube([0.05, 0.05, 0.05], [0.0, 0.5, 1.0], x_center=0.3, segs=8)
+    arm_r = _quad_tube([0.05, 0.05, 0.05], [0.0, 0.5, 1.0], x_center=-0.3, segs=8)
+    arms, _ = mesh.combine(arm_l=arm_l, arm_r=arm_r)
+    arm_layout = {
+        "landmarks": {
+            "sh.L": [0.3, 0.0, 0.0],
+            "wr.L": [0.3, 1.0, 0.0],
+            "sh.R": [-0.3, 0.0, 0.0],
+            "wr.R": [-0.3, 1.0, 0.0],
+        },
+        "segments": [
+            {"name": "arm.L", "axis": ["sh.L", "wr.L"], "kind": "long", "side": [0, 0, 1], "parts": []},
+            {"name": "arm.R", "axis": ["sh.R", "wr.R"], "kind": "long", "side": [0, 0, 1], "parts": []},
+        ],
+        "ends": 0.1,
+    }
+    # Two-sided asymmetric profiles under mirror=True average to midpoint (width=1.3, depth=1.5).
+    res_asym, _ = body.body_proportion(
+        layout=arm_layout,
+        controls={
+            "profiles": {
+                "arm.L": {"width": 1.6, "depth": 1.2},
+                "arm.R": {"width": 1.0, "depth": 1.8},
+            }
+        },
+        skin=arms,
+        mirror=True,
+    )
+    res_mid, _ = body.body_proportion(
+        layout=arm_layout,
+        controls={
+            "profiles": {
+                "arm.L": {"width": 1.3, "depth": 1.5},
+                "arm.R": {"width": 1.3, "depth": 1.5},
+            }
+        },
+        skin=arms,
+        mirror=True,
+    )
+    np.testing.assert_allclose(res_asym["skin"].point["position"], res_mid["skin"].point["position"], atol=1e-5)
+
+    # Out-of-range skin joint index against skeleton raises ValueError instead of silently falling back.
+    n_pts = len(arm_l.point["position"])
+    bad_skin = arm_l.replace(
+        point={
+            "skin_joint": np.full((n_pts, 1), 99, dtype=np.uint16),
+            "skin_weight": np.ones((n_pts, 1), dtype=np.float32),
+        }
+    )
+    rig = Skeleton(
+        ("sh.L", "wr.L"),
+        {
+            "parent": [-1, 0],
+            "translation": [[0.3, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            "rotation": [[0, 0, 0, 1], [0, 0, 0, 1]],
+            "scale": [[1, 1, 1], [1, 1, 1]],
+            "inverse_bind": np.broadcast_to(np.eye(4, dtype=np.float32), (2, 4, 4)).copy(),
+        },
+    )
+    with pytest.raises(ValueError, match="out of range"):
+        body.body_proportion(
+            layout=arm_layout,
+            controls={"length_scale": {"arm.L": 1.2}},
+            skin=bad_skin,
+            skeleton=rig,
+        )
+
+
+def test_cuff_check_skeleton_midline_distance_and_input_validation() -> None:
+    # Torso-only mesh (y=0.5 bottom loop with +1e-6 X noise, y=1.3 neck loop) with full 5-cuff skeleton.
+    torso = _quad_tube([0.12, 0.06], [0.5, 1.3], x_center=1e-6, segs=12)
+    joint_pos = {
+        "neck": [0.0, 1.3, 0.0],
+        "hand.L": [0.5, 0.8, 0.0],
+        "hand.R": [-0.5, 0.8, 0.0],
+        "foot.L": [0.09, 0.1, 0.0],
+        "foot.R": [-0.09, 0.1, 0.0],
+    }
+    names = tuple(joint_pos)
+    skel = Skeleton(
+        names,
+        {
+            "parent": np.full(len(names), -1, dtype=np.int32),
+            "translation": np.array([joint_pos[n] for n in names], dtype=np.float32),
+            "rotation": np.tile(np.array([0, 0, 0, 1], dtype=np.float32), (len(names), 1)),
+            "scale": np.ones((len(names), 3), dtype=np.float32),
+            "inverse_bind": np.broadcast_to(np.eye(4, dtype=np.float32), (len(names), 4, 4)).copy(),
+        },
+    )
+    rep = body.cuff_check(torso, skeleton=skel)
+    assert "neck" in rep["cuffs"]
+    assert "wrist.L" not in rep["cuffs"]
+    assert "wrist.R" not in rep["cuffs"]
+    assert "ankle.L" not in rep["cuffs"]
+    assert "ankle.R" not in rep["cuffs"]
+    assert "loop_0" in rep["cuffs"]
+
+    # Invalid symmetry_axis raises ValueError (never raw KeyError).
+    with pytest.raises(ValueError, match="symmetry_axis"):
+        body.cuff_check(torso, symmetry_axis="w")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="symmetry_axis"):
+        body.cuff_check(torso, symmetry_axis=0)  # type: ignore[arg-type]
+
+    # Boolean point IDs are rejected in both cuff_check and body_proportion.
+    with pytest.raises(TypeError, match="boolean"):
+        body.cuff_check(torso, cuffs={"b": [True, False]})
+    with pytest.raises(TypeError, match="boolean"):
+        body.cuff_check(torso, cuffs={"b": np.array([True, False])})  # type: ignore[dict-item]
+    with pytest.raises(TypeError, match="boolean"):
+        body.body_proportion(layout=LAYOUT, controls={}, bone=BONE, skin=torso, pinned_cuffs={"bad": [True, False]})
+
+    # Bare str/bytes in pinned_cuffs or cuffs raises TypeError instead of iterating characters.
+    with pytest.raises(TypeError, match="pinned_cuffs"):
+        body.body_proportion(layout=LAYOUT, controls={}, bone=BONE, skin=torso, pinned_cuffs="cuff_neck")
+    with pytest.raises(TypeError, match="pinned_cuffs"):
+        body.body_proportion(layout=LAYOUT, controls={}, bone=BONE, skin=torso, pinned_cuffs=b"cuff_neck")
+    with pytest.raises(TypeError, match="cuffs"):
+        body.cuff_check(torso, cuffs="cuff_neck")  # type: ignore[arg-type]

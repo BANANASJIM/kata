@@ -249,6 +249,180 @@
             }
           }
         }
+      },
+      "body": {
+        "parts": ["body.skin"],
+        "body": {
+          "scale_name": "N",
+          "joints": {
+            "neck": "neck",
+            "pelvis": "pelvis",
+            "chest": "chest",
+            "upper_chest": "upper_chest",
+            "shoulder_l": "upper_arm.L",
+            "shoulder_r": "upper_arm.R",
+            "elbow_l": "forearm.L",
+            "elbow_r": "forearm.R",
+            "wrist_l": "hand.L",
+            "wrist_r": "hand.R",
+            "hip_l": "thigh.L",
+            "hip_r": "thigh.R",
+            "knee_l": "shin.L",
+            "knee_r": "shin.R",
+            "ankle_l": "foot.L",
+            "ankle_r": "foot.R"
+          },
+          "torso_sections": {
+            "neck": {"level": 0.97, "mode": "fixed"},
+            "bust": {"level": 0.78, "window": [0.71, 0.85], "step": 0.01, "mode": "max_front"},
+            "underbust": {"level": 0.71, "window": [0.64, 0.75], "step": 0.01, "mode": "min_depth"},
+            "waist": {"level": 0.63, "window": [0.54, 0.72], "step": 0.01, "mode": "min_width"},
+            "hip": {"level": 0.49, "window": [0.40, 0.56], "step": 0.01, "mode": "max_width"}
+          },
+          "limb_sections": {
+            "thigh.L": {"from": "hip_l", "to": "knee_l", "fraction": 0.35},
+            "thigh.R": {"from": "hip_r", "to": "knee_r", "fraction": 0.35},
+            "calf.L": {"from": "knee_l", "to": "ankle_l", "fraction": 0.35},
+            "calf.R": {"from": "knee_r", "to": "ankle_r", "fraction": 0.35},
+            "upper_arm.L": {"from": "shoulder_l", "to": "elbow_l", "fraction": 0.45},
+            "upper_arm.R": {"from": "shoulder_r", "to": "elbow_r", "fraction": 0.45},
+            "forearm.L": {"from": "elbow_l", "to": "wrist_l", "fraction": 0.40},
+            "forearm.R": {"from": "elbow_r", "to": "wrist_r", "fraction": 0.40}
+          },
+          "cuffs": {
+            "neck": {"joint": "neck", "side": "midline", "max_radius_n": 0.22, "min_t": 0.85, "max_t": 1.15},
+            "wrist.L": {"joint": "wrist_l", "side": "left", "max_radius_n": 0.25, "min_t": 0.20, "max_t": 0.90},
+            "wrist.R": {"joint": "wrist_r", "side": "right", "max_radius_n": 0.25, "min_t": 0.20, "max_t": 0.90},
+            "ankle.L": {"joint": "ankle_l", "side": "left", "max_radius_n": 0.22, "min_t": -0.10, "max_t": 0.20},
+            "ankle.R": {"joint": "ankle_r", "side": "right", "max_radius_n": 0.22, "min_t": -0.10, "max_t": 0.20}
+          }
+        },
+        "structures": {
+          "torso": {
+            "help": "overall trunk height and cross-sections normalized by neck-to-ankle height N",
+            "sections": ["neck", "bust", "underbust", "waist", "hip"],
+            "metrics": ["body.height_n_m", "body.total_height_m", "body.neck_circumference_m"]
+          },
+          "bust": {
+            "help": "anterior chest volume and projection above the underbust plane",
+            "landmarks": ["bust.front", "underbust.front"],
+            "sections": ["bust", "underbust"],
+            "metrics": ["body.bust_width", "body.bust_projection", "body.bust_circumference_m", "body.underbust_circumference_m"]
+          },
+          "waist": {
+            "help": "narrowest mid-torso section between ribs and pelvis",
+            "landmarks": ["waist.L", "waist.R"],
+            "sections": ["waist"],
+            "metrics": ["body.waist_width", "body.waist_circumference_m", "body.waist_hip_ratio", "body.waist_hip_circumference_ratio"]
+          },
+          "pelvis": {
+            "help": "widest lower-torso section over the hips and glutes",
+            "landmarks": ["hip.L", "hip.R"],
+            "sections": ["hip"],
+            "metrics": ["body.hip_width", "body.hip_circumference_m"]
+          },
+          "shoulder": {
+            "help": "clavicle and shoulder joint span and A-pose arm abduction angle",
+            "landmarks": ["shoulder.L", "shoulder.R"],
+            "metrics": ["body.shoulder_joint_width", "body.arm_a_pose_deg"]
+          },
+          "arm": {
+            "help": "upper arm and forearm joint stations and limb circumferences",
+            "landmarks": ["elbow.L", "elbow.R", "wrist.L", "wrist.R"],
+            "sections": ["upper_arm.L", "upper_arm.R", "forearm.L", "forearm.R"],
+            "metrics": ["body.upper_arm_circumference_m", "body.forearm_circumference_m"]
+          },
+          "leg": {
+            "help": "hip-to-ankle leg proportion and thigh/calf circumferences",
+            "landmarks": ["thigh.L", "thigh.R", "knee.L", "knee.R", "ankle.L", "ankle.R"],
+            "sections": ["thigh.L", "thigh.R", "calf.L", "calf.R"],
+            "metrics": ["body.leg_ratio", "body.thigh_circumference_m", "body.calf_circumference_m"]
+          },
+          "cuffs": {
+            "help": "modular open boundary loops at neck, wrists and ankles",
+            "curves": ["cuff.neck", "cuff.wrist.L", "cuff.wrist.R", "cuff.ankle.L", "cuff.ankle.R"],
+            "metrics": [
+              "body.cuff_neck_vertices",
+              "body.cuff_wrist_l_vertices",
+              "body.cuff_wrist_r_vertices",
+              "body.cuff_ankle_l_vertices",
+              "body.cuff_ankle_r_vertices",
+              "body.cuff_symmetry_error_m"
+            ]
+          }
+        },
+        "landmarks": {
+          "neck": {"help": "surface anchor nearest the neck joint or neck cuff", "structure": "torso", "find": {"body_joint": "neck"}},
+          "bust.front": {"help": "front-most point of the bust torso section", "structure": "bust", "find": {"body_section": {"of": "bust", "end": "front"}}},
+          "underbust.front": {"help": "front-most point of the underbust torso section", "structure": "bust", "find": {"body_section": {"of": "underbust", "end": "front"}}},
+          "waist.L": {"help": "left end of the waist section", "structure": "waist", "find": {"body_section": {"of": "waist", "end": "left"}}},
+          "waist.R": {"help": "right end of the waist section", "structure": "waist", "find": {"body_section": {"of": "waist", "end": "right"}}},
+          "hip.L": {"help": "left end of the hip section", "structure": "pelvis", "find": {"body_section": {"of": "hip", "end": "left"}}},
+          "hip.R": {"help": "right end of the hip section", "structure": "pelvis", "find": {"body_section": {"of": "hip", "end": "right"}}},
+          "shoulder.L": {"help": "surface anchor nearest upper_arm.L", "structure": "shoulder", "find": {"body_joint": "shoulder_l"}},
+          "shoulder.R": {"help": "surface anchor nearest upper_arm.R", "structure": "shoulder", "find": {"body_joint": "shoulder_r"}},
+          "elbow.L": {"help": "surface anchor nearest forearm.L", "structure": "arm", "find": {"body_joint": "elbow_l"}},
+          "elbow.R": {"help": "surface anchor nearest forearm.R", "structure": "arm", "find": {"body_joint": "elbow_r"}},
+          "wrist.L": {"help": "surface anchor nearest hand.L", "structure": "arm", "find": {"body_joint": "wrist_l"}},
+          "wrist.R": {"help": "surface anchor nearest hand.R", "structure": "arm", "find": {"body_joint": "wrist_r"}},
+          "thigh.L": {"help": "surface anchor nearest thigh.L", "structure": "leg", "find": {"body_joint": "hip_l"}},
+          "thigh.R": {"help": "surface anchor nearest thigh.R", "structure": "leg", "find": {"body_joint": "hip_r"}},
+          "knee.L": {"help": "surface anchor nearest shin.L", "structure": "leg", "find": {"body_joint": "knee_l"}},
+          "knee.R": {"help": "surface anchor nearest shin.R", "structure": "leg", "find": {"body_joint": "knee_r"}},
+          "ankle.L": {"help": "surface anchor nearest foot.L", "structure": "leg", "find": {"body_joint": "ankle_l"}},
+          "ankle.R": {"help": "surface anchor nearest foot.R", "structure": "leg", "find": {"body_joint": "ankle_r"}}
+        },
+        "curves": {
+          "cuff.neck": {"help": "open boundary loop at the neck interface", "structure": "cuffs", "kind": {"body_cuff": "neck"}},
+          "cuff.wrist.L": {"help": "open boundary loop at the left wrist interface", "structure": "cuffs", "kind": {"body_cuff": "wrist.L"}},
+          "cuff.wrist.R": {"help": "open boundary loop at the right wrist interface", "structure": "cuffs", "kind": {"body_cuff": "wrist.R"}},
+          "cuff.ankle.L": {"help": "open boundary loop at the left ankle interface", "structure": "cuffs", "kind": {"body_cuff": "ankle.L"}},
+          "cuff.ankle.R": {"help": "open boundary loop at the right ankle interface", "structure": "cuffs", "kind": {"body_cuff": "ankle.R"}}
+        },
+        "sections": {
+          "neck": {"help": "horizontal torso section near the neck base", "structure": "torso", "level": 0.97},
+          "bust": {"help": "horizontal torso section at maximum anterior bust projection", "structure": "bust", "level": 0.78},
+          "underbust": {"help": "horizontal torso section at the underbust crease", "structure": "bust", "level": 0.71},
+          "waist": {"help": "horizontal torso section at minimum waist width", "structure": "waist", "level": 0.63},
+          "hip": {"help": "horizontal torso section at maximum hip width", "structure": "pelvis", "level": 0.49},
+          "thigh.L": {"help": "left upper-thigh limb cross-section", "structure": "leg", "level": 0.35},
+          "thigh.R": {"help": "right upper-thigh limb cross-section", "structure": "leg", "level": 0.35},
+          "calf.L": {"help": "left calf limb cross-section", "structure": "leg", "level": 0.35},
+          "calf.R": {"help": "right calf limb cross-section", "structure": "leg", "level": 0.35},
+          "upper_arm.L": {"help": "left upper-arm limb cross-section", "structure": "arm", "level": 0.45},
+          "upper_arm.R": {"help": "right upper-arm limb cross-section", "structure": "arm", "level": 0.45},
+          "forearm.L": {"help": "left forearm limb cross-section", "structure": "arm", "level": 0.40},
+          "forearm.R": {"help": "right forearm limb cross-section", "structure": "arm", "level": 0.40}
+        },
+        "volumes": {},
+        "metrics": {
+          "body.height_n_m": {"help": "neck-to-ankle canonical body height N in metres", "unit": "m", "of": "body_height_n"},
+          "body.total_height_m": {"help": "total vertical mesh height in metres", "unit": "m", "of": "body_total_height"},
+          "body.leg_ratio": {"help": "hip-to-ankle leg height divided by N (Leg/N)", "unit": "N", "of": "body_leg_ratio"},
+          "body.shoulder_joint_width": {"help": "distance between shoulder joints divided by N (ShJ/N)", "unit": "N", "of": {"body_joint_span": {"a": "shoulder_l", "b": "shoulder_r"}}},
+          "body.waist_hip_ratio": {"help": "waist section width divided by hip section width (WHR)", "unit": "ratio", "of": {"body_section_ratio": {"of": "waist", "to": "hip", "circumference": false}}},
+          "body.waist_hip_circumference_ratio": {"help": "waist circumference divided by hip circumference", "unit": "ratio", "of": {"body_section_ratio": {"of": "waist", "to": "hip", "circumference": true}}},
+          "body.hip_width": {"help": "hip section width divided by N (HipW/N)", "unit": "N", "of": {"body_section_width": "hip"}},
+          "body.waist_width": {"help": "waist section width divided by N", "unit": "N", "of": {"body_section_width": "waist"}},
+          "body.bust_width": {"help": "bust section width divided by N", "unit": "N", "of": {"body_section_width": "bust"}},
+          "body.bust_projection": {"help": "bust front projection ahead of underbust front divided by N (bP/N)", "unit": "N", "of": {"body_bust_projection": {"bust": "bust", "reference": "underbust"}}},
+          "body.neck_circumference_m": {"help": "neck section perimeter in metres", "unit": "m", "of": {"body_section_circumference": {"sections": ["neck"]}}},
+          "body.bust_circumference_m": {"help": "bust section perimeter in metres", "unit": "m", "of": {"body_section_circumference": {"sections": ["bust"]}}},
+          "body.underbust_circumference_m": {"help": "underbust section perimeter in metres", "unit": "m", "of": {"body_section_circumference": {"sections": ["underbust"]}}},
+          "body.waist_circumference_m": {"help": "waist section perimeter in metres", "unit": "m", "of": {"body_section_circumference": {"sections": ["waist"]}}},
+          "body.hip_circumference_m": {"help": "hip section perimeter in metres", "unit": "m", "of": {"body_section_circumference": {"sections": ["hip"]}}},
+          "body.thigh_circumference_m": {"help": "mean left/right thigh circumference in metres", "unit": "m", "of": {"body_section_circumference": {"sections": ["thigh.L", "thigh.R"]}}},
+          "body.calf_circumference_m": {"help": "mean left/right calf circumference in metres", "unit": "m", "of": {"body_section_circumference": {"sections": ["calf.L", "calf.R"]}}},
+          "body.upper_arm_circumference_m": {"help": "mean left/right upper arm circumference in metres", "unit": "m", "of": {"body_section_circumference": {"sections": ["upper_arm.L", "upper_arm.R"]}}},
+          "body.forearm_circumference_m": {"help": "mean left/right forearm circumference in metres", "unit": "m", "of": {"body_section_circumference": {"sections": ["forearm.L", "forearm.R"]}}},
+          "body.arm_a_pose_deg": {"help": "mean downward angle of upper arms below horizontal in degrees", "unit": "deg", "of": {"body_arm_angle": {"upper_l": "shoulder_l", "lower_l": "elbow_l", "upper_r": "shoulder_r", "lower_r": "elbow_r"}}},
+          "body.cuff_neck_vertices": {"help": "vertex count of the neck open boundary loop", "unit": "count", "of": {"body_cuff_vertices": "neck"}},
+          "body.cuff_wrist_l_vertices": {"help": "vertex count of the left wrist open boundary loop", "unit": "count", "of": {"body_cuff_vertices": "wrist.L"}},
+          "body.cuff_wrist_r_vertices": {"help": "vertex count of the right wrist open boundary loop", "unit": "count", "of": {"body_cuff_vertices": "wrist.R"}},
+          "body.cuff_ankle_l_vertices": {"help": "vertex count of the left ankle open boundary loop", "unit": "count", "of": {"body_cuff_vertices": "ankle.L"}},
+          "body.cuff_ankle_r_vertices": {"help": "vertex count of the right ankle open boundary loop", "unit": "count", "of": {"body_cuff_vertices": "ankle.R"}},
+          "body.cuff_symmetry_error_m": {"help": "maximum bilateral mirror discrepancy across detected cuffs in metres", "unit": "m", "of": "body_cuff_symmetry_error"}
+        }
       }
     },
     "overlay": {

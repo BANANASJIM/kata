@@ -10,6 +10,7 @@ pub(super) use guard::preserves_faces;
 use guard::{Guard, StepLimit, rounded};
 mod hinge;
 mod lines;
+mod meets;
 pub use fair::{Smoothing, fair};
 use lines::{Aim, HARDEST, Line, Site, Smooth, Start, TOLERANCE, View};
 mod read;
@@ -38,7 +39,7 @@ use crate::cage::polar_rotation;
 use crate::project::{Projection, Projector, gpu::Batch};
 use crate::topology::edge_key;
 pub(super) use regularize::fair_strips;
-use regularize::regularizers;
+use regularize::{barrier_edges, fair_strips_with_barriers, regularizers};
 use twins::Twins;
 
 /// One pair of representative mesh rows per reflected point pair, including self-paired midline points.
@@ -154,6 +155,8 @@ pub struct Settings {
     regions: BTreeMap<String, Region>,
     feature_regions: BTreeSet<String>,
     curves: BTreeMap<String, lines::Spec>,
+    /// Paired same-mesh limit-curve contact constraints (`seal` / `clear`).
+    meets: Vec<meets::Spec>,
     /// Limit positions for chosen cage vertices: `(vertex, [x, y, z])`.
     points: Vec<(usize, [f64; 3])>,
     fixed: Vec<usize>,
@@ -174,7 +177,7 @@ pub struct Settings {
 
 impl Settings {
     fn guided(&self) -> bool {
-        !self.curves.is_empty() || !self.points.is_empty()
+        !self.curves.is_empty() || !self.points.is_empty() || !self.meets.is_empty()
     }
 
     /// The given stages, or defaults that keep curves alone smoother than a dense target, which shows its own shape.
@@ -343,7 +346,11 @@ struct Goal<'a> {
     /// Empty without a target surface.
     targets: Vec<Projector>,
     lines: Vec<Line<'a>>,
+    meet_chains: Vec<(Vec<usize>, Vec<usize>)>,
     point_goals: Vec<PointGoal>,
+    /// Per-control compliance (`1 - stiffness`) in `[0, 1]`.
+    compliance: Vec<f64>,
+    has_stiffness: bool,
     /// Valence of each interior pole touched by just one chain.
     lone_poles: BTreeMap<usize, usize>,
     /// Edges across which the move may turn: the starts of folds.
@@ -391,6 +398,15 @@ impl Whole {
 
 impl<'a> Goal<'a> {
     fn new(cage: &'a Cage, target: Option<&Mesh>, settings: &'a Settings) -> Result<Self, String> {
+        Self::with_stiffness(cage, None, target, settings)
+    }
+
+    fn with_stiffness(
+        cage: &'a Cage,
+        stiffness: Option<&[f32]>,
+        target: Option<&Mesh>,
+        settings: &'a Settings,
+    ) -> Result<Self, String> {
         if settings.tolerance_m.is_some_and(|m| !m.is_finite() || m <= 0.) {
             return Err("tolerance_m must be positive".into());
         }
@@ -401,6 +417,7 @@ impl<'a> Goal<'a> {
             .iter()
             .map(|(name, spec)| Line::new(name, spec, cage))
             .collect::<Result<Vec<_>, _>>()?;
+        let meet_chains = meets::resolve_chains(&settings.meets, cage)?;
         let mut folds = BTreeSet::new();
         for (line, _) in lines.iter().zip(settings.curves.values()).filter(|(_, spec)| spec.fold) {
             let Start::Chain(chain) = &line.start else {
@@ -411,8 +428,22 @@ impl<'a> Goal<'a> {
             };
             folds.extend(chain.windows(2).map(|e| edge_key(e[0], e[1])));
         }
+        let mut max_stiff = vec![0.0_f64; cage.first.len()];
+        if let Some(stiff) = stiffness {
+            for (v, &s) in stiff.iter().enumerate() {
+                let c = cage.column[v];
+                max_stiff[c] = max_stiff[c].max(f64::from(s));
+            }
+        }
+        let has_stiffness = max_stiff.iter().any(|&s| s > 0.0);
+        let compliance: Vec<f64> = max_stiff.iter().map(|&s| (1.0 - s).clamp(0.0, 1.0)).collect();
         let twins = settings.mirror.then(|| Twins::new(cage)).transpose()?;
         let mut free = settings.motion(cage)?;
+        for (slot, &c) in free.iter_mut().zip(&compliance) {
+            if c == 0.0 {
+                *slot = DMat3::ZERO;
+            }
+        }
         if let Some(twins) = &twins {
             folds.extend(
                 folds
@@ -436,7 +467,10 @@ impl<'a> Goal<'a> {
             owner: Vec::new(),
             targets: Vec::new(),
             lines,
+            meet_chains,
             point_goals,
+            compliance,
+            has_stiffness,
             lone_poles,
             folds,
             twins,
@@ -628,10 +662,22 @@ impl<'a> Goal<'a> {
         Ok(())
     }
 
+    fn is_held(&self) -> bool {
+        self.settings.held() || self.has_stiffness
+    }
+
+    fn has_partial_stiffness(&self) -> bool {
+        self.compliance.iter().any(|&c| c > 0.0 && c < 1.0)
+    }
+
     fn sample(&self, level: u32) -> Result<Grid, String> {
-        let surface = self
-            .cage
-            .surface(level, self.lines.iter().filter_map(Line::cage_chain).collect(), false)?;
+        let mut chains: Vec<_> = self.lines.iter().filter_map(Line::cage_chain).collect();
+        let meet_chain_start = chains.len();
+        for (a, b) in &self.meet_chains {
+            chains.push(a.clone());
+            chains.push(b.clone());
+        }
+        let surface = self.cage.surface(level, chains, false)?;
         let mut masses = BTreeMap::new();
         if !self.targets.is_empty() {
             let mut count = vec![0; self.cage.faces.len()];
@@ -662,6 +708,7 @@ impl<'a> Goal<'a> {
             original: None,
             level,
             probes,
+            meet_chain_start,
         })
     }
 
@@ -770,7 +817,7 @@ impl<'a> Goal<'a> {
 
     /// The size, turn and shift that bring the start nearest to its curves.
     fn place(&self, sites: &[Site], least: f64) -> Whole {
-        if self.settings.held() {
+        if self.is_held() {
             if let Some(size) = self.settings.size {
                 let anchor = self.fixed_anchor();
                 return Whole {
@@ -782,6 +829,9 @@ impl<'a> Goal<'a> {
             }
             if !self.settings.boundary_locks.is_empty() {
                 return Whole::still("boundary locks hold a part of it");
+            }
+            if self.has_stiffness && !self.settings.held() {
+                return Whole::still("stiffness holds a part of it");
             }
             return Whole::still("fixed, slides or reach_m hold a part of it");
         }
@@ -1165,6 +1215,7 @@ struct Grid {
     original: Option<Vec<Row>>,
     level: u32,
     probes: Vec<Probe>,
+    meet_chain_start: usize,
 }
 
 impl Grid {
@@ -1197,7 +1248,8 @@ impl Goal<'_> {
     /// Rows, weights and goals that keep the result smooth: how it bends away from the start, and how the shape bends.
     fn prior(&self, stage: &Stage) -> Vec<(Row, DMat3, DVec3)> {
         let rest = &self.rest;
-        let mut out: Vec<_> = regularizers(self.cage, stage, &self.folds)
+        let barriers = barrier_edges(self.cage, &self.folds, &[]);
+        let mut out: Vec<_> = regularizers(self.cage, stage, &barriers)
             .into_iter()
             .map(|(row, weight)| {
                 let goal = apply(&row, rest);
@@ -1205,14 +1257,14 @@ impl Goal<'_> {
             })
             .collect();
         if stage.fair > 0. {
-            let rows = fair_strips(self.cage, &[]);
+            let rows = fair_strips_with_barriers(self.cage, &barriers);
             out.extend(
                 rows.into_iter()
                     .map(|row| (row, DMat3::IDENTITY * stage.fair, DVec3::ZERO)),
             );
         }
         if stage.hinge > 0. {
-            let rows = hinge::Hinges::new(self.cage, &[]).slopes(rest);
+            let rows = hinge::Hinges::new(self.cage, &barriers).slopes(rest);
             out.extend(
                 rows.into_iter()
                     .map(|row| (row, DMat3::IDENTITY * stage.hinge, DVec3::ZERO)),
@@ -1233,6 +1285,7 @@ impl Goal<'_> {
     ) -> Result<Value, String> {
         let (grid, output) = grids;
         let prior = self.prior(stage);
+        let meets = self.build_meets(grid);
         let searching = search.is_some();
         let mut trace = Vec::new();
         let mut held = Vec::new();
@@ -1240,24 +1293,30 @@ impl Goal<'_> {
         let guard = (searching || self.guarded()).then(|| Guard::new(self, grid, output));
         let mut aims = Vec::new();
         let mut firmness = vec![1.; self.point_goals.len()];
+        let mut meet_firm: Vec<Vec<f64>> = meets.iter().map(|m| vec![1.; m.pairs.len()]).collect();
         let mut settled_down = false;
         let tightest = sites
             .iter()
             .map(|site| site.tolerance)
             .chain(self.point_goals.iter().map(|pg| pg.tolerance))
+            .chain(meets.iter().flat_map(|m| m.pairs.iter().map(|p| p.tolerance)))
             .fold(f64::INFINITY, f64::min);
         let settled = if searching { SETTLED_M } else { SETTLED * tightest };
         for k in 0..stage.iterations {
             aims = self.aims(stage, sites, x, aims, k >= TURNS);
             let mut point_short = false;
-            if k > 0 {
+            let meet_short = if k > 0 {
                 for (pg, firm) in self.point_goals.iter().zip(&mut firmness) {
                     let miss = apply(&grid.surface.rows[pg.control], x).distance(pg.goal) / pg.tolerance;
                     point_short |= lines::tighten(firm, miss, pg.pull, k >= TURNS);
                 }
-            }
+                meets::tighten(&meets, x, &mut meet_firm, k >= TURNS)
+            } else {
+                false
+            };
             let hits = search.as_mut().map_or(Ok(Vec::new()), |s| s.hits(self, grid, &pos))?;
             let mut curves = self.guide_terms(grid, sites, &aims, &firmness);
+            curves.extend(self.meet_terms(&meets, x, &meet_firm));
             // The faces of a target hold the points beside a curve.
             if !searching {
                 curves.extend(self.spacings(sites, &aims));
@@ -1276,7 +1335,7 @@ impl Goal<'_> {
             }
             let dx = self.solve(&terms, x)?;
             let max = longest(&dx);
-            let done = !aims.iter().any(|aim| aim.short) && !point_short;
+            let done = !aims.iter().any(|aim| aim.short) && !point_short && !meet_short;
             if max < SETTLED_M && done {
                 settled_down = true;
                 break;
@@ -1313,7 +1372,7 @@ impl Goal<'_> {
             && !searching
             && let Some(guard) = &guard
         {
-            self.settle(&prior, guard, sites, x, pos, &mut trace)?;
+            self.settle(&prior, &meets, &meet_firm, guard, sites, x, pos, &mut trace)?;
         }
         if let Some(twins) = &self.twins {
             twins.even(x, &self.free);
@@ -1506,7 +1565,8 @@ impl Goal<'_> {
 
 pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(Mesh, Value), String> {
     let cage = Cage::new(mesh)?;
-    let mut goal = Goal::new(&cage, target, settings)?;
+    let stiffness = mesh.stiffness();
+    let mut goal = Goal::with_stiffness(&cage, stiffness.as_deref(), target, settings)?;
     super::saved_level(mesh)?;
     let Pulled {
         mut x,
@@ -1517,13 +1577,42 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
         search,
     } = goal.pull(target)?;
     let level = grid.level;
-    if let Some(stiffness) = mesh.stiffness() {
-        for (i, &row) in cage.first.iter().enumerate() {
-            x[i] = x[i].lerp(cage.positions[i], f64::from(stiffness[row]));
+    let needs_post_guard = goal.has_partial_stiffness() || settings.separate.is_some();
+    let post_guard = needs_post_guard.then(|| Guard::new(&goal, &grid, &grid));
+    if goal.has_partial_stiffness() {
+        let start_pos = grid.surface.positions(&cage.positions);
+        let delta: Vec<_> = (0..x.len())
+            .map(|i| (x[i] - cage.positions[i]) * goal.compliance[i])
+            .collect();
+        let (next, _, _) =
+            post_guard
+                .as_ref()
+                .expect("post guard")
+                .careful(&cage.positions, &start_pos, &delta, StepLimit::Guides);
+        x = next;
+    }
+    let mut separation = None;
+    if settings.separate.is_some() {
+        let mut proposed = x.clone();
+        if let Some(mut sep) = goal.separate(mesh, &mut proposed)? {
+            let sep_dx: Vec<_> = (0..x.len()).map(|i| proposed[i] - x[i]).collect();
+            if longest(&sep_dx) > 0. {
+                let cur_pos = grid.surface.positions(&x);
+                let (next, _, _) =
+                    post_guard
+                        .as_ref()
+                        .expect("post guard")
+                        .careful(&x, &cur_pos, &sep_dx, StepLimit::Guides);
+                let achieved = x.iter().zip(&next).map(|(a, b)| a.distance(*b)).fold(0., f64::max);
+                sep["max_move_m"] = json!(achieved);
+                x = next;
+            }
+            separation = Some(sep);
         }
     }
-    let separation = goal.separate(mesh, &mut x)?;
-    goal.locks.project(&cage.positions, &mut x);
+    if let Some(twins) = &goal.twins {
+        twins.even(&mut x, &goal.free);
+    }
     // Report the actual saved f32 control mesh, including quantization.
     rounded(&mut x);
     let mut result = mesh.clone();

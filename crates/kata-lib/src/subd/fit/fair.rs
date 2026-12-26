@@ -3,10 +3,13 @@ use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use std::collections::BTreeSet;
+
 use super::{
-    Cage, Surface, Term, apply, double, fair_strips, float,
+    Cage, Surface, Term, apply, double, float,
     guard::{HALVINGS, folding_controls, slow_neighbors},
     hinge::Hinges,
+    regularize::{barrier_edges, fair_strips_with_barriers},
     solve,
 };
 
@@ -207,8 +210,9 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
     let surface = cage.surface(level, chains.clone(), false)?;
     let (free, compliance) = mobility(mesh, &cage, &surface, &request.vertices)?;
     let x = &cage.positions;
-    let hinges = Hinges::new(&cage, &chains);
-    let strips = fair_strips(&cage, &chains);
+    let barriers = barrier_edges(&cage, &BTreeSet::new(), &chains);
+    let hinges = Hinges::new(&cage, &barriers);
+    let strips = fair_strips_with_barriers(&cage, &barriers);
     let slopes = hinges.slopes(x);
     let identity: Vec<_> = (0..x.len()).map(|i| vec![(i, 1.)]).collect();
     let mut terms: Vec<_> = identity

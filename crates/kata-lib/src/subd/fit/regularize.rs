@@ -61,7 +61,22 @@ fn bend(i: usize, around: &[usize], x: &[DVec3], stage: &Stage, rows: &mut Vec<(
     }
 }
 
-pub(super) fn regularizers(cage: &Cage, stage: &Stage, folds: &BTreeSet<Edge>) -> Vec<(Row, f64)> {
+pub(super) fn barrier_edges(cage: &Cage, folds: &BTreeSet<Edge>, chains: &[Vec<usize>]) -> BTreeSet<Edge> {
+    let mut barriers: BTreeSet<Edge> = cage
+        .sharp
+        .edges
+        .iter()
+        .filter(|(_, sharpness)| **sharpness > 0.)
+        .map(|(&(a, b), _)| edge_key(a, b))
+        .collect();
+    barriers.extend(folds.iter().map(|&(a, b)| edge_key(a, b)));
+    for chain in chains {
+        barriers.extend(chain.windows(2).map(|e| edge_key(e[0], e[1])));
+    }
+    barriers
+}
+
+pub(super) fn regularizers(cage: &Cage, stage: &Stage, barriers: &BTreeSet<Edge>) -> Vec<(Row, f64)> {
     let fans = Fans::new(&cage.faces, cage.first.len());
     let edge = cage.mean_edge();
     let mut rows = Vec::new();
@@ -72,7 +87,7 @@ pub(super) fn regularizers(cage: &Cage, stage: &Stage, folds: &BTreeSet<Edge>) -
             let along: Vec<_> = ring
                 .keys()
                 .copied()
-                .filter(|&j| cage.creased(i, j) || fans.border(i, j) || folds.contains(&edge_key(i, j)))
+                .filter(|&j| fans.border(i, j) || barriers.contains(&edge_key(i, j)))
                 .collect();
             let around = match along.len() {
                 0 | 1 => ring.keys().copied().collect(),
@@ -151,29 +166,28 @@ impl Fans {
         let mut options = ring.keys().copied().filter(|&k| k != j && !ring[&j].contains(&k));
         options.next().filter(|_| options.next().is_none())
     }
+
+    pub(super) fn neighbors(&self, i: usize) -> impl Iterator<Item = &usize> {
+        self.0[i].keys()
+    }
 }
 
 pub(in crate::subd) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Row> {
+    let barriers = barrier_edges(cage, &BTreeSet::new(), chains);
+    fair_strips_with_barriers(cage, &barriers)
+}
+
+pub(super) fn fair_strips_with_barriers(cage: &Cage, barriers: &BTreeSet<Edge>) -> Vec<Row> {
     let fans = Fans::new(&cage.faces, cage.first.len());
     let mut guided = vec![false; cage.first.len()];
-    let mut along = BTreeSet::new();
-    for &(a, b) in cage.sharp.edges.keys() {
+    for &(a, b) in barriers {
         guided[a] = true;
         guided[b] = true;
-        along.insert((a, b));
-    }
-    for chain in chains {
-        for &i in chain {
-            guided[i] = true;
-        }
-        for pair in chain.windows(2) {
-            along.insert(edge_key(pair[0], pair[1]));
-        }
     }
     let opposite = |i: usize, j: usize| {
-        // Stop across guides.
+        // Stop across creases, folds and protected guides.
         fans.opposite(i, j)
-            .filter(|&k| !guided[i] || along.contains(&edge_key(i, j)) && along.contains(&edge_key(i, k)))
+            .filter(|&k| !guided[i] || barriers.contains(&edge_key(i, j)) && barriers.contains(&edge_key(i, k)))
     };
     let mut out = Vec::new();
     for (i, ring) in fans.0.iter().enumerate() {

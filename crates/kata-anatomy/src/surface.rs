@@ -31,7 +31,7 @@ impl Surface {
         expressions: &BTreeMap<String, Vec<MorphBind>>,
         positions: &Positions,
         parts: &[SemanticPath],
-        rules: &Openings,
+        rules: Option<&Openings>,
         hints: &Hints,
     ) -> Result<Self, Error> {
         let requested = |name: &String| hints.blink.as_ref() == Some(name) || hints.open.as_ref() == Some(name);
@@ -66,28 +66,30 @@ impl Surface {
                     *delta += DVec3::from(d.map(f64::from)) * f64::from(weight);
                 }
             };
-            for (name, binds) in expressions {
-                if !rules.closing_expressions.contains(name)
-                    && !rules.opening_expressions.contains(name)
-                    && !requested(name)
-                {
-                    continue;
+            if let Some(rules) = rules {
+                for (name, binds) in expressions {
+                    if !rules.closing_expressions.contains(name)
+                        && !rules.opening_expressions.contains(name)
+                        && !requested(name)
+                    {
+                        continue;
+                    }
+                    for bind in binds.iter().filter(|bind| bind.part == *path) {
+                        let (_, morph) = mesh.morphs.iter().find(|(key, _)| *key == bind.morph).ok_or_else(|| {
+                            Error(format!(
+                                "expression {name} needs missing morph {} on {path}",
+                                bind.morph
+                            ))
+                        })?;
+                        add(name, morph, bind.weight);
+                    }
                 }
-                for bind in binds.iter().filter(|bind| bind.part == *path) {
-                    let (_, morph) = mesh.morphs.iter().find(|(key, _)| *key == bind.morph).ok_or_else(|| {
-                        Error(format!(
-                            "expression {name} needs missing morph {} on {path}",
-                            bind.morph
-                        ))
-                    })?;
-                    add(name, morph, bind.weight);
-                }
-            }
-            // A raw import can be inspected before annotation. Once mapped,
-            // use source morphs only when the caller explicitly selects one.
-            for (name, morph) in &mesh.morphs {
-                if !surface.mapped || (requested(name) && !expressions.contains_key(name)) {
-                    add(name, morph, 1.0);
+                // A raw import can be inspected before annotation. Once mapped,
+                // use source morphs only when the caller explicitly selects one.
+                for (name, morph) in &mesh.morphs {
+                    if !surface.mapped || (requested(name) && !expressions.contains_key(name)) {
+                        add(name, morph, 1.0);
+                    }
                 }
             }
             surface
@@ -187,19 +189,30 @@ impl Surface {
     }
 
     pub fn slice(&self, axis: usize, level: f64) -> Vec<[Hit; 2]> {
+        let mut normal = DVec3::ZERO;
+        normal[axis] = 1.0;
+        let mut origin = DVec3::ZERO;
+        origin[axis] = level;
+        self.slice_plane(origin, normal)
+    }
+
+    pub fn slice_plane(&self, origin: DVec3, normal: DVec3) -> Vec<[Hit; 2]> {
         let mut segments = Vec::new();
         for (tri, face) in self.tris.iter().enumerate() {
-            let above = face.map(|v| self.at[v][axis] > level);
+            let signed = face.map(|v| (self.at[v] - origin).dot(normal));
+            let above = signed.map(|d| d > 0.0);
             let count = above.iter().filter(|&&a| a).count();
             if count == 0 || count == 3 {
                 continue;
             }
             let odd = (0..3).find(|&i| above[i] == (count == 1)).expect("one corner is alone");
             let a = self.at[face[odd]];
+            let da = signed[odd];
             let end = |step: usize| {
                 let other = (odd + step) % 3;
                 let b = self.at[face[other]];
-                let w = (level - a[axis]) / (b[axis] - a[axis]);
+                let db = signed[other];
+                let w = (-da) / (db - da);
                 let mut bary = [0.0; 3];
                 bary[odd] = 1.0 - w;
                 bary[other] = w;

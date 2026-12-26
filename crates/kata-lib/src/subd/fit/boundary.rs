@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum Mode {
+pub(super) enum Mode {
     Fixed,
     Rigid,
     Planar,
@@ -16,13 +16,13 @@ enum Mode {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Spec {
-    mode: Mode,
+    pub(super) mode: Mode,
     chain: Option<Vec<usize>>,
     faces: Option<BTreeSet<usize>>,
 }
 
 impl Spec {
-    fn controls(&self, cage: &Cage, topology: &Topology) -> Result<Vec<usize>, String> {
+    pub(super) fn controls(&self, cage: &Cage, topology: &Topology) -> Result<Vec<usize>, String> {
         let mut selected = BTreeSet::new();
         if let Some(vertices) = &self.chain {
             let chain = cage.controls(vertices)?;
@@ -57,11 +57,11 @@ struct Lock {
     normal: DVec3,
 }
 
-fn center(x: &[DVec3], controls: &[usize]) -> DVec3 {
+pub(super) fn center(x: &[DVec3], controls: &[usize]) -> DVec3 {
     controls.iter().map(|&i| x[i]).sum::<DVec3>() / controls.len() as f64
 }
 
-fn plane(x: &[DVec3], controls: &[usize], origin: DVec3) -> Result<DVec3, String> {
+pub(super) fn plane(x: &[DVec3], controls: &[usize], origin: DVec3) -> Result<DVec3, String> {
     let covariance = controls.iter().fold(DMat3::ZERO, |m, &i| m + outer(x[i] - origin));
     let matrix = faer::Mat::from_fn(3, 3, |i, j| covariance.col(j)[i]);
     let eig = matrix

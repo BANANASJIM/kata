@@ -1,6 +1,6 @@
 use super::super::{Part, Skeleton, array, column, to_python};
-use super::{Geometry, Parts, from_python, input};
-use kata_anatomy::{proportion, structure};
+use super::{Geometry, Parts, from_python, from_python_opt, input};
+use kata_anatomy::{cuff, proportion, structure};
 use kata_simulate as simulate;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -149,7 +149,8 @@ pub(super) fn kernel_structure_align<'py>(
     ))
 }
 
-#[pyfunction(signature=(layout, controls, meshes, skeleton, *, respect_stiffness=true))]
+#[pyfunction(signature=(layout, controls, meshes, skeleton, *, respect_stiffness=true, skin=None, mirror=false, pinned_cuffs=None, cuff_mode="rigid"))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_body_proportion<'py>(
     py: Python<'py>,
     layout: &Bound<'py, PyAny>,
@@ -157,43 +158,104 @@ pub(super) fn kernel_body_proportion<'py>(
     meshes: Parts,
     skeleton: Option<&Skeleton>,
     respect_stiffness: bool,
+    skin: Option<Geometry>,
+    mirror: bool,
+    pinned_cuffs: Option<&Bound<'py, PyAny>>,
+    cuff_mode: &str,
 ) -> PyResult<Proportions<'py>> {
-    let layout = from_python(layout, "layout")?;
-    let controls = from_python(controls, "controls")?;
+    let layout: proportion::Layout = from_python(layout, "layout")?;
+    let raw_controls: proportion::Controls = from_python(controls, "controls")?;
+    let controls = if mirror {
+        proportion::mirror_controls(&layout, &raw_controls)
+    } else {
+        raw_controls
+    };
+    let cuffs: Vec<proportion::PinnedCuff> = from_python_opt(pinned_cuffs, "pinned_cuffs")?.unwrap_or_default();
+    let mode = match cuff_mode {
+        "rigid" => proportion::CuffMode::Rigid,
+        "fixed" => proportion::CuffMode::Fixed,
+        other => return Err(input(format!("cuff_mode must be 'rigid' or 'fixed', got {other:?}"))),
+    };
+    if !cuffs.is_empty() && skin.is_none() {
+        return Err(input("pinned_cuffs requires a skin geometry"));
+    }
     let solved = proportion::solve(&layout, &controls).map_err(input)?;
     for path in layout.segments.iter().flat_map(|segment| &segment.parts) {
         if !meshes.contains_key(path) {
             return Err(input(format!("missing part {path}")));
         }
     }
-    let (moved, rig) = py
+    let (moved, rig, skin_report) = py
         .detach(|| {
             let rig = skeleton.map(|s| {
+                let skin_iter = skin.as_ref().map(|g| &g.0);
                 Skeleton::with_meta(
                     proportion::carry(
                         &s.inner,
-                        meshes.values().map(|v| &v.0),
+                        meshes.values().map(|v| &v.0).chain(skin_iter),
                         &layout.landmarks,
                         &solved.joints,
                     ),
                     Some(s),
                 )
             });
-            let moved = meshes
+            let mut moved: BTreeMap<String, Part> = meshes
                 .into_iter()
                 .map(|(k, v)| {
                     v.deform(respect_stiffness, |mesh| solved.apply(&k, mesh).map(|out| (out, ())))
                         .map(|(mesh, ())| (k, Part(mesh)))
                 })
                 .collect::<Result<_, _>>()?;
-            Ok::<_, kata_anatomy::Error>((moved, rig))
+            let skin_rep = skin
+                .map(|skin_geo| {
+                    let skel_ref = skeleton.map(|s| &s.inner);
+                    let (deformed, rep) = skin_geo.deform(respect_stiffness, |mesh| {
+                        solved.apply_skin(&layout, mesh, skel_ref, &cuffs, mode, mirror)
+                    })?;
+                    moved.insert("skin".into(), Part(deformed));
+                    Ok::<_, kata_anatomy::Error>(rep)
+                })
+                .transpose()?;
+            Ok::<_, kata_anatomy::Error>((moved, rig, skin_rep))
         })
         .map_err(input)?;
-    Ok((
-        moved,
-        rig,
-        to_python(py, &json!({"joints_m":solved.joints,"lengths_m":solved.lengths_m}))?,
-    ))
+    let mut report = json!({"joints_m": solved.joints, "lengths_m": solved.lengths_m});
+    if let Some(rep) = skin_report
+        && let Some(obj) = rep.as_object()
+    {
+        for (k, v) in obj {
+            report[k] = v.clone();
+        }
+    }
+    Ok((moved, rig, to_python(py, &report)?))
+}
+
+#[pyfunction(signature=(mesh, *, cuffs=None, reference=None, reference_cuffs=None, joints=None, symmetry_axis=0))]
+pub(super) fn kernel_body_cuff_check<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    cuffs: Option<&Bound<'py, PyAny>>,
+    reference: Option<Geometry>,
+    reference_cuffs: Option<&Bound<'py, PyAny>>,
+    joints: Option<&Bound<'py, PyAny>>,
+    symmetry_axis: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    let cuffs: Option<BTreeMap<String, Vec<usize>>> = from_python_opt(cuffs, "cuffs")?;
+    let reference_cuffs: Option<BTreeMap<String, Vec<usize>>> = from_python_opt(reference_cuffs, "reference_cuffs")?;
+    let joints: Option<BTreeMap<String, [f64; 3]>> = from_python_opt(joints, "joints")?;
+    let report = py
+        .detach(|| {
+            cuff::cuff_check(
+                &mesh.0,
+                cuffs.as_ref(),
+                reference.as_ref().map(|r| &r.0),
+                reference_cuffs.as_ref(),
+                joints.as_ref(),
+                symmetry_axis,
+            )
+        })
+        .map_err(input)?;
+    to_python(py, &report)
 }
 
 #[pyfunction]

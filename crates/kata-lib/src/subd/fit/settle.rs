@@ -1,5 +1,5 @@
 //! Reduce the remaining guide error while keeping the original smoothness terms active.
-use super::{DMat3, DVec3, Goal, Guard, Row, SETTLED_M, Site, StepLimit, apply, term};
+use super::{DMat3, DVec3, Goal, Guard, Row, SETTLED_M, Site, StepLimit, apply, meets::Meet, term};
 
 const ROUNDS: usize = 8;
 const GAIN: f64 = 0.85;
@@ -39,9 +39,12 @@ impl Goal<'_> {
     }
 
     /// Hold the nearest points fixed for the solve, but score each result against the curves themselves.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn settle(
         &self,
         prior: &[(Row, DMat3, DVec3)],
+        meets: &[Meet],
+        meet_firm: &[Vec<f64>],
         guard: &Guard,
         sites: &[Site],
         x: &mut Vec<DVec3>,
@@ -103,6 +106,7 @@ impl Goal<'_> {
                 })
                 .collect();
             self.both_sides(&mut guides);
+            guides.extend(self.meet_terms(meets, x, meet_firm));
             let terms: Vec<_> = guides.iter().chain(&tilts).chain(prior).map(term).collect();
             let dx = self.solve(&terms, x)?;
             let (next, at, part) = guard.careful(x, &positions, &dx, StepLimit::Settle);
