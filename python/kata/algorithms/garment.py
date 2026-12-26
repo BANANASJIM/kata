@@ -9,7 +9,9 @@ import numpy as np
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry
-from kata.kernels import native
+from kata.kernels import native, normals
+from kata.kernels.garment import draft
+from kata.kernels.mesh import extract, topology
 
 _UINT64_MAX = (1 << 64) - 1
 
@@ -323,3 +325,187 @@ def garment_seam_anchors(
     anchors = native.garment_seam_anchors(packing.from_geometry(geometry), pattern, seam, at)
     packing.polygon_anchors(geometry, anchors)
     return anchors
+
+
+def _panel_faces(
+    body: Geometry, panels: Mapping[str, str | Sequence[int]] | str | Sequence[int]
+) -> tuple[list[str], np.ndarray, list[list[int]]]:
+    if not isinstance(panels, Mapping):
+        name = panels.removeprefix(selection.REGION_PREFIX) if isinstance(panels, str) else "panel"
+        panels = {name: panels}
+    if not panels:
+        message = "panels needs at least one face selection"
+        raise ValueError(message)
+    labels = np.full(len(body.face["id"]), -1, dtype=np.intp)
+    borders = []
+    names = sorted(panels)
+    for index, name in enumerate(names):
+        selection.check_name(name, "panel")
+        ids = packing.parse_uint64_ids(selection.face_ids(body, panels[name]), name=name, allow_empty=False)
+        mask = extract.extract_mask_by_faces(body.face["id"], ids)
+        if (labels[mask] >= 0).any():
+            message = f"panel {name!r} overlaps another panel, select each face only once"
+            raise ValueError(message)
+        labels[mask] = index
+        polygons = [row.tolist() for row in selection.corner_points(body, np.flatnonzero(mask))]
+        loops = topology.polygon_boundary_loops(polygons)
+        if len(loops) != 1:
+            message = f"panel {name!r} has {len(loops)} boundary loops, cut seams to make each panel a single disk"
+            raise ValueError(message)
+        borders.append(loops[0])
+    return names, labels, borders
+
+
+def _panel_offsets(names: list[str], offset_m: float | Mapping[str, float]) -> np.ndarray:
+    if isinstance(offset_m, Mapping) and set(offset_m) != set(names):
+        message = f"offset_m needs one distance per panel: {names}"
+        raise ValueError(message)
+    distances = np.array(
+        [
+            _validate_nonneg_real(offset_m[name] if isinstance(offset_m, Mapping) else offset_m, "offset_m")
+            for name in names
+        ]
+    )
+    if (distances == 0).any():
+        message = "offset_m must be positive to separate the sheet from the carrier"
+        raise ValueError(message)
+    return distances
+
+
+def _draft_positions(body: Geometry, layout: draft.Cut, distances: np.ndarray, smooth_iters: int) -> np.ndarray:
+    xyz = body.point["position"]
+    triangles = packing.triangles(body)
+    proxy = xyz.astype(float)
+    if smooth_iters:
+        delta, _ = native.fair(
+            xyz,
+            triangles,
+            np.ones(len(xyz)),
+            mode="uniform",
+            polygon_sizes=body.face["size"],
+            iterations=smooth_iters,
+            preserve_volume=0.0,
+        )
+        proxy += delta
+    directions = normals.laplacian_smooth_groups(
+        native.vertex_normals(proxy, triangles).astype(float),
+        body.corner["point"],
+        body.face["size"],
+        normals.position_groups(xyz),
+        smooth_iters,
+    )
+    return draft.offset(layout, xyz, proxy, directions, distances)
+
+
+def _draft_contact(sheet: Geometry, body: Geometry) -> dict[str, Any]:
+    mesh = packing.from_geometry(sheet)
+    carrier = {
+        "positions": body.point["position"],
+        "indices": packing.triangles(body),
+        "point_ids": body.point["id"],
+        "face_ids": body.face["id"],
+        "polygon_sizes": body.face["size"],
+    }
+    review = native.surface_contact_review(mesh, mesh, [{"part": "body", "side": "normal"}], {"body": carrier})
+    contact = review["contacts"][0]
+    worst = contact["worst"]
+    if review["unresolved"] or worst["gap_m"] <= 0:
+        message = (
+            f"draft is not clear: self-crossings {review['self_crossings']} (first {review['first_self']}), "
+            f"body crossings {contact['crossings']} (first {contact['first']}), worst sample {worst}. "
+            "Check winding, reduce offset_m or split the selection at a tight fold."
+        )
+        raise ValueError(message)
+    return {
+        "self_crossings": review["self_crossings"],
+        "body_crossings": contact["crossings"],
+        "min_gap_m": native.contact_gap(mesh, carrier),
+    }
+
+
+@register(id="draft_from_body")
+def draft_from_body(  # noqa: PLR0913
+    body: Geometry,
+    *,
+    panels: Mapping[str, str | Sequence[int]] | str | Sequence[int],
+    offset_m: float | Mapping[str, float] = 0.004,
+    ease: float | tuple[float, float] = 1.0,
+    seams: bool = True,
+    smooth_iters: int = 2,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Draft fitted panels from face regions or stable face IDs with flat, metre-scale SLIM rest patterns.
+
+    Give each disk a name in `panels`, or pass a single region (its name is kept) or face ID list (named
+    `panel`). Winding sets the outward direction. Smooth a copy of the carrier and its normals for
+    `smooth_iters` passes each. Lift grooves toward that copy before applying positive `offset_m`
+    along the normals, either one distance or a distance per panel.
+    `min_gap_m` is the minimum triangle distance to the entire carrier. It can be smaller than the
+    offset on curves. Crossings and touching surfaces at the default solver limits are refused.
+
+    `point["rest"]` holds (u, v, 0) in metres, upright along +Y where possible. `ease` scales these
+    lengths uniformly or along (u, v) after matching each panel's 3D area. The packed `corner["uv"]`
+    and 3D placement stay the same. `stretch_l2` and `max_distortion` (worst principal stretch ratio)
+    measure the cut before ease.
+
+    Original face IDs are kept. Point IDs derive from panel names and source IDs. Adjacent panels
+    have separate material points with a narrow opening for contact. With `seams=True`, `edge["seam"]`
+    marks both banks and `report["seams"]` gives stable point ID pairs for a
+    `soft_solve` seam on the same body. Pass the sheet directly to `garment_prepare_soft`.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]], [0,1,2,3], 4)
+    >>> sheet, report = draft_from_body(g, panels={"front": [0]}, ease=1.03)
+    >>> sheet.face["region/front"].tolist(), report["self_crossings"]
+    ([True], 0)
+    """
+    if not isinstance(seams, bool | np.bool_):
+        message = "seams must be a bool"
+        raise TypeError(message)
+    if isinstance(smooth_iters, bool | np.bool_) or not isinstance(smooth_iters, int | np.integer) or smooth_iters < 0:
+        message = "smooth_iters must be a non-negative integer"
+        raise ValueError(message)
+    scales = np.asarray(ease)
+    if (
+        _contains_bool(ease)
+        or scales.dtype.kind not in "iuf"
+        or scales.shape not in ((), (2,))
+        or not np.all(np.isfinite(scales) & (scales > 0))
+    ):
+        message = "ease must be a positive finite scale or pair of scales"
+        raise ValueError(message)
+    names, labels, borders = _panel_faces(body, panels)
+    distances = _panel_offsets(names, offset_m)
+    keep = labels >= 0
+    sizes = body.face["size"][keep]
+    corners = body.corner["point"][np.repeat(keep, body.face["size"])]
+    try:
+        layout = draft.cut(corners, sizes, labels[keep], borders)
+    except draft.NonManifoldSeamError as exc:
+        a, b = body.point["id"][list(exc.edge)]
+        message = f"non-manifold edge with point IDs {a} and {b} belongs to more than two panels"
+        raise ValueError(message) from exc
+    positions = _draft_positions(body, layout, distances, smooth_iters)
+    ids = body.point["id"][layout.source].copy()
+    for i, name in enumerate(names):
+        rows = layout.panel == i
+        ids[rows] = topology.derive_part_ids(topology.ID_KIND_POINT, name, ids[rows])
+    ids = topology.ensure_unique_u64(ids)
+    sheet = Geometry.polygons(positions, layout.corners, sizes, point_ids=ids, face_ids=body.face["id"][keep])
+    contact = _draft_contact(sheet, body)
+    uv, report = native.uv_unwrap(positions, sizes, layout.corners, rotation="none", align="upright_y")
+    if report["islands"] != len(names):
+        message = "each panel must be a connected disk, split disconnected faces into named panels"
+        raise ValueError(message)
+    point_uv = np.empty((len(ids), 2), dtype=uv.dtype)
+    point_uv[layout.corners] = uv
+    rest, distortion = draft.metric_pattern(positions, packing.triangles(sheet), point_uv, layout.panel, scales)
+    sheet = sheet.replace(
+        point={"rest": rest},
+        corner={"uv": uv},
+        face={f"region/{name}": labels[keep] == i for i, name in enumerate(names)},
+        edge={"point": layout.edges, "seam": np.ones(len(layout.edges), bool)} if seams else {},
+    )
+    return sheet, report | contact | {
+        "max_distortion": distortion,
+        "seams": ids[layout.pairs].tolist() if seams else [],
+    }

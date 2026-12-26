@@ -18,6 +18,7 @@ pub use material::Material;
 pub use rest::{Measures, Turned, measure, reshape_rest, rest_rows};
 use serde::Deserialize;
 use serde_json::{Value, json};
+pub use start::contact_gap;
 use std::{collections::BTreeMap, sync::OnceLock};
 pub use volume::{BodyVolume, Fiber};
 

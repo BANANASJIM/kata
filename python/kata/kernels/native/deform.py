@@ -274,6 +274,11 @@ def connect_follow(
     return _mesh(part), report
 
 
+def contact_gap(moving: Mesh, fixed: Mesh) -> float:
+    """Check default solver point and self-contact limits and return the minimum triangle gap."""
+    return _kata.kernel_contact_gap(_part(moving), _part(fixed))
+
+
 def soft_material(material: Mapping[str, Any]) -> None:
     _kata.kernel_soft_material(material)
 

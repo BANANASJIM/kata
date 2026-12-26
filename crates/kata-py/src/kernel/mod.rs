@@ -135,6 +135,7 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         body::kernel_muscle_profile,
         body::kernel_structure_align,
         body::kernel_body_proportion,
+        body::kernel_contact_gap,
         body::kernel_soft_material,
         body::kernel_soft_solve,
         render::kernel_render,

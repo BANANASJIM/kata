@@ -1,14 +1,59 @@
 //! Starts the solver cannot solve from, refused with the cells, points or faces named.
-use super::{Error, Object, audit, weld};
-use glam::DVec3;
+use super::{Error, Object, audit, config, weld};
+use glam::{DVec3, Vec3};
 use kata_lib::{
     distance,
     intersect::{intersecting_faces, self_intersecting_faces},
 };
+use kata_model::Mesh;
 use std::collections::BTreeSet;
 
 const LISTED: usize = 8;
 const LINK_EPS: f64 = 1e-12;
+
+/// Closest triangle gap for a moving surface starting in self-contact and contact with a fixed one.
+/// Use the same point and face limits as a solve with default settings.
+pub fn contact_gap(moving: &Mesh, fixed: &Mesh) -> Result<f64, String> {
+    let points = |mesh: &Mesh| {
+        mesh.positions
+            .iter()
+            .map(|&p| Vec3::from(p).as_dvec3())
+            .collect::<Vec<_>>()
+    };
+    let face_id = |mesh: &Mesh, tri: u32| mesh.face_keys()[mesh.triangle_polygons()[tri as usize] as usize];
+    let limits = config();
+    let moving_points = points(moving);
+    if let (_, Some([i, j])) = distance::close_pairs(&moving_points, limits.near_m) {
+        let ids = moving.point_keys();
+        return Err(format!(
+            "separate moving point IDs {} and {} by more than {} m for contact",
+            ids[i], ids[j], limits.near_m
+        ));
+    }
+    let surface = distance::Mesh::new(&moving_points, &moving.indices).ok_or("moving surface needs triangles")?;
+    if let Some(([i, j], gap)) = surface.within(None, limits.min_gap_m).next() {
+        return Err(format!(
+            "self-contact at face IDs {} and {} ({gap} m apart), separate by more than {} m",
+            face_id(moving, i),
+            face_id(moving, j),
+            limits.min_gap_m
+        ));
+    }
+    let fixed_points = points(fixed);
+    let collider = distance::Mesh::new(&fixed_points, &fixed.indices).ok_or("fixed surface needs triangles")?;
+    let ([i, j], gap) = surface
+        .nearest(Some(&collider))
+        .ok_or("cannot measure the surface gap")?;
+    if gap <= limits.min_gap_m {
+        return Err(format!(
+            "moving face ID {} and fixed face ID {} are {gap} m apart, separate by more than {} m",
+            face_id(moving, i),
+            face_id(fixed, j),
+            limits.min_gap_m
+        ));
+    }
+    Ok(gap)
+}
 
 pub fn check(
     names: &[&String],
