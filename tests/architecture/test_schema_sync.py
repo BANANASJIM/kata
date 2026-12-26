@@ -112,6 +112,7 @@ def test_material_schema_matches_rust_view_parser() -> None:
         if entry["path"].startswith(prefix)
     }
     assert transition == material_schema.SHADOW_TRANSITION_DEFAULTS
+    assert hybrid["inputs"]["rim_fresnel_power"]["default"] == material_schema.RIM_FRESNEL_POWER_DEFAULT
     ramp_rs = (VIEW_MATERIAL_DIR / "ramp.rs").read_text(encoding="utf-8")
     ramp_toon_keys = set(re.findall(r'kata_toon\.get\("([a-z_]+)"\)', ramp_rs))
     parse_toon_keys = set(re.findall(r'kata_toon\s*\.get\("([a-z_]+)"\)', parse_rs))

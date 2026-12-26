@@ -2394,3 +2394,128 @@ def test_export_keeps_corner_columns_beside_face_columns_of_their_names(tmp_path
     face_only = sheet.replace(corner={"uv1": None})
     with pytest.raises(ValueError, match="TEXCOORD_1"):
         kata.export_glb({**values, "part/sheet": face_only})
+
+
+def test_export_glb_and_vrm_autocompute_smooth_normals_when_absent(tmp_path: Path) -> None:
+    skeleton = _make_skeleton()
+    chest_idx = skeleton.names.index("Spine")
+    n_seg = 12
+    angles = np.linspace(0.0, 2.0 * np.pi, n_seg, endpoint=False)
+    verts = [[0.15 * float(np.sin(a)), y, 0.15 * float(np.cos(a))] for y in (1.1, 1.3) for a in angles]
+    quads = []
+    uvs = []
+    for s in range(n_seg):
+        s_next = (s + 1) % n_seg
+        quads.append([s, s_next, n_seg + s_next, n_seg + s])
+        uvs.extend([[s / n_seg, 0.0], [(s + 1) / n_seg, 0.0], [(s + 1) / n_seg, 1.0], [s / n_seg, 1.0]])
+    bust = Geometry.polygons(verts, quads, 4).replace(
+        point={
+            "skin_joint": np.tile([chest_idx, 0, 0, 0], (len(verts), 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (len(verts), 1)).astype(np.float32),
+        },
+        corner={"uv": np.asarray(uvs, dtype=np.float32)},
+        face={"material": np.zeros(len(quads), dtype=np.uint16)},
+        whole={"joints": list(skeleton.names), "materials": ("material/bust",)},
+    )
+    assert "normal" not in bust.corner
+    values: dict[str, Value] = {
+        "skeleton": skeleton,
+        "part/body/bust": bust,
+        "material/bust": Data({"open_pbr": {"base_color": [0.4, 0.5, 0.7]}, "kata_toon": {}, "draw": {}}),
+        "mapping": Data({"bones": BONES, "expressions": {}}),
+    }
+
+    glb, glb_report = kata.export_glb(values)
+    vrm, vrm_report = kata.export_vrm(values, meta=META)
+
+    for label, blob, report in (("glb", glb, glb_report), ("vrm", vrm, vrm_report)):
+        root = _gltf_json(blob)
+        attrs = root["meshes"][0]["primitives"][0]["attributes"]
+        assert "NORMAL" in attrs, label
+        normals = _read_glb_accessor_vec(blob, attrs["NORMAL"])
+        positions = _read_glb_accessor_vec(blob, attrs["POSITION"])
+        assert np.isfinite(normals).all(), label
+        np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, atol=1e-5)
+        # Smooth radial cylinder normals match outward XZ directions across every vertex, including UV seam copies.
+        radial = np.stack([positions[:, 0], np.zeros(len(positions)), positions[:, 2]], axis=1)
+        radial /= np.linalg.norm(radial, axis=1, keepdims=True)
+        np.testing.assert_allclose(normals, radial, atol=1e-4)
+        assert any("computed smooth unit vertex normals" in d for d in report["defaults"]), label
+
+    vrm_path = tmp_path / "smooth_bust.vrm"
+    vrm_path.write_bytes(vrm)
+    report_val = _validate_vrm(vrm_path)
+    assert report_val["issues"]["numErrors"] == 0
+
+    # Authored corner["normal"] is preserved without triggering auto-computation.
+    authored = bust.replace(corner={"normal": np.tile([0.0, 1.0, 0.0], (len(uvs), 1)).astype(np.float32)})
+    glb_authored, rep_authored = kata.export_glb({**values, "part/body/bust": authored})
+    authored_normals = _read_glb_accessor_vec(
+        glb_authored, _gltf_json(glb_authored)["meshes"][0]["primitives"][0]["attributes"]["NORMAL"]
+    )
+    np.testing.assert_allclose(authored_normals, np.tile([0.0, 1.0, 0.0], (len(authored_normals), 1)), atol=1e-5)
+    assert not any("computed smooth unit vertex normals" in d for d in rep_authored["defaults"])
+
+
+def test_vrm_mtoon_non_black_rim_emits_fresnel_power_default(tmp_path: Path) -> None:
+    # Non-black rim without explicit fresnel_power emits VRM 1.0 default 5.0 (Blender addon defaults omitted to 1.0).
+    vals_default = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": {"image": "image/albedo"}},
+            "kata_toon": {"rim": {"color": [0.85, 0.80, 1.0], "lift": 0.08}},
+            "draw": {},
+        }
+    )
+    vrm_default, _ = kata.export_vrm(vals_default, meta=META)
+    mtoon_default = _gltf_json(vrm_default)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon_default["parametricRimColorFactor"] == pytest.approx([0.85, 0.80, 1.0])
+    assert mtoon_default["parametricRimFresnelPowerFactor"] == pytest.approx(5.0)
+    out = tmp_path / "rim_default.vrm"
+    out.write_bytes(vrm_default)
+    assert _validate_vrm(out)["issues"]["numErrors"] == 0
+
+    # map_for_export preserves the explicit default 5.0 as well.
+    mapped, _ = kata.map_for_export(vals_default, "vrm1")
+    mat_preview = mapped["material/skin"]
+    assert isinstance(mat_preview, Data)
+    assert mat_preview.value["kata_toon"]["rim"]["fresnel_power"] == pytest.approx(5.0)
+
+    # Textured rim without explicit fresnel_power also emits 5.0 alongside white rim factor.
+    rim_img = Image(np.full((2, 2, 4), [200, 150, 255, 255], dtype=np.uint8), "srgb")
+    vals_tex = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": {"image": "image/albedo"}},
+            "kata_toon": {"rim": {"color": {"image": "image/rim"}}},
+            "draw": {},
+        }
+    )
+    vals_tex["image/rim"] = rim_img
+    vrm_tex, _ = kata.export_vrm(vals_tex, meta=META)
+    mtoon_tex = _gltf_json(vrm_tex)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon_tex["parametricRimColorFactor"] == pytest.approx([1.0, 1.0, 1.0])
+    assert mtoon_tex["parametricRimFresnelPowerFactor"] == pytest.approx(5.0)
+
+    # Explicit fresnel_power (including 0.0) is preserved verbatim.
+    for explicit in (3.25, 0.0):
+        vals_explicit = _humanoid_values(
+            material_data={
+                "open_pbr": {"base_color": {"image": "image/albedo"}},
+                "kata_toon": {"rim": {"color": [0.85, 0.80, 1.0], "fresnel_power": explicit}},
+                "draw": {},
+            }
+        )
+        vrm_explicit, _ = kata.export_vrm(vals_explicit, meta=META)
+        mtoon_explicit = _gltf_json(vrm_explicit)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+        assert mtoon_explicit["parametricRimFresnelPowerFactor"] == pytest.approx(explicit)
+
+    # Black rim [0, 0, 0] does not unnecessarily emit parametricRimFresnelPowerFactor.
+    vals_black = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": {"image": "image/albedo"}},
+            "kata_toon": {"rim": {"color": [0.0, 0.0, 0.0]}},
+            "draw": {},
+        }
+    )
+    vrm_black, _ = kata.export_vrm(vals_black, meta=META)
+    mtoon_black = _gltf_json(vrm_black)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert "parametricRimFresnelPowerFactor" not in mtoon_black

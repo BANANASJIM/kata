@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import curve, hair, mesh, rig, sculpt, shape, skin, volume
+from kata.algorithms import curve, hair, mesh, rig, sculpt, shape, skin, surface, volume
 from kata.core.value import Geometry
 from tests.core import toy
 
@@ -540,3 +540,44 @@ def test_publish_without_source_file_raises_clear_value_error(tmp_path: Path) ->
 )
 def test_the_eye_is_found_by_the_words_for_it(words: str, id: str) -> None:
     assert id in {entry["id"] for entry in kata.spec(search=words)["steps"]}
+
+
+def test_curve_sample_spec_and_unknown_keyword_errors() -> None:
+    info = kata.spec("surface.curve_sample")
+    assert info == kata.spec("curve_sample")
+    assert set(info["parameters"]) == {"curve", "count", "t", "s_m", "tolerance_m"}
+    doc = info["doc"]
+    for token in (
+        "length_m",
+        "samples",
+        "point",
+        "d1",
+        "d2",
+        "tangent",
+        "curvature_per_m",
+        "weights",
+        "offset",
+        "count",
+        "s_m",
+        "tolerance_m",
+    ):
+        assert token in doc
+
+    line = {"order": ["a", "b"], "controls": {"a": [0, 0, 0], "b": [1, 0, 0]}, "linear": True}
+    expected_msg = (
+        r"curve_sample\(\) got an unexpected keyword argument 'n'; "
+        r"valid parameters: count, curve, s_m, t, tolerance_m"
+    )
+    with pytest.raises(TypeError, match=expected_msg):
+        surface.curve_sample(line, n=5)  # type: ignore[call-arg]
+
+    tri = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(TypeError, match=r"weld\(\) got an unexpected keyword argument 'bogus'; valid parameters:"):
+        mesh.weld(tri, bogus=1)
+
+    def _pos_only(x: int, /) -> int:
+        return x
+
+    with pytest.raises(TypeError) as exc_info:
+        kata.algorithm._check_keywords(inspect.signature(_pos_only), "pos_only", {"x": 1})  # noqa: SLF001
+    assert str(exc_info.value) == "pos_only() got an unexpected keyword argument 'x'"

@@ -166,7 +166,13 @@ def _visible_slots(slots: list[str], look_dict: Mapping[str, Any]) -> list[str] 
 
 @dataclass(frozen=True, eq=False)
 class Picture:
-    """One drawing: channel images, camera, look, drawn geometry, PNG bytes and renderer report."""
+    """One drawing: channel images, camera, look, drawn geometry, PNG bytes and renderer report.
+
+    `images` holds `color` (`uint8` RGBA composited onto the opaque `background`, so alpha is always 255),
+    `mask` (`bool` `(H, W)`, True on foreground geometry and False on background), `id` (`int32` `[part, prim]`,
+    `-1` on background), `depth` (`float32`, `inf` on background), `normal` (`float32`), `position` (`float32`,
+    `NaN` on background), and `present` when configured.
+    """
 
     images: Mapping[str, Image]
     camera: Data
@@ -683,6 +689,7 @@ def _build_picture(
     channel_images = {
         name: Image(drawn[name], "srgb" if name in _DISPLAY_CHANNELS else "linear") for name in channel_names
     }
+    channel_images["mask"] = Image(drawn["id"][..., 0] >= 0, "linear")
     here = {
         "materials": parsed.look_materials,
         "assign": parsed.assign,
@@ -798,6 +805,9 @@ def render(
       inside, as in a reference that is open behind.
 
     The lines, numbers and grid are over the displayed image only: `pick` and the measured channels do not see them.
+    `images["color"]` (and `present`) is composited over the opaque `background` color, so its alpha channel is always
+    255 everywhere; use `images["mask"].pixels` (bool `(H, W)`), `images["id"].pixels[..., 0] >= 0`, or finite
+    `images["position"]` / `images["depth"]` for a foreground mask.
     What they mean, and for a continuous `attribute` its colour scale with the least and greatest value, stands in a
     strip below the picture in `png` and `save`. `images` have the size asked for and no strip, so `compare_images`
     compares what is drawn; `report.defaults` has the same words.

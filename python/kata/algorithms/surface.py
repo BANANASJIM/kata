@@ -235,14 +235,32 @@ def curve_sample(
     s_m: Sequence[float] | None = None,
     tolerance_m: float | None = None,
 ) -> dict[str, Any]:
-    """Sample at equal distances, normalized parameters or distances in metres. Omit all three for arc table samples.
+    """Sample a curve by `count`, normalized parameters `t` in [0, 1], or arc distances `s_m` in metres.
 
-    tolerance_m controls the arc lookup error. Each sample includes point, derivatives, tangent,
-    curvature and control weights. Closed curves omit the duplicate seam when using count.
+    Give at most one of:
 
-    >>> line = {"order":["a","b"], "controls":{"a":[0,0,0], "b":[1,0,0]}, "linear":True}
-    >>> curve_sample(line, count=3)["samples"][1]["point"]
-    [0.5, 0.0, 0.0]
+    - `count`: number of equally spaced arc-length samples (closed curves omit the duplicate seam endpoint).
+    - `t`: sequence of normalized curve parameters in `[0, 1]`.
+    - `s_m`: sequence of arc-length distances in metres in `[0, length_m]`.
+
+    Omit all three to return the arc-length lookup table samples. `tolerance_m` controls the arc-length lookup
+    chord tolerance in metres.
+
+    Returns `{"length_m": float, "samples": list[dict]}`. Each `samples[i]` has:
+
+    - `point`: `[x, y, z]` world position in metres.
+    - `t`: normalized curve parameter in `[0, 1]`.
+    - `s_m`: arc-length distance from start in metres.
+    - `d1`, `d2`: first and second derivatives `[x, y, z]`.
+    - `tangent`: unit tangent `[x, y, z]`, or `None` where speed is zero.
+    - `curvature_per_m`: curvature in `1/m`, or `None` where speed is zero.
+    - `weights`: list of `[control_name, weight]` non-zero basis weights.
+    - `offset`: `[x, y, z]` curve offset vector.
+
+    >>> line = {"order": ["a", "b"], "controls": {"a": [0, 0, 0], "b": [1, 0, 0]}, "linear": True}
+    >>> out = curve_sample(line, count=3)
+    >>> out["length_m"], out["samples"][1]["point"]
+    (1.0, [0.5, 0.0, 0.0])
     """
     return native.curve_sample(curve, tolerance_m, count, t, s_m)
 

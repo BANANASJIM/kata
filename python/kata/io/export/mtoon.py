@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from kata.core import material_schema
 from kata.io.export.common import _EPS, _MAX_SPAN_NL, _MM_PER_M, _TWO_STOPS, _is_number, _manifest_entry
 from kata.io.export.pbr import _color3
 from kata.io.export.textures import _ImageRegistry, _make_tex_ref
@@ -81,6 +82,14 @@ def _map_mtoon_rim(
     if "rimMultiplyTexture" in mtoon and "parametricRimColorFactor" not in mtoon:
         # VRM 1.0 defaults parametricRimColorFactor to [0, 0, 0], which would silence a textured rim.
         mtoon["parametricRimColorFactor"] = [1.0, 1.0, 1.0]
+    rim_color = mtoon.get("parametricRimColorFactor")
+    if (
+        isinstance(rim_color, list)
+        and any(c > _EPS for c in rim_color)
+        and "parametricRimFresnelPowerFactor" not in mtoon
+    ):
+        # Emit VRM 1.0 default 5.0 explicitly; Blender's VRM addon defaults omitted values to 1.0, washing out surfaces.
+        mtoon["parametricRimFresnelPowerFactor"] = material_schema.RIM_FRESNEL_POWER_DEFAULT
 
 
 def _outline_mode(mode: str, unit: str, subject: str, manifest: list[dict[str, Any]]) -> str | None:

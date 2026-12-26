@@ -408,7 +408,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `coverage_raycast` | query | Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage. |
 | `curvature` | step | Compute discrete signed mean curvature (`1/m`) and Gaussian curvature (`1/m^2`) as point attributes. |
 | `curve_fit` | query | Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit. |
-| `curve_sample` | query | Sample at equal distances, normalized parameters or distances in metres. Omit all three for arc table samples. |
+| `curve_sample` | query | Sample a curve by `count`, normalized parameters `t` in [0, 1], or arc distances `s_m` in metres. |
 | `curve_trace` | query | Draw a smooth named curve on a surface through a few picked points, and say how well it lies there. |
 | `extract_strands` | step | Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh. |
 | `heat_distance` | query | Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method. |

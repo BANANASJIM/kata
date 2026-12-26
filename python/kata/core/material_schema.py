@@ -34,6 +34,8 @@ SHADOW_TRANSITION_DEFAULTS = {
     "horizontal_start": 0.15,
     "horizontal_end": 0.85,
 }
+# VRM 1.0 / `assets/shading/hybrid.json` default for `kata_toon.rim.fresnel_power`.
+RIM_FRESNEL_POWER_DEFAULT = 5.0
 DRAW_KEYS = frozenset(
     {
         "alpha_mode",

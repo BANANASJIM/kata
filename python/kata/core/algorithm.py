@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import functools
 import hashlib
 import importlib.util
 import inspect
@@ -193,6 +194,46 @@ def _is_result_pair(given: Any) -> bool:
     return False
 
 
+def _var_keyword(signature: inspect.Signature) -> str | None:
+    return next(
+        (key for key, parameter in signature.parameters.items() if parameter.kind is parameter.VAR_KEYWORD),
+        None,
+    )
+
+
+def _accepts_keyword(signature: inspect.Signature, name: str) -> bool:
+    if _var_keyword(signature) is not None:
+        return True
+    parameter = signature.parameters.get(name)
+    if parameter is None:
+        return False
+    return parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.VAR_POSITIONAL)
+
+
+def _valid_keywords(signature: inspect.Signature) -> list[str]:
+    return sorted(
+        name
+        for name, parameter in signature.parameters.items()
+        if parameter.kind
+        not in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        )
+    )
+
+
+def _check_keywords(signature: inspect.Signature, label: str, kwargs: Mapping[str, Any]) -> None:
+    if not kwargs:
+        return
+    unknown = [name for name in kwargs if not _accepts_keyword(signature, name)]
+    if unknown:
+        valid = _valid_keywords(signature)
+        suffix = f"; valid parameters: {', '.join(valid)}" if valid else ""
+        message = f"{label}() got an unexpected keyword argument {unknown[0]!r}{suffix}"
+        raise TypeError(message)
+
+
 @dataclass(frozen=True)
 class Query:
     """A read-only query function: discoverable through `kata.spec()`, not runnable as a recipe step."""
@@ -263,6 +304,7 @@ class Algorithm:
         self.__dict__.update(__doc__=doc, __module__=function.__module__, __wrapped__=function)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        _check_keywords(self.signature, self.id, kwargs)
         for name, given in (*zip(self.signature.parameters, args, strict=False), *kwargs.items()):
             if self.takes(name) and _is_result_pair(given):
                 message = (
@@ -286,10 +328,7 @@ class Algorithm:
 
     @cached_property
     def _var_keyword(self) -> str | None:
-        return next(
-            (key for key, parameter in self.signature.parameters.items() if parameter.kind is parameter.VAR_KEYWORD),
-            None,
-        )
+        return _var_keyword(self.signature)
 
     @cached_property
     def direct_inputs(self) -> dict[str, tuple[type, ...]]:
@@ -346,25 +385,11 @@ class Algorithm:
 
     def accepts_keyword(self, name: str) -> bool:
         """Whether `name` is an accepted keyword argument of this algorithm."""
-        if self._var_keyword is not None:
-            return True
-        parameter = self.signature.parameters.get(name)
-        if parameter is None:
-            return False
-        return parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.VAR_POSITIONAL)
+        return _accepts_keyword(self.signature, name)
 
     def valid_keywords(self) -> list[str]:
         """Sorted list of explicit keyword parameter names accepted by this algorithm."""
-        return sorted(
-            name
-            for name, parameter in self.signature.parameters.items()
-            if parameter.kind
-            not in (
-                inspect.Parameter.POSITIONAL_ONLY,
-                inspect.Parameter.VAR_POSITIONAL,
-                inspect.Parameter.VAR_KEYWORD,
-            )
-        )
+        return _valid_keywords(self.signature)
 
     def literal_options(self, name: str) -> tuple[tuple[Any, ...], bool] | None:
         """For `Literal[...]` (optionally `| None`) parameters, return `(options, allows_none)`."""
@@ -478,8 +503,14 @@ def query[F: Callable[..., Any]](*, id: str) -> Callable[[F], F]:
     """Register a read-only query function so `kata.spec()` discovers it without making it a recipe step."""
 
     def registered(function: F) -> F:
-        QUERIES[id] = Query(id, function)
-        return function
+        meta = QUERIES[id] = Query(id, function)
+
+        @functools.wraps(function)
+        def checked(*args: Any, **kwargs: Any) -> Any:
+            _check_keywords(meta.signature, id, kwargs)
+            return function(*args, **kwargs)
+
+        return typing.cast("F", checked)
 
     return registered
 

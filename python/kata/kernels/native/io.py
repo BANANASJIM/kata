@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kata import _kata
+from kata.kernels.native._runtime import ensure_runtime_dir
 from kata.kernels.native.conversion import Mesh, _mesh, _optional_skeleton, _part, _rig
 
 if TYPE_CHECKING:
@@ -31,6 +32,7 @@ def render(
     size: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Draw meshes with structured materials and images keyed by full slot paths."""
+    ensure_runtime_dir()
     meshes = {name: dict(mesh) for name, mesh in scene["meshes"].items()}
     return _kata.kernel_render(
         meshes,
