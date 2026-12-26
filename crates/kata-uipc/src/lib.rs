@@ -1,5 +1,8 @@
 //! Single-adapter CUDA physics backend powered by `pyuipc` (`libuipc`) in a persistent worker process.
+mod frame;
 mod worker;
+
+pub use worker::worker_python;
 
 use kata_physics::{BackendMeta, Capabilities, Config, Error, Problem, Reply, Solver};
 
@@ -28,21 +31,24 @@ impl Solver for Uipc {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            composite_body: false,
+            composite_body: true,
+            // Reference geometry fixes FEM metrics and signed rest angles in pyuipc 1.0.1.
             active_prestrain: false,
             explicit_tri_rest: false,
             explicit_rest_angle: false,
-            spatial_bending: false,
+            spatial_bending: true,
+            // Distance stitches are bilateral.
             tension_only: false,
             pair_contact_matrix: true,
-            quasistatic: false,
+            quasistatic: true,
             attachments: true,
-            arbitrary_barycentric_attachments: false,
+            arbitrary_barycentric_attachments: true,
             cross_links: true,
-            segments: false,
+            segments: true,
             nodal_loads: true,
             soft_pins: true,
             contact_subsets: true,
+            // Clearing edge surface flags in 1.0.1 also loses near-rim point-face CCD.
             contact_primitive_filter: false,
         }
     }
@@ -73,7 +79,7 @@ mod tests {
     use super::*;
     use kata_physics::{Body, ContactParams, Kind, PinGroup};
 
-    fn sample_config() -> Config {
+    pub fn sample_config() -> Config {
         Config {
             threads: 1,
             attempts: 5,
@@ -88,7 +94,7 @@ mod tests {
         }
     }
 
-    fn sample_tet_problem() -> Problem {
+    pub fn sample_tet_problem() -> Problem {
         let rest = vec![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]];
         // Inverse of [0.1 I] is [10 I].
         let shape = [10.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0];
@@ -140,34 +146,41 @@ mod tests {
     #[test]
     fn capabilities_are_honest_and_reject_unsupported_problems() {
         let caps = Uipc.capabilities();
-        assert!(caps.pair_contact_matrix);
-        assert!(caps.soft_pins);
-        assert!(caps.attachments);
-        assert!(caps.cross_links);
-        assert!(caps.nodal_loads);
-        assert!(caps.contact_subsets);
-        assert!(!caps.contact_primitive_filter);
-        assert!(!caps.arbitrary_barycentric_attachments);
-        assert!(!caps.composite_body);
-        assert!(!caps.active_prestrain);
-        assert!(!caps.explicit_tri_rest);
-        assert!(!caps.explicit_rest_angle);
-        assert!(!caps.tension_only);
-        assert!(!caps.quasistatic);
-        assert!(!caps.segments);
-
+        assert_eq!(
+            caps.missing(&Capabilities::all()),
+            [
+                "active_prestrain",
+                "explicit_tri_rest",
+                "explicit_rest_angle",
+                "tension_only",
+                "contact_primitive_filter"
+            ]
+        );
         let mut problem = sample_tet_problem();
         assert!(caps.satisfies(&problem.required_capabilities()));
 
-        // Disabling primitive contact channels requires contact_primitive_filter and must be rejected.
-        let mut filtered = problem.clone();
-        filtered.contact.edge_edge_enabled = false;
-        let filter_err = Uipc
-            .solve(&filtered, &sample_config())
-            .expect_err("must reject contact_primitive_filter");
+        let mut folded = problem.clone();
+        folded.bodies[0].hinges.push(kata_physics::Hinge {
+            verts: [0, 1, 2, 3],
+            rest_angle: -0.4,
+            edge_over_height: 2.,
+            stiffness: 0.001,
+        });
         assert!(
-            matches!(filter_err, Error::Invalid(ref m) if m.contains("contact_primitive_filter")),
-            "unexpected error: {filter_err:?}"
+            matches!(Uipc.solve(&folded, &sample_config()), Err(Error::Invalid(m)) if m.contains("explicit_rest_angle"))
+        );
+
+        let mut panels = problem.clone();
+        panels.bodies[0].membrane_moduli = [20., 40.];
+        panels.bodies[0].tri_rest = vec![
+            kata_physics::TriRest {
+                dm_inv: [1., 0., 0., 1.],
+                area: 0.005
+            };
+            4
+        ];
+        assert!(
+            matches!(Uipc.solve(&panels, &sample_config()), Err(Error::Invalid(m)) if m.contains("explicit_tri_rest"))
         );
 
         // Tension-only cross-link still requires tension_only and must be rejected.
@@ -201,52 +214,53 @@ mod tests {
     }
 
     #[test]
-    fn protocol_frame_serialization_and_reply_decoding_validate_payloads() {
-        let problem = sample_tet_problem();
-        let cfg = sample_config();
-        let frame = worker::encode_frame(&problem, &cfg).expect("frame encodes");
-        let body_len = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
-        assert_eq!(body_len, frame.len() - 4);
-        let parsed: serde_json::Value = serde_json::from_slice(&frame[4..]).expect("valid JSON");
-        assert_eq!(parsed["problem"]["bodies"][0]["kind"], "Soft");
-
-        let ok_reply = br#"{"ok":true,"reply":{"converged":true,"newton_steps":5,"retries":0,"residual_n":1e-5,"seconds":0.1,"positions":[[[0,0,0],[0.1,0,0],[0,0.1,0],[0,0,0.09]]]}}"#;
-        let decoded = worker::decode_response(ok_reply, &problem, Uipc.meta()).expect("reply decodes");
-        assert_eq!(decoded.backend.name, "uipc");
-        assert!(decoded.converged);
-        assert_eq!(decoded.positions[0][3], [0.0, 0.0, 0.09]);
-
-        let err_reply = br#"{"ok":false,"error":"sanity check failed"}"#;
-        let err = worker::decode_response(err_reply, &problem, Uipc.meta()).expect_err("error reply");
-        assert!(matches!(err, Error::Failed(ref m) if m.contains("sanity check failed")));
-
-        let bad_count = br#"{"ok":true,"reply":{"converged":true,"newton_steps":1,"retries":0,"residual_n":0.0,"seconds":0.1,"positions":[[[0,0,0]]]}}"#;
-        assert!(matches!(
-            worker::decode_response(bad_count, &problem, Uipc.meta()),
-            Err(Error::Failed(_))
-        ));
-    }
-
-    #[test]
     fn missing_python_probe_cleanly_reports_unavailable() {
         assert!(!worker::run_probe(std::path::Path::new(
             "/nonexistent/kata-uipc-python"
         )));
     }
 
+    fn gpu_available() -> bool {
+        let available = Uipc.available();
+        assert!(
+            available || std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
+            "CUDA required"
+        );
+        available
+    }
+
+    #[test]
+    fn live_cuda_bisections_report_the_last_trial_when_the_budget_runs_out() {
+        if !gpu_available() {
+            return;
+        }
+        let mut problem = sample_tet_problem();
+        problem.bodies[0].target[1][0] += 0.01;
+        problem.iterations = 1;
+        problem.tolerance_n = 1e-9;
+        let config = Config {
+            max_bisections: 2,
+            ..sample_config()
+        };
+        let reply = Uipc.solve(&problem, &config).expect("short solve");
+        assert!(!reply.converged);
+        assert_eq!(reply.bisections, 2);
+        assert_eq!(reply.target_fraction.to_bits(), 0.25_f64.to_bits());
+        assert!((reply.positions[0][1][0] - 0.1025).abs() < 1e-5);
+    }
+
     #[test]
     fn live_cuda_solve_and_persistent_worker_reuse() {
-        if !Uipc.available() {
-            assert!(
-                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         let problem = sample_tet_problem();
         let cfg = sample_config();
         let first = Uipc.solve(&problem, &cfg).expect("first CUDA solve");
         assert_eq!(first.backend.name, "uipc");
+        let python = worker_python().expect("persistent worker interpreter");
+        assert!(python.is_file());
+        eprintln!("worker Python: {}", python.display());
         assert_eq!(first.positions.len(), 1);
         assert_eq!(first.positions[0].len(), 4);
         // Free vertex 3 must sag downward under -Y gravity while pinned base stays fixed.
@@ -268,11 +282,7 @@ mod tests {
 
     #[test]
     fn live_cuda_shell_drape_over_pinned_collider_contact() {
-        if !Uipc.available() {
-            assert!(
-                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         // Pinned horizontal floor at y = 0 and a soft cloth square starting at y = 0.02 falling onto it.
@@ -370,52 +380,18 @@ mod tests {
     }
 
     #[test]
-    fn continuation_steps_zero_and_arbitrary_barycentric_are_rejected() {
+    fn continuation_steps_zero_is_rejected() {
         let problem = sample_tet_problem();
         let bad_cfg = Config {
             continuation_steps: 0,
             ..sample_config()
         };
         assert!(matches!(Uipc.solve(&problem, &bad_cfg), Err(Error::Invalid(_))));
-
-        // Soft elastic FEM->FEM PointEdge attachment requires arbitrary_barycentric_attachments (Stark).
-        let mut att_prob = sample_tet_problem();
-        let mut second = att_prob.bodies[0].clone();
-        for p in second
-            .rest
-            .iter_mut()
-            .chain(&mut second.start)
-            .chain(&mut second.target)
-        {
-            p[0] += 0.05;
-        }
-        att_prob.bodies.push(second);
-        att_prob.attachments.push(kata_physics::AttachmentGroup {
-            body_a: 1,
-            body_b: 0,
-            kind: kata_physics::AttachmentKind::PointEdge,
-            points_a: vec![0],
-            targets_b: vec![0, 1],
-            bary_b: vec![0.5, 0.5],
-            stiffness_n_m: 100.0,
-            tolerance_m: 0.0,
-        });
-        let err = Uipc
-            .solve(&att_prob, &sample_config())
-            .expect_err("must reject soft elastic FEM->FEM PointEdge");
-        assert!(
-            matches!(err, Error::Invalid(ref m) if m.contains("arbitrary_barycentric_attachments")),
-            "unexpected error: {err:?}"
-        );
     }
 
     #[test]
     fn live_cuda_moving_hard_pin_and_soft_pin_continuation() {
-        if !Uipc.available() {
-            assert!(
-                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         // Single tet with base statically pinned (0, 1, 2) and apex (3) moved downward by 0.02 m via moving hard pin.
@@ -496,14 +472,10 @@ mod tests {
 
     #[test]
     fn live_cuda_point_point_stiff_tet_moving_bone() {
-        if !Uipc.available() {
-            assert!(
-                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
-        // Stiff tet attached via PointPoint to a moving rigid bone participating in contact (AffineBodyShell).
+        // Stiff tet attached via PointPoint to a moving rigid bone participating in contact.
         let mut stiff_tet = sample_tet_problem().bodies.pop().expect("tet");
         stiff_tet.solid_moduli = [1e5, 5e5];
         let bone_start = vec![[0.0, 0.0, 0.1], [0.05, 0.0, 0.1], [0.0, 0.05, 0.1], [0.0, 0.0, 0.15]];
@@ -514,7 +486,7 @@ mod tests {
             vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
             0.001,
         );
-        // Distant rigid wall paired with bone so bone is instantiated as an AffineBodyShell in the scene.
+        // Pair the bone with a distant wall to exercise its moving contact surface.
         let wall_pts = vec![[1.0, 0.0, 0.0], [1.1, 0.0, 0.0], [1.0, 0.1, 0.0]];
         let wall = pinned_mesh(wall_pts.clone(), wall_pts, vec![[0, 1, 2]], 0.001);
         let tol = 1e-4;
@@ -564,11 +536,7 @@ mod tests {
 
     #[test]
     fn live_cuda_point_point_soft_soft_hard_tolerance() {
-        if !Uipc.available() {
-            assert!(
-                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         // Soft <-> Soft PointPoint with low nominal stiffness (100 N/m) and hard tolerance_m = 1e-4.
@@ -627,14 +595,10 @@ mod tests {
 
     #[test]
     fn live_cuda_non_affine_stretching_pinned_shell_tracking_and_thickness() {
-        if !Uipc.available() {
-            assert!(
-                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
-        // 3-vertex pinned floor stretching 20% along +X (non-affine in 3D, routes to _build_pinned_kinematic).
+        // 3-vertex pinned floor stretching 20% along +X.
         let floor_start = vec![[-0.1, 0.0, -0.1], [0.1, 0.0, -0.1], [-0.1, 0.0, 0.1]];
         let floor_target = vec![[-0.1, 0.0, -0.1], [0.14, 0.0, -0.1], [-0.1, 0.0, 0.1]];
         let floor = pinned_mesh(floor_start, floor_target.clone(), vec![[0, 2, 1]], 0.003);
@@ -686,11 +650,7 @@ mod tests {
 
     #[test]
     fn live_cuda_contact_subsets() {
-        if !Uipc.available() {
-            assert!(
-                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         // Floor at y = 0; cloth has two disconnected triangles at y = 0.015.
@@ -765,11 +725,7 @@ mod tests {
 
     #[test]
     fn live_cuda_sanity_checker_diagnostics() {
-        if !Uipc.available() {
-            assert!(
-                std::env::var_os("KATA_REQUIRE_UIPC").is_none(),
-                "KATA_REQUIRE_UIPC is set but Uipc.available() returned false"
-            );
+        if !gpu_available() {
             return;
         }
         // SanityChecker error reporting must surface concrete libuipc checker details on initial intersection.
