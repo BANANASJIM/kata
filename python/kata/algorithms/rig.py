@@ -12,12 +12,13 @@ from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
+from kata.kernels import pose_driver as pose_driver_kernel
 from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
+from kata.kernels.skin import helpers as helper_kernel
 
 type Settings = Mapping[str, Any]
-_MAT_NDIM = 3
 _MAT_SIZE = 4
 _MIN_CHAIN_JOINTS = 2
 _AXES = 3
@@ -33,6 +34,7 @@ _SHRUNK = 0.7
 # Colliders that are looked for and not asked for are at least this big, which leaves out fingers.
 _SMALL_M = 0.02
 _REST_SHIFT_M = 0.003
+_MORPH_ACTIVE_EPS = 1e-9
 _EULER_KEYS = ("x", "y", "z")
 _TURN_SPACES = ("model", "local")
 
@@ -1078,6 +1080,9 @@ def _normalize_turn(name: str, turn: Any) -> dict[str, Any] | list[float]:
 
 
 def _normalize_turns(skeleton: Skeleton, turns: Mapping[str, Any], drivers: Mapping[str, Any]) -> dict[str, Any]:
+    if not isinstance(turns, Mapping):
+        message = "turns must map joint names to axis-angle or Euler turns"
+        raise TypeError(message)
     normalized: dict[str, Any] = {}
     for name, turn in turns.items():
         if name not in skeleton.names:
@@ -1095,17 +1100,9 @@ def _pose_from_sample(skeleton: Skeleton, sample: Data, *, bake: bool) -> Skelet
     if not isinstance(sample.value, Mapping) or "names" not in sample.value or "matrices" not in sample.arrays:
         message = "sample must supply value['names'] and arrays['matrices']"
         raise ValueError(message)
-    sample_names = list(sample.value["names"])
-    try:
-        order = [sample_names.index(name) for name in skeleton.names]
-    except ValueError as err:
-        message = f"sample is missing a skeleton joint: {err}"
-        raise ValueError(message) from err
-    raw_matrices = np.asarray(sample.arrays["matrices"])
-    if raw_matrices.ndim != _MAT_NDIM or raw_matrices.shape != (len(sample_names), _MAT_SIZE, _MAT_SIZE):
-        message = f"sample matrices must have shape ({len(sample_names)}, 4, 4); got {raw_matrices.shape}"
-        raise ValueError(message)
-    matrices = raw_matrices[order]
+    matrices = skin_kernel.aligned_matrices(
+        skeleton.names, skeleton.joint["parent"], sample.value["names"], sample.arrays["matrices"]
+    )
     translations, rotations = packing.local_rigid_trs(skeleton, matrices)
     joint = dict(skeleton.joint) | {"translation": translations, "rotation": rotations}
     posed = Skeleton(skeleton.names, joint)
@@ -1139,7 +1136,9 @@ def pose_skeleton(  # noqa: PLR0913
     space. To pose the other side, use `mesh.mirror` on the result.
 
     Combine `transforms` for joint movement and rotation (optionally `local=True` per joint) with `targets` to place
-    the end of an arm or leg. Drivers from `twist_chain` apply afterwards. Scale changes are unsupported. A
+    the end of an arm or leg. Each `move` is a displacement in metres. With `local=True`, both `move` and
+    `rotation` use the joint's rest axes before its own turn. A `pose` from `eval_pose_driver` supplies these
+    transforms for the primary joints and helpers. Twist drivers apply afterwards. Scale changes are unsupported. A
     `sample` reconstructs local rigid joint transforms from relative skinning matrices, preserving rest scale. Use
     `bake=True` to make the pose the new rest.
     See also: `skin.pose_skin`, `pose_rigid`, `joint_frames`.
@@ -1154,6 +1153,31 @@ def pose_skeleton(  # noqa: PLR0913
     >>> float(world_matrices(bent)[1, 2, 3].round(3))
     1.0
     """
+    return _pose_skeleton(
+        skeleton,
+        pose=pose,
+        sample=sample,
+        turns=turns,
+        space=space,
+        transforms=transforms,
+        targets=targets,
+        drivers=drivers,
+        bake=bake,
+    )
+
+
+def _pose_skeleton(  # noqa: PLR0913
+    skeleton: Skeleton,
+    *,
+    pose: Data | None = None,
+    sample: Data | None = None,
+    turns: Mapping[str, Turn | EulerTurn] | None = None,
+    space: Literal["model", "local"] = "model",
+    transforms: Mapping[str, Move] | None = None,
+    targets: Sequence[Reach] | None = None,
+    drivers: Data | Settings | None = None,
+    bake: bool = False,
+) -> Skeleton:
     if space not in _TURN_SPACES:
         message = f"space must be 'model' or 'local', got {space!r}"
         raise ValueError(message)
@@ -1170,11 +1194,20 @@ def pose_skeleton(  # noqa: PLR0913
             message = "pose_skeleton does not support drivers with sample"
             raise ValueError(message)
         return _pose_from_sample(skeleton, sample, bake=bake)
+    if pose is not None:
+        data = _unwrap_plain_mapping(pose, "pose")
+        turns = data.get("joints")
+        transforms = data.get("transforms") or None
+        if turns and transforms:
+            message = "A pose supplies either joints or transforms"
+            raise ValueError(message)
     if transforms and any("scale" in transform for transform in transforms.values()):
         message = "pose_skeleton does not support scale transforms"
         raise ValueError(message)
-    raw_turns = pose.value.get("joints", {}) if pose is not None else turns or {}
-    resolved = _normalize_turns(skeleton, raw_turns, driven)
+    if transforms and (overlap := sorted(driven.keys() & transforms.keys())):
+        message = f"transforms cannot move joints controlled by drivers: {overlap}"
+        raise ValueError(message)
+    resolved = _normalize_turns(skeleton, {} if turns is None else turns, driven)
     return _updated(
         skeleton,
         native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, driven, bake=bake, space=space),
@@ -1248,3 +1281,550 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
     if det_linear < 0.0 and "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0:
         corner, whole = packing.flip_winding(geometry, corner)
     return geometry.replace(point=point, corner=corner, whole=whole)
+
+
+def _check_real_number(value: Any, label: str) -> float:
+    out = _real_float(value)
+    if out is None:
+        message = f"{label} must be a finite real number, got {value!r}"
+        raise ValueError(message)
+    return out
+
+
+def _sample_local_trs(
+    skeleton: Skeleton,
+    sample: Data | Skeleton,
+    label: str,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    if isinstance(sample, Data):
+        if "matrices" in sample.arrays:
+            sample = _pose_from_sample(skeleton, sample, bake=False)
+        elif isinstance(sample.value, Mapping) and sample.value.keys() & {"joints", "transforms", "morphs"}:
+            sample = _pose_skeleton(skeleton, pose=sample)
+        else:
+            message = f"{label} must carry skin sample matrices or pose joints, transforms or morphs"
+            raise ValueError(message)
+    if not isinstance(sample, Skeleton):
+        message = f"{label} must be a Data or Skeleton, got {type(sample).__name__}"
+        raise TypeError(message)
+    if not skeleton.names:
+        return np.empty((0, _AXES)), np.empty((0, _MAT_SIZE))
+    index = {name: i for i, name in enumerate(sample.names)}
+    if missing := set(skeleton.names) - index.keys():
+        message = f"{label} is missing joint(s) {sorted(missing)}"
+        raise ValueError(message)
+    order = [index[name] for name in skeleton.names]
+    if not np.array_equal(sample.joint["scale"][order], skeleton.joint["scale"]):
+        message = f"{label} changes joint scale, which pose drivers do not support"
+        raise ValueError(message)
+    return (
+        np.asarray(sample.joint["translation"], dtype=np.float64)[order],
+        np.asarray(sample.joint["rotation"], dtype=np.float64)[order],
+    )
+
+
+def _sample_columns(samples: Sequence[str], rows: Mapping[str, Mapping[str, float]], label: str) -> set[str]:
+    if unknown := sorted(set(rows) - set(samples)):
+        message = f"{label} references unknown sample(s) {unknown}, samples are {list(samples)}"
+        raise ValueError(message)
+    columns = set()
+    for sample, row in rows.items():
+        if not isinstance(row, Mapping):
+            message = f"{label}[{sample!r}] must map names to numbers"
+            raise TypeError(message)
+        for name, value in row.items():
+            if not isinstance(name, str) or not name:
+                message = f"{label} needs nonempty names"
+                raise ValueError(message)
+            _check_real_number(value, f"{label}[{sample!r}][{name!r}]")
+            columns.add(name)
+    return columns
+
+
+def _sample_pose_morphs(sample: Data | Skeleton) -> dict[str, float]:
+    if not isinstance(sample, Data) or not isinstance(sample.value, Mapping):
+        return {}
+    found: dict[str, float] = {}
+    for bind in sample.value.get("morphs", ()):
+        name = str(bind["morph"])
+        found[name] = found.get(name, 0.0) + _check_real_number(bind["weight"], f"weight of {name!r}")
+    return found
+
+
+def _parse_morph_targets(
+    resolved_samples: Mapping[str, Data | Skeleton],
+    morphs: Sequence[str],
+    morph_weights: Mapping[str, Mapping[str, float]] | None,
+) -> tuple[list[str], NDArray[np.float64]]:
+    sample_names = list(resolved_samples)
+    weights = morph_weights or {}
+    explicit_morphs = _sample_columns(sample_names, weights, "morph_weights")
+    morph_list = list(morphs) or sorted(explicit_morphs)
+    if len(set(morph_list)) != len(morph_list):
+        message = "morphs must contain unique names"
+        raise ValueError(message)
+    if not morph_list:
+        return [], np.zeros((len(sample_names), 0), dtype=np.float64)
+    pose_morphs = {s_name: _sample_pose_morphs(sample) for s_name, sample in resolved_samples.items()}
+    known = explicit_morphs | {m for row in pose_morphs.values() for m in row} | set(sample_names)
+    if missing := [m for m in morph_list if m not in known]:
+        message = (
+            f"morph(s) {missing} do not match any sample name, pose morph entry, or morph_weights entry; "
+            f"samples are {sample_names}"
+        )
+        raise ValueError(message)
+    table = np.zeros((len(sample_names), len(morph_list)), dtype=np.float64)
+    for i, name in enumerate(sample_names):
+        row = pose_morphs[name]
+        row.update(weights.get(name, {}))
+        table[i] = [row.get(morph, float(name == morph)) for morph in morph_list]
+    return morph_list, table
+
+
+def _validate_driver_joints(
+    skeleton: Skeleton,
+    driver_joints: Sequence[str],
+    driven_joints: Sequence[str],
+) -> tuple[list[str], list[int], list[str], list[int]]:
+    driver_list, driven_list = list(driver_joints), list(driven_joints)
+    if len(set(driver_list)) != len(driver_list):
+        message = "driver_joints must contain unique joint names"
+        raise ValueError(message)
+    if len(set(driven_list)) != len(driven_list):
+        message = "driven_joints must contain unique joint names"
+        raise ValueError(message)
+    if overlap := sorted(set(driver_list) & set(driven_list)):
+        message = f"driver_joints and driven_joints must be disjoint; overlap: {overlap}"
+        raise ValueError(message)
+    driver_idx = [skin_kernel.joint_index(skeleton.names, name) for name in driver_list]
+    driven_idx = [skin_kernel.joint_index(skeleton.names, name) for name in driven_list]
+    return driver_list, driver_idx, driven_list, driven_idx
+
+
+def _validate_kernel_params(kernel: str, radius: float | None, regularization: float) -> tuple[float | None, float]:
+    if kernel not in pose_driver_kernel.KERNELS:
+        message = f"kernel must be one of {pose_driver_kernel.KERNELS}, got {kernel!r}"
+        raise ValueError(message)
+    parsed_radius = None
+    if radius is not None:
+        parsed_radius = _check_real_number(radius, "radius")
+        if parsed_radius <= 0.0:
+            message = f"radius must be > 0, got {radius!r}"
+            raise ValueError(message)
+    parsed_reg = _check_real_number(regularization, "regularization")
+    if parsed_reg < 0.0:
+        message = f"regularization must be >= 0, got {regularization!r}"
+        raise ValueError(message)
+    return parsed_radius, parsed_reg
+
+
+@register(id="fit_pose_driver")
+def fit_pose_driver(  # noqa: PLR0913
+    skeleton: Skeleton,
+    *,
+    driver_joints: Sequence[str],
+    driven_joints: Sequence[str] = (),
+    morphs: Sequence[str] = (),
+    samples: Mapping[str, Data | Skeleton] | None = None,
+    scalar_controls: Mapping[str, Mapping[str, float]] | None = None,
+    morph_weights: Mapping[str, Mapping[str, float]] | None = None,
+    kernel: Literal["wendland", "thin_plate", "multiquadric"] = "wendland",
+    radius: float | None = None,
+    regularization: float = 1e-4,
+    clamp_morphs: bool = True,
+    **named_samples: Data | Skeleton,
+) -> tuple[Data, dict[str, Any]]:
+    """Fit a pose-space RBF driver over scattered training poses and optional scalar controls.
+
+    The driver learns local movement and rotation for `driven_joints` and weights for `morphs`.
+    It uses rest-relative rotation vectors in radians for `driver_joints` and optional
+    `scalar_controls={sample: {control: value}}`. Use scalar controls to distinguish samples with the same
+    rotations. Missing controls default to zero. The rest pose stays pinned even with regularization.
+
+    A morph has weight one in the sample of the same name and zero elsewhere. Pose morph bindings override
+    these defaults, and `morph_weights={sample: {morph: weight}}` takes precedence over both. Evaluation
+    clamps weights to [0, 1] by default. The report includes training and leave-one-out errors.
+
+    Samples may be passed as `samples={name: value, ...}` or as keyword slot inputs in a recipe.
+    Each sample may be a skin sample `Data` (from `skin.fit_bone_transforms` or `skin.skin_sample`),
+    a posed `Skeleton` (from `pose_skeleton`), or a pose `Data`.
+
+    >>> from kata.algorithms.rig import append_chains, fit_pose_driver, pose_skeleton
+    >>> s = append_chains(chains=[[("root", [0, 0, 0]), ("hinge", [1, 0, 0]), ("helper", [1, 0.2, 0])]])
+    >>> bent = pose_skeleton(s, turns={"hinge": {"axis": [0, 0, 1], "degrees": 90}})
+    >>> drv, rep = fit_pose_driver(s, driver_joints=["hinge"], driven_joints=["helper"], samples={"bend": bent})
+    >>> rep["training_error"]["rest_rotation_deg"] == 0.0
+    True
+    """
+    if samples is not None and named_samples:
+        message = "pass either samples={...} or keyword samples, not both"
+        raise ValueError(message)
+    resolved_samples: dict[str, Data | Skeleton] = dict(samples) if samples is not None else dict(named_samples)
+    if not resolved_samples:
+        message = "fit_pose_driver needs at least one training sample"
+        raise ValueError(message)
+    if not isinstance(clamp_morphs, bool):
+        message = f"clamp_morphs must be a bool, got {clamp_morphs!r}"
+        raise TypeError(message)
+    driver_list, driver_idx, driven_list, driven_idx = _validate_driver_joints(skeleton, driver_joints, driven_joints)
+    parsed_radius, parsed_reg = _validate_kernel_params(kernel, radius, regularization)
+    sample_names = list(resolved_samples)
+    control_rows = scalar_controls or {}
+    control_names = sorted(_sample_columns(sample_names, control_rows, "scalar_controls"))
+    control_table = np.asarray(
+        [[control_rows.get(name, {}).get(key, 0.0) for key in control_names] for name in sample_names], dtype=np.float64
+    )
+    if not driver_list and not control_names:
+        message = "provide at least one driver joint or scalar control"
+        raise ValueError(message)
+    morph_list, morph_table = _parse_morph_targets(resolved_samples, morphs, morph_weights)
+    if not driven_list and not morph_list:
+        message = "provide at least one driven joint or morph"
+        raise ValueError(message)
+
+    rest_trans_all, rest_rots_all = _sample_local_trs(skeleton, skeleton, "rest")
+    rest_driver_rots = rest_rots_all[driver_idx]
+    rest_driven_trans = rest_trans_all[driven_idx]
+    rest_driven_rots = rest_rots_all[driven_idx]
+
+    feat_rows: list[NDArray[np.float64]] = []
+    target_rows: list[NDArray[np.float64]] = []
+    for row_idx, (s_name, sample) in enumerate(resolved_samples.items()):
+        s_trans, s_rots = _sample_local_trs(skeleton, sample, label=f"sample {s_name!r}")
+        feat_rows.append(
+            pose_driver_kernel.encode_driver_feature(rest_driver_rots, s_rots[driver_idx], control_table[row_idx])
+        )
+        target_rows.append(
+            pose_driver_kernel.encode_driven_target(
+                rest_driven_trans, rest_driven_rots, s_trans[driven_idx], s_rots[driven_idx], morph_table[row_idx]
+            )
+        )
+    fit_inputs = pose_driver_kernel.DriverFitInputs(
+        sample_names=tuple(sample_names),
+        features=np.stack(feat_rows, axis=0),
+        targets=np.stack(target_rows, axis=0),
+        rest_trans=rest_driven_trans,
+        rest_rots=rest_driven_rots,
+        driven_joints=tuple(driven_list),
+        morphs=tuple(morph_list),
+    )
+    fit_opts = pose_driver_kernel.RbfOptions(
+        kernel=kernel,
+        radius=parsed_radius,
+        regularization=parsed_reg,
+        clamp_morphs=clamp_morphs,
+    )
+    fitted, center_names, metrics = pose_driver_kernel.fit_driver(fit_inputs, fit_opts)
+    settings = {
+        "driver_joints": driver_list,
+        "driven_joints": driven_list,
+        "morphs": morph_list,
+        "controls": control_names,
+        "kernel": fitted.kernel,
+        "radius": fitted.radius,
+        "regularization": fitted.regularization,
+    }
+    driver_data = Data(
+        {
+            **settings,
+            "kind": "pose_driver",
+            "wendland_exp": fitted.wendland_exp,
+            "clamp_morphs": fitted.clamp_morphs,
+            "sample_names": center_names,
+        },
+        {
+            "centers": fitted.centers,
+            "weights": fitted.weights,
+            "poly_basis": fitted.poly_basis,
+            "poly_coeffs": fitted.poly_coeffs,
+        },
+    )
+    report = {**settings, "samples": sample_names, "warnings": [], **metrics}
+    return driver_data, report
+
+
+def _unpack_pose_driver(driver: Data) -> tuple[pose_driver_kernel.FittedDriver, Mapping[str, Any]]:
+    meta = driver.value if isinstance(driver, Data) else None
+    if not isinstance(meta, Mapping) or meta.get("kind") != "pose_driver":
+        message = "driver must be a pose driver Data returned by rig.fit_pose_driver"
+        raise ValueError(message)
+    if not {"driver_joints", "driven_joints", "morphs", "controls", "sample_names"} <= meta.keys():
+        message = "incomplete pose driver, supply the Data returned by rig.fit_pose_driver"
+        raise ValueError(message)
+    try:
+        fitted = pose_driver_kernel.FittedDriver(
+            kernel=meta["kernel"],
+            radius=meta["radius"],
+            regularization=meta["regularization"],
+            wendland_exp=meta["wendland_exp"],
+            clamp_morphs=meta["clamp_morphs"],
+            centers=driver.arrays["centers"],
+            weights=driver.arrays["weights"],
+            poly_basis=driver.arrays["poly_basis"],
+            poly_coeffs=driver.arrays["poly_coeffs"],
+        )
+    except KeyError as error:
+        message = f"pose driver is missing {error}"
+        raise ValueError(message) from error
+    return fitted, meta
+
+
+def _driver_input(
+    skeleton: Skeleton,
+    pose: Data | Skeleton | None,
+    turns: Mapping[str, Turn | EulerTurn] | None,
+    space: Literal["model", "local"],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    if turns is not None or space != "model":
+        pose = _pose_skeleton(skeleton, turns=turns, space=space)
+    return _sample_local_trs(skeleton, skeleton if pose is None else pose, "pose")
+
+
+@register(id="eval_pose_driver")
+def eval_pose_driver(  # noqa: PLR0913
+    skeleton: Skeleton,
+    driver: Data,
+    *,
+    turns: Mapping[str, Turn | EulerTurn] | None = None,
+    space: Literal["model", "local"] = "model",
+    pose: Data | Skeleton | None = None,
+    controls: Mapping[str, float] | None = None,
+    clamp_morphs: bool | None = None,
+) -> tuple[Data, dict[str, Any]]:
+    """Evaluate a fitted pose driver at arbitrary `turns` or `pose` and scalar `controls`.
+
+    Use axis-angle or XYZ Euler `turns` in the same `space` as `pose_skeleton`. Alternatively, give a posed
+    skeleton, skin sample or pose as `pose`. The returned pose stores one mapping of rest-relative `transforms`.
+    Pass `pose_data` directly into `pose_skeleton(skeleton, pose=pose_data)`
+    to apply both primary turns and driven rigid helper transforms, and into `skin.pose_skin(..., pose=pose_data)`
+    or `kata.posed(..., pose=pose_data)` to apply driven morph weights. The report includes nearest training
+    sample distance, convex-hull distance, and a warning whenever querying outside the training convex hull.
+
+    >>> from kata.algorithms.rig import append_chains, eval_pose_driver, fit_pose_driver, pose_skeleton
+    >>> s = append_chains(chains=[[("root", [0, 0, 0]), ("hinge", [1, 0, 0]), ("helper", [1, 0.2, 0])]])
+    >>> bent = pose_skeleton(s, turns={"hinge": {"axis": [0, 0, 1], "degrees": 90}})
+    >>> drv, _ = fit_pose_driver(s, driver_joints=["hinge"], driven_joints=["helper"], samples={"bend": bent})
+    >>> evaluated, rep = eval_pose_driver(s, drv, turns={"hinge": {"axis": [0, 0, 1], "degrees": 45}})
+    >>> rep["extrapolating"], "hinge" in evaluated.value["transforms"]
+    (False, True)
+    """
+    if turns is not None and pose is not None:
+        message = "Choose turns or pose, not both"
+        raise ValueError(message)
+    if clamp_morphs is not None and not isinstance(clamp_morphs, bool):
+        message = f"clamp_morphs must be a bool or None, got {clamp_morphs!r}"
+        raise TypeError(message)
+    fitted, meta = _unpack_pose_driver(driver)
+    driver_joints, driven_joints = meta["driver_joints"], meta["driven_joints"]
+    morph_names, control_names = meta["morphs"], meta["controls"]
+    driver_idx = [skin_kernel.joint_index(skeleton.names, name) for name in driver_joints]
+    driven_idx = [skin_kernel.joint_index(skeleton.names, name) for name in driven_joints]
+
+    if controls is not None and not isinstance(controls, Mapping):
+        message = "controls must map names to finite numbers"
+        raise TypeError(message)
+    given_controls = controls or {}
+    if unknown := sorted(set(given_controls) - set(control_names)):
+        message = f"unknown control(s) {unknown}; driver controls are {control_names}"
+        raise ValueError(message)
+    control_vals = np.array(
+        [_check_real_number(given_controls.get(name, 0.0), f"controls[{name!r}]") for name in control_names],
+        dtype=np.float64,
+    )
+    if isinstance(turns, Mapping) and (overlap := sorted(set(turns) & set(driven_joints))):
+        message = f"turns cannot directly drive driven joint(s) {overlap}"
+        raise ValueError(message)
+    rest_t, rest_q = _sample_local_trs(skeleton, skeleton, "rest")
+    translations, rotations = _driver_input(skeleton, pose, turns, space)
+    query_feat = pose_driver_kernel.encode_driver_feature(rest_q[driver_idx], rotations[driver_idx], control_vals)
+    raw_target = pose_driver_kernel.eval_rbf(fitted, query_feat)
+    translations[driven_idx], rotations[driven_idx], pred_morphs = pose_driver_kernel.decode_driven_outputs(
+        raw_target,
+        rest_t[driven_idx],
+        rest_q[driven_idx],
+        clamp_morphs=fitted.clamp_morphs if clamp_morphs is None else clamp_morphs,
+    )
+    transforms = pose_driver_kernel.diff_transforms(
+        _columns(skeleton),
+        translations,
+        rotations,
+        native.world_matrices,
+    )
+    base_morphs = (
+        [b for b in pose.value.get("morphs", ()) if b["morph"] not in morph_names] if isinstance(pose, Data) else []
+    )
+    driven_morph_binds = [
+        {"morph": name, "weight": float(w)}
+        for name, w in zip(morph_names, pred_morphs, strict=True)
+        if abs(float(w)) > _MORPH_ACTIVE_EPS
+    ]
+    out_morphs = [*base_morphs, *driven_morph_binds]
+    prox = pose_driver_kernel.query_proximity(fitted.centers, meta["sample_names"], query_feat)
+    warnings = []
+    if prox.extrapolating:
+        warnings.append(
+            f"Query lies outside the training convex hull (distance {prox.hull_distance:.4f}, "
+            f"nearest sample {prox.nearest_sample!r} at {prox.nearest_distance:.4f}). "
+            "Add training samples spanning this pose for interpolation."
+        )
+    pose_data = Data(
+        {
+            "name": "pose_driver",
+            "transforms": transforms,
+            "morphs": out_morphs,
+            "controls": {name: float(val) for name, val in zip(control_names, control_vals, strict=True)},
+        }
+    )
+    report: dict[str, Any] = {
+        "nearest_sample": prox.nearest_sample,
+        "nearest_distance": prox.nearest_distance,
+        "hull_distance": prox.hull_distance,
+        "extrapolating": prox.extrapolating,
+        "driven_joints": list(driven_joints),
+        "morph_weights": {name: float(w) for name, w in zip(morph_names, pred_morphs, strict=True)},
+        "warnings": warnings,
+    }
+    return pose_data, report
+
+
+def _resolve_skinned_arrays(geometry: Geometry, skeleton: Skeleton) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
+    if "skin_joint" not in geometry.point or "skin_weight" not in geometry.point:
+        message = "propose_helpers requires skinned geometry with point['skin_joint'] and point['skin_weight']"
+        raise ValueError(message)
+    joints, weights = skin_kernel.skin_rows(
+        geometry.point["id"], geometry.point["skin_joint"], geometry.point["skin_weight"]
+    )
+    if "joints" in geometry.whole:
+        local_names = tuple(geometry.whole["joints"])
+        skin_kernel.validate_unique_palette(local_names)
+        joints = packing.remap_skin_joints(joints, weights, local_names, skeleton.names, "geometry")
+    else:
+        cleaned = skin_kernel.clean_unpaletted_joints(joints, weights, len(skeleton.names))
+        if cleaned is not None:
+            joints = cleaned
+    return joints, weights
+
+
+def _stack_helper_samples(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    samples: Mapping[str, Data],
+    weighted_joints: set[int],
+) -> tuple[tuple[str, ...], NDArray[np.float64], NDArray[np.float64]]:
+    mats_list = []
+    pos_list = []
+    inherit = set(range(len(skeleton.names))) - weighted_joints
+    for name, sample in samples.items():
+        if (
+            not isinstance(sample, Data)
+            or not isinstance(sample.value, Mapping)
+            or "names" not in sample.value
+            or not {"matrices", "id", "position"} <= sample.arrays.keys()
+        ):
+            message = f"sample {name!r} needs joint names, matrices, id and position from skin_sample"
+            raise ValueError(message)
+        ids, positions = sample.arrays["id"], sample.arrays["position"]
+        if positions.shape != (len(ids), _AXES) or not np.isfinite(positions).all():
+            message = f"sample {name!r} needs one finite position per point ID"
+            raise ValueError(message)
+        order = skin_kernel.order_by_id(geometry.point["id"], ids, packing.rows_by_id(ids))
+        mats_list.append(
+            skin_kernel.aligned_matrices(
+                skeleton.names,
+                skeleton.joint["parent"],
+                sample.value["names"],
+                sample.arrays["matrices"],
+                inherit=inherit,
+            )
+        )
+        pos_list.append(positions[order])
+    return tuple(samples), np.stack(mats_list, dtype=np.float64), np.stack(pos_list, dtype=np.float64)
+
+
+@register(id="propose_helpers")
+def propose_helpers(  # noqa: PLR0913
+    geometry: Geometry,
+    skeleton: Skeleton,
+    *,
+    max_helpers: int = 4,
+    min_error_m: float = 0.002,
+    symmetry_axis: Literal["x", "y", "z"] | None = "x",
+    region: str | None = None,
+    **samples: Data,
+) -> tuple[Skeleton, dict[str, Any]]:
+    """Propose and append helper joints where linear blend skinning residuals exceed `min_error_m`.
+
+    Evaluates current LBS vertex error across all `samples`, clusters error peaks above `min_error_m`
+    via farthest-point seeding (symmetrized across `symmetry_axis` when set, naming
+    `helper.<parent>.<k>.L`/`.R` or `helper.<parent>.<k>`), parents each helper under its cluster's
+    dominant existing skinned joint at the error-weighted centroid, and returns the extended
+    `Skeleton` ready for `skin.extend_joints` and `skin.fit_bone_transforms`.
+
+    >>> from kata.algorithms.rig import append_chains, propose_helpers
+    >>> from kata.algorithms.skin import bind_rigid, skin_sample
+    >>> from kata.core.value import Geometry
+    >>> s = append_chains(chains=[[("root", [0, 0, 0])]])
+    >>> g = bind_rigid(Geometry.polygons([[0, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 1, 2]), s, joint="root")
+    >>> moved = g.replace(point={"position": g.point["position"] + [0, 0, 0.05]})
+    >>> _, rep = propose_helpers(g, s, max_helpers=1, min_error_m=0.01, symmetry_axis=None, load=skin_sample(moved, s))
+    >>> [entry["name"] for entry in rep["added"]]
+    ['helper.root.0']
+    """
+    if isinstance(max_helpers, bool | np.bool_) or not isinstance(max_helpers, int | np.integer) or max_helpers < 1:
+        message = f"max_helpers must be an integer >= 1, got {max_helpers!r}"
+        raise ValueError(message)
+    threshold = _check_real_number(min_error_m, "min_error_m")
+    if threshold < 0.0:
+        message = f"min_error_m must be >= 0, got {min_error_m!r}"
+        raise ValueError(message)
+    if symmetry_axis is not None and symmetry_axis not in helper_kernel.SYMMETRY_AXES:
+        message = f"symmetry_axis must be 'x', 'y', 'z', or None; got {symmetry_axis!r}"
+        raise ValueError(message)
+    if not samples:
+        message = "propose_helpers needs at least one skin_sample Data"
+        raise ValueError(message)
+    skin_joint, skin_weight = _resolve_skinned_arrays(geometry, skeleton)
+    region_mask = None
+    if region is not None:
+        region_mask = selection.region_point_mask(geometry, region)
+        if not bool(region_mask.any()):
+            message = f"region {region!r} has no vertices"
+            raise ValueError(message)
+    weighted_joints = {int(j) for j in np.unique(skin_joint[skin_weight > 0.0])}
+    sample_names, frames_mats, frames_pos = _stack_helper_samples(geometry, skeleton, samples, weighted_joints)
+    edges = (
+        skin_kernel.polygon_edges(geometry.corner["point"], geometry.face["size"])
+        if "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
+        else (np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp))
+    )
+    cluster_inputs = helper_kernel.HelperClusterInputs(
+        rest_pos=np.asarray(geometry.point["position"], dtype=np.float64),
+        skin_joint=skin_joint,
+        skin_weight=skin_weight,
+        joint_names=skeleton.names,
+        sample_names=sample_names,
+        frames_mats=frames_mats,
+        frames_pos=frames_pos,
+        edges=edges,
+        region_mask=region_mask,
+    )
+    proposals, summary = helper_kernel.propose_helper_clusters(
+        cluster_inputs,
+        max_helpers=int(max_helpers),
+        min_error_m=threshold,
+        symmetry_axis=symmetry_axis,
+    )
+    extended = skeleton
+    added: list[dict[str, Any]] = []
+    for prop in proposals:
+        extended = _append_chains(extended, parent=prop.parent, chains=[[(prop.name, list(prop.pivot))]])
+        added.append(
+            {
+                "name": prop.name,
+                "parent": prop.parent,
+                "pivot": list(prop.pivot),
+                "peak_error_m": prop.peak_error_m,
+                "vertex_count": prop.vertex_count,
+            }
+        )
+    return extended, {"added": added, **summary}

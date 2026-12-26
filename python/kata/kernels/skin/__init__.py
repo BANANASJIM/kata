@@ -18,6 +18,7 @@ from kata.kernels.skin.fitting import (
 from kata.kernels.skin.samples import (
     CorrectiveInputs,
     SkinFitOptions,
+    aligned_matrices,
     apply_corrective_threshold,
     build_sample_arrays,
     collect_active_morphs,
@@ -37,6 +38,7 @@ from kata.kernels.skin.samples import (
 )
 from kata.kernels.skin.weights import (
     SmoothParams,
+    bind_rigid_rows,
     clean_unpaletted_joints,
     distance_to_segments,
     joint_index,
@@ -47,6 +49,7 @@ from kata.kernels.skin.weights import (
     pose_error_stats,
     select_point_ids,
     select_region_points,
+    skin_rows,
     smooth_skin_weights,
     strongest,
     validate_extend_skin,
@@ -65,8 +68,10 @@ __all__ = [
     "SkeletonArrays",
     "SkinFitOptions",
     "SmoothParams",
+    "aligned_matrices",
     "apply_corrective_threshold",
     "attach_skeleton_tables",
+    "bind_rigid_rows",
     "build_sample_arrays",
     "clean_unpaletted_joints",
     "collect_active_morphs",
@@ -94,6 +99,7 @@ __all__ = [
     "select_point_ids",
     "select_region_points",
     "skin_matrices",
+    "skin_rows",
     "slice_and_validate_submesh_skin",
     "smooth_skin_weights",
     "stack_frame_arrays",

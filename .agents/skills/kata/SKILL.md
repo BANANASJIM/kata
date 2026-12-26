@@ -304,11 +304,14 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | `append_chains` | step | Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt. |
 | `attach_joints` | step | Hang a branch skeleton's joints below `joint`, or union two disjoint-root skeletons when `joint is None`. |
 | `cluster_chains` | step | Give the strands that shall move chains of joints below `parent`: locks of hair, a pony tail, ribbons, a skirt. |
+| `eval_pose_driver` | step | Evaluate a fitted pose driver at arbitrary `turns` or `pose` and scalar `controls`. |
 | `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. |
+| `fit_pose_driver` | step | Fit a pose-space RBF driver over scattered training poses and optional scalar controls. |
 | `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |
 | `merge_drivers` | step | Merge a branch's rotation drivers into the drivers of the assembled skeleton after `attach_joints`. |
 | `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. |
 | `pose_skeleton` | step | Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample. |
+| `propose_helpers` | step | Propose and append helper joints where linear blend skinning residuals exceed `min_error_m`. |
 | `prune_joints` | step | Keep named joints in hierarchy order while preserving model-space frames. |
 | `rename_joints` | step | Rename joints without changing the rows. |
 | `retarget` | step | Merge weights onto the nearest mapped ancestor and replace the skin palette. |
@@ -384,6 +387,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 | --- | --- | --- |
 | `bind_chains` | step | Bind strands to the chains of joints that move them: hair, ribbons, a skirt, a tail. |
 | `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. |
+| `bind_rigid` | step | Bind all points (or those in `region`) rigidly with weight 1.0 to a single named `joint`. |
 | `closest_points` | query | Find the nearest surface points and stable face IDs, optionally filtering by normal and distance. |
 | `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. |
 | `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. |

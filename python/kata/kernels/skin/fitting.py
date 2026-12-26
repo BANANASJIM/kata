@@ -308,6 +308,18 @@ def _seed_zero_weight_bones(
     return out_j, out_w, seeded_names
 
 
+def lbs_vertex_errors(
+    rest_pos: NDArray[np.float64],
+    skin: tuple[NDArray[np.uint16], NDArray[np.float32]],
+    matrices: NDArray[np.float64],
+    positions: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    joints, weights = skin
+    blended = np.einsum("vw,vwab->vab", weights, matrices[joints])
+    pred = np.einsum("vab,vb->va", blended[:, :3, :3], rest_pos) + blended[:, :3, 3]
+    return np.asarray(np.linalg.norm(pred - positions, axis=1), dtype=np.float64)
+
+
 def _lbs_metrics(
     rest_pos: NDArray[np.float64],
     skin: tuple[NDArray[np.uint16], NDArray[np.float32]],
@@ -315,16 +327,12 @@ def _lbs_metrics(
     frames_mats: NDArray[np.float64],
     sample_names: Sequence[str],
 ) -> tuple[float, dict[str, float], dict[str, float]]:
-    skin_joint, skin_weight = skin
-    w = skin_weight.astype(np.float64)
     per_rmse: dict[str, float] = {}
     per_max: dict[str, float] = {}
     sq_sum = 0.0
     total = 0
     for k, name in enumerate(sample_names):
-        blended = np.einsum("vw,vwab->vab", w, frames_mats[k][skin_joint])
-        pred = np.einsum("vab,vb->va", blended[:, :3, :3], rest_pos) + blended[:, :3, 3]
-        err = np.linalg.norm(pred - frames_pos[k], axis=1)
+        err = lbs_vertex_errors(rest_pos, skin, frames_mats[k], frames_pos[k])
         sq = float(np.sum(err**2))
         sq_sum += sq
         total += len(err)
