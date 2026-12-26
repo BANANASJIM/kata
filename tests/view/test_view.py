@@ -13,6 +13,7 @@ import pytest
 
 import kata
 from kata.algorithms import mesh, shading, source, surface
+from kata.view.plane import PicturePlane
 from tests.core import toy
 
 pytestmark = pytest.mark.gpu
@@ -75,6 +76,27 @@ def _box(center: tuple[float, float, float] = (0.0, 0.0, 0.0), half: float = 0.4
         [0, 1, 5, 4],
     ]
     return kata.Geometry.polygons(positions, quads, 4)
+
+
+@pytest.mark.parametrize(("level", "distance", "step"), [(0, 3.4, 30), (2, 1.6, 90)])
+def test_silhouette_poles_on_a_cube_and_quad_sphere(level: int, distance: float, step: int) -> None:
+    cube = _box(half=0.5)
+    mesh = surface.subd_evaluate(cube, level=level)[0] if level else cube
+    corners = mesh.point["position"][:8]
+    size = (320, 320)
+    for azimuth in range(step // 2, 360, step):
+        camera = kata.orbit_camera([0, 0, 0], azimuth_deg=azimuth, elevation_deg=25, distance_m=distance)
+        picture = kata.render({"mesh": mesh}, camera, look={"shader": "clay", "poles": True}, size=size)
+        plane = PicturePlane(picture.camera.value, size)
+        pixels, _ = plane.pixels(corners)
+        # At these angles only the opposite cube corner is hidden. The rounded cube shows the four nearest corners.
+        matches = np.count_nonzero(corners * plane.eye > 0, axis=1)
+        expected = matches >= (2 if level else 1)
+        blue = (picture.images["color"].pixels[..., :3] == [0, 163, 255]).all(axis=-1)
+        row, column = np.nonzero(blue)
+        offsets = np.column_stack((column, row)) + 0.5 - pixels[:, None, :]
+        marked = (np.linalg.norm(offsets, axis=-1) < 4).any(axis=1)
+        np.testing.assert_array_equal(marked, expected, err_msg=f"azimuth {azimuth}")
 
 
 def test_materials_and_textures_from_values_and_look() -> None:

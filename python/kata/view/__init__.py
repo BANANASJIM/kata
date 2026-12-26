@@ -16,6 +16,7 @@ from kata.core import events, packing
 from kata.core.value import Data, Geometry, Image, only_values
 from kata.kernels import native
 from kata.kernels.mesh import locate
+from kata.kernels.symmetry import validate_finite_float
 from kata.view import named, overlay
 from kata.view.colorize import (
     COLORMAPS,
@@ -46,6 +47,8 @@ _NATIVE_LOOK_KEYS = (
     "hide",
     "cull",
     "shader",
+    "uv_set",
+    "checker_tiles",
     "normals",
     "lighting",
     "outline",
@@ -61,6 +64,8 @@ _LOOK_KEYS = (
     *_NATIVE_LOOK_KEYS,
     "cage",
     "names",
+    "wireframe",
+    "poles",
     "grid",
     "attribute",
     "group_by",
@@ -389,7 +394,19 @@ def _curve_mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dic
     return mesh
 
 
-def _mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str, Any]:
+def _checker_column(slot: str, geometry: Geometry, look: Mapping[str, Any]) -> str | None:
+    name = look.get("uv_set")
+    if name is None or name not in geometry.corner or _is_slot_excluded(slot, look):
+        return None
+    column = geometry.corner[name]
+    if column.shape != (len(geometry.corner["point"]), _PAIR) or column.dtype.kind not in "fiu":
+        message = f"look['uv_set'] {name!r} needs two coordinates per corner in {slot!r}"
+        raise ValueError(message)
+    return name if name != "uv" else None
+
+
+def _mesh(slot: str, geometry: Geometry, parsed: _ParsedLook) -> dict[str, Any]:
+    assign = parsed.assign
     if is_faceless_curves(geometry):
         return _curve_mesh(slot, geometry, assign)
 
@@ -397,6 +414,9 @@ def _mesh(slot: str, geometry: Geometry, assign: Mapping[str, str]) -> dict[str,
     mesh: dict[str, Any] = {key: packed[key] for key in _MESH_FIELDS if key in packed}
     attributes = packing.vertex_floats(packed)
     attributes.pop("rest", None)
+    if uv_set := _checker_column(slot, geometry, parsed.look_dict):
+        attributes[uv_set] = packing.column(packed, "corner", uv_set)["values"]
+        mesh["corner_attributes"] = {uv_set}
     if attributes:
         mesh["attributes"] = attributes
     if slot in assign:
@@ -447,6 +467,8 @@ class _ParsedLook:
     value_range: tuple[float, float] | None
     cage: list[str]
     names: list[str]
+    wireframe: bool
+    poles: bool
     grid: bool
     morphs: dict[str, float]
     backdrop: _BackdropSpec | None
@@ -695,6 +717,23 @@ def _resolve_backdrop_size(
     return parsed_size, []
 
 
+def _validate_checker(look_dict: dict[str, Any]) -> None:
+    if "uv_set" in look_dict:
+        _require_attribute_name(look_dict["uv_set"], "look['uv_set'] must name a corner UV column")
+    if "checker_tiles" in look_dict:
+        look_dict["checker_tiles"] = validate_finite_float(
+            look_dict["checker_tiles"], "look['checker_tiles']", positive=True
+        )
+
+
+def _toggle(look: dict[str, Any], key: str) -> bool:
+    flag = look.pop(key, False)
+    if not isinstance(flag, bool):
+        message = f"look[{key!r}] must be True or False, got {flag!r}"
+        raise TypeError(message)
+    return flag
+
+
 def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     if look is None:
         look_dict: dict[str, Any] = {}
@@ -720,10 +759,7 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     explicit_images = look_dict.pop("images", None) or {}
     assign: dict[str, str] = dict(look_dict.pop("assign", None) or {})
     cage, names = (_parts_to_mark(look_dict, key) for key in ("cage", "names"))
-    grid = look_dict.pop("grid", False)
-    if not isinstance(grid, bool):
-        message = f"look['grid'] must be True or False, got {grid!r}"
-        raise TypeError(message)
+    _validate_checker(look_dict)
     backdrop_array = look_arrays.pop(_BACKDROP_ARRAY_KEY, None)
     backdrop = _parse_backdrop(look_dict.pop("backdrop", None))
     morphs = _validate_morphs(look_dict.pop("morphs", None))
@@ -755,7 +791,9 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
         value_range,
         cage,
         names,
-        grid,
+        _toggle(look_dict, "wireframe"),
+        _toggle(look_dict, "poles"),
+        _toggle(look_dict, "grid"),
         morphs,
         backdrop,
         backdrop_array,
@@ -837,6 +875,8 @@ def _build_picture(
         "cage": parsed.cage,
         "names": parsed.names,
         "grid": parsed.grid,
+        "wireframe": parsed.wireframe,
+        "poles": parsed.poles,
         "backdrop": backdrop_meta,
         "morphs": parsed.morphs,
     }
@@ -899,13 +939,13 @@ def _unknown_morphs(names: Iterable[str], geometries: Mapping[str, Geometry]) ->
 
 def _pack_scene_meshes(
     geometries: Mapping[str, Geometry],
-    assign: Mapping[str, str],
+    parsed: _ParsedLook,
 ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     meshes: dict[str, dict[str, Any]] = {}
     skipped_empty: list[str] = []
     for slot, geometry in geometries.items():
         if _is_renderable(geometry):
-            meshes[slot] = _mesh(slot, geometry, assign)
+            meshes[slot] = _mesh(slot, geometry, parsed)
         else:
             skipped_empty.append(slot)
     return meshes, skipped_empty
@@ -971,13 +1011,16 @@ def render(
     direction vector, or camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding
     any of `only`, `hide`, `cull`, `cage`, `names`, `grid`, `backdrop`, `morphs`, `shader`, `normals`, `attribute`,
     `group_by`, `colormap`, `range`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`,
-    `background`, `backend`, `materials`, `images` and `assign`.
+    `background`, `backend`, `materials`, `images`, `assign`, `wireframe`, `poles`, `uv_set` and `checker_tiles`.
 
     `morphs` draws a shape other than the rest shape: `{"mouth.aa": 1.0, "eye.blink": 0.5}` moves every part that has a
     morph of that name, by that weight, and leaves the others. A name that no part has is in the report's `warnings`.
 
     To see where something is and name it in the next call:
 
+    - `wireframe: True` draws visible polygon edges without triangulation diagonals or point labels.
+      `poles: True` marks interior points by edge count, blue for three, orange for five and pink for six or more.
+      Both follow `only` and `hide` and work with any shader.
     - `cage` names a part that is a subdivision cage. It is drawn as the lines its edges make on the smooth surface,
       with its stable ID at each point, as other calls take it: `topology.trace_loop(cage, [117, 118])` gives the whole
       row through the points marked 117 and 118. A point made by a step has an ID too long to show and is marked by its
@@ -985,8 +1028,8 @@ def render(
       Give the surface as another part, plain or coloured by an `attribute`; with none drawn, the cage brings its own.
       Only what no part covers is drawn: over a reference that lies further out, a cage does not show. The picture
       says how many points are hidden, and by what, and how many numbers had no room: zoom in for those.
-    - `names` names parts and writes on their named pieces, the `region/*`, what they are called: `{"names": "hair"}`
-      shows which lock is which. `only` and `hide` take pieces as well: `{"only": ["hair/back:lock.*", "head"]}`.
+    - `names` labels the `region/*` pieces of the given parts, largest visible area first, skipping pieces under
+      24 visible pixels. Use `{"names": "mesh"}` with `only` or `hide` to focus on pieces such as `"mesh:panel.*"`.
       A slot pattern matches the whole path or a prefix ending before `.` or `/`. Only `*` is a wildcard in
       slot patterns. A region pattern selects only parts with a matching region. One name needs no list.
     - `grid: True` draws a grid in millimetres, right and up from the world origin, and says which world axes these
@@ -1012,6 +1055,10 @@ def render(
     unit length, perpendicular and right-handed (`right x up = forward`). A light, a shadow layer and a
     material's `kata_toon.reference_frame` refer to a frame by its name; `"camera"` is always there, with forward
     toward the viewer, and stands in for a name `frames` lacks, as `report.defaults` then tells.
+    With `{"shader": "uv_checker"}`, each UV unit spans `checker_tiles` squares (a positive finite number, default
+    16). The long orange arm points along +U and the short green arm along +V. Set `uv_set` to a corner column name
+    (default `"uv"`). Parts without that column appear gray.
+
     Built-in `look["shader"]` names: `"hybrid"` (default), `"clay"`, `"flat"`, `"toon"`, `"zebra"` (reflection-stripe
     continuity diagnostic), `"matcap"` (procedural view-space glossy studio MatCap for surface continuity and normal
     inspection), `"polygroup"` (studio-lit matte pastel clay per discrete group: defaults to `group_by="part"`, or set
@@ -1025,7 +1072,7 @@ def render(
     hybrid variants `"cel"`, `"pbr"`, `"mtoon"`, and `"debug.<channel>"` (`color`, `shadow`, `specular`, `matcap`,
     `rim`, `diffuse`, `outline`, `cast`, `subsurface`, `fuzz`, `ramp`, `coat`, `emitted`, `anisotropy`). Built-in
     `look["lighting"]` presets: `"studio"` (default) and `"character"`.
-    `look["normals"]` says what is shaded. `"shape"`, the default of `"clay"`, `"matcap"`, `"zebra"` and
+    `look["normals"]` says what is shaded. `"shape"`, the default of `"clay"`, `"matcap"`, `"zebra"`, `"uv_checker"` and
     `"polygroup"`, works normals out from the points and keeps the hard edges the mesh has, so the picture shows the
     form that is there. A part whose faces are all wound against its own normals is lit from inside, and the
     report's `warnings` name it, as they do a closed part whose faces all turn inward. Faces reversed in only some of a
@@ -1054,7 +1101,7 @@ def render(
     cage_slots = [slot for slot in named.slots_of("cage", parsed.cage, given) if slot in geometries]
     named_slots = named.slots_of("names", parsed.names, given)
     cages, geometries = _split_cages(geometries, cage_slots, look_dict)
-    meshes, skipped_empty = _pack_scene_meshes(geometries, parsed.assign)
+    meshes, skipped_empty = _pack_scene_meshes(geometries, parsed)
     warned_empty = [slot for slot in skipped_empty if not _is_slot_excluded(slot, look_dict)]
     extra_warnings = [
         *(f"skipped empty geometry slot {slot!r} (no faces or edges)" for slot in warned_empty),
@@ -1077,13 +1124,15 @@ def render(
         render_size,
         warned_empty,
     )
-    if cages or named_slots or parsed.grid or scale or backdrop is not None:
+    if cages or named_slots or parsed.grid or parsed.wireframe or parsed.poles or scale or backdrop is not None:
         extra_defaults += overlay.mark(
             drawn,
             geometries,
             overlay.Marks(
                 cages,
                 grid=parsed.grid,
+                wireframe=parsed.wireframe,
+                poles=parsed.poles,
                 scale=scale,
                 drawn=_DRAWN_WITHOUT[parsed.look_dict.get("cull")],
                 names={slot: given[slot] for slot in named_slots},

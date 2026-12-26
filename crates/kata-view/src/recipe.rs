@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CullFace, ShadingChoice};
+use crate::{CullFace, Error, Program, ShadingChoice};
 
 pub const MAX_SHADOW_LAYERS: usize = 4;
 
@@ -40,6 +40,10 @@ pub struct Recipe {
     /// None is `options.shading.program`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<ShadingChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uv_set: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checker_tiles: Option<f32>,
     /// None is what the shading program asks for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub normals: Option<Normals>,
@@ -52,6 +56,37 @@ pub struct Recipe {
     pub shadows: Shadows,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub present: Option<Present>,
+}
+
+impl Recipe {
+    pub(crate) fn program(&self, options: &Options) -> Result<(Program, Option<&str>), Error> {
+        let mut program = self
+            .shading
+            .as_ref()
+            .map_or_else(|| Program::builtin(&options.shading.program), Program::choose)?;
+        if program.manifest.name != "uv_checker" || matches!(self.shading, Some(ShadingChoice::Given(_))) {
+            if self.uv_set.is_some() || self.checker_tiles.is_some() {
+                return Err(Error::Geometry("uv_set and checker_tiles require uv_checker".into()));
+            }
+            return Ok((program, None));
+        }
+        let set = self.uv_set.as_deref().unwrap_or("uv");
+        if set.trim().is_empty() || set == "point" {
+            return Err(Error::Geometry("uv_set must name a corner UV column".into()));
+        }
+        if let Some(tiles) = self.checker_tiles {
+            if !tiles.is_finite() || tiles <= 0. {
+                return Err(Error::Geometry("checker_tiles must be finite and positive".into()));
+            }
+            program
+                .manifest
+                .params
+                .get_mut("tiles")
+                .expect("checker parameter")
+                .default = tiles.into();
+        }
+        Ok((program, Some(set)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -234,9 +269,9 @@ struct Bundle {
 
 impl Options {
     /// Bundled renderer defaults from `assets/recipe.json`.
-    pub fn bundled() -> Result<Self, crate::Error> {
+    pub fn bundled() -> Result<Self, Error> {
         serde_json::from_str::<Bundle>(DEFAULT_OPTIONS)
             .map(|bundle| bundle.options)
-            .map_err(|error| crate::Error::Manifest(format!("bundled recipe: {error}")))
+            .map_err(|error| Error::Manifest(format!("bundled recipe: {error}")))
     }
 }

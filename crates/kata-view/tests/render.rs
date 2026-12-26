@@ -403,6 +403,96 @@ fn rect(x0: f32, x1: f32, z: f32) -> Mesh {
 }
 
 #[test]
+fn uv_checker_counts_tiles_and_keeps_both_axes_oriented() {
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [128, 128];
+    let mut panel = rect(0.0, 2.0, 0.0);
+    let mut scaled = kata_model::Attribute::floats(2, vec![0., 1., 2., 1., 0., 0., 2., 0.]);
+    scaled.level = kata_model::Level::Corner;
+    panel.attributes.insert("uv2".into(), scaled);
+    let checker = |mesh: &Mesh, tiles, set: &str| {
+        let recipe = Recipe {
+            shading: Some(kata_view::ShadingChoice::Named("uv_checker".into())),
+            checker_tiles: Some(tiles),
+            uv_set: Some(set.into()),
+            ..Recipe::default()
+        };
+        render(&scene(&[("panel", mesh.clone())]), &recipe, &options).expect("checker")
+    };
+    let transitions = |picture: Output| {
+        picture.color[60 * 128..61 * 128]
+            .windows(2)
+            .filter(|pair| (pair[0][0] > 128) != (pair[1][0] > 128))
+            .count()
+    };
+    assert_eq!(transitions(checker(&panel, 2., "uv")), 1);
+    assert_eq!(transitions(checker(&panel, 4., "uv")), 3);
+    assert_eq!(transitions(checker(&panel, 2., "uv2")), 3);
+
+    let direct = checker(&panel, 1., "uv");
+    let orange = |out: &Output, x: usize, y: usize| {
+        let [r, g, b, _] = out.color[y * 128 + x];
+        r > 220 && g < 160 && b < 90
+    };
+    let green = |out: &Output, x: usize| {
+        let [r, g, b, _] = out.color[60 * 128 + x];
+        r < 80 && g > 200 && b > 140
+    };
+    assert!(green(&direct, 28));
+    assert!(!green(&direct, 99));
+    assert!(orange(&direct, 36, 46));
+    assert!(!orange(&direct, 36, 81));
+    panel.uvs = Some(vec![[1., 1.], [0., 1.], [1., 0.], [0., 0.]].into());
+    assert!(green(&checker(&panel, 1., "uv"), 99));
+    panel.uvs = Some(vec![[0., 0.], [1., 0.], [0., 1.], [1., 1.]].into());
+    assert!(orange(&checker(&panel, 1., "uv"), 36, 81));
+
+    let absent = checker(&panel, 1., "uv1");
+    assert_eq!(absent.id, direct.id);
+    assert_eq!(absent.color, checker(&quad(0.), 1., "uv").color);
+    assert!(
+        absent.color[64 * 128..65 * 128]
+            .iter()
+            .all(|&[r, g, b, _]| r == g && g == b)
+    );
+}
+
+#[test]
+fn uv_checker_rejects_invalid_coordinates_and_scales() {
+    let options = Options::bundled().expect("options");
+    let mut panel = quad(0.);
+    let mut scalar = kata_model::Attribute::floats(1, vec![0.; 4]);
+    scalar.level = kata_model::Level::Corner;
+    panel.attributes.insert("scalar".into(), scalar);
+    let fixture = scene(&[("panel", panel)]);
+    let mut recipe = Recipe {
+        shading: Some(kata_view::ShadingChoice::Named("uv_checker".into())),
+        ..Recipe::default()
+    };
+    for tiles in [0., -1., f32::NAN, f32::INFINITY] {
+        recipe.checker_tiles = Some(tiles);
+        assert!(
+            render(&fixture, &recipe, &options)
+                .expect_err("invalid checker setting")
+                .to_string()
+                .contains("checker_tiles")
+        );
+    }
+    recipe.checker_tiles = None;
+    for name in ["", " ", "point", "scalar"] {
+        recipe.uv_set = Some(name.into());
+        assert!(
+            render(&fixture, &recipe, &options)
+                .expect_err("invalid checker setting")
+                .to_string()
+                .contains("uv_set")
+        );
+    }
+    assert!(serde_json::from_value::<Recipe>(json!({"checker_tiles": true})).is_err());
+    assert!(serde_json::from_value::<Recipe>(json!({"uv_set": 0})).is_err());
+}
+
+#[test]
 fn generic_stencil_overlay_blends_only_behind_occluder() {
     let mut front_mesh = rect(0.0, 1.0, 0.2);
     front_mesh.material = Some("material/front".into());

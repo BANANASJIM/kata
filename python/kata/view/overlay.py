@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import textwrap
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
@@ -12,12 +13,13 @@ import numpy as np
 from kata.core import packing
 from kata.kernels import native
 from kata.kernels.camera import CameraPlane, resize_image, same_bundle_homography, warp_image
+from kata.view import wire
 from kata.view.colorize import is_faceless_curves
 from kata.view.named import names_at
 from kata.view.plane import PicturePlane, first_hits
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -29,6 +31,8 @@ _TEXT_PX = 12
 _GLYPH_PX = 0.6 * _TEXT_PX
 _LINE_PX = 1.35 * _TEXT_PX
 _MARGIN_PX = 4
+_MIN_NAME_PIXELS = 24
+_ANCHOR_QUANTILES = (0.15, 0.85)
 _NUMBER_OFFSET_PX = 3
 # How far behind the surface under its pixel a mark may lie and still be on it, in pixels, facing and at a slant.
 _ON_SURFACE_PX = 1.5
@@ -185,6 +189,8 @@ class Marks:
     grid: bool
     scale: Scale | None
     drawn: Literal["front", "back"] | None
+    wireframe: bool = False
+    poles: bool = False
     names: Mapping[str, Geometry] = field(default_factory=dict)
     """Parts whose named pieces are told, as they were before some of these were left out."""
     backdrop: Backdrop | None = None
@@ -384,6 +390,10 @@ def _composite_backdrop(
         drawn[name] = out
 
 
+def _printable(text: str) -> str:
+    return text.encode("ascii", "backslashreplace").decode()
+
+
 class _Layer:
     """SVG marks of one image. Text keeps clear of the text that is there."""
 
@@ -398,7 +408,7 @@ class _Layer:
 
     def text(self, style: str, x: float, y: float, text: str, *, needs_room: bool = False) -> bool:
         """Write from this left end of its baseline. With `needs_room`, only where it covers and cuts nothing."""
-        text = text.encode("ascii", "backslashreplace").decode()  # what the font has
+        text = _printable(text)
         end = x + len(text) * _GLYPH_PX
         box = (slice(max(int(y) - _TEXT_PX, 0), int(y) + 2), slice(max(int(x), 0), int(end) + 1))
         if needs_room and (y < _TEXT_PX or end > self.width or self.taken[box].any()):
@@ -489,23 +499,63 @@ def _draw_cage(
     return ", ".join(said)
 
 
+def _anchors(at: NDArray[np.float64]) -> Iterator[tuple[float, float]]:
+    """Snap the centroid and four off-centre targets to actual pixels, even on bent or split regions."""
+    centre = at.mean(axis=0)
+
+    def nearest(target: NDArray[np.float64]) -> tuple[float, float]:
+        delta = at - target
+        x, y = at[np.vecdot(delta, delta).argmin()]
+        return x, y
+
+    yield nearest(centre)
+    for axis in np.argsort(-np.ptp(at, axis=0)):
+        for value in np.quantile(at[:, axis], _ANCHOR_QUANTILES):
+            target = centre.copy()
+            target[axis] = value
+            yield nearest(target)
+
+
+def _place_name(marks: _Layer, style: str, name: str, at: NDArray[np.float64]) -> bool:
+    width = len(_printable(name)) * _GLYPH_PX
+    for x, y in _anchors(at):
+        left = max(0, min(x - width / 2, marks.width - width))
+        if y + _TEXT_PX / 3 + 2 <= marks.height and marks.text(style, left, y + _TEXT_PX / 3, name, needs_room=True):
+            return True
+    return False
+
+
 def _draw_names(
-    marks: _Layer, part: tuple[Geometry, Geometry], index: int, drawn: Mapping[str, Any], style: str
-) -> str:
-    """Write on each named piece of a part what it is called, the largest first, and say how many had no room."""
-    row, column = np.nonzero(drawn["id"][..., 0] == index)
-    names, on, every = names_at(part[0], drawn["id"][row, column, 1].astype(np.intp), part[1])
-    seen = np.bincount(on[on >= 0], minlength=len(names))
-    written = 0
-    for piece in np.argsort(-seen, kind="stable")[: np.count_nonzero(seen)].tolist():
-        at = np.stack((column, row), axis=1)[on == piece].astype(np.float64)
-        # The middle of a bent piece may lie beside it.
-        x, y = at[np.linalg.norm(at - at.mean(axis=0), axis=1).argmin()]
-        left = x - len(names[piece]) * _GLYPH_PX / 2
-        written += marks.text(style, max(left, 0), y + _TEXT_PX / 3, names[piece], needs_room=True)
-    shown = np.count_nonzero(seen)
-    said = f"{written} of {every} names here"
-    return said if written == shown else f"{said}, {shown - written} without room, zoom in or leave some out with only"
+    marks: _Layer, requested: Marks, shown: Mapping[str, Geometry], drawn: Mapping[str, Any]
+) -> list[tuple[str, str]]:
+    """Prioritize visible area across all parts, independent of the slot order."""
+    labels: list[tuple[str, str, NDArray[np.float64]]] = []
+    counts: dict[str, tuple[str, int, int]] = {}
+    for index, (slot, whole) in enumerate(requested.names.items(), start=len(requested.cages)):
+        if slot not in drawn["parts"]:
+            continue
+        style = f"cage{index % len(_CAGE_COLORS)}"
+        row, column = np.nonzero(drawn["id"][..., 0] == drawn["parts"].index(slot))
+        names, on, every = names_at(shown[slot], drawn["id"][row, column, 1].astype(np.intp), whole)
+        seen = np.bincount(on[on >= 0], minlength=len(names))
+        eligible = np.flatnonzero(seen >= _MIN_NAME_PIXELS)
+        counts[slot] = style, every, len(eligible)
+        order = np.argsort(on, kind="stable")
+        ends = np.cumsum(seen) + np.count_nonzero(on < 0)
+        for piece in eligible:
+            rows = order[ends[piece] - seen[piece] : ends[piece]]
+            labels.append((slot, names[piece], np.column_stack((column[rows], row[rows])) + 0.5))
+
+    written: Counter[str] = Counter()
+    for slot, name, at in sorted(labels, key=lambda item: -len(item[2])):
+        written[slot] += _place_name(marks, counts[slot][0], name, at)
+    captions = []
+    for slot, (style, every, eligible_count) in counts.items():
+        said = f"{slot}: {written[slot]} of {every} names here"
+        if missing := eligible_count - written[slot]:
+            said += f", {missing} without room, zoom in or leave some out with only"
+        captions.append((style, said))
+    return captions
 
 
 def _draw_scale(marks: _Layer, y: float, scale: Scale) -> str:
@@ -532,7 +582,7 @@ def _encode_png(
         strip.text(style, _MARGIN_PX, y, caption)
     paper = np.full((strip.height, width, 4), 255, dtype=np.uint8)
     drawn["png"] = native.encode_image(np.concatenate([image, _over(paper, strip.raster())]), "png")
-    return words + [caption for _, caption in captions]
+    return words
 
 
 def mark(drawn: dict[str, Any], shown: Mapping[str, Geometry], marks: Marks) -> list[str]:
@@ -542,6 +592,10 @@ def mark(drawn: dict[str, Any], shown: Mapping[str, Geometry], marks: Marks) -> 
         _composite_backdrop(drawn, shown, marks.backdrop, (width, height))
     plane = PicturePlane(drawn["camera"], (width, height))
     scene = drawn | {"shown": [shown[slot] for slot in drawn["parts"]], "sides": marks.drawn}
+    if marks.wireframe or marks.poles:
+        mesh = wire.raster(plane, scene["shown"], drawn["id"], wireframe=marks.wireframe, poles=marks.poles)
+        for name in {"color", "present"} & drawn.keys():
+            drawn[name] = _over(drawn[name], mesh)
     picture = _Layer(width, height)
     captions = [("caption", _draw_grid(picture, plane))] if marks.grid else []
     for index, (slot, part) in enumerate(marks.cages.items()):
@@ -551,13 +605,12 @@ def mark(drawn: dict[str, Any], shown: Mapping[str, Geometry], marks: Marks) -> 
         kinds = [f"numbers are point IDs of {slot}"] if known.any() else []
         kinds += [] if known.all() else [f'#n is the point {slot}.point["id"][n]']
         captions += [(style, "; ".join(kinds)), (style, said)]
-    for index, (slot, whole) in enumerate(marks.names.items(), start=len(marks.cages)):
-        if slot in drawn["parts"]:
-            style = f"cage{index % len(_CAGE_COLORS)}"
-            said = _draw_names(picture, (shown[slot], whole), drawn["parts"].index(slot), drawn, style)
-            captions.append((style, f"{slot}: {said}"))
+    names = _draw_names(picture, marks, shown, drawn)
     if picture.marks:
         over = picture.raster()
         for name in {"color", "present"} & drawn.keys():
             drawn[name] = _over(drawn[name], over)
-    return _encode_png(drawn, captions, marks.scale, width)
+    columns = max(1, int((width - 2 * _MARGIN_PX) / _GLYPH_PX))
+    lines = [(style, line) for style, text in names for line in textwrap.wrap(_printable(text), columns)]
+    scale = _encode_png(drawn, captions + lines, marks.scale, width)
+    return scale + [text for _, text in captions + names]

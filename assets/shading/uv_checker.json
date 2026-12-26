@@ -1,0 +1,15 @@
+{
+  "abi": "kata.shading/1",
+  "name": "uv_checker",
+  "source": "uv_checker.wgsl",
+  "normals": "shape",
+  "params": {
+    "tiles": {"type": "f32", "default": 16.0},
+    "dark": {"type": "vec3", "default": [0.035, 0.105, 0.19]},
+    "light": {"type": "vec3", "default": [0.54, 0.78, 0.86]},
+    "missing": {"type": "vec3", "default": [0.35, 0.35, 0.35]},
+    "u_color": {"type": "vec3", "default": [1.0, 0.24, 0.03]},
+    "v_color": {"type": "vec3", "default": [0.02, 0.8, 0.47]}
+  },
+  "passes": [{"id": "surface", "entry": "shade"}]
+}

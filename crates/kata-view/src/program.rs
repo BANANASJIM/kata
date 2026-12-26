@@ -23,7 +23,7 @@ pub const PASS_OPACITY: &str = "kata_pass_opacity";
 const HOST: &str = include_str!("host.wgsl");
 const GEOMETRY_PASS: &str = include_str!("geometry.wgsl");
 const COLOR_PASS: &str = include_str!("color.wgsl");
-const BUILTINS: [(&str, &str); 8] = [
+const BUILTINS: [(&str, &str); 9] = [
     (
         include_str!("../../../assets/shading/attribute.json"),
         include_str!("../../../assets/shading/attribute.wgsl"),
@@ -47,6 +47,10 @@ const BUILTINS: [(&str, &str); 8] = [
     (
         include_str!("../../../assets/shading/toon.json"),
         include_str!("../../../assets/shading/toon.wgsl"),
+    ),
+    (
+        include_str!("../../../assets/shading/uv_checker.json"),
+        include_str!("../../../assets/shading/uv_checker.wgsl"),
     ),
     (
         include_str!("../../../assets/shading/zebra.json"),
