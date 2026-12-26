@@ -171,7 +171,7 @@ class Surface:
         ray, first = np.unique(hits["ray"][order], return_index=True)
         rows = order[first]
         places = Anchors(np.zeros((len(xy), 3), dtype=int), np.zeros((len(xy), 3)))
-        places.points[ray] = triangles[hits["triangle"][rows]]
+        places.points[ray] = triangles[hits["triangle_row"][rows]]
         places.weights[ray] = hits["barycentric"][rows]
         return places, np.isin(np.arange(len(xy)), ray, invert=True)
 

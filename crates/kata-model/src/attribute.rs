@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -121,6 +121,14 @@ pub enum Carry {
     Weights,
     /// The value most of the parent elements hold (the heaviest on a tie).
     Majority,
+    /// A surviving point keeps its exact row by ID. Split copies must agree. A new point starts at zero.
+    KeepId,
+    /// Connectivity supplied by the topology operation.
+    Topology,
+    /// Whole-value metadata retained through an edit.
+    Keep,
+    /// Metadata belonging to the destination slot.
+    Slot,
     /// Both halves of a split edge keep its value; new edges start at zero.
     EdgeSplit,
     /// The op that changes topology generates it, as for IDs.
@@ -235,6 +243,18 @@ impl Attribute {
             && self.edges.is_none()
     }
 
+    /// One source row per point ID. Every split copy must represent the same value.
+    pub fn keep_id_rows(&self, name: &str, ids: &[u64]) -> Result<HashMap<u64, usize>, String> {
+        let mut rows = HashMap::with_capacity(ids.len());
+        for (row, &id) in ids.iter().enumerate() {
+            let first = *rows.entry(id).or_insert(row);
+            if row != first && !self.values.same_rows(self.width, first, row) {
+                return Err(format!("attributes.{name}: split copies of point ID {id} must agree"));
+            }
+        }
+        Ok(rows)
+    }
+
     pub fn validate(&self, name: &str, mesh: &Mesh) -> Result<(), String> {
         let rows = self.rows();
         if self.width == 0 || !self.values.len().is_multiple_of(self.width) {
@@ -274,11 +294,18 @@ impl Attribute {
                 return Err(format!("{name} requires one finite float in [{min}, {max}] per point"));
             }
         }
+        if self.carry == Carry::KeepId {
+            if self.level != Level::Point {
+                return Err(format!("attributes.{name}: keep_id requires a point column"));
+            }
+            if let Some(ids) = &mesh.point_ids {
+                self.keep_id_rows(name, ids)?;
+            }
+        }
         let float_only = matches!(self.carry, Carry::Linear | Carry::LinearInIsland | Carry::Weights);
         if float_only && matches!(self.values, Values::I32(_)) {
             return Err(format!(
-                "attributes.{name} holds i32 with carry {:?}; integers carry as majority, edge_split, derive or \
-                 recompute",
+                "attributes.{name} holds i32 with carry {:?}; this rule requires floats",
                 self.carry
             ));
         }

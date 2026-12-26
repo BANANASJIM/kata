@@ -46,6 +46,25 @@ fn bind_decodes_per_point_amounts_and_rejects_invalid_nested_values() -> Result<
 }
 
 #[test]
+fn captured_anchor_distinguishes_polygon_id_from_fan_row() -> Result<(), String> {
+    let input = tile(0.5, 0.25);
+    let support = Mesh {
+        positions: [[0.; 3], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [2., 0., 0.]].into(),
+        indices: [[1, 4, 2], [0, 1, 2], [0, 2, 3]].into(),
+        polygon_sizes: Some([3, 4].into()),
+        point_ids: Some([11, 12, 13, 14, 15].into()),
+        face_ids: Some([7, u64::MAX].into()),
+        ..Mesh::default()
+    };
+    let target =
+        target!({"id":"a","support":"base","point_ids":[10],"support_ids":[[11,13,14]],"bary":[[0.2,0.2,0.6]]});
+    let saved = Connections::capture(&input, &rows(&input), vec![target], |_| Ok(&support))?;
+    let anchor = &saved.groups[0].points[0].1.anchor;
+    assert_eq!((anchor.face_id, anchor.triangle_row), (u64::MAX, 2));
+    Ok(())
+}
+
+#[test]
 fn a_weight_passes_on_that_share_of_the_support_motion() -> Result<(), String> {
     let input = tile(0.5, 0.25);
     let rest = tile(1., 0.);
@@ -1526,7 +1545,7 @@ fn components_merges_faceless_curve_edges_through_twins() {
         "point".into(),
         Attribute {
             level: Level::Edge,
-            carry: Carry::Derive,
+            carry: Carry::Topology,
             width: 1,
             values: Values::I32(vec![1, 1].into()),
             edges: Some(vec![[10, 20], [20, 30]].into()),
@@ -1636,15 +1655,17 @@ fn a_captured_triangle_is_found_again_from_whatever_corner_its_face_begins() {
             ..first.clone()
         };
         let mut sliding = Reference {
-            face: 0,
+            triangle_row: 0,
             bary: [0.2, 0.3, 0.5],
             foot: [0.; 3],
             normal: [0.; 3],
             offset: [0.; 3],
             base: [0.; 3],
         };
-        sliding.stand(&now, &Places::new(&now).find([10, 20, 30]), [0, 1, 2]);
-        assert_eq!(sliding.face, face);
+        sliding
+            .stand(&now, &Places::new(&now).find([10, 20, 30]), [0, 1, 2])
+            .expect("support retained");
+        assert_eq!(sliding.triangle_row, face);
         let corners = now.indices[face as usize].map(|v| Vec3::from(now.positions[v as usize]).as_dvec3());
         let foot: DVec3 = corners.iter().zip(sliding.bary).map(|(&p, w)| p * w).sum();
         assert!(foot.abs_diff_eq(DVec3::new(0.3, 0.5, 0.), 1e-9), "{foot}");

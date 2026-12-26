@@ -7,12 +7,16 @@ import re
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import pytest
+
 import kata
 from kata import _kata
 from kata.algorithms import expression, face
 from kata.core import material_schema, packing, standard
 from kata.io.export import common as export_common
 from kata.kernels import native
+from kata.kernels.native import conversion
 from tests.algorithms.face_fixtures import face_mask
 from tests.algorithms.test_face import EYES
 
@@ -147,6 +151,36 @@ def test_nested_toon_schema_matches_hybrid_inputs() -> None:
 MODEL_STANDARD_RS = REPO_ROOT / "crates" / "kata-model" / "src" / "standard.rs"
 CARRY_RS = REPO_ROOT / "crates" / "kata-kernel" / "src" / "field" / "carry.rs"
 BAKE_RS = REPO_ROOT / "crates" / "kata-kernel" / "src" / "bake.rs"
+
+
+def test_every_transfer_round_trips_through_native_attributes() -> None:
+    schema = _load(ATTRIBUTES_JSON)["geometry"]
+    assert schema == standard.GEOMETRY
+    g = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    mesh = packing.from_geometry(g)
+    for element, columns in schema.items():
+        level = "part" if element == "whole" else element
+        rows = 3 if level in {"point", "corner"} else 1
+        for key, spec in columns.items():
+            name = key.replace("*", "probe")
+            rule = spec["transfer"]
+            assert standard.attribute(standard.GEOMETRY[element], name)["transfer"] == rule
+            attribute: dict[str, Any] = {"level": level, "values": np.zeros(rows, dtype=np.float32)}
+            if element == "edge":
+                attribute["edges"] = [[0, 1]]
+            probe = {**mesh, "attributes": {name: attribute}}
+            # Ask Rust for the default first, then exercise both directions of the Python adapter.
+            assert _kata.Part(**probe).attribute_specs[name]["carry"] == rule, (element, name)
+            attribute["carry"] = rule
+            round_trip = conversion._mesh(conversion._part(probe))  # noqa: SLF001
+            assert round_trip["attributes"][name]["carry"] == rule, (element, name)
+
+
+def test_unknown_native_transfer_identifies_the_column() -> None:
+    with pytest.raises(ValueError, match=r"custom.*Point.*carry.*unmapped"):
+        _kata.Part(
+            [[0, 0, 0]], np.empty((0, 3), np.uint32), attributes={"custom": {"values": [0.0], "carry": "unmapped"}}
+        )
 
 
 def test_single_canonical_attribute_standard_ssot() -> None:

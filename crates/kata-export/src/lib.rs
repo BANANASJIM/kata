@@ -901,7 +901,7 @@ mod tests {
                 values: kata_model::Values::I32(vec![0, 1].into()),
                 width: 2,
                 level: kata_model::Level::Edge,
-                carry: kata_model::Carry::Derive,
+                carry: kata_model::Carry::Topology,
                 edges: Some(vec![[0, 1]].into()),
             },
         );

@@ -37,7 +37,7 @@ impl Sharpness {
         let lookup: BTreeMap<_, _> = keys.iter().copied().zip(columns.iter().copied()).collect();
         for (key, level, carry) in [
             (EDGE_KEY, Level::Edge, Carry::EdgeSplit),
-            (CORNER_KEY, Level::Point, Carry::Majority),
+            (CORNER_KEY, Level::Point, Carry::KeepId),
         ] {
             // A column that only another level has is an error below.
             let Some(attr) = mesh.column(level, key).or_else(|| mesh.attributes.get(key)) else {
@@ -200,7 +200,7 @@ pub fn set_crease(mesh: &Mesh, edges: &[[usize; 2]], points: &[usize], value: f3
                 &mut out.attributes,
                 CORNER_KEY,
                 Attribute {
-                    carry: Carry::Majority,
+                    carry: Carry::KeepId,
                     ..Attribute::floats(1, cage.column.iter().map(|&i| values[i]).collect::<Vec<_>>())
                 },
             );

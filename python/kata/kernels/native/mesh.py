@@ -101,7 +101,7 @@ def ray_hits(  # noqa: PLR0913
     subset: ArrayLike | None = None,
     all_hits: bool = False,
 ) -> dict[str, NDArray[Any]]:
-    """Intersections of rays with triangles (or a selected subset of face indices)."""
+    """Ray hits with triangle_row in the full triangle table, including for a subset."""
     return _kata.kernel_ray_hits(positions, triangles, origins, directions, subset=subset, all_hits=all_hits)
 
 

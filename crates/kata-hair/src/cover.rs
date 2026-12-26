@@ -81,7 +81,7 @@ impl<'a> Cover<'a> {
                 continue;
             }
             let Some(hit) = self.near(spot, true)? else { continue };
-            let (lock, height) = (self.locks[hit.face as usize], f64::from(hit.distance));
+            let (lock, height) = (self.locks[hit.triangle_row as usize], f64::from(hit.distance));
             if height > SHOWS_M[usize::from(edge)] {
                 let start = Outside {
                     lock,

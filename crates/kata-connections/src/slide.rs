@@ -15,7 +15,7 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reference {
-    pub face: u32,
+    pub triangle_row: u32,
     pub bary: [f64; 3],
     pub foot: [f64; 3],
     pub normal: [f64; 3],
@@ -31,27 +31,28 @@ impl Reference {
 
     /// Stands the reference on the support as it is now: on its face, or where that was cut, on the face around its
     /// three points, now at `rows`, that is nearest to its foot.
-    pub(super) fn stand(&mut self, support: &Mesh, found: &Found, rows: [u32; 3]) {
+    pub(super) fn stand(&mut self, support: &Mesh, found: &Found, rows: [u32; 3]) -> Option<()> {
         if let Found::Face(face, turn) = *found {
-            self.face = face;
+            self.triangle_row = face;
             self.bary.rotate_left(turn);
-            return;
+            return Some(());
         }
         let at = |face: [u32; 3]| face.map(|row| Vec3::from(support.positions[row as usize]));
         let foot: DVec3 = at(rows).iter().zip(self.bary).map(|(p, w)| p.as_dvec3() * w).sum();
         let foot = foot.as_vec3();
-        let nearest = (0..)
+        let ids = support.point_keys();
+        let captured = rows.map(|row| ids[row as usize]);
+        let (_, face, weights) = (0..)
             .zip(support.indices.iter())
-            .filter(|(_, face)| face.iter().any(|row| rows.contains(row)))
+            .filter(|(_, face)| face.iter().any(|&row| captured.contains(&ids[row as usize])))
             .map(|(face, &corners)| {
                 let weights = triangle_weights(at(corners), foot);
                 let place: Vec3 = at(corners).iter().zip(weights).map(|(&p, w)| p * w).sum();
                 (place.distance_squared(foot), face, weights)
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, face, weights)) = nearest {
-            (self.face, self.bary) = (face, weights.map(f64::from));
-        }
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        (self.triangle_row, self.bary) = (face, weights.map(f64::from));
+        Some(())
     }
 
     pub(super) fn gap(&self) -> f64 {
@@ -66,7 +67,8 @@ pub struct Landing {
     pub placed: DVec3,
     pub foot: DVec3,
     pub normal: DVec3,
-    pub face: u32,
+    pub triangle_row: u32,
+    pub face_id: u64,
     pub fold: Option<(u32, u32)>,
     pub beyond: bool,
     pub rival: Option<(u32, f32)>,
@@ -74,6 +76,7 @@ pub struct Landing {
 
 struct Surface<'a> {
     mesh: &'a Mesh,
+    face_ids: Vec<u64>,
     traced: Result<kata_geodesic::Surface, String>,
     /// Faces whose winding was turned to orient the support consistently for the geodesic solver.
     flipped: Vec<bool>,
@@ -111,6 +114,7 @@ impl<'a> Surface<'a> {
         let flipped = orient(&mut triangles);
         Self {
             welded,
+            face_ids: mesh.triangle_face_ids(),
             around,
             traced: flipped
                 .clone()
@@ -246,17 +250,17 @@ impl<'a> Surface<'a> {
     /// The foot walks from the reference by the free motion since, less the support's own motion.
     fn land(&self, r: &Reference, free: DVec3) -> Result<Landing, String> {
         self.traced.as_ref().map_err(Clone::clone)?;
-        let start = self.point(r.face, r.bary);
-        let start_normal = self.normal(r.face);
+        let start = self.point(r.triangle_row, r.bary);
+        let start_normal = self.normal(r.triangle_row);
         let wanted = (free - DVec3::from(r.base)) - (start - DVec3::from(r.foot));
         let step = wanted - start_normal * wanted.dot(start_normal);
         // No free motion along the surface keeps the foot exactly where it is.
-        let tiny = 1e-9 * self.size(r.face).max(1.);
+        let tiny = 1e-9 * self.size(r.triangle_row).max(1.);
         let walk = if step.length() > tiny {
-            self.walk(r.face, r.bary, step, tiny)?
+            self.walk(r.triangle_row, r.bary, step, tiny)?
         } else {
             Walk {
-                face: r.face,
+                face: r.triangle_row,
                 foot: start,
                 fold: None,
                 beyond: false,
@@ -279,7 +283,7 @@ impl<'a> Surface<'a> {
 
     // Settles a point at `now` from a landing it already has.
     fn settle_from(&self, r: &Reference, now: DVec3, mut landing: Landing) -> Result<Landing, String> {
-        let tiny = 1e-9 * self.size(r.face).max(1.);
+        let tiny = 1e-9 * self.size(r.triangle_row).max(1.);
         for _ in 0..SETTLE_ROUNDS {
             let step = Self::lateral(r, &landing, now);
             if step.length() <= tiny {
@@ -287,15 +291,20 @@ impl<'a> Surface<'a> {
             }
             let walk = if landing.beyond {
                 let foot = landing.foot + step;
-                let w = self.weights(landing.face, foot);
+                let w = self.weights(landing.triangle_row, foot);
                 Walk {
-                    face: landing.face,
+                    face: landing.triangle_row,
                     foot,
                     fold: None,
                     beyond: !w.iter().all(|&x| x >= -1e-9),
                 }
             } else {
-                self.walk(landing.face, self.weights(landing.face, landing.foot), step, tiny)?
+                self.walk(
+                    landing.triangle_row,
+                    self.weights(landing.triangle_row, landing.foot),
+                    step,
+                    tiny,
+                )?
             };
             let fold = landing.fold.or(walk.fold);
             landing = self.landing(r, now, walk);
@@ -324,7 +333,7 @@ impl<'a> Surface<'a> {
         let closest = |f: u32| closest_on_triangle(q, self.corners(f));
         // Stay in the landing face while it has the nearest point; move only across the edge or
         // corner that nearest point lies on, to a face facing the same way that is nearer.
-        let mut face = landing.face;
+        let mut face = landing.triangle_row;
         let mut found = closest(face);
         let mut seen = std::collections::HashSet::from([face]);
         while found.1 != Feature::Face {
@@ -338,7 +347,7 @@ impl<'a> Surface<'a> {
                 .iter()
                 .copied()
                 .filter(|&g| g != face && also.is_none_or(|b| self.welded[g as usize].contains(&b)))
-                .filter(|&g| !seen.contains(&g) && self.normal_like(g, r.face).dot(side) > 0.)
+                .filter(|&g| !seen.contains(&g) && self.normal_like(g, r.triangle_row).dot(side) > 0.)
                 .map(|g| (g, closest(g)))
                 .filter(|(_, c)| c.1 == Feature::Face || c.0.distance(q) < found.0.distance(q) - tiny)
                 .min_by(|a, b| a.1.0.distance(q).total_cmp(&b.1.0.distance(q)));
@@ -348,7 +357,7 @@ impl<'a> Surface<'a> {
         }
         let (foot, mut feature) = found;
         let corners = self.welded[face as usize];
-        let n_face = self.normal_like(face, r.face);
+        let n_face = self.normal_like(face, r.triangle_row);
         // Straight over an edge or corner of the face: on the surface, measured along its normal.
         if feature != Feature::Face && (q - n_face * (q - foot).dot(n_face) - foot).length() <= tiny {
             feature = Feature::Face;
@@ -405,14 +414,15 @@ impl<'a> Surface<'a> {
     }
 
     fn landing(&self, r: &Reference, free: DVec3, walk: Walk) -> Landing {
-        let normal = self.normal_like(walk.face, r.face);
+        let normal = self.normal_like(walk.face, r.triangle_row);
         let turn = DQuat::from_rotation_arc(DVec3::from(r.normal), normal);
         Landing {
             target: walk.foot + turn * DVec3::from(r.offset),
             placed: r.placed(free),
             foot: walk.foot,
             normal,
-            face: walk.face,
+            triangle_row: walk.face,
+            face_id: self.face_ids[walk.face as usize],
             fold: walk.fold,
             beyond: walk.beyond,
             rival: self.rival(walk.face, free),
@@ -552,7 +562,7 @@ pub fn capture_reference(sample: &Sample, point: DVec3, base: DVec3) -> Referenc
     let bary = sample.anchor.barycentric.map(f64::from);
     let foot = a * bary[0] + b * bary[1] + c * bary[2];
     Reference {
-        face: sample.anchor.face,
+        triangle_row: sample.anchor.triangle_row,
         bary,
         foot: foot.to_array(),
         normal: (b - a).cross(c - a).normalize_or_zero().to_array(),

@@ -1,6 +1,6 @@
 //! Wang et al. 2008 O(h^4) double-reflection Bishop RMF and smooth spline curvature-adaptive resampling.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use glam::DVec3;
 use kata_model::Mesh;
@@ -1342,11 +1342,8 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
     let mut point_carry = PointCarryBuilder::from_graph(&graph);
     let mut edge_carry = EdgeCarryBuilder::from_graph(&graph);
     let mut out_point_ids: Option<Vec<u64>> = graph.point_ids.as_ref().map(|_| Vec::new());
-    let mut next_fresh_id: u64 = graph
-        .point_ids
-        .as_ref()
-        .and_then(|ids| ids.iter().copied().max())
-        .map_or(0, |m| m + 1);
+    let reserved: HashSet<_> = graph.point_ids.iter().flatten().copied().collect();
+    let mut fresh_ids = (0..=u64::MAX).filter(|id| !reserved.contains(id));
 
     for seg in &segments {
         for &old_v in &[seg.vertices[0], seg.vertices[seg.vertices.len() - 1]] {
@@ -1424,8 +1421,7 @@ pub fn curve_resample(mesh: &Mesh, spec: &ResampleSpec) -> Result<(Mesh, Resampl
             out_normal.push(final_n);
             point_carry.push_weighted(&graph, &sampled.point_samples[k]);
             if let Some(dst_ids) = &mut out_point_ids {
-                dst_ids.push(next_fresh_id);
-                next_fresh_id += 1;
+                dst_ids.push(fresh_ids.next().expect("mesh rows fit u32"));
             }
             normal_written.push(true);
             seg_new_verts.push(idx);

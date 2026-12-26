@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import islice
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
@@ -188,7 +188,7 @@ def _shared(a: Arrays, b: Arrays, name: str) -> bool:
     return isinstance(a, _Columns) and isinstance(b, _Columns) and a.slots[name] is b.slots[name]
 
 
-def _freeze_mapping(item: Mapping[Any, Any], path: str) -> Mapping[str, Any]:
+def _freeze_mapping(item: Mapping[Any, Any], path: str, *, finite: bool = True) -> Mapping[str, Any]:
     if not isinstance(item, Mapping):
         message = f"{path}: expected a mapping with str keys, got {type(item).__name__}"
         raise TypeError(message)
@@ -197,29 +197,53 @@ def _freeze_mapping(item: Mapping[Any, Any], path: str) -> Mapping[str, Any]:
         if not isinstance(key, str):
             message = f"{path}[{_short_repr(key, _REPR_ITEM_LIMIT)}]: plain data keys must be str"
             raise TypeError(message)
-        frozen[key] = _freeze_plain(val, path=f"{path}.{key}")
+        frozen[key] = _freeze_plain(val, path=f"{path}.{key}", finite=finite)
     return MappingProxyType(frozen)
 
 
-def _freeze_plain(item: Any, *, path: str = "$") -> Any:
+def _freeze_plain(item: Any, *, path: str = "$", finite: bool = True) -> Any:
     if isinstance(item, np.generic):
         item = plain_scalar(item, path=path)
     if item is None or isinstance(item, (bool, int, str)):
         return item
     if isinstance(item, float):
-        if not math.isfinite(item):
+        if finite and not math.isfinite(item):
             message = f"{path}: plain data requires finite numbers, got {item}"
             raise ValueError(message)
         return item
     if isinstance(item, Mapping):
-        return _freeze_mapping(item, path)
+        return _freeze_mapping(item, path, finite=finite)
     if isinstance(item, (list, tuple)):
-        return tuple(_freeze_plain(val, path=f"{path}[{i}]") for i, val in enumerate(item))
+        return tuple(_freeze_plain(val, path=f"{path}[{i}]", finite=finite) for i, val in enumerate(item))
     if isinstance(item, np.ndarray):
         message = f"{path}: NumPy arrays are not allowed in plain data; store them in Data.arrays or use .tolist()"
     else:
         message = f"{path}: {type(item).__name__} is not allowed in plain data"
     raise TypeError(message)
+
+
+def report_warnings(report: Any) -> tuple[str, ...]:
+    if report is None:
+        return ()
+    if not isinstance(report, Mapping):
+        message = "report must be a mapping or None"
+        raise TypeError(message)
+    raw = report.get("warnings")
+    if raw is None:
+        return ()
+    if (
+        not isinstance(raw, Sequence)
+        or isinstance(raw, (str, bytes, bytearray))
+        or not all(isinstance(item, str) for item in raw)
+    ):
+        message = "report.warnings must be a sequence of strings"
+        raise TypeError(message)
+    return tuple(raw)
+
+
+def freeze_report(report: Any) -> Any:
+    # Non-finite diagnostics are readable in memory. Saving or freezing a step requires finite JSON.
+    return _freeze_plain(report, path="report", finite=False)
 
 
 def _thaw_plain(item: Any) -> Any:
@@ -600,11 +624,11 @@ class Geometry:
             **{name: getattr(self, name) for name in (*standard.ELEMENTS, "whole") if name not in changes},
         )
 
-    def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
+    def _pack(self) -> tuple[dict[str, Any], Mapping[str, _Slot]]:
         arrays = {
             f"{element}/{name}": array
             for element in standard.ELEMENTS
-            for name, array in getattr(self, element).items()
+            for name, array in getattr(self, element).slots.items()
         }
         return {"whole": _thaw_plain(self.whole)}, arrays
 
@@ -648,8 +672,8 @@ class Skeleton:
             parts.append(f"joint={cols_preview}")
         return f"Skeleton({', '.join(parts)})"
 
-    def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
-        return {"names": list(self.names)}, dict(self.joint)
+    def _pack(self) -> tuple[dict[str, Any], Mapping[str, _Slot]]:
+        return {"names": list(self.names)}, cast("_Columns", self.joint).slots
 
     @classmethod
     def _unpack(cls, meta: Mapping[str, Any], arrays: Arrays) -> Skeleton:
@@ -676,8 +700,8 @@ class Image:
         colorspace = _short_repr(self.colorspace, _REPR_ITEM_LIMIT)
         return f"Image({dims} {self._pixels.dtype}, colorspace={colorspace})"
 
-    def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
-        return {"colorspace": self.colorspace}, {"pixels": self.pixels}
+    def _pack(self) -> tuple[dict[str, Any], Mapping[str, _Slot]]:
+        return {"colorspace": self.colorspace}, {"pixels": self._pixels}
 
     @classmethod
     def _unpack(cls, meta: Mapping[str, Any], arrays: Arrays) -> Image:
@@ -707,8 +731,8 @@ class Data:
         """Return a mutable plain-Python copy of `self.value` (dicts and lists) safe for JSON and export APIs."""
         return _thaw_plain(self.value)
 
-    def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
-        return {"value": _thaw_plain(self.value)}, dict(self.arrays)
+    def _pack(self) -> tuple[dict[str, Any], Mapping[str, _Slot]]:
+        return {"value": _thaw_plain(self.value)}, cast("_Columns", self.arrays).slots
 
     @classmethod
     def _unpack(cls, meta: Mapping[str, Any], arrays: Arrays) -> Data:
@@ -724,10 +748,16 @@ KINDS: dict[str, type[Geometry | Skeleton | Image | Data]] = {
 }
 
 
+def packed_slots(value: Value) -> tuple[dict[str, Any], Mapping[str, _Slot]]:
+    """The same column names as pack, without creating mutable NumPy descriptors."""
+    meta, slots = value._pack()  # noqa: SLF001
+    return {"kind": next(kind for kind, cls in KINDS.items() if cls is type(value)), **meta}, slots
+
+
 def pack(value: Value) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
     """A value as plain data and named arrays; `unpack` reverses it."""
-    meta, arrays = value._pack()  # noqa: SLF001
-    return {"kind": next(kind for kind, cls in KINDS.items() if cls is type(value)), **meta}, arrays
+    meta, slots = packed_slots(value)
+    return meta, {name: slot.view() for name, slot in slots.items()}
 
 
 def unpack(meta: Mapping[str, Any], arrays: Arrays) -> Value:
@@ -786,12 +816,12 @@ def file_digest(path: Path) -> str:
 
 def digest(value: Value) -> str:
     """The content check of a value: SHA-256 over its plain data and arrays."""
-    meta, arrays = pack(value)
+    meta, slots = packed_slots(value)
     sha = hashlib.sha256(json.dumps(meta, sort_keys=True, allow_nan=False).encode())
-    for name in sorted(arrays):
-        array = arrays[name]
-        sha.update(f"{name}:{array.dtype.str}:{array.shape}".encode())
-        sha.update(np.ascontiguousarray(array).tobytes())
+    for name in sorted(slots):
+        slot = slots[name]
+        sha.update(f"{name}:{slot.dtype.str}:{slot.shape}".encode())
+        sha.update(slot.data)
     return sha.hexdigest()
 
 
@@ -799,24 +829,23 @@ def digests(values: Mapping[str, Value], report: Any = None) -> str:
     """The content check of named values and a report; ValueError when a value would read back from a file changed."""
     named = {}
     for name, item in values.items():
-        meta, _ = pack(item)
+        meta, _ = packed_slots(item)
         if json.loads(json.dumps(meta, allow_nan=False)) != meta:
             message = f"{name!r} holds plain data that JSON does not give back as it was"
             raise ValueError(message)
         named[name] = digest(item)
-    told = json.loads(json.dumps(report, allow_nan=False))
+    told = json.loads(json.dumps(_thaw_plain(report), allow_nan=False))
     return hashlib.sha256(json.dumps([named, told], sort_keys=True).encode()).hexdigest()
 
 
 def nbytes(item: Value) -> int:
     """Total byte footprint of NumPy arrays held by `item`."""
     if isinstance(item, Geometry):
-        return sum(int(arr.nbytes) for element in standard.ELEMENTS for arr in getattr(item, element).values())
-    if isinstance(item, Skeleton):
-        return sum(int(arr.nbytes) for arr in item.joint.values())
+        return sum(len(slot.data) for element in standard.ELEMENTS for slot in getattr(item, element).slots.values())
     if isinstance(item, Image):
-        return int(item.pixels.nbytes)
-    return sum(int(arr.nbytes) for arr in item.arrays.values())
+        return len(item._pixels.data)  # noqa: SLF001
+    columns = item.joint if isinstance(item, Skeleton) else item.arrays
+    return sum(len(slot.data) for slot in cast("_Columns", columns).slots.values())
 
 
 def pack_named(values: Mapping[str, Value]) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
@@ -844,23 +873,55 @@ def unpack_named(metas: Mapping[str, Any], columns: Arrays) -> dict[str, Value]:
 
 def save(file: Path | IO[bytes], values: Mapping[str, Value], extra: Any = None) -> None:
     """Write named values, and plain data beside them, as one compressed NumPy archive."""
+    report_warnings(extra)
     metas, columns = pack_named(values)
-    header = {"format": _ARCHIVE_FORMAT, "values": metas, "extra": extra}
+    header = {
+        "format": _ARCHIVE_FORMAT,
+        "values": metas,
+        "extra": _thaw_plain(extra),
+        "columns": sorted(columns),
+        "digest": digests(values, extra),
+    }
     columns["|"] = np.array(json.dumps(header, allow_nan=False))
     np.savez_compressed(file, allow_pickle=False, **columns)
 
 
-def _header(archive: Any) -> tuple[dict[str, Any], Any]:
+def _check_description(name: str, meta: Any) -> None:
+    match meta:
+        case (
+            {"kind": "geometry", "whole": dict()}
+            | {"kind": "data", "value": _}
+            | {"kind": "image", "colorspace": str()}
+        ):
+            return
+        case {"kind": "skeleton", "names": list(names)} if all(isinstance(item, str) for item in names):
+            return
+    message = f"invalid value archive description for {name!r}"
+    raise ValueError(message)
+
+
+def _header(archive: Any) -> tuple[dict[str, Any], Any, str | None]:
     header = json.loads(str(archive["|"]))
     if not isinstance(header, dict) or header.get("format") != _ARCHIVE_FORMAT:
         message = f"unsupported value archive. Rebuild it with this version of Kata ({_ARCHIVE_FORMAT})"
         raise ValueError(message)
-    match header:
-        case {"values": dict(metas), "extra": extra} if all(isinstance(meta, dict) for meta in metas.values()):
-            return metas, extra
-        case _:
-            message = "archive header requires a mapping of names to value descriptions and an extra field"
+    metas = header.get("values")
+    if not isinstance(metas, dict) or "extra" not in header:
+        message = "archive header requires a mapping of names to value descriptions and an extra field"
+        raise ValueError(message)
+    for name, meta in metas.items():
+        _check_description(name, meta)
+    try:
+        report_warnings(header["extra"])
+    except TypeError as err:
+        message = f"invalid archive extra: {err}"
+        raise ValueError(message) from err
+    if "columns" in header or "digest" in header:
+        columns = sorted(key for key in archive.files if key != "|")
+        if header.get("columns") != columns or not isinstance(header.get("digest"), str):
+            message = "incomplete value archive. Rebuild it from its source"
             raise ValueError(message)
+    return metas, header["extra"], header.get("digest")
 
 
 def metadata(file: Path) -> dict[str, Any]:
@@ -871,9 +932,17 @@ def metadata(file: Path) -> dict[str, Any]:
 
 def load(file: Path) -> tuple[dict[str, Value], Any]:
     with file.open("rb") as stream, np.lib.npyio.NpzFile(stream) as archive:
-        metas, extra = _header(archive)
+        metas, extra, expected = _header(archive)
         columns = {key: archive[key] for key in archive.files if key != "|"}
-    return unpack_named(metas, columns), extra
+    try:
+        values = unpack_named(metas, columns)
+    except (KeyError, TypeError, ValueError, IndexError, OverflowError) as err:
+        message = f"invalid value archive columns: {err}"
+        raise ValueError(message) from err
+    if expected is not None and digests(values, extra) != expected:
+        message = "value archive content digest mismatch"
+        raise ValueError(message)
+    return values, extra
 
 
 def _point_rows(held: Value | None, wanted: NDArray[np.uint64]) -> NDArray[np.intp]:

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -173,23 +172,12 @@ class Entry:
 
     outputs: Mapping[str, Value]
     report: Any = None
+    warnings: tuple[str, ...] = field(init=False)
 
     def __post_init__(self) -> None:
-        _ = self.warnings
-
-    @property
-    def warnings(self) -> tuple[str, ...]:
-        raw = self.report.get("warnings") if isinstance(self.report, Mapping) else None
-        if raw is None:
-            return ()
-        if (
-            not isinstance(raw, Sequence)
-            or isinstance(raw, (str, bytes, bytearray))
-            or not all(isinstance(item, str) for item in raw)
-        ):
-            message = "report.warnings must be a sequence of strings"
-            raise TypeError(message)
-        return tuple(raw)
+        object.__setattr__(self, "outputs", MappingProxyType(dict(self.outputs)))
+        object.__setattr__(self, "report", value.freeze_report(self.report))
+        object.__setattr__(self, "warnings", value.report_warnings(self.report))
 
 
 def entry_bytes(entry: Entry) -> int:
@@ -200,8 +188,7 @@ def entry_bytes(entry: Entry) -> int:
 def pack_kept(entry: Entry) -> value.Data:
     """Pack a frozen step's `Entry(outputs, report)` into a standard `Data` value."""
     outputs_meta, packed_arrays = value.pack_named(entry.outputs)
-    report = json.loads(json.dumps(entry.report, allow_nan=False))
-    payload = {"format": KEPT_FORMAT, "outputs": outputs_meta, "report": report}
+    payload = {"format": KEPT_FORMAT, "outputs": outputs_meta, "report": entry.report}
     return value.Data(payload, packed_arrays)
 
 
@@ -228,8 +215,19 @@ def unpack_kept(data: value.Data) -> Entry:
     return Entry(value.unpack_named(kept_outputs(plain), data.arrays), plain.get("report"))
 
 
+def cache_limit(name: str, limit: int | None) -> int | None:
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0):
+        message = f"{name} must be a positive integer or None"
+        raise ValueError(message)
+    return limit
+
+
 class LruCache(MutableMapping[str, Entry]):
-    """Bounded least-recently-used in-memory entry cache with byte and entry limits."""
+    """Least-recently-used step results. A limit of None disables that limit.
+
+    Charge each result for its array storage, at least one byte. Results larger than the
+    budget go straight to the caller without displacing smaller cached entries.
+    """
 
     def __init__(
         self,
@@ -238,8 +236,8 @@ class LruCache(MutableMapping[str, Entry]):
         max_bytes: int | None = DEFAULT_CACHE_MAX_BYTES,
         max_entries: int | None = None,
     ) -> None:
-        self._max_bytes = max_bytes
-        self._max_entries = max_entries
+        self._max_bytes = cache_limit("max_bytes", max_bytes)
+        self._max_entries = cache_limit("max_entries", max_entries)
         self._entries: OrderedDict[str, tuple[Entry, int]] = OrderedDict()
         self._total_bytes = 0
         if items is not None:
@@ -259,9 +257,8 @@ class LruCache(MutableMapping[str, Entry]):
         return self._total_bytes
 
     def _evict(self) -> None:
-        while len(self._entries) > 1 and (
-            (self._max_bytes is not None and self._total_bytes > self._max_bytes)
-            or (self._max_entries is not None and len(self._entries) > self._max_entries)
+        while (self._max_bytes is not None and self._total_bytes > self._max_bytes) or (
+            self._max_entries is not None and len(self._entries) > self._max_entries
         ):
             _, (_, evicted_size) = self._entries.popitem(last=False)
             self._total_bytes -= evicted_size
@@ -277,10 +274,10 @@ class LruCache(MutableMapping[str, Entry]):
     def __setitem__(self, key: str, item: Entry) -> None:
         size = entry_bytes(item)
         if key in self._entries:
-            _, old_size = self._entries[key]
-            self._total_bytes -= old_size
+            del self[key]
+        if self._max_bytes is not None and size > self._max_bytes:
+            return
         self._entries[key] = (item, size)
-        self._entries.move_to_end(key)
         self._total_bytes += size
         self._evict()
 
@@ -321,6 +318,9 @@ class Store:
     `freeze` records; `cache` holds what Kata computed, by fingerprint. Only the cache may be dropped: it never changes
     a result. `warnings` remembers what each computed result warned of after its entry left the cache. `computed`
     tracks fingerprints executed in this store rather than reused from a pre-existing cache.
+
+    Pass `cache=LruCache(max_bytes=budget)` to bound resident result arrays. Large parameters and frozen
+    values live outside this budget.
     """
 
     arrays: Mapping[str, NDArray[Any]] = field(default_factory=dict)

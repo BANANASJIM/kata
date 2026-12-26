@@ -7,7 +7,104 @@ import numpy as np
 import pytest
 
 from kata.algorithms import connect, mesh, surface, topology
+from kata.core import packing
 from kata.core.value import Geometry
+
+
+@pytest.mark.parametrize("kind", ["stick", "slide"])
+def test_binding_and_ray_hits_distinguish_polygon_ids_from_triangle_rows(kind: str) -> None:
+    high = 2**63 + 101
+    support = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0]],
+        [1, 4, 2, 0, 1, 2, 3],
+        [3, 4],
+        point_ids=[11, 12, 13, 14, 15],
+        face_ids=[2**64 - 1, high],
+    ).replace(
+        face={"region/quad": [False, True]}, corner={"uv": [[0, 0], [1, 0], [1, 1], [0, 0], [1, 0], [1, 1], [0, 1]]}
+    )
+    driven = Geometry.polygons([[0.2, 0.8, 0.1], [0.8, 0.2, 0.1], [1.2, 0.2, 0.1]], [0, 1, 2], point_ids=[21, 22, 23])
+    points = driven.point["position"]
+    directions = [[0, 0, -1]] * len(points)
+    hits = mesh.ray_hits(support, points, directions)
+    assert "triangle" not in hits
+    assert "face" not in hits
+    assert hits["face_id"].dtype == np.uint64
+    assert hits["triangle_row"].dtype == np.uint32
+    assert hits["face_id"].tolist() == [high, high, 2**64 - 1]
+    assert hits["triangle_row"].tolist() == [2, 1, 0]
+    subset = mesh.ray_hits(support, points, directions, region="quad", all_hits=True)
+    assert subset["triangle_row"].tolist() == [2, 1]
+    assert mesh.locate(support, subset["face_id"])[0]["faces"] == [high]
+
+    links = [{"id": "on", "support": "base", "point_ids": [21, 22, 23], "kind": kind}]
+    binding = connect.bind(driven, base=support, connections=links)
+    for i, (_, sample) in enumerate(binding.value["connections"][0]["points"]):
+        anchor = sample["anchor"]
+        assert "face" not in anchor
+        assert anchor["face_id"] == int(hits["face_id"][i])
+        assert anchor["triangle_row"] == int(hits["triangle_row"][i])
+        np.testing.assert_allclose(anchor["barycentric"], hits["barycentric"][i], atol=1e-6)
+        if kind == "slide":
+            assert "face" not in sample["landed"]
+            assert sample["landed"]["triangle_row"] == anchor["triangle_row"]
+
+    reordered = support.replace(
+        face={name: values[::-1] for name, values in support.face.items()},
+        corner={name: np.roll(values, -3, axis=0) for name, values in support.corner.items()},
+    )
+    moved, report = connect.follow(driven, binding, base=reordered)
+    np.testing.assert_allclose(moved.point["position"], points, atol=1e-6)
+    if kind == "slide":
+        landing = report["attachment"]["slide_landings"]["21"]
+        assert "face" not in landing
+        assert landing["support"] == "base"
+        assert landing["triangle_row"] == 1
+        assert landing["face_id"] == high
+        assert mesh.locate(reordered, [landing["face_id"]])[0]["faces"] == [high]
+
+
+@pytest.mark.parametrize("kind", ["stick", "pivot", "slide"])
+def test_follow_resolves_all_stable_keys_before_indexing_empty_support(kind: str) -> None:
+    support = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[2**64 - 1, 101, 102])
+    links = [{"id": "on", "support": "base", "kind": kind, "point_ids": [2**64 - 1, 101, 102]}]
+    binding = connect.bind(support, base=support, connections=links)
+    empty = Geometry.polygons(np.empty((0, 3)), [])
+    with pytest.raises(ValueError, match=r"3 points.*no longer in base"):
+        connect.follow(support, binding, base=empty)
+
+
+def test_slide_finds_incident_triangle_on_either_split_row() -> None:
+    top = 2**64 - 1
+    xyz = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0], [2, 0, 0], [0, 2, 0]]
+    ids = [top, 101, 102, top, 104, 105]
+    base = Geometry.polygons(xyz[:3], [0, 1, 2], point_ids=ids[:3], face_ids=[2**53 + 3])
+    driven = Geometry.polygons([[0.1, 0.1, 0.1], [0.2, 0.1, 0.1], [0.1, 0.2, 0.1]], [0, 1, 2])
+    links = [{"id": "test", "support": "base", "kind": "slide", "point_ids": [0, 1, 2]}]
+    binding = connect.bind(driven, base=base, connections=links)
+    for row in (0, 3):
+        cut = Geometry.polygons(xyz, [row, 4, 5], point_ids=ids, face_ids=[top - 3])
+        moved, report = connect.follow(driven, binding, base=cut)
+        np.testing.assert_allclose(moved.point["position"], driven.point["position"], atol=1e-6)
+        landings = report["attachment"]["slide_landings"]
+        assert len(landings) == 3
+        for landing in landings.values():
+            assert landing["triangle_row"] == 0
+            assert landing["face_id"] == top - 3
+
+
+def test_slide_cannot_reuse_a_triangle_row_after_the_support_patch_is_removed() -> None:
+    support = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [5, 0, 0], [6, 0, 0], [5, 1, 0]],
+        [0, 1, 2, 3, 4, 5],
+        face_ids=[19, 20],
+    )
+    driven = Geometry.polygons([[0.1, 0.2, 0.1], [0.3, 0.2, 0.1], [0.2, 0.3, 0.1]], [0, 1, 2])
+    links = [{"id": "on", "support": "base", "point_ids": [0, 1, 2], "kind": "slide"}]
+    binding = connect.bind(driven, base=support, connections=links)
+    cut = support.replace(corner={"point": [3, 4, 5]}, face={"id": [20], "size": [3]})
+    with pytest.raises(ValueError, match=r"no triangle on base touches.*sliding point"):
+        connect.follow(driven, binding, base=cut)
 
 
 def test_follow_inherits_support_morphs_across_uv_seam() -> None:
@@ -322,6 +419,12 @@ def test_a_part_follows_the_points_of_a_face_that_was_cut(kind: str) -> None:
     if kind == "slide":
         # The new faces lean otherwise, and a lift would send the points another way along them.
         plain, (moved, report) = TOOTH, connect.follow(TOOTH, binding, gum=cut)
+        rows = packing.triangle_faces(cut)
+        landings = report["attachment"]["slide_landings"]
+        assert len(landings) == 4
+        for landing in landings.values():
+            assert landing["support"] == "gum"
+            assert landing["face_id"] == int(cut.face["id"][rows[landing["triangle_row"]]])
     else:
         plain, _ = connect.follow(TOOTH, binding, gum=_moved(GRID, kind))
         moved, report = connect.follow(TOOTH, binding, gum=_moved(cut, kind))

@@ -535,7 +535,7 @@ mod tests {
             "point".into(),
             Attribute {
                 level: Level::Edge,
-                carry: Carry::Derive,
+                carry: Carry::Topology,
                 width: 1,
                 values: Values::I32(vec![1, 1].into()),
                 edges: Some(vec![[10, 9], [9, 8]].into()),

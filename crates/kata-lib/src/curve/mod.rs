@@ -234,7 +234,9 @@ impl PointCarryBuilder {
             match (accum, &src.values) {
                 (PointAttrAccum::F32 { carry, width, data }, Values::F32(vals)) => {
                     let w = *width;
-                    if matches!(carry, Carry::Linear | Carry::LinearInIsland) {
+                    if *carry == Carry::KeepId {
+                        data.resize(data.len() + w, 0.);
+                    } else if matches!(carry, Carry::Linear | Carry::LinearInIsland) {
                         for c in 0..w {
                             let mut sum = 0.0_f64;
                             for &(v, wt) in samples {
@@ -248,8 +250,12 @@ impl PointCarryBuilder {
                     }
                 }
                 (PointAttrAccum::I32 { width, data, .. }, Values::I32(vals)) => {
-                    let start = dominant_v * *width;
-                    data.extend_from_slice(&vals[start..start + *width]);
+                    if src.carry == Carry::KeepId {
+                        data.resize(data.len() + *width, 0);
+                    } else {
+                        let start = dominant_v * *width;
+                        data.extend_from_slice(&vals[start..start + *width]);
+                    }
                 }
                 _ => {}
             }
@@ -1166,7 +1172,7 @@ impl CurveGraph {
             "point",
             Attribute {
                 level: Level::Edge,
-                carry: Carry::Derive,
+                carry: Carry::Topology,
                 width: 2,
                 values: Values::I32(edge_values.into()),
                 edges: Some(edge_ids.into()),
@@ -1454,7 +1460,7 @@ mod tests {
             "point".to_owned(),
             Attribute {
                 level: Level::Edge,
-                carry: Carry::Derive,
+                carry: Carry::Topology,
                 width: 2,
                 values: Values::I32(vec![0, 1, 1, 2].into()),
                 edges: Some(vec![[0, 1], [1, 2]].into()),

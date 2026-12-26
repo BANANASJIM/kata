@@ -148,32 +148,17 @@ def _row_count(array: Any) -> int | None:
     return 1 if array.ndim == 0 else len(array)
 
 
-def _same_bytes(a: Any, b: Any) -> bool:
-    if (
-        a.dtype != b.dtype
-        or a.dtype.hasobject
-        or a.dtype.kind not in ("b", "i", "u", "f", "U", "S")
-        or not (a.flags.c_contiguous and b.flags.c_contiguous)
-    ):
-        return False
-    if a.nbytes == 0:
-        return True
-    if a.__array_interface__["data"][0] == b.__array_interface__["data"][0]:
-        return True
-    return memoryview(a.reshape(-1)).cast("B") == memoryview(b.reshape(-1)).cast("B")
-
-
 def _difference(before: value.Value, after: value.Value) -> dict[str, Any]:
-    (meta, old), (now, new) = value.pack(before), value.pack(after)
+    (meta, old), (now, new) = value.packed_slots(before), value.packed_slots(after)
     found: dict[str, Any] = {"data": True} if meta != now else {}
     for name in old.keys() | new.keys():
-        a, b = old.get(name), new.get(name)
-        if a is b:
+        left, right = old.get(name), new.get(name)
+        if left is not None and right is not None and left.same_content(right):
             continue
+        a = None if left is None else left.view()
+        b = None if right is None else right.view()
         if a is None or b is None or a.shape != b.shape:
             found[name] = {"rows": [_row_count(a), _row_count(b)]}
-            continue
-        if _same_bytes(a, b):
             continue
         is_float = np.issubdtype(a.dtype, np.floating) and np.issubdtype(b.dtype, np.floating)
         if not np.array_equal(a, b, equal_nan=is_float):

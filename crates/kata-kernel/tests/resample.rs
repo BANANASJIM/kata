@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_kernel::resample::{Stencil, resample};
+use kata_kernel::resample::{Placement, Stencil, resample};
 use kata_model::{Anchor, Attribute, Carry, Level, Mesh, Morph, Values};
 
 const TOLERANCE: f32 = 1e-6;
@@ -20,6 +20,57 @@ fn seamed() -> Mesh {
         uvs: Some([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.5, 1.0], [1.0, 0.5]].into()),
         ..Mesh::default()
     }
+}
+
+#[test]
+fn keep_id_follows_placed_ids_even_when_a_new_point_copies_an_old_row() {
+    let high = u64::MAX - 1;
+    let mesh = Mesh {
+        positions: [[0.; 3], [1., 0., 0.], [0., 1., 0.]].into(),
+        point_ids: Some([high, 10, 20].into()),
+        attributes: BTreeMap::from([(
+            "corner_sharpness".into(),
+            Attribute {
+                carry: Carry::KeepId,
+                ..Attribute::floats(1, [2.5, 1., 3.])
+            },
+        )]),
+        ..Mesh::default()
+    };
+    let stencil = Stencil {
+        placement: Some(Placement {
+            point_ids: [20, high, 30].into(),
+            positions: mesh.positions.clone(),
+        }),
+        rows: vec![vec![(0, 1.)], vec![(0, 0.25), (1, 0.75)], vec![(2, 1.)]],
+        ..Stencil::default()
+    };
+    let out = resample(&mesh, &stencil).expect("resample");
+    assert_eq!(out.dropped, Vec::<String>::new());
+    let sharpness = &out.mesh.attributes["corner_sharpness"];
+    assert_eq!(sharpness.carry, Carry::KeepId);
+    assert_eq!(sharpness.as_floats(), Some(&[3., 2.5, 0.][..]));
+}
+
+#[test]
+fn keep_id_checks_entire_split_rows_before_selecting_a_copy() {
+    let mut mesh = seamed();
+    mesh.point_ids = Some([10, u64::MAX, 12, 13, 12, u64::MAX].into());
+    let stencil = Stencil::select(&mesh, &[0, 1, 2, 3], [[0, 1, 2], [2, 1, 3]].into());
+    mesh.attributes.insert(
+        "pair".into(),
+        Attribute {
+            level: Level::Point,
+            carry: Carry::KeepId,
+            width: 2,
+            values: Values::I32([0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 1, 3].into()),
+            edges: None,
+        },
+    );
+    let error = mesh.validate().expect_err("conflicting split copies");
+    assert!(error.contains("pair"));
+    assert!(error.contains(&u64::MAX.to_string()));
+    assert_eq!(resample(&mesh, &stencil).expect_err("missing agreement"), error);
 }
 
 #[test]

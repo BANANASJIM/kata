@@ -238,6 +238,10 @@ def bind(
     kind: stick (default) | pivot | slide, weight: 0 to 1 or one per point, morphs}. A stick point keeps its
     place on its triangle; a pivot follows where its place moves without turning with it; a slide keeps its
     distance to the surface and is free along it. Without cover, omitted links stick all points to each support.
+    Each captured point has an `anchor` with the support's stable polygon `face_id` for `mesh.locate` and
+    `barycentric` weights on `triangle_row` in the support's full fan table at bind time. Sliding references
+    also use that row at capture. Replay finds the three corners by their stable point IDs in `keys`.
+
     `policy` is {mode: soft (default) | rigid | rigid_per_shell | translate, primary: a connection id,
     meets: [{id, a, b, at, gap_m, fade_m}], group_attr, scale_mode}: how the whole geometry answers, and lines
     of its own points to bring together afterwards. In soft mode policy.fixed pins the listed stable point IDs.
@@ -394,7 +398,9 @@ def follow(
     A support may have changed its faces since the bind, as by `inset`, `ring_insert` or an edit elsewhere on it: each
     driven point goes with the three points of the support that it stood on, found by stable ID. A warning counts those
     whose face was cut. It is refused where such a point is gone, and where the support was mirrored: mirror `driven`
-    as well instead.
+    as well instead. Each entry in `attachment.slide_landings` names the current `support`, the stable polygon
+    `face_id` on it and the current `triangle_row`. If no triangle touches any of a sliding point's three
+    captured corners, bind again on the edited support.
 
     Override fat_m, patches, fixed, smooth or details in cover to adjust the captured coverage. Fat changes are
     relative to the original binding. In soft mode, `point["stiffness"]` blends harmonic motion toward the

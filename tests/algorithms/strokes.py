@@ -22,7 +22,7 @@ def seen_uv(g: Geometry, xy: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
     ray, first = np.unique(hits["ray"][order], return_index=True)
     rows = order[first]
     found = np.full((len(xy), 2), np.nan)
-    corners = g.corner["uv"].reshape(-1, 3, 2)[hits["triangle"][rows]]
+    corners = g.corner["uv"].reshape(-1, 3, 2)[hits["triangle_row"][rows]]
     found[ray] = np.einsum("nk,nkc->nc", hits["barycentric"][rows], corners)
     return found
 

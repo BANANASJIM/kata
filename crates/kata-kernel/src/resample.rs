@@ -158,6 +158,12 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
     let mut attributes = BTreeMap::new();
     let mut edges = Edges::new(&points, &out, rows);
     for (name, attribute) in &mesh.attributes {
+        if attribute.carry == Carry::KeepId {
+            let old = attribute.keep_id_rows(name, &mesh.point_keys())?;
+            let sources: Vec<_> = points.keys.iter().map(|id| old.get(id).copied()).collect();
+            attributes.insert(name.clone(), keep_id(attribute, &sources));
+            continue;
+        }
         match carried(attribute, by_level(attribute.level), &polygons, &mut edges) {
             Some(attribute) => {
                 attributes.insert(name.clone(), attribute);
@@ -368,7 +374,13 @@ fn blend(rows: &[Vec<(u32, f32)>], values: &[f32], width: usize, carry: Carry, u
                 let same = |a: usize, b: usize| row(a).iter().zip(row(b)).all(|(x, y)| x.to_bits() == y.to_bits());
                 out.extend_from_slice(row(majority(sources, same)));
             }
-            Carry::Weights | Carry::Derive | Carry::Recompute => return None,
+            Carry::Weights
+            | Carry::KeepId
+            | Carry::Topology
+            | Carry::Keep
+            | Carry::Slot
+            | Carry::Derive
+            | Carry::Recompute => return None,
         }
     }
     Some(out)
@@ -546,6 +558,26 @@ fn unique(under: &[usize]) -> Option<usize> {
         .filter(|first| under.iter().all(|other| other == first))
 }
 
+fn keep_id(attribute: &Attribute, sources: &[Option<usize>]) -> Attribute {
+    fn gather<T: Copy + Default>(values: &[T], width: usize, sources: &[Option<usize>]) -> Column<T> {
+        let mut out = vec![T::default(); sources.len() * width];
+        for (target, source) in out.chunks_exact_mut(width).zip(sources) {
+            if let Some(row) = source {
+                target.copy_from_slice(&values[row * width..(row + 1) * width]);
+            }
+        }
+        out.into()
+    }
+    let values = match &attribute.values {
+        Values::F32(values) => Values::F32(gather(values, attribute.width, sources)),
+        Values::I32(values) => Values::I32(gather(values, attribute.width, sources)),
+    };
+    Attribute {
+        values,
+        ..attribute.clone()
+    }
+}
+
 fn carried(
     attribute: &Attribute,
     rows: &[Vec<(u32, f32)>],
@@ -649,7 +681,7 @@ impl<'a> Edges<'a> {
 
     fn carried(&mut self, attribute: &Attribute) -> Option<Attribute> {
         let old = attribute.edges.as_ref()?;
-        let whole = !self.copies && matches!(attribute.carry, Carry::Derive | Carry::Recompute);
+        let whole = !self.copies && matches!(attribute.carry, Carry::Topology | Carry::Derive | Carry::Recompute);
         let known = self
             .followed
             .iter()
