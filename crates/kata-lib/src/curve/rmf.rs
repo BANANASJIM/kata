@@ -92,13 +92,12 @@ pub fn polyline_tangents(points: &[DVec3]) -> Vec<DVec3> {
 pub fn double_reflection_step(x0: DVec3, t0: DVec3, r0: DVec3, x1: DVec3, t1: DVec3) -> DVec3 {
     let v1 = x1 - x0;
     let c1 = v1.length_squared();
-    let (r_l, t_l) = if c1 > MIN_VEC_SQ {
-        let rl = r0 - (2.0 / c1) * v1.dot(r0) * v1;
-        let tl = t0 - (2.0 / c1) * v1.dot(t0) * v1;
-        (rl, tl)
-    } else {
-        (r0, t0)
-    };
+    // With no resolved chord, a second reflection on its own can reverse the frame.
+    if c1 <= MIN_VEC_SQ {
+        return transport_normal_across_tangent(t0, r0, t1);
+    }
+    let r_l = r0 - (2.0 / c1) * v1.dot(r0) * v1;
+    let t_l = t0 - (2.0 / c1) * v1.dot(t0) * v1;
     let v2 = t1 - t_l;
     let c2 = v2.length_squared();
     let r_next = if c2 > MIN_VEC_SQ {
@@ -762,19 +761,25 @@ fn sample_catmull_rom_vec(pts: &[DVec3], seg: usize, w: [f64; 4]) -> DVec3 {
 #[allow(clippy::cast_precision_loss)]
 #[must_use]
 pub fn sample_catmull_rom_polyline(orig_pts: &[DVec3], samples: usize) -> (Vec<DVec3>, Vec<f64>, Vec<(usize, f64)>) {
+    sample_catmull_rom_interval(orig_pts, samples.max(2), 0.0, 1.0)
+}
+
+/// Sample a subinterval of the same spline by normalized arc length, including both endpoints.
+#[allow(clippy::cast_precision_loss)]
+pub(super) fn sample_catmull_rom_interval(
+    orig_pts: &[DVec3],
+    count: usize,
+    start: f64,
+    end: f64,
+) -> (Vec<DVec3>, Vec<f64>, Vec<(usize, f64)>) {
     let m = orig_pts.len();
-    let count = samples.max(2);
+    let mut u_vals: Vec<_> = (0..count)
+        .map(|k| (end - start).mul_add(k as f64 / (count - 1) as f64, start))
+        .collect();
+    u_vals[count - 1] = end;
     if m < 3 {
-        let mut positions = Vec::with_capacity(count);
-        let mut u_vals = Vec::with_capacity(count);
-        let mut interp = Vec::with_capacity(count);
-        let denom = (count - 1) as f64;
-        for k in 0..count {
-            let u = k as f64 / denom;
-            positions.push(orig_pts[0].lerp(orig_pts[m - 1], u));
-            u_vals.push(u);
-            interp.push((0, u));
-        }
+        let positions = u_vals.iter().map(|&u| orig_pts[0].lerp(orig_pts[m - 1], u)).collect();
+        let interp = u_vals.iter().map(|&u| (0, u)).collect();
         return (positions, u_vals, interp);
     }
 
@@ -792,20 +797,16 @@ pub fn sample_catmull_rom_polyline(orig_pts: &[DVec3], samples: usize) -> (Vec<D
     let dense_total = dense_arcs[dense_n - 1];
 
     let mut positions = Vec::with_capacity(count);
-    let mut u_vals = Vec::with_capacity(count);
     let mut interp = Vec::with_capacity(count);
-    let denom = (count - 1) as f64;
     let mut dense_cursor = 0_usize;
 
-    for k in 0..count {
-        let frac = k as f64 / denom;
-        u_vals.push(frac);
-        if k == 0 {
+    for &frac in &u_vals {
+        if frac <= 0.0 {
             positions.push(orig_pts[0]);
             interp.push((0, 0.0));
             continue;
         }
-        if k + 1 == count {
+        if frac >= 1.0 {
             positions.push(orig_pts[m - 1]);
             interp.push((m - 2, 1.0));
             continue;
@@ -1503,6 +1504,14 @@ mod tests {
 
     use super::*;
     use crate::curve::fair::curve_curvature;
+
+    #[test]
+    fn an_unresolved_chord_does_not_reverse_the_normal_on_a_small_turn() {
+        let tangent = DVec3::new(0., -1., 1e-7).normalize();
+        let normal = double_reflection_step(DVec3::ZERO, DVec3::NEG_Y, DVec3::NEG_Z, DVec3::NEG_Y * 1e-11, tangent);
+        assert!(normal.dot(DVec3::NEG_Z) > 0.99);
+        assert!(normal.dot(tangent).abs() < 1e-12);
+    }
 
     #[test]
     fn bishop_rmf_has_no_inflection_flip_on_vertical_s_curve() {

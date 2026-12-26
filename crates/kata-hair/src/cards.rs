@@ -1,6 +1,6 @@
 //! Strand-by-strand card sweep.
 
-use kata_model::Mesh;
+use kata_model::{Level, Mesh};
 
 use crate::builder::split_cap_v_ranges;
 use crate::diag::measure;
@@ -73,7 +73,8 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec, around: Around<'_>) -> Result<(Mes
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();
     let measured = measure(&ctx, &builder, 0, totals.forks.len());
-    let (warnings, cover) = warnings(&ctx, &root_segs, &builder, &measured, spec.max_turn_deg, around)?;
+    let spans = curves.column(Level::Edge, "point").expect("validated guides").rows();
+    let (warnings, cover) = warnings(&ctx, &root_segs, &builder, &measured, spans, around)?;
     let mesh = builder.build()?;
     let polygons = mesh.polygon_count();
 

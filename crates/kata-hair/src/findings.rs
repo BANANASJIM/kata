@@ -9,14 +9,18 @@ use kata_model::Mesh;
 
 use crate::builder::CardBuilder;
 use crate::cover::{Lines, check};
-use crate::diag::Measurement;
-use crate::report::{CoverReport, Zone};
+use crate::diag::{Measurement, StrandIssues};
+use crate::report::{CoverReport, Extreme, Zone};
 use crate::sweep::SweepContext;
 
 /// Depth below the body's skin that still counts as lying on it.
 const SKIN_M: f64 = 5e-4;
 /// A strand is coarse where it turns by more than this many times `max_turn_deg` from one ring to the next.
 const COARSE: f64 = 3.0;
+const SUBDIV_MULTIPLIER: f64 = 5.0;
+const SUBDIV_MIN_POLYGONS_PER_STRAND: usize = 500;
+const SUBDIV_HEAVY_MULTIPLIER: f64 = 2.0;
+const SUBDIV_HEAVY_POLYGONS: usize = 5_000;
 /// Depth below it that counts for the edge of a card, which hugs the body closer than its middle.
 const RIM_M: f64 = 1e-3;
 /// Up to this many strands with the same trouble are told one by one; of more, only the worst, and the names of the first.
@@ -38,27 +42,92 @@ pub fn strand_name(graph: &CurveGraph, edge: usize, number: usize) -> String {
         )
 }
 
-fn strand_names(ctx: &SweepContext<'_>, strands: &[usize]) -> Vec<String> {
-    strands
+pub fn strand_names(ctx: &SweepContext<'_>, strands: &[usize]) -> Vec<String> {
+    let base: Vec<String> = strands
         .iter()
         .enumerate()
         .map(|(number, &segment)| strand_name(ctx.graph, ctx.segments[segment].edge_indices[0], number))
+        .collect();
+    let mut counts = BTreeMap::new();
+    for name in &base {
+        *counts.entry(name.as_str()).or_insert(0) += 1;
+    }
+    base.iter()
+        .enumerate()
+        .map(|(index, name)| {
+            if counts[name.as_str()] > 1 {
+                format!("{name} #{index}")
+            } else {
+                name.clone()
+            }
+        })
         .collect()
 }
 
-/// Strands of the guides that bend too tightly for the rings `max_turn_deg` asks for, leaving out those that fold.
-pub fn coarse(
-    ctx: &SweepContext<'_>,
-    strands: &[usize],
-    measured: &Measurement,
-    max_turn_deg: Option<f64>,
-) -> Vec<String> {
-    let limit = max_turn_deg.map_or(f64::INFINITY, |given| COARSE * given);
-    let names = strand_names(ctx, strands);
-    names
+fn by_index<'a>(names: &'a [String]) -> impl Fn(i32) -> &'a str + Copy {
+    move |strand| names[usize::try_from(strand).expect("card strand index")].as_str()
+}
+
+fn occurrences(inv: &StrandIssues, kind: &str) -> String {
+    let plural = if inv.count == 1 { "" } else { "s" };
+    let low = format!("{:.3}", inv.min_u);
+    let high = format!("{:.3}", inv.max_u);
+    let range = if low == high { low } else { format!("{low}..{high}") };
+    format!("{} {kind}{plural}, curve_u {range}", inv.count)
+}
+
+fn folded_warnings<'a>(measured: &Measurement, name: impl Fn(i32) -> &'a str) -> Vec<String> {
+    let folded = &measured.folded;
+    if folded.len() > APART {
+        let total: usize = folded.values().map(|inv| inv.count).sum();
+        let affected: Vec<_> = folded.keys().map(|&s| name(s)).collect();
+        let (&strand, worst) = folded.iter().max_by_key(|(_, inv)| inv.count).expect("multiple folds");
+        return vec![format!(
+            "{} fold over themselves ({total} inverted faces). Worst is {} ({}). Check the bend and width there",
+            listed(&affected),
+            name(strand),
+            occurrences(worst, "inverted face")
+        )];
+    }
+    folded
         .iter()
-        .zip(&measured.turns)
-        .filter(|(_, turn)| turn.value > limit && !measured.folded.contains_key(&turn.strand))
+        .map(|(&strand, inv)| {
+            format!(
+                "{} folds over itself at {:.2} of its length ({}). Check the bend and width there",
+                name(strand),
+                inv.first_u,
+                occurrences(inv, "inverted face")
+            )
+        })
+        .collect()
+}
+
+fn subdivision_warning(
+    input_spans: usize,
+    swept_spans: usize,
+    strands: usize,
+    polygons: usize,
+    max_turn_deg: Option<f64>,
+) -> Option<String> {
+    let deg = max_turn_deg?;
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = swept_spans as f64 / input_spans as f64;
+    let polys_per_strand = polygons / strands;
+    let exploded = (ratio > SUBDIV_MULTIPLIER && polys_per_strand >= SUBDIV_MIN_POLYGONS_PER_STRAND)
+        || (ratio > SUBDIV_HEAVY_MULTIPLIER && polygons >= SUBDIV_HEAVY_POLYGONS);
+    exploded.then(|| {
+        format!(
+            "adaptive max_turn_deg={deg} subdivided {input_spans} guide spans to {swept_spans} \
+             ({ratio:.1}x, {polygons} polygons). Raise max_turn_deg or set max_turn_deg=None \
+             to keep polycount lower"
+        )
+    })
+}
+
+pub fn coarse<'a>(turns: impl Iterator<Item = (&'a String, &'a Extreme)>, max_turn_deg: Option<f64>) -> Vec<String> {
+    let limit = max_turn_deg.map_or(f64::INFINITY, |given| COARSE * given);
+    turns
+        .filter(|(_, turn)| turn.value > limit)
         .map(|(name, turn)| {
             format!(
                 "{name} turns {:.0} degrees from one ring to the next at {:.2} of its length: it bends too tightly for \
@@ -76,30 +145,7 @@ pub struct Around<'a> {
     pub cover: Option<&'a Mesh>,
 }
 
-/// Strands that fold over themselves or bend too tightly for their rings, strands that run under the skin of the body
-/// and strands that lie outside the layer over them. Strands may cross each other: layered hair does.
-pub fn warnings(
-    ctx: &SweepContext<'_>,
-    strands: &[usize],
-    builder: &CardBuilder,
-    measured: &Measurement,
-    max_turn_deg: Option<f64>,
-    around: Around<'_>,
-) -> Result<(Vec<String>, Option<CoverReport>), String> {
-    let names = strand_names(ctx, strands);
-    let name = |strand: i32| usize::try_from(strand).map_or("strand", |i| names[i].as_str());
-    let folded = &measured.folded;
-    let mut out: Vec<String> = folded
-        .iter()
-        .map(|(&strand, first)| {
-            format!(
-                "{} folds over itself at {:.2} of its length: it bends more tightly than it is wide",
-                name(strand),
-                first.curve_u
-            )
-        })
-        .collect();
-    out.extend(coarse(ctx, strands, measured, max_turn_deg));
+fn card_lines(ctx: &SweepContext<'_>, builder: &CardBuilder) -> (BTreeMap<i32, Line>, [BTreeMap<i32, Line>; 2]) {
     let section = &ctx.section;
     let middle = (0..section.right_edge)
         .find(|&j| section.lateral(j + 1) >= 0.0)
@@ -110,6 +156,54 @@ pub fn warnings(
     for (strand, line) in rims.iter_mut().flatten() {
         look_like(line, &middles[strand]);
     }
+    (middles, rims)
+}
+
+fn sweep_warnings(
+    ctx: &SweepContext<'_>,
+    names: &[String],
+    measured: &Measurement,
+    input_spans: usize,
+    polygons: usize,
+) -> Vec<String> {
+    let name = by_index(names);
+    let mut out = folded_warnings(measured, name);
+    for (&strand, collapsed) in &measured.collapsed {
+        out.push(format!(
+            "{} has {}. Check for coincident guide points or zero width",
+            name(strand),
+            occurrences(collapsed, "degenerate triangle")
+        ));
+    }
+    let turns = names
+        .iter()
+        .zip(&measured.turns)
+        .filter(|(_, turn)| !measured.folded.contains_key(&turn.strand));
+    let max_turn_deg = ctx.spec.max_turn_deg;
+    out.extend(coarse(turns, max_turn_deg));
+    if let Some(alert) = subdivision_warning(input_spans, ctx.graph.edges.len(), names.len(), polygons, max_turn_deg) {
+        out.push(alert);
+    }
+    out
+}
+
+/// Strands that fold over themselves or bend too tightly for their rings, strands that run under the skin of the body
+/// and strands that lie outside the layer over them. Strands may cross each other: layered hair does.
+pub fn warnings(
+    ctx: &SweepContext<'_>,
+    strands: &[usize],
+    builder: &CardBuilder,
+    measured: &Measurement,
+    input_spans: usize,
+    around: Around<'_>,
+) -> Result<(Vec<String>, Option<CoverReport>), String> {
+    let names = strand_names(ctx, strands);
+    let name = by_index(&names);
+    let mut out = sweep_warnings(ctx, &names, measured, input_spans, builder.faces().len());
+    if around.body.is_none() && around.cover.is_none() {
+        return Ok((out, None));
+    }
+    let (middles, rims) = card_lines(ctx, builder);
     let held = Lines {
         middles: &middles,
         edges: &rims,
@@ -122,7 +216,7 @@ pub fn warnings(
     let Some(body) = around.body else {
         return Ok((out, covered));
     };
-    let skin = SignedSurface::from_region(body, None)?.surface;
+    let skin = SignedSurface::from_obstacle(body)?;
     let mut whole = Vec::new();
     let mut under: [Vec<(&str, Buried)>; 2] = Default::default();
     for (strand, line) in middles {

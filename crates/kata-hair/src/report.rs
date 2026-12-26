@@ -38,8 +38,10 @@ pub struct ZoneFold {
     /// Largest angle between the normals of two faces that share an edge and its smooth groups.
     pub max_fold_deg: Extreme,
     pub min_ring_dihedral_deg: Extreme,
+    pub degenerate_triangles: usize,
+    /// Outer polygons with an inward triangle or opposing triangles across the diagonal.
     pub inverted_faces: usize,
-    /// The first of those faces; `value` is its angle to the outward normal in degrees.
+    /// The first such polygon and its largest angle to the outward direction or across the diagonal in degrees.
     pub first_inverted: Option<Extreme>,
 }
 
@@ -49,6 +51,7 @@ impl ZoneFold {
             zone,
             max_fold_deg: Extreme::none(0.0),
             min_ring_dihedral_deg: Extreme::none(180.0),
+            degenerate_triangles: 0,
             inverted_faces: 0,
             first_inverted: None,
         }

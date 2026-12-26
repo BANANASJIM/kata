@@ -48,8 +48,17 @@ def curve_helix(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], 
     return _mesh(part), report
 
 
-def curve_braid(curves: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    part, report = _kata.kernel_curve_braid(_part(curves), spec)
+def curve_braid(
+    curves: Mesh,
+    spec: Mapping[str, Any],
+    *,
+    surface: Mesh | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_braid(
+        _part(curves),
+        spec,
+        surface=None if surface is None else _part(surface),
+    )
     return _mesh(part), report
 
 
