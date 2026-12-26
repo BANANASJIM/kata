@@ -13,21 +13,21 @@ use kata_model::{Attribute, Carry, Level, Mesh, Values, bare_name, insert_column
 use serde_json::{Value, json};
 
 fn filter_omitted(mesh: &Mesh, dropped: Vec<String>) -> Vec<String> {
-    let has_derived_edge_index = mesh
+    let has_edge_index = mesh
         .column(Level::Edge, "point")
-        .is_some_and(|attr| attr.carry == Carry::Derive);
+        .is_some_and(|attr| attr.carry == Carry::Topology);
     let has_edge_data = mesh
         .attributes
         .iter()
         .any(|(key, attr)| attr.level == Level::Edge && bare_name(key, attr.level) != "point");
-    if !has_derived_edge_index || !has_edge_data {
+    if !has_edge_index || !has_edge_data {
         return dropped;
     }
     let mut removed = false;
     dropped
         .into_iter()
         .filter(|entry| {
-            if !removed && entry == "attributes.point (Derive)" {
+            if !removed && entry == "attributes.point (Topology)" {
                 removed = true;
                 false
             } else {
@@ -59,7 +59,7 @@ pub fn subd_evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<(Mesh
     let mut view = sampled.mesh;
     // Round the f64 limit evaluation only once, exactly as in the fit audit.
     view.positions = eval.positions;
-    for name in [subd::LEVEL_KEY, subd::crease::EDGE_KEY, subd::crease::CORNER_KEY] {
+    for name in [subd::LEVEL_KEY, subd::crease::EDGE_KEY] {
         view.attributes.remove(name);
     }
     view.normals = Some(smooth_vertex_normals(&view));
@@ -386,8 +386,8 @@ pub fn surface_curvature(mesh: &Mesh) -> Result<SurfaceCurvature, String> {
 #[cfg(test)]
 mod tests {
     use super::{subd_evaluate, surface_curvature, surface_shell};
-    use kata_lib::subd::patch::Patch;
-    use kata_model::{Level, Mesh, Values};
+    use kata_lib::subd::{self, patch::Patch};
+    use kata_model::{Carry, Level, Mesh, Values};
 
     #[test]
     fn rejects_out_of_bounds_face_vertex_index() {
@@ -398,6 +398,24 @@ mod tests {
         };
         let err = surface_curvature(&mesh).expect_err("out-of-bounds index must return Err");
         assert!(err.contains("99"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn corner_sharpness_stays_on_the_same_control_through_repeated_subdivision() -> Result<(), String> {
+        let mut cage = subd::cage(&[[0.; 3], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]], 2, false)?;
+        let selected = u64::MAX - 7;
+        cage.point_ids = Some([5, selected, 3, 2].into());
+        let mut mesh = subd::crease::set_crease(&cage, &[], &[1], 2.5)?;
+        for _ in 0..2 {
+            mesh = subd_evaluate(&mesh, 1, false)?.0;
+            let attr = &mesh.attributes[subd::crease::CORNER_KEY];
+            assert_eq!(attr.carry, Carry::KeepId);
+            let ids = mesh.point_keys();
+            assert!(ids.contains(&selected));
+            let expected: Vec<_> = ids.iter().map(|&id| if id == selected { 2.5 } else { 0. }).collect();
+            assert_eq!(attr.as_floats(), Some(expected.as_slice()));
+        }
+        Ok(())
     }
 
     #[test]

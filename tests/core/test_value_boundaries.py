@@ -265,14 +265,13 @@ def test_whole_requires_a_mapping() -> None:
 
 
 @pytest.mark.parametrize("bad", ["bad", b"bad", bytearray(), {"k": 1}, [1], ["ok", None], {"bad"}])
-def test_entry_validates_warnings_on_creation_and_access(bad: object) -> None:
+def test_entry_validates_warnings_and_snapshots_the_report(bad: object) -> None:
     with pytest.raises(TypeError, match="warnings"):
         Entry({}, {"warnings": bad})
     report: dict[str, object] = {}
     entry = Entry({}, MappingProxyType(report))
     report["warnings"] = bad
-    with pytest.raises(TypeError, match="warnings"):
-        _ = entry.warnings
+    assert entry.warnings == ()
 
 
 def test_entry_accepts_absent_and_string_sequence_warnings() -> None:
@@ -519,11 +518,8 @@ def test_public_reports_cannot_poison_warnings(tmp_path: Path, mode: Literal["no
 
 def test_invalid_warning_does_not_publish_any_store_state() -> None:
     store = Store()
-    report: dict[str, object] = {"warnings": ["valid"]}
-    entry = Entry({"out": kata.Data(1)}, report)
-    report["warnings"] = "bad"
     with pytest.raises(TypeError, match="warnings"):
-        store.put("fp", entry)
+        store.put("fp", Entry({"out": kata.Data(1)}, {"warnings": "bad"}))
     assert not store.cache
     assert not store.warnings
     assert not store.computed

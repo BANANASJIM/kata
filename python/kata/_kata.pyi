@@ -347,7 +347,7 @@ def kernel_intersecting_pairs_detailed(
 ) -> tuple[list[tuple[int, int, dict[str, Any]]], float]: ...
 def kernel_ray_hits(
     positions: ArrayLike,
-    faces: ArrayLike,
+    triangles: ArrayLike,
     origins: ArrayLike,
     directions: ArrayLike,
     *,

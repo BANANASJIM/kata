@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Never, override
@@ -75,6 +76,23 @@ class _Slot:
     data: bytes = field(repr=False)
     shape: tuple[int, ...]
     dtype: np.dtype[Any]
+    _digest: bytes | None = field(init=False, default=None, repr=False)
+
+    def _content_digest(self) -> bytes:
+        digest = self._digest
+        if digest is None:
+            digest = hashlib.sha256(self.data).digest()
+            object.__setattr__(self, "_digest", digest)
+        return digest
+
+    def same_content(self, other: _Slot) -> bool:
+        """Only shortcut dtypes whose identical bytes imply equality in a receipt."""
+        return (
+            self.dtype == other.dtype
+            and self.shape == other.shape
+            and self.dtype.kind in "biufUS"
+            and (self.data is other.data or self._content_digest() == other._content_digest())
+        )
 
     __hash__ = None  # type: ignore[assignment]
 

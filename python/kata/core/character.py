@@ -11,7 +11,6 @@ import sys
 import sysconfig
 import warnings
 from collections.abc import Mapping
-from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
@@ -561,7 +560,7 @@ class Character:
             self.values,
             recomputed=tuple(ran),
             pending=tuple(now.pending),
-            reports={step: deepcopy(report) for step, report in ran.items() if report is not None},
+            reports={step: thaw(report) for step, report in ran.items() if report is not None},
             warnings=(was.warnings(told), now.warnings(told)),
             moved=moved,
             cached=cached,
@@ -1100,7 +1099,7 @@ class Character:
         """
         self._step(step_id)
         found = self._evaluation.entry(step_id).report
-        return None if found is None else deepcopy(dict(found))
+        return None if found is None else dict(thaw(found))
 
     @property
     def reports(self) -> dict[str, dict[str, Any]]:
@@ -1108,7 +1107,7 @@ class Character:
         _ = self.values
         evaluation = self._evaluation
         found = {id: evaluation.result(node).report for (id, _), node in evaluation.reachable.items()}
-        return {id: deepcopy(dict(report)) for id, report in found.items() if report is not None}
+        return {id: thaw(report) for id, report in found.items() if report is not None}
 
     @cached_property
     def warnings(self) -> tuple[str, ...]:

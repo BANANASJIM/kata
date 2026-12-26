@@ -590,7 +590,7 @@ class _Drawing:
         hits = self._hits(np.c_[x, y, np.full(len(x), self.points[:, 2].max() + 1.0)], -1.0)
         order = np.lexsort((hits["distance"], hits["ray"]))
         ray, first = np.unique(hits["ray"][order], return_index=True)
-        good = ray[self.facing[self.faces[hits["triangle"][order[first]]]].mean(axis=1) > _FACING[0]]
+        good = ray[self.facing[self.faces[hits["triangle_row"][order[first]]]].mean(axis=1) > _FACING[0]]
         return float(amount[rows[good], columns[good]].sum() / max(float(amount.sum()), 1.0)), out
 
     def on(

@@ -187,7 +187,7 @@ fn attribute(name: &str, item: &Bound<'_, PyAny>) -> PyResult<Attribute> {
         .transpose()?
         .unwrap_or_default();
     let carry = given("carry")?
-        .map(|carry| from_python(&carry, "carry"))
+        .map(|carry| from_python(&carry, &format!("{label} ({level:?}).carry")))
         .transpose()?
         .unwrap_or_else(|| {
             kata_model::standard::core_standard()

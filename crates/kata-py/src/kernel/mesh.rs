@@ -337,32 +337,32 @@ pub(super) fn kernel_intersecting_pairs_detailed<'py>(
     Ok((rows, f64::from(touch)))
 }
 
-#[pyfunction(signature=(positions, faces, origins, directions, *, subset=None, all_hits=false))]
+#[pyfunction(signature=(positions, triangles, origins, directions, *, subset=None, all_hits=false))]
 pub(super) fn kernel_ray_hits<'py>(
     py: Python<'py>,
     positions: &Bound<'py, PyAny>,
-    faces: &Bound<'py, PyAny>,
+    triangles: &Bound<'py, PyAny>,
     origins: &Bound<'py, PyAny>,
     directions: &Bound<'py, PyAny>,
     subset: Option<&Bound<'py, PyAny>>,
     all_hits: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let positions = column::<f32, 3>(positions, "positions", "float32")?;
-    let faces = column::<u32, 3>(faces, "faces", "uint32")?;
+    let triangles = column::<u32, 3>(triangles, "triangles", "uint32")?;
     let origins = column::<f32, 3>(origins, "origins", "float32")?;
     let directions = column::<f32, 3>(directions, "directions", "float32")?;
     let selected = subset
         .map(|ids| array::<u32>(ids, "subset", "uint32", &[]))
         .transpose()?;
     let triangles = match &selected {
-        None => faces.to_vec(),
+        None => triangles.to_vec(),
         Some(ids) => ids
             .iter()
             .map(|&id| {
-                faces
+                triangles
                     .get(id as usize)
                     .copied()
-                    .ok_or_else(|| input(format!("no face {id}; valid faces are 0..{}", faces.len())))
+                    .ok_or_else(|| input(format!("no triangle row {id}; valid rows are 0..{}", triangles.len())))
             })
             .collect::<PyResult<_>>()?,
     };
@@ -380,7 +380,7 @@ pub(super) fn kernel_ray_hits<'py>(
     let distances: Vec<f32> = hits.iter().map(|h| h.distance).collect();
     let out = PyDict::new(py);
     out.set_item("ray", u32s(|h| h.ray)?)?;
-    out.set_item("triangle", u32s(|h| h.face)?)?;
+    out.set_item("triangle_row", u32s(|h| h.triangle_row)?)?;
     out.set_item("barycentric", rows(|h| h.barycentric)?)?;
     out.set_item("point", rows(|h| h.point)?)?;
     out.set_item("distance", owned(py, &distances, &[distances.len()])?)?;

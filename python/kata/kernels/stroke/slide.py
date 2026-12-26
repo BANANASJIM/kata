@@ -230,7 +230,7 @@ class _Skin:
             return np.full(places.shape[:-1], np.nan)
         before = points[:, 2].max() - at[:, 2] + _BEFORE if self.flat else np.full(len(at), _BEFORE)
         hits = ray_hits(points.astype(np.float32), self.triangles, at + to * before[:, None], -to)
-        ray, distance, triangle = (np.asarray(hits[key]) for key in ("ray", "distance", "triangle"))
+        ray, distance, triangle = (np.asarray(hits[key]) for key in ("ray", "distance", "triangle_row"))
         corners = points[self.triangles[triangle]]
         normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
         faces = (normals * to[ray]).sum(axis=1) > 0

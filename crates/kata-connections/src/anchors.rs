@@ -9,8 +9,16 @@ use std::collections::HashMap;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct CapturedAnchor {
+    pub face_id: u64,
+    pub triangle_row: u32,
+    pub barycentric: [f32; 3],
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Sample {
-    pub anchor: Anchor,
+    pub anchor: CapturedAnchor,
     pub keys: [u64; 3],
     pub rest: [[f32; 3]; 3],
     pub distance: f32,
@@ -187,13 +195,18 @@ impl Target {
             }
             _ => return Err("supply one support_ids triangle and one bary triple per point ID, or omit both".into()),
         };
+        let face_ids = support.triangle_face_ids();
         anchors
             .into_iter()
             .zip(positions)
             .map(|(anchor, &p)| {
                 let (foot, _) = surface::frame(support, anchor)?;
                 Ok(Sample {
-                    anchor,
+                    anchor: CapturedAnchor {
+                        face_id: face_ids[anchor.face as usize],
+                        triangle_row: anchor.face,
+                        barycentric: anchor.barycentric,
+                    },
                     keys: corners(support, &keys, anchor)?,
                     rest: triangle(support, anchor),
                     distance: foot.distance(p.into()),

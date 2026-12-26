@@ -14,7 +14,6 @@ import sys
 import tempfile
 import threading
 import time
-from collections import OrderedDict
 from collections.abc import Collection, Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 from importlib import metadata
@@ -30,7 +29,7 @@ from kata.core.store import (
     Entry,
     LruCache,
     Store,
-    entry_bytes,
+    cache_limit,
     verify_array,
     verify_file,
 )
@@ -286,44 +285,25 @@ class _LazyCache(MutableMapping[str, Entry]):
         max_entries: int | None = None,
         strict: bool = True,
     ) -> None:
-        self._max_bytes = max_bytes
-        self._max_entries = max_entries
         self._strict = strict
-        self._loaded: OrderedDict[str, tuple[Entry, int]] = OrderedDict()
-        self._total_bytes = 0
-        self._refs: dict[str, tuple[str, Path]] = dict(refs)
-        if loaded is not None:
-            for key, entry in loaded.items():
-                self._put_loaded(key, entry)
+        self._refs = dict(refs)
+        self._loaded = LruCache(loaded, max_bytes=max_bytes)
+        self._max_entries = cache_limit("max_entries", max_entries)
+        self._trim_clean()
+
+    def _trim_clean(self) -> None:
+        # The entry-count target only applies to reloadable results. The byte limit covers all results.
+        if self._max_entries is None or len(self._loaded) <= self._max_entries:
+            return
+        for key in self._loaded:
+            if key in self._refs:
+                del self._loaded[key]
+                if len(self._loaded) <= self._max_entries:
+                    break
 
     @property
     def total_bytes(self) -> int:
-        return self._total_bytes
-
-    def _put_loaded(self, key: str, entry: Entry) -> None:
-        size = entry_bytes(entry)
-        if key in self._loaded:
-            _, old_size = self._loaded[key]
-            self._total_bytes -= old_size
-        self._loaded[key] = (entry, size)
-        self._loaded.move_to_end(key)
-        self._total_bytes += size
-        self._evict_clean(keep=key)
-
-    def _evict_clean(self, *, keep: str) -> None:
-        if (self._max_bytes is None or self._total_bytes <= self._max_bytes) and (
-            self._max_entries is None or len(self._loaded) <= self._max_entries
-        ):
-            return
-        # Only evict disk-backed entries so unsaved in-memory entries are never silently dropped.
-        evictable = [k for k in self._loaded if k != keep and k in self._refs]
-        for victim in evictable:
-            if (self._max_bytes is None or self._total_bytes <= self._max_bytes) and (
-                self._max_entries is None or len(self._loaded) <= self._max_entries
-            ):
-                break
-            _, evicted_size = self._loaded.pop(victim)
-            self._total_bytes -= evicted_size
+        return self._loaded.total_bytes
 
     @classmethod
     def from_folder(
@@ -374,9 +354,7 @@ class _LazyCache(MutableMapping[str, Entry]):
 
     def __getitem__(self, key: str) -> Entry:
         if key in self._loaded:
-            entry, _ = self._loaded[key]
-            self._loaded.move_to_end(key)
-            return entry
+            return self._loaded[key]
         item = self._refs.get(key)
         if item is None:
             raise KeyError(key)
@@ -392,18 +370,19 @@ class _LazyCache(MutableMapping[str, Entry]):
                 raise
             self._refs.pop(key, None)
             raise KeyError(key) from err
-        self._put_loaded(key, entry)
+        self._loaded[key] = entry
+        self._trim_clean()
         return entry
 
     def __setitem__(self, key: str, item: Entry) -> None:
         self._refs.pop(key, None)
-        self._put_loaded(key, item)
+        self._loaded[key] = item
+        self._trim_clean()
 
     def __delitem__(self, key: str) -> None:
         removed_loaded = key in self._loaded
         if removed_loaded:
-            _, old_size = self._loaded.pop(key)
-            self._total_bytes -= old_size
+            del self._loaded[key]
         ref = self._refs.pop(key, None)
         if not removed_loaded and (ref is None or not ref[1].exists()):
             raise KeyError(key)
@@ -422,10 +401,11 @@ class _LazyCache(MutableMapping[str, Entry]):
         blob_sha, blob_path = item
         try:
             verify_file(blob_path, blob_sha)
+            value.metadata(blob_path)
         except FileNotFoundError:
             self._refs.pop(key, None)
             return None
-        except (OSError, ValueError):
+        except value.ARCHIVE_ERRORS:
             if self._strict:
                 raise
             self._refs.pop(key, None)
@@ -436,11 +416,11 @@ class _LazyCache(MutableMapping[str, Entry]):
         """A lazy view restricted to `keys`, without loading unread files."""
         wanted = set(keys)
         live_refs = {k: v for k, v in self._refs.items() if k in wanted and (k in self._loaded or v[1].exists())}
-        loaded = {k: entry for k, (entry, _) in self._loaded.items() if k in wanted}
+        loaded = {k: entry for k, entry in self._loaded.items() if k in wanted}
         return _LazyCache(
             live_refs,
             loaded,
-            max_bytes=self._max_bytes,
+            max_bytes=self._loaded.max_bytes,
             max_entries=self._max_entries,
             strict=self._strict,
         )
@@ -487,14 +467,20 @@ class DiskCache(MutableMapping[str, Entry]):
     ) -> None:
         self._root = Path(root)
         self._ram = LruCache(max_bytes=max_ram_bytes, max_entries=max_ram_entries)
-        self._max_disk_bytes = max_disk_bytes
+        self._max_disk_bytes = cache_limit("max_disk_bytes", max_disk_bytes)
         self._min_write_seconds = min_write_seconds
         self._prune_grace_seconds = prune_grace_seconds
         self._stamp_max_age_seconds = stamp_max_age_seconds
-        self._disk_backed: set[str] = set()
+        self._invalid_refs: set[str] = set()
         self._writes = 0
         self._written_bytes = 0
         self._lock = threading.RLock()
+
+    @property
+    def total_bytes(self) -> int:
+        """Bytes charged to the in-memory cache."""
+        with self._lock:
+            return self._ram.total_bytes
 
     @property
     def root(self) -> Path:
@@ -509,7 +495,7 @@ class DiskCache(MutableMapping[str, Entry]):
         return self._root / CACHE / _stamp_hash()
 
     def _lookup_disk(self, key: str) -> tuple[str, Path] | None:
-        if not _is_safe_key(key):
+        if not _is_safe_key(key) or key in self._invalid_refs:
             return None
         ref_path = self._refs_dir / f"{key}.ref"
         try:
@@ -541,37 +527,50 @@ class DiskCache(MutableMapping[str, Entry]):
             verify_file(blob_path, blob_sha)
             entry = Entry(*value.load(blob_path))
         except value.ARCHIVE_ERRORS as err:
+            with self._lock:
+                if self._lookup_disk(key) == found:
+                    self._invalidate(key)
             raise KeyError(key) from err
         with contextlib.suppress(OSError):
             _touch(self._refs_dir / f"{key}.ref")
             _touch(blob_path)
         with self._lock:
+            if found != self._lookup_disk(key):
+                raise KeyError(key)
             self._ram[key] = entry
-            self._disk_backed.add(key)
         return entry
 
-    def record(self, key: str, item: Entry, elapsed_s: float | None = None) -> None:
-        """Store `item` in RAM LRU and write through atomically to disk when `elapsed_s` meets the threshold."""
-        with self._lock:
-            self._ram[key] = item
-            if elapsed_s is not None and elapsed_s < self._min_write_seconds:
-                self._disk_backed.discard(key)
-                return
-        if not _is_safe_key(key):
-            return
-        blobs_dir = self._blobs_dir
-        refs_dir = self._refs_dir
+    def _invalidate(self, key: str) -> None:
         try:
-            blobs_dir.mkdir(parents=True, exist_ok=True)
-            refs_dir.mkdir(parents=True, exist_ok=True)
-            blob_sha = _write_blob_atomic(blobs_dir, item)
-            _publish_ref(refs_dir, key, blob_sha)
-            blob_size = (blobs_dir / f"{blob_sha}.npz").stat().st_size
-        except (OSError, TypeError, ValueError):
-            return
+            (self._refs_dir / f"{key}.ref").unlink(missing_ok=True)
+        except OSError:
+            # A read-only cache may still contain the superseded value.
+            self._invalid_refs.add(key)
+
+    def record(self, key: str, item: Entry, elapsed_s: float | None = None) -> None:
+        """Publish the new result or discard its old reference, even if the replacement cannot fit in RAM."""
+        blob_sha = None
+        safe = _is_safe_key(key)
+        if safe and (elapsed_s is None or elapsed_s >= self._min_write_seconds):
+            with contextlib.suppress(OSError, TypeError, ValueError):
+                self._blobs_dir.mkdir(parents=True, exist_ok=True)
+                self._refs_dir.mkdir(parents=True, exist_ok=True)
+                blob_sha = _write_blob_atomic(self._blobs_dir, item)
         should_prune = False
         with self._lock:
-            self._disk_backed.add(key)
+            self._ram[key] = item
+            if not safe:
+                return
+            if blob_sha is None:
+                self._invalidate(key)
+                return
+            try:
+                blob_size = (self._blobs_dir / f"{blob_sha}.npz").stat().st_size
+                _publish_ref(self._refs_dir, key, blob_sha)
+            except OSError:
+                self._invalidate(key)
+                return
+            self._invalid_refs.discard(key)
             self._writes += 1
             self._written_bytes += blob_size
             if self._max_disk_bytes is not None and (
@@ -591,7 +590,6 @@ class DiskCache(MutableMapping[str, Entry]):
             if key in self._ram:
                 del self._ram[key]
                 removed = True
-            self._disk_backed.discard(key)
         if _is_safe_key(key):
             ref_path = self._refs_dir / f"{key}.ref"
             try:
@@ -621,16 +619,14 @@ class DiskCache(MutableMapping[str, Entry]):
 
     def source_blob(self, key: str) -> tuple[str, Path] | None:
         """Verified `(sha256, path)` for a disk-backed cache entry, or None."""
-        with self._lock:
-            if key in self._ram and key not in self._disk_backed:
-                return None
         found = self._lookup_disk(key)
         if found is None:
             return None
         blob_sha, blob_path = found
         try:
             verify_file(blob_path, blob_sha)
-        except (OSError, ValueError):
+            value.metadata(blob_path)
+        except value.ARCHIVE_ERRORS:
             return None
         return blob_sha, blob_path
 
@@ -642,9 +638,7 @@ class DiskCache(MutableMapping[str, Entry]):
             for key in keys:
                 if key in self._ram:
                     loaded[key] = self._ram[key]
-                    if key in self._disk_backed and (disk := self._lookup_disk(key)) is not None:
-                        refs[key] = disk
-                elif (disk := self._lookup_disk(key)) is not None:
+                if (disk := self._lookup_disk(key)) is not None:
                     refs[key] = disk
         return _LazyCache(
             refs,
@@ -738,7 +732,7 @@ class DiskCache(MutableMapping[str, Entry]):
             except FileNotFoundError:
                 continue
             with self._lock:
-                self._disk_backed.discard(ref_file.stem)
+                self._invalid_refs.discard(ref_file.stem)
             ref_counts[blob_sha] = ref_counts.get(blob_sha, 1) - 1
             if ref_counts[blob_sha] <= 0:
                 remaining -= blob_sizes.get(blob_sha, 0)

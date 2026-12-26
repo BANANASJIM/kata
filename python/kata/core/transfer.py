@@ -229,6 +229,20 @@ def _landmarks(old: Geometry, new: Geometry, parents: list[list[int]]) -> dict[s
     return out
 
 
+def _keep_id(name: str, values: Array, old: Array, new: Array) -> Array:
+    rows: dict[int, int] = {}
+    for row, (key, item) in enumerate(zip(old.tolist(), values, strict=True)):
+        first = rows.setdefault(key, row)
+        if first != row and values[first].tobytes() != item.tobytes():
+            message = f"point.{name}: split copies of point ID {key} must agree"
+            raise ValueError(message)
+    result = np.zeros((len(new), *values.shape[1:]), dtype=values.dtype)
+    for row, key in enumerate(new.tolist()):
+        if key in rows:
+            result[row] = values[rows[key]]
+    return result
+
+
 def apply(old: Geometry, stencil: Mapping[str, Any]) -> tuple[Geometry, list[str]]:
     """Build immutable geometry and identify unsupported columns by element and name."""
     # Offsets and patch placement can move points away from the interpolation of their sources.
@@ -264,8 +278,7 @@ def apply(old: Geometry, stencil: Mapping[str, Any]) -> tuple[Geometry, list[str
             elif rule == "weights" and name not in dest:
                 dest.update(_skin(old.point, sources[level]))
             elif rule == "keep_id":
-                lookup = dict(zip(map(int, old.point["id"]), values, strict=True))
-                dest[name] = [lookup.get(int(v), 0.0) for v in g.point["id"]]
+                dest[name] = _keep_id(name, values, old.point["id"], g.point["id"])
             elif rule in ("linear", "linear_in_island", "nearest", "majority") and name != "position":
                 dest[name] = _sample(values, sources[level], spec)
     changes["edge"] |= _lines(old, g, edges, stencil)

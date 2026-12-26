@@ -889,10 +889,10 @@ def test_store_lru_cache_and_lazy_cache_bounded_eviction_with_disk_reload(
     assert set(lru) == {"a", "c"}
     assert lru.total_bytes <= 9000
 
-    # Oversized single entry is kept intact (never immediately self-evicted).
     tiny = LruCache(max_bytes=16)
     tiny["only"] = e1
-    assert tiny["only"] is e1
+    assert not tiny
+    assert tiny.total_bytes == 0
 
     # 2. _LazyCache enforces bounded in-memory residency and transparently reloads evicted blobs from disk.
     c = toy.bone_and_muscle(tmp_path).apply(toy.scale, "B", id="longer", factor=2)
@@ -924,7 +924,7 @@ def test_store_lru_cache_and_lazy_cache_bounded_eviction_with_disk_reload(
     )
     assert second_val is not None
 
-    # Dirty unbacked in-memory entries must never be silently evicted before save(); only disk-backed entries evict.
+    # The entry-count target only evicts reloadable results.
     lazy2 = native._LazyCache.from_folder(_stamp_cache_dir(folder), folder / "blobs", max_entries=2)  # noqa: SLF001
     _ = lazy2[keys[0]]  # Load one disk-backed entry into _loaded.
     for idx, entry_val in enumerate((e1, e2, e3)):

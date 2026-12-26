@@ -874,7 +874,10 @@ fn build_curve_mesh(chains: &[CurveChain]) -> Result<Mesh, String> {
         edges: Some(edges.into()),
     };
     let mut attributes = BTreeMap::from([
-        ("point".to_owned(), edge_column(Carry::Derive, 2, edge_values, edge_ids)),
+        (
+            "point".to_owned(),
+            edge_column(Carry::Topology, 2, edge_values, edge_ids),
+        ),
         ("curve_width".to_owned(), point_column(1, widths)),
         ("curve_thickness".to_owned(), point_column(1, thicknesses)),
         ("curve_twist".to_owned(), point_column(1, twists)),

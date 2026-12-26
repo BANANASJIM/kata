@@ -388,19 +388,23 @@ def ray_hits(
 ) -> dict[str, NDArray[Any]]:
     """Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit.
 
-    The result has a row per hit, the nearest of each ray or with `all_hits` every one: `ray`, the row of the ray,
-    `point`, the XYZ, `distance`, `normal`, and the place as `triangle`, a row of `packing.triangles(geometry)`, with
-    its `barycentric` weights. `packing.triangle_faces(geometry)[triangle]` is the polygon. A ray that misses has none.
-    See also: `skin.closest_points`, which names them alike, and `Picture.points_at`.
+    Each hit gives the input `ray` row, the XYZ `point`, `distance`, `normal` and stable polygon `face_id`
+    (uint64) for `mesh.locate`. The `barycentric` weights refer to `triangle_row` (uint32) in the full
+    `packing.triangles(geometry)` table, even within a region. A miss has no row. By default only the nearest
+    hit per ray is returned. Set `all_hits` to include every hit in distance order.
 
     >>> from kata.core.value import Geometry
-    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], face_ids=[17])
     >>> hit = ray_hits(g, [[0.2, 0.2, 1], [2, 2, 1]], [[0, 0, -1], [0, 0, -1]])
-    >>> hit["ray"].tolist(), hit["distance"].tolist(), hit["triangle"].tolist()
-    ([0], [1.0], [0])
+    >>> hit["ray"].tolist(), hit["distance"].tolist(), hit["face_id"].tolist(), hit["triangle_row"].tolist()
+    ([0], [1.0], [17], [0])
     """
+    for element, name in (("point", "position"), ("corner", "point"), ("face", "size"), ("face", "id")):
+        if name not in getattr(geometry, element):
+            message = f"ray_hits requires a polygon mesh with {element}.{name}"
+            raise ValueError(message)
     subset = None if region is None else selection.region_triangles(geometry, region)
-    return native.ray_hits(
+    hits = native.ray_hits(
         geometry.point["position"],
         packing.triangles(geometry),
         origins,
@@ -408,6 +412,8 @@ def ray_hits(
         subset=subset,
         all_hits=all_hits,
     )
+    hits["face_id"] = _triangle_face_ids(geometry)[hits["triangle_row"]]
+    return hits
 
 
 def _seam_check(  # noqa: PLR0913

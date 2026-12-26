@@ -1405,7 +1405,7 @@ fn build_combined_curve_mesh(trees: &[TreeCurveData]) -> Result<Mesh, String> {
         "point".to_owned(),
         Attribute {
             level: Level::Edge,
-            carry: Carry::Derive,
+            carry: Carry::Topology,
             width: 2,
             values: Values::I32(edge_values.into()),
             edges: Some(edge_ids.into()),

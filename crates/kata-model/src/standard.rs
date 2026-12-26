@@ -53,7 +53,7 @@ pub struct ColumnSpec {
     pub dtype: String,
     #[serde(default)]
     pub width: Option<serde_json::Value>,
-    pub transfer: String,
+    pub transfer: Carry,
     pub seam: Option<String>,
     pub default: Option<f32>,
     #[serde(default)]
@@ -64,22 +64,6 @@ pub struct ColumnSpec {
     pub unit: UnitSpec,
     #[serde(default)]
     pub transform: Option<VectorTransform>,
-}
-
-impl ColumnSpec {
-    #[must_use]
-    pub fn carry(&self) -> Option<Carry> {
-        match self.transfer.as_str() {
-            "linear" => Some(Carry::Linear),
-            "linear_in_island" => Some(Carry::LinearInIsland),
-            "weights" => Some(Carry::Weights),
-            "majority" => Some(Carry::Majority),
-            "edge_split" => Some(Carry::EdgeSplit),
-            "derive" => Some(Carry::Derive),
-            "recompute" => Some(Carry::Recompute),
-            _ => None,
-        }
-    }
 }
 
 impl CoreStandard {
@@ -122,7 +106,7 @@ impl CoreStandard {
         let col = self.attribute(level, name)?;
         Some(Spec {
             level,
-            carry: col.carry()?,
+            carry: col.transfer,
             unit: col.unit.is_unit(),
         })
     }

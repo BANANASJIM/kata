@@ -1,9 +1,10 @@
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
 
 from kata import Geometry
+from kata.algorithms import curve, surface
 from kata.core import packing, standard, transfer
 from kata.kernels.native import conversion
 
@@ -107,8 +108,85 @@ def test_edge_origins_and_surviving_ids() -> None:
     assert q.edge["seam"].sum() == 2
     assert q.point["corner_sharpness"].tolist() == [1, 2, 3, 4, 0, 0]
     part = conversion._part(packing.from_geometry(q))  # noqa: SLF001
+    assert part.attribute_specs["corner_sharpness"]["carry"] == "keep_id"
+    assert part.attribute_specs["point"]["carry"] == "topology"
     rebuilt = packing.to_geometry(conversion._mesh(part))  # noqa: SLF001
     np.testing.assert_array_equal(rebuilt.point["corner_sharpness"], q.point["corner_sharpness"])
+
+
+def test_keep_id_uses_ids_across_reordering_seam_copies_and_subdivision() -> None:
+    sharp = _quad().replace(point={"corner_sharpness": [1.5, 2, 3, 0.5]})
+    stencil = _split()
+    stencil["point_ids"] = [40, 30, 20, 10, 51, 52]
+    split, _ = transfer.apply(sharp, stencil)
+    assert split.point["corner_sharpness"].tolist() == [3, 1.5, 0.5, 2, 0, 0]
+    split = split.replace(
+        corner={"uv": np.tile([[0, 0], [1, 0], [1, 1], [0, 1]], (2, 1))},
+        point={"corner_sharpness": [3, 1.5, 0.5, 2, 2.5, 0]},
+    )
+    assert len(packing.from_geometry(split)["point_ids"]) > len(split.point["id"])
+    expected = dict(zip(split.point["id"].tolist(), split.point["corner_sharpness"].tolist(), strict=True))
+    for _ in range(2):
+        split, _ = surface.subd_evaluate(split, level=1)
+        ids = split.point["id"].tolist()
+        assert expected.keys() <= set(ids)
+        np.testing.assert_array_equal(split.point["corner_sharpness"], [expected.get(i, 0) for i in ids])
+
+
+def test_keep_id_requires_agreement_across_split_rows_in_any_order() -> None:
+    top, high = 2**64 - 1, 2**53
+    xyz = [[0, 0, 0], [1, 0, 0.15], [1, 1, 0], [0, 1, 0], [1, 0, 0.15], [2, 0, 0.5], [2, 1, 0], [1, 1, 0]]
+    g = Geometry.polygons(
+        xyz, range(8), 4, point_ids=[23, top, high + 1, 24, top, 41, 42, high + 1], face_ids=[top, high + 1]
+    )
+    g = g.replace(point={"corner_sharpness": [0, 2, 0, 0, 0, 0, 0, 0]})
+    swap = [0, 4, 2, 3, 1, 5, 6, 7]
+    permuted = g.replace(point={k: v[swap] for k, v in g.point.items()}, corner={"point": swap})
+    stencil = _split()
+    stencil["point_ids"][0] = top
+    for cage in (g, permuted):
+        with pytest.raises(ValueError, match=rf"corner_sharpness.*{top}"):
+            surface.subd_evaluate(cage, level=1)
+        with pytest.raises(ValueError, match=rf"corner_sharpness.*{top}"):
+            transfer.apply(cage, stencil)
+
+    cage = permuted.replace(point={"corner_sharpness": [0, 2, 0, 0, 2, 0, 0, 0]})
+    assert transfer.apply(cage, stencil)[0].point["corner_sharpness"][0] == 2
+    for _ in range(2):
+        cage, _ = surface.subd_evaluate(cage, level=1)
+        assert cage.point["corner_sharpness"][cage.point["id"].tolist().index(top)] == 2
+
+
+@pytest.mark.parametrize("last", [2**64 - 1, 2**64 - 2])
+@pytest.mark.parametrize("mode", ["linear", "catmull_rom", "cubic_bspline"])
+def test_curve_resample_reserves_high_and_low_ids(
+    last: int, mode: Literal["linear", "catmull_rom", "cubic_bspline"]
+) -> None:
+    path = Geometry(
+        point={"id": [0, 17, last], "position": [[0, 0, 0], [1, 0, 0], [2, 0, 0]], "corner_sharpness": [1, 2, 3]},
+        edge={"point": [[0, 1], [1, 2]]},
+    )
+    sampled, report = curve.curve_resample(path, count=5, interpolation=mode)
+    ids = sampled.point["id"].tolist()
+    assert len(set(ids)) == report["output_points"] == 5
+    assert 17 not in ids
+    a, b = sampled.edge["point"].T
+    assert (a != b).all()
+    assert len(a) == 4
+    assert sorted(sampled.point["position"][:, 0]) == pytest.approx([0, 0.5, 1, 1.5, 2])
+    assert sampled.point["corner_sharpness"].tolist() == [{0: 1, last: 3}.get(i, 0) for i in ids]
+
+
+def test_curve_resample_keeps_sharpness_only_at_surviving_ids() -> None:
+    path = Geometry(
+        point={"id": [30, 10, 20], "position": [[0, 0, 0], [1, 0, 0], [2, 0, 0]], "corner_sharpness": [1, 2, 3]},
+        edge={"point": [[0, 1], [1, 2]]},
+    )
+    sampled, _ = curve.curve_resample(path, count=5)
+    values = dict(zip(sampled.point["id"].tolist(), sampled.point["corner_sharpness"].tolist(), strict=True))
+    assert values.pop(30) == 1
+    assert values.pop(20) == 3
+    assert list(values.values()) == [0, 0, 0]
 
 
 def test_weighted_votes_nearest_and_reporting(monkeypatch: pytest.MonkeyPatch) -> None:

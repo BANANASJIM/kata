@@ -25,22 +25,21 @@ struct Slid {
 }
 
 impl Slid {
-    fn landed(&mut self, id: u64, landing: &crate::slide::Landing, point: glam::DVec3) {
+    fn landed(&mut self, id: u64, support: &str, landing: &crate::slide::Landing, point: glam::DVec3) {
         self.landings.insert(
             id.to_string(),
-            json!({"face": landing.face, "foot": landing.foot.to_array(), "normal": landing.normal.to_array(),
-                "point": point.to_array()}),
+            json!({"support": support, "face_id": landing.face_id, "triangle_row": landing.triangle_row,
+                "foot": landing.foot.to_array(), "normal": landing.normal.to_array(), "point": point.to_array()}),
         );
-    }
-
-    fn add(&mut self, id: u64, landing: &crate::slide::Landing) {
         if let Some((face, distance)) = landing.rival {
-            self.rivals.push(json!({"point_id": id, "face": landing.face,
-                "rival_face": face, "rival_distance_m": distance}));
+            self.rivals.push(
+                json!({"point_id": id, "support": support, "triangle_row": landing.triangle_row,
+                "rival_triangle_row": face, "rival_distance_m": distance}),
+            );
         }
         if let Some((from, to)) = landing.fold {
             self.folds
-                .push(json!({"point_id": id, "from_face": from, "to_face": to}));
+                .push(json!({"point_id": id, "support": support, "from_triangle_row": from, "to_triangle_row": to}));
         }
         if landing.beyond {
             self.beyond.push(json!(id));
@@ -324,9 +323,8 @@ impl Connections {
                     continue;
                 }
             };
-            report.add(id, &landing);
             let target = landing.placed + (landing.target - landing.placed) * f64::from(share);
-            report.landed(id, &landing, target);
+            report.landed(id, name, &landing, target);
             motion.add_fixed(id, target.as_vec3() - start)?;
         }
         Ok(report)

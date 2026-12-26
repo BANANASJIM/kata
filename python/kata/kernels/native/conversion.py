@@ -15,18 +15,10 @@ SKELETON = ("names", "parents", "translations", "rotations", "scales", "inverse_
 SKELETON_OPTIONAL = ("inherit_scales", "follows")
 
 
-def _attribute(spec: Mapping[str, Any]) -> Mapping[str, Any]:
-    # The native subdivision reader requires Majority for point sharpness.
-    if spec.get("carry") == "keep_id":
-        return {**spec, "carry": "majority"}
-    return spec
-
-
 def _part(mesh: Mesh) -> Any:
     """The native mesh of a dict of its fields; morphs are displacement arrays by name."""
     morphs = {name: _kata.Morph(delta) for name, delta in mesh.get("morphs", {}).items()}
-    attributes = {name: _attribute(spec) for name, spec in mesh.get("attributes", {}).items()}
-    return _kata.Part(**{**mesh, "morphs": morphs, "attributes": attributes})
+    return _kata.Part(**{**mesh, "morphs": morphs})
 
 
 def _mesh(part: Any) -> dict[str, Any]:

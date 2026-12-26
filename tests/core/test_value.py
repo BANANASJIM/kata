@@ -668,9 +668,8 @@ def test_receipt_bytewise_shortcut_and_compressed_save(tmp_path: Path) -> None:
     diff_rep = receipt.compare({"m": g_a}, {"m": g_diff}).changed["m"]
     assert diff_rep["point/position"]["rows"] == 1
     assert diff_rep["point/position"]["largest"] == pytest.approx(0.5)
-    obj_a = np.array([{"a": 1}], dtype=object)
-    obj_b = np.array([{"a": 1}], dtype=object)
-    assert receipt._same_bytes(obj_a, obj_b) is False  # noqa: SLF001
+    with pytest.raises(TypeError, match="object dtype"):
+        value.Data(arrays={"invalid": np.array([{"a": 1}], dtype=object)})
 
     # Exporting a polygon mesh carrying edge["point"] does not report a spurious "attributes: point" loss.
     import kata  # noqa: PLC0415

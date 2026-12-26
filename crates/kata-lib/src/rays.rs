@@ -15,7 +15,7 @@ use crate::mesh::vertex_normals;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     pub ray: u32,
-    pub face: u32,
+    pub triangle_row: u32,
     pub barycentric: [f32; 3],
     pub point: [f32; 3],
     pub distance: f32,
@@ -30,7 +30,7 @@ pub struct Hit {
 pub struct Rays<'a> {
     positions: &'a [[f32; 3]],
     triangles: Vec<[u32; 3]>,
-    faces: Option<Vec<u32>>,
+    triangle_rows: Option<Vec<u32>>,
     bvh: Bvh,
 }
 
@@ -38,7 +38,7 @@ impl<'a> Rays<'a> {
     pub fn from_triangles(
         positions: &'a [[f32; 3]],
         triangles: Vec<[u32; 3]>,
-        faces: Option<Vec<u32>>,
+        triangle_rows: Option<Vec<u32>>,
     ) -> Result<Self, String> {
         if let Some(index) = triangles.iter().flatten().find(|&&i| i as usize >= positions.len()) {
             return Err(format!("no vertex {index}; valid vertices are 0..{}", positions.len()));
@@ -51,7 +51,7 @@ impl<'a> Rays<'a> {
         Ok(Self {
             positions,
             triangles,
-            faces,
+            triangle_rows,
             bvh,
         })
     }
@@ -176,7 +176,7 @@ impl<'a> Rays<'a> {
             order,
             Hit {
                 ray: 0,
-                face: self.faces.as_ref().map_or(order, |faces| faces[order as usize]),
+                triangle_row: self.triangle_rows.as_ref().map_or(order, |rows| rows[order as usize]),
                 barycentric: weights.map(|w| w as f32),
                 point: point.as_vec3().to_array(),
                 distance: (along * length) as f32,

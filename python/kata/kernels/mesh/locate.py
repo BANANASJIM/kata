@@ -173,7 +173,7 @@ def _tried(surface: Surface, patches: Sequence[_Patch], ways: Sequence[NDArray[n
         surface.position, surface.triangles, np.concatenate(start), np.concatenate(toward), all_hits=True
     )
     order = np.argsort(hits["ray"], kind="stable")
-    ray, distance, triangle = (hits[name][order] for name in ("ray", "distance", "triangle"))
+    ray, distance, triangle = (hits[name][order] for name in ("ray", "distance", "triangle_row"))
     ends = np.cumsum([0, *map(len, start)])
     found = []
     for patch, w, t, s, first, last in zip(patches, ways, toward, start, ends, ends[1:], strict=False):

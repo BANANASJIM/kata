@@ -57,6 +57,16 @@ impl Mesh {
             .map_or(self.indices.len(), |sizes| sizes.len())
     }
 
+    /// Stable polygon ID for each triangle in the fan table.
+    #[must_use]
+    pub fn triangle_face_ids(&self) -> Vec<u64> {
+        let ids = self.face_keys();
+        self.triangle_polygons()
+            .into_iter()
+            .map(|row| ids[row as usize])
+            .collect()
+    }
+
     /// The polygon each triangle belongs to.
     #[must_use]
     pub fn triangle_polygons(&self) -> Vec<u32> {

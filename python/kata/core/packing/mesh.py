@@ -247,7 +247,7 @@ def _pack_attribute(
         return {
             "values": values.astype(np.int32),
             "level": element,
-            "carry": "derive",
+            "carry": standard.GEOMETRY[element][name]["transfer"],
             "edges": geometry.point["id"][values],
         }
     spec: dict[str, Any] = {"values": values, "level": element}
