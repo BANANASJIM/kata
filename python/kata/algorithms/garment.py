@@ -291,22 +291,31 @@ def garment_measure(
     **colliders: Geometry,
 ) -> dict[str, Any]:
     """Inspect strain and self crossings. Supply the pattern for panel and sewing metrics.
-    Supply contacts by part name for clearance.
+    Supply contacts by part name for clearance. Face IDs, including the two incident faces in
+    stack and thread worst pairs, work with mesh.locate. face_strain is the peak absolute principal
+    stretch error in polygon order, relative to the flat cut for pattern panels or rest otherwise.
+    Unmeasured faces have None.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],[0,1,2])
     >>> garment_measure(g)["self_crossings"]
     0
     """
-    mesh = packing.surface(geometry) | {"point_ids": geometry.point["id"]}
+
+    def measured(g: Geometry) -> dict[str, Any]:
+        return packing.surface(g) | {
+            "point_ids": g.point["id"],
+            "face_ids": g.face["id"],
+            "polygon_sizes": g.face["size"],
+        }
+
+    mesh = measured(geometry)
     reference = (
         packing.surface(rest)
         if rest is not None
         else mesh | {"positions": geometry.point.get("rest", mesh["positions"])}
     )
-    return native.garment_measure(
-        mesh, reference, pattern, contacts, {k: packing.surface(v) for k, v in colliders.items()}
-    )
+    return native.garment_measure(mesh, reference, pattern, contacts, {k: measured(v) for k, v in colliders.items()})
 
 
 @query(id="garment_seam_anchors")

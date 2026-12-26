@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub(super) struct EdgeStrain {
-    ends: Edge,
+    ends: [u64; 2],
     panel_uv: [[f32; 2]; 2],
     cut_m: f32,
     gathered_m: f32,
@@ -21,7 +21,7 @@ pub(super) struct Thread {
     fed_m: f32,
     actual_m: f32,
     peak_n: f32,
-    worst: Edge,
+    worst: Option<[u64; 2]>,
 }
 
 #[derive(Serialize)]
@@ -29,24 +29,38 @@ pub(super) struct Stack {
     samples: usize,
     reversed: usize,
     min_gap_m: f32,
-    worst: Edge,
+    worst: Option<[u64; 2]>,
 }
 
 pub(super) struct Metrics<'a> {
     a: &'a Assembly,
     draft: &'a Draft,
     mesh: &'a Mesh,
+    incident: Vec<Option<u64>>,
     gathered: BTreeMap<(usize, usize), f32>,
 }
 
 impl<'a> Metrics<'a> {
     pub(super) fn new(a: &'a Assembly, draft: &'a Draft, mesh: &'a Mesh) -> Self {
+        let mut incident = vec![None; mesh.positions.len()];
+        for (face, &id) in mesh.indices.iter().zip(mesh.face_keys().iter()) {
+            for &i in face {
+                incident[i as usize].get_or_insert(id);
+            }
+        }
         Self {
+            incident,
             a,
             draft,
             mesh,
             gathered: a.gathered(draft),
         }
+    }
+
+    // A stitch or stack spans points, which need not share an edge. Give
+    // one face from the local panel at each end for mesh.locate.
+    fn faces(&self, [a, b]: Edge) -> Option<[u64; 2]> {
+        Some([self.incident[a]?, self.incident[b]?])
     }
 
     fn distance(&self, [i, j]: Edge) -> f32 {
@@ -56,6 +70,7 @@ impl<'a> Metrics<'a> {
     pub(super) fn edges(&self, id: &Id) -> (Option<EdgeStrain>, [f64; 2]) {
         let a = self.a;
         let cut = &self.draft.panels[id];
+        let point_ids = self.mesh.point_keys();
         let mut seen = std::collections::HashSet::new();
         let mut strains = Vec::new();
         let worst = self.mesh.regions[id.as_str()]
@@ -70,7 +85,7 @@ impl<'a> Metrics<'a> {
                 let rest_m = a.rest_length(cut, i, j, gather);
                 let actual_m = self.distance(ends);
                 (rest_m > 0.).then(|| EdgeStrain {
-                    ends,
+                    ends: ends.map(|i| point_ids[i]),
                     panel_uv: ends.map(|v| a.strip.uvs[v]),
                     cut_m,
                     gathered_m: cut_m / gather,
@@ -98,7 +113,7 @@ impl<'a> Metrics<'a> {
             samples: samples.len(),
             reversed: 0,
             min_gap_m: f32::INFINITY,
-            worst: [0; 2],
+            worst: None,
         };
         for &ids in samples {
             let gap = |points: &[[f32; 3]]| {
@@ -109,7 +124,7 @@ impl<'a> Metrics<'a> {
             report.reversed += usize::from(distance < 0.);
             if distance < report.min_gap_m {
                 report.min_gap_m = distance;
-                report.worst = [ids[0], ids[1]];
+                report.worst = self.faces([ids[0], ids[1]]);
             }
         }
         (!samples.is_empty()).then_some(report)
@@ -126,7 +141,7 @@ impl<'a> Metrics<'a> {
                     fed_m: 0.,
                     actual_m: 0.,
                     peak_n: 0.,
-                    worst: track.stitches[0].ends,
+                    worst: self.faces(track.stitches[0].ends),
                 };
                 for s in &track.stitches {
                     let chord = self.distance(s.ends);
@@ -138,7 +153,7 @@ impl<'a> Metrics<'a> {
                     let force = machine.tension.mul_add(extension(1.), band);
                     if force > report.peak_n {
                         report.peak_n = force;
-                        report.worst = s.ends;
+                        report.worst = self.faces(s.ends);
                     }
                     report.fed_m += s.fed_m;
                     report.actual_m += chord;

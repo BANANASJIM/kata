@@ -5,7 +5,7 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 struct Site {
-    face: usize,
+    face_id: u64,
     panel: String,
     seams: Vec<Id>,
     panel_uv: [[f32; 2]; 3],
@@ -19,8 +19,8 @@ struct PanelReport {
     pinned_samples: usize,
     displacement_p95_m: f64,
     elastic_p05_p95: [f64; 2],
-    placement: fit::Strain,
-    strain: fit::Strain,
+    placement: fit::StrainReport,
+    strain: fit::StrainReport,
     worst: Option<Site>,
     worst_edge: Option<super::metric::EdgeStrain>,
     stack: Option<super::metric::Stack>,
@@ -56,16 +56,14 @@ pub(super) struct Labels<'a> {
     mesh: &'a Mesh,
     assembly: &'a Assembly,
     draft: &'a Draft,
-    names: Vec<&'a str>,
     seams: Vec<Vec<Id>>,
     arcs: Vec<Vec<(Id, f32)>>,
 }
 
 impl Labels<'_> {
-    fn site(&self, face: usize) -> Site {
-        let panel = self.names[face].to_string();
+    fn site(&self, id: &Id, face: usize) -> Site {
         let mut seams = Vec::new();
-        let ids = self.mesh.indices[face].map(|i| i as usize % self.assembly.rest.len());
+        let ids = self.mesh.indices[face].map(|i| i as usize);
         for i in ids {
             for id in &self.seams[i] {
                 if !seams.contains(id) {
@@ -74,8 +72,8 @@ impl Labels<'_> {
             }
         }
         Site {
-            face,
-            panel,
+            face_id: self.mesh.face_keys()[face],
+            panel: id.to_string(),
             seams,
             panel_uv: ids.map(|i| self.assembly.strip.uvs[i]),
             xy_m: ids.map(|i| self.assembly.rest[i].to_array()),
@@ -83,7 +81,7 @@ impl Labels<'_> {
         }
     }
 
-    pub(super) fn measures(&self) -> Measures {
+    pub(super) fn measures(&self, face_strain: &mut [Option<f64>], polygons: &[usize]) -> Measures {
         let a = self.assembly;
         let metric = super::metric::Metrics::new(a, self.draft, self.mesh);
         let flat: Vec<_> = a.rest.iter().map(|p| p.extend(0.).to_array()).collect();
@@ -98,8 +96,12 @@ impl Labels<'_> {
         }
         for id in a.layout.keys() {
             let faces = || self.mesh.regions[id.as_str()].iter().map(|&i| i as usize);
-            let strain = fit::strain(&flat, self.mesh, faces());
-            let placement = fit::strain(&flat, &initial, faces());
+            let ids = self.mesh.face_keys();
+            let face_id = |i: usize| ids[i];
+            let strain = fit::strain(&flat, self.mesh, faces(), face_id, |i, value| {
+                fit::record_peak(&mut face_strain[polygons[i]], value);
+            });
+            let placement = fit::strain(&flat, &initial, faces(), face_id, |_, _| {});
             let area_m2 = faces()
                 .map(|i| {
                     let [p, q, r] = self.mesh.indices[i].map(|j| a.rest[j as usize]);
@@ -113,7 +115,7 @@ impl Labels<'_> {
                 .map(|i| f64::from(Vec3::from(a.strip.positions[i]).distance(self.mesh.positions[i].into())))
                 .collect();
             let (worst_edge, elastic_p05_p95) = metric.edges(id);
-            let worst = strain.face.map(|i| self.site(i));
+            let worst = strain.triangle.map(|i| self.site(id, i));
             panels.insert(
                 id.clone(),
                 PanelReport {
@@ -171,33 +173,8 @@ impl Labels<'_> {
 }
 
 impl Assembly {
-    pub(super) fn labels<'a>(&'a self, draft: &'a Draft, mesh: &'a Mesh) -> Result<Labels<'a>, String> {
+    pub(super) fn labels<'a>(&'a self, draft: &'a Draft, mesh: &'a Mesh) -> Labels<'a> {
         let n = self.rest.len();
-        let mut names = vec![""; mesh.indices.len()];
-        if n == 0 || mesh.positions.len() < n {
-            return Err("re-drape the changed panel layout".into());
-        }
-        for id in self.layout.keys() {
-            let faces = mesh
-                .regions
-                .get(id.as_str())
-                .ok_or_else(|| format!("missing region {id}, re-drape"))?;
-            for &i in faces.iter() {
-                if mesh.indices[i as usize].iter().any(|&v| v as usize >= n) {
-                    return Err(format!("{id}: changed topology, re-drape"));
-                }
-                names[i as usize] = id.as_str();
-            }
-        }
-        // Lining mirrors exterior face order, rims carry a boundary vertex.
-        for (i, name) in names.iter_mut().enumerate() {
-            if name.is_empty() {
-                let v = mesh.indices[i][0] as usize % n;
-                if let Some((id, _)) = self.layout.iter().rev().find(|(_, c)| v >= c.start) {
-                    *name = id.as_str();
-                }
-            }
-        }
         let mut seams = vec![Vec::new(); n];
         for (name, sides) in &draft.seams {
             for side in sides {
@@ -214,13 +191,12 @@ impl Assembly {
                 arcs[j].push((id.clone(), lengths[k + 1]));
             }
         }
-        Ok(Labels {
+        Labels {
             arcs,
             mesh,
             assembly: self,
             draft,
-            names,
             seams,
-        })
+        }
     }
 }

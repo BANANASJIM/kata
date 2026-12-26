@@ -7,7 +7,7 @@ use blend::{Blend, Sample};
 use kata_kernel::weights::{self, interpolate};
 use kata_lib::panels::{Boundary, Layout, Panel, sheets, station};
 use kata_lib::project::Projector;
-use kata_model::{Attribute, Carry, Level, Mesh, SemanticPath, Values};
+use kata_model::{Attribute, Carry, Level, Mesh, SemanticPath, Values, insert_column};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -50,23 +50,7 @@ pub fn build_panels(body: Option<&Mesh>, names: &[String], spec: &PanelSpec) -> 
         }
     }
     station::identify(&mut mesh, point_ids);
-    let face_count = mesh.polygon_count();
-    for (name, faces) in &mesh.regions {
-        let mut mask = vec![0_i32; face_count];
-        for &face in faces.iter() {
-            mask[face as usize] = 1;
-        }
-        mesh.attributes.insert(
-            format!("region/{name}"),
-            Attribute {
-                level: Level::Face,
-                carry: Carry::Majority,
-                width: 1,
-                values: Values::I32(mask.into()),
-                edges: None,
-            },
-        );
-    }
+    region_columns(&mut mesh);
     let twin = kata_lib::mesh::position_remap(&mesh.positions);
     let count = twin.len() / if spec.thickness > 0.0 { 2 } else { 1 };
     bind_skin(
@@ -78,6 +62,29 @@ pub fn build_panels(body: Option<&Mesh>, names: &[String], spec: &PanelSpec) -> 
         |i| twin[i % count] as usize,
     )?;
     Ok((mesh, layout))
+}
+
+/// Convert triangle selections to canonical polygon masks.
+pub fn region_columns(mesh: &mut Mesh) {
+    let face_count = mesh.polygon_count();
+    let polygons = mesh.triangle_polygons();
+    for (name, faces) in &mesh.regions {
+        let mut mask = vec![0_i32; face_count];
+        for &face in faces.iter() {
+            mask[polygons[face as usize] as usize] = 1;
+        }
+        insert_column(
+            &mut mesh.attributes,
+            &format!("region/{name}"),
+            Attribute {
+                level: Level::Face,
+                carry: Carry::Majority,
+                width: 1,
+                values: Values::I32(mask.into()),
+                edges: None,
+            },
+        );
+    }
 }
 
 fn bind_skin(

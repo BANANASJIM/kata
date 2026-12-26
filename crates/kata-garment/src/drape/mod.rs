@@ -9,8 +9,10 @@ mod metric;
 mod pleat;
 mod report;
 mod route;
-pub use edit::{align, apply_folds, shell};
+mod shell;
+pub use edit::{align, apply_folds};
 pub use geometry::{measure, seam_anchors};
+pub use shell::shell;
 
 use cloth::{Moduli, Sheet};
 use guide::Fold;
@@ -430,28 +432,18 @@ impl Draft {
                 }
             }
         }
-        let mut construction = Named::new();
-        for (id, cut) in &self.panels {
-            if let Some(fold) = &cut.pleat {
-                let built = fold
-                    .form(&layout[id], &mut strip, &mut rest)
-                    .map_err(|e| format!("panel {id}: {e}"))?;
-                construction.insert(id.clone(), built);
-            }
-        }
         let mut a = Assembly {
             layout,
             strip,
             faces,
             rest,
             edges,
-            construction,
+            construction: Named::new(),
             tracks: Named::new(),
             hems: vec![],
             pinned: vec![],
             leader: vec![],
         };
-        a.sew(self)?;
         a.leader = if weld {
             leaders(
                 a.rest.len(),
@@ -460,6 +452,8 @@ impl Draft {
         } else {
             (0..a.rest.len()).collect()
         };
+        self.form_pleats(&mut a)?;
+        a.sew(self)?;
         a.pinned = vec![false; a.rest.len()];
         for id in &self.pins {
             for &i in a

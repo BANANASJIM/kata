@@ -6,7 +6,7 @@ use crate::polyline::arc_lengths;
 use crate::project::Projector;
 use crate::strip::{Profile, Strip};
 use crate::topology::{average_by_leader, edge_key};
-use glam::{Vec2, Vec3};
+use glam::{DVec3, Vec2, Vec3};
 use kata_model::{Attribute, Column, Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
 pub use sheets::{BuiltSheets, Sheet, build_sheets};
@@ -332,13 +332,18 @@ pub fn sheets(
 pub fn finish(mut strip: Strip, mut regions: BTreeMap<String, Column<u32>>, thickness: f32) -> Result<Mesh, String> {
     let (mut normals, twin) = sheet_normals(&strip.positions, &strip.indices);
     if thickness != 0.0 {
-        if thickness < 0.0 {
-            return Err("give nonnegative thickness".into());
+        thicken(
+            &mut strip.positions,
+            &mut strip.indices,
+            &mut regions,
+            &twin,
+            thickness,
+            |i| i as u64,
+        )?;
+        strip.uvs.extend_from_within(..);
+        for i in 0..twin.len() {
+            normals.push(normals[i].map(|v| -v));
         }
-        if regions.contains_key("lining") || regions.contains_key("rim") {
-            return Err("rename panel lining or rim when adding thickness".into());
-        }
-        thicken(&mut strip, &mut normals, &mut regions, &twin, thickness)?;
     }
     Ok(Mesh {
         positions: strip.positions.into(),
@@ -368,38 +373,96 @@ pub fn exterior(mesh: &Mesh, vertex: u32) -> usize {
     }
 }
 
-fn thicken(
-    strip: &mut Strip,
-    normals: &mut Vec<Point>,
+// Smallest spherical cap of the incident unit normals. At a knife edge its
+// axis bisects the two walls regardless of their areas. Limiting the miter
+// length to the requested depth lets the lining taper at a tight return.
+#[must_use]
+pub fn offset_axis(normals: &[DVec3]) -> DVec3 {
+    let mut axis = DVec3::ZERO;
+    let mut cosine = 1.;
+    for (i, &a) in normals.iter().enumerate() {
+        if axis.dot(a) >= cosine {
+            continue;
+        }
+        axis = a;
+        cosine = 1.;
+        for (j, &b) in normals[..i].iter().enumerate() {
+            if axis.dot(b) >= cosine {
+                continue;
+            }
+            axis = (a + b).normalize_or_zero();
+            cosine = axis.dot(a);
+            for &c in &normals[..j] {
+                if axis.dot(c) < cosine
+                    && let Some(pole) = (b - a).cross(c - a).try_normalize()
+                {
+                    axis = pole * pole.dot(a).signum();
+                    cosine = axis.dot(a);
+                }
+            }
+        }
+    }
+    axis
+}
+
+/// Append the reversed lining and close the open boundary. Each new triangle
+/// inherits the outer face it copies or the one bordering its rim edge.
+pub fn thicken(
+    positions: &mut Vec<Point>,
+    indices: &mut Vec<[u32; 3]>,
     regions: &mut BTreeMap<String, Column<u32>>,
     twin: &[u32],
     depth: f32,
-) -> Result<(), String> {
-    let stride = u32::try_from(strip.positions.len()).map_err(|e| e.to_string())?;
+    face_id: impl Fn(usize) -> u64,
+) -> Result<Vec<Option<u32>>, String> {
+    if !depth.is_finite() || depth <= 0. {
+        return Err("give positive finite thickness".into());
+    }
+    if regions.contains_key("lining") || regions.contains_key("rim") {
+        return Err("rename panel lining or rim when adding thickness".into());
+    }
+    let stride = u32::try_from(positions.len()).map_err(|e| e.to_string())?;
     let mut edges = BTreeMap::new();
-    let count = strip.indices.len();
-    for i in 0..count {
-        let [a, b, c] = strip.indices[i];
-        strip.indices.push([c + stride, b + stride, a + stride]);
+    let count = indices.len();
+    let mut parents: Vec<_> = (0_u32..).take(count).map(Some).collect();
+    parents.extend_from_within(..);
+    let mut incident = vec![Vec::new(); positions.len()];
+    for (i, face) in (0_u32..).zip(0..count) {
+        let [a, b, c] = indices[face];
+        let [origin, left, right] = indices[face].map(|v| Vec3::from(positions[v as usize]).as_dvec3());
+        let normal = (left - origin).cross(right - origin).try_normalize().ok_or_else(|| {
+            format!(
+                "degenerate triangle on face {}, repair it before shelling",
+                face_id(face)
+            )
+        })?;
+        indices.push([a + stride, c + stride, b + stride]);
         for (u, v) in [(a, b), (b, c), (c, a)] {
             let (first, second) = (twin[u as usize], twin[v as usize]);
-            edges
-                .entry(edge_key(first, second))
-                .and_modify(|e| *e = None)
-                .or_insert(Some((u, v)));
+            incident[first as usize].push(normal);
+            let edge = edges.entry(edge_key(first, second)).or_insert(Some((u, v, i)));
+            match edge {
+                Some((_, _, owner)) if *owner == i => {}
+                Some(_) => *edge = None,
+                None => {
+                    return Err(format!(
+                        "non-manifold edge on face {}, more than two incident faces",
+                        face_id(face)
+                    ));
+                }
+            }
         }
     }
     regions.insert("lining".into(), face_range(count, 2 * count)?);
-    for (a, b) in edges.into_values().flatten() {
-        strip.indices.extend([[b, a, a + stride], [b, a + stride, b + stride]]);
+    for (a, b, i) in edges.into_values().flatten() {
+        indices.extend([[b, a, a + stride], [b, a + stride, b + stride]]);
+        parents.extend([Some(i); 2]);
     }
-    regions.insert("rim".into(), face_range(2 * count, strip.indices.len())?);
+    regions.insert("rim".into(), face_range(2 * count, indices.len())?);
     for &i in twin {
-        let first = Vec3::from(strip.positions[i as usize]);
-        let v = Vec3::from(normals[i as usize]);
-        strip.positions.push((first - depth * v).to_array());
-        normals.push((-v).to_array());
+        let first = Vec3::from(positions[i as usize]);
+        let axis = offset_axis(&incident[i as usize]).as_vec3();
+        positions.push((first - depth * axis).to_array());
     }
-    strip.uvs.extend_from_within(..);
-    Ok(())
+    Ok(parents)
 }
