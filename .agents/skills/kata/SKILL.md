@@ -472,7 +472,7 @@ Polygon cage queries and edits addressed by stable point and face IDs, or by the
 | `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. |
 | `densify` | step | Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces. |
 | `inset` | step | Inset or extrude faces, by name or stable ID, with a border of quads around them. |
-| `patch_replace` | step | Replace a patch of faces with other geometry, such as a prepared piece of edge flow, and bridge around it. |
+| `patch_replace` | step | Replace a patch of faces with prepared geometry by exact-boundary stitching or bridging. |
 | `pole_move` | step | Move a three- or five-pole to an adjacent regular interior point. |
 | `quad_patch` | step | Fill a closed loop of 2..6 ordered XYZ point chains with quads, as a mesh of its own. |
 | `reroute` | step | Turn an edge between two faces to another pair of corners, to change where the flow of edges leads. |
