@@ -48,7 +48,7 @@
       "doc": "How far the highlights float in front of the cornea"
     },
     "sclera_depth": {
-      "default": 0.091,
+      "default": 0.105,
       "unit": "opening width",
       "doc": "How far the white lies behind the ball the lids slide over; deeper than the iris"
     },
@@ -98,9 +98,13 @@
         },
         "iris_flatten": {"default": 1.0, "doc": "0 leaves the iris on the ball, 1 makes it a plane"},
         "iris_side_wrap": {
-          "default": [0.0, 0.0],
+          "default": [0.0, 0.6],
           "unit": "half the iris",
           "doc": "Width of the band at the nose side and the temple side that bends back to the ball, so the iris keeps some width from the side"
+        },
+        "yaw_track": {
+          "default": 0.45,
+          "doc": "How much the iris counter-tilts back toward the socket during horizontal turns, 0 to 1"
         },
         "iris_slope": {
           "default": [0.0, 0.0],
@@ -160,6 +164,7 @@
     }
   },
   "disk": {
+    "wrap_taper": 0.25,
     "iris_uv": [0.48, -0.48],
     "other_uv": [0.495, -0.495],
     "lift": {"pupil": 0.006, "cornea": 0.009}

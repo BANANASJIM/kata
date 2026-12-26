@@ -48,18 +48,19 @@ impl Crossing {
 }
 
 impl Eye<'_> {
-    /// World points that stay with the head, and offsets from the pivot of those that turn with the eye.
-    fn probes(&self, pivot: DVec3) -> (Vec<DVec3>, Vec<DVec3>) {
+    /// World points that stay with the head and those that turn with the eye.
+    fn probes(&self) -> (Vec<DVec3>, Vec<DVec3>) {
         let world = |p: DVec3| self.center + self.scale * p;
         if self.support.ahead().is_some() {
             let (turning, fixed): (Vec<_>, Vec<_>) = self.own.iter().partition(|(_, turns)| *turns);
             return (
                 fixed.into_iter().map(|(p, _)| world(p)).collect(),
-                turning.into_iter().map(|(p, _)| world(p) - pivot).collect(),
+                turning.into_iter().map(|(p, _)| world(p)).collect(),
             );
         }
-        let disk = disk_points(self.t.mesh.iris[0], self.t.motion.clearance_steps)
-            .map(|p| world(self.cornea(p)) - pivot)
+        let [samples, rings] = self.t.probe.iris;
+        let disk = disk_points(samples, rings)
+            .flat_map(|p| [world(self.iris(p)), world(self.cornea(p))])
             .collect();
         let white = self.sclera().xyz;
         let stride = self.t.mesh.socket_rows.div_ceil(self.t.motion.clearance_steps);
@@ -73,16 +74,23 @@ impl Eye<'_> {
         (fixed, disk)
     }
 
-    fn gazes(&self) -> [(f64, Vec<(DVec3, f64)>); 3] {
+    fn gazes(&self) -> [(f64, Vec<(DVec3, f64)>); gaze::TRAVEL.len()] {
         let pivot = self.world_pivot();
-        let forward = (self.pole() - pivot).normalize();
-        let (fixed, turning) = self.probes(pivot);
-        let angles = [-self.d.turn_deg, 0., self.d.turn_deg];
+        let pole = self.pole();
+        let forward = (pole - pivot).normalize();
+        let (fixed, turning) = self.probes();
+        let turning: Vec<_> = turning.into_iter().map(|p| (p, self.vertex_yaw_gain(p))).collect();
+        let angles = gaze::TRAVEL.map(|f| f * self.d.turn_deg);
         angles.map(|pitch| {
             let mut points: Vec<_> = fixed.iter().map(|&p| (p, 0.)).collect();
             for yaw in angles {
                 let turn = gaze::turn(forward, yaw, pitch);
-                points.extend(turning.iter().map(|&v| (pivot + turn * v, yaw)));
+                let tilt = gaze::counter_tilt(pole, yaw);
+                points.extend(
+                    turning
+                        .iter()
+                        .map(|&(p, gain)| (pivot + turn * (tilt(p, gain) - pivot), yaw)),
+                );
             }
             (pitch, points)
         })
@@ -134,7 +142,7 @@ impl Eye<'_> {
                     };
                     let mix = [(state.as_str(), weight), (arc.as_str(), bend)]
                         .into_iter()
-                        .chain(follow.iter().map(|&name| (name, along)));
+                        .chain(follow.iter().map(|&name| (name, along * pitch.abs() / self.d.turn_deg)));
                     let shapes: Vec<_> = mix.filter_map(|(name, w)| Some((motion(name)?, w))).collect();
                     let point = |i: usize| shapes.iter().fold(rest(i), |p, (m, w)| p + *w * shift(m, i));
                     let skin: Vec<_> = faces.iter().map(|tri| tri.map(point)).collect();
@@ -170,7 +178,8 @@ impl Eye<'_> {
                 &[]
             };
             let offsets: Vec<_> = follow.iter().map(|name| motion(name)).collect();
-            let base = |i: usize| offsets.iter().fold(rest(i), |p, m| p + shift(m, i));
+            let share = pitch.abs() / self.d.turn_deg;
+            let base = |i: usize| offsets.iter().fold(rest(i), |p, m| p + share * shift(m, i));
             let skin: Vec<_> = faces.iter().map(|tri| tri.map(base)).collect();
             let samples: Vec<_> = points
                 .into_iter()

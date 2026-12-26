@@ -35,7 +35,14 @@ pub fn resolve(
     let mut diff = json!(design);
     diff.as_object_mut().expect("design").retain(|k, v| *v != base[k]);
     if let Some(a) = diff.get_mut("anatomy").and_then(Value::as_object_mut) {
-        for k in ["lid_radius", "iris_flatten", "iris_side_wrap", "lid_flare", "pivot"] {
+        for k in [
+            "lid_radius",
+            "iris_flatten",
+            "iris_side_wrap",
+            "lid_flare",
+            "pivot",
+            "yaw_track",
+        ] {
             if a.get(k) != base["anatomy"].get(k) {
                 return Err(shared(k));
             }
@@ -43,5 +50,9 @@ pub fn resolve(
         a.retain(|k, _| k == "iris_slope");
     }
     validate(&diff)?;
+    // The rig can bind yaw only if the globe and its layers agree on whether the white turns rigidly.
+    if design.anatomy.is_none() && (design.yaw_gain() == 0.) != (rig.yaw_gain() == 0.) {
+        return Err(shared("ball_flatten"));
+    }
     Ok((design, diff))
 }

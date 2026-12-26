@@ -26,3 +26,17 @@ pub fn lstsq(rows: &[Vec<f64>], y: &[f64]) -> Vec<f64> {
     }
     x
 }
+
+const REACH_STEPS: usize = 7;
+
+/// Last fitting value between a safe starting point and the requested limit.
+pub fn limit(fits: impl Fn(f64) -> bool, near: f64, far: f64) -> Option<f64> {
+    let (mut good, mut bad) = (near, far);
+    fits(near).then(|| {
+        for _ in 0..REACH_STEPS {
+            let half = f64::midpoint(good, bad);
+            *(if fits(half) { &mut good } else { &mut bad }) = half;
+        }
+        good
+    })
+}

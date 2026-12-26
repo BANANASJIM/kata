@@ -95,6 +95,10 @@ def _eye_width(face: Geometry) -> float:
     return float(np.linalg.norm(outer - inner))
 
 
+def _yaw_weights(side: str, radians: float) -> dict[str, float]:
+    return {f"eye.yaw_sin.{side}": -math.sin(radians), f"eye.yaw_arc.{side}": 1.0 - math.cos(radians)}
+
+
 @register(id="eye_rig", fields={"design": native.eye_design})
 def eye_rig(
     face: Geometry,
@@ -119,8 +123,11 @@ def eye_rig(
     `None` leaves them out. `eye.half` is where the lids are halfway through a blink. `rest` is the shape of the open
     eye itself: `{"upper": line, "lower": line}` moves the rim and the skin around it there before anything else.
 
-    `design` is the size and depth of the eye behind the lids. Every key has a default;
-    `kata.spec("eye_rig")["parameters"]["design"]["fields"]` lists them with their units.
+    `design` sets the size, depth and motion of the eye behind the lids. For a fixed white, `anatomy.iris_side_wrap`
+    bends the edges of the iris toward the ball and `anatomy.yaw_track` keeps the flatter part visible in profile
+    as the eye turns. Set it to zero for a rigid turn. `kata.spec("eye_rig")["parameters"]["design"]["fields"]`
+    lists the defaults and units. The four named looks turn about fixed model axes. `eye_gaze` takes the shortest
+    rotation to the target, so the roll at the iris rim can differ.
 
     Returns `face`, `skeleton` and `expressions`, the table `eye_gaze` and `expression_mix` take. For a smile, give
     `eye_gaze` a `mix={"eye.smile": 1}`. An expression moves every part that has morphs of its names; in the slot
@@ -174,6 +181,15 @@ def eye_rig(
     eyes = [(joints or {}).get(name, name) for name in ("eye.L", "eye.R")]
     for name, x in (("eye.look_up", -1.0), ("eye.look_down", 1.0)):
         expressions[name]["joints"] = {eye: {"axis": [x, 0.0, 0.0], "degrees": degrees} for eye in eyes}
+    for name, y in (("eye.look_left", 1.0), ("eye.look_right", -1.0)):
+        entry = expressions.setdefault(name, {"morphs": [], "joints": {}})
+        entry["joints"] = {eye: {"axis": [0.0, y, 0.0], "degrees": degrees} for eye in eyes}
+        entry["morphs"].extend(
+            {"morph": morph, "weight": weight}
+            for side in ("L", "R")
+            for morph, weight in _yaw_weights(side, math.radians(y * degrees)).items()
+            if morph in expressions
+        )
     made = packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names})
     known["made"] = _noted(made, known["morphs"])
     known["told"] = report["lids"]
@@ -552,8 +568,7 @@ def eye_gaze(  # noqa: PLR0913
             a, b = _angles(aim)
             horizontal = a - azimuth
             vertical[side] = float(np.degrees(b - elevation))
-        weights[f"eye.yaw_sin.{side}"] = float(-np.sin(horizontal))
-        weights[f"eye.yaw_arc.{side}"] = float(1 - np.cos(horizontal))
+        weights.update(_yaw_weights(side, horizontal))
         axis = np.cross(forward, aim)
         degrees = float(np.degrees(np.arctan2(np.linalg.norm(axis), np.dot(forward, aim))))
         if degrees:

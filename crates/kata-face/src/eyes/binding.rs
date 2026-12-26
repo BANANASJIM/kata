@@ -9,10 +9,16 @@ use super::{
 /// What an expression sets: morph names with their weights.
 pub type Binds = BTreeMap<String, Vec<(String, f32)>>;
 
-/// Each eye morph of the face by its own name, both sides of a pair by the name they share, and the half blink.
-/// `made` are the ones the rig wrote, whatever they are called.
+/// Each eye morph by name, both sides of a pair, the half blink, and sided yaw controls when active.
+///
+/// `made` are the morphs the rig wrote, whatever they are called.
 #[must_use]
-pub fn expressions<'a>(morphs: impl Iterator<Item = &'a str>, made: &BTreeSet<String>, data: &Data) -> Binds {
+pub fn expressions<'a>(
+    morphs: impl Iterator<Item = &'a str>,
+    made: &BTreeSet<String>,
+    data: &Data,
+    yaw_track: bool,
+) -> Binds {
     let names: Vec<_> = morphs
         .filter(|&name| name.starts_with("eye.") || made.contains(name))
         .collect();
@@ -35,6 +41,13 @@ pub fn expressions<'a>(morphs: impl Iterator<Item = &'a str>, made: &BTreeSet<St
     if let (Some(mut half), Some(arc)) = (pair(BLINK, data.motion.half), pair("eye.blink_arc", 1.)) {
         half.extend(arc);
         binds.insert("eye.half".into(), half);
+    }
+    if yaw_track {
+        for (side, _) in SIDES {
+            for name in super::motion::yaw_controls(side) {
+                binds.insert(name.clone(), vec![(name, 1.)]);
+            }
+        }
     }
     binds
 }

@@ -126,8 +126,30 @@ pub(super) fn elevation(v: DVec3) -> f64 {
     v.y.atan2(v.x.hypot(v.z)).to_degrees()
 }
 
+/// Fractions of the fitted range shared by the skin fit, closure audit and white.
+pub(super) const TRAVEL: [f64; 5] = [-1., -0.5, 0., 0.5, 1.];
+
 pub(super) fn turn(forward: DVec3, yaw: f64, pitch: f64) -> DQuat {
     DQuat::from_rotation_arc(forward, direction(forward, yaw, pitch))
+}
+
+fn yaw_weights(yaw: f64) -> [f64; 2] {
+    let (sin, cos) = yaw.to_radians().sin_cos();
+    [-sin, 1. - cos]
+}
+
+pub(super) fn yaw_deltas(offset: DVec3, gain: f64) -> [DVec3; 2] {
+    let tangent = DVec3::Y.cross(offset) * gain;
+    [tangent, DVec3::Y.cross(tangent)]
+}
+
+// Clearance must see the same morphs as the mesh, before the joint turns it.
+pub(super) fn counter_tilt(pole: DVec3, yaw: f64) -> impl Fn(DVec3, f64) -> DVec3 {
+    let [sin, arc] = yaw_weights(yaw);
+    move |p, gain| {
+        let [tangent, radial] = yaw_deltas(p - pole, gain);
+        p + tangent * sin + radial * arc
+    }
 }
 
 fn direction(forward: DVec3, yaw: f64, pitch: f64) -> DVec3 {
@@ -147,11 +169,11 @@ pub fn gaze(tree: &PartTree, data: &Data, [yaw, pitch]: [f64; 2]) -> Result<Pose
             pose.expressions.insert(name.to_owned(), weight as f32);
         }
     };
-    let turn = yaw.to_radians();
+    let [sine, bend] = yaw_weights(yaw);
     for (side, _) in SIDES {
         let [sin, arc] = super::motion::yaw_controls(side);
-        apply(&sin, -turn.sin());
-        apply(&arc, 1. - turn.cos());
+        apply(&sin, sine);
+        apply(&arc, bend);
     }
     if pitch != 0. {
         apply(if pitch > 0. { "eye.look_up" } else { "eye.look_down" }, 1.);

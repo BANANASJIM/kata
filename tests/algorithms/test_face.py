@@ -362,7 +362,12 @@ def test_a_pivot_of_its_own_keeps_the_iris_in_or_says_what_would(head: Geometry)
     width = float(np.ptp([_rim(head, "L", edge)[:, 0] for edge in ("upper", "lower")]))
     _, plain = rigged(None)
     assert not any("comes out" in text for text in plain)
-    _, (warning,) = rigged([-0.83, -0.04, -1.68])
+    _, warnings = rigged([-0.83, -0.04, -1.68])
+    (warning,) = [text for text in warnings if "comes out under the skin" in text]
+    (leak,) = [text for text in warnings if "through the skin at eye.blink" in text]
+    assert leak.startswith("eye.L/R ")
+    assert "(100%, yaw " in leak
+    assert ", pitch " in leak
     nearer, middle = (re.search(rf"{words} (\[.*?\])", warning) for words in ("pivot of", "ball at"))
     turn = re.search(r"turn_deg of (\d+)", warning)
     assert nearer
@@ -413,7 +418,9 @@ def test_an_iris_with_a_pivot_of_its_own_lies_under_the_lids_as_they_follow_it_o
 
 
 def test_the_white_makes_room_for_an_iris_with_a_pivot_of_its_own(head: Geometry) -> None:
-    values, report = face.eye_rig(head, design={"turn_deg": 6, "anatomy": {"pivot": [-0.5, 0, -0.7]}})
+    values, report = face.eye_rig(
+        head, design={"turn_deg": 6, "sclera_depth": 0.091, "anatomy": {"pivot": [-0.5, 0, -0.7]}}
+    )
     g, skeleton = values["face"], values["skeleton"]
     layers, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera"])
     for look in ({"yaw": 6}, {"yaw": -6}, {"pitch": 6}, {"pitch": -6}):
@@ -859,3 +866,93 @@ def test_eye_layers_tessellation_controls_budget_and_presets(head: Geometry) -> 
         face.eye_layers(values["face"], values["skeleton"], tessellation={"iris": [2, 1]})
     with pytest.raises(ValueError, match="tessellation"):
         face.eye_layers(values["face"], values["skeleton"], tessellation={"iris": [1000, 12]})
+
+
+def test_horizontal_looks_and_gaze_drive_the_same_yaw_morphs(head: Geometry) -> None:
+    joints = {"eye.L": "left", "eye.R": "right"}
+    values, _ = face.eye_rig(head, design={"turn_deg": 12.0}, joints=joints)
+    skeleton, expressions = values["skeleton"], values["expressions"]
+    assert isinstance(skeleton, Skeleton)
+    assert isinstance(expressions, Data)
+    layers, _ = face.eye_layers(values["face"], skeleton, roles=["iris"], joints=joints)
+    iris = layers["iris"]
+    for name, sign in (("eye.look_left", 1.0), ("eye.look_right", -1.0)):
+        entry = expressions.value[name]
+        assert entry["joints"] == {joint: {"axis": (0.0, sign, 0.0), "degrees": 12.0} for joint in joints.values()}
+        angle = np.deg2rad(sign * 12.0)
+        expected = {
+            f"eye.{kind}.{side}": pytest.approx(weight)
+            for side in ("L", "R")
+            for kind, weight in (("yaw_sin", -np.sin(angle)), ("yaw_arc", 1 - np.cos(angle)))
+        }
+        assert {row["morph"]: row["weight"] for row in entry["morphs"]} == expected
+        with pytest.raises(ValueError, match="yaw, pitch and blink"):
+            face.eye_gaze(skeleton, expressions, mix={name: 1.0}, joints=joints)
+        gaze = face.eye_gaze(skeleton, expressions, yaw=sign * 12.0, joints=joints)
+        assert dict(gaze.value["expressions"]) == expected
+        assert {row["morph"]: row["weight"] for row in gaze.value["morphs"]} == expected
+        bones = rig.pose_skeleton(skeleton, pose=gaze)
+        tracked = skin.pose_skin(iris, bones, pose=gaze, rest=skeleton).point["position"]
+        rigid = skin.pose_skin(iris, bones, rest=skeleton).point["position"]
+        for delta in np.split(tracked - rigid, 2):
+            np.testing.assert_allclose(delta[0], 0.0, atol=1e-6)
+            assert np.linalg.norm(delta, axis=1).max() > 5e-4
+
+
+@pytest.mark.parametrize(
+    ("design", "tracks"),
+    [
+        ({"anatomy": {"yaw_track": 0.0}}, False),
+        ({"anatomy": None}, True),
+        ({"anatomy": None, "ball_flatten": 1.0}, False),
+    ],
+)
+def test_horizontal_looks_bind_only_the_yaw_controls_the_layers_emit(
+    head: Geometry, design: dict[str, Any], *, tracks: bool
+) -> None:
+    values, _ = face.eye_rig(head, design=design)
+    skeleton, expressions = values["skeleton"], values["expressions"]
+    layers, _ = face.eye_layers(values["face"], skeleton, roles=["iris"])
+    emitted = {key.removeprefix("morph/") for key in layers["iris"].point if key.startswith("morph/eye.yaw_")}
+    assert bool(emitted) == tracks
+    if design["anatomy"] is None:
+        with pytest.raises(ValueError, match=r"ball_flatten.*eye_rig"):
+            face.eye_layers(values["face"], skeleton, design={"ball_flatten": 1.0 if tracks else 0.6})
+    gaze = face.eye_gaze(skeleton, expressions, yaw=-12.0)
+    assert set(gaze.value["expressions"]) == emitted
+    for name in ("eye.look_left", "eye.look_right"):
+        entry = expressions.value[name]
+        assert set(entry["joints"]) == {"eye.L", "eye.R"}
+        assert {row["morph"] for row in entry["morphs"]} == emitted
+
+
+def test_default_eyes_clear_the_white_at_full_turns_and_linear_midpoints(head: Geometry) -> None:
+    values, report = face.eye_rig(head)
+    skeleton, expressions = values["skeleton"], values["expressions"]
+    design = report["design"]
+    assert design["sclera_depth"] == pytest.approx(0.105)
+    assert design["anatomy"]["iris_side_wrap"] == [0.0, 0.6]
+    assert design["anatomy"]["yaw_track"] == pytest.approx(0.45)
+    layers, layer_report = face.eye_layers(values["face"], skeleton, roles=["iris", "sclera"])
+    assert "warnings" not in layer_report
+
+    def posed(yaw: float, pitch: float) -> np.ndarray[Any, Any]:
+        gaze = face.eye_gaze(skeleton, expressions, yaw=yaw, pitch=pitch)
+        bones = rig.pose_skeleton(skeleton, pose=gaze)
+        iris = skin.pose_skin(layers["iris"], bones, pose=gaze, rest=skeleton)
+        return np.asarray(iris.point["position"], dtype=float)
+
+    turn = design["turn_deg"]
+    poses = {(x, y): posed(x, y) for x, y in itertools.product((-turn, 0, turn), repeat=2)}
+    for (yaw, pitch), full in poses.items():
+        # Linear blends of the separate gaze targets take a chord inside the joint's arc.
+        midpoint = (poses[yaw, 0] + poses[0, pitch]) / 2
+        for label, points in (("full", full), ("midpoint", midpoint)):
+            hits = mesh.ray_hits(
+                layers["sclera"],
+                origins=points + np.array([0, 0, 0.05]),
+                directions=np.tile([0, 0, -1.0], (len(points), 1)),
+            )
+            # A turned rim can leave the footprint of the white. Both poles must still lie over it.
+            assert {0, len(points) // 2} <= set(hits["ray"])
+            assert np.all(hits["point"][:, 2] < points[hits["ray"], 2]), (label, yaw, pitch)

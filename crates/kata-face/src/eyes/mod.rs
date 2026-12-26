@@ -24,6 +24,7 @@ mod patch;
 pub mod rim;
 mod support;
 pub mod surfaces;
+mod travel;
 use crate::{Error, input};
 use kata_model::PartTree;
 use serde_json::{Value, json};
@@ -93,7 +94,7 @@ impl FitReport {
             self.readings.effect(&format!("eye.{side} skin setback"), 0, mm, "mm");
             let distance = clearance_mm(mm);
             let reason = if eye.clearance.for_iris {
-                "flattened iris clearance"
+                "iris clearance"
             } else {
                 "skin clearance"
             };
@@ -103,20 +104,15 @@ impl FitReport {
         }
     }
 
-    #[must_use]
-    pub const fn count(&self) -> usize {
-        self.warnings.len()
-    }
-
-    /// Take back the warnings after the first `count`.
-    pub fn withdraw(&mut self, count: usize) {
-        self.warnings.truncate(count);
-    }
-
     /// The white lies deeper than asked, for the iris to turn in front of it.
-    pub fn white(&mut self, metres: f64) {
+    pub fn white(&mut self, metres: f64, custom_pivot: bool) {
         let mm = metres * f64::from(kata_model::MM_PER_M);
-        self.readings.effect("white moved back for the pivot", 0, mm, "mm");
+        let reason = if custom_pivot {
+            "white moved back for the pivot"
+        } else {
+            "white moved back for iris turns and linear blends"
+        };
+        self.readings.effect(reason, 0, mm, "mm");
     }
 
     /// What to change about a pivot of one's own that brings the iris out under the skin, for what serves every eye
@@ -177,11 +173,24 @@ impl FitReport {
                 eye.o.side,
                 clearance_mm(mm)
             ));
-        } else if let Some(overlap) = eye.turn_gap() {
-            let mm = overlap * eye.o.width * f64::from(kata_model::MM_PER_M);
+        }
+        let overlap = eye.turn_gap();
+        for (pose, depth) in [("turn", overlap.turn), ("linear gaze blend", overlap.blend)] {
+            if depth > 0. {
+                let mm = depth * eye.o.width * f64::from(kata_model::MM_PER_M);
+                self.warnings.push(format!(
+                    "eye.{} iris reaches {} mm behind the fitted white during a {pose} at turn_deg {}. Reduce turn_deg or check anatomy.pivot, anatomy.yaw_track and sclera_depth.",
+                    eye.o.side, clearance_mm(mm), eye.d.turn_deg
+                ));
+            }
+        }
+        if let Some((yaw, limit)) = eye.hidden_profile() {
+            let suggestion = limit.map_or_else(String::new, |angle| {
+                format!(" The last front-facing triangle disappears near yaw {angle:.1} degrees.")
+            });
             self.warnings.push(format!(
-                "eye.{} iris reaches {} mm behind the fitted white on a {} degree turn. Check anatomy.pivot and sclera_depth.",
-                eye.o.side, clearance_mm(mm), eye.d.turn_deg
+                "eye.{} iris has no front-facing triangles in profile at yaw {yaw} degrees.{suggestion} Check turn_deg, anatomy.yaw_track and iris_side_wrap.",
+                eye.o.side
             ));
         }
         if eye
