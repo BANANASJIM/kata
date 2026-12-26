@@ -1116,6 +1116,16 @@ def test_moduli_from_pins_named_selection_parity() -> None:
 
     with pytest.raises(ValueError, match=r"did you mean 'bottom_cap'\?"):
         volume.moduli_from_pins(vol, tagged, pins="bottom_cp", **valid)
-    for bad_type in (b"bottom_cap", {"pins": [10]}, True):
+    for bad_type in (b"bottom_cap", {"pins": [10]}, True, np.array([b"bottom_cap"])):
         with pytest.raises(TypeError, match="pins"):
             volume.moduli_from_pins(vol, tagged, pins=bad_type, **valid)
+
+    # Object and Unicode 1D ndarrays resolve cleanly; 0D ndarrays are rejected cleanly.
+    out_obj, _ = volume.moduli_from_pins(vol, tagged, pins=np.array(["bottom_cap", 14, 15], dtype=object), **valid)
+    np.testing.assert_array_equal(out_obj.arrays["cell_moduli_pa"], ref_both.arrays["cell_moduli_pa"])
+    out_u, _ = volume.moduli_from_pins(vol, tagged, pins=np.array(["bottom_cap"]), **valid)
+    np.testing.assert_array_equal(out_u.arrays["cell_moduli_pa"], ref.arrays["cell_moduli_pa"])
+    with pytest.raises(ValueError, match="1D"):
+        volume.moduli_from_pins(vol, tagged, pins=np.array("bottom_cap"), **valid)
+    with pytest.raises(ValueError, match="1D"):
+        volume.moduli_from_pins(vol, tagged, pins=[np.array("bottom_cap")], **valid)

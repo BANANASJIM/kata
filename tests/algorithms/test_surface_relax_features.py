@@ -909,7 +909,7 @@ def test_surface_relax_named_slide_ids_and_prefixed_feature_regions() -> None:
     )
     ridge_ids = [int(tagged.point["id"][row]) for row in ridge_rows]
 
-    # slides[*]["ids"] accepts named edge lines (bare & prefixed) with bit-identical parity.
+    # slides[*]["ids"] accepts named edge lines and face regions (bare & prefixed) with bit-identical parity.
     plane_spec = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
     out_ids, _ = deform.surface_relax(
         tagged, target, iterations=10, step=0.4, slides=[{"ids": ridge_ids, "plane": plane_spec}]
@@ -919,6 +919,15 @@ def test_surface_relax_named_slide_ids_and_prefixed_feature_regions() -> None:
             tagged, target, iterations=10, step=0.4, slides=[{"ids": named_ids, "plane": plane_spec}]
         )
         np.testing.assert_array_equal(out_named.point["position"], out_ids.point["position"])
+
+    upper_ids = tagged.point["id"][kata.core.selection.region_point_mask(tagged, "upper_slope")].tolist()
+    out_face_slide_ids, _ = deform.surface_relax(
+        tagged, target, iterations=10, step=0.4, slides=[{"ids": upper_ids, "plane": plane_spec}]
+    )
+    out_face_slide_named, _ = deform.surface_relax(
+        tagged, target, iterations=10, step=0.4, slides=[{"ids": "upper_slope", "plane": plane_spec}]
+    )
+    np.testing.assert_array_equal(out_face_slide_named.point["position"], out_face_slide_ids.point["position"])
 
     # feature_regions accepts 'region/' prefix identically to bare names.
     out_feat_bare, _ = deform.surface_relax(tagged, target, iterations=10, step=0.4, feature_regions=["ridge_line"])

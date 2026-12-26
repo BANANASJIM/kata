@@ -97,7 +97,7 @@ def test_reversed_polygon_reports_earliest_triangle_minimum_once() -> None:
 
 
 def test_bind_requires_morphs() -> None:
-    with pytest.raises(KeyError, match="morphs"):
+    with pytest.raises(ValueError, match="morphs"):
         expression_mix(binds={"up": {"joints": {}}})
 
 
@@ -165,3 +165,9 @@ def test_expression_mix_reports_actionable_schema_errors() -> None:
         expression_mix(binds={"up": {"morphs": ["not_a_mapping"]}})
     with pytest.raises(TypeError, match="must be a mapping"):
         expression_mix(binds={"up": {"morphs": [], "joints": {"jaw": [1, 0, 0]}}})
+    with pytest.raises(TypeError, match="must be a mapping"):
+        expression_mix(binds={"up": ["not_a_mapping"]})
+    with pytest.raises(TypeError, match="must be a sequence"):
+        expression_mix(binds={"up": {"morphs": "smile"}})
+    with pytest.raises(TypeError, match="must be a mapping"):
+        expression_mix(binds={"up": {"morphs": [], "joints": []}})

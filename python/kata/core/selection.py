@@ -65,9 +65,9 @@ def _lookup_split_ids(
 
 def _missing_ids_message(ids: NDArray[np.uint64], missing: Sequence[int], error_label: str) -> str:
     context = (
-        f"geometry has {len(ids)} {error_label} IDs, range [{int(ids.min())}..{int(ids.max())}]"
+        f"geometry has {len(ids)} IDs, range [{int(ids.min())}..{int(ids.max())}]"
         if len(ids) > 0
-        else f"geometry has 0 {error_label} IDs"
+        else "geometry has 0 IDs"
     )
     return f"unknown {error_label} ID(s): {list(missing[:_MISSING_PREVIEW])} ({context})"
 
@@ -417,6 +417,9 @@ def face_ids(geometry: Geometry, faces: Any) -> Any:
                 message = f"region {item!r} has no faces"
                 raise ValueError(message)
             found += geometry.face["id"][mask].tolist()
+        elif isinstance(item, bool | np.bool_) or not isinstance(item, int | np.integer):
+            message = f"faces must contain integer IDs or region names, got {type(item).__name__}"
+            raise TypeError(message)
         else:
             found.append(int(item))
     return list(dict.fromkeys(found))
@@ -543,11 +546,17 @@ def point_ids_of(
         return points, values
     ids = point_ids(geometry, points, label=label, allow_face_regions=allow_face_regions)
     rows = np.atleast_1d(np.asarray(values))
-    if len(rows) != 1 and not (len(rows) and (rows == rows[0]).all()):
+    if len(rows) == 0:
+        message = f"{label}: expected 1 value or {len(ids)} values for {points!r}, got 0"
+        raise ValueError(message)
+    if len(rows) != 1 and not (rows == rows[0]).all():
         message = (
             f"{label}: a name does not say in which order its points come, so give one value for all of {points!r}, "
             "or list the point IDs in the order of the values"
         )
+        raise ValueError(message)
+    if len(rows) not in (1, len(ids)):
+        message = f"{label}: expected 1 value or {len(ids)} values for {points!r}, got {len(rows)}"
         raise ValueError(message)
     return ids, np.broadcast_to(rows[0], (len(ids), *rows.shape[1:]))
 

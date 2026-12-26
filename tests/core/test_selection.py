@@ -227,14 +227,14 @@ def test_lookup_ids_reports_geometry_id_space_context() -> None:
     table = np.array([100, 105, 110, 125], dtype=np.uint64)
     with pytest.raises(
         ValueError,
-        match=r"unknown point ID\(s\): \[999\] \(geometry has 4 point IDs, range \[100\.\.125\]\)",
+        match=r"unknown point ID\(s\): \[999\] \(geometry has 4 IDs, range \[100\.\.125\]\)",
     ):
         selection.lookup_ids(table, [999], label="point")
 
     empty = np.array([], dtype=np.uint64)
     with pytest.raises(
         ValueError,
-        match=r"unknown point ID\(s\): \[42\] \(geometry has 0 point IDs\)",
+        match=r"unknown point ID\(s\): \[42\] \(geometry has 0 IDs\)",
     ):
         selection.lookup_ids(empty, [42], label="point")
 
@@ -278,9 +278,11 @@ def test_point_ids_allow_face_regions_ambiguity_and_order_guard() -> None:
     with pytest.raises(ValueError, match=r"did you mean 'front'\?"):
         selection.point_ids(geo, "region/frnt", allow_face_regions=True)
 
-    # Bool mixed with names raises TypeError.
+    # Bool mixed with names raises TypeError for both point_ids and face_ids.
     with pytest.raises(TypeError, match="integer IDs or names"):
         selection.point_ids(geo, ["front", True], allow_face_regions=True)
+    with pytest.raises(TypeError, match="integer IDs or region names"):
+        selection.face_ids(geo, ["front", True])
 
     # Cross-namespace ambiguities are caught cleanly.
     mark_and_face = geo.replace(whole={"landmarks": {"front": {"face": 1, "triangle": 0, "barycentric": [1, 0, 0]}}})
@@ -298,9 +300,12 @@ def test_point_ids_allow_face_regions_ambiguity_and_order_guard() -> None:
     with pytest.raises(ValueError, match="matches a landmark, a line, and a face region"):
         selection.point_ids(all_three, "front", allow_face_regions=True)
 
-    # point_ids_of broadcasts uniform values and rejects non-uniform per-point values for face regions.
+    # point_ids_of broadcasts uniform values and rejects non-uniform or wrong-length uniform values.
     ids, weights = selection.point_ids_of(geo, "front", 0.5, label="w", allow_face_regions=True)
     assert ids == [10, 20, 30]
     np.testing.assert_array_equal(weights, [0.5, 0.5, 0.5])
     with pytest.raises(ValueError, match="does not say in which order"):
         selection.point_ids_of(geo, "front", [0.1, 0.5, 0.9], label="w", allow_face_regions=True)
+    for bad_uniform in ([], [0.5, 0.5], [0.5, 0.5, 0.5, 0.5]):
+        with pytest.raises(ValueError, match=r"expected 1 value or 3 values"):
+            selection.point_ids_of(geo, "front", bad_uniform, label="w", allow_face_regions=True)

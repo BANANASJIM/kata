@@ -4,11 +4,16 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Required, TypedDict
 
 import numpy as np
+from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import register
 from kata.core.value import Data, Geometry
 from kata.kernels import native
+
+_ORDERED_CONNECTION_KEYS = ("support_ids", "bary", "positions_m")
+_MEET_TIE_EPS = 1e-9
+_MIN_MEET_POINTS = 2
 
 
 class BindConnectionSpec(TypedDict, total=False):
@@ -62,6 +67,26 @@ def _is_value_sequence(raw: Any) -> bool:
     return isinstance(raw, Sequence | np.ndarray) and not isinstance(raw, str | bytes | bytearray)
 
 
+def _has_named_selection(raw: Any) -> bool:
+    return isinstance(raw, str) or (
+        isinstance(raw, Sequence)
+        and not isinstance(raw, bytes | bytearray)
+        and any(isinstance(item, str) for item in raw)
+    )
+
+
+def _guard_ordered_connection_fields(resolved: Mapping[str, Any], raw_ids: Any, label: str) -> None:
+    if not _has_named_selection(raw_ids):
+        return
+    for key in _ORDERED_CONNECTION_KEYS:
+        if resolved.get(key) is not None:
+            message = (
+                f"{label}: a name does not say in which order its points come, so {key!r} cannot be paired with "
+                f"{raw_ids!r}; pass explicit ordered point_ids"
+            )
+            raise ValueError(message)
+
+
 def _resolve_connection(driven: Geometry, entry: Any, idx: int) -> Any:
     if not isinstance(entry, Mapping):
         return entry
@@ -70,6 +95,7 @@ def _resolve_connection(driven: Geometry, entry: Any, idx: int) -> Any:
         return resolved
     raw_ids = resolved["point_ids"]
     label = f"connections[{idx}]['point_ids']"
+    _guard_ordered_connection_fields(resolved, raw_ids, label)
     weight = resolved.get("weight")
     if _is_value_sequence(weight):
         ids, expanded_w = selection.point_ids_of(driven, raw_ids, weight, label=label, allow_face_regions=True)
@@ -94,14 +120,72 @@ def _resolve_connection(driven: Geometry, entry: Any, idx: int) -> Any:
     return resolved
 
 
+def _resolve_meet_side(driven: Geometry, raw: Any, label: str) -> tuple[Any, bool]:
+    if not _has_named_selection(raw):
+        return raw, False
+    ids, closed = selection.chain_ids(driven, raw, label=label)
+    if closed:
+        message = (
+            f"{label}: meet lines must be open chains, but {raw!r} is a closed loop; "
+            "list explicit ordered point IDs or split the loop"
+        )
+        raise ValueError(message)
+    return ids, True
+
+
+def _line_endpoints(driven: Geometry, ids: Any) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    if not _is_value_sequence(ids) or len(ids) < _MIN_MEET_POINTS:
+        return None
+    ends = (ids[0], ids[-1])
+    if any(isinstance(pid, bool | np.bool_) or not isinstance(pid, int | np.integer) or int(pid) < 0 for pid in ends):
+        return None
+    rows, found = selection.match_ids(driven.point["id"], [int(ends[0]), int(ends[1])])
+    if not bool(found.all()):
+        return None
+    pos = np.asarray(driven.point["position"], dtype=np.float64)
+    return pos[rows[0]], pos[rows[1]]
+
+
+def _align_meet_directions(
+    driven: Geometry,
+    item: dict[str, Any],
+    *,
+    a_named: bool,
+    b_named: bool,
+    idx: int,
+) -> None:
+    if not (a_named or b_named) or "a" not in item or "b" not in item:
+        return
+    ends_a = _line_endpoints(driven, item["a"])
+    ends_b = _line_endpoints(driven, item["b"])
+    if ends_a is None or ends_b is None:
+        return
+    a0, a1 = ends_a
+    b0, b1 = ends_b
+    same = float(np.linalg.norm(a0 - b0) + np.linalg.norm(a1 - b1))
+    flipped = float(np.linalg.norm(a0 - b1) + np.linalg.norm(a1 - b0))
+    if abs(same - flipped) <= _MEET_TIE_EPS * max(1.0, same, flipped):
+        message = (
+            f"policy['meets'][{idx}]: cannot infer whether named lines 'a' and 'b' run in the same direction "
+            f"(endpoint distance sum is tied at {same:.6g} m); pass explicit ordered point IDs"
+        )
+        raise ValueError(message)
+    if flipped < same:
+        side = "b" if b_named else "a"
+        item[side] = list(reversed(item[side]))
+
+
 def _resolve_meet(driven: Geometry, meet: Any, idx: int) -> Any:
     if not isinstance(meet, Mapping):
         return meet
     item = dict(meet)
+    a_named = False
+    b_named = False
     if "a" in item:
-        item["a"] = selection.chain_ids(driven, item["a"], label=f"policy['meets'][{idx}]['a']")[0]
+        item["a"], a_named = _resolve_meet_side(driven, item["a"], f"policy['meets'][{idx}]['a']")
     if "b" in item:
-        item["b"] = selection.chain_ids(driven, item["b"], label=f"policy['meets'][{idx}]['b']")[0]
+        item["b"], b_named = _resolve_meet_side(driven, item["b"], f"policy['meets'][{idx}]['b']")
+    _align_meet_directions(driven, item, a_named=a_named, b_named=b_named, idx=idx)
     return item
 
 

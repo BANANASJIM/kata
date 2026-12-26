@@ -2207,14 +2207,28 @@ def test_soft_diagnostics_and_soft_solve_named_selection_validation() -> None:
     )
     assert simulate.soft_diagnostics(pad, volume=vol, state=state, pins="bottom", targets=uniform_tgt) == diag_u_ids
 
-    # Non-uniform targets with named pins raise order-ambiguity ValueError.
+    # Non-uniform and wrong-length uniform targets with named pins raise ValueError.
     distinct_tgts = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]]
     with pytest.raises(ValueError, match="does not say in which order"):
         simulate.soft_diagnostics(pad, volume=vol, state=state, pins="bottom", targets=distinct_tgts)
     with pytest.raises(ValueError, match="does not say in which order"):
         simulate.soft_diagnostics(pad, volume=vol, state=state, pins=[{"points": "bottom", "targets": distinct_tgts}])
+    with pytest.raises(ValueError, match=r"expected 1 target or 3 targets"):
+        simulate.soft_diagnostics(pad, volume=vol, state=state, pins="bottom", targets=uniform_tgt * 2)
+    with pytest.raises(ValueError, match=r"expected 1 value or 3 values"):
+        simulate.soft_diagnostics(pad, volume=vol, state=state, pins=[{"points": "bottom", "targets": uniform_tgt * 2}])
 
-    # soft_solve validation before invoking solver: unknown ID range, typo suggestion, and order guard.
+    # Object/Unicode/bytes/0D ndarray handling in soft_diagnostics pins.
+    obj_pins = np.array(["base_edge", 2], dtype=object)
+    assert simulate.soft_diagnostics(pad, volume=vol, state=state, pins=obj_pins) == diag_ids
+    with pytest.raises(TypeError):
+        simulate.soft_diagnostics(pad, volume=vol, state=state, pins=np.array([b"bottom"]))
+    with pytest.raises(ValueError, match="1D"):
+        simulate.soft_diagnostics(pad, volume=vol, state=state, pins=np.array("bottom"))
+    with pytest.raises(ValueError, match="1D"):
+        simulate.soft_diagnostics(pad, volume=vol, state=state, pins=[np.array("bottom")])
+
+    # soft_solve validation before invoking solver: unknown ID range, typo suggestion, order & length guards.
     with pytest.raises(ValueError, match=r"unknown point ID\(s\): \[999\].*range \[0\.\.3\]"):
         simulate.soft_solve(bodies={"pad": {"fixed": [999]}}, volumes=vol, iterations=10, tolerance_n=1e-5, pad=pad)
     with pytest.raises(ValueError, match=r"did you mean 'bottom'\?"):
@@ -2222,6 +2236,31 @@ def test_soft_diagnostics_and_soft_solve_named_selection_validation() -> None:
     with pytest.raises(ValueError, match="does not say in which order"):
         simulate.soft_solve(
             bodies={"pad": {"pins": [{"points": "bottom", "targets": distinct_tgts, "stiffness_n_m": 100.0}]}},
+            volumes=vol,
+            iterations=10,
+            tolerance_n=1e-5,
+            pad=pad,
+        )
+    with pytest.raises(ValueError, match=r"expected 1 value or 3 values"):
+        simulate.soft_solve(
+            bodies={"pad": {"pins": [{"points": "bottom", "targets": uniform_tgt * 2, "stiffness_n_m": 100.0}]}},
+            volumes=vol,
+            iterations=10,
+            tolerance_n=1e-5,
+            pad=pad,
+        )
+    empty_reg_pad = pad.replace(face={"region/empty": np.zeros(4, dtype=bool)})
+    with pytest.raises(ValueError, match="has no faces"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": "bottom", "contact_faces": "empty"}},
+            volumes=vol,
+            iterations=10,
+            tolerance_n=1e-5,
+            pad=empty_reg_pad,
+        )
+    with pytest.raises(TypeError, match="triangle indices or region names"):
+        simulate.soft_solve(
+            bodies={"pad": {"fixed": "bottom", "contact_faces": ["bottom", True]}},
             volumes=vol,
             iterations=10,
             tolerance_n=1e-5,
@@ -2301,3 +2340,65 @@ def test_soft_solve_named_selection_parity_and_non_mutation() -> None:
         bodies=excl_ids, volumes=vol, iterations=80, tolerance_n=1e-6, backend="stark", pad=pad
     )
     np.testing.assert_array_equal(e_res_named["pad"].arrays["position"], e_res_ids["pad"].arrays["position"])
+
+
+@pytest.mark.solver
+def test_soft_solve_contact_faces_named_region_uses_triangle_indices_on_quad_mesh() -> None:
+    # Two-quad strip with non-0-based face_ids [10, 20]: quad 0 -> triangles [0, 1], quad 1 -> triangles [2, 3].
+    sheet = Geometry.polygons(
+        [
+            [0.0, 0.0, 0.01],
+            [0.1, 0.0, 0.01],
+            [0.2, 0.0, 0.01],
+            [0.0, 0.1, 0.01],
+            [0.1, 0.1, 0.01],
+            [0.2, 0.1, 0.01],
+        ],
+        [[0, 1, 4, 3], [1, 2, 5, 4]],
+        4,
+        point_ids=[100, 101, 102, 103, 104, 105],
+        face_ids=[10, 20],
+    ).replace(face={"region/left_quad": np.array([True, False]), "region/right_quad": np.array([False, True])})
+    cloth = simulate.soften(sheet, material={"kind": "membrane", "tension_n_m": 20.0, "area_n_m": 40.0})
+    # Rigid floor under the right quad only (x in [0.09, 0.25], z = 0.0).
+    floor = Geometry.polygons(
+        [[0.09, -0.05, 0.0], [0.25, -0.05, 0.0], [0.25, 0.15, 0.0], [0.09, 0.15, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    base_cloth: dict[str, Any] = {
+        "fixed": [100, 103],
+        "thickness_m": 0.002,
+        "guide_n_m": 1.0,
+        "bending_nm": 1e-2,
+        "loads_n": {"102": [0.0, 0.0, -0.5], "105": [0.0, 0.0, -0.5]},
+    }
+    floor_cfg = {"thickness_m": 0.002}
+
+    def run(cloth_override: dict[str, Any]) -> np.ndarray[Any, Any]:
+        res, rep = simulate.soft_solve(
+            bodies={"cloth": base_cloth | cloth_override, "floor": floor_cfg},
+            contacts=[["floor", "cloth"]],
+            iterations=100,
+            tolerance_n=1e-5,
+            backend="stark",
+            cloth=cloth,
+            floor=floor,
+        )
+        assert rep["progress"]["converged"] is True
+        return np.asarray(res["cloth"].arrays["position"], dtype=np.float32)
+
+    pos_by_faces = run({"contact_faces": "right_quad"})
+    pos_by_pref = run({"contact_faces": "region/right_quad"})
+    pos_by_regions = run({"contact_regions": ["right_quad"]})
+    pos_by_tris = run({"contact_faces": [2, 3]})
+    pos_no_right = run({"exclude_contact_faces": "right_quad"})
+    pos_no_right_reg = run({"exclude_contact_regions": ["right_quad"]})
+
+    # Right quad stays supported above z=0 when active, and drops below z=0 when excluded.
+    assert float(pos_by_faces[[2, 5], 2].min()) > 0.0
+    assert float(pos_no_right[[2, 5], 2].min()) < -0.002
+    np.testing.assert_array_equal(pos_by_faces, pos_by_regions)
+    np.testing.assert_array_equal(pos_by_pref, pos_by_regions)
+    np.testing.assert_array_equal(pos_by_faces, pos_by_tris)
+    np.testing.assert_array_equal(pos_no_right, pos_no_right_reg)

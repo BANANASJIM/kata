@@ -919,7 +919,7 @@ def _expand_paint_rows(geometry: Geometry, rows: Sequence[Mapping[str, Any]]) ->
         elif isinstance(point, Sequence | np.ndarray) and not isinstance(point, bytes | bytearray):
             seq = (
                 point.tolist()
-                if isinstance(point, np.ndarray) and point.ndim == 1 and point.dtype.kind in {"U", "S", "O"}
+                if isinstance(point, np.ndarray) and point.ndim == 1 and point.dtype.kind in {"U", "O"}
                 else point
             )
             raw = selection.point_ids(geometry, seq, label=label, allow_face_regions=True)

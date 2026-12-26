@@ -1400,7 +1400,7 @@ def _parse_slide_entry(
         raise ValueError(message)
     rows, _ = selection.lookup_ids(
         geometry.point["id"],
-        selection.point_ids(geometry, entry["ids"], label=f"slides[{idx}]['ids']"),
+        selection.point_ids(geometry, entry["ids"], label=f"slides[{idx}]['ids']", allow_face_regions=True),
         name=f"slides[{idx}]['ids']",
         label="slide point",
         allow_empty=True,
