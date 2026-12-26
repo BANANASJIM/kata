@@ -137,6 +137,11 @@ def _check_code_metadata(extra: Mapping[str, Any], kind: str, label: str) -> Non
     if (kind == "algorithm" or "entry" in extra) and not isinstance(extra.get("entry"), str):
         message = f"{label} requires a string extra.entry"
         raise Refused(message)
+    if "point_sources" in extra:
+        name = extra["point_sources"]
+        if not isinstance(name, str) or not name.isidentifier():
+            message = f"{label} requires a function name for extra.point_sources"
+            raise Refused(message)
     live = extra.get("live", [])
     if not isinstance(live, list) or not all(isinstance(name, str) for name in live):
         message = f"{label} requires a list of strings for extra.live"
@@ -155,6 +160,7 @@ def _digest(form: str, content: Any, *, extra: Mapping[str, Any] | None = None) 
         content = {
             "content": content,
             "entry": extra.get("entry"),
+            "point_sources": extra.get("point_sources"),
             "live": sorted(extra.get("live", ())),
             "slot_parameters": extra.get("slot_parameters", {}),
         }

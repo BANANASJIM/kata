@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
-from kata.core.algorithm import query, register
+from kata.core.algorithm import points_from, query, register
 from kata.core.value import Data, Geometry, point_maximum
 from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
@@ -26,7 +26,7 @@ _PAIR_NDIM = 2
 _CENTER_MATCH_TOL = 1e-9
 
 
-@register(id="set_stiffness")
+@register(id="set_stiffness", point_sources=points_from("geometry"))
 def set_stiffness(  # noqa: PLR0913
     geometry: Geometry,
     value: float = 1.0,
@@ -1066,7 +1066,7 @@ def _parse_fair_params(
 
 def _resolve_fair_weights(
     geometry: Geometry,
-    ids: str | Sequence[int] | None,
+    ids: str | Sequence[int] | selection.Selector | None,
     weights: Mapping[str, Any] | ArrayLike | None,
 ) -> tuple[NDArray[np.float32], list[int]]:
     if ids is not None and weights is not None:
@@ -1091,7 +1091,7 @@ def fair(  # noqa: PLR0913
     radius_m: float | None = None,
     mode: Literal["cotangent", "uniform"] = "cotangent",
     relax: float | None = None,
-    ids: str | Sequence[int] | None = None,
+    ids: str | Sequence[int] | selection.Selector | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     preserve_volume: float = 0.6,
     iterations: int = 1,
@@ -1107,6 +1107,10 @@ def fair(  # noqa: PLR0913
     Passing `radius_m` with `mode="uniform"` or `relax` with `mode="cotangent"` raises `ValueError`. When
     `preserve_volume > 0`, a second pass restores low-frequency volume in both modes. In `mode="uniform"`,
     `solver_iters` records the explicit iteration count and `solver_residual` is `0.0`.
+
+    In `ids`, use `{"exclude": ["rim"]}` for all except a line, landmark or face region. Start from a
+    subset with `{"union": ["a", "b"], "exclude": [12]}` or `{"intersect": ["a", "b"]}`. Each list takes
+    names, IDs, groups of IDs or nested selectors, resolved on the current geometry.
 
     Give at most one of `ids` (stable point IDs or names of lines and landmarks, weighted at 1) or `weights` (`{ids,
     weights}` as returned by `soft_select`, or a dense 1D array of length N in `[0, 1]`); omit both to fair the whole
@@ -1309,7 +1313,7 @@ def symmetrize(  # noqa: PLR0913
     blend: float = 1.0,
     tolerance_m: float = 1e-4,
     pairs: Mapping[str, Any] | ArrayLike | None = None,
-    ids: str | Sequence[int] | None = None,
+    ids: str | Sequence[int] | selection.Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     update_rest: bool = False,
@@ -1476,7 +1480,7 @@ def capture_relief(  # noqa: PLR0913
     smooth_iters: int | None = None,
     preserve_volume: float = 1.0,
     boundary: Literal["fixed", "free"] = "fixed",
-    ids: str | Sequence[int] | None = None,
+    ids: str | Sequence[int] | selection.Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     frame: Literal["tangent", "normal", "world"] = "tangent",
@@ -1649,7 +1653,7 @@ def apply_relief(  # noqa: PLR0913
     relief: Data,
     *,
     weight: float = 1.0,
-    ids: str | Sequence[int] | None = None,
+    ids: str | Sequence[int] | selection.Selector | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
     scale_mode: Literal["preserve", "proportional"] = "preserve",

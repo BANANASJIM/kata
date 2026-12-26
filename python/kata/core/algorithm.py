@@ -28,10 +28,21 @@ if TYPE_CHECKING:
 
     from kata.core.asset import Asset, Library
 
+
+class PointRows(dict[int, int]):
+    """Selected row indices and stable IDs for one named algorithm output."""
+
+    def __init__(self, output: str, pairs: Iterable[tuple[int, int]]) -> None:
+        super().__init__(pairs)
+        self.output = output
+
+
+type PointSources = Callable[[Mapping[str, Any], Mapping[str, Any], PointRows], Mapping[str, set[int]]]
+
 TABLE: dict[tuple[str, int], Algorithm] = {}
 QUERIES: dict[str, Query] = {}
 _MODULES: dict[str, types.ModuleType] = {}
-_LOADED: dict[tuple[str, str, int, str, frozenset[str], frozenset[tuple[str, str | None]]], Algorithm] = {}
+_LOADED: dict[tuple[str, str, int, str, str, frozenset[str], frozenset[tuple[str, str | None]]], Algorithm] = {}
 VALUES = tuple(value.KINDS.values())
 
 
@@ -298,6 +309,7 @@ class Algorithm:
     fields: Mapping[str, Callable[[], Mapping[str, Any]]] = field(default_factory=dict)
     origin: Literal["builtin", "library"] = "builtin"
     slot_parameters: Mapping[str, str | None] = field(default_factory=dict)
+    point_sources: PointSources | None = None
 
     def __post_init__(self) -> None:
         # What `help` and `inspect` read. The signature leads the text because `help` prints none for an object.
@@ -516,6 +528,29 @@ class Algorithm:
         return out
 
 
+def points_from(name: str) -> PointSources:
+    """Preserve stable IDs from one input. Guides, targets and other auxiliary inputs have independent ID spaces."""
+
+    def sources(
+        _arguments: Mapping[str, Any], _report: Mapping[str, Any], rows: Mapping[int, int]
+    ) -> dict[str, set[int]]:
+        return {name: set(rows.values())}
+
+    return sources
+
+
+def points_by_output(group: str | None = None) -> PointSources:
+    """Pair each named output with its own input, supplied by keyword or in a keyed group."""
+
+    def sources(arguments: Mapping[str, Any], _report: Mapping[str, Any], rows: PointRows) -> dict[str, set[int]]:
+        name = rows.output
+        if group is not None and name in (arguments.get(group) or {}):
+            name = f"{group}[{name}]"
+        return {name: set(rows.values())}
+
+    return sources
+
+
 def register[F: Callable[..., Any]](  # noqa: PLR0913
     *,
     id: str,
@@ -524,12 +559,17 @@ def register[F: Callable[..., Any]](  # noqa: PLR0913
     parallel: bool = False,
     fields: Mapping[str, Callable[[], Mapping[str, Any]]] | None = None,
     slot_parameters: Mapping[str, str | None] | None = None,
+    point_sources: PointSources | None = None,
 ) -> Callable[[F], Algorithm]:
     """Register a built-in step algorithm under an id and version.
 
     `fields` gives, for a parameter that is a mapping, what reads the default, unit and meaning of its keys.
     `slot_parameters` names parameters that refer to slots. Use None for a path or list of paths, or a key
     whose string values name slots inside nested data.
+    For derived IDs, `point_sources(arguments, report, output_rows)` returns the contributing stable point
+    IDs by input name. `output_rows` maps selected row indices to stable IDs and `output_rows.output` names the
+    output. Use `points_by_output()` when each output preserves IDs from the input of the same name. Source
+    lookup runs only during tracing. By default, the same IDs are followed through Geometry inputs.
     """
 
     def registered(function: F) -> Algorithm:
@@ -543,6 +583,7 @@ def register[F: Callable[..., Any]](  # noqa: PLR0913
             parallel=parallel,
             fields=fields or {},
             slot_parameters=types.MappingProxyType(dict(slot_parameters or {})),
+            point_sources=point_sources,
         )
         return made
 
@@ -659,19 +700,21 @@ def _local_helper_imports(path: Path, code: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def publish(
+def publish(  # noqa: PLR0913
     library: Library,
     function: Callable[..., Any],
     *,
     id: str,
     live: tuple[str, ...] = (),
     slot_parameters: Mapping[str, str | None] | None = None,
+    point_sources: PointSources | None = None,
     **about: Any,
 ) -> Algorithm:
     """Store the file that defines `function` in the Library as an algorithm asset, and return it.
 
     The whole file is stored and loaded again by anyone who uses the asset, so give the algorithm a file of its own.
-    `slot_parameters` declares slot paths as in `register`. `about` is the asset's source, author and license.
+    `slot_parameters` and `point_sources` work as in `register`. Define the source lookup in the same file.
+    `about` is the asset's source, author and license.
     """
     try:
         source_file = inspect.getsourcefile(function)
@@ -692,6 +735,12 @@ def publish(
             stacklevel=2,
         )
     extra: dict[str, Any] = {"entry": function.__name__, "live": sorted(live)}
+    if point_sources is not None:
+        name = getattr(point_sources, "__name__", "")
+        if not callable(point_sources) or function.__globals__.get(name) is not point_sources:
+            message = "point_sources must be a named function in the published algorithm's file"
+            raise ValueError(message)
+        extra["point_sources"] = name
     if slot_parameters:
         extra["slot_parameters"] = dict(slot_parameters)
     return from_asset(library.add(id, code, kind="algorithm", extra=extra, **about))
@@ -702,7 +751,8 @@ def from_asset(asset: Asset) -> Algorithm:
     entry = asset.extra["entry"]
     live = frozenset(asset.extra.get("live", ()))
     slots = dict(asset.extra.get("slot_parameters", {}))
-    key = (asset.sha256, asset.id, asset.version, entry, live, frozenset(slots.items()))
+    sources = asset.extra.get("point_sources", "")
+    key = (asset.sha256, asset.id, asset.version, entry, sources, live, frozenset(slots.items()))
     if key in _LOADED:
         return _LOADED[key]
     source_sha = hashlib.sha256(asset.content.encode()).hexdigest()
@@ -711,6 +761,10 @@ def from_asset(asset: Asset) -> Algorithm:
         module = types.ModuleType(f"kata_asset_{source_sha[:12]}")
         exec(compile(asset.content, f"{asset.id}@{asset.version}", "exec"), module.__dict__)  # noqa: S102
         _MODULES[source_sha] = module
+    lookup = module.__dict__.get(sources)
+    if sources and not callable(lookup):
+        message = f"algorithm {asset.id!r} version {asset.version} has no callable point_sources {sources!r}"
+        raise ValueError(message)
     made = _LOADED[key] = Algorithm(
         asset.id,
         asset.version,
@@ -719,6 +773,7 @@ def from_asset(asset: Asset) -> Algorithm:
         live=live,
         origin="library",
         slot_parameters=types.MappingProxyType(slots),
+        point_sources=lookup,
     )
     return made
 

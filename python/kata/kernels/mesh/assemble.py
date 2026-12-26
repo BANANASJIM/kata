@@ -150,4 +150,7 @@ def assemble_combined(
         "joint_remap": joint_remap,
         "warnings": ctx.warnings,
     }
+    if n_total_pts != n_kept_pts:
+        removed = np.flatnonzero(~weld_res.kept)
+        report["welded_rows"] = np.column_stack((removed, weld_res.remap[removed])).tolist()
     return tables, report

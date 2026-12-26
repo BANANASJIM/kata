@@ -215,11 +215,13 @@ def test_trace_lists_only_the_steps_that_changed_the_named_points(character: kat
     later = character.apply(toy.scale, "B", id="longer", factor=2)
     later = later.apply(toy.shift, "M", id="tip", delta=np.array([0.0, 0.5]))
     later = later.apply(toy.shift, "M", id="noop", delta=0.0)
-    assert later.trace("M", [0]) == ["muscle", "thin"]
-    assert later.trace("M", [1]) == ["muscle", "follow", "thin", "tip"]
-    assert later.trace("M", [0, 1]) == ["muscle", "follow", "thin", "tip"]
+    assert later.trace("M", [0], follow_inputs=False) == ["muscle", "thin"]
+    assert later.trace("M", [0]) == ["bone", "muscle", "thin"]
+    assert later.trace("M", [1], follow_inputs=False) == ["muscle", "follow", "thin", "tip"]
+    assert later.trace("M", [1]) == ["bone", "muscle", "follow", "thin", "longer", "tip"]
+    assert later.trace("M", [0, 1]) == later.trace("M", [1])
     assert later.trace("M", []) == []
-    assert later.at("thin").trace("M", [1]) == ["muscle", "thin"]
+    assert later.at("thin").trace("M", [1]) == ["bone", "muscle", "thin"]
 
     made, _ = _with_agent_step(character, tmp_path)
     shutil.rmtree(made.library.roots[0] / "agent")

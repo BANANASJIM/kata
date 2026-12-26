@@ -4,12 +4,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from kata.core import packing, selection
-from kata.core.algorithm import register
+from kata.core.algorithm import points_by_output, register
 from kata.core.value import Geometry, Skeleton
 from kata.kernels import native
 
 
-@register(id="structure_align")
+@register(id="structure_align", point_sources=points_by_output())
 def structure_align(
     skin: Geometry, *, layout: Any, joints: Any, **parts: Geometry
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
@@ -34,7 +34,7 @@ def structure_align(
     return {k: packing.to_geometry(v, parts[k].whole) for k, v in moved.items()}, report
 
 
-@register(id="body_proportion")
+@register(id="body_proportion", point_sources=points_by_output())
 def body_proportion(
     *, layout: Any, controls: Any, skeleton: Skeleton | None = None, respect_stiffness: bool = True, **parts: Geometry
 ) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:

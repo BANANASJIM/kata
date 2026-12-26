@@ -1,5 +1,6 @@
 """Making one geometry follow others."""
 
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Required, TypedDict
 
@@ -10,6 +11,8 @@ from kata.core import packing, selection
 from kata.core.algorithm import register
 from kata.core.value import Data, Geometry
 from kata.kernels import native
+from kata.kernels.mesh.meet import sources_before_meet
+from kata.kernels.mesh.topology import polygon_adjacency
 
 _ORDERED_CONNECTION_KEYS = ("support_ids", "bary", "positions_m")
 _MEET_TIE_EPS = 1e-9
@@ -264,7 +267,121 @@ def bind(
     return Data(native.connect_bind(packing.from_geometry(driven), meshes, spec))
 
 
-@register(id="follow", live=("supports",))
+def _rigid_groups(driven: Geometry, name: str) -> dict[int, int]:
+    mesh = packing.from_geometry(driven)
+    column = mesh["attributes"][name]
+    ids = mesh["point_ids"]
+    groups = column["values"].ravel()
+    if column["level"] == "point":
+        return dict(zip(ids.tolist(), groups.tolist(), strict=True))
+    # A face group owns a point by majority of incident corners, with ties going to the smaller group.
+    votes: dict[int, Counter[int]] = defaultdict(Counter)
+    corners = driven.point["id"][driven.corner["point"]]
+    for pid, group in zip(corners.tolist(), np.repeat(groups, driven.face["size"]).tolist(), strict=True):
+        votes[pid][group] += 1
+    return {pid: min(counts, key=lambda group: (-counts[group], group)) for pid, counts in votes.items()}
+
+
+def _influences(driven: Geometry, policy: Mapping[str, Any], wanted: set[int], pins: set[int]) -> set[int]:
+    """Which captured points can carry motion to these outputs under the binding policy."""
+    if not wanted or not pins:
+        return set()
+    ids = driven.point["id"]
+    links = packing.triangles(driven) if "size" in driven.face and len(driven.face["size"]) else driven.edge["point"]
+    if policy["mode"] in ("translate", "rigid"):
+        return pins if wanted.intersection(ids[links].ravel().tolist()) else set()
+    if group := policy.get("group_attr"):
+        groups = _rigid_groups(driven, group)
+        selected = {groups[pid] for pid in wanted if pid in groups}
+        return {pid for pid in pins if groups.get(pid) in selected}
+    soft = policy["mode"] == "soft"
+    fixed = set(policy["fixed"])
+    seen = wanted - fixed
+    if not seen or (soft and seen <= pins):
+        return seen
+    neighbors = polygon_adjacency(ids[links].tolist())
+    return _connected_points(neighbors, seen, fixed, pins if soft else set()) & pins
+
+
+def _connected_points(neighbors: Mapping[int, set[int]], seeds: set[int], fixed: set[int], stops: set[int]) -> set[int]:
+    """Walk across free points. Fixed points block propagation and attached points end a soft path."""
+    seen = set(seeds)
+    pending = list(seeds - stops)
+    while pending:
+        for pid in neighbors.get(pending.pop(), set()) - seen - fixed:
+            seen.add(pid)
+            if pid not in stops:
+                pending.append(pid)
+    return seen
+
+
+def _before_meets(arguments: Mapping[str, Any], report: Mapping[str, Any], wanted: set[int]) -> set[int]:
+    """Each meet uses the positions left by earlier ones for both pairing and fade distance."""
+    driven = arguments["driven"]
+    mesh = packing.from_geometry(driven)
+    supports = {
+        name: packing.from_geometry(g) for name, g in arguments.items() if name != "driven" and isinstance(g, Geometry)
+    }
+    cover = _resolve_cover(driven, arguments.get("cover"))
+    binding = arguments["binding"].value
+    policy = binding["policy"]
+    meets = policy["meets"]
+    for i in reversed(range(len(meets))):
+        if not report["meets"][i]["faded"] and wanted.isdisjoint(meets[i]["a"]) and wanted.isdisjoint(meets[i]["b"]):
+            continue
+        prefix = {**binding, "policy": {**policy, "meets": meets[:i]}}
+        before, _ = native.connect_follow(mesh, supports, prefix, cover)
+        wanted = sources_before_meet(before, meets[i], wanted)
+    return wanted
+
+
+def _bound_sources(
+    arguments: Mapping[str, Any], report: Mapping[str, Any], rows: Mapping[int, int]
+) -> dict[str, set[int]]:
+    wanted = set(rows.values())
+    sources = {"driven": wanted}
+    driven = arguments["driven"]
+    binding = arguments["binding"].value
+    policy = binding["policy"]
+    if policy["meets"]:
+        wanted = _before_meets(arguments, report, wanted)
+        sources["driven"].update(wanted)
+    primary = policy["primary"]
+    attached = {pid for group in binding["connections"] for pid, _ in group["points"]}
+    covered = _cover_sources(arguments, attached) if binding["cover"] and primary in (None, "cover") else {}
+    if policy["mode"] == "soft":
+        # Coverage replaces the soft result at free sites after the attachment solve.
+        relevant = _influences(driven, policy, wanted - covered.keys(), attached) | (wanted & covered.keys())
+    else:
+        relevant = _influences(driven, policy, wanted, attached | covered.keys())
+    for point in relevant & covered.keys():
+        name, corners = covered[point]
+        sources.setdefault(name, set()).update(corners)
+    for connection in binding["connections"]:
+        if primary is not None and connection["id"] != primary:
+            continue
+        weight = connection.get("weight", 1)
+        amounts = dict(weight) if isinstance(weight, Sequence) else {}
+        support = sources.setdefault(connection["support"], set())
+        for point, sample in connection["points"]:
+            if point in relevant and (amounts.get(point, weight) or connection.get("morphs")):
+                support.update(sample["keys"])
+    return sources
+
+
+def _cover_sources(arguments: Mapping[str, Any], attached: set[int]) -> dict[int, tuple[str, Sequence[int]]]:
+    binding = arguments["binding"].value
+    settings, capture = binding["cover"]
+    overrides = _resolve_cover(arguments["driven"], arguments.get("cover")) or {}
+    fixed = set(overrides.get("fixed", settings["fixed"])) | set(binding["policy"]["fixed"])
+    return {
+        site["point_id"]: (capture["supports"][site["support"]], site["corners"])
+        for site in capture["sites"]
+        if site["point_id"] not in attached and site["point_id"] not in fixed
+    }
+
+
+@register(id="follow", live=("supports",), point_sources=_bound_sources)
 def follow(
     driven: Geometry, binding: Data, *, cover: Any = None, respect_stiffness: bool = True, **supports: Geometry
 ) -> tuple[Geometry, dict[str, Any]]:

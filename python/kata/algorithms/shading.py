@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
-from kata.core.algorithm import register
+from kata.core.algorithm import points_from, register
 from kata.core.material_schema import (
     ALPHA_MODES,
     BLEND_MODES,
@@ -1160,7 +1160,7 @@ def _build_tangent_updates(
     return updates
 
 
-@register(id="transfer_proxy_normals")
+@register(id="transfer_proxy_normals", point_sources=points_from("geometry"))
 def transfer_proxy_normals(  # noqa: PLR0913
     geometry: Geometry,
     proxy: Geometry | None = None,
@@ -1315,7 +1315,7 @@ def _merge_occluder_triangles(
     return np.vstack(pos_parts), np.vstack(tri_parts)
 
 
-@register(id="bake_ao")
+@register(id="bake_ao", point_sources=points_from("geometry"))
 def bake_ao(
     geometry: Geometry,
     *,

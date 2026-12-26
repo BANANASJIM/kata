@@ -169,6 +169,17 @@ def render_skill() -> str:
             "`deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |"
         ),
         (
+            "| Revise shared junctions | Name a point in `surface.curve_set` and set its position in `anchors`. "
+            "Write the result to `guides`, use `curves=kata.Live('guides')` in `surface.subd_fit` and "
+            "`curve=kata.Live('guides'), curve_name='line'` in `sculpt.stroke`. "
+            "Measure with `surface.subd_measure(c['fit'], curves=c['guides'])` |"
+        ),
+        (
+            "| Trace a visible point | `hit = picture.pick(x, y)` -> "
+            "`c.trace_details(hit['slot'], hit['points'])` for slots, step IDs and sources, "
+            "or `c.trace(hit['slot'], hit['points'], follow_inputs=False)` for just the edits in that slot |"
+        ),
+        (
             "| Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right, each curve "
             "paired with a line of the cage -> read its warnings, render the drawing of `surface.subd_measure` -> "
             "`surface.subd_evaluate`. With a reference, draw only the lines that matter, give it as `target` outside "
@@ -233,6 +244,11 @@ def render_skill() -> str:
             "and `mesh.set_landmarks`. In `subd_*` settings use a name only as the `start` of a curve. Pass named "
             "open edges or face regions directly to `surface.subd_fit(..., boundary_locks={'rim': 'rigid'})` to "
             "preserve their shape |"
+        ),
+        (
+            "| Exclude a boundary | Give `shape.fair` or `deform.surface_relax` `ids={'exclude': ['rim']}`, or use "
+            "the same selector for `vertices` in `surface.subd_fair`. Nest `union`, `intersect` and `exclude` "
+            "with face regions, lines, landmarks and IDs |"
         ),
         (
             "| Grow a cavity, a hem or a finger from an opening | "

@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import packing, selection
-from kata.core.algorithm import query, register
+from kata.core.algorithm import points_by_output, points_from, query, register
 from kata.core.value import Geometry, Image
 from kata.kernels import native
 from kata.kernels import uv as uv_kernels
@@ -1117,7 +1117,7 @@ def _resolve_uv_match(
     return "topology", None, None
 
 
-@register(id="apply_uv")
+@register(id="apply_uv", point_sources=points_from("geometry"))
 def apply_uv(
     geometry: Geometry,
     uv_source: Geometry,
@@ -1455,7 +1455,7 @@ def uv_unwrap(  # noqa: PLR0913
     return out, report
 
 
-@register(id="uv_pack_atlas")
+@register(id="uv_pack_atlas", point_sources=points_by_output("parts"))
 def uv_pack_atlas(  # noqa: PLR0913
     parts: Mapping[str, Geometry] | None = None,
     *,
@@ -1818,7 +1818,7 @@ def _unwrap_cylindrical_seam(corner_uv: NDArray[np.float32], sizes: NDArray[Any]
     return out
 
 
-@register(id="uv_project")
+@register(id="uv_project", point_sources=points_from("geometry"))
 def uv_project(
     geometry: Geometry,
     *,

@@ -11,8 +11,8 @@ from typing import Any, Literal, NamedTuple, Required, SupportsIndex, TypedDict,
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing, selection
-from kata.core.algorithm import query, register
+from kata.core import curve_schema, packing, selection
+from kata.core.algorithm import points_from, query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
@@ -679,7 +679,24 @@ def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Geometry:
     return packing.to_geometry(native.subd_cage(rows, closed=closed))
 
 
-@register(id="subd_evaluate")
+def _limit_sources(
+    arguments: Mapping[str, Any], report: Mapping[str, Any], rows: Mapping[int, int]
+) -> dict[str, set[int]]:
+    if "jacobian" not in report:
+        _, report = _subd_evaluate(arguments["cage"], level=report["level"], derivatives=True)
+    matrix = report["jacobian"]
+    offsets = matrix["offsets"]
+    return {
+        "cage": {
+            report["controls"][matrix["indices"][entry]]
+            for row in rows
+            for entry in range(offsets[row], offsets[row + 1])
+            if matrix["weights"][entry] != 0
+        }
+    }
+
+
+@register(id="subd_evaluate", point_sources=_limit_sources)
 def subd_evaluate(
     cage: Geometry, *, level: int = _SUBD_LEVEL, derivatives: bool = False
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -725,11 +742,6 @@ def _controls(cage: Geometry, *, respect_stiffness: bool = True) -> dict[str, An
         cage = cage.replace(point={"stiffness": None})
     # Keep one native row per point even across corner seams.
     return packing.from_geometry(cage.replace(corner={name: None for name in cage.corner if name != "point"}))
-
-
-def _polyline(points: Sequence[Sequence[float]], *, closed: bool) -> dict[str, Any]:
-    controls = {str(i): point for i, point in enumerate(points)}
-    return {"order": list(controls), "controls": controls, "closed": closed, "linear": True}
 
 
 def _one_side(cage: Geometry, chain: list[int]) -> list[int]:
@@ -796,7 +808,7 @@ def _goal_curve(spec: Mapping[str, Any], target: Geometry | None, label: str) ->
         message = f"{label}['target_region'] reads an edge region of target, and no target is given"
         raise ValueError(message)
     points, closed = selection.region_edge_polyline(target, spec["target_region"], label=f"{label}['target_region']")
-    return _polyline(points.tolist(), closed=closed)
+    return curve_schema.polyline(points.tolist(), closed=closed)
 
 
 def _resolve_curve_constraint(  # noqa: PLR0913
@@ -812,10 +824,11 @@ def _resolve_curve_constraint(  # noqa: PLR0913
     if not isinstance(spec, Mapping):
         message = f"{label} must be a mapping, got {type(spec).__name__}"
         raise TypeError(message)
-    if unknown := sorted(spec.keys() - SubdCurveSpec.__annotations__.keys()):
-        message = f"{label} has no setting {unknown[0]!r}; it takes {', '.join(SubdCurveSpec.__annotations__)}"
-        raise ValueError(message)
     sources = ("curve", "points", "target_region")
+    if unknown := sorted(spec.keys() - SubdCurveSpec.__annotations__.keys()):
+        allowed = (*sources, *curve_schema.CurveOptions.__annotations__)
+        message = f"{label} has no setting {unknown[0]!r}; it takes {', '.join(allowed)}"
+        raise ValueError(message)
     given = [key for key in sources if key in spec]
     if len(given) != 1:
         message = f"{label} needs exactly one of 'curve', 'points' or 'target_region', got {sorted(spec)}"
@@ -889,9 +902,6 @@ def _fit_numbers(settings: Mapping[str, Any]) -> None:
         "feature_m",
         "reach_m",
         "stages",
-        "fair",
-        "hinge",
-        "max_move_m",
         "separate",
         "coverage",
     )
@@ -904,22 +914,28 @@ def _constraint_rows(
     cage: Geometry,
     settings: Mapping[str, Any] | None,
     target: Geometry | None = None,
+    curves: Data | Geometry | None = None,
 ) -> dict[str, Any]:
     result = {key: value for key, value in (settings or {}).items() if key != "keep_morphs"}
+    if curves is not None:
+        if "curves" in result:
+            message = "give a curves slot or inline settings['curves'], not both"
+            raise ValueError(message)
+        result["curves"] = curve_schema.named_curves(curves)
     _fit_numbers(result)
-    if result.keys().isdisjoint(("fixed", "vertices", "keep", "slides", "curves", "points")):
+    if result.keys().isdisjoint(("fixed", "slides", "curves", "points")):
         return result
     rows = _cage_rows(cage.point["id"], "point")
 
+    def selected(given: Any, label: str) -> list[int]:
+        return rows(selection.point_ids(cage, given, label=label, allow_face_regions=True))
+
     def constraint(spec: Mapping[str, Any]) -> dict[str, Any]:
         _numbers(direction=spec.get("direction"), normal=spec.get("normal"))
-        return {**spec, "vertices": rows(spec["vertices"])}
+        return {**spec, "vertices": selected(spec["vertices"], "slides.vertices")}
 
-    for key in ("fixed", "vertices"):
-        if key in result:
-            result[key] = rows(result[key])
-    if "keep" in result:
-        result["keep"] = [rows(chain) for chain in result["keep"]]
+    if "fixed" in result:
+        result["fixed"] = selected(result["fixed"], "fixed")
     if "slides" in result:
         result["slides"] = [constraint(slide) for slide in result["slides"]]
     if "curves" in result:
@@ -956,24 +972,46 @@ class SubdRegionSpec(TypedDict, total=False):
     tolerance_m: float
 
 
-class SubdCurveSpec(TypedDict, total=False):
-    """One curve the surface passes, inside `SubdFitSettings`. Give one of `curve`, `points` or `target_region`."""
+class SubdCurveSpec(curve_schema.CurveOptions, total=False):
+    """One inline constraint. Give one of `curve`, `points` or `target_region`."""
 
     curve: Mapping[str, Any]
     points: Sequence[Sequence[float]]
     target_region: str
-    start: str | Sequence[int] | Mapping[str, Any]
-    at: Mapping[str, int]
-    fold: bool
-    normals: Mapping[str, Sequence[float]]
-    tolerance_m: float
-    normal_tolerance_deg: float
+
+
+@register(id="curve_set")
+def curve_set(
+    curves: Mapping[str, curve_schema.GuideCurve], *, anchors: Mapping[str, Sequence[float]] | None = None
+) -> Data:
+    """Build named curves for `subd_fit`, `subd_measure` and `sculpt.stroke`, sharing positions by anchor name.
+
+    Each entry has `points` or a fitted `curve` with `order` and `controls`, plus optional constraints as in
+    `subd_fit`. Replace a point or control position with a name in `anchors`. The recipe stores the references.
+    Revising `anchors` updates all uses together. The Data holds the resolved curves in `value["curves"]`.
+
+    >>> lines = {"a": {"points": [[0, 0, 0], "join"]}, "b": {"points": ["join", [1, 1, 0]]}}
+    >>> guides = curve_set(lines, anchors={"join": [1, 0, 0]})
+    >>> guides.value["curves"]["a"]["points"][-1] == guides.value["curves"]["b"]["points"][0]
+    True
+    """
+    return Data({"curves": curve_schema.resolve(curves, anchors)})
+
+
+class SubdFairSettings(TypedDict, total=False):
+    """The movable controls, protected chains, smoothing weights and movement budget."""
+
+    vertices: Required[str | Sequence[int] | selection.Selector]
+    keep: Sequence[str | Sequence[int]]
+    fair: Required[float]
+    hinge: Required[float]
+    max_move_m: Required[float]
 
 
 class SubdSlideSpec(TypedDict, total=False):
     """Directional or planar slide constraint on stable cage point IDs."""
 
-    vertices: Required[Sequence[int]]
+    vertices: Required[str | Sequence[int] | selection.Selector]
     direction: Sequence[float]
     normal: Sequence[float]
 
@@ -987,7 +1025,7 @@ class SubdFitSettings(TypedDict, total=False):
     feature_regions: Sequence[str]
     curves: Mapping[str, SubdCurveSpec]
     points: Mapping[int | str, Sequence[float]]
-    fixed: Sequence[int]
+    fixed: str | Sequence[int] | selection.Selector
     slides: Sequence[SubdSlideSpec]
     reach_m: float
     mirror: bool
@@ -1020,11 +1058,12 @@ def _wall_faces(report: dict[str, Any], target: Geometry | None) -> None:
             walls["target_face_ids"] = target.face["id"][rows].tolist()
 
 
-@register(id="subd_fit")
-def subd_fit(
+@register(id="subd_fit", point_sources=points_from("cage"))
+def subd_fit(  # noqa: PLR0913
     cage: Geometry,
     target: Geometry | None = None,
     *,
+    curves: Data | Geometry | None = None,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
     boundary_locks: Mapping[str, Literal["planar", "rigid", "fixed"]] | None = None,
     respect_stiffness: bool = True,
@@ -1055,9 +1094,10 @@ def subd_fit(
     that disagree a little, and from a smooth curve for a line that turns a corner, as at a pole; curves read with
     `subd_curves` have neither.
 
-    `settings["curves"]` maps a name to one goal, which is a `curve` (as from `curve_trace`, `curve_fit` or
-    `subd_curves`), `points` (places that a smooth line passes, called "0", "1", ...; repeat the first at the end to
-    close it) or a `target_region` (a named line of `target.edge`), and to:
+    Pass a `curve_set` or a Geometry with named edge lines in `curves` (e.g. `curves=Live("guides")` in a
+    recipe). For inline constraints, `settings["curves"]` maps a name to one goal, which is a `curve` (as from
+    `curve_trace`, `curve_fit` or `subd_curves`), `points` (places that a smooth line passes, called "0", "1", ...
+    with the first repeated at the end to close it) or a `target_region` (a named line of `target.edge`), and to:
 
     - `start`: the line of the cage that goes there: a name in `edge["region/<name>"]`, stable IDs of a chain of points
       as from `topology.trace_loop`, or a curve drawn on the start with `curve_trace`. Leave it out where the line has
@@ -1128,7 +1168,7 @@ def subd_fit(
     >>> float(bent.point["position"][12, 2]) > 0.9, report["curves"]["arch"]["max_m"] < 0.06
     (True, True)
     """
-    rows = _constraint_rows(cage, settings, target)
+    rows = _constraint_rows(cage, settings, target, curves)
     if "boundary_locks" in rows:
         message = "pass boundary_locks directly to subd_fit, outside settings"
         raise ValueError(message)
@@ -1304,12 +1344,14 @@ def subd_measure(  # noqa: PLR0913
     target: Geometry | None = None,
     *,
     start: Geometry | None = None,
+    curves: Data | Geometry | None = None,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
     level: int = 2,
     at: int | ArrayLike | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump.
 
+    Give `curves` the same curve set or named edge geometry as `subd_fit`, e.g. `curves=c["guides"]`.
     Give the cage that went into `subd_fit` as `start`, so that each curve is compared with the line that was pulled to
     it. Without it the curves look for their lines on `cage` as it is. Measurements use the current crease and
     corner sharpness even when they differ from `start`.
@@ -1355,7 +1397,7 @@ def subd_measure(  # noqa: PLR0913
         None if start is None else _controls(start),
         None if target is None else packing.surface(target),
         level,
-        _constraint_rows(cage if start is None else start, settings, target),
+        _constraint_rows(cage if start is None else start, settings, target, curves),
         at=probe,
     )
     _wall_faces(report, target)
@@ -1447,18 +1489,38 @@ def subd_curves(
     return found | {"curves": given | found["curves"], "added": list(found["curves"])}
 
 
+def _kept_chains(cage: Geometry, keep: Any, rows: Callable[[Iterable[int]], list[int]]) -> list[list[int]]:
+    def sequence(items: Any, label: str) -> None:
+        valid = items.ndim > 0 if isinstance(items, np.ndarray) else isinstance(items, Sequence)
+        if not valid or isinstance(items, (str, bytes, bytearray, Mapping)):
+            message = f"{label} must be a sequence of named lines or point IDs"
+            raise TypeError(message)
+
+    sequence(keep, "keep")
+    result = []
+    for index, line in enumerate(keep):
+        label = f"keep[{index}]"
+        if not isinstance(line, str):
+            sequence(line, label)
+        chain, _ = selection.chain_ids(cage, line, label=label)
+        result.append(rows(chain))
+    return result
+
+
 @register(id="subd_fair")
 def subd_fair(
-    cage: Geometry, *, settings: Mapping[str, Any], level: int = 2, respect_stiffness: bool = True
+    cage: Geometry, *, settings: SubdFairSettings, level: int = _SUBD_LEVEL, respect_stiffness: bool = True
 ) -> tuple[Geometry, dict[str, Any]]:
     """Smooth selected cage vertices within a movement limit and protect limit samples along optional chains.
 
     By default, `point["stiffness"]` reduces the proposed step before fold checks and pins controls at 1.
     Set `respect_stiffness=False` to ignore it.
 
-    In `settings`, give stable cage point IDs for `vertices` and for each chain in `keep`. Set `max_move_m` to the
-    largest allowed displacement. The other vertices settle around controls that reach the limit. To smooth a lone
-    spike without pulling its surroundings toward it, select only the spike or raise the limit.
+    Give `vertices` as stable point IDs, a name or a selector as in `shape.fair`, e.g. `{"exclude": ["rim"]}`.
+    Each chain in `keep` is an ordered ID list or a named line. Set nonnegative `fair` and `hinge` weights
+    for smoothing strips and angles. Set `max_move_m` to the largest allowed displacement. The other vertices
+    settle around controls that reach the limit. To smooth a lone spike without pulling its surroundings toward it,
+    select only the spike or raise the limit.
 
     The report gives `max_moved_m` and `mean_moved_m` over movable controls and counts the controls constrained by
     the limit in `clamped_points`. Where cage or limit triangles would fold, the solver damps nearby controls and
@@ -1475,9 +1537,24 @@ def subd_fair(
     (0.0, 0)
     """
     _numbers(level=level)
-    mesh, report = native.subd_fair(
-        _controls(cage, respect_stiffness=respect_stiffness), _constraint_rows(cage, settings), level
+    if not isinstance(settings, Mapping):
+        message = "settings must be a mapping of SubdFairSettings"
+        raise TypeError(message)
+    if unknown := settings.keys() - SubdFairSettings.__annotations__.keys():
+        message = f"unknown subd_fair setting {next(iter(unknown))!r}"
+        raise ValueError(message)
+    if missing := SubdFairSettings.__required_keys__ - settings.keys():
+        message = f"missing subd_fair settings: {sorted(missing)}"
+        raise ValueError(message)
+    rows = _cage_rows(cage.point["id"], "point")
+    options = dict(settings)
+    options["vertices"] = rows(
+        selection.point_ids(cage, settings["vertices"], label="vertices", allow_face_regions=True)
     )
+    options["keep"] = _kept_chains(cage, settings.get("keep", ()), rows)
+    for key in ("fair", "hinge", "max_move_m"):
+        options[key] = finite_number(key, options[key])
+    mesh, report = native.subd_fair(_controls(cage, respect_stiffness=respect_stiffness), options, level)
     return _moved(cage, mesh), report
 
 
@@ -1799,7 +1876,7 @@ def surface_shell(
     return shell.replace(edge={name: shell.edge[name] & outer for name in lines}), report
 
 
-@register(id="clearance")
+@register(id="clearance", point_sources=points_from("geometry"))
 def clearance(
     geometry: Geometry,
     surface: Geometry,
@@ -1902,7 +1979,7 @@ def _resolve_mobility(
     raise ValueError(message)
 
 
-@register(id="surface_settle")
+@register(id="surface_settle", point_sources=points_from("geometry"))
 def surface_settle(  # noqa: PLR0913
     geometry: Geometry,
     *,
@@ -2192,7 +2269,7 @@ def _carry_root_attributes(traced: Geometry, roots: Geometry) -> Geometry:
     return traced.replace(point=extra_point)
 
 
-@register(id="surface_trace_guides")
+@register(id="surface_trace_guides", point_sources=points_from("roots"))
 def surface_trace_guides(  # noqa: PLR0913
     surface: Geometry,
     *,
@@ -2379,7 +2456,7 @@ def _oddly_named(made: mesh_mirror.Sides, lines: Sequence[str]) -> list[str]:
     return found
 
 
-@register(id="surface_grid_curves", live=("surface", "body"))
+@register(id="surface_grid_curves", live=("surface", "body"), point_sources=points_from("surface"))
 def surface_grid_curves(  # noqa: PLR0913
     surface: Geometry,
     *,
@@ -2573,7 +2650,7 @@ def _empty_shell() -> Geometry:
     ).replace(whole={"deliver": False})
 
 
-@register(id="extract_strands")
+@register(id="extract_strands", point_sources=points_from("geometry"))
 def extract_strands(  # noqa: PLR0913
     geometry: Geometry,
     *,

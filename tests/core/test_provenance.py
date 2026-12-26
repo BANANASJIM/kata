@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import runpy
 import sys
 import warnings
 from typing import TYPE_CHECKING, Any
@@ -419,3 +420,71 @@ def test_publish_warns_on_local_helper_imports_and_stays_silent_for_self_contain
         sys.modules.pop("my_pkg.rel_op", None)
         sys.modules.pop("my_pkg.util", None)
         sys.modules.pop("my_pkg", None)
+
+
+def test_published_algorithm_can_report_derived_point_origins(tmp_path: Path) -> None:
+    path = tmp_path / "renumber.py"
+    path.write_text(
+        "from kata.core.value import Geometry\n"
+        "def renumber(geometry: Geometry) -> Geometry:\n"
+        "    return geometry.replace(point={'id': geometry.point['id'] + 100})\n"
+        "def origins(arguments, report, rows):\n"
+        "    return {'geometry': {pid - 100 for pid in rows.values()}}\n",
+        encoding="utf-8",
+    )
+    lib = toy.library(tmp_path)
+    module = runpy.run_path(str(path))
+    renumber = kata.algorithm.publish(
+        lib, module["renumber"], id="agent/renumber", point_sources=module["origins"], **toy.ABOUT
+    )
+    part = lib.add("src", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(load, "in", value=part)
+    c = c.apply(toy.shift, "in", id="edit", delta=[0, 1]).apply(renumber, "out", geometry="in", id="renumber")
+    kata.save(c, tmp_path / "saved")
+    for seen in (c, kata.open(tmp_path / "saved", lib)):
+        assert seen.trace("out", [100]) == ["load", "renumber"]
+        assert seen.trace("out", [101]) == ["load", "edit", "renumber"]
+
+
+def test_published_source_mapper_is_part_of_asset_identity(tmp_path: Path) -> None:
+    path = tmp_path / "join.py"
+    path.write_text(
+        "from kata.core.value import Geometry\n"
+        "def join(left: Geometry, right: Geometry) -> Geometry:\n"
+        "    return left.replace(point={'id': left.point['id'] + 100})\n"
+        "def from_left(args, report, rows): return {'left': {i-100 for i in rows.values()}}\n"
+        "def from_right(args, report, rows): return {'right': {i-100 for i in rows.values()}}\n"
+        "not_callable = 42\n",
+        encoding="utf-8",
+    )
+    module = runpy.run_path(str(path))
+    a, b = toy.library(tmp_path / "a"), toy.library(tmp_path / "b")
+    for lib, name in ((a, "from_left"), (b, "from_right")):
+        kata.algorithm.publish(lib, module["join"], id="join", point_sources=module[name], **toy.ABOUT)
+    assert a.get("join").sha256 != b.get("join").sha256
+    assert b.lacking(a.get("join").ref)
+    file = a.roots[0] / "join/1/asset.json"
+    meta = json.loads(file.read_text())
+    meta["extra"]["point_sources"] = "from_right"
+    file.write_text(json.dumps(meta))
+    with pytest.raises(kata.Refused, match="sha256"):
+        a.get("join")
+    for bad in ("missing", "not_callable"):
+        asset = b.add(
+            "bad", path.read_text(), kind="algorithm", extra={"entry": "join", "point_sources": bad}, **toy.ABOUT
+        )
+        with pytest.raises(ValueError, match="point_sources"):
+            kata.algorithm.from_asset(asset)
+    with pytest.raises(ValueError, match="point_sources"):
+        kata.algorithm.publish(b, module["join"], id="invalid", point_sources=lambda *_: {}, **toy.ABOUT)
+    assert not b.versions("invalid")
+    invalid: list[object] = [[], False, None, ""]
+    for wrong in invalid:
+        with pytest.raises(kata.Refused, match="point_sources"):
+            b.add(
+                "invalid",
+                path.read_text(),
+                kind="algorithm",
+                extra={"entry": "join", "point_sources": wrong},
+                **toy.ABOUT,
+            )

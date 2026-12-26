@@ -584,7 +584,11 @@ class Character:
         return next(name for name in names if name not in used)
 
     def _parameter(self, given: Any) -> Any:
-        return self.store.intern(_prepare_parameter(given))
+        try:
+            return self.store.intern(_prepare_parameter(given))
+        except RecursionError as error:
+            message = "step parameters must not be cyclic or too deeply nested"
+            raise Refused(message) from error
 
     def _reads(
         self,
@@ -1128,28 +1132,34 @@ class Character:
             *evaluate.shadowed(self.recipe, evaluation),
         )
 
-    def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
-        """The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order."""
+    def trace(self, slot: str, point_ids: Iterable[int], *, follow_inputs: bool = True) -> list[str]:
+        """Steps that created, removed or changed the points and their upstream sources, once each in recipe order.
+
+        Follow surviving IDs in Geometry inputs and source links for derived IDs. A frozen result is an origin.
+        Set `follow_inputs=False` to see only edits in this slot. See `trace_details` for slots and call sites.
+        """
+        details = self.trace_details(slot, point_ids, follow_inputs=follow_inputs)
+        return list(dict.fromkeys(step for _, step, _ in details))
+
+    def trace_details(
+        self, slot: str, point_ids: Iterable[int], *, follow_inputs: bool = True
+    ) -> list[tuple[str, str, tuple[str, ...]]]:
+        """As `trace`, with a (slot, step ID, source locations) tuple per contributing output in recipe order."""
+        if not isinstance(follow_inputs, bool):
+            message = "follow_inputs must be a bool"
+            raise TypeError(message)
         held = self.values.get(slot)
         if not isinstance(held, value.Geometry):
             kind = type(held).__name__ if held is not None else "nothing"
             message = f"slot {slot!r} holds {kind}, not a Geometry; trace only follows Geometry points"
             raise Refused(message)
-        ids = value.checked_int_array(list(point_ids), np.dtype(np.uint64), name="point_ids")
+        raw = point_ids if isinstance(point_ids, np.ndarray) else list(point_ids)
+        ids = value.checked_int_array(raw, np.dtype(np.uint64), name="point_ids")
         if ids.ndim != 1:
             message = "point_ids must be a 1D sequence of integer IDs"
             raise ValueError(message)
-        wanted = tuple(set(ids.tolist()))
-        if not wanted:
-            return []
-        found: list[str] = []
-        before: value.Value | None = None
-        for index in self._evaluation.writers.get(slot, ()):
-            after = self._evaluation.value(slot, index)
-            if before is not after and value.points_differ(before, after, wanted):
-                found.append(self.steps[index].id)
-            before = after
-        return found
+        history = self._evaluation.point_history(slot, set(ids.tolist()), follow_inputs=follow_inputs)
+        return [(path, step.id, step.source) for path, step in history]
 
     @property
     def parts(self) -> dict[str, list[dict[str, Any]]]:

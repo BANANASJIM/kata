@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 
 from kata.core import packing, selection
-from kata.core.algorithm import query, register
+from kata.core.algorithm import points_from, query, register
 from kata.core.value import Data, Geometry
 from kata.kernels import native, normals
 from kata.kernels.garment import draft
@@ -226,7 +226,7 @@ def _location(geometry: Geometry, point: Any) -> Any:
     return point
 
 
-@register(id="garment_align")
+@register(id="garment_align", point_sources=points_from("geometry"))
 def garment_align(
     geometry: Geometry, target: Geometry | None = None, *, pairs: Sequence[tuple[Any, Any]]
 ) -> tuple[Geometry, dict[str, Any]]:

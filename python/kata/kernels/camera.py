@@ -68,7 +68,9 @@ def _as_mat4(name: str, value: Any) -> NDArray[np.float64]:
 
 
 def finite_number(name: str, value: Any) -> float:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+    if isinstance(value, bool | np.bool_ | np.timedelta64) or not isinstance(
+        value, int | float | np.integer | np.floating
+    ):
         message = f"{name} must be a finite number, got {type(value).__name__}"
         raise TypeError(message)
     out = float(value)

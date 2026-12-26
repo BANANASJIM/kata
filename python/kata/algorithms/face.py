@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import packing, selection
-from kata.core.algorithm import query, register
+from kata.core.algorithm import points_from, query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 
@@ -99,7 +99,7 @@ def _yaw_weights(side: str, radians: float) -> dict[str, float]:
     return {f"eye.yaw_sin.{side}": -math.sin(radians), f"eye.yaw_arc.{side}": 1.0 - math.cos(radians)}
 
 
-@register(id="eye_rig", fields={"design": native.eye_design})
+@register(id="eye_rig", fields={"design": native.eye_design}, point_sources=points_from("face"))
 def eye_rig(
     face: Geometry,
     skeleton: Skeleton | None = None,
@@ -225,7 +225,7 @@ def _remembered(face: Geometry) -> dict[str, Any]:
     return {key: value for key, value in face.whole["eyes"].items() if key not in {"made", "told"}}
 
 
-@register(id="eye_layers", fields={"design": native.eye_design})
+@register(id="eye_layers", fields={"design": native.eye_design}, point_sources=points_from("face"))
 def eye_layers(  # noqa: PLR0913
     face: Geometry,
     skeleton: Skeleton,

@@ -5,10 +5,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
-from kata.algorithms import body, simulate
+import kata
+from kata.algorithms import body, simulate, source
 from kata.core.value import Geometry, Skeleton
+from tests.core import toy
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from numpy.typing import NDArray
 
 POINTS = {"root": [0, 0, 0], "tip": [0, 1, 0]}
@@ -40,7 +44,7 @@ def test_proportion_moves_named_joint_and_mesh() -> None:
     np.testing.assert_allclose(bone.point["position"][1], [0, 2, 0])
 
 
-def test_alignment_fits_bone_inside_closed_skin() -> None:
+def test_alignment_fits_bone_inside_closed_skin(tmp_path: "Path") -> None:
     layout = LAYOUT | {
         "rules": {k: {"joint": k} for k in POINTS},
         "body": {"from": ["bar"], "passes": 2},
@@ -69,6 +73,15 @@ def test_alignment_fits_bone_inside_closed_skin() -> None:
     moved, report = body.structure_align(skin, layout=layout, joints=POINTS | {"tip": [0, 2, 0]}, bone=BONE)
     np.testing.assert_allclose(moved["bone"].point["position"][1], [0, 2, 0])
     assert report["bones"]["bone"]["outside"] == 0
+
+    lib = toy.library(tmp_path)
+    c = kata.Character(lib).apply(
+        source.load, "skin", id="load_skin", value=lib.add("s", skin, kind="geometry", **toy.ABOUT)
+    )
+    c = c.apply(source.load, "bone", id="load_bone", value=lib.add("b", BONE, kind="geometry", **toy.ABOUT))
+    c = c.apply(toy.shift, "skin", delta=[0.01, 0, 0, 0], id="move_skin")
+    c = c.apply(body.structure_align, {"bone": "out"}, skin="skin", bone="bone", joints=POINTS, layout=layout)
+    assert c.trace("out", [0]) == ["load_bone", "structure_align"]
 
 
 def test_proportion_requires_all_segment_parts() -> None:
@@ -490,3 +503,21 @@ def test_muscle_profile_and_shape_named_selections() -> None:
         body.muscle_shape(tagged, origin_ids=[999], insertion_ids="insertion_line", shape=shape_cfg)
     with pytest.raises(ValueError, match=r"did you mean 'origin_line'\?"):
         body.muscle_shape(tagged, origin_ids="origin_lin", insertion_ids="insertion_line", shape=shape_cfg)
+
+
+def test_proportion_each_output_traces_its_own_input(tmp_path: "Path") -> None:
+    lib = toy.library(tmp_path)
+    asset = lib.add("base", BONE, kind="geometry", **toy.ABOUT)
+    c = kata.Character(lib).apply(source.load, "A", value=asset, id="load_a")
+    c = c.apply(source.load, "B", value=asset, id="load_b")
+    segment = {"name": "bar", "axis": ["root", "tip"], "kind": "long", "side": [1, 0, 0], "parts": ["a", "b"]}
+    c = c.apply(
+        body.body_proportion,
+        {"a": "long_a", "b": "long_b"},
+        a="A",
+        b="B",
+        layout=LAYOUT | {"segments": [segment]},
+        controls={"length_scale": {"bar": 2}},
+    )
+    assert c.trace("long_a", [1]) == ["load_a", "body_proportion"]
+    assert c.trace("long_b", [1]) == ["load_b", "body_proportion"]

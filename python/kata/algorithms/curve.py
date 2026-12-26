@@ -7,7 +7,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
-from kata.core.algorithm import query, register
+from kata.core.algorithm import points_from, query, register
 from kata.core.value import Geometry
 from kata.kernels import native
 
@@ -278,7 +278,7 @@ def curve_helix(  # noqa: PLR0913
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
-@register(id="curve_braid")
+@register(id="curve_braid", point_sources=points_from("curves"))
 def curve_braid(  # noqa: PLR0913
     curves: Geometry,
     *,
@@ -529,7 +529,7 @@ def curve_clump_bundle(  # noqa: PLR0913
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
-@register(id="curve_resolve_overlap")
+@register(id="curve_resolve_overlap", point_sources=points_from("curves"))
 def curve_resolve_overlap(  # noqa: PLR0913
     curves: Geometry,
     *,
@@ -666,7 +666,7 @@ def curve_curvature(curves: Geometry) -> dict[str, Any]:
     return native.curve_curvature(_pack_curves(curves))
 
 
-@register(id="curve_indent_by_collider")
+@register(id="curve_indent_by_collider", point_sources=points_from("curves"))
 def curve_indent_by_collider(  # noqa: PLR0913
     curves: Geometry,
     *,
@@ -777,7 +777,7 @@ def curve_wrap_surface(  # noqa: PLR0913
     return packing.to_geometry(mesh, {"deliver": False}), report
 
 
-@register(id="interpolate_guides")
+@register(id="interpolate_guides", point_sources=points_from("roots"))
 def interpolate_guides(  # noqa: PLR0913
     guides: Geometry,
     roots: Geometry,
@@ -827,7 +827,7 @@ _DEFAULT_CLUMP_PROFILE: tuple[tuple[float, float], ...] = (
 )
 
 
-@register(id="clump")
+@register(id="clump", point_sources=points_from("curves"))
 def clump(  # noqa: PLR0913
     curves: Geometry,
     *,
@@ -880,7 +880,7 @@ _DEFAULT_ALIGN_PROFILE: tuple[tuple[float, float], ...] = (
 )
 
 
-@register(id="align_normal")
+@register(id="align_normal", point_sources=points_from("curves"))
 def align_normal(  # noqa: PLR0913
     curves: Geometry,
     surface: Geometry,

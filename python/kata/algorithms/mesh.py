@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
-from kata.core.algorithm import query, register
+from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
@@ -496,7 +496,7 @@ def seam_check(  # noqa: PLR0913
     )
 
 
-@register(id="seam_sync")
+@register(id="seam_sync", point_sources=points_from("target"))
 def seam_sync(  # noqa: PLR0913
     source: Geometry,
     target: Geometry,
@@ -563,7 +563,32 @@ def seam_sync(  # noqa: PLR0913
     return (target.replace(**changes) if changes else target), report
 
 
-@register(id="stitch_seam")
+def _part_sources(
+    arguments: Mapping[str, Any], report: Mapping[str, Any], output_rows: PointRows
+) -> dict[str, set[int]]:
+    if report.get("mode") == "keep_split":
+        return {output_rows.output: set(output_rows.values())}
+    # Kept rows preserve concatenation order. Only the seam needs an explicit map.
+    rows = list(output_rows)
+    selected = np.zeros(report["vertices"][0], dtype=bool)
+    if "welded_rows" in report:
+        removed, targets = np.asarray(report["welded_rows"]).T
+        kept = np.ones_like(selected)
+        kept[removed] = False
+        selected[np.flatnonzero(kept)[rows]] = True
+        selected[removed] = np.isin(targets, rows)
+    else:
+        selected[rows] = True
+    result = {}
+    offset = 0
+    for name in report["parts"]:
+        ids = arguments[name].point["id"]
+        result[name] = set(ids[selected[offset : offset + len(ids)]].tolist())
+        offset += len(ids)
+    return result
+
+
+@register(id="stitch_seam", point_sources=_part_sources)
 def stitch_seam(  # noqa: PLR0913
     host: Geometry,
     part: Geometry,
@@ -655,6 +680,10 @@ def stitch_seam(  # noqa: PLR0913
         )
     if mode == "keep_split":
         return {"host": synced_host, "part": synced_part}, report
+    count = len(host.point["id"])
+    report["parts"] = ["host", "part"]
+    report["vertices"] = [count + len(part.point["id"]), len(raw["welded_tables"]["point"]["id"])]
+    report["welded_rows"] = [[count + int(p), int(h)] for h, p in zip(rows_h, rows_p, strict=True)]
     return {"geometry": Geometry(**raw["welded_tables"])}, report
 
 
@@ -814,7 +843,7 @@ def _eval_named_subd_boundary(
     return _eval_subd_boundary(parts[name], level)
 
 
-@register(id="combine")
+@register(id="combine", point_sources=_part_sources)
 def combine(
     *,
     weld_tolerance_m: float | None = None,
@@ -833,7 +862,8 @@ def combine(
     in `whole["part_tags"]` so strand selection can exclude these regions even after another combine.
     A part tag and an authored region cannot share a name, including tags inherited from earlier joins.
     Other metadata is kept when the parts that supply it agree. Every part must supply identical `soft` settings.
-    The report names conflicting or incomplete fields that were dropped.
+    The report names conflicting or incomplete fields that were dropped. For a weld, `welded_rows` pairs each
+    removed row in the concatenated inputs (in `parts` order) with its surviving output row.
     `report["seams"]` has one record per welded seam, with its normal angle and UV and skin gaps, and what looks wrong
     is in `report["warnings"]`; it is None when the seams were not checked (`validate_seams=False`, or no welding).
 
@@ -1092,7 +1122,7 @@ def _resolve_protect_mask(
     return mask
 
 
-@register(id="cull_faces", parallel=True)
+@register(id="cull_faces", parallel=True, point_sources=points_from("geometry"))
 def cull_faces(  # noqa: PLR0913
     geometry: Geometry,
     cover: Geometry | Sequence[Geometry] | None = None,

@@ -51,6 +51,15 @@ def check_storage_dtype(dtype: np.dtype[Any], *, path: str = "$") -> None:
         raise TypeError(message)
 
 
+def plain_scalar(item: np.generic, *, path: str = "$") -> Any:
+    check_storage_dtype(item.dtype, path=path)
+    # At nanosecond precision .item() discards time units and returns an ordinary integer.
+    if item.dtype.kind in ("m", "M"):
+        message = f"{path}: convert {item.dtype} to an explicit number or string before storing plain data"
+        raise TypeError(message)
+    return item.item()
+
+
 def arrays_equal(left: object, right: object) -> bool:
     return (
         isinstance(left, np.ndarray)
