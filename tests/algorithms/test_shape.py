@@ -13,148 +13,11 @@ import kata
 from kata.algorithms import mesh, sculpt, shape, simulate, source
 from kata.core import packing
 from tests.algorithms.face_fixtures import face_mask
+from tests.algorithms.shape_fixtures import icosphere, quad_grid, seamed_grid, tri_grid
 from tests.core import toy
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from numpy.typing import NDArray
-
-
-def _grid(side: int = 7, spacing: float = 0.1) -> kata.Geometry:
-    pts = np.array(
-        [[spacing * (i % side), spacing * (i // side), 0.0] for i in range(side * side)],
-        dtype=np.float32,
-    )
-    tris: list[list[int]] = []
-    for y in range(side - 1):
-        for x in range(side - 1):
-            a = y * side + x
-            tris.extend([[a, a + 1, a + side + 1], [a, a + side + 1, a + side]])
-    return kata.Geometry.polygons(
-        pts,
-        tris,
-        3,
-        point_ids=np.arange(10, 10 + side * side, dtype=np.uint64),
-        face_ids=np.arange(100, 100 + len(tris), dtype=np.uint64),
-    )
-
-
-def _split_edge(
-    u: int,
-    v: int,
-    verts: list[NDArray[np.float64]],
-    midpoints: dict[tuple[int, int], int],
-) -> int:
-    key = (min(u, v), max(u, v))
-    if key in midpoints:
-        return midpoints[key]
-    mid = verts[u] + verts[v]
-    mid /= np.linalg.norm(mid)
-    idx = len(verts)
-    verts.append(mid)
-    midpoints[key] = idx
-    return idx
-
-
-def _icosphere(subdivisions: int = 2) -> kata.Geometry:
-    phi = 0.5 * (1.0 + np.sqrt(5.0))
-    verts: list[NDArray[np.float64]] = [
-        v / np.linalg.norm(v)
-        for v in (
-            np.array(p, dtype=np.float64)
-            for p in [
-                [-1.0, phi, 0.0],
-                [1.0, phi, 0.0],
-                [-1.0, -phi, 0.0],
-                [1.0, -phi, 0.0],
-                [0.0, -1.0, phi],
-                [0.0, 1.0, phi],
-                [0.0, -1.0, -phi],
-                [0.0, 1.0, -phi],
-                [phi, 0.0, -1.0],
-                [phi, 0.0, 1.0],
-                [-phi, 0.0, -1.0],
-                [-phi, 0.0, 1.0],
-            ]
-        )
-    ]
-    tris = [
-        [0, 11, 5],
-        [0, 5, 1],
-        [0, 1, 7],
-        [0, 7, 10],
-        [0, 10, 11],
-        [1, 5, 9],
-        [5, 11, 4],
-        [11, 10, 2],
-        [10, 7, 6],
-        [7, 1, 8],
-        [3, 9, 4],
-        [3, 4, 2],
-        [3, 2, 6],
-        [3, 6, 8],
-        [3, 8, 9],
-        [4, 9, 5],
-        [2, 4, 11],
-        [6, 2, 10],
-        [8, 6, 7],
-        [9, 8, 1],
-    ]
-    for face in tris:
-        a, b, c = verts[face[0]], verts[face[1]], verts[face[2]]
-        if float(np.dot(a + b + c, np.cross(b - a, c - a))) < 0.0:
-            face[1], face[2] = face[2], face[1]
-    for _ in range(subdivisions):
-        midpoints: dict[tuple[int, int], int] = {}
-        next_tris: list[list[int]] = []
-        for a_i, b_i, c_i in tris:
-            ab = _split_edge(a_i, b_i, verts, midpoints)
-            bc = _split_edge(b_i, c_i, verts, midpoints)
-            ca = _split_edge(c_i, a_i, verts, midpoints)
-            next_tris.extend([[a_i, ab, ca], [b_i, bc, ab], [c_i, ca, bc], [ab, bc, ca]])
-        tris = next_tris
-    pts = np.asarray(verts, dtype=np.float32)
-    return kata.Geometry.polygons(
-        pts,
-        tris,
-        3,
-        point_ids=np.arange(1, 1 + len(pts), dtype=np.uint64),
-        face_ids=np.arange(1, 1 + len(tris), dtype=np.uint64),
-    )
-
-
-def _seamed_grid() -> tuple[kata.Geometry, int, int]:
-    side = 5
-    base = _grid(side=side, spacing=0.1)
-    pts = base.point["position"].tolist()
-    base_tris = base.corner["point"].reshape(-1, 3).tolist()
-    seam_dup: list[int] = []
-    for y in range(side):
-        orig = y * side + 2
-        seam_dup.append(len(pts))
-        pts.append(list(pts[orig]))
-    tris: list[list[int]] = []
-    for face in base_tris:
-        if any(v % side > 2 for v in face):
-            tris.append([seam_dup[v // side] if v % side == 2 else v for v in face])
-        else:
-            tris.append(face)
-    arr = np.asarray(pts, dtype=np.float32)
-    seam_orig = 2 * side + 2
-    seam_copy = seam_dup[2]
-    arr[seam_orig, 2] = 0.05
-    arr[seam_copy, 2] = 0.05
-    morph = np.tile(np.array([0.0, 0.0, 0.02], dtype=np.float32), (len(arr), 1))
-    normals = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (len(tris) * 3, 1))
-    geom = kata.Geometry.polygons(
-        arr,
-        tris,
-        3,
-        point_ids=np.arange(100, 100 + len(arr), dtype=np.uint64),
-        face_ids=np.arange(200, 200 + len(tris), dtype=np.uint64),
-    ).replace(point={"morph/lift": morph}, corner={"normal": normals})
-    return geom, seam_orig, seam_copy
 
 
 def test_fair_is_registered_in_catalog() -> None:
@@ -165,7 +28,7 @@ def test_fair_is_registered_in_catalog() -> None:
 
 
 def test_fair_with_ids_dict_weights_and_dense_weights() -> None:
-    base = _grid(side=7, spacing=0.1)
+    base = tri_grid(side=7, spacing=0.1)
     pos = base.point["position"].copy()
     center = 3 * 7 + 3
     other = 1 * 7 + 1
@@ -202,7 +65,7 @@ def test_fair_with_ids_dict_weights_and_dense_weights() -> None:
 
 
 def test_fair_preserve_volume_vs_shrinkage_on_closed_sphere() -> None:
-    sphere = _icosphere(subdivisions=2)
+    sphere = icosphere(subdivisions=2)
     _, rep_shrink = shape.fair(sphere, radius_m=0.25, preserve_volume=0.0, iterations=2)
     _, rep_keep = shape.fair(sphere, radius_m=0.25, preserve_volume=1.0, iterations=2)
 
@@ -220,7 +83,7 @@ def test_fair_preserve_volume_vs_shrinkage_on_closed_sphere() -> None:
 
 
 def test_fair_boundary_fixed_vs_free() -> None:
-    base = _grid(side=5, spacing=0.1)
+    base = tri_grid(side=5, spacing=0.1)
     pos = base.point["position"].copy()
     border_mid = 2
     pos[border_mid, 2] = 0.05
@@ -235,7 +98,7 @@ def test_fair_boundary_fixed_vs_free() -> None:
 
 
 def test_fair_preserves_uv_seams_morphs_normals_and_soft_rest() -> None:
-    seamed, seam_orig, seam_copy = _seamed_grid()
+    seamed, seam_orig, seam_copy = seamed_grid()
     soft = simulate.soften(seamed, material={"kind": "membrane", "tension_n_m": 10.0, "area_n_m": 20.0})
 
     out, rep = shape.fair(soft, radius_m=0.2, preserve_volume=0.6)
@@ -263,7 +126,7 @@ def test_fair_preserves_uv_seams_morphs_normals_and_soft_rest() -> None:
 
 
 def test_fair_missing_ids_warning_and_noop_cases() -> None:
-    base = _grid(side=5, spacing=0.1)
+    base = tri_grid(side=5, spacing=0.1)
     pos = base.point["position"].copy()
     pos[12, 2] = 0.05
     bumped = base.replace(point={"position": pos})
@@ -300,7 +163,7 @@ def test_fair_missing_ids_warning_and_noop_cases() -> None:
 
 
 def test_fair_invalid_arguments_raise(tmp_path: Path) -> None:
-    grid = _grid(side=3, spacing=0.1)
+    grid = tri_grid(side=3, spacing=0.1)
     with pytest.raises(ValueError, match="not both"):
         shape.fair(grid, radius_m=0.1, ids=[10], weights=[1.0] * 9)
     with pytest.raises(ValueError, match="radius_m"):
@@ -347,7 +210,7 @@ def test_fair_invalid_arguments_raise(tmp_path: Path) -> None:
 
 def test_fair_character_apply_revise_and_receipt(tmp_path: Path) -> None:
     lib = kata.Library(tmp_path / "lib")
-    base = _grid(side=7, spacing=0.1)
+    base = tri_grid(side=7, spacing=0.1)
     pos = base.point["position"].copy()
     center = 3 * 7 + 3
     pos[center, 2] = 0.05
@@ -393,28 +256,9 @@ def test_fair_character_apply_revise_and_receipt(tmp_path: Path) -> None:
     np.testing.assert_allclose(rebuilt.point["position"], mesh2.point["position"], atol=1e-6)
 
 
-def _quad_grid(side: int = 5, spacing: float = 0.1) -> kata.Geometry:
-    pts = np.array(
-        [[spacing * (i % side), spacing * (i // side), 0.0] for i in range(side * side)],
-        dtype=np.float32,
-    )
-    quads = [
-        [y * side + x, y * side + x + 1, (y + 1) * side + x + 1, (y + 1) * side + x]
-        for y in range(side - 1)
-        for x in range(side - 1)
-    ]
-    return kata.Geometry.polygons(
-        pts,
-        quads,
-        4,
-        point_ids=np.arange(10, 10 + side * side, dtype=np.uint64),
-        face_ids=np.arange(100, 100 + len(quads), dtype=np.uint64),
-    )
-
-
 def test_fair_uniform_quad_uses_four_neighbors_and_respects_weights() -> None:
-    base_q = _quad_grid(side=5, spacing=0.1)
-    base_t = _grid(side=5, spacing=0.1)
+    base_q = quad_grid(side=5, spacing=0.1)
+    base_t = tri_grid(side=5, spacing=0.1)
     pos = base_q.point["position"].copy()
     center = 2 * 5 + 2
     diag = 5 + 1
@@ -450,7 +294,7 @@ def test_fair_uniform_quad_uses_four_neighbors_and_respects_weights() -> None:
 
 
 def test_fair_uniform_boundary_and_volume_preservation() -> None:
-    base = _quad_grid(side=5, spacing=0.1)
+    base = quad_grid(side=5, spacing=0.1)
     pos = base.point["position"].copy()
     border_mid = 2
     pos[border_mid, 2] = 0.05
@@ -466,7 +310,7 @@ def test_fair_uniform_boundary_and_volume_preservation() -> None:
     assert free_out.point["position"][border_mid, 2] == pytest.approx(0.025, abs=1e-6)
     assert free_out.point["position"][border_mid, 1] == pytest.approx(0.05 / 3.0, abs=1e-6)
 
-    sphere = _icosphere(subdivisions=2)
+    sphere = icosphere(subdivisions=2)
     _, rep_shrink = shape.fair(sphere, mode="uniform", relax=0.5, preserve_volume=0.0, iterations=2)
     _, rep_keep = shape.fair(sphere, mode="uniform", relax=0.5, preserve_volume=1.0, iterations=2)
     assert rep_shrink["volume_delta_rel"] is not None
@@ -476,14 +320,14 @@ def test_fair_uniform_boundary_and_volume_preservation() -> None:
 
 
 def test_fair_uniform_high_relax_stays_stable() -> None:
-    base = _quad_grid(side=5, spacing=0.1)
+    base = quad_grid(side=5, spacing=0.1)
     pos = base.point["position"].copy()
     for y in range(1, 4):
         for x in range(1, 4):
             pos[y * 5 + x, 2] = 0.05 if (x + y) % 2 == 0 else -0.05
     checker = base.replace(point={"position": pos})
 
-    sphere = _icosphere(subdivisions=2)
+    sphere = icosphere(subdivisions=2)
     spiked_pos = sphere.point["position"].copy()
     spiked_pos[0] = spiked_pos[0] * 1.15
     spiked = sphere.replace(point={"position": spiked_pos})
@@ -548,7 +392,7 @@ def test_fair_uniform_mixed_ngons_and_selections() -> None:
 
 
 def test_fair_uniform_validation_and_recipe_roundtrip(tmp_path: Path) -> None:
-    quads = _quad_grid(side=5, spacing=0.1)
+    quads = quad_grid(side=5, spacing=0.1)
     with pytest.raises(ValueError, match="mode"):
         shape.fair(quads, mode="bicubic")
     with pytest.raises(ValueError, match="radius_m"):

@@ -347,7 +347,9 @@ Changing where points are. Import via `from kata.algorithms.shape import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
+| `apply_relief` | step | Replay detail from `shape.capture_relief` on a deformed surface by stable point ID. |
 | `capture_offset` | query | Record point displacements from `before` to `after` in surface frames, with polygon fallback anchors. |
+| `capture_relief` | step | Capture surface detail for replay on a reshaped mesh with the same stable point IDs. |
 | `fair` | step | Smooth surface noise via implicit cotangent fairing or uniform 1-ring relaxation. |
 | `morph` | step | Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, any blendshape. |
 | `offset` | step | Move chosen points, named by stable ID, each by its own delta in meters. |
