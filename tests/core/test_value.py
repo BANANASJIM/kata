@@ -800,6 +800,40 @@ def test_skeleton_image_and_data_repr_are_compact_and_informative() -> None:
     assert len(repr(adversarial_data)) < 350
 
 
+def test_value_repr_bounds_adversarial_keys_objects_and_escapes() -> None:
+    class _HugeRepr:
+        def __repr__(self) -> str:
+            return "A" * 5000
+
+    class _HugeIntRepr:
+        def __repr__(self) -> str:
+            return str(10**10_000)
+
+    huge_int_key = value.Data({10**10_000: 1})
+    assert "int(33220 bits)" in repr(huge_int_key)
+    assert len(repr(huge_int_key)) < 120
+
+    huge_tuple_int_key = value.Data({(10**10_000,): 1})
+    assert "tuple(1 item)" in repr(huge_tuple_int_key)
+    assert len(repr(huge_tuple_int_key)) < 120
+
+    big_tuple_key = value.Data({tuple(range(100_000)): 1})
+    assert "tuple(100000 items)" in repr(big_tuple_key)
+    assert len(repr(big_tuple_key)) < 120
+
+    for item in (value.Data(_HugeRepr()), value.Data({_HugeRepr(): 1}), value.Data(_HugeIntRepr())):
+        assert len(repr(item)) < 120
+    assert "<_HugeIntRepr>" in repr(value.Data(_HugeIntRepr()))
+
+    escaped = "\U000e0001" * 60
+    assert len(repr(value.Data(escaped))) < 120
+    assert len(repr(value.Data([escaped]))) < 120
+    assert len(repr(value.Data({escaped: 1}))) < 120
+    assert len(repr(Skeleton((escaped,), {escaped: np.zeros(1, dtype=np.float32)}))) < 200
+    assert len(repr(value.Image(np.zeros((4, 4, 3), dtype=np.uint8), colorspace="srgb_" + "x" * 500))) < 120
+    assert len(repr(value.Image(np.zeros((4, 4, 3), dtype=np.uint8), colorspace=escaped))) < 120
+
+
 def test_polygons_valid_edge_cases_and_position_guards() -> None:
     tri_pts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
     quad_pts = [*tri_pts, [1.0, 1.0, 0.0]]
@@ -865,8 +899,8 @@ def test_polygons_corners_sizes_and_id_validation() -> None:
         with pytest.raises(ValueError, match="integer point indices"):
             Geometry.polygons(tri_pts, bad_corners)
 
-    # Invalid sizes: <3, bool, float, overflow, 2D, and sum(sizes) != len(corners).
-    for bad_scalar_size in (0, 1, 2, -3, True, False, 3.0, 3.5, "3", 1 << 32):
+    # Invalid sizes: <3, bool, float, timedelta64, overflow, 2D, and sum(sizes) != len(corners).
+    for bad_scalar_size in (0, 1, 2, -3, True, False, 3.0, 3.5, "3", np.timedelta64(3, "ns"), 1 << 32):
         with pytest.raises(ValueError, match="sizes must be"):
             Geometry.polygons(quad_pts, [0, 1, 2], sizes=bad_scalar_size)
     for bad_seq_size in ([3, 2], [0], [-4], [True, 3]):
@@ -883,8 +917,51 @@ def test_polygons_corners_sizes_and_id_validation() -> None:
         Geometry.polygons(quad_pts, [0, 1, 2, 3], sizes=[3, 3])
     with pytest.raises(ValueError, match=r"sum\(sizes\)=3 does not match len\(corners\)=0"):
         Geometry.polygons(tri_pts, [], sizes=[3])
-    with pytest.raises(ValueError, match=r"sum\(sizes\)=9223372036854775808 does not match len\(corners\)=3"):
+    with pytest.raises(ValueError, match=r"every face size in sizes must be <= 4294967295"):
         Geometry.polygons(tri_pts, [0, 1, 2], sizes=np.array([1 << 63], dtype=np.uint64))
+    with pytest.raises(ValueError, match=r"sizes must be in \[3, 4294967295\]"):
+        Geometry.polygons(tri_pts, [0, 1, 2], sizes=1 << 64)
+    with pytest.raises(ValueError, match=r"sizes must be in \[3, 4294967295\], got int\(33220 bits\)"):
+        Geometry.polygons(tri_pts, [0, 1, 2], sizes=10**10_000)
+
+
+def test_polygons_2d_corners_sequence_sizes_and_empty_dtype_allowlist() -> None:
+    tri_pts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    quad_pts = [*tri_pts, [1.0, 1.0, 0.0]]
+
+    # Valid 2D corners with matching 1D sizes (non-empty and empty).
+    quad = Geometry.polygons(quad_pts, [[0, 1, 2, 3]], sizes=[4])
+    assert quad.face["size"].tolist() == [4]
+    empty_quad = Geometry.polygons(quad_pts, np.empty((0, 4), dtype=np.uint32), sizes=[])
+    assert len(empty_quad.face["size"]) == 0
+
+    # Reject 2D corners that silently flatten or mismatch a 1D sizes sequence.
+    with pytest.raises(ValueError, match=r"2D corners with shape \(2, 3\).*flat 1D corners"):
+        Geometry.polygons(quad_pts, [[0, 1, 2], [0, 2, 3]], sizes=[6])
+    with pytest.raises(ValueError, match=r"2D corners with shape \(2, 4\).*flat 1D corners"):
+        Geometry.polygons(quad_pts, [[0, 1, 2, 3], [3, 2, 1, 0]], sizes=[3, 5])
+    with pytest.raises(ValueError, match=r"corners has shape \(3, 2\).*minimum face size 3"):
+        Geometry.polygons(tri_pts, [[0, 1], [1, 2], [2, 0]], sizes=[3, 3])
+    with pytest.raises(ValueError, match=r"corners has shape \(2, 0\).*minimum face size 3"):
+        Geometry.polygons(tri_pts, np.empty((2, 0), dtype=np.uint32), sizes=[])
+
+    # Empty arrays with non-integer dtypes (beyond NumPy's float64 default for `[]`) are rejected.
+    bad_empty_arrays = (
+        np.empty(0, dtype=np.float32),
+        np.empty(0, dtype="datetime64[ns]"),
+        np.empty(0, dtype="timedelta64[ns]"),
+        np.empty(0, dtype=[("a", "i4")]),
+    )
+    empty_pos = np.empty((0, 3), dtype=np.float32)
+    for bad_empty in bad_empty_arrays:
+        with pytest.raises(ValueError, match="integer point indices"):
+            Geometry.polygons(tri_pts, bad_empty)
+        with pytest.raises(ValueError, match="sizes must contain integers >= 3"):
+            Geometry.polygons(tri_pts, [], sizes=bad_empty)
+        with pytest.raises(ValueError, match="point_ids must contain non-negative uint64 integers"):
+            Geometry.polygons(empty_pos, [], point_ids=bad_empty)
+        with pytest.raises(ValueError, match="face_ids must contain non-negative uint64 integers"):
+            Geometry.polygons(tri_pts, [], face_ids=bad_empty)
 
 
 def test_polygons_corner_bounds_and_id_guards() -> None:
@@ -908,15 +985,19 @@ def test_polygons_corner_bounds_and_id_guards() -> None:
         Geometry.polygons(tri_pts, [[0, 1, 2]], point_ids=[10, 20])
     with pytest.raises(ValueError, match=r"face_ids has length 2, expected 1 \(matching face count\)"):
         Geometry.polygons(tri_pts, [[0, 1, 2]], face_ids=[10, 20])
-    with pytest.raises(ValueError, match="point_ids must be 1D"):
+    with pytest.raises(ValueError, match="point_ids must be 1D, got nested sequence"):
         Geometry.polygons(tri_pts, [[0, 1, 2]], point_ids=[[0, 1, 2]])
-    with pytest.raises(ValueError, match="face_ids must be 1D"):
+    with pytest.raises(ValueError, match="point_ids must be 1D, got nested sequence"):
+        Geometry.polygons(tri_pts, [[0, 1, 2]], point_ids=[[0, 1], [2]])
+    with pytest.raises(ValueError, match=r"point_ids must be 1D, got shape \(1, 3\)"):
+        Geometry.polygons(tri_pts, [[0, 1, 2]], point_ids=np.array([[0, 1, 2]]))
+    with pytest.raises(ValueError, match="face_ids must be 1D, got nested sequence"):
         Geometry.polygons(tri_pts, [[0, 1, 2]], face_ids=[[0]])
     with pytest.raises(ValueError, match="point_ids must be non-negative, got -1"):
         Geometry.polygons(tri_pts, [[0, 1, 2]], point_ids=[-1, 0, 1])
     with pytest.raises(ValueError, match="face_ids must be non-negative, got -5"):
         Geometry.polygons(tri_pts, [[0, 1, 2]], face_ids=[-5])
-    for bad_pids in ([0.0, 1.0, 2.0], [True, False, True], [0, 1, 1 << 64]):
+    for bad_pids in ([0.0, 1.0, 2.0], [True, False, True], [0, 1, 1 << 64], [0, 1, 10**10_000]):
         with pytest.raises(ValueError, match="point_ids must contain non-negative uint64 integers"):
             Geometry.polygons(tri_pts, [[0, 1, 2]], point_ids=bad_pids)
     with pytest.raises(ValueError, match="face_ids must contain non-negative uint64 integers"):

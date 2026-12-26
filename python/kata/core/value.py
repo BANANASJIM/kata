@@ -32,10 +32,10 @@ _REPR_ARRAY_LIMIT = 6
 _REPR_SEQ_INLINE_LIMIT = 8
 _REPR_STR_LIMIT = 60
 _REPR_ITEM_LIMIT = 32
+_REPR_QUOTE_PAD = 2
 _REPR_FIELD_CHARS = 120
 _REPR_ARRAY_FIELD_CHARS = 140
 _REPR_INT_BITS = 256
-_NON_NUMERIC_EMPTY_KINDS = frozenset({"U", "S", "c"})
 
 
 def _frozen(arrays: Mapping[str, Any], table: dict[str, dict[str, Any]] | None = None) -> Arrays:
@@ -85,16 +85,29 @@ def _merged(old: Arrays, changes: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _short_str(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return repr(text)
-    return f"{text[:limit]!r}... ({len(text)} chars)"
+    rendered = repr(text[:limit])
+    if len(text) <= limit and len(rendered) <= limit + _REPR_QUOTE_PAD:
+        return rendered
+    trimmed = rendered if len(rendered) <= limit + _REPR_QUOTE_PAD else f"{rendered[: limit + 1]}{rendered[0]}"
+    return f"{trimmed}... ({len(text)} chars)"
 
 
-def _short_key(key: Any) -> str:
-    if isinstance(key, str):
-        return _short_str(key, _REPR_ITEM_LIMIT)
-    rendered = repr(key)
-    return rendered if len(rendered) <= _REPR_ITEM_LIMIT else f"{rendered[:_REPR_ITEM_LIMIT]}..."
+def _short_repr(item: Any, limit: int) -> str:
+    if isinstance(item, str):
+        return _short_str(item, limit)
+    if isinstance(item, Mapping):
+        noun = "key" if len(item) == 1 else "keys"
+        return f"Mapping({len(item)} {noun})"
+    if isinstance(item, Sequence):
+        noun = "item" if len(item) == 1 else "items"
+        return f"{type(item).__name__}({len(item)} {noun})"
+    if isinstance(item, int) and not isinstance(item, bool) and item.bit_length() > _REPR_INT_BITS:
+        return f"int({item.bit_length()} bits)"
+    try:
+        rendered = repr(item)
+    except ValueError:
+        rendered = f"<{type(item).__name__}>"
+    return rendered if len(rendered) <= limit else f"{rendered[:limit]}..."
 
 
 def _format_preview(
@@ -128,17 +141,9 @@ def _is_short_scalar(item: Any) -> bool:
     return isinstance(item, str) and len(item) <= _REPR_STR_LIMIT
 
 
-def _summarize_scalar(item: Any) -> str:
-    if isinstance(item, str):
-        return _short_str(item, _REPR_STR_LIMIT)
-    if isinstance(item, int) and not isinstance(item, bool) and item.bit_length() > _REPR_INT_BITS:
-        return f"int({item.bit_length()} bits)"
-    return repr(item)
-
-
 def _summarize_plain(item: Any) -> str:
     if isinstance(item, Mapping):
-        keys = [_short_key(key) for key in islice(item, _REPR_KEY_LIMIT)]
+        keys = [_short_repr(key, _REPR_ITEM_LIMIT) for key in islice(item, _REPR_KEY_LIMIT)]
         preview = _format_preview(keys, len(item), max_chars=_REPR_FIELD_CHARS, show_total=True)
         return f"keys={preview}"
     if isinstance(item, (list, tuple)):
@@ -148,12 +153,13 @@ def _summarize_plain(item: Any) -> str:
                 return rendered
         noun = "item" if len(item) == 1 else "items"
         return f"{type(item).__name__}({len(item)} {noun})"
-    return _summarize_scalar(item)
+    return _short_repr(item, _REPR_STR_LIMIT)
 
 
 def _summarize_arrays(arrays: Arrays) -> str:
     entries = [
-        f"{_short_key(name)}: {arr.shape} {arr.dtype}" for name, arr in islice(arrays.items(), _REPR_ARRAY_LIMIT)
+        f"{_short_repr(name, _REPR_ITEM_LIMIT)}: {arr.shape} {arr.dtype}"
+        for name, arr in islice(arrays.items(), _REPR_ARRAY_LIMIT)
     ]
     return _format_preview(
         entries,
@@ -164,8 +170,17 @@ def _summarize_arrays(arrays: Arrays) -> str:
     )
 
 
-def _is_bad_empty_int_dtype(dtype: np.dtype[Any]) -> bool:
-    return dtype == np.bool_ or dtype.hasobject or dtype.kind in _NON_NUMERIC_EMPTY_KINDS
+def _is_int_dtype(dtype: np.dtype[Any]) -> bool:
+    return dtype.kind in ("i", "u")
+
+
+def _is_valid_empty_int_dtype(dtype: np.dtype[Any]) -> bool:
+    # Accept integer arrays and float64 (NumPy's default dtype for empty Python lists like `[]`).
+    return _is_int_dtype(dtype) or dtype == np.float64
+
+
+def _is_int_element(elem: Any) -> bool:
+    return isinstance(elem, int | np.integer) and not isinstance(elem, bool | np.bool_ | np.timedelta64)
 
 
 def _validate_positions(positions: Any) -> NDArray[np.float32]:
@@ -177,7 +192,7 @@ def _validate_positions(positions: Any) -> NDArray[np.float32]:
     if arr.ndim != _NDIM_2D or arr.shape[1] != _POSITION_COLS:
         message = f"positions must have shape (N, 3), got shape {arr.shape}"
         raise ValueError(message)
-    if arr.dtype == np.bool_ or not (np.issubdtype(arr.dtype, np.floating) or np.issubdtype(arr.dtype, np.integer)):
+    if arr.dtype.kind not in ("i", "u", "f"):
         message = f"positions must have numeric dtype, got {arr.dtype}"
         raise ValueError(message)
     pos_f32 = np.asarray(arr, dtype=np.float32)
@@ -187,13 +202,10 @@ def _validate_positions(positions: Any) -> NDArray[np.float32]:
     return pos_f32
 
 
-def _resolve_scalar_sizes(corners_arr: NDArray[Any], sizes_arr: NDArray[Any], raw_sizes: Any) -> NDArray[np.uint32]:
-    if not np.issubdtype(sizes_arr.dtype, np.integer):
-        message = f"sizes must be an integer >= {_MIN_FACE_SIZE}, got {raw_sizes!r}"
-        raise ValueError(message)
-    size = int(sizes_arr.item())
+def _resolve_scalar_size(corners_arr: NDArray[Any], size: int) -> NDArray[np.uint32]:
     if size < _MIN_FACE_SIZE or size > _UINT32_MAX:
-        message = f"sizes must be in [{_MIN_FACE_SIZE}, {_UINT32_MAX}], got {size}"
+        size_text = _short_repr(size, _REPR_ITEM_LIMIT)
+        message = f"sizes must be in [{_MIN_FACE_SIZE}, {_UINT32_MAX}], got {size_text}"
         raise ValueError(message)
     if corners_arr.ndim == _NDIM_2D:
         faces, width = corners_arr.shape
@@ -217,8 +229,8 @@ def _resolve_scalar_sizes(corners_arr: NDArray[Any], sizes_arr: NDArray[Any], ra
 
 
 def _resolve_sequence_sizes(corners_arr: NDArray[Any], sizes_arr: NDArray[Any]) -> NDArray[np.uint32]:
-    if (sizes_arr.size > 0 and not np.issubdtype(sizes_arr.dtype, np.integer)) or (
-        sizes_arr.size == 0 and _is_bad_empty_int_dtype(sizes_arr.dtype)
+    if (sizes_arr.size > 0 and not _is_int_dtype(sizes_arr.dtype)) or (
+        sizes_arr.size == 0 and not _is_valid_empty_int_dtype(sizes_arr.dtype)
     ):
         message = f"sizes must contain integers >= {_MIN_FACE_SIZE}, got dtype {sizes_arr.dtype}"
         raise ValueError(message)
@@ -228,13 +240,49 @@ def _resolve_sequence_sizes(corners_arr: NDArray[Any], sizes_arr: NDArray[Any]) 
             message = f"every face size in sizes must be >= {_MIN_FACE_SIZE}, got {min_size}"
             raise ValueError(message)
         max_size = int(sizes_arr.max())
-        total = sum(int(x) for x in sizes_arr) if max_size > _UINT32_MAX else int(sizes_arr.sum(dtype=np.int64))
+        if max_size > _UINT32_MAX:
+            message = f"every face size in sizes must be <= {_UINT32_MAX}, got {max_size}"
+            raise ValueError(message)
+        total = int(sizes_arr.sum(dtype=np.int64))
     else:
         total = 0
+    if corners_arr.ndim == _NDIM_2D:
+        faces, width = corners_arr.shape
+        if width < _MIN_FACE_SIZE:
+            message = (
+                f"corners has shape ({faces}, {width}) ({width} corners per face), "
+                f"which is less than minimum face size {_MIN_FACE_SIZE}"
+            )
+            raise ValueError(message)
+        if len(sizes_arr) != faces or (faces > 0 and not bool(np.all(sizes_arr == width))):
+            message = (
+                f"2D corners with shape ({faces}, {width}) requires {faces} face size(s) all equal to {width}; "
+                "for mixed polygon sizes, pass flat 1D corners"
+            )
+            raise ValueError(message)
     if total != corners_arr.size:
         message = f"sum(sizes)={total} does not match len(corners)={corners_arr.size}"
         raise ValueError(message)
     return np.asarray(sizes_arr, dtype=np.uint32)
+
+
+def _resolve_sizes(corners_arr: NDArray[Any], sizes: Any) -> NDArray[np.uint32]:
+    if _is_int_element(sizes):
+        return _resolve_scalar_size(corners_arr, int(sizes))
+    try:
+        sizes_arr = np.asarray(sizes)
+    except ValueError as exc:
+        message = f"sizes must be a scalar or 1D sequence of integers >= {_MIN_FACE_SIZE}"
+        raise ValueError(message) from exc
+    if sizes_arr.ndim == 0:
+        if not _is_int_dtype(sizes_arr.dtype):
+            message = f"sizes must be an integer >= {_MIN_FACE_SIZE}, got {_short_repr(sizes, _REPR_ITEM_LIMIT)}"
+            raise ValueError(message)
+        return _resolve_scalar_size(corners_arr, int(sizes_arr.item()))
+    if sizes_arr.ndim == 1:
+        return _resolve_sequence_sizes(corners_arr, sizes_arr)
+    message = f"sizes must be a scalar or 1D sequence of integers >= {_MIN_FACE_SIZE}, got shape {sizes_arr.shape}"
+    raise ValueError(message)
 
 
 def _validate_corner_indices(flat_corners: NDArray[Any], num_points: int) -> NDArray[np.uint32]:
@@ -274,44 +322,24 @@ def _validate_corners_and_sizes(
     if corners_arr.ndim not in (1, _NDIM_2D):
         message = f"corners must be 1D (flat) or 2D (F, K), got shape {corners_arr.shape}"
         raise ValueError(message)
-    if (corners_arr.size > 0 and not np.issubdtype(corners_arr.dtype, np.integer)) or (
-        corners_arr.size == 0 and _is_bad_empty_int_dtype(corners_arr.dtype)
+    if (corners_arr.size > 0 and not _is_int_dtype(corners_arr.dtype)) or (
+        corners_arr.size == 0 and not _is_valid_empty_int_dtype(corners_arr.dtype)
     ):
         message = f"corners must contain integer point indices, got dtype {corners_arr.dtype}"
         raise ValueError(message)
-
-    try:
-        sizes_arr = np.asarray(sizes)
-    except ValueError as exc:
-        message = f"sizes must be a scalar or 1D sequence of integers >= {_MIN_FACE_SIZE}"
-        raise ValueError(message) from exc
-    if sizes_arr.ndim == 0:
-        sizes_out = _resolve_scalar_sizes(corners_arr, sizes_arr, sizes)
-    elif sizes_arr.ndim == 1:
-        sizes_out = _resolve_sequence_sizes(corners_arr, sizes_arr)
-    else:
-        message = f"sizes must be a scalar or 1D sequence of integers >= {_MIN_FACE_SIZE}, got shape {sizes_arr.shape}"
-        raise ValueError(message)
-
+    sizes_out = _resolve_sizes(corners_arr, sizes)
     return _validate_corner_indices(corners_arr.reshape(-1), num_points), sizes_out
 
 
-def _is_int_element(elem: Any) -> bool:
-    return isinstance(elem, int | np.integer) and not isinstance(elem, bool | np.bool_)
+def _is_nested_sequence(elem: Any) -> bool:
+    return isinstance(elem, (Sequence, np.ndarray)) and not isinstance(elem, (str, bytes, bytearray))
 
 
 def _ids_from_sequence(ids: Sequence[Any], expected: int, label: str, kind: str) -> NDArray[np.uint64]:
-    if any(isinstance(x, (Sequence, np.ndarray)) and not isinstance(x, (str, bytes, bytearray)) for x in ids):
-        try:
-            shape: tuple[int, ...] = np.asarray(ids).shape
-        except ValueError:
-            shape = (len(ids),)
-        message = f"{label} must be 1D, got shape {shape}"
-        raise ValueError(message)
-    if len(ids) != expected:
-        message = f"{label} has length {len(ids)}, expected {expected} (matching {kind} count)"
-        raise ValueError(message)
     for elem in ids:
+        if _is_nested_sequence(elem):
+            message = f"{label} must be 1D, got nested sequence"
+            raise ValueError(message)
         if not _is_int_element(elem):
             message = f"{label} must contain non-negative uint64 integers, got {type(elem).__name__}"
             raise ValueError(message)
@@ -320,8 +348,11 @@ def _ids_from_sequence(ids: Sequence[Any], expected: int, label: str, kind: str)
             message = f"{label} must be non-negative, got {val}"
             raise ValueError(message)
         if val > _UINT64_MAX:
-            message = f"{label} must contain non-negative uint64 integers, got {val}"
+            message = f"{label} must contain non-negative uint64 integers, got {_short_repr(val, _REPR_ITEM_LIMIT)}"
             raise ValueError(message)
+    if len(ids) != expected:
+        message = f"{label} has length {len(ids)}, expected {expected} (matching {kind} count)"
+        raise ValueError(message)
     return np.asarray(ids, dtype=np.uint64)
 
 
@@ -333,14 +364,14 @@ def _ids_from_array(arr: NDArray[Any], expected: int, label: str, kind: str) -> 
         message = f"{label} has length {len(arr)}, expected {expected} (matching {kind} count)"
         raise ValueError(message)
     if arr.size == 0:
-        if _is_bad_empty_int_dtype(arr.dtype):
+        if not _is_valid_empty_int_dtype(arr.dtype):
             message = f"{label} must contain non-negative uint64 integers, got dtype {arr.dtype}"
             raise ValueError(message)
         return np.empty(0, dtype=np.uint64)
-    if not np.issubdtype(arr.dtype, np.integer):
+    if not _is_int_dtype(arr.dtype):
         message = f"{label} must contain non-negative uint64 integers, got dtype {arr.dtype}"
         raise ValueError(message)
-    if np.issubdtype(arr.dtype, np.signedinteger):
+    if arr.dtype.kind == "i":
         min_id = int(arr.min())
         if min_id < 0:
             message = f"{label} must be non-negative, got {min_id}"
@@ -474,11 +505,11 @@ class Skeleton:
         if count == 0:
             parts = ["0 joints"]
         else:
-            name_items = [_short_key(name) for name in self.names[:_REPR_JOINT_LIMIT]]
+            name_items = [_short_repr(name, _REPR_ITEM_LIMIT) for name in self.names[:_REPR_JOINT_LIMIT]]
             names_preview = _format_preview(name_items, count, max_chars=_REPR_FIELD_CHARS)
             parts = [f"{count} {noun}: {names_preview}"]
         if self.joint:
-            col_items = [_short_key(name) for name in islice(self.joint, _REPR_KEY_LIMIT)]
+            col_items = [_short_repr(name, _REPR_ITEM_LIMIT) for name in islice(self.joint, _REPR_KEY_LIMIT)]
             cols_preview = _format_preview(col_items, len(self.joint), max_chars=_REPR_FIELD_CHARS)
             parts.append(f"joint={cols_preview}")
         return f"Skeleton({', '.join(parts)})"
@@ -503,7 +534,8 @@ class Image:
 
     def __repr__(self) -> str:
         dims = "x".join(str(dim) for dim in self.pixels.shape) if self.pixels.ndim > 0 else "()"
-        return f"Image({dims} {self.pixels.dtype}, colorspace={self.colorspace!r})"
+        colorspace = _short_repr(self.colorspace, _REPR_ITEM_LIMIT)
+        return f"Image({dims} {self.pixels.dtype}, colorspace={colorspace})"
 
     def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
         return {"colorspace": self.colorspace}, {"pixels": self.pixels}
