@@ -153,6 +153,12 @@ def render_skill() -> str:
             "`deform.cage_bind` -> `deform.resolve_clearance` |"
         ),
         (
+            "| Drape a garment | Write `garment.garment_prepare_soft` to "
+            "`{'geometry': 'film', 'body': 'cloth_cfg'}` -> "
+            "`simulate.soft_solve(..., cloth='film', bodies={'cloth': kata.Live('cloth_cfg')})` "
+            "so changes to the cut, fabric and gravity reach the solve -> `shape.place` |"
+        ),
+        (
             "| Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, "
             "`deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |"
         ),

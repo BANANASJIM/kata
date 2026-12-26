@@ -36,6 +36,7 @@ _REPR_QUOTE_PAD = 2
 _REPR_FIELD_CHARS = 120
 _REPR_ARRAY_FIELD_CHARS = 140
 _REPR_INT_BITS = 256
+_SLOT_ATTRIBUTES = {key for key, spec in standard.GEOMETRY["whole"].items() if spec["transfer"] == "slot"}
 
 
 def _frozen(arrays: Mapping[str, Any], table: dict[str, dict[str, Any]] | None = None) -> Arrays:
@@ -593,6 +594,38 @@ def pack(value: Value) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
 
 def unpack(meta: Mapping[str, Any], arrays: Arrays) -> Value:
     return KINDS[meta["kind"]]._unpack(meta, arrays)  # noqa: SLF001
+
+
+def _unchanged(part: Geometry, source: Geometry) -> bool:
+    if part is source:
+        return True
+    if part.whole != source.whole:
+        return False
+    for level in standard.ELEMENTS:
+        a, b = getattr(part, level), getattr(source, level)
+        if a.keys() != b.keys() or any(a[k] is not b[k] and not np.array_equal(a[k], b[k]) for k in a):
+            return False
+    return True
+
+
+def for_slot(result: Any, arguments: Mapping[str, Any], previous: Any) -> Any:
+    """Slot attributes stay on edits and exact copies. A new mesh has its own marks."""
+    if not isinstance(result, Geometry) or not len(result.face.get("size", ())):
+        return result
+    changes = {}
+    for key in _SLOT_ATTRIBUTES - arguments.keys():
+        if isinstance(previous, Geometry) and key in previous.whole:
+            if result.whole.get(key) != previous.whole[key]:
+                changes[key] = previous.whole[key]
+        elif key in result.whole:
+            sources = [
+                part
+                for part in arguments.values()
+                if isinstance(part, Geometry) and part.whole.get(key) == result.whole[key]
+            ]
+            if sources and not any(_unchanged(result, part) for part in sources):
+                changes[key] = None
+    return result.replace(whole=changes) if changes else result
 
 
 def only_values(slots: Mapping[str, Any]) -> Mapping[str, Value]:

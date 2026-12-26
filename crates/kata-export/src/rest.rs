@@ -5,6 +5,7 @@ use crate::{
 };
 use glam::Vec3;
 use kata_kernel::{Aimed, NormalPolicy, facing_sign, joint_positions, rest_to};
+use kata_lib::vrm::spring_bone::introduced_penetrations;
 use kata_model::protocol::protocol;
 use kata_model::{PartTree, SemanticPath};
 use std::collections::BTreeMap;
@@ -101,6 +102,7 @@ pub fn rest(
             rest.name,
             turned.join(", ")
         ));
+        overlap_notes(tree, &rested.tree, &rest.name, &mut notes);
         if !unmapped.is_empty() {
             notes.push(format!(
                 "not aimed, as the mapping names no bone they point toward: {}",
@@ -144,6 +146,22 @@ pub fn rest(
     }
     plane_notes(&rested.tree, profile, humanoid, backward, manifest);
     Ok(rested.tree)
+}
+
+fn overlap_notes(tree: &PartTree, rested: &PartTree, pose: &str, notes: &mut Vec<String>) {
+    let springs = &tree.spring_bones;
+    if springs.colliders.is_empty() {
+        return;
+    }
+    let before = tree.skeleton.as_ref().expect("a skeleton");
+    let after = rested.skeleton.as_ref().expect("a skeleton");
+    for (tail, collider) in introduced_penetrations(before, after, springs) {
+        let joint = &springs.colliders[collider].joint;
+        notes.push(format!(
+            "{pose} arm turn introduced rest-pose collider penetration at tail joint {tail:?} against collider \
+             {collider:?} on {joint:?}"
+        ));
+    }
 }
 
 fn left_note(left: &[SemanticPath], profile: &Profile, manifest: &mut Manifest) {

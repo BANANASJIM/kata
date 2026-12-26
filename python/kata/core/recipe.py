@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -36,6 +37,28 @@ class Step:
     freeze: str | None = None
     note: Any = None
     source: tuple[str, ...] = field(default=(), compare=False)
+
+    @property
+    def edits(self) -> dict[str, str]:
+        """Which outputs edit an input in its own slot, independent of the names of the slots."""
+        inputs = {slot: name for name, (slot, _) in self.at.items()}
+        inputs.update({slot: name for name, slot in self.previous.items()})
+        return {out: inputs[slot] for out, slot in self.writes.items() if slot in inputs}
+
+    def fingerprint(self, code: str, reads: Mapping[str, str]) -> tuple[str, str]:
+        """The cache key and the exact text it describes, shared by evaluation and cache collection."""
+        described: list[Any] = [self.algorithm, self.version, code, self.parameters, self.edits, reads]
+        if self.sequences:
+            described.append(
+                {
+                    name: [
+                        target if kind == "asset" else f"{name}[{pos}]" for pos, (kind, target) in enumerate(entries)
+                    ]
+                    for name, entries in self.sequences.items()
+                }
+            )
+        text = json.dumps(described, sort_keys=True)
+        return hashlib.sha256(text.encode()).hexdigest(), text
 
 
 @dataclass(frozen=True)

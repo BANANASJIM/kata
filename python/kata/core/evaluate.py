@@ -9,8 +9,6 @@ does not run. A frozen step gives the kept value its recipe names, and that name
 from __future__ import annotations
 
 import functools
-import hashlib
-import json
 import os
 import time
 from bisect import bisect_right
@@ -593,24 +591,8 @@ class Evaluation:
                 reads[name] = read
         found = self.algorithms[index]
         code = found.sha256 if found else step.sha256
-        described: list[Any] = [
-            step.algorithm,
-            step.version,
-            code,
-            step.parameters,
-            {name: read[0] for name, read in reads.items()},
-        ]
-        if step.sequences:
-            described.append(
-                {
-                    name: [
-                        target if kind == "asset" else f"{name}[{pos}]" for pos, (kind, target) in enumerate(entries)
-                    ]
-                    for name, entries in step.sequences.items()
-                }
-            )
-        text = json.dumps(described, sort_keys=True)
-        return Mark(hashlib.sha256(text.encode()).hexdigest(), self._pending(index, empty, text), reads)
+        fingerprint, text = step.fingerprint(code, {name: read.fingerprint for name, read in reads.items()})
+        return Mark(fingerprint, self._pending(index, empty, text), reads)
 
     def _pending(self, index: int, empty: list[str], text: str) -> str:
         """Why a step cannot run here, or "". The cache has no say: it may go at any time.
@@ -733,15 +715,25 @@ class Evaluation:
         }
         for name, read in mark.reads.items():
             if name not in seq_read_keys:
-                arguments[name] = resolved_inputs[name].outputs[read.output]
-                taken = found.takes(name)
-                if taken and not isinstance(arguments[name], taken[0]):
-                    wanted = " or ".join(kind.__name__ for kind in taken[0])
+                item = resolved_inputs[name].outputs[read.output]
+                group, bracket, key = name.removesuffix("]").partition("[")
+                if bracket and name.endswith("]") and group in found.mapping_inputs:
+                    kinds = found.mapping_inputs[group]
+                    if key in arguments[group]:
+                        message = f"{_step_ref(step)} sets {name!r} both as a parameter and as a slot read"
+                        raise Refused(message)
+                    arguments[group][key] = item
+                else:
+                    arguments[name] = item
+                    taken = found.takes(name)
+                    kinds = taken[0] if taken else ()
+                if kinds and not isinstance(item, kinds):
+                    wanted = " or ".join(kind.__name__ for kind in kinds)
                     slot = _read_slot(step, name)
                     from_slot = "" if slot is None else f" from slot {slot!r}"
                     message = (
                         f"{_step_ref(step)} takes a {wanted} as {name!r} and was given a "
-                        f"{type(arguments[name]).__name__}{from_slot}"
+                        f"{type(item).__name__}{from_slot}"
                     )
                     raise Refused(message)
         arguments.update(self._resolve_sequence_args(step, found, mark, resolved_inputs))
@@ -751,7 +743,7 @@ class Evaluation:
     def _invoke(step: recipe.Step, found: algorithm.Algorithm, arguments: dict[str, Any]) -> tuple[Any, float]:
         start = time.perf_counter()
         try:
-            out = found.function(**arguments)
+            out = algorithm.slot_results(found.function(**arguments), arguments, step.edits)
         except Exception as error:
             where = f"{step.source[0]}, " if step.source else ""
             message = f"step {step.id!r} ({where}{step.algorithm} version {step.version}) raised {error!r}"

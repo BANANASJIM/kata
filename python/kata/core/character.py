@@ -304,6 +304,27 @@ def _record_input(
     _record_direct_input(found, fields, name, given, default_live=default_live)
 
 
+def _mapping_reads(found: Algorithm, fields: dict[str, dict[str, Any]], arguments: Mapping[str, Any], name: str) -> Any:
+    """Name each keyed read like a sequence read. Only literal entries go into the parameters."""
+    given = arguments[name]
+    if not isinstance(given, Mapping) or name not in found.mapping_inputs:
+        return given
+    plain = {}
+    for key, item in given.items():
+        if not isinstance(key, str) or not isinstance(item, At | Live):
+            plain[key] = item
+            continue
+        label = f"{name}[{key}]"
+        if label in arguments:
+            message = f"input {label!r} conflicts with a read in {name!r}"
+            raise Refused(message)
+        if isinstance(item, At):
+            fields["at"][label] = (item.slot, item.step)
+        else:
+            fields["live"][label] = item.slot
+    return plain
+
+
 def _loaded(found: asset.Asset) -> Algorithm:
     if found.kind == "algorithm" and found.form == "code":
         return algorithm.from_asset(found)
@@ -566,7 +587,7 @@ class Character:
             _validate_keyword_and_literal(found, name, given)
             taken = found.takes(name)
             if taken is None or _is_hybrid_parameter(found, name, given):
-                fields["parameters"][name] = self._parameter(given)
+                fields["parameters"][name] = self._parameter(_mapping_reads(found, fields, arguments, name))
             elif isinstance(given, asset.Asset):
                 if found.takes_direct(name) is None and found.takes_sequence(name) is not None:
                     message = f"input {name!r} of {found.id!r} expects a sequence of slot reads or Assets"
@@ -696,8 +717,8 @@ class Character:
         `writes` is a slot, or a mapping of output name to slot. Each argument goes by the algorithm's parameter
         name. A data input takes a slot path, `At`, `Live` or an asset; a bare path reads live where the
         algorithm says so and otherwise as the slot is just before the step. A required data input left out reads
-        the written slot as it was before the step; an optional one keeps its default. Every other argument is a
-        parameter.
+        the written slot as it was before the step. An optional one keeps its default. For a mapping parameter
+        with `value_types` in its spec, use `At` or `Live` for individual entries alongside literal values.
         """
         return self._make_step(found, writes, id=id, note=note, source=_capture_source(), arguments=arguments)
 
@@ -718,8 +739,8 @@ class Character:
         `found`: a data input takes a slot path, `At(slot, step)`, `Live(slot)`, or an `Asset` (a bare path reads
         live when the algorithm declares it live, otherwise as the slot was just before this step). An omitted
         required data input reads the written slot as it was just before this step; pass `At(slot, prev_step)` to
-        overwrite a slot from a specific earlier step. Every other argument is a JSON parameter (see also
-        `Character.step`).
+        overwrite a slot from a specific earlier step. Mapping parameters with `value_types` in their spec accept
+        individual `At` and `Live` entries alongside JSON values (see also `Character.step`).
         """
         self._require_editable("apply")
         made = self.step(found, writes, id=id, note=note, **arguments)

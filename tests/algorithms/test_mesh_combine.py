@@ -318,12 +318,12 @@ def test_combine_edges_landmarks_regions_and_whole_metadata() -> None:
     assert marks["b.tip"]["face"] == int(merged.face["id"][1])
     assert len(packing.anchor_rows(merged, marks.values())) == 2
 
-    # Region part tags added; deliver -> False (mixed); differing soft dropped.
+    # Region part tags added. Delivery belongs to each input alone.
     assert merged.face["region/a"].tolist() == [True, False]
     assert merged.face["region/b"].tolist() == [False, True]
-    assert merged.whole["deliver"] is False
+    assert "deliver" not in merged.whole
     assert "soft" not in merged.whole
-    assert any("whole['deliver']" in w for w in report["warnings"])
+    assert not any("deliver" in w for w in report["warnings"])
     assert any("whole['soft']" in w for w in report["warnings"])
 
     # Identical soft metadata is preserved.
@@ -450,6 +450,7 @@ def test_combine_preserves_directed_curve_trees_and_attributes() -> None:
     )
 
     combined, _ = mesh.combine(order=["a", "b"], tag_parts=False, a=tree_a, b=tree_b)
+    assert combined.whole["deliver"] is False
     expected_edges = np.array([[4, 2], [2, 1], [2, 0], [1, 3], [7, 6], [6, 5]], dtype=np.uint32)
     np.testing.assert_array_equal(combined.edge["point"], expected_edges)
     assert combined.edge["region/front"].tolist() == [True, True, True, True, False, False]

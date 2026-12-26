@@ -172,7 +172,7 @@ fn parse_normal_policy(normals: &str) -> PyResult<NormalPolicy> {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, profile = "vrm1", normals = "transform", shading_normals = "bake_to_normal", look_at_output_scale = None))]
+#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, profile = "vrm1", normals = "transform", shading_normals = "bake_to_normal", look_at_output_scale = None, preview = false))]
 pub(super) fn kernel_export_vrm<'py>(
     py: Python<'py>,
     parts: BTreeMap<String, Geometry>,
@@ -188,6 +188,7 @@ pub(super) fn kernel_export_vrm<'py>(
     normals: &str,
     shading_normals: &str,
     look_at_output_scale: Option<f32>,
+    preview: bool,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
     let parts = parse_parts(parts)?;
     let materials: BTreeMap<String, Material> = from_python(materials, "materials")?;
@@ -199,6 +200,13 @@ pub(super) fn kernel_export_vrm<'py>(
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
     let spring_bones: SpringBones = from_python_opt(spring_bones, "spring_bones")?.unwrap_or_default();
     let mut loaded_profile = load_profile(profile)?;
+    if preview {
+        // A material or part can be previewed before the humanoid and publication metadata are complete.
+        loaded_profile.meta.required.clear();
+        for bone in &mut loaded_profile.humanoid {
+            bone.required = false;
+        }
+    }
     if let Some(degrees) = look_at_output_scale {
         loaded_profile = loaded_profile
             .with_look_at_output_scale(degrees)

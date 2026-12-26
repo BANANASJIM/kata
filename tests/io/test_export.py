@@ -444,7 +444,10 @@ def test_map_for_export_gltf_and_vrm1_preview_transforms() -> None:
     skin_vrm = mapped_vrm["material/skin"]
     assert isinstance(skin_vrm, Data)
     assert list(skin_vrm.value["kata_toon"]["shade_color"]) == pytest.approx([1.0, 0.4, 0.0])
-    assert skin_vrm.value["draw"]["render_queue"] == 9
+    data, report = kata.export_vrm(values, meta=META)
+    assert report_vrm == report
+    mtoon = _gltf_json(data)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert skin_vrm.value["draw"]["render_queue"] == mtoon["renderQueueOffsetNumber"] == 0
     assert skin_vrm.value["draw"]["depth_write"] is True
     assert "stencil" not in skin_vrm.value["draw"]
     assert "shadow_threshold" not in skin_vrm.value["kata_toon"]
@@ -973,6 +976,58 @@ def _apose_arm_values() -> dict[str, Value]:
         "material/skin": Data({"open_pbr": {"base_color": [0.9, 0.8, 0.7]}, "kata_toon": {}, "draw": {}}),
         "mapping": Data({"bones": BONES}),
     }
+
+
+@pytest.mark.parametrize("already_inside", [False, True])
+def test_vrm_preview_matches_split_turned_arm_and_spring_report(tmp_path: Path, *, already_inside: bool) -> None:
+    values = _apose_arm_values()
+    arm, rigging = values["part/body/arm"], values["skeleton"]
+    assert isinstance(arm, Geometry)
+    assert isinstance(rigging, Skeleton)
+    values["skeleton"] = rig.append_chains(
+        rigging,
+        parent="Head",
+        chains=[[("ChainA", [0.5, 1.7, 0]), ("ChainB", [0.5, 1.6, 0]), ("ChainC", [0.5, 1.5, 0])]],
+    )
+    values["part/body/arm"] = arm.replace(
+        face={"material": [0, 1]}, whole={"materials": ["material/skin", "material/sleeve"]}
+    )
+    values["material/sleeve"] = values["material/skin"]
+    _, springs = _humanoid_with_spring_chain()
+    springs["colliders"] = {
+        "elbow": {
+            "joint": "UpperArm.L",
+            "shape": {"kind": "sphere", "offset": [0.23, -0.19, 0.0], "radius": 0.25 if already_inside else 0.01},
+        }
+    }
+    springs["collider_groups"] = {"body": ["elbow"]}
+    values["spring_bones"] = Data(springs)
+    c = kata.Character(kata.Library(tmp_path / "lib"))
+    for slot, item in values.items():
+        asset = c.library.add(slot, item, kind="test", source="test", author="test", license="MIT")
+        c = c.apply(source.load, slot, value=asset)
+    data, exported = kata.export_vrm(c, meta=META)
+    overlap = next(line for line in exported["warnings"] if "rest-pose collider penetration" in line)
+    assert "elbow" in overlap
+    assert ("T-pose arm turn" in overlap) is not already_inside
+    preview, report = kata.map_for_export(c, "vrm1")
+    assert report == exported
+    path = tmp_path / "arm.vrm"
+    path.write_bytes(data)
+    actual, _ = kata.io.external.read(path)
+    bones, expected = preview["skeleton"], actual["skeleton"]
+    assert isinstance(bones, Skeleton)
+    assert isinstance(expected, Skeleton)
+    np.testing.assert_allclose(rig.world_matrices(bones), rig.world_matrices(expected), atol=1e-6)
+    assert not np.allclose(bones.joint["rotation"][: len(rigging.names)], rigging.joint["rotation"])
+    assert "part/body/arm" not in preview
+    for name in ("body.arm.skin", "body.arm.sleeve"):
+        assert report["exported"][name] == "part/body/arm"
+        shown, written = preview[f"part/{name}"], actual[f"part/{name}"]
+        assert isinstance(shown, Geometry)
+        assert isinstance(written, Geometry)
+        np.testing.assert_allclose(shown.point["position"], written.point["position"], atol=1e-6)
+        assert shown.whole["materials"] == written.whole["materials"]
 
 
 def test_export_vrm_normals_recompute_policy_and_validation(tmp_path: Path) -> None:

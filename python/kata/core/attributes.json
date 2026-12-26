@@ -75,7 +75,7 @@
       "joints": {"type": "names", "transfer": "keep"},
       "materials": {"type": "names", "transfer": "keep"},
       "landmarks": {"type": "landmarks", "transfer": "derive"},
-      "deliver": {"type": "bool", "transfer": "keep"},
+      "deliver": {"type": "bool", "transfer": "slot"},
       "soft": {"type": "data", "transfer": "keep"},
       "pattern": {"type": "data", "transfer": "keep"},
       "smooth_grazing": {"type": "bool", "transfer": "keep"},

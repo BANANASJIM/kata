@@ -545,6 +545,7 @@ def test_posed_moves_what_has_weights_and_the_morphs_of_a_pose() -> None:
         half = kata.posed(parts, turned(skeleton, 180))
     np.testing.assert_allclose(at_points(half, "hair")[:, [0, 2]], -locks.point["position"][:, [0, 2]], atol=1e-5)
     assert half["loose"] is locks
+    assert half.keys() == parts.keys()
     assert half["material/hair"] is parts["material/hair"]
     with pytest.warns(kata.StepWarning):
         puffed = kata.posed(parts, skeleton, pose=Data({"morphs": [{"morph": "puff", "weight": 1.0}]}))
@@ -585,10 +586,16 @@ def test_the_rig_follows_when_a_strand_is_added_or_moved(tmp_path: Path) -> None
     assert isinstance(bound, Geometry)
     assert pivot(skeleton, "spring.hair.a.01")[0] == pytest.approx(0.2, abs=2e-3)
     assert weight_of(bound, ["head"])[points_of(bound, "a1")].min() < 0.05
-    # The cards without weights were only a step on the way, so nothing is said of them.
+    # No loose cards or guide lines at rest on top of the moving hair.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert kata.posed(more, skeleton)["cards"] is more["cards"]
+        posed = kata.posed(more, skeleton)
+        assert {name for name, part in posed.items() if isinstance(part, Geometry)} == {"hair"}
+    marked = more.apply(mesh.set_deliver, "cards", deliver=False)
+    assert isinstance(marked["hair"], Geometry)
+    assert "deliver" not in marked["hair"].whole
+    assert "hair" in kata.posed(marked, skeleton)
+    assert "hair" in kata.export_glb(marked.values)[1]["exported"]
     # The springs that leave in the file are those of the slot.
     _, report = kata.export_glb(more)
     note = next(

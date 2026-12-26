@@ -846,7 +846,7 @@ def combine_whole(
     face_id_remaps: Sequence[Mapping[int, int]],
     unified_tables: tuple[list[str] | None, list[str] | None],
 ) -> dict[str, Any]:
-    """Unify whole-level joints, materials, landmarks, deliver flag, and soft metadata."""
+    """Unify whole-level joints, materials, landmarks and soft metadata."""
     unified_joints, unified_materials = unified_tables
     whole: dict[str, Any] = {}
     if unified_joints is not None:
@@ -856,11 +856,8 @@ def combine_whole(
     landmarks = _combine_landmarks(ctx, face_id_remaps)
     if landmarks:
         whole["landmarks"] = landmarks
-    if any("deliver" in t.whole for t in ctx.tables):
-        vals = [bool(t.whole.get("deliver", True)) for t in ctx.tables]
-        whole["deliver"] = all(vals)
-        if len(set(vals)) > 1:
-            ctx.warnings.append("input parts have mixed whole['deliver']; combined deliver set to False")
+    if all(not len(t.face.get("size", ())) and t.whole.get("deliver") is False for t in ctx.tables):
+        whole["deliver"] = False
     if any("soft" in t.whole for t in ctx.tables):
         all_have = all("soft" in t.whole for t in ctx.tables)
         first_soft = ctx.tables[0].whole.get("soft")

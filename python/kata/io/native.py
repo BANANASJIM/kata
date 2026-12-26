@@ -1033,17 +1033,7 @@ class _StepGraph:
         if computed is None:
             return None
         reads_fp, children = computed
-        described: list[Any] = [step.algorithm, step.version, step.sha256, step.parameters, reads_fp]
-        if step.sequences:
-            described.append(
-                {
-                    name: [
-                        target if kind == "asset" else f"{name}[{pos}]" for pos, (kind, target) in enumerate(entries)
-                    ]
-                    for name, entries in step.sequences.items()
-                }
-            )
-        fp = hashlib.sha256(json.dumps(described, sort_keys=True).encode()).hexdigest()
+        fp, _ = step.fingerprint(step.sha256, reads_fp)
         self._memo[key] = (fp, children)
         return fp
 

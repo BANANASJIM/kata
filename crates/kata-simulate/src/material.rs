@@ -116,7 +116,8 @@ impl Material {
     pub fn read(mesh: &Mesh) -> Result<Self, String> {
         let has = |k: &str| mesh.attributes.contains_key(k);
         match (has(BULK), has(SHEET), has(REST)) {
-            (false, false, false) => Ok(Self::Rigid),
+            // A cut can carry rest positions before it has a material.
+            (false, false, _) => Ok(Self::Rigid),
             (true, false, true) => {
                 let v = column(mesh, BULK, Level::Part, 2)?;
                 Self::Solid {

@@ -44,7 +44,7 @@ def render(
     )
 
 
-def import_file(file: str | Path, *, mmd_unit_meters: float | None = None) -> dict[str, Any]:
+def import_file(file: str | Path | bytes, *, mmd_unit_meters: float | None = None) -> dict[str, Any]:
     """Read an external 3D file (glTF/GLB, VRM, FBX, PMX) into plain mesh, rig, image and material dicts."""
     raw = _kata.kernel_import(file, mmd_unit_meters=mmd_unit_meters)
     return {
@@ -103,6 +103,7 @@ def export_vrm(  # noqa: PLR0913
     normals: str = "transform",
     shading_normals: str = "bake_to_normal",
     look_at_output_scale: float | None = None,
+    preview: bool = False,
 ) -> tuple[bytes, list[dict[str, Any]]]:
     """Write plain meshes, PBR materials, direct MToon dicts, images and skeleton to VRM 1.0 bytes."""
     return _kata.kernel_export_vrm(
@@ -119,4 +120,5 @@ def export_vrm(  # noqa: PLR0913
         normals=normals,
         shading_normals=shading_normals,
         look_at_output_scale=look_at_output_scale,
+        preview=preview,
     )

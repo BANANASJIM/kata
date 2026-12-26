@@ -281,10 +281,82 @@ fn claim_chain(
     Ok(())
 }
 
+struct SpringPose<'a> {
+    positions: BTreeMap<&'a str, DVec3>,
+    colliders: BTreeMap<String, WorldCollider>,
+}
+
+impl<'a> SpringPose<'a> {
+    fn new(rig: &'a Skeleton, springs: &SpringBones) -> Self {
+        let worlds = skeleton_world_matrices(rig);
+        let colliders = build_world_colliders(rig, &worlds, springs);
+        let positions = rig
+            .names
+            .iter()
+            .map(String::as_str)
+            .zip(worlds.into_iter().map(|m| m.w_axis.truncate()))
+            .collect();
+        Self { positions, colliders }
+    }
+
+    fn overlaps<'s>(&self, spring: &'s Spring, springs: &'s SpringBones) -> BTreeMap<(&'s str, &'s str), f64> {
+        let active: BTreeSet<_> = spring
+            .collider_groups
+            .iter()
+            .filter_map(|group| springs.collider_groups.get(group))
+            .flatten()
+            .collect();
+        let mut hits = BTreeMap::new();
+        for [pivot, tail] in spring.joints.array_windows() {
+            let (Some(&start), Some(&end)) = (
+                self.positions.get(pivot.joint.as_str()),
+                self.positions.get(tail.joint.as_str()),
+            ) else {
+                continue;
+            };
+            if start.distance(end) <= DEGENERATE_SEGMENT_M {
+                continue;
+            }
+            for &name in &active {
+                let Some(collider) = self.colliders.get(name) else {
+                    continue;
+                };
+                let (distance, radius) = collider.distance(end);
+                let depth = radius + f64::from(pivot.hit_radius) - distance;
+                if depth > PENETRATION_TOL_M {
+                    hits.insert((tail.joint.as_str(), name.as_str()), depth);
+                }
+            }
+        }
+        hits
+    }
+}
+
+/// Tail and collider pairs penetrating only after the rest pose changed.
+#[must_use]
+pub fn introduced_penetrations<'a>(
+    before: &Skeleton,
+    after: &Skeleton,
+    springs: &'a SpringBones,
+) -> Vec<(&'a str, &'a str)> {
+    let original = SpringPose::new(before, springs);
+    let converted = SpringPose::new(after, springs);
+    let mut pairs = Vec::new();
+    for spring in &springs.springs {
+        let prior = original.overlaps(spring, springs);
+        pairs.extend(
+            converted
+                .overlaps(spring, springs)
+                .into_keys()
+                .filter(|key| !prior.contains_key(key)),
+        );
+    }
+    pairs
+}
+
 struct EncodeContext<'a> {
     rig: &'a Skeleton,
-    worlds: Vec<DMat4>,
-    world_colliders: BTreeMap<String, WorldCollider>,
+    pose: SpringPose<'a>,
     spring_bones: &'a SpringBones,
     joint_nodes: &'a [usize],
     group_indices: &'a BTreeMap<String, usize>,
@@ -296,51 +368,6 @@ struct EncodeContext<'a> {
 }
 
 impl EncodeContext<'_> {
-    fn check_initial_penetrations(&mut self, spring: &Spring, indices: &[usize], label: &str) {
-        if indices.len() < 2 || spring.collider_groups.is_empty() {
-            return;
-        }
-        let mut active_colliders: BTreeSet<&str> = BTreeSet::new();
-        for group in &spring.collider_groups {
-            if let Some(members) = self.spring_bones.collider_groups.get(group) {
-                active_colliders.extend(members.iter().map(String::as_str));
-            }
-        }
-        if active_colliders.is_empty() {
-            return;
-        }
-        let mut deepest: Option<(f64, String)> = None;
-        for k in 0..(indices.len() - 1) {
-            let pivot = self.worlds[indices[k]].w_axis.truncate();
-            let tail = self.worlds[indices[k + 1]].w_axis.truncate();
-            if tail.distance(pivot) <= DEGENERATE_SEGMENT_M {
-                continue;
-            }
-            let hit_radius = f64::from(spring.joints[k].hit_radius);
-            for &cname in &active_colliders {
-                let Some(&wc) = self.world_colliders.get(cname) else {
-                    continue;
-                };
-                let (dist, col_radius) = wc.distance(tail);
-                let penetration = (col_radius + hit_radius) - dist;
-                if penetration > PENETRATION_TOL_M {
-                    self.diagnostics.initial_penetrations += 1;
-                    if deepest.as_ref().is_none_or(|(most, _)| penetration > *most) {
-                        let joint = &spring.joints[k + 1].joint;
-                        deepest = Some((penetration, format!("tail joint {joint:?} against collider {cname:?}")));
-                    }
-                }
-            }
-        }
-        if let Some((depth, place)) = deepest {
-            self.warnings.push(format!(
-                "{label}: rest-pose collider penetration, deepest ({:.1} mm) at {place}: an engine pushes it out of the \
-                 shape it was modelled in",
-                depth * 1000.0
-            ));
-        }
-    }
-
     fn encode_spring(&mut self, spring: &Spring, label: &str) -> Result<Value, String> {
         if spring.joints.is_empty() {
             return Err(format!("{label} must list at least one joint"));
@@ -392,7 +419,15 @@ impl EncodeContext<'_> {
         let active_joints = spring.joints.len().saturating_sub(1);
         self.diagnostics.active_spring_joints += active_joints;
         self.diagnostics.collision_pairs += active_joints * group_collider_count;
-        self.check_initial_penetrations(spring, &indices, label);
+        let hits = self.pose.overlaps(spring, self.spring_bones);
+        self.diagnostics.initial_penetrations += hits.len();
+        if let Some(((joint, collider), depth)) = hits.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+            self.warnings.push(format!(
+                "{label}: rest-pose collider penetration, deepest ({:.1} mm) at tail joint {joint:?} against collider \
+                 {collider:?}: an engine pushes it out of the shape it was modelled in",
+                depth * 1000.0
+            ));
+        }
 
         let mut obj = Map::new();
         if let Some(name) = &spring.name {
@@ -440,12 +475,9 @@ pub fn encode_with_diagnostics(
         used_colliders,
     } = encode_groups(spring_bones, &collider_indices)?;
 
-    let worlds = skeleton_world_matrices(rig);
-    let world_colliders = build_world_colliders(rig, &worlds, spring_bones);
     let mut ctx = EncodeContext {
         rig,
-        worlds,
-        world_colliders,
+        pose: SpringPose::new(rig, spring_bones),
         spring_bones,
         joint_nodes,
         group_indices: &group_indices,

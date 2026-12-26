@@ -168,6 +168,7 @@ def export_vrm(  # noqa: PLR0913
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at_output_scale: float | None = None,
+    _preview: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
 
@@ -232,6 +233,7 @@ def export_vrm(  # noqa: PLR0913
         normals=normals,
         shading_normals=shading_normals,
         look_at_output_scale=look_at_output_scale,
+        preview=_preview,
     )
     manifest.extend(native_manifest)
     return data, _build_report(manifest, exported=delivery.exported(collected.slots()), skipped=delivery.skipped)
