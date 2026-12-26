@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import math
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -12,6 +14,47 @@ if TYPE_CHECKING:
 TRIANGLE = 3
 _QUAT_DIAG = 0.25
 _COLLINEAR_PROJ_SQ_EPS = 1e-12
+_EULER_KEYS = ("x", "y", "z")
+
+
+def _real_float(value: Any) -> float | None:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
+
+
+def _parse_axis(raw: Any) -> str | list[float] | None:
+    if isinstance(raw, str):
+        return raw if raw.lower() in _EULER_KEYS else None
+    if isinstance(raw, bytes | bytearray) or not isinstance(raw, Sequence | np.ndarray):
+        return None
+    if (isinstance(raw, np.ndarray) and raw.ndim != 1) or len(raw) != len(_EULER_KEYS):
+        return None
+    axis = [_real_float(v) for v in raw]
+    if None in axis or not any(axis):
+        return None
+    return [v for v in axis if v is not None]
+
+
+def normalize_turn(label: str, turn: Any) -> dict[str, Any] | list[float]:
+    """Validate an axis-angle or named Euler turn and pack it for the native rotation parser."""
+    if isinstance(turn, Mapping):
+        keys = set(turn.keys())
+        if keys == {"axis", "degrees"}:
+            axis = _parse_axis(turn["axis"])
+            degrees = _real_float(turn["degrees"])
+            if axis is not None and degrees is not None:
+                return {"axis": axis, "degrees": degrees}
+        elif keys and keys.issubset(_EULER_KEYS):
+            angles = [_real_float(turn.get(key, 0.0)) for key in _EULER_KEYS]
+            if None not in angles:
+                return [angle for angle in angles if angle is not None]
+    message = (
+        f'{label} is {{"axis": [x, y, z], "degrees": 30}}, {{"axis": "x", "degrees": 30}}, '
+        f'or {{"x": 30, "y": 0, "z": 0}}, got {turn!r}'
+    )
+    raise ValueError(message)
 
 
 def closest_rotation(linear: NDArray[np.float64]) -> NDArray[np.float64]:

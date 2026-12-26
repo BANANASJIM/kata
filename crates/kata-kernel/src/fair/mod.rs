@@ -62,7 +62,7 @@ pub struct FairResult {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct WeightedTri {
+pub struct WeightedTri {
     pub verts: [usize; 3],
     pub scale: f64,
 }
@@ -198,7 +198,7 @@ pub(super) fn extract_polygons(faces: &[[u32; 3]], polygon_sizes: Option<&[u32]>
 ///
 /// Triangles emit once with weight `1.0`, quads average both diagonal splits (`0.5` each),
 /// and `k >= 5` polygons average all `k` cyclic corner fans (`1.0 / k` each).
-pub(super) fn push_polygon_weighted_tris(poly: &[usize], out: &mut Vec<WeightedTri>) {
+pub fn push_polygon_weighted_tris(poly: &[usize], out: &mut Vec<WeightedTri>) {
     let n_corners = poly.len();
     if n_corners == 3 {
         let [a, b, c] = [poly[0], poly[1], poly[2]];

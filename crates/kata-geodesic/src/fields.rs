@@ -27,6 +27,19 @@ unsafe extern "C" {
         error_length: usize,
     ) -> i32;
 
+    fn kata_nearest_sources(
+        xyz: *const f64,
+        vertices: usize,
+        triangles: *const u32,
+        faces: usize,
+        seeds: *const u32,
+        count: usize,
+        band: f64,
+        nearest: *mut u32,
+        error: *mut c_char,
+        error_length: usize,
+    ) -> i32;
+
     fn kata_heat_distance(
         xyz: *const f64,
         vertices: usize,
@@ -154,6 +167,36 @@ pub fn vector_heat_field(
         return Err(crate::message(&error));
     }
     Ok(out)
+}
+
+/// Closest seed vertex by exact surface distance, leaving vertices outside the band mapped to themselves.
+pub fn nearest_sources(
+    positions: &[[f64; 3]],
+    triangles: &[[u32; 3]],
+    seeds: &[u32],
+    band: f64,
+) -> Result<Vec<u32>, String> {
+    let mut nearest: Vec<_> = (0..).take(positions.len()).collect();
+    let mut error = [0 as c_char; 512];
+    // SAFETY: the inputs outlive the call, with one output index per vertex and a bounded error buffer.
+    let status = unsafe {
+        kata_nearest_sources(
+            positions.as_flattened().as_ptr(),
+            positions.len(),
+            triangles.as_flattened().as_ptr(),
+            triangles.len(),
+            seeds.as_ptr(),
+            seeds.len(),
+            band,
+            nearest.as_mut_ptr(),
+            error.as_mut_ptr(),
+            error.len(),
+        )
+    };
+    if status != 0 {
+        return Err(crate::message(&error));
+    }
+    Ok(nearest)
 }
 
 /// Computes smooth geodesic distances from `seed_vertices` across a manifold triangle mesh via the Heat Method.
@@ -446,4 +489,15 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn nearest_seed_can_cross_a_face_interior() {
+    // Vertex 3 is sqrt(2) from 1 on the surface, but 2 along triangle edges.
+    let points = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [-1.5, 1., 0.]];
+    let faces = [[0, 1, 2], [0, 2, 3], [0, 3, 4]];
+    let nearest = nearest_sources(&points, &faces, &[1, 4], 1.45).expect("planar patch");
+    assert_eq!(nearest[3], 1);
+    let nearest = nearest_sources(&points, &faces, &[1, 4], 1.4).expect("smaller band");
+    assert_eq!(nearest[3], 3);
 }

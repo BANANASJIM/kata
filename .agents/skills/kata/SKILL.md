@@ -201,6 +201,8 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | `displace` | step | Apply raw per-point displacements `(N, 3)` in meters, carrying normals, morphs and any `rest` shape. |
 | `displace_points` | query | Read-only query: where `points` `(N, 3)` would move under a resolved `field`. |
 | `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. |
+| `geodesic_weights` | query | Compute surface weights for handles named by the caller, one column per handle. |
+| `harmonic_pose` | step | Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning. |
 | `rbf_warp` | step | Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp. |
 | `resolve_clearance` | step | Push overlapping layers clear of obstacles and report remaining vertex and face crossings. |
 | `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |

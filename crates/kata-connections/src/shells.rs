@@ -175,3 +175,15 @@ pub fn labels(fixed_ids: &[u64], mesh: &Mesh, lookup: &Rows) -> Result<(Vec<u32>
     }
     Ok((twins, fixed))
 }
+
+pub fn component_maps(comps: &[Vec<usize>], n_verts: usize) -> (Vec<usize>, Vec<usize>) {
+    let mut comp_of = vec![0_usize; n_verts];
+    let mut local_of = vec![0_usize; n_verts];
+    for (c_idx, comp) in comps.iter().enumerate() {
+        for (loc, &sub_v) in comp.iter().enumerate() {
+            comp_of[sub_v] = c_idx;
+            local_of[sub_v] = loc;
+        }
+    }
+    (comp_of, local_of)
+}

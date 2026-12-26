@@ -4,6 +4,7 @@ pub mod bvh;
 pub mod cage;
 pub mod clearance;
 pub mod curve;
+pub mod dirichlet;
 pub mod distance;
 pub mod facets;
 mod fbx;

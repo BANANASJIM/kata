@@ -382,3 +382,17 @@ def rbf_warp_skeleton(  # noqa: PLR0913
         support_radius=support_radius,
     )
     return _rig(moved), report
+
+
+def geodesic_weights(
+    mesh: Mesh, seeds: Sequence[tuple[str, list[int]]], *, weld: bool, geodesic_band_m: float | None
+) -> tuple[NDArray[np.float32], list[str]]:
+    """Harmonic weights for named point rows on the unsplit surface."""
+    return _kata.kernel_geodesic_weights(_part(mesh), seeds, weld=weld, geodesic_band_m=geodesic_band_m)
+
+
+def dqs_deform(
+    positions: ArrayLike, transforms: Sequence[Mapping[str, Any]], weights: ArrayLike, *, update_normals: bool
+) -> tuple[NDArray[np.float32], NDArray[np.float32], float]:
+    """Moved points, optional local rotations, and largest displacement in metres."""
+    return _kata.kernel_dqs_deform(positions, transforms, weights, update_normals=update_normals)

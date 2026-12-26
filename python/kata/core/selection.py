@@ -448,13 +448,16 @@ def face_ids(geometry: Geometry, faces: Any) -> Any:
     return list(dict.fromkeys(found))
 
 
-def _landmark_point(geometry: Geometry, name: str, *, label: str) -> int:
+def _landmark_ids(geometry: Geometry, name: str, *, label: str, support: bool) -> list[int]:
     anchor = packing.anchor_rows(geometry, [geometry.whole["landmarks"][name]])[0]
     weights = anchor["barycentric"]
+    vertices = packing.triangles(geometry)[anchor["face"]]
+    if support:
+        return [int(geometry.point["id"][row]) for row, weight in zip(vertices, weights, strict=True) if weight > 0]
     if max(weights) < _ON_POINT:
         message = f"{label}: landmark {name!r} lies inside a face, not on a point"
         raise ValueError(message)
-    return int(geometry.point["id"][packing.triangles(geometry)[anchor["face"]][int(np.argmax(weights))]])
+    return [int(geometry.point["id"][vertices[int(np.argmax(weights))]])]
 
 
 def _resolve_point_name_with_faces(
@@ -463,6 +466,7 @@ def _resolve_point_name_with_faces(
     namespaces: tuple[Mapping[str, Any], list[str], list[str]],
     *,
     label: str,
+    landmark_support: bool,
 ) -> list[int]:
     marks, lines, faces = namespaces
     prefixed = item.startswith(REGION_PREFIX)
@@ -484,7 +488,7 @@ def _resolve_point_name_with_faces(
         message = f"{label}: {item!r} is both a line (edge region) and a face region; pass explicit point IDs"
         raise ValueError(message)
     if in_mark:
-        return [_landmark_point(geometry, item, label=label)]
+        return _landmark_ids(geometry, item, label=label, support=landmark_support)
     if in_line:
         return [int(pid) for pid in geometry.point["id"][np.unique(_region_edges(geometry, item, label=label))]]
     if in_face:
@@ -507,6 +511,7 @@ def _resolve_point_name(
     namespaces: tuple[Mapping[str, Any], list[str], list[str]],
     *,
     label: str,
+    landmark_support: bool,
 ) -> list[int]:
     marks, lines, faces = namespaces
     prefixed = item.startswith(REGION_PREFIX)
@@ -518,7 +523,7 @@ def _resolve_point_name(
         message = f"{label}: {item!r} is both a landmark and a line; 'region/{item}' is the line"
         raise ValueError(message)
     if in_mark:
-        return [_landmark_point(geometry, item, label=label)]
+        return _landmark_ids(geometry, item, label=label, support=landmark_support)
     if in_line:
         return [int(pid) for pid in geometry.point["id"][np.unique(_region_edges(geometry, item, label=label))]]
     if in_face:
@@ -537,8 +542,12 @@ def point_ids(
     *,
     label: str = "ids",
     allow_face_regions: bool = False,
+    landmark_support: bool = False,
 ) -> Any:
-    """Stable point IDs, replacing names with their landmark, line, or (when allowed) face-region points."""
+    """Stable point IDs, replacing names with their landmark, line, or (when allowed) face-region points.
+
+    With `landmark_support`, take every vertex contributing to a landmark by positive barycentric weight.
+    """
     items = _by_name(points)
     if items is None:
         return points
@@ -547,7 +556,7 @@ def point_ids(
     found: list[int] = []
     for item in items:
         if isinstance(item, str):
-            found.extend(resolver(geometry, item, namespaces, label=label))
+            found.extend(resolver(geometry, item, namespaces, label=label, landmark_support=landmark_support))
         elif isinstance(item, bool | np.bool_) or not isinstance(item, int | np.integer):
             message = f"{label} must contain integer IDs or names, got {type(item).__name__}"
             raise TypeError(message)

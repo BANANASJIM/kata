@@ -3,6 +3,7 @@
 // marching triangles isolines, and stripe pattern flow polylines.
 #include "geometrycentral/numerical/linear_solvers.h"
 #include "geometrycentral/surface/direction_fields.h"
+#include "geometrycentral/surface/exact_geodesics.h"
 #include "geometrycentral/surface/heat_method_distance.h"
 #include "geometrycentral/surface/manifold_surface_mesh.h"
 #include "geometrycentral/surface/stripe_patterns.h"
@@ -519,6 +520,61 @@ int32_t kata_vector_heat_field(const double* xyz, size_t vertices, const uint32_
         return 1;
     } catch (...) {
         copy_error("unknown C++ exception in kata_vector_heat_field", error, error_length);
+        return 1;
+    }
+}
+
+int32_t kata_nearest_sources(const double* xyz, size_t vertices, const uint32_t* triangles, size_t faces,
+                             const uint32_t* seeds, size_t count, double band, uint32_t* nearest, char* error,
+                             size_t error_length) noexcept {
+    try {
+        std::vector<std::vector<size_t>> polygons;
+        if (!validate_triangles(xyz, vertices, triangles, faces, polygons, error, error_length))
+            return 1;
+        for (size_t i = 0; i < count; ++i) {
+            if (seeds[i] >= vertices) {
+                copy_error("seed vertex index out of range", error, error_length);
+                return 1;
+            }
+        }
+        size_t components = 0;
+        auto labels = vertex_components(vertices, triangles, faces, components);
+        if (!every_component_seeded(labels, components, seeds, count)) {
+            copy_error("each component needs a seed", error, error_length);
+            return 1;
+        }
+        SurfaceMesh mesh(polygons);
+        if (mesh.nVertices() != vertices) {
+            copy_error("surface has unreferenced vertices", error, error_length);
+            return 1;
+        }
+        VertexData<Vector3> positions;
+        build_positions(mesh, xyz, vertices, positions);
+        VertexPositionGeometry geometry(mesh, positions);
+        geometry.requireFaceAreas();
+        for (Face f : mesh.faces()) {
+            if (!(geometry.faceAreas[f] > 0)) {
+                copy_error("zero-area triangle", error, error_length);
+                return 1;
+            }
+        }
+        std::vector<Vertex> sources;
+        for (size_t i = 0; i < count; ++i)
+            sources.push_back(mesh.vertex(seeds[i]));
+        GeodesicAlgorithmExact solver(mesh, geometry);
+        solver.propagate(sources);
+        for (Vertex v : mesh.vertices()) {
+            auto [source, distance] = solver.closestSource(v);
+            if (source >= count || !std::isfinite(distance)) {
+                copy_error("geodesic propagation did not reach every vertex", error, error_length);
+                return 1;
+            }
+            if (distance <= band)
+                nearest[v.getIndex()] = seeds[source];
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        copy_error(e.what(), error, error_length);
         return 1;
     }
 }

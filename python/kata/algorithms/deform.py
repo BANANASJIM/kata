@@ -11,11 +11,14 @@ from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
+from kata.kernels.geometry import normalize_turn, rotation_quaternion
+from kata.kernels.mesh import mirror as mesh_mirror
 
 IDENTITY_MAT = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 MIX_SUM_TOL = 1e-4
 UNIT_EPS = 1e-12
 CAGE_DRIFT_TOL_M = 1e-5
+RIGID_ROTATION_TOL = 1e-6
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -2315,3 +2318,247 @@ def rbf_warp(  # noqa: PLR0913
         return Skeleton(geometry.names, updated), report
     message = f"geometry must be a Geometry or Skeleton, got {type(geometry).__name__}"
     raise TypeError(message)
+
+
+def _seed_rows(geometry: Geometry, name: str, seed: Any) -> NDArray[np.intp]:
+    label = f"seeds[{name!r}]"
+    ids = geometry.point["id"]
+    wanted = selection.point_ids(geometry, seed, label=label, allow_face_regions=True, landmark_support=True)
+    rows, _ = selection.lookup_ids(ids, wanted, name=label, allow_empty=False, allow_scalar=True)
+    # Every row sharing the stable ID belongs to the selection, even without position welding.
+    return np.flatnonzero(np.isin(ids, ids[rows]))
+
+
+def _check_handles(items: Mapping[str, Any]) -> None:
+    if not isinstance(items, Mapping) or not items:
+        message = "give a non-empty mapping of handle names to seeds"
+        raise ValueError(message)
+    for name in items:
+        if not isinstance(name, str) or not name.strip():
+            message = "handle names must be non-empty strings"
+            raise ValueError(message)
+
+
+def _solve_weights(
+    geometry: Geometry, seeds: Mapping[str, Any], mode: str, geodesic_band_m: float | None, *, weld: bool
+) -> tuple[NDArray[np.float32], list[str]]:
+    if not isinstance(weld, bool | np.bool_):
+        message = "weld must be a bool"
+        raise TypeError(message)
+    if mode not in ("harmonic", "voronoi"):
+        message = f"unknown mode {mode!r}, expected 'harmonic' or 'voronoi'"
+        raise ValueError(message)
+    if mode == "voronoi":
+        if geodesic_band_m is not None:
+            message = "geodesic_band_m applies only to harmonic weights"
+            raise ValueError(message)
+        geodesic_band_m = math.inf
+    elif geodesic_band_m is not None:
+        geodesic_band_m = _validate_positive_float("geodesic_band_m", geodesic_band_m)
+    if len(geometry.face.get("size", ())) == 0 or "point" not in geometry.corner:
+        message = "geodesic weights need a polygon surface"
+        raise ValueError(message)
+    mesh = {
+        "positions": geometry.point["position"],
+        "point_ids": geometry.point["id"],
+        "indices": packing.triangles(geometry),
+        "polygon_sizes": geometry.face["size"],
+    }
+    groups = [(name, _seed_rows(geometry, name, seed).tolist()) for name, seed in seeds.items()]
+    return native.geodesic_weights(mesh, groups, weld=weld, geodesic_band_m=geodesic_band_m)
+
+
+@query(id="geodesic_weights")
+def geodesic_weights(
+    geometry: Geometry,
+    seeds: Mapping[str, Any],
+    *,
+    mode: Literal["harmonic", "voronoi"] = "harmonic",
+    geodesic_band_m: float | None = None,
+    weld: bool = True,
+) -> dict[str, Any]:
+    """Compute surface weights for handles named by the caller, one column per handle.
+
+    A seed is a face region or edge line (with or without `region/`), a landmark, or stable point IDs.
+    To move a landmark exactly, all corners with positive barycentric weight are seeded.
+    The float32 `weights` rows follow `ids` in point order and columns follow `handles`.
+    Each seeded component sums to one per row. Unseeded components have zero rows and a warning.
+    `weld=True` connects exactly coincident points for the solve, including split UV seams.
+
+    Harmonic weights interpolate the seeds with a clamped cotangent Laplacian. A positive
+    `geodesic_band_m` pins points within that surface distance to their closest seed.
+    `mode="voronoi"` pins the whole surface to the nearest seeds without interpolation.
+    If degeneracy prevents exact surface tracing, the band uses edge distances and reports a warning.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> geodesic_weights(g, {"a": [1], "b": [2]})["weights"].tolist()
+    [[0.5, 0.5], [1.0, 0.0], [0.0, 1.0]]
+    """
+    _check_handles(seeds)
+    weights, warnings = _solve_weights(geometry, seeds, mode, geodesic_band_m, weld=weld)
+    return {"handles": list(seeds), "ids": geometry.point["id"], "weights": weights, "warnings": warnings}
+
+
+def _pose_array(raw: Any, label: str) -> NDArray[np.float64]:
+    if any(isinstance(v, bool | np.bool_) for v in np.asarray(raw, dtype=object).flat):
+        message = f"{label} needs numeric coordinates, got a boolean"
+        raise TypeError(message)
+    values = _as_real_array(raw, label)
+    if not np.isfinite(values).all():
+        message = f"{label} must be finite"
+        raise ValueError(message)
+    return values
+
+
+def _pose_matrix(raw: Any, label: str) -> dict[str, Any]:
+    matrix = _pose_array(raw, label)
+    r = matrix[:3, :3] if matrix.shape == (4, 4) else None
+    if (
+        r is None
+        or not np.array_equal(matrix[3], [0, 0, 0, 1])
+        or not np.allclose(r.T @ r, np.eye(3), rtol=0, atol=RIGID_ROTATION_TOL)
+        or np.linalg.det(r) <= 0
+    ):
+        message = f"{label} must be a rigid 4x4 matrix without reflection, scale or shear"
+        raise ValueError(message)
+    return {"rotation": rotation_quaternion(r), "translation": matrix[:3, 3]}
+
+
+def _pose_rotation(label: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+    rotations = spec.keys() & {"turn", "rotation", "matrix"}
+    if not rotations:
+        return {}
+    if len(rotations) > 1:
+        message = f"{label} takes only one of turn, rotation or matrix"
+        raise ValueError(message)
+    key = next(iter(rotations))
+    raw = spec[key]
+    if key == "matrix" or (key == "turn" and not isinstance(raw, Mapping)):
+        if "pivot" in spec or "translation" in spec:
+            message = f"{label} cannot combine a 4x4 matrix with a separate pivot or translation"
+            raise ValueError(message)
+        return _pose_matrix(raw, label)
+    if isinstance(raw, Mapping):
+        return {"rotation": normalize_turn(f"{label}.{key}", raw)}
+    rotation = _pose_array(raw, label)
+    if rotation.shape not in ((3,), (4,)):
+        message = f"{label}.rotation needs XYZ degrees or an XYZW quaternion"
+        raise ValueError(message)
+    return {"rotation": rotation}
+
+
+def _pose_transform(name: str, spec: Mapping[str, Any]) -> dict[str, Any]:
+    label = f"handles[{name!r}]"
+    out = _pose_rotation(label, spec)
+    for key in ("translation", "pivot"):
+        if key in spec:
+            vector = _pose_array(spec[key], f"{label}.{key}")
+            if vector.shape != (3,):
+                message = f"{label}.{key} must have three coordinates"
+                raise ValueError(message)
+            out[key] = vector
+    return out
+
+
+def _other_seed(geometry: Geometry, name: str, seed: Any) -> Any:
+    if isinstance(seed, str) and (other := mesh_mirror.swap_side_name(seed)) != seed:
+        return other
+    positions = geometry.point["position"]
+    reflected = positions[_seed_rows(geometry, name, seed)].copy()
+    reflected[:, 0] *= -1
+    remap = native.position_remap(np.vstack([positions, reflected]))
+    matches = remap[len(positions) :]
+    if np.any(matches >= len(positions)):
+        message = f"mirror found no exact reflected point for {name!r}, give the other side's seeds explicitly"
+        raise ValueError(message)
+    return geometry.point["id"][np.isin(remap[: len(positions)], matches)]
+
+
+def _pose_handles(
+    geometry: Geometry, handles: Mapping[str, Mapping[str, Any]], *, mirror: bool
+) -> dict[str, dict[str, Any]]:
+    _check_handles(handles)
+    items: dict[str, dict[str, Any]] = {}
+    for name, spec in handles.items():
+        if not isinstance(spec, Mapping) or ("region" in spec) == ("ids" in spec):
+            message = f"handles[{name!r}] needs exactly one of region or ids"
+            raise ValueError(message)
+        if unknown := spec.keys() - {"region", "ids", "turn", "matrix", "pivot", "translation", "rotation"}:
+            message = f"handles[{name!r}] has unknown fields {sorted(unknown)}"
+            raise ValueError(message)
+        if "region" in spec and not isinstance(spec["region"], str):
+            message = f"handles[{name!r}].region must be a name"
+            raise TypeError(message)
+        items[name] = {"seed": spec.get("region", spec.get("ids")), "transform": _pose_transform(name, spec)}
+    if not mirror:
+        return items
+
+    def reflect(item: Mapping[str, Any], name: str) -> dict[str, Any]:
+        other = mesh_mirror.swap_side_name(name)
+        seed = items[other]["seed"] if other in items else _other_seed(geometry, name, item["seed"])
+        return {"seed": seed, "transform": {**item["transform"], "reflected": True}}
+
+    mesh_mirror.need_sides(items)
+    return mesh_mirror.both_sides(items, "seed", reflect).items
+
+
+@register(id="harmonic_pose", parallel=True)
+def harmonic_pose(  # noqa: PLR0913
+    geometry: Geometry,
+    handles: Mapping[str, Mapping[str, Any]],
+    *,
+    mirror: bool = False,
+    update_normals: bool = True,
+    weld: bool = True,
+    mode: Literal["harmonic", "voronoi"] = "harmonic",
+    geodesic_band_m: float | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning.
+
+    Give each handle a `region` (face region, line, or landmark) or stable point `ids`.
+    Omit motion to anchor those points. A `turn` uses an axis and degrees or Euler degrees
+    (`x`, `y`, `z` applied in that order). Rotate about `pivot` (default model origin), then
+    add `translation` in metres. Alternatively use `rotation` (XYZ degrees or XYZW quaternion)
+    or a rigid row-major 4x4 `matrix` applied to column vectors. A 4x4 matrix in `matrix` or
+    `turn` supplies the full transform, so omit `pivot` and `translation`.
+
+    `mirror=True` requires at least one handle name with a side, such as `tip.L`. It reflects
+    the handle across X=0, swaps side names in regions and looks up IDs at exactly reflected positions.
+    See `geodesic_weights` for the seed, welding and band rules. Unseeded components stay put.
+    `update_normals` rotates point and corner normals with the same local rotations as the points.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> moved, report = harmonic_pose(g, {"fixed": {"ids": [0]}, "tip": {"ids": [1], "turn": {"z": 90}}})
+    >>> moved.point["position"][1].round(5).tolist()
+    [0.0, 1.0, 0.0]
+    """
+    if not isinstance(mirror, bool | np.bool_) or not isinstance(update_normals, bool | np.bool_):
+        message = "mirror and update_normals must be booleans"
+        raise TypeError(message)
+    items = _pose_handles(geometry, handles, mirror=mirror)
+    seeds = {name: item["seed"] for name, item in items.items()}
+    weights, warnings = _solve_weights(geometry, seeds, mode, geodesic_band_m, weld=weld)
+    positions, rotations, max_move = native.dqs_deform(
+        geometry.point["position"],
+        [item["transform"] for item in items.values()],
+        weights,
+        update_normals=update_normals,
+    )
+    point = {"position": positions}
+    corner = {}
+    if update_normals:
+        for key in ("normal", "outline_normal", "curve_normal"):
+            if key in geometry.point:
+                point[key] = np.einsum("nij,nj->ni", rotations, geometry.point[key])
+        for key in ("normal", "shading_normal"):
+            if key in geometry.corner:
+                corner[key] = np.einsum("nij,nj->ni", rotations[geometry.corner["point"]], geometry.corner[key])
+    return geometry.replace(point=point, corner=corner), {
+        "handles": list(items),
+        "max_move_m": max_move,
+        "min_weight": float(weights.min()),
+        "max_weight": float(weights.max()),
+        "warnings": warnings,
+    }

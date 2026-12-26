@@ -767,3 +767,41 @@ pub(super) fn kernel_rbf_warp_skeleton<'py>(
         .map_err(input)?;
     Ok((Skeleton::with_meta(moved, Some(skeleton)), to_python(py, &report)?))
 }
+
+#[pyfunction(signature=(mesh, seeds, *, weld, geodesic_band_m=None))]
+pub(super) fn kernel_geodesic_weights(
+    py: Python<'_>,
+    mesh: Geometry,
+    seeds: Vec<(String, Vec<usize>)>,
+    weld: bool,
+    geodesic_band_m: Option<f64>,
+) -> PyResult<(Bound<'_, PyAny>, Vec<String>)> {
+    let (weights, warnings) = py
+        .detach(|| {
+            kata_connections::harmonic_weights::geodesic_harmonic_weights(&mesh.0, &seeds, geodesic_band_m, weld)
+        })
+        .map_err(input)?;
+    Ok((owned(py, &weights, &[mesh.0.positions.len(), seeds.len()])?, warnings))
+}
+
+#[pyfunction(signature=(positions, transforms, weights, *, update_normals))]
+pub(super) fn kernel_dqs_deform<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    transforms: &Bound<'py, PyAny>,
+    weights: &Bound<'py, PyAny>,
+    update_normals: bool,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, f64)> {
+    let points = column(positions, "positions", "float32")?;
+    let handles: Vec<kata_kernel::dqs::Handle> = from_python(transforms, "transforms")?;
+    let weights = array(weights, "weights", "float32", &[handles.len()])?;
+    let posed = py
+        .detach(|| kata_kernel::dqs::dqs_deform(&points, &handles, &weights, update_normals))
+        .map_err(input)?;
+    let rotations = owned(
+        py,
+        posed.rotations.as_flattened().as_flattened(),
+        &[posed.rotations.len(), 3, 3],
+    )?;
+    Ok((vectors(py, &posed.positions)?, rotations, posed.max_move_m))
+}
