@@ -69,6 +69,34 @@ def collect_active_morphs(
     return active
 
 
+def aligned_matrices(
+    names: Sequence[str],
+    parents: NDArray[Any],
+    sample_names: Sequence[str],
+    matrices: NDArray[Any],
+    *,
+    inherit: Collection[int] = (),
+) -> NDArray[Any]:
+    """Align by joint name, initializing missing free joints from the nearest sampled ancestor."""
+    index = {name: i for i, name in enumerate(sample_names)}
+    if len(index) != len(sample_names):
+        message = "sample joint names must be unique"
+        raise ValueError(message)
+    if matrices.shape != (len(index), _MAT_DIM, _MAT_DIM) or not np.isfinite(matrices).all():
+        message = f"sample matrices must be finite with shape ({len(index)}, 4, 4), got {matrices.shape}"
+        raise ValueError(message)
+    out = np.empty((len(names), _MAT_DIM, _MAT_DIM), dtype=matrices.dtype)
+    for i, name in enumerate(names):
+        if name not in index and i not in inherit:
+            message = f"sample is missing a skeleton joint: {name!r}"
+            raise ValueError(message)
+        ancestor = i
+        while ancestor >= 0 and names[ancestor] not in index:
+            ancestor = int(parents[ancestor])
+        out[i] = matrices[index[names[ancestor]]] if ancestor >= 0 else np.eye(_MAT_DIM)
+    return out
+
+
 def validate_explicit_matrices(matrices: Mapping[str, ArrayLike]) -> tuple[list[str], NDArray[np.float32]]:
     """Validate explicit `{name: 4x4 affine}` skin matrices and return `(names, array)`."""
     names = list(matrices)

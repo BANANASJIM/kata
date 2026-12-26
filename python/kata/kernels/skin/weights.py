@@ -178,6 +178,53 @@ def validate_skeleton_palette(names: Sequence[str]) -> None:
         raise ValueError(message)
 
 
+_SKIN_NDIM = 2
+
+
+def skin_rows(
+    point_ids: NDArray[Any], raw_joints: NDArray[np.uint16], raw_weights: NDArray[np.float32]
+) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
+    joints = raw_joints[:, np.newaxis] if raw_joints.ndim == 1 else raw_joints
+    weights = raw_weights[:, np.newaxis] if raw_weights.ndim == 1 else raw_weights
+    if joints.ndim != _SKIN_NDIM or joints.shape != weights.shape:
+        message = f"skin_joint shape {raw_joints.shape} does not match skin_weight shape {raw_weights.shape}"
+        raise ValueError(message)
+    if len(weights) == 0:
+        return joints, weights
+    if not bool(np.isfinite(weights).all()) or bool((weights < 0.0).any()):
+        message = "skin_weight values must be finite and nonnegative"
+        raise ValueError(message)
+    zero_rows = np.flatnonzero(weights.astype(np.float64).sum(axis=1) <= 0.0)
+    if len(zero_rows) > 0:
+        sample_ids = point_ids[zero_rows[:8]].tolist()
+        message = (
+            f"Found {len(zero_rows)} vertex(es) with zero total skin_weight "
+            f"(sample point IDs: {sample_ids}); bind or paint all vertices before posing"
+        )
+        raise ValueError(message)
+    return joints, weights
+
+
+def bind_rigid_rows(
+    point: Mapping[str, NDArray[Any]], mask: NDArray[np.bool_], joint: int, joint_count: int
+) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
+    joints, weights = point["skin_joint"].copy(), point["skin_weight"].copy()
+    if not joints.size or joints.shape != weights.shape or joints.ndim not in (1, _SKIN_NDIM):
+        message = "skin_joint and skin_weight need matching nonempty rows"
+        raise ValueError(message)
+    joints = joints.reshape(len(mask), -1)
+    weights = weights.reshape(len(mask), -1)
+    joints[mask] = 0
+    weights[mask] = 0
+    joints[mask, 0] = joint
+    weights[mask, 0] = 1
+    skin_rows(point["id"], joints, weights)
+    if ((joints >= joint_count) & (weights > 0)).any():
+        message = "weighted skin_joint indices out of range for skeleton"
+        raise ValueError(message)
+    return joints, weights
+
+
 def clean_unpaletted_joints(
     joints: NDArray[np.uint16], weights: NDArray[np.float32], n_joints: int
 ) -> NDArray[np.uint16] | None:

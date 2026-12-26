@@ -87,39 +87,14 @@ def _order(g: Geometry, target: Geometry | Data) -> NDArray[Any]:
 
 
 def _frame(
-    g: Geometry, s: Skeleton, sample: Data, *, fit: bool
+    g: Geometry, s: Skeleton, sample: Data, *, fit: bool, inherit: set[int] | None = None
 ) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any] | None]:
     order, arrays = _order(g, sample), sample.arrays
-    joints = [skin_kernel.joint_index(sample.value["names"], name, label="sample") for name in s.names]
+    matrices = skin_kernel.aligned_matrices(
+        s.names, s.joint["parent"], sample.value["names"], arrays["matrices"], inherit=inherit or ()
+    )
     imp = arrays["importance"][order] if fit and "importance" in arrays else None
-    return arrays["matrices"][joints], arrays["position"][order], imp
-
-
-_SKIN_NDIM = 2
-
-
-def _validate_pose_skin_weights(
-    geometry: Geometry, raw_joints: NDArray[np.uint16], raw_weights: NDArray[np.float32]
-) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
-    joints = raw_joints[:, np.newaxis] if raw_joints.ndim == 1 else raw_joints
-    weights = raw_weights[:, np.newaxis] if raw_weights.ndim == 1 else raw_weights
-    if joints.ndim != _SKIN_NDIM or joints.shape != weights.shape:
-        message = f"skin_joint shape {raw_joints.shape} does not match skin_weight shape {raw_weights.shape}"
-        raise ValueError(message)
-    if len(weights) == 0:
-        return joints, weights
-    if not bool(np.isfinite(weights).all()) or bool((weights < 0.0).any()):
-        message = "skin_weight values must be finite and nonnegative"
-        raise ValueError(message)
-    zero_rows = np.flatnonzero(weights.astype(np.float64).sum(axis=1) <= 0.0)
-    if len(zero_rows) > 0:
-        sample_ids = geometry.point["id"][zero_rows[:8]].tolist()
-        message = (
-            f"pose_skin found {len(zero_rows)} vertex(es) with zero total skin_weight "
-            f"(sample point IDs: {sample_ids}); bind or paint all vertices before posing"
-        )
-        raise ValueError(message)
-    return joints, weights
+    return matrices, arrays["position"][order], imp
 
 
 def _prepare_pose_skin(geometry: Geometry, skeleton: Skeleton) -> tuple[Geometry, Mapping[str, Any]]:
@@ -132,7 +107,7 @@ def _prepare_pose_skin(geometry: Geometry, skeleton: Skeleton) -> tuple[Geometry
         raise ValueError(message)
     raw_joints = np.asarray(geometry.point["skin_joint"], dtype=np.uint16)
     raw_weights = np.asarray(geometry.point["skin_weight"], dtype=np.float32)
-    joints, weights = _validate_pose_skin_weights(geometry, raw_joints, raw_weights)
+    joints, weights = skin_kernel.skin_rows(geometry.point["id"], raw_joints, raw_weights)
     if "joints" in geometry.whole:
         local_names = tuple(geometry.whole["joints"])
         skin_kernel.validate_unique_palette(local_names)
@@ -956,6 +931,39 @@ def bind_lines(
     return _with_skin(geometry, skeleton, joint_rows, weights), report
 
 
+@register(id="bind_rigid")
+def bind_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, region: str | None = None) -> Geometry:
+    """Bind all points (or those in `region`) rigidly with weight 1.0 to a single named `joint`.
+
+    When `region` is omitted, sets single-column skin weights across the whole geometry and stamps
+    `whole["joints"] = skeleton.names`. When `region` is given, overwrites only vertices incident to
+    `face["region/<region>"]` and preserves untouched vertices bit-for-bit.
+
+    >>> from kata.algorithms.rig import append_chains
+    >>> from kata.core.value import Geometry
+    >>> s = append_chains(chains=[[("root", [0, 0, 0]), ("tip", [1, 0, 0])]])
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> bound = bind_rigid(g, s, joint="tip")
+    >>> bound.point["skin_joint"].tolist(), bound.point["skin_weight"].tolist()
+    ([[1], [1], [1]], [[1.0], [1.0], [1.0]])
+    """
+    skin_kernel.validate_skeleton_palette(skeleton.names)
+    idx = skin_kernel.joint_index(skeleton.names, joint)
+    mask = None if region is None else selection.region_point_mask(geometry, region)
+    if mask is not None and not mask.any():
+        message = f"region {region!r} has no vertices"
+        raise ValueError(message)
+    if mask is None or mask.all():
+        shape = (len(geometry.point["id"]), 1)
+        return _with_skin(geometry, skeleton, np.full(shape, idx, np.uint16), np.ones(shape, np.float32))
+    if "skin_joint" not in geometry.point or "skin_weight" not in geometry.point:
+        message = f"region {region!r} leaves {int((~mask).sum())} point(s) unbound, bind the whole geometry first"
+        raise ValueError(message)
+    _check_joint_palette(geometry, skeleton, partial=True)
+    joints, weights = skin_kernel.bind_rigid_rows(geometry.point, mask, idx, len(skeleton.names))
+    return _with_skin(geometry, skeleton, joints, weights)
+
+
 def _expand_paint_rows(geometry: Geometry, rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     expanded: list[Mapping[str, Any]] = []
     for idx, row in enumerate(rows):
@@ -1254,6 +1262,7 @@ def fit_bone_transforms(  # noqa: PLR0913
 
     Locked joints keep their input sample transforms. Zero-weight free joints are cold-start seeded
     using Voronoi + Gaussian falloff when `fit_weights=True`, or refused when `fit_weights=False`.
+    Newly added free joints absent from an input sample inherit their parent joint's initial matrix.
     When `region` is given, a 1-ring locked boundary preserves outer vertices bit-for-bit.
 
     >>> from kata.algorithms.rig import append_chains
@@ -1280,8 +1289,9 @@ def fit_bone_transforms(  # noqa: PLR0913
     }
     spec = skin_kernel.prepare_bone_fit_spec(skeleton.names, joints, candidates, list(samples), solver_params)
     submesh = _build_bone_fit_submesh(geometry, skeleton, region, prior_lock)
+    free_set = set(spec.free_indices)
     frames_mats_full, frames_pos_sub = skin_kernel.stack_frame_arrays(
-        [_frame(geometry, skeleton, sample, fit=True) for sample in samples.values()], submesh.sub_pts
+        [_frame(geometry, skeleton, sample, fit=True, inherit=free_set) for sample in samples.values()], submesh.sub_pts
     )
     rig_dict = packing.from_skeleton(skeleton)
     solved = skin_kernel.run_bone_fit(rig_dict, submesh, (frames_mats_full, frames_pos_sub), spec)
