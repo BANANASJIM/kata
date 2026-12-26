@@ -271,6 +271,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `boundary_loops` | query | Ordered stable point IDs of each closed open-boundary loop. UV seams are not boundaries. |
 | `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. |
 | `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. |
+| `cull_faces` | step | Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes. |
 | `extract_faces` | step | Extract a face subset by stable face IDs, a named face region, or a closed seam loop and kept point. |
 | `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. |
 | `flip_faces` | step | Turn faces over, so that they look the other way: reverse their winding and flip their normals. |

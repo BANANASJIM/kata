@@ -15,6 +15,7 @@ from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import assemble as mesh_assemble
 from kata.kernels.mesh import cap as mesh_cap
 from kata.kernels.mesh import combine as mesh_combine
+from kata.kernels.mesh import cull as mesh_cull
 from kata.kernels.mesh import extract as mesh_extract
 from kata.kernels.mesh import locate as mesh_locate
 from kata.kernels.mesh import mirror as mesh_mirror
@@ -788,6 +789,272 @@ def extract_faces(
         raise ValueError(message)
     out_tables, report = mesh_extract.compact_extracted(_tables(geometry), keep_face)
     return Geometry(**out_tables), report
+
+
+def _require_cull_geometry(val: Any, label: str) -> Geometry:
+    if not isinstance(val, Geometry):
+        message = f"{label} must be a Geometry, got {type(val).__name__}"
+        raise TypeError(message)
+    return val
+
+
+def _collect_covers(
+    cover: Geometry | Sequence[Geometry] | None,
+    more_covers: Mapping[str, Geometry],
+) -> list[Geometry]:
+    collected: list[Geometry] = []
+    if isinstance(cover, Geometry):
+        collected.append(cover)
+    elif isinstance(cover, Sequence) and not isinstance(cover, str | bytes | bytearray):
+        collected.extend(_require_cull_geometry(item, f"cover[{idx}]") for idx, item in enumerate(cover))
+    elif cover is not None:
+        message = f"cover must be a Geometry or sequence of Geometry; got {type(cover).__name__}"
+        raise TypeError(message)
+    collected.extend(_require_cull_geometry(more_covers[name], f"cover {name!r}") for name in sorted(more_covers))
+    if not collected:
+        message = "cull_faces requires at least one cover geometry"
+        raise ValueError(message)
+    return collected
+
+
+def _cover_region_list(cover_region: str | Sequence[str] | None) -> list[str] | None:
+    if cover_region is None:
+        return None
+    if isinstance(cover_region, bytes | bytearray):
+        message = f"cover_region must be a str or sequence of str, got {type(cover_region).__name__}"
+        raise TypeError(message)
+    raw = [cover_region] if isinstance(cover_region, str) else list(cover_region)
+    if not raw:
+        message = "cover_region must be a non-empty region name or sequence of region names"
+        raise ValueError(message)
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str):
+            message = f"cover_region[{idx}] must be a str, got {type(item).__name__}"
+            raise TypeError(message)
+    return list(dict.fromkeys(raw))
+
+
+def _cover_surface_for(
+    g: Geometry,
+    regions: Sequence[str] | None,
+    matched: set[str],
+) -> mesh_cull.CoverSurface | None:
+    if "size" not in g.face or len(g.face["size"]) == 0:
+        return None
+    tris = np.asarray(packing.triangles(g), dtype=np.uint32)
+    if len(tris) == 0:
+        return None
+    if regions is None:
+        selected = np.arange(len(tris), dtype=np.uint32)
+    else:
+        mask = np.zeros(len(g.face["size"]), dtype=bool)
+        for item in regions:
+            try:
+                mask |= selection.region_face_mask(g, item, strip_prefix=True)
+            except ValueError:
+                continue
+            matched.add(item)
+        selected = np.flatnonzero(mask[packing.triangle_faces(g)]).astype(np.uint32)
+    if len(selected) == 0:
+        return None
+    return mesh_cull.CoverSurface(
+        positions=np.asarray(g.point["position"], dtype=np.float32),
+        triangles=tris,
+        polygon_sizes=np.asarray(g.face["size"], dtype=np.uint32),
+        selected=selected,
+    )
+
+
+def _build_cover_surfaces(
+    covers: Sequence[Geometry],
+    cover_region: str | Sequence[str] | None,
+) -> list[mesh_cull.CoverSurface]:
+    regions = _cover_region_list(cover_region)
+    matched: set[str] = set()
+    surfaces = [cov for g in covers if (cov := _cover_surface_for(g, regions, matched)) is not None]
+    if regions is not None:
+        available_faces = sorted({name for g in covers for name in selection.region_names(g.face)})
+        for item in regions:
+            if item not in matched:
+                if len(covers) == 1:
+                    selection.region_face_mask(covers[0], item, strip_prefix=True)
+                hint = selection.did_you_mean(item, available_faces)
+                message = f"cover_region: no face region {item!r} on cover{hint}; available: {available_faces}"
+                raise ValueError(message)
+        if not surfaces:
+            message = f"cover_region {cover_region!r} matched 0 cover faces; available regions: {available_faces}"
+            raise ValueError(message)
+    return surfaces
+
+
+def _protect_named_mask(geometry: Geometry, name: str) -> NDArray[np.bool_]:
+    mask = np.zeros(len(geometry.face["size"]), dtype=bool)
+    found = False
+    try:
+        mask |= selection.region_face_mask(geometry, name, strip_prefix=True)
+        found = True
+    except ValueError:
+        pass
+    try:
+        pairs = selection.edge_ids(geometry, name, label="protect")
+    except ValueError as err:
+        if "has no selected edges" in str(err):
+            found = True
+    else:
+        rows, _ = selection.lookup_ids(
+            geometry.point["id"], np.asarray(pairs, dtype=np.uint64).ravel(), name="protect", label="point"
+        )
+        mask |= mesh_cull.faces_touching_points(
+            np.asarray(geometry.point["position"], dtype=np.float32),
+            np.asarray(geometry.corner["point"], dtype=np.intp),
+            np.asarray(geometry.face["size"], dtype=np.intp),
+            rows,
+        )
+        found = True
+    if not found:
+        face_known = selection.region_names(geometry.face)
+        edge_known = selection.region_names(geometry.edge)
+        hint = selection.did_you_mean(name, [*face_known, *edge_known])
+        message = (
+            f"protect: no face region or line {name!r} in geometry{hint}; "
+            f"face regions: {face_known}, lines: {edge_known}"
+        )
+        raise ValueError(message)
+    return mask
+
+
+def _resolve_protect_mask(
+    geometry: Geometry,
+    protect: str | Sequence[int | str] | NDArray[np.uint64] | None,
+) -> NDArray[np.bool_]:
+    mask = np.zeros(len(geometry.face["size"]), dtype=bool)
+    if protect is None:
+        return mask
+    if isinstance(protect, str):
+        return _protect_named_mask(geometry, protect)
+    if isinstance(protect, np.ndarray):
+        rows, _ = selection.lookup_ids(geometry.face["id"], protect, name="protect", label="face", allow_empty=True)
+        mask[rows] = True
+        return mask
+    if isinstance(protect, bytes | bytearray | Mapping) or not isinstance(protect, Sequence):
+        message = (
+            "protect must be a region/line name, face ID sequence, or mixed sequence of names and face IDs; "
+            f"got {type(protect).__name__}"
+        )
+        raise TypeError(message)
+    raw_ids: list[Any] = []
+    for item in protect:
+        if isinstance(item, str):
+            mask |= _protect_named_mask(geometry, item)
+        else:
+            raw_ids.append(item)
+    if raw_ids:
+        rows, _ = selection.lookup_ids(geometry.face["id"], raw_ids, name="protect", label="face", allow_empty=True)
+        mask[rows] = True
+    return mask
+
+
+@register(id="cull_faces", parallel=True)
+def cull_faces(  # noqa: PLR0913
+    geometry: Geometry,
+    cover: Geometry | Sequence[Geometry] | None = None,
+    *,
+    mode: Literal["visibility", "rays", "inside"] = "visibility",
+    clearance_m: float = 0.0,
+    max_distance_m: float | None = None,
+    cone_deg: float | None = None,
+    coverage: float = 1.0,
+    two_sided: bool = False,
+    cover_region: str | Sequence[str] | None = None,
+    protect: str | Sequence[int | str] | NDArray[np.uint64] | None = None,
+    margin_rings: int = 0,
+    tag_only: str | None = None,
+    **more_covers: Geometry,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes.
+
+    Accepts a single `Geometry` or a sequence of `Geometry` objects via `cover`, and/or named cover slots via
+    keyword arguments (for multi-cover `Character` recipes). Preserves polygon sizes, stable point/face IDs,
+    `face["region/*"]`, `edge["region/*"]` (named lines), UVs, normals, skin weights, `morph/*`, materials, and
+    surviving `whole["landmarks"]` identically to `extract_faces`.
+
+    - `mode="visibility"` (default): casts a deterministic 13-ray local hemisphere (central normal + 4 rays at
+      `0.5 * cone_deg` + 8 rays at `cone_deg`, default `cone_deg=70.0`) from every vertex and fan-triangle centroid
+      against both `cover` and `geometry` self-occlusion. A sample is occluded when at least `coverage` (default
+      `1.0`) of its hemisphere rays are blocked and at least one ray hits `cover` before `geometry`. This culls
+      bridged concavities (such as cleavage behind a bodice) while automatically keeping faces visible through open
+      garment hems (such as an open-bottom skirt) and protecting internal cavities from unrelated covers.
+    - `mode="rays"`: casts direct outward rays against `cover` without self-occlusion (default `cone_deg=0.0`,
+      single outward normal ray; set `cone_deg` in `(0, 90)` for 9 rays: 1 central normal + 8-ray ring).
+    - `mode="inside"`: tests watertight outward-wound closed `cover` volumes by signed distance
+      (`signed_distance <= -clearance_m`, warning if any cover is open, inconsistently wound, or inward-facing).
+    - `clearance_m`: signed depth margin in metres behind/inside `cover` required to cull. `0.0` (default) culls at
+      or behind the cover surface; positive values keep a safety buffer behind/inside the cover; negative values
+      tolerate slight poke-through up to `|clearance_m|` outside the cover (in ray modes, shifting ray origins
+      backward along each ray; on parts thinner than `|clearance_m|`, rays may start past the opposite wall).
+    - `max_distance_m`: optional ray reach cap in metres (`None` for unbounded; `"visibility"` / `"rays"` only).
+    - `two_sided`: in `"visibility"` / `"rays"` modes, `False` (default) counts only back-face hits on outward-facing
+      covers so adjacent limbs outside a garment are not culled; pass `True` for double-walled/solidified covers.
+    - `cover_region`: optional cover face region name(s) restricting which cover faces act as occluders.
+    - `protect`: face region names, named lines (`edge["region/*"]`, matched across unwelded UV seams), and/or
+      stable face IDs on `geometry` that must never be culled.
+    - `margin_rings`: keep `N` topological face rings adjacent to visible or protected faces (seeded strictly from
+      kept-to-occluded borders, never from hidden open mesh edges) so cut borders stay tucked behind garment rims.
+    - `tag_only`: optional face region name; writes the cull mask to `face["region/<tag_only>"]` without deleting
+      faces so the mask can be inspected visually (e.g. `look={"shader": "polygroup", "group_by": "regions"}`).
+
+    See also: `mesh.extract_faces`, `mesh.locate`, `surface.coverage_raycast`, `deform.resolve_clearance`.
+
+    >>> from kata.core.value import Geometry
+    >>> body = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]],
+    ...     [[0, 1, 4, 3], [1, 2, 5, 4]],
+    ...     4,
+    ...     face_ids=[10, 20],
+    ... )
+    >>> cloth = Geometry.polygons(
+    ...     [[-0.1, -0.1, 0.01], [1.1, -0.1, 0.01], [1.1, 1.1, 0.01], [-0.1, 1.1, 0.01]],
+    ...     [[0, 1, 2, 3]],
+    ...     4,
+    ... )
+    >>> culled, report = cull_faces(body, cloth)
+    >>> culled.face["id"].tolist(), report["removed_faces"], report["removed_face_ids"]
+    ([20], 1, [10])
+    """
+    _require_cull_geometry(geometry, "geometry")
+    if "size" not in geometry.face or len(geometry.face["size"]) == 0:
+        message = "cull_faces needs a geometry with faces"
+        raise ValueError(message)
+
+    tag_name = None if tag_only is None else selection.check_name(tag_only, "region")
+    options = mesh_cull.parse_cull_options(
+        mesh_cull.RawCullParams(
+            mode=mode,
+            clearance_m=clearance_m,
+            max_distance_m=max_distance_m,
+            cone_deg=cone_deg,
+            coverage=coverage,
+            two_sided=two_sided,
+            margin_rings=margin_rings,
+            tag_name=tag_name,
+        )
+    )
+    cover_surfaces = _build_cover_surfaces(_collect_covers(cover, more_covers), cover_region)
+    protected = _resolve_protect_mask(geometry, protect)
+    tris, tri_faces = _triangles_and_faces(geometry)
+    surface = mesh_cull.SurfaceData(
+        positions=np.asarray(geometry.point["position"], dtype=np.float32),
+        triangles=np.asarray(tris, dtype=np.uint32),
+        triangle_faces=np.asarray(tri_faces, dtype=np.intp),
+        corner_points=np.asarray(geometry.corner["point"], dtype=np.intp),
+        face_sizes=np.asarray(geometry.face["size"], dtype=np.intp),
+    )
+    out_tables, removed_mask, report = mesh_cull.cull_tables(
+        _tables(geometry), surface, cover_surfaces, protected, options
+    )
+    if tag_name is not None:
+        return geometry.replace(face={f"region/{tag_name}": removed_mask}), report
+    return (geometry if out_tables is None else Geometry(**out_tables)), report
 
 
 def _line_pairs(geometry: Geometry, line: str | Sequence[int], *, closed: bool) -> NDArray[np.intp]:

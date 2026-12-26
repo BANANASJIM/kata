@@ -80,6 +80,7 @@ def test_only_geometry_modifying_ops_are_registered_algorithms() -> None:
         "cap_holes",
         "mirror",
         "combine",
+        "cull_faces",
         "extract_faces",
         "seam_sync",
         "tag_region",
