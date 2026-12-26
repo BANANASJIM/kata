@@ -37,9 +37,12 @@ fn edge_fn(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
 }
 
 fn edge_inside(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> bool {
-    let val = edge_fn(ax, ay, bx, by, px, py);
-    let top_left = (by > ay) || ((by - ay).abs() <= 1e-12 && bx > ax);
-    if top_left { val >= 0.0 } else { val > 0.0 }
+    // Evaluate a shared edge in one direction so rounding cannot give both triangles the same texel.
+    if (by, bx) > (ay, ax) {
+        edge_fn(ax, ay, bx, by, px, py) >= 0.0
+    } else {
+        edge_fn(bx, by, ax, ay, px, py) < 0.0
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

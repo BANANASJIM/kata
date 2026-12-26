@@ -12,6 +12,7 @@ from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry, Image
 from kata.kernels import native
+from kata.kernels import uv as uv_kernels
 
 _COLORSPACES = frozenset({"srgb", "linear"})
 _BLEND_MODES = frozenset({"over", "multiply", "screen", "add", "overlay"})
@@ -29,9 +30,6 @@ _NDIM_3D = 3
 _RGB_CHANNELS = 3
 _RGBA_CHANNELS = 4
 _UV_COMPONENTS = 2
-_TRIANGLE_SIZE = 3
-_QUAD_SIZE = 4
-_EAR_CLIP_EPS = 1e-12
 _VALID_COLOR_COUNTS = frozenset({1, _RGB_CHANNELS, _RGBA_CHANNELS})
 
 
@@ -283,139 +281,6 @@ def _uv_array(geometry: Geometry, uv: str) -> NDArray[np.float32]:
         message = f"corner[{uv!r}] needs shape (N, 2); got {uvs.shape}"
         raise ValueError(message)
     return uvs
-
-
-def _corner_triangles(sizes: NDArray[Any]) -> NDArray[np.uint32]:
-    if len(sizes) == 0:
-        return np.empty((0, _TRIANGLE_SIZE), dtype=np.uint32)
-    sizes_i64 = sizes.astype(np.int64)
-    if bool(np.all(sizes_i64 == _TRIANGLE_SIZE)):
-        return np.arange(int(sizes_i64.sum()), dtype=np.uint32).reshape(-1, _TRIANGLE_SIZE)
-    counts = sizes_i64 - 2
-    starts = np.cumsum(sizes_i64) - sizes_i64
-    first = np.repeat(starts, counts)
-    step = np.arange(len(first), dtype=np.int64) - np.repeat(np.cumsum(counts) - counts, counts)
-    return np.stack([first, first + step + 1, first + step + 2], axis=1).astype(np.uint32)
-
-
-def _cross_2d(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> float:
-    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-
-
-def _point_in_tri_2d(
-    p: tuple[float, float],
-    a: tuple[float, float],
-    b: tuple[float, float],
-    c: tuple[float, float],
-    orient: float,
-) -> bool:
-    return (
-        orient * _cross_2d(a, b, p) >= -_EAR_CLIP_EPS
-        and orient * _cross_2d(b, c, p) >= -_EAR_CLIP_EPS
-        and orient * _cross_2d(c, a, p) >= -_EAR_CLIP_EPS
-    )
-
-
-def _points_coincident_2d(p: tuple[float, float], q: tuple[float, float]) -> bool:
-    return abs(p[0] - q[0]) <= _EAR_CLIP_EPS and abs(p[1] - q[1]) <= _EAR_CLIP_EPS
-
-
-def _is_valid_ear(
-    poly: list[int],
-    idx: int,
-    pts: list[tuple[float, float]],
-    orient: float,
-) -> bool:
-    n_rem = len(poly)
-    prev_i, curr_i, next_i = poly[(idx - 1) % n_rem], poly[idx], poly[(idx + 1) % n_rem]
-    a, b, c = pts[prev_i], pts[curr_i], pts[next_i]
-    if orient * _cross_2d(a, b, c) <= _EAR_CLIP_EPS:
-        return False
-    for other in poly:
-        if other in (prev_i, curr_i, next_i):
-            continue
-        p = pts[other]
-        if _points_coincident_2d(p, a) or _points_coincident_2d(p, b) or _points_coincident_2d(p, c):
-            continue
-        if _point_in_tri_2d(p, a, b, c, orient):
-            return False
-    return True
-
-
-def _ear_clip_polygon_uv(uvs: NDArray[np.float32], start: int, size: int) -> list[tuple[int, int, int]]:
-    pts = [(float(uvs[start + k, 0]), float(uvs[start + k, 1])) for k in range(size)]
-    area2 = sum(pts[k][0] * pts[(k + 1) % size][1] - pts[(k + 1) % size][0] * pts[k][1] for k in range(size))
-    orient = 1.0 if area2 >= 0.0 else -1.0
-    if all(orient * _cross_2d(pts[k], pts[(k + 1) % size], pts[(k + 2) % size]) >= -_EAR_CLIP_EPS for k in range(size)):
-        return [(start, start + k, start + k + 1) for k in range(1, size - 1)]
-
-    poly = list(range(size))
-    tris: list[tuple[int, int, int]] = []
-    while len(poly) > _TRIANGLE_SIZE:
-        n_rem = len(poly)
-        clip_idx = next((i for i in range(n_rem) if _is_valid_ear(poly, i, pts, orient)), None)
-        if clip_idx is None:
-            clip_idx = max(
-                range(n_rem),
-                key=lambda i: orient * _cross_2d(pts[poly[(i - 1) % n_rem]], pts[poly[i]], pts[poly[(i + 1) % n_rem]]),
-            )
-        tris.append(
-            (
-                start + poly[(clip_idx - 1) % n_rem],
-                start + poly[clip_idx],
-                start + poly[(clip_idx + 1) % n_rem],
-            )
-        )
-        poly.pop(clip_idx)
-    if len(poly) == _TRIANGLE_SIZE:
-        tris.append((start + poly[0], start + poly[1], start + poly[2]))
-    return tris
-
-
-def _quads_all_convex_uv(uvs: NDArray[np.float32], quad_starts: NDArray[np.int64]) -> bool:
-    q0 = uvs[quad_starts].astype(np.float64)
-    q1 = uvs[quad_starts + 1].astype(np.float64)
-    q2 = uvs[quad_starts + 2].astype(np.float64)
-    q3 = uvs[quad_starts + 3].astype(np.float64)
-    c0 = (q1[:, 0] - q0[:, 0]) * (q2[:, 1] - q0[:, 1]) - (q1[:, 1] - q0[:, 1]) * (q2[:, 0] - q0[:, 0])
-    c1 = (q2[:, 0] - q1[:, 0]) * (q3[:, 1] - q1[:, 1]) - (q2[:, 1] - q1[:, 1]) * (q3[:, 0] - q1[:, 0])
-    c2 = (q3[:, 0] - q2[:, 0]) * (q0[:, 1] - q2[:, 1]) - (q3[:, 1] - q2[:, 1]) * (q0[:, 0] - q2[:, 0])
-    c3 = (q0[:, 0] - q3[:, 0]) * (q1[:, 1] - q3[:, 1]) - (q0[:, 1] - q3[:, 1]) * (q1[:, 0] - q3[:, 0])
-    all_pos = (c0 >= -_EAR_CLIP_EPS) & (c1 >= -_EAR_CLIP_EPS) & (c2 >= -_EAR_CLIP_EPS) & (c3 >= -_EAR_CLIP_EPS)
-    all_neg = (c0 <= _EAR_CLIP_EPS) & (c1 <= _EAR_CLIP_EPS) & (c2 <= _EAR_CLIP_EPS) & (c3 <= _EAR_CLIP_EPS)
-    return bool(np.all(all_pos | all_neg))
-
-
-def _uv_corner_triangles(
-    uvs: NDArray[np.float32],
-    sizes: NDArray[Any],
-    face_mask: NDArray[np.bool_] | None,
-) -> NDArray[np.uint32]:
-    if len(sizes) == 0:
-        return np.empty((0, _TRIANGLE_SIZE), dtype=np.uint32)
-    sizes_i64 = sizes.astype(np.int64)
-    starts = np.cumsum(sizes_i64) - sizes_i64
-    face_indices = np.arange(len(sizes_i64)) if face_mask is None else np.flatnonzero(face_mask)
-    if len(face_indices) == 0:
-        return np.empty((0, _TRIANGLE_SIZE), dtype=np.uint32)
-    sel_sizes = sizes_i64[face_indices]
-    sel_starts = starts[face_indices]
-    if bool(np.all(sel_sizes == _TRIANGLE_SIZE)):
-        return np.stack([sel_starts, sel_starts + 1, sel_starts + 2], axis=1).astype(np.uint32)
-    if bool(np.all(sel_sizes == _QUAD_SIZE)) and _quads_all_convex_uv(uvs, sel_starts):
-        t0 = np.stack([sel_starts, sel_starts + 1, sel_starts + 2], axis=1)
-        t1 = np.stack([sel_starts, sel_starts + 2, sel_starts + 3], axis=1)
-        return np.stack([t0, t1], axis=1).reshape(-1, _TRIANGLE_SIZE).astype(np.uint32)
-
-    tris: list[tuple[int, int, int]] = []
-    for start_raw, size_raw in zip(sel_starts.tolist(), sel_sizes.tolist(), strict=True):
-        if size_raw == _TRIANGLE_SIZE:
-            tris.append((start_raw, start_raw + 1, start_raw + 2))
-        elif size_raw > _TRIANGLE_SIZE:
-            tris.extend(_ear_clip_polygon_uv(uvs, start_raw, size_raw))
-    if not tris:
-        return np.empty((0, _TRIANGLE_SIZE), dtype=np.uint32)
-    return np.asarray(tris, dtype=np.uint32)
 
 
 def _replace_uv(
@@ -734,8 +599,8 @@ class _Drawing:
                 native.uv_bake_attribute(uvs, values, tris, *size, bleed_radius=bleed, background=nothing)
             ).reshape(-1, values.shape[1])
 
-        every = _uv_corner_triangles(uvs, geometry.face["size"], None)
-        own = every if mask is None else _uv_corner_triangles(uvs, geometry.face["size"], mask)
+        every = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
+        own = every if mask is None else uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], mask)
         if len(own) == 0:
             message = "the region has no faces to paint"
             raise ValueError(message)
@@ -923,44 +788,69 @@ def uv_mask(
     _check_positive_size(width, height)
     uvs = _uv_array(geometry, uv)
     face_mask = _region_face_mask(geometry, region)
-    tris = _uv_corner_triangles(uvs, geometry.face["size"], face_mask)
+    tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], face_mask)
     mask = native.uv_mask(uvs, tris, width, height)
     return Image(mask, "linear")
 
 
 @register(id="uv_bleed")
-def uv_bleed(image: Image, mask: Image, *, radius: int = 16) -> Image:
-    """Dilate masked UV-island pixels outward up to `radius` pixels via exact Voronoi nearest-pixel copy.
+def uv_bleed(
+    image: Image,
+    geometry: Geometry,
+    *,
+    pixels: int = 8,
+    stitch_seams: bool = True,
+    uv_set: str = "uv",
+) -> tuple[Image, dict[str, Any]]:
+    """Dilate UV island boundaries into empty gutters and optionally sample across 3D welded seams.
 
-    Preserves `image.colorspace`, dtype (`uint8`, `uint16` or `float32`) and channel count with zero color mixing.
+    Rasterizes the island mask from `geometry.corner[uv_set]`, dilates island pixels outward by `pixels`
+    via exact Voronoi copy, and when `stitch_seams=True` samples across corresponding 3D welded seam edges
+    into opposing island gutters to prevent seam lines under mipmapping. Preserves `image.colorspace`,
+    dtype (`uint8`, `uint16` or `float32`) and channel count.
 
     >>> import numpy as np
-    >>> from kata.core.value import Image
-    >>> px = np.zeros((3, 3, 3), dtype=np.uint8)
-    >>> px[1, 1] = [255, 10, 20]
-    >>> mask = np.zeros((3, 3), dtype=np.uint8)
-    >>> mask[1, 1] = 255
-    >>> out = uv_bleed(Image(px, "srgb"), Image(mask, "linear"), radius=2)
-    >>> out.pixels[0, 0].tolist(), out.pixels.dtype.name, out.colorspace
-    ([255, 10, 20], 'uint8', 'srgb')
+    >>> from kata.core.value import Geometry, Image
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4).replace(
+    ...     corner={"uv": [[0.25, 0.75], [0.75, 0.75], [0.75, 0.25], [0.25, 0.25]]}
+    ... )
+    >>> px = np.zeros((4, 4, 3), dtype=np.uint8)
+    >>> px[1:3, 1:3] = [255, 10, 20]
+    >>> out, report = uv_bleed(Image(px, "srgb"), g, pixels=2)
+    >>> out.pixels[0, 0].tolist(), out.pixels.dtype.name, report["dilated_pixels"] > 0
+    ([255, 10, 20], 'uint8', True)
     """
     _check_colorspace(image.colorspace)
-    if isinstance(radius, bool) or radius < 0:
-        message = f"radius must be a nonnegative integer, got {radius!r}"
+    if not _is_strict_int(pixels) or pixels < 0:
+        message = f"pixels must be a nonnegative integer, got {pixels!r}"
         raise ValueError(message)
-    pixels = image.pixels
-    if pixels.ndim not in (_NDIM_2D, _NDIM_3D):
-        message = f"image needs shape (H, W) or (H, W, C); got {pixels.shape}"
+    _check_uv_set_name(uv_set)
+    arr = image.pixels
+    if arr.ndim not in (_NDIM_2D, _NDIM_3D):
+        message = f"image needs shape (H, W) or (H, W, C); got {arr.shape}"
         raise ValueError(message)
-    if pixels.dtype not in _BLEED_DTYPES:
-        message = f"image has unsupported dtype {pixels.dtype}; expected uint8, uint16 or float32"
+    if arr.dtype not in _BLEED_DTYPES:
+        message = f"image has unsupported dtype {arr.dtype}; expected uint8, uint16 or float32"
         raise ValueError(message)
-    if np.issubdtype(pixels.dtype, np.floating) and not bool(np.all(np.isfinite(pixels))):
+    if np.issubdtype(arr.dtype, np.floating) and not bool(np.all(np.isfinite(arr))):
         message = "image contains non-finite values"
         raise ValueError(message)
-    mask_2d = _mask_2d(mask, (pixels.shape[0], pixels.shape[1]))
-    bled = native.uv_bleed(pixels.astype(np.float32), mask_2d, radius=radius)
-    return Image(_restore_bleed_dtype(bled, pixels.dtype), image.colorspace)
+
+    height, width = int(arr.shape[0]), int(arr.shape[1])
+    _check_positive_size(width, height)
+    uvs = _uv_array(geometry, uv_set)
+    tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
+    bled, report = uv_kernels.uv_bleed_seams(
+        arr.astype(np.float32),
+        tris,
+        geometry.face["size"],
+        geometry.corner["point"],
+        uvs,
+        radius=int(pixels),
+        stitch_seams=bool(stitch_seams),
+    )
+    report["uv_set"] = uv_set
+    return Image(_restore_bleed_dtype(bled, arr.dtype), image.colorspace), report
 
 
 @query(id="uv_template")
@@ -989,7 +879,7 @@ def uv_template(  # noqa: PLR0913
     uvs = _uv_array(geometry, uv)
     face_mask = _region_face_mask(geometry, region)
     sizes = geometry.face["size"]
-    tris = _uv_corner_triangles(uvs, sizes, face_mask)
+    tris = uv_kernels.uv_corner_triangles(uvs, sizes, face_mask)
     edges = _polygon_corner_edges(sizes, face_mask)
     line_u8 = _rgba_u8(line_color, "line_color")
     fill_u8 = _rgba_u8(fill_color, "fill_color")
@@ -1273,14 +1163,13 @@ _PROJECT_MODES = frozenset({"frontal_ortho", "cylindrical", "surface_root"})
 _MAX_UNWRAP_MARGIN = 0.25
 _MIN_PACK_GRID = 64
 _MAX_PACK_GRID = 2048
-_REGION_PREFIX = "region/"
 
 
 def _geometry_regions(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
     return {
-        col.removeprefix(_REGION_PREFIX): np.asarray(arr, dtype=bool)
+        col.removeprefix(selection.REGION_PREFIX): np.asarray(arr, dtype=bool)
         for col, arr in sorted(geometry.face.items())
-        if col.startswith(_REGION_PREFIX)
+        if col.startswith(selection.REGION_PREFIX)
     }
 
 
@@ -1317,7 +1206,7 @@ def _normalize_region_weights(
         return None
     normalized: dict[str, float] = {}
     for raw_name, raw_weight in region_weights.items():
-        name = str(raw_name).removeprefix(_REGION_PREFIX)
+        name = str(raw_name).removeprefix(selection.REGION_PREFIX)
         if name not in regions:
             message = f"unknown region {raw_name!r} in region_weights; available: {sorted(regions)}"
             raise ValueError(message)
@@ -1382,6 +1271,52 @@ def _resolve_explicit_seams(geometry: Geometry, seams: str | Sequence[str | Sequ
     return resolved
 
 
+def _parse_uv_bounds(uv_bounds: Sequence[float] | None) -> tuple[float, float, float, float] | None:
+    if uv_bounds is None:
+        return None
+    if isinstance(uv_bounds, str | bytes | bytearray) or len(uv_bounds) != _RGBA_CHANNELS:
+        message = f"uv_bounds must be a 4-element [u0, v0, u1, v1] sequence, got {uv_bounds!r}"
+        raise ValueError(message)
+    u0, v0, u1, v1 = (float(x) for x in uv_bounds)
+    if not all(math.isfinite(x) for x in (u0, v0, u1, v1)):
+        message = f"uv_bounds values must be finite, got {uv_bounds!r}"
+        raise ValueError(message)
+    if not (u0 < u1 and v0 < v1):
+        message = f"uv_bounds must satisfy u0 < u1 and v0 < v1, got {uv_bounds!r}"
+        raise ValueError(message)
+    return (u0, v0, u1, v1)
+
+
+def _resolve_fill_holes(
+    geometry: Geometry,
+    *,
+    fill_holes: bool | str | Sequence[str],
+) -> tuple[bool, set[tuple[int, int]] | None]:
+    if isinstance(fill_holes, bool | np.bool_):
+        return bool(fill_holes), None
+    if isinstance(fill_holes, str | Sequence):
+        if not fill_holes:
+            return False, None
+        return True, _resolve_explicit_seams(geometry, fill_holes)
+    message = f"fill_holes must be bool or sequence of edge region names, got {type(fill_holes).__name__}"
+    raise TypeError(message)
+
+
+def _resolve_straighten_seams(
+    geometry: Geometry,
+    *,
+    straighten_seams: bool | str | Sequence[str | Sequence[int]],
+) -> tuple[bool, set[tuple[int, int]] | None]:
+    if isinstance(straighten_seams, bool | np.bool_):
+        return bool(straighten_seams), None
+    if isinstance(straighten_seams, str | Sequence):
+        if not straighten_seams:
+            return False, None
+        return False, _resolve_explicit_seams(geometry, straighten_seams)
+    message = f"straighten_seams must be bool or edge names/pairs, got {type(straighten_seams).__name__}"
+    raise TypeError(message)
+
+
 @register(id="uv_unwrap")
 def uv_unwrap(  # noqa: PLR0913
     geometry: Geometry,
@@ -1389,28 +1324,32 @@ def uv_unwrap(  # noqa: PLR0913
     method: Literal["slim", "bff", "lscm"] = "slim",
     seams: str | Sequence[str | Sequence[int]] | None = None,
     margin: float = 0.004,
-    rotation: Literal["none", "cardinal", "free"] = "cardinal",
+    rotation: Literal["none", "cardinal", "free"] | None = None,
     align: Literal["upright_y", "min_bbox", "keep"] = "min_bbox",
     equalize_scale: bool = True,
     iterations: int = 20,
     grid_size: int = 512,
     uv_set: str = "uv",
+    fill_holes: bool | str | Sequence[str] = False,
+    straighten_seams: bool | str | Sequence[str | Sequence[int]] = False,
+    align_axis: Sequence[float] | str | None = None,
+    symmetric: bool = False,
+    uv_bounds: Sequence[float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Unwrap (unfold) polygon islands into flip-free, non-overlapping `[0, 1]^2` corner UVs.
 
     Cuts along existing `edge["seam"]` flags merged with any optional explicit `seams` (names of lines, or pairs of
     stable point IDs), parameterizes each topological-disk island via SLIM (Symmetric Dirichlet with analytic flip-free
-    line search), BFF, or LSCM with automatic Tutte convex-disk fallback, orients islands via `align` (when
-    `rotation="none"` with default `align="min_bbox"`, orients each island so 3D `+Y` maps to UV `-V` under
-    Kata's top-left V-down convention instead of rotating sideways), equalizes texel density across islands when
-    `equalize_scale=True`, and packs exact concave island footprints into `[0, 1]^2` on a `grid_size` bitmap grid.
+    line search), BFF, or LSCM with automatic Tutte convex-disk fallback, orients islands via `align` or arbitrary
+    3D `align_axis` (`"+y"`, `"+z"`, `"principal"`, or a 3D vector mapped to `-V`), equalizes texel density across
+    islands when `equalize_scale=True`, and packs exact concave island footprints into `[0, 1]^2` or `uv_bounds`
+    `[u0, v0, u1, v1]` on a `grid_size` bitmap grid. Optional `fill_holes` temporarily caps interior holes during
+    unwrap and strips the cap faces afterward; `straighten_seams` pins selected seam or midline polylines straight
+    with flip-free Symmetric Dirichlet relaxation (compatible with interior extraordinary poles); `symmetric=True`
+    enforces bilateral mirror symmetry about `u = 0.5` (`.L` on `u > 0.5`, `.R` mirrored on `u < 0.5`).
     Preserves polygons (quads and ngons) and all upstream columns bit-for-bit, modifying only `corner[uv_set]`
     (dropping stale `corner["tangent"]` when replacing primary `uv`, and updating `edge["seam"]` when explicit
     `seams` are supplied).
-
-    Between its seams each island has to be a disk, with one border all round. A closed shape needs a line that opens
-    it, a tube one from end to end, and an island with a hole, such as a face around an eye, one from the hole to its
-    border: name such lines with `mesh.tag_region` and give the names as `seams`, or fill the hole for the unwrap.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
@@ -1421,7 +1360,7 @@ def uv_unwrap(  # noqa: PLR0913
     if method not in _UNWRAP_METHODS:
         message = f"unknown unwrap method {method!r}; expected one of {sorted(_UNWRAP_METHODS)}"
         raise ValueError(message)
-    if rotation not in _PACK_ROTATIONS:
+    if rotation is not None and rotation not in _PACK_ROTATIONS:
         message = f"unknown pack rotation {rotation!r}; expected one of {sorted(_PACK_ROTATIONS)}"
         raise ValueError(message)
     if align not in _PACK_ALIGNS:
@@ -1434,29 +1373,176 @@ def uv_unwrap(  # noqa: PLR0913
     grid_i = _check_grid_size(grid_size)
     _check_uv_set_name(uv_set)
 
+    fill_flag, allowed_hole_edges = _resolve_fill_holes(geometry, fill_holes=fill_holes)
+    straighten_all, straighten_edges = _resolve_straighten_seams(geometry, straighten_seams=straighten_seams)
+    parsed_bounds = _parse_uv_bounds(uv_bounds)
+    if align_axis is not None:
+        uv_kernels.resolve_align_axis(np.asarray(geometry.point["position"], dtype=np.float64), align_axis)
+
     seam_pairs = _existing_seam_pairs(geometry)
     edge_updates: dict[str, Any] = {}
     if seams is not None:
         seam_pairs |= _resolve_explicit_seams(geometry, seams)
         edge_updates = _write_seam_edges(geometry, seam_pairs)
 
-    seam_array = np.asarray(sorted(seam_pairs), dtype=np.uint32) if seam_pairs else None
-    uvs, report = native.uv_unwrap(
-        geometry.point["position"],
-        geometry.face["size"],
-        geometry.corner["point"],
-        seam_edges=seam_array,
+    use_advanced = (
+        fill_flag
+        or straighten_all
+        or straighten_edges is not None
+        or align_axis is not None
+        or bool(symmetric)
+        or parsed_bounds is not None
+    )
+    if not use_advanced:
+        eff_rotation = "cardinal" if rotation is None else rotation
+        seam_array = np.asarray(sorted(seam_pairs), dtype=np.uint32) if seam_pairs else None
+        uvs, report = native.uv_unwrap(
+            geometry.point["position"],
+            geometry.face["size"],
+            geometry.corner["point"],
+            seam_edges=seam_array,
+            method=method,
+            margin=margin_f,
+            rotation=eff_rotation,
+            align=align,
+            equalize_scale=bool(equalize_scale),
+            iterations=int(iterations),
+            grid_size=grid_i,
+        )
+        report["uv_set"] = uv_set
+        out = _replace_uv(geometry, {uv_set: uvs}, edge_updates or None)
+        return out, report
+
+    eff_rotation = "none" if rotation is None else rotation
+    point_ids = (
+        np.asarray(geometry.point["id"], dtype=np.uint64)
+        if "id" in geometry.point
+        else np.arange(len(geometry.point["position"]), dtype=np.uint64)
+    )
+    options = uv_kernels.UnwrapOptions(
         method=method,
         margin=margin_f,
-        rotation=rotation,
+        rotation=eff_rotation,
         align=align,
         equalize_scale=bool(equalize_scale),
         iterations=int(iterations),
         grid_size=grid_i,
+        fill_holes=fill_flag,
+        allowed_hole_edges=allowed_hole_edges,
+        straighten_edges=straighten_edges,
+        straighten_all=straighten_all,
+        align_axis=align_axis,
+        symmetric=bool(symmetric),
+        uv_bounds=parsed_bounds,
+    )
+    uvs, report = uv_kernels.unwrap_advanced(
+        geometry.point["position"],
+        point_ids,
+        geometry.face["size"],
+        geometry.corner["point"],
+        seam_edges=seam_pairs,
+        options=options,
     )
     report["uv_set"] = uv_set
     out = _replace_uv(geometry, {uv_set: uvs}, edge_updates or None)
     return out, report
+
+
+@register(id="uv_pack_atlas")
+def uv_pack_atlas(  # noqa: PLR0913
+    parts: Mapping[str, Geometry] | None = None,
+    *,
+    docks: Mapping[str, Sequence[float]] | None = None,
+    weights: Mapping[str, float] | None = None,
+    margin: float = 0.008,
+    pinned: Sequence[str] = (),
+    symmetric: bool = False,
+    udim: Mapping[str, int] | None = None,
+    uv_set: str = "uv",
+    grid_size: int = 512,
+    **more_parts: Geometry,
+) -> tuple[dict[str, Geometry], dict[str, Any]]:
+    """Pack multiple parts or named face regions into a shared collision-free `[0, 1]^2` or UDIM atlas.
+
+    Each tile uses a common texel-density scale multiplied by per-part or per-region `weights`.
+    Dock boxes `[u0, v0, u1, v1]` are tile-local. Split continuous UV islands before assigning them to
+    different docks, tiles or density weights. Pinned islands keep their corner coordinates unless
+    `udim` assigns a different tile, in which case only the integer offset changes. Overlaps within
+    or between islands, insufficient clearance and zero-area UV islands raise `ValueError`.
+
+    With `symmetric=True`, movable `.L`/`.R` or `_L`/`_R` pairs share a vertical origin and mirrored inner
+    edges across tile-local U = 0.5, even when their dimensions differ. Both must be in the same tile.
+    Unpaired parts without side suffixes are centered unless pinned or docked.
+    Returns `(updated_parts, report)` with
+    `utilization`, `min_gap`, `texel_density_by_part`, `overlaps`, `udim_tiles`, `islands`, and
+    `flipped_triangles`.
+
+    >>> from kata.core.value import Geometry
+    >>> q = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4).replace(
+    ...     corner={"uv": [[0, 1], [1, 1], [1, 0], [0, 0]]}
+    ... )
+    >>> packed, report = uv_pack_atlas({"a": q, "b": q}, margin=0.01)
+    >>> report["overlaps"], report["min_gap"] >= 0.01, sorted(packed)
+    (0, True, ['a', 'b'])
+    """
+    _check_uv_set_name(uv_set)
+    margin_f = _check_margin(margin)
+    grid_i = _check_grid_size(grid_size)
+
+    if parts is not None and not isinstance(parts, Mapping):
+        message = f"parts must be a mapping of name to Geometry, got {type(parts).__name__}"
+        raise TypeError(message)
+    combined = {str(name): geom for name, geom in (parts or {}).items()}
+    if duplicate := combined.keys() & more_parts.keys():
+        message = f"duplicate part name {min(duplicate)!r} in parts and keyword arguments"
+        raise ValueError(message)
+    combined.update(more_parts)
+    if not combined:
+        message = "uv_pack_atlas requires at least one part"
+        raise ValueError(message)
+
+    part_meshes: dict[
+        str,
+        tuple[
+            NDArray[np.float64],
+            NDArray[np.int64],
+            NDArray[np.intp],
+            NDArray[np.float64],
+            dict[str, NDArray[np.bool_]],
+        ],
+    ] = {}
+    for name, geom in combined.items():
+        if not isinstance(geom, Geometry):
+            message = f"parts[{name!r}] must be a Geometry, got {type(geom).__name__}"
+            raise TypeError(message)
+        uvs = _uv_array(geom, uv_set)
+        part_meshes[name] = (
+            np.asarray(geom.point["position"], dtype=np.float64),
+            np.asarray(geom.face["size"], dtype=np.int64),
+            np.asarray(geom.corner["point"], dtype=np.intp),
+            uvs.astype(np.float64),
+            _geometry_regions(geom),
+        )
+
+    prefix = selection.REGION_PREFIX
+    norm_docks = None if docks is None else {str(k).removeprefix(prefix): v for k, v in docks.items()}
+    norm_weights = None if weights is None else {str(k).removeprefix(prefix): v for k, v in weights.items()}
+    norm_pinned = [str(name).removeprefix(prefix) for name in pinned]
+    norm_udim = None if udim is None else {str(k).removeprefix(prefix): v for k, v in udim.items()}
+
+    out_uvs, report = uv_kernels.pack_atlas_parts(
+        part_meshes,
+        docks=norm_docks,
+        weights=norm_weights,
+        margin=margin_f,
+        pinned=norm_pinned,
+        symmetric=bool(symmetric),
+        udim=norm_udim,
+        grid_size=grid_i,
+    )
+    report["uv_set"] = uv_set
+    updated = {name: _replace_uv(geom, {uv_set: out_uvs[name]}) for name, geom in combined.items()}
+    return updated, report
 
 
 @register(id="uv_pack")
@@ -1686,7 +1772,7 @@ def _project_surface_root(geometry: Geometry, source_surface: Geometry | None) -
             "mean_root_distance_m": 0.0,
         }
 
-    tri_corners = _corner_triangles(source_surface.face["size"])
+    tri_corners = uv_kernels.fan_triangles(source_surface.face["size"])
     root_pos = positions[np.asarray(roots, dtype=np.intp)]
     hits = native.closest_points(
         packing.from_geometry(source_surface),
@@ -1809,7 +1895,7 @@ def uv_inspect(
 
     Returns `islands`, `utilization`, `overlap_fraction`, `mean_stack_depth`, `flipped_triangles`, `stretch_l2`,
     `stretch_linf`, `hv_aligned_fraction`, `upright_fraction`, `texel_density_by_region`, `out_of_unit_fraction`,
-    and `min_border_px`.
+    `min_border_px`, `min_island_gap`, `min_island_gap_px`, and `seam_exposure`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -1825,15 +1911,34 @@ def uv_inspect(
     uvs = _uv_array(geometry, uv_set)
     face_mask = _region_face_mask(geometry, region)
     regions = _geometry_regions(geometry)
-    return native.uv_inspect(
+    res_i = int(resolution)
+    report = uv_kernels.inspect_polygons(
         geometry.point["position"],
         geometry.face["size"],
         geometry.corner["point"],
         uvs,
-        regions=regions or None,
+        regions=regions,
         face_mask=face_mask,
-        resolution=int(resolution),
+        resolution=res_i,
     )
+    gap = uv_kernels.compute_min_island_gap(
+        geometry.point["position"],
+        geometry.face["size"],
+        geometry.corner["point"],
+        uvs,
+        face_mask=face_mask,
+    )
+    report["min_island_gap"] = gap
+    report["min_island_gap_px"] = None if gap is None else float(gap * res_i)
+    report["seam_exposure"] = uv_kernels.compute_seam_exposure(
+        geometry.point["position"],
+        geometry.face["size"],
+        geometry.corner["point"],
+        uvs,
+        seam_edges=_existing_seam_pairs(geometry),
+        face_mask=face_mask,
+    )
+    return report
 
 
 _BAKE_LEVELS = ("auto", "point", "corner", "face")
@@ -1980,7 +2085,7 @@ def bake_attribute(  # noqa: PLR0913
         values = ((values.astype(np.float64) - lo) / (hi - lo)).astype(np.float32)
 
     face_mask = _region_face_mask(geometry, region)
-    tris = _uv_corner_triangles(uvs, geometry.face["size"], face_mask)
+    tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], face_mask)
 
     baked = native.uv_bake_attribute(
         uvs,

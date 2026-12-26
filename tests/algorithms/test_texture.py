@@ -272,22 +272,23 @@ def test_uv_mask_full_and_region_on_quad_mesh() -> None:
 
 def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     mesh = _two_quad_mesh()
-    mask = texture.uv_mask(mesh, width=20, height=8)
 
     # Hard 2-color uint8 sRGB texture: left island pure red, right island pure blue, unmasked middle gap black.
     px_u8 = np.zeros((8, 20, 4), dtype=np.uint8)
     px_u8[:, :8] = [255, 0, 0, 255]
     px_u8[:, 12:] = [0, 0, 255, 255]
-    bled_u8 = texture.uv_bleed(Image(px_u8, "srgb"), mask, radius=4)
+    bled_u8, rep_u8 = texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=4)
     assert bled_u8.colorspace == "srgb"
     assert bled_u8.pixels.dtype == np.uint8
     assert bled_u8.pixels.shape == (8, 20, 4)
+    assert rep_u8["dilated_pixels"] == 32
+    assert rep_u8["stitched_pixels"] == 0
     # Columns 8, 9 are strictly closer to left island (col 7); columns 10, 11 to right island (col 12).
     assert bool(np.all(bled_u8.pixels[:, :10] == [255, 0, 0, 255]))
     assert bool(np.all(bled_u8.pixels[:, 10:] == [0, 0, 255, 255]))
 
     # Radius 1 leaves center gap columns 9, 10 untouched.
-    short_u8 = texture.uv_bleed(Image(px_u8, "srgb"), mask, radius=1)
+    short_u8, _ = texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=1)
     assert short_u8.pixels[4, 8].tolist() == [255, 0, 0, 255]
     assert short_u8.pixels[4, 9].tolist() == [0, 0, 0, 0]
     assert short_u8.pixels[4, 10].tolist() == [0, 0, 0, 0]
@@ -297,7 +298,7 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     px_f32 = np.zeros((8, 20, 3), dtype=np.float32)
     px_f32[:, :8] = [1.0, 0.25, 0.0]
     px_f32[:, 12:] = [0.0, 0.5, 1.0]
-    bled_f32 = texture.uv_bleed(Image(px_f32, "linear"), mask, radius=4)
+    bled_f32, _ = texture.uv_bleed(Image(px_f32, "linear"), mesh, pixels=4)
     assert bled_f32.colorspace == "linear"
     assert bled_f32.pixels.dtype == np.float32
     assert bled_f32.pixels.shape == (8, 20, 3)
@@ -309,15 +310,15 @@ def test_uv_bleed_hard_two_color_seam_uint8_and_float32() -> None:
     )
 
     with pytest.raises(ValueError, match="nonnegative"):
-        texture.uv_bleed(Image(px_u8, "srgb"), mask, radius=-1)
+        texture.uv_bleed(Image(px_u8, "srgb"), mesh, pixels=-1)
     with pytest.raises(ValueError, match="unsupported dtype"):
-        texture.uv_bleed(Image(px_f32.astype(np.float64), "linear"), mask, radius=2)
+        texture.uv_bleed(Image(px_f32.astype(np.float64), "linear"), mesh, pixels=2)
 
     for bad_val in (np.nan, np.inf, -np.inf):
         bad_px = px_f32.copy()
         bad_px[0, 0, 0] = bad_val
         with pytest.raises(ValueError, match="non-finite"):
-            texture.uv_bleed(Image(bad_px, "linear"), mask, radius=2)
+            texture.uv_bleed(Image(bad_px, "linear"), mesh, pixels=2)
 
 
 def test_uv_template_query_wireframe_and_fill() -> None:
@@ -355,9 +356,8 @@ def test_character_procedural_svg_bleed_texture_renders_cleanly(tmp_path: Path) 
         kata.Character(lib)
         .apply(source.load, "panel", id="load_panel", value=panel)
         .apply(shading.assign_material, "panel", id="assign_mat", material="material/panel")
-        .apply(texture.uv_mask, "image/mask", id="make_mask", geometry="panel", width=32, height=32)
         .apply(texture.image_from_svg, "image/svg", id="draw_svg", svg=svg, width=32, height=32)
-        .apply(texture.uv_bleed, "image/albedo", id="bleed_albedo", image="image/svg", mask="image/mask", radius=4)
+        .apply(texture.uv_bleed, "image/albedo", id="bleed_albedo", image="image/svg", geometry="panel", pixels=4)
         .apply(
             shading.material_set,
             "material/panel",
