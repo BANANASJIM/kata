@@ -105,11 +105,17 @@ def subd_fit(cage: Mesh, target: Mesh | None, settings: Mapping[str, Any] | None
     return _mesh(part), report
 
 
-def subd_measure(
-    cage: Mesh, start: Mesh | None, target: Mesh | None, level: int, settings: Mapping[str, Any] | None
+def subd_measure(  # noqa: PLR0913
+    cage: Mesh,
+    start: Mesh | None,
+    target: Mesh | None,
+    level: int,
+    settings: Mapping[str, Any] | None,
+    *,
+    at: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     first, second = (None if mesh is None else _part(mesh) for mesh in (start, target))
-    return _kata.kernel_subd_measure(_part(cage), first, second, level, settings)
+    return _kata.kernel_subd_measure(_part(cage), first, second, level, settings, at)
 
 
 def subd_curves(

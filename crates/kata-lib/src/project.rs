@@ -3,6 +3,7 @@ pub const TRIANGLE_WGSL: &str = include_str!("project/triangle.wgsl");
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
+use glam::DVec3;
 use kata_model::{Anchor, Column, Mesh, element_id};
 use parry3d::math::Vector;
 use parry3d::query::{PointQueryWithLocation, Ray, RayCast};
@@ -26,6 +27,63 @@ pub struct Projection {
     /// The point is on the back side of the closest face, by its winding; the side test an open surface has.
     #[serde(skip)]
     pub behind: bool,
+}
+
+/// A double-precision foot and its triangle weights for local surface measurements.
+pub(crate) struct PreciseProjector {
+    mesh: parry3d_f64::shape::TriMesh,
+    max_distance: f64,
+}
+
+impl PreciseProjector {
+    pub(crate) fn new(points: &[DVec3], triangles: Vec<[u32; 3]>) -> Result<Self, String> {
+        // Once squared distances round away an entire sample edge, the closest triangle is ambiguous.
+        let edge = triangles
+            .iter()
+            .flat_map(|t| {
+                let [a, b, c] = t.map(|i| points[i as usize]);
+                [a.distance(b), b.distance(c), c.distance(a)]
+            })
+            .filter(|&length| length > 0.)
+            .reduce(f64::min)
+            .ok_or("cannot project onto a collapsed surface")?;
+        let mesh = parry3d_f64::shape::TriMesh::new(points.to_vec(), triangles).map_err(|e| e.to_string())?;
+        Ok(Self {
+            mesh,
+            max_distance: edge / f64::EPSILON.sqrt(),
+        })
+    }
+
+    pub(crate) fn closest(&self, q: DVec3) -> Result<(DVec3, u32, [f64; 3]), String> {
+        use parry3d_f64::query::PointQueryWithLocation as _;
+        let (hit, (triangle, location)) = self
+            .mesh
+            .project_local_point_and_get_location_with_max_dist(q, false, self.max_distance)
+            .ok_or("query position is too far from the surface for a reliable projection")?;
+        // A large common normal distance can round distinct triangle distances to a tie.
+        // Compare squared distances relative to the first foot without forming the common squared offset.
+        let relative = |p: DVec3| {
+            let delta = p - hit.point;
+            delta.dot(delta - 2. * (q - hit.point))
+        };
+        let closer = self.mesh.bvh().find_best(
+            0.,
+            |node, _| relative(q.clamp(node.mins(), node.maxs())),
+            |id, _| {
+                let (foot, place) = self.mesh.triangle(id).project_local_point_and_get_location(q, false);
+                Some((relative(foot.point), (foot.point, place)))
+            },
+        );
+        let (point, triangle, location) = closer
+            .map_or((hit.point, triangle, location), |(id, (_, (point, place)))| {
+                (point, id, place)
+            });
+        Ok((
+            point,
+            triangle,
+            location.barycentric_coordinates().expect("non-solid query"),
+        ))
+    }
 }
 
 pub struct Projector {

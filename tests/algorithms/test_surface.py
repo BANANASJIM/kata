@@ -1260,7 +1260,7 @@ def test_subd_fit_follows_curves_alone_and_smoothly() -> None:
         cage, settings={"curves": {"line": {"points": np.stack([x, 0 * x, jitter], 1).tolist()}}}
     )
     assert _tilts(flat).max() < 1.6  # the curve itself zigzags at 35 degrees
-    with pytest.raises(ValueError, match="give a target surface, curves, or both"):
+    with pytest.raises(ValueError, match="give a target surface, curves or limit point goals"):
         surface.subd_fit(cage)
     with pytest.raises(ValueError, match="compare with a target surface"):
         surface.subd_fit(cage, settings={"curves": {"arch": {"curve": arch}}, "feature_regions": ["left"]})

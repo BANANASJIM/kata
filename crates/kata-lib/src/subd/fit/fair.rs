@@ -4,7 +4,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    Cage, HALVINGS, Surface, Term, apply, double, fair_strips, float, folding_controls, hinge::Hinges, slow_neighbors,
+    Cage, Surface, Term, apply, double, fair_strips, float,
+    guard::{HALVINGS, folding_controls, slow_neighbors},
+    hinge::Hinges,
     solve,
 };
 
@@ -259,7 +261,7 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::subd;
+    use crate::subd::{self, fit::preserves_faces};
 
     #[test]
     fn large_grid_with_tight_spot_and_many_clamped_points_makes_real_progress() {
@@ -313,11 +315,11 @@ mod tests {
         let cage = Cage::new(&mesh).expect("cage");
         let x0 = &cage.positions;
         let x1: Vec<DVec3> = cage.first.iter().map(|&i| double(out.positions[i])).collect();
-        assert!(super::super::turned_over(&cage.faces, x0, &x1).next().is_none());
+        assert!(preserves_faces(&cage.faces, x0, &x1));
         let surf = cage.surface(2, vec![], false).expect("surface");
         let b = surf.positions(x0);
         let a = surf.positions(&x1);
-        assert!(super::super::turned_over(&surf.faces, &b, &a).next().is_none());
+        assert!(preserves_faces(&surf.faces, &b, &a));
     }
 
     #[test]
@@ -366,10 +368,10 @@ mod tests {
         let cage = Cage::new(&mesh).expect("cage");
         let x0 = &cage.positions;
         let x1: Vec<DVec3> = cage.first.iter().map(|&i| double(out.positions[i])).collect();
-        assert!(super::super::turned_over(&cage.faces, x0, &x1).next().is_none());
+        assert!(preserves_faces(&cage.faces, x0, &x1));
         let surf = cage.surface(2, vec![], false).expect("surface");
         let b = surf.positions(x0);
         let a = surf.positions(&x1);
-        assert!(super::super::turned_over(&surf.faces, &b, &a).next().is_none());
+        assert!(preserves_faces(&surf.faces, &b, &a));
     }
 }

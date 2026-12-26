@@ -39,6 +39,28 @@ _TILT_DEG = 8.0
 _MOSTLY = 0.5
 
 
+def _has_bool(value: Any) -> bool:
+    if isinstance(value, np.ndarray):
+        return value.dtype.kind == "b" or (value.dtype.hasobject and any(map(_has_bool, value.flat)))
+    if isinstance(value, Mapping):
+        return any(map(_has_bool, value)) or any(map(_has_bool, value.values()))
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes):
+        return any(map(_has_bool, value))
+    return isinstance(value, bool | np.bool_)
+
+
+def _numbers(**fields: Any) -> None:
+    # After coercion a boolean can look like a valid coordinate or a different point's ID.
+    for name, value in fields.items():
+        if _has_bool(value):
+            message = f"{name} needs numbers, got a boolean"
+            raise TypeError(message)
+
+
+def _curve_numbers(curve: Mapping[str, Any]) -> None:
+    _numbers(controls=curve.get("controls"), tangents=curve.get("tangents"))
+
+
 @query(id="curve_fit")
 def curve_fit(
     points: ArrayLike,
@@ -66,6 +88,7 @@ def curve_fit(
     >>> curve_fit([[0, 0, 0], [0.5, 0, 0], [1, 0, 0]], "a")["curve"]["order"]
     ['a.0', 'a.1']
     """
+    _numbers(points=points, tangents=tangents, tolerance_m=tolerance_m)
     return native.curve_fit(points, controls, closed, tangents, tolerance_m)
 
 
@@ -91,6 +114,7 @@ def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geomet
     >>> min(math.hypot(x, y) for x, y, _ in smooth.point["position"]) > 0.98, report["faces"]
     (True, [16, 512])
     """
+    _numbers(angle_deg=angle_deg)
     triangles = packing.triangles(geometry)
     given = geometry.point["position"]
     first = native.joined_borders(given, triangles)
@@ -231,6 +255,7 @@ def curve_trace(  # noqa: PLR0913
     if not isinstance(name, str) or not name:
         message = "name must be a nonempty string; the curve and its controls are called by it"
         raise ValueError(message)
+    _numbers(points=points, reach_m=reach_m, tolerance_m=tolerance_m)
     spec = {
         "points": np.asarray(points, dtype=np.float64).tolist(),
         "name": name,
@@ -530,6 +555,8 @@ def curve_sample(
     >>> out["length_m"], out["samples"][1]["point"]
     (1.0, [0.5, 0.0, 0.0])
     """
+    _numbers(count=count, t=t, s_m=s_m, tolerance_m=tolerance_m)
+    _curve_numbers(curve)
     return native.curve_sample(curve, tolerance_m, count, t, s_m)
 
 
@@ -545,6 +572,7 @@ def surface_basis(
     >>> sum(w for _, w in rows[0])
     1.0
     """
+    _numbers(u=u, v=v, points=points, support=support)
     return native.surface_basis({"u": u, "v": v, "support": support}, points)
 
 
@@ -557,6 +585,11 @@ def surface_relief(features: Mapping[str, Any], points: ArrayLike) -> dict[str, 
     >>> surface_relief({"tip":{"point":[0,0,1,1]}}, [[0,0]])
     {'tip': [1.0]}
     """
+    _numbers(points=points)
+    for feature in features.values():
+        _numbers(point=feature.get("point"), sigma=feature.get("sigma"))
+        if "curve" in feature:
+            _curve_numbers(feature["curve"])
     return native.surface_relief(features, points)
 
 
@@ -593,6 +626,7 @@ def surface_section(
     >>> len(surface_section(g, {"origin":[0.5,0,0], "normal":[1,0,0]}, connected=True)["segments"])
     1
     """
+    _numbers(plane=plane, near=near, radius_m=radius_m)
     query = {"plane": plane, "near": near, "radius_m": radius_m, "connected": connected}
     return _Section(native.surface_section(packing.surface(geometry), query))
 
@@ -628,6 +662,7 @@ def surface_rings(geometry: Geometry, along: ArrayLike) -> dict[str, Any]:
     >>> round(second["center"][2], 2), round(second["length_m"], 1), first["closed"]
     (4.0, 6.2, True)
     """
+    _numbers(along=along)
     return native.surface_rings(packing.surface(geometry), along)
 
 
@@ -639,6 +674,7 @@ def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Geometry:
     >>> cage.face["size"].tolist()
     [4]
     """
+    _numbers(rows=rows)
     return packing.to_geometry(native.subd_cage(rows, closed=closed))
 
 
@@ -661,6 +697,7 @@ def subd_evaluate(
     >>> info["level"], "normal" in view.corner
     (1, True)
     """
+    _numbers(level=level)
     return _subd_evaluate(cage, level=level, derivatives=derivatives)
 
 
@@ -725,6 +762,7 @@ def _start_line(
             inner = "its 'curve'" if "curve" in given else "a curve with 'order' and 'controls'"
             message = f"{label} takes the curve itself: give {inner}, not all of {sorted(given)}"
             raise ValueError(message)
+        _curve_numbers(given)
         return None, {"drawn": given}
     if given is None and f"{selection.REGION_PREFIX}{name}" not in cage.edge:
         return None, {}
@@ -736,6 +774,7 @@ def _start_line(
 
 def _goal_curve(spec: Mapping[str, Any], target: Geometry | None, label: str) -> Mapping[str, Any]:
     if "points" in spec:
+        _numbers(points=spec["points"])
         try:
             return native.curve_through(spec["points"])
         except ValueError as exc:
@@ -748,6 +787,7 @@ def _goal_curve(spec: Mapping[str, Any], target: Geometry | None, label: str) ->
             if "curve" in curve:
                 message += "; from curve_trace give the inner one, result['curves'][name]['curve']"
             raise ValueError(message)
+        _curve_numbers(curve)
         return curve
     if target is None:
         message = f"{label}['target_region'] reads an edge region of target, and no target is given"
@@ -777,6 +817,11 @@ def _resolve_curve_constraint(  # noqa: PLR0913
     if len(given) != 1:
         message = f"{label} needs exactly one of 'curve', 'points' or 'target_region', got {sorted(spec)}"
         raise ValueError(message)
+    _numbers(
+        normals=spec.get("normals"),
+        tolerance_m=spec.get("tolerance_m"),
+        normal_tolerance_deg=spec.get("normal_tolerance_deg"),
+    )
     resolved = {key: value for key, value in spec.items() if key not in {*sources, "start", "at"}}
     resolved["curve"] = curve = _goal_curve(spec, target, label)
     half = partial(_one_side, cage) if mirror and _on_one_side(curve) else list
@@ -785,6 +830,7 @@ def _resolve_curve_constraint(  # noqa: PLR0913
     if ids is not None:
         resolved["chain"] = rows(ids)
     if "at" in spec:
+        _numbers(at=list(spec["at"]))
         resolved["at"] = dict(zip(map(str, spec["at"]), rows(spec["at"].values()), strict=True))
     if "normals" in spec:
         resolved["normals"] = {str(control): normal for control, normal in spec["normals"].items()}
@@ -802,24 +848,68 @@ def _curve_constraints(
     }
 
 
+def _cage_rows(ids: NDArray[Any], kind: str) -> Callable[[Iterable[int]], list[int]]:
+    by_id = packing.rows_by_id(ids)
+
+    def rows(wanted: Iterable[int]) -> list[int]:
+        checked, _, _ = packing.split_uint64_ids(list(wanted), name=f"cage {kind}")
+        try:
+            return [by_id[pid][-1] for pid in checked]
+        except KeyError as exc:
+            message = f"unknown cage {kind} ID {exc.args[0]}"
+            raise ValueError(message) from exc
+
+    return rows
+
+
+def _point_goals(points: Any, rows: Callable[[Iterable[int]], list[int]]) -> list[tuple[int, list[float]]]:
+    if not isinstance(points, Mapping):
+        message = f"points must map cage point IDs to [x, y, z] limit positions, got {type(points).__name__}"
+        raise TypeError(message)
+    # Recipe mappings store their keys as strings.
+    keys = [int(key) if isinstance(key, str) else key for key in points]
+    goals = []
+    for row, (key, point) in zip(rows(keys), points.items(), strict=True):
+        _numbers(points=point)
+        xyz = np.asarray(point, dtype=np.float64)
+        if xyz.shape != (3,) or not np.isfinite(xyz).all():
+            message = f"points[{key!r}] needs a finite position [x, y, z]"
+            raise ValueError(message)
+        goals.append((row, xyz.tolist()))
+    return goals
+
+
+def _fit_numbers(settings: Mapping[str, Any]) -> None:
+    numeric = (
+        "size",
+        "tolerance_m",
+        "feature_m",
+        "reach_m",
+        "stages",
+        "fair",
+        "hinge",
+        "max_move_m",
+        "separate",
+        "coverage",
+    )
+    _numbers(**{key: settings[key] for key in numeric if key in settings})
+    for region in settings.get("regions", {}).values():
+        _numbers(weight=region.get("weight"), tolerance_m=region.get("tolerance_m"))
+
+
 def _constraint_rows(
     cage: Geometry,
     settings: Mapping[str, Any] | None,
     target: Geometry | None = None,
 ) -> dict[str, Any]:
     result = {key: value for key, value in (settings or {}).items() if key != "keep_morphs"}
-    if result.keys().isdisjoint(("fixed", "vertices", "keep", "slides", "curves")):
+    _fit_numbers(result)
+    if result.keys().isdisjoint(("fixed", "vertices", "keep", "slides", "curves", "points")):
         return result
-    by_id = packing.rows_by_id(cage.point["id"])
-
-    def rows(ids: Iterable[int]) -> list[int]:
-        try:
-            return [by_id[pid][-1] for pid in ids]
-        except KeyError as exc:
-            message = f"unknown cage point ID {exc.args[0]}"
-            raise ValueError(message) from exc
+    rows = _cage_rows(cage.point["id"], "point")
 
     def constraint(spec: Mapping[str, Any]) -> dict[str, Any]:
+        _numbers(direction=spec.get("direction"), normal=spec.get("normal"))
         return {**spec, "vertices": rows(spec["vertices"])}
 
     for key in ("fixed", "vertices"):
@@ -831,6 +921,8 @@ def _constraint_rows(
         result["slides"] = [constraint(slide) for slide in result["slides"]]
     if "curves" in result:
         result["curves"] = _curve_constraints(result["curves"], cage, target, rows, mirror=bool(result.get("mirror")))
+    if "points" in result:
+        result["points"] = _point_goals(result["points"], rows)
     return result
 
 
@@ -891,6 +983,7 @@ class SubdFitSettings(TypedDict, total=False):
     regions: Mapping[str, SubdRegionSpec]
     feature_regions: Sequence[str]
     curves: Mapping[str, SubdCurveSpec]
+    points: Mapping[int | str, Sequence[float]]
     fixed: Sequence[int]
     slides: Sequence[SubdSlideSpec]
     reach_m: float
@@ -898,6 +991,7 @@ class SubdFitSettings(TypedDict, total=False):
     size: float
     tolerance_m: float
     feature_m: float
+    settle: bool
     details: bool
     keep_morphs: bool
     separate: Mapping[str, Any]
@@ -927,7 +1021,7 @@ def _wall_faces(report: dict[str, Any], target: Geometry | None) -> None:
 def subd_fit(
     cage: Geometry, target: Geometry | None = None, *, settings: SubdFitSettings | Mapping[str, Any] | None = None
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Pull a cage by named curves, a target surface or both, so that its subdivision surface follows them smoothly.
+    """Fit a subdivision surface to named curves, point goals or a target surface by pulling its cage.
 
     Start from a cage that already looks right: the result keeps its shape between the curves, wrinkles included.
     With a reference to follow, draw the lines that matter, such as eyes, lips and the profile, give the reference as
@@ -972,7 +1066,16 @@ def subd_fit(
     `mesh.locate(target, ...)`. Pair the region to choose a wall.
 
     Where curves cover most of the start, it is first scaled, turned and moved to them as a whole; `size` sets the
-    factor. `mirror` is for a cage that is the same on both sides of x = 0: give one side and the midline.
+    factor. With `fixed` it scales the free part about the centre of the fixed boundary. `mirror` is for
+    a cage that is the same on both sides of x = 0. Give one side and the midline.
+    `settings["points"]` pairs cage point IDs with wanted positions `[x, y, z]` on the limit surface. Use string
+    keys in a recipe, for example `{"points": {str(point_id): [x, y, z]}}`. Direct calls also accept integer keys.
+    Use points alone, with curves, or with a target. `reach_m` also limits the pull around these points.
+    A point pull stops short where a triangle would turn over or collapse. Move the goal closer or free nearby
+    controls. Each stage checks the saved precision at the final stage's level. If you need a denser surface,
+    use that level in the final stage.
+    Set `settle=True` in the settings to reduce remaining curve and point misses while guarding against folds.
+    With a target this runs before matching its surface. Check the final distances, especially where goals compete.
     To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further from it over the
     surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it and its neighbors.
     `fixed` and `slides` hold others by ID. The `morph/*` shapes of the cage follow, in the size of the new one, unless
@@ -981,12 +1084,13 @@ def subd_fit(
     | report | |
     | --- | --- |
     | `curves` | for each, the one furthest beyond its tolerance first: `max_m`, with `control` and `at_m` |
+    | `points` | `count`, `max_m`, `mean_m`, `worst_point_id`, `at_m`, `tolerance_m` and, with `details`, `misses` |
     | `whole` | `size`, `turn_deg` and `shift_m` of the start before the pull, or why it was `kept` |
     | `conflicts` | where two curves cross without meeting |
     | `loose` | places off the curves: `far_m` from them and `moved_m` by the pull, to choose `reach_m` by |
     | `waves` | up to three dents and bumps the start does not have; ears and lips that only differ are some, too |
     | `crossings` | parts of the surface that pass through each other, and whether they do `on_start` |
-    | `folded_face_ids` | cage faces where the surface turns back onto itself |
+    | `folded_face_ids` | cage faces with a fold or a newly reversed or collapsed cage or surface triangle |
     | `regions`, `off`, `turned` | distance to the target, and the places that lie or face the furthest from it |
 
     `morphs` has the `crossings` of each shape that followed, where it has none on the start. With `mirror`
@@ -1118,19 +1222,74 @@ def _fit_drawing(
     return drawing, look
 
 
+_PROBE_KEYS = frozenset({"point", "face", "position", "radius_m"})
+
+
+def _position_targets(raw: Any) -> list[dict[str, Any]]:
+    _numbers(at=raw)
+    points = np.atleast_2d(np.asarray(raw, dtype=np.float64))
+    if points.shape[1:] != (3,) or not len(points) or not np.isfinite(points).all():
+        message = "at needs a finite position [x, y, z] or a list of positions"
+        raise ValueError(message)
+    return [{"kind": "position", "position": point} for point in points.tolist()]
+
+
+def _probe_query(cage: Geometry, at: Any) -> dict[str, Any]:
+    if isinstance(at, int | np.integer):
+        at = {"point": at}
+    if not isinstance(at, Mapping):
+        return {"targets": _position_targets(at)}
+    if unknown := at.keys() - _PROBE_KEYS:
+        message = f"at has no setting {next(iter(unknown))!r}. It takes {', '.join(sorted(_PROBE_KEYS))}"
+        raise ValueError(message)
+    targets = _position_targets(at["position"]) if "position" in at else []
+    for kind, column, field in (("point", cage.point, "vertex"), ("face", cage.face, "face")):
+        if kind in at:
+            ids = packing.parse_uint64_ids(at[kind], name=f"at[{kind!r}]", allow_scalar=True)
+            rows = _cage_rows(column["id"], kind)
+            targets.extend({"kind": kind, field: row} for row in rows(ids.tolist()))
+    if not targets:
+        message = "at needs at least one position, point ID or face ID"
+        raise ValueError(message)
+    query = {"targets": targets}
+    if "radius_m" in at:
+        _numbers(radius_m=at["radius_m"])
+        radius = float(at["radius_m"])
+        if not math.isfinite(radius) or radius <= 0:
+            message = "radius_m must be finite and positive"
+            raise ValueError(message)
+        return {**query, "radius_m": radius}
+    return query
+
+
 @query(id="subd_measure")
-def subd_measure(
+def subd_measure(  # noqa: PLR0913
     cage: Geometry,
     target: Geometry | None = None,
     *,
     start: Geometry | None = None,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
     level: int = 2,
+    at: int | ArrayLike | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Measure and draw how a cage follows curves and a target, with the settings of `subd_fit`.
+    """Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump.
 
     Give the cage that went into `subd_fit` as `start`, so that each curve is compared with the line that was pulled to
-    it. Without it the curves look for their lines on `cage` as it is.
+    it. Without it the curves look for their lines on `cage` as it is. Measurements use the current crease and
+    corner sharpness even when they differ from `start`.
+
+    Pass `at` to inspect a bump. Give a cage point ID, a position `[x, y, z]` in metres, or several positions.
+    A mapping can combine `position`, `point` IDs and `face` IDs (reported in that order), with a positive
+    `radius_m` (default two local cage edges). The nearest sample always counts. A face selects its centre.
+    If a position is too far away to resolve individual triangles, move it closer to the cage.
+    With just `at` you get `level` and one entry per place in `at`. Add curves, point goals or a target to get
+    the comparison and drawing too.
+
+    Each entry gives the closest place on the sampled surface and its strongest nearby curvature jump in `peak`,
+    with nearby poles, creases and maximum bend. `controls` ranks up to eight cage points by position `weight`.
+    At the nearest sample, `bump_m` is height above its neighbours along the normal. `normal_sensitivity` and
+    `curvature_sensitivity_per_m2` estimate changes in height and mean curvature per metre of control motion
+    along that normal with weights held constant. `direction` points towards increasing curvature.
 
     The target is only compared with: give the reference here after a pull by curves alone, to see where a line is still
     missing. `off` has the places furthest from it, and `turned` those that face another way: a highlight runs wrong
@@ -1150,19 +1309,25 @@ def subd_measure(
     >>> target, _ = subd_evaluate(cage)
     >>> subd_measure(cage, target)["level"]
     2
+    >>> subd_measure(cage, at=[0.5, 0.5, 0])["at"][0]["bump_m"]
+    0.0
     """
+    _numbers(level=level)
+    probe = None if at is None else _probe_query(cage, at)
     report = native.subd_measure(
         _controls(cage),
         None if start is None else _controls(start),
         None if target is None else packing.surface(target),
         level,
         _constraint_rows(cage if start is None else start, settings, target),
+        at=probe,
     )
     _wall_faces(report, target)
-    found = {key: report.pop(key) for key in ("lines", "reach_m", "edge_m", "against") if key in report}
-    report["drawing"], report["look"] = _fit_drawing(
-        cage, found | {"level": level}, mirror=bool((settings or {}).get("mirror"))
-    )
+    if "lines" in report:
+        found = {key: report.pop(key) for key in ("lines", "reach_m", "edge_m", "against") if key in report}
+        report["drawing"], report["look"] = _fit_drawing(
+            cage, found | {"level": level}, mirror=bool((settings or {}).get("mirror"))
+        )
     return report
 
 
@@ -1223,6 +1388,7 @@ def subd_curves(
     >>> bool(abs(again.point["position"] - bent.point["position"]).max() < 0.2), found["max_m"] < 0.1
     (True, True)
     """
+    _numbers(tolerance_m=tolerance_m)
     given = dict((settings or {}).get("curves", {}))
     named = _lines(cage, lines, given)
     first = cage if start is None else start
@@ -1261,6 +1427,7 @@ def subd_fair(cage: Geometry, *, settings: Mapping[str, Any], level: int = 2) ->
     >>> report["max_moved_m"], report["clamped_points"]
     (0.0, 0)
     """
+    _numbers(level=level)
     mesh, report = native.subd_fair(_controls(cage), _constraint_rows(cage, settings), level)
     return _moved(cage, mesh), report
 
@@ -1282,6 +1449,7 @@ def surface_loft_grid(  # noqa: PLR0913
     >>> len(cage.point["id"])
     6
     """
+    _numbers(u=u, v=v, support=support, poles=poles, columns=columns, rows=rows)
     grid = {"u": u, "v": v, "support": support}
     return packing.to_geometry(
         native.surface_loft_grid({"grid": grid, "poles": poles, "columns": columns, "rows": rows})
@@ -1290,6 +1458,11 @@ def surface_loft_grid(  # noqa: PLR0913
 
 def _curves(curves: Mapping[str, Any]) -> dict[str, Any]:
     """Name the points of curves that are given as plain points."""
+    for curve in curves.values():
+        if isinstance(curve, Mapping):
+            _curve_numbers(curve)
+        else:
+            _numbers(points=curve)
     return {
         name: curve
         if curve is None or isinstance(curve, Mapping)
@@ -1301,8 +1474,9 @@ def _curves(curves: Mapping[str, Any]) -> dict[str, Any]:
 def _whole(value: Any, name: str) -> int | None:
     """Return `value` as an int if it is a whole number of any type, and None for lists and mappings."""
     if isinstance(value, (Mapping, Iterable)):
+        _numbers(**{name: value})
         return None
-    if isinstance(value, bool) or not isinstance(value, SupportsIndex) or operator.index(value) < 1:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, SupportsIndex) or operator.index(value) < 1:
         message = f"{name} takes a whole number from 1 or a collection, not {value!r}"
         raise ValueError(message)
     return operator.index(value)
@@ -1360,6 +1534,9 @@ def _lines_of_both_sides(
 
 
 def _patch(**fields: Any) -> tuple[Geometry, dict[str, Any]]:
+    _numbers(fairness=fields.get("fairness"))
+    for alignment in (fields.get("alignment") or {}).values():
+        _numbers(phase=alignment.get("phase"), marks=alignment.get("marks"))
     fields["curves"] = _curves(fields["curves"])
     mesh, report = native.surface_patch({key: value for key, value in fields.items() if value is not None})
     return packing.to_geometry(mesh), report
@@ -1405,6 +1582,7 @@ def surface_loft(  # noqa: PLR0913
     >>> report["shape"]
     [2, 3]
     """
+    _numbers(sections=sections, guides=guides)
     made = None
     if mirror:
         made, sections, guides = _lines_of_both_sides(curves, sections, guides)
@@ -1455,6 +1633,7 @@ def surface_sweep(  # noqa: PLR0913
     >>> curves = {"r":line([0,0,1]), "p":line([1,0,0])}
     >>> cage, report = surface_sweep(curves, "r", "p", across=[1,0,0], columns=[0,1], rows=[0,1])
     """
+    _numbers(across=across, columns=columns, rows=rows, law=law)
     return _patch(
         kind="sweep",
         curves=curves,
@@ -1502,6 +1681,7 @@ def surface_panels(  # noqa: PLR0913
     >>> sorted(report["charts"])
     ['front']
     """
+    _numbers(panels=panels, seams=seams, blend=blend, thickness=thickness)
     names: tuple[str, ...] = (
         skeleton.names if skeleton is not None else (() if body is None else tuple(body.whole.get("joints", ())))
     )
@@ -1534,6 +1714,7 @@ def surface_offset(cage: Geometry, *, distance_m: float, scale: str | None = Non
     >>> round(float(moved.point["position"][0, 2]), 4)
     0.1
     """
+    _numbers(distance_m=distance_m)
     mesh, report = native.surface_offset(packing.from_geometry(cage), distance_m, scale=scale)
     return packing.to_geometry(mesh, cage.whole), report
 
@@ -1560,6 +1741,7 @@ def surface_shell(
     >>> int(shell.face["region/rim"].sum()), report["limit"]["level"]
     (4, 1)
     """
+    _numbers(thickness_m=thickness_m, rim=rim)
     pairs = None if rim is None else selection.edge_ids(cage, rim, label="rim")
     mesh, report = native.surface_shell(packing.from_geometry(cage), thickness_m, scale=scale, rim=pairs)
     shell = packing.to_geometry(mesh, cage.whole)
@@ -1592,6 +1774,7 @@ def clearance(
     """
     point_ids = geometry.point["id"]
     point_count = len(point_ids)
+    _numbers(clearance_m=clearance_m, ids=ids)
     raw = np.asarray(clearance_m, dtype=np.float32)
     if raw.ndim == 0:
         per_point = np.full(point_count, float(raw), dtype=np.float32)
@@ -1647,6 +1830,7 @@ def _prepare_colliders(
 def _resolve_mobility(
     geometry: Geometry, mobility: float | ArrayLike | Mapping[int, float] | None
 ) -> float | list[float] | None:
+    _numbers(mobility=mobility)
     if mobility is None:
         return None
     if isinstance(mobility, Mapping):
@@ -1702,6 +1886,7 @@ def surface_settle(  # noqa: PLR0913
     >>> report["after"]["unresolved"]
     False
     """
+    _numbers(contacts=contacts, iterations=iterations, initial=initial, stretch=stretch, bend=bend, tether=tether)
     solve: dict[str, Any] = {
         "contacts": contacts,
         "iterations": iterations,
@@ -1756,6 +1941,7 @@ def surface_contact_review(
     False
     """
     rest_geom = geometry if rest is None else rest
+    _numbers(contacts=contacts)
     return native.surface_contact_review(
         _surface_with_ids(geometry),
         _surface_with_ids(rest_geom),
@@ -1833,6 +2019,7 @@ def vector_heat_field(
     >>> field.shape, round(float(field[4, 0]), 3)
     ((9, 3), 1.0)
     """
+    _numbers(constraints=constraints, parting_edges=parting_edges)
     packed = packing.surface(surface)
     packed["point_ids"] = surface.point["id"]
     point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
@@ -1873,6 +2060,7 @@ def scatter_points(  # noqa: PLR0913
     >>> report["points"], pts.point["position"].shape, pts.whole["deliver"]
     (16, (16, 3), False)
     """
+    _numbers(count=count, min_spacing_m=min_spacing_m, seed=seed)
     spec: dict[str, Any] = {
         "count": count,
         "min_spacing_m": min_spacing_m,
@@ -1899,6 +2087,7 @@ def heat_distance(surface: Geometry, seeds: ArrayLike) -> NDArray[np.float64]:
     >>> dists.shape, bool(dists[8] > dists[0])
     ((9,), True)
     """
+    _numbers(seeds=seeds)
     return native.heat_distance(packing.surface(surface), seeds)
 
 
@@ -2008,6 +2197,19 @@ def surface_trace_guides(  # noqa: PLR0913
     >>> report["curves"], curves.whole["deliver"]
     (1, False)
     """
+    _numbers(
+        roots=roots,
+        field_constraints=field_constraints,
+        field=field,
+        parting_edges=parting_edges,
+        length_m=length_m,
+        step_m=step_m,
+        lift_profile=lift_profile,
+        detach_u=detach_u,
+        free_dir=free_dir,
+        width_m=width_m,
+        thickness_m=thickness_m,
+    )
     roots_array: ArrayLike = roots.point["position"].tolist() if isinstance(roots, Geometry) else roots
     point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
     edges_payload = None if parting_edges is None else [[int(a), int(b)] for a, b in parting_edges]
@@ -2223,6 +2425,18 @@ def surface_grid_curves(  # noqa: PLR0913
     >>> report["lines"], round(report["strips"]["lock"]["width_m"], 2), report["warnings"]
     (['ear', 'mid', 'end'], 0.57, [])
     """
+    _numbers(
+        away_from=away_from,
+        lift_m=lift_m,
+        tilt_deg=tilt_deg,
+        thickness=thickness,
+        width_overlap=width_overlap,
+        steps=steps,
+        root_point=root_point,
+        spacing_m=spacing_m,
+        field_constraints=field_constraints,
+        field=field,
+    )
     if strips is None:
         idle = {
             "body": body is not None,
@@ -2342,6 +2556,15 @@ def extract_strands(  # noqa: PLR0913
     >>> report["curves"], out["curves"].whole["deliver"]
     (1, False)
     """
+    _numbers(
+        samples=samples,
+        min_length_m=min_length_m,
+        max_aspect_ratio=max_aspect_ratio,
+        uv_monotone_threshold=uv_monotone_threshold,
+        persistence_ratio=persistence_ratio,
+        fallback_thickness_m=fallback_thickness_m,
+        min_component_triangles=min_component_triangles,
+    )
     spec: dict[str, Any] = {
         "samples": int(samples),
         "min_length_m": float(min_length_m),
