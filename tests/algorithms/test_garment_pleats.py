@@ -187,33 +187,21 @@ def test_partial_refinement_keeps_all_return_layers_aligned(steps: int, twist: f
     assert garment.garment_measure(shell)["self_crossings"] == 0
 
 
-@pytest.mark.parametrize(
-    ("steps", "twist", "intervals"), [(5, 0.31, None), (7, 0.31, None), (9, 0.3, [7, 9, 11]), (7, 0.5, None)]
-)
-@pytest.mark.parametrize("depth", [0.0001, 0.001])
-def test_twisted_fold_lining_keeps_outer_surface_and_closes_the_fold(
-    steps: int, twist: float, intervals: list[int] | None, depth: float
-) -> None:
-    pattern = _pattern(steps, twist)
-    if intervals:
-        for panel in pattern["panels"].values():
-            panel["pleat"]["intervals"] = intervals
-    sheet, report = garment.garment_assemble(pattern=pattern)
-    assert not report["warnings"]
+def _checked_shell(sheet: Geometry, depth: float) -> Geometry:
     assert not mesh.intersecting_faces(sheet, touch=0)["crossing"].size
     triangles = packing.triangles(sheet)
     marked = np.concatenate([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]])
     marked = np.unique(np.sort(marked, axis=1), axis=0)
     sheet = sheet.replace(
         point={"morph/shift": sheet.point["position"] * 0.01},
+        face={"material": np.arange(len(sheet.face["id"])), "region/stripe": np.arange(len(sheet.face["id"])) % 2 == 0},
         edge={"point": marked, "seam": np.ones(len(marked), bool)},
     )
-    shell = garment.garment_shell(sheet, thickness_m=depth)
+    shell: Geometry = garment.garment_shell(sheet, thickness_m=depth)
     for source, output in [(sheet.point, shell.point), (sheet.face, shell.face), (sheet.corner, shell.corner)]:
         for key, column in source.items():
             np.testing.assert_array_equal(output[key][: len(column)], column)
     assert not mesh.intersecting_faces(shell, touch=0)["crossing"].size
-    assert garment.garment_measure(shell, pattern=pattern)["self_crossings"] == 0
     faces = packing.triangles(shell)
     xyz = shell.point["position"]
     a, b, c = xyz[faces].transpose(1, 0, 2)
@@ -225,3 +213,60 @@ def test_twisted_fold_lining_keeps_outer_surface_and_closes_the_fold(
     assert all((j, i) in directed for i, j in directed)
     assert np.all(shell.edge["seam"])
     assert all(tuple(pair) in directed for pair in shell.edge["point"])
+    assert len(shell.edge["point"]) == 2 * len(marked)
+    for ids in (shell.point["id"], shell.face["id"]):
+        assert ids.dtype == np.uint64
+        assert len(np.unique(ids)) == len(ids)
+    np.testing.assert_array_equal(shell.face["region/stripe"], sheet.face["region/stripe"][shell.face["material"]])
+    return shell
+
+
+def _check_lining_quads(sheet: Geometry, shell: Geometry) -> None:
+    count = len(sheet.face["id"])
+    pairs = packing.triangles(shell)[2 * count : 4 * count].reshape(-1, 2, 3)
+    intact = np.array([len(set(first) & set(second)) == 2 for first, second in pairs])
+    parents = np.repeat(np.arange(count), np.where(intact, 1, 2))
+    wall = slice(count, count + len(parents))
+    np.testing.assert_array_equal(shell.face["size"][wall], np.where(intact[parents], 4, 3))
+    np.testing.assert_array_equal(shell.face["material"][wall], parents)
+    assert shell.face["region/lining"][wall].all()
+    assert not shell.face["region/rim"][wall].any()
+
+
+@pytest.mark.parametrize("ys", [(50, 75, 100), (0, 25, 50)])
+@pytest.mark.parametrize("depth", [0.0001, 0.001])
+def test_folded_quads_keep_only_intact_lining_fans(ys: tuple[int, int, int], depth: float) -> None:
+    points = [[x / 1000, y / 1000, z / 1000] for y in ys for x, z in [(-30, 0), (0, 0), (-30, -3)]]
+    cells = [[j, j + 1, j + 4, j + 3] for j in (0, 1, 3, 4)]
+    sheet = Geometry.polygons(points, cells, 4, face_ids=[2**63 + j for j in range(4)])
+    shell = _checked_shell(sheet, depth)
+    _check_lining_quads(sheet, shell)
+    assert garment.garment_measure(shell)["self_crossings"] == 0
+
+
+@pytest.mark.parametrize("quads", [False, True])
+@pytest.mark.parametrize(
+    ("steps", "twist", "intervals"), [(5, 0.31, None), (7, 0.31, None), (9, 0.3, [7, 9, 11]), (7, 0.5, None)]
+)
+@pytest.mark.parametrize("depth", [0.0001, 0.001])
+def test_twisted_fold_lining_keeps_outer_surface_and_closes_the_fold(
+    steps: int, twist: float, intervals: list[int] | None, depth: float, *, quads: bool
+) -> None:
+    pattern = _pattern(steps, twist)
+    if intervals:
+        for panel in pattern["panels"].values():
+            panel["pleat"]["intervals"] = intervals
+    sheet, report = garment.garment_assemble(pattern=pattern)
+    assert not report["warnings"]
+    if quads:
+        # Fan from the shared diagonal without changing either triangle's winding.
+        pairs = packing.triangles(sheet).reshape(-1, 2, 3)
+        cells = np.column_stack((pairs[:, 0, [2, 0, 1]], pairs[:, 1, 2]))
+        regions = {key: values[::2] for key, values in sheet.face.items() if key.startswith("region/")}
+        sheet = Geometry.polygons(
+            sheet.point["position"], cells, 4, point_ids=sheet.point["id"], face_ids=sheet.face["id"][::2]
+        ).replace(face=regions)
+    shell = _checked_shell(sheet, depth)
+    if quads:
+        _check_lining_quads(sheet, shell)
+    assert garment.garment_measure(shell, pattern=pattern)["self_crossings"] == 0

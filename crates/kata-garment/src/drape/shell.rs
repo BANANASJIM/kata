@@ -83,17 +83,25 @@ impl Shell {
     }
 
     fn stencil(mut self, mesh: &Mesh) -> Result<Stencil, String> {
-        // Reverse winding around the same fan root while retaining polygons.
         let polygon_sizes = mesh.polygon_sizes.as_ref().map(|sizes| {
+            let mut output = sizes.to_vec();
             let mut start = mesh.indices.len();
             for &size in sizes.iter() {
                 let end = start + size as usize - 2;
-                self.indices[start..end].reverse();
+                let fan = &mut self.indices[start..end];
+                fan.reverse();
                 self.parents[start..end].reverse();
+                // A bevel can split either end of a shared fan diagonal.
+                if fan
+                    .windows(2)
+                    .all(|pair| pair[0][0] == pair[1][0] && pair[0][2] == pair[1][1])
+                {
+                    output.push(size);
+                } else {
+                    output.extend(std::iter::repeat_n(3, fan.len()));
+                }
                 start = end;
             }
-            let mut output = sizes.to_vec();
-            output.extend_from_within(..);
             output.resize(output.len() + self.indices.len() - start, 3);
             output.into()
         });
