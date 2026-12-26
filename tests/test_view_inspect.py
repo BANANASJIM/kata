@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -448,3 +448,249 @@ def test_compare_images_picture_contour_and_blend() -> None:
     shifted = kata.render({"right": right}, cam, look={"shader": "clay"}, size=(120, 120))
     pp_contour = kata.compare_images(pic, shifted, mode="contour")
     assert np.any(np.all(pp_contour.pixels == np.array([230, 40, 40], dtype=np.uint8), axis=-1))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("look", [{"only": "scene/item"}, kata.Data({"hide": ["scene/ref*"]})])
+def test_orbit_frames_only_visible_geometry(look: dict[str, str] | kata.Data) -> None:
+    subject = {"scene/item.small": _box(half=0.125)}
+    scene = {**subject, "scene/reference/giant": _box((100, 0, 0), half=50)}
+    for target, distance in ((None, None), (None, 1.0), ((0, 0.5, 0), None)):
+        (shot,) = kata.render_orbit(
+            scene, target=target, distance_m=distance, azimuths=[0], looks=[look], size=(64, 64)
+        )
+        (expected,) = kata.render_orbit(
+            subject, target=target, distance_m=distance, azimuths=[0], looks=[None], size=(64, 64)
+        )
+        np.testing.assert_allclose(shot.camera.value["view"], expected.camera.value["view"])
+        np.testing.assert_array_equal(shot.images["mask"].pixels, expected.images["mask"].pixels)
+        assert shot.pick(32, 32) is not None
+
+
+@pytest.mark.gpu
+def test_orbit_frames_union_of_looks_with_lens_and_roll() -> None:
+    scene = {"pair/a": _box((-1, 0, 0), 0.25), "pair/b": _box((1, 0, 0), 0.25), "ref": _box((80, 0, 0), 20)}
+    looks = (kata.Data({"only": "pair/a"}), {"only": ["pair"], "hide": "pair/a"})
+    a, b = kata.render_orbit(scene, azimuths=[0], looks=looks, lens_mm=72, fov_deg=70, roll_deg=90, size=(80, 80))
+    assert a.camera.value == b.camera.value
+    assert set(a.shown) == {"pair/a"}
+    assert set(b.shown) == {"pair/b"}
+    np.testing.assert_allclose(a.camera.value["look_at"], [0, 0, 0])
+    np.testing.assert_allclose(a.camera.value["view"][1][:3], [1, 0, 0], atol=1e-12)
+    assert a.camera.value["projection"][1][1] == pytest.approx(72 / 12)
+    for pic in (a, b):
+        rows, cols = np.nonzero(pic.images["mask"].pixels)
+        assert 0 < rows.min() < rows.max() < 79
+        assert cols.min() < 40 < cols.max()
+    assert a.images["mask"].pixels[70, 40]
+    assert b.images["mask"].pixels[10, 40]
+
+
+@pytest.mark.gpu
+def test_orthographic_orbit_with_target_needs_no_bounds() -> None:
+    target = (1.0, 2.0, 3.0)
+    (pic,) = kata.render_orbit({}, target=target, height_m=2, azimuths=[0], looks=[None], size=(32, 32))
+    assert pic.camera.value["look_at"] == target
+    assert not pic.images["mask"].pixels.any()
+
+
+@pytest.mark.gpu
+def test_orthographic_orbit_preserves_height_and_matches_direct_camera() -> None:
+    subject = _box((1, 2, 0), 0.25)
+    scene = {"prop": subject, "ref": _box((20, 0, 0), 10)}
+    look = kata.Data({"hide": "ref"})
+    size = (120, 80)
+    shots = kata.render_orbit(scene, azimuths=[0, 90], looks=[look], height_m=1, lens_mm=50, roll_deg=90, size=size)
+    for az, shot in zip((0, 90), shots, strict=True):
+        camera = kata.orbit_camera([1, 2, 0], height_m=1, azimuth_deg=az, roll_deg=90, aspect=1.5)
+        direct = kata.render({"prop": subject}, camera, size=size)
+        assert shot.camera.value == direct.camera.value
+        shown = shot.images["mask"].pixels
+        assert [shown.any(axis=axis).sum() for axis in (0, 1)] == [40, 40]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"height_m": 0},
+        {"height_m": math.inf},
+        {"height_m": False},
+        {"lens_mm": -1},
+        {"lens_mm": True},
+        {"lens_mm": math.nan, "height_m": 1},
+        {"roll_deg": math.inf},
+        {"roll_deg": True},
+        {"lens_mm": 50, "fov_deg": 180},
+        {"height_m": 1, "distance_m": 0},
+    ],
+)
+def test_render_orbit_validates_like_orbit_camera(kwargs: dict[str, Any]) -> None:
+    with pytest.raises((TypeError, ValueError)) as expected:
+        kata.orbit_camera([0, 0, 0], **kwargs)
+    with pytest.raises(type(expected.value)) as actual:
+        kata.render_orbit({"box": _box()}, azimuths=[0], **kwargs)
+    assert str(actual.value) == str(expected.value)
+
+
+def test_render_orbit_refuses_empty_visible_bounds() -> None:
+    with pytest.raises(ValueError, match="visible non-empty Geometry"):
+        kata.render_orbit({"box": _box(), "empty": kata.Geometry()}, looks=[{"hide": "box"}], height_m=1)
+
+
+def _guides() -> kata.Geometry:
+    return kata.Geometry(
+        point={
+            "id": [10, 11, 12, 13],
+            "position": [[100, -0.5, 0], [100, 0.5, 0], [0, -0.5, 0], [0, 0.5, 0]],
+            "curve_width": [0.16] * 4,
+        },
+        edge={"point": [[0, 1], [2, 3]], "region/near": [False, True], "region/far": [True, False]},
+    )
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("look", [{"only": "guides:near"}, kata.Data({"hide": "guid*:fa*"})])
+@pytest.mark.parametrize("height", [None, 1.4])
+def test_orbit_frames_surviving_curve_edges(look: dict[str, str] | kata.Data, height: float | None) -> None:
+    guides = _guides()
+    near = kata.Geometry(
+        point={name: rows[2:] for name, rows in guides.point.items()},
+        edge={"point": [[0, 1]]},
+    )
+    (expected,) = kata.render_orbit({"guides": near}, looks=[None], azimuths=[0], height_m=height, size=(120, 80))
+    (shot,) = kata.render_orbit({"guides": guides}, looks=[look], azimuths=[0], height_m=height, size=(120, 80))
+    assert shot.camera.value == expected.camera.value
+    assert shot.images["mask"].pixels.any()
+    np.testing.assert_array_equal(shot.images["mask"].pixels, expected.images["mask"].pixels)
+
+
+@pytest.mark.gpu
+def test_orbit_ignores_unused_polygon_vertices_even_with_explicit_target() -> None:
+    points = [[-0.5, -0.5, 0], [0.5, -0.5, 0], [0.5, 0.5, 0], [-0.5, 0.5, 0]]
+    tile = kata.Geometry.polygons(points, range(4), 4)
+    extra = kata.Geometry.polygons([*points, [100, 0, 0]], range(4), 4)
+    (expected,) = kata.render_orbit({"tile": tile}, azimuths=[0], looks=[None], size=(64, 64))
+    for target in ((0, 0, 0), None):
+        (shot,) = kata.render_orbit({"tile": extra}, target=target, azimuths=[0], looks=[None], size=(64, 64))
+        assert shot.camera.value == expected.camera.value
+        np.testing.assert_array_equal(shot.images["mask"].pixels, expected.images["mask"].pixels)
+
+
+@pytest.mark.gpu
+def test_shared_orbit_uses_only_selected_pieces_across_looks() -> None:
+    scene = {"guides": _guides(), "tile": _box((0.75, 0, 0), half=0.25)}
+    looks = ({"only": "guides:n*"}, kata.Data({"only": "tile"}))
+    a, b = kata.render_orbit(scene, azimuths=[0], looks=looks, height_m=1.4, size=(120, 80))
+    assert a.camera.value == b.camera.value
+    assert a.camera.value["look_at"] == (0.5, 0, 0)
+    assert a.images["mask"].pixels.any()
+    assert b.images["mask"].pixels.any()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("literal", ["item[1]", "item?"])
+@pytest.mark.parametrize("key", ["only", "hide"])
+@pytest.mark.parametrize("height", [None, 1.0])
+def test_orbit_slot_patterns_treat_brackets_and_question_marks_literally(
+    literal: str, key: str, height: float | None
+) -> None:
+    keep, omit = (literal, "item1") if key == "only" else ("item1", literal)
+    scene = {keep: _box((0, 0, 0), 0.2), omit: _box((100, 0, 0))}
+    look = {key: literal}
+    shots = kata.render_orbit(scene, looks=[look, kata.Data(look)], azimuths=[0], height_m=height, size=(64, 64))
+    for shot in shots:
+        assert set(shot.shown) == {keep}
+        assert shot.camera.value["look_at"] == (0, 0, 0)
+        assert shot.pick(32, 32) is not None
+
+
+def _tiles() -> kata.Geometry:
+    points = [[x + dx, y, 0] for x in (100, 0) for dx, y in ((-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5))]
+    return kata.Geometry.polygons(points, range(8), 4).replace(
+        face={"region/near": [False, True], "region/far": [True, False]}
+    )
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("part", [_guides(), _tiles()], ids=["edges", "faces"])
+def test_only_and_hide_select_regions_on_the_same_original_part(part: kata.Geometry) -> None:
+    scene = {"part": part}
+    look = {"only": "part:near", "hide": "part:far"}
+    camera = kata.orbit_camera((0, 0, 0), height_m=1.4)
+    direct = kata.render(scene, camera, look=look, size=(64, 64))
+    (shot,) = kata.render_orbit(scene, looks=[look], height_m=1.4, azimuths=[0], size=(64, 64))
+    assert shot.pick(32, 32) is not None
+    np.testing.assert_array_equal(shot.images["mask"].pixels, direct.images["mask"].pixels)
+
+
+@pytest.mark.parametrize("part", [_guides(), _tiles()], ids=["edges", "faces"])
+def test_hide_removes_the_only_selected_region(part: kata.Geometry) -> None:
+    with pytest.raises(ValueError, match="visible non-empty Geometry"):
+        kata.render_orbit({"part": part}, looks=[{"only": "part:near", "hide": "part:near"}])
+
+
+@pytest.mark.gpu
+def test_empty_region_selection_does_not_expand_or_invalidate_other_selections() -> None:
+    scene = {"part": _guides(), "tile": _box(), "other": _box((100, 0, 0))}
+    empty = {"only": "part:near", "hide": "part:near"}
+    mixed = {**empty, "only": ["part:near", "tile"]}
+    blank, tile = kata.render_orbit(scene, azimuths=[0], looks=[empty, mixed], size=(64, 64))
+    assert not blank.shown
+    assert not blank.images["mask"].pixels.any()
+    assert set(tile.shown) == {"tile"}
+    assert tile.pick(32, 32) is not None
+    assert blank.camera.value == tile.camera.value
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("part", [_guides(), _tiles()], ids=["edges", "faces"])
+@pytest.mark.parametrize(("slot", "other"), [("part", "part/ref"), ("part", "part.ref"), ("part*", "part2")])
+@pytest.mark.parametrize("as_data", [False, True])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_region_only_keeps_exact_slots(
+    part: kata.Geometry, slot: str, other: str, *, as_data: bool, cancel: bool
+) -> None:
+    scene = {slot: part, other: _box((100, 0, 0), 0.2)}
+    selection = {"only": f"{slot}:near"}
+    if cancel:
+        selection["hide"] = selection["only"]
+    look = kata.Data(selection) if as_data else selection
+    size = (120, 80)
+    for height in (None, 1.4):
+        (control,) = kata.render_orbit(
+            {slot: part}, looks=[{"only": selection["only"]}], height_m=height, azimuths=[0], size=size
+        )
+        direct = kata.render(scene, control.camera, look=look, size=size)
+        if cancel:
+            with pytest.raises(ValueError, match="visible non-empty Geometry"):
+                kata.render_orbit(scene, looks=[look], height_m=height, azimuths=[0], size=size)
+            assert not direct.shown
+            assert not direct.images["mask"].pixels.any()
+        else:
+            (shot,) = kata.render_orbit(scene, looks=[look], height_m=height, azimuths=[0], size=size)
+            assert set(direct.shown) == set(shot.shown) == {slot}
+            assert shot.camera.value == control.camera.value
+            assert shot.images["mask"].pixels.any()
+            np.testing.assert_array_equal(shot.images["mask"].pixels, control.images["mask"].pixels)
+            np.testing.assert_array_equal(direct.images["mask"].pixels, control.images["mask"].pixels)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("pattern", ["group", "gr*/a"])
+def test_region_selection_keeps_caller_patterns_and_replays_the_look(pattern: str) -> None:
+    scene = {
+        "part": _guides(),
+        "part/marked": _guides(),
+        "part/ref": _box((100, 0, 0)),
+        "group/a": _box(),
+        "group/b": _box(),
+    }
+    look = {"only": ["part:near", pattern], "hide": ["group/b", "part:far"]}
+    camera = kata.orbit_camera((0, 0, 0), height_m=1.4)
+    direct = kata.render(scene, camera, look=look, size=(120, 80))
+    again = kata.render(scene, direct.camera, look=direct.look, size=(120, 80))
+    for pic in (direct, again):
+        assert set(pic.shown) == {"part", "part/marked", "group/a"}
+        for slot in ("part", "part/marked"):
+            guide = pic.shown[slot]
+            np.testing.assert_array_equal(guide.point["id"][guide.edge["point"]], [[12, 13]])

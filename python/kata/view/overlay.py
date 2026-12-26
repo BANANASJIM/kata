@@ -74,6 +74,11 @@ _VALID_COLORSPACES = frozenset({"srgb", "linear"})
 BACKDROP_MODES = frozenset({"behind", "blend", "contour"})
 _CONTOUR_OUTER_RGB = np.array([230, 40, 40], dtype=np.uint8)
 _CONTOUR_INTER_RGB = np.array([255, 140, 0], dtype=np.uint8)
+_CHARCOAL = (28, 28, 32)
+_WHITE = (255, 255, 255)
+_SILHOUETTE_A = (255, 0, 0)
+_SILHOUETTE_B = (0, 255, 255)
+_NORMAL_RAMP = np.array([_WHITE, (255, 176, 0), (220, 20, 60)])
 
 
 def smooth_cage(slot: str, cage: Geometry) -> Geometry:
@@ -183,6 +188,32 @@ class Marks:
     names: Mapping[str, Geometry] = field(default_factory=dict)
     """Parts whose named pieces are told, as they were before some of these were left out."""
     backdrop: Backdrop | None = None
+
+
+def silhouette_overlay(a: NDArray[np.bool_], b: NDArray[np.bool_]) -> NDArray[np.uint8]:
+    out = np.full((*a.shape, _RGB_CHANNELS), _CHARCOAL, dtype=np.uint8)
+    out[a & ~b] = _SILHOUETTE_A
+    out[b & ~a] = _SILHOUETTE_B
+    out[a & b] = _WHITE
+    return out
+
+
+def normal_overlay(
+    a: NDArray[Any], b: NDArray[Any], overlap: NDArray[np.bool_], max_angle_deg: float
+) -> NDArray[np.uint8]:
+    """Compare signed XYZ normals only where both pictures show a surface with a defined direction."""
+    rows, cols = np.nonzero(overlap)
+    first, second = a[rows, cols].astype(np.float64), b[rows, cols].astype(np.float64)
+    squared_a, squared_b = np.vecdot(first, first), np.vecdot(second, second)
+    valid = np.isfinite(squared_a) & np.isfinite(squared_b) & (squared_a > 0) & (squared_b > 0)
+    # Normalize the dot directly so identical vectors stay white even at very small angle scales.
+    dot = np.vecdot(first[valid], second[valid]) / np.sqrt(squared_a[valid] * squared_b[valid])
+    degrees = np.degrees(np.arccos(np.clip(dot, -1, 1)))
+    scale = np.minimum(degrees, max_angle_deg) / max_angle_deg
+    colors = np.column_stack([np.interp(scale, (0, 0.5, 1), channel) for channel in _NORMAL_RAMP.T])
+    out = np.full((*overlap.shape, _RGB_CHANNELS), _CHARCOAL, dtype=np.uint8)
+    out[rows[valid], cols[valid]] = np.rint(colors)
+    return out
 
 
 def blend_overlay(

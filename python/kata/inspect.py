@@ -5,12 +5,12 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
 
 from kata.core.value import Data, Geometry, Image
-from kata.view import Picture, render
+from kata.view import Picture, render, visible_geometry
 from kata.view import overlay as view_overlay
 from kata.view.colorize import is_faceless_curves
 
@@ -24,8 +24,8 @@ if TYPE_CHECKING:
         def values(self) -> Mapping[str, Any]: ...
 
 
-type CompareMode = Literal["triptych", "side_by_side", "red_cyan", "diff", "contour", "blend"]
-type OverlayMode = Literal["red_cyan", "diff", "contour", "blend"]
+type OverlayMode = Literal["red_cyan", "diff", "contour", "blend", "silhouette", "normal"]
+type CompareMode = Literal["triptych", "side_by_side"] | OverlayMode
 
 _DEFAULT_DISTANCE_M = 2.5
 _FULL_FRAME_HEIGHT_MM = 24.0
@@ -33,8 +33,9 @@ _FRAME_MARGIN = 0.05
 _MIN_FALLBACK_RADIUS = 1e-3
 _DIFF_GAIN = 4.0
 _LUMA_WEIGHTS = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
-_COMPARE_MODES = frozenset({"triptych", "side_by_side", "red_cyan", "diff", "contour", "blend"})
-_OVERLAY_MODES = frozenset({"red_cyan", "diff", "contour", "blend"})
+_OVERLAY_MODES = frozenset(get_args(OverlayMode.__value__))
+_COMPARE_MODES = _OVERLAY_MODES | {"triptych", "side_by_side"}
+_CHANNEL_MODES = {"silhouette", "normal"}
 _MAX_U8 = 255
 _MAX_FOV_DEG = 180.0
 _HALF_TURN_DEG = 180.0
@@ -339,9 +340,16 @@ def image_camera(
     return orbit_camera(target, azimuth_deg=az, elevation_deg=el, roll_deg=roll, height_m=height / scale)
 
 
+def _display(pic: Picture) -> Image | None:
+    return pic.images.get("present") or pic.images.get("color")
+
+
 def _extract_image(item: Image | Picture, name: str) -> Image:
     if isinstance(item, Picture):
-        return item.images["present"] if "present" in item.images else item.images["color"]
+        if display := _display(item):
+            return display
+        message = f"{name} needs a 'present' or 'color' channel for display"
+        raise ValueError(message)
     if isinstance(item, Image):
         return item
     message = f"{name} must be an Image or Picture, got {type(item).__name__}"
@@ -352,6 +360,12 @@ def _to_rgb_u8(item: Image | Picture, name: str = "image") -> NDArray[np.uint8]:
     img = _extract_image(item, name)
     rgba = view_overlay.pixels_to_rgba_u8(img.pixels, img.colorspace, encode_linear=False, name=name)
     return np.ascontiguousarray(rgba[:, :, :_VEC3_LEN])
+
+
+def _require_matching_dimensions(a: NDArray[Any], b: NDArray[Any]) -> None:
+    if a.shape[:2] != b.shape[:2]:
+        message = f"compare_images requires matching image dimensions, got {a.shape[:2]} and {b.shape[:2]}"
+        raise ValueError(message)
 
 
 def _red_cyan_overlay(a: NDArray[np.uint8], b: NDArray[np.uint8]) -> NDArray[np.uint8]:
@@ -396,13 +410,54 @@ def _blend_panel(
 ) -> NDArray[np.uint8]:
     fg_pic, a_is_fg = _pick_foreground_picture(*pair)
     if fg_pic is not None:
-        fg = fg_pic.images["id"].pixels[..., 0] >= 0
+        fg = _foreground(fg_pic, "a" if a_is_fg else "b")
         fg_rgb, base_rgb = (rgbs[0], rgbs[1]) if a_is_fg else (rgbs[1], rgbs[0])
         return view_overlay.blend_overlay(base_rgb, fg_rgb, fg, alpha)
     return view_overlay.blend_overlay(rgbs[0], rgbs[1], np.ones(rgbs[0].shape[:2], dtype=bool), alpha)
 
 
-def _overlay_panel(
+def _foreground(pic: Picture, name: str) -> NDArray[np.bool_]:
+    if "id" in pic.images:
+        ids = pic.images["id"].pixels
+        if ids.ndim != _NDIM_3D or not ids.shape[2]:
+            message = f"{name}.images['id'] must have shape (H, W, channels), got {ids.shape}"
+            raise ValueError(message)
+        mask = ids[..., 0] >= 0
+    elif "depth" in pic.images:
+        depth = pic.images["depth"].pixels
+        if depth.ndim != _NDIM_2D:
+            message = f"{name}.images['depth'] must have shape (H, W), got {depth.shape}"
+            raise ValueError(message)
+        mask = np.isfinite(depth)
+    else:
+        message = f"{name} needs an 'id' or 'depth' channel to identify foreground"
+        raise ValueError(message)
+    display = _display(pic)
+    if display is not None and mask.shape != display.pixels.shape[:2]:
+        message = f"{name} id/depth dimensions {mask.shape} must match the displayed image {display.pixels.shape[:2]}"
+        raise ValueError(message)
+    return mask
+
+
+def _normals(pic: Picture, name: str, shape: tuple[int, ...]) -> NDArray[Any]:
+    normal = pic.images.get("normal")
+    if normal is None or normal.pixels.shape != (*shape, _VEC3_LEN):
+        message = f"{name} needs a 'normal' channel with shape {(*shape, _VEC3_LEN)}"
+        raise ValueError(message)
+    return normal.pixels
+
+
+def _channel_panel(a: Picture, b: Picture, kind: CompareMode, max_angle_deg: float) -> NDArray[np.uint8]:
+    first, second = _foreground(a, "a"), _foreground(b, "b")
+    _require_matching_dimensions(first, second)
+    if kind == "silhouette":
+        return view_overlay.silhouette_overlay(first, second)
+    return view_overlay.normal_overlay(
+        _normals(a, "a", first.shape), _normals(b, "b", second.shape), first & second, max_angle_deg
+    )
+
+
+def _rgb_panel(
     kind: OverlayMode,
     pair: tuple[Image | Picture, Image | Picture],
     rgbs: tuple[NDArray[np.uint8], NDArray[np.uint8]],
@@ -417,42 +472,61 @@ def _overlay_panel(
     return _blend_panel(pair, rgbs, alpha)
 
 
-def compare_images(
-    a: Image | Picture,
-    b: Image | Picture,
-    *,
-    mode: CompareMode = "triptych",
-    overlay: OverlayMode = "red_cyan",
-    alpha: float = 0.5,
-) -> Image:
-    """Compare two `Image` or `Picture` values visually.
-
-    `mode` selects `"triptych"` (`[A | B | Overlay]`), `"side_by_side"` (`[A | B]`), or a single overlay panel
-    (`"red_cyan"`, `"diff"`, `"contour"`, `"blend"`). `overlay` chooses the third panel for `"triptych"` mode:
-    `"red_cyan"` (identical pixels gray, A excess red, B excess cyan), `"diff"` (4x RGB delta), `"contour"`
-    (outer silhouettes and inter-part boundaries from a `Picture`'s `images["id"]` drawn over the other image; when
-    both inputs are `Picture`s, `b` is overlaid onto `a`), or `"blend"` (blends the foreground `Picture` at weight
-    `alpha` over the other image, leaving background untouched; when both inputs are `Picture`s, `b` is overlaid onto
-    `a`; for two `Image`s, computes `(1 - alpha) * a + alpha * b` across the full frame).
-    """
+def _comparison_mode(mode: CompareMode, overlay: OverlayMode) -> Literal["side_by_side"] | OverlayMode:
     if mode not in _COMPARE_MODES:
         message = f"unknown compare mode {mode!r}; expected one of {sorted(_COMPARE_MODES)}"
         raise ValueError(message)
     if overlay not in _OVERLAY_MODES:
         message = f"unknown overlay mode {overlay!r}; expected one of {sorted(_OVERLAY_MODES)}"
         raise ValueError(message)
+    return overlay if mode == "triptych" else mode
+
+
+def compare_images(  # noqa: PLR0913
+    a: Image | Picture,
+    b: Image | Picture,
+    *,
+    mode: CompareMode = "triptych",
+    overlay: OverlayMode = "red_cyan",
+    alpha: float = 0.5,
+    max_angle_deg: float = 15.0,
+) -> Image:
+    """Compare images visually, including silhouettes and world-space normals from two `Picture` values.
+
+    `mode` selects `"triptych"` (`[A | B | Overlay]`), `"side_by_side"` (`[A | B]`), or a single overlay panel
+    from the options below. `overlay` chooses the third panel for `"triptych"` mode.
+
+    With two pictures from the same camera, `"silhouette"` shows overlap in white, A alone in red and B alone
+    in cyan. `"normal"` maps the angle between world-space normals from white at zero through amber halfway to
+    crimson at `max_angle_deg` and above. Pixels outside the overlap or with undefined normals stay charcoal.
+    Both use part IDs (finite depth if IDs are absent), independent of the background color.
+
+    `"red_cyan"` shows matching pixels in gray, excess A in red and excess B in cyan. `"diff"` shows 4x RGB
+    differences. `"contour"` draws a picture's outer and inter-part boundaries over the other image. `"blend"`
+    blends a picture's foreground at weight `alpha` over the other image. Both put B over A for two pictures.
+    For two raw images, `"blend"` computes `(1 - alpha) * a + alpha * b` across the full frame.
+    """
+    kind = _comparison_mode(mode, overlay)
     blend_alpha = _unit_float("alpha", alpha)
+    max_angle = _positive_float("max_angle_deg", max_angle_deg)
+    panel = None
+    if kind in _CHANNEL_MODES:
+        if not isinstance(a, Picture) or not isinstance(b, Picture):
+            message = "silhouette and normal comparisons require two Picture inputs. Pass both results of kata.render."
+            raise TypeError(message)
+        panel = _channel_panel(a, b, kind, max_angle)
+        if mode != "triptych":
+            return Image(panel, "srgb")
     rgb_a = _to_rgb_u8(a, "a")
     rgb_b = _to_rgb_u8(b, "b")
-    if rgb_a.shape != rgb_b.shape:
-        message = f"compare_images requires matching image dimensions; got {rgb_a.shape[:2]} and {rgb_b.shape[:2]}"
-        raise ValueError(message)
-    if mode == "side_by_side":
+    _require_matching_dimensions(rgb_a, rgb_b)
+    if kind == "side_by_side":
         return Image(np.ascontiguousarray(np.concatenate((rgb_a, rgb_b), axis=1)), "srgb")
+    if panel is None:
+        panel = _rgb_panel(kind, (a, b), (rgb_a, rgb_b), blend_alpha)
     if mode == "triptych":
-        panel = _overlay_panel(overlay, (a, b), (rgb_a, rgb_b), blend_alpha)
-        return Image(np.ascontiguousarray(np.concatenate((rgb_a, rgb_b, panel), axis=1)), "srgb")
-    return Image(_overlay_panel(mode, (a, b), (rgb_a, rgb_b), blend_alpha), "srgb")
+        panel = np.concatenate((rgb_a, rgb_b, panel), axis=1)
+    return Image(panel, "srgb")
 
 
 def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]:
@@ -465,20 +539,6 @@ def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]
     raise TypeError(message)
 
 
-def _geometry_positions(values: Mapping[str, Any]) -> NDArray[np.float64]:
-    chunks = [
-        np.asarray(value.point["position"], dtype=np.float64)
-        for value in values.values()
-        if isinstance(value, Geometry)
-        and (len(value.face.get("size", ())) > 0 or len(value.edge.get("point", ())) > 0)
-        and "position" in value.point
-        and len(value.point["position"]) > 0
-    ]
-    if not chunks:
-        return np.empty((0, _VEC3_LEN), dtype=np.float64)
-    return np.concatenate(chunks, axis=0)
-
-
 def _validate_size(size: tuple[int, int]) -> tuple[int, int]:
     if not isinstance(size, tuple) or len(size) != _SIZE_LEN:
         message = f"size must be a (width, height) tuple of positive ints, got {size!r}"
@@ -489,24 +549,28 @@ def _validate_size(size: tuple[int, int]) -> tuple[int, int]:
 
 
 def _infer_framing(
-    values: Mapping[str, Any],
+    geometries: Iterable[Geometry],
     target: Sequence[float] | NDArray[Any] | None,
     distance_m: float | None,
-    fov_deg: float,
+    fov_deg: float | None,
     aspect: float,
-) -> tuple[tuple[float, float, float], float]:
+) -> tuple[tuple[float, float, float], float | None]:
     resolved_target = None if target is None else _vec3("target", target)
     resolved_distance = None if distance_m is None else _positive_float("distance_m", distance_m)
-    if resolved_target is not None and resolved_distance is not None:
+    if resolved_target is not None and (resolved_distance is not None or fov_deg is None):
         return resolved_target, resolved_distance
-    positions = _geometry_positions(values)
-    if len(positions) == 0:
-        message = "render_orbit requires at least one non-empty Geometry to infer target or distance_m"
+    chunks = []
+    for geometry in dict.fromkeys(geometries):
+        table = geometry.edge if is_faceless_curves(geometry) else geometry.corner
+        chunks.append(geometry.point["position"][np.unique(table["point"])])
+    if not chunks:
+        message = "render_orbit requires at least one visible non-empty Geometry to infer target or distance_m"
         raise ValueError(message)
+    positions = np.concatenate(chunks, dtype=np.float64)
     if resolved_target is None:
         center = 0.5 * (positions.min(axis=0) + positions.max(axis=0))
         resolved_target = (_plain(float(center[0])), _plain(float(center[1])), _plain(float(center[2])))
-    if resolved_distance is None:
+    if resolved_distance is None and fov_deg is not None:
         center_arr = np.array(resolved_target, dtype=np.float64)
         radius = float(np.linalg.norm(positions - center_arr, axis=1).max())
         padded = max(radius, _MIN_FALLBACK_RADIUS) * (1.0 + _FRAME_MARGIN)
@@ -523,14 +587,20 @@ def render_orbit(  # noqa: PLR0913
     elevation_deg: float = 0.0,
     distance_m: float | None = None,
     fov_deg: float = 35.0,
+    lens_mm: float | None = None,
+    height_m: float | None = None,
+    roll_deg: float = 0.0,
     looks: Sequence[Data | Mapping[str, Any] | None] = (None, {"shader": "zebra"}),
     size: tuple[int, int] = (512, 512),
 ) -> list[Picture]:
-    """Render an orbit sweep across `azimuths` for each entry in `looks`: a turntable, one picture per angle.
+    """Render a perspective or orthographic turntable, one picture per azimuth for each look.
 
-    Infers `target` (geometry bounding-box center) and `distance_m` (bounding-sphere framing distance with
-    margin) when omitted so every angle and look shares one consistent camera ring. Returns a `list[Picture]`
-    ordered by look, then azimuth (`len(looks) * len(azimuths)` pictures).
+    All looks share a camera ring. Automatic framing uses the points referenced by faces or curve edges
+    visible in any look after `only` and `hide`. The default `target` is their bounding-box center.
+    In perspective, the default `distance_m` fits their bounding sphere with a margin, using `lens_mm`
+    in preference to `fov_deg`.
+    As in `orbit_camera`, `height_m` fixes the vertical span in metres for an orthographic view and
+    `roll_deg` rotates the camera about its view axis. Pictures are ordered by look, then azimuth.
     """
     resolved_values = _resolve_values(values)
     width, height = _validate_size(size)
@@ -542,16 +612,22 @@ def render_orbit(  # noqa: PLR0913
     if not look_list:
         message = "render_orbit requires at least one look entry"
         raise ValueError(message)
-    fov = _resolve_fov(fov_deg, None)
+    fov = _resolve_fov(fov_deg, lens_mm)
     aspect = width / height
-    resolved_target, resolved_distance = _infer_framing(resolved_values, target, distance_m, fov, aspect)
+    visible = (part for look in look_list for part in visible_geometry(resolved_values, look))
+    resolved_target, resolved_distance = _infer_framing(
+        visible, target, distance_m, fov if height_m is None else None, aspect
+    )
     cameras = [
         orbit_camera(
             resolved_target,
             azimuth_deg=az,
             elevation_deg=elevation_deg,
             distance_m=resolved_distance,
-            fov_deg=fov,
+            fov_deg=fov_deg,
+            lens_mm=lens_mm,
+            height_m=height_m,
+            roll_deg=roll_deg,
             aspect=aspect,
         )
         for az in az_list
@@ -560,6 +636,8 @@ def render_orbit(  # noqa: PLR0913
 
 
 __all__ = [
+    "CompareMode",
+    "OverlayMode",
     "compare_images",
     "image_camera",
     "orbit_camera",
