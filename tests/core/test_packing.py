@@ -37,6 +37,20 @@ def _assert_same_columns(actual: Geometry, expected: Geometry) -> None:
             np.testing.assert_array_equal(held[name], column, err_msg=f"{element}.{name}")
 
 
+@pytest.mark.parametrize(("name", "maximum"), [("stiffness", 1), ("bending_scale", 20)])
+def test_unpack_reduces_all_copies_before_selecting_representative_rows(name: str, maximum: int) -> None:
+    split = Geometry.polygons([SQUARE[i] for i in [0, 1, 2, 0, 2, 3]], range(6), point_ids=[0, 1, 2, 0, 2, 3])
+    packed = packing.from_geometry(split)
+    for pair in ([0, maximum], [maximum, 0]):
+        values = np.array([pair[0], 0, pair[1], pair[1], pair[0], 0], dtype=np.float32)
+        packed["attributes"][name] = {"level": "point", "values": values[:, None]}
+        out = packing.to_geometry(packed)
+        np.testing.assert_array_equal(out.point[name], [maximum, 0, maximum, 0])
+        values[3] = -1
+        with pytest.raises(ValueError, match=name):
+            packing.to_geometry(packed)
+
+
 def test_same_named_columns_survive_packing_and_a_kernel() -> None:
     geometry = _shared_names()
     _assert_same_columns(packing.to_geometry(packing.from_geometry(geometry)), geometry)

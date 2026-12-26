@@ -35,7 +35,14 @@ _EVEN = 1e-3
 
 
 def _tables(geometry: Geometry) -> mesh_topology.MeshTables:
-    return mesh_topology.MeshTables(geometry.point, geometry.corner, geometry.face, geometry.edge, geometry.whole)
+    return mesh_topology.MeshTables(
+        geometry.point,
+        geometry.corner,
+        geometry.face,
+        geometry.edge,
+        geometry.whole,
+        point_rules=transfer.POINT_RULES,
+    )
 
 
 def _triangles_and_faces(geometry: Geometry) -> tuple[NDArray[Any], NDArray[np.intp]]:
@@ -55,6 +62,7 @@ def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
         geometry.edge,
         geometry.whole,
         functools.partial(_triangles_and_faces, geometry),
+        point_rules=transfer.POINT_RULES,
     )
 
 
@@ -84,7 +92,8 @@ def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
 
     Returns the welded geometry and a report with `vertices` `[before, after]`, `differing` (point attributes
     whose merged rows differed from the kept row) and `degenerate_faces`. Corner attributes stay on corners;
-    `edge["point"]`, when present, is remapped to the welded point rows.
+    `edge["point"]`, when present, is remapped to the welded point rows. Welded points keep the maximum
+    of each material field, `stiffness` and `bending_scale`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(

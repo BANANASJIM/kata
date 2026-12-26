@@ -172,9 +172,15 @@ def body_proportion(
     controls: Mapping[str, Any],
     meshes: Mapping[str, Mesh],
     skeleton: Mapping[str, Any] | None,
+    *,
+    respect_stiffness: bool = True,
 ) -> tuple[dict[str, Mesh], dict[str, Any], dict[str, Any]]:
     moved, rig, report = _kata.kernel_body_proportion(
-        layout, controls, {k: _part(v) for k, v in meshes.items()}, None if skeleton is None else _skeleton(skeleton)
+        layout,
+        controls,
+        {k: _part(v) for k, v in meshes.items()},
+        None if skeleton is None else _skeleton(skeleton),
+        respect_stiffness=respect_stiffness,
     )
     joint = {} if rig is None else {"translation": rig.translations, "inverse_bind": rig.inverse_binds}
     return {k: _mesh(v) for k, v in moved.items()}, joint, report

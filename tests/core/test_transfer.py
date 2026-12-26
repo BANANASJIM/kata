@@ -44,7 +44,8 @@ def test_interpolation_normalization_and_face_inheritance() -> None:
         "rest": g.point["position"],
         "morph/raise": 2 * g.point["position"],
         "outline_normal": normals,
-        "sculpt_pin": [0, 1, 0, 1],
+        "stiffness": [0, 1, 0, 1],
+        "bending_scale": [1, 3, 1, 3],
         "outline_width": [0, 4, 8, 12],
     }
     g = g.replace(
@@ -60,10 +61,19 @@ def test_interpolation_normalization_and_face_inheritance() -> None:
     np.testing.assert_allclose(q.corner["normal"][1], q.point["outline_normal"][4])
     assert not q.corner["normal"][2].any()
     np.testing.assert_array_equal(q.corner["uv"][[1, 4]], [[0.25, 0], [0.25, 0]])
-    assert q.point["sculpt_pin"][4] == 0.25
+    assert q.point["bending_scale"][4] == 1.5
+    assert q.point["stiffness"][4] == 0.25
     assert q.point["outline_width"][4] == 1
     assert q.face["material"].tolist() == [2, 2]
     assert q.face["region/a"].all()
+
+
+def test_linear_stencils_normalize_convex_rows_and_preserve_extrapolation() -> None:
+    g = _quad().replace(point={"bending_scale": [0, 1, 1, 0]})
+    stencil = _split()
+    stencil["point_sources"]["weights"][-4:] = [0.25, 0.5, -1, 2]
+    refined, _ = transfer.apply(g, stencil)
+    np.testing.assert_array_equal(refined.point["bending_scale"][4:], np.array([2 / 3, 2], dtype=np.float32))
 
 
 def test_uv_sources_are_independent_of_point_sources() -> None:

@@ -53,7 +53,7 @@ fn position_key(point: [f32; 3]) -> [u32; 3] {
     point.map(|c| (c + 0.0_f32).to_bits())
 }
 
-fn position_groups(points: &[[f32; 3]]) -> (Vec<usize>, usize) {
+pub fn position_groups(points: &[[f32; 3]]) -> (Vec<usize>, usize) {
     let mut groups: HashMap<[u32; 3], usize> = HashMap::with_capacity(points.len());
     let mut group_of = Vec::with_capacity(points.len());
     for &p in points {

@@ -37,6 +37,26 @@ type Parts = BTreeMap<String, Geometry>;
 
 struct Geometry(Mesh);
 
+impl Geometry {
+    // The opt-out only hides the field during a topology-preserving edit.
+    fn deform<T, E>(
+        mut self,
+        respect_stiffness: bool,
+        edit: impl FnOnce(&Mesh) -> Result<(Mesh, T), E>,
+    ) -> Result<(Mesh, T), E> {
+        let saved = if respect_stiffness {
+            None
+        } else {
+            self.0.remove_column(kata_model::Level::Point, "stiffness")
+        };
+        let (mut out, report) = edit(&self.0)?;
+        if let Some(column) = saved {
+            kata_model::insert_column(&mut out.attributes, "stiffness", column);
+        }
+        Ok((out, report))
+    }
+}
+
 impl FromPyObject<'_, '_> for Geometry {
     type Error = PyErr;
 

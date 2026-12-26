@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, deform, shape, simulate, source, surface, volume
+from kata.algorithms import connect, deform, mesh, shape, simulate, source, surface, volume
 from kata.core import packing
 from kata.core.value import Data, Geometry
 
@@ -243,6 +243,127 @@ def test_stark_bending_restores_the_signed_fold_from_a_mirrored_start(faces: lis
         assert report["progress"]["converged"]
         assert not report["warnings"]
         np.testing.assert_allclose(solved["wing"].arrays["position"], expected, atol=1e-5)
+
+
+@pytest.mark.solver
+def test_spatial_bending_matches_uniform_and_free_signed_folds() -> None:
+    wing = _wing([[0, 1, 2], [0, 3, 1]])
+    start = simulate.soft_state(wing=_mirrored_wing(wing))
+
+    def solve(stiffness: float, scale: list[float] | None) -> np.ndarray[Any, Any]:
+        result, report = simulate.soft_solve(
+            bodies={"wing": {"fixed": [0, 1, 2], "bending_nm": stiffness}},
+            start=start,
+            iterations=100,
+            tolerance_n=1e-6,
+            backend="stark",
+            wing=wing.replace(point={"bending_scale": scale}),
+        )
+        assert report["progress"]["converged"]
+        return np.asarray(result["wing"].arrays["position"])
+
+    scalar = solve(1e-2, None)
+    free = solve(0, None)
+    assert scalar[3, 2] < 0 < free[3, 2]
+    np.testing.assert_array_equal(solve(1e-2, [1] * 4), scalar)
+    np.testing.assert_array_equal(solve(1e-2, [0] * 4), free)
+    np.testing.assert_array_equal(solve(1e-2, [0, 0, 5, 5]), free)
+
+
+def _split_wing(order: list[int]) -> Geometry:
+    positions = np.array([[0, 0, 0], [0.2, 0, 0], [0, 0.2, 0], [0, 0, 0], [0.1, -0.2, 0], [0.2, 0, 0]])
+    ids = np.array([40, 10, 50, 40, 1000, 10], dtype=np.uint64)
+    uv = [[0, 0.55], [1, 0.55], [0, 1], [0, 0.4], [0.5, 0], [1, 0.4]]
+    scales = np.array([1, 1, 1, 20, 1, 20])
+    return Geometry.polygons(positions[order], np.argsort(order), point_ids=ids[order]).replace(
+        corner={"uv": uv}, point={"bending_scale": scales[order]}
+    )
+
+
+def _loaded_fold_angle(wing: Geometry) -> float:
+    solved, report = simulate.soft_solve(
+        bodies={"wing": {"fixed": [40, 10, 50], "bending_nm": 5e-4, "loads_n": {1000: [0, 0, -0.001]}}},
+        wing=simulate.soften(wing, material={"kind": "membrane", **SURFACE}),
+        backend="stark",
+        iterations=100,
+        tolerance_n=1e-7,
+        threads=1,
+    )
+    assert report["progress"]["converged"]
+    state = solved["wing"].arrays
+    tip = state["position"][state["id"] == 1000][0]
+    return float(np.degrees(np.arctan2(-tip[2], -tip[1])))
+
+
+@pytest.mark.solver
+@pytest.mark.parametrize("operation", ["weld", "identity_warp"])
+def test_split_hinge_material_and_fold_ignore_point_row_order(operation: str) -> None:
+    landmarks = np.vstack((np.zeros(3), np.eye(3)))
+    angles = []
+    fields = []
+    for order in [list(range(6)), [3, 5, 2, 0, 4, 1], [0, 5, 2, 3, 4, 1], [4, 2, 1, 3, 5, 0]]:
+        split = _split_wing(order)
+        if operation == "weld":
+            wing, _ = mesh.weld(split)
+        else:
+            wing, report = deform.rbf_warp(split, landmarks, landmarks)
+            assert report["moved"] == 0
+        angles.append(_loaded_fold_angle(wing))
+        fields.append(wing.point["bending_scale"][np.argsort(wing.point["id"])])
+    np.testing.assert_array_equal(angles, angles[0])
+    assert angles[0] == pytest.approx(0.191, abs=0.001)
+    np.testing.assert_array_equal(fields, [[20, 20, 1, 1]] * len(fields))
+
+
+@pytest.mark.solver
+def test_stark_spatial_bending_splits_two_equally_loaded_folds_on_one_sheet() -> None:
+    # The fixed square has identical flaps on opposite edges, each 0.2 m from hinge to tip.
+    sheet = Geometry.polygons(
+        [[0, 0, 0], [0.2, 0, 0], [0.2, 0.2, 0], [0, 0.2, 0], [0.1, -0.2, 0], [0.1, 0.4, 0]],
+        [[0, 1, 2], [0, 2, 3], [1, 0, 4], [3, 2, 5]],
+    ).replace(face={"region/lower": [False, False, True, False]})
+    sheet = simulate.soften(sheet, material={"kind": "membrane", **SURFACE})
+
+    def angles(scale: list[float] | None, **regions: float) -> np.ndarray[Any, Any]:
+        result, report = simulate.soft_solve(
+            bodies={
+                "sheet": {
+                    "fixed": [0, 1, 2, 3],
+                    "bending_nm": 5e-4,
+                    "bending_regions": regions,
+                    "loads_n": {4: [0, 0, -0.001], 5: [0, 0, -0.001]},
+                }
+            },
+            iterations=100,
+            tolerance_n=1e-7,
+            backend="stark",
+            sheet=sheet.replace(point={"bending_scale": scale}),
+        )
+        assert report["progress"]["converged"]
+        tips = result["sheet"].arrays["position"][4:]
+        return np.asarray(np.arctan2(-tips[:, 2], np.abs(tips[:, 1] - [0, 0.2])))
+
+    uniform = angles(None)
+    np.testing.assert_allclose(uniform[0], uniform[1], rtol=0.01)
+    split = angles([10, 30, 1, 1, 1, 1])
+    assert 0 < split[0] < split[1] / 10
+    assert split[1] == pytest.approx(uniform[1], rel=0.01)
+    np.testing.assert_allclose(angles(None, lower=20), split, rtol=0.01)
+    np.testing.assert_allclose(angles([2, 2, 1, 1, 1, 1], **{"region/lower": 10}), split, rtol=0.01)
+
+
+@pytest.mark.parametrize(
+    "regions", [{"a": -1}, {"a": np.nan}, {"a": np.inf}, {"a": True}, {"absent": 1}, {"a": 1, "region/a": 2}]
+)
+def test_soft_solve_refuses_invalid_bending_regions(regions: dict[str, float]) -> None:
+    wing = _wing([[0, 1, 2], [0, 3, 1]]).replace(face={"region/a": [True, False]})
+    with pytest.raises((TypeError, ValueError), match="bending_regions"):
+        simulate.soft_solve(
+            bodies={"wing": {"fixed": [0, 1, 2], "bending_nm": 1e-2, "bending_regions": regions}},
+            iterations=100,
+            tolerance_n=1e-6,
+            wing=wing,
+        )
 
 
 @pytest.mark.solver

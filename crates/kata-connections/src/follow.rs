@@ -1,7 +1,7 @@
 //! Follow independent support patches, grouped by connected shell.
 use crate::{Rows, anchors::Sample, components, field::symmetric_eigen, harmonic, labels};
 use glam::{DMat3, DQuat, DVec3, Vec3};
-use kata_kernel::field::{displace_mesh, polar_rotation};
+use kata_kernel::field::{Similarity, displace_mesh, polar_rotation};
 use kata_model::Mesh;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -88,6 +88,28 @@ impl<'a> Motion<'a> {
         Ok(())
     }
 
+    fn resist_stretch(&self, rows: &[usize], shifts: &mut [Vec3], stiffness: &[f32]) -> Result<(), String> {
+        if !rows.iter().any(|&i| stiffness[i] > 0.) {
+            return Ok(());
+        }
+        // A fixed shell resists motion in its bind frame. Free shells keep their best rigid motion.
+        let anchored = rows.iter().any(|&i| self.pinned[i] == Some((DVec3::ZERO, None)));
+        let frame = if anchored {
+            None
+        } else {
+            let samples: Vec<_> = rows
+                .iter()
+                .map(|&i| (self.mesh.positions[i].into(), shifts[i]))
+                .collect();
+            Some(Similarity::fit(&samples).map_err(|e| e.to_string())?.rigid())
+        };
+        for &i in rows {
+            let rigid = frame.map_or(Vec3::ZERO, |fit| fit.shift(self.mesh.positions[i].into()));
+            shifts[i] = shifts[i].lerp(rigid, stiffness[i]);
+        }
+        Ok(())
+    }
+
     pub(super) fn finish(self, mut notes: Value) -> Result<(Mesh, Value), String> {
         let graphs = harmonic::build_graphs(self.mesh, &self.twins, &self.shells, &self.shell_of);
         let mut shifts = vec![Vec3::ZERO; self.twins.len()];
@@ -96,6 +118,7 @@ impl<'a> Motion<'a> {
         let ids = self.mesh.point_keys();
         let mut peak = 0_f32;
         let mut moved = 0;
+        let stiffness = self.mesh.stiffness();
         for (shell, rows) in self.shells.iter().enumerate() {
             if !self.active[shell] {
                 unbound.push(ids[rows[0]]);
@@ -117,6 +140,9 @@ impl<'a> Motion<'a> {
             );
             for (&i, delta) in rows.iter().zip(solved) {
                 shifts[i] = delta.as_vec3();
+            }
+            if let Some(field) = &stiffness {
+                self.resist_stretch(rows, &mut shifts, field)?;
             }
         }
         for &i in self.shells.iter().flatten() {

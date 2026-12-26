@@ -109,7 +109,7 @@ def test_soft_select_handles_seams_islands_mirror_and_pin() -> None:
 
     pin_attr = np.zeros(len(g.point["id"]), dtype=np.float32)
     pin_attr[[1, 2, 3, 4, 6]] = 1.0
-    attr_locked = sculpt.soft_select(g.replace(point={"sculpt_pin": pin_attr}), region="near", extent=2.0)
+    attr_locked = sculpt.soft_select(g.replace(point={"stiffness": pin_attr}), region="near", extent=2.0)
     np.testing.assert_allclose(_dense_weights(g, attr_locked), [0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0])
 
     # Geodesic selection stays on the picked island; straight-line distance reaches across.
@@ -414,16 +414,16 @@ def test_coincident_unselected_pinned_and_unreferenced_stay_still() -> None:
     assert seam_moved.point["position"][4, 2] == pytest.approx(0.2)
 
 
-def test_sculpt_pin_combinations_landmarks_and_validation() -> None:
+def test_stiffness_combinations_landmarks_and_validation() -> None:
     base = _patch()
     half_pin = np.full(len(base.point["id"]), 0.5, dtype=np.float32)
-    pinned = base.replace(point={"sculpt_pin": half_pin})
+    pinned = base.replace(point={"stiffness": half_pin})
 
-    # `selection` mode applies `1 - sculpt_pin` once (0.5, NOT 0.25).
+    # `selection` mode applies `1 - stiffness` once (0.5, NOT 0.25).
     moved_sel, _ = sculpt.sculpt(pinned, brush={"grab": [0.0, 0.0, 1.0]}, selection={"region": "near"})
     assert moved_sel.point["position"][1, 2] == pytest.approx(0.5)
 
-    # `pin={"region": ...}` is NOT weakened by `sculpt_pin = 0.5`: region/near vertices stay completely fixed.
+    # `pin={"region": ...}` is NOT weakened by `stiffness = 0.5`: region/near vertices stay completely fixed.
     locked, _ = sculpt.sculpt(
         pinned,
         brush={"grab": [0.0, 0.0, 1.0]},
@@ -433,8 +433,8 @@ def test_sculpt_pin_combinations_landmarks_and_validation() -> None:
     np.testing.assert_array_equal(locked.point["position"][[1, 2, 3, 4, 6], 2], 0.0)
     assert locked.point["position"][5, 2] == pytest.approx(0.5)
 
-    # `hold_points(..., region=...)` still freezes vertices even when `sculpt_pin == 1.0`.
-    full_pin = base.replace(point={"sculpt_pin": np.ones(len(base.point["id"]), dtype=np.float32)})
+    # `hold_points(..., region=...)` still freezes vertices even when `stiffness == 1.0`.
+    full_pin = base.replace(point={"stiffness": np.ones(len(base.point["id"]), dtype=np.float32)})
     shifted = full_pin.replace(point={"position": full_pin.point["position"] + np.array([0.0, 0.0, 0.3], np.float32)})
     held, hold_rep = sculpt.hold_points(shifted, full_pin, region="near")
     assert hold_rep["frozen"]["held"] == 5
@@ -741,7 +741,7 @@ def _plane_mesh(  # noqa: PLR0913
     )
 
 
-def test_sculpt_pinch_and_crease_brushes_including_mirrored_lobes() -> None:
+def test_pinch_and_crease_brushes_including_mirrored_lobes() -> None:
     # Curved patch z = -0.5 * x^2: pinch moves strictly tangentially and clamps against overshoot.
     curved = _plane_mesh(5, 5, step=0.1, x0=-0.2, y0=-0.2, z_fn=lambda x, _y: -0.5 * x * x)
     pinched, rep = sculpt.sculpt(curved, brush={"pinch": {"strength": 1.8, "toward": [0.0, 0.0, 0.0]}})
@@ -934,12 +934,12 @@ def test_stroke_region_barrier_and_pin_protection() -> None:
     np.testing.assert_array_equal(delta_strips[right_strip], 0.0)
     assert np.min(delta_strips[pos[:, 0] < 0.0299, 2]) < -0.003
 
-    # Pin protection: explicit point IDs, region pin, and persistent `point["sculpt_pin"]`.
+    # Pin protection: explicit point IDs, region pin, and persistent `point["stiffness"]`.
     pinned_ids = [int(mesh.point["id"][2 * 11 + 1]), int(mesh.point["id"][2 * 11 + 2])]
     pin_attr = np.zeros(len(pos), dtype=np.float32)
     pin_attr[2 * 11 + 3] = 1.0
     pin_attr[2 * 11 + 4] = 0.5
-    pinned_mesh = mesh.replace(point={"sculpt_pin": pin_attr})
+    pinned_mesh = mesh.replace(point={"stiffness": pin_attr})
 
     out_pin, _ = sculpt.stroke(
         pinned_mesh,

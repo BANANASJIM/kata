@@ -168,7 +168,8 @@ def _concat_union_column(
         elif is_sentinel:
             chunks.append(np.full((count, *tail), -1, dtype=dtype))
         else:
-            chunks.append(np.zeros((count, *tail), dtype=dtype))
+            fill = t.point_rules.get(col_name, {}).get("default", 0.0) if element == "point" else 0.0
+            chunks.append(np.full((count, *tail), fill, dtype=dtype))
     return np.concatenate(chunks, axis=0)
 
 
@@ -424,7 +425,7 @@ def combine_points(
         if diff_count:
             differing[col_name] = diff_count
             ctx.warnings.append(f"welded vertices had {diff_count} differing value(s) in point[{col_name!r}]")
-        point[col_name] = full[weld_res.kept]
+        point[col_name] = ctx.tables[0].welded_column(col_name, full, weld_res.first, weld_res.kept)
     return point, differing, unified_joints, joint_remap
 
 

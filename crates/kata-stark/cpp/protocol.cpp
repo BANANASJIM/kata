@@ -78,6 +78,7 @@ Body body(std::FILE* in) {
     b.membrane_mu = take<double>(in);
     b.membrane_kappa = take<double>(in);
     b.bending = take<double>(in);
+    b.bending_scale = floats(in, count(in));
     b.tets = cells<4>(in);
     b.shape = floats(in, 9 * b.tets.size());
     b.volume = floats(in, b.tets.size());

@@ -63,6 +63,44 @@ def _inferred_array(given: Any, name: str) -> NDArray[Any]:
 type _Schema = dict[str, dict[str, Any]]
 
 
+def point_maximum(ids: NDArray[np.uint64], values: NDArray[Any]) -> NDArray[Any]:
+    """Give every copy of a stable point ID its strongest value."""
+    if np.all(ids[:-1] < ids[1:]):
+        return values
+    _, first, groups = np.unique(ids, return_index=True, return_inverse=True)
+    if len(first) == len(ids):
+        return values
+    strongest = values[first]
+    np.maximum.at(strongest, groups, values)
+    return strongest[groups]
+
+
+def point_scalar(name: str, given: Any, positions: Any, ids: Any) -> NDArray[Any]:
+    """Validate every source row before reducing seam copies, including rows that will be discarded."""
+    spec = standard.GEOMETRY["point"][name]
+    raw = np.asarray(given)
+    check_storage_dtype(raw.dtype, path=name)
+    if raw.dtype.kind not in "fiu":
+        message = f"{name} requires real numbers"
+        raise TypeError(message)
+    if positions is None or raw.shape != (len(positions),):
+        message = f"{name} needs one scalar per point"
+        raise ValueError(message)
+    upper = spec.get("maximum", np.finfo(spec["type"]).max)
+    if not (np.isfinite(raw).all() and (raw >= spec["minimum"]).all() and (raw <= upper).all()):
+        message = f"{name} must be finite and in [{spec['minimum']}, {upper}]"
+        raise ValueError(message)
+    array = np.asarray(raw, dtype=spec["type"])
+    if spec.get("seam") == "max" and ids is not None:
+        id_array = (
+            ids
+            if isinstance(ids, np.ndarray) and ids.dtype == np.uint64
+            else checked_int_array(ids, np.dtype(np.uint64), name="id")
+        )
+        return point_maximum(id_array, array)
+    return array
+
+
 def _cast_column(given: Any, dtype: np.dtype[Any], name: str) -> NDArray[Any]:
     # A single-field record can silently cast to its numeric field, even inside an object array.
     raw = np.asarray(given)
@@ -92,24 +130,51 @@ def _column(name: str, given: Any, table: _Schema | None = None) -> _Slot:
     return snapshot(array)
 
 
+def _bounded_column(slots: Mapping[str, _Slot], name: str, given: Any) -> _Slot:
+    positions = slots["position"].view() if "position" in slots else None
+    ids = slots["id"].view() if "id" in slots else None
+    return snapshot(point_scalar(name, given, positions, ids))
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class _Columns(_ArrayTable):
     schema: _Schema | None = field(repr=False)
 
     def updated(self, changes: Arrays) -> _Columns:
         slots = dict(self.slots)
+        bounded: list[tuple[str, Any]] = []
         for name, given in changes.items():
             if given is None:
                 slots.pop(name, None)
+            elif "minimum" in standard.attribute(self.schema or {}, name):
+                bounded.append((name, given))
             else:
                 slots[name] = _column(name, given, self.schema)
+        for name, given in bounded:
+            slots[name] = _bounded_column(slots, name, given)
+        if "id" in changes or "position" in changes:
+            touched = {name for name, _ in bounded}
+            point_count = slots["position"].shape[0] if "position" in slots else None
+            for name in list(slots):
+                if name in touched or "minimum" not in standard.attribute(self.schema or {}, name):
+                    continue
+                if "id" in changes or point_count is None or slots[name].shape != (point_count,):
+                    slots[name] = _bounded_column(slots, name, slots[name].view())
         return _Columns(MappingProxyType(slots), self.schema)
 
 
 def _frozen(arrays: Arrays, table: _Schema | None = None) -> _Columns:
     if isinstance(arrays, _Columns) and arrays.schema is table:
         return arrays
-    slots = {name: _column(name, given, table) for name, given in arrays.items()}
+    slots: dict[str, _Slot] = {}
+    bounded: list[tuple[str, Any]] = []
+    for name, given in arrays.items():
+        if "minimum" in standard.attribute(table or {}, name):
+            bounded.append((name, given))
+        else:
+            slots[name] = _column(name, given, table)
+    for name, given in bounded:
+        slots[name] = _bounded_column(slots, name, given)
     return _Columns(MappingProxyType(slots), table)
 
 

@@ -93,6 +93,7 @@ def _with_changes(sm: SeamMesh, changes: Mapping[str, Mapping[str, Any]]) -> Sea
         {**sm.edge, **changes.get("edge", {})},
         {**sm.whole, **changes.get("whole", {})},
         sm.triangles_fn,
+        point_rules=sm.point_rules,
     )
 
 

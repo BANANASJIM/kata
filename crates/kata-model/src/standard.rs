@@ -54,6 +54,10 @@ pub struct ColumnSpec {
     #[serde(default)]
     pub width: Option<serde_json::Value>,
     pub transfer: String,
+    pub seam: Option<String>,
+    pub default: Option<f32>,
+    pub minimum: Option<f32>,
+    pub maximum: Option<f32>,
     #[serde(default)]
     pub unit: UnitSpec,
     #[serde(default)]

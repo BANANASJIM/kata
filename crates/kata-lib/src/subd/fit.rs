@@ -1491,6 +1491,11 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
         search,
     } = goal.pull(target)?;
     let level = grid.level;
+    if let Some(stiffness) = mesh.stiffness() {
+        for (i, &row) in cage.first.iter().enumerate() {
+            x[i] = x[i].lerp(cage.positions[i], f64::from(stiffness[row]));
+        }
+    }
     let separation = goal.separate(mesh, &mut x)?;
     // Report the actual saved f32 control mesh, including quantization.
     rounded(&mut x);

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,21 @@ impl Mesh {
         [name.to_owned(), level_key(level, name)]
             .into_iter()
             .find(|key| self.attributes.get(key).is_some_and(|column| column.level == level))
+    }
+
+    /// The strongest resistance on any seam copy of each point. Absent means fully compliant.
+    #[must_use]
+    pub fn stiffness(&self) -> Option<Cow<'_, [f32]>> {
+        let values = self.column(Level::Point, "stiffness")?.as_floats()?;
+        let (groups, count) = crate::normals::position_groups(&self.positions);
+        if count == values.len() {
+            return Some(Cow::Borrowed(values));
+        }
+        let mut strongest = vec![0_f32; count];
+        for (&group, &value) in groups.iter().zip(values) {
+            strongest[group] = strongest[group].max(value);
+        }
+        Some(Cow::Owned(groups.iter().map(|&group| strongest[group]).collect()))
     }
 
     /// The column of one level by its name.
@@ -245,6 +261,18 @@ impl Attribute {
                 self.level
             ));
         }
+        if let Some(spec) = crate::standard::core_standard().attribute(self.level, name)
+            && let Some(min) = spec.minimum
+        {
+            let max = spec.maximum.unwrap_or(f32::INFINITY);
+            if self.width != 1
+                || !self
+                    .as_floats()
+                    .is_some_and(|rows| rows.iter().all(|v| v.is_finite() && (min..=max).contains(v)))
+            {
+                return Err(format!("{name} requires one finite float in [{min}, {max}] per point"));
+            }
+        }
         let float_only = matches!(self.carry, Carry::Linear | Carry::LinearInIsland | Carry::Weights);
         if float_only && matches!(self.values, Values::I32(_)) {
             return Err(format!(
@@ -281,6 +309,39 @@ pub struct Spec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seam_copies_use_the_strongest_stiffness_for_each_position() {
+        let mut mesh = Mesh {
+            positions: [[0.; 3], [1.; 3], [0.; 3], [1.; 3]].into(),
+            point_ids: Some([4, 9, 4, 10].into()),
+            ..Mesh::default()
+        };
+        mesh.attributes
+            .insert("stiffness".into(), Attribute::floats(1, [0., 0.5, 1., 0.]));
+        let field = mesh.stiffness().expect("point field");
+        assert_eq!(&field[..], &[1., 0.5, 1., 0.5]);
+    }
+
+    #[test]
+    fn material_fields_require_bounded_point_scalars() {
+        let mut mesh = Mesh {
+            positions: [[0.; 3]; 2].into(),
+            ..Mesh::default()
+        };
+        for (name, good) in [("stiffness", 1.), ("bending_scale", 20.)] {
+            mesh.attributes.insert(name.into(), Attribute::floats(1, [0., good]));
+            assert!(mesh.validate().is_ok());
+            for invalid in [-0.1, f32::NAN, f32::INFINITY] {
+                mesh.attributes.insert(name.into(), Attribute::floats(1, [0., invalid]));
+                assert!(mesh.validate().is_err());
+            }
+            mesh.attributes.clear();
+        }
+        mesh.attributes
+            .insert("stiffness".into(), Attribute::floats(1, [0., 1.1]));
+        assert!(mesh.validate().is_err());
+    }
 
     #[test]
     fn columns_of_several_levels_share_a_name() {

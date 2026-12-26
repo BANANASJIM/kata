@@ -154,6 +154,8 @@ pub struct Body {
     pub tri_rest: Vec<TriRest>,
     /// Implicit discrete-shell bending stiffness (`N m`) about rest fold angles when `hinges` is empty.
     pub bending_nm: f64,
+    /// Dimensionless multipliers per surface point for implicit bending. Empty means uniform.
+    pub bending_scale: Vec<f64>,
     pub tets: Vec<[u32; 4]>,
     /// Per tet, row-major: the inverse of the rest edge matrix times the inverse active stretch.
     pub shape: Vec<[f64; 9]>,
@@ -458,6 +460,14 @@ impl Body {
                 "proximal_n_m and bending_nm must be finite and nonnegative".into(),
             ));
         }
+        if !self.bending_scale.is_empty()
+            && (self.bending_scale.len() != self.surface_points as usize
+                || !self.bending_scale.iter().copied().all(nonnegative))
+        {
+            return Err(Error::Failed(
+                "bending_scale requires one finite nonnegative value per surface point".into(),
+            ));
+        }
         if !nonnegative(self.thickness_m) || !nonnegative(self.guide_n_m) {
             return Err(Error::Failed(
                 "thickness_m and guide_n_m must be finite and nonnegative".into(),
@@ -613,6 +623,7 @@ mod tests {
             membrane_moduli: [0., 0.],
             tri_rest: vec![],
             bending_nm: 0.,
+            bending_scale: vec![],
             tets: vec![],
             shape: vec![],
             volume: vec![],

@@ -19,6 +19,7 @@ from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
 from kata.kernels.camera import finite_number
 from kata.kernels.mesh import mirror as mesh_mirror
+from kata.kernels.mesh.topology import welded_maximum
 
 # Width of a drawn curve, in lengths of it or in edges of the cage it shapes, and how many colours tell curves apart.
 _DRAWN_WIDTH = 0.008
@@ -719,7 +720,9 @@ def _subd_evaluate(cage: Geometry, *, level: int, derivatives: bool) -> tuple[Ge
     return packing.to_geometry(mesh, whole), report
 
 
-def _controls(cage: Geometry) -> dict[str, Any]:
+def _controls(cage: Geometry, *, respect_stiffness: bool = True) -> dict[str, Any]:
+    if not respect_stiffness:
+        cage = cage.replace(point={"stiffness": None})
     # Keep one native row per point even across corner seams.
     return packing.from_geometry(cage.replace(corner={name: None for name in cage.corner if name != "point"}))
 
@@ -1019,9 +1022,16 @@ def _wall_faces(report: dict[str, Any], target: Geometry | None) -> None:
 
 @register(id="subd_fit")
 def subd_fit(
-    cage: Geometry, target: Geometry | None = None, *, settings: SubdFitSettings | Mapping[str, Any] | None = None
+    cage: Geometry,
+    target: Geometry | None = None,
+    *,
+    settings: SubdFitSettings | Mapping[str, Any] | None = None,
+    respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Fit a subdivision surface to named curves, point goals or a target surface by pulling its cage.
+
+    By default, `point["stiffness"]` damps cage displacement and pins controls at 1.
+    Set `respect_stiffness=False` to ignore it.
 
     Start from a cage that already looks right: the result keeps its shape between the curves, wrinkles included.
     With a reference to follow, draw the lines that matter, such as eyes, lips and the profile, give the reference as
@@ -1113,7 +1123,11 @@ def subd_fit(
     """
     rows = _constraint_rows(cage, settings, target)
     goal = None if target is None else packing.surface(target)
-    mesh, report = native.subd_fit(_controls(cage), goal, rows)
+    if respect_stiffness and "stiffness" in cage.point:
+        first = native.position_remap(cage.point["position"])
+        rigid = np.flatnonzero(welded_maximum(cage.point["stiffness"], first) == 1.0)
+        rows["fixed"] = sorted(set(rows.get("fixed", ())).union(rigid.tolist()))
+    mesh, report = native.subd_fit(_controls(cage, respect_stiffness=respect_stiffness), goal, rows)
     _wall_faces(report, target)
     pulled = _moved(cage, mesh)
     names = [key for key in cage.point if key.startswith(packing.MORPH)]
@@ -1406,8 +1420,13 @@ def subd_curves(
 
 
 @register(id="subd_fair")
-def subd_fair(cage: Geometry, *, settings: Mapping[str, Any], level: int = 2) -> tuple[Geometry, dict[str, Any]]:
+def subd_fair(
+    cage: Geometry, *, settings: Mapping[str, Any], level: int = 2, respect_stiffness: bool = True
+) -> tuple[Geometry, dict[str, Any]]:
     """Smooth selected cage vertices within a movement limit and protect limit samples along optional chains.
+
+    By default, `point["stiffness"]` reduces the proposed step before fold checks and pins controls at 1.
+    Set `respect_stiffness=False` to ignore it.
 
     In `settings`, give stable cage point IDs for `vertices` and for each chain in `keep`. Set `max_move_m` to the
     largest allowed displacement. The other vertices settle around controls that reach the limit. To smooth a lone
@@ -1428,7 +1447,9 @@ def subd_fair(cage: Geometry, *, settings: Mapping[str, Any], level: int = 2) ->
     (0.0, 0)
     """
     _numbers(level=level)
-    mesh, report = native.subd_fair(_controls(cage), _constraint_rows(cage, settings), level)
+    mesh, report = native.subd_fair(
+        _controls(cage, respect_stiffness=respect_stiffness), _constraint_rows(cage, settings), level
+    )
     return _moved(cage, mesh), report
 
 

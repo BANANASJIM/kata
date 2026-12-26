@@ -130,13 +130,14 @@ pub(super) fn kernel_structure_align<'py>(
     ))
 }
 
-#[pyfunction]
+#[pyfunction(signature=(layout, controls, meshes, skeleton, *, respect_stiffness=true))]
 pub(super) fn kernel_body_proportion<'py>(
     py: Python<'py>,
     layout: &Bound<'py, PyAny>,
     controls: &Bound<'py, PyAny>,
     meshes: Parts,
     skeleton: Option<&Skeleton>,
+    respect_stiffness: bool,
 ) -> PyResult<Proportions<'py>> {
     let layout = from_python(layout, "layout")?;
     let controls = from_python(controls, "controls")?;
@@ -161,7 +162,10 @@ pub(super) fn kernel_body_proportion<'py>(
             });
             let moved = meshes
                 .into_iter()
-                .map(|(k, v)| solved.apply(&k, &v.0).map(|mesh| (k, Part(mesh))))
+                .map(|(k, v)| {
+                    v.deform(respect_stiffness, |mesh| solved.apply(&k, mesh).map(|out| (out, ())))
+                        .map(|(mesh, ())| (k, Part(mesh)))
+                })
                 .collect::<Result<_, _>>()?;
             Ok::<_, kata_anatomy::Error>((moved, rig))
         })

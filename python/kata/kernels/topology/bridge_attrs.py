@@ -42,7 +42,7 @@ def combine_unwelded(
     combined, warnings = mesh_assemble.combine_pair(
         ("a", "b"), [tables_a, tables_b], weld_res, remap_skin_joints, whole_policies
     )
-    return MeshTables(**combined), n_a, warnings
+    return MeshTables(**combined, point_rules=tables_a.point_rules), n_a, warnings
 
 
 def _interp_skin_columns(

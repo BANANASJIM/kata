@@ -470,7 +470,7 @@ pub(super) fn kernel_cage_deform<'py>(
     Ok((Part(out), to_python(py, &report)?))
 }
 
-#[pyfunction(signature=(mesh, support, *, contact_ids=None, support_region=None, offsets=None, falloff="arap", falloff_m=None, iterations=8, enforce_clearance=true, transport="surface", update_rest=true, folds=None, gap=None))]
+#[pyfunction(signature=(mesh, support, *, contact_ids=None, support_region=None, offsets=None, falloff="arap", falloff_m=None, iterations=8, enforce_clearance=true, transport="surface", update_rest=true, folds=None, gap=None, respect_stiffness=true))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_surface_conform<'py>(
     py: Python<'py>,
@@ -487,6 +487,7 @@ pub(super) fn kernel_surface_conform<'py>(
     update_rest: bool,
     folds: Option<&Bound<'py, PyAny>>,
     gap: Option<f32>,
+    respect_stiffness: bool,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let contact_ids = contact_ids
         .filter(|v| !v.is_none())
@@ -508,14 +509,16 @@ pub(super) fn kernel_surface_conform<'py>(
     };
     let (out, report) = py
         .detach(|| {
-            surface_conform_mesh(
-                &mesh.0,
-                &support.0,
-                contact_ids.as_deref(),
-                support_region,
-                &offsets,
-                opts,
-            )
+            mesh.deform(respect_stiffness, |input| {
+                surface_conform_mesh(
+                    input,
+                    &support.0,
+                    contact_ids.as_deref(),
+                    support_region,
+                    &offsets,
+                    opts,
+                )
+            })
         })
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))
@@ -551,7 +554,7 @@ pub(super) fn kernel_resolve_clearance<'py>(
     Ok((Part(out), to_python(py, &report)?))
 }
 
-#[pyfunction(signature=(mesh, target, *, target_region=None, iterations=10, step=0.4, mode="laplacian", max_aspect=3.5, fixed=None, slides=None, feature_edges=None, corner_angle_deg=45.0, boundary="fix", max_slide_m=None, min_normal_dot=0.2, weights=None, transport="surface", update_rest=true, folds=None, gap=None))]
+#[pyfunction(signature=(mesh, target, *, target_region=None, iterations=10, step=0.4, mode="laplacian", max_aspect=3.5, fixed=None, slides=None, feature_edges=None, corner_angle_deg=45.0, boundary="fix", max_slide_m=None, min_normal_dot=0.2, weights=None, transport="surface", update_rest=true, folds=None, gap=None, respect_stiffness=true))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_surface_relax<'py>(
     py: Python<'py>,
@@ -574,6 +577,7 @@ pub(super) fn kernel_surface_relax<'py>(
     update_rest: bool,
     folds: Option<&Bound<'py, PyAny>>,
     gap: Option<f32>,
+    respect_stiffness: bool,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let fixed_ids = match fixed.filter(|v| !v.is_none()) {
         Some(v) => array::<u64>(v, "fixed", "uint64", &[])?,
@@ -601,16 +605,18 @@ pub(super) fn kernel_surface_relax<'py>(
     };
     let (out, report) = py
         .detach(|| {
-            surface_relax_mesh(
-                &mesh.0,
-                &target.0,
-                target_region,
-                &fixed_ids,
-                &slides_vec,
-                &feature_edge_pairs,
-                blend_weights.as_deref(),
-                opts,
-            )
+            mesh.deform(respect_stiffness, |input| {
+                surface_relax_mesh(
+                    input,
+                    &target.0,
+                    target_region,
+                    &fixed_ids,
+                    &slides_vec,
+                    &feature_edge_pairs,
+                    blend_weights.as_deref(),
+                    opts,
+                )
+            })
         })
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))
@@ -712,7 +718,7 @@ pub(super) fn kernel_transfer_morphs<'py>(
     Ok((out_arrays, to_python(py, &report)?))
 }
 
-#[pyfunction(signature=(mesh, source_points, target_points, *, kernel="thin_plate", smoothing=0.0, support_radius=None, carry_morphs=true, update_rest=true))]
+#[pyfunction(signature=(mesh, source_points, target_points, *, kernel="thin_plate", smoothing=0.0, support_radius=None, carry_morphs=true, update_rest=true, respect_stiffness=true))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_rbf_warp_mesh<'py>(
     py: Python<'py>,
@@ -724,6 +730,7 @@ pub(super) fn kernel_rbf_warp_mesh<'py>(
     support_radius: Option<f64>,
     carry_morphs: bool,
     update_rest: bool,
+    respect_stiffness: bool,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let src = column::<f64, 3>(source_points, "source_points", "float64")?;
     let dst = column::<f64, 3>(target_points, "target_points", "float64")?;
@@ -735,7 +742,9 @@ pub(super) fn kernel_rbf_warp_mesh<'py>(
     let (out, report) = py
         .detach(|| {
             let warp = RbfWarp::fit(&src, &dst, opts)?;
-            Ok::<_, String>(warp_mesh(&mesh.0, &warp, carry_morphs, update_rest))
+            mesh.deform(respect_stiffness, |input| {
+                Ok::<_, String>(warp_mesh(input, &warp, carry_morphs, update_rest))
+            })
         })
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))

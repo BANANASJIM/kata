@@ -20,6 +20,7 @@ fn panel() -> Body {
         solid_moduli: [0., 0.],
         membrane_moduli: [10., 20.],
         bending_nm: 0.,
+        bending_scale: vec![],
         tets: vec![],
         shape: vec![],
         volume: vec![],
@@ -329,6 +330,7 @@ fn pure_cable_body_without_tets_or_triangles_solves_stably() {
         membrane_moduli: [0., 0.],
         tri_rest: vec![],
         bending_nm: 0.,
+        bending_scale: vec![],
         tets: vec![],
         shape: vec![],
         volume: vec![],
@@ -393,6 +395,7 @@ fn point_triangle_attachment_cross_link_and_gravity_work_together() {
         solid_moduli: [0., 0.],
         membrane_moduli: [0., 0.],
         bending_nm: 0.,
+        bending_scale: vec![],
         tets: vec![],
         shape: vec![],
         volume: vec![],
@@ -463,6 +466,37 @@ fn same_equilibrium(a: &Problem, b: &Problem) {
     let y = equilibrium(b);
     for (p, q) in x[0].iter().flatten().zip(y[0].iter().flatten()) {
         assert!((p - q).abs() < 1e-10, "{x:?} vs {y:?}");
+    }
+}
+
+#[test]
+fn spatial_bending_averages_only_the_edge_endpoints() {
+    let mut scalar = folded_panel(0.);
+    scalar.bodies[0].loads.push((3, [0., 0., -1e-3]));
+    let mut scaled = scalar.clone();
+    scaled.bodies[0].bending_scale = vec![1.; 4];
+    assert_eq!(equilibrium(&scalar), equilibrium(&scaled));
+    scaled.bodies[0].bending_scale = vec![0., 0.5, 12., 13.];
+    scalar.bodies[0].bending_nm *= 0.25;
+    same_equilibrium(&scalar, &scaled);
+    assert!(scaled.required_capabilities().spatial_bending);
+
+    let mut mirrored = folded_panel(0.35);
+    mirrored.bodies[0].start[3][2] *= -1.;
+    mirrored.bodies[0].bending_scale = vec![0., 0., 1., 1.];
+    let mut free = mirrored.clone();
+    free.bodies[0].bending_nm = 0.;
+    free.bodies[0].bending_scale.clear();
+    assert_eq!(equilibrium(&free), equilibrium(&mirrored));
+}
+
+#[test]
+fn spatial_bending_rejects_invalid_scales_before_launch() {
+    for scales in [vec![-1.; 4], vec![f64::NAN; 4], vec![f64::INFINITY; 4], vec![1.; 3]] {
+        let mut problem = folded_panel(0.);
+        problem.bodies[0].bending_scale = scales;
+        let err = problem.validate().expect_err("bad scale");
+        assert!(err.to_string().contains("bending_scale"));
     }
 }
 

@@ -363,6 +363,7 @@ Changing where points are. Import via `from kata.algorithms.shape import <fn>`.
 | `morph` | step | Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, any blendshape. |
 | `offset` | step | Move chosen points, named by stable ID, each by its own delta in meters. |
 | `place` | step | Put points where a result says: `result` holds the stable `id` and the `position` of each point it places. |
+| `set_stiffness` | step | Set point stiffness from 0 (fully compliant, the default field) to 1 (rigid). |
 | `symmetrize` | step | Symmetrize vertex positions, normals, `morph/*` deltas, and optional `rest` across `coord[axis] == center`. |
 | `transform` | step | Move every point by a 4 by 4 matrix (row-major, applied to column vectors). |
 

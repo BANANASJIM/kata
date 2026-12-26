@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -35,6 +35,14 @@ class MeshTables:
     face: Mapping[str, Any]
     edge: Mapping[str, Any]
     whole: Mapping[str, Any]
+    point_rules: Mapping[str, Mapping[str, Any]] = field(default_factory=dict, kw_only=True)
+
+    def welded_column(
+        self, name: str, values: NDArray[Any], first: NDArray[np.uint32], kept: NDArray[np.bool_]
+    ) -> NDArray[Any]:
+        if self.point_rules.get(name, {}).get("seam") == "max" and not kept.all():
+            return welded_maximum(values, first)[kept]
+        return values[kept]
 
 
 def same_rows(values: NDArray[Any], targets: NDArray[Any]) -> NDArray[np.bool_]:
@@ -46,6 +54,13 @@ def same_rows(values: NDArray[Any], targets: NDArray[Any]) -> NDArray[np.bool_]:
         bits = np.dtype(f"u{a.dtype.itemsize}")
         a, b = np.ascontiguousarray(a).view(bits), np.ascontiguousarray(b).view(bits)
     return np.asarray((a == b).all(axis=1))
+
+
+def welded_maximum(values: NDArray[Any], first: NDArray[np.uint32]) -> NDArray[Any]:
+    """Share the largest field value with all copies of each welded point."""
+    peaks = values.copy()
+    np.maximum.at(peaks, first, values)
+    return peaks[first]
 
 
 def weld_tables(
@@ -65,7 +80,7 @@ def weld_tables(
         count = int((~same_rows(array, array[first])).sum())
         if count:
             differing[name] = count
-    point = {name: array[kept] for name, array in tables.point.items()}
+    point = {name: tables.welded_column(name, array, first, kept) for name, array in tables.point.items()}
     changes: dict[str, Mapping[str, Any]] = {"point": point, "corner": {"point": remap[tables.corner["point"]]}}
     if "point" in tables.edge:
         changes["edge"] = {"point": remap[tables.edge["point"]]}

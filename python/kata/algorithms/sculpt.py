@@ -8,12 +8,12 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
-from kata.core.selection import point_ids_of
+from kata.core.selection import finite_real, point_ids_of
 from kata.core.value import Geometry
 from kata.kernels import native
+from kata.kernels.mesh.topology import welded_maximum
 
 MORPH_PREFIX = "morph/"
-PIN_ATTR = "sculpt_pin"
 _STROKE_BRUSHES = frozenset({"crease", "pinch", "inflate", "flatten", "smooth"})
 _STROKE_DISTANCES = frozenset({"geodesic", "euclidean"})
 _TRANSPORTS = frozenset({"surface", "vertex"})
@@ -52,18 +52,6 @@ def _triangles(geometry: Geometry) -> NDArray[Any]:
     return np.empty((0, 3), dtype=np.uint32)
 
 
-def _selection_mesh(geometry: Geometry) -> dict[str, Any]:
-    has_faces = "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
-    mesh: dict[str, Any] = {
-        "positions": geometry.point["position"],
-        "indices": packing.triangles(geometry) if has_faces else np.empty((0, 3), dtype=np.uint32),
-        "point_ids": geometry.point["id"],
-    }
-    if has_faces:
-        mesh["polygon_sizes"] = geometry.face["size"]
-    return mesh
-
-
 def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
     return {
         "positions": geometry.point["position"],
@@ -74,17 +62,6 @@ def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
             if name.startswith(MORPH_PREFIX)
         },
     }
-
-
-def _check_real_float(value: Any, name: str) -> float:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        message = f"{name} must be a real number, got {type(value).__name__}"
-        raise TypeError(message)
-    out = float(value)
-    if not np.isfinite(out):
-        message = f"{name} must be finite, got {value!r}"
-        raise ValueError(message)
-    return out
 
 
 def _face_id_triangles(geometry: Geometry, faces: Any) -> list[int]:
@@ -145,11 +122,11 @@ def _raw_select(  # noqa: PLR0913
     if resolved_faces is not None:
         spec["faces"] = resolved_faces
     if extent is not None:
-        spec["extent"] = _check_real_float(extent, "extent")
+        spec["extent"] = finite_real(extent, "extent")
     if axes is not None:
         spec["axes"] = [[float(v) for v in row] for row in axes]
 
-    return native.soft_select(_selection_mesh(geometry), spec)
+    return native.soft_select(packing.selection_mesh(geometry), spec)
 
 
 def _contains_bool(value: Any) -> bool:
@@ -164,16 +141,15 @@ def _contains_bool(value: Any) -> bool:
     return False
 
 
-def _pin_weights(geometry: Geometry, pin: Any) -> NDArray[np.float32]:
+def _pin_weights(geometry: Geometry, pin: Any, *, respect_stiffness: bool) -> NDArray[np.float32]:
     count = len(geometry.point["id"])
     free = np.ones(count, dtype=np.float32)
-    if PIN_ATTR in geometry.point:
-        attr = np.asarray(geometry.point[PIN_ATTR], dtype=np.float32).reshape(count)
-        free *= 1.0 - np.clip(attr, 0.0, 1.0)
+    if respect_stiffness and "stiffness" in geometry.point:
+        free -= welded_maximum(geometry.point["stiffness"], native.position_remap(geometry.point["position"]))
     if pin is None:
         return free
     if isinstance(pin, Mapping):
-        scale = _check_real_float(pin.get("scale", 1.0), "pin scale")
+        scale = finite_real(pin.get("scale", 1.0), "pin scale")
         if "region" in pin:
             region_w, _ = _raw_select(geometry, region=str(pin["region"]))
             free *= (1.0 - np.clip(region_w * scale, 0.0, 1.0)).astype(np.float32)
@@ -308,6 +284,7 @@ def soft_select(  # noqa: PLR0913
     geodesic: bool = True,
     mirror: bool = False,
     pin: PinSpec | Sequence[int] | Mapping[str, Any] | None = None,
+    respect_stiffness: bool = True,
 ) -> dict[str, Any]:
     """Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID.
 
@@ -315,7 +292,7 @@ def soft_select(  # noqa: PLR0913
     using `{face, triangle, barycentric}` by stable face ID), `region` (name of `face["region/<name>"]`), `faces`
     (stable `uint64` face IDs), or none for the whole geometry. Returns `{ids, weights, mirror_share}` for vertices
     with positive weight after `pin` protection; the result passes directly to `sculpt(..., weights=...)` to freeze
-    the selection on those material points.
+    the selection on those material points. Set `respect_stiffness=False` here to apply stiffness only at brush time.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[10, 11, 12])
@@ -336,36 +313,24 @@ def soft_select(  # noqa: PLR0913
         geodesic=geodesic,
         mirror=mirror,
     )
-    return _selection_result(geometry, weights, pin, mirror_share=share)
+    return _selection_result(geometry, weights, pin, respect_stiffness=respect_stiffness, mirror_share=share)
 
 
 def _selection_result(
-    geometry: Geometry, weights: NDArray[np.float32], pin: Any, **columns: NDArray[np.float32]
+    geometry: Geometry,
+    weights: NDArray[np.float32],
+    pin: Any,
+    *,
+    respect_stiffness: bool,
+    **columns: NDArray[np.float32],
 ) -> dict[str, Any]:
-    weights = weights * _pin_weights(geometry, pin)
+    weights = weights * _pin_weights(geometry, pin, respect_stiffness=respect_stiffness)
     active = weights > 0.0
     return {
         "ids": geometry.point["id"][active],
         "weights": weights[active],
         **{name: column[active] for name, column in columns.items()},
     }
-
-
-def _pack_against(against: Geometry | Sequence[Geometry] | None) -> list[dict[str, Any]] | None:
-    if against is None:
-        return None
-    if isinstance(against, Geometry):
-        return [_selection_mesh(against)]
-    if isinstance(against, str | bytes | bytearray) or not isinstance(against, Sequence):
-        message = f"against must be a Geometry or sequence of Geometry, got {type(against).__name__}"
-        raise TypeError(message)
-    packed: list[dict[str, Any]] = []
-    for idx, part in enumerate(against):
-        if not isinstance(part, Geometry):
-            message = f"against[{idx}] must be a Geometry, got {type(part).__name__}"
-            raise TypeError(message)
-        packed.append(_selection_mesh(part))
-    return packed
 
 
 @query(id="proximity_weights")
@@ -381,6 +346,7 @@ def proximity_weights(  # noqa: PLR0913
     invert: bool = False,
     region: str | None = None,
     pin: PinSpec | str | Sequence[int] | Mapping[str, Any] | None = None,
+    respect_stiffness: bool = True,
 ) -> dict[str, Any]:
     """Select points by distance to another surface or to a nearby fold of the same mesh.
 
@@ -397,7 +363,7 @@ def proximity_weights(  # noqa: PLR0913
 
     Weight is one through `near_m` and falls to zero at `far_m` along the chosen `falloff` curve. Equal limits
     give an inclusive cutoff. Use `invert=True` to select open areas, where a missing wall has infinite distance.
-    Apply `region` and `pin` to restrict or protect points as in `soft_select`.
+    As in `soft_select`, use `region`, `pin` and `respect_stiffness` to control protection.
 
     >>> from kata.core.value import Geometry
     >>> wall_a = [[0, 0, 0], [0, 0.01, 0], [0, 0.01, 0.01], [0, 0, 0.01]]
@@ -407,17 +373,17 @@ def proximity_weights(  # noqa: PLR0913
     >>> len(w["ids"]), round(float(w["weights"][0]), 3), round(float(w["distances_m"][0]), 4)
     (8, 0.5, 0.002)
     """
-    near = _check_real_float(near_m, "near_m")
-    far = _check_real_float(far_m, "far_m")
+    near = finite_real(near_m, "near_m")
+    far = finite_real(far_m, "far_m")
     hops = _check_nonneg_int(exclude_hops, "exclude_hops")
     if not isinstance(invert, bool | np.bool_):
         message = f"invert must be a bool, got {type(invert).__name__}"
         raise TypeError(message)
     resolved_facing = ("opposing" if against is None else "any") if facing is None else facing
 
-    targets = _pack_against(against)
+    targets = packing.proximity_targets(against, label="against")
     weights, distances = native.proximity_weights(
-        _selection_mesh(geometry),
+        packing.selection_mesh(geometry),
         near,
         far,
         targets=targets,
@@ -428,7 +394,7 @@ def proximity_weights(  # noqa: PLR0913
     )
     if region is not None:
         weights = weights * selection.region_point_mask(geometry, region).astype(np.float32)
-    return _selection_result(geometry, weights, pin, distances_m=distances)
+    return _selection_result(geometry, weights, pin, respect_stiffness=respect_stiffness, distances_m=distances)
 
 
 def _check_nonneg_finite(weights: NDArray[np.float32], shares: NDArray[np.float32]) -> None:
@@ -444,6 +410,8 @@ def _resolve_weights(
     selection: Mapping[str, Any] | None,
     weights: Mapping[str, Any] | None,
     pin: Any,
+    *,
+    respect_stiffness: bool,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32], list[int]]:
     if selection is not None and weights is not None:
         message = "give selection or weights, not both"
@@ -475,7 +443,7 @@ def _resolve_weights(
             for row in rows:
                 dense_w[row] = float(w)
                 dense_s[row] = float(s)
-    dense_w = dense_w * _pin_weights(geometry, pin)
+    dense_w = dense_w * _pin_weights(geometry, pin, respect_stiffness=respect_stiffness)
     _check_nonneg_finite(dense_w, dense_s)
     return dense_w, dense_s, missing
 
@@ -574,6 +542,7 @@ def sculpt(  # noqa: PLR0913
     weights: FrozenWeightsSpec | Mapping[str, Any] | None = None,
     scale: float = 1.0,
     pin: PinSpec | Sequence[int] | Mapping[str, Any] | None = None,
+    respect_stiffness: bool = True,
     transport: Literal["surface", "vertex"] = "surface",
     folds: FoldPolicySpec | Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -585,7 +554,8 @@ def sculpt(  # noqa: PLR0913
     without overshooting. `crease` (`{depth_m, pinch?, toward?}`) combines normal indentation (`-normal * depth_m`,
     so positive `depth_m` carves an inward groove and negative raises an outward ridge) with tangential pinch. `pin`
     protects vertices from moving (point IDs, `{region, scale?}`, `{ids, weights?, scale?}`, or `soft_select`
-    output); `point["sculpt_pin"]`, when present, also protects vertices. Transports morphs and normals, updates
+    output). By default `point["stiffness"]` scales brush weights by one minus stiffness. Use
+    `respect_stiffness=False` for weights that already include it. Transports morphs and normals, updates
     `rest` on soft bodies, and reports folded triangles.
     See also: `sculpt.stroke`, `shape.fair`, `surface.subd_fair`.
 
@@ -595,8 +565,8 @@ def sculpt(  # noqa: PLR0913
     >>> out.point["position"][0].tolist(), report["moved"]
     ([0.0, 0.0, 0.25], 3)
     """
-    scale = _check_real_float(scale, "sculpt scale")
-    dense_w, dense_s, missing = _resolve_weights(geometry, selection, weights, pin)
+    scale = finite_real(scale, "sculpt scale")
+    dense_w, dense_s, missing = _resolve_weights(geometry, selection, weights, pin, respect_stiffness=respect_stiffness)
     warnings: list[str] = []
     if missing:
         warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")
@@ -608,7 +578,7 @@ def sculpt(  # noqa: PLR0913
             report["warnings"] = warnings
         return geometry, report
 
-    deltas = native.sculpt_brush(_selection_mesh(geometry), dense_w, dense_s, brush, scale)
+    deltas = native.sculpt_brush(packing.selection_mesh(geometry), dense_w, dense_s, brush, scale)
     out, moved, max_m, fold_report, notes = _apply_deltas(
         geometry, deltas, transport=transport, folds=folds, warnings=warnings
     )
@@ -652,10 +622,10 @@ def _build_stroke_spec(  # noqa: PLR0913
     return {
         "curve": _check_curve(curve),
         "brush": brush,
-        "radius_m": _check_real_float(radius_m, "radius_m"),
-        "depth_m": _check_real_float(depth_m, "depth_m"),
-        "pinch": _check_real_float(pinch, "pinch"),
-        "strength": _check_real_float(strength, "strength"),
+        "radius_m": finite_real(radius_m, "radius_m"),
+        "depth_m": finite_real(depth_m, "depth_m"),
+        "pinch": finite_real(pinch, "pinch"),
+        "strength": finite_real(strength, "strength"),
         "iterations": _check_nonneg_int(iterations, "iterations"),
         "falloff": _check_pair(falloff, "falloff"),
         "taper": _check_pair(taper, "taper"),
@@ -683,6 +653,7 @@ def stroke(  # noqa: PLR0913
     mirror: bool = False,
     region: str | None = None,
     pin: PinSpec | Sequence[int] | Mapping[str, Any] | None = None,
+    respect_stiffness: bool = True,
     transport: Literal["surface", "vertex"] = "surface",
     folds: FoldPolicySpec | Mapping[str, float] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -696,6 +667,7 @@ def stroke(  # noqa: PLR0913
     isolated; set `region` to act as both edit mask and geodesic propagation barrier. `taper` ramps open-curve
     endpoints smoothly from zero over `(start, end)` arc-length fractions in `[0, 0.5]`. `mirror=True` evaluates the
     X-reflected curve without doubling on `X=0`. Preserves topology, attributes, morphs, normals, and soft `rest`.
+    By default `point["stiffness"]` reduces stroke weights. Set `respect_stiffness=False` to ignore it.
     See also: `sculpt.sculpt`, `shape.fair`.
 
     >>> from kata.core.value import Geometry
@@ -721,9 +693,9 @@ def stroke(  # noqa: PLR0913
     )
     region_faces = None if region is None else selection.region_triangles(geometry, region)
     deltas, stats = native.sculpt_stroke(
-        _selection_mesh(geometry),
+        packing.selection_mesh(geometry),
         spec,
-        _pin_weights(geometry, pin),
+        _pin_weights(geometry, pin, respect_stiffness=respect_stiffness),
         region_faces=region_faces,
     )
     curve_length_m = float(stats["curve_length_m"])

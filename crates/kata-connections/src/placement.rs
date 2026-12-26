@@ -144,10 +144,11 @@ impl Policy {
                 moved
             };
             active.extend(&self.fixed);
+            let stiffness = mesh.stiffness();
             if let Some((target, sites)) = cover
                 && let Some(moved) = displace_mesh(&out, &|i, p| {
                     if sites.contains(&keys[i]) && !active.contains(&keys[i]) {
-                        Vec3::from(target[i]) - p
+                        (Vec3::from(target[i]) - p) * stiffness.as_deref().map_or(1., |s| 1. - s[i])
                     } else {
                         Vec3::ZERO
                     }

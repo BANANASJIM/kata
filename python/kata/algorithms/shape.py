@@ -8,9 +8,9 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing, selection
+from kata.core import packing, selection, transfer
 from kata.core.algorithm import query, register
-from kata.core.value import Data, Geometry
+from kata.core.value import Data, Geometry, point_maximum
 from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
@@ -24,6 +24,88 @@ MORPH_PREFIX = "morph/"
 _PAIR_COLS = 2
 _PAIR_NDIM = 2
 _CENTER_MATCH_TOL = 1e-9
+
+
+@register(id="set_stiffness")
+def set_stiffness(  # noqa: PLR0913
+    geometry: Geometry,
+    value: float = 1.0,
+    *,
+    region: str | None = None,
+    ids: Any = None,
+    near: Geometry | Sequence[Geometry] | None = None,
+    near_m: float = 0.005,
+    far_m: float = 0.025,
+    mode: Literal["replace", "max", "min", "add"] = "max",
+) -> tuple[Geometry, dict[str, Any]]:
+    """Set point stiffness from 0 (fully compliant, the default field) to 1 (rigid).
+
+    Choose a face `region`, stable point `ids`, or proximity to one or more surfaces with `near`.
+    Omit all three for a uniform edit. `replace`, `max`, `min` and saturating `add` act on the
+    selected points. Proximity blends the edit into the previous field with smoothstep falloff
+    from full influence at `near_m` to none at `far_m`. Equal positive limits give a hard cutoff.
+    Seam copies sharing a stable ID receive the same edit. When deforming or welding,
+    coincident rows use the strongest stiffness, even across different IDs.
+    Sculpt and local surface edits pin rigid points. Proportion and soft follow preserve rigid motion.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    >>> held, report = set_stiffness(g, ids=[1])
+    >>> held.point["stiffness"].tolist(), report["rigid_points"]
+    ([0.0, 1.0, 0.0], 1)
+    """
+    if not {"id", "position"} <= geometry.point.keys():
+        message = "geometry must have point IDs and positions"
+        raise ValueError(message)
+    value = selection.validate_unit_float(value, "value")
+    near_m = selection.finite_real(near_m, "near_m")
+    far_m = selection.finite_real(far_m, "far_m")
+    if not 0 <= near_m <= far_m or far_m == 0:
+        message = "require 0 <= near_m <= far_m and far_m > 0"
+        raise ValueError(message)
+    if sum(arg is not None for arg in (ids, region, near)) > 1:
+        message = "give at most one of region, ids or near"
+        raise ValueError(message)
+    if near is None:
+        amount, _ = selection.resolve_point_weights(geometry, ids=ids, region=region)
+    else:
+        proximity, _ = native.proximity_weights(
+            packing.selection_mesh(geometry),
+            near_m,
+            far_m,
+            targets=packing.proximity_targets(near, label="near"),
+            exclude_hops=0,
+            facing="any",
+            falloff="smoothstep",
+            invert=False,
+        )
+        amount = proximity.astype(np.float64)
+    amount = point_maximum(geometry.point["id"], amount)
+    old = geometry.point.get("stiffness")
+    previous = (
+        np.full_like(amount, transfer.POINT_RULES["stiffness"]["default"]) if old is None else old.astype(np.float64)
+    )
+    match mode:
+        case "replace":
+            target = np.full_like(previous, value)
+        case "max":
+            target = np.maximum(previous, value)
+        case "min":
+            target = np.minimum(previous, value)
+        case "add":
+            target = previous + value
+        case _:
+            message = f"unknown mode {mode!r}, expected replace, max, min or add"
+            raise ValueError(message)
+    result = np.clip((1 - amount) * previous + amount * target, 0, 1).astype(np.float32)
+    return geometry.replace(point={"stiffness": result}), {
+        "min": float(result.min()) if result.size else 0.0,
+        "max": float(result.max()) if result.size else 0.0,
+        "mean": float(result.mean(dtype=np.float64)) if result.size else 0.0,
+        "rigid_points": int(np.count_nonzero(result == 1.0)),
+        "modified_points": int(np.count_nonzero(result != previous)),
+        "warnings": [],
+    }
 
 
 def _has_faces(geometry: Geometry) -> bool:

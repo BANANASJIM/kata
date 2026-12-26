@@ -41,6 +41,12 @@ impl Similarity {
     }
 
     #[must_use]
+    pub fn rigid(mut self) -> Self {
+        self.linear = polar_rotation(self.matrix()) - DMat3::IDENTITY;
+        self
+    }
+
+    #[must_use]
     pub fn shift(&self, point: Vec3) -> Vec3 {
         (self.translation + self.linear * (point.as_dvec3() - self.center)).as_vec3()
     }
