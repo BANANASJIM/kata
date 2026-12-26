@@ -192,3 +192,31 @@ fn vrm0_mtoon_converts_as_three_vrm_does() {
     assert_eq!(eyes["alphaMode"], "BLEND");
     assert!(close(&eyes["mtoon"]["shadeColorFactor"][2], gamma(0.25)));
 }
+
+#[test]
+fn first_person_follows_each_imported_primitive_and_reports_bad_annotations() {
+    let mut built = gltf::build(&tree()).expect("build");
+    let node = built.part_nodes[&path("Face")];
+    let root = &mut built.root;
+    let extra = root["meshes"][1]["primitives"][0].clone();
+    root["meshes"][0]["primitives"]
+        .as_array_mut()
+        .expect("primitives")
+        .push(extra);
+    root["extensions"] = json!({"VRMC_vrm": {"firstPerson": {"meshAnnotations": [
+        {"node": node, "type": "thirdPersonOnly"},
+        {"node": 0, "type": "auto"},
+        {"node": node, "type": "unknown"}
+    ]}}});
+    root["extensionsUsed"] = json!(["VRMC_vrm"]);
+    let (back, report) = gltf::read(&built.to_glb().expect("glb"), None).expect("import");
+    assert_eq!(
+        back.first_person,
+        BTreeMap::from([
+            (path("Face.skin"), kata_model::FirstPersonType::ThirdPersonOnly),
+            (path("Face.eyes"), kata_model::FirstPersonType::ThirdPersonOnly),
+        ])
+    );
+    assert!(report.losses.iter().any(|note| note.contains("node 0: no mesh")));
+    assert!(report.losses.iter().any(|note| note.contains("meshAnnotations[2]")));
+}

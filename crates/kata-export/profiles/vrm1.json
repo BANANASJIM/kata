@@ -124,6 +124,5 @@
     "expressions": ["lookUp", "lookDown", "lookLeft", "lookRight"],
     "bone": {"inputMaxValue": 90, "outputScale": 10},
     "expression": {"inputMaxValue": 90, "outputScale": 1}
-  },
-  "notWritten": ["firstPerson"]
+  }
 }

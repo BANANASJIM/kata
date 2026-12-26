@@ -26,7 +26,7 @@ from kata.io.export.common import (
     _warn_srgb_data_binding,
 )
 from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick
-from kata.io.export.geometry import _remap_skin_joints
+from kata.io.export.geometry import _remap_skin_joints, _report_first_person_loss, _resolve_optional_data
 from kata.io.export.pbr import _validate_material_data
 from kata.io.export.textures import _lookup_image, _tex_coord
 from kata.kernels import materialx, native, usd
@@ -597,26 +597,24 @@ def _pack_part_for_usd(
     }
 
 
-def _record_skeleton_and_top_level_losses(
+def _pack_skeleton(
     values: Mapping[str, Value],
     skeleton: Skeleton | None,
     manifest: list[dict[str, Any]],
-    *,
-    explicit_dropped: Mapping[str, Any] | None = None,
-) -> None:
-    if skeleton is not None:
-        inherit = skeleton.joint.get("inherit_scale")
-        if inherit is not None and not bool(np.asarray(inherit, dtype=bool).all()):
-            _manifest_entry(manifest, "dropped", "skeleton", "joint.inherit_scale=False unsupported in UsdSkel")
-        follow = skeleton.joint.get("follow")
-        if follow is not None and bool((np.asarray(follow, dtype=np.int32) >= 0).any()):
-            _manifest_entry(manifest, "dropped", "skeleton", "joint.follow constraints unsupported in UsdSkel")
-    extras = explicit_dropped or {}
-    for key in ("mapping", "drivers", "spring_bones"):
-        held = values.get(key)
-        has_slot = isinstance(held, Data) and held.value is not None
-        if has_slot or extras.get(key) is not None:
+    metadata: Mapping[str, Data | Mapping[str, Any] | None],
+) -> dict[str, Any] | None:
+    rig = packing.from_skeleton(skeleton) if skeleton is not None and skeleton.names else None
+    for key, explicit in metadata.items():
+        data = _resolve_optional_data(values, key, explicit, manifest)
+        source = values.get(key) if explicit is None else explicit
+        arrays = source.arrays if isinstance(source, Data) else {}
+        if not data and not arrays:
+            continue
+        if key == "spring_bones" or rig is None:
             _manifest_entry(manifest, "dropped", key, f"{key} omitted from USD")
+        else:
+            rig[key] = (data, arrays)
+    return rig
 
 
 def _named_parts(parts: Mapping[str, Geometry]) -> dict[str, tuple[str, Geometry]]:
@@ -637,9 +635,9 @@ def export_usd(  # noqa: PLR0913
     path: str | Path | None = None,
     format: UsdFormat | None = None,  # noqa: A002
     image_files: Mapping[str, str] | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    drivers: Mapping[str, Any] | None = None,
-    spring_bones: Mapping[str, Any] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
+    spring_bones: Data | Mapping[str, Any] | None = None,
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report.
@@ -647,6 +645,9 @@ def export_usd(  # noqa: PLR0913
     `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
     writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
+    The Skeleton prim stores non-default scale inheritance and follow links, plus the `mapping` and `drivers`
+    slots (including fitted pose driver arrays) as custom `kata:*` attributes. Explicit arguments override the slots.
+    Kata reads this data back. Other USD consumers need their own support to evaluate it.
     Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear
     `UsdGeom.BasisCurves` with `widths`, `curve_normal`, `point["curve_*"]` vertex primvars, `edge["curve_*"]`
     attributes, and `edge["region/*"]` masks. `include_non_deliver=True` exports every part, also those left out
@@ -655,13 +656,14 @@ def export_usd(  # noqa: PLR0913
     """
     out_path, resolved_fmt = _resolve_format(path, format)
     manifest: list[dict[str, Any]] = []
+    _report_first_person_loss(values, manifest)
     delivery = pick(values, origin, manifest, every_part=include_non_deliver)
     skeleton = delivery.skeleton
-    _record_skeleton_and_top_level_losses(
+    rig = _pack_skeleton(
         values,
         skeleton,
         manifest,
-        explicit_dropped={"mapping": mapping, "drivers": drivers, "spring_bones": spring_bones},
+        {"mapping": mapping, "drivers": drivers, "spring_bones": spring_bones},
     )
 
     named = _named_parts({slot: part for slot, part in delivery.parts.items() if "position" in part.point})
@@ -684,7 +686,7 @@ def export_usd(  # noqa: PLR0913
     scene: dict[str, Any] = {
         "parts": parts,
         "materials": materials,
-        "skeleton": None if skeleton is None else packing.from_skeleton(skeleton),
+        "skeleton": rig,
         "textures": textures,
         "texture_assets": texture_assets,
         "texture_spaces": texture_spaces,

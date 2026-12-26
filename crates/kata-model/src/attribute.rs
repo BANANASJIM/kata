@@ -235,7 +235,7 @@ impl Attribute {
             && self.edges.is_none()
     }
 
-    pub(crate) fn validate(&self, name: &str, mesh: &Mesh) -> Result<(), String> {
+    pub fn validate(&self, name: &str, mesh: &Mesh) -> Result<(), String> {
         let rows = self.rows();
         if self.width == 0 || !self.values.len().is_multiple_of(self.width) {
             return Err(format!(
@@ -262,8 +262,9 @@ impl Attribute {
             ));
         }
         if let Some(spec) = crate::standard::core_standard().attribute(self.level, name)
-            && let Some(min) = spec.minimum
+            && (spec.finite || spec.minimum.is_some())
         {
+            let min = spec.minimum.unwrap_or(f32::NEG_INFINITY);
             let max = spec.maximum.unwrap_or(f32::INFINITY);
             if self.width != 1
                 || !self

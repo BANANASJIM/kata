@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
 
@@ -15,7 +15,7 @@ from kata.io.export.common import (
     _thaw,
 )
 from kata.io.export.deliver import NO_ORIGIN, Origin, pick, with_faces
-from kata.io.export.geometry import _collect_parts, _remap_mapping, _resolve_optional_data
+from kata.io.export.geometry import _collect_parts, _remap_mapping, _report_first_person_loss, _resolve_optional_data
 from kata.io.export.mtoon import _map_kata_toon_to_mtoon
 from kata.io.export.names import standard_mapping
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
@@ -129,6 +129,7 @@ def export_glb(  # noqa: PLR0913
         message = f"unknown shading_normals policy {shading_normals!r}; expected 'bake_to_normal' or 'keep'"
         raise ValueError(message)
     manifest: list[dict[str, Any]] = []
+    _report_first_person_loss(values, manifest)
     delivery = pick(values, origin, manifest)
     skeleton = delivery.skeleton
     collected = _collect_parts(with_faces(delivery.parts, manifest), skeleton, manifest)
@@ -156,6 +157,38 @@ def export_glb(  # noqa: PLR0913
     return data, _build_report(manifest, exported=delivery.exported(collected.slots()), skipped=delivery.skipped)
 
 
+FirstPersonType = Literal["auto", "both", "thirdPersonOnly", "firstPersonOnly"]
+
+
+def _first_person_modes(
+    first_person: Mapping[str, FirstPersonType] | None,
+    targets: Mapping[str, list[str]],
+) -> dict[str, str]:
+    if first_person is None:
+        return {}
+    allowed = get_args(FirstPersonType)
+    if not isinstance(first_person, Mapping):
+        message = f"first_person must map exported part slots to one of {allowed}, got {first_person!r}"
+        raise TypeError(message)
+    modes: dict[str, str] = {}
+    for slot, mode in first_person.items():
+        if not isinstance(slot, str):
+            message = f"first_person keys must be strings, got {slot!r}. Available parts: {sorted(targets)}"
+            raise TypeError(message)
+        if slot not in targets:
+            message = f"first_person: {slot!r} is not an exported mesh slot. Available parts: {sorted(targets)}"
+            raise ValueError(message)
+        if not isinstance(mode, str):
+            message = f"first_person[{slot!r}] must be a string in {allowed}, got {mode!r}"
+            raise TypeError(message)
+        if mode not in allowed:
+            message = f"unknown first_person mode {mode!r} for {slot!r}, expected one of {allowed}"
+            raise ValueError(message)
+        for path in targets[slot]:
+            modes[path] = mode
+    return modes
+
+
 def export_vrm(  # noqa: PLR0913
     values: Mapping[str, Value],
     *,
@@ -169,6 +202,7 @@ def export_vrm(  # noqa: PLR0913
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
+    first_person: Mapping[str, FirstPersonType] | None = None,
     _preview: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export evaluated Kata values to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
@@ -190,6 +224,9 @@ def export_vrm(  # noqa: PLR0913
     `normals` is `"transform"` (preserve authored normals) or `"recompute"` (regenerate smooth unit normals).
     `shading_normals` is `"bake_to_normal"` (default, writes rest-rotated `corner["shading_normal"]` into glTF `NORMAL`)
     or `"keep"` (keeps geometric `NORMAL` and exports rest-rotated `shading_normal` as custom `_SHADING_NORMAL`).
+    `first_person` maps exported mesh slot names to `"auto"`, `"both"`, `"thirdPersonOnly"` or `"firstPersonOnly"`.
+    Each material of a split slot gets the same mode. Unlisted slots receive no annotation. By default this uses
+    the `first_person` Data slot from a VRM import. Pass an empty mapping to omit all annotations.
     `look_at="auto"` bakes gaze into expressions when an `eye.look_*` turn has a matching exported morph bind.
     Otherwise it uses the mapped eye bones, or existing gaze morphs when the pair is missing. `"expression"`
     bakes each turn with its morphs so lids follow the gaze. The eye nodes remain in the skin, outside the humanoid
@@ -221,6 +258,9 @@ def export_vrm(  # noqa: PLR0913
     delivery = pick(values, origin, manifest)
     skeleton = delivery.skeleton
     collected = _collect_parts(with_faces(delivery.parts, manifest), skeleton, manifest)
+    if first_person is None:
+        first_person = _resolve_optional_data(values, "first_person", None, manifest)
+    modes = _first_person_modes(first_person, collected.slot_to_targets)
     resolved_mapping, gaze_turns = standard_mapping(
         _resolve_optional_data(values, "mapping", mapping, manifest),
         values.get("expression"),
@@ -252,6 +292,7 @@ def export_vrm(  # noqa: PLR0913
             "lids": [path for path, slot in collected.slots().items() if delivery.parts[slot].whole.get("eyes")],
         },
         look_at_output_scale=look_at_output_scale,
+        first_person=modes,
         preview=_preview,
     )
     manifest.extend(native_manifest)

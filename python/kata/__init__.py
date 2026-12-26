@@ -12,7 +12,6 @@ import inspect as _inspect
 import json as _json
 import warnings as _warnings
 import zipfile as _zipfile
-from collections.abc import Mapping as _Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
@@ -905,6 +904,7 @@ def export_vrm(  # noqa: PLR0913
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
+    first_person: Mapping[str, io_export.FirstPersonType] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
 
@@ -932,6 +932,9 @@ def export_vrm(  # noqa: PLR0913
     `shading_normals` is `"bake_to_normal"` (default, writes rest-rotated `corner["shading_normal"]` into glTF `NORMAL`)
     or `"keep"` (keeps geometric `NORMAL` and exports rest-rotated `shading_normal` as custom `_SHADING_NORMAL`).
     Custom `_OUTLINE_NORMAL`, `_OUTLINE_WIDTH`, `_OUTLINE_Z`, and `_FLOW` (`VEC2`) attributes are exported when present.
+    `first_person` maps exported mesh slot names to `"auto"`, `"both"`, `"thirdPersonOnly"` or `"firstPersonOnly"`.
+    Each material of a split slot gets the same mode. Unlisted slots receive no annotation. By default this uses
+    the `first_person` Data slot from a VRM import. Pass an empty mapping to omit all annotations.
     `look_at="auto"` bakes gaze into expressions when an `eye.look_*` turn has a matching exported morph bind.
     Otherwise it uses the mapped eye bones, or existing gaze morphs when the pair is missing. `"expression"`
     bakes each turn with its morphs so lids follow the gaze. The eye nodes remain in the skin, outside the humanoid
@@ -953,6 +956,7 @@ def export_vrm(  # noqa: PLR0913
         shading_normals=shading_normals,
         look_at=look_at,
         look_at_output_scale=look_at_output_scale,
+        first_person=first_person,
     )
 
 
@@ -965,12 +969,14 @@ def export_mtlx(
     return io_export.export_mtlx(_values(target), origin=_origin(target), image_files=image_files)
 
 
-def export_usd(
+def export_usd(  # noqa: PLR0913
     target: Character | Mapping[str, Value],
     *,
     path: str | Path | None = None,
     format: Literal["usd", "usda", "usdc", "usdz"] | None = None,  # noqa: A002
     image_files: Mapping[str, str] | None = None,
+    mapping: Data | Mapping[str, Any] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to OpenUSD (`.usdz`, `.usda`, `.usdc`, or `.usd`) bytes and a report.
@@ -978,6 +984,9 @@ def export_usd(
     `format` is inferred from `path`'s suffix or defaults to `"usdz"` when `path` is None; when `path` is given,
     writes the stage (plus companion textures for non-USDZ formats) to disk as well as returning the bytes.
     Preserves quads, edge/corner creases, `kata:*` primvars, `UsdSkel`, and MaterialX `open_pbr_surface`.
+    The Skeleton prim stores non-default scale inheritance and follow links, plus the `mapping` and `drivers`
+    slots (including fitted pose driver arrays) as custom `kata:*` attributes. Explicit arguments override the slots.
+    Kata reads this data back. Other USD consumers need their own support to evaluate it.
     Faceless edge-curve geometries (`len(face["size"]) == 0` with `edge["point"]`) export as linear
     `UsdGeom.BasisCurves` with `widths`, `curve_normal`, `point["curve_*"]` vertex primvars, `edge["curve_*"]`
     attributes, and `edge["region/*"]` masks. Which parts and skeleton leave is as in `export_glb`;
@@ -990,6 +999,8 @@ def export_usd(
         path=path,
         format=format,
         image_files=image_files,
+        mapping=mapping,
+        drivers=drivers,
         include_non_deliver=include_non_deliver,
     )
 
@@ -1055,18 +1066,6 @@ def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: 
     return {slot: move(value) for slot, value in values.items()}
 
 
-def _unwrap_export_mapping(val: Data | Mapping[str, Any] | None, label: str) -> Mapping[str, Any] | None:
-    if val is None:
-        return None
-    if isinstance(val, Data):
-        if not isinstance(val.value, _Mapping):
-            message = f"{label} Data must wrap a mapping, got {type(val.value).__name__}"
-            raise TypeError(message)
-        plain = val.to_plain()
-        return plain if isinstance(plain, _Mapping) else dict(plain)
-    return val
-
-
 @overload
 def export(
     target: Character | Mapping[str, Value],
@@ -1097,6 +1096,7 @@ def export(
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
+    first_person: Mapping[str, io_export.FirstPersonType] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 
 
@@ -1143,6 +1143,7 @@ def export(  # noqa: PLR0913
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
+    first_person: Mapping[str, io_export.FirstPersonType] | None = None,
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
     """Export a character or value mapping to `'gltf'`, `'vrm1'` (or a profile `Path`), `'mtlx'`, or USD."""
@@ -1160,7 +1161,11 @@ def export(  # noqa: PLR0913
             shading_normals=shading_normals,
             look_at=look_at,
             look_at_output_scale=look_at_output_scale,
+            first_person=first_person,
         )
+    if first_person is not None:
+        message = "first_person requires a VRM export"
+        raise ValueError(message)
     if format == "gltf":
         return io_export.export_glb(
             values,
@@ -1179,9 +1184,9 @@ def export(  # noqa: PLR0913
             path=path,
             format=format,
             image_files=image_files,
-            mapping=_unwrap_export_mapping(mapping, "mapping"),
-            drivers=_unwrap_export_mapping(drivers, "drivers"),
-            spring_bones=_unwrap_export_mapping(spring_bones, "spring_bones"),
+            mapping=mapping,
+            drivers=drivers,
+            spring_bones=spring_bones,
             include_non_deliver=include_non_deliver,
         )
     message = (

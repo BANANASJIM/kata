@@ -107,6 +107,7 @@ pub(super) fn kernel_import<'py>(
     out.set_item("materials", materials)?;
     out.set_item("images", images)?;
     out.set_item("mapping", mapping)?;
+    out.set_item("first_person", to_python(py, &loaded.tree.first_person)?)?;
     out.set_item("drivers", drivers)?;
     out.set_item("spring_bones", spring_bones)?;
     out.set_item("report", report)?;

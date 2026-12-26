@@ -127,6 +127,15 @@ pub struct Skeleton {
     pub bind_reference: Option<Column<[[f64; 4]; 4]>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FirstPersonType {
+    Auto,
+    Both,
+    ThirdPersonOnly,
+    FirstPersonOnly,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PartTree {
     pub parts: BTreeMap<SemanticPath, Mesh>,
@@ -136,6 +145,7 @@ pub struct PartTree {
     pub drivers: BTreeMap<String, driver::Driver>,
     pub spring_bones: SpringBones,
     pub mapping: Mapping,
+    pub first_person: BTreeMap<SemanticPath, FirstPersonType>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -76,6 +76,7 @@ def test_split_reports_only_active_regions_and_groups_attributes(policy: Literal
     face = values["part/head/face"]
     assert isinstance(face, Geometry)
     values["material/other"] = Data({})
+    offsets = np.array([-0.003, -0.001, 0.0, 0.002], dtype=np.float32)
     values["part/head/face"] = face.replace(
         face={"material": [0, 1], "region/second": [False, True]},
         whole={"materials": ["material/skin", "material/other"]},
@@ -83,15 +84,20 @@ def test_split_reports_only_active_regions_and_groups_attributes(policy: Literal
             "region/first_point": [True, False, False, False],
             "outline_normal": [[0.0, 0.0, 1.0]] * 4,
             "outline_width": [1.0] * 4,
-            "outline_z": [0.0] * 4,
+            "outline_z": offsets,
         },
         edge={"point": [[0, 1], [2, 3]], "region/last_edge": [False, True]},
         corner={"shading_normal": [[0.0, 0.0, 1.0]] * 6, "flow": [[1.0, 0.0]] * 6},
     )
-    for _, report in (
+    for blob, report in (
         kata.export_glb(values, shading_normals=policy),
         kata.export_vrm(values, meta=META, shading_normals=policy),
     ):
+        back, _ = kata.io.external.read_model(blob)
+        for material, rows in (("skin", [0, 1, 2]), ("other", [1, 2, 3])):
+            piece = back[f"part/head.face.{material}"]
+            assert isinstance(piece, Geometry)
+            np.testing.assert_array_equal(np.sort(piece.point["outline_z"]), offsets[rows])
         for region, part in (("scalp", "skin"), ("second", "other"), ("first_point", "skin"), ("last_edge", "other")):
             losses = [line for line in report["losses"] if region in line]
             assert len(losses) == 1, losses
@@ -99,6 +105,7 @@ def test_split_reports_only_active_regions_and_groups_attributes(policy: Literal
         for key in ("shading_normal", "_OUTLINE_NORMAL", "_OUTLINE_WIDTH", "_OUTLINE_Z", "_FLOW"):
             entries = [item for item in report["manifest"] if key in item["note"]]
             assert len(entries) == 1, entries
+            assert entries[0]["kind"] == "converted"
             assert entries[0]["subject"] == "parts head.face.other, head.face.skin"
             assert sum(key in line for line in report["warnings"]) == 1
 

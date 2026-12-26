@@ -767,6 +767,7 @@ def kernel_export_vrm(
     normals: str = "transform",
     shading_normals: str = "bake_to_normal",
     gaze: Mapping[str, Any] | None = None,
+    first_person: Mapping[str, str] | None = None,
     look_at_output_scale: float | None = None,
     preview: bool = False,
 ) -> tuple[bytes, list[dict[str, Any]]]: ...

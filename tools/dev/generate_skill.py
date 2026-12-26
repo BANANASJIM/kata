@@ -203,8 +203,13 @@ def render_skill() -> str:
             "`simulate.spring_settle`, or of `simulate.spring_swing` in the middle of a quick turn |"
         ),
         (
-            "| Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> "
-            "`kata.export_glb` / `kata.export_vrm` |"
+            "| Preserve rig metadata on export | `kata.io.external.read` -> `kata.export_vrm` for `mapping`, "
+            "`drivers`, `spring_bones` and `first_person`, or `kata.export_glb` for `spring_bones`. "
+            "Use `kata.export_usd(values, drivers=driver)` for the full result of `rig.fit_pose_driver`. |"
+        ),
+        (
+            "| VRM camera visibility | `kata.export_vrm(values, meta=meta, first_person={slot: 'thirdPersonOnly'})` "
+            "applies to every material of the mesh slot. Other modes are `auto`, `both` and `firstPersonOnly`. |"
         ),
         (
             "| Inspect UV orientation and polygon flow | "

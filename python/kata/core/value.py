@@ -86,9 +86,10 @@ def point_scalar(name: str, given: Any, positions: Any, ids: Any) -> NDArray[Any
     if positions is None or raw.shape != (len(positions),):
         message = f"{name} needs one scalar per point"
         raise ValueError(message)
+    lower = spec.get("minimum", np.finfo(spec["type"]).min)
     upper = spec.get("maximum", np.finfo(spec["type"]).max)
-    if not (np.isfinite(raw).all() and (raw >= spec["minimum"]).all() and (raw <= upper).all()):
-        message = f"{name} must be finite and in [{spec['minimum']}, {upper}]"
+    if not (np.isfinite(raw).all() and (raw >= lower).all() and (raw <= upper).all()):
+        message = f"{name} must be finite and in [{lower}, {upper}]"
         raise ValueError(message)
     array = np.asarray(raw, dtype=spec["type"])
     if spec.get("seam") == "max" and ids is not None:
@@ -130,6 +131,11 @@ def _column(name: str, given: Any, table: _Schema | None = None) -> _Slot:
     return snapshot(array)
 
 
+def _bounded(table: _Schema | None, name: str) -> bool:
+    spec = standard.attribute(table or {}, name)
+    return "minimum" in spec or bool(spec.get("finite"))
+
+
 def _bounded_column(slots: Mapping[str, _Slot], name: str, given: Any) -> _Slot:
     positions = slots["position"].view() if "position" in slots else None
     ids = slots["id"].view() if "id" in slots else None
@@ -146,7 +152,7 @@ class _Columns(_ArrayTable):
         for name, given in changes.items():
             if given is None:
                 slots.pop(name, None)
-            elif "minimum" in standard.attribute(self.schema or {}, name):
+            elif _bounded(self.schema, name):
                 bounded.append((name, given))
             else:
                 slots[name] = _column(name, given, self.schema)
@@ -156,7 +162,7 @@ class _Columns(_ArrayTable):
             touched = {name for name, _ in bounded}
             point_count = slots["position"].shape[0] if "position" in slots else None
             for name in list(slots):
-                if name in touched or "minimum" not in standard.attribute(self.schema or {}, name):
+                if name in touched or not _bounded(self.schema, name):
                     continue
                 if "id" in changes or point_count is None or slots[name].shape != (point_count,):
                     slots[name] = _bounded_column(slots, name, slots[name].view())
@@ -169,7 +175,7 @@ def _frozen(arrays: Arrays, table: _Schema | None = None) -> _Columns:
     slots: dict[str, _Slot] = {}
     bounded: list[tuple[str, Any]] = []
     for name, given in arrays.items():
-        if "minimum" in standard.attribute(table or {}, name):
+        if _bounded(table, name):
             bounded.append((name, given))
         else:
             slots[name] = _column(name, given, table)

@@ -114,6 +114,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     }
     if let Some(edge) = edge {
         tree.mapping = edge.semantics(&parts, &tree, &mut report);
+        edge.first_person(&parts, &mut tree, &mut report);
     }
     Ok((tree, report))
 }

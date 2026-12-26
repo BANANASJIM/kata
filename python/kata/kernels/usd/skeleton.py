@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.kernels.usd._pxr import load_pxr
+from kata.kernels.usd.kinematics import write_kinematics
 from kata.kernels.usd.paths import ScopeNamer
 
 if TYPE_CHECKING:
@@ -126,4 +127,5 @@ def build_skeleton(
     skel.CreateJointNamesAttr().Set(pxr.vt.TokenArray([names[old_idx] for old_idx in new_order]))
     skel.CreateBindTransformsAttr().Set(pxr.vt.Matrix4dArray(bind_transforms))
     skel.CreateRestTransformsAttr().Set(pxr.vt.Matrix4dArray(rest_transforms))
+    write_kinematics(pxr, skel.GetPrim(), skeleton, new_order, old_to_new)
     return skel.GetPrim(), new_order, old_to_new
