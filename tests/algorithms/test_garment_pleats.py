@@ -170,3 +170,18 @@ def test_polygon_strain_and_selected_collider_use_uint64_ids() -> None:
     report = garment.garment_measure(body.replace(point={"position": moved}), body)
     assert report["strain"]["face_id"] == ids[1]
     assert report["face_strain"] == pytest.approx([0, 1])
+
+
+@pytest.mark.parametrize("steps", [7, 8, 12, 13])
+@pytest.mark.parametrize("twist", [0.0, 0.3])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_partial_refinement_keeps_all_return_layers_aligned(steps: int, twist: float, *, reverse: bool) -> None:
+    pattern = _pattern(steps, twist)
+    for name, panel in pattern["panels"].items():
+        panel["pleat"]["reverse"] = (name == "a") == reverse
+    sheet, report = garment.garment_assemble(pattern=pattern)
+    assert not mesh.intersecting_faces(sheet)["crossing"].size
+    assert not report["warnings"]
+    assert len(report["panel_point_ids"]["a"]) == 7 * (3 * steps + 1)
+    shell = garment.garment_shell(sheet, thickness_m=0.001)
+    assert garment.garment_measure(shell)["self_crossings"] == 0

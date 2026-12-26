@@ -55,9 +55,13 @@ pub(super) fn kernel_garment_fold(
 
 #[pyfunction]
 pub(super) fn kernel_garment_shell(py: Python<'_>, mesh: Geometry, thickness_m: f32) -> PyResult<Part> {
-    py.detach(|| drape::shell(&mesh.0, thickness_m))
-        .map(Part)
-        .map_err(input)
+    py.detach(|| {
+        let mut shell = drape::shell(&mesh.0, thickness_m)?;
+        kata_garment::region_columns(&mut shell);
+        shell.regions.clear();
+        Ok::<_, String>(Part(shell))
+    })
+    .map_err(input)
 }
 
 #[pyfunction]

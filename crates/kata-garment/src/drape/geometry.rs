@@ -140,6 +140,29 @@ struct Inspection {
     pattern: Option<super::Measures>,
 }
 
+// The two banks of a closed cut can share a point ID. Identify the
+// material triangle by all three stations, allowing either grid diagonal.
+fn cut_triangles(a: &Assembly, id: &Id, stations: &[u64]) -> BTreeMap<[u64; 3], [u32; 3]> {
+    let mut cuts = BTreeMap::new();
+    let mut add = |tri: [u32; 3]| {
+        let mut key = tri.map(|i| stations[i as usize]);
+        key.sort_unstable();
+        cuts.insert(key, tri);
+    };
+    let faces = &a.strip.indices[a.faces[id].clone()];
+    for &tri in faces {
+        add(tri);
+    }
+    if a.layout[id].rows > 1 {
+        for &[first, second] in faces.as_chunks::<2>().0 {
+            for shared in [first[1], first[2]] {
+                add([first[0], shared, second[2]]);
+            }
+        }
+    }
+    cuts
+}
+
 // Follow the measured triangles back to panel-local stations. Cuts may
 // share points at sewn edges, and lining and rim inherit panel regions.
 fn panel_faces(a: &Assembly, sheet: &mut Mesh, mesh: &Mesh) -> Result<Vec<usize>, String> {
@@ -149,22 +172,24 @@ fn panel_faces(a: &Assembly, sheet: &mut Mesh, mesh: &Mesh) -> Result<Vec<usize>
     let polygons = mesh.triangle_polygons();
     let mut source = Vec::new();
     let mut indices = Vec::new();
-    for (id, chart) in &a.layout {
-        let rows: BTreeMap<_, _> = (0_u32..)
-            .zip(stations.iter())
-            .skip(chart.start)
-            .take(chart.rows * chart.columns)
-            .map(|(i, &key)| (key, i))
-            .collect();
+    for id in a.layout.keys() {
+        let cuts = cut_triangles(a, id, &stations);
         let region = mesh
             .regions
             .get(id.as_str())
             .ok_or_else(|| format!("missing panel {id}"))?;
         let start = indices.len();
         for &tri in region.iter() {
-            let corners = mesh.indices[tri as usize].map(|i| rows.get(&point_ids[i as usize]).copied());
-            if let [Some(i), Some(j), Some(k)] = corners {
-                indices.push([i, j, k]);
+            let corners = mesh.indices[tri as usize].map(|i| point_ids[i as usize]);
+            let mut key = corners;
+            key.sort_unstable();
+            if let Some(local) = cuts.get(&key) {
+                indices.push(corners.map(|point| {
+                    *local
+                        .iter()
+                        .find(|&&i| stations[i as usize] == point)
+                        .expect("matched triangle")
+                }));
                 source.push(polygons[tri as usize] as usize);
             }
         }

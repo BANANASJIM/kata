@@ -84,7 +84,9 @@ impl Section {
                 let [top_left, bottom_left, top_right] = faces[i];
                 let bottom_right = faces[i + 1][2];
                 faces[i] = [top_right, top_left, bottom_right];
-                faces[i + 1] = [top_left, bottom_left, bottom_right];
+                // Keep the unused diagonal at the first and last corners,
+                // as in Strip::row, for material mapping and yarn springs.
+                faces[i + 1] = [bottom_right, top_left, bottom_left];
             }
         }
     }
@@ -132,6 +134,23 @@ fn knife(pitch: f32, length: f32, gap: f32) -> Result<Vec<Vec2>, String> {
     Ok(path(low.midpoint(high)).to_vec())
 }
 
+// All three overlapping runs need identical stations. Put unmatched
+// subdivisions on the approach and exit, outside the return.
+fn return_runs(steps: usize, paired: bool) -> Vec<usize> {
+    const fn single(steps: usize) -> [usize; 5] {
+        let overlap = (steps + 2) / 5;
+        let outside = steps - 3 * overlap;
+        [outside / 2, overlap, overlap, overlap, outside.div_ceil(2)]
+    }
+
+    if !paired {
+        return single(steps).to_vec();
+    }
+    let mut runs = single(steps / 2).to_vec();
+    runs.extend(single(steps.div_ceil(2)).into_iter().rev());
+    runs
+}
+
 impl Pleat {
     const fn sharp(&self) -> bool {
         matches!(self.kind, Style::Knife | Style::Box | Style::Accordion)
@@ -154,17 +173,18 @@ impl Pleat {
                 if count < segments {
                     return Err(format!("give at least {segments} intervals per repeat"));
                 }
-                let at = |k| k * count / segments;
                 let mut samples = vec![Vec2::ZERO];
-                for (k, pair) in knots.windows(2).enumerate() {
-                    let n = u16::try_from(at(k + 1) - at(k)).expect("bounded by steps");
+                let mut at = vec![0];
+                for (pair, intervals) in knots.windows(2).zip(return_runs(count, paired)) {
+                    let n = u16::try_from(intervals).expect("bounded by steps");
                     samples.extend((1..=n).map(|j| pair[0].lerp(pair[1], f32::from(j) / f32::from(n))));
+                    at.push(samples.len() - 1);
                 }
-                ridges.extend([at(2), at(3)]);
-                ties.extend([[at(1), at(3)], [at(2), at(4)]]);
+                ridges.extend([at[2], at[3]]);
+                ties.extend([[at[1], at[3]], [at[2], at[4]]]);
                 if paired {
-                    ridges.extend([at(7), at(8)]);
-                    ties.extend([[at(6), at(8)], [at(7), at(9)]]);
+                    ridges.extend([at[7], at[8]]);
+                    ties.extend([[at[6], at[8]], [at[7], at[9]]]);
                 }
                 samples
             }

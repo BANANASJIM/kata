@@ -76,7 +76,26 @@ pub fn shell(mesh: &Mesh, thickness: f32) -> Result<Mesh, String> {
     let mut positions = mesh.positions.to_vec();
     let mut indices = mesh.indices.to_vec();
     let mut regions = mesh.regions.clone();
-    let parents = thicken(&mut positions, &mut indices, &mut regions, &twin, thickness)?;
+    let faces = mesh.face_keys();
+    let polygons = mesh.triangle_polygons();
+    let mut parents = thicken(&mut positions, &mut indices, &mut regions, &twin, thickness, |i| {
+        faces[polygons[i] as usize]
+    })?;
+    // The reversed lining fans share the original fan root. Reverse each
+    // fan's triangle order too so its corners still form one polygon.
+    let polygon_sizes = mesh.polygon_sizes.as_ref().map(|sizes| {
+        let mut start = mesh.indices.len();
+        for &size in sizes.iter() {
+            let end = start + size as usize - 2;
+            indices[start..end].reverse();
+            parents[start..end].reverse();
+            start = end;
+        }
+        let mut output = sizes.to_vec();
+        output.extend_from_within(..);
+        output.resize(output.len() + indices.len() - start, 3);
+        output.into()
+    });
     fit_lining(&mut positions, &indices, &twin, &ids)?;
     let mut source = mesh.clone();
     source.attributes.retain(|_, column| column.level != Level::Edge);
@@ -101,10 +120,10 @@ pub fn shell(mesh: &Mesh, thickness: f32) -> Result<Mesh, String> {
         rows,
         indices: indices.into(),
         parents,
+        polygon_sizes,
         ..Stencil::default()
     };
     let mut result = resample(&source, &stencil)?.mesh;
-    let faces = mesh.face_keys();
     let generated = result.face_ids.as_mut().expect("shell derives face IDs");
     Arc::make_mut(generated)[..faces.len()].copy_from_slice(&faces);
     for key in ["lining", "rim"] {

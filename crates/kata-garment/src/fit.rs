@@ -154,6 +154,10 @@ struct Sample {
     directed: Option<(f32, Option<Vec3>)>,
 }
 
+pub(crate) fn record_peak(slot: &mut Option<f64>, peak: f64) {
+    *slot = Some(slot.map_or(peak, |value| value.max(peak)));
+}
+
 pub(crate) fn strain(
     rest: &[[f32; 3]],
     mesh: &Mesh,
@@ -237,8 +241,7 @@ pub fn review_report(rest: &Mesh, mesh: &Mesh, colliders: &[Collider]) -> Result
     let hits = self_intersecting_faces(&target, 0.0).crossing;
     let mut face_strain = vec![None; face_ids.len()];
     let strain_report = strain(&rest.positions, mesh, 0..mesh.indices.len(), mesh_face_id, |i, peak| {
-        let slot = &mut face_strain[tri_to_poly[i] as usize];
-        *slot = Some(slot.map_or(peak, |value: f64| value.max(peak)));
+        record_peak(&mut face_strain[tri_to_poly[i] as usize], peak);
     });
     let contacts: Vec<_> = colliders
         .iter()

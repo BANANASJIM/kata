@@ -99,7 +99,7 @@ impl Labels<'_> {
             let ids = self.mesh.face_keys();
             let face_id = |i: usize| ids[i];
             let strain = fit::strain(&flat, self.mesh, faces(), face_id, |i, value| {
-                face_strain[polygons[i]] = Some(value);
+                fit::record_peak(&mut face_strain[polygons[i]], value);
             });
             let placement = fit::strain(&flat, &initial, faces(), face_id, |_, _| {});
             let area_m2 = faces()

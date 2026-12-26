@@ -332,7 +332,14 @@ pub fn sheets(
 pub fn finish(mut strip: Strip, mut regions: BTreeMap<String, Column<u32>>, thickness: f32) -> Result<Mesh, String> {
     let (mut normals, twin) = sheet_normals(&strip.positions, &strip.indices);
     if thickness != 0.0 {
-        thicken(&mut strip.positions, &mut strip.indices, &mut regions, &twin, thickness)?;
+        thicken(
+            &mut strip.positions,
+            &mut strip.indices,
+            &mut regions,
+            &twin,
+            thickness,
+            |i| i as u64,
+        )?;
         strip.uvs.extend_from_within(..);
         for i in 0..twin.len() {
             normals.push(normals[i].map(|v| -v));
@@ -405,6 +412,7 @@ pub fn thicken(
     regions: &mut BTreeMap<String, Column<u32>>,
     twin: &[u32],
     depth: f32,
+    face_id: impl Fn(usize) -> u64,
 ) -> Result<Vec<Option<u32>>, String> {
     if !depth.is_finite() || depth <= 0. {
         return Err("give positive finite thickness".into());
@@ -421,15 +429,27 @@ pub fn thicken(
     for (i, face) in (0_u32..).zip(0..count) {
         let [a, b, c] = indices[face];
         let [origin, left, right] = indices[face].map(|v| Vec3::from(positions[v as usize]).as_dvec3());
-        let normal = (left - origin).cross(right - origin).normalize_or_zero();
-        indices.push([c + stride, b + stride, a + stride]);
+        let normal = (left - origin).cross(right - origin).try_normalize().ok_or_else(|| {
+            format!(
+                "degenerate triangle on face {}, repair it before shelling",
+                face_id(face)
+            )
+        })?;
+        indices.push([a + stride, c + stride, b + stride]);
         for (u, v) in [(a, b), (b, c), (c, a)] {
             let (first, second) = (twin[u as usize], twin[v as usize]);
             incident[first as usize].push(normal);
-            edges
-                .entry(edge_key(first, second))
-                .and_modify(|e| *e = None)
-                .or_insert(Some((u, v, i)));
+            let edge = edges.entry(edge_key(first, second)).or_insert(Some((u, v, i)));
+            match edge {
+                Some((_, _, owner)) if *owner == i => {}
+                Some(_) => *edge = None,
+                None => {
+                    return Err(format!(
+                        "non-manifold edge on face {}, more than two incident faces",
+                        face_id(face)
+                    ));
+                }
+            }
         }
     }
     regions.insert("lining".into(), face_range(count, 2 * count)?);
