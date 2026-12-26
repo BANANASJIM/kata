@@ -554,7 +554,7 @@ pub(super) fn kernel_resolve_clearance<'py>(
     Ok((Part(out), to_python(py, &report)?))
 }
 
-#[pyfunction(signature=(mesh, target, *, target_region=None, iterations=10, step=0.4, mode="laplacian", max_aspect=3.5, fixed=None, slides=None, feature_edges=None, corner_angle_deg=45.0, boundary="fix", max_slide_m=None, min_normal_dot=0.2, weights=None, transport="surface", update_rest=true, folds=None, gap=None, respect_stiffness=true))]
+#[pyfunction(signature=(mesh, target, *, target_region=None, iterations=10, step=0.4, mode="laplacian", mirror=false, max_aspect=3.5, fixed=None, slides=None, feature_edges=None, corner_angle_deg=45.0, boundary="fix", max_slide_m=None, min_normal_dot=0.2, weights=None, transport="surface", update_rest=true, folds=None, gap=None, respect_stiffness=true))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_surface_relax<'py>(
     py: Python<'py>,
@@ -564,6 +564,7 @@ pub(super) fn kernel_surface_relax<'py>(
     iterations: usize,
     step: f64,
     mode: &str,
+    mirror: bool,
     max_aspect: f64,
     fixed: Option<&Bound<'py, PyAny>>,
     slides: Option<&Bound<'py, PyAny>>,
@@ -593,6 +594,7 @@ pub(super) fn kernel_surface_relax<'py>(
         iterations,
         step,
         mode: parse_relax_mode(mode)?,
+        mirror,
         max_aspect,
         corner_angle_deg,
         boundary: parse_boundary_mode(boundary)?,

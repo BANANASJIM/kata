@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -22,6 +22,8 @@ from kata.kernels.mesh.topology import (
     polygon_faces,
     trace_boundary_loops,
 )
+from kata.kernels.uv.islands import UV_WELD_EPS, face_starts, tri_signed_areas_2d, uv_edge_links, uv_face_labels
+from kata.kernels.uv.triangulate import uv_corner_triangles
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -189,44 +191,99 @@ def _normal_angle_check(na: NDArray[np.float64], nb: NDArray[np.float64]) -> tup
     return max_angle, None
 
 
+@dataclass(frozen=True, slots=True)
+class SeamUV:
+    gap: float | None = None
+    oriented: bool | None = None
+    classification: str | None = None
+    issue: str | None = None
+    flipped_triangles: int | None = None
+    reflect_part: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class UVSide:
+    mesh: SeamMesh
+    endpoints: NDArray[np.float64]
+    marked: NDArray[np.bool_]
+    face_mask: NDArray[np.bool_]
+
+    def whole_islands(self) -> UVSide:
+        """Include exactly the UV-connected faces that a stitch would transform."""
+        sizes = np.asarray(self.mesh.face["size"], dtype=np.int64)
+        points = np.asarray(self.mesh.corner["point"], dtype=np.intp)
+        uv = np.asarray(self.mesh.corner["uv"], dtype=np.float64)
+        links, _ = uv_edge_links(sizes, face_starts(sizes), points, uv)
+        labels = uv_face_labels(len(sizes), links)
+        return replace(self, face_mask=np.isin(labels, labels[self.face_mask]))
+
+    def signed_areas(self) -> NDArray[np.float64]:
+        uv = np.asarray(self.mesh.corner["uv"], dtype=np.float64)
+        triangles = uv_corner_triangles(uv, self.mesh.face["size"], self.face_mask).astype(np.intp)
+        return tri_signed_areas_2d(uv, triangles)
+
+
+def _uv_side(mesh: SeamMesh, edges: Sequence[tuple[int, int]], count: int) -> UVSide:
+    uv = np.asarray(mesh.corner["uv"], dtype=np.float64)
+    ec = polygon_boundary_edge_corners(mesh.corner, mesh.face)
+    endpoints = np.asarray([edge_uv_endpoints(mesh.corner["point"], uv, ec, u, v) for u, v in edges])
+    keys = [(min(u, v), max(u, v)) for u, v in edges]
+    seams = set()
+    if "seam" in mesh.edge:
+        seams = {(min(u, v), max(u, v)) for u, v in mesh.edge["point"][mesh.edge["seam"]]}
+    marked = np.array([key in seams for key in keys])
+    faces = np.searchsorted(np.cumsum(mesh.face["size"]), [ec[key][0] for key in keys], side="right")
+    steps = count // len(edges)
+    if steps > 1:
+        points = np.linspace(endpoints[:, 0], endpoints[:, 1], steps + 1, axis=1)
+        endpoints = np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(count, 2, -1)
+    mask = np.zeros(len(mesh.face["size"]), dtype=bool)
+    mask[faces] = True
+    return UVSide(mesh, endpoints, np.repeat(marked, steps), mask)
+
+
+def compare_uv_edges(a: UVSide, b: UVSide) -> SeamUV:
+    gaps = np.linalg.norm(a.endpoints - b.endpoints, axis=2).max(axis=1)
+    reversed_gaps = np.linalg.norm(a.endpoints - b.endpoints[:, ::-1], axis=2).max(axis=1)
+    cut = a.marked | b.marked | (np.minimum(gaps, reversed_gaps) > UV_WELD_EPS)
+    da, db = (side.endpoints[:, 1] - side.endpoints[:, 0] for side in (a, b))
+    la, lb = np.linalg.norm(da, axis=1), np.linalg.norm(db, axis=1)
+    shared = ~cut & (la > EPS) & (lb > EPS)
+    issues = []
+    if np.any(shared & (np.einsum("ij,ij->i", da, db) <= EPS * la * lb)):
+        issues.append("UV orientation disagrees along seam")
+    classification = "shared_uv_island"
+    if cut.any():
+        classification = "disjoint_uv_islands" if cut.all() else "mixed_uv_islands"
+    areas_a, areas_b = a.signed_areas(), b.signed_areas()
+    flipped = 0
+    for label, areas in (("a", areas_a), ("b", areas_b)):
+        if count := int(np.count_nonzero(areas < 0)):
+            flipped += count
+            issues.append(f"side {label} has {count} flipped UV triangle(s)")
+        if count := int(np.count_nonzero((areas == 0) | ~np.isfinite(areas))):
+            issues.append(f"side {label} has {count} degenerate UV triangle(s)")
+    reflect_part = bool(cut.all() and (areas_a > 0).all() and (areas_b < 0).all())
+    return SeamUV(float(gaps.max()), not issues, classification, "; ".join(issues) or None, flipped, reflect_part)
+
+
 def seam_edge_uv_check(
     a: SeamMesh,
     b: SeamMesh,
     edge_pairs: Sequence[tuple[tuple[int, int], tuple[int, int]]],
-) -> tuple[float | None, bool | None, str | None]:
-    """Measure UV gap and directional agreement along paired seam edges."""
-    if "uv" not in a.corner or "uv" not in b.corner:
-        return None, None, None
-    if not edge_pairs:
-        return 0.0, True, None
-    return _compare_uv_edges(
-        _uv_edges(a, [pair[0] for pair in edge_pairs]), _uv_edges(b, [pair[1] for pair in edge_pairs])
+) -> SeamUV:
+    """Check direction on shared UV edges and winding on each side of a cut."""
+    if "uv" not in a.corner or "uv" not in b.corner or not edge_pairs:
+        return SeamUV()
+    count = len(edge_pairs)
+    return compare_uv_edges(
+        _uv_side(a, [pair[0] for pair in edge_pairs], count), _uv_side(b, [pair[1] for pair in edge_pairs], count)
     )
 
 
-def _uv_edges(mesh: SeamMesh, edges: Sequence[tuple[int, int]]) -> NDArray[np.float64]:
-    uv = np.asarray(mesh.corner["uv"], dtype=np.float64)
-    ec = polygon_boundary_edge_corners(mesh.corner, mesh.face)
-    return np.asarray([edge_uv_endpoints(mesh.corner["point"], uv, ec, u, v) for u, v in edges])
-
-
-def _compare_uv_edges(a: NDArray[np.float64], b: NDArray[np.float64]) -> tuple[float, bool, str | None]:
-    gap = float(np.linalg.norm(a - b, axis=2).max())
-    da, db = a[:, 1] - a[:, 0], b[:, 1] - b[:, 0]
-    la, lb = np.linalg.norm(da, axis=1), np.linalg.norm(db, axis=1)
-    valid = (la > EPS) & (lb > EPS)
-    oriented = not bool(np.any(valid & (np.einsum("ij,ij->i", da, db) <= EPS * la * lb)))
-    return gap, oriented, None if oriented else "UV orientation disagrees along seam"
-
-
-def loop_uv_edges(mesh: SeamMesh, rows: Sequence[int], count: int) -> NDArray[np.float64]:
+def loop_uv_edges(mesh: SeamMesh, rows: Sequence[int], count: int) -> UVSide:
     """Split each boundary half-edge independently so a UV cut keeps both endpoints."""
-    edges = _uv_edges(mesh, [(u, rows[(i + 1) % len(rows)]) for i, u in enumerate(rows)])
-    steps = count // len(rows)
-    if steps == 1:
-        return edges
-    points = np.linspace(edges[:, 0], edges[:, 1], steps + 1, axis=1)
-    return np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(count, 2, -1)
+    return _uv_side(mesh, [(u, rows[(i + 1) % len(rows)]) for i, u in enumerate(rows)], count)
 
 
 def seam_uv_check(
@@ -234,12 +291,12 @@ def seam_uv_check(
     rows_a: Sequence[int],
     b: SeamMesh,
     rows_b: Sequence[int],
-) -> tuple[float | None, bool | None, str | None]:
+) -> SeamUV:
     """Check UV agreement around closed matched seam loops."""
     if "uv" not in a.corner or "uv" not in b.corner:
-        return None, None, None
+        return SeamUV()
     count = max(len(rows_a), len(rows_b))
-    return _compare_uv_edges(loop_uv_edges(a, rows_a, count), loop_uv_edges(b, rows_b, count))
+    return compare_uv_edges(loop_uv_edges(a, rows_a, count), loop_uv_edges(b, rows_b, count))
 
 
 def _vertex_skin_map(mesh: SeamMesh, row: int, joint_names: tuple[str, ...]) -> dict[str, float]:
@@ -839,6 +896,7 @@ def _unmatched_report(counts: list[int], issues: list[str], *, partial: bool = F
         "normal_angle_deg": None,
         "uv_gap": None,
         "uv_oriented": None,
+        "uv_classification": None,
         "skin": None,
         "welded_boundary_loops": None,
         "seam_valences": None,
@@ -888,7 +946,7 @@ def _check_partial_seam(
     side_b = _build_active_boundary(pos_b, trace_boundary_loops(dir_b), matched_b, matched_b | ambig_b)
     audit_issues = _audit_partial_seam((side_a, side_b), (matched_a, matched_b), edge_pairs, (n_ambig, len(iso_a)), tol)
     normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b)
-    uv_gap, uv_oriented, uv_issue = seam_edge_uv_check(a, b, edge_pairs)
+    uv = seam_edge_uv_check(a, b, edge_pairs)
     skin, skin_issue = seam_skin_check(a, rows_a, b, rows_b)
     seam_map = dict(zip(rows_b, rows_a, strict=True))
     inferred_loops = _expected_partial_loops(dir_a, dir_b, edge_pairs, seam_map, len(a.point["position"]))
@@ -910,7 +968,7 @@ def _check_partial_seam(
         subd_gap, subd_issue = None, None
     pos_issue = f"position gap {position_gap:.6g} m exceeds tolerance {tol:.6g} m" if position_gap > tol else None
     issues = [
-        *(msg for msg in (pos_issue, normal_issue, uv_issue, skin_issue, subd_issue) if msg),
+        *(msg for msg in (pos_issue, normal_issue, uv.issue, skin_issue, subd_issue) if msg),
         *audit_issues,
         *weld_issues,
     ]
@@ -925,8 +983,9 @@ def _check_partial_seam(
         "reversed_b": reversed_b,
         "position_gap_m": position_gap,
         "normal_angle_deg": normal_angle,
-        "uv_gap": uv_gap,
-        "uv_oriented": uv_oriented,
+        "uv_gap": uv.gap,
+        "uv_oriented": uv.oriented,
+        "uv_classification": uv.classification,
         "skin": skin,
         "welded_boundary_loops": welded_loops,
         "seam_valences": seam_valences,
@@ -1117,7 +1176,7 @@ def check_seam(
         return _seam_count_mismatch_report(counts, gap, hint=hint)
     rows_b, reversed_b, position_gap = match_loop_order(a.point["position"], rows_a, b.point["position"], raw_b)
     normal_angle, normal_issue = seam_normal_angle(a, rows_a, b, rows_b)
-    uv_gap, uv_oriented, uv_issue = seam_uv_check(a, rows_a, b, rows_b)
+    uv = seam_uv_check(a, rows_a, b, rows_b)
     skin, skin_issue = seam_skin_check(a, rows_a, b, rows_b)
     welded_loops, seam_valences, weld_issues = seam_weld_check(
         faces_a,
@@ -1140,7 +1199,7 @@ def check_seam(
     if position_gap > tol:
         hint = _PARTIAL_HINT if auto_mode and _has_shared_partial_chains(a, b, (faces_a, faces_b), tol) else ""
         pos_issue = f"position gap {position_gap:.6g} m exceeds tolerance {tol:.6g} m{hint}"
-    issues = [*(msg for msg in (pos_issue, normal_issue, uv_issue, skin_issue, subd_issue) if msg), *weld_issues]
+    issues = [*(msg for msg in (pos_issue, normal_issue, uv.issue, skin_issue, subd_issue) if msg), *weld_issues]
     id_a, id_b = a.point["id"], b.point["id"]
     return {
         "compatible": not issues,
@@ -1152,8 +1211,9 @@ def check_seam(
         "reversed_b": reversed_b,
         "position_gap_m": position_gap,
         "normal_angle_deg": normal_angle,
-        "uv_gap": uv_gap,
-        "uv_oriented": uv_oriented,
+        "uv_gap": uv.gap,
+        "uv_oriented": uv.oriented,
+        "uv_classification": uv.classification,
         "skin": skin,
         "welded_boundary_loops": welded_loops,
         "seam_valences": seam_valences,

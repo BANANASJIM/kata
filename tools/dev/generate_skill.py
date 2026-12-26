@@ -225,8 +225,9 @@ def render_skill() -> str:
             "`surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, "
             "`points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`. "
             "Use names for `soft_solve` pins and `connect.bind` point IDs. Give explicit IDs to `garment`, `body` "
-            "and `mesh.set_landmarks`. In `subd_*` settings use a name only "
-            "as the `start` of a curve |"
+            "and `mesh.set_landmarks`. In `subd_*` settings use a name only as the `start` of a curve. Pass named "
+            "open edges or face regions directly to `surface.subd_fit(..., boundary_locks={'rim': 'rigid'})` to "
+            "preserve their shape |"
         ),
         (
             "| Grow a cavity, a hem or a finger from an opening | "

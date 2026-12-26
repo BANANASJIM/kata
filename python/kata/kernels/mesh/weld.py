@@ -293,7 +293,7 @@ def validate_combine_pair(
         and (min(match_ab[ua], match_ab[va]), max(match_ab[ua], match_ab[va])) in part_b.boundary_edges
     ]
     normal_angle, normal_issue = seam_normal_angle(part_a.mesh, rows_a, part_b.mesh, rows_b)
-    uv_gap, uv_oriented, uv_issue = seam_edge_uv_check(part_a.mesh, part_b.mesh, edge_pairs)
+    uv = seam_edge_uv_check(part_a.mesh, part_b.mesh, edge_pairs)
     skin, skin_issue = seam_skin_check(part_a.mesh, rows_a, part_b.mesh, rows_b)
     subd_gap: float | None = None
     subd_issues: list[str] = []
@@ -311,15 +311,16 @@ def validate_combine_pair(
                 subd_gap = gap if subd_gap is None else max(subd_gap, gap)
             if issue is not None:
                 subd_issues.append(issue)
-    issues = [*(msg for msg in (normal_issue, uv_issue, skin_issue) if msg), *subd_issues]
+    issues = [*(msg for msg in (normal_issue, uv.issue, skin_issue) if msg), *subd_issues]
     seam_report = {
         "parts": [part_a.name, part_b.name],
         "matched_points": len(matches),
         "matched_edges": len(edge_pairs),
         "position_gap_m": max(dist for _, _, dist in matches),
         "normal_angle_deg": normal_angle,
-        "uv_gap": uv_gap,
-        "uv_oriented": uv_oriented,
+        "uv_gap": uv.gap,
+        "uv_oriented": uv.oriented,
+        "uv_classification": uv.classification,
         "skin": skin,
         "subd_gap_m": subd_gap,
         "issues": issues,

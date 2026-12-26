@@ -42,7 +42,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
 | Inspect UV orientation and polygon flow | `kata.render(values, look={'shader': 'uv_checker', 'wireframe': True, 'poles': True})` shows +U in orange and +V in green. Set `uv_set` and `checker_tiles` to inspect another column or scale. Use `names` with `only` or `hide` to identify visible regions. |
 | Find the cage points of a row | `kata.render(values, camera, look={'cage': slot})` draws each with its ID -> `topology.trace_loop(cage, [116, 117])` |
-| Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or `border=[line, line]` for the faces inside -> give the name in place of IDs: `topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)`. Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, `surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, `points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`. Use names for `soft_solve` pins and `connect.bind` point IDs. Give explicit IDs to `garment`, `body` and `mesh.set_landmarks`. In `subd_*` settings use a name only as the `start` of a curve |
+| Name lines and faces once | `mesh.tag_region(cage, 'jaw_ridge.L', line=point_ids)` or `border=[line, line]` for the faces inside -> give the name in place of IDs: `topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)`. Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, `surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, `points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`. Use names for `soft_solve` pins and `connect.bind` point IDs. Give explicit IDs to `garment`, `body` and `mesh.set_landmarks`. In `subd_*` settings use a name only as the `start` of a curve. Pass named open edges or face regions directly to `surface.subd_fit(..., boundary_locks={'rim': 'rigid'})` to preserve their shape |
 | Grow a cavity, a hem or a finger from an opening | `topology.roll_in(cage, vertices='mouth_slit', rings=[('lip_back', curve), ...], close=True)` |
 | Keep a shape as a morph and look at it | pull or pose the cage in a slot of its own -> `shape.morph(cage, **{'mouth.aa': shape})` -> `surface.subd_evaluate` -> `kata.render(character, look={'morphs': {'mouth.aa': 1.0}})` |
 | Make the other side | `mesh.mirror` on the part, on its skeleton and on its twist drivers, each into a slot of its own; the names of joints, morphs, lines and landmarks change sides with them. For one file, `rig.attach_joints` both rigs under a joint of no side in the slot `skeleton` |
@@ -208,7 +208,7 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | `rbf_warp` | step | Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp. |
 | `resolve_clearance` | step | Push overlapping layers clear of obstacles and report remaining vertex and face crossings. |
 | `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |
-| `surface_relax` | step | Relax `geometry` tangentially along `target` with optional 1D feature-curve locks, preserving attributes. |
+| `surface_relax` | step | Relax `geometry` along `target` with optional X=0 symmetry and 1D feature-curve locks, preserving attributes. |
 | `transfer_morphs` | step | Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh. |
 
 ### `kata.algorithms.expression`
@@ -437,7 +437,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `subd_curves` | query | Read the lines of a cage as curves, with those a pull of `start` needs to give the same surface again. |
 | `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. |
 | `subd_fair` | step | Smooth selected cage vertices within a movement limit and protect limit samples along optional chains. |
-| `subd_fit` | step | Fit a subdivision surface to named curves, point goals or a target surface by pulling its cage. |
+| `subd_fit` | step | Fit a subdivision cage to curves, points or a target surface with optional open boundary locks. |
 | `subd_measure` | query | Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump. |
 | `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. |
 | `surface_contact_review` | query | Measure surface strain, self-crossings and contact clearance against frozen collider geometries. |

@@ -198,3 +198,38 @@ fn audit_names_saved_triangles_that_collapsed() {
     goal.review(&look, &cage.positions, &[], &mut report).expect("review");
     assert_eq!(report["folded_face_ids"], json!([cage.face_ids[6], cage.face_ids[10]]));
 }
+
+#[test]
+fn boundary_projection_recovers_a_proper_rotation_and_an_inclined_plane() {
+    let mut mesh = grid_mesh(4, 0.01);
+    for p in std::sync::Arc::make_mut(&mut mesh.positions) {
+        p[2] = p[0] + p[1];
+    }
+    let cage = Cage::new(&mesh).expect("grid");
+    let ring = [0, 1, 2, 3, 7, 11, 15, 14, 13, 12, 8, 4, 0];
+    let rotation = DQuat::from_rotation_x(0.7);
+    for mode in ["rigid", "planar", "fixed"] {
+        let settings: Settings = serde_json::from_value(json!({
+            "boundary_locks": {"rim":{"chain":ring,"mode":mode}},
+            "points":[[5,[0.01,0.01,0.03]]]
+        }))
+        .expect("settings");
+        let goal = Goal::new(&cage, None, &settings).expect("lock");
+        let mut x: Vec<_> = cage.positions.iter().map(|&p| rotation * p + DVec3::Y).collect();
+        let expected = x.clone();
+        if mode == "rigid" {
+            let center = ring[..12].iter().map(|&i| x[i]).sum::<DVec3>() / 12.;
+            for p in &mut x {
+                *p = center + (*p - center) * 1.4;
+            }
+        }
+        goal.locks.project(&cage.positions, &mut x);
+        for i in ring {
+            match mode {
+                "rigid" => assert!(x[i].distance(expected[i]) < 1e-10),
+                "planar" => assert!((x[i].z - x[i].x - x[i].y).abs() < 1e-8),
+                _ => assert_eq!(x[i], cage.positions[i]),
+            }
+        }
+    }
+}

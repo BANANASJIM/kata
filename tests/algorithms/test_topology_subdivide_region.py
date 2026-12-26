@@ -561,3 +561,49 @@ def test_subdivide_region_3x_levels2_pins_symmetry_midline_exact_zero() -> None:
         near_mid = np.abs(out.point["position"][:, 0]) < 1e-3
         assert int(near_mid.sum()) >= 5
         assert np.all(out.point["position"][near_mid, 0] == 0.0)
+
+
+@pytest.mark.parametrize("levels", [1, 2])
+def test_mirrored_3x_templates_match_child_edges_and_fan_diagonals(levels: int) -> None:
+    grid = _centered_grid(7, z_bump=0.4)
+    faces = grid.corner["point"].reshape(-1, 4).copy()
+    faces[::3] = np.roll(faces[::3], 1, axis=1)
+    grid = grid.replace(corner={"point": faces.ravel()})
+    select = np.zeros((6, 6), dtype=bool)
+    select[1:4, 1] = True
+    select[2, 2] = True
+    select |= select[:, ::-1]
+    out, report = topo.subdivide_region(grid, mask=select.ravel(), mode="3x", levels=levels)
+    _assert_clean_all_quad(out, report, expected_loops=1)
+    pts = out.point["position"]
+    reflected = pts * [-1, 1, 1]
+    by_pos = {tuple(p): i for i, p in enumerate(pts)}
+    mirror = np.asarray([by_pos[tuple(p)] for p in reflected])
+    np.testing.assert_array_equal(pts[mirror], reflected)
+    children = out.corner["point"].reshape(-1, 4)[~np.isin(out.face["id"], grid.face["id"])]
+    quads = {tuple(q) for q in children}
+    assert quads == {tuple(mirror[q][[0, 3, 2, 1]]) for q in children}
+
+
+def test_mirrored_3x_removes_roundoff_on_inherited_points_but_preserves_authored_offsets() -> None:
+    grid = _centered_grid(7)
+    pos = grid.point["position"].copy()
+    pos[0, 1] = np.nextafter(pos[0, 1], np.float32(0))
+    rounded = grid.replace(point={"position": pos})
+    out, _ = topo.subdivide_region(rounded, ids=[714, 715], mode="3x")
+    _assert_exact_x_symmetry(out)
+    pos[0, 1] += 1e-5
+    shifted = grid.replace(point={"position": pos})
+    out, _ = topo.subdivide_region(shifted, ids=[714, 715], mode="3x")
+    np.testing.assert_array_equal(out.point["position"][0], pos[0])
+
+
+@pytest.mark.parametrize("levels", [1, 2])
+def test_3x_preserves_authored_midline_offset_on_millimetre_grid(levels: int) -> None:
+    grid = _centered_grid(7)
+    pos = grid.point["position"] * np.float32(0.001)
+    pos[3, 0] = 40e-6
+    grid = grid.replace(point={"position": pos})
+    out, _ = topo.subdivide_region(grid, ids=[714, 715], levels=levels, mode="3x", smooth=False, preserve_boundary=True)
+    row = out.point["id"] == grid.point["id"][3]
+    np.testing.assert_array_equal(out.point["position"][row], pos[[3]])

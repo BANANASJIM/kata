@@ -6,9 +6,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::plan::{Edge, Key, Plan, sides};
 use super::{Cage, Sources, Stencil, inspect};
+use crate::bvh::Aabb;
 
 const MAX_LEVELS: usize = 3;
-const SYM_TOL: f64 = 1e-4;
+const MAX_MIRROR_GAP_M: f64 = 1e-4;
+const RELATIVE_MIRROR_GAP: f64 = 1e-5;
 const BOUNDARY_NODE: usize = usize::MAX;
 const HIGH_ASPECT_WARN: f64 = 6.0;
 
@@ -148,7 +150,11 @@ impl SymmetryMap {
 
 fn detect_x_symmetry(work: &WorkCage) -> Option<SymmetryMap> {
     let n_pts = work.positions.len();
-    let scale = 1.0 / (SYM_TOL * 10.0);
+    // Bound the pairing error before the subdivision stencils can snap self-paired controls to X=0.
+    let bounds = Aabb::from_points(work.positions.iter().copied());
+    let span = (bounds.max - bounds.min).max_element();
+    let tolerance = MAX_MIRROR_GAP_M.min(span * RELATIVE_MIRROR_GAP);
+    let scale = 1.0 / MAX_MIRROR_GAP_M;
     let mut buckets: BTreeMap<(i64, i64, i64), Vec<u32>> = BTreeMap::new();
     for (i, p) in work.positions.iter().enumerate() {
         let b = (
@@ -172,7 +178,7 @@ fn detect_x_symmetry(work: &WorkCage) -> Option<SymmetryMap> {
                     if let Some(cands) = buckets.get(&(bx + dx, by + dy, bz + dz)) {
                         for &c in cands {
                             let d = (work.positions[c as usize] - target).abs().max_element();
-                            if d <= SYM_TOL && best.is_none_or(|(_, bd)| d < bd) {
+                            if d <= tolerance && best.is_none_or(|(_, bd)| d < bd) {
                                 best = Some((c, d));
                             }
                         }
@@ -791,13 +797,12 @@ impl<'a> LevelBuilder<'a> {
         next_creases
     }
 
-    fn emit_3x_face(&mut self, fi: usize, mask: u8) {
-        let orig = self.work.faces[fi];
+    fn emit_3x_face(&mut self, fi: usize, mut q: [u32; 4], mask: u8) {
+        let reverse = sides(&self.work.faces[fi]).any(|e| e == [q[1], q[0]]);
         let parent = self.work.face_orig_parent[fi];
         let is_ref = self.work.face_is_refined[fi];
         let is_tr = !is_ref;
         let rot = canonical_rotation(mask);
-        let mut q = orig;
         q.rotate_left(rot);
         let [v0, v1, v2, v3] = q;
         let count = mask.count_ones();
@@ -806,20 +811,28 @@ impl<'a> LevelBuilder<'a> {
             [s[0], s[1]]
         };
 
+        let emit = |this: &mut Self, mut quad: [u32; 4]| {
+            if reverse {
+                // Keep the fan diagonal while restoring the parent winding.
+                quad.swap(1, 3);
+            }
+            this.add_face(quad, parent, is_ref, is_tr);
+        };
+
         match count {
             1 => {
                 let [u0, w0] = e_pair(self, v0, v1);
                 let p = self.face_interior_vertex(fi, q, 1.0 / 3.0, 0.5, 1);
                 let r = self.face_interior_vertex(fi, q, 2.0 / 3.0, 0.5, 2);
                 for quad in [[v0, u0, p, v3], [u0, w0, r, p], [w0, v1, v2, r], [v3, p, r, v2]] {
-                    self.add_face(quad, parent, is_ref, is_tr);
+                    emit(self, quad);
                 }
             }
             2 if is_opposite_pair(mask) => {
                 let [u0, w0] = e_pair(self, v0, v1);
                 let [u2, w2] = e_pair(self, v2, v3);
                 for quad in [[v0, u0, w2, v3], [u0, w0, u2, w2], [w0, v1, v2, u2]] {
-                    self.add_face(quad, parent, is_ref, is_tr);
+                    emit(self, quad);
                 }
             }
             2 => {
@@ -834,7 +847,7 @@ impl<'a> LevelBuilder<'a> {
                     [a, u1, w1, d],
                     [d, w1, v2, v3],
                 ] {
-                    self.add_face(quad, parent, is_ref, is_tr);
+                    emit(self, quad);
                 }
             }
             3 => {
@@ -859,7 +872,7 @@ impl<'a> LevelBuilder<'a> {
                     [q2, p2, w2, v3],
                     [v3, v0, q1, q2],
                 ] {
-                    self.add_face(quad, parent, is_ref, is_tr);
+                    emit(self, quad);
                 }
             }
             4 => {
@@ -882,7 +895,7 @@ impl<'a> LevelBuilder<'a> {
                     [c12, c22, u2, w2],
                     [c22, w1, v2, u2],
                 ] {
-                    self.add_face(quad, parent, is_ref, is_tr);
+                    emit(self, quad);
                 }
             }
             _ => unreachable!("handled mask == 0 before emit"),
@@ -944,7 +957,7 @@ const fn canonical_rotation(mask: u8) -> usize {
     }
 }
 
-fn snap_x_symmetry(work: &mut WorkCage, orig_len: usize) {
+fn snap_x_symmetry(work: &mut WorkCage, orig_len: usize, mode: SubdivideMode) {
     let Some(sym) = detect_x_symmetry(work) else {
         return;
     };
@@ -952,15 +965,17 @@ fn snap_x_symmetry(work: &mut WorkCage, orig_len: usize) {
         let m = sym.mirror_vert[i] as usize;
         if m == i {
             work.positions[i].x = 0.0;
-        } else if i < m && (i >= orig_len || m >= orig_len) {
-            let pa = work.positions[i];
-            let pb = work.positions[m];
-            let ax = f64::midpoint(pa.x.abs(), pb.x.abs());
-            let sign = if pa.x >= 0.0 { 1.0 } else { -1.0 };
-            let ay = f64::midpoint(pa.y, pb.y);
-            let az = f64::midpoint(pa.z, pb.z);
-            work.positions[i] = DVec3::new(sign * ax, ay, az);
-            work.positions[m] = DVec3::new(-sign * ax, ay, az);
+        } else if i < m {
+            let a = work.positions[i];
+            let b = work.positions[m].with_x(-work.positions[m].x);
+            // Evaluated controls may differ by one f32 rounding step. Keep authored offsets on existing points.
+            let rounding = a.abs().max(b.abs()) * f64::from(f32::EPSILON);
+            if m < orig_len && (mode != SubdivideMode::X3 || (a - b).abs().cmpgt(rounding).any()) {
+                continue;
+            }
+            let p = (a + b) * 0.5;
+            work.positions[i] = p;
+            work.positions[m] = p.with_x(-p.x);
         }
     }
 }
@@ -1017,9 +1032,19 @@ fn refine_once(
     let mut builder = LevelBuilder::new(work, &cc, level_step);
     let next_creases = builder.populate_edge_splits(&split_edges, spec.mode);
 
-    for (fi, quad) in work.faces.iter().enumerate() {
+    for (fi, &quad) in work.faces.iter().enumerate() {
+        // Evaluate both templates in the same corner order, even when either parent was cyclically rotated.
+        let quad = if spec.mode == SubdivideMode::X3
+            && let Some(s) = &sym
+            && let mate = s.mirror_face[fi]
+            && work.face_ids[mate] < work.face_ids[fi]
+        {
+            work.faces[mate].map(|i| s.mirror_vert[i as usize])
+        } else {
+            quad
+        };
         let mut mask = 0u8;
-        for (k, e) in sides(quad).enumerate() {
+        for (k, e) in sides(&quad).enumerate() {
             if split_edges.contains(&work.key(e)) {
                 mask |= 1 << k;
             }
@@ -1028,7 +1053,7 @@ fn refine_once(
             builder.keep_face(fi);
         } else {
             match spec.mode {
-                SubdivideMode::X3 => builder.emit_3x_face(fi, mask),
+                SubdivideMode::X3 => builder.emit_3x_face(fi, quad, mask),
                 SubdivideMode::X2 => builder.emit_2x_face(fi, mask),
             }
         }
@@ -1046,7 +1071,7 @@ fn refine_once(
         creased_edges: next_creases,
     };
     if input_symmetric || sym.is_some() {
-        snap_x_symmetry(&mut next_work, work.positions.len());
+        snap_x_symmetry(&mut next_work, work.positions.len(), spec.mode);
     }
 
     Ok((next_work, expanded, broke_sym))
@@ -1369,6 +1394,57 @@ mod tests {
                 assert_clean_all_quad(&rep);
                 assert_x_symmetric(&stencil.cage);
             }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn paired_templates_share_diagonals_despite_rotated_parents() {
+        let mut grid = centered_grid(5);
+        grid.corner_points[4..8].rotate_left(1);
+        let spec = SubdivideRegionSpec {
+            polygons: vec![0, 1, 2, 3, 4, 7, 9, 10, 12, 13, 14, 15],
+            levels: 1,
+            mode: SubdivideMode::X3,
+            smooth: true,
+            preserve_boundary: true,
+            creased_edges: Vec::new(),
+        };
+        let (stencil, report) = subdivide_region(&grid, &spec).expect("mirrored templates");
+        assert_clean_all_quad(&report);
+        let cage = &stencil.cage;
+        let mirror = |i: u32| {
+            let [x, y, z] = cage.positions[i as usize];
+            cage.positions
+                .iter()
+                .position(|&p| p == [-x, y, z])
+                .expect("mirror point") as u32
+        };
+        let faces: BTreeSet<_> = cage.corner_points.as_chunks::<4>().0.iter().collect();
+        for q in &faces {
+            let reflected = [q[0], q[3], q[2], q[1]].map(mirror);
+            assert!(faces.contains(&reflected));
+        }
+    }
+
+    #[test]
+    fn midline_snap_distinguishes_roundoff_from_a_small_grid_offset() {
+        let spec = SubdivideRegionSpec {
+            polygons: vec![5, 6],
+            levels: 2,
+            mode: SubdivideMode::X3,
+            smooth: false,
+            preserve_boundary: true,
+            creased_edges: Vec::new(),
+        };
+        for (spacing, shift, expected) in [(0.25, 3e-6, 0.), (0.001, 40e-6, 40e-6)] {
+            let mut grid = centered_grid(5);
+            for point in &mut grid.positions {
+                *point = point.map(|x| x * spacing);
+            }
+            grid.positions[2][0] = shift;
+            let (out, _) = subdivide_region(&grid, &spec).expect("refine a grid");
+            assert_eq!(out.cage.positions[2][0].to_bits(), f32::to_bits(expected));
         }
     }
 }

@@ -539,3 +539,79 @@ def test_bridge_ids_wrap_without_collisions(level: str) -> None:
     np.testing.assert_array_equal(actual[: len(old)], old)
     assert len(np.unique(actual)) == len(actual)
     assert actual[len(old) :].tolist() == report[f"bridge_{level}_ids"]
+
+
+def test_rotated_disjoint_uv_island_is_not_realigned_by_stitch() -> None:
+    a, b = _tubes(12, 12, gap=0, uv=True)
+    b = b.replace(corner={"uv": [3, 2] - b.corner["uv"]})
+    check = mesh.seam_check(a, b)
+    assert check["compatible"]
+    assert check["uv_classification"] == "disjoint_uv_islands"
+    parts, report = mesh.stitch_seam(a, b, align="none", mode="keep_split")
+    assert report["uv_oriented_after"]
+    assert not report["uv_synced"]
+    np.testing.assert_array_equal(parts["part"].corner["uv"], b.corner["uv"])
+
+
+@pytest.mark.parametrize("mode", ["keep_split", "weld"])
+@pytest.mark.parametrize("v", [[0.5, 0.25, 0.5, 0.75, 1], [0, 0.25, 0.5, 0.25, 0.5]])
+def test_stitch_checks_whole_uv_island_before_reflecting(mode: str, v: list[float]) -> None:
+    host = _elliptical_tube(8, [0, 0.1, 0.2], with_uv=True)
+    part = _elliptical_tube(8, [0.2, 0.3, 0.4, 0.5, 0.6], with_uv=True, point_id_base=500, face_id_base=2000)
+    uv = part.corner["uv"].copy()
+    uv[:, 0] += 2
+    # Fold a single band while keeping both neighboring UV edges connected.
+    uv[:, 1] = np.interp(uv[:, 1], np.linspace(0, 1, len(v)), v)
+    part = part.replace(corner={"uv": uv})
+    assert texture.uv_inspect(part)["flipped_triangles"] == 16
+    parts, report = mesh.stitch_seam(host, part, mode=mode, align="none")
+    joined = parts["part" if mode == "keep_split" else "geometry"]
+    np.testing.assert_array_equal(joined.corner["uv"][-len(uv) :], uv)
+    assert texture.uv_inspect(joined)["flipped_triangles"] == 16
+    assert report["uv_oriented_after"] is False
+    assert report["uv_flipped_triangles_before"] == 16
+    assert report["uv_flipped_triangles_after"] == 16
+    assert not report["uv_synced"]
+    assert any("16 flipped" in w for w in report["warnings"])
+
+
+def test_stitch_reflection_only_changes_the_inverted_rim_island() -> None:
+    host, part = _tubes(8, 8, gap=0, uv=True)
+    uv = part.corner["uv"].copy()
+    uv[:32, 0] = 3 - uv[:32, 0]
+    part = part.replace(corner={"uv": uv})
+    parts, report = mesh.stitch_seam(host, part, align="none", mode="keep_split")
+    assert report["uv_synced"]
+    assert report["uv_flipped_triangles_before"] == 16
+    assert report["uv_flipped_triangles_after"] == 0
+    assert texture.uv_inspect(parts["part"])["flipped_triangles"] == 0
+    np.testing.assert_array_equal(parts["part"].corner["uv"][32:], uv[32:])
+
+
+@pytest.mark.parametrize("case", ["shared", "swapped", "folded", "marked"])
+def test_weld_shared_uv_edge_checks_swapped_endpoints_and_both_windings(case: str) -> None:
+    left = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], range(4), 4)
+    right = left.replace(point={"position": left.point["position"] + [1, 0, 0]})
+    uv = np.array([[0, 1], [0.5, 1], [0.5, 0], [0, 0]], dtype=np.float32)
+    left = left.replace(corner={"uv": uv})
+    if case == "marked":
+        left = left.replace(edge={"point": [[1, 2]], "seam": [True]})
+    if case == "shared":
+        other = uv + np.array([0.5, 0])
+    elif case == "folded":
+        other = uv * [-1, 1] + [0.5, 0]
+    else:
+        other = [0.5, 1] - uv
+    right = right.replace(corner={"uv": other})
+    _, report = mesh.combine(left=left, right=right, validate_seams=True, weld_tolerance_m=1e-5)
+    seam = report["seams"][0]
+    check = mesh.seam_check(left, right, partial=True)
+    for result in (seam, check):
+        assert result["uv_classification"] == ("disjoint_uv_islands" if case == "marked" else "shared_uv_island")
+        assert result["uv_oriented"] == (case in ("shared", "marked"))
+    if case == "swapped":
+        assert any("UV orientation disagrees along seam" in w for w in report["warnings"])
+    elif case == "folded":
+        assert any("2 flipped" in w for w in report["warnings"])
+    else:
+        assert report["warnings"] == []

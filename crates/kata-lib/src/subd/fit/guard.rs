@@ -85,11 +85,11 @@ fn saved_samples(surface: &Surface, controls: &[DVec3]) -> Vec<DVec3> {
 
 impl Goal<'_> {
     // Free curves can deliberately roll a sheet through more than a right angle.
-    pub(super) const fn guarded(&self) -> bool {
+    pub(super) fn guarded(&self) -> bool {
         self.settings.settle || !self.point_goals.is_empty() || self.settings.held() || self.stages.len() > 1
     }
 
-    const fn orientation(&self) -> Orientation {
+    fn orientation(&self) -> Orientation {
         if self.guarded() {
             Orientation::Start
         } else {
@@ -208,7 +208,9 @@ impl<'a, 'c> Guard<'a, 'c> {
                     part = (0..part.len()).map(|i| part[i].min(part[twins.of(i)])).collect();
                 }
             }
-            let next: Vec<_> = (0..x.len()).map(|i| x[i] + dx[i] * part[i]).collect();
+            self.goal.locks.limit(&mut part);
+            let mut next: Vec<_> = (0..x.len()).map(|i| x[i] + dx[i] * part[i]).collect();
+            self.goal.locks.project(&self.goal.cage.positions, &mut next);
             let at = self.grid.surface.positions(&next);
             let mut tight = self.blocked(x, pos, &next, &at, limit);
             tight.retain(|&i| part[i] > 0.);

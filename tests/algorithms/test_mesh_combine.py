@@ -51,7 +51,7 @@ def _quad_sleeve(sides: int, y0: float, y1: float, *, id_base: int = 0) -> kata.
     for k in range(sides):
         u0 = k / sides
         u1 = (k + 1) / sides
-        uvs.extend([[u0, y0], [u1, y0], [u1, y1], [u0, y1]])
+        uvs.extend([[u0, -y0], [u1, -y0], [u1, -y1], [u0, -y1]])
     return kata.Geometry.polygons(
         positions,
         faces,
@@ -103,6 +103,7 @@ def test_combine_preserves_quads_welds_two_and_five_parts_and_never_welds_interi
         "north": _quad_tile(0.0, 1.0, id_base=30),
         "south": _quad_tile(0.0, -1.0, id_base=40),
     }
+    parts = {name: tile.replace(corner={"uv": tile.corner["uv"] * [1, -1]}) for name, tile in parts.items()}
     cross, cross_rep = mesh.combine(weld_tolerance_m=1e-5, **parts)
     assert cross.face["size"].tolist() == [4] * 5
     assert cross_rep["vertices"] == [20, 12]
@@ -152,6 +153,7 @@ def test_combine_says_when_the_seams_were_not_checked() -> None:
 
 def test_combine_mirror_centerline_open_chain_and_stable_id_invariance() -> None:
     half = _quad_tile(0.0, 0.0, id_base=50, u_span=(0.5, 1.0))
+    half = half.replace(corner={"uv": half.corner["uv"] * [1, -1]})
     mirrored = mesh.mirror(half, axis="x", uv_mode="flip")[0]
     merged, report = mesh.combine(weld_tolerance_m=1e-5, left=half, right=mirrored)
     assert report["vertices"] == [8, 6]
@@ -664,3 +666,37 @@ def test_inherited_tag_cannot_hide_an_authored_region(*, tag_parts: bool, cards:
     group, _ = mesh.combine(tail_piece=part("tail0"), top=part("cap"))
     with pytest.raises(ValueError, match="tail_piece"):
         mesh.combine(first=group, second=part("tail_piece"), tag_parts=tag_parts)
+
+
+def test_weld_disjoint_uv_islands_check_each_side_and_keep_shared_edge_diagnostics() -> None:
+    left, right = _quad_tile(0, 0), _quad_tile(1, 0, id_base=50)
+    left = left.replace(corner={"uv": left.corner["uv"] * [1, -1]})
+    rotated = right.replace(corner={"uv": [3, 1] - left.corner["uv"]})
+    _, report = mesh.combine(weld_tolerance_m=1e-5, validate_seams=True, left=left, right=rotated)
+    assert report["warnings"] == []
+    seam = report["seams"][0]
+    assert seam["uv_classification"] == "disjoint_uv_islands"
+    assert seam["uv_oriented"]
+    assert seam["uv_gap"] > 1
+    partial = mesh.seam_check(left, rotated, partial=True)
+    assert partial["compatible"]
+    assert partial["uv_classification"] == "disjoint_uv_islands"
+
+    for a, b in [(left, rotated), (rotated, left)]:
+        bad = b.corner["uv"].copy()
+        bad[:, 1] *= -1
+        _, flipped = mesh.combine(weld_tolerance_m=1e-5, a=a, b=b.replace(corner={"uv": bad}))
+        assert any("flipped" in warning for warning in flipped["warnings"])
+        assert not any("orientation disagrees" in warning for warning in flipped["warnings"])
+
+    # A very short shared UV edge is reversed while both faces still have positive winding.
+    small = left.replace(corner={"uv": left.corner["uv"] * [1, 1e-6]})
+    reversed_uv = right.replace(corner={"uv": [1, -1e-6] - small.corner["uv"]})
+    _, shared = mesh.combine(weld_tolerance_m=1e-5, a=small, b=reversed_uv)
+    assert shared["seams"][0]["uv_classification"] == "shared_uv_island"
+    assert any("UV orientation disagrees along seam" in warning for warning in shared["warnings"])
+
+    marked = small.replace(edge={"point": [[2, 1]], "seam": [True]})
+    _, cut = mesh.combine(weld_tolerance_m=1e-5, a=marked, b=reversed_uv)
+    assert cut["warnings"] == []
+    assert cut["seams"][0]["uv_classification"] == "disjoint_uv_islands"

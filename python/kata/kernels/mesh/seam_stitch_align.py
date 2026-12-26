@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import math
-from collections import deque
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from kata.kernels import normals
-from kata.kernels.mesh.seam import loop_uv_edges, seam_uv_check
-from kata.kernels.mesh.topology import EPS, polygon_faces
+from kata.kernels.mesh.seam import SeamUV, compare_uv_edges, loop_uv_edges
+from kata.kernels.mesh.topology import EPS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -172,88 +172,16 @@ def transform_changes(
     return changes
 
 
-def _uv_face_graph(
-    faces: Sequence[Sequence[int]],
-    face_starts: NDArray[np.intp],
-    uv: NDArray[np.float64],
-    seed_points: set[int],
-) -> tuple[list[set[int]], list[int]]:
-    uv_buckets: dict[tuple[int, int, int], list[int]] = {}
-    seed_faces: list[int] = []
-    for f_idx, verts in enumerate(faces):
-        start = int(face_starts[f_idx])
-        if any(pt in seed_points for pt in verts):
-            seed_faces.append(f_idx)
-        for local, pt in enumerate(verts):
-            c_idx = start + local
-            key = (pt, round(float(uv[c_idx, 0]) * 1e5), round(float(uv[c_idx, 1]) * 1e5))
-            uv_buckets.setdefault(key, []).append(f_idx)
-    adj: list[set[int]] = [set() for _ in range(len(faces))]
-    for group in uv_buckets.values():
-        if len(group) > 1:
-            group_set = set(group)
-            for f_a in group:
-                adj[f_a].update(group_set - {f_a})
-    return adj, seed_faces
-
-
-def _uv_island_corners(
-    corner: Mapping[str, Any],
-    face: Mapping[str, Any],
-    seed_points: set[int],
-) -> NDArray[np.bool_]:
-    """Select all corner indices in UV-connected face islands touching `seed_points`."""
-    faces = polygon_faces(corner, face)
-    sizes = face["size"]
-    face_starts = np.cumsum(sizes, dtype=np.intp) - sizes.astype(np.intp)
-    uv = np.asarray(corner["uv"], dtype=np.float64)
-    adj, seed_faces = _uv_face_graph(faces, face_starts, uv, seed_points)
-
-    visited = [False] * len(faces)
-    queue: deque[int] = deque()
-    for f_idx in seed_faces:
-        if not visited[f_idx]:
-            visited[f_idx] = True
-            queue.append(f_idx)
-    while queue:
-        cur = queue.popleft()
-        for nbr in adj[cur]:
-            if not visited[nbr]:
-                visited[nbr] = True
-                queue.append(nbr)
-
-    mask = np.zeros(len(corner["point"]), dtype=bool)
-    for f_idx, is_in in enumerate(visited):
-        if is_in:
-            start = int(face_starts[f_idx])
-            mask[start : start + int(sizes[f_idx])] = True
-    return mask
-
-
-def _best_2d_alignment(
-    ha: NDArray[np.float64],
-    pb: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], bool]:
-    """Find best 2x2 orthogonal matrix mapping `part_dirs` -> `host_dirs`, preferring det=+1 rotation."""
-
-    # Proper 2D rotation maximizing sum_i dot(ha_i, R pb_i).
+def _uv_rotation(host: NDArray[np.float64], part: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Proper 2D rotation maximizing agreement of corresponding UV edge directions."""
+    host_dirs, ok_h = normals.safe_normalize(host[:, 1] - host[:, 0])
+    part_dirs, ok_p = normals.safe_normalize(part[:, 1] - part[:, 0])
+    valid = ok_h & ok_p
+    ha, pb = host_dirs[valid], part_dirs[valid]
     c_sum = float(np.sum(ha[:, 0] * pb[:, 0] + ha[:, 1] * pb[:, 1]))
     s_sum = float(np.sum(ha[:, 1] * pb[:, 0] - ha[:, 0] * pb[:, 1]))
     theta = math.atan2(s_sum, c_sum)
-    rot = np.array([[math.cos(theta), -math.sin(theta)], [math.sin(theta), math.cos(theta)]], dtype=np.float64)
-    rot_dots = np.einsum("ij,ij->i", ha, pb @ rot.T)
-    if bool((rot_dots > EPS).all()):
-        return rot, False
-
-    # Reflection fallback when UV islands have opposite chirality (e.g. mirrored circular ring).
-    c_ref = float(np.sum(ha[:, 0] * pb[:, 0] - ha[:, 1] * pb[:, 1]))
-    s_ref = float(np.sum(ha[:, 1] * pb[:, 0] + ha[:, 0] * pb[:, 1]))
-    phi = math.atan2(s_ref, c_ref)
-    ref = np.array([[math.cos(phi), math.sin(phi)], [math.sin(phi), -math.cos(phi)]], dtype=np.float64)
-    ref_dots = np.einsum("ij,ij->i", ha, pb @ ref.T)
-    if float(ref_dots.sum()) > float(rot_dots.sum()):
-        return ref, True
-    return rot, False
+    return np.array([[math.cos(theta), -math.sin(theta)], [math.sin(theta), math.cos(theta)]], dtype=np.float64)
 
 
 def _rotate_tangents_for_uv(
@@ -284,6 +212,19 @@ def _rotate_tangents_for_uv(
     return out
 
 
+def _uv_report(before: SeamUV, after: SeamUV | None = None) -> tuple[dict[str, Any], list[str]]:
+    result = before if after is None else after
+    return {
+        "uv_gap": result.gap,
+        "uv_classification": result.classification,
+        "uv_oriented_before": before.oriented,
+        "uv_oriented_after": result.oriented,
+        "uv_flipped_triangles_before": before.flipped_triangles,
+        "uv_flipped_triangles_after": result.flipped_triangles,
+        "uv_synced": after is not None,
+    }, [result.issue] if result.issue else []
+
+
 def align_seam_uv_orientation(
     host: SeamMesh,
     rows_h: Sequence[int],
@@ -292,48 +233,37 @@ def align_seam_uv_orientation(
     *,
     sync_uv_orientation: bool,
 ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
-    """Inspect and optionally align `part` UV island orientation along the matched seam strip."""
-    uv_gap, uv_oriented_before, _ = seam_uv_check(host, rows_h, part, rows_p)
-    info: dict[str, Any] = {
-        "uv_gap": uv_gap,
-        "uv_oriented_before": uv_oriented_before,
-        "uv_oriented_after": uv_oriented_before,
-        "uv_synced": False,
-    }
-    if uv_oriented_before is None or uv_oriented_before is True:
-        return {}, info, []
-    if not sync_uv_orientation:
-        return {}, info, ["UV seam strip orientation disagrees between host and part"]
-
+    """Check the same UV islands before and after a proposed alignment."""
+    if "uv" not in host.corner or "uv" not in part.corner:
+        return {}, *_uv_report(SeamUV())
     count = max(len(rows_h), len(rows_p))
-    h = loop_uv_edges(host, rows_h, count)
-    p = loop_uv_edges(part, rows_p, count)
-    host_dirs, ok_h = normals.safe_normalize(h[:, 1] - h[:, 0])
-    part_dirs, ok_p = normals.safe_normalize(p[:, 1] - p[:, 0])
-    valid = ok_h & ok_p
-    mat_2d, is_ref = _best_2d_alignment(host_dirs[valid], part_dirs[valid])
-    uv_p = np.asarray(part.corner["uv"], dtype=np.float64)
-    island_mask = _uv_island_corners(part.corner, part.face, set(rows_p))
+    h = loop_uv_edges(host, rows_h, count).whole_islands()
+    p = loop_uv_edges(part, rows_p, count).whole_islands()
+    before = compare_uv_edges(h, p)
+    if before.oriented or not sync_uv_orientation:
+        return {}, *_uv_report(before)
+
+    if before.reflect_part:
+        mat_2d = np.diag([-1.0, 1.0])
+    elif before.classification == "shared_uv_island" and not before.flipped_triangles:
+        mat_2d = _uv_rotation(h.endpoints, p.endpoints)
+    else:
+        return {}, *_uv_report(before)
+    island_mask = np.repeat(p.face_mask, part.face["size"])
     new_uv = np.asarray(part.corner["uv"], dtype=np.float32).copy()
-    island_uv = uv_p[island_mask]
+    island_uv = new_uv[island_mask].astype(np.float64)
     center = 0.5 * (island_uv.min(axis=0) + island_uv.max(axis=0))
     new_uv[island_mask] = ((island_uv - center) @ mat_2d.T + center).astype(np.float32)
 
+    updated = replace(part, corner={**part.corner, "uv": new_uv})
+    candidate = replace(loop_uv_edges(updated, rows_p, count), face_mask=p.face_mask)
+    after = compare_uv_edges(h, candidate)
+    if not after.oriented or after.classification != before.classification:
+        return {}, *_uv_report(before)
+
     corner_updates: dict[str, Any] = {"uv": new_uv}
     if "tangent" in part.corner:
-        corner_updates["tangent"] = _rotate_tangents_for_uv(part.corner, island_mask, mat_2d, is_reflection=is_ref)
-
-    updated_part = type(part)(
-        part.point,
-        {**part.corner, **corner_updates},
-        part.face,
-        part.edge,
-        part.whole,
-        part.triangles_fn,
-    )
-    uv_gap_after, uv_oriented_after, _ = seam_uv_check(host, rows_h, updated_part, rows_p)
-    info["uv_gap"] = uv_gap_after
-    info["uv_oriented_after"] = uv_oriented_after
-    info["uv_synced"] = True
-    warnings = [] if uv_oriented_after else ["UV seam strip orientation still partially disagrees after UV alignment"]
-    return corner_updates, info, warnings
+        corner_updates["tangent"] = _rotate_tangents_for_uv(
+            part.corner, island_mask, mat_2d, is_reflection=before.reflect_part
+        )
+    return corner_updates, *_uv_report(before, after)

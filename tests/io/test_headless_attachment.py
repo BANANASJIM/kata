@@ -144,7 +144,7 @@ def _quad_shell(
     faces: list[list[int]] = []
     uvs: list[list[float]] = []
     for r in range(len(rings) - 1):
-        v0, v1 = rings[r][2], rings[r + 1][2]
+        v0, v1 = 1.0 - rings[r][2], 1.0 - rings[r + 1][2]
         for k in range(_SIDES):
             nxt = (k + 1) % _SIDES
             faces.append([r * _SIDES + k, r * _SIDES + nxt, (r + 1) * _SIDES + nxt, (r + 1) * _SIDES + k])

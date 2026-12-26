@@ -2314,3 +2314,62 @@ def test_surface_relax_equalize_multiscale_triangle_invariance_and_uv_seam_parit
     out_seamed, _ = deform.surface_relax(seamed, plane, iterations=20, step=0.4, mode="equalize")
     np.testing.assert_array_equal(out_seamed.point["position"], out_unsplit.point["position"])
     np.testing.assert_array_equal(out_seamed.corner["uv"], seam_uv)
+
+
+@pytest.mark.parametrize("mode", ["laplacian", "equalize", "isotropic"])
+def test_surface_relax_mirror_projects_pairs_and_respects_stiffness(mode: str) -> None:
+    xs = [-0.2, -0.045, 0.0, 0.045, 0.2]
+    pos = np.array([[x, y, x * x] for y in xs for x in xs], dtype=np.float32)
+    pos[[6, 8], 1] -= 0.04
+    pos[[11, 13], 1] += 0.02
+    pos[12, 0] = 1e-6
+    quads = [[i, i + 1, i + 6, i + 5] for i in range(20) if i % 5 != 4]
+    cage = kata.Geometry.polygons(pos, quads, 4)
+    target = kata.Geometry.polygons([[-1, -1, -0.02], [1, -1, 0.02], [1, 1, 0.02], [-1, 1, -0.02]], [[0, 1, 2, 3]], 4)
+    stiff = np.zeros(len(pos), dtype=np.float32)
+    stiff[6], stiff[11] = 1, 0.5
+    painted = cage.replace(point={"stiffness": stiff})
+    for iterations in (1, 8):
+        relaxed, report = deform.surface_relax(painted, target, iterations=iterations, mode=mode, mirror=True)
+        assert report["moved"] > 0
+        out = relaxed.point["position"]
+        np.testing.assert_array_equal(out[[6, 8]], pos[[6, 8]])
+        grid = out.reshape(5, 5, 3)
+        np.testing.assert_array_equal(grid, grid[:, ::-1] * [-1, 1, 1])
+        assert np.all(grid[:, 2, 0] == 0)
+        if iterations == 1:
+            free, _ = deform.surface_relax(
+                painted, target, iterations=1, mode=mode, mirror=True, respect_stiffness=False
+            )
+            delta = free.point["position"][11] - pos[11]
+            assert np.linalg.norm(delta) > 1e-5
+            np.testing.assert_allclose(out[11] - pos[11], delta / 2, atol=1e-7)
+    pos[7, 0] = 0.01
+    with pytest.raises(ValueError, match=r"mirror.*point"):
+        deform.surface_relax(cage.replace(point={"position": pos}), target, mirror=True)
+    with pytest.raises(TypeError, match="mirror"):
+        deform.surface_relax(cage, target, mirror=1)
+
+
+@pytest.mark.parametrize("mode", ["laplacian", "equalize", "isotropic"])
+@pytest.mark.parametrize("feature", [False, True])
+def test_mirror_refuses_inexact_hard_pins_on_boundaries_and_seams(mode: str, *, feature: bool) -> None:
+    pos = np.array([[x, y, 0] for y in range(5) for x in range(-2, 3)], dtype=np.float32) * 0.1
+    quads = [[i, i + 1, i + 6, i + 5] for i in range(20) if i % 5 != 4]
+    uv = np.tile([[0, 1], [1, 1], [1, 0], [0, 0]], (len(quads), 1))
+    target = kata.Geometry.polygons(pos, quads, 4)
+    cage = target.replace(corner={"uv": uv})
+    if feature:
+        cage = cage.replace(edge={"point": [[11, 12]], "seam": [True]})
+    pin = 11 if feature else 1
+    options = {"mode": mode, "boundary": "free" if feature else "fix", "preserve_seams": feature}
+    moved, report = deform.surface_relax(cage, target, mirror=True, **options)
+    np.testing.assert_array_equal(moved.point["position"][[pin, pin + 2]], pos[[pin, pin + 2]])
+    if feature:
+        assert report["feature_vertices_pinned"] == 2
+    pos[pin, 2] += 0.0003
+    asymmetric = cage.replace(point={"position": pos})
+    with pytest.raises(ValueError, match="mirror needs exact symmetry at pinned point"):
+        deform.surface_relax(asymmetric, target, mirror=True, **options)
+    plain, _ = deform.surface_relax(asymmetric, target, **options)
+    np.testing.assert_array_equal(plain.point["position"][pin], pos[pin])

@@ -1044,7 +1044,7 @@ def test_one_line_is_read_as_it_lies() -> None:
     assert set(surface.subd_curves(whole)["curves"]) == {key[7:] for key in cage.edge if key.startswith("region/")}
     with pytest.raises(ValueError, match="no edge region 'ring6'"):
         surface.subd_curves(whole, ["ring6"])
-    with pytest.raises(ValueError, match="start must have the points and faces of the cage"):
+    with pytest.raises(ValueError, match="start must have the same cage point IDs"):
         surface.subd_curves(whole, start=surface.subd_cage(LEVELS[:, None, None] * np.ones((16, 3, 3))))
 
 
@@ -1785,3 +1785,101 @@ def test_point_goal_recipe_can_be_revised_and_replayed(tmp_path: Path) -> None:
         assert isinstance(patch, kata.Geometry)
         limit, _ = surface.subd_evaluate(patch)
         assert limit.point["position"][12, 2] == pytest.approx(height, abs=0.001)
+
+
+def _short_tube(*, closed: bool = True) -> kata.Geometry:
+    angles = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+    rows = [[[0.05 * np.sin(t), y, 0.05 * np.cos(t)] for t in angles] for y in np.arange(5) * 0.03]
+    tube: kata.Geometry = surface.subd_cage(rows, closed=closed)
+    ids = tube.point["id"].reshape(5, 8)
+    tube, _ = mesh.tag_region(tube, "rim", line=ids[0].tolist(), closed=closed)
+    tube, _ = mesh.tag_region(tube, "middle", line=ids[2].tolist(), closed=closed)
+    end = np.zeros(len(tube.face["id"]), dtype=bool)
+    end[-(8 if closed else 7) :] = True
+    return tube.replace(face={"region/end": end})
+
+
+def test_subd_fit_boundary_locks_hold_under_interior_pull() -> None:
+    cage = _short_tube()
+    before = cage.point["position"]
+    points = {int(cage.point["id"][8]): before[8] + [0.01, 0.016, 0.008]}
+    settings = {"points": points, "settle": True, "tolerance_m": 0.0002}
+    free, _ = surface.subd_fit(cage, settings=settings)
+    assert np.max(np.abs(free.point["position"][:8] - before[:8])) > 0.001
+
+    def distances(p: NDArray[Any]) -> NDArray[Any]:
+        return np.asarray(np.linalg.norm(p[:, None] - p[None, :], axis=-1))
+
+    for mode in ("fixed", "rigid", "planar"):
+        fitted, report = surface.subd_fit(cage, settings=settings, boundary_locks={"rim": mode, "end": "fixed"})
+        pos = fitted.point["position"]
+        np.testing.assert_array_equal(pos[-8:], before[-8:])
+        assert np.linalg.norm(pos[8] - before[8]) > 0.001
+        assert report["boundary_locks"]["end"]["max_residual_m"] == 0
+        lock = report["boundary_locks"]["rim"]
+        assert lock["mode"] == mode
+        assert lock["points"] == 8
+        assert lock["max_residual_m"] < 1e-7
+        if mode == "fixed":
+            np.testing.assert_array_equal(pos[:8], before[:8])
+        else:
+            assert np.linalg.norm(pos[:8] - before[:8]) > 1e-4
+            if mode == "planar":
+                np.testing.assert_allclose(pos[:8, 1], 0, atol=1e-8)
+            else:
+                np.testing.assert_allclose(distances(pos[:8]), distances(before[:8]), atol=1e-7)
+
+
+@pytest.mark.parametrize(
+    ("locks", "reason"),
+    [
+        (True, "must map"),
+        ({"rim": True}, "must be 'fixed'"),
+        ({"rim": "warp"}, "must be 'fixed'"),
+        ({True: "fixed"}, "must be a str"),
+        ({"": "fixed"}, "non-empty"),
+        ({"unknown": "rigid"}, "no edge region"),
+        ({"empty": "fixed"}, "no selected edges"),
+        ({"middle": "fixed"}, "not an open boundary edge"),
+        ({"rim": "fixed", "region/rim": "planar"}, "must not overlap"),
+    ],
+)
+def test_subd_fit_boundary_locks_reject_invalid_groups(locks: object, reason: str) -> None:
+    cage = _short_tube()
+    cage = cage.replace(edge={"region/empty": np.zeros(len(cage.edge["point"]), dtype=bool)})
+    with pytest.raises((TypeError, ValueError), match=rf"boundary_locks.*{reason}"):
+        surface.subd_fit(cage, settings={"points": {int(cage.point["id"][8]): [0, 0.03, 0.06]}}, boundary_locks=locks)
+
+
+def test_subd_curves_partial_start_omits_missing_closing_edge_before_trial_fit() -> None:
+    start = _short_tube(closed=False)
+    base = _short_tube()
+    laid = base.replace(point={"position": base.point["position"] + [0.003, 0.002, 0]})
+    found = surface.subd_curves(laid, start=start, tolerance_m=0.0005)
+    assert found["added"]
+    assert any("omitted" in w and "cage edges" in w for w in found["warnings"])
+    assert not any(spec["curve"]["closed"] for spec in found["curves"].values())
+    again, _ = surface.subd_fit(start, settings={"curves": found["curves"]})
+    assert np.isfinite(again.point["position"]).all()
+
+
+def test_subd_curves_keeps_explicit_chain_when_named_line_is_open_on_start() -> None:
+    base = _short_tube()
+    start, _ = mesh.tag_region(base, "rim", line=base.point["id"][:5].tolist())
+    laid = base.replace(point={"position": base.point["position"] + [0.002, 0, 0]})
+    found = surface.subd_curves(laid, start=start, tolerance_m=0.0002)
+    assert "start" in found["curves"]["rim"]
+    assert any("rim" in w for w in found["warnings"])
+    surface.subd_fit(start, settings={"curves": found["curves"]})
+
+
+def test_subd_curves_partial_fit_coincident_limit_endpoints_do_not_close_an_open_chain() -> None:
+    start = _short_tube(closed=False)
+    pos = start.point["position"].astype(float)
+    # Make the two boundary limit samples (neighbors weighted 1/6 each) coincide without joining the cage.
+    pos[23] = (4 * pos[16] + pos[8] + pos[24] - pos[15] - pos[31]) / 4
+    laid = start.replace(point={"position": pos})
+    found = surface.subd_curves(laid, lines=[], start=start, tolerance_m=0.0005)
+    assert found["added"]
+    assert any("omitted" in w and "closed chain" in w for w in found["warnings"])
+    surface.subd_fit(start, settings={"curves": found["curves"]})
