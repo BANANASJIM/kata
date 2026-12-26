@@ -7,7 +7,8 @@ use kata_lib::curve::rmf::{RmfFrame, resolve_graph_frames};
 use kata_lib::curve::{CurveGraph, Segment};
 
 use crate::builder::{
-    CardBuilder, DiscreteIntSource, collect_discrete_int_columns, read_curve_root_uv, subset_discrete_ints,
+    CardBuilder, DiscreteIntSource, collect_discrete_int_columns, majority_i32, read_curve_root_uv,
+    subset_discrete_ints,
 };
 use crate::cut::{Outline, columns, draw_back};
 use crate::diag::{Event, Measurement};
@@ -18,7 +19,7 @@ use crate::spec::{CardsSpec, ResolvedSpec, UvDensity, UvLayout};
 use crate::station::{edge_regions, morph_at_vertex, rotated_frame, station_dims};
 use crate::taper::Guides;
 use crate::uv::bands::CleftBand;
-use crate::uv::slots::{StrandUvSlot, compute_uv_slots};
+use crate::uv::slots::{StrandUvSlot, compute_uv_slots, resolve_shared_slot_keys};
 
 /// The guide curves and parameters every part of a sweep reads.
 pub struct SweepContext<'a> {
@@ -98,7 +99,7 @@ impl<'a> SweepContext<'a> {
     }
 
     /// UV slots of the strands rooted at `root_segs`, with each strand's length-to-width ratio.
-    pub fn uv_slots(&self, root_segs: &[usize]) -> (Vec<StrandUvSlot>, Vec<f64>) {
+    pub fn uv_slots(&self, root_segs: &[usize]) -> Result<(Vec<StrandUvSlot>, Vec<f64>), String> {
         let root_weights: Vec<f64> = root_segs
             .iter()
             .map(|&si| f64::from(self.graph.widths[self.segments[si].vertices[0]]).max(1e-4))
@@ -110,6 +111,52 @@ impl<'a> SweepContext<'a> {
             area_weights.push(area);
             phys_aspects.push((len / mean_w).max(0.5));
         }
+        let shared_keys = if self.uv_layout == UvLayout::SharedSlots {
+            let attr_vals: Option<Vec<i32>> = if let Some(attr_name) = self.spec.uv_slot_attr.as_deref() {
+                let Some((_, src)) = self.discrete_ints.iter().find(|(name, _)| name == attr_name) else {
+                    return Err(format!(
+                        "uv_slot_attr {attr_name:?} not found as an integer point/edge column on guides"
+                    ));
+                };
+                Some(
+                    root_segs
+                        .iter()
+                        .map(|&si| {
+                            let seg = &self.segments[si];
+                            match src {
+                                DiscreteIntSource::Point(vals) => majority_i32(seg.vertices.iter().map(|&v| vals[v])),
+                                DiscreteIntSource::Edge(vals) => {
+                                    majority_i32(seg.edge_indices.iter().map(|&ei| vals[ei]))
+                                }
+                            }
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            let region_names: Vec<Option<String>> = root_segs
+                .iter()
+                .map(|&si| {
+                    let edge = self.segments[si].edge_indices[0];
+                    self.graph
+                        .edge_regions
+                        .iter()
+                        .filter(|(name, held)| {
+                            name.as_str() != "region/outer" && name.as_str() != "region/inner" && held[edge]
+                        })
+                        .min_by_key(|(_, held)| held.iter().filter(|&&h| h).count())
+                        .map(|(name, _)| name.clone())
+                })
+                .collect();
+            Some(resolve_shared_slot_keys(
+                root_segs.len(),
+                attr_vals.as_deref(),
+                &region_names,
+            ))
+        } else {
+            None
+        };
         let slots = compute_uv_slots(
             &root_weights,
             &area_weights,
@@ -118,8 +165,9 @@ impl<'a> SweepContext<'a> {
             self.uv_density,
             self.spec.uv_pad,
             self.spec.uv_slots,
+            shared_keys.as_deref(),
         );
-        (slots, phys_aspects)
+        Ok((slots, phys_aspects))
     }
 
     /// Estimates `(max_arc_length, mean_width, surface_area)` of the tree rooted at segment `root_seg`.

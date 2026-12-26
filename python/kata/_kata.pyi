@@ -896,6 +896,7 @@ def kernel_uv_unwrap(
     equalize_scale: bool = True,
     iterations: int = 20,
     grid_size: int = 512,
+    pack: bool = True,
 ) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def kernel_uv_pack(
     positions: ArrayLike,
@@ -911,7 +912,22 @@ def kernel_uv_pack(
     target_texel_density: float | None = None,
     grid_size: int = 512,
     udim: bool = False,
+    stack_mirrors: bool = False,
+    stack_groups: Sequence[Sequence[str]] | None = None,
+    stack_offset_u: float = 0.0,
 ) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
+def kernel_uv_pack_boxes(
+    uvs: ArrayLike,
+    triangles: ArrayLike,
+    items: Sequence[Mapping[str, Any]],
+    *,
+    pins: Sequence[Mapping[str, Any]] | None = None,
+    bounds: Sequence[float] = ...,
+    margin: float = 0.004,
+    rotation: str = "none",
+    grid_size: int = 512,
+    stack_offset_u: float = 0.0,
+) -> NDArray[np.float64]: ...
 def kernel_uv_rectify(
     positions: ArrayLike,
     face_sizes: ArrayLike,

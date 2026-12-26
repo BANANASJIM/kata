@@ -496,6 +496,31 @@ def _pack_curves(curves: Geometry) -> dict[str, Any]:
     return packing.from_geometry(curves)
 
 
+_RESERVED_UV_SLOT_ATTRS = frozenset({"id", "curve_index"})
+
+
+def _validate_uv_slot_attr(curves: Geometry, uv_slot_attr: str | None) -> str | None:
+    if uv_slot_attr is None:
+        return None
+    if not isinstance(uv_slot_attr, str) or not uv_slot_attr:
+        message = f"uv_slot_attr must be a non-empty string or None, got {uv_slot_attr!r}"
+        raise ValueError(message)
+    if uv_slot_attr in _RESERVED_UV_SLOT_ATTRS or uv_slot_attr.startswith("region/"):
+        message = f"uv_slot_attr {uv_slot_attr!r} is a reserved column and cannot be used for shared UV slot grouping"
+        raise ValueError(message)
+    col = curves.point.get(uv_slot_attr)
+    if col is None:
+        col = curves.edge.get(uv_slot_attr)
+    if col is None:
+        message = f"uv_slot_attr {uv_slot_attr!r} not found as a point or edge column on curves"
+        raise ValueError(message)
+    arr = np.asarray(col)
+    if arr.ndim != 1 or not np.issubdtype(arr.dtype, np.integer) or np.issubdtype(arr.dtype, np.bool_):
+        message = f"uv_slot_attr {uv_slot_attr!r} must be a 1D integer column, got shape={arr.shape}, dtype={arr.dtype}"
+        raise ValueError(message)
+    return uv_slot_attr
+
+
 @register(id="hair_cards", live=("guides", "body", "cover"), point_sources=points_from("guides"))
 def hair_cards(  # noqa: PLR0913
     guides: Geometry,
@@ -513,6 +538,7 @@ def hair_cards(  # noqa: PLR0913
     uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
     uv_density: Literal["area", "equal"] = "area",
     uv_slots: int = 8,
+    uv_slot_attr: str | None = None,
     cap_roots: bool = True,
     release_aspect: float = 1.0,
     release_rings: int = 4,
@@ -612,6 +638,7 @@ def hair_cards(  # noqa: PLR0913
         "uv_layout": uv_layout,
         "uv_density": uv_density,
         "uv_slots": uv_slots,
+        "uv_slot_attr": _validate_uv_slot_attr(guides, uv_slot_attr),
         "cap_roots": cap_roots,
         **_release_spec(release_aspect, release_rings),
     }
@@ -644,6 +671,7 @@ def hair_canopy(  # noqa: PLR0913
     uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
     uv_density: Literal["area", "equal"] = "area",
     uv_slots: int = 8,
+    uv_slot_attr: str | None = None,
     cap_roots: bool = True,
     release_aspect: float = 1.0,
     release_rings: int = 4,
@@ -739,6 +767,7 @@ def hair_canopy(  # noqa: PLR0913
         "uv_layout": uv_layout,
         "uv_density": uv_density,
         "uv_slots": uv_slots,
+        "uv_slot_attr": _validate_uv_slot_attr(guides, uv_slot_attr),
         "cap_roots": cap_roots,
         **_release_spec(release_aspect, release_rings),
     }
@@ -767,6 +796,7 @@ def hair_sheet(  # noqa: PLR0913
     uv_layout: Literal["single_row", "atlas_rows", "shared_slots"] = "atlas_rows",
     uv_density: Literal["area", "equal"] = "area",
     uv_slots: int = 8,
+    uv_slot_attr: str | None = None,
     custom_section: Sequence[Sequence[float]] | None = None,
     custom_closed: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -802,6 +832,7 @@ def hair_sheet(  # noqa: PLR0913
         "uv_layout": uv_layout,
         "uv_density": uv_density,
         "uv_slots": uv_slots,
+        "uv_slot_attr": _validate_uv_slot_attr(rails, uv_slot_attr),
     }
     mesh, report = native.hair_sheet(_pack_curves(rails), spec)
     return packing.to_geometry(mesh, _surface_whole(rails)), report

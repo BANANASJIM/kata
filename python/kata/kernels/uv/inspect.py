@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels import native
+from kata.kernels import native, symmetry
 from kata.kernels.uv.islands import (
     AREA_EPS,
     IslandData,
@@ -16,6 +16,7 @@ from kata.kernels.uv.islands import (
     extract_uv_islands,
     face_starts,
     manifold_link,
+    tri_signed_areas_2d,
 )
 from kata.kernels.uv.triangulate import fan_triangles, uv_corner_triangles
 
@@ -198,30 +199,39 @@ def _island_tiles(isl: IslandData) -> set[tuple[int, int]]:
     return {(tu, tv) for tu in range(u0, u1 + 1) for tv in range(v0, v1 + 1)}
 
 
+def _candidate_island_pairs(
+    islands: Sequence[IslandData],
+    *,
+    same_tile_only: bool,
+    ignored_pairs: set[tuple[int, int]] | None,
+) -> list[tuple[float, int, int]]:
+    tiles = [_island_tiles(isl) for isl in islands] if same_tile_only else []
+    boxes = [(isl.uvs.min(axis=0), isl.uvs.max(axis=0)) for isl in islands]
+    skip = ignored_pairs or set()
+    pairs: list[tuple[float, int, int]] = []
+    for i in range(len(islands)):
+        for j in range(i + 1, len(islands)):
+            if (i, j) in skip or (same_tile_only and not (tiles[i] & tiles[j])):
+                continue
+            pairs.append((_aabb_distance(boxes[i][0], boxes[i][1], boxes[j][0], boxes[j][1]), i, j))
+    pairs.sort(key=lambda item: item[0])
+    return pairs
+
+
 def islands_min_gap_and_overlaps(
     islands: Sequence[IslandData],
     *,
     same_tile_only: bool = True,
+    ignored_pairs: set[tuple[int, int]] | None = None,
 ) -> tuple[float | None, int]:
     """Compute `(min_gap_uv, overlapping_pair_count)` across UV islands."""
-    n = len(islands)
-    if n < _MANIFOLD_PAIR:
+    if len(islands) < _MANIFOLD_PAIR:
         return None, 0
-    segs = [_island_boundary_segments(isl) for isl in islands]
-    tiles = [_island_tiles(isl) for isl in islands] if same_tile_only else [set() for _ in islands]
-    boxes = [(isl.uvs.min(axis=0), isl.uvs.max(axis=0)) for isl in islands]
-
-    pairs: list[tuple[float, int, int]] = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            if same_tile_only and not (tiles[i] & tiles[j]):
-                continue
-            d_box = _aabb_distance(boxes[i][0], boxes[i][1], boxes[j][0], boxes[j][1])
-            pairs.append((d_box, i, j))
+    pairs = _candidate_island_pairs(islands, same_tile_only=same_tile_only, ignored_pairs=ignored_pairs)
     if not pairs:
         return None, 0
 
-    pairs.sort(key=lambda item: item[0])
+    segs = [_island_boundary_segments(isl) for isl in islands]
     best = float("inf")
     overlaps = 0
     for d_box, i, j in pairs:
@@ -357,6 +367,135 @@ def inspect_polygons(  # noqa: PLR0913
         face_mask=None if face_mask is None else np.repeat(face_mask, counts),
         resolution=resolution,
     )
-    for key in ("islands", "hv_aligned_fraction", "out_of_unit_fraction", "min_border_px"):
+    for key in (
+        "islands",
+        "hv_aligned_fraction",
+        "meridian_v_angle_mean_deg",
+        "meridian_v_angle_p95_deg",
+        "out_of_unit_fraction",
+        "min_border_px",
+    ):
         surface[key] = report[key]
     return surface
+
+
+_SYM_TOL_M = 1e-4
+_UV_MID = 0.5
+
+
+def _bilateral_vertex_and_face_twins(
+    pos: NDArray[np.float64],
+    pids: NDArray[np.uint64],
+    sizes: NDArray[np.int64],
+    starts: NDArray[np.int64],
+    c_arr: NDArray[np.intp],
+) -> tuple[NDArray[np.intp], NDArray[np.intp], int]:
+    poly_edges = symmetry.polygon_edges(c_arr, sizes)
+    sym = symmetry.bilateral_map(pos, pids, axis="x", center=0.0, tolerance_m=_SYM_TOL_M, edges=poly_edges)
+    id_to_row = {int(pid): row for row, pid in enumerate(pids.tolist())}
+    twin_v = np.full(len(pos), -1, dtype=np.intp)
+    for pid_a, pid_b in sym["pairs"].tolist():
+        ra, rb = id_to_row[int(pid_a)], id_to_row[int(pid_b)]
+        twin_v[ra], twin_v[rb] = rb, ra
+    for pid_m in sym["midline"].tolist():
+        rm = id_to_row[int(pid_m)]
+        twin_v[rm] = rm
+
+    sig_to_face: dict[tuple[int, ...], int] = {}
+    face_verts: list[list[int]] = []
+    for f in range(len(sizes)):
+        st, sz = int(starts[f]), int(sizes[f])
+        verts = c_arr[st : st + sz].tolist()
+        face_verts.append(verts)
+        sig = tuple(sorted(verts))
+        sig_to_face[sig] = -1 if sig in sig_to_face else f
+
+    twin_f = np.full(len(sizes), -1, dtype=np.intp)
+    for f, verts in enumerate(face_verts):
+        mirrored = [int(twin_v[v]) for v in verts]
+        if all(mv >= 0 for mv in mirrored):
+            pf = sig_to_face.get(tuple(sorted(mirrored)), -1)
+            if pf >= 0:
+                twin_f[f] = pf
+    return twin_v, twin_f, len(sym["unmatched"])
+
+
+def _face_signed_uv_areas(
+    sizes: NDArray[np.int64],
+    starts: NDArray[np.int64],
+    uv_arr: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    areas = np.zeros(len(sizes), dtype=np.float64)
+    for f in range(len(sizes)):
+        st, sz = int(starts[f]), int(sizes[f])
+        f_tris = np.asarray([[st, st + k, st + k + 1] for k in range(1, sz - 1)], dtype=np.intp)
+        areas[f] = float(tri_signed_areas_2d(uv_arr, f_tris).sum())
+    return areas
+
+
+def compute_uv_symmetry(  # noqa: PLR0913
+    positions: ArrayLike,
+    point_ids: ArrayLike,
+    face_sizes: ArrayLike,
+    corners: ArrayLike,
+    corner_uvs: ArrayLike,
+    *,
+    face_mask: NDArray[np.bool_] | None = None,
+) -> dict[str, Any]:
+    """Measure bilateral `u = 0.5` UV mirror error, stacked parity, and `.L`/`.R` handedness consistency."""
+    pos = np.asarray(positions, dtype=np.float64).reshape(-1, _VEC3_DIM)
+    pids = np.asarray(point_ids, dtype=np.uint64).reshape(-1)
+    sizes = np.asarray(face_sizes, dtype=np.int64).reshape(-1)
+    c_arr = np.asarray(corners, dtype=np.intp).reshape(-1)
+    uv_arr = np.asarray(corner_uvs, dtype=np.float64).reshape(-1, _UV_DIM)
+    starts = face_starts(sizes)
+
+    twin_v, twin_f, unmatched = _bilateral_vertex_and_face_twins(pos, pids, sizes, starts, c_arr)
+    face_signed = _face_signed_uv_areas(sizes, starts, uv_arr)
+
+    mirror_errs: list[float] = []
+    stack_errs: list[float] = []
+    midline_errs: list[float] = []
+    left_on_pos_u = left_total = same_hand = hand_pairs = 0
+    seen_faces: set[int] = set()
+
+    for f in range(len(sizes)):
+        pf = int(twin_f[f])
+        if pf < 0 or f in seen_faces or (face_mask is not None and not (face_mask[f] and face_mask[pf])):
+            continue
+        seen_faces.update((f, pf))
+        if f != pf and abs(face_signed[f]) > AREA_EPS and abs(face_signed[pf]) > AREA_EPS:
+            hand_pairs += 1
+            same_hand += int(face_signed[f] * face_signed[pf] > 0.0)
+
+        st_a, sz_a = int(starts[f]), int(sizes[f])
+        st_b, sz_b = int(starts[pf]), int(sizes[pf])
+        pt_to_corner_b = {int(c_arr[st_b + k]): st_b + k for k in range(sz_b)}
+        for ca in range(st_a, st_a + sz_a):
+            va = int(c_arr[ca])
+            vb = int(twin_v[va])
+            cb = pt_to_corner_b.get(vb, -1)
+            if cb < 0 or (f == pf and va > vb):
+                continue
+            if va == vb:
+                midline_errs.append(abs(float(uv_arr[ca, 0]) - _UV_MID))
+                continue
+            left_uv, right_uv = (uv_arr[ca], uv_arr[cb]) if pos[va, 0] >= pos[vb, 0] else (uv_arr[cb], uv_arr[ca])
+            u_l, v_l, u_r, v_r = float(left_uv[0]), float(left_uv[1]), float(right_uv[0]), float(right_uv[1])
+            mirror_errs.append(max(abs(u_l + u_r - 1.0), abs(v_l - v_r)))
+            if f != pf:
+                du = u_l - u_r
+                stack_errs.append(max(min(abs(du), abs(du - round(du))), abs(v_l - v_r)))
+            left_total += 1
+            left_on_pos_u += int(u_l > _UV_MID)
+
+    return {
+        "matched_pairs": len(mirror_errs),
+        "unmatched_points": unmatched,
+        "mirror_error_max": max(mirror_errs) if mirror_errs else None,
+        "mirror_error_mean": float(np.mean(mirror_errs)) if mirror_errs else None,
+        "stack_error_max": max(stack_errs) if stack_errs else None,
+        "midline_u_error_max": max(midline_errs) if midline_errs else None,
+        "left_side_u_fraction": (left_on_pos_u / left_total) if left_total > 0 else None,
+        "same_handedness_fraction": (same_hand / hand_pairs) if hand_pairs > 0 else None,
+    }

@@ -137,6 +137,7 @@ def uv_unwrap(  # noqa: PLR0913
     equalize_scale: bool = True,
     iterations: int = 20,
     grid_size: int = 512,
+    pack: bool = True,
 ) -> tuple[NDArray[np.float32], dict[str, Any]]:
     """Unwrap polygon corners into non-overlapping `[0, 1]^2` UVs and return `(uvs, report)`."""
     return _kata.kernel_uv_unwrap(
@@ -151,6 +152,7 @@ def uv_unwrap(  # noqa: PLR0913
         equalize_scale=equalize_scale,
         iterations=iterations,
         grid_size=grid_size,
+        pack=pack,
     )
 
 
@@ -168,6 +170,9 @@ def uv_pack(  # noqa: PLR0913
     target_texel_density: float | None = None,
     grid_size: int = 512,
     udim: bool = False,
+    stack_mirrors: bool = False,
+    stack_groups: Sequence[Sequence[str]] | None = None,
+    stack_offset_u: float = 0.0,
 ) -> tuple[NDArray[np.float32], dict[str, Any]]:
     """Pack existing UV islands into `[0, 1]^2` or multi-tile UDIM layout and return `(uvs, report)`."""
     return _kata.kernel_uv_pack(
@@ -183,6 +188,35 @@ def uv_pack(  # noqa: PLR0913
         target_texel_density=target_texel_density,
         grid_size=grid_size,
         udim=udim,
+        stack_mirrors=stack_mirrors,
+        stack_groups=None if stack_groups is None else [list(g) for g in stack_groups],
+        stack_offset_u=stack_offset_u,
+    )
+
+
+def uv_pack_boxes(  # noqa: PLR0913
+    uvs: ArrayLike,
+    triangles: ArrayLike,
+    items: Sequence[Mapping[str, Any]],
+    *,
+    pins: Sequence[Mapping[str, Any]] | None = None,
+    bounds: Sequence[float] = (0.0, 0.0, 1.0, 1.0),
+    margin: float = 0.004,
+    rotation: str = "none",
+    grid_size: int = 512,
+    stack_offset_u: float = 0.0,
+) -> NDArray[np.float64]:
+    """Pack movable UV islands into `bounds` with docks, pins, symmetry, and stack groups via Rust `BitCanvas`."""
+    return _kata.kernel_uv_pack_boxes(
+        uvs,
+        triangles,
+        items,
+        pins=pins,
+        bounds=bounds,
+        margin=margin,
+        rotation=rotation,
+        grid_size=grid_size,
+        stack_offset_u=stack_offset_u,
     )
 
 

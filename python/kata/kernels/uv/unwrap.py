@@ -24,7 +24,7 @@ from kata.kernels.uv.islands import (
     tri_signed_areas_2d,
 )
 from kata.kernels.uv.pack import PackItem, pack_islands_in_box
-from kata.kernels.uv.straighten import straighten_island_uvs
+from kata.kernels.uv.straighten import straighten_cylindrical_uvs, straighten_island_uvs
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -260,7 +260,12 @@ def _orient_island(
     if options.align_axis is not None:
         axis_vec = resolve_align_axis(isl.positions, options.align_axis)
         return align_uvs_to_axis(isl.positions, isl.triangles, uv_local, axis_vec), axis_vec
-    wants_upright = options.symmetric or options.straighten_edges is not None or options.straighten_all
+    wants_upright = (
+        options.symmetric
+        or options.straighten_edges is not None
+        or options.straighten_all
+        or options.method == "cylindrical"
+    )
     if wants_upright and options.align != "keep":
         axis_vec = np.array([0.0, 1.0, 0.0], dtype=np.float64)
         return align_uvs_to_axis(isl.positions, isl.triangles, uv_local, axis_vec), axis_vec
@@ -288,17 +293,19 @@ def _unwrap_one_island(
         corners_in = np.asarray([v for p in isl.polygons for v in p], dtype=np.uint32)
         n_filled = 0
 
+    native_method = "slim" if options.method == "cylindrical" else options.method
     raw_uvs, raw_rep = native.uv_unwrap(
         pos_in,
         sizes_in,
         corners_in,
-        method=options.method,
+        method=native_method,
         margin=0.0,
         rotation="none",
         align="keep",
         equalize_scale=False,
         iterations=options.iterations,
         grid_size=min(options.grid_size, _ISLAND_GRID_CAP),
+        pack=False,
     )
 
     uv_local = np.zeros((len(isl.positions), _UV_DIM), dtype=np.float64)
@@ -316,9 +323,17 @@ def _unwrap_one_island(
     isl.uvs = uv_local
 
     n_chains, partial = 0, False
-    if options.straighten_edges is not None or options.straighten_all:
+    if options.method == "cylindrical":
+        target = options.straighten_edges or seam_edges or _island_boundary_orig_edges(isl)
+        isl.uvs, n_chains, partial = straighten_cylindrical_uvs(isl, target, iterations=max(options.iterations, 12))
+    elif options.straighten_edges is not None or options.straighten_all:
         target = options.straighten_edges or seam_edges or _island_boundary_orig_edges(isl)
         isl.uvs, n_chains, partial = straighten_island_uvs(isl, target, iterations=max(options.iterations, 12))
+
+    if options.equalize_scale and isl.area_3d > AREA_EPS:
+        cur_a2 = float(np.maximum(tri_signed_areas_2d(isl.uvs, isl.triangles), 0.0).sum())
+        if cur_a2 > AREA_EPS:
+            isl.uvs *= math.sqrt(isl.area_3d / cur_a2)
 
     isl.area_2d = float(np.maximum(tri_signed_areas_2d(isl.uvs, isl.triangles), 0.0).sum())
     return n_filled, int(raw_rep.get("tutte_fallbacks", 0)), n_chains, partial, axis_vec

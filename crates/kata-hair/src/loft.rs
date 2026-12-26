@@ -9,14 +9,15 @@ use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
 use crate::builder::{
-    CardBuilder, collect_discrete_int_columns, read_curve_root_uv, split_cap_v_ranges, subset_discrete_ints,
+    CardBuilder, DiscreteIntSource, collect_discrete_int_columns, majority_i32, read_curve_root_uv, split_cap_v_ranges,
+    subset_discrete_ints,
 };
 use crate::section::{SectionProfile, TipMode};
 use crate::spec::{
     default_root_thickness_floor, default_section, default_tip, default_true, default_uv_density, default_uv_layout,
     default_uv_pad, default_uv_slots, parse_uv_density, parse_uv_layout,
 };
-use crate::uv::slots::compute_uv_slots;
+use crate::uv::slots::{compute_uv_slots, resolve_shared_slot_keys};
 
 const MIN_LEN: f64 = 1e-9;
 
@@ -48,6 +49,8 @@ pub struct SheetSpec {
     pub uv_density: String,
     #[serde(default = "default_uv_slots")]
     pub uv_slots: usize,
+    #[serde(default)]
+    pub uv_slot_attr: Option<String>,
 }
 
 /// Report returned by [`sheet`].
@@ -163,6 +166,11 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
     if spec.uv_slots == 0 {
         return Err("uv_slots must be at least 1".into());
     }
+    if let Some(attr) = &spec.uv_slot_attr
+        && attr.is_empty()
+    {
+        return Err("uv_slot_attr must be non-empty".into());
+    }
 
     let graph = CurveGraph::from_mesh(rails)?;
     let chains = graph
@@ -238,6 +246,63 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         pair_areas.push(area_sum.max(total_arc * mean_w * 0.1).max(1e-8));
         pair_aspects.push((total_arc / mean_w).max(0.5));
     }
+    let shared_keys = if uv_layout == crate::spec::UvLayout::SharedSlots {
+        let attr_vals: Option<Vec<i32>> = if let Some(attr_name) = spec.uv_slot_attr.as_deref() {
+            let Some((_, src)) = discrete_ints.iter().find(|(name, _)| name == attr_name) else {
+                return Err(format!(
+                    "uv_slot_attr {attr_name:?} not found as an integer point/edge column on rails"
+                ));
+            };
+            Some(
+                pairs
+                    .iter()
+                    .map(|&[li, ri]| {
+                        let left_chain = &chains[li];
+                        let right_chain = &chains[ri];
+                        match src {
+                            DiscreteIntSource::Point(vals) => majority_i32(
+                                left_chain
+                                    .vertices
+                                    .iter()
+                                    .chain(right_chain.vertices.iter())
+                                    .map(|&v| vals[v]),
+                            ),
+                            DiscreteIntSource::Edge(vals) => majority_i32(
+                                left_chain
+                                    .edge_indices
+                                    .iter()
+                                    .chain(right_chain.edge_indices.iter())
+                                    .map(|&ei| vals[ei]),
+                            ),
+                        }
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let region_names: Vec<Option<String>> = pairs
+            .iter()
+            .map(|&[li, ri]| {
+                let left_chain = &chains[li];
+                let right_chain = &chains[ri];
+                graph
+                    .edge_regions
+                    .iter()
+                    .filter(|(name, held)| {
+                        name.as_str() != "region/outer"
+                            && name.as_str() != "region/inner"
+                            && (left_chain.edge_indices.iter().any(|&ei| held[ei])
+                                || right_chain.edge_indices.iter().any(|&ei| held[ei]))
+                    })
+                    .min_by_key(|(_, held)| held.iter().filter(|&&h| h).count())
+                    .map(|(name, _)| name.clone())
+            })
+            .collect();
+        Some(resolve_shared_slot_keys(n_pairs, attr_vals.as_deref(), &region_names))
+    } else {
+        None
+    };
     let uv_slots = compute_uv_slots(
         &pair_weights,
         &pair_areas,
@@ -246,6 +311,7 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         uv_density,
         spec.uv_pad,
         spec.uv_slots,
+        shared_keys.as_deref(),
     );
     let mut min_uv_width_u = f64::INFINITY;
     let mut min_uv1_width_u = f64::INFINITY;

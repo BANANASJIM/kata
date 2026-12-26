@@ -2019,3 +2019,123 @@ def test_hair_canopy_parted_flat_wrap_guard_and_staggered_offcenter_detach() -> 
     )
     assert _manifold_audit(stag_canopy) == (0, 0, 0)
     assert _signed_volume(stag_canopy) > 0.0
+
+
+def test_hair_shared_slots_mirror_pairing_and_uv_slot_attr() -> None:
+    def _region_u0_span(mesh: Geometry, region_name: str) -> tuple[float, float]:
+        mask = np.repeat(mesh.face[f"region/{region_name}"], mesh.face["size"])
+        u = mesh.corner["uv"][mask, 0]
+        return float(u.min()), float(u.max())
+
+    # 1. Automatic .L/.R mirror pairing in hair_cards and hair_canopy under uv_layout="shared_slots".
+    mirrored = hair.hair_guides(
+        guides={
+            "bang.L": {"points": [[0.03, 0.30, 0.02], [0.035, 0.15, 0.025], [0.03, 0.0, 0.02]], "width": 0.028},
+            "side.L": {"points": [[0.08, 0.30, 0.0], [0.09, 0.15, 0.0], [0.085, 0.0, 0.0]], "width": 0.028},
+            "ahoge": {"points": [[0.0, 0.32, 0.01], [0.0, 0.16, 0.02], [0.0, 0.02, 0.015]], "width": 0.02},
+        },
+        mirror=True,
+    )
+    cards, _ = hair.hair_cards(mirrored, uv_layout="shared_slots", uv_slots=8, uv_pad=0.01)
+    bang_l = _region_u0_span(cards, "bang.L")
+    bang_r = _region_u0_span(cards, "bang.R")
+    side_l = _region_u0_span(cards, "side.L")
+    side_r = _region_u0_span(cards, "side.R")
+    ahoge = _region_u0_span(cards, "ahoge")
+    assert bang_l == pytest.approx(bang_r, abs=1e-5)
+    assert side_l == pytest.approx(side_r, abs=1e-5)
+    assert abs(bang_l[0] - side_l[0]) > 0.1
+    assert abs(bang_l[0] - ahoge[0]) > 0.1
+    assert abs(side_l[0] - ahoge[0]) > 0.1
+    # UV1 stays strictly non-overlapping on closed cards; flat shared cards have zero unintended UV0 overlap.
+    assert texture.uv_inspect(cards, uv_set="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+    flat_cards, _ = hair.hair_cards(mirrored, section="flat", uv_layout="shared_slots", uv_slots=8, uv_pad=0.01)
+    flat_uv0 = texture.uv_inspect(flat_cards, uv_set="uv", resolution=1024)
+    assert flat_uv0["stacked_overlap_fraction"] > 0.2
+    assert flat_uv0["unintended_overlap_fraction"] == 0.0
+
+    # hair_canopy preserves .L/.R shared UV0 slot assignment even after spatial strand reordering.
+    canopy_guides = hair.hair_guides(
+        guides={
+            "bang.L": {"points": [[0.025, 0.30, 0.03], [0.025, 0.15, 0.035], [0.025, 0.0, 0.03]], "width": 0.025},
+            "side.L": {"points": [[0.055, 0.30, 0.02], [0.055, 0.15, 0.025], [0.055, 0.0, 0.02]], "width": 0.025},
+        },
+        mirror=True,
+    )
+    canopy_mesh, _ = hair.hair_canopy(canopy_guides, split_u=0.35, uv_layout="shared_slots", uv_slots=8)
+    assert _region_u0_span(canopy_mesh, "bang.L") == pytest.approx(_region_u0_span(canopy_mesh, "bang.R"), abs=1e-5)
+    assert _region_u0_span(canopy_mesh, "side.L") == pytest.approx(_region_u0_span(canopy_mesh, "side.R"), abs=1e-5)
+    assert abs(_region_u0_span(canopy_mesh, "bang.L")[0] - _region_u0_span(canopy_mesh, "side.L")[0]) > 0.2
+    assert texture.uv_inspect(canopy_mesh, uv_set="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(
+        0.0, abs=1e-3
+    )
+
+    # 2. Explicit uv_slot_attr groups arbitrary strands across hair_cards, hair_canopy, and hair_sheet.
+    n_pts = len(mirrored.point["position"])
+    # 5 strands x 3 points each: group strands 0 & 2 into group 10, strands 1 & 3 into group 20, strand 4 into group 10.
+    groups = np.zeros(n_pts, dtype=np.int32)
+    for reg, gid in (("ahoge", 10), ("bang.L", 10), ("bang.R", 20), ("side.L", 20), ("side.R", 10)):
+        verts = sorted({int(v) for e in mirrored.edge["point"][mirrored.edge[f"region/{reg}"]] for v in e})
+        groups[verts] = gid
+    tagged = mirrored.replace(point={"curve_group": groups})
+    cards_attr, _ = hair.hair_cards(tagged, uv_layout="shared_slots", uv_slots=4, uv_slot_attr="curve_group")
+    assert _region_u0_span(cards_attr, "ahoge") == pytest.approx(_region_u0_span(cards_attr, "bang.L"), abs=1e-5)
+    assert _region_u0_span(cards_attr, "ahoge") == pytest.approx(_region_u0_span(cards_attr, "side.R"), abs=1e-5)
+    assert _region_u0_span(cards_attr, "bang.R") == pytest.approx(_region_u0_span(cards_attr, "side.L"), abs=1e-5)
+    assert abs(_region_u0_span(cards_attr, "ahoge")[0] - _region_u0_span(cards_attr, "bang.R")[0]) > 0.2
+    assert texture.uv_inspect(cards_attr, uv_set="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(
+        0.0, abs=1e-3
+    )
+
+    # hair_sheet supports both .L/.R pairing and uv_slot_attr.
+    rails = hair.hair_guides(
+        guides={
+            "lock_a_l": {"points": [[0.02, 0.4, 0.0], [0.02, 0.2, 0.0], [0.02, 0.0, 0.0]]},
+            "lock_a_r": {"points": [[0.05, 0.4, 0.0], [0.05, 0.2, 0.0], [0.05, 0.0, 0.0]]},
+            "lock_b_l": {"points": [[-0.05, 0.4, 0.0], [-0.05, 0.2, 0.0], [-0.05, 0.0, 0.0]]},
+            "lock_b_r": {"points": [[-0.02, 0.4, 0.0], [-0.02, 0.2, 0.0], [-0.02, 0.0, 0.0]]},
+            "lock_c_l": {"points": [[0.08, 0.4, 0.0], [0.08, 0.2, 0.0], [0.08, 0.0, 0.0]]},
+            "lock_c_r": {"points": [[0.11, 0.4, 0.0], [0.11, 0.2, 0.0], [0.11, 0.0, 0.0]]},
+        }
+    )
+    sheet_groups = np.zeros(len(rails.point["position"]), dtype=np.int32)
+    for reg, gid in (
+        ("lock_a_l", 1),
+        ("lock_a_r", 1),
+        ("lock_b_l", 1),
+        ("lock_b_r", 1),
+        ("lock_c_l", 2),
+        ("lock_c_r", 2),
+    ):
+        verts = sorted({int(v) for e in rails.edge["point"][rails.edge[f"region/{reg}"]] for v in e})
+        sheet_groups[verts] = gid
+    rails_tagged = rails.replace(point={"curve_group": sheet_groups})
+    sh, _ = hair.hair_sheet(rails_tagged, uv_layout="shared_slots", uv_slots=4, uv_slot_attr="curve_group")
+    assert _region_u0_span(sh, "lock_a_l") == pytest.approx(_region_u0_span(sh, "lock_b_l"), abs=1e-5)
+    assert abs(_region_u0_span(sh, "lock_a_l")[0] - _region_u0_span(sh, "lock_c_l")[0]) > 0.2
+    assert texture.uv_inspect(sh, uv_set="uv1", resolution=1024)["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_hair_shared_slots_uv_slot_attr_error_parity() -> None:
+    guides = hair.hair_guides(
+        guides={
+            "bang.L": {"points": [[0.025, 0.30, 0.03], [0.025, 0.15, 0.035], [0.025, 0.0, 0.03]], "width": 0.025},
+            "side.L": {"points": [[0.055, 0.30, 0.02], [0.055, 0.15, 0.025], [0.055, 0.0, 0.02]], "width": 0.025},
+        },
+        mirror=True,
+    )
+    guides_ci = guides.replace(point={"curve_index": np.arange(len(guides.point["position"]), dtype=np.int32)})
+    rails = hair.hair_guides(
+        guides={
+            "lock_a_l": {"points": [[0.02, 0.4, 0.0], [0.02, 0.2, 0.0], [0.02, 0.0, 0.0]]},
+            "lock_a_r": {"points": [[0.05, 0.4, 0.0], [0.05, 0.2, 0.0], [0.05, 0.0, 0.0]]},
+        }
+    )
+    rails_ci = rails.replace(point={"curve_index": np.arange(len(rails.point["position"]), dtype=np.int32)})
+    for bad_attr in ("missing_col", "id", "curve_index", "region/bang.L"):
+        with pytest.raises(ValueError, match="uv_slot_attr"):
+            hair.hair_cards(guides_ci, uv_layout="shared_slots", uv_slot_attr=bad_attr)
+        with pytest.raises(ValueError, match="uv_slot_attr"):
+            hair.hair_canopy(guides_ci, split_u=0.35, uv_layout="shared_slots", uv_slot_attr=bad_attr)
+        with pytest.raises(ValueError, match="uv_slot_attr"):
+            hair.hair_sheet(rails_ci, uv_layout="shared_slots", uv_slot_attr=bad_attr)

@@ -700,3 +700,352 @@ def test_uv_bleed_gutter_dilation_and_cross_seam_cylinder_transfer() -> None:
     noop, rep_zero = texture.uv_bleed(img, cyl, pixels=0)
     assert rep_zero["dilated_pixels"] == 0
     np.testing.assert_array_equal(noop.pixels, px)
+
+
+def test_uv_pack_atlas_stack_mirror_baking_offset_and_explicit_groups() -> None:
+    torso = _unit_quad_part(width_m=0.8, height_m=1.0, offset_x=-0.4)
+    arm_l = _unit_quad_part(width_m=0.35, height_m=0.9, offset_x=0.5)
+    arm_r, _ = mesh.mirror(arm_l, axis="x", uv_mode="flip")
+    leg_l = _unit_quad_part(width_m=0.4, height_m=1.1, offset_x=0.2)
+    leg_r, _ = mesh.mirror(leg_l, axis="x", uv_mode="keep")
+
+    parts = {"torso": torso, "arm.L": arm_l, "arm.R": arm_r, "leg.L": leg_l, "leg.R": leg_r}
+
+    # Baseline unstacked symmetric layout vs stacked mirror layout (exact overlap & +1.0 baking offset).
+    unstacked, rep_unstacked = texture.uv_pack_atlas(parts, margin=0.01, symmetric=True)
+    stacked, rep_stacked = texture.uv_pack_atlas(parts, margin=0.01, stack="mirror", stack_offset_u=0.0)
+    baked, rep_baked = texture.uv_pack_atlas(parts, margin=0.01, stack="mirror", stack_offset_u=1.0)
+
+    assert rep_stacked["overlaps"] == 0
+    assert rep_stacked["stacked_groups"] == 2
+    assert rep_stacked["stacked_islands"] == 2
+    assert rep_stacked["min_gap"] >= 0.01 - 1e-6
+    assert rep_stacked["utilization"] <= 1.0
+    # Stacking .L/.R limbs frees atlas space and increases texel density noticeably.
+    assert rep_stacked["texel_density_by_part"]["torso"] > rep_unstacked["texel_density_by_part"]["torso"] * 1.15
+    assert rep_stacked["texel_density_by_part"]["arm.L"] == pytest.approx(
+        rep_stacked["texel_density_by_part"]["arm.R"], rel=1e-4
+    )
+
+    # Stacked arm.L and arm.R (and leg.L / leg.R) occupy identical UV footprints.
+    for base in ("arm", "leg"):
+        uv_l = stacked[f"{base}.L"].corner["uv"]
+        uv_r = stacked[f"{base}.R"].corner["uv"]
+        np.testing.assert_allclose(uv_l.min(axis=0), uv_r.min(axis=0), atol=1e-5)
+        np.testing.assert_allclose(uv_l.max(axis=0), uv_r.max(axis=0), atol=1e-5)
+
+    # Combined stacked mesh reports stacked overlap separately from unintended overlap (which is 0).
+    joined_stacked, _ = mesh.combine(**stacked, weld_tolerance_m=None)
+    stats_stacked = texture.uv_inspect(joined_stacked, resolution=1024)
+    assert stats_stacked["stacked_overlap_fraction"] > 0.2
+    assert stats_stacked["unintended_overlap_fraction"] == 0.0
+    assert stats_stacked["exact_overlap_pairs"] == 0
+    assert stats_stacked["exact_overlap_px"] == 0.0
+
+    # With stack_offset_u=1.0, followers sit in U + 1.0 for collision-free high-to-low baking.
+    assert rep_baked["overlaps"] == 0
+    assert rep_baked["stack_offset_u"] == 1.0
+    for base in ("arm", "leg"):
+        uv_l = baked[f"{base}.L"].corner["uv"]
+        uv_r = baked[f"{base}.R"].corner["uv"]
+        assert float(uv_l[:, 0].max()) <= 1.0
+        assert float(uv_r[:, 0].min()) >= 1.0
+        np.testing.assert_allclose(uv_r.min(axis=0) - [1.0, 0.0], uv_l.min(axis=0), atol=1e-5)
+        np.testing.assert_allclose(uv_r.max(axis=0) - [1.0, 0.0], uv_l.max(axis=0), atol=1e-5)
+
+    joined_baked, _ = mesh.combine(**baked, weld_tolerance_m=None)
+    stats_baked = texture.uv_inspect(joined_baked, resolution=1024, check_symmetry=True)
+    assert stats_baked["overlap_fraction"] == 0.0
+    assert stats_baked["unintended_overlap_fraction"] == 0.0
+    assert stats_baked["exact_overlap_pairs"] == 0
+    assert stats_baked["symmetry"]["stack_error_max"] is not None
+    assert stats_baked["symmetry"]["stack_error_max"] < 1e-4
+    assert unstacked["torso"].corner["uv"].shape == torso.corner["uv"].shape
+
+
+def test_uv_pack_atlas_explicit_stack_groups_and_validation() -> None:
+    torso = _unit_quad_part(width_m=0.8, height_m=1.0, offset_x=-0.4)
+    arm_l = _unit_quad_part(width_m=0.35, height_m=0.9, offset_x=0.5)
+    arm_r, _ = mesh.mirror(arm_l, axis="x", uv_mode="flip")
+    btn = _unit_quad_part(width_m=0.2, height_m=0.2)
+    grp_packed, grp_rep = texture.uv_pack_atlas(
+        {"body": torso, "btn_a": btn, "btn_b": btn, "btn_c": btn},
+        stack=[["btn_a", "btn_b", "btn_c"]],
+        rotation="cardinal",
+        margin=0.01,
+    )
+    assert grp_rep["overlaps"] == 0
+    assert grp_rep["flipped_triangles"] == 0
+    assert grp_rep["stacked_groups"] == 1
+    assert grp_rep["stacked_islands"] == 2
+    np.testing.assert_allclose(grp_packed["btn_a"].corner["uv"], grp_packed["btn_b"].corner["uv"], atol=1e-5)
+    np.testing.assert_allclose(grp_packed["btn_a"].corner["uv"], grp_packed["btn_c"].corner["uv"], atol=1e-5)
+
+    # Validation errors on conflicting modes and unknown names.
+    with pytest.raises(ValueError, match="symmetric"):
+        texture.uv_pack_atlas({"torso": torso, "arm.L": arm_l, "arm.R": arm_r}, symmetric=True, stack="mirror")
+    with pytest.raises(ValueError, match="unknown"):
+        texture.uv_pack_atlas({"body": torso}, stack=[["body", "missing"]])
+
+    # Chained / overlapping stack groups and duplicate members must raise cleanly instead of dropping islands.
+    q = _unit_quad_part(width_m=0.3, height_m=0.3, uv_box=(0.0, 0.0, 0.3, 0.3))
+    for bad_groups in (
+        [["a", "b"], ["b", "c"]],
+        [["b", "c"], ["a", "b"]],
+        [["a", "b"], ["a", "c"]],
+        [["a", "b"], ["c", "b"]],
+        [["a", "a"]],
+        [["a", "b", "b"]],
+    ):
+        with pytest.raises(ValueError, match="stack"):
+            texture.uv_pack_atlas(
+                {"a": q, "b": q, "c": q},
+                docks={"a": [0.5, 0.0, 1.0, 1.0]},
+                stack=bad_groups,
+                margin=0.01,
+            )
+
+    # Conflicting weights or explicit/conflicting follower docks on stacked pairs must raise ValueError.
+    with pytest.raises(ValueError, match="weight"):
+        texture.uv_pack_atlas(
+            {"arm.L": arm_l, "arm.R": arm_r, "torso": torso},
+            stack="mirror",
+            weights={"arm.L": 2.0, "arm.R": 1.0},
+            margin=0.01,
+        )
+    with pytest.raises(ValueError, match="dock"):
+        texture.uv_pack_atlas(
+            {"arm.L": arm_l, "arm.R": arm_r, "torso": torso},
+            stack="mirror",
+            docks={"arm.L": [0.0, 0.0, 0.5, 1.0], "arm.R": [0.5, 0.0, 1.0, 1.0]},
+            margin=0.01,
+        )
+    with pytest.raises(ValueError, match="dock"):
+        texture.uv_pack_atlas(
+            {"arm.L": arm_l, "arm.R": arm_r, "torso": torso},
+            stack="mirror",
+            docks={"arm.R": [0.5, 0.0, 1.0, 1.0]},
+            margin=0.01,
+        )
+    # Matching weights and leader-only dock pack cleanly with zero unintended overlap.
+    ok_wd, rep_wd = texture.uv_pack_atlas(
+        {"arm.L": arm_l, "arm.R": arm_r, "torso": torso},
+        stack="mirror",
+        weights={"arm.L": 2.0, "arm.R": 2.0},
+        docks={"arm.L": [0.0, 0.0, 0.5, 1.0]},
+        margin=0.01,
+    )
+    assert rep_wd["overlaps"] == 0
+    assert float(ok_wd["arm.R"].corner["uv"][:, 0].max()) <= 0.5 + 1e-5
+    joined_wd, _ = mesh.combine(**ok_wd, weld_tolerance_m=None)
+    assert texture.uv_inspect(joined_wd, resolution=1024)["unintended_overlap_fraction"] == 0.0
+
+    # Fractional stack_offset_u and colliding UDIM tile shifts must raise ValueError.
+    with pytest.raises(ValueError, match="integer"):
+        texture.uv_pack_atlas(
+            {"arm.L": arm_l, "arm.R": arm_r, "torso": torso},
+            stack="mirror",
+            stack_offset_u=0.45,
+            margin=0.01,
+        )
+    with pytest.raises(ValueError, match="UDIM tile"):
+        texture.uv_pack_atlas(
+            {"arm.L": arm_l, "arm.R": arm_r, "torso": torso},
+            udim={"arm.L": 1001, "arm.R": 1001, "torso": 1002},
+            stack="mirror",
+            stack_offset_u=1.0,
+            margin=0.01,
+        )
+    ok_udim, rep_udim = texture.uv_pack_atlas(
+        {"arm.L": arm_l, "arm.R": arm_r, "torso": torso},
+        udim={"arm.L": 1001, "arm.R": 1001, "torso": 1002},
+        stack="mirror",
+        stack_offset_u=2.0,
+        margin=0.01,
+    )
+    assert rep_udim["overlaps"] == 0
+    joined_udim, _ = mesh.combine(**ok_udim, weld_tolerance_m=None)
+    assert texture.uv_inspect(joined_udim, resolution=1024)["unintended_overlap_fraction"] == 0.0
+
+
+def test_uv_pack_atlas_symmetric_locks_centered_midline_rotation() -> None:
+    # Tall bilaterally symmetric midline torso (0.3 x 1.0, vertical midline at x=0, u=0.5) + wider .L/.R hands.
+    xs = np.array([-0.15, 0.0, 0.15], dtype=np.float32)
+    ys = np.linspace(0.0, 1.0, 5, dtype=np.float32)
+    pts = np.array([[x, y, 0.0] for y in ys for x in xs], dtype=np.float32)
+    us = np.array([0.35, 0.50, 0.65], dtype=np.float32)
+    vs = np.linspace(1.0, 0.0, 5, dtype=np.float32)
+    uv_pts = np.array([[u, v] for v in vs for u in us], dtype=np.float32)
+    quads = [[r * 3 + c, r * 3 + c + 1, (r + 1) * 3 + c + 1, (r + 1) * 3 + c] for r in range(4) for c in range(2)]
+    corners = np.asarray(quads, dtype=np.uint32).ravel()
+    tall_torso = Geometry.polygons(pts, quads, 4).replace(corner={"uv": uv_pts[corners]})
+    wide_l = _unit_quad_part(width_m=0.6, height_m=0.2, offset_x=0.4)
+    wide_r, _ = mesh.mirror(wide_l, axis="x", uv_mode="flip")
+
+    for rot in ("cardinal", "free"):
+        out, rep = texture.uv_pack_atlas(
+            {"torso": tall_torso, "hand.L": wide_l, "hand.R": wide_r},
+            symmetric=True,
+            rotation=rot,
+            margin=0.01,
+        )
+        assert rep["overlaps"] == 0
+        span = out["torso"].corner["uv"].max(axis=0) - out["torso"].corner["uv"].min(axis=0)
+        assert float(span[1]) > float(span[0]) * 2.5
+        sym = texture.uv_inspect(out["torso"], check_symmetry=True)["symmetry"]
+        assert sym["mirror_error_max"] < 1e-4
+        assert sym["midline_u_error_max"] < 1e-4
+        assert sym["left_side_u_fraction"] == pytest.approx(1.0)
+
+
+def test_uv_pack_single_geometry_stack_mirror_and_groups() -> None:
+    arm_l = _unit_quad_part(width_m=0.35, height_m=0.9, offset_x=0.5)
+    arm_r, _ = mesh.mirror(arm_l, axis="x", uv_mode="flip")
+    torso = _unit_quad_part(width_m=0.7, height_m=0.9, offset_x=-0.35)
+    combined, _ = mesh.combine(**{"torso": torso, "arm.L": arm_l, "arm.R": arm_r}, weld_tolerance_m=None)
+
+    packed_0, rep_0 = texture.uv_pack(combined, stack="mirror", stack_offset_u=0.0, margin=0.01)
+    assert rep_0["stacked_groups"] == 1
+    assert rep_0["stacked_islands"] == 1
+    stats_0 = texture.uv_inspect(packed_0, resolution=1024)
+    assert stats_0["stacked_overlap_fraction"] > 0.1
+    assert stats_0["unintended_overlap_fraction"] == 0.0
+    assert stats_0["exact_overlap_pairs"] == 0
+
+    packed_1, rep_1 = texture.uv_pack(combined, stack="mirror", stack_offset_u=1.0, margin=0.01)
+    assert rep_1["stacked_groups"] == 1
+    assert rep_1["stacked_islands"] == 1
+    stats_1 = texture.uv_inspect(packed_1, resolution=1024)
+    assert stats_1["overlap_fraction"] == 0.0
+    assert stats_1["unintended_overlap_fraction"] == 0.0
+    assert float(packed_1.corner["uv"][:, 0].max()) > 1.0
+
+    # Explicit region group stacking on single geometry.
+    packed_g, rep_g = texture.uv_pack(combined, stack=[["arm.L", "arm.R"]], margin=0.01)
+    assert rep_g["stacked_groups"] == 1
+    assert rep_g["stacked_islands"] == 1
+    assert texture.uv_inspect(packed_g, resolution=1024)["unintended_overlap_fraction"] == 0.0
+
+    # Chained / overlapping stack groups and duplicate members must raise cleanly in uv_pack.
+    comb_abc, _ = mesh.combine(
+        a=_unit_quad_part(width_m=0.5, height_m=0.5, uv_box=(0.0, 0.0, 0.2, 0.2), offset_x=0.0),
+        b=_unit_quad_part(width_m=0.5, height_m=0.5, uv_box=(0.3, 0.0, 0.5, 0.2), offset_x=1.0),
+        c=_unit_quad_part(width_m=0.5, height_m=0.5, uv_box=(5.0, 5.0, 6.0, 6.0), offset_x=2.0),
+        weld_tolerance_m=None,
+    )
+    for bad_groups in (
+        [["a", "b"], ["b", "c"]],
+        [["b", "c"], ["a", "b"]],
+        [["a", "b"], ["a", "c"]],
+        [["a", "b"], ["c", "b"]],
+        [["a", "a"]],
+        [["a", "b", "b"]],
+    ):
+        with pytest.raises(ValueError, match="stack"):
+            texture.uv_pack(comb_abc, stack=bad_groups, margin=0.01)
+
+    # Fractional stack_offset_u is rejected in uv_pack.
+    with pytest.raises(ValueError, match="integer"):
+        texture.uv_pack(combined, stack="mirror", stack_offset_u=0.45, margin=0.01)
+
+    # Multi-tile UDIM with colliding stack_offset_u=1.0 is rejected; non-colliding offset=2.0 has zero overlap.
+    big_l = _unit_quad_part(width_m=0.85, height_m=0.85, uv_box=(0.0, 0.0, 0.85, 0.85), offset_x=0.5)
+    big_r, _ = mesh.mirror(big_l, axis="x", uv_mode="flip")
+    mid = _unit_quad_part(width_m=0.75, height_m=0.75, uv_box=(0.0, 0.0, 0.75, 0.75), offset_x=-0.375)
+    comb_udim, _ = mesh.combine(**{"big.L": big_l, "big.R": big_r, "mid": mid}, weld_tolerance_m=None)
+    with pytest.raises(ValueError, match="UDIM tile"):
+        texture.uv_pack(
+            comb_udim,
+            udim=True,
+            target_texel_density=1.05,
+            stack="mirror",
+            stack_offset_u=1.0,
+            margin=0.01,
+        )
+    p_u2, r_u2 = texture.uv_pack(
+        comb_udim,
+        udim=True,
+        target_texel_density=1.05,
+        stack="mirror",
+        stack_offset_u=2.0,
+        margin=0.01,
+    )
+    assert r_u2["udim_tiles"] == 2
+    st_u2 = texture.uv_inspect(p_u2, resolution=1024)
+    assert st_u2["unintended_overlap_fraction"] == 0.0
+    assert st_u2["exact_overlap_pairs"] == 0
+
+
+def test_uv_unwrap_cylindrical_limb_with_five_pole_and_rotation_consistency() -> None:
+    limb, _ = _tapered_limb_with_five_pole()
+    unwrapped, rep = texture.uv_unwrap(limb, seams="limb_seam", method="cylindrical", margin=0.01)
+    assert rep["islands"] == 1
+    assert rep["flipped_triangles"] == 0
+    assert rep["method"] == "cylindrical"
+
+    stats = texture.uv_inspect(unwrapped, resolution=2048)
+    assert stats["flipped_triangles"] == 0
+    assert stats["exact_overlap_pairs"] == 0
+    assert stats["unintended_overlap_fraction"] == 0.0
+    assert stats["meridian_v_angle_p95_deg"] < 3.0
+    assert stats["anisotropy_p95"] < 1.6
+
+    # Matched 3D seam vertices share identical V coordinates across both sides of the cut.
+    uvs = unwrapped.corner["uv"].astype(np.float64)
+    corners = unwrapped.corner["point"].astype(np.intp)
+    seam_pts = set(limb.edge["point"].ravel().tolist())
+    v_by_pt: dict[int, list[float]] = {}
+    for c_idx, pt in enumerate(corners.tolist()):
+        if pt in seam_pts:
+            v_by_pt.setdefault(pt, []).append(float(uvs[c_idx, 1]))
+    for vs in v_by_pt.values():
+        assert max(vs) - min(vs) < 1e-4
+
+    # Default rotation stays consistent ("cardinal") when only non-orientation options like uv_bounds are set.
+    tall = _unit_quad_part(width_m=0.3, height_m=0.9)
+    wide_box = [0.0, 0.0, 0.9, 0.4]
+    out_card, _ = texture.uv_unwrap(tall, uv_bounds=wide_box, margin=0.01)
+    out_none, _ = texture.uv_unwrap(tall, uv_bounds=wide_box, margin=0.01, rotation="none")
+    a_card = float(texture.uv_inspect(out_card)["utilization"])
+    a_none = float(texture.uv_inspect(out_none)["utilization"])
+    assert a_card > a_none * 1.5
+
+
+def test_uv_inspect_subpixel_overlap_anisotropy_and_symmetry() -> None:
+    # 1. Exact sub-pixel overlap (sliver narrower than 1/512 raster pixel) is caught by exact triangle sweep.
+    q1 = _unit_quad_part(uv_box=(0.1, 0.1, 0.4, 0.4), offset_x=0.0)
+    q2 = _unit_quad_part(uv_box=(0.3997, 0.1, 0.7, 0.4), offset_x=2.0)
+    subpx, _ = mesh.combine(a=q1, b=q2, weld_tolerance_m=None)
+    stats_subpx = texture.uv_inspect(subpx, resolution=2048)
+    assert stats_subpx["exact_overlap_pairs"] >= 1
+    assert stats_subpx["exact_overlap_px"] > 0.0
+    assert stats_subpx["unintended_overlap_fraction"] > 0.0
+    assert stats_subpx["overlap_fraction"] >= stats_subpx["unintended_overlap_fraction"]
+    assert stats_subpx["overlap_fraction"] > 0.0
+    assert stats_subpx["stacked_overlap_fraction"] == 0.0
+
+    # 2. Per-region conformal anisotropy (sigma1/sigma2 p95).
+    conformal = _unit_quad_part(width_m=1.0, height_m=1.0, uv_box=(0.05, 0.05, 0.35, 0.35), offset_x=0.0)
+    stretched = _unit_quad_part(width_m=1.0, height_m=1.0, uv_box=(0.45, 0.05, 0.90, 0.20), offset_x=2.0)
+    aniso_mesh, _ = mesh.combine(conformal=conformal, stretched=stretched, weld_tolerance_m=None)
+    stats_aniso = texture.uv_inspect(aniso_mesh, resolution=1024)
+    assert stats_aniso["anisotropy_p95_by_region"]["conformal"] == pytest.approx(1.0, abs=1e-3)
+    assert stats_aniso["anisotropy_p95_by_region"]["stretched"] == pytest.approx(3.0, abs=1e-2)
+    assert stats_aniso["exact_overlap_pairs"] == 0
+
+    # 3. Bilateral u = 0.5 symmetry & .L/.R handedness check.
+    body = _bilateral_body_fixture()
+    sym_out, _ = texture.uv_unwrap(body, fill_holes=True, symmetric=True, margin=0.01)
+    sym_stats = texture.uv_inspect(sym_out, check_symmetry=True)
+    sym = sym_stats["symmetry"]
+    assert sym["matched_pairs"] > 0
+    assert sym["mirror_error_max"] < 1e-4
+    assert sym["midline_u_error_max"] < 1e-4
+    assert sym["left_side_u_fraction"] == pytest.approx(1.0)
+    assert sym["same_handedness_fraction"] == pytest.approx(1.0)
+
+    # Reversing U (1 - u) flips .L onto u < 0.5 -> left_side_u_fraction drops to 0.0.
+    rev_uv = sym_out.corner["uv"].copy()
+    rev_uv[:, 0] = 1.0 - rev_uv[:, 0]
+    rev_stats = texture.uv_inspect(sym_out.replace(corner={"uv": rev_uv}), check_symmetry=True)
+    assert rev_stats["symmetry"]["left_side_u_fraction"] == pytest.approx(0.0)
