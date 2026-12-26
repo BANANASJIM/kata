@@ -175,3 +175,12 @@ def test_library_add_deduplicates_identical_content_and_metadata(tmp_path: Path)
     again = lib.add("tri", tri, kind="geometry", **toy.ABOUT)
     assert again == first
     assert lib.versions("tri") == [1, 2, 3]
+
+
+def test_text_assets_remain_strings_when_resolved_and_reopened(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path)
+    text = "first line\r\nsecond line\n"
+    asset = lib.add("notes", text, kind="document", **toy.ABOUT)
+    assert asset.content == text
+    assert lib.resolve(asset.ref) == text
+    assert kata.Library(tmp_path).resolve(asset.ref) == text

@@ -628,6 +628,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     let flush = pyo3::types::PyCFunction::new_closure(py, None, None, |_, _| kata_record::flush())?;
     py.import("atexit")?.call_method1("register", (flush,))?;
+    module.add("ABI_FINGERPRINT", env!("ABI_FINGERPRINT"))?;
     module.add_class::<Part>()?;
     module.add_class::<Morph>()?;
     module.add_class::<Skeleton>()?;

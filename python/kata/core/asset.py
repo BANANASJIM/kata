@@ -15,12 +15,12 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from kata.core import value
+from kata.core import code, value
 from kata.core.error import Refused
 
 MARK = "asset"
 REF_KEYS = frozenset({MARK, "version", "sha256"})
-FILES = {"value": "content.npz", "recipe": "content.json", "code": "content.txt"}
+FILES = {"value": "content.npz", "recipe": "content.json", "code": "content.txt", "text": "content.txt"}
 _DIGEST_CACHE_SIZE = 4096
 type _FileSig = tuple[int, int, int, int, int]
 type _DiskSig = tuple[tuple[Path, ...], tuple[_FileSig, ...], _FileSig]
@@ -49,6 +49,8 @@ def _recorded(described: Path, _sig: _FileSig) -> tuple[str, str]:
 
 
 def _disk_sig(folders: tuple[Path, ...], form: str) -> _DiskSig | None:
+    if form == "code":
+        return None  # Verify every sibling before reusing compiled code.
     meta_sigs: list[_FileSig] = []
     for folder in folders:
         sig = _file_sig(folder / "asset.json")
@@ -86,7 +88,7 @@ def refs(parameter: Any) -> list[dict[str, Any]]:
 
 @dataclass(frozen=True)
 class Asset:
-    """One version of one asset. `content` is a value, a recipe (plain data) or code (text), as `form` says."""
+    """One version of one asset. `content` is a value, recipe, text or code bundle, as `form` says."""
 
     id: str
     version: int
@@ -101,6 +103,13 @@ class Asset:
     extra: Mapping[str, Any] = field(default_factory=dict)
     content: Any = field(default=None, compare=False, repr=False)
     archive_sha256: str | None = field(default=None, compare=False, repr=False)
+
+    def checked_code(self) -> code.Code:
+        """Check the source and execution metadata before consulting any compiled module cache."""
+        if not isinstance(self.content, code.Code) or _digest("code", self.content, extra=self.extra) != self.sha256:
+            message = f"algorithm {self.id} version {self.version} no longer matches its recorded sha256"
+            raise Refused(message)
+        return self.content
 
     @property
     def ref(self) -> dict[str, Any]:
@@ -128,13 +137,18 @@ def _checked_archive(info: Asset, folder: Path) -> tuple[str, dict[str, Any]]:
 
 
 def _form(content: Any) -> str:
-    if isinstance(content, str):
+    if isinstance(content, code.Code):
         return "code"
+    if isinstance(content, str):
+        return "text"
     return "recipe" if isinstance(content, dict) else "value"
 
 
 def _check_code_metadata(extra: Mapping[str, Any], kind: str, label: str) -> None:
-    if (kind == "algorithm" or "entry" in extra) and not isinstance(extra.get("entry"), str):
+    if kind != "algorithm":
+        message = f"{label} can only store bundled code with kind='algorithm'"
+        raise Refused(message)
+    if not isinstance(extra.get("entry"), str):
         message = f"{label} requires a string extra.entry"
         raise Refused(message)
     if "point_sources" in extra:
@@ -158,7 +172,8 @@ def _digest(form: str, content: Any, *, extra: Mapping[str, Any] | None = None) 
     if form == "code":
         extra = extra or {}
         content = {
-            "content": content,
+            "content": content.source,
+            "modules": dict(content.modules),
             "entry": extra.get("entry"),
             "point_sources": extra.get("point_sources"),
             "live": sorted(extra.get("live", ())),
@@ -184,7 +199,12 @@ def _stage_content(folder: Path, form: str, content: Any) -> str:
         value.save(folder / FILES[form], {"": content})
         return ""
     if form == "code":
-        (folder / FILES[form]).write_text(content, encoding="utf-8")
+        (folder / FILES[form]).write_bytes(content.source.encode())
+        for name, source in content.modules:
+            (folder / name).write_bytes(source.encode())
+        return ""
+    if form == "text":
+        (folder / FILES[form]).write_bytes(content.encode())
         return ""
     recipe_text = _format_recipe(content)
     (folder / FILES[form]).write_text(recipe_text, encoding="utf-8")
@@ -261,10 +281,12 @@ class Library:
         If an existing version of `id` already matches the content digest and metadata, returns that existing
         `Asset` without creating a duplicate version.
 
-        `content` may be a Kata value (`Geometry`, `Skeleton`, `Image`, `Data`), a recipe `dict`, or algorithm
-        source `str`. Metadata `kind`, `source`, `author`, and `license` are required keyword-only arguments;
-        optional `public`, `uses`, and `extra` record provenance and dependencies.
+        `content` may be a Kata value (`Geometry`, `Skeleton`, `Image`, `Data`), a recipe `dict`, or text.
+        For `kind="algorithm"`, a `str` supplies the source. Optional `public`, `uses`, and `extra` record provenance
+        and dependencies.
         """
+        if kind == "algorithm" and isinstance(content, str):
+            content = code.Code(content)
         form = _form(content)
         normalized_extra: dict[str, Any] = json.loads(json.dumps(dict(extra or {}), allow_nan=False))
         if form == "code":
@@ -374,9 +396,12 @@ class Library:
             if form == "value":
                 _checked_archive(info, folder)
                 content: Any = value.load(folder / FILES[form])[0][""]
+            elif form == "code":
+                content = code.read(folder / FILES[form])
+            elif form == "text":
+                content = (folder / FILES[form]).read_bytes().decode("utf-8")
             else:
-                text = (folder / FILES[form]).read_text()
-                content = text if form == "code" else json.loads(text)
+                content = json.loads((folder / FILES[form]).read_text())
         except value.ARCHIVE_ERRORS as err:
             message = f"asset {id} version {version} at {folder} is corrupt or unreadable: {err}"
             raise Refused(message) from err

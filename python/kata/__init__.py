@@ -524,10 +524,11 @@ def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str,
         return found_qual
     if found := _spec_library_id(id, version, library):
         return found
+    names = {name for name, _ in TABLE} | QUERIES.keys() | {name for name, _, _ in _all_api_targets()}
     message = (
         f"unknown algorithm, query, or API {id!r}; call kata.spec() or kata.spec('api') to list built-ins, "
         "or pass library=..."
-    )
+    ) + _search.suggestions(id, names)
     raise Refused(message)
 
 

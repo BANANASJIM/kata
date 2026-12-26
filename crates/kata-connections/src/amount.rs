@@ -1,6 +1,9 @@
 //! How much of a support's motion a connection passes on, at rest and in each inherited morph.
+use serde::de::{
+    Error, MapAccess, SeqAccess, Visitor,
+    value::{MapAccessDeserializer, SeqAccessDeserializer},
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// One share for every point, or one per stable point ID as (ID, share) pairs sorted by ID.
@@ -26,35 +29,75 @@ pub enum Channel<'a> {
     Morph(&'a str),
 }
 
-fn share(value: f64) -> Result<f32, String> {
-    #[allow(clippy::cast_possible_truncation)]
-    let share = value as f32;
-    if (0.0..=1.).contains(&share) {
-        Ok(share)
-    } else {
-        Err(format!("follow amounts lie in [0, 1], got {value}"))
+// Dispatch on the input shape directly. Untagged enums buffer the input and lose
+// the failing point index or morph name when none of their variants match.
+#[derive(Deserialize)]
+#[serde(try_from = "f32")]
+pub struct Share(f32);
+
+impl TryFrom<f32> for Share {
+    type Error = String;
+
+    fn try_from(value: f32) -> Result<Self, Self::Error> {
+        if (0.0..=1.).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(format!("follow amounts lie in [0, 1], got {value}"))
+        }
+    }
+}
+
+pub enum Weight {
+    One(Share),
+    Each(Vec<Share>),
+}
+
+impl<'de> Deserialize<'de> for Weight {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Read;
+
+        impl<'de> Visitor<'de> for Read {
+            type Value = Weight;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a follow amount in [0, 1] or one per point ID")
+            }
+
+            #[allow(clippy::cast_possible_truncation)]
+            fn visit_f64<E: Error>(self, value: f64) -> Result<Weight, E> {
+                Share::try_from(value as f32).map(Weight::One).map_err(E::custom)
+            }
+
+            #[allow(clippy::cast_precision_loss)]
+            fn visit_u64<E: Error>(self, value: u64) -> Result<Weight, E> {
+                self.visit_f64(value as f64)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, values: A) -> Result<Weight, A::Error> {
+                Vec::deserialize(SeqAccessDeserializer::new(values)).map(Weight::Each)
+            }
+        }
+        de.deserialize_any(Read)
+    }
+}
+
+impl Weight {
+    pub(super) fn bind(self, ids: &[u64]) -> Result<Amount, String> {
+        match self {
+            Self::One(share) => Ok(Amount::One(share.0)),
+            Self::Each(list) => {
+                if list.len() != ids.len() {
+                    return Err("give one follow amount, or a list with one amount per point ID".into());
+                }
+                let mut each: Vec<_> = ids.iter().copied().zip(list.into_iter().map(|s| s.0)).collect();
+                each.sort_unstable_by_key(|&(id, _)| id);
+                Ok(Amount::Each(each))
+            }
+        }
     }
 }
 
 impl Amount {
-    /// A number, or a list with one number per selected point ID.
-    pub fn parse(value: &Value, ids: &[u64]) -> Result<Self, String> {
-        if let Some(w) = value.as_f64() {
-            return share(w).map(Self::One);
-        }
-        let list = value
-            .as_array()
-            .filter(|list| list.len() == ids.len())
-            .ok_or("give one follow amount, or a list with one amount per point ID")?;
-        let mut each = ids
-            .iter()
-            .zip(list)
-            .map(|(&id, w)| Ok((id, share(w.as_f64().ok_or("follow amounts are numbers")?)?)))
-            .collect::<Result<Vec<_>, String>>()?;
-        each.sort_unstable_by_key(|&(id, _)| id);
-        Ok(Self::Each(each))
-    }
-
     #[must_use]
     pub fn at(&self, id: u64) -> f32 {
         match self {
@@ -64,25 +107,55 @@ impl Amount {
     }
 }
 
-impl Inherit {
-    /// `true` for every support morph, a list of names, or names with their follow amounts.
-    pub fn parse(value: &Value, ids: &[u64]) -> Result<Self, String> {
-        match value {
-            Value::Bool(true) => Ok(Self::All(true)),
-            Value::Array(names) => names
-                .iter()
-                .map(|n| Ok((n.as_str().ok_or("morph names are strings")?.to_owned(), Amount::One(1.))))
+pub enum Morphs {
+    All(bool),
+    Named(BTreeMap<String, Weight>),
+}
+
+impl<'de> Deserialize<'de> for Morphs {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Read;
+
+        impl<'de> Visitor<'de> for Read {
+            type Value = Morphs;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a boolean, a list of support morph names, or names with follow amounts")
+            }
+
+            fn visit_bool<E: Error>(self, value: bool) -> Result<Morphs, E> {
+                Ok(Morphs::All(value))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, values: A) -> Result<Morphs, A::Error> {
+                let names = Vec::<String>::deserialize(SeqAccessDeserializer::new(values))?;
+                Ok(Morphs::Named(
+                    names.into_iter().map(|n| (n, Weight::One(Share(1.)))).collect(),
+                ))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, values: A) -> Result<Morphs, A::Error> {
+                BTreeMap::deserialize(MapAccessDeserializer::new(values)).map(Morphs::Named)
+            }
+        }
+        de.deserialize_any(Read)
+    }
+}
+
+impl Morphs {
+    pub(super) fn bind(self, ids: &[u64]) -> Result<Inherit, String> {
+        match self {
+            Self::All(all) => Ok(Inherit::All(all)),
+            Self::Named(named) => named
+                .into_iter()
+                .map(|(name, w)| Ok((name, w.bind(ids)?)))
                 .collect::<Result<_, String>>()
-                .map(Self::Named),
-            Value::Object(named) => named
-                .iter()
-                .map(|(name, w)| Ok((name.clone(), Amount::parse(w, ids)?)))
-                .collect::<Result<_, String>>()
-                .map(Self::Named),
-            _ => Err("morphs is true, a list of support morph names, or names with follow amounts".into()),
+                .map(Inherit::Named),
         }
     }
+}
 
+impl Inherit {
     /// This connection's share of the named morph, if it inherits it.
     #[must_use]
     pub fn share(&self, name: &str, id: u64) -> Option<f32> {

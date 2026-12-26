@@ -596,3 +596,33 @@ def test_bind_and_follow_named_selection_parity_and_guards() -> None:
                 base=base,
                 connections=[{"id": "patch", "support": "base", "point_ids": "edge_bot", field: payload}],
             )
+
+
+@pytest.mark.parametrize(
+    ("field", "bad", "path"),
+    [
+        ("unknown", True, "unknown"),
+        ("point_ids", [1.1], "point_ids[0]"),
+        ("kind", "other", "kind"),
+        ("support_ids", [[1, "bad", 3]], "support_ids[0][1]"),
+        ("bary", [[0.0, 0.0, "bad"]], "bary[0][2]"),
+        ("weight", [0.1, "bad"], "weight[1]"),
+        ("morphs", {"rise": [0.1, "bad"]}, "morphs.rise[1]"),
+        ("morphs", ["rise", 1], "morphs[1]"),
+    ],
+)
+def test_bind_errors_name_the_nested_connection(field: str, bad: Any, path: str) -> None:  # noqa: ANN401
+    first = {"id": "a", "support": "base", "point_ids": [10]}
+    second = {"id": "b", "support": "base", "point_ids": [11, 12], field: bad}
+    with pytest.raises(ValueError, match=re.escape("spec.connections[1]." + path)):
+        connect.bind(SKIN, base=BASE, connections=[first, second])
+
+
+def test_follow_errors_name_the_nested_override() -> None:
+    binding = connect.bind(SKIN, base=BASE, cover={"supports": ["base"], "reach_m": 0.1})
+    patch = {"point_id": 10, "delta_m": 0.03, "fade_m": [0, "bad"]}
+    with pytest.raises(ValueError, match=r"cover\.patches\.pad\.fade_m\[1\]"):
+        connect.follow(SKIN, binding, base=BASE, cover={"patches": {"pad": patch}})
+
+    with pytest.raises(ValueError, match=r"cover\.smooth"):
+        connect.follow(SKIN, binding, base=BASE, cover={"smooth": "oops"})

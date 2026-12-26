@@ -1,7 +1,7 @@
 //! Evaluate a captured placement against current support meshes.
 use crate::{
-    Attachment, Channel, Connections, End, Kind, Places, Rigid, Rows, count_split_faces, grouped_shells, labels,
-    meet::Meet,
+    Attachment, Channel, Connections, End, Kind, Places, Rigid, Rows, Target, count_split_faces, grouped_shells,
+    labels, meet::Meet,
 };
 use glam::{DMat3, Vec3};
 use kata_kernel::field::{displace_mesh, morph_target, referenced};
@@ -57,7 +57,7 @@ impl Policy {
         &self,
         mesh: &Mesh,
         rows: &Rows,
-        targets: Vec<Value>,
+        targets: Vec<Target>,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
         cover: bool,
     ) -> Result<Vec<Attachment>, String> {

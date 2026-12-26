@@ -2,29 +2,21 @@
 
 from __future__ import annotations
 
-import ast
-import contextlib
 import functools
 import hashlib
-import importlib.util
 import inspect
-import os
-import sys
-import sysconfig
 import types
 import typing
-import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from kata.core import value
+from kata.core import code, value
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from importlib.machinery import ModuleSpec
 
     from kata.core.asset import Asset, Library
 
@@ -41,8 +33,7 @@ type PointSources = Callable[[Mapping[str, Any], Mapping[str, Any], PointRows], 
 
 TABLE: dict[tuple[str, int], Algorithm] = {}
 QUERIES: dict[str, Query] = {}
-_MODULES: dict[str, types.ModuleType] = {}
-_LOADED: dict[tuple[str, str, int, str, str, frozenset[str], frozenset[tuple[str, str | None]]], Algorithm] = {}
+_LOADED: dict[tuple[str, str, int], Algorithm] = {}
 VALUES = tuple(value.KINDS.values())
 
 
@@ -606,100 +597,6 @@ def query[F: Callable[..., Any]](*, id: str) -> Callable[[F], F]:
     return registered
 
 
-def _safe_import_prefixes() -> tuple[str, ...]:
-    paths = sysconfig.get_paths()
-    candidates = [
-        paths.get("stdlib"),
-        paths.get("platstdlib"),
-        paths.get("purelib"),
-        paths.get("platlib"),
-        str(Path(os.__file__).parent),
-    ]
-    prefixes: list[str] = []
-    for raw in candidates:
-        if not raw:
-            continue
-        norm = os.path.normpath(raw)
-        prefixes.append(f"{norm}{os.sep}")
-        with contextlib.suppress(OSError):
-            prefixes.append(f"{Path(norm).resolve()}{os.sep}")
-    return tuple(dict.fromkeys(prefixes))
-
-
-_SAFE_IMPORT_PREFIXES = _safe_import_prefixes()
-
-
-def _is_type_checking_guard(test: ast.expr) -> bool:
-    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
-        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
-    )
-
-
-def _iter_runtime_imports(node: ast.AST) -> Iterable[ast.Import | ast.ImportFrom]:
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        yield node
-        return
-    if isinstance(node, ast.If) and _is_type_checking_guard(node.test):
-        for stmt in node.orelse:
-            yield from _iter_runtime_imports(stmt)
-        return
-    for child in ast.iter_child_nodes(node):
-        yield from _iter_runtime_imports(child)
-
-
-def _is_safe_origin(origin: str) -> bool:
-    norm = os.path.normpath(origin)
-    if f"{os.sep}site-packages{os.sep}" in norm or f"{os.sep}dist-packages{os.sep}" in norm:
-        return True
-    if any(f"{norm}{os.sep}".startswith(prefix) for prefix in _SAFE_IMPORT_PREFIXES):
-        return True
-    try:
-        resolved = f"{Path(norm).resolve()}{os.sep}"
-    except OSError:
-        return False
-    return any(resolved.startswith(prefix) for prefix in _SAFE_IMPORT_PREFIXES)
-
-
-def _spec_is_local(spec: ModuleSpec | None) -> bool:
-    if spec is None:
-        return True
-    if spec.origin in ("built-in", "frozen"):
-        return False
-    if spec.origin:
-        return not _is_safe_origin(spec.origin)
-    locations = spec.submodule_search_locations
-    return not (locations and all(_is_safe_origin(str(loc)) for loc in locations))
-
-
-def _is_local_module(top: str, source_dir: Path) -> bool:
-    if top in ("__future__", "kata") or top in sys.stdlib_module_names or top in sys.builtin_module_names:
-        return False
-    if (source_dir / f"{top}.py").is_file() or (source_dir / top / "__init__.py").is_file():
-        return True
-    try:
-        spec = importlib.util.find_spec(top)
-    except (ImportError, ValueError):
-        return True
-    return _spec_is_local(spec)
-
-
-def _local_helper_imports(path: Path, code: str) -> list[str]:
-    try:
-        tree = ast.parse(code, filename=str(path))
-    except SyntaxError:
-        return []
-    found: list[str] = []
-    for node in _iter_runtime_imports(tree):
-        if isinstance(node, ast.ImportFrom) and node.level > 0:
-            found.append(f"{'.' * node.level}{node.module or ''}")
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            if _is_local_module(node.module.split(".")[0], path.parent):
-                found.append(node.module)
-        elif isinstance(node, ast.Import):
-            found.extend(alias.name for alias in node.names if _is_local_module(alias.name.split(".")[0], path.parent))
-    return list(dict.fromkeys(found))
-
-
 def publish(  # noqa: PLR0913
     library: Library,
     function: Callable[..., Any],
@@ -708,11 +605,16 @@ def publish(  # noqa: PLR0913
     live: tuple[str, ...] = (),
     slot_parameters: Mapping[str, str | None] | None = None,
     point_sources: PointSources | None = None,
+    modules: Sequence[str | Path] = (),
     **about: Any,
 ) -> Algorithm:
-    """Store the file that defines `function` in the Library as an algorithm asset, and return it.
+    """Publish a function and its sibling Python modules as a versioned Library algorithm.
 
-    The whole file is stored and loaded again by anyone who uses the asset, so give the algorithm a file of its own.
+    Give the function a file of its own. List its sibling files in `modules`, e.g. `modules=["helper.py"]`.
+    Paths are relative to the function's directory or absolute within it. Include transitive helpers too.
+    Both `import helper` and `from .helper import name` read the published version at replay time.
+    Helpers can import each other. Keep shared definitions in a helper since the entry script has no import name.
+    Choose helper names distinct from `kata` and the Python standard library.
     `slot_parameters` and `point_sources` work as in `register`. Define the source lookup in the same file.
     `about` is the asset's source, author and license.
     """
@@ -725,15 +627,7 @@ def publish(  # noqa: PLR0913
         name = getattr(function, "__qualname__", getattr(function, "__name__", repr(function)))
         message = f"cannot publish {name!r}: published algorithms must be defined in a real Python source file"
         raise ValueError(message)
-    code = path.read_text(encoding="utf-8")
-    if local := _local_helper_imports(path, code):
-        warnings.warn(
-            f"published algorithm {id!r} ({path.name}) imports local module(s) {', '.join(local)}; "
-            "edits to helper modules will not change this asset's sha256 or invalidate cached steps. "
-            "Keep published algorithms self-contained in one file.",
-            UserWarning,
-            stacklevel=2,
-        )
+    bundle = code.bundle(path, modules, id)
     extra: dict[str, Any] = {"entry": function.__name__, "live": sorted(live)}
     if point_sources is not None:
         name = getattr(point_sources, "__name__", "")
@@ -743,24 +637,20 @@ def publish(  # noqa: PLR0913
         extra["point_sources"] = name
     if slot_parameters:
         extra["slot_parameters"] = dict(slot_parameters)
-    return from_asset(library.add(id, code, kind="algorithm", extra=extra, **about))
+    return from_asset(library.add(id, bundle, kind="algorithm", extra=extra, **about))
 
 
 def from_asset(asset: Asset) -> Algorithm:
     """Load an algorithm from a Library code asset, caching compiled modules by content SHA-256."""
+    bundle = asset.checked_code()
+    key = (asset.sha256, asset.id, asset.version)
+    if key in _LOADED:
+        return _LOADED[key]
     entry = asset.extra["entry"]
     live = frozenset(asset.extra.get("live", ()))
     slots = dict(asset.extra.get("slot_parameters", {}))
     sources = asset.extra.get("point_sources", "")
-    key = (asset.sha256, asset.id, asset.version, entry, sources, live, frozenset(slots.items()))
-    if key in _LOADED:
-        return _LOADED[key]
-    source_sha = hashlib.sha256(asset.content.encode()).hexdigest()
-    module = _MODULES.get(source_sha)
-    if module is None:
-        module = types.ModuleType(f"kata_asset_{source_sha[:12]}")
-        exec(compile(asset.content, f"{asset.id}@{asset.version}", "exec"), module.__dict__)  # noqa: S102
-        _MODULES[source_sha] = module
+    module = code.load(bundle)
     lookup = module.__dict__.get(sources)
     if sources and not callable(lookup):
         message = f"algorithm {asset.id!r} version {asset.version} has no callable point_sources {sources!r}"

@@ -22,6 +22,7 @@ from kata.kernels.mesh import extract as mesh_extract
 from kata.kernels.mesh import topology as mesh_topology
 
 _INFLUENCES = 4
+_WORST_TRANSFERS = 16
 _DROP_WARNING = 0.10
 _FEW = 8
 _WHOLE_EPS = 1e-3
@@ -62,11 +63,23 @@ def _mesh(g: Geometry) -> dict[str, Any]:
     return packing.surface(g) | {"point_ids": g.point["id"]}
 
 
-def _weighted(
-    g: Geometry, columns: dict[str, Any], *, whole: Mapping[str, Any] | None = None
-) -> tuple[Geometry, dict[str, Any]]:
+def _weighted(g: Geometry, columns: dict[str, Any], *, whole: Mapping[str, Any] | None = None) -> Geometry:
     point = {name: columns.pop(name) for name in ("skin_joint", "skin_weight")}
-    return g.replace(point=point, whole=whole or {}), {"point_ids": g.point["id"].tolist(), **columns}
+    return g.replace(point=point, whole=whole or {})
+
+
+def _transfer_result(
+    geometry: Geometry, columns: dict[str, Any], whole: Mapping[str, Any]
+) -> tuple[Geometry, dict[str, Any]]:
+    result = _weighted(geometry, columns, whole=whole)
+    distances = columns.pop("distances")
+    worst = np.argsort(-distances, kind="stable")[:_WORST_TRANSFERS]
+    return result, {
+        **columns,
+        "p95_distance_m": float(np.percentile(distances, 95)) if distances.size else 0.0,
+        "max_distance_m": float(distances.max(initial=0.0)),
+        "worst_point_ids": geometry.point["id"][worst].tolist(),
+    }
 
 
 def _with_skin(geometry: Geometry, skeleton: Skeleton, joints: Any, weights: Any) -> Geometry:
@@ -265,12 +278,15 @@ def transfer_weights(  # noqa: PLR0913
     inpainting from confident vertices (with graph-Laplacian fallback on non-manifold edges, guaranteeing `[0, 1]`
     weights), and prunes/normalizes every row to unit sum. Compose with `skin.smooth_weights` if additional
     smoothing is desired. Pass `method="closest"` for direct closest-surface barycentric interpolation.
+    The report counts confident, inpainted and fallback vertices (all direct matches count as confident).
+    `p95_distance_m`, `max_distance_m` and `worst_point_ids` describe the original closest-surface distances,
+    largest first. `max_dropped_weight` gives the largest loss from pruning.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
     >>> source = g.replace(point={"skin_joint":[[0]]*3,"skin_weight":[[1.]]*3})
-    >>> transfer_weights(g,source)[1]["dropped"] == [0.0, 0.0, 0.0]
-    True
+    >>> transfer_weights(g,source)[1]["confident_vertices"]
+    3
     """
     if method not in ("robust", "closest"):
         message = f"method must be 'robust' or 'closest', got {method!r}"
@@ -278,7 +294,7 @@ def transfer_weights(  # noqa: PLR0913
     whole = {"joints": tuple(source.whole["joints"]) if "joints" in source.whole else None}
     if method == "closest":
         transferred = native.transfer_weights(_mesh(source), geometry.point["position"], _faces(source, region), limit)
-        return _weighted(geometry, transferred, whole=whole)
+        return _transfer_result(geometry, transferred, whole)
     if (
         isinstance(max_distance_ratio, bool | np.bool_)
         or not isinstance(max_distance_ratio, int | float | np.integer | np.floating)
@@ -304,7 +320,7 @@ def transfer_weights(  # noqa: PLR0913
         max_distance_ratio=float(max_distance_ratio),
         max_normal_angle_deg=float(max_normal_angle_deg),
     )
-    return _weighted(geometry, transferred, whole=whole)
+    return _transfer_result(geometry, transferred, whole)
 
 
 def _validate_bind_scalars(
@@ -1199,7 +1215,9 @@ def skin_compress(
     >>> g = Geometry.polygons([[0,0,0]], []).replace(point={"skin_joint":[[0]],"skin_weight":[[1.]]})
     >>> compressed, report = skin_compress(g, limit=1)  # doctest: +SKIP
     """
-    result, report = _weighted(geometry, native.skin_compress(_mesh(geometry), limit))
+    report = native.skin_compress(_mesh(geometry), limit)
+    result = _weighted(geometry, report)
+    report["point_ids"] = geometry.point["id"].tolist()
     errors = [
         skin_kernel.pose_error_stats(
             name,

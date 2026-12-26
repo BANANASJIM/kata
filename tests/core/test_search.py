@@ -1,5 +1,7 @@
 """Finding tools by what one wants to do."""
 
+from pathlib import Path
+
 import pytest
 
 import kata
@@ -96,3 +98,50 @@ def test_unknown_words_come_with_near_ones() -> None:
 )
 def test_common_ways_to_say_it_find_the_tool(question: str, tool: str) -> None:
     assert tool in [entry["id"] for entry in kata.spec(search=question)["steps"][:3]]
+
+
+def test_unknown_id_suggests_a_callable_spelling() -> None:
+    with pytest.raises(kata.Refused, match=r"Did you mean .*symmetrize"):
+        kata.spec("symetrize")
+    with pytest.raises(kata.Refused, match=r"kata\.spec") as error:
+        kata.spec("qqzzxx")
+    assert "Did you mean" not in str(error.value)
+
+
+def test_camera_concepts_find_the_camera_builders() -> None:
+    for phrase in ("orthographic camera", "ortho camera"):
+        results = kata.spec(search=phrase)
+        assert "unknown" not in results
+        names = [entry["name"] for entry in results["api"]]
+        assert "kata.orbit_camera" in names[:2]
+        assert "kata.image_camera" in names
+
+
+def test_catalog_synonyms_name_real_entries() -> None:
+    names = search._synonyms(Path(__file__).resolve().parents[2] / "assets/search_synonyms.json")  # noqa: SLF001
+    for name in names:
+        assert kata.spec(name)
+
+
+@pytest.mark.parametrize("bad", ["[]", '{"op": "text"}', '{"op": []}', '{"op": [1]}', '{"op": [" "]}'])
+def test_malformed_synonyms_are_refused(tmp_path: Path, bad: str) -> None:
+    asset = tmp_path / "search_synonyms.json"
+    asset.write_text(bad)
+    with pytest.raises(ValueError, match="search_synonyms"):
+        search._synonyms(asset)  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    ("typo", "name"),
+    [
+        ("kata.orbit_camra", "kata.orbit_camera"),
+        ("orbit_camra", "kata.orbit_camera"),
+        ("export_vrmm", "kata.export_vrm"),
+        ("Character.apply".replace("pp", "p"), "Character.apply"),
+        ("Library.ad", "Library.add"),
+    ],
+)
+def test_spec_suggests_canonical_api_names(typo: str, name: str) -> None:
+    with pytest.raises(kata.Refused) as error:
+        kata.spec(typo)
+    assert f"Did you mean {name!r}" in str(error.value)

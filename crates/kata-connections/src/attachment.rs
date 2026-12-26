@@ -1,9 +1,9 @@
+use crate::amount::{Morphs, Weight};
 use crate::{Amount, Connections, Found, Inherit, Kind, Places, Rows, Sample, selected_rows};
 use glam::Vec3;
 use kata_kernel::{field::referenced, surface};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 
 #[derive(Serialize, Deserialize)]
@@ -90,8 +90,8 @@ pub struct Target {
     positions_m: Option<Vec<[f32; 3]>>,
     #[serde(default)]
     keep_offset: bool,
-    weight: Option<Value>,
-    morphs: Option<Value>,
+    weight: Option<Weight>,
+    morphs: Option<Morphs>,
     kind: Option<Kind>,
 }
 
@@ -129,12 +129,11 @@ impl Connections {
     pub(super) fn capture<'a>(
         mesh: &Mesh,
         rows: &Rows,
-        targets: Vec<Value>,
+        targets: Vec<Target>,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<Self, String> {
         let mut links = Self::default();
-        for value in targets {
-            let target = Target::deserialize(value).map_err(|e| e.to_string())?;
+        for target in targets {
             links.name_free(&target.id)?;
             let support = resolve(&target.support)?;
             links.bind(target, mesh, rows, support)?;
@@ -160,13 +159,12 @@ impl Connections {
         let kind = target.kind.unwrap_or_default();
         let weight = target
             .weight
-            .as_ref()
-            .map(|w| Amount::parse(w, &ids))
+            .map(|w| w.bind(&ids))
             .transpose()?
             .filter(|w| *w != Amount::One(1.));
         let morphs = match target.morphs {
-            None | Some(Value::Bool(false)) => None,
-            Some(value) => Some(Inherit::parse(&value, &ids)?),
+            None | Some(Morphs::All(false)) => None,
+            Some(value) => Some(value.bind(&ids)?),
         };
         if kind == Kind::Slide && morphs.is_some() {
             return Err(format!(

@@ -41,7 +41,7 @@ pub struct RobustTransferResult {
     pub inpainted_vertices: usize,
     pub fallback_vertices: usize,
     pub confidence_ratio: f64,
-    pub max_distance_m: f64,
+    pub distances: Vec<f32>,
     pub max_inpaint_residual: f64,
 }
 
@@ -221,7 +221,7 @@ fn connected_components(n_canon: usize, edges: &[(usize, usize, f64)]) -> Vec<Ve
 struct ConfidenceEval {
     closest_weights: Vec<Vec<(u16, f64)>>,
     is_confident: Vec<bool>,
-    max_distance: f64,
+    distances: Vec<f32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -246,6 +246,7 @@ fn evaluate_confidence(
     let min_normal_dot = params.max_normal_angle_deg.to_radians().cos();
 
     let mut closest_weights = Vec::with_capacity(tgt_canon_pos.len());
+    let mut distances = Vec::with_capacity(tgt_canon_pos.len());
     let mut is_confident = vec![false; tgt_canon_pos.len()];
 
     for (c, &pos) in tgt_canon_pos.iter().enumerate() {
@@ -268,6 +269,7 @@ fn evaluate_confidence(
             (p1 - p0).cross(p2 - p0).try_normalize()
         });
 
+        distances.push(hit.distance);
         let dist_ok = f64::from(hit.distance) <= max_distance + 1e-12;
         let normal_ok = if !has_target_faces {
             true
@@ -283,7 +285,7 @@ fn evaluate_confidence(
     Ok(ConfidenceEval {
         closest_weights,
         is_confident,
-        max_distance,
+        distances,
     })
 }
 
@@ -429,7 +431,7 @@ fn pack_transfer_rows(
         inpainted_vertices,
         fallback_vertices,
         confidence_ratio,
-        max_distance_m: eval.max_distance,
+        distances: tgt_canon_of.iter().map(|&c| eval.distances[c]).collect(),
         max_inpaint_residual,
     })
 }
@@ -451,7 +453,7 @@ pub fn robust_transfer_weights(
             inpainted_vertices: 0,
             fallback_vertices: 0,
             confidence_ratio: 1.0,
-            max_distance_m: 0.0,
+            distances: Vec::new(),
             max_inpaint_residual: 0.0,
         });
     }
@@ -689,6 +691,7 @@ mod tests {
         let tgt_tris = vec![[0, 1, 2], [0, 1, 3], [0, 1, 4]];
         let result = robust_transfer_weights(&source, &[0], &tgt_pos, &tgt_tris, &RobustTransferParams::default())
             .expect("non-manifold robust transfer");
+        assert_eq!(result.distances, [0., 0., 0., 0.6, 0.6]);
         assert!(result.confident_vertices >= 2);
         assert!(result.inpainted_vertices >= 1);
         for row in &result.rows {
@@ -704,7 +707,7 @@ mod tests {
         let eval = ConfidenceEval {
             closest_weights: vec![vec![(0_u16, 1.0)], vec![(1_u16, 1.0)]],
             is_confident: vec![true, false],
-            max_distance: 0.1,
+            distances: vec![0., 0.1],
         };
         let mut canon_weights = vec![Vec::new(); 2];
         let mut status = vec![VertexStatus::Fallback; 2];

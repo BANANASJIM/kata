@@ -5,6 +5,8 @@ from typing import Any, Self, final
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+ABI_FINGERPRINT: str
+
 type _Anchor = tuple[int, tuple[float, float, float]]
 type _Floats = NDArray[np.float32]
 type _Attribute = ArrayLike | Mapping[str, Any]

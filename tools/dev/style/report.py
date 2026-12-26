@@ -104,7 +104,9 @@ def clippy_findings() -> None:
         "clippy::cargo",
     ]
     cmd += [flag for lint in lints for flag in ("-W", f"clippy::{lint}")]
-    env = {"CLIPPY_CONF_DIR": str(STYLE), "CARGO_TARGET_DIR": str(ROOT / "target" / "style")}
+    configured = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    target = Path(configured) if configured else ROOT / "target"
+    env = {"CLIPPY_CONF_DIR": str(STYLE), "CARGO_TARGET_DIR": str(target / "style")}
     titles = {
         "too_many_lines": "long rust function",
         "cognitive_complexity": "complex rust function",
