@@ -17,7 +17,7 @@ use self::rings::Station;
 use crate::blend::sample_profile;
 use crate::builder::CardBuilder;
 use crate::diag::{Measurement, measure};
-use crate::findings::{coarse, strand_name};
+use crate::findings::{coarse, strand_name, strand_names};
 use crate::report::{CanopyReport, PartingRecord, SeamRecord};
 use crate::sheet::opening::SeamSchedule;
 use crate::sheet::ring::LobeRing;
@@ -435,7 +435,8 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     let outer_faces = builder.outer_face_count();
     let inner_faces = builder.inner_face_count();
     let measured = measure(&ctx, &builder, n_seams, totals.forks.len());
-    warnings.extend(coarse(&ctx, &guide_segs, &measured, spec.max_turn_deg));
+    let names = strand_names(&ctx, &guide_segs);
+    warnings.extend(coarse(names.iter().zip(&measured.turns), spec.max_turn_deg));
     let mesh = builder.build()?;
     let polygons = mesh.polygon_count();
     let [min_uv_width_px_at_1k, min_uv1_width_px_at_1k] = totals.min_widths_px_at_1k();

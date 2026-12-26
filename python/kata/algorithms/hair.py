@@ -555,9 +555,14 @@ def hair_cards(  # noqa: PLR0913
     `report["cover"]` counts how many `strands` were held against it, how many run `under` it and how many lie
     `outside`.
 
-    `report["warnings"]` names strands that fold over themselves, strands that bend too tightly for their width to get
-    the rings `max_turn_deg` asks for and, given a `body`, strands whose middle or edge runs under its skin
-    below the root, in one line if there are many. Strands that cross each other are not listed: layered hair does that.
+    Each zone in `report["diagnostics"]["zones"]` counts an outer polygon once in `inverted_faces` if any
+    triangle faces inward or a quad's two triangles face opposite ways across the diagonal. Triangles without
+    area count separately in `degenerate_triangles`.
+    `report["warnings"]` gives counts and `curve_u` ranges by strand. For many folded strands it gives the
+    total and locates the worst strand. Repeated names include the strand's `curve_index`.
+    It also flags bends too tight for the requested rings, heavy adaptive subdivision and,
+    given a `body`, strands whose middle or edge runs under its skin below the root. Raise `max_turn_deg` or
+    set it to `None` to reduce subdivision. Strands may cross each other in layered hair.
 
     Honors per-point `curve_normal` projected onto each vertex's tangent plane (falling back to Bishop RMF
     only when absent or collinear). Supports the closed cross-sections `"crescent"` (a lock

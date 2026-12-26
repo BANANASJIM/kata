@@ -292,6 +292,8 @@ def curve_braid(  # noqa: PLR0913
     samples: int | None = None,
     strand_width_scale: float = 0.55,
     feed_pairs: int = 3,
+    feed_end_u: float | None = None,
+    surface: Geometry | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Weave unbranched spine curves into periodic multi-strand braids in local RMF space.
 
@@ -300,23 +302,29 @@ def curve_braid(  # noqa: PLR0913
     narrower towards its end. `crossings` says how often they do along the braid, `width_m` how far the strands swing to
     each side, `depth_m` how far in and out.
 
-    Supports `pattern` values `"three_strand"`, `"fishtail"`, `"french"`, `"dutch"`, `"rope_twist"`,
-    `"four_strand_flat"`, and `"four_strand_round"`. Evaluates spine positions and curvature on a smooth
-    centripetal Catmull-Rom spline, clamps weave amplitude against local spine curvature
-    (`kappa * amplitude < 0.85`), sizes default weave depth for thickness-aware crossing clearance
-    (reported as `min_strand_clearance_m`, a little below 0 where strands press into each other), decays amplitude to
-    exact zero at `end_u`, writes per-strand
-    indices to `point["curve_member"]` without clobbering input `curve_group`, preserves or assigns
-    non-colliding `curve_structure` tags without polluting `edge["region/*"]`, and rejects branched trees
-    (`out_degree >= 2`) or cyclic topologies with `ValueError`.
+    For `"french"` and `"dutch"`, `feed_pairs` controls how many pairs of tapered strands join from the sides.
+    Set `feed_end_u` to the fraction of spine length where feeding should stop, for example at the nape.
+    It must satisfy `start_u < feed_end_u <= end_u`. The default limit is `end_u`. Feeders always join before
+    the weave closes. Very short intervals can make the feeders join at a sharp angle.
+
+    Pass a mesh as `surface` to seat each root on the component it hits. Closed shells use the outside
+    and open sheets use the side facing the guide. Planar polygons may be concave. Give simple boundaries
+    without crossings. Zero-area triangles are ignored and the surface needs at least one usable triangle.
+    A root beyond an open rim stays in place and `report["warnings"]` identifies its `curve_structure` and
+    `curve_member`. Projection leaves the core weave and feeder tips in place.
+
+    The spine follows a centripetal Catmull-Rom spline. The weave narrows on tight bends and closes at `end_u`.
+    The report's `min_strand_clearance_m` measures the gap between core strands, negative where they overlap.
+    Each strand gets a `point["curve_member"]` index. The output keeps `curve_group` and edge regions and
+    preserves or assigns `curve_structure` tags. Branched or cyclic spines raise `ValueError`.
 
     >>> from kata import Geometry
     >>> pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(11)]
     >>> g = Geometry(point={"id": list(range(11)), "position": pts},
     ...              edge={"point": [[i, i + 1] for i in range(10)]}, whole={"deliver": False})
-    >>> out, report = curve_braid(g, pattern="three_strand", crossings=4.0)
+    >>> out, report = curve_braid(g, pattern="french", crossings=4.0, feed_pairs=2, feed_end_u=0.5)
     >>> report["output_strands"], out.whole["deliver"]
-    (3, False)
+    (7, False)
     """
     spec: dict[str, Any] = {
         "pattern": pattern,
@@ -329,8 +337,13 @@ def curve_braid(  # noqa: PLR0913
         "samples": samples,
         "strand_width_scale": strand_width_scale,
         "feed_pairs": feed_pairs,
+        "feed_end_u": feed_end_u,
     }
-    mesh, report = native.curve_braid(_pack_curves(curves), spec)
+    mesh, report = native.curve_braid(
+        _pack_curves(curves),
+        spec,
+        surface=None if surface is None else packing.from_geometry(surface),
+    )
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 

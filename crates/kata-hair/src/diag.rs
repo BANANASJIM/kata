@@ -10,10 +10,6 @@ use crate::builder::{CardBuilder, PolyFace};
 use crate::report::{Extreme, SweepDiagnostics, Zone, ZoneFold};
 use crate::sweep::SweepContext;
 
-const MIN_VEC_SQ: f64 = 1e-20;
-/// Inverted share of a strand's surface below which nobody sees it, such as a sliver where locks fan out from one point.
-const VISIBLE_SHARE: f64 = 0.002;
-
 fn angle_deg(a: DVec3, b: DVec3) -> f64 {
     a.cross(b).length().atan2(a.dot(b)).to_degrees()
 }
@@ -68,10 +64,29 @@ pub struct EventExtremes {
     pub stitch_span_m: f64,
 }
 
+pub struct StrandIssues {
+    pub count: usize,
+    pub first_u: f64,
+    pub min_u: f64,
+    pub max_u: f64,
+}
+
+fn record(issues: &mut BTreeMap<i32, StrandIssues>, place: Extreme, count: usize) {
+    let entry = issues.entry(place.strand).or_insert(StrandIssues {
+        count: 0,
+        first_u: place.curve_u,
+        min_u: place.curve_u,
+        max_u: place.curve_u,
+    });
+    entry.count += count;
+    entry.min_u = entry.min_u.min(place.curve_u);
+    entry.max_u = entry.max_u.max(place.curve_u);
+}
+
 pub struct Measurement {
     pub sweep: SweepDiagnostics,
-    /// The first inverted body or tip face of every strand that shows any, by area.
-    pub folded: BTreeMap<i32, Extreme>,
+    pub folded: BTreeMap<i32, StrandIssues>,
+    pub collapsed: BTreeMap<i32, StrandIssues>,
     /// The sharpest turn of every strand from one ring to the next, leaving out the corners of its forks.
     pub turns: Vec<Extreme>,
     pub seams: Vec<EventExtremes>,
@@ -90,6 +105,12 @@ struct EdgeSide {
     points: [u64; 2],
     face: usize,
     groups: [u32; 2],
+}
+
+struct Fan {
+    normal: Option<DVec3>,
+    inverted_deg: Option<f64>,
+    degenerate: usize,
 }
 
 struct Survey<'a> {
@@ -119,22 +140,43 @@ impl Survey<'_> {
         }
     }
 
-    /// Twice the face's area along its normal.
-    fn area_vector(&self, face: &PolyFace) -> DVec3 {
-        let origin = self.position(face.corners[0].point_id);
-        face.corners[1..]
-            .windows(2)
-            .map(|pair| (self.position(pair[0].point_id) - origin).cross(self.position(pair[1].point_id) - origin))
-            .sum()
-    }
-
-    fn area(&self, face: &PolyFace) -> f64 {
-        0.5 * self.area_vector(face).length()
-    }
-
-    fn face_normal(&self, face: &PolyFace) -> Option<DVec3> {
-        let area = self.area_vector(face);
-        (area.length_squared() > MIN_VEC_SQ).then(|| area.normalize())
+    fn fan(&self, face: &PolyFace) -> Fan {
+        let first = face.corners[0];
+        let origin = self.position(first.point_id);
+        // The twists are stored in f32. A half-turn can leave a small residual pointing across the ribbon.
+        let cancellation_sq = f64::from(f32::EPSILON);
+        let mut outward: DVec3 = face.corners.iter().map(|c| c.tangent_u.cross(c.tangent_v)).sum();
+        if outward.length_squared() <= cancellation_sq {
+            outward = first.tangent_u.cross(first.tangent_v);
+        }
+        let mut sum = DVec3::ZERO;
+        let mut worst = 0.0_f64;
+        let mut degenerate = 0;
+        for pair in face.corners[1..].windows(2) {
+            let a = self.position(pair[0].point_id) - origin;
+            let b = self.position(pair[1].point_id) - origin;
+            let area = a.cross(b);
+            // Test the squared sine of the included angle, independent of the guide's units.
+            if area.length_squared() <= f64::EPSILON * a.length_squared() * b.length_squared() {
+                degenerate += 1;
+                continue;
+            }
+            if face.is_outer {
+                if area.dot(outward) < 0.0 {
+                    worst = worst.max(angle_deg(area, outward));
+                }
+                // On a quad, sum is the first triangle. Deep grooves can be obtuse without folding back.
+                if area.dot(sum) < 0.0 && (area.normalize() + sum.normalize()).length_squared() <= cancellation_sq {
+                    worst = worst.max(angle_deg(area, sum));
+                }
+            }
+            sum += area;
+        }
+        Fan {
+            normal: sum.try_normalize(),
+            inverted_deg: (worst > 0.0).then_some(worst),
+            degenerate,
+        }
     }
 
     /// Edge sides sorted so that every edge is one run.
@@ -180,9 +222,8 @@ pub fn measure(ctx: &SweepContext<'_>, builder: &CardBuilder, n_seams: usize, n_
     let faces = builder.faces();
     let mut survey = Survey {
         builder,
-        normals: Vec::new(),
+        normals: Vec::with_capacity(faces.len()),
     };
-    survey.normals = faces.iter().map(|face| survey.face_normal(face)).collect();
 
     let no_event = || EventExtremes {
         fold_deg: Extreme::none(0.0),
@@ -202,6 +243,7 @@ pub fn measure(ctx: &SweepContext<'_>, builder: &CardBuilder, n_seams: usize, n_
             nonmanifold_edges: 0,
         },
         folded: BTreeMap::new(),
+        collapsed: BTreeMap::new(),
         turns,
         seams: (0..n_seams).map(|_| no_event()).collect(),
         forks: (0..n_forks).map(|_| no_event()).collect(),
@@ -211,33 +253,29 @@ pub fn measure(ctx: &SweepContext<'_>, builder: &CardBuilder, n_seams: usize, n_
         .map(|face| (face.tag.zone, ZoneFold::empty(face.tag.zone)))
         .collect();
 
-    measure_faces(&survey, ctx.section.vertices.len(), &mut out, &mut zones);
+    measure_faces(&mut survey, ctx.section.vertices.len(), &mut out, &mut zones);
     measure_edges(&survey, &mut out, &mut zones);
     out.sweep.zones = zones.into_values().collect();
     out
 }
 
-fn measure_faces(survey: &Survey<'_>, columns: usize, out: &mut Measurement, zones: &mut BTreeMap<Zone, ZoneFold>) {
+fn measure_faces(survey: &mut Survey<'_>, columns: usize, out: &mut Measurement, zones: &mut BTreeMap<Zone, ZoneFold>) {
     let station = |point: u64| survey.builder.point_station(point);
-    let mut areas: BTreeMap<i32, f64> = BTreeMap::new();
-    let mut folded: BTreeMap<i32, (f64, Extreme)> = BTreeMap::new();
-    for (face, normal) in survey.builder.faces().iter().zip(&survey.normals) {
-        let area = survey.area(face);
-        *areas.entry(face.strand_index).or_default() += area;
-        // Corner frames store `tangent_u = +-s` and `tangent_v = -t`, so `s x -t = r` on the outer wall.
-        let outward: DVec3 = face.corners.iter().map(|c| c.tangent_u.cross(c.tangent_v)).sum();
-        if face.is_outer
-            && let Some(normal) = normal
-            && normal.dot(outward) < 0.0
-        {
+    for face in survey.builder.faces() {
+        let fan = survey.fan(face);
+        survey.normals.push(fan.normal);
+        if fan.inverted_deg.is_some() || fan.degenerate > 0 {
             let points: Vec<u64> = face.corners.iter().map(|c| c.point_id).collect();
             let zone = zones.get_mut(&face.tag.zone).expect("zone of a face");
-            zone.inverted_faces += 1;
-            let place = survey.at(angle_deg(*normal, outward), face, &points);
-            zone.first_inverted.get_or_insert(place);
-            if matches!(face.tag.zone, Zone::Body | Zone::Tip) {
-                let fold = folded.entry(face.strand_index).or_insert((0.0, place));
-                fold.0 += area;
+            let place = survey.at(fan.inverted_deg.unwrap_or_default(), face, &points);
+            if fan.inverted_deg.is_some() {
+                zone.inverted_faces += 1;
+                zone.first_inverted.get_or_insert(place);
+                record(&mut out.folded, place, 1);
+            }
+            if fan.degenerate > 0 {
+                zone.degenerate_triangles += fan.degenerate;
+                record(&mut out.collapsed, place, fan.degenerate);
             }
         }
 
@@ -271,11 +309,6 @@ fn measure_faces(survey: &Survey<'_>, columns: usize, out: &mut Measurement, zon
             }
         }
     }
-    out.folded = folded
-        .into_iter()
-        .filter(|(strand, (area, _))| *area > VISIBLE_SHARE * areas[strand])
-        .map(|(strand, (_, first))| (strand, first))
-        .collect();
 }
 
 fn measure_edges(survey: &Survey<'_>, out: &mut Measurement, zones: &mut BTreeMap<Zone, ZoneFold>) {
@@ -367,4 +400,78 @@ fn guide_turns(ctx: &SweepContext<'_>) -> (Extreme, Vec<Extreme>) {
         by_strand.push(own);
     }
     (largest, by_strand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::PolyCorner;
+
+    fn quad(points: [DVec3; 4], half_turn: bool) -> Fan {
+        let mut builder = CardBuilder::new(Vec::new(), Vec::new(), Vec::new());
+        let corners = std::array::from_fn(|i| PolyCorner {
+            point_id: builder.alloc_point(points[i], 0.0, &[]),
+            smooth_group: 0,
+            uv0: [0.0; 2],
+            uv1: [0.0; 2],
+            tangent_u: if half_turn && matches!(i, 1 | 2) {
+                -DVec3::X
+            } else {
+                DVec3::X
+            },
+            tangent_v: DVec3::Y,
+            flow: [0.0; 2],
+        });
+        builder.push_quad(corners, &[], true, 0);
+        Survey {
+            builder: &builder,
+            normals: Vec::new(),
+        }
+        .fan(&builder.faces()[0])
+    }
+
+    #[test]
+    fn a_larger_outward_triangle_or_an_opposite_frame_cannot_hide_a_fold() {
+        let [a, b, c, d] = [DVec3::ZERO, DVec3::Y, DVec3::X, DVec3::X + DVec3::Y];
+        for scale in [1.0, 1e-6] {
+            let mixed = quad([a, b, c, 2.0 * d].map(|p| p * scale), false);
+            assert!(mixed.normal.expect("net face normal").z > 0.0);
+            assert!(mixed.inverted_deg.is_some());
+            assert_eq!(mixed.degenerate, 0);
+        }
+        let rolled = quad([a, b, c, d], true);
+        assert!(rolled.normal.is_none());
+        assert!(rolled.inverted_deg.is_some());
+        assert_eq!(rolled.degenerate, 0);
+    }
+
+    #[test]
+    fn opposing_fan_triangles_can_both_face_the_guide() {
+        let ridge = |width: f64| {
+            quad(
+                [
+                    DVec3::ZERO,
+                    DVec3::new(0.0, -width, 1.0),
+                    DVec3::X,
+                    DVec3::new(0.0, width, 1.0),
+                ],
+                false,
+            )
+        };
+        let folded = ridge(f64::from(f32::EPSILON));
+        assert_eq!(folded.normal, Some(DVec3::Z));
+        assert!(folded.inverted_deg.is_some_and(|angle| angle > 179.0));
+        assert!(ridge(0.5).inverted_deg.is_none());
+    }
+
+    #[test]
+    fn a_collapsed_triangle_has_no_winding() {
+        let partial = quad([DVec3::ZERO, DVec3::X, DVec3::X, DVec3::Y], false);
+        assert_eq!(partial.degenerate, 1);
+        assert!(partial.inverted_deg.is_none());
+        let collapsed = quad([DVec3::ZERO; 4], false);
+        assert_eq!(collapsed.degenerate, 2);
+        assert!(collapsed.inverted_deg.is_none());
+        assert!(collapsed.normal.is_none());
+    }
 }

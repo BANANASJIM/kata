@@ -1,5 +1,7 @@
 //! Smooth-normal surface projection and signed clearance queries for closed or open triangle meshes.
 
+mod polygons;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -192,12 +194,10 @@ fn closed_signed_volume_subset(positions: &[[f32; 3]], indices: &[[u32; 3]], fac
 }
 
 /// Orients each welded closed connected component independently, flipping outer shells outward
-/// (positive volume) and odd-depth nested cavity shells inward (negative volume).
-fn orient_closed_components(positions: &[[f32; 3]], indices: &mut [[u32; 3]], remap: &[u32]) {
+/// (positive volume) and odd-depth nested cavity shells inward (negative volume). Returns their face mask.
+fn orient_closed_components(positions: &[[f32; 3]], indices: &mut [[u32; 3]], remap: &[u32]) -> Vec<bool> {
     let n_faces = indices.len();
-    if n_faces == 0 {
-        return;
-    }
+    let mut closed_faces = vec![false; n_faces];
     let mut edge_faces: HashMap<[u32; 2], Vec<usize>> = HashMap::with_capacity(n_faces * 2);
     for (fi, tri) in indices.iter().enumerate() {
         let [v0, v1, v2] = tri.map(|idx| remap[idx as usize]);
@@ -245,6 +245,9 @@ fn orient_closed_components(positions: &[[f32; 3]], indices: &mut [[u32; 3]], re
         if !is_closed {
             continue;
         }
+        for &face in &comp {
+            closed_faces[face] = true;
+        }
         let aabb = Aabb::from_points(
             comp.iter()
                 .flat_map(|&fi| indices[fi])
@@ -282,6 +285,7 @@ fn orient_closed_components(positions: &[[f32; 3]], indices: &mut [[u32; 3]], re
             }
         }
     }
+    closed_faces
 }
 
 fn welded_smooth_normals(positions: &[[f32; 3]], indices: &[[u32; 3]]) -> (Vec<u32>, Vec<DVec3>) {
@@ -328,6 +332,8 @@ pub struct SignedSurface {
     boundary_edges: BTreeSet<[u32; 2]>,
     boundary_verts: BTreeSet<u32>,
     open_region: bool,
+    /// Only obstacle construction orients individual shells. Region queries keep the authored winding.
+    closed_obstacle_faces: Option<Vec<bool>>,
 }
 
 /// Selected subset of a mesh prepared as a [`SignedSurface`].
@@ -354,6 +360,11 @@ impl SignedSurface {
             ));
         }
 
+        // A collapsed face can both attract the nearest-point query and make a closed edge nonmanifold.
+        indices.retain(|&tri| polygons::has_area(&mesh.positions, tri));
+        if indices.is_empty() {
+            return Ok(None);
+        }
         let bounds = Aabb::from_points(
             indices
                 .iter()
@@ -361,7 +372,7 @@ impl SignedSurface {
                 .map(|&idx| Vec3::from(mesh.positions[idx as usize]).as_dvec3()),
         );
         let initial_remap = position_remap(&mesh.positions);
-        orient_closed_components(&mesh.positions, &mut indices, &initial_remap);
+        let closed_faces = orient_closed_components(&mesh.positions, &mut indices, &initial_remap);
         let projector = Projector::from_triangles(&mesh.positions, indices.clone(), None)?;
 
         let (remap, smooth_normals) = welded_smooth_normals(&mesh.positions, &indices);
@@ -377,9 +388,19 @@ impl SignedSurface {
                 boundary_edges,
                 boundary_verts,
                 open_region,
+                closed_obstacle_faces: Some(closed_faces),
             },
             bounds,
         )))
+    }
+
+    /// Orient closed components for inside/outside queries and keep the authored side of open sheets.
+    pub fn from_obstacle(mesh: &Mesh) -> Result<Arc<Self>, String> {
+        // Cache by the triangles actually queried. A polygon and its stored fan can cover different regions.
+        let triangles = polygons::triangulated(mesh)?;
+        Self::from_obstacle_cached(&triangles, 0.0)?
+            .map(|(surface, _)| surface)
+            .ok_or_else(|| "surface must contain at least one triangle with nonzero area".to_owned())
     }
 
     /// Returns a cached obstacle surface and its padded query AABB, building outside the cache lock on miss.
@@ -435,6 +456,7 @@ impl SignedSurface {
             boundary_edges,
             boundary_verts,
             open_region,
+            closed_obstacle_faces: None,
         };
         Ok(RegionSurface {
             surface,
@@ -499,15 +521,28 @@ impl SignedSurface {
     /// Returns `(signed_distance, foot, smooth_normal)` or `None` when the point lies laterally past an open rim.
     #[must_use]
     pub fn signed_clearance(&self, point: DVec3) -> Option<(f64, DVec3, DVec3)> {
+        self.component_clearance(point)
+            .map(|(sd, foot, normal, _)| (sd, foot, normal))
+    }
+
+    /// Also tells whether the hit has a fixed outside, even when another obstacle component is open.
+    pub(crate) fn component_clearance(&self, point: DVec3) -> Option<(f64, DVec3, DVec3, bool)> {
         let (hit, face_n) = self.projector.oriented(point.as_vec3().to_array());
         let foot = Vec3::from(hit.point).as_dvec3();
         let n_smooth = self.smooth_normal_at(&hit, face_n);
         if let Some(sd) = hit.signed_distance {
-            return Some((f64::from(sd), foot, n_smooth));
+            return Some((f64::from(sd), foot, n_smooth, true));
         }
         let diff = point - foot;
         let normal_comp = diff.dot(n_smooth);
-        if self.open_region && self.hit_on_open_rim(&hit) {
+        if self
+            .closed_obstacle_faces
+            .as_ref()
+            .is_some_and(|mask| mask[hit.anchor.face as usize])
+        {
+            return Some((f64::from(hit.distance).copysign(normal_comp), foot, n_smooth, true));
+        }
+        if self.hit_on_open_rim(&hit) {
             let tang_smooth = (diff - n_smooth * normal_comp).length();
             let tang_geo = face_n.map_or(tang_smooth, |gn| {
                 let g = gn.as_dvec3();
@@ -517,7 +552,7 @@ impl SignedSurface {
                 return None;
             }
         }
-        Some((normal_comp, foot, n_smooth))
+        Some((normal_comp, foot, n_smooth, false))
     }
 
     /// Like [`Self::signed_clearance`], but ignores points deeper than `max_open_depth` behind an open sheet.
@@ -597,6 +632,54 @@ mod tests {
             indices: indices.into(),
             ..Mesh::default()
         }
+    }
+
+    #[test]
+    fn degenerate_obstacle_faces_cannot_claim_a_hit_or_change_shell_topology() {
+        let mut mesh = unit_box(0.0);
+        let mut positions = mesh.positions.to_vec();
+        positions.extend([[0.0, 0.0, 0.12]; 3]);
+        positions.push([0.0, -0.1, -0.1]);
+        mesh.positions = positions.into();
+        let valid = mesh.indices.clone();
+        let query = DVec3::new(0.0, 0.0, 0.12);
+        for triangle in [[8, 9, 10], [0, 11, 1], [0, 0, 1]] {
+            mesh.indices = vec![triangle].into();
+            assert!(SignedSurface::from_obstacle(&mesh).is_err());
+            let mut indices = valid.to_vec();
+            indices.insert(0, triangle);
+            mesh.indices = indices.into();
+            let surface = SignedSurface::from_obstacle(&mesh).expect("box");
+            assert!(surface.is_closed());
+            assert_eq!(surface.hit_indices, valid);
+            let (sd, foot, _, closed) = surface.component_clearance(query).expect("top");
+            assert!(closed);
+            assert!((sd - 0.02).abs() < 1e-7);
+            assert!((foot.z - 0.1).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn a_disconnected_sheet_leaves_the_box_closed_at_its_own_hits() {
+        let mut mesh = unit_box(0.0);
+        let mut positions = mesh.positions.to_vec();
+        positions.extend([[0.3, 0., 0.], [0.5, 0., 0.], [0.3, 0.2, 0.]]);
+        let mut indices = mesh.indices.to_vec();
+        indices.insert(0, [8, 9, 10]);
+        mesh.positions = positions.into();
+        mesh.indices = indices.into();
+        let surface = SignedSurface::from_obstacle(&mesh).expect("box and sheet");
+        for z in [0.09, 0.11] {
+            let (distance, _, normal, closed) = surface.component_clearance(DVec3::new(0., 0., z)).expect("box");
+            assert!(closed);
+            assert!(normal.z > 0.0);
+            assert!((distance - (z - 0.1)).abs() < 1e-7);
+        }
+        let (_, _, _, closed) = surface
+            .component_clearance(DVec3::new(0.35, 0.05, 0.01))
+            .expect("sheet");
+        assert!(!closed);
+        assert!(surface.component_clearance(DVec3::new(0.35, -0.05, 0.01)).is_none());
     }
 
     #[test]

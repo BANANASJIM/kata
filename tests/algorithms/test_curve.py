@@ -1700,3 +1700,216 @@ def test_curve_braid_narrowing_feedins_explicit_depth_and_zero_width() -> None:
     _assert_curve_ir_valid(woven_zero)
     assert float(np.ptp(woven_zero.point["position"][:, 1])) > 0.5
     assert float(np.abs(woven_zero.point["position"][:, 0]).max()) > 1e-3
+
+
+@pytest.mark.parametrize("pattern", ["french", "dutch"])
+@pytest.mark.parametrize(("samples", "start", "limit"), [(73, 0.05, 0.55), (4, 0.05, 0.10), (20, 0.45, 0.55)])
+def test_braid_feeders_taper_and_land_inside_the_requested_interval(
+    pattern: str, samples: int, start: float, limit: float
+) -> None:
+    spine = _straight_curve(n=21, width=0.036, thickness=0.010, region="braid")
+    options = {"pattern": pattern, "crossings": 6.0, "width_m": 0.032, "samples": samples, "start_u": start}
+    woven, report = curve.curve_braid(spine, **options, feed_pairs=3, feed_end_u=limit)
+    _assert_curve_ir_valid(woven)
+    assert report["output_strands"] == 9
+    assert report["output_points"] - report["output_edges"] == report["output_strands"]
+    assert woven.edge["region/braid"].all()
+    members = woven.point["curve_member"]
+    pos = woven.point["position"]
+    core = pos[members < 3].reshape(3, samples, 3)
+    alone, _ = curve.curve_braid(spine, **options, feed_pairs=0)
+    np.testing.assert_array_equal(core.reshape(-1, 3), alone.point["position"])
+    for sid in range(3, 9):
+        mask = members == sid
+        feeder = pos[mask]
+        for name in ("curve_width", "curve_thickness"):
+            sizes = woven.point[name][mask]
+            assert 0.0 < sizes[0] < 0.4 * sizes.max()
+        u = 1.0 - feeder[:, 1]
+        assert u[0] >= start - 1e-6
+        assert (np.diff(u) > 0).all()
+        join = start + (limit - start) * (1 + (sid - 3) // 2) / 3
+        assert u[-1] == pytest.approx(join, abs=1e-6)
+        # The tip can land between two samples of the core.
+        at = join * (samples - 1)
+        i = int(at)
+        targets = core[:, i] + (at - i) * (core[:, i + 1] - core[:, i])
+        assert np.linalg.norm(targets - feeder[-1], axis=1).min() < 1e-6
+
+
+@pytest.mark.parametrize("bad", [0.05, 0.02, 0.99, float("nan"), float("inf")])
+def test_braid_rejects_cutoffs_outside_the_weave(bad: float) -> None:
+    with pytest.raises(ValueError, match=r"feed_end_u|float"):
+        curve.curve_braid(_straight_curve(), pattern="french", start_u=0.05, end_u=0.95, feed_end_u=bad)
+
+
+@pytest.mark.parametrize("pattern", ["french", "dutch"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_feeder_roots_follow_the_side_of_the_hit_component(pattern: str, *, reverse: bool) -> None:
+    spine = _straight_curve(z=0.01)
+    spine = spine.replace(point={"curve_normal": -spine.point["curve_normal"]})
+    box = _box_mesh((-0.2, -0.2, -0.2), (0.2, 1.2, 0.0))
+    faces = box.corner["point"].reshape(-1, 3)
+    if reverse:
+        faces = faces[:, ::-1]
+    positions = box.point["position"]
+    shell = Geometry.polygons(positions, faces)
+    sheet = [[0.35, -0.5, 0], [1.35, -0.5, 0], [0.35, 2.5, 0]]
+    triangle = np.arange(3) + len(positions)
+
+    def roots(guide: Geometry, surface_mesh: Geometry) -> NDArray[Any]:
+        result, report = curve.curve_braid(guide, pattern=pattern, surface=surface_mesh, crossings=4.0)
+        assert report["warnings"] == []
+        return np.stack([result.point["position"][result.point["curve_member"] == i][0] for i in range(3, 9)])
+
+    outside = roots(spine, shell)
+    assert (outside[:, 2] > 0).all()
+    assert (outside[:, 2] < 0.001).all()
+    over_sheet = spine.replace(point={"position": spine.point["position"] + np.array([0.5, 0, 0], dtype=np.float32)})
+    for triangles in (np.vstack([faces, triangle]), np.vstack([triangle, faces])):
+        mixed = Geometry.polygons(np.vstack([positions, sheet]), triangles)
+        np.testing.assert_allclose(roots(spine, mixed), outside, atol=1e-7)
+        assert (roots(over_sheet, mixed)[:, 2] < 0).all()
+
+
+def test_projecting_braid_feeders_onto_a_curved_surface_preserves_the_weave_and_landings() -> None:
+    radius = 0.08
+    dome = _sphere_mesh(center=(0.0, 0.5, 0.0), radius=radius)
+    # Curved vertical spine resting just outside the +Z hemisphere of the sphere.
+    angles = np.linspace(-0.35, 0.35, 11)
+    arc_pts = np.stack(
+        [np.zeros_like(angles), 0.5 - (radius + 0.012) * np.sin(angles), (radius + 0.012) * np.cos(angles)], axis=1
+    ).astype(np.float32)
+    arc_nrms = np.stack([np.zeros_like(angles), -np.sin(angles), np.cos(angles)], axis=1).astype(np.float32)
+    arc_spine = _straight_curve(n=len(arc_pts)).replace(point={"position": arc_pts, "curve_normal": arc_nrms})
+    flat_braid, _ = curve.curve_braid(
+        arc_spine, pattern="french", crossings=4.0, width_m=0.028, feed_pairs=2, feed_end_u=0.65
+    )
+    surf_braid, _ = curve.curve_braid(
+        arc_spine, pattern="french", crossings=4.0, width_m=0.028, feed_pairs=2, feed_end_u=0.65, surface=dome
+    )
+    _assert_curve_ir_valid(surf_braid)
+    center = np.array([0.0, 0.5, 0.0], dtype=np.float64)
+    members = surf_braid.point["curve_member"]
+    np.testing.assert_array_equal(members, flat_braid.point["curve_member"])
+    flat, projected = flat_braid.point["position"], surf_braid.point["position"]
+    np.testing.assert_array_equal(projected[members < 3], flat[members < 3])
+    for sid in range(3, 7):
+        mask = members == sid
+        np.testing.assert_array_equal(projected[mask][-1], flat[mask][-1])
+        distance = np.linalg.norm(projected[mask][0] - center)
+        assert radius - 1e-3 < distance < radius + 1e-3
+        assert abs(distance - radius) < 0.5 * abs(np.linalg.norm(flat[mask][0] - center) - radius)
+
+
+@pytest.mark.parametrize("pattern", ["french", "dutch"])
+@pytest.mark.parametrize("level", ["point", "edge"])
+def test_unseated_feeder_roots_keep_their_positions_and_identify_their_members(pattern: str, level: str) -> None:
+    def sheet(left: float, right: float) -> Geometry:
+        return Geometry.polygons(
+            [[left, -0.4, 0], [right, -0.4, 0], [right, 1.3, 0], [left, 1.3, 0]], [[0, 1, 2], [0, 2, 3]]
+        )
+
+    spine = _straight_curve(z=0.015)
+    count = len(spine.point["id"]) if level == "point" else len(spine.edge["point"])
+    spine = spine.replace(**{level: {"curve_structure": np.full(count, 42, dtype=np.int32)}})
+    options = {"pattern": pattern, "crossings": 6.0, "width_m": 0.032, "feed_end_u": 0.5}
+    free, report = curve.curve_braid(spine, **options)
+    assert report["warnings"] == []
+    for left, right in [(-0.01, 0.01), (-0.01, 0.4), (-0.4, 0.4)]:
+        seated, report = curve.curve_braid(spine, surface=sheet(left, right), **options)
+        missed = []
+        for member in range(3, 9):
+            mask = free.point["curve_member"] == member
+            root = free.point["position"][mask][0]
+            actual = seated.point["position"][mask][0]
+            if left <= root[0] <= right:
+                assert actual[2] == pytest.approx(0.5 * seated.point["curve_thickness"][mask][0])
+            else:
+                np.testing.assert_array_equal(actual, root)
+                missed.append(member)
+        assert len(report["warnings"]) == len(missed)
+        for message, member in zip(report["warnings"], missed, strict=True):
+            assert f"curve_structure 42, curve_member {member}" in message
+            assert "unseated" in message
+            assert "extend" in message
+            assert "width_m" in message
+
+
+@pytest.mark.parametrize("pattern", ["french", "dutch"])
+@pytest.mark.parametrize(
+    ("outline", "triangles"),
+    [
+        (
+            [[-0.21, -0.4], [0.21, -0.4], [0.21, 0.7], [0.03, 0.7], [0.03, 1.2], [-0.21, 1.2]],
+            [[0, 1, 3], [1, 2, 3], [0, 3, 5], [3, 4, 5]],
+        ),
+        ([[0.01, 0.4], [0.21, 0.7], [0.03, 0.7], [0.01, 1.2]], [[0, 1, 2], [0, 2, 3]]),
+    ],
+)
+def test_braid_respects_a_concave_rim_from_every_corner(
+    pattern: str, outline: list[list[float]], triangles: list[list[int]]
+) -> None:
+    spine = _straight_curve(z=0.015)
+    spine = spine.replace(point={"curve_normal": -spine.point["curve_normal"]})
+    options = {"pattern": pattern, "crossings": 6.0, "width_m": 0.032, "feed_end_u": 0.5}
+    points = [[x, y, 0.0] for x, y in outline]
+    reference, expected = curve.curve_braid(spine, surface=Geometry.polygons(points, triangles), **options)
+    assert any("curve_member 3 " in w for w in expected["warnings"])
+    assert any("curve_member 5 " in w for w in expected["warnings"])
+    for direction in (1, -1):
+        for start in range(len(points)):
+            order = np.roll(np.arange(len(points))[::direction], start)
+            sheet = Geometry.polygons(points, order, len(points))
+            actual, report = curve.curve_braid(spine, surface=sheet, **options)
+            assert report["warnings"] == expected["warnings"]
+            if start == 0:
+                first = actual
+                np.testing.assert_allclose(first.point["position"], reference.point["position"], atol=2e-7, rtol=0)
+            else:
+                np.testing.assert_array_equal(actual.point["position"], first.point["position"])
+                np.testing.assert_array_equal(actual.point["curve_normal"], first.point["curve_normal"])
+
+
+@pytest.mark.parametrize("pattern", ["french", "dutch"])
+@pytest.mark.parametrize("angle", [0.0, 35.0])
+def test_degenerate_triangles_cannot_capture_braid_roots_or_open_a_closed_box(pattern: str, angle: float) -> None:
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    rotation = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    spine = _straight_curve(z=0.015)
+    spine = spine.replace(
+        point={"position": spine.point["position"] @ rotation, "curve_normal": -spine.point["curve_normal"] @ rotation}
+    )
+    options = {"pattern": pattern, "crossings": 6.0, "width_m": 0.032, "feed_end_u": 0.5}
+    box = _box_mesh((-0.3, -0.4, -0.15), (0.3, 1.3, 0.0))
+    a, b = box.point["position"][:2]
+    positions = box.point["position"] @ rotation
+    reference, expected = curve.curve_braid(spine, surface=box.replace(point={"position": positions}), **options)
+    for original in ([[0.065, 0.95, 0.015]] * 3, [a, (a + b) / 2, b]):
+        triangle = np.asarray(original) @ rotation
+        unusable = Geometry.polygons(triangle, [0, 1, 2])
+        with pytest.raises(ValueError, match="nonzero area"):
+            curve.curve_braid(spine, surface=unusable, **options)
+        extra = len(positions) + np.arange(3)
+        for corners in (np.r_[box.corner["point"], extra], np.r_[extra, box.corner["point"]]):
+            surface_mesh = Geometry.polygons(np.vstack([positions, triangle]), corners)
+            result, report = curve.curve_braid(spine, surface=surface_mesh, **options)
+            assert report == expected
+            np.testing.assert_array_equal(result.point["position"], reference.point["position"])
+
+
+def test_self_crossing_braid_surface_names_the_polygon() -> None:
+    bow = Geometry.polygons([[-1, 0, 0], [1, 1, 0], [-1, 1, 0], [1, 0, 0]], [0, 1, 2, 3], 4)
+    with pytest.raises(ValueError, match=r"polygon 0.*(simple|cross)"):
+        curve.curve_braid(_straight_curve(), pattern="french", surface=bow)
+
+
+@pytest.mark.parametrize("delta", [1e-9, 2.5e-9, 1e-8])
+def test_braid_feeders_keep_the_guide_side_over_a_tiny_interval(delta: float) -> None:
+    spine = _straight_curve(z=0.01)
+    spine = spine.replace(point={"curve_normal": -spine.point["curve_normal"]})
+    sheet = Geometry.polygons([[-1, -1, 0], [1, -1, 0], [1, 2, 0], [-1, 2, 0]], [0, 1, 2, 3], 4)
+    braid, report = curve.curve_braid(spine, pattern="dutch", surface=sheet, crossings=4.0, feed_end_u=0.05 + delta)
+    assert report["warnings"] == []
+    for member in range(3, 9):
+        assert braid.point["position"][braid.point["curve_member"] == member][0, 2] < 0

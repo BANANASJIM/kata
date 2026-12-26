@@ -9,17 +9,19 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
-from kata.algorithms import hair, texture
+import kata
+from kata.algorithms import curve, hair, texture
+from kata.core import packing
 from tests.algorithms import hair_fixtures
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from pathlib import Path
 
     from kata.core.value import Geometry
 
 # An edge between two zones counts for the later one.
 ZONES = ["body", "crown", "fork_stitch", "release", "root_cap", "tip"]
-MIN_AREA_SQ = 1e-20
 
 Report = dict[str, Any]
 
@@ -37,7 +39,7 @@ class MeshSurvey:
         self.corners = np.split(np.arange(ends[-1]), ends[:-1])
         self.points = [mesh.corner["point"][corners] for corners in self.corners]
         area = [self._area_vector(points) for points in self.points]
-        self.normals = [a / np.linalg.norm(a) if a @ a > MIN_AREA_SQ else None for a in area]
+        self.normals = [a / np.linalg.norm(a) if np.any(a) else None for a in area]
         self.edges: dict[tuple[int, int], list[tuple[int, int, int]]] = defaultdict(list)
         for face, (corners, points) in enumerate(zip(self.corners, self.points, strict=True)):
             for i in range(len(corners)):
@@ -95,13 +97,15 @@ class MeshSurvey:
         guide_points = self.guides.point["position"]
         counts = dict.fromkeys(self.zones, 0)
         for face in np.flatnonzero(self.outer):
-            normal = self.normals[face]
-            if normal is None:
-                continue
             own = np.flatnonzero(roots == self.strand[face])
             center = self.position[self.points[face]].mean(axis=0)
             nearest = own[np.argmin(np.linalg.norm(guide_points[own] - center, axis=1))]
-            counts[self.zones[face]] += int(normal @ outward[nearest] < 0.0)
+            spokes = self.position[self.points[face][1:]] - self.position[self.points[face][0]]
+            areas = np.cross(spokes[:-1], spokes[1:])
+            lengths = np.linalg.norm(areas, axis=1)
+            normals = areas[lengths > 0] / lengths[lengths > 0, None]
+            opposed = len(normals) == 2 and np.isclose(normals[0] @ normals[1], -1, rtol=np.finfo(np.float32).eps)
+            counts[self.zones[face]] += int(opposed or np.any(areas @ outward[nearest] < 0.0))
         return counts
 
     def open_edges(self) -> list[tuple[int, int]]:
@@ -315,3 +319,204 @@ def test_a_release_never_snaps_past_a_junction() -> None:
     assert report["forks"][0]["junction_u"] == pytest.approx(0.5, abs=1e-3)
     assert report["seams"][0]["release_end_u"] < report["forks"][0]["junction_u"]
     assert _uv1_overlap(mesh) == 0.0
+
+
+def test_french_and_dutch_braids_on_curved_spine_sweep_with_zero_inverted_faces() -> None:
+    spine = hair.hair_guides(
+        guides={
+            "french_braid": {
+                "points": [
+                    [0.0, 1.592, -0.072],
+                    [0.0, 1.545, -0.106],
+                    [0.0, 1.482, -0.114],
+                    [0.0, 1.420, -0.110],
+                    [0.0, 1.320, -0.132],
+                    [0.0, 1.210, -0.142],
+                    [0.0, 1.100, -0.146],
+                ],
+                "width": 0.032,
+                "thickness": 0.011,
+                "normal": [0.0, 0.0, -1.0],
+            }
+        }
+    )
+    for pattern in ("french", "dutch"):
+        for feed_end_u in (None, 0.55):
+            braided, _ = curve.curve_braid(
+                spine,
+                pattern=pattern,
+                crossings=7.0,
+                width_m=0.034,
+                feed_pairs=3,
+                feed_end_u=feed_end_u,
+            )
+            _, report = hair.hair_cards(braided, section="crescent")
+            inverted = sum(zone["inverted_faces"] for zone in report["diagnostics"]["zones"])
+            assert inverted == 0, f"{pattern} feed_end_u={feed_end_u} produced {inverted} inverted faces"
+            assert report["diagnostics"]["open_boundary_edges"] == 0
+            assert report["diagnostics"]["nonmanifold_edges"] == 0
+
+
+def _kinked_lock() -> dict[str, Any]:
+    # The inverted area is below the former visibility threshold and the turn alone raises no warning.
+    pts = [[0.0, 1.0 - 0.02 * i, 0.0] for i in range(51)]
+    pts[10] = [0.006, 0.80, 0.0]
+    pts[11] = [0.0, 0.799, 0.0]
+    return {"points": pts, "width": 0.012, "thickness": 0.006, "normal": [0.0, 0.0, 1.0]}
+
+
+@pytest.mark.parametrize(("section", "scale"), [("flat", 1.0), ("crescent", 1.0), ("crescent", 0.002)])
+def test_each_polygon_with_a_reversed_fan_triangle_is_counted_once(section: str, scale: float) -> None:
+    spec = _kinked_lock()
+    for key in ("points", "width", "thickness"):
+        spec[key] = np.asarray(spec[key]) * scale
+    mesh, report = hair.hair_cards(hair.hair_guides(guides={"kink": spec}), section=section)
+    a, b, c = np.moveaxis(mesh.point["position"][packing.triangles(mesh)].astype(float), 1, 0)
+    faces = packing.triangle_faces(mesh)
+    signed = np.cross(b - a, c - a)[:, 2]
+    outer = mesh.face["region/outer"][faces].astype(bool)
+    reversed_faces = np.unique(faces[outer & (signed < 0.0)])
+    if section == "flat":
+        assert len(reversed_faces) == 10
+        assert (np.bincount(faces, weights=signed)[reversed_faces] > 0).all()
+    else:
+        assert len(reversed_faces) < np.count_nonzero(outer & (signed < 0))
+    assert sum(z["inverted_faces"] for z in report["diagnostics"]["zones"]) == len(reversed_faces)
+    assert any(f"{len(reversed_faces)} inverted faces" in w for w in report["warnings"])
+
+
+def _ribbon(twist: list[float], sign: int) -> dict[str, Any]:
+    return {
+        "points": [[0.0, y, 0.0] for y in np.linspace(1.0, 0.0, len(twist))],
+        "width": 0.03,
+        "normal": [0.0, 0.0, sign],
+        "twist": twist,
+    }
+
+
+@pytest.mark.parametrize("start", [0.0, 0.1, 12.7, 45.0])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_single_half_turn_folds_a_quad_even_when_its_area_vectors_cancel(start: float, sign: int) -> None:
+    step = hair.hair_guides(guides={"step": _ribbon([start] * 2 + [start + 180] * 3, sign)})
+    _, report = hair.hair_cards(step, section="flat", tip="blunt_cap")
+    zone = _zone(report, "body")
+    assert zone["inverted_faces"] == 1
+    assert zone["first_inverted"]["curve_u"] == pytest.approx(0.375)
+    (warning,) = report["warnings"]
+    assert "1 inverted face" in warning
+
+
+@pytest.mark.parametrize("turn", [0, 90, 180, 360, 720, 1440])
+@pytest.mark.parametrize("start", [0.0, 12.7])
+def test_smooth_rolls_and_opposed_cards_are_clean(turn: int, start: float) -> None:
+    angles = np.linspace(start, start + turn, 65).tolist()
+    smooth = hair.hair_guides(guides={"front": _ribbon(angles, 1), "back": _ribbon(angles, -1)})
+    for section in ("flat", "crescent", "diamond"):
+        _, clean = hair.hair_cards(smooth, section=section, tip="blunt_cap", max_turn_deg=None)
+        assert all(z["inverted_faces"] == 0 for z in clean["diagnostics"]["zones"])
+        assert clean["warnings"] == []
+
+
+@pytest.mark.parametrize(("last_y", "collapsed"), [(1.0, 3), (0.0, 2)])
+def test_collapsed_triangles_are_reported_separately_from_inversions(last_y: float, collapsed: int) -> None:
+    lock = {"points": [[0, 1, 0], [0, 1, 0], [0, last_y, 0]], "width": 0.01, "normal": [0, 0, 1]}
+    _, report = hair.hair_cards(hair.hair_guides(guides={"pinch": lock}), section="flat")
+    zones = report["diagnostics"]["zones"]
+    assert all(z["inverted_faces"] == 0 and z["first_inverted"] is None for z in zones)
+    assert sum(z["degenerate_triangles"] for z in zones) == collapsed
+    (message,) = report["warnings"]
+    assert "strand pinch" in message
+    assert "curve_u" in message
+    assert f"{collapsed} degenerate triangles" in message
+
+
+def test_small_inversions_name_the_strand_and_curve_u_in_the_step_warning(tmp_path: Path) -> None:
+    guides = {"kink_lock": _kinked_lock()}
+    _, report = hair.hair_cards(hair.hair_guides(guides=guides))
+    zone = _zone(report, "body")
+    assert zone["inverted_faces"] > 0
+    (message,) = report["warnings"]
+    assert "strand kink_lock" in message
+    assert f"{zone['inverted_faces']} inverted faces" in message
+    assert f"curve_u {zone['first_inverted']['curve_u']:.3f}" in message
+
+    c = kata.Character(kata.Library(tmp_path)).apply(hair.hair_guides, "guides", guides=guides)
+    with pytest.warns(kata.StepWarning, match="inverted faces"):
+        c = c.apply(hair.hair_cards, "cards", id="sweep", guides=kata.Live("guides"))
+    assert c.warnings == (f"sweep: {message}",)
+
+
+@pytest.mark.parametrize("count", [2, 5])
+def test_fold_warnings_distinguish_strands_with_the_same_region_and_summarize_many(count: int) -> None:
+    guides = hair.hair_guides(guides={f"k{i}": _kinked_lock() for i in range(count)})
+    common = {"region/lock": np.ones(len(guides.edge["point"]), dtype=bool)}
+    guides = guides.replace(edge={f"region/k{i}": None for i in range(count)} | common)
+    _, report = hair.hair_cards(guides)
+    inverted = sum(zone["inverted_faces"] for zone in report["diagnostics"]["zones"])
+    assert inverted > 0
+    if count == 2:
+        assert len(report["warnings"]) == count
+        for i, line in enumerate(report["warnings"]):
+            assert f"strand lock #{i}" in line
+            assert f"{inverted // count} inverted faces" in line
+    else:
+        (summary,) = report["warnings"]
+        assert f"{inverted} inverted faces" in summary
+        assert "strand lock #" in summary
+        assert "curve_u" in summary
+
+
+def test_hair_cards_warns_when_adaptive_subdivision_multiplies_the_span_count() -> None:
+    # Tight 6-turn helix (>5x span multiplication under default max_turn_deg=10.0).
+    base = hair.hair_guides(
+        guides={
+            "drill": {"points": [[0.0, 1.0 - i / 37.0, 0.0] for i in range(38)], "width": 0.025, "thickness": 0.007}
+        }
+    )
+    helix, _ = curve.curve_helix(base, radius_m=0.03, turns=6.0)
+    _, rep_default = hair.hair_cards(helix, section="crescent")
+    _, rep_coarse = hair.hair_cards(helix, section="crescent", max_turn_deg=25.0)
+    _, rep_none = hair.hair_cards(helix, section="crescent", max_turn_deg=None)
+
+    subdiv_warnings = [w for w in rep_default["warnings"] if "max_turn_deg" in w]
+    assert len(subdiv_warnings) == 1
+    assert "max_turn_deg=None" in subdiv_warnings[0]
+    assert f"{len(helix.edge['point'])} guide spans" in subdiv_warnings[0]
+    assert f"{rep_default['polygons']} polygons" in subdiv_warnings[0]
+    assert rep_coarse["warnings"] == []
+    assert rep_none["warnings"] == []
+
+
+def test_hair_cards_warns_when_a_dense_braid_doubles_its_span_count() -> None:
+    spine = hair.hair_guides(
+        guides={
+            "braid": {
+                "points": [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(7)],
+                "width": 0.032,
+                "thickness": 0.011,
+                "normal": [0.0, 0.0, -1.0],
+            }
+        }
+    )
+    braided, _ = curve.curve_braid(spine, pattern="french", crossings=7.0, width_m=0.034, feed_pairs=3)
+    _, braid_10 = hair.hair_cards(braided, section="crescent")
+    _, braid_25 = hair.hair_cards(braided, section="crescent", max_turn_deg=25.0)
+    _, braid_none = hair.hair_cards(braided, section="crescent", max_turn_deg=None)
+    assert any("max_turn_deg" in w and "max_turn_deg=None" in w for w in braid_10["warnings"])
+    assert not any("max_turn_deg" in w for w in braid_25["warnings"])
+    assert not any("max_turn_deg" in w for w in braid_none["warnings"])
+
+
+def test_closed_body_winding_does_not_reverse_burial_warnings() -> None:
+    points = [[-1, -1, 0], [1, -1, 0], [0, 2, 0], [0, 0, -1]]
+    faces = np.array([[0, 1, 2], [1, 0, 3], [2, 1, 3], [0, 2, 3]])
+    guides = hair.hair_guides(
+        guides={
+            name: {"points": [[0, 0.5, z], [0, 0, z]], "width": 0.02, "normal": [0, 0, 1]}
+            for name, z in (("under", -0.015), ("above", 0.015))
+        }
+    )
+    for winding in (faces, faces[:, ::-1]):
+        _, report = hair.hair_cards(guides, body=kata.Geometry.polygons(points, winding))
+        (message,) = report["warnings"]
+        assert "strand under lies inside" in message

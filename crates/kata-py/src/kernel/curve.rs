@@ -71,14 +71,18 @@ pub(super) fn kernel_curve_helix<'py>(
     Ok((Part(mesh), to_python(py, &report)?))
 }
 
-#[pyfunction]
+#[pyfunction(signature = (curves, spec, *, surface = None))]
 pub(super) fn kernel_curve_braid<'py>(
     py: Python<'py>,
     curves: &Part,
     spec: &Bound<'py, PyAny>,
+    surface: Option<&Part>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: BraidSpec = from_python(spec, "spec")?;
-    let (mesh, report) = py.detach(|| curve_braid(&curves.0, &spec)).map_err(input)?;
+    let surface_mesh = surface.map(|part| &part.0);
+    let (mesh, report) = py
+        .detach(|| curve_braid(&curves.0, surface_mesh, &spec))
+        .map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
 
