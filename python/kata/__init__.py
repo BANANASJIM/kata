@@ -29,7 +29,7 @@ from kata.core.error import Failed, Refused, StepWarning
 from kata.core.receipt import Receipt
 from kata.core.recipe import Recipe, Step
 from kata.core.value import Data, Geometry, Image, Skeleton
-from kata.inspect import compare_images, orbit_camera, render_orbit
+from kata.inspect import compare_images, image_camera, orbit_camera, render_orbit
 from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
@@ -86,6 +86,7 @@ __all__ = [
     "export_usd",
     "export_vrm",
     "gc",
+    "image_camera",
     "io",
     "map_for_export",
     "note",
@@ -201,6 +202,7 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.compare", compare),
         ("kata.render", render),
         ("kata.orbit_camera", orbit_camera),
+        ("kata.image_camera", image_camera),
         ("kata.compare_images", compare_images),
         ("kata.render_orbit", render_orbit),
         ("kata.export", export),

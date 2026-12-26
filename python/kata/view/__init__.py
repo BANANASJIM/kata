@@ -71,6 +71,7 @@ _LOOK_KEYS = (
     "materials",
     "images",
     "assign",
+    "backdrop",
 )
 # The faces that are left to draw, by what `look["cull"]` leaves out.
 _DRAWN_WITHOUT: dict[str | None, Literal["front", "back"] | None] = {None: None, "back": "front", "front": "back"}
@@ -78,6 +79,11 @@ _DISPLAY_CHANNELS = frozenset({"color", "present"})
 _GROUP_BY_MODES = frozenset({"part", "regions", "component"})
 _PAIR = 2
 _REGION_GLOB = "region/*"
+_BACKDROP_KEYS = frozenset({"image", "camera", "mode", "opacity"})
+_BACKDROP_ARRAY_NAME = "__backdrop"
+_BACKDROP_ARRAY_KEY = f"srgb:{_BACKDROP_ARRAY_NAME}"
+_BACKDROP_ASPECT_TOL = 0.01
+_BACKDROP_DEFAULT_OPACITY = 0.5
 
 
 def _is_renderable_mesh(geometry: Geometry) -> bool:
@@ -447,6 +453,14 @@ def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
+class _BackdropSpec:
+    source: Image | str
+    camera: dict[str, Any] | None
+    mode: Literal["behind", "blend", "contour"]
+    opacity: float
+
+
+@dataclass(frozen=True, slots=True)
 class _ParsedLook:
     look_dict: dict[str, Any]
     look_materials: dict[str, Any]
@@ -460,6 +474,8 @@ class _ParsedLook:
     names: list[str]
     grid: bool
     morphs: dict[str, float]
+    backdrop: _BackdropSpec | None
+    backdrop_array: NDArray[Any] | None
 
 
 def _require_attribute_name(attribute: Any, message: str) -> str:
@@ -573,6 +589,137 @@ def _parts_to_mark(look_dict: dict[str, Any], key: str) -> list[str]:
     return parts
 
 
+def _plain_data(item: Any) -> Any:
+    if isinstance(item, Data):
+        item = item.to_plain()
+    if isinstance(item, Mapping):
+        return {str(key): _plain_data(val) for key, val in item.items()}
+    if isinstance(item, np.ndarray | np.generic):
+        return item.tolist()
+    if isinstance(item, (list, tuple)):
+        return [_plain_data(val) for val in item]
+    return item
+
+
+def _validate_backdrop_opacity(raw: Any) -> float:
+    if isinstance(raw, bool | np.bool_) or not isinstance(raw, int | float | np.integer | np.floating):
+        message = f"look['backdrop']['opacity'] must be a number in [0, 1], got {type(raw).__name__}"
+        raise TypeError(message)
+    val = float(raw)
+    if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+        message = f"look['backdrop']['opacity'] must be in [0, 1], got {raw!r}"
+        raise ValueError(message)
+    return val
+
+
+def _parse_backdrop_camera(raw_cam: Any) -> dict[str, Any] | None:
+    if raw_cam is None:
+        return None
+    cam_obj = raw_cam.to_plain() if isinstance(raw_cam, Data) else raw_cam
+    if not isinstance(cam_obj, Mapping):
+        message = f"look['backdrop']['camera'] must be a camera dict or Data, got {type(raw_cam).__name__}"
+        raise TypeError(message)
+    plain: dict[str, Any] = _plain_data(cam_obj)
+    return plain
+
+
+def _parse_backdrop(raw: Any) -> _BackdropSpec | None:
+    if raw is None:
+        return None
+    if isinstance(raw, Image | str):
+        return _BackdropSpec(raw, None, "behind", _BACKDROP_DEFAULT_OPACITY)
+    given = raw.to_plain() if isinstance(raw, Data) else raw
+    if not isinstance(given, Mapping):
+        message = f"look['backdrop'] must be an Image, 'image/<slot>' name, or dict; got {type(raw).__name__}"
+        raise TypeError(message)
+    if unknown := sorted(set(given) - _BACKDROP_KEYS):
+        message = (
+            f"look['backdrop'] has unknown key(s): {', '.join(unknown)}; expected {', '.join(sorted(_BACKDROP_KEYS))}"
+        )
+        raise ValueError(message)
+    source = given.get("image")
+    if not isinstance(source, Image | str) or (isinstance(source, str) and not source.strip()):
+        message = "look['backdrop']['image'] must be an Image or a non-empty 'image/<slot>' name"
+        raise ValueError(message)
+    mode_raw = given.get("mode", "behind")
+    if not isinstance(mode_raw, str) or mode_raw not in overlay.BACKDROP_MODES:
+        allowed = ", ".join(repr(m) for m in sorted(overlay.BACKDROP_MODES))
+        message = f"unknown look['backdrop']['mode'] {mode_raw!r}; expected one of {allowed}"
+        raise ValueError(message)
+    mode: Literal["behind", "blend", "contour"] = mode_raw  # type: ignore[assignment]
+    opacity = _validate_backdrop_opacity(given.get("opacity", _BACKDROP_DEFAULT_OPACITY))
+    return _BackdropSpec(source, _parse_backdrop_camera(given.get("camera")), mode, opacity)
+
+
+def _resolve_backdrop(
+    spec: _BackdropSpec | None,
+    stored: NDArray[Any] | None,
+    values: Mapping[str, Any],
+    extra_images: Mapping[str, tuple[Any, str]],
+) -> overlay.Backdrop | None:
+    if spec is None:
+        return None
+    if isinstance(spec.source, Image):
+        pixels, colorspace = spec.source.pixels, spec.source.colorspace
+    elif spec.source == _BACKDROP_ARRAY_NAME and stored is not None:
+        pixels, colorspace = stored, "srgb"
+    elif spec.source in extra_images:
+        pixels, colorspace = extra_images[spec.source]
+    elif spec.source in values:
+        held = values[spec.source]
+        if not isinstance(held, Image):
+            message = f"look['backdrop'] slot {spec.source!r} holds {type(held).__name__}, not an Image"
+            raise TypeError(message)
+        pixels, colorspace = held.pixels, held.colorspace
+    else:
+        available = sorted({slot for slot, val in values.items() if isinstance(val, Image)} | set(extra_images))
+        known = ", ".join(available) if available else "none"
+        message = f"look['backdrop'] image slot {spec.source!r} not found; available image slots: {known}"
+        raise ValueError(message)
+    rgba = overlay.pixels_to_rgba_u8(pixels, colorspace, encode_linear=True, name="look['backdrop'] image")
+    return overlay.Backdrop(pixels=rgba, camera=spec.camera, mode=spec.mode, opacity=spec.opacity)
+
+
+def _size_pair(size: Any) -> tuple[int, int] | None:
+    if isinstance(size, np.ndarray):
+        if size.ndim != 1 or len(size) != _PAIR:
+            return None
+        dims: Sequence[Any] = size.tolist()
+    elif isinstance(size, str | bytes) or not isinstance(size, Sequence) or len(size) != _PAIR:
+        return None
+    else:
+        dims = size
+    if any(isinstance(dim, bool | np.bool_) or not isinstance(dim, int | np.integer) or int(dim) < 1 for dim in dims):
+        return None
+    return (int(dims[0]), int(dims[1]))
+
+
+def _resolve_backdrop_size(
+    backdrop: overlay.Backdrop | None,
+    size: tuple[int, int] | None,
+) -> tuple[tuple[int, int] | None, list[str]]:
+    if backdrop is None or backdrop.camera is not None:
+        return size, []
+    img_h, img_w = backdrop.pixels.shape[:2]
+    if size is None:
+        return (img_w, img_h), [f"backdrop: defaulted render size to ({img_w}, {img_h}) to match the backdrop image"]
+    parsed_size = _size_pair(size)
+    if parsed_size is None:
+        return size, []
+    width, height = parsed_size
+    img_aspect = img_w / img_h
+    render_aspect = width / height
+    mismatch = max(render_aspect / img_aspect, img_aspect / render_aspect) - 1.0
+    if mismatch > _BACKDROP_ASPECT_TOL + 1e-9:
+        message = (
+            f"backdrop image aspect ({img_w}x{img_h}, {img_aspect:.4f}) differs from render size "
+            f"({width}x{height}, {render_aspect:.4f}) by {mismatch * 100:.1f}% (limit 1%); omit size, match the "
+            "image aspect ratio, or pass look['backdrop']['camera'] to warp the backdrop"
+        )
+        raise ValueError(message)
+    return parsed_size, []
+
+
 def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     if look is None:
         look_dict: dict[str, Any] = {}
@@ -602,6 +749,8 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
     if not isinstance(grid, bool):
         message = f"look['grid'] must be True or False, got {grid!r}"
         raise TypeError(message)
+    backdrop_array = look_arrays.pop(_BACKDROP_ARRAY_KEY, None)
+    backdrop = _parse_backdrop(look_dict.pop("backdrop", None))
     morphs = _validate_morphs(look_dict.pop("morphs", None))
     raw_attribute = look_dict.pop("attribute", None)
     raw_group_by = look_dict.pop("group_by", None)
@@ -633,6 +782,8 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
         names,
         grid,
         morphs,
+        backdrop,
+        backdrop_array,
     )
 
 
@@ -681,15 +832,26 @@ def _build_picture(
     drawn: Mapping[str, Any],
     geometries: Mapping[str, Geometry],
     parsed: _ParsedLook,
-    extra_warnings: list[str],
-    extra_defaults: list[str],
+    backdrop: overlay.Backdrop | None,
+    extras: tuple[list[str], list[str]],
 ) -> Picture:
+    extra_warnings, extra_defaults = extras
     shown = {slot: geometries[slot] for slot in drawn["parts"]}
     channel_names = (*native.CHANNELS, "id", *(("present",) if "present" in drawn else ()))
     channel_images = {
         name: Image(drawn[name], "srgb" if name in _DISPLAY_CHANNELS else "linear") for name in channel_names
     }
     channel_images["mask"] = Image(drawn["id"][..., 0] >= 0, "linear")
+    backdrop_meta = (
+        None
+        if backdrop is None
+        else {
+            "image": _BACKDROP_ARRAY_NAME,
+            "mode": backdrop.mode,
+            "opacity": backdrop.opacity,
+            **({"camera": backdrop.camera} if backdrop.camera is not None else {}),
+        }
+    )
     here = {
         "materials": parsed.look_materials,
         "assign": parsed.assign,
@@ -700,10 +862,13 @@ def _build_picture(
         "cage": parsed.cage,
         "names": parsed.names,
         "grid": parsed.grid,
+        "backdrop": backdrop_meta,
         "morphs": parsed.morphs,
     }
     effective_look = drawn["look"] | {key: value for key, value in here.items() if value}
     look_image_arrays = {f"{colorspace}:{name}": pixels for name, (pixels, colorspace) in parsed.extra_images.items()}
+    if backdrop is not None:
+        look_image_arrays[_BACKDROP_ARRAY_KEY] = backdrop.pixels
     report = dict(drawn["report"])
     if extra_warnings:
         report["warnings"] = [*report.get("warnings", ()), *extra_warnings]
@@ -766,6 +931,35 @@ def _materials_and_images(
     } | parsed.extra_images
 
 
+def _split_cages(
+    geometries: Mapping[str, Geometry], cage_slots: Sequence[str], look_dict: Mapping[str, Any]
+) -> tuple[dict[str, tuple[Geometry, Geometry]], dict[str, Geometry]]:
+    cages = {slot: (geometries[slot], overlay.smooth_cage(slot, geometries[slot])) for slot in cage_slots}
+    others = {slot: geometry for slot, geometry in geometries.items() if slot not in cages}
+    if cages and all(
+        _is_slot_excluded(slot, look_dict) or not _is_renderable_mesh(geometry) for slot, geometry in others.items()
+    ):
+        return cages, {**others, **{slot: smooth for slot, (_, smooth) in cages.items()}}
+    return cages, others
+
+
+def _draw_native(
+    scene: Mapping[str, Any],
+    camera_data: Any,
+    native_look: dict[str, Any],
+    size: tuple[int, int] | None,
+    warned_empty: Sequence[str],
+) -> dict[str, Any]:
+    try:
+        return native.render(scene, camera_data, look=native_look or None, size=size)
+    except ValueError as err:
+        if warned_empty and "no geometry to frame" in str(err):
+            detail = ", ".join(warned_empty)
+            message = f"{err}; skipped empty geometry slot(s): {detail} (no faces or edges)"
+            raise ValueError(message) from err
+        raise
+
+
 def render(
     values: Mapping[str, Any] | _HasValues,
     camera: Any = None,
@@ -780,9 +974,9 @@ def render(
     into camera-facing ribbons using `point["curve_width"]` (falling back to a default width recorded in
     `report.defaults`). `camera` is None (front view framing everything drawn), `[yaw, pitch]` in degrees, a
     direction vector, or camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding
-    any of `only`, `hide`, `cull`, `cage`, `names`, `grid`, `morphs`, `shader`, `normals`, `attribute`, `group_by`,
-    `colormap`, `range`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`, `background`, `backend`,
-    `materials`, `images` and `assign`.
+    any of `only`, `hide`, `cull`, `cage`, `names`, `grid`, `backdrop`, `morphs`, `shader`, `normals`, `attribute`,
+    `group_by`, `colormap`, `range`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`,
+    `background`, `backend`, `materials`, `images` and `assign`.
 
     `morphs` draws a shape other than the rest shape: `{"mouth.aa": 1.0, "eye.blink": 0.5}` moves every part that has a
     morph of that name, by that weight, and leaves the others. A name that no part has is in the report's `warnings`.
@@ -801,6 +995,11 @@ def render(
       One name needs no list.
     - `grid: True` draws a grid in millimetres, right and up from the world origin, and says which world axes these
       are. `Picture.points_at` takes places read off it and gives the surface points there.
+    - `backdrop` composites a 2D reference image into the display channels only (never altering `id`, `depth`,
+      `normal`, `position`, `pick`, or `points_at`): pass an `Image`, an `"image/<slot>"` name, or a dict
+      `{"image": ..., "camera": optional_ref_cam, "mode": "behind"|"blend"|"contour", "opacity": 0.5}`. Without
+      `camera`, `size=None` defaults to the backdrop's dimensions and >1% aspect mismatches are refused; with `camera`,
+      the backdrop is warped from the same ray bundle into zoomed or panned views.
     - `cull: "back"` leaves out faces seen from behind, in `pick` too, so that an opening of a closed model shows no
       inside, as in a reference that is open behind.
 
@@ -856,49 +1055,37 @@ def render(
         raise ValueError(message)
 
     materials, images = _materials_and_images(values, parsed)
-    cage_slots = _slots_of("cage", parsed.cage, geometries)
-    named_slots = _slots_of("names", parsed.names, geometries)
-    cages = {slot: (geometries[slot], overlay.smooth_cage(slot, geometries[slot])) for slot in cage_slots}
-    others = {slot: geometry for slot, geometry in geometries.items() if slot not in cages}
-    if cages and all(
-        _is_slot_excluded(slot, parsed.look_dict) or not _is_renderable_mesh(geometry)
-        for slot, geometry in others.items()
-    ):
-        geometries = {**others, **{slot: smooth for slot, (_, smooth) in cages.items()}}
-    else:
-        geometries = others
+    backdrop = _resolve_backdrop(parsed.backdrop, parsed.backdrop_array, values, parsed.extra_images)
+    render_size, extra_defaults = _resolve_backdrop_size(backdrop, size)
+    cage_slots, named_slots = _slots_of("cage", parsed.cage, geometries), _slots_of("names", parsed.names, geometries)
+    cages, geometries = _split_cages(geometries, cage_slots, parsed.look_dict)
     meshes, skipped_empty = _pack_scene_meshes(geometries, parsed.assign)
     warned_empty = [slot for slot in skipped_empty if not _is_slot_excluded(slot, parsed.look_dict)]
-    extra_warnings = [f"skipped empty geometry slot {slot!r} (no faces or edges)" for slot in warned_empty]
-    extra_warnings += _unknown_morphs(parsed.morphs, {k: v for k, v in values.items() if isinstance(v, Geometry)})
-    extra_defaults: list[str] = []
+    extra_warnings = [
+        *(f"skipped empty geometry slot {slot!r} (no faces or edges)" for slot in warned_empty),
+        *_unknown_morphs(parsed.morphs, {k: v for k, v in values.items() if isinstance(v, Geometry)}),
+    ]
     lines_only = [slot for slot in cages if slot not in geometries]
-    native_look = _without_absent(parsed.look_dict, "hide", meshes, [*skipped_empty, *lines_only])
-    native_look = _without_absent(native_look, "only", meshes, lines_only)
+    native_look = _without_absent(
+        _without_absent(parsed.look_dict, "hide", meshes, [*skipped_empty, *lines_only]), "only", meshes, lines_only
+    )
     scale = None
-    if parsed.attribute is not None or parsed.group_by is not None:
-        visible = _visible_slots(list(meshes), native_look)
-        if visible:
-            _require_attribute_off_cages(parsed.attribute, cages, [geometries[slot] for slot in visible])
-            color_warnings, color_defaults, scale = _apply_diagnostic_colors(parsed, geometries, meshes, visible)
-            extra_warnings.extend(color_warnings)
-            extra_defaults.extend(color_defaults)
+    if (parsed.attribute is not None or parsed.group_by is not None) and (
+        visible := _visible_slots(list(meshes), native_look)
+    ):
+        _require_attribute_off_cages(parsed.attribute, cages, [geometries[slot] for slot in visible])
+        color_warnings, color_defaults, scale = _apply_diagnostic_colors(parsed, geometries, meshes, visible)
+        extra_warnings.extend(color_warnings)
+        extra_defaults.extend(color_defaults)
 
-    try:
-        drawn = native.render(
-            {"meshes": meshes, "materials": materials, "images": images},
-            camera_data,
-            look=native_look or None,
-            size=size,
-        )
-    except ValueError as err:
-        if warned_empty and "no geometry to frame" in str(err):
-            detail = ", ".join(warned_empty)
-            message = f"{err}; skipped empty geometry slot(s): {detail} (no faces or edges)"
-            raise ValueError(message) from err
-        raise
-
-    if cages or named_slots or parsed.grid or scale:
+    drawn = _draw_native(
+        {"meshes": meshes, "materials": materials, "images": images},
+        camera_data,
+        native_look,
+        render_size,
+        warned_empty,
+    )
+    if cages or named_slots or parsed.grid or scale or backdrop is not None:
         extra_defaults += overlay.mark(
             drawn,
             geometries,
@@ -908,11 +1095,14 @@ def render(
                 scale=scale,
                 drawn=_DRAWN_WITHOUT[parsed.look_dict.get("cull")],
                 names={slot: given[slot] for slot in named_slots},
+                backdrop=backdrop,
             ),
         )
-    picture = _build_picture(drawn, geometries, parsed, extra_warnings, extra_defaults)
+    picture = _build_picture(drawn, geometries, parsed, backdrop, (extra_warnings, extra_defaults))
     if events.has_listeners():
-        events.emit("view.rendered", {"camera": drawn["camera"], "size": size, "png": picture.png, "values": values})
+        events.emit(
+            "view.rendered", {"camera": drawn["camera"], "size": render_size, "png": picture.png, "values": values}
+        )
     return picture
 
 
