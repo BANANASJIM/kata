@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import uuid
+import zipfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -35,7 +36,10 @@ def _file_sig(path: Path) -> _FileSig | None:
 
 @functools.lru_cache(maxsize=4096)
 def _recorded_sha256(described: Path, _sig: _FileSig) -> str:
-    return str(json.loads(described.read_text())["sha256"])
+    try:
+        return str(json.loads(described.read_text())["sha256"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
 
 
 def _disk_sig(folders: tuple[Path, ...], form: str) -> _DiskSig | None:
@@ -265,18 +269,53 @@ class Library:
             raise Refused(message)
         return version, folders
 
-    def _load_asset(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
-        found = [json.loads((folder / "asset.json").read_text()) for folder in folders]
+    def _read_meta(self, id: str, version: int, folders: tuple[Path, ...]) -> tuple[Path, dict[str, Any]]:
+        try:
+            found = [json.loads((folder / "asset.json").read_text()) for folder in folders]
+        except (OSError, ValueError) as err:
+            message = f"asset {id} version {version} metadata at {folders[0]} is unreadable: {err}"
+            raise Refused(message) from err
+        if any(not isinstance(item, dict) or "sha256" not in item or "form" not in item for item in found):
+            message = f"asset {id} version {version} metadata at {folders[0]} is invalid"
+            raise Refused(message)
         if len({described["sha256"] for described in found}) > 1:
             message = f"asset {id} version {version} has different content in {list(folders)}"
             raise Refused(message)
-        folder, described = folders[0], found[0]
+        return folders[0], found[0]
+
+    def meta(self, id: str, version: int | None = None) -> Asset:
+        """Metadata for one version of an asset without reading its content file."""
+        resolved, folders = self._resolve_folders(id, version)
+        key = (id, resolved)
+        cached = self._cache.get(key)
+        if cached is not None:
+            sig, cached_asset = cached
+            if _disk_sig(folders, cached_asset.form) == sig:
+                return replace(cached_asset, extra=copy.deepcopy(dict(cached_asset.extra)), content=None)
+            self._cache.pop(key, None)
+        folder, described = self._read_meta(id, resolved, folders)
         form = described["form"]
-        if form == "value":
-            content: Any = value.load(folder / FILES[form])[0][""]
-        else:
-            text = (folder / FILES[form]).read_text()
-            content = text if form == "code" else json.loads(text)
+        if form not in FILES or not (folder / FILES[form]).is_file():
+            message = f"asset {id} version {resolved} at {folder} is missing its content file"
+            raise Refused(message)
+        described["uses"] = tuple(tuple(use) for use in described["uses"])
+        return Asset(**described, content=None)
+
+    def _load_asset(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
+        folder, described = self._read_meta(id, version, folders)
+        form = described["form"]
+        if form not in FILES:
+            message = f"asset {id} version {version} at {folder} has unknown form {form!r}"
+            raise Refused(message)
+        try:
+            if form == "value":
+                content: Any = value.load(folder / FILES[form])[0][""]
+            else:
+                text = (folder / FILES[form]).read_text()
+                content = text if form == "code" else json.loads(text)
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as err:
+            message = f"asset {id} version {version} at {folder} is corrupt or unreadable: {err}"
+            raise Refused(message) from err
         if _digest(form, content) != described["sha256"]:
             message = f"asset {id} version {version} at {folder} no longer matches its recorded sha256"
             raise Refused(message)

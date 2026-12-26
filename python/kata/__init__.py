@@ -108,14 +108,74 @@ def _check_version(version: int | None) -> None:
         raise Refused(message)
 
 
-def _spec_asset(asset: Asset, version: int | None) -> dict[str, Any]:
+def _record_frozen(step_id: str, step_data: Mapping[str, Any], frozen: list[str], notes: dict[str, Any]) -> None:
+    if not step_data.get("freeze"):
+        return
+    if step_id not in frozen:
+        frozen.append(step_id)
+    if step_data.get("note") is not None:
+        notes[step_id] = step_data["note"]
+
+
+def _apply_use_frozen_change(
+    entry_id: str,
+    change: Mapping[str, Any],
+    frozen: list[str],
+    notes: dict[str, Any],
+) -> None:
+    if "freeze" in change:
+        step_id = f"{entry_id}/{change['freeze']}"
+        if change.get("kept") is None:
+            if step_id in frozen:
+                frozen.remove(step_id)
+            notes.pop(step_id, None)
+            return
+        if step_id not in frozen:
+            frozen.append(step_id)
+        if change.get("note") is not None:
+            notes[step_id] = change["note"]
+        return
+    if "replace" in change and isinstance(change.get("step"), _Mapping):
+        _record_frozen(f"{entry_id}/{change['replace']}", change["step"], frozen, notes)
+    elif "add" in change and isinstance(change.get("add"), _Mapping):
+        _record_frozen(f"{entry_id}/{change['add'].get('id', '')}", change["add"], frozen, notes)
+
+
+def _recipe_frozen(content: Mapping[str, Any], library: Library | None) -> tuple[list[str], dict[str, Any]]:
+    """Frozen step IDs and their non-None notes for a shared recipe asset."""
+    if library is not None:
+        steps = evaluate.inside(content, library)
+        frozen = [step.id for step in steps if step.freeze]
+        notes = {step.id: step.note for step in steps if step.freeze and step.note is not None}
+        return frozen, notes
+    frozen = []
+    notes = {}
+    for item in content.get("entries", ()):
+        entry_id = str(item.get("id", ""))
+        if "recipe" in item:
+            for change in item.get("changes", ()):
+                _apply_use_frozen_change(entry_id, change, frozen, notes)
+        else:
+            _record_frozen(entry_id, item, frozen, notes)
+    return frozen, notes
+
+
+def _spec_asset(asset: Asset, version: int | None, library: Library | None = None) -> dict[str, Any]:
     if version is not None and version != asset.version:
         message = f"asset {asset.id!r} is version {asset.version}, not {version}"
         raise Refused(message)
     if asset.form == "recipe":
-        return {"id": asset.id, "version": asset.version} | {
-            key: asset.content.get(key, {}) for key in ("parameters", "outer")
+        frozen, notes = _recipe_frozen(asset.content, library)
+        out: dict[str, Any] = {
+            "id": asset.id,
+            "version": asset.version,
+            "parameters": asset.content.get("parameters", {}),
+            "outer": asset.content.get("outer", {}),
+            "frozen": frozen,
         }
+        if notes:
+            out["frozen_notes"] = notes
+        return out
     if asset.kind == "algorithm" and asset.form == "code":
         return algorithm.from_asset(asset).spec
     message = (
@@ -454,7 +514,7 @@ def _spec_library_id(id: str, version: int | None, library: Library | None) -> d
     if chosen not in lib_versions:
         message = f"asset {id!r} has no version {chosen}; available versions: {lib_versions}"
         raise Refused(message)
-    return _spec_asset(library.get(id, chosen), None)
+    return _spec_asset(library.get(id, chosen), None, library)
 
 
 def _spec_standard() -> dict[str, Any]:
@@ -544,7 +604,7 @@ def spec(  # noqa: PLR0913
             raise Refused(message)
         return id.spec
     if isinstance(id, Asset):
-        return _spec_asset(id, version)
+        return _spec_asset(id, version, library)
     if id is None:
         if version is not None:
             message = "pass an algorithm id when naming a version"
@@ -583,7 +643,7 @@ def _save_summary_receipt(character: Character, *, first_save: bool = False, not
     known_warnings: list[str] = []
     for step_id, fp in evaluation.reachable:
         frozen = evaluation.steps[evaluation.index[step_id]].freeze
-        step_warns = character.store.kept[frozen].warnings if frozen else character.store.warnings.get(fp)
+        step_warns = evaluation.warned(step_id, fp) if frozen else character.store.warnings.get(fp)
         if step_warns:
             known_warnings.extend(f"{step_id}: {line}" for line in step_warns)
     for step_id, why in evaluation.pending.items():
@@ -611,7 +671,7 @@ def _preload_previous_finals(prev_eval: evaluate.Evaluation) -> bool:
         if root in prev_eval._entries:  # noqa: SLF001
             continue
         mark = prev_eval._marks["step", read.step, read.horizon]  # noqa: SLF001
-        entry = prev_eval._results(read.step).get(mark.fingerprint)  # noqa: SLF001
+        entry = prev_eval._lookup_entry(read.step, mark.fingerprint)  # noqa: SLF001
         if entry is None:
             return False
         prev_eval._entries[root] = entry  # noqa: SLF001
@@ -628,7 +688,9 @@ def _diff_previous_save(character: Character, folder: Path, store_root: Path) ->
         prev_recipe, prev_store = native.read(folder, store_dir=store_root)
         prev_store.cache = native.read_only_cache(prev_store.cache, character.store.cache)
         prev = Character(character.library, prev_recipe, prev_store)
-        prev_store.kept = native.read_kept(store_root, {step.freeze for step in prev.steps if step.freeze})
+        prev_steps, _, prev_shared_kept = prev._expanded  # noqa: SLF001
+        prev_local_freezes = {step.freeze for step in prev_steps if step.freeze and step.freeze not in prev_shared_kept}
+        prev_store.kept = native.read_kept(store_root, prev_local_freezes)
         prev_eval = prev._evaluation  # noqa: SLF001
         evaluation = character._evaluation  # noqa: SLF001
         if any(evaluation.pending.get(step_id) != why for step_id, why in prev_eval.pending.items()):
@@ -696,7 +758,12 @@ def save(
     store_path = folder_path if store is None else Path(store)
     evaluation = character._evaluation  # noqa: SLF001
     save_receipt = _diff_previous_save(character, folder_path, store_path)
-    scoped_kept = {step.freeze: character.store.kept[step.freeze] for step in character.steps if step.freeze}
+    shared_kept = evaluation.shared_kept
+    scoped_kept = {
+        step.freeze: character.store.kept[step.freeze]
+        for step in character.steps
+        if step.freeze and step.freeze not in shared_kept
+    }
     if cache == "all":
         scoped_cache = character.store.cache
     elif cache == "none":
@@ -730,7 +797,9 @@ def open(
     if cache_dir is not None:
         loaded_store.cache = native.layer_cache(loaded_store.cache, native.DiskCache(cache_dir))
     character = Character(library, recipe, loaded_store)
-    loaded_store.kept = native.read_kept(root, {step.freeze for step in character.steps if step.freeze})
+    steps, _, shared_kept = character._expanded  # noqa: SLF001
+    local_freezes = {step.freeze for step in steps if step.freeze and step.freeze not in shared_kept}
+    loaded_store.kept = native.read_kept(root, local_freezes)
     pending = character._evaluation.pending  # noqa: SLF001
     _tell(
         "the character has pending steps",

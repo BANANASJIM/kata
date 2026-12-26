@@ -372,14 +372,14 @@ def test_evaluate_preserves_cached_properties_on_apply(tmp_path: Path, monkeypat
     base = toy.bone_and_muscle(tmp_path)
     _ = base.values
     calls = 0
-    real_expand = core_evaluate.expand_with_arrays
+    real_expand = core_evaluate.expand_with_store
 
     def counting_expand(*args: object, **kwargs: object) -> object:
         nonlocal calls
         calls += 1
         return real_expand(*args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(core_evaluate, "expand_with_arrays", counting_expand)
+    monkeypatch.setattr(core_evaluate, "expand_with_store", counting_expand)
     updated = base.apply(toy.shift, "M", id="extra", delta=2.0)
     assert calls == 1
     _ = updated.steps
