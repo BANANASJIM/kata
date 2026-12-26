@@ -11,6 +11,7 @@ from typing import Any
 _DATA: dict[str, Any] = json.loads(resources.files(__package__).joinpath("attributes.json").read_text(encoding="utf-8"))
 
 ATTRIBUTES_VERSION: int = _DATA["version"]
+SLOT_NAMESPACES: tuple[str, ...] = tuple(_DATA["slot_namespaces"])
 # Mirrors `version` in `assets/protocol.json`; kept in sync by `tests/architecture/test_schema_sync.py`.
 PROTOCOL_VERSION: int = 1
 GEOMETRY: dict[str, dict[str, dict[str, Any]]] = _DATA["geometry"]

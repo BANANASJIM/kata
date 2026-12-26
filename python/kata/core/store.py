@@ -16,6 +16,7 @@ from kata.core import value
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from collections.abc import Set as AbstractSet
     from pathlib import Path
 
     from numpy.typing import NDArray
@@ -41,7 +42,7 @@ _INT64_MIN = -(1 << 63)
 _INT64_MAX = (1 << 63) - 1
 _UINT64_MAX = (1 << 64) - 1
 _FLOAT64_EXACT_INT_MAX = 1 << 53
-KEPT_FORMAT = "kata.kept.v1"
+KEPT_FORMAT = "kata.kept.v2"
 
 
 def _scan_numeric(items: Iterable[Any]) -> tuple[bool, int | None, int | None] | None:
@@ -182,24 +183,14 @@ def entry_bytes(entry: Entry) -> int:
 
 def pack_kept(entry: Entry) -> value.Data:
     """Pack a frozen step's `Entry(outputs, report)` into a standard `Data` value."""
-    outputs_meta: dict[str, Any] = {}
-    packed_arrays: dict[str, NDArray[Any]] = {}
-    for out_name in sorted(entry.outputs):
-        if "|" in out_name:
-            message = f"kept output name {out_name!r} cannot contain '|'"
-            raise ValueError(message)
-        meta, arrays = value.pack(entry.outputs[out_name])
-        outputs_meta[out_name] = meta
-        for arr_name, arr in sorted(arrays.items()):
-            packed_arrays[f"{out_name}|{arr_name}"] = arr
+    outputs_meta, packed_arrays = value.pack_named(entry.outputs)
     report = json.loads(json.dumps(entry.report, allow_nan=False))
     payload = {"format": KEPT_FORMAT, "outputs": outputs_meta, "report": report}
     return value.Data(payload, packed_arrays)
 
 
-def unpack_kept(data: value.Data) -> Entry:
-    """Unpack a `Data` value produced by `pack_kept` back into an `Entry`."""
-    plain = data.to_plain()
+def kept_outputs(plain: Any) -> dict[str, Any]:
+    """Validate a companion's output descriptions even when only its header is needed."""
     if not isinstance(plain, dict) or plain.get("format") != KEPT_FORMAT:
         found = plain.get("format") if isinstance(plain, dict) else type(plain).__name__
         message = f"expected {KEPT_FORMAT!r} payload, got {found!r}"
@@ -208,20 +199,17 @@ def unpack_kept(data: value.Data) -> Entry:
     if not isinstance(outputs_meta, dict):
         message = "kept payload is missing 'outputs' mapping"
         raise TypeError(message)
-    per_output: dict[str, dict[str, NDArray[Any]]] = {name: {} for name in outputs_meta}
-    for key, arr in data.arrays.items():
-        out_name, sep, arr_name = key.partition("|")
-        if not sep or out_name not in per_output:
-            message = f"unexpected kept array key {key!r}"
-            raise ValueError(message)
-        per_output[out_name][arr_name] = arr
-    outputs: dict[str, Value] = {}
     for out_name, meta in outputs_meta.items():
-        if not isinstance(meta, dict) or "kind" not in meta or meta["kind"] not in value.KINDS:
+        if not isinstance(meta, dict) or not isinstance(meta.get("kind"), str) or meta["kind"] not in value.KINDS:
             message = f"kept output {out_name!r} has invalid value metadata"
             raise ValueError(message)
-        outputs[out_name] = value.unpack(meta, per_output[out_name])
-    return Entry(outputs, plain.get("report"))
+    return outputs_meta
+
+
+def unpack_kept(data: value.Data) -> Entry:
+    """Unpack a `Data` value produced by `pack_kept` back into an `Entry`."""
+    plain = data.to_plain()
+    return Entry(value.unpack_named(kept_outputs(plain), data.arrays), plain.get("report"))
 
 
 class LruCache(MutableMapping[str, Entry]):
@@ -322,8 +310,14 @@ class Store:
     arrays: dict[str, NDArray[Any]] = field(default_factory=dict)
     kept: dict[str, Entry] = field(default_factory=dict)
     cache: MutableMapping[str, Entry] = field(default_factory=LruCache)
-    warnings: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    computed: set[str] = field(default_factory=set)
+    warnings: dict[tuple[str, frozenset[str]], tuple[str, ...]] = field(default_factory=dict)
+    computed: dict[str, frozenset[str]] = field(default_factory=dict)
+
+    def remember(self, fingerprint: str, entry: Entry) -> frozenset[str]:
+        """A warning outlives eviction, so keep its output names with it."""
+        names = frozenset(entry.outputs)
+        self.warnings[fingerprint, names] = entry.warnings
+        return names
 
     def put(self, fingerprint: str, entry: Entry, *, elapsed_s: float | None = None) -> Entry:
         record = getattr(self.cache, "record", None)
@@ -331,15 +325,25 @@ class Store:
             record(fingerprint, entry, elapsed_s)
         else:
             self.cache[fingerprint] = entry
-        self.warnings[fingerprint] = entry.warnings
-        self.computed.add(fingerprint)
+        self.computed[fingerprint] = self.remember(fingerprint, entry)
         return entry
 
-    def warned(self, fingerprint: str) -> tuple[str, ...] | None:
-        """What the computed result under a fingerprint warned of; None when that is not known here."""
-        if fingerprint not in self.warnings and (entry := self.cache.get(fingerprint)) is not None:
-            self.warnings[fingerprint] = entry.warnings
-        return self.warnings.get(fingerprint)
+    def cached(self, fingerprint: str, outputs: AbstractSet[str]) -> Entry | None:
+        """Only a matching result can supply outputs or warnings."""
+        entry = self.cache.get(fingerprint)
+        if entry is None or entry.outputs.keys() != outputs:
+            return None
+        return entry
+
+    def has_cached(self, fingerprint: str, outputs: AbstractSet[str]) -> bool:
+        """Check output names for planning without materializing disk-backed values."""
+        source = getattr(self.cache, "source_blob", None)
+        if callable(source) and (blob := source(fingerprint)) is not None:
+            try:
+                return value.metadata(blob[1]).keys() == outputs
+            except FileNotFoundError:
+                return False
+        return self.cached(fingerprint, outputs) is not None
 
     def _put_array(self, array: NDArray[Any], *, copy_if_writeable: bool = True) -> str:
         contiguous = np.ascontiguousarray(array)

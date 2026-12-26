@@ -479,7 +479,7 @@ def test_gc_default_grace_window_and_stale_stamps(tmp_path: Path) -> None:
     assert stale_stamp_dir.is_dir()
 
     # Default include_arrays=False, include_kept=False with min_age_seconds=0.0 prunes ONLY cache & unref blobs.
-    cache_only = kata.gc(shared_store, roots=[dir_b], min_age_seconds=0.0)
+    cache_only = kata.gc(shared_store, roots=[dir_b], library=base.library, min_age_seconds=0.0)
     assert cache_only["removed_stamps"] == 1
     assert not stale_stamp_dir.exists()
     assert cache_only["removed_cache_refs"] > 0
@@ -523,6 +523,7 @@ def test_gc_mtime_refresh_protection_and_explicit_arrays_kept_cleanup(tmp_path: 
     full_gc = kata.gc(
         shared_store,
         roots=[dir_b],
+        library=base.library,
         min_age_seconds=0.0,
         include_arrays=True,
         include_kept=True,

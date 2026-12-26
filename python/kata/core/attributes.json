@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "slot_namespaces": ["material/", "image/"],
   "geometry": {
     "point": {
       "id": {"type": "uint64", "transfer": "derive"},

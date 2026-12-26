@@ -10,7 +10,6 @@ import json
 import os
 import shutil
 import uuid
-import zipfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -36,16 +35,17 @@ def _file_sig(path: Path) -> _FileSig | None:
 
 
 @functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
-def _file_sha256(path: Path, _sig: _FileSig) -> str:
-    return value.file_digest(path)
+def _inspect_value(path: Path, _sig: _FileSig) -> tuple[str, dict[str, Any]]:
+    return value.file_digest(path), value.metadata(path)[""]
 
 
 @functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
-def _recorded_sha256(described: Path, _sig: _FileSig) -> str:
+def _recorded(described: Path, _sig: _FileSig) -> tuple[str, str]:
     try:
-        return str(json.loads(described.read_text())["sha256"])
+        meta = json.loads(described.read_text())
+        return str(meta["sha256"]), str(meta["form"])
     except (OSError, ValueError, KeyError, TypeError):
-        return ""
+        return "", ""
 
 
 def _disk_sig(folders: tuple[Path, ...], form: str) -> _DiskSig | None:
@@ -100,11 +100,31 @@ class Asset:
     uses: tuple[tuple[str, int], ...] = ()
     extra: Mapping[str, Any] = field(default_factory=dict)
     content: Any = field(default=None, compare=False, repr=False)
+    archive_sha256: str | None = field(default=None, compare=False, repr=False)
 
     @property
     def ref(self) -> dict[str, Any]:
         """How a step parameter names this asset."""
         return {MARK: self.id, "version": self.version, "sha256": self.sha256}
+
+
+def _checked_archive(info: Asset, folder: Path) -> tuple[str, dict[str, Any]]:
+    """The value digest identifies the input. The archive digest also covers unread arrays."""
+    path = folder / FILES[info.form]
+    label = f"asset {info.id} version {info.version} at {folder}"
+    sig = _file_sig(path)
+    if sig is None:
+        message = f"{label} is missing its content file"
+        raise Refused(message)
+    try:
+        digest, meta = _inspect_value(path, sig)
+    except value.ARCHIVE_ERRORS as err:
+        message = f"{label} is corrupt or unreadable: {err}"
+        raise Refused(message) from err
+    if digest != info.archive_sha256:
+        message = f"{label} is corrupt or unreadable (archive sha256 mismatch). Rebuild this asset"
+        raise Refused(message)
+    return digest, meta
 
 
 def _form(content: Any) -> str:
@@ -113,10 +133,32 @@ def _form(content: Any) -> str:
     return "recipe" if isinstance(content, dict) else "value"
 
 
-def _digest(form: str, content: Any) -> str:
+def _check_code_metadata(extra: Mapping[str, Any], kind: str, label: str) -> None:
+    if (kind == "algorithm" or "entry" in extra) and not isinstance(extra.get("entry"), str):
+        message = f"{label} requires a string extra.entry"
+        raise Refused(message)
+    live = extra.get("live", [])
+    if not isinstance(live, list) or not all(isinstance(name, str) for name in live):
+        message = f"{label} requires a list of strings for extra.live"
+        raise Refused(message)
+    slots = extra.get("slot_parameters", {})
+    if not isinstance(slots, dict) or not all(key is None or isinstance(key, str) for key in slots.values()):
+        message = f"{label} requires a mapping to strings or null for extra.slot_parameters"
+        raise Refused(message)
+
+
+def _digest(form: str, content: Any, *, extra: Mapping[str, Any] | None = None) -> str:
     if form == "value":
         return value.digest(content)
-    text = content if form == "code" else json.dumps(content, sort_keys=True, allow_nan=False)
+    if form == "code":
+        extra = extra or {}
+        content = {
+            "content": content,
+            "entry": extra.get("entry"),
+            "live": sorted(extra.get("live", ())),
+            "slot_parameters": extra.get("slot_parameters", {}),
+        }
+    text = json.dumps(content, sort_keys=True, allow_nan=False)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -219,13 +261,15 @@ class Library:
         """
         form = _form(content)
         normalized_extra: dict[str, Any] = json.loads(json.dumps(dict(extra or {}), allow_nan=False))
+        if form == "code":
+            _check_code_metadata(normalized_extra, kind, f"asset {id}")
         normalized_uses = tuple((str(ref_id), int(ref_ver)) for ref_id, ref_ver in uses)
         template = Asset(
             id,
             0,
             kind,
             form,
-            _digest(form, content),
+            _digest(form, content, extra=normalized_extra),
             source,
             author,
             license,
@@ -243,6 +287,8 @@ class Library:
         tmp_dir.mkdir()
         try:
             recipe_text = _stage_content(tmp_dir, form, content)
+            if form == "value":
+                template = replace(template, archive_sha256=value.file_digest(tmp_dir / FILES[form]))
             asset, folder = self._publish_dir(tmp_dir, id_dir, template)
         except BaseException:
             shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -298,39 +344,37 @@ class Library:
         if not isinstance(info.form, str) or info.form not in FILES:
             message = f"asset {id} version {version} at {folders[0]} has unknown form {info.form!r}"
             raise Refused(message)
+        if info.form == "code":
+            _check_code_metadata(info.extra, info.kind, f"asset {id} version {version}")
         if len(digests) > 1:
             message = f"asset {id} version {version} has different content in {list(folders)}"
             raise Refused(message)
         return info
 
-    def inspect_files(self, id: str, version: int) -> tuple[Asset, str]:
-        """Metadata and the digest of the stored bytes, without deserializing the content."""
+    def inspect_value(self, id: str, version: int) -> tuple[Asset, str, dict[str, Any]]:
+        """Asset and archive metadata with the digest of the stored bytes, without loading arrays."""
         resolved, folders = self._resolve_folders(id, version)
         info = self._read_meta(id, resolved, folders)
-        path = folders[0] / FILES[info.form]
-        sig = _file_sig(path)
-        if sig is None:
-            message = f"asset {id} version {resolved} at {folders[0]} is missing its content file"
+        if info.form != "value":
+            message = f"asset {id} version {resolved} is not a value"
             raise Refused(message)
-        try:
-            return info, _file_sha256(path, sig)
-        except OSError as err:
-            message = f"asset {id} version {resolved} at {folders[0]} is unreadable: {err}"
-            raise Refused(message) from err
+        digest, meta = _checked_archive(info, folders[0])
+        return info, digest, copy.deepcopy(meta)
 
     def _load_asset(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
         info = self._read_meta(id, version, folders)
         folder, form = folders[0], info.form
         try:
             if form == "value":
+                _checked_archive(info, folder)
                 content: Any = value.load(folder / FILES[form])[0][""]
             else:
                 text = (folder / FILES[form]).read_text()
                 content = text if form == "code" else json.loads(text)
-        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as err:
+        except value.ARCHIVE_ERRORS as err:
             message = f"asset {id} version {version} at {folder} is corrupt or unreadable: {err}"
             raise Refused(message) from err
-        if _digest(form, content) != info.sha256:
+        if _digest(form, content, extra=info.extra) != info.sha256:
             message = f"asset {id} version {version} at {folder} no longer matches its recorded sha256"
             raise Refused(message)
         return replace(info, content=content)
@@ -368,9 +412,11 @@ class Library:
         other: dict[str, None] = {}
         for ref in refs(parameter):
             files = [root / ref[MARK] / str(ref["version"]) / "asset.json" for root in self.roots]
-            recorded = {_recorded_sha256(file, sig) for file in files if (sig := _file_sig(file))}
-            if recorded != {ref["sha256"]}:
+            recorded = [_recorded(file, sig) for file in files if (sig := _file_sig(file))]
+            if {sha for sha, _ in recorded} != {ref["sha256"]}:
                 (other if recorded else absent)[f"asset {ref[MARK]} version {ref['version']}"] = None
+            elif recorded[0][1] == "value":
+                self.inspect_value(ref[MARK], ref["version"])
         told = []
         if absent:
             told.append(f"the Library lacks {', '.join(absent)}; add a folder that holds it to the Library")

@@ -37,7 +37,7 @@ def test_material_from_mtlx_and_material_set_override_and_validation(tmp_path: P
         {"open_pbr": {"base_color": [0.2, 0.3, 0.6], "specular_roughness": 0.65}},
     )
     preset = lib.add("preset/cloth", xml, kind="material_preset", source="test", author="test", license="MIT")
-    assert kata.algorithm.find("preset/cloth", 1, lib) is None
+    assert kata.algorithm.find("preset/cloth", 1, lib, origin="library") is None
     with pytest.raises(kata.Refused, match="material_preset"):
         kata.spec(preset)
     with pytest.raises(kata.Refused, match="material_preset"):

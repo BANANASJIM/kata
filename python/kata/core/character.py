@@ -667,6 +667,7 @@ class Character:
             found.version,
             found.sha256,
             mapped,
+            origin=found.origin,
             note=note,
             source=source,
             **self._reads(found, mapped, arguments, written=written),
@@ -977,7 +978,7 @@ class Character:
         """The parameters of a step or a use with some of them given anew."""
         entry = self.recipe.get(id)
         if isinstance(entry, Step):
-            found = algorithm.find(entry.algorithm, entry.version, self.library, entry.sha256)
+            found = evaluate.resolve_step(entry, self.library)
             slot_inputs = entry.previous.keys() | entry.at.keys() | entry.live.keys() | entry.sequences.keys()
             for name, given in parameters.items():
                 if name in slot_inputs or (
@@ -1114,7 +1115,7 @@ class Character:
             _ = self.values
             for (id, fp), node in evaluation.reachable.items():
                 if evaluation.warned(id, fp) is None:
-                    self.store.warnings[fp] = evaluation.result(node).warnings
+                    self.store.remember(fp, evaluation.result(node))
         told = (line for lines in evaluation.warnings().values() for line in lines or ())
         return (
             *told,
@@ -1149,10 +1150,7 @@ class Character:
                 ref
                 for step in self.steps
                 if slot in step.writes.values()
-                for ref in (
-                    *asset.refs(step.parameters),
-                    *(target for entries in step.sequences.values() for kind, target in entries if kind == "asset"),
-                )
+                for ref in asset.refs((step.parameters, step.sequences))
             ]
             for slot, held in self.values.items()
             if isinstance(held, value.Geometry)

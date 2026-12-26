@@ -177,7 +177,8 @@ def test_schema_protocol_and_heuristics_are_separate_files(tmp_path: Path) -> No
     assert "standard.json" not in names
 
     attributes, protocol, heuristics = _load(ATTRIBUTES_JSON), _load(PROTOCOL_JSON), _load(HEURISTICS_JSON)
-    assert attributes.keys() == {"version", "geometry", "skeleton"}
+    assert attributes.keys() == {"version", "geometry", "skeleton", "slot_namespaces"}
+    assert set(standard.SLOT_NAMESPACES) == {material_schema.MATERIAL_PREFIX, material_schema.IMAGE_PREFIX}
     assert heuristics.keys() == {"inference", "anatomy"}
     assert not {"inference", "anatomy"} & protocol.keys()
 

@@ -6,7 +6,7 @@ import hashlib
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core.error import Refused
 
@@ -29,6 +29,7 @@ class Step:
     version: int = 1
     sha256: str = ""
     writes: dict[str, str] = field(default_factory=dict)
+    origin: Literal["builtin", "library"] = "builtin"
     parameters: dict[str, Any] = field(default_factory=dict)
     previous: dict[str, str] = field(default_factory=dict)
     at: dict[str, tuple[str, str | None]] = field(default_factory=dict)
@@ -72,7 +73,16 @@ class Step:
 
     def fingerprint(self, code: str, reads: Mapping[str, str], index: Mapping[str, int]) -> tuple[str, str]:
         """The cache key and the exact text it describes, shared by evaluation and cache collection."""
-        described: list[Any] = [self.algorithm, self.version, code, self.parameters, self.edits(index), reads]
+        described: list[Any] = [
+            self.origin,
+            self.algorithm,
+            self.version,
+            code,
+            sorted(self.writes),
+            self.parameters,
+            self.edits(index),
+            reads,
+        ]
         if self.sequences:
             described.append(
                 {
@@ -159,12 +169,17 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
             changes=tuple(deepcopy(dict(change)) for change in data.get("changes", ())),
             source=_source_from_json(data.get("source")),
         )
+    origin = data.get("origin", "builtin")
+    if origin not in ("builtin", "library"):
+        message = f"step {data['id']!r} has invalid origin {origin!r}, expected 'builtin' or 'library'"
+        raise Refused(message)
     version = data.get("version", 1)
     key = f"{data['algorithm']}@{version}"
     sha256 = data["sha256"] if "sha256" in data else (algorithms or {}).get(key, "")
     return Step(
         id=data["id"],
         algorithm=data["algorithm"],
+        origin=origin,
         version=version,
         sha256=sha256,
         writes=dict(data.get("writes", {})),
@@ -254,6 +269,8 @@ def _use_to_json(item: Use, *, include_source: bool = True) -> dict[str, Any]:
 
 def _step_to_json(item: Step, algorithms: Mapping[str, str], *, include_source: bool = True) -> dict[str, Any]:
     out: dict[str, Any] = {"id": item.id, "algorithm": item.algorithm}
+    if item.origin != "builtin":
+        out["origin"] = item.origin
     if item.version != 1:
         out["version"] = item.version
     key = f"{item.algorithm}@{item.version}"
