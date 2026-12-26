@@ -7,6 +7,7 @@ from kata.core import material_schema
 from kata.io.export.common import _EPS, _MAX_SPAN_NL, _MM_PER_M, _TWO_STOPS, _is_number, _manifest_entry
 from kata.io.export.pbr import _color3
 from kata.io.export.textures import _ImageRegistry, _make_tex_ref
+from kata.kernels import native
 
 _MTOON_DRAW = ("depth_write", "render_queue")
 
@@ -63,7 +64,6 @@ def _map_mtoon_rim(
     mtoon: dict[str, Any],
     images: _ImageRegistry,
     subject: str,
-    manifest: list[dict[str, Any]],
 ) -> None:
     scalar_map = {
         "lighting_mix": "rimLightingMixFactor",
@@ -73,12 +73,8 @@ def _map_mtoon_rim(
     for key, val in rim.items():
         if key == "color":
             _set_color_or_texture(val, mtoon, ("parametricRimColorFactor", "rimMultiplyTexture"), images, subject)
-        elif key == "texture" and isinstance(val, Mapping) and "image" in val:
-            mtoon["rimMultiplyTexture"] = _make_tex_ref(val, images, "srgb", subject, manifest)
-        elif key in scalar_map:
-            mtoon[scalar_map[key]] = float(val)
         else:
-            _manifest_entry(manifest, "dropped", subject, f"kata_toon.rim.{key} unsupported in VRM 1.0 MToon")
+            mtoon[scalar_map[key]] = float(val)
     if "rimMultiplyTexture" in mtoon and "parametricRimColorFactor" not in mtoon:
         # VRM 1.0 defaults parametricRimColorFactor to [0, 0, 0], which would silence a textured rim.
         mtoon["parametricRimColorFactor"] = [1.0, 1.0, 1.0]
@@ -92,36 +88,10 @@ def _map_mtoon_rim(
         mtoon["parametricRimFresnelPowerFactor"] = material_schema.RIM_FRESNEL_POWER_DEFAULT
 
 
-def _outline_mode(mode: str, unit: str, subject: str, manifest: list[dict[str, Any]]) -> str | None:
-    if mode == "none":
-        return "none"
-    if mode in ("world", "worldCoordinates") or (mode == "hull" and unit == "world_mm"):
-        return "worldCoordinates"
-    if mode in ("screen", "screenCoordinates", "hull"):
-        return "screenCoordinates"
-    _manifest_entry(manifest, "dropped", subject, f"kata_toon.outline.mode={mode!r} unsupported in MToon")
-    return None
-
-
 def _set_outline_width_tex(val: Mapping[str, Any], mtoon: dict[str, Any], images: _ImageRegistry, subject: str) -> None:
     if val.get("component") not in (None, "g", "y"):
         _manifest_entry(images.manifest, "suspect", subject, "outline width texture reads green channel in MToon")
     mtoon["outlineWidthMultiplyTexture"] = _make_tex_ref(val, images, "linear", subject, images.manifest)
-
-
-def _map_outline_width(
-    val: Any,
-    width_scale: float,
-    mtoon: dict[str, Any],
-    images: _ImageRegistry,
-    subject: str,
-) -> None:
-    if isinstance(val, Mapping) and "image" in val:
-        _set_outline_width_tex(val, mtoon, images, subject)
-        if "factor" in val:
-            mtoon["outlineWidthFactor"] = float(val["factor"]) * width_scale
-    elif val is not None:
-        mtoon["outlineWidthFactor"] = float(val) * width_scale
 
 
 def _map_mtoon_outline(
@@ -131,34 +101,32 @@ def _map_mtoon_outline(
     subject: str,
     manifest: list[dict[str, Any]],
 ) -> None:
-    unit = str(outline.get("unit", "screen_ratio"))
-    width_scale = 1.0 / _MM_PER_M if unit == "world_mm" else 1.0
-    if "mode" in outline:
-        mapped_mode = _outline_mode(str(outline["mode"]), unit, subject, manifest)
-        if mapped_mode is not None:
-            mtoon["outlineWidthMode"] = mapped_mode
-    for key, val in outline.items():
-        if key in ("mode", "unit"):
-            continue
-        if key == "width":
-            _map_outline_width(val, width_scale, mtoon, images, subject)
-        elif key in ("width_texture", "texture") and isinstance(val, Mapping) and "image" in val:
-            _set_outline_width_tex(val, mtoon, images, subject)
-        elif key == "color":
-            if isinstance(val, Mapping) and "image" in val:
-                _manifest_entry(
-                    manifest,
-                    "dropped",
-                    subject,
-                    "kata_toon.outline.color texture unsupported in VRM 1.0 MToon; using scalar factor approximation",
-                )
-                mtoon["outlineColorFactor"] = _color3(val.get("factor"), [1.0, 1.0, 1.0])
-            else:
-                mtoon["outlineColorFactor"] = _color3(val, [0.0, 0.0, 0.0])
-        elif key == "lighting_mix":
-            mtoon["outlineLightingMixFactor"] = float(val)
-        else:
-            _manifest_entry(manifest, "dropped", subject, f"kata_toon.outline.{key} unsupported in VRM 1.0 MToon")
+    world = outline.get("unit", "screen_ratio") == "world_mm"
+    hull = outline.get("mode", "none") == "hull"
+    mtoon["outlineWidthMode"] = ("worldCoordinates" if world else "screenCoordinates") if hull else "none"
+    if hull or "width" in outline:
+        width = outline["width"] if "width" in outline else native.protocol()["outline_width"]
+        if "width_texture" in outline:
+            binding = outline["width_texture"]
+            width *= binding.get("factor", 1.0) * binding.get("scale", 1.0)
+        mtoon["outlineWidthFactor"] = width / _MM_PER_M if world else width
+    if "width_texture" in outline:
+        _set_outline_width_tex(outline["width_texture"], mtoon, images, subject)
+    if "color" in outline:
+        color = outline["color"]
+        if isinstance(color, Mapping):
+            _manifest_entry(
+                manifest,
+                "dropped",
+                subject,
+                "kata_toon.outline.color texture unsupported in VRM 1.0 MToon; using scalar factor approximation",
+            )
+            color = color.get("factor", [1.0, 1.0, 1.0])
+        mtoon["outlineColorFactor"] = list(color)
+    if "lighting_mix" in outline:
+        mtoon["outlineLightingMixFactor"] = outline["lighting_mix"]
+    if "recess" in outline:
+        _manifest_entry(manifest, "dropped", subject, "kata_toon.outline.recess unsupported in VRM 1.0 MToon")
 
 
 def _map_mtoon_uv_animation(
@@ -229,11 +197,13 @@ def _apply_kata_toon_field(
         "matcap": ("matcapFactor", "matcapTexture"),
     }
     scalar_keys = {"shading_toony": "shadingToonyFactor", "gi_equalization": "giEqualizationFactor"}
-    nested_handlers = {"rim": _map_mtoon_rim, "outline": _map_mtoon_outline, "uv_animation": _map_mtoon_uv_animation}
+    nested_handlers = {"outline": _map_mtoon_outline, "uv_animation": _map_mtoon_uv_animation}
     if key in color_tex_keys:
         _set_color_or_texture(val, mtoon, color_tex_keys[key], images, subject)
     elif key in scalar_keys:
         mtoon[scalar_keys[key]] = float(val)
+    elif key == "rim":
+        _map_mtoon_rim(val, mtoon, images, subject)
     elif key == "shading_shift":
         _map_mtoon_shading_shift(val, mtoon, images, subject, images.manifest)
     elif key in nested_handlers and isinstance(val, Mapping):

@@ -1,0 +1,33 @@
+{
+  "outline": {
+    "mode": "mode",
+    "unit": "unit",
+    "width": "nonnegative",
+    "width_texture": "width_texture",
+    "color": "color",
+    "lighting_mix": "ratio",
+    "recess": "number"
+  },
+  "rim": {
+    "color": "color",
+    "lighting_mix": "ratio",
+    "fresnel_power": "nonnegative",
+    "lift": "number"
+  },
+  "color_texture": {
+    "image": "image",
+    "texcoord": "texcoord",
+    "colorspace": "string",
+    "sampler": "object",
+    "factor": "rgb"
+  },
+  "width_texture": {
+    "image": "image",
+    "texcoord": "texcoord",
+    "colorspace": "string",
+    "sampler": "object",
+    "component": "component",
+    "scale": "nonnegative",
+    "factor": "nonnegative"
+  }
+}

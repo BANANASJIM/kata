@@ -124,6 +124,8 @@ pub struct EmissiveStrength {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Material {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extras: Option<MaterialExtras>,
     pub pbr_metallic_roughness: Option<Pbr>,
     pub normal_texture: Option<TextureRef>,
     pub occlusion_texture: Option<TextureRef>,
@@ -138,6 +140,13 @@ pub struct Material {
     pub emissive_strength: Option<EmissiveStrength>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtoon: Option<MToon>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MaterialExtras {
+    /// `OpenPBR` roughness and anisotropy where the glTF mapping clips a roughness axis.
+    pub kata_roughness: [f32; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

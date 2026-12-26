@@ -6,7 +6,9 @@ load them with a `load` step.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
+from numbers import Real
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -18,6 +20,7 @@ from kata.io._anisotropy import follows_tangent
 from kata.io._mtoon import mtoon_to_structured
 from kata.io.image import decode_image_bytes
 from kata.kernels import native, usd
+from kata.kernels.materialx.graph import roughness_axes
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -127,29 +130,63 @@ def _translate_emission(raw_mat: Mapping[str, Any], open_pbr: dict[str, Any], su
         open_pbr["emission_color"] = [float(c) / lum for c in factor]
 
 
+def _open_pbr_roughness(
+    roughness: float, strength: float, source: tuple[float, float] | None = None
+) -> tuple[float, float]:
+    # MaterialX stores sqrt(alpha_y) and sqrt((alpha_x - alpha_y) / (1 - alpha_y)).
+    # Before clipping, the axis product is roughness**4 and their ratio is 1 - anisotropy.
+    y = roughness**2
+    x = y + (1 - y) * strength**2
+    # An external editor may have changed the standard fields but left the clipping metadata intact.
+    if source is not None:
+        sx, sy = roughness_axes(*source)
+        if math.isclose(x, sx, rel_tol=_EPS) and math.isclose(y, sy, rel_tol=_EPS):
+            return source
+    return (x * y) ** 0.25, 1 - y / x if x else 0.0
+
+
+def _roughness_source(extras: object, subject: str, losses: list[str]) -> tuple[float, float] | None:
+    if not isinstance(extras, Mapping) or "kataRoughness" not in extras:
+        return None
+    match extras["kataRoughness"]:
+        case [r, a] if all(isinstance(v, Real) and not isinstance(v, bool) for v in (r, a)):
+            if 0 <= r <= 1 and 0 <= a <= 1:
+                return float(r), float(a)
+    losses.append(f"{subject}: dropped invalid extras.kataRoughness (expected two numbers in [0, 1])")
+    return None
+
+
 def _translate_anisotropy(
     raw_mat: Mapping[str, Any],
-    images: Mapping[str, tuple[NDArray[np.uint8], str]],
     open_pbr: dict[str, Any],
     subject: str,
     losses: list[str],
+    images: Mapping[str, tuple[NDArray[np.uint8], str]] | None = None,
 ) -> None:
     aniso = raw_mat.get("anisotropy")
     if not isinstance(aniso, Mapping):
+        aniso = {}
+    source = _roughness_source(raw_mat.get("extras"), subject, losses)
+    if not aniso and source is None:
         return
-    strength = float(aniso.get("anisotropyStrength") or 0.0)
+    strength = float(aniso.get("anisotropyStrength", 0.0))
+    rotation = float(aniso.get("anisotropyRotation", 0.0))
+    if rotation:
+        open_pbr["geometry_tangent"] = [math.cos(rotation), math.sin(rotation), 0.0]
     aniso_tex = aniso.get("anisotropyTexture")
+    roughness = open_pbr.get("specular_roughness", 1.0)
     if isinstance(aniso_tex, Mapping):
         open_pbr["specular_roughness_anisotropy"] = _channel_binding(
             _binding(aniso_tex, subject=subject, losses=losses), "b", strength
         )
-        if strength > _EPS and not follows_tangent(images[aniso_tex["image"]][0]):
+        if images is not None and strength > _EPS and not follows_tangent(images[aniso_tex["image"]][0]):
             losses.append(f"{subject}: KHR_materials_anisotropy.anisotropyTexture RG tangent direction")
-    elif strength > _EPS:
+    elif isinstance(roughness, Mapping):
         open_pbr["specular_roughness_anisotropy"] = strength
-    raw_rot = aniso.get("anisotropyRotation")
-    if strength > _EPS and raw_rot is not None and abs(float(raw_rot)) > _EPS:
-        losses.append(f"{subject}: KHR_materials_anisotropy.anisotropyRotation")
+    else:
+        open_pbr["specular_roughness"], open_pbr["specular_roughness_anisotropy"] = _open_pbr_roughness(
+            roughness, strength, source
+        )
 
 
 def _translate_draw(raw_mat: Mapping[str, Any], draw: dict[str, Any]) -> None:
@@ -175,7 +212,7 @@ def _translate_material(
     if raw_mat.get("occlusionTexture") is not None:
         losses.append(f"{subject}: occlusionTexture")
     _translate_emission(raw_mat, open_pbr, subject, losses)
-    _translate_anisotropy(raw_mat, images, open_pbr, subject, losses)
+    _translate_anisotropy(raw_mat, open_pbr, subject, losses, images)
     _translate_draw(raw_mat, draw)
 
     mtoon = raw_mat.get("mtoon")

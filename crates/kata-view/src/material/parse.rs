@@ -6,12 +6,12 @@ use serde_json::{Map, Value, json};
 
 use super::ramp::parse_ramp;
 use super::types::{
-    CompareOp, Component, CoreSurface, DrawState, MAGENTA, OutlineMode, OutlineState, Prepared, ShadowReceive,
-    StencilConfig, StencilKey, StencilOp, StencilPassConfig, StructuredMaterial, TextureBinding,
+    CompareOp, Component, CoreSurface, DrawState, MAGENTA, Prepared, ShadowReceive, StencilConfig, StencilKey,
+    StencilOp, StencilPassConfig, StructuredMaterial, TextureBinding,
 };
 use crate::light;
 use crate::program::hybrid_default;
-use crate::recipe::{MAX_SHADOW_LAYERS, OutlineUnit};
+use crate::recipe::MAX_SHADOW_LAYERS;
 use crate::scene::Scene;
 use crate::{Error, SceneInput};
 
@@ -520,23 +520,6 @@ fn parse_core_surface(
     surface
 }
 
-fn parse_outline(value: &Value) -> Option<OutlineState> {
-    let obj = value.as_object()?;
-    let mode = obj
-        .get("mode")
-        .and_then(read_json::<OutlineMode>)
-        .unwrap_or(OutlineMode::None);
-    let width = obj.get("width").and_then(read_json::<f32>);
-    let unit = obj.get("unit").and_then(read_json::<OutlineUnit>);
-    let recess = obj.get("recess").and_then(read_json::<f32>).unwrap_or(0.0);
-    Some(OutlineState {
-        mode,
-        width,
-        unit,
-        recess,
-    })
-}
-
 fn parse_reference_frame(name: &str, value: &Value) -> Result<String, Error> {
     let frame = value.as_str().filter(|frame| light::is_name(frame));
     frame.map(str::to_owned).ok_or_else(|| {
@@ -608,6 +591,7 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
                 ..Sections::default()
             }
         };
+        let outline = super::toon::parse(name, &sections.kata_toon)?;
         let mut textures = BTreeMap::new();
         let mut missing_textures = BTreeSet::new();
         collect_textures(
@@ -634,7 +618,6 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
             out.losses
                 .push(format!("{name}: open_pbr.geometry_opacity ignored in opaque mode"));
         }
-        let outline = sections.kata_toon.get("outline").and_then(parse_outline);
         let ramp = parse_ramp(&sections.kata_toon);
         let has_toon = !sections.kata_toon.is_empty();
         let reference_frame = sections

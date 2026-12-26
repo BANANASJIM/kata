@@ -1590,21 +1590,7 @@ def test_vrm_mtoon_textured_rim_emits_parametric_rim_color_factor() -> None:
     assert "rimMultiplyTexture" in mtoon1
     assert mtoon1["parametricRimColorFactor"] == pytest.approx([1.0, 1.0, 1.0])
 
-    # Case 2: rim.texture without rim.color -> emits white [1, 1, 1].
-    vals_tex_only = _humanoid_values(
-        material_data={
-            "open_pbr": {"base_color": {"image": "image/albedo"}},
-            "kata_toon": {"rim": {"texture": {"image": "image/rim"}}},
-            "draw": {},
-        }
-    )
-    vals_tex_only["image/rim"] = rim_img
-    vrm2, _ = kata.export_vrm(vals_tex_only, meta=META)
-    mtoon2 = _gltf_json(vrm2)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
-    assert "rimMultiplyTexture" in mtoon2
-    assert mtoon2["parametricRimColorFactor"] == pytest.approx([1.0, 1.0, 1.0])
-
-    # Case 3: rim.color is textured with explicit factor -> preserves exact factor.
+    # Case 2: rim.color is textured with explicit factor -> preserves exact factor.
     vals_factor = _humanoid_values(
         material_data={
             "open_pbr": {"base_color": {"image": "image/albedo"}},
@@ -1613,10 +1599,10 @@ def test_vrm_mtoon_textured_rim_emits_parametric_rim_color_factor() -> None:
         }
     )
     vals_factor["image/rim"] = rim_img
-    vrm3, _ = kata.export_vrm(vals_factor, meta=META)
-    mtoon3 = _gltf_json(vrm3)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
-    assert "rimMultiplyTexture" in mtoon3
-    assert mtoon3["parametricRimColorFactor"] == pytest.approx([0.8, 0.4, 0.2])
+    vrm2, _ = kata.export_vrm(vals_factor, meta=META)
+    mtoon2 = _gltf_json(vrm2)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert "rimMultiplyTexture" in mtoon2
+    assert mtoon2["parametricRimColorFactor"] == pytest.approx([0.8, 0.4, 0.2])
 
 
 def test_glb_and_vrm_roundtrip_preserves_canonical_shading_and_outline_attributes(tmp_path: Path) -> None:
@@ -1876,19 +1862,12 @@ def test_export_glb_khr_materials_anisotropy_and_emissive_strength_validate(tmp_
     # external.read round-trips scalar KHR_materials_emissive_strength and KHR_materials_anisotropy cleanly.
     back_s, read_rep_s = kata.io.external.read(scalar_path)
     assert read_rep_s["losses"] == []
-    read_mat_s = back_s["material/hair"]
-    assert isinstance(read_mat_s, Data)
-    assert read_mat_s.value["open_pbr"]["emission_color"] == pytest.approx([1.0, 0.5, 0.2])
-    assert read_mat_s.value["open_pbr"]["emission_luminance"] == pytest.approx(5.0)
-    assert read_mat_s.value["open_pbr"]["specular_roughness_anisotropy"] == pytest.approx(expected_aniso)
-
-    # Preview transform preserves full HDR emission_luminance and hue as well.
+    assert "extras" not in mat_s
     mapped, _ = kata.map_for_export({"part/tri": tri, "material/hair": scalar_mat}, "gltf")
-    mat_prev = mapped["material/hair"]
-    assert isinstance(mat_prev, Data)
-    assert mat_prev.value["open_pbr"]["emission_color"] == pytest.approx([1.0, 0.5, 0.2])
-    assert mat_prev.value["open_pbr"]["emission_luminance"] == pytest.approx(5.0)
-    assert mat_prev.value["open_pbr"]["specular_roughness_anisotropy"] == pytest.approx(expected_aniso)
+    for mat in (back_s["material/hair"], mapped["material/hair"]):
+        assert isinstance(mat, Data)
+        for key, expected in scalar_mat.value["open_pbr"].items():
+            assert mat.value["open_pbr"][key] == pytest.approx(expected)
 
     # 2. Textured anisotropy writes linear anisotropyTexture (B=strength) and validates cleanly.
     tex_mat = Data(
@@ -1975,7 +1954,6 @@ def test_external_read_roundtrips_khr_anisotropy_and_emissive_strength(tmp_path:
         "kata_toon": {"shade_color": [0.1, 0.1, 0.2]},
         "draw": {},
     }
-    expected_aniso = float(materialx.translate_to_gltf_pbr(vrm_mat_data, name="skin")[0]["anisotropy_strength"])
     vrm_bytes, _ = kata.export_vrm(_humanoid_values(material_data=vrm_mat_data), meta=META)
     vrm_path = tmp_path / "aniso_emissive.vrm"
     vrm_path.write_bytes(vrm_bytes)
@@ -1985,7 +1963,8 @@ def test_external_read_roundtrips_khr_anisotropy_and_emissive_strength(tmp_path:
     assert isinstance(read_vrm_mat, Data)
     assert read_vrm_mat.value["open_pbr"]["emission_luminance"] == pytest.approx(5.0)
     assert read_vrm_mat.value["open_pbr"]["emission_color"] == pytest.approx([1.0, 0.5, 0.2])
-    assert read_vrm_mat.value["open_pbr"]["specular_roughness_anisotropy"] == pytest.approx(expected_aniso)
+    assert read_vrm_mat.value["open_pbr"]["specular_roughness"] == pytest.approx(0.35)
+    assert read_vrm_mat.value["open_pbr"]["specular_roughness_anisotropy"] == pytest.approx(0.75)
 
 
 def _export_with_anisotropy_map(
@@ -2058,21 +2037,28 @@ def test_export_validates_a_gltf_anisotropy_map_binding(tmp_path: Path) -> None:
         _export_with_anisotropy_map([255, 128, 90], {"specular_roughness_anisotropy": bad}, tmp_path=tmp_path)
 
 
-@pytest.mark.parametrize(("strength", "lost"), [(None, False), (0.0, False), (0.6, True)])
-def test_external_read_reports_anisotropy_rotation_only_with_strength(
-    tmp_path: Path, strength: float | None, *, lost: bool
-) -> None:
+@pytest.mark.parametrize("strength", [None, 0.0, 0.6])
+def test_external_anisotropy_rotation_round_trip(tmp_path: Path, strength: float | None) -> None:
     gltf = _anisotropy_gltf([255, 128, 90])
-    fields = {"anisotropyRotation": 0.5} | ({} if strength is None else {"anisotropyStrength": strength})
+    mat = gltf["materials"][0]
+    mat["pbrMetallicRoughness"] = {"roughnessFactor": 0.4}
+    fields = {"anisotropyRotation": -0.5} | ({} if strength is None else {"anisotropyStrength": strength})
     file = tmp_path / "aniso.gltf"
     for extension in (fields, fields | {"anisotropyTexture": {"index": 0}}):
-        gltf["materials"][0]["extensions"]["KHR_materials_anisotropy"] = extension
+        mat["extensions"]["KHR_materials_anisotropy"] = extension
         file.write_text(json.dumps(gltf))
         values, report = kata.io.external.read(file)
-        assert any("anisotropyRotation" in loss for loss in report["losses"]) is lost
-        if not lost:
-            exported = kata.export_glb(values)[1]
-            assert not any("anisotropy" in line for line in (*exported["losses"], *exported["warnings"]))
+        assert not any("anisotropyRotation" in loss for loss in report["losses"])
+        material = values["material/m"]
+        assert isinstance(material, Data)
+        scene = _humanoid_values(material_data=material.to_plain())
+        scene["image/map"] = values["image/map"]
+        for data, exported in (kata.export_glb(scene), kata.export_vrm(scene, meta=META)):
+            aniso = _gltf_json(data)["materials"][0]["extensions"]["KHR_materials_anisotropy"]
+            assert ("anisotropyTexture" in aniso) == ("anisotropyTexture" in extension)
+            assert aniso["anisotropyRotation"] == pytest.approx(-0.5)
+            assert aniso["anisotropyStrength"] == pytest.approx(strength or 0.0)
+            assert not any("tangent" in line for line in exported["losses"])
 
 
 def _anisotropy_gltf(texel: list[int], **fields: float) -> dict[str, Any]:

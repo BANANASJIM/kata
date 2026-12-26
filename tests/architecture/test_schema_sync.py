@@ -89,6 +89,8 @@ def test_material_schema_matches_rust_view_parser() -> None:
     assert set(material_schema.ALPHA_MODE_GLTF) == material_schema.ALPHA_MODES
 
     # Enums in `kata-view/src/material/types.rs`.
+    assert _rust_enum_variants(types_rs, "OutlineMode") == material_schema.OUTLINE_MODES
+    assert _rust_enum_variants(recipe_rs, "OutlineUnit") == material_schema.OUTLINE_UNITS
     assert _rust_enum_variants(types_rs, "BlendMode") == material_schema.BLEND_MODES
     assert _rust_enum_variants(types_rs, "CompareOp") == material_schema.COMPARE_OPS
     assert _rust_enum_variants(types_rs, "StencilOp") == material_schema.STENCIL_OPS
@@ -127,6 +129,19 @@ def test_material_schema_matches_rust_view_parser() -> None:
     # Exporter unsupported draw-key lists stay valid subsets of `DRAW_KEYS`.
     assert set(export_common.GLTF_UNSUPPORTED_DRAW) <= material_schema.DRAW_KEYS
     assert set(export_common.VRM_UNSUPPORTED_DRAW) <= material_schema.DRAW_KEYS
+
+
+def test_nested_toon_schema_matches_hybrid_inputs() -> None:
+    types_rs = (VIEW_MATERIAL_DIR / "types.rs").read_text(encoding="utf-8")
+    inputs = _load(HYBRID_SHADING_JSON)["inputs"].values()
+
+    def keys(prefix: str) -> set[str]:
+        return {entry["path"].removeprefix(prefix) for entry in inputs if entry["path"].startswith(prefix)}
+
+    assert keys("kata_toon.rim.") == material_schema.RIM_KEYS
+    assert (
+        keys("kata_toon.outline.") | _rust_struct_serde_fields(types_rs, "OutlineState") == material_schema.OUTLINE_KEYS
+    )
 
 
 MODEL_STANDARD_RS = REPO_ROOT / "crates" / "kata-model" / "src" / "standard.rs"
