@@ -5,7 +5,7 @@ use glam::DVec3;
 use serde_json::{Value, json};
 
 use super::report::{Bends, FAR, Look, PLACES, about, list};
-use super::{AROUND, Goal, Grid, Hit, PARTNER, TOLERANCE, apply, float, lines::Line};
+use super::{AROUND, Goal, Grid, Hit, PARTNER, SETTLED_M, TOLERANCE, apply, float, lines::Line};
 
 /// Degrees that the surface bends more than the start, from one edge of the cage to the next, for a ridge.
 const RIDGE_DEG: f64 = 10.;
@@ -219,7 +219,8 @@ impl Goal<'_> {
         let over = |p: DVec3| {
             let hit = Hit::of(&target.oriented(float(p)));
             let gap = p - hit.point;
-            (gap.dot(hit.normal).abs() >= ASLANT * gap.length()).then(|| gap.length())
+            let far = gap.length();
+            (far <= SETTLED_M || gap.dot(hit.normal).abs() >= ASLANT * far).then_some(far)
         };
         let gap = |line: &Line| {
             let places = (0..STATIONS).map(|k| line.station(k as f64 / STATIONS as f64));
@@ -238,11 +239,12 @@ impl Goal<'_> {
         })
     }
 
-    /// Why the surface is not where the target is. `held` are controls that stopped before faces turned over.
-    pub(super) fn apart(&self, look: &Look, held: &BTreeSet<usize>) -> Result<Vec<String>, String> {
-        let mut out = Vec::new();
+    /// Why the surface is not where the target is, and the furthest that it stopped short of it. `held` are controls that
+    /// stopped before faces turned over.
+    pub(super) fn apart(&self, look: &Look, held: &BTreeSet<usize>) -> Result<(Vec<String>, f64), String> {
+        let (mut out, mut most) = (Vec::new(), 0.);
         if self.targets.is_empty() {
-            return Ok(out);
+            return Ok((out, most));
         }
         let against = look.against(self)?;
         if against.backwards > BACKWARDS {
@@ -267,14 +269,15 @@ impl Goal<'_> {
         let (stopped, free): (Vec<_>, Vec<_>) = late.into_iter().partition(|(place, _)| stuck(place));
         let mut parts = BTreeMap::<&str, &Place>::new();
         for (place, _) in stopped.iter().filter(|(place, _)| self.counts(place.at)) {
-            let most = parts.entry(place.region).or_insert(place);
-            if place.off.abs() > most.off.abs() {
-                *most = place;
+            let worst = parts.entry(place.region).or_insert(place);
+            if place.off.abs() > worst.off.abs() {
+                *worst = place;
             }
         }
         if !parts.is_empty() {
             let mut parts: Vec<_> = parts.into_values().collect();
             parts.sort_by(|a, b| b.off.abs().total_cmp(&a.off.abs()));
+            most = parts[0].off.abs();
             let word = |place: &&Place| {
                 format!(
                     "{} {} ({})",
@@ -304,7 +307,7 @@ impl Goal<'_> {
                 worst.0.region
             ));
         }
-        Ok(out)
+        Ok((out, most))
     }
 
     /// Ridges where the target ends: the surface follows it up to there, and it goes another way than the start does on.

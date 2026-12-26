@@ -738,23 +738,34 @@ impl<'a> Goal<'a> {
         self.matched(grid, positions, self.closest(grid, positions))
     }
 
-    /// For each probe the nearest place of the target that faces the same way, given the nearest one of all. A place that
-    /// has a nearer partner on the cage itself is left out, as where the target ends or a finger lies beside the next.
+    /// For each probe the nearest place of the target that faces the same way, given the nearest one of all. Left out is a
+    /// place that has a nearer partner on the cage, as where the target ends or a finger lies beside the next, and one
+    /// on the far side of something else, as the rim of an eyelid that the cage does not have.
     fn matched(&self, grid: &Grid, positions: &[DVec3], nearest: Vec<Hit>) -> Result<Vec<Option<Hit>>, String> {
         let own = Self::own(grid, positions)?;
         let normals = grid.surface.normals(positions);
         let meet = |(probe, near): (&Probe, Hit)| {
             let (p, up) = (positions[probe.sample], normals[probe.sample]);
-            let hit = if up.dot(near.normal) > 0. {
+            let facing = up.dot(near.normal) > 0.;
+            let hit = if facing {
                 near
             } else {
                 #[allow(clippy::cast_possible_truncation)]
                 let most = AROUND.mul_add(p.distance(near.point), AROUND * self.edges_near(probe)) as f32;
                 let projector = &self.targets[self.patches[probe.patch].projector];
-                Hit::of(&projector.closest_aligned(float(p), up.as_vec3(), 0., most)?)
+                let hit = Hit::of(&projector.closest_aligned(float(p), up.as_vec3(), 0., most)?);
+                if (hit.point - p).dot(near.point - p) > 0. {
+                    return None;
+                }
+                hit
             };
-            let back = own.closest(float(hit.point));
-            (f64::from(back.distance) >= PARTNER.mul_add(p.distance(hit.point), -SETTLED_M)).then_some(hit)
+            let (back, other) = own.oriented(float(hit.point));
+            let gap = p.distance(hit.point);
+            let nearer = f64::from(back.distance) < PARTNER.mul_add(gap, -SETTLED_M);
+            // Under a lump the inner side of the fold is nearer. It cannot go there, and the lump would stay.
+            let inner =
+                facing && gap < self.edges_near(probe) && other.is_some_and(|n| n.as_dvec3().dot(hit.normal) < 0.);
+            (!nearer || inner).then_some(hit)
         };
         Ok(grid.probes.par_iter().zip(nearest).map(meet).collect())
     }

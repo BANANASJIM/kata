@@ -925,8 +925,9 @@ def test_one_tight_spot_does_not_hold_back_the_rest() -> None:
     points = cage.point["position"]
     away = np.hypot(points[:, 0] + 0.035, points[:, 1] + 0.035) > 0.03
     np.testing.assert_allclose(laid.point["position"][away, 2], 0.012, atol=1e-4)
-    [warning] = _warned(report, "stopped short of the target where its faces would have turned over: unmarked near (-3")
+    [warning] = _warned(report, "stopped short of the target where its faces would have turned over: unmarked near (-")
     assert "or free that region" in warning
+    assert np.hypot(report["off"][0]["at_m"][0] + 0.035, report["off"][0]["at_m"][1] + 0.035) < 0.015
 
 
 def test_curves_lead_a_cage_past_what_is_nearer() -> None:
@@ -1357,3 +1358,136 @@ def test_the_shapes_of_a_cage_follow_its_pull() -> None:
     touching = surface.subd_fit(cage, settings={"curves": near})[0]
     _, report = surface.subd_fit(touching, settings={"curves": near})
     assert report["morphs"] == {"lean": {"crossings": []}}
+
+
+def _sheet(
+    height: Callable[[float, float], float], xs: NDArray[Any], ys: NDArray[Any], *, flip: bool = False
+) -> kata.Geometry:
+    """A grid sheet over xs by ys at z = height(x, y), facing +z unless flipped."""
+    rows = [[[float(x), float(y), float(height(float(x), float(y)))] for x in xs] for y in ys]
+    sheet: kata.Geometry = surface.subd_cage(rows[::-1] if flip else rows)
+    return sheet
+
+
+def test_a_ridge_on_a_thin_layer_is_not_flattened_by_the_far_side() -> None:
+    xs = np.linspace(-0.008, 0.008, 9)
+    ys = np.linspace(-0.008, 0.008, 17)
+    cage = _sheet(lambda _x, y: 0.002 + 0.002 * np.exp(-((y / 0.002) ** 2)), xs, ys)
+    # Wings match at z = 2 mm; under the ridge an intervening back-facing wall hides a far-side front-facing wall.
+    target, _ = mesh.combine(
+        pos=_sheet(lambda _x, _y: 0.002, xs, np.linspace(0.004, 0.008, 5)),
+        neg=_sheet(lambda _x, _y: 0.002, xs, np.linspace(-0.008, -0.004, 5)),
+        mid=_sheet(lambda _x, _y: 0.0012, xs, np.linspace(-0.003, 0.003, 7), flip=True),
+        far=_sheet(lambda _x, _y: 0.0002, xs, np.linspace(-0.003, 0.003, 7)),
+    )
+    laid, _ = surface.subd_fit(cage, target, settings={"backend": "cpu"})
+    ridge = np.abs(laid.point["position"][:, 1]) < 1e-4
+    assert laid.point["position"][ridge, 2].min() > 0.0035
+    # A small lump on an outer wall still pulls to its target even when the opposite-facing inner fold is nearer.
+    outer = _sheet(lambda x, y: 0.0005 + 0.0009 * np.exp(-((x**2 + y**2) / 0.0025**2)), xs, xs)
+    inner = _sheet(lambda _x, _y: 0.00005, np.linspace(-0.003, 0.003, 5), np.linspace(-0.003, 0.003, 5), flip=True)
+    pair, _ = mesh.combine(outer=outer, inner=inner)
+    laid, _ = surface.subd_fit(pair, _sheet(lambda _x, _y: 0.0, xs, xs), settings={"backend": "cpu"})
+    assert laid.point["position"][: len(outer.point["id"]), 2].max() < 2e-4
+
+
+def test_an_unsettled_pull_asks_for_more_iterations() -> None:
+    cage = _tube()
+    target = surface.subd_evaluate(
+        cage.replace(point={"position": cage.point["position"] * np.array([1.4, 1, 1.4], dtype=np.float32)})
+    )[0]
+    _, report = surface.subd_fit(
+        cage, target, settings={"backend": "cpu", "stages": [{"level": 1, "iterations": 1, "step_m": 0.002}]}
+    )
+    [warning] = _warned(report, "is not there yet")
+    assert "give the last stage more iterations" in warning
+    _, settled = surface.subd_fit(cage, target, settings={"backend": "cpu"})
+    assert not _warned(settled, "is not there yet")
+
+
+def test_mirror_keeps_both_sides_in_step_at_a_tight_spot() -> None:
+    xs = np.concatenate(
+        [
+            np.linspace(-0.06, -0.04, 4),
+            np.linspace(-0.0355, -0.0345, 5),
+            np.linspace(-0.03, 0.03, 13),
+            np.linspace(0.0345, 0.0355, 5),
+            np.linspace(0.04, 0.06, 4),
+        ]
+    )
+    ys = np.concatenate([np.linspace(-0.06, -0.04, 4), np.linspace(-0.0355, -0.0345, 5), np.linspace(-0.03, 0.06, 15)])
+    cage = surface.subd_cage([[[float(x), float(y), 0.0] for x in xs] for y in ys])
+
+    def height(x: float, y: float) -> float:
+        near = np.exp(-((x + 0.035) ** 2 + (y + 0.035) ** 2) / 0.002**2)
+        return float(0.012 + 0.004 * near * np.sin((x + y) / 0.0008))
+
+    fine = np.unique(np.concatenate([np.linspace(-0.08, 0.08, 61), np.linspace(-0.042, -0.028, 101)]))
+    target = surface.subd_cage([[[float(x), float(y), height(x, y)] for x in fine] for y in fine])
+    _, report = surface.subd_fit(cage, target, settings={"backend": "cpu", "mirror": True, "details": True})
+    held = set(report["history"][-1]["held_point_ids"])
+    ids = cage.point["id"].tolist()
+    held_x = [float(cage.point["position"][ids.index(point_id), 0]) for point_id in held]
+    left = sum(x < -1e-6 for x in held_x)
+    right = sum(x > 1e-6 for x in held_x)
+    assert left > 0
+    assert left == right
+
+
+def test_one_curve_in_wrong_units_is_named_first() -> None:
+    cage = _tube()
+    curves = _lifted(cage, lambda points: points, (0, 5, 10, 15))
+    wrong = {
+        name: (
+            {
+                "curve": {
+                    **spec["curve"],
+                    "controls": {
+                        key: (np.array(point) * 1000).tolist() for key, point in spec["curve"]["controls"].items()
+                    },
+                },
+                "start": spec["start"],
+            }
+            if name == "r10"
+            else spec
+        )
+        for name, spec in curves.items()
+    }
+    _, report = surface.subd_fit(cage, settings={"backend": "cpu", "curves": wrong})
+    first = report["warnings"][0]
+    assert first.startswith("these curves have another size for their lines on the start than the others")
+    assert "r10 (" in first
+    assert all(other not in first for other in ("r0", "r5", "r15"))
+
+
+def test_stopping_short_of_the_target_comes_before_a_smaller_curve_miss() -> None:
+    line = np.concatenate(
+        [np.linspace(-0.06, -0.04, 5), np.linspace(-0.0355, -0.0345, 6), np.linspace(-0.03, 0.06, 19)]
+    )
+    cage = surface.subd_cage([[[float(x), float(y), 0.0] for x in line] for y in line])
+    ids = cage.point["id"].reshape(len(line), len(line))
+
+    def height(x: float, y: float) -> float:
+        near = np.exp(-((x + 0.035) ** 2 + (y + 0.035) ** 2) / 0.002**2)
+        return float(0.012 + 0.006 * near * np.sin((x + y) / 0.0008))
+
+    fine = np.unique(np.concatenate([np.linspace(-0.08, 0.08, 81), np.linspace(-0.042, -0.028, 141)]))
+    target = surface.subd_cage([[[float(x), float(y), height(x, y)] for x in fine] for y in fine])
+    pts = np.linspace(-0.06, 0.06, 49)
+    curves = {
+        "top": {"points": [[float(x), 0.06, 0.012] for x in pts], "start": ids[-1], "tolerance_m": 1e-4},
+        "bottom": {"points": [[float(x), -0.06, 0.012] for x in pts], "start": ids[0], "tolerance_m": 1e-4},
+        "left": {"points": [[-0.06, float(y), 0.012] for y in pts], "start": ids[:, 0], "tolerance_m": 1e-4},
+        "right": {
+            "points": [
+                [0.06, float(y), 0.012 + 0.0005 * float(np.sin(y * 2 * np.pi / 0.008)) * (abs(y) < 0.04)] for y in pts
+            ],
+            "start": ids[:, -1],
+            "tolerance_m": 1e-4,
+        },
+    }
+    _, report = surface.subd_fit(cage, target, settings={"backend": "cpu", "curves": curves, "size": 1.0})
+    warnings = report["warnings"]
+    stopped = next(i for i, word in enumerate(warnings) if "stopped short of the target" in word)
+    missed = next(i for i, word in enumerate(warnings) if "does not reach" in word)
+    assert stopped < missed

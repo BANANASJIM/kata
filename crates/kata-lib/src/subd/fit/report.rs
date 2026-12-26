@@ -30,6 +30,8 @@ const OVER: f64 = 1.25;
 const CROWDED: f64 = 0.2;
 /// Times larger or smaller beyond which the size of the start rather says that the units differ.
 const MUCH: f64 = 3.;
+/// The same for one curve against the others.
+const OTHER_UNIT: f64 = 20.;
 /// Degrees of a turn of the whole start that may as well come from curves at the wrong places.
 const TURNED: f64 = 60.;
 /// Times the step along a curve that its place on the surface may move between two neighbors.
@@ -267,19 +269,31 @@ impl Goal<'_> {
         let bends = self.bends(look, &positions)?;
         let crossings = self.crossings(look, &positions)?;
         let (folded, word) = self.folded(look, &positions, &crossings);
-        let strangers = self.strangers();
         let mut warnings = self.guesses(sites, near);
-        let (words, explained) = self.ends(look);
-        warnings.extend(words);
-        warnings.extend(self.astray(look));
-        warnings.extend(self.sides(tracks));
-        warnings.extend(self.whole());
-        if strangers.is_none() {
-            warnings.extend(self.missed(look, &conflicts, &explained, report));
-            warnings.extend(self.apart(look, &self.held(history))?);
-            warnings.extend(self.ridges(look, &bends[0])?);
+        if let Some(word) = self.units(tracks) {
+            // Everything else follows that curve, and the others look wrong for it.
+            warnings.push(word);
+        } else {
+            let (words, explained) = self.ends(look);
+            warnings.extend(words);
+            warnings.extend(self.astray(look));
+            warnings.extend(self.sides(tracks));
+            warnings.extend(self.whole());
+            if let Some(word) = self.strangers() {
+                warnings.push(word);
+            } else {
+                let missed = self.missed(look, &conflicts, &explained, report);
+                let (stopped, off) = self.apart(look, &self.held(history))?;
+                let miss = tracks.iter().flatten().map(miss).fold(0., f64::max);
+                let [first, second] = if off > miss {
+                    [stopped, missed]
+                } else {
+                    [missed, stopped]
+                };
+                warnings.extend(first.into_iter().chain(second));
+                warnings.extend(self.ridges(look, &bends[0])?);
+            }
         }
-        warnings.extend(strangers);
         let broken = crossings
             .iter()
             .filter(|c| !c.on_start)
@@ -840,6 +854,41 @@ impl Goal<'_> {
             ));
         }
         out
+    }
+
+    /// A curve of quite another size than the others, each against its line on the start.
+    fn units(&self, tracks: &[Track]) -> Option<String> {
+        let measure = |(line, track): (&Line, &Track)| {
+            let mut places: Vec<_> = track.iter().map(|t| t.2).collect();
+            places.sort_by(|a, b| a.home.total_cmp(&b.home));
+            let points: Vec<_> = places.iter().map(|k| apply(&k.row, &self.cage.positions)).collect();
+            let length: f64 = points.windows(2).map(|p| p[0].distance(p[1])).sum();
+            (line.length() / length.max(f64::MIN_POSITIVE), length)
+        };
+        let measured: Vec<_> = self.lines.iter().zip(tracks).map(measure).collect();
+        let mut all: Vec<_> = measured.iter().map(|&(times, _)| times).collect();
+        all.sort_by(f64::total_cmp);
+        let middle = *all.get(all.len() / 2).filter(|_| all.len() > 2)?;
+        let odd: Vec<_> = self
+            .lines
+            .iter()
+            .zip(measured)
+            .filter(|(line, _)| !matches!(line.start, Start::Nearest))
+            .filter(|(_, (times, length))| {
+                *times > middle * OTHER_UNIT || (*times < middle / OTHER_UNIT && *length >= self.edge)
+            })
+            .map(|(line, (times, _))| {
+                let digits = if times < 1. { 3 } else { 0 };
+                format!("{} ({times:.digits$} times)", line.name)
+            })
+            .collect();
+        let digits = if middle < 0.1 { 3 } else { 1 };
+        (!odd.is_empty()).then(|| {
+            format!(
+                "these curves have another size for their lines on the start than the others, which are about {middle:.digits$} times as long: {}; check their units, for everything else follows them",
+                list(odd)
+            )
+        })
     }
 
     /// A word about how the start moved as a whole, where that is a lot.
