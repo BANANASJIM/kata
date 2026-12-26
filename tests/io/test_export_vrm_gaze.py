@@ -287,12 +287,16 @@ def test_three_vrm_gaze_mixed_with_blink_and_smile(tmp_path: Path, normals: Lite
     )
     raw = _kata.kernel_import(data)
     lid = raw["parts"]["lid"]
+    assert raw["mapping"]["expressions"]["happy"]["override_blink"] == "block"
     for case, actual in zip(cases, loaded, strict=True):
         direction = "eye.look_up" if case["pitch"] < 0 else "eye.look_down"
-        weights = {direction: 1 - case["blink"], "eye.blink": case["blink"], "happy": case["happy"]}
+        effective_blink = 0.0 if case["happy"] > 0 else case["blink"]
+        weights = {direction: 1 - case["blink"], "eye.blink": effective_blink, "happy": case["happy"]}
         expected = lid.normals.astype(np.float64)
         for name, weight in weights.items():
-            for bind in raw["mapping"]["expressions"][name]:
+            entry = raw["mapping"]["expressions"][name]
+            binds = entry["morphs"] if isinstance(entry, dict) else entry
+            for bind in binds:
                 if bind["part"] == "lid":
                     delta = lid.morphs[bind["morph"]].normals
                     if delta is not None:

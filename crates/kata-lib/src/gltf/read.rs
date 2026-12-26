@@ -40,6 +40,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     } = read_skins(&document, data, &mut report)?;
     let mut parts = vrm::Parts {
         joints: named,
+        materials: library.names.clone(),
         ..vrm::Parts::default()
     };
 
@@ -113,7 +114,9 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         }
     }
     if let Some(edge) = edge {
-        tree.mapping = edge.semantics(&parts, &tree, &mut report);
+        let (mapping, expression_options) = edge.semantics(&parts, &tree, &mut report);
+        tree.mapping = mapping;
+        tree.expression_options = expression_options;
         edge.first_person(&parts, &mut tree, &mut report);
     }
     Ok((tree, report))
@@ -274,9 +277,19 @@ fn read_primitive<'s>(
         if core_attribute(&semantic) {
             continue;
         }
-        match float_values(&accessor, data.clone()) {
-            Some(values) => {
-                let width = accessor.dimensions().multiplicity();
+        let decoded = match semantic {
+            Semantic::TexCoords(n) => reader
+                .read_tex_coords(n)
+                .map(|uvs| (2, uvs.into_f32().flatten().collect::<Column<f32>>())),
+            Semantic::Colors(n) => reader.read_colors(n).and_then(|colors| match accessor.dimensions() {
+                Dimensions::Vec3 => Some((3, colors.into_rgb_f32().flatten().collect::<Column<f32>>())),
+                Dimensions::Vec4 => Some((4, colors.into_rgba_f32().flatten().collect::<Column<f32>>())),
+                _ => None,
+            }),
+            _ => float_values(&accessor, data.clone()).map(|values| (accessor.dimensions().multiplicity(), values)),
+        };
+        match decoded {
+            Some((width, values)) => {
                 let (key, level, carry) = canonical_gltf_attribute(&semantic, width);
                 let mut attr = Attribute::floats(width, values);
                 attr.level = level;
@@ -333,6 +346,7 @@ fn canonical_gltf_attribute(semantic: &Semantic, width: usize) -> (String, Level
         Semantic::Tangents => ("tangent".into(), Level::Corner, Carry::Linear),
         Semantic::TexCoords(n) => (format!("uv{n}"), Level::Corner, Carry::LinearInIsland),
         Semantic::Colors(0) => ("color".into(), Level::Corner, Carry::Linear),
+        Semantic::Colors(n) => (format!("color{n}"), Level::Corner, Carry::Linear),
         _ => {
             let raw = semantic.to_string();
             match (raw.as_str(), width) {

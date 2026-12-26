@@ -547,6 +547,87 @@ def _twist_shares(count: int, weights: Sequence[float] | None) -> NDArray[np.flo
     return selection.parse_unit_weights(weights, count)
 
 
+def _twist_axis(line: NDArray[np.float64], axis: Literal["X", "Y", "Z"] | None) -> int:
+    if axis is None:
+        return int(np.argmax(np.abs(line)))
+    if axis in _ROLL_AXES:
+        return _ROLL_AXES.index(axis)
+    message = f"axis must be one of {_ROLL_AXES} or None, got {axis!r}"
+    raise ValueError(message)
+
+
+def _proximal_twist_chain(  # noqa: PLR0913
+    skeleton: Skeleton,
+    parent: str,
+    child: str,
+    *,
+    above: int,
+    below: int,
+    base_prefix: str,
+    names: list[str],
+    shares: NDArray[np.float64],
+    axis: Literal["X", "Y", "Z"] | None,
+    drivers: dict[str, Any],
+) -> dict[str, Skeleton | Data]:
+    worlds = _world_matrices(skeleton)
+    start, end = worlds[[above, below], :3, 3]
+    offset_world = end - start
+    length = float(np.linalg.norm(offset_world))
+    if length == 0.0:
+        message = f"{parent!r} and {child!r} share a pivot, so there is no line to twist about"
+        raise ValueError(message)
+    grand = int(skeleton.joint["parent"][above])
+    grand_name = None if grand < 0 else skeleton.names[grand]
+    grand_rot = np.eye(3, dtype=np.float64) if grand < 0 else np.asarray(worlds[grand, :3, :3], dtype=np.float64)
+    col_norms = np.linalg.norm(grand_rot, axis=0)
+    grand_rot = grand_rot / np.where(col_norms > 0.0, col_norms, 1.0)
+    line_grand = grand_rot.T @ (offset_world / length)
+    line_grand = line_grand / np.linalg.norm(line_grand)
+    along = _twist_axis(line_grand, axis)
+    sign = 1.0 if line_grand[along] >= 0.0 else -1.0
+    aim_axis = f"{'Positive' if sign > 0.0 else 'Negative'}{_ROLL_AXES[along]}"
+    near = np.zeros(3, dtype=np.float64)
+    near[along] = sign
+    arc = np.append(np.cross(near, line_grand), 1.0 + float(near @ line_grand))
+    q_anchor = arc / np.linalg.norm(arc)
+    q_anchor_inv = np.array([-q_anchor[0], -q_anchor[1], -q_anchor[2], q_anchor[3]], dtype=np.float64)
+
+    swing_name = f"{base_prefix}.swing"
+    frame_name = f"{base_prefix}.frame"
+    with_anchor = _append_chains(
+        skeleton,
+        parent=grand_name,
+        chains=[[(swing_name, start.tolist()), (frame_name, start.tolist())]],
+    )
+    rotation = with_anchor.joint["rotation"].copy()
+    bind = with_anchor.joint["inverse_bind"].copy()
+    rotation[-2] = q_anchor
+    rotation[-1] = q_anchor_inv
+    turned_anchor = Skeleton(with_anchor.names, dict(with_anchor.joint) | {"rotation": rotation})
+    bind[-2:] = np.linalg.inv(_world_matrices(turned_anchor)[-2:])
+    anchored = Skeleton(turned_anchor.names, dict(turned_anchor.joint) | {"inverse_bind": bind})
+
+    steps = np.arange(1, len(names) + 1)[:, None] / (len(names) + 1)
+    grown = _append_chains(
+        anchored,
+        parent=frame_name,
+        chains=[[(name, at)] for name, at in zip(names, (start + steps * (end - start)).tolist(), strict=True)],
+    )
+    tw_rot = grown.joint["rotation"].copy()
+    tw_bind = grown.joint["inverse_bind"].copy()
+    tw_rot[-len(names) :] = q_anchor
+    turned_grown = Skeleton(grown.names, dict(grown.joint) | {"rotation": tw_rot})
+    tw_bind[-len(names) :] = np.linalg.inv(_world_matrices(turned_grown)[-len(names) :])
+    final_skel = Skeleton(turned_grown.names, dict(turned_grown.joint) | {"inverse_bind": tw_bind})
+
+    drivers[swing_name] = {"source": child, "weight": 1.0, "aim": aim_axis}
+    drivers |= {
+        name: {"source": parent, "weight": float(share), "roll": _ROLL_AXES[along]}
+        for name, share in zip(names, shares, strict=True)
+    }
+    return {"skeleton": final_skel, "drivers": Data(drivers)}
+
+
 @register(id="twist_chain")
 def twist_chain(  # noqa: PLR0913
     skeleton: Skeleton,
@@ -558,18 +639,20 @@ def twist_chain(  # noqa: PLR0913
     axis: Literal["X", "Y", "Z"] | None = None,
     weights: Sequence[float] | None = None,
     base: Data | Settings | None = None,
+    mode: Literal["distal", "proximal"] = "distal",
 ) -> dict[str, Skeleton | Data]:
-    """Add evenly spaced twist joints from `parent` to its child joint, and the drivers that share out the child's roll.
+    """Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers.
 
-    The joints are named `{prefix}.01` and on from the parent, with `twist.{parent}` as the default prefix. Each takes
-    its share in `weights` of the child's roll about the line between the two pivots and none of its swing. The shares
-    default to how far along the line each joint sits: 1/3 and 2/3 for two.
-    They are children of `parent` beside `child`, so the hierarchy between the two stays as it was. `axis` names the
-    local axis laid along that line; without it, the one that needs the least turning.
+    The joints are named `{prefix}.01` and on from the parent, with `twist.{parent}` as the default prefix.
+    - `mode="distal"` (default, e.g. forearm -> hand): places twist joints under `parent` beside `child`, each taking
+      its share in `weights` of `child`'s roll about the segment line.
+    - `mode="proximal"` (e.g. upper_arm -> forearm, thigh -> shin): places a swing-only anchor `{prefix}.swing` under
+      `parent`'s parent (aimed at `child` with `weight=1.0`) and hangs the twist joints under it, each taking its
+      `[0, 1]` share of `parent`'s roll with zero negative weights.
 
-    Roll of `parent` itself moves the whole segment and is not shared out. Give the skeleton in its rest pose. Pass
-    `base` to add to the drivers of an earlier call, and the drivers to `pose_skeleton` or an export. Skin the
-    segment to the new joints afterwards, for example with `extend_joints` and `skin_paint`.
+    Give the skeleton in its rest pose. Pass `base` to add to the drivers of an earlier call, and the drivers to
+    `pose_skeleton` or an export. Skin the segment to the new joints afterwards, for example with `extend_joints` and
+    `skin_paint`.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("forearm", [0, 0, 0]), ("hand", [3, 0, 0])]])
@@ -577,29 +660,42 @@ def twist_chain(  # noqa: PLR0913
     >>> out["skeleton"].names[2:], out["drivers"].value["twist.forearm.01"]["roll"]
     (('twist.forearm.01', 'twist.forearm.02'), 'X')
     """
+    if mode not in ("distal", "proximal"):
+        message = f"mode must be 'distal' or 'proximal', got {mode!r}"
+        raise ValueError(message)
     shares = _twist_shares(count, weights)
     above, below = (skin_kernel.joint_index(skeleton.names, name) for name in (parent, child))
     if skeleton.joint["parent"][below] != above:
         message = f"{child!r} must be a direct child of {parent!r}"
         raise ValueError(message)
+    base_prefix = prefix or f"twist.{parent}"
+    names = [f"{base_prefix}.{i:02d}" for i in range(1, count + 1)]
+    drivers = {} if base is None else _unwrap_plain_mapping(base, "base")
+    if mode == "proximal":
+        return _proximal_twist_chain(
+            skeleton,
+            parent,
+            child,
+            above=above,
+            below=below,
+            base_prefix=base_prefix,
+            names=names,
+            shares=shares,
+            axis=axis,
+            drivers=drivers,
+        )
+
     offset = np.asarray(skeleton.joint["translation"][below], dtype=np.float64)
     length = float(np.linalg.norm(offset))
     if length == 0.0:
         message = f"{parent!r} and {child!r} share a pivot, so there is no line to twist about"
         raise ValueError(message)
     line = offset / length
-    if axis is None:
-        along = int(np.argmax(np.abs(line)))
-    elif axis in _ROLL_AXES:
-        along = _ROLL_AXES.index(axis)
-    else:
-        message = f"axis must be one of {_ROLL_AXES} or None, got {axis!r}"
-        raise ValueError(message)
+    along = _twist_axis(line, axis)
     # Roll about an axis and about its opposite is the same turn, so the nearer end of the axis goes on the line.
     near = np.copysign(np.eye(3)[along], line[along])
     arc = np.append(np.cross(near, line), 1.0 + near @ line)
 
-    names = [f"{prefix or f'twist.{parent}'}.{i:02d}" for i in range(1, count + 1)]
     start, end = _world_matrices(skeleton)[[above, below], :3, 3]
     steps = np.arange(1, count + 1)[:, None] / (count + 1)
     grown = _append_chains(
@@ -611,7 +707,6 @@ def twist_chain(  # noqa: PLR0913
     rotation[-count:] = arc / np.linalg.norm(arc)
     turned = Skeleton(grown.names, dict(grown.joint) | {"rotation": rotation})
     bind[-count:] = np.linalg.inv(_world_matrices(turned)[-count:])
-    drivers = {} if base is None else _unwrap_plain_mapping(base, "base")
     drivers |= {
         name: {"source": child, "weight": float(share), "roll": _ROLL_AXES[along]}
         for name, share in zip(names, shares, strict=True)

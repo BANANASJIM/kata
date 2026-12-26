@@ -861,3 +861,37 @@ def test_three_pins_tilt_trim_to_match_sloped_driver() -> None:
 def test_transfer_rejects_anchors_with_region() -> None:
     with pytest.raises(ValueError, match="anchors and region"):
         layer_transfer(_quad(), _quad(), anchors=[], region="top")
+
+
+def test_layer_transfer_propagates_driver_joint_palette_and_preserves_skin_for_unskinned_driver() -> None:
+    driver = _quad().replace(
+        point={
+            "skin_joint": np.tile([1, 0, 0, 0], (4, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (4, 1)).astype(np.float32),
+            "morph/lift": np.ones((4, 3), dtype=np.float32),
+        },
+        whole={"joints": ("spine", "head")},
+    )
+    # 1. Mismatched joint palette on target must be replaced with driver's palette when keep_skin=False.
+    trim_wrong_palette = _quad().replace(
+        point={
+            "skin_joint": np.tile([0, 0, 0, 0], (4, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (4, 1)).astype(np.float32),
+        },
+        whole={"joints": ("head", "spine")},
+    )
+    transferred = layer_transfer(trim_wrong_palette, driver, keep_skin=False)
+    assert transferred.whole["joints"] == ("spine", "head")
+    np.testing.assert_array_equal(transferred.point["skin_joint"][:, 0], [1, 1, 1, 1])
+
+    # 2. Target with no palette receives driver's palette.
+    transferred_bare = layer_transfer(_quad(), driver, keep_skin=False)
+    assert transferred_bare.whole["joints"] == ("spine", "head")
+
+    # 3. Unskinned driver leaves target's existing skin and joint palette intact instead of wiping them.
+    unskinned_driver = _quad().replace(point={"morph/lift": np.ones((4, 3), dtype=np.float32)})
+    kept = layer_transfer(trim_wrong_palette, unskinned_driver, keep_skin=False)
+    assert kept.whole["joints"] == ("head", "spine")
+    np.testing.assert_array_equal(kept.point["skin_joint"], trim_wrong_palette.point["skin_joint"])
+    np.testing.assert_array_equal(kept.point["skin_weight"], trim_wrong_palette.point["skin_weight"])
+    np.testing.assert_allclose(kept.point["morph/lift"], 1.0)

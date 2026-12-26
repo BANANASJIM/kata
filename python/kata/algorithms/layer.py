@@ -545,6 +545,8 @@ def layer_transfer(  # noqa: PLR0913
     rows = None if anchors is None else packing.anchor_rows(driver, anchors)
     mesh = native.layer_transfer(packing.surface(geometry), source, keep_skin=keep_skin, anchors=rows, region=region)
     changes = {packing.MORPH + k: v for k, v in mesh["morphs"].items()}
-    if not keep_skin:
+    whole: dict[str, Any] = {}
+    if not keep_skin and mesh["joints"] is not None and mesh["weights"] is not None:
         changes.update(skin_joint=mesh["joints"], skin_weight=mesh["weights"])
-    return geometry.replace(point=changes)
+        whole["joints"] = tuple(driver.whole["joints"]) if "joints" in driver.whole else None
+    return geometry.replace(point=changes, whole=whole)

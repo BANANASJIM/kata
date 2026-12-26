@@ -27,8 +27,9 @@ from kata.io.export.common import (
 )
 from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick
 from kata.io.export.geometry import _remap_skin_joints, _report_first_person_loss, _resolve_optional_data
+from kata.io.export.gltf import _strip_transforms_recursive
 from kata.io.export.pbr import _validate_material_data
-from kata.io.export.textures import _lookup_image, _tex_coord
+from kata.io.export.textures import _lookup_image, _map_texture_transform, _tex_coord
 from kata.kernels import materialx, native, usd
 
 if TYPE_CHECKING:
@@ -127,6 +128,32 @@ def _validate_draw_section(draw: Mapping[str, Any], subject: str) -> None:
         raise ValueError(message)
 
 
+def _validate_usd_material(mat_slot: str, held: Value, subject: str) -> dict[str, Any]:
+    raw_val = _thaw(held.value) if isinstance(held, Data) and isinstance(held.value, Mapping) else None
+    if raw_val is not None:
+        _validate_material_data(mat_slot, Data(_strip_transforms_recursive(raw_val)))
+        structured: dict[str, Any] = {
+            "open_pbr": dict(raw_val.get("open_pbr") or {}),
+            "kata_toon": dict(raw_val.get("kata_toon") or {}),
+            "draw": dict(raw_val.get("draw") or {}),
+        }
+    else:
+        structured = _thaw(_validate_material_data(mat_slot, held))
+    clean_pbr = {}
+    for key, val in structured["open_pbr"].items():
+        if isinstance(val, Mapping) and "image" in val and "transform" in val:
+            _map_texture_transform(val["transform"], f"{subject}.open_pbr.{key}")
+            clean_pbr[key] = {k: v for k, v in val.items() if k != "transform"}
+        else:
+            clean_pbr[key] = val
+    errors = materialx.validate_open_pbr(clean_pbr)
+    if errors:
+        message = f"{subject}: {'; '.join(errors)}"
+        raise ValueError(message)
+    _validate_draw_section(structured["draw"], subject)
+    return structured
+
+
 def _collect_materials(
     values: Mapping[str, Value],
     selected: list[str],
@@ -136,14 +163,9 @@ def _collect_materials(
     materials: dict[str, dict[str, Any]] = {}
     image_slots: set[str] = set()
     for mat_slot in sorted(selected):
-        structured = _thaw(_validate_material_data(mat_slot, values[mat_slot]))
         name = _material_name(mat_slot)
         subject = f"material {name}"
-        errors = materialx.validate_open_pbr(structured["open_pbr"])
-        if errors:
-            message = f"{subject}: {'; '.join(errors)}"
-            raise ValueError(message)
-        _validate_draw_section(structured["draw"], subject)
+        structured = _validate_usd_material(mat_slot, values[mat_slot], subject)
 
         for key, val in sorted(structured["open_pbr"].items()):
             if isinstance(val, Mapping) and "image" in val:

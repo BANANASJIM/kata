@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use kata_model::protocol::protocol;
 use kata_model::source::{MToonV0, SourceMap, Unlit, source};
 use kata_model::{
-    AlphaMode, FirstPersonType, MToon, Mapping, Material, MorphBind, OutlineWidthMode, PartTree, Pbr, Report,
-    SemanticPath, TextureRef,
+    AlphaMode, ExpressionOptions, FirstPersonType, MToon, Mapping, Material, MaterialColorBind, MaterialColorType,
+    MorphBind, OutlineWidthMode, OverrideType, PartTree, Pbr, Report, SemanticPath, TextureRef, TextureTransformBind,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,10 +45,16 @@ impl<'a> Edge<'a> {
         })
     }
 
-    pub(crate) fn semantics(&self, parts: &Parts, tree: &PartTree, report: &mut Report) -> Mapping {
+    pub(crate) fn semantics(
+        &self,
+        parts: &Parts,
+        tree: &PartTree,
+        report: &mut Report,
+    ) -> (Mapping, BTreeMap<String, ExpressionOptions>) {
+        let (expressions, expression_options) = self.expressions(parts, tree, report);
         let mapping = Mapping {
             bones: self.bones(parts, report),
-            expressions: self.expressions(parts, tree, report),
+            expressions,
         };
         let leftover: Vec<&str> = self
             .extension
@@ -66,7 +72,7 @@ impl<'a> Edge<'a> {
                 leftover.join(", ")
             ));
         }
-        mapping
+        (mapping, expression_options)
     }
 
     pub(crate) fn first_person(&self, parts: &Parts, tree: &mut PartTree, report: &mut Report) {
@@ -146,7 +152,148 @@ impl<'a> Edge<'a> {
         bones
     }
 
-    fn expressions(&self, parts: &Parts, tree: &PartTree, report: &mut Report) -> BTreeMap<String, Vec<MorphBind>> {
+    fn read_vrm1_options(
+        &self,
+        name: &str,
+        kata: &str,
+        value: &Value,
+        parts: &Parts,
+        report: &mut Report,
+    ) -> ExpressionOptions {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawColorBind {
+            material: u64,
+            #[serde(rename = "type")]
+            kind: MaterialColorType,
+            target_value: [f32; 4],
+        }
+
+        #[derive(Deserialize)]
+        struct RawTransformBind {
+            material: u64,
+            #[serde(default)]
+            scale: Option<[f32; 2]>,
+            #[serde(default)]
+            offset: Option<[f32; 2]>,
+        }
+
+        let mut options = ExpressionOptions::default();
+        for (idx, item) in value
+            .get("materialColorBinds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            match RawColorBind::deserialize(item) {
+                Ok(raw) => {
+                    let mat = usize::try_from(raw.material).ok().and_then(|i| parts.materials.get(i));
+                    if let Some(material) = mat {
+                        options.material_colors.push(MaterialColorBind {
+                            material: material.clone(),
+                            kind: raw.kind,
+                            target_value: raw.target_value,
+                        });
+                    } else {
+                        report.losses.push(format!(
+                            "{} expression {name} ({kata}): dropped materialColorBinds[{idx}] referencing unknown material {}",
+                            self.name, raw.material
+                        ));
+                    }
+                }
+                Err(_) => report.losses.push(format!(
+                    "{} expression {name} ({kata}): dropped invalid materialColorBinds[{idx}]",
+                    self.name
+                )),
+            }
+        }
+        for (idx, item) in value
+            .get("textureTransformBinds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            match RawTransformBind::deserialize(item) {
+                Ok(raw) => {
+                    let mat = usize::try_from(raw.material).ok().and_then(|i| parts.materials.get(i));
+                    if let Some(material) = mat {
+                        options.texture_transforms.push(TextureTransformBind {
+                            material: material.clone(),
+                            scale: raw.scale,
+                            offset: raw.offset,
+                        });
+                    } else {
+                        report.losses.push(format!(
+                            "{} expression {name} ({kata}): dropped textureTransformBinds[{idx}] referencing unknown material {}",
+                            self.name, raw.material
+                        ));
+                    }
+                }
+                Err(_) => report.losses.push(format!(
+                    "{} expression {name} ({kata}): dropped invalid textureTransformBinds[{idx}]",
+                    self.name
+                )),
+            }
+        }
+        options.is_binary = value.get("isBinary") == Some(&json!(true));
+        let parse_override = |key: &str, report: &mut Report| -> Option<OverrideType> {
+            let raw = value.get(key)?;
+            match OverrideType::deserialize(raw) {
+                Ok(OverrideType::None) => None,
+                Ok(mode) => Some(mode),
+                Err(_) => {
+                    report.losses.push(format!(
+                        "{} expression {name} ({kata}): dropped invalid {key} {raw}",
+                        self.name
+                    ));
+                    None
+                }
+            }
+        };
+        options.override_blink = parse_override("overrideBlink", report);
+        options.override_look_at = parse_override("overrideLookAt", report);
+        options.override_mouth = parse_override("overrideMouth", report);
+        options
+    }
+
+    fn report_legacy_expression_flags(&self, name: &str, kata: &str, value: &Value, report: &mut Report) {
+        let flags: Vec<&str> = ["materialColorBinds", "textureTransformBinds", "materialValues"]
+            .into_iter()
+            .filter(|flag| {
+                value
+                    .get(*flag)
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+            })
+            .chain(std::iter::once("isBinary").filter(|flag| value.get(*flag) == Some(&json!(true))))
+            .chain(
+                ["overrideBlink", "overrideLookAt", "overrideMouth"]
+                    .into_iter()
+                    .filter(|flag| {
+                        value
+                            .get(*flag)
+                            .and_then(Value::as_str)
+                            .is_some_and(|mode| mode != "none")
+                    }),
+            )
+            .collect();
+        if !flags.is_empty() {
+            report.losses.push(format!(
+                "{} expression {name} ({kata}): dropped {}; Kata expressions are morph binds",
+                self.name,
+                flags.join(", ")
+            ));
+        }
+    }
+
+    fn expressions(
+        &self,
+        parts: &Parts,
+        tree: &PartTree,
+        report: &mut Report,
+    ) -> (BTreeMap<String, Vec<MorphBind>>, BTreeMap<String, ExpressionOptions>) {
         let unit = self.map.bind_weight_unit.unwrap_or(1.0);
         let mut groups = Vec::new();
         if let Some(sets) = self.extension.get("expressions").and_then(Value::as_object) {
@@ -169,6 +316,7 @@ impl<'a> Edge<'a> {
             groups.push((name, preset, value, "binds", "mesh"));
         }
         let mut expressions = BTreeMap::new();
+        let mut expression_options = BTreeMap::new();
         for (name, preset, value, key, target) in groups {
             let kata = self.expression_name(&name, preset);
             let mut binds = Vec::new();
@@ -208,41 +356,26 @@ impl<'a> Edge<'a> {
                     ));
                 }
             }
-            let flags: Vec<&str> = ["materialColorBinds", "textureTransformBinds", "materialValues"]
-                .into_iter()
-                .filter(|flag| {
-                    value
-                        .get(*flag)
-                        .and_then(Value::as_array)
-                        .is_some_and(|items| !items.is_empty())
-                })
-                .chain(std::iter::once("isBinary").filter(|flag| value.get(*flag) == Some(&json!(true))))
-                .chain(
-                    ["overrideBlink", "overrideLookAt", "overrideMouth"]
-                        .into_iter()
-                        .filter(|flag| {
-                            value
-                                .get(*flag)
-                                .and_then(Value::as_str)
-                                .is_some_and(|mode| mode != "none")
-                        }),
-                )
-                .collect();
-            if !flags.is_empty() {
-                report.losses.push(format!(
-                    "{} expression {name} ({kata}): dropped {}; Kata expressions are morph binds",
-                    self.name,
-                    flags.join(", ")
-                ));
-            }
+            let opts = if self.name == VRM1 {
+                self.read_vrm1_options(&name, &kata, value, parts, report)
+            } else {
+                self.report_legacy_expression_flags(&name, &kata, value, report);
+                ExpressionOptions::default()
+            };
             // A declared rest expression has no morph binds by design.
             let recipes = &protocol().expressions.compounds;
             let rest = value.get(key).is_none() && recipes.get(&kata).is_some_and(BTreeMap::is_empty);
-            if !binds.is_empty() || rest {
-                expressions.entry(kata).or_insert(binds);
+            let has_options = !opts.is_empty();
+            if !binds.is_empty() || rest || has_options {
+                if !binds.is_empty() || rest {
+                    expressions.entry(kata.clone()).or_insert(binds);
+                }
+                if has_options {
+                    expression_options.entry(kata).or_insert(opts);
+                }
             }
         }
-        expressions
+        (expressions, expression_options)
     }
 
     fn expression_name(&self, name: &str, preset: Option<&str>) -> String {
@@ -272,6 +405,7 @@ pub(crate) struct Parts {
     pub nodes: BTreeMap<u64, Vec<SemanticPath>>,
     pub meshes: BTreeMap<u64, BTreeSet<u64>>,
     pub joints: BTreeMap<u64, String>,
+    pub materials: Vec<String>,
 }
 
 impl Parts {

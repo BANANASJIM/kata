@@ -20,8 +20,8 @@ use kata_kernel::weights::merged_row;
 use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
 use kata_model::{
-    Attribute, Column, FirstPersonType, Level, MToon, Mapping, Mesh, PartTree, SemanticPath, TextureRef, Values,
-    bare_name, insert_column, smooth_vertex_normals,
+    Attribute, Column, FirstPersonType, Level, MToon, Mapping, Mesh, OverrideType, PartTree, SemanticPath, TextureRef,
+    Values, bare_name, insert_column, smooth_vertex_normals,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -153,13 +153,18 @@ fn lost(tree: &PartTree, manifest: &mut Manifest, name: &str, profile: &str, sem
     });
 }
 
-fn distribution(tree: &mut PartTree, extra_textures: &[&TextureRef]) -> Result<gltf::Built, Error> {
+fn distribution(
+    tree: &mut PartTree,
+    extra_textures: &[&TextureRef],
+    extra_images: &[&str],
+) -> Result<gltf::Built, Error> {
     let used: BTreeSet<String> = tree
         .materials
         .values()
         .flat_map(kata_model::Material::textures)
         .chain(extra_textures.iter().copied())
         .map(|t| t.image.clone())
+        .chain(extra_images.iter().map(|&name| name.to_owned()))
         .collect();
     tree.images.retain(|key, _| used.contains(key));
 
@@ -389,22 +394,28 @@ pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Ve
             lost(tree, &mut manifest, name, CORE, "mtoon", "metallic-roughness");
         }
     }
-    if !copy.mapping.is_empty() {
+    if !copy.mapping.is_empty() || !copy.expression_options.is_empty() {
         let mapping = std::mem::take(&mut copy.mapping);
+        let extra_exprs = std::mem::take(&mut copy.expression_options);
+        let expr_count = mapping
+            .expressions
+            .keys()
+            .chain(extra_exprs.keys())
+            .collect::<BTreeSet<_>>()
+            .len();
         manifest.push(Entry {
             kind: Kind::Dropped,
             subject: "mapping".into(),
             note: format!(
-                "plain glTF keeps joints and morph targets. Bindings lost for {} bones and {} expressions",
+                "plain glTF keeps joints and morph targets. Bindings lost for {} bones and {expr_count} expressions",
                 mapping.bones.len(),
-                mapping.expressions.len()
             ),
             location: None,
             mapping: Some(mapping),
             diagnostics: None,
         });
     }
-    let mut built = distribution(&mut copy, &[])?;
+    let mut built = distribution(&mut copy, &[], &[])?;
     spring_bone::write(&copy, &mut built, &mut manifest)?;
     if !copy.spring_bones.is_empty() {
         let used = built.root["extensionsUsed"].take();
@@ -438,6 +449,37 @@ fn mesh_annotations(
         .collect()
 }
 
+fn validate_thumbnail(meta: &Map<String, Value>, tree: &PartTree) -> Result<Option<String>, Error> {
+    let Some(thumb) = meta.get("thumbnailImage").and_then(Value::as_str).map(str::to_owned) else {
+        return Ok(None);
+    };
+    if !tree.images.contains_key(&thumb) {
+        let known: Vec<_> = tree.images.keys().collect();
+        return invalid(format!(
+            "meta.thumbnailImage names unknown image {thumb:?}; images: {known:?}"
+        ));
+    }
+    Ok(Some(thumb))
+}
+
+fn embed_thumbnail(
+    thumbnail: Option<&str>,
+    built: &gltf::Built,
+    meta: &mut Map<String, Value>,
+    manifest: &mut Manifest,
+) {
+    if let Some(thumb) = thumbnail {
+        let index = built.image(thumb).expect("retained thumbnail image");
+        meta.insert("thumbnailImage".into(), json!(index));
+        entry(
+            manifest,
+            Kind::Converted,
+            "meta.thumbnailImage",
+            format!("embedded image {thumb:?} as glTF image {index}"),
+        );
+    }
+}
+
 pub fn export_mtoon(
     tree: &PartTree,
     profile: &Profile,
@@ -449,7 +491,8 @@ pub fn export_mtoon(
 ) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
     let mut humanoid = humanoid(tree, profile, &mut manifest)?;
-    let meta = meta_with_defaults(profile, meta, &mut manifest)?;
+    let mut meta = meta_with_defaults(profile, meta, &mut manifest)?;
+    let thumbnail_image = validate_thumbnail(&meta, tree)?;
     let mut prepared = tree.clone();
     drop_faceless_parts(&mut prepared, &mut manifest);
     let backward = faces_backward(&prepared, profile, &humanoid, &mut manifest)?;
@@ -486,10 +529,12 @@ pub fn export_mtoon(
     let materials = mtoon::prepare_direct(&target, mtoons, profile, &mut manifest)?;
     let has_mtoon = !materials.is_empty();
     let extra: Vec<&TextureRef> = materials.iter().flat_map(|(_, _, mat)| mtoon::textures(mat)).collect();
-    let mut built = distribution(&mut target, &extra)?;
+    let extra_images: Vec<&str> = thumbnail_image.iter().map(String::as_str).collect();
+    let mut built = distribution(&mut target, &extra, &extra_images)?;
+    embed_thumbnail(thumbnail_image.as_deref(), &built, &mut meta, &mut manifest);
     mtoon::write_direct(materials, &mut built, &mut manifest)?;
     driver::write(&target, &mut built, &mut manifest)?;
-    let (expressions, binds) = expressions(&target, &built.part_nodes, profile, &mut manifest)?;
+    let (expressions, binds) = expressions(&target, &built, profile, &mut manifest)?;
     if binds > 0 {
         entry(
             &mut manifest,
@@ -583,6 +628,7 @@ fn meta_with_defaults(
     for (key, value) in &meta {
         let expected = profile.meta.types.get(key).and_then(|kind| match kind {
             MetaType::String => (!value.is_string()).then_some("a string"),
+            MetaType::Image => (!value.is_string()).then_some("an image name"),
             MetaType::Boolean => (!value.is_boolean()).then_some("true or false"),
             MetaType::Strings => {
                 let ok = value
@@ -698,57 +744,165 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
     tree
 }
 
-fn expressions(
+fn write_expression_options(
+    name: &str,
+    opts: &kata_model::ExpressionOptions,
+    tree: &PartTree,
+    built: &gltf::Built,
+    expr_obj: &mut Map<String, Value>,
+) -> Result<(), Error> {
+    let mut color_binds = Vec::new();
+    for bind in &opts.material_colors {
+        let Some(mat_idx) = built.material(&bind.material) else {
+            let known: Vec<&str> = tree.materials.keys().map(String::as_str).collect();
+            return invalid(format!(
+                "expression {name} materialColorBinds references unknown material {:?}; materials: {}",
+                bind.material,
+                known.join(", ")
+            ));
+        };
+        if !bind.target_value.iter().all(|v| v.is_finite()) {
+            return invalid(format!(
+                "expression {name} materialColorBinds for {:?} has non-finite targetValue",
+                bind.material
+            ));
+        }
+        color_binds.push(json!({
+            "material": mat_idx,
+            "type": bind.kind,
+            "targetValue": bind.target_value,
+        }));
+    }
+    if !color_binds.is_empty() {
+        expr_obj.insert("materialColorBinds".into(), Value::Array(color_binds));
+    }
+    let mut tx_binds = Vec::new();
+    for bind in &opts.texture_transforms {
+        let Some(mat_idx) = built.material(&bind.material) else {
+            let known: Vec<&str> = tree.materials.keys().map(String::as_str).collect();
+            return invalid(format!(
+                "expression {name} textureTransformBinds references unknown material {:?}; materials: {}",
+                bind.material,
+                known.join(", ")
+            ));
+        };
+        let mut row = json!({"material": mat_idx});
+        if let Some(scale) = bind.scale {
+            if !scale.iter().all(|v| v.is_finite()) {
+                return invalid(format!(
+                    "expression {name} textureTransformBinds for {:?} has non-finite scale",
+                    bind.material
+                ));
+            }
+            row["scale"] = json!(scale);
+        }
+        if let Some(offset) = bind.offset {
+            if !offset.iter().all(|v| v.is_finite()) {
+                return invalid(format!(
+                    "expression {name} textureTransformBinds for {:?} has non-finite offset",
+                    bind.material
+                ));
+            }
+            row["offset"] = json!(offset);
+        }
+        tx_binds.push(row);
+    }
+    if !tx_binds.is_empty() {
+        expr_obj.insert("textureTransformBinds".into(), Value::Array(tx_binds));
+    }
+    if opts.is_binary {
+        expr_obj.insert("isBinary".into(), json!(true));
+    }
+    for (key, val) in [
+        ("overrideBlink", opts.override_blink),
+        ("overrideLookAt", opts.override_look_at),
+        ("overrideMouth", opts.override_mouth),
+    ] {
+        if let Some(mode) = val
+            && mode != OverrideType::None
+        {
+            expr_obj.insert(key.into(), json!(mode));
+        }
+    }
+    Ok(())
+}
+
+fn expression_morph_targets(
+    name: &str,
     tree: &PartTree,
     part_nodes: &BTreeMap<SemanticPath, usize>,
+    profile: &Profile,
+    manifest: &mut Manifest,
+) -> Result<Vec<Value>, Error> {
+    let mut targets = Vec::new();
+    for bind in tree.mapping.expressions.get(name).into_iter().flatten() {
+        let Some(mesh) = tree.parts.get(&bind.part) else {
+            let known: Vec<&str> = tree.parts.keys().map(SemanticPath::as_str).collect();
+            return invalid(format!(
+                "expression {name} binds part {}; parts: {}",
+                bind.part,
+                known.join(", ")
+            ));
+        };
+        let Some(index) = mesh.morphs.iter().position(|(morph, _)| *morph == bind.morph) else {
+            let known: Vec<&str> = mesh.morphs.iter().map(|(morph, _)| morph.as_str()).collect();
+            return invalid(format!(
+                "expression {name} binds morph {} of part {}; morphs: {}",
+                bind.morph,
+                bind.part,
+                known.join(", ")
+            ));
+        };
+        if !bind.weight.is_finite() {
+            return invalid(format!(
+                "expression {name} has non-finite weight {} for morph {} on part {}",
+                bind.weight, bind.morph, bind.part
+            ));
+        }
+        let [low, high] = profile.expressions.weight_range;
+        if !(low..=high).contains(&bind.weight) {
+            entry(
+                manifest,
+                Kind::Suspect,
+                format!("expression {name}"),
+                format!(
+                    "weight {} of morph {} on part {} is outside {low}..{high}",
+                    bind.weight, bind.morph, bind.part
+                ),
+            );
+        }
+        targets.push(json!({"node": part_nodes[&bind.part], "index": index, "weight": bind.weight}));
+    }
+    Ok(targets)
+}
+
+fn expressions(
+    tree: &PartTree,
+    built: &gltf::Built,
     profile: &Profile,
     manifest: &mut Manifest,
 ) -> Result<(Value, usize), Error> {
     let edge = edge(profile)?;
     let mut preset = Map::new();
     let mut custom = Map::new();
+    let mut explicit_look_at_presets = BTreeSet::new();
     let mut binds = 0;
-    for (name, expression) in &tree.mapping.expressions {
-        let mut targets = Vec::new();
-        for bind in expression {
-            let Some(mesh) = tree.parts.get(&bind.part) else {
-                let known: Vec<&str> = tree.parts.keys().map(SemanticPath::as_str).collect();
-                return invalid(format!(
-                    "expression {name} binds part {}; parts: {}",
-                    bind.part,
-                    known.join(", ")
-                ));
-            };
-            let Some(index) = mesh.morphs.iter().position(|(morph, _)| *morph == bind.morph) else {
-                let known: Vec<&str> = mesh.morphs.iter().map(|(morph, _)| morph.as_str()).collect();
-                return invalid(format!(
-                    "expression {name} binds morph {} of part {}; morphs: {}",
-                    bind.morph,
-                    bind.part,
-                    known.join(", ")
-                ));
-            };
-            if !bind.weight.is_finite() {
-                return invalid(format!(
-                    "expression {name} has non-finite weight {} for morph {} on part {}",
-                    bind.weight, bind.morph, bind.part
-                ));
-            }
-            let [low, high] = profile.expressions.weight_range;
-            if !(low..=high).contains(&bind.weight) {
-                entry(
-                    manifest,
-                    Kind::Suspect,
-                    format!("expression {name}"),
-                    format!(
-                        "weight {} of morph {} on part {} is outside {low}..{high}",
-                        bind.weight, bind.morph, bind.part
-                    ),
-                );
-            }
-            targets.push(json!({"node": part_nodes[&bind.part], "index": index, "weight": bind.weight}));
-        }
+    let names: BTreeSet<&String> = tree
+        .mapping
+        .expressions
+        .keys()
+        .chain(tree.expression_options.keys())
+        .collect();
+    for name in names {
+        let targets = expression_morph_targets(name, tree, &built.part_nodes, profile, manifest)?;
         binds += targets.len();
+        let mut expr_obj = Map::new();
+        if !targets.is_empty() {
+            expr_obj.insert("morphTargetBinds".into(), Value::Array(targets));
+        }
+        if let Some(opts) = tree.expression_options.get(name) {
+            write_expression_options(name, opts, tree, built, &mut expr_obj)?;
+        }
         let vrm = edge
             .presets
             .iter()
@@ -759,14 +913,17 @@ fn expressions(
             .as_ref()
             .and_then(|space| name.strip_prefix(space.as_str())?.strip_prefix('.'))
             .unwrap_or(name);
-        let expression = if targets.is_empty() {
-            json!({})
-        } else {
-            json!({"morphTargetBinds": targets})
-        };
+        let expression = Value::Object(expr_obj);
         if let Some(vrm) = vrm {
             if preset.contains_key(&vrm) {
                 return invalid(format!("expression {name:?} maps to duplicate preset {vrm:?}"));
+            }
+            if tree
+                .expression_options
+                .get(name)
+                .is_some_and(|opts| opts.override_look_at.is_some())
+            {
+                explicit_look_at_presets.insert(vrm.clone());
             }
             preset.insert(vrm, expression);
         } else {
@@ -791,7 +948,10 @@ fn expressions(
         .any(|name| preset.get(name).is_some_and(|p| p["morphTargetBinds"].is_array()))
     {
         for name in ["blink", "blinkLeft", "blinkRight"] {
-            if let Some(blink) = preset.get_mut(name) {
+            if !explicit_look_at_presets.contains(name)
+                && let Some(blink) = preset.get_mut(name)
+                && blink.get("overrideLookAt").is_none()
+            {
                 blink["overrideLookAt"] = json!("blend");
             }
         }
@@ -824,10 +984,10 @@ mod tests {
         }
     }
 
-    fn mesh_with_morph() -> (PartTree, BTreeMap<SemanticPath, usize>, SemanticPath) {
+    fn mesh_with_morph() -> (PartTree, kata_lib::gltf::Built, SemanticPath) {
         let path: SemanticPath = "head".parse().expect("path");
         let mesh = Mesh {
-            positions: vec![[0.0; 3]; 3].into(),
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
             indices: vec![[0, 1, 2]].into(),
             morphs: vec![(
                 "m".into(),
@@ -840,20 +1000,17 @@ mod tests {
         };
         let mut parts = BTreeMap::new();
         parts.insert(path.clone(), mesh);
-        let nodes = BTreeMap::from([(path.clone(), 0)]);
-        (
-            PartTree {
-                parts,
-                ..PartTree::default()
-            },
-            nodes,
-            path,
-        )
+        let tree = PartTree {
+            parts,
+            ..PartTree::default()
+        };
+        let built = kata_lib::gltf::build(&tree).expect("build");
+        (tree, built, path)
     }
 
     #[test]
     fn expressions_reject_nonfinite_weights_and_duplicate_or_preset_colliding_keys() {
-        let (tree, nodes, path) = mesh_with_morph();
+        let (tree, built, path) = mesh_with_morph();
         let profile = Profile::builtin("vrm1").expect("vrm1");
 
         let bind = |weight: f32| {
@@ -867,7 +1024,7 @@ mod tests {
         let rejects = |expressions| {
             let mut tree = tree.clone();
             tree.mapping.expressions = expressions;
-            super::expressions(&tree, &nodes, &profile, &mut Manifest::new()).is_err()
+            super::expressions(&tree, &built, &profile, &mut Manifest::new()).is_err()
         };
         assert!(rejects(BTreeMap::from([("happy".into(), bind(f32::NAN))])));
         assert!(rejects(BTreeMap::from([

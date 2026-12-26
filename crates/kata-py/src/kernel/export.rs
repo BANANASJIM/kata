@@ -3,12 +3,15 @@ use std::collections::BTreeMap;
 
 use kata_export::{Error as ExportError, Gaze, NormalPolicy, Profile, ShadingNormalPolicy};
 use kata_model::driver::Driver;
-use kata_model::{Image, MToon, Mapping, Material, Mesh, PartTree, SemanticPath, SpringBones};
+use kata_model::{
+    ExpressionOptions, Image, MToon, Mapping, Material, Mesh, MorphBind, PartTree, SemanticPath, SpringBones,
+};
 use kata_view::png_rgba;
 use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::super::{Skeleton, to_python};
@@ -122,6 +125,59 @@ pub(super) fn kernel_profile_mtoon_ranges(profile: &str) -> PyResult<MtoonRanges
         .collect())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DetailedExpression {
+    #[serde(default, alias = "morphTargetBinds")]
+    morphs: Vec<MorphBind>,
+    #[serde(flatten)]
+    options: ExpressionOptions,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ExpressionInput {
+    Binds(Vec<MorphBind>),
+    Detailed(DetailedExpression),
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MappingInput {
+    #[serde(default)]
+    bones: BTreeMap<String, String>,
+    #[serde(default)]
+    expressions: BTreeMap<String, ExpressionInput>,
+}
+
+fn parse_mapping(value: Option<&Bound<'_, PyAny>>) -> PyResult<(Mapping, BTreeMap<String, ExpressionOptions>)> {
+    let input_map: MappingInput = from_python_opt(value, "mapping")?.unwrap_or_default();
+    let mut expressions = BTreeMap::new();
+    let mut expression_options = BTreeMap::new();
+    for (name, expr) in input_map.expressions {
+        match expr {
+            ExpressionInput::Binds(binds) => {
+                expressions.insert(name, binds);
+            }
+            ExpressionInput::Detailed(detailed) => {
+                if !detailed.morphs.is_empty() || detailed.options.is_empty() {
+                    expressions.insert(name.clone(), detailed.morphs);
+                }
+                if !detailed.options.is_empty() {
+                    expression_options.insert(name, detailed.options);
+                }
+            }
+        }
+    }
+    Ok((
+        Mapping {
+            bones: input_map.bones,
+            expressions,
+        },
+        expression_options,
+    ))
+}
+
 #[pyfunction(signature = (parts, materials, images, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, shading_normals = "bake_to_normal"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_export_glb<'py>(
@@ -139,7 +195,7 @@ pub(super) fn kernel_export_glb<'py>(
     let materials: BTreeMap<String, Material> = from_python(materials, "materials")?;
     let raw_images = extract_images(images)?;
     let skeleton = skeleton.map(|rig| rig.inner.clone());
-    let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
+    let (mapping, expression_options) = parse_mapping(mapping)?;
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
     let spring_bones: SpringBones = from_python_opt(spring_bones, "spring_bones")?.unwrap_or_default();
     let shading_policy = parse_shading_normal_policy(shading_normals)?;
@@ -154,6 +210,7 @@ pub(super) fn kernel_export_glb<'py>(
             drivers,
             spring_bones,
             mapping,
+            expression_options,
             first_person: BTreeMap::new(),
         };
         kata_export::core(&tree, shading_policy).map_err(RunError::Export)
@@ -199,7 +256,7 @@ pub(super) fn kernel_export_vrm<'py>(
     let raw_images = extract_images(images)?;
     let meta: Map<String, Value> = from_python(meta, "meta")?;
     let skeleton = skeleton.map(|rig| rig.inner.clone());
-    let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
+    let (mapping, expression_options) = parse_mapping(mapping)?;
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
     let spring_bones: SpringBones = from_python_opt(spring_bones, "spring_bones")?.unwrap_or_default();
     let gaze: Gaze = from_python_opt(gaze, "gaze")?.unwrap_or_default();
@@ -230,6 +287,7 @@ pub(super) fn kernel_export_vrm<'py>(
             drivers,
             spring_bones,
             mapping,
+            expression_options,
             first_person,
         };
         kata_export::export_mtoon(

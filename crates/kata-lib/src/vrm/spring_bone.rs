@@ -844,6 +844,7 @@ mod tests {
                 source: "spine".into(),
                 weight: 0.5,
                 roll: None,
+                aim: None,
             },
         );
         let (encoded, warnings) = encode(Some(&rig), &joint_nodes, &sb, &drivers).expect("valid encode");
@@ -1037,6 +1038,7 @@ mod tests {
                 source: "spine".into(),
                 weight: 0.5,
                 roll: None,
+                aim: None,
             },
         );
         let (_, warnings) = encode(Some(&rig), &joint_nodes, &sb, &drivers).expect("valid with warnings");

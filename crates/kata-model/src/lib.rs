@@ -136,6 +136,80 @@ pub enum FirstPersonType {
     FirstPersonOnly,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OverrideType {
+    #[default]
+    None,
+    Block,
+    Blend,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MaterialColorType {
+    Color,
+    EmissionColor,
+    ShadeColor,
+    MatcapColor,
+    RimColor,
+    OutlineColor,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialColorBind {
+    pub material: String,
+    #[serde(rename = "type")]
+    pub kind: MaterialColorType,
+    #[serde(alias = "targetValue")]
+    pub target_value: [f32; 4],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureTransformBind {
+    pub material: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<[f32; 2]>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpressionOptions {
+    #[serde(default, alias = "materialColorBinds", skip_serializing_if = "Vec::is_empty")]
+    pub material_colors: Vec<MaterialColorBind>,
+    #[serde(default, alias = "textureTransformBinds", skip_serializing_if = "Vec::is_empty")]
+    pub texture_transforms: Vec<TextureTransformBind>,
+    #[serde(default, alias = "isBinary", skip_serializing_if = "is_false")]
+    pub is_binary: bool,
+    #[serde(default, alias = "overrideBlink", skip_serializing_if = "Option::is_none")]
+    pub override_blink: Option<OverrideType>,
+    #[serde(default, alias = "overrideLookAt", skip_serializing_if = "Option::is_none")]
+    pub override_look_at: Option<OverrideType>,
+    #[serde(default, alias = "overrideMouth", skip_serializing_if = "Option::is_none")]
+    pub override_mouth: Option<OverrideType>,
+}
+
+impl ExpressionOptions {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.material_colors.is_empty()
+            && self.texture_transforms.is_empty()
+            && !self.is_binary
+            && self.override_blink.is_none()
+            && self.override_look_at.is_none()
+            && self.override_mouth.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PartTree {
     pub parts: BTreeMap<SemanticPath, Mesh>,
@@ -145,6 +219,7 @@ pub struct PartTree {
     pub drivers: BTreeMap<String, driver::Driver>,
     pub spring_bones: SpringBones,
     pub mapping: Mapping,
+    pub expression_options: BTreeMap<String, ExpressionOptions>,
     pub first_person: BTreeMap<SemanticPath, FirstPersonType>,
 }
 

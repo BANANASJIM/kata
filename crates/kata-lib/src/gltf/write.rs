@@ -15,6 +15,8 @@ use super::{Error, MTOON, MeshExtras, core_attribute};
 pub struct Built {
     pub root: Value,
     textures: BTreeMap<(String, Option<Sampler>), usize>,
+    images: BTreeMap<String, usize>,
+    materials: BTreeMap<String, usize>,
     pub bin: Vec<u8>,
     pub joint_nodes: Vec<usize>,
     pub part_nodes: BTreeMap<SemanticPath, usize>,
@@ -25,6 +27,18 @@ impl Built {
     #[must_use]
     pub fn texture(&self, image: &str, sampler: Option<Sampler>) -> Option<usize> {
         self.textures.get(&(image.to_owned(), sampler)).copied()
+    }
+
+    /// The index of an embedded glTF image by its Kata image key.
+    #[must_use]
+    pub fn image(&self, image: &str) -> Option<usize> {
+        self.images.get(image).copied()
+    }
+
+    /// The index of a glTF material by its Kata material name.
+    #[must_use]
+    pub fn material(&self, material: &str) -> Option<usize> {
+        self.materials.get(material).copied()
     }
 
     pub fn to_glb(&self) -> Result<Vec<u8>, Error> {
@@ -81,6 +95,8 @@ struct LibraryJson {
     images: Vec<Value>,
     samplers: Vec<Value>,
     index: BTreeMap<(String, Option<Sampler>), usize>,
+    image_index: BTreeMap<String, usize>,
+    material_index: BTreeMap<String, usize>,
 }
 
 fn library_json(tree: &PartTree, extra_textures: &[&TextureRef], out: &mut Out) -> Result<LibraryJson, Error> {
@@ -125,6 +141,16 @@ fn library_json(tree: &PartTree, extra_textures: &[&TextureRef], out: &mut Out) 
         }
         texture_json.push(texture);
     }
+    let material_index: BTreeMap<String, usize> = tree
+        .materials
+        .keys()
+        .enumerate()
+        .map(|(index, name)| (name.clone(), index))
+        .collect();
+    let image_index: BTreeMap<String, usize> = images
+        .iter()
+        .map(|(name, &index)| ((*name).to_owned(), index))
+        .collect();
     Ok(LibraryJson {
         materials,
         textures: texture_json,
@@ -134,6 +160,8 @@ fn library_json(tree: &PartTree, extra_textures: &[&TextureRef], out: &mut Out) 
             .into_iter()
             .map(|((image, sampler), index)| ((image.to_owned(), sampler), index))
             .collect(),
+        image_index,
+        material_index,
     })
 }
 
@@ -267,6 +295,8 @@ pub fn build_with_textures(tree: &PartTree, extra_textures: &[&TextureRef]) -> R
     Ok(Built {
         root,
         textures: library.index,
+        images: library.image_index,
+        materials: library.material_index,
         bin: out.bin,
         joint_nodes,
         part_nodes,
@@ -308,6 +338,15 @@ fn gltf_semantic(name: &str, width: usize) -> Option<Semantic> {
                 && width == 2
             {
                 return Some(Semantic::TexCoords(set));
+            }
+            if let Some(rest) = name.strip_prefix("color")
+                && !rest.is_empty()
+                && !rest.starts_with('0')
+                && rest.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(set) = rest.parse::<u32>()
+                && matches!(width, 3 | 4)
+            {
+                return Some(Semantic::Colors(set));
             }
             let sem = semantic(name)?;
             let valid_width = match sem {

@@ -929,7 +929,10 @@ def test_vrm_reads_standard_names_as_they_are(tmp_path: Path) -> None:
     assert isinstance(back, Data)
     mapping = back.to_plain()
     assert mapping["bones"] == {name: name for name in bones.names}
-    binds = {name: {(row["part"], row["morph"]) for row in rows} for name, rows in mapping["expressions"].items()}
+    binds = {
+        name: {(row["part"], row["morph"]) for row in (rows["morphs"] if isinstance(rows, dict) else rows)}
+        for name, rows in mapping["expressions"].items()
+    }
     assert binds["eye.blink"] == {("head.face", "eye.blink"), ("eye.lid", "eye.blink")}
     # One name stands for both sides where only the sides were made.
     assert binds["eye.smile"] == {
@@ -968,7 +971,10 @@ def _expressions(tmp_path: Path, *morphs: str, **more: Value) -> tuple[dict[str,
     back = kata.io.external.read(tmp_path / "out.vrm")[0]["mapping"]
     assert isinstance(back, Data)
     found = back.to_plain().get("expressions", {})
-    return {name: {row["morph"]: row["weight"] for row in rows} for name, rows in found.items()}, report
+    return {
+        name: {row["morph"]: row["weight"] for row in (rows["morphs"] if isinstance(rows, dict) else rows)}
+        for name, rows in found.items()
+    }, report
 
 
 def test_the_report_names_morphs_that_nothing_drives(tmp_path: Path) -> None:

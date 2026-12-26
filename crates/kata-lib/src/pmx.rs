@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use glam::Mat4;
-use kata_model::{Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
+use kata_model::{Attribute, Carry, Level, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
 
 use crate::import::{
     Error, FULL_ROUGH, NO_METAL, Names, Options, SkinTally, Textures, check_joints, count_loss, input, translucent,
@@ -123,7 +123,9 @@ struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
     uv: [f32; 2],
+    extra_uvs: Vec<[f32; 4]>,
     bones: Vec<(i64, f32)>,
+    edge_scale: f32,
 }
 
 struct Surface {
@@ -203,7 +205,10 @@ fn read_vertex(reader: &mut Reader, sizes: &Sizes, tally: &mut Tally) -> Result<
     let position = reader.floats()?;
     let normal = reader.floats()?;
     let uv = reader.floats()?;
-    reader.skip(sizes.extra_uvs * 16)?;
+    let mut extra_uvs = Vec::with_capacity(sizes.extra_uvs);
+    for _ in 0..sizes.extra_uvs {
+        extra_uvs.push(reader.floats()?);
+    }
     let kind = reader.u8()?;
     let bone = |reader: &mut Reader| reader.index(sizes.bone, true);
     let bones = match kind {
@@ -225,12 +230,14 @@ fn read_vertex(reader: &mut Reader, sizes: &Sizes, tally: &mut Tally) -> Result<
         }
         other => return Err(input("PMX", format!("unknown deform type {other}"))),
     };
-    reader.f32()?;
+    let edge_scale = reader.f32()?;
     Ok(Vertex {
         position,
         normal,
         uv,
+        extra_uvs,
         bones,
+        edge_scale,
     })
 }
 
@@ -398,7 +405,6 @@ pub fn read(bytes: &[u8], base: Option<&Path>, options: Options) -> Result<(Part
         reader.text(sizes.utf8)?;
     }
 
-    count_loss(&mut report, sizes.extra_uvs, "additional UV channels");
     let mut vertices = Vec::new();
     for _ in 0..reader.count("vertex")? {
         vertices.push(read_vertex(&mut reader, &sizes, &mut tally)?);
@@ -443,6 +449,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>, options: Options) -> Result<(Part
             indices: &indices,
             surfaces: &surfaces,
             morphs: &morphs,
+            extra_uvs: sizes.extra_uvs,
             scale,
         },
         &materials,
@@ -572,6 +579,7 @@ struct Source<'a> {
     indices: &'a [u32],
     surfaces: &'a [Surface],
     morphs: &'a [Offsets],
+    extra_uvs: usize,
     scale: f32,
 }
 
@@ -655,6 +663,43 @@ fn vertex_morphs(source: &Source, names: &[String], remapped: &Remapped, applied
     morphs
 }
 
+fn part_attributes(used: &[&Vertex], extra_uvs: usize) -> BTreeMap<String, Attribute> {
+    let mut attributes = BTreeMap::new();
+    for ch in 0..extra_uvs {
+        let is_vec2 = used
+            .iter()
+            .all(|vertex| vertex.extra_uvs[ch][2] == 0.0 && vertex.extra_uvs[ch][3] == 0.0);
+        let (width, values): (usize, Vec<f32>) = if is_vec2 {
+            (
+                2,
+                used.iter()
+                    .flat_map(|vertex| [vertex.extra_uvs[ch][0], vertex.extra_uvs[ch][1]])
+                    .collect(),
+            )
+        } else {
+            (4, used.iter().flat_map(|vertex| vertex.extra_uvs[ch]).collect())
+        };
+        let mut attr = Attribute::floats(width, values);
+        attr.level = Level::Corner;
+        attr.carry = Carry::LinearInIsland;
+        attributes.insert(format!("uv{}", ch + 1), attr);
+    }
+    let edge_scales: Vec<f32> = used
+        .iter()
+        .map(|vertex| {
+            let s = vertex.edge_scale;
+            if s.is_finite() && s >= 0.0 { s } else { 0.0 }
+        })
+        .collect();
+    if !edge_scales.is_empty() {
+        let mut attr = Attribute::floats(1, edge_scales);
+        attr.level = Level::Point;
+        attr.carry = Carry::Linear;
+        attributes.insert("outline_width".into(), attr);
+    }
+    attributes
+}
+
 fn build_parts(
     source: &Source,
     materials: &[String],
@@ -699,6 +744,7 @@ fn build_parts(
         };
         let path = unique_path(tree, &surface.name, &format!("material{}", tree.parts.len()), report)?;
         let (joint_slots, weight_slots) = skin.unzip();
+        let attributes = part_attributes(&used, source.extra_uvs);
         tree.parts.insert(
             path,
             Mesh {
@@ -707,6 +753,7 @@ fn build_parts(
                 uvs: Some(used.iter().map(|vertex| vertex.uv).collect()),
                 joints: joint_slots,
                 weights: weight_slots,
+                attributes,
                 indices: remapped
                     .corners
                     .as_chunks::<3>()

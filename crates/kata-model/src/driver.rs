@@ -8,6 +8,30 @@ pub enum Axis {
     Z,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AimAxis {
+    PositiveX,
+    NegativeX,
+    PositiveY,
+    NegativeY,
+    PositiveZ,
+    NegativeZ,
+}
+
+impl AimAxis {
+    #[must_use]
+    pub const fn unit(self) -> [f32; 3] {
+        match self {
+            Self::PositiveX => [1.0, 0.0, 0.0],
+            Self::NegativeX => [-1.0, 0.0, 0.0],
+            Self::PositiveY => [0.0, 1.0, 0.0],
+            Self::NegativeY => [0.0, -1.0, 0.0],
+            Self::PositiveZ => [0.0, 0.0, 1.0],
+            Self::NegativeZ => [0.0, 0.0, -1.0],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Driver {
@@ -15,6 +39,8 @@ pub struct Driver {
     pub weight: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roll: Option<Axis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<AimAxis>,
 }
 
 impl Driver {

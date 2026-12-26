@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,8 @@ _MAPPED_PREVIEW_INPUTS = frozenset(
 )
 _RGB_LEN = 3
 _EPS = 1e-6
+_ZERO_SCALE_EPS = 1e-12
+_ZERO_SCALE_READ_SENTINEL = 1e15
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,16 +167,77 @@ def _connected_shader(pxr: PxrModules, inp: Any) -> tuple[Any, str] | None:
     return pxr.usd_shade.Shader(prim), str(source_name)
 
 
-def _read_mtlx_texcoord(pxr: PxrModules, img_shader: Any) -> int | None:
+def _read_vec2_raw(shader: Any, name: str, default: tuple[float, float]) -> tuple[float, float]:
+    inp = shader.GetInput(name)
+    if not inp or not inp.GetAttr().HasAuthoredValue():
+        return default
+    raw = inp.Get()
+    if hasattr(raw, "__len__") and len(raw) >= 2:  # noqa: PLR2004
+        return (float(raw[0]), float(raw[1]))
+    return default
+
+
+def _read_float_raw(shader: Any, name: str, default: float = 0.0) -> float:
+    inp = shader.GetInput(name)
+    if not inp or not inp.GetAttr().HasAuthoredValue():
+        return default
+    return float(inp.Get())
+
+
+def _usd_uv_transform_to_gltf(
+    translation: tuple[float, float],
+    scale: tuple[float, float],
+    rot_rad: float,
+) -> dict[str, Any] | None:
+    tx, ty = translation
+    su, sv = scale
+    cos_r, sin_r = math.cos(rot_rad), math.sin(rot_rad)
+    ou = tx - sv * sin_r
+    ov = 1.0 - ty - sv * cos_r
+    tf: dict[str, Any] = {}
+    if abs(ou) > _EPS or abs(ov) > _EPS:
+        tf["offset"] = [ou, ov]
+    if abs(su - 1.0) > _EPS or abs(sv - 1.0) > _EPS:
+        tf["scale"] = [su, sv]
+    if abs(rot_rad) > _EPS:
+        tf["rotation"] = rot_rad
+    return tf or None
+
+
+def _mtlx_scale_to_gltf(scale: float) -> float:
+    if abs(scale) >= _ZERO_SCALE_READ_SENTINEL or abs(scale) <= _ZERO_SCALE_EPS:
+        return 0.0
+    return 1.0 / scale
+
+
+def _read_mtlx_texcoord(pxr: PxrModules, img_shader: Any) -> tuple[int | None, dict[str, Any] | None]:
     conn = _connected_shader(pxr, img_shader.GetInput("texcoord"))
     if conn is None:
-        return None
+        return None, None
     uv_shader, _ = conn
-    if str(uv_shader.GetIdAttr().Get() or "") != "ND_texcoord_vector2":
-        return None
+    shader_id = str(uv_shader.GetIdAttr().Get() or "")
+    transform: dict[str, Any] | None = None
+    if shader_id == "ND_place2d_vector2":
+        sm_x, sm_y = _read_vec2_raw(uv_shader, "scale", (1.0, 1.0))
+        om_x, om_y = _read_vec2_raw(uv_shader, "offset", (0.0, 0.0))
+        px, py = _read_vec2_raw(uv_shader, "pivot", (0.0, 0.0))
+        rot_m_deg = _read_float_raw(uv_shader, "rotate", 0.0)
+        su, sv = _mtlx_scale_to_gltf(sm_x), _mtlx_scale_to_gltf(sm_y)
+        rot_rad = -math.radians(rot_m_deg)
+        cos_r, sin_r = math.cos(rot_rad), math.sin(rot_rad)
+        tx = px - om_x - (cos_r * su * px - sin_r * sv * py)
+        ty = py - om_y - (sin_r * su * px + cos_r * sv * py)
+        transform = _usd_uv_transform_to_gltf((tx, ty), (su, sv), rot_rad)
+        nxt = _connected_shader(pxr, uv_shader.GetInput("texcoord"))
+        if nxt is None:
+            return None, transform
+        uv_shader, _ = nxt
+        shader_id = str(uv_shader.GetIdAttr().Get() or "")
+    if shader_id != "ND_texcoord_vector2":
+        return None, transform
     idx_inp = uv_shader.GetInput("index")
     val = idx_inp.Get() if idx_inp else None
-    return int(val) if val is not None else None
+    return (int(val) if val is not None else None), transform
 
 
 def _step_mtlx_input(pxr: PxrModules, shader: Any, input_name: str) -> tuple[Any | None, str]:
@@ -285,9 +349,11 @@ def _read_mtlx_texture(ctx: _MatReadCtx, inp: Any, key: str) -> dict[str, Any] |
         binding["scale"] = scale
     if factor is not None:
         binding["factor"] = factor
-    texcoord = _read_mtlx_texcoord(ctx.pxr, shader)
+    texcoord, transform = _read_mtlx_texcoord(ctx.pxr, shader)
     if texcoord is not None and texcoord != 0:
         binding["texcoord"] = texcoord
+    if transform is not None:
+        binding["transform"] = transform
     sampler = _read_mtlx_sampler(shader)
     if sampler:
         binding["sampler"] = sampler
@@ -316,20 +382,31 @@ def _read_mtlx_open_pbr(ctx: _MatReadCtx, mat: Any) -> dict[str, Any] | None:
     return open_pbr
 
 
-def _read_preview_texcoord(pxr: PxrModules, tex_shader: Any) -> int | None:
+def _read_preview_texcoord(pxr: PxrModules, tex_shader: Any) -> tuple[int | None, dict[str, Any] | None]:
     conn = _connected_shader(pxr, tex_shader.GetInput("st"))
     if conn is None:
-        return None
+        return None, None
     reader, _ = conn
+    shader_id = str(reader.GetIdAttr().Get() or "")
+    transform: dict[str, Any] | None = None
+    if shader_id == "UsdTransform2d":
+        tx, ty = _read_vec2_raw(reader, "translation", (0.0, 0.0))
+        su, sv = _read_vec2_raw(reader, "scale", (1.0, 1.0))
+        rot_rad = math.radians(_read_float_raw(reader, "rotation", 0.0))
+        transform = _usd_uv_transform_to_gltf((tx, ty), (su, sv), rot_rad)
+        nxt = _connected_shader(pxr, reader.GetInput("in"))
+        if nxt is None:
+            return None, transform
+        reader, _ = nxt
     var_inp = reader.GetInput("varname")
     if not var_inp or not var_inp.GetAttr().HasAuthoredValue():
-        return None
+        return None, transform
     varname = str(var_inp.Get())
     if varname in ("st", "st0"):
-        return 0
+        return 0, transform
     if varname.startswith("st") and varname[2:].isdigit():
-        return int(varname[2:])
-    return None
+        return int(varname[2:]), transform
+    return None, transform
 
 
 def _read_preview_sampler(tex_shader: Any) -> dict[str, str]:
@@ -385,9 +462,11 @@ def _read_preview_texture(
     binding: dict[str, Any] = {"image": f"image/{tex_name}"}
     if want_component and out_name in ("r", "g", "b", "a"):
         binding["component"] = out_name
-    texcoord = _read_preview_texcoord(ctx.pxr, tex_shader)
+    texcoord, transform = _read_preview_texcoord(ctx.pxr, tex_shader)
     if texcoord is not None and texcoord != 0:
         binding["texcoord"] = texcoord
+    if transform is not None:
+        binding["transform"] = transform
     sampler = _read_preview_sampler(tex_shader)
     if sampler:
         binding["sampler"] = sampler

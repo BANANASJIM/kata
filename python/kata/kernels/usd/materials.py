@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -24,6 +25,8 @@ _DRAW_JSON_KEYS = frozenset({"stencil", "cast_shadow", "receive_shadow"})
 _VEC2_LEN = 2
 _RGB_LEN = 3
 _EPS = 1e-6
+_ZERO_SCALE_EPS = 1e-12
+_ZERO_SCALE_SENTINEL = 1e20
 _DEFAULT_ALPHA_CUTOFF = 0.5
 _DEFAULT_BASE_COLOR = (0.8, 0.8, 0.8)
 _NORMAL_SCALE = (2.0, 2.0, 2.0, 1.0)
@@ -130,6 +133,60 @@ def _set_mtlx_scalar(pxr: PxrModules, shader: Any, key: str, inp_type: str, valu
         inp.Set(pxr.gf.Vec3f(float(value[0]), float(value[1]), float(value[2])))
 
 
+def _gltf_to_usd_uv_transform(transform: Mapping[str, Any]) -> tuple[tuple[float, float], tuple[float, float], float]:
+    """Convert glTF top-left `KHR_texture_transform` to OpenUSD bottom-left `(translation, scale, rotation_deg)`."""
+    raw_offset = transform.get("offset", (0.0, 0.0))
+    raw_scale = transform.get("scale", (1.0, 1.0))
+    ou, ov = float(raw_offset[0]), float(raw_offset[1])
+    su, sv = float(raw_scale[0]), float(raw_scale[1])
+    rot_rad = float(transform.get("rotation", 0.0))
+    cos_r, sin_r = math.cos(rot_rad), math.sin(rot_rad)
+    tx = ou + sv * sin_r
+    ty = 1.0 - ov - sv * cos_r
+    return (tx, ty), (su, sv), math.degrees(rot_rad)
+
+
+def _mtlx_inv_scale(scale: float) -> float:
+    return 1.0 / scale if abs(scale) > _ZERO_SCALE_EPS else _ZERO_SCALE_SENTINEL
+
+
+def _wire_mtlx_texcoord(
+    ctx: _MaterialContext,
+    img_shader: Any,
+    safe_key: str,
+    texcoord: int,
+    transform: Any,
+) -> None:
+    pxr = ctx.pxr
+    if isinstance(transform, Mapping) and transform:
+        (tx, ty), (su, sv), rot_deg = _gltf_to_usd_uv_transform(transform)
+        sm_u, sm_v = _mtlx_inv_scale(su), _mtlx_inv_scale(sv)
+        om_u, om_v = -tx, -ty
+        rot_m = -rot_deg
+        has_scale = abs(sm_u - 1.0) > _EPS or abs(sm_v - 1.0) > _EPS
+        has_rot = abs(rot_m) > _EPS
+        has_offset = abs(om_u) > _EPS or abs(om_v) > _EPS
+        if has_scale or has_rot or has_offset:
+            place = pxr.usd_shade.Shader.Define(ctx.stage, f"{ctx.mat_path}/mtlx_place2d_{safe_key}")
+            place.CreateIdAttr("ND_place2d_vector2")
+            place.CreateInput("texcoord", pxr.sdf.ValueTypeNames.Float2).ConnectToSource(
+                _mtlx_texcoord_out(ctx, texcoord)
+            )
+            if has_scale:
+                place.CreateInput("scale", pxr.sdf.ValueTypeNames.Float2).Set(pxr.gf.Vec2f(sm_u, sm_v))
+            if has_rot:
+                place.CreateInput("rotate", pxr.sdf.ValueTypeNames.Float).Set(rot_m)
+            if has_offset:
+                place.CreateInput("offset", pxr.sdf.ValueTypeNames.Float2).Set(pxr.gf.Vec2f(om_u, om_v))
+            uv_out = place.CreateOutput("out", pxr.sdf.ValueTypeNames.Float2)
+            img_shader.CreateInput("texcoord", pxr.sdf.ValueTypeNames.Float2).ConnectToSource(uv_out)
+            return
+    if texcoord != 0:
+        img_shader.CreateInput("texcoord", pxr.sdf.ValueTypeNames.Float2).ConnectToSource(
+            _mtlx_texcoord_out(ctx, texcoord)
+        )
+
+
 def _wire_mtlx_image(
     ctx: _MaterialContext,
     key: str,
@@ -160,11 +217,7 @@ def _wire_mtlx_image(
         for prop in _SAMPLER_INPUTS:
             if prop in sampler:
                 img_shader.CreateInput(prop, pxr.sdf.ValueTypeNames.String).Set(str(sampler[prop]))
-    texcoord = int(binding.get("texcoord", 0))
-    if texcoord != 0:
-        img_shader.CreateInput("texcoord", pxr.sdf.ValueTypeNames.Float2).ConnectToSource(
-            _mtlx_texcoord_out(ctx, texcoord)
-        )
+    _wire_mtlx_texcoord(ctx, img_shader, safe_key, int(binding.get("texcoord", 0)), binding.get("transform"))
     return img_shader.CreateOutput("out", _sdf_type(pxr, img_type))
 
 
@@ -247,7 +300,25 @@ def _create_preview_texture(
     tex.CreateIdAttr("UsdUVTexture")
     tex.CreateInput("file", pxr.sdf.ValueTypeNames.Asset).Set(pxr.sdf.AssetPath(asset_path))
     texcoord = int(binding.get("texcoord", 0))
-    tex.CreateInput("st", pxr.sdf.ValueTypeNames.Float2).ConnectToSource(_preview_texcoord_out(ctx, texcoord))
+    st_out = _preview_texcoord_out(ctx, texcoord)
+    transform = binding.get("transform")
+    if isinstance(transform, Mapping) and transform:
+        (tx, ty), (su, sv), rot_deg = _gltf_to_usd_uv_transform(transform)
+        has_scale = abs(su - 1.0) > _EPS or abs(sv - 1.0) > _EPS
+        has_rot = abs(rot_deg) > _EPS
+        has_trans = abs(tx) > _EPS or abs(ty) > _EPS
+        if has_scale or has_rot or has_trans:
+            xf = pxr.usd_shade.Shader.Define(ctx.stage, f"{ctx.mat_path}/preview_xform_{escape_identifier(input_name)}")
+            xf.CreateIdAttr("UsdTransform2d")
+            xf.CreateInput("in", pxr.sdf.ValueTypeNames.Float2).ConnectToSource(st_out)
+            if has_scale:
+                xf.CreateInput("scale", pxr.sdf.ValueTypeNames.Float2).Set(pxr.gf.Vec2f(su, sv))
+            if has_rot:
+                xf.CreateInput("rotation", pxr.sdf.ValueTypeNames.Float).Set(rot_deg)
+            if has_trans:
+                xf.CreateInput("translation", pxr.sdf.ValueTypeNames.Float2).Set(pxr.gf.Vec2f(tx, ty))
+            st_out = xf.CreateOutput("result", pxr.sdf.ValueTypeNames.Float2)
+    tex.CreateInput("st", pxr.sdf.ValueTypeNames.Float2).ConnectToSource(st_out)
     tex.CreateInput("sourceColorSpace", pxr.sdf.ValueTypeNames.Token).Set(
         _preview_color_space(binding, is_normal=is_normal, slot_space=slot_space)
     )

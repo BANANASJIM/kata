@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use kata_model::{
     Report,
-    driver::{Axis, Driver},
+    driver::{AimAxis, Axis, Driver},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,10 +12,11 @@ pub const NAME: &str = "VRMC_node_constraint";
 
 #[must_use]
 pub fn encode(source: usize, driver: &Driver) -> Value {
-    let rule = driver.roll.map_or_else(
-        || json!({"rotation":{"source":source,"weight":driver.weight}}),
-        |axis| json!({"roll":{"source":source,"weight":driver.weight,"rollAxis":axis}}),
-    );
+    let rule = match (driver.roll, driver.aim) {
+        (Some(axis), _) => json!({"roll":{"source":source,"weight":driver.weight,"rollAxis":axis}}),
+        (None, Some(axis)) => json!({"aim":{"source":source,"weight":driver.weight,"aimAxis":axis}}),
+        (None, None) => json!({"rotation":{"source":source,"weight":driver.weight}}),
+    };
     json!({"specVersion":"1.0","constraint":rule})
 }
 
@@ -30,16 +31,19 @@ fn decode(value: &Value, joints: &BTreeMap<u64, String>) -> Option<Driver> {
         return None;
     }
     let constraint = value["constraint"].as_object()?;
-    let (rule, roll) = if let Some(rule) = constraint.get("roll") {
-        (rule, Some(Axis::deserialize(&rule["rollAxis"]).ok()?))
+    let (rule, roll, aim) = if let Some(rule) = constraint.get("roll") {
+        (rule, Some(Axis::deserialize(&rule["rollAxis"]).ok()?), None)
+    } else if let Some(rule) = constraint.get("aim") {
+        (rule, None, Some(AimAxis::deserialize(&rule["aimAxis"]).ok()?))
     } else {
-        (constraint.get("rotation")?, None)
+        (constraint.get("rotation")?, None, None)
     };
     let rule = Rule::deserialize(rule).ok()?;
     Some(Driver {
         source: joints.get(&rule.source)?.clone(),
         weight: rule.weight.unwrap_or(1.),
         roll,
+        aim,
     })
 }
 
@@ -57,7 +61,7 @@ pub(crate) fn read(
             drivers.insert(target.clone(), driver);
         } else {
             report.losses.push(format!(
-                "dropped {NAME} at node {i}: only joint roll and rotation 1.0 are supported"
+                "dropped {NAME} at node {i}: only joint roll, aim and rotation 1.0 are supported"
             ));
         }
     }

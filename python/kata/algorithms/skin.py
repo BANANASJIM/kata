@@ -661,13 +661,17 @@ def _trial_poses(table: Mapping[str, Mapping[str, Any]]) -> dict[str, Turns]:
 
 
 def _trial_moments(
-    skeleton: Skeleton, springs: Mapping[str, Any], poses: Mapping[str, Turns], over_s: float
+    skeleton: Skeleton,
+    springs: Mapping[str, Any],
+    poses: Mapping[str, Turns],
+    over_s: float,
+    drivers: Mapping[str, Any],
 ) -> Iterator[tuple[str, str, Skeleton]]:
     """Each pose as the body stops in it after `over_s` seconds, and when the springs have come to rest."""
     rest = packing.from_skeleton(skeleton)
     swing = {"dt": 1 / 60, "over_s": over_s, "at_s": over_s}
     for name, turns in poses.items():
-        end = native.pose_skeleton(rest, turns, None, None, {}, bake=False)
+        end = native.pose_skeleton(rest, turns, None, None, drivers, bake=False)
         for when, (rig, _) in (
             ("as it stops", native.spring_swing(rest, end, springs, swing)),
             ("at rest", native.spring_settle(end, springs, {})),
@@ -676,7 +680,7 @@ def _trial_moments(
             yield name, when, Skeleton(skeleton.names, joint)
 
 
-@register(id="strand_trial", live=("strands", "skeleton", "spring_bones", "chains"))
+@register(id="strand_trial", live=("strands", "skeleton", "spring_bones", "chains", "drivers"))
 def strand_trial(  # noqa: PLR0913
     strands: Geometry,
     skeleton: Skeleton,
@@ -684,6 +688,7 @@ def strand_trial(  # noqa: PLR0913
     spring_bones: Data | Mapping[str, Any],
     chains: Data | Mapping[str, Any],
     poses: Mapping[str, Turns] | None = None,
+    drivers: Data | Mapping[str, Any] | None = None,
     over_s: float = 0.2,
     **body: Geometry,
 ) -> tuple[Data, dict[str, Any]]:
@@ -728,6 +733,7 @@ def strand_trial(  # noqa: PLR0913
         raise ValueError(message)
     table = strand_kernel.rows(chains.value if isinstance(chains, Data) else chains)
     springs = spring_bones.to_plain() if isinstance(spring_bones, Data) else dict(spring_bones)
+    driver_map = {} if drivers is None else (drivers.to_plain() if isinstance(drivers, Data) else dict(drivers))
     chain_of = np.full(len(skeleton.names), -1)
     for number, row in enumerate(table.values()):
         chain_of[[skin_kernel.joint_index(skeleton.names, joint) for joint in row["joints"]]] = number
@@ -742,7 +748,7 @@ def strand_trial(  # noqa: PLR0913
 
     depths: dict[str, dict[str, Any]] = {}
     inside: dict[str, dict[str, Any]] = {}
-    moments = list(_trial_moments(skeleton, springs, poses or _trial_poses(table), float(over_s)))
+    moments = list(_trial_moments(skeleton, springs, poses or _trial_poses(table), float(over_s), driver_map))
     with ThreadPoolExecutor(max_workers=8) as pool:
         measured = list(pool.map(lambda moment: _depth(strands, surfaces, moment[2]), moments))
     locations: dict[str, tuple[Skeleton, _Contact, int]] = {}

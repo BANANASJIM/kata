@@ -94,6 +94,7 @@ pub enum MetaType {
     String,
     Strings,
     Boolean,
+    Image,
 }
 
 #[derive(Debug, Deserialize)]
