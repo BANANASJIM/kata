@@ -295,7 +295,7 @@ fn the_lids_follow_as_far_as_the_eye_turns() {
 
 #[test]
 fn lids_that_meet_over_a_forward_iris_make_room_for_it() {
-    let far = json!({"iris_depth": 0.0, "turn_deg": 25, "anatomy": {"iris_flatten": 0.0}});
+    let far = json!({"iris_depth": 0.0, "turn_deg": 25, "anatomy": {"iris_flatten": 0.0, "yaw_track": 0.0}});
     let (_, found) = rigged(mask(), &far, &json!({}));
     let effects = found.report["readings"]["effects"].as_array().expect("effects");
     assert!(
@@ -307,6 +307,13 @@ fn lids_that_meet_over_a_forward_iris_make_room_for_it() {
     // What is left shows, for the blink as for the other states.
     let warnings = found.report["warnings"].to_string();
     assert!(warnings.contains("through the skin at eye.blink"), "{warnings}");
+
+    // Even a round iris needs clearance once its tilt changes independently of the ball.
+    let tracked = json!({"iris_depth": 0.0, "turn_deg": 25, "anatomy": {"iris_flatten": 0.0}});
+    let (_, found) = rigged(mask(), &tracked, &json!({}));
+    let warnings = found.report["warnings"].to_string();
+    assert!(warnings.contains("moved back"), "{warnings}");
+    assert!(!warnings.contains("protrude"), "{warnings}");
 }
 
 #[test]
@@ -462,4 +469,133 @@ fn eye_layers_clearance_and_iris_center_are_invariant_across_tessellation_preset
             }
         }
     }
+}
+
+fn eye_parts(design: &serde_json::Value) -> (BTreeMap<String, Mesh>, build::Rigged) {
+    let (rig, skeleton, found) =
+        build::rig(mask(), empty_context(None), None, Some(design), &Lids::new()).expect("rig");
+    let selection = serde_json::from_value(json!({})).expect("all layers");
+    let (parts, report) =
+        build::layers(&rig, empty_context(Some(skeleton)), &found.known, None, selection).expect("layers");
+    assert!(report.get("warnings").is_none(), "{report}");
+    (parts, found)
+}
+
+#[test]
+fn the_temple_wrap_keeps_the_center_and_nose_side_flat_on_both_eyes() {
+    let (wrapped, found) = eye_parts(&json!({}));
+    let (flat, _) = eye_parts(&json!({"anatomy": {"iris_side_wrap": [0., 0.]}}));
+    let warnings = found.report["warnings"].to_string();
+    for problem in ["behind the", "protrude", "single ring"] {
+        assert!(!warnings.contains(problem), "{warnings}");
+    }
+    let iris = &wrapped["iris"];
+    let half = iris.positions.len() / 2;
+    let point = |m: &Mesh, i: usize| DVec3::from(m.positions[i].map(f64::from));
+    for (start, side, sign) in [(0, "L", 1.), (half, "R", -1.)] {
+        let sine = morph(iris, &format!("eye.yaw_sin.{side}"));
+        let span = start..start + half;
+        let pole = point(iris, start);
+        let middle = point(&flat["iris"], start);
+        let radius = span
+            .clone()
+            .map(|i| (point(iris, i).x - pole.x).abs())
+            .fold(0., f64::max);
+        let mut recess = 0_f64;
+        for i in span {
+            let p = point(iris, i) - pole;
+            let q = point(&flat["iris"], i) - middle;
+            let x = sign * p.x / radius;
+            if x <= 0.4 + 1e-5 {
+                assert!(p.distance(q) < 1e-6, "{side} vertex {i} moved inside the flat zone");
+            } else {
+                assert!(p.z <= q.z + 1e-6);
+                recess = recess.max(q.z - p.z);
+            }
+            if x > 1. - 1e-5 {
+                assert!(
+                    DVec3::from(sine[i].map(f64::from)).length() < 1e-7,
+                    "wrapped rim tilted"
+                );
+            } else if x < -1. + 1e-5 {
+                assert!(
+                    p.x.mul_add(0.45, f64::from(sine[i][2])).abs() < 1e-7,
+                    "nasal rim lost tilt"
+                );
+            }
+        }
+        assert!(recess > 1e-3, "{side} rim only recessed {recess} m");
+    }
+}
+
+#[test]
+fn yaw_track_binds_only_the_moving_layers_and_only_on_their_own_side() {
+    let (parts, found) = eye_parts(&json!({}));
+    for kind in ["eye.yaw_sin", "eye.yaw_arc"] {
+        assert!(!found.expressions.contains_key(kind));
+        for side in ["L", "R"] {
+            let key = format!("{kind}.{side}");
+            assert_eq!(found.expressions[&key], vec![(key.clone(), 1.)]);
+            for role in ["iris", "pupil", "cornea", "highlight"] {
+                let part = &parts[role];
+                let delta = morph(part, &key);
+                let (left, right) = delta.split_at(delta.len() / 2);
+                let (own, other) = if side == "L" { (left, right) } else { (right, left) };
+                assert!(own.iter().flatten().any(|v| v.abs() > 1e-6), "{role} missing {key}");
+                assert!(other.iter().flatten().all(|v| v.abs() < 1e-7));
+                if role == "iris" {
+                    assert!(DVec3::from(own[0].map(f64::from)).length() < 1e-7);
+                }
+                assert!(!part.morphs.iter().any(|(n, _)| n.starts_with("retract.")));
+            }
+            assert!(!parts["sclera"].morphs.iter().any(|(n, _)| *n == key));
+        }
+    }
+    let (rigid, found) = eye_parts(&json!({"anatomy": {"yaw_track": 0.}}));
+    assert!(!found.expressions.keys().any(|key| key.starts_with("eye.yaw_")));
+    assert_eq!(rigid["iris"].morphs.len(), 0);
+}
+
+#[test]
+fn yaw_track_is_a_fraction_shared_by_the_rig_and_layers() {
+    for bad in [json!(-0.1), json!(1.1), json!(null)] {
+        let design = json!({"anatomy": {"yaw_track": bad}});
+        let error = build::rig(mask(), empty_context(None), None, Some(&design), &Lids::new())
+            .err()
+            .expect("invalid gain");
+        assert!(error.to_string().contains("yaw_track"), "{error}");
+    }
+    let (rig, skeleton, found) = build::rig(mask(), empty_context(None), None, None, &Lids::new()).expect("rig");
+    let error = build::layers(
+        &rig,
+        empty_context(Some(skeleton)),
+        &found.known,
+        Some(&json!({"anatomy": {"yaw_track": 0.2}})),
+        serde_json::from_value(json!({})).expect("selection"),
+    )
+    .expect_err("shared gain");
+    assert!(error.to_string().contains("yaw_track"), "{error}");
+}
+
+#[test]
+fn the_white_makes_room_for_counter_tilt_and_warns_if_moved_forward_again() {
+    let extreme = json!({"sclera_depth": 0.088, "anatomy": {"yaw_track": 1.0, "iris_side_wrap": [0.0, 0.0]}});
+    let (rig_ext, skel_ext, found_ext) =
+        build::rig(mask(), empty_context(None), None, Some(&extreme), &Lids::new()).expect("extreme yaw_track rig");
+    assert!(
+        found_ext.report["design"]["sclera_depth"]
+            .as_f64()
+            .expect("sclera_depth")
+            > 0.088
+    );
+    let (_, bad_rep) = build::layers(
+        &rig_ext,
+        empty_context(Some(skel_ext)),
+        &found_ext.known,
+        Some(&json!({"sclera_depth": 0.088})),
+        serde_json::from_value(json!({"roles": ["iris", "sclera"]})).expect("sel"),
+    )
+    .expect("layers shallow override");
+    let warnings = bad_rep["warnings"].to_string();
+    assert!(warnings.contains("anatomy.yaw_track"), "{warnings}");
 }

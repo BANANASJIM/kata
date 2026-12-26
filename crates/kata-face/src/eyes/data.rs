@@ -109,6 +109,7 @@ pub struct EnvelopeSampling {
 
 #[derive(Deserialize)]
 pub struct Disk {
+    pub wrap_taper: f64,
     pub iris_uv: [f64; 2],
     pub other_uv: [f64; 2],
     pub lift: BTreeMap<String, f64>,
@@ -202,6 +203,7 @@ pub struct Anatomy {
     pub lid_flare: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pivot: Option<[f64; 3]>,
+    pub yaw_track: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -294,6 +296,21 @@ impl Design {
 
     pub(super) fn lid_flare(&self) -> f64 {
         self.anatomy.as_ref().and_then(|a| a.lid_flare).unwrap_or_default()
+    }
+
+    pub(super) fn iris_axes(&self) -> glam::DVec2 {
+        glam::DVec2::new(self.iris_width, self.iris_height) / 2.
+    }
+
+    pub(super) fn yaw_gain(&self) -> f64 {
+        if self.support.is_some() {
+            0.
+        } else if let Some(a) = &self.anatomy {
+            a.yaw_track
+        } else {
+            // A flattened globe retains this fraction of the sphere's tilt in the socket frame.
+            1. - self.ball_flatten.powi(2)
+        }
     }
 }
 
@@ -389,6 +406,9 @@ impl Data {
                 .is_some_and(|sides| sides.iter().any(|k| !(0. ..=1.).contains(k)))
             {
                 return Err(input("anatomy.iris_side_wrap fractions must be in [0, 1]"));
+            }
+            if !(0. ..=1.).contains(&a.yaw_track) {
+                return Err(input("anatomy.yaw_track must be in [0, 1]"));
             }
             if design.lid_flare() < 0. {
                 return Err(input("anatomy.lid_flare must be nonnegative"));

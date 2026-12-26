@@ -4,10 +4,12 @@ use glam::{DVec2, DVec3};
 
 use super::{
     data::{Anatomy, Data, Design, Pivot},
-    frame::{Eye, skin_hit},
+    frame::{Eye, Skins, skin_hit},
+    gaze,
     math::lstsq,
     opening::Opening,
     patch::{Follow, Patch, disk, disk_points},
+    travel::Overlap,
 };
 
 #[derive(Clone, Copy)]
@@ -15,10 +17,12 @@ struct Cap {
     center: DVec3,
     radius: f64,
     flatten: f64,
+    wrap: [f64; 2],
+    taper: f64,
 }
 
 impl Cap {
-    fn through(a: DVec3, b: DVec3, anatomy: &Anatomy) -> Self {
+    fn through(a: DVec3, b: DVec3, anatomy: &Anatomy, taper: f64) -> Self {
         let radius = anatomy.lid_radius;
         let half = (b - a) / 2.;
         let forward = half.cross(DVec3::Y).normalize();
@@ -27,7 +31,19 @@ impl Cap {
             center: a + half - forward * distance,
             radius,
             flatten: anatomy.iris_flatten.unwrap_or_default(),
+            wrap: anatomy.iris_side_wrap.unwrap_or_default(),
+            taper,
         }
+    }
+
+    fn wrap_weight(self, p: DVec2) -> f64 {
+        let [nasal, temple] = self.wrap;
+        let width = if p.x < 0. { nasal } else { temple };
+        if width == 0. {
+            return 0.;
+        }
+        let band = kata_lib::curve::smoothstep(1. - width, 1., p.x.abs());
+        band * (1. - self.taper * p.y.powi(2)).max(0.)
     }
 
     fn front(self, xy: DVec2, depth: f64) -> f64 {
@@ -175,29 +191,25 @@ impl Eye<'_> {
         p
     }
 
-    // A recessed interior can cross the white even when the rim stays clear.
-    pub(super) fn turn_gap(&self) -> Option<f64> {
-        self.d.anatomy.as_ref()?.pivot?;
+    pub(super) fn turn_gap(&self) -> Overlap {
         let Shape::Cap(cap) = self.support.shape else {
-            return None;
+            return Overlap::default();
         };
-        let pivot = self.support.pivot;
-        let forward = (self.iris(DVec2::ZERO) - pivot).normalize();
         let white = white_axes(self.t, self.d);
-        let angle = self.d.turn_deg;
-        let [samples, rings] = self.t.probe.iris;
-        let disk: Vec<_> = disk_points(samples, rings).map(|p| self.iris(p) - pivot).collect();
-        let mut gap: f64 = 0.;
-        for (yaw, pitch) in [(angle, 0.), (-angle, 0.), (0., angle), (0., -angle)] {
-            let turn = super::gaze::turn(forward, yaw, pitch);
-            for &v in &disk {
-                let q = pivot + turn * v;
-                if (q.truncate() / white).length_squared() <= 1. {
-                    gap = gap.min(q.z - cap.front(q.truncate(), self.d.sclera_depth));
-                }
+        self.overlaps(cap.center.z, |q| {
+            if (q.truncate() / white).length_squared() <= 1. {
+                cap.front(q.truncate(), self.d.sclera_depth) - q.z
+            } else {
+                0.
             }
-        }
-        (gap < 0.).then_some(-gap)
+        })
+    }
+
+    /// Effective horizontal counter-tilt gain at a world-space optics vertex.
+    pub(super) fn vertex_yaw_gain(&self, world_pos: DVec3) -> f64 {
+        let local_xy = ((world_pos - self.center) / self.scale).truncate();
+        let p = (local_xy - self.support.at) / self.d.iris_axes();
+        self.support.local_yaw_gain(p, self.d)
     }
 
     pub(super) fn sclera(&self) -> Patch {
@@ -292,7 +304,7 @@ impl Support {
             return Self::own(rim, o, d, t, offset, own);
         }
         if let Some(a) = &d.anatomy {
-            let mut cap = Cap::through(rim[0], rim[o.upper.len() - 1], a);
+            let mut cap = Cap::through(rim[0], rim[o.upper.len() - 1], a, t.disk.wrap_taper);
             cap.center.z -= rim.iter().map(|p| cap.front(p.truncate(), 0.) - p.z).fold(0., f64::max);
             return Ok(Self {
                 shape: Shape::Cap(cap),
@@ -377,18 +389,9 @@ impl Support {
         Some(self.pivot.truncate().extend(field.front(self.pivot.truncate())))
     }
 
-    // The artwork can swing beyond the white. Sample its unwrapped outer
-    // edge at rest and at the axial and diagonal limits of lid follow. The
-    // default pivot translates with the support during a refit; a given one stays,
-    // so what moves back comes round with the turn, to where the skin is another.
-    pub fn optic_setback(
-        &self,
-        t: &Data,
-        rig: &Design,
-        turn_deg: f64,
-        skin: &impl Fn(DVec2, f64) -> [f64; 2],
-        from: f64,
-    ) -> f64 {
+    // The default pivot translates with the support. With a fixed pivot the
+    // setback changes where the turning iris and cornea meet the skin.
+    pub fn optic_setback(&self, t: &Data, rig: &Design, turn_deg: f64, skins: &Skins, from: f64) -> f64 {
         let a = rig.anatomy.as_ref().expect("cap support");
         let shared = Self {
             at: DVec2::new(rig.iris_out, rig.iris_up),
@@ -396,13 +399,15 @@ impl Support {
             tilt: a.iris_slope.into(),
             ..*self
         };
-        let pole = shared.surface(DVec2::ZERO) - DVec3::Z * (rig.iris_recess + rig.concavity);
-        let axes = DVec2::new(rig.iris_width, rig.iris_height) / 2.;
-        let edge: Vec<_> = disk_points(t.probe.iris[0], 1)
-            .skip(1)
-            .map(|p| shared.surface(p * axes))
+        let pole = shared.iris(DVec2::ZERO, rig);
+        let [samples, rings] = t.probe.iris;
+        let points: Vec<_> = disk_points(samples, rings)
+            .flat_map(|p| {
+                let gain = shared.local_yaw_gain(p, rig);
+                [shared.iris(p, rig), shared.cornea(p, rig, t)].map(|q| (q, gain))
+            })
             .collect();
-        let angles = [-turn_deg, 0., turn_deg];
+        let travel: &[f64] = if turn_deg == 0. { &[0.] } else { &gaze::TRAVEL };
         let mut setback = from;
         for _ in 0..SETBACK_ROUNDS {
             let back = DVec3::Z * setback;
@@ -413,13 +418,19 @@ impl Support {
             };
             let forward = (pole - back - pivot).normalize();
             let mut out: f64 = 0.;
-            for (yaw, pitch) in angles.iter().flat_map(|&yaw| angles.map(|pitch| (yaw, pitch))) {
-                let turn = super::gaze::turn(forward, yaw, pitch);
-                let along = if own { (turn * DVec3::Z).z } else { 1. };
-                for &p in &edge {
-                    let q = pivot + turn * (p - back - pivot);
-                    for z in skin(q.truncate(), pitch).into_iter().filter(|z| z.is_finite()) {
-                        out = out.max((q.z + rig.lid_depth - z) / along);
+            for &follow in travel {
+                let skin = skins.front(follow);
+                for &fraction in travel {
+                    let yaw = fraction * turn_deg;
+                    let turn = gaze::turn(forward, yaw, follow * turn_deg);
+                    let tilt = gaze::counter_tilt(pole, yaw);
+                    let along = if own { (turn * DVec3::Z).z } else { 1. };
+                    for &(p, gain) in &points {
+                        let morphed = tilt(p, gain);
+                        let q = pivot + turn * (morphed - back - pivot);
+                        for z in skin(q.truncate()).into_iter().filter(|z| z.is_finite()) {
+                            out = out.max((q.z + rig.lid_depth - z) / along);
+                        }
                     }
                 }
             }
@@ -434,11 +445,10 @@ impl Support {
     pub fn iris_gap(&self, d: &Design, samples: usize) -> Option<(f64, f64)> {
         let Shape::Cap(cap) = self.shape else { return None };
         let z = self.surface(DVec2::ZERO).z - d.iris_recess - d.concavity;
-        let axes = DVec2::new(d.iris_width, d.iris_height) / 2.;
         let rim = disk_points(samples, 1)
             .skip(1)
             .map(|p| {
-                let edge = self.artwork(p, axes, d);
+                let edge = self.artwork(p, d);
                 edge.z - cap.front(edge.truncate(), d.sclera_depth)
             })
             .fold(f64::INFINITY, f64::min);
@@ -447,24 +457,18 @@ impl Support {
 
     // Keep a lip's depth of skin over the white beyond the opening, both
     // open and shut. Translate the nested surfaces together, preserving radii.
-    pub fn cover(
-        &mut self,
-        t: &Data,
-        rig: &Design,
-        local: &Design,
-        height: f64,
-        skin: impl Fn(DVec2, f64) -> [f64; 2],
-    ) -> Clearance {
+    pub fn cover(&mut self, t: &Data, rig: &Design, local: &Design, height: f64, skins: &Skins) -> Clearance {
         let Shape::Cap(mut cap) = self.shape else {
             return Clearance::default();
         };
+        let skin = skins.front(0.);
         let required = |d: &Design| {
             let axes = white_axes(t, d);
             disk_points(t.probe.iris[0], t.probe.socket_rows)
                 .map(|p| {
                     let xy = p * axes;
                     let z = cap.front(xy, d.sclera_depth) + d.lid_depth;
-                    skin(xy, 0.)
+                    skin(xy)
                         .into_iter()
                         .filter(|s| s.is_finite())
                         .map(|s| z - s)
@@ -478,10 +482,10 @@ impl Support {
         let flat = cap.flatten * (rise + rig.lid_depth - rig.iris_depth);
         let skin_depth = required(rig);
         let sunk = |turn_deg: f64, from: f64| {
-            if cap.flatten == 0. {
+            if cap.flatten == 0. && rig.yaw_gain() == 0. {
                 from
             } else {
-                self.optic_setback(t, rig, turn_deg, &skin, from)
+                self.optic_setback(t, rig, turn_deg, skins, from)
             }
         };
         let still = sunk(0., skin_depth.max(flat));
@@ -508,14 +512,6 @@ impl Support {
             for_iris: setback > skin_depth,
             astray,
         }
-    }
-
-    /// The middle of the ball, as a pivot is written, where a pivot is given.
-    pub fn middle(&self, rig: &Design) -> Option<DVec3> {
-        let (Shape::Cap(cap), Some(given)) = (self.shape, rig.anatomy.as_ref()?.pivot) else {
-            return None;
-        };
-        Some(cap.center - DVec3::Z * (self.pivot.z - given[2]))
     }
 
     pub fn check(&self, rim: &[DVec3], d: &Design) -> Result<(), Error> {
@@ -549,22 +545,37 @@ impl Support {
         Ok(())
     }
 
+    pub(super) fn cornea(&self, p: DVec2, d: &Design, t: &Data) -> DVec3 {
+        self.artwork(p, d) + DVec3::Z * t.disk.lift["cornea"] * (1. - p.length_squared())
+    }
+
+    pub(super) fn iris(&self, p: DVec2, d: &Design) -> DVec3 {
+        let mut point = self.artwork(p, d);
+        let bowl = 1. - p.length_squared();
+        point.z -= (self.bowl + d.iris_recess + d.concavity * bowl) * bowl;
+        point
+    }
+
+    pub(super) fn iris_probes(&self, points: impl IntoIterator<Item = DVec2>, d: &Design) -> Vec<(DVec3, f64)> {
+        points
+            .into_iter()
+            .map(|p| (self.iris(p, d), self.local_yaw_gain(p, d)))
+            .collect()
+    }
+
     // Keep the drawing around the pupil intact. Return the two sides
-    // toward the curved support, tapering out at the top and bottom.
-    pub fn artwork(&self, p: DVec2, axes: DVec2, d: &Design) -> DVec3 {
-        let offset = p * axes;
+    // toward the curved support with a C1 smoothstep, tapering at the poles.
+    pub fn artwork(&self, p: DVec2, d: &Design) -> DVec3 {
+        let offset = p * d.iris_axes();
         let mut q = self.surface(offset);
-        if let Shape::Cap(cap) = self.shape
-            && let Some([inner, outer]) = d.anatomy.as_ref().and_then(|a| a.iris_side_wrap)
-        {
-            let width = if p.x < 0. { inner } else { outer };
-            if width > 0. {
+        if let Shape::Cap(cap) = self.shape {
+            let weight = cap.wrap_weight(p);
+            if weight > 0. {
                 let radius = p.length().min(1.);
-                let band = ((radius - (1. - width)) / width).max(0.);
                 // Continue the recessed centre's curvature at the rim.
                 let curved = cap.front(q.truncate(), d.iris_depth) + offset.dot(self.tilt);
                 let recess = cap.flatten * d.iris_recess * radius.powi(2);
-                q.z += (curved - recess - q.z) * (p.x.clamp(-1., 1.) * band).powi(2);
+                q.z += (curved - recess - q.z) * weight;
             }
         }
         q
@@ -603,11 +614,13 @@ impl Support {
         }
     }
 
-    pub const fn flatten(&self) -> Option<f64> {
-        match self.shape {
-            Shape::Cap(_) | Shape::Field(_) => None,
-            Shape::Globe { flatten, .. } => Some(flatten),
-        }
+    // The wrapped rim already follows the ball. Counter-tilting it would drive it through the white.
+    fn local_yaw_gain(&self, p: DVec2, d: &Design) -> f64 {
+        let wrap = match self.shape {
+            Shape::Cap(cap) => cap.wrap_weight(p),
+            _ => 0.,
+        };
+        d.yaw_gain() * (1. - wrap)
     }
 
     fn sweep(&self, p: DVec3, y: f64, flatten: f64) -> f64 {

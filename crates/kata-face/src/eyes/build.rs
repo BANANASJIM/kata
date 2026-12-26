@@ -129,7 +129,12 @@ pub fn rig(
     let fitted = motion::fit(&mut face, &pair, &mut d, &data, &drawn, own.as_ref(), &mut fit)?;
     sync(&mut tree, &mut face, &d, &data, &pair, own.as_ref())?;
     rim::name(&mut face, &pair);
-    let expressions = expressions(face.morphs.iter().map(|(name, _)| name.as_str()), &fitted.made, &data);
+    let expressions = expressions(
+        face.morphs.iter().map(|(name, _)| name.as_str()),
+        &fitted.made,
+        &data,
+        d.yaw_gain() > 0.,
+    );
     let mut report = json!({"design": d, "lids": fitted.told});
     fit.annotate(&mut report);
     drawn.retain(|name, _| lids::parted(name).0 != lids::REST);

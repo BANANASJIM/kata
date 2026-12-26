@@ -1,4 +1,5 @@
 use glam::{DVec2, DVec3};
+use std::borrow::Cow;
 
 use super::data::{Data, Design};
 use super::lids::{BLINK, sided};
@@ -71,10 +72,10 @@ impl<'a> Eye<'a> {
         });
         let skins = face
             .filter(|_| !support.moving_white())
-            .and_then(|(mesh, rig)| Some((rig, Skins::new(mesh, &xyz, scale, o.side, rig)?)));
+            .and_then(|(mesh, rig)| Some((rig, Skins::new(mesh, &xyz, scale, o.side)?)));
         let clearance = skins.map_or_else(Clearance::default, |(rig, skins)| {
             let height = (high.y - low.y) / o.width;
-            support.cover(t, rig, d, height, |p, pitch| skins.front(p, pitch))
+            support.cover(t, rig, d, height, &skins)
         });
         Ok(Self {
             o,
@@ -133,7 +134,7 @@ impl<'a> Eye<'a> {
 pub struct Skins {
     open: Vec<[DVec3; 3]>,
     shut: Vec<[DVec3; 3]>,
-    /// With the lids following a look down and up. Only an eye with a pivot of its own can turn out under those.
+    /// With the lids following a full look down and up.
     looks: Option<[Vec<[DVec3; 3]>; 2]>,
 }
 
@@ -154,20 +155,17 @@ pub fn near_skin(
 
 impl Skins {
     #[must_use]
-    pub fn new(mesh: &kata_model::Mesh, xyz: &[DVec3], scale: DVec3, side: &str, d: &Design) -> Option<Self> {
+    pub fn new(mesh: &kata_model::Mesh, xyz: &[DVec3], scale: DVec3, side: &str) -> Option<Self> {
         let moved = |name: &str| {
             let name = sided(name, side);
             let (_, morph) = mesh.morphs.iter().find(|(n, _)| *n == name)?;
             let shift = |v: usize| DVec3::from(morph.positions[v].map(f64::from));
             Some(near_skin(mesh, xyz, scale, shift))
         };
-        let own = d.anatomy.as_ref().is_some_and(|a| a.pivot.is_some());
         Some(Self {
             open: near_skin(mesh, xyz, scale, |_| DVec3::ZERO),
             shut: moved(BLINK)?,
-            looks: own
-                .then(|| Some([moved("eye.look_down")?, moved("eye.look_up")?]))
-                .flatten(),
+            looks: moved("eye.look_down").zip(moved("eye.look_up")).map(Into::into),
         })
     }
 
@@ -176,15 +174,26 @@ impl Skins {
         self.looks = Some(looks);
     }
 
-    /// How far forward the lids are over a place, open and shut, as the eye looks up or down.
-    #[must_use]
-    pub fn front(&self, p: DVec2, pitch: f64) -> [f64; 2] {
+    /// Interpolate the moving triangles before projecting them. A partial look can cover a different point.
+    pub fn front(&self, follow: f64) -> impl Fn(DVec2) -> [f64; 2] {
         let open = match &self.looks {
-            Some([down, _]) if pitch < 0. => down,
-            Some([_, up]) if pitch > 0. => up,
-            _ => &self.open,
+            Some(looks) if follow != 0. => {
+                let end = &looks[usize::from(follow > 0.)];
+                if follow.abs() == 1. {
+                    Cow::Borrowed(end.as_slice())
+                } else {
+                    Cow::Owned(
+                        self.open
+                            .iter()
+                            .zip(end)
+                            .map(|(a, b)| std::array::from_fn(|i| a[i].lerp(b[i], follow.abs())))
+                            .collect(),
+                    )
+                }
+            }
+            _ => Cow::Borrowed(self.open.as_slice()),
         };
-        [skin_front(open, p), skin_front(&self.shut, p)]
+        move |p| [skin_front(&open, p), skin_front(&self.shut, p)]
     }
 }
 
@@ -197,6 +206,9 @@ pub(super) fn standing_out(skin: &[[DVec3; 3]], q: DVec3) -> Option<f64> {
     let mut nearest: Option<(f64, bool)> = None;
     let mut covered = false;
     for [a, b, c] in skin {
+        if (q.y < a.y && q.y < b.y && q.y < c.y) || (q.y > a.y && q.y > b.y && q.y > c.y) {
+            continue;
+        }
         let (e, f) = (*b - *a, *c - *a);
         let det = e.x * f.y - e.y * f.x;
         let (dx, dy) = (q.x - a.x, q.y - a.y);

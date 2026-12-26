@@ -16,23 +16,12 @@ impl Eye<'_> {
         self.center + self.scale * self.support.pivot
     }
 
-    fn axes(&self) -> DVec2 {
-        DVec2::new(self.d.iris_width, self.d.iris_height) / 2.
-    }
-
     pub(super) fn iris(&self, p: DVec2) -> DVec3 {
-        let mut point = self
-            .support
-            .artwork(p * DVec2::new(self.o.sign, 1.), self.axes(), self.d);
-        let bowl = 1. - p.length_squared();
-        point.z -= (self.support.bowl + self.d.iris_recess + self.d.concavity * bowl) * bowl;
-        point
+        self.support.iris(p * DVec2::new(self.o.sign, 1.), self.d)
     }
 
     pub(super) fn cornea(&self, p: DVec2) -> DVec3 {
-        self.support
-            .artwork(p * DVec2::new(self.o.sign, 1.), self.axes(), self.d)
-            + DVec3::Z * self.t.disk.lift["cornea"] * (1. - p.length_squared())
+        self.support.cornea(p * DVec2::new(self.o.sign, 1.), self.d, self.t)
     }
 
     pub(super) fn optics(&self, role: &str, glint: Option<&Glint>) -> Patch {
@@ -78,7 +67,7 @@ impl Eye<'_> {
         let mut xyz = Vec::new();
         for row in 0..=rows {
             let t = row as f64 / rows as f64;
-            let axes = self.axes().lerp(DVec2::from(s.floor) * self.d.sclera_flare, t);
+            let axes = self.d.iris_axes().lerp(DVec2::from(s.floor) * self.d.sclera_flare, t);
             for i in 0..n {
                 let p = DVec2::from_angle(i as f64 * (std::f64::consts::TAU / n as f64)) * DVec2::new(self.o.sign, 1.);
                 let mut q = self.support.surface(p * axes - self.support.at * t);

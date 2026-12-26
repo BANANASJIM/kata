@@ -172,8 +172,6 @@ pub struct Reach {
     pub middle: DVec3,
 }
 
-const REACH_STEPS: usize = 7;
-
 impl Eye<'_> {
     /// Whether the iris stays behind the skin about a pivot that lies elsewhere and with another turn.
     fn stays(&self, mesh: &Mesh, (follow, field): (&[(usize, f64)], &[Influence]), shift: DVec3, turn: f64) -> bool {
@@ -191,7 +189,7 @@ impl Eye<'_> {
             clearance: Clearance::default(),
             ..*self
         };
-        let Some(mut skins) = Skins::new(mesh, &self.xyz, self.scale, self.o.side, self.d) else {
+        let Some(mut skins) = Skins::new(mesh, &self.xyz, self.scale, self.o.side) else {
             return true;
         };
         let [up, down] = eye
@@ -199,33 +197,27 @@ impl Eye<'_> {
             .map(|(_, delta)| near_skin(mesh, &self.xyz, self.scale, |v| delta[v]));
         skins.follow([down, up]);
         // Half the way it may sink is left over, for one who follows a rounded number.
-        support.optic_setback(self.t, &d, turn, &|p, pitch| skins.front(p, pitch), 0.) <= self.t.motion.sink / 2.
+        support.optic_setback(self.t, &d, turn, &skins, 0.) <= self.t.motion.sink / 2.
     }
 
     /// What keeps the iris behind the skin in place of a given pivot.
-    fn reach(&self, mesh: &Mesh, lids: (&[(usize, f64)], &[Influence])) -> Option<Reach> {
-        let middle = self.support.middle(self.d)?;
-        let given = DVec3::from(self.d.anatomy.as_ref()?.pivot?);
-        let most = |fits: &dyn Fn(f64) -> bool, near: f64, far: f64| {
-            let (mut good, mut bad) = (near, far);
-            fits(near).then(|| {
-                for _ in 0..REACH_STEPS {
-                    let half = f64::midpoint(good, bad);
-                    *(if fits(half) { &mut good } else { &mut bad }) = half;
-                }
-                good
-            })
-        };
+    fn reach(&self, mesh: &Mesh, lids: (&[(usize, f64)], &[Influence]), rest: &[DVec3]) -> Result<Reach, Error> {
+        // With no explicit pivot the ball moves back with the turning iris, even when this pivot cannot.
+        let mut automatic = self.d.clone();
+        let anatomy = automatic.anatomy.as_mut().expect("cap");
+        let given = DVec3::from(anatomy.pivot.take().expect("custom pivot"));
+        let fitted = Eye::new(rest, Some((mesh, &automatic)), self.o, &automatic, self.t, None)?;
+        let middle = fitted.support.pivot - DVec3::Z * (self.support.pivot.z - given.z);
         let turn = self.d.turn_deg;
         let sight = self.iris(DVec2::ZERO) - self.support.pivot;
         // As far along the line of sight as brings it level with the middle of the ball.
         let level = (middle.z - given.z) / sight.z;
-        Some(Reach {
+        Ok(Reach {
             nearer: (level > 0.)
-                .then(|| most(&|k| self.stays(mesh, lids, sight * k, turn), level, 0.))
+                .then(|| super::math::limit(|k| self.stays(mesh, lids, sight * k, turn), level, 0.))
                 .flatten()
                 .map(|k| given + sight * k),
-            turn: most(&|angle| self.stays(mesh, lids, DVec3::ZERO, angle), 1., turn),
+            turn: super::math::limit(|angle| self.stays(mesh, lids, DVec3::ZERO, angle), 1., turn),
             middle,
         })
     }
@@ -323,7 +315,7 @@ pub struct Fitted {
     pub made: BTreeSet<String>,
 }
 
-/// About a pivot of its own the iris would turn into the white, which can lie deeper unseen.
+/// A custom pivot or counter-tilt can move the iris into the white, which can lie deeper unseen.
 fn deepen_white(
     (rest, mesh): (&[DVec3], &Mesh),
     openings: &[Opening],
@@ -332,14 +324,27 @@ fn deepen_white(
     surfaces: Option<&Surfaces>,
     report: &mut super::FitReport,
 ) -> Result<(), Error> {
+    let Some(anatomy) = &d.anatomy else { return Ok(()) };
     let mut gap = 0_f64;
     for o in openings {
         let eye = Eye::new(rest, Some((mesh, d)), o, d, data, surfaces)?;
-        gap = gap.max(eye.turn_gap().filter(|_| !eye.clearance.astray).unwrap_or_default());
+        if eye.clearance.astray {
+            continue;
+        }
+        let overlap = eye.turn_gap();
+        if overlap.worst() > 0. && d.sclera_depth + (overlap.worst() + CLEAR) >= anatomy.lid_radius {
+            report.warnings.push(format!(
+                "Clearing turn_deg {} would put sclera_depth at or beyond anatomy.lid_radius. Kept sclera_depth {}. Reduce turn_deg or adjust anatomy.pivot and anatomy.yaw_track.",
+                d.turn_deg, d.sclera_depth
+            ));
+            return Ok(());
+        }
+        gap = gap.max(overlap.adjustment);
     }
     if gap > 0. {
-        d.sclera_depth += gap + CLEAR;
-        report.white(gap * openings[0].width);
+        let depth = gap + CLEAR;
+        d.sclera_depth += depth;
+        report.white(depth * openings[0].width, anatomy.pivot.is_some());
     }
     Ok(())
 }
@@ -400,10 +405,11 @@ pub fn fit(
             install(mesh, blink, delta);
         }
     }
-    if d.anatomy.as_ref().is_some_and(|a| a.pivot.is_some()) {
-        // Such an eye does not keep under its lids by itself, so it is fitted to where they follow it.
+    if let Some(anatomy) = &d.anatomy {
+        // A concentric pivot moves with the iris, so its gaze rise is independent of setback.
         for (o, (moved, _, field)) in openings.iter().zip(&moves) {
-            let eye = Eye::new(&rest, Some((mesh, d)), o, d, data, surfaces)?;
+            let skin = anatomy.pivot.map(|_| (&*mesh, &*d));
+            let eye = Eye::new(&rest, skin, o, d, data, surfaces)?;
             for (name, delta) in eye.looks(&moved.follow, field) {
                 install(mesh, name, delta);
             }
@@ -414,7 +420,6 @@ pub fn fit(
     let mut astray = Vec::new();
     for (o, (mut moved, states, field)) in openings.iter().zip(moves) {
         let eye = Eye::new(&rest, Some((mesh, d)), o, d, data, surfaces)?;
-        let count = report.count();
         eye.support.check(&eye.rim(), d)?;
         report.setback(&eye);
         report.deviation(&eye);
@@ -444,9 +449,7 @@ pub fn fit(
             eye.check_closure(mesh, &influence, &fixed, report);
         }
         if eye.clearance.astray {
-            // All of it comes from the pivot, and is worth telling once.
-            report.withdraw(count);
-            astray.extend(eye.reach(mesh, (&moved.follow, &field)).map(|reach| (o.side, reach)));
+            astray.push((o.side, eye.reach(mesh, (&moved.follow, &field), &rest)?));
         }
     }
     report.astray(&astray);
@@ -459,19 +462,17 @@ pub fn yaw_controls(side: &str) -> [String; 2] {
 }
 
 fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
-    // Artwork over a fixed white turns rigidly about the eye joint.
-    let Some(flatten) = eye.support.flatten() else { return };
     let n = mesh.positions.len();
     let range = side * n / 2..(side + 1) * n / 2;
-    let mut delta = vec![DVec3::ZERO; n];
-    let axis = glam::DQuat::from_rotation_y(eye.o.sign * eye.d.toe_out.to_radians()) * DVec3::Z;
-    delta[range.clone()].fill(-axis * (eye.t.motion.retract * eye.o.width));
-    mesh.morphs.push((format!("retract.{}", eye.o.side), morph(delta)));
+    if eye.support.moving_white() {
+        let mut delta = vec![DVec3::ZERO; n];
+        let axis = glam::DQuat::from_rotation_y(eye.o.sign * eye.d.toe_out.to_radians()) * DVec3::Z;
+        delta[range.clone()].fill(-axis * (eye.t.motion.retract * eye.o.width));
+        mesh.morphs.push((format!("retract.{}", eye.o.side), morph(delta)));
+    }
 
-    // The pole follows the joint. At the pole, sag curvature is flatten² times
-    // spherical curvature. Blend the remaining tilt back toward the socket frame.
-    let gain = 1. - flatten.powi(2);
-    if gain == 0. {
+    // The pole follows the joint. Blend the remaining horizontal tilt back toward the socket frame.
+    if eye.d.yaw_gain() == 0. {
         return;
     }
     let pole = eye.pole();
@@ -479,9 +480,9 @@ fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
     let mut tangent = vec![DVec3::ZERO; n];
     let mut radial = vec![DVec3::ZERO; n];
     for i in range {
-        let offset = DVec3::from(mesh.positions[i].map(f64::from)) - pole;
-        tangent[i] = DVec3::Y.cross(offset) * (gain * f64::from(weights[i][0]));
-        radial[i] = DVec3::Y.cross(tangent[i]);
+        let pos = DVec3::from(mesh.positions[i].map(f64::from));
+        let gain = eye.vertex_yaw_gain(pos) * f64::from(weights[i][0]);
+        [tangent[i], radial[i]] = super::gaze::yaw_deltas(pos - pole, gain);
     }
     let [sin, arc] = yaw_controls(eye.o.side);
     mesh.morphs.extend([(sin, morph(tangent)), (arc, morph(radial))]);
