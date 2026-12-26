@@ -20,7 +20,7 @@ pub(super) fn input_layout(
     let count = active.len();
     let limits = device.limits();
     let shadows = program.reads.material.contains("shadows");
-    let total = count + 1 + usize::from(shadows);
+    let total = count + 2 + usize::from(shadows);
     if total
         > limits
             .max_sampled_textures_per_shader_stage
@@ -90,6 +90,8 @@ impl Layouts {
                     },
                     count: None,
                 },
+                texture(4),
+                sampler(5),
             ]),
             inputs: layout(&own),
             shadows: shadows.then(|| shadows::layout(device)),

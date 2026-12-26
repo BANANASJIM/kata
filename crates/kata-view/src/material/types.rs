@@ -348,6 +348,7 @@ pub struct CoreSurface {
     pub base_color: [f32; 3],
     pub base_color_texture: Option<TextureBinding>,
     pub opacity: f32,
+    pub opacity_texture: Option<TextureBinding>,
     pub normal_scale: f32,
     pub roughness: f32,
     pub metalness: f32,
@@ -371,6 +372,7 @@ impl CoreSurface {
             base_color,
             base_color_texture: None,
             opacity: 1.0,
+            opacity_texture: None,
             normal_scale: 1.0,
             roughness: 1.0,
             metalness: 0.0,
@@ -436,6 +438,41 @@ impl StructuredMaterial {
     pub fn ramp_bounds(&self) -> [f32; 2] {
         let stops = &self.ramp.stops;
         [stops[0].at, stops[stops.len() - 1].at]
+    }
+
+    /// Neutral material retaining only cutout/opacity state and face-winding visibility.
+    #[must_use]
+    pub fn cutout_only(&self) -> Self {
+        let mut surface = CoreSurface::with_base([1.0, 1.0, 1.0]);
+        if self.draw.alpha_mode != AlphaMode::Opaque {
+            surface.opacity = self.surface.opacity;
+            surface.base_color_texture.clone_from(&self.surface.base_color_texture);
+            surface.opacity_texture.clone_from(&self.surface.opacity_texture);
+        }
+        let draw = DrawState {
+            alpha_mode: self.draw.alpha_mode.clone(),
+            alpha_cutoff: self.draw.alpha_cutoff,
+            blend_mode: if self.draw.alpha_mode == AlphaMode::Blend {
+                BlendMode::Alpha
+            } else {
+                DrawState::default().blend_mode
+            },
+            double_sided: self.draw.double_sided,
+            ..DrawState::default()
+        };
+        Self {
+            surface,
+            draw,
+            outline: None,
+            ramp: RampData::default(),
+            has_toon: false,
+            reference_frame: None,
+            raw_open_pbr: BTreeMap::new(),
+            raw_kata_toon: BTreeMap::new(),
+            raw_draw: BTreeMap::new(),
+            textures: BTreeMap::new(),
+            missing_textures: BTreeSet::new(),
+        }
     }
 }
 

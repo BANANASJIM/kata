@@ -111,7 +111,8 @@ fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> 
     }
     let sample_uv = select(uv, vec2<f32>(1.0 - uv.x, uv.y), side < 0.0);
     let threshold = read_shadow_threshold(sample_uv);
-    let diff = threshold - saturate(yaw - bias);
+    let eff_yaw = saturate(yaw - bias);
+    let raw_diff = threshold - eff_yaw;
 
     // Widen transition near front/back mirroring and high elevation, and keep at least one screen-space pixel via fwidth.
     let grazing = 1.0 - abs(side) / max(horiz_len, 1e-5);
@@ -120,8 +121,11 @@ fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> 
         read_shadow_transition_grazing_width(uv_shadow_transition_grazing_width(g)),
         saturate(grazing * 0.6 + abs(up) * 0.4),
     );
-    let fw = fwidth(diff);
+    let fw = fwidth(raw_diff);
     let half_width = max(max(adaptive_width, 0.75 * fw), 1e-5);
+    // Stretch [0, 1] by half_width at both ends so 0 stays strictly shadowed and 1 stays strictly lit.
+    let mapped_threshold = threshold * (1.0 + 2.0 * half_width) - half_width;
+    let diff = mapped_threshold - eff_yaw;
 
     let bounds = ramp_bounds();
     let mid = 0.5 * (bounds.x + bounds.y);
@@ -146,13 +150,16 @@ fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> 
 }
 
 fn animate_uv(g: Geometry, ctx: ShadingContext, uv: vec2<f32>) -> vec2<f32> {
+    if ctx.time == 0.0 {
+        return uv;
+    }
     let sx = read_uv_anim_scroll_x(g.uv0);
     let sy = read_uv_anim_scroll_y(g.uv0);
     let rot = read_uv_anim_rotation(g.uv0);
-    if ctx.time == 0.0 || (sx == 0.0 && sy == 0.0 && rot == 0.0) {
+    let mask = read_uv_anim_mask(uv_uv_anim_mask(g));
+    if sx == 0.0 && sy == 0.0 && rot == 0.0 {
         return uv;
     }
-    let mask = read_uv_anim_mask(uv_uv_anim_mask(g));
     let angle = rot * ctx.time * TAU * mask;
     let c = cos(angle);
     let s = sin(angle);
@@ -175,17 +182,24 @@ fn parallax_height(g: Geometry, uv: vec2<f32>) -> f32 {
 // Where the view ray meets a picture that lies below the surface, so that its middle moves against its edge as the view
 // turns. depth is a share of the picture's width.
 fn sunk_uv(g: Geometry, n: vec3<f32>, v: vec3<f32>, tbn: mat2x3<f32>, uv: vec2<f32>) -> vec2<f32> {
+    if !has_parallax_depth() {
+        return uv;
+    }
     let depth = read_parallax_depth(g.uv0);
     let slant = vec2<f32>(dot(tbn[0], v), -dot(tbn[1], v)) * (depth / max(0.25, dot(n, v)));
-    if depth == 0.0 { return uv; }
     var before = 1.0 - parallax_height(g, uv);
+    var hit = false;
+    var result = uv - slant;
     for (var i = 1u; i <= 16u; i++) {
         let t = f32(i) / 16.0;
         let gap = 1.0 - parallax_height(g, uv - slant * t) - t;
-        if gap <= 0.0 { return uv - slant * (t + gap / max(1e-6, before - gap) / 16.0); }
+        if !hit && gap <= 0.0 {
+            result = uv - slant * (t + gap / max(1e-6, before - gap) / 16.0);
+            hit = true;
+        }
         before = gap;
     }
-    return uv - slant;
+    return select(result, uv, depth == 0.0);
 }
 
 fn extrude(uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
@@ -206,7 +220,9 @@ fn ink(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
 fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     let uv = g.uv0;
     let base_uv = sunk_uv(g, s.normal, ctx.view_dir, basis(g, g.base_uv), animate_uv(g, ctx, g.base_uv));
-    let base_rgba = select(s.base, read_base(base_uv), any(base_uv != g.base_uv)) * g.color;
+    let displaced = read_base(base_uv);
+    let displaced_rgba = vec4<f32>(displaced.rgb, select(s.base.a, displaced.a, kata_opacity_shares_base_uv()));
+    let base_rgba = select(s.base, displaced_rgba, any(base_uv != g.base_uv)) * g.color;
     let base = base_rgba.rgb;
     let tbn = basis(g, base_uv);
     let normal_uv = uv_normal_map(g);
@@ -234,7 +250,8 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     let f0 = mix(dielectric_f0, base, metal);
 
     let shadow_color = select(base * params.shade_tint, read_shade(uv_shade(g)), has_shade() || params.mtoon);
-    let shift_tex = select(0.0, read_shading_shift(uv_shading_shift(g)), textured_shading_shift());
+    let shift_val = read_shading_shift(uv_shading_shift(g));
+    let shift_tex = select(0.0, shift_val, textured_shading_shift());
     let key = ctx.lights[0];
     let nl = select(0.0, dot(n, key.direction), ctx.light_count > 0u);
     let footprint = kata_host.clock.w * fwidth(nl + shift_tex);
@@ -245,7 +262,7 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
         ramp = vec4<f32>(mix(shadow_color, base, w), w);
     }
     if textured_shadow_threshold() && !physical {
-        let dt = directional_threshold(g, ctx.reference_frame, key.direction, shift_tex);
+        let dt = directional_threshold(g, ctx.reference_frame, key.direction, shift_val);
         var sdf_ramp = filtered_ramp(0u, dt.coord, base, shadow_color, base * 0.72, ctx.cool, dt.footprint);
         if params.cel {
             let w = smoothstep(-dt.half_width, dt.half_width, dt.diff);

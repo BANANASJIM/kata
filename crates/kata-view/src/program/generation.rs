@@ -9,8 +9,16 @@ use crate::light::LIGHTS;
 use crate::material::{BlendMode, ChannelType};
 use crate::recipe::MAX_SHADOW_LAYERS;
 
-pub(super) fn prelude(manifest: &Manifest, active: Option<&BTreeSet<String>>) -> String {
-    format!("{}\n{ABI_SOURCE}\n{}\n", host(), generated(manifest, active))
+pub(super) fn prelude(
+    manifest: &Manifest,
+    active: Option<&BTreeSet<String>>,
+    vertex_inputs: &BTreeSet<String>,
+) -> String {
+    format!(
+        "{}\n{ABI_SOURCE}\n{}\n",
+        host(),
+        generated(manifest, active, vertex_inputs)
+    )
 }
 
 pub(super) fn fragments(manifest: &Manifest) -> String {
@@ -100,7 +108,7 @@ fn literal(ty: ChannelType, value: &Value) -> String {
 }
 
 /// The input bindings with their accessors, and the params constant.
-fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>) -> String {
+fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>, vertex_inputs: &BTreeSet<String>) -> String {
     let count = manifest.inputs.len().max(1);
     let mut text = format!(
         "struct KataInputs {{\n    values: array<vec4<f32>, {count}>,\n    decode: array<vec4<f32>, {count}>,\n    uv: array<vec4<f32>, {count}>,\n    transform: array<vec4<f32>, {count}>,\n}}\n\
@@ -131,9 +139,15 @@ fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>) -> String {
                  @group(2) @binding({sampler}) var kata_sampler_{index}: sampler;"
             )
             .expect("string");
-            format!(
-                "textureSampleLevel(kata_input_{index}, kata_sampler_{index}, kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]), 0.0)"
-            )
+            if vertex_inputs.contains(name) {
+                format!(
+                    "textureSampleLevel(kata_input_{index}, kata_sampler_{index}, kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]), 0.0)"
+                )
+            } else {
+                format!(
+                    "textureSample(kata_input_{index}, kata_sampler_{index}, kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]))"
+                )
+            }
         } else {
             "vec4<f32>(1.0)".to_owned()
         };

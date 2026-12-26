@@ -71,6 +71,17 @@ pub fn draw(
     })
 }
 
+fn cutout_overrides(program: &Program, materials: &[Option<&StructuredMaterial>]) -> Vec<Option<StructuredMaterial>> {
+    if matches!(program.manifest.name.as_str(), "clay" | "polygroup") {
+        materials
+            .iter()
+            .map(|m| m.map(StructuredMaterial::cutout_only))
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
 fn draw_with(
     context: &Context,
     materials: &BTreeMap<String, StructuredMaterial>,
@@ -89,8 +100,9 @@ fn draw_with(
         .map(|part| part.material.and_then(|name| materials.get(name)))
         .collect();
     let (active, layouts) = input_layout(device, program, &materials)?;
-    let clay = matches!(program.manifest.name.as_str(), "clay" | "polygroup");
-    let surface = clay.then(|| vec![None; materials.len()]);
+    let cutout_materials = cutout_overrides(program, &materials);
+    let surface =
+        (!cutout_materials.is_empty()).then(|| cutout_materials.iter().map(Option::as_ref).collect::<Vec<_>>());
     let appearance = surface.as_ref().unwrap_or(&materials);
     let commands = schedule(scene, camera, appearance, program, view.cull);
     let blend = commands

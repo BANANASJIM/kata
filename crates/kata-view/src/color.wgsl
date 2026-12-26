@@ -4,7 +4,7 @@ fn kata_color(
     @builtin(primitive_index) face: u32,
     @builtin(front_facing) front_facing: bool,
 ) -> @location(0) vec4<f32> {
-    let base = kata_base(kata_base_uv(in));
+    let base = kata_base_with_opacity(kata_base_uv(in), kata_opacity_uv(in));
     let a2c = IS_SURFACE && !PASS_HAS_BLEND && kata_host.clock.w > 0.5 && u32(kata_material.alpha.x) == 1u;
     if !kata_between(in.world) || (!MOVE_ALPHA && !a2c && !kata_drawn(base.a * in.color.a)) || (IS_EXTRUDE && in.width <= 0.0) {
         discard;

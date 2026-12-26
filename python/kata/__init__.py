@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from kata import algorithms, io, record
+from kata import inspect as _inspect_mod
 from kata import search as _search
 from kata.core import algorithm, evaluate, events, receipt
 from kata.core import store as _store
@@ -28,7 +29,17 @@ from kata.core.error import Failed, Refused, StepWarning
 from kata.core.receipt import Receipt
 from kata.core.recipe import Recipe, Step, Use, frozen_notes, local_freezes
 from kata.core.value import Data, Geometry, Image, Skeleton
-from kata.inspect import CompareMode, OverlayMode, compare_images, image_camera, orbit_camera, render_orbit
+from kata.inspect import (
+    CompareMode,
+    ImageCameraMode,
+    OverlayMode,
+    compare_images,
+    compare_metrics,
+    frame_camera,
+    image_camera,
+    orbit_camera,
+    render_orbit,
+)
 from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
@@ -69,6 +80,7 @@ __all__ = [
     "Failed",
     "Geometry",
     "Image",
+    "ImageCameraMode",
     "Library",
     "Live",
     "OverlayMode",
@@ -81,11 +93,13 @@ __all__ = [
     "algorithms",
     "compare",
     "compare_images",
+    "compare_metrics",
     "export",
     "export_glb",
     "export_mtlx",
     "export_usd",
     "export_vrm",
+    "frame_camera",
     "gc",
     "image_camera",
     "io",
@@ -225,8 +239,11 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.compare", compare),
         ("kata.render", render),
         ("kata.orbit_camera", orbit_camera),
+        ("kata.frame_camera", frame_camera),
         ("kata.image_camera", image_camera),
         ("kata.compare_images", compare_images),
+        ("kata.compare_metrics", compare_metrics),
+        ("kata.inspect.contact_sheet", _inspect_mod.contact_sheet),
         ("kata.render_orbit", render_orbit),
         ("kata.export", export),
         ("kata.export_glb", export_glb),

@@ -105,6 +105,7 @@ fn extra_pass_draw(
     pass: &Pass,
     material: Option<&StructuredMaterial>,
     cull: Option<CullFace>,
+    blend_extrude: bool,
 ) -> Option<Draw> {
     if is_ribbon && pass.vertex == VertexMode::Extrude {
         return None;
@@ -139,6 +140,16 @@ fn extra_pass_draw(
     } else {
         1.0_f32
     };
+    let blend = if blend_extrude {
+        pass.blend.or(Some(BlendMode::Alpha))
+    } else {
+        pass.blend
+    };
+    let depth_write = if blend_extrude {
+        false
+    } else {
+        pass.depth_write.unwrap_or_else(|| blend.is_none())
+    };
     let pipeline = PipelineKey::Shader(ShaderPipelineKey {
         pass_index,
         vertex,
@@ -150,8 +161,8 @@ fn extra_pass_draw(
                 .or(pass.cull)
                 .or_else(|| part_cull(material))
         },
-        blend: pass.blend,
-        depth_write: pass.depth_write.unwrap_or_else(|| pass.blend.is_none()),
+        blend,
+        depth_write,
         depth_compare: pass.depth_compare.unwrap_or(CompareOp::Less),
         stencil,
         alpha_to_coverage: false,
@@ -162,6 +173,58 @@ fn extra_pass_draw(
         pipeline,
         reference,
     })
+}
+
+fn surface_draw(
+    scene: &Scene,
+    surface_pass: &Pass,
+    part: usize,
+    mat: Option<&StructuredMaterial>,
+    blended: bool,
+    cull: Option<CullFace>,
+) -> Draw {
+    let is_ribbon = scene.shown[part].is_curves();
+    let (stencil, reference) = mat
+        .and_then(|m| m.draw.stencil.as_ref())
+        .map_or_else(|| (StencilKey::default(), 0), |s| (s.state, s.reference));
+    let depth_write = surface_pass
+        .depth_write
+        .or_else(|| mat.and_then(|m| m.draw.depth_write))
+        .unwrap_or(!blended);
+    let blend = if blended {
+        surface_pass
+            .blend
+            .or_else(|| Some(mat.map_or(BlendMode::Alpha, |m| m.draw.blend_mode)))
+    } else {
+        surface_pass.blend
+    };
+    let vertex = if is_ribbon {
+        VertexEntry::Ribbon
+    } else if surface_pass.vertex == VertexMode::Extrude {
+        VertexEntry::Extrude
+    } else {
+        VertexEntry::Standard
+    };
+    let pipeline = PipelineKey::Shader(ShaderPipelineKey {
+        pass_index: 0,
+        vertex,
+        cull: if is_ribbon {
+            None
+        } else {
+            cull.or(surface_pass.cull).or_else(|| part_cull(mat))
+        },
+        blend,
+        depth_write,
+        depth_compare: surface_pass.depth_compare.unwrap_or(CompareOp::Less),
+        stencil,
+        alpha_to_coverage: blend.is_none() && mat.is_some_and(|m| m.draw.alpha_mode == AlphaMode::Mask),
+        opacity: 1.0_f32.to_bits(),
+    });
+    Draw {
+        part,
+        pipeline,
+        reference,
+    }
 }
 
 /// Deterministic 4-phase color pass schedule:
@@ -201,53 +264,10 @@ pub fn schedule(
     let transparent: Vec<usize> = transparent.into_iter().map(|(i, _)| i).collect();
 
     let surface_pass = &program.manifest.passes[0];
-    let make_surface = |part: usize, blended: bool| -> Draw {
-        let is_ribbon = scene.shown[part].is_curves();
-        let mat = materials[part];
-        let (stencil, reference) = mat
-            .and_then(|m| m.draw.stencil.as_ref())
-            .map_or_else(|| (StencilKey::default(), 0), |s| (s.state, s.reference));
-        let depth_write = surface_pass
-            .depth_write
-            .or_else(|| mat.and_then(|m| m.draw.depth_write))
-            .unwrap_or(!blended);
-        let blend = if blended {
-            surface_pass
-                .blend
-                .or_else(|| Some(mat.map_or(BlendMode::Alpha, |m| m.draw.blend_mode)))
-        } else {
-            surface_pass.blend
-        };
-        let vertex = if is_ribbon {
-            VertexEntry::Ribbon
-        } else if surface_pass.vertex == VertexMode::Extrude {
-            VertexEntry::Extrude
-        } else {
-            VertexEntry::Standard
-        };
-        let pipeline = PipelineKey::Shader(ShaderPipelineKey {
-            pass_index: 0,
-            vertex,
-            cull: if is_ribbon {
-                None
-            } else {
-                cull.or(surface_pass.cull).or_else(|| part_cull(mat))
-            },
-            blend,
-            depth_write,
-            depth_compare: surface_pass.depth_compare.unwrap_or(CompareOp::Less),
-            stencil,
-            alpha_to_coverage: blend.is_none() && mat.is_some_and(|m| m.draw.alpha_mode == AlphaMode::Mask),
-            opacity: 1.0_f32.to_bits(),
-        });
-        Draw {
-            part,
-            pipeline,
-            reference,
-        }
-    };
+    let make_surface =
+        |part: usize, blended: bool| surface_draw(scene, surface_pass, part, materials[part], blended, cull);
 
-    let extra = |part: usize, pass_index, pass| {
+    let extra = |part: usize, pass_index, pass, blend_extrude| {
         extra_pass_draw(
             part,
             scene.shown[part].is_curves(),
@@ -255,6 +275,7 @@ pub fn schedule(
             pass,
             materials[part],
             cull,
+            blend_extrude,
         )
     };
 
@@ -266,20 +287,30 @@ pub fn schedule(
     let ordered: Vec<usize> = opaque.iter().chain(&transparent).copied().collect();
     for (pass_index, pass) in program.manifest.passes.iter().enumerate().skip(1) {
         if pass.effective_phase(pass_index) == PassPhase::PostOpaque {
-            for &part in &ordered {
-                draws.extend(extra(part, pass_index, pass));
+            let targets = if pass.vertex == VertexMode::Extrude {
+                &opaque
+            } else {
+                &ordered
+            };
+            for &part in targets {
+                draws.extend(extra(part, pass_index, pass, false));
             }
         }
     }
 
     for &part in &transparent {
+        for (pass_index, pass) in program.manifest.passes.iter().enumerate().skip(1) {
+            if pass.effective_phase(pass_index) == PassPhase::PostOpaque && pass.vertex == VertexMode::Extrude {
+                draws.extend(extra(part, pass_index, pass, true));
+            }
+        }
         draws.push(make_surface(part, true));
     }
 
     for (pass_index, pass) in program.manifest.passes.iter().enumerate().skip(1) {
         if pass.effective_phase(pass_index) == PassPhase::Overlay {
             for &part in &ordered {
-                draws.extend(extra(part, pass_index, pass));
+                draws.extend(extra(part, pass_index, pass, false));
             }
         }
     }
@@ -355,8 +386,8 @@ mod tests {
             let prepared = material::prepare(&input, &scene, [0.5; 3]).expect("materials");
             let pass: Pass =
                 serde_json::from_value(json!({"id": "over", "entry": "shade", "blend": blend})).expect("pass");
-            let draw =
-                extra_pass_draw(0, false, 1, &pass, Some(&prepared.materials["material/m"]), None).expect("drawn");
+            let draw = extra_pass_draw(0, false, 1, &pass, Some(&prepared.materials["material/m"]), None, false)
+                .expect("drawn");
             let PipelineKey::Shader(key) = draw.pipeline else {
                 panic!("an extra pass draws with a shader");
             };

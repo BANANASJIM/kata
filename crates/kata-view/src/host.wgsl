@@ -29,6 +29,9 @@ struct KataMaterial {
     subsurface: vec4<f32>,
     extras: vec4<f32>,
     frame: array<vec4<f32>, 3>,
+    opacity_uv: vec4<f32>,
+    opacity_transform: vec4<f32>,
+    opacity_decode: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> kata_host: KataHost;
@@ -37,6 +40,8 @@ struct KataMaterial {
 @group(1) @binding(2) var kata_base_sampler: sampler;
 
 @group(1) @binding(3) var<storage, read> kata_rows: array<vec4<f32>>;
+@group(1) @binding(4) var kata_opacity_texture: texture_2d<f32>;
+@group(1) @binding(5) var kata_opacity_sampler: sampler;
 
 struct KataVertex {
     @location(0) position: vec3<f32>,
@@ -141,8 +146,38 @@ fn kata_base_uv(v: KataVarying) -> vec2<f32> {
     return select(v.uv, v.uv1, kata_material.transform.z == 1.0);
 }
 
+fn kata_opacity_uv(v: KataVarying) -> vec2<f32> {
+    return select(v.uv, v.uv1, kata_material.opacity_transform.z == 1.0);
+}
+
+fn kata_opacity(uv: vec2<f32>) -> f32 {
+    let sample = textureSample(
+        kata_opacity_texture,
+        kata_opacity_sampler,
+        kata_uv(uv, kata_material.opacity_uv, kata_material.opacity_transform),
+    );
+    let channel = sample[u32(kata_material.opacity_decode.z)];
+    let mapped = saturate(channel * kata_material.opacity_decode.x + kata_material.opacity_decode.y);
+    return kata_material.base.a * mapped;
+}
+
+fn kata_base_with_opacity(base_uv: vec2<f32>, opacity_uv: vec2<f32>) -> vec4<f32> {
+    let base = kata_material.base * textureSample(
+        kata_base_texture,
+        kata_base_sampler,
+        kata_uv(base_uv, kata_material.uv, kata_material.transform),
+    );
+    let opacity = kata_opacity(opacity_uv);
+    return vec4<f32>(base.rgb, select(base.a, opacity, kata_material.opacity_transform.w > 0.5));
+}
+
 fn kata_base(uv: vec2<f32>) -> vec4<f32> {
-    return kata_material.base * textureSampleLevel(kata_base_texture, kata_base_sampler, kata_uv(uv, kata_material.uv, kata_material.transform), 0.0);
+    return kata_base_with_opacity(uv, uv);
+}
+
+fn kata_opacity_shares_base_uv() -> bool {
+    return kata_material.opacity_transform.w <= 0.5
+        || kata_material.opacity_transform.z == kata_material.transform.z;
 }
 
 // Whether a point lies beyond the near plane and before the far one.

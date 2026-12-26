@@ -6,7 +6,7 @@ use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use super::View;
 use super::context::Context;
 use super::layout::Layouts;
-use super::textures::{Images, sampler_descriptor, texture_format, textures, upload};
+use super::textures::{Images, sampler_descriptor, texture_format, textures, upload, wants_mipmaps};
 use super::uniforms::{KataMaterial, Transform, uniform};
 use crate::material::{Source, StructuredMaterial, bind, rows};
 use crate::recipe::Options;
@@ -36,7 +36,10 @@ pub(super) fn material_groups<'a>(
                 .iter()
                 .map(|(texture, encoding, _)| {
                     texture
-                        .and_then(|texture| views.get(&(texture.image.clone(), encoding.color_space)))
+                        .and_then(|texture| {
+                            let mipmapped = wants_mipmaps(Some(texture), *encoding);
+                            views.get(&(texture.image.clone(), encoding.color_space, mipmapped))
+                        })
                         .unwrap_or(&fallback)
                 })
                 .collect();
@@ -54,6 +57,8 @@ pub(super) fn material_groups<'a>(
                 entry(0, values.as_entire_binding()),
                 entry(1, wgpu::BindingResource::TextureView(bound[0])),
                 entry(2, wgpu::BindingResource::Sampler(&samplers[0])),
+                entry(4, wgpu::BindingResource::TextureView(bound[1])),
+                entry(5, wgpu::BindingResource::Sampler(&samplers[1])),
             ];
             let mut constants = vec![[0.0f32; 4]; 4 * count];
             for (index, input) in program.manifest.inputs.values().enumerate() {
@@ -66,8 +71,8 @@ pub(super) fn material_groups<'a>(
             }
             let constants = uniform(device, bytemuck::cast_slice(&constants));
             let mut input_entries = vec![entry(0, constants.as_entire_binding())];
-            for (index, (view, sampler)) in bound.iter().zip(&samplers).enumerate().skip(1) {
-                let binding = u32::try_from(2 * index - 1).expect("inputs fit");
+            for (index, (view, sampler)) in bound.iter().zip(&samplers).skip(2).enumerate() {
+                let binding = u32::try_from(2 * index + 1).expect("inputs fit");
                 input_entries.extend([
                     entry(binding, wgpu::BindingResource::TextureView(view)),
                     entry(binding + 1, wgpu::BindingResource::Sampler(sampler)),

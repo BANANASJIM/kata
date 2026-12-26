@@ -2194,3 +2194,556 @@ fn a_corner_color_is_drawn_beside_point_and_face_columns_of_its_name() {
     assert_eq!(expected, drawn(&[face, corner, point]));
     assert_eq!(drawn(&[]), drawn(&[face]));
 }
+
+#[test]
+fn geometry_opacity_texture_drives_mask_blend_and_shadow_cutouts() {
+    let mut mesh = quad(0.0);
+    mesh.uvs = Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into());
+    mesh.material = Some("material/cutout".into());
+    let mut fixture = scene(&[("quad", mesh)]);
+    // Opaque blue base texture (alpha = 255 everywhere); separate green-channel opacity map cuts out right half.
+    fixture.images.insert(
+        "image/base".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![0, 0, 255, 255, 0, 0, 255, 255],
+            color_space: ColorSpace::Srgb,
+        },
+    );
+    fixture.images.insert(
+        "image/opacity".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![0, 255, 0, 255, 0, 0, 0, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    fixture.materials.insert(
+        "material/cutout".into(),
+        json!({
+            "open_pbr": {
+                "base_color": {"image": "image/base"},
+                "geometry_opacity": {
+                    "image": "image/opacity",
+                    "component": "g",
+                    "sampler": {"magFilter": "nearest", "minFilter": "nearest"}
+                }
+            },
+            "draw": {"alpha_mode": "mask", "alpha_cutoff": 0.5}
+        }),
+    );
+
+    let recipe: Recipe = serde_json::from_value(json!({"shading": "flat", "msaa": false})).expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let masked = render(&fixture, &recipe, &options).expect("masked render");
+    assert!(masked.id[3 * 8 + 1][0] >= 0, "opaque left half must be picked");
+    assert_eq!(masked.id[3 * 8 + 6], [-1, -1], "masked-out right half must discard");
+    assert!(masked.color[3 * 8 + 1][2] > 200, "left half must show blue albedo");
+    assert_eq!(
+        masked.color[3 * 8 + 6][..3],
+        masked.color[0][..3],
+        "right half color must match background"
+    );
+
+    // Blend mode with 0.5 linear opacity texture composites 50/50 over an opaque red quad behind.
+    let mut back = quad(-0.2);
+    back.material = Some("material/back".into());
+    fixture.parts.insert("back".into(), back);
+    fixture.materials.insert(
+        "material/back".into(),
+        json!({"open_pbr": {"base_color": [1.0, 0.0, 0.0]}, "draw": {"alpha_mode": "opaque"}}),
+    );
+    fixture.images.insert(
+        "image/half".into(),
+        TextureData::Rgba8 {
+            size: [1, 1],
+            pixels: vec![128, 128, 128, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    fixture.materials.insert(
+        "material/cutout".into(),
+        json!({
+            "open_pbr": {
+                "base_color": {"image": "image/base"},
+                "geometry_opacity": {"image": "image/half", "component": "r"}
+            },
+            "draw": {"alpha_mode": "blend"}
+        }),
+    );
+    let blended = render(&fixture, &recipe, &options).expect("blended render");
+    let px = blended.linear[3 * 8 + 3];
+    assert!(
+        (px[0] - 0.5).abs() < 0.02 && (px[2] - 0.5).abs() < 0.02,
+        "expected ~50/50 red+blue blend from opacity texture, got {px:?}"
+    );
+}
+
+#[test]
+fn clay_and_polygroup_honor_alpha_cutouts_identically_to_pick_and_mask() {
+    let mut mesh = quad(0.0);
+    mesh.uvs = Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into());
+    mesh.material = Some("material/mask".into());
+    let mut fixture = scene(&[("quad", mesh)]);
+    fixture.images.insert(
+        "image/opacity".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![255, 255, 255, 255, 0, 0, 0, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    fixture.materials.insert(
+        "material/mask".into(),
+        json!({
+            "open_pbr": {
+                "base_color": [1.0, 0.0, 0.0],
+                "geometry_opacity": {
+                    "image": "image/opacity",
+                    "sampler": {"magFilter": "nearest", "minFilter": "nearest"}
+                }
+            },
+            "draw": {"alpha_mode": "mask", "alpha_cutoff": 0.5}
+        }),
+    );
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    for shader in ["clay", "polygroup"] {
+        let recipe: Recipe = serde_json::from_value(json!({"shading": shader, "msaa": false})).expect("recipe");
+        let out = render(&fixture, &recipe, &options).expect("render");
+        let bg = out.color[0];
+        for (idx, (id, color)) in out.id.iter().zip(&out.color).enumerate() {
+            if id[0] < 0 {
+                assert_eq!(
+                    *color, bg,
+                    "{shader} pixel {idx} is masked out in id/pick but drew {color:?} instead of bg {bg:?}"
+                );
+            } else {
+                assert_ne!(
+                    *color, bg,
+                    "{shader} pixel {idx} is visible in id/pick but drew background"
+                );
+            }
+        }
+        assert!(out.id[3 * 8 + 1][0] >= 0 && out.id[3 * 8 + 6][0] < 0);
+    }
+}
+
+#[test]
+fn mipmapping_reduces_high_frequency_aliasing_and_honors_min_filter() {
+    let mut mesh = Mesh {
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into()),
+        material: Some("material/checker".into()),
+        ..Mesh::default()
+    };
+    mesh.normals = Some(vec![[0.0, 0.0, 1.0]; 4].into());
+
+    // 64x64 1-texel black/white checkerboard (true linear average = 0.5).
+    let dim = 64usize;
+    let mut pixels = Vec::with_capacity(dim * dim * 4);
+    for y in 0..dim {
+        for x in 0..dim {
+            let v = if (x + y) % 2 == 0 { 255u8 } else { 0u8 };
+            pixels.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let mut fixture = scene(&[("quad", mesh)]);
+    fixture.images.insert(
+        "image/checker".into(),
+        TextureData::Rgba8 {
+            size: [64, 64],
+            pixels,
+            color_space: ColorSpace::Srgb,
+        },
+    );
+
+    let recipe: Recipe = serde_json::from_value(json!({"shading": "flat", "msaa": false})).expect("recipe");
+    let options: Options = serde_json::from_str(OPTIONS).expect("options");
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+
+    // Default trilinear mipmapping at 8x8 (8:1 minification) converges cleanly to linear 0.5.
+    fixture.materials.insert(
+        "material/checker".into(),
+        json!({"open_pbr": {"base_color": {"image": "image/checker"}}}),
+    );
+    let mipped = fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("mipped");
+    let mipped_luma: Vec<f32> = mipped.linear.iter().map(|p| p[0]).collect();
+    let mipped_mean = mipped_luma.iter().sum::<f32>() / f32::from(u16::try_from(mipped_luma.len()).expect("len"));
+    let mipped_max_dev = mipped_luma.iter().map(|v| (v - 0.5).abs()).fold(0.0f32, f32::max);
+    assert!(
+        (mipped_mean - 0.5).abs() < 0.05 && mipped_max_dev < 0.06,
+        "mipmapped 8:1 checkerboard must converge near linear 0.5; mean={mipped_mean:.4}, max_dev={mipped_max_dev:.4}"
+    );
+
+    // Explicit minFilter: nearest disables mipmapping and produces severe 0/1 aliasing spikes.
+    fixture.materials.insert(
+        "material/checker".into(),
+        json!({
+            "open_pbr": {
+                "base_color": {
+                    "image": "image/checker",
+                    "sampler": {"minFilter": "nearest", "magFilter": "nearest"}
+                }
+            }
+        }),
+    );
+    let aliased = fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("aliased");
+    let extreme_count = aliased.linear.iter().filter(|p| p[0] < 0.05 || p[0] > 0.95).count();
+    assert_eq!(
+        extreme_count,
+        aliased.linear.len(),
+        "nearest non-mipmapped sampler must sample raw 0/1 texels without mip filtering"
+    );
+}
+
+#[test]
+fn directional_threshold_resolves_endpoint_extremes_strictly() {
+    let (mut ep_mesh, _) = directional_threshold_fixture();
+    let mut endpoint_px = Vec::with_capacity(64 * 4 * 4);
+    for _y in 0..4 {
+        for x in 0..64 {
+            let v = if x < 32 { 0u8 } else { 255u8 };
+            endpoint_px.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    ep_mesh.material = Some("material/ep".into());
+    let mut ep_fixture = Fixture {
+        images: std::collections::BTreeMap::from([(
+            "image/ep".into(),
+            TextureData::Rgba8 {
+                size: [64, 4],
+                pixels: endpoint_px,
+                color_space: ColorSpace::Linear,
+            },
+        )]),
+        materials: std::collections::BTreeMap::from([(
+            "material/ep".into(),
+            json!({
+                "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+                "kata_toon": {
+                    "shade_color": [0.0, 0.0, 1.0],
+                    "gi_equalization": 0.0,
+                    "shadow_threshold": {
+                        "image": "image/ep",
+                        "sampler": {"magFilter": "nearest", "minFilter": "nearest"}
+                    }
+                }
+            }),
+        )]),
+        ..Fixture::default()
+    };
+    ep_fixture.parts.insert("quad".into(), ep_mesh);
+
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+
+    for shading in ["hybrid", "cel"] {
+        let render_dir = |dir: [f32; 3]| {
+            let recipe: Recipe = serde_json::from_value(json!({
+                "shading": shading,
+                "msaa": false,
+                "lighting": {
+                    "lights": [{"frame": "camera", "direction": dir, "color": [1, 1, 1], "intensity": 1.0}],
+                    "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+                    "time": 0,
+                    "seed": 0
+                }
+            }))
+            .expect("recipe");
+            ep_fixture
+                .draw(&cam, &recipe, &options, &Frames::new())
+                .expect("render")
+        };
+        let front_out = render_dir([0.0, 0.0, 1.0]);
+        let left_front = front_out.linear[16 * 32 + 6];
+        assert!(
+            left_front[2] > 0.95 && left_front[0] < 0.05,
+            "{shading} front light threshold=0 must be strictly shadowed, got {left_front:?}"
+        );
+        let back_out = render_dir([0.0, 0.0, -1.0]);
+        let right_back = back_out.linear[16 * 32 + 26];
+        assert!(
+            right_back[0] > 0.95 && right_back[2] < 0.05,
+            "{shading} back light threshold=1 must be strictly lit, got {right_back:?}"
+        );
+    }
+}
+
+#[test]
+fn directional_threshold_applies_scalar_shading_shift_in_cel_mode() {
+    let (lin_mesh, images) = directional_threshold_fixture();
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+    let lit_count = |shift: f32| {
+        let mut mesh = lin_mesh.clone();
+        mesh.material = Some("material/shift".into());
+        let mut fixture = Fixture {
+            images: images.clone(),
+            materials: std::collections::BTreeMap::from([(
+                "material/shift".into(),
+                json!({
+                    "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+                    "kata_toon": {
+                        "shade_color": [0.0, 0.0, 1.0],
+                        "gi_equalization": 0.0,
+                        "shading_shift": shift,
+                        "shadow_threshold": {"image": "image/sdf"}
+                    }
+                }),
+            )]),
+            ..Fixture::default()
+        };
+        fixture.parts.insert("quad".into(), mesh);
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "cel",
+            "msaa": false,
+            "lighting": {
+                "lights": [{"frame": "camera", "direction": [1.0, 0.0, 0.0], "color": [1, 1, 1], "intensity": 1.0}],
+                "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+                "time": 0,
+                "seed": 0
+            }
+        }))
+        .expect("recipe");
+        let out = fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("render");
+        (0..32).filter(|&x| out.linear[16 * 32 + x][0] > 0.5).count()
+    };
+    let (neg, zero, pos) = (lit_count(-0.25), lit_count(0.0), lit_count(0.25));
+    assert!(
+        neg < zero && zero < pos,
+        "scalar shading_shift must move cel directional_threshold boundary: neg={neg}, zero={zero}, pos={pos}"
+    );
+}
+
+fn closed_box(half_xy: f32, z0: f32, z1: f32) -> Mesh {
+    Mesh {
+        positions: vec![
+            [-half_xy, -half_xy, z0],
+            [half_xy, -half_xy, z0],
+            [half_xy, half_xy, z0],
+            [-half_xy, half_xy, z0],
+            [-half_xy, -half_xy, z1],
+            [half_xy, -half_xy, z1],
+            [half_xy, half_xy, z1],
+            [-half_xy, half_xy, z1],
+        ]
+        .into(),
+        indices: vec![
+            [4, 5, 6],
+            [4, 6, 7],
+            [1, 0, 3],
+            [1, 3, 2],
+            [0, 4, 7],
+            [0, 7, 3],
+            [5, 1, 2],
+            [5, 2, 6],
+            [3, 7, 6],
+            [3, 6, 2],
+            [0, 1, 5],
+            [0, 5, 4],
+        ]
+        .into(),
+        ..Mesh::default()
+    }
+}
+
+#[test]
+fn blend_surface_hull_outline_alpha_blends_without_opaque_halo_or_depth_write() {
+    let backdrop = Mesh {
+        positions: vec![[-1.5, -1.5, 0.0], [1.5, -1.5, 0.0], [-1.5, 1.5, 0.0], [1.5, 1.5, 0.0]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        ..Mesh::default()
+    };
+    let cube = closed_box(0.4, 0.1, 0.5);
+    let bg_slots = ["material/bg".to_owned()];
+    let cube_slots = ["material/blend_cube".to_owned()];
+    let cube_assign = [0usize; 12];
+    let materials = std::collections::BTreeMap::from([
+        (
+            "material/bg".into(),
+            json!({
+                "open_pbr": {"base_color": [0.0, 1.0, 0.0], "specular_weight": 0.0},
+                "draw": {"alpha_mode": "opaque"}
+            }),
+        ),
+        (
+            "material/blend_cube".into(),
+            json!({
+                "open_pbr": {"base_color": [1.0, 0.0, 0.0], "geometry_opacity": 0.4, "specular_weight": 0.0},
+                "kata_toon": {
+                    "outline": {
+                        "mode": "hull",
+                        "width": 0.12,
+                        "unit": "screen_ratio",
+                        "color": [0.0, 0.0, 0.0],
+                        "lighting_mix": 0.0
+                    }
+                },
+                "draw": {"alpha_mode": "blend"}
+            }),
+        ),
+    ]);
+    let images = std::collections::BTreeMap::new();
+    let input = kata_view::SceneInput {
+        parts: vec![
+            kata_view::PartInput {
+                name: "bg",
+                mesh: &backdrop,
+                positions: &backdrop.positions,
+                normals: None,
+                slots: &bg_slots,
+                assignments: &[0, 0],
+                edges: &[],
+                triangle_colors: &[],
+                edge_colors: &[],
+            },
+            kata_view::PartInput {
+                name: "cube",
+                mesh: &cube,
+                positions: &cube.positions,
+                normals: None,
+                slots: &cube_slots,
+                assignments: &cube_assign,
+                edges: &[],
+                triangle_colors: &[],
+                edge_colors: &[],
+            },
+        ],
+        materials: &materials,
+        images: &images,
+    };
+
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [64, 64];
+    let recipe: Recipe = serde_json::from_value(json!({
+        "shading": "hybrid",
+        "msaa": false,
+        "lighting": {
+            "lights": [{"frame": "camera", "direction": [0.0, 0.0, 1.0], "color": [1, 1, 1], "intensity": 1.0}],
+            "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+            "time": 0,
+            "seed": 0
+        }
+    }))
+    .expect("recipe");
+    let out = kata_view::render_values(&input, &cam, &recipe, &options, &Frames::new()).expect("render");
+    let bg_green = out.linear[2 * 64 + 2][1];
+    assert!(bg_green > 0.8, "backdrop must be bright green, got {bg_green}");
+
+    let rim_greens: Vec<f32> = (8..20)
+        .map(|x| out.linear[32 * 64 + x])
+        .filter(|px| px[0] < 0.05 && px[1] < bg_green - 0.1)
+        .map(|px| px[1])
+        .collect();
+    assert!(
+        !rim_greens.is_empty(),
+        "expected visible outline rim pixels outside the cube"
+    );
+    for g in &rim_greens {
+        let ratio = g / bg_green;
+        assert!(
+            ratio > 0.4 && ratio < 0.75,
+            "blend hull outline must alpha-blend (~0.6 * bg) instead of drawing an opaque black halo; ratio={ratio:.3}"
+        );
+    }
+}
+
+fn assert_zero_silhouette_diff(out: &Output, label: &str) {
+    let bg = out.color[0];
+    let fg_count = out.id.iter().filter(|id| id[0] >= 0).count();
+    let diff_count = out
+        .id
+        .iter()
+        .zip(&out.color)
+        .filter(|(id, color)| (id[0] >= 0) != (**color != bg))
+        .count();
+    assert!(
+        fg_count > 0 && fg_count < out.id.len(),
+        "{label}: expected partial cutout foreground, got {fg_count}/{}",
+        out.id.len()
+    );
+    assert_eq!(diff_count, 0, "{label}: color silhouette must match mask/id");
+}
+
+#[test]
+fn uv1_geometry_opacity_matches_mask_under_uv_animation_and_parallax() {
+    let mut mesh = quad(0.0);
+    mesh.uvs = Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into());
+    // Swapped U/V on uv1 makes uv1.x run vertically while uv0.x runs horizontally.
+    mesh.attributes.insert(
+        "uv1".into(),
+        kata_model::Attribute::floats(2, vec![1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+    );
+    mesh.material = Some("material/cutout".into());
+    let mut fixture = scene(&[("quad", mesh)]);
+    fixture.images.insert(
+        "image/base".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![0, 0, 255, 255, 0, 255, 0, 255],
+            color_space: ColorSpace::Srgb,
+        },
+    );
+    fixture.images.insert(
+        "image/opacity".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![255, 255, 255, 255, 0, 0, 0, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    let make_mat = |toon: Value| {
+        json!({
+            "open_pbr": {
+                "base_color": {"image": "image/base", "sampler": {"magFilter": "nearest", "minFilter": "nearest"}},
+                "geometry_opacity": {
+                    "image": "image/opacity",
+                    "texcoord": 1,
+                    "sampler": {"magFilter": "nearest", "minFilter": "nearest"}
+                }
+            },
+            "kata_toon": toon,
+            "draw": {"alpha_mode": "mask", "alpha_cutoff": 0.5}
+        })
+    };
+    let make_recipe = |time: f32| -> Recipe {
+        serde_json::from_value(json!({
+            "shading": "hybrid",
+            "msaa": false,
+            "lighting": {
+                "lights": [{"frame": "camera", "direction": [0, 0, 1], "color": [1, 1, 1], "intensity": 1.0}],
+                "ambient": {"color": [1, 1, 1], "intensity": 0.5},
+                "time": time,
+                "seed": 0
+            }
+        }))
+        .expect("recipe")
+    };
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+
+    // Case 1: uv_animation scrolling uv0 with time != 0 while geometry_opacity uses texcoord 1.
+    fixture.materials.insert(
+        "material/cutout".into(),
+        make_mat(json!({"uv_animation": {"scroll_x": 0.25}})),
+    );
+    let out_t0 = render(&fixture, &make_recipe(0.0), &options).expect("render t0");
+    let out_t1 = render(&fixture, &make_recipe(1.0), &options).expect("render t1");
+    assert_zero_silhouette_diff(&out_t0, "uv_animation t=0");
+    assert_zero_silhouette_diff(&out_t1, "uv_animation t=1");
+    assert_ne!(out_t0.color, out_t1.color, "uv_animation must displace base_color RGB");
+
+    // Case 2: parallax displacing base_uv from an angled viewpoint while geometry_opacity uses texcoord 1.
+    fixture
+        .materials
+        .insert("material/cutout".into(), make_mat(json!({"parallax": {"depth": 0.25}})));
+    let angled = json!({"position": [2.2, 0.9, 2.5], "look_at": [1.0, 0.5, 0.0], "height": 2.2});
+    let out_parallax = fixture
+        .draw(&angled, &make_recipe(0.0), &options, &Frames::new())
+        .expect("render parallax");
+    assert_zero_silhouette_diff(&out_parallax, "parallax depth=0.25");
+}

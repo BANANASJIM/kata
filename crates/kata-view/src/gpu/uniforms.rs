@@ -7,7 +7,7 @@ use super::View;
 use crate::draw;
 use crate::light::{CAMERA, LIGHTS, frame_basis};
 use crate::material::{
-    BlendMode, CoreSurface, DrawState, StructuredMaterial, TextureBinding, base_factor, ramp_bounds,
+    BlendMode, Component, CoreSurface, DrawState, StructuredMaterial, TextureBinding, base_factor, ramp_bounds,
 };
 use crate::recipe::Options;
 
@@ -108,6 +108,9 @@ pub(super) struct KataMaterial {
     subsurface: [f32; 4],
     extras: [f32; 4],
     frame: [[f32; 4]; 3],
+    opacity_uv: [f32; 4],
+    opacity_transform: [f32; 4],
+    opacity_decode: [f32; 4],
 }
 
 impl KataMaterial {
@@ -126,6 +129,16 @@ impl KataMaterial {
         let [start, end] = ramp_bounds(material);
         let has_toon = material.is_some_and(|m| m.has_toon);
         let texture = Transform::new(surface.base_color_texture.as_ref(), has_toon);
+        let opacity_tex = surface.opacity_texture.as_ref();
+        let opacity_tr = Transform::new(opacity_tex, opacity_tex.is_some());
+        let opacity_decode = opacity_tex.map_or([1.0, 0.0, 0.0, 0.0], |binding| {
+            [
+                binding.scale.unwrap_or(1.0),
+                binding.offset.unwrap_or(0.0),
+                f32::from(binding.component.unwrap_or(Component::R) as u8),
+                0.0,
+            ]
+        });
         let recv = draw_state.receive_shadow;
         let frame = material.and_then(|m| m.reference_frame.as_deref()).unwrap_or(CAMERA);
         Self {
@@ -157,6 +170,9 @@ impl KataMaterial {
             subsurface: xyz(surface.subsurface_color, surface.subsurface_weight),
             extras: [surface.fuzz_roughness, flag(smooth_grazing), 0.0, 0.0],
             frame: frame_basis(view.frames, frame, view.camera).map(|axis| xyz(axis, 0.0)),
+            opacity_uv: opacity_tr.uv,
+            opacity_transform: opacity_tr.transform,
+            opacity_decode,
         }
     }
 }

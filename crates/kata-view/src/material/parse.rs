@@ -450,6 +450,7 @@ fn parse_core_surface(
 
     if let Some(binding) = textures.get("open_pbr.geometry_opacity") {
         surface.opacity = binding.factor.as_ref().and_then(read_json::<f32>).unwrap_or(1.0);
+        surface.opacity_texture = Some(binding.clone());
     } else if let Some(alpha) = open_pbr.get("geometry_opacity").and_then(read_json::<f32>) {
         surface.opacity = alpha;
     }
@@ -614,7 +615,7 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
         )?;
         let surface = parse_core_surface(&sections.open_pbr, &textures, &missing_textures, fallback_base);
         let draw = parse_draw_state(name, &sections.draw, &mut out.losses)?;
-        if surface.opacity < 1.0 && draw.alpha_mode == AlphaMode::Opaque {
+        if (surface.opacity < 1.0 || surface.opacity_texture.is_some()) && draw.alpha_mode == AlphaMode::Opaque {
             out.losses
                 .push(format!("{name}: open_pbr.geometry_opacity ignored in opaque mode"));
         }

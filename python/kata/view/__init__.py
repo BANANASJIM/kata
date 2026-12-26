@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import difflib
+import fnmatch
 import math
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
+from xml.sax.saxutils import escape
 
 import numpy as np
 
 from kata.core import events, packing
 from kata.core.value import Data, Geometry, Image, only_values
 from kata.kernels import native
+from kata.kernels.camera import CameraPlane, solve_perspective_pnp
 from kata.kernels.mesh import locate
 from kata.kernels.symmetry import validate_finite_float
 from kata.view import named, overlay
@@ -923,6 +926,146 @@ def visible_geometry(values: Mapping[str, Any], look: Data | Mapping[str, Any] |
     for slot, geometry in geometries.items():
         if not _is_slot_excluded(slot, look_dict) and _is_renderable(geometry):
             yield geometry
+
+
+def _normalize_patterns(name: str, raw: str | Sequence[str]) -> list[str]:
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, Sequence) and not isinstance(raw, bytes) and all(isinstance(x, str) for x in raw):
+        items = list(raw)
+    else:
+        message = f"{name} must be a str or sequence of str, got {type(raw).__name__}"
+        raise TypeError(message)
+    if not items or any(not item for item in items):
+        message = f"{name} must be non-empty"
+        raise ValueError(message)
+    return items
+
+
+def _geometry_points(geometry: Geometry) -> NDArray[np.float64]:
+    table = geometry.edge if is_faceless_curves(geometry) else geometry.corner
+    return np.asarray(geometry.point["position"][np.unique(table["point"])], dtype=np.float64)
+
+
+def _resolve_landmark_points(geometries: Mapping[str, Geometry], patterns: Sequence[str]) -> NDArray[np.float64]:
+    all_names = sorted({key for geom in geometries.values() for key in geom.whole.get("landmarks", {})})
+    chunks: list[NDArray[np.float64]] = []
+    for pattern in patterns:
+        matched: list[NDArray[np.float64]] = []
+        prefix = f"{pattern}."
+        for geom in geometries.values():
+            marks = geom.whole.get("landmarks", {})
+            if not isinstance(marks, Mapping) or not marks:
+                continue
+            if pattern in marks:
+                anchors = [marks[pattern]]
+            else:
+                anchors = [
+                    anchor
+                    for key, anchor in marks.items()
+                    if fnmatch.fnmatchcase(key, pattern) or (key.startswith(prefix) and "." not in key[len(prefix) :])
+                ]
+            if not anchors:
+                continue
+            positions = np.asarray(geom.point["position"], dtype=np.float64)
+            tris = packing.triangles(geom)
+            matched.extend(
+                np.asarray(row["barycentric"], dtype=np.float64) @ positions[tris[row["face"]]]
+                for row in packing.anchor_rows(geom, anchors)
+            )
+        if not matched:
+            known = ", ".join(all_names) if all_names else "none"
+            message = f"landmark {pattern!r} matched no anchor in selected geometry; landmarks: {known}"
+            raise ValueError(message)
+        chunks.append(np.asarray(matched, dtype=np.float64))
+    return np.concatenate(chunks, axis=0)
+
+
+def focus_points(
+    values: Mapping[str, Any],
+    *,
+    focus: str | Sequence[str] | None = None,
+    landmarks: str | Sequence[str] | None = None,
+    look: Data | Mapping[str, Any] | None = None,
+) -> NDArray[np.float64]:
+    """Resolve world-space 3D points for semantic framing from slot/region patterns and/or landmarks."""
+    _, geometries, look_dict = _scene_geometry(values, _parse_look(look))
+    visible = {
+        slot: geometry
+        for slot, geometry in geometries.items()
+        if not _is_slot_excluded(slot, look_dict) and _is_renderable(geometry)
+    }
+    if focus is not None:
+        patterns = _normalize_patterns("focus", focus)
+        selected, rest = named.picked(visible, {"only": patterns})
+        if "only" in rest:
+            keep = set(named.slots_of("only", rest["only"], selected))
+            selected = {slot: geom for slot, geom in selected.items() if slot in keep}
+        visible = {slot: geom for slot, geom in selected.items() if _is_renderable(geom)}
+    if not visible:
+        message = "frame_camera requires at least one visible non-empty Geometry matching focus/look"
+        raise ValueError(message)
+    if landmarks is not None:
+        lm_patterns = _normalize_patterns("landmarks", landmarks)
+        return _resolve_landmark_points(visible, lm_patterns)
+    chunks = [_geometry_points(geom) for geom in visible.values()]
+    return np.concatenate(chunks, axis=0)
+
+
+def camera_plane(camera: Mapping[str, Any], size: tuple[int, int]) -> CameraPlane:
+    """Construct a `CameraPlane` for projection and scale queries."""
+    return CameraPlane(camera, size)
+
+
+def solve_perspective_camera(
+    pixels: ArrayLike,
+    world: ArrayLike,
+    size: tuple[int, int],
+    *,
+    fov_deg: float | None = None,
+    principal_point: tuple[float, float] | None = None,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    float,
+    tuple[float, float] | None,
+    NDArray[np.float64],
+]:
+    """Forwarder to `kata.kernels.camera.solve_perspective_pnp` for `kata.inspect`."""
+    return solve_perspective_pnp(pixels, world, size, fov_deg=fov_deg, principal_point=principal_point)
+
+
+_ASCII_PRINTABLE_MIN = 0x20
+_ASCII_DEL = 0x7F
+
+
+def render_text_banner(
+    size: tuple[int, int],
+    text: str,
+    *,
+    background: tuple[int, int, int] = (24, 24, 28),
+    color: str = "#f2f2f5",
+    font_px: int = 12,
+) -> NDArray[np.uint8]:
+    """Rasterize a single-line left-padded text banner to contiguous RGB `uint8` pixels."""
+    width, height = size
+    ascii_text = text.encode("ascii", "backslashreplace").decode()
+    printable = "".join(" " if (ord(ch) < _ASCII_PRINTABLE_MIN or ord(ch) == _ASCII_DEL) else ch for ch in ascii_text)
+    safe = escape(printable)
+    bg_hex = f"#{background[0]:02x}{background[1]:02x}{background[2]:02x}"
+    baseline = min(height - 3, round((height + font_px * 0.72) * 0.5))
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}">'
+        f'<rect width="{width}" height="{height}" fill="{bg_hex}"/>'
+        f'<text x="6" y="{baseline}" font-size="{font_px}px" fill="{color}">{safe}</text>'
+        f"</svg>"
+    )
+    rgba = native.svg_raster(svg, width, height)
+    bg = np.asarray(background, dtype=np.float32).reshape(1, 1, 3)
+    alpha = rgba[..., 3:4].astype(np.float32) / np.float32(255.0)
+    rgb = rgba[..., :3].astype(np.float32) * alpha + bg * (np.float32(1.0) - alpha)
+    return np.ascontiguousarray(np.rint(rgb).astype(np.uint8))
 
 
 def _unknown_morphs(names: Iterable[str], geometries: Mapping[str, Geometry]) -> list[str]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -43,7 +44,25 @@ _POSE_CAMERA_KEYS = frozenset(
 )
 
 
+def _reject_booleans(name: str, value: Any) -> None:
+    if isinstance(value, np.ndarray):
+        if value.dtype == np.bool_:
+            message = f"{name} must contain finite numbers, got bool"
+            raise TypeError(message)
+        if value.dtype == object:
+            for item in value.flat:
+                _reject_booleans(name, item)
+        return
+    if isinstance(value, bool | np.bool_):
+        message = f"{name} must contain finite numbers, got bool"
+        raise TypeError(message)
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes):
+        for item in value:
+            _reject_booleans(name, item)
+
+
 def finite_vector(name: str, value: Any, length: int) -> NDArray[np.float64]:
+    _reject_booleans(name, value)
     arr = np.asarray(value, dtype=np.float64)
     if arr.shape != (length,) or not bool(np.isfinite(arr).all()):
         message = f"{name} must be a finite {length}-element vector, got shape {arr.shape}"
@@ -631,6 +650,465 @@ def resize_image(image: NDArray[np.uint8], size: tuple[int, int]) -> NDArray[np.
     return warp_image(image, scale, (width, height))
 
 
+_MIN_PNP_ANCHORS_KNOWN_FOV = 4
+_MIN_PNP_ANCHORS_FREE_FOV = 6
+_PNP_MAX_ITERS = 60
+_PNP_COPLANAR_RATIO = 1e-5
+_PNP_MIN_FOV_DEG = 1.0
+_PNP_MAX_FOV_DEG = 175.0
+_PNP_DEPTH_EPS = 1e-6
+_PNP_STEP_EPS = 1e-12
+_PNP_REL_ERR_EPS = 1e-14
+
+
+def _rodrigues(rotvec: NDArray[np.float64]) -> NDArray[np.float64]:
+    theta = float(np.linalg.norm(rotvec))
+    if theta < _SINGULAR:
+        wx, wy, wz = rotvec
+        return np.array(
+            [[1.0, -wz, wy], [wz, 1.0, -wx], [-wy, wx, 1.0]],
+            dtype=np.float64,
+        )
+    k = rotvec / theta
+    kx, ky, kz = k
+    skew = np.array([[0.0, -kz, ky], [kz, 0.0, -kx], [-ky, kx, 0.0]], dtype=np.float64)
+    return np.eye(3, dtype=np.float64) + math.sin(theta) * skew + (1.0 - math.cos(theta)) * (skew @ skew)
+
+
+def _nearest_rotation(mat: NDArray[np.float64]) -> NDArray[np.float64]:
+    u, _, vt = np.linalg.svd(mat)
+    rot = u @ vt
+    if float(np.linalg.det(rot)) < 0.0:
+        u[:, -1] *= -1.0
+        rot = u @ vt
+    return rot
+
+
+def _project_cv(
+    rot: NDArray[np.float64],
+    trans: NDArray[np.float64],
+    focal: float,
+    principal: tuple[float, float],
+    world: NDArray[np.float64],
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    cam = world @ rot.T + trans[None, :]
+    z = cam[:, 2]
+    inv_z = 1.0 / np.where(np.abs(z) > _PNP_DEPTH_EPS, z, _PNP_DEPTH_EPS)
+    cx, cy = principal
+    pred = np.column_stack((focal * cam[:, 0] * inv_z + cx, focal * cam[:, 1] * inv_z + cy))
+    return pred, z
+
+
+def _dlt_projection_matrix(
+    pixels: NDArray[np.float64],
+    world: NDArray[np.float64],
+    principal: tuple[float, float],
+    size: tuple[int, int],
+) -> NDArray[np.float64] | None:
+    w_mean = world.mean(axis=0)
+    w_shift = world - w_mean
+    w_scale = float(np.mean(np.linalg.norm(w_shift, axis=1)))
+    if w_scale <= _SINGULAR:
+        return None
+    s_w = math.sqrt(3.0) / w_scale
+    t_w = np.eye(4, dtype=np.float64)
+    t_w[:3, :3] *= s_w
+    t_w[:3, 3] = -s_w * w_mean
+
+    cx, cy = principal
+    s_p = 2.0 / float(max(size))
+    t_p = np.array([[s_p, 0.0, -s_p * cx], [0.0, s_p, -s_p * cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+    n = len(world)
+    w_homogeneous = np.column_stack((w_shift * s_w, np.ones(n, dtype=np.float64)))
+    px_norm = np.column_stack(((pixels[:, 0] - cx) * s_p, (pixels[:, 1] - cy) * s_p))
+    a = np.zeros((2 * n, 12), dtype=np.float64)
+    a[0::2, 0:4] = w_homogeneous
+    a[0::2, 8:12] = -px_norm[:, 0:1] * w_homogeneous
+    a[1::2, 4:8] = w_homogeneous
+    a[1::2, 8:12] = -px_norm[:, 1:2] * w_homogeneous
+
+    _, _, vt = np.linalg.svd(a)
+    p_mat = np.linalg.inv(t_p) @ vt[-1].reshape(3, 4) @ t_w
+    shift = np.array([[1.0, 0.0, -cx], [0.0, 1.0, -cy], [0.0, 0.0, 1.0]], dtype=np.float64)
+    out: NDArray[np.float64] = shift @ p_mat
+    return out
+
+
+def _init_dlt(
+    pixels: NDArray[np.float64],
+    world: NDArray[np.float64],
+    focal_hint: float | None,
+    principal: tuple[float, float],
+    size: tuple[int, int],
+) -> list[tuple[NDArray[np.float64], NDArray[np.float64], float]]:
+    p_centered = _dlt_projection_matrix(pixels, world, principal, size)
+    if p_centered is None:
+        return []
+    row2_norm = float(np.linalg.norm(p_centered[2, :3]))
+    if row2_norm <= _SINGULAR:
+        return []
+    if focal_hint is None:
+        r0 = float(np.linalg.norm(p_centered[0, :3]))
+        r1 = float(np.linalg.norm(p_centered[1, :3]))
+        f_min = size[1] / (2.0 * math.tan(math.radians(_PNP_MAX_FOV_DEG) * 0.5))
+        f_max = size[1] / (2.0 * math.tan(math.radians(_PNP_MIN_FOV_DEG) * 0.5))
+        focal = float(np.clip(0.5 * (r0 + r1) / row2_norm, f_min, f_max))
+    else:
+        focal = focal_hint
+    rt = np.diag([1.0 / focal, 1.0 / focal, 1.0]) @ p_centered
+    if float(np.linalg.det(rt[:, :3])) < 0.0:
+        rt = -rt
+    u, s, vt_r = np.linalg.svd(rt[:, :3])
+    rot = u @ vt_r
+    if float(np.linalg.det(rot)) < 0.0:
+        u[:, -1] *= -1.0
+        rot = u @ vt_r
+    scale = float(np.mean(s))
+    if scale <= _SINGULAR:
+        return []
+    trans = rt[:, 3] / scale
+    if float(np.median((world @ rot.T + trans[None, :])[:, 2])) < 0.0:
+        rot = _nearest_rotation(-rt[:, :3])
+        trans = -trans
+    return [(rot, trans, focal)]
+
+
+def _init_homography(
+    pixels: NDArray[np.float64],
+    world: NDArray[np.float64],
+    focal: float,
+    principal: tuple[float, float],
+) -> list[tuple[NDArray[np.float64], NDArray[np.float64], float]]:
+    w_mean = world.mean(axis=0)
+    w_shift = world - w_mean
+    _, _, vt = np.linalg.svd(w_shift, full_matrices=False)
+    e1, e2 = vt[0], vt[1]
+    e3 = np.cross(e1, e2)
+    e3_norm = float(np.linalg.norm(e3))
+    if e3_norm <= _SINGULAR:
+        return []
+    basis = np.vstack((e1, e2, e3 / e3_norm))
+    plane_xy = w_shift @ basis[:2].T
+    p_scale = float(np.mean(np.linalg.norm(plane_xy, axis=1)))
+    if p_scale <= _SINGULAR:
+        return []
+    s_p = math.sqrt(2.0) / p_scale
+    t_plane = np.array([[s_p, 0.0, 0.0], [0.0, s_p, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    uv = np.column_stack(((pixels[:, 0] - principal[0]) / focal, (pixels[:, 1] - principal[1]) / focal))
+    uv_mean = uv.mean(axis=0)
+    uv_scale = float(np.mean(np.linalg.norm(uv - uv_mean, axis=1)))
+    if uv_scale <= _SINGULAR:
+        return []
+    s_u = math.sqrt(2.0) / uv_scale
+    t_uv = np.array(
+        [[s_u, 0.0, -s_u * uv_mean[0]], [0.0, s_u, -s_u * uv_mean[1]], [0.0, 0.0, 1.0]],
+        dtype=np.float64,
+    )
+    plane_norm = plane_xy * s_p
+    un = (uv - uv_mean) * s_u
+    n = len(world)
+    a = np.zeros((2 * n, 9), dtype=np.float64)
+    p_homogeneous = np.column_stack((plane_norm, np.ones(n, dtype=np.float64)))
+    a[0::2, 0:3] = p_homogeneous
+    a[0::2, 6:9] = -un[:, 0:1] * p_homogeneous
+    a[1::2, 3:6] = p_homogeneous
+    a[1::2, 6:9] = -un[:, 1:2] * p_homogeneous
+    _, _, vt_h = np.linalg.svd(a)
+    h_mat = np.linalg.inv(t_uv) @ vt_h[-1].reshape(3, 3) @ t_plane
+    h0, h1, h2 = h_mat[:, 0], h_mat[:, 1], h_mat[:, 2]
+    scale = 0.5 * (float(np.linalg.norm(h0)) + float(np.linalg.norm(h1)))
+    if scale <= _SINGULAR:
+        return []
+    out: list[tuple[NDArray[np.float64], NDArray[np.float64], float]] = []
+    for sign in (1.0, -1.0):
+        r1 = sign * h0 / scale
+        r2 = sign * h1 / scale
+        r3 = np.cross(r1, r2)
+        rot_plane = _nearest_rotation(np.column_stack((r1, r2, r3)))
+        rot = rot_plane @ basis
+        trans = (sign * h2 / scale) - rot @ w_mean
+        if float(np.median((world @ rot.T + trans[None, :])[:, 2])) > 0.0:
+            out.append((rot, trans, focal))
+    return out
+
+
+def _init_weak_perspective(
+    pixels: NDArray[np.float64],
+    world: NDArray[np.float64],
+    focal: float,
+    principal: tuple[float, float],
+) -> list[tuple[NDArray[np.float64], NDArray[np.float64], float]]:
+    w_mean = world.mean(axis=0)
+    dw = world - w_mean
+    uv = np.column_stack(((pixels[:, 0] - principal[0]) / focal, (pixels[:, 1] - principal[1]) / focal))
+    uv_mean = uv.mean(axis=0)
+    duv = uv - uv_mean
+    sol, _, _, _ = np.linalg.lstsq(dw, duv, rcond=None)
+    a_vec, b_vec = sol[:, 0], sol[:, 1]
+    denom = float(np.linalg.norm(a_vec)) + float(np.linalg.norm(b_vec))
+    if denom <= _SINGULAR:
+        return []
+    z0 = 2.0 / denom
+    r1 = a_vec * z0
+    r2 = b_vec * z0
+    r3 = np.cross(r1, r2)
+    out: list[tuple[NDArray[np.float64], NDArray[np.float64], float]] = []
+    for r3_sign in (1.0, -1.0):
+        rot = _nearest_rotation(np.vstack((r1, r2, r3 * r3_sign)))
+        trans = np.array([uv_mean[0] * z0, uv_mean[1] * z0, z0], dtype=np.float64) - rot @ w_mean
+        if float(np.min((world @ rot.T + trans[None, :])[:, 2])) > _PNP_DEPTH_EPS:
+            out.append((rot, trans, focal))
+    return out
+
+
+def _pnp_jacobian(cam: NDArray[np.float64], focal: float, *, optimize_focal: bool) -> NDArray[np.float64]:
+    n = len(cam)
+    dof = 7 if optimize_focal else 6
+    px, py, pz = cam[:, 0], cam[:, 1], cam[:, 2]
+    inv_z = 1.0 / pz
+    inv_z2 = inv_z * inv_z
+    f_inv_z = focal * inv_z
+    f_inv_z2 = focal * inv_z2
+
+    jac = np.zeros((2 * n, dof), dtype=np.float64)
+    # Left SE(3) perturbation dp = w x p + dt => d(px, py, pz)/dw = -[p]_x.
+    jac[0::2, 0] = -f_inv_z2 * px * py
+    jac[0::2, 1] = f_inv_z * pz + f_inv_z2 * px * px
+    jac[0::2, 2] = -f_inv_z * py
+    jac[0::2, 3] = f_inv_z
+    jac[0::2, 5] = -f_inv_z2 * px
+
+    jac[1::2, 0] = -f_inv_z * pz - f_inv_z2 * py * py
+    jac[1::2, 1] = f_inv_z2 * px * py
+    jac[1::2, 2] = f_inv_z * px
+    jac[1::2, 4] = f_inv_z
+    jac[1::2, 5] = -f_inv_z2 * py
+
+    if optimize_focal:
+        jac[0::2, 6] = focal * px * inv_z
+        jac[1::2, 6] = focal * py * inv_z
+    return jac
+
+
+def _refine_pnp_lm(  # noqa: PLR0913
+    rot: NDArray[np.float64],
+    trans: NDArray[np.float64],
+    focal: float,
+    *,
+    optimize_focal: bool,
+    principal: tuple[float, float],
+    world: NDArray[np.float64],
+    pixels: NDArray[np.float64],
+    focal_bounds: tuple[float, float],
+) -> tuple[NDArray[np.float64], NDArray[np.float64], float, float]:
+    pred, z = _project_cv(rot, trans, focal, principal, world)
+    if bool(np.any(z <= _PNP_DEPTH_EPS)):
+        return rot, trans, focal, float("inf")
+    res = (pred - pixels).reshape(-1)
+    sse = float(res @ res)
+    damping = 1e-3
+    f_min, f_max = focal_bounds
+
+    for _ in range(_PNP_MAX_ITERS):
+        jac = _pnp_jacobian(world @ rot.T + trans[None, :], focal, optimize_focal=optimize_focal)
+        jtj = jac.T @ jac
+        diag = np.maximum(np.diag(jtj), 1e-6)
+        try:
+            step = -np.linalg.solve(jtj + np.diag(damping * diag), jac.T @ res)
+        except np.linalg.LinAlgError:
+            damping *= 10.0
+            continue
+        if float(np.linalg.norm(step)) < _PNP_STEP_EPS:
+            break
+
+        d_rot = _rodrigues(step[:3])
+        cand_rot = d_rot @ rot
+        cand_trans = d_rot @ trans + step[3:6]
+        cand_focal = float(np.clip(focal * math.exp(float(step[6])), f_min, f_max)) if optimize_focal else focal
+        cand_pred, cand_z = _project_cv(cand_rot, cand_trans, cand_focal, principal, world)
+        if bool(np.any(cand_z <= _PNP_DEPTH_EPS)):
+            damping *= 10.0
+            continue
+        cand_res = (cand_pred - pixels).reshape(-1)
+        cand_sse = float(cand_res @ cand_res)
+        if cand_sse < sse:
+            rel_drop = (sse - cand_sse) / max(sse, 1.0)
+            rot, trans, focal, res, sse = cand_rot, cand_trans, cand_focal, cand_res, cand_sse
+            damping = max(damping * 0.3, 1e-9)
+            if rel_drop < _PNP_REL_ERR_EPS:
+                break
+        else:
+            damping = min(damping * 10.0, 1e9)
+    return rot, trans, focal, sse
+
+
+def _validate_pnp_size(size: tuple[int, int]) -> tuple[int, int]:
+    if not isinstance(size, Sequence) or isinstance(size, str | bytes) or len(size) != _VEC2:
+        message = f"size must be a (width, height) pair of positive ints, got {size!r}"
+        raise ValueError(message)
+    for idx, dim in enumerate(size):
+        if isinstance(dim, bool | np.bool_) or not isinstance(dim, int | np.integer):
+            message = f"size[{idx}] must be an integer, got {type(dim).__name__}"
+            raise TypeError(message)
+    width, height = int(size[0]), int(size[1])
+    if width < 1 or height < 1:
+        message = f"size must have positive dimensions, got {size!r}"
+        raise ValueError(message)
+    return width, height
+
+
+def _validate_pnp_fov(fov_deg: float | None) -> float | None:
+    if fov_deg is None:
+        return None
+    fov = finite_number("fov_deg", fov_deg)
+    if not (0.0 < fov < _MAX_FOV_DEG):
+        message = f"fov_deg must be in (0, 180), got {fov_deg!r}"
+        raise ValueError(message)
+    return fov
+
+
+def _validate_pnp_inputs(
+    pixels: ArrayLike,
+    world: ArrayLike,
+    size: tuple[int, int],
+    fov_deg: float | None,
+    principal_point: tuple[float, float] | None,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], tuple[int, int], float | None, tuple[float, float], bool]:
+    width, height = _validate_pnp_size(size)
+    resolved_fov = _validate_pnp_fov(fov_deg)
+    if principal_point is None:
+        pp = (width * 0.5, height * 0.5)
+    else:
+        pp_arr = finite_vector("principal_point", principal_point, _VEC2)
+        pp = (float(pp_arr[0]), float(pp_arr[1]))
+    _reject_booleans("pixels", pixels)
+    _reject_booleans("world", world)
+    px_arr = np.asarray(pixels, dtype=np.float64)
+    w_arr = np.asarray(world, dtype=np.float64)
+    min_count = _MIN_PNP_ANCHORS_FREE_FOV if resolved_fov is None else _MIN_PNP_ANCHORS_KNOWN_FOV
+    if px_arr.ndim != _VEC2 or px_arr.shape[1] != _VEC2 or w_arr.ndim != _VEC2 or w_arr.shape[1] != _VEC3:
+        message = "solve_perspective_pnp requires (N, 2) pixels and (N, 3) world coordinates"
+        raise ValueError(message)
+    if len(px_arr) != len(w_arr) or len(px_arr) < min_count:
+        kind = "without fov_deg/lens_mm" if resolved_fov is None else "with known fov_deg/lens_mm"
+        message = f"perspective image_camera requires at least {min_count} anchors {kind}, got {len(px_arr)}"
+        raise ValueError(message)
+    if not (bool(np.isfinite(px_arr).all()) and bool(np.isfinite(w_arr).all())):
+        message = "anchors must contain only finite coordinates"
+        raise ValueError(message)
+    if float(np.sum((px_arr - px_arr.mean(axis=0)) ** 2)) <= _SINGULAR:
+        message = "anchors have identical pixel coordinates; provide distinct pixel positions"
+        raise ValueError(message)
+    _, px_sv, _ = np.linalg.svd(px_arr - px_arr.mean(axis=0), full_matrices=False)
+    if len(px_sv) < _VEC2 or px_sv[1] <= _PNP_COPLANAR_RATIO * max(px_sv[0], _SINGULAR):
+        message = "perspective anchors are collinear in 2D pixels; provide pixel points spanning 2D image area"
+        raise ValueError(message)
+    if float(np.sum((w_arr - w_arr.mean(axis=0)) ** 2)) <= _SINGULAR:
+        message = "anchors have identical 3D world coordinates; provide separated 3D points"
+        raise ValueError(message)
+    _, w_sv, _ = np.linalg.svd(w_arr - w_arr.mean(axis=0), full_matrices=False)
+    if len(w_sv) < _VEC2 or w_sv[1] <= _PNP_COPLANAR_RATIO * max(w_sv[0], _SINGULAR):
+        message = "perspective anchors are collinear in 3D; provide points spanning at least a 2D plane"
+        raise ValueError(message)
+    coplanar = len(w_sv) < _VEC3 or w_sv[2] <= _PNP_COPLANAR_RATIO * w_sv[0]
+    if resolved_fov is None and coplanar:
+        message = (
+            "solving perspective fov_deg requires at least 6 non-coplanar anchors; "
+            "pass fov_deg or lens_mm for coplanar anchors"
+        )
+        raise ValueError(message)
+    return px_arr, w_arr, (width, height), resolved_fov, pp, coplanar
+
+
+def _pnp_candidates(
+    correspondences: tuple[NDArray[np.float64], NDArray[np.float64]],
+    size: tuple[int, int],
+    *,
+    focal_fixed: float | None,
+    principal: tuple[float, float],
+    coplanar: bool,
+) -> list[tuple[NDArray[np.float64], NDArray[np.float64], float]]:
+    px_arr, w_arr = correspondences
+    candidates: list[tuple[NDArray[np.float64], NDArray[np.float64], float]] = []
+    if not coplanar and len(w_arr) >= _MIN_PNP_ANCHORS_FREE_FOV:
+        candidates.extend(_init_dlt(px_arr, w_arr, focal_fixed, principal, size))
+    if focal_fixed is not None:
+        candidates.extend(_init_homography(px_arr, w_arr, focal_fixed, principal))
+        if not coplanar:
+            candidates.extend(_init_weak_perspective(px_arr, w_arr, focal_fixed, principal))
+    else:
+        for seed_fov in (25.0, 40.0, 65.0):
+            seed_f = size[1] / (2.0 * math.tan(math.radians(seed_fov) * 0.5))
+            candidates.extend(_init_weak_perspective(px_arr, w_arr, seed_f, principal))
+    return candidates
+
+
+def solve_perspective_pnp(
+    pixels: ArrayLike,
+    world: ArrayLike,
+    size: tuple[int, int],
+    *,
+    fov_deg: float | None = None,
+    principal_point: tuple[float, float] | None = None,
+) -> tuple[
+    NDArray[np.float64],
+    NDArray[np.float64],
+    NDArray[np.float64],
+    float,
+    tuple[float, float] | None,
+    NDArray[np.float64],
+]:
+    """Solve perspective camera pose (and optional vertical FOV) from 2D-3D correspondences via DLT/homography + LM.
+
+    Returns `(eye, look_at, up, fov_deg, offset, residuals_px)` matching Kata's right-handed camera convention.
+    """
+    px_arr, w_arr, (width, height), resolved_fov, pp, coplanar = _validate_pnp_inputs(
+        pixels, world, size, fov_deg, principal_point
+    )
+    f_min = height / (2.0 * math.tan(math.radians(_PNP_MAX_FOV_DEG) * 0.5))
+    f_max = height / (2.0 * math.tan(math.radians(_PNP_MIN_FOV_DEG) * 0.5))
+    focal_fixed = None if resolved_fov is None else height / (2.0 * math.tan(math.radians(resolved_fov) * 0.5))
+
+    candidates = _pnp_candidates(
+        (px_arr, w_arr), (width, height), focal_fixed=focal_fixed, principal=pp, coplanar=coplanar
+    )
+    best: tuple[NDArray[np.float64], NDArray[np.float64], float, float] | None = None
+    for rot0, trans0, focal0 in candidates:
+        refined = _refine_pnp_lm(
+            rot0,
+            trans0,
+            focal0,
+            optimize_focal=focal_fixed is None,
+            principal=pp,
+            world=w_arr,
+            pixels=px_arr,
+            focal_bounds=(f_min, f_max),
+        )
+        if math.isfinite(refined[3]) and (best is None or refined[3] < best[3]):
+            best = refined
+
+    if best is None:
+        message = "perspective anchors have no valid camera pose with all points in front of the camera"
+        raise ValueError(message)
+
+    rot_cv, trans_cv, solved_f, _ = best
+    pred, _ = _project_cv(rot_cv, trans_cv, solved_f, pp, w_arr)
+    residuals = np.linalg.norm(pred - px_arr, axis=1)
+
+    flip = np.diag([1.0, -1.0, -1.0])
+    rot_gl = flip @ rot_cv
+    trans_gl = flip @ trans_cv
+    eye = -(rot_gl.T @ trans_gl)
+    up = rot_gl[1]
+    forward = -rot_gl[2]
+    depth_mean = max(float(np.dot(w_arr.mean(axis=0) - eye, forward)), 1e-3)
+    look_at = eye + forward * depth_mean
+    solved_fov = 2.0 * math.degrees(math.atan(height / (2.0 * solved_f)))
+    offset = None if principal_point is None else (2.0 * pp[0] / width - 1.0, 1.0 - 2.0 * pp[1] / height)
+    return eye, look_at, up, solved_fov, offset, residuals
+
+
 __all__ = [
     "MIN_TRIANGULATION_DEG",
     "MM_PER_M",
@@ -643,5 +1121,6 @@ __all__ = [
     "positive_number",
     "resize_image",
     "same_bundle_homography",
+    "solve_perspective_pnp",
     "warp_image",
 ]

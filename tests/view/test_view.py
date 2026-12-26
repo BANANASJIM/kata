@@ -436,7 +436,7 @@ def test_standard_outline_attributes_control_hull() -> None:
         np.testing.assert_equal(full.images["id"].pixels, off.images["id"].pixels)
 
 
-def test_draw_culls_back_faces_and_masks_alpha_except_in_clay() -> None:
+def test_draw_culls_back_faces_and_masks_alpha_in_flat_and_clay() -> None:
     panel = _quad(material="material/m")
 
     def picture(shader: str, *, double: bool, cutoff: float) -> kata.Picture:
@@ -452,14 +452,17 @@ def test_draw_culls_back_faces_and_masks_alpha_except_in_clay() -> None:
     culled = picture("flat", double=False, cutoff=0.4)
     _same_measurements(visible, culled)
     masked = picture("flat", double=True, cutoff=0.6)
-    np.testing.assert_equal(masked.images["id"].pixels, picture("clay", double=True, cutoff=0.6).images["id"].pixels)
+    clay_masked = picture("clay", double=True, cutoff=0.6)
+    clay_visible = picture("clay", double=True, cutoff=0.4)
+    clay_culled = picture("clay", double=False, cutoff=0.4)
+    np.testing.assert_equal(masked.images["id"].pixels, clay_masked.images["id"].pixels)
     assert visible.images["color"].pixels[16, 16, 0] > 240
     assert not np.array_equal(visible.images["color"].pixels, culled.images["color"].pixels)
     np.testing.assert_equal(masked.images["color"].pixels, culled.images["color"].pixels)
-    np.testing.assert_equal(
-        picture("clay", double=False, cutoff=0.6).images["color"].pixels,
-        picture("clay", double=True, cutoff=0.4).images["color"].pixels,
-    )
+    # Clay honors material alpha cutouts and double_sided identically to color passes while ignoring base albedo.
+    assert not np.array_equal(clay_visible.images["color"].pixels, clay_masked.images["color"].pixels)
+    np.testing.assert_equal(clay_masked.images["color"].pixels, clay_culled.images["color"].pixels)
+    assert bool((clay_masked.images["color"].pixels == clay_masked.images["color"].pixels[0, 0]).all())
 
 
 def test_mismatched_roughness_and_metalness_texture_sizes_render_without_loss() -> None:
@@ -1391,16 +1394,16 @@ def test_hybrid_double_sided_backface_anisotropy_and_transfer_flow_tangent() -> 
 
 
 def test_polygroup_parts_lighting_material_independence_and_roundtrip() -> None:
-    left = _quad(offset=(-0.6, 0.0), ids=(10, 100), material="material/masked")
-    right = _quad(offset=(0.6, 0.0), ids=(20, 200), material="material/masked")
+    left = _quad(offset=(-0.6, 0.0), ids=(10, 100), material="material/red")
+    right = _quad(offset=(0.6, 0.0), ids=(20, 200), material="material/red")
     mat = kata.Data(
         {
-            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "geometry_opacity": 0.2},
-            "draw": {"double_sided": False, "alpha_mode": "mask", "alpha_cutoff": 0.9},
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "geometry_opacity": 0.9},
+            "draw": {"double_sided": True, "alpha_mode": "mask", "alpha_cutoff": 0.5},
         }
     )
     cam = {"position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 1.6}
-    values = {"part/a": left, "part/b": right, "material/masked": mat}
+    values = {"part/a": left, "part/b": right, "material/red": mat}
 
     clay = kata.render(values, cam, look={"shader": "clay"}, size=(64, 48))
     poly = kata.render(values, cam, look={"shader": "polygroup"}, size=(64, 48))
@@ -1425,11 +1428,22 @@ def test_polygroup_parts_lighting_material_independence_and_roundtrip() -> None:
     only_a = kata.render(values, cam, look={"shader": "polygroup", "hide": ["part/b"]}, size=(64, 48))
     assert np.array_equal(only_a.images["color"].pixels[24, 18, :3], poly.images["color"].pixels[24, 18, :3])
 
-    # Backside view ignores material culling and alpha cutout just like clay.
-    back_poly = kata.render(values, [180, 0], look={"shader": "polygroup"}, size=(48, 48))
-    back_clay = kata.render(values, [180, 0], look={"shader": "clay"}, size=(48, 48))
-    assert np.array_equal(back_poly.images["id"].pixels, back_clay.images["id"].pixels)
-    assert bool(np.any(back_poly.images["color"].pixels != back_poly.images["color"].pixels[0, 0]))
+    # Alpha cutout below alpha_cutoff discards in both polygroup and clay identically to id/mask.
+    cut_values = {
+        **values,
+        "material/red": kata.Data(
+            {
+                "open_pbr": {"base_color": [1.0, 0.0, 0.0], "geometry_opacity": 0.2},
+                "draw": {"double_sided": True, "alpha_mode": "mask", "alpha_cutoff": 0.9},
+            }
+        ),
+    }
+    cut_poly = kata.render(cut_values, cam, look={"shader": "polygroup"}, size=(48, 48))
+    cut_clay = kata.render(cut_values, cam, look={"shader": "clay"}, size=(48, 48))
+    assert np.array_equal(cut_poly.images["id"].pixels, cut_clay.images["id"].pixels)
+    assert bool((cut_poly.images["id"].pixels[..., 0] < 0).all())
+    assert bool((cut_poly.images["color"].pixels == cut_poly.images["color"].pixels[0, 0]).all())
+    assert bool((cut_clay.images["color"].pixels == cut_clay.images["color"].pixels[0, 0]).all())
 
     # Studio clay shading responds to surface normal orientation on curved geometry.
     sphere = _uv_sphere()
