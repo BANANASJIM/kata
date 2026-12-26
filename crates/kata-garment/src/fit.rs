@@ -89,55 +89,6 @@ impl<'a> Collider<'a> {
         )
     }
 
-    fn inspect(&self, target: &kata_lib::intersect::Surface, mesh: &Mesh) -> Gap {
-        let selection = self.rule.region.as_ref().map(|r| &self.mesh.regions[r]);
-        let other = surface(&self.mesh.positions, &self.faces()).expect("projector has triangles");
-        let hits = intersecting_faces(target, &other, 0.0).crossing;
-        let mut report = Gap {
-            part: self.rule.part.clone(),
-            crossings: hits.len(),
-            first: hits
-                .first()
-                .map(|&[a, b]| [a, selection.map_or(b, |ids| ids[b as usize])]),
-            tested: 0,
-            unknown: 0,
-            excluded: 0,
-            below: 0,
-            worst: None,
-        };
-        let vertices = mesh
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(i, &p)| (Some(i), None, Vec3::from(p)));
-        let centers = mesh.indices.iter().enumerate().map(|(i, &face)| {
-            let [a, b, c] = face.map(|j| Vec3::from(mesh.positions[j as usize]));
-            (None, Some(i), (a + b + c) / 3.0)
-        });
-        for (vertex, face, p) in vertices.chain(centers) {
-            let Some(hit) = self.sample(p) else {
-                report.excluded += 1;
-                continue;
-            };
-            let Some((d, _)) = hit.directed else {
-                report.unknown += 1;
-                continue;
-            };
-            report.tested += 1;
-            report.below += usize::from(d < self.rule.clearance);
-            if report.worst.as_ref().is_none_or(|w| d < w.gap_m) {
-                report.worst = Some(Location {
-                    vertex,
-                    face,
-                    other_face: hit.face,
-                    gap_m: d,
-                    point: p.to_array(),
-                });
-            }
-        }
-        report
-    }
-
     fn inspect_report(
         &self,
         target: &kata_lib::intersect::Surface,
@@ -203,86 +154,33 @@ struct Sample {
     directed: Option<(f32, Option<Vec3>)>,
 }
 
-#[derive(Serialize)]
-struct Location {
-    vertex: Option<usize>,
-    face: Option<usize>,
-    other_face: u32,
-    gap_m: f32,
-    point: [f32; 3],
-}
-
-#[derive(Serialize)]
-struct Gap {
-    part: SemanticPath,
-    tested: usize,
-    unknown: usize,
-    excluded: usize,
-    below: usize,
-    worst: Option<Location>,
-    crossings: usize,
-    first: Option<[u32; 2]>,
-}
-
-#[derive(Serialize, Default)]
-pub(crate) struct Strain {
-    p95: Option<f64>,
-    max: Option<f64>,
-    pub(crate) face: Option<usize>,
-    degenerate: usize,
-}
-
-pub(crate) fn strain(rest: &[[f32; 3]], mesh: &Mesh, faces: impl Iterator<Item = usize>) -> Strain {
-    let mut out = Strain::default();
+pub(crate) fn strain(
+    rest: &[[f32; 3]],
+    mesh: &Mesh,
+    faces: impl Iterator<Item = usize>,
+    face_id: impl Fn(usize) -> u64,
+    mut record: impl FnMut(usize, f64),
+) -> StrainReport {
+    let mut out = StrainReport::default();
     let mut values = Vec::new();
     for i in faces {
         let Some(stretches) = kata_lib::mesh::principal_stretches(mesh.indices[i], rest, &mesh.positions) else {
             out.degenerate += 1;
             continue;
         };
-        for stretch in stretches {
-            let error = (stretch - 1.).abs();
-            values.push(error);
-            if out.max.is_none_or(|v| error > v) {
-                out.max = Some(error);
-                out.face = Some(i);
-            }
+        let errors = stretches.map(|stretch| (stretch - 1.).abs());
+        values.extend(errors);
+        let peak = errors[0].max(errors[1]);
+        record(i, peak);
+        if out.max.is_none_or(|v| peak > v) {
+            out.max = Some(peak);
+            out.face_id = Some(face_id(i));
+            out.triangle = Some(i);
         }
     }
     values.sort_by(f64::total_cmp);
     out.p95 = values.get((values.len() * 95).div_ceil(100).saturating_sub(1)).copied();
     out
-}
-
-#[derive(Serialize)]
-pub struct Review {
-    strain: Strain,
-    self_crossings: usize,
-    first_self: Option<[u32; 2]>,
-    contacts: Vec<Gap>,
-}
-
-impl Review {
-    #[must_use]
-    pub fn unresolved(&self) -> bool {
-        self.strain.degenerate > 0
-            || self.self_crossings > 0
-            || self
-                .contacts
-                .iter()
-                .any(|g| g.crossings + g.below + g.unknown > 0 || g.tested == 0)
-    }
-}
-
-pub fn review(rest: &Mesh, mesh: &Mesh, colliders: &[Collider]) -> Result<Review, String> {
-    let target = surface(&mesh.positions, &mesh.indices).ok_or("need a part with triangles")?;
-    let hits = self_intersecting_faces(&target, 0.0).crossing;
-    Ok(Review {
-        strain: strain(&rest.positions, mesh, 0..rest.indices.len()),
-        self_crossings: hits.len(),
-        first_self: hits.first().copied(),
-        contacts: colliders.iter().map(|c| c.inspect(&target, mesh)).collect(),
-    })
 }
 
 #[derive(Serialize)]
@@ -306,8 +204,10 @@ pub struct ContactReport {
     pub first: Option<[u64; 2]>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct StrainReport {
+    #[serde(skip)]
+    pub(crate) triangle: Option<usize>,
     pub p95: Option<f64>,
     pub max: Option<f64>,
     pub face_id: Option<u64>,
@@ -316,6 +216,8 @@ pub struct StrainReport {
 
 #[derive(Serialize)]
 pub struct ReviewReport {
+    #[serde(skip)]
+    pub(crate) face_strain: Vec<Option<f64>>,
     pub strain: StrainReport,
     pub self_crossings: usize,
     pub first_self: Option<[u64; 2]>,
@@ -333,13 +235,11 @@ pub fn review_report(rest: &Mesh, mesh: &Mesh, colliders: &[Collider]) -> Result
     let tri_to_poly = mesh.triangle_polygons();
     let mesh_face_id = |tri: usize| face_ids[tri_to_poly[tri] as usize];
     let hits = self_intersecting_faces(&target, 0.0).crossing;
-    let raw_strain = strain(&rest.positions, mesh, 0..rest.indices.len());
-    let strain_report = StrainReport {
-        p95: raw_strain.p95,
-        max: raw_strain.max,
-        face_id: raw_strain.face.map(mesh_face_id),
-        degenerate: raw_strain.degenerate,
-    };
+    let mut face_strain = vec![None; face_ids.len()];
+    let strain_report = strain(&rest.positions, mesh, 0..mesh.indices.len(), mesh_face_id, |i, peak| {
+        let slot = &mut face_strain[tri_to_poly[i] as usize];
+        *slot = Some(slot.map_or(peak, |value: f64| value.max(peak)));
+    });
     let contacts: Vec<_> = colliders
         .iter()
         .map(|c| c.inspect_report(&target, mesh, &point_ids, mesh_face_id))
@@ -350,6 +250,7 @@ pub fn review_report(rest: &Mesh, mesh: &Mesh, colliders: &[Collider]) -> Result
             .iter()
             .any(|g| g.crossings + g.below + g.unknown > 0 || g.tested == 0);
     Ok(ReviewReport {
+        face_strain,
         strain: strain_report,
         self_crossings: hits.len(),
         first_self: hits

@@ -1,5 +1,6 @@
 use super::{Assembly, Draft, Id, Mesh, Named, Vec3, station};
 use crate::fit::{self, Collider};
+use kata_lib::intersect::{self_intersecting_faces, surface};
 use kata_model::Anchor;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -17,7 +18,9 @@ impl Draft {
 
     pub fn assemble_geometry(&self, weld: bool) -> Result<(Mesh, Value), String> {
         let a = self.compile(weld)?;
-        let mesh = self.surface(&a)?;
+        let mut mesh = self.surface(&a)?;
+        let mut rest: Vec<_> = a.rest.iter().map(|v| v.extend(0.).to_array()).collect();
+        self.crease_normals(&a, &mut mesh, &mut rest)?;
         let ids = mesh.point_keys();
         let pinned: BTreeSet<_> = ids
             .iter()
@@ -43,15 +46,27 @@ impl Draft {
             pairs.dedup();
             seams.insert(name.clone(), pairs);
         }
-        let rest: Vec<_> = a.rest.iter().map(|v| v.extend(0.).to_array()).collect();
+        let target = surface(&mesh.positions, &mesh.indices).ok_or("need a panel with triangles")?;
+        let crossings = self_intersecting_faces(&target, 0.).crossing;
+        let mut warnings = Vec::new();
+        if let Some(&[i, j]) = crossings.first() {
+            let faces = mesh.face_keys();
+            warnings.push(format!(
+                "assembled panels have {} self-crossings (first faces {} and {}), inspect the placement and seams",
+                crossings.len(),
+                faces[i as usize],
+                faces[j as usize]
+            ));
+        }
         let report = json!({
+            "rest": rest,
+            "warnings": warnings,
             "charts": a.layout,
             "construction": a.construction,
             "threads": a.tracks,
             "pinned_ids": pinned,
             "seams": seams,
             "panel_point_ids": panels,
-            "rest": rest,
             "edges": edges
         });
         Ok((mesh, report))
@@ -119,9 +134,47 @@ impl Draft {
 #[derive(Serialize)]
 struct Inspection {
     #[serde(flatten)]
-    review: fit::Review,
+    review: fit::ReviewReport,
+    face_strain: Vec<Option<f64>>,
     #[serde(flatten)]
     pattern: Option<super::Measures>,
+}
+
+// Follow the measured triangles back to panel-local stations. Cuts may
+// share points at sewn edges, and lining and rim inherit panel regions.
+fn panel_faces(a: &Assembly, sheet: &mut Mesh, mesh: &Mesh) -> Result<Vec<usize>, String> {
+    let point_ids = mesh.point_keys();
+    let stations = sheet.point_keys();
+    let faces = mesh.face_keys();
+    let polygons = mesh.triangle_polygons();
+    let mut source = Vec::new();
+    let mut indices = Vec::new();
+    for (id, chart) in &a.layout {
+        let rows: BTreeMap<_, _> = (0_u32..)
+            .zip(stations.iter())
+            .skip(chart.start)
+            .take(chart.rows * chart.columns)
+            .map(|(i, &key)| (key, i))
+            .collect();
+        let region = mesh
+            .regions
+            .get(id.as_str())
+            .ok_or_else(|| format!("missing panel {id}"))?;
+        let start = indices.len();
+        for &tri in region.iter() {
+            let corners = mesh.indices[tri as usize].map(|i| rows.get(&point_ids[i as usize]).copied());
+            if let [Some(i), Some(j), Some(k)] = corners {
+                indices.push([i, j, k]);
+                source.push(polygons[tri as usize] as usize);
+            }
+        }
+        if indices.len() - start != sheet.regions[id.as_str()].len() {
+            return Err(format!("panel {id}: changed topology, re-drape"));
+        }
+    }
+    sheet.indices = indices.into();
+    sheet.face_ids = Some(source.iter().map(|&i| faces[i]).collect());
+    Ok(source)
 }
 
 pub fn measure(
@@ -130,17 +183,19 @@ pub fn measure(
     draft: Option<&Draft>,
     colliders: &[Collider],
 ) -> Result<impl Serialize + use<>, String> {
-    if rest.positions.len() != mesh.positions.len() || rest.indices != mesh.indices {
-        return Err("rest and garment must share topology".into());
-    }
+    let mut review = fit::review_report(rest, mesh, colliders)?;
+    let mut face_strain = std::mem::take(&mut review.face_strain);
     let pattern = if let Some(d) = draft {
-        let (a, sheet) = d.stations(mesh)?;
-        Some(a.labels(d, &sheet)?.measures())
+        let (a, mut sheet) = d.stations(mesh)?;
+        let polygons = panel_faces(&a, &mut sheet, mesh)?;
+        face_strain.fill(None);
+        Some(a.labels(d, &sheet).measures(&mut face_strain, &polygons))
     } else {
         None
     };
     Ok(Inspection {
-        review: fit::review(rest, mesh, colliders)?,
+        review,
+        face_strain,
         pattern,
     })
 }
