@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.kernels import normals
 from kata.kernels.mesh import combine as mesh_combine
 from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh import weld as mesh_weld
@@ -14,6 +15,9 @@ from kata.kernels.mesh import weld as mesh_weld
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from numpy.typing import NDArray
+
+    from kata.kernels.mesh.combine import SkinRemapFn
     from kata.kernels.mesh.seam import SeamMesh
     from kata.kernels.mesh.weld import NamedSubdEvaluator
 
@@ -27,6 +31,34 @@ class AssembleOptions:
     tag_parts: bool
     subd_evaluator: NamedSubdEvaluator | None
     whole_policies: Mapping[str, mesh_combine.WholePolicy]
+
+
+def combine_pair(
+    names: tuple[str, str],
+    tables: list[mesh_topology.MeshTables],
+    weld: mesh_weld.WeldResult,
+    remap_skin_joints: SkinRemapFn,
+    whole_policies: Mapping[str, mesh_combine.WholePolicy],
+) -> tuple[dict[str, Any], list[str]]:
+    """Combine two sides of a seam or bridge without renaming the first mesh's stable IDs."""
+
+    def synthesize_normals(idx: int) -> NDArray[np.float32]:
+        mesh = tables[idx]
+        return normals.unit_vertex_normals(mesh.point["position"], mesh.corner["point"], mesh.face["size"]).astype(
+            np.float32
+        )
+
+    ctx = mesh_combine.CombineContext(list(names), tables, [], remap_skin_joints, synthesize_normals)
+    point_ids = np.concatenate([mesh.point["id"] for mesh in tables])
+    face_ids = [mesh.face["id"] for mesh in tables]
+    offsets = [0, len(tables[0].point["position"])]
+    discrete = mesh_combine.compute_discrete_id_offsets(tables)
+    point, differing, joints, _ = mesh_combine.combine_points(ctx, point_ids, weld, discrete_offsets=discrete)
+    corner = mesh_combine.combine_corners(ctx, offsets, weld.remap)
+    face, materials, _, remaps = mesh_combine.combine_faces(ctx, face_ids, tag_parts=False, discrete_offsets=discrete)
+    edge = mesh_combine.combine_edges(ctx, offsets, weld.remap, differing, tag_parts=False)
+    whole = mesh_combine.combine_whole(ctx, remaps, (joints, materials), whole_policies)
+    return {"point": point, "corner": corner, "face": face, "edge": edge, "whole": whole}, ctx.warnings
 
 
 def assemble_combined(

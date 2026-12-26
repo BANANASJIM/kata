@@ -10,7 +10,45 @@ if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
 
 TRIANGLE = 3
+_QUAT_DIAG = 0.25
 _COLLINEAR_PROJ_SQ_EPS = 1e-12
+
+
+def closest_rotation(linear: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Project the linear part of a transform onto a proper rotation."""
+    u, _, vt = np.linalg.svd(linear)
+    rot = u @ vt
+    if float(np.linalg.det(rot)) < 0.0:
+        u[:, -1] *= -1.0
+        rot = u @ vt
+    return np.asarray(rot, dtype=np.float64)
+
+
+def rotation_quaternion(rot: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Convert a rotation matrix to a unit quaternion in xyzw order."""
+    trace = float(rot[0, 0] + rot[1, 1] + rot[2, 2])
+    if trace > 0.0:
+        s = 2.0 * float(np.sqrt(trace + 1.0))
+        q = np.array(
+            [(rot[2, 1] - rot[1, 2]) / s, (rot[0, 2] - rot[2, 0]) / s, (rot[1, 0] - rot[0, 1]) / s, _QUAT_DIAG * s]
+        )
+    elif rot[0, 0] > rot[1, 1] and rot[0, 0] > rot[2, 2]:
+        s = 2.0 * float(np.sqrt(1.0 + rot[0, 0] - rot[1, 1] - rot[2, 2]))
+        q = np.array(
+            [_QUAT_DIAG * s, (rot[0, 1] + rot[1, 0]) / s, (rot[0, 2] + rot[2, 0]) / s, (rot[2, 1] - rot[1, 2]) / s]
+        )
+    elif rot[1, 1] > rot[2, 2]:
+        s = 2.0 * float(np.sqrt(1.0 + rot[1, 1] - rot[0, 0] - rot[2, 2]))
+        q = np.array(
+            [(rot[0, 1] + rot[1, 0]) / s, _QUAT_DIAG * s, (rot[1, 2] + rot[2, 1]) / s, (rot[0, 2] - rot[2, 0]) / s]
+        )
+    else:
+        s = 2.0 * float(np.sqrt(1.0 + rot[2, 2] - rot[0, 0] - rot[1, 1]))
+        q = np.array(
+            [(rot[0, 2] + rot[2, 0]) / s, (rot[1, 2] + rot[2, 1]) / s, _QUAT_DIAG * s, (rot[1, 0] - rot[0, 1]) / s]
+        )
+    norm = float(np.linalg.norm(q))
+    return q / norm if norm > 0.0 else np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
 
 
 def _normalize_or(vectors: NDArray[np.float64], fallback: NDArray[np.float64]) -> NDArray[np.float64]:

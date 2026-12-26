@@ -13,6 +13,7 @@ from kata.kernels.mesh.topology import (
     EPS,
     MANIFOLD_EDGE_FACES,
     TRIANGLE,
+    MeshTables,
     combined_edge_dirs,
     directed_boundary_edges,
     edge_uv_endpoints,
@@ -58,14 +59,9 @@ class SeamOptions:
 
 
 @dataclass(frozen=True, slots=True)
-class SeamMesh:
+class SeamMesh(MeshTables):
     """Plain arrays and lazy triangulation callback for seam inspection."""
 
-    point: Mapping[str, Any]
-    corner: Mapping[str, Any]
-    face: Mapping[str, Any]
-    edge: Mapping[str, Any]
-    whole: Mapping[str, Any]
     triangles_fn: Callable[[], tuple[NDArray[Any], NDArray[np.intp]]]
 
 
@@ -76,29 +72,6 @@ class SubdSide:
     positions: NDArray[Any]
     rows: Sequence[int]
     eval_boundary: SubdBoundaryFn
-
-
-def resolve_point_loop(
-    rows_by_id: Mapping[int, Sequence[int]],
-    ids: Sequence[int],
-    label: str,
-) -> list[int]:
-    """Resolve an ordered point-ID loop to unique point row indices."""
-    if len(ids) < TRIANGLE:
-        message = f"{label} must have at least {TRIANGLE} vertices"
-        raise ValueError(message)
-    rows: list[int] = []
-    for pid in ids:
-        key = int(pid)
-        matched = rows_by_id.get(key)
-        if not matched:
-            message = f"unknown point ID {key} in {label}"
-            raise ValueError(message)
-        rows.append(matched[-1])
-    if len(set(rows)) != len(rows):
-        message = f"{label} contains duplicate point IDs"
-        raise ValueError(message)
-    return rows
 
 
 def _pairwise_distances(
@@ -226,24 +199,34 @@ def seam_edge_uv_check(
         return None, None, None
     if not edge_pairs:
         return 0.0, True, None
-    uv_a = np.asarray(a.corner["uv"], dtype=np.float64)
-    uv_b = np.asarray(b.corner["uv"], dtype=np.float64)
-    ec_a = polygon_boundary_edge_corners(a.corner, a.face)
-    ec_b = polygon_boundary_edge_corners(b.corner, b.face)
-    pts_a = a.corner["point"]
-    pts_b = b.corner["point"]
-    max_gap = 0.0
-    oriented = True
-    for (ua, va), (ub, vb) in edge_pairs:
-        ua0, ua1 = edge_uv_endpoints(pts_a, uv_a, ec_a, ua, va)
-        ub0, ub1 = edge_uv_endpoints(pts_b, uv_b, ec_b, ub, vb)
-        max_gap = max(max_gap, float(np.linalg.norm(ua0 - ub0)), float(np.linalg.norm(ua1 - ub1)))
-        da, db = ua1 - ua0, ub1 - ub0
-        len_a, len_b = float(np.linalg.norm(da)), float(np.linalg.norm(db))
-        if len_a > EPS and len_b > EPS and float(np.dot(da, db)) <= EPS * len_a * len_b:
-            oriented = False
-    issue = None if oriented else "UV orientation disagrees along seam"
-    return max_gap, oriented, issue
+    return _compare_uv_edges(
+        _uv_edges(a, [pair[0] for pair in edge_pairs]), _uv_edges(b, [pair[1] for pair in edge_pairs])
+    )
+
+
+def _uv_edges(mesh: SeamMesh, edges: Sequence[tuple[int, int]]) -> NDArray[np.float64]:
+    uv = np.asarray(mesh.corner["uv"], dtype=np.float64)
+    ec = polygon_boundary_edge_corners(mesh.corner, mesh.face)
+    return np.asarray([edge_uv_endpoints(mesh.corner["point"], uv, ec, u, v) for u, v in edges])
+
+
+def _compare_uv_edges(a: NDArray[np.float64], b: NDArray[np.float64]) -> tuple[float, bool, str | None]:
+    gap = float(np.linalg.norm(a - b, axis=2).max())
+    da, db = a[:, 1] - a[:, 0], b[:, 1] - b[:, 0]
+    la, lb = np.linalg.norm(da, axis=1), np.linalg.norm(db, axis=1)
+    valid = (la > EPS) & (lb > EPS)
+    oriented = not bool(np.any(valid & (np.einsum("ij,ij->i", da, db) <= EPS * la * lb)))
+    return gap, oriented, None if oriented else "UV orientation disagrees along seam"
+
+
+def loop_uv_edges(mesh: SeamMesh, rows: Sequence[int], count: int) -> NDArray[np.float64]:
+    """Split each boundary half-edge independently so a UV cut keeps both endpoints."""
+    edges = _uv_edges(mesh, [(u, rows[(i + 1) % len(rows)]) for i, u in enumerate(rows)])
+    steps = count // len(rows)
+    if steps == 1:
+        return edges
+    points = np.linspace(edges[:, 0], edges[:, 1], steps + 1, axis=1)
+    return np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(count, 2, -1)
 
 
 def seam_uv_check(
@@ -253,11 +236,10 @@ def seam_uv_check(
     rows_b: Sequence[int],
 ) -> tuple[float | None, bool | None, str | None]:
     """Check UV agreement around closed matched seam loops."""
-    count = len(rows_a)
-    edge_pairs = [
-        ((rows_a[idx], rows_a[(idx + 1) % count]), (rows_b[idx], rows_b[(idx + 1) % count])) for idx in range(count)
-    ]
-    return seam_edge_uv_check(a, b, edge_pairs)
+    if "uv" not in a.corner or "uv" not in b.corner:
+        return None, None, None
+    count = max(len(rows_a), len(rows_b))
+    return _compare_uv_edges(loop_uv_edges(a, rows_a, count), loop_uv_edges(b, rows_b, count))
 
 
 def _vertex_skin_map(mesh: SeamMesh, row: int, joint_names: tuple[str, ...]) -> dict[str, float]:

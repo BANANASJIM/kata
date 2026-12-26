@@ -1,5 +1,6 @@
 """Pure-array skinning weight, smoothing, sample, and bone-transform fitting helpers, independent of Kata types."""
 
+from kata.kernels.skin.attach import AttachOptions, SkeletonArrays, attach_skeleton_tables, merge_drivers
 from kata.kernels.skin.fitting import (
     BoneFitSolved,
     BoneFitSpec,
@@ -56,13 +57,16 @@ from kata.kernels.skin.weights import (
 )
 
 __all__ = [
+    "AttachOptions",
     "BoneFitSolved",
     "BoneFitSpec",
     "BoneFitSubmesh",
     "CorrectiveInputs",
+    "SkeletonArrays",
     "SkinFitOptions",
     "SmoothParams",
     "apply_corrective_threshold",
+    "attach_skeleton_tables",
     "build_sample_arrays",
     "clean_unpaletted_joints",
     "collect_active_morphs",
@@ -71,6 +75,7 @@ __all__ = [
     "format_local_transforms",
     "importance_uniformity_warning",
     "joint_index",
+    "merge_drivers",
     "merge_region_weights",
     "order_by_id",
     "paint_indices",

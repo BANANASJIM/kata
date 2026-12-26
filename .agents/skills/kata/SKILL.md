@@ -35,7 +35,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | Drape a garment | Write `garment.garment_prepare_soft` to `{'geometry': 'film', 'body': 'cloth_cfg'}` -> `simulate.soft_solve(..., cloth='film', bodies={'cloth': kata.Live('cloth_cfg')})` so changes to the cut, fabric and gravity reach the solve -> `shape.place` |
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
 | Shape a surface from named curves | `surface.subd_fit` on a cage that already looks right, each curve paired with a line of the cage -> read its warnings, render the drawing of `surface.subd_measure` -> `surface.subd_evaluate`. With a reference, draw only the lines that matter, give it as `target` outside the recipe, look at `subd_measure`, and `surface.subd_curves` finds the other lines. To change a line later, add a `subd_fit` step with that curve alone and `reach_m` |
-| Put pieces together and export | `piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot (`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest and its materials apart -> `rig.attach_joints` into the slot `skeleton` -> `rig.pose_rigid(..., rest=its skeleton)` moves each part in its own slot, `skin.transfer_weights` for parts without weights -> `kata.export_vrm(c, meta=...)`: read `report['exported']` and `report['warnings']`, settle what they ask with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |
+| Put pieces together and export | `piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot (`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest and its materials apart -> `rig.attach_joints` into the slot `skeleton` -> `rig.merge_drivers` for the assembled skeleton -> `rig.pose_rigid(..., rest=its skeleton)` moves each part in its own slot, `skin.transfer_weights` for parts without weights -> `kata.export_vrm(c, meta=...)`: read `report['exported']` and `report['warnings']`, settle what they ask with `mesh.set_deliver`, look at `kata.render(kata.map_for_export(c, 'vrm1')[0], camera)` |
 | Hair, pleats or ribbons on a shape | named lines from root to tip -> `surface.surface_loft` -> `surface.surface_grid_curves` with `strips` (which lines each covers, where its tip lands) and `body` -> `hair.hair_cards`, with the layer above as `cover`; write one side (`lock.L`) and give `mirror=True`; see which lock is which with `look={'names': slot}`; to change the shape later, `revise` a line |
 | Make strands move | join the cards with `mesh.combine` -> `rig.cluster_chains(..., chains={'tail.L': {'strands': 'tail*.L'}, 'back': {'strands': 'back*', 'count': 5, 'start': 0.3}})` into the slots `skeleton` and `chains`; strands it does not name stay -> `skin.bind_chains(..., chains=kata.Live('chains'))` -> `rig.fit_colliders(body, ..., clear=kata.Live('chains'))` -> `rig.spring_bones(..., strands=...)` into the slot `spring_bones` -> `skin.strand_trial(..., head=..., body=...)` tries poses and tells what gets into the body; read `Character.warnings` and the sides and strands in the report of the chains -> look at `kata.render(kata.posed(c, skeleton), camera)` with the skeleton of `rig.pose_skeleton` -> `simulate.spring_settle`, or of `simulate.spring_swing` in the middle of a quick turn |
 | Preserve rig metadata on export | `kata.io.external.read` (`mapping`, `drivers`, `spring_bones`) -> `kata.export_glb` / `kata.export_vrm` |
@@ -289,6 +289,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `set_deliver` | step | Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file. |
 | `set_landmarks` | step | Name places on the surface: each landmark at a stable point ID, or at the surface point closest to an XYZ. |
 | `sheets` | step | Connect named sample grids into one triangulated Geometry with station-based stable IDs. |
+| `stitch_seam` | step | Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`. |
 | `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. |
 | `tag_region` | step | Name a line of edges or a group of faces, so that later steps can take the name for point, edge or face IDs. |
 | `vertex_normals` | query | Smooth unit vertex normals (meshoptimizer), averaged across equal-position seams. |
@@ -301,10 +302,11 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `append_chains` | step | Append chains of named model-space pivots under a common parent: bones for fingers, hair, a tail or a skirt. |
-| `attach_joints` | step | Hang the joints another skeleton has below `joint` under the same joint here, as they stand relative to it. |
+| `attach_joints` | step | Hang a branch skeleton's joints below `joint`, or union two disjoint-root skeletons when `joint is None`. |
 | `cluster_chains` | step | Give the strands that shall move chains of joints below `parent`: locks of hair, a pony tail, ribbons, a skirt. |
 | `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. |
 | `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |
+| `merge_drivers` | step | Merge a branch's rotation drivers into the drivers of the assembled skeleton after `attach_joints`. |
 | `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. |
 | `pose_skeleton` | step | Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample. |
 | `prune_joints` | step | Keep named joints in hierarchy order while preserving model-space frames. |
@@ -476,6 +478,7 @@ Polygon cage queries and edits addressed by stable point and face IDs, or by the
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `bevel` | step | Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`). |
+| `bridge_loops` | step | Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip. |
 | `cage_topology` | query | Audit polygon cage topology, quality, and defects by stable ID without throwing on topology faults. |
 | `crease` | step | Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0. |
 | `curve_bind` | step | Bind a directed curve to an ordered point chain and refit its limit samples. |
