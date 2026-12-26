@@ -15,9 +15,10 @@ const MIN_LEN: f64 = 1e-9;
 fn default_pattern() -> String {
     "three_strand".to_owned()
 }
-const fn default_crossings() -> f64 {
-    6.0
-}
+/// Length between two crossings, in widths of the braid.
+const PITCH: f64 = 1.5;
+const MOST_CROSSINGS: f64 = 400.0;
+
 const fn default_taper() -> f64 {
     0.35
 }
@@ -40,8 +41,9 @@ const fn default_feed_pairs() -> usize {
 pub struct BraidSpec {
     #[serde(default = "default_pattern")]
     pub pattern: String,
-    #[serde(default = "default_crossings")]
-    pub crossings: f64,
+    /// Crossings along the whole braid; `None` is as many as a braid of its width has.
+    #[serde(default)]
+    pub crossings: Option<f64>,
     #[serde(default)]
     pub width_m: Option<f64>,
     #[serde(default)]
@@ -299,14 +301,33 @@ impl StrandBuilder {
     }
 }
 
+/// How much of the braid is woven at each sample, from 0 at its start to 1 at its end, and how many crossings a braid
+/// has with [`PITCH`] widths between them. It is woven more closely the thinner it is.
+fn weave(spine: &SampledSpine, spec: &BraidSpec) -> (Vec<f64>, f64) {
+    let max_w = f64::from(spine.widths.iter().copied().fold(0.0_f32, f32::max));
+    let least = if max_w > MIN_LEN { 0.1 * max_w } else { 0.002 };
+    let width = |i: usize| (f64::from(spine.widths[i]) * spec.taper.mul_add(-0.5 * spine.u_vals[i], 1.0)).max(least);
+    let mut woven = vec![0.0_f64; spine.u_vals.len()];
+    for i in 1..woven.len() {
+        let length = spine.positions[i - 1].distance(spine.positions[i]);
+        let whole = (spine.u_vals[i] - spine.u_vals[i - 1]).max(MIN_LEN);
+        let inside = spine.u_vals[i].min(spec.end_u) - spine.u_vals[i - 1].max(spec.start_u);
+        let across = f64::midpoint(width(i - 1), width(i)).max(MIN_LEN);
+        woven[i] = woven[i - 1] + length * (inside / whole).max(0.0) / across;
+    }
+    let total = woven[woven.len() - 1].max(MIN_LEN);
+    let crossings = (total / PITCH).clamp(1.0, MOST_CROSSINGS);
+    (woven.into_iter().map(|share| share / total).collect(), crossings)
+}
+
 /// Minimum crossing separation coefficient (multiplied by `amp_y` or `min(amp_x, amp_y)`) and thickness scale per pattern.
 const fn pattern_clearance_params(pattern: BraidPattern) -> (f64, f64, bool) {
     match pattern {
-        BraidPattern::ThreeStrand | BraidPattern::French | BraidPattern::Dutch => (1.732_050_8, 0.75, false),
-        BraidPattern::Fishtail => (FRAC_1_SQRT_2, 0.65, false),
-        BraidPattern::RopeTwist => (2.0, 0.85, true),
-        BraidPattern::FourStrandFlat => (SQRT_2, 0.65, false),
-        BraidPattern::FourStrandRound => (0.70, 0.70, true),
+        BraidPattern::ThreeStrand | BraidPattern::French | BraidPattern::Dutch => (1.732_050_8, 0.6, false),
+        BraidPattern::Fishtail => (FRAC_1_SQRT_2, 0.52, false),
+        BraidPattern::RopeTwist => (2.0, 0.69, false),
+        BraidPattern::FourStrandFlat => (SQRT_2, 0.38, false),
+        BraidPattern::FourStrandRound => (0.70, 0.51, true),
     }
 }
 
@@ -414,7 +435,10 @@ fn measure_core_clearance(core_pts: &[Vec<DVec3>], core_th: &[Vec<f32>], u_vals:
 )]
 pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport), String> {
     let pattern = parse_pattern(&spec.pattern)?;
-    if !spec.crossings.is_finite() || spec.crossings <= 0.0 {
+    if spec
+        .crossings
+        .is_some_and(|crossings| !crossings.is_finite() || crossings <= 0.0)
+    {
         return Err("crossings must be finite and positive".into());
     }
     if let Some(w) = spec.width_m
@@ -447,26 +471,32 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
         return Err("samples must be at least 4".into());
     }
 
-    let graph = CurveGraph::from_mesh(mesh)?;
+    let mut graph = CurveGraph::from_mesh(mesh)?;
+    graph.sink_to_middle();
     let chains = graph.unbranched_chains().map_err(|e| format!("curve_braid: {e}"))?;
     let mut builder = StrandBuilder::new(&graph);
 
-    let min_samples = ((spec.crossings * 8.0).ceil() as usize + 1).max(16);
     let mut next_fresh_struct_id = max_existing_structure_id(&graph).map_or(0_i32, |m| m.saturating_add(1));
     let mut global_min_clearance = f64::INFINITY;
     let (sep_coeff, th_scale, is_round) = pattern_clearance_params(pattern);
 
     for chain in &chains {
+        let active_span = spec.end_u - spec.start_u;
+        let crossings = match spec.crossings {
+            Some(crossings) => crossings,
+            None => weave(&sample_spine(&graph, &chain.vertices, &chain.edge_indices, 64)?, spec).1,
+        };
+        let min_samples = ((crossings * 8.0).ceil() as usize + 1).max(16);
         let samples = spec.samples.unwrap_or_else(|| min_samples.max(chain.vertices.len()));
         let spine = sample_spine(&graph, &chain.vertices, &chain.edge_indices, samples)?;
         let mean_w = f64::from(spine.widths.iter().copied().sum::<f32>()) / (spine.widths.len().max(1) as f64);
         let max_th = f64::from(spine.thicknesses.iter().copied().fold(0.0_f32, f32::max));
         // Thickness-aware minimum weave amplitude so core strands maintain positive surface clearance at crossings.
-        let min_sep_amp = (max_th * th_scale * 1.15) / sep_coeff;
+        let min_sep_amp = (max_th * th_scale * 1.35) / sep_coeff;
         let default_amp_x = if is_round {
-            (mean_w * 0.6).max(min_sep_amp).max(0.005)
+            (mean_w * 0.3).max(min_sep_amp).max(0.002)
         } else {
-            (mean_w * 0.6).max(0.005)
+            (mean_w * 0.3).max(0.002)
         };
         let amp_x = spec.width_m.unwrap_or(default_amp_x);
         let default_depth_ratio = if is_round { 1.0 } else { 0.45 };
@@ -481,7 +511,6 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
         });
 
         let ref_normals: Vec<DVec3> = spine.frames.iter().map(|f| f.normal).collect();
-        let active_span = spec.end_u - spec.start_u;
         let ramp = (active_span * 0.12).min(0.1);
 
         // Smooth envelope reaching exact 0.0 at both start_u and end_u for clean flared-tail transitions.
@@ -492,18 +521,33 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
             (onset * tail * taper).max(0.0)
         };
 
+        // Without a width or depth of its own a braid is as wide and as deep as its curve at every place.
+        let local_x: Vec<f64> = (0..samples)
+            .map(|i| match spec.width_m {
+                None if mean_w > MIN_LEN => amp_x * f64::from(spine.widths[i]) / mean_w,
+                _ => amp_x,
+            })
+            .collect();
+        let local_y: Vec<f64> = (0..samples)
+            .map(|i| match spec.depth_m {
+                None if max_th > MIN_LEN => amp_y * f64::from(spine.thicknesses[i]) / max_th,
+                _ => amp_y,
+            })
+            .collect();
         // Per-station clamped envelope guaranteeing `kappa * amplitude < 0.85` across all strands uniformly.
-        let max_base_radius = match pattern {
-            BraidPattern::FourStrandRound => 1.35 * amp_x.hypot(amp_y),
-            BraidPattern::Dutch => amp_x.hypot(1.35 * amp_y),
-            _ => amp_x.hypot(amp_y),
-        };
         let station_env: Vec<f64> = (0..samples)
             .map(|i| {
                 let env = eval_env(spine.u_vals[i]);
-                env * cusp_scale(spine.curvatures[i], max_base_radius * env)
+                let radius = match pattern {
+                    BraidPattern::FourStrandRound => 1.35 * local_x[i].hypot(local_y[i]),
+                    BraidPattern::Dutch => local_x[i].hypot(1.35 * local_y[i]),
+                    _ => local_x[i].hypot(local_y[i]),
+                };
+                env * cusp_scale(spine.curvatures[i], radius * env)
             })
             .collect();
+
+        let (woven, _) = weave(&spine, spec);
 
         let mut core_pts_chain: Vec<Vec<DVec3>> = Vec::new();
         let mut core_th_chain: Vec<Vec<f32>> = Vec::new();
@@ -513,18 +557,17 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                 // 3-strand periodic Lissajous weave: guaranteed sqrt(3)*A_y depth separation at every crossing.
                 // Dutch inverts depth handedness (under-braid) and raises the ridge proudly along +normal.
                 let is_dutch = matches!(pattern, BraidPattern::Dutch);
-                let depth_sign = if is_dutch { -1.0 } else { 1.0 };
-                let ridge_lift = if is_dutch { 0.35 * amp_y } else { 0.0 };
-                let cycles = spec.crossings * 0.5;
+                let depth_sign: f64 = if is_dutch { -1.0 } else { 1.0 };
+                let ridge_lift = if is_dutch { 0.35 } else { 0.0 };
+                let cycles = crossings * 0.5;
 
                 let eval_core = |strand: usize, i: usize| -> (f64, f64) {
                     let phase_k = TAU * (strand as f64) / 3.0;
-                    let u = spine.u_vals[i];
                     let env = station_env[i];
-                    let local_u = ((u - spec.start_u) / active_span).clamp(0.0, 1.0);
+                    let local_u = woven[i];
                     let phi = (TAU * cycles).mul_add(local_u, phase_k);
-                    let x_off = amp_x * env * phi.sin();
-                    let y_off = (depth_sign * amp_y).mul_add((2.0 * phi).sin(), ridge_lift) * env;
+                    let x_off = local_x[i] * env * phi.sin();
+                    let y_off = depth_sign.mul_add((2.0 * phi).sin(), ridge_lift) * local_y[i] * env;
                     (x_off, y_off)
                 };
 
@@ -597,24 +640,25 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                                 let f = spine.frames[i];
                                 let (tx, ty) = eval_core(target_strand, i);
                                 let env_i = station_env[i];
-                                let entry_x = side * amp_x * 1.9 * cusp_scale(spine.curvatures[i], 1.9 * amp_x);
+                                let entry_x =
+                                    side * local_x[i] * 1.9 * cusp_scale(spine.curvatures[i], 1.9 * local_x[i]);
                                 let x_off = (tx - entry_x).mul_add(merge, entry_x);
                                 let tuck_y = if is_dutch {
-                                    (0.25 * amp_y).mul_add(-env_i, ty)
+                                    (0.25 * local_y[i]).mul_add(-env_i, ty)
                                 } else {
                                     ty
                                 };
                                 let arc_y = if is_dutch {
-                                    0.15 * amp_y * (PI * t).sin()
+                                    0.15 * local_y[i] * (PI * t).sin()
                                 } else {
-                                    0.45 * amp_y * (PI * t).sin()
+                                    0.45 * local_y[i] * (PI * t).sin()
                                 };
                                 let y_off = tuck_y.mul_add(merge, arc_y * (1.0 - merge));
                                 pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
                                 let end_taper = 0.35_f64.mul_add(-smoothstep(0.65, 1.0, t), 1.0);
                                 let w_scale = spec.strand_width_scale * 0.72 * end_taper * 0.25_f64.mul_add(-u, 1.0);
                                 ws.push(to_f32((f64::from(spine.widths[i]) * w_scale).max(1e-4)));
-                                thick_vals.push(to_f32((f64::from(spine.thicknesses[i]) * 0.65 * end_taper).max(1e-4)));
+                                thick_vals.push(to_f32((f64::from(spine.thicknesses[i]) * 0.48 * end_taper).max(1e-4)));
                                 tws.push(spine.twists[i]);
                                 norms.push(f.normal);
                             }
@@ -634,7 +678,7 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                 }
             }
             BraidPattern::Fishtail => {
-                let cycles = spec.crossings * 0.5;
+                let cycles = crossings * 0.5;
                 for strand in 0..4_usize {
                     let phase_k = FRAC_PI_2 * (strand as f64);
                     let mut pts = Vec::with_capacity(samples);
@@ -644,10 +688,10 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                     for i in 0..samples {
                         let u = spine.u_vals[i];
                         let env = station_env[i];
-                        let local_u = ((u - spec.start_u) / active_span).clamp(0.0, 1.0);
+                        let local_u = woven[i];
                         let phi = (TAU * cycles).mul_add(local_u, phase_k);
-                        let x_off = amp_x * env * 0.15_f64.mul_add((3.0 * phi).cos(), 0.85 * phi.cos());
-                        let y_off = amp_y * env * (-0.25_f64).mul_add((3.0 * phi).sin(), 0.75 * phi.sin());
+                        let x_off = local_x[i] * env * 0.15_f64.mul_add((3.0 * phi).cos(), 0.85 * phi.cos());
+                        let y_off = local_y[i] * env * (-0.25_f64).mul_add((3.0 * phi).sin(), 0.75 * phi.sin());
                         let f = spine.frames[i];
                         pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
                         let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
@@ -677,7 +721,7 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
             }
             BraidPattern::RopeTwist => {
                 // 2-strand helical double-twist: strictly diametrically separated at every station.
-                let cycles = spec.crossings * 0.5;
+                let cycles = crossings * 0.5;
                 for strand in 0..2_usize {
                     let phase_k = PI * (strand as f64);
                     let mut pts = Vec::with_capacity(samples);
@@ -687,10 +731,10 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                     for i in 0..samples {
                         let u = spine.u_vals[i];
                         let env = station_env[i];
-                        let local_u = ((u - spec.start_u) / active_span).clamp(0.0, 1.0);
+                        let local_u = woven[i];
                         let phi = (TAU * cycles).mul_add(local_u, phase_k);
-                        let x_off = amp_x * env * phi.cos();
-                        let y_off = amp_y * env * phi.sin();
+                        let x_off = local_x[i] * env * phi.cos();
+                        let y_off = local_y[i] * env * phi.sin();
                         let f = spine.frames[i];
                         pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
                         let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
@@ -720,7 +764,7 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
             }
             BraidPattern::FourStrandFlat => {
                 // Analytic 4-strand over-under-over flat weave: (A_x * sin(phi), A_y * cos(3 * phi)).
-                let cycles = spec.crossings * 0.5;
+                let cycles = crossings * 0.5;
                 for strand in 0..4_usize {
                     let phase_k = FRAC_PI_2 * (strand as f64);
                     let mut pts = Vec::with_capacity(samples);
@@ -730,10 +774,10 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                     for i in 0..samples {
                         let u = spine.u_vals[i];
                         let env = station_env[i];
-                        let local_u = ((u - spec.start_u) / active_span).clamp(0.0, 1.0);
+                        let local_u = woven[i];
                         let phi = (TAU * cycles).mul_add(local_u, phase_k);
-                        let x_off = amp_x * env * phi.sin();
-                        let y_off = amp_y * env * (3.0 * phi).cos();
+                        let x_off = local_x[i] * env * phi.sin();
+                        let y_off = local_y[i] * env * (3.0 * phi).cos();
                         let f = spine.frames[i];
                         pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
                         let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
@@ -763,7 +807,7 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
             }
             BraidPattern::FourStrandRound => {
                 // 4-strand cylindrical/round weave: 2 CW + 2 CCW strands with opposite radial breathing.
-                let cycles = spec.crossings * 0.5;
+                let cycles = crossings * 0.5;
                 let radial_mod = 0.35_f64;
                 for strand in 0..4_usize {
                     let is_cw = strand < 2;
@@ -775,7 +819,7 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                     for i in 0..samples {
                         let u = spine.u_vals[i];
                         let env = station_env[i];
-                        let local_u = ((u - spec.start_u) / active_span).clamp(0.0, 1.0);
+                        let local_u = woven[i];
                         let phi = TAU * cycles * local_u;
                         let (theta, breath_sign) = if is_cw {
                             (phi + pair_offset, 1.0)
@@ -783,8 +827,8 @@ pub fn curve_braid(mesh: &Mesh, spec: &BraidSpec) -> Result<(Mesh, BraidReport),
                             (-phi + FRAC_PI_2 + pair_offset, -1.0)
                         };
                         let r_scale = (breath_sign * radial_mod).mul_add((2.0 * phi).sin(), 1.0);
-                        let x_off = amp_x * env * r_scale * theta.cos();
-                        let y_off = amp_y * env * r_scale * theta.sin();
+                        let x_off = local_x[i] * env * r_scale * theta.cos();
+                        let y_off = local_y[i] * env * r_scale * theta.sin();
                         let f = spine.frames[i];
                         pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
                         let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);

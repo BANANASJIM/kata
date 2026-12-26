@@ -23,6 +23,16 @@ pub enum Place {
     Beside(String, f64),
 }
 
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(number) => write!(f, "{number}"),
+            Self::Line(name) => write!(f, "{name:?}"),
+            Self::Beside(name, offset) => write!(f, "[{name:?}, {offset}]"),
+        }
+    }
+}
+
 /// One direction of the grid, with the mean share of the way that every column or row lies at.
 struct Axis {
     knots: Vec<f64>,

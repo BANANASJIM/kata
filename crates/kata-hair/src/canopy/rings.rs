@@ -54,7 +54,7 @@ impl WeldedShape for Dome<'_> {
         let (native_y, hth) = if j == 0 || j == self.section.right_edge {
             (self.rim_y, side.hth)
         } else {
-            (self.section.vertices[j].y, st.hth)
+            (self.section.vertices[j].height(st.u), st.hth)
         };
         let crest = self.heights[wall as usize];
         let groove = match wall {

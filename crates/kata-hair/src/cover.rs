@@ -8,10 +8,10 @@ use kata_model::Mesh;
 use crate::findings::{APART, Line, Spot, listed};
 use crate::report::CoverReport;
 
-/// Height above a lock of the cover from which a strand shows.
-const SHOWS_M: f64 = 1e-3;
+/// Height above a lock of the cover from which the middle of a strand shows, and from which an edge does.
+const SHOWS_M: [f64; 2] = [1e-3, 2e-3];
 /// Shortest stretch over which it does.
-const SHOWS_LONG_M: f64 = 5e-3;
+const SHOWS_LONG_M: [f64; 2] = [5e-3, 1e-2];
 /// Farthest that a lock of the cover belongs to the strand below or above it.
 const REACH_M: f64 = 0.03;
 
@@ -21,6 +21,8 @@ struct Outside<'a> {
     from: f64,
     to: f64,
     height: f64,
+    /// Whether it is only an edge of the strand.
+    edge: bool,
 }
 
 /// The outer wall of a layer of hair, by the names of its locks.
@@ -68,7 +70,7 @@ impl<'a> Cover<'a> {
     }
 
     /// The locks on whose outside the line down a strand lies with nothing over it, and whether it runs under any.
-    fn hold(&self, line: &Line) -> Result<(Vec<Outside<'a>>, bool), String> {
+    fn hold(&self, line: &Line, edge: bool) -> Result<(Vec<Outside<'a>>, bool), String> {
         let mut found: BTreeMap<Option<&str>, (Outside<'a>, f64)> = BTreeMap::new();
         let mut last = line.first().map(|spot| spot.at);
         let mut under = false;
@@ -80,12 +82,13 @@ impl<'a> Cover<'a> {
             }
             let Some(hit) = self.near(spot, true)? else { continue };
             let (lock, height) = (self.locks[hit.face as usize], f64::from(hit.distance));
-            if height > SHOWS_M {
+            if height > SHOWS_M[usize::from(edge)] {
                 let start = Outside {
                     lock,
                     from: spot.u,
                     to: spot.u,
                     height,
+                    edge,
                 };
                 let (held, length) = found.entry(lock).or_insert((start, 0.0));
                 held.to = spot.u;
@@ -93,26 +96,45 @@ impl<'a> Cover<'a> {
                 *length += step;
             }
         }
-        let shown = found.into_values().filter(|(_, length)| *length >= SHOWS_LONG_M);
+        let shown = found
+            .into_values()
+            .filter(|(_, length)| *length >= SHOWS_LONG_M[usize::from(edge)]);
         Ok((shown.map(|(held, _)| held).collect(), under))
     }
 }
 
-/// How the strands lie under `cover`, and in words which do not.
+/// The lines down the middle and the two edges of every strand.
+pub struct Lines<'a> {
+    pub middles: &'a BTreeMap<i32, Line>,
+    pub edges: &'a [BTreeMap<i32, Line>; 2],
+}
+
+/// How the strands lie under `cover`, and in words which do not. An edge is told where the middle lies well.
 pub fn check<'a>(
     cover: &Mesh,
-    middles: &BTreeMap<i32, Line>,
+    lines: &Lines<'_>,
     name: impl Fn(i32) -> &'a str,
 ) -> Result<(CoverReport, Vec<String>), String> {
     let cover = Cover::new(cover)?;
     let mut report = CoverReport {
-        strands: middles.len(),
+        strands: lines.middles.len(),
         under: 0,
         outside: 0,
     };
     let mut found = Vec::new();
-    for (&strand, line) in middles {
-        let (outside, under) = cover.hold(line)?;
+    for (&strand, line) in lines.middles {
+        let (mut outside, mut under) = cover.hold(line, false)?;
+        if outside.is_empty() {
+            for line in lines.edges.iter().filter_map(|edge| edge.get(&strand)) {
+                let (edge, below) = cover.hold(line, true)?;
+                under |= below;
+                if edge.iter().map(|at| at.height).fold(0.0, f64::max)
+                    > outside.iter().map(|at: &Outside<'_>| at.height).fold(0.0, f64::max)
+                {
+                    outside = edge;
+                }
+            }
+        }
         report.under += usize::from(under);
         report.outside += usize::from(!outside.is_empty());
         found.extend(outside.into_iter().map(|place| (name(strand), place)));
@@ -147,7 +169,10 @@ pub fn check<'a>(
     } else {
         found
             .iter()
-            .map(|(name, at)| format!("{name} lies outside {}", place(at)))
+            .map(|(name, at)| {
+                let what = if at.edge { "has an edge" } else { "lies" };
+                format!("{name} {what} outside {}", place(at))
+            })
             .collect()
     };
     Ok((report, told))

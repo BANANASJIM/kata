@@ -714,6 +714,12 @@ def test_names_stand_on_their_pieces(drawn: list[_Drawn]) -> None:
     assert picture.report.value["defaults"][-1] == "hair: 3 of 3 names here"
 
 
+def test_what_is_left_out_does_not_make_a_piece_smaller(drawn: list[_Drawn]) -> None:
+    """Alone, `m` has as many faces as `every`."""
+    kata.render({"hair": _locks()}, FRONT, look={**CLAY, "names": "hair", "only": ["hair:m"]}, size=(480, 480))
+    assert [text for text, _, _ in drawn[0].texts("cage0") if ":" not in text] == ["m"]
+
+
 def test_names_say_how_many_had_no_room(drawn: list[_Drawn]) -> None:
     far = kata.orbit_camera([0, 0, 0], azimuth_deg=0, height_m=2)
     picture = kata.render({"hair": _locks()}, far, look={**CLAY, "names": "hair"}, size=(240, 240))

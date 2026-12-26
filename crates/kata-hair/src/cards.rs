@@ -22,7 +22,7 @@ use crate::uv::bands::CleftBand;
 pub fn cards(curves: &Mesh, spec: &CardsSpec, around: Around<'_>) -> Result<(Mesh, CardsReport), String> {
     let resolved = spec.resolve()?;
     let tip = resolved.tip.mode;
-    let guides = guides(curves, spec, resolved.tip, |_| 0.0)?;
+    let guides = guides(curves, spec, &resolved, |_| 0.0)?;
     let ctx = SweepContext::new(&guides, spec, resolved);
     let root_segs = ctx.root_segments();
     let (uv_slots, phys_aspects) = ctx.uv_slots(&root_segs);

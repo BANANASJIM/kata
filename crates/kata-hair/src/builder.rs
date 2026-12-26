@@ -370,7 +370,7 @@ impl CardBuilder {
     ) -> Vec<u64> {
         let mut ids = Vec::with_capacity(section.vertices.len());
         for pv in &section.vertices {
-            let p = center + binormal * (pv.x * half_width) + normal * (pv.y * half_thickness);
+            let p = center + binormal * (pv.x * half_width) + normal * (pv.height(curve_u) * half_thickness);
             ids.push(self.alloc_point(p, curve_u, morphs));
         }
         ids
@@ -577,7 +577,7 @@ impl CardBuilder {
             } else {
                 (pv.x - x_min) / span_x
             };
-            let v_norm = (y_max - pv.y) / span_y;
+            let v_norm = (y_max - pv.height(if is_root { 0.0 } else { 1.0 })) / span_y;
             PolyCorner {
                 point_id: ring[idx],
                 smooth_group: cap_group,

@@ -1,15 +1,18 @@
 //! Anime cross-section profiles, crease layout, convex cap decomposition, and tip modes.
 
+use kata_lib::loft::step;
 use serde::{Deserialize, Serialize};
 
 /// One vertex along a cross-section profile in normalized `(x, y)` coordinates.
 ///
 /// `x` runs along the local transverse binormal and scales by `0.5 * width`, `y` along the local outward RMF normal and
-/// scales by `0.5 * thickness`. Both span 2 once [`SectionProfile::resolve`] returns.
+/// scales by `0.5 * thickness`. Both run from -1 to 1 once [`SectionProfile::resolve`] returns.
 #[derive(Clone, Copy, Debug)]
 pub struct ProfileVertex {
     pub x: f64,
     pub y: f64,
+    /// Depth of the groove here below `y`, where it is fully open.
+    pub groove: f64,
     /// Normalized parameter in `[0, 1]` across the strand width for UV0 `u`.
     pub u_s: f64,
     /// Whether this vertex lies on the exterior/outer wall (for UV1 inner/outer wall separation).
@@ -18,10 +21,20 @@ pub struct ProfileVertex {
     pub crease: bool,
 }
 
+impl ProfileVertex {
+    /// Its height at a place of the strand, given by the curve parameter.
+    #[must_use]
+    pub fn height(&self, curve_u: f64) -> f64 {
+        let open = (1.0 - GROOVES_CLOSED).mul_add(step(0.0, GROOVES_OPEN, curve_u), GROOVES_CLOSED);
+        self.groove.mul_add(-open, self.y)
+    }
+}
+
 const fn pv(x: f64, y: f64, u_s: f64, is_outer: bool, crease: bool) -> ProfileVertex {
     ProfileVertex {
         x,
         y,
+        groove: 0.0,
         u_s,
         is_outer,
         crease,
@@ -46,6 +59,15 @@ pub struct SectionProfile {
     /// Strictly outward-facing tip-cap faces (CCW in 2D `(x, y)`, reversed for root caps).
     pub cap_faces: Vec<Vec<usize>>,
 }
+
+/// Half the width of a groove and its depth, as shares of half the width and of the height of the section as drawn.
+const GROOVE_WIDTH: f64 = 0.06;
+const GROOVE_DEPTH: f64 = 0.5;
+const MOST_GROOVES: usize = 4;
+/// Share of a strand's length below which its grooves are fully open, and how far they are open at the root, where its
+/// surface is nearly whole.
+const GROOVES_OPEN: f64 = 0.5;
+const GROOVES_CLOSED: f64 = 0.1;
 
 /// Size of a chiseled tip as shares of the strand's width and height.
 pub const CHISEL_WIDTH: f64 = 0.14;
@@ -232,24 +254,128 @@ fn ear_clip_cap_faces(verts: &[ProfileVertex]) -> Vec<Vec<usize>> {
 }
 
 impl SectionProfile {
-    /// Builds one of the built-in anime cross-sections or a custom 2D profile, as wide as `width` and as high as
-    /// `thickness`.
-    pub fn resolve(name: &str, custom: Option<&[[f64; 2]]>, custom_closed: bool) -> Result<Self, String> {
+    /// Builds one of the built-in anime cross-sections or a custom 2D profile, as wide as `width`, as high as `thickness`
+    /// and with the guide in its middle.
+    pub fn resolve(
+        name: &str,
+        custom: Option<&[[f64; 2]]>,
+        custom_closed: bool,
+        grooves: usize,
+    ) -> Result<Self, String> {
         let mut profile = Self::drawn(name, custom, custom_closed)?;
+        if grooves > 0 {
+            profile = profile.grooved(grooves)?;
+        }
         let extent = |of: fn(&ProfileVertex) -> f64| {
             let [low, high] = profile
                 .vertices
                 .iter()
                 .map(of)
                 .fold([f64::MAX, f64::MIN], |[low, high], x| [low.min(x), high.max(x)]);
-            if high > low { 2.0 / (high - low) } else { 1.0 }
+            let scale = if high > low { 2.0 / (high - low) } else { 1.0 };
+            (f64::midpoint(low, high), scale)
         };
-        let (x_scale, y_scale) = (extent(|v| v.x), extent(|v| v.y));
+        let ((x_mid, x_scale), (y_mid, y_scale)) = (extent(|v| v.x), extent(|v| v.y));
         for vertex in &mut profile.vertices {
-            vertex.x *= x_scale;
-            vertex.y *= y_scale;
+            vertex.x = (vertex.x - x_mid) * x_scale;
+            vertex.y = (vertex.y - y_mid) * y_scale;
+            vertex.groove *= y_scale;
         }
         Ok(profile)
+    }
+
+    /// The same section with narrow grooves evenly across its outer wall.
+    fn grooved(self, grooves: usize) -> Result<Self, String> {
+        if self.name != "crescent" || grooves > MOST_GROOVES {
+            return Err(format!(
+                "grooves are cut into a \"crescent\", at most {MOST_GROOVES}; draw others as a custom_section"
+            ));
+        }
+        let on_wall = |x: f64, groove: f64| {
+            let idx = self.vertices[..=self.right_edge]
+                .partition_point(|vertex| vertex.x < x)
+                .clamp(1, self.right_edge);
+            let [from, to] = [self.vertices[idx - 1], self.vertices[idx]];
+            let along = (x - from.x) / (to.x - from.x);
+            let height = (to.y - from.y).mul_add(along, from.y);
+            let u_s = (to.u_s - from.u_s).mul_add(along, from.u_s);
+            ProfileVertex {
+                groove,
+                ..pv(x, height, u_s, true, groove > 0.0)
+            }
+        };
+        let mut outer = vec![self.vertices[0], self.vertices[1]];
+        for k in 1..=grooves {
+            #[allow(clippy::cast_precision_loss)]
+            let middle = (2.0 * k as f64).mul_add(1.0 / (grooves + 1) as f64, -1.0);
+            outer.extend([
+                on_wall(middle - GROOVE_WIDTH, 0.0),
+                on_wall(middle, GROOVE_DEPTH),
+                on_wall(middle + GROOVE_WIDTH, 0.0),
+            ]);
+        }
+        outer.extend_from_slice(&self.vertices[self.right_edge - 1..=self.right_edge]);
+        let right_edge = outer.len() - 1;
+        outer.extend_from_slice(&self.vertices[self.right_edge + 1..]);
+        let open: Vec<ProfileVertex> = outer
+            .iter()
+            .map(|&vertex| ProfileVertex {
+                y: vertex.height(1.0),
+                ..vertex
+            })
+            .collect();
+        Ok(Self {
+            right_edge,
+            cap_faces: ear_clip_cap_faces(&open),
+            vertices: outer,
+            ..self
+        })
+    }
+
+    /// The vertices of the outer and the inner wall from the left rim to the right one.
+    #[must_use]
+    pub fn wall_vertices(&self) -> [Vec<usize>; 2] {
+        let inner = std::iter::once(0).chain((self.right_edge..self.vertices.len()).rev());
+        [
+            (0..=self.right_edge).collect(),
+            if self.closed { inner.collect() } else { Vec::new() },
+        ]
+    }
+
+    /// The section with a cap that joins its walls column by column, since an outline leaves the points of a ring at many
+    /// heights. `across` is where each vertex lies there, and no face reaches over a place that both walls have.
+    #[must_use]
+    pub fn capped_by_columns(mut self, across: &[f64]) -> Self {
+        if !self.closed {
+            return self;
+        }
+        let [outer, inner] = self.wall_vertices();
+        self.cap_faces.clear();
+        let (mut i, mut j) = (0, 0);
+        while i + 1 < outer.len() || j + 1 < inner.len() {
+            let down = i + 1 == outer.len() || (j + 1 < inner.len() && across[inner[j + 1]] <= across[outer[i + 1]]);
+            let next = if down { inner[j + 1] } else { outer[i + 1] };
+            let face = [outer[i], inner[j], next];
+            if face[0] != face[1] && face[1] != face[2] && face[2] != face[0] {
+                self.cap_faces.push(face.to_vec());
+            }
+            if down {
+                j += 1;
+            } else {
+                i += 1;
+            }
+        }
+        self
+    }
+
+    /// The section with its rims at the height of the guide, for a sheet whose guides are its rims.
+    #[must_use]
+    pub fn resting_on_rims(mut self) -> Self {
+        let rim = self.vertices[0].y;
+        for vertex in &mut self.vertices {
+            vertex.y -= rim;
+        }
+        self
     }
 
     fn drawn(name: &str, custom: Option<&[[f64; 2]]>, custom_closed: bool) -> Result<Self, String> {
@@ -270,13 +396,13 @@ impl SectionProfile {
                 right_edge: 4,
                 vertices: vec![
                     pv(-1.0, 0.0, 0.0, true, true),
-                    pv(-0.56, 0.72, 0.24, true, false),
+                    pv(-0.72, 0.75, 0.18, true, false),
                     pv(0.0, 1.0, 0.50, true, false),
-                    pv(0.56, 0.72, 0.76, true, false),
+                    pv(0.72, 0.75, 0.82, true, false),
                     pv(1.0, 0.0, 1.0, true, true),
-                    pv(0.50, -0.32, 0.75, false, false),
-                    pv(0.0, -0.42, 0.50, false, false),
-                    pv(-0.50, -0.32, 0.25, false, false),
+                    pv(0.58, -0.38, 0.79, false, false),
+                    pv(0.0, -0.45, 0.50, false, false),
+                    pv(-0.58, -0.38, 0.21, false, false),
                 ],
                 cap_faces: vec![vec![0, 7, 2, 1], vec![7, 6, 5, 2], vec![2, 5, 4, 3]],
             }),
@@ -294,40 +420,8 @@ impl SectionProfile {
                 ],
                 cap_faces: vec![vec![0, 5, 2, 1], vec![2, 5, 4, 3]],
             }),
-            "m_ridge" => Ok(Self {
-                name: "m_ridge".to_owned(),
-                closed: true,
-                right_edge: 4,
-                vertices: vec![
-                    pv(-1.0, 0.0, 0.0, true, true),
-                    pv(-0.55, 0.95, 0.24, true, false),
-                    pv(0.0, 0.42, 0.50, true, true),
-                    pv(0.55, 0.95, 0.76, true, false),
-                    pv(1.0, 0.0, 1.0, true, true),
-                    pv(0.45, -0.45, 0.72, false, false),
-                    pv(0.0, -0.55, 0.50, false, false),
-                    pv(-0.45, -0.45, 0.28, false, false),
-                ],
-                cap_faces: vec![vec![0, 7, 2, 1], vec![7, 6, 5, 2], vec![2, 5, 4, 3]],
-            }),
-            "fluted_canopy" => Ok(Self {
-                name: "fluted_canopy".to_owned(),
-                closed: true,
-                right_edge: 5,
-                vertices: vec![
-                    pv(-1.0, -0.05, 0.0, true, true),
-                    pv(-0.60, 0.88, 0.20, true, false),
-                    pv(-0.22, 0.62, 0.39, true, false),
-                    pv(0.22, 0.62, 0.61, true, false),
-                    pv(0.60, 0.88, 0.80, true, false),
-                    pv(1.0, -0.05, 1.0, true, true),
-                    pv(0.42, -0.45, 0.71, false, false),
-                    pv(-0.42, -0.45, 0.29, false, false),
-                ],
-                cap_faces: vec![vec![0, 7, 2, 1], vec![7, 6, 3, 2], vec![3, 6, 5, 4]],
-            }),
             other => Err(format!(
-                "unknown section {other:?}; choose 'flat', 'crescent', 'diamond', 'm_ridge', or 'fluted_canopy'"
+                "unknown section {other:?}; choose 'flat', 'crescent' or 'diamond'"
             )),
         }
     }
@@ -510,9 +604,10 @@ impl SectionProfile {
         }
     }
 
-    /// Point `[x, y]` of a wall at strip coordinate `u_s`, measured from the left rim on both walls.
+    /// Point `[x, y]` of a wall at strip coordinate `u_s`, measured from the left rim on both walls, where the curve
+    /// parameter is `curve_u`.
     #[must_use]
-    pub fn sample_wall(&self, u_s: f64, wall: Wall) -> [f64; 2] {
+    pub fn sample_wall(&self, u_s: f64, wall: Wall, curve_u: f64) -> [f64; 2] {
         let last = self.wall_strips(wall) - 1;
         let edge = |k: usize| [k, k + 1].map(|k| self.vertices[self.wall_vertex(wall, k)]);
         let strip = (0..last)
@@ -525,7 +620,7 @@ impl SectionProfile {
         let along = (u_s - from.u_s) / (to.u_s - from.u_s);
         [
             (to.x - from.x).mul_add(along, from.x),
-            (to.y - from.y).mul_add(along, from.y),
+            (to.height(curve_u) - from.height(curve_u)).mul_add(along, from.height(curve_u)),
         ]
     }
 

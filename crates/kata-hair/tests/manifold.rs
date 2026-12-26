@@ -98,12 +98,13 @@ fn y_split_mesh(branches: usize) -> Mesh {
 #[test]
 fn closed_sections_and_all_tips_are_watertight_manifold() {
     let curves = simple_strand_mesh();
-    for sec in ["crescent", "diamond", "m_ridge", "fluted_canopy"] {
+    for (sec, grooves) in [("crescent", 0), ("diamond", 0), ("crescent", 1), ("crescent", 2)] {
         for tip in ["welded_point", "quad_chisel", "blunt_cap"] {
             let spec = CardsSpec {
                 section: sec.into(),
                 custom_section: None,
                 custom_closed: true,
+                grooves,
                 tip: Some(tip.into()),
                 tip_width: Some(1.0),
                 taper_from: None,
@@ -126,7 +127,7 @@ fn closed_sections_and_all_tips_are_watertight_manifold() {
                 bad_orient, 0,
                 "{sec}/{tip} had {bad_orient} inconsistently oriented edges"
             );
-            if tip == "quad_chisel" || tip == "blunt_cap" {
+            if grooves == 0 && tip != "welded_point" {
                 let sizes = mesh.polygon_sizes.as_ref().expect("sizes");
                 assert!(sizes.iter().all(|&s| s == 4), "{sec}/{tip} must be all-quad");
             }
@@ -138,11 +139,12 @@ fn closed_sections_and_all_tips_are_watertight_manifold() {
 fn bifurcation_and_trifurcation_are_watertight_manifold() {
     for branches in [2_usize, 3_usize] {
         let curves = y_split_mesh(branches);
-        for sec in ["crescent", "diamond", "m_ridge", "fluted_canopy"] {
+        for (sec, grooves) in [("crescent", 0), ("diamond", 0), ("crescent", 1), ("crescent", 2)] {
             let spec = CardsSpec {
                 section: sec.into(),
                 custom_section: None,
                 custom_closed: true,
+                grooves,
                 tip: Some("welded_point".into()),
                 tip_width: Some(1.0),
                 taper_from: None,
@@ -201,12 +203,13 @@ fn outer_normal_split_count(mesh: &Mesh) -> usize {
 
 #[test]
 fn y_split_and_canopy_preserve_smooth_outer_normals() {
-    for sec in ["crescent", "diamond", "fluted_canopy"] {
+    for sec in ["crescent", "diamond"] {
         let curves = y_split_mesh(2);
         let spec = CardsSpec {
             section: sec.into(),
             custom_section: None,
             custom_closed: true,
+            grooves: 0,
             tip: Some("welded_point".into()),
             tip_width: Some(1.0),
             taper_from: None,

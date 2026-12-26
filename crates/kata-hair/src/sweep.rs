@@ -9,7 +9,7 @@ use kata_lib::curve::{CurveGraph, Segment};
 use crate::builder::{
     CardBuilder, DiscreteIntSource, collect_discrete_int_columns, read_curve_root_uv, subset_discrete_ints,
 };
-use crate::cut::{Outline, capped, draw_back};
+use crate::cut::{Outline, columns, draw_back};
 use crate::diag::{Event, Measurement};
 use crate::fork::{Trunk, emit_fork};
 use crate::report::{ForkRecord, Zone};
@@ -413,8 +413,9 @@ pub fn sweep_segment(
         span_edge_idx.push(seg.edge_indices[i - 1]);
     }
 
-    if let Some(cut) = &cut {
-        draw_back(builder, &ctx.section, &rings, cut)?;
+    let ends = cut.as_ref().map(|cut| columns(&ctx.section, cut)).transpose()?;
+    if let (Some(cut), Some(ends)) = (&cut, &ends) {
+        draw_back(builder, &ctx.section, &rings, cut, ends);
     }
 
     builder.set_zone(Zone::Body, None);
@@ -461,7 +462,7 @@ pub fn sweep_segment(
         let (tl, rl, sl) = rotated_frame(frames[n - 1], ctx.graph.twists[vl]);
         if tip == TipMode::BluntCap {
             if ctx.section.closed {
-                let section = cut.as_ref().map(|_| capped(&ctx.section));
+                let section = ends.as_ref().map(|ends| ctx.section.clone().capped_by_columns(ends));
                 builder.cap_closed_ring(
                     section.as_ref().unwrap_or(&ctx.section),
                     &last_ring.points,

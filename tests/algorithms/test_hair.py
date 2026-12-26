@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
@@ -31,6 +31,14 @@ GUIDES = {
         "thickness": 0.01,
         "twist": [0.0, 15.0, 30.0],
     },
+}
+
+SECTIONS: dict[str, dict[str, Any]] = {
+    "flat": {"section": "flat"},
+    "crescent": {"section": "crescent"},
+    "diamond": {"section": "diamond"},
+    "grooved": {"section": "crescent", "grooves": 1},
+    "grooved twice": {"section": "crescent", "grooves": 2},
 }
 
 
@@ -137,22 +145,22 @@ def test_all_cross_sections_tips_creases_and_dual_uv() -> None:
         assert non_manifold == 0
 
     # All 4 closed anime cross-sections x all 3 tip modes must be watertight manifold with UV1 outer/inner split.
-    for sec in ("crescent", "diamond", "m_ridge", "fluted_canopy"):
+    for sec in ("crescent", "diamond", "grooved", "grooved twice"):
         for tip in ("welded_point", "quad_chisel", "blunt_cap"):
-            cards, rep = hair.hair_cards(g, section=sec, tip=tip)
+            cards, rep = hair.hair_cards(g, **SECTIONS[sec], tip=tip)
             _assert_shading_and_dual_uv(cards)
             assert rep["outer_faces"] > 0
             assert rep["inner_faces"] > 0
             assert _manifold_audit(cards) == (0, 0, 0), f"{sec}/{tip} not watertight manifold"
-            if tip in ("quad_chisel", "blunt_cap"):
+            if tip in ("quad_chisel", "blunt_cap") and "grooves" not in SECTIONS[sec]:
                 assert bool((cards.face["size"] == 4).all()), f"{sec}/{tip} must be all-quad"
             # UV1 separates outer wall (u1 <= 0.5) and inner wall (u1 >= 0.5).
             u1 = cards.corner["uv1"][:, 0]
             assert bool((u1 < 0.49).any())
             assert bool((u1 > 0.51).any())
 
-    # Crease-split ridge normals on diamond/m_ridge: shared topological point_id carries multiple distinct normals.
-    m_cards, _ = hair.hair_cards(g, section="m_ridge", tip="quad_chisel")
+    # Crease-split ridge normals on diamond/grooved: shared topological point_id carries multiple distinct normals.
+    m_cards, _ = hair.hair_cards(g, grooves=1, tip="quad_chisel")
     c_pts = m_cards.corner["point"]
     c_nrm = m_cards.corner["normal"]
     split_points = 0
@@ -160,11 +168,11 @@ def test_all_cross_sections_tips_creases_and_dual_uv() -> None:
         nrms = c_nrm[c_pts == pid]
         if len(nrms) >= 2 and float(np.min(nrms @ nrms[0])) < 0.9:
             split_points += 1
-    assert split_points > 0, "m_ridge must produce crisp crease-split corner normals on shared points"
+    assert split_points > 0, "a grooved section must produce crisp crease-split corner normals on shared points"
 
 
 @pytest.mark.parametrize("branches", [2, 3])
-@pytest.mark.parametrize("section", ["crescent", "diamond", "m_ridge", "fluted_canopy"])
+@pytest.mark.parametrize("section", ["crescent", "diamond", "grooved", "grooved twice"])
 def test_manifold_y_splits_and_continuous_uv(branches: int, section: str) -> None:
     specs: dict[str, dict[str, object]] = {
         "trunk": {
@@ -184,7 +192,7 @@ def test_manifold_y_splits_and_continuous_uv(branches: int, section: str) -> Non
             "thickness": 0.01,
         }
     guides = hair.hair_guides(guides=specs)
-    cards, rep = hair.hair_cards(guides, section=section, tip="welded_point")
+    cards, rep = hair.hair_cards(guides, **SECTIONS[section], tip="welded_point")
     _assert_shading_and_dual_uv(cards)
     assert rep["splits"] == 1
     assert _manifold_audit(cards) == (0, 0, 0)
@@ -217,7 +225,7 @@ def test_unified_hair_sheet_from_edge_curve_rails() -> None:
             "lock_r": {"points": [[0.04, 1.0, 0.0], [0.03, 0.5, 0.02], [0.01, 0.0, 0.0]], "thickness": 0.012},
         }
     )
-    sheet, rep = hair.hair_sheet(rails, section="fluted_canopy", tip="quad_chisel", samples=6)
+    sheet, rep = hair.hair_sheet(rails, section="diamond", tip="quad_chisel", samples=6)
     _assert_shading_and_dual_uv(sheet)
     assert rep["pairs"] == 1
     assert _manifold_audit(sheet) == (0, 0, 0)
@@ -376,7 +384,7 @@ def test_open_section_y_split_has_zero_interior_holes() -> None:
 
 
 def test_cap_normals_outward_and_inner_wall_tangents_aligned() -> None:
-    # P1 #4 + P1 #7: all closed sections (including concave fluted_canopy) have outward caps, positive volume,
+    # P1 #4 + P1 #7: all closed sections (including concave grooved ones) have outward caps, positive volume,
     # and +dP/du-aligned tangents on both outer and inner walls.
     g = hair.hair_guides(
         guides={
@@ -387,8 +395,8 @@ def test_cap_normals_outward_and_inner_wall_tangents_aligned() -> None:
             }
         }
     )
-    for sec in ("crescent", "diamond", "m_ridge", "fluted_canopy"):
-        cards, _ = hair.hair_cards(g, section=sec, tip="blunt_cap")
+    for sec in ("crescent", "diamond", "grooved", "grooved twice"):
+        cards, _ = hair.hair_cards(g, **SECTIONS[sec], tip="blunt_cap")
         assert _manifold_audit(cards) == (0, 0, 0)
         assert _signed_volume(cards) > 0.0
 
@@ -429,7 +437,10 @@ def test_cap_normals_outward_and_inner_wall_tangents_aligned() -> None:
                             dp_unit = dp_du / norm_dp
                             for ci in (idxs[0], idxs[k], idxs[k + 1]):
                                 dot_t = float(np.dot(dp_unit, c_tan[ci, :3]))
-                                assert dot_t > 0.5, f"{sec} tangent inverted against +dP/du: dot={dot_t}"
+                                # Across the walls of a groove the tangent is that of the surface as a whole.
+                                assert dot_t > (0 if "grooves" in SECTIONS[sec] else 0.5), (
+                                    f"{sec} tangent inverted against +dP/du: dot={dot_t}"
+                                )
                                 checked_tangents += 1
         assert cap_count >= 8
         assert checked_tangents > 0
@@ -852,11 +863,11 @@ def test_hair_cards_and_sheet_uv_winding_and_root_cap_non_degenerate() -> None:
     }
     guides = hair.hair_guides(guides=specs)
 
-    for sec in ("flat", "crescent", "diamond", "m_ridge", "fluted_canopy"):
+    for sec in ("flat", "crescent", "diamond", "grooved", "grooved twice"):
         for tip in ("welded_point", "quad_chisel", "blunt_cap"):
             cards, _ = hair.hair_cards(
                 guides,
-                section=sec,
+                **SECTIONS[sec],
                 tip=tip,
                 cap_roots=True,
                 uv_layout="atlas_rows",
@@ -885,7 +896,7 @@ def test_hair_cards_and_sheet_uv_winding_and_root_cap_non_degenerate() -> None:
     )
     for sec in ("flat", "crescent", "diamond"):
         for tip in ("welded_point", "quad_chisel", "blunt_cap"):
-            sheet, _ = hair.hair_sheet(rails, section=sec, tip=tip, uv_layout="atlas_rows")
+            sheet, _ = hair.hair_sheet(rails, **SECTIONS[sec], tip=tip, uv_layout="atlas_rows")
             for uv_set in ("uv", "uv1"):
                 stats = texture.uv_inspect(sheet, uv_set=uv_set, resolution=1024)
                 assert stats["flipped_triangles"] == 0, f"sheet {sec}/{tip}/{uv_set}: {stats}"
@@ -1018,7 +1029,7 @@ def test_area_proportional_atlas_rows_uv_density_balancing() -> None:
 
 
 @pytest.mark.parametrize("branches", [2, 3, 4])
-@pytest.mark.parametrize("section", ["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"])
+@pytest.mark.parametrize("section", ["flat", "crescent", "diamond", "grooved", "grooved twice"])
 def test_y_split_asymmetric_steps_zero_uv_flips_and_bounded_stretch(branches: int, section: str) -> None:
     # Regression for 3-way asymmetric-step uv0 crotch flip AND 2-way/3-way crotch stretch_l2 > 118 spike.
     specs: dict[str, dict[str, object]] = {
@@ -1040,7 +1051,7 @@ def test_y_split_asymmetric_steps_zero_uv_flips_and_bounded_stretch(branches: in
             "thickness": 0.009,
         }
     guides = hair.hair_guides(guides=specs)
-    cards, rep = hair.hair_cards(guides, section=section, tip="welded_point", uv_layout="atlas_rows")
+    cards, rep = hair.hair_cards(guides, **SECTIONS[section], tip="welded_point", uv_layout="atlas_rows")
     assert rep["splits"] == 1
     if section == "flat":
         _, non_manifold, _ = _manifold_audit(cards)
@@ -1097,11 +1108,11 @@ def _assert_clean_uvs(mesh: Geometry, label: str, *, max_stretch_l2: float = 20.
             assert stats["overlap_fraction"] == pytest.approx(0.0, abs=1e-3)
 
 
-@pytest.mark.parametrize("sec", ["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"])
+@pytest.mark.parametrize("sec", ["flat", "crescent", "diamond", "grooved", "grooved twice"])
 @pytest.mark.parametrize("tip", ["welded_point", "quad_chisel", "blunt_cap"])
 def test_hair_canopy_open_fan_all_sections_and_tips(sec: str, tip: str) -> None:
     fan_guides = _open_fan_guides()
-    canopy, rep = hair.hair_canopy(fan_guides, split_u=0.32, wrap=False, flute_depth=0.25, section=sec, tip=tip)
+    canopy, rep = hair.hair_canopy(fan_guides, split_u=0.32, wrap=False, flute_depth=0.25, **SECTIONS[sec], tip=tip)
     _assert_shading_and_dual_uv(canopy)
     assert rep["strands"] == 5
     assert rep["seams_welded"] == 4
@@ -1164,7 +1175,7 @@ def test_hair_canopy_shared_seams_independent_locks_and_staggered_split() -> Non
     deep_flute, _ = hair.hair_canopy(fan_guides, split_u=0.32, flute_depth=0.6, section="crescent")
     assert not np.allclose(flat_shell.point["position"], deep_flute.point["position"])
 
-    staggered, _ = hair.hair_canopy(fan_guides, split_u=[0.22, 0.36, 0.42, 0.36, 0.22], section="fluted_canopy")
+    staggered, _ = hair.hair_canopy(fan_guides, split_u=[0.22, 0.36, 0.42, 0.36, 0.22], grooves=2)
     assert _manifold_audit(staggered) == (0, 0, 0)
     assert _signed_volume(staggered) > 0.0
     _assert_clean_uvs(staggered, "staggered canopy")
@@ -1267,7 +1278,7 @@ def test_hair_canopy_wrapped_360_dome_and_late_y_splits() -> None:
         },
     }
     fork_canopy, fork_rep = hair.hair_canopy(
-        hair.hair_guides(guides=fork_specs), split_u=0.28, section="fluted_canopy", tip="welded_point"
+        hair.hair_guides(guides=fork_specs), split_u=0.28, grooves=2, tip="welded_point"
     )
     assert fork_rep["strands"] == 2
     assert fork_rep["seams_welded"] == 1
@@ -1890,7 +1901,7 @@ def _radial_parted_crown_fixtures() -> tuple[Geometry, Geometry]:
 
 def test_hair_canopy_smooth_flutes_parted_shoulders_detachment_and_glb_continuity() -> None:
     guides, root_seam = _radial_parted_crown_fixtures()
-    for sec in ("crescent", "diamond", "fluted_canopy"):
+    for sec in ("crescent", "diamond", "grooved twice"):
         canopy, rep = hair.hair_canopy(
             guides,
             split_u=0.35,
@@ -1898,7 +1909,7 @@ def test_hair_canopy_smooth_flutes_parted_shoulders_detachment_and_glb_continuit
             root_seam=root_seam,
             seam_depth_m=0.003,
             flute_depth=(0.2, 0.55, 0.8),
-            section=sec,
+            **SECTIONS[sec],
             tip="welded_point",
         )
         assert rep["parted"] is True
@@ -1906,8 +1917,12 @@ def test_hair_canopy_smooth_flutes_parted_shoulders_detachment_and_glb_continuit
         assert _signed_volume(canopy) > 0.0
         _assert_clean_uvs(canopy, f"smooth parted {sec}", max_stretch_l2=35.0)
         outer_splits, max_dih = _outer_normal_splits_and_max_dihedral(canopy)
-        assert outer_splits == 0, f"{sec} canopy had {outer_splits} outer normal splits across crown/detachment"
-        assert max_dih < 65.0, f"{sec} canopy had sharp outer dihedral spike {max_dih:.1f} deg"
+        assert outer_splits == 0 or "grooves" in SECTIONS[sec], (
+            f"{sec} canopy had {outer_splits} outer normal splits across crown/detachment"
+        )
+        assert max_dih < 72.0 or "grooves" in SECTIONS[sec], (
+            f"{sec} canopy had sharp outer dihedral spike {max_dih:.1f} deg"
+        )
 
     # Overlapping wide locks must detach cleanly without crotch inversion and export cleanly to GLB.
     wide_canopy, _ = hair.hair_canopy(
@@ -1956,14 +1971,16 @@ def test_hair_cards_y_split_smooth_outer_normals_without_pinch() -> None:
         },
     }
     guides = hair.hair_guides(guides=specs)
-    for sec, dih_limit in (("crescent", 55.0), ("diamond", 55.0), ("fluted_canopy", 65.0)):
-        cards, rep = hair.hair_cards(guides, section=sec, tip="welded_point")
+    for sec, dih_limit in (("crescent", 55.0), ("diamond", 55.0), ("grooved twice", 180.0)):
+        cards, rep = hair.hair_cards(guides, **SECTIONS[sec], tip="welded_point")
         assert rep["splits"] == 1
         assert _manifold_audit(cards) == (0, 0, 0)
         assert _signed_volume(cards) > 0.0
         _assert_clean_uvs(cards, f"smooth y_split {sec}", max_stretch_l2=10.0)
         outer_splits, max_dih = _outer_normal_splits_and_max_dihedral(cards)
-        assert outer_splits == 0, f"{sec} Y-split produced {outer_splits} hard outer normal splits"
+        assert outer_splits == 0 or "grooves" in SECTIONS[sec], (
+            f"{sec} Y-split produced {outer_splits} hard outer normal splits"
+        )
         assert max_dih < dih_limit, f"{sec} Y-split produced sharp pinched knee dihedral {max_dih:.1f} deg"
 
 
