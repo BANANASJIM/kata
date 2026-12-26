@@ -1,49 +1,94 @@
-use super::{Cage, Edge, Row, Stage};
+use super::{Cage, Edge, Row, Stage, apply};
 use crate::topology::edge_key;
+use faer::Mat;
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) fn regularizers(cage: &Cage, stage: &Stage, folds: &BTreeSet<Edge>) -> Vec<(Row, f64)> {
-    let mut neighbors = vec![BTreeSet::new(); cage.first.len()];
-    let mut border = BTreeSet::new();
-    for face in &cage.faces {
-        for (k, &i) in face.iter().enumerate() {
-            let j = face[(k + 1) % face.len()];
-            neighbors[i].insert(j);
-            neighbors[j].insert(i);
-            // Two faces share an edge inside the cage.
-            if !border.insert(edge_key(i, j)) {
-                border.remove(&edge_key(i, j));
-            }
+/// Short support edges must not dominate the pull on a crowded patch.
+const MAX_STRETCH_FACTOR: f64 = 4.;
+
+/// A nearly singular fan can need unbounded weights to reproduce its centre.
+/// Scale the whole equation together so the affine null space stays intact.
+fn stencil(i: usize, around: &[usize], weights: &[f64]) -> Option<Row> {
+    let sum = weights.iter().sum::<f64>();
+    let norm = weights.iter().map(|w| w * w).sum::<f64>().sqrt();
+    if norm <= f64::EPSILON.sqrt() {
+        return None;
+    }
+    let scale = sum.max(norm);
+    let mut row = vec![(i, sum / scale)];
+    row.extend(around.iter().zip(weights).map(|(&j, w)| (j, -w / scale)));
+    Some(row)
+}
+
+/// Project the mean off the rest-coordinate columns. A weighted sum of edge
+/// vectors that vanishes in the start also vanishes after any affine move.
+fn bend(i: usize, around: &[usize], x: &[DVec3], stage: &Stage, rows: &mut Vec<(Row, f64)>) {
+    let edges = Mat::from_fn(around.len(), 3, |k, axis| (x[around[k]] - x[i])[axis]);
+    let Ok(svd) = edges.thin_svd() else { return };
+    let mut weights = vec![1.; around.len()];
+    let span = svd.S()[0];
+    let tolerance = span * f64::EPSILON * edges.nrows().max(edges.ncols()) as f64;
+    let mut bend = stage.bend;
+    for axis in 0..svd.U().ncols() {
+        if svd.S()[axis] <= tolerance {
+            break;
+        }
+        // Across a curved ring the tangent stencil also measures stretch
+        // through its height. A unit change there costs stretch / height².
+        // Share the weight with that term so a shallow fold stays smooth.
+        if axis + 1 == svd.U().ncols()
+            && stage.stretch > 0.
+            && let Some(row) = stencil(i, around, &weights)
+        {
+            let height = apply(&row, x).length() / span;
+            let cost = bend * stage.stretch / bend.mul_add(height.powi(2), stage.stretch);
+            rows.push((row, cost));
+            bend -= cost;
+        }
+        let column = svd.U().col(axis);
+        let sum = column.sum();
+        for (k, weight) in weights.iter_mut().enumerate() {
+            *weight = column[k].mul_add(-sum, *weight);
         }
     }
+    if bend > 0.
+        && let Some(row) = stencil(i, around, &weights)
+    {
+        rows.push((row, bend));
+    }
+}
+
+pub(super) fn regularizers(cage: &Cage, stage: &Stage, folds: &BTreeSet<Edge>) -> Vec<(Row, f64)> {
+    let fans = Fans::new(&cage.faces, cage.first.len());
+    let edge = cage.mean_edge();
     let mut rows = Vec::new();
-    for (i, ring) in neighbors.iter().enumerate() {
+    for (i, ring) in fans.0.iter().enumerate() {
         if !ring.is_empty() && stage.bend > 0. {
             // The displacement may bend freely across a crease or fold and ends freely at a border, so a control there
             // only looks along them. At a corner it has nothing to look along.
             let along: Vec<_> = ring
-                .iter()
+                .keys()
                 .copied()
-                .filter(|&j| cage.creased(i, j) || border.contains(&edge_key(i, j)) || folds.contains(&edge_key(i, j)))
+                .filter(|&j| cage.creased(i, j) || fans.border(i, j) || folds.contains(&edge_key(i, j)))
                 .collect();
             let around = match along.len() {
-                0 | 1 => ring.iter().copied().collect(),
+                0 | 1 => ring.keys().copied().collect(),
                 2 if ring.len() > 2 => along,
                 _ => Vec::new(),
             };
-            let mut row = vec![(i, 1.)];
-            row.extend(around.iter().map(|&j| (j, -1. / around.len() as f64)));
             if !around.is_empty() {
-                rows.push((row, stage.bend));
+                bend(i, &around, &cage.positions, stage, &mut rows);
             }
         }
         if stage.stretch > 0. {
-            rows.extend(
-                ring.iter()
-                    .filter(|&&j| j > i)
-                    .map(|&j| (vec![(i, 1.), (j, -1.)], stage.stretch)),
-            );
+            // Integrate squared displacement gradient along the edge. Equal
+            // forces then meet at an unevenly spaced point on a straight line.
+            for &j in ring.keys().filter(|&&j| j > i) {
+                let length = cage.positions[i].distance(cage.positions[j]);
+                let scale = (edge / length).min(MAX_STRETCH_FACTOR);
+                rows.push((vec![(i, 1.), (j, -1.)], stage.stretch * scale));
+            }
         }
     }
     rows
@@ -139,4 +184,48 @@ pub(in crate::subd) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Ro
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::subd::cage;
+
+    #[test]
+    fn a_nonplanar_ring_reproduces_the_centre_only_when_it_spans_it() {
+        let points = [DVec3::ZERO, DVec3::X, DVec3::Y, DVec3::Z, DVec3::splat(-2.)];
+        let stage = Stage {
+            stretch: 0.,
+            ..Stage::default()
+        };
+        let mut rows = Vec::new();
+        bend(0, &[1, 2, 3], &points, &stage, &mut rows);
+        assert_eq!(rows, []);
+        bend(0, &[1, 2, 3, 4], &points, &stage, &mut rows);
+        let row = &rows[0].0;
+        assert!(apply(row, &points).length() < 1e-12);
+        assert!((row[0].1 - 1.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn uneven_grid_has_no_bend_under_affine_motion() {
+        let axis = [0., 10., 20., 30., 53., 76., 99.];
+        let points: Vec<_> = axis.iter().flat_map(|&y| axis.map(|x| [x, y, x + y])).collect();
+        let grid = Cage::new(&cage(&points, axis.len(), false).expect("grid")).expect("cage");
+        let stage = Stage {
+            stretch: 0.,
+            ..Stage::default()
+        };
+        let rows = regularizers(&grid, &stage, &BTreeSet::new());
+        assert_eq!(rows.len(), points.len() - 4);
+        let moved: Vec<_> = grid
+            .positions
+            .iter()
+            .map(|&p| p * DVec3::new(1.3, 0.85, 1.1) + DVec3::new(1., 2., 3.))
+            .collect();
+        for (row, _) in rows {
+            assert!(apply(&row, &moved).distance(apply(&row, &grid.positions)) < 1e-11);
+            assert!((row[0].1 - 1.).abs() < 1e-12);
+        }
+    }
 }

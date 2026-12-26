@@ -296,27 +296,37 @@ class _Section(dict[str, Any]):
     def __missing__(self, key: str) -> Any:
         message = (
             f"a section has no {key!r}, only {', '.join(self)}. Its lines are `outlines`: the first is the one at the "
-            "origin, and the longest is max(outlines, key=lambda line: line['length_m'])"
+            "origin or the point given as near, and the longest is max(outlines, key=lambda line: line['length_m'])"
         )
         raise KeyError(message)
 
 
 @query(id="surface_section")
-def surface_section(geometry: Geometry, plane: Mapping[str, Any]) -> dict[str, Any]:
-    """Intersect a plane (origin, normal, optional region and rays) with triangles.
+def surface_section(
+    geometry: Geometry,
+    plane: Mapping[str, Any],
+    *,
+    near: Sequence[float] | None = None,
+    radius_m: float | None = None,
+    connected: bool = False,
+) -> dict[str, Any]:
+    """Cut a surface with a plane, optionally keeping only the nearest outline or those within a radius.
 
-    `outlines` has the cut as polylines, each with its `points` in order, `closed` and `length_m`. The one nearest to
-    the origin comes first: with an origin on or in a finger that is the finger, though the plane cuts its neighbours
-    too. For the profile of a whole head take the longest, `max(outlines, key=lambda line: line["length_m"])`.
-    `segments` has the cut piece by piece; each seg["face"] indexes packing.triangles(geometry).
+    Give the plane's `origin` and `normal`, optionally a face `region` and `rays` from the origin.
+    `outlines` lists polylines with ordered `points`, `closed` and `length_m`, nearest to the XYZ point `near`
+    (by default the origin) first. Use `connected=True` for just the nearest outline, as for one finger.
+    A positive `radius_m` keeps whole outlines that come that close, even if only part of a segment is in range.
+    `segments` and the sorted ray distances in `radii` cover only those outlines. Each segment's `face` indexes
+    packing.triangles(geometry).
     See also: `surface_rings`, which finds the planes square to a limb itself.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]])
-    >>> len(surface_section(g, {"origin":[0.5,0,0], "normal":[1,0,0]})["segments"])
+    >>> len(surface_section(g, {"origin":[0.5,0,0], "normal":[1,0,0]}, connected=True)["segments"])
     1
     """
-    return _Section(native.surface_section(packing.surface(geometry), plane))
+    query = {"plane": plane, "near": near, "radius_m": radius_m, "connected": connected}
+    return _Section(native.surface_section(packing.surface(geometry), query))
 
 
 @query(id="surface_rings")
@@ -671,7 +681,9 @@ def subd_fit(
     like that the target lets go. If it goes another way there than the start, as a neck that flares under the hair, a
     soft ridge is left: the report says where, and cutting the target back removes it. Curves on such a part do the same
     where they do not agree with the target. `settings["regions"]` pairs named faces of both, "unmarked" stands for the
-    faces without a region, and `weight` 0 frees them.
+    faces without a region, and `weight` 0 frees them. Where two close, forward-facing walls compete across a
+    sample after the curves have pulled, its controls stay there. `wall_conflicts` gives the sample count,
+    affected cage `face_ids` and one example with `at_m` and `target_triangles`. Pair the region to choose a wall.
 
     Where curves cover most of the start, it is first scaled, turned and moved to them as a whole; `size` sets the
     factor. `mirror` is for a cage that is the same on both sides of x = 0: give one side and the midline.
@@ -696,8 +708,8 @@ def subd_fit(
     `details` adds more numbers to `curves` and `regions`, the state before, `strain` (cage edges that got the most
     shorter and longer), `corners` (curves that make a V with their mirror image) and the steps of the pull.
 
-    In `stages`, `bend` and `stretch` smooth the move, while `fair` and `hinge` smooth the shape itself and wear its
-    features down.
+    In `stages`, `bend` smooths the move and leaves affine changes free even on uneven rows. `stretch` resists
+    differences in how far neighbours move. `fair` and `hinge` smooth the shape itself and wear its features down.
     See also: `subd_curves`, `curve_trace`, `topology.trace_loop`, `topology.crease`, `subd_fair`, `subd_measure`.
 
     >>> from kata.algorithms.surface import subd_cage

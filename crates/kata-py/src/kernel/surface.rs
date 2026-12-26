@@ -15,7 +15,7 @@ use kata_lib::{
     loft::{self, Grid, GridPatch},
     mesh::joined_borders,
     rings::rings,
-    section::section,
+    section::surface_section,
     subd::{
         self,
         curve::{self, Curve},
@@ -221,7 +221,10 @@ pub(super) fn kernel_surface_section<'py>(
     mesh: Geometry,
     plane: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    to_python(py, &section(&mesh.0, &from_python(plane, "plane")?).map_err(input)?)
+    to_python(
+        py,
+        &surface_section(&mesh.0, &from_python(plane, "section")?).map_err(input)?,
+    )
 }
 
 #[pyfunction]

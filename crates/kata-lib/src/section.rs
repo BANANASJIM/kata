@@ -16,6 +16,15 @@ pub struct Plane {
     pub rays: Vec<Point>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SectionQuery {
+    plane: Plane,
+    near: Option<Point>,
+    radius_m: Option<f32>,
+    connected: bool,
+}
+
 #[derive(Serialize)]
 pub struct Segment {
     pub face: usize,
@@ -77,9 +86,21 @@ pub struct Section {
     pub radii: Vec<Vec<f32>>,
 }
 
+pub fn surface_section(mesh: &Mesh, query: &SectionQuery) -> Result<Section, String> {
+    if query.radius_m.is_some_and(|radius| !radius.is_finite() || radius <= 0.) {
+        return Err("give a positive radius_m for the section".into());
+    }
+    let near = Vec3::from(query.near.unwrap_or(query.plane.origin));
+    cut(mesh, &query.plane, near, query.radius_m, query.connected)
+}
+
+pub(crate) fn section(mesh: &Mesh, plane: &Plane) -> Result<Section, String> {
+    cut(mesh, plane, plane.origin.into(), None, true)
+}
+
 /// Half-open cut: a vertex on the plane belongs to the nonnegative side.
 /// Interpolate in the same direction on both faces of a shared edge.
-pub fn section(mesh: &Mesh, plane: &Plane) -> Result<Section, String> {
+fn cut(mesh: &Mesh, plane: &Plane, near: Vec3, radius: Option<f32>, connected: bool) -> Result<Section, String> {
     let origin = Vec3::from(plane.origin);
     let normal = Vec3::from(plane.normal)
         .try_normalize()
@@ -110,6 +131,29 @@ pub fn section(mesh: &Mesh, plane: &Plane) -> Result<Section, String> {
     } else {
         (0..mesh.indices.len()).for_each(cut);
     }
+    let mut lines: Vec<_> = chain(&segments)
+        .into_iter()
+        .map(|(line, ids)| (line.nearest(near).2, line, ids))
+        .collect();
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some(radius) = radius {
+        lines.retain(|(distance, _, _)| *distance <= radius);
+    }
+    if connected {
+        lines.truncate(1);
+    }
+    if connected || radius.is_some() {
+        let mut keep = vec![false; segments.len()];
+        for &id in lines.iter().flat_map(|(_, _, ids)| ids) {
+            keep[id] = true;
+        }
+        segments = segments
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(s, keep)| keep.then_some(s))
+            .collect();
+    }
+    let outlines = lines.into_iter().map(|(_, line, _)| line).collect();
     let mut radii = Vec::new();
     for (i, &ray) in plane.rays.iter().enumerate() {
         let dir = Vec3::from(ray)
@@ -131,9 +175,6 @@ pub fn section(mesh: &Mesh, plane: &Plane) -> Result<Section, String> {
         hits.sort_by(f32::total_cmp);
         radii.push(hits);
     }
-    let mut outlines = chain(&segments);
-    // The bits of floats that are not negative sort as they do.
-    outlines.sort_by_cached_key(|line| line.nearest(origin).2.to_bits());
     Ok(Section {
         segments,
         outlines,
@@ -142,7 +183,7 @@ pub fn section(mesh: &Mesh, plane: &Plane) -> Result<Section, String> {
 }
 
 /// Join segments at equal ends. Both faces of an edge cut it at the same point.
-fn chain(segments: &[Segment]) -> Vec<Line> {
+fn chain(segments: &[Segment]) -> Vec<(Line, Vec<usize>)> {
     let key = |p: Point| p.map(|v| (v + 0.).to_bits());
     let mut ends: HashMap<_, Vec<usize>> = HashMap::new();
     for (i, segment) in segments.iter().enumerate() {
@@ -151,11 +192,12 @@ fn chain(segments: &[Segment]) -> Vec<Line> {
         }
     }
     let mut left = vec![true; segments.len()];
-    let walk = |from: Point, left: &mut Vec<bool>| {
+    let walk = |from: Point, left: &mut Vec<bool>, ids: &mut Vec<usize>| {
         let mut points = vec![from];
         let mut at = from;
         while let Some(&i) = ends[&key(at)].iter().find(|&&i| left[i]) {
             left[i] = false;
+            ids.push(i);
             let [a, b] = segments[i].points;
             at = if key(a) == key(at) { b } else { a };
             points.push(at);
@@ -165,18 +207,19 @@ fn chain(segments: &[Segment]) -> Vec<Line> {
     (0..segments.len())
         .filter_map(|i| {
             let start = left[i].then(|| segments[i].points[0])?;
-            let mut points = walk(start, &mut left);
+            let mut ids = Vec::new();
+            let mut points = walk(start, &mut left, &mut ids);
             let closed = points.len() > 2 && key(points[points.len() - 1]) == key(start);
             if closed {
                 points.pop();
             } else {
-                let mut before = walk(start, &mut left);
+                let mut before = walk(start, &mut left, &mut ids);
                 before.reverse();
                 before.pop();
                 before.append(&mut points);
                 points = before;
             }
-            Some(Line::new(points, closed))
+            Some((Line::new(points, closed), ids))
         })
         .collect()
 }

@@ -429,7 +429,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `surface_panels` | step | Sew named 3D panels into one surface with face regions, UV islands and optional inward lining. |
 | `surface_relief` | query | Evaluate named point [u,v,width,height] and curve ridge weights at chart coordinates. |
 | `surface_rings` | query | Measure round a finger, a toe, an arm or a neck: one ring square across it at each place picked along it. |
-| `surface_section` | query | Intersect a plane (origin, normal, optional region and rays) with triangles. |
+| `surface_section` | query | Cut a surface with a plane, optionally keeping only the nearest outline or those within a radius. |
 | `surface_settle` | step | Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints. |
 | `surface_shell` | step | Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions. |
 | `surface_sweep` | step | Transport a named profile along a rail. Law rows give station, two scales and twist in degrees. |
