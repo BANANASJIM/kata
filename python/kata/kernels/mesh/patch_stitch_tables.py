@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -17,8 +17,13 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from kata.kernels.mesh.patch_stitch import PatchStitchOptions
     from kata.kernels.mesh.patch_stitch_match import OpeningTopology, PatchTopology
+
+    type SkinRemapFn = Callable[
+        [NDArray[np.uint16], NDArray[np.float32], tuple[str, ...], tuple[str, ...], str],
+        NDArray[np.uint16],
+    ]
+    type SynthesizeNormalsFn = Callable[[NDArray[np.float32], NDArray[np.uint32]], NDArray[np.float32]]
 
 _UV_DIM = 2
 _SKIN_NDIM = 2
@@ -60,6 +65,18 @@ _MAJORITY_POINT_ATTRS = frozenset(
 )
 _LINEAR_CORNER_ATTRS = frozenset({"flow", "color", "ao"})
 _MAJORITY_FACE_ATTRS = frozenset({"curve_index", "curve_group", "curve_structure", "curve_member", "curve_bundle_role"})
+
+
+@dataclass(frozen=True, slots=True)
+class PatchStitchOptions:
+    """Validated options and callbacks for exact-boundary interior patch stitching."""
+
+    boundary_pairs: tuple[tuple[int, int], ...] | None
+    uv_mode: Literal["auto", "fit", "patch"]
+    point_id_start: int | None
+    face_id_start: int | None
+    remap_skin_joints: SkinRemapFn
+    synthesize_normals: SynthesizeNormalsFn
 
 
 @dataclass(frozen=True, slots=True)

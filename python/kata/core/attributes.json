@@ -77,7 +77,7 @@
       "materials": {"type": "names", "transfer": "keep"},
       "landmarks": {"type": "landmarks", "transfer": "derive"},
       "deliver": {"type": "bool", "transfer": "slot"},
-      "soft": {"type": "data", "transfer": "keep"},
+      "soft": {"type": "data", "transfer": "keep", "merge": "all_equal"},
       "pattern": {"type": "data", "transfer": "keep"},
       "smooth_grazing": {"type": "bool", "transfer": "keep"},
       "eyes": {"type": "data", "transfer": "keep"}

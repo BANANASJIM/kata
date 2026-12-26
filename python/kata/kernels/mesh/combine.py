@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -12,7 +13,7 @@ from kata.kernels import normals as normals_kernel
 from kata.kernels.mesh.topology import TRIANGLE, ensure_unique_u64, same_rows
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Sequence
 
     from numpy.typing import NDArray
 
@@ -24,6 +25,8 @@ if TYPE_CHECKING:
         NDArray[np.uint16],
     ]
     type SynthesizeNormalsFn = Callable[[int], NDArray[np.float32]]
+
+type WholePolicy = Literal["all_equal", "single_or_equal"]
 
 MIN_COMBINE_PARTS = 2
 _UV_DIM = 2
@@ -841,12 +844,22 @@ def _combine_landmarks(
     return merged
 
 
+def _same_metadata(left: object, right: object) -> bool:
+    """Compare JSON values without treating booleans as numbers, even in nested fields."""
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        return left.keys() == right.keys() and all(_same_metadata(left[key], right[key]) for key in left)
+    if isinstance(left, list | tuple) and isinstance(right, list | tuple):
+        return len(left) == len(right) and all(_same_metadata(a, b) for a, b in zip(left, right, strict=True))
+    return isinstance(left, bool) == isinstance(right, bool) and left == right
+
+
 def combine_whole(
     ctx: CombineContext,
     face_id_remaps: Sequence[Mapping[int, int]],
     unified_tables: tuple[list[str] | None, list[str] | None],
+    whole_policies: Mapping[str, WholePolicy],
 ) -> dict[str, Any]:
-    """Unify whole-level joints, materials, landmarks and soft metadata."""
+    """Remap structural fields and keep metadata where the inputs agree."""
     unified_joints, unified_materials = unified_tables
     whole: dict[str, Any] = {}
     if unified_joints is not None:
@@ -858,14 +871,14 @@ def combine_whole(
         whole["landmarks"] = landmarks
     if all(not len(t.face.get("size", ())) and t.whole.get("deliver") is False for t in ctx.tables):
         whole["deliver"] = False
-    if any("soft" in t.whole for t in ctx.tables):
-        all_have = all("soft" in t.whole for t in ctx.tables)
-        first_soft = ctx.tables[0].whole.get("soft")
-        if all_have and all(t.whole["soft"] == first_soft for t in ctx.tables[1:]):
-            whole["soft"] = first_soft
+    structural = {"joints", "materials", "landmarks", "deliver"}
+    for key in sorted({key for table in ctx.tables for key in table.whole} - structural):
+        values = [table.whole[key] for table in ctx.tables if key in table.whole]
+        require_all = whole_policies.get(key, "single_or_equal") == "all_equal"
+        if any(not _same_metadata(values[0], value) for value in values[1:]):
+            ctx.warnings.append(f"input parts have conflicting whole[{key!r}]; dropped")
+        elif require_all and len(values) != len(ctx.tables):
+            ctx.warnings.append(f"some input parts lack whole[{key!r}]; dropped")
         else:
-            ctx.warnings.append("input parts have differing or partial whole['soft']; dropped")
-    # Only a face has them, and the rest of the head does not take them away.
-    if len(eyes := [t.whole["eyes"] for t in ctx.tables if "eyes" in t.whole]) == 1:
-        whole["eyes"] = eyes[0]
+            whole[key] = values[0]
     return whole

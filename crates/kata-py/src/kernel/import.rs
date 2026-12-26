@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kata_lib::import::{
-    DecodedImage, DecodedPixels, Options, decode_image, decode_rgba, encode_image, image_colorspaces,
-};
+use kata_image::{DecodedImage, DecodedPixels, decode_image, decode_rgba, encode_image};
+use kata_lib::import::{Options, image_colorspaces};
 use kata_model::{PartTree, Report};
 use numpy::PyReadonlyArrayDyn;
 use pyo3::exceptions::{PyOSError, PyValueError};

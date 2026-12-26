@@ -3,6 +3,7 @@
 import itertools
 from collections import defaultdict
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,10 @@ from numpy.typing import NDArray
 
 from kata.core import standard
 from kata.core.value import Geometry
+
+WHOLE_POLICIES = MappingProxyType(
+    {key: spec["merge"] for key, spec in standard.GEOMETRY["whole"].items() if "merge" in spec}
+)
 
 type Array = NDArray[Any]
 type Sources = tuple[Array, Array, Array]

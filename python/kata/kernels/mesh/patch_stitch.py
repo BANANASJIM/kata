@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -32,15 +31,11 @@ from kata.kernels.mesh.patch_stitch_tables import (
 from kata.kernels.mesh.topology import TRIANGLE, MeshTables
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
     from numpy.typing import NDArray
 
-    type SkinRemapFn = Callable[
-        [NDArray[np.uint16], NDArray[np.float32], tuple[str, ...], tuple[str, ...], str],
-        NDArray[np.uint16],
-    ]
-    type SynthesizeNormalsFn = Callable[[NDArray[np.float32], NDArray[np.uint32]], NDArray[np.float32]]
+    from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
 
 _QUAD = 4
 _UINT64_MAX = (1 << 64) - 1
@@ -50,18 +45,6 @@ _MVC_MIN_EDGE = 1e-6
 _MVC_MAX = 1e3
 _AREA_EPS = 1e-12
 _ERROR_PREVIEW = 8
-
-
-@dataclass(frozen=True, slots=True)
-class PatchStitchOptions:
-    """Validated options and callbacks for exact-boundary interior patch stitching."""
-
-    boundary_pairs: tuple[tuple[int, int], ...] | None
-    uv_mode: Literal["auto", "fit", "patch"]
-    point_id_start: int | None
-    face_id_start: int | None
-    remap_skin_joints: SkinRemapFn
-    synthesize_normals: SynthesizeNormalsFn
 
 
 def probe_auto_stitch(

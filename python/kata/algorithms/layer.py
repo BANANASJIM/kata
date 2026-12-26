@@ -84,10 +84,41 @@ def _curves(driver: Geometry) -> dict[str, list[dict[str, Any]]]:
     return {stem: [next(rows) for _ in marks] for stem, marks in lines.items()}
 
 
+def _overlays(states: Mapping[str, NDArray[np.float64]]) -> tuple[tuple[str, str], ...]:
+    pairs: list[tuple[str, str]] = []
+    for rule in native.protocol()["expressions"]["overlays"]:
+        prefixes, exclude = tuple(rule["prefixes"]), tuple(rule["exclude"])
+        overlays = [state for state in states if state.startswith(prefixes)]
+        pairs.extend((state, overlay) for state in states if not state.startswith(exclude) for overlay in overlays)
+    return tuple(pairs)
+
+
+def _state_pairs(co_active: object) -> tuple[tuple[str, str], ...]:
+    if isinstance(co_active, str | bytes | bytearray) or not isinstance(co_active, Sequence):
+        message = "co_active must be a sequence of pairs of morph names"
+        raise TypeError(message)
+    pairs = []
+    for index, pair in enumerate(co_active):
+        match pair:
+            case [str() as first, str() as second]:
+                pairs.append((first, second))
+            case _:
+                message = f"co_active[{index}] must be a pair of morph names, got {pair!r}"
+                raise ValueError(message)
+    return tuple(pairs)
+
+
 class _Desk:
     """Turns the strokes as written into strokes to draw, for one side."""
 
-    def __init__(self, driver: Geometry, strokes: Mapping[str, Stroke], lift_m: float, spacing_m: float) -> None:
+    def __init__(
+        self,
+        driver: Geometry,
+        strokes: Mapping[str, Stroke],
+        lift_m: float,
+        spacing_m: float,
+        co_active: Sequence[tuple[str, str]] | None,
+    ) -> None:
         self.driver, self.strokes, self.lift, self.spacing = driver, strokes, lift_m, spacing_m
         states = {
             name.removeprefix(packing.MORPH): np.asarray(shift, dtype=float)
@@ -96,7 +127,8 @@ class _Desk:
         }
         points = np.asarray(driver.point["position"], dtype=float)
         hinge = np.asarray(driver.point.get("hinge", np.zeros_like(points)), dtype=float)
-        self.surface = stroke_kernel.Surface(points, packing.triangles(driver), states, hinge)
+        pairs = _overlays(states) if co_active is None else _state_pairs(co_active)
+        self.surface = stroke_kernel.Surface(points, packing.triangles(driver), states, hinge, co_active=pairs)
         self.marks = _curves(driver)
         self.size = float(np.linalg.norm(np.ptp(points, axis=0)))
         self._made: dict[tuple[str, str], stroke_kernel.Stroke] = {}
@@ -339,11 +371,12 @@ def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str
 
 
 @register(id="layer_strip")
-def layer_strip(
+def layer_strip(  # noqa: PLR0913
     driver: Geometry,
     *,
     strokes: Mapping[str, Stroke],
     mirror: bool = False,
+    co_active: Sequence[tuple[str, str]] | None = None,
     lift_m: float = 0.0003,
     spacing_m: float = 0.0008,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -378,6 +411,9 @@ def layer_strip(
       it. On a thick one `v` goes over the front to 0.5 and back behind it to 1; of a lash the front is the lower face,
       from the lid to the edge, and the back the upper one.
 
+    `co_active` lists pairs of driver morph names to check together at full weight under sliding strokes.
+    By default the expression protocol supplies these pairs. Pass an empty list to check only single morphs.
+
     Of two strokes on the skin that cross, the later one lies on top. Give a part drawn over another a larger `lift_m`.
 
     `report["landed"]` has how much of each stroke on the skin is on it, 0 to 1. The rest is over an opening, as the
@@ -401,7 +437,7 @@ def layer_strip(
     if not strokes:
         message = "strokes is empty; give at least one by name"
         raise ValueError(message)
-    desk = _Desk(driver, strokes, lift_m, spacing_m)
+    desk = _Desk(driver, strokes, lift_m, spacing_m, co_active)
     sides = tuple(SIDES) if mirror else ("",)
     drawn, boxes = _draw(desk, sides)
     geometry = packing.to_geometry(_built(driver, drawn, boxes))

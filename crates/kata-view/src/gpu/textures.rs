@@ -1,6 +1,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use kata_image::DecodedPixels;
 use kata_model::{ColorSpace, Column, MagFilter, MinFilter, Wrap};
 use wgpu::util::{DeviceExt, TextureDataOrder};
 
@@ -132,20 +133,11 @@ fn upload_rgba16(context: &Context, size: [u32; 2], pixels: &[u16]) -> Result<wg
 fn upload_texture(context: &Context, data: &TextureData, space: ColorSpace) -> Result<wgpu::TextureView, Error> {
     match data {
         TextureData::Encoded(bytes) => {
-            let pixels = gpu(image::load_from_memory(bytes))?;
-            if space == ColorSpace::Linear
-                && pixels.color().bits_per_pixel() > u16::from(pixels.color().channel_count()) * 8
-            {
-                let rgba = pixels.to_rgba16();
-                return upload_rgba16(context, [rgba.width(), rgba.height()], rgba.as_raw());
+            let (size, pixels) = gpu(kata_image::decode_for_gpu(bytes, space == ColorSpace::Linear))?;
+            match pixels {
+                DecodedPixels::U16(raw) => upload_rgba16(context, size, &raw),
+                DecodedPixels::U8(raw) => Ok(upload(context, size, texture_format(space), &raw)),
             }
-            let pixels = pixels.to_rgba8();
-            Ok(upload(
-                context,
-                [pixels.width(), pixels.height()],
-                texture_format(space),
-                pixels.as_raw(),
-            ))
         }
         TextureData::Rgba8 {
             size,

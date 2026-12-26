@@ -17,7 +17,7 @@ faer = { version = "0.24.4", default-features = false, features = ["std", "spars
 kata-gpu.workspace = true
 glam.workspace = true
 parry3d-f64 = "0.31.1"
-image = { workspace = true, features = ["bmp", "tga"] }
+kata-image.workspace = true
 gltf.workspace = true
 meshopt.workspace = true
 parry3d.workspace = true

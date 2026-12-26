@@ -189,6 +189,10 @@ def vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
 
     See also: `shading.recompute_normals`, `shading.transfer_proxy_normals`, `shading.outline_normals`.
     """
+    return _vertex_normals(geometry)
+
+
+def _vertex_normals(geometry: Geometry) -> NDArray[np.float32]:
     return native.vertex_normals(geometry.point["position"], packing.triangles(geometry))
 
 
@@ -242,7 +246,7 @@ def locate(geometry: Geometry, faces: str | Sequence[int | str] | ArrayLike) -> 
         message = f"no face has the ID {ids[~found].tolist()}; give IDs of this geometry, not rows"
         raise ValueError(message)
     corners = selection.corner_points(geometry, rows)
-    normals = vertex_normals(geometry)
+    normals = _vertex_normals(geometry)
     surface = mesh_locate.Surface(
         geometry.point["position"], geometry.face, geometry.edge, *_triangles_and_faces(geometry)
     )
@@ -293,6 +297,10 @@ def intersecting_faces(
     >>> intersecting_faces(a, b)["crossing"].tolist()
     [[7, 9]]
     """
+    return _intersecting_faces(a, b, touch=touch)
+
+
+def _intersecting_faces(a: Geometry, b: Geometry | None, *, touch: float | None) -> dict[str, NDArray[np.uint64]]:
     second = () if b is None else (b.point["position"], packing.triangles(b))
     raw = native.intersecting_faces(a.point["position"], packing.triangles(a), *second, touch=touch)
     return mesh_queries.face_pairs(
@@ -557,8 +565,8 @@ def intersecting_faces_diff(
         message = "before_b and after_b must both be provided or both be None"
         raise ValueError(message)
     return mesh_queries.diff_face_pairs(
-        intersecting_faces(before_a, before_b, touch=touch),
-        intersecting_faces(after_a, after_b, touch=touch),
+        _intersecting_faces(before_a, before_b, touch=touch),
+        _intersecting_faces(after_a, after_b, touch=touch),
         self_mode=before_b is None,
     )
 
@@ -671,8 +679,7 @@ def mirror(
 
 
 def _part_vertex_normals(geoms: Sequence[Geometry], index: int) -> NDArray[np.float32]:
-    geom = geoms[index]
-    return native.vertex_normals(geom.point["position"], packing.triangles(geom))
+    return _vertex_normals(geoms[index])
 
 
 def _eval_named_subd_boundary(
@@ -696,6 +703,8 @@ def combine(
     Preserves polygon sizes (quads stay quads), per-corner UVs and normals across welded seams, `point["rest"]`,
     `point["morph/*"]`, unified `whole["joints"]`/`skin_joint`/`skin_weight`, `face["region/*"]`, unified
     `whole["materials"]`/`face["material"]`, deduplicated `edge/*`, and remapped `whole["landmarks"]`.
+    Other metadata is kept when the parts that supply it agree. Every part must supply identical `soft` settings.
+    The report names conflicting or incomplete fields that were dropped.
     `report["seams"]` has one record per welded seam, with its normal angle and UV and skin gaps, and what looks wrong
     is in `report["warnings"]`; it is None when the seams were not checked (`validate_seams=False`, or no welding).
 
@@ -723,7 +732,7 @@ def combine(
         functools.partial(_part_vertex_normals, geoms),
     )
     subd_eval = functools.partial(_eval_named_subd_boundary, parts) if check_subd else None
-    options = mesh_assemble.AssembleOptions(tol, validate_seams, tag_parts, subd_eval)
+    options = mesh_assemble.AssembleOptions(tol, validate_seams, tag_parts, subd_eval, transfer.WHOLE_POLICIES)
     tables, report = mesh_assemble.assemble_combined(ctx, [_seam_mesh(g) for g in geoms], options)
     return Geometry(**tables), report
 

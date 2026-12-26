@@ -1,0 +1,17 @@
+[package]
+name = "kata-image"
+description = "Kata L0: image codecs and pixel filters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+image = { workspace = true, features = ["bmp", "tga"] }
+
+[lints]
+workspace = true

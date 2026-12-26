@@ -13,6 +13,7 @@ from kata.core.algorithm import query, register
 from kata.core.value import Geometry
 from kata.kernels import native
 from kata.kernels.mesh import patch_stitch as mesh_patch_stitch
+from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
 from kata.kernels.mesh.topology import MeshTables
 
 type Edge = tuple[int, int]
@@ -699,7 +700,7 @@ def patch_replace(  # noqa: PLR0913
         return result, report
 
     before = native.cage_topology(_arrays(cage))
-    options = mesh_patch_stitch.PatchStitchOptions(
+    options = PatchStitchOptions(
         boundary_pairs=None if boundary is None else _resolve_boundary_pairs(cage, patch, boundary),
         uv_mode=uv,
         point_id_start=point_id_start,

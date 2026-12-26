@@ -3,6 +3,8 @@
 import ast
 import importlib
 import re
+from functools import cache
+from graphlib import TopologicalSorter
 from importlib.util import resolve_name
 from pathlib import Path
 from typing import Any
@@ -81,24 +83,48 @@ def _files(component: str) -> list[Path]:
     return [single] if single.exists() else sorted(path.rglob("*.py"))
 
 
+def _module_name(path: Path) -> str:
+    return ".".join(path.relative_to(ROOT.parent).with_suffix("").parts).removesuffix(".__init__")
+
+
+MODULES = {_module_name(file): file for file in ROOT.rglob("*.py")}
+
+
+def _module_imports(tree: ast.Module, package: str) -> set[str]:
+    """Resolve explicit imports, including submodules imported from a package and type-only edges."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            for alias in node.names:
+                child = f"{module}.{alias.name}"
+                found.add(child if child in MODULES or child == "kata._kata" else module)
+    return found
+
+
+@cache
+def _file_imports(file: Path) -> set[str]:
+    package = ".".join(file.parent.relative_to(ROOT.parent).parts)
+    return _module_imports(ast.parse(file.read_text()), package)
+
+
 def _imports(file: Path) -> set[str]:
     """The kata components a file imports."""
-    package = ".".join(file.parent.relative_to(ROOT.parent).parts)
     found = set()
-    for node in ast.walk(ast.parse(file.read_text())):
-        names = []
-        if isinstance(node, ast.ImportFrom):
-            module = resolve_name("." * node.level + (node.module or ""), package)
-            names = [module]
-            if module in {"kata", "kata.core"}:
-                names = [f"{module}.{alias.name}" for alias in node.names]
-        elif isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        for name in names:
-            if name.startswith("kata."):
-                parts = name.split(".")
-                found.add(".".join(parts[1:3]) if parts[1] == "core" else parts[1])
+    for name in _file_imports(file):
+        if name == "kata":
+            found.add(name)
+        elif name.startswith("kata."):
+            parts = name.split(".")
+            found.add(".".join(parts[1:3]) if parts[1] == "core" else parts[1])
     return found
+
+
+def test_no_python_import_cycles() -> None:
+    graph = {name: (_file_imports(file) & MODULES.keys()) - {name} for name, file in MODULES.items()}
+    TopologicalSorter(graph).prepare()
 
 
 @pytest.mark.parametrize("component", ALLOWED)
@@ -300,10 +326,217 @@ def test_every_built_in_algorithm_module_is_imported() -> None:
     assert present == imported
 
 
+def _call_name(call: ast.Call) -> str | None:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    return call.func.attr if isinstance(call.func, ast.Attribute) else None
+
+
+def _algorithm_imports(tree: ast.Module) -> set[str]:
+    package = "kata.algorithms"
+    imports = _module_imports(tree, package)
+    loaders = {"__import__", "import_module"}
+    loaders.update(
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib"
+        for alias in node.names
+        if alias.name == "import_module" and alias.asname
+    )
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or _call_name(call) not in loaders:
+            continue
+        args = call.args or [kw.value for kw in call.keywords if kw.arg == "name"]
+        if args and isinstance(args[0], ast.Constant) and isinstance(args[0].value, str):
+            imports.add(resolve_name(args[0].value, package))
+    return {name for name in imports if name in {"kata", package} or name.startswith(f"{package}.")}
+
+
 def test_built_in_algorithm_files_do_not_import_each_other() -> None:
     for file in _files("algorithms"):
         if file.name != "__init__.py":
-            assert "algorithms" not in _imports(file), file.name
+            assert not _algorithm_imports(ast.parse(file.read_text())), file.name
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import kata as k",
+        "from kata import algorithms",
+        "from . import mesh",
+        'importlib.import_module("kata.algorithms.mesh")',
+        'from importlib import import_module as load\nload(".mesh", __package__)',
+        '__import__("kata.algorithms")',
+    ],
+)
+def test_algorithm_import_routes(source: str) -> None:
+    assert _algorithm_imports(ast.parse(source))
+
+
+class _SiblingCalls(ast.NodeVisitor):
+    def __init__(self, names: set[str]) -> None:
+        self.module_names = names
+        self.names = names
+        self.calls: list[tuple[int, str]] = []
+
+    def generic_visit(self, node: ast.AST) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and self.names is not self.module_names:
+            self.names.discard(node.name)
+        outer = self.names
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            self.names = outer.copy()
+            self._comprehension(node)
+        else:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+                self.names = outer.copy()
+            super().generic_visit(node)
+        self.names = outer
+
+    def _comprehension(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) -> None:
+        # AST field order puts the body first, but each iterable runs before its target is bound.
+        for generator in node.generators:
+            self.visit(generator.iter)
+            self.visit(generator.target)
+            for condition in generator.ifs:
+                self.visit(condition)
+        if isinstance(node, ast.DictComp):
+            self.visit(node.key)
+            self.visit(node.value)
+        else:
+            self.visit(node.elt)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if node.type:
+            self.visit(node.type)
+        outer = self.names
+        if node.name:
+            self.names = outer - {node.name}
+        for statement in node.body:
+            self.visit(statement)
+        self.names = outer
+
+    def visit_arg(self, node: ast.arg) -> None:
+        self.names.discard(node.arg)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, ast.Store):
+            self.names.discard(node.id)
+
+    def _sibling(self, expr: ast.expr) -> str | None:
+        if isinstance(expr, ast.Attribute) and expr.attr == "function":
+            expr = expr.value
+        return expr.id if isinstance(expr, ast.Name) and expr.id in self.names else None
+
+    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        if node.value is None:
+            return
+        self.visit(node.value)
+        alias = self._sibling(node.value)
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            self.visit(target)
+            if alias and isinstance(target, ast.Name):
+                self.names.add(target.id)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+        self.visit_Assign(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if name := self._sibling(node.func):
+            self.calls.append((node.lineno, name))
+        self.generic_visit(node)
+
+
+def _sibling_calls(tree: ast.Module) -> list[tuple[int, str]]:
+    decorators = {"register", "query"}
+    decorators.update(
+        alias.asname
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module == "kata.core.algorithm"
+        for alias in node.names
+        if alias.name in decorators and alias.asname
+    )
+    names = {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for dec in node.decorator_list
+        if isinstance(dec, ast.Call) and _call_name(dec) in decorators
+    }
+    visitor = _SiblingCalls(names)
+    # Functions see module aliases even when the assignment follows their definition.
+    for node in sorted(tree.body, key=lambda n: isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))):
+        visitor.visit(node)
+    return visitor.calls
+
+
+def test_built_in_algorithms_do_not_call_decorated_siblings() -> None:
+    for file in _files("algorithms"):
+        calls = _sibling_calls(ast.parse(file.read_text()))
+        assert not calls, (file.name, calls)
+
+
+def test_sibling_calls_resolve_aliases_and_shadowing() -> None:
+    tree = ast.parse(
+        """@register(id="offset")
+def offset(x): ...
+@query(id="other")
+def other(x):
+    return offset(x)
+def _helper():
+    local = alias
+    return local()
+def transform(offset):
+    return offset()
+def query_alias():
+    f = other
+    return f(1)
+def shadow():
+    offset = lambda: 0
+    return offset()
+alias = offset
+"""
+    )
+    assert _sibling_calls(tree) == [(5, "offset"), (8, "local"), (13, "f")]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "[offset for offset in xs]",
+        "{offset() for offset in xs}",
+        "{offset(): x for offset, x in xs}",
+        "(offset() for offset in xs)",
+    ],
+)
+def test_comprehension_targets_do_not_hide_sibling_calls(expression: str) -> None:
+    tree = ast.parse(
+        f"""@query(id="offset")
+def offset(): ...
+def helper(xs):
+    _ = {expression}
+    return offset()
+"""
+    )
+    assert _sibling_calls(tree) == [(5, "offset")]
+
+
+def test_nested_def_and_exception_target_shadow_siblings_locally() -> None:
+    tree = ast.parse(
+        """@register(id="offset")
+def offset(): ...
+def helper():
+    def offset(): ...
+    return offset()
+def handle():
+    try:
+        work()
+    except Exception as offset:
+        return offset()
+def other():
+    return offset()
+"""
+    )
+    assert _sibling_calls(tree) == [(12, "offset")]
 
 
 def test_built_in_algorithms_run_their_examples() -> None:
@@ -329,48 +562,14 @@ def test_python_bindings_do_not_depend_on_kata_ops() -> None:
         assert "kata_ops" not in file.read_text(), file.name
 
 
-def test_only_materialx_kernel_imports_materialx() -> None:
-    adapter = ROOT / "kernels" / "materialx"
-    assert adapter.is_dir()
-    for file in sorted(ROOT.rglob("*.py")):
-        modules: set[str] = set()
-        for node in ast.walk(ast.parse(file.read_text())):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                modules.add(node.module.split(".")[0])
-            elif isinstance(node, ast.Import):
-                modules |= {alias.name.split(".")[0] for alias in node.names}
-        assert "materialxgltf" not in modules, file
-        if adapter not in file.parents:
-            assert "MaterialX" not in modules, file
-
-
-def test_only_usd_kernel_imports_pxr() -> None:
-    adapter = ROOT / "kernels" / "usd"
-    assert adapter.is_dir()
-    for file in sorted(ROOT.rglob("*.py")):
-        modules: set[str] = set()
-        for node in ast.walk(ast.parse(file.read_text())):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                modules.add(node.module.split(".")[0])
-            elif isinstance(node, ast.Import):
-                modules |= {alias.name.split(".")[0] for alias in node.names}
-        if adapter not in file.parents:
-            assert "pxr" not in modules, file
-
-
-def test_only_tet_kernel_imports_gmsh() -> None:
-    adapter = ROOT / "kernels" / "tet"
-    assert adapter.is_dir()
-    for file in sorted(ROOT.rglob("*.py")):
-        modules: set[str] = set()
-        for node in ast.walk(ast.parse(file.read_text())):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                modules.add(node.module.split(".")[0])
-            elif isinstance(node, ast.Import):
-                modules |= {alias.name.split(".")[0] for alias in node.names}
-        assert "tetgen" not in modules, file
-        if adapter not in file.parents:
-            assert "gmsh" not in modules, file
+def test_kernel_import_owners() -> None:
+    owners = {"MaterialX": "materialx", "pxr": "usd", "gmsh": "tet"}
+    assert all((ROOT / "kernels" / owner).is_dir() for owner in owners.values())
+    for file in MODULES.values():
+        modules = {name.split(".")[0] for name in _file_imports(file)}
+        assert not modules.intersection({"materialxgltf", "tetgen"}), file
+        for library in modules & owners.keys():
+            assert ROOT / "kernels" / owners[library] in file.parents, (library, file)
 
 
 def test_kata_py_exposure_hygiene() -> None:
@@ -379,11 +578,31 @@ def test_kata_py_exposure_hygiene() -> None:
     allowed_classes = {"Part", "Morph", "Skeleton"}
     unexpected = [name for name in public if name not in allowed_classes and not name.startswith("kernel_")]
     assert not unexpected, unexpected
-    native_sources = "\n".join(
-        file.read_text(encoding="utf-8") for file in sorted((ROOT / "kernels" / "native").glob("*.py"))
-    )
-    unreferenced = [name for name in public if name.startswith("kernel_") and name not in native_sources]
-    assert not unreferenced, unreferenced
+
+
+def test_kata_py_four_way_name_parity() -> None:
+    registry = ROOT.parents[1] / "crates" / "kata-py" / "src" / "kernel" / "mod.rs"
+    registrations = re.findall(r"attach!\s*\((.*?)\)", _strip_rust_comments(registry.read_text()), re.DOTALL)
+    rust = set(re.findall(r"::\s*(kernel_\w+)\b", " ".join(registrations)))
+    stubs = {
+        node.name
+        for node in ast.parse((ROOT / "_kata.pyi").read_text()).body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("kernel_")
+    }
+    wrappers = {
+        node.attr
+        for file in _files("kernels.native")
+        for node in ast.walk(ast.parse(file.read_text()))
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id in {"native", "_kata"}
+        and node.attr.startswith("kernel_")
+    }
+    runtime = {name for name in dir(importlib.import_module("kata._kata")) if name.startswith("kernel_")}
+    assert rust
+    assert stubs == rust
+    assert wrappers == rust
+    assert runtime == rust
 
 
 def test_board_does_not_import_kata() -> None:

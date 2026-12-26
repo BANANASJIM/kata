@@ -53,6 +53,10 @@ def world_matrices(skeleton: Skeleton) -> NDArray[np.float32]:
     >>> world_matrices(append_chains(chains=[[("a", [0, 0, 0])]])).shape
     (1, 4, 4)
     """
+    return _world_matrices(skeleton)
+
+
+def _world_matrices(skeleton: Skeleton) -> NDArray[np.float32]:
     return native.world_matrices(_columns(skeleton))
 
 
@@ -117,6 +121,12 @@ def append_chains(
     >>> append_chains(chains=[[("root", [0, 0, 0])]]).names
     ('root',)
     """
+    return _append_chains(skeleton, parent=parent, chains=chains)
+
+
+def _append_chains(
+    skeleton: Skeleton | None, *, parent: str | None, chains: Sequence[Sequence[tuple[str, Sequence[float]]]]
+) -> Skeleton:
     names = () if skeleton is None else skeleton.names
     index = None if parent is None else skin_kernel.joint_index(names, parent)
     return packing.appended_skeleton(
@@ -150,7 +160,7 @@ def attach_joints(skeleton: Skeleton, branch: Skeleton, *, joint: str) -> tuple[
         raise ValueError(message)
     placed = {there: here} | {row: len(skeleton.names) + k for k, row in enumerate(added)}
     ours, theirs = (packing.to_skeleton(_columns(item)).joint for item in (skeleton, branch))
-    move = world_matrices(branch)[there] @ np.linalg.inv(world_matrices(skeleton)[here])
+    move = _world_matrices(branch)[there] @ np.linalg.inv(_world_matrices(skeleton)[here])
     columns = {name: column[added] for name, column in theirs.items()}
     columns["parent"] = np.array([placed[row] for row in theirs["parent"][added]])
     columns["follow"] = np.array([placed.get(row, -1) for row in theirs["follow"][added]])
@@ -404,7 +414,7 @@ def _subsets_from_voronoi(
 ) -> dict[str, list[int]]:
     if not target_names or not skeleton.names:
         return {}
-    all_pivots = world_matrices(skeleton)[:, :3, 3].astype(np.float64)
+    all_pivots = _world_matrices(skeleton)[:, :3, 3].astype(np.float64)
     pts = np.asarray(geometry.point["position"], dtype=np.float64)
     dists = np.linalg.norm(pts[:, None, :] - all_pivots[None, :, :], axis=2)
     nearest = np.argmin(dists, axis=1)
@@ -519,9 +529,9 @@ def twist_chain(  # noqa: PLR0913
     arc = np.append(np.cross(near, line), 1.0 + near @ line)
 
     names = [f"{prefix or f'twist.{parent}'}.{i:02d}" for i in range(1, count + 1)]
-    start, end = world_matrices(skeleton)[[above, below], :3, 3]
+    start, end = _world_matrices(skeleton)[[above, below], :3, 3]
     steps = np.arange(1, count + 1)[:, None] / (count + 1)
-    grown = append_chains(
+    grown = _append_chains(
         skeleton,
         parent=parent,
         chains=[[(name, at)] for name, at in zip(names, (start + steps * (end - start)).tolist(), strict=True)],
@@ -529,7 +539,7 @@ def twist_chain(  # noqa: PLR0913
     rotation, bind = grown.joint["rotation"].copy(), grown.joint["inverse_bind"].copy()
     rotation[-count:] = arc / np.linalg.norm(arc)
     turned = Skeleton(grown.names, dict(grown.joint) | {"rotation": rotation})
-    bind[-count:] = np.linalg.inv(world_matrices(turned)[-count:])
+    bind[-count:] = np.linalg.inv(_world_matrices(turned)[-count:])
     drivers = {} if base is None else _unwrap_plain_mapping(base, "base")
     drivers |= {
         name: {"source": child, "weight": float(share), "roll": _ROLL_AXES[along]}
@@ -650,7 +660,7 @@ def _joints_in_reach(
     geometry: Geometry, skeleton: Skeleton, subsets: Mapping[str, list[int]], table: Mapping[str, Mapping[str, Any]]
 ) -> dict[str, list[int]]:
     """The joints whose skin the chains can get to, their own left out."""
-    at = dict(zip(skeleton.names, world_matrices(skeleton)[:, :3, 3].astype(np.float64), strict=True))
+    at = dict(zip(skeleton.names, _world_matrices(skeleton)[:, :3, 3].astype(np.float64), strict=True))
     own = {joint for row in table.values() for joint in row["joints"]}
     near = np.zeros(len(geometry.point["position"]), dtype=bool)
     for row in table.values():
@@ -676,7 +686,7 @@ def _clear_chains(
     margin_m: float,
 ) -> None:
     """Make the colliders of `sb` smaller until the chains hang free of them."""
-    worlds = dict(zip(skeleton.names, world_matrices(skeleton), strict=True))
+    worlds = dict(zip(skeleton.names, _world_matrices(skeleton), strict=True))
     near: dict[str, tuple[float, str]] = {}
     for joint in (joint for row in table.values() for joint in row["joints"][1:]):
         skin_kernel.joint_index(skeleton.names, joint)
@@ -800,7 +810,7 @@ def spring_bones(  # noqa: PLR0913
     if chains is None and center is not None:
         message = "center can only be set when building springs from chains"
         raise ValueError(message)
-    worlds = None if skeleton is None else dict(zip(skeleton.names, world_matrices(skeleton), strict=True))
+    worlds = None if skeleton is None else dict(zip(skeleton.names, _world_matrices(skeleton), strict=True))
     around = None if strands is None else _points_of_joints(strands)
     sb = spring_kernel.merge_spring_bones(
         chains=chains.value if isinstance(chains, Data) else chains,
@@ -869,7 +879,7 @@ def rig_refit(skeleton: Skeleton, *, anchors: Settings, **refs: Geometry) -> Ske
     >>> rig_refit(s, anchors={"a": {"point": [1, 0, 0]}}).joint["translation"].tolist()
     [[1.0, 0.0, 0.0]]
     """
-    rest = world_matrices(skeleton)[:, :3, 3]
+    rest = _world_matrices(skeleton)[:, :3, 3]
     pivots = dict(zip(skeleton.names, rest, strict=True))
     shifts = np.zeros_like(rest)
     for name, spec in anchors.items():
@@ -1153,9 +1163,9 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
     inverse = (
         skeleton.joint["inverse_bind"][i]
         if rest is None
-        else np.linalg.inv(world_matrices(rest)[skin_kernel.joint_index(rest.names, joint, label="rest skeleton")])
+        else np.linalg.inv(_world_matrices(rest)[skin_kernel.joint_index(rest.names, joint, label="rest skeleton")])
     )
-    m = world_matrices(skeleton)[i] @ inverse
+    m = _world_matrices(skeleton)[i] @ inverse
     linear = m[:3, :3]
     point = {key: offset @ linear.T for key, offset in geometry.point.items() if packing.is_step(key)}
     point["position"] = geometry.point["position"] @ linear.T + m[:3, 3]

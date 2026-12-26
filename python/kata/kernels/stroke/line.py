@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
@@ -115,6 +115,7 @@ class Surface:
     states: Mapping[str, Array]
     # From a point to the centre its skin turns about. Zero for skin that only shifts.
     hinge: Array
+    co_active: tuple[tuple[str, str], ...] = ()
     # Shapes it is drawn on that are no states of what is drawn.
     poses: dict[str, Array] = field(default_factory=dict)
     _points: dict[str, Array] = field(default_factory=dict)
@@ -157,7 +158,7 @@ class Surface:
     def seen(self, xy: Array, state: str = REST) -> tuple[Anchors, NDArray[np.bool_]]:
         """The frontmost places at some x and y, and which of them have none, so that their places mean nothing.
 
-        Only skin that faces the front counts. Through an open eye or mouth the back of the head shows its inside.
+        Only skin that faces the front counts. Back faces may be visible through openings.
         """
         points = self.at(state)
         corners = points[self.triangles][..., :XY]
@@ -248,3 +249,40 @@ class Curve:
     def heading(self, t: Array) -> Array:
         """Which way the line runs."""
         return unit(read_at(np.gradient(self.points(REST), self.at, axis=0), self.at, t))
+
+
+class StrokeSpec(Protocol):
+    """Inputs for placing a band on a surface."""
+
+    @property
+    def surface(self) -> Surface: ...
+
+    @property
+    def places(self) -> Array: ...
+
+    @property
+    def states(self) -> Mapping[str, Array]: ...
+
+    @property
+    def width(self) -> Array | None: ...
+
+    @property
+    def depth(self) -> Array | None: ...
+
+    @property
+    def on(self) -> Curve | StrokeSpec | None: ...
+
+    @property
+    def sign(self) -> float: ...
+
+    @property
+    def lift(self) -> float: ...
+
+    @property
+    def spacing(self) -> float: ...
+
+    @property
+    def base(self) -> str: ...
+
+    def place(self, rows: Array) -> Array: ...
+    def rows(self, points: Array) -> Array: ...
