@@ -149,8 +149,38 @@ fn json(ty: ChannelType) -> Value {
     serde_json::to_value(ty).expect("a type serializes")
 }
 
-pub(super) fn inspect_shader(manifest: &Manifest, source: &str) -> Result<Reads, Error> {
-    let prefix = prelude(manifest, None);
+pub(super) fn inspect_shader(manifest: &Manifest, source: &str) -> Result<(Reads, BTreeSet<String>), Error> {
+    let has_extrude = manifest.passes.iter().any(|pass| pass.vertex == VertexMode::Extrude);
+    let vertex_inputs = if has_extrude {
+        let all_inputs: BTreeSet<String> = manifest.inputs.keys().cloned().collect();
+        let probe_prefix = prelude(manifest, None, &all_inputs);
+        let probe_program = format!("{probe_prefix}{source}\n");
+        let probe_at = Located {
+            file: &manifest.source,
+            source,
+            start: probe_prefix.len(),
+        };
+        let probe_module = format!("{probe_program}{}", fragments(manifest));
+        let parsed = Module::parse(&probe_module)
+            .map_err(|error| probe_at.error(&probe_module, error.offset, &error.message))?;
+        let validated = parsed
+            .validate_render()
+            .map_err(|error| probe_at.error(&probe_module, error.offset, &error.message))?;
+        validated
+            .reachable(&["extrude"], "Surface")
+            .functions
+            .into_iter()
+            .filter_map(|name| {
+                name.strip_prefix("read_")
+                    .filter(|input| manifest.inputs.contains_key(*input))
+                    .map(str::to_owned)
+            })
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+
+    let prefix = prelude(manifest, None, &vertex_inputs);
     let program = format!("{prefix}{source}\n");
     let at = Located {
         file: &manifest.source,
@@ -181,7 +211,7 @@ pub(super) fn inspect_shader(manifest: &Manifest, source: &str) -> Result<Reads,
         .map_err(|error| at.error(&module, error.offset, &error.message))?;
 
     let mut entries: Vec<&str> = manifest.passes.iter().map(|pass| pass.entry.as_str()).collect();
-    if manifest.passes.iter().any(|pass| pass.vertex == VertexMode::Extrude) {
+    if has_extrude {
         entries.push("extrude");
     }
     let reached = validated.reachable(&entries, "Surface");
@@ -207,5 +237,5 @@ pub(super) fn inspect_shader(manifest: &Manifest, source: &str) -> Result<Reads,
     if reads.material.contains("regional_ramp") {
         reads.material.insert("ramp".into());
     }
-    Ok(reads)
+    Ok((reads, vertex_inputs))
 }

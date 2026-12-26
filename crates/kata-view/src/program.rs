@@ -252,6 +252,8 @@ pub struct Program {
     pub manifest: Manifest,
     pub source: String,
     pub reads: Reads,
+    #[serde(skip)]
+    vertex_inputs: BTreeSet<String>,
 }
 
 /// A program as a value: the manifest and the WGSL; `reads` is worked out again and may be left out.
@@ -299,19 +301,20 @@ impl Program {
         })?;
         check(&manifest).map_err(|(pointer, message)| Error::Manifest(format!("{pointer}: {message}")))?;
 
-        let reads = validation::inspect_shader(&manifest, source)?;
+        let (reads, vertex_inputs) = validation::inspect_shader(&manifest, source)?;
 
         Ok(Self {
             manifest,
             source: source.to_owned(),
             reads,
+            vertex_inputs,
         })
     }
 
     pub(crate) fn module(&self, active: &BTreeSet<String>) -> String {
         format!(
             "{}{}\n{}",
-            prelude(&self.manifest, Some(active)),
+            prelude(&self.manifest, Some(active), &self.vertex_inputs),
             self.source,
             fragments(&self.manifest)
         )

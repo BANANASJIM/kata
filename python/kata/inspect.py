@@ -10,7 +10,15 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 import numpy as np
 
 from kata.core.value import Data, Geometry, Image
-from kata.view import Picture, render, visible_geometry
+from kata.view import (
+    Picture,
+    camera_plane,
+    focus_points,
+    render,
+    render_text_banner,
+    solve_perspective_camera,
+    visible_geometry,
+)
 from kata.view import overlay as view_overlay
 from kata.view.colorize import is_faceless_curves
 
@@ -26,17 +34,21 @@ if TYPE_CHECKING:
 
 type OverlayMode = Literal["red_cyan", "diff", "contour", "blend", "silhouette", "normal"]
 type CompareMode = Literal["triptych", "side_by_side"] | OverlayMode
+type ImageCameraMode = Literal["orthographic", "perspective"]
 
 _DEFAULT_DISTANCE_M = 2.5
 _FULL_FRAME_HEIGHT_MM = 24.0
 _FRAME_MARGIN = 0.05
+_DEFAULT_FRAME_FILL = 0.88
 _MIN_FALLBACK_RADIUS = 1e-3
 _DIFF_GAIN = 4.0
 _LUMA_WEIGHTS = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 _OVERLAY_MODES = frozenset(get_args(OverlayMode.__value__))
 _COMPARE_MODES = _OVERLAY_MODES | {"triptych", "side_by_side"}
+_IMAGE_CAMERA_MODES = frozenset(get_args(ImageCameraMode.__value__))
 _CHANNEL_MODES = {"silhouette", "normal"}
 _MAX_U8 = 255
+_MAX_U8_F = 255.0
 _MAX_FOV_DEG = 180.0
 _HALF_TURN_DEG = 180.0
 _FULL_TURN_DEG = 360.0
@@ -50,6 +62,11 @@ _MIN_ALIGN_COS = 0.5
 _FLIP_SSE_RATIO = 0.5
 _NDIM_2D = 2
 _NDIM_3D = 3
+_DEFAULT_CONTACT_COLS = 4
+_LABEL_BAR_PX = 20
+_TITLE_BAR_PX = 26
+_CONTOUR_CHUNK = 512
+_ORTHO_SCALE_REL_TOL = 1e-4
 
 
 def _plain(value: float) -> float:
@@ -57,7 +74,7 @@ def _plain(value: float) -> float:
 
 
 def _finite_float(name: str, value: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+    if isinstance(value, bool | np.bool_) or not isinstance(value, (int, float, np.integer, np.floating)):
         message = f"{name} must be a finite number, got {type(value).__name__}"
         raise TypeError(message)
     out = float(value)
@@ -76,7 +93,7 @@ def _positive_float(name: str, value: float) -> float:
 
 
 def _int_at_least(name: str, value: int, *, minimum: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+    if isinstance(value, bool | np.bool_) or not isinstance(value, (int, np.integer)):
         message = f"{name} must be an integer, got {type(value).__name__}"
         raise TypeError(message)
     out = int(value)
@@ -86,26 +103,40 @@ def _int_at_least(name: str, value: int, *, minimum: int) -> int:
     return out
 
 
+def _vec(name: str, value: Sequence[float] | NDArray[Any], length: int) -> tuple[float, ...]:
+    if isinstance(value, np.ndarray):
+        if value.shape != (length,):
+            message = f"{name} must be a {length}-element vector, got shape {value.shape}"
+            raise ValueError(message)
+        if value.dtype == np.bool_:
+            message = f"{name} must contain finite numbers, got bool"
+            raise TypeError(message)
+        if value.dtype == object:
+            return tuple(_plain(_finite_float(f"{name}[{idx}]", item)) for idx, item in enumerate(value.tolist()))
+        arr = np.asarray(value, dtype=np.float64)
+        if not bool(np.isfinite(arr).all()):
+            message = f"{name} must contain only finite coordinates"
+            raise ValueError(message)
+        return tuple(_plain(float(v)) for v in arr)
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
+        message = f"{name} must be a {length}-element vector, got {type(value).__name__}"
+        raise TypeError(message)
+    if len(value) != length or any(
+        isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes) for item in value
+    ):
+        message = f"{name} must be a {length}-element vector, got shape {np.asarray(value, dtype=object).shape}"
+        raise ValueError(message)
+    return tuple(_plain(_finite_float(f"{name}[{idx}]", item)) for idx, item in enumerate(value))
+
+
 def _vec3(name: str, value: Sequence[float] | NDArray[Any]) -> tuple[float, float, float]:
-    arr = np.asarray(value, dtype=np.float64)
-    if arr.shape != (_VEC3_LEN,):
-        message = f"{name} must be a 3-element vector, got shape {arr.shape}"
-        raise ValueError(message)
-    if not bool(np.isfinite(arr).all()):
-        message = f"{name} must contain only finite coordinates"
-        raise ValueError(message)
-    return (_plain(float(arr[0])), _plain(float(arr[1])), _plain(float(arr[2])))
+    x, y, z = _vec(name, value, _VEC3_LEN)
+    return (x, y, z)
 
 
 def _vec2(name: str, value: Sequence[float] | NDArray[Any]) -> tuple[float, float]:
-    arr = np.asarray(value, dtype=np.float64)
-    if arr.shape != (_VEC2_LEN,):
-        message = f"{name} must be a 2-element vector, got shape {arr.shape}"
-        raise ValueError(message)
-    if not bool(np.isfinite(arr).all()):
-        message = f"{name} must contain only finite coordinates"
-        raise ValueError(message)
-    return (_plain(float(arr[0])), _plain(float(arr[1])))
+    x, y = _vec(name, value, _VEC2_LEN)
+    return (x, y)
 
 
 def _unit_float(name: str, value: float) -> float:
@@ -131,12 +162,14 @@ def _image_dimensions(image: Image | tuple[int, int]) -> tuple[int, int]:
 
 def _parse_anchors(
     anchors: Sequence[tuple[Sequence[float], Sequence[float]]],
+    *,
+    minimum: int = _MIN_ANCHORS,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     if isinstance(anchors, str | bytes) or not isinstance(anchors, Sequence):
         message = "anchors must be a sequence of (pixel_xy, world_xyz) pairs"
         raise TypeError(message)
-    if len(anchors) < _MIN_ANCHORS:
-        message = f"image_camera requires at least {_MIN_ANCHORS} (pixel_xy, world_xyz) anchors, got {len(anchors)}"
+    if len(anchors) < minimum:
+        message = f"image_camera requires at least {minimum} (pixel_xy, world_xyz) anchors, got {len(anchors)}"
         raise ValueError(message)
     px_rows: list[tuple[float, float]] = []
     world_rows: list[tuple[float, float, float]] = []
@@ -308,21 +341,74 @@ def _fit_isotropic_scale(
     return scale
 
 
-def image_camera(
+def image_camera(  # noqa: PLR0913
     image: Image | tuple[int, int],
     *,
     azimuth_deg: float = 0.0,
     elevation_deg: float = 0.0,
     roll_deg: float = 0.0,
     anchors: Sequence[tuple[Sequence[float], Sequence[float]]],
+    mode: ImageCameraMode = "orthographic",
+    fov_deg: float | None = None,
+    lens_mm: float | None = None,
+    principal_point: Sequence[float] | None = None,
 ) -> dict[str, Any]:
-    """Fit an orthographic `orbit_camera` to a 2D reference image from `>= 2` `(pixel_xy, world_xyz)` anchors.
+    """Fit an orthographic or perspective camera to a 2D reference image from `(pixel_xy, world_xyz)` anchors.
 
-    Solves a strict isotropic similarity (uniform positive scale and 2D translation) for the fixed view orientation
-    `(azimuth_deg, elevation_deg, roll_deg)`. Refuses degenerate, flipped, or poorly aligned anchors with a flip
-    suggestion, and warns when anchor isotropic residual exceeds 2 px.
+    In `"orthographic"` mode (default, `>= 2` anchors), solves a strict isotropic similarity (uniform positive scale
+    and 2D translation) for the fixed view orientation `(azimuth_deg, elevation_deg, roll_deg)`. Refuses degenerate,
+    flipped, or poorly aligned anchors with a flip suggestion, and warns when residual exceeds 2 px.
+
+    In `"perspective"` mode, solves rigid 6-DOF pose via DLT/homography initialization and Levenberg-Marquardt
+    reprojection refinement (`>= 4` anchors with `fov_deg` or `lens_mm`, or `>= 6` non-coplanar anchors to jointly
+    estimate vertical FOV). Optional `principal_point=(cx, cy)` shifts the optical center via `camera["offset"]`.
     """
+    if mode not in _IMAGE_CAMERA_MODES:
+        message = f"unknown image_camera mode {mode!r}; expected 'orthographic' or 'perspective'"
+        raise ValueError(message)
     width, height = _image_dimensions(image)
+    if mode == "perspective":
+        az = _finite_float("azimuth_deg", azimuth_deg)
+        el = _finite_float("elevation_deg", elevation_deg)
+        roll = _finite_float("roll_deg", roll_deg)
+        if az != 0.0 or el != 0.0 or roll != 0.0:
+            message = (
+                "azimuth_deg, elevation_deg, and roll_deg are only supported when mode='orthographic'; "
+                "mode='perspective' solves orientation directly from anchors"
+            )
+            raise ValueError(message)
+        resolved_fov = (
+            None
+            if (fov_deg is None and lens_mm is None)
+            else _resolve_fov(35.0 if fov_deg is None else fov_deg, lens_mm)
+        )
+        pp = None if principal_point is None else _vec2("principal_point", principal_point)
+        min_anchors = 6 if resolved_fov is None else 4
+        px_pts, world_pts = _parse_anchors(anchors, minimum=min_anchors)
+        eye, look_at, up, solved_fov, offset, residuals = solve_perspective_camera(
+            px_pts, world_pts, (width, height), fov_deg=resolved_fov, principal_point=pp
+        )
+        max_err = float(residuals.max())
+        if max_err > _MAX_ANCHOR_RESIDUAL_PX:
+            worst = int(np.argmax(residuals))
+            warnings.warn(
+                f"image_camera perspective fit has max residual {max_err:.2f} px at anchor {worst} "
+                f"(threshold {_MAX_ANCHOR_RESIDUAL_PX:g} px); check anchor placement or focal length",
+                stacklevel=2,
+            )
+        camera: dict[str, Any] = {
+            "position": [_plain(float(eye[0])), _plain(float(eye[1])), _plain(float(eye[2]))],
+            "look_at": [_plain(float(look_at[0])), _plain(float(look_at[1])), _plain(float(look_at[2]))],
+            "up": [_plain(float(up[0])), _plain(float(up[1])), _plain(float(up[2]))],
+            "fov": _plain(solved_fov),
+        }
+        if offset is not None:
+            camera["offset"] = [_plain(offset[0]), _plain(offset[1])]
+        return camera
+
+    if fov_deg is not None or lens_mm is not None or principal_point is not None:
+        message = "fov_deg, lens_mm, and principal_point are only supported when mode='perspective'"
+        raise ValueError(message)
     az = _finite_float("azimuth_deg", azimuth_deg)
     el = _finite_float("elevation_deg", elevation_deg)
     roll = _finite_float("roll_deg", roll_deg)
@@ -529,13 +615,262 @@ def compare_images(  # noqa: PLR0913
     return Image(panel, "srgb")
 
 
+def _validate_background(background: Sequence[int]) -> tuple[int, int, int]:
+    if isinstance(background, str | bytes) or not isinstance(background, Sequence) or len(background) != _VEC3_LEN:
+        message = f"background must be a 3-element RGB tuple of ints in [0, 255], got {background!r}"
+        raise ValueError(message)
+    out = []
+    for idx, ch in enumerate(background):
+        val = _int_at_least(f"background[{idx}]", ch, minimum=0)
+        if val > _MAX_U8:
+            message = f"background[{idx}] must be in [0, 255], got {val}"
+            raise ValueError(message)
+        out.append(val)
+    return (out[0], out[1], out[2])
+
+
+def contact_sheet(  # noqa: PLR0913
+    items: Iterable[Image | Picture],
+    *,
+    cols: int | None = None,
+    labels: Sequence[str] | None = None,
+    title: str | None = None,
+    pad_px: int = 4,
+    background: tuple[int, int, int] = (24, 24, 28),
+) -> Image:
+    """Compose a labeled multi-angle or comparison grid of `Image` / `Picture` tiles into a single sRGB `Image`.
+
+    When `cols` is omitted, uses `min(4, len(items))` columns. Smaller tiles are centered inside uniform grid cells,
+    and optional `labels` (one per item) and `title` are rasterized in dedicated header/footer strips so no pixels
+    of the rendered subject are obscured.
+    """
+    tiles = [_to_rgb_u8(item, f"items[{idx}]") for idx, item in enumerate(items)]
+    if not tiles:
+        message = "contact_sheet requires at least one Image or Picture"
+        raise ValueError(message)
+    resolved_cols = (
+        min(_DEFAULT_CONTACT_COLS, len(tiles))
+        if cols is None
+        else min(_int_at_least("cols", cols, minimum=1), len(tiles))
+    )
+    gutter = _int_at_least("pad_px", pad_px, minimum=0)
+    bg = _validate_background(background)
+
+    label_list: list[str] | None = None
+    if labels is not None:
+        if isinstance(labels, str | bytes) or not isinstance(labels, Sequence):
+            message = f"labels must be a sequence of str, got {type(labels).__name__}"
+            raise TypeError(message)
+        if len(labels) != len(tiles):
+            message = f"labels length ({len(labels)}) must match items length ({len(tiles)})"
+            raise ValueError(message)
+        if not all(isinstance(text, str) for text in labels):
+            message = "all labels must be str"
+            raise TypeError(message)
+        label_list = list(labels)
+
+    if title is not None and not isinstance(title, str):
+        message = f"title must be a str or None, got {type(title).__name__}"
+        raise TypeError(message)
+
+    rows = math.ceil(len(tiles) / resolved_cols)
+    img_h = max(tile.shape[0] for tile in tiles)
+    img_w = max(tile.shape[1] for tile in tiles)
+    label_h = _LABEL_BAR_PX if label_list is not None else 0
+    cell_h = img_h + label_h
+    title_h = _TITLE_BAR_PX if title else 0
+
+    out_w = resolved_cols * img_w + (resolved_cols + 1) * gutter
+    out_h = title_h + rows * cell_h + (rows + 1) * gutter
+    canvas = np.empty((out_h, out_w, _VEC3_LEN), dtype=np.uint8)
+    canvas[:, :] = bg
+
+    if title:
+        banner = render_text_banner((out_w, title_h), title, background=bg, font_px=14)
+        canvas[:title_h, :] = banner
+
+    for idx, tile in enumerate(tiles):
+        row, col = divmod(idx, resolved_cols)
+        cell_y = title_h + gutter + row * (cell_h + gutter)
+        cell_x = gutter + col * (img_w + gutter)
+        y0 = cell_y + (img_h - tile.shape[0]) // 2
+        x0 = cell_x + (img_w - tile.shape[1]) // 2
+        canvas[y0 : y0 + tile.shape[0], x0 : x0 + tile.shape[1]] = tile
+        if label_list is not None:
+            strip = render_text_banner((img_w, label_h), label_list[idx], background=bg, font_px=12)
+            canvas[cell_y + img_h : cell_y + cell_h, cell_x : cell_x + img_w] = strip
+
+    return Image(canvas, "srgb")
+
+
+def _silhouette_contour_coords(mask: NDArray[np.bool_]) -> NDArray[np.float64]:
+    if not mask.any():
+        return np.empty((0, 2), dtype=np.float64)
+    padded = np.pad(mask, 1, mode="constant", constant_values=False)
+    interior = padded[:-2, 1:-1] & padded[2:, 1:-1] & padded[1:-1, :-2] & padded[1:-1, 2:]
+    rows, cols = np.nonzero(mask & ~interior)
+    return np.column_stack((cols.astype(np.float64), rows.astype(np.float64)))
+
+
+def _directed_chamfer(src: NDArray[np.float64], dst: NDArray[np.float64]) -> NDArray[np.float64]:
+    out = np.empty(len(src), dtype=np.float64)
+    dst_norm2 = np.sum(dst * dst, axis=1)
+    for start in range(0, len(src), _CONTOUR_CHUNK):
+        block = src[start : start + _CONTOUR_CHUNK]
+        block_norm2 = np.sum(block * block, axis=1, keepdims=True)
+        d2 = np.maximum(block_norm2 + dst_norm2[None, :] - 2.0 * (block @ dst.T), 0.0)
+        out[start : start + _CONTOUR_CHUNK] = np.sqrt(d2.min(axis=1))
+    return out
+
+
+def _shared_ortho_pixel_mm(a: Picture, b: Picture, size: tuple[int, int]) -> float | None:
+    try:
+        plane_a = camera_plane(a.camera.value, size)
+        plane_b = camera_plane(b.camera.value, size)
+    except (TypeError, ValueError, KeyError):
+        return None
+    if not (plane_a.parallel and plane_b.parallel):
+        return None
+    if not math.isclose(plane_a.pixel_mm, plane_b.pixel_mm, rel_tol=_ORTHO_SCALE_REL_TOL):
+        return None
+    return float(plane_a.pixel_mm)
+
+
+def _contour_metrics(
+    a: Picture, b: Picture, fg_a: NDArray[np.bool_], fg_b: NDArray[np.bool_], size: tuple[int, int]
+) -> dict[str, Any]:
+    pts_a = _silhouette_contour_coords(fg_a)
+    pts_b = _silhouette_contour_coords(fg_b)
+    if len(pts_a) == 0 or len(pts_b) == 0:
+        return {}
+    d_a_to_b = _directed_chamfer(pts_a, pts_b)
+    d_b_to_a = _directed_chamfer(pts_b, pts_a)
+    mean_px = 0.5 * (float(d_a_to_b.mean()) + float(d_b_to_a.mean()))
+    p95_px = float(np.percentile(np.concatenate((d_a_to_b, d_b_to_a)), 95.0))
+    hausdorff_px = float(max(d_a_to_b.max(), d_b_to_a.max()))
+    out: dict[str, Any] = {
+        "contour_chamfer_mean_px": mean_px,
+        "contour_chamfer_p95_px": p95_px,
+        "contour_hausdorff_px": hausdorff_px,
+    }
+    pixel_mm = _shared_ortho_pixel_mm(a, b, size)
+    if pixel_mm is not None:
+        out["contour_chamfer_mean_mm"] = mean_px * pixel_mm
+        out["contour_chamfer_p95_mm"] = p95_px * pixel_mm
+    return out
+
+
+def _normal_metrics(a: Picture, b: Picture, overlap: NDArray[np.bool_]) -> dict[str, Any]:
+    if "normal" not in a.images or "normal" not in b.images or not overlap.any():
+        return {}
+    norm_a = _normals(a, "a", overlap.shape)
+    norm_b = _normals(b, "b", overlap.shape)
+    rows, cols = np.nonzero(overlap)
+    first = norm_a[rows, cols].astype(np.float64)
+    second = norm_b[rows, cols].astype(np.float64)
+    sq_a = np.vecdot(first, first)
+    sq_b = np.vecdot(second, second)
+    valid = np.isfinite(sq_a) & np.isfinite(sq_b) & (sq_a > 0.0) & (sq_b > 0.0)
+    if not valid.any():
+        return {}
+    dot = np.vecdot(first[valid], second[valid]) / np.sqrt(sq_a[valid] * sq_b[valid])
+    angles = np.degrees(np.arccos(np.clip(dot, -1.0, 1.0)))
+    return {
+        "normal_mean_deg": float(angles.mean()),
+        "normal_rmse_deg": float(np.sqrt(np.mean(angles * angles))),
+        "normal_p95_deg": float(np.percentile(angles, 95.0)),
+        "normal_max_deg": float(angles.max()),
+        "normal_valid_px": int(angles.size),
+    }
+
+
+def compare_metrics(a: Image | Picture, b: Image | Picture) -> dict[str, Any]:
+    """Return quantitative comparison metrics between two `Image` or `Picture` values (pure measurements only).
+
+    Computes full-frame `rgb_l1` and `rgb_rmse` (on `[0, 1]` sRGB channels). When foreground masks are available
+    from `Picture` inputs (`id` or `depth`), also computes foreground-union `masked_rgb_l1` and `masked_rgb_rmse`,
+    `silhouette_iou`, `a_only_ratio`, `b_only_ratio`, symmetric bidirectional contour Chamfer mean/p95 and Hausdorff
+    distances in pixels (plus millimetres when both cameras are matching orthographic views), and overlap world-normal
+    angular mean/RMSE/p95/max in degrees whenever both pictures carry `normal` channels.
+    """
+    rgb_a = _to_rgb_u8(a, "a")
+    rgb_b = _to_rgb_u8(b, "b")
+    _require_matching_dimensions(rgb_a, rgb_b)
+    size = (int(rgb_a.shape[1]), int(rgb_a.shape[0]))
+    diff = (rgb_a.astype(np.float64) - rgb_b.astype(np.float64)) / _MAX_U8_F
+
+    metrics: dict[str, Any] = {
+        "size": size,
+        "rgb_l1": float(np.mean(np.abs(diff))),
+        "rgb_rmse": float(np.sqrt(np.mean(diff * diff))),
+        "masked_rgb_l1": None,
+        "masked_rgb_rmse": None,
+        "silhouette_iou": None,
+        "a_only_ratio": None,
+        "b_only_ratio": None,
+        "foreground_a_px": None,
+        "foreground_b_px": None,
+        "overlap_px": None,
+        "union_px": None,
+        "contour_chamfer_mean_px": None,
+        "contour_chamfer_p95_px": None,
+        "contour_hausdorff_px": None,
+        "contour_chamfer_mean_mm": None,
+        "contour_chamfer_p95_mm": None,
+        "normal_mean_deg": None,
+        "normal_rmse_deg": None,
+        "normal_p95_deg": None,
+        "normal_max_deg": None,
+        "normal_valid_px": 0,
+    }
+
+    fg_a = _foreground(a, "a") if isinstance(a, Picture) else None
+    fg_b = _foreground(b, "b") if isinstance(b, Picture) else None
+    if fg_a is None or fg_b is None:
+        mask = fg_a if fg_a is not None else fg_b
+        if mask is not None and mask.any():
+            masked_diff = diff[mask]
+            metrics["masked_rgb_l1"] = float(np.mean(np.abs(masked_diff)))
+            metrics["masked_rgb_rmse"] = float(np.sqrt(np.mean(masked_diff * masked_diff)))
+        return metrics
+
+    _require_matching_dimensions(fg_a, fg_b)
+    overlap = fg_a & fg_b
+    union = fg_a | fg_b
+    overlap_px = int(np.count_nonzero(overlap))
+    union_px = int(np.count_nonzero(union))
+    metrics.update(
+        {
+            "foreground_a_px": int(np.count_nonzero(fg_a)),
+            "foreground_b_px": int(np.count_nonzero(fg_b)),
+            "overlap_px": overlap_px,
+            "union_px": union_px,
+        }
+    )
+    if union_px > 0:
+        masked_diff = diff[union]
+        metrics.update(
+            {
+                "masked_rgb_l1": float(np.mean(np.abs(masked_diff))),
+                "masked_rgb_rmse": float(np.sqrt(np.mean(masked_diff * masked_diff))),
+                "silhouette_iou": float(overlap_px / union_px),
+                "a_only_ratio": float(np.count_nonzero(fg_a & ~fg_b) / union_px),
+                "b_only_ratio": float(np.count_nonzero(fg_b & ~fg_a) / union_px),
+            }
+        )
+    if isinstance(a, Picture) and isinstance(b, Picture):
+        metrics.update(_contour_metrics(a, b, fg_a, fg_b, size))
+        metrics.update(_normal_metrics(a, b, overlap))
+    return metrics
+
+
 def _resolve_values(values: Mapping[str, Any] | _HasValues) -> Mapping[str, Any]:
     if isinstance(values, Mapping):
         return values
     resolved = getattr(values, "values", None)
     if isinstance(resolved, Mapping):
         return resolved
-    message = f"render_orbit expects a value mapping or Character, got {type(values).__name__}"
+    message = f"expected a value mapping or Character, got {type(values).__name__}"
     raise TypeError(message)
 
 
@@ -548,12 +883,120 @@ def _validate_size(size: tuple[int, int]) -> tuple[int, int]:
     return (width, height)
 
 
-def _infer_framing(
+def _projected_distance(  # noqa: PLR0913
+    positions: NDArray[np.float64],
+    center: NDArray[np.float64],
+    *,
+    azimuth_deg: float,
+    elevation_deg: float,
+    roll_deg: float,
+    fov_deg: float,
+    aspect: float,
+    fill: float,
+) -> float:
+    toward, up = _orbit_frame(azimuth_deg, elevation_deg, roll_deg)
+    right = np.cross(-toward, up)
+    rel = positions - center
+    rx = rel @ right
+    ry = rel @ up
+    rz = rel @ toward
+    tan_v = math.tan(math.radians(fov_deg) * 0.5)
+    tan_h = tan_v * aspect
+    d_x = float(np.max(rz + np.abs(rx) / (fill * tan_h)))
+    d_y = float(np.max(rz + np.abs(ry) / (fill * tan_v)))
+    min_d = float(rz.max()) + _MIN_FALLBACK_RADIUS / (fill * min(tan_h, tan_v))
+    return max(d_x, d_y, min_d)
+
+
+def frame_camera(  # noqa: PLR0913
+    values: Mapping[str, Any] | _HasValues,
+    *,
+    focus: str | Sequence[str] | None = None,
+    landmarks: str | Sequence[str] | None = None,
+    azimuth_deg: float = 0.0,
+    elevation_deg: float = 0.0,
+    roll_deg: float = 0.0,
+    fov_deg: float = 35.0,
+    lens_mm: float | None = None,
+    orthographic: bool = False,
+    fill: float = _DEFAULT_FRAME_FILL,
+    aspect: float = 1.0,
+    look: Data | Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build an `orbit_camera` tightly framing a part, `slot:region` pattern, or landmark set.
+
+    Resolves visible 3D points from `focus` (slot or `slot:region` globs) and/or `landmarks` (`whole["landmarks"]`
+    names, prefixes, or globs), projects them into the camera's `(right, up, depth)` basis, and fits both horizontal
+    and vertical extents to `fill` of the limiting axis for `aspect` (width / height).
+    """
+    if not isinstance(orthographic, bool):
+        message = f"orthographic must be a bool, got {type(orthographic).__name__}"
+        raise TypeError(message)
+    az = _finite_float("azimuth_deg", azimuth_deg)
+    el = _finite_float("elevation_deg", elevation_deg)
+    roll = _finite_float("roll_deg", roll_deg)
+    fov = _resolve_fov(fov_deg, lens_mm)
+    fill_ratio = _positive_float("fill", fill)
+    if fill_ratio > 1.0:
+        message = f"fill must be in (0, 1], got {fill!r}"
+        raise ValueError(message)
+    resolved_aspect = _positive_float("aspect", aspect)
+
+    resolved_values = _resolve_values(values)
+    positions = focus_points(resolved_values, focus=focus, landmarks=landmarks, look=look)
+    toward, up = _orbit_frame(az, el, roll)
+    right = np.cross(-toward, up)
+    xs = positions @ right
+    ys = positions @ up
+    zs = positions @ toward
+    cx = 0.5 * (float(xs.min()) + float(xs.max()))
+    cy = 0.5 * (float(ys.min()) + float(ys.max()))
+    cz = 0.5 * (float(zs.min()) + float(zs.max()))
+    target = cx * right + cy * up + cz * toward
+    if orthographic:
+        half_x = max(0.5 * (float(xs.max()) - float(xs.min())), _MIN_FALLBACK_RADIUS)
+        half_y = max(0.5 * (float(ys.max()) - float(ys.min())), _MIN_FALLBACK_RADIUS)
+        height_m = max(2.0 * half_y, 2.0 * half_x / resolved_aspect) / fill_ratio
+        distance_m = max(float(zs.max()) - cz + height_m, _DEFAULT_DISTANCE_M)
+        return orbit_camera(
+            target,
+            azimuth_deg=az,
+            elevation_deg=el,
+            roll_deg=roll,
+            distance_m=distance_m,
+            height_m=height_m,
+        )
+    distance_m = _projected_distance(
+        positions,
+        target,
+        azimuth_deg=az,
+        elevation_deg=el,
+        roll_deg=roll,
+        fov_deg=fov,
+        aspect=resolved_aspect,
+        fill=fill_ratio,
+    )
+    return orbit_camera(
+        target,
+        azimuth_deg=az,
+        elevation_deg=el,
+        roll_deg=roll,
+        distance_m=distance_m,
+        fov_deg=fov_deg,
+        lens_mm=lens_mm,
+    )
+
+
+def _infer_framing(  # noqa: PLR0913
     geometries: Iterable[Geometry],
+    *,
     target: Sequence[float] | NDArray[Any] | None,
     distance_m: float | None,
     fov_deg: float | None,
     aspect: float,
+    azimuths: Sequence[float],
+    elevation_deg: float,
+    roll_deg: float,
 ) -> tuple[tuple[float, float, float], float | None]:
     resolved_target = None if target is None else _vec3("target", target)
     resolved_distance = None if distance_m is None else _positive_float("distance_m", distance_m)
@@ -572,10 +1015,20 @@ def _infer_framing(
         resolved_target = (_plain(float(center[0])), _plain(float(center[1])), _plain(float(center[2])))
     if resolved_distance is None and fov_deg is not None:
         center_arr = np.array(resolved_target, dtype=np.float64)
-        radius = float(np.linalg.norm(positions - center_arr, axis=1).max())
-        padded = max(radius, _MIN_FALLBACK_RADIUS) * (1.0 + _FRAME_MARGIN)
-        half_angle = math.atan(math.tan(math.radians(fov_deg) * 0.5) * min(aspect, 1.0))
-        resolved_distance = padded / math.sin(half_angle)
+        fill = 1.0 / (1.0 + _FRAME_MARGIN)
+        resolved_distance = max(
+            _projected_distance(
+                positions,
+                center_arr,
+                azimuth_deg=az,
+                elevation_deg=elevation_deg,
+                roll_deg=roll_deg,
+                fov_deg=fov_deg,
+                aspect=aspect,
+                fill=fill,
+            )
+            for az in azimuths
+        )
     return resolved_target, resolved_distance
 
 
@@ -597,8 +1050,8 @@ def render_orbit(  # noqa: PLR0913
 
     All looks share a camera ring. Automatic framing uses the points referenced by faces or curve edges
     visible in any look after `only` and `hide`. The default `target` is their bounding-box center.
-    In perspective, the default `distance_m` fits their bounding sphere with a margin, using `lens_mm`
-    in preference to `fov_deg`.
+    In perspective, the default `distance_m` fits projected `(right, up, depth)` extents against both horizontal
+    and vertical FOV across all azimuths with a margin, using `lens_mm` in preference to `fov_deg`.
     As in `orbit_camera`, `height_m` fixes the vertical span in metres for an orthographic view and
     `roll_deg` rotates the camera about its view axis. Pictures are ordered by look, then azimuth.
     """
@@ -612,22 +1065,31 @@ def render_orbit(  # noqa: PLR0913
     if not look_list:
         message = "render_orbit requires at least one look entry"
         raise ValueError(message)
+    el = _finite_float("elevation_deg", elevation_deg)
+    roll = _finite_float("roll_deg", roll_deg)
     fov = _resolve_fov(fov_deg, lens_mm)
     aspect = width / height
     visible = (part for look in look_list for part in visible_geometry(resolved_values, look))
     resolved_target, resolved_distance = _infer_framing(
-        visible, target, distance_m, fov if height_m is None else None, aspect
+        visible,
+        target=target,
+        distance_m=distance_m,
+        fov_deg=fov if height_m is None else None,
+        aspect=aspect,
+        azimuths=az_list,
+        elevation_deg=el,
+        roll_deg=roll,
     )
     cameras = [
         orbit_camera(
             resolved_target,
             azimuth_deg=az,
-            elevation_deg=elevation_deg,
+            elevation_deg=el,
             distance_m=resolved_distance,
             fov_deg=fov_deg,
             lens_mm=lens_mm,
             height_m=height_m,
-            roll_deg=roll_deg,
+            roll_deg=roll,
             aspect=aspect,
         )
         for az in az_list
@@ -637,8 +1099,12 @@ def render_orbit(  # noqa: PLR0913
 
 __all__ = [
     "CompareMode",
+    "ImageCameraMode",
     "OverlayMode",
     "compare_images",
+    "compare_metrics",
+    "contact_sheet",
+    "frame_camera",
     "image_camera",
     "orbit_camera",
     "render_orbit",
