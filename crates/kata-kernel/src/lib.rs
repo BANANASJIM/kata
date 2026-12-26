@@ -2,6 +2,7 @@
 mod bake;
 pub mod corrective;
 pub mod curves;
+pub mod dqs;
 pub mod driver;
 pub mod fair;
 pub mod field;

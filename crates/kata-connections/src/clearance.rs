@@ -7,6 +7,7 @@ use crate::{
     FIELD_TOOLS,
     harmonic::{ShellGraph, intrinsic_distances},
     labels,
+    shells::component_maps,
 };
 use glam::{DVec3, Vec3};
 use kata_kernel::field::{DEFAULT_GAP, Transport, curve_edges, displace_mesh_arrays, referenced};
@@ -228,18 +229,6 @@ fn intern_local(g: usize, map: &mut [Option<usize>], globals: &mut Vec<usize>) -
         globals.push(g);
         id
     })
-}
-
-fn component_maps(comps: &[Vec<usize>], n_verts: usize) -> (Vec<usize>, Vec<usize>) {
-    let mut comp_of = vec![0_usize; n_verts];
-    let mut local_of = vec![0_usize; n_verts];
-    for (c_idx, comp) in comps.iter().enumerate() {
-        for (loc, &sub_v) in comp.iter().enumerate() {
-            comp_of[sub_v] = c_idx;
-            local_of[sub_v] = loc;
-        }
-    }
-    (comp_of, local_of)
 }
 
 fn build_local_curve_shells(

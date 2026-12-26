@@ -8,7 +8,9 @@ mod fields;
 mod flip;
 mod unwrap;
 pub use curvature::{CurvatureResult, surface_curvature};
-pub use fields::{heat_distance, marching_isolines, stripe_polylines, tufted_fiedler, vector_heat_field};
+pub use fields::{
+    heat_distance, marching_isolines, nearest_sources, stripe_polylines, tufted_fiedler, vector_heat_field,
+};
 pub use flip::{Flip, Flipped, flip_caps};
 pub use unwrap::{IslandUnwrap, UnwrapMethod, unwrap_island};
 

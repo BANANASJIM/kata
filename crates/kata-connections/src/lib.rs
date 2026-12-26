@@ -10,6 +10,7 @@ mod feature_curves;
 mod field;
 mod follow;
 mod harmonic;
+pub mod harmonic_weights;
 mod kinds;
 pub mod layer;
 mod meet;

@@ -378,6 +378,12 @@ def kernel_folds(
     min_area_ratio: float | None = None,
     squashed: float | None = None,
 ) -> dict[str, Any]: ...
+def kernel_geodesic_weights(
+    mesh: Part, seeds: Sequence[tuple[str, list[int]]], *, weld: bool, geodesic_band_m: float | None = None
+) -> tuple[_Floats, list[str]]: ...
+def kernel_dqs_deform(
+    positions: ArrayLike, transforms: Sequence[Mapping[str, Any]], weights: ArrayLike, *, update_normals: bool
+) -> tuple[_Floats, _Floats, float]: ...
 def kernel_deform_apply(
     mesh: Part,
     terms: Sequence[Mapping[str, Any]],

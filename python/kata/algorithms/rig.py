@@ -16,6 +16,7 @@ from kata.kernels import pose_driver as pose_driver_kernel
 from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
+from kata.kernels.geometry import normalize_turn
 from kata.kernels.skin import helpers as helper_kernel
 
 type Settings = Mapping[str, Any]
@@ -35,7 +36,6 @@ _SHRUNK = 0.7
 _SMALL_M = 0.02
 _REST_SHIFT_M = 0.003
 _MORPH_ACTIVE_EPS = 1e-9
-_EULER_KEYS = ("x", "y", "z")
 _TURN_SPACES = ("model", "local")
 
 
@@ -1040,45 +1040,6 @@ class Reach(TypedDict, total=False):
     orient: Rotation
 
 
-def _real_float(value: Any) -> float | None:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        return None
-    out = float(value)
-    return out if math.isfinite(out) else None
-
-
-def _parse_axis(raw: Any) -> str | list[float] | None:
-    if isinstance(raw, str):
-        return raw if raw.lower() in _EULER_KEYS else None
-    if isinstance(raw, bytes | bytearray) or not isinstance(raw, Sequence | np.ndarray):
-        return None
-    if (isinstance(raw, np.ndarray) and raw.ndim != 1) or len(raw) != _AXES:
-        return None
-    axis = [_real_float(v) for v in raw]
-    if None in axis or not any(axis):
-        return None
-    return [v for v in axis if v is not None]
-
-
-def _normalize_turn(name: str, turn: Any) -> dict[str, Any] | list[float]:
-    if isinstance(turn, Mapping):
-        keys = set(turn.keys())
-        if keys == {"axis", "degrees"}:
-            axis = _parse_axis(turn["axis"])
-            degrees = _real_float(turn["degrees"])
-            if axis is not None and degrees is not None:
-                return {"axis": axis, "degrees": degrees}
-        elif keys and keys.issubset(_EULER_KEYS):
-            angles = [_real_float(turn.get(key, 0.0)) for key in _EULER_KEYS]
-            if None not in angles:
-                return [angle for angle in angles if angle is not None]
-    message = (
-        f'turns[{name!r}] is {{"axis": [x, y, z], "degrees": 30}}, {{"axis": "x", "degrees": 30}}, '
-        f'or {{"x": 30, "y": 0, "z": 0}}, got {turn!r}'
-    )
-    raise ValueError(message)
-
-
 def _normalize_turns(skeleton: Skeleton, turns: Mapping[str, Any], drivers: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(turns, Mapping):
         message = "turns must map joint names to axis-angle or Euler turns"
@@ -1092,7 +1053,7 @@ def _normalize_turns(skeleton: Skeleton, turns: Mapping[str, Any], drivers: Mapp
         if name in drivers:
             message = f"turns: {name!r} is moved by its driver; turn {drivers[name]['source']!r}, which it follows"
             raise ValueError(message)
-        normalized[name] = _normalize_turn(name, turn)
+        normalized[name] = normalize_turn(f"turns[{name!r}]", turn)
     return normalized
 
 
@@ -1281,6 +1242,13 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
     if det_linear < 0.0 and "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0:
         corner, whole = packing.flip_winding(geometry, corner)
     return geometry.replace(point=point, corner=corner, whole=whole)
+
+
+def _real_float(value: Any) -> float | None:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
 
 
 def _check_real_number(value: Any, label: str) -> float:

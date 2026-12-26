@@ -1,5 +1,6 @@
 //! Harmonic-rotation Poisson solver for mesh-intrinsic soft follow on one connected shell.
 use glam::{DMat3, DQuat, DVec3, Vec3};
+use kata_kernel::fair::WeightedTri;
 use kata_kernel::field::{Similarity, curve_edges, polar_rotation};
 use kata_kernel::laplacian::{FreeLaplacian, PcgScratch, half_cot};
 use kata_model::Mesh;
@@ -25,12 +26,23 @@ impl ShellGraph {
     /// Builds a cotangent-weighted `ShellGraph` from local vertex positions and local triangle indices.
     #[must_use]
     pub(crate) fn from_local_triangles(positions: &[DVec3], faces: &[[usize; 3]]) -> Self {
+        Self::from_weighted_triangles(positions, faces.iter().map(|&verts| WeightedTri { verts, scale: 1. }))
+    }
+
+    pub(crate) fn from_weighted_triangles(
+        positions: &[DVec3],
+        faces: impl ExactSizeIterator<Item = WeightedTri>,
+    ) -> Self {
         let mut entries = Vec::with_capacity(faces.len() * 3);
-        for &[la, lb, lc] in faces {
+        for WeightedTri {
+            verts: [la, lb, lc],
+            scale,
+        } in faces
+        {
             let [pa, pb, pc] = [positions[la], positions[lb], positions[lc]];
-            push_undirected(&mut entries, lb, lc, half_cot(pb - pa, pc - pa));
-            push_undirected(&mut entries, lc, la, half_cot(pc - pb, pa - pb));
-            push_undirected(&mut entries, la, lb, half_cot(pa - pc, pb - pc));
+            push_undirected(&mut entries, lb, lc, scale * half_cot(pb - pa, pc - pa));
+            push_undirected(&mut entries, lc, la, scale * half_cot(pc - pb, pa - pb));
+            push_undirected(&mut entries, la, lb, scale * half_cot(pa - pc, pb - pc));
         }
         entries.sort_by_key(|&(first, second, _)| (first, second));
         let mut edges = Vec::new();
