@@ -274,7 +274,8 @@ pub enum OutlineMode {
     Hull,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
 pub struct OutlineState {
     pub mode: OutlineMode,
     pub width: Option<f32>,

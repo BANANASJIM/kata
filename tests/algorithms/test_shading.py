@@ -672,8 +672,8 @@ def test_material_set_enforces_image_prefix_on_kata_toon_bindings() -> None:
     valid = shading.material_set(
         kata_toon={
             "shade_color": {"image": "image/shade"},
-            "rim": {"texture": {"image": "image/rim"}},
-            "outline": {"width": {"image": "image/outline_w"}},
+            "rim": {"color": {"image": "image/rim"}},
+            "outline": {"width_texture": {"image": "image/outline_w"}},
             "uv_animation": {"mask": {"image": "image/uv_mask"}},
         }
     )

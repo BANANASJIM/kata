@@ -54,7 +54,7 @@ def _broadcast_op(left: Any, right: Any, op: Callable[[float, float], float]) ->
     return op(float(left), float(right))
 
 
-def _eval_roughness_anisotropy(roughness: float, anisotropy: float) -> list[float]:
+def roughness_axes(roughness: float, anisotropy: float) -> list[float]:
     roughness_sqr = min(max(roughness * roughness, _EPS), 1.0)
     if anisotropy > 0.0:
         aspect = math.sqrt(1.0 - min(max(anisotropy, 0.0), 0.98))
@@ -320,4 +320,4 @@ class _GraphEvaluator:
             roughness_sqr = min(max(float(rough) * float(rough), _EPS), 1.0)
             note = f"textured anisotropy {aniso.binding['image']}"
             return [_TexVal(aniso.binding, aniso.factor, (*aniso.notes, note)), roughness_sqr]
-        return _eval_roughness_anisotropy(float(rough), float(aniso))
+        return roughness_axes(float(rough), float(aniso))

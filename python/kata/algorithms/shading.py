@@ -15,7 +15,6 @@ from kata.core.material_schema import (
     BLEND_MODES,
     COMPARE_OPS,
     DRAW_KEYS,
-    IMAGE_PREFIX,
     KATA_TOON_KEYS,
     MATERIAL_PREFIX,
     MAX_SHADOW_LAYERS,
@@ -24,6 +23,9 @@ from kata.core.material_schema import (
     STENCIL_OPS,
     STENCIL_PASS_KEYS,
     STENCIL_STATE_KEYS,
+    check_image_slot_path,
+    check_keys,
+    check_outline_and_rim,
 )
 from kata.core.value import Data, Geometry
 from kata.kernels import materialx, native
@@ -198,29 +200,16 @@ def _merge_section(base: Mapping[str, Any], updates: Mapping[str, Any] | None) -
     return merged
 
 
-def _check_keys(section: str, values: Mapping[str, Any], allowed: frozenset[str]) -> None:
-    unknown = sorted(set(values) - allowed)
-    if unknown:
-        message = f"{section} has unknown keys {unknown}; allowed: {sorted(allowed)}"
-        raise ValueError(message)
-
-
-def _check_image_slot_path(label: str, image: Any) -> None:
-    if not isinstance(image, str) or not image.startswith(IMAGE_PREFIX) or len(image) == len(IMAGE_PREFIX):
-        message = f"{label}.image must be an 'image/<name>' slot path, got {image!r}"
-        raise ValueError(message)
-
-
 def _check_open_pbr_image_slots(open_pbr: Mapping[str, Any]) -> None:
     for key, value in open_pbr.items():
         if isinstance(value, Mapping):
-            _check_image_slot_path(f"open_pbr.{key}", value.get("image", ""))
+            check_image_slot_path(f"open_pbr.{key}", value.get("image", ""))
 
 
 def _check_kata_toon_image_slots(node: Any, prefix: str = "kata_toon") -> None:
     if isinstance(node, Mapping):
         if "image" in node:
-            _check_image_slot_path(prefix, node["image"])
+            check_image_slot_path(prefix, node["image"])
             return
         for key, value in node.items():
             _check_kata_toon_image_slots(value, f"{prefix}.{key}")
@@ -248,7 +237,7 @@ def _check_shadow_transition(fields: Any) -> None:
     if not isinstance(fields, Mapping):
         message = f"{label} must be a mapping, got {type(fields).__name__}"
         raise TypeError(message)
-    _check_keys(label, fields, frozenset(SHADOW_TRANSITION_DEFAULTS))
+    check_keys(label, fields, frozenset(SHADOW_TRANSITION_DEFAULTS))
     for key in ("width", "grazing_width"):
         width = _transition_number(fields, key)
         if width is not None and width <= 0.0:
@@ -284,7 +273,7 @@ def _check_reference_frame(name: Any) -> None:
 
 
 def _check_stencil_state(label: str, state: Mapping[str, Any], allowed: frozenset[str]) -> None:
-    _check_keys(label, state, allowed)
+    check_keys(label, state, allowed)
     compare = state.get("compare")
     if compare is not None and compare not in COMPARE_OPS:
         message = f"{label}.compare must be one of {sorted(COMPARE_OPS)}, got {compare!r}"
@@ -337,7 +326,7 @@ def _check_receive_shadow(receive_shadow: Any) -> None:
     if isinstance(receive_shadow, (bool, int, float)):
         return
     if isinstance(receive_shadow, Mapping):
-        _check_keys("draw.receive_shadow", receive_shadow, SHADOW_RECEIVE_KEYS)
+        check_keys("draw.receive_shadow", receive_shadow, SHADOW_RECEIVE_KEYS)
         layer = receive_shadow.get("layer")
         if layer is not None and (
             not isinstance(layer, int) or isinstance(layer, bool) or not 0 <= layer < MAX_SHADOW_LAYERS
@@ -350,7 +339,7 @@ def _check_receive_shadow(receive_shadow: Any) -> None:
 
 
 def _check_draw(draw: Mapping[str, Any]) -> None:
-    _check_keys("draw", draw, DRAW_KEYS)
+    check_keys("draw", draw, DRAW_KEYS)
     alpha_mode = draw.get("alpha_mode")
     if alpha_mode is not None and alpha_mode not in ALPHA_MODES:
         message = f"draw.alpha_mode must be one of {sorted(ALPHA_MODES)}, got {alpha_mode!r}"
@@ -680,7 +669,8 @@ def material_set(
     - `open_pbr`: MaterialX OpenPBR Surface inputs (e.g. `base_color`, `base_weight`, `base_metalness`,
       `specular_weight`, `specular_color`, `specular_roughness`, `specular_ior`, `coat_weight`, `coat_roughness`,
       `fuzz_weight`, `fuzz_color`, `fuzz_roughness`, `subsurface_weight`, `subsurface_color`, `emission_color`,
-      `emission_luminance`, `geometry_opacity`, `geometry_normal`).
+      `emission_luminance`, `geometry_opacity`, `geometry_normal`). For glTF anisotropy, a planar
+      `geometry_tangent` of `[cos(angle), sin(angle), 0]` sets the rotation in the texture tangent frame.
     - `kata_toon`: `shade_color`, `shading_shift`, `shading_toony`, `gi_equalization`, `matcap`,
       `rim: {"color": [r,g,b] | {"image": "image/<name>", "factor": [r,g,b]}, "lighting_mix", "fresnel_power",
       "lift"}`, `outline: {"mode": "none"|"hull", "width", "width_texture", "unit": "screen_ratio"|"world_mm",
@@ -692,6 +682,10 @@ def material_set(
       `shadow_threshold_mask`, `shadow_transition: {"width", "grazing_width", "horizontal_start",
       "horizontal_end"}`, `reference_frame`, and
       `specular_band: {"strength", "width", "shift", "color", "sharpness"}`.
+      Set `outline.mode` to `"hull"` to draw an outline. Its non-negative `width` measures millimetres
+      in `"world_mm"` or a fraction of the viewport height in `"screen_ratio"`. A `width_texture` multiplies
+      this width using the green channel by default. Rim and outline RGB channels and `lighting_mix` are
+      in [0, 1], and `rim.fresnel_power` is non-negative.
       `parallax` sinks the base colour picture below the surface, so that the pattern of an iris moves as the view
       turns: `{"depth": 0.1}` puts the middle of the picture a tenth of its width deep, with its edge on the surface.
       An iris looks right from about 0.05 to 0.15, and 0 turns it off. `height` is a map from 0, that deep, to 1, on the
@@ -730,7 +724,8 @@ def material_set(
         message = "; ".join(pbr_errors)
         raise ValueError(message)
     _check_open_pbr_image_slots(merged_pbr)
-    _check_keys("kata_toon", merged_toon, KATA_TOON_KEYS)
+    check_keys("kata_toon", merged_toon, KATA_TOON_KEYS)
+    check_outline_and_rim(merged_toon)
     _check_kata_toon_image_slots(merged_toon)
     if "shadow_transition" in merged_toon:
         _check_shadow_transition(merged_toon["shadow_transition"])

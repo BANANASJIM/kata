@@ -267,9 +267,9 @@ fn reorthogonalize_tangents(mesh: &mut Mesh, normals: &[[f32; 3]]) {
     }
 }
 
-fn ensure_smooth_normals(path: &SemanticPath, mesh: &mut Mesh, manifest: &mut Manifest) -> bool {
+fn ensure_smooth_normals(path: &SemanticPath, mesh: &mut Mesh, manifest: &mut Manifest) {
     if mesh.normals.is_some() {
-        return false;
+        return;
     }
     let smooth = smooth_vertex_normals(mesh);
     reorthogonalize_tangents(mesh, &smooth);
@@ -280,7 +280,6 @@ fn ensure_smooth_normals(path: &SemanticPath, mesh: &mut Mesh, manifest: &mut Ma
         format!("part {path}"),
         "computed smooth unit vertex normals (absent corner['normal'])",
     );
-    true
 }
 
 fn map_part_normals(
@@ -288,7 +287,7 @@ fn map_part_normals(
     mesh: &mut Mesh,
     shading_normals: ShadingNormalPolicy,
     manifest: &mut Manifest,
-) {
+) -> bool {
     let empty = |normals: &Column<[f32; 3]>| {
         normals
             .iter()
@@ -307,7 +306,7 @@ fn map_part_normals(
     }
     let Some(attr) = take_vertex_floats(mesh, "shading_normal", 3) else {
         ensure_smooth_normals(path, mesh, manifest);
-        return;
+        return false;
     };
     let values = attr.as_floats().expect("vertex floats");
     match shading_normals {
@@ -318,27 +317,13 @@ fn map_part_normals(
             let baked = unit_vec3_column(values);
             reorthogonalize_tangents(mesh, &baked);
             mesh.normals = Some(baked);
-            entry(
-                manifest,
-                Kind::Converted,
-                format!("part {path}"),
-                "baked shading_normal into glTF NORMAL (shading_normals='bake_to_normal')",
-            );
         }
         ShadingNormalPolicy::Keep => {
             put_vertex_column(mesh, "_SHADING_NORMAL", unit_vec3_attribute(values, Level::Corner));
-            let computed_geo = ensure_smooth_normals(path, mesh, manifest);
-            let note = if computed_geo {
-                "computed smooth geometric NORMAL and exported shading_normal as custom glTF attribute \
-                 _SHADING_NORMAL (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a \
-                 custom shader"
-            } else {
-                "kept geometric NORMAL and exported shading_normal as custom glTF attribute _SHADING_NORMAL \
-                 (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a custom shader"
-            };
-            entry(manifest, Kind::Converted, format!("part {path}"), note);
+            ensure_smooth_normals(path, mesh, manifest);
         }
     }
+    true
 }
 
 fn map_normal_and_outline_attributes(
@@ -346,35 +331,24 @@ fn map_normal_and_outline_attributes(
     shading_normals: ShadingNormalPolicy,
     manifest: &mut Manifest,
 ) {
-    let mut with_flow = Vec::new();
+    let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (path, mesh) in &mut tree.parts {
-        map_part_normals(path, mesh, shading_normals, manifest);
-
-        let mut exported_outline = Vec::new();
+        if map_part_normals(path, mesh, shading_normals, manifest) {
+            groups.entry("shading_normal").or_default().push(path.as_str());
+        }
         if let Some(attr) = take_vertex_floats(mesh, "outline_normal", 3) {
             let values = attr.as_floats().expect("vertex floats");
             put_vertex_column(mesh, "_OUTLINE_NORMAL", unit_vec3_attribute(values, Level::Point));
-            exported_outline.push("_OUTLINE_NORMAL");
+            groups.entry("_OUTLINE_NORMAL").or_default().push(path.as_str());
         }
-        if map_scalar_point_attr(mesh, "outline_width", "_OUTLINE_WIDTH", true) {
-            exported_outline.push("_OUTLINE_WIDTH");
+        for (key, semantic, nonnegative) in [
+            ("outline_width", "_OUTLINE_WIDTH", true),
+            ("outline_z", "_OUTLINE_Z", false),
+        ] {
+            if map_scalar_point_attr(mesh, key, semantic, nonnegative) {
+                groups.entry(semantic).or_default().push(path.as_str());
+            }
         }
-        if map_scalar_point_attr(mesh, "outline_z", "_OUTLINE_Z", false) {
-            exported_outline.push("_OUTLINE_Z");
-        }
-        if !exported_outline.is_empty() {
-            entry(
-                manifest,
-                Kind::Converted,
-                format!("part {path}"),
-                format!(
-                    "exported {} as custom glTF attribute(s); standard external viewers such as three-vrm / MToon 1.0 \
-                     may ignore custom _OUTLINE_* vertex semantics unless read by a custom shader",
-                    exported_outline.join(", ")
-                ),
-            );
-        }
-
         if let Some(mut attr) = take_vertex_floats(mesh, "flow", 2) {
             attr.level = Level::Corner;
             if let Values::F32(ref mut col) = attr.values {
@@ -382,17 +356,28 @@ fn map_normal_and_outline_attributes(
                 *col = sanitized.into();
             }
             put_vertex_column(mesh, "_FLOW", attr);
-            with_flow.push(path.to_string());
+            groups.entry("_FLOW").or_default().push(path.as_str());
         }
     }
-    if !with_flow.is_empty() {
-        entry(
-            manifest,
-            Kind::Converted,
-            format!("parts {}", with_flow.join(", ")),
-            "exported flow as custom glTF attribute _FLOW (VEC2); standard external viewers such as three-vrm / \
-             MToon 1.0 may ignore _FLOW unless read by a custom shader",
-        );
+    for (key, paths) in groups {
+        let note = match (key, shading_normals) {
+            ("shading_normal", ShadingNormalPolicy::BakeToNormal) => {
+                "baked shading_normal into glTF NORMAL (shading_normals='bake_to_normal')".to_owned()
+            }
+            ("shading_normal", ShadingNormalPolicy::Keep) => {
+                "exported shading_normal as custom glTF attribute _SHADING_NORMAL alongside authored or computed \
+                 smooth geometric NORMAL (shading_normals='keep'). External viewers may ignore it without a custom shader"
+                    .to_owned()
+            }
+            _ => {
+                let attribute = if key == "_FLOW" { "_FLOW (VEC2)" } else { key };
+                format!(
+                    "exported {attribute} as a custom glTF attribute. Standard viewers such as three-vrm / MToon 1.0 \
+                     may ignore it without a custom shader"
+                )
+            }
+        };
+        entry(manifest, Kind::Converted, format!("parts {}", paths.join(", ")), note);
     }
 }
 

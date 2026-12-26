@@ -113,6 +113,20 @@ fn clean(value: &mut Value, lost: &mut BTreeSet<&'static str>) {
     }
 }
 
+fn material_roughness(mut extras: Value, lost: &mut BTreeSet<&'static str>) -> Option<[f64; 2]> {
+    let pair = extras.as_object_mut().and_then(|obj| obj.remove("kataRoughness"));
+    if pair.is_none() || !extras.as_object().is_some_and(serde_json::Map::is_empty) {
+        lost.insert("extras");
+    }
+    match serde_json::from_value::<[f64; 2]>(pair?) {
+        Ok(values) if values.iter().all(|v| (0.0..=1.0).contains(v)) => Some(values),
+        _ => {
+            lost.insert("invalid extras.kataRoughness (expected two numbers in [0, 1])");
+            None
+        }
+    }
+}
+
 fn read_textures(document: &Document, root: &Value, image_names: &[String]) -> Vec<Texture> {
     document
         .textures()
@@ -156,7 +170,13 @@ pub(super) fn read_library(
         );
         lift_extensions(map, &name, report);
         let mut lost = BTreeSet::new();
+        let roughness = map
+            .remove("extras")
+            .and_then(|extras| material_roughness(extras, &mut lost));
         clean(&mut value, &mut lost);
+        if let Some(pair) = roughness {
+            value["extras"] = json!({"kataRoughness": pair});
+        }
         report.losses.extend(
             lost.into_iter()
                 .map(|what| format!("dropped {what} inside material {name:?}")),

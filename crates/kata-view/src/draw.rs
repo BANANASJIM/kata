@@ -290,7 +290,7 @@ pub fn schedule(
 #[allow(clippy::cast_precision_loss)]
 pub fn width(material: Option<&StructuredMaterial>, view: &View) -> [f32; 4] {
     let outline = material.and_then(|m| m.outline.as_ref());
-    let default_width = 0.0014_f32;
+    let default_width = kata_model::protocol::protocol().outline_width;
     let raw_width = outline.and_then(|o| o.width).unwrap_or(default_width) * view.outline.map_or(1.0, |o| o.scale);
     let unit = outline
         .and_then(|o| o.unit)

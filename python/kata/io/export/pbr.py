@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from kata.core.material_schema import check_outline_and_rim
 from kata.core.value import Data
 from kata.io.export.common import (
     _ALPHA_MODE_FROM_INT,
@@ -25,6 +27,7 @@ from kata.io.export.textures import (
     _pack_base_with_alpha,
     _pack_metallic_roughness,
 )
+from kata.io.external import _open_pbr_roughness
 from kata.kernels import materialx
 
 if TYPE_CHECKING:
@@ -42,9 +45,11 @@ def _validate_material_data(slot: str, held: Value | None) -> dict[str, Any]:
     if unknown:
         message = f"material {slot!r} has unknown top-level keys {unknown}; expected {sorted(_MATERIAL_SECTIONS)}"
         raise ValueError(message)
+    toon = dict(held.value.get("kata_toon") or {})
+    check_outline_and_rim(toon)
     return {
         "open_pbr": dict(held.value.get("open_pbr") or {}),
-        "kata_toon": dict(held.value.get("kata_toon") or {}),
+        "kata_toon": toon,
         "draw": dict(held.value.get("draw") or {}),
     }
 
@@ -151,6 +156,7 @@ def _apply_anisotropy(
     raw_strength = gltf_pbr.get("anisotropy_strength")
     if raw_strength is None:
         return
+    raw_rot = gltf_pbr.get("anisotropy_rotation")
     aniso: dict[str, Any] = {}
     if isinstance(raw_strength, Mapping) and "image" in raw_strength:
         raw_factor = float(raw_strength.get("factor", 1.0)) if _is_number(raw_strength.get("factor")) else 1.0
@@ -159,12 +165,11 @@ def _apply_anisotropy(
         aniso["anisotropyTexture"] = _pack_anisotropy_texture(mat_name, raw_strength, images, manifest)
     elif _is_number(raw_strength):
         strength = _clamp_unit(float(raw_strength), "anisotropyStrength", subject, manifest)
-        if strength <= _EPS:
+        if strength <= _EPS and not raw_rot:
             return
         aniso["anisotropyStrength"] = strength
     else:
         return
-    raw_rot = gltf_pbr.get("anisotropy_rotation")
     if isinstance(raw_rot, Mapping):
         _manifest_entry(
             manifest, "dropped", subject, "textured anisotropy_rotation unsupported in KHR_materials_anisotropy"
@@ -280,16 +285,41 @@ def _translate_to_gltf_pbr(
     """
     open_pbr = material["open_pbr"]
     aniso = open_pbr.get(_ANISOTROPY)
-    if (
-        not isinstance(aniso, Mapping)
-        or materialx.validate_open_pbr({_ANISOTROPY: aniso})
-        or aniso.get("factor", 1.0) <= _EPS
-        or not _is_gltf_anisotropy_map(aniso, images.values)
-    ):
-        return materialx.translate_to_gltf_pbr(material, name=mat_name)
-    rest = {key: val for key, val in open_pbr.items() if key != _ANISOTROPY}
-    gltf_pbr, losses = materialx.translate_to_gltf_pbr({**material, "open_pbr": rest}, name=mat_name)
-    return gltf_pbr | {"anisotropy_strength": aniso}, losses
+    encoded = (
+        isinstance(aniso, Mapping)
+        and not materialx.validate_open_pbr({_ANISOTROPY: aniso})
+        and _is_gltf_anisotropy_map(aniso, images.values)
+    )
+    if encoded:
+        rest = {key: val for key, val in open_pbr.items() if key != _ANISOTROPY}
+        material = {**material, "open_pbr": rest}
+    gltf_pbr, losses = materialx.translate_to_gltf_pbr(material, name=mat_name)
+    if encoded or (isinstance(open_pbr.get("specular_roughness"), Mapping) and aniso is not None):
+        gltf_pbr["anisotropy_strength"] = aniso
+    tangent = gltf_pbr.get("tangent")
+    if aniso is not None and isinstance(tangent, (list, tuple)) and tangent[2] == 0 and math.hypot(*tangent[:2]):
+        gltf_pbr["anisotropy_rotation"] = math.atan2(tangent[1], tangent[0])
+        del gltf_pbr["tangent"]
+    return gltf_pbr, losses
+
+
+def _preserve_roughness(mat: dict[str, Any], open_pbr: Mapping[str, Any]) -> None:
+    # Clipping by the MaterialX graph makes distinct pairs indistinguishable, notably at strength 1.
+    pbr = mat["pbrMetallicRoughness"]
+    aniso = mat.get("anisotropy", {})
+    if "metallicRoughnessTexture" in pbr or "anisotropyTexture" in aniso or open_pbr.get("coat_weight"):
+        return
+    roughness = open_pbr.get("specular_roughness")
+    anisotropy = open_pbr.get(_ANISOTROPY, 0.0)
+    if not _is_number(anisotropy) or not 0 <= anisotropy <= 1:
+        return
+    if roughness is None and anisotropy:
+        roughness = materialx.open_pbr_schema()["specular_roughness"]["default"]
+    if not _is_number(roughness) or not 0 <= roughness <= 1:
+        return
+    r, a = _open_pbr_roughness(pbr["roughnessFactor"], aniso.get("anisotropyStrength", 0.0))
+    if abs(r - roughness) > _EPS or abs(a - anisotropy) > _EPS:
+        mat["extras"] = {"kataRoughness": [roughness, anisotropy]}
 
 
 def _translate_pbr_material(
@@ -359,6 +389,7 @@ def _translate_pbr_material(
     _apply_normal_and_occlusion(gltf_pbr, mat, images, subject, manifest)
     _apply_emissive(gltf_pbr, mat, images, subject, manifest)
     _apply_anisotropy(mat_name, gltf_pbr, mat, images, manifest)
+    _preserve_roughness(mat, material["open_pbr"])
     _record_non_core_gltf_losses(gltf_pbr, subject, manifest)
     _apply_draw_core(material.get("draw") or {}, gltf_pbr, mat, subject, for_vrm=for_vrm, manifest=manifest)
     return mat, rough_binding is not None, metal_binding is not None

@@ -74,6 +74,10 @@ def _slice_geometry(geometry: Geometry, face_mask: NDArray[np.bool_]) -> Geometr
             kept = edge_pts[keep]
             remapped = np.searchsorted(used_pts, kept).astype(edge_pts.dtype)
             sub_edge = {name: (remapped if name == "point" else arr[keep]) for name, arr in geometry.edge.items()}
+    for columns in (sub_face, sub_point, sub_edge):
+        for name in list(columns):
+            if name.startswith("region/") and not columns[name].any():
+                del columns[name]
     sub_whole = {key: val for key, val in geometry.whole.items() if key != "materials"}
     return Geometry(point=sub_point, corner=sub_corner, face=sub_face, edge=sub_edge, whole=sub_whole)
 

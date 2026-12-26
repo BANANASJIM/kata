@@ -4,7 +4,6 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core.value import Data, Geometry, Image
-from kata.io import external
 from kata.io.export.common import (
     _EPS,
     _IMAGE_PREFIX,
@@ -17,6 +16,7 @@ from kata.io.export.deliver import NO_ORIGIN, Origin, material_slots, pick, with
 from kata.io.export.gltf import export_vrm
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
 from kata.io.export.textures import _ImageRegistry
+from kata.io.external import _translate_anisotropy, read_model
 
 if TYPE_CHECKING:
     from kata.core.value import Value
@@ -105,9 +105,7 @@ def _pbr_to_open_pbr_preview(
     if "normalTexture" in mat:
         nrm = mat["normalTexture"]
         open_pbr["geometry_normal"] = _tex_ref_to_binding(nrm, scale=nrm.get("scale"))
-    aniso = mat.get("anisotropy")
-    if isinstance(aniso, Mapping) and "anisotropyStrength" in aniso:
-        open_pbr["specular_roughness_anisotropy"] = float(aniso["anisotropyStrength"])
+    _translate_anisotropy(mat, open_pbr, "preview", [])
     _pbr_emissive_preview(mat, open_pbr)
     return open_pbr
 
@@ -139,7 +137,7 @@ def map_for_export(
         raise ValueError(message)
     if format == "vrm1":
         data, report = export_vrm(values, origin=origin, meta={}, look_at=look_at, _preview=True)
-        scene, _ = external.read_model(data)
+        scene, _ = read_model(data)
         # A single part keeps its slot for picking. Splits take the names in the file.
         for path, slot in report["exported"].items():
             if path != "skeleton" and path == _normalize_path(slot):

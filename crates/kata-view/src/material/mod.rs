@@ -3,6 +3,7 @@
 mod bind;
 mod parse;
 mod ramp;
+mod toon;
 mod types;
 
 pub use bind::{base_factor, bind, coverage};
