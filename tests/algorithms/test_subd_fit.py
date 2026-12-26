@@ -1,0 +1,160 @@
+"""Tests for fold-respecting subd_fit fairing, paired-line meets, stiffness safety, and boundary_locks constraints."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from kata import Geometry
+from kata.algorithms import mesh, shape, surface
+
+
+def _tent_grid(n: int = 7, step: float = 0.01) -> Geometry:
+    rows = np.array(
+        [[[(x - n // 2) * step, y * step, 0.02 - abs(y - n // 2) * 0.006] for x in range(n)] for y in range(n)],
+        dtype=np.float32,
+    )
+    cage = surface.subd_cage(rows)
+    assert isinstance(cage, Geometry)
+    return cage
+
+
+def _lip_pair_mesh(nx: int = 7, ny: int = 3, gap_half: float = 0.003, step: float = 0.01) -> Geometry:
+    """Two symmetric opposing quad sheets (upper and lower lip rims) in a single Geometry."""
+    upper_rows = np.array(
+        [[[(i - nx // 2) * step, gap_half + j * step, 0.0] for i in range(nx)] for j in range(ny)],
+        dtype=np.float32,
+    )
+    lower_rows = np.array(
+        [[[(i - nx // 2) * step, -(gap_half + j * step), 0.0] for i in range(nx)] for j in range(ny)],
+        dtype=np.float32,
+    )
+    # Flip lower sheet row order so normals also face +Z.
+    upper = surface.subd_cage(upper_rows)
+    lower = surface.subd_cage(lower_rows[::-1])
+    joined, _ = mesh.combine(upper=upper, lower=lower)
+    assert isinstance(joined, Geometry)
+    return joined
+
+
+def test_subd_fit_fair_and_hinge_preserve_authored_fold_curve() -> None:
+    cage = _tent_grid(7)
+    ids = cage.point["id"].reshape(7, 7)
+    ridge_ids = ids[3].tolist()
+    ridge_pts = cage.point["position"][3 * 7 : 4 * 7].tolist()
+    border_ids = ids[0].tolist() + ids[-1].tolist()
+
+    def run(*, fold: bool) -> float:
+        settings = {
+            "curves": {"ridge": {"points": ridge_pts, "start": ridge_ids, "fold": fold, "tolerance_m": 0.002}},
+            "fixed": border_ids,
+            "stages": [{"level": 2, "iterations": 12, "fair": 2.0, "hinge": 2.0, "bend": 0.01, "stretch": 0.002}],
+        }
+        fitted, report = surface.subd_fit(cage, settings=settings)
+        assert report["folded_face_ids"] == []
+        pos = fitted.point["position"].reshape(7, 7, 3)
+        return float(pos[3, 3, 2] - 0.5 * (pos[2, 3, 2] + pos[4, 3, 2]))
+
+    preserved = run(fold=True)
+    washed = run(fold=False)
+    assert preserved > 0.0055
+    assert preserved > washed + 0.001
+
+
+def test_subd_fit_meets_seal_with_mirror_and_named_edge_regions() -> None:
+    nx, ny = 7, 3
+    lips = _lip_pair_mesh(nx=nx, ny=ny, gap_half=0.003)
+    pos0 = lips.point["position"]
+    # Select rows by coordinates (mesh.combine orders parts alphabetically).
+    upper_rim_rows = sorted(np.flatnonzero(np.isclose(pos0[:, 1], 0.003)).tolist(), key=lambda i: float(pos0[i, 0]))
+    lower_rim_rows = sorted(np.flatnonzero(np.isclose(pos0[:, 1], -0.003)).tolist(), key=lambda i: float(pos0[i, 0]))
+    upper_edges = [[upper_rim_rows[i], upper_rim_rows[i + 1]] for i in range(nx - 1)]
+    lower_edges = [[lower_rim_rows[i], lower_rim_rows[i + 1]] for i in range(nx - 1)]
+    all_edges = np.array(upper_edges + lower_edges, dtype=np.uint32)
+    lips = lips.replace(
+        edge={
+            "point": all_edges,
+            "region/lip_upper": np.array([True] * (nx - 1) + [False] * (nx - 1)),
+            "region/lip_lower": np.array([False] * (nx - 1) + [True] * (nx - 1)),
+        }
+    )
+    fixed_rows = np.flatnonzero(np.isclose(np.abs(pos0[:, 1]), 0.023)).tolist()
+    fixed_ids = lips.point["id"][fixed_rows].tolist()
+
+    settings = {
+        "meets": [{"a": "lip_upper", "b": "lip_lower", "gap_m": 0.0, "tolerance_m": 0.0002, "mode": "seal"}],
+        "fixed": fixed_ids,
+        "mirror": True,
+    }
+    fitted, report = surface.subd_fit(lips, settings=settings)
+    assert report["folded_face_ids"] == []
+    assert "meets" in report
+    meet = report["meets"][0]
+    assert meet["mode"] == "seal"
+    assert meet["crossings"] == 0
+    assert meet["max_gap_m"] < 5e-4
+
+    # Verify bilateral symmetry across X=0 on both sealed rims.
+    pos = fitted.point["position"]
+    for i in range(nx):
+        np.testing.assert_allclose(pos[upper_rim_rows[i]], pos[upper_rim_rows[nx - 1 - i]] * [-1, 1, 1], atol=1e-6)
+        np.testing.assert_allclose(pos[lower_rim_rows[i]], pos[lower_rim_rows[nx - 1 - i]] * [-1, 1, 1], atol=1e-6)
+
+    # subd_measure also reports meets on the fitted cage.
+    measured = surface.subd_measure(fitted, start=lips, settings=settings)
+    assert measured["meets"][0]["crossings"] == 0
+    assert measured["meets"][0]["max_gap_m"] < 5e-4
+
+
+def test_subd_fit_meets_clear_enforces_minimum_gap_without_crossing() -> None:
+    rows = np.array([[[x * 0.01, y * 0.01, 0.0] for x in range(5)] for y in range(5)], dtype=np.float32)
+    rows[2, :, 1] = 0.011  # Close to row 1 (y = 0.010).
+    cage = surface.subd_cage(rows)
+    ids = cage.point["id"].reshape(5, 5)
+    settings = {
+        "meets": [{"a": ids[2].tolist(), "b": ids[1].tolist(), "gap_m": 0.005, "tolerance_m": 0.0002, "mode": "clear"}],
+        "fixed": ids[0].tolist() + ids[4].tolist(),
+    }
+    _, report = surface.subd_fit(cage, settings=settings)
+    assert report["folded_face_ids"] == []
+    meet = report["meets"][0]
+    assert meet["mode"] == "clear"
+    assert meet["crossings"] == 0
+    assert meet["min_signed_gap_m"] >= 0.0045
+
+
+def test_subd_fit_meets_validation_errors() -> None:
+    cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0.0] for x in range(4)] for y in range(4)])
+    ids = cage.point["id"].reshape(4, 4)
+    with pytest.raises(TypeError, match="meets must be a sequence"):
+        surface.subd_fit(cage, settings={"meets": {"a": ids[0].tolist(), "b": ids[1].tolist()}})
+    with pytest.raises(ValueError, match="mode"):
+        surface.subd_fit(cage, settings={"meets": [{"a": ids[0].tolist(), "b": ids[1].tolist(), "mode": "glue"}]})
+    with pytest.raises(ValueError, match="gap_m"):
+        surface.subd_fit(cage, settings={"meets": [{"a": ids[0].tolist(), "b": ids[1].tolist(), "gap_m": -0.01}]})
+    # None for gap_m / tolerance_m falls back to defaults without raw float(None) TypeError.
+    _, rep = surface.subd_fit(
+        cage,
+        settings={"meets": [{"a": ids[0].tolist(), "b": ids[1].tolist(), "gap_m": None, "tolerance_m": None}]},
+    )
+    assert rep["meets"][0]["crossings"] == 0
+
+
+def test_subd_fit_stiffness_post_step_is_fold_safe_and_boundary_locks_in_constraints() -> None:
+    cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0.0] for x in range(5)] for y in range(5)])
+    ids = cage.point["id"].reshape(5, 5)
+    painted, _ = shape.set_stiffness(cage, 0.9, ids=[int(ids[2, 3])])
+
+    ring = [0, 1, 2, 3, 4, 9, 14, 19, 24, 23, 22, 21, 20, 15, 10, 5]
+    edges = np.array([[ring[k], ring[(k + 1) % len(ring)]] for k in range(len(ring))], dtype=np.uint32)
+    painted = painted.replace(edge={"point": edges, "region/rim": np.ones(len(edges), dtype=bool)})
+
+    _, report = surface.subd_fit(
+        painted,
+        settings={"points": {int(ids[2, 2]): [0.029, 0.02, 0.0], int(ids[2, 3]): [0.039, 0.02, 0.0]}},
+        boundary_locks={"rim": "planar"},
+    )
+    assert report["folded_face_ids"] == []
+    assert report["constraints"]["satisfied"] is True
+    assert report["constraints"]["groups"]["boundary_locks.rim"]["mode"] == "planar"
+    assert report["constraints"]["groups"]["boundary_locks.rim"]["violated"] == 0

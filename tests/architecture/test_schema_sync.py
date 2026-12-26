@@ -238,6 +238,10 @@ def test_schema_protocol_and_heuristics_are_separate_files(tmp_path: Path) -> No
     assert attributes.keys() == {"version", "geometry", "skeleton", "slot_namespaces"}
     assert set(standard.SLOT_NAMESPACES) == {material_schema.MATERIAL_PREFIX, material_schema.IMAGE_PREFIX}
     assert heuristics.keys() == {"inference", "anatomy"}
+    assert {"head", "body"} <= heuristics["anatomy"]["targets"].keys()
+    body_target = heuristics["anatomy"]["targets"]["body"]
+    protocol_joints = {entry["name"] for entry in protocol["skeleton"]["joints"]}
+    assert set(body_target["body"]["joints"].values()) <= protocol_joints
     assert not {"inference", "anatomy"} & protocol.keys()
 
     recipe = kata.Character(kata.Library(tmp_path)).recipe

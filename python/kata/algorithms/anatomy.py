@@ -22,15 +22,20 @@ def _anchors(value: Any) -> Iterator[dict[str, Any]]:
 
 
 @query(id="anatomy")
-def anatomy(
+def anatomy(  # noqa: PLR0913
     parts: Mapping[str, Geometry],
     *,
     standard: Mapping[str, Any],
     target: str = "head",
+    skeleton: Skeleton | None = None,
     expressions: Data | None = None,
     hints: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Read landmarks, curves and measurements on the supplied parts in rest space.
+    """Read landmarks, curves, sections and anthropometric measurements on the supplied parts in rest space.
+
+    Pass `target="head"` for face extraction or `target="body"` for body anthropometrics (neck-to-ankle height N,
+    Leg/N, ShJ/N, WHR, HipW/N, bust projection, torso and limb circumferences, A-pose arm angle, and open-loop
+    cuff metrics). Supply `skeleton` (or `hints={"joints": ...}`) to anchor joint-based body measurements.
 
     >>> standard = {"schema": 1, "targets": {}, "scale": "", "overlay": {}}
     >>> try:
@@ -42,12 +47,17 @@ def anatomy(
     surfaces = {path.removeprefix("part/"): g for path, g in parts.items()}
     meshes = {path: packing.marked_mesh(g) for path, g in surfaces.items()}
     morphs = {path: mesh["morphs"] for path, mesh in meshes.items()}
+    merged_hints: dict[str, Any] = dict(hints or {})
+    if skeleton is not None:
+        world = native.world_matrices(packing.from_skeleton(skeleton))[:, :3, 3].astype(float).tolist()
+        skel_joints = dict(zip(skeleton.names, world, strict=True))
+        merged_hints["joints"] = {**skel_joints, **dict(merged_hints.get("joints") or {})}
     report = native.anatomy_extract(
         meshes,
         standard,
         target,
         packing.morph_bindings(expressions.value, morphs) if expressions else {},
-        hints or {},
+        merged_hints,
     )
     grouped: dict[str, list[dict[str, Any]]] = {}
     for anchor in _anchors(report):

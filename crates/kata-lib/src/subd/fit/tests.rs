@@ -233,3 +233,201 @@ fn boundary_projection_recovers_a_proper_rotation_and_an_inclined_plane() {
         }
     }
 }
+
+#[test]
+fn fair_and_hinge_respect_authored_fold_curves() {
+    // 7x7 tent with a crisp fold ridge along row y = 3.
+    let n = 7_usize;
+    let mut pts = Vec::with_capacity(n * n);
+    for y in 0..n {
+        for x in 0..n {
+            let z = (y as f32 - 3.0).abs().mul_add(-0.006, 0.02);
+            pts.push([(x as f32 - 3.0) * 0.01, y as f32 * 0.01, z]);
+        }
+    }
+    let mesh = cage(&pts, n, false).expect("tent");
+    let ridge: Vec<usize> = (0..n).map(|x| 3 * n + x).collect();
+    let ridge_pts: Vec<[f64; 3]> = ridge.iter().map(|&v| double(pts[v]).to_array()).collect();
+
+    let run = |fold: bool| {
+        let mut spec = lines::Spec::on(ridge.clone(), through(&ridge_pts).expect("ridge curve"), 0.002);
+        spec.fold = fold;
+        let mut curves = BTreeMap::new();
+        curves.insert("ridge".into(), spec);
+        let settings = Settings {
+            curves,
+            fixed: (0..n).chain((n - 1) * n..n * n).collect(),
+            stages: Some(vec![Stage {
+                level: 2,
+                iterations: 12,
+                fair: 2.0,
+                hinge: 2.0,
+                bend: 0.01,
+                stretch: 0.002,
+                ..Stage::default()
+            }]),
+            ..Settings::default()
+        };
+        let (out, _) = fit(&mesh, None, &settings).expect("fit");
+        // Measure ridge sharpness: difference in z between ridge center (y=3) and adjacent rows (y=2, y=4).
+        let z_mid = f64::from(out.positions[3 * n + 3][2]);
+        let z_adj = f64::midpoint(
+            f64::from(out.positions[2 * n + 3][2]),
+            f64::from(out.positions[4 * n + 3][2]),
+        );
+        z_mid - z_adj
+    };
+
+    let preserved = run(true);
+    let washed = run(false);
+    assert!(
+        preserved > 0.0055,
+        "fold=true must preserve ridge height drop (~0.006), got {preserved}"
+    );
+    assert!(
+        preserved > washed + 0.001,
+        "fold=true ({preserved}) should stay noticeably crisper than fold=false ({washed})"
+    );
+}
+
+#[test]
+fn meets_seal_closes_separated_chains_with_mirror_and_zero_crossings() {
+    // Symmetric two-lip strip: upper sheet (y in [0.003, 0.023]) and lower sheet (y in [-0.023, -0.003])
+    // in one mesh, symmetric about x = 0.
+    let nx = 7_usize;
+    let ny = 3_usize;
+    let mut pts = Vec::new();
+    let mut faces = Vec::new();
+    for &sign in &[1.0_f32, -1.0_f32] {
+        let base = u32::try_from(pts.len()).expect("u32");
+        let stride = u32::try_from(nx).expect("u32");
+        for j in 0..ny {
+            for i in 0..nx {
+                let x = (i as f32 - 3.0) * 0.01;
+                let y = sign * (j as f32).mul_add(0.01, 0.003);
+                pts.push([x, y, 0.0]);
+            }
+        }
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let a = base + u32::try_from(j * nx + i).expect("u32");
+                let b = a + 1;
+                let c = a + stride + 1;
+                let d = a + stride;
+                if sign > 0.0 {
+                    faces.push([a, b, c, d]);
+                } else {
+                    faces.push([a, d, c, b]);
+                }
+            }
+        }
+    }
+    let mut indices = Vec::new();
+    let mut sizes = Vec::new();
+    for q in &faces {
+        indices.push([q[0], q[1], q[2]]);
+        indices.push([q[0], q[2], q[3]]);
+        sizes.push(4_u32);
+    }
+    let mesh = Mesh {
+        positions: pts.into(),
+        indices: indices.into(),
+        polygon_sizes: Some(sizes.into()),
+        ..Mesh::default()
+    };
+    let upper_rim: Vec<usize> = (0..nx).collect();
+    let lower_rim: Vec<usize> = (0..nx).map(|i| ny * nx + i).collect();
+    let fixed: Vec<usize> = (0..nx)
+        .map(|i| (ny - 1) * nx + i)
+        .chain((0..nx).map(|i| ny * nx + (ny - 1) * nx + i))
+        .collect();
+
+    let settings: Settings = serde_json::from_value(json!({
+        "meets": [{"a": upper_rim, "b": lower_rim, "gap_m": 0.0, "tolerance_m": 0.0002, "mode": "seal"}],
+        "fixed": fixed,
+        "mirror": true,
+    }))
+    .expect("meet settings");
+    let (fitted, report) = fit(&mesh, None, &settings).expect("seal fit");
+    assert_eq!(report["folded_face_ids"], json!([]));
+    let meet = &report["meets"][0];
+    assert_eq!(meet["mode"], "seal");
+    assert_eq!(meet["crossings"], 0);
+    assert!(
+        meet["max_gap_m"].as_f64().expect("max_gap_m") < 5e-4,
+        "expected sealed rims, got {meet}"
+    );
+    // Check mirror symmetry across x = 0.
+    for i in 0..nx {
+        let l = fitted.positions[i];
+        let r = fitted.positions[nx - 1 - i];
+        assert!((l[0] + r[0]).abs() < 1e-6);
+        assert!((l[1] - r[1]).abs() < 1e-6);
+        assert!((l[2] - r[2]).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn meets_clear_maintains_minimum_gap_without_pulling_apart_far_chains() {
+    let mut mesh = grid_mesh(5, 0.01);
+    // Push row 2 very close to row 1 (0.001 m apart instead of 0.01 m).
+    let positions = std::sync::Arc::make_mut(&mut mesh.positions);
+    for x in 0..5 {
+        positions[2 * 5 + x][1] = 0.011;
+    }
+    let row1: Vec<usize> = (0..5).map(|x| 5 + x).collect();
+    let row2: Vec<usize> = (0..5).map(|x| 2 * 5 + x).collect();
+    let settings: Settings = serde_json::from_value(json!({
+        "meets": [{"a": row2, "b": row1, "gap_m": 0.005, "tolerance_m": 0.0002, "mode": "clear"}],
+        "fixed": [0, 1, 2, 3, 4, 20, 21, 22, 23, 24],
+    }))
+    .expect("clear settings");
+    let (_, report) = fit(&mesh, None, &settings).expect("clear fit");
+    assert_eq!(report["folded_face_ids"], json!([]));
+    let meet = &report["meets"][0];
+    assert_eq!(meet["mode"], "clear");
+    assert_eq!(meet["crossings"], 0);
+    assert!(
+        meet["min_signed_gap_m"].as_f64().expect("min_signed_gap_m") >= 0.0045,
+        "expected clearance >= 4.5 mm, got {meet}"
+    );
+}
+
+#[test]
+fn stiffness_post_step_is_fold_guarded_and_constraints_check_boundary_locks() {
+    let mut mesh = grid_mesh(5, 0.01);
+    // Sharp stiffness jump: center vertex 12 has stiffness 0.0 while neighbor 13 has stiffness 0.9.
+    let mut stiff = vec![0.0_f32; 25];
+    stiff[13] = 0.9;
+    mesh.attributes
+        .insert("stiffness".into(), kata_model::Attribute::floats(1, stiff));
+
+    let ring = [0, 1, 2, 3, 4, 9, 14, 19, 24, 23, 22, 21, 20, 15, 10, 5, 0];
+    let settings: Settings = serde_json::from_value(json!({
+        "boundary_locks": {"rim": {"chain": ring, "mode": "planar"}},
+        "points": [[12, [0.029, 0.02, 0.0]], [13, [0.039, 0.02, 0.0]]],
+        "tolerance_m": 1e-4,
+    }))
+    .expect("settings");
+    let (fitted, report) = fit(&mesh, None, &settings).expect("fit");
+    assert_eq!(report["folded_face_ids"], json!([]));
+
+    // Verify Settings::constraints() includes boundary_locks and detects violations.
+    let constraints = settings.constraints(&mesh).expect("constraints");
+    assert!(!constraints.is_empty());
+    let check_ok = constraints.check(&fitted);
+    assert_eq!(check_ok["satisfied"], true);
+    assert_eq!(check_ok["groups"]["boundary_locks.rim"]["mode"], "planar");
+    assert_eq!(check_ok["groups"]["boundary_locks.rim"]["violated"], 0);
+
+    let mut broken = fitted;
+    std::sync::Arc::make_mut(&mut broken.positions)[0][2] += 0.01;
+    let check_bad = constraints.check(&broken);
+    assert_eq!(check_bad["satisfied"], false);
+    assert!(
+        check_bad["groups"]["boundary_locks.rim"]["violated"]
+            .as_u64()
+            .expect("violated")
+            > 0
+    );
+}

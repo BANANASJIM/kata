@@ -1,12 +1,15 @@
 """Fit anatomy and edit body proportions."""
 
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
+
+import numpy as np
 
 from kata.core import packing, selection
-from kata.core.algorithm import points_by_output, register
+from kata.core.algorithm import points_by_output, query, register
 from kata.core.value import Geometry, Skeleton
 from kata.kernels import native
+from kata.kernels.native import body as native_body
 
 
 @register(id="structure_align", point_sources=points_by_output())
@@ -34,11 +37,73 @@ def structure_align(
     return {k: packing.to_geometry(v, parts[k].whole) for k, v in moved.items()}, report
 
 
+def _reject_bool_ids(value: Any, *, label: str) -> None:
+    if isinstance(value, bool | np.bool_):
+        message = f"{label} needs integer point IDs, got a boolean"
+        raise TypeError(message)
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind == "b" or (
+            value.dtype.hasobject and any(isinstance(x, bool | np.bool_) for x in value.flat)
+        ):
+            message = f"{label} needs integer point IDs, got a boolean"
+            raise TypeError(message)
+        return
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            _reject_bool_ids(k, label=label)
+            _reject_bool_ids(v, label=label)
+        return
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        for item in value:
+            _reject_bool_ids(item, label=label)
+
+
+def _cuff_chains(
+    geometry: Geometry,
+    cuffs: Sequence[str | Sequence[int]] | Mapping[str, str | Sequence[int]],
+    *,
+    label: str,
+) -> dict[str, list[int]]:
+    if isinstance(cuffs, str | bytes | bytearray) or not isinstance(cuffs, Mapping | Sequence):
+        message = f"{label} must be a sequence or mapping of cuff names/point IDs, got {type(cuffs).__name__}"
+        raise TypeError(message)
+    by_id = packing.rows_by_id(geometry.point["id"])
+    items: list[tuple[str, str | Sequence[int]]] = (
+        [(str(k), v) for k, v in cuffs.items()]
+        if isinstance(cuffs, Mapping)
+        else [(v if isinstance(v, str) else f"cuff_{i}", v) for i, v in enumerate(cuffs)]
+    )
+    resolved: dict[str, list[int]] = {}
+    for name, spec in items:
+        item_label = f"{label}[{name!r}]"
+        _reject_bool_ids(spec, label=item_label)
+        chain, closed = selection.chain_ids(geometry, spec, label=item_label)
+        ids = [*chain, chain[0]] if closed else chain
+        resolved[name] = [by_id[int(pid)][-1] for pid in ids]
+    return resolved
+
+
 @register(id="body_proportion", point_sources=points_by_output())
-def body_proportion(
-    *, layout: Any, controls: Any, skeleton: Skeleton | None = None, respect_stiffness: bool = True, **parts: Geometry
+def body_proportion(  # noqa: PLR0913
+    *,
+    layout: Any,
+    controls: Any,
+    skeleton: Skeleton | None = None,
+    skin: Geometry | None = None,
+    mirror: bool = False,
+    pinned_cuffs: Sequence[str | Sequence[int]] | Mapping[str, str | Sequence[int]] | None = None,
+    cuff_mode: Literal["rigid", "fixed"] = "rigid",
+    respect_stiffness: bool = True,
+    **parts: Geometry,
 ) -> tuple[dict[str, Geometry | Skeleton], dict[str, Any]]:
-    """Edit segment lengths, profiles and joint targets. Passing a rig reserves the output key `skeleton`.
+    """Edit segment lengths, profiles, joint targets and an optional continuous skin mesh.
+
+    Passing a rig reserves the output key `skeleton`; passing `skin` reserves the output key `skin`.
+    When `skin` is provided, it deforms smoothly across all layout segments (using skin weights when rigged,
+    or smooth segment-capsule weights on an unrigged quad cage). Set `mirror=True` to mirror one-sided `.L`/`.R`
+    controls and enforce exact bilateral X=0 symmetry on `skin`. Pass `pinned_cuffs` (named edge regions or
+    point-ID chains) with `cuff_mode="rigid"` (preserve interface ring shape while following segment motion)
+    or `"fixed"` (pin cuff vertices in place).
 
     By default, `point["stiffness"]` blends stretch and profile edits toward the rigid segment frame.
     A value of 1 follows only segment translation and rotation. Set `respect_stiffness=False` for full deformation.
@@ -51,17 +116,95 @@ def body_proportion(
     >>> report["lengths_m"]["bar"]
     2.0
     """
-    moved, joint, report = native.body_proportion(
+    cuff_specs: list[dict[str, Any]] | None = None
+    if pinned_cuffs is not None:
+        if skin is None:
+            message = "pinned_cuffs requires a skin geometry"
+            raise ValueError(message)
+        if isinstance(pinned_cuffs, str | bytes | bytearray) or not isinstance(pinned_cuffs, Mapping | Sequence):
+            message = (
+                f"pinned_cuffs must be a sequence or mapping of cuff names/point IDs, got {type(pinned_cuffs).__name__}"
+            )
+            raise TypeError(message)
+        by_id = packing.rows_by_id(skin.point["id"])
+        items: list[tuple[str, str | Sequence[int]]] = (
+            [(str(k), v) for k, v in pinned_cuffs.items()]
+            if isinstance(pinned_cuffs, Mapping)
+            else [(v if isinstance(v, str) else f"cuff_{i}", v) for i, v in enumerate(pinned_cuffs)]
+        )
+        cuff_specs = []
+        for name, spec in items:
+            item_label = f"pinned_cuffs[{name!r}]"
+            _reject_bool_ids(spec, label=item_label)
+            ids = selection.point_ids(skin, spec, label=item_label, allow_face_regions=True)
+            rows = [by_id[int(pid)][-1] for pid in ids]
+            cuff_specs.append({"name": name, "vertices": rows})
+
+    moved, joint, report = native_body.body_proportion(
         layout,
         controls,
         {k: packing.from_geometry(v) for k, v in parts.items()},
         None if skeleton is None else packing.from_skeleton(skeleton),
         respect_stiffness=respect_stiffness,
+        skin=None if skin is None else packing.from_geometry(skin),
+        mirror=mirror,
+        pinned_cuffs=cuff_specs,
+        cuff_mode=cuff_mode,
     )
-    result: dict[str, Geometry | Skeleton] = {k: packing.to_geometry(v, parts[k].whole) for k, v in moved.items()}
+    originals = {**parts, **({"skin": skin} if skin is not None else {})}
+    result: dict[str, Geometry | Skeleton] = {k: packing.to_geometry(v, originals[k].whole) for k, v in moved.items()}
     if skeleton is not None:
         result["skeleton"] = Skeleton(skeleton.names, {**skeleton.joint, **joint})
     return result, report
+
+
+@query(id="cuff_check")
+def cuff_check(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    cuffs: Mapping[str, str | Sequence[int]] | None = None,
+    reference: Geometry | None = None,
+    reference_cuffs: Mapping[str, str | Sequence[int]] | None = None,
+    skeleton: Skeleton | None = None,
+    symmetry_axis: Literal["x", "y", "z"] = "x",
+) -> dict[str, Any]:
+    """Measure modular basemodel open-loop cuffs: vertex counts, planarity, edge lengths, symmetry and alignment.
+
+    Discovers all open boundary loops automatically (labeled by protocol joints when `skeleton` is provided),
+    or inspects explicitly named edge lines / point-ID chains in `cuffs`. When `reference` is given (for example
+    a mating head, hand or foot cage), reports cross-part alignment distances, vertex count differences,
+    perimeter ratios and normal angles without imposing pass/fail gates.
+
+    >>> from kata.core.value import Geometry
+    >>> ring = [[1,0,0],[0,0,1],[-1,0,0],[0,0,-1],[1,1,0],[0,1,1],[-1,1,0],[0,1,-1]]
+    >>> tube = Geometry.polygons(ring, [[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]], 4)
+    >>> report = cuff_check(tube)
+    >>> report["loop_count"], sorted(c["vertex_count"] for c in report["cuffs"].values())
+    (2, [4, 4])
+    """
+    axis_map = {"x": 0, "y": 1, "z": 2}
+    if not isinstance(symmetry_axis, str) or symmetry_axis not in axis_map:
+        message = f"symmetry_axis must be 'x', 'y', or 'z', got {symmetry_axis!r}"
+        raise ValueError(message)
+    axis_index = axis_map[symmetry_axis]
+    resolved_cuffs = None if cuffs is None else _cuff_chains(geometry, cuffs, label="cuffs")
+    resolved_ref_cuffs = (
+        None
+        if reference is None or reference_cuffs is None
+        else _cuff_chains(reference, reference_cuffs, label="reference_cuffs")
+    )
+    joints: dict[str, list[float]] | None = None
+    if skeleton is not None:
+        world = native.world_matrices(packing.from_skeleton(skeleton))[:, :3, 3].astype(float).tolist()
+        joints = dict(zip(skeleton.names, world, strict=True))
+    return native_body.body_cuff_check(
+        packing.from_geometry(geometry),
+        cuffs=resolved_cuffs,
+        reference=None if reference is None else packing.from_geometry(reference),
+        reference_cuffs=resolved_ref_cuffs,
+        joints=joints,
+        symmetry_axis=axis_index,
+    )
 
 
 @register(id="muscle_profile")

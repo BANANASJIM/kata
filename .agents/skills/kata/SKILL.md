@@ -155,7 +155,7 @@ Read anatomy and standardize imported parts. Import via `from kata.algorithms.an
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `anatomy` | query | Read landmarks, curves and measurements on the supplied parts in rest space. |
+| `anatomy` | query | Read landmarks, curves, sections and anthropometric measurements on the supplied parts in rest space. |
 | `annotate` | query | Standardize imported parts and return external-read keys plus the annotation report. |
 
 ### `kata.algorithms.body`
@@ -164,7 +164,8 @@ Fit anatomy and edit body proportions. Import via `from kata.algorithms.body imp
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `body_proportion` | step | Edit segment lengths, profiles and joint targets. Passing a rig reserves the output key `skeleton`. |
+| `body_proportion` | step | Edit segment lengths, profiles, joint targets and an optional continuous skin mesh. |
+| `cuff_check` | query | Measure modular basemodel open-loop cuffs: vertex counts, planarity, edge lengths, symmetry and alignment. |
 | `muscle_profile` | step | Shape each shell along long_axis with transverse width_axis and fixed point IDs. |
 | `muscle_shape` | step | Taper a muscle between two patches of stable point IDs by relative surface distance. |
 | `structure_align` | step | Fit segment bones under closed skin and carry their muscles to target joints in metres. |

@@ -1,5 +1,5 @@
 //! Local step damping on the working grid and the surface that will be saved.
-use super::{Cage, Edge, Goal, Grid, Surface, double, float, report};
+use super::{Cage, Edge, Goal, Grid, Surface, apply, double, float, meets::Meet, report};
 use glam::DVec3;
 use std::collections::BTreeSet;
 
@@ -86,7 +86,12 @@ fn saved_samples(surface: &Surface, controls: &[DVec3]) -> Vec<DVec3> {
 impl Goal<'_> {
     // Free curves can deliberately roll a sheet through more than a right angle.
     pub(super) fn guarded(&self) -> bool {
-        self.settings.settle || !self.point_goals.is_empty() || self.settings.held() || self.stages.len() > 1
+        self.settings.settle
+            || !self.point_goals.is_empty()
+            || !self.settings.meets.is_empty()
+            || self.is_held()
+            || self.settings.separate.is_some()
+            || self.stages.len() > 1
     }
 
     fn orientation(&self) -> Orientation {
@@ -132,6 +137,7 @@ pub(super) struct Guard<'a, 'c> {
     output: &'a Surface,
     controls: Vec<DVec3>,
     samples: Vec<DVec3>,
+    meets: Vec<Meet>,
 }
 
 fn contributors(surface: &Surface, face: &[usize]) -> impl Iterator<Item = usize> {
@@ -145,6 +151,7 @@ impl<'a, 'c> Guard<'a, 'c> {
     pub(super) fn new(goal: &'a Goal<'c>, grid: &'a Grid, output: &'a Grid) -> Self {
         let mut controls = goal.rest.clone();
         rounded(&mut controls);
+        let meets = goal.build_meets(output);
         let output = &output.surface;
         let samples = saved_samples(output, &controls);
         Self {
@@ -153,6 +160,7 @@ impl<'a, 'c> Guard<'a, 'c> {
             output,
             controls,
             samples,
+            meets,
         }
     }
 
@@ -182,6 +190,18 @@ impl<'a, 'c> Guard<'a, 'c> {
             for (face, parent) in self.output.faces.iter().zip(&self.output.parents) {
                 if folded.contains(parent) {
                     tight.extend(contributors(self.output, face));
+                }
+            }
+        }
+        for meet in &self.meets {
+            for pair in &meet.pairs {
+                let before_signed = apply(&pair.row_diff, x).dot(pair.normal);
+                let pa = apply(&pair.row_a, &saved);
+                let pb = apply(&pair.row_b, &saved);
+                let after_signed = (pa - pb).dot(pair.normal);
+                let rounding = f64::from(f32::EPSILON) * pa.length().max(pb.length()).max(1.0) * 4.0;
+                if after_signed < -rounding && (before_signed >= -rounding || after_signed < before_signed) {
+                    tight.extend(pair.row_diff.iter().map(|&(i, _)| i));
                 }
             }
         }

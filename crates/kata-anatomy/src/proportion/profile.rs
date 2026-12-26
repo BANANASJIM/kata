@@ -48,6 +48,41 @@ impl Scale {
             Self::Stations(points) => points.iter().all(|[_, v]| v.to_bits() == 1f64.to_bits()),
         }
     }
+
+    pub(super) fn midpoint(&self, other: &Self) -> Self {
+        if let (Self::Uniform(a), Self::Uniform(b)) = (self, other) {
+            return Self::Uniform(f64::midpoint(*a, *b));
+        }
+        let valid_stations = |s: &Self| match s {
+            Self::Uniform(_) => true,
+            Self::Stations(pts) => pts.len() >= 2 && pts.windows(2).all(|w| w[1][0] > w[0][0]),
+        };
+        if !valid_stations(self) {
+            return self.clone();
+        }
+        if !valid_stations(other) {
+            return other.clone();
+        }
+        let mut ts = Vec::new();
+        for s in [self, other] {
+            if let Self::Stations(pts) = s {
+                ts.extend(pts.iter().map(|p| p[0]));
+            }
+        }
+        ts.sort_by(f64::total_cmp);
+        let mut unique_t: Vec<f64> = Vec::with_capacity(ts.len());
+        for t in ts {
+            if unique_t.last().is_none_or(|&prev| (t - prev).abs() > 1e-12) {
+                unique_t.push(t);
+            }
+        }
+        Self::Stations(
+            unique_t
+                .into_iter()
+                .map(|t| [t, f64::midpoint(self.at(t), other.at(t))])
+                .collect(),
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -75,5 +110,17 @@ impl Profile {
 
     pub(super) fn at(&self, t: f64) -> [f64; 2] {
         [&self.width, &self.depth].map(|s| s.as_ref().map_or(1., |v| v.at(t)))
+    }
+
+    pub(super) fn midpoint(&self, other: &Self) -> Self {
+        let combine = |a: &Option<Scale>, b: &Option<Scale>| match (a, b) {
+            (None, None) => None,
+            (Some(sa), Some(sb)) => Some(sa.midpoint(sb)),
+            (Some(s), None) | (None, Some(s)) => Some(s.midpoint(&Scale::Uniform(1.0))),
+        };
+        Self {
+            width: combine(&self.width, &other.width),
+            depth: combine(&self.depth, &other.depth),
+        }
     }
 }

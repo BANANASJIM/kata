@@ -22,16 +22,91 @@ pub struct Standard {
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub parts: Vec<SemanticPath>,
-    pub openings: Openings,
-    pub chin: Chin,
-    pub facing: Facing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openings: Option<Openings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chin: Option<Chin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facing: Option<Facing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<BodySpec>,
+    #[serde(default)]
     pub structures: BTreeMap<String, Structure>,
+    #[serde(default)]
     pub landmarks: BTreeMap<String, LandmarkDef>,
+    #[serde(default)]
     pub curves: BTreeMap<String, CurveDef>,
+    #[serde(default)]
     pub sections: BTreeMap<String, SectionDef>,
+    #[serde(default)]
     pub volumes: BTreeMap<String, VolumeDef>,
+    #[serde(default)]
     pub metrics: BTreeMap<String, MetricDef>,
-    pub bands: Bands,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bands: Option<Bands>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodySpec {
+    pub scale_name: String,
+    #[serde(default)]
+    pub joints: BTreeMap<String, String>,
+    #[serde(default)]
+    pub torso_sections: BTreeMap<String, TorsoSectionSpec>,
+    #[serde(default)]
+    pub limb_sections: BTreeMap<String, LimbSectionSpec>,
+    #[serde(default)]
+    pub cuffs: BTreeMap<String, CuffRoleSpec>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TorsoSectionMode {
+    #[default]
+    Fixed,
+    MinWidth,
+    MaxWidth,
+    MaxFront,
+    MinDepth,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TorsoSectionSpec {
+    pub level: f64,
+    #[serde(default)]
+    pub window: Option<[f64; 2]>,
+    #[serde(default)]
+    pub step: Option<f64>,
+    #[serde(default)]
+    pub mode: TorsoSectionMode,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimbSectionSpec {
+    pub from: String,
+    pub to: String,
+    pub fraction: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CuffSide {
+    Midline,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CuffRoleSpec {
+    pub joint: String,
+    pub side: CuffSide,
+    pub max_radius_n: f64,
+    pub min_t: f64,
+    pub max_t: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -103,6 +178,17 @@ pub enum Find {
     FrontAt(f64),
     Section { of: String, end: Side },
     Support { of: String, at: f64 },
+    BodyJoint(String),
+    BodySection { of: String, end: BodyEnd },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BodyEnd {
+    Left,
+    Right,
+    Front,
+    Back,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -147,6 +233,7 @@ pub enum CurveKind {
     Profile(Levels),
     Support(SupportDef),
     Contour(ContourDef),
+    BodyCuff(String),
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -207,8 +294,10 @@ pub struct SectionDef {
     pub help: String,
     pub structure: String,
     pub level: f64,
-    pub front: Front,
-    pub degrees: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<Front>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degrees: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -230,13 +319,55 @@ pub struct MetricDef {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Measure {
-    Opening { curves: Vec<String>, measure: Shape },
+    Opening {
+        curves: Vec<String>,
+        measure: Shape,
+    },
     BelowEyes(String),
-    Depth { of: String, from: String },
+    Depth {
+        of: String,
+        from: String,
+    },
     Width(String),
-    Ratio { of: String, to: String },
-    Bow { curves: Vec<String>, at: f64 },
-    Peak { curves: Vec<String> },
+    Ratio {
+        of: String,
+        to: String,
+    },
+    Bow {
+        curves: Vec<String>,
+        at: f64,
+    },
+    Peak {
+        curves: Vec<String>,
+    },
+    BodyHeightN,
+    BodyTotalHeight,
+    BodyLegRatio,
+    BodyJointSpan {
+        a: String,
+        b: String,
+    },
+    BodySectionWidth(String),
+    BodySectionCircumference {
+        sections: Vec<String>,
+    },
+    BodySectionRatio {
+        of: String,
+        to: String,
+        circumference: bool,
+    },
+    BodyBustProjection {
+        bust: String,
+        reference: String,
+    },
+    BodyArmAngle {
+        upper_l: String,
+        lower_l: String,
+        upper_r: String,
+        lower_r: String,
+    },
+    BodyCuffVertices(String),
+    BodyCuffSymmetryError,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -278,6 +409,8 @@ pub struct Hints {
     pub blink: Option<String>,
     #[serde(default)]
     pub open: Option<String>,
+    #[serde(default)]
+    pub joints: BTreeMap<String, [f64; 3]>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -370,6 +503,10 @@ pub struct Curve {
 pub struct Section {
     pub level: f64,
     pub width: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circumference_m: Option<f64>,
     pub left: SurfacePoint,
     pub right: SurfacePoint,
     pub support: [f64; 2],
