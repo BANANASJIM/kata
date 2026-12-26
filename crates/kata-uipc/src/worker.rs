@@ -175,6 +175,8 @@ pub fn decode_response(bytes: &[u8], problem: &Problem, meta: BackendMeta) -> Re
         converged: payload.converged,
         newton_steps: payload.newton_steps,
         retries: payload.retries,
+        bisections: 0,
+        target_fraction: 1.,
         residual_n: payload.residual_n,
         seconds: payload.seconds,
         positions: payload.positions,

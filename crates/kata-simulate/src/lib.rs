@@ -4,7 +4,9 @@
 //! energy minimization, Newton steps, and contact are delegated through `backend`.
 mod audit;
 mod backend;
+mod hinges;
 mod material;
+mod motion;
 mod prepare;
 mod rest;
 pub mod spring_settle;
@@ -13,8 +15,9 @@ mod volume;
 mod weld;
 
 use glam::DVec3;
+pub use hinges::oriented_hinges;
 use kata_model::Mesh;
-pub use material::Material;
+pub use material::{Material, surface_rest_digest};
 pub use rest::{Measures, Turned, measure, reshape_rest, rest_rows};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,7 +26,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub use volume::{BodyVolume, Fiber};
 
 /// Bumped whenever Kata changes how it builds a solver problem from the same settings.
-const ADAPTER: u32 = 7;
+const ADAPTER: u32 = 8;
 const CONFIG: &str = include_str!("../../../assets/soft_solve.json");
 
 #[derive(Deserialize)]
@@ -33,6 +36,7 @@ struct Config {
     near_m: f64,
     min_gap_m: f64,
     solver: kata_physics::Config,
+    motion: motion::Limits,
 }
 
 fn config() -> &'static Config {
@@ -51,7 +55,6 @@ struct SolverOverrides {
     pin_stiffness_n_m: Option<f64>,
     pin_tolerance_m: Option<f64>,
     step_reach_m: Option<f64>,
-    continuation_steps: Option<u32>,
     min_contact_stiffness: Option<f64>,
     max_contact_stiffness: Option<f64>,
     friction_stick_slide_threshold: Option<f64>,
@@ -78,17 +81,11 @@ impl SolverOverrides {
         let min_gap_m = positive("min_gap_m", self.min_gap_m.unwrap_or(base.min_gap_m))?;
         let attempts = self.attempts.unwrap_or(base.solver.attempts);
         let halvings = self.halvings.unwrap_or(base.solver.halvings);
-        let continuation_steps = continuation_steps
-            .or(self.continuation_steps)
-            .unwrap_or(base.solver.continuation_steps);
         if attempts == 0 {
             return Err(Error::Input("solver.attempts must be positive".into()));
         }
         if halvings == 0 {
             return Err(Error::Input("solver.halvings must be positive".into()));
-        }
-        if continuation_steps == 0 {
-            return Err(Error::Input("continuation_steps must be at least 1".into()));
         }
         let solver_config = kata_physics::Config {
             threads: threads.unwrap_or(base.solver.threads),
@@ -105,7 +102,8 @@ impl SolverOverrides {
                 self.pin_tolerance_m.unwrap_or(base.solver.pin_tolerance_m),
             )?,
             step_reach_m: positive("step_reach_m", self.step_reach_m.unwrap_or(base.solver.step_reach_m))?,
-            continuation_steps,
+            continuation_steps: continuation_steps.unwrap_or(base.solver.continuation_steps),
+            max_bisections: 0,
         };
         let defaults = kata_physics::ContactParams::default();
         let min_stiffness = positive(
@@ -196,13 +194,13 @@ pub(crate) struct SegmentSpec {
     pub(crate) tension_only: bool,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct HingeSpec {
-    pub(crate) verts: [u64; 4],
-    pub(crate) rest_angle: f64,
-    pub(crate) edge_over_height: f64,
-    pub(crate) stiffness: f64,
+pub struct HingeSpec {
+    pub verts: [u64; 4],
+    pub rest_angle: f64,
+    pub edge_over_height: f64,
+    pub stiffness: f64,
 }
 
 fn resolve_node(object: &Object, node: NodeRef, body_name: &str) -> Result<u32, String> {
@@ -588,7 +586,7 @@ struct PinSpec {
     tolerance_m: Option<f64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Body {
     #[serde(default)]
@@ -680,10 +678,9 @@ struct Object {
     solver_points: Vec<Option<usize>>,
     /// For a fully fixed part, the welded points' targets.
     pinned_target: Option<Vec<DVec3>>,
-    /// The faces that take part in contact, the start checks and the receipt, in the part's point indices, and
-    /// each one's index among the part's triangles.
+    /// Contact triangles in the part's point indices and their source polygon IDs.
     faces: Vec<[u32; 3]>,
-    face_ids: Vec<u32>,
+    face_keys: Vec<u64>,
     rest_digest: Option<String>,
 }
 
@@ -714,7 +711,7 @@ impl Settings {
         volumes: &BTreeMap<String, BodyVolume>,
     ) -> Result<Value, Error> {
         self.validate()?;
-        let (near_m, min_gap_m, solver_config, contact_params) =
+        let (near_m, min_gap_m, mut solver_config, contact_params) =
             self.solver.resolve(self.threads, self.continuation_steps)?;
         let names: Vec<&String> = self.bodies.keys().collect();
         let pairs = Self::parse_pairs(&self.contacts, &names, "contact")?;
@@ -758,6 +755,12 @@ impl Settings {
             attachments,
             links,
         };
+        if self.continuation_steps.is_none()
+            && let Some(steps) = config().motion.steps(&problem.bodies)
+        {
+            solver_config.continuation_steps = steps;
+            solver_config.max_bisections = config().motion.max_bisections;
+        }
         let reply = backend::solve(&problem, &solver_config, self.backend.as_deref())?;
         let x = Self::unpack_positions(&reply, &objects);
         let geometry = audit::geometry(&names, &objects, &problem, &audit_pairs, &x)?;
@@ -790,6 +793,8 @@ impl Settings {
                 "residual_n": reply.residual_n,
                 "newton_steps": reply.newton_steps,
                 "retries": reply.retries,
+                "bisections": reply.bisections,
+                "target_fraction": reply.target_fraction,
                 "seconds": reply.seconds,
                 "start": if self.start.is_some() { "given" } else { "stored" },
                 "reached": reached_map,
@@ -950,6 +955,7 @@ fn solver_json(
         "pin_tolerance_m": solver_config.pin_tolerance_m,
         "step_reach_m": solver_config.step_reach_m,
         "continuation_steps": solver_config.continuation_steps,
+        "max_bisections": solver_config.max_bisections,
         "min_contact_stiffness": contact.min_stiffness,
         "max_contact_stiffness": contact.max_stiffness,
         "friction_stick_slide_threshold": contact.friction_stick_slide_threshold,

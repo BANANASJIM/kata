@@ -41,7 +41,7 @@ impl Solver for Stark {
     }
 }
 
-fn solve_once(problem: &Problem, config: &Config) -> Result<Reply, Error> {
+fn solve_once(problem: &Problem, config: &Config) -> Result<wire::Attempt, Error> {
     let run = process::Run::prepare()?;
     let bytes = wire::encode(problem, config, &run.codegen, &run.output);
     let reply = run.execute(&bytes, config)?;
@@ -51,28 +51,8 @@ fn solve_once(problem: &Problem, config: &Config) -> Result<Reply, Error> {
 pub fn solve(problem: &Problem, config: &Config) -> Result<Reply, Error> {
     problem.validate()?;
     config.validate()?;
-    let steps = config.continuation_steps;
-    if steps == 1 {
-        return solve_once(problem, config);
+    if config.continuation_steps == 1 && config.max_bisections == 0 {
+        return Ok(solve_once(problem, config)?.reply);
     }
-    let mut current: Vec<Vec<[f64; 3]>> = problem.bodies.iter().map(|b| b.start.clone()).collect();
-    let mut total_newton = 0_u32;
-    let mut total_retries = 0_u32;
-    let mut total_seconds = 0.0_f64;
-    let mut last_reply = None;
-    for step in 1..=steps {
-        let t = f64::from(step) / f64::from(steps);
-        let sub = continuation::step_problem(problem, &current, t);
-        let reply = solve_once(&sub, config)?;
-        total_newton = total_newton.saturating_add(reply.newton_steps);
-        total_retries = total_retries.saturating_add(reply.retries);
-        total_seconds += reply.seconds;
-        current.clone_from(&reply.positions);
-        last_reply = Some(reply);
-    }
-    let mut final_reply = last_reply.expect("steps >= 1");
-    final_reply.newton_steps = total_newton;
-    final_reply.retries = total_retries;
-    final_reply.seconds = total_seconds;
-    Ok(final_reply)
+    continuation::solve(problem, config)
 }

@@ -183,10 +183,6 @@ pub struct Problem {
     pub pairs: Vec<[u32; 2]>,
 }
 
-const fn default_continuation_steps() -> u32 {
-    1
-}
-
 /// Solver-neutral execution, step, contact, and pin budgets.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -203,8 +199,10 @@ pub struct Config {
     /// Largest point movement in one trial step when contact is declared; longer trials are cut back.
     pub step_reach_m: f64,
     /// Number of incremental continuation steps ramping kinematic/pin targets from `start` to `target`.
-    #[serde(default = "default_continuation_steps")]
     pub continuation_steps: u32,
+    /// Extra motion subdivisions allowed after failed equilibrium solves. Zero fixes the schedule.
+    #[serde(default)]
+    pub max_bisections: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,6 +220,10 @@ pub struct Reply {
     pub newton_steps: u32,
     /// Restarts after the solver stiffened a pin or contact penalty.
     pub retries: u32,
+    /// Number of rejected motion steps split into smaller increments.
+    pub bisections: u32,
+    /// Fraction of the prescribed motion at which the returned residual was evaluated.
+    pub target_fraction: f64,
     /// Largest point force at `positions`.
     pub residual_n: f64,
     pub seconds: f64,
@@ -747,6 +749,7 @@ mod tests {
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
             continuation_steps: 1,
+            max_bisections: 0,
         };
         assert!(cfg.validate().is_ok());
         assert!(matches!(

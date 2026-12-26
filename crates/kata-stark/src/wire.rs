@@ -4,7 +4,7 @@ use kata_physics::{BackendMeta, Body, Config, Error, Kind, Problem, Reply};
 use std::path::Path;
 
 const MAGIC: u32 = 0x4B53_544B;
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 struct Writer(Vec<u8>);
 
@@ -197,7 +197,12 @@ impl Reader<'_> {
     }
 }
 
-pub fn decode(bytes: &[u8], problem: &Problem) -> Result<Reply, Error> {
+pub struct Attempt {
+    pub reply: Reply,
+    pub stalled: bool,
+}
+
+pub fn decode(bytes: &[u8], problem: &Problem) -> Result<Attempt, Error> {
     let mut r = Reader(bytes);
     if r.u32()? != MAGIC {
         return Err(Error::Failed("Stark's reply is not a kata-stark reply".into()));
@@ -211,6 +216,7 @@ pub fn decode(bytes: &[u8], problem: &Problem) -> Result<Reply, Error> {
     }
     let converged = r.take::<1>()?[0] == 1;
     let finite = r.take::<1>()?[0] == 1;
+    let stalled = r.take::<1>()?[0] == 1;
     let newton_steps = r.u32()?;
     let retries = r.u32()?;
     let residual_n = r.f64()?;
@@ -243,7 +249,7 @@ pub fn decode(bytes: &[u8], problem: &Problem) -> Result<Reply, Error> {
             problem.tolerance_n
         )));
     }
-    Ok(Reply {
+    let reply = Reply {
         backend: BackendMeta {
             name: "stark",
             version: COMMIT,
@@ -251,10 +257,13 @@ pub fn decode(bytes: &[u8], problem: &Problem) -> Result<Reply, Error> {
         converged,
         newton_steps,
         retries,
+        bisections: 0,
+        target_fraction: 1.,
         residual_n,
         seconds,
         positions,
-    })
+    };
+    Ok(Attempt { reply, stalled })
 }
 
 #[cfg(test)]
@@ -299,6 +308,7 @@ mod tests {
         w.0.extend(COMMIT.as_bytes());
         w.u8(1);
         w.u8(u8::from(finite));
+        w.u8(0);
         w.u32(3);
         w.u32(0);
         w.f64(0.);
@@ -391,6 +401,7 @@ mod tests {
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
             continuation_steps: 1,
+            max_bisections: 0,
         };
         let encoded = encode(&problem, &cfg, Path::new("/tmp/cg"), Path::new("/tmp/out"));
         assert_eq!(&encoded[..4], &MAGIC.to_le_bytes());

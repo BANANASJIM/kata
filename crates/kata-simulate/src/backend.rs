@@ -249,6 +249,7 @@ mod tests {
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
             continuation_steps: 1,
+            max_bisections: 0,
         };
         let uipc_reply = select(BACKENDS, &problem.required_capabilities(), Some("auto"))
             .expect("auto selects uipc when available")
@@ -339,6 +340,7 @@ mod tests {
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
             continuation_steps: 1,
+            max_bisections: 0,
         };
         let uipc_reply = select(BACKENDS, &problem.required_capabilities(), Some("auto"))
             .expect("auto selects uipc when available")
@@ -454,6 +456,7 @@ mod tests {
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
             continuation_steps: 6,
+            max_bisections: 0,
         };
         let sup_start = vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.2, 0.0]];
         let sup_target = vec![[0.0, 0.0, 0.03], [0.2, 0.0, 0.03], [0.0, 0.2, 0.03]];
@@ -534,6 +537,7 @@ mod tests {
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
             continuation_steps: 4,
+            max_bisections: 0,
         };
         let sup_start = vec![[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.2, 0.0]];
         let sup_target = vec![[0.0, 0.0, 0.02], [0.2, 0.0, 0.02], [0.0, 0.2, 0.02]];
@@ -818,6 +822,7 @@ mod tests {
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
             continuation_steps,
+            max_bisections: 0,
         }
     }
 

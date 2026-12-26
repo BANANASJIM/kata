@@ -1,6 +1,12 @@
 {
   "near_m": 1e-5,
   "min_gap_m": 1e-7,
+  "motion": {
+    "displacement_m": 0.02,
+    "rotation_deg": 20.0,
+    "max_steps": 64,
+    "max_bisections": 8
+  },
   "solver": {
     "threads": 1,
     "attempts": 30,
@@ -8,8 +14,8 @@
     "timeout_s": 1800,
     "drain_s": 5,
     "pin_stiffness_n_m": 1e6,
-    "pin_tolerance_m": 1e-6,
-    "step_reach_m": 0.002,
+    "pin_tolerance_m": 2e-4,
+    "step_reach_m": 0.006,
     "continuation_steps": 1
   }
 }

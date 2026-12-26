@@ -1,5 +1,5 @@
 //! Rigid-aware target interpolation for incremental continuation solves.
-use kata_physics::Problem;
+use kata_physics::{Config, Error, Problem, Reply};
 
 const RIGID_FIT_TOL_M: f64 = 1e-5;
 const JACOBI_SWEEPS: usize = 32;
@@ -137,7 +137,7 @@ fn max_eigenvector_4x4(mut mat: [[f64; 4]; 4]) -> [f64; 4] {
 /// via Horn's quaternion method, returning `None` if the motion is non-rigid or degenerate.
 fn fit_rigid(start: &[[f64; 3]], target: &[[f64; 3]]) -> Option<([f64; 4], [f64; 3], [f64; 3])> {
     let n = start.len();
-    if n < 3 || n != target.len() {
+    if n < 2 || n != target.len() {
         return None;
     }
     let count = u32::try_from(n).ok()?;
@@ -252,6 +252,44 @@ pub fn step_problem(original: &Problem, current: &[Vec<[f64; 3]>], t: f64) -> Pr
     sub
 }
 
+/// Rejected Newton iterates (including exhausted inversion backtracking) never become warm starts.
+pub fn solve(problem: &Problem, config: &Config) -> Result<Reply, Error> {
+    let mut current: Vec<_> = problem.bodies.iter().map(|b| b.start.clone()).collect();
+    let mut accepted = 0.;
+    let mut bisections = 0;
+    let mut newton = 0_u32;
+    let mut retries = 0_u32;
+    let mut seconds = 0.;
+    let mut pending = Vec::new();
+    for step in 1..=config.continuation_steps {
+        pending.push(f64::from(step) / f64::from(config.continuation_steps));
+        while let Some(t) = pending.pop() {
+            let sub = step_problem(problem, &current, t);
+            let super::wire::Attempt { mut reply, stalled } = super::solve_once(&sub, config)?;
+            newton = newton.saturating_add(reply.newton_steps);
+            retries = retries.saturating_add(reply.retries);
+            seconds += reply.seconds;
+            if stalled && bisections < config.max_bisections {
+                bisections += 1;
+                pending.push(t);
+                pending.push(f64::midpoint(accepted, t));
+                continue;
+            }
+            if !reply.converged || (step == config.continuation_steps && pending.is_empty()) {
+                reply.newton_steps = newton;
+                reply.retries = retries;
+                reply.seconds = seconds;
+                reply.bisections = bisections;
+                reply.target_fraction = t;
+                return Ok(reply);
+            }
+            accepted = t;
+            current = reply.positions;
+        }
+    }
+    unreachable!("positive step count")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +305,13 @@ mod tests {
             let len = norm_sq(sub(mid[j], mid[0])).sqrt();
             assert!((len - 1.0).abs() < 1e-10, "edge {j} length drifted to {len}");
         }
+    }
+
+    #[test]
+    fn a_turning_pair_of_pins_does_not_collapse() {
+        let pins = [[-1., 0., 0.], [1., 0., 0.]];
+        let mid = interpolate_points(&pins, &[pins[1], pins[0]], 0.5);
+        assert!((norm_sq(sub(mid[1], mid[0])) - 4.).abs() < 1e-12);
     }
 
     #[test]

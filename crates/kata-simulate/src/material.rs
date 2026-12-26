@@ -25,6 +25,12 @@ fn column<'a>(mesh: &'a Mesh, key: &str, level: Level, width: usize) -> Result<&
         .ok_or_else(|| format!("expected {key} on {level:?} of width {width}, set the material with soften"))
 }
 
+/// The same rest fingerprint as a solve without extra constitutive layers or volume.
+#[must_use]
+pub fn surface_rest_digest(mesh: &Mesh) -> Option<String> {
+    rest_digest(mesh, &super::Body::default(), None)
+}
+
 /// A short fingerprint of the stored rest shape, so a later step can tell that it changed.
 pub fn rest_digest(mesh: &Mesh, body: &super::Body, volume: Option<&super::BodyVolume>) -> Option<String> {
     let rows = column(mesh, REST, Level::Point, 3).ok()?;

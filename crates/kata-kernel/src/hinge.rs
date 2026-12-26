@@ -10,6 +10,13 @@ pub struct Hinge {
 
 /// Pair exactly two opposite uses. Boundary and non-manifold edges have no unique fold.
 pub fn pairs(faces: impl Iterator<Item = (usize, [usize; 3])>) -> Vec<Hinge> {
+    oriented_pairs(faces).filter_map(Result::ok).collect()
+}
+
+/// As `pairs`, reporting each non-manifold or inconsistently wound edge to strict callers.
+pub fn oriented_pairs(
+    faces: impl Iterator<Item = (usize, [usize; 3])>,
+) -> impl Iterator<Item = Result<Hinge, [usize; 2]>> {
     let mut uses = BTreeMap::new();
     for (face, mut triangle) in faces {
         for _ in 0..3 {
@@ -20,17 +27,14 @@ pub fn pairs(faces: impl Iterator<Item = (usize, [usize; 3])>) -> Vec<Hinge> {
             triangle.rotate_left(1);
         }
     }
-    uses.into_values()
-        .filter_map(|rows| {
-            let &[(first, [a, b, c]), (second, [start, end, d])] = rows.as_slice() else {
-                return None;
-            };
-            (a == end && b == start && a != b).then_some(Hinge {
-                faces: [first, second],
-                points: [a, b, c, d],
-            })
-        })
-        .collect()
+    uses.into_iter().filter_map(|(edge, rows)| match rows.as_slice() {
+        [_] => None,
+        &[(first, [a, b, c]), (second, [start, end, d])] if a == end && b == start && a != b => Some(Ok(Hinge {
+            faces: [first, second],
+            points: [a, b, c, d],
+        })),
+        _ => Some(Err(edge.into())),
+    })
 }
 
 /// Signed angle in radians and its four position derivatives.

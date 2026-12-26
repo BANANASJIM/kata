@@ -13,13 +13,20 @@ pub fn surface(object: &Object, x: &[DVec3]) -> Option<Surface> {
     mesh(object, x).map(|m| m.search)
 }
 
-/// Face index pairs from a contact surface, as the parts' own triangle indices.
-pub fn original_faces(a: &Object, b: &Object, hits: &[[u32; 2]]) -> Vec<[u32; 2]> {
-    hits.iter().map(|&pair| original_pair(a, b, pair)).collect()
+/// Several triangles of a polygon can cross the same neighbour.
+pub fn original_faces(a: &Object, b: &Object, hits: &[[u32; 2]]) -> Vec<[u64; 2]> {
+    let mut pairs: Vec<_> = hits.iter().map(|&pair| original_pair(a, b, pair)).collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
 }
 
-fn original_pair(a: &Object, b: &Object, [i, j]: [u32; 2]) -> [u32; 2] {
-    [a.face_ids[i as usize], b.face_ids[j as usize]]
+fn original_pair(a: &Object, b: &Object, [i, j]: [u32; 2]) -> [u64; 2] {
+    let mut keys = [a.face_keys[i as usize], b.face_keys[j as usize]];
+    if std::ptr::eq(a, b) {
+        keys.sort_unstable();
+    }
+    keys
 }
 
 fn mesh<'a>(object: &'a Object, x: &'a [DVec3]) -> Option<distance::Mesh<'a>> {
@@ -181,4 +188,33 @@ pub fn body(object: &Object, x: &[DVec3]) -> Value {
         "peak_m": peak,
         "rest_digest": object.rest_digest,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Body, prepare};
+    use kata_model::Mesh;
+
+    #[test]
+    fn polygon_pairs_deduplicate_only_within_their_part_order() {
+        let high = u64::MAX;
+        let low = high - 1;
+        let mesh = Mesh {
+            positions: [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.]].into(),
+            indices: [[0, 1, 2], [0, 2, 3], [0, 3, 4]].into(),
+            polygon_sizes: Some([4, 3].into()),
+            face_ids: Some([high, low].into()),
+            ..Mesh::default()
+        };
+        let make = || {
+            prepare::body(&mesh, &Body::default(), None, false, true, None, (1e6, 1e-6))
+                .expect("plate")
+                .0
+        };
+        let part = make();
+        let hits = [[0, 2], [1, 2], [2, 0]];
+        assert_eq!(original_faces(&part, &part, &hits), [[low, high]]);
+        assert_eq!(original_faces(&part, &make(), &hits), [[low, high], [high, low]]);
+    }
 }
