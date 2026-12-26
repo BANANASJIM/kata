@@ -102,6 +102,7 @@ def export_vrm(  # noqa: PLR0913
     profile: str | Path = "vrm1",
     normals: str = "transform",
     shading_normals: str = "bake_to_normal",
+    gaze: Mapping[str, Any] | None = None,
     look_at_output_scale: float | None = None,
     preview: bool = False,
 ) -> tuple[bytes, list[dict[str, Any]]]:
@@ -119,6 +120,7 @@ def export_vrm(  # noqa: PLR0913
         profile=str(profile),
         normals=normals,
         shading_normals=shading_normals,
+        gaze=gaze,
         look_at_output_scale=look_at_output_scale,
         preview=preview,
     )

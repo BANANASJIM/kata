@@ -90,6 +90,14 @@ pub struct Morph {
     pub normals: Option<Column<[f32; 3]>>,
 }
 
+impl Morph {
+    #[must_use]
+    pub fn is_zero(&self) -> bool {
+        let zero = |values: &Column<[f32; 3]>| values.as_flattened().iter().all(|&x| x == 0.);
+        zero(&self.positions) && self.normals.as_ref().is_none_or(zero)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Anchor {
     pub face: u32,

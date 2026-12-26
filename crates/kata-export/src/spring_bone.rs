@@ -176,7 +176,7 @@ mod tests {
         }
     }
 
-    fn humanoid_tree() -> (PartTree, Mapping) {
+    fn humanoid_tree() -> PartTree {
         let (skeleton, bones) = humanoid_skeleton();
         let mut parts = BTreeMap::new();
         parts.insert(
@@ -187,24 +187,21 @@ mod tests {
                 ..Mesh::default()
             },
         );
-        let tree = PartTree {
+        PartTree {
             parts,
             skeleton: Some(skeleton),
             spring_bones: sample_spring_bones(),
-            ..PartTree::default()
-        };
-        (
-            tree,
-            Mapping {
+            mapping: Mapping {
                 bones,
-                expressions: BTreeMap::new(),
+                ..Mapping::default()
             },
-        )
+            ..PartTree::default()
+        }
     }
 
     #[test]
     fn vrm_and_glb_write_and_read_back_spring_bones() {
-        let (tree, mapping) = humanoid_tree();
+        let tree = humanoid_tree();
         let profile = Profile::builtin("vrm1").expect("builtin vrm1");
         let mut meta = Map::new();
         meta.insert("name".into(), json!("Synthetic"));
@@ -213,7 +210,7 @@ mod tests {
         let (vrm_bytes, manifest) = export_mtoon(
             &tree,
             &profile,
-            &mapping,
+            &crate::Gaze::default(),
             &meta,
             &BTreeMap::new(),
             NormalPolicy::Transform,

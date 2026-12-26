@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from kata.core.value import Data
 from kata.io.export.common import _manifest_entry, _thaw
-from kata.io.export.geometry import _CollectedParts, _remap_bind
+from kata.io.export.geometry import _CollectedParts, _remap_bind, _remap_mapping
 from kata.kernels import native
 
 if TYPE_CHECKING:
@@ -56,7 +56,7 @@ def _pose_binds(rows: list[dict[str, Any]], collected: _CollectedParts) -> Binds
     return list(binds.values())
 
 
-def _composed(held: Any, collected: _CollectedParts, told: list[str]) -> dict[str, Binds]:
+def _table(held: Any) -> dict[str, Any]:
     if held is None:
         return {}
     table = _thaw(held.value) if isinstance(held, Data) else None
@@ -66,13 +66,19 @@ def _composed(held: Any, collected: _CollectedParts, told: list[str]) -> dict[st
             "face.eye_rig take its table of expressions alone, not the whole report"
         )
         raise ValueError(message)
+    return table
+
+
+def _composed(
+    table: dict[str, Any], collected: _CollectedParts, turns: dict[str, Any], told: list[str]
+) -> dict[str, Binds]:
     found: dict[str, Binds] = {}
     internal = native.protocol()["internal_morphs"]["names"]
     for name in [name for name in table if name not in internal]:
         binds = _pose_binds(table[name]["morphs"], collected)
         if lost := {row["morph"] for row in table[name]["morphs"]} - {bind["morph"] for bind in binds}:
             told.append(f"{name} lacks {', '.join(sorted(lost))}, which no exported part has")
-        if table[name].get("joints"):
+        if table[name].get("joints") and name not in turns:
             told.append(f"the joint turns of {name} are left out")
         if binds:
             found[name] = binds
@@ -120,14 +126,33 @@ def _tell_idle(expressions: Mapping[str, Binds], parts: Mapping[str, Mapping[str
         _manifest_entry(manifest, "suspect", "morphs", f"{note}, or bind them in mapping['expressions']")
 
 
+def _explicit(expressions: Any, gaze: set[str], turns: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(expressions, dict):
+        message = "mapping.expressions must be a mapping of names to binds"
+        raise TypeError(message)
+    explicit = dict(expressions)
+    for name, pose in explicit.items():
+        if name not in gaze or not isinstance(pose, dict):
+            continue
+        if set(pose) != {"morphs", "joints"}:
+            message = f"mapping.expressions[{name!r}] needs 'morphs' and 'joints'"
+            raise ValueError(message)
+        if not isinstance(pose["morphs"], list) or not isinstance(pose["joints"], dict):
+            message = f"mapping.expressions[{name!r}] needs a list of morphs and a mapping of joints"
+            raise TypeError(message)
+        turns[name] = pose["joints"]
+        explicit[name] = pose["morphs"]
+    return explicit
+
+
 def standard_mapping(
     mapping: Mapping[str, Any] | None,
     held: Any,
     skeleton: Skeleton | None,
     collected: _CollectedParts,
     manifest: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """The mapping with each section it leaves out filled by standard names; `held` is the `expression` value."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Resolve missing sections by standard names and keep the gaze turns alongside the morph binds."""
     protocol, parts = native.protocol(), collected.parts
     given = dict(mapping or {})
     if "bones" not in given:
@@ -135,14 +160,22 @@ def standard_mapping(
         given["bones"] = {row["name"]: row["name"] for row in protocol["skeleton"]["joints"] if row["name"] in joints}
         note = f"{len(given['bones'])} joints with standard names are the bones of those names"
         _manifest_entry(manifest, "defaulted", "mapping.bones", note)
-    if "expressions" not in given:
+    table = _table(held)
+    controls = [name for names in protocol["expressions"]["controls"].values() for name in names]
+    gaze = {name for name in controls if name.startswith("eye.look_")}
+    turns = {name: pose["joints"] for name, pose in table.items() if name in gaze and pose.get("joints")}
+    if "expressions" in given:
+        explicit = _explicit(given["expressions"], gaze, turns)
+        turns = {name: joints for name, joints in turns.items() if name in explicit and joints}
+        given["expressions"] = explicit
+        given = _remap_mapping(given, collected, manifest) or {}
+    else:
         told: list[str] = []
-        controls = [name for names in protocol["expressions"]["controls"].values() for name in names]
-        found = _named(controls, parts, told) | _composed(held, collected, told)
+        found = _named(controls, parts, told) | _composed(table, collected, turns, told)
         given["expressions"] = _compounds(found, parts, told) | found
         named = ", ".join(given["expressions"]) or "none"
         _manifest_entry(manifest, "defaulted", "mapping.expressions", f"from names: {named}")
         for line in told:
             _manifest_entry(manifest, "defaulted", "mapping.expressions", line)
         _tell_idle(given["expressions"], parts, manifest)
-    return given
+    return given, turns

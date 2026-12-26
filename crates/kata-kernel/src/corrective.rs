@@ -1,16 +1,16 @@
-use glam::Vec3;
-use kata_model::{Column, Mesh, PartTree};
+use glam::Mat4;
+use kata_model::{Column, Mesh};
 
-pub fn unskin(tree: &PartTree, mesh: &Mesh, delta: &[Vec3]) -> Result<Column<[f32; 3]>, String> {
+pub fn unskin(matrices: &[Mat4], mesh: &Mesh, delta: &[[f32; 3]]) -> Result<Column<[f32; 3]>, String> {
     if mesh.positions.len() != delta.len() {
         return Err("give one displacement per vertex".into());
     }
-    let goals: Vec<_> = delta.iter().map(|d| d.extend(1.).to_array()).collect();
-    super::lbs::pull(mesh, &super::skinning(tree), &goals, true)
+    let goals: Vec<_> = delta.iter().map(|&[x, y, z]| [x, y, z, 1.]).collect();
+    super::lbs::pull(mesh, matrices, &goals, true)
 }
 
 pub fn residual(
-    matrices: &[glam::Mat4],
+    matrices: &[Mat4],
     mesh: &Mesh,
     positions: &[[f32; 3]],
     mask: Option<&[f32]>,

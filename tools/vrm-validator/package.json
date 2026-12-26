@@ -4,6 +4,8 @@
   "description": "Test-only runner for the maintained VRM validator",
   "type": "module",
   "dependencies": {
+    "@pixiv/three-vrm": "3.7.0",
+    "three": "0.188.0",
     "vrm-validator": "2.0.0-dev.3.10"
   }
 }

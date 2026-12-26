@@ -149,10 +149,7 @@ impl<'a> Edge<'a> {
                         .ok()
                         .and_then(|index| tree.parts.get(path)?.morphs.get(index));
                     if let Some((morph, delta)) = morph
-                        && delta
-                            .positions
-                            .iter()
-                            .any(|offset| offset.iter().any(|&value| value != 0.0))
+                        && !delta.is_zero()
                     {
                         binds.push(MorphBind {
                             part: path.clone(),
