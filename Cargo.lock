@@ -1172,6 +1172,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-image"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "image",
+]
+
+[[package]]
 name = "kata-kernel"
 version = "0.1.0"
 dependencies = [
@@ -1194,8 +1202,8 @@ dependencies = [
  "fastnoise-lite",
  "glam 0.33.12",
  "gltf",
- "image",
  "kata-gpu",
+ "kata-image",
  "kata-model",
  "meshopt",
  "parry3d",
@@ -1241,6 +1249,7 @@ dependencies = [
  "kata-face",
  "kata-garment",
  "kata-hair",
+ "kata-image",
  "kata-kernel",
  "kata-lib",
  "kata-model",
@@ -1329,8 +1338,8 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "half",
- "image",
  "kata-gpu",
+ "kata-image",
  "kata-model",
  "rayon",
  "serde",

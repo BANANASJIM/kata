@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 LAYERS = {
     "kata-model": 0,
     "kata-gpu": 0,
+    "kata-image": 0,
     "kata-physics": 0,
     "kata-lib": 1,
     "kata-kernel": 1,
@@ -40,7 +42,8 @@ ADAPTER_ALLOWLIST: dict[str, set[str]] = {
     "wgpu": {"kata-gpu", "kata-view"},
     "naga": {"kata-gpu"},
     "pollster": {"kata-gpu"},
-    "image": {"kata-lib", "kata-view"},
+    "image": {"kata-image"},
+    "faer": {"kata-lib"},
     "png": set(),
     "rstar": set(),
     "ufbx": {"kata-lib"},
@@ -57,6 +60,27 @@ ADAPTER_ALLOWLIST: dict[str, set[str]] = {
     "rustix": {"kata-stark"},
     "pyo3": {"kata-py"},
     "numpy": {"kata-py"},
+}
+
+
+INFRA_CRATES = {
+    "blake2",
+    "bytemuck",
+    "cmake",
+    "data-url",
+    "fs4",
+    "glam",
+    "half",
+    "rayon",
+    "regex",
+    "serde",
+    "serde_json",
+    "serde_path_to_error",
+    "sha2",
+    "tempfile",
+    "thiserror",
+    "unicode-normalization",
+    "urlencoding",
 }
 
 
@@ -79,6 +103,26 @@ def test_crates_depend_only_on_lower_layers() -> None:
         for dependency in package["dependencies"]:
             if dependency["name"] in LAYERS:
                 assert LAYERS[dependency["name"]] < LAYERS[package["name"]], (package["name"], dependency["name"])
+
+
+def test_adapter_ownership_complete() -> None:
+    dependencies = {dep["name"] for package in _workspace_packages() for dep in package["dependencies"]}
+    assert not INFRA_CRATES.intersection(ADAPTER_ALLOWLIST)
+    unclassified = dependencies - LAYERS.keys() - INFRA_CRATES - ADAPTER_ALLOWLIST.keys()
+    assert not unclassified, f"Classify each new dependency as an adapter or infrastructure: {sorted(unclassified)}"
+
+
+def test_view_uses_wgpu_only_in_gpu_backend() -> None:
+    # kata-gpu owns the shared device and compute. Only the raster backend builds render pipelines directly.
+    view = REPO_ROOT / "crates" / "kata-view"
+    backend = view / "src" / "gpu"
+    package = next(pkg for pkg in _workspace_packages() if pkg["name"] == "kata-view")
+    names = {"wgpu"} | {
+        dep["rename"].replace("-", "_") for dep in package["dependencies"] if dep["name"] == "wgpu" and dep["rename"]
+    }
+    for file in view.rglob("*.rs"):
+        if backend not in file.parents:
+            assert not names.intersection(re.findall(r"\w+", file.read_text())), file.relative_to(view)
 
 
 def test_external_and_solver_crate_boundaries() -> None:

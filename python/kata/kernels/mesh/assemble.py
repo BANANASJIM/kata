@@ -12,7 +12,7 @@ from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh import weld as mesh_weld
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from kata.kernels.mesh.seam import SeamMesh
     from kata.kernels.mesh.weld import NamedSubdEvaluator
@@ -26,6 +26,7 @@ class AssembleOptions:
     validate_seams: bool
     tag_parts: bool
     subd_evaluator: NamedSubdEvaluator | None
+    whole_policies: Mapping[str, mesh_combine.WholePolicy]
 
 
 def assemble_combined(
@@ -74,7 +75,7 @@ def assemble_combined(
         ctx, derived_face_ids, tag_parts=options.tag_parts, discrete_offsets=discrete_offsets
     )
     edge = mesh_combine.combine_edges(ctx, pt_offsets, weld_res.remap, differing, tag_parts=options.tag_parts)
-    whole = mesh_combine.combine_whole(ctx, face_id_remaps, (unified_joints, unified_mats))
+    whole = mesh_combine.combine_whole(ctx, face_id_remaps, (unified_joints, unified_mats), options.whole_policies)
 
     seams: list[dict[str, Any]] | None = None
     if options.validate_seams and options.tol is not None:

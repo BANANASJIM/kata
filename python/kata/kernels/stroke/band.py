@@ -22,7 +22,7 @@ from kata.kernels.stroke.line import (
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-    from kata.kernels.stroke.draw import Stroke
+    from kata.kernels.stroke.line import StrokeSpec
 
 type Array = NDArray[np.float64]
 # Rows over which the way the skin faces is evened out where a stroke is not drawn in front view.
@@ -43,7 +43,7 @@ class Band:
 class OnSkin:
     """A stroke on the skin."""
 
-    def __init__(self, stroke: Stroke) -> None:
+    def __init__(self, stroke: StrokeSpec) -> None:
         if stroke.width is None:
             message = "a stroke on the skin needs a width; only one on a curve can fill from there"
             raise ValueError(message)
@@ -56,8 +56,8 @@ class OnSkin:
             _, missed = self.surface.seen(ends, stroke.base)
             if missed.any():
                 message = (
-                    f"no skin faces the front at {ends[missed].round(4).tolist()}, as over an open eye or beside the "
-                    "head; a stroke may cross an opening, but begins and ends on the skin"
+                    f"no skin faces the front at {ends[missed].round(4).tolist()}. "
+                    "A stroke may cross an opening, but begins and ends on the skin"
                 )
                 raise ValueError(message)
         self.knots = knots(controls)
@@ -103,7 +103,7 @@ class OnSkin:
         if missed.all():
             return self.surface.nearest(points, state)
         if missed.any():
-            # Over an opening the skin beside it says how deep to look, so that the near lid is found and not the other.
+            # Use the adjacent depth to avoid jumping to the opposite edge of an opening.
             off = np.linalg.norm(points[missed][:, None, :XY] - points[~missed][:, :XY], axis=2)
             depth = found.read(self.surface.at(state))[~missed, 2][off.argmin(axis=1)]
             beside = self.surface.nearest(np.c_[points[missed][:, :XY], depth], state)

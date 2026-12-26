@@ -178,10 +178,21 @@ def pose_skin(  # noqa: PLR0913
     if pose is not None and morphs is not None:
         message = "Choose pose or morphs"
         raise ValueError(message)
-    working, out_whole = _prepare_pose_skin(geometry, skeleton)
     pose_morphs = None if pose is None else pose.value.get("morphs", ())
     active = skin_kernel.collect_active_morphs(morphs, pose_morphs, part)
-    mesh = native.pose_skin(packing.from_geometry(working), _matrices(skeleton, rest), active, bake=bake)
+    return _pose_skin(geometry, skeleton, rest=rest, active=active, bake=bake)
+
+
+def _pose_skin(
+    geometry: Geometry,
+    skeleton: Skeleton,
+    *,
+    rest: Skeleton | None = None,
+    active: Mapping[str, float] | None = None,
+    bake: bool = False,
+) -> Geometry:
+    working, out_whole = _prepare_pose_skin(geometry, skeleton)
+    mesh = native.pose_skin(packing.from_geometry(working), _matrices(skeleton, rest), active or {}, bake=bake)
     return packing.to_geometry(mesh, out_whole)
 
 
@@ -234,6 +245,20 @@ def closest_points(  # noqa: PLR0913
     >>> hits["face"][hits["matched"]].tolist()
     [0]
     """
+    return _closest_points(
+        geometry, points, region=region, normals=normals, max_angle_deg=max_angle_deg, max_distance_m=max_distance_m
+    )
+
+
+def _closest_points(  # noqa: PLR0913
+    geometry: Geometry,
+    points: ArrayLike,
+    *,
+    region: str | None = None,
+    normals: ArrayLike | None = None,
+    max_angle_deg: float | None = None,
+    max_distance_m: float | None = None,
+) -> dict[str, NDArray[Any]]:
     mesh = _mesh(geometry) | {"polygon_sizes": geometry.face["size"], "face_ids": geometry.face["id"]}
     return native.closest_points(
         mesh,
@@ -547,8 +572,8 @@ def _bare(geometry: Geometry) -> Geometry:
 
 def _depth(strands: Geometry, body: Mapping[str, Geometry], pose: Skeleton) -> dict[str, NDArray[np.float64]]:
     """How far under the skin of each part each point of the strands is in a pose."""
-    points = pose_skin(strands, pose).point["position"]
-    deep = {name: -closest_points(pose_skin(part, pose), points)["signed_distance"] for name, part in body.items()}
+    points = _pose_skin(strands, pose).point["position"]
+    deep = {name: -_closest_points(_pose_skin(part, pose), points)["signed_distance"] for name, part in body.items()}
     return {name: np.fmax(depth, 0.0) for name, depth in deep.items()}
 
 
@@ -1081,8 +1106,8 @@ def skin_compress(
         skin_kernel.pose_error_stats(
             name,
             geometry.point["id"],
-            pose_skin(geometry, skeleton, rest=rest).point["position"],
-            pose_skin(result, skeleton, rest=rest).point["position"],
+            _pose_skin(geometry, skeleton, rest=rest).point["position"],
+            _pose_skin(result, skeleton, rest=rest).point["position"],
         )
         for name, skeleton in poses.items()
     ]

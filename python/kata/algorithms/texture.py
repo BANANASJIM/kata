@@ -328,6 +328,10 @@ def image_solid(
     >>> img.pixels.shape, img.pixels.dtype.name, img.colorspace
     ((2, 4, 3), 'uint8', 'srgb')
     """
+    return Image(_solid_pixels(width, height, color, colorspace), colorspace)
+
+
+def _solid_pixels(width: int, height: int, color: Sequence[float], colorspace: str) -> NDArray[Any]:
     _check_positive_size(width, height)
     _check_colorspace(colorspace)
     if len(color) not in _VALID_COLOR_COUNTS:
@@ -342,8 +346,7 @@ def image_solid(
     else:
         fill = values
     shape = (height, width) if len(color) == 1 else (height, width, len(color))
-    pixels = np.broadcast_to(fill[0] if len(color) == 1 else fill, shape).copy()
-    return Image(pixels, colorspace)
+    return np.broadcast_to(fill[0] if len(color) == 1 else fill, shape).copy()
 
 
 @register(id="image_from_svg")
@@ -442,6 +445,10 @@ def image_composite(
     >>> out.pixels[0, 0].tolist(), out.colorspace
     ([255, 0, 0], 'srgb')
     """
+    return Image(_composite_pixels(base, overlay, mode, opacity, mask), base.colorspace)
+
+
+def _composite_pixels(base: Image, overlay: Image, mode: str, opacity: float, mask: Image | None) -> NDArray[Any]:
     if mode not in _BLEND_MODES:
         message = f"unknown composite mode {mode!r}; allowed: {sorted(_BLEND_MODES)}"
         raise ValueError(message)
@@ -470,7 +477,7 @@ def image_composite(
         out_rgb = _linear_to_srgb(out_rgb)
     out_values = _composite_channels(base, overlay, out_rgb, out_a)
     target_dtype = np.dtype(np.float32) if base.pixels.dtype == np.dtype(np.float64) else base.pixels.dtype
-    return Image(_from_unit_float(out_values, target_dtype), base.colorspace)
+    return _from_unit_float(out_values, target_dtype)
 
 
 # Metres per pixel of the drawing `paint` lays on a surface, and its longest side in pixels.
@@ -639,7 +646,7 @@ def _ground(base: Image | Sequence[float] | None, width: int, height: int) -> tu
         pixels = base.pixels.reshape(height, width, -1)
         return np.repeat(pixels, _RGB_CHANNELS, axis=2) if pixels.shape[2] == 1 else pixels.copy(), base.colorspace
     solid = (*base, 1.0) if len(base) == _RGB_CHANNELS else base
-    return image_solid(width=width, height=height, color=solid).pixels.copy(), "srgb"
+    return _solid_pixels(width, height, solid, "srgb"), "srgb"
 
 
 @register(id="paint")
@@ -727,7 +734,7 @@ def paint(  # noqa: PLR0913
     # Only what the drawing covers changes.
     rows, columns = np.divmod(seen, width)
     under = Image(pixels[rows, columns][None], space)
-    pixels[rows, columns] = image_composite(under, Image(strokes[None], "srgb")).pixels[0]
+    pixels[rows, columns] = _composite_pixels(under, Image(strokes[None], "srgb"), "over", 1.0, None)[0]
     return Image(pixels, space), report
 
 

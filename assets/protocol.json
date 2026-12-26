@@ -240,6 +240,7 @@
     }
   },
   "expressions": {
+    "overlays": [{"prefixes": ["eye.look"], "exclude": ["eye.look", "eye.blink"]}],
     "controls": {
       "eye": [
         "eye.blink",

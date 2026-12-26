@@ -233,7 +233,6 @@ class _Hanging:
         roots = {name: self._on(t, name) for name in self.names}
         reached = np.linalg.norm(edges[REST] - roots[REST], axis=1, keepdims=True)
         given = self.stroke.depth
-        # Fine at both ends unless told, as a liner is at the corners of an eye.
         fine = _WEDGE * float(np.median(reached)) * np.sqrt(np.sin(np.pi * self.at))
         thickness = np.minimum(reached, (fine if given is None else profile(given, self.at))[:, None])
 

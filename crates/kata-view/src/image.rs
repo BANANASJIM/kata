@@ -15,23 +15,18 @@ fn present_pixels<'a>(
         .map(|pixel| std::array::from_fn(|i| pixel[i] * gain[i]))
         .collect();
     if let Some(bloom) = style.bloom {
-        let [w, h] = size;
-        let bright = ::image::Rgb32FImage::from_raw(
-            w,
-            h,
-            rgb.as_flattened()
-                .iter()
-                .map(|x| (x - bloom.threshold).max(0.))
-                .collect(),
-        )
-        .expect("frame size");
+        let bright: Vec<_> = rgb
+            .as_flattened()
+            .iter()
+            .map(|x| (x - bloom.threshold).max(0.))
+            .collect();
         if bloom.redistribute {
-            for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(bright.as_raw()) {
+            for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(&bright) {
                 *dst -= src * bloom.strength;
             }
         }
-        let glow = ::image::imageops::blur(&bright, bloom.sigma);
-        for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(glow.as_raw()) {
+        let glow = kata_image::blur_rgb32f(size, bright, bloom.sigma);
+        for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(glow) {
             *dst = src.mul_add(bloom.strength, *dst);
         }
     }
@@ -83,15 +78,9 @@ impl Output {
     }
 }
 
-pub fn png_rgba([width, height]: [u32; 2], pixels: &[[u8; 4]]) -> Result<Vec<u8>, Error> {
-    use ::image::ImageEncoder;
-
-    validate_rgba([width, height], pixels.as_flattened())?;
-    let mut out = Vec::new();
-    ::image::codecs::png::PngEncoder::new(&mut out)
-        .write_image(pixels.as_flattened(), width, height, ::image::ExtendedColorType::Rgba8)
-        .map_err(|error| Error::Png(error.to_string()))?;
-    Ok(out)
+pub fn png_rgba(size: [u32; 2], pixels: &[[u8; 4]]) -> Result<Vec<u8>, Error> {
+    validate_rgba(size, pixels.as_flattened())?;
+    kata_image::encode_png_rgba8(size, pixels).map_err(Error::Png)
 }
 
 #[must_use]

@@ -33,6 +33,7 @@ _MISSED = 2.0
 _MET = 0.15
 _DRAWN_GROUPS = 1 << 16
 _MIN_SECTIONS = 2
+_SUBD_LEVEL = 2
 _TILT_DEG = 8.0
 # Share of its width by which a strip may lie on its own mirror image.
 _MOSTLY = 0.5
@@ -642,7 +643,9 @@ def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Geometry:
 
 
 @register(id="subd_evaluate")
-def subd_evaluate(cage: Geometry, *, level: int = 2, derivatives: bool = False) -> tuple[Geometry, dict[str, Any]]:
+def subd_evaluate(
+    cage: Geometry, *, level: int = _SUBD_LEVEL, derivatives: bool = False
+) -> tuple[Geometry, dict[str, Any]]:
     """Sample the subdivision limit, optionally with its Jacobian.
 
     The view faces follow the cage faces in order, `size * 4 ** (level - 1)` of them for each. Smooth polygon-native
@@ -658,6 +661,10 @@ def subd_evaluate(cage: Geometry, *, level: int = 2, derivatives: bool = False) 
     >>> info["level"], "normal" in view.corner
     (1, True)
     """
+    return _subd_evaluate(cage, level=level, derivatives=derivatives)
+
+
+def _subd_evaluate(cage: Geometry, *, level: int, derivatives: bool) -> tuple[Geometry, dict[str, Any]]:
     packed = packing.from_geometry(cage)
     if marks := cage.whole.get("landmarks"):
         anchors = packing.anchor_rows(cage, marks.values())
@@ -1056,7 +1063,7 @@ def _fit_ribbon(line: Mapping[str, Any], width: float, flip: NDArray[Any]) -> Ge
 
 def _free(cage: Geometry, found: Mapping[str, Any]) -> tuple[Geometry, NDArray[np.float32]]:
     """The surface, with how far each place of it is from what decides where it is: 1 is far."""
-    view, info = subd_evaluate(cage, derivatives=True)
+    view, info = _subd_evaluate(cage, level=_SUBD_LEVEL, derivatives=True)
     spread, order = info["jacobian"], packing.rows_by_id(cage.point["id"])
     reach = (found["reach_m"][order[pid][-1]] for pid in info["controls"])
     far = np.array([np.inf if way is None else way for way in reach])
@@ -1084,7 +1091,7 @@ def _fit_drawing(
     look = {"shader": "attribute", "attribute": "fit", "colormap": "diverging", "range": [-1.0, 1.0]}
     compared = "against" in found
     if compared:
-        view = subd_evaluate(cage, level=found["level"])[0]
+        view = _subd_evaluate(cage, level=found["level"], derivatives=False)[0]
         place = np.array([[np.nan] * 2 if one is None else one for one in found["against"]], dtype=np.float32)
         most = found["edge_m"] * _OFF_EDGES
         look["range"] = [-most, most]

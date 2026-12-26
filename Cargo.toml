@@ -15,6 +15,7 @@ categories = ["graphics", "game-development"]
 half = "2.7.1"
 kata-model = { path = "crates/kata-model" }
 kata-physics = { path = "crates/kata-physics" }
+kata-image = { path = "crates/kata-image" }
 kata-lib = { path = "crates/kata-lib" }
 kata-export = { path = "crates/kata-export" }
 kata-kernel = { path = "crates/kata-kernel" }

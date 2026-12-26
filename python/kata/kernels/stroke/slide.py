@@ -1,4 +1,4 @@
-"""Strokes that slide over the skin by themselves, as a brow does.
+"""Strokes that slide independently over the surface.
 
 Such a stroke has places of its own in some states. It is a sheet of its own, not a piece of the skin: the skin it comes
 to lie over there goes on moving, so it stays in front of all that this skin does.
@@ -30,9 +30,6 @@ _ON_THE_WAY = (0.25, 0.5, 0.75, 1.0)
 _HALFWAY = (0.5, 1.0)
 # How much of one pose there is while it gives way to another.
 _BETWEEN = (0.25, 0.5, 0.75)
-# The gaze comes on top of all else the lids do, but for a blink, which takes them off it.
-_GAZE = "eye.look"
-_BLINK = "eye.blink"
 # How far around the stroke skin counts, and from how far in front it is looked for, in metres.
 _AROUND = 0.004
 _BEFORE = 0.02
@@ -45,7 +42,7 @@ _EVEN = 2.0
 
 
 def _family(state: str) -> str:
-    """What a state is of: `eye` for `eye.blink.L`. Those of one family take the place of one another."""
+    """States with the same first segment replace one another."""
     return state.split(".", maxsplit=1)[0]
 
 
@@ -187,6 +184,7 @@ class _Skin:
 
     def __init__(self, surface: Surface, places: Array, *, flat: bool = False) -> None:
         self.flat = flat
+        self.co_active = surface.co_active
         axes = slice(XY) if flat else slice(XYZ)
         spots = places.reshape(-1, XYZ)[:, axes]
         around = _AROUND if flat else _BEFORE
@@ -211,9 +209,8 @@ class _Skin:
         """All the skin may do while a stroke goes into a pose, and how that carries the stroke along."""
         still = np.zeros_like(self.points)
         others = [name for name in self.states if _family(name) != _family(pose)]
-        gazes = [name for name in others if name.startswith(_GAZE)]
         mixes = [{name: part} for name in others for part in _HALFWAY]
-        mixes += [{name: 1.0, gaze: 1.0} for name in others for gaze in gazes if not name.startswith((_GAZE, _BLINK))]
+        mixes.extend({a: 1.0, b: 1.0} for a, b in self.co_active if a in others and b in others)
         own = self.states.get(pose)
         found = [_Move(self, own, still)]
         for mix in mixes:

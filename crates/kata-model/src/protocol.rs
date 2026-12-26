@@ -139,7 +139,15 @@ pub struct Landmarks {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Overlay {
+    pub prefixes: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Expressions {
+    pub overlays: Vec<Overlay>,
     pub controls: BTreeMap<String, Vec<String>>,
     pub compounds: BTreeMap<String, BTreeMap<String, f32>>,
 }
