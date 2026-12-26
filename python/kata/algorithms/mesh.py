@@ -21,6 +21,7 @@ from kata.kernels.mesh import locate as mesh_locate
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import queries as mesh_queries
 from kata.kernels.mesh import seam as mesh_seam
+from kata.kernels.mesh import seam_stitch as mesh_seam_stitch
 from kata.kernels.mesh import seam_sync as mesh_seam_sync
 from kata.kernels.mesh import topology as mesh_topology
 
@@ -75,12 +76,6 @@ def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], l
     return subd.point["position"], mesh_topology.polygon_boundary_loops(
         mesh_topology.polygon_faces(subd.corner, subd.face)
     )
-
-
-def _resolve_loop(geometry: Geometry, given: str | ArrayLike, label: str) -> list[int]:
-    ids, _ = selection.chain_ids(geometry, given, label=label)
-    wanted = packing.parse_uint64_ids(ids, name=label).tolist()
-    return mesh_seam.resolve_point_loop(packing.rows_by_id(geometry.point["id"]), wanted, label)
 
 
 @register(id="weld")
@@ -406,6 +401,34 @@ def ray_hits(
     )
 
 
+def _seam_check(  # noqa: PLR0913
+    a: Geometry,
+    b: Geometry,
+    *,
+    loop_a: str | ArrayLike | None = None,
+    loop_b: str | ArrayLike | None = None,
+    tolerance_m: float = 1e-5,
+    check_subd: bool = False,
+    partial: bool = False,
+    expected_open_loops: int | None = None,
+) -> dict[str, Any]:
+    explicit_loops = (
+        None if loop_a is None else functools.partial(selection.loop_rows, a, loop_a, "loop_a"),
+        None if loop_b is None else functools.partial(selection.loop_rows, b, loop_b, "loop_b"),
+    )
+    subd_evaluators = (
+        (functools.partial(_eval_subd_boundary, a), functools.partial(_eval_subd_boundary, b)) if check_subd else None
+    )
+    options = mesh_seam.SeamOptions(
+        explicit_loops=explicit_loops,
+        tolerance_m=tolerance_m,
+        subd_evaluators=subd_evaluators,
+        partial=partial,
+        expected_open_loops=expected_open_loops,
+    )
+    return mesh_seam.check_seam(_seam_mesh(a), _seam_mesh(b), options)
+
+
 @query(id="seam_check")
 def seam_check(  # noqa: PLR0913
     a: Geometry,
@@ -448,21 +471,16 @@ def seam_check(  # noqa: PLR0913
     >>> report["compatible"], report["counts"]
     (True, [4, 4])
     """
-    explicit_loops = (
-        None if loop_a is None else functools.partial(_resolve_loop, a, loop_a, "loop_a"),
-        None if loop_b is None else functools.partial(_resolve_loop, b, loop_b, "loop_b"),
-    )
-    subd_evaluators = (
-        (functools.partial(_eval_subd_boundary, a), functools.partial(_eval_subd_boundary, b)) if check_subd else None
-    )
-    options = mesh_seam.SeamOptions(
-        explicit_loops=explicit_loops,
+    return _seam_check(
+        a,
+        b,
+        loop_a=loop_a,
+        loop_b=loop_b,
         tolerance_m=tolerance_m,
-        subd_evaluators=subd_evaluators,
+        check_subd=check_subd,
         partial=partial,
         expected_open_loops=expected_open_loops,
     )
-    return mesh_seam.check_seam(_seam_mesh(a), _seam_mesh(b), options)
 
 
 @register(id="seam_sync")
@@ -514,8 +532,8 @@ def seam_sync(  # noqa: PLR0913
     (4, 0.0)
     """
     explicit_loops = (
-        None if source_loop is None else functools.partial(_resolve_loop, source, source_loop, "source_loop"),
-        None if target_loop is None else functools.partial(_resolve_loop, target, target_loop, "target_loop"),
+        None if source_loop is None else functools.partial(selection.loop_rows, source, source_loop, "source_loop"),
+        None if target_loop is None else functools.partial(selection.loop_rows, target, target_loop, "target_loop"),
     )
     options = mesh_seam_sync.SeamSyncOptions(
         explicit_loops=explicit_loops,
@@ -530,6 +548,97 @@ def seam_sync(  # noqa: PLR0913
     )
     changes, report = mesh_seam_sync.sync_seam(_seam_mesh(source), _seam_mesh(target), options)
     return (target.replace(**changes) if changes else target), report
+
+
+@register(id="stitch_seam")
+def stitch_seam(  # noqa: PLR0913
+    host: Geometry,
+    part: Geometry,
+    *,
+    host_loop: str | ArrayLike | None = None,
+    part_loop: str | ArrayLike | None = None,
+    align: Literal["similarity", "rigid", "none"] = "similarity",
+    mode: Literal["weld", "keep_split"] = "weld",
+    balance: float = 0.0,
+    normal_mode: Literal["average", "host", "part"] = "average",
+    skin_mode: Literal["blend", "host", "part"] = "blend",
+    transition_rings: int = 2,
+    sync_uv_orientation: bool = True,
+    check_subd: bool = False,
+) -> tuple[dict[str, Geometry], dict[str, Any]]:
+    """Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`.
+
+    Pairs open boundary loops automatically (or resolves explicit `host_loop` / `part_loop` named lines or stable
+    point IDs) with manifold winding alignment, supporting 1:1 parity and `2^k` Catmull-Clark parity in
+    `mode="keep_split"` with `check_subd=True`. Fits a proper `"rigid"` or `"similarity"` 4x4 transform mapping
+    `part_loop` onto `host_loop` (returned in `report["transform"]` for `rig.attach_joints` and rigid accessories),
+    blends boundary positions by `balance` (`0.0` keeps `host` fixed, `0.5` meets at the midpoint) over
+    `transition_rings`, unifies `corner["normal"]`, optional `corner["shading_normal"]`, and optional
+    `point["outline_normal"]` strictly inside `transition_rings` (leaving interior custom/proxy normals outside the
+    band bit-for-bit untouched), synchronizes normalized `(skin_joint, skin_weight)` across the seam, and checks/aligns
+    UV strip direction. Returns `{"geometry": welded}` for `mode="weld"` or `{"host": synced_host, "part": synced_part}`
+    for `mode="keep_split"`.
+
+    Rigid and similarity fits follow successive rings to each reversal in axial travel to establish the
+    surface winding beyond a shallow lip. For an ambiguous rim, prealign the pieces and use `align="none"`.
+    Blending rejects new self-crossings in each connected surface being joined. Equal-count joins also
+    reject crossings between the two fitted surfaces.
+
+    With unequal counts the coarse rim is fitted by least squares against the fine samples. The protected rim
+    stays fixed after alignment. Check `max_gap_after_m` and `warnings` for residuals the coarse rim cannot match.
+    Normal and skin choices apply at shared samples, with interpolation onto the fine rim unless it is the donor.
+
+    >>> from kata.core.value import Geometry
+    >>> host = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1], [0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
+    ...     [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+    ...     4,
+    ... )
+    >>> part = Geometry.polygons(
+    ...     [[0, 1.5, 0], [1, 1.5, 0], [1, 1.5, 1], [0, 1.5, 1], [0, 2.5, 0], [1, 2.5, 0], [1, 2.5, 1], [0, 2.5, 1]],
+    ...     [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+    ...     4,
+    ... )
+    >>> out, rep = stitch_seam(host, part, align="rigid", mode="weld")
+    >>> rep["welded_points"], round(rep["max_gap_after_m"], 6), len(out["geometry"].face["size"])
+    (4, 0.0, 8)
+    """
+    explicit_loops = (
+        None if host_loop is None else functools.partial(selection.loop_rows, host, host_loop, "host_loop"),
+        None if part_loop is None else functools.partial(selection.loop_rows, part, part_loop, "part_loop"),
+    )
+    options = mesh_seam_stitch.SeamStitchOptions(
+        explicit_loops=explicit_loops,
+        align=align,
+        mode=mode,
+        balance=balance,
+        normal_mode=normal_mode,
+        skin_mode=skin_mode,
+        transition_rings=transition_rings,
+        sync_uv_orientation=sync_uv_orientation,
+        check_subd=check_subd,
+        remap_skin_joints=packing.remap_skin_joints,
+        whole_policies=transfer.WHOLE_POLICIES,
+    )
+    raw, report = mesh_seam_stitch.stitch_seam_tables(_seam_mesh(host), _seam_mesh(part), options)
+    rows_h, rows_p = report.pop("_seam_rows")
+    synced_host = host.replace(**raw["changes_host"]) if raw["changes_host"] else host
+    synced_part = part.replace(**raw["changes_part"]) if raw["changes_part"] else part
+    if check_subd:
+        check = _seam_check(
+            synced_host,
+            synced_part,
+            loop_a=synced_host.point["id"][rows_h],
+            loop_b=synced_part.point["id"][rows_p],
+            check_subd=True,
+        )
+        report["subd_gap_m"] = check["subd_gap_m"]
+        report["warnings"].extend(
+            issue for issue in check["issues"] if "subd" in issue or issue.startswith("position gap")
+        )
+    if mode == "keep_split":
+        return {"host": synced_host, "part": synced_part}, report
+    return {"geometry": Geometry(**raw["welded_tables"])}, report
 
 
 @query(id="intersecting_faces_diff")

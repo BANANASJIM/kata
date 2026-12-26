@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.kernels import normals
 from kata.kernels.mesh.seam import (
     SeamMesh,
     closest_loop_pair,
@@ -25,6 +26,7 @@ from kata.kernels.mesh.seam_curve import (
 )
 from kata.kernels.mesh.topology import (
     EPS,
+    polygon_adjacency,
     polygon_boundary_loops,
     polygon_faces,
 )
@@ -58,7 +60,7 @@ class SeamSyncOptions:
 
 
 @dataclass(frozen=True, slots=True)
-class _RingBand:
+class RingBand:
     """Topological BFS rings and inward neighbor map around a target seam loop."""
 
     rings: list[list[int]]
@@ -207,29 +209,18 @@ def _match_boundary_correspondence(
     return _match_general_polyline(pos_s, loop_s, sharp_s, pos_t, loop_t)
 
 
-def _polygon_adjacency(faces: Sequence[Sequence[int]]) -> dict[int, set[int]]:
-    adj: dict[int, set[int]] = {}
-    for face in faces:
-        count = len(face)
-        for idx in range(count):
-            u, v = face[idx], face[(idx + 1) % count]
-            adj.setdefault(u, set()).add(v)
-            adj.setdefault(v, set()).add(u)
-    return adj
-
-
-def _bfs_transition_rings(
+def bfs_transition_rings(
     faces: Sequence[Sequence[int]],
     seam_rows: Sequence[int],
     max_rings: int,
-) -> _RingBand:
+) -> RingBand:
     ring_of: dict[int, int] = dict.fromkeys(seam_rows, 0)
     rings: list[list[int]] = [list(seam_rows)]
     prev_neighbors: dict[int, list[int]] = {}
     if max_rings <= 0:
-        return _RingBand(rings, prev_neighbors, max_rings)
+        return RingBand(rings, prev_neighbors, max_rings)
 
-    adj = _polygon_adjacency(faces)
+    adj = polygon_adjacency(faces)
     queue: deque[int] = deque(seam_rows)
     while queue:
         u = queue.popleft()
@@ -247,10 +238,10 @@ def _bfs_transition_rings(
     for r in range(1, len(rings)):
         for v in rings[r]:
             prev_neighbors[v] = [nbr for nbr in sorted(adj.get(v, ())) if ring_of.get(nbr) == r - 1]
-    return _RingBand(rings, prev_neighbors, max_rings)
+    return RingBand(rings, prev_neighbors, max_rings)
 
 
-def _ring_falloff(ring: int, transition_rings: int) -> float:
+def ring_falloff(ring: int, transition_rings: int) -> float:
     if ring <= 0:
         return 1.0
     if ring > transition_rings:
@@ -276,7 +267,7 @@ def _smooth_vertex_normals(
         np.add.at(face_normals, tri_faces, tri_normals)
         corner_faces = np.repeat(np.arange(len(face_sizes), dtype=np.intp), face_sizes.astype(np.intp))
         np.add.at(accum, corner_points, face_normals[corner_faces])
-    return _normalize_rows(accum)
+    return normalize_rows(accum)
 
 
 def _vertex_normals_from_corner(
@@ -286,15 +277,11 @@ def _vertex_normals_from_corner(
 ) -> NDArray[np.float64]:
     accum = np.zeros((n_pts, _VEC3_DIM), dtype=np.float64)
     np.add.at(accum, corner_points, corner_normals)
-    return _normalize_rows(accum)
+    return normalize_rows(accum)
 
 
-def _normalize_rows(vectors: NDArray[np.float64]) -> NDArray[np.float64]:
-    lengths = np.asarray(np.linalg.norm(vectors, axis=1, keepdims=True), dtype=np.float64)
-    valid = lengths[:, 0] > EPS
-    out = np.zeros_like(vectors)
-    out[valid] = vectors[valid] / lengths[valid]
-    return out
+def normalize_rows(vectors: NDArray[np.float64]) -> NDArray[np.float64]:
+    return normals.safe_normalize(vectors)[0]
 
 
 def _rotation_vector(src: NDArray[np.float64], dst: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -331,7 +318,7 @@ def _rotate_by_rotvec(vec: NDArray[np.float64], rotvec: NDArray[np.float64]) -> 
     return rotated / norm if norm > EPS else vec
 
 
-def _max_normal_angle_deg(
+def max_normal_angle_deg(
     ref_normals: NDArray[np.float64],
     tgt_vnormals: NDArray[np.float64],
     seam_rows: Sequence[int],
@@ -353,7 +340,7 @@ def _max_normal_angle_deg(
 def _diffuse_rotvecs(
     base_vnorm: NDArray[np.float64],
     ref_normals: NDArray[np.float64],
-    band: _RingBand,
+    band: RingBand,
 ) -> dict[int, NDArray[np.float64]]:
     rotvecs: dict[int, NDArray[np.float64]] = {
         row: _rotation_vector(base_vnorm[row], ref_normals[k]) for k, row in enumerate(band.seam_rows)
@@ -365,18 +352,19 @@ def _diffuse_rotvecs(
     return rotvecs
 
 
-def _sync_corner_normal_channel(
-    base_corner_normals: NDArray[np.float64],
+def sync_corner_normal_channel(
+    base_corner_normals: NDArray[np.float64] | NDArray[np.float32],
     corner_points: NDArray[Any],
     n_pts: int,
     ref_normals: NDArray[np.float64],
-    band: _RingBand,
+    band: RingBand,
 ) -> NDArray[np.float32]:
-    base_vnorm = _vertex_normals_from_corner(n_pts, corner_points, base_corner_normals)
+    """Rotate normals inside the transition band and preserve all other corner values."""
+    out = base_corner_normals.astype(np.float64)
+    base_vnorm = _vertex_normals_from_corner(n_pts, corner_points, out)
     ref_by_row = dict(zip(band.seam_rows, ref_normals, strict=True))
     rotvecs = _diffuse_rotvecs(base_vnorm, ref_normals, band)
     ring_lookup = {v: r for r, members in enumerate(band.rings) for v in members}
-    out = base_corner_normals.copy()
     for c_idx, pt_raw in enumerate(corner_points.tolist()):
         pt = int(pt_raw)
         ring = ring_lookup.get(pt)
@@ -386,26 +374,27 @@ def _sync_corner_normal_channel(
             if float(np.linalg.norm(ref_by_row[pt])) > EPS:
                 out[c_idx] = ref_by_row[pt]
         else:
-            weight = _ring_falloff(ring, band.transition_rings)
+            weight = ring_falloff(ring, band.transition_rings)
             out[c_idx] = _rotate_by_rotvec(out[c_idx], weight * rotvecs[pt])
-    return _normalize_rows(out).astype(np.float32)
+    return out.astype(np.float32)
 
 
-def _sync_point_normal_channel(
-    base_point_normals: NDArray[np.float64],
+def sync_point_normal_channel(
+    base_point_normals: NDArray[np.float64] | NDArray[np.float32],
     ref_normals: NDArray[np.float64],
-    band: _RingBand,
+    band: RingBand,
 ) -> NDArray[np.float32]:
-    rotvecs = _diffuse_rotvecs(base_point_normals, ref_normals, band)
-    out = base_point_normals.copy()
+    """Rotate normals inside the transition band and preserve all other point values."""
+    out = base_point_normals.astype(np.float64)
+    rotvecs = _diffuse_rotvecs(out, ref_normals, band)
     for k, row in enumerate(band.seam_rows):
         if float(np.linalg.norm(ref_normals[k])) > EPS:
             out[row] = ref_normals[k]
     for r in range(1, len(band.rings)):
-        weight = _ring_falloff(r, band.transition_rings)
+        weight = ring_falloff(r, band.transition_rings)
         for v in band.rings[r]:
             out[v] = _rotate_by_rotvec(out[v], weight * rotvecs[v])
-    return _normalize_rows(out).astype(np.float32)
+    return out.astype(np.float32)
 
 
 def _row_pairs(joints: NDArray[Any], weights: NDArray[Any], row: int) -> list[tuple[int, float]]:
@@ -416,7 +405,7 @@ def _row_pairs(joints: NDArray[Any], weights: NDArray[Any], row: int) -> list[tu
     return [(int(j), float(w)) for j, w in zip(j_row, w_row, strict=True)]
 
 
-def _row_skin_dict(
+def row_skin_dict(
     joints: NDArray[Any],
     weights: NDArray[Any],
     row: int,
@@ -435,7 +424,7 @@ def _row_skin_dict(
     return out
 
 
-def _pack_skin_dict(weights_map: Mapping[int, float], width: int) -> tuple[list[int], list[float]]:
+def pack_skin_dict(weights_map: Mapping[int, float], width: int) -> tuple[list[int], list[float]]:
     ranked = sorted(
         ((j, w) for j, w in weights_map.items() if w > _MIN_SKIN_WEIGHT and math.isfinite(w)),
         key=lambda item: (-item[1], item[0]),
@@ -489,15 +478,15 @@ def _unify_skin_palette(
     return src_joint_map, whole_updates
 
 
-def _blend_skin_transition_rings(
+def blend_skin_transition_rings(
     tgt_j2: NDArray[np.uint16],
     tgt_w2: NDArray[np.float32],
     deltas: dict[int, dict[int, float]],
-    band: _RingBand,
+    band: RingBand,
     width: int,
 ) -> None:
     for r in range(1, len(band.rings)):
-        weight = _ring_falloff(r, band.transition_rings)
+        weight = ring_falloff(r, band.transition_rings)
         for v in band.rings[r]:
             nbrs = [n for n in band.prev_neighbors[v] if n in deltas]
             if not nbrs:
@@ -508,22 +497,22 @@ def _blend_skin_transition_rings(
                 for j, d in deltas[n].items():
                     avg_delta[j] = avg_delta.get(j, 0.0) + d * inv_n
             deltas[v] = avg_delta
-            old_map = _row_skin_dict(tgt_j2, tgt_w2, v)
+            old_map = row_skin_dict(tgt_j2, tgt_w2, v)
             blended = {
                 j: max(0.0, old_map.get(j, 0.0) + weight * avg_delta.get(j, 0.0))
                 for j in old_map.keys() | avg_delta.keys()
             }
-            j_packed, w_packed = _pack_skin_dict(blended, width)
+            j_packed, w_packed = pack_skin_dict(blended, width)
             if sum(w_packed) > 0.0:
                 tgt_j2[v] = np.asarray(j_packed, dtype=np.uint16)
                 tgt_w2[v] = np.asarray(w_packed, dtype=np.float32)
 
 
-def _sync_skin_tables(
+def sync_skin_tables(
     source: SeamMesh,
     target: SeamMesh,
     correspondence: Sequence[tuple[int, Stencil]],
-    band: _RingBand,
+    band: RingBand,
 ) -> tuple[dict[str, Any], dict[str, Any], int]:
     if not (
         "skin_joint" in source.point
@@ -547,7 +536,7 @@ def _sync_skin_tables(
     for row_t, stencil in correspondence:
         merged: dict[int, float] = {}
         for s_row, s_weight in stencil:
-            for j_idx, j_w in _row_skin_dict(src_j, src_w, s_row, src_joint_map).items():
+            for j_idx, j_w in row_skin_dict(src_j, src_w, s_row, src_joint_map).items():
                 merged[j_idx] = merged.get(j_idx, 0.0) + s_weight * j_w
         active = {j: w for j, w in merged.items() if w > _MIN_SKIN_WEIGHT and math.isfinite(w)}
         if active:
@@ -563,17 +552,17 @@ def _sync_skin_tables(
     deltas: dict[int, dict[int, float]] = {}
     synced_count = 0
     for row_t, active in merged_rows:
-        j_packed, w_packed = _pack_skin_dict(active, width)
+        j_packed, w_packed = pack_skin_dict(active, width)
         if sum(w_packed) <= 0.0:
             continue
-        old_map = _row_skin_dict(tgt_j2, tgt_w2, row_t)
+        old_map = row_skin_dict(tgt_j2, tgt_w2, row_t)
         packed_map = {j: w for j, w in zip(j_packed, w_packed, strict=True) if w > 0.0}
         deltas[row_t] = {j: packed_map.get(j, 0.0) - old_map.get(j, 0.0) for j in packed_map.keys() | old_map.keys()}
         tgt_j2[row_t] = np.asarray(j_packed, dtype=np.uint16)
         tgt_w2[row_t] = np.asarray(w_packed, dtype=np.float32)
         synced_count += 1
 
-    _blend_skin_transition_rings(tgt_j2, tgt_w2, deltas, band, width)
+    blend_skin_transition_rings(tgt_j2, tgt_w2, deltas, band, width)
     out_j = tgt_j2[:, 0] if tgt_was_1d and width == 1 else tgt_j2
     out_w = tgt_w2[:, 0] if tgt_was_1d and width == 1 else tgt_w2
     return {"skin_joint": out_j, "skin_weight": out_w}, whole_updates, synced_count
@@ -581,7 +570,7 @@ def _sync_skin_tables(
 
 def _pin_seam_morphs(
     point_table: Mapping[str, Any],
-    band: _RingBand,
+    band: RingBand,
 ) -> tuple[dict[str, NDArray[np.float32]], int]:
     """Zero morph deltas on the seam ring and smoothly ramp them back across transition rings."""
     updates: dict[str, NDArray[np.float32]] = {}
@@ -592,14 +581,14 @@ def _pin_seam_morphs(
         for v in band.seam_rows:
             arr[v] = 0.0
         for r in range(1, len(band.rings)):
-            keep = 1.0 - _ring_falloff(r, band.transition_rings)
+            keep = 1.0 - ring_falloff(r, band.transition_rings)
             for v in band.rings[r]:
                 arr[v] *= keep
         updates[name] = arr
     return updates, len(updates)
 
 
-def _sync_corner_sharpness(
+def sync_corner_sharpness(
     sharp_s: NDArray[np.float64],
     target: SeamMesh,
     seam_rows: Sequence[int],
@@ -628,7 +617,7 @@ def _sync_positions(
     target: SeamMesh,
     pos_t: NDArray[np.float64],
     ref_pos: NDArray[np.float64],
-    band: _RingBand,
+    band: RingBand,
     blend: float,
 ) -> tuple[NDArray[np.float64], dict[str, Any]]:
     applied_deltas = np.zeros_like(pos_t)
@@ -638,7 +627,7 @@ def _sync_positions(
     for row_t in band.seam_rows:
         applied_deltas[row_t] = pos_deltas[row_t]
     for r in range(1, len(band.rings)):
-        weight = _ring_falloff(r, band.transition_rings)
+        weight = ring_falloff(r, band.transition_rings)
         for v in band.rings[r]:
             nbrs = band.prev_neighbors[v]
             avg_d = np.mean([pos_deltas[n] for n in nbrs], axis=0) if nbrs else np.zeros(_VEC3_DIM, dtype=np.float64)
@@ -664,7 +653,7 @@ def _sync_normals(
     meshes: tuple[SeamMesh, SeamMesh],
     pos_pair: tuple[NDArray[np.float64], NDArray[np.float64]],
     correspondence: Sequence[tuple[int, Stencil]],
-    band: _RingBand,
+    band: RingBand,
     opts: SeamSyncOptions,
 ) -> tuple[dict[str, Any], dict[str, Any], float, float]:
     source, target = meshes
@@ -678,7 +667,7 @@ def _sync_normals(
     ref_normals = eval_unit_stencils(src_vnorm, stencils)
 
     tgt_geom_before = _smooth_vertex_normals(pos_t, target.corner["point"], target.face["size"], tgt_tris, tgt_tf)
-    max_angle_before = _max_normal_angle_deg(ref_normals, _mesh_vnorm(target, pos_t, tgt_geom_before), band.seam_rows)
+    max_angle_before = max_normal_angle_deg(ref_normals, _mesh_vnorm(target, pos_t, tgt_geom_before), band.seam_rows)
 
     tgt_geom_after = _smooth_vertex_normals(new_pos, target.corner["point"], target.face["size"], tgt_tris, tgt_tf)
     corner_updates: dict[str, Any] = {}
@@ -686,11 +675,11 @@ def _sync_normals(
 
     if opts.sync_normal:
         base_cn = (
-            _normalize_rows(np.asarray(target.corner["normal"], dtype=np.float64))
+            normalize_rows(np.asarray(target.corner["normal"], dtype=np.float64))
             if "normal" in target.corner
             else tgt_geom_after[target.corner["point"]]
         )
-        synced_cn = _sync_corner_normal_channel(base_cn, target.corner["point"], len(pos_t), ref_normals, band)
+        synced_cn = sync_corner_normal_channel(base_cn, target.corner["point"], len(pos_t), ref_normals, band)
         corner_updates["normal"] = synced_cn
         tgt_vnorm_after = _vertex_normals_from_corner(len(pos_t), target.corner["point"], synced_cn.astype(np.float64))
         if "shading_normal" in target.corner or "shading_normal" in source.corner:
@@ -702,11 +691,11 @@ def _sync_normals(
                 else src_vnorm
             )
             base_shade = (
-                _normalize_rows(np.asarray(target.corner["shading_normal"], dtype=np.float64))
+                normalize_rows(np.asarray(target.corner["shading_normal"], dtype=np.float64))
                 if "shading_normal" in target.corner
                 else base_cn
             )
-            corner_updates["shading_normal"] = _sync_corner_normal_channel(
+            corner_updates["shading_normal"] = sync_corner_normal_channel(
                 base_shade,
                 target.corner["point"],
                 len(pos_t),
@@ -716,20 +705,20 @@ def _sync_normals(
     else:
         tgt_vnorm_after = _mesh_vnorm(target, new_pos, tgt_geom_after)
 
-    max_angle_after = _max_normal_angle_deg(ref_normals, tgt_vnorm_after, band.seam_rows)
+    max_angle_after = max_normal_angle_deg(ref_normals, tgt_vnorm_after, band.seam_rows)
 
     if opts.sync_outline_normal:
         src_outline = (
-            _normalize_rows(np.asarray(source.point["outline_normal"], dtype=np.float64))
+            normalize_rows(np.asarray(source.point["outline_normal"], dtype=np.float64))
             if "outline_normal" in source.point
             else src_vnorm
         )
         base_outline = (
-            _normalize_rows(np.asarray(target.point["outline_normal"], dtype=np.float64))
+            normalize_rows(np.asarray(target.point["outline_normal"], dtype=np.float64))
             if "outline_normal" in target.point
             else tgt_geom_after
         )
-        point_updates["outline_normal"] = _sync_point_normal_channel(
+        point_updates["outline_normal"] = sync_point_normal_channel(
             base_outline, eval_unit_stencils(src_outline, stencils), band
         )
     return point_updates, corner_updates, max_angle_before, max_angle_after
@@ -759,7 +748,7 @@ def sync_seam(
         message = f"boundary seam gap {max_gap_before:.6g} m exceeds max_distance_m {opts.max_distance_m:.6g} m"
         raise ValueError(message)
 
-    band = _bfs_transition_rings(faces_t, seam_rows, opts.transition_rings)
+    band = bfs_transition_rings(faces_t, seam_rows, opts.transition_rings)
     point_updates: dict[str, Any] = {}
     corner_updates: dict[str, Any] = {}
     whole_updates: dict[str, Any] = {}
@@ -769,7 +758,7 @@ def sync_seam(
     if opts.sync_position and float(opts.position_blend) > 0.0:
         new_pos, pos_updates = _sync_positions(target, pos_t, ref_pos, band, float(opts.position_blend))
         point_updates.update(pos_updates)
-        corner_sharpness, corners_synced = _sync_corner_sharpness(sharp_s, target, seam_rows)
+        corner_sharpness, corners_synced = sync_corner_sharpness(sharp_s, target, seam_rows)
         point_updates.update(corner_sharpness)
 
     pinned_morphs = 0
@@ -792,7 +781,7 @@ def sync_seam(
 
     skin_rows_synced = 0
     if opts.sync_skin:
-        skin_pt_updates, skin_whole_updates, skin_rows_synced = _sync_skin_tables(source, target, correspondence, band)
+        skin_pt_updates, skin_whole_updates, skin_rows_synced = sync_skin_tables(source, target, correspondence, band)
         point_updates.update(skin_pt_updates)
         whole_updates.update(skin_whole_updates)
 

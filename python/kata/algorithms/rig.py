@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal, NamedTuple, Required, TypedDict
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
@@ -135,12 +135,30 @@ def _append_chains(
 
 
 @register(id="attach_joints")
-def attach_joints(skeleton: Skeleton, branch: Skeleton, *, joint: str) -> tuple[Skeleton, dict[str, Any]]:
-    """Hang the joints another skeleton has below `joint` under the same joint here, as they stand relative to it.
+def attach_joints(  # noqa: PLR0913
+    skeleton: Skeleton,
+    branch: Skeleton,
+    *,
+    joint: str | None = None,
+    overlap: Literal["refuse", "merge", "replace"] = "refuse",
+    transform: ArrayLike | None = None,
+    include_siblings: Sequence[str] = (),
+) -> tuple[Skeleton, dict[str, Any]]:
+    """Hang a branch skeleton's joints below `joint`, or union two disjoint-root skeletons when `joint is None`.
 
-    For a piece made with a small skeleton of its own, such as a head rigged with `head`, `eye.L` and `eye.R`. Bring its
-    parts along with `pose_rigid(part, skeleton, joint=joint, rest=branch)`; their weights go by joint name. The report
-    lists the joints `added`, and warns of the branch's joints beside `joint`, which are left behind.
+    For a piece rigged with a skeleton of its own (such as a head with `eye.L`/`eye.R`, or a limb with twist joints):
+    - `joint=None` unions disjoint-root skeletons, refusing duplicate joint names.
+    - `overlap` controls branch joints below `joint` that already exist in `skeleton`: `"refuse"` (default) raises,
+      `"merge"` keeps existing joints in `skeleton` and appends non-overlapping descendants, and `"replace"` updates
+      overlapping joints from `branch`.
+    - `transform` applies a rigid or similarity 4x4 matrix (such as `mesh.stitch_seam`'s `report["transform"]`) to
+      attached branch pivots/frames and recomputes their `inverse_bind` matrices. A placement requiring local
+      shear under a scaled parent is rejected.
+    - `include_siblings` lists glob patterns for sibling joints under `joint`'s parent in `branch` (such as
+      `["twist.forearm.L.*"]`) to attach beside `joint` under `joint`'s parent in `skeleton`.
+
+    Returns the assembled skeleton and a report of joint changes and warnings. Use `merge_drivers` on that skeleton
+    to bring over the branch's rotation drivers.
 
     >>> from kata.algorithms.rig import append_chains, world_matrices
     >>> body = append_chains(chains=[[("neck", [0, 1, 0]), ("head", [0, 1.5, 0])]])
@@ -149,31 +167,61 @@ def attach_joints(skeleton: Skeleton, branch: Skeleton, *, joint: str) -> tuple[
     >>> whole.names, world_matrices(whole)[-1][:3, 3].round(3).tolist()
     (('neck', 'head', 'eye'), [0.0, 1.600000023841858, 0.10000000149011612])
     """
-    here = skin_kernel.joint_index(skeleton.names, joint)
-    there = skin_kernel.joint_index(branch.names, joint, label="branch skeleton")
-    added: list[int] = []
-    fresh = [there]
-    while fresh := np.flatnonzero(np.isin(branch.joint["parent"], fresh)).tolist():
-        added += fresh
-    if taken := [branch.names[row] for row in added if branch.names[row] in skeleton.names]:
-        message = f"both skeletons have {taken} below {joint!r}; rename or prune one side first"
-        raise ValueError(message)
-    placed = {there: here} | {row: len(skeleton.names) + k for k, row in enumerate(added)}
-    ours, theirs = (packing.to_skeleton(_columns(item)).joint for item in (skeleton, branch))
-    move = _world_matrices(branch)[there] @ np.linalg.inv(_world_matrices(skeleton)[here])
-    columns = {name: column[added] for name, column in theirs.items()}
-    columns["parent"] = np.array([placed[row] for row in theirs["parent"][added]])
-    columns["follow"] = np.array([placed.get(row, -1) for row in theirs["follow"][added]])
-    columns["inverse_bind"] = theirs["inverse_bind"][added] @ move
-    names = (*skeleton.names, *(branch.names[row] for row in added))
-    whole = Skeleton(names, {name: np.concatenate((ours[name], columns[name])) for name in ours})
-    kept = {there, *added}
-    above = there
-    while (above := int(branch.joint["parent"][above])) >= 0:
-        kept.add(above)
-    beside = [name for row, name in enumerate(branch.names) if row not in kept and name not in skeleton.names]
-    told = [f"{', '.join(beside)} of the branch are not below {joint} and are left behind"] if beside else []
-    return whole, {"added": [branch.names[row] for row in added], "warnings": told}
+    opts = skin_kernel.AttachOptions(
+        joint=joint, overlap=overlap, transform=transform, include_siblings=include_siblings
+    )
+    names, cols, report = skin_kernel.attach_skeleton_tables(_skeleton_arrays(skeleton), _skeleton_arrays(branch), opts)
+    whole = Skeleton(names, cols)
+    rebind = set(report["added"] if transform is not None else report.get("siblings_added", ()))
+    rebind.update(report.get("replaced", ()))
+    if rebind:
+        rows = [i for i, name in enumerate(names) if name in rebind]
+        binds = whole.joint["inverse_bind"].copy()
+        binds[rows] = np.linalg.inv(_world_matrices(whole)[rows])
+        whole = Skeleton(names, cols | {"inverse_bind": binds})
+    return whole, report
+
+
+def _skeleton_arrays(skeleton: Skeleton) -> skin_kernel.SkeletonArrays:
+    if not skeleton.names:
+        return skin_kernel.SkeletonArrays((), {}, np.empty((0, _MAT_SIZE, _MAT_SIZE)))
+    columns = packing.to_skeleton(_columns(skeleton)).joint
+    return skin_kernel.SkeletonArrays(skeleton.names, columns, _world_matrices(skeleton).astype(np.float64))
+
+
+@register(id="merge_drivers")
+def merge_drivers(
+    skeleton: Skeleton,
+    branch_drivers: Data | Settings,
+    *,
+    drivers: Data | Settings | None = None,
+    overlap: Literal["refuse", "merge", "replace"] = "refuse",
+) -> tuple[Data, dict[str, Any]]:
+    """Merge a branch's rotation drivers into the drivers of the assembled skeleton after `attach_joints`.
+
+    Start with `drivers` or an empty set. Skip branch entries whose driven or source joint is absent and report
+    each skip in `warnings`. For duplicate joints, `"refuse"` raises, `"merge"` keeps the existing driver and warns
+    if the entries differ, and `"replace"` takes the branch driver. The report lists accepted names in `drivers_added`.
+
+    The final drivers must reference known joints and form an acyclic dependency graph.
+
+    >>> from kata.algorithms.rig import append_chains, twist_chain
+    >>> arm = append_chains(chains=[[("elbow", [0, 0, 0]), ("wrist", [1, 0, 0])]])
+    >>> twist = twist_chain(arm, "elbow", "wrist", count=1)
+    >>> merged, report = merge_drivers(twist["skeleton"], twist["drivers"])
+    >>> report["drivers_added"]
+    ['twist.elbow.01']
+    """
+    merged, report = skin_kernel.merge_drivers(
+        skeleton.names,
+        {} if drivers is None else _unwrap_plain_mapping(drivers, "drivers"),
+        _unwrap_plain_mapping(branch_drivers, "branch_drivers"),
+        overlap,
+    )
+    if merged:
+        # Use the pose engine's driver schema and dependency order before storing a recipe value.
+        native.pose_skeleton(_columns(skeleton), {}, None, None, merged, bake=False)
+    return Data(merged), report
 
 
 class ChainSpec(TypedDict, total=False):

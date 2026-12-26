@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 import numpy as np
 
 from kata.core import packing
+from kata.core.packing.topology import TRIANGLE_SIZE
 
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
@@ -385,6 +386,28 @@ def chain_ids(geometry: Geometry, vertices: Any, *, closed: bool = False, label:
         _edge_region_adjacency(edges, ids, region=region, label=label), ids, region=region, label=label
     )
     return [int(pid) for pid in geometry.point["id"][rows]], closed
+
+
+def loop_rows(geometry: Geometry, given: str | ArrayLike, label: str) -> list[int]:
+    """Resolve a named line or ordered stable IDs to the point rows of a loop."""
+    chain, _ = chain_ids(geometry, given, label=label)
+    ids = packing.parse_uint64_ids(chain, name=label)
+    rows_by_id = packing.rows_by_id(geometry.point["id"])
+    if len(ids) < TRIANGLE_SIZE:
+        message = f"{label} must have at least {TRIANGLE_SIZE} vertices"
+        raise ValueError(message)
+    rows: list[int] = []
+    for pid in ids:
+        key = int(pid)
+        matched = rows_by_id.get(key)
+        if not matched:
+            message = f"unknown point ID {key} in {label}"
+            raise ValueError(message)
+        rows.append(matched[-1])
+    if len(set(rows)) != len(rows):
+        message = f"{label} contains duplicate point IDs"
+        raise ValueError(message)
+    return rows
 
 
 def edge_ids(geometry: Geometry, edges: Any, *, label: str = "edges") -> Any:

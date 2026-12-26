@@ -10,13 +10,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from numpy.typing import NDArray
 
 TRIANGLE = 3
 MANIFOLD_EDGE_FACES = 2
 EPS = 1e-12
+_POSITION_EPS = float(np.finfo(np.float32).eps)
 ID_KIND_POINT = 0x00706F696E74
 ID_KIND_FACE = 0x66616365
 _U64_MASK = (1 << 64) - 1
@@ -191,6 +192,200 @@ def directed_boundary_edges(faces: Sequence[Sequence[int]]) -> dict[int, int]:
     return outgoing
 
 
+def loop_boundary_direction(
+    faces: Sequence[Sequence[int]],
+    loop: Sequence[int],
+    label: str,
+) -> int:
+    """Return +1 if `loop` follows `directed_boundary_edges(faces)`, -1 if opposite; raise if not an open boundary."""
+    if len(loop) < TRIANGLE:
+        message = f"{label} must have at least {TRIANGLE} vertices"
+        raise ValueError(message)
+    directed = directed_boundary_edges(faces)
+    count = len(loop)
+    fwd = all(directed.get(loop[k]) == loop[(k + 1) % count] for k in range(count))
+    if fwd:
+        return 1
+    rev = all(directed.get(loop[(k + 1) % count]) == loop[k] for k in range(count))
+    if rev:
+        return -1
+    message = f"{label} is not a closed open-boundary loop of the mesh"
+    raise ValueError(message)
+
+
+def corner_links(faces: Sequence[Sequence[int]], vertices: Sequence[int], label: str) -> dict[int, dict[int, int]]:
+    """Map each selected corner's outgoing neighbor to its incoming neighbor for walking face fans."""
+    links: dict[int, dict[int, int]] = {v: {} for v in vertices}
+    for face in faces:
+        for k, v in enumerate(face):
+            if v not in links:
+                continue
+            nxt = face[(k + 1) % len(face)]
+            if nxt in links[v]:
+                message = f"{label} has inconsistent face winding at point row {v}"
+                raise ValueError(message)
+            links[v][nxt] = face[k - 1]
+    return links
+
+
+def _rim_neighbors(faces: Sequence[Sequence[int]], loop: Sequence[int], label: str) -> list[tuple[int, int]]:
+    """Walk each incident fan from its outgoing boundary edge to the incoming one."""
+    links = corner_links(faces, loop, label)
+    interior = []
+    for i, v in enumerate(loop):
+        fan = links[v]
+        other = loop[(i + 1) % len(loop)]
+        while other in fan:
+            other = fan.pop(other)
+            if other not in links:
+                interior.append((v, other))
+        if fan or other != loop[i - 1]:
+            message = f"{label} has a non-manifold pinch or disconnected face fan at point row {v}"
+            raise ValueError(message)
+    return interior
+
+
+def _ring_depths(
+    points: NDArray[np.float64], origins: NDArray[np.float64], area: NDArray[np.float64], radius: float
+) -> NDArray[np.float64]:
+    """Signed depths along the unnormalized rim normal, with uncertain samples set to zero."""
+    offsets = points - origins
+    depth = offsets @ area
+    # Translation can shrink the endpoint error estimate without undoing earlier float32 rounding.
+    endpoints = _POSITION_EPS * ((np.abs(points) + np.abs(origins)) @ np.abs(area))
+    # Resolve normal displacement against the local squared length scale, even on very short flange edges.
+    span = np.maximum(2 * radius, np.linalg.norm(offsets, axis=1))
+    local = math.sqrt(_POSITION_EPS) * span * np.linalg.norm(area)
+    tolerance = np.maximum(endpoints, local)
+    # A lone marginal sample cannot establish the side of an otherwise tangent ring.
+    if np.linalg.norm(depth) <= np.linalg.norm(tolerance):
+        return np.zeros_like(depth)
+    return np.where(np.abs(depth) > tolerance, depth, 0.0)
+
+
+def _outward_edges(
+    faces: Sequence[Sequence[int]], rows: Sequence[int], label: str
+) -> Iterator[tuple[NDArray[np.intp], NDArray[np.intp]]]:
+    """Follow the incident fans outwards across successive rings, excluding polygon diagonals."""
+    edges = _rim_neighbors(faces, rows, label)
+    neighbors = polygon_adjacency(faces)
+    seen = set(rows)
+    while edges:
+        u, v = np.asarray(edges, dtype=np.intp).T
+        yield u, v
+        front = set(v.tolist())
+        seen.update(front)
+        edges = [(i, j) for i in front for j in neighbors[i] if j not in seen]
+
+
+def _consensus(depths: NDArray[np.float64]) -> int:
+    return int(np.any(depths > 0)) - int(np.any(depths < 0))
+
+
+def _axial_runs(
+    points: NDArray[np.float64],
+    area: NDArray[np.float64],
+    rings: Iterator[tuple[NDArray[np.intp], NDArray[np.intp]]],
+) -> Iterator[tuple[NDArray[np.float64], NDArray[np.float64]]]:
+    """Measure each monotone sweep from its start to the next turn, regardless of intermediate rings."""
+    origins = np.arange(len(points))
+    distance = np.zeros(len(points))
+    direction = 0
+    run = None
+    for u, v in rings:
+        offsets = points[v] - points[u]
+        step = int(np.sign(offsets.mean(axis=0) @ area))
+        if run is not None and step * direction < 0:
+            yield run
+            origins[u] = u
+            distance[u] = 0
+        direction = step or direction
+        # A triangulated strip can reach a point through several predecessors. Follow the shortest
+        # outward path so diagonal edges cannot shift its origin around the rim with each subdivision.
+        travel = distance[u] + np.linalg.norm(offsets, axis=1)
+        order = np.lexsort((origins[u], travel))
+        front, first = np.unique(v[order], return_index=True)
+        incoming = order[first]
+        origins[front] = origins[u[incoming]]
+        distance[front] = travel[incoming]
+        run = points[origins[front]], points[front]
+    if run is not None:
+        yield run
+
+
+def _surface_side(
+    points: NDArray[np.float64],
+    center: NDArray[np.float64],
+    area: NDArray[np.float64],
+    radius: float,
+    rings: Iterator[tuple[NDArray[np.intp], NDArray[np.intp]]],
+) -> int:
+    """Follow a shallow lip to the body and reject a return across the rim plane."""
+    reach = 0.0
+    side = 0
+    for start, end in _axial_runs(points, area, rings):
+        beyond = _ring_depths(end, center, area, radius)
+        if side:
+            if _consensus(beyond) != side:
+                return 0
+            continue
+
+        steps = end - start
+        depth = _ring_depths(end, start, area, radius)
+        lateral = np.linalg.norm(np.cross(steps, area), axis=1)
+        axial = np.abs(depth) > lateral
+        if not np.any(axial):
+            reach += float(np.linalg.norm(steps, axis=1).max())
+            continue
+        side = _consensus(depth[axial])
+        if not side or _consensus(beyond) != side:
+            return 0
+        if reach and np.min(beyond * side) <= reach * np.linalg.norm(area):
+            return 0
+    return side
+
+
+def _rim_frame(
+    mesh: MeshTables, faces: Sequence[Sequence[int]], loop: Sequence[int], label: str
+) -> tuple[list[int], NDArray[np.float64], int]:
+    rows = list(loop)
+    if loop_boundary_direction(faces, loop, label) < 0:
+        rows.reverse()
+    points = np.asarray(mesh.point["position"], dtype=np.float64)
+    rim = points[rows]
+    edges = np.roll(rim, -1, axis=0) - rim
+    if np.any(np.linalg.norm(edges, axis=1) <= EPS):
+        message = f"{label} has a zero-length boundary edge. Weld coincident points first"
+        raise ValueError(message)
+    center = rim.mean(axis=0)
+    centered = rim - center
+    area = np.cross(centered, edges).sum(axis=0)
+    radius = float(np.linalg.norm(centered, axis=1).max())
+    side = _surface_side(points, center, area, radius, _outward_edges(faces, rows, label))
+    return rows, area, side
+
+
+def oriented_rims(
+    a: tuple[MeshTables, Sequence[Sequence[int]], Sequence[int]],
+    b: tuple[MeshTables, Sequence[Sequence[int]], Sequence[int]],
+    *,
+    fit: bool,
+) -> tuple[list[int], list[int]]:
+    """Match opposing half-edges only when the incident surfaces can meet without folding over."""
+    first, axis_a, side_a = _rim_frame(*a, "first loop")
+    second, axis_b, side_b = _rim_frame(*b, "second loop")
+    if fit and not (side_a and side_b):
+        message = (
+            "ambiguous surface winding at the rim. Choose a clearer boundary or prealign the meshes with align='none'"
+        )
+        raise ValueError(message)
+    # A proper fit aligns the first directed rim with the reverse of the second.
+    if side_a * side_b < 0 or (not fit and np.dot(axis_a, axis_b) > 0):
+        message = "incompatible face winding across the rims. Reverse the flipped mesh's faces or choose facing rims"
+        raise ValueError(message)
+    return first, list(reversed(second))
+
+
 def trace_boundary_loops(outgoing: Mapping[int, int]) -> list[list[int]]:
     """Trace closed directed boundary loops from an outgoing boundary map."""
     visited: set[int] = set()
@@ -297,6 +492,18 @@ def surviving_edge_counts(poly_faces: Sequence[Sequence[int]]) -> dict[tuple[int
             ekey = (u, v) if u < v else (v, u)
             edge_counts[ekey] = edge_counts.get(ekey, 0) + 1
     return edge_counts
+
+
+def polygon_adjacency(faces: Sequence[Sequence[int]]) -> dict[int, set[int]]:
+    """Point neighbors along polygon edges, excluding triangulation diagonals."""
+    adj: dict[int, set[int]] = {}
+    for face in faces:
+        count = len(face)
+        for idx in range(count):
+            u, v = face[idx], face[(idx + 1) % count]
+            adj.setdefault(u, set()).add(v)
+            adj.setdefault(v, set()).add(u)
+    return adj
 
 
 def face_edge_adjacency(

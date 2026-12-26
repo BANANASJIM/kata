@@ -1,5 +1,6 @@
 """Polygon cage queries and edits addressed by stable point and face IDs, or by the names of lines and regions."""
 
+import functools
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import batched
@@ -15,6 +16,7 @@ from kata.kernels import native
 from kata.kernels.mesh import patch_stitch as mesh_patch_stitch
 from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
 from kata.kernels.mesh.topology import MeshTables
+from kata.kernels.topology import bridge as topo_bridge
 
 type Edge = tuple[int, int]
 # Stable IDs, or a name: a line of `edge["region/*"]`, a `face["region/*"]`, or a landmark for one point.
@@ -1048,4 +1050,62 @@ def curve_bind(  # noqa: PLR0913
         "before": refined["before"],
         "after": native.cage_topology(_arrays(result)),
     }
+    return result, report
+
+
+@register(id="bridge_loops")
+def bridge_loops(  # noqa: PLR0913
+    a: Geometry,
+    b: Geometry | None = None,
+    *,
+    loop_a: str | ArrayLike | None = None,
+    loop_b: str | ArrayLike | None = None,
+    rows: int = 2,
+    all_quad: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Connect two open boundary loops on two geometries (or one when `b is None`) with a quad transition strip.
+
+    Auto-detects the closest pair of open boundary loops when `loop_a` or `loop_b` is omitted (or resolves named
+    lines / ordered stable point IDs). With `all_quad=True` (default), bridges any even-sum pair of edge counts
+    (`(|loop_a| + |loop_b|) % 2 == 0`) with 100% quads using clean 3-to-1 quad reductions buffered away from the
+    boundary rims (keeping rim valences clean and max valence <= 5), and refuses odd-sum loop counts with the exact
+    edge-count difference. Preserves outside point/face IDs, face regions, named lines, and coherent outward winding.
+    Coincident rims need welding. The bridge rejects incompatible winding, collapsed triangles, and non-manifold
+    edges. It extends UV cuts from the boundary corners and rejects collapsed UV triangles, overlap inside
+    the strip, and folds across shared rim UV edges. If staggered cuts cannot connect, add a row or unwrap
+    the bridge as a separate UV island.
+    The report lists new IDs in `bridge_point_ids` and `bridge_face_ids`.
+
+    >>> from kata import Geometry
+    >>> low = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1], [0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
+    ...     [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+    ...     4,
+    ... )
+    >>> high = Geometry.polygons(
+    ...     [[0, 2, 0], [1, 2, 0], [1, 2, 1], [0, 2, 1], [0, 3, 0], [1, 3, 0], [1, 3, 1], [0, 3, 1]],
+    ...     [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+    ...     4,
+    ... )
+    >>> bridged, rep = bridge_loops(low, high, rows=2)
+    >>> rep["quad_count"], rep["tri_count"], rep["after"]["valid"]
+    (8, 0, True)
+    """
+    target_b = a if b is None else b
+    explicit_loops = (
+        None if loop_a is None else functools.partial(selection.loop_rows, a, loop_a, "loop_a"),
+        None if loop_b is None else functools.partial(selection.loop_rows, target_b, loop_b, "loop_b"),
+    )
+    options = topo_bridge.BridgeOptions(
+        explicit_loops=explicit_loops,
+        rows=rows,
+        all_quad=all_quad,
+        remap_skin_joints=packing.remap_skin_joints,
+        whole_policies=transfer.WHOLE_POLICIES,
+    )
+    out_tables, report = topo_bridge.bridge_loops_tables(
+        _mesh_tables(a), None if b is None else _mesh_tables(b), options
+    )
+    result = Geometry(**out_tables)
+    report["after"] = native.cage_topology(_arrays(result))
     return result, report

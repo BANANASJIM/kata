@@ -242,6 +242,16 @@ def welded_normal_field(
     return unit[inverse], valid[inverse]
 
 
+def unit_vertex_normals(positions: NDArray[Any], corner_pts: NDArray[Any], sizes: NDArray[Any]) -> NDArray[np.float64]:
+    """Smooth across polygon corners of each point, keeping coincident split points independent."""
+    return welded_unit_vertex_normals(
+        np.asarray(positions, dtype=np.float64),
+        np.asarray(corner_pts, dtype=np.intp),
+        np.asarray(sizes, dtype=np.int64),
+        np.arange(len(positions), dtype=np.intp),
+    )
+
+
 def welded_unit_vertex_normals(
     positions: NDArray[np.float64],
     corner_pts: NDArray[np.intp],
@@ -254,7 +264,7 @@ def welded_unit_vertex_normals(
     out, valid = welded_normal_field(positions, corner_pts, sizes, inverse)
     if fallback is not None and not valid.all():
         rows = np.flatnonzero(~valid)
-        replacement, ok = _safe_normalize(fallback[rows])
+        replacement, ok = safe_normalize(fallback[rows])
         out[rows[ok]] = replacement[ok]
     return out
 
@@ -265,7 +275,7 @@ def sanitize_corner_normals(
     fallback_vertex_normals: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Normalize finite nonzero corner normals, replacing invalid entries with vertex fallback normals."""
-    unit, valid = _safe_normalize(corner_normals)
+    unit, valid = safe_normalize(corner_normals)
     if not bool(valid.all()):
         unit[~valid] = fallback_vertex_normals[corner_pts[~valid]]
     return unit
@@ -278,11 +288,11 @@ def authored_vertex_normals(
     fallback: NDArray[np.float64],
 ) -> NDArray[np.float64]:
     """Average valid authored corner normals per vertex, falling back to `fallback` where none are valid."""
-    unit_corners, valid = _safe_normalize(corner_normals)
+    unit_corners, valid = safe_normalize(corner_normals)
     sums = np.zeros((n_verts, _VEC3_DIM), dtype=np.float64)
     if bool(valid.any()):
         np.add.at(sums, corner_pts[valid], unit_corners[valid])
-    unit, ok = _safe_normalize(sums)
+    unit, ok = safe_normalize(sums)
     if not bool(ok.all()):
         unit[~ok] = fallback[~ok]
     return unit
@@ -297,7 +307,7 @@ def interpolate_proxy_corner_normals(
 ) -> NDArray[np.float64]:
     """Barycentrically interpolate per-triangle-corner proxy normals with safe triangle-normal fallback."""
     interp = np.asarray(np.einsum("ni,nij->nj", bary, tri_normals[tri_idx]), dtype=np.float64)
-    unit, valid = _safe_normalize(interp)
+    unit, valid = safe_normalize(interp)
     missing = ~valid
     if bool(missing.any()):
         bad_verts = proxy_tris[tri_idx[missing]]
@@ -305,7 +315,7 @@ def interpolate_proxy_corner_normals(
         p1 = proxy_positions[bad_verts[:, 1]]
         p2 = proxy_positions[bad_verts[:, 2]]
         face_n = np.cross(p1 - p0, p2 - p0)
-        fn_unit, fn_ok = _safe_normalize(face_n)
+        fn_unit, fn_ok = safe_normalize(face_n)
         fn_unit[~fn_ok] = _FALLBACK_NORMAL
         unit[missing] = fn_unit
     return unit
@@ -324,7 +334,8 @@ def interpolate_proxy_normals(
     )
 
 
-def _safe_normalize(vectors: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+def safe_normalize(vectors: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Return unit vectors and a validity mask, leaving invalid rows at zero."""
     lengths = np.asarray(np.linalg.norm(vectors, axis=1, keepdims=True), dtype=np.float64)
     valid = np.asarray(np.isfinite(lengths[:, 0]) & (lengths[:, 0] > _NORM_EPS), dtype=bool)
     unit = np.asarray(np.divide(vectors, lengths, out=np.zeros_like(vectors), where=valid[:, None]), dtype=np.float64)
@@ -346,13 +357,13 @@ def blend_normals(
     w_act = weights[active]
     base_act = base[active].astype(np.float64)
     target_act = target[active]
-    base_unit, base_ok = _safe_normalize(base_act)
+    base_unit, base_ok = safe_normalize(base_act)
     base_unit[~base_ok] = target_act[~base_ok]
     mixed = (1.0 - w_act[:, None]) * base_unit + w_act[:, None] * target_act
-    blended, valid = _safe_normalize(mixed)
+    blended, valid = safe_normalize(mixed)
     if not bool(valid.all()):
         fallback_raw = np.where((w_act >= _HALF)[:, None], target_act, base_unit)
-        fb_unit, fb_ok = _safe_normalize(fallback_raw)
+        fb_unit, fb_ok = safe_normalize(fallback_raw)
         fb_unit[~fb_ok] = _FALLBACK_NORMAL
         blended[~valid] = fb_unit[~valid]
 
@@ -390,9 +401,9 @@ def radial_vertex_normals(
     """Compute exact ellipsoid outward unit normals `normalize((p - center) / axes**2)` and distances."""
     delta = positions - center[None, :]
     distances = np.asarray(np.linalg.norm(delta, axis=1), dtype=np.float64)
-    unit, valid = _safe_normalize(delta / (axes[None, :] ** 2))
+    unit, valid = safe_normalize(delta / (axes[None, :] ** 2))
     if not bool(valid.all()):
-        fb_unit, fb_ok = _safe_normalize(fallback[~valid])
+        fb_unit, fb_ok = safe_normalize(fallback[~valid])
         fb_unit[~fb_ok] = _FALLBACK_NORMAL
         unit[~valid] = fb_unit
     return unit, distances
@@ -405,8 +416,8 @@ def inner_wall_weights(
     min_dot_softness: float,
 ) -> NDArray[np.float64]:
     """Smooth inner-wall protection weight `smoothstep(min_dot, min_dot + min_dot_softness, dot(geo_n, proxy_n))`."""
-    geo_unit, _ = _safe_normalize(geo_normals)
-    proxy_unit, _ = _safe_normalize(proxy_normals)
+    geo_unit, _ = safe_normalize(geo_normals)
+    proxy_unit, _ = safe_normalize(proxy_normals)
     dots = np.asarray(np.einsum("ij,ij->i", geo_unit, proxy_unit), dtype=np.float64)
     if min_dot_softness <= 0.0:
         return np.asarray((dots >= min_dot).astype(np.float64), dtype=np.float64)
@@ -504,8 +515,8 @@ def uv_corner_basis(
     inv_det = np.divide(1.0, det, out=np.zeros_like(det), where=valid)
     raw_u = (duv2[:, 1:2] * dp1 - duv1[:, 1:2] * dp2) * inv_det[:, None]
     raw_v = (-duv2[:, 0:1] * dp1 + duv1[:, 0:1] * dp2) * inv_det[:, None]
-    e_u, _ = _safe_normalize(raw_u)
-    e_v, _ = _safe_normalize(raw_v)
+    e_u, _ = safe_normalize(raw_u)
+    e_v, _ = safe_normalize(raw_v)
     return e_u, e_v
 
 
@@ -516,7 +527,7 @@ def analytic_meridian_tangent(
     """Compute unit meridian tangents orthogonal to `normals` from `up_axis`, with pole singularity handling."""
     if len(normals) == 0:
         return np.empty((0, _VEC3_DIM), dtype=np.float64)
-    n_unit, n_ok = _safe_normalize(normals)
+    n_unit, n_ok = safe_normalize(normals)
     n_unit[~n_ok] = _FALLBACK_NORMAL
     up = np.asarray(up_axis, dtype=np.float64)
     up_norm = float(np.linalg.norm(up))
@@ -530,14 +541,14 @@ def analytic_meridian_tangent(
     is_pole = np.abs(dots) > _POLE_DOT_LIMIT
     ref = np.where(is_pole[:, None], alt_axis[None, :], up_unit[None, :])
     proj = ref - n_unit * np.einsum("ij,ij->i", ref, n_unit)[:, None]
-    unit, ok = _safe_normalize(proj)
+    unit, ok = safe_normalize(proj)
     if not bool(ok.all()):
         backup = np.array([0.0, 0.0, 1.0], dtype=np.float64)
         if abs(float(alt_axis[2])) > _ALT_AXIS_LIMIT:
             backup = np.array([0.0, 1.0, 0.0], dtype=np.float64)
         bad_n = n_unit[~ok]
         proj2 = backup[None, :] - bad_n * np.einsum("ij,j->i", bad_n, backup)[:, None]
-        unit2, _ = _safe_normalize(proj2)
+        unit2, _ = safe_normalize(proj2)
         unit[~ok] = unit2
     return unit
 
@@ -550,10 +561,10 @@ def orthogonalize_tangents(
     """Project 3D tangents orthogonally onto `normals` tangent planes with pole-safe meridian fallback."""
     if len(normals) == 0:
         return np.empty((0, _VEC3_DIM), dtype=np.float64)
-    n_unit, n_ok = _safe_normalize(normals)
+    n_unit, n_ok = safe_normalize(normals)
     n_unit[~n_ok] = _FALLBACK_NORMAL
     proj = tangents - n_unit * np.einsum("ij,ij->i", tangents, n_unit)[:, None]
-    unit, ok = _safe_normalize(proj)
+    unit, ok = safe_normalize(proj)
     if not bool(ok.all()):
         unit[~ok] = analytic_meridian_tangent(n_unit[~ok], up_axis)
     return unit
@@ -601,7 +612,7 @@ def interpolate_proxy_corner_tangents(
 ) -> NDArray[np.float64]:
     """Barycentrically interpolate proxy corner tangents with meridian tangent fallback when canceled."""
     interp = np.asarray(np.einsum("ni,nij->nj", bary, tri_tangents[tri_idx]), dtype=np.float64)
-    unit, valid = _safe_normalize(interp)
+    unit, valid = safe_normalize(interp)
     if not bool(valid.all()):
         unit[~valid] = analytic_meridian_tangent(target_normals[~valid], up_axis)
     return unit
@@ -667,7 +678,7 @@ def blend_tangents_4d(
     if not bool(active.any()):
         return out
     w_act = weights[active]
-    base_unit, base_ok = _safe_normalize(base_xyz[active].astype(np.float64))
+    base_unit, base_ok = safe_normalize(base_xyz[active].astype(np.float64))
     base_unit[~base_ok] = target_xyz[active][~base_ok]
     mixed = (1.0 - w_act[:, None]) * base_unit + w_act[:, None] * target_xyz[active]
     orth = orthogonalize_tangents(mixed, shading_normals[active], up_axis)
