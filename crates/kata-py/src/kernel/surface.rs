@@ -334,12 +334,23 @@ pub(super) fn kernel_subd_measure<'py>(
     target: Option<Geometry>,
     level: u32,
     options: Option<&Bound<'py, PyAny>>,
+    at: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let mesh = cage(geometry);
     let settings = settings(options)?;
     let start = start.map(cage);
+    let query: Option<subd::ProbeQuery> = from_python_opt(at, "at")?;
     let report = py
-        .detach(|| subd::measure(&mesh, start.as_ref(), target.as_ref().map(|t| &t.0), &settings, level))
+        .detach(|| {
+            subd::measure(
+                &mesh,
+                start.as_ref(),
+                target.as_ref().map(|t| &t.0),
+                &settings,
+                level,
+                query.as_ref(),
+            )
+        })
         .map_err(input)?;
     to_python(py, &report)
 }

@@ -249,10 +249,10 @@ pub fn read(
     let own = surface.positions(&cage.positions);
     let normals = surface.normals(&own);
     loop {
-        let pulled = if settings.curves.is_empty() {
-            surface.positions(&before.positions)
-        } else {
+        let pulled = if settings.guided() {
             surface.positions(&Goal::new(&before, None, &settings)?.pull(None)?.x)
+        } else {
+            surface.positions(&before.positions)
         };
         let off = apart_from(&own, &normals, &pulled);
         let lack = |(name, chain): &(Option<&str>, Chain)| {

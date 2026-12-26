@@ -23,7 +23,7 @@ pub(super) const FAR: f64 = 3.;
 /// Share of the pull that reaches the cage where nothing holds it, less a little for points far to the side.
 const FREE: f64 = 0.9;
 /// Cosine of a turn that lays a surface back onto itself. A sharp edge turns less.
-const BACK: f64 = -0.9;
+pub(super) const BACK: f64 = -0.9;
 /// Multiple of its tolerance beyond which a curve is worth a word.
 const OVER: f64 = 1.25;
 /// Part of their distance on the start at which points crowd together along a curve.
@@ -119,6 +119,9 @@ impl Goal<'_> {
     pub(super) fn audit(&self, look: &Look, target: Option<&Mesh>) -> Result<Value, String> {
         let Look { grid, x, .. } = *look;
         let mut report = json!({"curves":self.curves(look)});
+        if !self.point_goals.is_empty() {
+            report["points"] = self.points_report(look);
+        }
         if let Some(target) = target {
             let regions = self.compared(look)?;
             for (key, value) in regions.as_object().expect("a report") {
@@ -129,6 +132,46 @@ impl Goal<'_> {
             }
         }
         Ok(report)
+    }
+
+    /// How far chosen cage points' limit positions stay from their goals.
+    fn points_report(&self, look: &Look) -> Value {
+        let mut entries: Vec<_> = self
+            .point_goals
+            .iter()
+            .map(|pg| {
+                let p = apply(&look.grid.surface.rows[pg.control], look.x);
+                let miss = p.distance(pg.goal);
+                (pg, p, miss)
+            })
+            .collect();
+        entries.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let (worst_pg, worst_p, worst_miss) = entries[0];
+        let mean_m = entries.iter().map(|e| e.2).sum::<f64>() / entries.len() as f64;
+        let mut out = json!({
+            "count": entries.len(),
+            "max_m": worst_miss,
+            "mean_m": mean_m,
+            "worst_point_id": self.cage.point_ids[worst_pg.control],
+            "at_m": float(worst_p),
+            "tolerance_m": worst_pg.tolerance,
+        });
+        if self.settings.details {
+            let list: Vec<_> = entries
+                .into_iter()
+                .map(|(pg, p, miss)| {
+                    json!({
+                        "point_id": self.cage.point_ids[pg.control],
+                        "miss_m": miss,
+                        "at_m": float(p),
+                        "goal_m": float(pg.goal),
+                        "tolerance_m": pg.tolerance,
+                    })
+                })
+                .collect();
+            out["misses"] = json!(list);
+        }
+        out
     }
 
     /// Whether a place has its own word. The other side of a mirrored cage says the same.
@@ -282,9 +325,14 @@ impl Goal<'_> {
             if let Some(word) = self.strangers() {
                 warnings.push(word);
             } else {
-                let missed = self.missed(look, &conflicts, &explained, report);
-                let (stopped, off) = self.apart(look, &self.held(history))?;
-                let miss = tracks.iter().flatten().map(miss).fold(0., f64::max);
+                let held = self.held(history);
+                let missed = self.missed(look, &conflicts, &explained, report, &held);
+                let (stopped, off) = self.apart(look, &held)?;
+                let point_miss = report
+                    .get("points")
+                    .and_then(|points| points["max_m"].as_f64())
+                    .unwrap_or_default();
+                let miss = tracks.iter().flatten().map(miss).fold(point_miss, f64::max);
                 let [first, second] = if off > miss {
                     [stopped, missed]
                 } else {
@@ -330,20 +378,99 @@ impl Goal<'_> {
             .collect()
     }
 
-    /// Curves that the surface does not reach or turn to, and why.
+    /// A single chain can leave a miss along the last edge at an extraordinary vertex.
+    fn pole_misses(
+        &self,
+        line: &Line,
+        track: &Track,
+        conflicts: &[Conflict],
+        ends: &mut Vec<(f64, String)>,
+    ) -> Vec<(DVec3, f64)> {
+        let mut covered = Vec::new();
+        let Start::Chain(chain) = &line.start else {
+            return covered;
+        };
+        if line.looped() {
+            return covered;
+        }
+        let stride = (track.len() - 1) / (chain.len() - 1);
+        let last = track.len() - 1;
+        for (index, edge) in [(0, &track[..=stride]), (last, &track[last - stride..])] {
+            let end = &track[index];
+            let Some(c) = end.2.end_control else { continue };
+            let Some(valence) = self.lone_poles.get(&c) else {
+                continue;
+            };
+            let reach = REACH * self.edge_at(&end.2.row);
+            if conflicts
+                .iter()
+                .any(|conflict| conflict.touches(line.name, end.1.point, reach))
+            {
+                continue;
+            }
+            let worst = edge
+                .iter()
+                .max_by(|a, b| over(a).total_cmp(&over(b)))
+                .expect("edge has sites");
+            if over(end) <= 1. && over(worst) <= OVER {
+                continue;
+            }
+            let id = self.cage.point_ids[c];
+            let gap = miss(worst);
+            let place = format!(
+                "{} at {} ({valence}-pole {id}, {}, {})",
+                line.name,
+                line.control(worst.1.t),
+                self.whereabouts(worst.0),
+                about(gap)
+            );
+            ends.push((gap, place));
+            covered.push((end.1.point, reach));
+        }
+        covered
+    }
+
+    fn point_misses(&self, look: &Look, held: &BTreeSet<usize>, far: &mut BTreeMap<Cause, Vec<(f64, String)>>) {
+        for point in &self.point_goals {
+            let row = &look.grid.surface.rows[point.control];
+            let p = apply(row, look.x);
+            let gap = point.goal - p;
+            let dist = gap.length();
+            let stopped = row.iter().any(|(i, w)| *w != 0. && held.contains(i));
+            if dist > point.tolerance && (stopped || dist > OVER * point.tolerance) {
+                let cause = if stopped {
+                    Cause::Turn
+                } else {
+                    self.cause(row, gap, false)
+                };
+                let place = format!(
+                    "point {} {} ({})",
+                    self.cage.point_ids[point.control],
+                    self.whereabouts(p),
+                    about(dist)
+                );
+                far.entry(cause).or_default().push((dist, place));
+            }
+        }
+    }
+
+    /// Curves and pinned limit points that the surface does not reach or turn to, and why.
     fn missed(
         &self,
         look: &Look,
         conflicts: &[Conflict],
         explained: &BTreeSet<[&str; 2]>,
         report: &Value,
+        held: &BTreeSet<usize>,
     ) -> Vec<String> {
         let mut far = BTreeMap::<Cause, Vec<(f64, String)>>::new();
+        let mut pole_ends = Vec::new();
         let mut turned = Vec::new();
         // What follows from a line that ends on the wrong one needs no word of its own.
         let astray: BTreeSet<_> = explained.iter().map(|pair| pair[0]).collect();
-        let placed = self.lines.iter().zip(&look.full);
-        for (line, track) in placed.filter(|(line, _)| !astray.contains(line.name)) {
+        let placed = self.lines.iter().zip(&look.tracks).zip(&look.full);
+        for ((line, site_track), track) in placed.filter(|((line, _), _)| !astray.contains(line.name)) {
+            let pole_covered = self.pole_misses(line, site_track, conflicts, &mut pole_ends);
             let homes = || track.iter().map(|t| t.2.home);
             let ends = [
                 homes().fold(f64::INFINITY, f64::min),
@@ -354,11 +481,10 @@ impl Goal<'_> {
                 .iter()
                 .filter(|place| {
                     let reach = REACH * self.edge_at(&place.2.row);
-                    !conflicts.iter().any(|c| {
-                        c.curves.iter().any(|c| c.0 == line.name)
-                            && c.gap >= miss(place)
-                            && c.at.distance(place.1.point) < c.gap + reach
-                    })
+                    !conflicts
+                        .iter()
+                        .any(|c| c.gap >= miss(place) && c.touches(line.name, place.1.point, reach))
+                        && !pole_covered.iter().any(|&(at, r)| at.distance(place.1.point) < r)
                 })
                 .collect();
             if let Some(worst) = left
@@ -379,7 +505,7 @@ impl Goal<'_> {
                     about(miss(first))
                 );
                 let beyond = !line.looped() && !(ends[0]..=ends[1]).contains(&line.fraction(worst.1.t));
-                let cause = match self.cause(worst) {
+                let cause = match self.cause(&worst.2.row, worst.1.point - worst.0, worst.2.border) {
                     _ if beyond => Cause::Past,
                     Cause::Stiff if miss(worst) < EXACT * line.extent => Cause::Exact,
                     cause => cause,
@@ -392,11 +518,21 @@ impl Goal<'_> {
                 turned.push(format!("{} at {control}", line.name));
             }
         }
+        self.point_misses(look, held, &mut far);
         let known = |c: &&Conflict| {
             let [a, b] = c.curves.map(|c| c.0);
             explained.contains(&[a, b]) || explained.contains(&[b, a])
         };
         let mut misses = clashes(conflicts.iter().filter(|c| !known(c)));
+        if !pole_ends.is_empty() {
+            pole_ends.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let most = pole_ends[0].0;
+            let names = list(pole_ends.into_iter().map(|p| p.1).collect());
+            let word = format!(
+                "only one curve reaches each of these irregular poles: {names}. Try adding a crossing curve through the pole"
+            );
+            misses.push((most, word));
+        }
         misses.extend(far.into_iter().map(|(cause, mut places)| {
             places.sort_by(|a, b| b.0.total_cmp(&a.0));
             let most = places[0].0;
@@ -419,8 +555,10 @@ impl Goal<'_> {
 
     /// Cage faces where the surface turns back onto itself and did not on the start.
     fn folded(&self, look: &Look, positions: &[DVec3], crossings: &[Crossing]) -> (BTreeSet<usize>, Option<String>) {
-        let least = if self.lines.is_empty() { 0. } else { BACK };
-        let folded = self.folds(&look.grid.surface, positions, least);
+        let least = if self.settings.guided() { BACK } else { 0. };
+        let surface = &look.grid.surface;
+        let mut folded = self.folds(surface, positions, least);
+        folded.extend(self.reversals(surface, look.x));
         // Where it passes through itself it turns back as well, and that has its own word.
         let through = crossings.iter().any(|c| !c.on_start);
         let word = (!folded.is_empty() && !through).then(|| {
@@ -441,7 +579,7 @@ impl Goal<'_> {
 
     fn crossings(&self, look: &Look, positions: &[DVec3]) -> Result<Vec<Crossing>, String> {
         let surface = &look.grid.surface;
-        let start = surface.positions(&self.cage.positions);
+        let start = look.grid.source_positions(&self.cage.positions);
         let part = |face| self.part(face, look);
         crossings(self.cage, surface, [&start, positions], None, part, |at| {
             self.counts(at)
@@ -948,6 +1086,7 @@ impl Goal<'_> {
         let curves = report["curves"].as_object()?.values();
         let tightest = curves
             .filter_map(|curve| curve["tolerance_m"].as_f64())
+            .chain(self.point_goals.iter().map(|pg| pg.tolerance))
             .fold(f64::INFINITY, f64::min);
         (self.targets.is_empty() && last["settled"] == false && step > tightest).then(|| {
             format!(
@@ -1110,20 +1249,19 @@ impl Goal<'_> {
         picked
     }
 
-    /// Why the surface stays away from a curve at a place.
-    fn cause(&self, (p, mark, site): &(DVec3, Mark, &Site)) -> Cause {
-        let gap = mark.point - *p;
-        let free: f64 = site
-            .row
-            .iter()
-            .map(|&(j, w)| w * (self.free[j] * gap).length() / gap.length())
-            .sum();
-        let middle = apply(&site.row, &self.cage.positions);
-        if free < FREE {
+    pub(super) fn can_move(&self, row: &Row, gap: DVec3) -> bool {
+        let distance = gap.length();
+        distance <= super::SETTLED_M
+            || row.iter().map(|&(j, w)| w * (self.free[j] * gap).length()).sum::<f64>() >= FREE * distance
+    }
+
+    fn cause(&self, row: &Row, gap: DVec3, border: bool) -> Cause {
+        let middle = apply(row, &self.cage.positions);
+        if !self.can_move(row, gap) {
             Cause::Held
         } else if self.twins.is_some() && !self.beside(middle) && gap.x.abs() > FREE * gap.length() {
             Cause::Off
-        } else if site.border {
+        } else if border {
             Cause::Past
         } else {
             Cause::Stiff
@@ -1220,7 +1358,7 @@ impl Goal<'_> {
 
     /// Cage faces where the surface turns by more than the angle with cosine `least` from one small face to the next, and
     /// the start did not.
-    fn folds(&self, surface: &Surface, positions: &[DVec3], least: f64) -> BTreeSet<usize> {
+    pub(super) fn folds(&self, surface: &Surface, positions: &[DVec3], least: f64) -> BTreeSet<usize> {
         let mut edges = BTreeMap::<_, Vec<_>>::new();
         for (id, f) in surface.faces.iter().enumerate() {
             for k in 0..f.len() {
@@ -1383,6 +1521,7 @@ fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
 /// Why the surface stays away from a curve.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Cause {
+    Turn,
     Held,
     Off,
     Past,
@@ -1393,6 +1532,7 @@ enum Cause {
 impl Cause {
     const fn advice(&self) -> &'static str {
         match self {
+            Self::Turn => "a triangle would turn over. Move the goal closer or free neighbouring controls",
             Self::Held => "fixed, slides or reach_m holds the cage there; free those points or raise reach_m",
             Self::Off => "the mirror image pulls that point the other way; put it on x = 0",
             Self::Past => {
@@ -1418,6 +1558,10 @@ struct Conflict<'a> {
 }
 
 impl<'a> Conflict<'a> {
+    fn touches(&self, name: &str, at: DVec3, reach: f64) -> bool {
+        self.curves.iter().any(|c| c.0 == name) && self.at.distance(at) < self.gap + reach
+    }
+
     fn json(&self) -> Value {
         json!({"curves":self.curves.map(|c| c.0),"controls":self.curves.map(|c| c.1),"gap_m":self.gap,"at_m":float(self.at)})
     }

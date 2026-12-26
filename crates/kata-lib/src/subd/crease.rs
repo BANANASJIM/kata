@@ -17,7 +17,7 @@ pub static POLICY: LazyLock<Policy> = LazyLock::new(|| {
 pub const EDGE_KEY: &str = "crease";
 pub const CORNER_KEY: &str = "corner_sharpness";
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub(super) struct Sharpness {
     pub(super) edges: BTreeMap<Edge, f64>,
     points: BTreeMap<usize, f64>,
@@ -84,6 +84,10 @@ impl Sharpness {
 
     pub(super) fn edge(&self, e: Edge) -> f64 {
         self.edges.get(&e).copied().unwrap_or_default().min(1.)
+    }
+
+    pub(super) fn point(&self, i: usize) -> f64 {
+        self.points.get(&i).copied().unwrap_or_default()
     }
 
     pub(super) fn decay(&mut self, mids: &BTreeMap<Edge, usize>) {

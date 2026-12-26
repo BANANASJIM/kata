@@ -9,6 +9,7 @@ pub mod crease;
 pub mod curve;
 mod fit;
 pub mod guide;
+mod inspect;
 mod interpolate;
 pub mod offset;
 pub mod patch;
@@ -18,6 +19,7 @@ mod view;
 
 pub use curve::TOLERANCE_M;
 pub use fit::{Constraints, Settings, Smoothing, Stage, fair, fit, measure, read, shapes};
+pub use inspect::{ProbeQuery, QueryTarget};
 pub use view::{Basis, Evaluation, Sampling, evaluate, sampling};
 
 use std::collections::{BTreeMap, BTreeSet};

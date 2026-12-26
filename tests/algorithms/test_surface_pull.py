@@ -88,7 +88,7 @@ def test_parts_without_a_curve_keep_in_proportion() -> None:
     assert radius["fitted"] == pytest.approx(0.03, abs=1e-3)
     assert radius["kept"] > 0.032
     assert radius["near"] == pytest.approx(0.05, abs=1e-6)
-    with pytest.raises(ValueError, match="size must be positive, and it moves the whole start"):
+    with pytest.raises(ValueError, match="size must be positive and finite"):
         surface.subd_fit(cage, settings={"curves": small, "size": 1.0, "reach_m": 0.05})
 
 
@@ -1491,3 +1491,297 @@ def test_stopping_short_of_the_target_comes_before_a_smaller_curve_miss() -> Non
     stopped = next(i for i, word in enumerate(warnings) if "stopped short of the target" in word)
     missed = next(i for i, word in enumerate(warnings) if "does not reach" in word)
     assert stopped < missed
+
+
+def _five_pole_patch(radius: float = 0.04, dome: float = 0.0) -> kata.Geometry:
+    """A two-ring 15-quad patch with an interior valence-5 pole at vertex index 0."""
+    pts: list[list[float]] = [[0.0, 0.0, dome]]
+    for k in range(5):
+        a = 2.0 * np.pi * k / 5.0
+        pts.append([radius * 0.5 * float(np.cos(a)), radius * 0.5 * float(np.sin(a)), dome * 0.7])
+    for k in range(5):
+        a = 2.0 * np.pi * (k + 0.5) / 5.0
+        pts.append([radius * 0.75 * float(np.cos(a)), radius * 0.75 * float(np.sin(a)), dome * 0.4])
+    for k in range(10):
+        a = 2.0 * np.pi * k / 10.0
+        r = radius * (1.2 if k % 2 == 0 else 1.35)
+        pts.append([r * float(np.cos(a)), r * float(np.sin(a)), 0.0])
+    quads: list[list[int]] = []
+    for s in range(5):
+        a, b, c = 1 + s, 1 + (s + 1) % 5, 6 + s
+        oa, om, ob = 11 + 2 * s, 11 + 2 * s + 1, 11 + (2 * s + 2) % 10
+        quads.extend(([0, a, c, b], [a, oa, om, c], [c, om, ob, b]))
+    return kata.Geometry.polygons(np.array(pts, dtype=np.float32), np.array(quads, dtype=np.int32).ravel(), 4)
+
+
+def test_subd_measure_at_attributes_local_bump_poles_and_creases() -> None:
+    xs = np.linspace(-0.03, 0.03, 7)
+    base = surface.subd_cage([[[float(x), float(y), 0.0] for x in xs] for y in xs])
+    bumped_pos = np.asarray(base.point["position"], dtype=np.float32).copy()
+    center_idx = 3 * 7 + 3
+    center_id = int(base.point["id"][center_idx])
+    nbr_id = int(base.point["id"][center_idx + 1])
+    bumped_pos[center_idx, 2] = 0.004
+    bumped = base.replace(point={"position": bumped_pos})
+    creased, _ = topology.crease(bumped, edges=[[center_id, nbr_id]], sharpness=1.5)
+    creased = creased.replace(
+        point={
+            "corner_sharpness": np.array(
+                [1.5 if i == center_idx else 0.0 for i in range(len(bumped_pos))], dtype=np.float32
+            )
+        }
+    )
+
+    flat_report = surface.subd_measure(base, at=center_id)
+    assert set(flat_report) == {"level", "at"}
+    assert abs(flat_report["at"][0]["bump_m"]) < 1e-6
+    assert flat_report["at"][0]["curvature_jump_per_m"] < 1e-3
+
+    spot = surface.subd_measure(creased, at=center_id)["at"][0]
+    assert spot["bump_m"] > 1e-4
+    assert spot["curvature_jump_per_m"] > 10.0
+    assert spot["max_bend_deg"] > 5.0
+    top = spot["controls"][0]
+    assert top["point_id"] == center_id
+    assert top["weight"] > 0.5
+    assert top["normal_sensitivity"] > 0.0
+    assert top["curvature_sensitivity_per_m2"] > 0.0
+    assert top["corner_sharpness"] == pytest.approx(1.5, abs=1e-5)
+    assert len(spot["creases"]) == 1
+    assert set(spot["creases"][0]["point_ids"]) == {center_id, nbr_id}
+    assert spot["creases"][0]["sharpness"] == pytest.approx(1.5, abs=1e-5)
+
+    by_xyz = surface.subd_measure(creased, at=spot["at_m"])["at"][0]
+    assert by_xyz["controls"][0]["point_id"] == center_id
+    assert by_xyz["off_surface_m"] < 1e-5
+
+    # Query slightly off-center: `peak` still pinpoints the bump and its driving control.
+    off_report = surface.subd_measure(creased, at={"position": [[0.004, 0.0, 0.0]], "radius_m": 0.025})
+    assert off_report["at"][0]["peak"]["controls"][0]["point_id"] == center_id
+
+    pole_patch = _five_pole_patch(dome=0.004)
+    pole_id = int(pole_patch.point["id"][0])
+    face_id = int(pole_patch.face["id"][0])
+    pole_report = surface.subd_measure(pole_patch, at={"point": pole_id, "face": face_id, "radius_m": 0.03})
+    assert len(pole_report["at"]) == 2
+    assert pole_report["at"][0]["controls"][0]["point_id"] == pole_id
+    assert pole_report["at"][0]["controls"][0]["valence"] == 5
+    assert any(p["point_id"] == pole_id and p["valence"] == 5 for p in pole_report["at"][0]["poles"])
+
+    with pytest.raises(ValueError, match="unknown cage point ID"):
+        surface.subd_measure(base, at=999999)
+    with pytest.raises(ValueError, match="radius_m must be finite and positive"):
+        surface.subd_measure(base, at={"point": center_id, "radius_m": 0.0})
+
+
+def test_pole_endpoint_miss_warns_until_a_crossing_curve_is_added() -> None:
+    patch = _five_pole_patch(radius=0.04, dome=0.0)
+    ids = patch.point["id"]
+    pole_id = int(ids[0])
+    # Spoke 0 -> 1 -> 11 ends on the 5-pole (vertex 0), while surrounding curves hold neighbors down at z = 0
+    # and the spoke curve bends sharply up at the pole so a lone endpoint curve misses > tolerance.
+    pos = np.asarray(patch.point["position"], dtype=float)
+    spoke0_pts = [
+        [0.0, 0.0, 0.008],
+        [pos[1, 0] * 0.5, pos[1, 1] * 0.5, 0.001],
+        [pos[1, 0], pos[1, 1], 0.0],
+        [pos[11, 0], pos[11, 1], 0.0],
+    ]
+    ring_curves = {
+        f"spoke{s}": {
+            "points": [pos[1 + s].tolist(), pos[11 + 2 * s].tolist()],
+            "start": [int(ids[1 + s]), int(ids[11 + 2 * s])],
+            "tolerance_m": 5e-5,
+        }
+        for s in (1, 2, 3, 4)
+    }
+    ring_curves["end_on_pole"] = {
+        "points": spoke0_pts,
+        "start": [pole_id, int(ids[1]), int(ids[11])],
+        "at": {"0": pole_id, "2": int(ids[1]), "3": int(ids[11])},
+        "tolerance_m": 5e-5,
+    }
+    _, alone = surface.subd_fit(patch, settings={"curves": ring_curves})
+    pole_warnings = [w for w in alone.get("warnings", []) if f"5-pole {pole_id}" in w]
+    assert pole_warnings
+    assert "end_on_pole" in pole_warnings[0]
+    assert "crossing curve" in pole_warnings[0]
+
+    cross_pts = [
+        pos[15].tolist(),
+        pos[3].tolist(),
+        [0.0, 0.0, 0.008],
+        pos[4].tolist(),
+        pos[17].tolist(),
+    ]
+    with_cross = ring_curves | {
+        "cross_pole": {
+            "points": cross_pts,
+            "start": [int(ids[15]), int(ids[3]), pole_id, int(ids[4]), int(ids[17])],
+            "at": {"2": pole_id},
+            "tolerance_m": 5e-5,
+        }
+    }
+    _, crossed = surface.subd_fit(patch, settings={"curves": with_cross})
+    assert not [w for w in crossed.get("warnings", []) if f"5-pole {pole_id}" in w]
+
+
+def test_settle_removes_start_shape_bias_without_extra_folds() -> None:
+    cage = _tube()
+    ids = _ids(cage)
+    goals = {}
+    for k in (0, 3, 6, 9, 12, 15):
+        bulge = 1.0 + 0.25 * np.sin(np.pi * k / 15.0)
+        pts = _points(cage)[k, ::2] * [bulge, 1.0, bulge]
+        goals[f"r{k}"] = {"curve": _curve(pts, closed=True), "start": ids[k]}
+    # Strong stretch resistance leaves a measurable residual even with affine-preserving bend.
+    settings = {"curves": goals, "stages": [{"bend": 1.0, "stretch": 0.2, "iterations": 32}]}
+    plain_cage, plain = surface.subd_fit(cage, settings=settings)
+    settled_cage, settled = surface.subd_fit(cage, settings={**settings, "settle": True})
+    plain_max = max(v["max_m"] for v in plain["curves"].values())
+    settled_max = max(v["max_m"] for v in settled["curves"].values())
+    assert plain_max > 2e-4
+    assert settled_max < plain_max * 0.25
+    assert settled_max < 5e-5
+    assert settled["folded_face_ids"] == []
+    assert not any(not c["on_start"] for c in settled["crossings"])
+    off_delta = np.linalg.norm(_points(settled_cage) - _points(plain_cage), axis=2).max()
+    assert off_delta < 2e-3
+
+
+def test_size_works_with_fixed_and_scales_free_region() -> None:
+    cage = _tube()
+    ids = _ids(cage)
+    fixed = ids[:4].ravel().tolist()
+    top = {"ring15": _ring(0.04, 0.24)}
+    kept, report_kept = surface.subd_fit(cage, settings={"curves": top, "fixed": fixed, "size": 1.0})
+    np.testing.assert_array_equal(_points(kept)[:4], _points(cage)[:4])
+    assert report_kept["constraints"]["satisfied"]
+    assert report_kept["whole"]["size"] == pytest.approx(1.0, abs=1e-6)
+    scaled, report_scaled = surface.subd_fit(cage, settings={"curves": top, "fixed": fixed, "size": 0.8})
+    np.testing.assert_array_equal(_points(scaled)[:4], _points(cage)[:4])
+    assert report_scaled["constraints"]["satisfied"]
+    assert report_scaled["whole"]["size"] == pytest.approx(0.8, abs=1e-6)
+    assert report_scaled["folded_face_ids"] == []
+    mid_kept = float(np.hypot(_points(kept)[9, :, 0], _points(kept)[9, :, 2]).mean())
+    mid_scaled = float(np.hypot(_points(scaled)[9, :, 0], _points(scaled)[9, :, 2]).mean())
+    assert mid_scaled < mid_kept - 0.001
+    with pytest.raises(ValueError, match="size must be positive and finite"):
+        surface.subd_fit(
+            cage,
+            settings={"curves": top, "size": 0.8, "slides": [{"vertices": [int(ids[0, 0])], "normal": [0, 1, 0]}]},
+        )
+
+
+def test_subd_fit_points_pins_limit_positions_directly() -> None:
+    cage = _tube()
+    ids = _ids(cage)
+    targets = {
+        int(ids[7, col]): [0.062 * float(np.sin(TURN[col])), float(LEVELS[7]), 0.062 * float(np.cos(TURN[col]))]
+        for col in range(0, len(TURN), 2)
+    }
+    pulled, report = surface.subd_fit(cage, settings={"points": targets, "tolerance_m": 1e-4, "settle": True})
+    assert report["points"]["count"] == len(targets)
+    assert report["points"]["max_m"] < 5e-5
+    assert "warnings" not in report
+    limit = surface.subd_evaluate(pulled)[0]
+    lim_ids = limit.point["id"].tolist()
+    for pid, goal_xyz in targets.items():
+        actual = limit.point["position"][lim_ids.index(pid)]
+        np.testing.assert_allclose(actual, goal_xyz, atol=6e-5)
+
+    one_side = {str(pid): xyz for pid, xyz in targets.items() if xyz[0] >= -1e-6}
+    mirrored, m_rep = surface.subd_fit(
+        cage, settings={"points": one_side, "mirror": True, "tolerance_m": 1e-4, "settle": True}
+    )
+    assert m_rep["points"]["max_m"] < 5e-5
+    np.testing.assert_array_equal(_points(mirrored)[:, 6] * [-1, 1, 1], _points(mirrored)[:, 18])
+    measured = surface.subd_measure(
+        mirrored, start=cage, settings={"points": one_side, "mirror": True, "tolerance_m": 1e-4}
+    )
+    assert measured["points"]["max_m"] == pytest.approx(m_rep["points"]["max_m"], abs=1e-6)
+    with pytest.raises(ValueError, match="unknown cage point ID"):
+        surface.subd_fit(cage, settings={"points": {999999: [0.0, 0.0, 0.0]}})
+
+
+def test_inspect_small_radius_on_a_twisted_quad_uses_the_hit_triangle() -> None:
+    cage = surface.subd_cage([[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 1]]])
+    ids = np.arange(4, dtype=np.uint64) + 2**63
+    face_id = 2**64 - 5
+    cage = cage.replace(point={"id": ids}, face={"id": [face_id]})
+    hit = surface.subd_measure(cage, level=1, at={"position": [0.3, 0.22, 0.1], "radius_m": 1e-6})["at"][0]
+    assert hit["face_id"] == face_id
+    assert hit["peak"]["distance_m"] > 0
+    weights = {c["point_id"]: c["weight"] for c in hit["controls"]}
+    assert set(weights) == set(ids.tolist())
+    reconstructed = np.array([weights[int(pid)] for pid in ids]) @ cage.point["position"]
+    np.testing.assert_allclose(reconstructed, hit["at_m"], atol=1e-6)
+    centre = surface.subd_measure(cage, at={"face": face_id})["at"][0]
+    np.testing.assert_allclose(centre["at_m"], [0.5, 0.5, 0.25], atol=1e-6)
+
+
+def test_inspect_between_samples_with_a_tiny_radius_includes_the_nearest_stencil() -> None:
+    cage = surface.subd_cage([[[x, y, 0] for x in range(5)] for y in range(5)])
+    spot = surface.subd_measure(cage, at={"position": [1.1, 1.1, 0.0], "radius_m": 0.001})["at"][0]
+    assert spot["curvature_jump_per_m"] == pytest.approx(0)
+    np.testing.assert_allclose(spot["peak"]["at_m"], [1, 1, 0])
+    assert spot["peak"]["distance_m"] == pytest.approx(np.hypot(0.1, 0.1))
+
+
+def test_point_report_maximum_is_in_metres_on_an_uneven_cage() -> None:
+    axis = np.array([0.0, 0.01, 0.02, 0.12, 0.22])
+    cage = surface.subd_cage([[[x, y, 0] for x in axis] for y in axis])
+    limit = surface.subd_evaluate(cage)[0]
+    ids = cage.point["id"].tolist()
+    points = {ids[i]: limit.point["position"][i] + [0, 0, gap] for i, gap in [(6, 0.002), (18, 0.004)]}
+    report = surface.subd_measure(cage, settings={"points": points, "details": True}, at=ids[6])
+    assert report["points"]["max_m"] == pytest.approx(0.004)
+    assert report["points"]["mean_m"] == pytest.approx(0.003)
+    assert report["points"]["worst_point_id"] == ids[18]
+    assert report["points"]["misses"][0]["point_id"] == ids[18]
+    assert report["at"][0]["query"] == {"point": ids[6]}
+
+
+def test_point_goals_limit_reach_and_avoid_redundant_curves() -> None:
+    cage = surface.subd_cage([[[x, y, 0] for x in range(5)] for y in range(5)])
+    ids = cage.point["id"].tolist()
+    goal = [2, 2, 0.1]
+    settings = {"points": {str(ids[12]): goal}, "reach_m": 0.5, "tolerance_m": 0.001}
+    fitted, report = surface.subd_fit(cage, settings=settings)
+    assert report["points"]["max_m"] < settings["tolerance_m"]
+    fixed = np.arange(len(ids)) != 12
+    np.testing.assert_array_equal(fitted.point["position"][fixed], cage.point["position"][fixed])
+    found = surface.subd_curves(fitted, start=cage, settings=settings, tolerance_m=0.001)
+    assert found["added"] == []
+    assert found["max_m"] < 1e-6
+    with pytest.raises(ValueError, match="duplicate limit point goal"):
+        surface.subd_fit(cage, settings={"points": {ids[12]: goal, str(ids[12]): goal}})
+    with pytest.raises(ValueError, match="finite position"):
+        surface.subd_fit(cage, settings={"points": {ids[12]: [0, 0, np.nan]}})
+    with pytest.raises(TypeError, match="integer IDs"):
+        surface.subd_measure(cage, at={"face": True})
+
+
+def test_crease_midpoint_is_visible_even_when_both_ends_are_outside_the_radius() -> None:
+    cage = surface.subd_cage([[[x, y, 0] for x in range(5)] for y in range(5)])
+    ends = cage.point["id"][12:14].tolist()
+    creased, _ = topology.crease(cage, edges=[ends], sharpness=2.0)
+    hit = surface.subd_measure(creased, at={"position": [2.5, 2, 0], "radius_m": 0.01})["at"][0]
+    (edge,) = hit["creases"]
+    assert set(edge["point_ids"]) == set(ends)
+    assert edge["distance_m"] == pytest.approx(0)
+
+
+def test_point_goal_recipe_can_be_revised_and_replayed(tmp_path: Path) -> None:
+    rows = [[[x, y, 0] for x in range(5)] for y in range(5)]
+    start = kata.Character(kata.Library(tmp_path)).apply(surface.subd_cage, "patch", rows=rows)
+    point = str(surface.subd_cage(rows).point["id"][12])
+    settings = {"points": {point: [2, 2, 0.2]}, "settle": True, "tolerance_m": 0.001}
+    pulled = start.apply(surface.subd_fit, "patch", id="pull", settings=settings)
+    revised = pulled.revise("pull", settings={**settings, "points": {point: [2, 2, -0.2]}})
+    again = revised.revise("pull", settings=settings)
+    for character, height in [(pulled, 0.2), (revised, -0.2), (again, 0.2)]:
+        patch = character["patch"]
+        assert isinstance(patch, kata.Geometry)
+        limit, _ = surface.subd_evaluate(patch)
+        assert limit.point["position"][12, 2] == pytest.approx(height, abs=0.001)

@@ -598,7 +598,12 @@ def kernel_subd_fit(
     geometry: Part, target: Part | None, options: Mapping[str, Any] | None
 ) -> tuple[Part, dict[str, Any]]: ...
 def kernel_subd_measure(
-    geometry: Part, start: Part | None, target: Part | None, level: int, options: Mapping[str, Any] | None
+    geometry: Part,
+    start: Part | None,
+    target: Part | None,
+    level: int,
+    options: Mapping[str, Any] | None,
+    at: Mapping[str, Any] | None,
 ) -> dict[str, Any]: ...
 def kernel_subd_curves(
     geometry: Part,

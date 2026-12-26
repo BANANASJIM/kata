@@ -99,7 +99,9 @@ def test_a_second_wall_across_a_four_mm_gap_does_not_capture_the_cage(count: int
     conflict = report["wall_conflicts"]
     assert set(conflict["face_ids"]) <= set(cage.face["id"])
     assert any("walls" in warning for warning in report["warnings"])
-    measured = surface.subd_measure(cage, target, settings=settings)
+    measured = surface.subd_measure(cage, target, settings=settings, at=cage.point["id"][0])
+    assert measured["at"][0]["query"] == {"point": int(cage.point["id"][0])}
+    assert "drawing" in measured
     assert measured["wall_conflicts"] == report["before"]["wall_conflicts"] == conflict
     assert conflict["target_face_ids"] == [int(ids[t // 2]) for t in conflict["target_triangles"]]
     assert len(mesh.locate(target, conflict["target_face_ids"])) == 2

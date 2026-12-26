@@ -109,6 +109,8 @@ pub(super) struct Site {
     pub(super) tangents: Vec<(Row, f64)>,
     /// On the border of the cage, which is as near to the curve as the surface gets.
     pub(super) border: bool,
+    /// For an endpoint of an open chain, the cage control it sits on.
+    pub(super) end_control: Option<usize>,
     /// Station of the curve that belongs here, as a part of its length. On a loop it may leave 0..1 and wraps around.
     pub(super) home: f64,
     hold: Hold,
@@ -157,6 +159,18 @@ pub(super) struct Mark {
     pub(super) point: DVec3,
     pub(super) normal: Option<DVec3>,
     pub(super) t: f64,
+}
+
+pub(super) fn tighten(firm: &mut f64, miss: f64, pull: f64, still: bool) -> bool {
+    if miss <= 1. {
+        return false;
+    }
+    // Once the site stops sliding it only waits for this, so it goes twice as fast.
+    let more = if still { (miss / WITHIN).powi(2) } else { miss / WITHIN };
+    let next = (*firm * more).min(FIRMEST.max(HARDEST / pull));
+    let harder = next > *firm;
+    *firm = next;
+    harder
 }
 
 impl<'a> Line<'a> {
@@ -489,14 +503,7 @@ impl<'a> Line<'a> {
         };
         // The first answer is not near anything yet.
         let miss = if first { 0. } else { away(&aim) };
-        aim.short = miss > 1.;
-        if aim.short {
-            // A place that holds still only waits for this, so it goes twice as fast.
-            let more = if still { (miss / WITHIN).powi(2) } else { miss / WITHIN };
-            let firm = (aim.firm * more).min(FIRMEST.max(HARDEST / site.pull));
-            aim.short = firm > aim.firm;
-            aim.firm = firm;
-        }
+        aim.short = tighten(&mut aim.firm, miss, site.pull, still);
         aim
     }
 
@@ -542,6 +549,20 @@ impl<'a> Line<'a> {
             strayed,
             firm: last.map_or(1., |aim| aim.firm),
             short: false,
+        }
+    }
+
+    /// Hold explicit pins at their stations while the other sites settle towards the closest curve points.
+    pub(super) fn anchor(&self, site: &Site, p: DVec3) -> Mark {
+        if site.hold == Hold::End {
+            let t = self.at_fraction(site.home);
+            Mark {
+                point: self.path.point(t),
+                t,
+                normal: self.normal(t),
+            }
+        } else {
+            self.compare(site, p)
         }
     }
 
@@ -600,10 +621,11 @@ impl<'a> Line<'a> {
         line: usize,
         chain: &[usize],
         samples: &[usize],
-        surface: &Surface,
+        grid: &super::Grid,
         x: &[DVec3],
         pins: &Smooth,
     ) -> Vec<Site> {
+        let surface = &grid.surface;
         let stride = (samples.len() - 1) / (chain.len() - 1);
         let mut tangents = BTreeMap::<usize, Vec<Row>>::new();
         if !self.normals.is_empty() {
@@ -621,9 +643,15 @@ impl<'a> Line<'a> {
             border: false,
             off: 0.,
         });
-        let on: Vec<_> = samples.iter().map(|&k| apply(&surface.rows[k], x)).collect();
+        let on: Vec<_> = samples.iter().map(|&k| apply(&grid.source_rows()[k], x)).collect();
         let homes: Vec<_> = self.spread(&on).into_iter().map(|u| pins.at(u)).collect();
         let mut sites = self.sites(line, places.collect(), &homes, 1. / stride as f64, Hold::Along);
+        if !self.looped {
+            sites[0].end_control = Some(chain[0]);
+            if let Some(last) = sites.last_mut() {
+                last.end_control = Some(chain[chain.len() - 1]);
+            }
+        }
         for &(k, _) in &self.pins {
             sites[k * stride].hold = Hold::End;
         }
@@ -675,6 +703,7 @@ impl<'a> Line<'a> {
                     row: place.row,
                     tangents: place.tangents,
                     border: place.border,
+                    end_control: None,
                     off: place.off,
                     tolerance: f64::INFINITY,
                     pull: 0.,
@@ -726,7 +755,11 @@ pub(super) struct View<'a> {
 
 impl<'a> View<'a> {
     pub(super) fn new(surface: &'a Surface, x: &'a [DVec3]) -> Result<Self, String> {
-        let points: Vec<_> = surface.positions(x).into_iter().map(float).collect();
+        Self::from_positions(surface, x, surface.positions(x))
+    }
+
+    pub(super) fn from_positions(surface: &'a Surface, x: &'a [DVec3], positions: Vec<DVec3>) -> Result<Self, String> {
+        let points: Vec<_> = positions.into_iter().map(float).collect();
         Ok(Self {
             surface,
             x,
@@ -791,6 +824,15 @@ impl<'a> View<'a> {
 }
 
 impl Site {
+    pub(super) fn anchor_weight(&self) -> f64 {
+        if self.hold == Hold::End {
+            // A pinned sample represents a whole control regardless of the subdivision level.
+            self.weight.max(1.)
+        } else {
+            self.weight
+        }
+    }
+
     /// Whether the place may run along its curve.
     pub(super) fn runs(&self) -> bool {
         self.hold != Hold::Under
