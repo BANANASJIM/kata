@@ -1,5 +1,8 @@
 //! Multi-obstacle clearance resolution with harmonic falloff, Laplacian smoothing, and frozen-vertex preservation.
 
+mod audit;
+mod layers;
+
 use crate::{
     FIELD_TOOLS,
     harmonic::{ShellGraph, intrinsic_distances},
@@ -33,12 +36,17 @@ pub struct Options {
 }
 
 /// Summary metrics returned by [`resolve`].
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct ClearanceReport {
     pub obstacles_checked: usize,
     pub penetrating_before: usize,
     pub below_clearance_before: usize,
     pub penetrating_after: usize,
+    pub crossing_pairs_after: usize,
+    pub self_crossing_pairs_before: usize,
+    pub self_crossing_pairs_after: usize,
+    pub self_crossing_pairs_introduced: usize,
+    pub folds: audit::FoldReport,
     pub moved_points: usize,
     pub max_shift_m: f64,
     pub warnings: Vec<String>,
@@ -586,16 +594,6 @@ fn solve_shell_clearance(
 
     smooth_and_enforce(&shell.positions, adj, &movable, obstacles, &side_hints, opts, &mut disp);
 
-    for (slot, &w) in disp.iter_mut().zip(local_weights) {
-        if w <= 0.0 {
-            *slot = DVec3::ZERO;
-        } else {
-            if w < 1.0 {
-                *slot *= w;
-            }
-            *slot = clamp_shift(*slot, opts.max_shift_m);
-        }
-    }
     disp
 }
 
@@ -746,14 +744,10 @@ fn compute_canonical_displacements(
 
     let (local_shells, in_shell) = build_local_shells(canon.mesh, canon.twins, canon.positions, &seeds, opts.falloff_m);
     let mut canon_disp = vec![DVec3::ZERO; canon.twins.len()];
-    let isolated_iter = raw_pushes
-        .iter()
-        .zip(canon.active_canon)
-        .zip(canon.canon_w)
-        .zip(&in_shell);
-    for (slot, (((&raw, &is_active), &w), &on_shell)) in canon_disp.iter_mut().zip(isolated_iter) {
+    let isolated_iter = raw_pushes.iter().zip(canon.active_canon).zip(&in_shell);
+    for (slot, ((&raw, &is_active), &on_shell)) in canon_disp.iter_mut().zip(isolated_iter) {
         if is_active && !on_shell {
-            *slot = clamp_shift(raw * w, opts.max_shift_m);
+            *slot = raw;
         }
     }
 
@@ -779,19 +773,11 @@ fn compute_canonical_displacements(
             canon_disp[global] = delta;
         }
     }
-    canon_disp
-}
-
-const fn empty_report(obstacles_checked: usize) -> ClearanceReport {
-    ClearanceReport {
-        obstacles_checked,
-        penetrating_before: 0,
-        below_clearance_before: 0,
-        penetrating_after: 0,
-        moved_points: 0,
-        max_shift_m: 0.0,
-        warnings: Vec::new(),
+    layers::share_pushes(canon, &mut canon_disp, opts.clearance_m);
+    for (delta, &weight) in canon_disp.iter_mut().zip(canon.canon_w) {
+        *delta = clamp_shift(*delta * weight, opts.max_shift_m);
     }
+    canon_disp
 }
 
 fn build_vertex_shifts(
@@ -830,10 +816,33 @@ pub fn resolve(
 ) -> Result<(Mesh, ClearanceReport), String> {
     validate_inputs(mesh, weights, opts)?;
     let obstacle_set = ObstacleSet::new(obstacles)?;
-    if obstacle_set.is_empty() || mesh.positions.is_empty() {
-        return Ok((mesh.clone(), empty_report(obstacle_set.len())));
+    let mut report = ClearanceReport {
+        obstacles_checked: obstacle_set.len(),
+        ..ClearanceReport::default()
+    };
+    let open = obstacle_set.open_count();
+    if open > 0 {
+        report.warnings.push(format!(
+            "resolve_clearance found {open} open obstacle(s). Inside and outside are ambiguous. \
+             Local normals have limited reach behind the surface. Check winding or cap the boundaries."
+        ));
     }
+    let out = if obstacle_set.is_empty() || mesh.positions.is_empty() {
+        mesh.clone()
+    } else {
+        resolve_vertices(mesh, &obstacle_set, weights, opts, &mut report)?
+    };
+    report.audit_faces(mesh, &out, obstacles);
+    Ok((out, report))
+}
 
+fn resolve_vertices(
+    mesh: &Mesh,
+    obstacle_set: &ObstacleSet,
+    weights: Option<&[f64]>,
+    opts: Options,
+    report: &mut ClearanceReport,
+) -> Result<Mesh, String> {
     let lookup = rows_by_id(mesh);
     let (twins, _) = labels(&[], mesh, &lookup)?;
     let canon_w = canonical_weights(&twins, weights);
@@ -846,10 +855,10 @@ pub fn resolve(
         .collect();
 
     let initial = obstacle_set.audit_and_resolve(&positions, &active_canon, opts.clearance_m);
-    let penetrating_before = initial.penetrating;
-    let below_clearance_before = initial.below_clearance;
-    if below_clearance_before == 0 {
-        return Ok((mesh.clone(), empty_report(obstacle_set.len())));
+    report.penetrating_before = initial.penetrating;
+    report.below_clearance_before = initial.below_clearance;
+    if initial.below_clearance == 0 {
+        return Ok(mesh.clone());
     }
 
     let canon = CanonicalMesh {
@@ -859,24 +868,16 @@ pub fn resolve(
         canon_w: &canon_w,
         active_canon: &active_canon,
     };
-    let canon_disp = compute_canonical_displacements(&canon, &initial, &obstacle_set, opts);
+    let canon_disp = compute_canonical_displacements(&canon, &initial, obstacle_set, opts);
     let frozen: Vec<bool> =
         weights.map_or_else(|| vec![false; twins.len()], |ws| ws.iter().map(|&w| w <= 0.0).collect());
     let keys = mesh.point_keys();
     let (shifts, moved_points, max_shift_m) = build_vertex_shifts(&twins, &frozen, &keys, &canon_disp);
+    report.moved_points = moved_points;
+    report.max_shift_m = max_shift_m;
     if moved_points == 0 {
-        return Ok((
-            mesh.clone(),
-            ClearanceReport {
-                obstacles_checked: obstacle_set.len(),
-                penetrating_before,
-                below_clearance_before,
-                penetrating_after: penetrating_before,
-                moved_points: 0,
-                max_shift_m: 0.0,
-                warnings: Vec::new(),
-            },
-        ));
+        report.penetrating_after = initial.penetrating;
+        return Ok(mesh.clone());
     }
 
     let mut working = mesh.clone();
@@ -904,24 +905,15 @@ pub fn resolve(
         .map(|((&is_active, &was_below), &disp)| is_active && (was_below || disp.length_squared() > 0.0))
         .collect();
     let (penetrating_after, _) = obstacle_set.audit_points(&after_pos, &post_active, opts.clearance_m);
-    let mut warnings = mesh_report.warnings;
+    report.penetrating_after = penetrating_after;
+    report.folds = audit::FoldReport::from_triangles(mesh, mesh_report.folds);
+    report.warnings.extend(mesh_report.warnings);
     if penetrating_after > 0 {
-        warnings.push(format!(
+        report.warnings.push(format!(
             "resolve_clearance left {penetrating_after} active vertex(es) penetrating obstacles"
         ));
     }
-    Ok((
-        out,
-        ClearanceReport {
-            obstacles_checked: obstacle_set.len(),
-            penetrating_before,
-            below_clearance_before,
-            penetrating_after,
-            moved_points,
-            max_shift_m,
-            warnings,
-        },
-    ))
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -996,6 +988,110 @@ mod tests {
             indices: indices.into(),
             ..Mesh::default()
         }
+    }
+
+    fn clearance_options() -> Options {
+        Options {
+            clearance_m: 0.003,
+            falloff_m: 0.0,
+            smooth_iters: 0,
+            max_shift_m: None,
+            update_rest: false,
+        }
+    }
+
+    #[test]
+    fn coarse_face_crosses_box_without_moving_a_vertex() {
+        let cloth = Mesh {
+            positions: vec![[-2., -2., 0.], [2., -2., 0.], [0., 2., 0.]].into(),
+            indices: vec![[0, 1, 2]].into(),
+            ..Mesh::default()
+        };
+        let mut obstacle = box_mesh(DVec3::splat(-0.1), DVec3::splat(0.1));
+        obstacle.polygon_sizes = Some(vec![4; 6].into());
+        obstacle.face_ids = Some((10..16).collect());
+        let (_, report) = resolve(&cloth, &[&obstacle], None, clearance_options()).expect("audit");
+        assert_eq!(report.penetrating_after, 0);
+        assert_eq!(report.moved_points, 0);
+        assert_eq!(report.crossing_pairs_after, 4);
+        assert!(report.warnings.iter().any(|w| w.contains("4 crossing face pairs")));
+    }
+
+    #[test]
+    fn folded_stack_translates_together_and_respects_shift_cap() {
+        let obstacle = plane_grid(2, 2, [-1., 1.], [-1., 1.], 0.);
+        let mut sheet = plane_grid(6, 2, [-0.03, 0.03], [-0.02, 0.02], 0.);
+        let mut positions = sheet.positions.to_vec();
+        for row in positions.as_chunks_mut::<6>().0 {
+            for (p, x) in row.iter_mut().zip([-0.03, 0.03, 0.03, -0.03, -0.03, 0.03]) {
+                p[0] = x;
+            }
+            for (p, z) in row.iter_mut().zip([-0.004, -0.004, -0.002, -0.002, 0., 0.]) {
+                p[2] = z;
+            }
+        }
+        sheet.positions = positions.into();
+        for cap in [None, Some(0.002)] {
+            let opts = Options {
+                max_shift_m: cap,
+                ..clearance_options()
+            };
+            let (out, report) = resolve(&sheet, &[&obstacle], None, opts).expect("fold");
+            assert!(report.warnings.iter().any(|w| w.contains("open")));
+            assert_eq!(report.self_crossing_pairs_after, 0);
+            for (p, q) in sheet.positions.iter().zip(out.positions.iter()) {
+                assert!((f64::from(q[2] - p[2]) - cap.unwrap_or(0.007)).abs() < 2e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn staggered_layers_carry_the_middle_sheets_new_push_into_the_clear_top() {
+        let obstacle = box_mesh(DVec3::splat(-0.5), DVec3::new(0.5, 0.5, 0.));
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        for (r, z) in [(0.02, -0.0005), (0.03, 0.0015), (0.05, 0.0035)] {
+            let start = u32::try_from(positions.len()).expect("index");
+            positions.extend([[-r, -r, z], [r, -r, z], [r, r, z], [-r, r, z]]);
+            indices.extend([[start, start + 1, start + 2], [start, start + 2, start + 3]]);
+        }
+        let cloth = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        };
+        let (out, report) = resolve(&cloth, &[&obstacle], None, clearance_options()).expect("resolve stack");
+        assert_eq!(report.moved_points, 12);
+        let layers = out.positions.as_chunks::<4>().0;
+        for pair in layers.windows(2) {
+            for (bottom, top) in pair[0].iter().zip(&pair[1]) {
+                assert!((top[2] - bottom[2] - 0.002).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn warns_when_a_pinned_sheet_cuts_through_the_moving_sheet() {
+        let obstacle = plane_grid(2, 2, [-1., 1.], [-1., 1.], 0.);
+        let cloth = Mesh {
+            positions: vec![
+                [-0.2, -0.2, -0.002],
+                [0.2, -0.2, -0.002],
+                [0., 0.2, -0.002],
+                [0.04, -0.04, 0.001],
+                [0.04, 0.04, 0.001],
+                [0.04, 0., 0.006],
+            ]
+            .into(),
+            indices: vec![[0, 1, 2], [3, 4, 5]].into(),
+            ..Mesh::default()
+        };
+        let weights = [1., 1., 1., 0., 0., 0.];
+        let (_, report) = resolve(&cloth, &[&obstacle], Some(&weights), clearance_options()).expect("pin");
+        assert_eq!(report.self_crossing_pairs_before, 0);
+        assert_eq!(report.self_crossing_pairs_after, 1);
+        assert_eq!(report.self_crossing_pairs_introduced, 1);
+        assert!(report.warnings.iter().any(|w| w.contains("introduced 1 self-crossing")));
     }
 
     #[test]

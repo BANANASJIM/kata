@@ -46,43 +46,82 @@ fn projector(mesh: &kata_model::Mesh, faces: Vec<u32>) -> PyResult<Projector> {
     Projector::from_triangles(&mesh.positions, indices, Some(faces.into())).map_err(input)
 }
 
-#[pyfunction]
-pub(super) fn kernel_closest_points(
-    py: Python<'_>,
+#[pyfunction(signature=(mesh, points, faces, *, normals=None, max_angle_deg=None, max_distance_m=None))]
+pub(super) fn kernel_closest_points<'py>(
+    py: Python<'py>,
     mesh: Geometry,
-    points: Points,
+    points: &Bound<'py, PyAny>,
     faces: Vec<u32>,
-) -> PyResult<Bound<'_, PyAny>> {
+    normals: Option<&Bound<'py, PyAny>>,
+    max_angle_deg: Option<f64>,
+    max_distance_m: Option<f32>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let points = column::<f32, 3>(points, "points", "float32")?;
+    let normals = normals.map(|v| column::<f32, 3>(v, "normals", "float32")).transpose()?;
+    if points.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(input("points must be finite"));
+    }
+    if let Some(ns) = &normals {
+        if ns.len() != points.len() || ns.iter().any(|&n| glam::Vec3::from(n).try_normalize().is_none()) {
+            return Err(input("give one finite nonzero vector in normals per query point"));
+        }
+    } else if max_angle_deg.is_some() {
+        return Err(input("max_angle_deg requires normals"));
+    }
+    if max_angle_deg.is_some_and(|angle| !(0.0..=180.0).contains(&angle)) {
+        return Err(input("max_angle_deg must be finite and in [0, 180]"));
+    }
+    if max_distance_m.is_some_and(|d| !d.is_finite() || d < 0.0) {
+        return Err(input("max_distance_m must be finite and non-negative"));
+    }
+
+    let polygons = mesh.0.triangle_polygons();
     let hits = py.detach(|| {
-        let surface = projector(&mesh.0, faces)?.with_sides(&mesh.0.triangle_polygons());
-        Ok::<_, PyErr>(surface.closest_to_all(&points))
+        let surface = projector(&mesh.0, faces)?.with_sides(&polygons);
+        if normals.is_none() && max_distance_m.is_none() {
+            return Ok::<Vec<_>, PyErr>(surface.closest_to_all(&points).into_iter().map(Some).collect());
+        }
+        let min_dot = max_angle_deg.map_or_else(
+            || if normals.is_some() { 0.0 } else { -1.0 },
+            |a| (90.0 - a).to_radians().sin(),
+        );
+        let reach = max_distance_m.unwrap_or(f32::INFINITY);
+        Ok(points
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                let normal = normals.as_ref().map_or(glam::Vec3::ZERO, |ns| ns[i].into());
+                surface.closest_aligned(p, normal, min_dot, reach).map(|(hit, _)| hit)
+            })
+            .collect())
     })?;
+
     let out = PyDict::new(py);
     let n = hits.len();
-    out.set_item("point", vectors(py, &hits.iter().map(|h| h.point).collect::<Vec<_>>())?)?;
-    out.set_item(
-        "barycentric",
-        vectors(py, &hits.iter().map(|h| h.anchor.barycentric).collect::<Vec<_>>())?,
-    )?;
-    out.set_item(
-        "triangle",
-        owned(py, &hits.iter().map(|h| h.anchor.face).collect::<Vec<_>>(), &[n])?,
-    )?;
-    out.set_item(
-        "distance",
-        owned(py, &hits.iter().map(|h| h.distance).collect::<Vec<_>>(), &[n])?,
-    )?;
-    out.set_item(
-        "signed_distance",
-        owned(
-            py,
-            &hits
-                .iter()
-                .map(|h| h.signed_distance.unwrap_or(f32::NAN))
-                .collect::<Vec<_>>(),
-            &[n],
-        )?,
-    )?;
+    let ids = mesh.0.face_keys();
+    let mut points = Vec::with_capacity(n);
+    let mut barycentric = Vec::with_capacity(n);
+    let mut triangle = Vec::with_capacity(n);
+    let mut face = Vec::with_capacity(n);
+    let mut distance = Vec::with_capacity(n);
+    let mut signed_distance = Vec::with_capacity(n);
+    let matched: Vec<_> = hits.iter().map(Option::is_some).collect();
+    out.set_item("matched", owned(py, &matched, &[n])?)?;
+    for hit in hits {
+        let h = hit.as_ref();
+        points.push(h.map_or([f32::NAN; 3], |h| h.point));
+        barycentric.push(h.map_or([f32::NAN; 3], |h| h.anchor.barycentric));
+        triangle.push(h.map_or(u32::MAX, |h| h.anchor.face));
+        face.push(h.map_or(u64::MAX, |h| ids[polygons[h.anchor.face as usize] as usize]));
+        distance.push(h.map_or(f32::NAN, |h| h.distance));
+        signed_distance.push(h.and_then(|h| h.signed_distance).unwrap_or(f32::NAN));
+    }
+    out.set_item("point", vectors(py, &points)?)?;
+    out.set_item("barycentric", vectors(py, &barycentric)?)?;
+    out.set_item("triangle", owned(py, &triangle, &[n])?)?;
+    out.set_item("face", owned(py, &face, &[n])?)?;
+    out.set_item("distance", owned(py, &distance, &[n])?)?;
+    out.set_item("signed_distance", owned(py, &signed_distance, &[n])?)?;
     Ok(out.into_any())
 }
 

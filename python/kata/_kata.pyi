@@ -248,7 +248,15 @@ def kernel_fair(
     fix_boundary: bool = True,
 ) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def kernel_pose_skin(mesh: Part, matrices: ArrayLike, morphs: Mapping[str, float], bake: bool) -> Part: ...
-def kernel_closest_points(mesh: Part, points: ArrayLike, faces: ArrayLike) -> dict[str, NDArray[Any]]: ...
+def kernel_closest_points(
+    mesh: Part,
+    points: ArrayLike,
+    faces: ArrayLike,
+    *,
+    normals: ArrayLike | None = None,
+    max_angle_deg: float | None = None,
+    max_distance_m: float | None = None,
+) -> dict[str, NDArray[Any]]: ...
 def kernel_transfer_weights(mesh: Part, points: ArrayLike, faces: ArrayLike, limit: int) -> dict[str, Any]: ...
 def kernel_transfer_weights_robust(
     mesh: Part,

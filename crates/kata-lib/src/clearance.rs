@@ -18,6 +18,25 @@ const PUSH_LEN_EPS: f64 = 1e-12;
 const STEP_SQ_EPS: f64 = 1e-24;
 const MAX_SMOOTH_MIN_TOP_K: usize = 3;
 
+/// Whether translating the first triangle by `push` meets the second after leaving its starting position.
+#[must_use]
+pub fn swept_contact(moving: [DVec3; 3], other: [DVec3; 3], push: DVec3) -> bool {
+    use parry3d_f64::{
+        math::Pose,
+        query::{ShapeCastOptions, details::cast_shapes_support_map_support_map},
+        shape::Triangle,
+    };
+    let triangle = |[a, b, c]: [DVec3; 3]| Triangle::new(a, b, c);
+    cast_shapes_support_map_support_map(
+        &Pose::identity(),
+        -push,
+        &triangle(moving),
+        &triangle(other),
+        ShapeCastOptions::with_max_time_of_impact(1.0),
+    )
+    .is_some_and(|hit| hit.time_of_impact > 0.0)
+}
+
 fn cubic_smin(a: f64, b: f64, blend_m: f64) -> f64 {
     if blend_m <= 0.0 {
         return a.min(b);
@@ -125,6 +144,12 @@ impl ObstacleSet {
     #[must_use]
     pub const fn len(&self) -> usize {
         self.obstacles.len()
+    }
+
+    /// Obstacles whose sign uses local winding and a bounded reach behind the surface.
+    #[must_use]
+    pub fn open_count(&self) -> usize {
+        self.obstacles.iter().filter(|surface| !surface.is_closed()).count()
     }
 
     /// Returns `true` when no non-empty obstacle surfaces were indexed.
@@ -516,6 +541,23 @@ mod tests {
             indices: indices.into(),
             ..Mesh::default()
         }
+    }
+
+    #[test]
+    fn swept_faces_touch_at_crossed_edges_before_their_final_positions() {
+        let moving = [
+            DVec3::new(-1., -3., 0.),
+            DVec3::new(1., -3., 0.),
+            DVec3::new(0., 3., 0.),
+        ];
+        let other = [
+            DVec3::new(-3., -1., 0.2),
+            DVec3::new(3., -1., 0.2),
+            DVec3::new(0., 1., 0.2),
+        ];
+        assert!(swept_contact(moving, other, DVec3::Z));
+        assert!(!swept_contact(moving, other, DVec3::Z * 0.1));
+        assert!(!swept_contact(moving, other, -DVec3::Z));
     }
 
     #[test]

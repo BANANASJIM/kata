@@ -186,14 +186,31 @@ def pose_skin(  # noqa: PLR0913
 
 
 @query(id="closest_points")
-def closest_points(geometry: Geometry, points: ArrayLike, *, region: str | None = None) -> dict[str, NDArray[Any]]:
-    """Closest place on a surface for each point: where it is, how far, and on which side of the surface the point lies.
+def closest_points(  # noqa: PLR0913
+    geometry: Geometry,
+    points: ArrayLike,
+    *,
+    region: str | None = None,
+    normals: ArrayLike | None = None,
+    max_angle_deg: float | None = None,
+    max_distance_m: float | None = None,
+) -> dict[str, NDArray[Any]]:
+    """Find the nearest surface points and stable face IDs, optionally filtering by normal and distance.
 
-    The result has a row per point: `point`, the XYZ of the closest place, `distance`, `signed_distance`, and the place
-    as `triangle`, a row of `packing.triangles(geometry)`, with its `barycentric` weights.
-    `signed_distance` is positive on the side the faces turn to and negative behind them, in a closed surface outside
-    and inside. It is NaN where no side can be told: the closest place is on the open border of the surface, beyond
-    which there is nothing to compare with, or on two faces that lie on one another and face both ways.
+    Each row gives the closest XYZ `point`, `distance`, `signed_distance`, stable polygon `face` ID (uint64),
+    and the original fan `triangle` row (uint32) with its `barycentric` weights, even within a `region`.
+    `signed_distance` takes its sign from the nearest surface before normal filtering. It is positive outside
+    and negative inside a closed surface. On an open surface the sign follows winding, with NaN at the open
+    rim or where coincident faces point both ways.
+
+    Give `points` and optional `normals` as (N, 3) arrays. For an empty batch use shape (0, 3), e.g.
+    `np.empty((0, 3))`. Exact contact at the stored float32 coordinates has zero distance, even when
+    reconstructing the projected foot would introduce roundoff.
+
+    Supply one finite nonzero XYZ `normals` vector per query to search for a face whose winding normal lies
+    within `max_angle_deg` (0 to 180 degrees, default 90 with normals). `max_distance_m` limits the search
+    with or without normals. Both limits are inclusive. The boolean `matched` mask is all true without filters.
+    Check it before indexing. Misses have NaN floating values and the maximum unsigned value in each index column.
 
     To see how far a model is from a reference, and whether it is in or out, colour the model by it: red out, blue in,
     white where they meet, gray where the reference ends.
@@ -203,10 +220,8 @@ def closest_points(geometry: Geometry, points: ArrayLike, *, region: str | None 
         look = {"shader": "attribute", "attribute": "off", "colormap": "diverging", "range": [-0.002, 0.002]}
         kata.render({"head": head.replace(point={"off": off})}, camera, look=look)
 
-    Look at the reference first. It has to face outward: with `{"cull": "back"}` it still shows, and otherwise red and
-    blue are swapped. Of a reference with an outer and an inner layer give the outer one alone
-    (`mesh.extract_faces`), or a point that lies deep is compared with the inner one. Where the reference has nothing
-    near a point, the closest place is on some other part of it and says little.
+    Check outward winding with `{"cull": "back"}`. For a thin double wall, pass normals to find the side
+    you mean even when the other wall is nearer.
 
     See also: `surface.round_facets`, `mesh.ray_hits`, `Picture.points_at`.
 
@@ -215,9 +230,19 @@ def closest_points(geometry: Geometry, points: ArrayLike, *, region: str | None 
     >>> found = closest_points(g, [[0.2, 0.2, 1], [0.2, 0.2, -1], [2, 0, 0]])
     >>> found["distance"].tolist(), found["signed_distance"].tolist()
     ([1.0, 1.0, 1.0], [1.0, -1.0, nan])
+    >>> hits = closest_points(g, [[0.2, 0.2, 0.001]], normals=[[0, 0, 1]], max_angle_deg=60, max_distance_m=0.002)
+    >>> hits["face"][hits["matched"]].tolist()
+    [0]
     """
-    mesh = _mesh(geometry) | {"polygon_sizes": geometry.face["size"]}
-    return native.closest_points(mesh, points, _faces(geometry, region))
+    mesh = _mesh(geometry) | {"polygon_sizes": geometry.face["size"], "face_ids": geometry.face["id"]}
+    return native.closest_points(
+        mesh,
+        points,
+        _faces(geometry, region),
+        normals=normals,
+        max_angle_deg=max_angle_deg,
+        max_distance_m=max_distance_m,
+    )
 
 
 @register(id="transfer_weights")
