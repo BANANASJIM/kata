@@ -70,6 +70,7 @@ def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
         "kata.Library",
         "Library.add",
         "Library.get",
+        "Library.ids",
         "kata.Geometry",
         "Geometry.polygons",
         "Geometry.replace",
@@ -82,6 +83,8 @@ def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
         "kata.At",
         "kata.Live",
         "kata.core.recipe.Recipe",
+        "Recipe.replace",
+        "Recipe.insert",
         "kata.core.recipe.Step",
     } <= set(type_names)
     assert {
@@ -89,6 +92,8 @@ def test_spec_api_returns_dynamic_top_level_and_character_entries() -> None:
         "Character.apply",
         "Character.apply_steps",
         "Character.revise",
+        "Character.replace",
+        "Character.insert",
         "Character.remove",
         "Character.move",
         "Character.at",

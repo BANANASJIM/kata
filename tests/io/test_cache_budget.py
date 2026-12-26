@@ -238,3 +238,57 @@ def test_invalid_archive_under_a_matching_file_hash_is_an_optional_cache_miss(tm
     assert value.digest(rebuilt["m"]) == value.digest(c["m"])
     assert rebuilt.warnings == ()
     assert key in rebuilt.store.computed
+
+
+def test_evaluation_entries_frees_intermediates_and_preserves_cache_purity(tmp_path: Path) -> None:
+    import gc  # noqa: PLC0415
+    import weakref  # noqa: PLC0415
+
+    created_refs: list[weakref.ref[kata.Data]] = []
+
+    @kata.algorithm.register(id="toy.chain_blob")
+    def chain_blob(data: kata.Data, *, step: int) -> tuple[kata.Data, dict[str, int]]:
+        arr = data.arrays["buf"] + np.uint8(step)
+        out = kata.Data({"step": step}, {"buf": arr})
+        created_refs.append(weakref.ref(out))
+        return out, {"step": step}
+
+    try:
+        lib = toy.library(tmp_path)
+        seed = kata.Data({"step": 0}, {"buf": np.zeros(4096, dtype=np.uint8)})
+        seed_asset = lib.add("seed", seed, kind="data", **toy.ABOUT)
+
+        # Build a 6-step single-slot chain in one recipe and evaluate under tiny RAM budget (max_bytes=1).
+        builder = kata.Character(lib, store=Store(cache=LruCache(max_bytes=1)))
+        steps: list[kata.core.character.StepSpec] = [
+            (source.load, "blob", {"id": "s0", "value": seed_asset}),
+            *((chain_blob, "blob", {"id": f"s{i}", "data": "blob", "step": i}) for i in range(1, 6)),
+        ]
+        c_small = builder.apply_steps(steps)
+        # Only the final node (s5) is retained in Evaluation._entries; all intermediates were freed.
+        ev_small = c_small._evaluation  # noqa: SLF001
+        assert len(ev_small._entries) == 1  # noqa: SLF001
+        assert next(iter(ev_small._entries))[0] == 5  # noqa: SLF001
+        assert c_small.store.cache.total_bytes == 0  # type: ignore[attr-defined]
+        gc.collect()
+        # Intermediates s1..s4 are garbage-collected (not pinned by Character or Evaluation); only final s5 stays alive.
+        assert all(ref() is None for ref in created_refs[:4])
+        assert created_refs[4]() is c_small["blob"]
+
+        # On-demand intermediate query still works transparently without leaking into Evaluation._entries.
+        assert c_small.report("s2") == {"step": 2}
+        assert len(ev_small._entries) == 1  # noqa: SLF001
+
+        # Decision 0033 purity: unbounded cache and DiskCache(max_ram_bytes=1) give bit-identical results & reports.
+        c_unbounded = kata.Character(lib, c_small.recipe, Store(cache=LruCache(max_bytes=None)))
+        disk_store = Store(cache=native.DiskCache(tmp_path / "disk", min_write_seconds=0, max_ram_bytes=1))
+        c_disk = kata.Character(lib, c_small.recipe, disk_store)
+        expected_digest = value.digest(c_unbounded["blob"])
+        assert value.digest(c_small["blob"]) == expected_digest
+        assert value.digest(c_disk["blob"]) == expected_digest
+        assert len(c_disk._evaluation._entries) == 1  # noqa: SLF001
+        assert c_disk.report("s2") == {"step": 2}
+        assert len(c_disk._evaluation._entries) == 1  # noqa: SLF001
+        assert c_small.reports == c_unbounded.reports == c_disk.reports
+    finally:
+        kata.algorithm.TABLE.pop(("toy.chain_blob", 1), None)

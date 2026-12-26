@@ -367,3 +367,39 @@ def test_recipe_from_json_deep_copies_caller_owned_containers() -> None:
     payload["entries"][1]["changes"][0]["parameters"]["delta"][0] = 99.0
 
     assert recipe.to_json() == before
+
+
+def test_recipe_replace_and_insert_validation() -> None:
+    from kata.core.error import Refused  # noqa: PLC0415
+
+    s1 = Step(id="s1", algorithm="a", writes={"value": "A"})
+    s2 = Step(id="s2", algorithm="b", writes={"value": "B"})
+    s3 = Step(id="s3", algorithm="c", writes={"value": "C"})
+    r = Recipe(attributes=1, protocol=1, entries=(s1, s2))
+
+    # Recipe.replace replaces in place, allows same id or unused id, refuses unknown or colliding ids.
+    s2_new = Step(id="s2", algorithm="b2", writes={"value": "B"})
+    replaced = r.replace("s2", s2_new)
+    assert replaced.entries == (s1, s2_new)
+    renamed = r.replace("s2", s3)
+    assert renamed.entries == (s1, s3)
+    with pytest.raises(Refused, match="no entry 'missing'"):
+        r.replace("missing", s3)
+    with pytest.raises(Refused, match="already has an entry 's1'"):
+        r.replace("s2", Step(id="s1", algorithm="x", writes={"value": "X"}))
+
+    # Recipe.insert supports before= and after= with strict validation.
+    assert [e.id for e in r.insert(s3, before="s1").entries] == ["s3", "s1", "s2"]
+    assert [e.id for e in r.insert(s3, before="s2").entries] == ["s1", "s3", "s2"]
+    assert [e.id for e in r.insert(s3, after="s1").entries] == ["s1", "s3", "s2"]
+    assert [e.id for e in r.insert(s3, after="s2").entries] == ["s1", "s2", "s3"]
+    with pytest.raises(Refused, match="either 'before' or 'after'"):
+        r.insert(s3)
+    with pytest.raises(Refused, match="not both"):
+        r.insert(s3, before="s1", after="s2")
+    with pytest.raises(Refused, match="no entry 'missing'"):
+        r.insert(s3, before="missing")
+    with pytest.raises(Refused, match="no entry 'missing'"):
+        r.insert(s3, after="missing")
+    with pytest.raises(Refused, match="already has an entry 's1'"):
+        r.insert(Step(id="s1", algorithm="x", writes={"value": "X"}), before="s2")

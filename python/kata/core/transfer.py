@@ -1,6 +1,5 @@
 """Carry geometry attributes through polygon edits using the standard table."""
 
-import itertools
 from collections import defaultdict
 from collections.abc import Mapping
 from types import MappingProxyType
@@ -35,18 +34,106 @@ def _arrays(offsets: Any, indices: Any, weights: Any) -> Sources:
 
 def _linear(values: Array, sources: Sources) -> Array:
     offsets, indices, weights = sources
-    starts = offsets[:-1]
-    weights = weights.astype(np.float64, copy=False)
-    samples = values[indices]
+    n_rows = len(offsets) - 1
+    if n_rows <= 0:
+        return np.empty((0, *values.shape[1:]), dtype=np.float64)
+    counts = np.diff(offsets)
+    nonempty = counts > 0
+    if not np.any(nonempty):
+        return np.zeros((n_rows, *values.shape[1:]), dtype=np.float64)
+    base, end = int(offsets[0]), int(offsets[-1])
+    active_weights = weights[base:end].astype(np.float64, copy=False)
+    samples = values[indices[base:end]]
     shape = (-1,) + (1,) * (values.ndim - 1)
-    out = np.add.reduceat(samples * weights.reshape(shape), starts, axis=0)
+    active_starts = offsets[:-1][nonempty] - base
+    reduced = np.add.reduceat(samples * active_weights.reshape(shape), active_starts, axis=0)
     # Only convex stencils interpolate. Signed stencils can deliberately extrapolate.
-    total = np.add.reduceat(weights, starts)
-    convex = ((total > 0) & (np.minimum.reduceat(weights, starts) >= 0)).reshape(shape)
-    np.divide(out, total.reshape(shape), out=out, where=convex)
-    low = np.minimum.reduceat(samples, starts, axis=0)
-    high = np.maximum.reduceat(samples, starts, axis=0)
-    np.clip(out, low, high, out=out, where=convex)
+    total = np.add.reduceat(active_weights, active_starts)
+    convex = ((total > 0) & (np.minimum.reduceat(active_weights, active_starts) >= 0)).reshape(shape)
+    np.divide(reduced, total.reshape(shape), out=reduced, where=convex)
+    low = np.minimum.reduceat(samples, active_starts, axis=0)
+    high = np.maximum.reduceat(samples, active_starts, axis=0)
+    np.clip(reduced, low, high, out=reduced, where=convex)
+    if np.all(nonempty):
+        return reduced
+    out = np.zeros((n_rows, *values.shape[1:]), dtype=np.float64)
+    out[nonempty] = reduced
+    return out
+
+
+def _sample_nearest(values: Array, offsets: Array, indices: Array, weights: Array) -> Array:
+    n_rows = len(offsets) - 1
+    if n_rows <= 0:
+        return np.empty((0, *values.shape[1:]), dtype=values.dtype)
+    counts = np.diff(offsets)
+    if np.all(counts == 1):
+        return np.asarray(values[indices[offsets[:-1]]], dtype=values.dtype)
+    nonempty = counts > 0
+    if not np.any(nonempty):
+        return np.zeros((n_rows, *values.shape[1:]), dtype=values.dtype)
+    base, end = int(offsets[0]), int(offsets[-1])
+    w_active = weights[base:end]
+    active_starts = offsets[:-1][nonempty] - base
+    active_counts = counts[nonempty]
+    row_max = np.maximum.reduceat(w_active, active_starts)
+    is_max = (w_active == np.repeat(row_max, active_counts)) | np.isnan(w_active)
+    pos = np.arange(len(w_active), dtype=np.intp)
+    first_max = np.minimum.reduceat(np.where(is_max, pos, len(w_active)), active_starts)
+    chosen = values[indices[base + first_max]]
+    if np.all(nonempty):
+        return np.asarray(chosen, dtype=values.dtype)
+    out = np.zeros((n_rows, *values.shape[1:]), dtype=values.dtype)
+    out[nonempty] = chosen
+    return out
+
+
+def _sample_majority(values: Array, offsets: Array, indices: Array, weights: Array) -> Array:
+    n_rows = len(offsets) - 1
+    if n_rows <= 0:
+        return np.empty((0, *values.shape[1:]), dtype=values.dtype)
+    counts = np.diff(offsets)
+    if np.all(counts == 1):
+        return np.asarray(values[indices[offsets[:-1]]], dtype=values.dtype)
+    nonempty = counts > 0
+    if not np.any(nonempty):
+        return np.zeros((n_rows, *values.shape[1:]), dtype=values.dtype)
+    base, end = int(offsets[0]), int(offsets[-1])
+    active_starts = offsets[:-1][nonempty] - base
+    v_active = values[indices[base:end]]
+    if values.dtype == np.bool_ and values.ndim == 1:
+        w_active = weights[base:end].astype(np.float64, copy=False)
+        true_w = np.add.reduceat(np.where(v_active, w_active, 0.0), active_starts)
+        false_w = np.add.reduceat(np.where(v_active, 0.0, w_active), active_starts)
+        has_true = np.logical_or.reduceat(v_active, active_starts)
+        has_false = np.logical_or.reduceat(~v_active, active_starts)
+        first_v = v_active[active_starts]
+        both = has_true & has_false
+        chosen = np.where(
+            both,
+            np.where(first_v, ~(false_w > true_w), true_w > false_w),
+            first_v,
+        )
+        if np.all(nonempty):
+            return chosen
+        out = np.zeros(n_rows, dtype=np.bool_)
+        out[nonempty] = chosen
+        return out
+    out = np.zeros((n_rows, *values.shape[1:]), dtype=values.dtype)
+    active_rows = np.flatnonzero(nonempty)
+    if values.ndim == 1 and values.dtype.kind in "biuf":
+        low = np.minimum.reduceat(v_active, active_starts)
+        high = np.maximum.reduceat(v_active, active_starts)
+        uniform = low == high
+        out[active_rows[uniform]] = low[uniform]
+        mixed_rows = active_rows[~uniform]
+    else:
+        mixed_rows = active_rows
+    for row in mixed_rows.tolist():
+        a, b = int(offsets[row]), int(offsets[row + 1])
+        votes: defaultdict[Any, float] = defaultdict(float)
+        for i, w in zip(indices[a:b].tolist(), weights[a:b].tolist(), strict=True):
+            votes[values[i]] += w
+        out[row] = max(votes, key=votes.__getitem__)
     return out
 
 
@@ -65,33 +152,64 @@ def _sample(values: Array, sources: Sources, spec: Mapping[str, Any]) -> Array:
             lengths = np.linalg.norm(out, axis=1, keepdims=True)
             np.divide(out, lengths, out=out, where=lengths != 0)
         return out
-    result = []
-    for a, b in itertools.pairwise(offsets):
-        if rule == "nearest":
-            result.append(values[indices[a + np.argmax(weights[a:b])]])
-        else:
-            votes: defaultdict[Any, float] = defaultdict(float)
-            for i, w in zip(indices[a:b], weights[a:b], strict=True):
-                votes[values[i]] += w
-            result.append(max(votes, key=votes.__getitem__))
-    return np.asarray(result, dtype=values.dtype)
+    if rule == "nearest":
+        return _sample_nearest(values, offsets, indices, weights)
+    return _sample_majority(values, offsets, indices, weights)
 
 
 def _skin(point: Mapping[str, Any], sources: Sources) -> dict[str, Array]:
     offsets, indices, weights = sources
-    width = point["skin_joint"].shape[1]
-    joints = np.zeros((len(offsets) - 1, width), dtype=np.uint16)
+    n_rows = len(offsets) - 1
+    skin_joint = point["skin_joint"]
+    skin_weight = point["skin_weight"]
+    width = skin_joint.shape[1]
+    joints = np.zeros((max(n_rows, 0), width), dtype=np.uint16)
     amounts = np.zeros(joints.shape, dtype=np.float32)
-    for row, (a, b) in enumerate(itertools.pairwise(offsets)):
-        totals: defaultdict[int, float] = defaultdict(float)
-        for i, w in zip(indices[a:b], weights[a:b], strict=True):
-            for j, t in zip(point["skin_joint"][i], point["skin_weight"][i], strict=True):
-                contrib = float(w) * float(t)
-                if contrib > 0.0:
-                    totals[int(j)] += contrib
-        for k, (joint, weight) in enumerate(sorted(totals.items(), key=lambda pair: -pair[1])[:width]):
-            joints[row, k] = joint
-            amounts[row, k] = weight
+    if n_rows <= 0 or width == 0:
+        return {"skin_joint": joints, "skin_weight": amounts}
+    counts = np.diff(offsets)
+    base, end = int(offsets[0]), int(offsets[-1])
+    if end <= base:
+        return {"skin_joint": joints, "skin_weight": amounts}
+    src_idx = indices[base:end]
+    src_w = weights[base:end].astype(np.float64, copy=False)
+    row_ids = np.repeat(np.arange(n_rows, dtype=np.intp), counts)
+    cand_joints = skin_joint[src_idx].ravel()
+    cand_contrib = (skin_weight[src_idx].astype(np.float64) * src_w[:, None]).ravel()
+    pos = cand_contrib > 0.0
+    if not np.any(pos):
+        return {"skin_joint": joints, "skin_weight": amounts}
+    r = np.repeat(row_ids, width)[pos]
+    j = cand_joints[pos].astype(np.uint64)
+    c = cand_contrib[pos]
+    # Pack (row, uint16 joint) into uint64 so one sort + reduceat merges duplicate influences.
+    keys = (r.astype(np.uint64) << np.uint64(16)) | j
+    order = np.argsort(keys, kind="mergesort")
+    sk = keys[order]
+    sc = c[order]
+    change = np.empty(len(sk), dtype=np.bool_)
+    change[0] = True
+    change[1:] = sk[1:] != sk[:-1]
+    group_starts = np.flatnonzero(change)
+    uniq_keys = sk[group_starts]
+    uniq_totals = np.add.reduceat(sc, group_starts)
+    uniq_r = (uniq_keys >> np.uint64(16)).astype(np.intp)
+    uniq_j = (uniq_keys & np.uint64(0xFFFF)).astype(np.uint16)
+
+    top_order = np.lexsort((-uniq_totals, uniq_r))
+    sr = uniq_r[top_order]
+    sj = uniq_j[top_order]
+    st = uniq_totals[top_order]
+    row_change = np.empty(len(sr), dtype=np.bool_)
+    row_change[0] = True
+    row_change[1:] = sr[1:] != sr[:-1]
+    row_starts = np.flatnonzero(row_change)
+    row_lens = np.diff(np.append(row_starts, len(sr)))
+    rank = np.arange(len(sr), dtype=np.intp) - np.repeat(row_starts, row_lens)
+    keep = rank < width
+    joints[sr[keep], rank[keep]] = sj[keep]
+    amounts[sr[keep], rank[keep]] = st[keep].astype(np.float32)
+
     sums = amounts.sum(axis=1, keepdims=True)
     np.divide(amounts, sums, out=amounts, where=sums != 0)
     return {"skin_joint": joints, "skin_weight": amounts}
@@ -140,6 +258,13 @@ def _lines(old: Geometry, g: Geometry, edges: Array, stencil: Mapping[str, Any])
     Beside the halves of a cut edge, a line runs on where points in it are gone; and where an edge is still there, its
     copies beside it take no name.
     """
+    split_cols = [
+        (name, values)
+        for name, values in old.edge.items()
+        if standard.attribute(standard.GEOMETRY["edge"], name).get("transfer") == "edge_split"
+    ]
+    if not split_cols:
+        return {}
     origins, rows = stencil["point_origins"], _edge_rows(old, g, edges, stencil)
     kept, ids = set(g.point["id"].tolist()), g.point["id"][edges]
     before = old.point["id"][old.edge.get("point", _NO_EDGES)].tolist()
@@ -153,9 +278,7 @@ def _lines(old: Geometry, g: Geometry, edges: Array, stencil: Mapping[str, Any])
         for point in {*origins[a], *origins[b]}:
             ends[point].append(i)
     columns = {}
-    for name, values in old.edge.items():
-        if standard.attribute(standard.GEOMETRY["edge"], name).get("transfer") != "edge_split":
-            continue
+    for name, values in split_cols:
         column = _from_edges(values, alone if name.startswith("region/") else rows)
         for value in np.unique(values[values != 0]):
             line = [pair for pair, on in zip(before, (values == value).tolist(), strict=True) if on]
@@ -185,11 +308,15 @@ def _joined_ends(line: list[list[int]], kept: set[int]) -> list[tuple[int, int]]
     return pairs
 
 
-def _triangles(g: Geometry) -> list[Array]:
-    faces = np.split(g.corner["point"], np.cumsum(g.face["size"])[:-1])
-    return [
-        g.point["position"][np.column_stack((np.full(len(f) - 2, f[0]), f[1:-1], f[2:]))].astype(float) for f in faces
-    ]
+def _face_corners(g: Geometry) -> list[Array]:
+    if not len(g.face["size"]):
+        return []
+    return list(np.split(g.corner["point"], np.cumsum(g.face["size"])[:-1]))
+
+
+def _face_triangles(g: Geometry, corners: list[Array]) -> list[Array]:
+    pos = g.point["position"]
+    return [pos[np.column_stack((np.full(len(f) - 2, f[0]), f[1:-1], f[2:]))].astype(float) for f in corners]
 
 
 def _project(point: Array, tri: Array) -> tuple[float, Array]:
@@ -206,27 +333,44 @@ def _project(point: Array, tri: Array) -> tuple[float, Array]:
     return float(np.linalg.norm(bary @ tri - point)), bary
 
 
-def _landmarks(old: Geometry, new: Geometry, parents: list[list[int]]) -> dict[str, Any]:
-    before, after = _triangles(old), _triangles(new)
-    rows = {int(v): i for i, v in enumerate(old.face["id"])}
-    kept = set(map(int, new.face["id"]))
-    out = {}
+def _landmarks(old: Geometry, new: Geometry, parents: list[list[int]]) -> tuple[dict[str, Any], list[str]]:
+    old_corners, new_corners = _face_corners(old), _face_corners(new)
+    before, after = _face_triangles(old, old_corners), _face_triangles(new, new_corners)
+    old_rows = {int(v): i for i, v in enumerate(old.face["id"])}
+    new_rows = {int(v): i for i, v in enumerate(new.face["id"])}
+    old_point_ids, new_point_ids = old.point["id"], new.point["id"]
+    children: defaultdict[int, list[int]] = defaultdict(list)
+    for new_i, source in enumerate(parents):
+        for old_i in source:
+            children[old_i].append(new_i)
+    out: dict[str, Any] = {}
+    dropped: list[str] = []
     for name, anchor in old.whole["landmarks"].items():
-        face = anchor["face"]
-        if face in kept:
-            out[name] = anchor
+        face = int(anchor["face"])
+        if face not in old_rows:
+            message = f"landmark {name!r} references face ID {face} not present in source geometry"
+            raise ValueError(message)
+        row = old_rows[face]
+        tri_idx = int(anchor["triangle"])
+        if not (0 <= tri_idx < len(before[row])):
+            message = f"landmark {name!r} references triangle {tri_idx} out of range for face ID {face}"
+            raise ValueError(message)
+        if face in new_rows:
+            new_row = new_rows[face]
+            if np.array_equal(old_point_ids[old_corners[row]], new_point_ids[new_corners[new_row]]):
+                out[name] = anchor
+                continue
+            candidates = list(dict.fromkeys([new_row, *children.get(row, ())]))
+        else:
+            candidates = list(dict.fromkeys(children.get(row, ())))
+        point = np.asarray(anchor["barycentric"], dtype=float) @ before[row][tri_idx]
+        hits = [(i, k, _project(point, tri)) for i in candidates for k, tri in enumerate(after[i])]
+        if not hits:
+            dropped.append(f"whole.landmarks/{name}")
             continue
-        row = rows[face]
-        point = anchor["barycentric"] @ before[row][anchor["triangle"]]
-        hits = (
-            (i, k, _project(point, tri))
-            for i, source in enumerate(parents)
-            if row in source
-            for k, tri in enumerate(after[i])
-        )
         i, k, (_, weights) = min(hits, key=lambda hit: hit[2][0])
         out[name] = {"face": int(new.face["id"][i]), "triangle": k, "barycentric": weights.tolist()}
-    return out
+    return out, dropped
 
 
 def _keep_id(name: str, values: Array, old: Array, new: Array) -> Array:
@@ -274,7 +418,10 @@ def apply(old: Geometry, stencil: Mapping[str, Any]) -> tuple[Geometry, list[str
             elif rule in ("keep", "slot"):
                 dest[name] = values
             elif rule == "derive" and name == "landmarks":
-                dest[name] = _landmarks(old, g, parents)
+                kept_marks, dropped_marks = _landmarks(old, g, parents)
+                if kept_marks or not old.whole["landmarks"]:
+                    dest[name] = kept_marks
+                dropped.extend(dropped_marks)
             elif rule == "weights" and name not in dest:
                 dest.update(_skin(old.point, sources[level]))
             elif rule == "keep_id":

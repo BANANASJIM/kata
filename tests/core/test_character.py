@@ -803,3 +803,195 @@ def test_steps_that_go_together_are_revised_in_one_call(tmp_path: Path) -> None:
     c = c.apply(surface.surface_grid_curves, "wisps", id="wisps", surface=Live("shell"), strips=1)
     with pytest.raises(kata.Failed, match=r"no line is named \"b\"(.|\n)*Only 'shell', 'wisps' changed(.|\n)*other: "):
         c.revise({"shell": renamed, "wisps": {"strips": 2}})
+
+
+def test_character_replace_steps_and_assets(tmp_path: Path) -> None:
+    import runpy  # noqa: PLC0415
+
+    base = toy.bone_and_muscle(tmp_path)
+    base = base.apply(toy.shift, "M", id="after_thin", geometry=At("M", "thin"), delta=1.0, note="keep-me")
+    assert toy.xs(base["M"]) == [1.8, 11.8]
+
+    # Replace `thin` in place even though `after_thin` reads `At("M", "thin")`.
+    replaced = base.replace("thin", toy.scale, factor=2.0)
+    assert [e.id for e in replaced.recipe.entries] == [e.id for e in base.recipe.entries]
+    thin_entry = replaced.recipe.get("thin")
+    assert isinstance(thin_entry, kata.core.recipe.Step)
+    assert thin_entry.writes == {"value": "M"}
+    assert toy.xs(replaced["M"]) == [3.0, 23.0]
+
+    # Preserves `note` unless overridden, and validates available slots strictly against steps BEFORE `id`.
+    noted = base.replace("after_thin", toy.shift, geometry=At("M", "thin"), delta=2.0)
+    noted_entry = noted.recipe.get("after_thin")
+    assert isinstance(noted_entry, kata.core.recipe.Step)
+    assert noted_entry.note == "keep-me"
+    re_noted = base.replace("after_thin", toy.shift, geometry=At("M", "thin"), delta=2.0, note="updated")
+    re_noted_entry = re_noted.recipe.get("after_thin")
+    assert isinstance(re_noted_entry, kata.core.recipe.Step)
+    assert re_noted_entry.note == "updated"
+
+    with_late = base.apply(load, "LATE", id="make_late", value=base.library.get("bone"))
+    with pytest.raises(Refused, match="requires input 'geometry'"):
+        with_late.replace("thin", toy.shift, "LATE", delta=1.0)
+
+    # Upgrade a published Library algorithm from v1 to v2 where v2 adds a new slot input.
+    v1_file = tmp_path / "op_v1.py"
+    v1_file.write_text(
+        "from kata.core.value import Geometry\n"
+        "def custom_op(geometry: Geometry, *, delta: float) -> Geometry:\n"
+        "    return geometry.replace(point={'position': geometry.point['position'] + [delta, 0, 0]})\n"
+    )
+    v2_file = tmp_path / "op_v2.py"
+    v2_file.write_text(
+        "from kata.core.value import Geometry\n"
+        "def custom_op(geometry: Geometry, ref: Geometry, *, delta: float) -> Geometry:\n"
+        "    shift = float(ref.point['position'][0, 0]) + delta\n"
+        "    return geometry.replace(point={'position': geometry.point['position'] + [shift, 0, 0]})\n"
+    )
+    op_v1 = algorithm.publish(base.library, runpy.run_path(str(v1_file))["custom_op"], id="agent/op", **toy.ABOUT)
+    op_v2 = algorithm.publish(base.library, runpy.run_path(str(v2_file))["custom_op"], id="agent/op", **toy.ABOUT)
+    assert (op_v1.version, op_v2.version) == (1, 2)
+    c_v1 = base.apply(op_v1, "M", id="custom", delta=1.0)
+    assert toy.xs(c_v1["M"]) == [2.8, 12.8]
+    c_v2 = c_v1.replace("custom", base.library.get("agent/op", 2), geometry="M", ref="B", delta=2.0)
+    assert c_v2.recipe.get("custom").version == 2
+    assert toy.xs(c_v2["M"]) == [3.8, 13.8]
+
+
+def test_character_insert_and_use_replace(tmp_path: Path) -> None:
+    base = toy.bone_and_muscle(tmp_path)
+    base = base.apply(toy.shift, "M", id="after_thin", geometry=At("M", "thin"), delta=1.0)
+    lib = base.library
+
+    # Upgrade a shared recipe Use from v1 to v2 via Character.replace.
+    sub_v1 = Character(lib).apply(load, "S", id="s", value=lib.get("bone")).apply(toy.shift, "S", id="n", delta=1.0)
+    sub_v2 = Character(lib).apply(load, "S", id="s", value=lib.get("bone")).apply(toy.shift, "S", id="n", delta=5.0)
+    asset_v1 = sub_v1.share("sub/part", **toy.ABOUT)
+    asset_v2 = sub_v2.share("sub/part", **toy.ABOUT)
+    used_v1 = Character(lib).use(asset_v1, id="u", prefix="p")
+    assert toy.xs(used_v1["p/S"]) == [1.0, 11.0]
+    used_v2 = used_v1.replace("u", asset_v2)
+    assert used_v2.recipe.get("u").version == 2
+    assert toy.xs(used_v2["p/S"]) == [5.0, 15.0]
+
+    # Character.insert before= and after= in a single evaluation, validating prior slots strictly.
+    inserted_before = base.insert(toy.shift, "M", before="thin", id="pre_thin", delta=10.0)
+    assert [e.id for e in inserted_before.recipe.entries] == [
+        "bone",
+        "muscle",
+        "bind",
+        "follow",
+        "pre_thin",
+        "thin",
+        "after_thin",
+    ]
+    assert toy.xs(inserted_before["M"]) == [11.8, 21.8]
+    inserted_after = base.insert(toy.shift, "M", after="follow", id="post_follow", delta=10.0)
+    assert toy.xs(inserted_after["M"]) == [11.8, 21.8]
+
+    with pytest.raises(Refused, match="requires input 'geometry'"):
+        base.insert(toy.shift, "M", before="muscle", delta=1.0)
+    with pytest.raises(Refused, match="either 'before' or 'after'"):
+        base.insert(toy.shift, "M", delta=1.0)
+    with pytest.raises(Refused, match="not both"):
+        base.insert(toy.shift, "M", before="thin", after="follow", delta=1.0)
+    with pytest.raises(Refused, match="already has an entry 'thin'"):
+        base.insert(toy.shift, "M", before="thin", id="thin", delta=1.0)
+    with pytest.raises(Refused, match="read-only time slice"):
+        used_v1.at("u/s").insert(toy.shift, "p/S", after="u", delta=1.0)
+    with pytest.raises(Refused, match="read-only time slice"):
+        used_v1.at("u/s").replace("u", asset_v2)
+
+
+def test_revise_refuses_slot_reads_inside_mapping_inputs(tmp_path: Path) -> None:
+    @algorithm.register(id="toy.map_sum")
+    def map_sum(*, amounts: dict[str, Data | int]) -> Data:
+        return Data(sum(item.value if isinstance(item, Data) else item for item in amounts.values()))
+
+    try:
+        lib = toy.library(tmp_path)
+        one = lib.add("one", Data(1), kind="number", **toy.ABOUT)
+        c = Character(lib).apply(load, "n", id="first", value=one)
+        c = c.apply(map_sum, "sum", id="add", amounts={"was": At("n", "first"), "more": 3})
+        # Revising literal mapping entries still works.
+        assert isinstance(c.revise("add", amounts={"more": 7})["sum"], Data)
+        # Passing At or Live inside mapping_inputs raises Refused (never TypeError).
+        with pytest.raises(Refused, match=r"Character\.replace"):
+            c.revise("add", amounts={"more": Live("n")})
+        with pytest.raises(Refused, match=r"Character\.replace"):
+            c.revise("add", amounts={"was": At("n", "first")})
+        # Cyclic containers raise Refused (never RecursionError).
+        cyc_dict: dict[str, Any] = {}
+        cyc_dict["self"] = cyc_dict
+        with pytest.raises(Refused, match="cyclic or too deeply nested"):
+            c.revise("add", amounts=cyc_dict)
+        cyc_list: list[Any] = []
+        cyc_list.append(cyc_list)
+        with pytest.raises(Refused, match="cyclic or too deeply nested"):
+            c.revise("add", amounts={"loop": cyc_list})
+    finally:
+        del algorithm.TABLE[map_sum.id, map_sum.version]
+
+
+def test_use_replace_and_insert_validate_and_intern_changes(tmp_path: Path) -> None:
+    @algorithm.register(id="toy.matrix_op")
+    def matrix_op(value: Data, *, matrix: np.ndarray[tuple[int, ...], np.dtype[np.float64]] | None = None) -> Data:
+        total = float(np.sum(matrix)) if matrix is not None else 0.0
+        return Data(float(value.value) + total)
+
+    try:
+        lib = toy.library(tmp_path)
+        one = lib.add("one", Data(1.0), kind="data", **toy.ABOUT)
+        sub = (
+            Character(lib)
+            .apply(load, "S", id="s", value=one)
+            .apply(matrix_op, "S", id="t", value="S", matrix=np.zeros((2, 2)))
+        )
+        shared = sub.share("sub/mat", **toy.ABOUT)
+
+        def data_val(item: Value) -> float:
+            assert isinstance(item, Data)
+            return float(item.value)
+
+        cu = Character(lib).use(shared, id="u", prefix="p")
+        assert data_val(cu["p/S"]) == 1.0
+
+        # Invalid changes entries raise Refused, never TypeError.
+        with pytest.raises(Refused, match="changes"):
+            cu.replace("u", shared, changes=["not_a_mapping"])
+        with pytest.raises(Refused, match="At/Live"):
+            cu.replace("u", shared, changes=[{"revise": "t", "parameters": {"matrix": Live("p/S")}}])
+        with pytest.raises(Refused, match="At/Live"):
+            cu.replace("u", shared, changes=[{"revise": "t", "parameters": {"matrix": At("p/S")}}])
+        with pytest.raises(Refused, match="changes"):
+            cu.insert(shared, after="u", id="u2", prefix="q", changes=["not_a_mapping"])
+        with pytest.raises(Refused, match="At/Live"):
+            cu.insert(
+                shared,
+                after="u",
+                id="u2",
+                prefix="q",
+                changes=[{"revise": "t", "parameters": {"matrix": Live("p/S")}}],
+            )
+
+        # NumPy arrays in changes are interned so evaluation and kata.save/open succeed.
+        replaced = cu.replace("u", shared, changes=[{"revise": "t", "parameters": {"matrix": np.eye(4)}}])
+        assert data_val(replaced["p/S"]) == 5.0
+        saved = tmp_path / "use_changes.kata"
+        kata.save(replaced, saved)
+        reopened = kata.open(saved, lib, cache=False)
+        assert data_val(reopened["p/S"]) == 5.0
+
+        inserted = cu.insert(
+            shared,
+            after="u",
+            id="u2",
+            prefix="q",
+            changes=[{"revise": "t", "parameters": {"matrix": np.ones((2, 2))}}],
+        )
+        assert data_val(inserted["q/S"]) == 5.0
+        saved_ins = tmp_path / "use_insert_changes.kata"
+        kata.save(inserted, saved_ins)
+        assert data_val(kata.open(saved_ins, lib, cache=False)["q/S"]) == 5.0
+    finally:
+        del algorithm.TABLE[matrix_op.id, matrix_op.version]
