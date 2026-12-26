@@ -1657,3 +1657,57 @@ def test_no_single_edge_tells_the_side_of_a_line() -> None:
     bound, _ = skin.bind_lines(g, s, lines={"a.01": "knuckle"}, rows=0)
     np.testing.assert_allclose(_shares(bound, "a.01")[4:36], 1)
     np.testing.assert_allclose(_shares(bound, "a.01")[36:72], 0)
+
+
+def test_skin_paint_named_selections_and_joint_error_hints() -> None:
+    s = skeleton()
+    g = weighted().replace(
+        edge={"point": np.array([[0, 1]], dtype=np.uint32), "region/bot_edge": np.array([True])},
+        whole={
+            "joints": s.names,
+            "landmarks": {"corner": {"face": 0, "triangle": 0, "barycentric": [1.0, 0.0, 0.0]}},
+        },
+    )
+
+    # Face region, prefixed face region, edge line, landmark, and mixed sequence match explicit per-point rows.
+    rows_face: list[dict[str, Any]] = [{"point": "right", "weights": {"tip": 0.25, "root": 0.75}}]
+    painted_face = skin.skin_paint(g, s, rows=rows_face)
+    painted_pref = skin.skin_paint(g, s, rows=[{"point": "region/right", "weights": {"tip": 0.25, "root": 0.75}}])
+    painted_ids = skin.skin_paint(
+        g,
+        s,
+        rows=[{"point": pid, "weights": {"tip": 0.25, "root": 0.75}} for pid in (10, 20, 80)],
+    )
+    assert rows_face[0]["point"] == "right"
+    np.testing.assert_array_equal(painted_face.point["skin_joint"], painted_ids.point["skin_joint"])
+    np.testing.assert_array_equal(painted_face.point["skin_weight"], painted_ids.point["skin_weight"])
+    np.testing.assert_array_equal(painted_pref.point["skin_joint"], painted_ids.point["skin_joint"])
+    np.testing.assert_array_equal(painted_pref.point["skin_weight"], painted_ids.point["skin_weight"])
+
+    painted_seq = skin.skin_paint(g, s, rows=[{"point": ["bot_edge", 20], "weights": {"tip": 1.0}}])
+    painted_seq_ids = skin.skin_paint(
+        g,
+        s,
+        rows=[{"point": pid, "weights": {"tip": 1.0}} for pid in (40, 10, 20)],
+    )
+    np.testing.assert_array_equal(painted_seq.point["skin_joint"], painted_seq_ids.point["skin_joint"])
+    np.testing.assert_array_equal(painted_seq.point["skin_weight"], painted_seq_ids.point["skin_weight"])
+
+    painted_mark = skin.skin_paint(g, s, rows=[{"point": "corner", "weights": {"tip": 1.0}}])
+    painted_mark_id = skin.skin_paint(g, s, rows=[{"point": 40, "weights": {"tip": 1.0}}])
+    np.testing.assert_array_equal(painted_mark.point["skin_joint"], painted_mark_id.point["skin_joint"])
+
+    # Duplicate point detection across expanded rows is preserved.
+    with pytest.raises(ValueError, match="point"):
+        skin.skin_paint(
+            g,
+            s,
+            rows=[{"point": "right", "weights": {"tip": 1.0}}, {"point": 80, "weights": {"root": 1.0}}],
+        )
+
+    # Unknown joint lists available joints and suggests close typos.
+    with pytest.raises(
+        ValueError,
+        match=r"Unknown joint 'rot'; did you mean 'root'\?; available joints: \['root', 'tip'\]",
+    ):
+        skin.skin_paint(g, s, rows=[{"point": 40, "weights": {"rot": 1.0}}])

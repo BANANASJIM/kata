@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from kata import Geometry
-from kata.algorithms import deform, mesh, sculpt, shading, shape, surface, texture
+from kata.algorithms import deform, mesh, sculpt, shading, shape, skin, surface, texture, volume
 from kata.algorithms import topology as topo
 from kata.core import selection
 
@@ -376,3 +376,25 @@ def test_tracing_a_line_that_turns_a_corner_is_refused() -> None:
     bent, _ = mesh.tag_region(_tube(), "bent", line=[*_row(3)[:3], _row(4)[2]])
     with pytest.raises(ValueError, match="turns off the edge loop"):
         topo.trace_loop(bent, "bent")
+
+
+def test_region_prefix_is_normalized_across_algorithms() -> None:
+    tube = _tube()
+    probes = [[1.2, 0.0, 0.2], [0.0, 1.2, 0.8]]
+    hit_bare = skin.closest_points(tube, probes, region="below")
+    hit_pref = skin.closest_points(tube, probes, region="region/below")
+    for key in hit_bare:
+        np.testing.assert_array_equal(hit_pref[key], hit_bare[key])
+
+    relaxed_bare, _ = deform.surface_relax(tube, tube, iterations=2, region="below")
+    relaxed_pref, _ = deform.surface_relax(tube, tube, iterations=2, region="region/below")
+    np.testing.assert_array_equal(relaxed_pref.point["position"], relaxed_bare.point["position"])
+
+    cage_bare, rep_bare = volume.enclosing_cage(tube, region="below", outer_margin_m=0.05, inner_margin_m=0.05)
+    cage_pref, rep_pref = volume.enclosing_cage(tube, region="region/below", outer_margin_m=0.05, inner_margin_m=0.05)
+    np.testing.assert_array_equal(cage_pref.point["position"], cage_bare.point["position"])
+    assert rep_pref == rep_bare
+
+    for bad in ("", "region/"):
+        with pytest.raises(ValueError, match="non-empty"):
+            skin.closest_points(tube, probes, region=bad)

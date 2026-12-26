@@ -150,3 +150,18 @@ def test_a_bind_without_a_slot_moves_every_part_that_has_the_morph() -> None:
     moved = skin.pose_skin(face, root, pose=kata.Data({"morphs": [{"morph": "wide", "weight": 1.0}]}), part="lash")
     np.testing.assert_allclose(still.point["position"], face.point["position"])
     np.testing.assert_allclose(moved.point["position"], face.point["position"] + 1)
+
+
+def test_expression_mix_reports_actionable_schema_errors() -> None:
+    with pytest.raises(ValueError, match=r"missing required key\(s\) \['weight'\]"):
+        expression_mix(binds={"up": {"morphs": [{"morph": "smile"}]}})
+    with pytest.raises(ValueError, match=r"missing required key\(s\) \['morph'\]"):
+        expression_mix(binds={"up": {"morphs": [{"weight": 1.0}]}})
+    with pytest.raises(ValueError, match=r"missing required key\(s\) \['axis'\]"):
+        expression_mix(binds={"up": {"morphs": [], "joints": {"jaw": {"degrees": 15.0}}}})
+    with pytest.raises(ValueError, match=r"missing required key\(s\) \['degrees'\]"):
+        expression_mix(binds={"up": {"morphs": [], "joints": {"jaw": {"axis": [1, 0, 0]}}}})
+    with pytest.raises(TypeError, match="must be a mapping"):
+        expression_mix(binds={"up": {"morphs": ["not_a_mapping"]}})
+    with pytest.raises(TypeError, match="must be a mapping"):
+        expression_mix(binds={"up": {"morphs": [], "joints": {"jaw": [1, 0, 0]}}})

@@ -1,8 +1,9 @@
 """Fit anatomy and edit body proportions."""
 
+from collections.abc import Mapping
 from typing import Any
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import register
 from kata.core.value import Geometry, Skeleton
 from kata.kernels import native
@@ -74,7 +75,12 @@ def muscle_profile(geometry: Geometry, *, profile: Any) -> tuple[Geometry, dict[
     >>> report["moved"]
     2
     """
-    moved, report = native.muscle_profile(packing.from_geometry(geometry), profile)
+    resolved = profile
+    if isinstance(profile, Mapping) and "fixed" in profile and profile["fixed"] is not None:
+        fixed_ids = selection.point_ids(geometry, profile["fixed"], label="profile['fixed']", allow_face_regions=True)
+        rows, _ = selection.lookup_ids(geometry.point["id"], fixed_ids, name="profile['fixed']", label="fixed point")
+        resolved = {**profile, "fixed": [int(pid) for pid in geometry.point["id"][rows].tolist()]}
+    moved, report = native.muscle_profile(packing.from_geometry(geometry), resolved)
     return packing.to_geometry(moved, geometry.whole), report
 
 
@@ -98,6 +104,18 @@ def muscle_shape(
     if "origin" in shape or "insertion" in shape:
         message = "Supply endpoints through origin_ids and insertion_ids outside shape"
         raise ValueError(message)
-    controls = {**shape, "origin": origin_ids, "insertion": insertion_ids}
+    origin_resolved = selection.point_ids(geometry, origin_ids, label="origin_ids", allow_face_regions=True)
+    origin_rows, _ = selection.lookup_ids(
+        geometry.point["id"], origin_resolved, name="origin_ids", label="origin point"
+    )
+    insertion_resolved = selection.point_ids(geometry, insertion_ids, label="insertion_ids", allow_face_regions=True)
+    insertion_rows, _ = selection.lookup_ids(
+        geometry.point["id"], insertion_resolved, name="insertion_ids", label="insertion point"
+    )
+    controls = {
+        **shape,
+        "origin": [int(pid) for pid in geometry.point["id"][origin_rows].tolist()],
+        "insertion": [int(pid) for pid in geometry.point["id"][insertion_rows].tolist()],
+    }
     moved, report = native.muscle_shape(packing.from_geometry(geometry), controls)
     return packing.to_geometry(moved, geometry.whole), report

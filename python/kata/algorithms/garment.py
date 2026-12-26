@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from kata.core import packing
+from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry
 from kata.kernels import native
@@ -68,14 +68,10 @@ def _validate_density(density: Any) -> float:
     return value
 
 
-def _validate_fixed(geometry: Geometry, fixed: Sequence[int]) -> list[int]:
-    fixed_ids = packing.parse_uint64_ids(fixed, name="fixed")
-    if len(fixed_ids):
-        unknown = fixed_ids[~np.isin(fixed_ids, geometry.point["id"])]
-        if len(unknown):
-            message = f"unknown fixed point ID(s): {unknown[:8].tolist()}"
-            raise ValueError(message)
-    return [int(pid) for pid in fixed_ids.tolist()]
+def _validate_fixed(geometry: Geometry, fixed: str | Sequence[int | str]) -> list[int]:
+    resolved = selection.point_ids(geometry, fixed, label="fixed", allow_face_regions=True)
+    rows, _ = selection.lookup_ids(geometry.point["id"], resolved, name="fixed", label="fixed point")
+    return [int(pid) for pid in geometry.point["id"][rows].tolist()]
 
 
 @register(id="garment_assemble")
@@ -128,7 +124,7 @@ def garment_prepare_soft(  # noqa: PLR0913
     *,
     calibration: Mapping[str, float] | None = None,
     gravity: Sequence[float] = (0.0, -9.81, 0.0),
-    fixed: Sequence[int] = (),
+    fixed: str | Sequence[int | str] = (),
     guide_n_m: float = 0.0,
     thickness_m: float | None = None,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
@@ -202,7 +198,12 @@ def garment_prepare_soft(  # noqa: PLR0913
 def _location(geometry: Geometry, point: Any) -> Any:
     positions = geometry.point["position"]
     if isinstance(point, str):
-        (anchor,) = packing.anchor_rows(geometry, [geometry.whole["landmarks"][point]])
+        landmarks = geometry.whole.get("landmarks", {})
+        if point not in landmarks:
+            known = sorted(landmarks)
+            message = f"unknown landmark {point!r}{selection.did_you_mean(point, known)}; available landmarks: {known}"
+            raise ValueError(message)
+        (anchor,) = packing.anchor_rows(geometry, [landmarks[point]])
         triangle = packing.triangles(geometry)[anchor["face"]]
         return (np.asarray(anchor["barycentric"]) @ positions[triangle]).tolist()
     if isinstance(point, Mapping):
@@ -244,7 +245,9 @@ def _panels(geometry: Geometry) -> dict[str, Any]:
 
 
 @register(id="garment_fold")
-def garment_fold(geometry: Geometry, *, folds: Mapping[str, Mapping[str, Any]], pinned: Sequence[int] = ()) -> Geometry:
+def garment_fold(
+    geometry: Geometry, *, folds: Mapping[str, Mapping[str, Any]], pinned: str | Sequence[int | str] = ()
+) -> Geometry:
     """Displace along normals by fold depth in metres around UV polylines. Pins are stable IDs.
 
     >>> from kata.algorithms.garment import garment_assemble
@@ -254,7 +257,10 @@ def garment_fold(geometry: Geometry, *, folds: Mapping[str, Mapping[str, Any]], 
     >>> len(garment_fold(g,folds={"crease":fold}).point["id"])
     4
     """
-    return packing.to_geometry(native.garment_fold(_panels(geometry), folds, pinned), geometry.whole)
+    resolved = selection.point_ids(geometry, pinned, label="pinned", allow_face_regions=True)
+    rows, _ = selection.lookup_ids(geometry.point["id"], resolved, name="pinned", label="pinned point")
+    pinned_ids = [int(pid) for pid in geometry.point["id"][rows].tolist()]
+    return packing.to_geometry(native.garment_fold(_panels(geometry), folds, pinned_ids), geometry.whole)
 
 
 @register(id="garment_shell")

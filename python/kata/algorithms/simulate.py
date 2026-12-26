@@ -18,6 +18,7 @@ _BINDING_PARAM_KEYS = frozenset({"stiffness_n_m", "tolerance_m"})
 _MIN_DIAG_EDGE_M = 5e-4
 _DISP_EPS_M = 1e-9
 _NDIM_2D = 2
+_XYZ_COLS = 3
 _MAX_DIRECT_BLAME = 16
 _MAX_INDIRECT_BLAME = 8
 _BLAME_PAIR_BUDGET = 1_000_000
@@ -435,6 +436,102 @@ def _validate_soft_solve_inputs(
     return gravity_vec
 
 
+def _has_named_selection(raw: Any) -> bool:
+    return isinstance(raw, str) or (
+        isinstance(raw, Sequence)
+        and not isinstance(raw, bytes | bytearray)
+        and any(isinstance(item, str) for item in raw)
+    )
+
+
+def _as_target_table(raw_targets: Any) -> NDArray[Any] | None:
+    if raw_targets is None or isinstance(raw_targets, str | bytes | bytearray | Mapping):
+        return None
+    if isinstance(raw_targets, Sequence | np.ndarray) and len(raw_targets) == 0:
+        return None
+    try:
+        arr = np.asarray(raw_targets)
+    except ValueError:
+        return None
+    return arr if arr.ndim == _NDIM_2D and arr.shape[1] == _XYZ_COLS else None
+
+
+def _resolve_pin_points_and_targets(
+    geometry: Geometry,
+    raw_pts: Any,
+    raw_targets: Any,
+    n_int: int,
+    label: str,
+) -> tuple[Any, Any]:
+    if not _has_named_selection(raw_pts):
+        return raw_pts, raw_targets
+    arr = _as_target_table(raw_targets)
+    if arr is None:
+        return selection.point_ids(geometry, raw_pts, label=label, allow_face_regions=True), raw_targets
+    if n_int == 0:
+        ids, expanded = selection.point_ids_of(geometry, raw_pts, arr, label=label, allow_face_regions=True)
+        return ids, np.asarray(expanded, dtype=np.float64).tolist()
+    ids = selection.point_ids(geometry, raw_pts, label=label, allow_face_regions=True)
+    if len(arr) >= len(ids):
+        selection.point_ids_of(geometry, raw_pts, arr[: len(ids)], label=label, allow_face_regions=True)
+    return ids, raw_targets
+
+
+def _resolve_soft_pin(part: Geometry, pin: Any, label: str) -> Any:
+    if not isinstance(pin, Mapping):
+        return pin
+    entry = dict(pin)
+    raw_pts = entry.get("points")
+    if raw_pts is None:
+        return entry
+    raw_int = entry.get("interior")
+    n_int = (
+        len(raw_int)
+        if isinstance(raw_int, Sequence | np.ndarray) and not isinstance(raw_int, str | bytes | bytearray)
+        else 0
+    )
+    pts_label = f"{label}['points']"
+    resolved_pts, resolved_targets = _resolve_pin_points_and_targets(
+        part, raw_pts, entry.get("targets"), n_int, pts_label
+    )
+    rows, _ = selection.lookup_ids(part.point["id"], resolved_pts, name=pts_label, label="point", allow_empty=True)
+    entry["points"] = [int(pid) for pid in part.point["id"][rows].tolist()]
+    if "targets" in entry:
+        entry["targets"] = resolved_targets
+    return entry
+
+
+def _resolve_soft_body(part: Geometry, name: str, cfg: Mapping[str, Any]) -> dict[str, Any]:
+    resolved = dict(cfg)
+    if "fixed" in resolved and resolved["fixed"] is not None:
+        label = f"bodies[{name!r}]['fixed']"
+        fixed_ids = selection.point_ids(part, resolved["fixed"], label=label, allow_face_regions=True)
+        rows, _ = selection.lookup_ids(part.point["id"], fixed_ids, name=label, label="point", allow_empty=True)
+        resolved["fixed"] = [int(pid) for pid in part.point["id"][rows].tolist()]
+    pins = resolved.get("pins")
+    if isinstance(pins, Sequence) and not isinstance(pins, str | bytes | bytearray):
+        resolved["pins"] = [
+            _resolve_soft_pin(part, pin, f"bodies[{name!r}]['pins'][{idx}]") for idx, pin in enumerate(pins)
+        ]
+    for face_key in ("contact_faces", "exclude_contact_faces"):
+        if face_key in resolved and resolved[face_key] is not None:
+            resolved[face_key] = selection.face_ids(part, resolved[face_key])
+    for reg_key in ("contact_regions", "exclude_contact_regions"):
+        raw_regs = resolved.get(reg_key)
+        if isinstance(raw_regs, Sequence) and not isinstance(raw_regs, str | bytes | bytearray):
+            resolved[reg_key] = [
+                item.removeprefix(selection.REGION_PREFIX) if isinstance(item, str) else item for item in raw_regs
+            ]
+    return resolved
+
+
+def _resolve_soft_bodies(bodies: Mapping[str, Any], parts: Mapping[str, Geometry]) -> dict[str, Any]:
+    return {
+        name: _resolve_soft_body(parts[name], name, cfg) if name in parts and isinstance(cfg, Mapping) else cfg
+        for name, cfg in bodies.items()
+    }
+
+
 class SoftSurfaceModuliSpec(TypedDict):
     """2D composite membrane skin moduli in N/m for solid bodies."""
 
@@ -445,7 +542,7 @@ class SoftSurfaceModuliSpec(TypedDict):
 class SoftPinSpec(TypedDict, total=False):
     """One pin group on a soft body."""
 
-    points: Sequence[int]
+    points: str | Sequence[int | str]
     interior: Sequence[int]
     targets: Sequence[Sequence[float]]
     stiffness_n_m: float
@@ -482,7 +579,7 @@ class SoftBodySpec(TypedDict, total=False):
     """Per-body configuration inside `soft_solve(bodies=...)`."""
 
     thickness_m: float
-    fixed: Sequence[int]
+    fixed: str | Sequence[int | str]
     fixed_interior: Sequence[int]
     pins: Sequence[SoftPinSpec]
     surface_moduli_n_m: SoftSurfaceModuliSpec
@@ -498,8 +595,8 @@ class SoftBodySpec(TypedDict, total=False):
     tri_rest: Sequence[SoftTriRestSpec]
     segments: Sequence[SoftSegmentSpec]
     hinges: Sequence[SoftHingeSpec]
-    contact_faces: Sequence[int]
-    exclude_contact_faces: Sequence[int]
+    contact_faces: str | Sequence[int | str]
+    exclude_contact_faces: str | Sequence[int | str]
     contact_regions: Sequence[str]
     exclude_contact_regions: Sequence[str]
 
@@ -644,11 +741,12 @@ def soft_solve(  # noqa: PLR0913
     >>> second, _ = soft_solve(**poses, film=posed_film, start=first["film"])  # doctest: +SKIP
     """
     gravity_vec = _validate_soft_solve_inputs(bodies, gravity, continuation_steps, backend)
+    resolved_bodies = _resolve_soft_bodies(bodies, parts)
     all_attachments = list(attachments)
     if bindings is not None:
         all_attachments = _bindings_payload(bindings) + all_attachments
     settings: dict[str, Any] = {
-        "bodies": bodies,
+        "bodies": resolved_bodies,
         "contacts": list(contacts),
         "audit_contacts": list(audit_contacts),
         "pair_friction": list(pair_friction),
@@ -745,6 +843,7 @@ def _parse_pin_group_seq(raw: Any, label: str) -> Sequence[Any] | NDArray[Any]:
 
 
 def _parse_pin_groups(
+    geometry: Geometry,
     geom_ids: NDArray[np.uint64],
     geom_pos: NDArray[np.float64],
     groups: Sequence[Mapping[str, Any]],
@@ -755,21 +854,31 @@ def _parse_pin_groups(
         if not isinstance(group, Mapping):
             msg = f"pins[{idx}] must be a mapping"
             raise TypeError(msg)
-        pts_seq = _parse_pin_group_seq(group.get("points"), f"pins[{idx}]['points']")
         int_seq = _parse_pin_group_seq(group.get("interior"), f"pins[{idx}]['interior']")
+        raw_pts = group.get("points")
+        raw_targets = group.get("targets")
+        if raw_pts is None:
+            pts_seq: Sequence[Any] | NDArray[Any] = ()
+            resolved_targets = raw_targets
+        elif _has_named_selection(raw_pts):
+            pts_seq, resolved_targets = _resolve_pin_points_and_targets(
+                geometry, raw_pts, raw_targets, len(int_seq), f"pins[{idx}]['points']"
+            )
+        else:
+            pts_seq = _parse_pin_group_seq(raw_pts, f"pins[{idx}]['points']")
+            resolved_targets = raw_targets
         n_pts = len(pts_seq)
         n_int = len(int_seq)
         if n_pts + n_int == 0:
             msg = f"pins[{idx}] must name at least one point or interior node"
             raise ValueError(msg)
-        raw_targets = group.get("targets")
-        has_targets = raw_targets is not None and not (
-            isinstance(raw_targets, Sequence | np.ndarray)
-            and not isinstance(raw_targets, str | bytes | bytearray)
-            and len(raw_targets) == 0
+        has_targets = resolved_targets is not None and not (
+            isinstance(resolved_targets, Sequence | np.ndarray)
+            and not isinstance(resolved_targets, str | bytes | bytearray)
+            and len(resolved_targets) == 0
         )
         parsed_targets = (
-            _parse_target_xyz(raw_targets, n_pts + n_int, f"pins[{idx}]['targets']") if has_targets else None
+            _parse_target_xyz(resolved_targets, n_pts + n_int, f"pins[{idx}]['targets']") if has_targets else None
         )
         if n_pts == 0:
             continue
@@ -790,24 +899,37 @@ def _parse_pin_groups(
     return rows, geom_ids[rows], np.ascontiguousarray(np.vstack(all_xyz), dtype=np.float64)
 
 
-def _flatten_diag_pin_ids(pins: Any) -> Any:
-    if isinstance(pins, str | bytes | bytearray):
-        msg = "pins must be a sequence of point IDs, pin groups, or an id-to-target mapping"
+def _flatten_nested_diag_pins(pins: Sequence[Any]) -> list[Any]:
+    flat: list[Any] = []
+    for group in pins:
+        if isinstance(group, str):
+            flat.append(group)
+        elif isinstance(group, bytes | bytearray) or not isinstance(group, Sequence | np.ndarray):
+            msg = "pins groups must be names or sequences of point IDs/names"
+            raise TypeError(msg)
+        else:
+            flat.extend(group.tolist() if isinstance(group, np.ndarray) else group)
+    return flat
+
+
+def _flatten_diag_pin_ids(geometry: Geometry, pins: Any) -> tuple[Any, bool]:
+    if isinstance(pins, str):
+        return selection.point_ids(geometry, pins, label="pins", allow_face_regions=True), True
+    if isinstance(pins, bytes | bytearray) or not isinstance(pins, Sequence | np.ndarray):
+        msg = "pins must be a name, sequence of point IDs/names, pin groups, or an id-to-target mapping"
         raise TypeError(msg)
     if isinstance(pins, np.ndarray):
-        return pins.ravel() if pins.ndim == _NDIM_2D else pins
-    if not isinstance(pins, Sequence):
-        msg = "pins must be a sequence of point IDs, pin groups, or an id-to-target mapping"
-        raise TypeError(msg)
-    if any(isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in pins):
-        flat: list[Any] = []
-        for group in pins:
-            if isinstance(group, str | bytes | bytearray) or not isinstance(group, Sequence | np.ndarray):
-                msg = "pins groups must be sequences of integer point IDs"
-                raise TypeError(msg)
-            flat.extend(group.tolist() if isinstance(group, np.ndarray) else group)
-        return flat
-    return pins
+        flat_arr = pins.ravel() if pins.ndim == _NDIM_2D else pins
+        if flat_arr.dtype.kind in {"U", "S"}:
+            return selection.point_ids(geometry, flat_arr.tolist(), label="pins", allow_face_regions=True), True
+        return flat_arr, False
+    has_nested = any(
+        isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in pins
+    )
+    items = _flatten_nested_diag_pins(pins) if has_nested else pins
+    if _has_named_selection(items):
+        return selection.point_ids(geometry, items, label="pins", allow_face_regions=True), True
+    return items, False
 
 
 def _resolve_targets_for_pins(
@@ -815,6 +937,8 @@ def _resolve_targets_for_pins(
     rows: NDArray[np.intp],
     pin_ids: NDArray[np.uint64],
     targets: Any,
+    *,
+    named_pins: bool = False,
 ) -> NDArray[np.float64]:
     if targets is None:
         return np.ascontiguousarray(geom_pos[rows], dtype=np.float64)
@@ -829,6 +953,16 @@ def _resolve_targets_for_pins(
                 msg = f"targets mapping is missing pin point ID {pid}"
                 raise ValueError(msg)
         return _parse_target_xyz(ordered, len(rows), "targets")
+    if named_pins and isinstance(targets, Sequence | np.ndarray) and not isinstance(targets, str | bytes | bytearray):
+        arr = np.asarray(targets, dtype=np.float64)
+        if arr.ndim == _NDIM_2D and arr.shape[1] == _XYZ_COLS and len(arr) > 0:
+            if len(arr) != 1 and not (arr == arr[0]).all():
+                msg = (
+                    "pins: a name does not say in which order its points come, so give one target for all named pins, "
+                    "a mapping by point ID, or list the point IDs in the order of targets"
+                )
+                raise ValueError(msg)
+            return _parse_target_xyz(np.broadcast_to(arr[0], (len(rows), _XYZ_COLS)), len(rows), "targets")
     return _parse_target_xyz(targets, len(rows), "targets")
 
 
@@ -842,6 +976,7 @@ def _is_pin_group_sequence(pins: Any) -> bool:
 
 
 def _resolve_diag_pins(
+    geometry: Geometry,
     geom_ids: NDArray[np.uint64],
     geom_pos: NDArray[np.float64],
     pins: Any,
@@ -860,17 +995,18 @@ def _resolve_diag_pins(
             raise ValueError(msg)
         if isinstance(pins, Mapping):
             return _parse_id_target_mapping(geom_ids, pins, "pins")
-        return _parse_pin_groups(geom_ids, geom_pos, pins)
+        return _parse_pin_groups(geometry, geom_ids, geom_pos, pins)
+    flat_pins, named_pins = _flatten_diag_pin_ids(geometry, pins)
     rows, _ = selection.lookup_ids(
         geom_ids,
-        _flatten_diag_pin_ids(pins),
+        flat_pins,
         name="pins",
         label="point",
         allow_empty=False,
         require_unique=True,
     )
     pin_ids = geom_ids[rows]
-    return rows, pin_ids, _resolve_targets_for_pins(geom_pos, rows, pin_ids, targets)
+    return rows, pin_ids, _resolve_targets_for_pins(geom_pos, rows, pin_ids, targets, named_pins=named_pins)
 
 
 def _resolve_live_coords(
@@ -1080,7 +1216,7 @@ def soft_diagnostics(  # noqa: PLR0913
 
     packed = None if volume is None else packing.from_volume(volume, geometry)
     geom_ids, rest_surf, geom_pos, live_surf, live_int = _resolve_live_coords(geometry, state, packed)
-    pin_rows, pin_ids, target_xyz = _resolve_diag_pins(geom_ids, geom_pos, pins, targets)
+    pin_rows, pin_ids, target_xyz = _resolve_diag_pins(geometry, geom_ids, geom_pos, pins, targets)
 
     report: dict[str, Any] = _surface_edge_ratio_stats(geometry, rest_surf, live_surf)
     if len(pin_rows) > 0:

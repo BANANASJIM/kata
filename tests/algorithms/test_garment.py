@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from kata import Data, Geometry
-from kata.algorithms import garment, shape, simulate
+from kata.algorithms import garment, mesh, shape, simulate
 from kata.core import packing
 from kata.kernels import native
 
@@ -400,3 +400,34 @@ def test_quad_garment_seam_anchors_and_input_validation(monkeypatch: pytest.Monk
         garment.garment_align(g, pairs=[(True, [0, 0, 0])])
     with pytest.raises(TypeError, match="bool"):
         garment.garment_align(g, pairs=[({"point_id": False}, [0, 0, 0])])
+
+
+def test_garment_named_selections_and_unknown_landmark_error() -> None:
+    g, report = garment.garment_assemble(pattern=SINGLE)
+    top_ids = report["panel_point_ids"]["a"][:2]
+    anchor = {"face": int(g.face["id"][0]), "triangle": 0, "barycentric": [1.0, 0.0, 0.0]}
+    tagged, _ = mesh.tag_region(g, "waist", line=top_ids)
+    tagged = tagged.replace(whole={"landmarks": {"shoulder": anchor}})
+
+    # garment_prepare_soft accepts named edge line and face region with bit-identical output.
+    prep_named, sum_named = garment.garment_prepare_soft(tagged, FABRIC, fixed="waist")
+    prep_ids, sum_ids = garment.garment_prepare_soft(tagged, FABRIC, fixed=top_ids)
+    assert prep_named["body"].value == prep_ids["body"].value
+    assert sum_named == sum_ids
+
+    prep_face, _ = garment.garment_prepare_soft(tagged, FABRIC, fixed="region/a")
+    prep_all, _ = garment.garment_prepare_soft(tagged, FABRIC, fixed=tagged.point["id"].tolist())
+    assert prep_face["body"].value == prep_all["body"].value
+
+    # garment_fold accepts named edge line and landmark with bit-identical output.
+    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
+    folded_named = garment.garment_fold(tagged, folds={"crease": fold}, pinned="waist")
+    folded_ids = garment.garment_fold(tagged, folds={"crease": fold}, pinned=top_ids)
+    np.testing.assert_array_equal(folded_named.point["position"], folded_ids.point["position"])
+
+    # garment_align raises actionable ValueError (not KeyError) with typo suggestion on unknown landmark.
+    with pytest.raises(
+        ValueError,
+        match=r"unknown landmark 'shouldr'; did you mean 'shoulder'\?; available landmarks: \['shoulder'\]",
+    ):
+        garment.garment_align(tagged, pairs=[("shouldr", [0.0, 0.0, 0.0])])

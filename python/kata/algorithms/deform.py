@@ -1400,7 +1400,7 @@ def _parse_slide_entry(
         raise ValueError(message)
     rows, _ = selection.lookup_ids(
         geometry.point["id"],
-        entry["ids"],
+        selection.point_ids(geometry, entry["ids"], label=f"slides[{idx}]['ids']"),
         name=f"slides[{idx}]['ids']",
         label="slide point",
         allow_empty=True,
@@ -1513,10 +1513,11 @@ def _resolve_feature_regions(
         message = f"feature_regions must be a sequence of region names, got {type(feature_regions).__name__}"
         raise TypeError(message)
     selected: set[tuple[int, int]] = set()
-    for idx, name in enumerate(feature_regions):
-        if not isinstance(name, str):
-            message = f"feature_regions[{idx}] must be a str, got {type(name).__name__}"
+    for idx, raw_name in enumerate(feature_regions):
+        if not isinstance(raw_name, str):
+            message = f"feature_regions[{idx}] must be a str, got {type(raw_name).__name__}"
             raise TypeError(message)
+        name = raw_name.removeprefix(selection.REGION_PREFIX)
         if not name:
             message = f"feature_regions[{idx}] must be a non-empty region name"
             raise ValueError(message)
@@ -1524,17 +1525,10 @@ def _resolve_feature_regions(
         in_edge = "point" in geometry.edge and key in geometry.edge
         in_face = key in geometry.face
         if not in_edge and not in_face:
-            edge_known = sorted(
-                col.removeprefix(selection.REGION_PREFIX)
-                for col in geometry.edge
-                if col.startswith(selection.REGION_PREFIX)
-            )
-            face_known = sorted(
-                col.removeprefix(selection.REGION_PREFIX)
-                for col in geometry.face
-                if col.startswith(selection.REGION_PREFIX)
-            )
-            message = f"no feature region {name!r}; edge regions: {edge_known}, face regions: {face_known}"
+            edge_known = selection.region_names(geometry.edge)
+            face_known = selection.region_names(geometry.face)
+            hint = selection.did_you_mean(name, [*edge_known, *face_known])
+            message = f"no feature region {name!r}{hint}; edge regions: {edge_known}, face regions: {face_known}"
             raise ValueError(message)
         if in_edge:
             selected |= _collect_edge_table_pairs(geometry, poly_edges, np.asarray(geometry.edge[key], dtype=bool))

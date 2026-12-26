@@ -906,6 +906,32 @@ def bind_lines(
     return _with_skin(geometry, skeleton, joint_rows, weights), report
 
 
+def _expand_paint_rows(geometry: Geometry, rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    expanded: list[Mapping[str, Any]] = []
+    for idx, row in enumerate(rows):
+        point = row["point"]
+        if isinstance(point, int | np.integer) and not isinstance(point, bool | np.bool_):
+            expanded.append(row)
+            continue
+        label = f"rows[{idx}]['point']"
+        if isinstance(point, str):
+            resolved = selection.point_ids(geometry, point, label=label, allow_face_regions=True)
+        elif isinstance(point, Sequence | np.ndarray) and not isinstance(point, bytes | bytearray):
+            seq = (
+                point.tolist()
+                if isinstance(point, np.ndarray) and point.ndim == 1 and point.dtype.kind in {"U", "S", "O"}
+                else point
+            )
+            raw = selection.point_ids(geometry, seq, label=label, allow_face_regions=True)
+            resolved = [int(pid) for pid in packing.parse_uint64_ids(raw, name=label, allow_empty=False).tolist()]
+        else:
+            expanded.append(row)
+            continue
+        weights = row["weights"]
+        expanded.extend({"point": int(pid), "weights": weights} for pid in resolved)
+    return expanded
+
+
 @register(id="skin_paint")
 def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Sequence[Mapping[str, Any]]) -> Geometry:
     """Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one.
@@ -918,8 +944,9 @@ def skin_paint(geometry: Geometry, skeleton: Skeleton | None = None, *, rows: Se
     ids = geometry.point["id"]
     joint_index = {name: i for i, name in enumerate(skeleton.names)} if skeleton is not None else None
     old_skin = (geometry.point.get("skin_joint"), geometry.point.get("skin_weight"))
+    expanded_rows = _expand_paint_rows(geometry, rows)
     painted = skin_kernel.paint_weights(
-        len(ids), packing.rows_by_id(ids), rows, old_skin=old_skin, joint_index=joint_index
+        len(ids), packing.rows_by_id(ids), expanded_rows, old_skin=old_skin, joint_index=joint_index
     )
     if painted is None:
         return geometry

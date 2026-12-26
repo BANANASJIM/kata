@@ -40,9 +40,35 @@ def _check_finite(expression: str, what: str, value: float) -> None:
 
 
 def _check_pose(name: str, pose: Mapping[str, Any]) -> None:
-    for bind in pose["morphs"]:
+    for idx, bind in enumerate(pose["morphs"]):
+        if not isinstance(bind, Mapping):
+            message = (
+                f"expression {name!r} morphs[{idx}] must be a mapping with keys 'morph' and 'weight', "
+                f"got {type(bind).__name__}"
+            )
+            raise TypeError(message)
+        missing = [key for key in ("morph", "weight") if key not in bind]
+        if missing:
+            message = (
+                f"expression {name!r} morphs[{idx}] is missing required key(s) {missing}; "
+                "expected {'morph': str, 'weight': float, 'slot'?: str}"
+            )
+            raise ValueError(message)
         _check_finite(name, f"morph {bind['morph']} weight", bind["weight"])
     for joint, turn in pose["joints"].items():
+        if not isinstance(turn, Mapping):
+            message = (
+                f"expression {name!r} joint {joint!r} must be a mapping with keys 'axis' and 'degrees', "
+                f"got {type(turn).__name__}"
+            )
+            raise TypeError(message)
+        missing = [key for key in ("axis", "degrees") if key not in turn]
+        if missing:
+            message = (
+                f"expression {name!r} joint {joint!r} is missing required key(s) {missing}; "
+                "expected {'axis': [x, y, z], 'degrees': float}"
+            )
+            raise ValueError(message)
         _check_finite(name, f"joint {joint} degrees", turn["degrees"])
 
 

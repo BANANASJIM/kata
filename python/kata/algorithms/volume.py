@@ -742,24 +742,32 @@ def _validate_modulus_pair(name: str, value: Any) -> tuple[float, float]:
     return _validate_positive(f"{name}[0]", items[0]), _validate_positive(f"{name}[1]", items[1])
 
 
-def _flatten_pin_ids(pins: Any) -> Any:
-    if isinstance(pins, str | bytes | bytearray | Mapping):
-        msg = "pins must be a non-empty sequence of point IDs or groups of point IDs"
+def _flatten_pin_ids(geometry: Geometry, pins: Any) -> Any:
+    if isinstance(pins, str):
+        return selection.point_ids(geometry, pins, label="pins", allow_face_regions=True)
+    if isinstance(pins, bool | np.bool_ | bytes | bytearray | Mapping):
+        msg = "pins must be a non-empty name, sequence of point IDs/names, or groups of point IDs/names"
         raise TypeError(msg)
     if isinstance(pins, np.ndarray):
-        return pins.ravel() if pins.ndim == 2 else pins  # noqa: PLR2004
+        flat_arr = pins.ravel() if pins.ndim == 2 else pins  # noqa: PLR2004
+        if flat_arr.dtype.kind in {"U", "S"}:
+            return selection.point_ids(geometry, flat_arr.tolist(), label="pins", allow_face_regions=True)
+        return flat_arr
     if not isinstance(pins, Sequence):
-        msg = "pins must be a non-empty sequence of point IDs or groups of point IDs"
+        msg = "pins must be a non-empty name, sequence of point IDs/names, or groups of point IDs/names"
         raise TypeError(msg)
     if any(isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in pins):
         flat: list[Any] = []
         for group in pins:
-            if isinstance(group, str | bytes | bytearray) or not isinstance(group, Sequence | np.ndarray):
-                msg = "pins groups must be sequences of integer point IDs"
+            if isinstance(group, str):
+                flat.append(group)
+            elif isinstance(group, bytes | bytearray | Mapping) or not isinstance(group, Sequence | np.ndarray):
+                msg = "pins groups must be names or sequences of point IDs/names"
                 raise TypeError(msg)
-            flat.extend(group.tolist() if isinstance(group, np.ndarray) else group)
-        return flat
-    return pins
+            else:
+                flat.extend(group.tolist() if isinstance(group, np.ndarray) else group)
+        return selection.point_ids(geometry, flat, label="pins", allow_face_regions=True)
+    return selection.point_ids(geometry, pins, label="pins", allow_face_regions=True)
 
 
 @register(id="moduli_from_pins")
@@ -805,7 +813,7 @@ def moduli_from_pins(  # noqa: PLR0913
     point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
     pin_rows, _ = selection.lookup_ids(
         point_ids,
-        _flatten_pin_ids(pins),
+        _flatten_pin_ids(geometry, pins),
         name="pins",
         label="point",
         allow_empty=False,

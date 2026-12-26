@@ -967,7 +967,7 @@ def test_moduli_from_pins_validation() -> None:
         volume.moduli_from_pins(vol, geom, pins=[999], **valid)
     with pytest.raises(TypeError, match="integer IDs"):
         volume.moduli_from_pins(vol, geom, pins=[True], **valid)
-    with pytest.raises(TypeError, match="pins"):
+    with pytest.raises(ValueError, match="pins"):
         volume.moduli_from_pins(vol, geom, pins="10", **valid)
     with pytest.raises(ValueError, match="transition_m"):
         volume.moduli_from_pins(vol, geom, pins=[10], **(valid | {"transition_m": 0.0}))
@@ -1084,3 +1084,38 @@ def test_moduli_from_pins_stiffens_soft_solve_deflection() -> None:
             float(u_stiff_res["part"].arrays["position"][9, 0])
             < float(u_soft_res["part"].arrays["position"][9, 0]) - 1e-4
         )
+
+
+def test_moduli_from_pins_named_selection_parity() -> None:
+    geom, cells, interior = _star_cube()
+    # Bottom square vertices are rows 0..3 (IDs 10..13) plus face center row 8 (ID 18); bottom triangles are faces 0..3.
+    bottom_face_mask = np.zeros(len(geom.face["size"]), dtype=bool)
+    bottom_face_mask[:4] = True
+    tagged = geom.replace(
+        face={"region/bottom_cap": bottom_face_mask},
+        edge={"point": np.array([[4, 5]], dtype=np.uint32), "region/top_edge": np.array([True])},
+    )
+    vol, _ = volume.tet_volume(tagged, cells=cells, interior_rest=interior)
+    valid: dict[str, Any] = {
+        "pin_moduli_pa": [5000.0, 15000.0],
+        "core_moduli_pa": [1000.0, 3000.0],
+        "transition_m": 0.05,
+    }
+
+    ref, rep_ref = volume.moduli_from_pins(vol, tagged, pins=[10, 11, 12, 13, 18], **valid)
+    for named_pins in ("bottom_cap", "region/bottom_cap", ["bottom_cap"]):
+        out, rep = volume.moduli_from_pins(vol, tagged, pins=named_pins, **valid)
+        np.testing.assert_array_equal(out.arrays["cell_moduli_pa"], ref.arrays["cell_moduli_pa"])
+        assert rep == rep_ref
+
+    ref_both, rep_both = volume.moduli_from_pins(vol, tagged, pins=[[10, 11, 12, 13, 18], [14, 15]], **valid)
+    for nested_pins in (["bottom_cap", "top_edge"], [["bottom_cap"], ["top_edge"]], [["bottom_cap"], [14, 15]]):
+        out_both, rep_out = volume.moduli_from_pins(vol, tagged, pins=nested_pins, **valid)
+        np.testing.assert_array_equal(out_both.arrays["cell_moduli_pa"], ref_both.arrays["cell_moduli_pa"])
+        assert rep_out == rep_both
+
+    with pytest.raises(ValueError, match=r"did you mean 'bottom_cap'\?"):
+        volume.moduli_from_pins(vol, tagged, pins="bottom_cp", **valid)
+    for bad_type in (b"bottom_cap", {"pins": [10]}, True):
+        with pytest.raises(TypeError, match="pins"):
+            volume.moduli_from_pins(vol, tagged, pins=bad_type, **valid)
