@@ -803,7 +803,7 @@ def _require_cull_geometry(val: Any, label: str) -> Geometry:
 
 
 def _collect_covers(
-    cover: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None,
+    cover: Geometry | Sequence[Geometry] | None,
     more_covers: Mapping[str, Geometry],
 ) -> list[Geometry]:
     collected: list[Geometry] = []
@@ -811,12 +811,10 @@ def _collect_covers(
         pass
     elif isinstance(cover, Geometry):
         collected.append(cover)
-    elif isinstance(cover, Mapping):
-        collected.extend(_require_cull_geometry(cover[key], f"cover[{key!r}]") for key in sorted(cover))
     elif isinstance(cover, Sequence) and not isinstance(cover, str | bytes | bytearray):
         collected.extend(_require_cull_geometry(item, f"cover[{idx}]") for idx, item in enumerate(cover))
     else:
-        message = f"cover must be a Geometry, sequence, or mapping of Geometry; got {type(cover).__name__}"
+        message = f"cover must be a Geometry or sequence of Geometry; got {type(cover).__name__}"
         raise TypeError(message)
     collected.extend(_require_cull_geometry(more_covers[name], f"cover {name!r}") for name in sorted(more_covers))
     if not collected:
@@ -877,6 +875,30 @@ def _validate_cull_ray_params(  # noqa: PLR0913
     )
 
 
+def _validate_inside_only_params(
+    *,
+    max_distance_m: float | None,
+    cone_deg: float | None,
+    coverage: float,
+    two_sided: bool,
+) -> None:
+    if max_distance_m is not None:
+        message = "max_distance_m is only valid for mode='visibility' or mode='rays'"
+        raise ValueError(message)
+    if cone_deg is not None and _parse_cull_float("cone_deg", cone_deg) != 0.0:
+        message = "cone_deg is only valid for mode='visibility' or mode='rays'"
+        raise ValueError(message)
+    if selection.validate_unit_float(coverage, "coverage") != 1.0:
+        message = "coverage is only valid for mode='visibility' or mode='rays'"
+        raise ValueError(message)
+    if not isinstance(two_sided, bool | np.bool_):
+        message = f"two_sided must be a bool, got {type(two_sided).__name__}"
+        raise TypeError(message)
+    if bool(two_sided):
+        message = "two_sided is only valid for mode='visibility' or mode='rays'"
+        raise ValueError(message)
+
+
 def _validate_cull_params(  # noqa: PLR0913
     *,
     mode: str,
@@ -906,18 +928,12 @@ def _validate_cull_params(  # noqa: PLR0913
             two_sided=two_sided,
         )
         return ray_opts, int(margin_rings), tag_name
-    if cone_deg is not None and _parse_cull_float("cone_deg", cone_deg) != 0.0:
-        message = "cone_deg is only valid for mode='visibility' or mode='rays'"
-        raise ValueError(message)
-    if selection.validate_unit_float(coverage, "coverage") != 1.0:
-        message = "coverage is only valid for mode='visibility' or mode='rays'"
-        raise ValueError(message)
-    if not isinstance(two_sided, bool | np.bool_):
-        message = f"two_sided must be a bool, got {type(two_sided).__name__}"
-        raise TypeError(message)
-    if bool(two_sided):
-        message = "two_sided is only valid for mode='visibility' or mode='rays'"
-        raise ValueError(message)
+    _validate_inside_only_params(
+        max_distance_m=max_distance_m,
+        cone_deg=cone_deg,
+        coverage=coverage,
+        two_sided=two_sided,
+    )
     return mesh_cull.RayOptions(clear_val, None, 0.0, two_sided=False), int(margin_rings), tag_name
 
 
@@ -1002,12 +1018,13 @@ def _protect_named_mask(geometry: Geometry, name: str) -> NDArray[np.bool_]:
     if "point" in geometry.edge and key in geometry.edge:
         edge_pts = np.asarray(geometry.edge["point"], dtype=np.intp)[np.asarray(geometry.edge[key], dtype=bool)]
         if len(edge_pts) > 0:
-            line_pts = np.unique(edge_pts.ravel())
+            first = native.position_remap(geometry.point["position"])
+            welded_corners = first[geometry.corner["point"]]
             pt_mask = np.zeros(len(geometry.point["id"]), dtype=bool)
-            pt_mask[line_pts] = True
+            pt_mask[first[edge_pts.ravel()]] = True
             sizes = np.asarray(geometry.face["size"], dtype=np.intp)
             starts = np.cumsum(sizes, dtype=np.intp) - sizes
-            mask |= np.logical_or.reduceat(pt_mask[geometry.corner["point"]], starts)
+            mask |= np.logical_or.reduceat(pt_mask[welded_corners], starts)
         found = True
     if not found:
         face_known = selection.region_names(geometry.face)
@@ -1119,8 +1136,9 @@ def _evaluate_cull_occlusion(
         if all_closed
         else [
             (
-                "cover geometry is not watertight closed; mode='inside' signed distance can be unreliable on "
-                "open shells (prefer mode='visibility' or mode='rays', or close the cover with mesh.cap_holes)"
+                "cover geometry is not watertight closed with outward winding; mode='inside' signed distance can be "
+                "unreliable on open, inconsistently wound, or inward-facing shells (prefer mode='visibility' or "
+                "mode='rays', close with mesh.cap_holes, or fix winding with mesh.flip_faces)"
             )
         ]
     )
@@ -1164,7 +1182,7 @@ def _apply_cull_mask(
 @register(id="cull_faces", parallel=True)
 def cull_faces(  # noqa: PLR0913
     geometry: Geometry,
-    cover: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None = None,
+    cover: Geometry | Sequence[Geometry] | None = None,
     *,
     mode: Literal["visibility", "rays", "inside"] = "visibility",
     clearance_m: float = 0.0,
@@ -1180,30 +1198,31 @@ def cull_faces(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes.
 
-    Accepts a single `Geometry`, a sequence or mapping of `Geometry` objects via `cover`, and/or named cover slots
-    via keyword arguments (for multi-cover `Character` recipes). Preserves polygon sizes, stable point/face IDs,
+    Accepts a single `Geometry` or a sequence of `Geometry` objects via `cover`, and/or named cover slots via
+    keyword arguments (for multi-cover `Character` recipes). Preserves polygon sizes, stable point/face IDs,
     `face["region/*"]`, `edge["region/*"]` (named lines), UVs, normals, skin weights, `morph/*`, materials, and
     surviving `whole["landmarks"]` identically to `extract_faces`.
 
     - `mode="visibility"` (default): casts a deterministic 13-ray local hemisphere (central normal + 4 rays at
-      `0.5 * cone_deg` + 8 rays at `cone_deg`, default `cone_deg=70.0`) from every vertex and face centroid against
-      both `cover` and `geometry` self-occlusion. A sample is occluded when at least `coverage` (default `1.0`) of
-      its hemisphere rays are blocked and at least one ray hits `cover` before `geometry`. This culls bridged
-      concavities (such as cleavage behind a bodice) while automatically keeping faces visible through open garment
-      hems (such as an open-bottom skirt) and protecting internal cavities from unrelated covers.
+      `0.5 * cone_deg` + 8 rays at `cone_deg`, default `cone_deg=70.0`) from every vertex and fan-triangle centroid
+      against both `cover` and `geometry` self-occlusion. A sample is occluded when at least `coverage` (default
+      `1.0`) of its hemisphere rays are blocked and at least one ray hits `cover` before `geometry`. This culls
+      bridged concavities (such as cleavage behind a bodice) while automatically keeping faces visible through open
+      garment hems (such as an open-bottom skirt) and protecting internal cavities from unrelated covers.
     - `mode="rays"`: casts direct outward rays against `cover` without self-occlusion (default `cone_deg=0.0`,
-      single outward normal ray; set `cone_deg` in `(0, 90)` for an 8-ray grazing ring).
-    - `mode="inside"`: tests watertight closed `cover` volumes by signed distance (`signed_distance <= -clearance_m`,
-      warning if any cover is open/non-watertight).
+      single outward normal ray; set `cone_deg` in `(0, 90)` for 9 rays: 1 central normal + 8-ray ring).
+    - `mode="inside"`: tests watertight outward-wound closed `cover` volumes by signed distance
+      (`signed_distance <= -clearance_m`, warning if any cover is open, inconsistently wound, or inward-facing).
     - `clearance_m`: signed depth margin in metres behind/inside `cover` required to cull. `0.0` (default) culls at
-      or behind the cover surface; positive values keep a safety buffer inside the cover; negative values tolerate
-      slight poke-through up to `|clearance_m|` outside the cover.
-    - `max_distance_m`: optional ray reach cap in metres (`None` for unbounded).
+      or behind the cover surface; positive values keep a safety buffer behind/inside the cover; negative values
+      tolerate slight poke-through up to `|clearance_m|` outside the cover (in ray modes, shifting ray origins
+      backward along each ray; on parts thinner than `|clearance_m|`, rays may start past the opposite wall).
+    - `max_distance_m`: optional ray reach cap in metres (`None` for unbounded; `"visibility"` / `"rays"` only).
     - `two_sided`: in `"visibility"` / `"rays"` modes, `False` (default) counts only back-face hits on outward-facing
       covers so adjacent limbs outside a garment are not culled; pass `True` for double-walled/solidified covers.
     - `cover_region`: optional cover face region name(s) restricting which cover faces act as occluders.
-    - `protect`: face region names, named lines (`edge["region/*"]`), and/or stable face IDs on `geometry` that must
-      never be culled.
+    - `protect`: face region names, named lines (`edge["region/*"]`, matched across unwelded UV seams), and/or
+      stable face IDs on `geometry` that must never be culled.
     - `margin_rings`: keep `N` topological face rings adjacent to visible or protected faces (seeded strictly from
       kept-to-occluded borders, never from hidden open mesh edges) so cut borders stay tucked behind garment rims.
     - `tag_only`: optional face region name; writes the cull mask to `face["region/<tag_only>"]` without deleting

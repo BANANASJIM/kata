@@ -155,6 +155,8 @@ def test_cull_faces_spec_and_search_discoverability() -> None:
     assert spec["kind"] == "step"
     assert spec["module"] == "kata.algorithms.mesh"
     assert spec["inputs"]["cover"]["sequence"] is True
+    assert "parameter_types" not in spec["inputs"]["cover"]
+    assert mesh.cull_faces.accepts_parameter("cover") is False
     assert spec["parameters"]["mode"]["options"] == ["visibility", "rays", "inside"]
     assert "cull_faces" in [entry["id"] for entry in kata.spec(search="cull occluded faces")["steps"][:3]]
     assert "cull_faces" in [entry["id"] for entry in kata.spec(search="hidden skin under clothes")["steps"][:3]]
@@ -275,13 +277,11 @@ def test_cull_faces_multi_cover_and_character_recipe_at_live_replay(tmp_path: Pa
     upper = _open_cylinder(0.11, (0.6, 0.9), sides=12, rings=3)
     lower = _open_cylinder(0.11, (0.1, 0.4), sides=12, rings=3)
 
-    # Sequence, mapping, and keyword multi-cover forms produce bit-identical results.
+    # Sequence and keyword multi-cover forms produce bit-identical results.
     out_seq, rep_seq = mesh.cull_faces(torso, [upper, lower], mode="rays")
-    out_map, rep_map = mesh.cull_faces(torso, {"upper": upper, "lower": lower}, mode="rays")
     out_kw, rep_kw = mesh.cull_faces(torso, upper=upper, lower=lower, mode="rays")
     assert rep_seq["removed_faces"] == 72  # 3 rings upper + 3 rings lower = 6 * 12
-    assert rep_seq == rep_map == rep_kw
-    np.testing.assert_array_equal(out_seq.face["id"], out_map.face["id"])
+    assert rep_seq == rep_kw
     np.testing.assert_array_equal(out_seq.face["id"], out_kw.face["id"])
 
     # Character recipe with sequence [At, Live], upstream revision, and save/open cold replay.
@@ -391,6 +391,17 @@ def test_cull_faces_protect_regions_ids_lines_and_uv_seam_margin_rings() -> None
     out_uv_m1, rep_uv_m1 = mesh.cull_faces(split_strip, right_cover, mode="rays", margin_rings=1)
     assert out_uv_m1.face["id"].tolist() == [1, 2]
     assert rep_uv_m1["margin_kept_faces"] == 1
+
+    # protect on a named line along an unwelded UV seam protects faces on BOTH sides of the seam.
+    full_cover = Geometry.polygons(
+        [[-0.1, -0.1, 0.01], [1.6, -0.1, 0.01], [1.6, 0.6, 0.01], [-0.1, 0.6, 0.01]], [[0, 1, 2, 3]], 4
+    )
+    seam_tagged = split_strip.replace(
+        edge={"point": np.array([[1, 2]], dtype=np.uint32), "region/uv_seam": np.array([True], dtype=bool)}
+    )
+    out_prot_uv, rep_prot_uv = mesh.cull_faces(seam_tagged, full_cover, mode="rays", protect="uv_seam")
+    assert out_prot_uv.face["id"].tolist() == [1, 2]
+    assert rep_prot_uv["protected_faces"] == 2
 
     _, rep_seam = mesh.cull_faces(tagged, sleeve, mode="rays", margin_rings=1)
     assert rep_seam["margin_kept_faces"] == 16  # all 8 faces of ring 1 + all 8 faces of ring 4
@@ -589,11 +600,20 @@ def test_cull_faces_warnings_and_empty_result_replay(tmp_path: Path) -> None:
     assert isinstance(out_empty, Geometry)
     assert len(out_empty.face["size"]) == 0
 
-    # 2. Open cover in mode="inside" emits watertight warning.
+    # 2. Open, inconsistently wound, and inward-wound covers emit watertight/winding warnings in mode="inside".
     open_cover = _open_cylinder(0.11, (0.2, 0.8), sides=12, rings=4)
     torso = _open_cylinder(0.10, (0.0, 1.0), sides=12, rings=6)
     _, rep_open_in = mesh.cull_faces(torso, open_cover, mode="inside")
     assert any("watertight closed" in w and "mode='rays'" in w for w in rep_open_in["warnings"])
+
+    inward_box = _closed_box((-0.2, -0.2, -0.2), (0.2, 0.2, 0.2), flip=True)
+    _, rep_inward = mesh.cull_faces(patch, inward_box, mode="inside")
+    assert any("outward winding" in w and "mesh.flip_faces" in w for w in rep_inward["warnings"])
+
+    good_box = _closed_box((-0.2, -0.2, -0.2), (0.2, 0.2, 0.2))
+    flipped_one, _ = mesh.flip_faces(good_box, faces=[int(good_box.face["id"][0])])
+    _, rep_mixed_wind = mesh.cull_faces(patch, flipped_one, mode="inside")
+    assert any("outward winding" in w for w in rep_mixed_wind["warnings"])
 
     # 3. Empty (0-face) cover geometry emits warning without crashing.
     empty_cover = Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)
@@ -614,14 +634,18 @@ def test_cull_faces_validation_errors() -> None:
         mesh.cull_faces(patch)
     with pytest.raises(ValueError, match="at least one cover"):
         mesh.cull_faces(patch, [])
-    with pytest.raises(ValueError, match="at least one cover"):
+    with pytest.raises(TypeError, match="cover must be"):
         mesh.cull_faces(patch, {})
+    with pytest.raises(TypeError, match="cover must be"):
+        mesh.cull_faces(patch, {"a": cover})
     with pytest.raises(TypeError, match="cover must be"):
         mesh.cull_faces(patch, "cover")
     with pytest.raises(ValueError, match="unknown mode"):
         mesh.cull_faces(patch, cover, mode="invalid")
     with pytest.raises(ValueError, match="max_distance_m"):
         mesh.cull_faces(patch, cover, max_distance_m=-0.01)
+    with pytest.raises(ValueError, match="max_distance_m is only valid"):
+        mesh.cull_faces(patch, cover, mode="inside", max_distance_m=0.05)
     with pytest.raises(ValueError, match="cone_deg"):
         mesh.cull_faces(patch, cover, cone_deg=90.0)
     with pytest.raises(ValueError, match="cone_deg is only valid"):
@@ -670,12 +694,14 @@ def test_cull_faces_visibility_bridged_concavity_open_skirt_and_internal_cavity(
     assert center_floor_ids.isdisjoint(set(rep_short["removed_face_ids"]))
     assert center_floor_ids.issubset(set(rep_vis["removed_face_ids"]))
 
-    # 2. Sealed inward-facing cavity (e.g. closed mouth interior) is never culled by an unrelated cover.
+    # 2. Sealed inward-facing cavity (e.g. closed mouth interior) is never culled by an unrelated cover,
+    # including with positive clearance_m (cover rays must not teleport past the inner cavity walls).
     cavity = _closed_box((-0.02, -0.02, -0.02), (0.02, 0.02, 0.02), flip=True)
     outer_box = _closed_box((-0.10, -0.10, -0.10), (0.10, 0.10, 0.10))
-    kept_cav, rep_cav = mesh.cull_faces(cavity, outer_box, mode="visibility")
-    assert rep_cav["removed_faces"] == 0
-    assert kept_cav is cavity
+    for clear in (0.0, 0.02):
+        kept_cav, rep_cav = mesh.cull_faces(cavity, outer_box, mode="visibility", clearance_m=clear)
+        assert rep_cav["removed_faces"] == 0
+        assert kept_cav is cavity
 
     # 3. Open-bottom flared skirt automatically protects pelvis/thigh faces via escaping downward hemisphere rays.
     body = _open_cylinder(0.09, (0.0, 1.0), sides=20, rings=20)
@@ -736,6 +762,100 @@ def test_cull_faces_tucked_hem_margin_rings_and_tag_only_preview() -> None:
     _, rep_strict = mesh.cull_faces(torso, sleeve, mode="visibility", coverage=1.0)
     _, rep_relaxed = mesh.cull_faces(torso, sleeve, mode="visibility", coverage=0.5)
     assert rep_relaxed["removed_faces"] >= rep_strict["removed_faces"] > 0
+
+
+def test_cull_faces_visibility_nonplanar_quads_hourglass_and_sculpted_cylinder() -> None:
+    # (a) 1 mm non-planar saddle quad whose arithmetic mean sits behind its fan diagonal.
+    saddle = Geometry.polygons(
+        [[-0.02, -0.02, 0.001], [0.02, -0.02, -0.001], [0.02, 0.02, 0.001], [-0.02, 0.02, -0.001]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    saddle_cover = Geometry.polygons(
+        [[-0.2, -0.2, 0.015], [0.2, -0.2, 0.015], [0.2, 0.2, 0.015], [-0.2, 0.2, 0.015]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    _, rep_saddle = mesh.cull_faces(saddle, saddle_cover, mode="visibility")
+    assert rep_saddle["removed_faces"] == 1
+
+    # (b) Smoothly twisted hourglass torso (20 sides x 10 rings): every quad is non-planar with uniform twist.
+    sides, rings = 20, 10
+    ys = np.linspace(0.0, 1.0, rings + 1)
+    base_angles = np.linspace(0.0, 2.0 * math.pi, sides, endpoint=False)
+    hg_pts, hg_cov_pts = [], []
+    for y in ys:
+        r_body = 0.10 - 0.025 * math.sin(math.pi * float(y))
+        twist = 0.35 * float(y)
+        for a in base_angles:
+            th = float(a) + twist
+            hg_pts.append([r_body * math.cos(th), float(y), r_body * math.sin(th)])
+            hg_cov_pts.append([(r_body + 0.01) * math.cos(th), float(y), (r_body + 0.01) * math.sin(th)])
+    quads = [
+        [r * sides + c, (r + 1) * sides + c, (r + 1) * sides + ((c + 1) % sides), r * sides + ((c + 1) % sides)]
+        for r in range(rings)
+        for c in range(sides)
+    ]
+    hourglass = Geometry.polygons(hg_pts, quads, 4)
+    # Cover spans rings 1..9 (y in [0.1, 0.9]), well past interior rings 2..8 (120 quads in rings 2..7).
+    hg_cover_quads = [q for r in range(1, rings - 1) for q in quads[r * sides : (r + 1) * sides]]
+    hg_cover = Geometry.polygons(hg_cov_pts, hg_cover_quads, 4)
+    _, rep_hg = mesh.cull_faces(hourglass, hg_cover, mode="visibility")
+    interior_hg_ids = set(hourglass.face["id"][2 * sides : 8 * sides].tolist())
+    assert len(interior_hg_ids) == 120
+    assert interior_hg_ids.issubset(set(rep_hg["removed_face_ids"]))
+
+    # (c) +/-0.5 mm randomly perturbed sculpted cylinder (16 sides x 9 rings): 5 interior rings = 80/80 culled.
+    rng = np.random.default_rng(42)
+    sc_sides, sc_rings = 16, 9
+    sculpted = _open_cylinder(0.10, (0.0, 0.9), sides=sc_sides, rings=sc_rings)
+    pos = sculpted.point["position"].copy()
+    radial = np.stack((pos[:, 0], np.zeros(len(pos)), pos[:, 2]), axis=1)
+    radial /= np.linalg.norm(radial, axis=1, keepdims=True)
+    pos = (pos + radial * rng.uniform(-0.0005, 0.0005, size=(len(pos), 1))).astype(np.float32)
+    sculpted = sculpted.replace(point={"position": pos})
+    sculpted_cover = _open_cylinder(0.11, (0.1, 0.8), sides=sc_sides, rings=7)
+    _, rep_sc = mesh.cull_faces(sculpted, sculpted_cover, mode="visibility")
+    interior_sc_ids = set(sculpted.face["id"][2 * sc_sides : 7 * sc_sides].tolist())
+    assert len(interior_sc_ids) == 80
+    assert interior_sc_ids.issubset(set(rep_sc["removed_face_ids"]))
+
+
+def test_cull_faces_tilted_ray_clearance_monotonicity_and_self_wall_guard() -> None:
+    # (a) Exact ray-line monotonicity: cover at z=0.05 has 70 deg ray length 0.05 / cos(70 deg) = 0.1462 m.
+    # Positive clearance_m=0.02 must NOT shrink effective ray distance to pass max_distance_m=0.10.
+    patch = _flat_grid(1, 1, z=0.0, size=0.04)
+    cover = Geometry.polygons(
+        [[-0.5, -0.5, 0.05], [0.5, -0.5, 0.05], [0.5, 0.5, 0.05], [-0.5, 0.5, 0.05]], [[0, 1, 2, 3]], 4
+    )
+    _, rep_too_short = mesh.cull_faces(patch, cover, mode="visibility", clearance_m=0.02, max_distance_m=0.10)
+    _, rep_long_enough = mesh.cull_faces(patch, cover, mode="visibility", clearance_m=0.02, max_distance_m=0.16)
+    _, rep_unbounded = mesh.cull_faces(patch, cover, mode="visibility", clearance_m=0.02, max_distance_m=None)
+    assert rep_too_short["removed_faces"] == 0
+    assert rep_long_enough["removed_faces"] == 1
+    assert rep_unbounded["removed_faces"] == 1
+
+    # Monotonicity in clearance_m >= 0: raising clearance_m past the 0.05 m gap keeps the face.
+    _, rep_clear_hi = mesh.cull_faces(patch, cover, mode="visibility", clearance_m=0.06, max_distance_m=0.20)
+    assert rep_clear_hi["removed_faces"] == 0
+
+    # (b) Closer self-occluding wall at z=0.01 blocks the cover at z=0.05 even when clearance_m=0.02 > 0.01.
+    inner_face = Geometry.polygons(
+        [[-0.02, -0.02, 0.0], [0.02, -0.02, 0.0], [0.02, 0.02, 0.0], [-0.02, 0.02, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+        face_ids=[10],
+    )
+    self_wall = Geometry.polygons(
+        [[-0.5, -0.5, 0.01], [0.5, -0.5, 0.01], [0.5, 0.5, 0.01], [-0.5, 0.5, 0.01]],
+        [[0, 1, 2, 3]],
+        4,
+        face_ids=[20],
+    )
+    layered_self, _ = mesh.combine(inner=inner_face, wall=self_wall)
+    _, rep_self_guard = mesh.cull_faces(layered_self, cover, mode="visibility", clearance_m=0.02)
+    inner_combined_id = int(layered_self.face["id"][layered_self.face["region/inner"]][0])
+    assert inner_combined_id not in set(rep_self_guard["removed_face_ids"])
 
 
 @pytest.mark.gpu

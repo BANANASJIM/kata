@@ -72,24 +72,19 @@ def _dist_tol(scale: float) -> float:
     return _F32_DIST_TOL_SCALE * max(1.0, abs(scale))
 
 
-def face_centroids_and_normals(surface: SurfaceData) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-    """Compute polygon centroids and unit area-weighted geometric normals `(F, 3)`."""
-    face_starts = np.cumsum(surface.face_sizes, dtype=np.intp) - surface.face_sizes
+def triangle_centroids_and_normals(surface: SurfaceData) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Compute exact on-surface centroids and unit geometric normals `(T, 3)` for every fan triangle."""
     pos = np.asarray(surface.positions, dtype=np.float64)
-    centroids = (np.add.reduceat(pos[surface.corner_points], face_starts, axis=0) / surface.face_sizes[:, None]).astype(
-        np.float32
-    )
-
     p0 = pos[surface.triangles[:, 0]]
     p1 = pos[surface.triangles[:, 1]]
     p2 = pos[surface.triangles[:, 2]]
+    centroids = ((p0 + p1 + p2) / 3.0).astype(np.float32)
+
     tri_cross = np.cross(p1 - p0, p2 - p0)
-    sums = np.zeros((len(surface.face_sizes), _XYZ), dtype=np.float64)
-    np.add.at(sums, surface.triangle_faces, tri_cross)
-    lengths = np.linalg.norm(sums, axis=1)
-    normals = np.zeros((len(surface.face_sizes), _XYZ), dtype=np.float32)
+    lengths = np.linalg.norm(tri_cross, axis=1)
+    normals = np.zeros((len(surface.triangles), _XYZ), dtype=np.float32)
     valid = lengths > EPS
-    normals[valid] = (sums[valid] / lengths[valid, None]).astype(np.float32)
+    normals[valid] = (tri_cross[valid] / lengths[valid, None]).astype(np.float32)
     return centroids, normals
 
 
@@ -148,17 +143,25 @@ def merge_cover_triangles(covers: Sequence[CoverSurface]) -> tuple[NDArray[np.fl
 
 
 def is_watertight_closed(positions: NDArray[np.float32], triangles: NDArray[np.uint32]) -> bool:
-    """Whether `triangles` (after welding equal positions) form a closed 2-manifold surface."""
+    """Whether `triangles` (after welding equal positions) form a closed, consistently outward-oriented 2-manifold."""
     if len(triangles) == 0:
         return False
     first = native.position_remap(positions)
     welded = first[triangles]
-    edges = np.concatenate((welded[:, [0, 1]], welded[:, [1, 2]], welded[:, [2, 0]]), axis=0)
-    edges.sort(axis=1)
-    if bool((edges[:, 0] == edges[:, 1]).any()):
+    directed = np.concatenate((welded[:, [0, 1]], welded[:, [1, 2]], welded[:, [2, 0]]), axis=0)
+    if bool((directed[:, 0] == directed[:, 1]).any()):
         return False
-    _, counts = np.unique(edges, axis=0, return_counts=True)
-    return bool((counts == MANIFOLD_EDGE_FACES).all())
+    undirected = np.sort(directed, axis=1)
+    _, u_counts = np.unique(undirected, axis=0, return_counts=True)
+    if not bool((u_counts == MANIFOLD_EDGE_FACES).all()):
+        return False
+    # Every undirected edge has incidence 2; requiring unique directed half-edges guarantees opposing orientation.
+    if len(np.unique(directed, axis=0)) != len(directed):
+        return False
+    pos64 = np.asarray(positions, dtype=np.float64)
+    p0, p1, p2 = pos64[welded[:, 0]], pos64[welded[:, 1]], pos64[welded[:, 2]]
+    signed_vol6 = float(np.einsum("ij,ij->i", p0, np.cross(p1, p2)).sum())
+    return signed_vol6 > EPS
 
 
 def _face_mask_from_samples(
@@ -167,10 +170,13 @@ def _face_mask_from_samples(
 ) -> NDArray[np.bool_]:
     n_points = len(surface.positions)
     vertex_occ = sample_occluded[:n_points]
-    centroid_occ = sample_occluded[n_points:]
+    tri_occ = sample_occluded[n_points:]
     face_starts = np.cumsum(surface.face_sizes, dtype=np.intp) - surface.face_sizes
     all_verts = np.logical_and.reduceat(vertex_occ[surface.corner_points], face_starts)
-    return np.asarray(all_verts & centroid_occ, dtype=bool)
+    tri_counts = surface.face_sizes - 2
+    tri_starts = np.cumsum(tri_counts, dtype=np.intp) - tri_counts
+    all_tris = np.logical_and.reduceat(tri_occ, tri_starts)
+    return np.asarray(all_verts & all_tris, dtype=bool)
 
 
 def _self_hit_distances(
@@ -211,17 +217,16 @@ def _self_hit_distances(
 def _active_samples(
     surface: SurfaceData,
 ) -> tuple[int, NDArray[np.intp], NDArray[np.float64], NDArray[np.float64]]:
-    n_faces = len(surface.face_sizes)
     v_normals = native.vertex_normals(surface.positions, surface.triangles)
-    centroids, f_normals = face_centroids_and_normals(surface)
-    sample_pts = np.concatenate((surface.positions, centroids), axis=0)
-    sample_nrm = np.concatenate((v_normals, f_normals), axis=0).astype(np.float64)
+    tri_centroids, tri_normals = triangle_centroids_and_normals(surface)
+    sample_pts = np.concatenate((surface.positions, tri_centroids), axis=0)
+    sample_nrm = np.concatenate((v_normals, tri_normals), axis=0).astype(np.float64)
 
     used_pts = np.zeros(len(surface.positions), dtype=bool)
     used_pts[surface.corner_points] = True
     nrm_len = np.linalg.norm(sample_nrm, axis=1)
     active_mask = (
-        np.concatenate((used_pts, np.ones(n_faces, dtype=bool)))
+        np.concatenate((used_pts, np.ones(len(tri_centroids), dtype=bool)))
         & (nrm_len > EPS)
         & np.isfinite(sample_pts).all(axis=1)
         & np.isfinite(sample_nrm).all(axis=1)
@@ -236,26 +241,30 @@ def _active_samples(
 
 def _classify_cover_hits(
     hits: dict[str, NDArray[Any]],
-    base_n: NDArray[np.float64],
     dirs_f64: NDArray[np.float64],
     options: RayOptions,
 ) -> tuple[NDArray[np.bool_], NDArray[np.float64], int, int, int]:
     hit_ray = hits["ray"]
-    t_from_p = hits["distance"].astype(np.float64) + options.clearance_m * np.einsum(
-        "ij,ij->i", base_n[hit_ray], dirs_f64[hit_ray]
+    shift = min(0.0, options.clearance_m)
+    t_from_p = hits["distance"].astype(np.float64) + shift
+    above_min = (
+        np.ones(len(hit_ray), dtype=bool)
+        if options.clearance_m <= 0.0
+        else t_from_p >= options.clearance_m - _dist_tol(options.clearance_m)
     )
-    within = (
+    within_max = (
         np.ones(len(hit_ray), dtype=bool)
         if options.max_distance_m is None
         else t_from_p <= options.max_distance_m + _dist_tol(options.max_distance_m)
     )
+    within = above_min & within_max
     back_hit = np.einsum("ij,ij->i", dirs_f64[hit_ray], hits["normal"].astype(np.float64)) > 0.0
     valid_hit = within if options.two_sided else (within & back_hit)
     cover_occ = np.zeros(len(dirs_f64), dtype=bool)
     cover_dist = np.full(len(dirs_f64), np.inf, dtype=np.float64)
     cover_occ[hit_ray[valid_hit]] = True
     cover_dist[hit_ray[valid_hit]] = t_from_p[valid_hit]
-    beyond = ~within if options.two_sided else (~within & back_hit)
+    beyond = ~within_max if options.two_sided else (~within_max & back_hit)
     return cover_occ, cover_dist, int(valid_hit.sum()), int((within & ~back_hit).sum()), int(beyond.sum())
 
 
@@ -276,12 +285,13 @@ def occluded_by_rays(
 
     ray_dirs = _ray_directions(unit_n, options.cone_deg, multi_ring=options.multi_ring)
     rays_per_sample = ray_dirs.shape[1]
-    origins = np.repeat(active_pts_f64 + options.clearance_m * unit_n, rays_per_sample, axis=0).astype(np.float32)
     dirs_f64 = ray_dirs.reshape(-1, _XYZ)
+    base_pts = np.repeat(active_pts_f64, rays_per_sample, axis=0)
+    # Keep cover rays on the exact same 3D line P + t*D: start at P for clearance_m >= 0, shift back along D if < 0.
+    origins = (base_pts + options.clearance_m * dirs_f64 if options.clearance_m < 0.0 else base_pts).astype(np.float32)
     hits = native.ray_hits(cover_pos, cover_tris, origins, dirs_f64.astype(np.float32), all_hits=False)
 
-    base_n = np.repeat(unit_n, rays_per_sample, axis=0)
-    cover_occ, cover_dist, valid_hits, front_only, beyond_range = _classify_cover_hits(hits, base_n, dirs_f64, options)
+    cover_occ, cover_dist, valid_hits, front_only, beyond_range = _classify_cover_hits(hits, dirs_f64, options)
     if options.self_occlude:
         self_hit, self_dist = _self_hit_distances(surface, active_pts_f64, unit_n, dirs_f64, options)
         blocked = cover_occ | self_hit
@@ -306,8 +316,8 @@ def occluded_by_inside(
     clearance_m: float,
 ) -> tuple[NDArray[np.bool_], bool]:
     """Detect faces strictly inside closed `covers` (`signed_distance <= -clearance_m`) and whether all covers close."""
-    centroids, _ = face_centroids_and_normals(surface)
-    sample_pts = np.concatenate((surface.positions, centroids), axis=0).astype(np.float32)
+    tri_centroids, _ = triangle_centroids_and_normals(surface)
+    sample_pts = np.concatenate((surface.positions, tri_centroids), axis=0).astype(np.float32)
     sample_occ = np.zeros(len(sample_pts), dtype=bool)
     all_closed = True
     threshold = -clearance_m + _dist_tol(clearance_m)
