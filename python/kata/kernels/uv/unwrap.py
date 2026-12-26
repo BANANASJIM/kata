@@ -23,7 +23,7 @@ from kata.kernels.uv.islands import (
     rotate_uvs_2d,
     tri_signed_areas_2d,
 )
-from kata.kernels.uv.pack import pack_islands_in_box, pack_symmetric_islands
+from kata.kernels.uv.pack import PackItem, pack_islands_in_box
 from kata.kernels.uv.straighten import straighten_island_uvs
 
 if TYPE_CHECKING:
@@ -332,26 +332,20 @@ def _pack_unwrapped_islands(
 ) -> None:
     center_indices, paired_lr, unpaired_indices = sym_groups
     bounds = options.uv_bounds if options.uv_bounds is not None else (0.0, 0.0, 1.0, 1.0)
-    if not options.symmetric:
-        pack_islands_in_box(
-            islands, bounds, margin=options.margin, rotation=options.rotation, grid_size=options.grid_size
-        )
+    if center_indices or paired_lr:
+        items = [PackItem(islands[i], centered=True) for i in center_indices]
+        items.extend(PackItem(islands[left], partner=islands[right]) for left, right in paired_lr)
+        items.extend(PackItem(islands[i]) for i in unpaired_indices)
+        pack_islands_in_box(items, bounds, margin=options.margin, grid_size=options.grid_size)
         return
-    if not center_indices and not paired_lr:
-        if options.uv_bounds is None:
-            half_m = 0.5 * options.margin
-            bounds = (0.5 + half_m, 0.0, 1.0, 1.0) if float(pos[:, 0].mean()) >= 0.0 else (0.0, 0.0, 0.5 - half_m, 1.0)
-        pack_islands_in_box(
-            islands, bounds, margin=options.margin, rotation=options.rotation, grid_size=options.grid_size
-        )
-        return
-    pack_symmetric_islands(
-        [islands[i] for i in center_indices],
-        [islands[l_idx] for l_idx, _ in paired_lr],
-        [islands[r_idx] for _, r_idx in paired_lr],
-        [islands[i] for i in unpaired_indices],
+    if options.symmetric and options.uv_bounds is None:
+        half_m = 0.5 * options.margin
+        bounds = (0.5 + half_m, 0.0, 1.0, 1.0) if float(pos[:, 0].mean()) >= 0.0 else (0.0, 0.0, 0.5 - half_m, 1.0)
+    pack_islands_in_box(
+        [PackItem(isl) for isl in islands],
         bounds,
         margin=options.margin,
+        rotation=options.rotation,
         grid_size=options.grid_size,
     )
 

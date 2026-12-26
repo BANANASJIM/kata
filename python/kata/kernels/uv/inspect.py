@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.kernels import native
 from kata.kernels.uv.islands import (
     AREA_EPS,
-    UV_WELD_EPS,
     IslandData,
+    continuous_uv_edge,
+    edge_incidences,
     extract_uv_islands,
     face_starts,
+    manifold_link,
 )
+from kata.kernels.uv.triangulate import fan_triangles, uv_corner_triangles
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import ArrayLike, NDArray
 
@@ -269,30 +273,6 @@ def _face_unit_normals(
     return normals
 
 
-def _is_uv_split_edge(
-    inc: list[tuple[int, int, bool]],
-    starts: NDArray[np.int64],
-    sizes: NDArray[np.int64],
-    uv_arr: NDArray[np.float64],
-) -> bool:
-    if len(inc) != _MANIFOLD_PAIR:
-        return False
-    (f0, e0, d0), (f1, e1, d1) = inc
-    if f0 == f1 or d0 == d1:
-        return False
-    s0, sz0 = int(starts[f0]), int(sizes[f0])
-    s1, sz1 = int(starts[f1]), int(sizes[f1])
-    a0, a1 = uv_arr[s0 + e0], uv_arr[s0 + (e0 + 1) % sz0]
-    b0, b1 = uv_arr[s1 + e1], uv_arr[s1 + (e1 + 1) % sz1]
-    close = (
-        abs(float(a0[0] - b1[0])) <= UV_WELD_EPS
-        and abs(float(a0[1] - b1[1])) <= UV_WELD_EPS
-        and abs(float(a1[0] - b0[0])) <= UV_WELD_EPS
-        and abs(float(a1[1] - b0[1])) <= UV_WELD_EPS
-    )
-    return not close
-
-
 def _edge_hero_facing(
     inc: list[tuple[int, int, bool]],
     normals: NDArray[np.float64],
@@ -329,19 +309,12 @@ def compute_seam_exposure(  # noqa: PLR0913
         hero = hero / hero_norm
 
     explicit_seams = seam_edges or set()
-    incidences: dict[tuple[int, int], list[tuple[int, int, bool]]] = {}
-    for f in range(len(sizes)):
-        if face_mask is not None and not bool(face_mask[f]):
-            continue
-        sz, st = int(sizes[f]), int(starts[f])
-        for e in range(sz):
-            u, v = int(c_arr[st + e]), int(c_arr[st + (e + 1) % sz])
-            incidences.setdefault((u, v) if u < v else (v, u), []).append((f, e, u < v))
-
+    incidences = edge_incidences(sizes, starts, c_arr, face_mask)
     total_len = 0.0
     exposed_len = 0.0
     for (u, v), inc in incidences.items():
-        if (u, v) not in explicit_seams and not _is_uv_split_edge(inc, starts, sizes, uv_arr):
+        link = manifold_link(inc)
+        if (u, v) not in explicit_seams and (link is None or continuous_uv_edge(link, starts, sizes, uv_arr)):
             continue
         seg_len = float(np.linalg.norm(pos[v] - pos[u]))
         if seg_len <= _NORM_EPS:
@@ -351,3 +324,39 @@ def compute_seam_exposure(  # noqa: PLR0913
             exposed_len += seg_len
 
     return exposed_len / total_len if total_len > _NORM_EPS else 0.0
+
+
+def inspect_polygons(  # noqa: PLR0913
+    positions: ArrayLike,
+    face_sizes: NDArray[Any],
+    corners: NDArray[Any],
+    uvs: NDArray[np.float32],
+    *,
+    regions: Mapping[str, NDArray[np.bool_]],
+    face_mask: NDArray[np.bool_] | None,
+    resolution: int,
+) -> dict[str, Any]:
+    """Measure polygon edges on the input mesh and surface metrics on valid UV triangles."""
+    report = native.uv_inspect(
+        positions, face_sizes, corners, uvs, regions=regions, face_mask=face_mask, resolution=resolution
+    )
+    triangles = uv_corner_triangles(uvs, face_sizes, None)
+    if np.array_equal(triangles, fan_triangles(face_sizes)):
+        return report
+
+    # The native inspector uses corner-zero fans. Keep its original edge and corner
+    # statistics so diagonals introduced by ear clipping do not count as authored edges.
+    counts = face_sizes.astype(np.intp) - 2
+    indices = triangles.ravel()
+    surface = native.uv_inspect(
+        positions,
+        np.full(len(triangles), triangles.shape[1], dtype=np.uint32),
+        corners[indices],
+        uvs[indices],
+        regions={name: np.repeat(mask, counts) for name, mask in regions.items()},
+        face_mask=None if face_mask is None else np.repeat(face_mask, counts),
+        resolution=resolution,
+    )
+    for key in ("islands", "hv_aligned_fraction", "out_of_unit_fraction", "min_border_px"):
+        surface[key] = report[key]
+    return surface

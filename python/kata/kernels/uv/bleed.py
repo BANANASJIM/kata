@@ -9,14 +9,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.kernels import native
-from kata.kernels.uv.islands import UV_WELD_EPS, face_starts
+from kata.kernels.uv.islands import face_starts, uv_edge_links, uv_face_labels
 
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
 
 _NORM_EPS = 1e-12
 _OUTWARD_EPS = -1e-6
-_MANIFOLD_PAIR = 2
 _UV_DIM = 2
 _NDIM_2D = 2
 _EDGE_OWNERSHIP_SLACK_PX = 0.75
@@ -27,6 +26,8 @@ _MIN_INWARD_PX = 0.5
 class _SeamHalfPair:
     """Directed seam edge `a0 -> a1` (in pixel space) mapped to opposing seam edge `b0 -> b1`."""
 
+    island_a: int
+    island_b: int
     a0: NDArray[np.float64]
     a1: NDArray[np.float64]
     n_out_a: NDArray[np.float64]
@@ -58,66 +59,44 @@ def _find_seam_half_pairs(
     face_sizes: NDArray[np.int64],
     corners: NDArray[np.intp],
     corner_uvs: NDArray[np.float64],
-    width: int,
-    height: int,
-) -> tuple[list[_SeamHalfPair], int]:
+    triangles: NDArray[np.uint32],
+    size: tuple[int, int],
+) -> tuple[list[_SeamHalfPair], int, NDArray[np.float32]]:
     """Identify all 3D-welded edges whose corner UVs are split across a seam."""
     starts = face_starts(face_sizes)
-    scale = np.array([float(width), float(height)], dtype=np.float64)
-    incidences: dict[tuple[int, int], list[tuple[int, int, bool]]] = {}
-    for f in range(len(face_sizes)):
-        sz, st = int(face_sizes[f]), int(starts[f])
-        for e in range(sz):
-            u, v = int(corners[st + e]), int(corners[st + (e + 1) % sz])
-            incidences.setdefault((u, v) if u < v else (v, u), []).append((f, e, u < v))
-
+    links, seams = uv_edge_links(face_sizes, starts, corners, corner_uvs)
+    labels = uv_face_labels(len(face_sizes), links)
+    owners = native.uv_bake_attribute(corner_uvs, np.repeat(labels, face_sizes), triangles, *size, bleed_radius=0)
+    scale = np.array(size, dtype=np.float64)
     face_centers = np.zeros((len(face_sizes), _UV_DIM), dtype=np.float64)
     for f in range(len(face_sizes)):
         st, sz = int(starts[f]), int(face_sizes[f])
         face_centers[f] = corner_uvs[st : st + sz].mean(axis=0) * scale
 
     pairs: list[_SeamHalfPair] = []
-    unique_seams = 0
-    for inc in incidences.values():
-        if len(inc) != _MANIFOLD_PAIR:
-            continue
-        (f0, e0, d0), (f1, e1, d1) = inc
-        if f0 == f1 or d0 == d1:
-            continue
+    for f0, e0, f1, e1 in seams:
+        a, b = int(labels[f0]), int(labels[f1])
         s0, sz0 = int(starts[f0]), int(face_sizes[f0])
         s1, sz1 = int(starts[f1]), int(face_sizes[f1])
         uv_a0, uv_a1 = corner_uvs[s0 + e0], corner_uvs[s0 + (e0 + 1) % sz0]
         uv_b1, uv_b0 = corner_uvs[s1 + e1], corner_uvs[s1 + (e1 + 1) % sz1]
-        close = (
-            abs(float(uv_a0[0] - uv_b0[0])) <= UV_WELD_EPS
-            and abs(float(uv_a0[1] - uv_b0[1])) <= UV_WELD_EPS
-            and abs(float(uv_a1[0] - uv_b1[0])) <= UV_WELD_EPS
-            and abs(float(uv_a1[1] - uv_b1[1])) <= UV_WELD_EPS
-        )
-        if close:
-            continue
-
-        unique_seams += 1
         a0_px, a1_px = uv_a0 * scale, uv_a1 * scale
         b0_px, b1_px = uv_b0 * scale, uv_b1 * scale
         n_out_a = _edge_normal(a0_px, a1_px, face_centers[f0], inward=False)
         n_in_b = _edge_normal(b0_px, b1_px, face_centers[f1], inward=True)
-        n_out_b = _edge_normal(b0_px, b1_px, face_centers[f1], inward=False)
-        n_in_a = _edge_normal(a0_px, a1_px, face_centers[f0], inward=True)
         if n_out_a is not None and n_in_b is not None:
-            pairs.append(_SeamHalfPair(a0_px, a1_px, n_out_a, b0_px, b1_px, n_in_b))
-        if n_out_b is not None and n_in_a is not None:
-            pairs.append(_SeamHalfPair(b0_px, b1_px, n_out_b, a0_px, a1_px, n_in_a))
-    return pairs, unique_seams
+            pairs.append(_SeamHalfPair(a, b, a0_px, a1_px, n_out_a, b0_px, b1_px, n_in_b))
+            pairs.append(_SeamHalfPair(b, a, b0_px, b1_px, -n_in_b, a0_px, a1_px, -n_out_a))
+    return pairs, len(seams), owners
 
 
 def _sample_masked_bilinear(
     src_3d: NDArray[np.float32],
-    bled_3d: NDArray[np.float32],
-    mask_bool: NDArray[np.bool_],
+    owners: NDArray[np.float32],
+    island: int,
     px_xy: NDArray[np.float64],
-) -> NDArray[np.float32]:
-    """Bilinearly sample `src_3d` at continuous pixel positions `(N, 2)`, ignoring unmasked gutter texels."""
+) -> tuple[NDArray[np.bool_], NDArray[np.float32]]:
+    """Renormalize the bilinear weights over texels belonging to the paired island."""
     height, width, channels = src_3d.shape
     fx = px_xy[:, 0] - 0.5
     fy = px_xy[:, 1] - 0.5
@@ -132,35 +111,27 @@ def _sample_masked_bilinear(
         w = ((1.0 - tx) if dx == 0 else tx) * ((1.0 - ty) if dy == 0 else ty)
         xc = np.clip(x0 + dx, 0, width - 1)
         yc = np.clip(y0 + dy, 0, height - 1)
-        eff_w = np.where(mask_bool[yc, xc], w, 0.0)
+        eff_w = np.where(owners[yc, xc] == island, w, 0.0)
         accum += eff_w[:, None] * src_3d[yc, xc].astype(np.float64)
         w_sum += eff_w
 
-    out = np.empty((len(px_xy), channels), dtype=np.float32)
-    has_hit = w_sum > _NORM_EPS
-    if bool(has_hit.any()):
-        out[has_hit] = (accum[has_hit] / w_sum[has_hit, None]).astype(np.float32)
-    if not bool(has_hit.all()):
-        miss = ~has_hit
-        xm = np.clip(np.floor(px_xy[miss, 0]).astype(np.intp), 0, width - 1)
-        ym = np.clip(np.floor(px_xy[miss, 1]).astype(np.intp), 0, height - 1)
-        out[miss] = bled_3d[ym, xm]
-    return out
+    hit = w_sum > _NORM_EPS
+    return hit, (accum[hit] / w_sum[hit, None]).astype(np.float32)
 
 
 @dataclass(frozen=True, slots=True)
 class _StitchState:
-    dilated_mask: NDArray[np.bool_]
-    mask_bool: NDArray[np.bool_]
-    dist_to_mask: NDArray[np.float64]
+    owners: NDArray[np.float32]
+    gutter_owners: NDArray[np.float32]
+    dist_to_mask: NDArray[np.float32]
     radius_f: float
     best_dist: NDArray[np.float64]
-    sample_x: NDArray[np.float64]
-    sample_y: NDArray[np.float64]
+    source: NDArray[np.float32]
+    output: NDArray[np.float32]
 
 
 def _project_seam_pair(pair: _SeamHalfPair, state: _StitchState) -> None:
-    height, width = state.dilated_mask.shape
+    height, width = state.owners.shape
     radius_f = state.radius_f
     e_a = pair.a1 - pair.a0
     len_a = float(np.linalg.norm(e_a))
@@ -177,7 +148,7 @@ def _project_seam_pair(pair: _SeamHalfPair, state: _StitchState) -> None:
     if x_lo >= x_hi or y_lo >= y_hi:
         return
 
-    sub_dilated = state.dilated_mask[y_lo:y_hi, x_lo:x_hi]
+    sub_dilated = state.gutter_owners[y_lo:y_hi, x_lo:x_hi] == pair.island_a
     if not bool(sub_dilated.any()):
         return
     ly, lx = np.nonzero(sub_dilated)
@@ -201,7 +172,6 @@ def _project_seam_pair(pair: _SeamHalfPair, state: _StitchState) -> None:
         return
 
     gx_c, gy_c = gx[cand], gy[cand]
-    state.best_dist[gy_c, gx_c] = seg_dist[cand]
     t_c = t_clamped[cand]
     d_step = np.maximum(_MIN_INWARD_PX, np.maximum(d_out[cand], _MIN_INWARD_PX) * (len_b / len_a))
     base_bx = float(pair.b0[0]) + t_c * float(e_b[0])
@@ -211,29 +181,18 @@ def _project_seam_pair(pair: _SeamHalfPair, state: _StitchState) -> None:
 
     bxi = np.clip(np.floor(bx).astype(np.intp), 0, width - 1)
     byi = np.clip(np.floor(by).astype(np.intp), 0, height - 1)
-    outside_b = ~state.mask_bool[byi, bxi]
+    outside_b = state.owners[byi, bxi] != pair.island_b
     if bool(outside_b.any()):
         bx = np.where(outside_b, base_bx + _MIN_INWARD_PX * float(pair.n_in_b[0]), bx)
         by = np.where(outside_b, base_by + _MIN_INWARD_PX * float(pair.n_in_b[1]), by)
-    state.sample_x[gy_c, gx_c] = bx
-    state.sample_y[gy_c, gx_c] = by
-
-
-def _gutter_distance_map(mask: NDArray[np.uint8], radius: int) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    height, width = mask.shape
-    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
-    nearest_xy = native.uv_bleed(np.stack([xx, yy], axis=-1), mask, radius=radius)
-    dist_to_mask = np.hypot(
-        nearest_xy[..., 0].astype(np.float64) - xx.astype(np.float64),
-        nearest_xy[..., 1].astype(np.float64) - yy.astype(np.float64),
-    )
-    dilated_mask = (mask == 0) & (dist_to_mask > 0.0)
-    return dist_to_mask, dilated_mask
+    hit, colors = _sample_masked_bilinear(state.source, state.owners, pair.island_b, np.column_stack([bx, by]))
+    state.best_dist[gy_c[hit], gx_c[hit]] = seg_dist[cand][hit]
+    state.output[gy_c[hit], gx_c[hit]] = colors
 
 
 def uv_bleed_seams(  # noqa: PLR0913
     pixels: NDArray[np.float32],
-    mask: NDArray[np.uint8],
+    triangles: NDArray[np.uint32],
     face_sizes: ArrayLike,
     corners: ArrayLike,
     corner_uvs: ArrayLike,
@@ -245,53 +204,45 @@ def uv_bleed_seams(  # noqa: PLR0913
     was_2d = pixels.ndim == _NDIM_2D
     height, width = int(pixels.shape[0]), int(pixels.shape[1])
     src_3d = pixels[..., None] if was_2d else pixels
-    mask_bool = mask > 0
-
-    if radius == 0 or not bool(mask_bool.any()):
-        return pixels.copy(), {
-            "pixels": radius,
-            "stitch_seams": stitch_seams,
-            "seam_edges": 0,
-            "dilated_pixels": 0,
-            "stitched_pixels": 0,
-        }
-
-    bled_raw = native.uv_bleed(pixels, mask, radius=radius)
-    bled_3d = bled_raw[..., None].copy() if was_2d else bled_raw.copy()
-    dist_to_mask, dilated_mask = _gutter_distance_map(mask, radius)
-    dilated_pixels = int(np.count_nonzero(dilated_mask))
-
-    stitched_pixels = 0
+    pairs: list[_SeamHalfPair] = []
     unique_seams = 0
-    if stitch_seams and dilated_pixels > 0:
-        sizes = np.asarray(face_sizes, dtype=np.int64).reshape(-1)
-        c_arr = np.asarray(corners, dtype=np.intp).reshape(-1)
-        uv_arr = np.asarray(corner_uvs, dtype=np.float64).reshape(-1, _UV_DIM)
-        half_pairs, unique_seams = _find_seam_half_pairs(sizes, c_arr, uv_arr, width, height)
-        if half_pairs:
-            state = _StitchState(
-                dilated_mask=dilated_mask,
-                mask_bool=mask_bool,
-                dist_to_mask=dist_to_mask,
-                radius_f=float(radius),
-                best_dist=np.full((height, width), np.inf, dtype=np.float64),
-                sample_x=np.full((height, width), -1.0, dtype=np.float64),
-                sample_y=np.full((height, width), -1.0, dtype=np.float64),
-            )
-            for pair in half_pairs:
-                _project_seam_pair(pair, state)
-            stitched_mask = np.isfinite(state.best_dist)
-            stitched_pixels = int(np.count_nonzero(stitched_mask))
-            if stitched_pixels > 0:
-                sy, sx = np.nonzero(stitched_mask)
-                pts_b = np.column_stack([state.sample_x[sy, sx], state.sample_y[sy, sx]])
-                bled_3d[sy, sx] = _sample_masked_bilinear(src_3d, bled_3d, mask_bool, pts_b)
+    if stitch_seams and radius:
+        pairs, unique_seams, owners = _find_seam_half_pairs(
+            np.asarray(face_sizes, dtype=np.int64),
+            np.asarray(corners, dtype=np.intp),
+            np.asarray(corner_uvs, dtype=np.float64),
+            triangles,
+            (width, height),
+        )
+        mask = (owners > 0).astype(np.uint8)
+    else:
+        mask = native.uv_mask(corner_uvs, triangles, width, height)
 
-    out_arr = bled_3d[..., 0] if was_2d else bled_3d
-    return out_arr.astype(np.float32), {
+    # One Voronoi lookup supplies both the plain dilation and the island owning each gutter texel.
+    yy, xx = np.indices(mask.shape, dtype=np.float32)
+    nearest = native.uv_bleed(np.stack([xx, yy], axis=-1), mask, radius=radius)
+    dist = np.hypot(nearest[..., 0] - xx, nearest[..., 1] - yy)
+    nx, ny = nearest.astype(np.intp).transpose(2, 0, 1)
+    output = src_3d[ny, nx]
+    stitched_pixels = 0
+    if pairs:
+        state = _StitchState(
+            owners,
+            np.where(dist > 0, owners[ny, nx], 0),
+            dist,
+            float(radius),
+            np.full(mask.shape, np.inf),
+            src_3d,
+            output,
+        )
+        for pair in pairs:
+            _project_seam_pair(pair, state)
+        stitched_pixels = int(np.count_nonzero(np.isfinite(state.best_dist)))
+
+    return (output[..., 0] if was_2d else output), {
         "pixels": radius,
         "stitch_seams": stitch_seams,
         "seam_edges": unique_seams,
-        "dilated_pixels": dilated_pixels,
+        "dilated_pixels": int(np.count_nonzero(dist)),
         "stitched_pixels": stitched_pixels,
     }

@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.kernels.uv.triangulate import fan_triangles, uv_corner_triangles
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -146,7 +148,6 @@ def _build_single_island(
     isl_orig: list[int] = []
     isl_uvs: list[NDArray[np.float64]] = []
     isl_polys: list[list[int]] = []
-    isl_tris: list[tuple[int, int, int]] = []
 
     for f in faces:
         sz = int(topo.sizes[f])
@@ -167,21 +168,22 @@ def _build_single_island(
             corner_map[orig_start + k] = (isl_id, v_idx)
             poly_verts.append(v_idx)
         isl_polys.append(poly_verts)
-        isl_tris.extend((poly_verts[0], poly_verts[k], poly_verts[k + 1]) for k in range(1, sz - 1))
 
     pos_arr = np.asarray(isl_pos, dtype=np.float64).reshape(-1, _VEC3_DIM)
-    orig_arr = np.asarray(isl_orig, dtype=np.intp)
-    tris_arr = np.asarray(isl_tris, dtype=np.intp).reshape(-1, _MIN_POLY_VERTS)
     uv_arr = (
         np.asarray(isl_uvs, dtype=np.float64).reshape(-1, _UV_DIM)
         if initial_uvs is not None
         else np.zeros((len(pos_arr), _UV_DIM), dtype=np.float64)
     )
+    vertices = np.concatenate(isl_polys).astype(np.intp, copy=False)
+    sizes = topo.sizes[faces]
+    triangles = fan_triangles(sizes) if initial_uvs is None else uv_corner_triangles(uv_arr[vertices], sizes, None)
+    tris_arr = vertices[triangles]
     a3 = float(tri_areas_3d(pos_arr, tris_arr).sum())
     a2 = float(np.abs(tri_signed_areas_2d(uv_arr, tris_arr)).sum()) if initial_uvs is not None else 0.0
     return IslandData(
         positions=pos_arr,
-        orig_points=orig_arr,
+        orig_points=np.asarray(isl_orig, dtype=np.intp),
         polygons=isl_polys,
         triangles=tris_arr,
         uvs=uv_arr,
@@ -197,46 +199,25 @@ def _islands_from_links(
     *,
     face_mask: NDArray[np.bool_] | None,
 ) -> tuple[list[IslandData], list[tuple[int, int] | None]]:
-    n_faces = len(topo.sizes)
-    face_adj: list[list[int]] = [[] for _ in range(n_faces)]
-    for fa, _, fb, _ in crossable:
-        face_adj[fa].append(fb)
-        face_adj[fb].append(fa)
+    labels = uv_face_labels(len(topo.sizes), crossable)
+    island_faces: dict[int, list[int]] = {}
+    for face, label in enumerate(labels.tolist()):
+        if face_mask is None or face_mask[face]:
+            island_faces.setdefault(label, []).append(face)
 
-    face_island = np.full(n_faces, -1, dtype=np.intp)
-    island_faces: list[list[int]] = []
-    for seed in range(n_faces):
-        if face_island[seed] >= 0 or (face_mask is not None and not bool(face_mask[seed])):
-            continue
-        isl_id = len(island_faces)
-        face_island[seed] = isl_id
-        stack = [seed]
-        members: list[int] = []
-        while stack:
-            f = stack.pop()
-            members.append(f)
-            for nb in face_adj[f]:
-                if face_island[nb] < 0 and (face_mask is None or bool(face_mask[nb])):
-                    face_island[nb] = isl_id
-                    stack.append(nb)
-        members.sort()
-        island_faces.append(members)
-
-    links_by_island: list[list[tuple[int, int, int, int]]] = [[] for _ in range(len(island_faces))]
+    links_by_island: dict[int, list[EdgeLink]] = {label: [] for label in island_faces}
     for link in crossable:
-        isl = int(face_island[link[0]])
-        if isl >= 0 and isl == int(face_island[link[2]]):
-            links_by_island[isl].append(link)
+        links_by_island[int(labels[link[0]])].append(link)
 
     corner_map: list[tuple[int, int] | None] = [None] * len(topo.corners)
     islands = [
-        _build_single_island(isl_id, faces, links_by_island[isl_id], topo, corner_map)
-        for isl_id, faces in enumerate(island_faces)
+        _build_single_island(isl_id, faces, links_by_island[label], topo, corner_map)
+        for isl_id, (label, faces) in enumerate(island_faces.items())
     ]
     return islands, corner_map
 
 
-def _edge_incidences(
+def edge_incidences(
     sizes: NDArray[np.int64],
     starts: NDArray[np.int64],
     corners: NDArray[np.intp],
@@ -268,17 +249,61 @@ def extract_topology_islands(
     c_arr = np.asarray(corners, dtype=np.intp).reshape(-1)
     starts = face_starts(sizes)
     seam_set = seam_edges or set()
-    incidences = _edge_incidences(sizes, starts, c_arr)
+    incidences = edge_incidences(sizes, starts, c_arr)
 
     crossable: list[tuple[int, int, int, int]] = []
     for key, inc in incidences.items():
-        if key in seam_set or len(inc) != _EDGE_INCIDENCE_MANIFOLD:
-            continue
-        (f0, e0, d0), (f1, e1, d1) = inc
-        if f0 != f1 and d0 != d1:
-            crossable.append((f0, e0, f1, e1))
+        if key not in seam_set and (link := manifold_link(inc)):
+            crossable.append(link)
     topo = _PolyTopology(pos, sizes, starts, c_arr)
     return _islands_from_links(topo, crossable, face_mask=None)
+
+
+type EdgeLink = tuple[int, int, int, int]
+
+
+def manifold_link(inc: list[tuple[int, int, bool]]) -> EdgeLink | None:
+    if len(inc) != _EDGE_INCIDENCE_MANIFOLD:
+        return None
+    (f0, e0, d0), (f1, e1, d1) = inc
+    return (f0, e0, f1, e1) if f0 != f1 and d0 != d1 else None
+
+
+def continuous_uv_edge(
+    link: EdgeLink, starts: NDArray[np.int64], sizes: NDArray[np.int64], uv_arr: NDArray[np.float64]
+) -> bool:
+    f0, e0, f1, e1 = link
+    s0, sz0 = int(starts[f0]), int(sizes[f0])
+    s1, sz1 = int(starts[f1]), int(sizes[f1])
+    a0, a1 = uv_arr[s0 + e0], uv_arr[s0 + (e0 + 1) % sz0]
+    b0, b1 = uv_arr[s1 + e1], uv_arr[s1 + (e1 + 1) % sz1]
+    return _uvs_close(a0, b1) and _uvs_close(a1, b0)
+
+
+def uv_edge_links(
+    sizes: NDArray[np.int64],
+    starts: NDArray[np.int64],
+    c_arr: NDArray[np.intp],
+    uv_arr: NDArray[np.float64],
+    face_mask: NDArray[np.bool_] | None = None,
+) -> tuple[list[EdgeLink], list[EdgeLink]]:
+    """Partition manifold face-edge pairs into continuous links and split UV seams."""
+    incidences = edge_incidences(sizes, starts, c_arr, face_mask)
+
+    crossable: list[EdgeLink] = []
+    seams: list[EdgeLink] = []
+    for inc in incidences.values():
+        if link := manifold_link(inc):
+            (crossable if continuous_uv_edge(link, starts, sizes, uv_arr) else seams).append(link)
+    return crossable, seams
+
+
+def uv_face_labels(count: int, links: list[EdgeLink]) -> NDArray[np.intp]:
+    """Assign a positive island ID per face, reserving zero for empty texels."""
+    groups = _UnionFind(count)
+    for a, _, b, _ in links:
+        groups.union(a, b)
+    return np.array([groups.find(i) + 1 for i in range(count)], dtype=np.intp)
 
 
 def extract_uv_islands(
@@ -294,21 +319,7 @@ def extract_uv_islands(
     c_arr = np.asarray(corners, dtype=np.intp).reshape(-1)
     uv_arr = np.asarray(corner_uvs, dtype=np.float64).reshape(-1, _UV_DIM)
     starts = face_starts(sizes)
-    incidences = _edge_incidences(sizes, starts, c_arr, face_mask)
-
-    crossable: list[tuple[int, int, int, int]] = []
-    for inc in incidences.values():
-        if len(inc) != _EDGE_INCIDENCE_MANIFOLD:
-            continue
-        (f0, e0, d0), (f1, e1, d1) = inc
-        if f0 == f1 or d0 == d1:
-            continue
-        s0, sz0 = int(starts[f0]), int(sizes[f0])
-        s1, sz1 = int(starts[f1]), int(sizes[f1])
-        a0, a1 = uv_arr[s0 + e0], uv_arr[s0 + (e0 + 1) % sz0]
-        b0, b1 = uv_arr[s1 + e1], uv_arr[s1 + (e1 + 1) % sz1]
-        if _uvs_close(a0, b1) and _uvs_close(a1, b0):
-            crossable.append((f0, e0, f1, e1))
+    crossable, _ = uv_edge_links(sizes, starts, c_arr, uv_arr, face_mask)
     topo = _PolyTopology(pos, sizes, starts, c_arr, initial_uvs=uv_arr)
     return _islands_from_links(topo, crossable, face_mask=face_mask)
 

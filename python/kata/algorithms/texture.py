@@ -30,9 +30,6 @@ _NDIM_3D = 3
 _RGB_CHANNELS = 3
 _RGBA_CHANNELS = 4
 _UV_COMPONENTS = 2
-_TRIANGLE_SIZE = 3
-_QUAD_SIZE = 4
-_EAR_CLIP_EPS = 1e-12
 _VALID_COLOR_COUNTS = frozenset({1, _RGB_CHANNELS, _RGBA_CHANNELS})
 
 
@@ -284,139 +281,6 @@ def _uv_array(geometry: Geometry, uv: str) -> NDArray[np.float32]:
         message = f"corner[{uv!r}] needs shape (N, 2); got {uvs.shape}"
         raise ValueError(message)
     return uvs
-
-
-def _corner_triangles(sizes: NDArray[Any]) -> NDArray[np.uint32]:
-    if len(sizes) == 0:
-        return np.empty((0, _TRIANGLE_SIZE), dtype=np.uint32)
-    sizes_i64 = sizes.astype(np.int64)
-    if bool(np.all(sizes_i64 == _TRIANGLE_SIZE)):
-        return np.arange(int(sizes_i64.sum()), dtype=np.uint32).reshape(-1, _TRIANGLE_SIZE)
-    counts = sizes_i64 - 2
-    starts = np.cumsum(sizes_i64) - sizes_i64
-    first = np.repeat(starts, counts)
-    step = np.arange(len(first), dtype=np.int64) - np.repeat(np.cumsum(counts) - counts, counts)
-    return np.stack([first, first + step + 1, first + step + 2], axis=1).astype(np.uint32)
-
-
-def _cross_2d(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> float:
-    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-
-
-def _point_in_tri_2d(
-    p: tuple[float, float],
-    a: tuple[float, float],
-    b: tuple[float, float],
-    c: tuple[float, float],
-    orient: float,
-) -> bool:
-    return (
-        orient * _cross_2d(a, b, p) >= -_EAR_CLIP_EPS
-        and orient * _cross_2d(b, c, p) >= -_EAR_CLIP_EPS
-        and orient * _cross_2d(c, a, p) >= -_EAR_CLIP_EPS
-    )
-
-
-def _points_coincident_2d(p: tuple[float, float], q: tuple[float, float]) -> bool:
-    return abs(p[0] - q[0]) <= _EAR_CLIP_EPS and abs(p[1] - q[1]) <= _EAR_CLIP_EPS
-
-
-def _is_valid_ear(
-    poly: list[int],
-    idx: int,
-    pts: list[tuple[float, float]],
-    orient: float,
-) -> bool:
-    n_rem = len(poly)
-    prev_i, curr_i, next_i = poly[(idx - 1) % n_rem], poly[idx], poly[(idx + 1) % n_rem]
-    a, b, c = pts[prev_i], pts[curr_i], pts[next_i]
-    if orient * _cross_2d(a, b, c) <= _EAR_CLIP_EPS:
-        return False
-    for other in poly:
-        if other in (prev_i, curr_i, next_i):
-            continue
-        p = pts[other]
-        if _points_coincident_2d(p, a) or _points_coincident_2d(p, b) or _points_coincident_2d(p, c):
-            continue
-        if _point_in_tri_2d(p, a, b, c, orient):
-            return False
-    return True
-
-
-def _ear_clip_polygon_uv(uvs: NDArray[np.float32], start: int, size: int) -> list[tuple[int, int, int]]:
-    pts = [(float(uvs[start + k, 0]), float(uvs[start + k, 1])) for k in range(size)]
-    area2 = sum(pts[k][0] * pts[(k + 1) % size][1] - pts[(k + 1) % size][0] * pts[k][1] for k in range(size))
-    orient = 1.0 if area2 >= 0.0 else -1.0
-    if all(orient * _cross_2d(pts[k], pts[(k + 1) % size], pts[(k + 2) % size]) >= -_EAR_CLIP_EPS for k in range(size)):
-        return [(start, start + k, start + k + 1) for k in range(1, size - 1)]
-
-    poly = list(range(size))
-    tris: list[tuple[int, int, int]] = []
-    while len(poly) > _TRIANGLE_SIZE:
-        n_rem = len(poly)
-        clip_idx = next((i for i in range(n_rem) if _is_valid_ear(poly, i, pts, orient)), None)
-        if clip_idx is None:
-            clip_idx = max(
-                range(n_rem),
-                key=lambda i: orient * _cross_2d(pts[poly[(i - 1) % n_rem]], pts[poly[i]], pts[poly[(i + 1) % n_rem]]),
-            )
-        tris.append(
-            (
-                start + poly[(clip_idx - 1) % n_rem],
-                start + poly[clip_idx],
-                start + poly[(clip_idx + 1) % n_rem],
-            )
-        )
-        poly.pop(clip_idx)
-    if len(poly) == _TRIANGLE_SIZE:
-        tris.append((start + poly[0], start + poly[1], start + poly[2]))
-    return tris
-
-
-def _quads_all_convex_uv(uvs: NDArray[np.float32], quad_starts: NDArray[np.int64]) -> bool:
-    q0 = uvs[quad_starts].astype(np.float64)
-    q1 = uvs[quad_starts + 1].astype(np.float64)
-    q2 = uvs[quad_starts + 2].astype(np.float64)
-    q3 = uvs[quad_starts + 3].astype(np.float64)
-    c0 = (q1[:, 0] - q0[:, 0]) * (q2[:, 1] - q0[:, 1]) - (q1[:, 1] - q0[:, 1]) * (q2[:, 0] - q0[:, 0])
-    c1 = (q2[:, 0] - q1[:, 0]) * (q3[:, 1] - q1[:, 1]) - (q2[:, 1] - q1[:, 1]) * (q3[:, 0] - q1[:, 0])
-    c2 = (q3[:, 0] - q2[:, 0]) * (q0[:, 1] - q2[:, 1]) - (q3[:, 1] - q2[:, 1]) * (q0[:, 0] - q2[:, 0])
-    c3 = (q0[:, 0] - q3[:, 0]) * (q1[:, 1] - q3[:, 1]) - (q0[:, 1] - q3[:, 1]) * (q1[:, 0] - q3[:, 0])
-    all_pos = (c0 >= -_EAR_CLIP_EPS) & (c1 >= -_EAR_CLIP_EPS) & (c2 >= -_EAR_CLIP_EPS) & (c3 >= -_EAR_CLIP_EPS)
-    all_neg = (c0 <= _EAR_CLIP_EPS) & (c1 <= _EAR_CLIP_EPS) & (c2 <= _EAR_CLIP_EPS) & (c3 <= _EAR_CLIP_EPS)
-    return bool(np.all(all_pos | all_neg))
-
-
-def _uv_corner_triangles(
-    uvs: NDArray[np.float32],
-    sizes: NDArray[Any],
-    face_mask: NDArray[np.bool_] | None,
-) -> NDArray[np.uint32]:
-    if len(sizes) == 0:
-        return np.empty((0, _TRIANGLE_SIZE), dtype=np.uint32)
-    sizes_i64 = sizes.astype(np.int64)
-    starts = np.cumsum(sizes_i64) - sizes_i64
-    face_indices = np.arange(len(sizes_i64)) if face_mask is None else np.flatnonzero(face_mask)
-    if len(face_indices) == 0:
-        return np.empty((0, _TRIANGLE_SIZE), dtype=np.uint32)
-    sel_sizes = sizes_i64[face_indices]
-    sel_starts = starts[face_indices]
-    if bool(np.all(sel_sizes == _TRIANGLE_SIZE)):
-        return np.stack([sel_starts, sel_starts + 1, sel_starts + 2], axis=1).astype(np.uint32)
-    if bool(np.all(sel_sizes == _QUAD_SIZE)) and _quads_all_convex_uv(uvs, sel_starts):
-        t0 = np.stack([sel_starts, sel_starts + 1, sel_starts + 2], axis=1)
-        t1 = np.stack([sel_starts, sel_starts + 2, sel_starts + 3], axis=1)
-        return np.stack([t0, t1], axis=1).reshape(-1, _TRIANGLE_SIZE).astype(np.uint32)
-
-    tris: list[tuple[int, int, int]] = []
-    for start_raw, size_raw in zip(sel_starts.tolist(), sel_sizes.tolist(), strict=True):
-        if size_raw == _TRIANGLE_SIZE:
-            tris.append((start_raw, start_raw + 1, start_raw + 2))
-        elif size_raw > _TRIANGLE_SIZE:
-            tris.extend(_ear_clip_polygon_uv(uvs, start_raw, size_raw))
-    if not tris:
-        return np.empty((0, _TRIANGLE_SIZE), dtype=np.uint32)
-    return np.asarray(tris, dtype=np.uint32)
 
 
 def _replace_uv(
@@ -735,8 +599,8 @@ class _Drawing:
                 native.uv_bake_attribute(uvs, values, tris, *size, bleed_radius=bleed, background=nothing)
             ).reshape(-1, values.shape[1])
 
-        every = _uv_corner_triangles(uvs, geometry.face["size"], None)
-        own = every if mask is None else _uv_corner_triangles(uvs, geometry.face["size"], mask)
+        every = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
+        own = every if mask is None else uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], mask)
         if len(own) == 0:
             message = "the region has no faces to paint"
             raise ValueError(message)
@@ -924,7 +788,7 @@ def uv_mask(
     _check_positive_size(width, height)
     uvs = _uv_array(geometry, uv)
     face_mask = _region_face_mask(geometry, region)
-    tris = _uv_corner_triangles(uvs, geometry.face["size"], face_mask)
+    tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], face_mask)
     mask = native.uv_mask(uvs, tris, width, height)
     return Image(mask, "linear")
 
@@ -957,7 +821,7 @@ def uv_bleed(
     ([255, 10, 20], 'uint8', True)
     """
     _check_colorspace(image.colorspace)
-    if isinstance(pixels, bool) or pixels < 0:
+    if not _is_strict_int(pixels) or pixels < 0:
         message = f"pixels must be a nonnegative integer, got {pixels!r}"
         raise ValueError(message)
     _check_uv_set_name(uv_set)
@@ -975,11 +839,10 @@ def uv_bleed(
     height, width = int(arr.shape[0]), int(arr.shape[1])
     _check_positive_size(width, height)
     uvs = _uv_array(geometry, uv_set)
-    tris = _uv_corner_triangles(uvs, geometry.face["size"], None)
-    mask = native.uv_mask(uvs, tris, width, height)
+    tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
     bled, report = uv_kernels.uv_bleed_seams(
         arr.astype(np.float32),
-        mask,
+        tris,
         geometry.face["size"],
         geometry.corner["point"],
         uvs,
@@ -1016,7 +879,7 @@ def uv_template(  # noqa: PLR0913
     uvs = _uv_array(geometry, uv)
     face_mask = _region_face_mask(geometry, region)
     sizes = geometry.face["size"]
-    tris = _uv_corner_triangles(uvs, sizes, face_mask)
+    tris = uv_kernels.uv_corner_triangles(uvs, sizes, face_mask)
     edges = _polygon_corner_edges(sizes, face_mask)
     line_u8 = _rgba_u8(line_color, "line_color")
     fill_u8 = _rgba_u8(fill_color, "fill_color")
@@ -1601,9 +1464,16 @@ def uv_pack_atlas(  # noqa: PLR0913
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Pack multiple parts or named face regions into a shared collision-free `[0, 1]^2` or UDIM atlas.
 
-    Supports explicit semantic `docks` (`[u0, v0, u1, v1]`), per-part or per-region texel-density `weights`,
-    `pinned` parts/regions kept untouched, mirror-symmetric layout across `u = 0.5` (`symmetric=True`), and
-    pure affine UDIM tile assignment (`udim={name: 1001..100N}`). Returns `(updated_parts, report)` with
+    Each tile uses a common texel-density scale multiplied by per-part or per-region `weights`.
+    Dock boxes `[u0, v0, u1, v1]` are tile-local. Split continuous UV islands before assigning them to
+    different docks. Pinned islands keep their coordinates unless `udim` assigns a different tile, in
+    which case only the integer offset changes. Overlaps, insufficient clearance and zero-area UV
+    islands raise `ValueError`.
+
+    With `symmetric=True`, movable `.L`/`.R` or `_L`/`_R` pairs share a vertical origin and mirrored inner
+    edges across tile-local U = 0.5, even when their dimensions differ. Both must be in the same tile.
+    Unpaired parts without side suffixes are centered unless pinned or docked.
+    Returns `(updated_parts, report)` with
     `utilization`, `min_gap`, `texel_density_by_part`, `overlaps`, `udim_tiles`, `islands`, and
     `flipped_triangles`.
 
@@ -1619,24 +1489,14 @@ def uv_pack_atlas(  # noqa: PLR0913
     margin_f = _check_margin(margin)
     grid_i = _check_grid_size(grid_size)
 
-    combined: dict[str, Geometry] = {}
-    if parts is not None:
-        if not isinstance(parts, Mapping):
-            message = f"parts must be a mapping of name to Geometry, got {type(parts).__name__}"
-            raise TypeError(message)
-        for name, geom in parts.items():
-            if not isinstance(geom, Geometry):
-                message = f"parts[{name!r}] must be a Geometry, got {type(geom).__name__}"
-                raise TypeError(message)
-            combined[str(name)] = geom
-    for name, geom in more_parts.items():
-        if not isinstance(geom, Geometry):
-            message = f"part {name!r} must be a Geometry, got {type(geom).__name__}"
-            raise TypeError(message)
-        if name in combined:
-            message = f"duplicate part name {name!r} in parts and keyword arguments"
-            raise ValueError(message)
-        combined[name] = geom
+    if parts is not None and not isinstance(parts, Mapping):
+        message = f"parts must be a mapping of name to Geometry, got {type(parts).__name__}"
+        raise TypeError(message)
+    combined = {str(name): geom for name, geom in (parts or {}).items()}
+    if duplicate := combined.keys() & more_parts.keys():
+        message = f"duplicate part name {min(duplicate)!r} in parts and keyword arguments"
+        raise ValueError(message)
+    combined.update(more_parts)
     if not combined:
         message = "uv_pack_atlas requires at least one part"
         raise ValueError(message)
@@ -1652,6 +1512,9 @@ def uv_pack_atlas(  # noqa: PLR0913
         ],
     ] = {}
     for name, geom in combined.items():
+        if not isinstance(geom, Geometry):
+            message = f"parts[{name!r}] must be a Geometry, got {type(geom).__name__}"
+            raise TypeError(message)
         uvs = _uv_array(geom, uv_set)
         part_meshes[name] = (
             np.asarray(geom.point["position"], dtype=np.float64),
@@ -1909,7 +1772,7 @@ def _project_surface_root(geometry: Geometry, source_surface: Geometry | None) -
             "mean_root_distance_m": 0.0,
         }
 
-    tri_corners = _corner_triangles(source_surface.face["size"])
+    tri_corners = uv_kernels.fan_triangles(source_surface.face["size"])
     root_pos = positions[np.asarray(roots, dtype=np.intp)]
     hits = native.closest_points(
         packing.from_geometry(source_surface),
@@ -2049,12 +1912,12 @@ def uv_inspect(
     face_mask = _region_face_mask(geometry, region)
     regions = _geometry_regions(geometry)
     res_i = int(resolution)
-    report = native.uv_inspect(
+    report = uv_kernels.inspect_polygons(
         geometry.point["position"],
         geometry.face["size"],
         geometry.corner["point"],
         uvs,
-        regions=regions or None,
+        regions=regions,
         face_mask=face_mask,
         resolution=res_i,
     )
@@ -2222,7 +2085,7 @@ def bake_attribute(  # noqa: PLR0913
         values = ((values.astype(np.float64) - lo) / (hi - lo)).astype(np.float32)
 
     face_mask = _region_face_mask(geometry, region)
-    tris = _uv_corner_triangles(uvs, geometry.face["size"], face_mask)
+    tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], face_mask)
 
     baked = native.uv_bake_attribute(
         uvs,
