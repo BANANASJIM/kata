@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from kata.core.packing.expression import expression_poses, morph_bindings
 from kata.core.packing.ids import EDGE_PAIR, id_rows, parse_uint64_ids, rows_by_id, split_uint64_ids
+from kata.core.packing.material import image_bindings
 from kata.core.packing.mesh import (
     FIELDS,
     HINGE,
@@ -66,6 +67,7 @@ __all__ = [
     "from_skeleton",
     "from_volume",
     "id_rows",
+    "image_bindings",
     "in_state",
     "is_step",
     "local_rigid_trs",

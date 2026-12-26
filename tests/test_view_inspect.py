@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -10,6 +11,7 @@ import pytest
 
 import kata
 from kata.algorithms import source
+from kata.kernels.camera import CameraPlane
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -196,9 +198,135 @@ def test_compare_images_layouts_dtypes_and_validation() -> None:
         kata.compare_images(img_a, img_b, overlay="invalid")  # type: ignore[arg-type]
 
 
+def test_compare_images_blend_and_contour_validation() -> None:
+    a_arr = np.full((16, 20, 3), [200, 100, 50], dtype=np.uint8)
+    b_arr = np.full((16, 20, 3), [50, 150, 220], dtype=np.uint8)
+    img_a = kata.Image(a_arr, "srgb")
+    img_b = kata.Image(b_arr, "srgb")
+    with pytest.raises(ValueError, match="requires at least one Picture"):
+        kata.compare_images(img_a, img_b, overlay="contour")
+    with pytest.raises(ValueError, match="requires at least one Picture"):
+        kata.compare_images(img_a, img_b, mode="contour")
+    with pytest.raises(ValueError, match=r"alpha must be in \[0, 1\]"):
+        kata.compare_images(img_a, img_b, overlay="blend", alpha=1.2)
+    with pytest.raises(TypeError, match="finite number"):
+        kata.compare_images(img_a, img_b, overlay="blend", alpha=True)
+
+    blended = kata.compare_images(img_a, img_b, mode="blend", alpha=0.25)
+    expected = np.rint(a_arr.astype(np.float32) * 0.75 + b_arr.astype(np.float32) * 0.25).astype(np.uint8)
+    np.testing.assert_array_equal(blended.pixels, expected)
+    trip_blend = kata.compare_images(img_a, img_b, mode="triptych", overlay="blend", alpha=0.25)
+    assert trip_blend.pixels.shape == (16, 60, 3)
+    np.testing.assert_array_equal(trip_blend.pixels[:, 40:], expected)
+
+
+def test_image_camera_isotropic_fit_and_validation() -> None:
+    size = (320, 240)
+    img = kata.Image(np.zeros((240, 320, 3), dtype=np.uint8), "srgb")
+    rng = np.random.default_rng(11)
+    test_pts = rng.uniform([-0.2, 0.4, -0.2], [0.2, 1.5, 0.2], size=(8, 3))
+
+    for az, el, roll, height_m in [
+        (0.0, 0.0, 0.0, 1.6),
+        (90.0, 0.0, 0.0, 1.2),
+        (270.0, 0.0, 0.0, 0.9),
+        (-35.0, 20.0, 15.0, 1.1),
+        (45.0, 90.0, 0.0, 0.7),
+    ]:
+        gt = kata.orbit_camera([0.05, 0.95, -0.04], azimuth_deg=az, elevation_deg=el, roll_deg=roll, height_m=height_m)
+        gt_plane = CameraPlane(gt, size)
+        px = gt_plane.pixels(test_pts)[0]
+        anchors = list(zip(px[:3].tolist(), test_pts[:3].tolist(), strict=True))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            fitted = kata.image_camera(
+                img if az == 0.0 else size,
+                azimuth_deg=az,
+                elevation_deg=el,
+                roll_deg=roll,
+                anchors=anchors,
+            )
+        assert math.isclose(fitted["height"], height_m, rel_tol=1e-11)
+        fitted_plane = CameraPlane(fitted, size)
+        np.testing.assert_allclose(fitted_plane.pixels(test_pts)[0], px, atol=1e-9)
+
+    # Flip refusal: right-facing profile (+Z toward +x) passed with azimuth_deg=90 suggests 270.
+    with pytest.raises(ValueError, match="azimuth_deg=270"):
+        kata.image_camera(
+            size,
+            azimuth_deg=90.0,
+            anchors=[([220.0, 120.0], [0.0, 1.0, 0.1]), ([100.0, 120.0], [0.0, 1.0, -0.1])],
+        )
+    with pytest.raises(ValueError, match="azimuth_deg=180"):
+        kata.image_camera(
+            size,
+            azimuth_deg=0.0,
+            anchors=[([220.0, 120.0], [-0.1, 1.0, 0.0]), ([100.0, 120.0], [0.1, 1.0, 0.0])],
+        )
+    # Degenerate anchors (fewer than 2, depth-only separation, identical pixels).
+    with pytest.raises(ValueError, match="at least 2"):
+        kata.image_camera(size, anchors=[([100.0, 100.0], [0.0, 0.0, 0.0])])
+    with pytest.raises(ValueError, match="project to the same point"):
+        kata.image_camera(size, anchors=[([100.0, 100.0], [0.0, 0.0, 0.0]), ([200.0, 100.0], [0.0, 0.0, 0.5])])
+    with pytest.raises(ValueError, match="identical pixel coordinates"):
+        kata.image_camera(size, anchors=[([100.0, 100.0], [0.0, 0.0, 0.0]), ([100.0, 100.0], [0.1, 0.0, 0.0])])
+
+    # 3+ anchors with > 2 px isotropic residual emit a warning; <= 2 px does not.
+    base_cam = kata.orbit_camera([0.0, 0.5, 0.0], azimuth_deg=0.0, height_m=1.0)
+    base_plane = CameraPlane(base_cam, (200, 200))
+    pts3 = np.array([[-0.2, 0.2, 0.0], [0.2, 0.2, 0.0], [0.0, 0.8, 0.0]])
+    px3 = base_plane.pixels(pts3)[0]
+    px3_small = px3.copy()
+    px3_small[2, 0] += 1.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        kata.image_camera((200, 200), anchors=list(zip(px3_small.tolist(), pts3.tolist(), strict=True)))
+    px3_drift = px3.copy()
+    px3_drift[2, 0] += 8.0
+    with pytest.warns(UserWarning, match="max residual"):
+        kata.image_camera((200, 200), anchors=list(zip(px3_drift.tolist(), pts3.tolist(), strict=True)))
+
+
+def test_image_camera_catches_vertical_dominant_flips_orthogonal_and_2anchor_drift() -> None:
+    size = (600, 800)
+    # Right-facing profile (+Z toward +x) with huge vertical span: wrong azimuth_deg=90 must be refused (suggest 270).
+    anchors_2_wrong = [([280.0, 750.0], [0.0, 0.0, -0.05]), ([355.0, 100.0], [0.0, 1.45, 0.10])]
+    with pytest.raises(ValueError, match="azimuth_deg=270"):
+        kata.image_camera(size, azimuth_deg=90.0, anchors=anchors_2_wrong)
+
+    anchors_3_wrong = [*anchors_2_wrong, ([305.0, 30.0], [0.0, 1.60, 0.0])]
+    with pytest.raises(ValueError, match="azimuth_deg=270"):
+        kata.image_camera(size, azimuth_deg=90.0, anchors=anchors_3_wrong)
+
+    # Upside-down horizontal-dominant pair must be refused (suggest roll_deg=180).
+    with pytest.raises(ValueError, match="roll_deg=180"):
+        kata.image_camera(
+            (400, 400),
+            azimuth_deg=0.0,
+            anchors=[([100.0, 150.0], [-0.5, 0.0, 0.0]), ([300.0, 190.0], [0.5, 0.2, 0.0])],
+        )
+
+    # Nearly-orthogonal correspondence (cos < 0.5) must be refused cleanly.
+    with pytest.raises(ValueError, match="poor view alignment"):
+        kata.image_camera(
+            (400, 400),
+            azimuth_deg=0.0,
+            anchors=[([200.0, 200.0], [0.0, 0.0, 0.0]), ([215.0, 100.0], [0.5, 0.0, 0.0])],
+        )
+
+    # Inconsistent 2-anchor fit (same-sign axes, cos >= 0.5, but tilted residual > 2 px) emits a drift warning.
+    with pytest.warns(UserWarning, match="max residual"):
+        kata.image_camera(
+            (400, 400),
+            azimuth_deg=0.0,
+            anchors=[([100.0, 200.0], [-0.2, 0.0, 0.0]), ([300.0, 160.0], [0.2, 0.0, 0.0])],
+        )
+
+
 def test_top_level_exports_and_spec_api() -> None:
     expected = {
         "kata.orbit_camera",
+        "kata.image_camera",
         "kata.compare_images",
         "kata.render_orbit",
     }
@@ -211,6 +339,9 @@ def test_top_level_exports_and_spec_api() -> None:
     found = kata.spec("orbit_camera")
     assert found["name"] == "kata.orbit_camera"
     assert "azimuth_deg" in found["signature"]
+    found_img = kata.spec("image_camera")
+    assert found_img["name"] == "kata.image_camera"
+    assert "anchors" in found_img["signature"]
     search_hits = {entry["name"] for entry in kata.spec(search="orbit")["api"]}
     assert {"kata.orbit_camera", "kata.render_orbit"} <= search_hits
 
@@ -277,3 +408,43 @@ def test_render_orbit_poles_compare_and_curve_framing(tmp_path: Path) -> None:
         kata.render_orbit(character, azimuths=(), looks=(None,), size=(32, 32))
     with pytest.raises(ValueError, match="at least one look"):
         kata.render_orbit(character, azimuths=(0,), looks=(), size=(32, 32))
+
+
+@pytest.mark.gpu
+def test_compare_images_picture_contour_and_blend() -> None:
+    left = kata.Geometry.polygons(
+        [[-0.04, -0.03, 0.0], [0.0, -0.03, 0.0], [0.0, 0.03, 0.0], [-0.04, 0.03, 0.0]], [0, 1, 2, 3], 4
+    )
+    right = kata.Geometry.polygons(
+        [[0.0, -0.03, 0.0], [0.04, -0.03, 0.0], [0.04, 0.03, 0.0], [0.0, 0.03, 0.0]], [0, 1, 2, 3], 4
+    )
+    cam = kata.orbit_camera([0.0, 0.0, 0.0], height_m=0.16)
+    pic = kata.render({"left": left, "right": right}, cam, look={"shader": "clay"}, size=(120, 120))
+    ref = kata.Image(np.full((120, 120, 3), [30, 80, 140], dtype=np.uint8), "srgb")
+
+    # Both (Picture, Image) and (Image, Picture) draw silhouettes onto the Image.
+    contour_a = kata.compare_images(pic, ref, overlay="contour")
+    contour_b = kata.compare_images(ref, pic, overlay="contour")
+    assert contour_a.pixels.shape == (120, 360, 3)
+    np.testing.assert_array_equal(contour_a.pixels[:, 240:], contour_b.pixels[:, 240:])
+    panel = contour_a.pixels[:, 240:]
+    assert np.any(np.all(panel == np.array([230, 40, 40], dtype=np.uint8), axis=-1))
+    assert np.any(np.all(panel == np.array([255, 140, 0], dtype=np.uint8), axis=-1))
+    # Interior of the surface keeps the untouched reference color.
+    np.testing.assert_array_equal(panel[60, 45], [30, 80, 140])
+
+    # Foreground blend blends only on Picture foreground and leaves background untouched.
+    fg = pic.images["id"].pixels[..., 0] >= 0
+    blended_a = kata.compare_images(pic, ref, mode="blend", alpha=0.4)
+    blended_b = kata.compare_images(ref, pic, mode="blend", alpha=0.4)
+    np.testing.assert_array_equal(blended_a.pixels, blended_b.pixels)
+    np.testing.assert_array_equal(blended_a.pixels[~fg], ref.pixels[~fg])
+    expected_fg = np.rint(
+        pic.images["color"].pixels[fg, :3].astype(np.float32) * 0.4 + ref.pixels[fg].astype(np.float32) * 0.6
+    ).astype(np.uint8)
+    np.testing.assert_array_equal(blended_a.pixels[fg], expected_fg)
+
+    # (Picture, Picture) overlays candidate (b) onto reference (a).
+    shifted = kata.render({"right": right}, cam, look={"shader": "clay"}, size=(120, 120))
+    pp_contour = kata.compare_images(pic, shifted, mode="contour")
+    assert np.any(np.all(pp_contour.pixels == np.array([230, 40, 40], dtype=np.uint8), axis=-1))

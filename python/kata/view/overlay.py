@@ -11,6 +11,7 @@ import numpy as np
 
 from kata.core import packing
 from kata.kernels import native
+from kata.kernels.camera import CameraPlane, resize_image, same_bundle_homography, warp_image
 from kata.view.colorize import is_faceless_curves
 from kata.view.named import names_at
 from kata.view.plane import PicturePlane, first_hits
@@ -55,6 +56,24 @@ _STYLE += "".join(
 )
 _BAR_STEPS = 48
 _BAR_STEP_PX = 3
+_MAX_U8 = 255
+_MAX_U8_F = 255.0
+_MAX_U16_F = 65535.0
+_SRGB_THRESHOLD = 0.003_130_8
+_SRGB_LOW_SCALE = 12.92
+_SRGB_HIGH_SCALE = 1.055
+_SRGB_OFFSET = 0.055
+_SRGB_INV_GAMMA = 1.0 / 2.4
+_NDIM_2D = 2
+_NDIM_3D = 3
+_LA_CHANNELS = 2
+_RGB_CHANNELS = 3
+_RGBA_CHANNELS = 4
+_VALID_IMAGE_CHANNELS = frozenset({1, 2, 3, 4})
+_VALID_COLORSPACES = frozenset({"srgb", "linear"})
+BACKDROP_MODES = frozenset({"behind", "blend", "contour"})
+_CONTOUR_OUTER_RGB = np.array([230, 40, 40], dtype=np.uint8)
+_CONTOUR_INTER_RGB = np.array([255, 140, 0], dtype=np.uint8)
 
 
 def smooth_cage(slot: str, cage: Geometry) -> Geometry:
@@ -144,6 +163,16 @@ def _seen(
 
 
 @dataclass(frozen=True)
+class Backdrop:
+    """Display-only backdrop image and compositing parameters."""
+
+    pixels: NDArray[np.uint8]
+    camera: Mapping[str, Any] | None = None
+    mode: Literal["behind", "blend", "contour"] = "behind"
+    opacity: float = 0.5
+
+
+@dataclass(frozen=True)
 class Marks:
     """What to mark: cages with their smooth surfaces, a grid, a scale; and which sides of faces the picture has."""
 
@@ -153,6 +182,175 @@ class Marks:
     drawn: Literal["front", "back"] | None
     names: Mapping[str, Geometry] = field(default_factory=dict)
     """Parts whose named pieces are told, as they were before some of these were left out."""
+    backdrop: Backdrop | None = None
+
+
+def blend_overlay(
+    backdrop_rgb: NDArray[np.uint8],
+    model_rgb: NDArray[np.uint8],
+    foreground: NDArray[np.bool_],
+    opacity: float,
+) -> NDArray[np.uint8]:
+    """Blend `model_rgb` over `backdrop_rgb` on `foreground` pixels; leave outside pixels untouched."""
+    alpha = np.float32(opacity)
+    mixed = np.rint(model_rgb.astype(np.float32) * alpha + backdrop_rgb.astype(np.float32) * (np.float32(1.0) - alpha))
+    return np.ascontiguousarray(np.where(foreground[..., None], mixed.astype(np.uint8), backdrop_rgb))
+
+
+def contour_overlay(
+    backdrop_rgb: NDArray[np.uint8],
+    model_rgb: NDArray[np.uint8],
+    part_id: NDArray[np.int32],
+    curve_parts: Sequence[bool],
+) -> NDArray[np.uint8]:
+    """Draw 2 px outer silhouettes (`#e62828`) and 1 px inter-part lines (`#ff8c00`), plus curve ribbons directly."""
+    bg = part_id < 0
+    if curve_parts:
+        curve_lut = np.asarray(curve_parts, dtype=bool)
+        curve_mask = (~bg) & curve_lut[np.maximum(part_id, 0)]
+    else:
+        curve_mask = np.zeros(part_id.shape, dtype=bool)
+    surface = (~bg) & (~curve_mask)
+    out = backdrop_rgb.copy()
+    if surface.any():
+        outer = np.zeros(part_id.shape, dtype=bool)
+        h_outer = (surface[:, :-1] & bg[:, 1:]) | (bg[:, :-1] & surface[:, 1:])
+        v_outer = (surface[:-1, :] & bg[1:, :]) | (bg[:-1, :] & surface[1:, :])
+        outer[:, :-1] |= h_outer
+        outer[:, 1:] |= h_outer
+        outer[:-1, :] |= v_outer
+        outer[1:, :] |= v_outer
+
+        inter = np.zeros(part_id.shape, dtype=bool)
+        inter[:, :-1] |= surface[:, :-1] & surface[:, 1:] & (part_id[:, :-1] != part_id[:, 1:])
+        inter[:-1, :] |= surface[:-1, :] & surface[1:, :] & (part_id[:-1, :] != part_id[1:, :])
+
+        if inter.any():
+            out[inter] = _CONTOUR_INTER_RGB
+        if outer.any():
+            out[outer] = _CONTOUR_OUTER_RGB
+    if curve_mask.any():
+        out[curve_mask] = model_rgb[curve_mask]
+    return np.ascontiguousarray(out)
+
+
+def _encode_srgb_unit(linear: NDArray[np.float64]) -> NDArray[np.float64]:
+    clipped = np.clip(linear, 0.0, 1.0)
+    high = _SRGB_HIGH_SCALE * np.power(np.maximum(clipped, _SRGB_THRESHOLD), _SRGB_INV_GAMMA) - _SRGB_OFFSET
+    return np.where(clipped <= _SRGB_THRESHOLD, _SRGB_LOW_SCALE * clipped, high)
+
+
+def _channel_to_u8(arr: NDArray[Any], *, to_srgb: bool, name: str) -> NDArray[np.uint8]:
+    if arr.dtype == np.uint8:
+        if not to_srgb:
+            return arr
+        return np.rint(_encode_srgb_unit(arr.astype(np.float64) / _MAX_U8_F) * _MAX_U8_F).astype(np.uint8)
+    if arr.dtype == np.uint16:
+        unit = arr.astype(np.float64) / _MAX_U16_F
+        encoded = _encode_srgb_unit(unit) if to_srgb else unit
+        return np.rint(encoded * _MAX_U8_F).astype(np.uint8)
+    if np.issubdtype(arr.dtype, np.floating):
+        if not bool(np.isfinite(arr).all()):
+            message = f"{name} contains non-finite pixel values"
+            raise ValueError(message)
+        unit = np.clip(arr.astype(np.float64), 0.0, 1.0)
+        encoded = _encode_srgb_unit(unit) if to_srgb else unit
+        return np.rint(encoded * _MAX_U8_F).astype(np.uint8)
+    message = f"{name} has unsupported pixel dtype {arr.dtype}; expected uint8, uint16, or float"
+    raise ValueError(message)
+
+
+def _split_channels(arr: NDArray[Any], name: str) -> tuple[NDArray[Any], NDArray[Any] | None]:
+    if arr.ndim == _NDIM_2D:
+        if arr.shape[0] == 0 or arr.shape[1] == 0:
+            message = f"{name} dimensions must be positive, got {arr.shape}"
+            raise ValueError(message)
+        return np.repeat(arr[:, :, None], _RGB_CHANNELS, axis=2), None
+    if arr.ndim == _NDIM_3D and arr.shape[2] in _VALID_IMAGE_CHANNELS:
+        if arr.shape[0] == 0 or arr.shape[1] == 0:
+            message = f"{name} dimensions must be positive, got {arr.shape}"
+            raise ValueError(message)
+        channels = arr.shape[2]
+        if channels == 1:
+            return np.repeat(arr, _RGB_CHANNELS, axis=2), None
+        if channels == _LA_CHANNELS:
+            return np.repeat(arr[:, :, :1], _RGB_CHANNELS, axis=2), arr[:, :, 1]
+        if channels == _RGB_CHANNELS:
+            return arr, None
+        return arr[:, :, :_RGB_CHANNELS], arr[:, :, _RGB_CHANNELS]
+    message = f"{name} pixels must have shape (H, W) or (H, W, 1|2|3|4), got {arr.shape}"
+    raise ValueError(message)
+
+
+def pixels_to_rgba_u8(
+    pixels: Any,
+    colorspace: str = "srgb",
+    *,
+    encode_linear: bool = True,
+    name: str = "image",
+) -> NDArray[np.uint8]:
+    """Normalize 1/2/3/4-channel `uint8`/`uint16`/float pixels into contiguous sRGB `uint8` RGBA.
+
+    When `encode_linear` is True and `colorspace == "linear"`, applies IEC 61966-2-1 sRGB encoding to RGB channels
+    while preserving straight alpha linearly.
+    """
+    if encode_linear and colorspace not in _VALID_COLORSPACES:
+        message = f"{name} has unknown colorspace {colorspace!r}; expected 'srgb' or 'linear'"
+        raise ValueError(message)
+    arr = np.asarray(pixels)
+    rgb_in, alpha_in = _split_channels(arr, name)
+    to_srgb = encode_linear and colorspace == "linear"
+    out = np.empty((*arr.shape[:2], _RGBA_CHANNELS), dtype=np.uint8)
+    out[..., :_RGB_CHANNELS] = _channel_to_u8(rgb_in, to_srgb=to_srgb, name=name)
+    out[..., _RGB_CHANNELS] = _MAX_U8 if alpha_in is None else _channel_to_u8(alpha_in, to_srgb=False, name=name)
+    return out
+
+
+def _flatten_alpha_over(pixels_rgba: NDArray[np.uint8], fill_rgb: NDArray[np.uint8]) -> NDArray[np.uint8]:
+    alpha_u8 = pixels_rgba[..., _RGB_CHANNELS]
+    if bool((alpha_u8 == _MAX_U8).all()):
+        return np.ascontiguousarray(pixels_rgba[..., :_RGB_CHANNELS])
+    alpha = alpha_u8.astype(np.float32)[..., None] / np.float32(_MAX_U8_F)
+    rgb = pixels_rgba[..., :_RGB_CHANNELS].astype(np.float32)
+    bg = fill_rgb.astype(np.float32).reshape(1, 1, _RGB_CHANNELS)
+    return np.ascontiguousarray(np.rint(rgb * alpha + bg * (np.float32(1.0) - alpha)).astype(np.uint8))
+
+
+def _backdrop_for_frame(drawn: Mapping[str, Any], backdrop: Backdrop, size: tuple[int, int]) -> NDArray[np.uint8]:
+    fill_rgb = np.rint(np.clip(drawn["look"]["background"], 0.0, 1.0) * _MAX_U8).astype(np.uint8)
+    src_rgb = (
+        _flatten_alpha_over(backdrop.pixels, fill_rgb)
+        if backdrop.pixels.shape[2] == _RGBA_CHANNELS
+        else backdrop.pixels
+    )
+    if backdrop.camera is None:
+        return resize_image(src_rgb, size)
+    ref_h, ref_w = src_rgb.shape[:2]
+    ref_plane = CameraPlane(backdrop.camera, (ref_w, ref_h))
+    dst_plane = CameraPlane(drawn["camera"], size)
+    homography = same_bundle_homography(ref_plane, dst_plane)
+    return warp_image(src_rgb, homography, size, fill=fill_rgb)
+
+
+def _composite_backdrop(
+    drawn: dict[str, Any], shown: Mapping[str, Geometry], backdrop: Backdrop, size: tuple[int, int]
+) -> None:
+    bg_rgb = _backdrop_for_frame(drawn, backdrop, size)
+    part_id = drawn["id"][..., 0]
+    fg = part_id >= 0
+    curve_parts = [is_faceless_curves(shown[slot]) for slot in drawn["parts"]]
+    for name in {"color", "present"} & drawn.keys():
+        model_rgb = drawn[name][..., :3]
+        if backdrop.mode == "behind":
+            rgb = np.where(fg[..., None], model_rgb, bg_rgb)
+        elif backdrop.mode == "blend":
+            rgb = blend_overlay(bg_rgb, model_rgb, fg, backdrop.opacity)
+        else:
+            rgb = contour_overlay(bg_rgb, model_rgb, part_id, curve_parts)
+        out = np.empty_like(drawn[name])
+        out[..., :3] = rgb
+        out[..., 3] = _MAX_U8
+        drawn[name] = out
 
 
 class _Layer:
@@ -288,9 +486,29 @@ def _draw_scale(marks: _Layer, y: float, scale: Scale) -> str:
     return f"{left} to {right}"
 
 
+def _encode_png(
+    drawn: dict[str, Any], captions: Sequence[tuple[str, str]], scale: Scale | None, width: int
+) -> list[str]:
+    lines = len(captions) + (scale is not None)
+    image = drawn.get("present", drawn["color"])
+    if lines == 0:
+        drawn["png"] = native.encode_image(image, "png")
+        return []
+    strip = _Layer(width, round(lines * _LINE_PX) + 2 * _MARGIN_PX)
+    feet = [_MARGIN_PX + _TEXT_PX - 2 + line * _LINE_PX for line in range(lines)]
+    words = [_draw_scale(strip, feet.pop(0), scale)] if scale else []
+    for y, (style, caption) in zip(feet, captions, strict=True):
+        strip.text(style, _MARGIN_PX, y, caption)
+    paper = np.full((strip.height, width, 4), 255, dtype=np.uint8)
+    drawn["png"] = native.encode_image(np.concatenate([image, _over(paper, strip.raster())]), "png")
+    return words + [caption for _, caption in captions]
+
+
 def mark(drawn: dict[str, Any], shown: Mapping[str, Geometry], marks: Marks) -> list[str]:
     """Mark the display channels of a render, and caption its PNG in a strip below. Returns the captions."""
     height, width = drawn["depth"].shape
+    if marks.backdrop is not None:
+        _composite_backdrop(drawn, shown, marks.backdrop, (width, height))
     plane = PicturePlane(drawn["camera"], (width, height))
     scene = drawn | {"shown": [shown[slot] for slot in drawn["parts"]], "sides": marks.drawn}
     picture = _Layer(width, height)
@@ -311,14 +529,4 @@ def mark(drawn: dict[str, Any], shown: Mapping[str, Geometry], marks: Marks) -> 
         over = picture.raster()
         for name in {"color", "present"} & drawn.keys():
             drawn[name] = _over(drawn[name], over)
-
-    lines = len(captions) + (marks.scale is not None)
-    strip = _Layer(width, round(lines * _LINE_PX) + 2 * _MARGIN_PX)
-    feet = [_MARGIN_PX + _TEXT_PX - 2 + line * _LINE_PX for line in range(lines)]
-    words = [_draw_scale(strip, feet.pop(0), marks.scale)] if marks.scale else []
-    for y, (style, caption) in zip(feet, captions, strict=True):
-        strip.text(style, _MARGIN_PX, y, caption)
-    paper = np.full((strip.height, width, 4), 255, dtype=np.uint8)
-    image = drawn.get("present", drawn["color"])
-    drawn["png"] = native.encode_image(np.concatenate([image, _over(paper, strip.raster())]), "png")
-    return words + [caption for _, caption in captions]
+    return _encode_png(drawn, captions, marks.scale, width)

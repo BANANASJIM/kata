@@ -208,6 +208,9 @@ impl Camera {
             };
             (low, high) = (low.min(depth), high.max(depth));
         }
+        if !low.is_finite() || !high.is_finite() {
+            return matrix.as_mat4();
+        }
         let pad = (high - low).mul_add(1e-3, CLOSEST);
         low -= pad;
         if self.is_perspective() {
@@ -278,5 +281,18 @@ impl Camera {
         };
         let [yaw, pitch] = self.values().derived.direction;
         format!("model lies {place}. Pass [{yaw:.1}, {pitch:.1}] to frame the whole model from this side")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawing_empty_scene_produces_finite_matrix() {
+        let ortho = Camera::looking(DVec3::Z * 2., DVec3::ZERO, DVec3::Y, Lens::Height(1.0), 1.0).expect("ortho");
+        let persp = Camera::looking(DVec3::Z * 2., DVec3::ZERO, DVec3::Y, Lens::Fov(35.0), 1.0).expect("persp");
+        assert!(ortho.drawing(std::iter::empty()).is_finite());
+        assert!(persp.drawing(std::iter::empty()).is_finite());
     }
 }
