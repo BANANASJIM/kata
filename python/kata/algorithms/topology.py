@@ -12,6 +12,8 @@ from kata.core import packing, selection, transfer
 from kata.core.algorithm import query, register
 from kata.core.value import Geometry
 from kata.kernels import native
+from kata.kernels.mesh import patch_stitch as mesh_patch_stitch
+from kata.kernels.mesh.topology import MeshTables
 
 type Edge = tuple[int, int]
 # Stable IDs, or a name: a line of `edge["region/*"]`, a `face["region/*"]`, or a landmark for one point.
@@ -36,6 +38,12 @@ _BESIDE = 0.48
 # Cosine of two directions without a smallest rotation between them.
 _OPPOSITE = -0.9999
 _SUBDIVIDE_MODES = frozenset({"3x", "2x"})
+_PATCH_MODES = frozenset({"auto", "stitch", "bridge"})
+_PATCH_UV_MODES = frozenset({"auto", "fit", "patch"})
+
+
+def _mesh_tables(geometry: Geometry) -> MeshTables:
+    return MeshTables(geometry.point, geometry.corner, geometry.face, geometry.edge, geometry.whole)
 
 
 def _arrays(cage: Geometry) -> dict[str, Any]:
@@ -517,33 +525,199 @@ def roll_in(  # noqa: PLR0913
     return result, report
 
 
-@register(id="patch_replace")
-def patch_replace(
-    cage: Geometry, *, faces: Faces, patch: Geometry, all_quad: bool = True
-) -> tuple[Geometry, dict[str, Any]]:
-    """Replace a patch of faces with other geometry, such as a prepared piece of edge flow, and bridge around it.
+def _parse_raw_boundary_pairs(
+    boundary: Mapping[Point, Point] | Sequence[Sequence[Point]],
+) -> list[tuple[Point, Point]]:
+    if isinstance(boundary, Mapping):
+        raw_pairs: list[tuple[Point, Point]] = list(boundary.items())
+    elif isinstance(boundary, str | bytes | bytearray) or not isinstance(boundary, Sequence):
+        message = "boundary must be a mapping {cage_point: patch_point} or sequence of (cage_point, patch_point) pairs"
+        raise TypeError(message)
+    else:
+        raw_pairs = []
+        for idx, item in enumerate(boundary):
+            if isinstance(item, str | bytes | bytearray | Mapping) or not isinstance(item, Sequence):
+                message = f"boundary[{idx}] must be a (cage_point, patch_point) pair"
+                raise TypeError(message)
+            if len(item) != _EDGE_ARITY:
+                message = f"boundary[{idx}] must have length {_EDGE_ARITY}, got {len(item)}"
+                raise ValueError(message)
+            raw_pairs.append((item[0], item[1]))
+    if not raw_pairs:
+        message = "boundary pairing must not be empty; omit boundary to match automatically"
+        raise ValueError(message)
+    return raw_pairs
 
-    With `all_quad=True` (default), even-parity unequal boundary counts bridge with pure-quad
-    `3:1` step-down transitions and odd-parity mismatches raise `ValueError`. Pass
-    `all_quad=False` to allow triangle transitions in the bridge.
+
+def _check_swapped_pair(
+    c_pt: Point,
+    p_pt: Point,
+    cage_id_set: set[int],
+    patch_id_set: set[int],
+) -> None:
+    is_c_int = isinstance(c_pt, int | np.integer) and not isinstance(c_pt, bool | np.bool_)
+    is_p_int = isinstance(p_pt, int | np.integer) and not isinstance(p_pt, bool | np.bool_)
+    if (
+        is_c_int
+        and is_p_int
+        and int(c_pt) not in cage_id_set
+        and int(c_pt) in patch_id_set
+        and int(p_pt) in cage_id_set
+    ):
+        message = (
+            f"boundary expects (cage_point, patch_point) pairs: {int(c_pt)} is not on cage "
+            f"(it is on patch, while {int(p_pt)} is on cage — swap cage and patch)"
+        )
+        raise ValueError(message)
+
+
+def _validate_boundary_endpoint(point: Any, side: str) -> None:
+    if isinstance(point, str):
+        return
+    if isinstance(point, bool | np.bool_) or not isinstance(point, int | np.integer):
+        message = f"boundary {side} endpoint must be an integer point ID or landmark name, got {point!r}"
+        raise TypeError(message)
+
+
+def _resolve_boundary_pairs(
+    cage: Geometry,
+    patch: Geometry,
+    boundary: Mapping[Point, Point] | Sequence[Sequence[Point]],
+) -> tuple[tuple[int, int], ...]:
+    raw_pairs = _parse_raw_boundary_pairs(boundary)
+    cage_id_set = set(cage.point["id"].tolist())
+    patch_id_set = set(patch.point["id"].tolist())
+    resolved: list[tuple[int, int]] = []
+    for c_pt, p_pt in raw_pairs:
+        _validate_boundary_endpoint(c_pt, "cage")
+        _validate_boundary_endpoint(p_pt, "patch")
+        _check_swapped_pair(c_pt, p_pt, cage_id_set, patch_id_set)
+        resolved.append((_point_row(cage, c_pt), _point_row(patch, p_pt)))
+    return tuple(resolved)
+
+
+def _should_stitch(
+    cage: Geometry,
+    patch: Geometry,
+    removed_mask: NDArray[np.bool_],
+    mode: str,
+    stitch_flags: tuple[bool, bool],
+) -> bool:
+    has_boundary, has_stitch_opts = stitch_flags
+    if mode == "bridge":
+        if has_stitch_opts:
+            message = (
+                "boundary, uv, point_id_start, and face_id_start are only supported in stitch mode, not mode='bridge'"
+            )
+            raise ValueError(message)
+        return False
+    if mode == "stitch" or has_boundary:
+        return True
+    can_stitch, reason = mesh_patch_stitch.probe_auto_stitch(_mesh_tables(cage), _mesh_tables(patch), removed_mask)
+    if not can_stitch and has_stitch_opts:
+        message = (
+            f"cannot auto-stitch patch ({reason}); "
+            "pass mode='stitch' or explicit boundary=[(cage_point, patch_point), ...]"
+        )
+        raise ValueError(message)
+    return can_stitch
+
+
+@register(id="patch_replace")
+def patch_replace(  # noqa: PLR0913
+    cage: Geometry,
+    *,
+    faces: Faces,
+    patch: Geometry,
+    mode: Literal["auto", "stitch", "bridge"] = "auto",
+    boundary: Mapping[Point, Point] | Sequence[Sequence[Point]] | None = None,
+    uv: Literal["auto", "fit", "patch"] = "auto",
+    point_id_start: int | None = None,
+    face_id_start: int | None = None,
+    all_quad: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Replace a patch of faces with prepared geometry by exact-boundary stitching or bridging.
+
+    Removes `faces` (stable face IDs or `face["region/*"]` names) and inserts `patch`:
+
+    - `mode="stitch"` (or `mode="auto"` when `boundary` is given or `patch`'s open boundary already
+      coincides with the opening ring) stitches `patch` directly onto the opening with zero extra
+      bridge faces. Every untouched outside point ID, face ID, named line, region, crease, sharpness,
+      UV, morph, skin weight, material and `whole` entry stays bit-for-bit identical.
+    - `boundary` optionally pairs each opening vertex with its matching patch boundary vertex as
+      `[(cage_point, patch_point), ...]` or `{cage_point: patch_point}`. Omit to match boundary loops
+      by nearest position.
+    - `uv="fit"` fits interior patch UVs harmonically into the replaced faces' boundary UV frame;
+      `uv="patch"` keeps `patch.corner["uv"]`; `uv="auto"` keeps `patch` UVs when present, else fits.
+    - `point_id_start` and `face_id_start` optionally pin collision-free sequential ID ranges for new
+      interior vertices and patch faces. For bilateral parts, mirror `patch` with `mesh.mirror` and
+      call `patch_replace` on each side with paired starts (e.g. `3001` / `103001`) so left/right IDs
+      stay paired.
+    - `mode="bridge"` (or `mode="auto"` when boundaries do not coincide) bridges around `patch`. With
+      `all_quad=True` (default), even-parity counts bridge with all-quad `3:1` transitions; pass
+      `all_quad=False` to allow triangle transitions.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[3,0,0],[3,3,0],[0,3,0]],range(4),4)
     >>> p=Geometry.polygons([[1,1,0],[2,1,0],[2,2,0],[1,2,0]],range(4),4)
     >>> patch_replace(g,faces=[0],patch=p)[1]["after"]["polygons"]
     5
+    >>> grid=Geometry.polygons([[x,y,0] for y in range(4) for x in range(4)],
+    ...     [[y*4+x,y*4+x+1,y*4+x+5,y*4+x+4] for y in range(3) for x in range(3)],4)
+    >>> inner=Geometry.polygons([[1,1,0],[2,1,0],[2,2,0],[1,2,0],[1.5,1.5,0]],
+    ...     [[0,1,4],[1,2,4],[2,3,4],[3,0,4]],3)
+    >>> _, rep = patch_replace(grid, faces=[4], patch=inner)
+    >>> rep["mode"], rep["after"]["polygons"]
+    ('stitch', 12)
     """
-    polygons = np.split(patch.corner["point"], np.cumsum(patch.face["size"])[:-1])
+    if mode not in _PATCH_MODES:
+        message = f"mode must be one of {sorted(_PATCH_MODES)}, got {mode!r}"
+        raise ValueError(message)
+    if uv not in _PATCH_UV_MODES:
+        message = f"uv must be one of {sorted(_PATCH_UV_MODES)}, got {uv!r}"
+        raise ValueError(message)
     replaced = _rows(cage, faces, "face")
-    result, report = _edit(
-        cage,
-        "patch_replace",
-        polygons=replaced,
-        positions=patch.point["position"],
-        faces=polygons,
-        all_quad=all_quad,
+    if len(set(replaced)) != len(replaced):
+        message = "faces contains duplicate face IDs"
+        raise ValueError(message)
+    removed_mask = np.zeros(len(cage.face["size"]), dtype=bool)
+    removed_mask[replaced] = True
+    has_stitch_opts = boundary is not None or uv != "auto" or point_id_start is not None or face_id_start is not None
+
+    if not _should_stitch(cage, patch, removed_mask, mode, (boundary is not None, has_stitch_opts)):
+        polygons = np.split(patch.corner["point"], np.cumsum(patch.face["size"])[:-1])
+        result, report = _edit(
+            cage,
+            "patch_replace",
+            polygons=replaced,
+            positions=patch.point["position"],
+            faces=polygons,
+            all_quad=all_quad,
+        )
+        report["mode"] = "bridge"
+        report["replaced_faces"] = cage.face["id"][replaced].tolist()
+        return result, report
+
+    before = native.cage_topology(_arrays(cage))
+    options = mesh_patch_stitch.PatchStitchOptions(
+        boundary_pairs=None if boundary is None else _resolve_boundary_pairs(cage, patch, boundary),
+        uv_mode=uv,
+        point_id_start=point_id_start,
+        face_id_start=face_id_start,
+        remap_skin_joints=packing.remap_skin_joints,
+        synthesize_normals=native.vertex_normals,
     )
-    report["replaced_faces"] = cage.face["id"][replaced].tolist()
+    tables, report = mesh_patch_stitch.stitch_patch_tables(
+        _mesh_tables(cage), _mesh_tables(patch), removed_mask, options
+    )
+    result = Geometry(**tables)
+    _tell_lines(cage, result, report)
+    report |= {
+        "before": before,
+        "after": native.cage_topology(_arrays(result)),
+        "operation": "patch_replace",
+        "replaced_faces": cage.face["id"][replaced].tolist(),
+    }
     return result, report
 
 
