@@ -9,6 +9,7 @@ use glam::DVec3;
 use kata_model::{Attribute, Carry, Level, Mesh, Values};
 use serde::{Deserialize, Serialize};
 
+use crate::distance::closest_segments;
 use crate::signed_surface::SignedSurface;
 
 use super::rmf::{compute_polyline_rmf, orthogonalize_normal, polyline_tangents, sample_catmull_rom_interval};
@@ -330,49 +331,6 @@ const fn pattern_clearance_params(pattern: BraidPattern) -> (f64, f64, bool) {
     }
 }
 
-/// Closest parameters `(u, v)` in `[0, 1]^2` and Euclidean distance between segments `(p0, p1)` and `(q0, q1)`.
-fn segment_segment_closest(p0: DVec3, p1: DVec3, q0: DVec3, q1: DVec3) -> (f64, f64, f64) {
-    let dir1 = p1 - p0;
-    let dir2 = q1 - q0;
-    let offset = p0 - q0;
-    let len1_sq = dir1.length_squared();
-    let len2_sq = dir2.length_squared();
-    let proj2 = dir2.dot(offset);
-    let (param1, param2) = if len1_sq <= MIN_LEN * MIN_LEN && len2_sq <= MIN_LEN * MIN_LEN {
-        (0.0, 0.0)
-    } else if len1_sq <= MIN_LEN * MIN_LEN {
-        (0.0, (proj2 / len2_sq).clamp(0.0, 1.0))
-    } else {
-        let proj1 = dir1.dot(offset);
-        if len2_sq <= MIN_LEN * MIN_LEN {
-            ((-proj1 / len1_sq).clamp(0.0, 1.0), 0.0)
-        } else {
-            let dot12 = dir1.dot(dir2);
-            let denom = len1_sq.mul_add(len2_sq, -(dot12 * dot12));
-            let mut s_val = if denom > 1e-18 {
-                dot12.mul_add(proj2, -(proj1 * len2_sq)) / denom
-            } else {
-                0.0
-            }
-            .clamp(0.0, 1.0);
-            let t_nom = dot12.mul_add(s_val, proj2);
-            let t_val = if t_nom < 0.0 {
-                s_val = (-proj1 / len1_sq).clamp(0.0, 1.0);
-                0.0
-            } else if t_nom > len2_sq {
-                s_val = ((dot12 - proj1) / len1_sq).clamp(0.0, 1.0);
-                1.0
-            } else {
-                t_nom / len2_sq
-            };
-            (s_val, t_val)
-        }
-    };
-    let ca = p0 + dir1 * param1;
-    let cb = q0 + dir2 * param2;
-    (param1, param2, ca.distance(cb))
-}
-
 /// Measures continuous minimum surface-to-surface clearance `|p_a(u) - p_b(v)| - 0.5 * (th_a(u) + th_b(v))`
 /// across all active segment pairs `(i, j)` of distinct core strands inside `[u_lo, u_hi]`.
 fn measure_core_clearance(core_pts: &[Vec<DVec3>], core_th: &[Vec<f32>], u_vals: &[f64], u_lo: f64, u_hi: f64) -> f64 {
@@ -410,12 +368,12 @@ fn measure_core_clearance(core_pts: &[Vec<DVec3>], core_th: &[Vec<f32>], u_vals:
                             continue;
                         }
                     }
-                    let (s, t, dist) = segment_segment_closest(p0, p1, q0, q1);
+                    let (s, t, distance_sq) = closest_segments(p0, p1, q0, q1);
                     let first_th = (first_th1 - first_th0).mul_add(s, first_th0);
                     let other_th0 = f64::from(core_th[b][j]);
                     let other_th1 = f64::from(core_th[b][j + 1]);
                     let other_th = (other_th1 - other_th0).mul_add(t, other_th0);
-                    min_clr = min_clr.min(dist - f64::midpoint(first_th, other_th));
+                    min_clr = min_clr.min(distance_sq.sqrt() - f64::midpoint(first_th, other_th));
                 }
             }
         }
@@ -507,7 +465,13 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
         };
         let per_crossing = if can_feed { 12.0 } else { 8.0 };
         let min_samples = ((crossings * per_crossing).ceil() as usize).saturating_add(1).max(16);
-        let samples = spec.samples.unwrap_or_else(|| min_samples.max(chain.vertices.len()));
+        let samples = spec.samples.unwrap_or_else(|| {
+            // Reserve at least one crossing's resolution inside the active span, even for a short weave.
+            let active = ((per_crossing / active_span).ceil() as usize)
+                .saturating_add(1)
+                .min(super::rmf::MAX_ADAPTIVE_SEGMENT_POINTS);
+            min_samples.max(active).max(chain.vertices.len())
+        });
         if u32::try_from(samples).is_err() {
             return Err("too many spine samples, reduce crossings or samples".into());
         }
@@ -539,10 +503,18 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
         let ref_normals: Vec<DVec3> = spine.frames.iter().map(|f| f.normal).collect();
         let ramp = (active_span * 0.12).min(0.1);
 
-        // Smooth envelope reaching exact 0.0 at both start_u and end_u for clean flared-tail transitions.
+        // Close at the last sample on or before the tie. Otherwise the edge straddling
+        // end_u still has a transverse offset at the tie itself.
+        let close = spine.u_vals.partition_point(|&u| u <= spec.end_u) - 1;
+        if close == 0 || spine.u_vals[close - 1] <= spec.start_u {
+            return Err(format!(
+                "curve_braid: {samples} samples leave no interior weave before closure. Increase samples or widen the interval"
+            ));
+        }
+        let end = spine.u_vals[close];
         let eval_env = |u: f64| -> f64 {
             let onset = smoothstep(spec.start_u, spec.start_u + ramp, u);
-            let tail = 1.0 - smoothstep(spec.end_u - ramp, spec.end_u, u);
+            let tail = 1.0 - smoothstep(end - ramp, end, u);
             let taper = spec.taper.mul_add(-u, 1.0);
             (onset * tail * taper).max(0.0)
         };
@@ -839,7 +811,7 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
             &core_th_chain,
             &spine.u_vals,
             spec.start_u + ramp,
-            spec.end_u - ramp,
+            end - ramp,
         );
         if chain_clr.is_finite() {
             global_min_clearance = global_min_clearance.min(chain_clr);

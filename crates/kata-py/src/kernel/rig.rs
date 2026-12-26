@@ -151,7 +151,7 @@ pub(super) fn kernel_pose(
     Ok(Skeleton::with_meta(out, s))
 }
 
-#[pyfunction(signature = (positions, widths, edges, skeleton, parent, count, *, joints_per_chain, name, symmetry_axis = None, start = 0.0))]
+#[pyfunction(signature = (positions, widths, edges, skeleton, parent, count, *, joints_per_chain, name, symmetry_axis = None, start = 0.0, structures = None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_cluster_chains<'py>(
     py: Python<'py>,
@@ -165,6 +165,7 @@ pub(super) fn kernel_cluster_chains<'py>(
     name: &str,
     symmetry_axis: Option<&str>,
     start: f64,
+    structures: Option<Vec<i32>>,
 ) -> PyResult<(Skeleton, Bound<'py, PyAny>)> {
     let pts: Vec<[f32; 3]> = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
     let edge_pairs: Vec<[u32; 2]> = column::<u32, 2>(edges, "edges", "uint32")?.to_vec();
@@ -194,6 +195,7 @@ pub(super) fn kernel_cluster_chains<'py>(
                 &chain_name,
                 sym,
                 start,
+                structures.as_deref(),
             )
         })
         .map_err(input)?;

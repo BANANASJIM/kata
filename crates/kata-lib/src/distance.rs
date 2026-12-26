@@ -101,7 +101,7 @@ fn apart(a: &Triangle, b: &Triangle) -> f64 {
     let mut edge_sq = f64::INFINITY;
     for [p1, q1] in edges(ta) {
         for [p2, q2] in edges(tb) {
-            edge_sq = edge_sq.min(segment_distance_sq(p1, q1, p2, q2));
+            edge_sq = edge_sq.min(closest_segments(p1, q1, p2, q2).2);
         }
     }
     best.min(edge_sq.sqrt())
@@ -121,32 +121,52 @@ fn crosses(from: DVec3, to: DVec3, [a, b, c]: [DVec3; 3]) -> bool {
     straddles && (edges.iter().all(|&s| s >= 0.) || edges.iter().all(|&s| s <= 0.))
 }
 
-fn point_segment_distance_sq(p: DVec3, a: DVec3, b: DVec3) -> f64 {
+fn projection(p: DVec3, a: DVec3, b: DVec3) -> f64 {
     let ab = b - a;
     let len_sq = ab.length_squared();
-    let t = if len_sq > 0. {
+    if len_sq > 0. {
         ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0)
     } else {
         0.
-    };
-    (p - (a + ab * t)).length_squared()
+    }
 }
 
-fn segment_distance_sq(p1: DVec3, q1: DVec3, p2: DVec3, q2: DVec3) -> f64 {
-    let mut best = point_segment_distance_sq(p1, p2, q2)
-        .min(point_segment_distance_sq(q1, p2, q2))
-        .min(point_segment_distance_sq(p2, p1, q1))
-        .min(point_segment_distance_sq(q2, p1, q1));
+/// Closest parameters on the two segments and the squared distance there.
+pub(crate) fn closest_segments(p1: DVec3, q1: DVec3, p2: DVec3, q2: DVec3) -> (f64, f64, f64) {
+    let measure = |s, t| (s, t, p1.lerp(q1, s).distance_squared(p2.lerp(q2, t)));
+    if p1 == q1 {
+        return measure(0., projection(p1, p2, q2));
+    }
+    if p2 == q2 {
+        return measure(projection(p2, p1, q1), 0.);
+    }
     let d1 = q1 - p1;
     let d2 = q2 - p2;
     let normal = d1.cross(d2);
     let denom = normal.length_squared();
+    let mut best = (0., 0., f64::INFINITY);
     if denom > 0. {
         let diff = p2 - p1;
         let s = diff.cross(d2).dot(normal) / denom;
         let t = diff.cross(d1).dot(normal) / denom;
         if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
-            best = best.min(((p1 + d1 * s) - (p2 + d2 * t)).length_squared());
+            best = measure(s, t);
+            // The determinant scales with both squared lengths. Near parallelism still
+            // permits an interior crossing, but the line solution alone is unreliable.
+            if denom > f64::EPSILON * d1.length_squared() * d2.length_squared() {
+                return best;
+            }
+        }
+    }
+    for (s, t) in [
+        (0., projection(p1, p2, q2)),
+        (1., projection(q1, p2, q2)),
+        (projection(p2, p1, q1), 0.),
+        (projection(q2, p1, q1), 1.),
+    ] {
+        let candidate = measure(s, t);
+        if candidate.2 < best.2 {
+            best = candidate;
         }
     }
     best
@@ -216,6 +236,35 @@ pub fn close_pairs(points: &[DVec3], tolerance: f64) -> (usize, Option<[usize; 2
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn almost_parallel_segments_compare_both_ends_in_either_direction() {
+        for scale in [1e-4, 1.0, 1e4] {
+            let a = [DVec3::ZERO, DVec3::X * scale];
+            let b = [DVec3::Y * scale, DVec3::new(1.0, 1.0 - 1e-10, 0.0) * scale];
+            for [first, second] in [[a, b], [b, a]] {
+                for i in [0, 1] {
+                    for j in [0, 1] {
+                        let (s, t, _) = closest_segments(first[i], first[1 - i], second[j], second[1 - j]);
+                        let distance = first[i]
+                            .lerp(first[1 - i], s)
+                            .distance(second[j].lerp(second[1 - j], t));
+                        assert!((distance / scale - (1.0 - 1e-10)).abs() < 1e-14);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grazing_segments_can_still_intersect_between_the_endpoints() {
+        for scale in [1e-5, 1.0, 1e5] {
+            let a = DVec3::X * scale;
+            let b = DVec3::new(1.0, 1e-10, 0.0) * scale;
+            let (s, t, _) = closest_segments(-a, a, -b, b);
+            assert!((s - 0.5).abs() < 1e-12 && (t - 0.5).abs() < 1e-12);
+        }
+    }
 
     #[test]
     fn edges_and_micrometres_count() {

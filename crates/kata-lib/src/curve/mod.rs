@@ -1075,6 +1075,15 @@ impl CurveGraph {
 
     /// Restores every directed edge length from root to tip while keeping roots fixed.
     pub fn restore_edge_lengths(&mut self, rest_lengths: &[f64]) {
+        self.restore_lengths_with(rest_lengths, |_| true, |_, _, candidate, _| candidate);
+    }
+
+    fn restore_lengths_with(
+        &mut self,
+        rest_lengths: &[f64],
+        free: impl Fn(usize) -> bool,
+        project: impl Fn(usize, DVec3, DVec3, f64) -> DVec3,
+    ) {
         let order = self.topological_order();
         for &u in &order {
             let p_u = self.positions[u];
@@ -1082,16 +1091,18 @@ impl CurveGraph {
             let end = self.out_offsets[u + 1];
             for idx in start..end {
                 let v = self.out_targets[idx];
+                if !free(v) {
+                    continue;
+                }
                 let eid = self.out_edge_ids[idx];
                 let rest = rest_lengths[eid];
                 if rest <= MIN_EDGE_LEN {
-                    self.positions[v] = p_u;
+                    self.positions[v] = project(v, p_u, p_u, 0.0);
                     continue;
                 }
                 let dir = self.positions[v] - p_u;
-                if let Some(unit) = dir.try_normalize() {
-                    self.positions[v] = p_u + unit * rest;
-                }
+                let candidate = dir.try_normalize().map_or(p_u, |unit| p_u + unit * rest);
+                self.positions[v] = project(v, p_u, candidate, rest);
             }
         }
     }

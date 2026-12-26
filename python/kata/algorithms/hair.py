@@ -621,10 +621,12 @@ def hair_cards(  # noqa: PLR0913
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 
-@register(id="hair_canopy", live=("guides",))
+@register(id="hair_canopy", live=("guides", "body", "cover"))
 def hair_canopy(  # noqa: PLR0913
     guides: Geometry,
     *,
+    body: Geometry | None = None,
+    cover: Geometry | None = None,
     split_u: float | Sequence[float] = 0.30,
     wrap: bool = False,
     flute_depth: float | Sequence[float] | Sequence[Sequence[float]] | Mapping[Any, Any] = 0.25,
@@ -648,7 +650,10 @@ def hair_canopy(  # noqa: PLR0913
     custom_section: Sequence[Sequence[float]] | None = None,
     custom_closed: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Sweep ordered adjacent guide curves as a continuous upper-crown canopy that detaches into locks at `split_u`.
+    """Sweep a canopy that splits into locks at `split_u` and check it against optional `body` and `cover` surfaces.
+
+    As in `hair_cards`, check the middle and both edges of each strand against `body` underneath and
+    `cover` above. These checks populate `report["warnings"]` and, with a cover, `report["cover"]`.
 
     For `u in [0, split_u]`, adjacent strands share welded outer and inner seam vertices bridged along
     normal-projected cubic Hermite dome arcs with C1 cosine-sculpted `flute_depth` (scalar float, 1D `list`
@@ -738,7 +743,13 @@ def hair_canopy(  # noqa: PLR0913
         **_release_spec(release_aspect, release_rings),
     }
     packed_seam = None if root_seam is None else _pack_curves(root_seam)
-    mesh, report = native.hair_canopy(_pack_curves(guides), spec, root_seam=packed_seam)
+    mesh, report = native.hair_canopy(
+        _pack_curves(guides),
+        spec,
+        root_seam=packed_seam,
+        body=None if body is None else packing.surface(body),
+        cover=None if cover is None else packing.surface(cover),
+    )
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 

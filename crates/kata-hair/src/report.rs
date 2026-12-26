@@ -175,6 +175,8 @@ pub struct CanopyReport {
     pub min_uv_width_px_at_1k: f64,
     pub min_uv1_width_px_at_1k: f64,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<CoverReport>,
     pub diagnostics: SweepDiagnostics,
     pub seams: Vec<SeamRecord>,
     pub forks: Vec<ForkRecord>,

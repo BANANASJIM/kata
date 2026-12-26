@@ -178,8 +178,8 @@ Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and
 | `curve_curvature` | query | Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain. |
 | `curve_fair` | step | Fair directed-tree curves with an unconditionally stable SPD screened biharmonic solver. |
 | `curve_field_deform` | step | Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields. |
-| `curve_gather` | step | Gather a bundle of directed curves smoothly toward a cinch point or ring with asymmetric waist falloff. |
-| `curve_helix` | step | Apply a local-RMF spiral or drill-curl offset with eccentricity, radius profile, taper, and root pinning. |
+| `curve_gather` | step | Gather selected curves into a ponytail or tied bundle at a fraction of each length or a shared plane. |
+| `curve_helix` | step | Curl selected strands into spirals or ringlets with a local rotation-minimizing frame and pinned roots. |
 | `curve_indent_by_collider` | step | Press directed curves inward toward an impenetrable backing `surface` beneath external `pressers`. |
 | `curve_resample` | step | Resample directed-tree curves along arc length with spline interpolation, curvature adaptation, and RMF. |
 | `curve_resolve_overlap` | step | Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver. |
@@ -253,7 +253,7 @@ Anime hair guide construction, closed-section card sweeping, continuous canopy d
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `hair_canopy` | step | Sweep ordered adjacent guide curves as a continuous upper-crown canopy that detaches into locks at `split_u`. |
+| `hair_canopy` | step | Sweep a canopy that splits into locks at `split_u` and check it against optional `body` and `cover` surfaces. |
 | `hair_cards` | step | Sweep directed-tree edge-curve `Geometry` IR into anime hair cards with manifold Y-splits and dual UV. |
 | `hair_guides` | step | Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks. |
 | `hair_sheet` | step | Loft paired left/right directed edge-curve rails sharing the `hair_cards` section, tip, and dual UV core. |
@@ -389,7 +389,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `bind_chains` | step | Bind strands to the chains of joints that move them: hair, ribbons, a skirt, a tail. |
+| `bind_chains` | step | Bind strands to chains of joints, optionally isolating weights by region or structure. |
 | `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. |
 | `bind_rigid` | step | Bind all points (or those in `region`) rigidly with weight 1.0 to a single named `joint`. |
 | `closest_points` | query | Find the nearest surface points and stable face IDs, optionally filtering by normal and distance. |
@@ -403,7 +403,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 | `skin_report` | query | Measure point errors, stretch, surface gradients and bending against a reference. |
 | `skin_sample` | step | Pair solver or posed point IDs and positions with named skin transforms. |
 | `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. |
-| `strand_trial` | step | Try the springs in a few poses and tell which strands get into the body, in which pose and how deep. |
+| `strand_trial` | step | Try the springs in several poses and locate the deepest penetration of each chain in world space. |
 | `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. |
 
 ### `kata.algorithms.source`

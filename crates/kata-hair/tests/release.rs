@@ -38,7 +38,7 @@ fn guides(strands: &[&[[f64; 3]]]) -> Mesh {
 
 fn sweep(guides: &Mesh, spec: Value) -> (Mesh, Value) {
     let spec: CanopySpec = serde_json::from_value(spec).expect("canopy spec");
-    let (mesh, report) = canopy(guides, &spec, None).expect("canopy");
+    let (mesh, report) = canopy(guides, &spec, None, kata_hair::Around::default()).expect("canopy");
     (mesh, json!(report))
 }
 
@@ -90,4 +90,21 @@ fn a_long_release_elsewhere_keeps_the_guide_vertices_of_a_short_one() {
     let front = mesh.positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
     // The bend sits at 0.10 m, and half of the 10 mm of a card is in front of its guide.
     assert!((front - 0.105).abs() < 1e-3, "{front}");
+}
+
+#[test]
+fn canopy_tests_its_swept_walls_against_cover() {
+    let layer = |z| guides(&[&[[-0.02, 0.2, z], [-0.02, 0.0, z]], &[[0.02, 0.2, z], [0.02, 0.0, z]]]);
+    let spec = serde_json::from_value(json!({"split_u": 0.5})).expect("spec");
+    let (cover, _) = sweep(&layer(0.0), json!({"split_u": 0.5}));
+    let around = kata_hair::Around {
+        body: None,
+        cover: Some(&cover),
+    };
+    for (z, outside) in [(-0.01, 0), (0.01, 2)] {
+        let (_, report) = canopy(&layer(z), &spec, None, around).expect("canopy");
+        let coverage = report.cover.expect("cover");
+        assert_eq!(coverage.strands, 2);
+        assert_eq!(coverage.outside, outside);
+    }
 }

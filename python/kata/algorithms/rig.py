@@ -242,12 +242,14 @@ class _StrandLines(NamedTuple):
     width: NDArray[np.float64]
     edge: NDArray[np.uint32]
     region: dict[str, NDArray[np.bool_]]
+    structure: NDArray[np.int32]
 
 
 def _strand_lines(curves: Geometry) -> _StrandLines:
     """The lines of curves, or those through the middle of cards."""
+    structure = strand_kernel.structures(curves.point, curves.corner, curves.face, curves.edge)
     if "curve_u" in curves.point and len(curves.face.get("size", ())):
-        names = [name for name in selection.region_names(curves.face) if name not in strand_kernel.SIDES]
+        names = [name for name in selection.authored_regions(curves, curves.face) if name not in strand_kernel.SIDES]
         made = strand_kernel.lines(
             curves.point["position"],
             curves.point["curve_u"],
@@ -257,16 +259,19 @@ def _strand_lines(curves: Geometry) -> _StrandLines:
             regions={name: curves.face[f"{selection.REGION_PREFIX}{name}"] for name in names},
             inner=curves.face.get(f"{selection.REGION_PREFIX}inner"),
         )
-        return _StrandLines(made.position, made.width, made.edge, made.region)
+        rings = np.full(len(made.position), -1, dtype=np.int32)
+        rings[made.ring] = structure[made.member]
+        return _StrandLines(made.position, made.width, made.edge, made.region, rings)
     if "point" not in curves.edge or len(curves.edge["point"]) == 0:
         message = "curves needs edges that run from root to tip, or cards of hair.hair_cards"
         raise ValueError(message)
-    names = selection.region_names(curves.edge)
+    names = selection.authored_regions(curves, curves.edge)
     return _StrandLines(
         np.asarray(curves.point["position"], dtype=np.float32),
         np.asarray(curves.point.get("curve_width", np.zeros(len(curves.point["position"]))), dtype=np.float64),
         np.asarray(curves.edge["point"], dtype=np.uint32),
         {name: np.asarray(curves.edge[f"{selection.REGION_PREFIX}{name}"], dtype=bool) for name in names},
+        structure,
     )
 
 
@@ -342,7 +347,8 @@ def cluster_chains(  # noqa: PLR0913
 
     `curves` are curves that run from root to tip, or the finished cards of `hair.hair_cards`, joined with
     `mesh.combine` where they lie in several slots. Strands have the names they were cut or drawn with. `chains` says
-    which of them move, and everything it does not name stays with `parent`:
+    which of them move, and everything it does not name stays with `parent`. Part tags added by `mesh.combine`
+    are excluded from strand names. Short members of a `curve_structure` contribute only along their span.
 
     - `strands`: names, where `*` stands for anything: `"tail*.L"`, `["a.*", "b.*"]`. One entry may leave it out and
       take what the others leave.
@@ -357,7 +363,7 @@ def cluster_chains(  # noqa: PLR0913
     Joints are called `{prefix}.tail.01` to `{prefix}.tail.end`, or `{prefix}.back.L.1.01` where an entry has several
     chains: with `symmetry_axis` those of one side never take strands of the other, and mirrored ones share a number.
 
-    Read the report before going on. For each chain it names the `strands` it moves and says on which `side` they lie,
+    The report counts each chain's curves in `curve_count`, lists unique `strands` and says on which `side` they lie,
     `both` where one chain serves two sides, and how far the farthest of them is from it, `farthest_m`. `still` names
     the strands that do not move. It warns of a chain that hangs between bunches of strands that lie apart, as when a
     name is there on both sides.
@@ -377,7 +383,10 @@ def cluster_chains(  # noqa: PLR0913
     told: dict[str, Any] = {}
     warnings: list[str] = []
     for name, spec in chains.items():
-        asked = selection.names_like(spec.get("strands", ()), lines.region)[0]
+        patterns = spec.get("strands", ())
+        asked = selection.names_like(patterns, lines.region)[0]
+        if ignored := selection.names_like(patterns, curves.whole.get("part_tags", ()))[0]:
+            warnings.append(f"{name} excludes part tags {ignored} from strand selection")
         points, compact = np.unique(lines.edge[masks[name]], return_inverse=True)
         raw, made = native.cluster_chains(
             lines.position[points],
@@ -390,13 +399,25 @@ def cluster_chains(  # noqa: PLR0913
             name=f"{prefix}.{name}",
             symmetry_axis=symmetry_axis,
             start=spec.get("start", 0.0),
+            structures=lines.structure[points].tolist(),
         )
         skeleton = packing.appended_skeleton(skeleton, raw)
         for row in made:
             chain = row["name"].removeprefix(f"{prefix}.")
-            names = _names_of_curves(lines, [points[curve].astype(np.intp) for curve in row["curves"]], asked)
-            table[chain] = {"joints": row["joints"], "parent": parent, "strands": spec.get("strands")}
-            told[chain] = {"strands": sorted(names)} | {key: row[key] for key in ("side", "length_m", "farthest_m")}
+            members = [points[curve].astype(np.intp) for curve in row["curves"]]
+            names = _names_of_curves(lines, members, asked)
+            structures = {int(lines.structure[line[0]]) for line in members}
+            regions = sorted(set(names))
+            table[chain] = {
+                "joints": row["joints"],
+                "parent": parent,
+                "strands": spec.get("strands"),
+                "regions": regions,
+                "structures": sorted(structures - {-1}),
+            }
+            told[chain] = {"strands": regions, "curve_count": len(members)} | {
+                key: row[key] for key in ("side", "length_m", "farthest_m")
+            }
             warnings += filter(None, [_between_bunches(chain, row, names)])
         if len(made) < spec.get("count", 1):
             warnings.append(f"{name} has {len(made)} chains and not {spec['count']}: that is all its strands give")

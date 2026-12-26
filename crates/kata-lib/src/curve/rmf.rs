@@ -35,7 +35,7 @@ const TIP_SPANS: usize = 4;
 const MIN_SPAN_OF_WIDTH: f64 = 0.05;
 const MIN_SPLINE_DENSE_SAMPLES: usize = 64;
 const MAX_DENSE_SPLINE_SAMPLES: usize = 4096;
-const MAX_ADAPTIVE_SEGMENT_POINTS: usize = 2048;
+pub(super) const MAX_ADAPTIVE_SEGMENT_POINTS: usize = 2048;
 const MAX_TURN_BISECT_ROUNDS: usize = 12;
 
 /// Orthonormal right-handed frame at one curve station: `(tangent, normal, binormal)` with `binormal = normal x tangent`.

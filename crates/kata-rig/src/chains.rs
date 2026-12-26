@@ -9,6 +9,9 @@ use serde::Serialize;
 
 use crate::Error;
 
+mod centroid;
+mod influences;
+
 /// A curve that keeps this close to the plane of symmetry lies in the middle.
 const MIDDLE_M: f64 = 5e-3;
 /// Curves that differ by no more than this from each other's mirror image are a pair.
@@ -647,6 +650,7 @@ fn cluster_centroids(
     clusters: Vec<Vec<usize>>,
     resampled: &[Vec<DVec3>],
     arc_lengths: &[f64],
+    structures: &[i32],
     ref_xz: [f64; 2],
     mirrored: bool,
 ) -> Vec<ClusterCentroid> {
@@ -654,18 +658,7 @@ fn cluster_centroids(
     let mut out: Vec<ClusterCentroid> = clusters
         .into_iter()
         .map(|global_members| {
-            let mut centroid = vec![DVec3::ZERO; stations];
-            let mut weight_sum = 0.0_f64;
-            for &ci in &global_members {
-                let w = arc_lengths[ci].max(MIN_ARC_LEN);
-                weight_sum += w;
-                for (acc, &pt) in centroid.iter_mut().zip(resampled[ci].iter()) {
-                    *acc += pt * w;
-                }
-            }
-            for acc in &mut centroid {
-                *acc /= weight_sum;
-            }
+            let centroid = centroid::mean_line(&global_members, resampled, arc_lengths, structures);
             let root = centroid[0];
             let middle = centroid.iter().sum::<DVec3>() / usize_to_f64(stations);
             ClusterCentroid {
@@ -737,6 +730,7 @@ pub fn cluster_chains(
     name: &str,
     symmetry_axis: Option<char>,
     start: f64,
+    structures: Option<&[i32]>,
 ) -> Result<ClusterOutput, Error> {
     if count == 0 {
         return Err(Error(format!("{name}: count must be at least 1")));
@@ -758,15 +752,19 @@ pub fn cluster_chains(
     let parent_u16 = u16::try_from(parent_idx).map_err(|_| Error("parent joint index exceeds u16".into()))?;
 
     let polylines = extract_polylines(positions, edges)?;
+    if structures.is_some_and(|ids| ids.len() != positions.len()) {
+        return Err(Error("structures needs one ID per point".into()));
+    }
+    let structures: Vec<_> = polylines
+        .iter()
+        .map(|line| structures.map_or(-1, |ids| ids[line[0]]))
+        .collect();
     let n_curves = polylines.len();
     let curve_pts: Vec<Vec<DVec3>> = polylines
         .iter()
         .map(|line| {
             line.iter()
-                .map(|&v| {
-                    let p = positions[v];
-                    DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
-                })
+                .map(|&v| glam::Vec3::from(positions[v]).as_dvec3())
                 .collect()
         })
         .collect();
@@ -800,7 +798,7 @@ pub fn cluster_chains(
         if bucket.side == Some("L") {
             left.clone_from(&clusters);
         }
-        let clustered = cluster_centroids(clusters, &resampled, &arc_lengths, ref_xz, right);
+        let clustered = cluster_centroids(clusters, &resampled, &arc_lengths, &structures, ref_xz, right);
         let alone = clustered.len() == 1;
         for (local_i, item) in clustered.into_iter().enumerate() {
             let side = bucket.side.filter(|_| !one_side);
@@ -842,7 +840,7 @@ pub fn cluster_chains(
 
 struct ChainSegment {
     joint_col: usize,
-    group: i32,
+    chain: usize,
     a: DVec3,
     b: DVec3,
     arc_start: f64,
@@ -905,7 +903,7 @@ pub fn bind_chains(
     mask_weights: Option<&[f64]>,
     existing_skin: Option<(&SkinRows<u16>, &SkinRows<f32>)>,
     point_groups: Option<&[i32]>,
-    chain_groups: Option<&[i32]>,
+    chain_groups: Option<&[Vec<i32>]>,
 ) -> Result<BindOutput, Error> {
     if chains.is_empty() {
         return Err(Error("chains must contain at least one joint chain".into()));
@@ -1021,7 +1019,6 @@ pub fn bind_chains(
 
     let mut segments = Vec::new();
     for (ci, idxs) in resolved_chains.iter().enumerate() {
-        let group = chain_groups.map_or(0, |cg| cg[ci]);
         let mut arc = 0.0_f64;
         for pair in idxs.windows(2) {
             let a = joint_pos(pair[0]);
@@ -1030,7 +1027,7 @@ pub fn bind_chains(
             let ju = u16::try_from(pair[0]).expect("validated u16");
             segments.push(ChainSegment {
                 joint_col: joint_to_col[&ju],
-                group,
+                chain: ci,
                 a,
                 b,
                 arc_start: arc,
@@ -1086,11 +1083,11 @@ pub fn bind_chains(
         }
         active_mask[v] = true;
         bound_points += 1;
-        let v_group = point_groups.map(|pg| pg[v]);
+        let v_group = point_groups.zip(chain_groups).map(|(pg, cg)| (pg[v], cg));
         let p = DVec3::new(f64::from(raw_pos[0]), f64::from(raw_pos[1]), f64::from(raw_pos[2]));
         let mut d2_min = f64::INFINITY;
         for (si, seg) in segments.iter().enumerate() {
-            let allowed = v_group.is_none_or(|vg| vg >= 0 && seg.group == vg);
+            let allowed = v_group.is_none_or(|(vg, cg)| vg >= 0 && cg[seg.chain].contains(&vg));
             seg_match[si] = allowed;
             if !allowed {
                 continue;
@@ -1190,6 +1187,7 @@ pub fn bind_chains(
     }
 
     let mut rows: Vec<Vec<(u16, f32)>> = Vec::with_capacity(n_pts);
+    let siblings = influences::sibling_joints(skeleton, &joint_to_col);
     let mut max_dropped_weight = 0.0_f64;
     let mut max_row_len = 1_usize;
 
@@ -1216,9 +1214,12 @@ pub fn bind_chains(
             .enumerate()
             .filter_map(|(c, &w)| (w > 0.0).then_some((active_joints[c], w)))
             .collect();
-        pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        pairs.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| skeleton.names[usize::from(a.0)].cmp(&skeleton.names[usize::from(b.0)]))
+        });
         let total_pos: f64 = pairs.iter().map(|(_, w)| *w).sum();
-        pairs.truncate(max_influences);
+        influences::truncate_influences(&mut pairs, max_influences, &siblings, v_row);
         let kept_sum: f64 = pairs.iter().map(|(_, w)| *w).sum();
         if total_pos > 0.0 {
             max_dropped_weight = max_dropped_weight.max((total_pos - kept_sum).max(0.0));
@@ -1341,6 +1342,7 @@ mod tests {
             "strand",
             Some('x'),
             0.0,
+            None,
         )
         .expect("cluster_chains succeeds");
         assert_eq!(out.chains.len(), 4);
@@ -1396,6 +1398,7 @@ mod tests {
             "curtain",
             Some('x'),
             0.0,
+            None,
         )
         .expect("cluster");
         let chain_lists: Vec<Vec<String>> = clustered.chains.iter().map(|chain| chain.joints.clone()).collect();
@@ -1490,6 +1493,7 @@ mod tests {
             "c",
             Some('x'),
             0.0,
+            None,
         )
         .expect("chains");
         (made.skeleton, made.chains)
@@ -1613,6 +1617,7 @@ mod tests {
             "c",
             Some('x'),
             0.4,
+            None,
         )
         .expect("one chain");
         assert_eq!(one.chains[0].name, "c");
@@ -1633,6 +1638,7 @@ mod tests {
             "c",
             Some('x'),
             0.0,
+            None,
         )
         .expect("two chains");
         assert_eq!([&two.chains[0].name, &two.chains[1].name], ["c.L", "c.R"]);
@@ -1643,8 +1649,20 @@ mod tests {
             [-0.05, 1.0, -0.1],
             [-0.05, 0.5, -0.1],
         ];
-        let side =
-            cluster_chains(&right, &[0.0; 4], &edges, &skel, "anchor", 2, 2, "c", Some('x'), 0.0).expect("one side");
+        let side = cluster_chains(
+            &right,
+            &[0.0; 4],
+            &edges,
+            &skel,
+            "anchor",
+            2,
+            2,
+            "c",
+            Some('x'),
+            0.0,
+            None,
+        )
+        .expect("one side");
         assert_eq!([&side.chains[0].name, &side.chains[1].name], ["c.1", "c.2"]);
         let front = side.skeleton.index("c.1.01").expect("joint");
         assert!((side.skeleton.translations[front][2] - 0.1).abs() < 1e-6);
@@ -1660,7 +1678,8 @@ mod tests {
                     2,
                     "c",
                     None,
-                    start
+                    start,
+                    None
                 )
                 .is_err()
             );
@@ -1681,6 +1700,7 @@ mod tests {
             "c",
             None,
             0.0,
+            None,
         )
         .expect("cluster");
         let chain_lists: Vec<Vec<String>> = clustered.chains.iter().map(|chain| chain.joints.clone()).collect();
@@ -1858,7 +1878,7 @@ mod tests {
         let corners = vec![0, 1, 4, 3, 1, 2, 5, 4];
         let sizes = vec![4, 4];
         let pt_groups = vec![0, 0, 1, 0, 1, 1];
-        let ch_groups = vec![0, 1];
+        let ch_groups = vec![vec![0], vec![1]];
 
         let isolated = bind_chains(
             &mesh_pts,
@@ -1891,7 +1911,7 @@ mod tests {
 
         // Negative sentinel (-1) unassigned vertices must never match (-1) unmatched chains or smooth across each other.
         let unassigned_pts = vec![0, 0, -1, 0, -1, -1];
-        let unmatched_chains = vec![0, -1];
+        let unmatched_chains = vec![vec![0], vec![-1]];
         let sentinel_bound = bind_chains(
             &mesh_pts,
             &corners,
