@@ -5,12 +5,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::plan::{Edge, Key, Plan, sides};
+use super::symmetry::{self, SymmetryMap, sym_weighted_vec3};
 use super::{Cage, Sources, Stencil, inspect};
-use crate::bvh::Aabb;
 
 const MAX_LEVELS: usize = 3;
-const MAX_MIRROR_GAP_M: f64 = 1e-4;
-const RELATIVE_MIRROR_GAP: f64 = 1e-5;
 const BOUNDARY_NODE: usize = usize::MAX;
 const HIGH_ASPECT_WARN: f64 = 6.0;
 
@@ -54,6 +52,8 @@ pub struct SubdivideRegionSpec {
     pub preserve_boundary: bool,
     #[serde(default)]
     pub creased_edges: Vec<Edge>,
+    #[serde(default)]
+    pub mirror: bool,
 }
 
 struct WorkCage {
@@ -86,32 +86,6 @@ impl WorkCage {
     }
 }
 
-/// Bit-exact symmetric floating-point sum: negating all values negates the result identically,
-/// and opposite pairs cancel to exact 0.0.
-fn sym_sum(values: &[f64]) -> f64 {
-    let mut pos: Vec<f64> = Vec::new();
-    let mut neg: Vec<f64> = Vec::new();
-    for &v in values {
-        if v > 0.0 {
-            pos.push(v);
-        } else if v < 0.0 {
-            neg.push(-v);
-        }
-    }
-    pos.sort_by(f64::total_cmp);
-    neg.sort_by(f64::total_cmp);
-    let p_sum: f64 = pos.into_iter().sum();
-    let n_sum: f64 = neg.into_iter().sum();
-    p_sum - n_sum
-}
-
-fn sym_weighted_vec3(terms: &[(DVec3, f64)]) -> DVec3 {
-    let xs: Vec<f64> = terms.iter().map(|&(p, w)| p.x * w).collect();
-    let ys: Vec<f64> = terms.iter().map(|&(p, w)| p.y * w).collect();
-    let zs: Vec<f64> = terms.iter().map(|&(p, w)| p.z * w).collect();
-    DVec3::new(sym_sum(&xs), sym_sum(&ys), sym_sum(&zs))
-}
-
 fn combine_rows(terms: &[(&[(u32, f32)], f64)]) -> Vec<(u32, f32)> {
     let mut acc: BTreeMap<u32, f64> = BTreeMap::new();
     for &(row, weight) in terms {
@@ -133,91 +107,25 @@ fn combine_rows(terms: &[(&[(u32, f32)], f64)]) -> Vec<(u32, f32)> {
         .collect()
 }
 
-struct SymmetryMap {
-    mirror_vert: Vec<u32>,
-    mirror_face: Vec<usize>,
+fn mirror_key(sym: &SymmetryMap, work: &WorkCage, edge: Edge) -> Key {
+    sym.mirror_key_with(&work.point_ids, edge)
 }
 
-impl SymmetryMap {
-    fn mirror_key(&self, work: &WorkCage, [a, b]: Edge) -> Key {
-        work.key([self.mirror_vert[a as usize], self.mirror_vert[b as usize]])
-    }
-
-    fn is_self_symmetric_edge(&self, work: &WorkCage, key: Key, key_edge: &BTreeMap<Key, Edge>) -> bool {
-        key_edge.get(&key).is_some_and(|&e| self.mirror_key(work, e) == key)
-    }
+fn is_self_symmetric_edge(sym: &SymmetryMap, work: &WorkCage, key: Key, key_edge: &BTreeMap<Key, Edge>) -> bool {
+    key_edge.get(&key).is_some_and(|&e| mirror_key(sym, work, e) == key)
 }
 
 fn detect_x_symmetry(work: &WorkCage) -> Option<SymmetryMap> {
-    let n_pts = work.positions.len();
-    // Bound the pairing error before the subdivision stencils can snap self-paired controls to X=0.
-    let bounds = Aabb::from_points(work.positions.iter().copied());
-    let span = (bounds.max - bounds.min).max_element();
-    let tolerance = MAX_MIRROR_GAP_M.min(span * RELATIVE_MIRROR_GAP);
-    let scale = 1.0 / MAX_MIRROR_GAP_M;
-    let mut buckets: BTreeMap<(i64, i64, i64), Vec<u32>> = BTreeMap::new();
-    for (i, p) in work.positions.iter().enumerate() {
-        let b = (
-            (p.x * scale).round() as i64,
-            (p.y * scale).round() as i64,
-            (p.z * scale).round() as i64,
-        );
-        buckets.entry(b).or_default().push(i as u32);
-    }
-
-    let mut mirror_vert = vec![u32::MAX; n_pts];
-    for (i, p) in work.positions.iter().enumerate() {
-        let target = DVec3::new(-p.x, p.y, p.z);
-        let bx = (target.x * scale).round() as i64;
-        let by = (target.y * scale).round() as i64;
-        let bz = (target.z * scale).round() as i64;
-        let mut best: Option<(u32, f64)> = None;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if let Some(cands) = buckets.get(&(bx + dx, by + dy, bz + dz)) {
-                        for &c in cands {
-                            let d = (work.positions[c as usize] - target).abs().max_element();
-                            if d <= tolerance && best.is_none_or(|(_, bd)| d < bd) {
-                                best = Some((c, d));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        mirror_vert[i] = best?.0;
-    }
-    if mirror_vert
+    let sym = symmetry::detect_x_symmetry_dvec3(&work.positions, &work.faces)?;
+    if work
+        .faces
         .iter()
         .enumerate()
-        .any(|(i, &m)| mirror_vert[m as usize] != i as u32)
+        .any(|(fi, _)| work.face_is_refined[fi] != work.face_is_refined[sym.mirror_face[fi]])
     {
         return None;
     }
-
-    let mut face_by_verts: BTreeMap<[u32; 4], usize> = BTreeMap::new();
-    for (fi, &quad) in work.faces.iter().enumerate() {
-        let mut sorted = quad;
-        sorted.sort_unstable();
-        if face_by_verts.insert(sorted, fi).is_some() {
-            return None;
-        }
-    }
-    let mut mirror_face = vec![usize::MAX; work.faces.len()];
-    for (fi, &quad) in work.faces.iter().enumerate() {
-        let mut mq = quad.map(|v| mirror_vert[v as usize]);
-        mq.sort_unstable();
-        let &mf = face_by_verts.get(&mq)?;
-        if work.face_is_refined[fi] != work.face_is_refined[mf] {
-            return None;
-        }
-        mirror_face[fi] = mf;
-    }
-    Some(SymmetryMap {
-        mirror_vert,
-        mirror_face,
-    })
+    Some(sym)
 }
 
 struct ParityState<'a> {
@@ -253,7 +161,7 @@ impl ParityState<'_> {
         };
         for &k in edges {
             flip(k);
-            let mk = sym.mirror_key(self.work, self.key_edge[&k]);
+            let mk = mirror_key(sym, self.work, self.key_edge[&k]);
             flip(mk);
         }
         if let Some(k) = extra {
@@ -312,7 +220,7 @@ impl ParityState<'_> {
 
         while let Some(u) = queue.pop_front() {
             for &key in &self.face_keys[u] {
-                if self.locked.contains(&key) || !sym.is_self_symmetric_edge(self.work, key, &self.key_edge) {
+                if self.locked.contains(&key) || !is_self_symmetric_edge(sym, self.work, key, &self.key_edge) {
                     continue;
                 }
                 let inc = &self.around[&key];
@@ -957,27 +865,17 @@ const fn canonical_rotation(mask: u8) -> usize {
     }
 }
 
-fn snap_x_symmetry(work: &mut WorkCage, orig_len: usize, mode: SubdivideMode) {
+fn snap_x_symmetry(work: &mut WorkCage, orig_len: usize, mode: SubdivideMode, force_mirror: bool) {
     let Some(sym) = detect_x_symmetry(work) else {
         return;
     };
-    for i in 0..work.positions.len() {
-        let m = sym.mirror_vert[i] as usize;
-        if m == i {
-            work.positions[i].x = 0.0;
-        } else if i < m {
-            let a = work.positions[i];
-            let b = work.positions[m].with_x(-work.positions[m].x);
-            // Evaluated controls may differ by one f32 rounding step. Keep authored offsets on existing points.
-            let rounding = a.abs().max(b.abs()) * f64::from(f32::EPSILON);
-            if m < orig_len && (mode != SubdivideMode::X3 || (a - b).abs().cmpgt(rounding).any()) {
-                continue;
-            }
-            let p = (a + b) * 0.5;
-            work.positions[i] = p;
-            work.positions[m] = p.with_x(-p.x);
-        }
-    }
+    symmetry::snap_x_symmetry_dvec3(
+        &mut work.positions,
+        &sym,
+        orig_len,
+        mode == SubdivideMode::X3,
+        force_mirror,
+    );
 }
 
 fn refine_once(
@@ -1019,7 +917,7 @@ fn refine_once(
         for quad in &work.faces {
             for e in sides(quad) {
                 let key = work.key(e);
-                if s.mirror_key(work, e) == key
+                if mirror_key(s, work, e) == key
                     && let Some(mid) = cc.edge_mids.get_mut(&key)
                 {
                     mid.x = 0.0;
@@ -1071,7 +969,7 @@ fn refine_once(
         creased_edges: next_creases,
     };
     if input_symmetric || sym.is_some() {
-        snap_x_symmetry(&mut next_work, work.positions.len(), spec.mode);
+        snap_x_symmetry(&mut next_work, work.positions.len(), spec.mode, spec.mirror);
     }
 
     Ok((next_work, expanded, broke_sym))
@@ -1173,13 +1071,68 @@ fn build_stencil(cage: &Cage, orig_plan: &Plan<'_>, work: WorkCage) -> Result<St
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_subdivide_report(
+    spec: &SubdivideRegionSpec,
+    selected_faces: &[u64],
+    refined_faces: &[u64],
+    transition_faces: &[u64],
+    new_vertices: &[u64],
+    total_parity_expanded: usize,
+    any_broke_sym: bool,
+    before: &Value,
+    after: &Value,
+) -> Value {
+    let mut warnings: Vec<String> = Vec::new();
+    if total_parity_expanded > 0 {
+        warnings.push(format!(
+            "2x parity closure expanded {total_parity_expanded} additional transition face(s)"
+        ));
+    }
+    if any_broke_sym {
+        warnings.push("2x parity closure could not preserve exact X=0 symmetry for obstructed midline".into());
+    }
+    if let Some(aspect) = after["quad_aspect_max"].as_f64()
+        && aspect > HIGH_ASPECT_WARN
+    {
+        warnings.push(format!("quad_aspect_max is {aspect:.2} (>{HIGH_ASPECT_WARN:.1})"));
+    }
+    json!({
+        "operation": "subdivide_region",
+        "mode": spec.mode.as_str(),
+        "levels": spec.levels,
+        "smooth": spec.smooth,
+        "preserve_boundary": spec.preserve_boundary,
+        "selected_faces": selected_faces,
+        "refined_faces": refined_faces,
+        "transition_faces": transition_faces,
+        "parity_expanded_faces": total_parity_expanded,
+        "faces_before": before["polygons"],
+        "faces_after": after["polygons"],
+        "points_before": before["points"],
+        "points_after": after["points"],
+        "max_valence": after["max_valence"],
+        "quad_aspect_max": after["quad_aspect_max"],
+        "warnings": warnings,
+        "new_vertices": new_vertices,
+        "removed_vertices": [],
+        "before": before,
+        "after": after,
+    })
+}
+
 pub fn subdivide_region(cage: &Cage, spec: &SubdivideRegionSpec) -> Result<(Stencil, Value), String> {
     let orig_faces = cage.validated()?;
     if cage.corner_groups.len() != cage.corner_points.len() {
         return Err("need one group per corner".into());
     }
-    let selected = validate_spec(cage, spec)?;
+    let mut selected = validate_spec(cage, spec)?;
     let orig_plan = Plan::new(cage, orig_faces, "subdivide_region");
+    if spec.mirror {
+        let sym = symmetry::require_x_symmetry(&orig_plan)?;
+        let mirrored: Vec<usize> = selected.iter().map(|&f| sym.mirror_face[f]).collect();
+        selected.extend(mirrored);
+    }
     let before = inspect::metrics(&orig_plan);
 
     let mut creased_edges = BTreeSet::new();
@@ -1220,9 +1173,17 @@ pub fn subdivide_region(cage: &Cage, spec: &SubdivideRegionSpec) -> Result<(Sten
     let mut any_broke_sym = false;
     for level in 1..=spec.levels {
         let (next_work, expanded, broke_sym) = refine_once(&work, spec, level, base_step, input_symmetric)?;
+        if spec.mirror && broke_sym {
+            return Err(
+                "mirror=true: 2x parity closure cannot preserve exact X=0 symmetry for obstructed midline".into(),
+            );
+        }
         total_parity_expanded += expanded;
         any_broke_sym |= broke_sym;
         work = next_work;
+    }
+    if spec.mirror && detect_x_symmetry(&work).is_none() {
+        return Err("mirror=true: resulting cage violates X=0 bilateral symmetry".into());
     }
 
     let selected_faces: Vec<u64> = selected.iter().map(|&f| cage.face_ids[f]).collect();
@@ -1242,44 +1203,17 @@ pub fn subdivide_region(cage: &Cage, spec: &SubdivideRegionSpec) -> Result<(Sten
 
     let stencil = build_stencil(cage, &orig_plan, work)?;
     let after = stencil.cage.metrics()?;
-
-    let mut warnings: Vec<String> = Vec::new();
-    if total_parity_expanded > 0 {
-        warnings.push(format!(
-            "2x parity closure expanded {total_parity_expanded} additional transition face(s)"
-        ));
-    }
-    if any_broke_sym {
-        warnings.push("2x parity closure could not preserve exact X=0 symmetry for obstructed midline".into());
-    }
-    if let Some(aspect) = after["quad_aspect_max"].as_f64()
-        && aspect > HIGH_ASPECT_WARN
-    {
-        warnings.push(format!("quad_aspect_max is {aspect:.2} (>{HIGH_ASPECT_WARN:.1})"));
-    }
-
-    let report = json!({
-        "operation": "subdivide_region",
-        "mode": spec.mode.as_str(),
-        "levels": spec.levels,
-        "smooth": spec.smooth,
-        "preserve_boundary": spec.preserve_boundary,
-        "selected_faces": selected_faces,
-        "refined_faces": refined_faces,
-        "transition_faces": transition_faces,
-        "parity_expanded_faces": total_parity_expanded,
-        "faces_before": before["polygons"],
-        "faces_after": after["polygons"],
-        "points_before": before["points"],
-        "points_after": after["points"],
-        "max_valence": after["max_valence"],
-        "quad_aspect_max": after["quad_aspect_max"],
-        "warnings": warnings,
-        "new_vertices": new_vertices,
-        "removed_vertices": [],
-        "before": before,
-        "after": after,
-    });
+    let report = build_subdivide_report(
+        spec,
+        &selected_faces,
+        &refined_faces,
+        &transition_faces,
+        &new_vertices,
+        total_parity_expanded,
+        any_broke_sym,
+        &before,
+        &after,
+    );
     Ok((stencil, report))
 }
 
@@ -1364,6 +1298,7 @@ mod tests {
                     smooth: true,
                     preserve_boundary: true,
                     creased_edges: Vec::new(),
+                    mirror: false,
                 };
                 let (stencil, rep) = subdivide_region(&grid, &spec).unwrap_or_else(|e| panic!("{name} {mode:?}: {e}"));
                 assert_clean_all_quad(&rep);
@@ -1389,6 +1324,7 @@ mod tests {
                     smooth: true,
                     preserve_boundary: true,
                     creased_edges: Vec::new(),
+                    mirror: false,
                 };
                 let (stencil, rep) = subdivide_region(&grid, &spec).expect("symmetric subdivide");
                 assert_clean_all_quad(&rep);
@@ -1409,6 +1345,7 @@ mod tests {
             smooth: true,
             preserve_boundary: true,
             creased_edges: Vec::new(),
+            mirror: false,
         };
         let (stencil, report) = subdivide_region(&grid, &spec).expect("mirrored templates");
         assert_clean_all_quad(&report);
@@ -1436,6 +1373,7 @@ mod tests {
             smooth: false,
             preserve_boundary: true,
             creased_edges: Vec::new(),
+            mirror: false,
         };
         for (spacing, shift, expected) in [(0.25, 3e-6, 0.), (0.001, 40e-6, 40e-6)] {
             let mut grid = centered_grid(5);

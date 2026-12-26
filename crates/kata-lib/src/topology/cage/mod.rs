@@ -12,8 +12,10 @@ mod inspect;
 mod plan;
 mod rotate;
 mod row;
+pub mod slide;
 mod strip;
 pub mod subdivide_region;
+mod symmetry;
 mod trace;
 use kata_model::{Mesh, Polygon};
 use plan::{Edge, Plan};
@@ -146,6 +148,10 @@ impl Cage {
         subdivide_region::subdivide_region(self, spec)
     }
 
+    pub fn edge_slide(&self, spec: &slide::EdgeSlideSpec) -> Result<(Stencil, Value), String> {
+        slide::edge_slide(self, spec)
+    }
+
     pub fn edit(&self, name: &str, params: &Value) -> Result<(Stencil, Value), String> {
         let faces = self.validated()?;
         if self.corner_groups.len() != self.corner_points.len() {
@@ -154,60 +160,144 @@ impl Cage {
         let action: Action = serde_json::from_value(serde_json::json!({(name):params})).map_err(|e| e.to_string())?;
         let mut p = Plan::new(self, faces, name);
         let before = inspect::metrics(&p);
-        match action {
-            Action::RingInsert { edge, fraction } => strip::insert(&mut p, &[edge], fraction, &[])?,
-            Action::RingRemove { vertices, closed } => strip::remove(&mut p, &vertices, closed)?,
-            Action::Resample {
-                vertices,
-                closed,
-                count,
-                transition,
-                all_quad,
-            } => row::resample(&mut p, &vertices, count, closed, transition, all_quad)?,
-            Action::Densify { edges, stops } => strip::insert(&mut p, &edges, 0.5, &stops)?,
-            Action::Reroute { edge, to } => rotate::reroute(&mut p, edge, to)?,
-            Action::PoleMove { pole, toward } => rotate::move_pole(&mut p, pole, toward)?,
-            Action::RollIn {
-                vertices,
-                offsets,
-                region,
-                close,
-            } => {
-                p.region = region;
-                strip::roll(&mut p, &vertices, &offsets, close)?;
-            }
-            Action::PatchReplace {
-                polygons,
-                positions,
-                faces,
-                all_quad,
-            } => bridge::replace(&mut p, &polygons, &positions, &faces, all_quad)?,
-            Action::SurfaceLayer {
-                polygons,
-                offset,
-                region,
-            } => {
-                p.region = Some(region);
-                bridge::layer(&mut p, &polygons, offset)?;
-            }
-            Action::Inset {
-                polygons,
-                thickness_m,
-                depth_m,
-                boundary,
-            } => inset::inset(&mut p, &polygons, thickness_m, depth_m, boundary)?,
-            Action::Bevel {
-                vertices,
-                width_m,
-                closed,
-                segments,
-            } => bevel::bevel(&mut p, &vertices, width_m, closed, segments)?,
-            Action::Crease { sharpness } => crate::subd::crease::check(f64::from(sharpness))?,
-        }
+        apply_action(&mut p, action)?;
         let (stencil, mut report) = p.finish()?;
         report["before"] = before;
         report["after"] = stencil.cage.metrics()?;
         Ok((stencil, report))
+    }
+}
+
+fn dispatch_mirror<A, B>(p: &mut Plan<'_>, mirror: bool, single: A, mirrored: B) -> Result<(), String>
+where
+    A: FnOnce(&mut Plan<'_>) -> Result<(), String>,
+    B: FnOnce(&mut Plan<'_>) -> Result<(), String>,
+{
+    p.mirror_snap = mirror;
+    if mirror { mirrored(p) } else { single(p) }
+}
+
+#[allow(clippy::too_many_lines)]
+fn apply_action(p: &mut Plan<'_>, action: Action) -> Result<(), String> {
+    match action {
+        Action::RingInsert { edge, fraction, mirror } => dispatch_mirror(
+            p,
+            mirror,
+            |p| strip::insert(p, &[edge], fraction, &[]),
+            |p| strip::insert_mirrored(p, &[edge], fraction, &[]),
+        ),
+        Action::RingRemove {
+            vertices,
+            closed,
+            mirror,
+        } => dispatch_mirror(
+            p,
+            mirror,
+            |p| strip::remove(p, &vertices, closed),
+            |p| strip::remove_mirrored(p, &vertices, closed),
+        ),
+        Action::Resample {
+            vertices,
+            closed,
+            count,
+            transition,
+            all_quad,
+            mirror,
+        } => dispatch_mirror(
+            p,
+            mirror,
+            |p| row::resample(p, &vertices, count, closed, transition, all_quad),
+            |p| row::resample_mirrored(p, &vertices, count, closed, transition, all_quad),
+        ),
+        Action::Densify { edges, stops, mirror } => dispatch_mirror(
+            p,
+            mirror,
+            |p| strip::insert(p, &edges, 0.5, &stops),
+            |p| strip::insert_mirrored(p, &edges, 0.5, &stops),
+        ),
+        Action::Reroute { edge, to, mirror } => dispatch_mirror(
+            p,
+            mirror,
+            |p| rotate::reroute(p, edge, to),
+            |p| rotate::reroute_mirrored(p, edge, to),
+        ),
+        Action::PoleMove { pole, toward, mirror } => dispatch_mirror(
+            p,
+            mirror,
+            |p| rotate::move_pole(p, pole, toward),
+            |p| rotate::move_pole_mirrored(p, pole, toward),
+        ),
+        Action::RollIn {
+            vertices,
+            offsets,
+            region,
+            close,
+            mirror,
+        } => {
+            p.region = region;
+            dispatch_mirror(
+                p,
+                mirror,
+                |p| strip::roll(p, &vertices, &offsets, close),
+                |p| strip::roll_mirrored(p, &vertices, &offsets, close),
+            )
+        }
+        Action::PatchReplace {
+            polygons,
+            positions,
+            faces,
+            all_quad,
+            mirror,
+        } => dispatch_mirror(
+            p,
+            mirror,
+            |p| bridge::replace(p, &polygons, &positions, &faces, all_quad),
+            |p| bridge::replace_mirrored(p, &polygons, &positions, &faces, all_quad),
+        ),
+        Action::SurfaceLayer {
+            polygons,
+            offset,
+            region,
+            mirror,
+        } => {
+            p.region = Some(region);
+            dispatch_mirror(
+                p,
+                mirror,
+                |p| bridge::layer(p, &polygons, offset),
+                |p| bridge::layer_mirrored(p, &polygons, offset),
+            )
+        }
+        Action::Inset {
+            polygons,
+            thickness_m,
+            depth_m,
+            boundary,
+            mirror,
+        } => dispatch_mirror(
+            p,
+            mirror,
+            |p| inset::inset(p, &polygons, thickness_m, depth_m, boundary),
+            |p| inset::inset_mirrored(p, &polygons, thickness_m, depth_m, boundary),
+        ),
+        Action::Bevel {
+            vertices,
+            width_m,
+            closed,
+            segments,
+            mirror,
+        } => dispatch_mirror(
+            p,
+            mirror,
+            |p| bevel::bevel(p, &vertices, width_m, closed, segments),
+            |p| bevel::bevel_mirrored(p, &vertices, width_m, closed, segments),
+        ),
+        Action::Crease { sharpness, mirror } => {
+            if mirror {
+                symmetry::require_x_symmetry(p)?;
+            }
+            crate::subd::crease::check(f64::from(sharpness))
+        }
     }
 }
 
@@ -225,10 +315,14 @@ enum Action {
     RingInsert {
         edge: Edge,
         fraction: f32,
+        #[serde(default)]
+        mirror: bool,
     },
     RingRemove {
         vertices: Vec<u32>,
         closed: bool,
+        #[serde(default)]
+        mirror: bool,
     },
     Resample {
         vertices: Vec<u32>,
@@ -237,24 +331,34 @@ enum Action {
         transition: Option<usize>,
         #[serde(default)]
         all_quad: bool,
+        #[serde(default)]
+        mirror: bool,
     },
     Densify {
         edges: Vec<Edge>,
         stops: Vec<usize>,
+        #[serde(default)]
+        mirror: bool,
     },
     Reroute {
         edge: Edge,
         to: u32,
+        #[serde(default)]
+        mirror: bool,
     },
     PoleMove {
         pole: u32,
         toward: u32,
+        #[serde(default)]
+        mirror: bool,
     },
     RollIn {
         vertices: Vec<u32>,
         offsets: Vec<Vec<[f32; 3]>>,
         region: Option<String>,
         close: bool,
+        #[serde(default)]
+        mirror: bool,
     },
     PatchReplace {
         polygons: Vec<usize>,
@@ -262,11 +366,15 @@ enum Action {
         faces: Vec<Vec<u32>>,
         #[serde(default = "default_true")]
         all_quad: bool,
+        #[serde(default)]
+        mirror: bool,
     },
     SurfaceLayer {
         polygons: Vec<usize>,
         offset: [f32; 3],
         region: String,
+        #[serde(default)]
+        mirror: bool,
     },
     Inset {
         polygons: Vec<usize>,
@@ -275,6 +383,8 @@ enum Action {
         depth_m: f32,
         #[serde(default = "default_true")]
         boundary: bool,
+        #[serde(default)]
+        mirror: bool,
     },
     Bevel {
         vertices: Vec<u32>,
@@ -283,9 +393,13 @@ enum Action {
         closed: bool,
         #[serde(default = "default_one")]
         segments: usize,
+        #[serde(default)]
+        mirror: bool,
     },
     Crease {
         sharpness: f32,
+        #[serde(default)]
+        mirror: bool,
     },
 }
 

@@ -110,56 +110,76 @@ def test_roll_and_layer_assign_only_new_faces() -> None:
         topo.surface_layer(g, faces=[700], region="body", offset=[0, 0, 1])
 
 
-def test_uv_seam_is_split_but_cannot_be_dissolved_or_resampled() -> None:
-    g = _grid(3).replace(corner={"uv": np.tile([[0, 0], [1, 0], [1, 1], [0, 1]], (4, 1))})
+def test_uv_seam_is_split_and_preserved_across_cage_edits() -> None:
+    # Two UV islands separated by a wide (0.2, 0.8) gutter along the middle column [101, 104, 107].
+    left_uv = np.array([[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]], dtype=np.float32)
+    right_uv = np.array([[0.8, 0.8], [1.0, 0.8], [1.0, 1.0], [0.8, 1.0]], dtype=np.float32)
+    g = _grid(3).replace(corner={"uv": np.vstack([left_uv, right_uv, left_uv, right_uv])})
+
     q, _ = topo.ring_insert(g, edge=(101, 104), fraction=0.25)
     mid = np.flatnonzero(np.all(q.point["position"] == [1, 0.25, 0], axis=1))
     assert len(mid) == 1
     uv = q.corner["uv"][q.corner["point"] == mid[0]]
-    np.testing.assert_allclose(np.unique(uv, axis=0), [[0, 0.25], [1, 0.25]])
-    with pytest.raises(ValueError, match="UV seam"):
-        topo.resample(g, vertices=[101, 104], count=3)
-    with pytest.raises(ValueError, match="UV seam"):
-        topo.ring_remove(g, vertices=[101, 104])
-    with pytest.raises(ValueError, match="UV seam"):
-        topo.reroute(g, edge=(101, 104), to=100)
+    np.testing.assert_allclose(np.unique(uv, axis=0), [[0.2, 0.05], [0.8, 0.85]], atol=1e-5)
+
+    for edited, rep in (
+        topo.resample(g, vertices=[101, 104], count=3),
+        topo.ring_remove(g, vertices=[101, 104, 107]),
+        topo.reroute(g, edge=(101, 104), to=100),
+    ):
+        assert rep["after"]["valid"]
+        u = edited.corner["uv"][:, 0]
+        assert not np.any((u > 0.2 + 1e-5) & (u < 0.8 - 1e-5))
+        assert any("UV seam" in w for w in rep.get("warnings", ()))
 
 
-def test_patch_rejects_an_internal_uv_seam() -> None:
-    g = _grid(3).replace(corner={"uv": np.tile([[0, 0], [1, 0], [1, 1], [0, 1]], (4, 1))})
+def test_patch_bridge_preserves_uv_islands_across_internal_seam() -> None:
+    left_uv = np.array([[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]], dtype=np.float32)
+    right_uv = np.array([[0.8, 0.8], [1.0, 0.8], [1.0, 1.0], [0.8, 1.0]], dtype=np.float32)
+    g = _grid(3).replace(corner={"uv": np.vstack([left_uv, right_uv, left_uv, right_uv])})
     patch = kata.Geometry.polygons([[0.5, 0.25, 0], [1.5, 0.25, 0], [1.5, 0.75, 0], [0.5, 0.75, 0]], range(4), 4)
-    with pytest.raises(ValueError, match="UV seam"):
-        topo.patch_replace(g, faces=[700, 701], patch=patch)
+    out, rep = topo.patch_replace(g, faces=[700, 701], patch=patch, mode="bridge")
+    assert rep["after"]["valid"]
+    u = out.corner["uv"][:, 0]
+    assert not np.any((u > 0.2 + 1e-5) & (u < 0.8 - 1e-5))
+    assert any("UV seam" in w for w in rep.get("warnings", ()))
 
 
-def test_resample_rejects_a_vertical_uv_seam_across_a_horizontal_row() -> None:
-    g = _grid(3)
-    uv = g.point["position"][g.corner["point"], :2].copy()
-    uv.reshape(4, 4, 2)[1::2, :, 0] -= 1
-    with pytest.raises(ValueError, match="UV seam"):
-        topo.resample(g.replace(corner={"uv": uv}), vertices=[103, 104, 105], count=5)
+def test_resample_across_vertical_uv_seam_avoids_gutter_bleed() -> None:
+    left_uv = np.array([[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]], dtype=np.float32)
+    right_uv = np.array([[0.8, 0.8], [1.0, 0.8], [1.0, 1.0], [0.8, 1.0]], dtype=np.float32)
+    g = _grid(3).replace(corner={"uv": np.vstack([left_uv, right_uv, left_uv, right_uv])})
+    out, rep = topo.resample(g, vertices=[103, 104, 105], count=5)
+    assert rep["after"]["valid"]
+    u = out.corner["uv"][:, 0]
+    assert not np.any((u > 0.2 + 1e-5) & (u < 0.8 - 1e-5))
 
 
-def test_resample_rejects_a_seam_on_a_fan_spoke() -> None:
+def test_resample_on_fan_spoke_seam_avoids_gutter_bleed() -> None:
     g = kata.Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [2, 1, 0]], [[0, 1, 3], [1, 4, 3], [1, 2, 4]]
     )
-    uv = g.point["position"][g.corner["point"], :2].copy()
-    uv[:3, 0] += 1
-    with pytest.raises(ValueError, match="UV seam"):
-        topo.resample(g.replace(corner={"uv": uv}), vertices=[0, 1, 2], count=4)
+    uv = np.array(
+        [[0.0, 0.0], [0.2, 0.0], [0.0, 0.2], [0.8, 0.8], [1.0, 1.0], [0.8, 1.0], [0.8, 0.8], [1.0, 0.8], [1.0, 1.0]],
+        dtype=np.float32,
+    )
+    out, rep = topo.resample(g.replace(corner={"uv": uv}), vertices=[0, 1, 2], count=4)
+    assert rep["after"]["valid"]
+    u = out.corner["uv"][:, 0]
+    assert not np.any((u > 0.2 + 1e-5) & (u < 0.8 - 1e-5))
 
 
-def test_resample_rejects_a_seam_at_loop_closure() -> None:
+def test_resample_on_tube_loop_closure_seam_preserves_islands() -> None:
     g = _tube()
-    uv = np.array([[[i, 0], [i + 1, 0], [i + 1, 1], [i, 1]] for i in range(8)])
-    with pytest.raises(ValueError, match="UV seam"):
-        topo.resample(
-            g.replace(corner={"uv": np.tile(uv.reshape(-1, 2), (4, 1))}),
-            vertices=range(100, 108),
-            count=10,
-            closed=True,
-        )
+    uv = np.array([[[i * 0.1, 0.0], [(i + 1) * 0.1, 0.0], [(i + 1) * 0.1, 0.2], [i * 0.1, 0.2]] for i in range(8)])
+    _out, rep = topo.resample(
+        g.replace(corner={"uv": np.tile(uv.reshape(-1, 2), (4, 1)).astype(np.float32)}),
+        vertices=range(100, 108),
+        count=10,
+        closed=True,
+    )
+    assert rep["after"]["valid"]
+    assert len(rep["row"]) == 10
 
 
 def test_errors_identify_stable_points_and_faces() -> None:
@@ -317,18 +337,22 @@ def test_curve_bind_pin_precedence_over_plane_and_custom_t() -> None:
     assert report["constraints"]["satisfied"] is False
 
 
-def test_curve_bind_validation_and_uv_seam_refusals() -> None:
+def test_curve_bind_validation_and_uv_seam_preservation() -> None:
     g = _grid(3)
     line = {"order": ["a", "b"], "controls": {"a": [1.0, 0.0, 0.0], "b": [1.0, 1.0, 0.0]}, "linear": True}
-    seamed = g.replace(corner={"uv": np.tile([[0, 0], [1, 0], [1, 1], [0, 1]], (4, 1))})
+    left_uv = np.array([[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]], dtype=np.float32)
+    right_uv = np.array([[0.8, 0.8], [1.0, 0.8], [1.0, 1.0], [0.8, 1.0]], dtype=np.float32)
+    seamed = g.replace(corner={"uv": np.vstack([left_uv, right_uv, left_uv, right_uv])})
     for divisions in (1, 2):
-        with pytest.raises(ValueError, match="UV seam"):
-            topo.curve_bind(seamed, vertices=[101, 104], curve=line, divisions=divisions)
-    uv = g.point["position"][g.corner["point"], :2].copy()
-    uv.reshape(4, 4, 2)[1::2, :, 0] -= 1
+        bound, rep = topo.curve_bind(seamed, vertices=[101, 104], curve=line, divisions=divisions)
+        assert rep["after"]["valid"]
+        u = bound.corner["uv"][:, 0]
+        assert not np.any((u > 0.2 + 1e-5) & (u < 0.8 - 1e-5))
     horizontal = {"order": ["a", "b"], "controls": {"a": [0.0, 1.0, 0.0], "b": [2.0, 1.0, 0.0]}, "linear": True}
-    with pytest.raises(ValueError, match="UV seam"):
-        topo.curve_bind(g.replace(corner={"uv": uv}), vertices=[103, 104, 105], curve=horizontal, divisions=2)
+    bound_h, rep_h = topo.curve_bind(seamed, vertices=[103, 104, 105], curve=horizontal, divisions=2)
+    assert rep_h["after"]["valid"]
+    u_h = bound_h.corner["uv"][:, 0]
+    assert not np.any((u_h > 0.2 + 1e-5) & (u_h < 0.8 - 1e-5))
     with pytest.raises(ValueError, match="unknown point ID"):
         topo.curve_bind(g, vertices=[999, 104], curve=line)
     with pytest.raises(ValueError, match="not in vertices"):
@@ -1033,3 +1057,661 @@ def test_ring_names_and_shapes_are_checked() -> None:
     for wrong in ({"lip": _ring(-1, 0.8)}, ("lip", _ring(-1, 0.8)), [("lip", [[0, 0, 1]])]):
         with pytest.raises(ValueError, match="rings is a list of pairs"):
             topo.roll_in(tube, vertices="rim", rings=wrong)
+
+
+def _centered_grid(n: int) -> kata.Geometry:
+    half = (n - 1) * 0.5
+    pts = [[x - half, float(y), 0.0] for y in range(n) for x in range(n)]
+    faces = [
+        [y * n + x, y * n + x + 1, (y + 1) * n + x + 1, (y + 1) * n + x] for y in range(n - 1) for x in range(n - 1)
+    ]
+    return kata.Geometry.polygons(
+        pts,
+        faces,
+        4,
+        point_ids=np.arange(n * n, dtype=np.uint64) + 100,
+        face_ids=np.arange((n - 1) ** 2, dtype=np.uint64) + 700,
+    )
+
+
+def _assert_x_symmetric(geom: kata.Geometry) -> None:
+    pos = np.asarray(geom.point["position"], dtype=np.float32)
+    for p in pos:
+        target = np.array([-p[0], p[1], p[2]], dtype=np.float32)
+        err = float(np.min(np.max(np.abs(pos - target), axis=1)))
+        assert err == 0.0, f"point {p.tolist()} broke exact X=0 symmetry (err={err})"
+
+
+def test_mirror_symmetry_across_cage_topology_operations() -> None:
+    grid = _centered_grid(5)  # x in {-2, -1, 0, 1, 2}, y in {0..4}, 16 faces (700..715)
+    # ring_insert off-midline vertical strip: edge (103, 104) at x in [1, 2] mirrors to [-2, -1].
+    ins, rep = topo.ring_insert(grid, edge=(103, 104), fraction=0.25, mirror=True)
+    assert rep["after"]["valid"]
+    assert rep["after"]["polygons"] == 24
+    _assert_x_symmetric(ins)
+
+    # ring_remove off-midline column x=1 mirrors to x=-1.
+    rem, rep = topo.ring_remove(grid, vertices=[103, 108, 113, 118, 123], mirror=True)
+    assert rep["after"]["valid"]
+    assert rep["after"]["polygons"] == 8
+    _assert_x_symmetric(rem)
+
+    # densify off-midline strip mirrors cleanly.
+    den, rep = topo.densify(grid, edges=[(103, 104)], mirror=True)
+    assert rep["after"]["valid"]
+    _assert_x_symmetric(den)
+
+    # resample off-midline column mirrors cleanly.
+    res, rep = topo.resample(grid, vertices=[103, 108, 113, 118, 123], count=7, all_quad=True, mirror=True)
+    assert rep["after"]["valid"]
+    assert rep["after"]["tri_count"] == 0
+    _assert_x_symmetric(res)
+
+    # inset off-midline face mirrors to both sides.
+    inset_out, rep = topo.inset(grid, faces=[707], thickness_m=0.2, depth_m=0.1, mirror=True)
+    assert rep["after"]["valid"]
+    assert len(rep["inner_faces"]) == 2
+    _assert_x_symmetric(inset_out)
+
+    # bevel off-midline chain mirrors cleanly.
+    bev, rep = topo.bevel(grid, vertices=[103, 108, 113, 118, 123], width_m=0.2, segments=2, mirror=True)
+    assert rep["after"]["valid"]
+    assert rep["after"]["tri_count"] == 0
+    _assert_x_symmetric(bev)
+
+    # subdivide_region with mirror=True expands one-sided selection symmetrically.
+    sub, rep = topo.subdivide_region(grid, ids=[707], levels=1, mode="3x", mirror=True)
+    assert rep["after"]["valid"]
+    assert len(rep["selected_faces"]) == 2
+    _assert_x_symmetric(sub)
+
+    # surface_layer with mirror=True copies both sides with mirrored X offset.
+    lyr, rep = topo.surface_layer(grid, faces=[707], offset=[0.1, 0.0, 0.2], region="ears", mirror=True)
+    assert rep["after"]["valid"]
+    assert int(lyr.face["region/ears"].sum()) == 2
+    _assert_x_symmetric(lyr)
+
+    # patch_replace(mode="bridge", mirror=True) replaces both off-midline faces symmetrically.
+    p_bridge = kata.Geometry.polygons([[1.25, 1.25, 0], [1.75, 1.25, 0], [1.75, 1.75, 0], [1.25, 1.75, 0]], range(4), 4)
+    pr_b, rep = topo.patch_replace(grid, faces=[707], patch=p_bridge, mode="bridge", mirror=True)
+    assert rep["after"]["valid"]
+    _assert_x_symmetric(pr_b)
+
+
+def test_mirror_symmetry_for_patch_stitch_roll_reroute_pole_and_crease() -> None:
+    # patch_replace(mode="stitch", mirror=True) stitches both off-midline interior faces symmetrically.
+    grid = _centered_grid(5)
+    grid7 = _centered_grid(7)  # x in {-3..3}, y in {0..6}, 6x6 faces (700..735)
+    # Interior face (row y=2, col x=4 -> x in [1, 2], y in [2, 3]): index 2*6+4 = 16 -> ID 716.
+    p_stitch = kata.Geometry.polygons(
+        [[1, 2, 0], [2, 2, 0], [2, 3, 0], [1, 3, 0], [1.5, 2.5, 0]],
+        [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
+        3,
+    )
+    pr_s, rep = topo.patch_replace(grid7, faces=[716], patch=p_stitch, mode="stitch", mirror=True)
+    assert rep["after"]["valid"]
+    assert rep["after"]["polygons"] == 36 - 2 + 8
+    _assert_x_symmetric(pr_s)
+
+    # roll_in with mirror=True on two symmetric disjoint openings rolls both symmetrically.
+    two_quads = kata.Geometry.polygons(
+        [
+            [-2, 0, 0],
+            [-1, 0, 0],
+            [-1, 1, 0],
+            [-2, 1, 0],
+            [1, 0, 0],
+            [2, 0, 0],
+            [2, 1, 0],
+            [1, 1, 0],
+        ],
+        [[0, 1, 2, 3], [4, 5, 6, 7]],
+        4,
+        point_ids=np.arange(8, dtype=np.uint64) + 100,
+        face_ids=[700, 701],
+    )
+    rolled, rep = topo.roll_in(
+        two_quads,
+        vertices=[104, 105, 106, 107],
+        offsets=[[[0.1, 0.0, 0.5]]],
+        close=True,
+        region="sockets",
+        mirror=True,
+    )
+    assert rep["after"]["valid"]
+    assert rep["after"]["loops"] == []
+    assert int(rolled.face["region/sockets"].sum()) == 10
+    _assert_x_symmetric(rolled)
+
+    # reroute & pole_move on larger centered grid (7x7) mirror symmetrically.
+    # Edge between (x=1, y=2) and (x=2, y=2): row 2*7+4=18 -> id 118, row 2*7+5=19 -> id 119.
+    rot, rep = topo.reroute(grid7, edge=(118, 119), to=111, mirror=True)
+    assert rep["after"]["valid"]
+    _assert_x_symmetric(rot)
+    # Pole at 111 (x=1, y=1) moves toward 112 (x=2, y=1).
+    moved, rep = topo.pole_move(rot, pole=111, toward=112, mirror=True)
+    assert rep["after"]["valid"]
+    _assert_x_symmetric(moved)
+
+    # crease with mirror=True creases both sides.
+    cr, rep = topo.crease(grid, sharpness=2.0, edges=[(103, 104)], vertices=[104], mirror=True)
+    assert rep["edges"] == 2
+    assert rep["vertices"] == 2
+    assert float(cr.point["corner_sharpness"][0]) == 2.0
+    assert float(cr.point["corner_sharpness"][4]) == 2.0
+
+
+def test_mirror_refuses_asymmetric_cages_and_asymmetric_edits() -> None:
+    asym = _grid(3)  # x in {0, 1, 2} — NOT symmetric across X=0!
+    with pytest.raises(ValueError, match="symmetric"):
+        topo.ring_insert(asym, edge=(100, 101), mirror=True)
+    with pytest.raises(ValueError, match="symmetric"):
+        topo.inset(asym, faces=[700], thickness_m=0.1, mirror=True)
+    with pytest.raises(ValueError, match="symmetric"):
+        topo.edge_slide(asym, vertices=[101, 104, 107], factor=0.2, mirror=True)
+    with pytest.raises(ValueError, match="symmetric"):
+        topo.subdivide_region(asym, ids=[700], mirror=True)
+
+    # Symmetric 4x4 grid has a midline-crossing edge (x=-0.5 to +0.5); asymmetric fraction != 0.5 must be refused.
+    sym4 = _centered_grid(4)
+    with pytest.raises(ValueError, match="asymmetric"):
+        topo.ring_insert(sym4, edge=(101, 102), fraction=0.25, mirror=True)
+
+    # Symmetric 5x5 grid: sliding midline column off X=0 or rotating midline quad edge must be refused.
+    sym5 = _centered_grid(5)
+    with pytest.raises(ValueError, match="midline"):
+        topo.edge_slide(sym5, vertices=[102, 107, 112, 117, 122], factor=0.2, mirror=True)
+    with pytest.raises(ValueError, match="X=0 symmetry"):
+        topo.reroute(sym5, edge=(107, 112), to=106, mirror=True)
+
+
+def test_edge_slide_repairs_aspect_ratio_preserves_ids_uvs_creases_and_mirrors() -> None:
+    # Build a 5x3 centered grid with an extreme 50x pinched strip at x = +/- 0.02 vs x = +/- 1.02.
+    xs = [-1.02, -0.02, 0.0, 0.02, 1.02]
+    ys = [0.0, 1.0, 2.0]
+    pts = [[x, y, 0.0] for y in ys for x in xs]
+    faces = [[y * 5 + x, y * 5 + x + 1, (y + 1) * 5 + x + 1, (y + 1) * 5 + x] for y in range(2) for x in range(4)]
+    left_uv = np.array([[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]], dtype=np.float32)
+    right_uv = np.array([[0.8, 0.8], [1.0, 0.8], [1.0, 1.0], [0.8, 1.0]], dtype=np.float32)
+    # UV seam along x=0 (between columns 0..1 and columns 2..3).
+    uv = np.vstack([left_uv if (f % 4) < 2 else right_uv for f in range(8)])
+    cage = kata.Geometry.polygons(
+        pts,
+        faces,
+        4,
+        point_ids=np.arange(15, dtype=np.uint64) + 100,
+        face_ids=np.arange(8, dtype=np.uint64) + 700,
+    ).replace(corner={"uv": uv})
+    cage, _ = topo.crease(cage, sharpness=2.0, edges=[(103, 108), (108, 113)], mirror=True)
+
+    before_aspect = topo.cage_topology(cage)["quad_aspect_max"]
+    assert before_aspect > 45.0
+
+    # Slide column x=0.02 ([103, 108, 113]) outward toward x=1.02 by 50% with mirror=True!
+    slid, rep = topo.edge_slide(cage, vertices=[103, 108, 113], factor=0.5, side="right", mirror=True)
+    assert rep["after"]["valid"]
+    assert rep["after"]["points"] == rep["before"]["points"] == 15
+    assert rep["after"]["polygons"] == rep["before"]["polygons"] == 8
+    np.testing.assert_array_equal(slid.point["id"], cage.point["id"])
+    np.testing.assert_array_equal(slid.face["id"], cage.face["id"])
+    assert rep["after"]["quad_aspect_max"] < 3.0
+    _assert_x_symmetric(slid)
+    # UV seam integrity: zero bleed into (0.2, 0.8) gutter!
+    u = slid.corner["uv"][:, 0]
+    assert not np.any((u > 0.2 + 1e-5) & (u < 0.8 - 1e-5))
+    # Crease on the slid edges stayed completely intact!
+    assert float(slid.edge["crease"].max()) == 2.0
+    assert int((slid.edge["crease"] > 0).sum()) == 4
+
+    # Test even=True with non-uniform spoke lengths and clamp=True preventing fold on oversized factor.
+    skewed_pts = [[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.8, 1.0, 0.0], [2.0, 1.0, 0.0]]
+    skewed = kata.Geometry.polygons(skewed_pts, [[0, 1, 4, 3], [1, 2, 5, 4]], 4)
+    ev, rep_ev = topo.edge_slide(skewed, vertices=[1, 4], factor=0.25, side="right", even=True)
+    disp_1 = float(ev.point["position"][1, 0] - skewed.point["position"][1, 0])
+    disp_4 = float(ev.point["position"][4, 0] - skewed.point["position"][4, 0])
+    assert disp_1 == pytest.approx(disp_4, abs=1e-5)
+    assert rep_ev["after"]["valid"]
+
+    clamped, rep_cl = topo.edge_slide(skewed, vertices=[1, 4], factor=5.0, side="right", clamp=True)
+    assert rep_cl["after"]["valid"]
+    assert rep_cl["clamped_vertices"] > 0
+    assert float(clamped.point["position"][1, 0]) < 1.0
+
+    # distance_m mode moves by exact requested meters.
+    by_dist, rep_d = topo.edge_slide(skewed, vertices=[1, 4], distance_m=0.1, side="right")
+    assert rep_d["after"]["valid"]
+    assert float(by_dist.point["position"][1, 0] - 0.2) == pytest.approx(0.1, abs=1e-5)
+
+
+def test_angled_cage_edits_recompute_fresh_normals() -> None:
+    grid = _centered_grid(4)
+    flat_normals = np.tile(np.array([[0.0, 0.0, 1.0]], dtype=np.float32), (len(grid.corner["point"]), 1))
+    with_n = grid.replace(corner={"normal": flat_normals})
+
+    # Extruded inset creates 90-degree vertical side walls whose normals must tilt away from +Z!
+    ins, _ = topo.inset(with_n, faces=[704], thickness_m=0.1, depth_m=0.5)
+    ins_n = ins.corner["normal"]
+    np.testing.assert_allclose(np.linalg.norm(ins_n, axis=1), 1.0, atol=1e-5)
+    assert float(ins_n[:, 2].min()) < 0.85
+
+    # Bevel on a 90-degree folded ridge updates bevel strip normals to ~45 deg instead of stale [0, 0, 1].
+    fold_pts = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, -1.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 1.0, -1.0],
+    ]
+    fold = kata.Geometry.polygons(fold_pts, [[0, 1, 4, 3], [1, 2, 5, 4]], 4).replace(
+        corner={"normal": np.tile(np.array([[0.0, 0.0, 1.0]], dtype=np.float32), (8, 1))}
+    )
+    bev, _ = topo.bevel(fold, vertices=[1, 4], width_m=0.2, segments=1)
+    bev_n = bev.corner["normal"]
+    np.testing.assert_allclose(np.linalg.norm(bev_n, axis=1), 1.0, atol=1e-5)
+    assert float(bev_n[:, 0].max()) > 0.5
+
+    # Curved subdivide_region(smooth=True) updates normals smoothly on curved saddle/bump.
+    curved_pos = grid.point["position"].copy()
+    curved_pos[5, 2] = 0.6
+    curved_pos[6, 2] = 0.6
+    curved = with_n.replace(point={"position": curved_pos})
+    sub, _ = topo.subdivide_region(curved, ids=[704], levels=1, smooth=True)
+    sub_n = sub.corner["normal"]
+    np.testing.assert_allclose(np.linalg.norm(sub_n, axis=1), 1.0, atol=1e-5)
+    assert float(np.abs(sub_n[:, 0]).max()) > 0.15
+
+
+def _assert_exact_x_symmetry_with_faces(geom: kata.Geometry) -> None:
+    pos = np.asarray(geom.point["position"], dtype=np.float32)
+    vmap: dict[int, int] = {}
+    for i, p in enumerate(pos):
+        target = np.array([-p[0], p[1], p[2]], dtype=np.float32)
+        dists = np.max(np.abs(pos - target), axis=1)
+        j = int(np.argmin(dists))
+        assert float(dists[j]) == 0.0, f"point {p.tolist()} broke exact X=0 symmetry (err={float(dists[j])})"
+        vmap[i] = j
+    sizes = np.asarray(geom.face["size"], dtype=np.intp)
+    faces = np.split(np.asarray(geom.corner["point"], dtype=np.intp), np.cumsum(sizes)[:-1]) if len(sizes) else []
+    face_keys = {tuple(sorted(int(v) for v in f.tolist())) for f in faces}
+    for f in faces:
+        mirrored = tuple(sorted(vmap[int(v)] for v in f.tolist()))
+        assert mirrored in face_keys, f"face {f.tolist()} has no X=0 mirror counterpart"
+
+
+def _count_inverted_uv_faces(geom: kata.Geometry) -> int:
+    uv = np.asarray(geom.corner["uv"], dtype=np.float64)
+    sizes = np.asarray(geom.face["size"], dtype=np.intp)
+    offset = 0
+    inverted = 0
+    for sz in sizes:
+        poly = uv[offset : offset + sz]
+        offset += sz
+        area2 = sum(poly[k, 0] * poly[(k + 1) % sz, 1] - poly[(k + 1) % sz, 0] * poly[k, 1] for k in range(sz))
+        if area2 <= 0.0:
+            inverted += 1
+    return inverted
+
+
+def test_single_island_cylindrical_uv_seam_edge_slide_and_resample() -> None:
+    rings = 5
+    for n in (3, 8):
+        pts, pids, faces, fids, uvs = [], [], [], [], []
+        for r in range(rings):
+            for i in range(n):
+                ang = 2.0 * np.pi * i / n
+                pts.append([float(np.cos(ang)), float(r), float(np.sin(ang))])
+                pids.append(100 + r * n + i)
+        for r in range(rings - 1):
+            for i in range(n):
+                j = (i + 1) % n
+                faces.append([r * n + i, r * n + j, (r + 1) * n + j, (r + 1) * n + i])
+                fids.append(700 + r * n + i)
+                uvs.extend(
+                    [
+                        [i / n, r / (rings - 1)],
+                        [(i + 1) / n, r / (rings - 1)],
+                        [(i + 1) / n, (r + 1) / (rings - 1)],
+                        [i / n, (r + 1) / (rings - 1)],
+                    ]
+                )
+        cyl = kata.Geometry.polygons(
+            pts,
+            faces,
+            4,
+            point_ids=np.array(pids, dtype=np.uint64),
+            face_ids=np.array(fids, dtype=np.uint64),
+        ).replace(corner={"uv": np.array(uvs, dtype=np.float32)})
+        seam_chain = [100 + r * n for r in range(rings)]
+        adj_chain = [100 + r * n + (n - 1) for r in range(rings)]
+
+        # (a) edge_slide ON the cylindrical seam: 0 inverted UVs, u=0 side stays pinned at 0.0.
+        slid_pos, _ = topo.edge_slide(cyl, vertices=seam_chain, factor=0.4)
+        assert _count_inverted_uv_faces(slid_pos) == 0
+        np.testing.assert_allclose(np.asarray(slid_pos.corner["uv"])[:4, 0], [0.0, 1.0 / n, 1.0 / n, 0.0], atol=1e-5)
+
+        slid_neg, _ = topo.edge_slide(cyl, vertices=seam_chain, factor=-0.4)
+        assert _count_inverted_uv_faces(slid_neg) == 0
+
+        # (b) edge_slide ONE RING AWAY toward the seam: uses u=1.0 from adjacent face, 0 inverted UVs, no seam tear.
+        slid_adj, _ = topo.edge_slide(cyl, vertices=adj_chain, factor=-0.4)
+        assert _count_inverted_uv_faces(slid_adj) == 0
+        expected_u = 0.6 * ((n - 1) / n) + 0.4 * 1.0
+        f_prev = (n - 2) * 4
+        np.testing.assert_allclose(
+            np.asarray(slid_adj.corner["uv"])[f_prev : f_prev + 4, 0],
+            [(n - 2) / n, expected_u, expected_u, (n - 2) / n],
+            atol=1e-5,
+        )
+
+        # (c) resample ON the seam: 0 cross-seam blending and 0 inverted UV faces.
+        res, rep = topo.resample(cyl, vertices=seam_chain, count=7, all_quad=True)
+        assert rep["after"]["valid"]
+        assert _count_inverted_uv_faces(res) == 0
+        uv_res = np.asarray(res.corner["uv"])
+        max_du = max(float(np.ptp(uv_res[k * 4 : (k + 1) * 4, 0])) for k in range(len(res.face["size"])))
+        assert max_du <= 1.0 / n + 1e-4
+
+
+def test_edge_slide_mirror_open_boundary_and_bool_rejection() -> None:
+    nx, ny = 7, 5
+    pts = [[x - 3.0, y - 2.0, 0.0] for y in range(ny) for x in range(nx)]
+    faces = [
+        [y * nx + x, y * nx + x + 1, (y + 1) * nx + x + 1, (y + 1) * nx + x]
+        for y in range(ny - 1)
+        for x in range(nx - 1)
+    ]
+    grid = kata.Geometry.polygons(pts, faces, 4, point_ids=np.arange(100, 100 + nx * ny, dtype=np.uint64))
+    pos_x_boundary = [106, 113, 120, 127, 134]
+
+    for side in ("auto", "left"):
+        for clamp in (True, False):
+            for factor in (0.3, -0.3):
+                slid, rep = topo.edge_slide(
+                    grid, vertices=pos_x_boundary, factor=factor, side=side, clamp=clamp, mirror=True
+                )
+                assert rep["after"]["valid"]
+                assert rep["clamped_vertices"] <= len(pos_x_boundary) * 2
+                _assert_exact_x_symmetry_with_faces(slid)
+
+    with pytest.raises(ValueError, match="no adjacent faces on the right side"):
+        topo.edge_slide(grid, vertices=pos_x_boundary, factor=0.3, side="right", mirror=True)
+
+    np_false = np.bool_(0)
+    np_true = np.bool_(1)
+    for bad_kwargs in (
+        {"factor": True},
+        {"factor": np_false},
+        {"distance_m": True},
+        {"distance_m": np_true},
+    ):
+        with pytest.raises(TypeError, match="bool"):
+            topo.edge_slide(grid, vertices=pos_x_boundary, **bad_kwargs)
+
+
+def _assert_clean_mirrored_quad_resample(geom: kata.Geometry, rep: dict[str, object], *, max_valence: int = 5) -> None:
+    after = rep["after"]
+    assert isinstance(after, dict)
+    assert after["valid"]
+    assert after["tri_count"] == 0
+    assert after["ngon_count"] == 0
+    assert after["max_valence"] <= max_valence
+    _assert_exact_x_symmetry_with_faces(geom)
+
+
+def test_resample_all_quad_mirror_disjoint_and_self_symmetric() -> None:
+    # Disjoint shrinking 4 -> 2 edges.
+    g5 = _centered_grid(5)
+    out_4_2, rep = topo.resample(g5, vertices=[103, 108, 113, 118, 123], count=3, all_quad=True, mirror=True)
+    _assert_clean_mirrored_quad_resample(out_4_2, rep)
+
+    # SelfSymmetric open crossing chains: 6 -> 8, 6 -> 4, and 5 -> 3.
+    nx7, ny = 7, 5
+    pts7 = [[x - 3.0, y - 2.0, 0.0] for y in range(ny) for x in range(nx7)]
+    faces7 = [
+        [y * nx7 + x, y * nx7 + x + 1, (y + 1) * nx7 + x + 1, (y + 1) * nx7 + x]
+        for y in range(ny - 1)
+        for x in range(nx7 - 1)
+    ]
+    g7 = kata.Geometry.polygons(pts7, faces7, 4, point_ids=np.arange(100, 100 + nx7 * ny, dtype=np.uint64))
+    row6 = [100 + 2 * nx7 + x for x in range(nx7)]
+    for target_edges in (8, 4):
+        out, rep = topo.resample(g7, vertices=row6, count=target_edges + 1, all_quad=True, mirror=True)
+        _assert_clean_mirrored_quad_resample(out, rep)
+
+    nx6 = 6
+    pts6 = [[x - 2.5, y - 2.0, 0.0] for y in range(ny) for x in range(nx6)]
+    faces6 = [
+        [y * nx6 + x, y * nx6 + x + 1, (y + 1) * nx6 + x + 1, (y + 1) * nx6 + x]
+        for y in range(ny - 1)
+        for x in range(nx6 - 1)
+    ]
+    g6 = kata.Geometry.polygons(pts6, faces6, 4, point_ids=np.arange(100, 100 + nx6 * ny, dtype=np.uint64))
+    row5 = [100 + 2 * nx6 + x for x in range(nx6)]
+    out_5_3, rep = topo.resample(g6, vertices=row5, count=4, all_quad=True, mirror=True)
+    _assert_clean_mirrored_quad_resample(out_5_3, rep)
+
+    # SelfSymmetric closed tubes: Type 0 (midline vertices) and Type 2 (midline-straddling edges).
+    def _make_tube(n: int, rings: int, phase: float) -> kata.Geometry:
+        t_pts = [
+            [float(np.cos(2.0 * np.pi * (i + phase) / n)), float(r), float(np.sin(2.0 * np.pi * (i + phase) / n))]
+            for r in range(rings)
+            for i in range(n)
+        ]
+        t_faces = [
+            [r * n + i, r * n + (i + 1) % n, (r + 1) * n + (i + 1) % n, (r + 1) * n + i]
+            for r in range(rings - 1)
+            for i in range(n)
+        ]
+        return kata.Geometry.polygons(t_pts, t_faces, 4, point_ids=np.arange(100, 100 + n * rings, dtype=np.uint64))
+
+    ring8 = list(range(108, 116))
+    tube_t0 = _make_tube(8, 4, 0.0)
+    out_8_12, rep = topo.resample(tube_t0, vertices=ring8, count=12, closed=True, all_quad=True, mirror=True)
+    _assert_clean_mirrored_quad_resample(out_8_12, rep)
+    for refused_count in (10, 6):
+        with pytest.raises(ValueError, match="divisible by 4"):
+            topo.resample(tube_t0, vertices=ring8, count=refused_count, closed=True, all_quad=True, mirror=True)
+
+    tube_t2 = _make_tube(8, 4, 0.5)
+    for target_count in (8, 10, 6, 12):
+        out_t2, rep = topo.resample(
+            tube_t2, vertices=ring8, count=target_count, closed=True, all_quad=True, mirror=True
+        )
+        _assert_clean_mirrored_quad_resample(out_t2, rep)
+
+    # Type 2 closed-loop uniform redistribution (count == len(ring)) on 8->8 and 6->6,
+    # including non-uniform initial spacing and rotated ring start indices.
+    def _make_type2_tube(angles: list[float], rings: int = 5) -> kata.Geometry:
+        n = len(angles)
+        t_pts = [[float(np.sin(th)), float(r), float(np.cos(th))] for r in range(rings) for th in angles]
+        t_faces = [
+            [r * n + i, r * n + (i + 1) % n, (r + 1) * n + (i + 1) % n, (r + 1) * n + i]
+            for r in range(rings - 1)
+            for i in range(n)
+        ]
+        return kata.Geometry.polygons(t_pts, t_faces, 4, point_ids=np.arange(100, 100 + n * rings, dtype=np.uint64))
+
+    for n, non_uniform_half in (
+        (8, [0.22, 0.65, 1.85, 2.75]),
+        (6, [0.30, 1.35, 2.65]),
+    ):
+        uniform_angles = [np.pi / n + 2.0 * np.pi * i / n for i in range(n)]
+        non_uniform_angles = non_uniform_half + [2.0 * np.pi - a for a in reversed(non_uniform_half)]
+        ring = [100 + 2 * n + i for i in range(n)]
+        for angles in (uniform_angles, non_uniform_angles):
+            tube = _make_type2_tube(angles)
+            for rot in (0, 2):
+                rotated_ring = ring[rot:] + ring[:rot]
+                out_same, rep = topo.resample(
+                    tube, vertices=rotated_ring, count=n, closed=True, all_quad=True, mirror=True
+                )
+                _assert_clean_mirrored_quad_resample(out_same, rep)
+
+
+def test_patch_replace_bridge_all_quad_mirror_differing_counts() -> None:
+    nx, ny = 7, 5
+    pts = [[x - 3.0, y - 2.0, 0.0] for y in range(ny) for x in range(nx)]
+    faces = [
+        [y * nx + x, y * nx + x + 1, (y + 1) * nx + x + 1, (y + 1) * nx + x]
+        for y in range(ny - 1)
+        for x in range(nx - 1)
+    ]
+    grid = kata.Geometry.polygons(
+        pts,
+        faces,
+        4,
+        point_ids=np.arange(100, 100 + nx * ny, dtype=np.uint64),
+        face_ids=np.arange(700, 700 + len(faces), dtype=np.uint64),
+    )
+
+    # SelfSymmetric Type 0 10->6 (4x1 centered hole across X=0 + 2x1 centered quad patch).
+    mid_4x1 = [700 + 1 * (nx - 1) + c for c in (1, 2, 3, 4)]
+    patch_2x1_mid = kata.Geometry.polygons(
+        [
+            [-1.0, -0.75, 0.0],
+            [0.0, -0.75, 0.0],
+            [1.0, -0.75, 0.0],
+            [1.0, -0.25, 0.0],
+            [0.0, -0.25, 0.0],
+            [-1.0, -0.25, 0.0],
+        ],
+        [[0, 1, 4, 5], [1, 2, 3, 4]],
+        4,
+    )
+    out_ss_10_6, rep = topo.patch_replace(
+        grid, faces=mid_4x1, patch=patch_2x1_mid, mode="bridge", all_quad=True, mirror=True
+    )
+    _assert_clean_mirrored_quad_resample(out_ss_10_6, rep)
+
+    # SelfSymmetric Type 2 8->4 and 6->4 (midline-straddling edges + 1x1 centered quad patch).
+    nx6 = 6
+    pts6 = [[x - 2.5, y - 2.0, 0.0] for y in range(ny) for x in range(nx6)]
+    faces6 = [
+        [y * nx6 + x, y * nx6 + x + 1, (y + 1) * nx6 + x + 1, (y + 1) * nx6 + x]
+        for y in range(ny - 1)
+        for x in range(nx6 - 1)
+    ]
+    grid6 = kata.Geometry.polygons(
+        pts6,
+        faces6,
+        4,
+        point_ids=np.arange(100, 100 + nx6 * ny, dtype=np.uint64),
+        face_ids=np.arange(700, 700 + len(faces6), dtype=np.uint64),
+    )
+    mid_3x1 = [700 + 1 * (nx6 - 1) + c for c in (1, 2, 3)]
+    rect_3x1 = kata.Geometry.polygons(
+        [[-0.4, -0.75, 0.0], [0.4, -0.75, 0.0], [0.4, -0.25, 0.0], [-0.4, -0.25, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    out_ss_8_4, rep = topo.patch_replace(
+        grid6, faces=mid_3x1, patch=rect_3x1, mode="bridge", all_quad=True, mirror=True
+    )
+    _assert_clean_mirrored_quad_resample(out_ss_8_4, rep)
+
+    mid_1x2 = [700 + 1 * (nx6 - 1) + 2, 700 + 2 * (nx6 - 1) + 2]
+    rect_patch = kata.Geometry.polygons(
+        [[-0.25, -0.4, 0.0], [0.25, -0.4, 0.0], [0.25, 0.4, 0.0], [-0.25, 0.4, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    out_ss_6_4, rep = topo.patch_replace(
+        grid6, faces=mid_1x2, patch=rect_patch, mode="bridge", all_quad=True, mirror=True
+    )
+    _assert_clean_mirrored_quad_resample(out_ss_6_4, rep)
+
+    # Disjoint 4->6 (1x1 hole on +X replaced with 6-edge 2x1 quad patch).
+    pos_1x1 = [700 + 1 * (nx - 1) + 4]
+    patch_6 = kata.Geometry.polygons(
+        [
+            [1.2, -0.8, 0.0],
+            [1.5, -0.8, 0.0],
+            [1.8, -0.8, 0.0],
+            [1.8, -0.2, 0.0],
+            [1.5, -0.2, 0.0],
+            [1.2, -0.2, 0.0],
+        ],
+        [[0, 1, 4, 5], [1, 2, 3, 4]],
+        4,
+    )
+    out_dj_4_6, rep = topo.patch_replace(grid, faces=pos_1x1, patch=patch_6, mode="bridge", all_quad=True, mirror=True)
+    _assert_clean_mirrored_quad_resample(out_dj_4_6, rep)
+
+    # Disjoint 6->4 (2x1 hole on +X replaced with 4-edge 1x1 quad patch).
+    pos_2x1 = [700 + 1 * (nx - 1) + 4, 700 + 2 * (nx - 1) + 4]
+    patch_4 = kata.Geometry.polygons(
+        [[1.25, -0.4, 0.0], [1.75, -0.4, 0.0], [1.75, 0.4, 0.0], [1.25, 0.4, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    out_dj_6_4, rep = topo.patch_replace(grid, faces=pos_2x1, patch=patch_4, mode="bridge", all_quad=True, mirror=True)
+    _assert_clean_mirrored_quad_resample(out_dj_6_4, rep)
+
+    # Disjoint 8->4 (2x2 hole on +X replaced with 4-edge 1x1 quad patch, multi-layer transition).
+    pos_2x2 = [
+        700 + 1 * (nx - 1) + 3,
+        700 + 1 * (nx - 1) + 4,
+        700 + 2 * (nx - 1) + 3,
+        700 + 2 * (nx - 1) + 4,
+    ]
+    patch_4_in_2x2 = kata.Geometry.polygons(
+        [[0.75, -0.25, 0.0], [1.25, -0.25, 0.0], [1.25, 0.25, 0.0], [0.75, 0.25, 0.0]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    out_dj_8_4, rep = topo.patch_replace(
+        grid, faces=pos_2x2, patch=patch_4_in_2x2, mode="bridge", all_quad=True, mirror=True
+    )
+    # The +X and -X 2x2 holes share corners on X=0, which naturally gain 2 bridge faces each (valence 6).
+    _assert_clean_mirrored_quad_resample(out_dj_8_4, rep, max_valence=6)
+
+
+def test_mirror_tolerance_snapping_and_overlap_consistency() -> None:
+    nx, ny = 7, 5
+    faces = [
+        [y * nx + x, y * nx + x + 1, (y + 1) * nx + x + 1, (y + 1) * nx + x]
+        for y in range(ny - 1)
+        for x in range(nx - 1)
+    ]
+
+    # Small mesh (0.12m span) with 5e-5m asymmetry (> min(1e-4, 0.12 * 1e-5) = 1.2e-6) must be refused by stitch too.
+    pts_small = [[(x - 3.0) * 0.02, (y - 2.0) * 0.02, 0.0] for y in range(ny) for x in range(nx)]
+    pts_small[6][0] += 5e-5
+    g_small = kata.Geometry.polygons(
+        pts_small,
+        faces,
+        4,
+        point_ids=np.arange(100, 100 + nx * ny, dtype=np.uint64),
+        face_ids=np.arange(700, 700 + len(faces), dtype=np.uint64),
+    )
+    p_small = kata.Geometry.polygons(
+        [[0.02, 0.0, 0.0], [0.04, 0.0, 0.0], [0.04, 0.02, 0.0], [0.02, 0.02, 0.0], [0.03, 0.01, 0.0]],
+        [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
+        3,
+    )
+    with pytest.raises(ValueError, match="symmetric"):
+        topo.patch_replace(g_small, faces=[716], patch=p_small, mode="stitch", mirror=True)
+
+    # Within-tolerance jitter (2e-5m on 6.0m span) snaps to bit-exact 0.0 symmetry in subdivide_region(mirror=True).
+    pts_jit = [[x - 3.0, y - 2.0, 0.0] for y in range(ny) for x in range(nx)]
+    pts_jit[6][0] += 2e-5
+    g_jit = kata.Geometry.polygons(
+        pts_jit,
+        faces,
+        4,
+        point_ids=np.arange(100, 100 + nx * ny, dtype=np.uint64),
+        face_ids=np.arange(700, 700 + len(faces), dtype=np.uint64),
+    )
+    for mode in ("3x", "2x"):
+        sub, rep = topo.subdivide_region(g_jit, ids=[716], levels=1, mode=mode, mirror=True)
+        assert rep["after"]["valid"]
+        _assert_exact_x_symmetry_with_faces(sub)
+
+    # 3-column symmetric grid overlap reports clear mirror conflict wording.
+    g4 = _centered_grid(4)
+    col_p05 = [102, 106, 110, 114]
+    with pytest.raises(ValueError, match="mirror=true: mirrored ring_remove conflict"):
+        topo.ring_remove(g4, vertices=col_p05, mirror=True)
+    with pytest.raises(ValueError, match="mirror=true: mirrored resample conflict"):
+        topo.resample(g4, vertices=col_p05, count=6, all_quad=True, mirror=True)

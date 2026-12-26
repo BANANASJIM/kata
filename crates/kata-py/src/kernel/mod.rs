@@ -241,6 +241,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         topology::kernel_quad_patch,
         topology::kernel_topology_edit,
         topology::kernel_subdivide_region,
+        topology::kernel_edge_slide,
         topology::kernel_cage_topology,
         topology::kernel_trace_loop,
         topology::kernel_curve_bind_refine,

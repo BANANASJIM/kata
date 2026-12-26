@@ -4,6 +4,7 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::plan::{Edge, Plan, sides};
+use super::symmetry;
 
 type RimSet = BTreeSet<(usize, u32, u32)>;
 
@@ -773,4 +774,21 @@ pub fn inset(
         "inner_vertices": inner_vertices,
     });
     Ok(())
+}
+
+pub fn inset_mirrored(
+    plan: &mut Plan<'_>,
+    polygons: &[usize],
+    thickness_m: f32,
+    depth_m: f32,
+    boundary: bool,
+) -> Result<(), String> {
+    let sym = symmetry::require_x_symmetry(plan)?;
+    let selected = validate_params(plan, polygons, thickness_m, depth_m)?;
+    let mut expanded: BTreeSet<usize> = selected;
+    for &f in polygons {
+        expanded.insert(sym.mirror_face[f]);
+    }
+    let all_polys: Vec<usize> = expanded.into_iter().collect();
+    inset(plan, &all_polys, thickness_m, depth_m, boundary)
 }

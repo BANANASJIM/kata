@@ -732,7 +732,20 @@ def intersecting_faces_diff(
     )
 
 
-@register(id="cap_holes")
+def _cap_holes_sources(
+    _arguments: Mapping[str, Any], report: Mapping[str, Any], output_rows: PointRows
+) -> dict[str, set[int]]:
+    origins = report.get("cap_point_origins") or {}
+    found: set[int] = set()
+    for pid in output_rows.values():
+        if parents := origins.get(str(pid)):
+            found.update(parents)
+        else:
+            found.add(pid)
+    return {"geometry": found}
+
+
+@register(id="cap_holes", point_sources=_cap_holes_sources)
 def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dict[str, Any]]:
     """Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding.
 
@@ -750,7 +763,28 @@ def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dic
     (2, 8)
     """
     changes, report = mesh_cap.cap_holes_tables(_tables(geometry), region=region)
-    return (geometry, report) if changes is None else (geometry.replace(**changes), report)
+    if changes is None:
+        return geometry, report
+    result = geometry.replace(**changes)
+    n_orig = len(geometry.point["id"])
+    added_faces = int(report["added_faces"])
+    if added_faces > 0 and len(result.point["id"]) > n_orig:
+        cap_corners = np.asarray(result.corner["point"][-added_faces * TRIANGLE :], dtype=np.intp).reshape(-1, TRIANGLE)
+        orig_ids = geometry.point["id"]
+        out_ids = result.point["id"]
+        origins: dict[str, list[int]] = {}
+        for tri in cap_corners.tolist():
+            cap_row = tri[2]
+            if cap_row >= n_orig:
+                key = str(int(out_ids[cap_row]))
+                bucket = origins.setdefault(key, [])
+                for row in (tri[0], tri[1]):
+                    pid = int(orig_ids[row])
+                    if pid not in bucket:
+                        bucket.append(pid)
+        if origins:
+            report["cap_point_origins"] = origins
+    return result, report
 
 
 def _mirror_drivers(drivers: Data) -> Data:
@@ -777,7 +811,7 @@ def _names(value: Geometry | Skeleton | Data) -> list[str]:
     return [*value.whole.get("joints", ()), *value.whole.get("landmarks", ()), *named]
 
 
-@register(id="mirror")
+@register(id="mirror", point_sources=points_from("geometry"))
 def mirror(
     geometry: Geometry | Skeleton | Data,
     *,
@@ -917,7 +951,7 @@ def _parse_seam_mask(
     return mesh_extract.extract_mask_by_seam(_tables(geometry), seam_ids, keep_arr)
 
 
-@register(id="extract_faces")
+@register(id="extract_faces", point_sources=points_from("geometry"))
 def extract_faces(
     geometry: Geometry,
     *,

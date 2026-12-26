@@ -9,6 +9,7 @@ use kata_lib::{
         cage::{
             Cage,
             guide::{self, CurveBindSpec},
+            slide::EdgeSlideSpec,
             subdivide_region::SubdivideRegionSpec,
         },
         patch,
@@ -76,6 +77,18 @@ pub(super) fn kernel_subdivide_region<'py>(
     let cage: Cage = from_python(cage, "cage")?;
     let spec: SubdivideRegionSpec = from_python(spec, "spec")?;
     let (stencil, report) = py.detach(|| cage.subdivide_region(&spec)).map_err(input)?;
+    Ok((to_python(py, &stencil)?, to_python(py, &report)?))
+}
+
+#[pyfunction]
+pub(super) fn kernel_edge_slide<'py>(
+    py: Python<'py>,
+    cage: &Bound<'py, PyAny>,
+    spec: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let cage: Cage = from_python(cage, "cage")?;
+    let spec: EdgeSlideSpec = from_python(spec, "spec")?;
+    let (stencil, report) = py.detach(|| cage.edge_slide(&spec)).map_err(input)?;
     Ok((to_python(py, &stencil)?, to_python(py, &report)?))
 }
 

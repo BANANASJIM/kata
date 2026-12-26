@@ -7,7 +7,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
-from kata.core.algorithm import points_from, query, register
+from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.value import Geometry
 from kata.kernels import native
 
@@ -100,7 +100,60 @@ def curl_noise_3d(  # noqa: PLR0913
     )
 
 
-@register(id="curve_resample")
+def _curve_segments(curves: Geometry) -> dict[tuple[int, int], list[int]]:
+    """Map each maximal directed unbranched segment `(start_id, end_id)` to all point IDs along it."""
+    if "point" not in curves.edge or len(curves.edge["point"]) == 0:
+        return {}
+    ids = curves.point["id"]
+    edges = np.asarray(curves.edge["point"], dtype=np.intp)
+    n_pts = len(ids)
+    in_deg = np.zeros(n_pts, dtype=np.intp)
+    children: list[list[int]] = [[] for _ in range(n_pts)]
+    for u, v in edges.tolist():
+        children[u].append(v)
+        in_deg[v] += 1
+    starts = [i for i in range(n_pts) if len(children[i]) > 0 and (in_deg[i] != 1 or len(children[i]) != 1)]
+    segments: dict[tuple[int, int], list[int]] = {}
+    for start in starts:
+        for nxt in children[start]:
+            chain_ids = [int(ids[start]), int(ids[nxt])]
+            cur = nxt
+            while in_deg[cur] == 1 and len(children[cur]) == 1:
+                cur = children[cur][0]
+                chain_ids.append(int(ids[cur]))
+            segments[chain_ids[0], chain_ids[-1]] = chain_ids
+    return segments
+
+
+def _curve_resample_sources(
+    arguments: Mapping[str, Any], _report: Mapping[str, Any], output_rows: PointRows
+) -> dict[str, set[int]]:
+    curves = arguments["curves"]
+    in_ids = set(curves.point["id"].tolist())
+    wanted = set(output_rows.values())
+    found = wanted & in_ids
+    missing = wanted - in_ids
+    if not missing:
+        return {"curves": found}
+    spec: dict[str, Any] = {
+        "step_m": arguments.get("step_m"),
+        "count": arguments.get("count"),
+        "curvature_weight": arguments.get("curvature_weight", 0.0),
+        "max_turn_deg": arguments.get("max_turn_deg"),
+        "interpolation": arguments.get("interpolation", "linear"),
+        "recompute_normals": arguments.get("recompute_normals", True),
+    }
+    mesh, _ = native.curve_resample(_pack_curves(curves), spec)
+    out = packing.to_geometry(mesh, _curve_whole(curves))
+    in_segs = _curve_segments(curves)
+    out_segs = _curve_segments(out)
+    for key, out_chain in out_segs.items():
+        if missing.intersection(out_chain):
+            found.update(in_segs.get(key, ()))
+    return {"curves": found}
+
+
+@register(id="curve_resample", point_sources=_curve_resample_sources)
 def curve_resample(  # noqa: PLR0913
     curves: Geometry,
     *,

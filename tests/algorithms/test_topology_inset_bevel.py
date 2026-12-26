@@ -439,8 +439,11 @@ def test_bevel_uv_seam_rejection_and_zero_bleed() -> None:
     uv = np.vstack([island_left, island_right, island_left, island_right])
     seamed = grid3.replace(corner={"uv": uv})
 
-    with pytest.raises(ValueError, match="segments=2"):
-        topo.bevel(seamed, vertices=[101, 104, 107], width_m=0.2, closed=False, segments=1)
+    out1, rep1 = topo.bevel(seamed, vertices=[101, 104, 107], width_m=0.2, closed=False, segments=1)
+    _assert_valid_all_quad(out1, rep1)
+    u1 = out1.corner["uv"][:, 0]
+    assert not np.any((u1 > 0.2 + 1e-5) & (u1 < 0.8 - 1e-5))
+    assert any("UV seam" in w for w in rep1.get("warnings", ()))
 
     out2, rep2 = topo.bevel(seamed, vertices=[101, 104, 107], width_m=0.2, closed=False, segments=2)
     _assert_valid_all_quad(out2, rep2)

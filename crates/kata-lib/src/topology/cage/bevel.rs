@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::plan::{Edge, Plan, VertexFan, sides};
 use super::strip::chain;
+use super::symmetry::{self, MirrorRelation};
 
 const MAX_EDGE_FRAC: f32 = 0.45;
 const MIN_KITE_FRAC: f32 = 0.15;
@@ -588,20 +589,25 @@ fn build_center_vertices(
     center
 }
 
-fn check_single_segment_seams(plan: &Plan<'_>, edges: &[Edge]) -> Result<(), String> {
+fn note_single_segment_seams(plan: &mut Plan<'_>, edges: &[Edge]) {
     for &e in edges {
-        plan.check_seam(e).map_err(|_| {
-            format!(
-                "bevel with segments=1 cannot cross a UV seam on edge {:?}; \
-                 use segments=2 to preserve the seam",
-                plan.stable(&e)
-            )
-        })?;
+        plan.note_seam_crossing(e);
     }
-    Ok(())
 }
 
-pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, segments: usize) -> Result<(), String> {
+struct BevelOutput {
+    center_vertices: Vec<u64>,
+    flank_vertices: Vec<u64>,
+    bevel_faces: Vec<u64>,
+}
+
+fn bevel_single(
+    plan: &mut Plan<'_>,
+    vertices: &[u32],
+    width_m: f32,
+    closed: bool,
+    segments: usize,
+) -> Result<BevelOutput, String> {
     if !width_m.is_finite() || width_m <= 0.0 {
         return Err("bevel width_m must be finite and strictly positive".into());
     }
@@ -618,7 +624,7 @@ pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, 
         side_faces.push(edge_side_faces(plan, e)?);
     }
     if segments == 1 {
-        check_single_segment_seams(plan, &edges)?;
+        note_single_segment_seams(plan, &edges);
     }
 
     let vert_faces = plan.vertex_faces();
@@ -699,11 +705,75 @@ pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, 
     );
 
     let center_vertices = build_center_vertices(plan, vertices, start_cap.as_ref(), end_cap.as_ref(), segments);
+    Ok(BevelOutput {
+        center_vertices,
+        flank_vertices: state.flank_vertices,
+        bevel_faces: state.bevel_faces,
+    })
+}
 
+pub fn bevel(plan: &mut Plan<'_>, vertices: &[u32], width_m: f32, closed: bool, segments: usize) -> Result<(), String> {
+    let out = bevel_single(plan, vertices, width_m, closed, segments)?;
     plan.details = json!({
-        "center_vertices": center_vertices,
-        "flank_vertices": state.flank_vertices,
-        "bevel_faces": state.bevel_faces,
+        "center_vertices": out.center_vertices,
+        "flank_vertices": out.flank_vertices,
+        "bevel_faces": out.bevel_faces,
     });
     Ok(())
+}
+
+pub fn bevel_mirrored(
+    plan: &mut Plan<'_>,
+    vertices: &[u32],
+    width_m: f32,
+    closed: bool,
+    segments: usize,
+) -> Result<(), String> {
+    let sym = symmetry::require_x_symmetry(plan)?;
+    let edges = chain(vertices, closed)?;
+    match sym.classify_edges(plan, &edges) {
+        MirrorRelation::PartialOverlap => Err(
+            "mirror=true: bevel selection partially overlaps its mirror across X=0; \
+             select one side or the full symmetric chain"
+                .into(),
+        ),
+        MirrorRelation::SelfSymmetric => bevel(plan, vertices, width_m, closed, segments),
+        MirrorRelation::Disjoint => {
+            let m_verts = sym.mirror_vertices(vertices);
+            if !closed && vertices.len() >= 2 {
+                let start_shared = vertices[0] == m_verts[0];
+                let end_shared = vertices[vertices.len() - 1] == m_verts[m_verts.len() - 1];
+                if start_shared && end_shared {
+                    let mut combined = vertices.to_vec();
+                    combined.extend(m_verts[1..m_verts.len() - 1].iter().rev().copied());
+                    return bevel(plan, &combined, width_m, true, segments);
+                }
+                if start_shared {
+                    let mut combined: Vec<u32> = m_verts[1..].iter().rev().copied().collect();
+                    combined.extend_from_slice(vertices);
+                    return bevel(plan, &combined, width_m, false, segments);
+                }
+                if end_shared {
+                    let mut combined = vertices.to_vec();
+                    combined.extend(m_verts[..m_verts.len() - 1].iter().rev().copied());
+                    return bevel(plan, &combined, width_m, false, segments);
+                }
+            }
+            if vertices.iter().any(|v| m_verts.contains(v)) {
+                return Err("mirror=true: bevel chain shares an interior vertex with its mirror across X=0".into());
+            }
+            let mut out = bevel_single(plan, vertices, width_m, closed, segments)?;
+            let other = bevel_single(plan, &m_verts, width_m, closed, segments)
+                .map_err(|e| format!("mirror=true: mirrored bevel conflict ({e})"))?;
+            out.center_vertices.extend(other.center_vertices);
+            out.flank_vertices.extend(other.flank_vertices);
+            out.bevel_faces.extend(other.bevel_faces);
+            plan.details = json!({
+                "center_vertices": out.center_vertices,
+                "flank_vertices": out.flank_vertices,
+                "bevel_faces": out.bevel_faces,
+            });
+            Ok(())
+        }
+    }
 }
