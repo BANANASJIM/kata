@@ -376,7 +376,8 @@ pub fn exterior(mesh: &Mesh, vertex: u32) -> usize {
 // Smallest spherical cap of the incident unit normals. At a knife edge its
 // axis bisects the two walls regardless of their areas. Limiting the miter
 // length to the requested depth lets the lining taper at a tight return.
-fn offset_axis(normals: &[DVec3]) -> DVec3 {
+#[must_use]
+pub fn offset_axis(normals: &[DVec3]) -> DVec3 {
     let mut axis = DVec3::ZERO;
     let mut cosine = 1.;
     for (i, &a) in normals.iter().enumerate() {

@@ -185,3 +185,43 @@ def test_partial_refinement_keeps_all_return_layers_aligned(steps: int, twist: f
     assert len(report["panel_point_ids"]["a"]) == 7 * (3 * steps + 1)
     shell = garment.garment_shell(sheet, thickness_m=0.001)
     assert garment.garment_measure(shell)["self_crossings"] == 0
+
+
+@pytest.mark.parametrize(
+    ("steps", "twist", "intervals"), [(5, 0.31, None), (7, 0.31, None), (9, 0.3, [7, 9, 11]), (7, 0.5, None)]
+)
+@pytest.mark.parametrize("depth", [0.0001, 0.001])
+def test_twisted_fold_lining_keeps_outer_surface_and_closes_the_fold(
+    steps: int, twist: float, intervals: list[int] | None, depth: float
+) -> None:
+    pattern = _pattern(steps, twist)
+    if intervals:
+        for panel in pattern["panels"].values():
+            panel["pleat"]["intervals"] = intervals
+    sheet, report = garment.garment_assemble(pattern=pattern)
+    assert not report["warnings"]
+    assert not mesh.intersecting_faces(sheet, touch=0)["crossing"].size
+    triangles = packing.triangles(sheet)
+    marked = np.concatenate([triangles[:, [0, 1]], triangles[:, [1, 2]], triangles[:, [2, 0]]])
+    marked = np.unique(np.sort(marked, axis=1), axis=0)
+    sheet = sheet.replace(
+        point={"morph/shift": sheet.point["position"] * 0.01},
+        edge={"point": marked, "seam": np.ones(len(marked), bool)},
+    )
+    shell = garment.garment_shell(sheet, thickness_m=depth)
+    for source, output in [(sheet.point, shell.point), (sheet.face, shell.face), (sheet.corner, shell.corner)]:
+        for key, column in source.items():
+            np.testing.assert_array_equal(output[key][: len(column)], column)
+    assert not mesh.intersecting_faces(shell, touch=0)["crossing"].size
+    assert garment.garment_measure(shell, pattern=pattern)["self_crossings"] == 0
+    faces = packing.triangles(shell)
+    xyz = shell.point["position"]
+    a, b, c = xyz[faces].transpose(1, 0, 2)
+    assert np.all(np.linalg.norm(np.cross(b - a, c - a), axis=1) > 0)
+    assert len(np.unique(xyz, axis=0)) == len(xyz)
+    edges = np.concatenate([faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]]])
+    directed = {tuple(edge) for edge in edges}
+    assert len(directed) == len(edges)
+    assert all((j, i) in directed for i, j in directed)
+    assert np.all(shell.edge["seam"])
+    assert all(tuple(pair) in directed for pair in shell.edge["point"])

@@ -1,7 +1,8 @@
 //! Copy the outer stations onto a lining, with the bordering face as each rim's parent.
+mod fold;
 use kata_kernel::resample::{Placement, Stencil, resample};
 use kata_lib::intersect::{self_intersecting_faces, surface};
-use kata_lib::panels::thicken;
+use kata_lib::panels::{face_range, thicken};
 use kata_model::{Attribute, Level, Mesh, area_normals, element_id};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -10,15 +11,24 @@ fn inner(id: u64) -> u64 {
     element_id(&[id])
 }
 
+type Edge = [u64; 2];
+type MovedEdges = BTreeMap<Edge, Edge>;
+
+fn sorted(mut edge: Edge) -> Edge {
+    edge.sort_unstable();
+    edge
+}
+
 // Only the two walls inherit lines. A rim diagonal is a new edge even
 // though its two endpoints descend from the ends of a marked edge.
-fn wall_edges(column: &Attribute) -> Attribute {
+fn wall_edges(column: &Attribute, moved: &MovedEdges) -> Attribute {
     let old = column.edges.as_ref().expect("edge column");
     let rows: Vec<_> = (0..old.len()).chain(0..old.len()).collect();
     let edges = old.iter().copied().chain(old.iter().map(|edge| {
-        let mut pair = edge.map(inner);
-        pair.sort_unstable();
-        pair
+        moved
+            .get(&sorted(*edge))
+            .copied()
+            .unwrap_or_else(|| sorted(edge.map(inner)))
     }));
     Attribute {
         edges: Some(edges.collect()),
@@ -27,39 +37,87 @@ fn wall_edges(column: &Attribute) -> Attribute {
     }
 }
 
-// Subdividing a return adds points partway into its narrowing gap. Back
-// off only the intersecting cells, keeping all copies of a station together.
-fn fit_lining(positions: &mut [[f32; 3]], faces: &[[u32; 3]], twin: &[u32], ids: &[u64]) -> Result<(), String> {
-    let n = twin.len();
-    loop {
-        let target = surface(positions, faces).ok_or("shell needs a surface with triangles")?;
-        let hits = self_intersecting_faces(&target, 0.).crossing;
-        let points: BTreeSet<_> = hits
-            .iter()
-            .flatten()
-            .flat_map(|&i| faces[i as usize])
-            .filter_map(|v| (v as usize).checked_sub(n))
-            .map(|i| twin[i] as usize)
-            .collect();
-        if points.is_empty() {
-            return Ok(());
-        }
-        for i in points {
-            let outer = positions[i];
-            let inner = positions[n + i];
-            let next = std::array::from_fn(|j| outer[j].midpoint(inner[j]));
-            let bits = next.map(f32::to_bits);
-            if bits == outer.map(f32::to_bits) || bits == inner.map(f32::to_bits) {
-                return Err(format!(
-                    "no room for a lining at point {}, inspect the folds and spacing",
-                    ids[i]
-                ));
+struct Shell {
+    positions: Vec<[f32; 3]>,
+    indices: Vec<[u32; 3]>,
+    parents: Vec<Option<u32>>,
+    rows: Vec<u32>,
+    ids: Vec<u64>,
+}
+
+impl Shell {
+    // Keep all shading copies and both sides of a split at the same depth.
+    fn fit_lining(&mut self, twin: &[u32]) -> Result<(), String> {
+        let n = twin.len();
+        loop {
+            let target = surface(&self.positions, &self.indices).ok_or("shell needs a surface with triangles")?;
+            let hits = self_intersecting_faces(&target, 0.).crossing;
+            let points: BTreeSet<_> = hits
+                .iter()
+                .flatten()
+                .flat_map(|&i| self.indices[i as usize])
+                .filter(|&v| v as usize >= n)
+                .map(|i| twin[self.rows[i as usize] as usize])
+                .collect();
+            if points.is_empty() {
+                return Ok(());
             }
-            positions[n + i] = next;
+            for (j, &source) in self.rows.iter().enumerate().skip(n) {
+                let i = source as usize;
+                if !points.contains(&twin[i]) {
+                    continue;
+                }
+                let outer = self.positions[i];
+                let inner = self.positions[j];
+                let next = std::array::from_fn(|k| outer[k].midpoint(inner[k]));
+                let bits = next.map(f32::to_bits);
+                if bits == outer.map(f32::to_bits) || bits == inner.map(f32::to_bits) {
+                    return Err(format!(
+                        "no room for a lining at point {}, inspect the folds and spacing",
+                        self.ids[i]
+                    ));
+                }
+                self.positions[j] = next;
+            }
         }
-        for (i, &j) in twin.iter().enumerate() {
-            positions[n + i] = positions[n + j as usize];
+    }
+
+    fn stencil(mut self, mesh: &Mesh) -> Result<Stencil, String> {
+        // Reverse winding around the same fan root while retaining polygons.
+        let polygon_sizes = mesh.polygon_sizes.as_ref().map(|sizes| {
+            let mut start = mesh.indices.len();
+            for &size in sizes.iter() {
+                let end = start + size as usize - 2;
+                self.indices[start..end].reverse();
+                self.parents[start..end].reverse();
+                start = end;
+            }
+            let mut output = sizes.to_vec();
+            output.extend_from_within(..);
+            output.resize(output.len() + self.indices.len() - start, 3);
+            output.into()
+        });
+        // Rim and bevel faces have independent shading corners.
+        for face in &mut self.indices[2 * mesh.indices.len()..] {
+            for corner in face {
+                let i = *corner as usize;
+                *corner = u32::try_from(self.rows.len()).map_err(|e| e.to_string())?;
+                self.rows.push(self.rows[i]);
+                self.ids.push(self.ids[i]);
+                self.positions.push(self.positions[i]);
+            }
         }
+        Ok(Stencil {
+            placement: Some(Placement {
+                positions: self.positions.into(),
+                point_ids: self.ids.into(),
+            }),
+            rows: self.rows.into_iter().map(|i| vec![(i, 1.)]).collect(),
+            indices: self.indices.into(),
+            parents: self.parents,
+            polygon_sizes,
+            ..Stencil::default()
+        })
     }
 }
 
@@ -78,51 +136,22 @@ pub fn shell(mesh: &Mesh, thickness: f32) -> Result<Mesh, String> {
     let mut regions = mesh.regions.clone();
     let faces = mesh.face_keys();
     let polygons = mesh.triangle_polygons();
-    let mut parents = thicken(&mut positions, &mut indices, &mut regions, &twin, thickness, |i| {
+    let parents = thicken(&mut positions, &mut indices, &mut regions, &twin, thickness, |i| {
         faces[polygons[i] as usize]
     })?;
-    // The reversed lining fans share the original fan root. Reverse each
-    // fan's triangle order too so its corners still form one polygon.
-    let polygon_sizes = mesh.polygon_sizes.as_ref().map(|sizes| {
-        let mut start = mesh.indices.len();
-        for &size in sizes.iter() {
-            let end = start + size as usize - 2;
-            indices[start..end].reverse();
-            parents[start..end].reverse();
-            start = end;
-        }
-        let mut output = sizes.to_vec();
-        output.extend_from_within(..);
-        output.resize(output.len() + indices.len() - start, 3);
-        output.into()
-    });
-    fit_lining(&mut positions, &indices, &twin, &ids)?;
+    let rim_end = indices.len();
+    let mut shell = Shell {
+        positions,
+        indices,
+        parents,
+        rows: (0_u32..).take(ids.len()).cycle().take(2 * ids.len()).collect(),
+        ids: ids.iter().copied().chain(ids.iter().copied().map(inner)).collect(),
+    };
+    let moved = shell.split_folds(mesh, &twin, thickness)?;
+    shell.fit_lining(&twin)?;
+    let stencil = shell.stencil(mesh)?;
     let mut source = mesh.clone();
     source.attributes.retain(|_, column| column.level != Level::Edge);
-    let mut rows: Vec<_> = (0_u32..).take(ids.len()).map(|i| vec![(i, 1.)]).collect();
-    rows.extend_from_within(..);
-    let mut point_ids: Vec<_> = ids.iter().copied().chain(ids.iter().copied().map(inner)).collect();
-    // A rim has its own shading corners, independent of the walls' normals.
-    for face in &mut indices[2 * mesh.indices.len()..] {
-        for corner in face {
-            let i = *corner as usize;
-            *corner = u32::try_from(rows.len()).map_err(|e| e.to_string())?;
-            rows.push(rows[i].clone());
-            point_ids.push(point_ids[i]);
-            positions.push(positions[i]);
-        }
-    }
-    let stencil = Stencil {
-        placement: Some(Placement {
-            positions: positions.into(),
-            point_ids: point_ids.into(),
-        }),
-        rows,
-        indices: indices.into(),
-        parents,
-        polygon_sizes,
-        ..Stencil::default()
-    };
     let mut result = resample(&source, &stencil)?.mesh;
     let generated = result.face_ids.as_mut().expect("shell derives face IDs");
     Arc::make_mut(generated)[..faces.len()].copy_from_slice(&faces);
@@ -131,9 +160,14 @@ pub fn shell(mesh: &Mesh, thickness: f32) -> Result<Mesh, String> {
             .regions
             .insert(key.into(), regions.remove(key).expect("shell region"));
     }
+    if result.indices.len() > rim_end {
+        let extra = face_range(rim_end, result.indices.len())?;
+        let lining = result.regions.get_mut("lining").expect("lining region");
+        *lining = lining.iter().chain(extra.iter()).copied().collect();
+    }
     for (name, column) in &mesh.attributes {
         if column.level == Level::Edge {
-            result.attributes.insert(name.clone(), wall_edges(column));
+            result.attributes.insert(name.clone(), wall_edges(column, &moved));
         }
     }
     let mut normals = area_normals(&result.positions, &result.indices);
