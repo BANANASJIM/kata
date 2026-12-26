@@ -422,15 +422,28 @@ impl Body {
         if !self.tri_rest.is_empty() && !has_membrane {
             return Err(Error::Failed("tri_rest requires positive membrane_moduli".into()));
         }
-        if (!self.tri_rest.is_empty() && self.tri_rest.len() != self.triangles.len())
-            || self
-                .tri_rest
-                .iter()
-                .any(|t| !positive(t.area) || !t.dm_inv.iter().all(|n| n.is_finite()))
-        {
-            return Err(Error::Failed(
-                "supply one finite inverse and positive rest area per triangle".into(),
-            ));
+        self.validate_panels()
+    }
+
+    fn validate_panels(&self) -> Result<(), Error> {
+        if !self.tri_rest.is_empty() && self.tri_rest.len() != self.triangles.len() {
+            return Err(Error::Failed("supply one tri_rest entry per triangle".into()));
+        }
+        for (panel, t) in self.tri_rest.iter().enumerate() {
+            if !positive(t.area) {
+                return Err(Error::Invalid(format!(
+                    "panel {panel} requires a positive finite rest area"
+                )));
+            }
+            let [a, b, c, d] = t.dm_inv;
+            // Round both products alike so identical rows cancel even for inexact products.
+            let (ad, bc) = (a * d, b * c);
+            let det = ad - bc;
+            if det == 0. || !det.is_finite() {
+                return Err(Error::Invalid(format!(
+                    "panel {panel} requires an invertible dm_inv (finite inverse material edge matrix)"
+                )));
+            }
         }
         Ok(())
     }
@@ -512,8 +525,11 @@ impl Problem {
                 "give one nonnegative friction coefficient per contact pair".into(),
             ));
         }
-        for body in &self.bodies {
-            body.validate()?;
+        for (index, body) in self.bodies.iter().enumerate() {
+            body.validate().map_err(|error| match error {
+                Error::Invalid(message) => Error::Invalid(format!("body {index}: {message}")),
+                other => other,
+            })?;
         }
         for att in &self.attachments {
             self.validate_attachment(att)?;

@@ -437,3 +437,236 @@ fn point_triangle_attachment_cross_link_and_gravity_work_together() {
     assert!(attached[1].abs() < 2e-4);
     assert!((attached[2] - 1.2).abs() < 2e-4);
 }
+
+const ARM: f64 = 0.12;
+const FOLD_WEIGHT: f64 = 6. * 0.3 / (0.2 + ARM);
+
+fn folded_panel(angle: f64) -> Problem {
+    let mut problem = scene();
+    let b = &mut problem.bodies[0];
+    b.rest = vec![
+        [0., 0., 0.],
+        [0.3, 0., 0.],
+        [0.05, 0.2, 0.],
+        [0.1, -ARM * angle.cos(), -ARM * angle.sin()],
+    ];
+    b.start.clone_from(&b.rest);
+    b.target.clone_from(&b.rest);
+    b.tri_rest.clear();
+    b.hinges.clear();
+    b.bending_nm = 1e-2;
+    problem
+}
+
+fn same_equilibrium(a: &Problem, b: &Problem) {
+    let x = equilibrium(a);
+    let y = equilibrium(b);
+    for (p, q) in x[0].iter().flatten().zip(y[0].iter().flatten()) {
+        assert!((p - q).abs() < 1e-10, "{x:?} vs {y:?}");
+    }
+}
+
+#[test]
+fn signed_bending_recovers_from_snap_through_mirror() {
+    for angle in [0.35, -0.35] {
+        let mut problem = folded_panel(angle);
+        // Reflection preserves every edge length and reverses only the fold.
+        problem.bodies[0].start[3][2] *= -1.;
+        let tip = equilibrium(&problem)[0][3];
+        assert!((tip[2] - problem.bodies[0].rest[3][2]).abs() < 1e-5, "{tip:?}");
+    }
+}
+
+#[test]
+fn flat_and_nearly_reversed_folds_match_small_angle_torque() {
+    let almost_pi = std::f64::consts::PI - 1e-8;
+    for (angle, load) in [(0., -1e-3), (almost_pi, -1e-3), (-almost_pi, 1e-3)] {
+        for stiffness in [1e-2, 1e-1] {
+            let mut problem = folded_panel(angle);
+            let b = &mut problem.bodies[0];
+            b.bending_nm = stiffness;
+            b.loads.push((3, [0., 0., load]));
+            let reply = solve(&problem, &settings().solver).expect("solver run");
+            assert!(reply.converged && reply.newton_steps < 25, "{reply:?}");
+            assert_eq!(reply.retries, 0);
+            // F * arm = dE/dtheta = 2 * stiffness * weight * delta_theta.
+            let expected = ARM * load * ARM / (2. * stiffness * FOLD_WEIGHT);
+            let tip = reply.positions[0][3];
+            let rest = problem.bodies[0].rest[3];
+            assert!(tip[1] * rest[1] > 0., "{tip:?}");
+            let actual = tip[2] - rest[2];
+            assert!((actual / expected - 1.).abs() < 0.01, "{actual} vs {expected}");
+        }
+    }
+}
+
+#[test]
+fn folded_panel_matches_an_explicit_shell_hinge() {
+    let mut problem = folded_panel(0.25);
+    problem.bodies[0].loads.push((3, [0., 0., 5e-3]));
+    let mut explicit = problem.clone();
+    explicit.bodies[0].hinges.push(Hinge {
+        verts: [0, 1, 2, 3],
+        rest_angle: 0.25,
+        edge_over_height: FOLD_WEIGHT,
+        stiffness: problem.bodies[0].bending_nm,
+    });
+    explicit.bodies[0].bending_nm = 0.;
+    same_equilibrium(&problem, &explicit);
+    explicit.bodies[0].bending_nm = 1.;
+    same_equilibrium(&problem, &explicit);
+}
+
+#[test]
+fn panel_bending_uses_the_material_edge_and_area() {
+    let mut problem = scene();
+    let b = &mut problem.bodies[0];
+    b.rest[1][0] = 2.;
+    b.rest[3][1] = -1.5;
+    // The shared edge is the difference of the two material columns on the first face.
+    b.triangles[0] = [2, 0, 1];
+    b.tri_rest[0].dm_inv = [-1., -1., 1., 0.];
+    b.tri_rest[1].dm_inv = [0., -1., 1., 0.];
+    b.hinges[0].edge_over_height = 3.;
+    b.loads.push((3, [0., 0., -0.05]));
+    let mut implicit = problem.clone();
+    implicit.bodies[0].hinges.clear();
+    implicit.bodies[0].bending_nm = 1.;
+    same_equilibrium(&problem, &implicit);
+}
+
+#[test]
+fn panel_bending_requires_an_invertible_metric() {
+    let mut problem = scene();
+    let b = &mut problem.bodies[0];
+    b.rest = vec![[0., 0., 0.], [0.2, 0., 0.], [0., 0.2, 0.], [0., -0.16, -0.12]];
+    b.start.clone_from(&b.rest);
+    b.start[3][2] *= -1.;
+    b.target.clone_from(&b.rest);
+    b.membrane_moduli = [40., 80.];
+    b.hinges.clear();
+    b.tri_rest = [[5., 0., 0., 5.], [0., -5., 5., 0.]]
+        .into_iter()
+        .map(|dm_inv| TriRest { dm_inv, area: 0.02 })
+        .collect();
+    assert!((equilibrium(&problem)[0][3][2] - 0.12).abs() < 1e-5);
+    problem.bodies[0].bending_nm = 0.01;
+    assert!((equilibrium(&problem)[0][3][2] + 0.12).abs() < 1e-5);
+
+    for singular in [[5.; 4], [5., 0., 0., 0.], [0.; 4]] {
+        problem.bodies[0].tri_rest[0].dm_inv = singular;
+        invalid_bending(&problem, "body 0: panel 0 requires an invertible dm_inv");
+    }
+}
+
+#[test]
+fn solid_bending_matches_all_six_tetrahedron_hinges() {
+    for moduli in [[0., 0.], [10., 20.]] {
+        let mut problem = solid();
+        problem.bodies[0].membrane_moduli = moduli;
+        problem.bodies[0].loads.push((3, [0., -2., -1.]));
+        let unbent = equilibrium(&problem)[0][3];
+        let k = 2e-2;
+        let mut explicit = problem.clone();
+        // Three unit edges meet orthogonal faces. The other three border the equilateral face.
+        for verts in [[0, 1, 3, 2], [0, 2, 1, 3], [0, 3, 2, 1]] {
+            explicit.bodies[0].hinges.push(Hinge {
+                verts,
+                rest_angle: std::f64::consts::FRAC_PI_2,
+                edge_over_height: 3.,
+                stiffness: k,
+            });
+        }
+        for verts in [[1, 2, 3, 0], [1, 3, 0, 2], [2, 3, 1, 0]] {
+            explicit.bodies[0].hinges.push(Hinge {
+                verts,
+                rest_angle: (-1. / 3_f64.sqrt()).acos(),
+                edge_over_height: 12. / (1. + 3_f64.sqrt()),
+                stiffness: k,
+            });
+        }
+        problem.bodies[0].bending_nm = k;
+        assert!((equilibrium(&problem)[0][3][1] - unbent[1]).abs() > 1e-4);
+        same_equilibrium(&problem, &explicit);
+    }
+}
+
+fn guided_panel() -> Problem {
+    let mut problem = scene();
+    let b = &mut problem.bodies[0];
+    b.tri_rest.clear();
+    b.hinges.clear();
+    b.membrane_moduli = [0., 0.];
+    b.bending_nm = 1.;
+    b.guide_n_m = 1.;
+    b.loads.push((3, [0., 0., -0.01]));
+    problem
+}
+
+#[test]
+fn singular_rest_hinges_are_skipped_and_singular_starts_are_rejected() {
+    for (i, point) in [(1, [0., 0., 0.]), (3, [0.5, 0., 0.]), (3, [0.5, 1., 0.])] {
+        let mut problem = guided_panel();
+        problem.bodies[0].rest[i] = point;
+        // With no rest hinge, only the unit guide spring resists the load.
+        assert!((equilibrium(&problem)[0][3][2] + 0.01).abs() < 1e-6);
+
+        let mut invalid = guided_panel();
+        invalid.bodies[0].start[i] = point;
+        let error = solve(&invalid, &settings().solver).expect_err("singular starting fold");
+        assert!(error.to_string().contains("Initial state is not valid"), "{error}");
+    }
+}
+
+fn invalid_bending(problem: &Problem, reason: &str) {
+    let error = solve(problem, &settings().solver).expect_err(reason);
+    assert!(
+        matches!(error, kata_physics::Error::Invalid(ref message) if message.contains(reason)),
+        "{error}"
+    );
+}
+
+#[test]
+fn implicit_bending_rejects_inconsistent_winding() {
+    let mut problem = guided_panel();
+    problem.bodies[0].triangles[1] = [0, 1, 3];
+    invalid_bending(&problem, "inconsistent face winding");
+}
+
+#[test]
+fn rejects_unrepresentable_bending_coefficients() {
+    let reason = "effective bending coefficient";
+    let mut implicit = guided_panel();
+    implicit.bodies[0].bending_nm = 1e308;
+    invalid_bending(&implicit, reason);
+
+    for (stiffness, weight) in [(1e308, 3.), (1e-300, 1e-100)] {
+        let mut explicit = scene();
+        let hinge = &mut explicit.bodies[0].hinges[0];
+        hinge.stiffness = stiffness;
+        hinge.edge_over_height = weight;
+        invalid_bending(&explicit, reason);
+    }
+}
+
+#[test]
+fn manifold_edges_still_bend_next_to_a_non_manifold_edge() {
+    let mut problem = guided_panel();
+    let b = &mut problem.bodies[0];
+    b.triangles = vec![[0, 1, 2], [0, 3, 1], [0, 1, 4], [1, 3, 5]];
+    b.surface_points = 6;
+    b.rest.extend([[0., 0., 1.], [1., -1., 0.]]);
+    b.start.clone_from(&b.rest);
+    b.target.clone_from(&b.rest);
+    b.pin_groups[0].points.push(4);
+    b.loads.push((5, [0., 0., -0.02]));
+    let mut explicit = problem.clone();
+    explicit.bodies[0].bending_nm = 0.;
+    explicit.bodies[0].hinges.push(Hinge {
+        verts: [1, 3, 5, 0],
+        rest_angle: 0.,
+        edge_over_height: 6.,
+        stiffness: 1.,
+    });
+    same_equilibrium(&problem, &explicit);
+}

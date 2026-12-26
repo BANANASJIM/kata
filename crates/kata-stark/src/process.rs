@@ -87,6 +87,10 @@ impl Run {
             ))
         })?;
         if !status.success() {
+            // Request errors precede Newton. Keep the repair hint separate from Stark's startup log.
+            if let Some(reason) = log.lines().rev().find_map(|line| line.strip_prefix("kata-stark: ")) {
+                return Err(Error::Invalid(reason.into()));
+            }
             let first =
                 known_cause(&log).map_or_else(|| format!("Stark stopped ({status})."), |c| format!("{c} ({status})."));
             return Err(Error::Failed(format!(

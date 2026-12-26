@@ -7,6 +7,8 @@ fn energies_stamp() -> String {
         .chain_update([0])
         .chain_update(include_bytes!("cpp/energies.h"))
         .chain_update([0])
+        .chain_update(include_bytes!("cpp/hinges.cpp"))
+        .chain_update([0])
         .chain_update(include_bytes!("cpp/main.cpp"))
         .chain_update([0])
         .chain_update(include_bytes!("cpp/protocol.h"))

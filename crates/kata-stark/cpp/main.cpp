@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <iostream>
 #include <limits>
+#include <stdexcept>
 #include <unistd.h>
 
 #include <stark>
@@ -15,6 +16,11 @@
 #include "sweep.h"
 
 namespace {
+int invalid_request(const std::exception& error) {
+    std::cerr << "kata-stark: " << error.what() << std::endl;
+    return 2;
+}
+
 struct Built {
     std::vector<stark::PointSetHandler> sets;
     kata::Sweep sweep;
@@ -91,11 +97,6 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
                 energies.add_membrane(set, body, body.membrane_mu, body.membrane_kappa);
             }
             energies.add_auxiliaries(set, body);
-            if (body.hinges.empty() && body.bending > 0.0) {
-                stark::EnergyDiscreteShells::Params shells;
-                shells.stiffness = body.bending;
-                deformables.discrete_shells->add(set, body.triangles, shells);
-            }
         }
 
         std::vector<bool> pinned_any(body.start.size(), false);
@@ -261,8 +262,7 @@ int main() {
     try {
         r = kata::read_request(stdin);
     } catch (const std::exception& e) {
-        std::cerr << "kata-stark: " << e.what() << std::endl;
-        return 2;
+        return invalid_request(e);
     }
 
     stark::Settings settings;
@@ -285,7 +285,11 @@ int main() {
     stark::Simulation sim(settings);
     kata::Energies energies(sim.stark, sim.deformables->point_sets);
     Built built;
-    build(sim, energies, r, built);
+    try {
+        build(sim, energies, r, built);
+    } catch (const std::invalid_argument& e) {
+        return invalid_request(e);
+    }
     const auto& dyn = *sim.deformables->point_sets;
 
     // Every residual is taken at the current Newton iterate; keep that state so the reply's positions and residual
