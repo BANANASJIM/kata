@@ -441,9 +441,9 @@ def test_cull_faces_cover_region_filtering_and_errors() -> None:
     _, rep_multi_reg = mesh.cull_faces(body, [cover_a, cover_b], mode="rays", cover_region=["top", "bottom"])
     assert rep_multi_reg["removed_faces"] == 4
 
-    with pytest.raises(ValueError, match=r"no face region 'lft'.*did you mean 'left'.*available:"):
+    with pytest.raises(ValueError, match=r"no region 'lft'.*did you mean 'left'.*available:"):
         mesh.cull_faces(body, cover, cover_region="lft")
-    with pytest.raises(ValueError, match=r"names an edge line"):
+    with pytest.raises(ValueError, match=r"names a line"):
         mesh.cull_faces(body, cover, cover_region="hem_edge")
     with pytest.raises(ValueError, match=r"matched 0 cover faces"):
         mesh.cull_faces(body, cover, cover_region="empty")

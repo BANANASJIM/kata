@@ -1,4 +1,4 @@
-"""Pure-array occlusion detection and topological margin dilation for face culling."""
+"""Pure-array occlusion detection, topological margin dilation, and cull table execution."""
 
 from __future__ import annotations
 
@@ -9,7 +9,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.kernels import native
-from kata.kernels.mesh.topology import EPS, MANIFOLD_EDGE_FACES
+from kata.kernels.mesh import extract as mesh_extract
+from kata.kernels.mesh.topology import (
+    EPS,
+    MANIFOLD_EDGE_FACES,
+    MeshTables,
+    polygon_faces,
+    surviving_edge_counts,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -21,6 +28,9 @@ _MID_RING_RAYS = 4
 _OUTER_RING_RAYS = 8
 _SELF_BIAS_SCALE = 1e-5
 _COVERAGE_TOL = 1e-12
+_CULL_MODES = frozenset({"visibility", "rays", "inside"})
+_DEFAULT_VISIBILITY_CONE_DEG = 70.0
+_MAX_CONE_DEG = 90.0
 _F32_DIST_TOL_SCALE = 4.0 * float(np.finfo(np.float32).eps)
 
 
@@ -59,6 +69,30 @@ class RayOptions:
 
 
 @dataclass(frozen=True, slots=True)
+class RawCullParams:
+    """Unvalidated caller parameters for `parse_cull_options`."""
+
+    mode: str
+    clearance_m: float
+    max_distance_m: float | None
+    cone_deg: float | None
+    coverage: float
+    two_sided: bool
+    margin_rings: int
+    tag_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CullOptions:
+    """Validated options for executing a face-cull pass on plain mesh tables."""
+
+    mode: str
+    ray: RayOptions
+    margin_rings: int
+    tag_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RayOcclusion:
     """Per-face occlusion mask and ray-hit diagnostics from outward raycasting."""
 
@@ -70,6 +104,112 @@ class RayOcclusion:
 
 def _dist_tol(scale: float) -> float:
     return _F32_DIST_TOL_SCALE * max(1.0, abs(scale))
+
+
+def _parse_finite_float(name: str, value: Any) -> float:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        message = f"{name} must be a real number, got {type(value).__name__}"
+        raise TypeError(message)
+    out = float(value)
+    if not math.isfinite(out):
+        message = f"{name} must be finite, got {value!r}"
+        raise ValueError(message)
+    return out
+
+
+def _parse_ray_options(raw: RawCullParams, clear_val: float) -> RayOptions:
+    max_dist: float | None = None
+    if raw.max_distance_m is not None:
+        max_dist = _parse_finite_float("max_distance_m", raw.max_distance_m)
+        if max_dist < 0.0:
+            message = f"max_distance_m must be >= 0.0, got {raw.max_distance_m!r}"
+            raise ValueError(message)
+    default_cone = _DEFAULT_VISIBILITY_CONE_DEG if raw.mode == "visibility" else 0.0
+    cone_val = default_cone if raw.cone_deg is None else _parse_finite_float("cone_deg", raw.cone_deg)
+    if not (0.0 <= cone_val < _MAX_CONE_DEG):
+        message = f"cone_deg must be in [0, 90), got {raw.cone_deg!r}"
+        raise ValueError(message)
+    cov_val = _parse_finite_float("coverage", raw.coverage)
+    if not (0.0 < cov_val <= 1.0):
+        message = f"coverage must be in (0, 1], got {raw.coverage!r}"
+        raise ValueError(message)
+    if not isinstance(raw.two_sided, bool | np.bool_):
+        message = f"two_sided must be a bool, got {type(raw.two_sided).__name__}"
+        raise TypeError(message)
+    if max_dist is not None and clear_val > max_dist:
+        message = f"clearance_m ({clear_val:g}) must be <= max_distance_m ({max_dist:g}) in mode={raw.mode!r}"
+        raise ValueError(message)
+    return RayOptions(
+        clearance_m=clear_val,
+        max_distance_m=max_dist,
+        cone_deg=cone_val,
+        two_sided=bool(raw.two_sided),
+        coverage=cov_val,
+        self_occlude=(raw.mode == "visibility"),
+        multi_ring=(raw.mode == "visibility"),
+    )
+
+
+def _validate_inside_options(raw: RawCullParams) -> None:
+    if raw.max_distance_m is not None:
+        message = "max_distance_m is only valid for mode='visibility' or mode='rays'"
+        raise ValueError(message)
+    if raw.cone_deg is not None and _parse_finite_float("cone_deg", raw.cone_deg) != 0.0:
+        message = "cone_deg is only valid for mode='visibility' or mode='rays'"
+        raise ValueError(message)
+    if _parse_finite_float("coverage", raw.coverage) != 1.0:
+        message = "coverage is only valid for mode='visibility' or mode='rays'"
+        raise ValueError(message)
+    if not isinstance(raw.two_sided, bool | np.bool_):
+        message = f"two_sided must be a bool, got {type(raw.two_sided).__name__}"
+        raise TypeError(message)
+    if bool(raw.two_sided):
+        message = "two_sided is only valid for mode='visibility' or mode='rays'"
+        raise ValueError(message)
+
+
+def parse_cull_options(raw: RawCullParams) -> CullOptions:
+    """Validate numeric face-culling parameters and return a normalized `CullOptions`."""
+    if raw.mode not in _CULL_MODES:
+        message = f"unknown mode {raw.mode!r}; expected 'visibility', 'rays' or 'inside'"
+        raise ValueError(message)
+    clear_val = _parse_finite_float("clearance_m", raw.clearance_m)
+    rings = raw.margin_rings
+    if isinstance(rings, bool | np.bool_) or not isinstance(rings, int | np.integer) or rings < 0:
+        message = f"margin_rings must be a non-negative integer, got {rings!r}"
+        raise ValueError(message)
+    if raw.mode != "inside":
+        return CullOptions(
+            mode=raw.mode,
+            ray=_parse_ray_options(raw, clear_val),
+            margin_rings=int(rings),
+            tag_name=raw.tag_name,
+        )
+    _validate_inside_options(raw)
+    return CullOptions(
+        mode=raw.mode,
+        ray=RayOptions(clear_val, None, 0.0, two_sided=False),
+        margin_rings=int(rings),
+        tag_name=raw.tag_name,
+    )
+
+
+def faces_touching_points(
+    positions: NDArray[np.float32],
+    corner_points: NDArray[np.intp],
+    face_sizes: NDArray[np.intp],
+    point_rows: NDArray[np.intp],
+) -> NDArray[np.bool_]:
+    """Boolean face mask selecting every face touching `point_rows` (welded across equal-position UV seams)."""
+    n_faces = len(face_sizes)
+    if n_faces == 0 or len(point_rows) == 0:
+        return np.zeros(n_faces, dtype=bool)
+    first = native.position_remap(positions)
+    welded_corners = first[corner_points]
+    pt_mask = np.zeros(len(positions), dtype=bool)
+    pt_mask[first[point_rows]] = True
+    starts = np.cumsum(face_sizes, dtype=np.intp) - face_sizes
+    return np.asarray(np.logical_or.reduceat(pt_mask[welded_corners], starts), dtype=bool)
 
 
 def triangle_centroids_and_normals(surface: SurfaceData) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
@@ -359,3 +499,126 @@ def dilate_kept_faces(
         touched[welded_corners[np.repeat(out, surface.face_sizes)]] = True
         out = np.logical_or.reduceat(touched[welded_corners], face_starts)
     return np.asarray(out, dtype=bool)
+
+
+def _zero_culled_warning(
+    options: CullOptions,
+    raw_occluded: int,
+    ray_result: RayOcclusion | None,
+) -> str:
+    if raw_occluded > 0:
+        return (
+            f"0 faces culled; all {raw_occluded} occluded face(s) were kept by protect or "
+            f"margin_rings={options.margin_rings}"
+        )
+    if options.mode != "inside" and ray_result is not None:
+        if not options.ray.two_sided and ray_result.valid_hits == 0 and ray_result.front_only_hits > 0:
+            return (
+                "0 faces culled; outward rays hit cover faces from the front side (0 back-face hits) — "
+                "check cover winding with mesh.flip_faces or pass two_sided=True for double-walled covers"
+            )
+        if ray_result.valid_hits == 0 and ray_result.beyond_range_hits > 0 and options.ray.max_distance_m is not None:
+            return (
+                f"0 faces culled; cover was only hit beyond max_distance_m={options.ray.max_distance_m:g} m — "
+                "increase max_distance_m or pass max_distance_m=None"
+            )
+        return (
+            f"0 faces culled; cover did not occlude any faces at clearance_m={options.ray.clearance_m:g} m "
+            "(check cover placement, normals, cone_deg, or max_distance_m)"
+        )
+    return (
+        f"0 faces culled; no faces lay at signed_distance <= {-options.ray.clearance_m:g} m inside cover "
+        "(check cover placement, outward winding, or clearance_m)"
+    )
+
+
+def _evaluate_occlusion(
+    surface: SurfaceData,
+    covers: Sequence[CoverSurface],
+    options: CullOptions,
+) -> tuple[NDArray[np.bool_], RayOcclusion | None, list[str]]:
+    if not covers:
+        return np.zeros(len(surface.face_sizes), dtype=bool), None, ["cover geometry has no faces; 0 faces culled"]
+    if options.mode != "inside":
+        ray_result = occluded_by_rays(surface, covers, options.ray)
+        return ray_result.occluded, ray_result, []
+    occluded, all_closed = occluded_by_inside(surface, covers, clearance_m=options.ray.clearance_m)
+    warnings = (
+        []
+        if all_closed
+        else [
+            (
+                "cover geometry is not watertight closed with outward winding; mode='inside' signed distance can be "
+                "unreliable on open, inconsistently wound, or inward-facing shells (prefer mode='visibility' or "
+                "mode='rays', close with mesh.cap_holes, or fix winding with mesh.flip_faces)"
+            )
+        ]
+    )
+    return occluded, None, warnings
+
+
+def _boundary_edge_count(tables: MeshTables) -> int:
+    counts = surviving_edge_counts(polygon_faces(tables.corner, tables.face))
+    return sum(1 for count in counts.values() if count == 1)
+
+
+def cull_tables(
+    tables: MeshTables,
+    surface: SurfaceData,
+    covers: Sequence[CoverSurface],
+    protected: NDArray[np.bool_],
+    options: CullOptions,
+) -> tuple[dict[str, Any] | None, NDArray[np.bool_], dict[str, Any]]:
+    """Run occlusion culling on plain mesh tables, returning `(compacted_tables_or_None, removed_mask, report)`."""
+    occluded, ray_result, warnings = _evaluate_occlusion(surface, covers, options)
+    kept_initial = (~occluded) | protected
+    keep_face = (
+        dilate_kept_faces(surface, kept_initial, options.margin_rings)
+        if options.margin_rings > 0 and covers
+        else kept_initial
+    )
+    removed_mask = ~keep_face
+    removed_faces = int(removed_mask.sum())
+    total_faces = len(surface.face_sizes)
+    kept_faces = total_faces - removed_faces
+    if removed_faces == 0 and covers:
+        warnings.append(_zero_culled_warning(options, int(occluded.sum()), ray_result))
+
+    out_tables: dict[str, Any] | None = None
+    if options.tag_name is not None or removed_faces == 0:
+        n_pts = len(surface.positions)
+        points_pair = [n_pts, n_pts]
+        boundary_edges = _boundary_edge_count(tables)
+        if options.tag_name is not None and kept_faces == 0:
+            warnings.append(
+                f"all {total_faces} face(s) were tagged in region {options.tag_name!r}; "
+                "pass protect=... or adjust clearance_m/max_distance_m if part of the surface should remain"
+            )
+    else:
+        out_tables, ext_report = mesh_extract.compact_extracted(tables, keep_face)
+        points_pair = ext_report["points"]
+        boundary_edges = ext_report["boundary_edges"]
+        if kept_faces == 0:
+            warnings.append(
+                f"all {total_faces} face(s) were culled, leaving an empty geometry; "
+                "pass protect=... or adjust clearance_m/max_distance_m if part of the surface should remain"
+            )
+
+    report: dict[str, Any] = {
+        "points": points_pair,
+        "faces": [total_faces, total_faces if options.tag_name is not None else kept_faces],
+        "total_faces": total_faces,
+        "kept_faces": kept_faces,
+        "removed_faces": removed_faces,
+        "occluded_faces": int(occluded.sum()),
+        "removed_fraction": removed_faces / total_faces,
+        "removed_face_ids": [int(fid) for fid in tables.face["id"][removed_mask].tolist()],
+        "protected_faces": int(protected.sum()),
+        "margin_kept_faces": int((keep_face & ~kept_initial).sum()),
+        "boundary_edges": boundary_edges,
+        "mode": options.mode,
+        "warnings": warnings,
+    }
+    if options.tag_name is not None:
+        report["tagged_region"] = options.tag_name
+    return out_tables, removed_mask, report
