@@ -304,6 +304,15 @@ def region_edge_chain(
     return _walk_edge_chain(adj, point_ids, region=region, label=label)
 
 
+def region_line_or_faces(geometry: Geometry, name: str, *, label: str) -> dict[str, list[int]]:
+    """Return a named chain of point rows (repeating the first to close) or selected polygon rows."""
+    key = REGION_PREFIX + _normalize_edge_region_name(name, label=label)
+    if key in geometry.face and key not in geometry.edge:
+        return {"faces": np.flatnonzero(region_face_mask(geometry, name)).tolist()}
+    chain, closed = region_edge_chain(geometry, name, label=label)
+    return {"chain": [*chain, chain[0]] if closed else chain}
+
+
 def _region_edges(geometry: Geometry, region: str, *, label: str) -> NDArray[np.intp]:
     """Point rows `(E, 2)` of the edges in `edge['region/<name>']`."""
     name = _normalize_edge_region_name(region, label=label)

@@ -459,6 +459,10 @@ def seam_check(  # noqa: PLR0913
     Checks positions, normals, UVs, joint-name skin weights, simulated weld topology (including `expected_open_loops`
     when provided), and optional Catmull-Clark boundary agreement.
 
+    `uv_classification` distinguishes shared, disjoint and mixed UV islands. Marked seams are cuts. Unmarked
+    UV edges are shared when their endpoints match in either order within the weld tolerance. `uv_oriented`
+    requires positive triangle winding on both sides and matching directions on shared edges.
+
     Loops whose counts differ by an integer factor (such as `30v` and `120v`) are compared at subdivision parity, as
     `seam_sync` aligns them: the fine loop's vertices against the coarse loop's Catmull-Clark limit curve, with
     `corner_sharpness` and creases applied. `check_subd=True` then measures the subdivided coarse surface against the
@@ -587,6 +591,10 @@ def stitch_seam(  # noqa: PLR0913
     band bit-for-bit untouched), synchronizes normalized `(skin_joint, skin_weight)` across the seam, and checks/aligns
     UV strip direction. Returns `{"geometry": welded}` for `mode="weld"` or `{"host": synced_host, "part": synced_part}`
     for `mode="keep_split"`.
+
+    UV alignment checks every face in the UV islands touching the seam. A reflection requires all affected
+    part triangles to be flipped and all host triangles to be valid. `uv_flipped_triangles_before` and
+    `uv_flipped_triangles_after` count flipped triangles in these islands across both meshes.
 
     Rigid and similarity fits follow successive rings to each reversal in axial travel to establish the
     surface winding beyond a shallow lip. For an ambiguous rim, prealign the pieces and use `align="none"`.

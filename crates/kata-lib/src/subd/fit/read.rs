@@ -6,7 +6,7 @@ use kata_model::Mesh;
 use serde_json::{Map, Value, json};
 
 use super::crossings::region;
-use super::lines::{Spec, TOLERANCE};
+use super::lines::{Line, Spec, TOLERANCE};
 use super::{Cage, Edge, Goal, Settings, apply, float};
 use crate::subd::{
     Topology,
@@ -38,6 +38,7 @@ type Chain = Vec<usize>;
 
 struct Reader<'a> {
     cage: &'a Cage,
+    start: Option<&'a Cage>,
     /// The way of each edge over the surface.
     ways: BTreeMap<Edge, Vec<[f64; 3]>>,
     /// Distance that the pulled surface may stay off at each control.
@@ -103,6 +104,11 @@ impl Reader<'_> {
     fn read(&mut self, name: Option<&str>, chain: &[usize]) -> Result<Vec<(String, Spec)>, String> {
         let id = |i: usize| self.cage.point_ids[i];
         let called = name.map_or_else(|| self.called(chain), str::to_owned);
+        if edges(chain).any(|edge| !self.ways.contains_key(&edge)) {
+            self.warnings
+                .push(format!("omitted {called}: its line does not follow cage edges"));
+            return Ok(Vec::new());
+        }
         let tolerance = short(chain.iter().map(|&i| self.allowed[i]).sum::<f64>() / chain.len() as f64);
         let (curve, off) = self.curve(&called, chain, tolerance * CLOSE)?;
         if let Some(off) = off {
@@ -119,9 +125,18 @@ impl Reader<'_> {
         }
         let ids: Vec<_> = chain.iter().map(|&i| id(i)).collect();
         let read = json!({"curve":curve,"start":ids,"tolerance_m":tolerance});
+        let first = self.start.unwrap_or(self.cage);
+        let vertices = chain.iter().map(|&i| first.first[i]).collect();
+        let spec = Spec::on(vertices, curve, tolerance);
+        // Rounding can also close an open curve whose endpoints nearly coincide.
+        if let Some(start) = self.start
+            && let Err(why) = Line::new(&called, &spec, start)
+        {
+            self.warnings.push(format!("omitted {why}"));
+            return Ok(Vec::new());
+        }
         self.curves.insert(called.clone(), read);
-        let vertices = chain.iter().map(|&i| self.cage.first[i]).collect();
-        Ok(vec![(called, Spec::on(vertices, curve, tolerance))])
+        Ok(vec![(called, spec)])
     }
 }
 
@@ -203,7 +218,9 @@ pub fn read(
             .map(|&k| apply(&fine.rows[k], &cage.positions).to_array())
             .collect()
     };
+    let before = start.map(Cage::new).transpose()?;
     let mut reader = Reader {
+        start: before.as_ref(),
         ways: edges_of.into_iter().zip(fine.chains.iter().map(way)).collect(),
         allowed: cage.edges_at().into_iter().map(allowed).collect(),
         cage: &cage,
@@ -214,15 +231,14 @@ pub fn read(
     for (name, chain) in named {
         spare.push((Some(name.as_str()), cage.controls(chain)?));
     }
-    let Some(start) = start else {
+    let Some(before) = before.as_ref() else {
         for (name, chain) in &spare {
             reader.read(*name, chain)?;
         }
         return Ok(json!({"curves":reader.curves,"warnings":reader.warnings}));
     };
-    let before = Cage::new(start)?;
-    if before.point_ids != cage.point_ids || before.faces != cage.faces {
-        return Err("start must have the points and faces of the cage, which was pulled from it".into());
+    if before.point_ids != cage.point_ids {
+        return Err("start must have the same cage point IDs in the same order".into());
     }
     let half = settings.mirror;
     if half {
@@ -234,14 +250,14 @@ pub fn read(
     let mut taken: BTreeSet<_> = spare.iter().flat_map(|(_, chain)| edges(chain)).collect();
     let mut chains = BTreeMap::new();
     for (name, spec) in &settings.curves {
-        let chain = cage.controls(spec.chain.as_deref().unwrap_or_default())?;
+        let chain = before.controls(spec.chain.as_deref().unwrap_or_default())?;
         taken.extend(edges(&chain));
         held.extend(chain.iter().copied());
         chains.insert(name.clone(), chain);
     }
     let topology = Topology::new(&cage.base(Vec::new(), false))?;
     spare.extend(
-        rest(&before, &topology, &taken, half)
+        rest(before, &topology, &taken, half)
             .into_iter()
             .map(|chain| (None, chain)),
     );
@@ -250,7 +266,7 @@ pub fn read(
     let normals = surface.normals(&own);
     loop {
         let pulled = if settings.guided() {
-            surface.positions(&Goal::new(&before, None, &settings)?.pull(None)?.x)
+            surface.positions(&Goal::new(before, None, &settings)?.pull(None)?.x)
         } else {
             surface.positions(&before.positions)
         };
@@ -270,7 +286,10 @@ pub fn read(
         for k in picked.into_iter().rev() {
             let (name, chain) = spare.swap_remove(k);
             for (name, spec) in reader.read(name, &chain)? {
-                chains.insert(name.clone(), cage.controls(spec.chain.as_deref().unwrap_or_default())?);
+                chains.insert(
+                    name.clone(),
+                    before.controls(spec.chain.as_deref().unwrap_or_default())?,
+                );
                 settings.curves.insert(name, spec);
             }
         }

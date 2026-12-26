@@ -813,7 +813,10 @@ def subdivide_region(  # noqa: PLR0913
     """Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions.
 
     Select faces via exactly one of `ids` (stable face IDs or names), `region` (`face["region/<name>"]`), or `mask`.
-    `mode="3x"` (default) uses parity-free 1-to-3 all-quad templates with zero selection expansion on any selection;
+    `mode="3x"` (default) uses parity-free 1-to-3 all-quad templates without expanding the selection.
+    With X=0 symmetry in both the cage and selection, paired faces share a template orientation and child
+    diagonals. The result removes float32 rounding differences between mirrored points. The tolerance
+    for pairing a midline point with itself scales with the cage extent.
     `mode="2x"` uses 1-to-2 templates with minimal dual parity closure so every transition quad remains all-quad.
     `smooth=True` applies Catmull-Clark interior stencils; `preserve_boundary=True` keeps open and selection boundaries
     pinned and linear.

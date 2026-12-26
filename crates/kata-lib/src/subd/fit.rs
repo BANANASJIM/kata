@@ -1,3 +1,4 @@
+mod boundary;
 mod constraints;
 pub use constraints::Constraints;
 mod against;
@@ -39,6 +40,19 @@ use crate::topology::edge_key;
 pub(super) use regularize::fair_strips;
 use regularize::regularizers;
 use twins::Twins;
+
+/// One pair of representative mesh rows per reflected point pair, including self-paired midline points.
+pub fn mirror_pairs(mesh: &Mesh) -> Result<Vec<(usize, usize)>, String> {
+    let cage = Cage::new(mesh)?;
+    let twins = Twins::new(&cage)?;
+    Ok(twins
+        .all()
+        .iter()
+        .enumerate()
+        .filter(|&(i, &j)| i <= j)
+        .map(|(i, &j)| (cage.first[i], cage.first[j]))
+        .collect())
+}
 
 const AUTO_GPU_PROBES: usize = 16_384;
 /// A step below this ends a stage.
@@ -143,6 +157,7 @@ pub struct Settings {
     /// Limit positions for chosen cage vertices: `(vertex, [x, y, z])`.
     points: Vec<(usize, [f64; 3])>,
     fixed: Vec<usize>,
+    boundary_locks: BTreeMap<String, boundary::Spec>,
     slides: Vec<Slide>,
     reach_m: Option<f64>,
     /// Pull both sides of a cage that is the same on both sides of x = 0 alike.
@@ -224,8 +239,8 @@ impl Settings {
     }
 
     /// Whether a part of the cage has to stay where it is.
-    const fn held(&self) -> bool {
-        self.reach_m.is_some() || !self.fixed.is_empty() || !self.slides.is_empty()
+    fn held(&self) -> bool {
+        self.reach_m.is_some() || !self.fixed.is_empty() || !self.slides.is_empty() || !self.boundary_locks.is_empty()
     }
 
     fn validate(&self, cage: &Cage, stages: &[Stage]) -> Result<(), String> {
@@ -335,6 +350,7 @@ struct Goal<'a> {
     folds: BTreeSet<Edge>,
     /// For each control the one on the other side, when both sides are pulled alike.
     twins: Option<Twins>,
+    locks: boundary::Locks,
     free: Vec<DMat3>,
     /// The start as a whole brought to its curves. The pull goes from here.
     rest: Vec<DVec3>,
@@ -424,6 +440,7 @@ impl<'a> Goal<'a> {
             lone_poles,
             folds,
             twins,
+            locks: boundary::Locks::default(),
             free,
             rest: cage.positions.clone(),
             whole: Whole::still("it is compared as it is"),
@@ -433,6 +450,7 @@ impl<'a> Goal<'a> {
         if let Some(reach) = settings.reach_m {
             goal.confine(reach)?;
         }
+        goal.locks = boundary::Locks::resolve(&settings.boundary_locks, cage, goal.twins.as_ref(), &mut goal.free)?;
         if let Some(target) = target {
             goal.cover(target)?;
         } else if !settings.guided() {
@@ -492,6 +510,9 @@ impl<'a> Goal<'a> {
         }
         if border.is_empty() {
             border.extend((0..self.free.len()).filter(|&i| is_fixed(i)));
+        }
+        if border.is_empty() {
+            border.extend(0..self.free.len());
         }
         let mut anchor = border.iter().map(|&i| self.cage.positions[i]).sum::<DVec3>() / border.len() as f64;
         if self.twins.is_some() {
@@ -698,11 +719,13 @@ impl<'a> Goal<'a> {
 
     fn initial(&self) -> Vec<DVec3> {
         // Size changes the rest lengths, while fixed controls must start and stay in their bind frame.
-        if self.settings.size.is_some() && !self.settings.fixed.is_empty() {
+        let mut x = if self.settings.size.is_some() && !self.settings.fixed.is_empty() {
             self.cage.positions.clone()
         } else {
             self.rest.clone()
-        }
+        };
+        self.locks.project(&self.cage.positions, &mut x);
+        x
     }
 
     /// Where curves without a start look for their places: the start, pulled by the others.
@@ -756,6 +779,9 @@ impl<'a> Goal<'a> {
                     shift: anchor * (1. - size),
                     kept: Some("fixed holds a part of it"),
                 };
+            }
+            if !self.settings.boundary_locks.is_empty() {
+                return Whole::still("boundary locks hold a part of it");
             }
             return Whole::still("fixed, slides or reach_m hold a part of it");
         }
@@ -1497,6 +1523,7 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
         }
     }
     let separation = goal.separate(mesh, &mut x)?;
+    goal.locks.project(&cage.positions, &mut x);
     // Report the actual saved f32 control mesh, including quantization.
     rounded(&mut x);
     let mut result = mesh.clone();
@@ -1506,6 +1533,7 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     let look = Look::new(&goal, &grid, &sites, &x)?;
     let mut report = goal.audit(&look, target)?;
     goal.review(&look, &near, &history, &mut report)?;
+    goal.report_locks(&x, &mut report);
     report["level"] = json!(level);
     report["whole"] = goal.moved();
     if let Some(separation) = separation {

@@ -1026,12 +1026,19 @@ def subd_fit(
     target: Geometry | None = None,
     *,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
+    boundary_locks: Mapping[str, Literal["planar", "rigid", "fixed"]] | None = None,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit a subdivision surface to named curves, point goals or a target surface by pulling its cage.
+    """Fit a subdivision cage to curves, points or a target surface with optional open boundary locks.
 
     By default, `point["stiffness"]` damps cage displacement and pins controls at 1.
     Set `respect_stiffness=False` to ignore it.
+
+    `boundary_locks` maps a named edge line or the open edges of a face region to a constraint.
+    `"fixed"` keeps the original positions, `"rigid"` fits a single rotation and translation, and
+    `"planar"` allows movement in the initial best-fit plane. Use disjoint groups, with matching locks
+    across X=0 for a mirrored fit. Read `report["boundary_locks"][name]["max_residual_m"]` for the
+    largest distance from the constraint on the saved cage.
 
     Start from a cage that already looks right: the result keeps its shape between the curves, wrinkles included.
     With a reference to follow, draw the lines that matter, such as eyes, lips and the profile, give the reference as
@@ -1122,6 +1129,21 @@ def subd_fit(
     (True, True)
     """
     rows = _constraint_rows(cage, settings, target)
+    if "boundary_locks" in rows:
+        message = "pass boundary_locks directly to subd_fit, outside settings"
+        raise ValueError(message)
+
+    if boundary_locks is not None:
+        if not isinstance(boundary_locks, Mapping):
+            message = "boundary_locks must map boundary names to 'fixed', 'rigid' or 'planar'"
+            raise TypeError(message)
+        locks: dict[str, Any] = {}
+        for name, mode in boundary_locks.items():
+            if not isinstance(mode, str) or mode not in ("fixed", "rigid", "planar"):
+                message = f"boundary_locks[{name!r}] must be 'fixed', 'rigid' or 'planar', got {mode!r}"
+                raise ValueError(message)
+            locks[name] = {"mode": mode, **selection.region_line_or_faces(cage, name, label="boundary_locks")}
+        rows["boundary_locks"] = locks
     goal = None if target is None else packing.surface(target)
     if respect_stiffness and "stiffness" in cage.point:
         first = native.position_remap(cage.point["position"])
@@ -1384,7 +1406,9 @@ def subd_curves(
 
     With `start` the result has the curves of `settings` as they are and adds lines where the pull by the ones so far
     misses `cage` the most, until its points stay within `tolerance_m`, a twentieth of the cage edges there unless
-    given. `added` names them. A line without a name is called by its region and first edge, as in "cheek.L/116-117",
+    given. `added` names them. The cages need the same point IDs in the same order. Extracted lines that
+    cannot follow the edges of `start` are omitted with a diagnostic in `warnings`.
+    A line without a name is called by its region and first edge, as in "cheek.L/116-117",
     and says its `start`. `tolerance_m` is the middle one used. `max_m`, `at_m` and the curve `nearest` say what is left
     and where: much more than `tolerance_m` means that a given curve says something else than `cage` there.
     Read once, when the cage is right: these lines hold each other in place, so change one later in a step of its own,
@@ -1413,9 +1437,13 @@ def subd_curves(
         None if start is None else _constraint_rows(start, settings),
         tolerance_m,
     )
+    original = named if start is None else _lines(first, None, given)
     for name, spec in found["curves"].items():
         if name in named and f"{selection.REGION_PREFIX}{name}" in first.edge:
-            del spec["start"]
+            if name in original and first.point["id"][original[name]].tolist() == spec["start"]:
+                del spec["start"]
+            else:
+                found["warnings"].append(f"{name} differs on start, kept explicit cage point IDs")
     return found | {"curves": given | found["curves"], "added": list(found["curves"])}
 
 

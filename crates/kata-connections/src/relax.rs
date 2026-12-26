@@ -76,6 +76,7 @@ pub struct Options {
     pub iterations: usize,
     pub step: f64,
     pub mode: RelaxMode,
+    pub mirror: bool,
     pub max_aspect: f64,
     pub corner_angle_deg: f64,
     pub boundary: BoundaryMode,
@@ -700,6 +701,7 @@ fn intersect_plane_and_target(q: DVec3, origin: DVec3, plane_n: DVec3, hit_pt: D
 }
 
 struct RelaxContext<'a> {
+    pairs: &'a [(usize, usize)],
     orig_pos: &'a [DVec3],
     initial_s: &'a [f64],
     canon_w: &'a [f64],
@@ -1010,7 +1012,21 @@ fn mark_folded_vertices(
             }
         }
     }
+    if any_bad {
+        for &(a, b) in ctx.pairs {
+            offending[a] |= offending[b];
+            offending[b] = offending[a];
+        }
+    }
     any_bad
+}
+
+fn mirror_positions(pairs: &[(usize, usize)], positions: &mut [DVec3]) {
+    for &(a, b) in pairs {
+        let p = (positions[a] + positions[b].with_x(-positions[b].x)) * 0.5;
+        positions[a] = p;
+        positions[b] = p.with_x(-p.x);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1028,6 +1044,7 @@ fn guard_step_folds(
     let mut offending = vec![false; n];
     let mut rejections = 0_usize;
 
+    mirror_positions(ctx.pairs, proposed);
     for _ in 0..MAX_FOLD_BACKTRACKS {
         if !mark_folded_vertices(ctx, cur_pos, proposed, false, &mut offending) {
             return rejections;
@@ -1041,6 +1058,7 @@ fn guard_step_folds(
                 proposed_s[u] = next_s;
             }
         }
+        mirror_positions(ctx.pairs, proposed);
     }
 
     // Monotonic fixed-point rollback cascade: reverting an offending vertex can fold an adjacent
@@ -1071,6 +1089,7 @@ struct SolveStats {
 fn run_relax_iterations(ctx: &RelaxContext<'_>) -> (Vec<DVec3>, SolveStats) {
     let n = ctx.orig_pos.len();
     let mut cur_pos = ctx.orig_pos.to_vec();
+    mirror_positions(ctx.pairs, &mut cur_pos);
     let mut cur_s = ctx.initial_s.to_vec();
     let mut proposed = cur_pos.clone();
     let mut proposed_s = cur_s.clone();
@@ -1151,15 +1170,7 @@ fn target_errors(out_pos: &[DVec3], constraints: &[VertexConstraint], target: &R
     (max_err, mean_err)
 }
 
-const fn empty_report(
-    cv: f64,
-    quad: (f64, f64),
-    target_err: (f64, f64),
-    feature_counts: (usize, usize),
-    folds: MeshFolds,
-    unclosed: Vec<Unclosed>,
-    warnings: Vec<String>,
-) -> RelaxReport {
+fn empty_report(cv: f64, quad: (f64, f64), target_err: (f64, f64), feature_counts: (usize, usize)) -> RelaxReport {
     RelaxReport {
         iterations_run: 0,
         moved: 0,
@@ -1178,9 +1189,9 @@ const fn empty_report(
         feature_max_curve_deviation_m: 0.0,
         normal_guard_rejections: 0,
         fold_guard_rejections: 0,
-        folds,
-        unclosed,
-        warnings,
+        folds: MeshFolds::default(),
+        unclosed: Vec::new(),
+        warnings: Vec::new(),
     }
 }
 
@@ -1408,6 +1419,7 @@ fn compute_base_dist(orig_pos: &[DVec3], constraints: &[VertexConstraint], targe
 #[allow(clippy::too_many_arguments)]
 fn solve_and_apply(
     mesh: &Mesh,
+    pairs: &[(usize, usize)],
     twins: &[u32],
     orig_pos: &[DVec3],
     initial_s: &[f64],
@@ -1425,6 +1437,7 @@ fn solve_and_apply(
     let base_dist = compute_base_dist(orig_pos, constraints, relax_target);
     let curve_adj = build_curve_adjacency(orig_pos, topo, constraints, curves);
     let ctx = RelaxContext {
+        pairs,
         orig_pos,
         initial_s,
         canon_w,
@@ -1441,7 +1454,16 @@ fn solve_and_apply(
     };
     let (final_pos, stats) = run_relax_iterations(&ctx);
     let summary = build_relax_shifts(mesh, twins, constraints, orig_pos, &final_pos);
-    let (out, mesh_report) = apply_relax_shifts(mesh, &summary, opts)?;
+    let (mut out, mesh_report) = apply_relax_shifts(mesh, &summary, opts)?;
+    // Adding a rounded f32 shift to almost mirrored inputs can round the two sides differently.
+    if opts.mirror {
+        let positions = std::sync::Arc::make_mut(&mut out.positions);
+        for (row, &t) in twins.iter().enumerate() {
+            if !summary.frozen_row[row] {
+                positions[row] = final_pos[t as usize].as_vec3().to_array();
+            }
+        }
+    }
     let out_pos: Vec<DVec3> = out.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
     let report = build_relax_report(
         &stats,
@@ -1457,6 +1479,40 @@ fn solve_and_apply(
         quad_before,
     );
     Ok((out, report))
+}
+
+fn paired_rows(mesh: &Mesh, twins: &[u32], mut stiffness: Option<&mut [f32]>) -> Result<Vec<(usize, usize)>, String> {
+    let mut pairs = kata_lib::subd::mirror_pairs(mesh)?;
+    for (i, j) in &mut pairs {
+        *i = twins[*i] as usize;
+        *j = twins[*j] as usize;
+        if let Some(field) = &mut stiffness {
+            field[*i] = field[*i].max(field[*j]);
+            field[*j] = field[*i];
+        }
+    }
+    Ok(pairs)
+}
+
+fn share_pins(
+    pairs: &[(usize, usize)],
+    constraints: &mut [VertexConstraint],
+    orig_pos: &[DVec3],
+    ids: &[u64],
+) -> Result<(), String> {
+    for &(a, b) in pairs {
+        if constraints[a].is_fixed() || constraints[b].is_fixed() {
+            if orig_pos[a] != orig_pos[b].with_x(-orig_pos[b].x) {
+                return Err(format!(
+                    "mirror needs exact symmetry at pinned points {} and {}; symmetrize before pinning",
+                    ids[a], ids[b]
+                ));
+            }
+            constraints[a] = VertexConstraint::Fixed;
+            constraints[b] = VertexConstraint::Fixed;
+        }
+    }
+    Ok(())
 }
 
 /// Connectivity-preserving tangential on-surface relaxation of `mesh` onto `target`.
@@ -1477,18 +1533,7 @@ pub fn relax(
         if !feature_edges.is_empty() {
             return Err("feature_edges cannot be used on an empty mesh".into());
         }
-        return Ok((
-            mesh.clone(),
-            empty_report(
-                0.0,
-                (0.0, 0.0),
-                (0.0, 0.0),
-                (0, 0),
-                MeshFolds::default(),
-                Vec::new(),
-                Vec::new(),
-            ),
-        ));
+        return Ok((mesh.clone(), empty_report(0.0, (0.0, 0.0), (0.0, 0.0), (0, 0))));
     }
 
     let lookup = rows_by_id(mesh);
@@ -1499,7 +1544,16 @@ pub fn relax(
     let cv_before = edge_length_cv(&orig_pos, &topo.unique_edges);
     let quad_before = quad_metrics(&orig_pos, &topo.quads);
     let mut canon_w = canonical_weights(&twins, weights);
-    let stiffness = mesh.stiffness();
+    let mut stiffness = mesh.stiffness();
+    let pairs = if opts.mirror {
+        paired_rows(
+            mesh,
+            &twins,
+            stiffness.as_mut().map(|field| field.to_mut().as_mut_slice()),
+        )?
+    } else {
+        Vec::new()
+    };
     if let Some(field) = stiffness.as_deref() {
         for (w, &s) in canon_w.iter_mut().zip(field) {
             if s >= 1. {
@@ -1520,7 +1574,7 @@ pub fn relax(
         &orig_pos,
         opts,
     )?;
-    let (constraints, initial_s) = build_constraints(
+    let (mut constraints, initial_s) = build_constraints(
         &twins,
         &used,
         &fixed_canon,
@@ -1533,25 +1587,16 @@ pub fn relax(
         opts.boundary,
     );
 
+    share_pins(&pairs, &mut constraints, &orig_pos, &mesh.point_keys())?;
     if opts.iterations == 0 || opts.step == 0.0 || constraints.iter().all(|c| c.is_fixed()) {
         let target_err = target_errors(&orig_pos, &constraints, &relax_target);
         let counts = (features.sliding_count, features.pinned_count);
-        return Ok((
-            mesh.clone(),
-            empty_report(
-                cv_before,
-                quad_before,
-                target_err,
-                counts,
-                MeshFolds::default(),
-                Vec::new(),
-                Vec::new(),
-            ),
-        ));
+        return Ok((mesh.clone(), empty_report(cv_before, quad_before, target_err, counts)));
     }
 
     solve_and_apply(
         mesh,
+        &pairs,
         &twins,
         &orig_pos,
         &initial_s,
@@ -1613,6 +1658,7 @@ mod tests {
             iterations: 25,
             step: 0.4,
             mode: RelaxMode::Laplacian,
+            mirror: false,
             max_aspect: 3.5,
             corner_angle_deg: 45.0,
             boundary: BoundaryMode::Fix,
@@ -2539,6 +2585,51 @@ mod tests {
                     src.positions[end].map(f32::to_bits)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn mirrored_steps_pin_both_sides_and_center_the_midline() {
+        let xs = [-0.2, -0.05, 0., 0.05, 0.2];
+        let src = quad_grid_mesh(&xs, &xs, |x, y| x.mul_add(x, y * y));
+        let target = quad_grid_mesh(&xs, &xs, |x, _| x * 0.1);
+        for mode in [RelaxMode::Laplacian, RelaxMode::Equalize] {
+            let opts = Options {
+                mirror: true,
+                mode,
+                ..default_opts()
+            };
+            let (out, report) = relax(&src, &target, None, &[106], &[], &[], None, opts).expect("mirror");
+            assert!(report.moved > 0);
+            for i in [6, 8] {
+                assert_eq!(src.positions[i], out.positions[i]);
+            }
+            for row in out.positions.as_chunks::<5>().0 {
+                for (a, b) in row.iter().zip(row.iter().rev()) {
+                    assert_eq!(*a, [-b[0], b[1], b[2]]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mirror_rejects_asymmetric_boundary_and_feature_pins_before_averaging() {
+        let xs = [-0.2, -0.1, 0., 0.1, 0.2];
+        let target = quad_grid_mesh(&xs, &xs, |_, _| 0.);
+        for (row, boundary, edges) in [
+            (1, BoundaryMode::Fix, vec![]),
+            (11, BoundaryMode::Free, vec![[111, 112]]),
+        ] {
+            let mut mesh = target.clone();
+            std::sync::Arc::make_mut(&mut mesh.positions)[row][2] += 0.0003;
+            let opts = Options {
+                mirror: true,
+                boundary,
+                ..default_opts()
+            };
+            let error = relax(&mesh, &target, None, &[], &[], &edges, None, opts)
+                .expect_err("a hard pin cannot move to make a pair symmetric");
+            assert!(error.contains("exact symmetry at pinned point"), "{error}");
         }
     }
 }

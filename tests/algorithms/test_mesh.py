@@ -574,7 +574,7 @@ def _quad_sleeve(
     for k in range(sides):
         u0 = ((k + phase) % sides) / sides
         u1 = u0 + 1.0 / sides
-        uvs.extend([[u0, y0], [u1, y0], [u1, y1], [u0, y1]])
+        uvs.extend([[u0, -y0], [u1, -y0], [u1, -y1], [u0, -y1]])
     return kata.Geometry.polygons(
         positions,
         faces,
@@ -2038,7 +2038,7 @@ def _half_torso_quad_mesh(*, cap_bottom: bool, segs_theta: int = 8, segs_y: int 
     faces: list[list[int]] = []
     uvs: list[list[float]] = []
     for j in range(segs_y):
-        v0, v1 = j / segs_y, (j + 1) / segs_y
+        v0, v1 = 1 - j / segs_y, 1 - (j + 1) / segs_y
         for i in range(segs_theta):
             u0, u1 = 0.5 + 0.5 * (i / segs_theta), 0.5 + 0.5 * ((i + 1) / segs_theta)
             a, b, c, d = j * stride + i, j * stride + i + 1, (j + 1) * stride + i + 1, (j + 1) * stride + i

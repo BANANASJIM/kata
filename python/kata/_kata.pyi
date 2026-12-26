@@ -504,6 +504,7 @@ def kernel_surface_relax(
     iterations: int = 10,
     step: float = 0.4,
     mode: str = "laplacian",
+    mirror: bool = False,
     max_aspect: float = 3.5,
     fixed: ArrayLike | None = None,
     slides: Sequence[Mapping[str, Any]] | None = None,

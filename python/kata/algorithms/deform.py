@@ -1663,6 +1663,7 @@ def surface_relax(  # noqa: PLR0913
     iterations: int = 10,
     step: float = 0.4,
     mode: Literal["laplacian", "equalize", "isotropic"] = "laplacian",
+    mirror: bool = False,
     max_aspect: float = 3.5,
     fixed: str | Sequence[int] | NDArray[np.uint64] | None = None,
     slides: Sequence[Mapping[str, Any]] | None = None,
@@ -1683,10 +1684,16 @@ def surface_relax(  # noqa: PLR0913
     gap: float | None = None,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Relax `geometry` tangentially along `target` with optional 1D feature-curve locks, preserving attributes.
+    """Relax `geometry` along `target` with optional X=0 symmetry and 1D feature-curve locks, preserving attributes.
 
     By default, `point["stiffness"]` damps each relaxation step by `1 - stiffness`.
     A value of 1 pins the point. Set `respect_stiffness=False` to ignore the field.
+
+    `mirror=True` pairs the input across X=0 within 1% of the mean edge length, as in `subd_fit`.
+    Each step averages the two projected positions and puts midline points on X=0. A pin on either side
+    holds the pair and the higher stiffness applies to both. Hard pins, including fixed boundaries and
+    pinned feature endpoints, require exact input symmetry. Use symmetric targets and slides to keep
+    the averaged positions on them.
 
     `mode` selects the tangential step objective:
     - `"laplacian"` (default): polygon 1-ring uniform Laplacian (excluding triangulation diagonals on quads
@@ -1739,6 +1746,9 @@ def surface_relax(  # noqa: PLR0913
     True
     """
     _require_geometry(target, "target")
+    if not isinstance(mirror, bool):
+        message = "mirror must be a bool"
+        raise TypeError(message)
     iters, step_val, aspect_val, corner_val, cap_val, dot_val, upd_rest = _validate_relax_params(
         iterations=iterations,
         step=step,
@@ -1785,6 +1795,7 @@ def surface_relax(  # noqa: PLR0913
         iterations=iters,
         step=step_val,
         mode=mode,
+        mirror=mirror,
         max_aspect=aspect_val,
         fixed=fixed_ids,
         slides=resolved_slides,
