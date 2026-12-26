@@ -13,9 +13,11 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
-from kata.core.value import Geometry, Skeleton
+from kata.core.value import Data, Geometry, Skeleton
+from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
+from kata.kernels.camera import finite_number
 from kata.kernels.mesh import mirror as mesh_mirror
 
 # Width of a drawn curve, in lengths of it or in edges of the cage it shapes, and how many colours tell curves apart.
@@ -149,6 +151,28 @@ def _mirrored_curve(curve: Mapping[str, Any], name: str, other: str) -> dict[str
     return mirrored
 
 
+def _curve_drawing(
+    name: str,
+    curve_entry: dict[str, Any],
+    ribbon: tuple[NDArray[np.float32], NDArray[np.float32], float],
+    *,
+    closed: bool,
+    mirror_copy: bool,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Geometry]]:
+    dense_f32, normals_f32, length_m = ribbon
+    curves: dict[str, dict[str, Any]] = {name: curve_entry}
+    drawing: dict[str, Geometry] = {name: _line_drawing(name, dense_f32, normals_f32, length_m, closed=closed)}
+    if mirror_copy:
+        other = _mirrored_name(name)
+        mirrored_entry: dict[str, Any] = {"curve": _mirrored_curve(curve_entry["curve"], name, other)}
+        if "start" in curve_entry:
+            mirrored_entry["start"] = _mirrored_curve(curve_entry["start"], name, other)
+        curves[other] = mirrored_entry
+        flip = np.array([-1.0, 1.0, 1.0], dtype=np.float32)
+        drawing[other] = _line_drawing(other, dense_f32 * flip, normals_f32 * flip, length_m, closed=closed)
+    return curves, drawing
+
+
 @query(id="curve_trace")
 def curve_trace(  # noqa: PLR0913
     surface: Geometry,
@@ -216,14 +240,257 @@ def curve_trace(  # noqa: PLR0913
         "tolerance_m": tolerance_m,
     }
     curve, line, normals, flat, report = native.curve_trace(packing.surface(surface), spec)
-    curves = {name: {"curve": curve}}
-    drawing = {name: _line_drawing(name, line, normals, report["length_m"], closed=closed)}
-    if mirror and not flat:
-        other = _mirrored_name(name)
-        flip = np.array([-1, 1, 1], dtype=np.float32)
-        curves[other] = {"curve": _mirrored_curve(curve, name, other)}
-        drawing[other] = _line_drawing(other, line * flip, normals * flip, report["length_m"], closed=closed)
+    curves, drawing = _curve_drawing(
+        name, {"curve": curve}, (line, normals, report["length_m"]), closed=closed, mirror_copy=mirror and not flat
+    )
     return {"curves": curves, "drawing": drawing, **report}
+
+
+_LIFT_PAIRINGS = frozenset({"epipolar", "paired"})
+_LIFT_NORM_EPS = 1e-12
+
+
+def _unwrap_data(value: Any) -> Any:
+    return value.to_plain() if isinstance(value, Data) else value
+
+
+def _lift_surface_input(surface: Geometry) -> lift_kernel.SurfaceInput:
+    if not isinstance(surface, Geometry) or len(surface.face.get("size", ())) == 0:
+        message = "surface must be a polygon Geometry with at least one face"
+        raise ValueError(message)
+    pos_f32 = np.asarray(surface.point["position"], dtype=np.float32)
+    tris_u32 = np.asarray(packing.triangles(surface), dtype=np.uint32)
+    weld = np.asarray(native.position_remap(pos_f32), dtype=np.intp)
+    return lift_kernel.SurfaceInput(
+        positions=pos_f32.astype(np.float64),
+        triangles=tris_u32.astype(np.intp),
+        weld=weld,
+        cast_rays=lambda origins, dirs: native.ray_hits(pos_f32, tris_u32, origins, dirs, all_hits=False),
+    )
+
+
+def _interpolate_ribbon_normals(
+    draft_normals: NDArray[np.float64] | None,
+    station_t: Sequence[float],
+    samples: Sequence[Mapping[str, Any]],
+    *,
+    closed: bool,
+) -> NDArray[np.float32]:
+    if draft_normals is None:
+        return np.zeros((len(samples), 3), dtype=np.float32)
+    u_dst = [sample["t"] for sample in samples]
+    interp = np.column_stack([np.interp(u_dst, station_t, n, period=1.0 if closed else None) for n in draft_normals.T])
+    norms = np.linalg.norm(interp, axis=1, keepdims=True)
+    unit = np.where(norms > _LIFT_NORM_EPS, interp / np.maximum(norms, _LIFT_NORM_EPS), 0.0)
+    return unit.astype(np.float32)
+
+
+def _validate_lift_offset(offset_m: float, surface: Geometry | None, *, silhouette: bool) -> float:
+    offset = finite_number("offset_m", offset_m)
+    if silhouette and offset != 0.0:
+        message = "offset_m cannot be combined with silhouette=True"
+        raise ValueError(message)
+    if surface is None and offset != 0.0:
+        message = "offset_m requires surface"
+        raise ValueError(message)
+    return offset
+
+
+def _validate_lift_args(
+    views: Sequence[Mapping[str, Any]],
+    name: str,
+    pairing: str,
+    priors: tuple[Any, Geometry | None, float, bool],
+) -> float:
+    plane, surface, offset_m, silhouette = priors
+    if not isinstance(name, str) or not name:
+        message = "name must be a nonempty string; the curve and its controls are called by it"
+        raise ValueError(message)
+    if pairing not in _LIFT_PAIRINGS:
+        message = f"unknown pairing {pairing!r}; expected 'epipolar' or 'paired'"
+        raise ValueError(message)
+    if plane is not None and surface is not None:
+        message = "give at most one of plane or surface"
+        raise ValueError(message)
+    if silhouette and surface is None:
+        message = "silhouette=True requires surface"
+        raise ValueError(message)
+    offset = _validate_lift_offset(offset_m, surface, silhouette=silhouette)
+    if isinstance(views, str | bytes) or not isinstance(views, Sequence):
+        message = "views must be a nonempty sequence of view mappings"
+        raise TypeError(message)
+    if silhouette and len(views) != 1:
+        message = "silhouette=True requires a single view"
+        raise ValueError(message)
+    return offset
+
+
+def _dispatch_lift(
+    parsed_views: Sequence[lift_kernel.ParsedView],
+    plane_spec: lift_kernel.PlaneSpec | None,
+    surf_in: lift_kernel.SurfaceInput | None,
+    options: tuple[str, float, bool, bool],
+) -> tuple[str, lift_kernel.LiftDraft]:
+    pairing, offset, silhouette, closed = options
+    if len(parsed_views) == 1:
+        if plane_spec is not None:
+            return "plane", lift_kernel.lift_plane(parsed_views[0], plane_spec)
+        if surf_in is None:
+            message = "a single view requires plane or surface to determine depth, or give at least two views"
+            raise ValueError(message)
+        if silhouette:
+            return "silhouette", lift_kernel.lift_silhouette(parsed_views[0], surf_in, closed=closed)
+        return "surface", lift_kernel.lift_surface(parsed_views[0], surf_in, offset_m=offset, closed=closed)
+    lift = lift_kernel.lift_paired if pairing == "paired" else lift_kernel.lift_epipolar
+    return pairing, lift(parsed_views, plane_spec=plane_spec, surface=surf_in, offset_m=offset, closed=closed)
+
+
+def _fit_lifted_curve(
+    points: NDArray[np.float64],
+    name: str,
+    views: Sequence[lift_kernel.ParsedView],
+    *,
+    closed: bool,
+    tolerance_m: float | None,
+) -> dict[str, Any]:
+    lift_kernel.check_depth(views, points)
+    fit = native.curve_fit(points, name, closed, None, tolerance_m)
+    if any(not v.plane.parallel for v in views):
+        curve = fit["curve"]
+        # Native Path places its control knots uniformly in t, not in arc length.
+        knots = np.linspace(0.0, 1.0, len(curve["order"]) + int(closed))
+        stations = np.asarray(fit["t"], dtype=np.float64)
+        if any(not v.valid.all() for v in views):
+            knots = np.union1d(knots, stations)
+        samples = native.curve_sample(curve, None, None, knots.tolist(), None)["samples"]
+        lift_kernel.check_fitted_depth(
+            views, stations, knots, np.array([s["point"] for s in samples]), np.array([s["d1"] for s in samples])
+        )
+    return fit
+
+
+@query(id="curve_lift")
+def curve_lift(  # noqa: PLR0913
+    views: Sequence[Mapping[str, Any]],
+    name: str,
+    *,
+    pairing: Literal["epipolar", "paired"] = "epipolar",
+    plane: Literal["x=0", "y=0", "z=0"] | Mapping[str, Any] | None = None,
+    surface: Geometry | None = None,
+    offset_m: float = 0.0,
+    silhouette: bool = False,
+    closed: bool = False,
+    mirror: bool = False,
+    tolerance_m: float | None = None,
+) -> dict[str, Any]:
+    """Lift 2D polylines from one or more calibrated views into a named 3D cubic curve with geometric diagnostics.
+
+    Each entry in `views` is a mapping with `"camera"` (a camera dict or `Data`) and either `"mm"` (`(right, up)`
+    millimetres on the camera's `look_at` plane) or `"px"` + `"size": (width, height)`, plus optional `"weight"` and
+    `"anchors": {idx: label}`.
+
+    Choose how to determine depth from the observations.
+
+    - For one view, `plane` intersects rays with `"x=0"`, `"y=0"`, `"z=0"`, or `{"origin": ..., "normal": ...}`.
+      Rays meeting the plane at less than 15 degrees are refused.
+    - For one view, `surface` casts rays onto the mesh and adds `offset_m` along its normals. Misses and
+      grazing angles below 15 degrees are reported.
+    - Add `silhouette=True` to pair the drawing with the visible outline of `surface`. This lifts the target to
+      the outline's depth and returns `{"curve": ..., "start": ...}` for
+      `subd_fit(..., settings={"curves": result["curves"]})`.
+    - With multiple views, `"paired"` solves weighted least squares on corresponding rays. Give equal-length
+      lists with `None` for occlusions. A station seen once takes depth from the prior or neighboring triangulated
+      stations, with a warning. The default `"epipolar"` matches curves of unequal lengths in order, using shared
+      anchor labels to constrain correspondence, then refines a cubic B-spline against all views.
+
+    Without a prior, triangulation needs an angle of at least 25 degrees. A plane constrains the solution.
+    A surface supplies depth plus `offset_m` where triangulation is unreliable. In epipolar mode, rays from the
+    highest-weight view must hit the surface along each shallow span. Warnings locate these spans by arc fraction
+    `u`. All views contribute to diagnostics. A fitted span that crosses behind an observing camera is refused.
+
+    `points` and `length_m` are in metres. Inspect `drawing` over the source images. With `mirror=True`, a curve
+    off the midline has a second copy across x = 0. Check `warnings`, `uncertain_spans`, `min_triangulation_deg`
+    and `epipolar_miss_mm` for unreliable depth. `reprojection_mm` measures distance to the observed sight lines
+    and includes pixel errors where `size` is known. Omit the repeated endpoint for `closed=True`.
+
+    See also: `curve_fit`, `curve_trace`, `subd_fit`, `kata.image_camera`.
+
+    >>> import kata
+    >>> side = kata.orbit_camera([0.0, 0.0, 0.0], azimuth_deg=90.0, height_m=0.2)
+    >>> lifted = curve_lift([{"camera": side, "mm": [(0.0, 0.0), (-20.0, 40.0)]}], "profile", plane="x=0")
+    >>> round(lifted["points"][1][0], 6), round(lifted["points"][1][1], 3), round(lifted["points"][1][2], 3)
+    (0.0, 0.04, 0.02)
+    >>> lifted["reprojection_mm"]["max"] < 1e-3, lifted["warnings"]
+    (True, [])
+    """
+    offset = _validate_lift_args(views, name, pairing, (plane, surface, offset_m, silhouette))
+    norm_views = [
+        {**entry, "camera": _unwrap_data(entry["camera"])}
+        if isinstance(entry, Mapping) and "camera" in entry
+        else entry
+        for entry in views
+    ]
+    allow_none = len(norm_views) > 1 and pairing == "paired"
+    parsed_views = lift_kernel.parse_views(norm_views, allow_none=allow_none, closed=closed)
+    plane_spec = lift_kernel.parse_plane(_unwrap_data(plane))
+    surf_in = None if surface is None else _lift_surface_input(surface)
+    mode, draft = _dispatch_lift(parsed_views, plane_spec, surf_in, (pairing, offset, silhouette, closed))
+
+    points = draft.points.copy()
+    start_pts = None if draft.start_points is None else draft.start_points.copy()
+    reach = float(np.linalg.norm(points.max(axis=0) - points.min(axis=0)))
+    flat = mirror and float(np.abs(points[:, 0]).max()) <= _ON_MIDDLE * reach
+    if flat:
+        points[:, 0] = 0.0
+        if start_pts is not None:
+            start_pts[:, 0] = 0.0
+
+    fit_input = lift_kernel.deduplicate_3d(points, closed=closed) if mode in {"epipolar", "silhouette"} else points
+    fit = _fit_lifted_curve(fit_input, name, parsed_views, closed=closed, tolerance_m=tolerance_m)
+    curve = fit["curve"]
+    curve_entry: dict[str, Any] = {"curve": curve}
+    fit_warnings = list(fit.get("warnings") or [])
+    if start_pts is not None:
+        start_fit = _fit_lifted_curve(start_pts, f"{name}.start", parsed_views, closed=closed, tolerance_m=tolerance_m)
+        curve_entry["start"] = start_fit["curve"]
+        fit_warnings.extend(start_fit.get("warnings") or [])
+
+    sample_count = max(lift_kernel.RESAMPLE_COUNT, len(points))
+    sampled = native.curve_sample(curve, None, sample_count, None, None)
+    length_m = float(sampled["length_m"])
+    dense_pts = np.asarray([sample["point"] for sample in sampled["samples"]], dtype=np.float64)
+    station_pts: NDArray[np.float64] | None = None
+    if mode in {"plane", "surface", "paired"}:
+        st_sampled = native.curve_sample(curve, None, None, fit["t"], None)
+        station_pts = np.asarray([sample["point"] for sample in st_sampled["samples"]], dtype=np.float64)
+
+    reproj, epi_miss, min_tri, spans, warnings = lift_kernel.finalize_diagnostics(
+        parsed_views,
+        draft,
+        (dense_pts, station_pts),
+        closed=closed,
+    )
+    warnings.extend(fit_warnings)
+
+    ribbon_normals = _interpolate_ribbon_normals(draft.ribbon_normals, fit["t"], sampled["samples"], closed=closed)
+    curves, drawing = _curve_drawing(
+        name,
+        curve_entry,
+        (dense_pts.astype(np.float32), ribbon_normals, length_m),
+        closed=closed,
+        mirror_copy=mirror and not flat,
+    )
+    return {
+        "curves": curves,
+        "points": points.tolist(),
+        "drawing": drawing,
+        "length_m": length_m,
+        "reprojection_mm": reproj,
+        "epipolar_miss_mm": epi_miss,
+        "min_triangulation_deg": min_tri,
+        "uncertain_spans": spans,
+        "warnings": warnings,
+    }
 
 
 @query(id="curve_sample")

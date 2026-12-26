@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
+from kata.kernels.camera import MIN_TRIANGULATION_DEG, closest_sight_lines
 from kata.view.plane import MM_PER_M, PicturePlane, first_hits
 
 if TYPE_CHECKING:
@@ -26,8 +27,6 @@ _LEAST_STEP_PX = 2
 _WAYS = 16
 _LOOKS = 8
 _CUTS = 4
-# From this angle between two sight lines on, a misread place is at most two and a half times as far off in depth.
-_LEAST_ANGLE_DEG = 25
 # How much steeper than this the front of the picture has to run from one edge to another for the two to be different
 # edges and not one that runs at a slant.
 _STEEP = 2
@@ -143,18 +142,14 @@ def crossing(
     one: tuple[NDArray[np.float64], NDArray[np.float64]], other: tuple[NDArray[np.float64], NDArray[np.float64]]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """The point midway between each two sight lines where they come nearest, and how many mm apart they are there."""
-    (a, u), (b, v) = one, other
-    across = np.cross(u, v)
-    square = (across**2).sum(axis=1)
-    if (square < np.sin(np.radians(_LEAST_ANGLE_DEG)) ** 2).any():
+    points, apart, angle = closest_sight_lines(one, other)
+    if (angle < MIN_TRIANGULATION_DEG).any():
         message = (
-            f"the two pictures look along lines less than {_LEAST_ANGLE_DEG} degrees apart, so that a place read a "
-            "little off would be far off in depth; read the places in one taken from further to the side"
+            f"the two pictures look along lines less than {MIN_TRIANGULATION_DEG} degrees apart. "
+            "A small reading error would shift depth a lot. Use a view taken further to the side"
         )
         raise ValueError(message)
-    on_one = a + u * ((np.cross(b - a, v) * across).sum(axis=1) / square)[:, None]
-    on_other = b + v * ((np.cross(b - a, u) * across).sum(axis=1) / square)[:, None]
-    return (on_one + on_other) / 2, np.linalg.norm(on_one - on_other, axis=1) * MM_PER_M
+    return points, apart * MM_PER_M
 
 
 __all__ = ["Edges", "Sight", "crossing"]

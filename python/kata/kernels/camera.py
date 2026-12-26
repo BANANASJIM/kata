@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
 
 MM_PER_M = 1000.0
+# A transverse error grows at most two and a half times in depth above this angle.
+MIN_TRIANGULATION_DEG = 25
 ORTHO_ANGLE_TOL_DEG = 0.5
 PERSPECTIVE_EYE_TOL_M = 1e-4
 
@@ -26,6 +28,7 @@ _DEFAULT_FOV_DEG = 30.0
 _DEFAULT_NEAR_M = 0.01
 _ORTHO_REACH_M = 100.0
 _SINGULAR = 1e-12
+_RIGID = 1e-5
 _ASPECT_EPS = 1e-9
 _W_EPS = 1e-9
 _MAX_FOV_DEG = 180.0
@@ -40,7 +43,7 @@ _POSE_CAMERA_KEYS = frozenset(
 )
 
 
-def _as_vec(name: str, value: Any, length: int) -> NDArray[np.float64]:
+def finite_vector(name: str, value: Any, length: int) -> NDArray[np.float64]:
     arr = np.asarray(value, dtype=np.float64)
     if arr.shape != (length,) or not bool(np.isfinite(arr).all()):
         message = f"{name} must be a finite {length}-element vector, got shape {arr.shape}"
@@ -48,15 +51,23 @@ def _as_vec(name: str, value: Any, length: int) -> NDArray[np.float64]:
     return arr
 
 
+def _unit_rows(rows: NDArray[np.float64]) -> NDArray[np.float64]:
+    lengths = np.linalg.norm(rows, axis=1, keepdims=True)
+    return np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0)
+
+
 def _as_mat4(name: str, value: Any) -> NDArray[np.float64]:
     arr = np.asarray(value, dtype=np.float64)
     if arr.shape != _MAT4 or not bool(np.isfinite(arr).all()):
         message = f"{name} must be a finite 4x4 matrix, got shape {arr.shape}"
         raise ValueError(message)
+    if abs(np.linalg.det(_unit_rows(arr))) <= _SINGULAR:
+        message = f"{name} is singular, supply four independent rows"
+        raise ValueError(message)
     return arr
 
 
-def _finite(name: str, value: Any) -> float:
+def finite_number(name: str, value: Any) -> float:
     if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
         message = f"{name} must be a finite number, got {type(value).__name__}"
         raise TypeError(message)
@@ -67,8 +78,8 @@ def _finite(name: str, value: Any) -> float:
     return out
 
 
-def _positive(name: str, value: Any) -> float:
-    out = _finite(name, value)
+def positive_number(name: str, value: Any) -> float:
+    out = finite_number(name, value)
     if out <= 0.0:
         message = f"{name} must be positive and finite, got {value!r}"
         raise ValueError(message)
@@ -178,7 +189,7 @@ def _ortho_proj(height: float, aspect: float, near: float, far: float) -> NDArra
 
 
 def _apply_offset(proj: NDArray[np.float64], offset: Any, *, parallel: bool) -> NDArray[np.float64]:
-    ox, oy = _as_vec("camera['offset']", offset, _VEC2)
+    ox, oy = finite_vector("camera['offset']", offset, _VEC2)
     out = proj.copy()
     if parallel:
         out[0, 3] = ox
@@ -190,7 +201,7 @@ def _apply_offset(proj: NDArray[np.float64], offset: Any, *, parallel: bool) -> 
 
 
 def _apply_crop(proj: NDArray[np.float64], crop: Any, aspect: float) -> tuple[NDArray[np.float64], float]:
-    cx, cy, cw, ch = _as_vec("camera['crop']", crop, _CROP_LEN)
+    cx, cy, cw, ch = finite_vector("camera['crop']", crop, _CROP_LEN)
     if cw <= 0.0 or ch <= 0.0:
         message = "camera['crop'] requires positive width and height fractions"
         raise ValueError(message)
@@ -226,20 +237,20 @@ def _projection_from_fields(camera: Mapping[str, Any], aspect: float) -> NDArray
         raise ValueError(message)
     near_raw, far_raw = camera.get("near"), camera.get("far")
     if height_raw is not None:
-        height_m = _positive("camera['height']", height_raw)
-        near = -_ORTHO_REACH_M if near_raw is None else _finite("camera['near']", near_raw)
-        far = _ORTHO_REACH_M if far_raw is None else _finite("camera['far']", far_raw)
+        height_m = positive_number("camera['height']", height_raw)
+        near = -_ORTHO_REACH_M if near_raw is None else finite_number("camera['near']", near_raw)
+        far = _ORTHO_REACH_M if far_raw is None else finite_number("camera['far']", far_raw)
         return _ortho_proj(height_m, aspect, near, far)
-    fov = _DEFAULT_FOV_DEG if fov_raw is None else _positive("camera['fov']", fov_raw)
-    near = _DEFAULT_NEAR_M if near_raw is None else _positive("camera['near']", near_raw)
-    far_persp: float | None = None if far_raw is None else _positive("camera['far']", far_raw)
+    fov = _DEFAULT_FOV_DEG if fov_raw is None else positive_number("camera['fov']", fov_raw)
+    near = _DEFAULT_NEAR_M if near_raw is None else positive_number("camera['near']", near_raw)
+    far_persp: float | None = None if far_raw is None else positive_number("camera['far']", far_raw)
     return _perspective_proj(fov, aspect, near, far_persp)
 
 
 def _matrices_from_pose(
     camera: Mapping[str, Any], size: tuple[int, int]
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], Any]:
-    eye = _as_vec("camera['position']", camera["position"], _VEC3)
+    eye = finite_vector("camera['position']", camera["position"], _VEC3)
     look_at = camera.get("look_at")
     direction = camera.get("direction")
     if look_at is not None and direction is not None:
@@ -247,7 +258,7 @@ def _matrices_from_pose(
         raise ValueError(message)
     dir_up: NDArray[np.float64] | None = None
     if look_at is not None:
-        forward = _as_vec("camera['look_at']", look_at, _VEC3) - eye
+        forward = finite_vector("camera['look_at']", look_at, _VEC3) - eye
     elif direction is not None:
         toward, dir_up = _direction_frame(direction)
         forward = -toward
@@ -256,14 +267,14 @@ def _matrices_from_pose(
         raise ValueError(message)
     up_raw = camera.get("up")
     if up_raw is not None:
-        up = _as_vec("camera['up']", up_raw, _VEC3)
+        up = finite_vector("camera['up']", up_raw, _VEC3)
     elif dir_up is not None:
         up = dir_up
     else:
         up = _level_up(forward / max(float(np.linalg.norm(forward)), _SINGULAR))
     view = _look_to(eye, forward, up)
     raw_aspect = camera.get("aspect")
-    cam_aspect = size[0] / size[1] if raw_aspect is None else _positive("camera['aspect']", raw_aspect)
+    cam_aspect = size[0] / size[1] if raw_aspect is None else positive_number("camera['aspect']", raw_aspect)
     proj = _projection_from_fields(camera, cam_aspect)
     parallel = bool(proj[3, 2] == 0.0)
     if camera.get("offset") is not None:
@@ -271,6 +282,69 @@ def _matrices_from_pose(
     if camera.get("crop") is not None:
         proj, cam_aspect = _apply_crop(proj, camera["crop"], cam_aspect)
     return view, _fill_aspect(proj, cam_aspect, size), look_at
+
+
+def _split_projection(matrix: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Resolve the combined camera in the same frame as kata_view::Camera::split."""
+    axes = _unit_rows(matrix[:, :3])
+    middle = np.cross(axes[0], axes[1])
+    if np.linalg.norm(middle) < _SINGULAR:
+        message = "camera image centre is at infinity"
+        raise ValueError(message)
+    spread = float(np.linalg.norm(matrix[3, :3]))
+    row_scale = float(np.linalg.norm(matrix[3]))
+    spreads = spread > _SINGULAR * row_scale
+    perspective = spreads and abs(middle @ axes[3]) > _RIGID
+    rows = matrix[[0, 1, 3 if perspective else 2]]
+    try:
+        eye = np.linalg.solve(rows[:, :3], -rows[:, 3])
+    except np.linalg.LinAlgError as exc:
+        message = "camera matrix is singular, use a projection with a finite image centre"
+        raise ValueError(message) from exc
+    scale = spread if perspective else float(matrix[3, :3] @ eye + matrix[3, 3])
+    if abs(scale) <= _SINGULAR * row_scale:
+        message = "camera image centre is at infinity"
+        raise ValueError(message)
+    forward = axes[3] if perspective else middle * np.sign((axes[2] @ middle) * scale)
+    view = _look_to(eye, forward, axes[1] * np.sign(scale))
+    proj = matrix @ np.linalg.inv(view) / scale
+    proj[1, 0] = 0.0
+    if perspective:
+        proj[:2, 3] = 0.0
+        proj[3] = [0.0, 0.0, -1.0, 0.0]
+    else:
+        proj[:2, 2] = 0.0
+        if not spreads:
+            proj[3, :2] = 0.0
+        proj[3, 2:] = [0.0, 1.0]
+    return view, proj
+
+
+def _rigid_view(view: NDArray[np.float64]) -> bool:
+    if not np.array_equal(view[3], [0.0, 0.0, 0.0, 1.0]):
+        message = "the last row of camera['view'] must be [0, 0, 0, 1], check the matrix orientation"
+        raise ValueError(message)
+    turn = view[:3, :3]
+    return np.allclose(turn @ turn.T, np.eye(_VEC3), rtol=0, atol=_RIGID) and float(np.linalg.det(turn)) > 0
+
+
+def _matrix_camera(
+    view: NDArray[np.float64], proj: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Normalize homogeneous scale before offsets and crops touch the lens coefficients."""
+    # Unprojection uses the transpose as the inverse of the view rotation.
+    if not _rigid_view(view):
+        return _split_projection(proj @ view)
+    x, y, z, w = proj[3]
+    if z < 0 and w == x == y == 0 and not proj[:2, 3].any():
+        return view, proj / -z
+    if z == 0 and w > 0 and (x == y == 0 or not proj[:2, 2].any()):
+        # The parallel sight line must gain clip depth as it travels along view-space -Z.
+        axes = _unit_rows(proj[:3, :3])
+        ray = np.cross(axes[0], axes[1])
+        if (axes[2] @ ray) * ray[2] < 0:
+            return view, proj / w
+    return _split_projection(proj @ view)
 
 
 def _resolve_camera(
@@ -283,10 +357,10 @@ def _resolve_camera(
     if camera.get("view") is not None and camera.get("projection") is not None:
         _check_camera_keys(camera, _MATRIX_CAMERA_KEYS, "view/projection")
         view = _as_mat4("camera['view']", camera["view"])
-        proj = _as_mat4("camera['projection']", camera["projection"])
+        view, proj = _matrix_camera(view, _as_mat4("camera['projection']", camera["projection"]))
         parallel = bool(proj[3, 2] == 0.0)
         raw_aspect = camera.get("aspect")
-        cam_aspect = _inferred_aspect(proj) if raw_aspect is None else _positive("camera['aspect']", raw_aspect)
+        cam_aspect = _inferred_aspect(proj) if raw_aspect is None else positive_number("camera['aspect']", raw_aspect)
         if camera.get("offset") is not None:
             proj = _apply_offset(proj, camera["offset"], parallel=parallel)
         if camera.get("crop") is not None:
@@ -297,6 +371,27 @@ def _resolve_camera(
         return _matrices_from_pose(camera, (width, height))
     message = "camera must contain 'view' and 'projection', or 'position' with 'look_at'/'direction'"
     raise ValueError(message)
+
+
+def closest_sight_lines(
+    one: tuple[NDArray[np.float64], NDArray[np.float64]], other: tuple[NDArray[np.float64], NDArray[np.float64]]
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Midpoints, separations in metres and acute angles in degrees for corresponding unit sight lines."""
+    (a, u), (b, v) = one, other
+    if not (a.shape == u.shape == b.shape == v.shape) or a.shape[-1:] != (_VEC3,):
+        message = "sight lines need matching origin and direction arrays with three coordinates per ray"
+        raise ValueError(message)
+    across = np.cross(u, v)
+    sine = np.linalg.norm(across, axis=-1)
+    parallel = sine <= _SINGULAR
+    square = np.where(parallel, 1.0, sine**2)
+    delta = b - a
+    t = (np.cross(delta, v) * across).sum(axis=-1) / square
+    s = (np.cross(delta, u) * across).sum(axis=-1) / square
+    # Parallel lines have no unique midpoint. Project one origin onto the other line to measure the gap.
+    first = a + u * np.where(parallel, (delta * u).sum(axis=-1), t)[..., None]
+    second = b + v * np.where(parallel, 0.0, s)[..., None]
+    return (first + second) / 2, np.linalg.norm(first - second, axis=-1), np.degrees(np.arcsin(np.minimum(sine, 1.0)))
 
 
 class CameraPlane:
@@ -337,6 +432,9 @@ class CameraPlane:
         at = p[:2, 3][None, :] - seen * p[3, 3]
         rhs = along * flat_d[:, None] - at
         det = col0[:, 0] * col1[:, 1] - col0[:, 1] * col1[:, 0]
+        if (det == 0.0).any():
+            message = "camera projection is singular at a requested pixel, which has no finite ray"
+            raise ValueError(message)
         vx = (col1[:, 1] * rhs[:, 0] - col1[:, 0] * rhs[:, 1]) / det
         vy = (-col0[:, 1] * rhs[:, 0] + col0[:, 0] * rhs[:, 1]) / det
         world = self.eye + vx[:, None] * self.right + vy[:, None] * self.up + flat_d[:, None] * self.forward
@@ -350,6 +448,11 @@ class CameraPlane:
         delta = self.unproject(px, 1.0) - start
         direction = delta / np.linalg.norm(delta, axis=-1, keepdims=True)
         return start, direction
+
+    @cached_property
+    def center_ray(self) -> NDArray[np.float64]:
+        """Unit direction through the image centre, shared by all pixels of a parallel camera."""
+        return self.pixel_rays(np.asarray(self.size) / 2)[1]
 
     @cached_property
     def origin(self) -> NDArray[np.float64]:
@@ -373,13 +476,19 @@ class CameraPlane:
         places: NDArray[np.float64] = near[:, :3] / near[:, 3:]
         return places
 
-    def rays(self, mm: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """A point and the unit direction away from the viewer of the ray through each place of the plane."""
+    def rays(
+        self, mm: NDArray[np.float64], *, from_near: bool = True
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Grid rays starting on the near plane for picking or at depth zero for triangulation."""
         places = self.places(mm)
-        start = self.nearest(places)
-        ray = places - start
-        ray *= np.where((ray @ self.forward)[:, None] < 0, -1, 1) / np.linalg.norm(ray, axis=1, keepdims=True)
-        return start, ray
+        with np.errstate(divide="raise", invalid="raise"):
+            try:
+                pixels, _ = self.pixels(places)
+            except FloatingPointError as exc:
+                message = "a grid location projects to infinity, check the camera and look_at plane"
+                raise ValueError(message) from exc
+        origins, direction = self.pixel_rays(pixels)
+        return (self.nearest(places) if from_near else origins), direction
 
     def pixel_m(self, depth: NDArray[np.float64]) -> NDArray[np.float64]:
         """The side of a pixel at these depths, in metres."""
@@ -413,8 +522,7 @@ class CameraPlane:
 
 
 def _parallel_maps(ref_plane: CameraPlane, dst_plane: CameraPlane) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    d_ref = ref_plane.pixel_rays([[0.5 * ref_plane.size[0], 0.5 * ref_plane.size[1]]])[1][0]
-    d_dst = dst_plane.pixel_rays([[0.5 * dst_plane.size[0], 0.5 * dst_plane.size[1]]])[1][0]
+    d_ref, d_dst = ref_plane.center_ray, dst_plane.center_ray
     angle_deg = math.degrees(math.acos(float(np.clip(np.dot(d_ref, d_dst), -1.0, 1.0))))
     if angle_deg > ORTHO_ANGLE_TOL_DEG:
         message = (
@@ -522,10 +630,15 @@ def resize_image(image: NDArray[np.uint8], size: tuple[int, int]) -> NDArray[np.
 
 
 __all__ = [
+    "MIN_TRIANGULATION_DEG",
     "MM_PER_M",
     "ORTHO_ANGLE_TOL_DEG",
     "PERSPECTIVE_EYE_TOL_M",
     "CameraPlane",
+    "closest_sight_lines",
+    "finite_number",
+    "finite_vector",
+    "positive_number",
     "resize_image",
     "same_bundle_homography",
     "warp_image",
