@@ -664,7 +664,7 @@ def material_from_mtlx(
     return Data(parsed), report
 
 
-@register(id="material_set")
+@register(id="material_set", slot_parameters={"open_pbr": "image", "kata_toon": "image"})
 def material_set(
     material: Data | None = None,
     *,
@@ -742,7 +742,7 @@ def material_set(
     return Data({"open_pbr": merged_pbr, "kata_toon": merged_toon, "draw": merged_draw})
 
 
-@register(id="assign_material")
+@register(id="assign_material", slot_parameters={"material": None})
 def assign_material(
     geometry: Geometry,
     *,

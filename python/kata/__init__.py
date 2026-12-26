@@ -27,7 +27,7 @@ from kata.core.character import At, Character, Live
 from kata.core.character import tell as _tell
 from kata.core.error import Failed, Refused, StepWarning
 from kata.core.receipt import Receipt
-from kata.core.recipe import Recipe, Step, frozen_notes
+from kata.core.recipe import Recipe, Step, Use, frozen_notes, local_freezes
 from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.inspect import compare_images, image_camera, orbit_camera, render_orbit
 from kata.io import export as io_export
@@ -435,6 +435,14 @@ def _spec_api_item(id: str, version: int | None) -> dict[str, Any] | None:
     return _api_entry(canonical, obj, drop_self=drop_self, full=True)
 
 
+def _spec_builtin(id: str, version: int | None, versions: list[int]) -> dict[str, Any]:
+    chosen = versions[-1] if version is None else version
+    if chosen not in versions:
+        message = f"algorithm {id!r} has no version {chosen}, available versions: {versions}"
+        raise Refused(message)
+    return TABLE[id, chosen].spec
+
+
 def _spec_qualified(id: str, version: int | None) -> dict[str, Any] | None:
     if "." not in id:
         return None
@@ -449,11 +457,7 @@ def _spec_qualified(id: str, version: int | None) -> dict[str, Any] | None:
     if len(matched_step_ids) == 1:
         step_id = matched_step_ids[0]
         versions = sorted(number for name, number in TABLE if name == step_id)
-        chosen = versions[-1] if version is None else version
-        if chosen not in versions:
-            message = f"algorithm {step_id!r} has no version {chosen}; available versions: {versions}"
-            raise Refused(message)
-        return TABLE[step_id, chosen].spec
+        return _spec_builtin(step_id, version, versions)
     for q_entry in QUERIES.values():
         if _module_matches(q_entry.function.__module__, mod_part) and attr_part in (
             q_entry.function.__name__,
@@ -500,11 +504,13 @@ def _spec_id(id: str, version: int | None, library: Library | None) -> dict[str,
             raise Refused(message)
         return page()
     if versions := sorted(number for name, number in TABLE if name == id):
-        chosen = versions[-1] if version is None else version
-        if chosen not in versions:
-            message = f"algorithm {id!r} has no version {chosen}; available versions: {versions}"
+        if library is not None and library.versions(id):
+            message = (
+                f"{id!r} names both a built-in algorithm and a Library asset. "
+                f"Pass the Algorithm object or library.get({id!r}) to spec."
+            )
             raise Refused(message)
-        return TABLE[id, chosen].spec
+        return _spec_builtin(id, version, versions)
     if id in QUERIES:
         if version is not None:
             message = f"query {id!r} is not versioned; omit version"
@@ -581,10 +587,7 @@ def _cached_step_count(character: Character, *, exclude: Collection[str] = ()) -
         {
             step_id
             for step_id, fp in evaluation.reachable
-            if step_id not in exclude
-            and not evaluation.steps[evaluation.index[step_id]].freeze
-            and fp not in character.store.computed
-            and fp in character.store.cache
+            if step_id not in exclude and evaluation.was_cached(step_id, fp)
         }
     )
 
@@ -596,13 +599,14 @@ def _save_summary_receipt(character: Character, *, first_save: bool = False, not
         if first_save
         else ()
     )
-    recomputed = tuple(dict.fromkeys(step_id for step_id, fp in evaluation.reachable if fp in character.store.computed))
+    recomputed = tuple(
+        dict.fromkeys(step_id for step_id, fp in evaluation.reachable if evaluation.was_computed(step_id, fp))
+    )
     cached = _cached_step_count(character, exclude=set(recomputed))
     pending = tuple(evaluation.pending)
     known_warnings: list[str] = []
     for step_id, fp in evaluation.reachable:
-        frozen = evaluation.steps[evaluation.index[step_id]].freeze
-        step_warns = evaluation.warned(step_id, fp) if frozen else character.store.warnings.get(fp)
+        step_warns = evaluation.warned(step_id, fp, read_cache=False)
         if step_warns:
             known_warnings.extend(f"{step_id}: {line}" for line in step_warns)
     for step_id, why in evaluation.pending.items():
@@ -667,7 +671,7 @@ def _diff_previous_save(character: Character, folder: Path, store_root: Path) ->
         ran = {
             step_id: evaluation.result(node).report
             for (step_id, fp), node in evaluation.reachable.items()
-            if (step_id, fp) not in prev_eval.reachable and fp in character.store.computed
+            if (step_id, fp) not in prev_eval.reachable and evaluation.was_computed(step_id, fp)
         }
         return character._receipt_since(prev, ran, cached=_cached_step_count(character, exclude=set(ran)))  # noqa: SLF001
     except (
@@ -742,7 +746,10 @@ def open(
     """
     cache_dir = _resolve_cache_dir(cache=cache)
     root = Path(folder if store is None else store)
-    recipe, loaded_store = native.read(Path(folder), store_dir=root)
+    try:
+        recipe, loaded_store = native.read(Path(folder), store_dir=root)
+    except native.KeptArchiveError as err:
+        raise Refused(str(err)) from err
     if cache_dir is not None:
         loaded_store.cache = native.layer_cache(loaded_store.cache, native.DiskCache(cache_dir))
     character = Character(library, recipe, loaded_store)
@@ -771,21 +778,15 @@ def gc(  # noqa: PLR0913
     while respecting the `min_age_seconds` grace window on file mtimes so concurrent writers never race with GC.
     Pass `include_arrays=True` or `include_kept=True` with `roots` covering every character folder sharing the
     store (optional for a self-contained character folder containing `recipe.json`) to prune unreferenced arrays
-    or kept entries as well. Pass `library` when any root recipe contains shared-recipe `Use` entries so their
-    reachable step fingerprints can be expanded.
+    or kept entries as well. Pass `library` for shared-recipe `Use` entries. Without it, GC preserves current cache
+    references when a root depends on assets or published code whose availability can affect the result.
     """
-    expand_recipe = None
-    if library is not None:
-        lib = library
 
-        def expand_recipe(recipe: Recipe) -> tuple[Step, ...]:
-            steps = evaluate.expand(recipe, lib)
-            return tuple(
-                replace(step, sha256=found.sha256)
-                if (found := algorithm.find(step.algorithm, step.version, lib, step.sha256)) is not None
-                else step
-                for step in steps
-            )
+    def reachable_fingerprints(recipe: Recipe, root: Path) -> tuple[set[str] | None, set[str]]:
+        if library is None and any(isinstance(item, Use) for item in recipe.entries):
+            message = f"gc root {root} contains shared-recipe Use entries, pass library=... to expand them"
+            raise ValueError(message)
+        return evaluate.reachable_fingerprints_for_gc(recipe, library), set(local_freezes(recipe.entries).values())
 
     return native.gc(
         store_or_folder,
@@ -793,7 +794,7 @@ def gc(  # noqa: PLR0913
         min_age_seconds=min_age_seconds,
         include_arrays=include_arrays,
         include_kept=include_kept,
-        expand_recipe=expand_recipe,
+        reachable_fingerprints=reachable_fingerprints,
     )
 
 
@@ -826,7 +827,7 @@ def compare(
         was, now = before._evaluation, after._evaluation  # noqa: SLF001
         ran: dict[str, Any] = {}
         for (step_id, fp), node in now.reachable.items():
-            if (step_id, fp) not in was.reachable and fp in after.store.computed:
+            if (step_id, fp) not in was.reachable and now.was_computed(step_id, fp):
                 ran[step_id] = now.result(node).report
         cached = _cached_step_count(after, exclude=set(ran))
         return after._receipt_since(before, ran, cached=cached)  # noqa: SLF001

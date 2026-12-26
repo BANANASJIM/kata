@@ -18,7 +18,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kata.core import value
 
@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 TABLE: dict[tuple[str, int], Algorithm] = {}
 QUERIES: dict[str, Query] = {}
 _MODULES: dict[str, types.ModuleType] = {}
-_LOADED: dict[tuple[str, str, int, str, frozenset[str]], Algorithm] = {}
+_LOADED: dict[tuple[str, str, int, str, frozenset[str], frozenset[tuple[str, str | None]]], Algorithm] = {}
 VALUES = tuple(value.KINDS.values())
 
 
@@ -296,6 +296,8 @@ class Algorithm:
     parallel: bool = False
     # What each key of a mapping parameter means, its unit and its default, read when `spec` is asked.
     fields: Mapping[str, Callable[[], Mapping[str, Any]]] = field(default_factory=dict)
+    origin: Literal["builtin", "library"] = "builtin"
+    slot_parameters: Mapping[str, str | None] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # What `help` and `inspect` read. The signature leads the text because `help` prints none for an object.
@@ -514,23 +516,33 @@ class Algorithm:
         return out
 
 
-def register[F: Callable[..., Any]](
+def register[F: Callable[..., Any]](  # noqa: PLR0913
     *,
     id: str,
     version: int = 1,
     live: tuple[str, ...] = (),
     parallel: bool = False,
     fields: Mapping[str, Callable[[], Mapping[str, Any]]] | None = None,
+    slot_parameters: Mapping[str, str | None] | None = None,
 ) -> Callable[[F], Algorithm]:
     """Register a built-in step algorithm under an id and version.
 
     `fields` gives, for a parameter that is a mapping, what reads the default, unit and meaning of its keys.
+    `slot_parameters` names parameters that refer to slots. Use None for a path or list of paths, or a key
+    whose string values name slots inside nested data.
     """
 
     def registered(function: F) -> Algorithm:
         code = hashlib.sha256(inspect.getsource(function).encode()).hexdigest()
         made = TABLE[id, version] = Algorithm(
-            id, version, function, code, frozenset(live), parallel=parallel, fields=fields or {}
+            id,
+            version,
+            function,
+            code,
+            frozenset(live),
+            parallel=parallel,
+            fields=fields or {},
+            slot_parameters=types.MappingProxyType(dict(slot_parameters or {})),
         )
         return made
 
@@ -648,12 +660,18 @@ def _local_helper_imports(path: Path, code: str) -> list[str]:
 
 
 def publish(
-    library: Library, function: Callable[..., Any], *, id: str, live: tuple[str, ...] = (), **about: Any
+    library: Library,
+    function: Callable[..., Any],
+    *,
+    id: str,
+    live: tuple[str, ...] = (),
+    slot_parameters: Mapping[str, str | None] | None = None,
+    **about: Any,
 ) -> Algorithm:
     """Store the file that defines `function` in the Library as an algorithm asset, and return it.
 
     The whole file is stored and loaded again by anyone who uses the asset, so give the algorithm a file of its own.
-    `about` is the asset's source, author and license.
+    `slot_parameters` declares slot paths as in `register`. `about` is the asset's source, author and license.
     """
     try:
         source_file = inspect.getsourcefile(function)
@@ -673,35 +691,50 @@ def publish(
             UserWarning,
             stacklevel=2,
         )
-    extra = {"entry": function.__name__, "live": list(live)}
+    extra: dict[str, Any] = {"entry": function.__name__, "live": sorted(live)}
+    if slot_parameters:
+        extra["slot_parameters"] = dict(slot_parameters)
     return from_asset(library.add(id, code, kind="algorithm", extra=extra, **about))
 
 
 def from_asset(asset: Asset) -> Algorithm:
     """Load an algorithm from a Library code asset, caching compiled modules by content SHA-256."""
-    entry = str(asset.extra["entry"])
-    live = frozenset(asset.extra["live"])
-    key = (asset.sha256, asset.id, asset.version, entry, live)
+    entry = asset.extra["entry"]
+    live = frozenset(asset.extra.get("live", ()))
+    slots = dict(asset.extra.get("slot_parameters", {}))
+    key = (asset.sha256, asset.id, asset.version, entry, live, frozenset(slots.items()))
     if key in _LOADED:
         return _LOADED[key]
-    module = _MODULES.get(asset.sha256)
+    source_sha = hashlib.sha256(asset.content.encode()).hexdigest()
+    module = _MODULES.get(source_sha)
     if module is None:
-        module = types.ModuleType(f"kata_asset_{asset.sha256[:12]}")
+        module = types.ModuleType(f"kata_asset_{source_sha[:12]}")
         exec(compile(asset.content, f"{asset.id}@{asset.version}", "exec"), module.__dict__)  # noqa: S102
-        _MODULES[asset.sha256] = module
-    function = module.__dict__[entry]
-    made = _LOADED[key] = Algorithm(asset.id, asset.version, function, asset.sha256, live)
+        _MODULES[source_sha] = module
+    made = _LOADED[key] = Algorithm(
+        asset.id,
+        asset.version,
+        module.__dict__[entry],
+        asset.sha256,
+        live=live,
+        origin="library",
+        slot_parameters=types.MappingProxyType(slots),
+    )
     return made
 
 
-def find(id: str, version: int, library: Library, sha256: str = "") -> Algorithm | None:
-    """The algorithm a step names, from the built-in table or else from the Library; None when its code is nowhere.
-
-    Code of the Library counts only with the content the step records, when it records one.
-    """
-    if (id, version) in TABLE:
-        return TABLE[id, version]
-    if version not in library.versions(id):
+def find(
+    id: str,
+    version: int,
+    library: Library | None,
+    sha256: str = "",
+    *,
+    origin: Literal["builtin", "library"] = "builtin",
+) -> Algorithm | None:
+    """Resolve built-ins at their current code and Library steps at their recorded content."""
+    if origin == "builtin":
+        return TABLE.get((id, version))
+    if library is None or version not in library.versions(id):
         return None
     if sha256 and library.lacking({"asset": id, "version": version, "sha256": sha256}):
         return None

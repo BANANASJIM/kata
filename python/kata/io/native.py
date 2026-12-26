@@ -14,8 +14,6 @@ import sys
 import tempfile
 import threading
 import time
-import zipfile
-from bisect import bisect_right
 from collections import OrderedDict
 from collections.abc import Collection, Iterable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
@@ -26,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import value
-from kata.core.recipe import Recipe, Step, Use, format_json, local_freezes
+from kata.core.recipe import Recipe, Use, format_json, local_freezes
 from kata.core.store import (
     DEFAULT_CACHE_MAX_BYTES,
     Entry,
@@ -389,7 +387,7 @@ class _LazyCache(MutableMapping[str, Entry]):
         except FileNotFoundError as err:
             self._refs.pop(key, None)
             raise KeyError(key) from err
-        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as err:
+        except value.ARCHIVE_ERRORS as err:
             if self._strict:
                 raise
             self._refs.pop(key, None)
@@ -448,6 +446,10 @@ class _LazyCache(MutableMapping[str, Entry]):
         )
 
 
+class KeptArchiveError(ValueError):
+    """A verified local freeze whose archived values cannot be read."""
+
+
 def read_kept(root: Path, names: Collection[str]) -> dict[str, Entry]:
     """The kept values under these names that the folder holds, each checked by SHA-256."""
     kept: dict[str, Entry] = {}
@@ -456,7 +458,11 @@ def read_kept(root: Path, names: Collection[str]) -> dict[str, Entry]:
             blob_sha = _read_ref(root / KEPT / f"{name}.ref")
             blob = root / BLOBS / f"{blob_sha}.npz"
             verify_file(blob, blob_sha)
-            kept[name] = Entry(*value.load(blob))
+            try:
+                kept[name] = Entry(*value.load(blob))
+            except value.ARCHIVE_ERRORS as err:
+                message = f"cannot read kept value {name} at {blob}: {err}"
+                raise KeptArchiveError(message) from err
     return kept
 
 
@@ -534,7 +540,7 @@ class DiskCache(MutableMapping[str, Entry]):
         try:
             verify_file(blob_path, blob_sha)
             entry = Entry(*value.load(blob_path))
-        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as err:
+        except value.ARCHIVE_ERRORS as err:
             raise KeyError(key) from err
         with contextlib.suppress(OSError):
             _touch(self._refs_dir / f"{key}.ref")
@@ -798,11 +804,10 @@ class _LayeredCache(MutableMapping[str, Entry]):
 
     def source_blob(self, key: str) -> tuple[str, Path] | None:
         for layer in (self._primary, self._secondary):
-            getter = getattr(layer, "source_blob", None)
-            if callable(getter):
-                found: tuple[str, Path] | None = getter(key)
-                if found is not None:
-                    return found
+            if key in layer:
+                getter = getattr(layer, "source_blob", None)
+                found: tuple[str, Path] | None = getter(key) if callable(getter) else None
+                return found
         return None
 
     def subset(self, keys: Collection[str]) -> MutableMapping[str, Entry]:
@@ -930,128 +935,6 @@ def read(folder: Path, *, store_dir: Path | None = None) -> tuple[Recipe, Store]
     return recipe, Store(arrays, kept, cache=_LazyCache.from_folder(root / CACHE / _stamp_hash(), root / BLOBS))
 
 
-class _StepGraph:
-    """Fingerprint reachability over a `Step`-only recipe, matching `Evaluation.reachable_fingerprints`."""
-
-    def __init__(self, steps: tuple[Step, ...]) -> None:
-        self.steps = steps
-        self.index = {step.id: idx for idx, step in enumerate(steps)}
-        self.writers: dict[str, list[int]] = {}
-        self.live_sensitive: list[bool] = []
-        self.first_live_writer: dict[str, int] = {}
-        for idx, step in enumerate(steps):
-            for slot in step.writes.values():
-                self.writers.setdefault(slot, []).append(idx)
-            has_seq_live = any(kind == "live" for entries in step.sequences.values() for kind, _ in entries)
-            sensitive = (
-                False
-                if step.freeze
-                else bool(step.live)
-                or has_seq_live
-                or any(slot in self.first_live_writer for slot in step.previous.values())
-            )
-            self.live_sensitive.append(sensitive)
-            if sensitive:
-                for slot in step.writes.values():
-                    self.first_live_writer.setdefault(slot, idx)
-        self._memo: dict[tuple[int, int], tuple[str, tuple[tuple[int, int], ...]]] = {}
-
-    def _writer(self, slot: str, cut: int) -> int | None:
-        writers = self.writers.get(slot, [])
-        count = bisect_right(writers, cut)
-        return writers[count - 1] if count else None
-
-    def _resolve_read(self, slot: str, cut: int, horizon: int) -> tuple[int, int, str] | None:
-        writer = self._writer(slot, cut)
-        if writer is None:
-            return None
-        first_live = self.first_live_writer.get(slot)
-        seen = horizon if first_live is not None and first_live <= writer else writer
-        step_horizon = seen if self.live_sensitive[writer] else writer
-        output = next(name for name, path in self.steps[writer].writes.items() if path == slot)
-        return writer, step_horizon, output
-
-    def _compute_reads(
-        self,
-        wanted: Mapping[str, tuple[str, int, int]],
-        active: set[tuple[int, int]],
-    ) -> tuple[dict[str, str], tuple[tuple[int, int], ...]] | None:
-        reads_fp: dict[str, str] = {}
-        children: list[tuple[int, int]] = []
-        for name, (slot, cut, seen) in wanted.items():
-            resolved = self._resolve_read(slot, cut, seen)
-            if resolved is None:
-                return None
-            child_idx, child_horizon, output = resolved
-            child_key = (child_idx, child_horizon)
-            child_fp = self._fingerprint(child_key, active)
-            if child_fp is None:
-                return None
-            reads_fp[name] = f"{child_fp}:{output}"
-            children.append(child_key)
-        return reads_fp, tuple(children)
-
-    def _fingerprint(self, key: tuple[int, int], active: set[tuple[int, int]]) -> str | None:
-        if key in self._memo:
-            return self._memo[key][0]
-        idx, horizon = key
-        step = self.steps[idx]
-        if step.freeze:
-            self._memo[key] = (step.freeze, ())
-            return step.freeze
-        if key in active:
-            return None
-        try:
-            wanted = step.wanted_reads(self.index, horizon)
-        except KeyError:
-            return None
-        active.add(key)
-        try:
-            computed = self._compute_reads(wanted, active)
-        finally:
-            active.discard(key)
-        if computed is None:
-            return None
-        reads_fp, children = computed
-        fp, _ = step.fingerprint(step.sha256, reads_fp, self.index)
-        self._memo[key] = (fp, children)
-        return fp
-
-    def reachable(self) -> set[str] | None:
-        last = len(self.steps) - 1
-        todo: list[tuple[int, int]] = []
-        for slot in self.writers:
-            resolved = self._resolve_read(slot, last, last)
-            if resolved is None:
-                return None
-            root_key = (resolved[0], resolved[1])
-            if self._fingerprint(root_key, set()) is None:
-                return None
-            todo.append(root_key)
-        seen: set[tuple[int, int]] = set()
-        fps: set[str] = set()
-        while todo:
-            node = todo.pop()
-            if node in seen:
-                continue
-            seen.add(node)
-            fp, children = self._memo[node]
-            fps.add(fp)
-            todo.extend(children)
-        return fps
-
-
-def _root_steps(
-    recipe: Recipe, root: Path, expand_recipe: Callable[[Recipe], tuple[Step, ...]] | None
-) -> tuple[Step, ...]:
-    if expand_recipe is not None:
-        return expand_recipe(recipe)
-    if any(isinstance(item, Use) for item in recipe.entries):
-        message = f"gc root {root} contains shared-recipe Use entries; pass library=... to expand them"
-        raise ValueError(message)
-    return tuple(item for item in recipe.entries if isinstance(item, Step))
-
-
 @dataclass
 class _GcStats:
     removed_cache_refs: int = 0
@@ -1098,10 +981,13 @@ def _resolve_gc_roots(
     return None
 
 
+type _Reachable = Callable[[Recipe, Path], tuple[set[str] | None, set[str]]]
+
+
 def _scan_gc_roots(
     root_paths: list[Path] | None,
     *,
-    expand_recipe: Callable[[Recipe], tuple[Step, ...]] | None = None,
+    reachable_fingerprints: _Reachable | None = None,
 ) -> tuple[set[str] | None, set[str], set[str]]:
     """The fingerprints, frozen values and large parameters in use; the fingerprints are None when not known."""
     live_arrays: set[str] = set()
@@ -1112,9 +998,12 @@ def _scan_gc_roots(
     for root in root_paths:
         recipe = Recipe.from_json(json.loads((root / RECIPE).read_text(encoding="utf-8")))
         live_arrays.update(_recipe_array_refs(recipe))
-        steps = _root_steps(recipe, root, expand_recipe)
-        live_kept.update(local_freezes(recipe.entries).values())
-        fps = _StepGraph(steps).reachable()
+        if reachable_fingerprints is None:
+            live_fps = None
+            live_kept.update(local_freezes(recipe.entries).values())
+            continue
+        fps, kept = reachable_fingerprints(recipe, root)
+        live_kept.update(kept)
         live_fps = None if live_fps is None or fps is None else live_fps | fps
     return live_fps, live_kept, live_arrays
 
@@ -1272,7 +1161,7 @@ def gc(  # noqa: PLR0913
     min_age_seconds: float = _DEFAULT_GC_MIN_AGE,
     include_arrays: bool = False,
     include_kept: bool = False,
-    expand_recipe: Callable[[Recipe], tuple[Step, ...]] | None = None,
+    reachable_fingerprints: _Reachable | None = None,
 ) -> dict[str, int]:
     """Collect unreferenced cache refs, expired build stamps, and orphaned blobs/arrays safely."""
     if isinstance(min_age_seconds, bool) or not isinstance(min_age_seconds, (int, float)):
@@ -1283,7 +1172,7 @@ def gc(  # noqa: PLR0913
         raise ValueError(message)
     store_root = Path(store_or_folder)
     root_paths = _resolve_gc_roots(store_root, roots, require_roots=include_arrays or include_kept)
-    live_fps, live_kept, live_arrays = _scan_gc_roots(root_paths, expand_recipe=expand_recipe)
+    live_fps, live_kept, live_arrays = _scan_gc_roots(root_paths, reachable_fingerprints=reachable_fingerprints)
     cutoff = time.time() - min_age_seconds
     stats = _GcStats()
     _prune_cache(store_root / CACHE, live_fps, cutoff, min_age_seconds, stats)

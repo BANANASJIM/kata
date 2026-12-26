@@ -34,7 +34,7 @@ ALLOWED = {
         "core.store",
         "core.value",
         "core.error",
-        "core.material_schema",
+        "core.standard",
     },
     "core.receipt": {"core.value"},
     "core.character": {

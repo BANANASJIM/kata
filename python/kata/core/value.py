@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import zipfile
+import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import islice
@@ -21,6 +23,8 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 type Arrays = Mapping[str, Any]
+ARCHIVE_ERRORS = (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error)
+_ARCHIVE_FORMAT = "kata.values.v2"
 _UINT32_MAX = (1 << 32) - 1
 _UINT64_MAX = (1 << 64) - 1
 _POSITION_COLS = 3
@@ -685,26 +689,61 @@ def nbytes(item: Value) -> int:
     return sum(int(arr.nbytes) for arr in item.arrays.values())
 
 
-def save(file: Path | IO[bytes], values: Mapping[str, Value], extra: Any = None) -> None:
-    """Write named values, and plain data beside them, as one compressed NumPy archive."""
+def pack_named(values: Mapping[str, Value]) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
+    """Keep both the output and column name in each array key. Either may contain delimiters."""
     metas: dict[str, Any] = {}
-    columns: dict[str, Any] = {}
+    columns: dict[str, NDArray[Any]] = {}
     for name, item in values.items():
         metas[name], arrays = pack(item)
-        columns |= {f"{name}|{key}": array for key, array in arrays.items()}
-    columns["|"] = np.array(json.dumps({"values": metas, "extra": extra}, allow_nan=False))
-    np.savez_compressed(file, **columns)
+        for column, array in arrays.items():
+            columns[json.dumps((name, column))] = array
+    return metas, columns
+
+
+def unpack_named(metas: Mapping[str, Any], columns: Arrays) -> dict[str, Value]:
+    arrays: dict[str, dict[str, NDArray[Any]]] = {name: {} for name in metas}
+    for key, array in columns.items():
+        match json.loads(key):
+            case [str(name), str(column)] if name in arrays:
+                arrays[name][column] = array
+            case _:
+                message = f"unexpected array key {key!r}"
+                raise ValueError(message)
+    return {name: unpack(meta, arrays[name]) for name, meta in metas.items()}
+
+
+def save(file: Path | IO[bytes], values: Mapping[str, Value], extra: Any = None) -> None:
+    """Write named values, and plain data beside them, as one compressed NumPy archive."""
+    metas, columns = pack_named(values)
+    header = {"format": _ARCHIVE_FORMAT, "values": metas, "extra": extra}
+    columns["|"] = np.array(json.dumps(header, allow_nan=False))
+    np.savez_compressed(file, allow_pickle=False, **columns)
+
+
+def _header(archive: Any) -> tuple[dict[str, Any], Any]:
+    header = json.loads(str(archive["|"]))
+    if not isinstance(header, dict) or header.get("format") != _ARCHIVE_FORMAT:
+        message = f"unsupported value archive. Rebuild it with this version of Kata ({_ARCHIVE_FORMAT})"
+        raise ValueError(message)
+    match header:
+        case {"values": dict(metas), "extra": extra} if all(isinstance(meta, dict) for meta in metas.values()):
+            return metas, extra
+        case _:
+            message = "archive header requires a mapping of names to value descriptions and an extra field"
+            raise ValueError(message)
+
+
+def metadata(file: Path) -> dict[str, Any]:
+    """Read the named value descriptions without materializing any of their arrays."""
+    with file.open("rb") as stream, np.lib.npyio.NpzFile(stream) as archive:
+        return _header(archive)[0]
 
 
 def load(file: Path) -> tuple[dict[str, Value], Any]:
-    with np.load(file, allow_pickle=False) as archive:
-        header = json.loads(str(archive["|"]))
-        arrays: dict[str, dict[str, NDArray[Any]]] = {name: {} for name in header["values"]}
-        for key in archive.files:
-            name, _, column = key.partition("|")
-            if column:
-                arrays[name][column] = archive[key]
-    return {name: unpack(meta, arrays[name]) for name, meta in header["values"].items()}, header["extra"]
+    with file.open("rb") as stream, np.lib.npyio.NpzFile(stream) as archive:
+        metas, extra = _header(archive)
+        columns = {key: archive[key] for key in archive.files if key != "|"}
+    return unpack_named(metas, columns), extra
 
 
 def _point_rows(held: Value | None, wanted: tuple[int, ...]) -> dict[int, int]:

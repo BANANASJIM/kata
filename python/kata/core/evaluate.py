@@ -18,15 +18,14 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
-from kata.core import algorithm, asset, recipe, value
+from kata.core import algorithm, asset, recipe, standard, value
 from kata.core.error import Failed, Refused
-from kata.core.material_schema import IMAGE_PREFIX, MATERIAL_PREFIX
-from kata.core.store import Entry, array_digest, refs, unpack_kept
+from kata.core.store import Entry, array_digest, kept_outputs, refs, unpack_kept
+from kata.core.store import is_ref as is_store_ref
 from kata.core.value import Data
 
 _MAX_WAVE_WORKERS = 8
 _MIN_PARALLEL_BATCH = 2
-_LOOKS = (MATERIAL_PREFIX, IMAGE_PREFIX)
 
 
 def _wave_worker_limit(workers: int | None) -> int:
@@ -101,6 +100,7 @@ class Kept:
     ref: dict[str, Any]
     file_sha256: str
     warnings: tuple[str, ...]
+    outputs: frozenset[str]
 
     def checks(self) -> dict[str, Any]:
         return {"file_sha256": self.file_sha256, "warnings": list(self.warnings)}
@@ -111,14 +111,19 @@ def kept_id(sha: str) -> str:
 
 
 def kept_asset(library: Library, sha: str, ref: Mapping[str, Any]) -> Kept:
-    info, file_sha256 = library.inspect_files(ref[asset.MARK], ref["version"])
+    info, file_sha256, meta = library.inspect_value(ref[asset.MARK], ref["version"])
     if info.id != kept_id(sha):
         message = f"kept asset {info.id!r} names a different content digest, expected {sha!r}"
         raise Refused(message)
     warnings = info.extra.get("warnings")
+    try:
+        outputs = kept_outputs(meta.get("value"))
+    except (TypeError, ValueError) as err:
+        message = f"kept asset {info.id} version {info.version} has invalid metadata: {err}"
+        raise Refused(message) from err
     if (
         info.ref != ref
-        or info.form != "value"
+        or meta.get("kind") != "data"
         or info.kind != "kept"
         or info.uses
         or not isinstance(warnings, list)
@@ -126,7 +131,7 @@ def kept_asset(library: Library, sha: str, ref: Mapping[str, Any]) -> Kept:
     ):
         message = f"kept asset {info.id} version {info.version} has invalid metadata"
         raise Refused(message)
-    return Kept(info.ref, file_sha256, tuple(warnings))
+    return Kept(info.ref, file_sha256, tuple(warnings), frozenset(outputs))
 
 
 def _shared_kept(
@@ -147,7 +152,10 @@ def _shared_kept(
             raise Refused(message)
         kept = kept_asset(library, kept_sha, ref)
         if kept.checks() != checks.get(kept_sha):
-            message = f"{label} kept asset {kept_sha} is corrupt or unreadable: archive or warnings differ from recipe"
+            message = (
+                f"{label} kept asset {ref[asset.MARK]} version {ref['version']} is corrupt or unreadable: "
+                "archive or warnings differ from recipe"
+            )
             raise Refused(message)
         kept_refs[kept_sha] = kept
     for entry_id, sha in recipe.local_freezes(entries).items():
@@ -180,17 +188,26 @@ def kept_name(id: str, entry: Entry, *, source: tuple[str, ...] = ()) -> str:
         raise Refused(message) from error
 
 
+def _check_kept_outputs(step: recipe.Step, outputs: Collection[str]) -> None:
+    if step.writes.keys() != outputs:
+        message = f"{_step_ref(step)} writes {sorted(step.writes)} but its kept value has outputs {sorted(outputs)}"
+        raise Refused(message)
+
+
 def checked_kept(steps: Iterable[recipe.Step], store: Store) -> dict[str, Entry]:
     """Check each local result against its recipe name before cache lookup or sharing."""
     checked: dict[str, Entry] = {}
     for step in steps:
         sha = step.freeze
-        if not sha or sha in checked:
+        if not sha:
             continue
         entry = store.kept.get(sha)
         if entry is None:
             message = f"{_step_ref(step)} freezes to {sha!r}, which is not in the store"
             raise Refused(message)
+        _check_kept_outputs(step, entry.outputs.keys())
+        if sha in checked:
+            continue
         actual = kept_name(step.id, entry, source=step.source)
         if actual != sha:
             message = f"{_step_ref(step)} records kept digest {sha!r}, but store entry hashes to {actual!r}"
@@ -212,6 +229,7 @@ def _check_stored(
     for step in steps:
         if step.freeze:
             if step.id in shared_by_step:
+                _check_kept_outputs(step, shared_by_step[step.id].outputs)
                 continue
             local.append(step)
             if step.freeze not in store.kept:
@@ -289,20 +307,39 @@ def _rewrite_sequence_reads(
 
 
 def _prefixed(path: str, prefix: str) -> str:
-    """A slot of a use. `material/` and `image/` stay in front, where everything that reads a slot by kind looks."""
-    kind = next((kind for kind in _LOOKS if path.startswith(kind)), "")
+    """Keep the slot's namespace ahead of the use prefix."""
+    kind = next((kind for kind in standard.SLOT_NAMESPACES if path.startswith(kind)), "")
     return f"{kind}{prefix}/{path.removeprefix(kind)}" if prefix else path
 
 
-def _with_looks(given: Any, moved: Mapping[str, str]) -> Any:
-    """Parameters with every material and image slot they name where the use puts it."""
-    if isinstance(given, str):
-        return moved.get(given, given)
-    if isinstance(given, Mapping):
-        return {key: _with_looks(item, moved) for key, item in given.items()}
+def resolve_step(step: recipe.Step, library: Library | None) -> algorithm.Algorithm | None:
+    return algorithm.find(step.algorithm, step.version, library, step.sha256, origin=step.origin)
+
+
+def _rewrite_paths(given: Any, slot: Callable[[str], str], nested_key: str | None) -> Any:
+    if asset.is_ref(given) or is_store_ref(given):
+        return given
     if isinstance(given, (list, tuple)):
-        return [_with_looks(item, moved) for item in given]
+        return [_rewrite_paths(item, slot, nested_key) for item in given]
+    if nested_key is None and isinstance(given, str):
+        return slot(given)
+    if nested_key is not None and isinstance(given, Mapping):
+        return {
+            key: slot(item) if key == nested_key and isinstance(item, str) else _rewrite_paths(item, slot, nested_key)
+            for key, item in given.items()
+        }
     return given
+
+
+def _rewrite_slot_parameters(step: recipe.Step, slot: Callable[[str], str], library: Library) -> dict[str, Any]:
+    found = resolve_step(step, library)
+    if found is None or not found.slot_parameters:
+        return step.parameters
+    return step.parameters | {
+        name: _rewrite_paths(step.parameters[name], slot, key)
+        for name, key in found.slot_parameters.items()
+        if name in step.parameters
+    }
 
 
 def _expand_use(
@@ -331,27 +368,26 @@ def _expand_use(
         message = f"{_use_ref(item)} of {item.recipe} gives unknown outer slot(s) {unknown}; declared: {sorted(outer)}"
         raise Refused(message)
 
+    inner_steps, inner_arrays, inner_kept = inside_with_store(
+        shared, library, item, (*trail, (item.recipe, item.version))
+    )
+    arrays |= inner_arrays
+    written = {path for step in inner_steps for path in step.writes.values()}
+
     def slot(path: str) -> str:
         if path not in outer:
-            return _prefixed(path, item.prefix)
+            return _prefixed(path, item.prefix) if path in written else path
         target = item.outer.get(path, outer[path].get("default"))
         if target is None:
             message = f"{_use_ref(item)} of {item.recipe} must say where its outer slot {path!r} points"
             raise Refused(message)
         return str(target)
 
-    inner_steps, inner_arrays, inner_kept = inside_with_store(
-        shared, library, item, (*trail, (item.recipe, item.version))
-    )
-    arrays |= inner_arrays
-    given_outside = [path for path in outer if item.outer.get(path, outer[path].get("default")) is not None]
-    written = [path for step in inner_steps for path in step.writes.values()]
-    looks = {path for path in (*written, *given_outside) if path.startswith(_LOOKS)}
     rewritten = [
         replace(
             step,
             id=f"{item.id}/{step.id}",
-            parameters=_with_looks(step.parameters, {path: slot(path) for path in looks}),
+            parameters=_rewrite_slot_parameters(step, slot, library),
             writes={name: slot(path) for name, path in step.writes.items()},
             previous={name: slot(path) for name, path in step.previous.items()},
             at={name: (slot(path), at and f"{item.id}/{at}") for name, (path, at) in step.at.items()},
@@ -582,47 +618,21 @@ class Mark:
 type Visit = Callable[..., Generator[Any, Any, Any]]
 
 
-class Evaluation:
-    """One list of steps being evaluated. Fingerprints are worked out on demand and remembered; values run on demand."""
+class _MarkGraph:
+    """Resolve dependencies and fingerprints without loading results or running steps."""
 
-    def __init__(
-        self,
-        steps: tuple[recipe.Step, ...],
-        library: Library,
-        store: Store,
-        shared_arrays: Mapping[str, NDArray[Any]] | None = None,
-        shared_by_step: Mapping[str, Kept] | None = None,
-    ) -> None:
+    def __init__(self, steps: tuple[recipe.Step, ...], library: Library | None) -> None:
         _check_unique_step_ids(steps)
-        self.steps, self.library, self.store = steps, library, store
-        self.shared_arrays: Mapping[str, NDArray[Any]] = dict(shared_arrays) if shared_arrays else {}
-        self.shared_by_step = dict(shared_by_step or {})
-        self._kept_cache: dict[str, Entry] = {}
+        self.steps, self.library = steps, library
         self.index = {step.id: index for index, step in enumerate(steps)}
-        self.algorithms = [algorithm.find(step.algorithm, step.version, library, step.sha256) for step in steps]
-        self.writers: dict[str, list[int]] = {}
-        for index, step in enumerate(steps):
-            for slot in step.writes.values():
-                self.writers.setdefault(slot, []).append(index)
+        self.algorithms = [resolve_step(step, library) for step in steps]
         if bad := unreadable(steps):
             raise Refused("the recipe does not hold together:\n" + "\n".join(bad))
-        _check_stored(steps, store, self.shared_arrays, self.shared_by_step)
+        self.writers: dict[str, list[int]] = {}
         self._live_sensitive: list[bool] = []
         self._first_live_writer: dict[str, int] = {}
-        for index, step in enumerate(steps):
-            if step.freeze:
-                sensitive = False
-            elif step.live or any(kind == "live" for entries in step.sequences.values() for kind, _ in entries):
-                sensitive = True
-            else:
-                sensitive = any(slot in self._first_live_writer for slot in step.previous.values())
-            self._live_sensitive.append(sensitive)
-            if sensitive:
-                for slot in step.writes.values():
-                    self._first_live_writer.setdefault(slot, index)
-        self.executed: dict[str, Any] = {}
+        self._index_writers()
         self._marks: dict[Any, Any] = {}
-        self._entries: dict[Any, Any] = {}
         for slot in self.writers:
             self._final(slot)
         # Taken before any other step is asked about: asking marks steps no slot rests on.
@@ -631,6 +641,20 @@ class Evaluation:
             for key, mark in self._marks.items()
             if key[0] == "step" and mark.pending
         }
+
+    def _index_writers(self) -> None:
+        """Track which writers can give different results at different live horizons."""
+        for index, step in enumerate(self.steps):
+            sensitive = not step.freeze and (
+                bool(step.live)
+                or any(kind == "live" for entries in step.sequences.values() for kind, _ in entries)
+                or any(slot in self._first_live_writer for slot in step.previous.values())
+            )
+            self._live_sensitive.append(sensitive)
+            for slot in step.writes.values():
+                self.writers.setdefault(slot, []).append(index)
+                if sensitive:
+                    self._first_live_writer.setdefault(slot, index)
 
     def _horizon(self, index: int, horizon: int) -> int:
         return horizon if self._live_sensitive[index] else index
@@ -722,24 +746,99 @@ class Evaluation:
         `text` is the step as JSON. Looking there for a reference first spares walking long parameters that hold none.
         """
         step = self.steps[index]
-        seq_assets = [target for entries in step.sequences.values() for kind, target in entries if kind == "asset"]
         if empty:
             why = f"it reads {empty}, left empty by an earlier pending step; fill that one"
         elif self.algorithms[index] is None:
-            why = (
-                f"its algorithm {step.algorithm} version {step.version} has no code here; "
-                "add a folder that holds it to the Library"
-            )
-            if step.version in self.library.versions(step.algorithm):
+            name = f"its algorithm {step.algorithm} version {step.version}"
+            if step.origin == "builtin":
+                why = f"{name} is missing from this build. Use a Kata build that includes it"
+            elif self.library is not None and step.version in self.library.versions(step.algorithm):
                 why = (
-                    f"its algorithm {step.algorithm} version {step.version} has other content here than the recipe "
-                    "records; use the folder the recipe was made with instead"
+                    f"{name} has other content here than the recipe records. "
+                    "Use the folder the recipe was made with instead"
                 )
-        elif f'"{asset.MARK}"' in text and (lacking := self.library.lacking([step.parameters, seq_assets])):
+            else:
+                why = f"{name} has no code here, add a folder that holds it to the Library"
+        elif (
+            self.library is not None
+            and f'"{asset.MARK}"' in text
+            and (lacking := self.library.lacking((step.parameters, step.sequences)))
+        ):
             why = lacking
         else:
             return ""
         return f"{why}, or give this step's value with freeze({step.id!r}, value)"
+
+    def _final(self, slot: str) -> Read | None:
+        last = len(self.steps) - 1
+        key = self._slot_key(slot, last, last)
+        return None if key is None else self._drive(self._marks, self._visit, key)
+
+    def _required(self, has_result: Callable[[int, str], bool] | None = None) -> Iterator[tuple[tuple[int, int], str]]:
+        """Walk dependencies of final slots, stopping at usable results when planning."""
+        seen: set[tuple[int, int]] = set()
+        todo = [read for slot in self.writers if (read := self._final(slot))]
+        while todo:
+            read = todo.pop()
+            if read.step is None or (read.step, read.horizon) in seen:
+                continue
+            node = read.step, read.horizon
+            seen.add(node)
+            mark: Mark = self._marks["step", *node]
+            if has_result is None or not has_result(read.step, mark.fingerprint):
+                yield node, mark.fingerprint
+                todo += mark.reads.values()
+
+    @cached_property
+    def reachable(self) -> dict[tuple[str, str], tuple[int, int]]:
+        """Map each reachable (step ID, fingerprint) to its (index, horizon), in recipe order."""
+        return {(self.steps[node[0]].id, fp): node for node, fp in sorted(self._required())}
+
+    def reachable_fingerprints(self) -> set[str]:
+        return {fingerprint for _, fingerprint in self.reachable}
+
+
+def reachable_fingerprints_for_gc(given: recipe.Recipe, library: Library | None) -> set[str] | None:
+    """Return None when a root cannot be resolved safely enough to prune the cache."""
+    try:
+        if library is None:
+            steps = tuple(item for item in given.entries if isinstance(item, recipe.Step))
+            if len(steps) != len(given.entries) or any(
+                step.origin == "library" or (not step.freeze and asset.refs((step.parameters, step.sequences)))
+                for step in steps
+            ):
+                return None
+        else:
+            steps = expand(given, library)
+        graph = _MarkGraph(steps, library)
+        if library is None and None in graph.algorithms:
+            return None
+        return graph.reachable_fingerprints()
+    except Refused:
+        return None
+
+
+class Evaluation(_MarkGraph):
+    """One list of steps being evaluated. Fingerprints are worked out on demand and remembered; values run on demand."""
+
+    library: Library
+
+    def __init__(
+        self,
+        steps: tuple[recipe.Step, ...],
+        library: Library,
+        store: Store,
+        shared_arrays: Mapping[str, NDArray[Any]] | None = None,
+        shared_by_step: Mapping[str, Kept] | None = None,
+    ) -> None:
+        super().__init__(steps, library)
+        self.store = store
+        self.shared_arrays: Mapping[str, NDArray[Any]] = dict(shared_arrays) if shared_arrays else {}
+        self.shared_by_step = dict(shared_by_step or {})
+        self._kept_cache: dict[str, Entry] = {}
+        _check_stored(steps, store, self.shared_arrays, self.shared_by_step)
+        self.executed: dict[str, Any] = {}
+        self._entries: dict[Any, Any] = {}
 
     def _cuts(self, index: int) -> dict[str, int]:
         """The slots a step reads and after which step, as the recipe says it, also of a frozen step."""
@@ -803,16 +902,17 @@ class Evaluation:
         return entry
 
     def _has_result(self, index: int, fingerprint: str) -> bool:
-        """Frozen results were checked at expansion and need no cache lookup."""
-        return bool(self.steps[index].freeze) or fingerprint in self.store.cache
+        step = self.steps[index]
+        return bool(step.freeze) or self.store.has_cached(fingerprint, step.writes.keys())
 
     def _lookup_entry(self, index: int, fingerprint: str) -> Entry | None:
         """Resolve a frozen step's kept value or a cached step's entry."""
-        if frozen := self.steps[index].freeze:
-            return self._kept_entry(self.steps[index].id, frozen)
-        entry = self.store.cache.get(fingerprint)
+        step = self.steps[index]
+        if step.freeze:
+            return self._kept_entry(step.id, step.freeze)
+        entry = self.store.cached(fingerprint, step.writes.keys())
         if entry is not None:
-            self.store.warnings.setdefault(fingerprint, entry.warnings)
+            self.store.remember(fingerprint, entry)
         return entry
 
     def _resolve_sequence_args(
@@ -922,54 +1022,37 @@ class Evaluation:
         self.executed[step.id] = report
         return entry
 
-    def _final(self, slot: str) -> Read | None:
-        last = len(self.steps) - 1
-        key = self._slot_key(slot, last, last)
-        return None if key is None else self._drive(self._marks, self._visit, key)
-
-    def _reached(self) -> list[tuple[int, Mark]]:
-        """Every step the final slots need, in recipe order; reads behind a step the store holds are not followed."""
-        seen: dict[tuple[int, int], Mark] = {}
-        todo = [read for slot in self.writers if (read := self._final(slot))]
-        while todo:
-            read = todo.pop()
-            if read.step is None or (read.step, read.horizon) in seen:
-                continue
-            mark = seen[read.step, read.horizon] = self._marks["step", read.step, read.horizon]
-            if not self._has_result(read.step, mark.fingerprint):
-                todo += mark.reads.values()
-        return sorted(((index, mark) for (index, _), mark in seen.items()), key=lambda item: item[0])
-
-    @cached_property
-    def reachable(self) -> dict[tuple[str, str], tuple[int, int]]:
-        """Every result the final slots rest on, by mark graph alone: (step ID, fingerprint) to (index, horizon).
-
-        In recipe order. A step read as of an earlier step can give more than one.
-        """
-        seen: dict[tuple[int, int], str] = {}
-        todo = [read for slot in self.writers if (read := self._final(slot))]
-        while todo:
-            read = todo.pop()
-            if read.step is None or (read.step, read.horizon) in seen:
-                continue
-            mark: Mark = self._marks["step", read.step, read.horizon]
-            seen[read.step, read.horizon] = mark.fingerprint
-            todo += mark.reads.values()
-        return {(self.steps[index].id, seen[index, horizon]): (index, horizon) for index, horizon in sorted(seen)}
+    def plan(self) -> list[str]:
+        """The steps needed for final slots, stopping at each usable result."""
+        missing = {node[0] for node, _ in self._required(self._has_result)}
+        return [self.steps[index].id for index in sorted(missing)]
 
     def result(self, node: tuple[int | None, int]) -> Entry:
         """What a step gives, by its (index, horizon), running whatever that needs."""
         return self._drive(self._entries, self._run, node)  # type: ignore[no-any-return]
 
-    def reachable_fingerprints(self) -> set[str]:
-        return {fingerprint for _, fingerprint in self.reachable}
+    def was_computed(self, id: str, fingerprint: str) -> bool:
+        return self.store.computed.get(fingerprint) == self.steps[self.index[id]].writes.keys()
 
-    def warned(self, id: str, fingerprint: str) -> tuple[str, ...] | None:
+    def was_cached(self, id: str, fingerprint: str) -> bool:
+        index = self.index[id]
+        return (
+            not self.steps[index].freeze
+            and not self.was_computed(id, fingerprint)
+            and self._has_result(index, fingerprint)
+        )
+
+    def warned(self, id: str, fingerprint: str, *, read_cache: bool = True) -> tuple[str, ...] | None:
         """What a result of a step warned of; None when that is not known here."""
         if id in self.shared_by_step:
             return self.shared_by_step[id].warnings
-        frozen = self.steps[self.index[id]].freeze
-        return self.store.kept[frozen].warnings if frozen else self.store.warned(fingerprint)
+        index = self.index[id]
+        if frozen := self.steps[index].freeze:
+            return self.store.kept[frozen].warnings
+        key = fingerprint, frozenset(self.steps[index].writes)
+        if read_cache and key not in self.store.warnings:
+            self._lookup_entry(index, fingerprint)
+        return self.store.warnings.get(key)
 
     def warnings(self, only: Collection[str] | None = None) -> dict[str, tuple[str, ...] | None]:
         """What the results of each reachable step warn of and why a step is pending, each line led by the step ID.
@@ -987,11 +1070,6 @@ class Evaluation:
         for id, why in self.pending.items():
             found[id] = (*(found.get(id) or ()), f"{id}: {why}")
         return found
-
-    def plan(self) -> list[str]:
-        """The steps that would run, found by fingerprint alone."""
-        ids = [self.steps[index].id for index, mark in self._reached() if not self._has_result(index, mark.fingerprint)]
-        return list(dict.fromkeys(ids))
 
     def mark(self, id: str) -> Mark:
         """The mark of a step with live reads seeing the whole recipe."""
