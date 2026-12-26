@@ -480,11 +480,17 @@ fn export_bake_strips_stale_shading_normal_and_keep_without_geo_normal_records_a
     assert!(
         kept_manifest
             .iter()
-            .any(|e| matches!(e.kind, Kind::Converted) && e.note.contains("without geometric NORMAL"))
+            .any(|e| matches!(e.kind, Kind::Defaulted) && e.note.contains("computed smooth unit vertex normals"))
+    );
+    assert!(
+        kept_manifest
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Converted) && e.note.contains("computed smooth geometric NORMAL"))
     );
     let (kept_back, _) = gltf::read(&kept_bytes, None).expect("read kept");
     let kept_part = kept_back.parts.values().next().expect("part");
-    assert!(kept_part.normals.is_none());
+    let kept_geo_n = kept_part.normals.as_ref().expect("auto-computed geometric NORMAL");
+    assert!((Vec3::from(kept_geo_n[0]) - Vec3::Z).length() < 1e-5);
     assert!(kept_part.attributes.contains_key("shading_normal"));
 }
 

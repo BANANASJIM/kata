@@ -19,7 +19,7 @@ use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
 use kata_model::{
     Attribute, Column, Level, MToon, Mapping, Mesh, PartTree, SemanticPath, TextureRef, Values, bare_name,
-    insert_column,
+    insert_column, smooth_vertex_normals,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -265,6 +265,80 @@ fn reorthogonalize_tangents(mesh: &mut Mesh, normals: &[[f32; 3]]) {
     }
 }
 
+fn ensure_smooth_normals(path: &SemanticPath, mesh: &mut Mesh, manifest: &mut Manifest) -> bool {
+    if mesh.normals.is_some() {
+        return false;
+    }
+    let smooth = smooth_vertex_normals(mesh);
+    reorthogonalize_tangents(mesh, &smooth);
+    mesh.normals = Some(smooth);
+    entry(
+        manifest,
+        Kind::Defaulted,
+        format!("part {path}"),
+        "computed smooth unit vertex normals (absent corner['normal'])",
+    );
+    true
+}
+
+fn map_part_normals(
+    path: &SemanticPath,
+    mesh: &mut Mesh,
+    shading_normals: ShadingNormalPolicy,
+    manifest: &mut Manifest,
+) {
+    let empty = |normals: &Column<[f32; 3]>| {
+        normals
+            .iter()
+            .filter(|&&n| Vec3::from(n).try_normalize().is_none())
+            .count()
+    };
+    if let Some((normals, count)) = mesh
+        .normals
+        .as_ref()
+        .map(|n| (n, empty(n)))
+        .filter(|&(_, count)| count > 0)
+    {
+        mesh.normals = Some(unit_vec3_column(normals.as_flattened()));
+        let note = format!("{count} normals of no length, where faces have no area, point to +Z: glTF needs unit ones");
+        entry(manifest, Kind::Defaulted, format!("part {path}"), note);
+    }
+    let Some(attr) = take_vertex_floats(mesh, "shading_normal", 3) else {
+        ensure_smooth_normals(path, mesh, manifest);
+        return;
+    };
+    let values = attr.as_floats().expect("vertex floats");
+    match shading_normals {
+        ShadingNormalPolicy::BakeToNormal => {
+            for level in VERTEX_LEVELS {
+                mesh.remove_column(level, "_SHADING_NORMAL");
+            }
+            let baked = unit_vec3_column(values);
+            reorthogonalize_tangents(mesh, &baked);
+            mesh.normals = Some(baked);
+            entry(
+                manifest,
+                Kind::Converted,
+                format!("part {path}"),
+                "baked shading_normal into glTF NORMAL (shading_normals='bake_to_normal')",
+            );
+        }
+        ShadingNormalPolicy::Keep => {
+            put_vertex_column(mesh, "_SHADING_NORMAL", unit_vec3_attribute(values, Level::Corner));
+            let computed_geo = ensure_smooth_normals(path, mesh, manifest);
+            let note = if computed_geo {
+                "computed smooth geometric NORMAL and exported shading_normal as custom glTF attribute \
+                 _SHADING_NORMAL (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a \
+                 custom shader"
+            } else {
+                "kept geometric NORMAL and exported shading_normal as custom glTF attribute _SHADING_NORMAL \
+                 (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a custom shader"
+            };
+            entry(manifest, Kind::Converted, format!("part {path}"), note);
+        }
+    }
+}
+
 fn map_normal_and_outline_attributes(
     tree: &mut PartTree,
     shading_normals: ShadingNormalPolicy,
@@ -272,53 +346,7 @@ fn map_normal_and_outline_attributes(
 ) {
     let mut with_flow = Vec::new();
     for (path, mesh) in &mut tree.parts {
-        let empty = |normals: &Column<[f32; 3]>| {
-            normals
-                .iter()
-                .filter(|&&n| Vec3::from(n).try_normalize().is_none())
-                .count()
-        };
-        if let Some((normals, count)) = mesh
-            .normals
-            .as_ref()
-            .map(|n| (n, empty(n)))
-            .filter(|&(_, count)| count > 0)
-        {
-            mesh.normals = Some(unit_vec3_column(normals.as_flattened()));
-            let note =
-                format!("{count} normals of no length, where faces have no area, point to +Z: glTF needs unit ones");
-            entry(manifest, Kind::Defaulted, format!("part {path}"), note);
-        }
-        if let Some(attr) = take_vertex_floats(mesh, "shading_normal", 3) {
-            let values = attr.as_floats().expect("vertex floats");
-            match shading_normals {
-                ShadingNormalPolicy::BakeToNormal => {
-                    for level in VERTEX_LEVELS {
-                        mesh.remove_column(level, "_SHADING_NORMAL");
-                    }
-                    let baked = unit_vec3_column(values);
-                    reorthogonalize_tangents(mesh, &baked);
-                    mesh.normals = Some(baked);
-                    entry(
-                        manifest,
-                        Kind::Converted,
-                        format!("part {path}"),
-                        "baked shading_normal into glTF NORMAL (shading_normals='bake_to_normal')",
-                    );
-                }
-                ShadingNormalPolicy::Keep => {
-                    put_vertex_column(mesh, "_SHADING_NORMAL", unit_vec3_attribute(values, Level::Corner));
-                    let note = if mesh.normals.is_some() {
-                        "kept geometric NORMAL and exported shading_normal as custom glTF attribute _SHADING_NORMAL \
-                         (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a custom shader"
-                    } else {
-                        "exported shading_normal as custom glTF attribute _SHADING_NORMAL without geometric NORMAL \
-                         (shading_normals='keep'); external viewers may ignore _SHADING_NORMAL without a custom shader"
-                    };
-                    entry(manifest, Kind::Converted, format!("part {path}"), note);
-                }
-            }
-        }
+        map_part_normals(path, mesh, shading_normals, manifest);
 
         let mut exported_outline = Vec::new();
         if let Some(attr) = take_vertex_floats(mesh, "outline_normal", 3) {

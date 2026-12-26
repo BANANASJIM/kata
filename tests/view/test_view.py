@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -12,9 +16,6 @@ from kata.algorithms import mesh, shading, source, surface
 from tests.core import toy
 
 pytestmark = pytest.mark.gpu
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _quad(
@@ -2023,3 +2024,91 @@ def test_a_joint_is_drawn_by_name_in_whatever_column_it_is() -> None:
         drawn("skin_weight")
     with pytest.raises(ValueError, match=r"weight/hand\.L, weight/tip\.L"):
         drawn("weight/hand.R")
+
+
+def test_render_mask_channel_and_opaque_background_alpha() -> None:
+    quad = _quad()
+    cam = {"position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "fov": 45.0}
+    pic_default = kata.render({"panel": quad}, cam, size=(48, 48))
+    pic_bg = kata.render({"panel": quad}, cam, look={"background": [0.1, 0.2, 0.3], "grid": True}, size=(48, 48))
+
+    for pic in (pic_default, pic_bg):
+        assert bool(np.all(pic.images["color"].pixels[..., 3] == 255))
+        mask = pic.images["mask"]
+        assert mask.colorspace == "linear"
+        assert mask.pixels.dtype == np.bool_
+        assert mask.pixels.shape == (48, 48)
+        assert bool(mask.pixels[24, 24]) is True
+        assert bool(mask.pixels[0, 0]) is False
+        np.testing.assert_array_equal(mask.pixels, pic.images["id"].pixels[..., 0] >= 0)
+        np.testing.assert_array_equal(mask.pixels, np.isfinite(pic.images["position"].pixels[..., 0]))
+    np.testing.assert_array_equal(pic_default.images["mask"].pixels, pic_bg.images["mask"].pixels)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="XDG_RUNTIME_DIR is Linux-specific")
+def test_headless_render_succeeds_without_writable_xdg_runtime_dir(tmp_path: Path) -> None:
+    ro_dir = tmp_path / "readonly"
+    ro_dir.mkdir(mode=0o500)
+    script = (
+        "import kata; "
+        "g = kata.Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [[0,1,2]]); "
+        "p = kata.render({'a': g}, size=(32, 32)); "
+        "assert p.images['color'].pixels.shape == (32, 32, 4); "
+        "assert p.images['mask'].pixels.any()"
+    )
+    cases: list[tuple[str, str | None]] = [
+        ("unset", None),
+        ("empty", ""),
+        ("missing", str(tmp_path / "does-not-exist")),
+        ("readonly", str(ro_dir)),
+    ]
+    try:
+        for label, value in cases:
+            env = dict(os.environ)
+            if value is None:
+                env.pop("XDG_RUNTIME_DIR", None)
+            else:
+                env["XDG_RUNTIME_DIR"] = value
+            proc = subprocess.run(  # noqa: S603
+                [sys.executable, "-c", script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, f"{label}: rc={proc.returncode}\nstderr:\n{proc.stderr}"
+            assert "Failed to create anonymous file" not in proc.stderr, (label, proc.stderr)
+            assert "XDG_RUNTIME_DIR is invalid" not in proc.stderr, (label, proc.stderr)
+    finally:
+        ro_dir.chmod(0o700)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="XDG_RUNTIME_DIR and os.fork are Linux-specific")
+def test_forked_child_exit_preserves_parent_xdg_runtime_dir() -> None:
+    script = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "import kata\n"
+        "runtime_dir = os.environ['XDG_RUNTIME_DIR']\n"
+        "assert Path(runtime_dir).is_dir()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    sys.exit(0)\n"
+        "_, status = os.waitpid(pid, 0)\n"
+        "assert os.waitstatus_to_exitcode(status) == 0\n"
+        "assert Path(runtime_dir).is_dir(), 'forked child deleted parent XDG_RUNTIME_DIR'\n"
+        "print(runtime_dir)\n"
+    )
+    env = dict(os.environ)
+    env.pop("XDG_RUNTIME_DIR", None)
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"rc={proc.returncode}\nstderr:\n{proc.stderr}"
+    runtime_dir = proc.stdout.strip()
+    assert runtime_dir
+    assert not Path(runtime_dir).exists(), "owner process must remove temporary XDG_RUNTIME_DIR on exit"
