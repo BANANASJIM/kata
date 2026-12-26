@@ -1807,13 +1807,17 @@ def test_render_refuses_an_unusable_frame(frames: dict[str, Any], match: str) ->
         kata.render({"panel": _quad()}, look={"frames": frames}, size=(8, 8))
 
 
+def test_material_data_rejects_non_finite_width() -> None:
+    with pytest.raises(ValueError, match=r"\$\.kata_toon\.shadow_transition\.width.*finite"):
+        kata.Data({"kata_toon": {"shadow_transition": {"width": float("nan")}}})
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize(
     ("toon", "match"),
     [
         ({"reference_frame": ""}, "reference_frame must name a frame"),
         ({"shadow_transition": {"width": 1e40}}, "width must be a finite number"),
-        ({"shadow_transition": {"width": float("nan")}}, "not JSON compliant: nan"),
         ({"shadow_transition": {"horizontal_start": 0.9}}, "horizontal_start < horizontal_end"),
     ],
 )

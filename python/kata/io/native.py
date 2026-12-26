@@ -896,8 +896,6 @@ def _recipe_array_refs(recipe: Recipe) -> list[str]:
 def _load_array(file: Path) -> NDArray[Any]:
     array: NDArray[Any] = np.load(file, allow_pickle=False)
     verify_array(file.stem, array)
-    if array.flags.writeable:
-        array.flags.writeable = False
     return array
 
 

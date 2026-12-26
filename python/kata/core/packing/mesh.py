@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import standard
+from kata.core.buffer import _Slot, snapshot
 from kata.core.packing.ids import edge_keys, first_unique, id_rows, merge_points
 from kata.core.packing.topology import (
     TRIANGLE_SIZE,
@@ -75,7 +76,7 @@ class _PackPlan:
     point_rows: slice | NDArray[np.intp]
     corner_rows: NDArray[np.intp] | None
     has_unused: bool
-    indices: NDArray[np.uint32]
+    indices: _Slot
 
 
 _PACK_CACHE: weakref.WeakKeyDictionary[Geometry, _PackPlan] = weakref.WeakKeyDictionary()
@@ -92,10 +93,9 @@ def _word_columns(array: NDArray[Any]) -> NDArray[Any]:
     return raw.view(word_dtype).reshape(len(raw), width)
 
 
-def _readonly_indices(corners: NDArray[np.uint32], sizes: NDArray[Any]) -> NDArray[np.uint32]:
+def _readonly_indices(corners: NDArray[np.uint32], sizes: NDArray[Any]) -> _Slot:
     indices: NDArray[np.uint32] = np.asarray(fan(corners, sizes), dtype=np.uint32)
-    indices.flags.writeable = False
-    return indices
+    return snapshot(indices)
 
 
 def _deduplicate_split_corners(
@@ -289,7 +289,7 @@ def from_geometry(geometry: Geometry) -> dict[str, Any]:
     """The kernel mesh of a geometry: the fields `kata._kata.Part` takes, as arrays and plain data."""
     plan = _pack_plan(geometry)
     mesh: dict[str, Any] = {
-        "indices": plan.indices,
+        "indices": plan.indices.view(),
         "morphs": {},
         "attributes": {},
     }

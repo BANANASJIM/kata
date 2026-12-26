@@ -11,15 +11,19 @@ import sys
 import sysconfig
 import warnings
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
+
+import numpy as np
 
 from kata.core import algorithm, asset, evaluate, events, standard, value
 from kata.core import receipt as receipts
 from kata.core.error import Failed, Refused, StepWarning
-from kata.core.recipe import Recipe, Step, Use, frozen_notes, local_freezes
+from kata.core.recipe import Recipe, Step, Use, frozen_notes, local_freezes, thaw
 from kata.core.store import Entry, Store, make_cache, pack_kept
 from kata.core.store import refs as store_refs
 
@@ -337,7 +341,7 @@ def _validate_note(note: Any) -> None:
     if note is None:
         return
     try:
-        json.dumps(note, allow_nan=False)
+        json.dumps(thaw(note), allow_nan=False)
     except (TypeError, ValueError) as err:
         message = f"The note must be JSON-serializable with finite numbers: {err}"
         raise Refused(message) from err
@@ -433,7 +437,7 @@ class Character:
     @cached_property
     def values(self) -> Mapping[str, value.Value]:
         """Every slot and its value."""
-        return self._evaluation.values()
+        return MappingProxyType(self._evaluation.values())
 
     def __getitem__(self, slot: str) -> value.Value:
         return self.values[slot]
@@ -557,7 +561,7 @@ class Character:
             self.values,
             recomputed=tuple(ran),
             pending=tuple(now.pending),
-            reports={step: report for step, report in ran.items() if report is not None},
+            reports={step: deepcopy(report) for step, report in ran.items() if report is not None},
             warnings=(was.warnings(told), now.warnings(told)),
             moved=moved,
             cached=cached,
@@ -996,7 +1000,8 @@ class Character:
                     raise Refused(message)
                 if found is not None:
                     _validate_keyword_and_literal(found, name, given)
-        return entry.parameters | {name: self._parameter(given) for name, given in parameters.items()}
+        updates = {name: self._parameter(given) for name, given in parameters.items()}
+        return {**entry.parameters, **updates}
 
     def remove(self, id: str) -> Character:
         """The character with the named entry deleted from its recipe."""
@@ -1091,7 +1096,7 @@ class Character:
         """
         self._step(step_id)
         found = self._evaluation.entry(step_id).report
-        return None if found is None else dict(found)
+        return None if found is None else deepcopy(dict(found))
 
     @property
     def reports(self) -> dict[str, dict[str, Any]]:
@@ -1099,7 +1104,7 @@ class Character:
         _ = self.values
         evaluation = self._evaluation
         found = {id: evaluation.result(node).report for (id, _), node in evaluation.reachable.items()}
-        return {id: dict(report) for id, report in found.items() if report is not None}
+        return {id: deepcopy(dict(report)) for id, report in found.items() if report is not None}
 
     @cached_property
     def warnings(self) -> tuple[str, ...]:
@@ -1130,7 +1135,11 @@ class Character:
             kind = type(held).__name__ if held is not None else "nothing"
             message = f"slot {slot!r} holds {kind}, not a Geometry; trace only follows Geometry points"
             raise Refused(message)
-        wanted = tuple({int(item) for item in point_ids})
+        ids = value.checked_int_array(list(point_ids), np.dtype(np.uint64), name="point_ids")
+        if ids.ndim != 1:
+            message = "point_ids must be a 1D sequence of integer IDs"
+            raise ValueError(message)
+        wanted = tuple(set(ids.tolist()))
         if not wanted:
             return []
         found: list[str] = []

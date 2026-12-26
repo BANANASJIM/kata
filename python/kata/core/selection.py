@@ -12,6 +12,7 @@ import numpy as np
 
 from kata.core import packing
 from kata.core.packing.topology import TRIANGLE_SIZE
+from kata.core.value import is_int_element
 
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
@@ -32,8 +33,8 @@ _ON_POINT = 0.99
 
 def match_ids(table_ids: NDArray[Any], wanted: Any) -> tuple[NDArray[np.intp], NDArray[np.bool_]]:
     """Return `(matched_rows, found_mask)` locating `wanted` uint64 IDs inside `table_ids`."""
-    wanted_arr = np.asarray(wanted, dtype=np.uint64)
-    ids = np.asarray(table_ids, dtype=np.uint64)
+    wanted_arr = packing.parse_uint64_ids(wanted, name="wanted")
+    ids = packing.parse_uint64_ids(table_ids, name="table_ids")
     if len(ids) == 0 or len(wanted_arr) == 0:
         return np.empty(0, dtype=np.intp), np.zeros(len(wanted_arr), dtype=bool)
     order = np.argsort(ids)
@@ -86,7 +87,7 @@ def lookup_ids(  # noqa: PLR0913
     require_unique: bool = False,
 ) -> tuple[NDArray[np.intp], list[int]]:
     """Look up stable uint64 IDs in `table_ids`, returning `(matched_rows, missing_ids)` or raising `ValueError`."""
-    ids = np.asarray(table_ids, dtype=np.uint64)
+    ids = packing.parse_uint64_ids(table_ids, name="table_ids")
     if allow_missing and allow_out_of_range:
         raw, in_range, pos_ids = packing.split_uint64_ids(
             wanted, name=name, allow_empty=allow_empty, allow_scalar=allow_scalar
@@ -440,7 +441,7 @@ def face_ids(geometry: Geometry, faces: Any) -> Any:
                 message = f"region {item!r} has no faces"
                 raise ValueError(message)
             found += geometry.face["id"][mask].tolist()
-        elif isinstance(item, bool | np.bool_) or not isinstance(item, int | np.integer):
+        elif not is_int_element(item):
             message = f"faces must contain integer IDs or region names, got {type(item).__name__}"
             raise TypeError(message)
         else:
@@ -557,7 +558,7 @@ def point_ids(
     for item in items:
         if isinstance(item, str):
             found.extend(resolver(geometry, item, namespaces, label=label, landmark_support=landmark_support))
-        elif isinstance(item, bool | np.bool_) or not isinstance(item, int | np.integer):
+        elif not is_int_element(item):
             message = f"{label} must contain integer IDs or names, got {type(item).__name__}"
             raise TypeError(message)
         else:

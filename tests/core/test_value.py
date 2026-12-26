@@ -527,8 +527,9 @@ def test_points_differ_large_uint64_ids_and_nan_equality() -> None:
     assert value.points_differ(before, after, (small, big_b))
     # Matching NaNs on float point attributes do not report a spurious diff.
     assert not value.points_differ(before, after, (big_max,))
-    # Out-of-range ints and bools are ignored without raising OverflowError.
-    assert not value.points_differ(before, after, (-1, 1 << 64, True))
+    for bad in (-1, 1 << 64, True):
+        with pytest.raises(ValueError, match="wanted"):
+            value.points_differ(before, after, (bad,))
 
 
 def test_value_rejects_object_dtype_and_plain_ndarrays_and_roundtrips_pipe_keys(tmp_path: Path) -> None:
@@ -568,7 +569,7 @@ def test_value_rejects_object_dtype_and_plain_ndarrays_and_roundtrips_pipe_keys(
         np.testing.assert_array_equal(loaded_item.arrays["a|b|c"], piped.arrays["a|b|c"])
 
 
-def test_polygons_rejects_non_finite_and_freeze_plain_rejects_bytes_sets_and_nan(tmp_path: Path) -> None:
+def test_polygons_rejects_non_finite_and_freeze_plain_rejects_bytes_sets_and_nan() -> None:
     for bad in (float("nan"), float("inf"), -float("inf")):
         with pytest.raises(ValueError, match="finite"):
             Geometry.polygons([[bad, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [0, 1, 2])
@@ -579,11 +580,8 @@ def test_polygons_rejects_non_finite_and_freeze_plain_rejects_bytes_sets_and_nan
         with pytest.raises(TypeError, match="not allowed in plain data"):
             Geometry(whole={"bad": bad_plain})
 
-    nan_data = value.Data({"x": float("nan")})
-    with pytest.raises(ValueError, match="JSON compliant"):
-        value.digest(nan_data)
-    with pytest.raises(ValueError, match="JSON compliant"):
-        value.save(tmp_path / "nan.npz", {"d": nan_data})
+    with pytest.raises(ValueError, match=r"\$.x.*finite"):
+        value.Data({"x": float("nan")})
 
 
 def test_hybrid_face_edge_packing_bool_attributes_and_id_rows() -> None:
@@ -809,21 +807,14 @@ def test_value_repr_bounds_adversarial_keys_objects_and_escapes() -> None:
         def __repr__(self) -> str:
             return str(10**10_000)
 
-    huge_int_key = value.Data({10**10_000: 1})
-    assert "int(33220 bits)" in repr(huge_int_key)
-    assert len(repr(huge_int_key)) < 120
+    for key in (10**10_000, (10**10_000,), tuple(range(100_000)), _HugeRepr()):
+        with pytest.raises(TypeError, match="keys must be str") as caught:
+            value.Data({key: 1})
+        assert len(str(caught.value)) < 120
 
-    huge_tuple_int_key = value.Data({(10**10_000,): 1})
-    assert "tuple(1 item)" in repr(huge_tuple_int_key)
-    assert len(repr(huge_tuple_int_key)) < 120
-
-    big_tuple_key = value.Data({tuple(range(100_000)): 1})
-    assert "tuple(100000 items)" in repr(big_tuple_key)
-    assert len(repr(big_tuple_key)) < 120
-
-    for item in (value.Data(_HugeRepr()), value.Data({_HugeRepr(): 1}), value.Data(_HugeIntRepr())):
-        assert len(repr(item)) < 120
-    assert "<_HugeIntRepr>" in repr(value.Data(_HugeIntRepr()))
+    for item in (_HugeRepr(), _HugeIntRepr()):
+        with pytest.raises(TypeError, match="not allowed in plain data"):
+            value.Data(item)
 
     escaped = "\U000e0001" * 60
     assert len(repr(value.Data(escaped))) < 120
@@ -903,10 +894,10 @@ def test_polygons_corners_sizes_and_id_validation() -> None:
     for bad_scalar_size in (0, 1, 2, -3, True, False, 3.0, 3.5, "3", np.timedelta64(3, "ns"), 1 << 32):
         with pytest.raises(ValueError, match="sizes must be"):
             Geometry.polygons(quad_pts, [0, 1, 2], sizes=bad_scalar_size)
-    for bad_seq_size in ([3, 2], [0], [-4], [True, 3]):
+    for bad_seq_size in ([3, 2], [0], [-4]):
         with pytest.raises(ValueError, match="every face size in sizes must be >= 3"):
             Geometry.polygons(five_pts, [0, 1, 2, 3, 4], sizes=bad_seq_size)
-    for bad_dtype_size in ([3.0, 4.0], [True, False], np.empty(0, dtype=bool)):
+    for bad_dtype_size in ([3.0, 4.0], [True, False], [True, 3], np.empty(0, dtype=bool)):
         with pytest.raises(ValueError, match="sizes must contain integers >= 3"):
             Geometry.polygons(quad_pts, [0, 1, 2, 3], sizes=bad_dtype_size)
     with pytest.raises(ValueError, match="scalar or 1D sequence"):

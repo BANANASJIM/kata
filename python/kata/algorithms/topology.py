@@ -11,7 +11,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
 from kata.core.algorithm import query, register
-from kata.core.value import Geometry
+from kata.core.value import Geometry, checked_int_array
 from kata.kernels import native
 from kata.kernels.mesh import patch_stitch as mesh_patch_stitch
 from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
@@ -72,7 +72,7 @@ def _rows(cage: Geometry, given: str | Iterable[Any], level: str = "point") -> l
     ids = selection.face_ids(cage, given) if level == "face" else selection.point_ids(cage, given, label="point")
     lookup = packing.rows_by_id(getattr(cage, level)["id"])
     try:
-        return [lookup[int(v)][-1] for v in ids]
+        return [lookup[v][-1] for v in packing.parse_uint64_ids(ids, name=level).tolist()]
     except KeyError as error:
         msg = f"unknown {level} ID {error.args[0]}"
         raise ValueError(msg) from error
@@ -257,10 +257,12 @@ def quad_patch(sides: Sequence[ArrayLike], *, region: str | None = None) -> tupl
     >>> report["quad_ratio"], all(s == 4 for s in mesh.face["size"])
     (1.0, True)
     """
+    if region is not None:
+        selection.check_name(region, "region")
     mesh, report = native.quad_patch(sides)
     patch = packing.to_geometry(mesh)
     normals = native.vertex_normals(patch.point["position"], packing.triangles(patch))[patch.corner["point"]]
-    named = {} if region is None else {f"region/{region}": np.ones(len(patch.face["id"]), dtype=bool)}
+    named = {} if region is None else {f"{selection.REGION_PREFIX}{region}": np.ones(len(patch.face["id"]), dtype=bool)}
     return patch.replace(corner={"normal": normals}, face=named), report
 
 
@@ -955,17 +957,18 @@ def crease(
     >>> crease(g,sharpness=1,vertices=[0])[0].point["corner_sharpness"].tolist()
     [1.0, 0.0, 0.0]
     """
-    edges, corner_rows = selection.edge_ids(cage, edges), _rows(cage, vertices)
-    if not len(edges) and not len(vertices):
+    pairs = checked_int_array(selection.edge_ids(cage, edges), np.dtype(np.uint64), name="edges")
+    corner_rows = _rows(cage, vertices)
+    if not len(pairs) and not len(vertices):
         msg = "select crease edges or corners"
         raise ValueError(msg)
     result, report = _edit(cage, "crease", sharpness=sharpness)
-    if len(edges):
-        pairs = result.point["id"][result.edge["point"]]
-        lookup = {frozenset(map(int, pair)): i for i, pair in enumerate(pairs)}
-        values = result.edge.get("crease", np.zeros(len(pairs))).copy()
-        for edge in edges:
-            key = frozenset(map(int, edge))
+    if len(pairs):
+        cage_edges = result.point["id"][result.edge["point"]]
+        lookup = {frozenset(map(int, pair)): i for i, pair in enumerate(cage_edges)}
+        values = result.edge.get("crease", np.zeros(len(cage_edges))).copy()
+        for edge in pairs.tolist():
+            key = frozenset(edge)
             if key not in lookup:
                 msg = f"missing cage edge {edge}"
                 raise ValueError(msg)
@@ -975,7 +978,7 @@ def crease(
         corners = result.point.get("corner_sharpness", np.zeros(len(result.point["id"]))).copy()
         corners[corner_rows] = sharpness
         result = result.replace(point={"corner_sharpness": corners})
-    report.update(edges=len(edges), vertices=len(corner_rows), sharpness=sharpness)
+    report.update(edges=len(pairs), vertices=len(corner_rows), sharpness=sharpness)
     return result, report
 
 

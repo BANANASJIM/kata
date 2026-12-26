@@ -832,7 +832,7 @@ def test_large_numeric_list_parameters_offload_round_trip_share_and_verify_sha25
         assert is_ref(ref)
         assert ref["as"] == "list"
         assert c.store.arrays[ref["store"]].dtype == expected_dtype
-    assert step_params["matrix_4x4"] == matrix_4x4
+    assert step_params["matrix_4x4"] == tuple(map(tuple, matrix_4x4))
 
     out = c["out"]
     assert isinstance(out, kata.Data)

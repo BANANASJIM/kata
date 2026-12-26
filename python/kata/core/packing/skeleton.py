@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.core.value import Skeleton
+from kata.core.value import Skeleton, checked_int_array
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -55,7 +55,7 @@ def to_skeleton(rig: Mapping[str, Any]) -> Skeleton:
     inherit = rig.get("inherit_scales")
     follow = rig.get("follows")
     joint["inherit_scale"] = np.ones(count, bool) if inherit is None else np.asarray(inherit, dtype=bool)
-    joint["follow"] = np.full(count, -1, dtype=np.int32) if follow is None else np.asarray(follow, dtype=np.int32)
+    joint["follow"] = np.full(count, -1, dtype=np.int32) if follow is None else follow
     return Skeleton(rig["names"], joint)
 
 
@@ -130,15 +130,19 @@ def remap_skin_joints(
 ) -> NDArray[np.uint16]:
     """Remap per-vertex skin joint indices from `local_names` into target palette `names`."""
     weighted = weights > 0
-    invalid = (joints >= len(local_names)) & weighted
+    active = checked_int_array(joints[weighted], np.dtype(np.uint16), name=f"{subject} skin_joint")
+    invalid = active >= len(local_names)
     if invalid.any():
-        bad = np.unique(joints[invalid]).tolist()
+        bad = np.unique(active[invalid]).tolist()
         message = f"{subject} has weighted skin_joint indices {bad} out of range for {len(local_names)} joints"
         raise ValueError(message)
+    remapped = np.zeros(joints.shape, dtype=np.uint16)
     if local_names == names:
-        return np.where(weighted, joints, np.uint16(0)).astype(np.uint16)
+        remapped[weighted] = active
+        return remapped
     index = {name: i for i, name in enumerate(names)}
-    missing = [local_names[i] for i in np.unique(joints[weighted]) if local_names[i] not in index]
+    used, inverse = np.unique(active, return_inverse=True)
+    missing = [local_names[i] for i in used if local_names[i] not in index]
     if missing:
         message = (
             f"{subject} has skin weight on joint(s) {missing} that are not in the skeleton; "
@@ -147,10 +151,8 @@ def remap_skin_joints(
             "(joints= maps renamed joints), or skin.skin_paint over every point"
         )
         raise ValueError(message)
-    remapped = np.zeros_like(joints)
-    for local_i, name in enumerate(local_names):
-        if name in index:
-            remapped[(joints == local_i) & weighted] = index[name]
+    target = checked_int_array([index[local_names[i]] for i in used], np.dtype(np.uint16), name=f"{subject} skin_joint")
+    remapped[weighted] = target[inverse]
     return remapped
 
 

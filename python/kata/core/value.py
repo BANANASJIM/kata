@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import zipfile
 import zlib
 from collections.abc import Mapping, Sequence
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import standard
+from kata.core.buffer import _ArrayTable, _Slot, check_storage_dtype, snapshot
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -26,7 +28,6 @@ type Arrays = Mapping[str, Any]
 ARCHIVE_ERRORS = (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error)
 _ARCHIVE_FORMAT = "kata.values.v2"
 _UINT32_MAX = (1 << 32) - 1
-_UINT64_MAX = (1 << 64) - 1
 _POSITION_COLS = 3
 _MIN_FACE_SIZE = 3
 _NDIM_2D = 2
@@ -43,37 +44,112 @@ _REPR_INT_BITS = 256
 _SLOT_ATTRIBUTES = {key for key, spec in standard.GEOMETRY["whole"].items() if spec["transfer"] == "slot"}
 
 
-def _frozen(arrays: Mapping[str, Any], table: dict[str, dict[str, Any]] | None = None) -> Arrays:
-    out = {}
-    for name, given in arrays.items():
-        array = np.asarray(given, dtype=standard.attribute(table or {}, name).get("type"))
-        if array.dtype.hasobject:
-            message = f"attribute {name!r} cannot have object dtype"
+def _inferred_array(given: Any, name: str) -> NDArray[Any]:
+    if isinstance(given, (list, tuple)):
+        items = np.asarray(given, dtype=object)
+        for i, item in enumerate(items.flat):
+            if isinstance(item, np.ndarray) and item.ndim == 0:
+                items.flat[i] = item[()]
+        if items.size and all(is_int_element(x) for x in items.flat):
+            dtype = np.uint64 if int(items.max()) > np.iinfo(np.int64).max else np.int64
+            return checked_int_array(items, np.dtype(dtype), name=name)
+        booleans = sum(isinstance(x, (bool, np.bool_)) for x in items.flat)
+        if 0 < booleans < items.size:
+            message = f"array {name!r} mixes booleans with other values"
+            raise ValueError(message)
+    return np.asarray(given)
+
+
+type _Schema = dict[str, dict[str, Any]]
+
+
+def _cast_column(given: Any, dtype: np.dtype[Any], name: str) -> NDArray[Any]:
+    # A single-field record can silently cast to its numeric field, even inside an object array.
+    raw = np.asarray(given)
+    check_storage_dtype(raw.dtype, path=name)
+    if raw.dtype.hasobject:
+        for item in raw.flat:
+            if isinstance(item, (np.generic, np.ndarray)):
+                check_storage_dtype(item.dtype, path=name)
+    return np.asarray(raw, dtype=dtype)
+
+
+def _column(name: str, given: Any, table: _Schema | None = None) -> _Slot:
+    target = standard.attribute(table or {}, name).get("type")
+    if isinstance(given, np.ndarray) and (target is None or given.dtype == target):
+        array = given
+    elif target is None:
+        array = _inferred_array(given, name)
+    elif is_int_dtype(dtype := np.dtype(target)):
+        if isinstance(given, (np.ndarray, np.generic)):
+            check_storage_dtype(given.dtype, path=name)
+        array = checked_int_array(given, dtype, name=name)
+    else:
+        array = _cast_column(given, dtype, name)
+    if array.dtype.hasobject:
+        message = f"attribute {name!r} cannot have object dtype"
+        raise TypeError(message)
+    return snapshot(array)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _Columns(_ArrayTable):
+    schema: _Schema | None = field(repr=False)
+
+    def updated(self, changes: Arrays) -> _Columns:
+        slots = dict(self.slots)
+        for name, given in changes.items():
+            if given is None:
+                slots.pop(name, None)
+            else:
+                slots[name] = _column(name, given, self.schema)
+        return _Columns(MappingProxyType(slots), self.schema)
+
+
+def _frozen(arrays: Arrays, table: _Schema | None = None) -> _Columns:
+    if isinstance(arrays, _Columns) and arrays.schema is table:
+        return arrays
+    slots = {name: _column(name, given, table) for name, given in arrays.items()}
+    return _Columns(MappingProxyType(slots), table)
+
+
+def _shared(a: Arrays, b: Arrays, name: str) -> bool:
+    return isinstance(a, _Columns) and isinstance(b, _Columns) and a.slots[name] is b.slots[name]
+
+
+def _freeze_mapping(item: Mapping[Any, Any], path: str) -> Mapping[str, Any]:
+    if not isinstance(item, Mapping):
+        message = f"{path}: expected a mapping with str keys, got {type(item).__name__}"
+        raise TypeError(message)
+    frozen = {}
+    for key, val in item.items():
+        if not isinstance(key, str):
+            message = f"{path}[{_short_repr(key, _REPR_ITEM_LIMIT)}]: plain data keys must be str"
             raise TypeError(message)
-        if array.flags.writeable:
-            array = array.copy()
-            array.flags.writeable = False
-        out[name] = array
-    return MappingProxyType(out)
+        frozen[key] = _freeze_plain(val, path=f"{path}.{key}")
+    return MappingProxyType(frozen)
 
 
-def _freeze_plain(item: Any) -> Any:
-    if isinstance(item, Mapping):
-        return MappingProxyType({key: _freeze_plain(val) for key, val in item.items()})
-    if isinstance(item, (list, tuple)):
-        return tuple(_freeze_plain(val) for val in item)
-    if isinstance(item, (set, frozenset)):
-        message = f"{type(item).__name__} is not allowed in plain data; convert to a sorted list or tuple"
-        raise TypeError(message)
-    if isinstance(item, (bytes, bytearray, memoryview)):
-        message = f"{type(item).__name__} is not allowed in plain data; store binary data in Data.arrays"
-        raise TypeError(message)
-    if isinstance(item, np.ndarray):
-        message = "NumPy arrays are not allowed in plain data; store them in Data.arrays or convert via .tolist()"
-        raise TypeError(message)
+def _freeze_plain(item: Any, *, path: str = "$") -> Any:
     if isinstance(item, np.generic):
-        return item.item()
-    return item
+        check_storage_dtype(item.dtype, path=path)
+        item = item.item()
+    if item is None or isinstance(item, (bool, int, str)):
+        return item
+    if isinstance(item, float):
+        if not math.isfinite(item):
+            message = f"{path}: plain data requires finite numbers, got {item}"
+            raise ValueError(message)
+        return item
+    if isinstance(item, Mapping):
+        return _freeze_mapping(item, path)
+    if isinstance(item, (list, tuple)):
+        return tuple(_freeze_plain(val, path=f"{path}[{i}]") for i, val in enumerate(item))
+    if isinstance(item, np.ndarray):
+        message = f"{path}: NumPy arrays are not allowed in plain data; store them in Data.arrays or use .tolist()"
+    else:
+        message = f"{path}: {type(item).__name__} is not allowed in plain data"
+    raise TypeError(message)
 
 
 def _thaw_plain(item: Any) -> Any:
@@ -84,7 +160,9 @@ def _thaw_plain(item: Any) -> Any:
     return item
 
 
-def _merged(old: Arrays, changes: Mapping[str, Any]) -> dict[str, Any]:
+def _merged(old: Arrays, changes: Mapping[str, Any]) -> Arrays:
+    if isinstance(old, _Columns):
+        return old.updated(changes)
     kept = {name: array for name, array in old.items() if name not in changes}
     return kept | {name: array for name, array in changes.items() if array is not None}
 
@@ -175,17 +253,50 @@ def _summarize_arrays(arrays: Arrays) -> str:
     )
 
 
-def _is_int_dtype(dtype: np.dtype[Any]) -> bool:
+def is_int_dtype(dtype: np.dtype[Any]) -> bool:
     return dtype.kind in ("i", "u")
 
 
-def _is_valid_empty_int_dtype(dtype: np.dtype[Any]) -> bool:
-    # Accept integer arrays and float64 (NumPy's default dtype for empty Python lists like `[]`).
-    return _is_int_dtype(dtype) or dtype == np.float64
-
-
-def _is_int_element(elem: Any) -> bool:
+def is_int_element(elem: Any) -> bool:
     return isinstance(elem, int | np.integer) and not isinstance(elem, bool | np.bool_ | np.timedelta64)
+
+
+def _integer_input(given: Any, expected: str) -> NDArray[Any]:
+    if isinstance(given, np.ndarray):
+        array = np.asarray(given)
+        if is_int_dtype(array.dtype) or (not array.size and array.dtype == np.float64):
+            return array
+        if array.dtype != object or not array.size:
+            message = f"{expected}, got dtype {array.dtype}"
+            raise ValueError(message)
+    else:
+        # Inference can round mixed integers to float64 or hide a bool among integers.
+        array = np.asarray(given, dtype=object)
+    for item in array.flat:
+        if not is_int_element(item):
+            message = f"{expected}, got {type(item).__name__}"
+            raise ValueError(message)
+    return array
+
+
+def checked_int_array(given: Any, target_dtype: np.dtype[Any], *, name: str) -> NDArray[Any]:
+    """Check every integer before casting, preserving the input shape and full integer range."""
+    if isinstance(given, np.ndarray) and given.dtype == target_dtype:
+        return np.asarray(given)
+    limits = np.iinfo(target_dtype)
+    kind = f"non-negative {target_dtype}" if limits.min == 0 else str(target_dtype)
+    expected = f"{name} must contain {kind} integers"
+    array = _integer_input(given, expected)
+    if array.size:
+        low, high = int(array.min()), int(array.max())
+        if limits.min == 0 and low < 0:
+            message = f"{name} must be non-negative, got {_short_repr(low, _REPR_ITEM_LIMIT)}"
+            raise ValueError(message)
+        if low < limits.min or high > limits.max:
+            bad = low if low < limits.min else high
+            message = f"{expected} in [{limits.min}, {limits.max}], got {_short_repr(bad, _REPR_ITEM_LIMIT)}"
+            raise ValueError(message)
+    return np.asarray(array, dtype=target_dtype)
 
 
 def _validate_positions(positions: Any) -> NDArray[np.float32]:
@@ -234,11 +345,6 @@ def _resolve_scalar_size(corners_arr: NDArray[Any], size: int) -> NDArray[np.uin
 
 
 def _resolve_sequence_sizes(corners_arr: NDArray[Any], sizes_arr: NDArray[Any]) -> NDArray[np.uint32]:
-    if (sizes_arr.size > 0 and not _is_int_dtype(sizes_arr.dtype)) or (
-        sizes_arr.size == 0 and not _is_valid_empty_int_dtype(sizes_arr.dtype)
-    ):
-        message = f"sizes must contain integers >= {_MIN_FACE_SIZE}, got dtype {sizes_arr.dtype}"
-        raise ValueError(message)
     if sizes_arr.size > 0:
         min_size = int(sizes_arr.min())
         if min_size < _MIN_FACE_SIZE:
@@ -272,18 +378,14 @@ def _resolve_sequence_sizes(corners_arr: NDArray[Any], sizes_arr: NDArray[Any]) 
 
 
 def _resolve_sizes(corners_arr: NDArray[Any], sizes: Any) -> NDArray[np.uint32]:
-    if _is_int_element(sizes):
+    if isinstance(sizes, np.ndarray) and sizes.ndim == 0:
+        sizes = sizes[()]
+    if is_int_element(sizes):
         return _resolve_scalar_size(corners_arr, int(sizes))
-    try:
-        sizes_arr = np.asarray(sizes)
-    except ValueError as exc:
-        message = f"sizes must be a scalar or 1D sequence of integers >= {_MIN_FACE_SIZE}"
-        raise ValueError(message) from exc
-    if sizes_arr.ndim == 0:
-        if not _is_int_dtype(sizes_arr.dtype):
-            message = f"sizes must be an integer >= {_MIN_FACE_SIZE}, got {_short_repr(sizes, _REPR_ITEM_LIMIT)}"
-            raise ValueError(message)
-        return _resolve_scalar_size(corners_arr, int(sizes_arr.item()))
+    if np.isscalar(sizes):
+        message = f"sizes must be an integer >= {_MIN_FACE_SIZE}, got {_short_repr(sizes, _REPR_ITEM_LIMIT)}"
+        raise ValueError(message)
+    sizes_arr = _integer_input(sizes, f"sizes must contain integers >= {_MIN_FACE_SIZE} as a scalar or 1D sequence")
     if sizes_arr.ndim == 1:
         return _resolve_sequence_sizes(corners_arr, sizes_arr)
     message = f"sizes must be a scalar or 1D sequence of integers >= {_MIN_FACE_SIZE}, got shape {sizes_arr.shape}"
@@ -316,21 +418,12 @@ def _validate_corners_and_sizes(
     sizes: Any,
     num_points: int,
 ) -> tuple[NDArray[np.uint32], NDArray[np.uint32]]:
-    try:
-        corners_arr = np.asarray(corners)
-    except ValueError as exc:
-        message = (
-            "corners must be a 1D flat sequence or rectangular 2D (F, K) array; "
-            "for mixed polygon sizes, pass flat 1D corners with a per-face sizes sequence"
-        )
-        raise ValueError(message) from exc
+    corners_arr = _integer_input(
+        corners,
+        "corners must contain integer point indices. For mixed polygon sizes, pass flat corners and a sizes sequence",
+    )
     if corners_arr.ndim not in (1, _NDIM_2D):
         message = f"corners must be 1D (flat) or 2D (F, K), got shape {corners_arr.shape}"
-        raise ValueError(message)
-    if (corners_arr.size > 0 and not _is_int_dtype(corners_arr.dtype)) or (
-        corners_arr.size == 0 and not _is_valid_empty_int_dtype(corners_arr.dtype)
-    ):
-        message = f"corners must contain integer point indices, got dtype {corners_arr.dtype}"
         raise ValueError(message)
     sizes_out = _resolve_sizes(corners_arr, sizes)
     return _validate_corner_indices(corners_arr.reshape(-1), num_points), sizes_out
@@ -338,50 +431,6 @@ def _validate_corners_and_sizes(
 
 def _is_nested_sequence(elem: Any) -> bool:
     return isinstance(elem, (Sequence, np.ndarray)) and not isinstance(elem, (str, bytes, bytearray))
-
-
-def _ids_from_sequence(ids: Sequence[Any], expected: int, label: str, kind: str) -> NDArray[np.uint64]:
-    for elem in ids:
-        if _is_nested_sequence(elem):
-            message = f"{label} must be 1D, got nested sequence"
-            raise ValueError(message)
-        if not _is_int_element(elem):
-            message = f"{label} must contain non-negative uint64 integers, got {type(elem).__name__}"
-            raise ValueError(message)
-        val = int(elem)
-        if val < 0:
-            message = f"{label} must be non-negative, got {val}"
-            raise ValueError(message)
-        if val > _UINT64_MAX:
-            message = f"{label} must contain non-negative uint64 integers, got {_short_repr(val, _REPR_ITEM_LIMIT)}"
-            raise ValueError(message)
-    if len(ids) != expected:
-        message = f"{label} has length {len(ids)}, expected {expected} (matching {kind} count)"
-        raise ValueError(message)
-    return np.asarray(ids, dtype=np.uint64)
-
-
-def _ids_from_array(arr: NDArray[Any], expected: int, label: str, kind: str) -> NDArray[np.uint64]:
-    if arr.ndim != 1:
-        message = f"{label} must be 1D, got shape {arr.shape}"
-        raise ValueError(message)
-    if len(arr) != expected:
-        message = f"{label} has length {len(arr)}, expected {expected} (matching {kind} count)"
-        raise ValueError(message)
-    if arr.size == 0:
-        if not _is_valid_empty_int_dtype(arr.dtype):
-            message = f"{label} must contain non-negative uint64 integers, got dtype {arr.dtype}"
-            raise ValueError(message)
-        return np.empty(0, dtype=np.uint64)
-    if not _is_int_dtype(arr.dtype):
-        message = f"{label} must contain non-negative uint64 integers, got dtype {arr.dtype}"
-        raise ValueError(message)
-    if arr.dtype.kind == "i":
-        min_id = int(arr.min())
-        if min_id < 0:
-            message = f"{label} must be non-negative, got {min_id}"
-            raise ValueError(message)
-    return np.asarray(arr, dtype=np.uint64)
 
 
 def _validate_ids(
@@ -392,10 +441,20 @@ def _validate_ids(
     *,
     unique: bool = False,
 ) -> NDArray[np.uint64]:
-    if isinstance(ids, Sequence) and not isinstance(ids, (str, bytes, bytearray, range)):
-        out = _ids_from_sequence(ids, expected, label, kind)
-    else:
-        out = _ids_from_array(np.asarray(ids), expected, label, kind)
+    if (
+        isinstance(ids, Sequence)
+        and not isinstance(ids, (str, bytes, bytearray, range))
+        and any(_is_nested_sequence(elem) for elem in ids)
+    ):
+        message = f"{label} must be 1D, got nested sequence"
+        raise ValueError(message)
+    out = checked_int_array(ids, np.dtype(np.uint64), name=label)
+    if out.ndim != 1:
+        message = f"{label} must be 1D, got shape {out.shape}"
+        raise ValueError(message)
+    if len(out) != expected:
+        message = f"{label} has length {len(out)}, expected {expected} (matching {kind} count)"
+        raise ValueError(message)
     if unique and len(out) > 1:
         vals, counts = np.unique(out, return_counts=True)
         if len(vals) != len(out):
@@ -421,7 +480,7 @@ class Geometry:
     def __post_init__(self) -> None:
         for element in standard.ELEMENTS:
             object.__setattr__(self, element, _frozen(getattr(self, element), standard.GEOMETRY[element]))
-        object.__setattr__(self, "whole", _freeze_plain(dict(self.whole)))
+        object.__setattr__(self, "whole", _freeze_mapping(self.whole, "$"))
 
     def __repr__(self) -> str:
         # Printing a value lists what it has, not thousands of numbers.
@@ -527,20 +586,25 @@ class Skeleton:
         return cls(meta["names"], arrays)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, init=False)
 class Image:
     """Pixels as height by width by channels, in a named color space."""
 
-    pixels: NDArray[Any]
-    colorspace: str = "srgb"
+    _pixels: _Slot
+    colorspace: str
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "pixels", _frozen({"pixels": self.pixels})["pixels"])
+    def __init__(self, pixels: NDArray[Any], colorspace: str = "srgb") -> None:
+        object.__setattr__(self, "_pixels", _column("pixels", pixels))
+        object.__setattr__(self, "colorspace", colorspace)
+
+    @property
+    def pixels(self) -> NDArray[Any]:
+        return self._pixels.view()
 
     def __repr__(self) -> str:
-        dims = "x".join(str(dim) for dim in self.pixels.shape) if self.pixels.ndim > 0 else "()"
+        dims = "x".join(str(dim) for dim in self._pixels.shape) if self._pixels.shape else "()"
         colorspace = _short_repr(self.colorspace, _REPR_ITEM_LIMIT)
-        return f"Image({dims} {self.pixels.dtype}, colorspace={colorspace})"
+        return f"Image({dims} {self._pixels.dtype}, colorspace={colorspace})"
 
     def _pack(self) -> tuple[dict[str, Any], dict[str, NDArray[Any]]]:
         return {"colorspace": self.colorspace}, {"pixels": self.pixels}
@@ -605,11 +669,7 @@ def _unchanged(part: Geometry, source: Geometry) -> bool:
         return True
     if part.whole != source.whole:
         return False
-    for level in standard.ELEMENTS:
-        a, b = getattr(part, level), getattr(source, level)
-        if a.keys() != b.keys() or any(a[k] is not b[k] and not np.array_equal(a[k], b[k]) for k in a):
-            return False
-    return True
+    return all(getattr(part, level) == getattr(source, level) for level in standard.ELEMENTS)
 
 
 def for_slot(result: Any, arguments: Mapping[str, Any], previous: Any) -> Any:
@@ -746,31 +806,28 @@ def load(file: Path) -> tuple[dict[str, Value], Any]:
     return unpack_named(metas, columns), extra
 
 
-def _point_rows(held: Value | None, wanted: tuple[int, ...]) -> dict[int, int]:
+def _point_rows(held: Value | None, wanted: NDArray[np.uint64]) -> NDArray[np.intp]:
     if not isinstance(held, Geometry) or "id" not in held.point:
-        return {}
-    wanted_u64 = np.array(
-        [x for x in wanted if not isinstance(x, bool | np.bool_) and 0 <= x <= _UINT64_MAX],
-        dtype=np.uint64,
-    )
-    if len(wanted_u64) == 0:
-        return {}
+        return np.empty(0, dtype=np.intp)
     ids = held.point["id"]
-    return {int(ids[row]): int(row) for row in np.flatnonzero(np.isin(ids, wanted_u64))}
+    rows = np.flatnonzero(np.isin(ids, wanted))
+    # Preserve the order of split rows within each ID, independent of other points moving in the table.
+    return rows[np.argsort(ids[rows], kind="stable")]
 
 
 def points_differ(before: Value | None, after: Value | None, wanted: tuple[int, ...]) -> bool:
     """Whether any of `wanted` point IDs was created, removed or changed in any point attribute."""
-    old, new = _point_rows(before, wanted), _point_rows(after, wanted)
-    if old.keys() != new.keys():
+    ids = checked_int_array(wanted, np.dtype(np.uint64), name="wanted")
+    old_rows, new_rows = _point_rows(before, ids), _point_rows(after, ids)
+    if len(old_rows) != len(new_rows):
         return True
-    if not new or not isinstance(before, Geometry) or not isinstance(after, Geometry):
+    if not len(new_rows) or not isinstance(before, Geometry) or not isinstance(after, Geometry):
         return False
     if before.point.keys() != after.point.keys():
         return True
-    old_rows, new_rows = [old[pid] for pid in new], [new[pid] for pid in new]
+    same_rows = np.array_equal(old_rows, new_rows)
     return any(
-        not (old_rows == new_rows and before.point[name] is after.point[name])
+        not (same_rows and _shared(before.point, after.point, name))
         and not np.array_equal(
             before.point[name][old_rows],
             after.point[name][new_rows],
