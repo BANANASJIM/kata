@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import warnings
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
@@ -135,8 +135,6 @@ def test_share_include_frozen_publishes_kept_asset_and_deduplicates_across_versi
     assert set(plain["outputs"]) == {"value"}
     assert plain["report"] == {"baked": True, "warnings": ["high stretch"]}
 
-    # Sharing v2 with a downstream change reuses kept/<sha> v1 without creating duplicate versions,
-    # and passing extra=... to share() does not collide with kept/<sha>'s extra={"warnings": ...}.
     revised = frozen.revise("after", delta=20.0)
     shared_v2 = revised.share(
         "preset",
@@ -153,7 +151,6 @@ def test_share_include_frozen_publishes_kept_asset_and_deduplicates_across_versi
     assert shared_v2.content["kept"][kept_sha] == kept_ref
     assert lib.versions(f"kept/{kept_sha}") == [1]
 
-    # Two steps frozen to the exact same value deduplicate to a single kept/<sha> entry and uses ref.
     same_val = toy.points(3.0, 4.0)
     dup_char = (
         kata.Character(lib)
@@ -168,7 +165,6 @@ def test_share_include_frozen_publishes_kept_asset_and_deduplicates_across_versi
     assert list(dup_shared.content["kept"]) == [dup_sha]
     assert dup_shared.uses == ((f"kept/{dup_sha}", 1),)
 
-    # Tampered in-memory store.kept entry whose digest disagrees with step.freeze is refused before writing assets.
     bad_store = Store(frozen.store.arrays, {kept_sha: Entry({"value": toy.points(99, 100)})})
     bad_char = kata.Character(lib, frozen.recipe, bad_store)
     with pytest.raises(kata.Refused, match=r"records kept digest.*hashes to"):
@@ -215,14 +211,13 @@ def test_cold_use_lazy_warnings_and_save_open_round_trip(tmp_path: Path, monkeyp
     assert used.report("body/sim") == {"baked": True, "warnings": ["cloth tension"]}
     assert used.warnings == ("body/sim: cloth tension",)
 
-    # Saving does not raise KeyError and does not duplicate shared kept blobs inside the character folder.
     saved_dir = tmp_path / "saved_char"
     save_rc = kata.save(used, saved_dir, cache="none")
     assert save_rc.created == ("M",)
     assert not (saved_dir / "kept").exists()
     assert not (saved_dir / "blobs").exists()
 
-    # Reopening in a brand-new Library resolves warnings from asset.json metadata without loading content.npz.
+    # Checking the archive must not materialize any values.
     cold_lib = toy.library(tmp_path)
     loads: list[Path] = []
     real_load = core_value.load
@@ -238,14 +233,12 @@ def test_cold_use_lazy_warnings_and_save_open_round_trip(tmp_path: Path, monkeyp
     assert reopened.warnings == ("body/sim: cloth tension",)
     assert loads == []
 
-    # Accessing values lazily loads kept/<sha>/1/content.npz once and caches it in-memory.
     assert toy.xs(reopened["M"]) == [4.0, 14.0]
     assert len(loads) == 1
     assert f"kept/{kept_sha}" in loads[0].as_posix()
     assert toy.xs(reopened["M"]) == [4.0, 14.0]
     assert len(loads) == 1
 
-    # Saving an updated build over saved_dir diffs cleanly against the prior saved build with shared kept.
     moved = reopened.apply(toy.shift, "M", id="tweak", delta=1.5)
     diff_rc = kata.save(moved, saved_dir, cache="reachable")
     assert "M" in diff_rc.changed
@@ -258,13 +251,11 @@ def test_downstream_unfreeze_and_local_override_save_open_round_trip(tmp_path: P
     used = kata.Character(fresh_lib).use(fresh_lib.get(shared.id, shared.version), id="body")
     assert toy.xs(used["M"]) == [13.0, 25.0]
 
-    # Downstream unfreeze recomputes sim_bake using bundled parameter arrays from preset/arrays.
     toy.CALLS.clear()
     unfrozen = used.unfreeze("body/sim")
     assert "sim_bake" in toy.CALLS
     assert toy.xs(unfrozen["M"]) == [13.0, 25.0]
 
-    # Revising pre-sim parameter now takes effect after unfreezing.
     lifted = unfrozen.revise("body", lift=5.0)
     assert toy.xs(lifted["M"]) == [18.0, 30.0]
 
@@ -274,7 +265,6 @@ def test_downstream_unfreeze_and_local_override_save_open_round_trip(tmp_path: P
     reopened_unfrozen = kata.open(unfrozen_dir, toy.library(tmp_path))
     assert toy.xs(reopened_unfrozen["M"]) == [18.0, 30.0]
 
-    # Downstream local override freeze("body/sim", custom_val) persists locally without duplicating shared_sha.
     override_val = toy.points(50.0, 60.0)
     overridden = used.freeze("body/sim", override_val)
     override_sha = overridden._step("body/sim").freeze  # noqa: SLF001
@@ -290,11 +280,9 @@ def test_downstream_unfreeze_and_local_override_save_open_round_trip(tmp_path: P
     reopened_override = kata.open(override_dir, toy.library(tmp_path))
     assert toy.xs(reopened_override["M"]) == [60.0, 70.0]
 
-    # GC with include_kept preserves the local override cleanly.
     kata.gc(override_dir, include_kept=True, min_age_seconds=0.0, library=fresh_lib)
     assert toy.xs(kata.open(override_dir, toy.library(tmp_path))["M"]) == [60.0, 70.0]
 
-    # Unfreezing a locally overridden shared frozen step recomputes from the algorithm (does not revert to shared_sha).
     recomputed = reopened_override.unfreeze("body/sim")
     assert toy.xs(recomputed["M"]) == [13.0, 25.0]
 
@@ -308,15 +296,13 @@ def test_nested_share_with_frozen_shared_recipe_inherits_and_overrides_cleanly(t
         outer_char = kata.Character(lib).use(inner, id="in")
     outer_char = outer_char.apply(toy.shift, "M", id="finish", delta=5.0)
 
-    # Default include_frozen=False refuses nested active freeze naming in/sim.
     with pytest.raises(kata.Refused, match=r"frozen step\(s\) \['in/sim'\]; unfreeze.*include_frozen=True"):
         outer_char.share("outer", **toy.ABOUT)
 
-    # Unfreezing the nested step allows sharing with include_frozen=False.
     outer_clean = outer_char.unfreeze("in/sim").share("outer_clean", **toy.ABOUT)
     assert "kept" not in outer_clean.content
+    assert kata.spec(outer_clean)["frozen"] == []
 
-    # include_frozen=True inherits kept/<sha1> without creating a second version, and also bundles a local freeze.
     outer_both = outer_char.freeze("finish", note="outer bake")
     sha2 = outer_both._step("finish").freeze  # noqa: SLF001
     assert isinstance(sha2, str)
@@ -329,10 +315,11 @@ def test_nested_share_with_frozen_shared_recipe_inherits_and_overrides_cleanly(t
     assert lib.versions(f"kept/{sha1}") == [1]
     assert lib.versions(f"kept/{sha2}") == [1]
     assert set(outer_shared.content["kept"]) == {sha1, sha2}
+    assert kata.spec(outer_shared)["frozen"] == ["in/sim", "finish"]
+    assert kata.spec(outer_shared)["frozen_notes"] == {"in/sim": "inner bake", "finish": "outer bake"}
     assert (f"kept/{sha1}", 1) in outer_shared.uses
     assert (f"kept/{sha2}", 1) in outer_shared.uses
 
-    # Cold use + save/open of nested frozen shared recipe works with zero algorithm calls.
     toy.CALLS.clear()
     fresh_lib = toy.library(tmp_path)
     used = kata.Character(fresh_lib).use(fresh_lib.get("outer_frozen"), id="top")
@@ -344,7 +331,6 @@ def test_nested_share_with_frozen_shared_recipe_inherits_and_overrides_cleanly(t
     assert not (nested_dir / "kept").exists()
     assert toy.xs(kata.open(nested_dir, toy.library(tmp_path))["M"]) == [9.0, 19.0]
 
-    # Overriding an inner frozen step before sharing bundles only the active override digest.
     overridden_outer = outer_char.freeze("in/sim", toy.points(20.0, 30.0))
     sha3 = overridden_outer._step("in/sim").freeze  # noqa: SLF001
     assert isinstance(sha3, str)
@@ -369,13 +355,12 @@ def test_missing_or_corrupt_kept_asset_refused_even_with_warm_cache_0033(tmp_pat
     warm_cache = Store(cache=dict(warm_char.store.cache))
     warm_cache.cache[kept_sha] = Entry({"value": toy.points(999.0, 999.0)})
 
-    # 1. Stripped "kept" map on a recipe asset whose step still has freeze is refused immediately.
     stripped_content = {key: val for key, val in shared.content.items() if key != "kept"}
     stripped = warm_lib.add("stripped_kept", stripped_content, kind="recipe", **toy.ABOUT)
     with pytest.raises(kata.Refused, match=rf"freezes to {kept_sha!r}.*missing from its 'kept'"):
         kata.Character(toy.library(tmp_path), store=warm_cache).use(stripped, id="body")
 
-    # 2. Forged kept asset whose Library sha256 matches content.npz, but unpacked value.digests != kept_sha.
+    # The replacement is a valid Library asset with a different content digest.
     forged_data = pack_kept(Entry({"value": toy.points(77.0, 88.0)}))
     forged_asset = warm_lib.add("kept/forged", forged_data, kind="kept", **toy.ABOUT)
     forged_recipe = warm_lib.add(
@@ -387,11 +372,9 @@ def test_missing_or_corrupt_kept_asset_refused_even_with_warm_cache_0033(tmp_pat
     with pytest.raises(kata.Refused, match=rf"content digest.*expected {kept_sha!r}"):
         _ = kata.Character(toy.library(tmp_path), store=warm_cache).use(forged_recipe, id="body").values
 
-    # Back up the valid kept asset directory so we can test each on-disk corruption mode cleanly.
     backup_dir = tmp_path / "kept_backup"
     shutil.copytree(kept_dir, backup_dir)
 
-    # 3. Corrupt content.npz with random non-zip bytes (testing on a recipe where sim is final writer).
     _, direct_shared, direct_sha = _build_frozen_preset(tmp_path / "direct", with_after=False)
     direct_kept_npz = tmp_path / "direct" / "library" / "kept" / direct_sha / "1" / "content.npz"
     direct_char = kata.Character(toy.library(tmp_path / "direct")).use(direct_shared, id="body")
@@ -400,13 +383,11 @@ def test_missing_or_corrupt_kept_asset_refused_even_with_warm_cache_0033(tmp_pat
     with pytest.raises(kata.Refused, match="corrupt or unreadable"):
         _ = kata.Character(toy.library(tmp_path / "direct"), direct_char.recipe, direct_warm).values
 
-    # 4. Missing content.npz (while asset.json stays intact) is refused eagerly even with warm downstream cache.
     (kept_dir / "content.npz").unlink()
     with pytest.raises(kata.Refused, match="missing its content file"):
         _ = kata.Character(toy.library(tmp_path), warm_char.recipe, warm_cache).values
     shutil.copyfile(backup_dir / "content.npz", kept_dir / "content.npz")
 
-    # 5. Tampered asset.json sha256 is refused eagerly even with warm downstream cache.
     meta_file = kept_dir / "asset.json"
     meta_data = json.loads(meta_file.read_text(encoding="utf-8"))
     meta_data["sha256"] = "0" * 64
@@ -415,7 +396,6 @@ def test_missing_or_corrupt_kept_asset_refused_even_with_warm_cache_0033(tmp_pat
         _ = kata.Character(toy.library(tmp_path), warm_char.recipe, warm_cache).values
     shutil.copyfile(backup_dir / "asset.json", meta_file)
 
-    # 6. Completely missing kept/<sha> asset folder is refused eagerly even with warm downstream cache.
     shutil.rmtree(lib_root / "kept" / kept_sha)
     with pytest.raises(kata.Refused, match=rf"needs kept value {kept_sha}.*lacks"):
         _ = kata.Character(toy.library(tmp_path), warm_char.recipe, warm_cache).values
@@ -438,20 +418,20 @@ def test_spec_reports_frozen_steps_and_notes(tmp_path: Path) -> None:
     assert unnoted_spec["frozen"] == ["sim"]
     assert "frozen_notes" not in unnoted_spec
 
-    # Nested shared recipe expands frozen steps and notes when library is supplied.
     noted_lib = toy.library(tmp_path / "noted")
     outer = kata.Character(noted_lib).use(noted_shared, id="in").share("outer", include_frozen=True, **toy.ABOUT)
     outer_spec = kata.spec("outer", library=noted_lib)
     assert outer_spec["frozen"] == ["in/sim"]
     assert outer_spec["frozen_notes"] == {"in/sim": "baked 60 frames"}
     assert kata.spec(outer, library=noted_lib) == outer_spec
+    assert kata.spec(noted_lib.get("outer")) == outer_spec
+    assert kata.spec(outer) == outer_spec
 
 
 def test_shadowed_parameter_warnings_lifecycle(tmp_path: Path) -> None:
     _, shared, _ = _build_frozen_preset(tmp_path, with_after=True)
     lib = toy.library(tmp_path)
 
-    # 1. Default parameters emit no shadowed warning.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         clean = kata.Character(lib).use(shared, id="body")
@@ -460,7 +440,6 @@ def test_shadowed_parameter_warnings_lifecycle(tmp_path: Path) -> None:
     assert clean_default.warnings == ()
     assert toy.xs(clean_default["M"]) == [19.0, 29.0]
 
-    # 2. Non-default parameter targeting step exclusively upstream of frozen step emits StepWarning + c.warnings.
     with pytest.warns(
         kata.StepWarning,
         match=r"body: parameter 'lift' targets step 'body/shape'.*'body/sim'.*c\.unfreeze\('body/sim'\)",
@@ -471,7 +450,6 @@ def test_shadowed_parameter_warnings_lifecycle(tmp_path: Path) -> None:
         for line in shadowed.warnings
     )
 
-    # 3. Unrelated downstream edit or revising an unshadowed parameter does not re-emit the shadowed warning.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         after_unrelated = shadowed.apply(toy.shift, "M", id="extra", delta=1.0)
@@ -479,29 +457,25 @@ def test_shadowed_parameter_warnings_lifecycle(tmp_path: Path) -> None:
     assert any("parameter 'lift'" in line for line in after_unrelated.warnings)
     assert any("parameter 'lift'" in line for line in after_post.warnings)
 
-    # 4. Revising the shadowed parameter itself warns again.
     with pytest.warns(kata.StepWarning, match=r"body: parameter 'lift'.*c\.unfreeze\('body/sim'\)"):
         shadowed.revise("body", lift=9.0)
 
-    # 5. Unfreezing the blocking step clears the warning and applies the parameter.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         unfrozen = shadowed.unfreeze("body/sim")
     assert unfrozen.warnings == ()
     assert toy.xs(unfrozen["M"]) == [19.0, 29.0]
 
-    # 6. Freezing a step AFTER passing a non-default upstream parameter emits the shadowed warning.
     with pytest.warns(kata.StepWarning, match=r"body: parameter 'lift'.*'body/shape'.*'body/sim'"):
         refrozen = unfrozen.freeze("body/sim")
     assert any("parameter 'lift'" in line for line in refrozen.warnings)
 
 
-def test_shadowed_changes_direct_branch_and_nested_warnings(tmp_path: Path) -> None:
+def test_shadowed_use_changes(tmp_path: Path) -> None:
     _, shared, _ = _build_frozen_preset(tmp_path, with_after=True)
     lib = toy.library(tmp_path)
     clean = kata.Character(lib).use(shared, id="body")
 
-    # 1. Use.changes edits (revise, replace, add) targeting step upstream of frozen step warn too.
     with pytest.warns(kata.StepWarning, match=r"body: change revising 'delta' targets step 'body/shape'.*'body/sim'"):
         changed_revise = clean.changed(
             clean.recipe.revise("body", changes=({"revise": "shape", "parameters": {"delta": 4.0}},))
@@ -525,8 +499,8 @@ def test_shadowed_changes_direct_branch_and_nested_warnings(tmp_path: Path) -> N
         )
     assert any("change (replace)" in line for line in changed_replace.warnings)
 
-    # 1b. Non-frozen unconditional overwrite after a Use parameter emits no false-positive shadowed warning,
-    # whereas freezing a downstream top-level step over the Use does emit a shadowed warning.
+
+def test_only_a_frozen_dependency_warns_about_shadowing(tmp_path: Path) -> None:
     unfrozen_lib = toy.library(tmp_path / "downstream_freeze")
     uf_part = unfrozen_lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
     uf_shared = (
@@ -551,7 +525,8 @@ def test_shadowed_changes_direct_branch_and_nested_warnings(tmp_path: Path) -> N
         )
     assert any("c.unfreeze('top_bake')" in line for line in top_frozen.warnings)
 
-    # 2. Parameter targeting a frozen step directly also warns advising c.unfreeze(F).
+
+def test_direct_frozen_parameter_warns(tmp_path: Path) -> None:
     direct_lib = toy.library(tmp_path / "direct_target")
     part = direct_lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
     direct_c = kata.Character(direct_lib).apply(load, "M", id="base", value=part)
@@ -569,7 +544,8 @@ def test_shadowed_changes_direct_branch_and_nested_warnings(tmp_path: Path) -> N
         direct_used = kata.Character(direct_lib).use(direct_shared, id="u", offset=5.0)
     assert any("targets frozen step 'u/sim'" in line for line in direct_used.warnings)
 
-    # 3. Step feeding BOTH a frozen branch AND an unfrozen reachable branch is NOT shadowed (no false positive).
+
+def test_unfrozen_branch_keeps_a_parameter_effective(tmp_path: Path) -> None:
     branch_lib = toy.library(tmp_path / "branched")
     bpart = branch_lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
     bc = kata.Character(branch_lib).apply(load, "M", id="base", value=bpart)
@@ -588,7 +564,10 @@ def test_shadowed_changes_direct_branch_and_nested_warnings(tmp_path: Path) -> N
     assert branched_used.warnings == ()
     assert toy.xs(branched_used["SIDE"]) == [7.0, 8.0]
 
-    # 4. Nested Use parameter targeting a step upstream of an inner frozen step warns with full step IDs.
+
+def test_forwarded_parameter_warns_with_full_path(tmp_path: Path) -> None:
+    frozen, shared, _ = _build_frozen_preset(tmp_path)
+    lib = frozen.library
     outer_shared = (
         kata.Character(lib)
         .use(shared, id="in")
@@ -605,3 +584,112 @@ def test_shadowed_changes_direct_branch_and_nested_warnings(tmp_path: Path) -> N
     ):
         nested_shadowed = kata.Character(lib).use(outer_shared, id="top", outer_lift=3.0)
     assert any("top/in/sim" in line for line in nested_shadowed.warnings)
+
+
+@pytest.mark.parametrize("cache", ["reachable", "none"])
+@pytest.mark.parametrize("valid_archive", [False, True])
+def test_corrupt_shared_freeze_behind_cached_writer(
+    tmp_path: Path, cache: Literal["reachable", "none"], *, valid_archive: bool
+) -> None:
+    frozen, preset, sha = _build_frozen_preset(tmp_path)
+    used = kata.Character(frozen.library, cache=False).use(preset, id="in")
+    assert toy.xs(used["M"]) == [14.0, 24.0]
+    saved = tmp_path / "saved"
+    kata.save(used, saved, cache=cache)
+    archive = tmp_path / "library" / "kept" / sha / "1" / "content.npz"
+    if valid_archive:
+        core_value.save(archive, {"": pack_kept(Entry({"value": toy.points(-1, -2)}))})
+    else:
+        archive.write_bytes(b"bad")
+    with pytest.raises(kata.Refused, match="corrupt"):
+        _ = kata.open(saved, toy.library(tmp_path), cache=False)["M"]
+    with pytest.raises(kata.Refused, match="corrupt"):
+        _ = kata.Character(frozen.library, used.recipe, used.store).values
+
+
+@pytest.mark.parametrize("field", ["warnings", "kind", "uses"])
+def test_cold_open_refuses_tampered_companion_metadata(tmp_path: Path, field: str) -> None:
+    frozen, preset, sha = _build_frozen_preset(tmp_path, with_after=False, warn="real")
+    with pytest.warns(kata.StepWarning, match="real"):
+        used = kata.Character(frozen.library).use(preset, id="u")
+    saved = tmp_path / "saved"
+    kata.save(used, saved, cache="none")
+    path = tmp_path / "library" / "kept" / sha / "1" / "asset.json"
+    meta = json.loads(path.read_text())
+    if field == "warnings":
+        meta["extra"]["warnings"] = ["invented"]
+    elif field == "kind":
+        meta["kind"] = "mesh"
+    else:
+        del meta["uses"]
+    path.write_text(json.dumps(meta))
+    with pytest.raises(kata.Refused, match="kept"):
+        _ = kata.open(saved, toy.library(tmp_path), cache=False).warnings
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_local_freeze_with_shared_digest_survives_removal(tmp_path: Path, *, override: bool) -> None:
+    lib = toy.library(tmp_path)
+    part = lib.add("part", toy.points(1, 2), kind="geometry", **toy.ABOUT)
+    base = kata.Character(lib, cache=False).apply(load, "M", id="src", value=part)
+    preset = base.freeze("src").share("preset", include_frozen=True, **toy.ABOUT)
+    used = kata.Character(lib, cache=False).use(preset, id="in")
+    if override:
+        plain = base.share("plain", **toy.ABOUT)
+        both = used.use(plain, id="second", prefix="local").freeze("second/src")
+        slot = "local/M"
+    else:
+        both = used.apply(load, "L", id="local", value=part).freeze("local")
+        slot = "L"
+    sha = both.steps[0].freeze
+    assert sha
+    assert sha == both.steps[1].freeze
+    with pytest.raises(kata.Refused, match="second/src" if override else "local"):
+        _ = kata.Character(lib, both.recipe, cache=False).values
+    saved = tmp_path / "saved"
+    kata.save(both, saved, cache="none")
+    again = kata.open(saved, toy.library(tmp_path), cache=False)
+    local = again.remove("in")
+    assert toy.xs(local[slot]) == [1, 2]
+    assert kata.save(local, saved, cache="none").removed == ("M",)
+    assert toy.xs(kata.open(saved, toy.library(tmp_path), cache=False)[slot]) == [1, 2]
+
+
+def test_reshared_use_warns_for_stored_edits_and_only_once_for_forwarding(tmp_path: Path) -> None:
+    frozen, preset, _ = _build_frozen_preset(tmp_path)
+    lib = frozen.library
+    with pytest.warns(kata.StepWarning, match="in/sim"):
+        inner = kata.Character(lib).use(preset, id="in", lift=5.0)
+    wrapped = inner.share("wrapped", include_frozen=True, **toy.ABOUT)
+    with pytest.warns(kata.StepWarning, match=r"top/in: parameter 'lift'.*'top/in/shape'.*'top/in/sim'"):
+        top = kata.Character(lib).use(wrapped, id="top")
+    assert len(top.warnings) == 1
+    assert toy.xs(top["M"]) == [14, 24]
+    unfrozen = top.unfreeze("top/in/sim")
+    assert unfrozen.warnings == ()
+    assert toy.xs(unfrozen["M"]) == [19, 29]
+
+    forwarded = inner.share(
+        "forwarded",
+        parameters={"height": {"default": 0.0, "targets": [["in", "lift"]]}},
+        include_frozen=True,
+        **toy.ABOUT,
+    )
+    assert kata.Character(lib).use(forwarded, id="top").warnings == ()
+    with pytest.warns(kata.StepWarning, match="top: parameter 'height'"):
+        changed = kata.Character(lib).use(forwarded, id="top", height=7.0)
+    assert len(changed.warnings) == 1
+    assert toy.xs(changed.unfreeze("top/in/sim")["M"]) == [21, 31]
+
+
+def test_reshared_use_warns_for_nested_changes(tmp_path: Path) -> None:
+    frozen, preset, _ = _build_frozen_preset(tmp_path)
+    lib = frozen.library
+    inner = kata.Character(lib).use(preset, id="in")
+    with pytest.warns(kata.StepWarning, match="change revising 'offset'"):
+        changed = inner.changed(inner.recipe.revise("in", changes=({"revise": "sim", "parameters": {"offset": 8.0}},)))
+    wrapped = changed.share("wrapped", include_frozen=True, **toy.ABOUT)
+    with pytest.warns(kata.StepWarning, match=r"top/in: change revising 'offset'.*'top/in/sim'"):
+        top = kata.Character(lib).use(wrapped, id="top")
+    assert len(top.warnings) == 1
+    assert toy.xs(top.unfreeze("top/in/sim")["M"]) == [19, 29]

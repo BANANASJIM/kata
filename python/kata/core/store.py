@@ -110,15 +110,9 @@ def array_digest(array: NDArray[Any]) -> str:
     return hashlib.sha256(f"{contiguous.dtype.str}:{contiguous.shape}".encode() + contiguous.tobytes()).hexdigest()
 
 
-def file_digest(path: Path) -> str:
-    """The content check of one file on disk: SHA-256 over its raw bytes."""
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
 def verify_file(path: Path, expected: str) -> None:
     """Verify a blob file on disk matches its recorded SHA-256 content digest."""
-    actual = file_digest(path)
+    actual = value.file_digest(path)
     if actual != expected:
         message = f"corrupt store blob {path.name}: expected SHA-256 {expected}, got {actual}"
         raise ValueError(message)

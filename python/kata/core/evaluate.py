@@ -94,14 +94,50 @@ def _shared_arrays(shared: Mapping[str, Any], library: Library, label: str) -> d
     return bundled
 
 
-def _shared_kept(shared: Mapping[str, Any], library: Library, label: str) -> dict[str, dict[str, Any]]:
-    raw = shared.get("kept")
-    if raw is None:
-        return {}
-    if not isinstance(raw, Mapping):
-        message = f"{label} has an invalid 'kept' table: {raw!r}"
+@dataclass(frozen=True)
+class Kept:
+    """A companion reference with the archive and warning checks recorded in the recipe."""
+
+    ref: dict[str, Any]
+    file_sha256: str
+    warnings: tuple[str, ...]
+
+    def checks(self) -> dict[str, Any]:
+        return {"file_sha256": self.file_sha256, "warnings": list(self.warnings)}
+
+
+def kept_id(sha: str) -> str:
+    return f"kept/{sha}"
+
+
+def kept_asset(library: Library, sha: str, ref: Mapping[str, Any]) -> Kept:
+    info, file_sha256 = library.inspect_files(ref[asset.MARK], ref["version"])
+    if info.id != kept_id(sha):
+        message = f"kept asset {info.id!r} names a different content digest, expected {sha!r}"
         raise Refused(message)
-    kept_refs: dict[str, dict[str, Any]] = {}
+    warnings = info.extra.get("warnings")
+    if (
+        info.ref != ref
+        or info.form != "value"
+        or info.kind != "kept"
+        or info.uses
+        or not isinstance(warnings, list)
+        or not all(isinstance(line, str) for line in warnings)
+    ):
+        message = f"kept asset {info.id} version {info.version} has invalid metadata"
+        raise Refused(message)
+    return Kept(info.ref, file_sha256, tuple(warnings))
+
+
+def _shared_kept(
+    shared: Mapping[str, Any], library: Library, label: str, entries: Iterable[recipe.Entry]
+) -> dict[str, Kept]:
+    raw = shared.get("kept", {})
+    checks = shared.get("kept_checks", {})
+    if not isinstance(raw, Mapping) or not isinstance(checks, Mapping):
+        message = f"{label} has an invalid 'kept' table"
+        raise Refused(message)
+    kept_refs: dict[str, Kept] = {}
     for kept_sha, ref in raw.items():
         if not isinstance(kept_sha, str) or not asset.is_ref(ref):
             message = f"{label} has an invalid 'kept' reference for {kept_sha!r}: {ref!r}"
@@ -109,51 +145,16 @@ def _shared_kept(shared: Mapping[str, Any], library: Library, label: str) -> dic
         if lacking := library.lacking(ref):
             message = f"{label} needs kept value {kept_sha}: {lacking}"
             raise Refused(message)
-        info = library.meta(ref[asset.MARK], ref["version"])
-        if info.sha256 != ref["sha256"]:
-            message = (
-                f"{label} kept asset {ref[asset.MARK]} version {ref['version']} has sha256 {info.sha256}, "
-                f"not {ref['sha256']} recorded in the recipe"
-            )
+        kept = kept_asset(library, kept_sha, ref)
+        if kept.checks() != checks.get(kept_sha):
+            message = f"{label} kept asset {kept_sha} is corrupt or unreadable: archive or warnings differ from recipe"
             raise Refused(message)
-        if info.form != "value":
-            message = (
-                f"{label} 'kept' asset {ref[asset.MARK]} version {ref['version']} has form {info.form!r}, not 'value'"
-            )
-            raise Refused(message)
-        kept_refs[kept_sha] = dict(ref)
-    return kept_refs
-
-
-def _entry_freeze_refs(shared: Mapping[str, Any]) -> list[tuple[str, str]]:
-    found: list[tuple[str, str]] = []
-    for item in shared.get("entries", ()):
-        entry_id = str(item.get("id", "<unknown>"))
-        if freeze := item.get("freeze"):
-            found.append((entry_id, str(freeze)))
-        for change in item.get("changes", ()):
-            if "freeze" in change and (kept := change.get("kept")):
-                found.append((f"{entry_id}/{change['freeze']}", str(kept)))
-            elif (
-                "replace" in change
-                and isinstance(change.get("step"), Mapping)
-                and (freeze := change["step"].get("freeze"))
-            ):
-                found.append((f"{entry_id}/{change['replace']}", str(freeze)))
-            elif "add" in change and isinstance(change.get("add"), Mapping) and (freeze := change["add"].get("freeze")):
-                found.append((f"{entry_id}/{change['add'].get('id', '<added>')}", str(freeze)))
-    return found
-
-
-def _check_shared_kept(
-    shared: Mapping[str, Any],
-    covered_kept: Mapping[str, Mapping[str, Any]],
-    label: str,
-) -> None:
-    for entry_id, sha in _entry_freeze_refs(shared):
-        if sha not in covered_kept:
+        kept_refs[kept_sha] = kept
+    for entry_id, sha in recipe.local_freezes(entries).items():
+        if sha not in kept_refs:
             message = f"{label} entry {entry_id!r} freezes to {sha!r}, which is missing from its 'kept' assets"
             raise Refused(message)
+    return kept_refs
 
 
 def _src_suffix(source: tuple[str, ...]) -> str:
@@ -172,14 +173,14 @@ def _check_stored(
     steps: Iterable[recipe.Step],
     store: Store,
     shared_arrays: Mapping[str, NDArray[Any]],
-    shared_kept: Mapping[str, Mapping[str, Any]],
+    shared_by_step: Mapping[str, Kept],
 ) -> None:
     """A recipe is whole only with its kept values and large parameters, whatever is cached."""
     lost: list[str] = []
     lost_steps: list[recipe.Step] = []
     for step in steps:
         if step.freeze:
-            if step.freeze not in store.kept and step.freeze not in shared_kept:
+            if step.freeze not in store.kept and step.id not in shared_by_step:
                 lost.append(f"step {step.id!r}: the value it is frozen to, {step.freeze}")
                 lost_steps.append(step)
             continue
@@ -273,7 +274,7 @@ def _expand_use(
     item: recipe.Use,
     library: Library,
     trail: tuple[tuple[str, int], ...],
-) -> tuple[list[recipe.Step], dict[str, NDArray[Any]], dict[str, dict[str, Any]]]:
+) -> tuple[list[recipe.Step], dict[str, NDArray[Any]], dict[str, Kept]]:
     if (item.recipe, item.version) in trail:
         message = f"shared recipes use each other in a circle: {[*trail, (item.recipe, item.version)]}"
         raise Refused(message)
@@ -290,7 +291,6 @@ def _expand_use(
     shared = loaded.content
     label = f"shared recipe {item.recipe} version {item.version}"
     arrays = _shared_arrays(shared, library, label)
-    own_kept = _shared_kept(shared, library, label)
     outer = shared.get("outer", {})
     if unknown := sorted(item.outer.keys() - outer.keys()):
         message = f"{_use_ref(item)} of {item.recipe} gives unknown outer slot(s) {unknown}; declared: {sorted(outer)}"
@@ -308,8 +308,6 @@ def _expand_use(
     inner_steps, inner_arrays, inner_kept = inside_with_store(
         shared, library, item, (*trail, (item.recipe, item.version))
     )
-    covered_kept = inner_kept | own_kept
-    _check_shared_kept(shared, covered_kept, label)
     arrays |= inner_arrays
     given_outside = [path for path in outer if item.outer.get(path, outer[path].get("default")) is not None]
     written = [path for step in inner_steps for path in step.writes.values()]
@@ -330,18 +328,18 @@ def _expand_use(
         )
         for step in inner_steps
     ]
-    return rewritten, arrays, covered_kept
+    return rewritten, arrays, inner_kept
 
 
 def expand_with_store(
     given: recipe.Recipe,
     library: Library,
     trail: tuple[tuple[str, int], ...] = (),
-) -> tuple[tuple[recipe.Step, ...], dict[str, NDArray[Any]], dict[str, dict[str, Any]]]:
+) -> tuple[tuple[recipe.Step, ...], dict[str, NDArray[Any]], dict[str, Kept]]:
     """The recipe expanded into steps, alongside store arrays and kept refs carried by its shared recipes."""
     steps: list[recipe.Step] = []
     arrays: dict[str, NDArray[Any]] = {}
-    kept_refs: dict[str, dict[str, Any]] = {}
+    kept_refs: dict[str, Kept] = {}
     for item in given.entries:
         if isinstance(item, recipe.Step):
             steps.append(item)
@@ -374,10 +372,14 @@ def inside_with_store(
     library: Library,
     use: recipe.Use | None = None,
     trail: tuple[tuple[str, int], ...] = (),
-) -> tuple[tuple[recipe.Step, ...], dict[str, NDArray[Any]], dict[str, dict[str, Any]]]:
+) -> tuple[tuple[recipe.Step, ...], dict[str, NDArray[Any]], dict[str, Kept]]:
     algorithms = shared.get("algorithms")
     entries = [recipe.entry(data, algorithms=algorithms) for data in shared["entries"]]
-    entries = _changed(entries, use, algorithms=algorithms) if use else entries
+    own_kept: dict[str, Kept] = {}
+    if use is not None:
+        label = f"shared recipe {use.recipe} version {use.version}"
+        own_kept = _shared_kept(shared, library, label, entries)
+        entries = _changed(entries, use, algorithms=algorithms)
     ids, chosen = [entry.id for entry in entries], use.parameters if use else {}
     declared = shared.get("parameters", {})
     if use is not None and (unknown := sorted(chosen.keys() - declared.keys())):
@@ -396,7 +398,7 @@ def inside_with_store(
     )
     if bad := unreadable(steps, shared.get("outer", {})):
         raise Refused("the shared recipe does not hold together:\n" + "\n".join(bad))
-    return (_frozen(steps, use) if use else steps), arrays, kept_refs
+    return (_frozen(steps, use) if use else steps), arrays, kept_refs | own_kept
 
 
 def _frozen(steps: tuple[recipe.Step, ...], use: recipe.Use) -> tuple[recipe.Step, ...]:
@@ -541,12 +543,12 @@ class Evaluation:
         library: Library,
         store: Store,
         shared_arrays: Mapping[str, NDArray[Any]] | None = None,
-        shared_kept: Mapping[str, Mapping[str, Any]] | None = None,
+        shared_by_step: Mapping[str, Kept] | None = None,
     ) -> None:
         _check_unique_step_ids(steps)
         self.steps, self.library, self.store = steps, library, store
         self.shared_arrays: Mapping[str, NDArray[Any]] = dict(shared_arrays) if shared_arrays else {}
-        self.shared_kept: Mapping[str, dict[str, Any]] = {sha: dict(ref) for sha, ref in (shared_kept or {}).items()}
+        self.shared_by_step = dict(shared_by_step or {})
         self._kept_cache: dict[str, Entry] = {}
         self.index = {step.id: index for index, step in enumerate(steps)}
         self.algorithms = [algorithm.find(step.algorithm, step.version, library, step.sha256) for step in steps]
@@ -556,7 +558,7 @@ class Evaluation:
                 self.writers.setdefault(slot, []).append(index)
         if bad := unreadable(steps):
             raise Refused("the recipe does not hold together:\n" + "\n".join(bad))
-        _check_stored(steps, store, self.shared_arrays, self.shared_kept)
+        _check_stored(steps, store, self.shared_arrays, self.shared_by_step)
         self._live_sensitive: list[bool] = []
         self._first_live_writer: dict[str, int] = {}
         for index, step in enumerate(steps):
@@ -725,15 +727,12 @@ class Evaluation:
             yield Making(self.steps[index], value, reads)
             cut = cuts.get(slot)
 
-    def _kept_entry(self, sha: str) -> Entry:
-        if sha in self.store.kept:
+    def _kept_entry(self, id: str, sha: str) -> Entry:
+        if id not in self.shared_by_step:
             return self.store.kept[sha]
         if sha in self._kept_cache:
             return self._kept_cache[sha]
-        ref = self.shared_kept.get(sha)
-        if ref is None:
-            message = f"kept value {sha} is missing from the store and shared recipes"
-            raise Refused(message)
+        ref = self.shared_by_step[id].ref
         if lacking := self.library.lacking(ref):
             message = f"kept value {sha} is not available in the Library: {lacking}"
             raise Refused(message)
@@ -755,27 +754,14 @@ class Evaluation:
         self._kept_cache[sha] = entry
         return entry
 
-    def _kept_warnings(self, sha: str) -> tuple[str, ...]:
-        if sha in self.store.kept:
-            return self.store.kept[sha].warnings
-        if sha in self._kept_cache:
-            return self._kept_cache[sha].warnings
-        ref = self.shared_kept[sha]
-        info = self.library.meta(ref[asset.MARK], ref["version"])
-        if info.sha256 == ref["sha256"] and isinstance(info.extra.get("warnings"), list):
-            return tuple(str(line) for line in info.extra["warnings"])
-        return self._kept_entry(sha).warnings
-
     def _has_result(self, index: int, fingerprint: str) -> bool:
-        """Whether a step's result is already held without computing or unpacking shared kept blobs."""
-        if frozen := self.steps[index].freeze:
-            return frozen in self.store.kept or frozen in self._kept_cache or frozen in self.shared_kept
-        return fingerprint in self.store.cache
+        """Frozen results were checked at expansion and need no cache lookup."""
+        return bool(self.steps[index].freeze) or fingerprint in self.store.cache
 
     def _lookup_entry(self, index: int, fingerprint: str) -> Entry | None:
         """Resolve a frozen step's kept value or a cached step's entry."""
         if frozen := self.steps[index].freeze:
-            return self._kept_entry(frozen)
+            return self._kept_entry(self.steps[index].id, frozen)
         entry = self.store.cache.get(fingerprint)
         if entry is not None:
             self.store.warnings.setdefault(fingerprint, entry.warnings)
@@ -932,8 +918,10 @@ class Evaluation:
 
     def warned(self, id: str, fingerprint: str) -> tuple[str, ...] | None:
         """What a result of a step warned of; None when that is not known here."""
+        if id in self.shared_by_step:
+            return self.shared_by_step[id].warnings
         frozen = self.steps[self.index[id]].freeze
-        return self._kept_warnings(frozen) if frozen else self.store.warned(fingerprint)
+        return self.store.kept[frozen].warnings if frozen else self.store.warned(fingerprint)
 
     def warnings(self, only: Collection[str] | None = None) -> dict[str, tuple[str, ...] | None]:
         """What the results of each reachable step warn of and why a step is pending, each line led by the step ID.
@@ -1384,14 +1372,29 @@ def _shadowed_change_lines(
                 for target_step, fields in by_step.items()
                 if (blockers := graph.blockers(target_step, allow_self=True))
             )
-        elif "replace" in change and isinstance(change.get("step"), Mapping):
-            target_step = f"{use.id}/{change['step'].get('id', change['replace'])}"
+        elif "replace" in change or "add" in change:
+            action, entry = ("replace", change["step"]) if "replace" in change else ("add", change["add"])
+            target_step = f"{use.id}/{entry['id']}"
             if blockers := graph.blockers(target_step, allow_self=False):
-                lines.append(_format_shadowed(use.id, "change (replace)", target_step, blockers))
-        elif "add" in change and isinstance(change.get("add"), Mapping):
-            target_step = f"{use.id}/{change['add'].get('id', '')}"
-            if blockers := graph.blockers(target_step, allow_self=False):
-                lines.append(_format_shadowed(use.id, "change (add)", target_step, blockers))
+                lines.append(_format_shadowed(use.id, f"change ({action})", target_step, blockers))
+    return lines
+
+
+def _shadowed_use(use: recipe.Use, library: Library, graph: _ShadowGraph) -> list[str]:
+    shared = library.get(use.recipe, use.version).content
+    lines = _shadowed_param_lines(use, shared, library, graph)
+    lines.extend(_shadowed_change_lines(use, shared, library, graph))
+    # A field assigned here replaces the inner edit, including when a forwarded default wins.
+    assigned = {tuple(target) for param in shared.get("parameters", {}).values() for target in param["targets"]}
+    assigned.update(
+        (change["revise"], field) for change in use.changes if "revise" in change for field in change["parameters"]
+    )
+    entries = list(recipe.Recipe.from_json(shared).entries)
+    for item in _changed(entries, use, algorithms=shared.get("algorithms")):
+        if isinstance(item, recipe.Use):
+            own = {name: val for name, val in item.parameters.items() if (item.id, name) not in assigned}
+            nested = replace(item, id=f"{use.id}/{item.id}", parameters=own)
+            lines.extend(_shadowed_use(nested, library, graph))
     return lines
 
 
@@ -1411,7 +1414,5 @@ def shadowed(given: recipe.Recipe, library: Library, evaluation: Evaluation) -> 
     )
     lines: list[str] = []
     for entry in uses:
-        shared = library.get(entry.recipe, entry.version).content
-        lines.extend(_shadowed_param_lines(entry, shared, library, graph))
-        lines.extend(_shadowed_change_lines(entry, shared, library, graph))
+        lines.extend(_shadowed_use(entry, library, graph))
     return list(dict.fromkeys(lines))

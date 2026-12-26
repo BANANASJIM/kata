@@ -26,14 +26,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import value
-from kata.core.recipe import Recipe, Step, Use, format_json
+from kata.core.recipe import Recipe, Step, Use, format_json, local_freezes
 from kata.core.store import (
     DEFAULT_CACHE_MAX_BYTES,
     Entry,
     LruCache,
     Store,
     entry_bytes,
-    file_digest,
     verify_array,
     verify_file,
 )
@@ -110,8 +109,7 @@ def _native_ext_digest() -> str | None:
     path = Path(origin)
     if not path.is_file():
         return None
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+    return value.file_digest(path)
 
 
 def _python_source_digest(root: Path | None = None) -> str:
@@ -253,7 +251,7 @@ def _write_blob_atomic(blobs_dir: Path, entry: Entry) -> str:
             tmp_path = Path(handle.name)
             value.save(handle, entry.outputs, entry.report)
             handle.flush()
-        blob_sha = file_digest(tmp_path)
+        blob_sha = value.file_digest(tmp_path)
         dest = blobs_dir / f"{blob_sha}.npz"
         try:
             tmp_path.replace(dest)
@@ -911,13 +909,14 @@ def write(folder: Path, recipe: Recipe, store: Store, *, store_dir: Path | None 
         for sha, array in live_arrays.items():
             _publish_array(arrays_dir, sha, array)
     blobs_dir = root / BLOBS
-    _write_entries(root / KEPT, blobs_dir, store.kept)
+    kept = {sha: store.kept[sha] for sha in local_freezes(recipe.entries).values()}
+    _write_entries(root / KEPT, blobs_dir, kept)
     _write_entries(root / CACHE / _stamp_hash(), blobs_dir, store.cache)
     _write_atomic_text(folder / RECIPE, recipe_text)
 
 
 def read(folder: Path, *, store_dir: Path | None = None) -> tuple[Recipe, Store]:
-    """Open a saved character, but for its kept values. Cache entries of another Kata build stamp are left unread."""
+    """Open a saved character. Cache entries of another Kata build stamp are left unread."""
     root = folder if store_dir is None else store_dir
     recipe = Recipe.from_json(json.loads((folder / RECIPE).read_text(encoding="utf-8")))
     arrays_dir = root / ARRAYS
@@ -927,7 +926,8 @@ def read(folder: Path, *, store_dir: Path | None = None) -> tuple[Recipe, Store]
             file = arrays_dir / f"{sha}.npy"
             if file.is_file():
                 arrays[sha] = _load_array(file)
-    return recipe, Store(arrays, cache=_LazyCache.from_folder(root / CACHE / _stamp_hash(), root / BLOBS))
+    kept = read_kept(root, set(local_freezes(recipe.entries).values()))
+    return recipe, Store(arrays, kept, cache=_LazyCache.from_folder(root / CACHE / _stamp_hash(), root / BLOBS))
 
 
 class _StepGraph:
@@ -1113,7 +1113,7 @@ def _scan_gc_roots(
         recipe = Recipe.from_json(json.loads((root / RECIPE).read_text(encoding="utf-8")))
         live_arrays.update(_recipe_array_refs(recipe))
         steps = _root_steps(recipe, root, expand_recipe)
-        live_kept.update(step.freeze for step in steps if step.freeze)
+        live_kept.update(local_freezes(recipe.entries).values())
         fps = _StepGraph(steps).reachable()
         live_fps = None if live_fps is None or fps is None else live_fps | fps
     return live_fps, live_kept, live_arrays

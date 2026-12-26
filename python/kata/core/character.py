@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 from kata.core import algorithm, asset, evaluate, events, standard, value
 from kata.core import receipt as receipts
 from kata.core.error import Failed, Refused, StepWarning
-from kata.core.recipe import Recipe, Step, Use
+from kata.core.recipe import Recipe, Step, Use, frozen_notes, local_freezes
 from kata.core.store import Entry, Store, make_cache, pack_kept
 from kata.core.store import refs as store_refs
 
@@ -424,7 +424,7 @@ class Character:
         object.__setattr__(self, "upto", upto)
 
     @cached_property
-    def _expanded(self) -> tuple[tuple[Step, ...], dict[str, NDArray[Any]], dict[str, dict[str, Any]]]:
+    def _expanded(self) -> tuple[tuple[Step, ...], dict[str, NDArray[Any]], dict[str, evaluate.Kept]]:
         steps, arrays, kept = evaluate.expand_with_store(self.recipe, self.library)
         if self.upto is not None:
             steps = steps[: next(index for index, step in enumerate(steps) if step.id == self.upto) + 1]
@@ -438,7 +438,9 @@ class Character:
     @cached_property
     def _evaluation(self) -> evaluate.Evaluation:
         steps, arrays, kept = self._expanded
-        return evaluate.Evaluation(steps, self.library, self.store, shared_arrays=arrays, shared_kept=kept)
+        local = local_freezes(self.recipe.entries)
+        shared = {step.id: kept[step.freeze] for step in steps if step.freeze and step.id not in local}
+        return evaluate.Evaluation(steps, self.library, self.store, shared_arrays=arrays, shared_by_step=shared)
 
     @cached_property
     def values(self) -> Mapping[str, value.Value]:
@@ -523,19 +525,10 @@ class Character:
             old_use, new_use = before_uses.get(use_id), after_uses.get(use_id)
             if old_use is None or new_use is None:
                 continue
-            if rest.startswith("parameter "):
-                param = next(
-                    (
-                        name
-                        for name in new_use.parameters
-                        if rest.startswith(f"parameter {name!r} ")
-                        and new_use.parameters[name] != old_use.parameters.get(name)
-                    ),
-                    None,
-                )
-                if param is not None:
-                    news.append(line)
-            elif rest.startswith("change ") and new_use.changes != old_use.changes:
+            if any(
+                rest.startswith(f"parameter {name!r} ") and val != old_use.parameters.get(name)
+                for name, val in new_use.parameters.items()
+            ) or (rest.startswith("change ") and new_use.changes != old_use.changes):
                 news.append(line)
         if not news:
             return
@@ -870,11 +863,11 @@ class Character:
         self,
         id: str,
         expanded: tuple[Step, ...],
-        inherited_kept: Mapping[str, Mapping[str, Any]],
-    ) -> tuple[dict[str, dict[str, Any]], list[tuple[str, value.Data, list[str]]]]:
-        reused: dict[str, dict[str, Any]] = {}
+        inherited_kept: Mapping[str, evaluate.Kept],
+    ) -> tuple[dict[str, evaluate.Kept], list[tuple[str, value.Data, list[str]]]]:
+        reused: dict[str, evaluate.Kept] = {}
         to_publish: list[tuple[str, value.Data, list[str]]] = []
-        fallback_kept: Mapping[str, Mapping[str, Any]] | None = None
+        fallback_kept: Mapping[str, evaluate.Kept] | None = None
         seen: set[str] = set()
         for step in expanded:
             sha = step.freeze
@@ -882,7 +875,7 @@ class Character:
                 continue
             seen.add(sha)
             if sha in inherited_kept:
-                reused[sha] = dict(inherited_kept[sha])
+                reused[sha] = inherited_kept[sha]
                 continue
             if sha in self.store.kept:
                 entry = self.store.kept[sha]
@@ -898,7 +891,7 @@ class Character:
             if fallback_kept is None:
                 fallback_kept = self._expanded[2] if self.recipe.entries else {}
             if sha in fallback_kept:
-                reused[sha] = dict(fallback_kept[sha])
+                reused[sha] = fallback_kept[sha]
                 continue
             message = f"shared recipe {id!r} step {step.id!r} freezes to {sha!r}, which is not in the store"
             raise Refused(message)
@@ -906,21 +899,21 @@ class Character:
 
     def _publish_kept(
         self,
-        reused_kept: Mapping[str, Mapping[str, Any]],
+        reused_kept: Mapping[str, evaluate.Kept],
         to_publish_kept: list[tuple[str, value.Data, list[str]]],
         about: Mapping[str, Any],
-    ) -> dict[str, dict[str, Any]]:
-        kept_refs: dict[str, dict[str, Any]] = {sha: dict(ref) for sha, ref in reused_kept.items()}
+    ) -> dict[str, evaluate.Kept]:
+        kept_refs = dict(reused_kept)
         kept_about = {key: item for key, item in about.items() if key not in {"uses", "extra"}}
         for sha, packed, kept_warnings in to_publish_kept:
             kept_asset = self.library.add(
-                f"kept/{sha}",
+                evaluate.kept_id(sha),
                 packed,
                 kind="kept",
                 extra={"warnings": kept_warnings},
                 **kept_about,
             )
-            kept_refs[sha] = kept_asset.ref
+            kept_refs[sha] = evaluate.kept_asset(self.library, sha, kept_asset.ref)
         return dict(sorted(kept_refs.items()))
 
     def share(
@@ -953,15 +946,16 @@ class Character:
             "parameters": declared,
         }
         expanded, _, inherited_kept = evaluate.inside_with_store(content, self.library)
-        reused_kept: dict[str, dict[str, Any]] = {}
+        reused_kept: dict[str, evaluate.Kept] = {}
         to_publish_kept: list[tuple[str, value.Data, list[str]]] = []
-        if frozen := [step.id for step in expanded if step.freeze]:
+        if frozen := frozen_notes(expanded):
             if not include_frozen:
                 message = (
-                    f"cannot share recipe {id!r} with frozen step(s) {frozen}; "
+                    f"cannot share recipe {id!r} with frozen step(s) {list(frozen)}; "
                     "unfreeze them first or pass include_frozen=True to bundle their kept values in the Library"
                 )
                 raise Refused(message)
+            content["frozen"] = frozen
             reused_kept, to_publish_kept = self._prepare_kept(id, expanded, inherited_kept)
         bundled = self._bundle_arrays(id, content)
         uses = list(about.get("uses", ()))
@@ -971,7 +965,9 @@ class Character:
             content["arrays"] = arrays_asset.ref
             uses.append((arrays_asset.id, arrays_asset.version))
         if reused_kept or to_publish_kept:
-            content["kept"] = self._publish_kept(reused_kept, to_publish_kept, about)
+            kept = self._publish_kept(reused_kept, to_publish_kept, about)
+            content["kept"] = {sha: item.ref for sha, item in kept.items()}
+            content["kept_checks"] = {sha: item.checks() for sha, item in kept.items()}
             uses.extend((ref[asset.MARK], ref["version"]) for ref in content["kept"].values())
         if uses:
             about = {**about, "uses": tuple(dict.fromkeys(uses))}
