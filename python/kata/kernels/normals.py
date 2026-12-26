@@ -229,6 +229,19 @@ def laplacian_smooth_groups(
     return np.asarray(group_pos[inverse], dtype=np.float64)
 
 
+def welded_normal_field(
+    positions: NDArray[np.float64],
+    corner_pts: NDArray[np.intp],
+    sizes: NDArray[np.int64],
+    inverse: NDArray[np.intp],
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Return unit normals and a mask distinguishing surface normals from the default axis."""
+    data = polygon_corner_data(positions, corner_pts, sizes)
+    unit, valid = smooth_group_normals(data.weighted, inverse[corner_pts], int(inverse.max(initial=-1)) + 1)
+    unit[~valid] = _FALLBACK_NORMAL
+    return unit[inverse], valid[inverse]
+
+
 def welded_unit_vertex_normals(
     positions: NDArray[np.float64],
     corner_pts: NDArray[np.intp],
@@ -238,25 +251,11 @@ def welded_unit_vertex_normals(
     fallback: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64]:
     """Compute angle-weighted smooth unit normals per vertex, welded across equal-position groups."""
-    if len(inverse) == 0:
-        return np.empty((0, _VEC3_DIM), dtype=np.float64)
-    n_groups = int(inverse.max()) + 1
-    data = polygon_corner_data(positions, corner_pts, sizes)
-    unit, valid = smooth_group_normals(data.weighted, inverse[corner_pts], n_groups)
-    out = np.asarray(unit[inverse], dtype=np.float64)
-    missing = ~valid[inverse]
-    if bool(missing.any()):
-        if fallback is not None:
-            fb_len = np.asarray(np.linalg.norm(fallback[missing], axis=1, keepdims=True), dtype=np.float64)
-            fb_ok = fb_len[:, 0] > _NORM_EPS
-            fb_default = np.broadcast_to(
-                np.asarray(_FALLBACK_NORMAL, dtype=np.float64),
-                (int(missing.sum()), _VEC3_DIM),
-            ).copy()
-            fb_unit = np.divide(fallback[missing], fb_len, out=fb_default, where=fb_ok[:, None])
-            out[missing] = fb_unit
-        else:
-            out[missing] = _FALLBACK_NORMAL
+    out, valid = welded_normal_field(positions, corner_pts, sizes, inverse)
+    if fallback is not None and not valid.all():
+        rows = np.flatnonzero(~valid)
+        replacement, ok = _safe_normalize(fallback[rows])
+        out[rows[ok]] = replacement[ok]
     return out
 
 
@@ -558,6 +557,14 @@ def orthogonalize_tangents(
     if not bool(ok.all()):
         unit[~ok] = analytic_meridian_tangent(n_unit[~ok], up_axis)
     return unit
+
+
+def tangent_pair(
+    normals: NDArray[np.float64], directions: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Orthonormal tangents aligned with the given directions on a unit normal field."""
+    u = orthogonalize_tangents(directions, normals, np.array([1.0, 0.0, 0.0]))
+    return u, np.cross(normals, u)
 
 
 def world_tangent_to_uv_flow(

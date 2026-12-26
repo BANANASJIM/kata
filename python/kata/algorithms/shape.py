@@ -14,6 +14,10 @@ from kata.core.value import Data, Geometry
 from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
+from kata.kernels.shape import relief as relief_kernel
+from kata.kernels.shape import surface as relief_surface
+from kata.kernels.shape import transport as relief_transport
+from kata.kernels.shape.logmap import SurfaceAnchor
 
 SAME_FRAME = 1e-9
 MORPH_PREFIX = "morph/"
@@ -85,12 +89,12 @@ def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: st
         return geometry.replace(point={"position": position.astype(np.float32)}), {}
 
     if _has_faces(geometry):
-        mesh = packing.from_geometry(geometry)
-        point_ids = geometry.point["id"]
-        order = np.argsort(point_ids)
-        point_rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
-        out_mesh, notes = native.displace_mesh(mesh, deltas[point_rows].astype(np.float32), transport=transport)
-        out = packing.to_geometry(out_mesh, whole=geometry.whole)
+        # Packing merges corner splits by ID. Use row IDs so it only undoes splits it created.
+        row_ids = np.arange(len(deltas), dtype=np.uint64)
+        mesh = packing.from_geometry(geometry.replace(point={"id": row_ids}))
+        shifts = deltas[mesh["point_ids"]].astype(np.float32)
+        out_mesh, notes = native.displace_mesh(mesh, shifts, transport=transport)
+        out = packing.to_geometry(out_mesh, whole=geometry.whole).replace(point={"id": geometry.point["id"]})
         if "tangent" in geometry.point or packing.HINGE in geometry.point:
             rot, touched = _local_rotations(
                 geometry.point["position"].astype(np.float64),
@@ -305,7 +309,7 @@ def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, A
     return geometry.replace(point=columns), {"moved": moved} | ({"warnings": warnings} if warnings else {})
 
 
-def _topology_mismatch(before: Geometry, after: Geometry) -> str | None:
+def _topology_mismatch(before: Geometry, after: Geometry, *, by_id: bool = False) -> str | None:
     if len(before.point["position"]) != len(after.point["position"]):
         return f"point count differs ({len(before.point['position'])} vs {len(after.point['position'])})"
     has_before = _has_faces(before)
@@ -317,7 +321,10 @@ def _topology_mismatch(before: Geometry, after: Geometry) -> str | None:
             return f"face count differs ({len(before.face['size'])} vs {len(after.face['size'])})"
         if not np.array_equal(before.face["size"], after.face["size"]):
             return "polygon face sizes differ"
-        if not np.array_equal(before.corner["point"], after.corner["point"]):
+        left, right = before.corner["point"], after.corner["point"]
+        if by_id:
+            left, right = before.point["id"][left], after.point["id"][right]
+        if not np.array_equal(left, right):
             return "corner vertex indices or polygon winding differ"
     return None
 
@@ -931,7 +938,7 @@ def _parse_fair_operator(mode: str, radius_m: float | None, relax: float | None)
         if relax is not None:
             message = "relax is only valid when mode='uniform'; omit relax for mode='cotangent'"
             raise ValueError(message)
-        if isinstance(radius_m, bool) or not np.isfinite(radius_m) or radius_m < 0.0:
+        if isinstance(radius_m, bool | np.bool_) or not np.isfinite(radius_m) or radius_m < 0.0:
             message = "radius_m must be finite and non-negative"
             raise ValueError(message)
         return mode, float(radius_m), 0.5
@@ -950,12 +957,18 @@ def _parse_fair_params(
     iterations: int,
     boundary: str,
     transport: str,
+    *,
+    iterations_name: str = "iterations",
 ) -> tuple[float, int, bool]:
-    if isinstance(preserve_volume, bool) or not np.isfinite(preserve_volume) or not (0.0 <= preserve_volume <= 1.0):
+    if (
+        isinstance(preserve_volume, bool | np.bool_)
+        or not np.isfinite(preserve_volume)
+        or not (0.0 <= preserve_volume <= 1.0)
+    ):
         message = "preserve_volume must be finite and in [0, 1]"
         raise ValueError(message)
     if isinstance(iterations, bool) or not isinstance(iterations, int | np.integer) or iterations < 0:
-        message = "iterations must be a non-negative integer"
+        message = f"{iterations_name} must be a non-negative integer"
         raise ValueError(message)
     if boundary not in ("fixed", "free"):
         message = f"unknown boundary {boundary!r}; expected 'fixed' or 'free'"
@@ -1278,3 +1291,343 @@ def symmetrize(  # noqa: PLR0913
         "max_delta_m": float(deltas.max()),
         "residual_error_m": residual,
     }
+
+
+_RELIEF_KIND = "relief"
+_RELIEF_VERSION = 1
+_RELIEF_FRAMES = frozenset({"tangent", "normal", "world"})
+_RELIEF_SCALE_MODES = frozenset({"preserve", "proportional"})
+_RELIEF_DEFAULT_RADIUS_MULT = 1.5
+_RELIEF_DEFAULT_SMOOTH_ITERS = 2
+_RELIEF_MM_PER_M = 1000.0
+_VEC3_SHAPE = (3,)
+
+
+def _finite_positions(geometry: Geometry, label: str) -> NDArray[np.float64]:
+    if "position" not in geometry.point or "id" not in geometry.point:
+        message = f"{label} requires point['position'] and stable point['id']"
+        raise ValueError(message)
+    pos = np.asarray(geometry.point["position"], dtype=np.float64)
+    if pos.ndim != _PAIR_NDIM or pos.shape[1] != _TANGENT_VEC3:
+        message = f"{label} point['position'] must have shape (N, 3), got {pos.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(pos).all()):
+        message = f"{label} positions must be finite"
+        raise ValueError(message)
+    return pos
+
+
+def _relief_mesh(geometry: Geometry, base: NDArray[np.float64] | None = None) -> relief_kernel.ReliefMesh:
+    positions = _finite_positions(geometry, "geometry")
+    triangles = _triangles(geometry).astype(np.int64)
+    order = None
+    if _has_faces(geometry):
+        corners, sizes = geometry.corner["point"], geometry.face["size"]
+        order = relief_surface.fan_order(positions if base is None else base, corners, sizes, triangles)
+        if order is not None:
+            triangles = packing.fan(corners[order], sizes).astype(np.int64)
+    return relief_kernel.ReliefMesh(positions, triangles, geometry.point["id"], _polygon_edges(geometry), order)
+
+
+def _ordered_corners(geometry: Geometry, order: NDArray[np.intp] | None) -> Geometry:
+    if order is None:
+        return geometry
+    return geometry.replace(corner={key: values[order] for key, values in geometry.corner.items()})
+
+
+def _matched_base(geometry: Geometry, base: Geometry) -> NDArray[np.float64]:
+    base_pos = _finite_positions(base, "base")
+    ids = geometry.point["id"]
+    rows, found = selection.match_ids(base.point["id"], ids)
+    if not found.all():
+        missing = ids[~found]
+        message = f"base is missing {len(missing)} of {len(ids)} point ID(s), including {_some(missing)}"
+        raise ValueError(message)
+    mismatch = _topology_mismatch(geometry, base, by_id=True)
+    if mismatch:
+        message = f"base topology does not match geometry: {mismatch}"
+        raise ValueError(message)
+    return base_pos if np.array_equal(ids, base.point["id"]) else base_pos[rows]
+
+
+def _relief_stats(vectors: NDArray[np.float64]) -> tuple[NDArray[np.bool_], dict[str, float]]:
+    lengths = np.linalg.norm(vectors, axis=1)
+    active = lengths > relief_kernel.RELIEF_ACTIVE_EPS
+    lengths *= _RELIEF_MM_PER_M
+    return active, {
+        "rms_mm": float(np.sqrt(np.mean(lengths[active] ** 2))) if active.any() else 0.0,
+        "max_mm": float(lengths.max(initial=0.0)),
+    }
+
+
+def _capture_settings(
+    base: Geometry | None,
+    radius_m: float | None,
+    smooth_iters: int | None,
+    preserve_volume: float,
+    boundary: str,
+) -> tuple[float, int, bool]:
+    if base is not None and not isinstance(base, Geometry):
+        message = f"base must be a Geometry or None, got {type(base).__name__}"
+        raise TypeError(message)
+    if base is not None and (radius_m is not None or smooth_iters is not None):
+        message = "pass either base or smoothing parameters (radius_m / smooth_iters), not both"
+        raise ValueError(message)
+    return _parse_fair_params(
+        preserve_volume,
+        _RELIEF_DEFAULT_SMOOTH_ITERS if smooth_iters is None else smooth_iters,
+        boundary,
+        "surface",
+        iterations_name="smooth_iters",
+    )
+
+
+@register(id="capture_relief", parallel=True)
+def capture_relief(  # noqa: PLR0913
+    geometry: Geometry,
+    base: Geometry | None = None,
+    *,
+    radius_m: float | None = None,
+    smooth_iters: int | None = None,
+    preserve_volume: float = 1.0,
+    boundary: Literal["fixed", "free"] = "fixed",
+    ids: str | Sequence[int] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    frame: Literal["tangent", "normal", "world"] = "tangent",
+) -> tuple[Data, dict[str, Any]]:
+    """Capture surface detail for replay on a reshaped mesh with the same stable point IDs.
+
+    The default `frame="tangent"` records all three components in a local frame defined by the surface
+    normal and a reference edge. Use `"normal"` for height alone or `"world"` to keep XYZ directions fixed.
+    Without a usable normal, height uses the world Z axis. Triangulate concave polygons that cannot
+    be covered by a consistently oriented fan from one of their corners.
+
+    Supply a smooth `base` with matching topology or let cotangent fairing separate the detail. The default
+    radius is 1.5 times the mean edge length with two smoothing iterations. Pass one of `ids`, `region` or
+    `weights` to mask the explicit difference or to control the fairing. Replay with `shape.apply_relief`.
+
+    >>> from kata.core.value import Geometry
+    >>> base = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]],
+    ...     [[0, 1, 3], [0, 3, 2]],
+    ...     3,
+    ...     point_ids=[10, 11, 12, 13],
+    ... )
+    >>> bumped = base.replace(point={"position": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0.05]]})
+    >>> relief, report = capture_relief(bumped, base=base)
+    >>> report["vertices"], round(report["max_mm"], 1)
+    (4, 50.0)
+    """
+    if frame not in _RELIEF_FRAMES:
+        message = f"unknown frame {frame!r}; expected 'tangent', 'normal', or 'world'"
+        raise ValueError(message)
+    preserve, iters, fixed = _capture_settings(base, radius_m, smooth_iters, preserve_volume, boundary)
+    explicit = _matched_base(geometry, base) if base is not None else None
+    mesh = _relief_mesh(geometry, explicit)
+    dense, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
+    settings: dict[str, Any] = {"vertices": len(mesh.positions), "frame": frame, "source": "base"}
+    if explicit is not None:
+        base_pos = explicit
+    else:
+        if len(mesh.positions) and not _has_faces(geometry):
+            message = "capture_relief without base requires a mesh with faces"
+            raise ValueError(message)
+        if radius_m is None:
+            edges = relief_kernel.edge_pairs(mesh.triangles, mesh.polygon_edges)
+            radius_m = _RELIEF_DEFAULT_RADIUS_MULT * relief_kernel.mean_edge_length(mesh.positions, edges)
+        _, radius, _ = _parse_fair_operator("cotangent", radius_m, None)
+        settings.update(source="fair", radius_m=radius, smooth_iters=iters, preserve_volume=preserve)
+        base_pos = mesh.positions
+        if len(base_pos):
+            deltas, _ = native.fair(
+                geometry.point["position"],
+                mesh.triangles.astype(np.uint32),
+                dense.astype(np.float32),
+                radius_m=radius,
+                polygon_sizes=geometry.face["size"],
+                preserve_volume=preserve,
+                iterations=iters,
+                fix_boundary=fixed,
+            )
+            base_pos = base_pos + deltas
+
+    arrays, valid = relief_kernel.capture_arrays(mesh, base_pos, frame, dense if base is not None else None)
+    active, stats = _relief_stats(arrays["local"])
+    active_input = np.any(mesh.positions != base_pos, axis=1) & (dense > 0) if frame == "normal" else active
+    warnings = relief_kernel.normal_warnings(frame, int((active_input & ~valid).sum()))
+    if len(active) and not active.any():
+        warnings.append("captured relief is zero everywhere")
+    meta = {"kind": _RELIEF_KIND, "version": _RELIEF_VERSION, **settings}
+    return Data(meta, arrays), {**settings, **stats, "active": int(active.sum()), "warnings": warnings}
+
+
+def _parse_relief_data(relief: Any) -> relief_kernel.ParsedRelief:
+    if not isinstance(relief, Data):
+        message = f"relief must be a Data value from shape.capture_relief, got {type(relief).__name__}"
+        raise TypeError(message)
+    meta = relief.value
+    if not isinstance(meta, Mapping) or meta.get("kind") != _RELIEF_KIND:
+        message = "relief Data must have kind='relief' (produced by shape.capture_relief)"
+        raise ValueError(message)
+    if meta.get("version") != _RELIEF_VERSION:
+        message = f"unsupported relief version {meta.get('version')!r}, recapture with shape.capture_relief"
+        raise ValueError(message)
+    frame = meta.get("frame")
+    if not isinstance(frame, str) or frame not in _RELIEF_FRAMES:
+        message = f"relief Data has invalid frame {frame!r}; expected 'tangent', 'normal', or 'world'"
+        raise ValueError(message)
+    return relief_kernel.parse_relief_arrays(relief.arrays, frame)
+
+
+def _parse_vec3(raw: Any, label: str) -> NDArray[np.float64]:
+    if isinstance(raw, str | bytes | bytearray) or _contains_bool(raw):
+        message = f"{label} must be a finite 3D numeric vector, not bool or str"
+        raise TypeError(message)
+    arr = np.asarray(raw, dtype=np.float64)
+    if arr.shape != _VEC3_SHAPE:
+        message = f"{label} must have shape (3,), got {arr.shape}"
+        raise ValueError(message)
+    if not bool(np.isfinite(arr).all()):
+        message = f"{label} must be finite"
+        raise ValueError(message)
+    return arr
+
+
+def _resolve_anchor_point(geometry: Geometry, anchor: Any, label: str) -> SurfaceAnchor:
+    if isinstance(anchor, bool | np.bool_):
+        message = f"{label} must be a point ID, landmark name, or 3D point, not bool"
+        raise TypeError(message)
+    if isinstance(anchor, int | np.integer):
+        rows, _ = selection.lookup_ids(
+            geometry.point["id"], int(anchor), name=label, label=f"{label} point", allow_scalar=True
+        )
+        row = int(rows[0])
+        return SurfaceAnchor(geometry.point["position"][row].astype(np.float64), vertex=row)
+    if isinstance(anchor, str):
+        marks = geometry.whole.get("landmarks", {})
+        if anchor not in marks:
+            message = (
+                f"{label}: unknown landmark {anchor!r}{selection.did_you_mean(anchor, marks)}; "
+                f"available landmarks: {sorted(marks)}"
+            )
+            raise ValueError(message)
+        mark = marks[anchor]
+        anchored = packing.anchor_rows(geometry, [mark])[0]
+        row = int(anchored["face"])
+        bary = np.asarray(anchored["barycentric"], dtype=np.float64)
+        corners = geometry.point["position"][_triangles(geometry)[row]].astype(np.float64)
+        if not np.cross(corners[1] - corners[0], corners[2] - corners[0]).any():
+            message = f"{label} landmark is on a degenerate triangle"
+            raise ValueError(message)
+        face = packing.triangle_faces(geometry)[row]
+        start = row - int(mark["triangle"])
+        stop = start + int(geometry.face["size"][face]) - 2
+        return SurfaceAnchor(bary @ corners, face=slice(start, stop))
+    return SurfaceAnchor(_parse_vec3(anchor, label))
+
+
+def _resolve_shift_query(
+    geometry: Geometry,
+    anchors: tuple[Any, Any, Any],
+    transport: str | None,
+) -> relief_transport.ShiftQuery | None:
+    anchor_from, anchor_to, displacement = anchors
+    if transport is not None and transport != "geodesic":
+        message = f"unknown transport {transport!r}; expected None or 'geodesic'"
+        raise ValueError(message)
+    if anchor_to is not None and displacement is not None:
+        message = "give anchor_to or displacement, not both"
+        raise ValueError(message)
+    if anchor_to is not None and anchor_from is None:
+        message = "anchor_to requires anchor_from"
+        raise ValueError(message)
+    if anchor_from is not None and anchor_to is None and displacement is None:
+        message = "anchor_from requires anchor_to or displacement"
+        raise ValueError(message)
+    shifted = anchor_to is not None or displacement is not None
+    if transport is not None and not shifted:
+        message = "transport='geodesic' requires anchor_from/anchor_to or displacement"
+        raise ValueError(message)
+    if not shifted:
+        return None
+    return relief_transport.ShiftQuery(
+        anchor_from=None if anchor_from is None else _resolve_anchor_point(geometry, anchor_from, "anchor_from"),
+        anchor_to=None if anchor_to is None else _resolve_anchor_point(geometry, anchor_to, "anchor_to"),
+        displacement=None if displacement is None else _parse_vec3(displacement, "displacement"),
+    )
+
+
+@register(id="apply_relief", parallel=True)
+def apply_relief(  # noqa: PLR0913
+    geometry: Geometry,
+    relief: Data,
+    *,
+    weight: float = 1.0,
+    ids: str | Sequence[int] | None = None,
+    region: str | None = None,
+    weights: Mapping[str, Any] | ArrayLike | None = None,
+    scale_mode: Literal["preserve", "proportional"] = "preserve",
+    anchor_from: int | str | ArrayLike | None = None,
+    anchor_to: int | str | ArrayLike | None = None,
+    displacement: ArrayLike | None = None,
+    transport: Literal["geodesic"] | None = None,
+    folds: Mapping[str, float] | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Replay detail from `shape.capture_relief` on a deformed surface by stable point ID.
+
+    Use `scale_mode="preserve"` to keep physical heights or `"proportional"` to follow changes in local edge
+    length. Multiply by `weight` and optionally mask the result with one of `ids`, `region` or `weights`.
+
+    To slide the detail along the surface, give `anchor_from` and `anchor_to` as point IDs, landmark names
+    or XYZ positions on the target. Alternatively give a tangent `displacement` in meters, starting at
+    `anchor_from` or the amplitude-weighted center of the relief. If several components have detail,
+    automatic placement selects the greatest total amplitude and warns. Use `anchor_from` to choose.
+    Other components and detail outside the transport charts keep their direct replay.
+
+    Point IDs and landmarks must lie on usable faces. Distant XYZ projections produce warnings.
+    The report measures stored movement in millimeters and includes missing IDs, frame diagnostics,
+    folds for moved geometry and warnings. Beyond the source chart, `shift_m` is estimated from
+    the surface distance field.
+
+    >>> from kata.core.value import Geometry
+    >>> from kata.algorithms.shape import capture_relief
+    >>> base = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]],
+    ...     [[0, 1, 3], [0, 3, 2]],
+    ...     3,
+    ...     point_ids=[10, 11, 12, 13],
+    ... )
+    >>> bumped = base.replace(point={"position": [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0.05]]})
+    >>> relief, _ = capture_relief(bumped, base=base)
+    >>> rebuilt, report = apply_relief(base, relief)
+    >>> round(float(rebuilt.point["position"][3, 2]), 4), report["applied"]
+    (0.05, 1)
+    """
+    parsed = _parse_relief_data(relief)
+    weight = symmetry_kernel.validate_finite_float(weight, "weight")
+    if scale_mode not in _RELIEF_SCALE_MODES:
+        message = f"unknown scale_mode {scale_mode!r}, expected 'preserve' or 'proportional'"
+        raise ValueError(message)
+    mesh = _relief_mesh(geometry)
+    shift = _resolve_shift_query(geometry, (anchor_from, anchor_to, displacement), transport)
+    dense, _ = selection.resolve_point_weights(geometry, ids=ids, region=region, weights=weights)
+    deltas, report = relief_transport.evaluate_relief(
+        mesh, parsed, scale_mode=scale_mode, shift=shift, geodesic_distance=native.heat_distance
+    )
+    deltas *= (weight * dense)[:, None]
+    requested = np.linalg.norm(deltas, axis=1) > relief_kernel.RELIEF_ACTIVE_EPS
+    surface = _ordered_corners(geometry, mesh.corner_order)
+    out, notes = _apply_deltas(surface, deltas, "surface") if requested.any() else (surface, {})
+    active, stats = _relief_stats(out.point["position"] - mesh.positions)
+    report.update(stats, weight=weight, applied=int(active.sum()))
+    if not active.any():
+        if requested.any():
+            report["warnings"].append("all requested offsets were below position storage precision")
+        return geometry, report
+
+    report["folds"], fold_warnings = _check_folds(surface, out, folds)
+    report["warnings"].extend(fold_warnings)
+    if mesh.corner_order is not None:
+        out = _ordered_corners(out, np.argsort(mesh.corner_order))
+    return out, notes | report
