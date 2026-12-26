@@ -169,7 +169,7 @@ Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and
 | `align_normal` | step | Align `point["curve_normal"]` to `surface` outward normals blended along `curve_u` into Wang 2008 RMF. |
 | `clump` | step | Apply generic multi-level hierarchical curve clumping with profile ramp, twist, and group isolation. |
 | `curl_noise_3d` | query | Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions. |
-| `curve_braid` | step | Weave unbranched spine curves into non-intersecting periodic multi-strand braids in local RMF space. |
+| `curve_braid` | step | Weave unbranched spine curves into periodic multi-strand braids in local RMF space. |
 | `curve_clump_bundle` | step | Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths. |
 | `curve_curvature` | query | Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain. |
 | `curve_fair` | step | Fair directed-tree curves with an unconditionally stable SPD screened biharmonic solver. |

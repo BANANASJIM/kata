@@ -12,6 +12,7 @@ import kata
 from kata.algorithms import connect, deform, mesh, shape, surface, volume
 from kata.core.value import Geometry
 from kata.kernels import native
+from tests.algorithms.test_strips import fullness
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -335,7 +336,10 @@ def test_surface_grid_curves_strips_periodic_and_flow() -> None:
         thickness=0.04,
     )
     _assert_standard_curve_ir(grid_curves)
-    np.testing.assert_allclose(grid_curves.point["curve_thickness"], 0.04 * grid_curves.point["curve_width"])
+    down = grid_curves.point["position"][:, 1].reshape(4, 6)
+    along = (down[:, :1] - down) / (down[:, :1] - down[:, -1:])
+    share = (grid_curves.point["curve_thickness"] / grid_curves.point["curve_width"]).reshape(4, 6)
+    np.testing.assert_allclose(share, 0.04 * fullness(along), rtol=0.02)
     assert grid_report["curves"] == 4
     assert grid_report["points"] == 24
     assert grid_report["edges"] == 20

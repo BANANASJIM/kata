@@ -139,7 +139,8 @@ fn sample_rail(
 /// Lofts paired left/right directed edge curves into anime hair sheets sharing the `hair_cards` section, tip, and UV core.
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss, clippy::similar_names)]
 pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), String> {
-    let section = SectionProfile::resolve(&spec.section, spec.custom_section.as_deref(), spec.custom_closed)?;
+    let section = SectionProfile::resolve(&spec.section, spec.custom_section.as_deref(), spec.custom_closed, 0)?
+        .resting_on_rims();
     let tip_mode = TipMode::parse(&spec.tip)?;
     let uv_layout = parse_uv_layout(&spec.uv_layout)?;
     let uv_density = parse_uv_density(&spec.uv_density)?;

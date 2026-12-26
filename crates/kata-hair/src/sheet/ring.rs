@@ -279,6 +279,7 @@ mod tests {
 
     fn station() -> SampledStation {
         SampledStation {
+            u: 0.5,
             pos: DVec3::new(0.1, 0.2, 0.3),
             t: DVec3::NEG_Y,
             r: DVec3::Z,
@@ -292,8 +293,8 @@ mod tests {
 
     #[test]
     fn a_closed_seam_gives_the_welded_shape_and_an_open_one_the_native_ring() {
-        for name in ["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] {
-            let section = SectionProfile::resolve(name, None, true).expect("section");
+        for name in ["flat", "crescent", "diamond"] {
+            let section = SectionProfile::resolve(name, None, true, 0).expect("section");
             let st = station();
             let mut builder = CardBuilder::new(Vec::new(), Vec::new(), Vec::new());
             let native = builder.emit_ring(&section, st.pos, st.s, st.r, st.hw, st.hth, 0.5, &[]);
@@ -314,7 +315,7 @@ mod tests {
 
     #[test]
     fn the_rim_pair_closes_as_the_seam_opens() {
-        let section = SectionProfile::resolve("crescent", None, true).expect("section");
+        let section = SectionProfile::resolve("crescent", None, true, 0).expect("section");
         let gaps: Vec<f64> = (0..=20)
             .map(|i| {
                 let points = lobe_points(&section, &Slab, &station(), [f64::from(i) / 20.0; 2]);

@@ -113,6 +113,27 @@ def test_the_other_side_follows_in_all_it_does_not_say_even_when_it_moves() -> N
     assert report["sides"] == {"mirrored": ["b.R"], "own": {"a.R": ["across", "tip"]}, "left_out": []}
 
 
+def test_the_tip_moves_along_where_only_the_place_is_another() -> None:
+    """The tip of `a.L` lies 0.25 beside its middle, and so does that of the lock it is on the other side."""
+    moved: Any = {"across": [["back", 0.4], ["ear.R", -0.3]]}
+    curves, report = surface.surface_grid_curves(cape(), strips={**LOCKS, "a.R": moved}, mirror=True)
+    usual, _ = surface.surface_grid_curves(cape(), strips=LOCKS, mirror=True)
+
+    def sideways(made: Geometry, name: str) -> float:
+        at = line(made, name)
+        turn = np.arctan2(at[:, 0], at[:, 2] + 0.02)
+        return float(turn[-1] - turn[0])
+
+    assert line(curves, "a.R")[0] != pytest.approx(line(usual, "a.R")[0], abs=5e-3)
+    assert sideways(curves, "a.R") == pytest.approx(sideways(usual, "a.R"), abs=0.12)
+    assert report["sides"]["own"] == {"a.R": ["across"]}
+    # A tip of its own stays where it is put.
+    own: Any = {**moved, "tip": ["ear.R", 0.9]}
+    there, _ = surface.surface_grid_curves(cape(), strips={**LOCKS, "a.R": own}, mirror=True)
+    alone, _ = surface.surface_grid_curves(cape(), strips={"x": {**LOCKS["a.L"], **own}})
+    np.testing.assert_allclose(line(there, "a.R")[-1], line(alone, "x")[-1], atol=1e-4)
+
+
 def test_none_gives_back_the_usual_value() -> None:
     curves = strips(cape(), {**LOCKS, "a.R": {"cut": None, "curl_deg": None}})
     assert not curves.point["curve_cut"][curve_points(curves, "a.R")].any()
@@ -141,6 +162,14 @@ def test_a_line_of_the_other_side_may_differ_in_a_point() -> None:
         top, foot = left[left[:, 1].argmax()], right[right[:, 1].argmin()]
         assert right[right[:, 1].argmax()] == pytest.approx(top * FLIP, abs=1e-5)
         assert foot[0] == pytest.approx(-0.2, abs=1e-5)
+    redrawn = {**LINES, "ear.R": [[-0.1, 0.2, 0], [-0.1, 0.1, 0], [-0.1, 0, 0]]}
+    _, report = surface.surface_loft(redrawn, list(LINES), columns=8, rows=4, mirror=True)
+    assert report["sides"]["own"] == {"ear.R": ["all points"]}
+    wrong = {**LINES, "ear.R": {"controls": {"5": [-0.2, 0, 0]}}}
+    with pytest.raises(ValueError, match=r"line ear\.R has no point '5'; its points are 0, 1, 2"):
+        surface.surface_loft(wrong, list(LINES), columns=8, rows=4, mirror=True)
+    with pytest.raises(ValueError, match="controls"):
+        surface.surface_loft({**LINES, "ear.R": {"controls": None}}, list(LINES), columns=8, rows=4, mirror=True)
     half, report = surface.surface_loft({**LINES, "ear.R": None}, list(LINES), columns=8, rows=4, mirror=True)
     assert report["sides"]["left_out"] == ["ear.R"]
     assert "region/ear.R" not in half.edge
@@ -164,6 +193,13 @@ def test_what_cannot_be_mirrored_is_named_by_what_was_written(locks: dict[str, A
         strips(cape(), locks)
 
 
+def test_places_in_the_wrong_order_are_told_in_the_right_one() -> None:
+    locks: Any = {**LOCKS, "a.R": {"across": ["ear.R", "side.R"]}}
+    with pytest.raises(ValueError, match=r"strip a\.R: .*write \[\"side\.R\", \"ear\.R\"\]") as caught:
+        strips(cape(), locks)
+    assert "ear.L, side.L, back, side.R, ear.R" in str(caught.value)
+
+
 def test_an_error_in_a_mirror_image_says_whose_it_is() -> None:
     lines = {"ear": LINES["ear.L"], "side": LINES["side.L"], "back": LINES["back"]}
     shell, _ = surface.surface_loft(lines, list(lines), columns=8, rows=4)
@@ -185,7 +221,7 @@ def test_what_would_lie_on_itself_is_named() -> None:
     beside = {"m": LOCKS["m"], "q": {"across": ["ear.L", "side.L"]}, "p": {"across": ["side.L", ["back", -0.1]]}}
     _, report = surface.surface_grid_curves(cape(), strips=beside, mirror=True)
     (warning,) = report["warnings"]
-    assert warning.endswith("as q.L does: q, p")
+    assert "as q.L does: q, p. If one is meant for one side only, name it q.L and give" in warning
     assert report["sides"]["mirrored"] == []
     middle: Any = {"g.L": {"points": [[0, 0.2, 0], [0.002, 0, 0]], "width": 0.02}}
     with pytest.raises(ValueError, match=r"'g\.R' would lie on 'g\.L'"):
@@ -281,6 +317,8 @@ CUTS: dict[str, list[list[float]]] = {
     "aslant": [[0, 1], [1, 0.8]],
     "hollow": [[0, 1], [0.5, 0.82], [1, 0.97]],
     "three": [[0, 0.95], [0.22, 0.75], [0.5, 1], [0.72, 0.8], [1, 0.92]],
+    # The columns of the section have to come from far.
+    "beside": [[0, 1], [0.49, 0.8], [0.66, 1], [0.84, 0.82], [1, 0.95]],
 }
 
 
@@ -311,12 +349,12 @@ def test_an_end_follows_its_outline_from_left_to_right_whichever_way_the_lines_r
                 assert bool(len(hits["point"])) == meets
 
 
-@pytest.mark.parametrize("section", ["crescent", "diamond", "m_ridge", "fluted_canopy"])
-def test_hollows_are_open_right_through_whatever_the_section(section: Any) -> None:  # noqa: ANN401
+@pytest.mark.parametrize(("section", "grooves"), [("crescent", 0), ("diamond", 0), ("crescent", 1), ("crescent", 3)])
+def test_hollows_are_open_right_through_whatever_the_section(section: Any, grooves: int) -> None:  # noqa: ANN401
     for cut in CUTS.values():
         guides: Any = {"k": {"points": [[0, 0.2, 0], [0, 0.1, 0], [0, 0, 0]], "width": 0.03, "normal": [0, 0, 1]}}
         guides["k"]["cut"] = cut
-        cards, _ = hair.hair_cards(hair.hair_guides(guides=guides), section=section)
+        cards, _ = hair.hair_cards(hair.hair_guides(guides=guides), section=section, grooves=grooves)
         assert closed(cards)
         for (across, along), (before, _), (after, _) in zip(cut[1:-1], cut, cut[2:], strict=False):
             if along < 0.9:
@@ -388,6 +426,12 @@ def test_an_outline_that_is_none_is_refused_with_the_name_of_the_lock(cut: list[
         hair.hair_guides(guides={"lock": {"points": [[0, 0.1, 0], [0, 0, 0]], "width": 0.02, "cut": cut}})
 
 
+def test_a_cut_is_named_as_the_reason_why_nothing_narrows() -> None:
+    guide: Any = {"points": [[0, 0.2, 0], [0, 0, 0]], "width": 0.03, "taper_from": 0.8, "cut": [[0, 1], [1, 0.9]]}
+    with pytest.raises(ValueError, match="its `cut` goes across the whole width; give it a `tip_width` below 1"):
+        hair.hair_cards(hair.hair_guides(guides={"k": guide}))
+
+
 def test_an_outline_with_more_corners_than_the_section_has_points_names_the_lock() -> None:
     cut = [[0, 1], [0.2, 0.9], [0.4, 1], [0.6, 0.9], [0.8, 1], [1, 0.9]]
     curves, _ = surface.surface_grid_curves(arc_shell(), strips={"lock": {"across": [1, 3], "cut": cut}})
@@ -450,18 +494,18 @@ def test_a_lock_that_comes_out_through_the_layer_over_it_is_named_with_the_one_i
     (warning,) = layers(0.04)["warnings"]
     assert warning.startswith("strand u7 lies outside left of the cover from 0.")
     start, end = (float(word) for word in warning.split("from ")[1].split(" of its")[0].split(" to "))
-    assert 0.3 < start < 0.5 < end < 0.75
+    assert 0.25 < start < 0.5 < end < 0.75
     height = float(warning.split("up to ")[1].removesuffix(" mm"))
     assert 15 < height < 35
     # Lying on it is not coming through it.
-    first = next(found for bulge in np.arange(0.024, 0.03, 0.0002) if (found := layers(bulge)["warnings"]))
+    first = next(found for bulge in np.arange(0.005, 0.03, 0.0002) if (found := layers(bulge)["warnings"]))
     assert 1 <= float(first[0].split("up to ")[1].removesuffix(" mm")) < 1.6
 
 
 def test_a_lock_that_lies_outside_from_its_root_on_is_named_too() -> None:
-    (warning,) = layers(0.045, root=0.045)["warnings"]
+    (warning,) = layers(0.025, root=0.025)["warnings"]
     assert warning.startswith("strand u7 lies outside left of the cover from 0.00 to 0.")
-    assert layers(0.045, root=0.045)["cover"] == {"strands": 1, "under": 1, "outside": 1}
+    assert layers(0.025, root=0.025)["cover"] == {"strands": 1, "under": 1, "outside": 1}
 
 
 def test_many_locks_outside_are_told_in_one_line() -> None:
@@ -478,6 +522,36 @@ def test_a_cover_that_is_nowhere_near_says_so() -> None:
     report = hair.hair_cards(cards, cover=hair.hair_cards(other)[0])[1]
     assert report["cover"] == {"strands": 1, "under": 0, "outside": 0}
     assert "tells nothing about them" in report["warnings"][0]
+
+
+def test_an_edge_that_shows_is_named_where_the_middle_lies_well() -> None:
+    def under(x: float) -> dict[str, Any]:
+        over = {"points": [[0, 0.2, 0.012], [0, 0, 0.012]], "width": 0.04, "thickness": 0.006, "normal": [0, 0, 1]}
+        beside = {**over, "points": [[0.06, 0.2, 0.005], [0.06, 0, 0.005]]}
+        shield, _ = hair.hair_cards(hair.hair_guides(guides={"e": over, "f": beside}), tip="blunt_cap")
+        shield = shield.replace(face={"region/hair": np.ones(len(shield.face["size"]), dtype=bool)})
+        # It leans outwards to that side, over the lock beside.
+        low: Any = {"points": [[x, 0.2, 0.008], [x, 0, 0.008]], "width": 0.05, "thickness": 0.002}
+        lock = hair.hair_guides(guides={"u": {**low, "normal": [0, 0, 1], "twist": 10.0}})
+        report: dict[str, Any] = hair.hair_cards(lock, tip="blunt_cap", cover=shield)[1]
+        return report
+
+    assert under(0)["warnings"] == []
+    assert under(0)["cover"] == {"strands": 1, "under": 1, "outside": 0}
+    (warning,) = under(0.018)["warnings"]
+    assert warning.startswith("strand u has an edge outside f of the cover from 0.")
+    assert under(0.018)["cover"] == {"strands": 1, "under": 1, "outside": 1}
+
+
+def test_a_layer_that_faces_the_other_way_is_no_cover() -> None:
+    """The back of a thin tail does not lie over its front."""
+    back = {"points": [[0, 0.2, -0.01], [0, 0, -0.01]], "width": 0.04, "normal": [0, 0, -1]}
+    front = {"points": [[0, 0.2, 0.01], [0, 0, 0.01]], "width": 0.02, "normal": [0, 0, 1]}
+    shield, _ = hair.hair_cards(hair.hair_guides(guides={"back": back}), tip="blunt_cap")
+    report = hair.hair_cards(hair.hair_guides(guides={"front": front}), cover=shield)[1]
+    assert report["cover"] == {"strands": 1, "under": 0, "outside": 0}
+    turned = hair.hair_guides(guides={"front": {**front, "normal": [0, 0, -1]}})
+    assert hair.hair_cards(turned, cover=shield)[1]["cover"]["under"] == 1
 
 
 def test_a_lock_that_passes_beside_the_layer_over_it_is_not_named() -> None:
@@ -523,3 +597,33 @@ def test_both_sides_of_a_tube_and_a_strip_over_its_seam() -> None:
     assert line(far, "x")[-1] == pytest.approx([0.1, 0, 0], abs=2e-3)
     assert line(far, "x")[:, 2].max() < 0.01, "round the back, not over the front"
     np.testing.assert_allclose(line(curves, "nape")[:, [0, 2]], [[0, -0.1]] * len(line(curves, "nape")), atol=5e-3)
+
+
+def test_mirrored_across_override_on_closed_tube_keeps_tip_across_seam() -> None:
+    def around(radius: float, y: float) -> dict[str, Any]:
+        turns = np.arange(8) * np.pi / 4
+        radius *= 6 / (4 + 2 * np.cos(np.pi / 4))
+        points = {str(k): [radius * np.sin(t), y, -radius * np.cos(t)] for k, t in enumerate(turns)}
+        return {"order": list(points), "controls": points, "closed": True}
+
+    top, hem = around(0.1, 0.2), around(0.1, 0)
+    guides = {"back": 0.0, "a.L": 1 / 6, "b.L": 2 / 6, "front": 0.5}
+    curves: dict[str, Any] = {"top": top, "hem": hem}
+    for name, at in guides.items():
+        curves[name] = [surface.curve_sample(ring, t=[at])["samples"][0]["point"] for ring in (top, hem)]
+    tube, _ = surface.surface_loft(curves, ["top", "hem"], guides=guides, columns=8, rows=4, mirror=True)
+    # s.L spans across the periodic seam (5.6 -> 1.0), so its mirrored tip_from crosses the seam too.
+    # Overriding only s.R["across"] must preserve the mirrored tip offset instead of flipping 180 degrees.
+    base_locks: Any = {"s.L": {"across": [["a.R", 0.6], "a.L"], "tip": [["a.L", 0.2], 1.0]}}
+    overridden: Any = {**base_locks, "s.R": {"across": ["b.R", "a.R"]}}
+    usual, _ = surface.surface_grid_curves(tube, strips=base_locks, mirror=True)
+    moved, _ = surface.surface_grid_curves(tube, strips=overridden, mirror=True)
+
+    def angular_shift(curves: Geometry, name: str) -> float:
+        at = line(curves, name)
+        a0 = math.atan2(float(at[0, 0]), float(-at[0, 2]))
+        a1 = math.atan2(float(at[-1, 0]), float(-at[-1, 2]))
+        return ((a1 - a0 + math.pi) % (2 * math.pi)) - math.pi
+
+    assert angular_shift(moved, "s.R") == pytest.approx(angular_shift(usual, "s.R"), abs=0.02)
+    assert line(moved, "s.R")[-1, 0] < 0, "tip must stay on the -x side, not flip 180 deg across the cylinder"

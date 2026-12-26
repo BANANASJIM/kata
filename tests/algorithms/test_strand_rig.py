@@ -196,7 +196,7 @@ def test_more_chains_than_strands_and_strands_of_a_canopy_are_counted_right() ->
     canopy, _ = hair.hair_canopy(hair.hair_guides(guides=guides), split_u=0.35)
     _, _, report = rigged(canopy, {"h": {"count": 5}})
     # The strand in the middle is grown into both others, and its two walls are still one strand.
-    assert [row["strands"] for row in report["chains"].values()] == [["a"], ["b"], ["c"]]
+    assert sorted(row["strands"] for row in report["chains"].values()) == [["a"], ["b"], ["c"]]
     assert report["warnings"] == ["h has 3 chains and not 5: that is all its strands give"]
 
 

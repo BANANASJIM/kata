@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use glam::{DQuat, DVec3, Vec3};
 use kata_geodesic::Surface as GeodesicSurface;
 use kata_lib::clearance::ObstacleSet;
-use kata_lib::curve::{CUT, CUT_CORNERS, TAPER_FROM, TIP_WIDTH, UNTAPERED};
+use kata_lib::curve::{CUT, CUT_CORNERS, OUTSIDE, TAPER_FROM, TIP_WIDTH, UNTAPERED, natural_thickness};
 use kata_lib::mesh::vertex_normals;
 use kata_lib::project::Projector;
 use kata_lib::signed_surface::SignedSurface;
@@ -16,7 +16,7 @@ use kata_model::{Attribute, Carry, Level, Mesh, Values, insert_column};
 use serde::{Deserialize, Serialize};
 
 use crate::outside::Wearer;
-use crate::strips::{self, Cut, Layer, Strip, StripsReport};
+use crate::strips::{self, Along, Cut, Layer, Strip, StripsReport};
 
 const DEFAULT_WIDTH_M: f64 = 0.02;
 const DEFAULT_THICKNESS_M: f64 = 0.005;
@@ -756,6 +756,8 @@ pub struct CurveChain {
     pub ids: Option<Vec<u64>>,
     /// Whether `widths` are those of the surface, still to be narrowed towards the tip.
     pub untapered: bool,
+    /// Whether the points lie on the outside of the strand and not in its middle.
+    pub outside: bool,
     /// What the strand says of its own tip, as `TAPER_FROM` and `TIP_WIDTH` have it.
     pub taper_from: Option<f64>,
     pub tip_width: Option<f64>,
@@ -775,6 +777,13 @@ fn point_column(width: usize, values: Vec<f32>) -> Attribute {
 
 /// Writes how each strip ends, for the strips that say so.
 fn mark_ends(chains: &[CurveChain], attributes: &mut BTreeMap<String, Attribute>) {
+    if chains.iter().any(|chain| chain.outside) {
+        let marks = chains
+            .iter()
+            .flat_map(|chain| std::iter::repeat_n(f32::from(u8::from(chain.outside)), chain.points.len()))
+            .collect();
+        attributes.insert(OUTSIDE.to_owned(), point_column(1, marks));
+    }
     if chains.iter().any(|chain| chain.untapered) {
         let marks = chains
             .iter()
@@ -1606,13 +1615,22 @@ pub struct GridCurvesSpec {
     pub away_from: Option<[f64; 3]>,
     pub width_overlap: f64,
     /// Height of a curve's card as a share of its width.
-    pub thickness: f64,
+    #[serde(default)]
+    pub thickness: Option<Along>,
     #[serde(default)]
     pub spacing_m: Option<f64>,
     #[serde(default)]
     pub field_constraints: Option<Vec<([f64; 3], [f64; 3])>>,
     #[serde(default)]
     pub field: Option<Vec<[f64; 3]>>,
+}
+
+impl GridCurvesSpec {
+    fn stripe_thickness(&self, width: f64) -> f64 {
+        self.thickness
+            .as_ref()
+            .map_or_else(|| natural_thickness(width), |thickness| thickness.at(0.5) * width)
+    }
 }
 
 /// Summary metrics returned by [`surface_grid_curves`].
@@ -1786,7 +1804,7 @@ fn extract_stripe_curves(surface: &Mesh, spec: &GridCurvesSpec) -> Result<Vec<Cu
     let raw_lines = stripe_polylines_vertices(&pos, &surface.indices, &tangent_field, frequency)?;
     let signed_surface = SignedSurface::from_region(surface, None)?.surface;
     let width_val = to_f32(spacing * spec.width_overlap);
-    let thickness_val = to_f32(spacing * spec.width_overlap * spec.thickness);
+    let thickness_val = to_f32(spec.stripe_thickness(spacing * spec.width_overlap));
 
     let mut chains = Vec::new();
     for line in raw_lines {
@@ -1826,6 +1844,7 @@ fn extract_stripe_curves(surface: &Mesh, spec: &GridCurvesSpec) -> Result<Vec<Cu
             thicknesses: vec![thickness_val; n_pts],
             twists: vec![0.0_f32; n_pts],
             normals,
+            outside: true,
             ..CurveChain::default()
         };
         chains.push(match spec.steps {
@@ -1852,9 +1871,9 @@ pub fn surface_grid_curves(
     if !spec.width_overlap.is_finite() || spec.width_overlap <= 0.0 {
         return Err("width_overlap must be finite and positive".into());
     }
-    if !spec.thickness.is_finite() || spec.thickness <= 0.0 {
-        return Err("thickness must be finite and positive".into());
-    }
+    spec.thickness
+        .as_ref()
+        .map_or(Ok(()), |thickness| thickness.check("thickness"))?;
     if !spec.lift_m.is_finite() || !spec.tilt_deg.is_finite() {
         return Err("lift_m and tilt_deg must be finite".into());
     }
@@ -1875,7 +1894,7 @@ pub fn surface_grid_curves(
     let layer = Layer {
         steps: spec.steps.unwrap_or(DEFAULT_STRIP_STEPS),
         width_overlap: spec.width_overlap,
-        thickness: spec.thickness,
+        thickness: spec.thickness.clone(),
         lift_m: spec.lift_m,
         tilt_deg: spec.tilt_deg,
     };
@@ -2146,7 +2165,7 @@ mod tests {
             root_point: Some([0.5, 1.0, 0.0]),
             away_from: None,
             width_overlap: 1.0,
-            thickness: 0.25,
+            thickness: None,
             spacing_m: None,
             field_constraints: None,
             field: None,
@@ -2173,7 +2192,7 @@ mod tests {
             root_point: Some([0.0, 0.15, 0.0]),
             away_from: None,
             width_overlap: 1.0,
-            thickness: 0.25,
+            thickness: None,
             spacing_m: Some(0.05),
             field_constraints: None,
             field: None,

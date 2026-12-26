@@ -88,6 +88,6 @@ fn a_long_release_elsewhere_keeps_the_guide_vertices_of_a_short_one() {
     let bent = guides(&[&straight(-0.4), &straight(0.0), &bent]);
     let (mesh, _) = sweep(&bent, json!({"split_u": 0.30, "release_rings": 1}));
     let front = mesh.positions.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
-    // The bend sits at 0.10 m, and a crescent has 1 / 1.42 of its 10 mm in front of the guide.
-    assert!((front - 0.107).abs() < 1e-3, "{front}");
+    // The bend sits at 0.10 m, and half of the 10 mm of a card is in front of its guide.
+    assert!((front - 0.105).abs() < 1e-3, "{front}");
 }

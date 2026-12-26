@@ -22,6 +22,8 @@ pub const DEFAULT_CURVE_WIDTH: f32 = 0.02;
 pub const DEFAULT_CURVE_THICKNESS: f32 = 0.005;
 /// Point column that is 1 where `curve_width` is the full width of a strand that is still to narrow towards its tip.
 pub const UNTAPERED: &str = "curve_untapered";
+/// Point column that is 1 where a strand's curve runs down its outside, so that its thickness goes inward from there.
+pub const OUTSIDE: &str = "curve_outside";
 /// Point columns with a strand's own say about its tip.
 ///
 /// From which share of the length it narrows, and which share of its width is left at the tip. They hold 1 more than that, for 0 is what a strand has that says nothing, such as one that
@@ -34,6 +36,28 @@ pub const CUT: &str = "curve_cut";
 pub const CUT_CORNERS: usize = 6;
 pub const MAX_CURVATURE_AMP: f64 = 0.85;
 const MIN_EDGE_LEN: f64 = 1e-9;
+
+/// Thickness of a 1 m wide strand and the power with which it falls: thin strands are nearly round, wide ones flatter.
+/// Measured on sculpted strands 2 mm to 80 mm wide.
+const THICKNESS: [f64; 2] = [0.22, 0.8];
+/// Share of its thickness that a strand has at its root, and the share of its length below which it has all of it: near
+/// the root strands lie flat side by side, and the gaps between them open further down.
+const ROOT: [f64; 2] = [0.25, 0.4];
+/// Share left at the tip, which is blade-like, and the share of its length from which it thins.
+const TIP: [f64; 2] = [0.4, 0.5];
+
+/// Default thickness for a strand `width` metres wide when none is given.
+#[must_use]
+pub fn natural_thickness(width: f64) -> f64 {
+    THICKNESS[0] * width.powf(THICKNESS[1])
+}
+
+/// Share of its thickness that a strand has at `share` of its length from the root.
+#[must_use]
+pub fn fullness(share: f64) -> f64 {
+    let risen = (1.0 - ROOT[0]).mul_add(crate::loft::step(0.0, ROOT[1], share), ROOT[0]);
+    risen * (1.0 - TIP[0]).mul_add(-crate::loft::step(TIP[1], 1.0, share), 1.0)
+}
 
 #[allow(clippy::cast_possible_truncation)]
 #[must_use]
@@ -646,6 +670,17 @@ impl CurveGraph {
     #[must_use]
     pub fn is_untapered(&self, vertex: usize) -> bool {
         self.scalar(UNTAPERED, vertex).is_some_and(|mark| mark > 0.5)
+    }
+
+    /// Moves the points that lie on the outside of a strand, as [`OUTSIDE`] says, into its middle.
+    pub fn sink_to_middle(&mut self) {
+        for v in 0..self.positions.len() {
+            if self.scalar(OUTSIDE, v).is_some_and(|mark| mark > 0.5) {
+                let inward = self.normals[v].normalize_or_zero() * (0.5 * f64::from(self.thicknesses[v]));
+                self.positions[v] -= inward;
+            }
+        }
+        self.extra_point_attrs.remove(OUTSIDE);
     }
 
     fn scalar(&self, name: &str, vertex: usize) -> Option<f64> {

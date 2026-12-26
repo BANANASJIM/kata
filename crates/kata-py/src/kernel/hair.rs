@@ -1,5 +1,6 @@
 use kata_hair::loft::{SheetSpec, sheet};
 use kata_hair::{Around, CanopySpec, CardsSpec, canopy, cards};
+use kata_lib::curve::{fullness, natural_thickness};
 use pyo3::prelude::*;
 
 use super::super::{Part, to_python};
@@ -50,4 +51,14 @@ pub(super) fn kernel_hair_sheet<'py>(
     let spec: SheetSpec = from_python(spec, "spec")?;
     let (mesh, report) = py.detach(|| sheet(&rails.0, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
+}
+
+/// The thickness of a strand at places with these widths and shares of its length, if its author does not say.
+#[pyfunction]
+pub(super) fn kernel_strand_thickness(widths: Vec<f64>, shares: Vec<f64>) -> Vec<f64> {
+    widths
+        .into_iter()
+        .zip(shares)
+        .map(|(width, share)| natural_thickness(width) * fullness(share))
+        .collect()
 }

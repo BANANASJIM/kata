@@ -8,7 +8,7 @@ use kata_lib::signed_surface::SignedSurface;
 use kata_model::Mesh;
 
 use crate::builder::CardBuilder;
-use crate::cover::check;
+use crate::cover::{Lines, check};
 use crate::diag::Measurement;
 use crate::report::{CoverReport, Zone};
 use crate::sweep::SweepContext;
@@ -106,7 +106,15 @@ pub fn warnings(
         .unwrap_or(0);
     let [left, right] = [section.lateral(middle), section.lateral(middle + 1)];
     let middles = lines(builder, middle, -left / (right - left));
-    let covered = around.cover.map(|cover| check(cover, &middles, name)).transpose()?;
+    let mut rims = [lines(builder, 0, 0.0), lines(builder, section.right_edge - 1, 1.0)];
+    for (strand, line) in rims.iter_mut().flatten() {
+        look_like(line, &middles[strand]);
+    }
+    let held = Lines {
+        middles: &middles,
+        edges: &rims,
+    };
+    let covered = around.cover.map(|cover| check(cover, &held, name)).transpose()?;
     let covered = covered.map(|(report, told)| {
         out.extend(told);
         report
@@ -115,7 +123,6 @@ pub fn warnings(
         return Ok((out, covered));
     };
     let skin = SignedSurface::from_region(body, None)?.surface;
-    let rims = [lines(builder, 0, 0.0), lines(builder, section.right_edge - 1, 1.0)];
     let mut whole = Vec::new();
     let mut under: [Vec<(&str, Buried)>; 2] = Default::default();
     for (strand, line) in middles {
@@ -245,6 +252,17 @@ fn filled(line: &[Spot]) -> Line {
         }
     }
     out
+}
+
+/// Turns the spots of an edge, whose own wall looks sideways, to where the middle of the strand looks.
+fn look_like(edge: &mut Line, middle: &Line) {
+    if middle.is_empty() {
+        return;
+    }
+    for spot in edge {
+        let k = middle.partition_point(|other| other.u < spot.u).min(middle.len() - 1);
+        spot.out = middle[k].out;
+    }
 }
 
 /// Points down the outer wall of every strand, root to tip: `share` of the way from column `strip` of the section to the

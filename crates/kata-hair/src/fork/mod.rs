@@ -54,10 +54,9 @@ struct TrunkSlice<'a> {
 impl WeldedShape for TrunkSlice<'_> {
     fn point(&self, j: usize, wall: Wall) -> DVec3 {
         let [left, right] = self.share;
-        let [x, y] = self
-            .section
-            .sample_wall((right - left).mul_add(self.section.vertices[j].u_s, left), wall);
         let at = self.junction;
+        let share = (right - left).mul_add(self.section.vertices[j].u_s, left);
+        let [x, y] = self.section.sample_wall(share, wall, at.u);
         at.pos + at.t * self.advance + at.s * (x * at.hw) + at.r * (y * at.hth)
     }
 }
@@ -73,7 +72,7 @@ impl Junction {
             let section = &ctx.section;
             let [left, right] = child
                 .share
-                .map(|share| section.sample_wall(share, Wall::Outer)[0] * self.hw);
+                .map(|share| section.sample_wall(share, Wall::Outer, self.u)[0] * self.hw);
             let rim_x = [0, section.right_edge].map(|j| section.vertices[j].x);
             let slot_hw = (right - left) / (rim_x[1] - rim_x[0]);
             let slot_pos = self.pos + self.s * rim_x[0].mul_add(-slot_hw, left);

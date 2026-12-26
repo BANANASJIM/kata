@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
-use kata_lib::curve::to_f32;
+use kata_lib::curve::{fullness, natural_thickness, to_f32};
 use kata_lib::loft;
 use kata_lib::signed_surface::SignedSurface;
 use kata_model::{Mesh, element_id};
@@ -38,6 +38,9 @@ pub struct Strip {
     pub across: [Place; 2],
     #[serde(default)]
     pub tip: Option<(Place, f64)>,
+    /// The places `across` that `tip` was meant for: it moves along if the strip lies elsewhere.
+    #[serde(default)]
+    pub tip_from: Option<[Place; 2]>,
     #[serde(default)]
     pub root: Option<f64>,
     #[serde(default)]
@@ -53,6 +56,12 @@ pub struct Strip {
     /// Share of its width that is left at its tip.
     #[serde(default)]
     pub tip_width: Option<f64>,
+    /// Its width as a multiple of that of the surface it covers.
+    #[serde(default)]
+    pub width: Option<Along>,
+    /// Its height as a share of its width.
+    #[serde(default)]
+    pub thickness: Option<Along>,
     /// Outline of its end: shares of its width from left to right as seen from outside, and of its length.
     #[serde(default)]
     pub cut: Option<Vec<[f64; 2]>>,
@@ -87,12 +96,71 @@ impl Curl {
     }
 }
 
+/// A number for a whole strip, or numbers evenly from its root to its tip.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "a number, or numbers evenly from root to tip such as [0.7, 1, 1.3, 0.4]"
+)]
+pub enum Along {
+    One(f64),
+    Evenly(Vec<f64>),
+}
+
+impl Along {
+    pub fn check(&self, key: &str) -> Result<(), String> {
+        let numbers = match self {
+            Self::One(number) => std::slice::from_ref(number),
+            Self::Evenly(numbers) => numbers,
+        };
+        let some = numbers.iter().any(|&x| x > 0.0);
+        if !some
+            || numbers.iter().any(|&x| !x.is_finite() || x < 0.0)
+            || matches!(self, Self::Evenly(all) if all.len() < 2)
+        {
+            return Err(format!(
+                "`{key}` is a number above 0, or two or more from root to tip of which none is below 0"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The numbers run smoothly into one another and never past them.
+    pub fn at(&self, share: f64) -> f64 {
+        let numbers = match self {
+            Self::One(number) => return *number,
+            Self::Evenly(numbers) => numbers,
+        };
+        let last = numbers.len() - 1;
+        #[allow(clippy::cast_precision_loss)]
+        let place = share.clamp(0.0, 1.0) * last as f64;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let i = (place as usize).min(last - 1);
+        #[allow(clippy::cast_precision_loss)]
+        let t = place - i as f64;
+        let rise = |k: usize| numbers[k + 1] - numbers[k];
+        // No slope where the numbers turn, and otherwise the gentler of the two, so that none is overshot.
+        let slope = |k: usize| match k {
+            0 => rise(0),
+            k if k == last => rise(last - 1),
+            k if rise(k - 1) * rise(k) <= 0.0 => 0.0,
+            k => 2.0 * rise(k - 1) * rise(k) / (rise(k - 1) + rise(k)),
+        };
+        let s = 1.0 - t;
+        let ends = numbers[i].mul_add(
+            s * s * t.mul_add(2.0, 1.0),
+            numbers[i + 1] * t * t * s.mul_add(2.0, 1.0),
+        );
+        (slope(i + 1) * t * t).mul_add(-s, (slope(i) * t * s).mul_add(s, ends))
+    }
+}
+
 /// What all strips of one call share.
 pub struct Layer {
     pub steps: usize,
     pub width_overlap: f64,
-    /// Height of a strip as a share of its width.
-    pub thickness: f64,
+    /// Height of a strip as a share of its width; `None` uses the natural thickness for its width.
+    pub thickness: Option<Along>,
     pub lift_m: f64,
     pub tilt_deg: f64,
 }
@@ -125,6 +193,8 @@ struct Course {
     bend_from: Option<f64>,
     taper_from: Option<f64>,
     tip_width: Option<f64>,
+    width: Option<Along>,
+    thickness: Option<Along>,
     cut: Option<Vec<[f64; 2]>>,
 }
 
@@ -140,6 +210,15 @@ impl Course {
             Some((place, length)) => [number(place)?, *length],
             None => [middle, 1.0],
         };
+        if strip.tip.is_some()
+            && let Some([from, to]) = &strip.tip_from
+        {
+            let [from, mut to] = [number(from)?, number(to)?];
+            if sheet.is_closed() && to <= from {
+                to += sheet.span;
+            }
+            tip[0] += middle - f64::midpoint(from, to);
+        }
         if sheet.is_closed() {
             // Around a closed surface a line has a number for every turn. The tip lies on the near one.
             tip[0] = sheet.span.mul_add(((middle - tip[0]) / sheet.span).round(), tip[0]);
@@ -156,8 +235,11 @@ impl Course {
             ));
         }
         if a >= b {
+            let [from, to] = &strip.across;
             return Err(format!(
-                "strip {name}: `across` runs from a lower to a higher line, not {a} to {b}"
+                "strip {name}: `across` runs from a lower to a higher line, not {a} to {b}: write [{to}, {from}]. The \
+                 lines run {}",
+                sheet.lines.join(", ")
             ));
         }
         if sheet.is_closed() && b - a > sheet.span {
@@ -190,6 +272,11 @@ impl Course {
         if strip.tip_width.is_some_and(|share| !(0.0..=1.0).contains(&share)) {
             return Err(format!("strip {name}: `tip_width` is a share of its width from 0 to 1"));
         }
+        for (key, along) in [("width", &strip.width), ("thickness", &strip.thickness)] {
+            along.as_ref().map_or(Ok(()), |along| {
+                along.check(key).map_err(|e| format!("strip {name}: {e}"))
+            })?;
+        }
         Ok(Self {
             name: name.to_owned(),
             across: [a, b],
@@ -200,6 +287,8 @@ impl Course {
             bend_from: strip.bend_from,
             taper_from: strip.taper_from,
             tip_width: strip.tip_width,
+            width: strip.width.clone(),
+            thickness: strip.thickness.clone(),
             cut: strip.cut.clone(),
         })
     }
@@ -273,6 +362,7 @@ struct Fine {
     points: Vec<DVec3>,
     normals: Vec<DVec3>,
     widths: Vec<f64>,
+    thicknesses: Vec<f64>,
     leans: Vec<f64>,
     /// Turn away from the surface, in radians.
     curls: Vec<f64>,
@@ -301,7 +391,21 @@ fn trace(sheet: &Sheet, strip: &Course, layer: &Layer, lean: f64) -> Fine {
     let widths: Vec<f64> = rights
         .iter()
         .zip(&tangents)
-        .map(|(right, t)| (*right - *t * right.dot(*t)).length() * layer.width_overlap)
+        .zip(&shares)
+        .map(|((right, t), &share)| {
+            let own = strip.width.as_ref().map_or(1.0, |width| width.at(share));
+            (*right - *t * right.dot(*t)).length() * layer.width_overlap * own
+        })
+        .collect();
+    let thickness = strip.thickness.as_ref().or(layer.thickness.as_ref());
+    let thicknesses: Vec<f64> = widths
+        .iter()
+        .zip(&shares)
+        .map(|(&width, &share)| match thickness {
+            None => natural_thickness(width) * fullness(share),
+            Some(Along::One(of_width)) => of_width * width * fullness(share),
+            Some(along) => along.at(share) * width,
+        })
         .collect();
     let widest = widths.iter().copied().fold(0.0, f64::max);
 
@@ -321,7 +425,7 @@ fn trace(sheet: &Sheet, strip: &Course, layer: &Layer, lean: f64) -> Fine {
     // A strip that starts on the surface comes out from under its neighbors, which hides its square end.
     let depth = |i: usize| {
         if root > 0.0 {
-            layer.thickness * widths[i] * (1.0 - loft::step(root, root + RISE, strip.place(shares[i])[1]))
+            thicknesses[i] * (1.0 - loft::step(root, root + RISE, strip.place(shares[i])[1]))
         } else {
             0.0
         }
@@ -347,6 +451,7 @@ fn trace(sheet: &Sheet, strip: &Course, layer: &Layer, lean: f64) -> Fine {
         points,
         normals,
         widths,
+        thicknesses,
         curls,
         leans: rise.iter().map(|r| lean * layer.tilt_deg * r).collect(),
         turned,
@@ -373,6 +478,7 @@ impl Fine {
             name: named.then(|| name.to_owned()),
             ids: Some(station_ids(name, layer.steps)),
             untapered: true,
+            outside: true,
             ..CurveChain::default()
         };
         for k in 0..layer.steps {
@@ -382,11 +488,10 @@ impl Fine {
             let i = crowd.partition_point(|&s| s < at).clamp(1, FINE - 1);
             let t = ((at - crowd[i - 1]) / (crowd[i] - crowd[i - 1])).clamp(0.0, 1.0);
             let mix = |values: &[f64]| (values[i] - values[i - 1]).mul_add(t, values[i - 1]);
-            let width = mix(&self.widths);
             chain.points.push(self.points[i - 1].lerp(self.points[i], t));
             chain.normals.push(self.normals[i - 1].lerp(self.normals[i], t));
-            chain.widths.push(to_f32(width));
-            chain.thicknesses.push(to_f32(width * layer.thickness));
+            chain.widths.push(to_f32(mix(&self.widths)));
+            chain.thicknesses.push(to_f32(mix(&self.thicknesses)));
             chain.twists.push(to_f32(mix(&self.leans)));
         }
         (chain, length)
@@ -467,6 +572,8 @@ pub fn cut(
                     bend_from: None,
                     taper_from: None,
                     tip_width: None,
+                    width: None,
+                    thickness: None,
                     cut: None,
                 })
                 .collect()
@@ -496,6 +603,13 @@ pub fn cut(
         report.warnings.extend(fine.warnings(&strip.name));
         let (mut chain, length_m) = fine.chain(&strip.name, named, layer);
         (chain.taper_from, chain.tip_width) = (strip.taper_from, strip.tip_width);
+        // Widths that run on to the tip say themselves what is left there.
+        if let Some(Along::Evenly(widths)) = &strip.width {
+            chain.untapered = false;
+            chain.tip_width = chain
+                .tip_width
+                .or_else(|| widths.last().filter(|&&last| last > 0.0).map(|_| 1.0));
+        }
         chain.cut.clone_from(&strip.cut);
         let width_m = fine.widths.iter().copied().fold(0.0, f64::max);
         report

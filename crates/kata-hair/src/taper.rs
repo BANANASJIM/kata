@@ -7,8 +7,8 @@ use kata_lib::curve::{CurveGraph, TAPER_FROM, TIP_WIDTH, to_f32};
 use kata_model::Mesh;
 
 use crate::findings::strand_name;
-use crate::section::{CHISEL_WIDTH, TipMode};
-use crate::spec::CardsSpec;
+use crate::section::{CHISEL_HEIGHT, CHISEL_WIDTH, TipMode};
+use crate::spec::{CardsSpec, ResolvedSpec};
 
 /// Share of the length over which a strand keeps its width by default.
 const FULL_SHARE: f64 = 0.5;
@@ -55,8 +55,15 @@ pub struct Guides {
 ///
 /// A strand narrows if its width is one number or that of a surface it was cut from. Widths that were given point by
 /// point are kept, unless `spec` or the strand itself asks for a tip. What a strand says of its own tip goes first.
-/// `held[k]` is the parameter down to which the `k`-th strand keeps its full width in any case.
-pub fn guides(curves: &Mesh, spec: &CardsSpec, tip: TipShape, held: impl Fn(usize) -> f64) -> Result<Guides, String> {
+/// `held[k]` is the parameter down to which the `k`-th strand keeps its full width in any case. All run in the middle of
+/// their strands.
+pub fn guides(
+    curves: &Mesh,
+    spec: &CardsSpec,
+    resolved: &ResolvedSpec,
+    held: impl Fn(usize) -> f64,
+) -> Result<Guides, String> {
+    let tip = resolved.tip;
     let from = spec.taper_from.unwrap_or(FULL_SHARE);
     let smooth = spec
         .max_turn_deg
@@ -83,6 +90,20 @@ pub fn guides(curves: &Mesh, spec: &CardsSpec, tip: TipShape, held: impl Fn(usiz
         asked: spec.tip_width.is_some() || spec.taper_from.is_some(),
     };
     let tips = taper.apply(&mut graph, &held)?;
+    if resolved.section.closed {
+        // QuadChisel scales tip thickness by CHISEL_HEIGHT during sweep, so sink the tip by that height.
+        let mut restore = Vec::new();
+        for (&last, &mode) in &tips {
+            if mode == TipMode::QuadChisel {
+                restore.push((last, graph.thicknesses[last]));
+                graph.thicknesses[last] = to_f32((f64::from(graph.thicknesses[last]) * CHISEL_HEIGHT).max(2e-4));
+            }
+        }
+        graph.sink_to_middle();
+        for (last, thickness) in restore {
+            graph.thicknesses[last] = thickness;
+        }
+    }
     Ok(Guides { graph, tips })
 }
 
@@ -128,14 +149,22 @@ impl Taper {
                     mode: TipMode::BluntCap,
                     left: own_left.or(self.asked_width).unwrap_or(1.0),
                 },
+                None if graph.widths[last] <= 0.0 && own_left.is_none() && own_from.is_none() => TipShape {
+                    mode: TipMode::WeldedPoint,
+                    left: 1.0,
+                },
                 None => own,
             };
             tips.insert(last, mode);
             if left >= 1.0 {
                 if own_from.is_some() {
+                    let why = if graph.cut(last).is_some() {
+                        "its `cut` goes across the whole width; give it a `tip_width` below 1 to narrow it as well"
+                    } else {
+                        "its tip keeps its whole width; give it a `tip_width` below 1, or 0 for a point"
+                    };
                     return Err(format!(
-                        "{} gives `taper_from`, but its tip keeps its whole width; give it a `tip_width` below 1, or 0 \
-                         for a point",
+                        "{} gives `taper_from`, but {why}",
                         strand_name(graph, segment.edge_indices[0], strand[i])
                     ));
                 }

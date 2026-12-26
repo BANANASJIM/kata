@@ -272,7 +272,7 @@ pub fn canopy(curves: &Mesh, spec: &CanopySpec, root_seam: Option<&Mesh>) -> Res
     }
 
     let tip = resolved.tip.mode;
-    let guides = guides(curves, &cards_spec, resolved.tip, |strand| {
+    let guides = guides(curves, &cards_spec, &resolved, |strand| {
         let own = spec
             .split_u_per_strand
             .as_ref()

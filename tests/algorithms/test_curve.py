@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
 
-from kata.algorithms import curve
+from kata.algorithms import curve, surface
 from kata.core.value import Geometry
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 
 def _straight_curve(  # noqa: PLR0913
@@ -1594,3 +1597,106 @@ def test_curve_resample_max_turn_deg_edge_cases() -> None:
     assert len(out_hp.point["position"]) >= 8
     out_tiny, _ = curve.curve_resample(gentle_arc, max_turn_deg=0.01, interpolation="catmull_rom")
     assert len(out_tiny.point["position"]) <= 2048
+
+
+def test_a_braid_is_as_wide_as_its_curve_and_closer_where_it_is_thinner() -> None:
+    n = 41
+    points = np.stack([np.zeros(n), np.linspace(0.6, 0, n), np.zeros(n)], axis=1)
+    even, tapered = np.full(n, 0.03), np.linspace(0.03, 0.01, n)
+
+    def braid(width: NDArray[Any], **options: Any) -> Geometry:  # noqa: ANN401
+        spine = _straight_curve(n=n, width=0.03, thickness=0.01)
+        spine = spine.replace(
+            point={
+                "position": points.astype(np.float32),
+                "curve_width": width.astype(np.float32),
+                "curve_thickness": (width / 3).astype(np.float32),
+            }
+        )
+        woven: Geometry = curve.curve_braid(spine, taper=0.0, **options)[0]
+        return woven
+
+    def crossings(woven: Geometry) -> NDArray[Any]:
+        """Heights at which the first two strands change sides, from the top down."""
+        one, two = (woven.point["position"][woven.point["curve_member"] == k] for k in (0, 1))
+        side = np.sign(one[:, 0] - two[:, 0])
+        inside = (one[:, 1] < 0.55) & (one[:, 1] > 0.05)
+        return np.asarray(one[1:, 1][(side[1:] != side[:-1]) & inside[1:]])
+
+    spacing = -np.diff(crossings(braid(even)))
+    np.testing.assert_allclose(spacing, spacing.mean(), rtol=0.2)
+    assert spacing.mean() == pytest.approx(1.5 * 0.03, rel=0.1)
+    closer = -np.diff(crossings(braid(tapered)))
+    assert closer[-1] < 0.6 * closer[0]
+    given = -np.diff(crossings(braid(tapered, crossings=20.0)))
+    assert given[-1] < 0.6 * given[0]
+
+    for width in (even, tapered):
+        woven = braid(width)
+        reach = np.abs(woven.point["position"][:, 0]) + woven.point["curve_width"] / 2
+        for top in (0.4, 0.2):
+            here = np.abs(woven.point["position"][:, 1] - top) < 0.05
+            local = np.interp(top, points[::-1, 1], width[::-1])
+            assert 2 * reach[here].max() == pytest.approx(1.15 * local, rel=0.2)
+
+    # Without width_m, centerline weave amplitude scales with local curve_width; with width_m it stays constant.
+    def center_ratio(woven: Geometry) -> float:
+        pos = woven.point["position"]
+        upper = np.abs(pos[np.abs(pos[:, 1] - 0.45) < 0.05, 0]).max()
+        lower = np.abs(pos[np.abs(pos[:, 1] - 0.15) < 0.05, 0]).max()
+        return float(lower / upper)
+
+    assert center_ratio(braid(tapered)) == pytest.approx(0.015 / 0.025, rel=0.15)
+    assert center_ratio(braid(tapered, width_m=0.006)) == pytest.approx(1.0, rel=0.1)
+
+
+def test_a_braid_along_a_strip_lies_below_its_surface() -> None:
+    lines = {"a": [[-0.02, 0.4, 0], [-0.02, 0, 0]], "b": [[0.02, 0.4, 0], [0.02, 0, 0]]}
+    sheet, _ = surface.surface_loft(lines, ["a", "b"], columns=8, rows=4)
+    strips, _ = surface.surface_grid_curves(
+        sheet, strips={"s": {"across": ["a", "b"], "root": 0}}, away_from=[0, 0, -1]
+    )
+    woven, _ = curve.curve_braid(strips)
+    assert "curve_outside" not in woven.point
+    z = woven.point["position"][:, 2]
+    assert z.max() < 1e-3
+    assert z.mean() == pytest.approx(-0.5 * strips.point["curve_thickness"].mean(), rel=0.2)
+
+
+def test_curve_braid_narrowing_feedins_explicit_depth_and_zero_width() -> None:
+    n = 41
+    points = np.stack([np.zeros(n), np.linspace(0.6, 0, n), np.zeros(n)], axis=1).astype(np.float32)
+
+    def make_spine(widths: NDArray[Any], thicknesses: NDArray[Any]) -> Geometry:
+        return _straight_curve(n=n, width=0.03, thickness=0.008).replace(
+            point={
+                "position": points,
+                "curve_width": widths.astype(np.float32),
+                "curve_thickness": thicknesses.astype(np.float32),
+            }
+        )
+
+    # French & Dutch feed-ins stay bounded when curve_width tapers all the way to 0.
+    narrowing = make_spine(np.linspace(0.03, 0.0, n), np.linspace(0.01, 0.002, n))
+    for pattern in ("french", "dutch"):
+        woven, _ = curve.curve_braid(narrowing, pattern=pattern, crossings=6.0, feed_pairs=3)
+        _assert_curve_ir_valid(woven)
+        pos = woven.point["position"]
+        assert float(np.abs(pos[:, 0]).max()) < 0.08
+        assert float(np.abs(pos[:, 2]).max()) < 0.05
+
+    # Explicit depth_m is not distorted by varying curve_width along the spine.
+    varying = make_spine(np.linspace(0.04, 0.01, n), np.full(n, 0.006))
+    explicit, _ = curve.curve_braid(varying, depth_m=0.008, taper=0.0)
+    _assert_curve_ir_valid(explicit)
+    pos = explicit.point["position"]
+    for top in (0.45, 0.15):
+        here = np.abs(pos[:, 1] - top) < 0.06
+        assert float(np.abs(pos[here, 2]).max()) == pytest.approx(0.008, rel=0.1)
+
+    # All-zero width spine produces finite non-collapsed weave coordinates instead of NaN.
+    zero = make_spine(np.zeros(n), np.full(n, 0.004))
+    woven_zero, _ = curve.curve_braid(zero, crossings=4.0)
+    _assert_curve_ir_valid(woven_zero)
+    assert float(np.ptp(woven_zero.point["position"][:, 1])) > 0.5
+    assert float(np.abs(woven_zero.point["position"][:, 0]).max()) > 1e-3

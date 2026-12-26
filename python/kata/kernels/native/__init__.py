@@ -61,7 +61,7 @@ from kata.kernels.native.garment import (
     garment_seam_anchors,
     garment_shell,
 )
-from kata.kernels.native.hair import hair_canopy, hair_cards, hair_sheet
+from kata.kernels.native.hair import hair_canopy, hair_cards, hair_sheet, strand_thickness
 from kata.kernels.native.io import (
     decode_image,
     encode_image,
@@ -317,6 +317,7 @@ __all__ = [
     "soft_solve",
     "spring_settle",
     "spring_swing",
+    "strand_thickness",
     "stripe_polylines",
     "structure_align",
     "subd_cage",

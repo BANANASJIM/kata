@@ -1008,9 +1008,14 @@ def _lines_of_both_sides(
 ) -> _BothSides:
     swap = mesh_mirror.swap_side_name
     mesh_mirror.need_sides(curves)
-    made = mesh_mirror.both_sides(
-        _curves(curves), "order", lambda curve, name: _mirrored_curve(curve, name, swap(name))
-    )
+    given = _curves(curves)
+    made = mesh_mirror.both_sides(given, "order", lambda curve, name: _mirrored_curve(curve, name, swap(name)))
+    for name, keys in made.own.items():
+        if "order" in keys:
+            made.own[name] = ["all points"]
+        elif wrong := set(given[name].get("controls") or ()) - set(points := made.items[name]["order"]):
+            message = f"line {name} has no point {min(wrong)!r}; its points are {', '.join(points)}"
+            raise ValueError(message)
     if guides is not None:
         there = {swap(name): 1 - u for name, u in guides.items() if swap(name) not in guides}
         guides = {**guides} | {name: u for name, u in there.items() if name in made.items}
@@ -1728,6 +1733,8 @@ class StripSpec(TypedDict, total=False):
     bend_from: float
     taper_from: float
     tip_width: float
+    width: float | Sequence[float]
+    thickness: float | Sequence[float]
     cut: Sequence[Sequence[float]]
     root: float
     lift_m: float
@@ -1792,7 +1799,8 @@ def _oddly_named(made: mesh_mirror.Sides, lines: Sequence[str]) -> list[str]:
     if alone:
         found.append(
             "these strips lie beside the middle and have no mirror image, since their names say no side as "
-            f"{alone[0]}.L does: {', '.join(alone)}"
+            f"{alone[0]}.L does: {', '.join(alone)}. If one is meant for one side only, name it {alone[0]}.L and give "
+            f'"{alone[0]}.R": None'
         )
     return found
 
@@ -1807,7 +1815,7 @@ def surface_grid_curves(  # noqa: PLR0913
     away_from: Sequence[float] | None = None,
     lift_m: float = 0.0,
     tilt_deg: float = _TILT_DEG,
-    thickness: float = 0.25,
+    thickness: float | Sequence[float] | None = None,
     width_overlap: float = 1.0,
     steps: int | None = None,
     root_point: Sequence[float] | None = None,
@@ -1829,6 +1837,9 @@ def surface_grid_curves(  # noqa: PLR0913
       start gives a hook. By default it bends sideways from the root on and curls from 0.4.
     - `taper_from` and `tip_width`: the share of its length above which it keeps its width, and the share of its width
       left at its tip: 0 for a point, more for a flat end. Without them it goes by those of `hair.hair_cards`.
+    - `width`: how wide it is, as a multiple of the width it has from the surface. A list goes evenly from root to tip
+      and says itself what is left there: `[0.7, 1, 1.2, 0]` is full in its lower half and ends in a point.
+    - `thickness`: its height as a share of its width, as for the whole layer below, or a list from root to tip.
     - `cut`: the outline of its end where that is neither a point nor straight, from left to right as seen from outside
       with the root on top, as corners of a share of its width and one of its length: `[[0, 1], [1, 0.9]]` is aslant.
       `hair.hair_cards` has a table of the ends.
@@ -1838,7 +1849,8 @@ def surface_grid_curves(  # noqa: PLR0913
 
     Say one side and the other one comes by itself. With `mirror=True`, `"lock.L"` makes a `"lock.R"` between the lines
     of the opposite names. Where that one differs, give only what is different, be it `across` or anything else, as in
-    `"lock.R": {"curl_deg": 30}`: all else follows `"lock.L"`, also when that changes. None for a key takes the usual
+    `"lock.R": {"curl_deg": 30}`: all else follows `"lock.L"`, also when that changes, and the tip moves along with
+    an `across` of its own. None for a key takes the usual
     value, and `"lock.R": None` leaves the strip out. `report["sides"]` says which strips were made and what others give
     themselves.
 
@@ -1867,7 +1879,12 @@ def surface_grid_curves(  # noqa: PLR0913
 
     `lift_m` moves the whole layer off the surface, negative inwards, growing from 0 at the root edge. Strips that
     overlap lean by `tilt_deg` like roof tiles: those nearer the middle of the surface lie on top, mirrored on both
-    sides. A negative angle puts them below. `thickness` is the height of a strip as a share of its width.
+    sides. A negative angle puts them below.
+
+    The surface is the outside of the hair: strips have their full height below it, so draw the lines where the
+    silhouette is. Without `thickness` they are as thick as the locks of game models: 6 mm where a strip is 10 mm wide,
+    14 at 30 and 30 at 80, thinner at the root and the tip. One number is a share of the width with the same thinner
+    ends, a list from root to tip is taken as it is.
 
     `report["warnings"]` names strips that are too narrow or turn over. `report["strips"]` has their sizes. The curves
     come in the order in which they lie side by side.
@@ -1912,6 +1929,11 @@ def surface_grid_curves(  # noqa: PLR0913
             if mirror
             else mesh_mirror.one_by_one(checked, "across")
         )
+        for name, keys in made.own.items():
+            if "across" in keys and "tip" not in keys and "tip" in (strip := made.items[name]):
+                # Where the strip moves, its tip moves along.
+                there = mesh_mirror.swap_side_name(name)
+                strip["tip_from"] = _mirrored_strip(checked[there] or {}, there)["across"]
     spec: dict[str, Any] = {
         "strips": strips if made is None and count is None else made and made.items,
         "count": count,

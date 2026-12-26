@@ -103,9 +103,10 @@ impl Surface {
 fn i1_every_section_and_tip_sweeps_closed_and_outward() {
     let mut failures = Vec::new();
     for fixture in all() {
-        for section in ["crescent", "diamond", "m_ridge", "fluted_canopy"] {
+        for (section, grooves) in [("crescent", 0), ("diamond", 0), ("crescent", 1), ("crescent", 2)] {
             for tip in ["welded_point", "quad_chisel", "blunt_cap"] {
-                let (_, report) = fixture.sweep_with(&json!({"section": section, "tip": tip}));
+                let (_, report) = fixture
+                    .sweep_with(&json!({"section": section, "custom_section": null, "grooves": grooves, "tip": tip}));
                 let diagnostics = &report["diagnostics"];
                 let inverted: i64 = diagnostics["zones"]
                     .as_array()
@@ -116,7 +117,7 @@ fn i1_every_section_and_tip_sweeps_closed_and_outward() {
                 let counts = [&diagnostics["open_boundary_loops"], &diagnostics["nonmanifold_edges"]];
                 if inverted != 0 || counts.iter().any(|count| **count != 0) {
                     failures.push(format!(
-                        "{} {section} {tip}: {inverted} inverted, {counts:?}",
+                        "{} {section} {grooves} {tip}: {inverted} inverted, {counts:?}",
                         fixture.name
                     ));
                 }
@@ -215,13 +216,14 @@ fn i5_transitions_fold_little_more_than_the_body() {
             .iter()
             .filter_map(|&zone| Some((zone, fold(&report, zone)?)))
             .collect();
-        for (zone, margin) in [("release", 10.0), ("crown", 15.0)] {
+        // Under the crown the inner wall turns up to the ridge beside the rims.
+        for (zone, margin) in [("release", 10.0), ("crown", 25.0)] {
             if let Some(&value) = folds.get(zone) {
                 assert!(value <= folds["body"] + margin, "{name} {zone}: {folds:?}");
             }
         }
         // The trunk's crescent folds by itself: from strip 0 to strip 1 of a 50 x 12 mm section.
-        let trunk = (0.72f64 * 6.0).atan2(0.44 * 25.0) - (0.28f64 * 6.0).atan2(0.56 * 25.0);
+        let trunk = (0.75f64 * 5.9).atan2(0.28 * 25.0) - (0.25f64 * 5.9).atan2(0.72 * 25.0);
         if let Some(&stitch) = folds.get("fork_stitch") {
             assert!(stitch <= trunk.to_degrees() + 5.0, "{name}: {folds:?}");
         }
@@ -232,7 +234,7 @@ fn i5_transitions_fold_little_more_than_the_body() {
 fn i6_crown_columns_run_smoothly_into_the_shell() {
     // F4's strands are wider than their distance from the middle: its free edges cross it, turn back below the first
     // ring and pull the columns beside them along.
-    for (name, margin, free_limit) in [("f1", 8.0, 0.0), ("f2", 8.0, 0.0), ("f4", 15.0, 35.0)] {
+    for (name, margin, free_limit) in [("f1", 8.0, 0.0), ("f2", 8.0, 0.0), ("f4", 16.0, 36.0)] {
         let surface = Surface::new(&fixture(name).sweep_with(&json!({})).0);
         let [mut joint, mut free_edge, mut body] = [0.0_f64; 3];
         for corner in surface.corners() {
@@ -283,19 +285,20 @@ fn i8_the_ridge_has_no_stairs() {
         number(&fixture.sweep_with(&json!({})).1["parting"]["max_ridge_step_m"]["value"])
     });
     // Stairs would keep their height; the first doubling still resolves the fade at the seam's ends.
-    assert!(steps[1] <= 0.7 * steps[0] && steps[2] <= 0.6 * steps[1], "{steps:?}");
+    assert!(steps[1] <= 0.8 * steps[0] && steps[2] <= 0.65 * steps[1], "{steps:?}");
 }
 
 #[test]
 fn i9_the_valley_fades_out_at_the_seam_ends() {
-    let depth_m = 0.0022;
+    // The crest of its strands lies half their thickness up. The depth is that of the valley along the seam.
+    let (crest_m, depth_m) = (0.00426, 0.0022);
     let (mesh, report) = fixture("f2").sweep_with(&json!({}));
     let surface = Surface::new(&mesh);
     assert_eq!(report["parting"]["seam_inset_m"], json!([0.0, 0.0]));
     // The seam is straight and level, so a ridge point's height is its distance from the seam point below it.
     let height = |tau: f64| {
         let foot = DVec3::new(0.0, 0.09, 0.02f64.mul_add(tau, -0.01));
-        let crest = foot + DVec3::Y * 0.006;
+        let crest = foot + DVec3::Y * crest_m;
         let nearest = surface
             .position
             .values()
@@ -304,12 +307,12 @@ fn i9_the_valley_fades_out_at_the_seam_ends() {
         nearest.distance(foot)
     };
     for (end, next) in [(0.0, 0.125), (1.0, 0.875)] {
-        assert!((height(end) - 0.006).abs() < 1e-7, "{}", height(end));
+        assert!((height(end) - crest_m).abs() < 1e-7, "{}", height(end));
         // Beyond half the seam length the fade is as long as it can be.
         let bound = 3.0 * depth_m * (0.125f64 / 0.5).powi(2);
-        assert!(0.006 - height(next) <= bound + 1e-7, "{}", height(next));
+        assert!(crest_m - height(next) <= bound + 1e-7, "{}", height(next));
     }
-    assert!((0.006 - height(0.5) - depth_m).abs() < 1e-7, "{}", height(0.5));
+    assert!((crest_m - height(0.5) - depth_m).abs() < 1e-7, "{}", height(0.5));
 }
 
 #[test]

@@ -283,7 +283,7 @@ def curve_braid(  # noqa: PLR0913
         "four_strand_flat",
         "four_strand_round",
     ] = "three_strand",
-    crossings: float = 6.0,
+    crossings: float | None = None,
     width_m: float | None = None,
     depth_m: float | None = None,
     taper: float = 0.35,
@@ -293,13 +293,19 @@ def curve_braid(  # noqa: PLR0913
     strand_width_scale: float = 0.55,
     feed_pairs: int = 3,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Weave unbranched spine curves into non-intersecting periodic multi-strand braids in local RMF space.
+    """Weave unbranched spine curves into periodic multi-strand braids in local RMF space.
+
+    Without more, a braid is as wide as its curve all along, its strands lie against each other, and two of them
+    cross again after one and a half widths, sooner where it is thinner. So make the curve as wide as the braid and
+    narrower towards its end. `crossings` says how often they do along the braid, `width_m` how far the strands swing to
+    each side, `depth_m` how far in and out.
 
     Supports `pattern` values `"three_strand"`, `"fishtail"`, `"french"`, `"dutch"`, `"rope_twist"`,
     `"four_strand_flat"`, and `"four_strand_round"`. Evaluates spine positions and curvature on a smooth
     centripetal Catmull-Rom spline, clamps weave amplitude against local spine curvature
     (`kappa * amplitude < 0.85`), sizes default weave depth for thickness-aware crossing clearance
-    (reported as `min_strand_clearance_m`), decays amplitude to exact zero at `end_u`, writes per-strand
+    (reported as `min_strand_clearance_m`, a little below 0 where strands press into each other), decays amplitude to
+    exact zero at `end_u`, writes per-strand
     indices to `point["curve_member"]` without clobbering input `curve_group`, preserves or assigns
     non-colliding `curve_structure` tags without polluting `edge["region/*"]`, and rejects branched trees
     (`out_degree >= 2`) or cyclic topologies with `ValueError`.

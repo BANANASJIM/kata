@@ -57,6 +57,9 @@ pub struct CardsSpec {
     pub custom_section: Option<Vec<[f64; 2]>>,
     #[serde(default = "default_true")]
     pub custom_closed: bool,
+    /// Grooves down the outer wall of every strand.
+    #[serde(default)]
+    pub grooves: usize,
     /// How strands end; `None` is a point, or flat where some of the width is left at the tip.
     #[serde(default)]
     pub tip: Option<String>,
@@ -121,6 +124,9 @@ pub struct CanopySpec {
     pub custom_section: Option<Vec<[f64; 2]>>,
     #[serde(default = "default_true")]
     pub custom_closed: bool,
+    /// Grooves down the outer wall of every strand.
+    #[serde(default)]
+    pub grooves: usize,
     /// How strands end; `None` is a point, or flat where some of the width is left at the tip.
     #[serde(default)]
     pub tip: Option<String>,
@@ -208,7 +214,12 @@ impl CardsSpec {
     /// Checks every parameter and parses the section, tip and UV names.
     pub(crate) fn resolve(&self) -> Result<ResolvedSpec, String> {
         let resolved = ResolvedSpec {
-            section: SectionProfile::resolve(&self.section, self.custom_section.as_deref(), self.custom_closed)?,
+            section: SectionProfile::resolve(
+                &self.section,
+                self.custom_section.as_deref(),
+                self.custom_closed,
+                self.grooves,
+            )?,
             tip: self.tip_shape()?,
             uv_layout: parse_uv_layout(&self.uv_layout)?,
             uv_density: parse_uv_density(&self.uv_density)?,
@@ -253,6 +264,7 @@ impl CanopySpec {
         CardsSpec {
             section: self.section.clone(),
             custom_section: self.custom_section.clone(),
+            grooves: self.grooves,
             custom_closed: self.custom_closed,
             tip: self.tip.clone(),
             tip_width: self.tip_width,

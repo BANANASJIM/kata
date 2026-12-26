@@ -12,6 +12,8 @@ const MIN_LEN: f64 = 1e-9;
 
 /// One guide evaluated at a normalized arc parameter, with its twisted frame and half dimensions.
 pub struct SampledStation {
+    /// The curve parameter there.
+    pub u: f64,
     pub pos: DVec3,
     pub t: DVec3,
     pub r: DVec3,
@@ -25,7 +27,7 @@ pub struct SampledStation {
 impl SampledStation {
     /// `N`: position of one vertex of the guide's own section.
     pub fn section_point(&self, vertex: ProfileVertex) -> DVec3 {
-        self.pos + self.s * (vertex.x * self.hw) + self.r * (vertex.y * self.hth)
+        self.pos + self.s * (vertex.x * self.hw) + self.r * (vertex.height(self.u) * self.hth)
     }
 
     pub fn carry(&self) -> Carry {
@@ -112,6 +114,7 @@ pub fn sample_segment(ctx: &SweepContext<'_>, seg_idx: usize, u: f64) -> Sampled
     let (hw, hth) = half_dims(ctx, mix(&graph.widths), mix(&graph.thicknesses), u);
 
     SampledStation {
+        u,
         pos: graph.positions[va].lerp(graph.positions[vb], alpha),
         t,
         r,

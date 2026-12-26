@@ -23,7 +23,6 @@ _MIRROR_X = (-1.0, 1.0, 1.0)
 # A mirrored guide nearer to the middle than this share of its width lies on the one it is made from.
 _ON_ITSELF = 0.25
 _DEFAULT_WIDTH_M = 0.02
-_THICKNESS_OF_WIDTH = 0.25
 _GUIDE_SPEC_KEYS = frozenset(
     {"points", "parent", "branch_at", "width", "thickness", "twist", "normal", "taper_from", "tip_width", "cut"}
 )
@@ -335,6 +334,12 @@ def _validated_guide_points(name: str, spec: Mapping[str, Any], *, min_count: in
     return pts
 
 
+def _shares(points: NDArray[np.float32]) -> NDArray[np.float64]:
+    """How far along the line through them the points lie, from 0 to 1."""
+    reached = np.r_[0, np.cumsum(np.linalg.norm(np.diff(points.astype(np.float64), axis=0), axis=1))]
+    return np.asarray(reached / max(reached[-1], _NORM_EPS))
+
+
 def _resolve_junction_vertex(name: str, spec: Mapping[str, Any], guide_vertices: Mapping[str, list[int]]) -> int:
     parent_name = str(spec["parent"])
     parent_verts = guide_vertices[parent_name]
@@ -365,8 +370,10 @@ def hair_guides(*, guides: Mapping[str, Mapping[str, Any] | None], mirror: bool 
     """Build directed-tree edge-curve `Geometry` IR with standard curve attributes and region masks.
 
     Each named guide specifies `points` (at least 2 for roots, or 1+ when branching from `parent` at
-    `branch_at`), optional `width`, `thickness` (default a quarter of the width), `twist` (degrees), and `normal`
-    (outward reference normal). `taper_from` and `tip_width` are those of `hair_cards` for this guide alone.
+    `branch_at`), optional `width`, `thickness` in metres, `twist` (degrees), and `normal` (outward reference normal).
+    Each takes one value or one for every point. Without `thickness` a lock is as thick as those of game models: 6 mm
+    where it is 10 mm wide, 14 at 30 and 30 at 80, thinner at the root and the tip. The points run down its middle.
+    `taper_from` and `tip_width` are those of `hair_cards` for this guide alone.
     `cut` is the outline of its end from left to right as seen from outside. `hair_cards` has a table of the ends.
     With `mirror=True`, `"lock.L"` makes a `"lock.R"` across x = 0. A `"lock.R"` of your own gives only what is
     different there, `"points"` as well as any other key, and follows `"lock.L"` in the rest. None leaves it out.
@@ -430,7 +437,12 @@ def _tree(guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
         positions.append(pts)
         point_ids.extend(_stable_guide_point_id(name, sample_idx) for sample_idx in range(len(pts)))
         width = _broadcast_scalar_column(spec.get("width", _DEFAULT_WIDTH_M), len(pts), f"{name}.width")
-        thickness = spec.get("thickness", width * _THICKNESS_OF_WIDTH)
+        if bool((width < 0).any()):
+            message = f"{name}.width must be nonnegative"
+            raise ValueError(message)
+        thickness = spec.get("thickness")
+        if thickness is None:
+            thickness = native.strand_thickness(width, _shares(pts) if is_root else np.ones(len(pts)))
         widths.append(width)
         thicknesses.append(_broadcast_scalar_column(thickness, len(pts), f"{name}.thickness"))
         twists.append(_broadcast_scalar_column(spec.get("twist", 0.0), len(pts), f"{name}.twist"))
@@ -490,7 +502,8 @@ def hair_cards(  # noqa: PLR0913
     *,
     body: Geometry | None = None,
     cover: Geometry | None = None,
-    section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
+    section: Literal["flat", "crescent", "diamond"] = "crescent",
+    grooves: int = 0,
     tip: Literal["welded_point", "quad_chisel", "blunt_cap"] | None = None,
     tip_width: float | None = None,
     taper_from: float | None = None,
@@ -510,7 +523,8 @@ def hair_cards(  # noqa: PLR0913
 
     A card runs along a smooth curve through the guide points. It gets more rings where the curve turns by more than
     `max_turn_deg` from one to the next, down to a twentieth of its width apart. `max_turn_deg=None` sweeps straight
-    from point to point. `curve_width` and `curve_thickness` are the width and height of the finished card.
+    from point to point. `curve_width` and `curve_thickness` are the width and height of the finished card. Its middle
+    runs along the guide, except for the strips of a surface, whose outside lies on that surface.
 
     How strands end. `tip_width` and `taper_from` are for all strands here, or for one in its strip or guide, which goes
     first. `cut` is only for one.
@@ -531,18 +545,24 @@ def hair_cards(  # noqa: PLR0913
     to which the strand goes there. A section takes as many corners as it has points across: 5 in a crescent, 2 if flat.
     Widths that were given point by point are kept, unless `tip_width` or `taper_from` is given.
 
+    How strands get their shape. Grooves between locks come by themselves where locks lie side by side without
+    overlapping much, best with another layer below. Make them wide at the root and narrower below to have the hair
+    whole at the crown and open further down, or weld the crown with `hair_canopy`. `grooves=2` cuts two more into every
+    lock, up to 4, open towards the tip. They are for wide locks in a `"crescent"`.
+
     `cover` is the layer of cards that lies over these strands. It changes nothing: `report["warnings"]` then names each
-    strand whose middle lies outside one of its locks, from the root on or where it comes through, and `report["cover"]`
-    counts how many `strands` were held against it, how many run `under` it and how many lie `outside`.
+    strand whose middle or edge lies outside one of its locks, from the root on or where it comes through, and
+    `report["cover"]` counts how many `strands` were held against it, how many run `under` it and how many lie
+    `outside`.
 
     `report["warnings"]` names strands that fold over themselves, strands that bend too tightly for their width to get
     the rings `max_turn_deg` asks for and, given a `body`, strands whose middle or edge runs under its skin
     below the root, in one line if there are many. Strands that cross each other are not listed: layered hair does that.
 
     Honors per-point `curve_normal` projected onto each vertex's tangent plane (falling back to Bishop RMF
-    only when absent or collinear). Supports closed 6-8-vert curved-flank anime cross-sections (`"crescent"`,
-    `"diamond"`, `"m_ridge"`, `"fluted_canopy"`), open `"flat"`, or a `custom_section`, with angle-weighted
-    smooth normals (creased only at outer/inner side rims and `m_ridge` central groove), smooth organic
+    only when absent or collinear). Supports the closed cross-sections `"crescent"` (a lock
+    with a full outside) and `"diamond"`, open `"flat"`, or a `custom_section`, with angle-weighted
+    smooth normals (creased only at the side rims and down the grooves), smooth organic
     manifold `out_degree >= 2` Y-splits, clean tips (`"welded_point"`,
     `"quad_chisel"`, `"blunt_cap"`), root-to-tip tapered `root_thickness_floor`
     (`(1 - u) * half_width * root_thickness_floor` on closed sections), dual UV (`uv` strand atlas
@@ -577,6 +597,7 @@ def hair_cards(  # noqa: PLR0913
         "section": section,
         "custom_section": None if custom_section is None else [[float(p[0]), float(p[1])] for p in custom_section],
         "custom_closed": custom_closed,
+        "grooves": grooves,
         "tip": tip,
         "tip_width": tip_width,
         "taper_from": taper_from,
@@ -605,7 +626,8 @@ def hair_canopy(  # noqa: PLR0913
     root_seam: Geometry | None = None,
     bank: Sequence[int] | str | None = None,
     seam_depth_m: float | None = None,
-    section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
+    section: Literal["flat", "crescent", "diamond"] = "crescent",
+    grooves: int = 0,
     tip: Literal["welded_point", "quad_chisel", "blunt_cap"] | None = None,
     tip_width: float | None = None,
     taper_from: float | None = None,
@@ -644,7 +666,9 @@ def hair_canopy(  # noqa: PLR0913
     `uv1`, `tangent`, `flow`, `curve_u`, `curve_root_uv`, `curve_index`, `region/outer`, `region/inner`, discrete
     curve integer attributes, `morph/*`, and `whole["materials"]`).
 
-    `tip_width`, `taper_from` and `max_turn_deg` work as in `hair_cards`; no lock narrows above its `split_u`.
+    Strips of a surface that lie side by side make good guides: a smooth crown with grooves from `split_u` on.
+    `tip_width`, `taper_from`, `grooves` and `max_turn_deg` work as in `hair_cards`; no lock narrows above its
+    `split_u`.
 
     `report["diagnostics"]` and `report["forks"]` hold the raw measurements that `hair_cards` describes.
     `report["seams"]` has one record per welded seam, in per-seam `flute_depth` order, with `split_u`,
@@ -695,6 +719,7 @@ def hair_canopy(  # noqa: PLR0913
         "section": section,
         "custom_section": None if custom_section is None else [[float(p[0]), float(p[1])] for p in custom_section],
         "custom_closed": custom_closed,
+        "grooves": grooves,
         "tip": tip,
         "tip_width": tip_width,
         "taper_from": taper_from,
@@ -717,7 +742,7 @@ def hair_sheet(  # noqa: PLR0913
     rails: Geometry,
     *,
     pairs: Sequence[tuple[int, int]] | None = None,
-    section: Literal["flat", "crescent", "diamond", "m_ridge", "fluted_canopy"] = "crescent",
+    section: Literal["flat", "crescent", "diamond"] = "crescent",
     tip: Literal["welded_point", "quad_chisel", "blunt_cap"] = "welded_point",
     thickness_m: float | None = None,
     root_thickness_floor: float = 0.01,

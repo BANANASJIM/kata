@@ -1,6 +1,7 @@
 //! Ends that are not cut straight: slanted, hollow between two points, or split into several.
 
 use glam::DVec3;
+use kata_lib::loft::step;
 
 use crate::builder::CardBuilder;
 use crate::section::SectionProfile;
@@ -23,27 +24,33 @@ fn share(section: &SectionProfile, vertex: usize) -> f64 {
     f64::midpoint(section.lateral(vertex), 1.0)
 }
 
-/// The vertices of the outer and the inner wall from the left rim to the right one.
-fn walls(section: &SectionProfile) -> [Vec<usize>; 2] {
-    let right = section.right_edge;
-    let inner = std::iter::once(0).chain((right..section.vertices.len()).rev());
-    [
-        (0..=right).collect(),
-        if section.closed { inner.collect() } else { Vec::new() },
-    ]
-}
-
-/// Where across the width each column of the outer wall goes so that every corner of the outline has one.
-fn columns(section: &SectionProfile, outline: &[[f64; 2]]) -> Result<Outline, String> {
-    let own: Vec<f64> = (0..=section.right_edge).map(|j| share(section, j)).collect();
-    if outline.len() > own.len() {
+/// Where across the width each vertex of the section goes so that every corner of the outline has one in the outer wall,
+/// and in the inner one if that has enough of them.
+pub fn columns(section: &SectionProfile, outline: &[[f64; 2]]) -> Result<Vec<f64>, String> {
+    let [outer, inner] = section
+        .wall_vertices()
+        .map(|wall| wall.iter().map(|&j| share(section, j)).collect::<Vec<_>>());
+    if outline.len() > outer.len() {
         return Err(format!(
             "a `cut` has {} corners, and the section {:?} has {} points across for them",
             outline.len(),
             section.name,
-            own.len()
+            outer.len()
         ));
     }
+    let drift = held(&outer, outline);
+    let within = if inner.len() >= outline.len() {
+        held(&inner, outline)
+    } else {
+        drift.clone()
+    };
+    Ok((0..section.vertices.len())
+        .map(|j| at(if j > section.right_edge { &within } else { &drift }, share(section, j)))
+        .collect())
+}
+
+/// The places along a wall that go to the corners of the outline, each with that of its corner.
+fn held(own: &[f64], outline: &[[f64; 2]]) -> Outline {
     let mut held = vec![[own[0], outline[0][0]]];
     let mut next = 1;
     for (k, corner) in outline.iter().enumerate().skip(1) {
@@ -56,22 +63,21 @@ fn columns(section: &SectionProfile, outline: &[[f64; 2]]) -> Result<Outline, St
         held.push([own[column], corner[0]]);
         next = column + 1;
     }
-    Ok(held)
+    held
 }
 
 /// The share of the length down to which each vertex of the section goes.
 ///
 /// The inner wall may have fewer vertices than the outline has corners. It then stays back far enough to leave the
 /// hollows open that the outer one has.
-fn reach(section: &SectionProfile, walls: &[Vec<usize>; 2], drift: &[[f64; 2]], outline: &[[f64; 2]]) -> Vec<f64> {
-    let ends = |j: usize| at(drift, share(section, j));
-    let mut reach: Vec<f64> = (0..section.vertices.len()).map(|j| at(outline, ends(j))).collect();
+fn reach(walls: &[Vec<usize>; 2], ends: &[f64], outline: &[[f64; 2]]) -> Vec<f64> {
+    let mut reach: Vec<f64> = ends.iter().map(|&x| at(outline, x)).collect();
     let [outer, inner] = walls;
     let free = |j: usize| !outer.contains(&j);
     for pair in inner.windows(2).chain(inner.windows(2).rev()) {
         let [a, b] = [pair[0], pair[1]];
         for &[x, y] in outline {
-            let t = (x - ends(a)) / (ends(b) - ends(a));
+            let t = (x - ends[a]) / (ends[b] - ends[a]);
             let over = reach[b].mul_add(t, reach[a] * (1.0 - t)) - y;
             if !(0.0..=1.0).contains(&t) || over <= 0.0 {
                 continue;
@@ -96,20 +102,20 @@ pub fn draw_back(
     section: &SectionProfile,
     rings: &[SweepRing],
     outline: &[[f64; 2]],
-) -> Result<(), String> {
-    let drift = columns(section, outline)?;
+    ends: &[f64],
+) {
     let (first, last) = (rings[0].v, rings[rings.len() - 1].v);
     let deepest = outline.iter().map(|corner| 1.0 - corner[1]).fold(0.0, f64::max);
     let from = FELT.mul_add(-deepest, last).max(first);
     if last <= from {
-        return Ok(());
+        return;
     }
     let places: Vec<Vec<DVec3>> = rings
         .iter()
         .map(|ring| ring.points.iter().map(|&id| builder.point(id)).collect())
         .collect();
-    let walls = walls(section);
-    let reached = reach(section, &walls, &drift, outline);
+    let walls = section.wall_vertices();
+    let reached = reach(&walls, ends, outline);
     let on_wall = |ring: usize, wall: &[usize], x: f64| {
         let k = wall
             .partition_point(|&j| share(section, j) < x)
@@ -119,10 +125,13 @@ pub fn draw_back(
         places[ring][a].lerp(places[ring][b], t.clamp(0.0, 1.0))
     };
     for ring in rings.iter().filter(|ring| ring.v > from) {
-        let felt = ((ring.v - from) / (last - from)).powi(2);
+        let down = (ring.v - from) / (last - from);
+        let felt = down.powi(2);
+        // The columns are in place before the strand reaches down to the deepest corner, so none bridges a hollow.
+        let aside = step(0.0, 1.0 - 1.0 / FELT, down);
         for (j, &id) in ring.points.iter().enumerate() {
             let own = share(section, j);
-            let x = (at(&drift, own) - own).mul_add(felt, own);
+            let x = (ends[j] - own).mul_add(aside, own);
             let v = (1.0 - reached[j]).mul_add(-felt, ring.v).max(first);
             let k = rings.partition_point(|other| other.v < v).clamp(1, rings.len() - 1);
             let t = (v - rings[k - 1].v) / (rings[k].v - rings[k - 1].v);
@@ -131,32 +140,4 @@ pub fn draw_back(
             builder.reseat(id, place, [rings[k - 1].points[0], rings[k].points[0]], t);
         }
     }
-    Ok(())
-}
-
-/// The section with a cap that joins its walls column by column, since an outline leaves the points of a ring at many
-/// heights.
-pub fn capped(section: &SectionProfile) -> SectionProfile {
-    let mut out = section.clone();
-    if !section.closed {
-        return out;
-    }
-    let [outer, inner] = walls(section);
-    out.cap_faces.clear();
-    let (mut i, mut j) = (0, 0);
-    while i + 1 < outer.len() || j + 1 < inner.len() {
-        let down = i + 1 == outer.len()
-            || (j + 1 < inner.len() && section.lateral(inner[j + 1]) <= section.lateral(outer[i + 1]));
-        let next = if down { inner[j + 1] } else { outer[i + 1] };
-        let face = [outer[i], inner[j], next];
-        if face[0] != face[1] && face[1] != face[2] && face[2] != face[0] {
-            out.cap_faces.push(face.to_vec());
-        }
-        if down {
-            j += 1;
-        } else {
-            i += 1;
-        }
-    }
-    out
 }
