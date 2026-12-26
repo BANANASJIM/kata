@@ -1,4 +1,4 @@
-"""What about a drawn stroke would go unseen: that it lies under the skin, or that an opening tears it."""
+"""What about a drawn stroke would go unseen: that it lies under the skin."""
 
 from __future__ import annotations
 
@@ -14,8 +14,6 @@ if TYPE_CHECKING:
 
 # How far under the skin still counts as on it, in metres.
 _ON = 1e-5
-# How many times its even steps a stroke may be apart before it is torn. Skin that stretches stays well below.
-_TORN = 6.0
 
 
 def hidden(surface: Surface, drawn: Drawn) -> float:
@@ -31,12 +29,3 @@ def hidden(surface: Surface, drawn: Drawn) -> float:
     over = np.full(len(points), np.inf)
     np.minimum.at(over, hits["ray"], hits["distance"])
     return float(deep.max()) if bool(np.all(over <= 2 * deep + _ON)) else 0.0
-
-
-def torn(drawn: Drawn) -> tuple[str, float] | None:
-    """The state in which rows of a stroke on the skin are furthest apart, and how far, when that is a tear."""
-    steps = {name: np.linalg.norm(np.diff(grid, axis=0), axis=2).max() for name, grid in drawn.states.items()}
-    even = float(np.median(np.linalg.norm(np.diff(drawn.states[REST], axis=0), axis=2)))
-    # The stroke at rest says more than any state it is torn in as well.
-    worst = REST if steps[REST] > _TORN * even else max(steps, key=lambda name: steps[name])
-    return (worst, float(steps[worst])) if steps[worst] > _TORN * even else None

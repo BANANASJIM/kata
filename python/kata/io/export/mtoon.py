@@ -242,7 +242,10 @@ def _map_kata_toon_to_mtoon(
     images: _ImageRegistry,
 ) -> dict[str, Any] | None:
     subject = f"material {mat_name}"
-    if not kata_toon:
+    if kata_toon.keys() <= {"parallax"}:
+        # It says nothing about how the surface is lit.
+        if kata_toon:
+            _manifest_entry(images.manifest, "dropped", subject, "kata_toon.parallax unsupported in VRM 1.0")
         # Writing the extension for draw state alone would switch viewers from PBR to MToon shading.
         for key in _MTOON_DRAW:
             if key in draw:

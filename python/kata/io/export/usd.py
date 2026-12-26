@@ -186,6 +186,13 @@ def _collect_materials(
         for binding in _iter_image_bindings(structured["kata_toon"]):
             _tex_coord(binding, subject)
             image_slots.add(str(binding["image"]))
+        if "parallax" in structured["kata_toon"]:
+            _manifest_entry(
+                manifest,
+                "suspect",
+                subject,
+                "kata_toon.parallax is kept for Kata; others show the picture flat",
+            )
         if isinstance(structured["open_pbr"].get("emission_luminance"), Mapping):
             _manifest_entry(
                 manifest,

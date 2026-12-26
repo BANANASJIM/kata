@@ -41,6 +41,22 @@ MORPH = "morph/"
 HINGE = "hinge"
 
 
+def in_state(geometry: Geometry, state: str | Mapping[str, float]) -> NDArray[np.float64]:
+    """How far some morphs move each point: one by name or several by weight, a pair by the name both sides share."""
+    points = np.zeros((len(geometry.point["position"]), 3))
+    for name, weight in ({state: 1.0} if isinstance(state, str) else state).items():
+        columns = [key for end in ("", ".L", ".R") if (key := f"{MORPH}{name}{end}") in geometry.point]
+        if not columns:
+            known = sorted({k.removeprefix(MORPH) for k in geometry.point if k.startswith(MORPH)})
+            pairs = {k[:-2] for k in known if k.endswith(".L")} & {k[:-2] for k in known if k.endswith(".R")}
+            shown = sorted({k[:-2] if k[:-2] in pairs else k for k in known})
+            message = f"the surface has no state {name!r}; it has {shown}"
+            raise ValueError(message)
+        for key in columns:
+            points += float(weight) * np.asarray(geometry.point[key], dtype=np.float64)
+    return points
+
+
 def is_step(name: str) -> bool:
     """Whether a point column is a way to go from each point, which turns and scales with the points themselves."""
     return name == HINGE or name.startswith(MORPH)
@@ -395,7 +411,10 @@ def surface(geometry: Geometry) -> dict[str, Any]:
 def marked_mesh(geometry: Geometry) -> dict[str, Any]:
     """Pack a polygon mesh with explicit triangle regions and landmark anchors."""
     mesh = from_geometry(geometry)
-    mesh["attributes"] = {k: v for k, v in mesh["attributes"].items() if not k.startswith("region/")}
+    # Regions of faces go as triangles. Named lines are regions of edges and stay.
+    mesh["attributes"] = {
+        k: v for k, v in mesh["attributes"].items() if not (v["level"] == "face" and k.startswith("region/"))
+    }
     return mesh | _annotations(geometry)
 
 

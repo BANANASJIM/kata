@@ -1,5 +1,6 @@
 """Draw strokes on a surface, and seat or transfer motion to layers over it."""
 
+import itertools
 from collections.abc import Mapping, Sequence
 from typing import Any, Required, TypedDict
 
@@ -8,7 +9,7 @@ from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import register
-from kata.core.value import Geometry
+from kata.core.value import Data, Geometry
 from kata.kernels import native
 from kata.kernels import stroke as stroke_kernel
 from kata.kernels.mesh import topology as mesh_topology
@@ -22,6 +23,8 @@ class Stroke(TypedDict, total=False):
 
     points: Required[Places]
     on: str
+    laid: bool
+    state: str | Mapping[str, float]
     width: Widths
     depth: Widths
     poses: Mapping[str, Places]
@@ -34,7 +37,14 @@ _BOX = 4
 _INFLUENCES = 4
 # A length this many times what a stroke is drawn on is one in other units.
 _TOO_LONG = 10.0
-_ZERO = np.zeros(1)
+# How much higher each stroke on the skin lies than the one before it, in metres, so that one covers the other.
+_OVER = 2e-5
+# Less of a stroke than this on the skin is told, as are more pieces than an opening makes, or a pose standing further.
+_LANDED = 0.5
+_PIECES = 2
+_STANDS_OFF = 4e-3
+
+type _Line = stroke_kernel.Drawn | stroke_kernel.Cut
 
 
 def _numbers(values: Any, what: str, least: float = -np.inf) -> NDArray[np.float64]:
@@ -107,6 +117,16 @@ class _Desk:
         message = f"no curve or stroke {name!r}; curves here: {sorted([*self.marks, *regions])}"
         raise ValueError(message)
 
+    def known(self) -> list[str]:
+        """The states of the surface, each pair by the name both sides share."""
+        ends = {f".{s}" for s in SIDES}
+        return sorted({state[:-2] if state[-2:] in ends else state for state in self.surface.states})
+
+    @staticmethod
+    def on_skin(spec: Stroke) -> bool:
+        """Whether a stroke lies on the skin all the way."""
+        return spec.get("on") is None or bool(spec.get("laid"))
+
     def state(self, name: str, side: str, on: str) -> str | None:
         """The morph a pose is written to, or None when it is for the other eye, hand or hem."""
         if name in self.surface.states:
@@ -148,36 +168,67 @@ class _Desk:
         if short := [pose for pose, rows in poses.items() if len(rows) != len(places)]:
             message = f"poses {short} need {len(places)} points, one for each at rest"
             raise ValueError(message)
+        width, depth = self._thickness(spec, [places, *poses.values()])
+        laid, drawn_in = self._ways(spec, base)
+        if side and _wrong_side(places):
+            message = (
+                "with mirror a stroke is drawn on the left side and again on the right. The left eye of a character is "
+                "on the right of its picture, where x is above 0"
+            )
+            raise ValueError(message)
+        return stroke_kernel.Stroke(
+            self.surface,
+            places,
+            poses,
+            width,
+            depth,
+            base,
+            SIDES.get(side, 1.0),
+            self.lift
+            + _OVER * sum(self.on_skin(self.strokes[key]) for key in itertools.takewhile(name.__ne__, self.strokes)),
+            self.spacing,
+            laid,
+            drawn_in,
+        )
+
+    def _thickness(
+        self, spec: Stroke, given: Sequence[NDArray[np.float64]]
+    ) -> tuple[NDArray[np.float64] | None, NDArray[np.float64] | None]:
+        """Width and depth, checked with every place for being in metres."""
         width, depth = (None if spec.get(key) is None else _numbers(spec[key], key, 0.0) for key in ("width", "depth"))
         if width is not None and not width.any():
             message = "width is 0 all along, so there is nothing to see"
             raise ValueError(message)
-        offsets = [rows[:, 1:] for rows in (places, *poses.values()) if rows.shape[1] == max(_PLACE)]
-        longest = max(
-            float(abs(rows).max()) for rows in (*offsets, *(v for v in (width, depth) if v is not None), _ZERO)
-        )
+        lengths = [rows[:, 1:] for rows in given if rows.shape[1] == max(_PLACE)]
+        lengths += [values for values in (width, depth) if values is not None]
+        longest = max((float(abs(rows).max()) for rows in lengths), default=0.0)
         if longest > _TOO_LONG * self.size:
             message = f"a length of {longest:g} on a surface {self.size:.3g} across; lengths are in metres"
             raise ValueError(message)
-        return stroke_kernel.Stroke(
-            self.surface, places, poses, width, depth, base, SIDES.get(side, 1.0), self.lift, self.spacing
-        )
+        return width, depth
+
+    def _ways(self, spec: Stroke, base: stroke_kernel.Curve | stroke_kernel.Stroke | None) -> tuple[bool, str]:
+        """Whether a stroke is laid on the skin from a curve, and the shape of the skin its places are on."""
+        laid, state = bool(spec.get("laid", False)), spec.get("state")
+        if laid and not isinstance(base, stroke_kernel.Curve):
+            message = "laid is for a stroke whose places are given from a curve: name it with 'on'"
+            raise ValueError(message)
+        if not state:
+            return laid, stroke_kernel.REST
+        if not self.on_skin(spec):
+            message = "state is for a stroke that lies on the skin; one on a curve has poses"
+            raise ValueError(message)
+        name = f"drawn in {state}"
+        self.surface.poses[name] = packing.in_state(self.driver, state)
+        return laid, name
 
 
-def _skin(driver: Geometry, drawn: Mapping[str, stroke_kernel.Drawn], charts: Mapping[str, Any]) -> dict[str, Any]:
-    """The driver's skin weights where each row hangs, in the order the sheets are built in."""
-    joints = np.asarray(driver.point["skin_joint"]).reshape(len(driver.point["id"]), -1)
-    used, slot = np.unique(joints, return_inverse=True)
-    dense = np.zeros((len(joints), len(used)))
-    weights = np.asarray(driver.point["skin_weight"], dtype=float).reshape(joints.shape)
-    np.add.at(dense, (np.arange(len(joints))[:, None], slot.reshape(joints.shape)), weights)
-    rows = []
-    for name in sorted(charts, key=lambda key: charts[key]["start"]):
-        chart = charts[name]
-        followed = drawn[name].follow(dense)
-        columns = [k % followed.shape[1] for k in range(chart["columns"])]
-        rows.append(followed[:, columns].reshape(-1, len(used)))
-    held = np.concatenate(rows)
+def _wrong_side(places: NDArray[np.float64]) -> bool:
+    return places.shape[1] < max(_PLACE) and bool((places[:, 0] < 0).all())
+
+
+def _skin(held: NDArray[np.float64], used: NDArray[Any]) -> dict[str, Any]:
+    """The strongest of the driver's skin weights at each point."""
     order = np.argsort(-held, axis=1, kind="stable")[:, :_INFLUENCES]
     kept = np.take_along_axis(held, order, axis=1)
     pad = _INFLUENCES - kept.shape[1]
@@ -186,46 +237,105 @@ def _skin(driver: Geometry, drawn: Mapping[str, stroke_kernel.Drawn], charts: Ma
     return {"joints": np.where(kept > 0, named, 0).astype(np.uint16), "weights": kept.astype(np.float32)}
 
 
-def _told(desk: _Desk, name: str, sides: Sequence[str], drawn: Mapping[str, stroke_kernel.Drawn]) -> dict[str, Any]:
-    """A stroke as places on its curve, its poses by the names they were given."""
+def _built(driver: Geometry, drawn: Mapping[str, _Line], boxes: Mapping[str, Any]) -> dict[str, Any]:
+    """Every stroke in one kernel mesh, with a region for each and the skin weights of the driver where it lies."""
+    grids = {name: one for name, one in drawn.items() if isinstance(one, stroke_kernel.Drawn)}
+    built = native.sheets({name: one.sheet(boxes[name]) for name, one in grids.items()}) if grids else {"charts": {}}
+    charts = built["charts"]
+    parts = [mesh_topology.sheets_pack_dict(built)] if grids else []
+    parts += [
+        stroke_kernel.piece(name, one, boxes[name]) for name, one in drawn.items() if isinstance(one, stroke_kernel.Cut)
+    ]
+    mesh = stroke_kernel.joined(parts)
+    if "skin_joint" not in driver.point:
+        return mesh
+    joints = np.asarray(driver.point["skin_joint"]).reshape(len(driver.point["id"]), -1)
+    used, slot = np.unique(joints, return_inverse=True)
+    dense = np.zeros((len(joints), len(used)))
+    weights = np.asarray(driver.point["skin_weight"], dtype=float).reshape(joints.shape)
+    np.add.at(dense, (np.arange(len(joints))[:, None], slot.reshape(joints.shape)), weights)
+    rows = []
+    for name in sorted(charts, key=lambda key: charts[key]["start"]):
+        followed = grids[name].follow(dense)
+        columns = [k % followed.shape[1] for k in range(charts[name]["columns"])]
+        rows.append(followed[:, columns].reshape(-1, len(used)))
+    rows += [one.follow(dense) for name, one in drawn.items() if name not in grids]
+    return mesh | _skin(np.concatenate(rows), used)
+
+
+def _told(desk: _Desk, name: str, sides: Sequence[str], drawn: Mapping[str, _Line]) -> dict[str, Any]:
+    """A stroke as `strokes` takes it, with its places on the curve it is on, and its poses by the names given."""
+    spec: dict[str, Any] = Data(dict(desk.strokes[name])).to_plain()
+    if not drawn[_grid(name, sides[0])].relative:
+        return spec
     poses: dict[str, Any] = {}
     for side in reversed(sides):
         rows = {state: places.round(5).tolist() for state, places in drawn[_grid(name, side)].relative.items()}
         poses |= {pose: rows[state] for state, pose in desk.poses[name, side].items()}
-    return {"points": rows[stroke_kernel.REST]} | ({"poses": poses} if poses else {})
+    return spec | {"points": rows[stroke_kernel.REST]} | ({"poses": poses} if poses else {})
 
 
 def _grid(name: str, side: str) -> str:
     return f"{name}.{side}" if side else name
 
 
-def _warnings(desk: _Desk, sides: Sequence[str], drawn: Mapping[str, stroke_kernel.Drawn]) -> list[str]:
+def _warnings(desk: _Desk, sides: Sequence[str], drawn: Mapping[str, _Line]) -> list[str]:
     """What would otherwise only show in a picture."""
     found = []
-    for name, spec in desk.strokes.items():
+    for name in desk.strokes:
         one = drawn[_grid(name, sides[0])]
-        if deep := stroke_kernel.hidden(desk.surface, one):
+        if isinstance(one, stroke_kernel.Drawn) and (deep := stroke_kernel.hidden(desk.surface, one)):
             found.append(
                 f"stroke {name!r} lies under the skin, up to {1000 * deep:.1f} mm deep, and does not show. Move its "
                 "points forward, or give [x, y] and it lies on the skin"
             )
-        if spec.get("on") is None and (tear := stroke_kernel.torn(one)):
-            state, gap = tear
-            when = f"in {state}" if state else "at rest"
+        if isinstance(one, stroke_kernel.Cut) and one.pieces > _PIECES:
             found.append(
-                f"stroke {name!r} is torn {when}: two of its rows are {1000 * gap:.1f} mm apart, as over an open eye "
-                "or mouth. Keep it to one side"
+                f"stroke {name!r} broke into {one.pieces} separate pieces, as around a fold or an ear; check a picture "
+                "or split it into strokes"
             )
+        if desk.on_skin(desk.strokes[name]) and one.landed < _LANDED:
+            found.append(
+                f"only {one.landed:.0%} of stroke {name!r} is on skin that is seen from where it faces; the rest is "
+                "over an opening, beside the skin or behind other skin, as an ear"
+            )
+        if isinstance(one, stroke_kernel.Drawn):
+            found += [
+                f"stroke {name!r} stands up to {1000 * off:.0f} mm off the skin in "
+                f"{desk.poses[name, sides[0]][pose]!r}, "
+                "since the skin comes that far forward there in other states. Keep the pose further from the eye"
+                for pose, off in one.off.items()
+                if off > _STANDS_OFF
+            ]
         strange = {pose for state, pose in desk.poses[name, sides[0]].items() if state not in desk.surface.states}
+        if desk.on_skin(desk.strokes[name]):
+            # One that slides over the skin has poses of its own. Only one of a kind the skin has can be a slip.
+            families = {state.split(".")[0] for state in desk.known()}
+            strange = {pose for pose in strange if pose.split(".")[0] in families}
         if strange and desk.surface.states:
-            known = sorted(
-                {state[:-2] if state[-2:] in {f".{s}" for s in SIDES} else state for state in desk.surface.states}
-            )
             found.append(
                 f"stroke {name!r} has poses {sorted(strange)} that the surface under it does not take, so it moves "
-                f"alone in them. The surface takes {known}"
+                f"alone in them. The surface takes {desk.known()}"
             )
     return found
+
+
+def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str, NDArray[np.float64] | None]]:
+    """Every stroke on every side, and the box its UVs go into."""
+    drawn: dict[str, _Line] = {}
+    boxes: dict[str, NDArray[np.float64] | None] = {}
+    for name, side in itertools.product(desk.strokes, sides):
+        uv = desk.strokes[name].get("uv")
+        try:
+            drawn[_grid(name, side)] = desk.stroke(name, side).drawn
+            boxes[_grid(name, side)] = box = None if uv is None else _numbers(uv, "uv")
+            if box is not None and len(box) != _BOX:
+                message = "uv needs [u0, v0, u1, v1]"
+                raise ValueError(message)  # noqa: TRY301
+        except ValueError as error:
+            message = f"stroke {name!r}: {error}"
+            raise ValueError(message) from error
+    return drawn, boxes
 
 
 @register(id="layer_strip")
@@ -239,28 +349,41 @@ def layer_strip(
 ) -> tuple[Geometry, dict[str, Any]]:
     """Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim.
 
-    Each stroke is `{"points", "on"?, "width"?, "depth"?, "poses"?, "uv"?}`, in metres.
+    Each stroke is `{"points", "on"?, "laid"?, "state"?, "width"?, "depth"?, "poses"?, "uv"?}`, in metres.
 
     - `points`: `[x, y, z]`, as `Picture.points_at` reads them off a picture, or `[x, y]` in front view, which takes the
       depth of the skin, or of the curve it is on where that is further forward. On a curve also
-      `[t, out, up, forward]`: how far along it, 0 to 1, and how far off it. The report has `strokes` in this last form,
-      which fits another face too.
+      `[t, out, up, forward]`: how far along it, 0 to 1, and how far off it. `report["strokes"]` is `strokes` with
+      the places of those on a curve in this last form, which fits another face too: change a point and give it back.
     - `on`: what it hangs on: numbered landmarks such as `eye.L.upper`, which `eye_rig` names, an `edge["region/*"]`, or
       another stroke. Without it the stroke lies on the skin.
+    - `laid`: True lays a stroke on the skin though its places are given from a curve. A crease 5 mm above the lid is
+      `{"on": "eye.L.upper", "laid": True, "width": [0, .001, 0], "points": [[0, 0, .003, 0], [.5, 0, .005, 0],
+      [1, 0, .004, 0]]}` on any face.
+    - A stroke on the skin that crosses an open eye or the line between two lips is cut there, and each piece goes with
+      its own side. `state` says in which state its places are, by name or by weights such as `{"eye.blink": 0.5}`: a
+      scar over the eye drawn with `"state": "eye.blink"` is one line when the eye is shut.
     - `width`: one number, or several from start to end; `[0.003, 0]` runs out in a point. A stroke on a curve without a
-      width fills from the curve out to its points, as the body of a lash does.
+      width fills from the curve out to its points, as the body of a lash does. One on the skin gets no wider where a
+      state stretches the skin.
     - `depth`: thickness. A filling stroke has it at the curve and thins to its edge.
     - A stroke on another one is drawn out of its edge, or out of the side of one with a width, and begins inside it, so
       the two look like one piece: a lash with its points. They stay two shells. Its width is how much of the edge it
       takes, then narrower.
-    - `poses`: the same points in another state, for what turns over: `{"eye.blink": [...]}`. In every state without
-      points the stroke goes with what it hangs on.
+    - `poses`: the same points in another state, for what turns over: `{"eye.blink": [...]}`, or for what moves by
+      itself: `{"brow.angry": [...]}`. In every state without points the stroke goes with what it hangs on. One on the
+      skin that has poses, as a brow, slides over it as a sheet of its own. It stays in front of what the lids do under
+      it, for which it may stand a little off the skin, and is not cut at an opening.
     - `uv`: `[u0, v0, u1, v1]`, its place in an image, all of it unless given. `u` runs along the stroke and `v` across
       it. On a thick one `v` goes over the front to 0.5 and back behind it to 1; of a lash the front is the lower face,
       from the lid to the edge, and the back the upper one.
 
-    Makeup with an edge is a stroke; what fades out belongs in the picture of the face. Keep a stroke on the skin to one
-    side of a slit that opens, such as a mouth, or it is torn with it.
+    Of two strokes on the skin that cross, the later one lies on top. Give a part drawn over another a larger `lift_m`.
+
+    `report["landed"]` has how much of each stroke on the skin is on it, 0 to 1. The rest is over an opening, as the
+    middle of a scar over an open eye, or behind other skin.
+
+    Makeup with an edge is a stroke; what fades out is painted with `texture.paint`.
 
     `mirror` draws the left side again on the right, with `eye.L.upper` read as `eye.R.upper`. The part has a region for
     each name up to its first dot, so `lash.1` and `lash.2` are both `lash`, and `lash.L`, `lash.R` when mirrored.
@@ -280,29 +403,14 @@ def layer_strip(
         raise ValueError(message)
     desk = _Desk(driver, strokes, lift_m, spacing_m)
     sides = tuple(SIDES) if mirror else ("",)
-    drawn: dict[str, stroke_kernel.Drawn] = {}
-    sheets: dict[str, Any] = {}
+    drawn, boxes = _draw(desk, sides)
+    geometry = packing.to_geometry(_built(driver, drawn, boxes))
     stems: dict[str, set[str]] = {}
-    for name, spec in strokes.items():
-        for side in sides:
-            grid = _grid(name, side)
-            try:
-                drawn[grid] = desk.stroke(name, side).drawn
-                box = None if spec.get("uv") is None else _numbers(spec["uv"], "uv")
-                if box is not None and len(box) != _BOX:
-                    message = "uv needs [u0, v0, u1, v1]"
-                    raise ValueError(message)  # noqa: TRY301
-            except ValueError as error:
-                message = f"stroke {name!r}: {error}"
-                raise ValueError(message) from error
-            sheets[grid] = drawn[grid].sheet(box)
-            stem = name.split(".")[0]
-            for region in (stem, f"{stem}.{side}") if side else (stem,):
-                stems.setdefault(region, set()).add(grid)
-    built = native.sheets(sheets)
-    skin = _skin(driver, drawn, built["charts"]) if "skin_joint" in driver.point else {}
-    geometry = packing.to_geometry(mesh_topology.sheets_pack_dict(built) | skin)
-    regions: dict[str, Any] = {f"region/{grid}": None for grid in sheets}
+    for name, side in itertools.product(strokes, sides):
+        stem = name.split(".")[0]
+        for region in {stem, _grid(stem, side)}:
+            stems.setdefault(region, set()).add(_grid(name, side))
+    regions: dict[str, Any] = {f"region/{grid}": None for grid in drawn}
     regions |= {
         f"region/{stem}": np.any([geometry.face[f"region/{grid}"] for grid in grids], axis=0)
         for stem, grids in stems.items()
@@ -314,7 +422,12 @@ def layer_strip(
             pose = morph[:-2] if mirror else morph
             fresh.setdefault(pose, set()).add(morph)
     report: dict[str, Any] = {
-        "strokes": {name: _told(desk, name, sides, drawn) for name in strokes if drawn[_grid(name, sides[0])].relative},
+        "strokes": {name: _told(desk, name, sides, drawn) for name in strokes},
+        "landed": {
+            name: round(min(drawn[_grid(name, side)].landed for side in sides), 4)
+            for name, spec in strokes.items()
+            if desk.on_skin(spec)
+        },
         "expressions": {
             pose: {"morphs": [{"morph": morph, "weight": 1.0} for morph in sorted(morphs)]}
             for pose, morphs in sorted(fresh.items())

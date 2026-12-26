@@ -250,7 +250,7 @@ def _some(ids: NDArray[np.uint64]) -> str:
 
 @register(id="morph")
 def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, Any]]:
-    """Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, a corrective, any blendshape.
+    """Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, any blendshape.
 
     Each keyword is the name of a morph and gives the whole shape at weight 1. Make that shape with any tool from the
     same geometry, in a slot of its own: a pull, a transform, a sculpt, another loft of the same sections. The morph is
@@ -264,7 +264,9 @@ def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, A
     as skin, teeth and tongue, take the same name. Other morphs stay, one of the same name is replaced. The report has
     `moved` with the number of points and `max_m` for each name.
     A step that gives the geometry another shape, as a pull into another face does, leaves its morphs as they are: fit
-    them to it with `deform.transfer_morphs`.
+    them to it with `deform.transfer_morphs`. A corrective is not one of these: it is what a posed shape lacks after
+    skinning, and the whole posed shape kept here would bend twice once the bones move. `skin.skin_correctives` makes it
+    from the shape in its pose.
     See also: `expression_mix`, to combine them into expressions, `skin.pose_skin`, to apply them for good.
 
     >>> from kata.core.value import Geometry

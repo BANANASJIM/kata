@@ -12,12 +12,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.kernels.stroke.cut import Cut, Laid
 from kata.kernels.stroke.line import (
     REST,
     SMOOTH,
     XY,
     XYZ,
-    Anchors,
     Curve,
     Surface,
     dot,
@@ -29,6 +29,7 @@ from kata.kernels.stroke.line import (
     turned,
     unit,
 )
+from kata.kernels.stroke.slide import Sliding
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -55,10 +56,6 @@ _SUNK = 0.8
 _RISE = 0.3
 # Beyond this lean a stroke runs along its curve rather than away from it.
 _ALONG = (0.7, 0.98)
-# A band on the skin gets two more columns for each of these many rows' worth of width.
-_COLUMN = 4
-# Rows either way over which a band drawn in front view stays in front of a fold.
-_BRIDGE = 2
 
 
 @dataclass(frozen=True)
@@ -74,19 +71,20 @@ class Stroke:
     sign: float
     lift: float
     spacing: float
-
-    def _line(self) -> _Hanging | _Grown | _Laid:
-        if isinstance(self.on, Stroke):
-            return _Grown(self, self.on.drawn)
-        return _Laid(self) if self.on is None else _Hanging(self, self.on)
+    # Lies on the skin though its places are given from a curve.
+    laid: bool = False
+    # The state its places are in.
+    base: str = REST
 
     @cached_property
-    def drawn(self) -> Drawn:
-        """The stroke as a grid of points in every state it takes."""
-        line = self._line()
-        if isinstance(line, _Hanging):
-            return line.sheet() if self.width is None else line.ribbon()
-        return line.build()
+    def drawn(self) -> Drawn | Cut:
+        """The stroke in every state it takes: a grid of points, or a piece of the skin."""
+        if isinstance(self.on, Stroke):
+            return _Grown(self, self.on.drawn).build()
+        if self.on is None or self.laid:
+            return _slid(self) if self.states else Laid(self).build()
+        line = _Hanging(self, self.on)
+        return line.sheet() if self.width is None else line.ribbon()
 
     def place(self, rows: Array) -> Array:
         """Places as the caller wrote them, on this side."""
@@ -115,6 +113,9 @@ class Drawn:
     follow: Callable[[Array], Array]
     relative: Mapping[str, Array] = field(default_factory=dict)
     body: _Sheet | _Band | None = None
+    # How far each pose has it stand off the skin, and how much of it is on the skin at rest, 0 to 1.
+    off: Mapping[str, float] = field(default_factory=dict)
+    landed: float = 1.0
 
     def sheet(self, uv: Array | None) -> dict[str, Any]:
         """The grid as `native.sheets` takes it, its UVs inside the box `uv` when one is given."""
@@ -161,7 +162,7 @@ class _Hanging:
         return points, t, points - base
 
     def _on(self, t: Array, state: str) -> Array:
-        return read_at(self.curve.points(state), self.curve.at, t)
+        return self.curve.on(t, state)
 
     def controls(self, state: str) -> Array:
         """Where the places given are in a state: as drawn for it, or carried by the curve."""
@@ -349,8 +350,8 @@ class _Band(_Body):
 class _Grown:
     """A stroke drawn out of the edge or the side of another, so that both are one piece."""
 
-    def __init__(self, stroke: Stroke, parent: Drawn) -> None:
-        if parent.body is None:
+    def __init__(self, stroke: Stroke, parent: Drawn | Cut) -> None:
+        if isinstance(parent, Cut) or parent.body is None:
             message = (
                 "a stroke grows out of a thick one that hangs on a curve; that one lies on the skin or has no depth"
             )
@@ -467,107 +468,18 @@ class _Grown:
         )
 
 
-class _Laid:
-    """A stroke on the skin itself."""
+def _slid(stroke: Stroke) -> Drawn:
+    """A stroke that slides over the skin by itself."""
+    sheet = Sliding(stroke)
+    states, places, off = sheet.grids()
+    shape = states[REST].shape
+    uv = _uv(sheet.at, (sheet.x + 1) / 2)
+    front = places.read(stroke.surface.normals(REST)).reshape(shape)
 
-    def __init__(self, stroke: Stroke) -> None:
-        if stroke.width is None:
-            message = "a stroke on the skin needs a width; only one on a curve can fill from there"
-            raise ValueError(message)
-        self.stroke, self.width = stroke, stroke.width
-        widest = float(self.width.max()) / stroke.spacing
-        self.x = np.linspace(-1, 1, 3 + 2 * int(widest // _COLUMN))
-        self.rest = self._line(REST)
-        self.knots = knots(self.rest)
-        self.at = stroke.rows(self.rest)
+    def follow(values: Array) -> Array:
+        return places.read(values).reshape(*shape[:2], -1)
 
-    def _rows(self, state: str) -> Array:
-        rows = self.stroke.place(self.stroke.states.get(state, self.stroke.places))
-        if rows.shape[1] > XYZ:
-            message = "[t, out, up, forward] is a place on a curve; name the curve with 'on'"
-            raise ValueError(message)
-        return rows
-
-    def _line(self, state: str) -> Array:
-        """The places given as points on the skin."""
-        surface, rows = self.stroke.surface, self._rows(state)
-        if rows.shape[1] == XYZ:
-            return surface.nearest(rows, state).read(surface.at(state))
-        found, missed = surface.seen(rows, state)
-        if missed.any():
-            message = (
-                f"no skin faces the front at {rows[missed].tolist()}, as over an open eye or beside the head; give "
-                "[x, y, z] there, or a curve to hang on"
-            )
-            raise ValueError(message)
-        return found.read(surface.at(state))
-
-    def _under(self, points: Array, state: str, *, front: bool) -> Anchors:
-        """The skin behind some points in front view, or else the nearest."""
-        surface = self.stroke.surface
-        if not front:
-            return surface.nearest(points, state)
-        found, missed = surface.seen(points[:, :XY], state)
-        if missed.any():
-            # Past the rim of an opening.
-            beside = surface.nearest(points[missed], state)
-            found.points[missed], found.weights[missed] = beside.points, beside.weights
-        return found
-
-    def _band(self, line: Array, state: str, *, front: bool) -> Anchors:
-        """Where the band about a line lies on the skin, as wide as it was told whatever the skin does."""
-        surface = self.stroke.surface
-        # Places read off the front view are drawn there, width and all, however the skin leans.
-        normal = (
-            np.broadcast_to([0.0, 0.0, 1.0], line.shape)
-            if front
-            else surface.nearest(line, state).read(surface.normals(state))
-        )
-        across = self.stroke.sign * unit(np.cross(normal, np.gradient(line, axis=0)))
-        half = profile(self.width, self.at)[:, None, None] / 2
-        band = line[:, None] + across[:, None] * half * self.x[:, None]
-        return self._under(band.reshape(-1, XYZ), state, front=front)
-
-    def build(self) -> Drawn:
-        """A band that keeps to the skin, a little above it."""
-        surface = self.stroke.surface
-        front = {state: self._rows(state).shape[1] == XY for state in (REST, *self.stroke.states)}
-        middle = self._under(spline(self.rest, self.knots, self.at), REST, front=front[REST])
-        shape = (len(self.at), len(self.x), XYZ)
-        ridge = profile(self.stroke.depth, self.at)[:, None] * (1 - self.x**2)
-
-        def lay(state: str) -> tuple[Anchors, bool]:
-            seen = front.get(state, front[REST])
-            drawn = state in self.stroke.states
-            line = spline(self._line(state), self.knots, self.at) if drawn else middle.read(surface.at(state))
-            return self._band(line, state, front=seen), seen
-
-        def grid(state: str) -> Array:
-            places, seen = lay(state)
-            skin, up = places.read(surface.at(state)), unit(places.read(surface.normals(state)))
-            up = up.reshape(shape)
-            points = np.asarray(skin.reshape(shape) + up * self.stroke.lift)
-            if seen:
-                # Drawn in front view, the band bridges the folds it crosses rather than sinking into them.
-                points[..., 2] = _bridged(points[..., 2])
-            return points + up * ridge[..., None]
-
-        rest = lay(REST)[0]
-        moved = {name for name, shift in surface.states.items() if np.any(rest.read(shift))}
-        return Drawn(
-            {name: grid(name) for name in (REST, *sorted(moved | self.stroke.states.keys()))},
-            _uv(self.at, (self.x + 1) / 2),
-            rest.read(surface.normals(REST)).reshape(shape),
-            lambda values: rest.read(values).reshape(*shape[:2], -1),
-        )
-
-
-def _bridged(depth: Array) -> Array:
-    """A grid of depths that stays in front of its own steps."""
-    rows, columns = (np.arange(-_BRIDGE, _BRIDGE + 1)[:, None] + np.arange(n) for n in depth.shape)
-    near = [np.clip(at, 0, n - 1) for at, n in zip((rows, columns), depth.shape, strict=True)]
-    front = depth[near[0]].max(axis=0)[:, near[1]].max(axis=1)
-    return np.asarray(np.maximum(depth, front[near[0]].mean(axis=0)))
+    return Drawn(states, uv, front, follow, sheet.relative(), off=off, landed=sheet.landed)
 
 
 def _around(front: Array) -> Array:

@@ -1,12 +1,13 @@
 use super::{
     data::{Data, Design},
-    frame::Eye,
+    frame::{Eye, Skins, near_skin},
     lids::{self, BLINK, Ends, HALF, Lid, Lids, REST, State, sided},
     opening::Opening,
+    support::Clearance,
     surfaces::Surfaces,
 };
 use crate::Error;
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use kata_model::{Mesh, Morph};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -145,6 +146,93 @@ impl Eye<'_> {
     }
 }
 
+impl Eye<'_> {
+    /// How the lids follow a look up and down.
+    fn looks(&self, follow: &[(usize, f64)], field: &[Influence]) -> [(String, Vec<DVec3>); 2] {
+        let rise = self.gaze_rise();
+        [("eye.look_up", 1.), ("eye.look_down", -1.)].map(|(name, sign)| {
+            let mut delta = vec![DVec3::ZERO; self.xyz.len()];
+            for &(v, share) in follow {
+                delta[v] = self.support.look(self.xyz[v], sign * share, rise, self.d.turn_deg);
+            }
+            let mut out = vec![DVec3::ZERO; self.xyz.len()];
+            self.spread(field, &delta, &mut out);
+            (sided(name, self.o.side), out)
+        })
+    }
+}
+
+/// What an eye with a pivot of its own could have in place of it to stay behind the skin.
+pub struct Reach {
+    /// A pivot nearer to the iris on the same line, so that the eye goes on turning the way it was told.
+    pub nearer: Option<DVec3>,
+    /// How far the eye may turn about it, in degrees.
+    pub turn: Option<f64>,
+    /// The middle of the ball, as a pivot is written.
+    pub middle: DVec3,
+}
+
+const REACH_STEPS: usize = 7;
+
+impl Eye<'_> {
+    /// Whether the iris stays behind the skin about a pivot that lies elsewhere and with another turn.
+    fn stays(&self, mesh: &Mesh, (follow, field): (&[(usize, f64)], &[Influence]), shift: DVec3, turn: f64) -> bool {
+        let d = Design {
+            turn_deg: turn,
+            ..self.d.clone()
+        };
+        let mut support = self.support;
+        support.pivot += shift;
+        let eye = Eye {
+            d: &d,
+            support,
+            xyz: self.xyz.clone(),
+            own: Vec::new(),
+            clearance: Clearance::default(),
+            ..*self
+        };
+        let Some(mut skins) = Skins::new(mesh, &self.xyz, self.scale, self.o.side, self.d) else {
+            return true;
+        };
+        let [up, down] = eye
+            .looks(follow, field)
+            .map(|(_, delta)| near_skin(mesh, &self.xyz, self.scale, |v| delta[v]));
+        skins.follow([down, up]);
+        // Half the way it may sink is left over, for one who follows a rounded number.
+        support.optic_setback(self.t, &d, turn, &|p, pitch| skins.front(p, pitch), 0.) <= self.t.motion.sink / 2.
+    }
+
+    /// What keeps the iris behind the skin in place of a given pivot.
+    fn reach(&self, mesh: &Mesh, lids: (&[(usize, f64)], &[Influence])) -> Option<Reach> {
+        let middle = self.support.middle(self.d)?;
+        let given = DVec3::from(self.d.anatomy.as_ref()?.pivot?);
+        let most = |fits: &dyn Fn(f64) -> bool, near: f64, far: f64| {
+            let (mut good, mut bad) = (near, far);
+            fits(near).then(|| {
+                for _ in 0..REACH_STEPS {
+                    let half = f64::midpoint(good, bad);
+                    *(if fits(half) { &mut good } else { &mut bad }) = half;
+                }
+                good
+            })
+        };
+        let turn = self.d.turn_deg;
+        let sight = self.iris(DVec2::ZERO) - self.support.pivot;
+        // As far along the line of sight as brings it level with the middle of the ball.
+        let level = (middle.z - given.z) / sight.z;
+        Some(Reach {
+            nearer: (level > 0.)
+                .then(|| most(&|k| self.stays(mesh, lids, sight * k, turn), level, 0.))
+                .flatten()
+                .map(|k| given + sight * k),
+            turn: most(&|angle| self.stays(mesh, lids, DVec3::ZERO, angle), 1., turn),
+            middle,
+        })
+    }
+}
+
+/// How far behind the turned iris the white is put, in opening widths.
+const CLEAR: f64 = 1e-3;
 const BLINK_ARC: &str = "eye.blink_arc";
 
 #[derive(Default)]
@@ -235,10 +323,31 @@ pub struct Fitted {
     pub made: BTreeSet<String>,
 }
 
+/// About a pivot of its own the iris would turn into the white, which can lie deeper unseen.
+fn deepen_white(
+    (rest, mesh): (&[DVec3], &Mesh),
+    openings: &[Opening],
+    d: &mut Design,
+    data: &Data,
+    surfaces: Option<&Surfaces>,
+    report: &mut super::FitReport,
+) -> Result<(), Error> {
+    let mut gap = 0_f64;
+    for o in openings {
+        let eye = Eye::new(rest, Some((mesh, d)), o, d, data, surfaces)?;
+        gap = gap.max(eye.turn_gap().filter(|_| !eye.clearance.astray).unwrap_or_default());
+    }
+    if gap > 0. {
+        d.sclera_depth += gap + CLEAR;
+        report.white(gap * openings[0].width);
+    }
+    Ok(())
+}
+
 pub fn fit(
     mesh: &mut Mesh,
     openings: &[Opening],
-    d: &Design,
+    d: &mut Design,
     data: &Data,
     drawn: &Lids,
     surfaces: Option<&Surfaces>,
@@ -291,21 +400,27 @@ pub fn fit(
             install(mesh, blink, delta);
         }
     }
+    if d.anatomy.as_ref().is_some_and(|a| a.pivot.is_some()) {
+        // Such an eye does not keep under its lids by itself, so it is fitted to where they follow it.
+        for (o, (moved, _, field)) in openings.iter().zip(&moves) {
+            let eye = Eye::new(&rest, Some((mesh, d)), o, d, data, surfaces)?;
+            for (name, delta) in eye.looks(&moved.follow, field) {
+                install(mesh, name, delta);
+            }
+        }
+    }
+    deepen_white((&rest, mesh), openings, d, data, surfaces, report)?;
+    let d = &*d;
+    let mut astray = Vec::new();
     for (o, (mut moved, states, field)) in openings.iter().zip(moves) {
         let eye = Eye::new(&rest, Some((mesh, d)), o, d, data, surfaces)?;
+        let count = report.count();
         eye.support.check(&eye.rim(), d)?;
         report.setback(&eye);
         report.deviation(&eye);
         report.iris(&eye);
-        let rise = eye.gaze_rise();
-        for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
-            let mut delta = vec![DVec3::ZERO; rest.len()];
-            for &(v, share) in &moved.follow {
-                delta[v] = eye.support.look(eye.xyz[v], sign * share, rise, d.turn_deg);
-            }
-            let mut out = vec![DVec3::ZERO; rest.len()];
-            eye.spread(&field, &delta, &mut out);
-            moved.morphs.entry(sided(name, o.side)).or_insert(out);
+        for (name, delta) in eye.looks(&moved.follow, &field) {
+            moved.morphs.entry(name).or_insert(delta);
         }
         for (name, delta) in moved.morphs {
             install(mesh, name, delta);
@@ -328,7 +443,13 @@ pub fn fit(
                 .collect();
             eye.check_closure(mesh, &influence, &fixed, report);
         }
+        if eye.clearance.astray {
+            // All of it comes from the pivot, and is worth telling once.
+            report.withdraw(count);
+            astray.extend(eye.reach(mesh, (&moved.follow, &field)).map(|reach| (o.side, reach)));
+        }
     }
+    report.astray(&astray);
     Ok(Fitted { told, made })
 }
 

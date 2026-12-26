@@ -222,6 +222,9 @@ impl Eye<'_> {
     }
 }
 
+const SETBACK_ROUNDS: usize = 12;
+const SETBACK_STEP: f64 = 1e-4;
+
 #[derive(Clone, Copy)]
 enum Shape {
     Cap(Cap),
@@ -250,6 +253,8 @@ impl Shape {
 pub struct Clearance {
     pub setback: f64,
     pub for_iris: bool,
+    /// The iris swings too far under the skin to be moved back behind it.
+    pub astray: bool,
     pub shortfall: f64,
 }
 
@@ -373,13 +378,18 @@ impl Support {
     }
 
     // The artwork can swing beyond the white. Sample its unwrapped outer
-    // edge at rest and at the axial and diagonal limits of lid follow. Only
-    // the default pivot translates with the support during a refit.
-    fn optic_setback(&self, cap: Cap, t: &Data, rig: &Design, skin: &impl Fn(DVec2) -> [f64; 2]) -> f64 {
+    // edge at rest and at the axial and diagonal limits of lid follow. The
+    // default pivot translates with the support during a refit; a given one stays,
+    // so what moves back comes round with the turn, to where the skin is another.
+    pub fn optic_setback(
+        &self,
+        t: &Data,
+        rig: &Design,
+        turn_deg: f64,
+        skin: &impl Fn(DVec2, f64) -> [f64; 2],
+        from: f64,
+    ) -> f64 {
         let a = rig.anatomy.as_ref().expect("cap support");
-        if cap.flatten == 0. || a.pivot.is_some() {
-            return 0.;
-        }
         let shared = Self {
             at: DVec2::new(rig.iris_out, rig.iris_up),
             iris_z: -rig.iris_depth,
@@ -387,23 +397,35 @@ impl Support {
             ..*self
         };
         let pole = shared.surface(DVec2::ZERO) - DVec3::Z * (rig.iris_recess + rig.concavity);
-        let forward = (pole - self.pivot).normalize();
         let axes = DVec2::new(rig.iris_width, rig.iris_height) / 2.;
         let edge: Vec<_> = disk_points(t.probe.iris[0], 1)
             .skip(1)
-            .map(|p| shared.surface(p * axes) - self.pivot)
+            .map(|p| shared.surface(p * axes))
             .collect();
-        let angles = [-rig.turn_deg, 0., rig.turn_deg];
-        let mut setback: f64 = 0.;
-        for yaw in angles {
-            for pitch in angles {
+        let angles = [-turn_deg, 0., turn_deg];
+        let mut setback = from;
+        for _ in 0..SETBACK_ROUNDS {
+            let back = DVec3::Z * setback;
+            let (pivot, own) = if a.pivot.is_some() {
+                (self.pivot, true)
+            } else {
+                (self.pivot - back, false)
+            };
+            let forward = (pole - back - pivot).normalize();
+            let mut out: f64 = 0.;
+            for (yaw, pitch) in angles.iter().flat_map(|&yaw| angles.map(|pitch| (yaw, pitch))) {
                 let turn = super::gaze::turn(forward, yaw, pitch);
-                for &v in &edge {
-                    let q = self.pivot + turn * v;
-                    for z in skin(q.truncate()).into_iter().filter(|z| z.is_finite()) {
-                        setback = setback.max(q.z + rig.lid_depth - z);
+                let along = if own { (turn * DVec3::Z).z } else { 1. };
+                for &p in &edge {
+                    let q = pivot + turn * (p - back - pivot);
+                    for z in skin(q.truncate(), pitch).into_iter().filter(|z| z.is_finite()) {
+                        out = out.max((q.z + rig.lid_depth - z) / along);
                     }
                 }
+            }
+            setback += out;
+            if out < SETBACK_STEP || setback - from > 2. * t.motion.sink {
+                break;
             }
         }
         setback
@@ -431,7 +453,7 @@ impl Support {
         rig: &Design,
         local: &Design,
         height: f64,
-        skin: impl Fn(DVec2) -> [f64; 2],
+        skin: impl Fn(DVec2, f64) -> [f64; 2],
     ) -> Clearance {
         let Shape::Cap(mut cap) = self.shape else {
             return Clearance::default();
@@ -442,7 +464,7 @@ impl Support {
                 .map(|p| {
                     let xy = p * axes;
                     let z = cap.front(xy, d.sclera_depth) + d.lid_depth;
-                    skin(xy)
+                    skin(xy, 0.)
                         .into_iter()
                         .filter(|s| s.is_finite())
                         .map(|s| z - s)
@@ -453,10 +475,21 @@ impl Support {
         // Across a tall opening a flattened iris uses up the radial gap before
         // the lids even start moving. Reserve the lost curvature over that span.
         let rise = sag(cap.radius, 1., DVec2::Y * height / 2.);
-        let optics =
-            (cap.flatten * (rise + rig.lid_depth - rig.iris_depth)).max(self.optic_setback(cap, t, rig, &skin));
+        let flat = cap.flatten * (rise + rig.lid_depth - rig.iris_depth);
         let skin_depth = required(rig);
-        let setback = skin_depth.max(optics);
+        let sunk = |turn_deg: f64, from: f64| {
+            if cap.flatten == 0. {
+                from
+            } else {
+                self.optic_setback(t, rig, turn_deg, &skin, from)
+            }
+        };
+        let still = sunk(0., skin_depth.max(flat));
+        let turning = sunk(rig.turn_deg, still);
+        // An iris that swings far under the skin about a pivot of its own would have to sink out of sight.
+        let own = rig.anatomy.as_ref().is_some_and(|a| a.pivot.is_some());
+        let astray = own && turning - still > t.motion.sink;
+        let setback = if astray { still } else { turning };
         // A socket override cannot move the other groups or their pivot.
         let profile = |d: &Design| (d.sclera_flare, d.sclera_depth, d.lid_depth);
         let shortfall = if profile(local) == profile(rig) {
@@ -472,8 +505,17 @@ impl Support {
         Clearance {
             setback,
             shortfall,
-            for_iris: optics > skin_depth,
+            for_iris: setback > skin_depth,
+            astray,
         }
+    }
+
+    /// The middle of the ball, as a pivot is written, where a pivot is given.
+    pub fn middle(&self, rig: &Design) -> Option<DVec3> {
+        let (Shape::Cap(cap), Some(given)) = (self.shape, rig.anatomy.as_ref()?.pivot) else {
+            return None;
+        };
+        Some(cap.center - DVec3::Z * (self.pivot.z - given[2]))
     }
 
     pub fn check(&self, rim: &[DVec3], d: &Design) -> Result<(), Error> {

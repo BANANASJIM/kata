@@ -18,6 +18,7 @@ KATA_TOON_KEYS = frozenset(
         "rim",
         "outline",
         "uv_animation",
+        "parallax",
         "ramp",
         "shadow_threshold",
         "shadow_threshold_mask",

@@ -23,6 +23,8 @@
     "uv_anim_scroll_x": {"path": "kata_toon.uv_animation.scroll_x", "type": "f32", "default": 0.0},
     "uv_anim_scroll_y": {"path": "kata_toon.uv_animation.scroll_y", "type": "f32", "default": 0.0},
     "uv_anim_rotation": {"path": "kata_toon.uv_animation.rotation", "type": "f32", "default": 0.0},
+    "parallax_depth": {"path": "kata_toon.parallax.depth", "type": "f32", "default": 0.0},
+    "parallax_height": {"path": "kata_toon.parallax.height", "type": "f32", "default": 1.0, "colorSpace": "linear"},
     "shadow_threshold": {"path": "kata_toon.shadow_threshold", "type": "f32", "default": -1.0, "colorSpace": "linear"},
     "shadow_threshold_mask": {"path": "kata_toon.shadow_threshold_mask", "type": "f32", "default": 1.0, "colorSpace": "linear"},
     "shadow_transition_width": {"path": "kata_toon.shadow_transition.width", "type": "f32", "default": 0.015},

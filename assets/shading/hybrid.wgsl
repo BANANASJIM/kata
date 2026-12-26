@@ -161,6 +161,33 @@ fn animate_uv(g: Geometry, ctx: ShadingContext, uv: vec2<f32>) -> vec2<f32> {
     return rotated + vec2<f32>(sx, sy) * (ctx.time * mask);
 }
 
+// How high the picture lies at a place, from 0 at the depth of kata_toon.parallax.depth to 1 on the surface. Without a
+// height map it is a bowl, deepest in the middle of the picture and level with the surface at its edge.
+fn parallax_height(g: Geometry, uv: vec2<f32>) -> f32 {
+    if textured_parallax_height() {
+        return saturate(read_parallax_height(uv_parallax_height(g) + uv - g.base_uv));
+    }
+    let out = 2.0 * (uv - vec2<f32>(0.5));
+    // The dark edge most pictures of an iris have stays where it is.
+    return saturate(dot(out, out) / 0.8);
+}
+
+// Where the view ray meets a picture that lies below the surface, so that its middle moves against its edge as the view
+// turns. depth is a share of the picture's width.
+fn sunk_uv(g: Geometry, n: vec3<f32>, v: vec3<f32>, tbn: mat2x3<f32>, uv: vec2<f32>) -> vec2<f32> {
+    let depth = read_parallax_depth(g.uv0);
+    let slant = vec2<f32>(dot(tbn[0], v), -dot(tbn[1], v)) * (depth / max(0.25, dot(n, v)));
+    if depth == 0.0 { return uv; }
+    var before = 1.0 - parallax_height(g, uv);
+    for (var i = 1u; i <= 16u; i++) {
+        let t = f32(i) / 16.0;
+        let gap = 1.0 - parallax_height(g, uv - slant * t) - t;
+        if gap <= 0.0 { return uv - slant * (t + gap / max(1e-6, before - gap) / 16.0); }
+        before = gap;
+    }
+    return uv - slant;
+}
+
 fn extrude(uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(read_outline_width(coord_outline_width(uv, uv1)), 0.0);
 }
@@ -178,7 +205,7 @@ fn ink(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
 
 fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     let uv = g.uv0;
-    let base_uv = animate_uv(g, ctx, g.base_uv);
+    let base_uv = sunk_uv(g, s.normal, ctx.view_dir, basis(g, g.base_uv), animate_uv(g, ctx, g.base_uv));
     let base_rgba = select(s.base, read_base(base_uv), any(base_uv != g.base_uv)) * g.color;
     let base = base_rgba.rgb;
     let tbn = basis(g, base_uv);

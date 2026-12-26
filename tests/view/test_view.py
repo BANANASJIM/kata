@@ -1236,6 +1236,63 @@ def test_hybrid_normal_map_opengl_green_up_and_vertex_tangent_tbn() -> None:
     assert abs(top_lums[0] - top_lums[1]) <= 2.0
 
 
+def test_a_picture_with_parallax_moves_in_the_middle_as_the_view_turns_and_stays_at_its_edge() -> None:
+    rows, columns = np.indices((128, 128)) - 63.5
+    out = np.hypot(rows, columns)
+    iris = np.full((128, 128, 3), 255, dtype=np.uint8)
+    iris[out < 60] = [0, 255, 0]
+    iris[out < 14] = [255, 0, 0]
+    values: dict[str, Any] = {"panel": _quad(material="material/iris", with_uv=True), "image/iris": kata.Image(iris)}
+
+    def material(parallax: dict[str, Any]) -> kata.Data:
+        return kata.Data({"open_pbr": {"base_color": {"image": "image/iris"}}, "kata_toon": {"parallax": parallax}})
+
+    def places(depth: object, azimuth: float, height: object = None) -> np.ndarray[Any, Any]:
+        """Where on the quad the dot in the middle and the edge of the disc show, left and right."""
+        parallax = {"depth": depth} | ({"height": height} if height is not None else {})
+        camera = kata.orbit_camera([0.0, 0.0, 0.0], azimuth_deg=azimuth, height_m=1.1)
+        shown = values | {"material/iris": material(parallax), "image/height": height_map}
+        pixels = kata.render(shown, camera, look={"shader": "hybrid"}, size=(256, 256)).images["color"].pixels[128]
+        red, green, blue = (pixels[:, channel].astype(int) for channel in range(3))
+        dot = np.flatnonzero((red > 2 * green) & (red > 2 * blue))
+        disc = np.flatnonzero((green > 2 * blue) | (red > 2 * blue))
+        across = 1.1 / 256 / np.cos(np.radians(azimuth))
+        return np.asarray((np.array([dot.mean(), disc.min(), disc.max()]) - 127.5) * across)
+
+    height_map = kata.Image(np.full((8, 8), 128, dtype=np.uint8), "linear")
+    flat = places(0.0, 40)
+    np.testing.assert_allclose(flat, places(0.0, 0), atol=0.012)
+    np.testing.assert_allclose(places(0.2, 0), flat, atol=0.012)
+    # What lies deep comes out from behind the near side of the edge: a fifth of the width times the slant.
+    for azimuth in (40, -40):
+        sunk = places(0.2, azimuth)
+        assert sunk[0] == pytest.approx(np.sign(azimuth) * 0.2 * np.tan(np.radians(40)), abs=0.02)
+        np.testing.assert_allclose(sunk[1:], flat[1:], atol=0.012)
+    # Seen from above, what lies deep shows higher up, and lower from below.
+    for elevation in (40, -40):
+        shown = values | {"material/iris": material({"depth": 0.2})}
+        camera = kata.orbit_camera([0.0, 0.0, 0.0], elevation_deg=elevation, height_m=1.1)
+        column = kata.render(shown, camera, look={"shader": "hybrid"}, size=(256, 256)).images["color"].pixels[:, 128]
+        red, green, blue = (column[:, channel].astype(int) for channel in range(3))
+        dot = np.flatnonzero((red > 2 * green) & (red > 2 * blue)).mean()
+        up = (127.5 - dot) * 1.1 / 256 / np.cos(np.radians(40))
+        assert up == pytest.approx(np.sign(elevation) * 0.2 * np.tan(np.radians(40)), abs=0.02)
+    # A height map takes the place of the bowl, here with all of it half as deep.
+    whole = places(0.2, 40, {"image": "image/height"})
+    assert whole[0] == pytest.approx(0.1 * np.tan(np.radians(40)), abs=0.012)
+
+
+def test_parallax_alone_leaves_the_light_as_it_is() -> None:
+    values = {"panel": _quad(material="material/iris", with_uv=True)}
+    pbr = {"open_pbr": {"base_color": [0.3, 0.5, 0.8]}}
+    camera = kata.orbit_camera([0.0, 0.0, 0.0], azimuth_deg=30, height_m=1.1)
+    plain, sunk = (
+        kata.render(values | {"material/iris": kata.Data(data)}, camera, look={"shader": "hybrid"}, size=(64, 64))
+        for data in (pbr, pbr | {"kata_toon": {"parallax": {"depth": 0.2}}})
+    )
+    np.testing.assert_array_equal(sunk.images["color"].pixels, plain.images["color"].pixels)
+
+
 def test_hybrid_double_sided_backface_anisotropy_and_transfer_flow_tangent() -> None:
     inv_s2 = float(1.0 / np.sqrt(2.0))
     mat = kata.Data(

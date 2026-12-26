@@ -103,6 +103,50 @@ impl FitReport {
         }
     }
 
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.warnings.len()
+    }
+
+    /// Take back the warnings after the first `count`.
+    pub fn withdraw(&mut self, count: usize) {
+        self.warnings.truncate(count);
+    }
+
+    /// The white lies deeper than asked, for the iris to turn in front of it.
+    pub fn white(&mut self, metres: f64) {
+        let mm = metres * f64::from(kata_model::MM_PER_M);
+        self.readings.effect("white moved back for the pivot", 0, mm, "mm");
+    }
+
+    /// What to change about a pivot of one's own that brings the iris out under the skin, for what serves every eye
+    /// it is told of.
+    pub fn astray(&mut self, eyes: &[(&str, motion::Reach)]) {
+        let Some((_, first)) = eyes.first() else { return };
+        let place = |p: glam::DVec3| format!("{:?}", p.to_array().map(|x| (x * 100.).round() / 100. + 0.));
+        let nearer = eyes.iter().map(|(_, reach)| reach.nearer).collect::<Option<Vec<_>>>();
+        let nearer = nearer.and_then(|all| all.into_iter().max_by(|a, b| a.z.total_cmp(&b.z)));
+        let turn = eyes.iter().map(|(_, reach)| reach.turn).collect::<Option<Vec<_>>>();
+        let turn = turn.and_then(|all| all.into_iter().min_by(f64::total_cmp));
+        let ways: Vec<_> = [
+            nearer.map(|p| format!("a pivot of {}, nearer on the same line to the iris", place(p))),
+            turn.map(|degrees| format!("a turn_deg of {} or less", degrees.floor())),
+            Some(format!(
+                "no pivot, which is the middle of the ball at {}",
+                place(first.middle)
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let sides: Vec<_> = eyes.iter().map(|(side, _)| *side).collect();
+        self.warnings.push(format!(
+            "eye.{} turns about an anatomy.pivot from where the iris comes out under the skin. It stays behind it with {}.",
+            sides.join("/"),
+            ways.join("; or with ")
+        ));
+    }
+
     pub fn deviation(&mut self, eye: &frame::Eye<'_>) {
         if eye.support.ahead().is_some() {
             let mm = eye.support.deviation * eye.o.width * f64::from(kata_model::MM_PER_M);

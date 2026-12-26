@@ -173,6 +173,8 @@ pub struct Glint {
 #[derive(Deserialize)]
 pub struct Motion {
     pub clearance_steps: usize,
+    /// How far an eye with a pivot of its own may be moved back to stay behind the skin, in opening widths.
+    pub sink: f64,
     pub relax: kata_kernel::curves::Relaxation,
     pub spread: f64,
     pub retract: f64,
