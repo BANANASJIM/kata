@@ -209,6 +209,101 @@ def test_stiffening_mirrored_cells_mirrors_the_displacement() -> None:
     np.testing.assert_allclose(tip[[1, 0, 2]], y.arrays["position"][3], atol=1e-6)
 
 
+def _wing(faces: list[list[int]]) -> Geometry:
+    points = [[0, 0, 0], [0.2, 0, 0], [0, 0.2, 0], [0, -0.16, -0.12]]
+    wing = simulate.soften(Geometry.polygons(points, faces), material={"kind": "membrane", **SURFACE})
+    assert isinstance(wing, Geometry)
+    return wing
+
+
+def _mirrored_wing(wing: Geometry) -> Data:
+    mirrored = wing.point["position"].copy()
+    mirrored[3, 2] *= -1
+    return Data(
+        value={"body": "wing", "rest_digest": None},
+        arrays={"position": mirrored, "interior": np.empty((0, 3))},
+    )
+
+
+@pytest.mark.solver
+@pytest.mark.parametrize("faces", [[[0, 1, 2], [0, 3, 1]], [[2, 1, 0], [1, 3, 0]]])
+def test_stark_bending_restores_the_signed_fold_from_a_mirrored_start(faces: list[list[int]]) -> None:
+    wing = _wing(faces)
+    start = _mirrored_wing(wing)
+    for stiffness, expected in [(0.0, start.arrays["position"]), (1e-2, wing.point["position"])]:
+        solved, report = simulate.soft_solve(
+            bodies={"wing": {"fixed": [0, 1, 2], "bending_nm": stiffness}},
+            iterations=100,
+            tolerance_n=1e-6,
+            backend="stark",
+            start=simulate.soft_state(wing=start),
+            wing=wing,
+        )
+        assert report["progress"]["start"] == "given"
+        assert report["progress"]["converged"]
+        assert not report["warnings"]
+        np.testing.assert_allclose(solved["wing"].arrays["position"], expected, atol=1e-5)
+
+
+@pytest.mark.solver
+def test_stark_bending_requires_an_invertible_panel_metric() -> None:
+    wing = _wing([[0, 1, 2], [0, 3, 1]])
+    start = simulate.soft_state(wing=_mirrored_wing(wing))
+
+    def tip_z(inverse: list[float], stiffness: float) -> float:
+        panels = [{"dm_inv": inverse, "area": 0.02}, {"dm_inv": [0.0, -5.0, 5.0, 0.0], "area": 0.02}]
+        solved, report = simulate.soft_solve(
+            bodies={"wing": {"fixed": [0, 1, 2], "tri_rest": panels, "bending_nm": stiffness}},
+            iterations=100,
+            tolerance_n=1e-6,
+            backend="stark",
+            start=start,
+            wing=wing,
+        )
+        assert report["progress"]["converged"]
+        assert not report["warnings"]
+        return float(solved["wing"].arrays["position"][3, 2])
+
+    valid = [5.0, 0.0, 0.0, 5.0]
+    assert tip_z(valid, 0.0) == pytest.approx(0.12, abs=1e-5)
+    assert tip_z(valid, 0.01) == pytest.approx(-0.12, abs=1e-5)
+    for singular in ([5.0] * 4, [5.0, 0.0, 0.0, 0.0], [0.0] * 4):
+        with pytest.raises(ValueError, match=r"body 0.*panel 0.*invertible dm_inv"):
+            tip_z(singular, 0.01)
+
+
+@pytest.mark.solver
+def test_stark_bending_rejects_inconsistent_face_winding() -> None:
+    wing = _wing([[0, 1, 2], [0, 1, 3]])
+    with pytest.raises(ValueError, match=r"^bending_nm: inconsistent face winding.*indices 0 and 1\. Reverse"):
+        simulate.soft_solve(
+            bodies={"wing": {"fixed": [0, 1, 2], "bending_nm": 1e-2}},
+            iterations=100,
+            tolerance_n=1e-6,
+            backend="stark",
+            wing=wing,
+        )
+
+
+@pytest.mark.solver
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"bending_nm": 1e308},
+        {"hinges": [{"verts": [0, 1, 2, 3], "rest_angle": 0.0, "edge_over_height": 3.0, "stiffness": 1e308}]},
+    ],
+)
+def test_stark_bending_rejects_coefficient_overflow(settings: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=r"^Unrepresentable effective bending coefficient"):
+        simulate.soft_solve(
+            bodies={"wing": {"fixed": [0, 1, 2], **settings}},
+            iterations=100,
+            tolerance_n=1e-6,
+            backend="stark",
+            wing=_wing([[0, 1, 2], [0, 3, 1]]),
+        )
+
+
 @pytest.mark.solver
 def test_surface_membrane_shell_and_explicit_metric_on_one_solid() -> None:
     plain = _loaded_pad()

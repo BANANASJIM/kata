@@ -9,6 +9,8 @@
 #include "models/deformables/PointDynamics.h"
 
 namespace kata {
+constexpr double EPS = 1e-12;
+
 class Energies {
   public:
     Energies(stark::Stark& stark, stark::spPointDynamics dyn);
@@ -25,6 +27,8 @@ class Energies {
                         int node_b, double rest_m, double stiffness_n_m, uint8_t tension_only);
 
   private:
+    void add_hinges(const stark::PointSetHandler& set, const Body& body);
+    bool hinges_valid(double dt) const;
     bool all_cells_positive(double dt) const;
 
     stark::spPointDynamics dyn;

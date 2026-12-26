@@ -4,6 +4,7 @@
 #include "models/time_integration.h"
 
 #include <algorithm>
+#include <numbers>
 
 using namespace symx;
 
@@ -74,8 +75,11 @@ Energies::Energies(stark::Stark& stark, stark::spPointDynamics dyn) : dyn(dyn) {
         auto axis = (x[1] - x[0]).normalized();
         auto left = axis.cross3(x[2] - x[0]).normalized();
         auto right = (x[3] - x[0]).cross3(axis).normalized();
-        // Signed half-angle keeps the derivative finite across a flat fold.
-        auto theta = 2. * atan(axis.dot(left.cross3(right)) / (1. + left.dot(right)));
+        // SymX has no atan2. Use the supplementary angle for obtuse folds to avoid cancellation near pi.
+        auto sine = axis.dot(left.cross3(right));
+        auto cosine = left.dot(right);
+        auto acute = 2. * atan(sine / (1. + abs(cosine)));
+        auto theta = branch(cosine > 0., acute, std::numbers::pi * sign(sine) - acute);
         return mws.make_scalar(this->bend, conn["idx"]) * (theta - mws.make_scalar(this->angle, conn["idx"])).powN(2);
     });
 
@@ -125,12 +129,7 @@ void Energies::add_auxiliaries(const stark::PointSetHandler& set, const Body& bo
         spring.push_back(s.stiffness_n_m * s.rest_m);
         unilateral.push_back(s.tension_only);
     }
-    for (const auto& h : body.hinges) {
-        auto g = set.get_global_indices(h.verts);
-        hinges.numbered_push_back({g[0], g[1], g[2], g[3]});
-        angle.push_back(h.rest_angle);
-        bend.push_back(h.stiffness * h.edge_over_height);
-    }
+    add_hinges(set, body);
 }
 
 void Energies::add_cross_link(const stark::PointSetHandler& set_a, int node_a, const stark::PointSetHandler& set_b,
@@ -143,7 +142,6 @@ void Energies::add_cross_link(const stark::PointSetHandler& set_a, int node_a, c
 }
 
 bool Energies::all_cells_positive(double dt) const {
-    constexpr double EPS = 1e-12;
     for (const auto& cell : this->solids.data) {
         const Eigen::Vector3d a = this->dyn->get_x1(cell[1], dt);
         const Eigen::Matrix3d edges = (Eigen::Matrix3d() << this->dyn->get_x1(cell[2], dt) - a,
@@ -180,27 +178,6 @@ bool Energies::all_cells_positive(double dt) const {
             return false;
         }
     }
-    for (const auto& h : this->hinges.data) {
-        const Eigen::Vector3d x0 = this->dyn->get_x1(h[1], dt);
-        const Eigen::Vector3d edge = this->dyn->get_x1(h[2], dt) - x0;
-        const double edge_len = edge.norm();
-        if (!(edge_len > EPS)) {
-            return false;
-        }
-        const Eigen::Vector3d axis = edge / edge_len;
-        const Eigen::Vector3d left_raw = axis.cross(this->dyn->get_x1(h[3], dt) - x0);
-        const Eigen::Vector3d right_raw = (this->dyn->get_x1(h[4], dt) - x0).cross(axis);
-        const double left_len = left_raw.norm();
-        const double right_len = right_raw.norm();
-        if (!(left_len > EPS) || !(right_len > EPS)) {
-            return false;
-        }
-        const Eigen::Vector3d left = left_raw / left_len;
-        const Eigen::Vector3d right = right_raw / right_len;
-        if (!(1.0 + left.dot(right) > EPS)) {
-            return false;
-        }
-    }
-    return true;
+    return hinges_valid(dt);
 }
 } // namespace kata

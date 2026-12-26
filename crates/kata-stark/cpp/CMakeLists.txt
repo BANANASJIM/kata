@@ -22,7 +22,7 @@ add_subdirectory(${SPDLOG_DIR} spdlog EXCLUDE_FROM_ALL)
 set_target_properties(spdlog PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(${TIGHT_INCLUSION_DIR} tight_inclusion EXCLUDE_FROM_ALL)
 
-add_executable(kata-stark main.cpp protocol.cpp energies.cpp sweep.cpp)
+add_executable(kata-stark main.cpp protocol.cpp energies.cpp hinges.cpp sweep.cpp)
 target_link_libraries(kata-stark PRIVATE stark tight_inclusion::tight_inclusion)
 # The reply names the Stark this program was built from, so Kata can check it is the one it expects.
 target_compile_definitions(kata-stark PRIVATE KATA_STARK_COMMIT="${KATA_STARK_COMMIT}")
