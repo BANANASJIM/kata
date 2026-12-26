@@ -336,13 +336,99 @@ def soft_select(  # noqa: PLR0913
         geodesic=geodesic,
         mirror=mirror,
     )
+    return _selection_result(geometry, weights, pin, mirror_share=share)
+
+
+def _selection_result(
+    geometry: Geometry, weights: NDArray[np.float32], pin: Any, **columns: NDArray[np.float32]
+) -> dict[str, Any]:
     weights = weights * _pin_weights(geometry, pin)
     active = weights > 0.0
     return {
-        "ids": geometry.point["id"][active].copy(),
-        "weights": weights[active].astype(np.float32),
-        "mirror_share": share[active].astype(np.float32),
+        "ids": geometry.point["id"][active],
+        "weights": weights[active],
+        **{name: column[active] for name, column in columns.items()},
     }
+
+
+def _pack_against(against: Geometry | Sequence[Geometry] | None) -> list[dict[str, Any]] | None:
+    if against is None:
+        return None
+    if isinstance(against, Geometry):
+        return [_selection_mesh(against)]
+    if isinstance(against, str | bytes | bytearray) or not isinstance(against, Sequence):
+        message = f"against must be a Geometry or sequence of Geometry, got {type(against).__name__}"
+        raise TypeError(message)
+    packed: list[dict[str, Any]] = []
+    for idx, part in enumerate(against):
+        if not isinstance(part, Geometry):
+            message = f"against[{idx}] must be a Geometry, got {type(part).__name__}"
+            raise TypeError(message)
+        packed.append(_selection_mesh(part))
+    return packed
+
+
+@query(id="proximity_weights")
+def proximity_weights(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    near_m: float,
+    far_m: float,
+    against: Geometry | Sequence[Geometry] | None = None,
+    exclude_hops: int = 3,
+    facing: Literal["opposing", "any", "same"] | None = None,
+    falloff: Literal["smoothstep", "cosine", "linear"] = "smoothstep",
+    invert: bool = False,
+    region: str | None = None,
+    pin: PinSpec | str | Sequence[int] | Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Select points by distance to another surface or to a nearby fold of the same mesh.
+
+    The result contains stable point `ids`, positive `weights` and matching `distances_m`. Pass it to `weights=`
+    in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance` or
+    `shading.transfer_proxy_normals`. For `surface.subd_fair`, use the IDs as `settings["vertices"]`.
+
+    By default, measure gaps between opposing walls of the same surface, such as adjacent fingers or a cloth fold.
+    The search skips triangles touching points within `exclude_hops` polygon edges of the source point, welding
+    coincident positions across seams. With `against`, search one or more other meshes without hop exclusion.
+
+    The default `facing` is `"opposing"` for self-proximity and `"any"` with `against`. Use `"same"` for aligned
+    normals. Opposing walls must face each other across the gap, which excludes the back of a thin shell.
+
+    Weight is one through `near_m` and falls to zero at `far_m` along the chosen `falloff` curve. Equal limits
+    give an inclusive cutoff. Use `invert=True` to select open areas, where a missing wall has infinite distance.
+    Apply `region` and `pin` to restrict or protect points as in `soft_select`.
+
+    >>> from kata.core.value import Geometry
+    >>> wall_a = [[0, 0, 0], [0, 0.01, 0], [0, 0.01, 0.01], [0, 0, 0.01]]
+    >>> wall_b = [[0.002, 0, 0], [0.002, 0.01, 0], [0.002, 0.01, 0.01], [0.002, 0, 0.01]]
+    >>> g = Geometry.polygons(wall_a + wall_b, [[0, 1, 2, 3], [4, 7, 6, 5]], 4)
+    >>> w = proximity_weights(g, near_m=0.001, far_m=0.003)
+    >>> len(w["ids"]), round(float(w["weights"][0]), 3), round(float(w["distances_m"][0]), 4)
+    (8, 0.5, 0.002)
+    """
+    near = _check_real_float(near_m, "near_m")
+    far = _check_real_float(far_m, "far_m")
+    hops = _check_nonneg_int(exclude_hops, "exclude_hops")
+    if not isinstance(invert, bool | np.bool_):
+        message = f"invert must be a bool, got {type(invert).__name__}"
+        raise TypeError(message)
+    resolved_facing = ("opposing" if against is None else "any") if facing is None else facing
+
+    targets = _pack_against(against)
+    weights, distances = native.proximity_weights(
+        _selection_mesh(geometry),
+        near,
+        far,
+        targets=targets,
+        exclude_hops=hops,
+        facing=resolved_facing,
+        falloff=falloff,
+        invert=bool(invert),
+    )
+    if region is not None:
+        weights = weights * selection.region_point_mask(geometry, region).astype(np.float32)
+    return _selection_result(geometry, weights, pin, distances_m=distances)
 
 
 def _check_nonneg_finite(weights: NDArray[np.float32], shares: NDArray[np.float32]) -> None:

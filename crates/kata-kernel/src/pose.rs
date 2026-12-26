@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use glam::{Affine3A, Mat4, Quat, Vec3};
+use glam::{Affine3A, DMat3, DQuat, Mat4, Quat, Vec3};
 use kata_model::{Column, Mapping, MorphBind, PartTree, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
 
@@ -247,16 +247,36 @@ pub fn worlds(skeleton: &Skeleton) -> Vec<Mat4> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TurnSpace {
+    #[default]
+    Model,
+    Local,
+}
+
 #[must_use]
 pub fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
-    let worlds = worlds(skeleton);
+    let rotations = turns
+        .iter()
+        .map(|(name, turn)| (name.clone(), rotation(turn).expect("turns checked in pose")))
+        .collect();
+    turned_in(skeleton, &rotations, TurnSpace::Model)
+}
+
+#[must_use]
+pub fn turned_in(skeleton: &Skeleton, turns: &BTreeMap<String, Quat>, space: TurnSpace) -> Skeleton {
+    let model = (space == TurnSpace::Model).then(|| worlds(skeleton));
     let rotations = skeleton
         .names
         .iter()
         .enumerate()
         .map(|(joint, name)| {
-            turns.get(name).map_or(skeleton.rotations[joint], |turn| {
-                local(skeleton, &worlds, joint, rotation(turn).expect("turns checked in pose"))
+            let rest = skeleton.rotations[joint];
+            turns.get(name).map_or(rest, |&turn| {
+                model.as_ref().map_or_else(
+                    || (Quat::from_array(rest) * turn).normalize().to_array(),
+                    |frames| local(skeleton, frames, joint, turn),
+                )
             })
         })
         .collect();
@@ -273,8 +293,8 @@ pub fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
 
 fn local(skeleton: &Skeleton, worlds: &[Mat4], joint: usize, turn: Quat) -> [f32; 4] {
     let parent = usize::try_from(skeleton.parents[joint]).map_or(Quat::IDENTITY, |parent| {
-        let rot = field::polar_rotation(glam::DMat3::from_mat4(worlds[parent].as_dmat4()));
-        glam::DQuat::from_mat3(&rot).normalize().as_quat()
+        let rot = field::polar_rotation(DMat3::from_mat4(worlds[parent].as_dmat4()));
+        DQuat::from_mat3(&rot).normalize().as_quat()
     });
     (parent.inverse() * turn * parent * Quat::from_array(skeleton.rotations[joint]))
         .normalize()

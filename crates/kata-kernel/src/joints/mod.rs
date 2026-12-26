@@ -3,8 +3,7 @@
 mod rotation;
 mod target;
 use glam::{DAffine3, DMat3, DQuat, DVec3};
-use rotation::Rotation;
-pub use rotation::Turn;
+pub use rotation::{Rotation, Turn};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use target::Target;

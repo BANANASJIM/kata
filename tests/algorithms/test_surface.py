@@ -178,7 +178,7 @@ def test_sharpness_and_fairing_use_original_controls() -> None:
     assert "crease" not in creased.edge
     settings = {"vertices": [int(cage.point["id"][4])], "fair": 1, "hinge": 1, "max_move_m": 0.1}
     fair, report = surface.subd_fair(cage, settings=settings)
-    assert 0 < report["max_move_m"] <= 0.100001
+    assert 0 < report["max_moved_m"] <= 0.100001
     assert fair.point["position"][4, 2] < xyz[4, 2]
     np.testing.assert_array_equal(fair.corner["uv"], cage.corner["uv"])
     np.testing.assert_array_equal(fair.point["position"][:4], xyz[:4])
@@ -211,7 +211,7 @@ def test_fair_holds_each_vertex_at_the_limit_and_lets_the_others_go() -> None:
     held, report = surface.subd_fair(cage, settings={**settings, "max_move_m": 0.02})
     whole = np.linalg.norm(free.point["position"] - cage.point["position"], axis=1)
     step = np.linalg.norm(held.point["position"] - cage.point["position"], axis=1)
-    assert 0 < report["held"] < len(inside)
+    assert 0 < report["clamped_points"] < len(inside)
     assert report["step_fraction"] == 1
     assert "warnings" not in report
     assert step.max() == pytest.approx(0.02, rel=0.02)
@@ -232,7 +232,7 @@ def test_fair_never_roughens_a_surface_most_of_which_is_over_the_limit(fair: flo
     settings = {"vertices": inside, "fair": fair, "hinge": 0.2, "max_move_m": limit}
     whole = surface.subd_fair(cage, settings={**settings, "max_move_m": 100.0})[1]
     energy = whole["strip_energy_m2"]
-    fraction = limit / whole["max_move_m"]
+    fraction = limit / whole["max_moved_m"]
     # Less energy than the whole step shortened to the limit, which a quadratic gives in closed form at best.
     shortened = energy[0] + (energy[1] - energy[0]) * fraction
     last, steepest = energy[0], whole["before"]["off_feature_max_deg"]
@@ -1686,3 +1686,16 @@ def test_two_layer_live_target_region_pipeline(tmp_path: Path) -> None:
     assert audit["curves"]["mid_ring"]["max_m"] < audit["curves"]["mid_ring"]["tolerance_m"]
     assert audit["curves"]["front_guide"]["mean_m"] < 5e-4
     assert audit["curves"]["front_guide"]["max_m"] < 1.5e-3
+
+
+def test_fair_counts_a_single_clamp_even_inside_the_solver_tolerance() -> None:
+    cage = surface.subd_cage([[[x, y, 0.1 if x == y == 2 else 0] for x in range(5)] for y in range(5)])
+    settings = {"vertices": [int(cage.point["id"][12])], "fair": 1, "hinge": 0}
+    _, free = surface.subd_fair(cage, settings={**settings, "max_move_m": 1.0})
+    limit = free["max_moved_m"] * 0.995
+    moved, report = surface.subd_fair(cage, settings={**settings, "max_move_m": limit})
+    assert report["clamped_points"] == 1
+    assert report["damped_points"] == 0
+    actual = np.linalg.norm(moved.point["position"][12].astype(float) - cage.point["position"][12])
+    assert report["mean_moved_m"] == report["max_moved_m"] == pytest.approx(actual)
+    assert actual == pytest.approx(limit)

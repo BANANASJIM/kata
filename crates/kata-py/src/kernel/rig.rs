@@ -105,7 +105,7 @@ pub(super) fn kernel_retarget<'py>(
     Ok((owned(py, &j.values, &shape)?, owned(py, &w.values, &shape)?))
 }
 
-#[pyfunction]
+#[pyfunction(signature = (s, turns, transforms, targets, drivers, bake, space = "model"))]
 pub(super) fn kernel_pose(
     s: Option<&Skeleton>,
     turns: &Bound<'_, PyAny>,
@@ -113,17 +113,29 @@ pub(super) fn kernel_pose(
     targets: &Bound<'_, PyAny>,
     drivers: &Bound<'_, PyAny>,
     bake: bool,
+    space: &str,
 ) -> PyResult<Skeleton> {
     let model = &rig(s);
-    let turns: BTreeMap<String, kata_kernel::Turn> = from_python(turns, "turns")?;
+    let turn_space = match space {
+        "model" => kata_kernel::TurnSpace::Model,
+        "local" => kata_kernel::TurnSpace::Local,
+        other => {
+            return Err(input(format!(
+                "unknown turn space {other:?}; expected 'model' or 'local'"
+            )));
+        }
+    };
+    let turns: BTreeMap<String, kata_kernel::joints::Rotation> = from_python(turns, "turns")?;
     let drivers: BTreeMap<String, kata_model::driver::Driver> = from_python(drivers, "drivers")?;
-    for (name, turn) in &turns {
-        if model.index(name).is_none() || kata_kernel::rotation(turn).is_none() || drivers.contains_key(name) {
+    let mut rotations = BTreeMap::new();
+    for (name, turn) in turns {
+        if model.index(&name).is_none() || drivers.contains_key(&name) {
             return Err(input(format!("invalid or driven joint turn {name}")));
         }
+        rotations.insert(name, turn.quat().map_err(input)?.as_quat());
     }
     let mut out = if transforms.is_none() && targets.is_none() {
-        kata_kernel::turned(model, &turns)
+        kata_kernel::turned_in(model, &rotations, turn_space)
     } else {
         kata_rig::posing::solve(
             model,

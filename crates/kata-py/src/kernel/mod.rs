@@ -194,6 +194,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         mesh::kernel_coverage_raycast,
         mesh::kernel_sheets,
         sculpt::kernel_soft_select,
+        sculpt::kernel_proximity_weights,
         sculpt::kernel_sculpt_brush,
         sculpt::kernel_sculpt_stroke,
         sculpt::kernel_displace_mesh,

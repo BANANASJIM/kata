@@ -19,6 +19,7 @@ pub mod panels;
 mod pmx;
 pub mod polyline;
 pub mod project;
+pub mod proximity;
 pub mod rays;
 pub mod rings;
 pub mod scatter;

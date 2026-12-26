@@ -1,6 +1,7 @@
 """Skeleton construction, binding and posing."""
 
 import itertools
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal, NamedTuple, Required, TypedDict
 
@@ -32,6 +33,8 @@ _SHRUNK = 0.7
 # Colliders that are looked for and not asked for are at least this big, which leaves out fingers.
 _SMALL_M = 0.02
 _REST_SHIFT_M = 0.003
+_EULER_KEYS = ("x", "y", "z")
+_TURN_SPACES = ("model", "local")
 
 
 def _columns(skeleton: Skeleton) -> Settings:
@@ -936,11 +939,22 @@ def retarget(
     return geometry.replace(point=skin, whole={"joints": target.names})
 
 
-class Turn(TypedDict):
-    """A turn about an axis through the joint, in model axes and degrees, on top of what its parents do."""
+type AxisName = Literal["x", "y", "z"]
 
-    axis: Sequence[float]
+
+class Turn(TypedDict):
+    """A turn about an axis (`[x, y, z]` or `"x"`, `"y"`, `"z"`) in degrees, on top of what its parents do."""
+
+    axis: Sequence[float] | AxisName
     degrees: float
+
+
+class EulerTurn(TypedDict, total=False):
+    """Angles in degrees about `x`, `y`, `z` (`R_z * R_y * R_x`, X then Y then Z). Give one or more."""
+
+    x: float
+    y: float
+    z: float
 
 
 type Rotation = Turn | Sequence[float]
@@ -966,7 +980,47 @@ class Reach(TypedDict, total=False):
     orient: Rotation
 
 
-def _check_turns(skeleton: Skeleton, turns: Mapping[str, Any], drivers: Mapping[str, Any]) -> None:
+def _real_float(value: Any) -> float | None:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        return None
+    out = float(value)
+    return out if math.isfinite(out) else None
+
+
+def _parse_axis(raw: Any) -> str | list[float] | None:
+    if isinstance(raw, str):
+        return raw if raw.lower() in _EULER_KEYS else None
+    if isinstance(raw, bytes | bytearray) or not isinstance(raw, Sequence | np.ndarray):
+        return None
+    if (isinstance(raw, np.ndarray) and raw.ndim != 1) or len(raw) != _AXES:
+        return None
+    axis = [_real_float(v) for v in raw]
+    if None in axis or not any(axis):
+        return None
+    return [v for v in axis if v is not None]
+
+
+def _normalize_turn(name: str, turn: Any) -> dict[str, Any] | list[float]:
+    if isinstance(turn, Mapping):
+        keys = set(turn.keys())
+        if keys == {"axis", "degrees"}:
+            axis = _parse_axis(turn["axis"])
+            degrees = _real_float(turn["degrees"])
+            if axis is not None and degrees is not None:
+                return {"axis": axis, "degrees": degrees}
+        elif keys and keys.issubset(_EULER_KEYS):
+            angles = [_real_float(turn.get(key, 0.0)) for key in _EULER_KEYS]
+            if None not in angles:
+                return [angle for angle in angles if angle is not None]
+    message = (
+        f'turns[{name!r}] is {{"axis": [x, y, z], "degrees": 30}}, {{"axis": "x", "degrees": 30}}, '
+        f'or {{"x": 30, "y": 0, "z": 0}}, got {turn!r}'
+    )
+    raise ValueError(message)
+
+
+def _normalize_turns(skeleton: Skeleton, turns: Mapping[str, Any], drivers: Mapping[str, Any]) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
     for name, turn in turns.items():
         if name not in skeleton.names:
             hint = selection.did_you_mean(name, skeleton.names)
@@ -975,10 +1029,8 @@ def _check_turns(skeleton: Skeleton, turns: Mapping[str, Any], drivers: Mapping[
         if name in drivers:
             message = f"turns: {name!r} is moved by its driver; turn {drivers[name]['source']!r}, which it follows"
             raise ValueError(message)
-        fit = isinstance(turn, Mapping) and turn.keys() == {"axis", "degrees"} and np.shape(turn["axis"]) == (_AXES,)
-        if not fit or not np.any(turn["axis"]) or not np.isfinite([*turn["axis"], turn["degrees"]]).all():
-            message = f'turns[{name!r}] is {{"axis": [x, y, z], "degrees": 30}}, an axis in the model, got {turn!r}'
-            raise ValueError(message)
+        normalized[name] = _normalize_turn(name, turn)
+    return normalized
 
 
 def _pose_from_sample(skeleton: Skeleton, sample: Data, *, bake: bool) -> Skeleton:
@@ -1010,32 +1062,49 @@ def pose_skeleton(  # noqa: PLR0913
     *,
     pose: Data | None = None,
     sample: Data | None = None,
-    turns: Mapping[str, Turn] | None = None,
+    turns: Mapping[str, Turn | EulerTurn] | None = None,
+    space: Literal["model", "local"] = "model",
     transforms: Mapping[str, Move] | None = None,
     targets: Sequence[Reach] | None = None,
     drivers: Data | Settings | None = None,
     bake: bool = False,
 ) -> Skeleton:
-    """Pose a skeleton: turn joints by name, reach for places, or take a pose from `rig_pose` or a fitted sample.
+    """Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample.
 
-        bent = pose_skeleton(s, turns={"finger.L.index.02": {"axis": [1, 0, 0], "degrees": 60}}, drivers=drivers)
+    Give each joint in `turns` an axis and an angle in degrees, such as `{"axis": "x", "degrees": 60}`. The axis
+    can be `"x"`, `"y"`, `"z"` or a nonzero direction vector. For Euler angles, give one or more of `x`, `y`, `z`
+    in degrees. The rotation applies X, then Y, then Z (`R_z * R_y * R_x`) regardless of key order.
 
-    `turns` gives each joint an `axis` in the model at rest and `degrees`, right-handed about it. A parent takes its
-    children along, so the turn of a child is on top. For the other side, turn one and `mesh.mirror` the result.
-    `transforms` moves and rotates joints, and `targets` puts the end of an arm or leg at a place; the two go together.
-    `drivers`, from `twist_chain`, apply afterwards. Scale is unsupported. A `sample` reconstructs local rigid joint
-    transforms from relative skinning matrices, preserving rest scale. `bake` makes the pose the new rest.
-    See also: `skin.pose_skin`, which moves the parts, `pose_rigid`.
+    The default `space="model"` uses the model axes at rest. Use `space="local"` to curl a chain around the
+    individual joint axes shown by `joint_frames(skeleton)`. Each parent carries its children along. For example,
+    `turns={"finger.01": {"x": 45}, "finger.02": {"x": 60}}` bends both joints around their own X axes in local
+    space. To pose the other side, use `mesh.mirror` on the result.
+
+    Combine `transforms` for joint movement and rotation (optionally `local=True` per joint) with `targets` to place
+    the end of an arm or leg. Drivers from `twist_chain` apply afterwards. Scale changes are unsupported. A
+    `sample` reconstructs local rigid joint transforms from relative skinning matrices, preserving rest scale. Use
+    `bake=True` to make the pose the new rest.
+    See also: `skin.pose_skin`, `pose_rigid`, `joint_frames`.
 
     >>> from kata.algorithms.rig import append_chains, world_matrices
     >>> s = append_chains(chains=[[("arm", [0, 0, 0]), ("hand", [1, 0, 0])]])
     >>> up = pose_skeleton(s, turns={"arm": {"axis": [0, 0, 1], "degrees": 90}})
     >>> float(world_matrices(up)[1, 1, 3].round(3))
     1.0
+    >>> tilted = pose_skeleton(s, turns={"arm": {"z": 90}}, bake=True)
+    >>> bent = pose_skeleton(tilted, turns={"arm": {"y": -90}}, space="local")
+    >>> float(world_matrices(bent)[1, 2, 3].round(3))
+    1.0
     """
+    if space not in _TURN_SPACES:
+        message = f"space must be 'model' or 'local', got {space!r}"
+        raise ValueError(message)
     sources = (pose is not None, sample is not None, turns is not None, transforms is not None or targets is not None)
     if sum(sources) > 1:
         message = "Choose one of pose, sample, turns or transforms and targets"
+        raise ValueError(message)
+    if space != "model" and turns is None:
+        message = "space='local' applies to turns. In transforms, set 'local' to True on each joint"
         raise ValueError(message)
     driven = {} if drivers is None else _unwrap_plain_mapping(drivers, "drivers")
     if sample is not None:
@@ -1046,11 +1115,11 @@ def pose_skeleton(  # noqa: PLR0913
     if transforms and any("scale" in transform for transform in transforms.values()):
         message = "pose_skeleton does not support scale transforms"
         raise ValueError(message)
-    resolved = pose.value.get("joints", {}) if pose is not None else turns or {}
-    _check_turns(skeleton, resolved, driven)
+    raw_turns = pose.value.get("joints", {}) if pose is not None else turns or {}
+    resolved = _normalize_turns(skeleton, raw_turns, driven)
     return _updated(
         skeleton,
-        native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, driven, bake=bake),
+        native.pose_skeleton(_columns(skeleton), resolved, transforms, targets, driven, bake=bake, space=space),
     )
 
 

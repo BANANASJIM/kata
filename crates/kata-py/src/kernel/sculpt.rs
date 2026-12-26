@@ -6,6 +6,7 @@ use kata_kernel::field::stroke::{StrokeSpec, SurfaceHit, stroke_offsets};
 use kata_kernel::fold::{MeshFolds, Policy};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
+use kata_lib::proximity::{Facing, Falloff, ProximityWeightSpec, proximity_weights};
 use pyo3::prelude::*;
 use serde_json::json;
 
@@ -23,6 +24,43 @@ pub(super) fn kernel_soft_select<'py>(
     Ok((
         owned(py, &weights, &[weights.len()])?,
         owned(py, &share, &[share.len()])?,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[pyfunction(signature=(mesh, near_m, far_m, *, targets, exclude_hops, facing, falloff, invert))]
+pub(super) fn kernel_proximity_weights<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    near_m: f64,
+    far_m: f64,
+    targets: Option<Vec<Geometry>>,
+    exclude_hops: usize,
+    facing: &str,
+    falloff: &str,
+    invert: bool,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let facing_mode = Facing::parse(facing).map_err(input)?;
+    let falloff_mode = Falloff::parse(falloff).map_err(input)?;
+    let spec = ProximityWeightSpec {
+        near_m,
+        far_m,
+        exclude_hops,
+        facing: facing_mode,
+        falloff: falloff_mode,
+        invert,
+    };
+    let (weights, dists) = py
+        .detach(|| {
+            let refs = targets
+                .as_ref()
+                .map(|items| items.iter().map(|g| &g.0).collect::<Vec<_>>());
+            proximity_weights(&mesh.0, refs.as_deref(), &spec)
+        })
+        .map_err(input)?;
+    Ok((
+        owned(py, &weights, &[weights.len()])?,
+        owned(py, &dists, &[dists.len()])?,
     ))
 }
 

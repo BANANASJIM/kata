@@ -157,6 +157,31 @@ def soft_select(mesh: Mesh, selection: Mapping[str, Any]) -> tuple[NDArray[np.fl
     return _kata.kernel_soft_select(_part(mesh), selection)
 
 
+def proximity_weights(  # noqa: PLR0913
+    mesh: Mesh,
+    near_m: float,
+    far_m: float,
+    *,
+    targets: Sequence[Mesh] | None,
+    exclude_hops: int,
+    facing: str,
+    falloff: str,
+    invert: bool,
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """Per-vertex `[0, 1]` proximity weights and raw distances in metres (or inf beyond `far_m`)."""
+    packed_targets = None if targets is None else [_part(item) for item in targets]
+    return _kata.kernel_proximity_weights(
+        _part(mesh),
+        near_m,
+        far_m,
+        targets=packed_targets,
+        exclude_hops=exclude_hops,
+        facing=facing,
+        falloff=falloff,
+        invert=invert,
+    )
+
+
 def sculpt_brush(
     mesh: Mesh,
     weights: ArrayLike,

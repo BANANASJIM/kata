@@ -232,6 +232,7 @@ def kernel_pose(
     targets: Sequence[Any] | None,
     drivers: Mapping[str, Any],
     bake: bool,
+    space: str = "model",
 ) -> Skeleton: ...
 def kernel_position_remap(positions: ArrayLike) -> NDArray[np.uint32]: ...
 def kernel_fair(
@@ -340,6 +341,17 @@ def kernel_ray_hits(
 ) -> dict[str, NDArray[Any]]: ...
 def kernel_sheets(grids: Mapping[str, Any]) -> dict[str, Any]: ...
 def kernel_soft_select(mesh: Part, selection: Mapping[str, Any]) -> tuple[NDArray[np.float32], NDArray[np.float32]]: ...
+def kernel_proximity_weights(
+    mesh: Part,
+    near_m: float,
+    far_m: float,
+    *,
+    targets: Sequence[Part] | None,
+    exclude_hops: int,
+    facing: str,
+    falloff: str,
+    invert: bool,
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]: ...
 def kernel_sculpt_brush(
     mesh: Part,
     weights: ArrayLike,

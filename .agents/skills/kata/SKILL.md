@@ -306,7 +306,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | `fit_colliders` | step | Fit tight VRM-1.0-compatible sphere and capsule colliders in joint-local frames. |
 | `joint_frames` | query | Solve transforms and reach targets from a skeleton or explicit joint frames. |
 | `pose_rigid` | step | Move a rigid geometry from a rest frame or the joint's bind frame. |
-| `pose_skeleton` | step | Pose a skeleton: turn joints by name, reach for places, or take a pose from `rig_pose` or a fitted sample. |
+| `pose_skeleton` | step | Pose a skeleton with model or local turns, transforms, reach targets, a rig pose or a fitted sample. |
 | `prune_joints` | step | Keep named joints in hierarchy order while preserving model-space frames. |
 | `rename_joints` | step | Rename joints without changing the rows. |
 | `retarget` | step | Merge weights onto the nearest mapped ancestor and replace the skin palette. |
@@ -323,6 +323,7 @@ Soft selection, sculpt brushes, curve-guided strokes and partial point holds. Im
 | Function | Kind | Summary |
 | --- | --- | --- |
 | `hold_points` | step | Hold chosen points (and their `rest` coordinates, when present) where `reference` has them. |
+| `proximity_weights` | query | Select points by distance to another surface or to a nearby fold of the same mesh. |
 | `sculpt` | step | Apply one sculpt brush (`grab`, `inflate`, `smooth`, `flatten`, `pinch`, or `crease`) over weighted vertices. |
 | `soft_select` | query | Compute soft-selection weights in `[0, 1]` on a geometry, keyed by stable point ID. |
 | `stroke` | step | Apply a curve-guided surface sculpt stroke with radius-bounded geodesic or Euclidean falloff. |
@@ -423,7 +424,7 @@ Curve queries, surface construction and subdivision cages. Import via `from kata
 | `subd_cage` | step | Build a quad cage from rows of XYZ points, optionally joining the last column to the first. |
 | `subd_curves` | query | Read the lines of a cage as curves, with those a pull of `start` needs to give the same surface again. |
 | `subd_evaluate` | step | Sample the subdivision limit, optionally with its Jacobian. |
-| `subd_fair` | step | Smooth selected cage vertices, each held within max_move_m. Optional keep chains protect limit samples. |
+| `subd_fair` | step | Smooth selected cage vertices within a movement limit and protect limit samples along optional chains. |
 | `subd_fit` | step | Pull a cage by named curves, a target surface or both, so that its subdivision surface follows them smoothly. |
 | `subd_measure` | query | Measure and draw how a cage follows curves and a target, with the settings of `subd_fit`. |
 | `surface_basis` | query | Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count. |

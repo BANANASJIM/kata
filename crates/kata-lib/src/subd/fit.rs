@@ -979,6 +979,32 @@ fn turned_over<'f>(faces: &'f [Vec<usize>], x: &'f [DVec3], y: &'f [DVec3]) -> i
     })
 }
 
+fn folding_controls(
+    cage: &Cage,
+    surface: &Surface,
+    x: &[DVec3],
+    y: &[DVec3],
+    before: &[DVec3],
+    after: &[DVec3],
+) -> BTreeSet<usize> {
+    let mut tight: BTreeSet<_> = turned_over(&cage.faces, x, y).flatten().copied().collect();
+    for face in turned_over(&surface.faces, before, after) {
+        let rows = face.iter().flat_map(|&k| &surface.rows[k]);
+        tight.extend(rows.filter(|c| c.1 != 0.).map(|c| c.0));
+    }
+    tight
+}
+
+fn slow_neighbors(edges: &BTreeSet<Edge>, part: &mut [f64]) {
+    for _ in 0..SLOWER {
+        for &(a, b) in edges {
+            let slow = part[a].min(part[b]) + 1. / SLOWER as f64;
+            part[a] = part[a].min(slow);
+            part[b] = part[b].min(slow);
+        }
+    }
+}
+
 pub(super) fn preserves_faces(faces: &[Vec<usize>], x: &[DVec3], y: &[DVec3]) -> bool {
     turned_over(faces, x, y).next().is_none()
 }
@@ -1094,23 +1120,13 @@ impl Goal<'_> {
         let mut part: Vec<_> = dx.iter().map(|d| (most / d.length()).min(1.)).collect();
         let edges = self.cage.edges();
         for round in 0.. {
-            for _ in 0..SLOWER {
-                for &(a, b) in &edges {
-                    let slow = part[a].min(part[b]) + 1. / SLOWER as f64;
-                    part[a] = part[a].min(slow);
-                    part[b] = part[b].min(slow);
-                }
-            }
+            slow_neighbors(&edges, &mut part);
             if let Some(twins) = &self.twins {
                 part = (0..part.len()).map(|i| part[i].min(part[twins.of(i)])).collect();
             }
             let next: Vec<_> = (0..x.len()).map(|i| x[i] + dx[i] * part[i]).collect();
             let at = grid.surface.positions(&next);
-            let mut tight: BTreeSet<_> = turned_over(&self.cage.faces, x, &next).flatten().copied().collect();
-            for face in turned_over(&grid.surface.faces, pos, &at) {
-                let rows = face.iter().flat_map(|&k| &grid.surface.rows[k]);
-                tight.extend(rows.filter(|c| c.1 != 0.).map(|c| c.0));
-            }
+            let mut tight = folding_controls(self.cage, &grid.surface, x, &next, pos, &at);
             tight.retain(|&i| part[i] > 0.);
             if tight.is_empty() {
                 let stopped = (0..x.len()).filter(|&i| part[i] == 0. && dx[i].length() > SETTLED_M);
