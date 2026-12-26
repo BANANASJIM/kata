@@ -187,6 +187,7 @@ void write_reply(std::FILE* out, const Reply& reply) {
     std::fwrite(commit.data(), 1, commit.size(), out);
     put<uint8_t>(out, reply.converged ? 1 : 0);
     put<uint8_t>(out, reply.finite ? 1 : 0);
+    put<uint8_t>(out, reply.stalled ? 1 : 0);
     put<uint32_t>(out, (uint32_t)reply.newton_steps);
     put<uint32_t>(out, (uint32_t)reply.retries);
     put<double>(out, reply.residual_n);

@@ -108,6 +108,7 @@ struct Request {
 
 struct Reply {
     bool converged = false;
+    bool stalled = false;
     bool finite = true;
     int newton_steps = 0;
     int retries = 0;
@@ -117,7 +118,7 @@ struct Reply {
 };
 
 constexpr uint32_t MAGIC = 0x4B53544B;
-constexpr uint32_t VERSION = 8;
+constexpr uint32_t VERSION = 9;
 
 Request read_request(std::FILE* in);
 void write_reply(std::FILE* out, const Reply& reply);

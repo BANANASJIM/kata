@@ -84,6 +84,7 @@ mod tests {
             pin_tolerance_m: 1e-6,
             step_reach_m: 0.01,
             continuation_steps: 1,
+            max_bisections: 0,
         }
     }
 

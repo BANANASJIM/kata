@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
-from kata.core.value import Data, Geometry, Skeleton
+from kata.core.value import Data, Geometry, Skeleton, checked_int_array
 from kata.kernels import native
 
 MODULI = {"solid": ("soft_moduli_pa", "mu_pa", "kappa_pa"), "membrane": ("soft_moduli_n_m", "tension_n_m", "area_n_m")}
@@ -76,29 +76,86 @@ def measure_rest(geometry: Geometry) -> dict[str, Any]:
     return native.measure_rest(_body(geometry))
 
 
-@register(id="soft_state")
-def soft_state(**states: Data) -> Data:
-    """Bundle named results from `soft_solve` into one `start` value for a later solve.
+def _check_positions(rows: NDArray[Any], name: str, count: int | None = None) -> None:
+    if rows.ndim != _NDIM_2D or rows.shape[1] != _XYZ_COLS or (count is not None and len(rows) != count):
+        msg = f"{name} must have shape ({count if count is not None else 'N'}, 3), got {rows.shape}"
+        raise ValueError(msg)
+    if rows.dtype.kind not in "iuf" or not np.isfinite(rows).all():
+        msg = f"{name} must be finite numeric positions"
+        raise ValueError(msg)
 
-    Pass each result under its original body name. In a recipe each argument reads a result slot.
-    The bundle keeps the body metadata in `value["bodies"]` and the position and interior arrays
-    under each name.
 
-    >>> from kata.core.value import Data
-    >>> saved = Data(value={"body": "a", "rest_digest": None}, arrays={"position": [[0, 0, 0]], "interior": []})
-    >>> sorted(soft_state(a=saved).arrays)
-    ['a/interior', 'a/position']
-    """
-    bodies = {}
+def _geometry_points(geometry: Geometry, label: str) -> tuple[NDArray[np.uint64], NDArray[Any]]:
+    if not isinstance(geometry, Geometry):
+        msg = f"{label} must be a Geometry"
+        raise TypeError(msg)
+    if not {"id", "position"} <= geometry.point.keys():
+        msg = f"{label} needs geometry point IDs and positions"
+        raise ValueError(msg)
+    ids = packing.parse_uint64_ids(geometry.point["id"], name=f"{label} point IDs")
+    positions = geometry.point["position"]
+    _check_positions(positions, f"{label}/position", len(ids))
+    return ids, positions
+
+
+def _state_arrays(state: Data, name: str, metadata: Any, prefix: str = "") -> dict[str, NDArray[Any]]:
+    if not isinstance(metadata, Mapping) or not {"body", "rest_digest"} <= metadata.keys():
+        msg = f"state {name!r} must be a Geometry or a soft_solve result Data with body and rest_digest"
+        raise TypeError(msg)
+    if metadata["rest_digest"] is not None and not isinstance(metadata["rest_digest"], str):
+        msg = f"state {name!r} rest_digest must be a string or None"
+        raise TypeError(msg)
+    if metadata["body"] != name:
+        msg = f"state {name!r} belongs to body {metadata['body']!r}"
+        raise ValueError(msg)
     arrays = {}
-    for name, state in states.items():
-        body = state.value["body"]
-        if name != body:
-            msg = f"state {name!r} belongs to body {body!r}"
+    for key in ("position", "interior"):
+        if f"{prefix}{key}" not in state.arrays:
+            msg = f"state {name!r} is missing the {key} array"
             raise ValueError(msg)
-        bodies[name] = state.value
-        for key in ("position", "interior"):
-            arrays[f"{name}/{key}"] = state.arrays[key]
+        arrays[key] = state.arrays[f"{prefix}{key}"]
+    count = None
+    if f"{prefix}id" in state.arrays:
+        label = f"state {name!r} point IDs"
+        ids = checked_int_array(state.arrays[f"{prefix}id"], np.dtype(np.uint64), name=label)
+        if ids.ndim != 1:
+            msg = f"{label} must be one-dimensional"
+            raise ValueError(msg)
+        arrays["id"] = ids
+        count = len(ids)
+    _check_positions(arrays["position"], f"{name}/position", count)
+    _check_positions(arrays["interior"], f"{name}/interior")
+    return arrays
+
+
+@register(id="soft_state")
+def soft_state(**states: Data | Geometry) -> Data:
+    """Bundle solve results or current geometry positions into one `start` for a later solve.
+
+    Use each body's solve name. A geometry supplies surface points only, in the same stable ID
+    order as the target. Use a solve result for a volume with interior nodes. For moving obstacles
+    read the initial geometry here and the target geometry in `soft_solve`.
+
+    >>> from kata.core.value import Geometry
+    >>> sheet = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2])
+    >>> soft_state(wall=sheet).arrays["wall/position"].shape
+    (3, 3)
+    """
+    bodies: dict[str, Any] = {}
+    arrays: dict[str, Any] = {}
+    for name, state in states.items():
+        if isinstance(state, Geometry):
+            ids, positions = _geometry_points(state, f"state {name!r}")
+            columns = {"id": ids, "position": positions, "interior": np.empty((0, 3), dtype=np.float64)}
+            digest = native.soft_rest_digest(_body(state)) if "rest" in state.point else None
+            bodies[name] = {"body": name, "rest_digest": digest}
+        elif isinstance(state, Data):
+            columns = _state_arrays(state, name, state.value)
+            bodies[name] = state.value
+        else:
+            msg = f"state {name!r} must be a Geometry or a soft_solve result Data"
+            raise TypeError(msg)
+        arrays.update({f"{name}/{key}": column for key, column in columns.items()})
     return Data(value={"bodies": bodies}, arrays=arrays)
 
 
@@ -332,18 +389,39 @@ def soft_bindings(
     return Data(value={"attachments": attachments}), report
 
 
-def _start_payload(start: Data) -> dict[str, dict[str, Any]]:
-    if not isinstance(start, Data):
+def _start_bodies(start: Data) -> Mapping[str, Any]:
+    if not isinstance(start, Data) or not isinstance(start.value, Mapping):
         msg = "start must be one solve result or a bundle made with soft_state"
         raise TypeError(msg)
-    bundled = "bodies" in start.value
-    bodies = start.value["bodies"] if bundled else {start.value["body"]: start.value}
+    if "bodies" in start.value:
+        bodies = start.value["bodies"]
+        if not isinstance(bodies, Mapping):
+            msg = "start['bodies'] must map body names to solve results"
+            raise TypeError(msg)
+        return bodies
+    name = start.value.get("body")
+    if not isinstance(name, str):
+        msg = "start must name a body or be a bundle made with soft_state"
+        raise TypeError(msg)
+    return {name: start.value}
+
+
+def _start_payload(start: Data, meshes: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     payload = {}
-    for name, metadata in bodies.items():
-        prefix = f"{name}/" if bundled else ""
+    for name, metadata in _start_bodies(start).items():
+        prefix = f"{name}/" if "bodies" in start.value else ""
+        columns = _state_arrays(start, name, metadata, prefix)
+        if name in meshes:
+            expected = meshes[name]["point_ids"]
+            if len(columns["position"]) != len(expected):
+                msg = f"start {name!r}/position must have shape ({len(expected)}, 3)"
+                raise ValueError(msg)
+            if "id" in columns and not np.array_equal(columns["id"], expected):
+                msg = f"start {name!r} point IDs must match the target in order"
+                raise ValueError(msg)
         payload[name] = {
-            "positions_m": start.arrays[f"{prefix}position"],
-            "interior_m": start.arrays[f"{prefix}interior"],
+            "positions_m": columns["position"],
+            "interior_m": columns["interior"],
             "rest_digest": metadata["rest_digest"],
         }
     return payload
@@ -413,7 +491,7 @@ def _volumes_payload(volumes: Data, parts: Mapping[str, Geometry]) -> tuple[dict
 def _validate_soft_solve_inputs(
     bodies: Mapping[str, Any],
     gravity: Any,
-    continuation_steps: int,
+    continuation_steps: int | Literal["auto"],
     backend: str,
 ) -> list[float]:
     for name, cfg in bodies.items():
@@ -427,8 +505,11 @@ def _validate_soft_solve_inputs(
     if len(gravity_vec) != 3:  # noqa: PLR2004
         msg = f"gravity must be a 3-vector [gx, gy, gz]; got length {len(gravity_vec)}"
         raise ValueError(msg)
-    if isinstance(continuation_steps, bool) or not isinstance(continuation_steps, int) or continuation_steps < 1:
-        msg = f"continuation_steps must be a positive integer, got {continuation_steps!r}"
+    if not (
+        (isinstance(continuation_steps, str) and continuation_steps == "auto")
+        or (type(continuation_steps) is int and continuation_steps > 0)
+    ):
+        msg = f"continuation_steps must be a positive integer or 'auto', got {continuation_steps!r}"
         raise ValueError(msg)
     if backend not in ("auto", "uipc", "stark"):
         msg = f"backend must be 'auto', 'uipc', or 'stark'; got {backend!r}"
@@ -477,10 +558,46 @@ def _resolve_pin_points_and_targets(
     return ids, raw_targets
 
 
-def _resolve_soft_pin(part: Geometry, pin: Any, label: str) -> Any:
+def _pin_target_positions(
+    parts: Mapping[str, Geometry], target: Mapping[str, Any], points: list[int], *, named: bool, label: str
+) -> list[list[float]]:
+    if set(target) != {"geometry", "points"} or not isinstance(target.get("geometry"), str):
+        msg = f"{label}: give a target geometry input name and points"
+        raise ValueError(msg)
+    name = target["geometry"]
+    if name not in parts:
+        msg = f"{label}: missing target geometry {name!r}"
+        raise ValueError(msg)
+    geometry = parts[name]
+    label = f"{label}: target {name!r}"
+    table, positions = _geometry_points(geometry, label)
+    ids = selection.point_ids(geometry, target["points"], label=label, allow_face_regions=True)
+    rows, _ = selection.lookup_ids(table, ids, name=label, allow_empty=False, require_unique=True)
+    # A selected ID can have seam copies outside the region. Its position must be independent of row order.
+    chosen = table[rows]
+    copies, selected = selection.match_ids(chosen, table)
+    if len(copies) > len(rows):
+        conflicts = np.any(positions[selected] != positions[rows[copies]], axis=1)
+        if conflicts.any():
+            pid = chosen[copies[conflicts][0]]
+            msg = f"{label} has conflicting positions for point ID {pid}"
+            raise ValueError(msg)
+    if len(rows) != len(points):
+        msg = f"{label}: {len(rows)} targets for {len(points)} points"
+        raise ValueError(msg)
+    if named or _has_named_selection(target["points"]):
+        # Regions have no pairing order. Correspond by stable ID even when the two meshes store different rows.
+        order, _ = selection.lookup_ids(chosen, points, name=label, label=f"{label} region point")
+        rows = rows[order]
+    targets: list[list[float]] = positions[rows].tolist()
+    return targets
+
+
+def _resolve_soft_pin(parts: Mapping[str, Geometry], name: str, pin: Any, label: str) -> Any:
     if not isinstance(pin, Mapping):
         return pin
     entry = dict(pin)
+    part = parts[name]
     raw_pts = entry.get("points")
     if raw_pts is None:
         return entry
@@ -496,7 +613,14 @@ def _resolve_soft_pin(part: Geometry, pin: Any, label: str) -> Any:
     )
     rows, _ = selection.lookup_ids(part.point["id"], resolved_pts, name=pts_label, label="point", allow_empty=True)
     entry["points"] = [int(pid) for pid in part.point["id"][rows].tolist()]
-    if "targets" in entry:
+    if isinstance(resolved_targets, Mapping):
+        if n_int:
+            msg = f"{label}: geometry targets require surface pins only"
+            raise ValueError(msg)
+        entry["targets"] = _pin_target_positions(
+            parts, resolved_targets, entry["points"], named=_has_named_selection(raw_pts), label=label
+        )
+    elif "targets" in entry:
         entry["targets"] = resolved_targets
     return entry
 
@@ -542,7 +666,9 @@ def _bending_regions(factors: Any) -> dict[str, float]:
     return normalized
 
 
-def _resolve_soft_body(part: Geometry, name: str, cfg: Mapping[str, Any]) -> dict[str, Any]:
+def _resolve_soft_body(parts: Mapping[str, Geometry], name: str, cfg: Mapping[str, Any]) -> dict[str, Any]:
+    part = parts[name]
+    _geometry_points(part, f"body {name!r}")
     resolved = dict(cfg)
     if "bending_regions" in resolved:
         resolved["bending_regions"] = _bending_regions(resolved["bending_regions"])
@@ -554,7 +680,7 @@ def _resolve_soft_body(part: Geometry, name: str, cfg: Mapping[str, Any]) -> dic
     pins = resolved.get("pins")
     if isinstance(pins, Sequence) and not isinstance(pins, str | bytes | bytearray):
         resolved["pins"] = [
-            _resolve_soft_pin(part, pin, f"bodies[{name!r}]['pins'][{idx}]") for idx, pin in enumerate(pins)
+            _resolve_soft_pin(parts, name, pin, f"bodies[{name!r}]['pins'][{idx}]") for idx, pin in enumerate(pins)
         ]
     for face_key in ("contact_faces", "exclude_contact_faces"):
         if face_key in resolved and resolved[face_key] is not None:
@@ -571,7 +697,7 @@ def _resolve_soft_body(part: Geometry, name: str, cfg: Mapping[str, Any]) -> dic
 
 
 def _resolve_soft_bodies(bodies: Mapping[str, Any], parts: Mapping[str, Geometry]) -> dict[str, Any]:
-    return {name: _resolve_soft_body(parts[name], name, cfg) if name in parts else cfg for name, cfg in bodies.items()}
+    return {name: _resolve_soft_body(parts, name, cfg) if name in parts else cfg for name, cfg in bodies.items()}
 
 
 class SoftSurfaceModuliSpec(TypedDict):
@@ -581,13 +707,20 @@ class SoftSurfaceModuliSpec(TypedDict):
     area_n_m: float
 
 
+class SoftPinTarget(TypedDict):
+    """A named Geometry input and the stable IDs or region to use as pin targets."""
+
+    geometry: str
+    points: str | Sequence[int | str]
+
+
 class SoftPinSpec(TypedDict, total=False):
     """One pin group on a soft body."""
 
     points: str | Sequence[int | str]
     interior: Sequence[int]
-    targets: Sequence[Sequence[float]]
-    stiffness_n_m: float
+    targets: Sequence[Sequence[float]] | SoftPinTarget
+    stiffness_n_m: Required[float]
     tolerance_m: float | None
 
 
@@ -644,6 +777,43 @@ class SoftBodySpec(TypedDict, total=False):
     exclude_contact_regions: Sequence[str]
 
 
+@register(id="oriented_hinges")
+def oriented_hinges(geometry: Geometry, *, bending_nm: float, body: SoftBodySpec | None = None) -> Data:
+    """Build a soft body Data slot with signed dihedral hinges from the current geometry.
+
+    Each interior triangle edge gives a `SoftHingeSpec` with stable point IDs, signed rest angle
+    in radians, edge length divided by effective height, and stiffness in N*m. The two incident
+    triangles must be consistently wound. Point `bending_scale` and optional `body["bending_regions"]`
+    multiply `bending_nm` once. Zero stiffness omits the edge.
+
+    Supply other body settings (pins, loads, etc.) in `body`. In a recipe read this result as
+    `soft_solve(bodies={"sheet": kata.Live("folds")}, ...)`. Use the rest geometry as input to
+    keep a fold when posing the sheet.
+
+    >>> from kata.core.value import Geometry
+    >>> sheet = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0],[0,-1,1]], [[0,1,2],[1,0,3]])
+    >>> folds = oriented_hinges(sheet, bending_nm=0.001, body={"fixed": [0, 1]})
+    >>> list(folds.value["hinges"][0]["verts"])
+    [0, 1, 2, 3]
+    """
+    if not isinstance(geometry, Geometry):
+        msg = "oriented_hinges requires a Geometry"
+        raise TypeError(msg)
+    if not {"id", "position"} <= geometry.point.keys() or "size" not in geometry.face:
+        msg = "oriented_hinges requires a polygon surface with point IDs and positions"
+        raise ValueError(msg)
+    _check_positions(geometry.point["position"], "position", len(geometry.point["id"]))
+    cfg = {} if body is None else _unwrap_mapping(body, "body")
+    unknown = set(cfg) - (SoftBodySpec.__optional_keys__ - {"hinges", "bending_nm"})
+    if unknown:
+        msg = f"oriented_hinges: unsupported body settings {sorted(unknown)}"
+        raise ValueError(msg)
+    stiffness = selection.finite_real(bending_nm, "bending_nm")
+    regions = _bending_regions(cfg.pop("bending_regions", {}))
+    cfg["hinges"] = native.oriented_hinges(_body(geometry), stiffness, regions)
+    return Data(value=cfg)
+
+
 class SoftSeamSpec(TypedDict, total=False):
     """Seam coupling between two soft bodies."""
 
@@ -688,7 +858,6 @@ class SoftSolverSpec(TypedDict, total=False):
     pin_stiffness_n_m: float
     pin_tolerance_m: float | None
     step_reach_m: float
-    continuation_steps: int
     min_contact_stiffness: float
     max_contact_stiffness: float
     friction_stick_slide_threshold: float
@@ -718,7 +887,7 @@ def soft_solve(  # noqa: PLR0913
     gravity: Sequence[float] = (0.0, 0.0, 0.0),
     solver: SoftSolver = None,
     backend: Literal["auto", "uipc", "stark"] = "auto",
-    continuation_steps: int = 1,
+    continuation_steps: int | Literal["auto"] = "auto",
     threads: int | None = None,
     start: Data | None = None,
     bindings: Data | None = None,
@@ -744,7 +913,10 @@ def soft_solve(  # noqa: PLR0913
     - `pins: [{"points": [point_id, ...], "interior": [idx, ...], "targets": [[x, y, z], ...], "stiffness_n_m": float,
       "tolerance_m": float | None}, ...]`: per-group pins (`targets` optional, defaults to stored positions;
       `tolerance_m=0.0` or `None` is a pure soft elastic spring without penalty hardening; `tolerance_m > 0`
-      hard-pins within tolerance).
+      hard-pins within tolerance). For surface pins use `targets={"geometry":"goal","points":"rim"}` with
+      `goal=kata.Live("goal")` as another geometry input. A named region on either side pairs by matching
+      stable point IDs. Two explicit ID lists pair in order. Give each target ID once. All copies of
+      a selected ID must have the same position. The goal need not be a simulated body.
     - `surface_moduli_n_m: {"tension_n_m": float, "area_n_m": float}`: solids only; adds a 2D composite membrane skin
       over surface triangles (dict with both positive keys required).
     - `bending_nm: float` sets discrete-shell stiffness (N*m) about signed rest angles. Each interior edge
@@ -779,11 +951,16 @@ def soft_solve(  # noqa: PLR0913
       1D cables addressed by stable point IDs or `{"interior": idx}`).
     - `gravity: [gx, gy, gz]` in m/s^2, `start: Data` (from a prior solve or `soft_state`),
       `backend: "auto" | "uipc" | "stark" = "auto"` (explicit solver backend preference; enters the step
-      fingerprint and solver report), `continuation_steps: int = 1` (incremental ramp steps from `start` to `target`
-      for kinematic pins and moving rigid obstacles without inverting tets on large displacements or rotations),
+      fingerprint and solver report), `continuation_steps="auto"` estimates a ramp from boundary
+      displacement and rotation. Stark bisects failed motion steps. A positive integer fixes the step count.
       `threads: int`, and optional `solver` overrides (`near_m`, `min_gap_m`, `attempts`, `halvings`, `timeout_s`,
-      `pin_stiffness_n_m`, `pin_tolerance_m`, `step_reach_m`, `continuation_steps`, `min_contact_stiffness`,
+      `pin_stiffness_n_m`, `pin_tolerance_m`, `step_reach_m`, `min_contact_stiffness`,
       `max_contact_stiffness`, `friction_stick_slide_threshold`, `triangle_point_enabled`, `edge_edge_enabled`).
+
+    `solver["continuation_steps"]` reports the initial schedule. `progress["bisections"]` counts subdivisions
+    and `progress["target_fraction"]` identifies the target used for the returned residual if a ramp stopped early.
+    The geometry report gives stable polygon IDs for crossings and distance witnesses in the listed
+    part order. Pass each ID to `mesh.locate` on that part. Active contact counts are triangle pairs.
 
     >>> from kata.core.value import Geometry
     >>> from kata.algorithms.simulate import soften
@@ -794,6 +971,9 @@ def soft_solve(  # noqa: PLR0913
     >>> first, _ = soft_solve(**poses, film=film)  # doctest: +SKIP
     >>> second, _ = soft_solve(**poses, film=posed_film, start=first["film"])  # doctest: +SKIP
     """
+    if not isinstance(bodies, Mapping):
+        msg = "bodies must map body names to settings"
+        raise TypeError(msg)
     configs = {name: _unwrap_mapping(cfg, f"bodies[{name!r}]") for name, cfg in bodies.items()}
     gravity_vec = _validate_soft_solve_inputs(configs, gravity, continuation_steps, backend)
     resolved_bodies = _resolve_soft_bodies(configs, parts)
@@ -815,11 +995,11 @@ def soft_solve(  # noqa: PLR0913
     }
     if solver is not None:
         settings["solver"] = dict(solver)
-    if continuation_steps != 1 or not (isinstance(solver, Mapping) and "continuation_steps" in solver):
-        settings["continuation_steps"] = int(continuation_steps)
-    if start is not None and (payload := _start_payload(start)):
+    if continuation_steps != "auto":
+        settings["continuation_steps"] = continuation_steps
+    meshes = {name: _body(part) for name, part in parts.items() if name in configs}
+    if start is not None and (payload := _start_payload(start, meshes)):
         settings["start"] = payload
-    meshes = {name: _body(part) for name, part in parts.items()}
     native_volumes, volume_warnings = _volumes_payload(volumes, parts) if volumes is not None else ({}, [])
     solved = native.soft_solve(
         settings | ({} if threads is None else {"threads": threads}),
@@ -845,12 +1025,7 @@ def soft_solve(  # noqa: PLR0913
 
 def _parse_target_xyz(raw: Any, expected_len: int, label: str) -> NDArray[np.float64]:
     arr = np.ascontiguousarray(raw, dtype=np.float64)
-    if arr.ndim != _NDIM_2D or arr.shape != (expected_len, 3):
-        msg = f"{label} must have shape ({expected_len}, 3); got {arr.shape}"
-        raise ValueError(msg)
-    if not bool(np.isfinite(arr).all()):
-        msg = f"{label} must be finite"
-        raise ValueError(msg)
+    _check_positions(arr, label, expected_len)
     return arr
 
 

@@ -274,7 +274,11 @@ int main() {
     settings.simulation.max_time_step_size = 1.0;
     settings.simulation.use_adaptive_time_step = false;
     settings.execution.n_threads = r.threads;
-    settings.newton.projection_mode = symx::ProjectionToPD::ProjectedNewton;
+    // Projecting every local Hessian suppresses the coupled tangential motion of pressed layers.
+    // SymX can retain the full curvature and project when the linear solve needs it.
+    settings.newton.projection_mode = !r.pairs.empty() && !r.attachments.empty()
+                                          ? symx::ProjectionToPD::ProjectOnDemand
+                                          : symx::ProjectionToPD::ProjectedNewton;
     settings.newton.residual_tolerance_abs = r.tolerance_n;
     settings.newton.residual_tolerance_rel = 0.0;
     settings.newton.step_tolerance = 0.0; // Stark's default stops on a 1 mm step; let the force residual decide
@@ -325,11 +329,15 @@ int main() {
         });
     }
 
+    auto stalled = [&]() { reply.stalled = true; };
+    sim.stark.callbacks->newton->add_on_intermediate_state_invalid(stalled);
+    sim.stark.callbacks->newton->add_on_armijo_fail(stalled);
     positions(evaluated);
     const auto start = std::chrono::steady_clock::now();
     for (int attempt = 0; attempt < r.attempts && reply.finite; attempt++) {
         const double before = sim.get_time();
         const int first = evaluations;
+        reply.stalled = false;
         const bool retry = sim.stark.run_one_step();
         // The first evaluation of an attempt is at its starting state; each later one follows a Newton step.
         reply.newton_steps += std::max(0, evaluations - first - 1);
@@ -337,7 +345,8 @@ int main() {
             reply.converged = reply.finite && reply.residual_n <= r.tolerance_n;
             break;
         }
-        if (!retry) {
+        // Without contacts, hardening a contact penalty cannot fix an inverted trial.
+        if (!retry || (reply.stalled && built.sweep.empty()) || attempt + 1 == r.attempts) {
             break;
         }
         reply.retries++;

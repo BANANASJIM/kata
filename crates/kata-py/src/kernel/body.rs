@@ -106,6 +106,25 @@ pub(super) fn kernel_soft_solve<'py>(
 }
 
 #[pyfunction]
+pub(super) fn kernel_soft_rest_digest(mesh: Geometry) -> Option<String> {
+    simulate::surface_rest_digest(&mesh.0)
+}
+
+#[pyfunction]
+pub(super) fn kernel_oriented_hinges<'py>(
+    py: Python<'py>,
+    mesh: Geometry,
+    bending_nm: f64,
+    bending_regions: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let regions = from_python(bending_regions, "bending_regions")?;
+    let hinges = py
+        .detach(|| simulate::oriented_hinges(&mesh.0, bending_nm, &regions))
+        .map_err(input)?;
+    to_python(py, &hinges)
+}
+
+#[pyfunction]
 pub(super) fn kernel_measure_rest(py: Python<'_>, mesh: Geometry) -> PyResult<Bound<'_, PyAny>> {
     to_python(py, &simulate::measure(&mesh.0))
 }

@@ -52,8 +52,8 @@ pub fn body(
     // A part with every point hard-pinned only takes part in contact and attachments, whatever its material.
     let mut solver_points: Vec<Option<usize>> = (0..start.len()).map(Some).collect();
     let mut pinned_target = None;
-    let mut face_ids: Vec<u32> = contact_set.iter().copied().collect();
-    let mut faces: Vec<[u32; 3]> = face_ids.iter().map(|&f| mesh.indices[f as usize]).collect();
+    let mut triangles: Vec<u32> = contact_set.iter().copied().collect();
+    let mut faces: Vec<[u32; 3]> = triangles.iter().map(|&f| mesh.indices[f as usize]).collect();
     let (solver, note) = if pinned {
         let (pinned_solver, note, welded, contact_faces, contact_ids) = pinned_body(
             mesh,
@@ -70,7 +70,7 @@ pub fn body(
             .iter()
             .map(|f| f.map(|i| welded.point_ids[i as usize]))
             .collect();
-        face_ids = contact_ids;
+        triangles = contact_ids;
         pinned_target = Some(pinned_solver.target.iter().map(|p| DVec3::from(*p)).collect());
         (pinned_solver, note)
     } else {
@@ -111,10 +111,19 @@ pub fn body(
         solver_points,
         pinned_target,
         faces,
-        face_ids,
+        face_keys: polygon_keys(mesh, &triangles),
         rest_digest: material::rest_digest(mesh, body, volume),
     };
     Ok((object, solver, note))
+}
+
+fn polygon_keys(mesh: &Mesh, triangles: &[u32]) -> Vec<u64> {
+    let tri_to_poly = mesh.triangle_polygons();
+    let keys = mesh.face_keys();
+    triangles
+        .iter()
+        .map(|&i| keys[tri_to_poly[i as usize] as usize])
+        .collect()
 }
 
 fn effective_pinned_pin(pin_groups: &[PinGroup], default_pin: (f64, f64)) -> (f64, f64) {
@@ -469,7 +478,7 @@ fn forces(body: &Body, mat: Material, touches: bool) -> Result<(f64, f64), Strin
     Ok(densities)
 }
 
-fn bending_scales(mesh: &Mesh, regions: &BTreeMap<String, f64>) -> Result<Vec<f64>, String> {
+pub fn bending_scales(mesh: &Mesh, regions: &BTreeMap<String, f64>) -> Result<Vec<f64>, String> {
     let column = mesh.column(Level::Point, "bending_scale");
     if column.is_none() && regions.is_empty() {
         return Ok(vec![]);

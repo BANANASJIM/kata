@@ -151,6 +151,8 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         connect::kernel_connect_bind,
         connect::kernel_connect_follow,
         body::kernel_measure_rest,
+        body::kernel_soft_rest_digest,
+        body::kernel_oriented_hinges,
         body::kernel_muscle_shape,
         body::kernel_muscle_profile,
         body::kernel_structure_align,

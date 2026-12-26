@@ -292,6 +292,14 @@ def contact_gap(moving: Mesh, fixed: Mesh) -> float:
     return _kata.kernel_contact_gap(_part(moving), _part(fixed))
 
 
+def soft_rest_digest(mesh: Mesh) -> str | None:
+    return _kata.kernel_soft_rest_digest(_part(mesh))
+
+
+def oriented_hinges(mesh: Mesh, bending_nm: float, bending_regions: Mapping[str, float]) -> list[dict[str, Any]]:
+    return _kata.kernel_oriented_hinges(_part(mesh), bending_nm, bending_regions)
+
+
 def soft_material(material: Mapping[str, Any]) -> None:
     _kata.kernel_soft_material(material)
 

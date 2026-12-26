@@ -213,6 +213,7 @@ mod tests {
             pin_tolerance_m: 1.,
             step_reach_m: 1.,
             continuation_steps: 1,
+            max_bisections: 0,
         };
         let begin = Instant::now();
         assert!(matches!(run.execute(b"", &config), Err(Error::Failed(m)) if m.contains("longer than")));

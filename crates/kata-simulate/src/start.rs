@@ -113,7 +113,7 @@ pub fn check(
         if a == b {
             let o = &objects[a];
             if let Some((pair, gap)) = distance::self_touching(&o.start[..o.surface], &o.faces, min_gap_m) {
-                let faces = pair.map(|f| o.face_ids[f as usize]);
+                let faces = pair.map(|f| o.face_keys[f as usize]);
                 return Err(Error::Input(format!(
                     "{}: faces {faces:?} touch at the start ({gap} m apart) under self contact; contact forces are \
                      undefined at zero distance: separate them by at least {min_gap_m} m",
@@ -163,7 +163,7 @@ fn check_contact_surfaces(names: &[&String], objects: &[Object], pairs: &[[u32; 
         if object.pinned() || !touching(i) {
             continue;
         }
-        for (&face, &orig_id) in object.faces.iter().zip(&object.face_ids) {
+        for (&face, &orig_id) in object.faces.iter().zip(&object.face_keys) {
             let [a, b, c] = face.map(|v| object.start[v as usize]);
             if distance::triangle_area(a, b, c) <= 0.0 {
                 return Err(Error::Input(format!(

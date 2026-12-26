@@ -159,6 +159,12 @@ def render_skill() -> str:
             "so changes to the cut, fabric and gravity reach the solve -> `shape.place` |"
         ),
         (
+            "| Move a soft boundary | Use `c.apply(simulate.soft_state, 'start', wall=kata.Live('wall/rest'))`, "
+            "`simulate.oriented_hinges(sheet, bending_nm=0.001, body=...)` for signed folds, and "
+            "`targets={'geometry': 'wall', 'points': 'rim'}` on a pin group. Read the moving wall in "
+            "`simulate.soft_solve`. Check its residual and pass crossing IDs to `mesh.locate`. |"
+        ),
+        (
             "| Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, "
             "`deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |"
         ),
@@ -217,8 +223,9 @@ def render_skill() -> str:
             "`topology.crease(cage, edges='jaw_ridge.L', sharpness=2)`, `topology.inset(cage, 'ear_plate.L', ...)`. "
             "Taken by `topology.*`, the `faces`, `points`, loops and `seam` of `mesh.*`, `uv_unwrap(seams=)`, "
             "`surface_shell(rim=)`, `assign_material(faces=)` and the points to work on (`ids`, `fixed`, `pin`, "
-            "`points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`; not "
-            "by `connect`, `simulate`, `garment`, `body` or `mesh.set_landmarks`, and in the settings of `subd_*` only "
+            "`points`) in `shape`, `deform`, `sculpt`, `volume`, `clearance`, `bind_chains` and `smooth_weights`. "
+            "Use names for `soft_solve` pins and `connect.bind` point IDs. Give explicit IDs to `garment`, `body` "
+            "and `mesh.set_landmarks`. In `subd_*` settings use a name only "
             "as the `start` of a curve |"
         ),
         (

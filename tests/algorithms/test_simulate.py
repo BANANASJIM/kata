@@ -651,7 +651,7 @@ def test_soft_state_continues_recipe_slots(tmp_path: Path) -> None:
     assert kata.spec("soft_solve")["inputs"]["start"]["type"] == ["Data"]
     assert kata.spec("soft_solve")["inputs"]["volumes"]["type"] == ["Data"]
     assert "Mapping" not in kata.spec("soft_solve")["signature"]
-    assert kata.spec("soft_state")["inputs"]["states"]["type"] == ["Data"]
+    assert kata.spec("soft_state")["inputs"]["states"]["type"] == ["Data", "Geometry"]
     assert kata.spec("soft_volumes")["inputs"]["volumes"]["type"] == ["Data"]
     lib = kata.Library(tmp_path / "library")
     pad = lib.add("pad", _pad(), kind="geometry", source="test", author="test", license="MIT")
@@ -1157,7 +1157,7 @@ def test_gravity_density_tri_rest_proximal_and_solver_overrides() -> None:
     )
     assert rep_g["progress"]["converged"]
     assert with_g["pad"].arrays["position"][3, 2] < no_g["pad"].arrays["position"][3, 2] - 1e-4
-    assert rep_g["solver"]["adapter"] == 7
+    assert rep_g["solver"]["adapter"] == 8
     assert rep_g["solver"]["pin_stiffness_n_m"] == 2e6
     assert rep_g["solver"]["min_contact_stiffness"] == 5e5
     assert rep_g["solver"]["edge_edge_enabled"] is False
@@ -1415,7 +1415,7 @@ def test_continuation_steps_validation_and_spec() -> None:
     assert "continuation_steps" in spec["signature"]
     pad = simulate.soften(_pad(), material=SOLID)
     vol = _pad_volume(pad)
-    bad_values: list[Any] = [0, -2, True, 2.5, 1.0]
+    bad_values: list[Any] = [0, -2, True, False, 2.5, 1.0, "AUTO", "2", None]
     for bad in bad_values:
         with pytest.raises(ValueError, match="continuation_steps"):
             simulate.soft_solve(
