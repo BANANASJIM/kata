@@ -356,6 +356,22 @@ def _panel_faces(
     return names, labels, borders
 
 
+def _panel_offsets(names: list[str], offset_m: float | Mapping[str, float]) -> np.ndarray:
+    if isinstance(offset_m, Mapping) and set(offset_m) != set(names):
+        message = f"offset_m needs one distance per panel: {names}"
+        raise ValueError(message)
+    distances = np.array(
+        [
+            _validate_nonneg_real(offset_m[name] if isinstance(offset_m, Mapping) else offset_m, "offset_m")
+            for name in names
+        ]
+    )
+    if (distances == 0).any():
+        message = "offset_m must be positive to separate the sheet from the carrier"
+        raise ValueError(message)
+    return distances
+
+
 def _draft_positions(body: Geometry, layout: draft.Cut, distances: np.ndarray, smooth_iters: int) -> np.ndarray:
     xyz = body.point["position"]
     triangles = packing.triangles(body)
@@ -403,7 +419,7 @@ def _draft_contact(sheet: Geometry, body: Geometry) -> dict[str, Any]:
     return {
         "self_crossings": review["self_crossings"],
         "body_crossings": contact["crossings"],
-        "min_gap_m": worst["gap_m"],
+        "min_gap_m": native.contact_gap(mesh, carrier),
     }
 
 
@@ -423,8 +439,8 @@ def draft_from_body(  # noqa: PLR0913
     `panel`). Winding sets the outward direction. Smooth a copy of the carrier and its normals for
     `smooth_iters` passes each. Lift grooves toward that copy before applying positive `offset_m`
     along the normals, either one distance or a distance per panel.
-    `min_gap_m` is the smallest normal gap sampled at vertices and triangle centres against the
-    entire carrier. It can be smaller than the offset on curves. Crossings are refused.
+    `min_gap_m` is the minimum triangle distance to the entire carrier. It can be smaller than the
+    offset on curves. Crossings and touching surfaces at the default solver limits are refused.
 
     `point["rest"]` holds (u, v, 0) in metres, upright along +Y where possible. `ease` scales these
     lengths uniformly or along (u, v) after matching each panel's 3D area. The packed `corner["uv"]`
@@ -458,22 +474,16 @@ def draft_from_body(  # noqa: PLR0913
         message = "ease must be a positive finite scale or pair of scales"
         raise ValueError(message)
     names, labels, borders = _panel_faces(body, panels)
-    if isinstance(offset_m, Mapping) and set(offset_m) != set(names):
-        message = f"offset_m needs one distance per panel: {names}"
-        raise ValueError(message)
-    distances = np.array(
-        [
-            _validate_nonneg_real(offset_m[name] if isinstance(offset_m, Mapping) else offset_m, "offset_m")
-            for name in names
-        ]
-    )
-    if (distances == 0).any():
-        message = "offset_m must be positive to separate the sheet from the carrier"
-        raise ValueError(message)
+    distances = _panel_offsets(names, offset_m)
     keep = labels >= 0
     sizes = body.face["size"][keep]
     corners = body.corner["point"][np.repeat(keep, body.face["size"])]
-    layout = draft.cut(corners, sizes, labels[keep], borders)
+    try:
+        layout = draft.cut(corners, sizes, labels[keep], borders)
+    except draft.NonManifoldSeamError as exc:
+        a, b = body.point["id"][list(exc.edge)]
+        message = f"non-manifold edge with point IDs {a} and {b} belongs to more than two panels"
+        raise ValueError(message) from exc
     positions = _draft_positions(body, layout, distances, smooth_iters)
     ids = body.point["id"][layout.source].copy()
     for i, name in enumerate(names):

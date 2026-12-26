@@ -27,6 +27,12 @@ class Cut:
     pairs: NDArray[np.intp]
 
 
+class NonManifoldSeamError(ValueError):
+    def __init__(self, edge: tuple[int, int]) -> None:
+        self.edge = edge
+        super().__init__(edge)
+
+
 def cut(corners: NDArray[Any], sizes: NDArray[Any], panels: NDArray[np.intp], borders: Sequence[Sequence[int]]) -> Cut:
     """Split each source point once per panel. Only shared edges create stitches."""
     keys = np.column_stack((np.repeat(panels, sizes), corners))
@@ -49,8 +55,7 @@ def cut(corners: NDArray[Any], sizes: NDArray[Any], panels: NDArray[np.intp], bo
     pairs: set[tuple[int, int]] = set()
     for edge, sides in banks.items():
         if len(sides) > _BANKS_PER_SEAM:
-            message = f"non-manifold edge {edge} belongs to more than two panels"
-            raise ValueError(message)
+            raise NonManifoldSeamError(edge)
         if len(sides) == _BANKS_PER_SEAM:
             edges.extend(sides)
             (a, b), (c, d) = sides
@@ -65,6 +70,14 @@ def cut(corners: NDArray[Any], sizes: NDArray[Any], panels: NDArray[np.intp], bo
     )
 
 
+def _unit(vectors: NDArray[np.float64], label: str) -> NDArray[np.float64]:
+    lengths = np.linalg.norm(vectors, axis=1, keepdims=True)
+    if (lengths == 0).any():
+        message = f"undefined {label}, check winding or reduce smoothing and offset_m"
+        raise ValueError(message)
+    return np.asarray(vectors / lengths)
+
+
 def offset(
     layout: Cut,
     positions: NDArray[Any],
@@ -73,27 +86,27 @@ def offset(
     distances: NDArray[np.float64],
 ) -> NDArray[np.float32]:
     """Bridge grooves without shrinking convex regions. Separate seam copies in the tangent plane."""
-    directions = normals[layout.source]
-    lengths = np.linalg.norm(directions, axis=1, keepdims=True)
-    if (lengths == 0).any():
-        message = "undefined outward normal on selected faces, check winding or reduce smooth_iters"
-        raise ValueError(message)
-    directions /= lengths
+    directions = _unit(normals[layout.source], "outward normal")
     base = proxy[layout.source]
     shrink = np.sum((positions[layout.source] - base) * directions, axis=1).clip(min=0)
     result = base + directions * (distances[layout.panel] + shrink)[:, None]
     counts = np.bincount(layout.source)
+    sewn = set(map(tuple, layout.edges.tolist()))
     for rim in layout.rims:
         shared = counts[layout.source[rim]] > 1
         if not shared.any():
             continue
-        tangent = result[np.roll(rim, -1)] - result[np.roll(rim, 1)]
-        inward = np.cross(directions[rim], tangent)[shared]
-        length = np.linalg.norm(inward, axis=1, keepdims=True)
-        if (length == 0).any():
-            message = "collapsed panel boundary, check the seam or reduce offset_m"
-            raise ValueError(message)
-        result[rim[shared]] += _SEAM_INSET_M * inward / length
+        rows = rim[shared]
+        prev, nxt = np.roll(rim, 1)[shared], np.roll(rim, -1)[shared]
+        # At an endpoint the free edge can point across the seam. Only bisect when both
+        # edges are sewn or the panels meet at a single point.
+        edges = np.sort(np.column_stack((rim, np.roll(rim, -1))), axis=1)
+        along = np.array([tuple(edge) in sewn for edge in edges.tolist()])
+        left, right = np.roll(along, 1)[shared], along[shared]
+        incoming = _unit(np.cross(directions[rows], result[rows] - result[prev]), "incoming rim normal")
+        outgoing = _unit(np.cross(directions[rows], result[nxt] - result[rows]), "outgoing rim normal")
+        inward = incoming * (left | ~right)[:, None] + outgoing * (right | ~left)[:, None]
+        result[rows] += _SEAM_INSET_M * _unit(inward, "seam inset")
     return np.asarray(result, dtype=np.float32)
 
 
@@ -121,5 +134,10 @@ def metric_pattern(
     stretch = np.linalg.svdvals(np.linalg.solve(basis, edges))
     distortion = float(np.max(stretch[:, 0] / stretch[:, 1]))
     rest = np.zeros_like(positions, dtype=np.float32)
-    rest[:, :2] = flat * scale[panel, None] * ease
+    with np.errstate(over="ignore", under="ignore"):
+        rest[:, :2] = flat * scale[panel, None] * ease
+    cut_uv = rest[triangles, :2].astype(np.float64)
+    if not np.isfinite(cut_uv).all() or (np.linalg.det(cut_uv[:, 1:] - cut_uv[:, :1]) <= 0).any():
+        message = "ease produces non-finite or collapsed float32 rest triangles, choose a less extreme scale"
+        raise ValueError(message)
     return rest, distortion

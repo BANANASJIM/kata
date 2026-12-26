@@ -13,6 +13,7 @@ from kata.algorithms import garment, mesh, shape, simulate, skin, source, textur
 from kata.core import packing
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from numpy.typing import NDArray
@@ -103,9 +104,15 @@ def test_bodice_panels() -> None:
     assert len(np.unique(sheet.point["id"])) == len(sheet.point["id"])
 
 
-def _solve(body: Geometry, sheet: Geometry, pairs: list[list[int]]) -> Geometry:
-    top = sheet.point["position"][:, 1] > 0.395
-    parts, _ = garment.garment_prepare_soft(sheet, _FABRIC, fixed=sheet.point["id"][top].tolist(), guide_n_m=10)
+def _solve(
+    body: Geometry,
+    sheet: Geometry,
+    pairs: list[list[int]],
+    *,
+    fixed: Sequence[int] = (),
+    gravity: Sequence[float] = (0, 0, 0),
+) -> Geometry:
+    parts, _ = garment.garment_prepare_soft(sheet, _FABRIC, guide_n_m=10, fixed=fixed, gravity=gravity)
     cloth, config = parts["geometry"], parts["body"]
     assert isinstance(cloth, Geometry)
     assert isinstance(config, Data)
@@ -113,8 +120,8 @@ def _solve(body: Geometry, sheet: Geometry, pairs: list[list[int]]) -> Geometry:
         cloth=cloth,
         carrier=body,
         bodies={"cloth": config.value, "carrier": {"thickness_m": 0.001}},
-        seams=[{"bodies": ["cloth", "cloth"], "pairs": pairs, "stiffness": 100, "tolerance": 0.0005}],
-        contacts=[("cloth", "carrier"), ("cloth", "cloth")],
+        seams=[{"bodies": ["cloth", "cloth"], "pairs": pairs, "stiffness": 100, "tolerance": 0.0005}] if pairs else [],
+        contacts=[("cloth", "carrier"), ("cloth", "cloth")] if pairs else [("cloth", "carrier")],
         iterations=300,
         tolerance_n=0.002,
         threads=2,
@@ -131,7 +138,8 @@ def _solve(body: Geometry, sheet: Geometry, pairs: list[list[int]]) -> Geometry:
 def test_bodice_drapes_in_contact() -> None:
     body = _torso()
     sheet, report = garment.draft_from_body(body, panels=_PANELS)
-    placed = _solve(body, sheet, report["seams"])
+    top = sheet.point["position"][:, 1] > 0.395
+    placed = _solve(body, sheet, report["seams"], fixed=sheet.point["id"][top].tolist(), gravity=(0, -9.81, 0))
     assert not np.array_equal(placed.point["position"], sheet.point["position"])
     _check_fit(placed, body)
 
@@ -234,3 +242,80 @@ def test_smoothing_lifts_grooves_and_keeps_the_open_rim() -> None:
 def test_invalid_parameters(invalid: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=next(iter(invalid))):
         garment.draft_from_body(_torso(), panels="chest", **invalid)
+
+
+@pytest.mark.solver
+@pytest.mark.parametrize("tip_mm", [5, 10, 15, 20])
+def test_seam_endpoints_stay_inside_their_own_half_plane(tip_mm: int) -> None:
+    body = Geometry.polygons(
+        np.array([[0, 0, 0], [10, 0, 0], [tip_mm, 10, 0], [tip_mm, -10, 0]]) / 1000,
+        [[0, 1, 2], [1, 0, 3]],
+    )
+    sheet, report = garment.draft_from_body(body, panels={"above": [0], "below": [1]})
+    above, below = sheet.point["position"][packing.triangles(sheet), 1]
+    assert above.min() > 0 > below.max()
+    _solve(body, sheet, report["seams"])
+
+
+def _blocker(z: float) -> Geometry:
+    points = [
+        [0, 0, 0],
+        [0.1, 0, 0],
+        [0, 0.1, 0],
+        [0.02, 0.01, z],
+        [0.02, 0.02, z],
+        [0.02, 0.015, z - 0.002],
+        [0.02, 0.015, z + 0.002],
+    ]
+    return Geometry.polygons(points, [[0, 1, 2], [3, 4, 5], [4, 3, 6]], face_ids=[100, 201, 202])
+
+
+@pytest.mark.parametrize("z", [0.004, 0.00401, 0.00399])
+def test_embedded_carrier_edge_is_refused(z: float) -> None:
+    with pytest.raises(ValueError, match=r"100.*20[12]"):
+        garment.draft_from_body(_blocker(z), panels=[100])
+
+
+@pytest.mark.solver
+def test_clear_carrier_edge_contributes_to_minimum_gap() -> None:
+    body = _blocker(0.008)
+    sheet, report = garment.draft_from_body(body, panels=[100])
+    assert report["min_gap_m"] == pytest.approx(0.002)
+    _solve(body, sheet, report["seams"])
+
+
+def test_coplanar_face_inside_draft_is_refused() -> None:
+    body = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.2, 0.1, 0.004], [0.3, 0.1, 0.004], [0.2, 0.2, 0.004]],
+        [[0, 1, 2], [3, 4, 5]],
+        face_ids=[21, 47],
+    )
+    with pytest.raises(ValueError, match=r"21.*47"):
+        garment.draft_from_body(body, panels=[21])
+
+
+def test_nonmanifold_seam_identifies_source_points() -> None:
+    body = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1]],
+        [[0, 1, 2], [1, 0, 3], [0, 1, 4]],
+        point_ids=list(range(1000, 1005)),
+    )
+    with pytest.raises(ValueError, match=r"non-manifold.*1000.*1001"):
+        garment.draft_from_body(body, panels={"a": [0], "b": [1], "c": [2]})
+
+
+@pytest.mark.parametrize("ease", [1e-47, (1.0, 1e-47), 1e40])
+def test_unrepresentable_ease_is_refused(ease: float | tuple[float, float]) -> None:
+    body = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    with pytest.raises(ValueError, match="ease"):
+        garment.draft_from_body(body, panels=[0], ease=ease)
+
+
+def test_opposing_cuts_that_meet_after_offset_are_refused() -> None:
+    body = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.2, 0.1, 0.008], [0.3, 0.1, 0.008], [0.2, 0.2, 0.008]],
+        [[0, 1, 2], [3, 5, 4]],
+        face_ids=[21, 47],
+    )
+    with pytest.raises(ValueError, match=r"self-contact.*21.*47"):
+        garment.draft_from_body(body, panels={"a": [21], "b": [47]})

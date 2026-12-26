@@ -11,6 +11,11 @@ type Output = BTreeMap<String, Part>;
 type Proportions<'py> = (Output, Option<Skeleton>, Bound<'py, PyAny>);
 
 #[pyfunction]
+pub(super) fn kernel_contact_gap(py: Python<'_>, moving: Geometry, fixed: Geometry) -> PyResult<f64> {
+    py.detach(|| simulate::contact_gap(&moving.0, &fixed.0)).map_err(input)
+}
+
+#[pyfunction]
 pub(super) fn kernel_soft_material(material: &Bound<'_, PyAny>) -> PyResult<()> {
     let material: simulate::Material = from_python(material, "material")?;
     material.check().map_err(input)?;
