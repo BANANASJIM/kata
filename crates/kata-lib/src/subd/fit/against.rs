@@ -1,11 +1,11 @@
 //! How the surface lies against the target, and what keeps it from there.
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::DVec3;
+use glam::{DMat3, DVec3};
 use serde_json::{Value, json};
 
 use super::report::{Bends, FAR, Look, PLACES, about, list};
-use super::{AROUND, Goal, Grid, Hit, PARTNER, SETTLED_M, TOLERANCE, apply, float, lines::Line};
+use super::{AROUND, Goal, Grid, Hit, PARTNER, Probe, SETTLED_M, TOLERANCE, apply, float, lines::Line};
 
 /// Degrees that the surface bends more than the start, from one edge of the cage to the next, for a ridge.
 const RIDGE_DEG: f64 = 10.;
@@ -26,6 +26,8 @@ pub(super) struct Against {
     pub(super) hits: Vec<Option<Hit>>,
     pub(super) places: Vec<DVec3>,
     normals: Vec<DVec3>,
+    /// Probe and competing target triangles, one on each side of the surface.
+    walls: Vec<(usize, [usize; 2])>,
     /// Part of the surface that would have a place on the target if that faced the other way.
     backwards: f64,
 }
@@ -46,6 +48,27 @@ struct Place<'a> {
 }
 
 impl Goal<'_> {
+    /// Compare distances to the two forward-facing sheets. Refining the
+    /// cage changes edge lengths without changing which wall owns a sample.
+    fn walls(&self, probe: &Probe, at: DVec3, up: DVec3, hit: &Hit) -> Option<[usize; 2]> {
+        let to = hit.point - at;
+        let gap = to.length();
+        let along = to.dot(up);
+        if probe.weight == 0. || along.abs() <= SETTLED_M {
+            return None;
+        }
+        let target = &self.targets[self.patches[probe.patch].projector];
+        let away = -along.signum() * up;
+        let (other, normal, distance) = target.cast_exit_ray(float(at), away.as_vec3())?;
+        let other_up = normal?.as_dvec3();
+        let distance = f64::from(distance);
+        (other.anchor.face as usize != hit.index
+            && distance <= AROUND * gap
+            && other_up.dot(up) > 0.
+            && other_up.dot(hit.normal) > 0.)
+            .then_some([hit.index, other.anchor.face as usize])
+    }
+
     pub(super) fn against(&self, grid: &Grid, x: &[DVec3]) -> Result<Against, String> {
         let places = grid.surface.positions(x);
         let normals = grid.surface.normals(&places);
@@ -53,20 +76,25 @@ impl Goal<'_> {
         let own = Self::own(grid, &places)?;
         let mut lost = 0.;
         let mut all = 0.;
-        let backward: Vec<_> = grid
+        let checks: Vec<_> = grid
             .probes
             .iter()
             .zip(&nearest)
             .map(|(probe, hit)| {
-                let gap = places[probe.sample].distance(hit.point);
+                let k = probe.sample;
+                let alignment = normals[k].dot(hit.normal);
+                if alignment > 0. {
+                    return (false, self.walls(probe, places[k], normals[k], hit));
+                }
+                let gap = places[k].distance(hit.point);
                 let back = f64::from(own.closest(float(hit.point)).distance);
-                normals[probe.sample].dot(hit.normal) < 0.
-                    && back >= PARTNER * gap
-                    && gap < AROUND * self.edges_near(probe)
+                let backward = alignment < 0. && back >= PARTNER * gap && gap < AROUND * self.edges_near(probe);
+                (backward, None)
             })
             .collect();
-        let hits = self.matched(grid, &places, nearest)?;
-        for ((probe, hit), backward) in grid.probes.iter().zip(&hits).zip(backward) {
+        let mut hits = self.matched(grid, &places, nearest)?;
+        let mut walls = Vec::new();
+        for (i, ((probe, hit), (backward, pair))) in grid.probes.iter().zip(&mut hits).zip(checks).enumerate() {
             // Only what has some place there counts.
             if hit.is_some() || backward {
                 all += probe.weight;
@@ -74,25 +102,43 @@ impl Goal<'_> {
             if hit.is_none() && backward {
                 lost += probe.weight;
             }
+            if hit.is_some()
+                && let Some(pair) = pair
+            {
+                walls.push((i, pair));
+                *hit = None;
+            }
         }
         Ok(Against {
             hits,
             places,
             normals,
+            walls,
             backwards: lost / all.max(f64::MIN_POSITIVE),
         })
     }
 
-    /// Refuse a target whose faces look inwards: its far side would pull instead.
-    pub(super) fn facing(&self, grid: &Grid, x: &[DVec3]) -> Result<(), String> {
-        let backwards = self.against(grid, x)?.backwards;
-        if backwards < 0.5 {
-            return Ok(());
+    /// Keep ambiguous samples where the curves put them, before either search
+    /// backend can pull their controls across the gap.
+    pub(super) fn facing(&mut self, grid: &Grid, x: &[DVec3]) -> Result<(), String> {
+        let against = self.against(grid, x)?;
+        if against.backwards >= 0.5 {
+            return Err(format!(
+                "the faces of the target look the other way than those of the cage beside {:.0} % of it; turn them over with mesh.flip_faces",
+                against.backwards * 100.
+            ));
         }
-        Err(format!(
-            "the faces of the target look the other way than those of the cage beside {:.0} % of it; turn them over with mesh.flip_faces",
-            backwards * 100.
-        ))
+        for (i, _) in against.walls {
+            for &(j, weight) in &grid.surface.rows[grid.probes[i].sample] {
+                if weight != 0. {
+                    self.free[j] = DMat3::ZERO;
+                }
+            }
+        }
+        if let Some(twins) = &self.twins {
+            twins.share(&mut self.free);
+        }
+        Ok(())
     }
 
     fn placed<'s>(&'s self, look: &'s Look) -> Result<Vec<Place<'s>>, String> {
@@ -148,6 +194,17 @@ impl Goal<'_> {
                 .push(place);
         }
         let mut out = json!({"regions":{}});
+        if let Some(&(first, triangles)) = against.walls.first() {
+            let faces: BTreeSet<_> = against
+                .walls
+                .iter()
+                .map(|&(i, _)| self.cage.face_ids[look.grid.probes[i].polygon])
+                .collect();
+            let at = against.places[look.grid.probes[first].sample];
+            out["wall_conflicts"] = json!({
+                "count": against.walls.len(), "face_ids": faces, "at_m": float(at), "target_triangles": triangles,
+            });
+        }
         for (patch, (mut places, beside)) in regions {
             let patch = &self.patches[patch];
             // The other side of a mirrored cage says the same.
@@ -247,6 +304,13 @@ impl Goal<'_> {
             return Ok((out, most));
         }
         let against = look.against(self)?;
+        if let Some(&(i, _)) = against.walls.first() {
+            let probe = &look.grid.probes[i];
+            out.push(format!(
+                "two nearby target walls compete in {} {} and at {} samples in all. Pair the faces with a target region to choose a wall",
+                self.patches[probe.patch].name, self.whereabouts(against.places[probe.sample]), against.walls.len()
+            ));
+        }
         if against.backwards > BACKWARDS {
             out.push(format!(
                 "{:.0} % of the surface has only faces of the target beside it that look the other way, and was left out: turn those over with mesh.flip_faces",

@@ -12,6 +12,8 @@ metalness = "metalness"
 writeable = "writeable"
 
 [default.extend-identifiers]
+# NumPy type in the generated API signatures.
+NDArray = "NDArray"
 # Misspelled on purpose: tests check the "did you mean" suggestion.
 shadow_bais = "shadow_bais"
 widht_scale = "widht_scale"
