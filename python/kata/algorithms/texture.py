@@ -1466,9 +1466,9 @@ def uv_pack_atlas(  # noqa: PLR0913
 
     Each tile uses a common texel-density scale multiplied by per-part or per-region `weights`.
     Dock boxes `[u0, v0, u1, v1]` are tile-local. Split continuous UV islands before assigning them to
-    different docks. Pinned islands keep their coordinates unless `udim` assigns a different tile, in
-    which case only the integer offset changes. Overlaps, insufficient clearance and zero-area UV
-    islands raise `ValueError`.
+    different docks, tiles or density weights. Pinned islands keep their corner coordinates unless
+    `udim` assigns a different tile, in which case only the integer offset changes. Overlaps within
+    or between islands, insufficient clearance and zero-area UV islands raise `ValueError`.
 
     With `symmetric=True`, movable `.L`/`.R` or `_L`/`_R` pairs share a vertical origin and mirrored inner
     edges across tile-local U = 0.5, even when their dimensions differ. Both must be in the same tile.

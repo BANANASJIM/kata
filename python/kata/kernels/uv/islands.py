@@ -143,10 +143,8 @@ def _build_single_island(
         uf.union(off_a + ea, off_b + (eb + 1) % sz_b)
         uf.union(off_a + (ea + 1) % sz_a, off_b + eb)
 
-    root_to_vert: dict[int, int] = {}
-    isl_pos: list[NDArray[np.float64]] = []
-    isl_orig: list[int] = []
-    isl_uvs: list[NDArray[np.float64]] = []
+    vertices_by_key: dict[int | tuple[int, float, float], int] = {}
+    source_corners: list[int] = []
     isl_polys: list[list[int]] = []
 
     for f in faces:
@@ -155,25 +153,21 @@ def _build_single_island(
         loc_start = local_offset[f]
         poly_verts: list[int] = []
         for k in range(sz):
+            corner = orig_start + k
             root = uf.find(loc_start + k)
-            orig_pt = int(topo.corners[orig_start + k])
-            v_idx = root_to_vert.get(root)
-            if v_idx is None:
-                v_idx = len(isl_pos)
-                root_to_vert[root] = v_idx
-                isl_pos.append(topo.positions[orig_pt])
-                isl_orig.append(orig_pt)
-                if initial_uvs is not None:
-                    isl_uvs.append(initial_uvs[orig_start + k])
-            corner_map[orig_start + k] = (isl_id, v_idx)
+            # Weld tolerance determines connectivity, but distinct corner UVs must survive a pin.
+            key = root if initial_uvs is None else (root, initial_uvs[corner, 0], initial_uvs[corner, 1])
+            v_idx = vertices_by_key.setdefault(key, len(source_corners))
+            if v_idx == len(source_corners):
+                source_corners.append(corner)
+            corner_map[corner] = (isl_id, v_idx)
             poly_verts.append(v_idx)
         isl_polys.append(poly_verts)
 
-    pos_arr = np.asarray(isl_pos, dtype=np.float64).reshape(-1, _VEC3_DIM)
+    orig_points = topo.corners[source_corners]
+    pos_arr = topo.positions[orig_points]
     uv_arr = (
-        np.asarray(isl_uvs, dtype=np.float64).reshape(-1, _UV_DIM)
-        if initial_uvs is not None
-        else np.zeros((len(pos_arr), _UV_DIM), dtype=np.float64)
+        initial_uvs[source_corners] if initial_uvs is not None else np.zeros((len(pos_arr), _UV_DIM), dtype=np.float64)
     )
     vertices = np.concatenate(isl_polys).astype(np.intp, copy=False)
     sizes = topo.sizes[faces]
@@ -183,7 +177,7 @@ def _build_single_island(
     a2 = float(np.abs(tri_signed_areas_2d(uv_arr, tris_arr)).sum()) if initial_uvs is not None else 0.0
     return IslandData(
         positions=pos_arr,
-        orig_points=np.asarray(isl_orig, dtype=np.intp),
+        orig_points=orig_points,
         polygons=isl_polys,
         triangles=tris_arr,
         uvs=uv_arr,

@@ -9,14 +9,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.kernels import native
-from kata.kernels.uv.islands import face_starts, uv_edge_links, uv_face_labels
+from kata.kernels.uv.islands import face_starts, tri_signed_areas_2d, uv_edge_links, uv_face_labels
 
 if TYPE_CHECKING:
     from numpy.typing import ArrayLike, NDArray
 
 _NORM_EPS = 1e-12
 _OUTWARD_EPS = -1e-6
-_UV_DIM = 2
 _NDIM_2D = 2
 _EDGE_OWNERSHIP_SLACK_PX = 0.75
 _MIN_INWARD_PX = 0.5
@@ -36,23 +35,16 @@ class _SeamHalfPair:
     n_in_b: NDArray[np.float64]
 
 
-def _edge_normal(
+def _outward_normal(
     p0: NDArray[np.float64],
     p1: NDArray[np.float64],
-    face_center: NDArray[np.float64],
-    *,
-    inward: bool,
+    winding: float,
 ) -> NDArray[np.float64] | None:
     d = p1 - p0
     length = float(np.linalg.norm(d))
-    if length <= _NORM_EPS:
+    if length <= _NORM_EPS or winding == 0:
         return None
-    perp = np.array([-d[1] / length, d[0] / length], dtype=np.float64)
-    to_center = face_center - 0.5 * (p0 + p1)
-    dot = float(np.dot(perp, to_center))
-    if (inward and dot < 0.0) or (not inward and dot > 0.0):
-        perp = -perp
-    return perp
+    return np.array([-d[1], d[0]], dtype=np.float64) * (winding / length)
 
 
 def _find_seam_half_pairs(
@@ -68,10 +60,8 @@ def _find_seam_half_pairs(
     labels = uv_face_labels(len(face_sizes), links)
     owners = native.uv_bake_attribute(corner_uvs, np.repeat(labels, face_sizes), triangles, *size, bleed_radius=0)
     scale = np.array(size, dtype=np.float64)
-    face_centers = np.zeros((len(face_sizes), _UV_DIM), dtype=np.float64)
-    for f in range(len(face_sizes)):
-        st, sz = int(starts[f]), int(face_sizes[f])
-        face_centers[f] = corner_uvs[st : st + sz].mean(axis=0) * scale
+    areas = tri_signed_areas_2d(corner_uvs, triangles.astype(np.intp))
+    winding = np.sign(np.add.reduceat(areas, face_starts(face_sizes - 2)))
 
     pairs: list[_SeamHalfPair] = []
     for f0, e0, f1, e1 in seams:
@@ -82,11 +72,11 @@ def _find_seam_half_pairs(
         uv_b1, uv_b0 = corner_uvs[s1 + e1], corner_uvs[s1 + (e1 + 1) % sz1]
         a0_px, a1_px = uv_a0 * scale, uv_a1 * scale
         b0_px, b1_px = uv_b0 * scale, uv_b1 * scale
-        n_out_a = _edge_normal(a0_px, a1_px, face_centers[f0], inward=False)
-        n_in_b = _edge_normal(b0_px, b1_px, face_centers[f1], inward=True)
-        if n_out_a is not None and n_in_b is not None:
-            pairs.append(_SeamHalfPair(a, b, a0_px, a1_px, n_out_a, b0_px, b1_px, n_in_b))
-            pairs.append(_SeamHalfPair(b, a, b0_px, b1_px, -n_in_b, a0_px, a1_px, -n_out_a))
+        n_out_a = _outward_normal(a0_px, a1_px, winding[f0])
+        n_out_b = _outward_normal(b1_px, b0_px, winding[f1])
+        if n_out_a is not None and n_out_b is not None:
+            pairs.append(_SeamHalfPair(a, b, a0_px, a1_px, n_out_a, b0_px, b1_px, -n_out_b))
+            pairs.append(_SeamHalfPair(b, a, b0_px, b1_px, n_out_b, a0_px, a1_px, -n_out_a))
     return pairs, len(seams), owners
 
 

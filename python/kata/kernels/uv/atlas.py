@@ -16,6 +16,7 @@ from kata.kernels.uv.islands import (
     extract_uv_islands,
     tri_signed_areas_2d,
 )
+from kata.kernels.uv.overlap import has_self_overlap
 from kata.kernels.uv.pack import PackItem, pack_islands_in_box
 
 if TYPE_CHECKING:
@@ -142,8 +143,11 @@ def _resolve_island_tags(
     dock_key = next(iter(docks), None)
     dock_box = None if dock_key is None else rules.docks[dock_key]
 
-    reg_weights = [rules.weights[r] for r in matched if r in rules.weights]
-    weight = float(np.mean(reg_weights)) if reg_weights else rules.weights.get(part_name, 1.0)
+    reg_weights = {r: rules.weights[r] for r in matched if r in rules.weights}
+    if len(set(reg_weights.values())) > 1:
+        message = f"conflicting region weights {reg_weights} on {part_name!r} island {index}, split the UV island"
+        raise ValueError(message)
+    weight = next(iter(reg_weights.values()), rules.weights.get(part_name, 1.0))
     is_pinned = part_name in rules.pinned or any(r in rules.pinned for r in matched)
     tile = next(iter(tiles), rules.udim.get(part_name))
     if is_pinned:
@@ -325,6 +329,9 @@ def pack_atlas_parts(  # noqa: PLR0913
         for isl_idx, isl in enumerate(islands):
             if isl.area_2d <= AREA_EPS:
                 message = f"part {part_name!r} island {isl_idx} has zero UV area"
+                raise ValueError(message)
+            if has_self_overlap(isl.uvs, isl.triangles):
+                message = f"part {part_name!r} island {isl_idx} overlaps itself, cut a UV seam before packing"
                 raise ValueError(message)
             atlas_items.append(_resolve_island_tags(part_name, isl_idx, isl, regions, rules))
 

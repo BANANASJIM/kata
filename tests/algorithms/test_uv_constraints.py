@@ -205,3 +205,97 @@ def test_empty_partner_keeps_local_dilation_instead_of_borrowing_color() -> None
     result, report = texture.uv_bleed(Image(px, "srgb"), combined, pixels=8)
     np.testing.assert_array_equal(result.pixels[64, 20:28], [[255, 0, 0]] * 8)
     assert report["stitched_pixels"] == 0
+
+
+def test_concave_seam_matches_triangulation_for_every_start_corner() -> None:
+    a = [[8, 80], [24, 80], [24, 24], [68, 24], [68, 8], [8, 8]]
+    b = [[92, 80], [120, 80], [120, 24], [92, 24]]
+    positions = [[u, 128 - v, 0] for u, v in [*a, [52, 80], [52, 24]]]
+    pixels = np.zeros((128, 128, 3), dtype=np.uint8)
+    pixels[8:80, 8:24, 0] = pixels[8:24, 24:68, 0] = pixels[24:80, 92:120, 1] = 255
+    image = Image(pixels, "srgb")
+
+    def stitch(cells: list[list[int]]) -> Image:
+        idx = [i for cell in cells for i in cell]
+        uv = np.array([a[k] for k in idx] + b) / 128
+        g = Geometry.polygons(positions, [*idx, 1, 6, 7, 2], [*map(len, cells), 4]).replace(corner={"uv": uv})
+        out, report = texture.uv_bleed(image, g, pixels=8)
+        assert isinstance(out, Image)
+        assert report["seam_edges"] == 1
+        np.testing.assert_array_equal(out.pixels[50, 24:32], [[0, 255, 0]] * 8)
+        np.testing.assert_array_equal(out.pixels[50, 84:92], [[255, 0, 0]] * 8)
+        assert report["stitched_pixels"] == 999
+        return out
+
+    reference = stitch([[0, 1, 2], [0, 2, 5], [5, 2, 3], [5, 3, 4]])
+    order = list(range(len(a)))
+    for shift in order:
+        polygon = stitch([order[shift:] + order[:shift]])
+        np.testing.assert_array_equal(polygon.pixels, reference.pixels)
+
+
+def _sector_strip(count: int, last_direction: tuple[float, float] = (0, 1)) -> Geometry:
+    positions = [[i, j, 0] for i in range(count + 1) for j in (0, 1)]
+    idx = [k for i in range(count) for k in (2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1)]
+    directions = np.array([[1, 0], [0, 1], [-1, 0], [0, -1], [1, 0], last_direction])
+    uv = np.array([0.5 + direction * r for direction in directions[: count + 1] for r in (0.15, 0.4)])
+    return Geometry.polygons(positions, idx, 4).replace(corner={"uv": uv[idx]})
+
+
+@pytest.mark.parametrize("pinned", [(), ("strip",)])
+def test_atlas_rejects_overlap_within_a_continuous_strip(pinned: tuple[str, ...]) -> None:
+    for count in (3, 4):
+        out, report = texture.uv_pack_atlas({"strip": _sector_strip(count)}, pinned=pinned)
+        assert report["islands"] == 1
+        assert report["overlaps"] == 0
+        assert texture.uv_inspect(out["strip"], resolution=256)["overlap_fraction"] == 0
+    for strip in (_sector_strip(5), _sector_strip(5, (1, 1e-5))):
+        with pytest.raises(ValueError, match=r"strip.*island 0.*overlap.*cut"):
+            texture.uv_pack_atlas({"strip": strip}, pinned=pinned)
+
+
+def test_atlas_rejects_folded_adjacent_faces() -> None:
+    folded = _panel().replace(
+        corner={"uv": [[0.1, 0.9], [0.5, 0.9], [0.5, 0.1], [0.1, 0.1], [0.5, 0.9], [0.3, 0.8], [0.3, 0.2], [0.5, 0.1]]}
+    )
+    with pytest.raises(ValueError, match=r"panel.*island 0.*overlap.*cut"):
+        texture.uv_pack_atlas({"panel": folded})
+
+
+def _region_panel(split: float) -> Geometry:
+    return _panel().replace(
+        face={"region/a": [True, False], "region/b": [False, True]},
+        corner={
+            "uv": [
+                [0.1, 0.9],
+                [0.5, 0.9],
+                [0.5, 0.1],
+                [0.1, 0.1],
+                [0.5 + split, 0.9],
+                [0.9, 0.9],
+                [0.9, 0.1],
+                [0.5 + split, 0.1],
+            ]
+        },
+    )
+
+
+def test_distinct_region_weights_require_separate_islands() -> None:
+    weights = {"a": 3, "b": 1}
+    with pytest.raises(ValueError, match=r"weights.*p.*split"):
+        texture.uv_pack_atlas({"p": _region_panel(0)}, weights=weights)
+    _, report = texture.uv_pack_atlas({"p": _region_panel(0)}, weights={"a": 3, "b": 3})
+    assert report["islands"] == 1
+    out, _ = texture.uv_pack_atlas({"p": _region_panel(0.1)}, weights=weights)
+    density = texture.uv_inspect(out["p"], resolution=256)["texel_density_by_region"]
+    assert density["a"] / density["b"] == pytest.approx(3)
+
+
+@pytest.mark.parametrize("tile", [None, 1012])
+def test_pin_preserves_distinct_corners_within_weld_tolerance(tile: int | None) -> None:
+    panel = _region_panel(5e-6)
+    udim = None if tile is None else {"p": tile}
+    out, report = texture.uv_pack_atlas({"p": panel}, pinned=["p"], udim=udim)
+    assert report["islands"] == 1
+    expected = panel.corner["uv"] if tile is None else panel.corner["uv"] + np.float32(1)
+    np.testing.assert_array_equal(out["p"].corner["uv"], expected)
