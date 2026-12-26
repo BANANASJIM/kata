@@ -22,7 +22,6 @@ pub struct Profile {
     pub meta: MetaRules,
     pub rest: Rest,
     pub look_at: LookAt,
-    pub not_written: Vec<String>,
 }
 
 /// The bones and expressions that can turn the gaze, and how far each kind goes at the largest input angle.

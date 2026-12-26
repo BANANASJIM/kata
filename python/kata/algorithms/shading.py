@@ -112,12 +112,20 @@ def _parse_nonneg_point_widths(raw: Any, n_points: int) -> NDArray[np.float32]:
     return np.asarray(arr, dtype=np.float32)
 
 
+def _z_offset(value: Any, name: str) -> float:
+    offset = _parse_real_scalar(value, name)
+    if abs(offset) > float(np.finfo(np.float32).max):
+        message = f"{name} must fit a finite float32"
+        raise ValueError(message)
+    return offset
+
+
 def _resolve_outline_z_mapping(
     geometry: Geometry,
     z_offsets: Mapping[str, float],
     inverse: NDArray[np.intp],
 ) -> NDArray[np.float32]:
-    validated = [(name, _parse_real_scalar(val, f"z_offsets[{name!r}]")) for name, val in z_offsets.items()]
+    validated = [(name, _z_offset(val, f"z_offsets[{name!r}]")) for name, val in z_offsets.items()]
     if len(inverse) == 0:
         for name, _ in validated:
             selection.region_face_mask(geometry, name)
@@ -150,14 +158,14 @@ def _resolve_outline_z(
         raise TypeError(message)
     n_points = len(inverse)
     if isinstance(z_offsets, int | float | np.integer | np.floating):
-        scalar = _parse_real_scalar(z_offsets, "z_offsets")
+        scalar = _z_offset(z_offsets, "z_offsets")
         return np.full(n_points, np.float32(scalar), dtype=np.float32)
     arr = _coerce_real_1d(z_offsets, "z_offsets")
     if arr.shape != (n_points,):
         message = f"z_offsets array length ({len(arr)}) does not match point count ({n_points})"
         raise ValueError(message)
-    if not bool(np.isfinite(arr).all()):
-        message = "z_offsets array values must be finite"
+    if not bool((np.abs(arr) <= np.finfo(np.float32).max).all()):
+        message = "z_offsets array values must be finite float32 numbers"
         raise ValueError(message)
     if n_points == 0:
         return np.empty(0, dtype=np.float32)
@@ -819,7 +827,8 @@ def outline_normals(
       across coincident seam positions via `min` so tips smoothly taper `point["outline_width"] -> 0.0`.
     `z_offsets` writes signed depth bias in meters to `point["outline_z"]` from a scalar float, a
     `{region_name: offset}` mapping (averaged across overlapping assigned regions, `0.0` elsewhere), or a
-    per-point 1D finite float array/sequence (welded across coincident seam positions via mean).
+    per-point 1D finite float array/sequence (welded across coincident seam positions via mean). Positive offsets
+    recess the hull away from the camera. Omit `z_offsets` to keep the existing offsets.
     See also: `shading.recompute_normals`, `shading.transfer_proxy_normals`, `mesh.vertex_normals`.
 
     >>> from kata.core.value import Geometry

@@ -20,8 +20,8 @@ use kata_kernel::weights::merged_row;
 use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
 use kata_model::{
-    Attribute, Column, Level, MToon, Mapping, Mesh, PartTree, SemanticPath, TextureRef, Values, bare_name,
-    insert_column, smooth_vertex_normals,
+    Attribute, Column, FirstPersonType, Level, MToon, Mapping, Mesh, PartTree, SemanticPath, TextureRef, Values,
+    bare_name, insert_column, smooth_vertex_normals,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -208,28 +208,6 @@ fn put_vertex_column(mesh: &mut Mesh, name: &str, attr: Attribute) {
     insert_column(&mut mesh.attributes, name, attr);
 }
 
-fn map_scalar_point_attr(mesh: &mut Mesh, src: &str, dst: &str, non_negative: bool) -> bool {
-    let Some(mut attr) = take_vertex_floats(mesh, src, 1) else {
-        return false;
-    };
-    attr.level = Level::Point;
-    if let Values::F32(ref mut col) = attr.values {
-        let sanitized: Vec<f32> = col
-            .iter()
-            .map(|&v| {
-                if v.is_finite() && (!non_negative || v >= 0.0) {
-                    v
-                } else {
-                    0.0
-                }
-            })
-            .collect();
-        *col = sanitized.into();
-    }
-    put_vertex_column(mesh, dst, attr);
-    true
-}
-
 fn perpendicular_unit(n: Vec3) -> Vec3 {
     let axis = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
     axis.cross(n).normalize()
@@ -330,7 +308,7 @@ fn map_normal_and_outline_attributes(
     tree: &mut PartTree,
     shading_normals: ShadingNormalPolicy,
     manifest: &mut Manifest,
-) {
+) -> Result<(), Error> {
     let mut groups: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (path, mesh) in &mut tree.parts {
         if map_part_normals(path, mesh, shading_normals, manifest) {
@@ -341,13 +319,22 @@ fn map_normal_and_outline_attributes(
             put_vertex_column(mesh, "_OUTLINE_NORMAL", unit_vec3_attribute(values, Level::Point));
             groups.entry("_OUTLINE_NORMAL").or_default().push(path.as_str());
         }
-        for (key, semantic, nonnegative) in [
-            ("outline_width", "_OUTLINE_WIDTH", true),
-            ("outline_z", "_OUTLINE_Z", false),
-        ] {
-            if map_scalar_point_attr(mesh, key, semantic, nonnegative) {
-                groups.entry(semantic).or_default().push(path.as_str());
+        if let Some(mut attr) = take_vertex_floats(mesh, "outline_width", 1) {
+            attr.level = Level::Point;
+            if let Values::F32(ref mut col) = attr.values {
+                *col = col
+                    .iter()
+                    .map(|&v| if v.is_finite() && v >= 0.0 { v } else { 0.0 })
+                    .collect();
             }
+            put_vertex_column(mesh, "_OUTLINE_WIDTH", attr);
+            groups.entry("_OUTLINE_WIDTH").or_default().push(path.as_str());
+        }
+        if let Some(attr) = mesh.remove_column(Level::Point, "outline_z") {
+            attr.validate("outline_z", mesh)
+                .map_err(|err| Error::Input(format!("part {path}: {err}")))?;
+            put_vertex_column(mesh, "_OUTLINE_Z", attr);
+            groups.entry("_OUTLINE_Z").or_default().push(path.as_str());
         }
         if let Some(mut attr) = take_vertex_floats(mesh, "flow", 2) {
             attr.level = Level::Corner;
@@ -379,6 +366,7 @@ fn map_normal_and_outline_attributes(
         };
         entry(manifest, Kind::Converted, format!("parts {}", paths.join(", ")), note);
     }
+    Ok(())
 }
 
 /// Standard metallic-roughness GLB, in the authored rest pose.
@@ -386,7 +374,7 @@ pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Ve
     let mut manifest = Manifest::new();
     let mut prepared = tree.clone();
     drop_faceless_parts(&mut prepared, &mut manifest);
-    map_normal_and_outline_attributes(&mut prepared, shading_normals, &mut manifest);
+    map_normal_and_outline_attributes(&mut prepared, shading_normals, &mut manifest)?;
     let mut copy = strip(&prepared, &mut manifest);
     for target in std::mem::take(&mut copy.drivers).keys() {
         entry(
@@ -432,6 +420,24 @@ pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Ve
     Ok((built.to_glb()?, manifest))
 }
 
+fn mesh_annotations(
+    modes: &BTreeMap<SemanticPath, FirstPersonType>,
+    nodes: &BTreeMap<SemanticPath, usize>,
+) -> Result<Vec<Value>, Error> {
+    modes
+        .iter()
+        .map(|(part, mode)| {
+            let node = nodes.get(part).ok_or_else(|| {
+                let available = nodes.keys().map(SemanticPath::as_str).collect::<Vec<_>>();
+                Error::Input(format!(
+                    "first_person: no exported mesh for {part}, available parts: {available:?}"
+                ))
+            })?;
+            Ok(json!({"node": node, "type": mode}))
+        })
+        .collect()
+}
+
 pub fn export_mtoon(
     tree: &PartTree,
     profile: &Profile,
@@ -448,7 +454,7 @@ pub fn export_mtoon(
     drop_faceless_parts(&mut prepared, &mut manifest);
     let backward = faces_backward(&prepared, profile, &humanoid, &mut manifest)?;
     let mut rested = rest(&prepared, profile, &humanoid, backward, normals, &mut manifest)?;
-    map_normal_and_outline_attributes(&mut rested, shading_normals, &mut manifest);
+    map_normal_and_outline_attributes(&mut rested, shading_normals, &mut manifest)?;
     let source = gaze::Source {
         tree: prepared,
         normals,
@@ -492,10 +498,11 @@ pub fn export_mtoon(
             format!("{binds} morph binds written as expressions"),
         );
     }
-    let not_written: Vec<&str> = profile
-        .not_written
-        .iter()
-        .map(String::as_str)
+    let annotations = mesh_annotations(&tree.first_person, &built.part_nodes)?;
+    let not_written: Vec<&str> = annotations
+        .is_empty()
+        .then_some("firstPerson")
+        .into_iter()
         .chain(look_at.is_none().then_some("lookAt"))
         .collect();
     if !not_written.is_empty() {
@@ -516,6 +523,9 @@ pub fn export_mtoon(
         "humanoid": {"humanBones": human_bones},
         "expressions": expressions,
     });
+    if !annotations.is_empty() {
+        extension["firstPerson"] = json!({"meshAnnotations": annotations});
+    }
     if let Some(look_at) = look_at {
         extension["lookAt"] = look_at;
     }
@@ -795,7 +805,24 @@ mod tests {
 
     use kata_model::{Mesh, Morph, MorphBind, PartTree, SemanticPath};
 
-    use super::{Manifest, Profile};
+    use super::{FirstPersonType, Manifest, Profile, mesh_annotations};
+
+    #[test]
+    fn first_person_uses_final_nodes_and_rejects_missing_meshes() {
+        let part: SemanticPath = "item.panel".parse().expect("path");
+        let nodes = BTreeMap::from([(part.clone(), 17)]);
+        for mode in ["auto", "both", "thirdPersonOnly", "firstPersonOnly"] {
+            let parsed: FirstPersonType = serde_json::from_value(serde_json::json!(mode)).expect("valid mode");
+            let modes = BTreeMap::from([(part.clone(), parsed)]);
+            let annotations = mesh_annotations(&modes, &nodes).expect("annotations");
+            assert_eq!(annotations, [serde_json::json!({"node": 17, "type": mode})]);
+            let err = mesh_annotations(&modes, &BTreeMap::new()).expect_err("missing node");
+            assert!(err.to_string().contains("item.panel"));
+        }
+        for bad in [serde_json::json!("Auto"), serde_json::json!(true)] {
+            assert!(serde_json::from_value::<FirstPersonType>(bad).is_err());
+        }
+    }
 
     fn mesh_with_morph() -> (PartTree, BTreeMap<SemanticPath, usize>, SemanticPath) {
         let path: SemanticPath = "head".parse().expect("path");

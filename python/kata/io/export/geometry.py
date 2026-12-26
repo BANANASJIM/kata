@@ -248,6 +248,12 @@ def _resolve_optional_data(
     return dict(_thaw(held.value))
 
 
+def _report_first_person_loss(values: Mapping[str, Value], manifest: list[dict[str, Any]]) -> None:
+    modes = values.get("first_person")
+    if isinstance(modes, Data) and modes.value:
+        _manifest_entry(manifest, "dropped", "first_person", "mesh visibility annotations require VRM 1.0")
+
+
 def _remap_bind(bind: Any, collected: _CollectedParts) -> list[Any]:
     if not isinstance(bind, Mapping) or not isinstance(bind.get("part"), str):
         return [bind]

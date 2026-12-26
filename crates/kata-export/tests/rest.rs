@@ -400,19 +400,15 @@ fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
 }
 
 #[test]
-fn export_maps_signed_outline_z_and_sanitizes_nonfinite() {
+fn export_preserves_signed_outline_z() {
     let mut tree = skinned_arm_tree();
     let arm = tree.parts.values_mut().next().expect("arm");
     let n = arm.positions.len();
-    let mut z_offsets: Vec<f32> = (0..n)
+    let z_offsets: Vec<f32> = (0..n)
         .map(|i| (f32::from(u16::try_from(i).expect("u16")) - 1.0) * 0.002)
         .collect();
-    z_offsets[1] = f32::NAN;
-    let first_z = z_offsets[0];
-    let last_z = *z_offsets.last().expect("non-empty");
-    let mut outline_z_attr = kata_model::Attribute::floats(1, z_offsets);
-    outline_z_attr.level = kata_model::Level::Point;
-    arm.attributes.insert("outline_z".into(), outline_z_attr);
+    arm.attributes
+        .insert("outline_z".into(), kata_model::Attribute::floats(1, z_offsets.clone()));
 
     let meta = json!({"name": "Synthetic", "authors": ["tests"]});
     let profile = Profile::builtin("vrm1").expect("profile");
@@ -440,10 +436,20 @@ fn export_maps_signed_outline_z_and_sanitizes_nonfinite() {
         .and_then(kata_model::Attribute::as_floats)
         .expect("outline_z present");
     assert_eq!(part.attributes["outline_z"].level, kata_model::Level::Point);
-    assert_eq!(oz.len(), n);
-    assert!((oz[0] - first_z).abs() < 1e-6);
-    assert!((oz[1] - 0.0).abs() < 1e-6);
-    assert!((oz[n - 1] - last_z).abs() < 1e-6);
+    assert_eq!(oz, z_offsets);
+}
+
+#[test]
+fn export_rejects_invalid_outline_z() {
+    let mut tree = skinned_arm_tree();
+    let n = tree.parts.values().next().expect("arm").positions.len();
+    for (width, offsets) in [(1, vec![f32::NAN; n]), (1, vec![0.; n - 1]), (2, vec![0.; 2 * n])] {
+        let arm = tree.parts.values_mut().next().expect("arm");
+        arm.attributes
+            .insert("outline_z".into(), kata_model::Attribute::floats(width, offsets));
+        let err = kata_export::core(&tree, ShadingNormalPolicy::default()).expect_err("invalid outline");
+        assert!(err.to_string().contains("outline_z"));
+    }
 }
 
 #[test]

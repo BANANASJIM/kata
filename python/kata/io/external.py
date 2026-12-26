@@ -337,7 +337,11 @@ def _read_usd(file: str | Path) -> tuple[dict[str, Value], dict[str, list[str]]]
     report: dict[str, list[str]] = {k: list(v) for k, v in raw["report"].items()}
     values: dict[str, Value] = {}
     if raw["skeleton"] is not None:
-        values["skeleton"] = packing.to_skeleton(raw["skeleton"])
+        rig = raw["skeleton"]
+        values["skeleton"] = packing.to_skeleton(rig)
+        for key in ("mapping", "drivers"):
+            if key in rig:
+                values[key] = Data(*rig[key])
     for name, part in raw["parts"].items():
         values[f"part/{name}"] = _usd_geometry(part)
     for name, mat in raw["materials"].items():
@@ -355,7 +359,7 @@ def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dic
     """Read an external file (OpenUSD, glTF/GLB, VRM, FBX, PMX) into `{name: Value}` and a loss report.
 
     Keys are prefixed by kind: `part/<path>` (Geometry), `skeleton` (Skeleton), `material/<name>` (Data),
-    `image/<name>` (Image), plus `mapping`, `drivers` and `spring_bones` (Data) when present.
+    `image/<name>` (Image), plus `mapping`, `drivers`, `spring_bones` and VRM 1.0 `first_person` (Data) when present.
     """
     if Path(file).suffix.lower() in _USD_EXTS:
         return _read_usd(file)
@@ -380,6 +384,8 @@ def read_model(
         for name, material in raw["materials"].items()
     }
     values |= {f"image/{name}": Image(pixels, space) for name, (pixels, space) in raw["images"].items()}
+    if raw["first_person"]:
+        values["first_person"] = Data({f"part/{name}": mode for name, mode in raw["first_person"].items()})
     for key in ("mapping", "drivers", "spring_bones"):
         if raw[key] is not None:
             values[key] = Data(raw[key])

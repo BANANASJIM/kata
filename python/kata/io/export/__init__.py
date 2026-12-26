@@ -5,13 +5,14 @@ dropped, converted, defaulted, or approximated item is recorded in the unified r
 """
 
 from kata.io.export.deliver import NO_ORIGIN, Origin, pose_parts
-from kata.io.export.gltf import export_glb, export_vrm
+from kata.io.export.gltf import FirstPersonType, export_glb, export_vrm
 from kata.io.export.mtlx import export_mtlx
 from kata.io.export.preview import map_for_export
 from kata.io.export.usd import export_usd
 
 __all__ = [
     "NO_ORIGIN",
+    "FirstPersonType",
     "Origin",
     "export_glb",
     "export_mtlx",

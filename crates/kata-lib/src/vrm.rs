@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use kata_model::protocol::protocol;
 use kata_model::source::{MToonV0, SourceMap, Unlit, source};
 use kata_model::{
-    AlphaMode, MToon, Mapping, Material, MorphBind, OutlineWidthMode, PartTree, Pbr, Report, SemanticPath, TextureRef,
+    AlphaMode, FirstPersonType, MToon, Mapping, Material, MorphBind, OutlineWidthMode, PartTree, Pbr, Report,
+    SemanticPath, TextureRef,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub const VRM0: &str = "VRM";
@@ -54,6 +56,7 @@ impl<'a> Edge<'a> {
             .into_iter()
             .flat_map(|map| map.keys())
             .map(String::as_str)
+            .filter(|key| self.name != VRM1 || *key != "firstPerson")
             .filter(|key| !CONSUMED.contains(key) && *key != "materialProperties" && *key != "specVersion")
             .collect();
         if !leftover.is_empty() {
@@ -64,6 +67,46 @@ impl<'a> Edge<'a> {
             ));
         }
         mapping
+    }
+
+    pub(crate) fn first_person(&self, parts: &Parts, tree: &mut PartTree, report: &mut Report) {
+        #[derive(Deserialize)]
+        struct Annotation {
+            node: u64,
+            #[serde(rename = "type")]
+            mode: FirstPersonType,
+        }
+
+        if self.name != VRM1 {
+            return;
+        }
+        let Some(raw) = self.extension.pointer("/firstPerson/meshAnnotations") else {
+            return;
+        };
+        let Some(rows) = raw.as_array() else {
+            report
+                .losses
+                .push("dropped VRMC_vrm firstPerson.meshAnnotations: expected an array".into());
+            return;
+        };
+        for (index, row) in rows.iter().enumerate() {
+            let Ok(Annotation { node, mode }) = Annotation::deserialize(row) else {
+                report
+                    .losses
+                    .push(format!("dropped invalid VRMC_vrm firstPerson.meshAnnotations[{index}]"));
+                continue;
+            };
+            let mut matched = false;
+            for path in parts.of_node(node).filter(|path| tree.parts.contains_key(*path)) {
+                tree.first_person.insert(path.clone(), mode);
+                matched = true;
+            }
+            if !matched {
+                report.losses.push(format!(
+                    "dropped VRMC_vrm firstPerson annotation for node {node}: no mesh"
+                ));
+            }
+        }
     }
 
     fn bones(&self, parts: &Parts, report: &mut Report) -> BTreeMap<String, String> {

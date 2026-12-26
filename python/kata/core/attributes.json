@@ -40,7 +40,7 @@
       "hinge": {"type": "float32", "width": 3, "transfer": "linear"},
       "outline_normal": {"type": "float32", "width": 3, "transfer": "linear", "unit": true, "transform": "normal"},
       "outline_width": {"type": "float32", "transfer": "linear"},
-      "outline_z": {"type": "float32", "transfer": "linear"},
+      "outline_z": {"type": "float32", "transfer": "linear", "finite": true},
       "color": {"type": "float32", "transfer": "linear"}
     },
     "corner": {

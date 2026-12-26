@@ -56,6 +56,8 @@ pub struct ColumnSpec {
     pub transfer: String,
     pub seam: Option<String>,
     pub default: Option<f32>,
+    #[serde(default)]
+    pub finite: bool,
     pub minimum: Option<f32>,
     pub maximum: Option<f32>,
     #[serde(default)]

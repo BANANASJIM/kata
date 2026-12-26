@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.kernels.geometry import closest_rotation, rotation_quaternion
+from kata.kernels.usd.kinematics import read_kinematics
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -144,6 +145,7 @@ def read_skeleton(
         "rotations": rotations,
         "scales": scales,
         "inverse_binds": inv_binds,
+        **read_kinematics(skel_prim, count, report),
     }
     return skel_dict, {tok: idx for idx, tok in enumerate(joint_tokens)}, names
 

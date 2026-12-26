@@ -53,6 +53,7 @@ def import_file(file: str | Path | bytes, *, mmd_unit_meters: float | None = Non
         "materials": raw["materials"],
         "images": raw["images"],
         "mapping": raw["mapping"],
+        "first_person": raw["first_person"],
         "drivers": raw["drivers"],
         "spring_bones": raw["spring_bones"],
         "report": raw["report"],
@@ -103,6 +104,7 @@ def export_vrm(  # noqa: PLR0913
     normals: str = "transform",
     shading_normals: str = "bake_to_normal",
     gaze: Mapping[str, Any] | None = None,
+    first_person: Mapping[str, str] | None = None,
     look_at_output_scale: float | None = None,
     preview: bool = False,
 ) -> tuple[bytes, list[dict[str, Any]]]:
@@ -121,6 +123,7 @@ def export_vrm(  # noqa: PLR0913
         normals=normals,
         shading_normals=shading_normals,
         gaze=gaze,
+        first_person=first_person,
         look_at_output_scale=look_at_output_scale,
         preview=preview,
     )
