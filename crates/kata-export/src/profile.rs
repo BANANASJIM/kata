@@ -31,7 +31,8 @@ pub struct Profile {
 pub struct LookAt {
     pub head: String,
     pub eyes: [String; 2],
-    pub expressions: Vec<String>,
+    /// Up, down, left and right in VRM preset names.
+    pub expressions: [String; 4],
     pub bone: RangeMap,
     pub expression: RangeMap,
     /// Whether the caller set the bone range, which then has to reach the file.

@@ -1,5 +1,5 @@
 use glam::Vec3;
-use kata_export::{Kind, NormalPolicy, Profile, ShadingNormalPolicy, export_mtoon};
+use kata_export::{Gaze, Kind, NormalPolicy, Profile, ShadingNormalPolicy, export_mtoon};
 use kata_kernel::smooth_vertex_normals;
 use kata_lib::gltf;
 use kata_model::{Mapping, Mesh, Morph, PartTree, Skeleton, skin_columns};
@@ -24,6 +24,16 @@ const JOINTS: [(&str, Option<&str>, [f32; 3]); 16] = [
     ("foot.R", Some("shin.R"), [0.0, -0.45, 0.0]),
     ("tip", Some("hand.L"), [0.1, 0.0, 0.0]),
 ];
+
+fn mapping() -> Mapping {
+    Mapping {
+        bones: JOINTS
+            .iter()
+            .map(|(name, _, _)| ((*name).to_owned(), (*name).to_owned()))
+            .collect(),
+        ..Mapping::default()
+    }
+}
 
 fn skeleton() -> Skeleton {
     let index = |name: &str| JOINTS.iter().position(|(joint, _, _)| *joint == name).expect(name);
@@ -64,23 +74,17 @@ fn the_rest_pose_leaves_unskinned_parts_in_place() {
     };
     let original = ring.positions[0];
     let tree = PartTree {
+        mapping: mapping(),
         parts: std::iter::once(("accessory.hand".parse().expect("path"), ring)).collect(),
         skeleton: Some(skeleton),
         ..PartTree::default()
-    };
-    let mapping = Mapping {
-        bones: JOINTS
-            .iter()
-            .map(|(name, _, _)| ((*name).to_owned(), (*name).to_owned()))
-            .collect(),
-        ..Mapping::default()
     };
     let meta = json!({"name": "Synthetic", "authors": ["tests"]});
     let profile = Profile::builtin("vrm1").expect("profile");
     let (bytes, _) = export_mtoon(
         &tree,
         &profile,
-        &mapping,
+        &Gaze::default(),
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,
@@ -95,7 +99,7 @@ fn the_rest_pose_leaves_unskinned_parts_in_place() {
     assert!(hand.y > 1.55, "{hand}");
 }
 
-fn skinned_arm_tree() -> (PartTree, Mapping) {
+fn skinned_arm_tree() -> PartTree {
     let skeleton = skeleton();
     let spine = u16::try_from(skeleton.index("spine").expect("spine")).expect("u16");
     let upper = u16::try_from(skeleton.index("upper_arm.L").expect("upper_arm.L")).expect("u16");
@@ -134,31 +138,24 @@ fn skinned_arm_tree() -> (PartTree, Mapping) {
         weights: Some(weights),
         ..Mesh::default()
     };
-    let tree = PartTree {
+    PartTree {
+        mapping: mapping(),
         parts: std::iter::once(("body.arm".parse().expect("path"), arm)).collect(),
         skeleton: Some(skeleton),
         ..PartTree::default()
-    };
-    let mapping = Mapping {
-        bones: JOINTS
-            .iter()
-            .map(|(name, _, _)| ((*name).to_owned(), (*name).to_owned()))
-            .collect(),
-        ..Mapping::default()
-    };
-    (tree, mapping)
+    }
 }
 
 #[test]
 fn recompute_normals_writes_smooth_tpose_normals_and_records_manifest() {
-    let (tree, mapping) = skinned_arm_tree();
+    let tree = skinned_arm_tree();
     let meta = json!({"name": "Synthetic", "authors": ["tests"]});
     let profile = Profile::builtin("vrm1").expect("profile");
 
     let (bytes_tf, manifest_tf) = export_mtoon(
         &tree,
         &profile,
-        &mapping,
+        &Gaze::default(),
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,
@@ -168,7 +165,7 @@ fn recompute_normals_writes_smooth_tpose_normals_and_records_manifest() {
     let (bytes_rc, manifest_rc) = export_mtoon(
         &tree,
         &profile,
-        &mapping,
+        &Gaze::default(),
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Recompute,
@@ -214,7 +211,7 @@ fn recompute_normals_writes_smooth_tpose_normals_and_records_manifest() {
 
 #[test]
 fn recompute_normals_also_recomputes_morph_normal_deltas() {
-    let (mut tree, mapping) = skinned_arm_tree();
+    let mut tree = skinned_arm_tree();
     let arm = tree.parts.values_mut().next().expect("arm");
     let mut morph_pos = vec![[0.0, 0.0, 0.0]; arm.positions.len()];
     morph_pos[2] = [0.0, 0.0, 0.08];
@@ -233,7 +230,7 @@ fn recompute_normals_also_recomputes_morph_normal_deltas() {
     let (bytes_tf, _) = export_mtoon(
         &tree,
         &profile,
-        &mapping,
+        &Gaze::default(),
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,
@@ -243,7 +240,7 @@ fn recompute_normals_also_recomputes_morph_normal_deltas() {
     let (bytes_rc, _) = export_mtoon(
         &tree,
         &profile,
-        &mapping,
+        &Gaze::default(),
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Recompute,
@@ -294,7 +291,7 @@ fn recompute_normals_also_recomputes_morph_normal_deltas() {
 
 #[test]
 fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
-    let (mut tree, mapping) = skinned_arm_tree();
+    let mut tree = skinned_arm_tree();
     let arm = tree.parts.values_mut().next().expect("arm");
     let n = arm.positions.len();
     let stylized = Vec3::new(0.0, 1.0, 0.0);
@@ -319,7 +316,7 @@ fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
     let (baked_bytes, baked_manifest) = export_mtoon(
         &tree,
         &profile,
-        &mapping,
+        &Gaze::default(),
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,
@@ -340,7 +337,7 @@ fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
     let (kept_bytes, kept_manifest) = export_mtoon(
         &tree,
         &profile,
-        &mapping,
+        &Gaze::default(),
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,
@@ -404,7 +401,7 @@ fn export_maps_rest_rotated_shading_normals_and_preserves_outline_attributes() {
 
 #[test]
 fn export_maps_signed_outline_z_and_sanitizes_nonfinite() {
-    let (mut tree, mapping) = skinned_arm_tree();
+    let mut tree = skinned_arm_tree();
     let arm = tree.parts.values_mut().next().expect("arm");
     let n = arm.positions.len();
     let mut z_offsets: Vec<f32> = (0..n)
@@ -422,7 +419,7 @@ fn export_maps_signed_outline_z_and_sanitizes_nonfinite() {
     let (bytes, manifest) = export_mtoon(
         &tree,
         &profile,
-        &mapping,
+        &Gaze::default(),
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,
@@ -496,7 +493,7 @@ fn export_bake_strips_stale_shading_normal_and_keep_without_geo_normal_records_a
 
 #[test]
 fn export_maps_corner_flow_to_custom_gltf_vec2_attribute_and_sanitizes_nonfinite() {
-    let (mut tree, mapping) = skinned_arm_tree();
+    let mut tree = skinned_arm_tree();
     let arm = tree.parts.values_mut().next().expect("arm");
     let n = arm.positions.len();
     let mut flow_vals = Vec::with_capacity(n * 2);
@@ -528,7 +525,7 @@ fn export_maps_corner_flow_to_custom_gltf_vec2_attribute_and_sanitizes_nonfinite
     let (vrm_bytes, vrm_manifest) = export_mtoon(
         &tree,
         &profile,
-        &mapping,
+        &Gaze::default(),
         meta.as_object().expect("object"),
         &BTreeMap::new(),
         NormalPolicy::Transform,

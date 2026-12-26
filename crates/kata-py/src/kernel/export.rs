@@ -1,7 +1,7 @@
 //! Value-based export kernels: GLB and VRM 1.0 via `kata-export`.
 use std::collections::BTreeMap;
 
-use kata_export::{Error as ExportError, NormalPolicy, Profile, ShadingNormalPolicy};
+use kata_export::{Error as ExportError, Gaze, NormalPolicy, Profile, ShadingNormalPolicy};
 use kata_model::driver::Driver;
 use kata_model::{Image, MToon, Mapping, Material, Mesh, PartTree, SemanticPath, SpringBones};
 use kata_view::png_rgba;
@@ -172,7 +172,7 @@ fn parse_normal_policy(normals: &str) -> PyResult<NormalPolicy> {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, profile = "vrm1", normals = "transform", shading_normals = "bake_to_normal", look_at_output_scale = None, preview = false))]
+#[pyfunction(signature = (parts, materials, mtoons, images, meta, *, skeleton = None, mapping = None, drivers = None, spring_bones = None, profile = "vrm1", normals = "transform", shading_normals = "bake_to_normal", gaze = None, look_at_output_scale = None, preview = false))]
 pub(super) fn kernel_export_vrm<'py>(
     py: Python<'py>,
     parts: BTreeMap<String, Geometry>,
@@ -187,6 +187,7 @@ pub(super) fn kernel_export_vrm<'py>(
     profile: &str,
     normals: &str,
     shading_normals: &str,
+    gaze: Option<&Bound<'py, PyAny>>,
     look_at_output_scale: Option<f32>,
     preview: bool,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
@@ -199,6 +200,7 @@ pub(super) fn kernel_export_vrm<'py>(
     let mapping: Mapping = from_python_opt(mapping, "mapping")?.unwrap_or_default();
     let drivers: BTreeMap<String, Driver> = from_python_opt(drivers, "drivers")?.unwrap_or_default();
     let spring_bones: SpringBones = from_python_opt(spring_bones, "spring_bones")?.unwrap_or_default();
+    let gaze: Gaze = from_python_opt(gaze, "gaze")?.unwrap_or_default();
     let mut loaded_profile = load_profile(profile)?;
     if preview {
         // A material or part can be previewed before the humanoid and publication metadata are complete.
@@ -224,12 +226,12 @@ pub(super) fn kernel_export_vrm<'py>(
             images: encoded,
             drivers,
             spring_bones,
-            mapping: Mapping::default(),
+            mapping,
         };
         kata_export::export_mtoon(
             &tree,
             &loaded_profile,
-            &mapping,
+            &gaze,
             &meta,
             &mtoons,
             normal_policy,

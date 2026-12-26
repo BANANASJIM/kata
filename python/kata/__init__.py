@@ -903,6 +903,7 @@ def export_vrm(  # noqa: PLR0913
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
+    look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
@@ -931,9 +932,13 @@ def export_vrm(  # noqa: PLR0913
     `shading_normals` is `"bake_to_normal"` (default, writes rest-rotated `corner["shading_normal"]` into glTF `NORMAL`)
     or `"keep"` (keeps geometric `NORMAL` and exports rest-rotated `shading_normal` as custom `_SHADING_NORMAL`).
     Custom `_OUTLINE_NORMAL`, `_OUTLINE_WIDTH`, `_OUTLINE_Z`, and `_FLOW` (`VEC2`) attributes are exported when present.
-    `look_at_output_scale` is how far the eye joints turn, in degrees up to 90, at the largest VRM gaze angle; the
-    profile sets it when omitted (10 in `vrm1`). Match it to the travel the eyes were fitted for. It needs both eye
-    joints in `mapping`: gaze expressions have no turn range.
+    `look_at="auto"` bakes gaze into expressions when an `eye.look_*` turn has a matching exported morph bind.
+    Otherwise it uses the mapped eye bones, or existing gaze morphs when the pair is missing. `"expression"`
+    bakes each turn with its morphs so lids follow the gaze. The eye nodes remain in the skin, outside the humanoid
+    mapping. A gaze entry in `mapping["expressions"]` can supply `{"joints": turns, "morphs": binds}` or just
+    binds to use the turns of the same name from `expression`.
+    `"bone"` needs both eye bones. An explicit `look_at_output_scale` selects bones in `"auto"` and conflicts
+    with `"expression"`. It sets the eye turn in degrees at maximum input (above 0 through 90, default 10 in vrm1).
     Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `exported`, `skipped`, `manifest`.
     """
     return io_export.export_vrm(
@@ -946,6 +951,7 @@ def export_vrm(  # noqa: PLR0913
         profile=profile,
         normals=normals,
         shading_normals=shading_normals,
+        look_at=look_at,
         look_at_output_scale=look_at_output_scale,
     )
 
@@ -991,14 +997,16 @@ def export_usd(
 def map_for_export(
     target: Character | Mapping[str, Value],
     format: Literal["gltf", "vrm1"],  # noqa: A002
+    *,
+    look_at: Literal["auto", "expression", "bone"] = "auto",
 ) -> tuple[dict[str, Value], dict[str, Any]]:
     """What an export would hold, for `kata.render`: the parts and skeleton, with materials as it shows them.
 
     VRM previews read the in-memory export, including its T-pose, material splits and spring checks. Split parts
     use `part/<exported name>`. The report maps each name to its source slot. Preview also works before all
-    required humanoid bones and publication metadata are present.
+    required humanoid bones and publication metadata are present. `look_at` selects gaze as in `export_vrm`.
     """
-    return io_export.map_for_export(_values(target), format, origin=_origin(target))
+    return io_export.map_for_export(_values(target), format, origin=_origin(target), look_at=look_at)
 
 
 def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: Data | None = None) -> dict[str, Value]:
@@ -1087,6 +1095,7 @@ def export(
     path: str | Path | None = None,
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
+    look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 
@@ -1132,6 +1141,7 @@ def export(  # noqa: PLR0913
     path: str | Path | None = None,
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
+    look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
@@ -1148,6 +1158,7 @@ def export(  # noqa: PLR0913
             profile=format,
             normals=normals,
             shading_normals=shading_normals,
+            look_at=look_at,
             look_at_output_scale=look_at_output_scale,
         )
     if format == "gltf":

@@ -1,7 +1,7 @@
 use crate::{Error, Kind, Manifest, Profile, entry, invalid, profile::Bone};
+use kata_model::PartTree;
 use kata_model::protocol::protocol;
 use kata_model::source::{SourceMap, source, sources};
-use kata_model::{Mapping, PartTree};
 use std::collections::BTreeMap;
 
 pub fn edge(profile: &Profile) -> Result<&'static SourceMap, Error> {
@@ -26,12 +26,8 @@ fn named(profile: &Profile, bone: &str) -> String {
     format!("{} ({bone})", kata(profile, bone))
 }
 
-pub fn humanoid(
-    tree: &PartTree,
-    profile: &Profile,
-    mapping: &Mapping,
-    manifest: &mut Manifest,
-) -> Result<BTreeMap<String, usize>, Error> {
+pub fn humanoid(tree: &PartTree, profile: &Profile, manifest: &mut Manifest) -> Result<BTreeMap<String, usize>, Error> {
+    let mapping = &tree.mapping;
     let edge = edge(profile)?;
     let skeleton = tree.skeleton.as_ref();
     let joints: Vec<&str> =
@@ -88,6 +84,20 @@ pub fn humanoid(
         })
         .collect();
     check_hierarchy(tree, profile, &index)?;
+    let absent: Vec<&str> = profile
+        .humanoid
+        .iter()
+        .filter(|bone| !index.contains_key(&bone.name))
+        .map(|bone| kata(profile, &bone.name))
+        .collect();
+    if !absent.is_empty() {
+        entry(
+            manifest,
+            Kind::Defaulted,
+            "skeleton",
+            format!("humanoid bones without a joint: {}", absent.join(", ")),
+        );
+    }
     Ok(index)
 }
 

@@ -1,5 +1,7 @@
 //! Lossy export of a character to a target format, with a manifest of what was lost.
 mod driver;
+mod gaze;
+mod gaze_clearance;
 mod humanoid;
 mod look_at;
 mod mtoon;
@@ -8,7 +10,7 @@ mod rest;
 mod spring_bone;
 
 use humanoid::{edge, humanoid};
-use look_at::look_at;
+pub use look_at::{Gaze, LookAtMode};
 use rest::{faces_backward, rest};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -448,15 +450,26 @@ pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Ve
 pub fn export_mtoon(
     tree: &PartTree,
     profile: &Profile,
-    mapping: &Mapping,
+    gaze: &Gaze,
     meta: &Map<String, Value>,
     mtoons: &BTreeMap<String, MToon>,
     normals: NormalPolicy,
     shading_normals: ShadingNormalPolicy,
 ) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
-    let humanoid = humanoid(tree, profile, mapping, &mut manifest)?;
+    let mut humanoid = humanoid(tree, profile, &mut manifest)?;
     let meta = meta_with_defaults(profile, meta, &mut manifest)?;
+    let mut prepared = tree.clone();
+    drop_faceless_parts(&mut prepared, &mut manifest);
+    let backward = faces_backward(&prepared, profile, &humanoid, &mut manifest)?;
+    let mut rested = rest(&prepared, profile, &humanoid, backward, normals, &mut manifest)?;
+    map_normal_and_outline_attributes(&mut rested, shading_normals, &mut manifest);
+    let source = gaze::Source {
+        tree: prepared,
+        normals,
+        shading_normals,
+    };
+    let look_at = gaze.prepare(&mut rested, profile, &mut humanoid, &source, &mut manifest)?;
     let joints = tree.skeleton.as_ref().map_or(0, |skeleton| skeleton.names.len());
     entry(
         &mut manifest,
@@ -467,25 +480,6 @@ pub fn export_mtoon(
             humanoid.len()
         ),
     );
-    let absent: Vec<&str> = profile
-        .humanoid
-        .iter()
-        .filter(|bone| !humanoid.contains_key(&bone.name))
-        .map(|bone| humanoid::kata(profile, &bone.name))
-        .collect();
-    if !absent.is_empty() {
-        entry(
-            &mut manifest,
-            Kind::Defaulted,
-            "skeleton",
-            format!("humanoid bones without a joint: {}", absent.join(", ")),
-        );
-    }
-    let mut prepared = tree.clone();
-    drop_faceless_parts(&mut prepared, &mut manifest);
-    let backward = faces_backward(&prepared, profile, &humanoid, &mut manifest)?;
-    let mut rested = rest(&prepared, profile, &humanoid, backward, normals, &mut manifest)?;
-    map_normal_and_outline_attributes(&mut rested, shading_normals, &mut manifest);
     for (name, material) in &rested.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {
@@ -504,7 +498,7 @@ pub fn export_mtoon(
     let mut built = distribution(&mut target, &extra)?;
     mtoon::write_direct(materials, &mut built, &mut manifest)?;
     driver::write(&target, &mut built, &mut manifest)?;
-    let (expressions, binds) = expressions(&target, &built.part_nodes, profile, mapping, &mut manifest)?;
+    let (expressions, binds) = expressions(&target, &built.part_nodes, profile, &mut manifest)?;
     if binds > 0 {
         entry(
             &mut manifest,
@@ -513,7 +507,6 @@ pub fn export_mtoon(
             format!("{binds} morph binds written as expressions"),
         );
     }
-    let look_at = look_at(&target, profile, &humanoid, &expressions, &mut manifest)?;
     let not_written: Vec<&str> = profile
         .not_written
         .iter()
@@ -714,14 +707,13 @@ fn expressions(
     tree: &PartTree,
     part_nodes: &BTreeMap<SemanticPath, usize>,
     profile: &Profile,
-    mapping: &Mapping,
     manifest: &mut Manifest,
 ) -> Result<(Value, usize), Error> {
     let edge = edge(profile)?;
     let mut preset = Map::new();
     let mut custom = Map::new();
     let mut binds = 0;
-    for (name, expression) in &mapping.expressions {
+    for (name, expression) in &tree.mapping.expressions {
         let mut targets = Vec::new();
         for bind in expression {
             let Some(mesh) = tree.parts.get(&bind.part) else {
@@ -797,6 +789,18 @@ fn expressions(
             custom.insert(custom_name.to_owned(), expression);
         }
     }
+    if profile
+        .look_at
+        .expressions
+        .iter()
+        .any(|name| preset.get(name).is_some_and(|p| p["morphTargetBinds"].is_array()))
+    {
+        for name in ["blink", "blinkLeft", "blinkRight"] {
+            if let Some(blink) = preset.get_mut(name) {
+                blink["overrideLookAt"] = json!("blend");
+            }
+        }
+    }
     Ok((json!({"preset": preset, "custom": custom}), binds))
 }
 
@@ -804,9 +808,9 @@ fn expressions(
 mod tests {
     use std::collections::BTreeMap;
 
-    use kata_model::{Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath};
+    use kata_model::{Mesh, Morph, MorphBind, PartTree, SemanticPath};
 
-    use super::{Manifest, Profile, expressions};
+    use super::{Manifest, Profile};
 
     fn mesh_with_morph() -> (PartTree, BTreeMap<SemanticPath, usize>, SemanticPath) {
         let path: SemanticPath = "head".parse().expect("path");
@@ -848,22 +852,19 @@ mod tests {
             }]
         };
 
-        let mut mapping = Mapping::default();
-        mapping.expressions.insert("happy".into(), bind(f32::NAN));
-        assert!(expressions(&tree, &nodes, &profile, &mapping, &mut Manifest::new()).is_err());
-
-        let mut dup_custom = Mapping::default();
-        dup_custom.expressions.insert("wink".into(), bind(1.0));
-        dup_custom.expressions.insert("extra.wink".into(), bind(0.5));
-        assert!(expressions(&tree, &nodes, &profile, &dup_custom, &mut Manifest::new()).is_err());
-
-        let mut preset_collision = Mapping::default();
-        preset_collision.expressions.insert("extra.happy".into(), bind(1.0));
-        assert!(expressions(&tree, &nodes, &profile, &preset_collision, &mut Manifest::new()).is_err());
-
-        let mut direct_preset_collision = Mapping::default();
-        direct_preset_collision.expressions.insert("blink".into(), bind(1.0));
-        assert!(expressions(&tree, &nodes, &profile, &direct_preset_collision, &mut Manifest::new()).is_err());
+        let rejects = |expressions| {
+            let mut tree = tree.clone();
+            tree.mapping.expressions = expressions;
+            super::expressions(&tree, &nodes, &profile, &mut Manifest::new()).is_err()
+        };
+        assert!(rejects(BTreeMap::from([("happy".into(), bind(f32::NAN))])));
+        assert!(rejects(BTreeMap::from([
+            ("wink".into(), bind(1.0)),
+            ("extra.wink".into(), bind(0.5))
+        ])));
+        for name in ["extra.happy", "blink"] {
+            assert!(rejects(BTreeMap::from([(name.into(), bind(1.0))])));
+        }
     }
 
     #[test]

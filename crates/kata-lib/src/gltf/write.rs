@@ -382,6 +382,7 @@ pub fn vertex_attributes(mesh: &Mesh) -> BTreeMap<Semantic, &str> {
 
 #[derive(Default)]
 struct Out {
+    zero_deltas: BTreeMap<usize, usize>,
     bin: Vec<u8>,
     accessors: Vec<Value>,
     views: Vec<Value>,
@@ -443,7 +444,15 @@ impl Out {
             .zip(items)
             .filter_map(|(row, item)| (glam::Vec3::from(*item) != glam::Vec3::ZERO).then_some(row))
             .collect();
-        if moved.is_empty() || moved.len() * (size_of::<u32>() + size_of::<[f32; 3]>()) >= size_of_val(items) {
+        if moved.is_empty() {
+            if let Some(&index) = self.zero_deltas.get(&items.len()) {
+                return index;
+            }
+            let index = self.vec3(items);
+            self.zero_deltas.insert(items.len(), index);
+            return index;
+        }
+        if moved.len() * (size_of::<u32>() + size_of::<[f32; 3]>()) >= size_of_val(items) {
             return self.vec3(items);
         }
         let values: Vec<[f32; 3]> = moved

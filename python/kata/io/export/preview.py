@@ -128,6 +128,7 @@ def map_for_export(
     format: Literal["gltf", "vrm1"],  # noqa: A002
     *,
     origin: Origin = NO_ORIGIN,
+    look_at: Literal["auto", "expression", "bone"] = "auto",
 ) -> tuple[dict[str, Value], dict[str, Any]]:
     """Pure value transform translating `material/*` and `image/*` to target format approximations for preview.
 
@@ -137,7 +138,7 @@ def map_for_export(
         message = f"map_for_export format must be 'gltf' or 'vrm1', got {format!r}"
         raise ValueError(message)
     if format == "vrm1":
-        data, report = export_vrm(values, origin=origin, meta={}, _preview=True)
+        data, report = export_vrm(values, origin=origin, meta={}, look_at=look_at, _preview=True)
         scene, _ = external.read_model(data)
         # A single part keeps its slot for picking. Splits take the names in the file.
         for path, slot in report["exported"].items():

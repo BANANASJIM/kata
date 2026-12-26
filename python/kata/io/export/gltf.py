@@ -167,6 +167,7 @@ def export_vrm(  # noqa: PLR0913
     profile: str | Path = "vrm1",
     normals: Literal["transform", "recompute"] = "transform",
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
+    look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
     _preview: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
@@ -189,9 +190,13 @@ def export_vrm(  # noqa: PLR0913
     `normals` is `"transform"` (preserve authored normals) or `"recompute"` (regenerate smooth unit normals).
     `shading_normals` is `"bake_to_normal"` (default, writes rest-rotated `corner["shading_normal"]` into glTF `NORMAL`)
     or `"keep"` (keeps geometric `NORMAL` and exports rest-rotated `shading_normal` as custom `_SHADING_NORMAL`).
-    `look_at_output_scale` is how far the eye joints turn, in degrees up to 90, at the largest VRM gaze angle; the
-    profile sets it when omitted (10 in `vrm1`). Match it to the travel the eyes were fitted for. It needs both eye
-    joints in `mapping`: gaze expressions have no turn range.
+    `look_at="auto"` bakes gaze into expressions when an `eye.look_*` turn has a matching exported morph bind.
+    Otherwise it uses the mapped eye bones, or existing gaze morphs when the pair is missing. `"expression"`
+    bakes each turn with its morphs so lids follow the gaze. The eye nodes remain in the skin, outside the humanoid
+    mapping. A gaze entry in `mapping["expressions"]` can supply `{"joints": turns, "morphs": binds}` or just
+    binds to use the turns of the same name from `expression`.
+    `"bone"` needs both eye bones. An explicit `look_at_output_scale` selects bones in `"auto"` and conflicts
+    with `"expression"`. It sets the eye turn in degrees at maximum input (above 0 through 90, default 10 in vrm1).
     Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `exported`, `skipped`, `manifest`.
     """
     if normals not in ("transform", "recompute"):
@@ -200,6 +205,15 @@ def export_vrm(  # noqa: PLR0913
     if shading_normals not in ("bake_to_normal", "keep"):
         message = f"unknown shading_normals policy {shading_normals!r}; expected 'bake_to_normal' or 'keep'"
         raise ValueError(message)
+    if not isinstance(look_at, str):
+        message = f"look_at must be a string, got {look_at!r}"
+        raise TypeError(message)
+    if look_at not in ("auto", "expression", "bone"):
+        message = f"unknown look_at mode {look_at!r}, expected 'auto', 'expression' or 'bone'"
+        raise ValueError(message)
+    if look_at == "expression" and look_at_output_scale is not None:
+        message = "look_at_output_scale sets a bone angle and cannot be used with look_at='expression'"
+        raise ValueError(message)
     if isinstance(look_at_output_scale, bool | np.bool_):
         message = f"look_at_output_scale must be a number of degrees, got {look_at_output_scale!r}"
         raise TypeError(message)
@@ -207,8 +221,8 @@ def export_vrm(  # noqa: PLR0913
     delivery = pick(values, origin, manifest)
     skeleton = delivery.skeleton
     collected = _collect_parts(with_faces(delivery.parts, manifest), skeleton, manifest)
-    resolved_mapping = standard_mapping(
-        _remap_mapping(_resolve_optional_data(values, "mapping", mapping, manifest), collected, manifest),
+    resolved_mapping, gaze_turns = standard_mapping(
+        _resolve_optional_data(values, "mapping", mapping, manifest),
         values.get("expression"),
         skeleton,
         collected,
@@ -232,6 +246,11 @@ def export_vrm(  # noqa: PLR0913
         profile=profile,
         normals=normals,
         shading_normals=shading_normals,
+        gaze={
+            "mode": look_at,
+            "turns": gaze_turns,
+            "lids": [path for path, slot in collected.slots().items() if delivery.parts[slot].whole.get("eyes")],
+        },
         look_at_output_scale=look_at_output_scale,
         preview=_preview,
     )
