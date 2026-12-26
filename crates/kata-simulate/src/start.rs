@@ -6,7 +6,7 @@ use kata_lib::{
     intersect::{intersecting_faces, self_intersecting_faces},
 };
 use kata_model::Mesh;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const LISTED: usize = 8;
 const LINK_EPS: f64 = 1e-12;
@@ -55,15 +55,66 @@ pub fn contact_gap(moving: &Mesh, fixed: &Mesh) -> Result<f64, String> {
     Ok(gap)
 }
 
+pub struct Overlap {
+    pub pairs: BTreeSet<[u32; 2]>,
+    pub crossing: BTreeSet<[u32; 2]>,
+}
+
+pub type Overlaps = BTreeMap<[u32; 2], Overlap>;
+
+fn overlapping(a: &Object, xa: &[DVec3], b: &Object, xb: &[DVec3]) -> Result<Overlap, String> {
+    let sa = distance::Mesh::new(xa, &a.faces).ok_or("missing contact surface")?;
+    let sb = distance::Mesh::new(xb, &b.faces).ok_or("missing contact surface")?;
+    let pairs = sa.within(Some(&sb), 0.).map(|(pair, _)| pair).collect();
+    let crossing = intersecting_faces(&sa.search, &sb.search, 0.)
+        .crossing
+        .into_iter()
+        .collect();
+    Ok(Overlap { pairs, crossing })
+}
+
+// The solver also calls a fully pinned soft body pinned. Its material still has a rest pose.
+fn reference_positions(object: &Object) -> Result<std::borrow::Cow<'_, [DVec3]>, String> {
+    match super::Material::read(&object.mesh)? {
+        super::Material::Rigid => Ok(std::borrow::Cow::Borrowed(&object.start[..object.surface])),
+        super::Material::Membrane { .. } | super::Material::Solid { .. } => {
+            Ok(std::borrow::Cow::Owned(super::material::rest(&object.mesh)?))
+        }
+    }
+}
+
+/// A separated pair is protected again, even if it crossed in the material rest pose.
+fn overlaps(objects: &[Object], pairs: &[[u32; 2]], passive: &[[u32; 2]]) -> Result<Overlaps, String> {
+    let mut out = BTreeMap::new();
+    for &[a, b] in pairs.iter().chain(passive) {
+        if a == b {
+            continue;
+        }
+        let (left, right) = (&objects[a as usize], &objects[b as usize]);
+        let initial = overlapping(left, &left.start, right, &right.start)?;
+        if initial.pairs.is_empty() {
+            continue;
+        }
+        let reference = overlapping(left, &reference_positions(left)?, right, &reference_positions(right)?)?;
+        let pairs: BTreeSet<_> = initial.pairs.intersection(&reference.pairs).copied().collect();
+        if !pairs.is_empty() {
+            // Flush contact has no barrier at zero distance, but a later crossing there is still new.
+            let crossing = initial.crossing.intersection(&reference.crossing).copied().collect();
+            out.insert([a, b], Overlap { pairs, crossing });
+        }
+    }
+    Ok(out)
+}
+
 pub fn check(
     names: &[&String],
     objects: &[Object],
-    pairs: &[[u32; 2]],
-    links: &[kata_physics::CrossLink],
-    bodies: &[kata_physics::Body],
+    problem: &mut kata_physics::Problem,
     (near_m, min_gap_m): (f64, f64),
     given: bool,
-) -> Result<(), Error> {
+    mode: super::CrossContactMode,
+    passive: &[[u32; 2]],
+) -> Result<Overlaps, Error> {
     for (name, object) in names.iter().zip(objects) {
         let inverted = audit::inverted_cells(object, &object.start);
         if inverted.is_empty() {
@@ -88,17 +139,30 @@ pub fn check(
         )));
     }
     pinned_flips(names, objects)?;
-    check_links(names, links, bodies)?;
+    check_links(names, &problem.links, &problem.bodies)?;
+    let pairs = &problem.pairs;
     check_contact_surfaces(names, objects, pairs, near_m)?;
+    let overlaps = if mode == super::CrossContactMode::IgnoreRestOverlap {
+        overlaps(objects, pairs, passive)?
+    } else {
+        BTreeMap::new()
+    };
     for &[a, b] in pairs {
+        let inherited = overlaps.get(&[a, b]);
         let (a, b) = (a as usize, b as usize);
         let no_face = |i: usize| format!("{}: no contact face", names[i]);
-        let sa = audit::surface(&objects[a], &objects[a].start).ok_or_else(|| no_face(a))?;
+        let sa = audit::mesh(&objects[a], &objects[a].start).ok_or_else(|| no_face(a))?;
+        let sb = audit::mesh(&objects[b], &objects[b].start).ok_or_else(|| no_face(b))?;
         let crossing = if a == b {
-            audit::original_faces(&objects[a], &objects[a], &self_intersecting_faces(&sa, 0.).crossing)
+            audit::original_faces(
+                &objects[a],
+                &objects[a],
+                &self_intersecting_faces(&sa.search, 0.).crossing,
+            )
         } else {
-            let sb = audit::surface(&objects[b], &objects[b].start).ok_or_else(|| no_face(b))?;
-            audit::original_faces(&objects[a], &objects[b], &intersecting_faces(&sa, &sb, 0.).crossing)
+            let mut hits = intersecting_faces(&sa.search, &sb.search, 0.).crossing;
+            hits.retain(|pair| !inherited.is_some_and(|seen| seen.crossing.contains(pair)));
+            audit::original_faces(&objects[a], &objects[b], &hits)
         };
         if !crossing.is_empty() {
             return Err(Error::Input(format!(
@@ -120,18 +184,26 @@ pub fn check(
                     names[a]
                 )));
             }
-        } else {
-            let gap = audit::gap(&objects[a], &objects[a].start, &objects[b], &objects[b].start)?;
-            if gap <= min_gap_m {
-                return Err(Error::Input(format!(
-                    "contact {} and {} touch at the start ({gap} m apart); contact forces are undefined at zero \
+        } else if let Some((_, gap)) = sa
+            .within(Some(&sb), min_gap_m)
+            .find(|(p, _)| !inherited.is_some_and(|seen| seen.pairs.contains(p)))
+        {
+            return Err(Error::Input(format!(
+                "contact {} and {} touch at the start ({gap} m apart); contact forces are undefined at zero \
                      distance: move them at least {min_gap_m} m apart",
-                    names[a], names[b]
-                )));
-            }
+                names[a], names[b]
+            )));
         }
     }
-    Ok(())
+    for (&[a, b], hits) in &overlaps {
+        if problem.pairs.contains(&[a, b]) {
+            problem
+                .contact
+                .exclusions
+                .extend(hits.pairs.iter().map(|&[i, j]| [a, b, i, j]));
+        }
+    }
+    Ok(overlaps)
 }
 
 /// Unilateral and elastic segments divide by `||x_b - x_a||` in their gradient; reject coincident endpoints when `rest_m > 0`.

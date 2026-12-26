@@ -25,6 +25,8 @@ pub struct Capabilities {
     pub quasistatic: bool,
     /// Point-to-point, point-to-edge, or point-to-triangle attachments (`Problem.attachments`).
     pub attachments: bool,
+    /// Signed normal distance with a moving surface anchor.
+    pub surface_slide: bool,
     /// Soft-to-soft barycentric (`PointEdge`/`PointTriangle`) attachments with arbitrary rest/start gap, soft elastic
     /// compliance, self-attachment, or non-topological target simplices.
     pub arbitrary_barycentric_attachments: bool,
@@ -38,6 +40,8 @@ pub struct Capabilities {
     pub soft_pins: bool,
     /// Per-body contact face subsets (`Body.contact_triangles`).
     pub contact_subsets: bool,
+    /// Selectively disable individual triangle pairs across two bodies.
+    pub contact_pair_exclusions: bool,
     /// Selective disabling of triangle-point or edge-edge contact channels (`ContactParams`).
     pub contact_primitive_filter: bool,
 }
@@ -56,12 +60,14 @@ impl Capabilities {
             pair_contact_matrix: true,
             quasistatic: true,
             attachments: true,
+            surface_slide: true,
             arbitrary_barycentric_attachments: true,
             cross_links: true,
             segments: true,
             nodal_loads: true,
             soft_pins: true,
             contact_subsets: true,
+            contact_pair_exclusions: true,
             contact_primitive_filter: true,
         }
     }
@@ -77,6 +83,7 @@ impl Capabilities {
             && (!required.tension_only || self.tension_only)
             && (!required.pair_contact_matrix || self.pair_contact_matrix)
             && (!required.quasistatic || self.quasistatic)
+            && (!required.surface_slide || self.surface_slide)
             && (!required.attachments || self.attachments)
             && (!required.arbitrary_barycentric_attachments || self.arbitrary_barycentric_attachments)
             && (!required.cross_links || self.cross_links)
@@ -84,6 +91,7 @@ impl Capabilities {
             && (!required.nodal_loads || self.nodal_loads)
             && (!required.soft_pins || self.soft_pins)
             && (!required.contact_subsets || self.contact_subsets)
+            && (!required.contact_pair_exclusions || self.contact_pair_exclusions)
             && (!required.contact_primitive_filter || self.contact_primitive_filter)
     }
 
@@ -108,6 +116,7 @@ impl Capabilities {
                 self.pair_contact_matrix,
             ),
             ("quasistatic", required.quasistatic, self.quasistatic),
+            ("surface_slide", required.surface_slide, self.surface_slide),
             ("attachments", required.attachments, self.attachments),
             (
                 "arbitrary_barycentric_attachments",
@@ -119,6 +128,11 @@ impl Capabilities {
             ("nodal_loads", required.nodal_loads, self.nodal_loads),
             ("soft_pins", required.soft_pins, self.soft_pins),
             ("contact_subsets", required.contact_subsets, self.contact_subsets),
+            (
+                "contact_pair_exclusions",
+                required.contact_pair_exclusions,
+                self.contact_pair_exclusions,
+            ),
             (
                 "contact_primitive_filter",
                 required.contact_primitive_filter,
@@ -264,7 +278,7 @@ fn body_triangles(body: &Body) -> HashSet<[u32; 3]> {
 
 fn attachment_needs_arbitrary_barycentric(att: &AttachmentGroup, bodies: &[Body]) -> bool {
     const STITCH_COINCIDENCE_M: f64 = 1e-5;
-    if att.kind == AttachmentKind::PointPoint || att.points_a.is_empty() {
+    if matches!(att.kind, AttachmentKind::PointPoint | AttachmentKind::Slide { .. }) || att.points_a.is_empty() {
         return false;
     }
     let (Some(body_a), Some(body_b)) = (bodies.get(att.body_a as usize), bodies.get(att.body_b as usize)) else {
@@ -336,12 +350,17 @@ impl Problem {
         let mut caps = Capabilities {
             pair_contact_matrix: !self.pairs.is_empty() || !self.pair_friction.is_empty(),
             attachments: !self.attachments.is_empty(),
+            surface_slide: self
+                .attachments
+                .iter()
+                .any(|a| matches!(a.kind, AttachmentKind::Slide { .. })),
             arbitrary_barycentric_attachments: self
                 .attachments
                 .iter()
                 .any(|att| attachment_needs_arbitrary_barycentric(att, &self.bodies)),
             cross_links: !self.links.is_empty(),
             tension_only: self.links.iter().any(|link| link.tension_only),
+            contact_pair_exclusions: !self.contact.exclusions.is_empty(),
             contact_primitive_filter: !self.contact.triangle_point_enabled || !self.contact.edge_edge_enabled,
             ..Capabilities::default()
         };

@@ -3,9 +3,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use glam::{DMat3, DQuat, DVec3, Vec3};
-use kata_kernel::field::{Transport, Unclosed, displace_mesh_arrays};
+use kata_kernel::field::{Transport, Unclosed, displace_mesh_arrays, displace_mesh_frames};
 use kata_kernel::fold::{MeshFolds, Policy};
-use kata_lib::cage::{ExteriorMode, eval_green, eval_mvc, eval_tet, polar_rotation};
+use kata_lib::cage::{ExteriorMode, SurfaceCoordinates, eval_green, eval_mvc, eval_tet, polar_rotation};
 use kata_model::{Level, Mesh, Values};
 use serde::Serialize;
 
@@ -14,6 +14,7 @@ use crate::clearance::{restore_frozen_vertices, shift_isolated_vertices};
 
 /// Cage evaluation inputs for one binding method.
 pub enum CageBinding<'a> {
+    Surface(SurfaceCoordinates<'a>),
     Tet {
         rest: &'a [[f64; 3]],
         tet_verts: &'a [[u32; 4]],
@@ -99,8 +100,20 @@ fn reject_active_unbound(
     Ok(())
 }
 
-fn eval_binding(binding: &CageBinding<'_>, cage_curr: &[[f64; 3]], n_bound: usize) -> Result<Vec<[f64; 3]>, String> {
-    match binding {
+struct Evaluation {
+    positions: Vec<[f64; 3]>,
+    frames: Option<Vec<DMat3>>,
+}
+
+fn eval_binding(binding: &CageBinding<'_>, cage_curr: &[[f64; 3]], n_bound: usize) -> Result<Evaluation, String> {
+    let positions = match binding {
+        CageBinding::Surface(surface) => {
+            let placement = surface.evaluate(cage_curr, n_bound)?;
+            return Ok(Evaluation {
+                positions: placement.positions,
+                frames: Some(placement.rotations),
+            });
+        }
         CageBinding::Tet {
             rest,
             tet_verts,
@@ -122,7 +135,11 @@ fn eval_binding(binding: &CageBinding<'_>, cage_curr: &[[f64; 3]], n_bound: usiz
         } => eval_green(
             rest, cage_curr, tris, phi, psi, exterior, ext_face, ext_bary, ext_offset,
         ),
-    }
+    }?;
+    Ok(Evaluation {
+        positions,
+        frames: None,
+    })
 }
 
 struct TetNormalContext<'a> {
@@ -186,21 +203,7 @@ fn rotate_tet_curve_normals(original: &Mesh, out: &mut Mesh, ctx: &TetNormalCont
     }
 }
 
-/// Evaluates `binding` at `cage_curr` and transports displacements onto `mesh` with frozen-vertex preservation.
-pub fn deform(
-    mesh: &Mesh,
-    point_ids: &[u64],
-    binding: &CageBinding<'_>,
-    cage_curr: &[[f64; 3]],
-    blend_weights: Option<&[f64]>,
-    opts: Options,
-) -> Result<(Mesh, CageDeformReport), String> {
-    validate_blend_weights(blend_weights, mesh.positions.len())?;
-    let bound_map: HashMap<u64, usize> = point_ids.iter().copied().enumerate().map(|(i, id)| (id, i)).collect();
-    let mesh_keys = mesh.point_keys();
-    reject_active_unbound(&mesh_keys, &bound_map, blend_weights)?;
-
-    let deformed = eval_binding(binding, cage_curr, point_ids.len())?;
+fn unmatched(mesh_keys: &[u64], point_ids: &[u64], bound_map: &HashMap<u64, usize>) -> (Vec<u64>, Vec<u64>) {
     let mesh_set: BTreeSet<u64> = mesh_keys.iter().copied().collect();
     let unbound_ids: Vec<u64> = mesh_set
         .iter()
@@ -215,45 +218,80 @@ pub fn deform(
         .into_iter()
         .collect();
 
-    let mut frozen = vec![false; mesh_keys.len()];
+    (unbound_ids, missing_ids)
+}
+
+/// Evaluates `binding` at `cage_curr` and transports displacements onto `mesh` with frozen-vertex preservation.
+pub fn deform(
+    mesh: &Mesh,
+    point_ids: &[u64],
+    binding: &CageBinding<'_>,
+    cage_curr: &[[f64; 3]],
+    blend_weights: Option<&[f64]>,
+    opts: Options,
+) -> Result<(Mesh, CageDeformReport), String> {
+    validate_blend_weights(blend_weights, mesh.positions.len())?;
+    let bound_map: HashMap<u64, usize> = point_ids.iter().copied().enumerate().map(|(i, id)| (id, i)).collect();
+    let mesh_keys = mesh.point_keys();
+    let (unbound_ids, missing_ids) = unmatched(&mesh_keys, point_ids, &bound_map);
+    if matches!(binding, CageBinding::Surface(_))
+        && (point_ids.is_empty()
+            || bound_map.len() != point_ids.len()
+            || !missing_ids.is_empty()
+            || (!opts.allow_unbound && !unbound_ids.is_empty()))
+    {
+        return Err("surface binding point_id must cover the selected target points exactly once".into());
+    }
+    reject_active_unbound(&mesh_keys, &bound_map, blend_weights)?;
+
+    let Evaluation {
+        positions: deformed,
+        frames,
+    } = eval_binding(binding, cage_curr, point_ids.len())?;
     let mut moved_ids = BTreeSet::new();
-    let displacements: Vec<[f32; 3]> = mesh_keys
-        .iter()
-        .zip(mesh.positions.iter())
-        .enumerate()
-        .map(|(idx, (&id, &pos))| {
-            let w = blend_weights.map_or(1.0, |ws| ws[idx]);
-            if w == 0.0 {
-                frozen[idx] = true;
-                return [0.0; 3];
-            }
-            bound_map.get(&id).map_or_else(
-                || {
-                    frozen[idx] = true;
-                    [0.0; 3]
-                },
-                |&row| {
-                    moved_ids.insert(id);
-                    ((DVec3::from(deformed[row]) - Vec3::from(pos).as_dvec3()) * w)
-                        .as_vec3()
-                        .to_array()
-                },
-            )
-        })
-        .collect();
-    let moved = moved_ids.len();
+    let mut frozen = Vec::with_capacity(mesh_keys.len());
+    let mut displacements = Vec::with_capacity(mesh_keys.len());
+    let mut rotations = Vec::new();
+    for (idx, (&id, &pos)) in mesh_keys.iter().zip(mesh.positions.iter()).enumerate() {
+        let weight = blend_weights.map_or(1., |ws| ws[idx]);
+        let active = bound_map.get(&id).filter(|_| weight > 0.);
+        frozen.push(active.is_none());
+        let shift = active.map_or(DVec3::ZERO, |&row| {
+            moved_ids.insert(id);
+            (DVec3::from(deformed[row]) - Vec3::from(pos).as_dvec3()) * weight
+        });
+        displacements.push(shift.as_vec3().to_array());
+        if let Some(frames) = &frames {
+            rotations.push(active.map_or(DMat3::IDENTITY, |&row| {
+                let q = DQuat::from_mat3(&frames[row]).normalize();
+                DMat3::from_quat(DQuat::IDENTITY.slerp(q, weight))
+            }));
+        }
+    }
 
     // Strip `rest` before displacement when `update_rest=false` so `displace_mesh_arrays` skips rest projection.
     let mut working = mesh.clone();
     let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
-    let (mut out, mut report) = displace_mesh_arrays(
-        &working,
-        &displacements,
-        opts.transport,
-        opts.folds,
-        opts.gap,
-        FIELD_TOOLS,
-    )
+    let (mut out, mut report) = if rotations.is_empty() {
+        displace_mesh_arrays(
+            &working,
+            &displacements,
+            opts.transport,
+            opts.folds,
+            opts.gap,
+            FIELD_TOOLS,
+        )
+    } else {
+        displace_mesh_frames(
+            &working,
+            &displacements,
+            &rotations,
+            opts.transport,
+            opts.folds,
+            opts.gap,
+            FIELD_TOOLS,
+        )
+    }
     .map_err(|e| e.to_string())?;
     shift_isolated_vertices(&mut out, &working, &displacements, opts.update_rest);
     if working.indices.is_empty()
@@ -286,7 +324,7 @@ pub fn deform(
     Ok((
         out,
         CageDeformReport {
-            moved,
+            moved: moved_ids.len(),
             unbound_ids,
             missing_ids,
             folds: report.folds,

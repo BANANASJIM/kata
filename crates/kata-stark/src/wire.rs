@@ -1,10 +1,10 @@
 //! The byte layout read by `cpp/protocol.cpp`: little-endian, counts as u32.
 use crate::COMMIT;
-use kata_physics::{BackendMeta, Body, Config, Error, Kind, Problem, Reply};
+use kata_physics::{AttachmentKind, BackendMeta, Body, Config, Error, Kind, Problem, Reply};
 use std::path::Path;
 
 const MAGIC: u32 = 0x4B53_544B;
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 
 struct Writer(Vec<u8>);
 
@@ -61,7 +61,6 @@ fn encode_body(w: &mut Writer, b: &Body) {
     w.points(&b.start);
     w.points(&b.target);
     w.indices(&b.triangles);
-    w.indices(&b.contact_triangles);
     w.u32(b.surface_points);
     w.f64(b.thickness_m);
     w.f64(b.volume_density);
@@ -144,13 +143,28 @@ pub fn encode(problem: &Problem, config: &Config, codegen: &Path, output: &Path)
     for b in &problem.bodies {
         encode_body(&mut w, b);
     }
-    w.indices(&problem.pairs);
-    w.f64s(&problem.pair_friction);
+    let contact = crate::contact::Contact::build(problem);
+    w.len(contact.surfaces.len());
+    for (body, faces) in contact.surfaces {
+        w.u32(body);
+        w.indices(&faces);
+    }
+    w.indices(&contact.pairs);
+    w.f64s(&contact.friction);
     w.len(problem.attachments.len());
     for a in &problem.attachments {
         w.u32(a.body_a);
         w.u32(a.body_b);
-        w.u8(a.kind as u8);
+        match &a.kind {
+            AttachmentKind::PointPoint => w.u8(0),
+            AttachmentKind::PointEdge => w.u8(1),
+            AttachmentKind::PointTriangle => w.u8(2),
+            AttachmentKind::Slide { gaps_m, transition_m } => {
+                w.u8(3);
+                w.f64s(gaps_m);
+                w.f64(*transition_m);
+            }
+        }
         w.u32s(&a.points_a);
         w.u32s(&a.targets_b);
         w.f64s(&a.bary_b);
@@ -200,6 +214,7 @@ impl Reader<'_> {
 pub struct Attempt {
     pub reply: Reply,
     pub stalled: bool,
+    pub slide_faces: Vec<u32>,
 }
 
 pub fn decode(bytes: &[u8], problem: &Problem) -> Result<Attempt, Error> {
@@ -263,7 +278,23 @@ pub fn decode(bytes: &[u8], problem: &Problem) -> Result<Attempt, Error> {
         seconds,
         positions,
     };
-    Ok(Attempt { reply, stalled })
+    let mut slide_faces = vec![];
+    for group in &problem.attachments {
+        if let AttachmentKind::Slide { gaps_m, .. } = &group.kind {
+            for _ in gaps_m {
+                let face = r.u32()?;
+                if face as usize >= problem.bodies[group.body_b as usize].triangles.len() {
+                    return Err(Error::Failed("invalid slide face in Stark reply".into()));
+                }
+                slide_faces.push(face);
+            }
+        }
+    }
+    Ok(Attempt {
+        reply,
+        stalled,
+        slide_faces,
+    })
 }
 
 #[cfg(test)]
@@ -341,6 +372,52 @@ mod tests {
     }
 
     #[test]
+    fn contact_exclusions_preserve_self_contact_and_all_other_triangle_pairs() {
+        let mut body = sample_body(Kind::Soft, 4);
+        body.triangles = vec![[0, 1, 2], [0, 2, 3]];
+        body.membrane_moduli = [1., 1.];
+        body.thickness_m = 0.001;
+        let mut problem = Problem {
+            tolerance_n: 1e-6,
+            iterations: 20,
+            gravity: [0.; 3],
+            contact: ContactParams {
+                exclusions: vec![[0, 1, 0, 1]],
+                ..ContactParams::default()
+            },
+            bodies: vec![body.clone(), body],
+            pairs: vec![[0, 0], [0, 1]],
+            pair_friction: vec![0., 0.2],
+            attachments: vec![],
+            links: vec![],
+        };
+        assert!(problem.validate().is_ok());
+        let required = problem.required_capabilities();
+        assert!(required.contact_pair_exclusions);
+        assert!(!required.contact_primitive_filter);
+        let mut primitive_only = kata_physics::Capabilities::all();
+        primitive_only.contact_pair_exclusions = false;
+        assert!(!primitive_only.satisfies(&required));
+        assert_eq!(primitive_only.missing(&required), ["contact_pair_exclusions"]);
+        let contact = crate::contact::Contact::build(&problem);
+        assert_eq!(contact.pairs.len(), 4);
+        for (&[a, b], &mu) in contact.pairs.iter().zip(&contact.friction) {
+            let left = &contact.surfaces[a as usize];
+            let right = &contact.surfaces[b as usize];
+            if a == b {
+                assert_eq!(left.1, problem.bodies[0].triangles);
+                assert_eq!(mu.to_bits(), 0_f64.to_bits());
+            } else {
+                assert_eq!([left.0, right.0], [0, 1]);
+                assert_ne!([left.1[0], right.1[0]], [[0, 1, 2], [0, 2, 3]]);
+                assert_eq!(mu.to_bits(), 0.2_f64.to_bits());
+            }
+        }
+        problem.contact.exclusions.push([0, 1, 0, 2]);
+        assert!(problem.validate().is_err());
+    }
+
+    #[test]
     fn wire_validates_and_encodes_primitives() {
         let mut a = sample_body(Kind::Soft, 3);
         a.triangles = vec![[0, 1, 2]];
@@ -361,6 +438,7 @@ mod tests {
             iterations: 20,
             gravity: [0., -9.81, 0.],
             contact: ContactParams {
+                exclusions: vec![],
                 min_stiffness: 1e5,
                 max_stiffness: 1e18,
                 friction_stick_slide_threshold: 0.05,

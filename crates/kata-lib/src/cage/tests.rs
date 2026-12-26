@@ -242,3 +242,30 @@ fn green_interior_exact_exterior_fallback_and_collapsed_face_safe() {
     .expect("collapsed eval");
     assert!(safe.iter().flatten().all(|v| v.is_finite()));
 }
+
+#[test]
+fn surface_coordinates_keep_signed_and_rim_offsets_under_rigid_motion() -> Result<(), String> {
+    let rest = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+    let tris = [[0, 1, 2], [0, 2, 3]];
+    let targets = [[0.3, 0.45, 0.003], [0.8, 0.5, -0.002], [1.2, 1.2, 0.2], [0.5, 0.5, 0.]];
+    let bound = bind_surface(&targets, &rest, &tris)?;
+    let coords = SurfaceCoordinates {
+        rest: &rest,
+        tris: &tris,
+        faces: &bound.faces,
+        bary: &bound.bary,
+        offsets: &bound.offsets,
+    };
+    let rotation = DMat3::from_quat(DQuat::from_euler(glam::EulerRot::XYZ, -0.8, 0.5, 1.7));
+    let shift = DVec3::new(1., 0.4, 0.25);
+    let moved = coords.evaluate(&rigid_transform(&rest, rotation, shift), targets.len())?;
+    for (i, expected) in rigid_transform(&targets, rotation, shift).into_iter().enumerate() {
+        assert!(DVec3::from(moved.positions[i]).abs_diff_eq(expected.into(), 1e-12));
+        assert!(moved.rotations[i].abs_diff_eq(rotation, 1e-12));
+    }
+    assert!(coords.evaluate(&rest[..3], targets.len()).is_err());
+    assert!(coords.evaluate(&[[0.; 3]; 4], targets.len()).is_err());
+    assert!(coords.evaluate(&[[f64::NAN; 3]; 4], targets.len()).is_err());
+    assert!(bind_surface(&targets, &rest, &[[1, 2, 9]]).is_err());
+    Ok(())
+}

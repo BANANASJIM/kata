@@ -3,15 +3,10 @@ use super::Object;
 use glam::DVec3;
 use kata_lib::{
     distance,
-    intersect::{Surface, intersecting_faces, self_intersecting_faces},
+    intersect::{intersecting_faces, self_intersecting_faces},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
-/// The contact faces at `x`; `None` for a part that has none (a fixed part outside contacts can lose them all).
-pub fn surface(object: &Object, x: &[DVec3]) -> Option<Surface> {
-    mesh(object, x).map(|m| m.search)
-}
 
 /// Several triangles of a polygon can cross the same neighbour.
 pub fn original_faces(a: &Object, b: &Object, hits: &[[u32; 2]]) -> Vec<[u64; 2]> {
@@ -29,7 +24,7 @@ fn original_pair(a: &Object, b: &Object, [i, j]: [u32; 2]) -> [u64; 2] {
     keys
 }
 
-fn mesh<'a>(object: &'a Object, x: &'a [DVec3]) -> Option<distance::Mesh<'a>> {
+pub fn mesh<'a>(object: &'a Object, x: &'a [DVec3]) -> Option<distance::Mesh<'a>> {
     distance::Mesh::new(&x[..object.surface], &object.faces)
 }
 
@@ -39,6 +34,7 @@ pub fn geometry(
     problem: &kata_physics::Problem,
     audit_pairs: &[[u32; 2]],
     x: &[Vec<DVec3>],
+    overlaps: &super::start::Overlaps,
 ) -> Result<Value, String> {
     let surfaces: Vec<_> = objects.iter().zip(x).map(|(o, x)| mesh(o, x)).collect();
     let mut issues = vec![];
@@ -59,7 +55,9 @@ pub fn geometry(
         .filter(|p| !problem.pairs.contains(p))
         .map(|p| (p, false));
     let mut distances = vec![];
+    let mut inherited = vec![];
     for (&[a, b], is_contact) in contacts.chain(passive) {
+        let seen = overlaps.get(&[a, b]);
         let (a, b) = (a as usize, b as usize);
         let parts = [names[a], names[b]];
         let (Some(sa), Some(sb)) = (&surfaces[a], &surfaces[b]) else {
@@ -69,12 +67,25 @@ pub fn geometry(
         let crossing = if a == b {
             self_hits[a]
         } else {
-            let hits = intersecting_faces(&sa.search, &sb.search, 0.).crossing;
+            let mut hits = intersecting_faces(&sa.search, &sb.search, 0.).crossing;
+            let first = hits.first().copied();
+            if let Some(initial) = seen {
+                let faces = original_faces(
+                    &objects[a],
+                    &objects[b],
+                    &initial.pairs.iter().copied().collect::<Vec<_>>(),
+                );
+                let remaining: Vec<_> = hits.iter().copied().filter(|p| initial.crossing.contains(p)).collect();
+                inherited.push(
+                    json!({"parts":parts, "rest":faces, "crossing":original_faces(&objects[a],&objects[b],&remaining)}),
+                );
+                hits.retain(|p| !initial.crossing.contains(p));
+            }
             if !hits.is_empty() {
                 let faces = original_faces(&objects[a], &objects[b], &hits);
                 issues.push(json!({"parts": parts, "crossing": faces}));
             }
-            hits.first().copied()
+            first
         };
         let nearest = crossing.map(|pair| (pair, 0.)).or_else(|| sa.nearest(other));
         if a != b && nearest.is_none() {
@@ -83,7 +94,9 @@ pub fn geometry(
         let witness = nearest.map(|(pair, _)| original_pair(&objects[a], &objects[b], pair));
         let active_pairs = if is_contact {
             let cushion = problem.bodies[a].thickness_m + problem.bodies[b].thickness_m;
-            sa.within(other, cushion).count()
+            sa.within(other, cushion)
+                .filter(|(pair, _)| !seen.is_some_and(|s| s.pairs.contains(pair)))
+                .count()
         } else {
             0
         };
@@ -104,6 +117,7 @@ pub fn geometry(
     Ok(json!({
         "crossing_free": issues.is_empty(),
         "issues": issues,
+        "inherited_rest_overlaps": inherited,
         "inverted_cells": inverted,
         "distances": distances,
     }))
@@ -116,12 +130,6 @@ pub fn inverted_cells(object: &Object, x: &[DVec3]) -> Vec<usize> {
             !det.is_finite() || det <= 0.
         })
         .collect()
-}
-
-/// The smallest distance between two surfaces, triangle against triangle in f64.
-pub fn gap(a: &Object, xa: &[DVec3], b: &Object, xb: &[DVec3]) -> Result<f64, String> {
-    distance::gap(&xa[..a.surface], &a.faces, &xb[..b.surface], &b.faces)
-        .ok_or_else(|| "cannot measure the distance between these parts".into())
 }
 
 pub struct Reached {

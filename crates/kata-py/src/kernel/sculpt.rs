@@ -3,7 +3,7 @@ use kata_connections::FIELD_TOOLS;
 use kata_kernel::field::displace_mesh;
 use kata_kernel::field::sculpt::{Brush, Selection, brush_offsets};
 use kata_kernel::field::stroke::{StrokeSpec, SurfaceHit, stroke_offsets};
-use kata_kernel::fold::{MeshFolds, Policy};
+use kata_kernel::fold::{MeshFolds, Policy, Reference};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
 use kata_lib::proximity::{Facing, Falloff, ProximityWeightSpec, proximity_weights};
@@ -224,7 +224,7 @@ pub(super) fn kernel_folds(
         return Err(input("fold policy ratios must be finite and non-negative"));
     }
     let folds = py
-        .detach(|| MeshFolds::find(&before.0, &after.0, policy, DMat3::IDENTITY))
+        .detach(|| MeshFolds::find(&before.0, &after.0, policy, Reference::Rigid(DMat3::IDENTITY)))
         .map_err(input)?;
     to_python(py, &folds)
 }

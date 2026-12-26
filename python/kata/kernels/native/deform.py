@@ -91,7 +91,7 @@ def cage_bind(  # noqa: PLR0913
     cells: ArrayLike | None = None,
     exterior: str = "rigid",
 ) -> tuple[dict[str, NDArray[Any]], dict[str, Any]]:
-    """Compute cage binding weights for target points against a tetrahedral or closed-surface cage."""
+    """Compute cage binding weights for target points against a tetrahedral or surface cage."""
     return _kata.kernel_cage_bind(
         targets, cage_rest, method=method, cage_tris=cage_tris, cells=cells, exterior=exterior
     )

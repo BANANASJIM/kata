@@ -1180,7 +1180,7 @@ def test_gravity_density_tri_rest_proximal_and_solver_overrides() -> None:
     )
     assert rep_g["progress"]["converged"]
     assert with_g["pad"].arrays["position"][3, 2] < no_g["pad"].arrays["position"][3, 2] - 1e-4
-    assert rep_g["solver"]["adapter"] == 8
+    assert rep_g["solver"]["adapter"] == 9
     assert rep_g["solver"]["pin_stiffness_n_m"] == 2e6
     assert rep_g["solver"]["min_contact_stiffness"] == 5e5
     assert rep_g["solver"]["edge_edge_enabled"] is False

@@ -32,6 +32,8 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | --- | --- |
 | External UV / sculpt round-trip | `kata.io.external.read` -> `texture.apply_uv` / `shape.capture_offset` -> `shape.offset(**cap)` |
 | Soft-body cage & clearance | `volume.enclosing_cage` -> `volume.tet_mesh` -> `deform.cage_bind` -> `deform.resolve_clearance` |
+| Slide on a moving support | `connect.bind` with `kind='slide'` in `connections` -> `simulate.soft_bindings` -> `simulate.soft_solve(bindings=...)`. The point keeps its signed gap as it moves along the support. Inspect `geometry.inherited_rest_overlaps` when explicitly using `cross_contact_mode='ignore_rest_overlap'` |
+| Carry a fine surface through simulation | Match a fine mesh to the intended rest shape -> `deform.cage_bind(fine, cage, method='surface')` -> `simulate.soft_solve` on the coarse cage -> `deform.cage_deform(fine, binding, solved_cage)` to keep offsets without further subdivision |
 | Drape a garment | Write `garment.garment_prepare_soft` to `{'geometry': 'film', 'body': 'cloth_cfg'}` -> `simulate.soft_solve(..., cloth='film', bodies={'cloth': kata.Live('cloth_cfg')})` so changes to the cut, fabric and gravity reach the solve -> `shape.place` |
 | Move a soft boundary | Use `c.apply(simulate.soft_state, 'start', wall=kata.Live('wall/rest'))`, `simulate.oriented_hinges(sheet, bending_nm=0.001, body=...)` for signed folds, and `targets={'geometry': 'wall', 'points': 'rim'}` on a pin group. Read the moving wall in `simulate.soft_solve`. Check its residual and pass crossing IDs to `mesh.locate`. |
 | Soft-selected partial edit | `sculpt.soft_select` -> `weights=` in `sculpt.sculpt`, `shape.fair`, `deform.cage_deform`, `deform.resolve_clearance`, `shading.transfer_proxy_normals` |
@@ -208,7 +210,7 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `cage_bind` | step | Bind target `geometry` points to a tetrahedral or closed-surface `cage`. |
+| `cage_bind` | step | Bind target `geometry` points to a tetrahedral or surface `cage`. |
 | `cage_deform` | step | Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`. |
 | `deform` | step | Deform a geometry with a resolved field `Data`, updating normals, morphs and any `rest` shape. |
 | `deform_field` | step | Resolve field terms and optional controls into a world-coordinate field Data. |
@@ -390,7 +392,7 @@ Solving for where soft bodies rest. Import via `from kata.algorithms.simulate im
 | --- | --- | --- |
 | `measure_rest` | query | Measure rest extent and closed volume in metres and cubic metres, or explain unmeasured volume. |
 | `oriented_hinges` | step | Build a soft body Data slot with signed dihedral hinges from the current geometry. |
-| `soft_bindings` | step | Bundle `connect.bind` outputs into a recipe-native attachment `Data` for `soft_solve`. |
+| `soft_bindings` | step | Bundle `connect.bind` outputs as fixed or sliding surface attachments for `soft_solve`. |
 | `soft_diagnostics` | query | Compute volumetric deformation, surface edge ratio, anchor drift and inversion preflight diagnostics. |
 | `soft_solve` | step | Balance soft bodies (solid, membrane, composite, and 1D cable layers) in quasi-static equilibrium with contact. |
 | `soft_state` | step | Bundle solve results or current geometry positions into one `start` for a later solve. |

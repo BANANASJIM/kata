@@ -104,12 +104,15 @@ def point_scalar(name: str, given: Any, positions: Any, ids: Any) -> NDArray[Any
 
 def _cast_column(given: Any, dtype: np.dtype[Any], name: str) -> NDArray[Any]:
     # A single-field record can silently cast to its numeric field, even inside an object array.
-    raw = np.asarray(given)
+    raw = _inferred_array(given, name) if name == "position" else np.asarray(given)
     check_storage_dtype(raw.dtype, path=name)
     if raw.dtype.hasobject:
         for item in raw.flat:
             if isinstance(item, (np.generic, np.ndarray)):
                 check_storage_dtype(item.dtype, path=name)
+    if name == "position" and raw.dtype.kind not in "fiu":
+        message = f"position must have numeric dtype, got {raw.dtype}"
+        raise TypeError(message)
     return np.asarray(raw, dtype=dtype)
 
 
@@ -395,7 +398,7 @@ def checked_int_array(given: Any, target_dtype: np.dtype[Any], *, name: str) -> 
 
 def _validate_positions(positions: Any) -> NDArray[np.float32]:
     try:
-        arr = np.asarray(positions)
+        arr = _inferred_array(positions, "position")
     except ValueError as exc:
         message = "positions must be a 2D numeric array of shape (N, 3)"
         raise ValueError(message) from exc

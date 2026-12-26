@@ -101,6 +101,7 @@ pub fn body(
         )
     };
     let object = Object {
+        point_rows: ids,
         mesh: mesh.clone(),
         surface,
         start,

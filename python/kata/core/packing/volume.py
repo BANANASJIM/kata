@@ -23,6 +23,9 @@ _MODULI_COLS = 2
 
 
 def _require_table(raw: Any, name: str, width: int, dtype: Any) -> NDArray[Any]:
+    if np.asarray(raw).dtype.kind not in "fiu":
+        msg = f"volume {name} must be a numeric array"
+        raise TypeError(msg)
     arr = np.ascontiguousarray(raw, dtype=dtype)
     if arr.ndim != _NDIM_2D or arr.shape[1] != width:
         msg = f"volume {name} must have shape (N, {width}); got {arr.shape}"

@@ -1,8 +1,9 @@
 //! Cage binding and deformation in f64: tetrahedral barycentric (with rigid polar or affine
-//! exterior), closed-surface Mean Value Coordinates, and Lipman 3D Green Coordinates.
+//! exterior), local surface coordinates, closed-surface Mean Value Coordinates and Lipman 3D Green Coordinates.
 
 mod green;
 mod mvc;
+mod surface;
 #[cfg(test)]
 mod tests;
 mod tet;
@@ -14,6 +15,7 @@ use parry3d_f64::shape::TriMesh;
 
 pub use green::{bind_green, eval_green};
 pub use mvc::{bind_mvc, eval_mvc};
+pub use surface::{SurfaceCoordinates, bind_surface};
 pub use tet::{bind_tet, eval_tet, polar_rotation};
 
 const ON_FACE_EPS: f64 = 1e-10;
@@ -87,8 +89,7 @@ const fn root(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-/// Requires a closed, manifold, consistently outward-oriented surface with positive triangle areas.
-fn validate_closed_surface(points: &[DVec3], tris: &[[u32; 3]]) -> Result<(), String> {
+fn validate_surface(points: &[DVec3], tris: &[[u32; 3]]) -> Result<BTreeMap<[u32; 2], usize>, String> {
     if tris.is_empty() {
         return Err("surface cage requires at least one triangle".into());
     }
@@ -108,6 +109,12 @@ fn validate_closed_surface(points: &[DVec3], tris: &[[u32; 3]]) -> Result<(), St
             }
         }
     }
+    Ok(directed)
+}
+
+/// Requires a closed, manifold, consistently outward-oriented surface with positive triangle areas.
+fn validate_closed_surface(points: &[DVec3], tris: &[[u32; 3]]) -> Result<(), String> {
+    let directed = validate_surface(points, tris)?;
     let mut parent: Vec<usize> = (0..tris.len()).collect();
     for (&[a, b], &face) in &directed {
         let Some(&twin) = directed.get(&[b, a]) else {

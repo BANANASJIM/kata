@@ -10,7 +10,7 @@
 
 namespace kata {
 enum class Kind : uint8_t { Pinned = 0, Soft = 1 };
-enum class AttachmentKind : uint8_t { PointPoint = 0, PointEdge = 1, PointTriangle = 2 };
+enum class AttachmentKind : uint8_t { PointPoint = 0, PointEdge = 1, PointTriangle = 2, Slide = 3 };
 
 struct TriRest {
     std::array<double, 4> dm_inv;
@@ -37,7 +37,8 @@ struct AttachmentGroup {
     AttachmentKind kind = AttachmentKind::PointPoint;
     std::vector<int> points_a;
     std::vector<int> targets_b;
-    std::vector<double> bary_b;
+    std::vector<double> bary_b, gaps_m;
+    double transition_m = 0.0;
     double stiffness = 0.0;
     double tolerance = 0.0;
 };
@@ -65,17 +66,16 @@ struct Body {
     Kind kind = Kind::Pinned;
     std::vector<Eigen::Vector3d> rest;
     std::vector<Eigen::Vector3d> start;
-    std::vector<Eigen::Vector3d> target;               // where fixed points are pulled and guide springs pull
-    std::vector<std::array<int, 3>> triangles;         // surface, local point indices
-    std::vector<std::array<int, 3>> contact_triangles; // optional subset for contact; empty uses triangles
-    int surface_points = 0;                            // surface points come first
-    double thickness = 0.0;                            // contact thickness; 0 when the body is in no contact pair
-    double volume_density = 0.0;                       // kg/m^3 lumped from tets
-    double surface_density = 0.0;                      // kg/m^2 lumped from triangles
-    double solid_mu = 0.0;                             // 3D tet shear modulus (Pa)
-    double solid_kappa = 0.0;                          // 3D tet bulk modulus (Pa)
-    double membrane_mu = 0.0;                          // 2D surface shear modulus (N/m)
-    double membrane_kappa = 0.0;                       // 2D surface area modulus (N/m)
+    std::vector<Eigen::Vector3d> target;       // where fixed points are pulled and guide springs pull
+    std::vector<std::array<int, 3>> triangles; // surface, local point indices
+    int surface_points = 0;                    // surface points come first
+    double thickness = 0.0;                    // contact thickness; 0 when the body is in no contact pair
+    double volume_density = 0.0;               // kg/m^3 lumped from tets
+    double surface_density = 0.0;              // kg/m^2 lumped from triangles
+    double solid_mu = 0.0;                     // 3D tet shear modulus (Pa)
+    double solid_kappa = 0.0;                  // 3D tet bulk modulus (Pa)
+    double membrane_mu = 0.0;                  // 2D surface shear modulus (N/m)
+    double membrane_kappa = 0.0;               // 2D surface area modulus (N/m)
     std::vector<double> bending_scale;
     double bending = 0.0; // discrete-shell bending stiffness (N m)
     std::vector<std::array<int, 4>> tets;
@@ -103,10 +103,12 @@ struct Request {
     std::string codegen_directory;
     std::string output_directory;
     std::vector<Body> bodies;
+    std::vector<std::pair<int, std::vector<std::array<int, 3>>>> surfaces;
     std::vector<std::array<int, 2>> pairs;
 };
 
 struct Reply {
+    std::vector<int> slide_faces;
     bool converged = false;
     bool stalled = false;
     bool finite = true;
@@ -118,7 +120,7 @@ struct Reply {
 };
 
 constexpr uint32_t MAGIC = 0x4B53544B;
-constexpr uint32_t VERSION = 9;
+constexpr uint32_t VERSION = 10;
 
 Request read_request(std::FILE* in);
 void write_reply(std::FILE* out, const Reply& reply);

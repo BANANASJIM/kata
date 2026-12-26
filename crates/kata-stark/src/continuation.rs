@@ -255,6 +255,7 @@ pub fn step_problem(original: &Problem, current: &[Vec<[f64; 3]>], t: f64) -> Pr
 /// Rejected Newton iterates (including exhausted inversion backtracking) never become warm starts.
 pub fn solve(problem: &Problem, config: &Config) -> Result<Reply, Error> {
     let mut current: Vec<_> = problem.bodies.iter().map(|b| b.start.clone()).collect();
+    let mut slide_faces = Vec::<u32>::new();
     let mut accepted = 0.;
     let mut bisections = 0;
     let mut newton = 0_u32;
@@ -264,8 +265,21 @@ pub fn solve(problem: &Problem, config: &Config) -> Result<Reply, Error> {
     for step in 1..=config.continuation_steps {
         pending.push(f64::from(step) / f64::from(config.continuation_steps));
         while let Some(t) = pending.pop() {
-            let sub = step_problem(problem, &current, t);
-            let super::wire::Attempt { mut reply, stalled } = super::solve_once(&sub, config)?;
+            let mut sub = step_problem(problem, &current, t);
+            let mut faces = slide_faces.iter();
+            for group in &mut sub.attachments {
+                if matches!(group.kind, kata_physics::AttachmentKind::Slide { .. }) {
+                    let triangles = &sub.bodies[group.body_b as usize].triangles;
+                    for (target, &f) in group.targets_b.as_chunks_mut::<3>().0.iter_mut().zip(&mut faces) {
+                        *target = triangles[f as usize];
+                    }
+                }
+            }
+            let super::wire::Attempt {
+                mut reply,
+                stalled,
+                slide_faces: landed,
+            } = super::solve_once(&sub, config)?;
             newton = newton.saturating_add(reply.newton_steps);
             retries = retries.saturating_add(reply.retries);
             seconds += reply.seconds;
@@ -283,6 +297,7 @@ pub fn solve(problem: &Problem, config: &Config) -> Result<Reply, Error> {
                 reply.target_fraction = t;
                 return Ok(reply);
             }
+            slide_faces = landed;
             accepted = t;
             current = reply.positions;
         }

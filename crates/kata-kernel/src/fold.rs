@@ -1,3 +1,6 @@
+mod patch;
+use patch::Winding;
+
 use std::collections::BTreeMap;
 
 use glam::{DMat3, DVec3, Vec3};
@@ -26,6 +29,7 @@ type ByLayer<T> = BTreeMap<SemanticPath, BTreeMap<String, Vec<T>>>;
 /// Triangles an edit turned over or flattened on one mesh, on rest and on each morph target.
 #[derive(Debug, Default, Serialize)]
 pub struct MeshFolds {
+    /// Flagged triangles, including both candidates for an ambiguous fold.
     pub inverted: usize,
     pub collapsed: usize,
     pub triangles: usize,
@@ -62,15 +66,37 @@ fn area([a, b, c]: [Vec3; 3]) -> DVec3 {
     (b.as_dvec3() - a.as_dvec3()).cross(c.as_dvec3() - a.as_dvec3())
 }
 
+#[derive(Clone, Copy)]
+pub enum Reference<'a> {
+    Rigid(DMat3),
+    Surface(&'a [DMat3]),
+}
+
+impl Winding {
+    const fn on_morph(self, flips: bool) -> Self {
+        match (self, flips) {
+            (Self::Reversed, true) => Self::Forward,
+            (Self::Forward, true) => Self::Reversed,
+            (base, _) => base,
+        }
+    }
+}
+
 impl MeshFolds {
-    pub fn find(old: &Mesh, new: &Mesh, policy: Policy, reference: DMat3) -> Result<Self, FieldError> {
+    pub fn find(old: &Mesh, new: &Mesh, policy: Policy, reference: Reference<'_>) -> Result<Self, FieldError> {
         if old.positions.len() != new.positions.len() || old.indices != new.indices {
             return Err(FieldError("fold check needs matching topology".into()));
         }
         let mut folds = Self::default();
-        if old.positions == new.positions && old.morphs == new.morphs {
-            return Ok(folds);
-        }
+        let winding = match reference {
+            Reference::Rigid(_) => Vec::new(),
+            Reference::Surface(frames) => {
+                if frames.len() != old.positions.len() {
+                    return Err(FieldError("fold check needs one frame per vertex".into()));
+                }
+                patch::winding(old, new, frames, policy)
+            }
+        };
         for (name, delta) in layers(old) {
             let target = if name == "rest" {
                 None
@@ -87,9 +113,6 @@ impl MeshFolds {
                     return Err(FieldError(format!("non-finite geometry at {name} face {i}")));
                 }
                 folds.triangles += 1;
-                if before == after {
-                    continue;
-                }
                 let a = area(before);
                 let b = area(after);
                 // A morph target that squashes a triangle, like an eye white
@@ -102,11 +125,32 @@ impl MeshFolds {
                 let kind = if b.length() <= a.length() * f64::from(policy.min_area_ratio) {
                     folds.collapsed += 1;
                     "collapsed"
-                } else if (reference * a).dot(b) < 0.0 {
-                    folds.inverted += 1;
-                    "inverted"
                 } else {
-                    continue;
+                    let orientation = match reference {
+                        Reference::Rigid(frame) => {
+                            if (frame * a).dot(b) < 0. {
+                                Winding::Reversed
+                            } else {
+                                Winding::Forward
+                            }
+                        }
+                        Reference::Surface(_) => {
+                            // Compare a morph with its own base in each pose's local frame.
+                            let changed = delta.is_some()
+                                && (a.dot(area(triangle(old, face, None))) < 0.)
+                                    != (b.dot(area(triangle(new, face, None))) < 0.);
+                            winding[i].on_morph(changed)
+                        }
+                    };
+                    if orientation == Winding::Forward {
+                        continue;
+                    }
+                    folds.inverted += 1;
+                    if orientation == Winding::Ambiguous {
+                        "ambiguous"
+                    } else {
+                        "inverted"
+                    }
                 };
                 folds.kinds.entry(name.to_owned()).or_default().push(kind);
                 folds.faces.entry(name.to_owned()).or_default().push(i);
@@ -129,7 +173,7 @@ impl Folds {
             // A fitted proper similarity can turn a face through more than
             // 90 degrees. Check winding relative to its transported normal.
             let reference = rigid.get(path).copied().unwrap_or(DMat3::IDENTITY);
-            let found = MeshFolds::find(old, new, policy, reference)
+            let found = MeshFolds::find(old, new, policy, Reference::Rigid(reference))
                 .map_err(|e| FieldError(e.0.replace("at ", &format!("at {path}/"))))?;
             folds.inverted += found.inverted;
             folds.collapsed += found.collapsed;

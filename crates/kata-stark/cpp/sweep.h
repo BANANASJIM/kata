@@ -3,6 +3,7 @@
 // could carry a surface clean through another. Candidates come from Stark's TMCD broad phase, the check from
 // Tight-Inclusion; a trial is rejected when any declared pair could meet on the way.
 #include <array>
+#include <set>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -21,8 +22,8 @@ class Sweep {
     // A body's surface in global point indices.
     void add_surface(const std::vector<int>& points, const std::vector<std::array<int, 3>>& triangles);
     // Turn off the pairs (including a body with itself) that were not declared.
-    void finish(const std::vector<std::array<int, 2>>& declared, int threads, double max_move,
-                bool triangle_point_enabled, bool edge_edge_enabled);
+    void finish(const std::set<std::array<int, 2>>& declared, int threads, double max_move, bool triangle_point_enabled,
+                bool edge_edge_enabled);
     // Whether straight-line motion from `from` to `to` (global positions) keeps every declared pair apart. A trial
     // moving any point farther than `max_move` is refused too, which keeps the broad phase's boxes small.
     bool clear(const std::vector<Eigen::Vector3d>& from, const std::vector<Eigen::Vector3d>& to);
