@@ -234,6 +234,7 @@ Pattern geometry, membrane preparation and garment inspection. Import via `from 
 
 | Function | Kind | Summary |
 | --- | --- | --- |
+| `draft_from_body` | step | Draft fitted panels from face regions or stable face IDs with flat, metre-scale SLIM rest patterns. |
 | `garment_align` | step | Fit a similarity to XYZ, point IDs or landmark names. residual_m is the largest pair error. |
 | `garment_assemble` | step | Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces. |
 | `garment_fold` | step | Displace along normals by fold depth in metres around UV polylines. Pins are stable IDs. |
