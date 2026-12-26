@@ -192,3 +192,120 @@ def test_region_edge_polyline_duplicate_ids_missing_ids_and_malformed_points() -
     )
     with pytest.raises(ValueError, match="does not match point\\['position'\\] length"):
         selection.region_edge_polyline(bad_id_len, "r")
+
+
+def test_region_face_mask_strips_prefix_by_default_and_rejects_empty() -> None:
+    pts = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    geo = Geometry.polygons(pts, [[0, 1, 2], [0, 2, 3]], 3, point_ids=[10, 20, 30, 40]).replace(
+        face={"region/front": np.array([True, False])}
+    )
+
+    np.testing.assert_array_equal(selection.region_face_mask(geo, "front"), [True, False])
+    np.testing.assert_array_equal(selection.region_face_mask(geo, "region/front"), [True, False])
+    np.testing.assert_array_equal(
+        selection.region_triangles(geo, "region/front"),
+        selection.region_triangles(geo, "front"),
+    )
+    np.testing.assert_array_equal(
+        selection.region_point_mask(geo, "region/front"),
+        selection.region_point_mask(geo, "front"),
+    )
+
+    # Explicit strip_prefix=False preserves strict unprefixed lookup.
+    with pytest.raises(ValueError, match="no region 'region/front'"):
+        selection.region_face_mask(geo, "region/front", strip_prefix=False)
+
+    for bad in ("", "region/"):
+        with pytest.raises(ValueError, match="non-empty region name"):
+            selection.region_face_mask(geo, bad)
+
+
+def test_lookup_ids_reports_geometry_id_space_context() -> None:
+    table = np.array([100, 105, 110, 125], dtype=np.uint64)
+    with pytest.raises(
+        ValueError,
+        match=r"unknown point ID\(s\): \[999\] \(geometry has 4 IDs, range \[100\.\.125\]\)",
+    ):
+        selection.lookup_ids(table, [999], label="point")
+
+    empty = np.array([], dtype=np.uint64)
+    with pytest.raises(
+        ValueError,
+        match=r"unknown point ID\(s\): \[42\] \(geometry has 0 IDs\)",
+    ):
+        selection.lookup_ids(empty, [42], label="point")
+
+
+def test_point_ids_allow_face_regions_ambiguity_and_order_guard() -> None:
+    pts = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        dtype=np.float32,
+    )
+    geo = Geometry.polygons(pts, [[0, 1, 2], [0, 2, 3]], 3, point_ids=[10, 20, 30, 40], face_ids=[1, 2]).replace(
+        face={
+            "region/front": np.array([True, False]),
+            "region/empty": np.array([False, False]),
+        },
+        edge={
+            "point": np.array([[0, 1], [1, 2]], dtype=np.uint32),
+            "region/edge_a": np.array([True, False]),
+        },
+        whole={"landmarks": {"tip": {"face": 2, "triangle": 0, "barycentric": [0.0, 0.0, 1.0]}}},
+    )
+
+    # Default allow_face_regions=False preserves existing face-region refusal.
+    with pytest.raises(ValueError, match="names faces, and points are needed"):
+        selection.point_ids(geo, "front")
+
+    # allow_face_regions=True resolves face regions (bare and prefixed), edge lines, landmarks, and mixed lists.
+    assert selection.point_ids(geo, "front", allow_face_regions=True) == [10, 20, 30]
+    assert selection.point_ids(geo, "region/front", allow_face_regions=True) == [10, 20, 30]
+    assert selection.point_ids(geo, ["edge_a", "tip", "front"], allow_face_regions=True) == [10, 20, 40, 30]
+
+    # Empty face region raises actionable error.
+    with pytest.raises(ValueError, match="face region 'empty' has no vertices"):
+        selection.point_ids(geo, "empty", allow_face_regions=True)
+
+    # Typo lists available lines, landmarks, and face regions with did_you_mean.
+    with pytest.raises(
+        ValueError,
+        match=r"no line, landmark, or face region 'frnt'; did you mean 'front'\?.*lines:.*landmarks:.*regions:",
+    ):
+        selection.point_ids(geo, "frnt", allow_face_regions=True)
+    with pytest.raises(ValueError, match=r"did you mean 'front'\?"):
+        selection.point_ids(geo, "region/frnt", allow_face_regions=True)
+
+    # Bool mixed with names raises TypeError for both point_ids and face_ids.
+    with pytest.raises(TypeError, match="integer IDs or names"):
+        selection.point_ids(geo, ["front", True], allow_face_regions=True)
+    with pytest.raises(TypeError, match="integer IDs or region names"):
+        selection.face_ids(geo, ["front", True])
+
+    # Cross-namespace ambiguities are caught cleanly.
+    mark_and_face = geo.replace(whole={"landmarks": {"front": {"face": 1, "triangle": 0, "barycentric": [1, 0, 0]}}})
+    with pytest.raises(ValueError, match=r"both a landmark and a face region; 'region/front' is the face region"):
+        selection.point_ids(mark_and_face, "front", allow_face_regions=True)
+    assert selection.point_ids(mark_and_face, "region/front", allow_face_regions=True) == [10, 20, 30]
+
+    line_and_face = geo.replace(edge={"point": np.array([[0, 1]], dtype=np.uint32), "region/front": np.array([True])})
+    with pytest.raises(ValueError, match=r"both a line \(edge region\) and a face region"):
+        selection.point_ids(line_and_face, "front", allow_face_regions=True)
+
+    all_three = line_and_face.replace(
+        whole={"landmarks": {"front": {"face": 1, "triangle": 0, "barycentric": [1, 0, 0]}}}
+    )
+    with pytest.raises(ValueError, match="matches a landmark, a line, and a face region"):
+        selection.point_ids(all_three, "front", allow_face_regions=True)
+
+    # point_ids_of broadcasts uniform values and rejects non-uniform or wrong-length uniform values.
+    ids, weights = selection.point_ids_of(geo, "front", 0.5, label="w", allow_face_regions=True)
+    assert ids == [10, 20, 30]
+    np.testing.assert_array_equal(weights, [0.5, 0.5, 0.5])
+    with pytest.raises(ValueError, match="does not say in which order"):
+        selection.point_ids_of(geo, "front", [0.1, 0.5, 0.9], label="w", allow_face_regions=True)
+    for bad_uniform in ([], [0.5, 0.5], [0.5, 0.5, 0.5, 0.5]):
+        with pytest.raises(ValueError, match=r"expected 1 value or 3 values"):
+            selection.point_ids_of(geo, "front", bad_uniform, label="w", allow_face_regions=True)

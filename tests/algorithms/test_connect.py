@@ -420,3 +420,179 @@ def test_one_point_on_a_fold_does_not_make_a_mirrored_support() -> None:
     folded[cut.point["id"] == 100] = [1.5, 0.9, 0.1]
     _, report = connect.follow(TOOTH, binding, gum=cut.replace(point={"position": folded}))
     assert "4 of its 4 points stand on faces of gum that were cut" in report["warnings"][0]
+
+
+def test_bind_and_follow_named_selection_parity_and_guards() -> None:
+    base = BASE.replace(point={"morph/lift": np.tile([0.0, 0.0, 0.1], (3, 1)).astype(np.float32)})
+    raised = base.replace(point={"position": base.point["position"] + [0.0, 0.0, 0.5]})
+    driven = Geometry.polygons(
+        [[0.1, 0.1, 0.02], [0.5, 0.1, 0.02], [0.5, 0.5, 0.02], [0.1, 0.5, 0.02]],
+        [[0, 1, 2], [0, 2, 3]],
+        3,
+        point_ids=[10, 11, 12, 13],
+        face_ids=[1, 2],
+    ).replace(
+        face={"region/tri_a": np.array([True, False])},
+        edge={
+            "point": np.array([[0, 1], [3, 2]], dtype=np.uint32),
+            "region/edge_bot": np.array([True, False]),
+            "region/edge_top": np.array([False, True]),
+        },
+        whole={"landmarks": {"corner_d": {"face": 2, "triangle": 0, "barycentric": [0.0, 0.0, 1.0]}}},
+    )
+
+    # 1. Connections point_ids (line + face region), scalar/uniform weight, policy.fixed (landmark) and non-mutation.
+    conn_named: list[dict[str, Any]] = [
+        {"id": "patch", "support": "base", "point_ids": "edge_bot", "weight": 0.5, "morphs": {"lift": [0.5]}}
+    ]
+    policy_named: dict[str, Any] = {"fixed": "corner_d"}
+    binding_named = connect.bind(driven, base=base, connections=conn_named, policy=policy_named)
+    binding_ids = connect.bind(
+        driven,
+        base=base,
+        connections=[
+            {"id": "patch", "support": "base", "point_ids": [10, 11], "weight": 0.5, "morphs": {"lift": [0.5, 0.5]}}
+        ],
+        policy={"fixed": [13]},
+    )
+    assert conn_named[0]["point_ids"] == "edge_bot"
+    assert policy_named["fixed"] == "corner_d"
+    moved_named, _ = connect.follow(driven, binding_named, base=raised)
+    moved_ids, _ = connect.follow(driven, binding_ids, base=raised)
+    np.testing.assert_array_equal(moved_named.point["position"], moved_ids.point["position"])
+    np.testing.assert_array_equal(moved_named.point["morph/lift"], moved_ids.point["morph/lift"])
+
+    # Face region as connection point_ids.
+    face_bind_named = connect.bind(
+        driven,
+        base=base,
+        connections=[{"id": "face_patch", "support": "base", "point_ids": "region/tri_a"}],
+        policy={"fixed": "corner_d"},
+    )
+    face_bind_ids = connect.bind(
+        driven,
+        base=base,
+        connections=[{"id": "face_patch", "support": "base", "point_ids": [10, 11, 12]}],
+        policy={"fixed": [13]},
+    )
+    np.testing.assert_array_equal(
+        connect.follow(driven, face_bind_named, base=raised)[0].point["position"],
+        connect.follow(driven, face_bind_ids, base=raised)[0].point["position"],
+    )
+
+    # 2. policy.meets aligns open named lines in the same direction (edge_bot [10,11] with edge_top [13,12]).
+    meet_named = connect.bind(
+        driven,
+        base=base,
+        connections=[{"id": "bot", "support": "base", "point_ids": "edge_bot"}],
+        policy={"meets": [{"id": "seam", "a": "edge_bot", "b": "edge_top", "at": 0.5, "gap_m": 0.0, "fade_m": 0.2}]},
+    )
+    meet_ids = connect.bind(
+        driven,
+        base=base,
+        connections=[{"id": "bot", "support": "base", "point_ids": [10, 11]}],
+        policy={"meets": [{"id": "seam", "a": [10, 11], "b": [13, 12], "at": 0.5, "gap_m": 0.0, "fade_m": 0.2}]},
+    )
+    meet_crossed = connect.bind(
+        driven,
+        base=base,
+        connections=[{"id": "bot", "support": "base", "point_ids": [10, 11]}],
+        policy={"meets": [{"id": "seam", "a": [10, 11], "b": [12, 13], "at": 0.5, "gap_m": 0.0, "fade_m": 0.2}]},
+    )
+    pos_meet_named = connect.follow(driven, meet_named, base=raised)[0].point["position"]
+    pos_meet_ids = connect.follow(driven, meet_ids, base=raised)[0].point["position"]
+    pos_meet_crossed = connect.follow(driven, meet_crossed, base=raised)[0].point["position"]
+    np.testing.assert_array_equal(pos_meet_named, pos_meet_ids)
+    assert not np.allclose(pos_meet_named, pos_meet_crossed)
+
+    # One-named + one-explicit aligns the named line to the explicit line's direction.
+    meet_one_named = connect.bind(
+        driven,
+        base=base,
+        connections=[{"id": "bot", "support": "base", "point_ids": [10, 11]}],
+        policy={"meets": [{"id": "seam", "a": "edge_bot", "b": [12, 13], "at": 0.5, "gap_m": 0.0, "fade_m": 0.2}]},
+    )
+    meet_both_rev = connect.bind(
+        driven,
+        base=base,
+        connections=[{"id": "bot", "support": "base", "point_ids": [10, 11]}],
+        policy={"meets": [{"id": "seam", "a": [11, 10], "b": [12, 13], "at": 0.5, "gap_m": 0.0, "fade_m": 0.2}]},
+    )
+    np.testing.assert_array_equal(
+        connect.follow(driven, meet_one_named, base=raised)[0].point["position"],
+        connect.follow(driven, meet_both_rev, base=raised)[0].point["position"],
+    )
+
+    # Closed loop meet lines and strictly tied perpendicular meet orientations are refused.
+    looped = driven.replace(
+        edge={
+            "point": np.array([[0, 1], [1, 2], [2, 3], [3, 0]], dtype=np.uint32),
+            "region/perim": np.array([True, True, True, True]),
+            "region/edge_bot": np.array([True, False, False, False]),
+        }
+    )
+    with pytest.raises(ValueError, match="closed loop"):
+        connect.bind(looped, base=base, policy={"meets": [{"a": "perim", "b": "edge_bot"}]})
+
+    cross = Geometry.polygons(
+        [[-0.2, 0.0, 0.02], [0.2, 0.0, 0.02], [0.0, -0.2, 0.02], [0.0, 0.2, 0.02]],
+        [[0, 2, 1], [0, 1, 3]],
+        3,
+        point_ids=[10, 11, 12, 13],
+    ).replace(
+        edge={
+            "point": np.array([[0, 1], [2, 3]], dtype=np.uint32),
+            "region/horiz": np.array([True, False]),
+            "region/vert": np.array([False, True]),
+        }
+    )
+    with pytest.raises(ValueError, match="tied"):
+        connect.bind(cross, base=base, policy={"meets": [{"a": "horiz", "b": "vert"}]})
+
+    # 3. cover.point_ids and cover.fixed in bind and follow (without mutating caller cover dict).
+    cover_named: dict[str, Any] = {"supports": ["base"], "reach_m": 0.1, "point_ids": "tri_a", "fixed": "corner_d"}
+    cov_bind_named = connect.bind(driven, base=base, cover=cover_named)
+    cov_bind_ids = connect.bind(
+        driven,
+        base=base,
+        cover={"supports": ["base"], "reach_m": 0.1, "point_ids": [10, 11, 12], "fixed": [13]},
+    )
+    assert cover_named["point_ids"] == "tri_a"
+    assert cover_named["fixed"] == "corner_d"
+    follow_cover: dict[str, Any] = {"fat_m": 0.03, "fixed": "corner_d"}
+    np.testing.assert_array_equal(
+        connect.follow(driven, cov_bind_named, base=base, cover=follow_cover)[0].point["position"],
+        connect.follow(driven, cov_bind_ids, base=base, cover={"fat_m": 0.03, "fixed": [13]})[0].point["position"],
+    )
+    assert follow_cover["fixed"] == "corner_d"
+
+    # 4. Per-point ordered fields & non-uniform/wrong-length weights with named point_ids are refused cleanly.
+    with pytest.raises(ValueError, match="does not say in which order"):
+        connect.bind(
+            driven,
+            base=base,
+            connections=[{"id": "patch", "support": "base", "point_ids": "edge_bot", "weight": [0.2, 0.8]}],
+        )
+    with pytest.raises(ValueError, match=r"expected 1 value or 2 values"):
+        connect.bind(
+            driven,
+            base=base,
+            connections=[{"id": "patch", "support": "base", "point_ids": "edge_bot", "weight": [0.5, 0.5, 0.5, 0.5]}],
+        )
+    with pytest.raises(ValueError, match="does not say in which order"):
+        connect.bind(
+            driven,
+            base=base,
+            connections=[{"id": "patch", "support": "base", "point_ids": "edge_bot", "morphs": {"lift": [0.2, 0.8]}}],
+        )
+    for field, payload in (
+        ("support_ids", [[0, 1, 2], [0, 1, 2]]),
+        ("bary", [[0.5, 0.5, 0.0], [0.5, 0.5, 0.0]]),
+        ("positions_m", [[0.1, 0.1, 0.02], [0.5, 0.1, 0.02]]),
+    ):
+        with pytest.raises(ValueError, match="does not say in which order"):
+            connect.bind(
+                driven,
+                base=base,
+                connections=[{"id": "patch", "support": "base", "point_ids": "edge_bot", field: payload}],
+            )

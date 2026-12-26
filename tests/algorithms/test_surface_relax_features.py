@@ -895,3 +895,56 @@ def test_surface_relax_slides_target_region_closed_loop_and_errors() -> None:
         deform.surface_relax(tube_src, branched, slides=[{"ids": mid_ids, "target_region": "t"}])
     with pytest.raises(TypeError, match="target must be a Geometry"):
         deform.surface_relax(tube_src, None, slides=[{"ids": mid_ids, "target_region": "mid"}])
+
+
+def test_surface_relax_named_slide_ids_and_prefixed_feature_regions() -> None:
+    src, target, _ridge_edges, ridge_rows, _ridge_poly = _skewed_curved_ridge_case(id_base=6000)
+    nu = len(ridge_rows)
+    n_faces = len(src.face["size"])
+    upper_mask = np.array([(f // (nu - 1)) >= 2 for f in range(n_faces)], dtype=bool)
+    edge_pairs = np.array([[int(ridge_rows[i]), int(ridge_rows[i + 1])] for i in range(nu - 1)], dtype=np.uint32)
+    tagged = src.replace(
+        face={"region/upper_slope": upper_mask},
+        edge={"point": edge_pairs, "region/ridge_line": np.ones(len(edge_pairs), dtype=bool)},
+    )
+    ridge_ids = [int(tagged.point["id"][row]) for row in ridge_rows]
+
+    # slides[*]["ids"] accepts named edge lines and face regions (bare & prefixed) with bit-identical parity.
+    plane_spec = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    out_ids, _ = deform.surface_relax(
+        tagged, target, iterations=10, step=0.4, slides=[{"ids": ridge_ids, "plane": plane_spec}]
+    )
+    for named_ids in ("ridge_line", "region/ridge_line"):
+        out_named, _ = deform.surface_relax(
+            tagged, target, iterations=10, step=0.4, slides=[{"ids": named_ids, "plane": plane_spec}]
+        )
+        np.testing.assert_array_equal(out_named.point["position"], out_ids.point["position"])
+
+    upper_ids = tagged.point["id"][kata.core.selection.region_point_mask(tagged, "upper_slope")].tolist()
+    out_face_slide_ids, _ = deform.surface_relax(
+        tagged, target, iterations=10, step=0.4, slides=[{"ids": upper_ids, "plane": plane_spec}]
+    )
+    out_face_slide_named, _ = deform.surface_relax(
+        tagged, target, iterations=10, step=0.4, slides=[{"ids": "upper_slope", "plane": plane_spec}]
+    )
+    np.testing.assert_array_equal(out_face_slide_named.point["position"], out_face_slide_ids.point["position"])
+
+    # feature_regions accepts 'region/' prefix identically to bare names.
+    out_feat_bare, _ = deform.surface_relax(tagged, target, iterations=10, step=0.4, feature_regions=["ridge_line"])
+    out_feat_pref, _ = deform.surface_relax(
+        tagged, target, iterations=10, step=0.4, feature_regions=["region/ridge_line"]
+    )
+    np.testing.assert_array_equal(out_feat_pref.point["position"], out_feat_bare.point["position"])
+
+    out_face_bare, _ = deform.surface_relax(tagged, target, iterations=10, step=0.4, feature_regions=["upper_slope"])
+    out_face_pref, _ = deform.surface_relax(
+        tagged, target, iterations=10, step=0.4, feature_regions=["region/upper_slope"]
+    )
+    np.testing.assert_array_equal(out_face_pref.point["position"], out_face_bare.point["position"])
+
+    # Unknown feature region typo gets did_you_mean, and empty/prefix-only names are rejected.
+    with pytest.raises(ValueError, match=r"no feature region 'ridge_lin'; did you mean 'ridge_line'\?"):
+        deform.surface_relax(tagged, target, feature_regions=["ridge_lin"])
+    for bad in ("", "region/"):
+        with pytest.raises(ValueError, match="non-empty region name"):
+            deform.surface_relax(tagged, target, feature_regions=[bad])

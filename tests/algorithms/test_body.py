@@ -414,3 +414,79 @@ def test_proportion_rest_feeds_soft_solve_equilibrium() -> None:
     )
     assert report["progress"]["converged"] is True
     np.testing.assert_allclose(solved["bone"].arrays["position"], proportioned.point["position"], atol=1e-6)
+
+
+def test_muscle_profile_and_shape_named_selections() -> None:
+    tagged = STRIP.replace(
+        face={"region/bottom_cap": np.array([True, False]), "region/top_cap": np.array([False, True])},
+        edge={
+            "point": np.array([[0, 1], [4, 5]], dtype=np.uint32),
+            "region/origin_line": np.array([True, False]),
+            "region/insertion_line": np.array([False, True]),
+        },
+    )
+
+    profile_named: dict[str, Any] = {
+        "long_axis": [0, 1, 0],
+        "width_axis": [1, 0, 0],
+        "fixed": "origin_line",
+        "width_scale": 2,
+    }
+    prof_named, rep_prof_named = body.muscle_profile(tagged, profile=profile_named)
+    prof_ids, rep_prof_ids = body.muscle_profile(tagged, profile={**profile_named, "fixed": [10, 11]})
+    assert profile_named["fixed"] == "origin_line"
+    np.testing.assert_array_equal(prof_named.point["position"], prof_ids.point["position"])
+    assert rep_prof_named == rep_prof_ids
+
+    shape_cfg: dict[str, Any] = {"width_axis": [1, 0, 0], "guide_m": [0.5, 0, 0]}
+    shaped_named, rep_named = body.muscle_shape(
+        tagged, origin_ids="origin_line", insertion_ids="region/insertion_line", shape=shape_cfg
+    )
+    shaped_ids, rep_ids = body.muscle_shape(tagged, origin_ids=[10, 11], insertion_ids=[14, 15], shape=shape_cfg)
+    assert "origin" not in shape_cfg
+    assert "insertion" not in shape_cfg
+    np.testing.assert_array_equal(shaped_named.point["position"], shaped_ids.point["position"])
+    assert rep_named == rep_ids
+
+    # Face regions are also accepted for muscle_profile fixed and muscle_shape origin/insertion.
+    long_strip = Geometry.polygons(
+        [[x, y, 0] for y in (0, 1, 2, 3) for x in (-1, 1)],
+        [[0, 1, 3, 2], [2, 3, 5, 4], [4, 5, 7, 6]],
+        4,
+        point_ids=[10, 11, 12, 13, 14, 15, 16, 17],
+    ).replace(
+        face={
+            "region/origin_cap": np.array([True, False, False]),
+            "region/insertion_cap": np.array([False, False, True]),
+        }
+    )
+    prof_face, _ = body.muscle_profile(long_strip, profile={**profile_named, "fixed": "origin_cap"})
+    prof_face_ids, _ = body.muscle_profile(long_strip, profile={**profile_named, "fixed": [10, 11, 12, 13]})
+    np.testing.assert_array_equal(prof_face.point["position"], prof_face_ids.point["position"])
+
+    # Four-quad strip leaves an interior row between two face-region end caps for muscle_shape.
+    five_row = Geometry.polygons(
+        [[x, y, 0] for y in (0, 1, 2, 3, 4) for x in (-1, 1)],
+        [[0, 1, 3, 2], [2, 3, 5, 4], [4, 5, 7, 6], [6, 7, 9, 8]],
+        4,
+        point_ids=[10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+    ).replace(
+        face={
+            "region/origin_cap": np.array([True, False, False, False]),
+            "region/insertion_cap": np.array([False, False, False, True]),
+        }
+    )
+    cap_named, rep_cap_named = body.muscle_shape(
+        five_row, origin_ids="origin_cap", insertion_ids="region/insertion_cap", shape=shape_cfg
+    )
+    cap_ids, rep_cap_ids = body.muscle_shape(
+        five_row, origin_ids=[10, 11, 12, 13], insertion_ids=[16, 17, 18, 19], shape=shape_cfg
+    )
+    np.testing.assert_array_equal(cap_named.point["position"], cap_ids.point["position"])
+    assert rep_cap_named == rep_cap_ids
+
+    # Unknown ID reports geometry range and typo suggests close match.
+    with pytest.raises(ValueError, match=r"unknown origin point ID\(s\): \[999\].*range \[10\.\.15\]"):
+        body.muscle_shape(tagged, origin_ids=[999], insertion_ids="insertion_line", shape=shape_cfg)
+    with pytest.raises(ValueError, match=r"did you mean 'origin_line'\?"):
+        body.muscle_shape(tagged, origin_ids="origin_lin", insertion_ids="insertion_line", shape=shape_cfg)

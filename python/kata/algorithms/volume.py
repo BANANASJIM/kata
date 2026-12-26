@@ -14,6 +14,7 @@ from kata.kernels import cage as cage_kernel
 from kata.kernels import native, tet
 
 _DIM = 3
+_NDIM_2D = 2
 _TET_VERTS = 4
 _MODULI_COLS = 2
 _FIBER_EPS = 1e-12
@@ -742,24 +743,56 @@ def _validate_modulus_pair(name: str, value: Any) -> tuple[float, float]:
     return _validate_positive(f"{name}[0]", items[0]), _validate_positive(f"{name}[1]", items[1])
 
 
-def _flatten_pin_ids(pins: Any) -> Any:
-    if isinstance(pins, str | bytes | bytearray | Mapping):
-        msg = "pins must be a non-empty sequence of point IDs or groups of point IDs"
+def _flatten_ndarray_pin_ids(geometry: Geometry, pins: NDArray[Any]) -> Any:
+    if pins.ndim not in (1, _NDIM_2D):
+        return pins
+    flat_arr = pins.ravel() if pins.ndim == _NDIM_2D else pins
+    if flat_arr.dtype.kind == "U":
+        return selection.point_ids(geometry, flat_arr.tolist(), label="pins", allow_face_regions=True)
+    if flat_arr.dtype.kind == "O":
+        items = flat_arr.tolist()
+        if any(isinstance(item, str) for item in items):
+            return selection.point_ids(geometry, items, label="pins", allow_face_regions=True)
+    return flat_arr
+
+
+def _flatten_nested_pin_groups(pins: Sequence[Any]) -> list[Any]:
+    flat: list[Any] = []
+    for group in pins:
+        if isinstance(group, str):
+            flat.append(group)
+        elif isinstance(group, np.ndarray):
+            if group.ndim != 1:
+                msg = f"pins group must be 1D, got shape {group.shape}"
+                raise ValueError(msg)
+            if group.dtype.kind == "S":
+                msg = "pins groups must be names or sequences of point IDs/names, not bytes"
+                raise TypeError(msg)
+            flat.extend(group.tolist())
+        elif isinstance(group, bytes | bytearray | Mapping) or not isinstance(group, Sequence):
+            msg = "pins groups must be names or sequences of point IDs/names"
+            raise TypeError(msg)
+        else:
+            flat.extend(group)
+    return flat
+
+
+def _flatten_pin_ids(geometry: Geometry, pins: Any) -> Any:
+    if isinstance(pins, str):
+        return selection.point_ids(geometry, pins, label="pins", allow_face_regions=True)
+    if isinstance(pins, bool | np.bool_ | bytes | bytearray | Mapping):
+        msg = "pins must be a non-empty name, sequence of point IDs/names, or groups of point IDs/names"
         raise TypeError(msg)
     if isinstance(pins, np.ndarray):
-        return pins.ravel() if pins.ndim == 2 else pins  # noqa: PLR2004
+        return _flatten_ndarray_pin_ids(geometry, pins)
     if not isinstance(pins, Sequence):
-        msg = "pins must be a non-empty sequence of point IDs or groups of point IDs"
+        msg = "pins must be a non-empty name, sequence of point IDs/names, or groups of point IDs/names"
         raise TypeError(msg)
-    if any(isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in pins):
-        flat: list[Any] = []
-        for group in pins:
-            if isinstance(group, str | bytes | bytearray) or not isinstance(group, Sequence | np.ndarray):
-                msg = "pins groups must be sequences of integer point IDs"
-                raise TypeError(msg)
-            flat.extend(group.tolist() if isinstance(group, np.ndarray) else group)
-        return flat
-    return pins
+    has_nested = any(
+        isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in pins
+    )
+    items = _flatten_nested_pin_groups(pins) if has_nested else pins
+    return selection.point_ids(geometry, items, label="pins", allow_face_regions=True)
 
 
 @register(id="moduli_from_pins")
@@ -805,7 +838,7 @@ def moduli_from_pins(  # noqa: PLR0913
     point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
     pin_rows, _ = selection.lookup_ids(
         point_ids,
-        _flatten_pin_ids(pins),
+        _flatten_pin_ids(geometry, pins),
         name="pins",
         label="point",
         allow_empty=False,

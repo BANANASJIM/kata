@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -65,7 +66,10 @@ def paint_indices(
         for name in values:
             idx = joint_index.get(name)
             if idx is None:
-                message = f"Unknown joint {name!r}"
+                known = sorted(joint_index)
+                close = difflib.get_close_matches(str(name), known, n=3)
+                hint = f"; did you mean {' or '.join(map(repr, close))}?" if close else ""
+                message = f"Unknown joint {name!r}{hint}; available joints: {known}"
                 raise ValueError(message)
             resolved.append(idx)
         return np.asarray(resolved, dtype=np.int64)

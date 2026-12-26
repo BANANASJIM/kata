@@ -2,7 +2,7 @@
 
 import math
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from graphlib import TopologicalSorter
 from typing import Any
 
@@ -40,9 +40,35 @@ def _check_finite(expression: str, what: str, value: float) -> None:
 
 
 def _check_pose(name: str, pose: Mapping[str, Any]) -> None:
-    for bind in pose["morphs"]:
+    for idx, bind in enumerate(pose["morphs"]):
+        if not isinstance(bind, Mapping):
+            message = (
+                f"expression {name!r} morphs[{idx}] must be a mapping with keys 'morph' and 'weight', "
+                f"got {type(bind).__name__}"
+            )
+            raise TypeError(message)
+        missing = [key for key in ("morph", "weight") if key not in bind]
+        if missing:
+            message = (
+                f"expression {name!r} morphs[{idx}] is missing required key(s) {missing}; "
+                "expected {'morph': str, 'weight': float, 'slot'?: str}"
+            )
+            raise ValueError(message)
         _check_finite(name, f"morph {bind['morph']} weight", bind["weight"])
     for joint, turn in pose["joints"].items():
+        if not isinstance(turn, Mapping):
+            message = (
+                f"expression {name!r} joint {joint!r} must be a mapping with keys 'axis' and 'degrees', "
+                f"got {type(turn).__name__}"
+            )
+            raise TypeError(message)
+        missing = [key for key in ("axis", "degrees") if key not in turn]
+        if missing:
+            message = (
+                f"expression {name!r} joint {joint!r} is missing required key(s) {missing}; "
+                "expected {'axis': [x, y, z], 'degrees': float}"
+            )
+            raise ValueError(message)
         _check_finite(name, f"joint {joint} degrees", turn["degrees"])
 
 
@@ -74,6 +100,29 @@ def _blend(poses: Profile, weights: Mapping[str, float]) -> dict[str, Any]:
     return {"morphs": binds, "joints": joints}
 
 
+def _validate_bind_pose(name: str, pose: Any) -> dict[str, Any]:
+    if not isinstance(pose, Mapping):
+        message = f"expression {name!r} bind must be a mapping with key 'morphs', got {type(pose).__name__}"
+        raise TypeError(message)
+    if "morphs" not in pose:
+        message = (
+            f"expression {name!r} bind is missing required key 'morphs'; "
+            "expected {'morphs': [{'morph': str, 'weight': float, 'slot'?: str}, ...], 'joints'?: {...}}"
+        )
+        raise ValueError(message)
+    morphs = pose["morphs"]
+    if isinstance(morphs, str | bytes | bytearray) or not isinstance(morphs, Sequence):
+        message = f"expression {name!r} 'morphs' must be a sequence of morph binds, got {type(morphs).__name__}"
+        raise TypeError(message)
+    joints = pose.get("joints", {})
+    if not isinstance(joints, Mapping):
+        message = f"expression {name!r} 'joints' must be a mapping, got {type(joints).__name__}"
+        raise TypeError(message)
+    normalized = {"morphs": morphs, "joints": joints}
+    _check_pose(name, normalized)
+    return normalized
+
+
 @register(id="expression_mix")
 def expression_mix(
     expressions: Data | None = None, *, binds: Profile | None = None, mixes: Mixes | None = None
@@ -93,8 +142,7 @@ def expression_mix(
     previous = {} if expressions is None else expressions.value
     poses = dict(previous)
     for name, pose in (binds or {}).items():
-        poses[name] = {"morphs": pose["morphs"], "joints": pose.get("joints", {})}
-        _check_pose(name, poses[name])
+        poses[name] = _validate_bind_pose(name, pose)
     recipes = mixes or {}
     for name in TopologicalSorter(recipes).static_order():
         if name in recipes:

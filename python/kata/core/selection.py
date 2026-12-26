@@ -63,6 +63,15 @@ def _lookup_split_ids(
     return rows, [int(item) for item in raw[~found]]
 
 
+def _missing_ids_message(ids: NDArray[np.uint64], missing: Sequence[int], error_label: str) -> str:
+    context = (
+        f"geometry has {len(ids)} IDs, range [{int(ids.min())}..{int(ids.max())}]"
+        if len(ids) > 0
+        else "geometry has 0 IDs"
+    )
+    return f"unknown {error_label} ID(s): {list(missing[:_MISSING_PREVIEW])} ({context})"
+
+
 def lookup_ids(  # noqa: PLR0913
     table_ids: NDArray[Any],
     wanted: Any,
@@ -94,8 +103,7 @@ def lookup_ids(  # noqa: PLR0913
     if allow_missing:
         return rows, missing
     error_label = name if label is None else label
-    message = f"unknown {error_label} ID(s): {missing[:_MISSING_PREVIEW]}"
-    raise ValueError(message)
+    raise ValueError(_missing_ids_message(ids, missing, error_label))
 
 
 def region_names(columns: Iterable[str]) -> list[str]:
@@ -124,12 +132,15 @@ def _unknown_region(geometry: Geometry, name: str) -> str:
     return f"no region {name!r} in geometry{did_you_mean(name, known)}; available: {known}"
 
 
-def region_face_mask(geometry: Geometry, region: str, *, strip_prefix: bool = False) -> NDArray[np.bool_]:
+def region_face_mask(geometry: Geometry, region: str, *, strip_prefix: bool = True) -> NDArray[np.bool_]:
     """Return the boolean polygon mask for `face['region/<region>']`, raising on unknown region."""
     if not isinstance(region, str):
         message = f"region must be a str, got {type(region).__name__}"
         raise TypeError(message)
     normalized = region.removeprefix(REGION_PREFIX) if strip_prefix else region
+    if not normalized:
+        message = f"region must be a non-empty region name, got {region!r}"
+        raise ValueError(message)
     key = f"{REGION_PREFIX}{normalized}"
     if key not in geometry.face:
         raise ValueError(_unknown_region(geometry, normalized))
@@ -406,6 +417,9 @@ def face_ids(geometry: Geometry, faces: Any) -> Any:
                 message = f"region {item!r} has no faces"
                 raise ValueError(message)
             found += geometry.face["id"][mask].tolist()
+        elif isinstance(item, bool | np.bool_) or not isinstance(item, int | np.integer):
+            message = f"faces must contain integer IDs or region names, got {type(item).__name__}"
+            raise TypeError(message)
         else:
             found.append(int(item))
     return list(dict.fromkeys(found))
@@ -420,46 +434,129 @@ def _landmark_point(geometry: Geometry, name: str, *, label: str) -> int:
     return int(geometry.point["id"][packing.triangles(geometry)[anchor["face"]][int(np.argmax(weights))]])
 
 
-def point_ids(geometry: Geometry, points: Any, *, label: str = "ids") -> Any:
-    """Stable point IDs, with each name replaced by the point of that landmark or the points of that line."""
+def _resolve_point_name_with_faces(
+    geometry: Geometry,
+    item: str,
+    namespaces: tuple[Mapping[str, Any], list[str], list[str]],
+    *,
+    label: str,
+) -> list[int]:
+    marks, lines, faces = namespaces
+    prefixed = item.startswith(REGION_PREFIX)
+    bare = item.removeprefix(REGION_PREFIX)
+    in_mark = (not prefixed) and (item in marks)
+    in_line = bool(bare) and (bare in lines)
+    in_face = bool(bare) and (bare in faces)
+
+    if in_mark and in_line and in_face:
+        message = f"{label}: {item!r} matches a landmark, a line, and a face region; pass explicit point IDs"
+        raise ValueError(message)
+    if in_mark and in_line:
+        message = f"{label}: {item!r} is both a landmark and a line; 'region/{item}' is the line"
+        raise ValueError(message)
+    if in_mark and in_face:
+        message = f"{label}: {item!r} is both a landmark and a face region; 'region/{item}' is the face region"
+        raise ValueError(message)
+    if in_line and in_face:
+        message = f"{label}: {item!r} is both a line (edge region) and a face region; pass explicit point IDs"
+        raise ValueError(message)
+    if in_mark:
+        return [_landmark_point(geometry, item, label=label)]
+    if in_line:
+        return [int(pid) for pid in geometry.point["id"][np.unique(_region_edges(geometry, item, label=label))]]
+    if in_face:
+        mask = region_point_mask(geometry, bare)
+        if not bool(mask.any()):
+            message = f"{label}: face region {item!r} has no vertices"
+            raise ValueError(message)
+        return [int(pid) for pid in geometry.point["id"][mask]]
+    known = sorted({*lines, *marks, *faces})
+    message = (
+        f"{label}: no line, landmark, or face region {item!r}{did_you_mean(bare or item, known)}; "
+        f"lines: {lines}, landmarks: {sorted(marks)}, regions: {faces}"
+    )
+    raise ValueError(message)
+
+
+def _resolve_point_name(
+    geometry: Geometry,
+    item: str,
+    namespaces: tuple[Mapping[str, Any], list[str], list[str]],
+    *,
+    label: str,
+) -> list[int]:
+    marks, lines, faces = namespaces
+    prefixed = item.startswith(REGION_PREFIX)
+    bare = item.removeprefix(REGION_PREFIX)
+    in_mark = (not prefixed) and (item in marks)
+    in_line = bool(bare) and (bare in lines)
+    in_face = bool(bare) and (bare in faces)
+    if in_mark and in_line:
+        message = f"{label}: {item!r} is both a landmark and a line; 'region/{item}' is the line"
+        raise ValueError(message)
+    if in_mark:
+        return [_landmark_point(geometry, item, label=label)]
+    if in_line:
+        return [int(pid) for pid in geometry.point["id"][np.unique(_region_edges(geometry, item, label=label))]]
+    if in_face:
+        message = f"{label}: {item!r} names faces, and points are needed; a step that takes region= takes it there"
+        raise ValueError(message)
+    message = (
+        f"{label}: no line or landmark {item!r}{did_you_mean(bare or item, [*lines, *marks])}; "
+        f"lines: {lines}, landmarks: {sorted(marks)}"
+    )
+    raise ValueError(message)
+
+
+def point_ids(
+    geometry: Geometry,
+    points: Any,
+    *,
+    label: str = "ids",
+    allow_face_regions: bool = False,
+) -> Any:
+    """Stable point IDs, replacing names with their landmark, line, or (when allowed) face-region points."""
     items = _by_name(points)
     if items is None:
         return points
-    marks, lines = geometry.whole.get("landmarks", {}), region_names(geometry.edge)
+    namespaces = (geometry.whole.get("landmarks", {}), region_names(geometry.edge), region_names(geometry.face))
+    resolver = _resolve_point_name_with_faces if allow_face_regions else _resolve_point_name
     found: list[int] = []
     for item in items:
-        if not isinstance(item, str):
-            found.append(int(item))
-        elif item in marks and item in lines:
-            message = f"{label}: {item!r} is both a landmark and a line; 'region/{item}' is the line"
-            raise ValueError(message)
-        elif item in marks:
-            found.append(_landmark_point(geometry, item, label=label))
-        elif item.removeprefix(REGION_PREFIX) in lines:
-            found += geometry.point["id"][np.unique(_region_edges(geometry, item, label=label))].tolist()
-        elif item.removeprefix(REGION_PREFIX) in region_names(geometry.face):
-            message = f"{label}: {item!r} names faces, and points are needed; a step that takes region= takes it there"
-            raise ValueError(message)
+        if isinstance(item, str):
+            found.extend(resolver(geometry, item, namespaces, label=label))
+        elif isinstance(item, bool | np.bool_) or not isinstance(item, int | np.integer):
+            message = f"{label} must contain integer IDs or names, got {type(item).__name__}"
+            raise TypeError(message)
         else:
-            message = (
-                f"{label}: no line or landmark {item!r}{did_you_mean(item, [*lines, *marks])}; "
-                f"lines: {lines}, landmarks: {sorted(marks)}"
-            )
-            raise ValueError(message)
+            found.append(int(item))
     return list(dict.fromkeys(found))
 
 
-def point_ids_of(geometry: Geometry, points: Any, values: Any, *, label: str) -> tuple[Any, Any]:
+def point_ids_of(
+    geometry: Geometry,
+    points: Any,
+    values: Any,
+    *,
+    label: str,
+    allow_face_regions: bool = False,
+) -> tuple[Any, Any]:
     """Point IDs and a value for each. A name takes one value for all its points, as it does not say their order."""
     if _by_name(points) is None:
         return points, values
-    ids = point_ids(geometry, points, label=label)
+    ids = point_ids(geometry, points, label=label, allow_face_regions=allow_face_regions)
     rows = np.atleast_1d(np.asarray(values))
-    if len(rows) != 1 and not (len(rows) and (rows == rows[0]).all()):
+    if len(rows) == 0:
+        message = f"{label}: expected 1 value or {len(ids)} values for {points!r}, got 0"
+        raise ValueError(message)
+    if len(rows) != 1 and not (rows == rows[0]).all():
         message = (
             f"{label}: a name does not say in which order its points come, so give one value for all of {points!r}, "
             "or list the point IDs in the order of the values"
         )
+        raise ValueError(message)
+    if len(rows) not in (1, len(ids)):
+        message = f"{label}: expected 1 value or {len(ids)} values for {points!r}, got {len(rows)}"
         raise ValueError(message)
     return ids, np.broadcast_to(rows[0], (len(ids), *rows.shape[1:]))
 
@@ -565,8 +662,8 @@ def _scatter_mapping_weights(
         for row in found_rows:
             dense[row] = float(w_val)
     if missing and not allow_missing:
-        message = f"unknown weights['ids'] point ID(s): {missing[:_MISSING_PREVIEW]}"
-        raise ValueError(message)
+        ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+        raise ValueError(_missing_ids_message(ids, missing, "weights['ids'] point"))
     return dense, missing
 
 
