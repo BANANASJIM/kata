@@ -644,6 +644,12 @@ def only_values(slots: Mapping[str, Any]) -> Mapping[str, Value]:
     return slots
 
 
+def file_digest(path: Path) -> str:
+    """The content check of one file on disk: SHA-256 over its raw bytes."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
 def digest(value: Value) -> str:
     """The content check of a value: SHA-256 over its plain data and arrays."""
     meta, arrays = pack(value)

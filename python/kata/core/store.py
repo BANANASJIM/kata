@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
@@ -40,6 +41,7 @@ _INT64_MIN = -(1 << 63)
 _INT64_MAX = (1 << 63) - 1
 _UINT64_MAX = (1 << 64) - 1
 _FLOAT64_EXACT_INT_MAX = 1 << 53
+KEPT_FORMAT = "kata.kept.v1"
 
 
 def _scan_numeric(items: Iterable[Any]) -> tuple[bool, int | None, int | None] | None:
@@ -108,15 +110,9 @@ def array_digest(array: NDArray[Any]) -> str:
     return hashlib.sha256(f"{contiguous.dtype.str}:{contiguous.shape}".encode() + contiguous.tobytes()).hexdigest()
 
 
-def file_digest(path: Path) -> str:
-    """The content check of one file on disk: SHA-256 over its raw bytes."""
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
 def verify_file(path: Path, expected: str) -> None:
     """Verify a blob file on disk matches its recorded SHA-256 content digest."""
-    actual = file_digest(path)
+    actual = value.file_digest(path)
     if actual != expected:
         message = f"corrupt store blob {path.name}: expected SHA-256 {expected}, got {actual}"
         raise ValueError(message)
@@ -182,6 +178,50 @@ class Entry:
 def entry_bytes(entry: Entry) -> int:
     """Approximate in-memory byte footprint of an `Entry`'s arrays."""
     return max(sum(value.nbytes(item) for item in entry.outputs.values()), 1)
+
+
+def pack_kept(entry: Entry) -> value.Data:
+    """Pack a frozen step's `Entry(outputs, report)` into a standard `Data` value."""
+    outputs_meta: dict[str, Any] = {}
+    packed_arrays: dict[str, NDArray[Any]] = {}
+    for out_name in sorted(entry.outputs):
+        if "|" in out_name:
+            message = f"kept output name {out_name!r} cannot contain '|'"
+            raise ValueError(message)
+        meta, arrays = value.pack(entry.outputs[out_name])
+        outputs_meta[out_name] = meta
+        for arr_name, arr in sorted(arrays.items()):
+            packed_arrays[f"{out_name}|{arr_name}"] = arr
+    report = json.loads(json.dumps(entry.report, allow_nan=False))
+    payload = {"format": KEPT_FORMAT, "outputs": outputs_meta, "report": report}
+    return value.Data(payload, packed_arrays)
+
+
+def unpack_kept(data: value.Data) -> Entry:
+    """Unpack a `Data` value produced by `pack_kept` back into an `Entry`."""
+    plain = data.to_plain()
+    if not isinstance(plain, dict) or plain.get("format") != KEPT_FORMAT:
+        found = plain.get("format") if isinstance(plain, dict) else type(plain).__name__
+        message = f"expected {KEPT_FORMAT!r} payload, got {found!r}"
+        raise ValueError(message)
+    outputs_meta = plain.get("outputs")
+    if not isinstance(outputs_meta, dict):
+        message = "kept payload is missing 'outputs' mapping"
+        raise TypeError(message)
+    per_output: dict[str, dict[str, NDArray[Any]]] = {name: {} for name in outputs_meta}
+    for key, arr in data.arrays.items():
+        out_name, sep, arr_name = key.partition("|")
+        if not sep or out_name not in per_output:
+            message = f"unexpected kept array key {key!r}"
+            raise ValueError(message)
+        per_output[out_name][arr_name] = arr
+    outputs: dict[str, Value] = {}
+    for out_name, meta in outputs_meta.items():
+        if not isinstance(meta, dict) or "kind" not in meta or meta["kind"] not in value.KINDS:
+            message = f"kept output {out_name!r} has invalid value metadata"
+            raise ValueError(message)
+        outputs[out_name] = value.unpack(meta, per_output[out_name])
+    return Entry(outputs, plain.get("report"))
 
 
 class LruCache(MutableMapping[str, Entry]):

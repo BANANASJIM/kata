@@ -179,6 +179,40 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
     )
 
 
+def frozen_notes(steps: Iterable[Step]) -> dict[str, Any]:
+    """Each active freeze in expansion order, including those without a note."""
+    return {step.id: step.note for step in steps if step.freeze}
+
+
+def local_freezes(entries: Iterable[Entry]) -> dict[str, str]:
+    """Frozen steps supplied by this recipe, including explicit edits inside its uses."""
+    found: dict[str, str] = {}
+    for item in entries:
+        if isinstance(item, Step):
+            if item.freeze:
+                found[item.id] = item.freeze
+            continue
+        found.update(_use_freezes(item))
+    return found
+
+
+def _use_freezes(item: Use) -> dict[str, str]:
+    inserted: dict[str, Entry] = {}
+    overrides: dict[str, str | None] = {}
+    for change in item.changes:
+        if "freeze" in change:
+            overrides[change["freeze"]] = change["kept"]
+        elif "remove" in change:
+            inserted.pop(change["remove"], None)
+        elif "add" in change or "replace" in change:
+            if "replace" in change:
+                inserted.pop(change["replace"], None)
+            added = entry(change["step"] if "replace" in change else change["add"])
+            inserted[added.id] = added
+    local = local_freezes(inserted.values())
+    return {f"{item.id}/{name}": sha for name, sha in (local | overrides).items() if sha}
+
+
 def _strip_entry_source(entry_dict: dict[str, Any]) -> None:
     entry_dict.pop("source", None)
     nested = entry_dict.get("changes")

@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import uuid
+import zipfile
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -21,6 +22,7 @@ from kata.core.error import Refused
 MARK = "asset"
 REF_KEYS = frozenset({MARK, "version", "sha256"})
 FILES = {"value": "content.npz", "recipe": "content.json", "code": "content.txt"}
+_DIGEST_CACHE_SIZE = 4096
 type _FileSig = tuple[int, int, int, int, int]
 type _DiskSig = tuple[tuple[Path, ...], tuple[_FileSig, ...], _FileSig]
 
@@ -33,9 +35,17 @@ def _file_sig(path: Path) -> _FileSig | None:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-@functools.lru_cache(maxsize=4096)
+@functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
+def _file_sha256(path: Path, _sig: _FileSig) -> str:
+    return value.file_digest(path)
+
+
+@functools.lru_cache(maxsize=_DIGEST_CACHE_SIZE)
 def _recorded_sha256(described: Path, _sig: _FileSig) -> str:
-    return str(json.loads(described.read_text())["sha256"])
+    try:
+        return str(json.loads(described.read_text())["sha256"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
 
 
 def _disk_sig(folders: tuple[Path, ...], form: str) -> _DiskSig | None:
@@ -265,23 +275,65 @@ class Library:
             raise Refused(message)
         return version, folders
 
-    def _load_asset(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
-        found = [json.loads((folder / "asset.json").read_text()) for folder in folders]
-        if len({described["sha256"] for described in found}) > 1:
+    def _read_meta(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
+        try:
+            found = [json.loads((folder / "asset.json").read_text()) for folder in folders]
+        except (OSError, ValueError) as err:
+            message = f"asset {id} version {version} metadata at {folders[0]} is unreadable: {err}"
+            raise Refused(message) from err
+        if any(not isinstance(item, dict) or not isinstance(item.get("uses"), list) for item in found):
+            message = f"asset {id} version {version} metadata at {folders[0]} is invalid"
+            raise Refused(message)
+        try:
+            digests = {item["sha256"] for item in found}
+            described = found[0]
+            described["uses"] = tuple((name, number) for name, number in described["uses"])
+            info = Asset(**described, content=None)
+        except (KeyError, TypeError, ValueError) as err:
+            message = f"asset {id} version {version} metadata at {folders[0]} is invalid: {err}"
+            raise Refused(message) from err
+        if info.id != id or info.version != version or not isinstance(info.extra, dict):
+            message = f"asset {id} version {version} metadata at {folders[0]} is invalid"
+            raise Refused(message)
+        if not isinstance(info.form, str) or info.form not in FILES:
+            message = f"asset {id} version {version} at {folders[0]} has unknown form {info.form!r}"
+            raise Refused(message)
+        if len(digests) > 1:
             message = f"asset {id} version {version} has different content in {list(folders)}"
             raise Refused(message)
-        folder, described = folders[0], found[0]
-        form = described["form"]
-        if form == "value":
-            content: Any = value.load(folder / FILES[form])[0][""]
-        else:
-            text = (folder / FILES[form]).read_text()
-            content = text if form == "code" else json.loads(text)
-        if _digest(form, content) != described["sha256"]:
+        return info
+
+    def inspect_files(self, id: str, version: int) -> tuple[Asset, str]:
+        """Metadata and the digest of the stored bytes, without deserializing the content."""
+        resolved, folders = self._resolve_folders(id, version)
+        info = self._read_meta(id, resolved, folders)
+        path = folders[0] / FILES[info.form]
+        sig = _file_sig(path)
+        if sig is None:
+            message = f"asset {id} version {resolved} at {folders[0]} is missing its content file"
+            raise Refused(message)
+        try:
+            return info, _file_sha256(path, sig)
+        except OSError as err:
+            message = f"asset {id} version {resolved} at {folders[0]} is unreadable: {err}"
+            raise Refused(message) from err
+
+    def _load_asset(self, id: str, version: int, folders: tuple[Path, ...]) -> Asset:
+        info = self._read_meta(id, version, folders)
+        folder, form = folders[0], info.form
+        try:
+            if form == "value":
+                content: Any = value.load(folder / FILES[form])[0][""]
+            else:
+                text = (folder / FILES[form]).read_text()
+                content = text if form == "code" else json.loads(text)
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as err:
+            message = f"asset {id} version {version} at {folder} is corrupt or unreadable: {err}"
+            raise Refused(message) from err
+        if _digest(form, content) != info.sha256:
             message = f"asset {id} version {version} at {folder} no longer matches its recorded sha256"
             raise Refused(message)
-        described["uses"] = tuple(tuple(use) for use in described["uses"])
-        return Asset(**described, content=content)
+        return replace(info, content=content)
 
     def get(self, id: str, version: int | None = None) -> Asset:
         """One version of an asset, the latest when none is named, from the first folder that holds it.

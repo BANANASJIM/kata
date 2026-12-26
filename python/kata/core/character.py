@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING, Any
 from kata.core import algorithm, asset, evaluate, events, standard, value
 from kata.core import receipt as receipts
 from kata.core.error import Failed, Refused, StepWarning
-from kata.core.recipe import Recipe, Step, Use
-from kata.core.store import Entry, Store, make_cache
+from kata.core.recipe import Recipe, Step, Use, frozen_notes, local_freezes
+from kata.core.store import Entry, Store, make_cache, pack_kept
 from kata.core.store import refs as store_refs
 
 if TYPE_CHECKING:
@@ -359,18 +359,6 @@ def _prepare_parameter(given: Any) -> Any:
     return given
 
 
-def _kept_name(id: str, entry: Entry, *, source: tuple[str, ...] = ()) -> str:
-    try:
-        return value.digests(entry.outputs, entry.report)
-    except (TypeError, ValueError) as error:
-        where = f" ({source[0]})" if source else ""
-        message = (
-            f"the value of step {id!r} cannot be saved: {error}; "
-            f"in Data and in a report use only finite numbers, and text for every key{where}"
-        )
-        raise Refused(message) from error
-
-
 def tell(what: str, news: Iterable[str]) -> None:
     """Warn the caller outside Kata of what a change or an opened file newly warns of."""
     if not news:
@@ -424,11 +412,11 @@ class Character:
         object.__setattr__(self, "upto", upto)
 
     @cached_property
-    def _expanded(self) -> tuple[tuple[Step, ...], dict[str, NDArray[Any]]]:
-        steps, arrays = evaluate.expand_with_arrays(self.recipe, self.library)
+    def _expanded(self) -> tuple[tuple[Step, ...], dict[str, NDArray[Any]], dict[str, evaluate.Kept]]:
+        steps, arrays, kept = evaluate.expand_with_store(self.recipe, self.library)
         if self.upto is not None:
             steps = steps[: next(index for index, step in enumerate(steps) if step.id == self.upto) + 1]
-        return steps, arrays
+        return steps, arrays, kept
 
     @cached_property
     def steps(self) -> tuple[Step, ...]:
@@ -437,8 +425,10 @@ class Character:
 
     @cached_property
     def _evaluation(self) -> evaluate.Evaluation:
-        steps, arrays = self._expanded
-        return evaluate.Evaluation(steps, self.library, self.store, shared_arrays=arrays)
+        steps, arrays, kept = self._expanded
+        local = local_freezes(self.recipe.entries)
+        shared = {step.id: kept[step.freeze] for step in steps if step.freeze and step.id not in local}
+        return evaluate.Evaluation(steps, self.library, self.store, shared_arrays=arrays, shared_by_step=shared)
 
     @cached_property
     def values(self) -> Mapping[str, value.Value]:
@@ -507,6 +497,32 @@ class Character:
             return [self._stored(item) for item in held]
         return self._parameter(held)
 
+    def _tell_shadowed(self, result: Character) -> None:
+        after = evaluate.shadowed(result.recipe, result._evaluation)
+        if not after:
+            return
+        before = set(evaluate.shadowed(self.recipe, self._evaluation))
+        before_uses = {entry.id: entry for entry in self.recipe.entries if isinstance(entry, Use)}
+        after_uses = {entry.id: entry for entry in result.recipe.entries if isinstance(entry, Use)}
+        news: list[str] = []
+        for line in after:
+            if line not in before:
+                news.append(line)
+                continue
+            use_id, _, rest = line.partition(": ")
+            old_use, new_use = before_uses.get(use_id), after_uses.get(use_id)
+            if old_use is None or new_use is None:
+                continue
+            if any(
+                rest.startswith(f"parameter {name!r} ") and val != old_use.parameters.get(name)
+                for name, val in new_use.parameters.items()
+            ) or (rest.startswith("change ") and new_use.changes != old_use.changes):
+                news.append(line)
+        if not news:
+            return
+        use_sources = {entry.id: entry.source for entry in after_uses.values() if entry.source}
+        tell("a use edit is shadowed by a frozen step", receipts.outline_warnings(news, use_sources))
+
     def _commit(
         self,
         changed: Recipe,
@@ -518,17 +534,17 @@ class Character:
         self._require_editable(op)
         if not events.has_listeners():
             result = self._evaluate(changed, store=store)
-            tell("a change brought step warnings", result.receipt.news())
-            return result
-        token = object()
-        events.emit("change.started", {"token": token, "op": op, "args": dict(summary or {}), "before": self})
-        try:
-            result = self._evaluate(changed, store=store)
-        except BaseException as error:
-            events.emit("change.ended", {"token": token, "error": error})
-            raise
-        events.emit("change.ended", {"token": token, "after": result})
+        else:
+            token = object()
+            events.emit("change.started", {"token": token, "op": op, "args": dict(summary or {}), "before": self})
+            try:
+                result = self._evaluate(changed, store=store)
+            except BaseException as error:
+                events.emit("change.ended", {"token": token, "error": error})
+                raise
+            events.emit("change.ended", {"token": token, "after": result})
         tell("a change brought step warnings", result.receipt.news())
+        self._tell_shadowed(result)
         return result
 
     def _receipt_since(self, before: Character, ran: Mapping[str, Any], *, cached: int = 0) -> receipts.Receipt:
@@ -831,6 +847,46 @@ class Character:
             raise Refused(message)
         return {sha: self.store.arrays[sha] if sha in self.store.arrays else fallback[sha] for sha in digests}
 
+    def _prepare_kept(
+        self,
+        target: Recipe,
+        expanded: tuple[Step, ...],
+        inherited_kept: Mapping[str, evaluate.Kept],
+    ) -> tuple[dict[str, evaluate.Kept], list[tuple[str, value.Data, list[str]]]]:
+        local = local_freezes(target.entries)
+        active = {step.freeze for step in expanded if step.freeze}
+        reused = {sha: item for sha, item in inherited_kept.items() if sha in active}
+        # A supplied recipe can contain the expanded steps of a use without the use itself.
+        if target is not self.recipe:
+            for item in target.entries:
+                if isinstance(item, Step) and item.freeze and item.freeze not in self.store.kept:
+                    shared = self._evaluation.shared_by_step.get(item.id)
+                    if shared is not None and self._step(item.id).freeze == item.freeze:
+                        reused[item.freeze] = shared
+                        del local[item.id]
+        entries = evaluate.checked_kept((step for step in expanded if step.id in local), self.store)
+        publish = [(sha, pack_kept(entry), list(entry.warnings)) for sha, entry in entries.items() if sha not in reused]
+        return reused, publish
+
+    def _publish_kept(
+        self,
+        reused_kept: Mapping[str, evaluate.Kept],
+        to_publish_kept: list[tuple[str, value.Data, list[str]]],
+        about: Mapping[str, Any],
+    ) -> dict[str, evaluate.Kept]:
+        kept_refs = dict(reused_kept)
+        kept_about = {key: item for key, item in about.items() if key not in {"uses", "extra"}}
+        for sha, packed, kept_warnings in to_publish_kept:
+            kept_asset = self.library.add(
+                evaluate.kept_id(sha),
+                packed,
+                kind="kept",
+                extra={"warnings": kept_warnings},
+                **kept_about,
+            )
+            kept_refs[sha] = evaluate.kept_asset(self.library, sha, kept_asset.ref)
+        return dict(sorted(kept_refs.items()))
+
     def share(
         self,
         id: str,
@@ -838,6 +894,7 @@ class Character:
         *,
         outer: Mapping[str, Mapping[str, Any]] | None = None,
         parameters: Mapping[str, Mapping[str, Any]] | None = None,
+        include_frozen: bool = False,
         **about: Any,
     ) -> asset.Asset:
         """Store a recipe, this character's unless another is given, in the Library as a shared recipe.
@@ -845,31 +902,48 @@ class Character:
         `outer` declares the slots it reads or writes outside itself, each {"default": path, "doc": text} with
         both optional; `parameters` declares its parameters, each {"default": value, "targets": [[step id,
         parameter name], ...], "doc": text}. `about` is the asset's source, author and license. Refused, naming
-        each step and slot, when a step reads a slot that neither an earlier step inside nor an outer slot gives.
+        each step and slot, when a step reads a slot that neither an earlier step inside nor an outer slot gives,
+        or when active frozen steps exist unless `include_frozen=True` is passed to publish them as content-addressed
+        `kept/<sha>` companion assets.
         """
         self._require_editable("share")
+        if not isinstance(include_frozen, bool):
+            message = f"include_frozen must be a bool, got {type(include_frozen).__name__}"
+            raise Refused(message)
         target = self.recipe if recipe is None else recipe
         declared = self._parameter(parameters) if parameters else {}
         content = target.to_json(include_source=False) | {
             "outer": outer or {},
             "parameters": declared,
         }
-        expanded = evaluate.inside(content, self.library)
-        if frozen := [step.id for step in expanded if step.freeze]:
-            message = (
-                f"cannot share recipe {id!r} with frozen step(s) {frozen}; "
-                "unfreeze them first so the shared recipe can rebuild without this store"
-            )
-            raise Refused(message)
+        expanded, _, inherited_kept = evaluate.inside_with_store(content, self.library)
+        reused_kept: dict[str, evaluate.Kept] = {}
+        to_publish_kept: list[tuple[str, value.Data, list[str]]] = []
+        frozen = frozen_notes(expanded)
+        if frozen or any(isinstance(entry, Use) for entry in target.entries):
+            content["frozen"] = frozen
+        if frozen:
+            if not include_frozen:
+                message = (
+                    f"cannot share recipe {id!r} with frozen step(s) {list(frozen)}; "
+                    "unfreeze them first or pass include_frozen=True to bundle their kept values in the Library"
+                )
+                raise Refused(message)
+            reused_kept, to_publish_kept = self._prepare_kept(target, expanded, inherited_kept)
         bundled = self._bundle_arrays(id, content)
+        uses = list(about.get("uses", ()))
         if bundled:
             arrays_about = {key: item for key, item in about.items() if key != "uses"}
             arrays_asset = self.library.add(f"{id}/arrays", value.Data(None, bundled), kind="data", **arrays_about)
             content["arrays"] = arrays_asset.ref
-            existing_uses = tuple(about.get("uses", ()))
-            arrays_use = (arrays_asset.id, arrays_asset.version)
-            uses = existing_uses if arrays_use in existing_uses else (*existing_uses, arrays_use)
-            about = {**about, "uses": uses}
+            uses.append((arrays_asset.id, arrays_asset.version))
+        if reused_kept or to_publish_kept:
+            kept = self._publish_kept(reused_kept, to_publish_kept, about)
+            content["kept"] = {sha: item.ref for sha, item in kept.items()}
+            content["kept_checks"] = {sha: item.checks() for sha, item in kept.items()}
+            uses.extend((ref[asset.MARK], ref["version"]) for ref in content["kept"].values())
+        if uses:
+            about = {**about, "uses": tuple(dict.fromkeys(uses))}
         return self.library.add(id, content, kind="recipe", **about)
 
     def revise(self, id: str | Mapping[str, Mapping[str, Any]], **parameters: Any) -> Character:
@@ -968,7 +1042,7 @@ class Character:
             entry = self._evaluation.entry(id)
         else:
             entry = Entry(dict(evaluate.check_outputs(step, value, source="freeze received")))
-        name = _kept_name(id, entry, source=step.source)
+        name = evaluate.kept_name(id, entry, source=step.source)
         return self._commit(
             self._with_freeze(id, name, note),
             store=replace(self.store, kept={**self.store.kept, name: entry}),
@@ -1035,13 +1109,18 @@ class Character:
         The same whether the results were just computed, came from a cache or were read back by `kata.open`. A warning
         tells what an algorithm noticed; whether it matters is yours to judge. `receipt` tells what one change added.
         """
-        _ = self.values
         evaluation = self._evaluation
-        for (id, fingerprint), node in evaluation.reachable.items():
-            if evaluation.warned(id, fingerprint) is None:
-                self.store.warnings[fingerprint] = evaluation.result(node).warnings
+        if any(evaluation.warned(id, fp) is None for id, fp in evaluation.reachable):
+            _ = self.values
+            for (id, fp), node in evaluation.reachable.items():
+                if evaluation.warned(id, fp) is None:
+                    self.store.warnings[fp] = evaluation.result(node).warnings
         told = (line for lines in evaluation.warnings().values() for line in lines or ())
-        return (*told, *evaluate.overwrites(self.recipe, self.library))
+        return (
+            *told,
+            *evaluate.overwrites(self.recipe, self.library),
+            *evaluate.shadowed(self.recipe, evaluation),
+        )
 
     def trace(self, slot: str, point_ids: Iterable[int]) -> list[str]:
         """The steps that created, removed or changed any of `point_ids` in a Geometry slot, in order."""

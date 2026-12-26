@@ -118,7 +118,7 @@ kata.spec(input_type="Skeleton")  # filter by accepted value type
 | `Character.plan` | `plan(changed: 'Recipe') -> 'list[str]'` | The steps another recipe would run, by fingerprint alone. |
 | `Character.freeze` | `freeze(id: 'str', value: 'value.Value \| dict[str, value.Value] \| None' = None, *, note: 'Any' = None) -> 'Character'` | Keep a step's value from now on: the one it has, or `value`, which is how to fill a pending step. |
 | `Character.unfreeze` | `unfreeze(id: 'str') -> 'Character'` | The character with a frozen step going by its algorithm again: computed, or pending without its code. |
-| `Character.share` | `share(id: 'str', recipe: 'Recipe \| None' = None, *, outer: 'Mapping[str, Mapping[str, Any]] \| None' = None, parameters: 'Mapping[str, Mapping[str, Any]] \| None' = None, **about: 'Any') -> 'asset.Asset'` | Store a recipe, this character's unless another is given, in the Library as a shared recipe. |
+| `Character.share` | `share(id: 'str', recipe: 'Recipe \| None' = None, *, outer: 'Mapping[str, Mapping[str, Any]] \| None' = None, parameters: 'Mapping[str, Mapping[str, Any]] \| None' = None, include_frozen: 'bool' = False, **about: 'Any') -> 'asset.Asset'` | Store a recipe, this character's unless another is given, in the Library as a shared recipe. |
 | `Character.use` | `use(shared: 'asset.Asset', *, id: 'str \| None' = None, prefix: 'str' = '', outer: 'Mapping[str, str] \| None' = None, **parameters: 'Any') -> 'Character'` | Append a use of a shared recipe. |
 | `Character.writers` | `writers(slot: 'str') -> 'list[str]'` | The steps that write a slot, in order. |
 | `Character.attributes` | `attributes(slot: 'str') -> 'dict[str, dict[str, Any]]'` | The attributes of a slot's value: element, type and rows of each. |
