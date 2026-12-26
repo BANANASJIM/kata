@@ -295,3 +295,77 @@ def test_one_aligned_edge_does_not_hide_the_rest_of_an_overlapping_face() -> Non
     out, report = deform.resolve_clearance(cloth, _floor(), clearance_m=0.003)
     np.testing.assert_allclose(np.diff(out.point["position"][:, 2].reshape(3, 4), axis=0), 0.002, atol=1e-6)
     assert report["self_crossing_pairs_after"] == 0
+
+
+@pytest.mark.parametrize("closed", [True, False])
+@pytest.mark.parametrize("widths", [(20, 30, 50), (20, 30, 50, 70, 90)])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_staggered_sheets_transmit_pushes_to_clear_layers(
+    *, closed: bool, widths: tuple[int, ...], reverse: bool
+) -> None:
+    obstacle = _closed_box_obstacle((-0.5, -0.5, -0.5), (0.5, 0.5, 0)) if closed else _floor()
+    heights = np.arange(len(widths)) * 2 - 0.5
+    points = [
+        [x * r, y * r, z] for r, z in zip(widths, heights, strict=True) for x, y in [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+    ]
+    faces = np.arange(len(points)).reshape(-1, 4)
+    cloth = Geometry.polygons(np.asarray(points) * 0.001, faces[::-1] if reverse else faces, 4)
+    out, report = deform.resolve_clearance(cloth, obstacle, clearance_m=0.003)
+    z = out.point["position"][:, 2].reshape(-1, 4)
+    np.testing.assert_allclose(np.diff(z, axis=0), 0.002, atol=1e-6)
+    assert z.min() >= 0.003
+    assert report["moved_points"] == len(points)
+    assert report["self_crossing_pairs_after"] == report["penetrating_after"] == 0
+
+
+def test_raised_edge_does_not_relay_a_whole_face_push_sideways() -> None:
+    points = [
+        [x, y, z]
+        for xs, width, z in [
+            ((-0.05, -0.01), 0.02, -0.0005),
+            ((-0.06, 0.0, 0.12), 0.03, 0.0015),
+            ((0.1, 0.115), 0.015, 0.0035),
+        ]
+        for x in xs
+        for y in (-width, width)
+    ]
+    cloth = Geometry.polygons(points, [[i, i + 2, i + 3, i + 1] for i in (0, 4, 6, 10)], 4)
+    out, report = deform.resolve_clearance(cloth, _floor(), clearance_m=0.003, falloff_m=0, smooth_iters=0)
+    z = out.point["position"][:, 2]
+    np.testing.assert_allclose(z[4:8] - z[:4], 0.002, atol=1e-6)
+    np.testing.assert_array_equal(out.point["position"][10:], cloth.point["position"][10:])
+    assert report["self_crossing_pairs_after"] == 0
+
+
+@pytest.mark.parametrize("neighbor", [False, True])
+@pytest.mark.parametrize("filtered", [False, True])
+def test_exact_contact_wins_over_closer_rounded_foot(*, neighbor: bool, filtered: bool) -> None:
+    vertices = [[-2.0, -2.0, 0.0], [2.0, -2.0, 0.0], [0.0, 2.0, 0.0]]
+    if neighbor:
+        vertices.extend([[0.1, 0.1, 1e-8], [0.1, 0.15, 1e-8], [0.15, 0.1, 1e-8]])
+    geom = Geometry.polygons(vertices, np.arange(len(vertices)), face_ids=[42, 43] if neighbor else [42])
+    point = np.asarray([[0.1, 0.1, 0]], dtype=np.float32)
+    for limit in (0.0, 1e-8, 2e-7, None):
+        result = skin.closest_points(geom, point, normals=[[0, 0, 1]] if filtered else None, max_distance_m=limit)
+        assert result["matched"].item()
+        assert result["face"].item() == 42
+        assert result["distance"].item() == 0
+        np.testing.assert_array_equal(result["point"], point)
+
+
+def test_small_tilt_in_first_sheet_does_not_stop_propagation() -> None:
+    points = np.array(
+        [
+            [x * r, y * r, z]
+            for r, z in [(20, -0.5), (30, 1.5), (50, 3.5), (70, 5.5)]
+            for x, y in [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        ]
+    )
+    points[1, 2] -= 0.1
+    points[3, 2] += 0.1
+    cloth = Geometry.polygons(points * 0.001, np.arange(16), 4)
+    box = _closed_box_obstacle((-0.5, -0.5, -0.5), (0.5, 0.5, 0))
+    out, report = deform.resolve_clearance(cloth, box, clearance_m=0.003)
+    gaps = np.diff(out.point["position"][:, 2].reshape(-1, 4), axis=0)
+    assert gaps.min() > 0.0018
+    assert report["self_crossing_pairs_after"] == 0

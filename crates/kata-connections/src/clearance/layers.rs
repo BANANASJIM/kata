@@ -40,44 +40,94 @@ fn strongest(vertices: &[usize], pushes: &[DVec3]) -> DVec3 {
         .expect("nonempty group")
 }
 
+fn transfer_push(
+    canon: &CanonicalMesh<'_>,
+    from: [usize; 3],
+    to: [usize; 3],
+    push: DVec3,
+    before: &[DVec3],
+    pushes: &mut [DVec3],
+) {
+    let receives = to.map(|i| {
+        canon.active_canon[i] && push.dot(before[i]) >= 0.0 && push.length_squared() > pushes[i].length_squared()
+    });
+    if !receives.contains(&true) {
+        return;
+    }
+    let [moving, other] = [from, to].map(|face| face.map(|i| canon.positions[i]));
+    for [origin, second, third] in [moving, other] {
+        let normal = (second - origin).cross(third - origin);
+        if push.dot(normal).abs() <= push.cross(normal).length() {
+            return;
+        }
+    }
+    if swept_contact(moving, other, push) {
+        for (i, carry) in to.into_iter().zip(receives) {
+            if carry {
+                pushes[i] = push;
+            }
+        }
+    }
+}
+
+// A raised edge alone must not relay a whole triangle's motion sideways across a fold.
+// Only sweep again when the displacement shared by all three corners has increased.
+fn inherited_push(face: [usize; 3], before: &[DVec3], after: &[DVec3]) -> DVec3 {
+    let least = |shifts: &[DVec3]| {
+        face.map(|i| shifts[i])
+            .into_iter()
+            .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+            .expect("three corners")
+    };
+    let push = least(after);
+    if push.length_squared() > least(before).length_squared() && face.iter().all(|&i| push.dot(after[i]) > 0.0) {
+        push
+    } else {
+        DVec3::ZERO
+    }
+}
+
 // A vertex may already have a partner on one sheet and still sweep through another.
 // Test the entire triangle so crossing edges count even when no corner covers the other face.
-fn carry_faces(canon: &CanonicalMesh<'_>, pushes: &mut [DVec3], stacks: &[usize]) {
+fn carry_faces(canon: &CanonicalMesh<'_>, pushes: &mut [DVec3], stacks: &[Vec<usize>]) {
     let Some(sheet) = surface(&canon.mesh.positions, &canon.mesh.indices) else {
         return;
     };
-    let original = pushes.to_vec();
+    let (stack_of, _) = super::component_maps(stacks, pushes.len());
+    let faces: Vec<_> = canon
+        .mesh
+        .indices
+        .iter()
+        .map(|face| face.map(|i| canon.twins[i as usize] as usize))
+        .collect();
+    let mut sweeps: Vec<_> = faces.iter().map(|face| strongest(face, pushes)).collect();
+    let mut before = pushes.to_vec();
     let reach = pushes.iter().map(|d| d.as_vec3().length()).fold(0.0_f32, f32::max);
-    let vertices = |face: u32| canon.mesh.indices[face as usize].map(|i| canon.twins[i as usize] as usize);
-    let across = |[origin, second, third]: [DVec3; 3], push: DVec3| {
-        let normal = (second - origin).cross(third - origin);
-        push.dot(normal).abs() > push.cross(normal).length()
-    };
-    for (first, second) in sheet.nearby(None, reach) {
-        let pair = [vertices(first), vertices(second)];
-        if pair[0].iter().any(|i| pair[1].contains(i))
-            || pair.iter().any(|face| face.iter().all(|&i| !canon.active_canon[i]))
-            || pair[0].iter().all(|&i| pair[1].iter().any(|&j| stacks[i] == stacks[j]))
-        {
-            continue;
-        }
-        for [from, to] in [pair, [pair[1], pair[0]]] {
-            let push = strongest(&from, &original);
-            let [moving, other] = [from, to].map(|face| face.map(|i| canon.positions[i]));
-            if !across(moving, push) || !across(other, push) || !swept_contact(moving, other, push) {
+    loop {
+        for (first, second) in sheet.nearby(None, reach) {
+            let [a, b] = [first as usize, second as usize];
+            if sweeps[a] == DVec3::ZERO && sweeps[b] == DVec3::ZERO {
                 continue;
             }
-            // A face can receive a stronger push from any overlapping layer, but cannot
-            // relay it sideways through a chain of overlapping faces in the same pass.
-            for j in to {
-                if canon.active_canon[j]
-                    && push.dot(original[j]) >= 0.0
-                    && push.length_squared() > pushes[j].length_squared()
-                {
-                    pushes[j] = push;
-                }
+            if faces[a].iter().any(|i| faces[b].contains(i))
+                || faces[a]
+                    .iter()
+                    .all(|&i| faces[b].iter().any(|&j| stack_of[i] == stack_of[j]))
+            {
+                continue;
+            }
+            for (source, target) in [(a, b), (b, a)] {
+                transfer_push(canon, faces[source], faces[target], sweeps[source], &before, pushes);
             }
         }
+        move_stacks(stacks, pushes);
+        for (sweep, &face) in sweeps.iter_mut().zip(&faces) {
+            *sweep = inherited_push(face, &before, pushes);
+        }
+        if sweeps.iter().all(|&v| v == DVec3::ZERO) {
+            break;
+        }
+        before.copy_from_slice(pushes);
     }
 }
 
@@ -151,7 +201,5 @@ pub(super) fn share_pushes(canon: &CanonicalMesh<'_>, pushes: &mut [DVec3], clea
     link_vertices(canon, pushes, clearance, &rings, &mut links);
     let stacks = split_local_components(links.len(), &links);
     move_stacks(&stacks, pushes);
-    let (stack_of, _) = super::component_maps(&stacks, links.len());
-    carry_faces(canon, pushes, &stack_of);
-    move_stacks(&stacks, pushes);
+    carry_faces(canon, pushes, &stacks);
 }

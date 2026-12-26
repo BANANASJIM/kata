@@ -204,8 +204,8 @@ def closest_points(  # noqa: PLR0913
     rim or where coincident faces point both ways.
 
     Give `points` and optional `normals` as (N, 3) arrays. For an empty batch use shape (0, 3), e.g.
-    `np.empty((0, 3))`. A zero distance limit tests contact at the stored float32 coordinates, so a point
-    exactly on a triangle matches even if reconstructing its projected foot would introduce roundoff.
+    `np.empty((0, 3))`. Exact contact at the stored float32 coordinates has zero distance, even when
+    reconstructing the projected foot would introduce roundoff.
 
     Supply one finite nonzero XYZ `normals` vector per query to search for a face whose winding normal lies
     within `max_angle_deg` (0 to 180 degrees, default 90 with normals). `max_distance_m` limits the search

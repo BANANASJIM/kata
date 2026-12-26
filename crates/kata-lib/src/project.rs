@@ -113,7 +113,7 @@ fn sorted([a, b]: [u32; 2]) -> [u32; 2] {
 }
 
 // A projected foot rebuilt from f32 barycentrics can miss a coplanar input by a few ulps.
-// At zero reach test the represented coordinates directly, without admitting a nearby layer.
+// Test the represented coordinates directly, without admitting a nearby layer.
 fn on_triangle(triangle: &Triangle, point: Vector) -> bool {
     let coord = |v: Vector| robust::Coord3D { x: v.x, y: v.y, z: v.z };
     let Some(normal) = triangle.normal() else { return false };
@@ -189,7 +189,25 @@ impl Projector {
 
     fn project(&self, point: [f32; 3]) -> (Projection, u32) {
         let p = Vector::from(point);
-        let (hit, (id, location)) = self.surface.project_local_point_and_get_location(p, false);
+        let (mut hit, (mut id, mut location)) = self.surface.project_local_point_and_get_location(p, false);
+        // A different triangle's rounded foot can appear nearer than an exact contact.
+        if hit.point != p
+            && let Some(contact) = self
+                .surface
+                .bvh()
+                .leaves(|node| p.cmpge(node.mins()).all() && p.cmple(node.maxs()).all())
+                .find(|&i| on_triangle(&self.surface.triangle(i), p))
+        {
+            if contact != id {
+                id = contact;
+                location = self
+                    .surface
+                    .triangle(id)
+                    .project_local_point_and_get_location(p, false)
+                    .1;
+            }
+            hit.point = p;
+        }
         let distance = p.distance(hit.point);
         let sided = self.closed
             || self
@@ -266,18 +284,9 @@ impl Projector {
             return None;
         }
         let p = Vector::from(point);
-        let (mut fast_hit, fast_id) = self.project(point);
+        let (fast_hit, fast_id) = self.project(point);
         let triangle = self.surface.triangle(fast_id);
-        if max_distance == 0.0 {
-            if !on_triangle(&triangle, p) {
-                return None;
-            }
-            fast_hit.point = point;
-            fast_hit.distance = 0.0;
-            fast_hit.signed_distance = fast_hit.signed_distance.map(|_| 0.0);
-            fast_hit.behind = false;
-        }
-        if fast_hit.distance > max_distance {
+        if fast_hit.distance > max_distance || (max_distance == 0.0 && !on_triangle(&triangle, p)) {
             return None;
         }
         if min_normal_dot <= -1.0 {
@@ -313,8 +322,10 @@ impl Projector {
                 let tri = self.surface.triangle(tri_id);
                 let fnorm = aligned(&tri)?;
                 let (proj, loc) = tri.project_local_point_and_get_location(p, false);
-                let foot = if max_distance == 0.0 {
-                    on_triangle(&tri, p).then_some(p)?
+                let foot = if fast_hit.distance == 0.0 && on_triangle(&tri, p) {
+                    p
+                } else if max_distance == 0.0 {
+                    return None;
                 } else {
                     proj.point
                 };
@@ -565,6 +576,34 @@ mod tests {
         assert!(query([0.1, 0.1, 1e-8]).is_none());
         assert!(query([0., 0., 1e-25]).is_none());
         assert!(query([2., 2., 0.]).is_none());
+    }
+
+    #[test]
+    fn exact_contact_beats_a_vertex_ten_nanometres_away() {
+        let positions = [
+            [-2., -2., 0.],
+            [2., -2., 0.],
+            [0., 2., 0.],
+            [0.1, 0.1, 1e-8],
+            [0.1, 0.15, 1e-8],
+            [0.15, 0.1, 1e-8],
+        ];
+        let projector = Projector::from_triangles(&positions, vec![[0, 1, 2], [3, 4, 5]], None).expect("two planes");
+        let point = [0.1, 0.1, 0.];
+        assert_eq!(projector.closest(point).anchor.face, 0);
+        for reach in [0., 1e-8, 2e-7] {
+            let (hit, _) = projector
+                .closest_aligned(point, glam::Vec3::Z, 0., reach)
+                .expect("contact");
+            assert_eq!(hit.anchor.face, 0);
+            assert_eq!(hit.point, point);
+            assert_eq!(hit.distance, 0.);
+        }
+        let (back, _) = projector
+            .closest_aligned(point, -glam::Vec3::Z, 0., 1e-8)
+            .expect("opposite face");
+        assert_eq!(back.anchor.face, 1);
+        assert!(projector.closest_aligned(point, -glam::Vec3::Z, 0., 0.).is_none());
     }
 
     #[test]

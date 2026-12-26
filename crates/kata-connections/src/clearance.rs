@@ -1046,6 +1046,31 @@ mod tests {
     }
 
     #[test]
+    fn staggered_layers_carry_the_middle_sheets_new_push_into_the_clear_top() {
+        let obstacle = box_mesh(DVec3::splat(-0.5), DVec3::new(0.5, 0.5, 0.));
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        for (r, z) in [(0.02, -0.0005), (0.03, 0.0015), (0.05, 0.0035)] {
+            let start = u32::try_from(positions.len()).expect("index");
+            positions.extend([[-r, -r, z], [r, -r, z], [r, r, z], [-r, r, z]]);
+            indices.extend([[start, start + 1, start + 2], [start, start + 2, start + 3]]);
+        }
+        let cloth = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        };
+        let (out, report) = resolve(&cloth, &[&obstacle], None, clearance_options()).expect("resolve stack");
+        assert_eq!(report.moved_points, 12);
+        let layers = out.positions.as_chunks::<4>().0;
+        for pair in layers.windows(2) {
+            for (bottom, top) in pair[0].iter().zip(&pair[1]) {
+                assert!((top[2] - bottom[2] - 0.002).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
     fn warns_when_a_pinned_sheet_cuts_through_the_moving_sheet() {
         let obstacle = plane_grid(2, 2, [-1., 1.], [-1., 1.], 0.);
         let cloth = Mesh {
