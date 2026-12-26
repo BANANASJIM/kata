@@ -201,7 +201,7 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | `displace_points` | query | Read-only query: where `points` `(N, 3)` would move under a resolved `field`. |
 | `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. |
 | `rbf_warp` | step | Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp. |
-| `resolve_clearance` | step | Push `geometry` vertices outward to maintain `clearance_m` from one or more obstacle geometries. |
+| `resolve_clearance` | step | Push overlapping layers clear of obstacles and report remaining vertex and face crossings. |
 | `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |
 | `surface_relax` | step | Relax `geometry` tangentially along `target` with optional 1D feature-curve locks, preserving attributes. |
 | `transfer_morphs` | step | Refit the mouth shapes, blinks and other morphs of one character to another shape of the same mesh. |
@@ -377,7 +377,7 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 | --- | --- | --- |
 | `bind_chains` | step | Bind strands to the chains of joints that move them: hair, ribbons, a skirt, a tail. |
 | `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. |
-| `closest_points` | query | Closest place on a surface for each point: where it is, how far, and on which side of the surface the point lies. |
+| `closest_points` | query | Find the nearest surface points and stable face IDs, optionally filtering by normal and distance. |
 | `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. |
 | `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. |
 | `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. |

@@ -1162,7 +1162,7 @@ def resolve_clearance(  # noqa: PLR0913
     update_rest: bool = False,
     **more_obstacles: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Push `geometry` vertices outward to maintain `clearance_m` from one or more obstacle geometries.
+    """Push overlapping layers clear of obstacles and report remaining vertex and face crossings.
 
     For clothes or hair that clip through the skin.
     Accepts a single `Geometry`, a sequence or mapping of `Geometry` objects via `obstacles`, and/or named
@@ -1171,6 +1171,17 @@ def resolve_clearance(  # noqa: PLR0913
     across `falloff_m` with `smooth_iters` clearance-guarded smoothing passes, carries normals, morphs and
     optional `rest`, and preserves zero-weight vertices bit-for-bit. `weights` accepts a dense 1D array in `[0, 1]`
     or a `{"ids", "weights"}` mapping directly from `sculpt.soft_select()`.
+
+    Nearby sheets stacked along the push share the largest displacement before weighting. Different weights,
+    pinned points and `max_shift_m` can limit clearance. An open obstacle uses local winding with limited reach
+    behind it. Cap the openings for a global inside/outside test.
+
+    `penetrating_after` counts active vertices. A coarse face can still cut through an obstacle with all
+    vertices clear. `crossing_pairs_after` counts crossing polygon pairs across the full output, per obstacle
+    and summed. `self_crossing_pairs_before`, `self_crossing_pairs_after` and `self_crossing_pairs_introduced`
+    distinguish existing crossings from new pairs. Locate them with `mesh.intersecting_faces` or
+    `mesh.intersecting_faces_diff` using `touch=0`. For inverted or collapsed triangles, inspect `folds`
+    and try a longer falloff or a smaller shift.
     See also: `surface.clearance`, `deform.surface_conform`, `surface.surface_settle`.
 
     >>> from kata.core.value import Geometry

@@ -499,6 +499,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn closest_aligned_keeps_original_fan_rows_and_polygon_ids() {
+        let mesh = Mesh {
+            positions: vec![
+                [-1., -1., 0.],
+                [1., -1., 0.],
+                [1., 1., 0.],
+                [0., 2., 0.],
+                [-1., 1., 0.],
+                [-1., -1., -0.002],
+                [1., -1., -0.002],
+                [1., 1., -0.002],
+                [-1., 1., -0.002],
+            ]
+            .into(),
+            indices: vec![[0, 1, 2], [0, 2, 3], [0, 3, 4], [5, 7, 6], [5, 8, 7]].into(),
+            polygon_sizes: Some(vec![5, 4].into()),
+            face_ids: Some(vec![u64::MAX - 1, 7].into()),
+            ..Mesh::default()
+        };
+        let polygons = mesh.triangle_polygons();
+        let selected = vec![mesh.indices[4], mesh.indices[2]];
+        let projector = Projector::from_triangles(&mesh.positions, selected, Some(vec![4, 2].into()))
+            .expect("selected walls")
+            .with_sides(&polygons);
+        let p = [-0.75, 0.75, -0.002];
+        assert_eq!(projector.closest(p).anchor.face, 4);
+        let (hit, _) = projector
+            .closest_aligned(p, glam::Vec3::Z, 0.5, 0.002)
+            .expect("front wall");
+        assert_eq!(hit.anchor.face, 2);
+        assert_eq!(
+            mesh.face_keys()[polygons[hit.anchor.face as usize] as usize],
+            u64::MAX - 1
+        );
+        assert!(projector.closest_aligned(p, glam::Vec3::Z, 0.5, 0.001).is_none());
+        assert!(
+            projector
+                .closest_aligned(p, glam::Vec3::X, 0.5, f32::INFINITY)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn closest_aligned_rejects_opposite_face_on_thin_double_sided_slab() {
         // Two parallel quads: top at z=+0.002 (+Z normal), bottom at z=-0.002 (-Z normal).
         let positions = vec![

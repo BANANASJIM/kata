@@ -193,8 +193,18 @@ def pose_skin(mesh: Mesh, matrices: ArrayLike, morphs: Mapping[str, float], *, b
     return _mesh(_kata.kernel_pose_skin(_part(mesh), matrices, dict(morphs), bake))
 
 
-def closest_points(mesh: Mesh, points: ArrayLike, faces: ArrayLike) -> dict[str, NDArray[Any]]:
-    return _kata.kernel_closest_points(_part(mesh), points, faces)
+def closest_points(  # noqa: PLR0913
+    mesh: Mesh,
+    points: ArrayLike,
+    faces: ArrayLike,
+    *,
+    normals: ArrayLike | None = None,
+    max_angle_deg: float | None = None,
+    max_distance_m: float | None = None,
+) -> dict[str, NDArray[Any]]:
+    return _kata.kernel_closest_points(
+        _part(mesh), points, faces, normals=normals, max_angle_deg=max_angle_deg, max_distance_m=max_distance_m
+    )
 
 
 def transfer_weights(mesh: Mesh, points: ArrayLike, faces: ArrayLike, limit: int) -> dict[str, Any]:

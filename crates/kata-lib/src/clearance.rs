@@ -127,6 +127,12 @@ impl ObstacleSet {
         self.obstacles.len()
     }
 
+    /// Obstacles whose sign uses local winding and a bounded reach behind the surface.
+    #[must_use]
+    pub fn open_count(&self) -> usize {
+        self.obstacles.iter().filter(|surface| !surface.is_closed()).count()
+    }
+
     /// Returns `true` when no non-empty obstacle surfaces were indexed.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
