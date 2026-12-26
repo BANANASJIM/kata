@@ -12,7 +12,9 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
+import zipfile
 from bisect import bisect_right
 from collections import OrderedDict
 from collections.abc import Collection, Iterable, Iterator, Mapping, MutableMapping
@@ -51,8 +53,46 @@ _STAMP_HASH_LEN = 16
 _SHA256_LEN = 64
 _HEX_CHARS = frozenset("0123456789abcdef")
 _DEFAULT_GC_MIN_AGE = 3600.0
+DEFAULT_DISK_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024
+DEFAULT_DISK_WRITE_MIN_SECONDS = 0.03
+_DEFAULT_DISK_PRUNE_GRACE_SECONDS = 60.0
+_DEFAULT_DISK_STAMP_MAX_AGE_SECONDS = 7 * 24 * 3600.0
+_DISK_PRUNE_INTERVAL = 32
+_DISK_PRUNE_TARGET_RATIO = 0.8
+_CACHE_DISABLED_VALUES = frozenset({"0", "none", "false", "off", ""})
 _SOURCE_SUFFIXES = frozenset({".py", ".json"})
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def resolve_cache_dir(*, cache: str | Path | bool | None = "auto") -> Path | None:
+    """Resolve `cache` ('auto', folder path, False, or None) to a disk cache directory or None."""
+    if cache is False or cache is None:
+        return None
+    if isinstance(cache, bool):
+        message = f"cache must be 'auto', a folder path, False, or None; got {cache!r}"
+        raise TypeError(message)
+    if cache == "auto":
+        env = os.environ.get("KATA_CACHE")
+        if env is not None:
+            text = env.strip()
+            if text.lower() in _CACHE_DISABLED_VALUES:
+                return None
+            return Path(text).expanduser()
+        xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+        base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
+        return base / "kata"
+    if isinstance(cache, (str, Path)):
+        text = str(cache).strip()
+        if not text:
+            message = "cache path cannot be empty; pass 'auto', a folder path, False, or None"
+            raise ValueError(message)
+        return Path(cache).expanduser()
+    message = f"cache must be 'auto', a folder path, False, or None; got {type(cache).__name__}"
+    raise TypeError(message)
+
+
+def _is_safe_key(key: str) -> bool:
+    return bool(key) and "/" not in key and "\\" not in key and key not in (".", "..")
 
 
 def _native_ext_digest() -> str | None:
@@ -248,9 +288,11 @@ class _LazyCache(MutableMapping[str, Entry]):
         *,
         max_bytes: int | None = DEFAULT_CACHE_MAX_BYTES,
         max_entries: int | None = None,
+        strict: bool = True,
     ) -> None:
         self._max_bytes = max_bytes
         self._max_entries = max_entries
+        self._strict = strict
         self._loaded: OrderedDict[str, tuple[Entry, int]] = OrderedDict()
         self._total_bytes = 0
         self._refs: dict[str, tuple[str, Path]] = dict(refs)
@@ -349,6 +391,11 @@ class _LazyCache(MutableMapping[str, Entry]):
         except FileNotFoundError as err:
             self._refs.pop(key, None)
             raise KeyError(key) from err
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as err:
+            if self._strict:
+                raise
+            self._refs.pop(key, None)
+            raise KeyError(key) from err
         self._put_loaded(key, entry)
         return entry
 
@@ -382,6 +429,11 @@ class _LazyCache(MutableMapping[str, Entry]):
         except FileNotFoundError:
             self._refs.pop(key, None)
             return None
+        except (OSError, ValueError):
+            if self._strict:
+                raise
+            self._refs.pop(key, None)
+            return None
         return blob_sha, blob_path
 
     def subset(self, keys: Collection[str]) -> _LazyCache:
@@ -389,7 +441,13 @@ class _LazyCache(MutableMapping[str, Entry]):
         wanted = set(keys)
         live_refs = {k: v for k, v in self._refs.items() if k in wanted and (k in self._loaded or v[1].exists())}
         loaded = {k: entry for k, (entry, _) in self._loaded.items() if k in wanted}
-        return _LazyCache(live_refs, loaded, max_bytes=self._max_bytes, max_entries=self._max_entries)
+        return _LazyCache(
+            live_refs,
+            loaded,
+            max_bytes=self._max_bytes,
+            max_entries=self._max_entries,
+            strict=self._strict,
+        )
 
 
 def read_kept(root: Path, names: Collection[str]) -> dict[str, Entry]:
@@ -404,10 +462,383 @@ def read_kept(root: Path, names: Collection[str]) -> dict[str, Entry]:
     return kept
 
 
+class DiskCache(MutableMapping[str, Entry]):
+    """Persistent content-addressed disk cache backed by `<root>/blobs/` and `<root>/cache/<stamp>/`.
+
+    Uses O(1) direct `<fp>.ref` lookups (no startup scan), a bounded RAM LRU, atomic write-through only for steps
+    that ran at least `min_write_seconds` (30 ms default), and lazy soft-cap disk pruning. Strictly cache-only:
+    never touches `arrays/` or `kept/`, and corrupt or missing disk files degrade to cache misses.
+    """
+
+    def __init__(  # noqa: PLR0913
+        self,
+        root: str | Path,
+        *,
+        max_ram_bytes: int | None = DEFAULT_CACHE_MAX_BYTES,
+        max_ram_entries: int | None = None,
+        max_disk_bytes: int | None = DEFAULT_DISK_CACHE_MAX_BYTES,
+        min_write_seconds: float = DEFAULT_DISK_WRITE_MIN_SECONDS,
+        prune_grace_seconds: float = _DEFAULT_DISK_PRUNE_GRACE_SECONDS,
+        stamp_max_age_seconds: float = _DEFAULT_DISK_STAMP_MAX_AGE_SECONDS,
+    ) -> None:
+        self._root = Path(root)
+        self._ram = LruCache(max_bytes=max_ram_bytes, max_entries=max_ram_entries)
+        self._max_disk_bytes = max_disk_bytes
+        self._min_write_seconds = min_write_seconds
+        self._prune_grace_seconds = prune_grace_seconds
+        self._stamp_max_age_seconds = stamp_max_age_seconds
+        self._disk_backed: set[str] = set()
+        self._writes = 0
+        self._written_bytes = 0
+        self._lock = threading.RLock()
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    @property
+    def _blobs_dir(self) -> Path:
+        return self._root / BLOBS
+
+    @property
+    def _refs_dir(self) -> Path:
+        return self._root / CACHE / _stamp_hash()
+
+    def _lookup_disk(self, key: str) -> tuple[str, Path] | None:
+        if not _is_safe_key(key):
+            return None
+        ref_path = self._refs_dir / f"{key}.ref"
+        try:
+            blob_sha = _read_ref(ref_path)
+        except (OSError, ValueError):
+            return None
+        blob_path = self._blobs_dir / f"{blob_sha}.npz"
+        if not blob_path.is_file():
+            return None
+        return blob_sha, blob_path
+
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, str):
+            return False
+        with self._lock:
+            if key in self._ram:
+                return True
+        return self._lookup_disk(key) is not None
+
+    def __getitem__(self, key: str) -> Entry:
+        with self._lock:
+            if key in self._ram:
+                return self._ram[key]
+        found = self._lookup_disk(key)
+        if found is None:
+            raise KeyError(key)
+        blob_sha, blob_path = found
+        try:
+            verify_file(blob_path, blob_sha)
+            entry = Entry(*value.load(blob_path))
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as err:
+            raise KeyError(key) from err
+        with contextlib.suppress(OSError):
+            _touch(self._refs_dir / f"{key}.ref")
+            _touch(blob_path)
+        with self._lock:
+            self._ram[key] = entry
+            self._disk_backed.add(key)
+        return entry
+
+    def record(self, key: str, item: Entry, elapsed_s: float | None = None) -> None:
+        """Store `item` in RAM LRU and write through atomically to disk when `elapsed_s` meets the threshold."""
+        with self._lock:
+            self._ram[key] = item
+            if elapsed_s is not None and elapsed_s < self._min_write_seconds:
+                self._disk_backed.discard(key)
+                return
+        if not _is_safe_key(key):
+            return
+        blobs_dir = self._blobs_dir
+        refs_dir = self._refs_dir
+        try:
+            blobs_dir.mkdir(parents=True, exist_ok=True)
+            refs_dir.mkdir(parents=True, exist_ok=True)
+            blob_sha = _write_blob_atomic(blobs_dir, item)
+            _publish_ref(refs_dir, key, blob_sha)
+            blob_size = (blobs_dir / f"{blob_sha}.npz").stat().st_size
+        except (OSError, TypeError, ValueError):
+            return
+        should_prune = False
+        with self._lock:
+            self._disk_backed.add(key)
+            self._writes += 1
+            self._written_bytes += blob_size
+            if self._max_disk_bytes is not None and (
+                self._writes % _DISK_PRUNE_INTERVAL == 0 or self._written_bytes >= max(1, self._max_disk_bytes // 2)
+            ):
+                self._written_bytes = 0
+                should_prune = True
+        if should_prune:
+            self._prune_disk()
+
+    def __setitem__(self, key: str, item: Entry) -> None:
+        self.record(key, item, elapsed_s=None)
+
+    def __delitem__(self, key: str) -> None:
+        removed = False
+        with self._lock:
+            if key in self._ram:
+                del self._ram[key]
+                removed = True
+            self._disk_backed.discard(key)
+        if _is_safe_key(key):
+            ref_path = self._refs_dir / f"{key}.ref"
+            try:
+                ref_path.unlink()
+                removed = True
+            except FileNotFoundError:
+                pass
+        if not removed:
+            raise KeyError(key)
+
+    def _disk_keys(self) -> list[str]:
+        refs_dir = self._refs_dir
+        if not refs_dir.is_dir():
+            return []
+        return [ref_file.stem for ref_file in refs_dir.glob("*.ref") if self._lookup_disk(ref_file.stem) is not None]
+
+    def __iter__(self) -> Iterator[str]:
+        with self._lock:
+            ram_keys = list(self._ram)
+        seen = set(ram_keys)
+        return iter([*ram_keys, *(key for key in self._disk_keys() if key not in seen)])
+
+    def __len__(self) -> int:
+        with self._lock:
+            ram_keys = set(self._ram)
+        return len(ram_keys | set(self._disk_keys()))
+
+    def source_blob(self, key: str) -> tuple[str, Path] | None:
+        """Verified `(sha256, path)` for a disk-backed cache entry, or None."""
+        with self._lock:
+            if key in self._ram and key not in self._disk_backed:
+                return None
+        found = self._lookup_disk(key)
+        if found is None:
+            return None
+        blob_sha, blob_path = found
+        try:
+            verify_file(blob_path, blob_sha)
+        except (OSError, ValueError):
+            return None
+        return blob_sha, blob_path
+
+    def subset(self, keys: Collection[str]) -> _LazyCache:
+        """A lazy view restricted to `keys`, without decoding unread disk blobs."""
+        refs: dict[str, tuple[str, Path]] = {}
+        loaded: dict[str, Entry] = {}
+        with self._lock:
+            for key in keys:
+                if key in self._ram:
+                    loaded[key] = self._ram[key]
+                    if key in self._disk_backed and (disk := self._lookup_disk(key)) is not None:
+                        refs[key] = disk
+                elif (disk := self._lookup_disk(key)) is not None:
+                    refs[key] = disk
+        return _LazyCache(
+            refs,
+            loaded,
+            max_bytes=self._ram.max_bytes,
+            max_entries=self._ram.max_entries,
+            strict=False,
+        )
+
+    @staticmethod
+    def _blob_sizes(blobs_dir: Path) -> tuple[dict[str, int], int]:
+        sizes: dict[str, int] = {}
+        total = 0
+        for blob_file in blobs_dir.glob("*.npz"):
+            with contextlib.suppress(OSError):
+                size = blob_file.stat().st_size
+                sizes[blob_file.stem] = size
+                total += size
+        return sizes, total
+
+    def _prune_disk(self) -> None:
+        """Lazily prune expired stamps, oldest refs over the soft byte cap, and unreferenced blobs."""
+        if self._max_disk_bytes is None:
+            return
+        with contextlib.suppress(OSError):
+            now = time.time()
+            grace = self._prune_grace_seconds
+            cutoff = now - grace
+            stats = _GcStats()
+            cache_dir = self._root / CACHE
+            blobs_dir = self._blobs_dir
+            current = _stamp_hash()
+            _sweep_tmp(cache_dir / current, cutoff, grace, stats)
+            _sweep_tmp(blobs_dir, cutoff, grace, stats)
+            if not blobs_dir.is_dir():
+                return
+            blob_sizes, total_bytes = self._blob_sizes(blobs_dir)
+            if total_bytes > self._max_disk_bytes:
+                _prune_cache(cache_dir, None, cutoff, grace, stats)
+                _prune_blobs(blobs_dir, _referenced_blobs(self._root), cutoff, grace, stats)
+                blob_sizes, total_bytes = self._blob_sizes(blobs_dir)
+                if total_bytes > self._max_disk_bytes:
+                    self._evict_oldest_refs(cache_dir, current, blob_sizes, total_bytes, cutoff)
+            else:
+                stamp_age = max(grace, self._stamp_max_age_seconds)
+                _prune_cache(cache_dir, None, now - stamp_age, stamp_age, stats)
+            _prune_blobs(blobs_dir, _referenced_blobs(self._root), cutoff, grace, stats)
+
+    @staticmethod
+    def _scan_cache_refs(cache_dir: Path, current: str) -> tuple[dict[str, int], list[tuple[float, Path, str]]]:
+        ref_counts: dict[str, int] = {}
+        current_refs: list[tuple[float, Path, str]] = []
+        if not cache_dir.is_dir():
+            return ref_counts, current_refs
+        for stamp_dir in cache_dir.iterdir():
+            if not stamp_dir.is_dir():
+                continue
+            for ref_file in stamp_dir.glob("*.ref"):
+                try:
+                    blob_sha = _read_ref(ref_file)
+                    mtime = ref_file.stat().st_mtime
+                except (OSError, ValueError):
+                    continue
+                ref_counts[blob_sha] = ref_counts.get(blob_sha, 0) + 1
+                if stamp_dir.name == current:
+                    current_refs.append((mtime, ref_file, blob_sha))
+        current_refs.sort(key=lambda item: item[0])
+        return ref_counts, current_refs
+
+    def _evict_oldest_refs(
+        self,
+        cache_dir: Path,
+        current: str,
+        blob_sizes: Mapping[str, int],
+        total_bytes: int,
+        cutoff: float,
+    ) -> None:
+        if self._max_disk_bytes is None:
+            return
+        grace = self._prune_grace_seconds
+        target = int(self._max_disk_bytes * _DISK_PRUNE_TARGET_RATIO)
+        ref_counts, current_refs = self._scan_cache_refs(cache_dir, current)
+        remaining = total_bytes
+        for mtime, ref_file, blob_sha in current_refs:
+            if remaining <= target:
+                break
+            if grace > 0.0 and mtime > cutoff:
+                continue
+            try:
+                ref_file.unlink()
+            except FileNotFoundError:
+                continue
+            with self._lock:
+                self._disk_backed.discard(ref_file.stem)
+            ref_counts[blob_sha] = ref_counts.get(blob_sha, 1) - 1
+            if ref_counts[blob_sha] <= 0:
+                remaining -= blob_sizes.get(blob_sha, 0)
+
+
+class _LayeredCache(MutableMapping[str, Entry]):
+    """Read-through cache over `primary` then `secondary`, writing new entries to `secondary` when writable."""
+
+    def __init__(
+        self,
+        primary: MutableMapping[str, Entry],
+        secondary: MutableMapping[str, Entry],
+        *,
+        writable: bool = True,
+    ) -> None:
+        self._primary = primary
+        self._secondary = secondary
+        self._writable = writable
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._primary or key in self._secondary
+
+    def __getitem__(self, key: str) -> Entry:
+        try:
+            return self._primary[key]
+        except KeyError:
+            return self._secondary[key]
+
+    def record(self, key: str, item: Entry, elapsed_s: float | None = None) -> None:
+        if not self._writable:
+            message = "cannot write to a read-only layered cache"
+            raise TypeError(message)
+        rec = getattr(self._secondary, "record", None)
+        if callable(rec):
+            rec(key, item, elapsed_s)
+        else:
+            self._secondary[key] = item
+        if key in self._primary and self._primary is not self._secondary:
+            with contextlib.suppress(KeyError):
+                del self._primary[key]
+
+    def __setitem__(self, key: str, item: Entry) -> None:
+        self.record(key, item, elapsed_s=None)
+
+    def __delitem__(self, key: str) -> None:
+        if not self._writable:
+            message = "cannot delete from a read-only layered cache"
+            raise TypeError(message)
+        removed = False
+        for layer in (self._primary, self._secondary):
+            if key in layer:
+                del layer[key]
+                removed = True
+        if not removed:
+            raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        seen = set(self._primary)
+        return iter([*seen, *(key for key in self._secondary if key not in seen)])
+
+    def __len__(self) -> int:
+        return len(set(self._primary) | set(self._secondary))
+
+    def source_blob(self, key: str) -> tuple[str, Path] | None:
+        for layer in (self._primary, self._secondary):
+            getter = getattr(layer, "source_blob", None)
+            if callable(getter):
+                found: tuple[str, Path] | None = getter(key)
+                if found is not None:
+                    return found
+        return None
+
+    def subset(self, keys: Collection[str]) -> MutableMapping[str, Entry]:
+        primary_sub = filter_cache(self._primary, keys)
+        secondary_sub = filter_cache(self._secondary, keys)
+        if not primary_sub:
+            return secondary_sub
+        if not secondary_sub:
+            return primary_sub
+        return _LayeredCache(primary_sub, secondary_sub, writable=False)
+
+
+def layer_cache(
+    primary: MutableMapping[str, Entry],
+    secondary: MutableMapping[str, Entry],
+) -> MutableMapping[str, Entry]:
+    """Read `primary` then `secondary`, writing new entries into `secondary`."""
+    return _LayeredCache(primary, secondary, writable=True)
+
+
+def read_only_cache(
+    primary: MutableMapping[str, Entry],
+    secondary: MutableMapping[str, Entry],
+) -> MutableMapping[str, Entry]:
+    """Read-only layered view over `primary` then `secondary`."""
+    return _LayeredCache(primary, secondary, writable=False)
+
+
 def filter_cache(cache: MutableMapping[str, Entry], keys: Collection[str]) -> MutableMapping[str, Entry]:
     """Restrict a cache mapping to `keys` without forcing lazy disk entries to load."""
-    if isinstance(cache, _LazyCache):
-        return cache.subset(keys)
+    subset = getattr(cache, "subset", None)
+    if callable(subset):
+        result: MutableMapping[str, Entry] = subset(keys)
+        return result
     wanted = set(keys)
     filtered = {k: v for k, v in cache.items() if k in wanted}
     if isinstance(cache, LruCache):
@@ -416,7 +847,8 @@ def filter_cache(cache: MutableMapping[str, Entry], keys: Collection[str]) -> Mu
 
 
 def _write_one_entry(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entry], fingerprint: str) -> None:
-    source = entries.source_blob(fingerprint) if isinstance(entries, _LazyCache) else None
+    getter = getattr(entries, "source_blob", None)
+    source: tuple[str, Path] | None = getter(fingerprint) if callable(getter) else None
     if source is not None:
         blob_sha, source_path = source
         try:
@@ -427,7 +859,7 @@ def _write_one_entry(refs_dir: Path, blobs_dir: Path, entries: Mapping[str, Entr
         try:
             entry = entries[fingerprint]
         except KeyError:
-            if isinstance(entries, _LazyCache):
+            if isinstance(entries, (_LazyCache, DiskCache, _LayeredCache)):
                 return
             raise
         blob_sha = _write_blob_atomic(blobs_dir, entry)

@@ -35,6 +35,7 @@ class Step:
     sequences: dict[str, tuple[tuple[str, Any], ...]] = field(default_factory=dict)
     freeze: str | None = None
     note: Any = None
+    source: tuple[str, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class Use:
     prefix: str = ""
     outer: dict[str, str] = field(default_factory=dict)
     changes: tuple[dict[str, Any], ...] = ()
+    source: tuple[str, ...] = field(default=(), compare=False)
 
 
 type Entry = Step | Use
@@ -85,6 +87,17 @@ def _sequence_to_json(items: tuple[tuple[str, Any], ...]) -> list[dict[str, Any]
     return out
 
 
+def _source_from_json(raw: Any) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    if isinstance(raw, str):
+        return (raw,)
+    if not isinstance(raw, (list, tuple)):
+        message = f"recipe entry 'source' must be a list of strings, got {type(raw).__name__}"
+        raise Refused(message)
+    return tuple(str(item) for item in raw)
+
+
 def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = None) -> Entry:
     if "recipe" in data:
         return Use(
@@ -96,6 +109,7 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
             prefix=data.get("prefix", ""),
             outer=dict(data.get("outer", {})),
             changes=tuple(deepcopy(dict(change)) for change in data.get("changes", ())),
+            source=_source_from_json(data.get("source")),
         )
     version = data.get("version", 1)
     key = f"{data['algorithm']}@{version}"
@@ -113,10 +127,31 @@ def entry(data: Mapping[str, Any], *, algorithms: Mapping[str, str] | None = Non
         sequences={name: _sequence_from_json(items) for name, items in data.get("sequences", {}).items()},
         freeze=data.get("freeze"),
         note=deepcopy(data.get("note")),
+        source=_source_from_json(data.get("source")),
     )
 
 
-def _use_to_json(item: Use) -> dict[str, Any]:
+def _strip_entry_source(entry_dict: dict[str, Any]) -> None:
+    entry_dict.pop("source", None)
+    nested = entry_dict.get("changes")
+    if isinstance(nested, list):
+        for nested_change in nested:
+            if isinstance(nested_change, dict):
+                for key in ("add", "step"):
+                    if isinstance(nested_change.get(key), dict):
+                        _strip_entry_source(nested_change[key])
+
+
+def _change_to_json(change: Mapping[str, Any], *, include_source: bool) -> dict[str, Any]:
+    copied = deepcopy(dict(change))
+    if not include_source:
+        for key in ("add", "step"):
+            if isinstance(copied.get(key), dict):
+                _strip_entry_source(copied[key])
+    return copied
+
+
+def _use_to_json(item: Use, *, include_source: bool = True) -> dict[str, Any]:
     out: dict[str, Any] = {"id": item.id, "recipe": item.recipe}
     if item.version != 1:
         out["version"] = item.version
@@ -129,11 +164,13 @@ def _use_to_json(item: Use) -> dict[str, Any]:
     if item.outer:
         out["outer"] = dict(item.outer)
     if item.changes:
-        out["changes"] = [deepcopy(change) for change in item.changes]
+        out["changes"] = [_change_to_json(change, include_source=include_source) for change in item.changes]
+    if include_source and item.source:
+        out["source"] = list(item.source)
     return out
 
 
-def _step_to_json(item: Step, algorithms: Mapping[str, str]) -> dict[str, Any]:
+def _step_to_json(item: Step, algorithms: Mapping[str, str], *, include_source: bool = True) -> dict[str, Any]:
     out: dict[str, Any] = {"id": item.id, "algorithm": item.algorithm}
     if item.version != 1:
         out["version"] = item.version
@@ -141,25 +178,29 @@ def _step_to_json(item: Step, algorithms: Mapping[str, str]) -> dict[str, Any]:
     if item.sha256 != algorithms.get(key, ""):
         out["sha256"] = item.sha256
     out["writes"] = dict(item.writes)
-    if item.parameters:
-        out["parameters"] = deepcopy(item.parameters)
-    if item.previous:
-        out["previous"] = dict(item.previous)
-    if item.at:
-        out["at"] = {name: [slot, step_id] for name, (slot, step_id) in item.at.items()}
-    if item.live:
-        out["live"] = dict(item.live)
-    if item.sequences:
-        out["sequences"] = {name: _sequence_to_json(items) for name, items in item.sequences.items()}
-    if item.freeze is not None:
-        out["freeze"] = item.freeze
-    if item.note is not None:
-        out["note"] = deepcopy(item.note)
+    optional: tuple[tuple[str, Any], ...] = (
+        ("parameters", deepcopy(item.parameters) if item.parameters else None),
+        ("previous", dict(item.previous) if item.previous else None),
+        ("at", {name: [slot, step_id] for name, (slot, step_id) in item.at.items()} if item.at else None),
+        ("live", dict(item.live) if item.live else None),
+        (
+            "sequences",
+            {name: _sequence_to_json(items) for name, items in item.sequences.items()} if item.sequences else None,
+        ),
+        ("freeze", item.freeze),
+        ("note", deepcopy(item.note) if item.note is not None else None),
+        ("source", list(item.source) if include_source and item.source else None),
+    )
+    out.update({name: val for name, val in optional if val is not None})
     return out
 
 
-def _entry_to_json(item: Entry, algorithms: Mapping[str, str]) -> dict[str, Any]:
-    return _use_to_json(item) if isinstance(item, Use) else _step_to_json(item, algorithms)
+def _entry_to_json(item: Entry, algorithms: Mapping[str, str], *, include_source: bool = True) -> dict[str, Any]:
+    return (
+        _use_to_json(item, include_source=include_source)
+        if isinstance(item, Use)
+        else _step_to_json(item, algorithms, include_source=include_source)
+    )
 
 
 def format_json(data: Mapping[str, Any]) -> str:
@@ -238,7 +279,7 @@ class Recipe:
         """The recipe keeping entries up to and including `id`."""
         return replace(self, entries=self.entries[: self._index(id) + 1])
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self, *, include_source: bool = True) -> dict[str, Any]:
         seen: dict[str, str] = {}
         for item in self.entries:
             if isinstance(item, Step) and item.sha256:
@@ -247,7 +288,7 @@ class Recipe:
         out: dict[str, Any] = {"attributes": self.attributes, "protocol": self.protocol}
         if algorithms:
             out["algorithms"] = algorithms
-        out["entries"] = [_entry_to_json(item, algorithms) for item in self.entries]
+        out["entries"] = [_entry_to_json(item, algorithms, include_source=include_source) for item in self.entries]
         return out
 
     @classmethod
