@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import difflib
-import fnmatch
 import math
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -92,10 +91,8 @@ def _is_renderable_mesh(geometry: Geometry) -> bool:
     )
 
 
-def _matches_part_pattern(pattern: str, text: str) -> bool:
-    prefixes = [text[:i] for i, ch in enumerate(text) if ch in (".", "/")]
-    prefixes.append(text)
-    return any(fnmatch.fnmatchcase(prefix, pattern) for prefix in prefixes)
+def _is_renderable(geometry: Geometry) -> bool:
+    return _is_renderable_mesh(geometry) or is_faceless_curves(geometry)
 
 
 def _pattern_list(raw: Any) -> list[str] | None:
@@ -108,38 +105,23 @@ def _pattern_list(raw: Any) -> list[str] | None:
     return list(raw)
 
 
-def _without_absent(
-    look_dict: Mapping[str, Any], key: str, meshes: Iterable[str], absent: Sequence[str]
-) -> dict[str, Any]:
-    """The look without the patterns under `key` that match only parts not drawn as a surface."""
+def _without_absent(look_dict: Mapping[str, Any], meshes: Iterable[str], absent: set[str]) -> dict[str, Any]:
+    """Remove patterns matching only skipped parts. An empty `only` must still select nothing."""
     native_look = dict(look_dict)
-    patterns = _pattern_list(native_look.get(key))
-    if not patterns or not absent:
-        return native_look
-    kept = [
-        pat
-        for pat in patterns
-        if any(_matches_part_pattern(pat, slot) for slot in meshes)
-        or not any(_matches_part_pattern(pat, slot) for slot in absent)
-    ]
-    if kept:
-        native_look[key] = kept
-    else:
-        native_look.pop(key)
+    for key in ("only", "hide"):
+        if absent and (patterns := _pattern_list(look_dict.get(key))):
+            native_look[key] = [
+                pat
+                for pat in patterns
+                if any(named.matches_slot(pat, slot) for slot in meshes)
+                or not any(named.matches_slot(pat, slot) for slot in absent)
+            ]
     return native_look
-
-
-def _slots_of(key: str, patterns: Sequence[str], geometries: Mapping[str, Geometry]) -> list[str]:
-    for pattern in patterns:
-        if not any(_matches_part_pattern(pattern, slot) for slot in geometries):
-            message = f"look[{key!r}] {pattern!r} matches no geometry; geometry slots: {', '.join(sorted(geometries))}"
-            raise ValueError(message)
-    return [slot for slot in geometries if any(_matches_part_pattern(pattern, slot) for pattern in patterns)]
 
 
 def _is_slot_excluded(slot: str, look_dict: Mapping[str, Any]) -> bool:
     hide = _pattern_list(look_dict.get("hide")) or []
-    if any(_matches_part_pattern(pat, slot) for pat in hide):
+    if any(named.matches_slot(pat, slot) for pat in hide):
         return True
     raw_only = look_dict.get("only")
     if raw_only is None:
@@ -147,7 +129,7 @@ def _is_slot_excluded(slot: str, look_dict: Mapping[str, Any]) -> bool:
     only = _pattern_list(raw_only)
     if only is None:
         return False
-    return not any(_matches_part_pattern(pat, slot) for pat in only)
+    return not any(named.matches_slot(pat, slot) for pat in only)
 
 
 def _visible_slots(slots: list[str], look_dict: Mapping[str, Any]) -> list[str] | None:
@@ -158,16 +140,9 @@ def _visible_slots(slots: list[str], look_dict: Mapping[str, Any]) -> list[str] 
         return None
     # Defer unknown patterns to native.render so kata-view reports its canonical pattern error.
     patterns = [*hide, *(only or ())]
-    if any(not any(_matches_part_pattern(pat, slot) for slot in slots) for pat in patterns):
+    if any(not any(named.matches_slot(pat, slot) for slot in slots) for pat in patterns):
         return None
-    visible: list[str] = []
-    for slot in slots:
-        if any(_matches_part_pattern(pat, slot) for pat in hide):
-            continue
-        if only is not None and not any(_matches_part_pattern(pat, slot) for pat in only):
-            continue
-        visible.append(slot)
-    return visible
+    return [slot for slot in slots if not _is_slot_excluded(slot, look_dict)]
 
 
 @dataclass(frozen=True, eq=False)
@@ -176,8 +151,8 @@ class Picture:
 
     `images` holds `color` (`uint8` RGBA composited onto the opaque `background`, so alpha is always 255),
     `mask` (`bool` `(H, W)`, True on foreground geometry and False on background), `id` (`int32` `[part, prim]`,
-    `-1` on background), `depth` (`float32`, `inf` on background), `normal` (`float32`), `position` (`float32`,
-    `NaN` on background), and `present` when configured.
+    `-1` on background), `depth` (`float32`, `inf` on background), `normal` (signed world-space XYZ, `float32`),
+    `position` (`float32`, `NaN` on background), and `present` when configured.
     """
 
     images: Mapping[str, Image]
@@ -866,6 +841,7 @@ def _build_picture(
         "morphs": parsed.morphs,
     }
     effective_look = drawn["look"] | {key: value for key, value in here.items() if value}
+    effective_look.update({key: parsed.look_dict[key] for key in ("only", "hide") if key in parsed.look_dict})
     look_image_arrays = {f"{colorspace}:{name}": pixels for name, (pixels, colorspace) in parsed.extra_images.items()}
     if backdrop is not None:
         look_image_arrays[_BACKDROP_ARRAY_KEY] = backdrop.pixels
@@ -893,6 +869,22 @@ def _morphed(geometry: Geometry, weights: Mapping[str, float]) -> Geometry:
     return packing.to_geometry(moved, geometry.whole)
 
 
+def _scene_geometry(
+    values: Mapping[str, Any], parsed: _ParsedLook
+) -> tuple[dict[str, Geometry], dict[str, Geometry], dict[str, Any]]:
+    given = {slot: _morphed(value, parsed.morphs) for slot, value in values.items() if isinstance(value, Geometry)}
+    geometries, look_dict = named.picked(given, parsed.look_dict)
+    return given, geometries, look_dict
+
+
+def visible_geometry(values: Mapping[str, Any], look: Data | Mapping[str, Any] | None) -> Iterable[Geometry]:
+    """Non-empty parts selected by a look, for framing before drawing."""
+    _, geometries, look_dict = _scene_geometry(values, _parse_look(look))
+    for slot, geometry in geometries.items():
+        if not _is_slot_excluded(slot, look_dict) and _is_renderable(geometry):
+            yield geometry
+
+
 def _unknown_morphs(names: Iterable[str], geometries: Mapping[str, Geometry]) -> list[str]:
     columns = {key for geometry in geometries.values() for key in geometry.point}
     known = sorted(key.removeprefix(packing.MORPH) for key in columns if key.startswith(packing.MORPH))
@@ -912,7 +904,7 @@ def _pack_scene_meshes(
     meshes: dict[str, dict[str, Any]] = {}
     skipped_empty: list[str] = []
     for slot, geometry in geometries.items():
-        if _is_renderable_mesh(geometry) or is_faceless_curves(geometry):
+        if _is_renderable(geometry):
             meshes[slot] = _mesh(slot, geometry, assign)
         else:
             skipped_empty.append(slot)
@@ -995,7 +987,8 @@ def render(
       says how many points are hidden, and by what, and how many numbers had no room: zoom in for those.
     - `names` names parts and writes on their named pieces, the `region/*`, what they are called: `{"names": "hair"}`
       shows which lock is which. `only` and `hide` take pieces as well: `{"only": ["hair/back:lock.*", "head"]}`.
-      One name needs no list.
+      A slot pattern matches the whole path or a prefix ending before `.` or `/`. Only `*` is a wildcard in
+      slot patterns. A region pattern selects only parts with a matching region. One name needs no list.
     - `grid: True` draws a grid in millimetres, right and up from the world origin, and says which world axes these
       are. `Picture.points_at` takes places read off it and gives the surface points there.
     - `backdrop` composites a 2D reference image into the display channels only (never altering `mask`, `id`, `depth`,
@@ -1048,31 +1041,26 @@ def render(
     values = _resolve_values(values)
     camera_data = camera.value if isinstance(camera, Data) else camera
     parsed = _parse_look(look)
-
-    given = {slot: _morphed(value, parsed.morphs) for slot, value in values.items() if isinstance(value, Geometry)}
-    geometries, look_dict = named.picked(given, parsed.look_dict, _matches_part_pattern)
-    parsed = replace(parsed, look_dict=look_dict)
-    missing = sorted(parsed.assign.keys() - geometries.keys())
+    given, geometries, look_dict = _scene_geometry(values, parsed)
+    missing = sorted(parsed.assign.keys() - given.keys())
     if missing:
-        known = ", ".join(sorted(geometries))
+        known = ", ".join(sorted(given))
         message = f"look.assign names unknown geometry slot(s): {', '.join(missing)}; geometry slots: {known}"
         raise ValueError(message)
 
     materials, images = _materials_and_images(values, parsed)
     backdrop = _resolve_backdrop(parsed.backdrop, parsed.backdrop_array, values, parsed.extra_images)
     render_size, extra_defaults = _resolve_backdrop_size(backdrop, size)
-    cage_slots, named_slots = _slots_of("cage", parsed.cage, geometries), _slots_of("names", parsed.names, geometries)
-    cages, geometries = _split_cages(geometries, cage_slots, parsed.look_dict)
+    cage_slots = [slot for slot in named.slots_of("cage", parsed.cage, given) if slot in geometries]
+    named_slots = named.slots_of("names", parsed.names, given)
+    cages, geometries = _split_cages(geometries, cage_slots, look_dict)
     meshes, skipped_empty = _pack_scene_meshes(geometries, parsed.assign)
-    warned_empty = [slot for slot in skipped_empty if not _is_slot_excluded(slot, parsed.look_dict)]
+    warned_empty = [slot for slot in skipped_empty if not _is_slot_excluded(slot, look_dict)]
     extra_warnings = [
         *(f"skipped empty geometry slot {slot!r} (no faces or edges)" for slot in warned_empty),
         *_unknown_morphs(parsed.morphs, {k: v for k, v in values.items() if isinstance(v, Geometry)}),
     ]
-    lines_only = [slot for slot in cages if slot not in geometries]
-    native_look = _without_absent(
-        _without_absent(parsed.look_dict, "hide", meshes, [*skipped_empty, *lines_only]), "only", meshes, lines_only
-    )
+    native_look = _without_absent(look_dict, meshes, given.keys() - meshes.keys())
     scale = None
     if (parsed.attribute is not None or parsed.group_by is not None) and (
         visible := _visible_slots(list(meshes), native_look)

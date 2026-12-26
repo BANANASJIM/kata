@@ -15,7 +15,7 @@ from kata.kernels.mesh import extract, topology
 from kata.view.colorize import is_faceless_curves
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -23,6 +23,22 @@ _PREFIX = "region/"
 # Between the pattern of a part and that of a piece of it, in `only` and `hide`.
 _OF = ":"
 _CLOSE = 3
+
+
+def matches_slot(pattern: str, text: str) -> bool:
+    # The native slot grammar gives only '*' a wildcard meaning.
+    pattern = pattern.replace("[", "[[]").replace("?", "[?]")
+    prefixes = [text[:i] for i, ch in enumerate(text) if ch in (".", "/")]
+    prefixes.append(text)
+    return any(fnmatch.fnmatchcase(prefix, pattern) for prefix in prefixes)
+
+
+def slots_of(key: str, patterns: Sequence[str], geometries: Mapping[str, Geometry]) -> list[str]:
+    for pattern in patterns:
+        if not any(matches_slot(pattern, slot) for slot in geometries):
+            message = f"look[{key!r}] {pattern!r} matches no geometry; geometry slots: {', '.join(sorted(geometries))}"
+            raise ValueError(message)
+    return [slot for slot in geometries if any(matches_slot(pattern, slot) for pattern in patterns)]
 
 
 def _pieces(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
@@ -46,14 +62,12 @@ def _keep(geometry: Geometry, kept: NDArray[np.bool_]) -> Geometry:
     return Geometry(**extract.compact_extracted(tables, kept)[0])
 
 
-def _asked(
-    key: str, patterns: Iterable[str], geometries: Mapping[str, Geometry], matches: Callable[[str, str], bool]
-) -> dict[str, NDArray[np.bool_]]:
+def _asked(key: str, patterns: Iterable[str], geometries: Mapping[str, Geometry]) -> dict[str, NDArray[np.bool_]]:
     """For each part of which `patterns` name pieces, the faces or edges of these."""
     asked: dict[str, NDArray[np.bool_]] = {}
     for pattern in patterns:
         part, _, piece = pattern.partition(_OF)
-        slots = {slot: geometry for slot, geometry in geometries.items() if matches(part, slot)}
+        slots = {slot: geometry for slot, geometry in geometries.items() if matches_slot(part, slot)}
         found = {
             slot: masks
             for slot, geometry in slots.items()
@@ -66,26 +80,36 @@ def _asked(
     return asked
 
 
-def picked(
-    geometries: Mapping[str, Geometry], look: Mapping[str, Any], matches: Callable[[str, str], bool]
-) -> tuple[dict[str, Geometry], dict[str, Any]]:
+def picked(geometries: Mapping[str, Geometry], look: Mapping[str, Any]) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """The parts with only the pieces that `only` and `hide` ask for, and the look with what is left for whole parts.
 
     `"hair/back:lock.*"` is about the regions `lock.*` of the part `hair/back`.
     """
-    out, rest = dict(geometries), dict(look)
+    only: set[str] | None = None
+    kept: dict[str, NDArray[np.bool_]] = {}
+    rest = dict(look)
     for key in ("only", "hide"):
         patterns = look.get(key)
         if not patterns or not any(_OF in str(pattern) for pattern in patterns):
             continue
         whole = [pattern for pattern in patterns if _OF not in pattern]
-        asked = _asked(key, [pattern for pattern in patterns if _OF in pattern], geometries, matches)
+        whole_slots = set(slots_of(key, whole, geometries))
+        asked = _asked(key, [pattern for pattern in patterns if _OF in pattern], geometries)
         for slot, mask in asked.items():
-            if not any(matches(pattern, slot) for pattern in whole):
-                out[slot] = _keep(out[slot], mask if key == "only" else ~mask)
-        rest[key] = [*whole, *(asked if key == "only" else [])]
-        if not rest[key]:
-            del rest[key]
+            if slot not in whole_slots:
+                selected = mask if key == "only" else ~mask
+                kept[slot] = kept[slot] & selected if slot in kept else selected
+        del rest[key]
+        if key == "only":
+            # Passing resolved names back as patterns would also select descendants and expand literal stars.
+            only = whole_slots | asked.keys()
+        elif whole:
+            rest[key] = whole
+    out = {
+        slot: _keep(part, kept[slot]) if slot in kept else part
+        for slot, part in geometries.items()
+        if only is None or slot in only
+    }
     return out, rest
 
 

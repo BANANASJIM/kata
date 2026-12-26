@@ -29,7 +29,7 @@ from kata.core.error import Failed, Refused, StepWarning
 from kata.core.receipt import Receipt
 from kata.core.recipe import Recipe, Step, Use, frozen_notes, local_freezes
 from kata.core.value import Data, Geometry, Image, Skeleton
-from kata.inspect import compare_images, image_camera, orbit_camera, render_orbit
+from kata.inspect import CompareMode, OverlayMode, compare_images, image_camera, orbit_camera, render_orbit
 from kata.io import export as io_export
 from kata.io import native
 from kata.io.image import read_image, write_image
@@ -65,12 +65,14 @@ __all__ = [
     "Asset",
     "At",
     "Character",
+    "CompareMode",
     "Data",
     "Failed",
     "Geometry",
     "Image",
     "Library",
     "Live",
+    "OverlayMode",
     "Picture",
     "Receipt",
     "Refused",
