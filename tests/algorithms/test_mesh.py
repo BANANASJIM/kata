@@ -1,5 +1,6 @@
 """Mesh algorithms (`weld`, `flip_caps`, `sheets`, `cap_holes`, `mirror`) and read-only mesh queries."""
 
+import json
 import math
 import shutil
 from pathlib import Path
@@ -3384,3 +3385,38 @@ def test_repetition_keeps_overlapping_boundary_runs_separate() -> None:
     boundary = mesh.repetition_report(doubled, axes=([0, 1, 0], [1, 0, 0]))["boundary"]
     assert [len(run["tips"]) for run in boundary["runs"] if run["tips"]] == [2, 2]
     assert boundary["tips"]["pitches"] == [2.0, 2.0]
+
+
+def test_repetition_inclusive_band_keeps_unclipped_extrema_and_serializes_numpy_scalars() -> None:
+    axes = ([0, 1, 0], [1, 0, 0])
+    even = _rhythm_boundary([0, 2, 0, 2, 0, 2, 0])
+    bounds: Any = (np.float32(0.0), np.float32(2.0))
+    eps_zero: Any = np.float32(0.0)
+    exact = mesh.repetition_report(even, axes=axes, band=bounds, flat_eps=eps_zero)["boundary"]
+    assert [tip["point_ids"] for tip in exact["tips"]["extrema"]] == [[101], [103], [105]]
+    assert [notch["point_ids"] for notch in exact["notches"]["extrema"]] == [[102], [104]]
+
+    mixed = _rhythm_boundary([0, 2, 0, 3, 0, 2, 0])
+    clipped = mesh.repetition_report(mixed, axes=axes, band=(-0.5, 2.0))["boundary"]
+    assert [tip["point_ids"] for tip in clipped["tips"]["extrema"]] == [[101], [105]]
+    assert [notch["point_ids"] for notch in clipped["notches"]["extrema"]] == [[102], [104]]
+
+    tracks_geom = kata.Geometry(
+        point={
+            "id": [1, 2, 3, 4],
+            "position": np.array([[-1, 0, 0], [-1, 1, 0], [1, 0, 0], [1, 1, 0]], dtype=np.float32),
+        }
+    )
+    band_f32: Any = (np.float32(0.0), np.float32(1.0))
+    eps_f32: Any = np.float32(1e-4)
+    report = mesh.repetition_report(
+        tracks_geom,
+        axes=axes,
+        band=band_f32,
+        flat_eps=eps_f32,
+        tracks={"a": [1, 2], "b": [3, 4]},
+        samples=3,
+        mirror_plane=([1, 0, 0], tracks_geom.point["position"][0, 1]),
+    )
+    encoded = json.dumps(report)
+    assert isinstance(encoded, str)

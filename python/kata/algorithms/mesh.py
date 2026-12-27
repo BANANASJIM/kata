@@ -1575,7 +1575,7 @@ def _run_extrema(
     for before, level, after in zip(groups[:-2], groups[1:-1], groups[2:], strict=True):
         along = [sample[0] for sample in level]
         low, high = min(along), max(along)
-        if band is not None and (low <= band[0] or high >= band[1] or any(len(s[2]) > 1 for s in level)):
+        if band is not None and any(len(s[2]) > 1 for s in level):
             continue
         neighbors = [before[-1][0], after[0][0]]
         if low > max(neighbors):
@@ -1618,6 +1618,8 @@ def _boundary_rhythm(
     if band is not None and (not np.isfinite(band).all() or band[0] > band[1]):
         msg = "band needs an ordered finite along interval"
         raise ValueError(msg)
+    limits = None if band is None else (float(band[0]), float(band[1]))
+    eps = float(eps)
     projected = geometry.point["position"] @ np.stack([along, across], axis=1)
     polygons = mesh_topology.polygon_faces(geometry.corner, geometry.face)
     loops = mesh_topology.polygon_boundary_loops(polygons)
@@ -1625,10 +1627,10 @@ def _boundary_rhythm(
     extrema: dict[str, list[dict[str, Any]]] = {"tips": [], "notches": []}
     pitches: dict[str, list[float]] = {"tips": [], "notches": []}
     for loop_no, loop in enumerate(loops):
-        for chain in _boundary_chains(loop, projected, geometry.point["id"], band):
+        for chain in _boundary_chains(loop, projected, geometry.point["id"], limits):
             for segment in _monotone_runs(chain):
                 run = segment if segment[0][1] <= segment[-1][1] else segment[::-1]
-                found = _run_extrema(run, eps, band)
+                found = _run_extrema(run, eps, limits)
                 runs.append(
                     {
                         "boundary": loop_no,
@@ -1644,7 +1646,7 @@ def _boundary_rhythm(
     return {
         "units": "m",
         "axes": [along.tolist(), across.tolist()],
-        "band": band,
+        "band": None if limits is None else list(limits),
         "flat_eps": eps,
         "runs": runs,
         **{
@@ -1761,7 +1763,7 @@ def _track_rhythm(
     normal = None
     offset = 0.0
     if mirror_plane is not None:
-        normal, offset = _unit_direction(mirror_plane[0], "mirror plane"), mirror_plane[1]
+        normal, offset = _unit_direction(mirror_plane[0], "mirror plane"), float(mirror_plane[1])
         if not np.isfinite(offset):
             msg = "mirror plane offset must be finite"
             raise ValueError(msg)
