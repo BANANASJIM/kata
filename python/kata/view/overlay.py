@@ -11,6 +11,7 @@ from xml.sax.saxutils import escape
 import numpy as np
 
 from kata.core import packing
+from kata.core.value import Image
 from kata.kernels import native
 from kata.kernels.camera import CameraPlane, resize_image, same_bundle_homography, warp_image
 from kata.view import wire
@@ -42,6 +43,9 @@ _OWN_FACES = 1e-3
 # How many parts that hide points of a cage are named.
 _HIDERS = 3
 
+_INTERSECTION_WIDTH_PX = 2
+_INTERSECTION_COLORS = {"edge": "#ff8c00", "cross": "#e62828"}
+
 _STYLE = f"""
 text {{ font-size: {_TEXT_PX}px; paint-order: stroke; stroke: #fff; stroke-width: 3; stroke-linejoin: round }}
 .right {{ fill: #b35900 }} .up {{ fill: #006d80 }} .caption {{ fill: #000 }}
@@ -51,6 +55,10 @@ path.up {{ fill: none; stroke: #0090a8; stroke-opacity: 0.45 }}
 path.cage {{ fill: none; stroke: #14264d; stroke-opacity: 0.75 }}
 path.point {{ fill: none; stroke-width: 3; stroke-linecap: round }}
 """
+_STYLE += "".join(
+    f"path.intersection-{kind} {{ fill: none; stroke: {color}; stroke-width: {_INTERSECTION_WIDTH_PX} }}"
+    for kind, color in _INTERSECTION_COLORS.items()
+)
 # IDs that steps make up have up to 20 digits, too long to stand in a picture or to be read off one.
 _SHORT_ID = 10**6
 # The numbers of each cage in turn, so that two in one picture are told apart.
@@ -439,6 +447,39 @@ def _over(pixels: NDArray[np.uint8], marks: NDArray[np.uint8]) -> NDArray[np.uin
     out = pixels.copy()
     out[..., :3] = np.rint(pixels[..., :3] * (1 - alpha) + marks[..., :3] * alpha)
     return out
+
+
+def _project_segments(plane: CameraPlane, segments: NDArray[np.float64]) -> NDArray[np.float64]:
+    clip = segments @ plane.matrix[:, :3].T + plane.matrix[:, 3]
+    x, y, z, w = np.moveaxis(clip, -1, 0)
+    # The depth range of the render projection is 0..W.
+    sides = np.stack((w + x, w - x, w + y, w - y, z, w - z), axis=-1)
+    start, end = sides[:, 0], sides[:, 1]
+    enters = (start < 0) & (end >= 0)
+    exits = (start >= 0) & (end < 0)
+    t = np.divide(start, start - end, out=np.zeros_like(start), where=enters | exits)
+    lo = np.where(enters, t, 0).max(axis=1)
+    hi = np.where(exits, t, 1).min(axis=1)
+    visible = (lo <= hi) & ~((start < 0) & (end < 0)).any(axis=1)
+    t_visible = np.column_stack((lo[visible], hi[visible]))[..., None]
+    clipped = clip[visible, :1] * (1 - t_visible) + clip[visible, 1:] * t_visible
+    return np.asarray((clipped[..., :2] / clipped[..., 3:] * [0.5, -0.5] + 0.5) * plane.size)
+
+
+def intersection_overlay(image: Image, camera: Mapping[str, Any], segments: Sequence[Mapping[str, Any]]) -> Image:
+    """Draw frustum-clipped world-space segments above the finished display image."""
+    if not segments:
+        return image
+    pixels = pixels_to_rgba_u8(image.pixels, image.colorspace, encode_linear=True, name="intersection background")
+    height, width = pixels.shape[:2]
+    plane = CameraPlane(camera, (width, height))
+    marks = _Layer(width, height)
+    for kind in _INTERSECTION_COLORS:
+        endpoints = [(row["p0"], row["p1"]) for row in segments if row["kind"] == kind]
+        if endpoints:
+            projected = _project_segments(plane, np.asarray(endpoints, dtype=np.float64))
+            marks.lines(f"intersection-{kind}", projected)
+    return Image(_over(pixels, marks.raster()), "srgb")
 
 
 def _draw_grid(marks: _Layer, plane: PicturePlane) -> str:

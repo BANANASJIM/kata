@@ -39,6 +39,7 @@ from kata.inspect import (
     image_camera,
     orbit_camera,
     render_orbit,
+    study_layers,
 )
 from kata.io import export as io_export
 from kata.io import native
@@ -113,6 +114,7 @@ __all__ = [
     "render_orbit",
     "save",
     "spec",
+    "study_layers",
     "write_image",
 ]
 
@@ -244,6 +246,7 @@ def _top_level_api() -> tuple[tuple[str, Any], ...]:
         ("kata.compare_images", compare_images),
         ("kata.compare_metrics", compare_metrics),
         ("kata.inspect.contact_sheet", _inspect_mod.contact_sheet),
+        ("kata.study_layers", study_layers),
         ("kata.render_orbit", render_orbit),
         ("kata.export", export),
         ("kata.export_glb", export_glb),

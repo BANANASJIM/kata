@@ -92,6 +92,15 @@ def intersecting_pairs_detailed(
     return _kata.kernel_intersecting_pairs_detailed(meshes, pairs, touch=touch)
 
 
+def intersection_segments(
+    meshes: Sequence[tuple[ArrayLike, ArrayLike]],
+    parents: Sequence[ArrayLike],
+    pairs: Sequence[tuple[int, int]],
+) -> list[tuple[int, int, dict[str, Any]]]:
+    """World-space segment endpoints and triangle provenance for distinct mesh pairs."""
+    return _kata.kernel_intersection_segments(meshes, parents, pairs)
+
+
 def ray_hits(  # noqa: PLR0913
     positions: ArrayLike,
     triangles: ArrayLike,

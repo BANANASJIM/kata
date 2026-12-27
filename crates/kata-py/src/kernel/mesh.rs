@@ -337,6 +337,43 @@ pub(super) fn kernel_intersecting_pairs_detailed<'py>(
     Ok((rows, f64::from(touch)))
 }
 
+#[pyfunction]
+pub(super) fn kernel_intersection_segments<'py>(
+    py: Python<'py>,
+    meshes: Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
+    parents: Vec<Bound<'py, PyAny>>,
+    pairs: Vec<(usize, usize)>,
+) -> PyResult<PairHitRows<'py>> {
+    let parsed = parse_mesh_pairs(meshes, &pairs)?;
+    if parents.len() != parsed.len() {
+        return Err(input("need one polygon parent array per mesh"));
+    }
+    let parents = parents
+        .iter()
+        .zip(&parsed)
+        .enumerate()
+        .map(|(idx, (raw, (_, triangles)))| {
+            let column = array::<u32>(raw, &format!("parents[{idx}]"), "uint32", &[])?;
+            if column.len() != triangles.len() {
+                return Err(input(format!("parents[{idx}] needs one entry per triangle")));
+            }
+            Ok(column)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let results = py.detach(|| {
+        let slices: Vec<intersect::PolygonSlices<'_>> = parsed
+            .iter()
+            .zip(&parents)
+            .map(|((points, triangles), parents)| (points.as_ref(), triangles.as_ref(), parents.as_ref()))
+            .collect();
+        intersect::intersection_segments(&slices, &pairs)
+    });
+    results
+        .into_iter()
+        .map(|(a, b, hits)| Ok((a, b, to_python(py, &hits)?.cast_into::<PyDict>()?)))
+        .collect()
+}
+
 #[pyfunction(signature=(positions, triangles, origins, directions, *, subset=None, all_hits=false))]
 pub(super) fn kernel_ray_hits<'py>(
     py: Python<'py>,

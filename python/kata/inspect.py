@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
@@ -21,6 +22,7 @@ from kata.view import (
 )
 from kata.view import overlay as view_overlay
 from kata.view.colorize import is_faceless_curves
+from kata.view.intersections import layer_intersections
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -985,6 +987,94 @@ def frame_camera(  # noqa: PLR0913
         fov_deg=fov_deg,
         lens_mm=lens_mm,
     )
+
+
+_STUDY_SLOT_COLUMN = "study_slot"
+
+
+def _layer_selection(values: Mapping[str, Any], slots: Sequence[str]) -> dict[str, Geometry]:
+    if isinstance(slots, str | bytes) or not slots or len(set(slots)) != len(slots):
+        message = "slots must contain distinct polygon geometry slot names"
+        raise ValueError(message)
+    selected = {}
+    for slot in slots:
+        value = values.get(slot)
+        if not isinstance(value, Geometry) or not len(value.face.get("size", ())):
+            message = f"slot {slot!r} must hold nonempty polygon geometry"
+            raise ValueError(message)
+        selected[slot] = value
+    return selected
+
+
+def _layer_colors(selected: Mapping[str, Geometry]) -> dict[str, Geometry]:
+    colored = {}
+    for slot, geom in selected.items():
+        code = int.from_bytes(hashlib.blake2b(slot.encode("utf-8"), digest_size=8).digest(), "big")
+        colored[slot] = geom.replace(point={_STUDY_SLOT_COLUMN: np.full(len(geom.point["id"]), code, dtype=np.uint64)})
+    return colored
+
+
+def _study_camera(selected: Mapping[str, Geometry], az: float, el: float, size: tuple[int, int]) -> dict[str, Any]:
+    camera = frame_camera(selected, azimuth_deg=az, elevation_deg=el, aspect=size[0] / size[1])
+    plane = camera_plane(camera, size)
+    depth = min(float(((geom.point["position"] - plane.eye) @ plane.forward).min()) for geom in selected.values())
+    default_near = float(plane.projection[2, 3] / plane.projection[2, 2])
+    return camera | {"near": min(default_near, depth / 2)}
+
+
+def study_layers(
+    values: Mapping[str, Any] | _HasValues,
+    slots: Sequence[str],
+    *,
+    views: Mapping[str, tuple[float, float]],
+    framing: Mapping[str, Any] | None = None,
+    size: tuple[int, int] = (512, 512),
+) -> dict[str, Any]:
+    """Study selected polygon layers in matched views with an X-ray intersection overlay.
+
+    Each named view in the result's `views` holds `solo` pictures by slot, a slot-colored `group`,
+    neutral `clay`, shaded whole-scene `context`, and the neutral context with X-ray `lines`.
+    Angles are (azimuth, elevation) in degrees. Pass back the returned JSON-serializable `framing`
+    with the same view names to reuse its camera matrices and image size after edits.
+    `sheet` holds labeled panels and `report` records stable face IDs and crossing lengths in metres.
+    Supply geometry with any pose or morph already evaluated.
+    """
+    scene = _resolve_values(values)
+    selected = _layer_selection(scene, slots)
+    if not views:
+        message = "views must name at least one angle"
+        raise ValueError(message)
+    if framing is not None and framing["cameras"].keys() != views.keys():
+        message = "framing camera names must match views"
+        raise ValueError(message)
+    size = _validate_size(size if framing is None else tuple(framing["size"]))
+    report = layer_intersections(scene, slots)
+    colored = _layer_colors(selected)
+    cameras = {}
+    panels = {}
+    items: list[Image | Picture] = []
+    labels: list[str] = []
+    for name, (az, el) in views.items():
+        camera = _study_camera(selected, az, el, size) if framing is None else framing["cameras"][name]
+        context = render(scene, camera, size=size)
+        cameras[name] = camera = context.camera.to_plain() if framing is None else camera
+        solo = {
+            slot: render({slot: geom}, camera, look={"shader": "clay"}, size=size) for slot, geom in selected.items()
+        }
+        group = render(colored, camera, look={"shader": "polygroup", "attribute": _STUDY_SLOT_COLUMN}, size=size)
+        clay = render(selected, camera, look={"shader": "clay"}, size=size)
+        neutral = render(scene, camera, look={"shader": "clay"}, size=size)
+        lines = view_overlay.intersection_overlay(_extract_image(neutral, "context"), camera, report["segments"])
+        panels[name] = {"solo": solo, "group": group, "clay": clay, "lines": lines, "context": context}
+        labels.extend(f"{name} / Solo {slot}" for slot in solo)
+        labels.extend(f"{name} / {label}" for label in ("Group", "Clay", "X-ray", "Context"))
+        items.extend((*solo.values(), group, clay, lines, context))
+    return {
+        "views": panels,
+        "framing": {"size": list(size), "cameras": cameras},
+        "sheet": contact_sheet(items, cols=len(slots) + 4, labels=labels),
+        "report": report,
+    }
 
 
 def _infer_framing(  # noqa: PLR0913

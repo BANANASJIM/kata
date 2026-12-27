@@ -380,6 +380,11 @@ def kernel_intersecting_pairs_detailed(
     *,
     touch: float | None = None,
 ) -> tuple[list[tuple[int, int, dict[str, Any]]], float]: ...
+def kernel_intersection_segments(
+    meshes: Sequence[tuple[ArrayLike, ArrayLike]],
+    parents: Sequence[ArrayLike],
+    pairs: Sequence[tuple[int, int]],
+) -> list[tuple[int, int, dict[str, Any]]]: ...
 def kernel_ray_hits(
     positions: ArrayLike,
     triangles: ArrayLike,

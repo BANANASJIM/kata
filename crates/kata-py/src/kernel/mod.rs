@@ -216,6 +216,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         mesh::kernel_intersecting_faces,
         mesh::kernel_intersecting_pairs,
         mesh::kernel_intersecting_pairs_detailed,
+        mesh::kernel_intersection_segments,
         mesh::kernel_ray_hits,
         mesh::kernel_bake_ao,
         mesh::kernel_coverage_raycast,
