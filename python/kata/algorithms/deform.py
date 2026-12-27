@@ -13,6 +13,8 @@ from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from kata.kernels.geometry import normalize_turn, rotation_quaternion
 from kata.kernels.mesh import mirror as mesh_mirror
+from kata.kernels.mesh import ordered_grid
+from kata.kernels.native.deform import patch_sculpt_offsets
 
 IDENTITY_MAT = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
 MIX_SUM_TOL = 1e-4
@@ -564,12 +566,105 @@ def displace(
     if shifts.shape != (point_count, 3):
         message = f"delta needs shape ({point_count}, 3); got {shifts.shape}"
         raise ValueError(message)
+    return _displace(geometry, shifts, transport=transport, folds=folds, gap=gap)
+
+
+def _displace(  # noqa: PLR0913
+    geometry: Geometry,
+    shifts: NDArray[np.float32],
+    *,
+    transport: Literal["surface", "vertex"] = "surface",
+    folds: Mapping[str, float] | None = None,
+    gap: float | None = None,
+    rotations: NDArray[np.float64] | None = None,
+) -> tuple[Geometry, dict[str, Any]]:
     mesh = packing.from_geometry(geometry)
     point_ids = geometry.point["id"]
     order = np.argsort(point_ids)
     rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
-    moved, report = native.deform_displace(mesh, shifts[rows], transport=transport, folds=_folds_dict(folds), gap=gap)
+    moved, report = native.deform_displace(
+        mesh,
+        shifts[rows],
+        transport=transport,
+        folds=_folds_dict(folds),
+        gap=gap,
+        rotations=None if rotations is None else rotations[rows],
+    )
     return packing.to_geometry(moved, geometry.whole), report
+
+
+def _patch_folds(geometry: Geometry, faces: NDArray[np.intp], folds: Mapping[str, Any]) -> list[dict[str, Any]]:
+    cells = {int(face): cell for cell, face in np.ndenumerate(faces)}
+    parents = packing.triangle_faces(geometry)
+    ids = geometry.face["id"]
+    result = []
+    for layer, triangles in folds["faces"].items():
+        for triangle, kind in zip(triangles, folds["kinds"][layer], strict=True):
+            face = int(parents[triangle])
+            row, col = cells.get(face, (None, None))
+            result.append({"face_id": int(ids[face]), "row": row, "col": col, "kind": kind, "layer": layer})
+    return result
+
+
+@register(id="patch_sculpt", point_sources=points_from("geometry"))
+def patch_sculpt(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    patch: str | Sequence[Sequence[int]],
+    window: tuple[float, float, float, float],
+    radii: tuple[float, float],
+    peak: tuple[float, float] = (0.5, 0.5),
+    edge: Literal["left", "right"] | None = None,
+    height: float = 0.0,
+    slide: float = 0.0,
+    twist_deg: float = 0.0,
+    normal_mode: Literal["row", "surface"] = "surface",
+    domain: tuple[float, float] = (0.0, 1.0),
+    pin_edges: bool = True,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Lift, slide and roll a drifting crest on a rectangular quad patch.
+
+    Supply stable point IDs in root-to-end rows, left to right, or a face region name with a corresponding
+    `<name>/root` edge line. `window=(a,b,c,d)` ramps up over a-b and down over c-d with quintic easing,
+    on the normalized centerline arc mapped into `domain`. `peak` drifts from its start to end fraction
+    of row arc, with independent left and right `radii`. An `edge` crest requires `pin_edges=False`.
+    Height and slide are in metres. Height uses wound geometric point normals in surface mode or one
+    frame per row in row mode. Twist is about the row-center tangent through the crest.
+    Shared entry points and external points of explicit patches are held. A named patch owns its exit seam.
+    Fold entries identify the polygon, zero-based patch cell (null outside the patch), kind and layer.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], [[0, 1, 3, 2]], 4)
+    >>> out, _ = patch_sculpt(g, patch=[[0, 1], [2, 3]], window=(0, .2, .8, 1), radii=(1, 1),
+    ...                       domain=(0, .5), edge="left", pin_edges=False, height=.25)
+    >>> float(out.point["position"][2, 2])
+    0.25
+    """
+    grid = ordered_grid.resolve(geometry.point["id"], geometry.corner, geometry.face, geometry.edge, patch)
+    positions = geometry.point["position"]
+    points = grid.points.ravel()
+    options = {
+        "window": window,
+        "radii": radii,
+        "peak": peak,
+        "edge": edge,
+        "height": height,
+        "slide": slide,
+        "twist_deg": twist_deg,
+        "normal_mode": normal_mode,
+        "domain": domain,
+        "pin_edges": pin_edges,
+    }
+    shifts, roll = patch_sculpt_offsets(
+        positions[points], grid.points.shape[1], grid.external.ravel(), options, forward=grid.forward
+    )
+    delta = np.zeros_like(positions)
+    delta[points] = shifts
+    rotations = np.zeros((len(positions), 4), dtype=np.float64)
+    rotations[:, 3] = 1
+    rotations[points] = roll
+    moved, report = _displace(geometry, delta, rotations=rotations)
+    return moved, report | {"folds": _patch_folds(geometry, grid.faces, report["folds"])}
 
 
 def _remap_skin_joints(geometry: Geometry, skeleton: Skeleton) -> dict[str, Any]:

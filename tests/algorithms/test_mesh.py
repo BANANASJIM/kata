@@ -3289,3 +3289,98 @@ def test_a_side_set_off_by_spaces_is_a_side(left: str, right: str) -> None:
     there = mesh.mirror(skeleton)[0]
     assert there.names == (right,)
     assert mesh.mirror(there)[0].names == (left,)
+
+
+def _rhythm_boundary(heights: list[float]) -> kata.Geometry:
+    positions = [[x, y, 0] for x, y in enumerate(heights)]
+    positions += [[x, -2, 0] for x in range(len(heights))]
+    n = len(heights)
+    quads = [[i + n, i + n + 1, i + 1, i] for i in range(n - 1)]
+    return kata.Geometry.polygons(positions, quads, 4, point_ids=np.arange(100, 100 + 2 * n))
+
+
+def test_repetition_boundary_distinguishes_uniform_and_staggered_extrema() -> None:
+    axes = ([0, 2, 0], [3, 0, 0])
+    uniform = mesh.repetition_report(_rhythm_boundary([0, 2, 0, 2, 0, 2, 0]), axes=axes)["boundary"]
+    staggered = mesh.repetition_report(_rhythm_boundary([0, 2, 0.5, 3, 0, 2, 0]), axes=axes)["boundary"]
+    assert uniform["axes"] == [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]
+    assert uniform["tips"]["spread"] == 0.0
+    assert uniform["tips"]["pitches"] == [2.0, 2.0]
+    assert uniform["notches"]["spread"] == 0.0
+    assert staggered["tips"]["spread"] == 1.0
+    assert staggered["notches"]["spread"] == 0.5
+    assert [tip["point_ids"] for tip in staggered["tips"]["extrema"]] == [[101], [103], [105]]
+    assert [tip["median_deviation"] for tip in staggered["tips"]["extrema"]] == [0.0, 1.0, 0.0]
+
+
+def test_repetition_boundary_groups_full_plateaus_and_preserves_clipped_ids() -> None:
+    g = _rhythm_boundary([0, 2, 2.01, 2.02, 0, 2, 2, 0])
+    axes = ([0, 1, 0], [1, 0, 0])
+    section = mesh.repetition_report(g, axes=axes, band=(0.5, 3.0), flat_eps=0.025)["boundary"]
+    tips = section["tips"]["extrema"]
+    assert [tip["point_ids"] for tip in tips] == [[101, 102, 103], [105, 106]]
+    assert [tip["across_interval"] for tip in tips] == [[1.0, 3.0], [5.0, 6.0]]
+    assert section["notches"]["along_range"] is None
+    assert any(set(run["samples"][0]["point_ids"]) == {100, 101} for run in section["runs"])
+    clipped = mesh.repetition_report(g, axes=axes, band=(0.5, 1.0))["boundary"]
+    assert clipped["tips"]["extrema"] == []
+
+
+def test_repetition_tracks_arc_sampling_and_asymmetric_mirror() -> None:
+    g = kata.Geometry(
+        point={
+            "id": [90, 93, 94, 30, 31, 39],
+            "position": [[-1, 0, 0], [-1, 0.5, 0], [-1, 2, 0], [2, 0, 0], [2, 1, 0], [2, 2, 0]],
+            "curve_width": [0, 0.5, 2, 0, 0, 0],
+        }
+    )
+    output = mesh.repetition_report(
+        g, tracks={"left": [90, 93, 94], "right": [30, 31, 39]}, samples=5, mirror_plane=([1, 0, 0], 0.0)
+    )["tracks"]
+    left = output["tracks"]["left"]
+    assert left["centers"] == [[-1.0, y, 0.0] for y in (0.0, 0.5, 1.0, 1.5, 2.0)]
+    assert left["profiles"]["width"]["peak"] == {"value": 2.0, "stations": [1.0]}
+    assert left["profiles"]["bow"]["values"] == [None] * 5
+    assert left["profiles"]["support_gap"]["peak"] == {"value": None, "stations": []}
+    assert left["profiles"]["turn_deg"]["values"] == [None, 0.0, 0.0, 0.0, None]
+    assert left["profiles"]["turn_deg"]["peak"]["stations"] == [0.25, 0.5, 0.75]
+    pair = output["pairs"][0]
+    assert pair["mirror_rms_m"] == 1.0
+    assert pair["profiles"]["width"]["raw_rms"] == pytest.approx(np.sqrt(1.5))
+    assert pair["profiles"]["width"]["normalized_rms"] == pytest.approx(np.sqrt(1.5) / 2.0)
+    assert pair["profiles"]["turn_deg"] == {"raw_rms": 0.0, "scale": 0.0, "normalized_rms": 0.0}
+    assert pair["profiles"]["bow"]["raw_rms"] is None
+
+
+def test_repetition_patch_width_bow_and_support_gap() -> None:
+    g = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 1], [2, 0, 0], [0, 2, 0], [1, 2, 1], [2, 2, 0]],
+        [[0, 1, 4, 3], [1, 2, 5, 4]],
+        4,
+    )
+    g, _ = mesh.tag_region(g, "panel", faces=[0, 1])
+    g, _ = mesh.tag_region(g, "panel/root", line=[0, 1, 2])
+    support = kata.Geometry.polygons([[-1, -1, -1], [3, -1, -1], [3, 3, -1], [-1, 3, -1]], [[0, 1, 2, 3]], 4)
+    result = mesh.repetition_report(
+        g, tracks={"patch": "panel", "direct": [[0, 1, 2], [3, 4, 5]]}, support=support, samples=3
+    )["tracks"]
+    patch = result["tracks"]["patch"]
+    assert patch["point_ids"] == [[0, 1, 2], [3, 4, 5]]
+    assert patch["profiles"]["width"]["values"] == pytest.approx([2 * np.sqrt(2)] * 3)
+    assert patch["profiles"]["bow"]["values"] == [1.0] * 3
+    assert patch["profiles"]["support_gap"]["values"] == pytest.approx([1.0] * 3)
+    assert result["pairs"][0]["profiles"]["width"]["normalized_rms"] == 0.0
+
+
+def test_repetition_keeps_overlapping_boundary_runs_separate() -> None:
+    g = _rhythm_boundary([0, 2, 0, 2, 0])
+    vertices = g.point["position"]
+    quads = g.corner["point"].reshape(-1, 4)
+    doubled = kata.Geometry.polygons(
+        np.concatenate([vertices, vertices + np.array([0.0, 0.0, 1.0])]),
+        np.concatenate([quads, quads + len(vertices)]),
+        4,
+    )
+    boundary = mesh.repetition_report(doubled, axes=([0, 1, 0], [1, 0, 0]))["boundary"]
+    assert [len(run["tips"]) for run in boundary["runs"] if run["tips"]] == [2, 2]
+    assert boundary["tips"]["pitches"] == [2.0, 2.0]

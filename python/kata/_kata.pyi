@@ -457,7 +457,11 @@ def kernel_deform_displace(
     transport: str = "surface",
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    rotations: ArrayLike | None = None,
 ) -> tuple[Part, dict[str, Any]]: ...
+def kernel_patch_sculpt(
+    positions: ArrayLike, cols: int, external: ArrayLike, forward: bool, options: Mapping[str, Any]
+) -> tuple[NDArray[np.float32], list[list[float]]]: ...
 def kernel_deform_points(
     points: ArrayLike,
     terms: Sequence[Mapping[str, Any]],
