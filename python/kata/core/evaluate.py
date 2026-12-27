@@ -487,11 +487,12 @@ def _frozen(steps: tuple[recipe.Step, ...], use: recipe.Use) -> tuple[recipe.Ste
 
 @dataclass
 class _EffectiveEntry:
-    """An entry and the last writer of each edited field. None marks a direct revision."""
+    """Keep explicit targets even when a direct revision (source None) becomes the last writer."""
 
     entry: recipe.Entry
     action: str = ""
     sources: dict[str, str | None] = field(default_factory=dict)
+    explicit_targets: list[tuple[str, str]] = field(default_factory=list)
 
     def assign(self, values: Mapping[str, Any], source: str | None) -> None:
         self.entry = replace(self.entry, parameters={**self.entry.parameters, **values})
@@ -504,20 +505,21 @@ def _effective_entries(
     entries = [_EffectiveEntry(item) for item in original.entries]
     declared = shared.get("parameters", {})
     chosen = use.parameters if use else {}
-    if use is not None:
-        _apply_changes(entries, use, shared.get("algorithms"))
-        if unknown := sorted(chosen.keys() - declared.keys()):
-            message = (
-                f"{_use_ref(use)} of {use.recipe} gives unknown parameter(s) {unknown}; declared: {sorted(declared)}"
-            )
-            raise Refused(message)
+    if use is not None and (unknown := sorted(chosen.keys() - declared.keys())):
+        message = f"{_use_ref(use)} of {use.recipe} gives unknown parameter(s) {unknown}; declared: {sorted(declared)}"
+        raise Refused(message)
     by_id = {item.entry.id: item for item in entries}
     for name, parameter in declared.items():
         for target, key in parameter["targets"]:
             if target not in by_id:
                 message = f"parameter {name!r} sets {key!r} of step {target!r}, which the shared recipe lacks"
                 raise Refused(message)
-            by_id[target].assign({key: chosen.get(name, parameter["default"])}, name)
+            item = by_id[target]
+            item.assign({key: chosen.get(name, parameter["default"])}, name)
+            if name in chosen:
+                item.explicit_targets.append((name, key))
+    if use is not None:
+        _apply_changes(entries, use, shared.get("algorithms"))
     return entries
 
 
@@ -532,11 +534,18 @@ def _apply_changes(entries: list[_EffectiveEntry], use: recipe.Use, algorithms: 
     for change in use.changes:
         if "revise" in change:
             entries[where(change["revise"])].assign(change["parameters"], None)
-        elif "remove" in change:
-            del entries[where(change["remove"])]
-        elif "replace" in change:
-            item = recipe.entry(change["step"], algorithms=algorithms)
-            entries[where(change["replace"])] = _EffectiveEntry(item, "replace")
+        elif "remove" in change or "replace" in change:
+            action = "remove" if "remove" in change else "replace"
+            target = change[action]
+            index = where(target)
+            if explicit := entries[index].explicit_targets:
+                name, _ = explicit[0]
+                message = f"{_use_ref(use)} sets parameter {name!r} and cannot {action} its target step {target!r}"
+                raise Refused(message)
+            if action == "remove":
+                del entries[index]
+            else:
+                entries[index] = _EffectiveEntry(recipe.entry(change["step"], algorithms=algorithms), action)
         elif "freeze" not in change:
             index = where(change["after"]) + 1 if "after" in change else len(entries)
             entries.insert(index, _EffectiveEntry(recipe.entry(change["add"], algorithms=algorithms), "add"))
@@ -1594,6 +1603,11 @@ class _ShadowGraph:
     def _entry_targets(self, parent: str, item: _EffectiveEntry, lines: list[str]) -> dict[str, list[str]]:
         inner = item.entry
         path = f"{parent}/{inner.id}"
+        lines.extend(
+            f"{parent}: parameter {name!r} is overridden by the change revising {key!r} of step {path!r}"
+            for name, key in item.explicit_targets
+            if item.sources[key] is None
+        )
         if isinstance(inner, recipe.Use):
             return self.trace_use(replace(inner, id=path), lines, item.sources)
         if item.action and (blocked := self.blockers(path, allow_self=False)):
@@ -1630,18 +1644,17 @@ class _ShadowGraph:
 
 
 def shadowed(given: recipe.Recipe, evaluation: Evaluation) -> list[str]:
-    """A line for each Use parameter or edit targeting a step shadowed by active frozen step(s)."""
-    if not any(step.freeze for step in evaluation.steps):
-        return []
+    """A line for each use parameter or edit shadowed by a revision or a frozen step."""
     uses = [entry for entry in given.entries if isinstance(entry, recipe.Use)]
     if not uses:
         return []
-    can_reach_final, raw_children = _unfrozen_reachability(evaluation)
+    frozen = any(step.freeze for step in evaluation.steps)
+    can_reach_final, raw_children = _unfrozen_reachability(evaluation) if frozen else (set(), {})
     graph = _ShadowGraph(
         evaluation,
         can_reach_final,
         raw_children,
-        {step_id for step_id, _ in evaluation.reachable},
+        {step_id for step_id, _ in evaluation.reachable} if frozen else set(),
     )
     lines: list[str] = []
     for entry in uses:

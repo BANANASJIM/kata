@@ -476,13 +476,12 @@ def test_shadowed_use_changes(tmp_path: Path) -> None:
     lib = toy.library(tmp_path)
     clean = kata.Character(lib).use(shared, id="body")
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", kata.StepWarning)
+    with pytest.warns(kata.StepWarning, match="body: change revising 'delta'.*body/shape.*body/sim"):
         changed_revise = clean.changed(
             clean.recipe.revise("body", changes=({"revise": "shape", "parameters": {"delta": 4.0}},))
         )
-    assert changed_revise.warnings == ()
-    assert toy.xs(changed_revise.unfreeze("body/sim")["M"]) == [14, 24]
+    assert len(changed_revise.warnings) == 1
+    assert toy.xs(changed_revise.unfreeze("body/sim")["M"]) == [18, 28]
 
     extra_step = (
         kata.Character(lib)

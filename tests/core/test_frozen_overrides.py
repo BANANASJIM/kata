@@ -124,34 +124,34 @@ def test_nested_revision_only_targets_the_use_in_place_when_applied(tmp_path: Pa
 
 
 @pytest.mark.parametrize("blocked", [True, False])
-def test_forwarded_parameter_follows_nested_replacement(tmp_path: Path, *, blocked: bool) -> None:
+def test_nested_replacement_keeps_its_parameters_and_refuses_forwarding(tmp_path: Path, *, blocked: bool) -> None:
     lib, before, after = _presets(tmp_path)
     original, replacement = (after, before) if blocked else (before, after)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", kata.StepWarning)
-        top = kata.Character(lib).use(_wrapper(lib, original), id="top", height=7.0)
+    top = kata.Character(lib).use(_wrapper(lib, original), id="top")
     item = kata.Character(lib).use(replacement, id="in").recipe.to_json(include_source=False)["entries"][0]
-    edit = {"replace": "in", "step": item}
+    edit = {"replace": "in", "step": {**item, "parameters": {"lift": 7.0}}}
     with warnings.catch_warnings(record=True) as emitted:
         warnings.simplefilter("always", kata.StepWarning)
         changed = top.changed(top.recipe.revise("top", changes=(edit,)))
-        higher = changed.revise("top", height=8.0)
+    with pytest.raises(kata.Refused, match=r"use 'top'.*parameter 'height'.*replace.*'in'"):
+        changed.revise("top", height=8.0)
     if blocked:
-        assert len(emitted) == 2
+        assert len(emitted) == 1
         assert len(changed.warnings) == 1
-        assert "top: parameter 'height' targets step 'top/in/shape'" in changed.warnings[0]
+        assert "top/in: parameter 'lift' targets step 'top/in/shape'" in changed.warnings[0]
         assert "c.unfreeze('top/in/sim')" in changed.warnings[0]
-        assert toy.xs(changed["M"]) == toy.xs(higher["M"]) == [14, 24]
+        assert toy.xs(changed["M"]) == [14, 24]
         assert toy.xs(changed.unfreeze("top/in/sim")["M"]) == [21, 31]
     else:
         assert not emitted
-        assert changed.warnings == higher.warnings == ()
+        assert changed.warnings == ()
         assert toy.xs(changed["M"]) == [11, 21]
-        assert toy.xs(higher["M"]) == [12, 22]
 
 
 @pytest.mark.parametrize("height", [0.0, 7.0])
-def test_forwarding_supersedes_revision_even_at_default_and_after_resharing(tmp_path: Path, height: float) -> None:
+def test_revision_overrides_explicit_forwarding_even_at_default_and_after_resharing(
+    tmp_path: Path, height: float
+) -> None:
     frozen, preset, _ = _build_frozen_preset(tmp_path)
     lib = frozen.library
     wrapper = _wrapper(lib, preset)
@@ -159,21 +159,22 @@ def test_forwarding_supersedes_revision_even_at_default_and_after_resharing(tmp_
         warnings.simplefilter("ignore", kata.StepWarning)
         top = kata.Character(lib).use(wrapper, id="top", height=height)
     edit = {"revise": "in", "parameters": {"lift": 8.0}}
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", kata.StepWarning)
+    with pytest.warns(kata.StepWarning, match="top: parameter 'height'.*revising 'lift'"):
         changed = top.changed(top.recipe.revise("top", changes=(edit,)))
     published = changed.share("wrapped", include_frozen=True, **toy.ABOUT)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", kata.StepWarning)
+    with pytest.warns(kata.StepWarning, match="out/top: parameter 'height'.*revising 'lift'"):
         nested = kata.Character(lib).use(published, id="out")
     for character, prefix in ((changed, "top"), (nested, "out/top")):
-        assert len(character.warnings) == int(height != 0.0)
-        if height:
-            assert f"{prefix}: parameter 'height'" in character.warnings[0]
-        assert toy.xs(character.unfreeze(f"{prefix}/in/sim")["M"]) == [14 + height, 24 + height]
+        assert len(character.warnings) == 2
+        conflict, blocked = character.warnings
+        assert f"{prefix}: parameter 'height'" in conflict
+        assert f"{prefix}: change revising 'lift' targets step '{prefix}/in/shape'" in blocked
+        unfrozen = character.unfreeze(f"{prefix}/in/sim")
+        assert unfrozen.warnings == (conflict,)
+        assert toy.xs(unfrozen["M"]) == [22, 32]
 
 
-def test_forwarding_only_suppresses_the_revised_fields_it_sets(tmp_path: Path) -> None:
+def test_revisions_to_forwarded_and_local_fields_both_reach_frozen_steps(tmp_path: Path) -> None:
     frozen, _, _ = _build_frozen_preset(tmp_path)
     lib = frozen.library
     preset = frozen.share(
@@ -189,9 +190,9 @@ def test_forwarding_only_suppresses_the_revised_fields_it_sets(tmp_path: Path) -
     edit = {"revise": "in", "parameters": {"lift": 8.0, "bake": 5.0}}
     with pytest.warns(kata.StepWarning, match="change revising 'bake'.*top/in/sim"):
         changed = top.changed(top.recipe.revise("top", changes=(edit,)))
-    assert len(changed.warnings) == 1
-    assert "lift" not in changed.warnings[0]
-    assert toy.xs(changed.unfreeze("top/in/sim")["M"]) == [16, 26]
+    assert len(changed.warnings) == 2
+    assert "change revising 'lift' targets step 'top/in/shape'" in changed.warnings[0]
+    assert toy.xs(changed.unfreeze("top/in/sim")["M"]) == [24, 34]
 
 
 def test_unsummarized_wrapper_needs_library_but_clean_share_does_not(tmp_path: Path) -> None:

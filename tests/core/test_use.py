@@ -60,6 +60,103 @@ def test_revising_a_use_changes_its_parameters(lib: kata.Library) -> None:
     assert toy.xs(c.revise("left", lift=5)["rider"]) == [6, 16]
 
 
+@pytest.fixture
+def used(lib: kata.Library) -> kata.Character:
+    c = kata.Character(lib, cache=False).apply(load, "part", id="base", value=toy_host(lib))
+    c = c.apply(toy.shift, "part", id="move", delta=1)
+    shared = c.share("moving", parameters={"lift": {"default": 2, "targets": [["move", "delta"]]}}, **toy.ABOUT)
+    return kata.Character(lib, cache=False).use(shared, id="u")
+
+
+def test_step_revision_overrides_the_shared_default(used: kata.Character) -> None:
+    edit = {"revise": "move", "parameters": {"delta": 4}}
+    revised = used.recipe.revise("u", changes=(edit,))
+    assert used.plan(revised) == ["u/move"]
+    changed = used.changed(revised)
+    assert toy.xs(used["part"]) == [2, 12]
+    assert toy.xs(changed["part"]) == [4, 14]
+    assert changed.warnings == ()
+
+
+def test_removing_a_default_target_leaves_the_previous_value(used: kata.Character) -> None:
+    changed = used.changed(used.recipe.revise("u", changes=({"remove": "move"},)))
+    assert [step.id for step in changed.steps] == ["u/base"]
+    assert toy.xs(changed["part"]) == [0, 10]
+    assert changed.warnings == ()
+
+
+@pytest.mark.parametrize("new_id", ["move", "other"])
+def test_replacement_keeps_its_own_parameters(used: kata.Character, new_id: str) -> None:
+    step = used.library.get("moving").content["entries"][1]
+    edit = {"replace": "move", "step": {**step, "id": new_id, "parameters": {"delta": 6}}}
+    changed = used.changed(used.recipe.revise("u", changes=(edit,)))
+    assert changed.steps[-1].id == f"u/{new_id}"
+    assert toy.xs(changed["part"]) == [6, 16]
+    assert changed.warnings == ()
+
+
+@pytest.mark.parametrize("action", ["remove", "replace"])
+def test_change_cannot_discard_an_explicit_parameter_target(used: kata.Character, action: str) -> None:
+    edit = {action: "move"}
+    if action == "replace":
+        edit["step"] = used.library.get("moving").content["entries"][1]
+    revised = used.recipe.revise(
+        "u", parameters={"lift": 2}, changes=({"revise": "move", "parameters": {"delta": 4}}, edit)
+    )
+    with pytest.raises(kata.Refused, match=rf"use 'u'.*parameter 'lift'.*{action}.*'move'"):
+        used.changed(revised)
+
+
+def test_revision_shadows_an_explicit_parameter_and_round_trips(used: kata.Character, tmp_path: Path) -> None:
+    edit = {"revise": "move", "parameters": {"delta": 4}}
+    revised = used.recipe.revise("u", parameters={"lift": 3}, changes=(edit,))
+    with pytest.warns(kata.StepWarning, match="u: parameter 'lift'.*revis.*'delta'.*'u/move'"):
+        changed = used.changed(revised)
+    assert toy.xs(changed["part"]) == [4, 14]
+    assert len(changed.warnings) == 1
+    assert changed.plan(revised.revise("u", parameters={"lift": 9})) == []
+    assert changed.plan(revised.revise("u", changes=())) == ["u/move"]
+    restored = changed.changed(revised.revise("u", changes=()))
+    assert toy.xs(restored["part"]) == [3, 13]
+    assert restored.warnings == ()
+    expected = changed._evaluation.fingerprint("u/move")  # noqa: SLF001
+    for mode in ("reachable", "none"):
+        folder = tmp_path / mode
+        kata.save(changed, folder, cache=mode)
+        reopened = kata.open(folder, toy.library(tmp_path), cache=False)
+        assert reopened.recipe == changed.recipe
+        assert reopened._evaluation.fingerprint("u/move") == expected  # noqa: SLF001
+        assert reopened.plan(reopened.recipe) == ([] if mode == "reachable" else ["u/base", "u/move"])
+        assert toy.xs(reopened["part"]) == [4, 14]
+        assert reopened.warnings == changed.warnings
+
+
+def test_revision_only_overrides_one_of_several_targets(used: kata.Character) -> None:
+    pair = used.apply(toy.shift, "part", id="second", delta=0)
+    shared = pair.share(
+        "pair", parameters={"amount": {"default": 1, "targets": [["u", "lift"], ["second", "delta"]]}}, **toy.ABOUT
+    )
+    edit = {"revise": "u", "parameters": {"lift": 4}}
+    with pytest.warns(kata.StepWarning, match="parameter 'amount'.*revising 'lift'.*'top/u'"):
+        changed = kata.Character(used.library).use(shared, id="top").replace("top", shared, amount=3, changes=[edit])
+    assert len(changed.warnings) == 1
+    assert toy.xs(changed["part"]) == [7, 17]
+    assert changed.plan(changed.recipe.revise("top", parameters={"amount": 5})) == ["top/second"]
+
+
+def test_changes_cannot_repair_an_invalid_declaration(used: kata.Character) -> None:
+    lib = used.library
+    content = lib.get("moving").content
+    parameters = {"lift": {"default": 2, "targets": [["missing", "delta"]]}}
+    raw = lib.add("raw", {**content, "parameters": parameters}, kind="recipe", **toy.ABOUT)
+    added = {**content["entries"][1], "id": "missing"}
+    revised = used.recipe.revise("u", recipe=raw.id, sha256=raw.sha256, changes=({"add": added},))
+    with pytest.raises(kata.Refused, match="parameter 'lift' sets 'delta' of step 'missing'"):
+        used.changed(revised)
+    with pytest.raises(kata.Refused, match="unknown parameter"):
+        used.changed(revised.revise("u", parameters={"typo": 3}, changes=({"remove": "missing"},)))
+
+
 def test_an_outer_slot_left_unpointed_is_refused(lib: kata.Library) -> None:
     with pytest.raises(kata.Refused, match="outer slot 'host'"):
         kata.Character(lib).use(_shared(lib), id="left")
