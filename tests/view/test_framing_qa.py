@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import warnings
 
@@ -11,6 +12,8 @@ import pytest
 import kata
 from kata.inspect import compare_metrics, contact_sheet, frame_camera, image_camera, orbit_camera, render_orbit
 from kata.kernels.camera import CameraPlane, solve_perspective_pnp
+from kata.view.intersections import layer_intersections
+from kata.view.overlay import intersection_overlay
 
 
 def _rect_box(
@@ -362,3 +365,117 @@ def test_top_level_and_spec_exports_for_new_helpers() -> None:
     assert kata.spec("frame_camera")["name"] == "kata.frame_camera"
     assert kata.spec("compare_metrics")["name"] == "kata.compare_metrics"
     assert kata.spec("contact_sheet")["name"] == "kata.inspect.contact_sheet"
+
+
+@pytest.mark.gpu
+def test_study_layers_reports_hidden_crossing_and_locks_framing() -> None:
+    lower = kata.Geometry.polygons([[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], [[0, 1, 2, 3]], 4, face_ids=[27])
+    through = kata.Geometry.polygons([[0.25, -1, -0.5], [0.25, 1, -0.5], [0.25, 0, 0.5]], [[0, 1, 2]], face_ids=[92])
+    occluder = lower.replace(point={"position": lower.point["position"] * 1.5 + [0, 0, 1]})
+    scene = {"lower": lower, "through": through, "occluder": occluder}
+    views = {"Front": (0.0, 0.0), "Three-quarter": (30.0, 15.0)}
+    result = kata.study_layers(scene, ["lower", "through"], views=views, size=(96, 80))
+    report = result["report"]
+    assert report["cross_length"] == pytest.approx(1.0)
+    assert len(report["segments"]) == 2
+    assert {tuple(segment["face_ids"]) for segment in report["segments"]} == {(27, 92)}
+    assert all(
+        segment["slots"] == ["lower", "through"] and segment["kind"] == "cross" for segment in report["segments"]
+    )
+    assert not report["points"]
+    assert not report["coplanar"]
+    assert json.loads(json.dumps(report, allow_nan=False)) == report
+    front = result["views"]["Front"]
+    camera = result["framing"]["cameras"]["Front"]
+    (px, py), _ = CameraPlane(camera, (96, 80)).pixels([0.25, 0.0, 0.0])
+    x, y = int(px), int(py)
+    hit = front["context"].pick(x, y)
+    assert hit is not None
+    assert hit["slot"] == "occluder"
+    r, g, b = front["lines"].pixels[y, x, :3].astype(int)
+    assert r - max(g, b) > 100
+    assert result["sheet"].pixels.shape[0] > 2 * 80
+
+    stored = json.loads(json.dumps(result["framing"], allow_nan=False))
+    moved = lower.replace(point={"position": lower.point["position"] + [4, 0, 0]})
+    retake = kata.study_layers(
+        scene | {"lower": moved}, ["lower", "through"], views=views, framing=stored, size=(32, 32)
+    )
+    assert retake["framing"] == stored
+    assert retake["report"]["cross_length"] == 0.0
+    for name, view in retake["views"].items():
+        for picture in (view["context"], view["group"], view["clay"], *view["solo"].values()):
+            assert picture.camera.to_plain() == stored["cameras"][name]
+            assert picture.images["color"].pixels.shape[:2] == (80, 96)
+    with pytest.raises(ValueError, match="camera names"):
+        kata.study_layers(scene, ["lower"], views={"Back": (180.0, 0.0)}, framing=stored)
+
+
+@pytest.mark.gpu
+def test_study_group_color_survives_slot_changes_and_context_is_measured() -> None:
+    fixed = _rect_box(half=(0.25, 0.25, 0.25))
+    other = _rect_box(center=(-1, 0, 0), half=(0.25, 0.25, 0.25))
+    scene = {"層": fixed, "a": other}
+    views = {"Front": (0.0, 0.0)}
+    full = kata.study_layers(scene, ["a", "層"], views=views, size=(96, 80))
+    reduced = kata.study_layers(scene, ["層"], views=views, framing=full["framing"])
+    a, b = (study["views"]["Front"]["group"].images["color"].pixels for study in (full, reduced))
+    (x, y), _ = CameraPlane(full["framing"]["cameras"]["Front"], (96, 80)).pixels([0.0, 0.0, 0.25])
+    np.testing.assert_array_equal(a[int(y), int(x)], b[int(y), int(x)])
+    (x_other, y_other), _ = CameraPlane(full["framing"]["cameras"]["Front"], (96, 80)).pixels([-1.0, 0.0, 0.25])
+    assert not np.array_equal(a[int(y), int(x)], a[int(y_other), int(x_other)])
+    # Changing selection leaves the other surface in context and in the report.
+    shifted = other.replace(point={"position": other.point["position"] + [0.8, 0, 0.125]})
+    intersected = kata.study_layers(scene | {"a": shifted}, ["層"], views=views, framing=full["framing"])
+    assert intersected["report"]["cross_length"] > 0
+    assert all(row["slots"] == ["a", "層"] for row in intersected["report"]["segments"])
+
+
+def test_intersection_overlay_clips_perspective_behind_near_plane() -> None:
+    image = kata.Image(np.zeros((64, 64, 3), dtype=np.uint8), "srgb")
+    camera = {"position": [0, 0, 0], "look_at": [0, 0, -1], "fov": 90, "near": 1, "far": 5}
+    overlay = intersection_overlay(
+        image,
+        camera,
+        [
+            {"p0": [-1.6, 0, 0.5], "p1": [1, 0, -2], "kind": "cross"},
+            {"p0": [-0.1, 0.5, -0.5], "p1": [0.1, 0.5, 0.5], "kind": "edge"},
+            {"p0": [-1, 1, -8], "p1": [1, 1, -7], "kind": "edge"},
+            {"p0": [-4, -0.5, -2], "p1": [1, -0.5, -2], "kind": "edge"},
+        ],
+    ).pixels[..., :3]
+    assert np.flatnonzero(overlay[32, :, 0]).tolist() == list(range(30, 48))
+    assert np.all(overlay[32, 32:48, 0] > overlay[32, 32:48, 1])
+    assert overlay[40, 0, 0] > overlay[40, 0, 1] > overlay[40, 0, 2]
+    assert not overlay[:30].any()
+
+
+def test_layer_report_omits_fan_contacts_inside_coplanar_area() -> None:
+    quad = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], 4, face_ids=[29])
+    report = layer_intersections({"a": quad, "b": quad}, ["b"])
+    assert report == {
+        "segments": [],
+        "cross_length": 0.0,
+        "coplanar": [{"slots": ["a", "b"], "face_ids": [29, 29]}],
+        "points": [],
+    }
+
+
+@pytest.mark.gpu
+def test_study_layers_frames_geometry_inside_the_default_near_distance() -> None:
+    small = _rect_box(half=(0.0005, 0.0005, 0.0005))
+    study = kata.study_layers({"small": small}, ["small"], views={"Front": (0.0, 0.0)}, size=(48, 48))
+    mask = study["views"]["Front"]["clay"].images["mask"].pixels
+    assert mask[24, 24]
+
+
+@pytest.mark.gpu
+def test_study_layers_ignores_unreferenced_points_behind_camera_and_is_exported() -> None:
+    assert "study_layers" in kata.inspect.__all__
+    corners = [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]]
+    clean = kata.Geometry.polygons(corners, [[0, 1, 2, 3]], 4)
+    stray = kata.Geometry.polygons([*corners, [0.0, 0.0, 100.0]], [[0, 1, 2, 3]], 4)
+    expected = kata.study_layers({"panel": clean}, ["panel"], views={"Front": (0.0, 0.0)}, size=(48, 48))
+    study = kata.study_layers({"panel": stray}, ["panel"], views={"Front": (0.0, 0.0)}, size=(48, 48))
+    assert study["framing"] == expected["framing"]
+    assert study["views"]["Front"]["clay"].images["mask"].pixels[24, 24]

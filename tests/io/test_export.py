@@ -3159,3 +3159,46 @@ def test_export_vrm_and_glb_round_trip_plane_collider_and_cone_hinge_limits(tmp_
     assert glb_back["spring_bones"].to_plain()["colliders"]["collider_0"]["shape"]["kind"] == "plane"
 
     assert _validate_vrm(vrm_path)["issues"]["numErrors"] == 0
+
+
+def test_vrm_mtoon_reports_screen_space_rim_losses() -> None:
+    rim = {
+        "color": [0.85, 0.8, 1.0],
+        "lighting_mix": 0.3,
+        "fresnel_power": 6.0,
+        "lift": 0.08,
+        "depth_width_px": 2.5,
+        "depth_threshold": 0.02,
+    }
+    values = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": {"image": "image/albedo"}},
+            "kata_toon": {"rim": rim},
+            "draw": {},
+        }
+    )
+    vrm, export_report = kata.export_vrm(values, meta=META)
+    mtoon = _gltf_json(vrm)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon == {
+        "parametricRimColorFactor": pytest.approx(rim["color"]),
+        "rimLightingMixFactor": pytest.approx(rim["lighting_mix"]),
+        "parametricRimFresnelPowerFactor": pytest.approx(rim["fresnel_power"]),
+        "parametricRimLiftFactor": pytest.approx(rim["lift"]),
+        "specVersion": "1.0",
+    }
+    preview, preview_report = kata.map_for_export(values, "vrm1")
+    preview_material = preview["material/skin"]
+    assert isinstance(preview_material, Data)
+    assert preview_material.value["kata_toon"]["rim"] == {
+        key: pytest.approx(rim[key]) for key in ("color", "lighting_mix", "fresnel_power", "lift")
+    }
+    for report in (export_report, preview_report):
+        losses = {
+            entry["note"]
+            for entry in report["manifest"]
+            if entry["kind"] == "dropped" and entry["subject"] == "material skin"
+        }
+        assert losses >= {
+            "kata_toon.rim.depth_width_px unsupported in VRM 1.0 MToon",
+            "kata_toon.rim.depth_threshold unsupported in VRM 1.0 MToon",
+        }
