@@ -2,7 +2,7 @@ use super::super::Skeleton;
 use super::{Geometry, Part, Parts, anatomy::meshes, from_python, from_python_opt, input, to_python};
 use kata_face::{
     eyes::{build, data},
-    review,
+    mouth, review,
 };
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
@@ -77,6 +77,74 @@ pub(super) fn kernel_eye_layers<'py>(
         to_python(py, &report)?,
     ))
 }
+#[pyfunction]
+pub(super) fn kernel_mouth_design(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    to_python(py, &mouth::data::data().map_err(input)?.design)
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_mouth_rig<'py>(
+    py: Python<'py>,
+    face: Geometry,
+    skeleton: Option<&Skeleton>,
+    known: Option<&Bound<'py, PyAny>>,
+    design: Option<&Bound<'py, PyAny>>,
+    lips: &Bound<'py, PyAny>,
+    opening: Option<&Bound<'py, PyAny>>,
+    joints: BTreeMap<String, String>,
+) -> PyResult<Rigged<'py>> {
+    let ctx = mouth::build::Context {
+        skeleton: skeleton.map(|s| s.inner.clone()),
+        joints,
+    };
+    let (mesh, rig, found) = mouth::build::rig(
+        face.0,
+        ctx,
+        from_python_opt(known, "mouth")?,
+        from_python_opt(design, "design")?.as_ref(),
+        &from_python(lips, "lips")?,
+        from_python_opt(opening, "opening")?.as_ref(),
+    )
+    .map_err(input)?;
+    Ok((
+        Part(mesh),
+        Skeleton::from_model(rig),
+        to_python(py, &found.expressions)?,
+        to_python(py, &found.report)?,
+        to_python(py, &found.known)?,
+    ))
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_mouth_layers<'py>(
+    py: Python<'py>,
+    face: Geometry,
+    skeleton: &Skeleton,
+    known: &Bound<'py, PyAny>,
+    design: Option<&Bound<'py, PyAny>>,
+    selection: &Bound<'py, PyAny>,
+    joints: BTreeMap<String, String>,
+) -> PyResult<(BTreeMap<String, Part>, Bound<'py, PyAny>)> {
+    let ctx = mouth::build::Context {
+        skeleton: Some(skeleton.inner.clone()),
+        joints,
+    };
+    let (parts, report) = mouth::build::layers(
+        &face.0,
+        ctx,
+        &from_python(known, "mouth")?,
+        from_python_opt(design, "design")?.as_ref(),
+        from_python(selection, "selection")?,
+    )
+    .map_err(input)?;
+    Ok((
+        parts.into_iter().map(|(name, m)| (name, Part(m))).collect(),
+        to_python(py, &report)?,
+    ))
+}
+
 #[pyfunction]
 pub(super) fn kernel_face_measure<'py>(
     py: Python<'py>,

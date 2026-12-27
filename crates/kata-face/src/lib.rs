@@ -1,5 +1,6 @@
-//! Face readback from landmarks and regions, and eyes.
+//! Face readback from landmarks and regions, eyes, and mouths.
 pub mod eyes;
+pub mod mouth;
 pub mod review;
 
 use serde_json::Value;

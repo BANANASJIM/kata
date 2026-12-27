@@ -276,6 +276,9 @@ def test_built_in_morphs_are_registered() -> None:
         rigged, _ = face.eye_rig(head, design=design)
         layers, _ = face.eye_layers(rigged["face"], rigged["skeleton"], design=design)
         parts += [rigged["face"], *layers.values()]
+    mouth_rigged, _ = face.mouth_rig(head)
+    mouth_parts, _ = face.mouth_layers(mouth_rigged["face"], mouth_rigged["skeleton"])
+    parts += [mouth_rigged["face"], *mouth_parts.values()]
     lift = {"basis": {"eye.blink.L": 0.5}}
     parts.append(expression.expression_bind(rigged["face"], iterations=1, controls={"lift": lift})[0])
 

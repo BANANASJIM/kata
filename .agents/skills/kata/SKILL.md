@@ -248,6 +248,8 @@ Eyes that blink, look and smile, and facial measurements. Import via `from kata.
 | `eye_layers` | step | Build the eye behind the lids of a face from `eye_rig`: iris, pupil, highlight, cornea, white, inner lid, shadow. |
 | `eye_rig` | step | Make the eyelids of a face blink, smile and follow the gaze, and give it joints for the eyes. |
 | `face_measure` | query | Measure an explicit rig, optionally sampling expression closures and iris travel. |
+| `mouth_layers` | step | Build all-quad oral cavity, stylized upper/lower dental arches, and tongue anchored to `whole["mouth"]`. |
+| `mouth_rig` | step | Seal the resting lip profile, tag mouth curves, and author fold-free VRM 1.0 viseme and expression morphs. |
 
 ### `kata.algorithms.garment`
 

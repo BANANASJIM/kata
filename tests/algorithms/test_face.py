@@ -9,6 +9,7 @@ import pytest
 from kata.algorithms import expression, face, layer, mesh, rig, shape, skin
 from kata.core import algorithm, packing
 from kata.core.value import Data, Geometry, Skeleton
+from kata.kernels import native
 from tests.algorithms.face_fixtures import face_mask
 from tests.algorithms.strokes import off_skin, spans
 
@@ -956,3 +957,430 @@ def test_default_eyes_clear_the_white_at_full_turns_and_linear_midpoints(head: G
             # A turned rim can leave the footprint of the white. Both poles must still lie over it.
             assert {0, len(points) // 2} <= set(hits["ray"])
             assert np.all(hits["point"][:, 2] < points[hits["ray"], 2]), (label, yaw, pitch)
+
+
+def _mouth_rim(g: Geometry, edge: str, state: str | None = None) -> np.ndarray[Any, Any]:
+    names = sorted(name for name in g.whole["landmarks"] if name.startswith(f"mouth.{edge}."))
+    rows = packing.anchor_rows(g, [g.whole["landmarks"][name] for name in names])
+    vertices = [int(packing.triangles(g)[row["face"], np.argmax(row["barycentric"])]) for row in rows]
+    shift = g.point[f"morph/{state}"] if state else 0
+    return np.asarray((g.point["position"] + shift)[vertices], dtype=float)
+
+
+def test_mouth_rig_seals_rest_lips_and_authors_vrm_visemes(head: Geometry) -> None:
+    assert {"mouth_rig", "mouth_layers"} <= {name for name, _ in algorithm.TABLE}
+    values, report = face.mouth_rig(head)
+    g, skel, expr = values["face"], values["skeleton"], values["expressions"]
+    assert isinstance(g, Geometry)
+    assert isinstance(skel, Skeleton)
+    assert isinstance(expr, Data)
+    assert np.all(g.face["size"] == 4)
+    np.testing.assert_array_equal(g.face["id"], head.face["id"])
+    assert {"head", "jaw"} <= set(skel.names)
+
+    # Whole metadata and curves are recorded.
+    assert "mouth" in g.whole
+    meta = g.whole["mouth"]["meta"]
+    assert meta["width"] > 0.01
+    assert {"center", "width", "corner_l", "corner_r", "jaw_pivot", "cavity_frame"} <= set(meta)
+    assert "region/mouth.upper" in g.edge
+    assert "region/mouth.lower" in g.edge
+    assert {"mouth.R", "mouth.L", "mouth.upper.00", "mouth.lower.00"} <= set(g.whole["landmarks"])
+
+    # Sealed rest lip profile and zero crossings/reversals across VRM 1.0 visemes + expressions.
+    meas = report["measurements"]
+    assert meas["rest_lip_crossings"] == 0
+    assert meas["rest_self_intersections"] == 0
+    assert meas["rest_seal_gap_m"] < 2e-4
+    assert meas["is_symmetric"] is True
+    assert meas["symmetry_max_error_m"] < 1e-4
+
+    vrm_visemes = ("mouth.aa", "mouth.ih", "mouth.ou", "mouth.ee", "mouth.oh")
+    expressions_expected = (*vrm_visemes, "mouth.smile", "mouth.frown", "mouth.open")
+    for name in expressions_expected:
+        assert f"morph/{name}" in g.point
+        assert name in expr.value
+        vm = meas["visemes"][name]
+        assert vm["lip_crossings"] == 0, name
+        assert vm["self_intersections"] == 0, name
+        assert vm["reversed_triangles"] == 0, name
+
+    assert meas["visemes"]["mouth.aa"]["opening_height_m"] > meas["visemes"]["mouth.ih"]["opening_height_m"] > 0.002
+    assert meas["visemes"]["mouth.ih"]["opening_width_m"] > meas["visemes"]["mouth.ou"]["opening_width_m"]
+
+    # Bilateral X=0 symmetry on rest rim and all authored visemes.
+    for state in (None, *expressions_expected):
+        for edge in ("upper", "lower"):
+            pts = _mouth_rim(g, edge, state)
+            mirrored = pts[::-1].copy()
+            mirrored[:, 0] *= -1.0
+            np.testing.assert_allclose(pts, mirrored, atol=2e-5, err_msg=f"{state}:{edge}")
+
+
+def test_mouth_rig_edge_region_detection_without_landmarks(head: Geometry) -> None:
+    rigged, _ = face.mouth_rig(head)
+    tagged = rigged["face"]
+    # Strip landmarks and test auto-detection from edge["region/mouth.upper"] / edge["region/mouth.lower"].
+    bare = head.replace(
+        edge={
+            "point": tagged.edge["point"],
+            "region/mouth.upper": tagged.edge["region/mouth.upper"],
+            "region/mouth.lower": tagged.edge["region/mouth.lower"],
+        },
+        whole={"landmarks": {}},
+    )
+    out, report = face.mouth_rig(bare)
+    assert report["measurements"]["rest_lip_crossings"] == 0
+    assert {"mouth.R", "mouth.L", "mouth.upper.00", "mouth.lower.00"} <= set(out["face"].whole["landmarks"])
+
+    # Also test explicit combined edge_region selector.
+    rim_mask = tagged.edge["region/mouth.upper"] | tagged.edge["region/mouth.lower"]
+    combined = head.replace(
+        edge={"point": tagged.edge["point"], "region/mouth_rim": rim_mask},
+        whole={"landmarks": {}},
+    )
+    out2, report2 = face.mouth_rig(combined, opening={"edge_region": "mouth_rim", "mirror": True})
+    assert report2["measurements"]["rest_lip_crossings"] == 0
+    assert out2["face"].point["morph/mouth.aa"].shape == head.point["position"].shape
+
+
+def test_mouth_rig_preserves_hand_edits_until_redrawn(head: Geometry) -> None:
+    first, _ = face.mouth_rig(head)
+    edited_face = first["face"]
+    # Re-running without changes leaves rest positions bit-exact.
+    idempotent, _ = face.mouth_rig(edited_face, first["skeleton"])
+    np.testing.assert_array_equal(idempotent["face"].point["position"], edited_face.point["position"])
+
+    bump = np.zeros_like(edited_face.point["morph/mouth.smile"])
+    bump[np.abs(edited_face.point["position"][:, 0]) < 0.02, 1] = 0.0015
+    sculpted = edited_face.replace(point={"morph/mouth.smile": edited_face.point["morph/mouth.smile"] + bump})
+
+    rebuilt, report = face.mouth_rig(sculpted, first["skeleton"], design={"cavity_depth": 0.95})
+    assert any("mouth.smile" in w and "changed by hand" in w for w in report.get("warnings", ()))
+    np.testing.assert_allclose(
+        rebuilt["face"].point["morph/mouth.smile"],
+        sculpted.point["morph/mouth.smile"],
+        atol=2e-5,
+    )
+
+    # Explicitly redrawing mouth.smile drops the hand edit.
+    line = [[-0.017, -0.031], [0.0, -0.032], [0.017, -0.031]]
+    redrawn, report2 = face.mouth_rig(sculpted, first["skeleton"], lips={"mouth.smile": line})
+    assert any("mouth.smile" in w and "replaced hand edits" in w for w in report2.get("warnings", ()))
+    assert not np.allclose(redrawn["face"].point["morph/mouth.smile"], sculpted.point["morph/mouth.smile"], atol=5e-4)
+
+
+def _assert_clean_uvs(role: str, part: Geometry) -> None:
+    uv = part.corner["uv"]
+    assert np.isfinite(uv).all()
+    assert float(uv.min()) >= 0.0
+    assert float(uv.max()) <= 1.0
+    uv_report = native.uv_inspect(part.point["position"], part.face["size"], part.corner["point"], uv)
+    assert uv_report["overlap_fraction"] == 0.0, (role, uv_report)
+    assert uv_report["exact_overlap_pairs"] == 0, (role, uv_report)
+    assert uv_report["flipped_triangles"] == 0, (role, uv_report)
+    assert uv_report["out_of_unit_fraction"] == 0.0, (role, uv_report)
+    assert np.isfinite(uv_report["stretch_linf"]), (role, uv_report)
+    assert uv_report["stretch_linf"] < 10.0, (role, uv_report)
+    quad_uvs = uv.reshape(-1, 4, 2)
+    for tri_idx in ((0, 1, 2), (0, 2, 3)):
+        a, b, c = quad_uvs[:, tri_idx[0]], quad_uvs[:, tri_idx[1]], quad_uvs[:, tri_idx[2]]
+        areas = 0.5 * np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+        assert float(areas.min()) > 1e-8, (role, float(areas.min()))
+
+
+def test_mouth_layers_quad_topology_uvs_regions_and_clearance(head: Geometry) -> None:
+    rigged, _ = face.mouth_rig(head)
+    parts, report = face.mouth_layers(rigged["face"], rigged["skeleton"])
+    expected_roles = {
+        "cavity": "region/mouth.cavity",
+        "teeth_upper": "region/mouth.teeth_upper",
+        "teeth_lower": "region/mouth.teeth_lower",
+        "tongue": "region/mouth.tongue",
+    }
+    assert set(parts) == set(expected_roles)
+
+    for role, region_col in expected_roles.items():
+        part = parts[role]
+        assert np.all(part.face["size"] == 4), role
+        assert region_col in part.face
+        assert np.all(part.face[region_col]), role
+        assert "skin_joint" in part.point
+        assert "skin_weight" in part.point
+        _assert_clean_uvs(role, part)
+
+    # Lower teeth and tongue track jaw drop in mouth.aa.
+    assert float(parts["teeth_lower"].point["morph/mouth.aa"][:, 1].min()) < -1e-4
+    assert float(parts["tongue"].point["morph/mouth.aa"][:, 1].min()) < -1e-4
+
+    clr = report["clearance"]
+    assert clr["total_crossings"] == 0, clr
+    assert clr["max_poke_through_m"] == 0.0, clr
+    all_poses = (
+        "rest",
+        "mouth.aa",
+        "mouth.ih",
+        "mouth.ou",
+        "mouth.ee",
+        "mouth.oh",
+        "mouth.smile",
+        "mouth.frown",
+        "mouth.open",
+    )
+    for pose in all_poses:
+        assert pose in clr["poses"]
+        p_clr = clr["poses"][pose]
+        assert p_clr["max_poke_through_m"] == 0.0, pose
+        assert p_clr["cavity_teeth_crossings"] == 0, pose
+        assert p_clr["cavity_tongue_crossings"] == 0, pose
+
+    # Direct native.intersecting_faces verification across all interior and skin pairs on every pose.
+    def _posed_pts(g: Geometry, pose_name: str) -> np.ndarray[Any, Any]:
+        pts: np.ndarray[Any, Any] = np.asarray(g.point["position"], dtype=np.float32)
+        if pose_name != "rest" and f"morph/{pose_name}" in g.point:
+            pts = np.asarray(pts + g.point[f"morph/{pose_name}"], dtype=np.float32)
+        return pts
+
+    face_tris = packing.triangles(rigged["face"])
+    part_tris = {role: packing.triangles(part) for role, part in parts.items()}
+    pairs_to_check = (
+        ("cavity", "teeth_upper"),
+        ("cavity", "teeth_lower"),
+        ("cavity", "tongue"),
+        ("teeth_upper", "teeth_lower"),
+        ("tongue", "teeth_upper"),
+        ("tongue", "teeth_lower"),
+    )
+    for pose in all_poses:
+        fpos = _posed_pts(rigged["face"], pose)
+        for a, b in pairs_to_check:
+            hits = native.intersecting_faces(
+                _posed_pts(parts[a], pose), part_tris[a], _posed_pts(parts[b], pose), part_tris[b]
+            )
+            assert len(hits["crossing"]) == 0, (pose, a, b, len(hits["crossing"]))
+        for role, part in parts.items():
+            hits = native.intersecting_faces(_posed_pts(part, pose), part_tris[role], fpos, face_tris)
+            assert len(hits["crossing"]) == 0, (pose, role, "skin", len(hits["crossing"]))
+
+    # Subset roles & tessellation presets.
+    sub, _ = face.mouth_layers(rigged["face"], rigged["skeleton"], roles=["cavity", "tongue"], tessellation="coarse")
+    assert set(sub) == {"cavity", "tongue"}
+    assert len(sub["cavity"].face["id"]) < len(parts["cavity"].face["id"])
+
+
+def test_mouth_rig_integrates_with_eye_rig_and_expression_mix(head: Geometry) -> None:
+    eyes_out, _ = face.eye_rig(head, design=EYES)
+    mouth_out, _ = face.mouth_rig(eyes_out["face"], eyes_out["skeleton"])
+    eye_parts, _ = face.eye_layers(mouth_out["face"], mouth_out["skeleton"], design=EYES)
+    oral_parts, _ = face.mouth_layers(mouth_out["face"], mouth_out["skeleton"])
+
+    merged, _ = expression.expression_mix(
+        eyes_out["expressions"],
+        binds=mouth_out["expressions"].value,
+        mixes={"happy_talk": {"eye.smile": 0.8, "mouth.aa": 0.7}},
+    )
+    assert {"eye.blink", "mouth.aa", "mouth.oh", "happy_talk"} <= set(merged.value)
+
+    check = expression.expression_check(
+        {
+            "head.face": mouth_out["face"],
+            **{f"eye.{k}": v for k, v in eye_parts.items()},
+            **{f"mouth.{k}": v for k, v in oral_parts.items()},
+        },
+        merged,
+        standard={"controls": {"mouth": ["mouth.aa", "mouth.ih", "mouth.ou", "mouth.ee", "mouth.oh"]}},
+    )
+    assert not check["missing"]
+    assert not check["stationary"]
+    mouth_reversed = {
+        name: slots for name, slots in check["reversed"].items() if name.startswith("mouth.") or name == "happy_talk"
+    }
+    assert not mouth_reversed
+
+
+def test_mouth_negative_input_validation(head: Geometry) -> None:
+    with pytest.raises(ValueError, match="no mouth rig yet"):
+        face.mouth_layers(head, rig.append_chains(chains=[[("head", [0, 0, 0]), ("jaw", [0, -0.02, 0])]]))
+    with pytest.raises(TypeError, match="finite real number"):
+        face.mouth_rig(head, design={"cavity_depth": True})
+    with pytest.raises(TypeError, match="must be a bool"):
+        face.mouth_rig(head, design={"seal_rest": 1})
+    with pytest.raises(ValueError, match="must be finite"):
+        face.mouth_rig(head, design={"cavity_depth": float("nan")})
+    with pytest.raises(ValueError, match="design has no"):
+        face.mouth_rig(head, design={"not_a_key": 1.0})
+    with pytest.raises(TypeError, match="coordinates must be finite real numbers"):
+        face.mouth_rig(head, lips={"mouth.aa": [[True, 0.0], [0.02, 0.0]]})
+    with pytest.raises(ValueError, match="coordinates must be finite"):
+        face.mouth_rig(head, lips={"mouth.aa": [[float("nan"), 0.0], [0.02, 0.0]]})
+    with pytest.raises(TypeError, match="must be a bool"):
+        face.mouth_rig(head, opening={"mirror": 1})
+
+    rigged, _ = face.mouth_rig(head)
+    with pytest.raises(TypeError, match="roles must be a sequence"):
+        face.mouth_layers(rigged["face"], rigged["skeleton"], roles="cavity")
+    with pytest.raises(ValueError, match="at least one mouth layer"):
+        face.mouth_layers(rigged["face"], rigged["skeleton"], roles=[])
+    with pytest.raises(ValueError, match="no mouth role"):
+        face.mouth_layers(rigged["face"], rigged["skeleton"], roles=["gums"])
+    with pytest.raises(TypeError, match="must be an integer"):
+        face.mouth_layers(rigged["face"], rigged["skeleton"], tessellation={"cavity_cols": True})
+
+    # Orphan edge-region vertices must raise ValueError cleanly without panicking.
+    orphan = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+        [4, 5, 6, 7],
+        4,
+    ).replace(
+        edge={
+            "point": np.array([[0, 1], [1, 2], [0, 3], [3, 2]], dtype=np.int32),
+            "region/mouth.upper": np.array([True, True, False, False]),
+            "region/mouth.lower": np.array([False, False, True, True]),
+        }
+    )
+    with pytest.raises(ValueError, match="face triangles"):
+        face.mouth_rig(orphan)
+
+
+def _closed_head(
+    grid: tuple[int, int] = (48, 32),
+    radii: tuple[float, float, float] = (0.075, 0.085, 0.075),
+    mouth: tuple[tuple[int, int], tuple[int, int]] = ((21, 27), (10, 12)),
+    *,
+    y_offset: float = 0.0,
+    chin: tuple[float, float] = (0.0, 0.0),
+) -> Geometry:
+    cols, rows = grid
+    mouth_c, mouth_r = mouth
+    chin_drop, chin_reach = chin
+    pts = []
+    for j in range(rows + 1):
+        v = 2.0 * j / rows - 1.0
+        lat = np.radians(82.0) * v
+        for i in range(cols):
+            u = 2.0 * i / cols - 1.0
+            lon = np.pi * u
+            bump = np.exp(-((u / 0.25) ** 2) - ((v + 0.45) / 0.14) ** 2)
+            pts.append(
+                [
+                    np.sin(lon) * np.cos(lat) * radii[0],
+                    np.sin(lat) * radii[1] + y_offset - chin_drop * bump,
+                    np.cos(lon) * np.cos(lat) * radii[2] + chin_reach * bump,
+                ]
+            )
+
+    def vid(i: int, j: int) -> int:
+        return j * cols + (i % cols)
+
+    quads = [
+        [vid(i, j), vid(i + 1, j), vid(i + 1, j + 1), vid(i, j + 1)]
+        for j in range(rows)
+        for i in range(cols)
+        if not (mouth_c[0] <= i < mouth_c[1] and mouth_r[0] <= j < mouth_r[1])
+    ]
+    mid_r = (mouth_r[0] + mouth_r[1]) // 2
+    marks = {}
+    for name, vtx in (("mouth.R", vid(mouth_c[0], mid_r)), ("mouth.L", vid(mouth_c[1], mid_r))):
+        for fidx, q in enumerate(quads):
+            if vtx in q:
+                c = q.index(vtx)
+                tri = int(c == 3)
+                bary = [0.0, 0.0, 0.0]
+                bary[c - tri] = 1.0
+                marks[name] = {"face": fidx, "triangle": tri, "barycentric": bary}
+                break
+    return Geometry.polygons(
+        np.asarray(pts, dtype=np.float32), np.asarray(quads, dtype=np.uint32).reshape(-1), 4
+    ).replace(whole={"landmarks": marks})
+
+
+def _posed_z_bound(part: Geometry, pose: str, *, use_min: bool = False) -> float:
+    pts = part.point["position"].astype(np.float64)
+    if pose != "rest" and f"morph/{pose}" in part.point:
+        pts = pts + part.point[f"morph/{pose}"].astype(np.float64)
+    return float(pts[:, 2].min() if use_min else pts[:, 2].max())
+
+
+@pytest.mark.parametrize(
+    ("label", "geo"),
+    [
+        ("spherical", _closed_head()),
+        (
+            "realistic_y1.5",
+            _closed_head(
+                (48, 36),
+                (0.075, 0.095, 0.085),
+                ((21, 27), (12, 14)),
+                y_offset=1.5,
+                chin=(0.015, 0.012),
+            ),
+        ),
+    ],
+)
+def test_mouth_closed_head_setback_and_anatomical_z_order(label: str, geo: Geometry) -> None:
+    rigged, rep = face.mouth_rig(geo)
+    for vname, vm in rep["measurements"]["visemes"].items():
+        assert vm["lip_crossings"] == 0, (label, vname)
+        assert vm["self_intersections"] == 0, (label, vname)
+        assert vm["reversed_triangles"] == 0, (label, vname)
+
+    parts, lrep = face.mouth_layers(rigged["face"], rigged["skeleton"])
+    clr = lrep["clearance"]
+    assert clr["total_crossings"] == 0, (label, clr)
+    assert clr["max_poke_through_m"] == 0.0, (label, clr)
+    assert clr["setback_applied_m"] < 0.005, (label, clr)
+
+    z_mc = float(rigged["face"].whole["mouth"]["meta"]["center"][2])
+    ftris = packing.triangles(rigged["face"])
+    for pose in ("rest", "mouth.aa", "mouth.ih", "mouth.ou", "mouth.ee", "mouth.oh", "mouth.open"):
+        z_cav_min = _posed_z_bound(parts["cavity"], pose, use_min=True)
+        z_tg = _posed_z_bound(parts["tongue"], pose)
+        z_tl = _posed_z_bound(parts["teeth_lower"], pose)
+        z_tu = _posed_z_bound(parts["teeth_upper"], pose)
+        assert z_cav_min < z_tg < z_tl < z_tu < z_mc, (label, pose, z_cav_min, z_tg, z_tl, z_tu, z_mc)
+
+        fpos = rigged["face"].point["position"].astype(np.float32)
+        if pose != "rest":
+            fpos = fpos + rigged["face"].point[f"morph/{pose}"].astype(np.float32)
+        for part in parts.values():
+            lpos = part.point["position"].astype(np.float32)
+            if pose != "rest" and f"morph/{pose}" in part.point:
+                lpos = lpos + part.point[f"morph/{pose}"].astype(np.float32)
+            assert len(native.intersecting_faces(lpos, packing.triangles(part), fpos, ftris)["crossing"]) == 0
+
+
+def test_mouth_sealed_visemes_symmetry_omitted_and_reexports(head: Geometry) -> None:
+    # FFI re-export parity in kata.kernels.native.
+    for fn_name in ("mouth_design", "mouth_rig", "mouth_layers"):
+        assert hasattr(native, fn_name)
+        assert fn_name in native.__all__
+
+    # Coarse 24x22 and scaled 2.0x sealed visemes remain crossing-free, self-intersection-free, and reversal-free.
+    coarse = _closed_head((24, 22), (0.075, 0.07, 0.08), ((10, 14), (7, 9)))
+    scaled = shape.transform(head, matrix=np.diag([2.0, 2.0, 2.0, 1.0]).tolist())
+    for label, geo in (("coarse_24x22", coarse), ("scaled_2.0x", scaled)):
+        _, srep = face.mouth_rig(geo)
+        for vname in ("mouth.smile", "mouth.frown"):
+            vm = srep["measurements"]["visemes"][vname]
+            assert vm["lip_crossings"] == 0, (label, vname)
+            assert vm["self_intersections"] == 0, (label, vname)
+            assert vm["reversed_triangles"] == 0, (label, vname)
+
+    # Large spread_lower=3.0 preserves full-mesh bilateral X-symmetry <= 1e-5 m.
+    out_sp, _ = face.mouth_rig(head, design={"spread_lower": 3.0})
+    pos = out_sp["face"].point["position"].astype(np.float64)
+    aa = out_sp["face"].point["morph/mouth.aa"].astype(np.float64)
+    mirrored = pos * np.array([-1.0, 1.0, 1.0])
+    dists = np.linalg.norm(pos[:, None, :] - mirrored[None, :, :], axis=2)
+    partner = np.argmin(dists, axis=1)
+    aa_mirror = aa[partner] * np.array([-1.0, 1.0, 1.0])
+    assert float(np.linalg.norm(aa - aa_mirror, axis=1).max()) <= 1e-5
+
+    # Omitting all visemes via lips={k: None, ...} must not emit spurious _by_hand warnings on re-run.
+    all_none = dict.fromkeys(
+        ("mouth.aa", "mouth.ih", "mouth.ou", "mouth.ee", "mouth.oh", "mouth.smile", "mouth.frown", "mouth.open"),
+    )
+    om1, rep1 = face.mouth_rig(head, lips=all_none)
+    _, rep2 = face.mouth_rig(om1["face"], om1["skeleton"])
+    assert not rep1.get("warnings")
+    assert not rep2.get("warnings")
