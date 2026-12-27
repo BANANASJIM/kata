@@ -171,3 +171,65 @@ def test_expression_mix_reports_actionable_schema_errors() -> None:
         expression_mix(binds={"up": {"morphs": "smile"}})
     with pytest.raises(TypeError, match="must be a mapping"):
         expression_mix(binds={"up": {"morphs": [], "joints": []}})
+
+
+def test_mix_tables_compounds_and_options_in_recipe_order(tmp_path: Path) -> None:
+    lib = kata.Library(tmp_path / "tables")
+    character = kata.Character(lib)
+    slots = []
+    for name, morph in zip(("eye.smile", "mouth.open_smile", "brow.up"), ("lids", "smile", "raise"), strict=True):
+        pose = {"morphs": [{"morph": morph, "weight": 1.0}], "joints": {}}
+        table = kata.Data({name: pose, "shared": pose})
+        slot = name.split(".")[0]
+        asset = lib.add(slot, table, kind="data", source="tests", author="kata", license="MIT")
+        character = character.apply(source.load, slot, id=slot, value=asset)
+        slots.append(kata.Live(slot))
+    options = {
+        "override_blink": "block",
+        "override_look_at": "none",
+        "override_mouth": "blend",
+        "is_binary": True,
+        "texture_transforms": [{"material": "eye", "offset": [0.5, 0.0]}],
+        "material_colors": [{"material": "skin", "type": "color", "target_value": [1, 0.6, 0.6, 1]}],
+    }
+    character = character.apply(
+        expression_mix, "expression", expressions=slots, options={"happy": options}, compounds=True
+    )
+    mixed = character["expression"]
+    assert isinstance(mixed, kata.Data)
+    poses = mixed.to_plain()
+    assert poses["shared"] == poses["brow.up"]
+    assert poses["neutral"] == {"morphs": [], "joints": {}}
+    assert {b["morph"]: b["weight"] for b in poses["happy"]["morphs"]} == {"lids": 1, "smile": 1, "raise": 0.5}
+    assert {k: poses["happy"][k] for k in options} == options
+    assert "angry" not in poses
+    custom, report = expression_mix(mixed, compounds={"calm": {"happy": 0.5}, "frown": {"brow.down": 1}})
+    assert report["missing_compounds"] == {"frown": ["brow.down"]}
+    assert custom.value["happy"] == mixed.value["happy"]
+    assert "override_blink" not in custom.value["calm"]
+    assert "brow.angry" in expression_mix(mixed, compounds=True)[1]["missing_compounds"]["angry"]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"unknown": True},
+        {"is_binary": 1},
+        {"override_blink": "always"},
+        {"override_look_at": False},
+        {"override_mouth": []},
+        {"material_colors": [{"material": "skin", "type": "color", "target_value": [1, 0, 1]}]},
+        {"texture_transforms": [{"material": "iris", "scale": [0.5]}]},
+    ],
+)
+def test_mix_rejects_invalid_vrm_options(invalid: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="options"):
+        expression_mix(binds={"blush": {"morphs": []}}, options={"blush": invalid})
+
+
+def test_mix_reports_missing_compounds_and_unknown_option_target() -> None:
+    with pytest.raises(ValueError, match="unknown expression"):
+        expression_mix(options={"absent": {"is_binary": True}})
+    result, report = expression_mix(compounds={"missing": {"base": 1}, "nested": {"missing": 1}})
+    assert not result.value
+    assert report["missing_compounds"] == {"missing": ["base"], "nested": ["missing"]}

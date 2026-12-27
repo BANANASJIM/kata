@@ -1,4 +1,4 @@
-"""Eyes that blink, look and smile, and facial measurements."""
+"""Eye, brow and mouth rigs, facial layers and measurements."""
 
 import base64
 import math
@@ -40,6 +40,8 @@ _ROUNDS = 12
 
 def _noted(face: Geometry, names: Sequence[str]) -> dict[str, Any]:
     """Some morphs of a face in a few letters, to tell later what was changed by hand."""
+    if not names:
+        return {"names": []}
     morphs = np.stack([face.point[packing.MORPH + name] for name in names], axis=1)
     rows = np.flatnonzero(np.any(morphs, axis=(1, 2)))
     # One that a larger face is measured in is larger, too.
@@ -227,8 +229,58 @@ def eye_rig(
 
 
 def _remembered(face: Geometry, key: str = "eyes") -> dict[str, Any]:
-    """What the kernel needs of the eyes or mouth a face has."""
+    """What the kernel needs from a previous face rig."""
     return {k: value for k, value in face.whole[key].items() if k not in {"made", "told"}}
+
+
+@register(id="brow_rig", fields={"design": native.brow_design}, point_sources=points_from("face"))
+def brow_rig(
+    face: Geometry,
+    *,
+    design: Mapping[str, Any] | None = None,
+    brows: Mapping[str, Line | None] | None = None,
+    cheek_lift: bool = True,
+) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
+    """Move the brow ridges and cheeks while holding the eye rims still.
+
+    Mark `brow.L.inner`, `brow.L.mid`, `brow.L.outer` and their right counterparts, or name open edge
+    regions `brow.L` and `brow.R`. Alternatively give `brows={"rest": line}` from the inner end to the tail
+    in metres. Points are [x, y] in front view or [x, y, z]. The left line mirrors across X. Use
+    `rest.L` or `rest.R` for one side. Pass the report's `brows` and `design` back to edit them.
+    The face remembers supplied curves and preserves sculpted changes to its morphs on rebuild.
+
+    Use `layer_strip` with `on="brow.L"` and `laid=True` for a card that follows the skin. Cheek lifts
+    need an outer eye corner and nose wing or tip. Combine the expressions with other rigs using `expression_mix`.
+
+    >>> from kata import Geometry
+    >>> pts = [[x, y, 0] for y in (0, .02) for x in (-.04, -.02, .02, .04)]
+    >>> g = Geometry.polygons(pts, [[i,i+1,i+5,i+4] for i in range(3)], 4)
+    >>> out, report = brow_rig(g, brows={"rest": [[.02, .02, 0], [.04, .02, 0]]}, cheek_lift=False)
+    >>> len(out["expressions"].value), "region/brow.L" in out["face"].edge
+    (15, True)
+    """
+    mesh, names, report, known = native.brow_rig(
+        packing.marked_mesh(face),
+        _remembered(face, "brows") if "brows" in face.whole else None,
+        design,
+        brows or {},
+        cheek_lift=cheek_lift,
+    )
+    made = packing.marked_geometry(mesh, face.whole)
+    known["made"] = _noted(made, known["morphs"])
+    changes, lost = _by_hand(face, report["width_m"], whole_key="brows", step_name="brow_rig")
+    kept = sorted(changes.keys() & set(names))
+    dropped = sorted(changes.keys() - set(names))
+    if lost:
+        report.setdefault("warnings", []).append(f"The brows are from {lost}, so hand edits were rebuilt.")
+    if kept:
+        report.setdefault("warnings", []).append(f"{', '.join(kept)} were changed by hand. The changes stay on top.")
+    if dropped:
+        report.setdefault("warnings", []).append(f"Removed hand edits to disabled controls {', '.join(dropped)}.")
+    rows = selection.match_ids(face.point["id"], made.point["id"])[0] if kept else None
+    columns = {packing.MORPH + name: made.point[packing.MORPH + name] + changes[name][rows] for name in kept}
+    poses = {name: {"morphs": [{"morph": name, "weight": 1.0}], "joints": {}} for name in names}
+    return {"face": made.replace(whole={"brows": known}, point=columns), "expressions": Data(poses)}, report
 
 
 _MOUTH_BOOL_DESIGN_KEYS = frozenset({"seal_rest"})
@@ -469,13 +521,18 @@ def mouth_rig(  # noqa: PLR0913
         name: {"morphs": [{"morph": morph, "weight": weight} for morph, weight in rows], "joints": {}}
         for name, rows in binds.items()
     }
+    for name, sources in {
+        "mouth.open_smile": ("mouth.open", "mouth.smile"),
+        "mouth.surprised": ("mouth.oh",),
+    }.items():
+        if name not in expressions and name not in known["lips"] and all(source in expressions for source in sources):
+            expressions[name] = {
+                "morphs": [{"morph": source, "weight": 1.0 / len(sources)} for source in sources],
+                "joints": {},
+            }
     made = packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names})
     known_morphs = sorted(known.get("morphs", ()))
-    known["made"] = (
-        _noted(made, known_morphs)
-        if known_morphs
-        else {"count": len(made.point["id"]), "names": [], "step": 1.0, "data": ""}
-    )
+    known["made"] = _noted(made, known_morphs)
     known["told"] = report["lips"]
 
     changes, lost = _by_hand(face, _mouth_width(face), whole_key="mouth", step_name="mouth_rig")

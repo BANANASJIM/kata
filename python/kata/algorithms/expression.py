@@ -123,37 +123,96 @@ def _validate_bind_pose(name: str, pose: Any) -> dict[str, Any]:
     return normalized
 
 
+def _tables(expressions: Data | Sequence[Data] | None) -> list[Mapping[str, Any]]:
+    if expressions is None:
+        return []
+    tables = [expressions] if isinstance(expressions, Data) else expressions
+    if not isinstance(tables, Sequence) or isinstance(tables, str | bytes):
+        message = "expressions must be a Data table or a sequence of Data tables"
+        raise TypeError(message)
+    result = []
+    for index, table in enumerate(tables):
+        if not isinstance(table, Data) or not isinstance(table.value, Mapping):
+            message = f"expressions[{index}] must be a Data table of named poses"
+            raise TypeError(message)
+        result.append(table.value)
+    return result
+
+
+def _expand(poses: dict[str, Any], mixes: Mixes, *, compounds: bool | Mixes) -> dict[str, list[str]]:
+    if isinstance(compounds, bool):
+        defaults = native.protocol()["expressions"]["compounds"] if compounds else {}
+        optional = {name: row for name, row in defaults.items() if name not in poses}
+    elif isinstance(compounds, Mapping):
+        optional = dict(compounds)
+    else:
+        message = "compounds must be a bool or a mapping of weighted expressions"
+        raise TypeError(message)
+    recipes = optional | dict(mixes)
+    missing = {}
+    for name in TopologicalSorter(recipes).static_order():
+        if name not in recipes:
+            continue
+        weights = recipes[name]
+        absent = sorted(weights.keys() - poses.keys())
+        if absent:
+            if name in mixes:
+                message = f"unknown expression {', '.join(absent)}"
+                raise ValueError(message)
+            missing[name] = absent
+        else:
+            poses[name] = _blend(poses, weights)
+    return missing
+
+
 @register(id="expression_mix")
 def expression_mix(
-    expressions: Data | None = None, *, binds: Profile | None = None, mixes: Mixes | None = None
+    expressions: Data | Sequence[Data] | None = None,
+    *,
+    binds: Profile | None = None,
+    mixes: Mixes | None = None,
+    options: Mapping[str, Mapping[str, Any]] | None = None,
+    compounds: bool | Mapping[str, Mapping[str, float]] = False,
 ) -> tuple[Data, dict[str, Any]]:
-    """Name expressions, such as happy or angry, and mix them from morphs, joint turns and other expressions.
+    """Merge expression tables and mix named poses from morphs, joint turns and other expressions.
 
-    Replace named poses with binds, then expand weighted recipes in dependency order.
+    Later tables replace earlier poses of the same name. Apply binds next, then expand mixes in dependency order.
     Binds contain morphs (morph, weight, optional slot) and optional joints (axis, degrees).
-    A bind without a `slot` moves every geometry that has the morph, so parts whose morphs share a name move together.
-    One with a `slot` moves that geometry alone, as `rig_pose` morphs do.
-    Joint contributions add as rotation vectors.
+    A bind without a `slot` moves every geometry that has the morph. Joint contributions add as rotation vectors.
+
+    `compounds=True` fills in missing protocol poses such as happy. A mapping supplies custom recipes.
+    Explicit mixes take precedence. Unavailable ingredients appear in `report["missing_compounds"]`.
+    Set VRM options by expression name after mixing. Use `override_blink`, `override_look_at`, `override_mouth`
+    (none, blend or block), `is_binary`, `material_colors` or `texture_transforms`. Use an empty morph list
+    for a material-only pose. Export the resulting Data in the `expression` slot.
 
     >>> poses, report = expression_mix(binds={"rest":{"morphs":[]}},mixes={"soft":{"rest":0.5}})
     >>> sorted(poses.value)
     ['rest', 'soft']
     """
-    previous = {} if expressions is None else expressions.value
-    poses = dict(previous)
+    tables = _tables(expressions)
+    poses = {name: pose for table in tables for name, pose in table.items()}
     for name, pose in (binds or {}).items():
         poses[name] = _validate_bind_pose(name, pose)
-    recipes = mixes or {}
-    for name in TopologicalSorter(recipes).static_order():
-        if name in recipes:
-            poses[name] = _blend(poses, recipes[name])
-        elif name not in poses:
-            message = f"unknown expression {name}"
-            raise ValueError(message)
+    missing = _expand(poses, mixes or {}, compounds=compounds)
+    if options is not None:
+        native.validate_expression_options(options)
+        for name, settings in options.items():
+            if name not in poses:
+                message = f"options for unknown expression {name}"
+                raise ValueError(message)
+            poses[name] = {**poses[name], **settings}
     replaced = [
-        dict(bind) for name, old in previous.items() for bind in old["morphs"] if bind not in poses[name]["morphs"]
+        dict(bind)
+        for table in tables
+        for name, old in table.items()
+        for bind in old["morphs"]
+        if bind not in poses[name]["morphs"]
     ]
-    return Data(poses), {"replaced": replaced}
+    report: dict[str, Any] = {"replaced": replaced}
+    if compounds is not False:
+        report["missing_compounds"] = missing
+    return Data(poses), report
 
 
 def _motion(parts: Mapping[str, Geometry], pose: Mapping[str, Any]) -> tuple[dict[str, float], dict[str, Any]]:

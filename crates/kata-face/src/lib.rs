@@ -1,4 +1,5 @@
-//! Face readback from landmarks and regions, eyes, and mouths.
+//! Face readback from landmarks and regions, eyes, brows and mouths.
+pub mod brows;
 pub mod eyes;
 pub mod mouth;
 pub mod review;

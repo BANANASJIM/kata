@@ -1,0 +1,21 @@
+{
+  "design": {
+    "spread": {"default": 0.65, "unit": "brow width", "doc": "Geodesic reach of the brow into the forehead and bridge"},
+    "lift": {"default": 1.0, "unit": "scale", "doc": "Vertical motion at the inner end, arch and tail"},
+    "furrow": {"default": 1.0, "unit": "scale", "doc": "Inward pull toward the bridge, strongest at the inner end"},
+    "tilt": {"default": 1.0, "unit": "scale", "doc": "Opposing vertical motion of the inner end and tail"},
+    "cheek_lift": {"default": 0.065, "unit": "brow width", "doc": "Upward travel of the cheek under the outer eye"},
+    "cheek_spread": {"default": 0.48, "unit": "brow width", "doc": "Geodesic reach around the cheek high point"},
+    "cheek_station": {"default": 0.43, "doc": "Fraction from the outer eye corner toward the nose wing or tip"}
+  },
+  "poses": {
+    "brow.up": {"lift": [0.108, 0.135, 0.075], "furrow": 0.0, "tilt": 0.0},
+    "brow.down": {"lift": [-0.07, -0.078, -0.045], "furrow": 0.012, "tilt": 0.0},
+    "brow.serious": {"lift": [-0.03, -0.035, -0.01], "furrow": 0.027, "tilt": 0.035},
+    "brow.sad": {"lift": [0.052, 0.0, 0.005], "furrow": 0.022, "tilt": -0.065},
+    "brow.angry": {"lift": [-0.048, -0.024, 0.0], "furrow": 0.057, "tilt": 0.072},
+    "brow.worried": {"lift": [0.043, 0.033, 0.0], "furrow": 0.046, "tilt": -0.042},
+    "brow.surprised": {"lift": [0.15, 0.185, 0.088], "furrow": 0.0, "tilt": -0.012}
+  },
+  "backoff": 0.8
+}

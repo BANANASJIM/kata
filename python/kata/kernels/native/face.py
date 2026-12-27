@@ -18,6 +18,28 @@ def _parts(parts: Mapping[str, Mesh]) -> dict[str, Any]:
     return {name: _part(mesh) for name, mesh in parts.items()}
 
 
+def validate_expression_options(options: Mapping[str, Mapping[str, Any]]) -> None:
+    """Check expression options against the export model without changing authored values."""
+    _kata.kernel_validate_expression_options(options)
+
+
+def brow_design() -> dict[str, Any]:
+    """Every key of the brow design with its default, unit and meaning."""
+    return _kata.kernel_brow_design()
+
+
+def brow_rig(
+    face: Mesh,
+    known: Mapping[str, Any] | None,
+    design: Mesh | None,
+    brows: Mapping[str, Any],
+    *,
+    cheek_lift: bool,
+) -> tuple[Mesh, list[str], dict[str, Any], dict[str, Any]]:
+    part, names, report, state = _kata.kernel_brow_rig(_part(face), known, design, brows, cheek_lift)
+    return _marked(part), names, report, state
+
+
 def eye_design() -> dict[str, Any]:
     """Every key of the eye design with its default, unit and meaning."""
     return _kata.kernel_eye_design()
