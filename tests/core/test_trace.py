@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, deform, mesh, sculpt, shape, surface, texture
+from kata.algorithms import connect, curve, deform, mesh, sculpt, shape, surface, texture, topology
 from kata.algorithms.source import load
 from kata.core import packing
 from kata.core.store import Store
@@ -563,3 +563,144 @@ def test_fade_owner_matches_native_float32_distance_for_permuted_components(tmp_
         assert x_at_14(seen) == x_at_14(right)
         assert seen.trace("out", [14]) == expected
         assert [step for _, step, _ in seen.trace_details("out", [14])] == expected
+
+
+def test_trace_follows_topology_edits_end_to_end(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    grid = kata.Geometry.polygons(
+        [[float(x), float(y), 0.0] for y in range(4) for x in range(4)],
+        [[y * 4 + x, y * 4 + x + 1, (y + 1) * 4 + x + 1, (y + 1) * 4 + x] for y in range(3) for x in range(3)],
+        4,
+        point_ids=np.arange(16, dtype=np.uint64) + 100,
+        face_ids=np.arange(9, dtype=np.uint64) + 700,
+    )
+    c = kata.Character(lib).apply(load, "cage", id="base", value=lib.add("grid", grid, kind="geometry", **toy.ABOUT))
+    # Shift only vertex 105 (row 5) to confirm selective upstream tracing through newly minted vertices.
+    delta = [0.0] * 16
+    delta[5] = 0.05
+    c = c.apply(toy.shift, "cage", id="move_105", delta=delta)
+    c = c.apply(topology.ring_insert, "cage", id="cut", edge=(105, 106), fraction=0.5)
+    cut_new = [int(pid) for pid in c.reports["cut"]["new_vertices"]]
+    cut_mid = next(pid for pid in cut_new if 105 in (c.reports["cut"].get("point_origins", {}).get(str(pid)) or ()))
+    c = c.apply(topology.inset, "cage", id="ins", faces=[700], thickness_m=0.1)
+    c = c.apply(topology.subdivide_region, "cage", id="sub", ids=[708], levels=1)
+    sub_new = int(c.reports["sub"]["new_vertices"][0])
+    c = c.apply(topology.edge_slide, "cage", id="slide", vertices=[105, cut_mid], factor=0.2)
+
+    for seen in _trace_variants(c, tmp_path):
+        assert seen.trace("cage", [cut_mid]) == ["base", "move_105", "cut", "slide"]
+        assert seen.trace("cage", [sub_new]) == ["base", "sub"]
+        assert [step for _, step, _ in seen.trace_details("cage", [cut_mid])] == ["base", "move_105", "cut", "slide"]
+
+
+def test_trace_follows_patch_replace_and_bridge_loops_without_false_attribution(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    grid = kata.Geometry.polygons(
+        [[float(x), float(y), 0.0] for y in range(4) for x in range(4)],
+        [[y * 4 + x, y * 4 + x + 1, (y + 1) * 4 + x + 1, (y + 1) * 4 + x] for y in range(3) for x in range(3)],
+        4,
+    )
+    inner = kata.Geometry.polygons(
+        [[1, 1, 0], [2, 1, 0], [2, 2, 0], [1, 2, 0], [1.5, 1.5, 0]],
+        [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]],
+        3,
+    )
+    c = kata.Character(lib).apply(load, "cage", id="base", value=lib.add("grid", grid, kind="geometry", **toy.ABOUT))
+    c = c.apply(load, "patch", id="patch_src", value=lib.add("inner", inner, kind="geometry", **toy.ABOUT))
+    c = c.apply(toy.shift, "patch", id="edit_patch", delta=[0, 0, 0, 0, 0.05])
+    c = c.apply(topology.patch_replace, "stitched", id="stitch", cage="cage", faces=[4], patch="patch", mode="stitch")
+    new_interior = int(c.reports["stitch"]["new_vertices"][0])
+    # Point 0 on cage collides numerically with point 0 on patch, yet must only trace cage (never patch_src/edit_patch)!
+    assert c.trace("stitched", [0]) == ["base", "stitch"]
+    assert c.trace("stitched", [new_interior]) == ["base", "patch_src", "edit_patch", "stitch"]
+
+    # bridge_loops traces interior bridge points to both inputs and outside points only to their owner.
+    low = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1], [0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
+        [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+        4,
+    )
+    high = kata.Geometry.polygons(
+        [[0, 2, 0], [1, 2, 0], [1, 2, 1], [0, 2, 1], [0, 3, 0], [1, 3, 0], [1, 3, 1], [0, 3, 1]],
+        [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+        4,
+    )
+    c2 = kata.Character(lib).apply(load, "low", id="low_src", value=lib.add("low", low, kind="geometry", **toy.ABOUT))
+    c2 = c2.apply(load, "high", id="high_src", value=lib.add("high", high, kind="geometry", **toy.ABOUT))
+    c2 = c2.apply(topology.bridge_loops, "joined", id="br", a="low", b="high", rows=2)
+    bridge_pt = int(c2.reports["br"]["bridge_point_ids"][0])
+    assert c2.trace("joined", [0]) == ["low_src", "br"]
+    assert c2.trace("joined", [bridge_pt]) == ["low_src", "high_src", "br"]
+
+
+def test_trace_follows_cap_holes_symmetrize_morph_and_curve_resample(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    # 1. mesh.cap_holes traces newly minted cap centroid back to boundary loop vertices.
+    tube = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1], [0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1]],
+        [[0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]],
+        4,
+    )
+    c = kata.Character(lib).apply(load, "tube", id="base", value=lib.add("tube", tube, kind="geometry", **toy.ABOUT))
+    c = c.apply(toy.shift, "tube", id="edit_bottom", delta=[0.05, 0, 0, 0, 0, 0, 0, 0])
+    c = c.apply(mesh.cap_holes, "tube", id="cap")
+    cap_origins = c.reports["cap"]["cap_point_origins"]
+    bottom_cap = next(int(k) for k, parents in cap_origins.items() if 0 in parents)
+    top_cap = next(int(k) for k, parents in cap_origins.items() if 0 not in parents)
+    assert c.trace("tube", [bottom_cap]) == ["base", "edit_bottom", "cap"]
+    assert c.trace("tube", [top_cap]) == ["base", "cap"]
+
+    # 2. shape.symmetrize traces mirrored negative point back to positive-side edit.
+    sym_tri = kata.Geometry.polygons(
+        [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        [0, 1, 2],
+        point_ids=[10, 20, 30],
+    )
+    cs = kata.Character(lib).apply(load, "s", id="base", value=lib.add("sym", sym_tri, kind="geometry", **toy.ABOUT))
+    cs = cs.apply(toy.shift, "s", id="move_pos", delta=[0.0, 0.0, 0.25])
+    cs = cs.apply(shape.symmetrize, "s", id="sym", source="positive", pairs=[[30, 10]])
+    for seen in _trace_variants(cs, tmp_path / "sym"):
+        assert seen.trace("s", [10]) == ["base", "move_pos", "sym"]
+        assert seen.trace("s", [20]) == ["base"]
+
+    # 3. shape.morph traces moved morph vertex to morph input while keeping unmoved vertex on base.
+    lifted = sym_tri.replace(point={"position": [[-1.0, 0.0, 0.0], [0.0, 1.5, 0.0], [1.0, 0.0, 0.0]]})
+    cm = kata.Character(lib).apply(
+        load, "base", id="rest", value=lib.add("m_rest", sym_tri, kind="geometry", **toy.ABOUT)
+    )
+    cm = cm.apply(load, "target", id="lift_src", value=lib.add("m_lift", lifted, kind="geometry", **toy.ABOUT))
+    cm = cm.apply(shape.morph, "morphed", id="add_morph", geometry="base", **{"brow.up": "target"})
+    assert cm.trace("morphed", [20]) == ["rest", "lift_src", "add_morph"]
+    assert cm.trace("morphed", [10]) == ["rest", "add_morph"]
+
+    # 4. curve.curve_resample traces newly minted interior curve points back to their strand.
+    strands = kata.Geometry(
+        point={
+            "id": [10, 11, 12, 20, 21, 22],
+            "position": [[0, 1, 0], [0, 0.5, 0.1], [0, 0, 0], [1, 1, 0], [1, 0.5, 0.1], [1, 0, 0]],
+        },
+        edge={"point": [[0, 1], [1, 2], [3, 4], [4, 5]]},
+        whole={"deliver": False},
+    )
+    cc = kata.Character(lib).apply(
+        load, "guides", id="g_src", value=lib.add("strands", strands, kind="geometry", **toy.ABOUT)
+    )
+    cc = cc.apply(toy.shift, "guides", id="edit_strand_a", delta=[0, 0.1, 0, 0, 0, 0])
+    cc = cc.apply(curve.curve_resample, "guides", id="resamp", count=5)
+    out_g = cc["guides"]
+    assert isinstance(out_g, kata.Geometry)
+    # Find an interior newly minted point on strand A (x near 0) and on strand B (x near 1).
+    orig_set = {10, 11, 12, 20, 21, 22}
+    strand_a_new = next(
+        int(pid)
+        for pid, pos in zip(out_g.point["id"].tolist(), out_g.point["position"].tolist(), strict=True)
+        if int(pid) not in orig_set and pos[0] < 0.5
+    )
+    strand_b_new = next(
+        int(pid)
+        for pid, pos in zip(out_g.point["id"].tolist(), out_g.point["position"].tolist(), strict=True)
+        if int(pid) not in orig_set and pos[0] > 0.5
+    )
+    for seen in _trace_variants(cc, tmp_path / "curve"):
+        assert seen.trace("guides", [strand_a_new]) == ["g_src", "edit_strand_a", "resamp"]
+        assert seen.trace("guides", [strand_b_new]) == ["g_src", "resamp"]

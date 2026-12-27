@@ -49,9 +49,9 @@ _SIDE_TOKEN = re.compile(
 )
 
 
-# Ways to write a side that `_SIDE_TOKEN` does not take, such as handL, hand:L, lf_arm or 左手.
+# Ways to write a side that `_SIDE_TOKEN` does not take, such as handL, hand:L, lf_arm, or CJK left/right markers.
 _LIKE_A_SIDE = re.compile(
-    r"左|右|(?<![A-Za-z])(?:[Ll]eft|[Rr]ight|LEFT|RIGHT)|(?<=[a-z0-9])[LR](?![A-Za-z])"
+    r"\u5de6|\u53f3|(?<![A-Za-z])(?:[Ll]eft|[Rr]ight|LEFT|RIGHT)|(?<=[a-z0-9])[LR](?![A-Za-z])"
     r"|(?<![A-Za-z])(?:[Ll][TtFf]?|[Rr][TtFf]?|[Ll][Ff][Tt]|[Rr][Gg][Tt])(?![A-Za-z])"
 )
 

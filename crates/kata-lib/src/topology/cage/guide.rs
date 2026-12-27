@@ -117,7 +117,7 @@ pub fn refine(cage: &Cage, spec: &CurveBindSpec) -> Result<(Option<Stencil>, Cur
         .map(|id| indices.get(id).copied().ok_or_else(|| format!("unknown point ID {id}")))
         .collect::<Result<_, _>>()?;
     let edges = strip::chain(&vertices, spec.closed)?;
-    row::validate(&plan, &edges)?;
+    row::validate(&mut plan, &edges)?;
     let t = resolve_t(&plan.positions, &vertices, spec.closed, spec.t.as_deref())?;
     let chain_index: BTreeMap<_, _> = spec
         .vertices

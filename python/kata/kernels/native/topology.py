@@ -13,3 +13,8 @@ if TYPE_CHECKING:
 def subdivide_region(cage: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Locally subdivide selected pure-quad faces with all-quad transition templates."""
     return _kata.kernel_subdivide_region(cage, spec)
+
+
+def edge_slide(cage: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Slide a chain or loop of cage vertices along adjacent transverse edges."""
+    return _kata.kernel_edge_slide(cage, spec)

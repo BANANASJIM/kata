@@ -1,11 +1,11 @@
 use super::plan::{Edge, Plan, sides};
+use super::symmetry;
 use serde_json::json;
 
 fn pair(plan: &Plan<'_>, edge: Edge) -> Result<([usize; 2], Vec<u32>), String> {
     let &[i, j] = plan.incident(edge)? else {
         return Err("rotate an interior edge".into());
     };
-    plan.check_seam(edge)?;
     let mut border = Vec::new();
     for k in [i, j] {
         let mut q = plan.faces[k].corners.clone();
@@ -21,7 +21,7 @@ fn pair(plan: &Plan<'_>, edge: Edge) -> Result<([usize; 2], Vec<u32>), String> {
     Ok(([i, j], border))
 }
 
-pub fn reroute(plan: &mut Plan<'_>, edge: Edge, to: u32) -> Result<(), String> {
+fn reroute_one(plan: &mut Plan<'_>, edge: Edge, to: u32) -> Result<Edge, String> {
     let (faces, mut border) = pair(plan, edge)?;
     let k = border
         .iter()
@@ -33,24 +33,72 @@ pub fn reroute(plan: &mut Plan<'_>, edge: Edge, to: u32) -> Result<(), String> {
     if plan.incident(diagonal).is_ok() {
         return Err("diagonal already exists".into());
     }
+    plan.note_seam_crossing(edge);
     for i in faces {
         plan.remove(i)?;
     }
+    let [fa, fb] = faces;
     for _ in 0..2 {
         let mut face = border[..=n].to_vec();
         // Fan from the old edge to avoid a collinear triangle on a regular grid.
         if n == 3 && edge.contains(&face[1]) {
             face.rotate_left(1);
         }
-        plan.add(face, &faces);
+        let shared_a = face.iter().filter(|v| plan.faces[fa].corners.contains(v)).count();
+        let shared_b = face.iter().filter(|v| plan.faces[fb].corners.contains(v)).count();
+        let ordered_parents = if shared_b > shared_a { [fb, fa] } else { [fa, fb] };
+        plan.add(face, &ordered_parents);
         border.rotate_left(n);
     }
+    Ok(diagonal)
+}
+
+pub fn reroute(plan: &mut Plan<'_>, edge: Edge, to: u32) -> Result<(), String> {
+    let diagonal = reroute_one(plan, edge, to)?;
     plan.details =
         json!({"removed_edge":edge.map(|i|plan.ids[i as usize]),"new_edge":diagonal.map(|i|plan.ids[i as usize])});
     Ok(())
 }
 
-pub fn move_pole(plan: &mut Plan<'_>, pole: u32, toward: u32) -> Result<(), String> {
+pub fn reroute_mirrored(plan: &mut Plan<'_>, edge: Edge, to: u32) -> Result<(), String> {
+    let sym = symmetry::require_x_symmetry(plan)?;
+    let m_edge = sym.mirror_edge(edge);
+    let m_to = sym.mirror_vert[to as usize];
+    if plan.key(m_edge) == plan.key(edge) {
+        let (_, mut border) = pair(plan, edge)?;
+        let k = border
+            .iter()
+            .position(|&v| v == to && !edge.contains(&v))
+            .ok_or("choose a new diagonal endpoint on the pair")?;
+        border.rotate_left(k);
+        let n = border.len() / 2;
+        let opp = border[n];
+        if sym.mirror_vert[to as usize] != opp {
+            return Err(format!(
+                "mirror=true: rotating self-symmetric edge {:?} to {} would break X=0 symmetry",
+                plan.stable(&edge),
+                plan.ids[to as usize]
+            ));
+        }
+        return reroute(plan, edge, to);
+    }
+    let (faces_a, _) = pair(plan, edge)?;
+    let (faces_b, _) = pair(plan, m_edge)?;
+    if faces_a.iter().any(|f| faces_b.contains(f)) {
+        return Err("mirror=true: reroute face pair overlaps its mirror across X=0".into());
+    }
+    let diag_a = reroute_one(plan, edge, to)?;
+    let diag_b = reroute_one(plan, m_edge, m_to)?;
+    plan.details = json!({
+        "removed_edge": edge.map(|i| plan.ids[i as usize]),
+        "new_edge": diag_a.map(|i| plan.ids[i as usize]),
+        "mirror_removed_edge": m_edge.map(|i| plan.ids[i as usize]),
+        "mirror_new_edge": diag_b.map(|i| plan.ids[i as usize]),
+    });
+    Ok(())
+}
+
+fn find_pole_move_edge(plan: &Plan<'_>, pole: u32, toward: u32) -> Result<(Edge, u32), String> {
     plan.incident([pole, toward])?;
     if plan
         .around
@@ -85,5 +133,19 @@ pub fn move_pole(plan: &mut Plan<'_>, pole: u32, toward: u32) -> Result<(), Stri
         }
     }
     let (_, edge) = options.into_iter().min().ok_or("no legal neighboring quad rotation")?;
+    Ok((edge, gain))
+}
+
+pub fn move_pole(plan: &mut Plan<'_>, pole: u32, toward: u32) -> Result<(), String> {
+    let (edge, gain) = find_pole_move_edge(plan, pole, toward)?;
     reroute(plan, edge, gain)
+}
+
+pub fn move_pole_mirrored(plan: &mut Plan<'_>, pole: u32, toward: u32) -> Result<(), String> {
+    let sym = symmetry::require_x_symmetry(plan)?;
+    if sym.is_midline_vertex(pole) || sym.is_midline_vertex(toward) {
+        return Err("mirror=true: cannot symmetrically move a pole involving a midline vertex".into());
+    }
+    let (edge, gain) = find_pole_move_edge(plan, pole, toward)?;
+    reroute_mirrored(plan, edge, gain)
 }

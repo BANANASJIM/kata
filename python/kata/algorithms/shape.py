@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
-from kata.core.algorithm import points_from, query, register
+from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.value import Data, Geometry, point_maximum
 from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
@@ -334,7 +334,32 @@ def _some(ids: NDArray[np.uint64]) -> str:
     return f"{ids[:_MISSING_PREVIEW].tolist()}{more}"
 
 
-@register(id="morph")
+def _morph_sources(
+    arguments: Mapping[str, Any], _report: Mapping[str, Any], output_rows: PointRows
+) -> dict[str, set[int]]:
+    base = arguments["geometry"]
+    wanted = set(output_rows.values())
+    sources: dict[str, set[int]] = {"geometry": set(wanted)}
+    base_ids = base.point["id"]
+    base_pos = base.point["position"]
+    base_lookup = packing.rows_by_id(base_ids)
+    for name, shape_geom in arguments.items():
+        if name == "geometry" or not isinstance(shape_geom, Geometry):
+            continue
+        shape_lookup = packing.rows_by_id(shape_geom.point["id"])
+        shape_pos = shape_geom.point["position"]
+        moved_ids: set[int] = set()
+        for pid in wanted:
+            b_rows = base_lookup.get(pid)
+            s_rows = shape_lookup.get(pid)
+            if b_rows and s_rows and not np.array_equal(shape_pos[s_rows[0]], base_pos[b_rows[0]]):
+                moved_ids.add(pid)
+        if moved_ids:
+            sources[name] = moved_ids
+    return sources
+
+
+@register(id="morph", point_sources=_morph_sources)
 def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, Any]]:
     """Keep other shapes of a geometry as its morphs: visemes, a blink, a clenched fist, any blendshape.
 
@@ -1303,7 +1328,38 @@ def _symmetrize_attributes(
     return geometry.replace(point=point_updates, corner=corner_updates), new_pos
 
 
-@register(id="symmetrize")
+def _symmetrize_sources(
+    arguments: Mapping[str, Any], _report: Mapping[str, Any], output_rows: PointRows
+) -> dict[str, set[int]]:
+    geometry = arguments["geometry"]
+    found = set(output_rows.values())
+    blend_val = float(arguments.get("blend", 1.0))
+    if blend_val == 0.0 or len(geometry.point["id"]) == 0:
+        return {"geometry": found}
+    axis = arguments.get("axis", "x")
+    col = symmetry_kernel.validate_axis(axis)
+    center_val = float(arguments.get("center", 0.0))
+    tol_val = float(arguments.get("tolerance_m", 1e-4))
+    src_val = arguments.get("source", "average")
+    dense_w, _ = selection.resolve_point_weights(
+        geometry,
+        ids=arguments.get("ids"),
+        region=arguments.get("region"),
+        weights=arguments.get("weights"),
+    )
+    pair_rows, _ = _resolve_symmetry_rows(geometry, arguments.get("pairs"), (axis, col, center_val, tol_val))
+    eff_w = blend_val * dense_w
+    ids = geometry.point["id"]
+    for p_row, n_row in pair_rows.tolist():
+        p_id, n_id = int(ids[p_row]), int(ids[n_row])
+        if p_id in found and eff_w[p_row] > 0.0 and src_val in ("average", "negative"):
+            found.add(n_id)
+        if n_id in found and eff_w[n_row] > 0.0 and src_val in ("average", "positive"):
+            found.add(p_id)
+    return {"geometry": found}
+
+
+@register(id="symmetrize", point_sources=_symmetrize_sources)
 def symmetrize(  # noqa: PLR0913
     geometry: Geometry,
     *,

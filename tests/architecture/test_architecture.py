@@ -681,3 +681,38 @@ def test_no_legacy_part_specific_rendering_or_toon_tokens() -> None:
             text = file.read_text(encoding="utf-8")
             hits.extend(f"{file.relative_to(repo)}: {token}" for token in forbidden if token in text)
     assert not hits, "\n".join(hits)
+
+
+def test_point_sources_coverage_for_topology_and_updated_algorithms() -> None:
+    covered_modules = {
+        "kata.algorithms.topology",
+        "kata.algorithms.mesh",
+        "kata.algorithms.shape",
+        "kata.algorithms.curve",
+    }
+    required_ids = {
+        "mirror",
+        "cap_holes",
+        "extract_faces",
+        "symmetrize",
+        "morph",
+        "curve_resample",
+    }
+    missing_topology: list[str] = []
+    missing_required: list[str] = []
+    missing_multi: list[str] = []
+    for algo in kata.algorithm.TABLE.values():
+        mod = algo.function.__module__
+        if mod == "kata.algorithms.topology" and algo.point_sources is None:
+            missing_topology.append(algo.id)
+        if mod in covered_modules and algo.id in required_ids and algo.point_sources is None:
+            missing_required.append(f"{mod}.{algo.id}")
+        if mod in covered_modules and algo.point_sources is None:
+            geom_inputs = [name for name, kinds in algo.inputs.items() if kata.Geometry in kinds]
+            has_var_geom = any(algo.signature.parameters[name].kind.name == "VAR_KEYWORD" for name in geom_inputs)
+            ret = algo.spec.get("returns", "")
+            if (len(geom_inputs) > 1 or has_var_geom) and "Geometry" in ret:
+                missing_multi.append(f"{mod}.{algo.id}")
+    assert not missing_topology, f"topology steps missing point_sources: {missing_topology}"
+    assert not missing_required, f"required steps missing point_sources: {missing_required}"
+    assert not missing_multi, f"multi-Geometry steps missing point_sources: {missing_multi}"

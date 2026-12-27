@@ -1,8 +1,9 @@
+use super::symmetry;
 use super::{Cage, Sources, Stencil};
 use glam::Vec3;
 use kata_model::{Polygon, element_id};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub type Edge = [u32; 2];
 pub type Key = [u64; 2];
@@ -30,6 +31,8 @@ pub struct Plan<'a> {
     pub region: Option<String>,
     /// Old edges that new ones come from, where the sources of their points do not say it.
     pub edge_origins: BTreeMap<Key, BTreeSet<Key>>,
+    pub mirror_snap: bool,
+    seam_crossings: BTreeSet<Key>,
     fresh: BTreeSet<u64>,
     removed: BTreeSet<usize>,
     added: Vec<(Vec<u32>, Vec<u32>)>,
@@ -53,6 +56,8 @@ impl<'a> Plan<'a> {
             details: json!({}),
             region: None,
             edge_origins: BTreeMap::new(),
+            mirror_snap: false,
+            seam_crossings: BTreeSet::new(),
             fresh: BTreeSet::new(),
         };
         for (i, poly) in plan.faces.iter().enumerate() {
@@ -252,15 +257,240 @@ impl<'a> Plan<'a> {
         row.iter().map(|&v| self.ids[v as usize]).collect()
     }
 
-    pub fn check_seam(&self, edge: Edge) -> Result<(), String> {
-        if let &[a, b] = self.incident(edge)? {
+    pub fn is_seam(&self, edge: Edge) -> bool {
+        if let Ok(&[a, b]) = self.incident(edge) {
             for v in edge {
                 if self.old.corner_groups[self.corner(a, v)] != self.old.corner_groups[self.corner(b, v)] {
-                    return Err("cannot edit across a UV seam".into());
+                    return true;
                 }
             }
         }
-        Ok(())
+        false
+    }
+
+    pub fn note_seam_crossing(&mut self, edge: Edge) {
+        if self.is_seam(edge) {
+            self.seam_crossings.insert(self.key(edge));
+        }
+    }
+
+    /// Assign each old face a UV island ID and build the non-seam face adjacency graph.
+    pub(super) fn face_islands_and_adj(&self) -> (Vec<usize>, Vec<Vec<usize>>) {
+        let n_faces = self.faces.len();
+        let mut islands = vec![usize::MAX; n_faces];
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_faces];
+        for (&key, inc) in &self.around {
+            if let &[a, b] = inc.as_slice()
+                && let Some([u, v]) = sides(&self.faces[a].corners).find(|&e| self.key(e) == key)
+            {
+                let same_uv = self.old.corner_groups[self.corner(a, u)] == self.old.corner_groups[self.corner(b, u)]
+                    && self.old.corner_groups[self.corner(a, v)] == self.old.corner_groups[self.corner(b, v)];
+                if same_uv {
+                    adj[a].push(b);
+                    adj[b].push(a);
+                }
+            }
+        }
+        for neighbors in &mut adj {
+            neighbors.sort_unstable();
+            neighbors.dedup();
+        }
+        let mut next_island = 0usize;
+        let mut queue = VecDeque::new();
+        for start in 0..n_faces {
+            if islands[start] != usize::MAX {
+                continue;
+            }
+            islands[start] = next_island;
+            queue.push_back(start);
+            while let Some(f) = queue.pop_front() {
+                for &nb in &adj[f] {
+                    if islands[nb] == usize::MAX {
+                        islands[nb] = next_island;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+            next_island += 1;
+        }
+        (islands, adj)
+    }
+
+    fn nearest_non_seam_face(
+        anchor_face: usize,
+        non_seam_adj: &[Vec<usize>],
+        mut accept: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        let mut visited = BTreeSet::new();
+        let mut queue = VecDeque::new();
+        visited.insert(anchor_face);
+        queue.push_back(anchor_face);
+        while let Some(f) = queue.pop_front() {
+            if accept(f) {
+                return Some(f);
+            }
+            for &nb in &non_seam_adj[f] {
+                if visited.insert(nb) {
+                    queue.push_back(nb);
+                }
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn find_corner_for_anchor(
+        &self,
+        v: u32,
+        isl: usize,
+        anchor_face: Option<u32>,
+        src_row: &[(u32, f32)],
+        lookup: &[BTreeMap<u32, u32>],
+        face_island: &[usize],
+        non_seam_adj: &[Vec<usize>],
+    ) -> Option<u32> {
+        let options = &lookup[v as usize];
+        let Some(af) = anchor_face.filter(|&f| face_island[f as usize] == isl) else {
+            return options
+                .iter()
+                .find_map(|(&f, &c)| (face_island[f as usize] == isl).then_some(c));
+        };
+        if let Some(&c) = options.get(&af) {
+            return Some(c);
+        }
+        let anchor_groups: BTreeMap<u32, u32> = self.faces[af as usize]
+            .corners
+            .iter()
+            .map(|&u| (u, self.old.corner_groups[self.corner(af as usize, u)]))
+            .collect();
+        let has_dart_conflict = |f: usize| -> bool {
+            self.faces[f].corners.iter().any(|&u| {
+                anchor_groups
+                    .get(&u)
+                    .is_some_and(|&ag| self.old.corner_groups[self.corner(f, u)] != ag)
+            })
+        };
+
+        // If `v` shares a face with an anchor vertex `u` in `src_row`, it must connect
+        // through a face whose corner group at `u` agrees with `anchor_face`; otherwise
+        // `v` lies strictly across a UV seam (including a single-island cylindrical seam).
+        let mut restricted: Option<BTreeSet<usize>> = None;
+        for &(u, _) in src_row {
+            if u == v {
+                continue;
+            }
+            let Some(&g_u) = anchor_groups.get(&u) else {
+                continue;
+            };
+            let mut shared_any = false;
+            let mut compatible = BTreeSet::new();
+            for &f in options.keys() {
+                if lookup[u as usize].contains_key(&f) {
+                    shared_any = true;
+                    let fi = f as usize;
+                    if face_island[fi] == isl
+                        && self.old.corner_groups[self.corner(fi, u)] == g_u
+                        && !has_dart_conflict(fi)
+                    {
+                        compatible.insert(fi);
+                    }
+                }
+            }
+            if shared_any {
+                if compatible.is_empty() {
+                    return None;
+                }
+                restricted = Some(match restricted {
+                    Some(prev) => prev.intersection(&compatible).copied().collect(),
+                    None => compatible,
+                });
+            }
+        }
+        if let Some(cands) = restricted {
+            if cands.is_empty() {
+                return None;
+            }
+            if cands.len() == 1 {
+                let fi = *cands.iter().next().expect("single candidate") as u32;
+                return options.get(&fi).copied();
+            }
+            let chosen = Self::nearest_non_seam_face(af as usize, non_seam_adj, |f| cands.contains(&f))?;
+            return options.get(&(chosen as u32)).copied();
+        }
+
+        // Walk only across non-seam edges starting from `anchor_face` so single-island
+        // cylindrical seams resolve to the local side of the seam instead of wrapping around.
+        let chosen = Self::nearest_non_seam_face(af as usize, non_seam_adj, |f| {
+            options.contains_key(&(f as u32)) && !has_dart_conflict(f)
+        })?;
+        options.get(&(chosen as u32)).copied()
+    }
+
+    fn resolve_corner_row(
+        &self,
+        src_row: &[(u32, f32)],
+        from: &[u32],
+        lookup: &[BTreeMap<u32, u32>],
+        face_island: &[usize],
+        non_seam_adj: &[Vec<usize>],
+    ) -> Result<Vec<(u32, f32)>, String> {
+        let collect_island = |isl: usize, anchor_face: Option<u32>| -> Vec<(u32, f32)> {
+            let mut matched = Vec::with_capacity(src_row.len());
+            for &(v, w) in src_row {
+                if let Some(c) =
+                    self.find_corner_for_anchor(v, isl, anchor_face, src_row, lookup, face_island, non_seam_adj)
+                {
+                    matched.push((c, w));
+                }
+            }
+            matched
+        };
+
+        let normalize = |mut matched: Vec<(u32, f32)>| -> Vec<(u32, f32)> {
+            if matched.len() < src_row.len() {
+                let sum: f32 = matched.iter().map(|&(_, w)| w).sum();
+                if sum > 0.0 && sum.is_finite() {
+                    for (_, w) in &mut matched {
+                        *w /= sum;
+                    }
+                }
+            }
+            matched
+        };
+
+        // Prefer parent faces that directly contain at least one source vertex before
+        // falling back to other parent faces (e.g., faces merged across a UV seam).
+        for direct_only in [true, false] {
+            for &f in from {
+                if direct_only && !src_row.iter().any(|&(v, _)| lookup[v as usize].contains_key(&f)) {
+                    continue;
+                }
+                let isl = face_island[f as usize];
+                let matched = collect_island(isl, Some(f));
+                if !matched.is_empty() {
+                    return Ok(normalize(matched));
+                }
+            }
+        }
+
+        // Fall back to the single UV island carrying the largest weight share of `src_row`.
+        let mut island_weights: BTreeMap<usize, f32> = BTreeMap::new();
+        for &(v, w) in src_row {
+            let mut seen_isl = BTreeSet::new();
+            for &f in lookup[v as usize].keys() {
+                let isl = face_island[f as usize];
+                if seen_isl.insert(isl) {
+                    *island_weights.entry(isl).or_default() += w.abs();
+                }
+            }
+        }
+        if let Some((best_isl, _)) = island_weights.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+            let matched = collect_island(best_isl, None);
+            if !matched.is_empty() {
+                return Ok(normalize(matched));
+            }
+        }
+        Err("missing source corner".into())
     }
 
     pub(super) fn corner(&self, f: usize, v: u32) -> usize {
@@ -316,9 +546,33 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
+    fn record_finish_metadata(&mut self, cage: &Cage, remap: &[Option<u32>]) {
+        if !self.seam_crossings.is_empty() {
+            let msg = format!(
+                "edit crossed {} UV seam edge(s); UV islands were kept separated without cross-island blending \
+                 (merged or re-wired faces spanning the seam may need re-unwrapping)",
+                self.seam_crossings.len()
+            );
+            match self.details.get_mut("warnings").and_then(Value::as_array_mut) {
+                Some(arr) => arr.push(json!(msg)),
+                None => self.details["warnings"] = json!([msg]),
+            }
+        }
+        let kept = remap[..self.old.positions.len()].iter().flatten().count();
+        self.details["new_vertices"] = json!(cage.point_ids[kept..]);
+        self.details["removed_vertices"] = json!(
+            remap
+                .iter()
+                .zip(self.old.point_ids.iter())
+                .filter_map(|(r, id)| r.is_none().then_some(id))
+                .collect::<Vec<_>>()
+        );
+    }
+
     pub fn finish(mut self) -> Result<(Stencil, Value), String> {
         self.assign_parents()?;
         let lookup = self.corners();
+        let (face_island, non_seam_adj) = self.face_islands_and_adj();
         if !self.row.is_empty() {
             self.details["row"] = json!(self.stable(&self.row));
         }
@@ -326,11 +580,11 @@ impl<'a> Plan<'a> {
         let mut polys = Vec::new();
         let mut ids = Vec::new();
         let mut unused = BTreeSet::new();
-        for (i, f) in self.faces.into_iter().enumerate() {
+        for (i, f) in self.faces.iter().enumerate() {
             if self.removed.contains(&i) {
-                unused.extend(f.corners);
+                unused.extend(f.corners.iter().copied());
             } else {
-                polys.push((f.corners, vec![i as u32]));
+                polys.push((f.corners.clone(), vec![i as u32]));
                 ids.push(old_ids[i]);
             }
         }
@@ -341,7 +595,7 @@ impl<'a> Plan<'a> {
                 .collect();
             ids.push(element_id(&key));
         }
-        polys.extend(self.added);
+        polys.extend(std::mem::take(&mut self.added));
         for (f, _) in &polys {
             for i in f {
                 unused.remove(i);
@@ -351,7 +605,7 @@ impl<'a> Plan<'a> {
         let mut rows = Vec::new();
         let mut positions = Vec::new();
         let mut point_ids = Vec::new();
-        for (i, row) in self.rows.into_iter().enumerate() {
+        for (i, row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
             if !unused.contains(&(i as u32)) {
                 remap[i] = Some(rows.len() as u32);
                 rows.push(row);
@@ -368,34 +622,32 @@ impl<'a> Plan<'a> {
         };
         let mut corners = Vec::new();
         let mut parents = Vec::new();
+        let mut remapped_polys = Vec::with_capacity(polys.len());
         for (face, from) in polys {
             cage.face_sizes.push(face.len() as u32);
+            let mut remapped_face = Vec::with_capacity(face.len());
             for i in face {
                 let j = remap[i as usize].expect("used corner");
                 cage.corner_points.push(j);
-                let mut row = Vec::new();
-                for &(v, w) in &rows[j as usize] {
-                    let options = &lookup[v as usize];
-                    let source = from
-                        .iter()
-                        .find_map(|f| options.get(f))
-                        .or_else(|| options.values().next())
-                        .ok_or("missing source corner")?;
-                    row.push((*source, w));
-                }
-                corners.push(row);
+                remapped_face.push(j);
+                corners.push(self.resolve_corner_row(
+                    &rows[j as usize],
+                    &from,
+                    &lookup,
+                    &face_island,
+                    &non_seam_adj,
+                )?);
             }
+            remapped_polys.push(Polygon {
+                corners: remapped_face,
+                triangles: 0..0,
+            });
             parents.push(from);
         }
-        let kept = remap[..self.old.positions.len()].iter().flatten().count();
-        self.details["new_vertices"] = json!(cage.point_ids[kept..]);
-        self.details["removed_vertices"] = json!(
-            remap
-                .iter()
-                .zip(self.old.point_ids.iter())
-                .filter_map(|(r, id)| r.is_none().then_some(id))
-                .collect::<Vec<_>>()
-        );
+        if self.mirror_snap {
+            symmetry::snap_x_symmetry_f32(&mut cage.positions, &remapped_polys)?;
+        }
+        self.record_finish_metadata(&cage, &remap);
         let point_origins = rows
             .iter()
             .zip(&cage.point_ids)

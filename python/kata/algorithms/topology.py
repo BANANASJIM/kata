@@ -10,12 +10,16 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
-from kata.core.algorithm import query, register
+from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.value import Geometry, checked_int_array
 from kata.kernels import native
+from kata.kernels import normals as normals_kernel
+from kata.kernels import symmetry as symmetry_kernel
+from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import patch_stitch as mesh_patch_stitch
 from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
 from kata.kernels.mesh.topology import MeshTables
+from kata.kernels.native import topology as native_topology
 from kata.kernels.topology import bridge as topo_bridge
 
 type Edge = tuple[int, int]
@@ -43,6 +47,9 @@ _OPPOSITE = -0.9999
 _SUBDIVIDE_MODES = frozenset({"3x", "2x"})
 _PATCH_MODES = frozenset({"auto", "stitch", "bridge"})
 _PATCH_UV_MODES = frozenset({"auto", "fit", "patch"})
+_SLIDE_SIDES = frozenset({"auto", "left", "right"})
+_ANGLED_NORMAL_EDITS = frozenset({"bevel", "inset", "roll_in", "subdivide_region", "edge_slide"})
+_SYMMETRY_TOL_M = 1e-4
 
 
 def _mesh_tables(geometry: Geometry) -> MeshTables:
@@ -153,9 +160,137 @@ def _tell_lines(before: Geometry, after: Geometry, report: dict[str, Any], meant
         report["warnings"] = [*report.get("warnings", ()), *(f"the edit {text}" for text in told)]
 
 
+def _stencil_point_origins(cage: Geometry, stencil: Mapping[str, Any]) -> dict[str, list[int]]:
+    """Compact map of output point ID -> input cage point IDs for newly minted or blended points."""
+    in_ids = cage.point["id"].tolist()
+    out_ids = stencil["point_ids"]
+    csr = stencil["point_sources"]
+    offsets = csr["offsets"]
+    indices = csr["indices"]
+    weights = csr["weights"]
+    origins: dict[str, list[int]] = {}
+    for row, out_id_raw in enumerate(out_ids):
+        out_id = int(out_id_raw)
+        start, end = int(offsets[row]), int(offsets[row + 1])
+        seen: list[int] = []
+        for idx in range(start, end):
+            if weights[idx] != 0.0:
+                src_id = int(in_ids[int(indices[idx])])
+                if src_id not in seen:
+                    seen.append(src_id)
+        if seen and seen != [out_id]:
+            origins[str(out_id)] = seen
+    return origins
+
+
+def _topology_sources(
+    _arguments: Mapping[str, Any], report: Mapping[str, Any], output_rows: PointRows
+) -> dict[str, set[int]]:
+    origins = report.get("point_origins") or {}
+    found: set[int] = set()
+    for pid in output_rows.values():
+        if parents := origins.get(str(pid)):
+            found.update(parents)
+        else:
+            found.add(pid)
+    return {"cage": found}
+
+
+def _no_point_sources(
+    _arguments: Mapping[str, Any], _report: Mapping[str, Any], _output_rows: PointRows
+) -> dict[str, set[int]]:
+    return {}
+
+
+def _non_creased_edge_corners(
+    corner_pts: NDArray[np.intp], sizes: NDArray[np.int64], creased: set[tuple[int, int]]
+) -> dict[tuple[int, int], list[tuple[int, int]]]:
+    edge_corners: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    offset = 0
+    for sz in sizes.tolist():
+        for k in range(sz):
+            c0 = offset + k
+            c1 = offset + (k + 1) % sz
+            v0, v1 = int(corner_pts[c0]), int(corner_pts[c1])
+            key = (v0, v1) if v0 < v1 else (v1, v0)
+            if key not in creased:
+                pair = (c0, c1) if v0 < v1 else (c1, c0)
+                edge_corners.setdefault(key, []).append(pair)
+        offset += sz
+    return edge_corners
+
+
+def _creased_corner_groups(
+    result: Geometry, corner_pts: NDArray[np.intp], sizes: NDArray[np.int64]
+) -> NDArray[np.intp]:
+    """Group corners per vertex across non-creased shared edges so sharp creases keep split normals."""
+    n_corners = len(corner_pts)
+    if n_corners == 0 or "crease" not in result.edge or "point" not in result.edge:
+        return corner_pts
+    crease_vals = np.asarray(result.edge["crease"], dtype=np.float32)
+    if not bool((crease_vals > 0.0).any()):
+        return corner_pts
+    edge_pts = np.asarray(result.edge["point"], dtype=np.int64)
+    creased = {
+        (int(min(a, b)), int(max(a, b)))
+        for (a, b), val in zip(edge_pts.tolist(), crease_vals.tolist(), strict=True)
+        if val > 0.0
+    }
+    parent = list(range(n_corners))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for pairs in _non_creased_edge_corners(corner_pts, sizes, creased).values():
+        if len(pairs) == _EDGE_ARITY:
+            (a0, a1), (b0, b1) = pairs
+            ra, rb = find(a0), find(b0)
+            if ra != rb:
+                parent[rb] = ra
+            ra, rb = find(a1), find(b1)
+            if ra != rb:
+                parent[rb] = ra
+    roots = [find(i) for i in range(n_corners)]
+    _, groups = np.unique(roots, return_inverse=True)
+    return np.asarray(groups, dtype=np.intp)
+
+
+def _recompute_angled_normals(cage: Geometry, result: Geometry) -> Geometry:
+    """Recompute polygon-aware normals when an angled cage edit changes face orientation."""
+    want_corner = "normal" in cage.corner and "normal" in result.corner
+    want_point = "normal" in cage.point and "normal" in result.point
+    if not want_corner and not want_point:
+        return result
+    positions = np.asarray(result.point["position"], dtype=np.float64)
+    corner_pts = np.asarray(result.corner["point"], dtype=np.intp)
+    sizes = np.asarray(result.face["size"], dtype=np.int64)
+    data = normals_kernel.polygon_corner_data(positions, corner_pts, sizes)
+    corner_updates: dict[str, Any] = {}
+    point_updates: dict[str, Any] = {}
+    if want_corner:
+        groups = _creased_corner_groups(result, corner_pts, sizes)
+        n_groups = int(groups.max()) + 1 if len(groups) > 0 else 0
+        unit, _ = normals_kernel.smooth_group_normals(data.weighted, groups, n_groups)
+        corner_updates["normal"] = normals_kernel.finalize_corner_normals(unit[groups], data)
+    if want_point:
+        unit_v, valid_v = normals_kernel.smooth_group_normals(data.weighted, corner_pts, len(positions))
+        point_n = unit_v.astype(np.float32)
+        if not bool(valid_v.all()):
+            point_n[~valid_v] = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        point_updates["normal"] = point_n
+    return result.replace(corner=corner_updates, point=point_updates)
+
+
 def _edit(cage: Geometry, name: str, **params: Any) -> tuple[Geometry, dict[str, Any]]:
     stencil, report = native.topology_edit(_arrays(cage), name, params)
     result, report["dropped_attributes"] = transfer.apply(cage, stencil)
+    if name in _ANGLED_NORMAL_EDITS:
+        result = _recompute_angled_normals(cage, result)
+    if origins := _stencil_point_origins(cage, stencil):
+        report["point_origins"] = origins
     if name != "resample":
         _tell_lines(cage, result, report, params.get("vertices", ()))
     if report["after"]["pole_sites"] and any(key.startswith("region/") for key in result.face):
@@ -209,29 +344,33 @@ def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loo
     return traced
 
 
-@register(id="ring_insert")
+@register(id="ring_insert", point_sources=_topology_sources)
 def ring_insert(
-    cage: Geometry, *, edge: str | Sequence[Point], fraction: float = 0.5
+    cage: Geometry, *, edge: str | Sequence[Point], fraction: float = 0.5, mirror: bool = False
 ) -> tuple[Geometry, dict[str, Any]]:
     """Insert an edge loop: cut the whole strip of quads that a seed edge crosses, at a fraction along that edge.
 
     To put a row beside a ridge or a rim, or between two lines, seed with an edge that runs from one to the other. The
     cut goes on through quads to a border or around to its start. Points and lines that were there keep IDs, names and
-    places. See also: `densify` for part of a strip, `bevel` for support loops on both sides, `ring_remove`.
+    places. Set `mirror=True` on an X=0 symmetric cage to insert the paired loop bilaterally and keep bit-exact X=0
+    symmetry. See also: `densify` for part of a strip, `bevel` for support loops on both sides, `ring_remove`.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
     >>> ring_insert(g,edge=(0,1))[1]["after"]["points"]
     6
     """
-    return _edit(cage, "ring_insert", edge=_edge_rows(cage, edge), fraction=fraction)
+    return _edit(cage, "ring_insert", edge=_edge_rows(cage, edge), fraction=fraction, mirror=bool(mirror))
 
 
-@register(id="ring_remove")
-def ring_remove(cage: Geometry, *, vertices: Chain, closed: bool = False) -> tuple[Geometry, dict[str, Any]]:
+@register(id="ring_remove", point_sources=_topology_sources)
+def ring_remove(
+    cage: Geometry, *, vertices: Chain, closed: bool = False, mirror: bool = False
+) -> tuple[Geometry, dict[str, Any]]:
     """Remove an edge loop: dissolve a line of points between two strips of quads.
 
     `vertices` is the name of the line, or stable point IDs in order, such as `point_ids` from `trace_loop`.
+    Set `mirror=True` on an X=0 symmetric cage to dissolve the mirrored loop symmetrically.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[x,y,0] for y in range(2) for x in range(3)],[[0,1,4,3],[1,2,5,4]],4)
@@ -239,10 +378,10 @@ def ring_remove(cage: Geometry, *, vertices: Chain, closed: bool = False) -> tup
     1
     """
     rows, closed = _chain_rows(cage, vertices, closed=closed)
-    return _edit(cage, "ring_remove", vertices=rows, closed=closed)
+    return _edit(cage, "ring_remove", vertices=rows, closed=closed, mirror=bool(mirror))
 
 
-@register(id="quad_patch")
+@register(id="quad_patch", point_sources=_no_point_sources)
 def quad_patch(sides: Sequence[ArrayLike], *, region: str | None = None) -> tuple[Geometry, dict[str, Any]]:
     """Fill a closed loop of 2..6 ordered XYZ point chains with quads, as a mesh of its own.
 
@@ -273,7 +412,7 @@ def quad_patch(sides: Sequence[ArrayLike], *, region: str | None = None) -> tupl
     return patch.replace(corner={"normal": normals}, face=named), report
 
 
-@register(id="resample")
+@register(id="resample", point_sources=_topology_sources)
 def resample(  # noqa: PLR0913
     cage: Geometry,
     *,
@@ -282,6 +421,7 @@ def resample(  # noqa: PLR0913
     closed: bool = False,
     transition: int | None = None,
     all_quad: bool = False,
+    mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Space the points of a line anew by arc length, with `count` of them, and bridge to the rows beside it.
 
@@ -289,7 +429,8 @@ def resample(  # noqa: PLR0913
 
     A closed loop can place a two-edge transition at an offset on the shorter ring. Set
     `all_quad=True` to emit pure-quad `3:1` step-down transitions for any even edge-count delta
-    on open chains or closed loops (rejecting odd-parity mismatches).
+    on open chains or closed loops (rejecting odd-parity mismatches). Set `mirror=True` on an
+    X=0 symmetric cage to resample both sides symmetrically.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
@@ -305,15 +446,22 @@ def resample(  # noqa: PLR0913
         closed=closed,
         transition=transition,
         all_quad=all_quad,
+        mirror=bool(mirror),
     )
     result = transfer.respace(cage, result, rows, _rows(result, report["row"]), closed=closed)
+    if (mirror_row := report.get("mirror_row")) and (mirror_src := report.get("mirror_source_row")):
+        result = transfer.respace(cage, result, _rows(cage, mirror_src), _rows(result, mirror_row), closed=closed)
     _tell_lines(cage, result, report)
     return result, report
 
 
-@register(id="densify")
-def densify(cage: Geometry, *, edges: Edges, stops: Faces = ()) -> tuple[Geometry, dict[str, Any]]:
+@register(id="densify", point_sources=_topology_sources)
+def densify(
+    cage: Geometry, *, edges: Edges, stops: Faces = (), mirror: bool = False
+) -> tuple[Geometry, dict[str, Any]]:
     """Add columns of edges: cut strips of quads in half, each from a seed edge, optionally ending at given faces.
+
+    Set `mirror=True` on an X=0 symmetric cage to mirror seed edges and stop faces bilaterally.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],range(4),4)
@@ -321,24 +469,30 @@ def densify(cage: Geometry, *, edges: Edges, stops: Faces = ()) -> tuple[Geometr
     2
     """
     points = _rows(cage, [v for a, b in selection.edge_ids(cage, edges) for v in (a, b)])
-    return _edit(cage, "densify", edges=list(batched(points, 2)), stops=_rows(cage, stops, "face"))
+    return _edit(cage, "densify", edges=list(batched(points, 2)), stops=_rows(cage, stops, "face"), mirror=bool(mirror))
 
 
-@register(id="reroute")
-def reroute(cage: Geometry, *, edge: str | Sequence[Point], to: Point) -> tuple[Geometry, dict[str, Any]]:
+@register(id="reroute", point_sources=_topology_sources)
+def reroute(
+    cage: Geometry, *, edge: str | Sequence[Point], to: Point, mirror: bool = False
+) -> tuple[Geometry, dict[str, Any]]:
     """Turn an edge between two faces to another pair of corners, to change where the flow of edges leads.
+
+    Set `mirror=True` on an X=0 symmetric cage to rotate the mirrored edge identically across X=0.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[1,1,0],[0,1,0]],[[0,1,2],[0,2,3]])
     >>> reroute(g,edge=(0,2),to=1)[1]["new_edge"]
     [1, 3]
     """
-    return _edit(cage, "reroute", edge=_edge_rows(cage, edge), to=_point_row(cage, to))
+    return _edit(cage, "reroute", edge=_edge_rows(cage, edge), to=_point_row(cage, to), mirror=bool(mirror))
 
 
-@register(id="pole_move")
-def pole_move(cage: Geometry, *, pole: Point, toward: Point) -> tuple[Geometry, dict[str, Any]]:
+@register(id="pole_move", point_sources=_topology_sources)
+def pole_move(cage: Geometry, *, pole: Point, toward: Point, mirror: bool = False) -> tuple[Geometry, dict[str, Any]]:
     """Move a three- or five-pole to an adjacent regular interior point.
+
+    Set `mirror=True` on an X=0 symmetric cage to move both mirrored poles with matching quad rotations.
 
     >>> from kata import Geometry
     >>> from kata.algorithms.topology import reroute
@@ -347,7 +501,7 @@ def pole_move(cage: Geometry, *, pole: Point, toward: Point) -> tuple[Geometry, 
     >>> rotated,_=reroute(g,edge=(23,24),to=16)
     >>> moved,_=pole_move(rotated,pole=16,toward=9)
     """
-    return _edit(cage, "pole_move", pole=_point_row(cage, pole), toward=_point_row(cage, toward))
+    return _edit(cage, "pole_move", pole=_point_row(cage, pole), toward=_point_row(cage, toward), mirror=bool(mirror))
 
 
 def _facing(cage: Geometry, rows: list[int]) -> NDArray[np.float64]:
@@ -467,7 +621,7 @@ def _check_rings(cage: Geometry, rings: Sequence[Ring]) -> None:
             raise ValueError(msg)
 
 
-@register(id="roll_in")
+@register(id="roll_in", point_sources=_topology_sources)
 def roll_in(  # noqa: PLR0913
     cage: Geometry,
     *,
@@ -476,6 +630,7 @@ def roll_in(  # noqa: PLR0913
     offsets: Sequence[Sequence[Vector]] = (),
     close: bool = False,
     region: str | None = None,
+    mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Grow new rows of quads from an opening, through rings you draw, and close them off at the end.
 
@@ -490,7 +645,8 @@ def roll_in(  # noqa: PLR0913
       lists the points.
 
     `close` lays quads across the last ring, or across the opening itself if there are neither rings nor offsets. The
-    opening then needs an even number of points.
+    opening then needs an even number of points. Set `mirror=True` on an X=0 symmetric cage to roll both mirrored
+    openings simultaneously.
 
     New faces turn the same way as the ones around the opening, and take the name `region`. What was there keeps its
     IDs, names and shape. Morphs and skin run on from the opening. A new line has no crease; `crease` the opening where
@@ -524,7 +680,9 @@ def roll_in(  # noqa: PLR0913
     warnings: list[str] = []
     if len(rings):
         offsets, warnings = _ring_offsets(cage, rows, rings)
-    result, report = _edit(cage, "roll_in", vertices=rows, offsets=offsets, region=region, close=close)
+    result, report = _edit(
+        cage, "roll_in", vertices=rows, offsets=offsets, region=region, close=close, mirror=bool(mirror)
+    )
     if folded := report.get("folded_face_ids"):
         warnings.append(
             f"the floor folds over in {len(folded)} of its faces, see folded_face_ids: the ring it closes bends too "
@@ -532,8 +690,12 @@ def roll_in(  # noqa: PLR0913
         )
     if warnings:
         report["warnings"] = [*report.get("warnings", ()), *warnings]
-    for (name, _), ids in zip(rings, report["rows"][1:], strict=False):
-        result = transfer.name_line(result, name, transfer.pairs_along(_rows(result, ids), closed=True))
+    mirror_rows = report.get("mirror_rows")
+    for idx, ((name, _), ids) in enumerate(zip(rings, report["rows"][1:], strict=False), start=1):
+        pairs = transfer.pairs_along(_rows(result, ids), closed=True)
+        if mirror_rows and idx < len(mirror_rows):
+            pairs = np.vstack([pairs, transfer.pairs_along(_rows(result, mirror_rows[idx]), closed=True)])
+        result = transfer.name_line(result, name, pairs)
     return result, report
 
 
@@ -635,7 +797,143 @@ def _should_stitch(
     return can_stitch
 
 
-@register(id="patch_replace")
+def _x_symmetry_maps(cage: Geometry) -> tuple[dict[int, int], dict[int, int]]:
+    """Build exact X=0 vertex and face mirror row maps or raise ValueError if cage is asymmetric."""
+    pos = np.asarray(cage.point["position"], dtype=np.float64)
+    ids = np.asarray(cage.point["id"], dtype=np.uint64)
+    span = float(np.ptp(pos, axis=0).max()) if len(pos) else 0.0
+    tol = min(_SYMMETRY_TOL_M, span * 1e-5) if span > 0.0 else _SYMMETRY_TOL_M
+    sym = symmetry_kernel.bilateral_map(pos, ids, axis="x", center=0.0, tolerance_m=tol)
+    if len(sym["unmatched"]) > 0:
+        message = "mirror=true requires an X=0 symmetric cage; unmatched asymmetric vertices found"
+        raise ValueError(message)
+    id_to_row = {int(pid): idx for idx, pid in enumerate(ids.tolist())}
+    vert_map: dict[int, int] = {}
+    for p_id, n_id in sym["pairs"].tolist():
+        p_row, n_row = id_to_row[int(p_id)], id_to_row[int(n_id)]
+        vert_map[p_row] = n_row
+        vert_map[n_row] = p_row
+    for m_id in sym["midline"].tolist():
+        m_row = id_to_row[int(m_id)]
+        vert_map[m_row] = m_row
+    faces = np.split(cage.corner["point"], np.cumsum(cage.face["size"])[:-1]) if len(cage.face["size"]) else []
+    face_by_verts: dict[tuple[int, ...], int] = {}
+    for fi, poly in enumerate(faces):
+        face_by_verts[tuple(sorted(int(v) for v in poly.tolist()))] = fi
+    face_map: dict[int, int] = {}
+    for fi, poly in enumerate(faces):
+        key = tuple(sorted(vert_map[int(v)] for v in poly.tolist()))
+        if key not in face_by_verts:
+            message = f"mirror=true requires an X=0 symmetric cage; face {int(cage.face['id'][fi])} has no mirror"
+            raise ValueError(message)
+        face_map[fi] = face_by_verts[key]
+    return vert_map, face_map
+
+
+def _patch_replace_sources(
+    _arguments: Mapping[str, Any], report: Mapping[str, Any], output_rows: PointRows
+) -> dict[str, set[int]]:
+    cage_origins = report.get("point_origins") or {}
+    patch_origins = report.get("patch_point_origins") or {}
+    cage_ids: set[int] = set()
+    patch_ids: set[int] = set()
+    for pid in output_rows.values():
+        key = str(pid)
+        if p_srcs := patch_origins.get(key):
+            patch_ids.update(p_srcs)
+            if c_srcs := cage_origins.get(key):
+                cage_ids.update(c_srcs)
+        elif c_srcs := cage_origins.get(key):
+            cage_ids.update(c_srcs)
+        else:
+            cage_ids.add(pid)
+    result: dict[str, set[int]] = {}
+    if cage_ids:
+        result["cage"] = cage_ids
+    if patch_ids:
+        result["patch"] = patch_ids
+    return result
+
+
+def _stitch_origin_maps(
+    patch: Geometry, report: Mapping[str, Any]
+) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
+    boundary_pairs = report.get("boundary_pairs") or []
+    bnd_cage_ids = [int(c_id) for c_id, _ in boundary_pairs]
+    bnd_patch_set = {int(p_id) for _, p_id in boundary_pairs}
+    patch_interior_ids = [int(pid) for pid in patch.point["id"].tolist() if int(pid) not in bnd_patch_set]
+    cage_origins: dict[str, list[int]] = {}
+    patch_origins: dict[str, list[int]] = {}
+    for c_id, p_id in boundary_pairs:
+        cage_origins[str(int(c_id))] = [int(c_id)]
+        patch_origins[str(int(c_id))] = [int(p_id)]
+    for out_id, orig_p_id in zip(report.get("new_vertices") or (), patch_interior_ids, strict=False):
+        key = str(int(out_id))
+        patch_origins[key] = [orig_p_id]
+        if bnd_cage_ids:
+            cage_origins[key] = list(bnd_cage_ids)
+    return cage_origins, patch_origins
+
+
+def _stitch_mirror_second_side(  # noqa: PLR0913
+    cage: Geometry,
+    result: Geometry,
+    patch: Geometry,
+    report: dict[str, Any],
+    *,
+    mirror_replaced_ids: list[int],
+    vert_map: Mapping[int, int],
+    resolved_bnd: tuple[tuple[int, int], ...] | None,
+    uv: Literal["auto", "fit", "patch"],
+    cage_origins: dict[str, list[int]],
+    patch_origins: dict[str, list[int]],
+) -> Geometry:
+    m_changes = mesh_mirror.mirror_tables(_mesh_tables(patch), axis="x", uv_mode="flip", swap_sides=True)
+    m_patch = patch.replace(**m_changes) if m_changes else patch
+    m_replaced = _rows(result, mirror_replaced_ids, "face")
+    m_mask = np.zeros(len(result.face["size"]), dtype=bool)
+    m_mask[m_replaced] = True
+    m_bnd = (
+        None
+        if resolved_bnd is None
+        else tuple((_point_row(result, int(cage.point["id"][vert_map[c_row]])), p_row) for c_row, p_row in resolved_bnd)
+    )
+    m_opts = PatchStitchOptions(
+        boundary_pairs=m_bnd,
+        uv_mode=uv,
+        point_id_start=None,
+        face_id_start=None,
+        remap_skin_joints=packing.remap_skin_joints,
+        synthesize_normals=native.vertex_normals,
+    )
+    m_tables, m_report = mesh_patch_stitch.stitch_patch_tables(
+        _mesh_tables(result), _mesh_tables(m_patch), m_mask, m_opts
+    )
+    m_cage_orig, m_patch_orig = _stitch_origin_maps(patch, m_report)
+    cage_origins |= m_cage_orig
+    patch_origins |= m_patch_orig
+    for key in ("new_vertices", "removed_vertices", "new_faces", "boundary_pairs"):
+        report[key] = [*report[key], *m_report[key]]
+    report["max_boundary_gap_m"] = max(report["max_boundary_gap_m"], m_report["max_boundary_gap_m"])
+    return Geometry(**m_tables)
+
+
+def _prepare_mirror_stitch(
+    cage: Geometry, patch: Geometry, replaced: list[int]
+) -> tuple[dict[int, int], list[int] | None]:
+    vert_map, face_map = _x_symmetry_maps(cage)
+    orig_set = set(replaced)
+    mir_set = {face_map[r] for r in replaced}
+    if orig_set != mir_set and not orig_set.isdisjoint(mir_set):
+        message = "mirror=true: patch_replace selection partially overlaps its mirror across X=0"
+        raise ValueError(message)
+    if orig_set == mir_set:
+        _x_symmetry_maps(patch)
+        return vert_map, None
+    return vert_map, [int(cage.face["id"][face_map[r]]) for r in replaced]
+
+
+@register(id="patch_replace", point_sources=_patch_replace_sources)
 def patch_replace(  # noqa: PLR0913
     cage: Geometry,
     *,
@@ -647,6 +945,7 @@ def patch_replace(  # noqa: PLR0913
     point_id_start: int | None = None,
     face_id_start: int | None = None,
     all_quad: bool = True,
+    mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Replace a patch of faces with prepared geometry by exact-boundary stitching or bridging.
 
@@ -662,9 +961,8 @@ def patch_replace(  # noqa: PLR0913
     - `uv="fit"` fits interior patch UVs harmonically into the replaced faces' boundary UV frame;
       `uv="patch"` keeps `patch.corner["uv"]`; `uv="auto"` keeps `patch` UVs when present, else fits.
     - `point_id_start` and `face_id_start` optionally pin collision-free sequential ID ranges for new
-      interior vertices and patch faces. For bilateral parts, mirror `patch` with `mesh.mirror` and
-      call `patch_replace` on each side with paired starts (e.g. `3001` / `103001`) so left/right IDs
-      stay paired.
+      interior vertices and patch faces. For bilateral parts, set `mirror=True` on an X=0 symmetric
+      cage or mirror `patch` with `mesh.mirror` and call `patch_replace` on each side with paired starts.
     - `mode="bridge"` (or `mode="auto"` when boundaries do not coincide) bridges around `patch`. With
       `all_quad=True` (default), even-parity counts bridge with all-quad `3:1` transitions; pass
       `all_quad=False` to allow triangle transitions.
@@ -705,14 +1003,19 @@ def patch_replace(  # noqa: PLR0913
             positions=patch.point["position"],
             faces=polygons,
             all_quad=all_quad,
+            mirror=bool(mirror),
         )
+        all_patch_ids = [int(pid) for pid in patch.point["id"].tolist()]
+        report["patch_point_origins"] = {str(int(pid)): all_patch_ids for pid in report.get("new_vertices") or ()}
         report["mode"] = "bridge"
         report["replaced_faces"] = cage.face["id"][replaced].tolist()
         return result, report
 
     before = native.cage_topology(_arrays(cage))
+    resolved_bnd = None if boundary is None else _resolve_boundary_pairs(cage, patch, boundary)
+    vert_map, mirror_replaced_ids = _prepare_mirror_stitch(cage, patch, replaced) if mirror else ({}, None)
     options = PatchStitchOptions(
-        boundary_pairs=None if boundary is None else _resolve_boundary_pairs(cage, patch, boundary),
+        boundary_pairs=resolved_bnd,
         uv_mode=uv,
         point_id_start=point_id_start,
         face_id_start=face_id_start,
@@ -723,26 +1026,53 @@ def patch_replace(  # noqa: PLR0913
         _mesh_tables(cage), _mesh_tables(patch), removed_mask, options
     )
     result = Geometry(**tables)
+    cage_origins, patch_origins = _stitch_origin_maps(patch, report)
+    if mirror_replaced_ids is not None:
+        result = _stitch_mirror_second_side(
+            cage,
+            result,
+            patch,
+            report,
+            mirror_replaced_ids=mirror_replaced_ids,
+            vert_map=vert_map,
+            resolved_bnd=resolved_bnd,
+            uv=uv,
+            cage_origins=cage_origins,
+            patch_origins=patch_origins,
+        )
     _tell_lines(cage, result, report)
     report |= {
         "before": before,
         "after": native.cage_topology(_arrays(result)),
         "operation": "patch_replace",
-        "replaced_faces": cage.face["id"][replaced].tolist(),
+        "replaced_faces": cage.face["id"][replaced].tolist() + (mirror_replaced_ids or []),
+        "point_origins": cage_origins,
+        "patch_point_origins": patch_origins,
     }
     return result, report
 
 
-@register(id="surface_layer")
-def surface_layer(cage: Geometry, *, faces: Faces, offset: Vector, region: str) -> tuple[Geometry, dict[str, Any]]:
+@register(id="surface_layer", point_sources=_topology_sources)
+def surface_layer(
+    cage: Geometry, *, faces: Faces, offset: Vector, region: str, mirror: bool = False
+) -> tuple[Geometry, dict[str, Any]]:
     """Copy selected faces into a new region translated by offset.
+
+    Set `mirror=True` on an X=0 symmetric cage to copy both sides symmetrically.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],range(3))
     >>> surface_layer(g,faces=[0],offset=[0,0,1],region="cap")[1]["after"]["points"]
     6
     """
-    return _edit(cage, "surface_layer", polygons=_rows(cage, faces, "face"), offset=offset, region=region)
+    return _edit(
+        cage,
+        "surface_layer",
+        polygons=_rows(cage, faces, "face"),
+        offset=offset,
+        region=region,
+        mirror=bool(mirror),
+    )
 
 
 def _resolve_face_rows(
@@ -798,7 +1128,7 @@ def _creased_edges(cage: Geometry) -> list[list[int]]:
     return [[int(a), int(b)] for (a, b), sharpness in zip(edges, creases, strict=True) if sharpness > 0.0]
 
 
-@register(id="subdivide_region")
+@register(id="subdivide_region", point_sources=_topology_sources)
 def subdivide_region(  # noqa: PLR0913
     cage: Geometry,
     *,
@@ -809,14 +1139,15 @@ def subdivide_region(  # noqa: PLR0913
     mode: Literal["3x", "2x"] = "3x",
     smooth: bool = True,
     preserve_boundary: bool = True,
+    mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions.
 
     Select faces via exactly one of `ids` (stable face IDs or names), `region` (`face["region/<name>"]`), or `mask`.
     `mode="3x"` (default) uses parity-free 1-to-3 all-quad templates without expanding the selection.
     With X=0 symmetry in both the cage and selection, paired faces share a template orientation and child
-    diagonals. The result removes float32 rounding differences between mirrored points. The tolerance
-    for pairing a midline point with itself scales with the cage extent.
+    diagonals. Set `mirror=True` on an X=0 symmetric cage to mirror the face selection automatically and
+    refuse asymmetric cages or symmetry-breaking parity expansions.
     `mode="2x"` uses 1-to-2 templates with minimal dual parity closure so every transition quad remains all-quad.
     `smooth=True` applies Catmull-Clark interior stencils; `preserve_boundary=True` keeps open and selection boundaries
     pinned and linear.
@@ -845,9 +1176,13 @@ def subdivide_region(  # noqa: PLR0913
         "smooth": bool(smooth),
         "preserve_boundary": bool(preserve_boundary),
         "creased_edges": _creased_edges(cage),
+        "mirror": bool(mirror),
     }
     stencil, report = native.subdivide_region(_arrays(cage), spec)
     result, dropped = transfer.apply(cage, stencil)
+    result = _recompute_angled_normals(cage, result)
+    if origins := _stencil_point_origins(cage, stencil):
+        report["point_origins"] = origins
     report["dropped_attributes"] = dropped
     if dropped:
         report["warnings"].append(f"dropped attributes: {', '.join(dropped)}")
@@ -858,20 +1193,22 @@ def subdivide_region(  # noqa: PLR0913
     return result, report
 
 
-@register(id="inset")
-def inset(
+@register(id="inset", point_sources=_topology_sources)
+def inset(  # noqa: PLR0913
     cage: Geometry,
     faces: Faces,
     *,
     thickness_m: float,
     depth_m: float = 0.0,
     boundary: bool = True,
+    mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Inset or extrude faces, by name or stable ID, with a border of quads around them.
 
     Set `thickness_m > 0` to offset the rim inward along an even-thickness miter bisector, `depth_m != 0` to
-    displace the inset region along its smoothed normal (supporting pure extrude when `thickness_m=0.0`), and
-    `boundary=False` to slide along un-inset open mesh boundaries without adding border walls there.
+    displace the inset region along its smoothed normal (supporting pure extrude when `thickness_m=0.0`),
+    `boundary=False` to slide along un-inset open mesh boundaries without adding border walls there, and
+    `mirror=True` on an X=0 symmetric cage to mirror the face selection symmetrically across X=0.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], range(4), 4)
@@ -894,23 +1231,25 @@ def inset(
         thickness_m=thickness,
         depth_m=depth,
         boundary=bool(boundary),
+        mirror=bool(mirror),
     )
 
 
-@register(id="bevel")
-def bevel(
+@register(id="bevel", point_sources=_topology_sources)
+def bevel(  # noqa: PLR0913
     cage: Geometry,
     *,
     vertices: Chain,
     width_m: float,
     closed: bool = False,
     segments: int = 1,
+    mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Bevel a line of edges into a strip of quads (`segments=1`), or lay a support loop on each side (`segments=2`).
 
     `vertices` is the name of the line, or point IDs such as `trace_loop(cage, seed_edge)["point_ids"]`. Use
     `segments=1` on closed loops or open lines from border to border; `segments=2` keeps the line in the middle and ends
-    it with quads inside the mesh.
+    it with quads inside the mesh. Set `mirror=True` on an X=0 symmetric cage to bevel both sides symmetrically.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons(
@@ -937,7 +1276,81 @@ def bevel(
         width_m=width,
         closed=bool(closed),
         segments=int(segments),
+        mirror=bool(mirror),
     )
+
+
+@register(id="edge_slide", point_sources=_topology_sources)
+def edge_slide(  # noqa: PLR0913
+    cage: Geometry,
+    *,
+    vertices: Chain,
+    factor: float | None = None,
+    distance_m: float | None = None,
+    side: Literal["auto", "left", "right"] = "auto",
+    even: bool = False,
+    clamp: bool = True,
+    closed: bool = False,
+    mirror: bool = False,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Slide a chain or loop of vertices along adjacent transverse edges without changing topology or IDs.
+
+    Pass either `factor` (signed fraction along transverse spokes) or `distance_m` (signed world-space distance in
+    meters). Set `even=True` with `factor` to slide all vertices by a uniform world distance scaled by the mean spoke
+    length, `clamp=True` (default) to prevent zero-area or flipped quads, and `mirror=True` on an X=0 symmetric cage
+    to slide the mirrored chain symmetrically. Corner UVs interpolate linearly inside their own UV island without
+    crossing UV seams, and all point/face IDs, creases, and regions stay intact.
+
+    >>> from kata import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [0.1, 0, 0], [1, 0, 0], [0, 1, 0], [0.1, 1, 0], [1, 1, 0]],
+    ...     [[0, 1, 4, 3], [1, 2, 5, 4]],
+    ...     4,
+    ... )
+    >>> out, r = edge_slide(g, vertices=[1, 4], factor=-0.5)
+    >>> round(float(out.point["position"][1, 0]), 2), r["after"]["points"], r["after"]["polygons"]
+    (0.55, 6, 2)
+    """
+    if side not in _SLIDE_SIDES:
+        msg = f"side must be one of {sorted(_SLIDE_SIDES)}, got {side!r}"
+        raise ValueError(msg)
+    if (factor is None) == (distance_m is None):
+        msg = "specify exactly one of factor or distance_m"
+        raise ValueError(msg)
+    if isinstance(factor, bool | np.bool_):
+        msg = f"edge_slide factor must be a float, not bool ({factor!r})"
+        raise TypeError(msg)
+    if isinstance(distance_m, bool | np.bool_):
+        msg = f"edge_slide distance_m must be a float, not bool ({distance_m!r})"
+        raise TypeError(msg)
+    factor_val = None if factor is None else float(factor)
+    dist_val = None if distance_m is None else float(distance_m)
+    if factor_val is not None and not math.isfinite(factor_val):
+        msg = "edge_slide factor must be finite"
+        raise ValueError(msg)
+    if dist_val is not None and not math.isfinite(dist_val):
+        msg = "edge_slide distance_m must be finite"
+        raise ValueError(msg)
+    rows, closed = _chain_rows(cage, vertices, closed=closed)
+    spec = {
+        "vertices": rows,
+        "factor": factor_val,
+        "distance_m": dist_val,
+        "side": side,
+        "even": bool(even),
+        "clamp": bool(clamp),
+        "closed": bool(closed),
+        "mirror": bool(mirror),
+    }
+    stencil, report = native_topology.edge_slide(_arrays(cage), spec)
+    result, dropped = transfer.apply(cage, stencil)
+    result = _recompute_angled_normals(cage, result)
+    if origins := _stencil_point_origins(cage, stencil):
+        report["point_origins"] = origins
+    report["dropped_attributes"] = dropped
+    if report["after"]["pole_sites"] and any(key.startswith("region/") for key in result.face):
+        report["after"] = native.cage_topology(_arrays(result))
+    return result, report
 
 
 def _controls(cage: Geometry) -> dict[str, Any]:
@@ -953,14 +1366,43 @@ def _controls(cage: Geometry) -> dict[str, Any]:
     return packing.from_geometry(stripped)
 
 
-@register(id="crease")
+def _mirror_crease_targets(
+    cage: Geometry, edge_list: list[list[int]], corner_rows: list[int]
+) -> tuple[list[list[int]], list[int]]:
+    vert_map, _ = _x_symmetry_maps(cage)
+    cage_ids = cage.point["id"].tolist()
+    id_to_row = {int(pid): idx for idx, pid in enumerate(cage_ids)}
+    seen_edges = {frozenset(edge) for edge in edge_list}
+    expanded_edges = list(edge_list)
+    for a_id, b_id in edge_list:
+        m_pair = [int(cage_ids[vert_map[id_to_row[a_id]]]), int(cage_ids[vert_map[id_to_row[b_id]]])]
+        if frozenset(m_pair) not in seen_edges:
+            seen_edges.add(frozenset(m_pair))
+            expanded_edges.append(m_pair)
+    corner_set = set(corner_rows)
+    expanded_corners = list(corner_rows)
+    for row in corner_rows:
+        m_row = vert_map[row]
+        if m_row not in corner_set:
+            corner_set.add(m_row)
+            expanded_corners.append(m_row)
+    return expanded_edges, expanded_corners
+
+
+@register(id="crease", point_sources=points_from("cage"))
 def crease(
-    cage: Geometry, *, sharpness: float, edges: Edges = (), vertices: str | Sequence[Point] = ()
+    cage: Geometry,
+    *,
+    sharpness: float,
+    edges: Edges = (),
+    vertices: str | Sequence[Point] = (),
+    mirror: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Keep edges or corners sharp under subdivision, or make them smooth again with a sharpness of 0.
 
     `edges` is a named line, several, or pairs of stable point IDs; `vertices` are landmarks, lines or point IDs. A
-    sharpness goes from 0 to 3: 1 leaves a tight round edge, and 3, the most, a hard one.
+    sharpness goes from 0 to 3: 1 leaves a tight round edge, and 3, the most, a hard one. Set `mirror=True` on an
+    X=0 symmetric cage to mirror the selected edges and corners across X=0.
 
     >>> from kata import Geometry
     >>> g=Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],range(3))
@@ -972,23 +1414,26 @@ def crease(
     if not len(pairs) and not len(vertices):
         msg = "select crease edges or corners"
         raise ValueError(msg)
-    result, report = _edit(cage, "crease", sharpness=sharpness)
-    if len(pairs):
+    result, report = _edit(cage, "crease", sharpness=sharpness, mirror=bool(mirror))
+    edge_list = pairs.tolist()
+    if mirror:
+        edge_list, corner_rows = _mirror_crease_targets(cage, edge_list, corner_rows)
+    if edge_list:
         cage_edges = result.point["id"][result.edge["point"]]
         lookup = {frozenset(map(int, pair)): i for i, pair in enumerate(cage_edges)}
         values = result.edge.get("crease", np.zeros(len(cage_edges))).copy()
-        for edge in pairs.tolist():
+        for edge in edge_list:
             key = frozenset(edge)
             if key not in lookup:
                 msg = f"missing cage edge {edge}"
                 raise ValueError(msg)
             values[lookup[key]] = sharpness
         result = result.replace(edge={"crease": values})
-    if len(vertices):
+    if corner_rows:
         corners = result.point.get("corner_sharpness", np.zeros(len(result.point["id"]))).copy()
         corners[corner_rows] = sharpness
         result = result.replace(point={"corner_sharpness": corners})
-    report.update(edges=len(pairs), vertices=len(corner_rows), sharpness=sharpness)
+    report.update(edges=len(edge_list), vertices=len(corner_rows), sharpness=sharpness)
     return result, report
 
 
@@ -1003,7 +1448,7 @@ def _along(cage: Geometry, line: Chain, curve: Mapping[str, Any]) -> list[int]:
     return [ids[k] for k in best]
 
 
-@register(id="curve_bind")
+@register(id="curve_bind", point_sources=_topology_sources)
 def curve_bind(  # noqa: PLR0913
     cage: Geometry,
     *,
@@ -1054,7 +1499,7 @@ def curve_bind(  # noqa: PLR0913
     result = work.replace(
         point={"position": mesh["positions"]}, corner={"normal": mesh["normals"][work.corner["point"]]}
     )
-    report = {
+    report: dict[str, Any] = {
         "stations": refined["stations"],
         "marks": refined["marks"],
         "fit": fit_report["fit"],
@@ -1063,10 +1508,44 @@ def curve_bind(  # noqa: PLR0913
         "before": refined["before"],
         "after": native.cage_topology(_arrays(result)),
     }
+    if stencil is not None and (origins := _stencil_point_origins(cage, stencil)):
+        report["point_origins"] = origins
     return result, report
 
 
-@register(id="bridge_loops")
+def _bridge_loops_sources(
+    arguments: Mapping[str, Any], report: Mapping[str, Any], output_rows: PointRows
+) -> dict[str, set[int]]:
+    a = arguments["a"]
+    b = arguments.get("b")
+    n_a = len(a.point["id"])
+    n_b = 0 if b is None else len(b.point["id"])
+    a_ids = a.point["id"]
+    b_ids = None if b is None else b.point["id"]
+    rim_a = report.get("bridge_rim_a_ids") or []
+    rim_b = report.get("bridge_rim_b_ids") or []
+    sources_a: set[int] = set()
+    sources_b: set[int] = set()
+    for row in output_rows:
+        if row < n_a:
+            sources_a.add(int(a_ids[row]))
+        elif b_ids is not None and row < n_a + n_b:
+            sources_b.add(int(b_ids[row - n_a]))
+        else:
+            sources_a.update(rim_a)
+            if b_ids is not None:
+                sources_b.update(rim_b)
+            else:
+                sources_a.update(rim_b)
+    result: dict[str, set[int]] = {}
+    if sources_a:
+        result["a"] = sources_a
+    if b_ids is not None and sources_b:
+        result["b"] = sources_b
+    return result
+
+
+@register(id="bridge_loops", point_sources=_bridge_loops_sources)
 def bridge_loops(  # noqa: PLR0913
     a: Geometry,
     b: Geometry | None = None,
@@ -1120,5 +1599,17 @@ def bridge_loops(  # noqa: PLR0913
         _mesh_tables(a), None if b is None else _mesh_tables(b), options
     )
     result = Geometry(**out_tables)
+    n_a = len(a.point["id"])
+    n_b = 0 if b is None else len(b.point["id"])
+    orig_faces = len(a.face["size"]) + (0 if b is None else len(b.face["size"]))
+    bridge_corner_start = int(np.sum(result.face["size"][:orig_faces]))
+    bridge_corners = np.asarray(result.corner["point"][bridge_corner_start:], dtype=np.intp)
+    rim_a_rows = sorted({int(r) for r in bridge_corners.tolist() if r < n_a})
+    report["bridge_rim_a_ids"] = [int(a.point["id"][r]) for r in rim_a_rows]
+    if b is not None:
+        rim_b_rows = sorted({int(r - n_a) for r in bridge_corners.tolist() if n_a <= r < n_a + n_b})
+        report["bridge_rim_b_ids"] = [int(b.point["id"][r]) for r in rim_b_rows]
+    else:
+        report["bridge_rim_b_ids"] = []
     report["after"] = native.cage_topology(_arrays(result))
     return result, report
