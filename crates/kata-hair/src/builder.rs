@@ -8,7 +8,7 @@ use kata_model::{Attribute, Carry, Level, Mesh, Morph, Values};
 
 use crate::diag::{Event, FaceTag};
 use crate::report::Zone;
-use crate::section::{CHISEL_HEIGHT, CHISEL_WIDTH, SectionProfile, TipMode};
+use crate::section::{SectionProfile, TipMode, hair_config};
 
 const MIN_VEC_SQ: f64 = 1e-20;
 
@@ -271,6 +271,33 @@ impl CardBuilder {
         }
     }
 
+    /// Moves a point to `place` and stamps explicit interpolated morph deltas.
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn reseat_with_morphs(&mut self, id: u64, place: DVec3, morphs: &[[f32; 3]]) {
+        self.points[id as usize] = place;
+        for (m, deltas) in self.morph_deltas.iter_mut().enumerate() {
+            if let Some(&delta) = morphs.get(m) {
+                deltas[id as usize] = delta;
+            }
+        }
+    }
+
+    /// Stored morph deltas at topological point `id`.
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn point_morphs(&self, id: u64) -> Vec<[f32; 3]> {
+        self.morph_deltas.iter().map(|d| d[id as usize]).collect()
+    }
+
+    /// Stored `curve_root_uv` at topological point `id`, or `[0.0, 0.0]` when inactive.
+    #[allow(clippy::cast_possible_truncation)]
+    pub(crate) fn point_root_uv(&self, id: u64) -> [f32; 2] {
+        if self.has_root_uv {
+            self.point_root_uv[id as usize]
+        } else {
+            [0.0, 0.0]
+        }
+    }
+
     /// Marks subsequently allocated points as part of ring `station` of their strand.
     pub(crate) const fn begin_ring(&mut self, station: u32) {
         self.active_station = station;
@@ -416,6 +443,49 @@ impl CardBuilder {
         ids
     }
 
+    /// Returns true when a concave-underside rim quad should rotate its corner order so both outer and inner
+    /// diagonals anchor at the thinner station's rim vertex, preventing diagonal crossings under steep taper.
+    #[allow(clippy::too_many_arguments)]
+    fn rotate_concave_rim_quad(
+        &self,
+        section: &SectionProfile,
+        j: usize,
+        ring_a: &[u64],
+        ring_b: &[u64],
+        s_a: DVec3,
+        s_b: DVec3,
+        t_a: DVec3,
+        t_b: DVec3,
+    ) -> bool {
+        if !section.closed {
+            return false;
+        }
+        let m = section.vertices.len();
+        let re = section.right_edge;
+        let (rim, nb, is_left_outer_or_right_inner) =
+            if (j == 0 || j == m - 1) && section.vertices[m - 1].y > section.vertices[0].y + 1e-9 {
+                (0, 1, j == 0)
+            } else if (j == re - 1 || j == re) && section.vertices[re + 1].y > section.vertices[re].y + 1e-9 {
+                (re, re - 1, j == re)
+            } else {
+                return false;
+            };
+        let r_a = t_a.cross(s_a).normalize_or_zero();
+        let r_b = t_b.cross(s_b).normalize_or_zero();
+        let d_a = self.point(ring_a[nb]) - self.point(ring_a[rim]);
+        let d_b = self.point(ring_b[nb]) - self.point(ring_b[rim]);
+        let lift_a = d_a.dot(r_a);
+        let lift_b = d_b.dot(r_b);
+        let slope_a = lift_a / d_a.dot(s_a).abs().max(1e-9);
+        let slope_b = lift_b / d_b.dot(s_b).abs().max(1e-9);
+        let b_thinner = slope_b < slope_a - 1e-12 || ((slope_b - slope_a).abs() <= 1e-12 && lift_b < lift_a);
+        if is_left_outer_or_right_inner {
+            b_thinner
+        } else {
+            !b_thinner
+        }
+    }
+
     /// Emits longitudinal strip quads between two consecutive rings `ring_a` -> `ring_b`.
     #[allow(clippy::too_many_arguments, clippy::similar_names)]
     pub fn bridge_rings(
@@ -519,7 +589,11 @@ impl CardBuilder {
                 flow: [0.0, -1.0],
             };
             // Quad winding [ring_a[j], ring_b[j], ring_b[j1], ring_a[j1]] -> normal = (+t) x (+s) = +r (outward).
-            self.push_quad([c00, c10, c11, c01], regions, is_outer, strand_index);
+            if self.rotate_concave_rim_quad(section, j, ring_a, ring_b, s_a, s_b, t_a, t_b) {
+                self.push_quad([c10, c11, c01, c00], regions, is_outer, strand_index);
+            } else {
+                self.push_quad([c00, c10, c11, c01], regions, is_outer, strand_index);
+            }
         }
     }
 
@@ -595,7 +669,12 @@ impl CardBuilder {
             }
         };
 
-        for face in &section.cap_faces {
+        let cap_faces = if is_root {
+            &section.root_cap_faces
+        } else {
+            &section.cap_faces
+        };
+        for face in cap_faces {
             match *face.as_slice() {
                 [a, b, c, d] => {
                     if is_root {
@@ -733,8 +812,9 @@ impl CardBuilder {
             }
             TipMode::QuadChisel => {
                 // Narrow sharp chisel blade at tip, capped with all-quad closure on closed sections.
-                let chisel_hw = (hw * CHISEL_WIDTH).max(1e-4);
-                let chisel_hth = (hth * CHISEL_HEIGHT).max(1e-4);
+                let taper_cfg = hair_config().taper;
+                let chisel_hw = (hw * taper_cfg.chisel_width).max(1e-4);
+                let chisel_hth = (hth * taper_cfg.chisel_height).max(1e-4);
                 let tip_ring = self.emit_ring(
                     section, tip_center, s_tip, r_tip, chisel_hw, chisel_hth, v_tip, tip_morphs,
                 );

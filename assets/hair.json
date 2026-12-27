@@ -1,0 +1,111 @@
+{
+  "sections": {
+    "flat": {
+      "closed": false,
+      "right_edge": 1,
+      "vertices": [
+        { "x": -1.0, "y": 0.0, "u_s": 0.0, "is_outer": true, "crease": true },
+        { "x": 1.0, "y": 0.0, "u_s": 1.0, "is_outer": true, "crease": true }
+      ]
+    },
+    "crescent": {
+      "closed": true,
+      "right_edge": 4,
+      "vertices": [
+        { "x": -1.0, "y": 0.0, "u_s": 0.0, "is_outer": true, "crease": true },
+        { "x": -0.72, "y": 0.75, "u_s": 0.18, "is_outer": true, "crease": false },
+        { "x": 0.0, "y": 1.0, "u_s": 0.5, "is_outer": true, "crease": false },
+        { "x": 0.72, "y": 0.75, "u_s": 0.82, "is_outer": true, "crease": false },
+        { "x": 1.0, "y": 0.0, "u_s": 1.0, "is_outer": true, "crease": true },
+        { "x": 0.58, "y": -0.38, "u_s": 0.79, "is_outer": false, "crease": false },
+        { "x": 0.0, "y": -0.45, "u_s": 0.5, "is_outer": false, "crease": false },
+        { "x": -0.58, "y": -0.38, "u_s": 0.21, "is_outer": false, "crease": false }
+      ],
+      "cap_faces": [
+        [0, 7, 2, 1],
+        [7, 6, 5, 2],
+        [2, 5, 4, 3]
+      ]
+    },
+    "diamond": {
+      "closed": true,
+      "right_edge": 4,
+      "vertices": [
+        { "x": -1.0, "y": 0.0, "u_s": 0.0, "is_outer": true, "crease": true },
+        { "x": -0.52, "y": 0.66, "u_s": 0.26, "is_outer": true, "crease": false },
+        { "x": 0.0, "y": 1.0, "u_s": 0.5, "is_outer": true, "crease": true },
+        { "x": 0.52, "y": 0.66, "u_s": 0.74, "is_outer": true, "crease": false },
+        { "x": 1.0, "y": 0.0, "u_s": 1.0, "is_outer": true, "crease": true },
+        { "x": 0.0, "y": -0.55, "u_s": 0.5, "is_outer": false, "crease": false }
+      ],
+      "cap_faces": [
+        [0, 5, 2, 1],
+        [2, 5, 4, 3]
+      ]
+    },
+    "blade": {
+      "closed": true,
+      "right_edge": 4,
+      "vertices": [
+        { "x": -1.0, "y": 0.0, "u_s": 0.0, "is_outer": true, "crease": true },
+        { "x": -0.48, "y": 0.58, "u_s": 0.25, "is_outer": true, "crease": false },
+        { "x": 0.0, "y": 1.0, "u_s": 0.5, "is_outer": true, "crease": true },
+        { "x": 0.48, "y": 0.58, "u_s": 0.75, "is_outer": true, "crease": false },
+        { "x": 1.0, "y": 0.0, "u_s": 1.0, "is_outer": true, "crease": true },
+        { "x": 0.52, "y": 0.16, "u_s": 0.75, "is_outer": false, "crease": false },
+        { "x": 0.0, "y": 0.28, "u_s": 0.5, "is_outer": false, "crease": false },
+        { "x": -0.52, "y": 0.16, "u_s": 0.25, "is_outer": false, "crease": false }
+      ]
+    },
+    "m_ridge": {
+      "closed": true,
+      "right_edge": 6,
+      "vertices": [
+        { "x": -1.0, "y": 0.0, "u_s": 0.0, "is_outer": true, "crease": true },
+        { "x": -0.72, "y": 0.62, "u_s": 0.17, "is_outer": true, "crease": false },
+        { "x": -0.38, "y": 1.0, "u_s": 0.34, "is_outer": true, "crease": true },
+        { "x": 0.0, "y": 0.56, "u_s": 0.5, "is_outer": true, "crease": true },
+        { "x": 0.38, "y": 1.0, "u_s": 0.66, "is_outer": true, "crease": true },
+        { "x": 0.72, "y": 0.62, "u_s": 0.83, "is_outer": true, "crease": false },
+        { "x": 1.0, "y": 0.0, "u_s": 1.0, "is_outer": true, "crease": true },
+        { "x": 0.5, "y": 0.14, "u_s": 0.75, "is_outer": false, "crease": false },
+        { "x": 0.0, "y": 0.24, "u_s": 0.5, "is_outer": false, "crease": false },
+        { "x": -0.5, "y": 0.14, "u_s": 0.25, "is_outer": false, "crease": false }
+      ]
+    },
+    "wedge": {
+      "closed": true,
+      "right_edge": 4,
+      "vertices": [
+        { "x": -1.0, "y": 0.0, "u_s": 0.0, "is_outer": true, "crease": true },
+        { "x": -0.68, "y": 0.68, "u_s": 0.22, "is_outer": true, "crease": false },
+        { "x": -0.36, "y": 1.0, "u_s": 0.4, "is_outer": true, "crease": true },
+        { "x": 0.35, "y": 0.5, "u_s": 0.72, "is_outer": true, "crease": false },
+        { "x": 1.0, "y": 0.0, "u_s": 1.0, "is_outer": true, "crease": true },
+        { "x": 0.42, "y": 0.14, "u_s": 0.72, "is_outer": false, "crease": false },
+        { "x": -0.18, "y": 0.24, "u_s": 0.45, "is_outer": false, "crease": false },
+        { "x": -0.62, "y": 0.14, "u_s": 0.2, "is_outer": false, "crease": false }
+      ]
+    }
+  },
+  "grooves": {
+    "width": 0.06,
+    "default_depth": 0.5,
+    "default_open_u": 0.5,
+    "closed_fraction": 0.1,
+    "max_grooves": 4,
+    "max_clearance_fraction": 0.75,
+    "supported_sections": ["crescent", "blade", "m_ridge"]
+  },
+  "taper": {
+    "full_share": 0.5,
+    "root_flat_span_u": 0.25,
+    "chisel_width": 0.14,
+    "chisel_height": 0.18
+  },
+  "cut": {
+    "felt_depths": 3.0,
+    "taper_u": 0.25,
+    "blade_bias": 0.65
+  }
+}

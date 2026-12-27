@@ -98,26 +98,24 @@ fn y_split_mesh(branches: usize) -> Mesh {
 #[test]
 fn closed_sections_and_all_tips_are_watertight_manifold() {
     let curves = simple_strand_mesh();
-    for (sec, grooves) in [("crescent", 0), ("diamond", 0), ("crescent", 1), ("crescent", 2)] {
+    for (sec, grooves) in [
+        ("crescent", 0),
+        ("diamond", 0),
+        ("blade", 0),
+        ("m_ridge", 0),
+        ("wedge", 0),
+        ("crescent", 1),
+        ("crescent", 2),
+        ("blade", 2),
+        ("m_ridge", 1),
+    ] {
         for tip in ["welded_point", "quad_chisel", "blunt_cap"] {
             let spec = CardsSpec {
                 section: sec.into(),
-                custom_section: None,
-                custom_closed: true,
                 grooves,
                 tip: Some(tip.into()),
                 tip_width: Some(1.0),
-                taper_from: None,
-                max_turn_deg: None,
-                root_thickness_floor: 0.01,
-                uv_pad: 0.005,
-                uv_layout: "atlas_rows".into(),
-                uv_density: "area".into(),
-                uv_slots: 8,
-                uv_slot_attr: None,
-                cap_roots: true,
-                release_aspect: 1.0,
-                release_rings: 4,
+                ..CardsSpec::default()
             };
             let (mesh, rep) = cards(&curves, &spec, Around::default()).expect("cards");
             assert!(rep.polygons > 0);
@@ -128,7 +126,7 @@ fn closed_sections_and_all_tips_are_watertight_manifold() {
                 bad_orient, 0,
                 "{sec}/{tip} had {bad_orient} inconsistently oriented edges"
             );
-            if grooves == 0 && tip != "welded_point" {
+            if matches!(sec, "crescent" | "diamond") && grooves == 0 && tip != "welded_point" {
                 let sizes = mesh.polygon_sizes.as_ref().expect("sizes");
                 assert!(sizes.iter().all(|&s| s == 4), "{sec}/{tip} must be all-quad");
             }
@@ -140,25 +138,22 @@ fn closed_sections_and_all_tips_are_watertight_manifold() {
 fn bifurcation_and_trifurcation_are_watertight_manifold() {
     for branches in [2_usize, 3_usize] {
         let curves = y_split_mesh(branches);
-        for (sec, grooves) in [("crescent", 0), ("diamond", 0), ("crescent", 1), ("crescent", 2)] {
+        for (sec, grooves) in [
+            ("crescent", 0),
+            ("diamond", 0),
+            ("blade", 0),
+            ("m_ridge", 0),
+            ("wedge", 0),
+            ("crescent", 1),
+            ("crescent", 2),
+            ("blade", 2),
+        ] {
             let spec = CardsSpec {
                 section: sec.into(),
-                custom_section: None,
-                custom_closed: true,
                 grooves,
                 tip: Some("welded_point".into()),
                 tip_width: Some(1.0),
-                taper_from: None,
-                max_turn_deg: None,
-                root_thickness_floor: 0.01,
-                uv_pad: 0.005,
-                uv_layout: "atlas_rows".into(),
-                uv_density: "area".into(),
-                uv_slots: 8,
-                uv_slot_attr: None,
-                cap_roots: true,
-                release_aspect: 1.0,
-                release_rings: 4,
+                ..CardsSpec::default()
             };
             let (mesh, rep) = cards(&curves, &spec, Around::default()).expect("split cards");
             assert_eq!(rep.splits, 1);
@@ -205,33 +200,34 @@ fn outer_normal_split_count(mesh: &Mesh) -> usize {
 
 #[test]
 fn y_split_and_canopy_preserve_smooth_outer_normals() {
-    for sec in ["crescent", "diamond"] {
-        let curves = y_split_mesh(2);
+    let curves = y_split_mesh(2);
+    let smooth_spec = CardsSpec {
+        section: "crescent".into(),
+        tip: Some("welded_point".into()),
+        tip_width: Some(1.0),
+        ..CardsSpec::default()
+    };
+    let (smooth_mesh, _) = cards(&curves, &smooth_spec, Around::default()).expect("y_split crescent");
+    assert_eq!(manifold_edge_audit(&smooth_mesh), (0, 0, 0));
+    assert_eq!(
+        outer_normal_split_count(&smooth_mesh),
+        0,
+        "crescent Y-split introduced hard outer normal splits"
+    );
+
+    // Faceted sections intentionally split corner normals along their creased dorsal ridges.
+    for sec in ["diamond", "blade", "m_ridge", "wedge"] {
         let spec = CardsSpec {
             section: sec.into(),
-            custom_section: None,
-            custom_closed: true,
-            grooves: 0,
             tip: Some("welded_point".into()),
             tip_width: Some(1.0),
-            taper_from: None,
-            max_turn_deg: None,
-            root_thickness_floor: 0.01,
-            uv_pad: 0.005,
-            uv_layout: "atlas_rows".into(),
-            uv_density: "area".into(),
-            uv_slots: 8,
-            uv_slot_attr: None,
-            cap_roots: true,
-            release_aspect: 1.0,
-            release_rings: 4,
+            ..CardsSpec::default()
         };
-        let (mesh, _) = cards(&curves, &spec, Around::default()).expect("y_split cards");
+        let (mesh, _) = cards(&curves, &spec, Around::default()).expect("y_split faceted");
         assert_eq!(manifold_edge_audit(&mesh), (0, 0, 0));
-        assert_eq!(
-            outer_normal_split_count(&mesh),
-            0,
-            "{sec} Y-split introduced hard outer normal splits"
+        assert!(
+            outer_normal_split_count(&mesh) > 0,
+            "{sec} Y-split lost its dorsal ridge normal crease"
         );
     }
 }

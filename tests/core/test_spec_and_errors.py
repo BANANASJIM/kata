@@ -459,6 +459,9 @@ def test_spec_exposes_typeddict_schemas_and_literal_options() -> None:
         "flat",
         "crescent",
         "diamond",
+        "blade",
+        "m_ridge",
+        "wedge",
     ]
     assert kata.spec("fair")["parameters"]["mode"]["options"] == ["cotangent", "uniform"]
 
