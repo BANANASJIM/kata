@@ -189,11 +189,19 @@ def uv_bleed_seams(  # noqa: PLR0913
     *,
     radius: int = 8,
     stitch_seams: bool = True,
+    coverage_mask: NDArray[np.uint8] | None = None,
 ) -> tuple[NDArray[np.float32], dict[str, Any]]:
     """Dilate island boundaries outward by `radius` pixels and optionally sample across 3D welded seams."""
     was_2d = pixels.ndim == _NDIM_2D
     height, width = int(pixels.shape[0]), int(pixels.shape[1])
     src_3d = pixels[..., None] if was_2d else pixels
+    cov_mask: NDArray[np.uint8] | None = None
+    if coverage_mask is not None:
+        cov_mask = (np.asarray(coverage_mask) != 0).astype(np.uint8)
+        if cov_mask.shape != (height, width):
+            message = f"coverage_mask shape {cov_mask.shape} does not match image {(height, width)}"
+            raise ValueError(message)
+
     pairs: list[_SeamHalfPair] = []
     unique_seams = 0
     if stitch_seams and radius:
@@ -204,24 +212,35 @@ def uv_bleed_seams(  # noqa: PLR0913
             triangles,
             (width, height),
         )
-        mask = (owners > 0).astype(np.uint8)
+        owner_mask = (owners > 0).astype(np.uint8)
     else:
-        mask = native.uv_mask(corner_uvs, triangles, width, height)
+        owner_mask = native.uv_mask(corner_uvs, triangles, width, height) if cov_mask is None else cov_mask
 
-    # One Voronoi lookup supplies both the plain dilation and the island owning each gutter texel.
-    yy, xx = np.indices(mask.shape, dtype=np.float32)
-    nearest = native.uv_bleed(np.stack([xx, yy], axis=-1), mask, radius=radius)
+    # One Voronoi lookup seeds base dilation (from caller's supersampled coverage_mask when provided).
+    base_mask = owner_mask if cov_mask is None else cov_mask
+    yy, xx = np.indices(base_mask.shape, dtype=np.float32)
+    nearest = native.uv_bleed(np.stack([xx, yy], axis=-1), base_mask, radius=radius)
     dist = np.hypot(nearest[..., 0] - xx, nearest[..., 1] - yy)
     nx, ny = nearest.astype(np.intp).transpose(2, 0, 1)
     output = src_3d[ny, nx]
     stitched_pixels = 0
     if pairs:
+        if cov_mask is None:
+            sample_owners = owners
+            owner_dist = dist
+            gutter_owners = np.where(dist > 0, owners[ny, nx], 0)
+        else:
+            sample_owners = np.where(cov_mask != 0, owners, np.float32(0.0))
+            owner_nearest = native.uv_bleed(np.stack([xx, yy], axis=-1), owner_mask, radius=radius)
+            owner_dist = np.hypot(owner_nearest[..., 0] - xx, owner_nearest[..., 1] - yy)
+            owner_x, owner_y = owner_nearest.astype(np.intp).transpose(2, 0, 1)
+            gutter_owners = np.where((cov_mask == 0) & (owner_dist > 0), owners[owner_y, owner_x], 0)
         state = _StitchState(
-            owners,
-            np.where(dist > 0, owners[ny, nx], 0),
-            dist,
+            sample_owners,
+            gutter_owners,
+            owner_dist,
             float(radius),
-            np.full(mask.shape, np.inf),
+            np.full(base_mask.shape, np.inf),
             src_3d,
             output,
         )

@@ -255,6 +255,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         texture::kernel_uv_bleed,
         texture::kernel_uv_wireframe,
         texture::kernel_uv_bake_attribute,
+        texture::kernel_uv_bake_maps,
         texture::kernel_bake_threshold_map,
         texture::kernel_uv_unwrap,
         texture::kernel_uv_pack,
