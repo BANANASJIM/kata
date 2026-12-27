@@ -73,8 +73,10 @@ def _map_mtoon_rim(
     for key, val in rim.items():
         if key == "color":
             _set_color_or_texture(val, mtoon, ("parametricRimColorFactor", "rimMultiplyTexture"), images, subject)
-        else:
+        elif key in scalar_map:
             mtoon[scalar_map[key]] = float(val)
+        else:
+            _manifest_entry(images.manifest, "dropped", subject, f"kata_toon.rim.{key} unsupported in VRM 1.0 MToon")
     if "rimMultiplyTexture" in mtoon and "parametricRimColorFactor" not in mtoon:
         # VRM 1.0 defaults parametricRimColorFactor to [0, 0, 0], which would silence a textured rim.
         mtoon["parametricRimColorFactor"] = [1.0, 1.0, 1.0]
