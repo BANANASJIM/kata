@@ -2787,3 +2787,418 @@ def image_ramp(  # noqa: PLR0913
     default_dtype = np.dtype(np.uint8 if colorspace == "srgb" else np.float32)
     resolved_dtype = _BAKE_DTYPES[dtype] if dtype is not None else default_dtype
     return Image(_from_unit_float(stacked, resolved_dtype), colorspace)
+
+
+_SDF_NORMAL_SOURCES = frozenset({"shading_normal", "normal", "geometric"})
+_SDF_KEYFRAME_MODES = frozenset({"replace", "blend"})
+_SDF_MONOTONIC_MODES = frozenset({"first_shadow", "last_lit"})
+_SDF_FRAME_KEYS = frozenset({"right", "up", "forward"})
+_SDF_FRAME_AXIS_COUNT = 3
+_SDF_MAX_ELEVATION_DEG = 90.0
+
+
+def _parse_frame_axis(raw: Any, name: str) -> tuple[float, float, float]:
+    if isinstance(raw, np.ndarray):
+        if raw.ndim != 1 or raw.shape[0] != _SDF_FRAME_AXIS_COUNT:
+            message = f"{name} must be a 3-element numeric vector, got shape {raw.shape}"
+            raise ValueError(message)
+        seq: Sequence[Any] = raw.tolist()
+    elif isinstance(raw, str | bytes | bytearray) or not isinstance(raw, Sequence) or len(raw) != _SDF_FRAME_AXIS_COUNT:
+        message = f"{name} must be a 3-element numeric vector, got {raw!r}"
+        raise ValueError(message)
+    else:
+        seq = raw
+    vals = tuple(_parse_strict_real(c, f"{name}[{idx}]") for idx, c in enumerate(seq))
+    return vals[0], vals[1], vals[2]
+
+
+def _parse_sdf_reference_frame(
+    reference_frame: (
+        Mapping[str, Sequence[float] | NDArray[Any]] | Sequence[Sequence[float] | NDArray[Any]] | NDArray[Any] | None
+    ),
+) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
+    if reference_frame is None:
+        return (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+    if isinstance(reference_frame, Mapping):
+        if set(reference_frame) != _SDF_FRAME_KEYS:
+            message = f"reference_frame mapping must have keys {sorted(_SDF_FRAME_KEYS)}, got {sorted(reference_frame)}"
+            raise ValueError(message)
+        return (
+            _parse_frame_axis(reference_frame["right"], "reference_frame['right']"),
+            _parse_frame_axis(reference_frame["up"], "reference_frame['up']"),
+            _parse_frame_axis(reference_frame["forward"], "reference_frame['forward']"),
+        )
+    if isinstance(reference_frame, np.ndarray):
+        if reference_frame.ndim != _NDIM_2D or reference_frame.shape != (_SDF_FRAME_AXIS_COUNT, _SDF_FRAME_AXIS_COUNT):
+            message = "reference_frame array must have shape (3, 3) for [right, up, forward]"
+            raise ValueError(message)
+        return (
+            _parse_frame_axis(reference_frame[0], "reference_frame[0]"),
+            _parse_frame_axis(reference_frame[1], "reference_frame[1]"),
+            _parse_frame_axis(reference_frame[2], "reference_frame[2]"),
+        )
+    if (
+        isinstance(reference_frame, str | bytes | bytearray)
+        or not isinstance(reference_frame, Sequence)
+        or len(reference_frame) != _SDF_FRAME_AXIS_COUNT
+    ):
+        message = "reference_frame must be [right, up, forward] or {'right', 'up', 'forward'}"
+        raise ValueError(message)
+    return (
+        _parse_frame_axis(reference_frame[0], "reference_frame[0]"),
+        _parse_frame_axis(reference_frame[1], "reference_frame[1]"),
+        _parse_frame_axis(reference_frame[2], "reference_frame[2]"),
+    )
+
+
+def _as_1d_sequence(raw: Any, name: str) -> Sequence[Any]:
+    if isinstance(raw, np.ndarray):
+        if raw.ndim != 1:
+            message = f"{name} must be a 1D sequence of numbers, got shape {raw.shape}"
+            raise ValueError(message)
+        return list(raw.tolist())
+    if isinstance(raw, str | bytes | bytearray) or not isinstance(raw, Sequence):
+        message = f"{name} must be a sequence of degrees in [0, 180], got {raw!r}"
+        raise TypeError(message)
+    return raw
+
+
+def _resolve_sdf_angles(angle_steps: int, angles: Sequence[float] | NDArray[Any] | None) -> list[float]:
+    steps_i = _check_positive_strict_int(angle_steps, "angle_steps")
+    if steps_i < _MIN_THRESHOLD_MASKS:
+        message = f"angle_steps must be >= 2, got {angle_steps!r}"
+        raise ValueError(message)
+    if angles is None:
+        return [(_MAX_SWEEP_ANGLE_DEG * idx) / (steps_i - 1) for idx in range(steps_i)]
+    angle_seq = _as_1d_sequence(angles, "angles")
+    resolved = [_parse_strict_real(a, f"angles[{idx}]") for idx, a in enumerate(angle_seq)]
+    if len(resolved) < _MIN_THRESHOLD_MASKS:
+        message = f"angles must contain at least 2 values, got {len(resolved)}"
+        raise ValueError(message)
+    if any(not (0.0 <= a <= _MAX_SWEEP_ANGLE_DEG) for a in resolved):
+        message = "angles must be finite degrees within [0, 180]"
+        raise ValueError(message)
+    for idx in range(1, len(resolved)):
+        if resolved[idx] <= resolved[idx - 1]:
+            message = "angles must be strictly increasing"
+            raise ValueError(message)
+    return resolved
+
+
+def _resolve_sdf_normals(
+    geometry: Geometry,
+    normal_source: str,
+) -> tuple[NDArray[np.float32] | None, bool]:
+    if not isinstance(normal_source, str) or normal_source not in _SDF_NORMAL_SOURCES:
+        message = f"unknown normal_source {normal_source!r}; expected one of {sorted(_SDF_NORMAL_SOURCES)}"
+        raise ValueError(message)
+    if normal_source == "geometric":
+        return None, True
+    if normal_source == "shading_normal":
+        return _optional_low_normals(geometry), False
+    if "normal" in geometry.corner:
+        return np.asarray(geometry.corner["normal"], dtype=np.float32), False
+    if "normal" in geometry.point:
+        pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+        point_normals = np.asarray(geometry.point["normal"], dtype=np.float32)
+        return np.asarray(point_normals[pts], dtype=np.float32), False
+    return None, False
+
+
+def _resolve_sdf_corner_bias(
+    geometry: Geometry,
+    bias: float,
+    bias_attr: str | None,
+    region_bias: Mapping[str, float] | None,
+) -> NDArray[np.float32] | None:
+    corner_count = len(geometry.corner["point"])
+    if bias == 0.0 and bias_attr is None and not region_bias:
+        return None
+    acc = np.full(corner_count, bias, dtype=np.float64)
+    if bias_attr is not None:
+        if not isinstance(bias_attr, str) or not bias_attr:
+            message = f"bias_attr must be a non-empty string, got {bias_attr!r}"
+            raise ValueError(message)
+        vals = _resolve_bake_attribute_values(geometry, bias_attr, "auto")
+        if vals.ndim != 1:
+            message = f"bias_attr {bias_attr!r} must be a scalar attribute; got shape {vals.shape}"
+            raise ValueError(message)
+        acc += vals.astype(np.float64)
+    if region_bias is not None:
+        if not isinstance(region_bias, Mapping):
+            message = f"region_bias must be a mapping of region name to bias float, got {type(region_bias).__name__}"
+            raise TypeError(message)
+        sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+        for region_name, raw_val in region_bias.items():
+            if not isinstance(region_name, str) or not region_name:
+                message = f"region_bias keys must be non-empty strings, got {region_name!r}"
+                raise ValueError(message)
+            delta = _parse_strict_real(raw_val, f"region_bias[{region_name!r}]")
+            face_mask = selection.region_face_mask(geometry, region_name, strip_prefix=True)
+            corner_mask = np.repeat(face_mask, sizes)
+            acc[corner_mask] += delta
+    return acc.astype(np.float32)
+
+
+def _check_strict_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool | np.bool_):
+        message = f"{name} must be a bool, got {value!r}"
+        raise TypeError(message)
+    return bool(value)
+
+
+def _check_unit_real(value: Any, name: str) -> float:
+    parsed = _parse_strict_real(value, name)
+    if not (0.0 <= parsed <= 1.0):
+        message = f"{name} must be in [0, 1], got {value!r}"
+        raise ValueError(message)
+    return parsed
+
+
+def _check_nonneg_real(value: Any, name: str) -> float:
+    parsed = _parse_strict_real(value, name)
+    if parsed < 0.0:
+        message = f"{name} must be >= 0, got {value!r}"
+        raise ValueError(message)
+    return parsed
+
+
+def _check_choice(value: Any, allowed: frozenset[str], name: str) -> str:
+    if not isinstance(value, str) or value not in allowed:
+        message = f"unknown {name} {value!r}; expected one of {sorted(allowed)}"
+        raise ValueError(message)
+    return value
+
+
+def _parse_keyframe_angles(
+    keyframe_angles: Sequence[float] | NDArray[Any] | None,
+    count: int,
+) -> list[float]:
+    if keyframe_angles is None:
+        message = "keyframe_angles is required when keyframe_masks is non-empty"
+        raise ValueError(message)
+    angle_seq = _as_1d_sequence(keyframe_angles, "keyframe_angles")
+    if len(angle_seq) != count:
+        message = f"keyframe_angles length ({len(angle_seq)}) must match keyframe_masks length ({count})"
+        raise ValueError(message)
+    kf_angles: list[float] = []
+    for idx, raw_angle in enumerate(angle_seq):
+        angle = _parse_strict_real(raw_angle, f"keyframe_angles[{idx}]")
+        if not (0.0 <= angle <= _MAX_SWEEP_ANGLE_DEG):
+            message = f"keyframe_angles[{idx}]={angle!r} must be within [0, 180]"
+            raise ValueError(message)
+        kf_angles.append(angle)
+    return kf_angles
+
+
+def _resolve_sdf_keyframes(
+    keyframe_masks: Sequence[Image],
+    keyframe_angles: Sequence[float] | NDArray[Any] | None,
+    width: int,
+    height: int,
+    cutoff: float,
+) -> tuple[list[float] | None, NDArray[np.uint8] | None]:
+    if isinstance(keyframe_masks, str | bytes | bytearray) or not isinstance(keyframe_masks, Sequence):
+        message = f"keyframe_masks must be a sequence of Image values, got {type(keyframe_masks).__name__}"
+        raise TypeError(message)
+    masks_list = list(keyframe_masks)
+    if not masks_list:
+        if keyframe_angles is not None and len(_as_1d_sequence(keyframe_angles, "keyframe_angles")) > 0:
+            message = "keyframe_angles cannot be non-empty when keyframe_masks is empty"
+            raise ValueError(message)
+        return None, None
+    kf_angles = _parse_keyframe_angles(keyframe_angles, len(masks_list))
+    stack = np.empty((len(masks_list), height, width), dtype=np.uint8)
+    for idx, img in enumerate(masks_list):
+        if not isinstance(img, Image):
+            message = f"keyframe_masks[{idx}] must be an Image, got {type(img).__name__}"
+            raise TypeError(message)
+        if img.pixels.ndim not in {_NDIM_2D, _NDIM_3D} or img.pixels.shape[:2] != (height, width):
+            message = f"keyframe_masks[{idx}] shape {img.pixels.shape} does not match target size ({height}, {width})"
+            raise ValueError(message)
+        stack[idx] = (_mask_scalar(img, f"keyframe_masks[{idx}]") >= cutoff).astype(np.uint8)
+    return kf_angles, stack
+
+
+def _validate_shadow_sdf_scalars(  # noqa: PLR0913
+    *,
+    width: int,
+    height: int,
+    uv: str,
+    elevation_deg: float,
+    self_shadow: bool,
+    shadow_bias_m: float,
+    bias: float,
+    keyframe_mode: str,
+    keyframe_blend: float,
+    keyframe_cutoff: float,
+    smooth_sigma_px: float,
+    monotonic: str,
+    mirror_u: bool,
+    bleed_px: int,
+    stitch_seams: bool,
+    dtype: str,
+) -> dict[str, Any]:
+    width_i = _check_positive_strict_int(width, "width")
+    height_i = _check_positive_strict_int(height, "height")
+    _check_uv_set_name(uv)
+    elev_f = _parse_strict_real(elevation_deg, "elevation_deg")
+    if not (-_SDF_MAX_ELEVATION_DEG < elev_f < _SDF_MAX_ELEVATION_DEG):
+        message = f"elevation_deg must be strictly within (-90, 90), got {elevation_deg!r}"
+        raise ValueError(message)
+    dtype_name = _check_choice(dtype, frozenset(_BAKE_DTYPES), "dtype")
+    return {
+        "width": width_i,
+        "height": height_i,
+        "elevation_deg": elev_f,
+        "self_shadow": _check_strict_bool(self_shadow, "self_shadow"),
+        "shadow_bias_m": _check_nonneg_real(shadow_bias_m, "shadow_bias_m"),
+        "bias": _parse_strict_real(bias, "bias"),
+        "keyframe_mode": _check_choice(keyframe_mode, _SDF_KEYFRAME_MODES, "keyframe_mode"),
+        "keyframe_blend": _check_unit_real(keyframe_blend, "keyframe_blend"),
+        "keyframe_cutoff": _check_unit_real(keyframe_cutoff, "keyframe_cutoff"),
+        "smooth_sigma_px": _check_nonneg_real(smooth_sigma_px, "smooth_sigma_px"),
+        "monotonic": _check_choice(monotonic, _SDF_MONOTONIC_MODES, "monotonic mode"),
+        "mirror_u": _check_strict_bool(mirror_u, "mirror_u"),
+        "bleed_px": _check_nonneg_strict_int(bleed_px, "bleed_px"),
+        "stitch_seams": _check_strict_bool(stitch_seams, "stitch_seams"),
+        "dtype": _BAKE_DTYPES[dtype_name],
+    }
+
+
+@register(id="bake_shadow_sdf", parallel=True)
+def bake_shadow_sdf(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    width: int = 512,
+    height: int = 512,
+    uv: str = "uv",
+    angle_steps: int = 19,
+    angles: Sequence[float] | NDArray[Any] | None = None,
+    elevation_deg: float = 0.0,
+    reference_frame: (
+        Mapping[str, Sequence[float] | NDArray[Any]] | Sequence[Sequence[float] | NDArray[Any]] | NDArray[Any] | None
+    ) = None,
+    normal_source: Literal["shading_normal", "normal", "geometric"] = "shading_normal",
+    self_shadow: bool = False,
+    occluders: Geometry | Sequence[Geometry] = (),
+    shadow_bias_m: float = 1e-3,
+    bias: float = 0.0,
+    bias_attr: str | None = None,
+    region_bias: Mapping[str, float] | None = None,
+    keyframe_masks: Sequence[Image] = (),
+    keyframe_angles: Sequence[float] | NDArray[Any] | None = None,
+    keyframe_mode: Literal["replace", "blend"] = "replace",
+    keyframe_blend: float = 1.0,
+    keyframe_cutoff: float = 0.5,
+    smooth_sigma_px: float = 1.5,
+    monotonic: Literal["first_shadow", "last_lit"] = "first_shadow",
+    mirror_u: bool = True,
+    bleed_px: int = 16,
+    stitch_seams: bool = False,
+    dtype: Literal["float32", "uint8", "uint16"] = "float32",
+) -> tuple[Image, dict[str, Any]]:
+    """Bake a linear `[0, 1]` directional shadow threshold SDF map from 3D geometry and optional 2D keyframes.
+
+    Rasterizes primary `[0, 1]^2` UV texels (ignoring `+1.0` U shifted stacked islands), sweeps directional
+    lighting from `0` to `180` degrees in a right-handed `reference_frame` (`+forward` through `+right` to
+    `-forward`, matching `kata_toon.shadow_threshold` in `hybrid.wgsl` where `1.0` stays lit, `0.0` stays
+    shadowed, and `0.5` crosses at `90` degrees), evaluates `dot(N, L) + bias > 0` with optional BVH raycast
+    `self_shadow` / `occluders` and per-region or attribute shadow bias, optionally fuses authored 2D
+    `keyframe_masks` paired with `keyframe_angles` (`keyframe_mode="replace"` replaces matching sweep angles
+    without 3D raycasts; `keyframe_mode="blend"` blends 3D and keyframe 2D SDFs by `keyframe_blend` in `[0, 1]`),
+    computes exact 2D Felzenszwalb-Huttenlocher signed Euclidean distance fields with optional masked Gaussian
+    smoothing (`smooth_sigma_px`), enforces optional bilateral UV sweep symmetry across `u = 0.5` (`mirror_u`),
+    and dilates exterior gutters (`bleed_px`). Returns `(Image, report)`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], [0, 1, 2, 3], 4
+    ... ).replace(corner={"uv": [[0, 1], [1, 1], [1, 0], [0, 0]]})
+    >>> img, report = bake_shadow_sdf(g, width=8, height=8, angle_steps=5, bleed_px=0)
+    >>> img.pixels.shape, img.colorspace, report["baked_texels"]
+    ((8, 8), 'linear', 64)
+    """
+    if not isinstance(geometry, Geometry):
+        message = f"bake_shadow_sdf geometry must be a Geometry, got {type(geometry).__name__}"
+        raise TypeError(message)
+    opts = _validate_shadow_sdf_scalars(
+        width=width,
+        height=height,
+        uv=uv,
+        elevation_deg=elevation_deg,
+        self_shadow=self_shadow,
+        shadow_bias_m=shadow_bias_m,
+        bias=bias,
+        keyframe_mode=keyframe_mode,
+        keyframe_blend=keyframe_blend,
+        keyframe_cutoff=keyframe_cutoff,
+        smooth_sigma_px=smooth_sigma_px,
+        monotonic=monotonic,
+        mirror_u=mirror_u,
+        bleed_px=bleed_px,
+        stitch_seams=stitch_seams,
+        dtype=dtype,
+    )
+    if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
+        message = "bake_shadow_sdf requires a polygonal geometry with at least one face"
+        raise ValueError(message)
+
+    resolved_angles = _resolve_sdf_angles(angle_steps, angles)
+    frame_right, frame_up, frame_forward = _parse_sdf_reference_frame(reference_frame)
+    uvs = _uv_array(geometry, uv)
+    if not bool(np.all(np.isfinite(uvs))):
+        message = f"corner[{uv!r}] must contain only finite values"
+        raise ValueError(message)
+    tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
+    cnorms, use_geom = _resolve_sdf_normals(geometry, normal_source)
+    cbias = _resolve_sdf_corner_bias(geometry, opts["bias"], bias_attr, region_bias)
+    occ_pos, occ_tris = _merge_bake_occluders(occluders)
+    kf_angles, kf_stack = _resolve_sdf_keyframes(
+        keyframe_masks, keyframe_angles, opts["width"], opts["height"], opts["keyframe_cutoff"]
+    )
+
+    bleed_in_rust = 0 if opts["stitch_seams"] else opts["bleed_px"]
+    thresholds, mask, report = native.bake_shadow_sdf(
+        geometry.point["position"],
+        geometry.corner["point"],
+        uvs,
+        tris,
+        opts["width"],
+        opts["height"],
+        resolved_angles,
+        corner_normals=cnorms,
+        use_geometric_normals=use_geom,
+        corner_bias=cbias,
+        occluder_positions=occ_pos,
+        occluder_triangles=occ_tris,
+        keyframe_angles=kf_angles,
+        keyframe_masks=kf_stack,
+        keyframe_mode=opts["keyframe_mode"],
+        keyframe_blend=opts["keyframe_blend"],
+        elevation_deg=opts["elevation_deg"],
+        frame_right=frame_right,
+        frame_up=frame_up,
+        frame_forward=frame_forward,
+        self_shadow=opts["self_shadow"],
+        shadow_bias_m=opts["shadow_bias_m"],
+        smooth_sigma_px=opts["smooth_sigma_px"],
+        monotonic=opts["monotonic"],
+        mirror_u=opts["mirror_u"],
+        bleed_px=bleed_in_rust,
+    )
+
+    if opts["stitch_seams"] and opts["bleed_px"] > 0:
+        thresholds, _ = uv_kernels.uv_bleed_seams(
+            thresholds,
+            tris,
+            geometry.face["size"],
+            geometry.corner["point"],
+            uvs,
+            radius=opts["bleed_px"],
+            stitch_seams=True,
+            coverage_mask=mask,
+        )
+
+    report["uv"] = uv
+    return Image(_from_unit_float(thresholds, opts["dtype"]), "linear"), report

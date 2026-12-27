@@ -7,7 +7,9 @@ use kata_connections::uv_unwrap::{
 };
 use kata_lib::{
     bake::{self, BakeMapKind, BakeOptions, HighMesh, LowMesh, OccluderMesh},
-    noise, svg,
+    noise,
+    sdf_bake::{self, KeyframeMask, KeyframeMode, ReferenceFrame, SdfMesh, SdfOccluder, ShadowSdfOptions},
+    svg,
     threshold_map::{self, MonotonicMode},
     uv_raster,
 };
@@ -788,4 +790,180 @@ pub(super) fn kernel_uv_bake_maps<'py>(
         maps_dict.set_item(kind.as_str(), arr)?;
     }
     Ok((maps_dict, owned(py, &out.mask, &[h, w])?, to_python(py, &out.report)?))
+}
+
+fn extract_keyframe_masks(
+    py: Python<'_>,
+    keyframe_angles: Option<Vec<f64>>,
+    keyframe_masks: Option<&Bound<'_, PyAny>>,
+    height: usize,
+    width: usize,
+) -> PyResult<(Vec<f64>, Vec<u8>)> {
+    match (keyframe_angles, keyframe_masks.filter(|v| !v.is_none())) {
+        (Some(angs), Some(masks_obj)) => {
+            let numpy = py.import("numpy")?;
+            let stacked = numpy.call_method1("asarray", (masks_obj,))?;
+            let shape: Vec<usize> = stacked.getattr("shape")?.extract()?;
+            match shape.as_slice() {
+                [k, mh, mw] if *k == angs.len() && *mh == height && *mw == width => {}
+                _ => {
+                    return Err(input(format!(
+                        "keyframe_masks needs shape ({}, {height}, {width}); got {shape:?}",
+                        angs.len()
+                    )));
+                }
+            }
+            check_finite(&numpy, &stacked, "keyframe_masks")?;
+            let nonzero = numpy.call_method1("not_equal", (&stacked, 0))?;
+            let contiguous = numpy.call_method1("ascontiguousarray", (nonzero, "uint8"))?;
+            let typed: PyReadonlyArrayDyn<'_, u8> = contiguous.extract()?;
+            Ok((angs, typed.as_slice()?.to_vec()))
+        }
+        (None, None) => Ok((Vec::new(), Vec::new())),
+        _ => Err(input("keyframe_angles and keyframe_masks must both be provided")),
+    }
+}
+
+#[pyfunction(signature=(
+    positions,
+    corner_points,
+    corner_uvs,
+    corner_triangles,
+    width,
+    height,
+    angles_deg,
+    *,
+    corner_normals=None,
+    use_geometric_normals=false,
+    corner_bias=None,
+    occluder_positions=None,
+    occluder_triangles=None,
+    keyframe_angles=None,
+    keyframe_masks=None,
+    keyframe_mode="replace",
+    keyframe_blend=1.0,
+    elevation_deg=0.0,
+    frame_right=None,
+    frame_up=None,
+    frame_forward=None,
+    self_shadow=false,
+    shadow_bias_m=1e-3,
+    smooth_sigma_px=1.5,
+    monotonic="first_shadow",
+    mirror_u=true,
+    bleed_px=0,
+))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_bake_shadow_sdf<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    corner_points: &Bound<'py, PyAny>,
+    corner_uvs: &Bound<'py, PyAny>,
+    corner_triangles: &Bound<'py, PyAny>,
+    width: u32,
+    height: u32,
+    angles_deg: Vec<f64>,
+    corner_normals: Option<&Bound<'py, PyAny>>,
+    use_geometric_normals: bool,
+    corner_bias: Option<&Bound<'py, PyAny>>,
+    occluder_positions: Option<&Bound<'py, PyAny>>,
+    occluder_triangles: Option<&Bound<'py, PyAny>>,
+    keyframe_angles: Option<Vec<f64>>,
+    keyframe_masks: Option<&Bound<'py, PyAny>>,
+    keyframe_mode: &str,
+    keyframe_blend: f64,
+    elevation_deg: f64,
+    frame_right: Option<[f64; 3]>,
+    frame_up: Option<[f64; 3]>,
+    frame_forward: Option<[f64; 3]>,
+    self_shadow: bool,
+    shadow_bias_m: f64,
+    smooth_sigma_px: f64,
+    monotonic: &str,
+    mirror_u: bool,
+    bleed_px: u32,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    check_dimensions(width, height)?;
+    let parsed_mode = KeyframeMode::parse(keyframe_mode).map_err(input)?;
+    let parsed_monotonic = match monotonic {
+        "first_shadow" => MonotonicMode::FirstShadow,
+        "last_lit" => MonotonicMode::LastLit,
+        _ => {
+            return Err(input(format!(
+                "unknown monotonic mode {monotonic:?}; expected 'first_shadow' or 'last_lit'"
+            )));
+        }
+    };
+
+    let pos = column::<f32, 3>(positions, "positions", "float32")?;
+    let cpts = array::<u32>(corner_points, "corner_points", "uint32", &[])?;
+    let cuvs = column::<f32, 2>(corner_uvs, "corner_uvs", "float32")?;
+    let ctris = column::<u32, 3>(corner_triangles, "corner_triangles", "uint32")?;
+    let cnorms = corner_normals
+        .filter(|v| !v.is_none())
+        .map(|v| column::<f32, 3>(v, "corner_normals", "float32"))
+        .transpose()?;
+    let cbias = corner_bias
+        .filter(|v| !v.is_none())
+        .map(|v| array::<f32>(v, "corner_bias", "float32", &[]))
+        .transpose()?;
+    let occ_owned = extract_occluder_mesh(occluder_positions, occluder_triangles)?;
+
+    let (h, w) = (height as usize, width as usize);
+    let frame_size = h.checked_mul(w).ok_or_else(|| input("image dimensions overflow"))?;
+    let (kf_angles_vec, kf_flat) = extract_keyframe_masks(py, keyframe_angles, keyframe_masks, h, w)?;
+
+    let default_frame = ReferenceFrame::default();
+    let options = ShadowSdfOptions {
+        width,
+        height,
+        angles_deg,
+        elevation_deg,
+        frame: ReferenceFrame {
+            right: frame_right.unwrap_or(default_frame.right),
+            up: frame_up.unwrap_or(default_frame.up),
+            forward: frame_forward.unwrap_or(default_frame.forward),
+        },
+        self_shadow,
+        shadow_bias_m,
+        keyframe_mode: parsed_mode,
+        keyframe_blend,
+        smooth_sigma_px,
+        monotonic: parsed_monotonic,
+        mirror_u,
+        bleed_px,
+    };
+
+    let out = py
+        .detach(|| {
+            let mesh = SdfMesh {
+                positions: &pos,
+                corner_points: &cpts,
+                corner_uvs: &cuvs,
+                corner_triangles: &ctris,
+                corner_normals: cnorms.as_deref(),
+                use_geometric_normals,
+                corner_bias: cbias.as_deref(),
+            };
+            let occ = occ_owned.as_ref().map(|o| SdfOccluder {
+                positions: &o.positions,
+                triangles: &o.triangles,
+            });
+            let kfs: Vec<KeyframeMask<'_>> = kf_angles_vec
+                .iter()
+                .enumerate()
+                .map(|(i, &ang)| KeyframeMask {
+                    angle_deg: ang,
+                    mask: &kf_flat[i * frame_size..(i + 1) * frame_size],
+                })
+                .collect();
+            sdf_bake::bake_shadow_sdf(&mesh, occ.as_ref(), &kfs, &options)
+        })
+        .map_err(input)?;
+
+    Ok((
+        owned(py, &out.thresholds, &[h, w])?,
+        owned(py, &out.mask, &[h, w])?,
+        to_python(py, &out.report)?,
+    ))
 }

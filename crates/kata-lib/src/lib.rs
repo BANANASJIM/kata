@@ -25,6 +25,7 @@ pub mod proximity;
 pub mod rays;
 pub mod rings;
 pub mod scatter;
+pub mod sdf_bake;
 pub mod seat;
 pub mod section;
 pub mod signed_surface;
