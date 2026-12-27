@@ -10,8 +10,8 @@ mod rectify;
 pub use inspect::{UvInspectReport, uv_inspect};
 pub use kata_geodesic::UnwrapMethod;
 pub use pack::{
-    DEFAULT_PACK_GRID, MAX_PACK_GRID, MIN_PACK_GRID, PackAlign, PackRotation, UvPackOptions, UvPackOutput,
-    UvPackReport, uv_pack,
+    DEFAULT_PACK_GRID, MAX_PACK_GRID, MIN_PACK_GRID, PackAlign, PackBoxItemSpec, PackRotation, PinIslandSpec,
+    UvPackBoxesOptions, UvPackOptions, UvPackOutput, UvPackReport, uv_pack, uv_pack_boxes,
 };
 pub use rectify::{RectifyAxis, RectifySpacing, UvRectifyOptions, UvRectifyOutput, UvRectifyReport, uv_rectify};
 
@@ -42,6 +42,7 @@ pub struct UvUnwrapOptions {
     pub equalize_scale: bool,
     pub iterations: usize,
     pub grid_size: usize,
+    pub pack: bool,
 }
 
 impl Default for UvUnwrapOptions {
@@ -54,6 +55,7 @@ impl Default for UvUnwrapOptions {
             equalize_scale: true,
             iterations: 20,
             grid_size: DEFAULT_PACK_GRID,
+            pack: true,
         }
     }
 }
@@ -115,6 +117,7 @@ impl UnionFind {
 pub(super) struct IslandMesh {
     pub(super) positions: Vec<[f64; 3]>,
     pub(super) triangles: Vec<[u32; 3]>,
+    pub(super) tri_faces: Vec<usize>,
     pub(super) uvs: Vec<[f64; 2]>,
     pub(super) area_3d: f64,
     pub(super) area_2d: f64,
@@ -247,6 +250,7 @@ fn build_single_island(
     let mut isl_positions: Vec<[f64; 3]> = Vec::new();
     let mut isl_uvs: Vec<[f64; 2]> = Vec::new();
     let mut isl_triangles: Vec<[u32; 3]> = Vec::new();
+    let mut isl_tri_faces: Vec<usize> = Vec::new();
 
     for &f in faces {
         let sz = poly.face_sizes[f] as usize;
@@ -272,6 +276,7 @@ fn build_single_island(
         }
         for k in 1..(sz - 1) {
             isl_triangles.push([poly_verts[0], poly_verts[k], poly_verts[k + 1]]);
+            isl_tri_faces.push(f);
         }
     }
 
@@ -287,6 +292,7 @@ fn build_single_island(
     IslandMesh {
         positions: isl_positions,
         triangles: isl_triangles,
+        tri_faces: isl_tri_faces,
         uvs: isl_uvs,
         area_3d,
         area_2d,
@@ -450,7 +456,8 @@ pub(super) fn extract_uv_islands(
     build_islands_from_links(poly, &crossable, face_mask, Some(corner_uvs))
 }
 
-pub(super) fn triangle_stretch(isl: &IslandMesh, tri: [u32; 3], global_scale: f64) -> Option<(f64, f64, f64)> {
+/// Returns `(area_3d, sigma_1, sigma_2)` of the 3D-to-UV Jacobian on `tri` divided by `scale`.
+pub(super) fn triangle_jacobian_sv(isl: &IslandMesh, tri: [u32; 3], scale: f64) -> Option<(f64, f64, f64)> {
     let p0 = DVec3::from_array(isl.positions[tri[0] as usize]);
     let p1 = DVec3::from_array(isl.positions[tri[1] as usize]);
     let p2 = DVec3::from_array(isl.positions[tri[2] as usize]);
@@ -470,8 +477,8 @@ pub(super) fn triangle_stretch(isl: &IslandMesh, tri: [u32; 3], global_scale: f6
 
     let mut jac = [[0.0_f64; 2]; 2];
     for k in 0..3 {
-        let u = isl.uvs[tri[k] as usize][0] / global_scale;
-        let v = isl.uvs[tri[k] as usize][1] / global_scale;
+        let u = isl.uvs[tri[k] as usize][0] / scale;
+        let v = isl.uvs[tri[k] as usize][1] / scale;
         jac[0][0] = gx[k].mul_add(u, jac[0][0]);
         jac[0][1] = gy[k].mul_add(u, jac[0][1]);
         jac[1][0] = gx[k].mul_add(v, jac[1][0]);
@@ -486,9 +493,13 @@ pub(super) fn triangle_stretch(isl: &IslandMesh, tri: [u32; 3], global_scale: f6
     let s1 = (sv_q + sv_r).max(1e-12);
     let det = jac[0][0].mul_add(jac[1][1], -jac[0][1] * jac[1][0]).abs();
     let s2 = (det / s1).max(1e-12);
+    Some((0.5 * two_area, s1, s2))
+}
+
+pub(super) fn triangle_stretch(isl: &IslandMesh, tri: [u32; 3], global_scale: f64) -> Option<(f64, f64, f64)> {
+    let (area3d, s1, s2) = triangle_jacobian_sv(isl, tri, global_scale)?;
     let gamma_max = 1.0 / s2;
     let gamma_min = 1.0 / s1;
-    let area3d = 0.5 * two_area;
     let l2_sq_term = 0.5 * gamma_max.mul_add(gamma_max, gamma_min * gamma_min);
     Some((area3d, l2_sq_term, gamma_max))
 }
@@ -773,7 +784,9 @@ pub fn uv_unwrap(
         ));
     }
 
-    pack_islands(&mut islands, options.margin, options.rotation, options.grid_size)?;
+    if options.pack {
+        pack_islands(&mut islands, options.margin, options.rotation, options.grid_size)?;
+    }
 
     for isl in &mut islands {
         for uv in &mut isl.uvs {
@@ -939,6 +952,7 @@ mod tests {
             grid_size: 512,
             udim: false,
             region_weights: BTreeMap::from([("a".to_owned(), 1.8), ("b".to_owned(), 1.4), ("c".to_owned(), 1.0)]),
+            ..UvPackOptions::default()
         };
         let packed = uv_pack(&pts, &sizes, &corners, &uvs, &regions, &opts).expect("weighted pack");
         assert_eq!(packed.report.islands, 3);

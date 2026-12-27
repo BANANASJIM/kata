@@ -25,7 +25,7 @@ pub fn cards(curves: &Mesh, spec: &CardsSpec, around: Around<'_>) -> Result<(Mes
     let guides = guides(curves, spec, &resolved, |_| 0.0)?;
     let ctx = SweepContext::new(&guides, spec, resolved);
     let root_segs = ctx.root_segments();
-    let (uv_slots, phys_aspects) = ctx.uv_slots(&root_segs);
+    let (uv_slots, phys_aspects) = ctx.uv_slots(&root_segs)?;
     let buckets = ctx.section.strip_smooth_buckets();
 
     let mut builder = ctx.builder();

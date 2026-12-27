@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use kata_connections::uv_unwrap::{
-    PackAlign, PackRotation, RectifyAxis, RectifySpacing, UnwrapMethod, UvPackOptions, UvRectifyOptions,
-    UvUnwrapOptions, uv_inspect, uv_pack, uv_rectify, uv_unwrap,
+    PackAlign, PackBoxItemSpec, PackRotation, PinIslandSpec, RectifyAxis, RectifySpacing, UnwrapMethod,
+    UvPackBoxesOptions, UvPackOptions, UvRectifyOptions, UvUnwrapOptions, uv_inspect, uv_pack, uv_pack_boxes,
+    uv_rectify, uv_unwrap,
 };
 use kata_lib::{
     noise, svg,
@@ -14,7 +15,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyMapping;
 
 use super::super::{array, column, owned, to_python};
-use super::input;
+use super::{from_python, from_python_opt, input};
 
 fn check_dimensions(width: u32, height: u32) -> PyResult<()> {
     if width == 0 || height == 0 {
@@ -366,7 +367,7 @@ pub(super) fn kernel_uv_bake_attribute<'py>(
     owned(py, &baked, &out_shape)
 }
 
-#[pyfunction(signature=(positions, face_sizes, corners, *, seam_edges=None, method="slim", margin=0.004, rotation="cardinal", align="min_bbox", equalize_scale=true, iterations=20, grid_size=512))]
+#[pyfunction(signature=(positions, face_sizes, corners, *, seam_edges=None, method="slim", margin=0.004, rotation="cardinal", align="min_bbox", equalize_scale=true, iterations=20, grid_size=512, pack=true))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_uv_unwrap<'py>(
     py: Python<'py>,
@@ -381,6 +382,7 @@ pub(super) fn kernel_uv_unwrap<'py>(
     equalize_scale: bool,
     iterations: usize,
     grid_size: usize,
+    pack: bool,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let parsed_method = match method {
         "bff" => UnwrapMethod::Bff,
@@ -410,6 +412,7 @@ pub(super) fn kernel_uv_unwrap<'py>(
         equalize_scale,
         iterations,
         grid_size,
+        pack,
     };
     let out = py
         .detach(|| uv_unwrap(&pos, &sizes, &corner_pts, &seams, options))
@@ -419,7 +422,7 @@ pub(super) fn kernel_uv_unwrap<'py>(
     Ok((uvs, report))
 }
 
-#[pyfunction(signature=(positions, face_sizes, corners, corner_uvs, *, regions=None, region_weights=None, margin=0.004, rotation="cardinal", align="keep", target_texel_density=None, grid_size=512, udim=false))]
+#[pyfunction(signature=(positions, face_sizes, corners, corner_uvs, *, regions=None, region_weights=None, margin=0.004, rotation="cardinal", align="keep", target_texel_density=None, grid_size=512, udim=false, stack_mirrors=false, stack_groups=None, stack_offset_u=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_uv_pack<'py>(
     py: Python<'py>,
@@ -435,6 +438,9 @@ pub(super) fn kernel_uv_pack<'py>(
     target_texel_density: Option<f64>,
     grid_size: usize,
     udim: bool,
+    stack_mirrors: bool,
+    stack_groups: Option<&Bound<'py, PyAny>>,
+    stack_offset_u: f64,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let pos = column::<f32, 3>(positions, "positions", "float32")?;
     let sizes = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
@@ -442,6 +448,7 @@ pub(super) fn kernel_uv_pack<'py>(
     let uvs_in = column::<f32, 2>(corner_uvs, "corner_uvs", "float32")?;
     let parsed_regions = extract_regions(regions)?;
     let parsed_weights = extract_region_weights(region_weights)?;
+    let parsed_stack_groups: Vec<Vec<String>> = from_python_opt(stack_groups, "stack_groups")?.unwrap_or_default();
     let options = UvPackOptions {
         margin,
         rotation: parse_rotation(rotation)?,
@@ -450,6 +457,9 @@ pub(super) fn kernel_uv_pack<'py>(
         grid_size,
         udim,
         region_weights: parsed_weights,
+        stack_mirrors,
+        stack_groups: parsed_stack_groups,
+        stack_offset_u,
     };
     let out = py
         .detach(|| uv_pack(&pos, &sizes, &corner_pts, &uvs_in, &parsed_regions, &options))
@@ -457,6 +467,37 @@ pub(super) fn kernel_uv_pack<'py>(
     let uvs = owned(py, out.corner_uvs.as_flattened(), &[out.corner_uvs.len(), 2])?;
     let report = to_python(py, &out.report)?;
     Ok((uvs, report))
+}
+
+#[pyfunction(signature=(uvs, triangles, items, *, pins=None, bounds=[0.0, 0.0, 1.0, 1.0], margin=0.004, rotation="none", grid_size=512, stack_offset_u=0.0))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_uv_pack_boxes<'py>(
+    py: Python<'py>,
+    uvs: &Bound<'py, PyAny>,
+    triangles: &Bound<'py, PyAny>,
+    items: &Bound<'py, PyAny>,
+    pins: Option<&Bound<'py, PyAny>>,
+    bounds: [f64; 4],
+    margin: f32,
+    rotation: &str,
+    grid_size: usize,
+    stack_offset_u: f64,
+) -> PyResult<Bound<'py, PyAny>> {
+    let uv_vec = column::<f64, 2>(uvs, "uvs", "float64")?;
+    let tri_vec = column::<u32, 3>(triangles, "triangles", "uint32")?;
+    let parsed_items: Vec<PackBoxItemSpec> = from_python(items, "items")?;
+    let parsed_pins: Vec<PinIslandSpec> = from_python_opt(pins, "pins")?.unwrap_or_default();
+    let options = UvPackBoxesOptions {
+        bounds,
+        margin,
+        rotation: parse_rotation(rotation)?,
+        grid_size,
+        stack_offset_u,
+    };
+    let packed = py
+        .detach(|| uv_pack_boxes(&uv_vec, &tri_vec, &parsed_items, &parsed_pins, &options))
+        .map_err(input)?;
+    owned(py, packed.as_flattened(), &[packed.len(), 2])
 }
 
 #[pyfunction(signature=(positions, face_sizes, corners, *, existing_uvs=None, selected_faces=None, seam_edges=None, axis="longest", spacing="arc_length", preserve_aspect=true, handle_tri_tips=true))]

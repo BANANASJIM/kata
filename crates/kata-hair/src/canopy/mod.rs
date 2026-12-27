@@ -315,7 +315,7 @@ pub fn canopy(
     let has_parting = order.parting.is_some();
     let closed = section.closed;
     let has_crown_dome_cap = has_parting || (spec.wrap && spec.cap_roots && closed);
-    let (uv_slots, _) = ctx.uv_slots(&root_segs);
+    let (uv_slots, _) = ctx.uv_slots(&root_segs)?;
 
     let mut builder = ctx.builder();
     let outer_group = builder.alloc_group();

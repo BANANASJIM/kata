@@ -1,8 +1,64 @@
 //! Per-strand UV slots in the shared atlas.
 
+use std::collections::BTreeMap;
+
 use crate::spec::{UvDensity, UvLayout};
 
 const MIN_LEN: f64 = 1e-9;
+
+/// Grouping key for [`UvLayout::SharedSlots`] deterministic slot assignment.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SharedSlotKey {
+    Attr(i32),
+    MirrorBase(String),
+    Index(usize),
+}
+
+/// Strips a canonical `.L`/`.R` or `_L`/`_R` side suffix (and leading `region/` prefix) if present.
+#[must_use]
+pub fn mirror_base_name(raw: &str) -> Option<String> {
+    let stripped = raw.strip_prefix("region/").unwrap_or(raw);
+    for suffix in [".L", ".R", "_L", "_R"] {
+        if let Some(base) = stripped.strip_suffix(suffix)
+            && !base.is_empty()
+        {
+            return Some(base.to_owned());
+        }
+    }
+    None
+}
+
+/// Resolves deterministic shared-slot keys from optional integer attribute values or `.L`/`.R` region names.
+#[must_use]
+pub fn resolve_shared_slot_keys(
+    n: usize,
+    attr_vals: Option<&[i32]>,
+    region_names: &[Option<String>],
+) -> Vec<SharedSlotKey> {
+    if let Some(vals) = attr_vals {
+        return vals.iter().map(|&v| SharedSlotKey::Attr(v)).collect();
+    }
+    let bases: Vec<Option<String>> = (0..n)
+        .map(|i| {
+            region_names
+                .get(i)
+                .and_then(|opt| opt.as_deref())
+                .and_then(mirror_base_name)
+        })
+        .collect();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for base in bases.iter().flatten() {
+        *counts.entry(base.as_str()).or_insert(0) += 1;
+    }
+    (0..n)
+        .map(|i| match &bases[i] {
+            Some(base) if counts.get(base.as_str()).copied().unwrap_or(0) >= 2 => {
+                SharedSlotKey::MirrorBase(base.clone())
+            }
+            _ => SharedSlotKey::Index(i),
+        })
+        .collect()
+}
 
 pub struct StrandUvSlot {
     pub u0_range: [f64; 2],
@@ -184,6 +240,7 @@ fn compute_uv1_atlas_rows(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
+    clippy::too_many_arguments,
     clippy::too_many_lines
 )]
 pub fn compute_uv_slots(
@@ -194,6 +251,7 @@ pub fn compute_uv_slots(
     density: UvDensity,
     uv_pad: f64,
     uv_slots: usize,
+    shared_keys: Option<&[SharedSlotKey]>,
 ) -> Vec<StrandUvSlot> {
     let n = root_weights.len();
     let uv1_ranges = compute_uv1_atlas_rows(root_weights, area_weights, phys_aspects, density, uv_pad);
@@ -282,11 +340,26 @@ pub fn compute_uv_slots(
             }
         },
         UvLayout::SharedSlots => {
-            let n_slots = uv_slots.min(n).max(1);
+            let fallback_keys: Vec<SharedSlotKey> = if shared_keys.is_none() {
+                (0..n).map(SharedSlotKey::Index).collect()
+            } else {
+                Vec::new()
+            };
+            let keys = shared_keys.unwrap_or(&fallback_keys);
+            let mut key_to_group: BTreeMap<&SharedSlotKey, usize> = BTreeMap::new();
+            for key in keys {
+                key_to_group.entry(key).or_insert(0);
+            }
+            for (gid, slot_ref) in key_to_group.values_mut().enumerate() {
+                *slot_ref = gid;
+            }
+            let n_groups = key_to_group.len();
+            let n_slots = uv_slots.min(n_groups).max(1);
             let slot_w = 1.0 / (n_slots as f64);
             let pad = (uv_pad * slot_w).min(slot_w * 0.25);
             for (ri, &(uv1_outer_u, uv1_inner_u, uv1_v_range)) in uv1_ranges.iter().enumerate() {
-                let slot = ri % n_slots;
+                let group_id = keys.get(ri).and_then(|k| key_to_group.get(k).copied()).unwrap_or(ri);
+                let slot = group_id % n_slots;
                 let u0_range = [
                     (slot as f64).mul_add(slot_w, pad),
                     ((slot + 1) as f64).mul_add(slot_w, -pad),

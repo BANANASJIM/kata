@@ -82,6 +82,8 @@ pub struct CardsSpec {
     pub uv_density: String,
     #[serde(default = "default_uv_slots")]
     pub uv_slots: usize,
+    #[serde(default)]
+    pub uv_slot_attr: Option<String>,
     #[serde(default = "default_true")]
     pub cap_roots: bool,
     /// Length over which neighbors separate, as a multiple of the distance between their centers.
@@ -149,6 +151,8 @@ pub struct CanopySpec {
     pub uv_density: String,
     #[serde(default = "default_uv_slots")]
     pub uv_slots: usize,
+    #[serde(default)]
+    pub uv_slot_attr: Option<String>,
     #[serde(default = "default_true")]
     pub cap_roots: bool,
     /// Length over which neighbors separate, as a multiple of the distance between their centers.
@@ -248,6 +252,11 @@ impl CardsSpec {
         if self.uv_slots == 0 {
             return Err("uv_slots must be at least 1".into());
         }
+        if let Some(attr) = &self.uv_slot_attr
+            && attr.is_empty()
+        {
+            return Err("uv_slot_attr must be non-empty".into());
+        }
         if !self.release_aspect.is_finite() || self.release_aspect <= 0.0 {
             return Err("release_aspect must be finite and positive".into());
         }
@@ -275,6 +284,7 @@ impl CanopySpec {
             uv_layout: self.uv_layout.clone(),
             uv_density: self.uv_density.clone(),
             uv_slots: self.uv_slots,
+            uv_slot_attr: self.uv_slot_attr.clone(),
             cap_roots: self.cap_roots,
             release_aspect: self.release_aspect,
             release_rings: self.release_rings,

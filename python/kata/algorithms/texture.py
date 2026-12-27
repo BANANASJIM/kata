@@ -13,6 +13,7 @@ from kata.core.algorithm import points_by_output, points_from, query, register
 from kata.core.value import Geometry, Image
 from kata.kernels import native
 from kata.kernels import uv as uv_kernels
+from kata.kernels.uv import inspect as uv_inspect_kernel
 
 _COLORSPACES = frozenset({"srgb", "linear"})
 _BLEND_MODES = frozenset({"over", "multiply", "screen", "add", "overlay"})
@@ -1161,7 +1162,7 @@ def apply_uv(
     return out, {"matched_by": matched_by, "uv_sets": uv_cols, "copied_seams": copied_seams}
 
 
-_UNWRAP_METHODS = frozenset({"slim", "bff", "lscm"})
+_UNWRAP_METHODS = frozenset({"slim", "bff", "lscm", "cylindrical"})
 _PACK_ROTATIONS = frozenset({"none", "cardinal", "free"})
 _PACK_ALIGNS = frozenset({"upright_y", "min_bbox", "keep"})
 _RECTIFY_AXES = frozenset({"longest", "3d_y", "edge_loop"})
@@ -1324,11 +1325,51 @@ def _resolve_straighten_seams(
     raise TypeError(message)
 
 
+def _check_stack_offset_u(stack_offset_u: float) -> float:
+    if isinstance(stack_offset_u, bool | np.bool_) or not isinstance(
+        stack_offset_u, int | float | np.integer | np.floating
+    ):
+        message = f"stack_offset_u must be an integer tile offset (e.g. 0.0, 1.0, -1.0), got {stack_offset_u!r}"
+        raise TypeError(message)
+    val = float(stack_offset_u)
+    if not math.isfinite(val) or not val.is_integer():
+        message = f"stack_offset_u must be an exact integer tile offset (e.g. 0.0, 1.0, -1.0), got {stack_offset_u!r}"
+        raise ValueError(message)
+    return val
+
+
+def _normalize_stack_spec(
+    stack: Literal["mirror"] | Sequence[Sequence[str]] | None,
+) -> tuple[bool, list[list[str]] | None]:
+    if stack is None:
+        return False, None
+    if isinstance(stack, str):
+        if stack != "mirror":
+            message = f"unknown stack mode {stack!r}; expected 'mirror' or a sequence of name groups"
+            raise ValueError(message)
+        return True, None
+    if isinstance(stack, bytes | bytearray) or not isinstance(stack, Sequence):
+        message = f"stack must be 'mirror', a sequence of name groups, or None; got {type(stack).__name__}"
+        raise TypeError(message)
+    prefix = selection.REGION_PREFIX
+    groups: list[list[str]] = []
+    for idx, raw_group in enumerate(stack):
+        if isinstance(raw_group, str | bytes | bytearray) or not isinstance(raw_group, Sequence):
+            message = f"stack[{idx}] must be a sequence of part or region names, got {raw_group!r}"
+            raise TypeError(message)
+        names = [str(name).removeprefix(prefix) for name in raw_group]
+        if len(names) < _UV_COMPONENTS:
+            message = f"stack[{idx}] must contain at least 2 names (leader + follower), got {raw_group!r}"
+            raise ValueError(message)
+        groups.append(names)
+    return False, groups
+
+
 @register(id="uv_unwrap")
 def uv_unwrap(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    method: Literal["slim", "bff", "lscm"] = "slim",
+    method: Literal["slim", "bff", "lscm", "cylindrical"] = "slim",
     seams: str | Sequence[str | Sequence[int]] | None = None,
     margin: float = 0.004,
     rotation: Literal["none", "cardinal", "free"] | None = None,
@@ -1347,16 +1388,17 @@ def uv_unwrap(  # noqa: PLR0913
 
     Cuts along existing `edge["seam"]` flags merged with any optional explicit `seams` (names of lines, or pairs of
     stable point IDs), parameterizes each topological-disk island via SLIM (Symmetric Dirichlet with analytic flip-free
-    line search), BFF, or LSCM with automatic Tutte convex-disk fallback, orients islands via `align` or arbitrary
-    3D `align_axis` (`"+y"`, `"+z"`, `"principal"`, or a 3D vector mapped to `-V`), equalizes texel density across
-    islands when `equalize_scale=True`, and packs exact concave island footprints into `[0, 1]^2` or `uv_bounds`
-    `[u0, v0, u1, v1]` on a `grid_size` bitmap grid. Optional `fill_holes` temporarily caps interior holes during
-    unwrap and strips the cap faces afterward; `straighten_seams` pins selected seam or midline polylines straight
-    with flip-free Symmetric Dirichlet relaxation (compatible with interior extraordinary poles); `symmetric=True`
-    enforces bilateral mirror symmetry about `u = 0.5` (`.L` on `u > 0.5`, `.R` mirrored on `u < 0.5`).
-    Preserves polygons (quads and ngons) and all upstream columns bit-for-bit, modifying only `corner[uv_set]`
-    (dropping stale `corner["tangent"]` when replacing primary `uv`, and updating `edge["seam"]` when explicit
-    `seams` are supplied).
+    line search), BFF, LSCM, or `"cylindrical"` (harmonic constant-U meridians with tangent-orthogonal least-squares V
+    for tapered tubular shells without splitting at 3-/5-poles) with automatic Tutte convex-disk fallback, orients
+    islands via `align` or arbitrary 3D `align_axis` (`"+y"`, `"+z"`, `"principal"`, or a 3D vector mapped to `-V`),
+    equalizes texel density across islands when `equalize_scale=True`, and packs exact concave island footprints into
+    `[0, 1]^2` or `uv_bounds` `[u0, v0, u1, v1]` on a `grid_size` bitmap grid. Optional `fill_holes` temporarily caps
+    interior holes during unwrap and strips the cap faces afterward; `straighten_seams` pins selected seam or midline
+    polylines straight with flip-free Symmetric Dirichlet relaxation (compatible with interior extraordinary poles);
+    `symmetric=True` enforces bilateral mirror symmetry about `u = 0.5` (`.L` on `u > 0.5`, `.R` mirrored on
+    `u < 0.5`). Preserves polygons (quads and ngons) and all upstream columns bit-for-bit, modifying only
+    `corner[uv_set]` (dropping stale `corner["tangent"]` when replacing primary `uv`, and updating `edge["seam"]` when
+    explicit `seams` are supplied).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
@@ -1392,16 +1434,17 @@ def uv_unwrap(  # noqa: PLR0913
         seam_pairs |= _resolve_explicit_seams(geometry, seams)
         edge_updates = _write_seam_edges(geometry, seam_pairs)
 
-    use_advanced = (
-        fill_flag
+    orientation_constrained = (
+        method == "cylindrical"
         or straighten_all
         or straighten_edges is not None
         or align_axis is not None
         or bool(symmetric)
-        or parsed_bounds is not None
     )
+    eff_rotation = ("none" if orientation_constrained else "cardinal") if rotation is None else rotation
+
+    use_advanced = orientation_constrained or fill_flag or parsed_bounds is not None
     if not use_advanced:
-        eff_rotation = "cardinal" if rotation is None else rotation
         seam_array = np.asarray(sorted(seam_pairs), dtype=np.uint32) if seam_pairs else None
         uvs, report = native.uv_unwrap(
             geometry.point["position"],
@@ -1420,7 +1463,6 @@ def uv_unwrap(  # noqa: PLR0913
         out = _replace_uv(geometry, {uv_set: uvs}, edge_updates or None)
         return out, report
 
-    eff_rotation = "none" if rotation is None else rotation
     point_ids = (
         np.asarray(geometry.point["id"], dtype=np.uint64)
         if "id" in geometry.point
@@ -1462,8 +1504,11 @@ def uv_pack_atlas(  # noqa: PLR0913
     docks: Mapping[str, Sequence[float]] | None = None,
     weights: Mapping[str, float] | None = None,
     margin: float = 0.008,
+    rotation: Literal["none", "cardinal", "free"] = "none",
     pinned: Sequence[str] = (),
     symmetric: bool = False,
+    stack: Literal["mirror"] | Sequence[Sequence[str]] | None = None,
+    stack_offset_u: float = 0.0,
     udim: Mapping[str, int] | None = None,
     uv_set: str = "uv",
     grid_size: int = 512,
@@ -1474,15 +1519,18 @@ def uv_pack_atlas(  # noqa: PLR0913
     Each tile uses a common texel-density scale multiplied by per-part or per-region `weights`.
     Dock boxes `[u0, v0, u1, v1]` are tile-local. Split continuous UV islands before assigning them to
     different docks, tiles or density weights. Pinned islands keep their corner coordinates unless
-    `udim` assigns a different tile, in which case only the integer offset changes. Overlaps within
-    or between islands, insufficient clearance and zero-area UV islands raise `ValueError`.
+    `udim` assigns a different tile, in which case only the integer offset changes. Unintended overlaps
+    within or between islands, insufficient clearance and zero-area UV islands raise `ValueError`.
 
     With `symmetric=True`, movable `.L`/`.R` or `_L`/`_R` pairs share a vertical origin and mirrored inner
     edges across tile-local U = 0.5, even when their dimensions differ. Both must be in the same tile.
     Unpaired parts without side suffixes are centered unless pinned or docked.
-    Returns `(updated_parts, report)` with
-    `utilization`, `min_gap`, `texel_density_by_part`, `overlaps`, `udim_tiles`, `islands`, and
-    `flipped_triangles`.
+    With `stack="mirror"` or explicit `stack=[["leader", "follower", ...], ...]`, grouped islands share
+    the leader's exact UV footprint (flipping U on `.L`/`.R` mirrors when windings match), with an optional
+    `stack_offset_u` shift (for example `1.0` to move stacked followers into the adjacent tile for clean
+    high-to-low baking). Returns `(updated_parts, report)` with `utilization`, `min_gap`,
+    `texel_density_by_part`, `overlaps`, `stacked_groups`, `stacked_islands`, `stack_offset_u`,
+    `udim_tiles`, `islands`, and `flipped_triangles`.
 
     >>> from kata.core.value import Geometry
     >>> q = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4).replace(
@@ -1493,8 +1541,14 @@ def uv_pack_atlas(  # noqa: PLR0913
     (0, True, ['a', 'b'])
     """
     _check_uv_set_name(uv_set)
+    if rotation not in _PACK_ROTATIONS:
+        message = f"unknown pack rotation {rotation!r}; expected one of {sorted(_PACK_ROTATIONS)}"
+        raise ValueError(message)
     margin_f = _check_margin(margin)
     grid_i = _check_grid_size(grid_size)
+    offset_u_f = _check_stack_offset_u(stack_offset_u)
+    stack_mirrors, stack_groups = _normalize_stack_spec(stack)
+    norm_stack: str | Sequence[Sequence[str]] | None = "mirror" if stack_mirrors else stack_groups
 
     if parts is not None and not isinstance(parts, Mapping):
         message = f"parts must be a mapping of name to Geometry, got {type(parts).__name__}"
@@ -1542,8 +1596,11 @@ def uv_pack_atlas(  # noqa: PLR0913
         docks=norm_docks,
         weights=norm_weights,
         margin=margin_f,
+        rotation=rotation,
         pinned=norm_pinned,
         symmetric=bool(symmetric),
+        stack=norm_stack,
+        stack_offset_u=offset_u_f,
         udim=norm_udim,
         grid_size=grid_i,
     )
@@ -1564,12 +1621,16 @@ def uv_pack(  # noqa: PLR0913
     target_texel_density: float | None = None,
     grid_size: int = 512,
     udim: bool = False,
+    stack: Literal["mirror"] | Sequence[Sequence[str]] | None = None,
+    stack_offset_u: float = 0.0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Pack existing UV islands using the 64-bit concave `BitImage` packer with optional region weights and UDIM tiles.
+    """Pack existing UV islands using the 64-bit concave `BitCanvas` packer with region weights, UDIM, and stacking.
 
     Extracts UV-connected islands from `corner[uv_set]`, optionally applies pre-pack alignment (`align`), scales
     islands by per-region texel density weights (`region_weights`) and/or `target_texel_density`, and packs exact
     concave footprints into `[0, 1]^2` (or multi-tile UDIM `[0, 1]x[0, 1], [1, 2]x[0, 1], ...` when `udim=True`).
+    Pass `stack="mirror"` to pair `.L`/`.R` regions or X=0 mirror islands onto shared UV footprints, or explicit
+    `stack=[["leader_region", "follower_region", ...]]`, with optional `stack_offset_u` (e.g. `1.0` for baking).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -1588,6 +1649,8 @@ def uv_pack(  # noqa: PLR0913
         raise ValueError(message)
     margin_f = _check_margin(margin)
     grid_i = _check_grid_size(grid_size)
+    offset_u_f = _check_stack_offset_u(stack_offset_u)
+    stack_mirrors, stack_groups = _normalize_stack_spec(stack)
     td: float | None = None
     if target_texel_density is not None:
         if isinstance(target_texel_density, bool | np.bool_) or not isinstance(
@@ -1616,6 +1679,9 @@ def uv_pack(  # noqa: PLR0913
         target_texel_density=td,
         grid_size=grid_i,
         udim=bool(udim),
+        stack_mirrors=stack_mirrors,
+        stack_groups=stack_groups,
+        stack_offset_u=offset_u_f,
     )
     report["uv_set"] = uv_set
     return _replace_uv(geometry, {uv_set: uvs_out}), report
@@ -1897,12 +1963,17 @@ def uv_inspect(
     uv_set: str = "uv",
     region: str | None = None,
     resolution: int = 2048,
+    check_symmetry: bool = False,
 ) -> dict[str, Any]:
     """Inspect a UV channel on any polygon geometry and return quantitative atlas quality metrics.
 
-    Returns `islands`, `utilization`, `overlap_fraction`, `mean_stack_depth`, `flipped_triangles`, `stretch_l2`,
-    `stretch_linf`, `hv_aligned_fraction`, `upright_fraction`, `texel_density_by_region`, `out_of_unit_fraction`,
-    `min_border_px`, `min_island_gap`, `min_island_gap_px`, and `seam_exposure`.
+    Returns `islands`, `utilization`, `overlap_fraction`, `stacked_overlap_fraction`, `unintended_overlap_fraction`,
+    `exact_overlap_pairs`, `exact_overlap_px`, `mean_stack_depth`, `flipped_triangles`, `stretch_l2`,
+    `stretch_linf`, `anisotropy_p50`, `anisotropy_p95`, `anisotropy_p95_by_region`, `hv_aligned_fraction`,
+    `meridian_v_angle_mean_deg`, `meridian_v_angle_p95_deg`, `upright_fraction`, `texel_density_by_region`,
+    `out_of_unit_fraction`, `min_border_px`, `min_island_gap`, `min_island_gap_px`, and `seam_exposure`.
+    When `check_symmetry=True`, also includes `symmetry` with bilateral `u = 0.5` mirror error, stacked parity,
+    and `.L`/`.R` handedness consistency measurements.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -1945,6 +2016,20 @@ def uv_inspect(
         seam_edges=_existing_seam_pairs(geometry),
         face_mask=face_mask,
     )
+    if check_symmetry:
+        point_ids = (
+            np.asarray(geometry.point["id"], dtype=np.uint64)
+            if "id" in geometry.point
+            else np.arange(len(geometry.point["position"]), dtype=np.uint64)
+        )
+        report["symmetry"] = uv_inspect_kernel.compute_uv_symmetry(
+            geometry.point["position"],
+            point_ids,
+            geometry.face["size"],
+            geometry.corner["point"],
+            uvs,
+            face_mask=face_mask,
+        )
     return report
 
 

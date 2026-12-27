@@ -565,3 +565,231 @@ def straighten_island_uvs(
         uv_cur = _pinned_slim_relax(island, uv_step, pin_mask_u, pin_mask_v, iterations=3)
 
     return uv_cur, len(chains), not reached_full
+
+
+_MERIDIAN_COS_THRESH = 0.8
+_MERIDIAN_WEIGHT = 200.0
+
+
+def _meridian_polygon_edge_weights(
+    island: IslandData,
+) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]:
+    """Polygon-edge weights (no triangulation diagonals) enforcing constant-U meridians on tapered tubes.
+
+    Longitudinal meridian edges (`|dv| / ||duv|| > 0.8` in the aligned initial unwrap) receive strong
+    coupling so meridians stay at constant U despite bending/taper, while circumferential ring edges
+    use taper-invariant inverse relative 3D length so circumferential spacing stays metric without
+    splitting at interior 3-/5-valent poles.
+    """
+    edge_set: set[tuple[int, int]] = set()
+    for poly in island.polygons:
+        sz = len(poly)
+        for k in range(sz):
+            a, b = poly[k], poly[(k + 1) % sz]
+            if a != b:
+                edge_set.add((a, b) if a < b else (b, a))
+    if not edge_set:
+        empty_i = np.empty(0, dtype=np.intp)
+        return empty_i, empty_i, np.empty(0, dtype=np.float64)
+
+    arr = np.asarray(sorted(edge_set), dtype=np.intp)
+    u_idx, v_idx = arr[:, 0], arr[:, 1]
+    duv = np.abs(island.uvs[v_idx] - island.uvs[u_idx])
+    uv_len = np.hypot(duv[:, 0], duv[:, 1])
+    cos_v = np.divide(duv[:, 1], uv_len, out=np.zeros_like(uv_len), where=uv_len > _NORM_EPS)
+    is_meridian = cos_v > _MERIDIAN_COS_THRESH
+
+    len_3d = np.maximum(np.linalg.norm(island.positions[v_idx] - island.positions[u_idx], axis=1), 1e-6)
+    n_verts = len(island.positions)
+    ring_sum = np.zeros(n_verts, dtype=np.float64)
+    ring_cnt = np.zeros(n_verts, dtype=np.float64)
+    ring_mask = ~is_meridian
+    if bool(ring_mask.any()):
+        np.add.at(ring_sum, u_idx[ring_mask], len_3d[ring_mask])
+        np.add.at(ring_sum, v_idx[ring_mask], len_3d[ring_mask])
+        np.add.at(ring_cnt, u_idx[ring_mask], 1.0)
+        np.add.at(ring_cnt, v_idx[ring_mask], 1.0)
+    fallback_len = float(np.mean(len_3d[ring_mask])) if bool(ring_mask.any()) else float(np.mean(len_3d))
+    local_scale = np.divide(ring_sum, ring_cnt, out=np.full(n_verts, fallback_len), where=ring_cnt > 0.0)
+    edge_scale = 0.5 * (local_scale[u_idx] + local_scale[v_idx])
+    ring_w = np.clip(edge_scale / len_3d, 0.25, 4.0)
+
+    weights = np.where(is_meridian, _MERIDIAN_WEIGHT, ring_w)
+    return u_idx, v_idx, weights
+
+
+def _find_cylindrical_seam_chains(
+    island: IslandData,
+    target_edges: set[tuple[int, int]],
+) -> tuple[list[int], list[int], list[tuple[int, int]]] | None:
+    """Locate opposing left/right longitudinal seam chains and matched 3D vertex pairs."""
+    chains, boundary_edges = _extract_local_chains(island, target_edges)
+    if not chains:
+        return None
+    sig_groups, _ = _group_boundary_chains(island, chains, boundary_edges)
+
+    paired_groups = [group for group in sig_groups.values() if len(group) == _PAIR_LEN]
+    if paired_groups:
+        # Choose the longest paired cut seam (in 3D arc length) as the primary cylinder slit.
+        best_group = max(paired_groups, key=lambda g: float(_chain_arc_lengths(island.positions, g[0])[-1]))
+        ch_a, ch_b = best_group[0], best_group[1]
+        if float(island.uvs[ch_a, 0].mean()) <= float(island.uvs[ch_b, 0].mean()):
+            left_ch, right_ch = ch_a, ch_b
+        else:
+            left_ch, right_ch = ch_b, ch_a
+        matched = list(zip(left_ch, right_ch, strict=True))
+        return left_ch, right_ch, matched
+
+    # Fallback for two-seam half-tube panels: pick two opposing near-vertical boundary chains.
+    vertical = [
+        ch
+        for ch in chains
+        if _is_boundary_chain(ch, boundary_edges)
+        and abs(float(island.uvs[ch[-1], 1] - island.uvs[ch[0], 1]))
+        >= abs(float(island.uvs[ch[-1], 0] - island.uvs[ch[0], 0]))
+    ]
+    if len(vertical) >= _PAIR_LEN:
+        vertical.sort(key=lambda ch: float(island.uvs[ch, 0].mean()))
+        return vertical[0], vertical[-1], []
+    return None
+
+
+def _weld_seam_dofs(n_verts: int, matched_seam_pairs: list[tuple[int, int]]) -> tuple[NDArray[np.intp], int]:
+    parent = list(range(n_verts))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b in matched_seam_pairs:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    dof_map = np.empty(n_verts, dtype=np.intp)
+    root_to_dof: dict[int, int] = {}
+    for v in range(n_verts):
+        dof_map[v] = root_to_dof.setdefault(_find(v), len(root_to_dof))
+    return dof_map, len(root_to_dof)
+
+
+def _solve_poisson_v_with_seam_weld(
+    tri_grad: _TriGrad,
+    target_gv: NDArray[np.float64],
+    n_verts: int,
+    matched_seam_pairs: list[tuple[int, int]],
+) -> NDArray[np.float64]:
+    """Solve `min sum_T A_T ||grad_T(v) - target_gv(T)||^2` welding matched `(v_L, v_R)` seam DOFs."""
+    dof_map, n_dofs = _weld_seam_dofs(n_verts, matched_seam_pairs)
+    if n_dofs <= 1:
+        return np.zeros(n_verts, dtype=np.float64)
+
+    # Pin DOF 0 at v = 0 to remove translational gauge freedom.
+    n_free = n_dofs - 1
+    diag = np.full(n_free, _NORM_EPS, dtype=np.float64)
+    rhs = np.zeros(n_free, dtype=np.float64)
+    row_list: list[NDArray[np.intp]] = []
+    col_list: list[NDArray[np.intp]] = []
+    val_list: list[NDArray[np.float64]] = []
+
+    tri_w = tri_grad.areas
+    for a in range(3):
+        da = dof_map[tri_grad.triangles[:, a]] - 1
+        a_free = da >= 0
+        if not bool(a_free.any()):
+            continue
+        rhs_a = tri_w * (tri_grad.gx[:, a] * target_gv[:, 0] + tri_grad.gy[:, a] * target_gv[:, 1])
+        np.add.at(rhs, da[a_free], rhs_a[a_free])
+        for b in range(3):
+            db = dof_map[tri_grad.triangles[:, b]] - 1
+            kab = tri_w * (tri_grad.gx[:, a] * tri_grad.gx[:, b] + tri_grad.gy[:, a] * tri_grad.gy[:, b])
+            same = a_free & (da == db)
+            np.add.at(diag, da[same], kab[same])
+            diff = a_free & (db >= 0) & (da != db)
+            if bool(diff.any()):
+                row_list.append(da[diff])
+                col_list.append(db[diff])
+                val_list.append(kab[diff])
+
+    rows = np.concatenate(row_list) if row_list else np.empty(0, dtype=np.intp)
+    cols = np.concatenate(col_list) if col_list else np.empty(0, dtype=np.intp)
+    vals = np.concatenate(val_list) if val_list else np.empty(0, dtype=np.float64)
+    sol_free = _solve_spd_sparse(_SparseSPD(n_free, diag, rows, cols, vals), rhs)
+
+    dof_vals = np.zeros(n_dofs, dtype=np.float64)
+    dof_vals[1:] = sol_free
+    v_out = dof_vals[dof_map]
+    v_out -= float(v_out.min())
+    return v_out
+
+
+def straighten_cylindrical_uvs(
+    island: IslandData,
+    target_edges: set[tuple[int, int]],
+    *,
+    iterations: int = _SLIM_ITERS,
+) -> tuple[NDArray[np.float64], int, bool]:
+    """Metric-orthogonal cylindrical unwrap: harmonic constant-U meridians + tangent-orthogonal least-squares V.
+
+    Keeps meridians aligned vertically (`< 3 deg` drift) across tapered tubular shells without splitting
+    at interior 3-/5-valent poles, while welding V across paired longitudinal seams.
+    Returns `(uvs, straightened_chains, fell_back_partial)`.
+    """
+    found = _find_cylindrical_seam_chains(island, target_edges)
+    if found is None or len(island.triangles) == 0:
+        return island.uvs.copy(), 0, False
+
+    left_ch, right_ch, matched = found
+    n_verts = len(island.positions)
+    pins_u: dict[int, float] = dict.fromkeys(left_ch, 0.0)
+    for v in right_ch:
+        pins_u[v] = 1.0
+
+    merid_edges = _meridian_polygon_edge_weights(island)
+    u_unit = _harmonic_coordinate_solve(merid_edges, np.zeros(n_verts, dtype=np.float64), pins_u)
+
+    tri_grad = _triangle_local_gradients(island.positions, island.triangles)
+    tri_u = u_unit[tri_grad.triangles]
+    gu_x = np.einsum("ij,ij->i", tri_grad.gx, tri_u)
+    gu_y = np.einsum("ij,ij->i", tri_grad.gy, tri_u)
+    gu_norm = np.hypot(gu_x, gu_y)
+    valid = (tri_grad.areas > 0.0) & (gu_norm > _NORM_EPS)
+    if not bool(valid.any()):
+        return island.uvs.copy(), 0, True
+
+    # Area-weighted geometric mean 3D circumference balances anisotropy symmetrically across tapered ends.
+    circ_t = 1.0 / gu_norm[valid]
+    w_valid = tri_grad.areas[valid]
+    u_span = math.exp(float(np.dot(w_valid, np.log(circ_t)) / max(float(w_valid.sum()), AREA_EPS)))
+    u_metric = u_unit * u_span
+
+    # Unit-length tangent-orthogonal V gradient in Kata top-left V-down convention:
+    # det([g_u; -g_v]) > 0  <=>  g_v = (+g_u.y, -g_u.x) / ||g_u||.
+    safe_norm = np.where(valid, gu_norm, 1.0)
+    target_gv = np.column_stack(
+        [
+            np.where(valid, gu_y / safe_norm, 0.0),
+            np.where(valid, -gu_x / safe_norm, 0.0),
+        ]
+    )
+    v_metric = _solve_poisson_v_with_seam_weld(tri_grad, target_gv, n_verts, matched)
+    uv_cyl = np.column_stack([u_metric, v_metric])
+
+    if count_flipped(uv_cyl, island.triangles) == 0:
+        return uv_cyl, _PAIR_LEN, False
+
+    # Flip-free continuation holding U fixed if extreme poles or concavity caused local triangle inversions.
+    uv_cur = island.uvs.copy()
+    pin_mask_u = np.ones(n_verts, dtype=bool)
+    pin_mask_v = np.zeros(n_verts, dtype=bool)
+    for _ in range(_CONTINUATION_STAGES):
+        cur_cart = np.column_stack([uv_cur[:, 0], -uv_cur[:, 1]])
+        dir_cart = np.column_stack([uv_cyl[:, 0] - uv_cur[:, 0], -(uv_cyl[:, 1] - uv_cur[:, 1])])
+        t_safe = 0.85 * _max_flip_free_step(cur_cart, dir_cart, island.triangles)
+        if t_safe <= _CONT_STEP_MIN:
+            break
+        uv_step = uv_cur + t_safe * (uv_cyl - uv_cur)
+        uv_cur = _pinned_slim_relax(island, uv_step, pin_mask_u, pin_mask_v, iterations=min(iterations, 4))
+    return uv_cur, _PAIR_LEN, True

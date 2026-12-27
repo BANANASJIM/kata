@@ -254,6 +254,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         texture::kernel_bake_threshold_map,
         texture::kernel_uv_unwrap,
         texture::kernel_uv_pack,
+        texture::kernel_uv_pack_boxes,
         texture::kernel_uv_rectify,
         texture::kernel_uv_inspect,
         volume::kernel_tet_audit,
