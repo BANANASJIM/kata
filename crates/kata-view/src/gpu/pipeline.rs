@@ -114,7 +114,8 @@ pub(super) fn pipeline(
                     6 => Float32x2,
                     7 => Float32x4,
                     8 => Float32x2,
-                    9 => Float32x4
+                    9 => Float32x4,
+                    10 => Float32
                 ],
             })],
         },

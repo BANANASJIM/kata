@@ -21,7 +21,7 @@ use pass::{Buffers, run_pass};
 use pipeline::pipelines;
 use readback::read_images;
 use textures::{load_images, texture_descriptor};
-use uniforms::camera_group;
+use uniforms::{camera_group, camera_group_with_depth};
 
 use crate::draw::{Draw, PipelineKey, VertexEntry, schedule};
 use crate::light::{Frames, Lit};
@@ -72,13 +72,22 @@ pub fn draw(
 }
 
 fn cutout_overrides(program: &Program, materials: &[Option<&StructuredMaterial>]) -> Vec<Option<StructuredMaterial>> {
-    if matches!(program.manifest.name.as_str(), "clay" | "polygroup") {
-        materials
+    match program.manifest.name.as_str() {
+        "clay" | "polygroup" => materials
             .iter()
             .map(|m| m.map(StructuredMaterial::cutout_only))
-            .collect()
-    } else {
-        Vec::new()
+            .collect(),
+        "backface" => materials
+            .iter()
+            .map(|m| {
+                m.map(|mat| {
+                    let mut cut = mat.cutout_only();
+                    cut.draw.double_sided = true;
+                    cut
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -146,14 +155,8 @@ fn draw_with(
         .map(|channel| f64::from(crate::image::decode(channel)));
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let (geometry, id_clear) = measurement_pass(scene, view.cull);
-    let passes = [
-        (
-            geometry,
-            vec![(&id, id_clear), (&surface, wgpu::Color::TRANSPARENT)],
-            ZBUFFER,
-        ),
-        (commands, vec![(&linear, wgpu::Color { r, g, b, a: 0.0 })], STENCIL),
-    ];
+    let geom_depth = depth_binding_view(device, size);
+    let color_camera = camera_group_with_depth(device, &layouts.camera, view, view.matrix, &geom_depth);
     let mut scene_buffers = Buffers {
         shadows: None,
         vertices: &vertices,
@@ -172,21 +175,38 @@ fn draw_with(
         maps.draw(device, &layouts.camera, view, &mut encoder, &scene_buffers);
         scene_buffers.shadows = Some(&maps.group);
     }
-    for (steps, targets, depth) in passes {
-        scene_buffers.groups = if depth == STENCIL { appearance_groups } else { &groups };
-        let multisample = depth == STENCIL && view.msaa;
-        let target = |format| attachment_view(device, size, format, if multisample { samples } else { 1 });
-        let aa = multisample.then(|| target(format));
-        run_pass(
-            &mut encoder,
-            &steps,
-            &targets,
-            &target(depth),
-            &scene_buffers,
-            aa.as_ref(),
-        );
-    }
+    scene_buffers.groups = &groups;
+    run_pass(
+        &mut encoder,
+        &geometry,
+        &[(&id, id_clear), (&surface, wgpu::Color::TRANSPARENT)],
+        &geom_depth,
+        &scene_buffers,
+        None,
+    );
+    scene_buffers.groups = appearance_groups;
+    scene_buffers.camera = &color_camera;
+    let aa = view.msaa.then(|| attachment_view(device, size, format, samples));
+    let stencil_depth = attachment_view(device, size, STENCIL, if view.msaa { samples } else { 1 });
+    run_pass(
+        &mut encoder,
+        &commands,
+        &[(&linear, wgpu::Color { r, g, b, a: 0.0 })],
+        &stencil_depth,
+        &scene_buffers,
+        aa.as_ref(),
+    );
     read_images(context, encoder, &textures, size)
+}
+
+fn depth_binding_view(device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
+    device
+        .create_texture(&texture_descriptor(
+            size,
+            ZBUFFER,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        ))
+        .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 fn attachment_view(

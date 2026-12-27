@@ -3,11 +3,13 @@ use glam::Mat4;
 use kata_model::AlphaMode;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
-use super::View;
+use super::textures::texture_descriptor;
+use super::{View, ZBUFFER};
 use crate::draw;
 use crate::light::{CAMERA, LIGHTS, frame_basis};
 use crate::material::{
-    BlendMode, Component, CoreSurface, DrawState, StructuredMaterial, TextureBinding, base_factor, ramp_bounds,
+    BlendMode, Component, CoreSurface, DrawState, MatcapBlend, StructuredMaterial, TextureBinding, base_factor,
+    ramp_bounds,
 };
 use crate::recipe::Options;
 
@@ -79,14 +81,37 @@ pub(super) fn camera_group(
     view: &View,
     matrix: Mat4,
 ) -> wgpu::BindGroup {
+    let dummy = device
+        .create_texture(&texture_descriptor(
+            [1, 1],
+            ZBUFFER,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        ))
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    camera_group_with_depth(device, layout, view, matrix, &dummy)
+}
+
+pub(super) fn camera_group_with_depth(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &View,
+    matrix: Mat4,
+    depth: &wgpu::TextureView,
+) -> wgpu::BindGroup {
     let buffer = uniform(device, bytemuck::bytes_of(&KataHost::new(view, matrix)));
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: buffer.as_entire_binding(),
-        }],
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(depth),
+            },
+        ],
     })
 }
 
@@ -168,7 +193,12 @@ impl KataMaterial {
             ],
             fuzz: xyz(surface.fuzz_color, surface.fuzz_weight),
             subsurface: xyz(surface.subsurface_color, surface.subsurface_weight),
-            extras: [surface.fuzz_roughness, flag(smooth_grazing), 0.0, 0.0],
+            extras: [
+                surface.fuzz_roughness,
+                flag(smooth_grazing),
+                f32::from(material.map_or(MatcapBlend::Add, |m| m.matcap_blend) as u8),
+                0.0,
+            ],
             frame: frame_basis(view.frames, frame, view.camera).map(|axis| xyz(axis, 0.0)),
             opacity_uv: opacity_tr.uv,
             opacity_transform: opacity_tr.transform,

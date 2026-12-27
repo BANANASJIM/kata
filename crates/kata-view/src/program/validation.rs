@@ -9,12 +9,13 @@ use crate::material::ChannelType;
 
 const SIGNATURE: [&str; 4] = ["Geometry", "Surface", "ShadingContext", "ShadeResult"];
 /// Host accessors of material data beyond manifest inputs, and what each reads.
-const HOST_READS: [(&str, &str); 5] = [
+const HOST_READS: [(&str, &str); 6] = [
     ("cast_shadow", "shadows"),
     ("shadow_receiver", "shadows"),
     ("ramp_bounds", "ramp"),
     ("regional_ramp", "regional_ramp"),
     ("filtered_ramp", "regional_ramp"),
+    ("matcap_blend_mode", "matcap_blend"),
 ];
 
 struct Located<'a> {

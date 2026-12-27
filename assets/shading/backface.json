@@ -1,0 +1,12 @@
+{
+  "abi": "kata.shading/1",
+  "name": "backface",
+  "source": "backface.wgsl",
+  "normals": "stored",
+  "params": {
+    "front_color": {"type": "vec3", "default": [0.24, 0.44, 0.72]},
+    "back_color": {"type": "vec3", "default": [0.88, 0.12, 0.16]},
+    "inverted_color": {"type": "vec3", "default": [0.95, 0.65, 0.08]}
+  },
+  "passes": [{"id": "surface", "entry": "shade"}]
+}

@@ -6,8 +6,8 @@ use serde_json::{Map, Value, json};
 
 use super::ramp::parse_ramp;
 use super::types::{
-    CompareOp, Component, CoreSurface, DrawState, MAGENTA, Prepared, ShadowReceive, StencilConfig, StencilKey,
-    StencilOp, StencilPassConfig, StructuredMaterial, TextureBinding,
+    CompareOp, Component, CoreSurface, DrawState, MAGENTA, MatcapBlend, Prepared, ShadowReceive, StencilConfig,
+    StencilKey, StencilOp, StencilPassConfig, StructuredMaterial, TextureBinding,
 };
 use crate::light;
 use crate::program::hybrid_default;
@@ -530,6 +530,17 @@ fn parse_reference_frame(name: &str, value: &Value) -> Result<String, Error> {
     })
 }
 
+fn parse_matcap_blend(name: &str, value: &Value) -> Result<MatcapBlend, Error> {
+    if value.is_string()
+        && let Some(blend) = read_json::<MatcapBlend>(value)
+    {
+        return Ok(blend);
+    }
+    Err(Error::Material(format!(
+        "{name}: kata_toon.matcap_blend got {value}, allowed: add, multiply, screen"
+    )))
+}
+
 /// A number of `shadow_transition` as the shader holds it, or None where a texture gives it.
 fn transition_number(name: &str, fields: &Map<String, Value>, key: &str) -> Result<Option<f32>, Error> {
     let path = format!("kata_toon.shadow_transition.{key}");
@@ -562,6 +573,57 @@ fn check_shadow_transition(name: &str, value: &Value) -> Result<(), Error> {
         return fail(format!(
             " needs 0 <= horizontal_start < horizontal_end <= 1, got {start} and {end}"
         ));
+    }
+    Ok(())
+}
+
+fn check_npr_fields(name: &str, kata_toon: &BTreeMap<String, Value>) -> Result<(), Error> {
+    if let Some(value) = kata_toon.get("ramp_row_count") {
+        let valid = value.as_u64().is_some_and(|n| (1..=u64::from(u32::MAX)).contains(&n));
+        if !valid {
+            return Err(Error::Material(format!(
+                "{name}: kata_toon.ramp_row_count got {value}, allowed: an integer in [1, {}]",
+                u32::MAX
+            )));
+        }
+    }
+    if let Some(value) = kata_toon.get("ramp_id") {
+        let is_tex = value.as_object().is_some_and(|obj| obj.contains_key("image"));
+        let is_u32 = value.as_u64().is_some_and(|n| u32::try_from(n).is_ok());
+        if !is_tex && !is_u32 {
+            return Err(Error::Material(format!(
+                "{name}: kata_toon.ramp_id got {value}, allowed: a non-negative u32 integer or texture binding"
+            )));
+        }
+    }
+    if let Some(value) = kata_toon.get("ramp_texture")
+        && !value.as_object().is_some_and(|obj| obj.contains_key("image"))
+    {
+        return Err(Error::Material(format!(
+            "{name}: kata_toon.ramp_texture got {value}, allowed: a texture binding mapping with 'image'"
+        )));
+    }
+    if let Some(value) = kata_toon.get("occlusion_shadow_bias") {
+        let is_tex = value.as_object().is_some_and(|obj| obj.contains_key("image"));
+        let is_nonneg = value
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=f64::from(f32::MAX)).contains(&v));
+        if !is_tex && !is_nonneg {
+            return Err(Error::Material(format!(
+                "{name}: kata_toon.occlusion_shadow_bias got {value}, allowed: a finite non-negative number or texture binding"
+            )));
+        }
+    }
+    for key in ["occlusion", "matcap_mask"] {
+        if let Some(value) = kata_toon.get(key) {
+            let is_tex = value.as_object().is_some_and(|obj| obj.contains_key("image"));
+            let is_unit = value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v));
+            if !is_tex && !is_unit {
+                return Err(Error::Material(format!(
+                    "{name}: kata_toon.{key} got {value}, allowed: a finite number in [0, 1] or texture binding"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -619,7 +681,14 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
             out.losses
                 .push(format!("{name}: open_pbr.geometry_opacity ignored in opaque mode"));
         }
-        let ramp = parse_ramp(&sections.kata_toon);
+        check_npr_fields(name, &sections.kata_toon)?;
+        let ramp = parse_ramp(name, &sections.kata_toon)?;
+        let matcap_blend = sections
+            .kata_toon
+            .get("matcap_blend")
+            .map(|value| parse_matcap_blend(name, value))
+            .transpose()?
+            .unwrap_or_default();
         let has_toon = !sections.kata_toon.is_empty();
         let reference_frame = sections
             .kata_toon
@@ -636,6 +705,7 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
                 draw,
                 outline,
                 ramp,
+                matcap_blend,
                 has_toon,
                 reference_frame,
                 raw_open_pbr: sections.open_pbr,

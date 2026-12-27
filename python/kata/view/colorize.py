@@ -314,6 +314,66 @@ def _joint_weight(geometry: Geometry, joint: str) -> NDArray[np.float32] | None:
     return np.asarray(held.reshape(len(held), -1).sum(axis=1), dtype=np.float32)
 
 
+def _weight_count(geometry: Geometry) -> NDArray[np.float32] | None:
+    """Count of strictly positive influence slots per point (highlights >4-slot export overflows)."""
+    if "skin_weight" not in geometry.point:
+        return None
+    weights = np.asarray(geometry.point["skin_weight"], dtype=np.float64)
+    if len(weights) == 0:
+        return np.empty(0, dtype=np.float32)
+    return np.asarray((weights.reshape(len(weights), -1) > 0.0).sum(axis=1), dtype=np.float32)
+
+
+def _weight_sum(geometry: Geometry) -> NDArray[np.float32] | None:
+    """Total skin weight per point (1.0 when normalized)."""
+    if "skin_weight" not in geometry.point:
+        return None
+    weights = np.asarray(geometry.point["skin_weight"], dtype=np.float64)
+    if len(weights) == 0:
+        return np.empty(0, dtype=np.float32)
+    return np.asarray(weights.reshape(len(weights), -1).sum(axis=1), dtype=np.float32)
+
+
+def _dominant_joint(geometry: Geometry) -> NDArray[np.int32] | None:
+    """Index of the joint holding the largest total skin weight per point, or -1 where unweighted."""
+    if "skin_joint" not in geometry.point or "skin_weight" not in geometry.point:
+        return None
+    joints = np.asarray(geometry.point["skin_joint"], dtype=np.int64)
+    weights = np.asarray(geometry.point["skin_weight"], dtype=np.float64)
+    n = len(weights)
+    if n == 0:
+        return np.empty(0, dtype=np.int32)
+    j2 = joints.reshape(n, -1)
+    w2 = weights.reshape(n, -1)
+    if j2.shape != w2.shape or j2.shape[1] == 0:
+        return np.full(n, -1, dtype=np.int32)
+    safe_w = np.where(np.isfinite(w2), w2, -1.0)
+    pos = safe_w > 0.0
+    has_any = pos.any(axis=1)
+    if not bool(has_any.any()):
+        return np.full(n, -1, dtype=np.int32)
+    best_col = np.argmax(safe_w, axis=1)
+    best_w = safe_w[np.arange(n), best_col]
+    out = np.where(best_w > 0.0, j2[np.arange(n), best_col].astype(np.int32), np.int32(-1))
+    if j2.shape[1] > 1:
+        for row in np.flatnonzero(has_any):
+            active = pos[row]
+            rj = j2[row, active]
+            if len(rj) > 1 and len(np.unique(rj)) < len(rj):
+                rw = safe_w[row, active]
+                uniq, inv = np.unique(rj, return_inverse=True)
+                totals = np.bincount(inv, weights=rw)
+                out[row] = np.int32(uniq[int(np.argmax(totals))])
+    return out
+
+
+_VIRTUAL_SKIN_FIELDS = {
+    "weight_count": _weight_count,
+    "weight_sum": _weight_sum,
+    "dominant_joint": _dominant_joint,
+}
+
+
 def _lookup_scalar_attribute(
     slot: str,
     geometry: Geometry,
@@ -327,6 +387,9 @@ def _lookup_scalar_attribute(
     if attr_name.startswith(_WEIGHT_PREFIX):
         weight = _joint_weight(geometry, attr_name.removeprefix(_WEIGHT_PREFIX))
         return None if weight is None else ("point", weight)
+    if (virtual_fn := _VIRTUAL_SKIN_FIELDS.get(attr_name)) is not None:
+        values = virtual_fn(geometry)
+        return None if values is None else ("point", values)
     for level, table in tables:
         if (level, attr_name) in _TOPOLOGY_COLUMNS or attr_name not in table:
             continue
@@ -367,7 +430,11 @@ def _available_scalar_attributes(geometries: Mapping[str, Geometry], slots: list
                 is_scalar = arr.ndim == 1 or (arr.ndim == _SCALAR_2D_NDIM and arr.shape[1] == 1)
                 if is_scalar and arr.dtype.kind in ("f", "i", "u", "b"):
                     names.add(col)
+        if "skin_weight" in geometry.point:
+            names.update(("weight_count", "weight_sum"))
         if "skin_joint" in geometry.point:
+            if "skin_weight" in geometry.point:
+                names.add("dominant_joint")
             names.update(_WEIGHT_PREFIX + joint for joint in geometry.whole.get("joints", ()))
     return sorted(names)
 

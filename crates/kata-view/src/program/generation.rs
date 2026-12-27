@@ -126,11 +126,11 @@ fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>, vertex_inpu
             ChannelType::Vec2 => pick(".xy"),
             ChannelType::Vec3 => pick(".xyz"),
             ChannelType::Vec4 => pick(""),
-            ChannelType::U32 => format!("u32(round({scalar}))"),
+            ChannelType::U32 => format!("u32(round(max(0.0, {scalar})))"),
             ChannelType::I32 => format!("i32(round({scalar}))"),
             ChannelType::Bool => format!("{scalar} > 0.5"),
         };
-        let sample = if active.is_none_or(|set| set.contains(name)) {
+        let (sample, size_expr) = if active.is_none_or(|set| set.contains(name)) {
             let [texture, sampler] = [1, 2].map(|b| b + slot * 2);
             slot += 1;
             writeln!(
@@ -139,7 +139,7 @@ fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>, vertex_inpu
                  @group(2) @binding({sampler}) var kata_sampler_{index}: sampler;"
             )
             .expect("string");
-            if vertex_inputs.contains(name) {
+            let sample = if vertex_inputs.contains(name) || input.mipmaps == Some(false) {
                 format!(
                     "textureSampleLevel(kata_input_{index}, kata_sampler_{index}, kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]), 0.0)"
                 )
@@ -147,14 +147,16 @@ fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>, vertex_inpu
                 format!(
                     "textureSample(kata_input_{index}, kata_sampler_{index}, kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]))"
                 )
-            }
+            };
+            (sample, format!("textureDimensions(kata_input_{index})"))
         } else {
-            "vec4<f32>(1.0)".to_owned()
+            ("vec4<f32>(1.0)".to_owned(), "vec2<u32>(1u)".to_owned())
         };
         writeln!(
             text,
             "fn has_{name}() -> bool {{ return kata_inputs.transform[{index}].w > 0.5; }}\n\
              fn textured_{name}() -> bool {{ return kata_inputs.decode[{index}].x > 0.5; }}\n\
+             fn size_{name}() -> vec2<u32> {{ return {size_expr}; }}\n\
              fn coord_{name}(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {{ return select(a, b, kata_inputs.transform[{index}].z == 1.0); }}\n\
              fn uv_{name}(g: Geometry) -> vec2<f32> {{ return coord_{name}(g.uv0, g.uv1); }}\n\
              fn read_{name}(uv: vec2<f32>) -> {ty} {{\n\

@@ -43,10 +43,10 @@ pub(super) fn run_pass(
             view: zbuffer,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(1.0),
-                store: if targets.is_empty() {
-                    wgpu::StoreOp::Store
-                } else {
+                store: if targets.len() == 1 {
                     wgpu::StoreOp::Discard
+                } else {
+                    wgpu::StoreOp::Store
                 },
             }),
             stencil_ops: (targets.len() == 1).then_some(wgpu::Operations {

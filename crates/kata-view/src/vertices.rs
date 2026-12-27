@@ -13,7 +13,7 @@ fn opaque(column: Option<&Attribute>, i: usize) -> Option<[f32; 4]> {
     row::<4>(column, i).or_else(|| row(column, i).map(|[x, y, z]| [x, y, z, 1.0]))
 }
 
-pub type Vertex = [f32; 28];
+pub type Vertex = [f32; 29];
 
 /// The per-vertex columns that shading reads.
 struct Columns<'a> {
@@ -28,6 +28,7 @@ struct Columns<'a> {
     flow: Option<&'a Attribute>,
     tangent: Option<&'a Attribute>,
     color: Option<&'a Attribute>,
+    ao: Option<&'a Attribute>,
     checker: Option<Checker<'a>>,
     /// Hull directions of a mesh without `outline_normal`.
     smooth: Option<Column<[f32; 3]>>,
@@ -48,6 +49,7 @@ impl<'a> Columns<'a> {
             flow: mesh.vertex_column("flow"),
             tangent: mesh.vertex_column("tangent"),
             color: mesh.vertex_column("color"),
+            ao: mesh.vertex_column("ao"),
             checker: part.checker,
             smooth: (extrude && outline_normal.is_none()).then(|| smooth_normals(part.points, &mesh.indices)),
         }
@@ -70,9 +72,10 @@ impl<'a> Columns<'a> {
         let base_color = opaque(self.color, idx).unwrap_or([1.0; 4]);
         let rgba = color_override.map_or(base_color, |rgba| [rgba[0], rgba[1], rgba[2], rgba[3] * base_color[3]]);
         let [cr, cg, cb, ca] = self.checker.map_or(rgba, |checker| checker.color(idx, rgba[3]));
+        let ao = row(self.ao, idx).map_or(1.0, |[v]| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 });
         [
             x, y, z, nx, ny, nz, u0, v0, ax, ay, az, dx, dy, dz, width, bias, fu, fv, tx, ty, tz, tw, u1, v1, cr, cg,
-            cb, ca,
+            cb, ca, ao,
         ]
     }
 }
@@ -192,7 +195,7 @@ pub fn append_ribbon(out: &mut Vec<Vertex>, indices: &mut Vec<u32>, part: &Shown
             let c = part.checker.map_or(c, |_| [0., 0., 0., c[3]]);
             [
                 p[0], p[1], p[2], t[0], t[1], t[2], uv[0], uv[1], art[0], art[1], art[2], 0.0, 0.0, 0.0, signed_hw,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, uv[0], uv[1], c[0], c[1], c[2], c[3],
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, uv[0], uv[1], c[0], c[1], c[2], c[3], 1.0,
             ]
         };
         let base = u32::try_from(edge_idx * 4).expect("ribbon vertices fit");

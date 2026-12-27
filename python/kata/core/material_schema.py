@@ -19,20 +19,45 @@ MATERIAL_SECTIONS = frozenset({"open_pbr", "kata_toon", "draw"})
 KATA_TOON_KEYS = frozenset(
     {
         "shade_color",
+        "mid_color",
         "shading_shift",
         "shading_toony",
         "gi_equalization",
         "matcap",
+        "matcap_mask",
+        "matcap_blend",
         "rim",
         "outline",
         "uv_animation",
         "parallax",
         "ramp",
+        "ramp_id",
+        "ramp_texture",
+        "ramp_row_count",
+        "occlusion",
+        "occlusion_shadow_bias",
         "shadow_threshold",
         "shadow_threshold_mask",
         "shadow_transition",
         "reference_frame",
         "specular_band",
+    }
+)
+MATCAP_BLEND_MODES = frozenset({"add", "multiply", "screen"})
+RAMP_INTERPOLATIONS = frozenset({"linear", "smooth", "step"})
+RAMP_STOP_KEYWORDS = frozenset({"shade", "mid", "base"})
+SPECULAR_BAND_KEYS = frozenset(
+    {
+        "strength",
+        "width",
+        "shift",
+        "color",
+        "sharpness",
+        "secondary_strength",
+        "secondary_width",
+        "secondary_shift",
+        "secondary_color",
+        "secondary_sharpness",
     }
 )
 # The keys of `kata_toon.shadow_transition` and the defaults `assets/shading/hybrid.json` gives them.
@@ -79,6 +104,7 @@ RIM_KEYS = frozenset(_TOON_FIELDS["rim"])
 COMPONENT_INDEX = {"r": 0, "g": 1, "b": 2, "a": 3, "x": 0, "y": 1, "z": 2, "w": 3}
 _RGB_CHANNELS = 3
 _F32_MAX = float(np.finfo(np.float32).max)
+_U32_MAX = 0xFFFF_FFFF
 
 
 def check_keys(section: str, values: Mapping[str, Any], allowed: frozenset[str]) -> None:
@@ -152,3 +178,189 @@ def check_outline_and_rim(toon: Mapping[str, Any]) -> None:
     for section in ("outline", "rim"):
         if section in toon:
             _check_fields(f"kata_toon.{section}", section, toon[section])
+
+
+_TEXTURE_BINDING_KEYS = frozenset(
+    {"image", "texcoord", "colorspace", "sampler", "component", "scale", "offset", "factor", "transform", "extensions"}
+)
+_COLOR_TEXTURE_BINDING_KEYS = frozenset(
+    {"image", "texcoord", "colorspace", "sampler", "factor", "transform", "extensions"}
+)
+
+
+def _int_range(label: str, value: Any, *, minimum: int, maximum: int = _U32_MAX) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
+        _invalid(label, value, f"an integer in [{minimum}, {maximum}]")
+
+
+def _check_scalar_texture_binding(label: str, value: Mapping[str, Any]) -> None:
+    check_keys(label, value, _TEXTURE_BINDING_KEYS)
+    check_image_slot_path(label, value.get("image"))
+    for opt_key, kind in (
+        ("texcoord", "texcoord"),
+        ("colorspace", "string"),
+        ("sampler", "object"),
+        ("component", "component"),
+        ("transform", "object"),
+        ("extensions", "object"),
+    ):
+        if opt_key in value:
+            _check_option(f"{label}.{opt_key}", kind, value[opt_key])
+    for num_key in ("scale", "offset", "factor"):
+        if num_key in value:
+            _number(f"{label}.{num_key}", value[num_key], low=-_F32_MAX, high=_F32_MAX)
+
+
+def _check_color_texture_binding(label: str, value: Any) -> None:
+    if not isinstance(value, Mapping):
+        _invalid(label, value, "a texture binding mapping with 'image'")
+    check_keys(label, value, _COLOR_TEXTURE_BINDING_KEYS)
+    check_image_slot_path(label, value.get("image"))
+    for opt_key, kind in (
+        ("texcoord", "texcoord"),
+        ("colorspace", "string"),
+        ("sampler", "object"),
+        ("transform", "object"),
+        ("extensions", "object"),
+    ):
+        if opt_key in value:
+            _check_option(f"{label}.{opt_key}", kind, value[opt_key])
+    if "factor" in value:
+        _color(f"{label}.factor", value["factor"])
+
+
+def _check_color_or_texture(label: str, value: Any) -> None:
+    if isinstance(value, Mapping):
+        _check_color_texture_binding(label, value)
+        return
+    _color(label, value)
+
+
+def _check_scalar_or_texture(label: str, value: Any, *, low: float, high: float) -> None:
+    if isinstance(value, Mapping):
+        _check_scalar_texture_binding(label, value)
+        return
+    _number(label, value, low=low, high=high)
+
+
+def _check_ramp_stop_color(label: str, value: Any) -> None:
+    if isinstance(value, str):
+        if value not in RAMP_STOP_KEYWORDS:
+            _invalid(label, value, f"one of {sorted(RAMP_STOP_KEYWORDS)}, an RGB triple, or {{'multiply': [r, g, b]}}")
+        return
+    if isinstance(value, Mapping):
+        check_keys(label, value, frozenset({"multiply"}))
+        if "multiply" not in value:
+            _invalid(label, value, "{'multiply': [r, g, b]}")
+        _color(f"{label}.multiply", value["multiply"])
+        return
+    _color(label, value)
+
+
+def _check_ramp_stops(label: str, stops: Any) -> None:
+    if not isinstance(stops, (list, tuple)) or len(stops) < 2:  # noqa: PLR2004
+        _invalid(label, stops, "a sequence of at least 2 ramp stops")
+    for idx, stop in enumerate(stops):
+        stop_label = f"{label}[{idx}]"
+        if not isinstance(stop, Mapping):
+            _invalid(stop_label, stop, "a stop mapping with 'at' and 'color'")
+        check_keys(stop_label, stop, frozenset({"at", "color", "cool"}))
+        if "at" not in stop:
+            _invalid(f"{stop_label}.at", None, "a finite number")
+        _number(f"{stop_label}.at", stop["at"], low=-_F32_MAX, high=_F32_MAX)
+        if "color" in stop:
+            _check_ramp_stop_color(f"{stop_label}.color", stop["color"])
+        if "cool" in stop:
+            _check_ramp_stop_color(f"{stop_label}.cool", stop["cool"])
+
+
+def _check_ramp(ramp: Any) -> None:
+    label = "kata_toon.ramp"
+    if not isinstance(ramp, Mapping):
+        _invalid(label, ramp, "a mapping with 'stops', 'interpolation', and/or 'rows'")
+    check_keys(label, ramp, frozenset({"stops", "interpolation", "rows"}))
+    if "interpolation" in ramp and (
+        not isinstance(ramp["interpolation"], str) or ramp["interpolation"] not in RAMP_INTERPOLATIONS
+    ):
+        _invalid(f"{label}.interpolation", ramp["interpolation"], str(sorted(RAMP_INTERPOLATIONS)))
+    if "stops" in ramp:
+        _check_ramp_stops(f"{label}.stops", ramp["stops"])
+    if "rows" in ramp:
+        rows = ramp["rows"]
+        if not isinstance(rows, Mapping):
+            _invalid(f"{label}.rows", rows, "a mapping of integer row IDs to row specs")
+        for row_key, row_val in rows.items():
+            if (
+                not isinstance(row_key, str)
+                or not row_key.isascii()
+                or not row_key.isdigit()
+                or int(row_key) > _U32_MAX
+            ):
+                _invalid(f"{label}.rows[{row_key!r}]", row_key, "an ASCII u32 integer string key")
+            row_label = f"{label}.rows.{row_key}"
+            if not isinstance(row_val, Mapping):
+                _invalid(row_label, row_val, "a mapping with 'stops' and optional 'interpolation'")
+            check_keys(row_label, row_val, frozenset({"stops", "interpolation"}))
+            if "interpolation" in row_val and (
+                not isinstance(row_val["interpolation"], str) or row_val["interpolation"] not in RAMP_INTERPOLATIONS
+            ):
+                _invalid(f"{row_label}.interpolation", row_val["interpolation"], str(sorted(RAMP_INTERPOLATIONS)))
+            _check_ramp_stops(f"{row_label}.stops", row_val.get("stops"))
+
+
+def _check_specular_band(band: Any) -> None:
+    label = "kata_toon.specular_band"
+    if not isinstance(band, Mapping):
+        _invalid(label, band, f"a mapping with keys {sorted(SPECULAR_BAND_KEYS)}")
+    check_keys(label, band, SPECULAR_BAND_KEYS)
+    for key in ("strength", "secondary_strength", "width", "secondary_width"):
+        if key in band:
+            _check_scalar_or_texture(f"{label}.{key}", band[key], low=0, high=_F32_MAX)
+    for key in ("shift", "secondary_shift"):
+        if key in band:
+            _check_scalar_or_texture(f"{label}.{key}", band[key], low=-_F32_MAX, high=_F32_MAX)
+    for key in ("sharpness", "secondary_sharpness"):
+        if key in band:
+            _check_scalar_or_texture(f"{label}.{key}", band[key], low=0, high=1)
+    for key in ("color", "secondary_color"):
+        if key in band:
+            _check_color_or_texture(f"{label}.{key}", band[key])
+
+
+def _check_ramp_id(value: Any) -> None:
+    if isinstance(value, Mapping):
+        _check_scalar_texture_binding("kata_toon.ramp_id", value)
+        return
+    _int_range("kata_toon.ramp_id", value, minimum=0)
+
+
+def _check_matcap_blend(value: Any) -> None:
+    if not isinstance(value, str) or value not in MATCAP_BLEND_MODES:
+        _invalid("kata_toon.matcap_blend", value, str(sorted(MATCAP_BLEND_MODES)))
+
+
+def _check_unit_scalar_or_texture(label: str, value: Any) -> None:
+    _check_scalar_or_texture(label, value, low=0, high=1)
+
+
+def _check_nonneg_scalar_or_texture(label: str, value: Any) -> None:
+    _check_scalar_or_texture(label, value, low=0, high=_F32_MAX)
+
+
+def check_npr_fields(toon: Mapping[str, Any]) -> None:
+    """Validate stylized NPR fields of `kata_toon` against the shared schema."""
+    validators = {
+        "mid_color": lambda v: _check_color_or_texture("kata_toon.mid_color", v),
+        "ramp_id": _check_ramp_id,
+        "ramp_texture": lambda v: _check_color_texture_binding("kata_toon.ramp_texture", v),
+        "ramp_row_count": lambda v: _int_range("kata_toon.ramp_row_count", v, minimum=1),
+        "occlusion": lambda v: _check_unit_scalar_or_texture("kata_toon.occlusion", v),
+        "occlusion_shadow_bias": lambda v: _check_nonneg_scalar_or_texture("kata_toon.occlusion_shadow_bias", v),
+        "matcap_mask": lambda v: _check_unit_scalar_or_texture("kata_toon.matcap_mask", v),
+        "matcap_blend": _check_matcap_blend,
+        "ramp": _check_ramp,
+        "specular_band": _check_specular_band,
+    }
+    for key, validator in validators.items():
+        if key in toon:
+            validator(toon[key])

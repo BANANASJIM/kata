@@ -23,10 +23,14 @@ pub const PASS_OPACITY: &str = "kata_pass_opacity";
 const HOST: &str = include_str!("host.wgsl");
 const GEOMETRY_PASS: &str = include_str!("geometry.wgsl");
 const COLOR_PASS: &str = include_str!("color.wgsl");
-const BUILTINS: [(&str, &str); 9] = [
+const BUILTINS: [(&str, &str); 10] = [
     (
         include_str!("../../../assets/shading/attribute.json"),
         include_str!("../../../assets/shading/attribute.wgsl"),
+    ),
+    (
+        include_str!("../../../assets/shading/backface.json"),
+        include_str!("../../../assets/shading/backface.wgsl"),
     ),
     (
         include_str!("../../../assets/shading/clay.json"),
@@ -76,6 +80,7 @@ pub const DEBUG: &[&str] = &[
     "coat",
     "emitted",
     "anisotropy",
+    "ao",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -115,6 +120,10 @@ pub struct Input {
     pub component: Option<Component>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sampling: Option<Sampling>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mipmaps: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clamp: Option<bool>,
 }
 
 /// A constant of the program, `params.<name>` in WGSL.
@@ -361,6 +370,8 @@ impl Program {
         Encoding {
             color_space: input.color_space.unwrap_or(ColorSpace::Linear),
             sampling: input.sampling.unwrap_or_default(),
+            mipmaps: input.mipmaps.unwrap_or(true),
+            clamp: input.clamp.unwrap_or(false),
         }
     }
 }
@@ -449,6 +460,7 @@ mod tests {
             ("diffuse", 5),
             ("outline", 6),
             ("anisotropy", 13),
+            ("ao", 14),
         ] {
             let program = Program::builtin(&format!("debug.{name}")).expect("debug program");
             assert_eq!(program.manifest.params["debug"].default, id);

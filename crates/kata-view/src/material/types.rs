@@ -77,6 +77,8 @@ pub enum Sampling {
 pub struct Encoding {
     pub color_space: ColorSpace,
     pub sampling: Sampling,
+    pub mipmaps: bool,
+    pub clamp: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -292,12 +294,22 @@ pub enum Interpolation {
     Step,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatcapBlend {
+    #[default]
+    Add = 0,
+    Multiply = 1,
+    Screen = 2,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RampColor {
     Shade,
     Base,
     Mid,
     Constant([f32; 3]),
+    Multiply([f32; 3]),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -397,6 +409,7 @@ pub struct StructuredMaterial {
     pub draw: DrawState,
     pub outline: Option<OutlineState>,
     pub ramp: RampData,
+    pub matcap_blend: MatcapBlend,
     pub has_toon: bool,
     /// Name of the frame `ShadingContext.reference_frame` holds for this material; None is the camera's.
     pub reference_frame: Option<String>,
@@ -465,6 +478,7 @@ impl StructuredMaterial {
             draw,
             outline: None,
             ramp: RampData::default(),
+            matcap_blend: MatcapBlend::Add,
             has_toon: false,
             reference_frame: None,
             raw_open_pbr: BTreeMap::new(),

@@ -25,6 +25,7 @@ from kata.core.material_schema import (
     STENCIL_STATE_KEYS,
     check_image_slot_path,
     check_keys,
+    check_npr_fields,
     check_outline_and_rim,
 )
 from kata.core.value import Data, Geometry
@@ -679,17 +680,19 @@ def material_set(
       `fuzz_weight`, `fuzz_color`, `fuzz_roughness`, `subsurface_weight`, `subsurface_color`, `emission_color`,
       `emission_luminance`, `geometry_opacity`, `geometry_normal`). For glTF anisotropy, a planar
       `geometry_tangent` of `[cos(angle), sin(angle), 0]` sets the rotation in the texture tangent frame.
-    - `kata_toon`: `shade_color`, `shading_shift`, `shading_toony`, `gi_equalization`, `matcap`,
+    - `kata_toon`: `shade_color`, `mid_color`, `shading_shift`, `shading_toony`, `gi_equalization`, `matcap`,
+      `matcap_mask`, `matcap_blend` (`"add"|"multiply"|"screen"`), `occlusion`, `occlusion_shadow_bias`,
       `rim: {"color": [r,g,b] | {"image": "image/<name>", "factor": [r,g,b]}, "lighting_mix", "fresnel_power",
-      "lift"}`, `outline: {"mode": "none"|"hull", "width", "width_texture", "unit": "screen_ratio"|"world_mm",
-      "color", "lighting_mix", "recess"}`, `uv_animation: {"mask", "scroll_x", "scroll_y", "rotation"}`,
-      `parallax: {"depth", "height"?}`,
-      `ramp: {"stops": [{"at": float, "color": "shade"|"mid"|"base"|[r,g,b], "cool": ...}],
+      "lift", "depth_width_px", "depth_threshold"}`, `outline: {"mode": "none"|"hull", "width", "width_texture",
+      "unit": "screen_ratio"|"world_mm", "color", "lighting_mix", "recess"}`,
+      `uv_animation: {"mask", "scroll_x", "scroll_y", "rotation"}`, `parallax: {"depth", "height"?}`,
+      `ramp: {"stops": [{"at": float, "color": "shade"|"mid"|"base"|[r,g,b]|{"multiply": [r,g,b]}, "cool": ...}],
       "interpolation": "linear"|"smooth"|"step", "rows": {"<id>": {"stops": [...], "interpolation": ...}}}`
-      (indexed ramp rows and texture bindings under `image/<name>` paths), `shadow_threshold`,
-      `shadow_threshold_mask`, `shadow_transition: {"width", "grazing_width", "horizontal_start",
-      "horizontal_end"}`, `reference_frame`, and
-      `specular_band: {"strength", "width", "shift", "color", "sharpness"}`.
+      (selected by `ramp_id`, or overridden by a 2D `ramp_texture` LUT with `ramp_row_count` rows),
+      `shadow_threshold`, `shadow_threshold_mask`, `shadow_transition: {"width", "grazing_width",
+      "horizontal_start", "horizontal_end"}`, `reference_frame`, and
+      `specular_band: {"strength", "width", "shift", "color", "sharpness", "secondary_strength",
+      "secondary_width", "secondary_shift", "secondary_color", "secondary_sharpness"}`.
       Set `outline.mode` to `"hull"` to draw an outline. Its non-negative `width` measures millimetres
       in `"world_mm"` or a fraction of the viewport height in `"screen_ratio"`. A `width_texture` multiplies
       this width using the green channel by default. Rim and outline RGB channels and `lighting_mix` are
@@ -734,6 +737,7 @@ def material_set(
     _check_open_pbr_image_slots(merged_pbr)
     check_keys("kata_toon", merged_toon, KATA_TOON_KEYS)
     check_outline_and_rim(merged_toon)
+    check_npr_fields(merged_toon)
     _check_kata_toon_image_slots(merged_toon)
     if "shadow_transition" in merged_toon:
         _check_shadow_transition(merged_toon["shadow_transition"])

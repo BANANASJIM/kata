@@ -20,13 +20,14 @@ pub(super) fn input_layout(
     let count = active.len();
     let limits = device.limits();
     let shadows = program.reads.material.contains("shadows");
-    let total = count + 2 + usize::from(shadows);
-    if total
-        > limits
-            .max_sampled_textures_per_shader_stage
-            .min(limits.max_samplers_per_shader_stage) as usize
+    let total_textures = count + 3 + usize::from(shadows);
+    let total_samplers = count + 2 + usize::from(shadows);
+    if total_textures > limits.max_sampled_textures_per_shader_stage as usize
+        || total_samplers > limits.max_samplers_per_shader_stage as usize
     {
-        return Err(Error::Pipeline(format!("{total} textures exceed device limits")));
+        return Err(Error::Pipeline(format!(
+            "{total_textures} textures exceed device limits"
+        )));
     }
     let layouts = Layouts::new(device, count, shadows);
     Ok((active, layouts))
@@ -75,7 +76,19 @@ impl Layouts {
             own.extend([texture(1 + 2 * index), sampler(2 + 2 * index)]);
         }
         Self {
-            camera: layout(&[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT)]),
+            camera: layout(&[
+                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ]),
             material: layout(&[
                 uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture(1),
