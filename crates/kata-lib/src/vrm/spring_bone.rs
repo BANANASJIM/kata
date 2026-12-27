@@ -3,13 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use kata_model::driver::Driver;
-use kata_model::{Collider, ColliderShape, Report, Skeleton, Spring, SpringBones, SpringJoint};
+use kata_model::{Collider, ColliderShape, JointLimit, Report, Skeleton, Spring, SpringBones, SpringJoint};
 use serde_json::{Map, Value, json};
 
 use crate::import::Names;
 
 pub const NAME: &str = "VRMC_springBone";
+pub const EXTENDED_COLLIDER_NAME: &str = "VRMC_springBone_extended_collider";
+pub const LIMIT_NAME: &str = "VRMC_springBone_limit";
 pub const SPEC_VERSION: &str = "1.0";
+const PLANE_FALLBACK_RADIUS: f32 = 1000.0;
 const LONG_CHAIN_JOINTS: usize = 4;
 const PENETRATION_TOL_M: f64 = 1e-4;
 const DEGENERATE_SEGMENT_M: f64 = 1e-6;
@@ -29,6 +32,7 @@ pub struct Diagnostics {
 enum WorldCollider {
     Sphere { center: DVec3, radius: f64 },
     Capsule { start: DVec3, tail: DVec3, radius: f64 },
+    Plane { point: DVec3, normal: DVec3 },
 }
 
 impl WorldCollider {
@@ -46,6 +50,7 @@ impl WorldCollider {
                 };
                 (point.distance(closest), radius)
             }
+            Self::Plane { point: origin, normal } => ((point - origin).dot(normal), 0.0),
         }
     }
 }
@@ -131,6 +136,24 @@ fn build_world_colliders(
                 tail: w.transform_point3(DVec3::new(f64::from(tail[0]), f64::from(tail[1]), f64::from(tail[2]))),
                 radius: f64::from(radius) * scale,
             },
+            ColliderShape::Plane { offset, normal } => {
+                let ln = DVec3::new(f64::from(normal[0]), f64::from(normal[1]), f64::from(normal[2]));
+                let m3 = DMat3::from_mat4(w);
+                let world_n = if m3.determinant().abs() > 1e-12 {
+                    (m3.inverse().transpose() * ln).try_normalize()
+                } else {
+                    None
+                }
+                .unwrap_or(DVec3::Z);
+                WorldCollider::Plane {
+                    point: w.transform_point3(DVec3::new(
+                        f64::from(offset[0]),
+                        f64::from(offset[1]),
+                        f64::from(offset[2]),
+                    )),
+                    normal: world_n,
+                }
+            }
         };
         out.insert(name.clone(), wc);
     }
@@ -142,6 +165,50 @@ fn check_vec3(values: [f32; 3], label: &str) -> Result<(), String> {
         return Err(format!("{label} must contain finite numbers"));
     }
     Ok(())
+}
+
+fn check_unit_vec3(values: [f32; 3], label: &str) -> Result<[f32; 3], String> {
+    check_vec3(values, label)?;
+    let norm_sq: f64 = values.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    if norm_sq <= 1e-12 {
+        return Err(format!("{label} must be non-zero"));
+    }
+    let norm = norm_sq.sqrt();
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(values.map(|v| (f64::from(v) / norm) as f32))
+}
+
+fn check_unit_quat(values: [f32; 4], label: &str) -> Result<[f32; 4], String> {
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err(format!("{label} must contain finite numbers"));
+    }
+    let norm_sq: f64 = values.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    if norm_sq <= 1e-12 {
+        return Err(format!("{label} must be a non-zero quaternion"));
+    }
+    let norm = norm_sq.sqrt();
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(values.map(|v| (f64::from(v) / norm) as f32))
+}
+
+fn validate_joint_limit(limit: &JointLimit, label: &str) -> Result<Value, String> {
+    let (key, rotation, angle) = match *limit {
+        JointLimit::Cone { rotation, angle } => ("cone", rotation, angle),
+        JointLimit::Hinge { rotation, angle } => ("hinge", rotation, angle),
+    };
+    if !angle.is_finite() || !(0.0..=std::f32::consts::PI).contains(&angle) {
+        return Err(format!("{label} limit angle must be finite in [0, pi]; got {angle}"));
+    }
+    let unit_rot = check_unit_quat(rotation, &format!("{label} limit rotation"))?;
+    Ok(json!({
+        "specVersion": SPEC_VERSION,
+        "limit": {
+            key: {
+                "angle": angle,
+                "rotation": unit_rot,
+            }
+        }
+    }))
 }
 
 fn check_nonnegative(value: f32, label: &str) -> Result<(), String> {
@@ -165,21 +232,51 @@ fn encode_colliders(
     let mut indices = BTreeMap::new();
     for (name, collider) in &spring_bones.colliders {
         let j = joint_index(rig, &collider.joint, &format!("collider {name:?}"))?;
-        let shape = match collider.shape {
+        let item = match collider.shape {
             ColliderShape::Sphere { offset, radius } => {
                 check_vec3(offset, &format!("collider {name:?} offset"))?;
                 check_nonnegative(radius, &format!("collider {name:?} radius"))?;
-                json!({"sphere": {"offset": offset, "radius": radius}})
+                json!({
+                    "node": joint_nodes[j],
+                    "shape": {"sphere": {"offset": offset, "radius": radius}},
+                })
             }
             ColliderShape::Capsule { offset, radius, tail } => {
                 check_vec3(offset, &format!("collider {name:?} offset"))?;
                 check_vec3(tail, &format!("collider {name:?} tail"))?;
                 check_nonnegative(radius, &format!("collider {name:?} radius"))?;
-                json!({"capsule": {"offset": offset, "radius": radius, "tail": tail}})
+                json!({
+                    "node": joint_nodes[j],
+                    "shape": {"capsule": {"offset": offset, "radius": radius, "tail": tail}},
+                })
+            }
+            ColliderShape::Plane { offset, normal } => {
+                check_vec3(offset, &format!("collider {name:?} offset"))?;
+                let unit_normal = check_unit_vec3(normal, &format!("collider {name:?} normal"))?;
+                let fallback_offset = [
+                    unit_normal[0].mul_add(-PLANE_FALLBACK_RADIUS, offset[0]),
+                    unit_normal[1].mul_add(-PLANE_FALLBACK_RADIUS, offset[1]),
+                    unit_normal[2].mul_add(-PLANE_FALLBACK_RADIUS, offset[2]),
+                ];
+                json!({
+                    "node": joint_nodes[j],
+                    "shape": {"sphere": {"offset": fallback_offset, "radius": PLANE_FALLBACK_RADIUS}},
+                    "extensions": {
+                        EXTENDED_COLLIDER_NAME: {
+                            "specVersion": SPEC_VERSION,
+                            "shape": {
+                                "plane": {
+                                    "offset": offset,
+                                    "normal": unit_normal,
+                                }
+                            }
+                        }
+                    }
+                })
             }
         };
         indices.insert(name.clone(), encoded.len());
-        encoded.push(json!({"node": joint_nodes[j], "shape": shape}));
+        encoded.push(item);
     }
     Ok((encoded, indices))
 }
@@ -389,14 +486,25 @@ impl EncodeContext<'_> {
                 ));
             }
             indices.push(j);
-            joints_json.push(json!({
-                "node": self.joint_nodes[j],
-                "hitRadius": sj.hit_radius,
-                "stiffness": sj.stiffness,
-                "gravityPower": sj.gravity_power,
-                "gravityDir": gravity_dir,
-                "dragForce": sj.drag_force,
-            }));
+            let mut joint_obj = Map::new();
+            joint_obj.insert("node".into(), json!(self.joint_nodes[j]));
+            joint_obj.insert("hitRadius".into(), json!(sj.hit_radius));
+            joint_obj.insert("stiffness".into(), json!(sj.stiffness));
+            joint_obj.insert("gravityPower".into(), json!(sj.gravity_power));
+            joint_obj.insert("gravityDir".into(), json!(gravity_dir));
+            joint_obj.insert("dragForce".into(), json!(sj.drag_force));
+            if let Some(limit) = &sj.limit {
+                let encoded_limit = validate_joint_limit(limit, &format!("{label} joint {:?}", sj.joint))?;
+                if pos + 1 < spring.joints.len() {
+                    joint_obj.insert("extensions".into(), json!({LIMIT_NAME: encoded_limit}));
+                } else {
+                    self.warnings.push(format!(
+                        "{label}: tail joint {:?} limit omitted (VRMC_springBone_limit forbids limits on the last joint)",
+                        sj.joint
+                    ));
+                }
+            }
+            joints_json.push(Value::Object(joint_obj));
         }
         claim_chain(self.rig, &indices, label, &mut self.claimed)?;
 
@@ -562,6 +670,88 @@ fn vec3_field(map: &Value, key: &str, default: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| items[i].as_f64().map_or(default[i], |v| v as f32))
 }
 
+#[allow(clippy::cast_possible_truncation)]
+fn vec4_field(map: &Value, key: &str, default: [f32; 4]) -> [f32; 4] {
+    let Some(items) = map.get(key).and_then(Value::as_array) else {
+        return default;
+    };
+    if items.len() != 4 {
+        return default;
+    }
+    std::array::from_fn(|i| items[i].as_f64().map_or(default[i], |v| v as f32))
+}
+
+fn read_extended_collider(item: &Value, index: usize, report: &mut Report) -> Option<ColliderShape> {
+    let ext = item.pointer(&format!("/extensions/{EXTENDED_COLLIDER_NAME}"))?;
+    if ext.get("specVersion").and_then(Value::as_str) != Some(SPEC_VERSION) {
+        report.losses.push(format!(
+            "dropped {EXTENDED_COLLIDER_NAME} on collider {index}: only specVersion {SPEC_VERSION} is supported"
+        ));
+        return None;
+    }
+    if let Some(plane) = ext.pointer("/shape/plane") {
+        return Some(ColliderShape::Plane {
+            offset: vec3_field(plane, "offset", [0.0; 3]),
+            normal: vec3_field(plane, "normal", [0.0, 0.0, 1.0]),
+        });
+    }
+    report.losses.push(format!(
+        "dropped {EXTENDED_COLLIDER_NAME} on collider {index}: only plane shape is supported, using fallback shape"
+    ));
+    None
+}
+
+fn read_joint_limit(
+    joint_item: &Value,
+    spring_idx: usize,
+    joint_idx: usize,
+    report: &mut Report,
+) -> Option<JointLimit> {
+    let ext = joint_item.pointer(&format!("/extensions/{LIMIT_NAME}"))?;
+    if ext.get("specVersion").and_then(Value::as_str) != Some(SPEC_VERSION) {
+        report.losses.push(format!(
+            "dropped {LIMIT_NAME} on spring {spring_idx} joint {joint_idx}: only specVersion {SPEC_VERSION} is supported"
+        ));
+        return None;
+    }
+    let Some(limit) = ext.get("limit") else {
+        report.losses.push(format!(
+            "dropped {LIMIT_NAME} on spring {spring_idx} joint {joint_idx}: missing limit object"
+        ));
+        return None;
+    };
+    if let Some(cone) = limit.get("cone") {
+        let Some(angle) = cone.get("angle").and_then(Value::as_f64) else {
+            report.losses.push(format!(
+                "dropped {LIMIT_NAME} on spring {spring_idx} joint {joint_idx}: cone limit missing angle"
+            ));
+            return None;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        return Some(JointLimit::Cone {
+            rotation: vec4_field(cone, "rotation", [0.0, 0.0, 0.0, 1.0]),
+            angle: angle as f32,
+        });
+    }
+    if let Some(hinge) = limit.get("hinge") {
+        let Some(angle) = hinge.get("angle").and_then(Value::as_f64) else {
+            report.losses.push(format!(
+                "dropped {LIMIT_NAME} on spring {spring_idx} joint {joint_idx}: hinge limit missing angle"
+            ));
+            return None;
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        return Some(JointLimit::Hinge {
+            rotation: vec4_field(hinge, "rotation", [0.0, 0.0, 0.0, 1.0]),
+            angle: angle as f32,
+        });
+    }
+    report.losses.push(format!(
+        "dropped {LIMIT_NAME} on spring {spring_idx} joint {joint_idx}: only cone and hinge limits are supported"
+    ));
+    None
+}
+
 fn read_colliders(
     ext: &Value,
     joints: &BTreeMap<u64, String>,
@@ -583,7 +773,9 @@ fn read_colliders(
             names.push(None);
             continue;
         };
-        let shape = if let Some(sphere) = item.pointer("/shape/sphere") {
+        let shape = if let Some(extended) = read_extended_collider(item, i, report) {
+            extended
+        } else if let Some(sphere) = item.pointer("/shape/sphere") {
             ColliderShape::Sphere {
                 offset: vec3_field(sphere, "offset", [0.0; 3]),
                 radius: f32_field(sphere, "radius", 0.0),
@@ -675,14 +867,12 @@ pub(crate) fn read(root: &Value, joints: &BTreeMap<u64, String>, spring_bones: &
         .enumerate()
     {
         let name = item.get("name").and_then(Value::as_str).map(str::to_owned);
-        let mut chain = Vec::new();
-        for (ji, joint_item) in item
+        let raw_joints = item
             .get("joints")
             .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
+            .map_or(&[][..], Vec::as_slice);
+        let mut chain = Vec::new();
+        for (ji, joint_item) in raw_joints.iter().enumerate() {
             let Some(joint) = joint_item
                 .get("node")
                 .and_then(Value::as_u64)
@@ -693,6 +883,12 @@ pub(crate) fn read(root: &Value, joints: &BTreeMap<u64, String>, spring_bones: &
                 ));
                 continue;
             };
+            let is_last = ji + 1 == raw_joints.len();
+            let limit = if is_last {
+                None
+            } else {
+                read_joint_limit(joint_item, si, ji, report)
+            };
             chain.push(SpringJoint {
                 joint: joint.clone(),
                 hit_radius: f32_field(joint_item, "hitRadius", 0.0),
@@ -700,6 +896,7 @@ pub(crate) fn read(root: &Value, joints: &BTreeMap<u64, String>, spring_bones: &
                 gravity_power: f32_field(joint_item, "gravityPower", 0.0),
                 gravity_dir: vec3_field(joint_item, "gravityDir", [0.0, -1.0, 0.0]),
                 drag_force: f32_field(joint_item, "dragForce", 0.5),
+                limit,
             });
         }
         if chain.is_empty() {
@@ -787,6 +984,7 @@ mod tests {
             gravity_power: 0.25,
             gravity_dir: [0.0, -1.0, 0.0],
             drag_force: 0.4,
+            limit: None,
         }
     }
 
@@ -1145,5 +1343,99 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn encodes_and_reads_plane_collider_and_cone_hinge_limits_symmetrically() {
+        use super::{EXTENDED_COLLIDER_NAME, LIMIT_NAME};
+        use kata_model::JointLimit;
+
+        let rig = test_skeleton();
+        let joint_nodes = [10, 11, 12, 13, 14, 15, 16];
+        let mut sb = valid_spring_bones();
+        sb.colliders.insert(
+            "c_plane".into(),
+            Collider {
+                joint: "spine".into(),
+                shape: ColliderShape::Plane {
+                    offset: [0.0, 0.05, 0.0],
+                    normal: [0.0, 0.0, 2.0], // non-unit normal normalized on encode
+                },
+            },
+        );
+        sb.collider_groups.get_mut("body").expect("body").push("c_plane".into());
+        sb.springs[0].joints[0].limit = Some(JointLimit::Cone {
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angle: 0.5,
+        });
+        sb.springs[0].joints[1].limit = Some(JointLimit::Hinge {
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angle: 0.75,
+        });
+
+        let (encoded, warnings) = encode(Some(&rig), &joint_nodes, &sb, &BTreeMap::new()).expect("encode extended");
+        assert!(warnings.is_empty(), "warnings={warnings:?}");
+
+        // Verify fallback sphere + VRMC_springBone_extended_collider on plane collider.
+        let plane_col = encoded["colliders"]
+            .as_array()
+            .expect("colliders")
+            .iter()
+            .find(|c| c.pointer(&format!("/extensions/{EXTENDED_COLLIDER_NAME}")).is_some())
+            .expect("plane collider encoded");
+        assert_eq!(plane_col.pointer("/shape/sphere/radius"), Some(&json!(1000.0)));
+        assert_eq!(
+            plane_col.pointer(&format!("/extensions/{EXTENDED_COLLIDER_NAME}/shape/plane/normal")),
+            Some(&json!([0.0, 0.0, 1.0]))
+        );
+
+        // Verify VRMC_springBone_limit emitted on joints 0 and 1, absent on tail joint 2.
+        let joints_arr = encoded["springs"][0]["joints"].as_array().expect("joints");
+        assert!(
+            joints_arr[0]
+                .pointer(&format!("/extensions/{LIMIT_NAME}/limit/cone"))
+                .is_some()
+        );
+        assert!(
+            joints_arr[1]
+                .pointer(&format!("/extensions/{LIMIT_NAME}/limit/hinge"))
+                .is_some()
+        );
+        assert!(joints_arr[2].get("extensions").is_none());
+
+        // Round-trip read back.
+        let root = json!({"extensions": {NAME: encoded}});
+        let node_to_joint: BTreeMap<u64, String> = joint_nodes
+            .iter()
+            .zip(rig.names.iter())
+            .map(|(&n, name)| (n as u64, name.clone()))
+            .collect();
+        let mut back = SpringBones::default();
+        let mut report = Report::default();
+        read(&root, &node_to_joint, &mut back, &mut report);
+        assert!(report.losses.is_empty(), "losses={:?}", report.losses);
+        assert_eq!(back.springs, sb.springs);
+        assert!(back.colliders.values().any(|c| matches!(
+            c.shape,
+            ColliderShape::Plane {
+                offset: [0.0, 0.05, 0.0],
+                normal: [0.0, 0.0, 1.0]
+            }
+        )));
+
+        // Reject zero normal and out-of-range limit angle.
+        let mut bad_plane = sb.clone();
+        bad_plane.colliders.get_mut("c_plane").expect("plane").shape = ColliderShape::Plane {
+            offset: [0.0, 0.0, 0.0],
+            normal: [0.0, 0.0, 0.0],
+        };
+        assert!(encode(Some(&rig), &joint_nodes, &bad_plane, &BTreeMap::new()).is_err());
+
+        let mut bad_limit = sb;
+        bad_limit.springs[0].joints[0].limit = Some(JointLimit::Cone {
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angle: -0.1,
+        });
+        assert!(encode(Some(&rig), &joint_nodes, &bad_limit, &BTreeMap::new()).is_err());
     }
 }

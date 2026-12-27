@@ -907,3 +907,556 @@ def test_twist_chain_proximal_handles_non_identity_rest_and_cross_parent_roll() 
         d_thigh = w_pose[idx_thigh, :3, :3] @ w_rest[idx_thigh, :3, :3].T
         d_tw3 = w_pose[idx_tw, :3, :3] @ w_rest[idx_tw, :3, :3].T
         np.testing.assert_allclose(d_tw3, d_thigh, atol=1e-4)
+
+
+def _skirt_mesh(*, sectors: int = 24, rings: int = 6, slit_gap_m: float = 0.0) -> Geometry:
+    """Flared polygon skirt from y=1.0 (r=0.14) down to y=0.55 (r=0.26), optionally with a front slit."""
+    open_slit = slit_gap_m > 0.0
+    slit_rad = slit_gap_m / 0.14 if open_slit else 0.0
+    cols = sectors + (1 if open_slit else 0)
+    pts: list[list[float]] = []
+    for r in range(rings + 1):
+        v = r / rings
+        y = 1.0 - 0.45 * v
+        rad = 0.14 + 0.12 * v
+        for s in range(cols):
+            if open_slit:
+                theta = 0.5 * slit_rad + (2.0 * np.pi - slit_rad) * (s / sectors)
+            else:
+                theta = 2.0 * np.pi * (s / sectors)
+            pts.append([float(rad * np.sin(theta)), float(y), float(rad * np.cos(theta))])
+    quads: list[list[int]] = []
+    for r in range(rings):
+        for s in range(sectors):
+            sn = s + 1 if open_slit else (s + 1) % sectors
+            a, b = r * cols + s, r * cols + sn
+            c, d = (r + 1) * cols + sn, (r + 1) * cols + s
+            quads.append([a, d, c, b])
+    waist_mask = np.zeros(len(pts), dtype=bool)
+    waist_mask[:cols] = True
+    return Geometry.polygons(pts, quads, 4).replace(point={"region/waist": waist_mask})
+
+
+def test_sheet_chains_closed_and_slit_skirt_symmetry_frames_and_validation() -> None:
+    base = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("pelvis", [0.0, 1.0, 0.0])]])
+
+    # 1. Closed flared skirt with auto-detected waist boundary loop and exact X=0 symmetry.
+    closed = _skirt_mesh(sectors=24, rings=6, slit_gap_m=0.0)
+    out, rep = rig.sheet_chains(closed, base, parent="pelvis", chains=8, bones_per_chain=4, prefix="spring.skirt")
+    skel, table = out["skeleton"], out["chains"]
+    assert isinstance(skel, Skeleton)
+    assert isinstance(table, Data)
+    assert rep["chain_count"] == 8
+    assert rep["symmetric"] is True
+    assert list(table.value) == ["L.1", "L.2", "L.3", "L.4", "R.1", "R.2", "R.3", "R.4"]
+
+    worlds = rig.world_matrices(skel)
+    for key, row in table.value.items():
+        joints = row["joints"]
+        assert len(joints) == 5, f"{key}: 4 active bones + 1 end leaf"
+        assert row["parent"] == "pelvis"
+        for child_j in joints[1:]:
+            c_idx = skel.names.index(child_j)
+            lt = skel.joint["translation"][c_idx]
+            # Local +Y points strictly down the drape direction.
+            assert abs(float(lt[0])) < 1e-4
+            assert float(lt[1]) > 0.05
+            assert abs(float(lt[2])) < 1e-4
+    for k in range(1, 5):
+        for suffix in ("01", "02", "03", "04", "end"):
+            wl = worlds[skel.names.index(f"spring.skirt.L.{k}.{suffix}"), :3, 3]
+            wr = worlds[skel.names.index(f"spring.skirt.R.{k}.{suffix}"), :3, 3]
+            np.testing.assert_allclose([-wl[0], wl[1], wl[2]], wr, atol=1e-5)
+
+    # 2. Slit skirt (2 mm front slit) with explicit region selector and auto root loop never bridges across slit.
+    slit = _skirt_mesh(sectors=24, rings=6, slit_gap_m=0.002)
+    slit_out, slit_rep = rig.sheet_chains(
+        slit, base, parent="pelvis", chains=6, bones_per_chain=3, root_loop="waist", prefix="spring.cheongsam"
+    )
+    slit_skel, slit_table = slit_out["skeleton"], slit_out["chains"]
+    assert isinstance(slit_skel, Skeleton)
+    assert isinstance(slit_table, Data)
+    assert slit_rep["symmetric"] is True
+    slit_worlds = rig.world_matrices(slit_skel)
+    for row in slit_table.value.values():
+        sign = 1.0 if row["side"] == "L" else -1.0
+        for jname in row["joints"]:
+            x = float(slit_worlds[slit_skel.names.index(jname), 0, 3])
+            assert sign * x > 0.02, f"{jname} drifted into front slit: x={x}"
+
+    # 3. Unmirrored mode and negative input validation.
+    unmirrored, unmirrored_rep = rig.sheet_chains(
+        closed, base, parent="pelvis", chains=3, bones_per_chain=2, mirror=False
+    )
+    assert unmirrored_rep["chain_count"] == 3
+    assert isinstance(unmirrored["chains"], Data)
+    assert list(unmirrored["chains"].value) == ["1", "2", "3"]
+
+    for kwargs in (
+        {"chains": True},
+        {"chains": 0},
+        {"bones_per_chain": False},
+        {"bones_per_chain": 0},
+        {"start": float("nan")},
+        {"start": 1.0},
+        {"symmetry_axis": "w"},
+        {"root_loop": "nonexistent"},
+    ):
+        with pytest.raises((ValueError, TypeError)):
+            rig.sheet_chains(closed, base, parent="pelvis", **kwargs)
+
+    faceless = Geometry.polygons([[0.0, 1.0, 0.0], [0.0, 0.5, 0.0]], [])
+    with pytest.raises(ValueError, match="polygon mesh with faces"):
+        rig.sheet_chains(faceless, base, parent="pelvis")
+
+
+def _double_side_slit_skirt(*, sectors: int = 24, rings: int = 6, slit_gap_m: float = 0.004) -> Geometry:
+    """Two symmetric front/back skirt panels separated by side slits at X = ±r."""
+    half = sectors // 2
+    slit_rad = slit_gap_m / 0.14
+    pts: list[list[float]] = []
+    quads: list[list[int]] = []
+    for start_ang, end_ang in (
+        (-0.5 * np.pi + 0.5 * slit_rad, 0.5 * np.pi - 0.5 * slit_rad),
+        (0.5 * np.pi + 0.5 * slit_rad, 1.5 * np.pi - 0.5 * slit_rad),
+    ):
+        base = len(pts)
+        cols = half + 1
+        for r in range(rings + 1):
+            v = r / rings
+            y = 1.0 - 0.45 * v
+            rad = 0.14 + 0.12 * v
+            for s in range(cols):
+                theta = start_ang + (end_ang - start_ang) * (s / half)
+                pts.append([float(rad * np.sin(theta)), float(y), float(rad * np.cos(theta))])
+        for r in range(rings):
+            for s in range(half):
+                a, b = base + r * cols + s, base + r * cols + s + 1
+                c, d = base + (r + 1) * cols + s + 1, base + (r + 1) * cols + s
+                quads.append([a, d, c, b])
+    return Geometry.polygons(pts, quads, 4)
+
+
+def _thickened_skirt(*, sectors: int = 24, rings: int = 6, thickness_m: float = 0.003, connect_hem: bool) -> Geometry:
+    """Flared skirt (r=0.14..0.26) with a 3 mm inner lining, either joined at hem or disconnected."""
+    pts: list[list[float]] = []
+    quads: list[list[int]] = []
+    for r in range(rings + 1):
+        v = r / rings
+        y = 1.0 - 0.45 * v
+        rad = 0.14 + 0.12 * v
+        for s in range(sectors):
+            theta = 2.0 * np.pi * (s / sectors)
+            pts.append([float(rad * np.sin(theta)), float(y), float(rad * np.cos(theta))])
+    inner = len(pts)
+    for r in range(rings + 1):
+        v = r / rings
+        y = 1.0 - 0.45 * v
+        rad = 0.14 + 0.12 * v - thickness_m
+        for s in range(sectors):
+            theta = 2.0 * np.pi * (s / sectors)
+            pts.append([float(rad * np.sin(theta)), float(y), float(rad * np.cos(theta))])
+    for r in range(rings):
+        for s in range(sectors):
+            sn = (s + 1) % sectors
+            a, b = r * sectors + s, r * sectors + sn
+            c, d = (r + 1) * sectors + sn, (r + 1) * sectors + s
+            quads.append([a, d, c, b])
+            ia, ib = inner + r * sectors + s, inner + r * sectors + sn
+            ic, id_ = inner + (r + 1) * sectors + sn, inner + (r + 1) * sectors + s
+            quads.append([ia, ib, ic, id_])
+    if connect_hem:
+        for s in range(sectors):
+            sn = (s + 1) % sectors
+            oa, ob = rings * sectors + s, rings * sectors + sn
+            ia, ib = inner + rings * sectors + s, inner + rings * sectors + sn
+            quads.append([oa, ia, ib, ob])
+    return Geometry.polygons(pts, quads, 4)
+
+
+def _assert_exact_lr_mirror(skel: Skeleton, table: Data) -> None:
+    worlds = rig.world_matrices(skel)
+    l_rows = [row for row in table.value.values() if row["side"] == "L"]
+    r_rows = [row for row in table.value.values() if row["side"] == "R"]
+    assert len(l_rows) == len(r_rows)
+    assert len(l_rows) > 0
+    for l_row, r_row in zip(l_rows, r_rows, strict=True):
+        for lj, rj in zip(l_row["joints"], r_row["joints"], strict=True):
+            wl = worlds[skel.names.index(lj), :3, 3]
+            wr = worlds[skel.names.index(rj), :3, 3]
+            np.testing.assert_allclose([-wl[0], wl[1], wl[2]], wr, atol=1e-6)
+
+
+def test_sheet_chains_open_arc_symmetry_and_face_region_root_loop() -> None:
+    base = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("pelvis", [0.0, 1.0, 0.0])]])
+
+    # Open-arc bilateral symmetry on 24s/8c front-slit, 20s/6c front-slit, and 24s/8c double-side-slit.
+    for mesh_case, n_chains in (
+        (_skirt_mesh(sectors=24, rings=6, slit_gap_m=0.002), 8),
+        (_skirt_mesh(sectors=20, rings=6, slit_gap_m=0.002), 6),
+        (_double_side_slit_skirt(sectors=24, rings=6, slit_gap_m=0.004), 8),
+    ):
+        out, rep = rig.sheet_chains(mesh_case, base, parent="pelvis", chains=n_chains, bones_per_chain=3, mirror=True)
+        assert rep["symmetric"] is True
+        assert rep["warnings"] == []
+        assert isinstance(out["skeleton"], Skeleton)
+        assert isinstance(out["chains"], Data)
+        _assert_exact_lr_mirror(out["skeleton"], out["chains"])
+
+    # Face region root_loop="waist_face" extracts frontier loop without crashing.
+    skirt16 = _skirt_mesh(sectors=16, rings=4, slit_gap_m=0.0)
+    waist_face_mask = np.zeros(len(skirt16.face["size"]), dtype=bool)
+    waist_face_mask[:16] = True
+    skirt16 = skirt16.replace(face={"region/waist_face": waist_face_mask})
+    wf_out, wf_rep = rig.sheet_chains(
+        skirt16, base, parent="pelvis", chains=4, bones_per_chain=3, root_loop="waist_face"
+    )
+    wf_skel, wf_table = wf_out["skeleton"], wf_out["chains"]
+    assert isinstance(wf_skel, Skeleton)
+    assert isinstance(wf_table, Data)
+    assert wf_rep["symmetric"] is True
+    assert wf_rep["root_vertex_count"] == 16
+    wf_worlds = rig.world_matrices(wf_skel)
+    for row in wf_table.value.values():
+        ys = [float(wf_worlds[wf_skel.names.index(j), 1, 3]) for j in row["joints"]]
+        assert ys[0] == pytest.approx(0.8875, abs=0.02)
+        assert ys[-1] == pytest.approx(0.55, abs=0.02)
+        assert all(ys[i] > ys[i + 1] + 0.05 for i in range(len(ys) - 1))
+
+
+def test_sheet_chains_thickened_skirts_off_axis_panel_and_asymmetry_warning() -> None:
+    base = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("pelvis", [0.0, 1.0, 0.0])]])
+
+    # Thickened 3 mm skirts (both connect_hem=True and connect_hem=False) stay single-pass on outer shell.
+    for connect_hem in (True, False):
+        thick = _thickened_skirt(sectors=24, rings=6, thickness_m=0.003, connect_hem=connect_hem)
+        th_out, th_rep = rig.sheet_chains(thick, base, parent="pelvis", chains=8, bones_per_chain=4, mirror=True)
+        th_skel, th_table = th_out["skeleton"], th_out["chains"]
+        assert isinstance(th_skel, Skeleton)
+        assert isinstance(th_table, Data)
+        assert th_rep["symmetric"] is True
+        _assert_exact_lr_mirror(th_skel, th_table)
+        th_worlds = rig.world_matrices(th_skel)
+        min_z_out_dot = float("inf")
+        for row in th_table.value.values():
+            assert row["length_m"] == pytest.approx(0.466, abs=0.03)
+            end_y = float(th_worlds[th_skel.names.index(row["joints"][-1]), 1, 3])
+            assert end_y == pytest.approx(0.55, abs=0.02)
+            for jname in row["joints"][:-1]:
+                w = th_worlds[th_skel.names.index(jname)]
+                rad = np.array([w[0, 3], 0.0, w[2, 3]], dtype=np.float64)
+                rad /= np.linalg.norm(rad)
+                z_axis = w[:3, 2].astype(np.float64)
+                min_z_out_dot = min(min_z_out_dot, float(np.dot(z_axis, rad)))
+        assert min_z_out_dot > 0.5
+
+    # Off-axis single panel with root_loop=None succeeds cleanly.
+    nx, ny = 3, 4
+    panel_pts = [[0.05 + 0.30 * (c / nx), 1.0 - 0.45 * (r / ny), 0.10] for r in range(ny + 1) for c in range(nx + 1)]
+    panel_quads = [
+        [r * (nx + 1) + c, (r + 1) * (nx + 1) + c, (r + 1) * (nx + 1) + c + 1, r * (nx + 1) + c + 1]
+        for r in range(ny)
+        for c in range(nx)
+    ]
+    panel = Geometry.polygons(panel_pts, panel_quads, 4)
+    p_out, p_rep = rig.sheet_chains(panel, base, parent="pelvis", chains=4, bones_per_chain=3, mirror=False)
+    assert p_rep["chain_count"] == 4
+    assert p_rep["warnings"] == []
+    assert isinstance(p_out["chains"], Data)
+    for row in p_out["chains"].value.values():
+        assert row["length_m"] == pytest.approx(0.45, abs=0.03)
+
+    # Asymmetric input with mirror=True emits a clear warning when symmetric is False.
+    skirt16 = _skirt_mesh(sectors=16, rings=4, slit_gap_m=0.0)
+    shifted_pts = skirt16.point["position"].copy()
+    shifted_pts[:, 0] += 0.05
+    asym = skirt16.replace(point={"position": shifted_pts})
+    _, asym_rep = rig.sheet_chains(asym, base, parent="pelvis", chains=4, bones_per_chain=3, mirror=True)
+    assert asym_rep["symmetric"] is False
+    assert any("asymmetric" in w.lower() for w in asym_rep["warnings"])
+
+
+def _thickened_slit_skirt(
+    *,
+    sectors: int = 24,
+    rings: int = 6,
+    slit_gap_m: float = 0.004,
+    thickness_m: float = 0.003,
+    bridge_slit_rim: bool,
+) -> Geometry:
+    """Open-slit flared skirt with inner lining joined at the hem, with or without vertical slit rims."""
+    slit_rad = slit_gap_m / 0.14
+    cols = sectors + 1
+    pts: list[list[float]] = []
+    quads: list[list[int]] = []
+    for r in range(rings + 1):
+        v = r / rings
+        y = 1.0 - 0.45 * v
+        rad = 0.14 + 0.12 * v
+        for s in range(cols):
+            theta = 0.5 * slit_rad + (2.0 * np.pi - slit_rad) * (s / sectors)
+            pts.append([float(rad * np.sin(theta)), float(y), float(rad * np.cos(theta))])
+    inner = len(pts)
+    for r in range(rings + 1):
+        v = r / rings
+        y = 1.0 - 0.45 * v
+        rad = 0.14 + 0.12 * v - thickness_m
+        for s in range(cols):
+            theta = 0.5 * slit_rad + (2.0 * np.pi - slit_rad) * (s / sectors)
+            pts.append([float(rad * np.sin(theta)), float(y), float(rad * np.cos(theta))])
+    for r in range(rings):
+        for s in range(sectors):
+            a, b = r * cols + s, r * cols + s + 1
+            c, d = (r + 1) * cols + s + 1, (r + 1) * cols + s
+            quads.append([a, d, c, b])
+            ia, ib = inner + r * cols + s, inner + r * cols + s + 1
+            ic, id_ = inner + (r + 1) * cols + s + 1, inner + (r + 1) * cols + s
+            quads.append([ia, ib, ic, id_])
+    # Hem bridge connecting outer hem to inner hem.
+    for s in range(sectors):
+        oa, ob = rings * cols + s, rings * cols + s + 1
+        ia, ib = inner + rings * cols + s, inner + rings * cols + s + 1
+        quads.append([oa, ia, ib, ob])
+    if bridge_slit_rim:
+        for r in range(rings):
+            # Left slit rim (s = 0) and right slit rim (s = sectors).
+            quads.append([r * cols, inner + r * cols, inner + (r + 1) * cols, (r + 1) * cols])
+            quads.append(
+                [
+                    r * cols + sectors,
+                    (r + 1) * cols + sectors,
+                    inner + (r + 1) * cols + sectors,
+                    inner + r * cols + sectors,
+                ]
+            )
+    return Geometry.polygons(pts, quads, 4)
+
+
+def _thickened_flat_cape(
+    *, nx: int = 6, ny: int = 4, thickness_m: float = 0.003, bridge_side_rim: bool = False
+) -> Geometry:
+    """Flat back cape at z=-0.15 with inner lining at z=-0.15+thickness_m joined at the bottom hem."""
+    cols = nx + 1
+    pts: list[list[float]] = []
+    quads: list[list[int]] = []
+    for r in range(ny + 1):
+        y = 1.0 - 0.45 * (r / ny)
+        for c in range(cols):
+            x = -0.20 + 0.40 * (c / nx)
+            pts.append([x, y, -0.15])
+    inner = len(pts)
+    for r in range(ny + 1):
+        y = 1.0 - 0.45 * (r / ny)
+        for c in range(cols):
+            x = -0.20 + 0.40 * (c / nx)
+            pts.append([x, y, -0.15 + thickness_m])
+    for r in range(ny):
+        for c in range(nx):
+            # Outer cape faces -Z; inner lining faces +Z.
+            a, b = r * cols + c, r * cols + c + 1
+            c_, d = (r + 1) * cols + c + 1, (r + 1) * cols + c
+            quads.append([a, b, c_, d])
+            ia, ib = inner + r * cols + c, inner + r * cols + c + 1
+            ic, id_ = inner + (r + 1) * cols + c + 1, inner + (r + 1) * cols + c
+            quads.append([ia, id_, ic, ib])
+    for c in range(nx):
+        oa, ob = ny * cols + c, ny * cols + c + 1
+        ia, ib = inner + ny * cols + c, inner + ny * cols + c + 1
+        quads.append([oa, ob, ib, ia])
+    if bridge_side_rim:
+        for r in range(ny):
+            quads.append([r * cols, (r + 1) * cols, inner + (r + 1) * cols, inner + r * cols])
+            quads.append([r * cols + nx, inner + r * cols + nx, inner + (r + 1) * cols + nx, (r + 1) * cols + nx])
+    return Geometry.polygons(pts, quads, 4)
+
+
+def test_sheet_chains_hem_connected_thickened_slit_and_cape() -> None:
+    base = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("pelvis", [0.0, 1.0, 0.0])]])
+
+    # 1. Hem-connected thickened open-slit skirts (both no-rim and with-rim) stay single-pass on outer shell.
+    for bridge_slit_rim in (False, True):
+        mesh = _thickened_slit_skirt(
+            sectors=24, rings=6, slit_gap_m=0.004, thickness_m=0.003, bridge_slit_rim=bridge_slit_rim
+        )
+        out, rep = rig.sheet_chains(mesh, base, parent="pelvis", chains=8, bones_per_chain=4, mirror=True)
+        skel, table = out["skeleton"], out["chains"]
+        assert isinstance(skel, Skeleton)
+        assert isinstance(table, Data)
+        assert rep["symmetric"] is True
+        assert rep["warnings"] == []
+        _assert_exact_lr_mirror(skel, table)
+        worlds = rig.world_matrices(skel)
+        min_z_out = float("inf")
+        for row in table.value.values():
+            assert row["length_m"] == pytest.approx(0.464, abs=0.015)
+            ys = [float(worlds[skel.names.index(j), 1, 3]) for j in row["joints"]]
+            assert ys[0] == pytest.approx(1.0, abs=1e-3)
+            assert ys[-1] == pytest.approx(0.55, abs=0.015)
+            for jname in row["joints"][:-1]:
+                w = worlds[skel.names.index(jname)]
+                rad = np.array([w[0, 3], 0.0, w[2, 3]], dtype=np.float64)
+                rad /= np.linalg.norm(rad)
+                min_z_out = min(min_z_out, float(np.dot(w[:3, 2], rad)))
+        assert min_z_out > 0.96
+
+    # 2. Hem-connected thickened flat capes (with and without side rims) terminate at the bottom hem.
+    for bridge_side_rim in (False, True):
+        cape = _thickened_flat_cape(nx=6, ny=4, thickness_m=0.003, bridge_side_rim=bridge_side_rim)
+        out, rep = rig.sheet_chains(cape, base, parent="pelvis", chains=4, bones_per_chain=3, mirror=True)
+        skel, table = out["skeleton"], out["chains"]
+        assert isinstance(skel, Skeleton)
+        assert isinstance(table, Data)
+        assert rep["symmetric"] is True
+        _assert_exact_lr_mirror(skel, table)
+        worlds = rig.world_matrices(skel)
+        for row in table.value.values():
+            assert row["length_m"] == pytest.approx(0.45, abs=0.02)
+            ys = [float(worlds[skel.names.index(j), 1, 3]) for j in row["joints"]]
+            assert ys[0] == pytest.approx(1.0, abs=1e-3)
+            assert ys[-1] == pytest.approx(0.55, abs=0.015)
+            for jname in row["joints"][:-1]:
+                assert float(worlds[skel.names.index(jname), 2, 2]) < -0.95
+
+
+def test_sheet_chains_single_cape_aprons_and_canonical_panel_order() -> None:
+    base = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("pelvis", [0.0, 1.0, 0.0])]])
+
+    # 1. Single-layer back cape and unlined front+back flat aprons are not misclassified as lining.
+    nx, ny = 4, 4
+    cols = nx + 1
+    back_pts = [[-0.20 + 0.40 * (c / nx), 1.0 - 0.45 * (r / ny), -0.15] for r in range(ny + 1) for c in range(cols)]
+    back_quads = [
+        [r * cols + c, r * cols + c + 1, (r + 1) * cols + c + 1, (r + 1) * cols + c]
+        for r in range(ny)
+        for c in range(nx)
+    ]
+    single_cape = Geometry.polygons(back_pts, back_quads, 4)
+    sc_out, sc_rep = rig.sheet_chains(single_cape, base, parent="pelvis", chains=4, bones_per_chain=3, mirror=True)
+    assert sc_rep["symmetric"] is True
+    assert isinstance(sc_out["chains"], Data)
+    assert len(sc_out["chains"].value) == 4
+
+    front_pts = [[-0.20 + 0.40 * (c / nx), 1.0 - 0.45 * (r / ny), 0.15] for r in range(ny + 1) for c in range(cols)]
+    off = len(back_pts)
+    front_quads = [
+        [off + r * cols + c, off + (r + 1) * cols + c, off + (r + 1) * cols + c + 1, off + r * cols + c + 1]
+        for r in range(ny)
+        for c in range(nx)
+    ]
+    aprons = Geometry.polygons(back_pts + front_pts, back_quads + front_quads, 4)
+    ap_out, ap_rep = rig.sheet_chains(aprons, base, parent="pelvis", chains=4, bones_per_chain=3, mirror=True)
+    assert ap_rep["symmetric"] is True
+    ap_skel, ap_table = ap_out["skeleton"], ap_out["chains"]
+    assert isinstance(ap_skel, Skeleton)
+    assert isinstance(ap_table, Data)
+    ap_worlds = rig.world_matrices(ap_skel)
+    z_roots = [float(ap_worlds[ap_skel.names.index(r["joints"][0]), 2, 3]) for r in ap_table.value.values()]
+    assert any(z > 0.1 for z in z_roots)
+    assert any(z < -0.1 for z in z_roots)
+
+    # 2. Multi-panel chain naming and coordinates are invariant under vertex and face row reversal.
+    dbl = _double_side_slit_skirt(sectors=24, rings=6, slit_gap_m=0.004)
+    pos = np.asarray(dbl.point["position"])
+    n_pts = len(pos)
+    rev_pos = pos[::-1].copy()
+    corners = np.asarray(dbl.corner["point"], dtype=np.int64).reshape(-1, 4)
+    rev_quads = (n_pts - 1 - corners[::-1]).tolist()
+    dbl_rev = Geometry.polygons(rev_pos, rev_quads, 4)
+    out_orig, _ = rig.sheet_chains(dbl, base, parent="pelvis", chains=8, bones_per_chain=3, mirror=True)
+    out_rev, _ = rig.sheet_chains(dbl_rev, base, parent="pelvis", chains=8, bones_per_chain=3, mirror=True)
+    sk_a, tb_a = out_orig["skeleton"], out_orig["chains"]
+    sk_b, tb_b = out_rev["skeleton"], out_rev["chains"]
+    assert isinstance(sk_a, Skeleton)
+    assert isinstance(sk_b, Skeleton)
+    assert isinstance(tb_a, Data)
+    assert isinstance(tb_b, Data)
+    assert list(tb_a.value) == list(tb_b.value)
+    wa, wb = rig.world_matrices(sk_a), rig.world_matrices(sk_b)
+    for key in tb_a.value:
+        assert tb_a.value[key]["joints"] == tb_b.value[key]["joints"]
+        for jname in tb_a.value[key]["joints"]:
+            np.testing.assert_allclose(wa[sk_a.names.index(jname)], wb[sk_b.names.index(jname)], atol=1e-6)
+
+
+def test_sheet_chains_face_region_mid_ring_and_single_panel() -> None:
+    base = rig.append_chains(chains=[[("root", [0.0, 0.0, 0.0]), ("pelvis", [0.0, 1.0, 0.0])]])
+
+    # 1. Mid-skirt face ring (ring 2 of 6-ring skirt) keeps only distal frontier and stays symmetric with L=+X, R=-X.
+    skirt16_6 = _skirt_mesh(sectors=16, rings=6, slit_gap_m=0.0)
+    mid_ring_mask = np.zeros(len(skirt16_6.face["size"]), dtype=bool)
+    mid_ring_mask[2 * 16 : 3 * 16] = True
+    skirt16_6 = skirt16_6.replace(face={"region/mid_ring": mid_ring_mask})
+    mr_out, mr_rep = rig.sheet_chains(
+        skirt16_6, base, parent="pelvis", chains=4, bones_per_chain=3, root_loop="mid_ring", mirror=True
+    )
+    mr_skel, mr_table = mr_out["skeleton"], mr_out["chains"]
+    assert isinstance(mr_skel, Skeleton)
+    assert isinstance(mr_table, Data)
+    assert mr_rep["symmetric"] is True
+    assert mr_rep["root_vertex_count"] == 16
+    _assert_exact_lr_mirror(mr_skel, mr_table)
+    mr_worlds = rig.world_matrices(mr_skel)
+    for row in mr_table.value.values():
+        sign = 1.0 if row["side"] == "L" else -1.0
+        ys = [float(mr_worlds[mr_skel.names.index(j), 1, 3]) for j in row["joints"]]
+        assert ys[0] == pytest.approx(0.775, abs=0.01)
+        assert ys[-1] == pytest.approx(0.55, abs=0.01)
+        assert all(ys[i] > ys[i + 1] + 0.04 for i in range(len(ys) - 1))
+        for jname in row["joints"]:
+            assert sign * float(mr_worlds[mr_skel.names.index(jname), 0, 3]) > 0.05
+
+    # 2. Full single-panel face selection starts at top waist y=1.0 and drapes downward to y=0.55.
+    panels = _double_side_slit_skirt(sectors=16, rings=4, slit_gap_m=0.004)
+    n_panel_faces = (16 // 2) * 4
+    front_mask = np.zeros(len(panels.face["size"]), dtype=bool)
+    front_mask[:n_panel_faces] = True
+    panels = panels.replace(face={"region/front_panel": front_mask})
+    fp_out, fp_rep = rig.sheet_chains(
+        panels, base, parent="pelvis", chains=4, bones_per_chain=3, root_loop="front_panel", mirror=True
+    )
+    fp_skel, fp_table = fp_out["skeleton"], fp_out["chains"]
+    assert isinstance(fp_skel, Skeleton)
+    assert isinstance(fp_table, Data)
+    assert fp_rep["symmetric"] is True
+    _assert_exact_lr_mirror(fp_skel, fp_table)
+    fp_worlds = rig.world_matrices(fp_skel)
+    for row in fp_table.value.values():
+        ys = [float(fp_worlds[fp_skel.names.index(j), 1, 3]) for j in row["joints"]]
+        assert ys[0] == pytest.approx(1.0, abs=1e-3)
+        assert ys[-1] == pytest.approx(0.55, abs=0.015)
+        assert all(ys[i] > ys[i + 1] + 0.08 for i in range(len(ys) - 1))
+        for jname in row["joints"]:
+            assert float(fp_worlds[fp_skel.names.index(jname), 2, 3]) > 0.0
+
+
+def test_fit_colliders_max_shrink_ratio_and_per_chain_offenders() -> None:
+    ball_pts = [[0.1 * a, 0.1 + 0.1 * b, 0.1 * c] for a, b, c in np.vstack([np.eye(3), -np.eye(3)]).tolist()]
+    body = Geometry.polygons(ball_pts, [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]])
+    skel = rig.append_chains(
+        chains=[
+            [("head", [0.0, 0.1, 0.0]), ("safe.01", [0.15, 0.1, 0.0]), ("safe.end", [0.15, 0.0, 0.0])],
+            [("stray.01", [0.02, 0.2, 0.0]), ("stray.end", [0.02, 0.1, 0.0])],
+        ]
+    )
+    chains = {"safe": ["safe.01", "safe.end"], "stray": ["stray.01", "stray.end"]}
+    everywhere = {"head": list(range(6))}
+
+    # With max_shrink_ratio=0.25, stray chain cannot shrink shared head_col by more than 25% and is reported.
+    full, _ = rig.fit_colliders(body, skel, joints=everywhere, kind="sphere", margin_m=0.005)
+    orig_r = float(full.value["colliders"]["head_col"]["shape"]["radius"])
+    capped, rep = rig.fit_colliders(
+        body, skel, joints=everywhere, kind="sphere", margin_m=0.005, clear=chains, max_shrink_ratio=0.25
+    )
+    new_r = float(capped.value["colliders"]["head_col"]["shape"]["radius"])
+    assert new_r == pytest.approx(orig_r * 0.75, abs=1e-6)
+    assert "head_col" in rep["clear_offenders"]
+    offender = rep["clear_offenders"]["head_col"][0]
+    assert offender["chain"] == "stray"
+    assert offender["joint"] == "stray.end"
+    assert offender["clamped"] is True
+    assert any("max_shrink_ratio" in w and "stray" in w for w in rep["warnings"])
+
+    # Invalid max_shrink_ratio (bool, NaN, out of [0, 1]) rejected.
+    for bad in (True, float("nan"), -0.1, 1.5):
+        with pytest.raises((ValueError, TypeError)):
+            rig.fit_colliders(body, skel, joints=everywhere, kind="sphere", max_shrink_ratio=bad)

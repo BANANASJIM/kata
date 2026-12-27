@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use kata_kernel::{matrix, world_matrices};
-use kata_model::{ColliderShape, Skeleton, SpringBones};
+use kata_model::{ColliderShape, JointLimit, Skeleton, SpringBones};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_DT: f64 = 1.0 / 60.0;
@@ -79,10 +79,11 @@ pub struct SpringSettleOutput {
 enum WorldCollider {
     Sphere { center: DVec3, radius: f64 },
     Capsule { start: DVec3, tail: DVec3, radius: f64 },
+    Plane { point: DVec3, normal: DVec3 },
 }
 
 impl WorldCollider {
-    fn resolve(self, point: DVec3, hit_radius: f64, fallback_dir: DVec3) -> Option<DVec3> {
+    fn resolve(self, point: DVec3, pivot: DVec3, bone_len: f64, hit_radius: f64, fallback_dir: DVec3) -> Option<DVec3> {
         let (closest, radius) = match self {
             Self::Sphere { center, radius } => (center, radius),
             Self::Capsule { start, tail, radius } => {
@@ -95,6 +96,30 @@ impl WorldCollider {
                     start + ab * t
                 };
                 (q, radius)
+            }
+            Self::Plane { point: origin, normal } => {
+                let signed_dist = (point - origin).dot(normal);
+                if signed_dist >= hit_radius {
+                    return None;
+                }
+                let p_plane = point + normal * (hit_radius - signed_dist);
+                // Project directly onto the sphere-plane intersection circle so bone-length reprojection
+                // does not push the tail back across the plane.
+                let pivot_h = (pivot - origin).dot(normal) - hit_radius;
+                if pivot_h <= -bone_len {
+                    return Some(pivot + normal * bone_len);
+                }
+                if pivot_h < bone_len {
+                    let circle_center = pivot - normal * pivot_h;
+                    let circle_r = pivot_h.mul_add(-pivot_h, bone_len * bone_len).max(0.0).sqrt();
+                    let radial = p_plane - circle_center;
+                    let radial_dir = radial
+                        .try_normalize()
+                        .or_else(|| (fallback_dir - normal * fallback_dir.dot(normal)).try_normalize())
+                        .unwrap_or_else(|| normal.any_orthonormal_vector());
+                    return Some(circle_center + radial_dir * circle_r);
+                }
+                return Some(p_plane);
             }
         };
         let min_dist = radius + hit_radius;
@@ -113,6 +138,67 @@ impl WorldCollider {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PreparedLimit {
+    Cone { axis_and_limit_rot: DQuat, angle: f64 },
+    Hinge { axis_and_limit_rot: DQuat, angle: f64 },
+}
+
+impl PreparedLimit {
+    fn apply(self, world_dir: DVec3, base_world_rot: DQuat) -> DVec3 {
+        let (axis_and_limit_rot, is_hinge, angle) = match self {
+            Self::Cone {
+                axis_and_limit_rot,
+                angle,
+            } => (axis_and_limit_rot, false, angle),
+            Self::Hinge {
+                axis_and_limit_rot,
+                angle,
+            } => (axis_and_limit_rot, true, angle),
+        };
+        let limit_world_rot = (base_world_rot * axis_and_limit_rot).normalize();
+        let local_dir = (limit_world_rot.conjugate() * world_dir).normalize();
+        let limit_angle = angle.clamp(0.0, std::f64::consts::PI);
+        let cos_a = limit_angle.cos();
+        let clamped = if is_hinge {
+            let proj_sq = local_dir.y.mul_add(local_dir.y, local_dir.z * local_dir.z);
+            if proj_sq <= EPS {
+                DVec3::Y
+            } else {
+                let proj = DVec3::new(0.0, local_dir.y, local_dir.z) / proj_sq.sqrt();
+                if proj.y < cos_a {
+                    let sin_a = cos_a.mul_add(-cos_a, 1.0).max(0.0).sqrt();
+                    let z_sign = if proj.z < 0.0 { -1.0 } else { 1.0 };
+                    DVec3::new(0.0, cos_a, sin_a * z_sign)
+                } else {
+                    proj
+                }
+            }
+        } else if local_dir.y < cos_a {
+            let sin_a = cos_a.mul_add(-cos_a, 1.0).max(0.0).sqrt();
+            let horiz_sq = local_dir.y.mul_add(-local_dir.y, 1.0).max(0.0);
+            if horiz_sq <= EPS {
+                DVec3::new(0.0, cos_a, sin_a)
+            } else {
+                let scale = sin_a / horiz_sq.sqrt();
+                DVec3::new(local_dir.x * scale, cos_a, local_dir.z * scale)
+            }
+        } else {
+            local_dir
+        };
+        (limit_world_rot * clamped).normalize()
+    }
+}
+
+fn limit_axis_rotation(bone_axis_local: DVec3) -> DQuat {
+    let dot = bone_axis_local.y;
+    if dot <= -1.0 + 1e-12 {
+        DQuat::from_xyzw(1.0, 0.0, 0.0, 0.0)
+    } else {
+        DQuat::from_xyzw(bone_axis_local.z, 0.0, -bone_axis_local.x, dot + 1.0).normalize()
+    }
+}
+
 struct ChainSegment {
     joint_idx: usize,
     bone_len: f64,
@@ -124,6 +210,7 @@ struct ChainSegment {
     gravity_power: f64,
     gravity_dir: DVec3,
     hit_radius: f64,
+    limit: Option<PreparedLimit>,
 }
 
 struct PreparedChain {
@@ -244,6 +331,30 @@ fn build_world_colliders(
                     radius: f64::from(radius) * s,
                 }
             }
+            ColliderShape::Plane { offset, normal } => {
+                if !offset.iter().all(|v| v.is_finite()) {
+                    return Err(format!("collider {name:?} offset must contain finite numbers"));
+                }
+                if !normal.iter().all(|v| v.is_finite()) {
+                    return Err(format!("collider {name:?} normal must contain finite numbers"));
+                }
+                let ln = DVec3::new(f64::from(normal[0]), f64::from(normal[1]), f64::from(normal[2]));
+                if ln.length_squared() <= EPS {
+                    return Err(format!("collider {name:?} normal must be non-zero"));
+                }
+                let m3 = DMat3::from_mat4(w);
+                let normal_world = if m3.determinant().abs() > EPS {
+                    (m3.inverse().transpose() * ln).try_normalize()
+                } else {
+                    None
+                }
+                .ok_or_else(|| format!("collider {name:?} normal could not be transformed to world space"))?;
+                let lo = DVec3::new(f64::from(offset[0]), f64::from(offset[1]), f64::from(offset[2]));
+                WorldCollider::Plane {
+                    point: w.transform_point3(lo),
+                    normal: normal_world,
+                }
+            }
         };
         out.insert(name.clone(), wc);
     }
@@ -276,6 +387,30 @@ fn validate_spring_joint_params(sj: &kata_model::SpringJoint) -> Result<DVec3, S
         f64::from(sj.gravity_dir[1]),
         f64::from(sj.gravity_dir[2]),
     );
+    if let Some(limit) = &sj.limit {
+        let (rotation, angle) = match *limit {
+            JointLimit::Cone { rotation, angle } | JointLimit::Hinge { rotation, angle } => (rotation, angle),
+        };
+        if !angle.is_finite() || !(0.0..=std::f32::consts::PI).contains(&angle) {
+            return Err(format!(
+                "joint {:?} limit angle must be finite in [0, pi]; got {angle}",
+                sj.joint
+            ));
+        }
+        if !rotation.iter().all(|v| v.is_finite()) {
+            return Err(format!(
+                "joint {:?} limit rotation must contain finite numbers",
+                sj.joint
+            ));
+        }
+        let q_len2: f64 = rotation.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+        if q_len2 <= EPS {
+            return Err(format!(
+                "joint {:?} limit rotation must be a non-zero quaternion",
+                sj.joint
+            ));
+        }
+    }
     g_raw
         .try_normalize()
         .ok_or_else(|| format!("joint {:?} gravity_dir must be non-zero", sj.joint))
@@ -420,6 +555,38 @@ fn validate_chains(
     Ok((validated, warnings))
 }
 
+fn prepare_limit(limit: &JointLimit, bone_axis_local: DVec3) -> PreparedLimit {
+    let axis_rot = limit_axis_rotation(bone_axis_local);
+    match *limit {
+        JointLimit::Cone { rotation, angle } => {
+            let q = DQuat::from_xyzw(
+                f64::from(rotation[0]),
+                f64::from(rotation[1]),
+                f64::from(rotation[2]),
+                f64::from(rotation[3]),
+            )
+            .normalize();
+            PreparedLimit::Cone {
+                axis_and_limit_rot: (axis_rot * q).normalize(),
+                angle: f64::from(angle),
+            }
+        }
+        JointLimit::Hinge { rotation, angle } => {
+            let q = DQuat::from_xyzw(
+                f64::from(rotation[0]),
+                f64::from(rotation[1]),
+                f64::from(rotation[2]),
+                f64::from(rotation[3]),
+            )
+            .normalize();
+            PreparedLimit::Hinge {
+                axis_and_limit_rot: (axis_rot * q).normalize(),
+                angle: f64::from(angle),
+            }
+        }
+    }
+}
+
 fn prepare_single_chain(
     skeleton: &Skeleton,
     worlds: &[DMat4],
@@ -469,6 +636,7 @@ fn prepare_single_chain(
         let joint_world_rot = world_rot_of(&worlds[j_idx]);
         let bone_axis_local = (joint_world_rot.conjugate() * (bone_vec_w / bone_len)).normalize();
         let init_local_rot = local_quat(skeleton, j_idx);
+        let limit = sj.limit.as_ref().map(|lim| prepare_limit(lim, bone_axis_local));
 
         segments.push(ChainSegment {
             joint_idx: j_idx,
@@ -481,6 +649,7 @@ fn prepare_single_chain(
             gravity_power: f64::from(sj.gravity_power),
             gravity_dir,
             hit_radius: f64::from(sj.hit_radius),
+            limit,
         });
         initial_tails.push(tail_w);
     }
@@ -531,27 +700,36 @@ fn antiparallel_perturbation(seg: &ChainSegment, prev_dir: DVec3, external_disp:
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project_tail_with_colliders(
     mut candidate: DVec3,
     pivot: DVec3,
     bone_len: f64,
     world_rest_dir: DVec3,
+    base_world_rot: DQuat,
     hit_radius: f64,
+    limit: Option<PreparedLimit>,
     colliders: &[WorldCollider],
 ) -> (DVec3, DVec3, usize) {
     let mut dir = (candidate - pivot).try_normalize().unwrap_or(world_rest_dir);
+    if let Some(lim) = limit {
+        dir = lim.apply(dir, base_world_rot);
+    }
     candidate = pivot + dir * bone_len;
     let mut resolutions = 0_usize;
     for _ in 0..COLLIDER_SUB_ITERS {
         let mut pushed = false;
         for &col in colliders {
-            if let Some(resolved) = col.resolve(candidate, hit_radius, pivot - candidate) {
+            if let Some(resolved) = col.resolve(candidate, pivot, bone_len, hit_radius, pivot - candidate) {
                 candidate = resolved;
                 pushed = true;
                 resolutions += 1;
             }
         }
         dir = (candidate - pivot).try_normalize().unwrap_or(world_rest_dir);
+        if let Some(lim) = limit {
+            dir = lim.apply(dir, base_world_rot);
+        }
         candidate = pivot + dir * bone_len;
         if !pushed {
             break;
@@ -614,7 +792,9 @@ fn step_chain(chain: &PreparedChain, state: &mut ChainState, dt: f64) -> StepRes
             pivot,
             seg.bone_len,
             world_rest_dir,
+            base_world_rot,
             seg.hit_radius,
+            seg.limit,
             &chain.colliders,
         );
         out.resolutions += res_count;
@@ -628,7 +808,9 @@ fn step_chain(chain: &PreparedChain, state: &mut ChainState, dt: f64) -> StepRes
             pivot,
             seg.bone_len,
             world_rest_dir,
+            base_world_rot,
             seg.hit_radius,
+            seg.limit,
             &chain.colliders,
         );
         out.residual = out.residual.max(probe_tail.distance(next_tail));
@@ -961,6 +1143,7 @@ mod tests {
             gravity_power,
             gravity_dir: [0.0, -1.0, 0.0],
             drag_force: 0.5,
+            limit: None,
         };
         Spring {
             name: Some("chain_0".into()),
@@ -1112,6 +1295,7 @@ mod tests {
             gravity_power: 1.0,
             gravity_dir: [0.0, -1.0, 0.0],
             drag_force: 0.5,
+            limit: None,
         };
         let sb = SpringBones {
             springs: vec![Spring {
@@ -1154,6 +1338,7 @@ mod tests {
             gravity_power: 0.5,
             gravity_dir: [0.0, -1.0, 0.0],
             drag_force: 0.5,
+            limit: None,
         };
         let stiff_sb = SpringBones {
             springs: vec![Spring {
@@ -1205,6 +1390,7 @@ mod tests {
             gravity_power: 1.0,
             gravity_dir: [0.0, -1.0, 0.0],
             drag_force: 0.5,
+            limit: None,
         };
         // Deliberately pass child chain CD before parent chain AB to verify hierarchy ordering.
         let sb = SpringBones {
@@ -1257,6 +1443,7 @@ mod tests {
             gravity_power: 1.0,
             gravity_dir: [0.0, -1.0, 0.0],
             drag_force: 0.0,
+            limit: None,
         };
         let undamped = SpringBones {
             springs: vec![Spring {
@@ -1312,6 +1499,7 @@ mod tests {
                         gravity_power: 0.0,
                         gravity_dir: [0.0, -1.0, 0.0],
                         hit_radius: 0.0,
+                        limit: None,
                     })
                     .collect(),
                 collider_groups: Vec::new(),
@@ -1363,5 +1551,146 @@ mod tests {
             .skeleton;
         let there = matrix(&world_matrices(&settled)[4]).as_dmat4().w_axis.truncate();
         assert!(last.distance(there) < 1e-3, "{last} {there}");
+    }
+
+    #[test]
+    fn plane_collider_keeps_chain_in_allowed_half_space() {
+        let skel = horizontal_chain_skeleton();
+        let mut colliders = BTreeMap::new();
+        // Horizontal floor plane at y = 0.90 (offset -0.10 from root at y=1.0), normal +Y.
+        colliders.insert(
+            "floor".into(),
+            Collider {
+                joint: "root".into(),
+                shape: ColliderShape::Plane {
+                    offset: [0.0, -0.10, 0.0],
+                    normal: [0.0, 1.0, 0.0],
+                },
+            },
+        );
+        let mut collider_groups = BTreeMap::new();
+        collider_groups.insert("g".into(), vec!["floor".into()]);
+        let sb = SpringBones {
+            colliders,
+            collider_groups,
+            springs: vec![make_spring(0.1, 1.0, vec!["g".into()])],
+        };
+        let out = settle_springs(
+            &skel,
+            &sb,
+            &SpringSettleSpec {
+                max_steps: 400,
+                tolerance_m: 1e-6,
+                ..SpringSettleSpec::default()
+            },
+        )
+        .expect("settle against plane");
+        assert!(out.report.converged);
+        assert!(out.report.total_contact_resolutions > 0);
+        let w = world_matrices(&out.skeleton);
+        // Every active tail joint (c1..c_leaf) must stay >= plane_y + hit_radius (0.90 + 0.02 = 0.92).
+        for j in 2..=4 {
+            let y = f64::from(w[j][1][3]);
+            assert!(y >= 0.92 - 1e-4, "joint {j} penetrated plane: y={y:.5}");
+        }
+
+        // Zero plane normal must be rejected.
+        let mut bad = sb;
+        bad.colliders.get_mut("floor").expect("floor").shape = ColliderShape::Plane {
+            offset: [0.0, 0.0, 0.0],
+            normal: [0.0, 0.0, 0.0],
+        };
+        assert!(settle_springs(&skel, &bad, &SpringSettleSpec::default()).is_err());
+    }
+
+    #[test]
+    fn cone_and_hinge_limits_clamp_settled_angles_and_reject_bad_params() {
+        let skel = horizontal_chain_skeleton();
+        let angle_rad = 30.0_f32.to_radians();
+        let mut spring = make_spring(0.0, 1.0, vec![]);
+        for j in &mut spring.joints[..3] {
+            j.limit = Some(JointLimit::Cone {
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                angle: angle_rad,
+            });
+        }
+        let sb_cone = SpringBones {
+            springs: vec![spring],
+            ..SpringBones::default()
+        };
+        let out_cone = settle_springs(
+            &skel,
+            &sb_cone,
+            &SpringSettleSpec {
+                max_steps: 400,
+                tolerance_m: 1e-6,
+                ..SpringSettleSpec::default()
+            },
+        )
+        .expect("cone settle");
+        assert!(out_cone.report.converged);
+        let w = world_matrices(&out_cone.skeleton);
+        // First segment rest dir is +X; cone limit 30 deg keeps c0->c1 within 30 deg of +X.
+        let p0 = DVec3::new(f64::from(w[1][0][3]), f64::from(w[1][1][3]), f64::from(w[1][2][3]));
+        let p1 = DVec3::new(f64::from(w[2][0][3]), f64::from(w[2][1][3]), f64::from(w[2][2][3]));
+        let dir0 = (p1 - p0).normalize();
+        let bend0 = dir0.dot(DVec3::X).clamp(-1.0, 1.0).acos();
+        assert!(
+            bend0 <= f64::from(angle_rad) + 1e-3 && bend0 >= f64::from(angle_rad) - 1e-2,
+            "cone bend={bend0:.4}, expected ~{angle_rad:.4}"
+        );
+
+        // Hinge limit with identity rotation on a +X bone aligns +Y -> +X via rotation around Z by -90 deg,
+        // so hinge local X (rotation axis) is world +Y (horizontal XZ plane) and gravity -Y is blocked!
+        let mut hinge_spring = make_spring(0.0, 1.0, vec![]);
+        for j in &mut hinge_spring.joints[..3] {
+            j.gravity_dir = [0.0, -0.5, 0.866_025_4]; // diagonal in YZ
+            j.limit = Some(JointLimit::Hinge {
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                angle: 20.0_f32.to_radians(),
+            });
+        }
+        let sb_hinge = SpringBones {
+            springs: vec![hinge_spring],
+            ..SpringBones::default()
+        };
+        let out_hinge = settle_springs(
+            &skel,
+            &sb_hinge,
+            &SpringSettleSpec {
+                max_steps: 400,
+                tolerance_m: 1e-6,
+                ..SpringSettleSpec::default()
+            },
+        )
+        .expect("hinge settle");
+        assert!(out_hinge.report.converged);
+        let wh = world_matrices(&out_hinge.skeleton);
+        let hp0 = DVec3::new(f64::from(wh[1][0][3]), f64::from(wh[1][1][3]), f64::from(wh[1][2][3]));
+        let hp1 = DVec3::new(f64::from(wh[2][0][3]), f64::from(wh[2][1][3]), f64::from(wh[2][2][3]));
+        let hdir = (hp1 - hp0).normalize();
+        // Hinge axis is world +Y (since axis_rot maps +Y -> +X via -90 deg around Z, mapping +X -> -Y),
+        // so hdir.y must be clamped to ~0 while bending up to 20 deg in XZ.
+        assert!(hdir.y.abs() < 1e-3, "hinge allowed out-of-plane Y motion: {hdir:?}");
+        let hbend = hdir.dot(DVec3::X).clamp(-1.0, 1.0).acos();
+        assert!(
+            hbend <= f64::from(20.0_f32.to_radians()) + 1e-3,
+            "hinge exceeded angle limit: {hbend:.4}"
+        );
+
+        // Out-of-range angle and zero quaternion must be rejected.
+        let mut bad_angle = sb_cone.clone();
+        bad_angle.springs[0].joints[0].limit = Some(JointLimit::Cone {
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angle: 4.0,
+        });
+        assert!(settle_springs(&skel, &bad_angle, &SpringSettleSpec::default()).is_err());
+
+        let mut bad_quat = sb_cone;
+        bad_quat.springs[0].joints[0].limit = Some(JointLimit::Hinge {
+            rotation: [0.0, 0.0, 0.0, 0.0],
+            angle: 0.5,
+        });
+        assert!(settle_springs(&skel, &bad_quat, &SpringSettleSpec::default()).is_err());
     }
 }

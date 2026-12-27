@@ -160,6 +160,7 @@ mod tests {
                         gravity_power: 0.2,
                         gravity_dir: [0.0, -1.0, 0.0],
                         drag_force: 0.4,
+                        limit: None,
                     },
                     SpringJoint {
                         joint: "ChainB".into(),
@@ -168,6 +169,7 @@ mod tests {
                         gravity_power: 0.2,
                         gravity_dir: [0.0, -1.0, 0.0],
                         drag_force: 0.4,
+                        limit: None,
                     },
                 ],
                 collider_groups: vec!["head_grp".into()],
@@ -270,5 +272,72 @@ mod tests {
                 .as_array()
                 .is_some_and(|used| used.iter().any(|v| v == NAME))
         );
+    }
+
+    #[test]
+    fn vrm_and_glb_round_trip_plane_collider_and_joint_limits_with_extensions_used() {
+        use kata_lib::vrm::spring_bone::{EXTENDED_COLLIDER_NAME, LIMIT_NAME};
+        use kata_model::JointLimit;
+
+        let mut tree = humanoid_tree();
+        tree.spring_bones.colliders.insert(
+            "pelvis_plane".into(),
+            Collider {
+                joint: "Hips".into(),
+                shape: ColliderShape::Plane {
+                    offset: [0.0, 0.0, 0.05],
+                    normal: [0.0, 0.0, 1.0],
+                },
+            },
+        );
+        tree.spring_bones
+            .collider_groups
+            .get_mut("head_grp")
+            .expect("head_grp")
+            .push("pelvis_plane".into());
+        tree.spring_bones.springs[0].joints[0].limit = Some(JointLimit::Cone {
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angle: 0.6,
+        });
+
+        let profile = Profile::builtin("vrm1").expect("builtin vrm1");
+        let mut meta = Map::new();
+        meta.insert("name".into(), json!("ExtendedSpring"));
+        meta.insert("authors".into(), json!(["tests"]));
+
+        let (vrm_bytes, _) = export_mtoon(
+            &tree,
+            &profile,
+            &crate::Gaze::default(),
+            &meta,
+            &BTreeMap::new(),
+            NormalPolicy::Transform,
+            ShadingNormalPolicy::BakeToNormal,
+        )
+        .expect("vrm");
+        let json_len = usize::try_from(u32::from_le_bytes(vrm_bytes[12..16].try_into().expect("len"))).expect("usize");
+        let root: Value = serde_json::from_slice(&vrm_bytes[20..20 + json_len]).expect("json");
+        let used: Vec<&str> = root["extensionsUsed"]
+            .as_array()
+            .expect("extensionsUsed")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(used.contains(&NAME));
+        assert!(used.contains(&EXTENDED_COLLIDER_NAME));
+        assert!(used.contains(&LIMIT_NAME));
+
+        let (back, report) = gltf::read(&vrm_bytes, None).expect("read vrm");
+        assert!(
+            !report
+                .losses
+                .iter()
+                .any(|l| l.contains("VRMC_springBone") || l.contains("dropped extensions")),
+            "unexpected losses: {:?}",
+            report.losses
+        );
+        assert_eq!(back.spring_bones.springs, tree.spring_bones.springs);
+        assert!(back.spring_bones.has_extended_colliders());
+        assert!(back.spring_bones.has_joint_limits());
     }
 }

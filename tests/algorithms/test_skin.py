@@ -1819,3 +1819,181 @@ def test_strand_trial_applies_drivers_during_pose_evaluation() -> None:
     )
     assert "lock" in rep_no_drv["inside"], "without drivers, lock swings into static +Z box"
     assert "lock" not in rep_with_drv["inside"], "with drivers, driven box rotates away with head"
+
+
+def _slit_skirt_panels(gap_m: float = 0.002) -> tuple[Geometry, Skeleton, dict[str, list[str]]]:
+    """Two skirt panels flanking a 2 mm vertical slit at X=0, with one left and one right chain."""
+    half = 0.5 * gap_m
+    nx, ny = 4, 5
+    pts: list[list[float]] = []
+    quads: list[list[int]] = []
+    for side in (1.0, -1.0):
+        base = len(pts)
+        for row in range(ny + 1):
+            y = 1.0 - 0.5 * (row / ny)
+            for col in range(nx + 1):
+                x = side * (half + 0.10 * (col / nx))
+                pts.append([float(x), float(y), 0.15])
+        for row in range(ny):
+            for col in range(nx):
+                v00 = base + row * (nx + 1) + col
+                quads.append([v00, v00 + 1, v00 + nx + 2, v00 + nx + 1])
+    mesh = Geometry.polygons(pts, quads, 4)
+    skel = rig.append_chains(
+        chains=[
+            [("pelvis", [0.0, 1.0, 0.0])],
+            [("L.01", [0.03, 1.0, 0.15]), ("L.02", [0.03, 0.75, 0.15]), ("L.end", [0.03, 0.5, 0.15])],
+            [("R.01", [-0.03, 1.0, 0.15]), ("R.02", [-0.03, 0.75, 0.15]), ("R.end", [-0.03, 0.5, 0.15])],
+        ]
+    )
+    chains = {"L": ["L.01", "L.02", "L.end"], "R": ["R.01", "R.02", "R.end"]}
+    return mesh, skel, chains
+
+
+def test_bind_chains_geodesic_prevents_cross_slit_bleed_and_is_permutation_deterministic() -> None:
+    skirt, skel, chains = _slit_skirt_panels(gap_m=0.002)
+    left_joints = {skel.names.index(j) for j in ("L.01", "L.02")}
+    right_joints = {skel.names.index(j) for j in ("R.01", "R.02")}
+
+    bound_euc, rep_euc = skin.bind_chains(
+        skirt, skel, chains=chains, root_joint="pelvis", metric="euclidean", falloff_m=0.05, root_blend_m=0.02
+    )
+    bound_geo, rep_geo = skin.bind_chains(
+        skirt, skel, chains=chains, root_joint="pelvis", metric="geodesic", falloff_m=0.05, root_blend_m=0.02
+    )
+    assert rep_euc["metric"] == "euclidean"
+    assert rep_geo["metric"] == "geodesic"
+    assert bound_geo.point["skin_joint"].shape[1] <= 4
+    np.testing.assert_allclose(bound_geo.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+
+    def cross_slit_bleed(bound: Geometry) -> float:
+        xs = bound.point["position"][:, 0]
+        j_arr = bound.point["skin_joint"]
+        w_arr = bound.point["skin_weight"]
+        bleed = 0.0
+        for v in range(len(xs)):
+            opposite = right_joints if xs[v] > 0.0 else left_joints
+            opp_w = sum(float(w) for j, w in zip(j_arr[v], w_arr[v], strict=True) if int(j) in opposite)
+            bleed = max(bleed, opp_w)
+        return bleed
+
+    # Across a 2 mm slit gap, Euclidean bleeds substantially whereas geodesic keeps bleed strictly 0.0.
+    assert cross_slit_bleed(bound_euc) > 0.15
+    assert cross_slit_bleed(bound_geo) == 0.0
+
+    # Permutation invariance: shuffling vertex and face rows gives identical per-vertex weights.
+    rng = np.random.default_rng(7)
+    n_pts = len(skirt.point["position"])
+    perm = rng.permutation(n_pts)
+    inv_perm = np.empty(n_pts, dtype=np.intp)
+    inv_perm[perm] = np.arange(n_pts)
+    quads = skirt.corner["point"].reshape(-1, 4)
+    face_perm = rng.permutation(len(quads))
+    perm_quads = inv_perm[quads[face_perm]]
+    shuffled = Geometry.polygons(skirt.point["position"][perm], perm_quads, 4)
+
+    bound_shuf, _ = skin.bind_chains(
+        shuffled, skel, chains=chains, root_joint="pelvis", metric="geodesic", falloff_m=0.05, root_blend_m=0.02
+    )
+    for old_v in range(n_pts):
+        new_v = int(inv_perm[old_v])
+        w0 = dict(
+            zip(
+                bound_geo.point["skin_joint"][old_v].tolist(),
+                bound_geo.point["skin_weight"][old_v].tolist(),
+                strict=True,
+            )
+        )
+        w1 = dict(
+            zip(
+                bound_shuf.point["skin_joint"][new_v].tolist(),
+                bound_shuf.point["skin_weight"][new_v].tolist(),
+                strict=True,
+            )
+        )
+        for joint_id in set(w0) | set(w1):
+            assert w0.get(joint_id, 0.0) == pytest.approx(w1.get(joint_id, 0.0), abs=1e-6)
+
+    # Bad metric and faceless mesh rejection.
+    with pytest.raises(ValueError, match="metric must be"):
+        skin.bind_chains(skirt, skel, chains=chains, root_joint="pelvis", metric="manhattan")
+    faceless = Geometry.polygons(skirt.point["position"], [])
+    with pytest.raises(ValueError, match="geodesic"):
+        skin.bind_chains(faceless, skel, chains=chains, root_joint="pelvis", metric="geodesic")
+
+
+def test_bind_chains_geodesic_welds_uv_seam_twins_and_keeps_half_mm_slit_isolated() -> None:
+    # Closed 16x4 tubular skirt with an explicit UV seam split at theta=0 / 2pi (exact 0.0 m twin positions).
+    sectors, rings = 16, 4
+    cols = sectors + 1
+    pts: list[list[float]] = []
+    for r in range(rings + 1):
+        v = r / rings
+        y = 1.0 - 0.45 * v
+        rad = 0.14
+        for s in range(cols):
+            theta = 0.0 if s == sectors else 2.0 * np.pi * (s / sectors)
+            pts.append([float(rad * np.sin(theta)), float(y), float(rad * np.cos(theta))])
+    quads = [
+        [r * cols + s, (r + 1) * cols + s, (r + 1) * cols + s + 1, r * cols + s + 1]
+        for r in range(rings)
+        for s in range(sectors)
+    ]
+    uv_cyl = Geometry.polygons(pts, quads, 4)
+
+    ang = np.deg2rad(30.0)
+    skel = rig.append_chains(
+        chains=[
+            [("pelvis", [0.0, 1.0, 0.0])],
+            [
+                ("cL.01", [float(0.14 * np.sin(ang)), 1.0, float(0.14 * np.cos(ang))]),
+                ("cL.02", [float(0.14 * np.sin(ang)), 0.775, float(0.14 * np.cos(ang))]),
+                ("cL.end", [float(0.14 * np.sin(ang)), 0.55, float(0.14 * np.cos(ang))]),
+            ],
+            [
+                ("cR.01", [float(-0.14 * np.sin(ang)), 1.0, float(0.14 * np.cos(ang))]),
+                ("cR.02", [float(-0.14 * np.sin(ang)), 0.775, float(0.14 * np.cos(ang))]),
+                ("cR.end", [float(-0.14 * np.sin(ang)), 0.55, float(0.14 * np.cos(ang))]),
+            ],
+        ]
+    )
+    chains = {"L": ["cL.01", "cL.02", "cL.end"], "R": ["cR.01", "cR.02", "cR.end"]}
+
+    bound, _ = skin.bind_chains(
+        uv_cyl, skel, chains=chains, root_joint="pelvis", metric="geodesic", falloff_m=0.05, root_blend_m=0.02
+    )
+    j_arr = bound.point["skin_joint"]
+    w_arr = bound.point["skin_weight"]
+    for r in range(rings + 1):
+        s0 = r * cols
+        s16 = r * cols + sectors
+        np.testing.assert_array_equal(uv_cyl.point["position"][s0], uv_cyl.point["position"][s16])
+        w0 = dict(zip(j_arr[s0].tolist(), w_arr[s0].tolist(), strict=True))
+        w16 = dict(zip(j_arr[s16].tolist(), w_arr[s16].tolist(), strict=True))
+        for jid in set(w0) | set(w16):
+            assert abs(w0.get(jid, 0.0) - w16.get(jid, 0.0)) == 0.0
+
+    # Physical 0.5 mm slit remains strictly unwelded with 0.0 cross-slit bleed.
+    slit_half_mm, slit_skel, slit_chains = _slit_skirt_panels(gap_m=0.0005)
+    left_joints = {slit_skel.names.index(j) for j in ("L.01", "L.02")}
+    right_joints = {slit_skel.names.index(j) for j in ("R.01", "R.02")}
+    bound_slit, _ = skin.bind_chains(
+        slit_half_mm,
+        slit_skel,
+        chains=slit_chains,
+        root_joint="pelvis",
+        metric="geodesic",
+        falloff_m=0.05,
+        root_blend_m=0.02,
+    )
+    xs = bound_slit.point["position"][:, 0]
+    sj, sw = bound_slit.point["skin_joint"], bound_slit.point["skin_weight"]
+    bleed = max(
+        sum(
+            float(w)
+            for j, w in zip(sj[v], sw[v], strict=True)
+            if int(j) in (right_joints if xs[v] > 0 else left_joints)
+        )
+        for v in range(len(xs))
+    )
+    assert bleed == 0.0

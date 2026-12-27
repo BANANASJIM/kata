@@ -425,6 +425,16 @@ pub fn core(tree: &PartTree, shading_normals: ShadingNormalPolicy) -> Result<(Ve
             .flatten()
             .filter_map(Value::as_str)
             .chain([kata_lib::vrm::spring_bone::NAME])
+            .chain(
+                copy.spring_bones
+                    .has_extended_colliders()
+                    .then_some(kata_lib::vrm::spring_bone::EXTENDED_COLLIDER_NAME),
+            )
+            .chain(
+                copy.spring_bones
+                    .has_joint_limits()
+                    .then_some(kata_lib::vrm::spring_bone::LIMIT_NAME),
+            )
             .collect();
         built.root["extensionsUsed"] = json!(used);
     }
@@ -598,6 +608,16 @@ fn vrm_extensions(root: &mut Value, tree: &PartTree, has_mtoon: bool) {
         .chain([VRM])
         .chain((!tree.drivers.is_empty()).then_some(kata_lib::vrm::constraint::NAME))
         .chain((!tree.spring_bones.is_empty()).then_some(kata_lib::vrm::spring_bone::NAME))
+        .chain(
+            tree.spring_bones
+                .has_extended_colliders()
+                .then_some(kata_lib::vrm::spring_bone::EXTENDED_COLLIDER_NAME),
+        )
+        .chain(
+            tree.spring_bones
+                .has_joint_limits()
+                .then_some(kata_lib::vrm::spring_bone::LIMIT_NAME),
+        )
         .chain(has_mtoon.then_some(gltf::MTOON))
         .collect();
     root["extensionsUsed"] = json!(used);

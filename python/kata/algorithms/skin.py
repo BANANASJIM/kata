@@ -323,6 +323,18 @@ def transfer_weights(  # noqa: PLR0913
     return _transfer_result(geometry, transferred, whole)
 
 
+def _validate_bind_options(
+    isolate_by: Literal["structure", "region"] | None,
+    metric: Literal["euclidean", "geodesic"],
+) -> None:
+    if isolate_by not in (None, "region", "structure"):
+        message = f"isolate_by must be 'structure', 'region' or None, got {isolate_by!r}"
+        raise ValueError(message)
+    if metric not in ("euclidean", "geodesic"):
+        message = f"metric must be 'euclidean' or 'geodesic', got {metric!r}"
+        raise ValueError(message)
+
+
 def _validate_bind_scalars(
     falloff_m: float,
     root_blend_m: float,
@@ -486,6 +498,7 @@ def bind_chains(  # noqa: PLR0913
     chains: Data | Mapping[str, Any] | Sequence[Sequence[str]],
     root_joint: str | None = None,
     isolate_by: Literal["structure", "region"] | None = None,
+    metric: Literal["euclidean", "geodesic"] = "euclidean",
     falloff_m: float = 0.04,
     root_blend_m: float = 0.03,
     smooth_iters: int = 2,
@@ -510,8 +523,10 @@ def bind_chains(  # noqa: PLR0913
     chain is near.
 
     Cards of `hair.hair_cards` are weighed ring by ring from the middle of each, so they bend and do not shear or turn
-    over. Other meshes are weighed point by point. Weights fall off over `falloff_m` from the bones, pass into
-    `root_joint` over `root_blend_m` from where the chain begins, and are smoothed `smooth_iters` times along the mesh.
+    over. Other meshes are weighed point by point. Use `metric="geodesic"` on pleated skirts, capes, and slit garments
+    to measure distance along surface connectivity so weights never bleed across narrow 3D slits or folded pleats.
+    Weights fall off over `falloff_m` from the bones, pass into `root_joint` over `root_blend_m` from where the chain
+    begins, and are smoothed `smooth_iters` times along the mesh.
 
     `ids` (stable, or names of lines and landmarks), `region` or `weights` bind a part of the points and leave the
     weights of the others as they are.
@@ -542,9 +557,7 @@ def bind_chains(  # noqa: PLR0913
     )
     point_groups = chain_groups = None
     still: list[str] = []
-    if isolate_by not in (None, "region", "structure"):
-        message = f"isolate_by must be 'structure', 'region' or None, got {isolate_by!r}"
-        raise ValueError(message)
+    _validate_bind_options(isolate_by, metric)
     if isolate_by is not None or any("strands" in row for row in table.values()):
         point_groups, chain_groups, still = _chain_groups(geometry, table, isolate_by)
 
@@ -576,6 +589,7 @@ def bind_chains(  # noqa: PLR0913
         existing_weights=existing_weights,
         point_groups=point_groups,
         chain_groups=chain_groups,
+        metric=metric,
     )
     bound = _with_skin(geometry, skeleton, out_joints, out_weights)
     told = []

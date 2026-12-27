@@ -424,6 +424,418 @@ def cluster_chains(  # noqa: PLR0913
     return {"skeleton": skeleton, "chains": Data(table)}, {"chains": told, "still": still, "warnings": warnings}
 
 
+_MIN_FACE_CORNERS = 2
+_MIN_CLOSED_LOOP = 3
+_PLANAR_EIG_MIN = 1e-8
+_PLANAR_EIG_RATIO = 0.15
+_PLANE_DOWN_MIN = 0.35
+_PLANE_FLIP_DOT = -0.1
+_PROXIMAL_BAND_FRAC = 0.15
+_PROXIMAL_FALLBACK_FRAC = 0.10
+_DRAPE_EDGE_MAX_DOT = 0.7
+_VEC_EPS = 1e-12
+
+
+def _face_edges(verts: Sequence[int]) -> Iterable[tuple[int, int]]:
+    sz = len(verts)
+    for i in range(sz):
+        u, v = verts[i], verts[(i + 1) % sz]
+        if u != v:
+            yield (u, v) if u < v else (v, u)
+
+
+def _selected_face_components(
+    geometry: Geometry, face_mask: NDArray[np.bool_]
+) -> tuple[list[tuple[list[int], dict[tuple[int, int], int]]], set[tuple[int, int]]]:
+    corners = np.asarray(geometry.corner["point"], dtype=np.int64)
+    sizes = np.asarray(geometry.face["size"], dtype=np.int64)
+    sel_faces: list[list[int]] = []
+    unsel_edges: set[tuple[int, int]] = set()
+    cursor = 0
+    for is_sel, sz_raw in zip(face_mask.tolist(), sizes.tolist(), strict=True):
+        sz = int(sz_raw)
+        face_verts = [int(v) for v in corners[cursor : cursor + sz].tolist()]
+        cursor += sz
+        if sz < _MIN_FACE_CORNERS:
+            continue
+        if is_sel:
+            sel_faces.append(face_verts)
+        else:
+            unsel_edges.update(_face_edges(face_verts))
+    return _group_face_components(sel_faces), unsel_edges
+
+
+def _group_face_components(sel_faces: list[list[int]]) -> list[tuple[list[int], dict[tuple[int, int], int]]]:
+    vert_to_faces: dict[int, list[int]] = {}
+    for fi, verts in enumerate(sel_faces):
+        for v in verts:
+            vert_to_faces.setdefault(v, []).append(fi)
+    seen = [False] * len(sel_faces)
+    components: list[tuple[list[int], dict[tuple[int, int], int]]] = []
+    for start in range(len(sel_faces)):
+        if seen[start]:
+            continue
+        seen[start] = True
+        stack = [start]
+        comp_verts: set[int] = set()
+        comp_edges: dict[tuple[int, int], int] = {}
+        while stack:
+            verts = sel_faces[stack.pop()]
+            comp_verts.update(verts)
+            for edge in _face_edges(verts):
+                comp_edges[edge] = comp_edges.get(edge, 0) + 1
+            for v in verts:
+                for nb_fi in vert_to_faces[v]:
+                    if not seen[nb_fi]:
+                        seen[nb_fi] = True
+                        stack.append(nb_fi)
+        components.append((sorted(comp_verts), comp_edges))
+    return components
+
+
+def _trace_boundary_path(badj: dict[int, list[int]], used: set[tuple[int, int]], start: int, nxt: int) -> list[int]:
+    used.add((start, nxt) if start < nxt else (nxt, start))
+    path = [start, nxt]
+    prev, curr = start, nxt
+    while curr != start:
+        cand = next(
+            (nb for nb in badj.get(curr, ()) if nb != prev and ((curr, nb) if curr < nb else (nb, curr)) not in used),
+            None,
+        )
+        if cand is None:
+            break
+        used.add((curr, cand) if curr < cand else (cand, curr))
+        path.append(cand)
+        prev, curr = curr, cand
+    if len(path) >= _MIN_CLOSED_LOOP and path[-1] == start:
+        path.pop()
+    return path
+
+
+def _trace_open_boundary_loops(sel_edge_counts: dict[tuple[int, int], int]) -> list[list[int]]:
+    badj: dict[int, list[int]] = {}
+    for (u, v), count in sel_edge_counts.items():
+        if count == 1:
+            badj.setdefault(u, []).append(v)
+            badj.setdefault(v, []).append(u)
+    for nbs in badj.values():
+        nbs.sort()
+    used: set[tuple[int, int]] = set()
+    loops: list[list[int]] = []
+
+    # Trace open boundary paths from degree-1 endpoints first so open arcs are never split.
+    for start in sorted(badj):
+        if len(badj[start]) == 1:
+            nxt = badj[start][0]
+            if ((start, nxt) if start < nxt else (nxt, start)) not in used:
+                loops.append(_trace_boundary_path(badj, used, start, nxt))
+
+    # Trace remaining closed cycles.
+    for start in sorted(badj):
+        loops.extend(
+            _trace_boundary_path(badj, used, start, nxt)
+            for nxt in badj[start]
+            if ((start, nxt) if start < nxt else (nxt, start)) not in used
+        )
+    return loops
+
+
+def _infer_single_loop_drape_dir(
+    pts: NDArray[np.float64], comp_verts: list[int], parent_pos: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    comp_pts = pts[comp_verts]
+    comp_center = comp_pts.mean(axis=0)
+    diff = comp_center - parent_pos
+    norm = float(np.linalg.norm(diff))
+    d_parent = diff / norm if norm > _VEC_EPS else np.array([0.0, -1.0, 0.0], dtype=np.float64)
+    if len(comp_verts) < _MIN_CLOSED_LOOP:
+        return d_parent
+    centered = comp_pts - comp_center
+    cov = (centered.T @ centered) / float(len(comp_verts))
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    if float(eigvals[1]) > _PLANAR_EIG_MIN and float(eigvals[0]) < _PLANAR_EIG_RATIO * float(eigvals[1]):
+        n_plane = eigvecs[:, 0]
+        down = np.array([0.0, -1.0, 0.0], dtype=np.float64)
+        down_in_plane = down - n_plane * float(np.dot(down, n_plane))
+        down_len = float(np.linalg.norm(down_in_plane))
+        if down_len > _PLANE_DOWN_MIN:
+            direction = down_in_plane / down_len
+            if float(np.dot(direction, d_parent)) < _PLANE_FLIP_DOT:
+                direction = -direction
+            return direction
+        parent_in_plane = d_parent - n_plane * float(np.dot(d_parent, n_plane))
+        p_len = float(np.linalg.norm(parent_in_plane))
+        if p_len > _VEC_EPS:
+            return parent_in_plane / p_len
+    return d_parent
+
+
+def _proximal_arc_from_single_loop(
+    pts: NDArray[np.float64], comp_verts: list[int], loop_verts: list[int], parent_pos: NDArray[np.float64]
+) -> list[int]:
+    n = len(loop_verts)
+    if n < _MIN_FACE_CORNERS:
+        return list(loop_verts)
+    drape_dir = _infer_single_loop_drape_dir(pts, comp_verts, parent_pos)
+    loop_pts = pts[loop_verts]
+    proj = (loop_pts - parent_pos) @ drape_dir
+    comp_proj = (pts[comp_verts] - parent_pos) @ drape_dir
+    s_min = float(proj.min())
+    span = max(float(comp_proj.max() - comp_proj.min()), 1e-6)
+    tol = s_min + _PROXIMAL_BAND_FRAC * span
+
+    edge_ok: list[bool] = []
+    for i in range(n):
+        j = (i + 1) % n
+        edge_vec = loop_pts[j] - loop_pts[i]
+        elen = float(np.linalg.norm(edge_vec))
+        edir = edge_vec / elen if elen > _VEC_EPS else np.array([1.0, 0.0, 0.0], dtype=np.float64)
+        near_top = float(proj[i]) <= tol and float(proj[j]) <= tol
+        edge_ok.append(near_top and abs(float(np.dot(edir, drape_dir))) < _DRAPE_EDGE_MAX_DOT)
+
+    if all(edge_ok):
+        return list(loop_verts)
+
+    first_false = edge_ok.index(False)
+    best_start, best_len = 0, 0
+    run_start, run_len = 0, 0
+    for step in range(1, n + 1):
+        idx = (first_false + step) % n
+        if edge_ok[idx]:
+            if run_len == 0:
+                run_start = idx
+            run_len += 1
+            if run_len > best_len:
+                best_len = run_len
+                best_start = run_start
+        else:
+            run_len = 0
+
+    if best_len > 0:
+        return [loop_verts[(best_start + k) % n] for k in range(best_len + 1)]
+
+    tight = s_min + _PROXIMAL_FALLBACK_FRAC * span
+    return [v for v, s in zip(loop_verts, proj.tolist(), strict=True) if s <= tight]
+
+
+def _loop_rank_key(pts: NDArray[np.float64], parent_pos: NDArray[np.float64], lp: list[int]) -> tuple[float, float]:
+    return (float(np.linalg.norm(pts[lp] - parent_pos, axis=1).mean()), -float(pts[lp, 1].mean()))
+
+
+def _face_region_root_loop_vertices(
+    geometry: Geometry, region_name: str, parent_pos: NDArray[np.float64]
+) -> list[int] | None:
+    face_mask = selection.region_face_mask(geometry, region_name)
+    if not np.any(face_mask):
+        return []
+    if np.all(face_mask):
+        return None
+    components, unsel_edges = _selected_face_components(geometry, face_mask)
+    pts = np.asarray(geometry.point["position"], dtype=np.float64)
+    chosen_verts: set[int] = set()
+    for comp_verts, comp_edge_counts in components:
+        frontier_edges = {edge: 1 for edge in comp_edge_counts if edge in unsel_edges}
+        if frontier_edges:
+            frontier_loops = _trace_open_boundary_loops(frontier_edges)
+            if frontier_loops:
+                # When a selected band has multiple parallel frontiers (e.g. top and bottom edges of a
+                # mid-skirt ring), keep only the distal drape-facing frontier bordering the hanging lower sheet.
+                best_frontier = max(frontier_loops, key=lambda lp: _loop_rank_key(pts, parent_pos, lp))
+                chosen_verts.update(best_frontier)
+            continue
+        loops = _trace_open_boundary_loops(comp_edge_counts)
+        if not loops:
+            chosen_verts.update(comp_verts)
+        elif len(loops) >= _MIN_FACE_CORNERS:
+            best_loop = min(loops, key=lambda lp: _loop_rank_key(pts, parent_pos, lp))
+            chosen_verts.update(best_loop)
+        else:
+            chosen_verts.update(_proximal_arc_from_single_loop(pts, comp_verts, loops[0], parent_pos))
+    if not chosen_verts:
+        return _region_point_indices(geometry, region_name)
+    return sorted(chosen_verts)
+
+
+def _resolve_root_loop_vertices(
+    geometry: Geometry,
+    root_loop: str | Sequence[int] | None,
+    parent_pos: NDArray[np.float64],
+) -> list[int] | None:
+    if root_loop is None:
+        return None
+    if isinstance(root_loop, str):
+        key = f"{selection.REGION_PREFIX}{root_loop}"
+        if key in geometry.edge and "point" in geometry.edge:
+            mask = np.asarray(geometry.edge[key], dtype=bool)
+            pts = np.unique(geometry.edge["point"][mask])
+            return [int(v) for v in pts.tolist()]
+        if key in geometry.point:
+            mask = np.asarray(geometry.point[key], dtype=bool)
+            return [int(v) for v in np.flatnonzero(mask).tolist()]
+        if key in geometry.face:
+            return _face_region_root_loop_vertices(geometry, root_loop, parent_pos)
+        available = sorted(
+            set(selection.region_names(geometry.edge))
+            | set(selection.region_names(geometry.point))
+            | set(selection.region_names(geometry.face))
+        )
+        hint = selection.did_you_mean(root_loop, available)
+        message = f"unknown root_loop region {root_loop!r}{hint}; available regions: {available}"
+        raise ValueError(message)
+    if isinstance(root_loop, bytes | bytearray) or not isinstance(root_loop, Sequence | np.ndarray):
+        message = f"root_loop must be a region name, sequence of point IDs, or None; got {type(root_loop).__name__}"
+        raise TypeError(message)
+    rows, _ = selection.lookup_ids(
+        geometry.point["id"],
+        root_loop,
+        name="root_loop",
+        label="point",
+        allow_empty=False,
+        require_unique=False,
+    )
+    return [int(r) for r in np.unique(rows).tolist()]
+
+
+def _validate_sheet_chains_args(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    chains: int,
+    bones_per_chain: int,
+    prefix: str,
+    mirror: bool,
+    symmetry_axis: str,
+    start: float,
+) -> float:
+    if isinstance(chains, bool | np.bool_) or not isinstance(chains, int | np.integer) or int(chains) < 1:
+        message = f"chains must be an integer >= 1, got {chains!r}"
+        raise ValueError(message)
+    if (
+        isinstance(bones_per_chain, bool | np.bool_)
+        or not isinstance(bones_per_chain, int | np.integer)
+        or int(bones_per_chain) < 1
+    ):
+        message = f"bones_per_chain must be an integer >= 1, got {bones_per_chain!r}"
+        raise ValueError(message)
+    if not isinstance(mirror, bool):
+        message = f"mirror must be a bool, got {mirror!r}"
+        raise TypeError(message)
+    if not isinstance(prefix, str) or not prefix:
+        message = f"prefix must be a non-empty string, got {prefix!r}"
+        raise ValueError(message)
+    if symmetry_axis not in ("x", "y", "z"):
+        message = f"symmetry_axis must be 'x', 'y', or 'z'; got {symmetry_axis!r}"
+        raise ValueError(message)
+    start_val = _check_real_number(start, "start")
+    if not (0.0 <= start_val < 1.0):
+        message = f"start must be in [0.0, 1.0), got {start!r}"
+        raise ValueError(message)
+    if "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
+        message = "sheet_chains requires a polygon mesh with faces"
+        raise ValueError(message)
+    return start_val
+
+
+@register(id="sheet_chains")
+def sheet_chains(  # noqa: PLR0913
+    geometry: Geometry,
+    skeleton: Skeleton,
+    *,
+    parent: str,
+    chains: int = 8,
+    bones_per_chain: int = 4,
+    root_loop: str | Sequence[int] | None = None,
+    prefix: str = "spring.sheet",
+    mirror: bool = True,
+    symmetry_axis: Literal["x", "y", "z"] = "x",
+    start: float = 0.0,
+) -> tuple[dict[str, Skeleton | Data], dict[str, Any]]:
+    """Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh.
+
+    Traces drape centerlines from `root_loop` (a named edge/point/face region, a sequence of stable point IDs,
+    or `None` to auto-detect the open boundary loop closest to `parent`) to the free hem while strictly
+    respecting open slits and boundaries (never bridging across a skirt or coat slit).
+
+    - `chains`: number of chains around the sheet (`>= 1`). With `mirror=True` and an even count, chains are
+      paired symmetrically across `symmetry_axis` (`{prefix}.L.1`, `{prefix}.R.1`, ...) with exact symmetry.
+    - `bones_per_chain`: active spring bones per chain (`>= 1`, plus a terminal `.end` leaf at the hem).
+    - Each joint is authored with a right-handed local frame whose `+Y` axis points down the drape direction,
+      `+Z` points outward from the sheet surface, and `+X` runs circumferentially along the hem.
+
+    Returns `({"skeleton": ..., "chains": Data(...)}, report)` using the same `chains` table schema consumed
+    by `skin.bind_chains(..., metric="geodesic")`, `rig.fit_colliders(clear=...)`, `rig.spring_bones`, and
+    `skin.strand_trial`.
+
+    >>> from kata.algorithms.rig import append_chains, sheet_chains
+    >>> from kata.core.value import Geometry
+    >>> s = append_chains(chains=[[("pelvis", [0.0, 1.0, 0.0])]])
+    >>> pts = [[-0.2, 1.0, 0.1], [0.0, 1.0, 0.1], [0.2, 1.0, 0.1], [-0.2, 0.6, 0.1], [0.0, 0.6, 0.1], [0.2, 0.6, 0.1]]
+    >>> cape = Geometry.polygons(pts, [[0, 3, 4, 1], [1, 4, 5, 2]], 4)
+    >>> out, rep = sheet_chains(cape, s, parent="pelvis", chains=2, bones_per_chain=2, root_loop=[0, 1, 2])
+    >>> sorted(out["chains"].value), rep["symmetric"]
+    (['L', 'R'], True)
+    """
+    start_val = _validate_sheet_chains_args(
+        geometry,
+        chains=chains,
+        bones_per_chain=bones_per_chain,
+        prefix=prefix,
+        mirror=mirror,
+        symmetry_axis=symmetry_axis,
+        start=start,
+    )
+
+    parent_pos = np.zeros(3, dtype=np.float64)
+    if parent in skeleton.names:
+        parent_pos = np.asarray(_world_matrices(skeleton)[skeleton.names.index(parent), :3, 3], dtype=np.float64)
+    root_vertices = _resolve_root_loop_vertices(geometry, root_loop, parent_pos)
+    raw, made, meta = native.sheet_chains(
+        geometry.point["position"],
+        np.asarray(geometry.corner["point"], dtype=np.uint32),
+        np.asarray(geometry.face["size"], dtype=np.uint32),
+        _columns(skeleton),
+        parent,
+        chains=int(chains),
+        bones_per_chain=int(bones_per_chain),
+        prefix=prefix,
+        mirror=mirror,
+        symmetry_axis=symmetry_axis,
+        start=start_val,
+        root_vertices=root_vertices,
+    )
+    out_skeleton = packing.appended_skeleton(skeleton, raw)
+    table: dict[str, Any] = {}
+    told: dict[str, Any] = {}
+    for row in made:
+        chain_key = row["name"].removeprefix(f"{prefix}.")
+        table[chain_key] = {
+            "joints": row["joints"],
+            "parent": parent,
+            "side": row["side"],
+            "length_m": row["length_m"],
+        }
+        told[chain_key] = {
+            "joints": len(row["joints"]),
+            "side": row["side"],
+            "length_m": row["length_m"],
+            "vertex_count": row["vertex_count"],
+        }
+    warnings: list[str] = []
+    if mirror and not meta["symmetric"]:
+        warnings.append(
+            f"mirror=True requested on an asymmetric sheet across {symmetry_axis!r}=0; "
+            "chains were extracted without enforcing bilateral symmetry"
+        )
+    report = {
+        "chains": told,
+        "chain_count": len(made),
+        "symmetric": meta["symmetric"],
+        "slit_count": meta["slit_count"],
+        "root_vertex_count": meta["root_vertex_count"],
+        "warnings": warnings,
+    }
+    return {"skeleton": out_skeleton, "chains": Data(table)}, report
+
+
 def _region_point_indices(geometry: Geometry, region_name: str) -> list[int]:
     face_mask = selection.region_face_mask(geometry, region_name)
     tris = packing.triangles(geometry)
@@ -717,6 +1129,34 @@ def twist_chain(  # noqa: PLR0913
     }
 
 
+def _validate_fit_colliders_args(
+    kind: str,
+    max_colliders_per_joint: int,
+    min_weight: float,
+    max_shrink_ratio: float | None,
+) -> float | None:
+    if kind not in ("sphere", "capsule", "auto"):
+        message = f"kind must be 'sphere', 'capsule', or 'auto'; got {kind!r}"
+        raise ValueError(message)
+    if (
+        isinstance(max_colliders_per_joint, bool)
+        or not isinstance(max_colliders_per_joint, int)
+        or max_colliders_per_joint < 1
+    ):
+        message = f"max_colliders_per_joint must be an integer >= 1, got {max_colliders_per_joint!r}"
+        raise ValueError(message)
+    if not np.isfinite(min_weight) or not (0.0 <= float(min_weight) <= 1.0):
+        message = f"min_weight must be in [0, 1], got {min_weight!r}"
+        raise ValueError(message)
+    if max_shrink_ratio is None:
+        return None
+    shrink_cap = _check_real_number(max_shrink_ratio, "max_shrink_ratio")
+    if not (0.0 <= shrink_cap <= 1.0):
+        message = f"max_shrink_ratio must be in [0, 1], got {max_shrink_ratio!r}"
+        raise ValueError(message)
+    return shrink_cap
+
+
 @register(id="fit_colliders")
 def fit_colliders(  # noqa: PLR0913
     geometry: Geometry,
@@ -730,6 +1170,7 @@ def fit_colliders(  # noqa: PLR0913
     capsule_aspect: float = 1.35,
     min_weight: float = 0.25,
     clear: Data | Mapping[str, Any] | Sequence[Sequence[str]] | None = None,
+    max_shrink_ratio: float | None = None,
     base: Data | Mapping[str, Any] | None = None,
     groups: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[Data, dict[str, Any]]:
@@ -763,19 +1204,7 @@ def fit_colliders(  # noqa: PLR0913
     >>> report["sphere_count"], "root_col" in cols.value["colliders"]
     (1, True)
     """
-    if kind not in ("sphere", "capsule", "auto"):
-        message = f"kind must be 'sphere', 'capsule', or 'auto'; got {kind!r}"
-        raise ValueError(message)
-    if (
-        isinstance(max_colliders_per_joint, bool)
-        or not isinstance(max_colliders_per_joint, int)
-        or max_colliders_per_joint < 1
-    ):
-        message = f"max_colliders_per_joint must be an integer >= 1, got {max_colliders_per_joint!r}"
-        raise ValueError(message)
-    if not np.isfinite(min_weight) or not (0.0 <= float(min_weight) <= 1.0):
-        message = f"min_weight must be in [0, 1], got {min_weight!r}"
-        raise ValueError(message)
+    shrink_cap = _validate_fit_colliders_args(kind, max_colliders_per_joint, min_weight, max_shrink_ratio)
 
     joint_subsets = _joint_subsets(geometry, skeleton, joints, regions, float(min_weight))
     table = {} if clear is None else strand_kernel.rows(clear.value if isinstance(clear, Data) else clear)
@@ -783,7 +1212,7 @@ def fit_colliders(  # noqa: PLR0913
         joint_subsets = _joints_in_reach(geometry, skeleton, joint_subsets, table)
         if not joint_subsets:
             nothing = {"colliders": {}, "collider_groups": {}} if base is None else _unwrap_plain_mapping(base, "base")
-            told = {"collider_count": 0, "per_collider": {}, "cleared": {}, "warnings": []}
+            told = {"collider_count": 0, "per_collider": {}, "cleared": {}, "clear_offenders": {}, "warnings": []}
             return Data(nothing), told | {"note": "the chains do not reach this body, so no collider is added"}
     parsed_groups = None if groups is None else {str(k): [str(j) for j in v] for k, v in groups.items()}
     sb_dict, report = native.fit_colliders(
@@ -797,11 +1226,12 @@ def fit_colliders(  # noqa: PLR0913
         groups=parsed_groups,
     )
     report["cleared"] = {}
+    report["clear_offenders"] = {}
     if by_reach:
         small = [name for name, row in report["per_collider"].items() if row["radius_m"] < _SMALL_M]
         _without_colliders(sb_dict, report, small)
     if table:
-        _clear_chains(sb_dict, report, skeleton, table, margin_m)
+        _clear_chains(sb_dict, report, skeleton, table, margin_m, max_shrink_ratio=shrink_cap)
     if base is not None:
         before = _unwrap_plain_mapping(base, "base")
         sb_dict = spring_kernel.merge_spring_bones(
@@ -844,33 +1274,72 @@ def _without_colliders(sb: Mapping[str, Any], report: Mapping[str, Any], names: 
             sb["collider_groups"][group] = [member for member in members if member != name]
 
 
-def _clear_chains(
+def _collect_clear_offenders(
+    sb: Mapping[str, Any],
+    skeleton: Skeleton,
+    table: Mapping[str, Mapping[str, Any]],
+    margin_m: float,
+) -> dict[str, list[tuple[float, str, str]]]:
+    worlds = dict(zip(skeleton.names, _world_matrices(skeleton), strict=True))
+    offenders: dict[str, list[tuple[float, str, str]]] = {}
+    for chain_name, row in table.items():
+        for joint in row["joints"][1:]:
+            skin_kernel.joint_index(skeleton.names, joint)
+            for name, (gap, _) in spring_kernel.clearances(worlds, sb["colliders"], worlds[joint][:3, 3]).items():
+                if gap < margin_m:
+                    offenders.setdefault(name, []).append((float(gap), str(chain_name), str(joint)))
+    for hits in offenders.values():
+        hits.sort(key=lambda item: (item[0], item[1], item[2]))
+    return offenders
+
+
+def _clear_chains(  # noqa: PLR0913
     sb: Mapping[str, Any],
     report: Mapping[str, Any],
     skeleton: Skeleton,
     table: Mapping[str, Mapping[str, Any]],
     margin_m: float,
+    *,
+    max_shrink_ratio: float | None = None,
 ) -> None:
-    """Make the colliders of `sb` smaller until the chains hang free of them."""
-    worlds = dict(zip(skeleton.names, _world_matrices(skeleton), strict=True))
-    near: dict[str, tuple[float, str]] = {}
-    for joint in (joint for row in table.values() for joint in row["joints"][1:]):
-        skin_kernel.joint_index(skeleton.names, joint)
-        for name, (gap, _) in spring_kernel.clearances(worlds, sb["colliders"], worlds[joint][:3, 3]).items():
-            near[name] = min(near.get(name, (np.inf, "")), (gap, joint))
+    """Shrink radius-based colliders to clear chains, reporting per-chain offenders and enforcing shrink caps."""
     inside = []
-    for name, (gap, joint) in near.items():
+    for name, hits in _collect_clear_offenders(sb, skeleton, table, margin_m).items():
         shape = sb["colliders"][name]["shape"]
-        if gap >= margin_m:
+        if "radius" not in shape:
+            report["clear_offenders"][name] = [
+                {"chain": cname, "joint": jname, "gap_m": gap, "clamped": True} for gap, cname, jname in hits
+            ]
             continue
-        before, radius = shape["radius"], shape["radius"] + gap - margin_m
+        gap, chain_name, joint = hits[0]
+        before = float(shape["radius"])
+        desired = before + gap - margin_m
+        min_radius = before * (1.0 - max_shrink_ratio) if max_shrink_ratio is not None else -math.inf
+        clamped = max_shrink_ratio is not None and desired < min_radius
+        radius = max(desired, min_radius) if clamped else desired
+        report["clear_offenders"][name] = [
+            {
+                "chain": cname,
+                "joint": jname,
+                "gap_m": g,
+                "clamped": bool(max_shrink_ratio is not None and (before + g - margin_m) < min_radius),
+            }
+            for g, cname, jname in hits
+        ]
         if radius <= 0.0:
             inside.append(name)
             report["warnings"].append(f"{name} is left out: {joint} hangs in the middle of it")
             continue
-        report["cleared"][name] = before
-        shape["radius"] = report["per_collider"][name]["radius_m"] = radius
-        if radius < _SHRUNK * before:
+        if radius < before:
+            report["cleared"][name] = before
+            shape["radius"] = report["per_collider"][name]["radius_m"] = radius
+        if clamped:
+            bad_chains = sorted({cname for g, cname, _ in hits if (before + g - margin_m) < radius})
+            report["warnings"].append(
+                f"{name} clamped shrink from {1000 * before:.0f} to {1000 * radius:.0f} mm "
+                f"(max_shrink_ratio={max_shrink_ratio:.2f}); offending chains {bad_chains} ({chain_name}:{joint})"
+            )
+        elif radius < _SHRUNK * before:
             report["warnings"].append(
                 f"{name} went from {1000 * before:.0f} to {1000 * radius:.0f} mm to clear {joint}, and no longer keeps "
                 "other strands out there; see where that chain hangs, start it lower or leave it out of `clear`"
@@ -942,6 +1411,7 @@ def spring_bones(  # noqa: PLR0913
     gravity_power: spring_kernel.Profiles | None = None,
     gravity_dir: Sequence[float] = (0.0, -1.0, 0.0),
     hit_radius: spring_kernel.Profiles | None = None,
+    limits: spring_kernel.LimitProfiles | None = None,
     center: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:
     """Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails.
@@ -988,6 +1458,7 @@ def spring_bones(  # noqa: PLR0913
         gravity_power=gravity_power,
         gravity_dir=gravity_dir,
         hit_radius=hit_radius,
+        limits=limits,
         center=center,
         worlds=worlds,
         around=around,

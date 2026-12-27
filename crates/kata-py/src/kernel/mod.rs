@@ -183,6 +183,7 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         rig::kernel_coupling,
         rig::kernel_chains,
         rig::kernel_cluster_chains,
+        rig::kernel_sheet_chains,
         rig::kernel_fit_colliders,
         rig::kernel_prune,
         rig::kernel_refit,

@@ -64,6 +64,38 @@ def cluster_chains(  # noqa: PLR0913
     return _rig(skeleton), chains
 
 
+def sheet_chains(  # noqa: PLR0913
+    positions: ArrayLike,
+    corner_points: ArrayLike,
+    face_sizes: ArrayLike,
+    rig: Mapping[str, Any],
+    parent: str,
+    *,
+    chains: int = 8,
+    bones_per_chain: int = 4,
+    prefix: str = "spring.sheet",
+    mirror: bool = True,
+    symmetry_axis: str = "x",
+    start: float = 0.0,
+    root_vertices: Sequence[int] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    skeleton, chain_rows, meta = _kata.kernel_sheet_chains(
+        positions,
+        corner_points,
+        face_sizes,
+        _skeleton(rig),
+        parent,
+        chains=chains,
+        bones_per_chain=bones_per_chain,
+        prefix=prefix,
+        mirror=mirror,
+        symmetry_axis=symmetry_axis,
+        start=start,
+        root_vertices=root_vertices,
+    )
+    return _rig(skeleton), chain_rows, meta
+
+
 def fit_colliders(  # noqa: PLR0913
     positions: ArrayLike,
     rig: Mapping[str, Any],
@@ -104,6 +136,7 @@ def bind_chains(  # noqa: PLR0913
     existing_weights: ArrayLike | None = None,
     point_groups: ArrayLike | None = None,
     chain_groups: Sequence[Sequence[int]] | None = None,
+    metric: str = "euclidean",
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]:
     return _kata.kernel_bind_chains(
         positions,
@@ -121,6 +154,7 @@ def bind_chains(  # noqa: PLR0913
         existing_weights=existing_weights,
         point_groups=point_groups,
         chain_groups=chain_groups,
+        metric=metric,
     )
 
 
