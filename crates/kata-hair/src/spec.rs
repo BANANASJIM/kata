@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::section::{SectionProfile, TipMode};
+use crate::section::{CutTip, SectionProfile, TipMode, hair_config};
 use crate::taper::TipShape;
 
 /// Bounds the face count of one release.
@@ -21,6 +21,15 @@ pub fn default_section() -> String {
 }
 pub fn default_tip() -> String {
     "welded_point".to_owned()
+}
+pub fn default_cut_tip() -> String {
+    "feathered".to_owned()
+}
+pub fn default_groove_depth() -> f64 {
+    hair_config().grooves.default_depth
+}
+pub fn default_groove_open_u() -> f64 {
+    hair_config().grooves.default_open_u
 }
 pub const fn default_true() -> bool {
     true
@@ -57,18 +66,36 @@ pub struct CardsSpec {
     pub custom_section: Option<Vec<[f64; 2]>>,
     #[serde(default = "default_true")]
     pub custom_closed: bool,
+    /// Explicit 0-based vertex indices on `custom_section` whose incident longitudinal strips split normals.
+    #[serde(default)]
+    pub custom_creases: Option<Vec<usize>>,
     /// Grooves down the outer wall of every strand.
     #[serde(default)]
     pub grooves: usize,
+    /// Normalized groove depth in `[0, 1]`.
+    #[serde(default = "default_groove_depth")]
+    pub groove_depth: f64,
+    /// Curve parameter in `[0, 1]` at which grooves reach full depth.
+    #[serde(default = "default_groove_open_u")]
+    pub groove_open_u: f64,
     /// How strands end; `None` is a point, or flat where some of the width is left at the tip.
     #[serde(default)]
     pub tip: Option<String>,
     /// Share of its width a strand keeps at its tip; `None` keeps all of it for a blunt cap and nothing otherwise.
     #[serde(default)]
     pub tip_width: Option<f64>,
+    /// Share of its thickness a strand keeps at its tip; `None` matches the width taper.
+    #[serde(default)]
+    pub tip_thickness: Option<f64>,
     /// Share of its length below which a strand narrows to that; `None` is the lower half.
     #[serde(default)]
     pub taper_from: Option<f64>,
+    /// Flattens cross-section crest thickness smoothly near `u -> 0` in `[0, 1]`.
+    #[serde(default)]
+    pub root_flatness: f64,
+    /// Closure mode for strands carrying an authored `cut` outline (`"feathered"` or `"blunt"`).
+    #[serde(default = "default_cut_tip")]
+    pub cut_tip: String,
     /// Runs a smooth curve through the guide points and adds rings where it turns more than this.
     #[serde(default)]
     pub max_turn_deg: Option<f64>,
@@ -92,6 +119,36 @@ pub struct CardsSpec {
     /// Rings emitted along that length.
     #[serde(default = "default_release_rings")]
     pub release_rings: usize,
+}
+
+impl Default for CardsSpec {
+    fn default() -> Self {
+        Self {
+            section: default_section(),
+            custom_section: None,
+            custom_closed: true,
+            custom_creases: None,
+            grooves: 0,
+            groove_depth: default_groove_depth(),
+            groove_open_u: default_groove_open_u(),
+            tip: None,
+            tip_width: None,
+            tip_thickness: None,
+            taper_from: None,
+            root_flatness: 0.0,
+            cut_tip: default_cut_tip(),
+            max_turn_deg: None,
+            root_thickness_floor: default_root_thickness_floor(),
+            uv_pad: default_uv_pad(),
+            uv_layout: default_uv_layout(),
+            uv_density: default_uv_density(),
+            uv_slots: default_uv_slots(),
+            uv_slot_attr: None,
+            cap_roots: true,
+            release_aspect: default_release_aspect(),
+            release_rings: default_release_rings(),
+        }
+    }
 }
 
 /// Parameters for [`canopy`](crate::canopy()).
@@ -126,18 +183,33 @@ pub struct CanopySpec {
     pub custom_section: Option<Vec<[f64; 2]>>,
     #[serde(default = "default_true")]
     pub custom_closed: bool,
+    #[serde(default)]
+    pub custom_creases: Option<Vec<usize>>,
     /// Grooves down the outer wall of every strand.
     #[serde(default)]
     pub grooves: usize,
+    #[serde(default = "default_groove_depth")]
+    pub groove_depth: f64,
+    #[serde(default = "default_groove_open_u")]
+    pub groove_open_u: f64,
     /// How strands end; `None` is a point, or flat where some of the width is left at the tip.
     #[serde(default)]
     pub tip: Option<String>,
     /// Share of its width a strand keeps at its tip; `None` keeps all of it for a blunt cap and nothing otherwise.
     #[serde(default)]
     pub tip_width: Option<f64>,
+    /// Share of its thickness a strand keeps at its tip; `None` matches the width taper.
+    #[serde(default)]
+    pub tip_thickness: Option<f64>,
     /// Share of its length below which a strand narrows to that; `None` is the lower half.
     #[serde(default)]
     pub taper_from: Option<f64>,
+    /// Flattens cross-section crest thickness smoothly near `u -> 0` in `[0, 1]`.
+    #[serde(default)]
+    pub root_flatness: f64,
+    /// Closure mode for strands carrying an authored `cut` outline (`"feathered"` or `"blunt"`).
+    #[serde(default = "default_cut_tip")]
+    pub cut_tip: String,
     /// Runs a smooth curve through the guide points and adds rings where it turns more than this.
     #[serde(default)]
     pub max_turn_deg: Option<f64>,
@@ -200,6 +272,7 @@ pub struct ResolvedSpec {
     pub section: SectionProfile,
     /// How the strands end that do not say how wide their tip is.
     pub tip: TipShape,
+    pub cut_tip: CutTip,
     pub uv_layout: UvLayout,
     pub uv_density: UvDensity,
 }
@@ -222,22 +295,35 @@ impl CardsSpec {
                 &self.section,
                 self.custom_section.as_deref(),
                 self.custom_closed,
+                self.custom_creases.as_deref(),
                 self.grooves,
+                self.groove_depth,
+                self.groove_open_u,
             )?,
             tip: self.tip_shape()?,
+            cut_tip: CutTip::parse(&self.cut_tip)?,
             uv_layout: parse_uv_layout(&self.uv_layout)?,
             uv_density: parse_uv_density(&self.uv_density)?,
         };
         if let Some(share) = self.tip_width
-            && !(0.0..=1.0).contains(&share)
+            && (!share.is_finite() || !(0.0..=1.0).contains(&share))
         {
-            return Err("tip_width must be in [0, 1]".into());
+            return Err("tip_width must be finite and in [0, 1]".into());
         }
+        if let Some(share) = self.tip_thickness
+            && (!share.is_finite() || !(0.0..=1.0).contains(&share))
+        {
+            return Err("tip_thickness must be finite and in [0, 1]".into());
+        }
+        if !self.root_flatness.is_finite() || !(0.0..=1.0).contains(&self.root_flatness) {
+            return Err("root_flatness must be finite and in [0, 1]".into());
+        }
+        let narrows_thickness = self.tip_thickness.is_some_and(|share| share < 1.0);
         if let Some(share) = self.taper_from {
-            if !(0.0..1.0).contains(&share) {
+            if !share.is_finite() || !(0.0..1.0).contains(&share) {
                 return Err("taper_from is a share of the length, from 0 to below 1".into());
             }
-            if resolved.tip.left >= 1.0 {
+            if resolved.tip.left >= 1.0 && !narrows_thickness {
                 return Err(
                     "taper_from has no effect on a tip that keeps its whole width; give `tip_width` below 1".into(),
                 );
@@ -273,11 +359,17 @@ impl CanopySpec {
         CardsSpec {
             section: self.section.clone(),
             custom_section: self.custom_section.clone(),
-            grooves: self.grooves,
             custom_closed: self.custom_closed,
+            custom_creases: self.custom_creases.clone(),
+            grooves: self.grooves,
+            groove_depth: self.groove_depth,
+            groove_open_u: self.groove_open_u,
             tip: self.tip.clone(),
             tip_width: self.tip_width,
+            tip_thickness: self.tip_thickness,
             taper_from: self.taper_from,
+            root_flatness: self.root_flatness,
+            cut_tip: self.cut_tip.clone(),
             max_turn_deg: self.max_turn_deg,
             root_thickness_floor: self.root_thickness_floor,
             uv_pad: self.uv_pad,

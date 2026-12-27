@@ -1,7 +1,77 @@
 //! Anime cross-section profiles, crease layout, convex cap decomposition, and tip modes.
 
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
 use kata_lib::loft::step;
 use serde::{Deserialize, Serialize};
+
+const HAIR_CONFIG_JSON: &str = include_str!("../../../assets/hair.json");
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HairConfig {
+    pub sections: BTreeMap<String, SectionAsset>,
+    pub grooves: GrooveConfig,
+    pub taper: TaperConfig,
+    pub cut: CutConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SectionAsset {
+    pub closed: bool,
+    pub right_edge: usize,
+    pub vertices: Vec<VertexAsset>,
+    #[serde(default)]
+    pub cap_faces: Option<Vec<Vec<usize>>>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VertexAsset {
+    pub x: f64,
+    pub y: f64,
+    pub u_s: f64,
+    pub is_outer: bool,
+    pub crease: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrooveConfig {
+    pub width: f64,
+    pub default_depth: f64,
+    pub default_open_u: f64,
+    pub closed_fraction: f64,
+    pub max_grooves: usize,
+    pub max_clearance_fraction: f64,
+    pub supported_sections: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaperConfig {
+    pub full_share: f64,
+    pub root_flat_span_u: f64,
+    pub chisel_width: f64,
+    pub chisel_height: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CutConfig {
+    pub felt_depths: f64,
+    pub taper_u: f64,
+    pub blade_bias: f64,
+}
+
+/// Shared hair section, groove, taper, and cut configuration loaded once from `assets/hair.json`.
+#[must_use]
+pub fn hair_config() -> &'static HairConfig {
+    static CONFIG: OnceLock<HairConfig> = OnceLock::new();
+    CONFIG.get_or_init(|| serde_json::from_str(HAIR_CONFIG_JSON).expect("bundled assets/hair.json"))
+}
 
 /// One vertex along a cross-section profile in normalized `(x, y)` coordinates.
 ///
@@ -13,6 +83,8 @@ pub struct ProfileVertex {
     pub y: f64,
     /// Depth of the groove here below `y`, where it is fully open.
     pub groove: f64,
+    /// Curve parameter at which grooves reach full depth.
+    pub groove_open_u: f64,
     /// Normalized parameter in `[0, 1]` across the strand width for UV0 `u`.
     pub u_s: f64,
     /// Whether this vertex lies on the exterior/outer wall (for UV1 inner/outer wall separation).
@@ -25,7 +97,15 @@ impl ProfileVertex {
     /// Its height at a place of the strand, given by the curve parameter.
     #[must_use]
     pub fn height(&self, curve_u: f64) -> f64 {
-        let open = (1.0 - GROOVES_CLOSED).mul_add(step(0.0, GROOVES_OPEN, curve_u), GROOVES_CLOSED);
+        if self.groove == 0.0 {
+            return self.y;
+        }
+        let closed = hair_config().grooves.closed_fraction;
+        let open = if self.groove_open_u <= 1e-12 {
+            1.0
+        } else {
+            (1.0 - closed).mul_add(step(0.0, self.groove_open_u, curve_u), closed)
+        };
         self.groove.mul_add(-open, self.y)
     }
 }
@@ -35,6 +115,7 @@ const fn pv(x: f64, y: f64, u_s: f64, is_outer: bool, crease: bool) -> ProfileVe
         x,
         y,
         groove: 0.0,
+        groove_open_u: 0.5,
         u_s,
         is_outer,
         crease,
@@ -56,22 +137,11 @@ pub struct SectionProfile {
     /// Index of the rightmost side-edge vertex separating outer (`0..=right_edge`) and inner (`right_edge..len, 0`).
     pub right_edge: usize,
     pub vertices: Vec<ProfileVertex>,
-    /// Strictly outward-facing tip-cap faces (CCW in 2D `(x, y)`, reversed for root caps).
+    /// Strictly outward-facing tip-cap faces (CCW in 2D `(x, y)`).
     pub cap_faces: Vec<Vec<usize>>,
+    /// Strictly outward-facing root-cap faces (CCW in 2D `(x, y)` at `curve_u = 0.0`, reversed on emission).
+    pub root_cap_faces: Vec<Vec<usize>>,
 }
-
-/// Half the width of a groove and its depth, as shares of half the width and of the height of the section as drawn.
-const GROOVE_WIDTH: f64 = 0.06;
-const GROOVE_DEPTH: f64 = 0.5;
-const MOST_GROOVES: usize = 4;
-/// Share of a strand's length below which its grooves are fully open, and how far they are open at the root, where its
-/// surface is nearly whole.
-const GROOVES_OPEN: f64 = 0.5;
-const GROOVES_CLOSED: f64 = 0.1;
-
-/// Size of a chiseled tip as shares of the strand's width and height.
-pub const CHISEL_WIDTH: f64 = 0.14;
-pub const CHISEL_HEIGHT: f64 = 0.18;
 
 /// Tip closure mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -91,6 +161,24 @@ impl TipMode {
             other => Err(format!(
                 "unknown tip mode {other:?}; choose 'welded_point', 'quad_chisel', or 'blunt_cap'"
             )),
+        }
+    }
+}
+
+/// How an authored `cut` outline closes at the strand end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CutTip {
+    Feathered,
+    Blunt,
+}
+
+impl CutTip {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "feathered" => Ok(Self::Feathered),
+            "blunt" => Ok(Self::Blunt),
+            other => Err(format!("unknown cut_tip {other:?}; choose 'feathered' or 'blunt'")),
         }
     }
 }
@@ -171,7 +259,6 @@ fn ear_clip_cap_faces(verts: &[ProfileVertex]) -> Vec<Vec<usize>> {
         return Vec::new();
     }
     let pt = |i: usize| [verts[i].x, verts[i].y];
-    // Tip cap boundary is the reverse of the ring 0 -> 1 -> ... -> m-1 (i.e. 0, m-1, m-2, ..., 1).
     let mut poly: Vec<usize> = std::iter::once(0).chain((1..m).rev()).collect();
     let mut tris: Vec<[usize; 3]> = Vec::with_capacity(m - 2);
 
@@ -197,7 +284,6 @@ fn ear_clip_cap_faces(verts: &[ProfileVertex]) -> Vec<Vec<usize>> {
             }
         }
         if !clipped {
-            // Degenerate/collinear fallback: clip the largest-area remaining ear.
             let best = (0..len)
                 .max_by(|&a, &b| {
                     let ca = cross_2d(pt(poly[(a + len - 1) % len]), pt(poly[a]), pt(poly[(a + 1) % len]));
@@ -213,7 +299,6 @@ fn ear_clip_cap_faces(verts: &[ProfileVertex]) -> Vec<Vec<usize>> {
         tris.push([poly[0], poly[1], poly[2]]);
     }
 
-    // Greedily merge pairs of triangles sharing an opposite diagonal into strictly convex quads.
     let mut used = vec![false; tris.len()];
     let mut faces: Vec<Vec<usize>> = Vec::with_capacity(tris.len());
     for i in 0..tris.len() {
@@ -234,7 +319,6 @@ fn ear_clip_cap_faces(verts: &[ProfileVertex]) -> Vec<Vec<usize>> {
                 for e2 in 0..3 {
                     if t2[e2] == b && t2[(e2 + 1) % 3] == a {
                         let d = t2[(e2 + 2) % 3];
-                        // Candidate quad [c, a, d, b] must be strictly convex with positive cross at all 4 corners.
                         let quad = [c, a, d, b];
                         let convex =
                             (0..4).all(|k| cross_2d(pt(quad[k]), pt(quad[(k + 1) % 4]), pt(quad[(k + 2) % 4])) > 1e-12);
@@ -260,11 +344,23 @@ impl SectionProfile {
         name: &str,
         custom: Option<&[[f64; 2]]>,
         custom_closed: bool,
+        custom_creases: Option<&[usize]>,
         grooves: usize,
+        groove_depth: f64,
+        groove_open_u: f64,
     ) -> Result<Self, String> {
-        let mut profile = Self::drawn(name, custom, custom_closed)?;
+        if custom.is_none() && custom_creases.is_some() {
+            return Err("custom_creases requires custom_section".into());
+        }
+        if !groove_depth.is_finite() || !(0.0..=1.0).contains(&groove_depth) {
+            return Err("groove_depth must be finite and in [0, 1]".into());
+        }
+        if !groove_open_u.is_finite() || !(0.0..=1.0).contains(&groove_open_u) {
+            return Err("groove_open_u must be finite and in [0, 1]".into());
+        }
+        let mut profile = Self::drawn(name, custom, custom_closed, custom_creases)?;
         if grooves > 0 {
-            profile = profile.grooved(grooves)?;
+            profile = profile.grooved(grooves, groove_depth, groove_open_u)?;
         }
         let extent = |of: fn(&ProfileVertex) -> f64| {
             let [low, high] = profile
@@ -284,11 +380,30 @@ impl SectionProfile {
         Ok(profile)
     }
 
+    /// Interpolates the inner wall height at normalized coordinate `x` (left-to-right).
+    fn sample_inner_y(&self, x: f64) -> f64 {
+        let inner: Vec<ProfileVertex> = std::iter::once(self.vertices[0])
+            .chain(self.vertices[self.right_edge..].iter().copied().rev())
+            .collect();
+        let idx = inner.partition_point(|v| v.x < x).clamp(1, inner.len() - 1);
+        let [from, to] = [inner[idx - 1], inner[idx]];
+        let span = to.x - from.x;
+        let along = if span.abs() > 1e-12 {
+            ((x - from.x) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (to.y - from.y).mul_add(along, from.y)
+    }
+
     /// The same section with narrow grooves evenly across its outer wall.
-    fn grooved(self, grooves: usize) -> Result<Self, String> {
-        if self.name != "crescent" || grooves > MOST_GROOVES {
+    fn grooved(self, grooves: usize, groove_depth: f64, groove_open_u: f64) -> Result<Self, String> {
+        let cfg = &hair_config().grooves;
+        let supported = cfg.supported_sections.iter().any(|s| s == &self.name);
+        if !supported || grooves > cfg.max_grooves {
             return Err(format!(
-                "grooves are cut into a \"crescent\", at most {MOST_GROOVES}; draw others as a custom_section"
+                "grooves are cut into \"crescent\", \"blade\", or \"m_ridge\", at most {}; draw others as a custom_section",
+                cfg.max_grooves
             ));
         }
         let on_wall = |x: f64, groove: f64| {
@@ -301,20 +416,41 @@ impl SectionProfile {
             let u_s = (to.u_s - from.u_s).mul_add(along, from.u_s);
             ProfileVertex {
                 groove,
+                groove_open_u,
                 ..pv(x, height, u_s, true, groove > 0.0)
             }
         };
-        let mut outer = vec![self.vertices[0], self.vertices[1]];
+
+        let w = cfg.width;
+        let mut intervals: Vec<(f64, f64)> = Vec::with_capacity(grooves);
+        let mut inserted: Vec<ProfileVertex> = Vec::with_capacity(3 * grooves);
         for k in 1..=grooves {
             #[allow(clippy::cast_precision_loss)]
             let middle = (2.0 * k as f64).mul_add(1.0 / (grooves + 1) as f64, -1.0);
-            outer.extend([
-                on_wall(middle - GROOVE_WIDTH, 0.0),
-                on_wall(middle, GROOVE_DEPTH),
-                on_wall(middle + GROOVE_WIDTH, 0.0),
+            let outer_y = on_wall(middle, 0.0).y;
+            let inner_y = self.sample_inner_y(middle);
+            let clearance = (outer_y - inner_y).max(0.0);
+            // Scale groove depth within local wall thickness so concave undersides never self-intersect.
+            let depth = groove_depth * cfg.max_clearance_fraction * clearance;
+            intervals.push((middle - w - 1e-4, middle + w + 1e-4));
+            inserted.extend([
+                on_wall(middle - w, 0.0),
+                on_wall(middle, depth),
+                on_wall(middle + w, 0.0),
             ]);
         }
-        outer.extend_from_slice(&self.vertices[self.right_edge - 1..=self.right_edge]);
+
+        let mut outer = Vec::with_capacity(self.right_edge + 1 + inserted.len());
+        outer.push(self.vertices[0]);
+        for &v in &self.vertices[1..self.right_edge] {
+            if !intervals.iter().any(|&(lo, hi)| v.x >= lo && v.x <= hi) {
+                outer.push(v);
+            }
+        }
+        outer.extend(inserted);
+        outer.push(self.vertices[self.right_edge]);
+        outer.sort_by(|a, b| a.x.total_cmp(&b.x));
+
         let right_edge = outer.len() - 1;
         outer.extend_from_slice(&self.vertices[self.right_edge + 1..]);
         let open: Vec<ProfileVertex> = outer
@@ -324,9 +460,17 @@ impl SectionProfile {
                 ..vertex
             })
             .collect();
+        let at_root: Vec<ProfileVertex> = outer
+            .iter()
+            .map(|&vertex| ProfileVertex {
+                y: vertex.height(0.0),
+                ..vertex
+            })
+            .collect();
         Ok(Self {
             right_edge,
             cap_faces: ear_clip_cap_faces(&open),
+            root_cap_faces: ear_clip_cap_faces(&at_root),
             vertices: outer,
             ..self
         })
@@ -378,55 +522,45 @@ impl SectionProfile {
         self
     }
 
-    fn drawn(name: &str, custom: Option<&[[f64; 2]]>, custom_closed: bool) -> Result<Self, String> {
+    fn drawn(
+        name: &str,
+        custom: Option<&[[f64; 2]]>,
+        custom_closed: bool,
+        custom_creases: Option<&[usize]>,
+    ) -> Result<Self, String> {
         if let Some(pts) = custom {
-            return Self::from_custom(pts, custom_closed);
+            return Self::from_custom(pts, custom_closed, custom_creases);
         }
-        match name {
-            "flat" => Ok(Self {
-                name: "flat".to_owned(),
-                closed: false,
-                right_edge: 1,
-                vertices: vec![pv(-1.0, 0.0, 0.0, true, true), pv(1.0, 0.0, 1.0, true, true)],
-                cap_faces: Vec::new(),
-            }),
-            "crescent" => Ok(Self {
-                name: "crescent".to_owned(),
-                closed: true,
-                right_edge: 4,
-                vertices: vec![
-                    pv(-1.0, 0.0, 0.0, true, true),
-                    pv(-0.72, 0.75, 0.18, true, false),
-                    pv(0.0, 1.0, 0.50, true, false),
-                    pv(0.72, 0.75, 0.82, true, false),
-                    pv(1.0, 0.0, 1.0, true, true),
-                    pv(0.58, -0.38, 0.79, false, false),
-                    pv(0.0, -0.45, 0.50, false, false),
-                    pv(-0.58, -0.38, 0.21, false, false),
-                ],
-                cap_faces: vec![vec![0, 7, 2, 1], vec![7, 6, 5, 2], vec![2, 5, 4, 3]],
-            }),
-            "diamond" => Ok(Self {
-                name: "diamond".to_owned(),
-                closed: true,
-                right_edge: 4,
-                vertices: vec![
-                    pv(-1.0, 0.0, 0.0, true, true),
-                    pv(-0.52, 0.66, 0.26, true, false),
-                    pv(0.0, 1.0, 0.50, true, false),
-                    pv(0.52, 0.66, 0.74, true, false),
-                    pv(1.0, 0.0, 1.0, true, true),
-                    pv(0.0, -0.55, 0.50, false, false),
-                ],
-                cap_faces: vec![vec![0, 5, 2, 1], vec![2, 5, 4, 3]],
-            }),
-            other => Err(format!(
-                "unknown section {other:?}; choose 'flat', 'crescent' or 'diamond'"
-            )),
-        }
+        let cfg = hair_config();
+        let Some(asset) = cfg.sections.get(name) else {
+            return Err(format!(
+                "unknown section {name:?}; choose 'flat', 'crescent', 'diamond', 'blade', 'm_ridge', or 'wedge'"
+            ));
+        };
+        let vertices: Vec<ProfileVertex> = asset
+            .vertices
+            .iter()
+            .map(|v| pv(v.x, v.y, v.u_s, v.is_outer, v.crease))
+            .collect();
+        let cap_faces = if !asset.closed {
+            Vec::new()
+        } else if let Some(explicit) = &asset.cap_faces {
+            explicit.clone()
+        } else {
+            ear_clip_cap_faces(&vertices)
+        };
+        Ok(Self {
+            name: name.to_owned(),
+            closed: asset.closed,
+            right_edge: asset.right_edge,
+            vertices,
+            root_cap_faces: cap_faces.clone(),
+            cap_faces,
+        })
     }
 
-    fn from_custom(pts: &[[f64; 2]], closed: bool) -> Result<Self, String> {
+    #[allow(clippy::too_many_lines)]
+    fn from_custom(pts: &[[f64; 2]], closed: bool, custom_creases: Option<&[usize]>) -> Result<Self, String> {
         let min_pts = if closed { 4 } else { 2 };
         if pts.len() < min_pts {
             return Err(format!(
@@ -438,53 +572,63 @@ impl SectionProfile {
         if pts.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
             return Err("custom section coordinates must be finite".into());
         }
+        let mut user_creases = vec![false; pts.len()];
+        if let Some(indices) = custom_creases {
+            for &idx in indices {
+                if idx >= pts.len() {
+                    return Err(format!(
+                        "custom_creases index {idx} out of range for custom_section with {} points",
+                        pts.len()
+                    ));
+                }
+                user_creases[idx] = true;
+            }
+        }
 
-        let mut ordered = pts.to_vec();
-        let n = ordered.len();
-        validate_custom_polygon(&ordered, closed)?;
+        validate_custom_polygon(pts, closed)?;
+        let mut flagged: Vec<([f64; 2], bool)> = pts.iter().copied().zip(user_creases).collect();
+        let n = flagged.len();
         let right_edge = if closed {
             // Built-in closed profiles wind CW in 2D (x, y) (negative shoelace area) from leftmost vertex 0
             // along the outer (+y) wall to rightmost vertex `right_edge`, then back along the inner (-y) wall.
             let mut area2 = 0.0_f64;
             for i in 0..n {
-                let a = ordered[i];
-                let b = ordered[(i + 1) % n];
+                let a = flagged[i].0;
+                let b = flagged[(i + 1) % n].0;
                 area2 += a[0].mul_add(b[1], -(b[0] * a[1]));
             }
             if area2.abs() <= 1e-12 {
                 return Err("custom closed section must enclose a non-zero area".into());
             }
             if area2 > 0.0 {
-                ordered.reverse();
+                flagged.reverse();
             }
-            // Rotate so vertex 0 is leftmost (min x, tie-broken by lowest y).
-            let left_idx = ordered
+            // Rotate so vertex 0 is leftmost (min x, tie-broken by lowest y), preserving crease flags.
+            let left_idx = flagged
                 .iter()
                 .enumerate()
-                .min_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
+                .min_by(|(_, (a, _)), (_, (b, _))| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
                 .map_or(0, |(i, _)| i);
-            ordered.rotate_left(left_idx);
-            ordered
+            flagged.rotate_left(left_idx);
+            flagged
                 .iter()
                 .enumerate()
                 .skip(1)
-                .max_by(|(_, a), (_, b)| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
+                .max_by(|(_, (a, _)), (_, (b, _))| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])))
                 .map_or(n / 2, |(i, _)| i)
                 .clamp(2, n - 2)
         } else {
-            if ordered[0][0] > ordered[n - 1][0] {
-                ordered.reverse();
+            if flagged[0].0[0] > flagged[n - 1].0[0] {
+                flagged.reverse();
             }
             n - 1
         };
 
-        // Compute strictly monotonic arc-length u_s along the outer wall (0..=right_edge) and inner wall
-        // (right_edge..n -> 0) so vertical side edges never collapse to zero-width UV strips.
         let mut u_vals = vec![0.0_f64; n];
         let mut outer_arc = vec![0.0_f64; right_edge + 1];
         for i in 0..right_edge {
-            let dx = ordered[i + 1][0] - ordered[i][0];
-            let dy = ordered[i + 1][1] - ordered[i][1];
+            let dx = flagged[i + 1].0[0] - flagged[i].0[0];
+            let dy = flagged[i + 1].0[1] - flagged[i].0[1];
             outer_arc[i + 1] = outer_arc[i] + dx.hypot(dy);
         }
         let outer_total = outer_arc[right_edge];
@@ -500,8 +644,8 @@ impl SectionProfile {
             let inner_steps = n - right_edge;
             let mut inner_arc = vec![0.0_f64; inner_steps + 1];
             for k in 0..inner_steps {
-                let a = ordered[(right_edge + k) % n];
-                let b = ordered[(right_edge + k + 1) % n];
+                let a = flagged[(right_edge + k) % n].0;
+                let b = flagged[(right_edge + k + 1) % n].0;
                 inner_arc[k + 1] = inner_arc[k] + (b[0] - a[0]).hypot(b[1] - a[1]);
             }
             let inner_total = inner_arc[inner_steps];
@@ -517,9 +661,9 @@ impl SectionProfile {
         }
 
         let mut vertices = Vec::with_capacity(n);
-        for (i, &[x, y]) in ordered.iter().enumerate() {
+        for (i, &([x, y], user_crease)) in flagged.iter().enumerate() {
             let is_outer = !closed || i <= right_edge;
-            let crease = i == 0 || i == right_edge;
+            let crease = i == 0 || i == right_edge || user_crease;
             vertices.push(pv(x, y, u_vals[i], is_outer, crease));
         }
         let cap_faces = if closed {
@@ -532,6 +676,7 @@ impl SectionProfile {
             closed,
             right_edge,
             vertices,
+            root_cap_faces: cap_faces.clone(),
             cap_faces,
         })
     }

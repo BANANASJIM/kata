@@ -10,11 +10,11 @@ use crate::builder::{
     CardBuilder, DiscreteIntSource, collect_discrete_int_columns, majority_i32, read_curve_root_uv,
     subset_discrete_ints,
 };
-use crate::cut::{Outline, columns, draw_back};
+use crate::cut::{Outline, columns, draw_back, draw_back_feathered, finish_feathered_cut};
 use crate::diag::{Event, Measurement};
 use crate::fork::{Trunk, emit_fork};
 use crate::report::{ForkRecord, Zone};
-use crate::section::{SectionProfile, TipMode, Wall};
+use crate::section::{CutTip, SectionProfile, TipMode, Wall};
 use crate::spec::{CardsSpec, ResolvedSpec, UvDensity, UvLayout};
 use crate::station::{edge_regions, morph_at_vertex, rotated_frame, station_dims};
 use crate::taper::Guides;
@@ -29,6 +29,7 @@ pub struct SweepContext<'a> {
     /// Strip coordinates of the outer and inner wall's vertices.
     pub wall_u: [Vec<f64>; 2],
     tips: BTreeMap<usize, TipMode>,
+    pub cut_tip: CutTip,
     pub root_uvs: Option<Vec<[f32; 2]>>,
     pub segments: Vec<Segment>,
     pub seg_frames: Vec<Vec<RmfFrame>>,
@@ -63,6 +64,7 @@ impl<'a> SweepContext<'a> {
             wall_u: [Wall::Outer, Wall::Inner].map(|wall| resolved.section.wall_u(wall)),
             section: resolved.section,
             tips: guides.tips.clone(),
+            cut_tip: resolved.cut_tip,
             root_uvs: read_curve_root_uv(graph),
             seg_frames: resolve_graph_frames(graph),
             u_norm: graph.vertex_arc_parameters().1,
@@ -220,9 +222,15 @@ impl<'a> SweepContext<'a> {
         self.tips.contains_key(&last).then(|| self.graph.cut(last)).flatten()
     }
 
+    /// Whether a segment ends in a feathered knife-edge `cut` (welded closure, no tip cap).
+    pub fn is_feathered_cut(&self, seg_idx: usize) -> bool {
+        self.section.closed && self.cut_tip == CutTip::Feathered && self.cut_of(seg_idx).is_some()
+    }
+
     /// Whether any end below a segment is closed by a cap.
     pub fn has_capped_end(&self, seg_idx: usize) -> bool {
-        let own = self.tip_of(seg_idx).is_some_and(|tip| tip != TipMode::WeldedPoint);
+        let own =
+            self.tip_of(seg_idx).is_some_and(|tip| tip != TipMode::WeldedPoint) && !self.is_feathered_cut(seg_idx);
         let mut children = self.children_of_seg[seg_idx].iter();
         self.section.closed && (own || children.any(|&child| self.has_capped_end(child)))
     }
@@ -435,7 +443,8 @@ pub fn sweep_segment(
         });
     }
 
-    let stop_before_end = has_children || tip != TipMode::BluntCap;
+    let feathered_cut = !has_children && ctx.is_feathered_cut(seg_idx);
+    let stop_before_end = has_children || tip != TipMode::BluntCap || feathered_cut;
     let body_end = if stop_before_end { n - 1 } else { n };
     let first_idx = state.start_vertex_idx.max(1);
 
@@ -462,9 +471,45 @@ pub fn sweep_segment(
     }
 
     let ends = cut.as_ref().map(|cut| columns(&ctx.section, cut)).transpose()?;
-    if let (Some(cut), Some(ends)) = (&cut, &ends) {
-        draw_back(builder, &ctx.section, &rings, cut, ends);
-    }
+    let feathered_edge = if feathered_cut {
+        let (Some(cut_outline), Some(ends_ref)) = (&cut, &ends) else {
+            unreachable!("feathered_cut requires a cut outline");
+        };
+        let vl = seg.vertices[n - 1];
+        let (_, rl, sl) = rotated_frame(frames[n - 1], ctx.graph.twists[vl]);
+        let (hwl, hthl) = station_dims(ctx, vl);
+        let center = ctx.graph.positions[vl];
+        let final_pos: Vec<DVec3> = ctx
+            .section
+            .vertices
+            .iter()
+            .map(|pv| center + sl * (pv.x * hwl) + rl * (pv.height(1.0) * hthl))
+            .collect();
+        let final_ungrooved_pos: Vec<DVec3> = ctx
+            .section
+            .vertices
+            .iter()
+            .map(|pv| center + sl * (pv.x * hwl) + rl * (pv.y * hthl))
+            .collect();
+        let final_morphs = morph_at_vertex(ctx.graph, vl);
+        let final_root_uv = ctx.root_uvs.as_ref().map_or([0.0, 0.0], |uvs| uvs[vl]);
+        Some(draw_back_feathered(
+            builder,
+            &ctx.section,
+            &rings,
+            &final_pos,
+            &final_ungrooved_pos,
+            &final_morphs,
+            final_root_uv,
+            cut_outline,
+            ends_ref,
+        ))
+    } else {
+        if let (Some(cut_outline), Some(ends_ref)) = (&cut, &ends) {
+            draw_back(builder, &ctx.section, &rings, cut_outline, ends_ref);
+        }
+        None
+    };
 
     builder.set_zone(Zone::Body, None);
     for (pair, &span_edge) in rings.windows(2).zip(&span_edge_idx) {
@@ -506,9 +551,11 @@ pub fn sweep_segment(
     } else {
         let vl = seg.vertices[n - 1];
         builder.set_zone(Zone::Tip, None);
-        builder.begin_ring(next_station(&rings));
         let (tl, rl, sl) = rotated_frame(frames[n - 1], ctx.graph.twists[vl]);
-        if tip == TipMode::BluntCap {
+        if let Some(edge) = &feathered_edge {
+            finish_feathered_cut(ctx, builder, last_ring, edge, (tl, sl), state, &end_edge_regions);
+        } else if tip == TipMode::BluntCap {
+            builder.begin_ring(next_station(&rings));
             if ctx.section.closed {
                 let section = ends.as_ref().map(|ends| ctx.section.clone().capped_by_columns(ends));
                 builder.cap_closed_ring(
@@ -526,6 +573,7 @@ pub fn sweep_segment(
                 );
             }
         } else {
+            builder.begin_ring(next_station(&rings));
             let (hwl, hthl) = station_dims(ctx, vl);
             let ml = morph_at_vertex(ctx.graph, vl);
             if let Some(uvs) = &ctx.root_uvs {

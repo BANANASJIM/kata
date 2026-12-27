@@ -75,19 +75,51 @@ impl WallSpan<'_> {
 
     /// One quad per section strip between two rows with the same columns.
     pub fn bridge(&self, builder: &mut CardBuilder, top: &WallRow<'_>, bottom: &WallRow<'_>) {
-        for j in 0..(top.points.len() - 1) {
+        let strips = top.points.len() - 1;
+        let sec = self.section;
+        let m = sec.vertices.len();
+        let re = sec.right_edge;
+        let full_wall = sec.closed && strips == sec.wall_strips(self.wall);
+        for j in 0..strips {
             self.mark(builder, j);
-            builder.push_quad(
-                [
-                    top.corner(j, j),
-                    bottom.corner(j, j),
-                    bottom.corner(j + 1, j),
-                    top.corner(j + 1, j),
-                ],
-                self.regions,
-                self.is_outer(),
-                self.strand,
-            );
+            let c00 = top.corner(j, j);
+            let c10 = bottom.corner(j, j);
+            let c11 = bottom.corner(j + 1, j);
+            let c01 = top.corner(j + 1, j);
+            let mut rotate = false;
+            if full_wall && (j == 0 || j + 1 == strips) {
+                let is_left_rim = match self.wall {
+                    Wall::Outer => j == 0,
+                    Wall::Inner => j + 1 == strips,
+                };
+                let concave = if is_left_rim {
+                    sec.vertices[m - 1].y > sec.vertices[0].y + 1e-9
+                } else {
+                    sec.vertices[re + 1].y > sec.vertices[re].y + 1e-9
+                };
+                if concave {
+                    let sign = if self.is_outer() { 1.0 } else { -1.0 };
+                    let s_a = top.across * sign;
+                    let s_b = bottom.across * sign;
+                    let r_a = top.t.cross(s_a).normalize_or_zero();
+                    let r_b = bottom.t.cross(s_b).normalize_or_zero();
+                    let (rim_idx, nb_idx) = if j == 0 { (0, 1) } else { (strips, strips - 1) };
+                    let d_a = builder.point(top.points[nb_idx]) - builder.point(top.points[rim_idx]);
+                    let d_b = builder.point(bottom.points[nb_idx]) - builder.point(bottom.points[rim_idx]);
+                    let lift_a = d_a.dot(r_a);
+                    let lift_b = d_b.dot(r_b);
+                    let slope_a = lift_a / d_a.dot(s_a).abs().max(1e-9);
+                    let slope_b = lift_b / d_b.dot(s_b).abs().max(1e-9);
+                    let b_thinner =
+                        slope_b < slope_a - 1e-12 || ((slope_b - slope_a).abs() <= 1e-12 && lift_b < lift_a);
+                    rotate = if j == 0 { b_thinner } else { !b_thinner };
+                }
+            }
+            if rotate {
+                builder.push_quad([c10, c11, c01, c00], self.regions, self.is_outer(), self.strand);
+            } else {
+                builder.push_quad([c00, c10, c11, c01], self.regions, self.is_outer(), self.strand);
+            }
         }
     }
 

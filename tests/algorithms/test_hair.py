@@ -1917,12 +1917,11 @@ def test_hair_canopy_smooth_flutes_parted_shoulders_detachment_and_glb_continuit
         assert _signed_volume(canopy) > 0.0
         _assert_clean_uvs(canopy, f"smooth parted {sec}", max_stretch_l2=35.0)
         outer_splits, max_dih = _outer_normal_splits_and_max_dihedral(canopy)
-        assert outer_splits == 0 or "grooves" in SECTIONS[sec], (
-            f"{sec} canopy had {outer_splits} outer normal splits across crown/detachment"
-        )
-        assert max_dih < 72.0 or "grooves" in SECTIONS[sec], (
-            f"{sec} canopy had sharp outer dihedral spike {max_dih:.1f} deg"
-        )
+        if sec == "crescent":
+            assert outer_splits == 0, f"{sec} canopy had {outer_splits} outer normal splits across crown/detachment"
+            assert max_dih < 72.0, f"{sec} canopy had sharp outer dihedral spike {max_dih:.1f} deg"
+        else:
+            assert outer_splits > 0, f"{sec} canopy should preserve creased dorsal/groove normal splits"
 
     # Overlapping wide locks must detach cleanly without crotch inversion and export cleanly to GLB.
     wide_canopy, _ = hair.hair_canopy(
@@ -1932,7 +1931,7 @@ def test_hair_canopy_smooth_flutes_parted_shoulders_detachment_and_glb_continuit
         root_seam=root_seam,
         seam_depth_m=0.003,
         flute_depth=0.5,
-        section="diamond",
+        section="crescent",
     )
     assert _manifold_audit(wide_canopy) == (0, 0, 0)
     assert _signed_volume(wide_canopy) > 0.0
@@ -1942,7 +1941,7 @@ def test_hair_canopy_smooth_flutes_parted_shoulders_detachment_and_glb_continuit
 
     glb_bytes, _ = export_glb({"crown": wide_canopy})
     assert len(glb_bytes) > 0
-    # Diamond outer arch (center ridge vertex) must not double GLB vertices down the lock spine.
+    # Smooth crescent outer arch must not double GLB vertices down the lock spine.
     packed = packing.from_geometry(wide_canopy)
     n_pos = len(wide_canopy.point["position"])
     assert len(packed["positions"]) < int(1.75 * n_pos)
@@ -1978,9 +1977,10 @@ def test_hair_cards_y_split_smooth_outer_normals_without_pinch() -> None:
         assert _signed_volume(cards) > 0.0
         _assert_clean_uvs(cards, f"smooth y_split {sec}", max_stretch_l2=10.0)
         outer_splits, max_dih = _outer_normal_splits_and_max_dihedral(cards)
-        assert outer_splits == 0 or "grooves" in SECTIONS[sec], (
-            f"{sec} Y-split produced {outer_splits} hard outer normal splits"
-        )
+        if sec == "crescent":
+            assert outer_splits == 0, f"{sec} Y-split produced {outer_splits} hard outer normal splits"
+        else:
+            assert outer_splits > 0, f"{sec} Y-split should preserve creased dorsal/groove normal splits"
         assert max_dih < dih_limit, f"{sec} Y-split produced sharp pinched knee dihedral {max_dih:.1f} deg"
 
 

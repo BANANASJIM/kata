@@ -4,16 +4,26 @@ use std::collections::BTreeMap;
 
 use kata_lib::curve::rmf::{ResampleSpec, curve_resample};
 use kata_lib::curve::{CurveGraph, TAPER_FROM, TIP_WIDTH, to_f32};
+use kata_lib::loft::step;
 use kata_model::Mesh;
 
 use crate::findings::strand_name;
-use crate::section::{CHISEL_HEIGHT, CHISEL_WIDTH, TipMode};
+use crate::section::{TipMode, hair_config};
 use crate::spec::{CardsSpec, ResolvedSpec};
 
-/// Share of the length over which a strand keeps its width by default.
-const FULL_SHARE: f64 = 0.5;
 /// Relative difference up to which widths count as one.
 const SAME: f32 = 1e-4;
+
+/// Smoothly scales cross-section crest thickness near `u -> 0` according to `root_flatness` in `[0, 1]`.
+#[must_use]
+pub fn root_flat_factor(u: f64, root_flatness: f64) -> f64 {
+    if root_flatness <= 0.0 {
+        return 1.0;
+    }
+    let span = hair_config().taper.root_flat_span_u;
+    let open = step(0.0, span, u);
+    root_flatness.mul_add(-(1.0 - open), 1.0)
+}
 
 /// How a strand ends.
 #[derive(Clone, Copy)]
@@ -63,8 +73,9 @@ pub fn guides(
     resolved: &ResolvedSpec,
     held: impl Fn(usize) -> f64,
 ) -> Result<Guides, String> {
+    let taper_cfg = hair_config().taper;
     let tip = resolved.tip;
-    let from = spec.taper_from.unwrap_or(FULL_SHARE);
+    let from = spec.taper_from.unwrap_or(taper_cfg.full_share);
     let smooth = spec
         .max_turn_deg
         .map(|max_turn_deg| {
@@ -86,17 +97,20 @@ pub fn guides(
     let taper = Taper {
         tip,
         asked_width: spec.tip_width,
+        asked_thickness: spec.tip_thickness,
+        root_flatness: spec.root_flatness,
         from,
-        asked: spec.tip_width.is_some() || spec.taper_from.is_some(),
+        asked: spec.tip_width.is_some() || spec.tip_thickness.is_some() || spec.taper_from.is_some(),
     };
     let tips = taper.apply(&mut graph, &held)?;
     if resolved.section.closed {
-        // QuadChisel scales tip thickness by CHISEL_HEIGHT during sweep, so sink the tip by that height.
+        // QuadChisel scales tip thickness by chisel_height during sweep, so sink the tip by that height.
         let mut restore = Vec::new();
         for (&last, &mode) in &tips {
             if mode == TipMode::QuadChisel {
                 restore.push((last, graph.thicknesses[last]));
-                graph.thicknesses[last] = to_f32((f64::from(graph.thicknesses[last]) * CHISEL_HEIGHT).max(2e-4));
+                graph.thicknesses[last] =
+                    to_f32((f64::from(graph.thicknesses[last]) * taper_cfg.chisel_height).max(2e-4));
             }
         }
         graph.sink_to_middle();
@@ -112,13 +126,23 @@ struct Taper {
     from: f64,
     /// Share of the width that the author asked for at every tip.
     asked_width: Option<f64>,
+    /// Optional independent share of thickness kept at every tip.
+    asked_thickness: Option<f64>,
+    /// Root crest flattening in `[0, 1]`.
+    root_flatness: f64,
     /// Whether the author asked for it, so that it also narrows widths given point by point.
     asked: bool,
 }
 
 impl Taper {
     fn apply(&self, graph: &mut CurveGraph, held: &impl Fn(usize) -> f64) -> Result<BTreeMap<usize, TipMode>, String> {
+        let taper_cfg = hair_config().taper;
         let (_, u) = graph.vertex_arc_parameters();
+        if self.root_flatness > 0.0 {
+            for (v, th) in graph.thicknesses.iter_mut().enumerate() {
+                *th *= to_f32(root_flat_factor(u[v], self.root_flatness));
+            }
+        }
         let segments = graph.segments();
         let mut strand = vec![0; segments.len()];
         let mut roots = 0;
@@ -156,7 +180,8 @@ impl Taper {
                 None => own,
             };
             tips.insert(last, mode);
-            if left >= 1.0 {
+            let th_left = self.asked_thickness.unwrap_or(left);
+            if left >= 1.0 && th_left >= 1.0 {
                 if own_from.is_some() {
                     let why = if graph.cut(last).is_some() {
                         "its `cut` goes across the whole width; give it a `tip_width` below 1 to narrow it as well"
@@ -180,14 +205,20 @@ impl Taper {
                 .max(u[segment.vertices[0]])
                 .max(held(strand[i]));
             let chisel = mode == TipMode::QuadChisel;
-            let end = if chisel { left.max(CHISEL_WIDTH) } else { left };
+            let w_end = if chisel { left.max(taper_cfg.chisel_width) } else { left };
+            let th_end = if chisel {
+                th_left.max(taper_cfg.chisel_height)
+            } else {
+                th_left
+            };
             for &v in &segment.vertices {
                 // The chisel itself takes its share of the full size at the tip.
                 if u[v] > start && !(chisel && v == last) {
                     let t = (u[v] - start) / (1.0 - start);
-                    let factor = to_f32((1.0 - end).mul_add(-t * t, 1.0));
-                    graph.widths[v] *= factor;
-                    graph.thicknesses[v] *= factor;
+                    let w_factor = to_f32((1.0 - w_end).mul_add(-t * t, 1.0));
+                    let th_factor = to_f32((1.0 - th_end).mul_add(-t * t, 1.0));
+                    graph.widths[v] *= w_factor;
+                    graph.thicknesses[v] *= th_factor;
                 }
             }
         }

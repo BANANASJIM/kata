@@ -12,11 +12,12 @@ use crate::builder::{
     CardBuilder, DiscreteIntSource, collect_discrete_int_columns, majority_i32, read_curve_root_uv, split_cap_v_ranges,
     subset_discrete_ints,
 };
-use crate::section::{SectionProfile, TipMode};
+use crate::section::{SectionProfile, TipMode, hair_config};
 use crate::spec::{
     default_root_thickness_floor, default_section, default_tip, default_true, default_uv_density, default_uv_layout,
     default_uv_pad, default_uv_slots, parse_uv_density, parse_uv_layout,
 };
+use crate::taper::root_flat_factor;
 use crate::uv::slots::{compute_uv_slots, resolve_shared_slot_keys};
 
 const MIN_LEN: f64 = 1e-9;
@@ -33,10 +34,14 @@ pub struct SheetSpec {
     pub custom_section: Option<Vec<[f64; 2]>>,
     #[serde(default = "default_true")]
     pub custom_closed: bool,
+    #[serde(default)]
+    pub custom_creases: Option<Vec<usize>>,
     #[serde(default = "default_tip")]
     pub tip: String,
     #[serde(default)]
     pub thickness_m: Option<f64>,
+    #[serde(default)]
+    pub root_flatness: f64,
     #[serde(default = "default_root_thickness_floor")]
     pub root_thickness_floor: f64,
     #[serde(default)]
@@ -142,8 +147,17 @@ fn sample_rail(
 /// Lofts paired left/right directed edge curves into anime hair sheets sharing the `hair_cards` section, tip, and UV core.
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss, clippy::similar_names)]
 pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), String> {
-    let section = SectionProfile::resolve(&spec.section, spec.custom_section.as_deref(), spec.custom_closed, 0)?
-        .resting_on_rims();
+    let groove_cfg = &hair_config().grooves;
+    let section = SectionProfile::resolve(
+        &spec.section,
+        spec.custom_section.as_deref(),
+        spec.custom_closed,
+        spec.custom_creases.as_deref(),
+        0,
+        groove_cfg.default_depth,
+        groove_cfg.default_open_u,
+    )?
+    .resting_on_rims();
     let tip_mode = TipMode::parse(&spec.tip)?;
     let uv_layout = parse_uv_layout(&spec.uv_layout)?;
     let uv_density = parse_uv_density(&spec.uv_density)?;
@@ -151,6 +165,9 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
         && (!th.is_finite() || th < 0.0)
     {
         return Err("thickness_m must be finite and nonnegative".into());
+    }
+    if !spec.root_flatness.is_finite() || !(0.0..=1.0).contains(&spec.root_flatness) {
+        return Err("root_flatness must be finite and in [0, 1]".into());
     }
     if !spec.root_thickness_floor.is_finite() || !(0.0..=1.0).contains(&spec.root_thickness_floor) {
         return Err("root_thickness_floor must be finite and in [0, 1]".into());
@@ -416,8 +433,9 @@ pub fn sheet(rails: &Mesh, spec: &SheetSpec) -> Result<(Mesh, SheetReport), Stri
             let s_vec = span.try_normalize().unwrap_or(fallback_s);
             let r_vec = t.cross(s_vec).try_normalize().unwrap_or(fallback_n);
             let hw = (width * 0.5).max(1e-4);
-            let raw_th = spec.thickness_m.unwrap_or_else(|| f64::midpoint(l_th[i], r_th[i]));
             let u_i = (s_arc[i] / total_arc).clamp(0.0, 1.0);
+            let raw_th = spec.thickness_m.unwrap_or_else(|| f64::midpoint(l_th[i], r_th[i]))
+                * root_flat_factor(u_i, spec.root_flatness);
             let root_floor = hw * spec.root_thickness_floor * (1.0 - u_i);
             let hth = if section.closed {
                 (raw_th * 0.5).max(root_floor).max(1e-4)
