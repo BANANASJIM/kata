@@ -18,6 +18,7 @@ pub mod mesh;
 pub mod noise;
 pub mod outline;
 pub mod panels;
+pub mod patch_sculpt;
 mod pmx;
 pub mod polyline;
 pub mod project;

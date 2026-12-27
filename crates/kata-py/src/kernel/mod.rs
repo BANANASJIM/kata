@@ -229,6 +229,7 @@ fn register_geometry(module: &Bound<'_, PyModule>) -> PyResult<()> {
         deform::kernel_deform_apply,
         deform::kernel_deform_residual,
         deform::kernel_deform_displace,
+        deform::kernel_patch_sculpt,
         deform::kernel_deform_points,
         deform::kernel_deform_skeleton,
         deform::kernel_geodesic_weights,

@@ -42,17 +42,26 @@ def deform_residual(  # noqa: PLR0913
     return _mesh(part), report
 
 
-def deform_displace(
+def deform_displace(  # noqa: PLR0913
     mesh: Mesh,
     displacements: ArrayLike,
     *,
     transport: str = "surface",
     folds: Mapping[str, float] | None = None,
     gap: float | None = None,
+    rotations: ArrayLike | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Apply per-vertex displacements to a kernel mesh with surface or vertex morph transport."""
-    part, report = _kata.kernel_deform_displace(_part(mesh), displacements, transport=transport, folds=folds, gap=gap)
+    part, report = _kata.kernel_deform_displace(
+        _part(mesh), displacements, transport=transport, folds=folds, gap=gap, rotations=rotations
+    )
     return _mesh(part), report
+
+
+def patch_sculpt_offsets(
+    positions: ArrayLike, cols: int, external: ArrayLike, options: Mapping[str, Any], *, forward: bool
+) -> tuple[NDArray[np.float32], list[list[float]]]:
+    return _kata.kernel_patch_sculpt(positions, cols, external, forward, dict(options))
 
 
 def deform_points(

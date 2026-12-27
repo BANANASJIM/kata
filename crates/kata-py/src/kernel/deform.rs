@@ -1,3 +1,4 @@
+use glam::{DMat3, DQuat};
 use kata_connections::FIELD_TOOLS;
 use kata_connections::cage::{CageBinding, Options as CageDeformOptions, deform as deform_cage_mesh};
 use kata_connections::clearance::{Options as ClearanceOptions, resolve as resolve_clearance_mesh};
@@ -12,10 +13,11 @@ use kata_kernel::field::{
     DEFAULT_GAP, MeshTerm, Transport, apply_mesh, carry_residual, displace_mesh_arrays, displace_points_mesh,
     follow_skeleton,
 };
-use kata_kernel::fold::Policy;
+use kata_kernel::fold::{MeshFolds, Policy, Reference};
 use kata_kernel::rbf::{RbfKernel, RbfOptions, RbfWarp, warp_mesh, warp_skeleton};
 use kata_kernel::transfer::{TransferOptions, transfer_morphs as transfer_morphs_kernel};
 use kata_lib::cage::{ExteriorMode, SurfaceCoordinates, bind_green, bind_mvc, bind_surface, bind_tet};
+use kata_lib::patch_sculpt;
 use kata_model::Column;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict};
@@ -148,7 +150,7 @@ pub(super) fn kernel_deform_residual<'py>(
     Ok((Part(out), to_python(py, &report)?))
 }
 
-#[pyfunction(signature=(mesh, displacements, *, transport="surface", folds=None, gap=None))]
+#[pyfunction(signature=(mesh, displacements, *, transport="surface", folds=None, gap=None, rotations=None))]
 pub(super) fn kernel_deform_displace<'py>(
     py: Python<'py>,
     mesh: Geometry,
@@ -156,24 +158,67 @@ pub(super) fn kernel_deform_displace<'py>(
     transport: &str,
     folds: Option<&Bound<'py, PyAny>>,
     gap: Option<f32>,
+    rotations: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let displacements = column::<f32, 3>(displacements, "displacements", "float32")?;
     let policy_transport = parse_transport(transport)?;
     let policy_folds: Policy = from_python_opt(folds, "folds")?.unwrap_or_default();
     let gap = gap.unwrap_or(DEFAULT_GAP);
+    let rotations = rotations
+        .map(|value| column::<f64, 4>(value, "rotations", "float64"))
+        .transpose()?;
     let (out, report) = py
         .detach(|| {
-            displace_mesh_arrays(
+            let (out, mut report) = displace_mesh_arrays(
                 &mesh.0,
                 &displacements,
                 policy_transport,
                 policy_folds,
                 gap,
                 FIELD_TOOLS,
-            )
+            )?;
+            if let Some(rotations) = rotations {
+                let frames: Vec<_> = rotations
+                    .iter()
+                    .map(|&q| DMat3::from_quat(DQuat::from_array(q)))
+                    .collect();
+                // The displacement report puts its rest-frame fold warning before contact warnings.
+                if report.folds.inverted + report.folds.collapsed > 0 {
+                    report.warnings.remove(0);
+                }
+                report.folds = MeshFolds::find(&mesh.0, &out, policy_folds, Reference::Surface(&frames))?;
+                if report.folds.inverted + report.folds.collapsed > 0 {
+                    report.warnings.insert(
+                        0,
+                        format!(
+                            "deform found {} triangles with changed winding and {} collapsed triangles (see folds)",
+                            report.folds.inverted, report.folds.collapsed,
+                        ),
+                    );
+                }
+            }
+            Ok::<_, kata_kernel::field::FieldError>((out, report))
         })
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))
+}
+
+#[pyfunction]
+pub(super) fn kernel_patch_sculpt<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    cols: usize,
+    external: &Bound<'py, PyAny>,
+    forward: bool,
+    options: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, Vec<[f64; 4]>)> {
+    let positions = column::<f32, 3>(positions, "positions", "float32")?;
+    let external = array::<bool>(external, "external", "bool", &[])?;
+    let options = from_python(options, "options")?;
+    let edit = py
+        .detach(|| patch_sculpt::offsets(&positions, cols, &external, forward, &options))
+        .map_err(input)?;
+    Ok((vectors(py, &edit.shifts)?, edit.rotations))
 }
 
 #[pyfunction(signature=(points, terms, *, mesh=None, rigid_faces=None))]

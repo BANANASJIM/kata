@@ -222,6 +222,7 @@ Deforming geometries and skeletons with smooth fields and per-vertex displacemen
 | `envelope_relief` | step | Transfer smooth, silhouette-preserving relief from enclosed or nearby obstacle layers onto `geometry`. |
 | `geodesic_weights` | query | Compute surface weights for handles named by the caller, one column per handle. |
 | `harmonic_pose` | step | Re-pose an unrigged surface with harmonic handle weights and dual quaternion skinning. |
+| `patch_sculpt` | step | Lift, slide and roll a drifting crest on a rectangular quad patch. |
 | `rbf_warp` | step | Warp a `Geometry` or `Skeleton` with a 3D sparse-landmark RBF + affine spatial warp. |
 | `resolve_clearance` | step | Push overlapping layers clear of obstacles and report remaining vertex and face crossings. |
 | `surface_conform` | step | Conform contact vertices of `geometry` onto `support` with smooth ARAP, Poisson, or harmonic falloff. |
@@ -307,6 +308,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `locate` | query | Tell which place of the model faces are, and how to look at it: for the IDs a report or a query gives. |
 | `mirror` | step | Make the other side: a right hand, foot, eye, ear or sleeve from the left one, with its skeleton and its names. |
 | `ray_hits` | query | Shoot rays `(origins, directions)` at a surface, or at one `face["region/<name>"]`, and say where they hit. |
+| `repetition_report` | query | Measure boundary extrema and compare ordered tracks at common arc-length stations. |
 | `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. |
 | `seam_sync` | step | Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes. |
 | `set_deliver` | step | Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file. |
