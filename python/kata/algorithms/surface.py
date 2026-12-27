@@ -19,7 +19,10 @@ from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
 from kata.kernels.camera import finite_number
 from kata.kernels.mesh import mirror as mesh_mirror
+from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh.topology import welded_maximum
+from kata.kernels.native import surface as native_surface
+from kata.kernels.native import texture as native_texture
 
 # Width of a drawn curve, in lengths of it or in edges of the cage it shapes, and how many colours tell curves apart.
 _DRAWN_WIDTH = 0.008
@@ -678,6 +681,292 @@ def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Geometry:
     """
     _numbers(rows=rows)
     return packing.to_geometry(native.subd_cage(rows, closed=closed))
+
+
+_MIN_SHEET_COLUMNS = 2
+_SHEET_WALL_NAMES = {"front", "lining", "rim"}
+
+
+class _SheetEntry(NamedTuple):
+    rows: NDArray[np.intp]
+    across: NDArray[np.float64]
+    distance: float
+    tangent: NDArray[np.float64]
+
+
+class _SheetPatch(NamedTuple):
+    name: str
+    rows: NDArray[np.intp]
+    across: NDArray[np.float64]
+    distances: NDArray[np.float64]
+    cut_points: NDArray[np.intp]
+    quads: NDArray[np.intp]
+
+
+def _sheet_fields(value: Any, allowed: set[str], label: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping) or value.keys() - allowed:
+        message = f"{label} needs an object with fields from {sorted(allowed)}"
+        raise ValueError(message)
+    return value
+
+
+def _sheet_array(value: Any, label: str) -> Sequence[Any]:
+    if not isinstance(value, list | tuple) or not value:
+        message = f"{label} must be a nonempty array"
+        raise ValueError(message)
+    return value
+
+
+def _sheet_vector(value: Any, size: int, label: str) -> list[float]:
+    coords = _sheet_array(value, label)
+    if len(coords) != size:
+        message = f"{label} must have {size} numbers"
+        raise ValueError(message)
+    return [finite_number(label, coord) for coord in coords]
+
+
+class _SheetSamples(NamedTuple):
+    points: NDArray[np.float64]
+    centers: NDArray[np.float64]
+    tangent: NDArray[np.float64] | None
+
+
+def _sheet_rows(
+    node: Mapping[str, Any], name: str, positions: list[list[float]], entry: _SheetEntry | None
+) -> _SheetSamples:
+    explicit = "rows" in node
+    if explicit == ("sections" in node) or ("columns" in node and (explicit or entry is not None)):
+        message = f"{name} needs exactly one of rows or sections. Only a section root takes columns"
+        raise ValueError(message)
+    if explicit:
+        rows = _sheet_array(node["rows"], f"{name} rows")
+        points = [
+            [_sheet_vector(point, 3, f"{name} row {i}") for point in _sheet_array(row, f"{name} row {i}")]
+            for i, row in enumerate(rows)
+        ]
+        width = len(points[0]) if entry is None else len(entry.rows)
+        if width < _MIN_SHEET_COLUMNS or any(len(row) != width for row in points):
+            message = f"{name} rows need a consistent width of at least two, matching the inherited frontier"
+            raise ValueError(message)
+        xyz = np.asarray(points, dtype=np.float64)
+        return _SheetSamples(xyz, xyz.mean(axis=1), None)
+
+    columns = node.get("columns") if entry is None else len(entry.rows)
+    if type(columns) is not int or columns < _MIN_SHEET_COLUMNS:
+        message = f"{name} columns must be an integer of at least two"
+        raise ValueError(message)
+    sections = []
+    for i, raw in enumerate(_sheet_array(node["sections"], f"{name} sections")):
+        label = f"{name} section {i}"
+        section = _sheet_fields(raw, {"center", "tangent", "spans", "side", "bow", "offset"}, label)
+        clean: dict[str, Any] = {
+            key: _sheet_vector(section.get(key), size, f"{label} {key}")
+            for key, size in (("center", 3), ("tangent", 3), ("spans", 2))
+        }
+        if "side" in section:
+            clean["side"] = _sheet_vector(section["side"], 3, f"{label} side")
+        clean.update(
+            {key: finite_number(f"{label} {key}", section[key]) for key in ("bow", "offset") if key in section}
+        )
+        sections.append(clean)
+    inherited = None
+    if entry is not None:
+        row = np.asarray([positions[i] for i in entry.rows])
+        inherited = [row.mean(axis=0).tolist(), entry.tangent.tolist(), (row[-1] - row[0]).tolist()]
+    try:
+        sampled = native_surface.sheet_sections(sections, columns, inherited)
+    except ValueError as exc:
+        message = f"{name} {exc}"
+        raise ValueError(message) from exc
+    return _SheetSamples(
+        np.asarray(sampled, dtype=np.float64),
+        np.asarray([section["center"] for section in sections], dtype=np.float64),
+        np.asarray(sections[-1]["tangent"], dtype=np.float64),
+    )
+
+
+def _sheet_partition(node: Mapping[str, Any], name: str, width: int) -> tuple[list[int], Sequence[Any]]:
+    if "fork" not in node:
+        return [], []
+    fork = _sheet_fields(node["fork"], {"cuts", "children"}, f"{name} fork")
+    cuts = list(_sheet_array(fork.get("cuts"), f"{name} cuts"))
+    children = _sheet_array(fork.get("children"), f"{name} children")
+    if any(type(c) is not int or not 0 < c < width - 1 for c in cuts) or cuts != sorted(set(cuts)):
+        message = f"{name} cuts must be strictly increasing interior column indices"
+        raise ValueError(message)
+    if len(children) != len(cuts) + 1:
+        message = f"{name} fork needs one child for each interval between cuts"
+        raise ValueError(message)
+    return cuts, children
+
+
+def _check_sheet_cells(points: NDArray[np.float64], name: str) -> None:
+    corners = np.stack((points[:-1, :-1], points[:-1, 1:], points[1:, 1:], points[1:, :-1]), axis=-2)
+    legs = np.roll(corners, -1, axis=-2) - corners
+    normals = np.cross(legs, np.roll(legs, -1, axis=-2))
+    bad = np.argwhere(np.any(np.sum(normals * normals.sum(axis=-2, keepdims=True), axis=-1) <= 0, axis=-1))
+    if len(bad):
+        row, col = bad[0]
+        message = f"{name} has a degenerate or folded cell at row {row}, column {col}"
+        raise ValueError(message)
+
+
+class _SheetBuilder:
+    def __init__(self) -> None:
+        self.positions: list[list[float]] = []
+        self.patches: dict[str, _SheetPatch] = {}
+
+    def add(self, value: Mapping[str, Any], entry: _SheetEntry | None = None) -> None:
+        node = _sheet_fields(value, {"name", "rows", "columns", "sections", "fork"}, "sheet node")
+        name = node.get("name")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or name.endswith("/root")
+            or name in _SHEET_WALL_NAMES
+            or name in self.patches
+        ):
+            message = f"invalid, reserved or duplicate sheet branch name {name!r}"
+            raise ValueError(message)
+        points, centers, tangent = _sheet_rows(node, name, self.positions, entry)
+        with np.errstate(over="ignore", invalid="ignore"):
+            points = points.astype(np.float32).astype(np.float64)
+        if not np.isfinite(points).all():
+            message = f"{name} positions must be finite in the geometry's precision"
+            raise ValueError(message)
+        width = points.shape[1]
+        if len(points) + (entry is not None) < _MIN_SECTIONS:
+            message = f"{name} root needs at least two rows"
+            raise ValueError(message)
+        rows = np.arange(len(self.positions), len(self.positions) + len(points) * width).reshape(-1, width)
+        self.positions.extend(points.reshape(-1, 3).tolist())
+        across = np.linspace(0, 1, width)
+        distance = 0.0
+        if entry is not None:
+            rows = np.vstack((entry.rows, rows))
+            inherited = np.asarray([self.positions[i] for i in entry.rows])
+            points = np.concatenate((inherited[None], points))
+            centers = np.vstack((inherited.mean(axis=0), centers))
+            across, distance = entry.across, entry.distance
+        _check_sheet_cells(points, name)
+        intervals = np.linalg.norm(np.diff(centers, axis=0), axis=1)
+        distances = distance + np.r_[0.0, np.cumsum(intervals)]
+        if not np.isfinite(distances).all() or np.any(np.diff(distances) <= 0.0):
+            message = f"{name} centerline distances must be finite and increase"
+            raise ValueError(message)
+        quads = np.stack((rows[:-1, :-1], rows[:-1, 1:], rows[1:, 1:], rows[1:, :-1]), axis=-1).reshape(-1, 4)
+        cuts, children = _sheet_partition(node, name, width)
+        self.patches[name] = _SheetPatch(name, rows, across, distances, rows[-1, cuts], quads)
+        boundaries = [0, *cuts, width - 1]
+        for i, child in enumerate(children):
+            first, last = boundaries[i : i + 2]
+            interval = slice(first, last + 1)
+            incoming = tangent if tangent is not None else (points[-1, interval] - points[-2, interval]).mean(axis=0)
+            self.add(child, _SheetEntry(rows[-1, interval], across[interval], float(distances[-1]), incoming))
+
+
+def _sheet_chart(across: NDArray[np.float64], along: NDArray[np.float64]) -> NDArray[np.float32]:
+    u, v = np.meshgrid(across.astype(np.float32), along.astype(np.float32))
+    if np.any(np.diff(u[0]) <= 0) or np.any(np.diff(v[:, 0]) >= 0):
+        message = "sheet chart coordinates collapse at geometry precision"
+        raise ValueError(message)
+    chart = np.stack((u, v), axis=-1)
+    return np.stack((chart[:-1, :-1], chart[:-1, 1:], chart[1:, 1:], chart[1:, :-1]), axis=2).reshape(-1, 2)
+
+
+def _sheet_atlas(patches: Sequence[_SheetPatch], pad: float) -> NDArray[np.float32]:
+    n = len(patches)
+    rectangle = np.asarray([[0, 1], [1, 1], [1, 0], [0, 0]], dtype=np.float64)
+    rectangles = native_texture.uv_pack_boxes(
+        np.tile(rectangle, (n, 1)),
+        np.tile([[0, 1, 2], [0, 2, 3]], (n, 1)),
+        [{"uv_start": 4 * i, "uv_end": 4 * (i + 1), "tri_start": 2 * i, "tri_end": 2 * (i + 1)} for i in range(n)],
+        margin=pad,
+    ).reshape(n, 4, 2)
+    charts = []
+    for patch, rect in zip(patches, rectangles, strict=True):
+        across = np.linspace(rect[0, 0], rect[1, 0], patch.rows.shape[1])
+        distance = patch.distances - patch.distances[0]
+        along = rect[0, 1] + (rect[3, 1] - rect[0, 1]) * distance / distance[-1]
+        charts.append(_sheet_chart(across, along))
+    return np.concatenate(charts)
+
+
+def _sheet_geometry(builder: _SheetBuilder, uv_pad: float) -> tuple[Geometry, dict[str, Any]]:
+    patches = list(builder.patches.values())
+    faces = np.concatenate([patch.quads for patch in patches])
+    point_ids = np.empty(len(builder.positions), dtype=np.uint64)
+    face_ids = []
+    report = {}
+    branch_edges: dict[str, set[tuple[int, int]]] = {}
+    face_regions = {}
+    seams: set[tuple[int, int]] = set()
+    distance = max(patch.distances[-1] for patch in patches)
+    face_cursor = 0
+    for i, patch in enumerate(patches):
+        name, rows, across, distances, cut_points, quads = patch
+        key = f"region/{name}"
+        own_points = rows[int(i > 0) :]
+        point_ids[own_points] = mesh_topology.derive_part_ids(
+            mesh_topology.ID_KIND_POINT, name, np.arange(own_points.size)
+        ).reshape(own_points.shape)
+        face_ids.append(mesh_topology.derive_part_ids(mesh_topology.ID_KIND_FACE, name, np.arange(len(quads))))
+        mask = np.zeros(len(faces), dtype=bool)
+        mask[face_cursor : face_cursor + len(quads)] = True
+        face_regions[key] = mask
+        face_cursor += len(quads)
+        root = {(int(a), int(b)) for a, b in itertools.pairwise(rows[0])}
+        if i > 0:
+            seams.update(root)
+        branch_edges[f"{key}/root"] = root
+        branch_edges[key] = {
+            (int(min(a, b)), int(max(a, b))) for quad in quads for a, b in itertools.pairwise([*quad, quad[0]])
+        }
+        report[name] = {
+            "rows": len(rows),
+            "columns": len(across),
+            "entry_point_ids": point_ids[rows[0]].tolist(),
+            "exit_point_ids": point_ids[rows[-1]].tolist(),
+            "cut_point_ids": point_ids[cut_points].tolist(),
+            "length_m": float(distances[-1] - distances[0]),
+        }
+    edges = sorted(set().union(*branch_edges.values()))
+    edge = {name: [pair in group for pair in edges] for name, group in branch_edges.items()}
+    geometry = Geometry.polygons(builder.positions, faces, 4, point_ids=point_ids, face_ids=np.concatenate(face_ids))
+    uv = np.concatenate([_sheet_chart(patch.across, 1.0 - patch.distances / distance) for patch in patches])
+    return geometry.replace(
+        face=face_regions,
+        edge={"point": edges, "seam": [pair in seams for pair in edges], **edge},
+        corner={"uv": uv, "uv1": _sheet_atlas(patches, uv_pad)},
+    ), {"branches": report}
+
+
+@register(id="sheet_build")
+def sheet_build(sheet: Mapping[str, Any], *, uv_pad: float = 0.005) -> tuple[Geometry, dict[str, Any]]:
+    """Build a branching quad sheet from a JSON tree of named rows or swept sections.
+
+    Nodes provide a unique `name` and either left-to-right XYZ `rows` or `sections` with
+    `center`, `tangent`, `spans` (left and right in metres), and optional `side`, `bow` and
+    `offset`. A section root also needs `columns` and a first `side`. A `fork` gives
+    strictly increasing interior column `cuts` and one child per inclusive interval.
+    Each child inherits its first row from the parent, including the exact IDs at the cuts.
+    The side vector points left to right and is projected off the tangent. Missing sides
+    are transported from the preceding station or inherited edge. Bow raises the center
+    relative to the ends, and offset moves the whole section along the cross product of side and tangent.
+    Root rows need at least two stations, and children supply at least one new station.
+
+    `region/<name>` marks each patch's faces and edges, and `region/<name>/root` marks
+    its entry edges. UV0 spans left to right with V decreasing along arc length. UV1 packs
+    one rectangle per patch with `uv_pad` as the tile margin. The report lists dimensions and entry, exit and cut IDs.
+
+    >>> cage, report = sheet_build({"name": "main", "rows": [[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]]})
+    >>> cage.face["size"].tolist(), report["branches"]["main"]["columns"]
+    ([4], 2)
+    """
+    pad = finite_number("uv_pad", uv_pad)
+    builder = _SheetBuilder()
+    builder.add(sheet)
+    return _sheet_geometry(builder, pad)
 
 
 def _limit_sources(
@@ -1924,6 +2213,8 @@ def surface_shell(
     Optional `scale` names a positive scalar point attribute multiplying `thickness_m`. Optional `rim`
     names the lines, or lists the pairs of stable point IDs, of the boundary edges to close (omit to close all). Named
     lines stay on the outer sheet, which keeps its IDs.
+    Textured cages keep front UV0. Lining and rim UV0 charts sit to its right, and UV1 packs the walls
+    and rim into one tile for baking.
     Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
     See also: `garment.garment_shell`, `surface.surface_offset`, `shape.offset`.
 

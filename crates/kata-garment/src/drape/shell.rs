@@ -1,6 +1,6 @@
 //! Copy the outer stations onto a lining, with the bordering face as each rim's parent.
 mod fold;
-use kata_kernel::resample::{Placement, Stencil, resample};
+use kata_kernel::resample::{Placement, Stencil, resample_shell};
 use kata_lib::intersect::{self_intersecting_faces, surface};
 use kata_lib::panels::{face_range, thicken};
 use kata_model::{Attribute, Level, Mesh, area_normals, element_id};
@@ -160,7 +160,7 @@ pub fn shell(mesh: &Mesh, thickness: f32) -> Result<Mesh, String> {
     let stencil = shell.stencil(mesh)?;
     let mut source = mesh.clone();
     source.attributes.retain(|_, column| column.level != Level::Edge);
-    let mut result = resample(&source, &stencil)?.mesh;
+    let mut result = resample_shell(&source, stencil, rim_end, area_normals)?.mesh;
     let generated = result.face_ids.as_mut().expect("shell derives face IDs");
     Arc::make_mut(generated)[..faces.len()].copy_from_slice(&faces);
     for key in ["lining", "rim"] {
@@ -178,10 +178,52 @@ pub fn shell(mesh: &Mesh, thickness: f32) -> Result<Mesh, String> {
             result.attributes.insert(name.clone(), wall_edges(column, &moved));
         }
     }
-    let mut normals = area_normals(&result.positions, &result.indices);
-    if let Some(outer) = &mesh.normals {
-        Arc::make_mut(&mut normals)[..ids.len()].copy_from_slice(outer);
+    if let (Some(normals), Some(outer)) = (&mut result.normals, &mesh.normals) {
+        let original = mesh
+            .indices
+            .as_flattened()
+            .iter()
+            .copied()
+            .zip(result.indices[..mesh.indices.len()].as_flattened());
+        let normals = Arc::make_mut(normals);
+        normals[..ids.len()].copy_from_slice(outer);
+        for (source, &output) in original {
+            normals[output as usize] = outer[source as usize];
+        }
     }
-    result.normals = Some(normals);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn textured_quad_has_a_separate_lining_and_one_rim_run() {
+        let mesh = Mesh {
+            positions: [[0., 0., 0.], [2., 0., 0.], [2., 1., 0.], [0., 1., 0.]].into(),
+            indices: [[0, 1, 2], [0, 2, 3]].into(),
+            polygon_sizes: Some([4].into()),
+            uvs: Some([[0., 1.], [1., 1.], [1., 0.], [0., 0.]].into()),
+            ..Mesh::default()
+        };
+        let result = shell(&mesh, 0.125).expect("textured shell");
+        let uv = result.uvs.as_ref().expect("UV0");
+        assert_eq!(&uv[..4], mesh.uvs.as_deref().expect("front UV0"));
+        let lining = &result.indices[2..4];
+        assert!(lining.iter().flatten().all(|&v| uv[v as usize][0] > 1.));
+        for triangle in result.indices.iter() {
+            let [a, b, c] = triangle.map(|v| glam::Vec2::from(uv[v as usize]));
+            assert!((b - a).perp_dot(c - a) < 0.);
+        }
+        let rim = &result.indices[4..];
+        let (lo, hi) = rim
+            .iter()
+            .flatten()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| {
+                (lo.min(uv[v as usize][0]), hi.max(uv[v as usize][0]))
+            });
+        assert!((hi - lo - 6.).abs() < f32::EPSILON);
+        assert!(result.column(Level::Corner, "uv1").is_some());
+    }
 }

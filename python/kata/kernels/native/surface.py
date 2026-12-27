@@ -77,6 +77,12 @@ def surface_rings(mesh: Mesh, along: ArrayLike) -> dict[str, Any]:
     return _kata.kernel_surface_rings(_part(mesh), along)
 
 
+def sheet_sections(
+    sections: Sequence[Mapping[str, Any]], columns: int, inherited: Sequence[Sequence[float]] | None
+) -> list[list[list[float]]]:
+    return _kata.kernel_sheet_sections(sections, columns, inherited)
+
+
 def subd_cage(rows: ArrayLike, *, closed: bool) -> Mesh:
     return _mesh(_kata.kernel_subd_cage(rows, closed))
 

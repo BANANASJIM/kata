@@ -1,5 +1,7 @@
 mod landmarks;
+mod shell_uv;
 use landmarks::{Unmoved, landmark, polygon_children};
+pub use shell_uv::resample_shell;
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
