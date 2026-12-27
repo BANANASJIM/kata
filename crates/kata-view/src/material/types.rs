@@ -4,6 +4,7 @@ use kata_model::{AlphaMode, ColorSpace, Sampler};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::program::CullFace;
 use crate::recipe::OutlineUnit;
 
 pub(super) const MAGENTA: [f32; 3] = [1.0, 0.0, 1.0];
@@ -119,6 +120,25 @@ pub enum BlendMode {
     Premultiplied,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CullMode {
+    None,
+    Front,
+    Back,
+}
+
+impl CullMode {
+    #[must_use]
+    pub const fn to_cull_face(self) -> Option<CullFace> {
+        match self {
+            Self::None => None,
+            Self::Front => Some(CullFace::Front),
+            Self::Back => Some(CullFace::Back),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompareOp {
@@ -182,6 +202,9 @@ pub struct StencilPassConfig {
     pub depth_fail_op: Option<StencilOp>,
     pub read_mask: Option<u32>,
     pub write_mask: Option<u32>,
+    pub depth_compare: Option<CompareOp>,
+    pub cull: Option<CullMode>,
+    pub blend_mode: Option<BlendMode>,
 }
 
 impl StencilPassConfig {
@@ -208,12 +231,21 @@ pub struct StencilConfig {
     pub passes: BTreeMap<String, StencilPassConfig>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShadowReceiveMode {
+    #[default]
+    Mix = 0,
+    Ramp = 1,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowReceive {
     pub layer: u32,
     pub weight: f32,
     pub radius: f32,
     pub bias: f32,
+    pub mode: ShadowReceiveMode,
 }
 
 impl Default for ShadowReceive {
@@ -223,6 +255,7 @@ impl Default for ShadowReceive {
             weight: 0.0,
             radius: 1.2,
             bias: 1.0,
+            mode: ShadowReceiveMode::Mix,
         }
     }
 }
@@ -283,6 +316,16 @@ pub struct OutlineState {
     pub width: Option<f32>,
     pub unit: Option<OutlineUnit>,
     pub recess: f32,
+    pub min_width_px: Option<f32>,
+    pub max_width_px: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TangentAxis {
+    #[default]
+    U = 0,
+    V = 1,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +453,7 @@ pub struct StructuredMaterial {
     pub outline: Option<OutlineState>,
     pub ramp: RampData,
     pub matcap_blend: MatcapBlend,
+    pub specular_tangent_axis: TangentAxis,
     pub has_toon: bool,
     /// Name of the frame `ShadingContext.reference_frame` holds for this material; None is the camera's.
     pub reference_frame: Option<String>,
@@ -479,6 +523,7 @@ impl StructuredMaterial {
             outline: None,
             ramp: RampData::default(),
             matcap_blend: MatcapBlend::Add,
+            specular_tangent_axis: TangentAxis::U,
             has_toon: false,
             reference_frame: None,
             raw_open_pbr: BTreeMap::new(),

@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use super::layout::Layouts;
+use super::layout::{InputPlan, Layouts};
 use super::{ID, STENCIL, SURFACE, View, ZBUFFER};
 use crate::Error;
 use crate::draw::{Draw, PipelineKey, ShaderPipelineKey};
@@ -13,7 +13,7 @@ pub(super) fn pipelines(
     device: &wgpu::Device,
     layouts: &Layouts,
     view: &View,
-    active: &BTreeSet<String>,
+    plan: &InputPlan,
     commands: &[Draw],
     format: wgpu::TextureFormat,
     samples: u32,
@@ -46,7 +46,10 @@ pub(super) fn pipelines(
             result.insert(key, pipeline(device, &groups[..2], &geom_module, &[], key, 1));
         }
     }
-    let shader = module(device, &view.program.module(active));
+    let shader = module(
+        device,
+        &view.program.module(&plan.active, plan.pool.len(), &plan.input_samplers),
+    );
     for command in commands {
         result
             .entry(command.pipeline)
@@ -91,7 +94,10 @@ pub(super) fn pipeline(
         .collect();
     let fragment_entry = key.fragment_entry();
     let constants = match key {
-        PipelineKey::Shader(key) => vec![(program::PASS_OPACITY, f64::from(f32::from_bits(key.opacity)))],
+        PipelineKey::Shader(key) => vec![
+            (program::PASS_OPACITY, f64::from(f32::from_bits(key.opacity))),
+            (program::PASS_BLEND, f64::from(pass_blend_code(key.blend))),
+        ],
         PipelineKey::Geometry { .. } | PipelineKey::Shadow { .. } => Vec::new(),
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -141,7 +147,7 @@ pub(super) fn pipeline(
             depth_write_enabled: Some(key.depth_write()),
             depth_compare: Some(depth_compare(key)),
             stencil: stencil(key),
-            bias: wgpu::DepthBiasState::default(),
+            bias: depth_bias(key),
         }),
         multisample: wgpu::MultisampleState {
             count: samples,
@@ -223,6 +229,31 @@ const fn stencil(key: PipelineKey) -> wgpu::StencilState {
             write_mask: 0,
         },
         PipelineKey::Shader(key) => stencil_state(key.stencil),
+    }
+}
+
+const fn pass_blend_code(blend: Option<BlendMode>) -> u32 {
+    match blend {
+        None => 0,
+        Some(BlendMode::Alpha) => 1,
+        Some(BlendMode::Multiply) => 2,
+        Some(BlendMode::Add) => 3,
+        Some(BlendMode::Premultiplied) => 4,
+    }
+}
+
+const fn depth_bias(key: PipelineKey) -> wgpu::DepthBiasState {
+    match key {
+        PipelineKey::Shadow { .. } => wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 2.0,
+            clamp: 0.01,
+        },
+        PipelineKey::Geometry { .. } | PipelineKey::Shader(_) => wgpu::DepthBiasState {
+            constant: 0,
+            slope_scale: 0.0,
+            clamp: 0.0,
+        },
     }
 }
 

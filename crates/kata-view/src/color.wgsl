@@ -5,7 +5,10 @@ fn kata_color(
     @builtin(front_facing) front_facing: bool,
 ) -> @location(0) vec4<f32> {
     let base = kata_base_with_opacity(kata_base_uv(in), kata_opacity_uv(in));
-    let a2c = IS_SURFACE && !PASS_HAS_BLEND && kata_host.clock.w > 0.5 && u32(kata_material.alpha.x) == 1u;
+    let pass_has_blend = kata_pass_blend != 0u;
+    let pass_is_multiply = kata_pass_blend == 2u;
+    let pass_is_premultiplied = kata_pass_blend == 4u;
+    let a2c = IS_SURFACE && !pass_has_blend && kata_host.clock.w > 0.5 && u32(kata_material.alpha.x) == 1u;
     if !kata_between(in.world) || (!MOVE_ALPHA && !a2c && !kata_drawn(base.a * in.color.a)) || (IS_EXTRUDE && in.width <= 0.0) {
         discard;
     }
@@ -87,10 +90,10 @@ fn kata_color(
         discard;
     }
     let blended = IS_SURFACE && u32(kata_material.alpha.x) == 2u;
-    let premultiply = PASS_IS_MULTIPLY || (!PASS_HAS_BLEND && blended && kata_material.alpha.w > 0.5);
-    let pass_opacity = select(1.0, kata_pass_opacity, PASS_HAS_BLEND);
+    let premultiply = pass_is_multiply || (!pass_has_blend && blended && kata_material.alpha.w > 0.5);
+    let pass_opacity = select(1.0, kata_pass_opacity, pass_has_blend);
     let alpha = result.alpha * pass_opacity;
-    let color = result.color * select(1.0, pass_opacity, PASS_IS_PREMULTIPLIED);
+    let color = result.color * select(1.0, pass_opacity, pass_is_premultiplied);
     let rgb = select(color, color * alpha, premultiply);
     let out_alpha = select(select(1.0, alpha, !IS_SURFACE || blended), a2c_alpha, a2c);
     return vec4<f32>(rgb, out_alpha);

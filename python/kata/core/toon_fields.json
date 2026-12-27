@@ -4,7 +4,10 @@
     "unit": "unit",
     "width": "nonnegative",
     "width_texture": "width_texture",
+    "min_width_px": "nonnegative",
+    "max_width_px": "nonnegative",
     "color": "color",
+    "base_color_mix": "ratio",
     "lighting_mix": "ratio",
     "recess": "number"
   },

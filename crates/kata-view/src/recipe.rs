@@ -89,6 +89,16 @@ impl Recipe {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToneMap {
+    #[default]
+    None,
+    Aces,
+    Neutral,
+    Reinhard,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Present {
@@ -96,6 +106,8 @@ pub struct Present {
     pub exposure: f32,
     pub tint: Option<[f32; 3]>,
     pub bloom: Option<Bloom>,
+    #[serde(default)]
+    pub tone_map: ToneMap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

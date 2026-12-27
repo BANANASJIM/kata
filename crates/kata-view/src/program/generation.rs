@@ -1,17 +1,19 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use kata_model::ColorSpace;
 use serde_json::Value;
 
-use super::{ABI_SOURCE, COLOR_PASS, HOST, Manifest, PASS_OPACITY, Program, VertexMode};
+use super::{ABI_SOURCE, COLOR_PASS, HOST, Manifest, PASS_BLEND, PASS_OPACITY, Program, VertexMode};
 use crate::light::LIGHTS;
-use crate::material::{BlendMode, ChannelType};
+use crate::material::ChannelType;
 use crate::recipe::MAX_SHADOW_LAYERS;
+
+pub(super) type ActiveInputs<'a> = (&'a BTreeSet<String>, usize, &'a BTreeMap<String, Vec<usize>>);
 
 pub(super) fn prelude(
     manifest: &Manifest,
-    active: Option<&BTreeSet<String>>,
+    active: Option<ActiveInputs<'_>>,
     vertex_inputs: &BTreeSet<String>,
 ) -> String {
     format!(
@@ -27,47 +29,32 @@ pub(super) fn fragments(manifest: &Manifest) -> String {
     } else {
         ""
     };
-    std::iter::once(format!("override {PASS_OPACITY}: f32 = 1.0;\n{extrude}"))
-        .chain(manifest.passes.iter().enumerate().map(|(index, pass)| {
-            COLOR_PASS
-                .replace("ENTRY", &pass.entry)
-                .replace("kata_color", &format!("kata_pass_{index}"))
-                .replace(
-                    "IS_EXTRUDE",
-                    if pass.vertex == VertexMode::Extrude {
-                        "true"
-                    } else {
-                        "false"
-                    },
-                )
-                .replace("IS_SURFACE", if index == 0 { "true" } else { "false" })
-                .replace(
-                    "MOVE_ALPHA",
-                    if index == 0 && manifest.displaced_alpha {
-                        "true"
-                    } else {
-                        "false"
-                    },
-                )
-                .replace(
-                    "PASS_IS_MULTIPLY",
-                    if pass.blend == Some(BlendMode::Multiply) {
-                        "true"
-                    } else {
-                        "false"
-                    },
-                )
-                .replace(
-                    "PASS_IS_PREMULTIPLIED",
-                    if pass.blend == Some(BlendMode::Premultiplied) {
-                        "true"
-                    } else {
-                        "false"
-                    },
-                )
-                .replace("PASS_HAS_BLEND", if pass.blend.is_some() { "true" } else { "false" })
-        }))
-        .collect()
+    std::iter::once(format!(
+        "override {PASS_OPACITY}: f32 = 1.0;\noverride {PASS_BLEND}: u32 = 0u;\n{extrude}"
+    ))
+    .chain(manifest.passes.iter().enumerate().map(|(index, pass)| {
+        COLOR_PASS
+            .replace("ENTRY", &pass.entry)
+            .replace("kata_color", &format!("kata_pass_{index}"))
+            .replace(
+                "IS_EXTRUDE",
+                if pass.vertex == VertexMode::Extrude {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
+            .replace("IS_SURFACE", if index == 0 { "true" } else { "false" })
+            .replace(
+                "MOVE_ALPHA",
+                if index == 0 && manifest.displaced_alpha {
+                    "true"
+                } else {
+                    "false"
+                },
+            )
+    }))
+    .collect()
 }
 
 pub(super) fn host() -> String {
@@ -107,14 +94,49 @@ fn literal(ty: ChannelType, value: &Value) -> String {
     }
 }
 
-/// The input bindings with their accessors, and the params constant.
-fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>, vertex_inputs: &BTreeSet<String>) -> String {
+fn sample_statement(index: usize, use_level: bool, slots: &[usize]) -> String {
+    let sample_call = |pool_idx: usize| {
+        if use_level {
+            format!("textureSampleLevel(kata_input_{index}, kata_pool_{pool_idx}, uv_t, 0.0)")
+        } else {
+            format!("textureSample(kata_input_{index}, kata_pool_{pool_idx}, uv_t)")
+        }
+    };
+    if slots.len() <= 1 {
+        let s = slots.first().copied().unwrap_or(0);
+        return format!(
+            "let uv_t = kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]);\n    let sample = {};",
+            sample_call(s)
+        );
+    }
+    let mut cases = String::new();
+    for &s in &slots[..slots.len() - 1] {
+        writeln!(cases, "        case {s}u: {{ sample = {}; }}", sample_call(s)).expect("string");
+    }
+    let last = *slots.last().expect("non-empty");
+    writeln!(cases, "        default: {{ sample = {}; }}", sample_call(last)).expect("string");
+    format!(
+        "let uv_t = kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]);\n    \
+         var sample = vec4<f32>(1.0);\n    \
+         switch u32(round(kata_inputs.sampler_slot[{index}].x)) {{\n{cases}    }}"
+    )
+}
+
+/// The input bindings with their shared sampler pool, accessors, and the params constant.
+fn generated(manifest: &Manifest, active: Option<ActiveInputs<'_>>, vertex_inputs: &BTreeSet<String>) -> String {
     let count = manifest.inputs.len().max(1);
     let mut text = format!(
-        "struct KataInputs {{\n    values: array<vec4<f32>, {count}>,\n    decode: array<vec4<f32>, {count}>,\n    uv: array<vec4<f32>, {count}>,\n    transform: array<vec4<f32>, {count}>,\n}}\n\
+        "struct KataInputs {{\n    values: array<vec4<f32>, {count}>,\n    decode: array<vec4<f32>, {count}>,\n    uv: array<vec4<f32>, {count}>,\n    transform: array<vec4<f32>, {count}>,\n    sampler_slot: array<vec4<f32>, {count}>,\n}}\n\
          @group(2) @binding(0) var<uniform> kata_inputs: KataInputs;\n"
     );
-    let mut slot = 0;
+    let pool_size = match active {
+        Some((_, size, _)) => size,
+        None => usize::from(!manifest.inputs.is_empty()),
+    };
+    for s in 0..pool_size {
+        writeln!(text, "@group(2) @binding({}) var kata_pool_{s}: sampler;", 1 + s).expect("string");
+    }
+    let mut tex_slot = 0usize;
     for (index, (name, input)) in manifest.inputs.iter().enumerate() {
         let colour = Program::encoding(input).color_space == ColorSpace::Srgb;
         let pick = |swizzle: &str| format!("select(value{swizzle}, decoded{swizzle}, decode.x > 0.5)");
@@ -130,27 +152,26 @@ fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>, vertex_inpu
             ChannelType::I32 => format!("i32(round({scalar}))"),
             ChannelType::Bool => format!("{scalar} > 0.5"),
         };
-        let (sample, size_expr) = if active.is_none_or(|set| set.contains(name)) {
-            let [texture, sampler] = [1, 2].map(|b| b + slot * 2);
-            slot += 1;
+        let is_active = active.is_none_or(|(set, _, _)| set.contains(name));
+        let (sample_stmt, size_expr) = if is_active {
+            let binding = 1 + pool_size + tex_slot;
+            tex_slot += 1;
             writeln!(
                 text,
-                "@group(2) @binding({texture}) var kata_input_{index}: texture_2d<f32>;\n\
-                 @group(2) @binding({sampler}) var kata_sampler_{index}: sampler;"
+                "@group(2) @binding({binding}) var kata_input_{index}: texture_2d<f32>;"
             )
             .expect("string");
-            let sample = if vertex_inputs.contains(name) || input.mipmaps == Some(false) {
-                format!(
-                    "textureSampleLevel(kata_input_{index}, kata_sampler_{index}, kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]), 0.0)"
-                )
-            } else {
-                format!(
-                    "textureSample(kata_input_{index}, kata_sampler_{index}, kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]))"
-                )
+            let use_level = vertex_inputs.contains(name) || input.mipmaps == Some(false);
+            let slots: &[usize] = match active {
+                Some((_, _, map)) => map.get(name).map_or(&[0][..], Vec::as_slice),
+                None => &[0][..],
             };
-            (sample, format!("textureDimensions(kata_input_{index})"))
+            (
+                sample_statement(index, use_level, slots),
+                format!("textureDimensions(kata_input_{index})"),
+            )
         } else {
-            ("vec4<f32>(1.0)".to_owned(), "vec2<u32>(1u)".to_owned())
+            ("let sample = vec4<f32>(1.0);".to_owned(), "vec2<u32>(1u)".to_owned())
         };
         writeln!(
             text,
@@ -160,7 +181,7 @@ fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>, vertex_inpu
              fn coord_{name}(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {{ return select(a, b, kata_inputs.transform[{index}].z == 1.0); }}\n\
              fn uv_{name}(g: Geometry) -> vec2<f32> {{ return coord_{name}(g.uv0, g.uv1); }}\n\
              fn read_{name}(uv: vec2<f32>) -> {ty} {{\n\
-                 let sample = {sample};\n\
+                 {sample_stmt}\n\
                  let value = kata_inputs.values[{index}];\n\
                  let decode = kata_inputs.decode[{index}];\n\
                  let decoded = sample * decode.y + decode.z;\n\

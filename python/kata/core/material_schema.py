@@ -44,6 +44,7 @@ KATA_TOON_KEYS = frozenset(
     }
 )
 MATCAP_BLEND_MODES = frozenset({"add", "multiply", "screen"})
+TANGENT_AXES = frozenset({"u", "v"})
 RAMP_INTERPOLATIONS = frozenset({"linear", "smooth", "step"})
 RAMP_STOP_KEYWORDS = frozenset({"shade", "mid", "base"})
 SPECULAR_BAND_KEYS = frozenset(
@@ -58,6 +59,9 @@ SPECULAR_BAND_KEYS = frozenset(
         "secondary_shift",
         "secondary_color",
         "secondary_sharpness",
+        "tangent_axis",
+        "shadow_gain",
+        "view_pitch_clamp",
     }
 )
 # The keys of `kata_toon.shadow_transition` and the defaults `assets/shading/hybrid.json` gives them.
@@ -85,13 +89,15 @@ DRAW_KEYS = frozenset(
 ALPHA_MODES = frozenset({"opaque", "mask", "blend"})
 ALPHA_MODE_GLTF = {"opaque": "OPAQUE", "mask": "MASK", "blend": "BLEND"}
 BLEND_MODES = frozenset({"alpha", "multiply", "add", "premultiplied"})
+CULL_MODES = frozenset({"none", "front", "back"})
 COMPARE_OPS = frozenset({"never", "less", "equal", "less_equal", "greater", "not_equal", "greater_equal", "always"})
 STENCIL_OPS = frozenset(
     {"keep", "zero", "replace", "invert", "increment_clamp", "decrement_clamp", "increment_wrap", "decrement_wrap"}
 )
 STENCIL_STATE_KEYS = frozenset({"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op"})
-STENCIL_PASS_KEYS = STENCIL_STATE_KEYS | {"enabled", "opacity"}
-SHADOW_RECEIVE_KEYS = frozenset({"layer", "weight", "radius", "bias"})
+STENCIL_PASS_KEYS = STENCIL_STATE_KEYS | {"enabled", "opacity", "depth_compare", "cull", "blend_mode"}
+SHADOW_RECEIVE_MODES = frozenset({"mix", "ramp"})
+SHADOW_RECEIVE_KEYS = frozenset({"layer", "weight", "radius", "bias", "mode"})
 MAX_SHADOW_LAYERS = 4
 
 OUTLINE_MODES = frozenset({"none", "hull"})
@@ -178,6 +184,18 @@ def check_outline_and_rim(toon: Mapping[str, Any]) -> None:
     for section in ("outline", "rim"):
         if section in toon:
             _check_fields(f"kata_toon.{section}", section, toon[section])
+    outline = toon.get("outline")
+    if (
+        isinstance(outline, Mapping)
+        and "min_width_px" in outline
+        and "max_width_px" in outline
+        and outline["min_width_px"] > outline["max_width_px"]
+    ):
+        message = (
+            f"kata_toon.outline.min_width_px ({outline['min_width_px']:g}) "
+            f"must be <= max_width_px ({outline['max_width_px']:g})"
+        )
+        raise ValueError(message)
 
 
 _TEXTURE_BINDING_KEYS = frozenset(
@@ -308,20 +326,26 @@ def _check_ramp(ramp: Any) -> None:
             _check_ramp_stops(f"{row_label}.stops", row_val.get("stops"))
 
 
+_SPECULAR_BAND_BOUNDS: tuple[tuple[tuple[str, ...], float, float], ...] = (
+    (("strength", "secondary_strength", "width", "secondary_width", "shadow_gain"), 0.0, _F32_MAX),
+    (("shift", "secondary_shift"), -_F32_MAX, _F32_MAX),
+    (("sharpness", "secondary_sharpness", "view_pitch_clamp"), 0.0, 1.0),
+)
+
+
 def _check_specular_band(band: Any) -> None:
     label = "kata_toon.specular_band"
     if not isinstance(band, Mapping):
         _invalid(label, band, f"a mapping with keys {sorted(SPECULAR_BAND_KEYS)}")
     check_keys(label, band, SPECULAR_BAND_KEYS)
-    for key in ("strength", "secondary_strength", "width", "secondary_width"):
-        if key in band:
-            _check_scalar_or_texture(f"{label}.{key}", band[key], low=0, high=_F32_MAX)
-    for key in ("shift", "secondary_shift"):
-        if key in band:
-            _check_scalar_or_texture(f"{label}.{key}", band[key], low=-_F32_MAX, high=_F32_MAX)
-    for key in ("sharpness", "secondary_sharpness"):
-        if key in band:
-            _check_scalar_or_texture(f"{label}.{key}", band[key], low=0, high=1)
+    if "tangent_axis" in band and (
+        not isinstance(band["tangent_axis"], str) or band["tangent_axis"] not in TANGENT_AXES
+    ):
+        _invalid(f"{label}.tangent_axis", band["tangent_axis"], str(sorted(TANGENT_AXES)))
+    for keys, low, high in _SPECULAR_BAND_BOUNDS:
+        for key in keys:
+            if key in band:
+                _check_scalar_or_texture(f"{label}.{key}", band[key], low=low, high=high)
     for key in ("color", "secondary_color"):
         if key in band:
             _check_color_or_texture(f"{label}.{key}", band[key])

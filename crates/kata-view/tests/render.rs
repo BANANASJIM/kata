@@ -3939,6 +3939,22 @@ fn direct_rust_material_parser_rejects_invalid_npr_fields() {
             "ramp rows u32 overflow",
             json!({"ramp": {"rows": {"99999999999999999999": {"stops": [{"at": -0.1, "color": "shade"}, {"at": 0.1, "color": "base"}]}}}}),
         ),
+        (
+            "outline min_width_px > max_width_px",
+            json!({"outline": {"mode": "hull", "min_width_px": 5.0, "max_width_px": 2.0}}),
+        ),
+        (
+            "specular_band tangent_axis invalid",
+            json!({"specular_band": {"tangent_axis": "z"}}),
+        ),
+        (
+            "specular_band shadow_gain negative",
+            json!({"specular_band": {"shadow_gain": -0.1}}),
+        ),
+        (
+            "specular_band view_pitch_clamp out of range",
+            json!({"specular_band": {"view_pitch_clamp": 1.5}}),
+        ),
     ];
 
     for (label, toon) in invalid_cases {
@@ -3948,5 +3964,1132 @@ fn direct_rust_material_parser_rejects_invalid_npr_fields() {
             .insert("material/bad".into(), json!({"kata_toon": toon}));
         let err = fixture.draw(&cam, &recipe, &options, &Frames::new());
         assert!(err.is_err(), "expected Rust parser to reject {label}: {toon}");
+    }
+
+    for (label, draw) in [
+        (
+            "stencil pass cull invalid",
+            json!({"stencil": {"passes": {"overlay": {"cull": "both"}}}}),
+        ),
+        (
+            "stencil pass depth_compare invalid",
+            json!({"stencil": {"passes": {"overlay": {"depth_compare": "maybe"}}}}),
+        ),
+        (
+            "stencil pass blend_mode invalid",
+            json!({"stencil": {"passes": {"overlay": {"blend_mode": "screen"}}}}),
+        ),
+        (
+            "receive_shadow mode invalid",
+            json!({"receive_shadow": {"mode": "multiply"}}),
+        ),
+    ] {
+        let mut fixture = scene(&[("quad", unit_quad("material/bad"))]);
+        fixture.materials.insert("material/bad".into(), json!({"draw": draw}));
+        let err = fixture.draw(&cam, &recipe, &options, &Frames::new());
+        assert!(err.is_err(), "expected Rust parser to reject {label}: {draw}");
+    }
+}
+
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn vertical_cylinder_mesh(radius: f32, height: f32, segs: usize, rings: usize, material: &str) -> Mesh {
+    let mut positions = Vec::with_capacity((rings + 1) * (segs + 1));
+    let mut normals = Vec::with_capacity((rings + 1) * (segs + 1));
+    let mut uvs = Vec::with_capacity((rings + 1) * (segs + 1));
+    let mut indices = Vec::with_capacity(rings * segs * 2);
+    for r in 0..=rings {
+        let v = (r as f32) / (rings as f32);
+        let y = (0.5 - v) * height;
+        for s in 0..=segs {
+            let u = (s as f32) / (segs as f32);
+            let theta = std::f32::consts::TAU * u;
+            let (st, ct) = theta.sin_cos();
+            let n = [st, 0.0, ct];
+            normals.push(n);
+            positions.push([radius * st, y, radius * ct]);
+            uvs.push([u, v]);
+        }
+    }
+    let stride = (segs + 1) as u32;
+    for r in 0..rings as u32 {
+        for s in 0..segs as u32 {
+            let a = r * stride + s;
+            let b = a + stride;
+            indices.push([a, b, a + 1]);
+            indices.push([a + 1, b, b + 1]);
+        }
+    }
+    Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        normals: Some(normals.into()),
+        uvs: Some(uvs.into()),
+        material: Some(material.into()),
+        ..Mesh::default()
+    }
+}
+
+#[test]
+fn specular_band_tangent_axis_v_and_fwidth_aa() {
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [64, 64];
+
+    // tangent_axis = "v" vs "u" rotates the highlight 90 degrees on a V-down curved strip (without custom tangent).
+    let mut strip = curved_strip_mesh(24);
+    strip.attributes.remove("tangent");
+    let render_strip = |axis: &str, sharpness: f32| {
+        let mut mesh = strip.clone();
+        mesh.material = Some("material/band".into());
+        let mut fixture = scene(&[("strip", mesh)]);
+        fixture.materials.insert(
+            "material/band".into(),
+            json!({
+                "open_pbr": {"base_color": [0.5, 0.5, 0.5], "specular_weight": 0.0},
+                "kata_toon": {
+                    "specular_band": {
+                        "strength": 1.0,
+                        "width": 0.06,
+                        "shift": 0.0,
+                        "color": [1.0, 1.0, 1.0],
+                        "sharpness": sharpness,
+                        "tangent_axis": axis
+                    }
+                }
+            }),
+        );
+        let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 1.2});
+        let out = fixture
+            .draw(
+                &cam,
+                &dir_recipe("debug.anisotropy", [0.0, 0.0, 1.0]),
+                &options,
+                &Frames::new(),
+            )
+            .expect("render");
+        assert!(out.losses.is_empty(), "unexpected losses: {:?}", out.losses);
+        out
+    };
+    let strip_u = render_strip("u", 1.0);
+    let strip_v = render_strip("v", 1.0);
+    let fg_rows: Vec<usize> = (0..64).filter(|&y| strip_v.id[y * 64 + 32][0] == 0).collect();
+    assert!(
+        fg_rows.len() > 40,
+        "expected tall strip in view, got {} rows",
+        fg_rows.len()
+    );
+    let col_u: Vec<f32> = fg_rows.iter().map(|&y| strip_u.linear[y * 64 + 32][0]).collect();
+    let col_v: Vec<f32> = fg_rows.iter().map(|&y| strip_v.linear[y * 64 + 32][0]).collect();
+    let bright_u = col_u.iter().filter(|&&v| v > 0.5).count();
+    let bright_v = col_v.iter().filter(|&&v| v > 0.5).count();
+    assert!(
+        bright_u > bright_v + 10 && bright_v >= 4 && col_v[2] < 0.05 && col_v[col_v.len() - 3] < 0.05,
+        "tangent_axis='v' must rotate band 90 deg relative to 'u': bright_u={bright_u}, bright_v={bright_v}, top_v={}, bot_v={}",
+        col_v[2],
+        col_v[col_v.len() - 3]
+    );
+
+    // Crisp fwidth AA edge at sharpness = 1.0 vs soft transition at sharpness = 0.0.
+    let strip_v_soft = render_strip("v", 0.0);
+    let mid_sharp = fg_rows
+        .iter()
+        .filter(|&&y| {
+            let v = strip_v.linear[y * 64 + 32][0];
+            v > 0.05 && v < 0.85
+        })
+        .count();
+    let mid_soft = fg_rows
+        .iter()
+        .filter(|&&y| {
+            let v = strip_v_soft.linear[y * 64 + 32][0];
+            v > 0.05 && v < 0.85
+        })
+        .count();
+    assert!(
+        mid_sharp < mid_soft && mid_sharp <= 6,
+        "sharpness=1.0 must have a crisp AA edge narrower than sharpness=0.0: mid_sharp={mid_sharp}, mid_soft={mid_soft}"
+    );
+}
+
+#[test]
+fn specular_band_shadow_gain_and_view_pitch_clamp() {
+    let cyl = vertical_cylinder_mesh(0.45, 1.2, 48, 24, "material/band");
+    let mut strip = curved_strip_mesh(24);
+    strip.attributes.remove("tangent");
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [64, 64];
+    let world_frames = Frames::from([("world".into(), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])]);
+
+    let render_mesh = |mesh: Mesh, band_cfg: Value, cam: Value, light_dir: [f32; 3]| {
+        let mut fixture = scene(&[("m", mesh)]);
+        fixture.materials.insert(
+            "material/band".into(),
+            json!({
+                "open_pbr": {"base_color": [0.5, 0.5, 0.5], "specular_weight": 0.0},
+                "kata_toon": {"specular_band": band_cfg}
+            }),
+        );
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "debug.anisotropy",
+            "lighting": {
+                "lights": [{"frame": "world", "direction": light_dir, "color": [1, 1, 1], "intensity": 1.0}],
+                "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+                "time": 0,
+                "seed": 0
+            },
+            "msaa": false
+        }))
+        .expect("recipe");
+        fixture.draw(&cam, &recipe, &options, &world_frames).expect("render")
+    };
+
+    // shadow_gain > 0 preserves controlled sheen on the shaded side of the cylinder where ramp.w == 0.
+    let cyl_cam = json!({"position": [0.0, 0.0, 3.0], "look_at": [0, 0, 0], "height": 1.6});
+    let gain_zero = render_mesh(
+        cyl.clone(),
+        json!({"strength": 1.0, "width": 0.25, "sharpness": 0.9, "tangent_axis": "v", "shadow_gain": 0.0}),
+        cyl_cam.clone(),
+        [1.0, 0.0, 0.2],
+    );
+    let gain_pos = render_mesh(
+        cyl,
+        json!({"strength": 1.0, "width": 0.25, "sharpness": 0.9, "tangent_axis": "v", "shadow_gain": 0.35}),
+        cyl_cam,
+        [1.0, 0.0, 0.2],
+    );
+    let max_zero = (18..26)
+        .map(|x| gain_zero.linear[32 * 64 + x][0])
+        .fold(0.0_f32, f32::max);
+    let max_pos = (18..26)
+        .map(|x| gain_pos.linear[32 * 64 + x][0])
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_zero < 1e-3 && max_pos > 0.05,
+        "shadow_gain must preserve shaded-side sheen (zero={max_zero}, pos={max_pos})"
+    );
+
+    // view_pitch_clamp stabilizes band vertical position on a curved strip across +/-30 deg camera pitch.
+    let render_pitch = |pitch_clamp: f32, pitch_deg: f32| {
+        let mut mesh = strip.clone();
+        mesh.material = Some("material/band".into());
+        let rad = pitch_deg.to_radians();
+        let cam = json!({
+            "position": [0.0, 3.0 * rad.sin(), 3.0 * rad.cos()],
+            "look_at": [0.0, 0.0, 0.0],
+            "height": 2.0
+        });
+        let out = render_mesh(
+            mesh,
+            json!({"strength": 1.0, "width": 0.12, "sharpness": 0.9, "tangent_axis": "v", "view_pitch_clamp": pitch_clamp}),
+            cam,
+            [0.0, 0.0, 1.0],
+        );
+        let pos = out.position();
+        let (mut sum_wy, mut sum_w) = (0.0_f32, 0.0_f32);
+        for (i, px) in out.linear.iter().enumerate() {
+            if out.id[i][0] == 0 && px[0] > 0.2 && pos[i][1].is_finite() {
+                sum_wy = px[0].mul_add(pos[i][1], sum_wy);
+                sum_w += px[0];
+            }
+        }
+        assert!(sum_w > 0.1, "expected visible band at pitch {pitch_deg}");
+        sum_wy / sum_w
+    };
+    let shift_unclamped = (render_pitch(0.0, 30.0) - render_pitch(0.0, -30.0)).abs();
+    let shift_clamped = (render_pitch(0.85, 30.0) - render_pitch(0.85, -30.0)).abs();
+    assert!(
+        shift_unclamped > 0.15 && shift_clamped < shift_unclamped * 0.35,
+        "view_pitch_clamp must strongly stabilize band height across +/-30 deg: unclamped={shift_unclamped}, clamped={shift_clamped}"
+    );
+}
+
+#[test]
+fn stencil_pass_depth_compare_greater_cull_back_and_blend_mode_override() {
+    // Front occluder covers left half (x in [-1, 0]) at z = +0.5 and writes stencil = 1.
+    // Inner panel spans x in [-0.8, 0.8] at z = 0.0 (front normal +Z), with occlusion-only overlay.
+    // Rear shell covers everything at z = -0.5 and ALSO writes stencil = 1 to prove cull="back" blocks rear bleed.
+    let mut front_occ = Mesh {
+        positions: vec![[-1.0, -0.8, 0.5], [0.0, -0.8, 0.5], [-1.0, 0.8, 0.5], [0.0, 0.8, 0.5]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        material: Some("material/occluder".into()),
+        ..Mesh::default()
+    };
+    front_occ.uvs = Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into());
+    let inner = Mesh {
+        positions: vec![[-0.8, -0.6, 0.0], [0.8, -0.6, 0.0], [-0.8, 0.6, 0.0], [0.8, 0.6, 0.0]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into()),
+        material: Some("material/inner".into()),
+        ..Mesh::default()
+    };
+    let rear_shell = Mesh {
+        positions: vec![
+            [-1.0, -0.8, -0.5],
+            [1.0, -0.8, -0.5],
+            [-1.0, 0.8, -0.5],
+            [1.0, 0.8, -0.5],
+        ]
+        .into(),
+        indices: vec![[0, 2, 1], [2, 3, 1]].into(),
+        normals: Some(vec![[0.0, 0.0, -1.0]; 4].into()),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into()),
+        material: Some("material/occluder".into()),
+        ..Mesh::default()
+    };
+    let mut fixture = scene(&[("front_occ", front_occ), ("inner", inner), ("rear_shell", rear_shell)]);
+    fixture.materials.insert(
+        "material/occluder".into(),
+        json!({
+            "open_pbr": {"base_color": [0.8, 0.2, 0.2], "specular_weight": 0.0},
+            "draw": {
+                "double_sided": true,
+                "stencil": {"ref": 1, "compare": "always", "pass_op": "replace"}
+            }
+        }),
+    );
+    fixture.materials.insert(
+        "material/inner".into(),
+        json!({
+            "open_pbr": {"base_color": [0.1, 0.9, 0.2], "specular_weight": 0.0},
+            "draw": {
+                "double_sided": true,
+                "stencil": {
+                    "passes": {
+                        "overlay": {
+                            "enabled": true,
+                            "ref": 1,
+                            "compare": "equal",
+                            "depth_compare": "greater",
+                            "cull": "back",
+                            "opacity": 0.5
+                        }
+                    }
+                }
+            }
+        }),
+    );
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+    let recipe = dir_recipe("hybrid", [0.0, 0.0, 1.0]);
+    let front_cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let rear_cam = json!({"position": [0, 0, -3], "look_at": [0, 0, 0], "height": 2});
+
+    let front_out = fixture
+        .draw(&front_cam, &recipe, &options, &Frames::new())
+        .expect("front");
+    assert!(front_out.losses.is_empty(), "unexpected losses: {:?}", front_out.losses);
+    // Left side (x = 10, behind front_occ): 50% green blended over red occluder -> both R and G substantial.
+    let occluded = front_out.linear[16 * 32 + 10];
+    assert!(
+        (occluded[0] - 0.45).abs() < 0.05 && (occluded[1] - 0.55).abs() < 0.05,
+        "occluded region must blend 50% inner over occluder, got {occluded:?}"
+    );
+    // Right side (x = 22, unoccluded): pure inner green, ZERO double-blending.
+    let unoccluded = front_out.linear[16 * 32 + 22];
+    assert!(
+        (unoccluded[0] - 0.1).abs() < 0.02 && (unoccluded[1] - 0.9).abs() < 0.02,
+        "unoccluded region must show pure surface color without double-blend, got {unoccluded:?}"
+    );
+
+    // Rear 180 deg view: rear_shell writes stencil=1 and is closer to rear_cam than inner (z=-0.5 vs z=0.0),
+    // but inner is back-facing from rear_cam, so cull="back" blocks all green bleed-through!
+    let rear_out = fixture
+        .draw(&rear_cam, &recipe, &options, &Frames::new())
+        .expect("rear");
+    let rear_px = rear_out.linear[16 * 32 + 16];
+    assert!(
+        (rear_px[0] - 0.8).abs() < 0.02 && (rear_px[1] - 0.2).abs() < 0.02,
+        "rear view must have ZERO bleed-through from back-facing overlay, got {rear_px:?}"
+    );
+
+    // Per-pass blend_mode="add" override adds inner * opacity instead of alpha-lerping.
+    fixture.materials.get_mut("material/inner").expect("inner")["draw"]["stencil"]["passes"]["overlay"]["blend_mode"] =
+        json!("add");
+    let add_out = fixture
+        .draw(&front_cam, &recipe, &options, &Frames::new())
+        .expect("add");
+    let added = add_out.linear[16 * 32 + 10];
+    assert!(
+        (added[0] - 0.85).abs() < 0.05 && (added[1] - 0.65).abs() < 0.05,
+        "blend_mode='add' must add 0.5*inner onto occluder [0.8,0.2], got {added:?}"
+    );
+}
+
+fn count_outline_pixels(out: &Output) -> usize {
+    let bg = out.color[0];
+    out.id
+        .iter()
+        .zip(&out.color)
+        .filter(|(id, c)| id[0] < 0 && **c != bg)
+        .count()
+}
+
+fn outline_sphere_fixture(outline_cfg: &Value, base: [f32; 3]) -> Fixture {
+    let sphere = uv_sphere_mesh(0.4, 32, 16, "material/o");
+    let mut fixture = scene(&[("sphere", sphere)]);
+    fixture.materials.insert(
+        "material/o".into(),
+        json!({
+            "open_pbr": {"base_color": base, "specular_weight": 0.0},
+            "kata_toon": {"outline": outline_cfg}
+        }),
+    );
+    fixture
+}
+
+#[test]
+fn outline_pixel_clamp_and_albedo_mix() {
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [128, 128];
+    let recipe = dir_recipe("hybrid", [0.0, 0.0, 1.0]);
+    let close_cam = json!({"position": [0, 0, 2.0], "look_at": [0, 0, 0], "height": 1.0});
+    let far_cam = json!({"position": [0, 0, 20.0], "look_at": [0, 0, 0], "height": 20.0});
+
+    // max_width_px clamps bloated close-up world_mm outlines; min_width_px preserves far outlines.
+    let close_unclamped = count_outline_pixels(
+        &outline_sphere_fixture(
+            &json!({"mode": "hull", "unit": "world_mm", "width": 80.0, "color": [0, 0, 0], "lighting_mix": 0.0}),
+            [0.9, 0.1, 0.1],
+        )
+        .draw(&close_cam, &recipe, &options, &Frames::new())
+        .expect("cu"),
+    );
+    let close_clamped = count_outline_pixels(
+        &outline_sphere_fixture(
+            &json!({"mode": "hull", "unit": "world_mm", "width": 80.0, "min_width_px": 2.0, "max_width_px": 3.0, "color": [0, 0, 0], "lighting_mix": 0.0}),
+            [0.9, 0.1, 0.1],
+        )
+        .draw(&close_cam, &recipe, &options, &Frames::new())
+        .expect("cc"),
+    );
+    assert!(
+        close_unclamped > close_clamped * 2 && close_clamped > 100,
+        "max_width_px must clamp close-up bloat: unclamped={close_unclamped}, clamped={close_clamped}"
+    );
+
+    let far_unclamped = count_outline_pixels(
+        &outline_sphere_fixture(
+            &json!({"mode": "hull", "unit": "world_mm", "width": 1.0, "color": [0, 0, 0], "lighting_mix": 0.0}),
+            [0.9, 0.1, 0.1],
+        )
+        .draw(&far_cam, &recipe, &options, &Frames::new())
+        .expect("fu"),
+    );
+    let far_clamped = count_outline_pixels(
+        &outline_sphere_fixture(
+            &json!({"mode": "hull", "unit": "world_mm", "width": 1.0, "min_width_px": 2.5, "max_width_px": 5.0, "color": [0, 0, 0], "lighting_mix": 0.0}),
+            [0.9, 0.1, 0.1],
+        )
+        .draw(&far_cam, &recipe, &options, &Frames::new())
+        .expect("fc"),
+    );
+    assert!(
+        far_clamped > far_unclamped + 10 && far_clamped >= 15,
+        "min_width_px must keep far outlines visible: unclamped={far_unclamped}, clamped={far_clamped}"
+    );
+
+    // base_color_mix tints explicit outline.color by local surface albedo.
+    let mix0 = outline_sphere_fixture(
+        &json!({"mode": "hull", "unit": "screen_ratio", "width": 0.03, "color": [0.6, 0.6, 0.6], "base_color_mix": 0.0, "lighting_mix": 0.0}),
+        [1.0, 0.0, 0.0],
+    )
+    .draw(&close_cam, &recipe, &options, &Frames::new())
+    .expect("mix0");
+    let mix1 = outline_sphere_fixture(
+        &json!({"mode": "hull", "unit": "screen_ratio", "width": 0.03, "color": [0.6, 0.6, 0.6], "base_color_mix": 1.0, "lighting_mix": 0.0}),
+        [1.0, 0.0, 0.0],
+    )
+    .draw(&close_cam, &recipe, &options, &Frames::new())
+    .expect("mix1");
+    let bg = mix0.color[0];
+    let sample_idx = mix0
+        .id
+        .iter()
+        .enumerate()
+        .find(|(i, id)| id[0] < 0 && mix0.color[*i] != bg)
+        .expect("outline pixel")
+        .0;
+    let (c0, c1) = (mix0.linear[sample_idx], mix1.linear[sample_idx]);
+    assert!(
+        (c0[0] - c0[1]).abs() < 0.02 && c1[0] > 0.5 && c1[1] < 0.05 && c1[2] < 0.05,
+        "base_color_mix=1.0 must tint outline by red base color: c0={c0:?}, c1={c1:?}"
+    );
+}
+
+#[test]
+fn outline_acute_wedge_spike_damping() {
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [128, 128];
+    let recipe = dir_recipe("hybrid", [0.0, 0.0, 1.0]);
+    let close_cam = json!({"position": [0, 0, 2.0], "look_at": [0, 0, 0], "height": 1.0});
+    let mut wedge = Mesh {
+        positions: vec![[-0.2, -0.2, 0.0], [0.2, -0.2, 0.0], [0.0, 0.2, 0.0]].into(),
+        indices: vec![[0, 1, 2]].into(),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 3].into()),
+        material: Some("material/wedge".into()),
+        ..Mesh::default()
+    };
+    wedge.attributes.insert(
+        "outline_normal".into(),
+        kata_model::Attribute::floats(3, vec![0.01, 0.0, 0.99995, 0.01, 0.0, 0.99995, 0.01, 0.0, 0.99995]),
+    );
+    let mut wedge_fixture = scene(&[("wedge", wedge)]);
+    wedge_fixture.materials.insert(
+        "material/wedge".into(),
+        json!({
+            "open_pbr": {"base_color": [0.8, 0.8, 0.8], "specular_weight": 0.0},
+            "kata_toon": {
+                "outline": {"mode": "hull", "unit": "screen_ratio", "width": 0.2, "color": [0, 0, 0], "lighting_mix": 0.0}
+            }
+        }),
+    );
+    let wedge_out = wedge_fixture
+        .draw(&close_cam, &recipe, &options, &Frames::new())
+        .expect("wedge");
+    assert_eq!(
+        count_outline_pixels(&wedge_out),
+        0,
+        "near-camera-axis hull normal must damp extrusion spike to 0 px"
+    );
+}
+
+#[test]
+fn ramp_mode_cast_shadow_tints_via_ramp_lut() {
+    let sphere = uv_sphere_mesh(0.45, 32, 16, "material/recv");
+    let caster = Mesh {
+        positions: vec![[-0.6, 0.1, 0.8], [0.6, 0.1, 0.8], [-0.6, 0.6, 0.8], [0.6, 0.6, 0.8]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        material: Some("material/caster".into()),
+        ..Mesh::default()
+    };
+    let mut lut_pixels = Vec::with_capacity(64 * 4);
+    for x in 0..64u16 {
+        let r = u8::try_from(230 + (x * 25 + 31) / 63).expect("u8");
+        let g = u8::try_from(100 + (x * 155 + 31) / 63).expect("u8");
+        let b = u8::try_from(60 + (x * 195 + 31) / 63).expect("u8");
+        lut_pixels.extend_from_slice(&[r, g, b, 255]);
+    }
+    let run_mode = |mode: &str| {
+        let mut fixture = scene(&[("sphere", sphere.clone()), ("caster", caster.clone())]);
+        fixture.images.insert(
+            "image/warm_lut".into(),
+            TextureData::Rgba8 {
+                size: [64, 1],
+                pixels: lut_pixels.clone(),
+                color_space: ColorSpace::Srgb,
+            },
+        );
+        fixture.materials.insert(
+            "material/caster".into(),
+            json!({
+                "open_pbr": {"base_color": [0.2, 0.2, 0.2], "specular_weight": 0.0},
+                "draw": {"cast_shadow": [0]}
+            }),
+        );
+        fixture.materials.insert(
+            "material/recv".into(),
+            json!({
+                "open_pbr": {"base_color": [1.0, 1.0, 1.0], "specular_weight": 0.0},
+                "kata_toon": {"gi_equalization": 0.0, "ramp_texture": {"image": "image/warm_lut"}},
+                "draw": {
+                    "cast_shadow": false,
+                    "receive_shadow": {"layer": 0, "weight": 1.0, "radius": 1.0, "bias": 0.25, "mode": mode}
+                }
+            }),
+        );
+        let cam = json!({"position": [0.0, -0.1, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 1.4});
+        let frames = Frames::from([("world".into(), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])]);
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "hybrid",
+            "lighting": {
+                "lights": [{"frame": "world", "direction": [0.0, 0.35, 0.9367], "color": [1, 1, 1], "intensity": 1.0}],
+                "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+                "time": 0,
+                "seed": 0
+            },
+            "msaa": false,
+            "shadows": {"resolution": 512, "layers": [{"caster_mask": 1}]}
+        }))
+        .expect("recipe");
+        let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+        options.size = [64, 64];
+        fixture.draw(&cam, &recipe, &options, &frames).expect("render")
+    };
+    let mix_out = run_mode("mix");
+    let ramp_out = run_mode("ramp");
+    assert!(ramp_out.losses.is_empty(), "unexpected losses: {:?}", ramp_out.losses);
+    let sphere_part = i32::try_from(mix_out.parts.iter().position(|n| n == "sphere").expect("sphere")).expect("fits");
+    let shadow_y = (16..52)
+        .find(|&y| {
+            let idx = y * 64 + 32;
+            mix_out.id[idx][0] == sphere_part && mix_out.linear[idx][0] < 0.85
+        })
+        .expect("expected cast shadow on visible front of sphere");
+    let (mix_px, ramp_px) = (mix_out.linear[shadow_y * 64 + 32], ramp_out.linear[shadow_y * 64 + 32]);
+    assert!(
+        mix_px[2] >= mix_px[0] && ramp_px[0] > ramp_px[1] * 2.0 && ramp_px[1] > ramp_px[2] * 1.5,
+        "ramp mode must tint cast shadow with warm LUT color instead of cool default shade: mix={mix_px:?}, ramp={ramp_px:?}"
+    );
+}
+
+fn render_ramp_shadow_case(
+    shader: &str,
+    msaa: bool,
+    radius: f32,
+    size: [u32; 2],
+    toon_cfg: &Value,
+    with_sdf: bool,
+) -> Output {
+    let mut recv_wide = rect(-1.0, 1.0, 0.0);
+    recv_wide.material = Some("material/recv".into());
+    let mut cast_top = rect(-0.25, 0.25, 0.5);
+    cast_top.positions = vec![[-0.25, 0.6, 0.5], [0.25, 0.6, 0.5], [-0.25, 1.6, 0.5], [0.25, 1.6, 0.5]].into();
+    cast_top.material = Some("material/caster".into());
+
+    let mut fixture = scene(&[("recv", recv_wide), ("caster", cast_top)]);
+    if with_sdf {
+        fixture.images.insert(
+            "image/sdf".into(),
+            TextureData::Rgba8 {
+                size: [2, 2],
+                pixels: vec![255; 2 * 2 * 4],
+                color_space: ColorSpace::Linear,
+            },
+        );
+    }
+    fixture.materials.insert(
+        "material/caster".into(),
+        json!({
+            "open_pbr": {"base_color": [0.2, 0.2, 0.2], "specular_weight": 0.0},
+            "draw": {"cast_shadow": [0]}
+        }),
+    );
+    fixture.materials.insert(
+        "material/recv".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 1.0, 1.0], "specular_weight": 0.0},
+            "kata_toon": toon_cfg,
+            "draw": {
+                "cast_shadow": false,
+                "receive_shadow": {"layer": 0, "weight": 1.0, "radius": radius, "bias": 0.25, "mode": "ramp"}
+            }
+        }),
+    );
+    let cam = json!({"position": [0.0, 0.5, 3.0], "look_at": [0.0, 0.5, 0.0], "height": 1.2});
+    let frames = Frames::from([("world".into(), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])]);
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = size;
+    let recipe: Recipe = serde_json::from_value(json!({
+        "shading": shader,
+        "lighting": {
+            "lights": [{"frame": "world", "direction": [0.0, 0.6, 0.8], "color": [1, 1, 1], "intensity": 1.0}],
+            "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+            "time": 0,
+            "seed": 0
+        },
+        "msaa": msaa,
+        "shadows": {"resolution": 512, "layers": [{"caster_mask": 1}]}
+    }))
+    .expect("recipe");
+    fixture.draw(&cam, &recipe, &options, &frames).expect("render")
+}
+
+fn max_rebound_u8(values: impl Iterator<Item = u8>) -> u8 {
+    let mut min_seen = u8::MAX;
+    let mut rebound = 0u8;
+    for v in values {
+        if v < min_seen {
+            min_seen = v;
+        } else {
+            rebound = rebound.max(v - min_seen);
+        }
+    }
+    rebound
+}
+
+#[test]
+fn ramp_mode_cast_shadow_reaches_full_shade_on_hard_cel_step_sdf_and_wide_rows() {
+    let shade = [0.1_f32, 0.2_f32, 0.6_f32];
+    // Confirm debug.cast hits 1.0 occlusion at the sampled pixel (x=16, y=18) on receiver.
+    let cast_dbg = render_ramp_shadow_case(
+        "debug.cast",
+        false,
+        1.0,
+        [32, 32],
+        &json!({"shade_color": shade}),
+        false,
+    );
+    let recv_part = i32::try_from(cast_dbg.parts.iter().position(|n| n == "recv").expect("recv")).expect("fits");
+    let probe = 18 * 32 + 16;
+    assert_eq!(cast_dbg.id[probe][0], recv_part, "probe pixel must lie on receiver");
+    assert!(
+        cast_dbg.linear[probe][0] > 0.99,
+        "probe pixel must be fully occluded: {:?}",
+        cast_dbg.linear[probe]
+    );
+
+    let cases: [(&str, &str, bool, Value, bool); 6] = [
+        (
+            "hybrid_hard_cel_no_msaa",
+            "hybrid",
+            false,
+            json!({"shade_color": shade, "shading_toony": 1.0, "gi_equalization": 0.0}),
+            false,
+        ),
+        (
+            "hybrid_hard_cel_msaa",
+            "hybrid",
+            true,
+            json!({"shade_color": shade, "shading_toony": 1.0, "gi_equalization": 0.0}),
+            false,
+        ),
+        (
+            "cel_hard_cel",
+            "cel",
+            false,
+            json!({"shade_color": shade, "shading_toony": 1.0, "gi_equalization": 0.0}),
+            false,
+        ),
+        (
+            "zero_span_step_ramp",
+            "hybrid",
+            false,
+            json!({
+                "shade_color": shade,
+                "gi_equalization": 0.0,
+                "ramp": {
+                    "interpolation": "step",
+                    "stops": [{"at": 0.0, "color": "shade"}, {"at": 0.0, "color": "base"}]
+                }
+            }),
+            false,
+        ),
+        (
+            "sdf_hard_cel",
+            "hybrid",
+            false,
+            json!({
+                "shade_color": shade,
+                "shading_toony": 1.0,
+                "gi_equalization": 0.0,
+                "reference_frame": "world",
+                "shadow_threshold": {"image": "image/sdf"},
+                "shadow_transition": {"width": 0.08}
+            }),
+            true,
+        ),
+        (
+            "wide_regional_row",
+            "hybrid",
+            false,
+            json!({
+                "shade_color": shade,
+                "gi_equalization": 0.0,
+                "ramp_id": 1,
+                "ramp": {
+                    "stops": [{"at": -0.05, "color": "shade"}, {"at": 0.05, "color": "base"}],
+                    "rows": {
+                        "1": {"stops": [{"at": -0.5, "color": "shade"}, {"at": 0.5, "color": "base"}]}
+                    }
+                }
+            }),
+            false,
+        ),
+    ];
+
+    for (label, shader, msaa, toon_cfg, with_sdf) in cases {
+        let out = render_ramp_shadow_case(shader, msaa, 1.0, [32, 32], &toon_cfg, with_sdf);
+        assert!(out.losses.is_empty(), "{label} unexpected losses: {:?}", out.losses);
+        let px = out.linear[probe];
+        let lit = out.linear[18 * 32 + 4];
+        assert!(
+            px[0] < 0.15 && px[1] < 0.25 && (px[2] - 0.6).abs() < 0.05,
+            "{label} cast shadow must reach full shade_color {shade:?}, got {px:?}"
+        );
+        assert!(
+            lit[0] > 0.95 && lit[1] > 0.95 && lit[2] > 0.95,
+            "{label} unshadowed pixel must stay lit white, got {lit:?}"
+        );
+    }
+}
+
+#[test]
+fn ramp_mode_cast_shadow_penumbra_is_monotonic_without_halo_under_msaa() {
+    let shade = [0.1_f32, 0.2_f32, 0.6_f32];
+    let step_zero = json!({
+        "shade_color": shade,
+        "gi_equalization": 0.0,
+        "ramp": {
+            "interpolation": "step",
+            "stops": [{"at": 0.0, "color": "shade"}, {"at": 0.0, "color": "base"}]
+        }
+    });
+    let cases: [(&str, &str, f32, Value); 8] = [
+        (
+            "hybrid_toony1_r25",
+            "hybrid",
+            2.5,
+            json!({"shade_color": shade, "shading_toony": 1.0, "gi_equalization": 0.0}),
+        ),
+        (
+            "hybrid_toony1_r15",
+            "hybrid",
+            1.5,
+            json!({"shade_color": shade, "shading_toony": 1.0, "gi_equalization": 0.0}),
+        ),
+        (
+            "cel_toony09_r25",
+            "cel",
+            2.5,
+            json!({"shade_color": shade, "shading_toony": 0.9, "gi_equalization": 0.0}),
+        ),
+        (
+            "cel_toony09_r15",
+            "cel",
+            1.5,
+            json!({"shade_color": shade, "shading_toony": 0.9, "gi_equalization": 0.0}),
+        ),
+        (
+            "cel_toony1_r25",
+            "cel",
+            2.5,
+            json!({"shade_color": shade, "shading_toony": 1.0, "gi_equalization": 0.0}),
+        ),
+        (
+            "cel_toony1_r15",
+            "cel",
+            1.5,
+            json!({"shade_color": shade, "shading_toony": 1.0, "gi_equalization": 0.0}),
+        ),
+        ("step_zero_r25", "hybrid", 2.5, step_zero.clone()),
+        ("step_zero_r15", "hybrid", 1.5, step_zero),
+    ];
+
+    for (label, shader, radius, toon_cfg) in cases {
+        let out = render_ramp_shadow_case(shader, true, radius, [128, 128], &toon_cfg, false);
+        assert!(out.losses.is_empty(), "{label} unexpected losses: {:?}", out.losses);
+        let left_reb = max_rebound_u8((20..64).map(|x| out.color[72 * 128 + x][0]));
+        let right_reb = max_rebound_u8((65..=108).rev().map(|x| out.color[72 * 128 + x][0]));
+        let bottom_reb = max_rebound_u8((73..=110).rev().map(|y| out.color[y * 128 + 64][0]));
+        assert_eq!(
+            (left_reb, right_reb, bottom_reb),
+            (0, 0, 0),
+            "{label} cast shadow penumbra must stay strictly monotonic without halo rebound"
+        );
+        let core = out.color[72 * 128 + 64];
+        let lit = out.color[72 * 128 + 20];
+        assert!(
+            (i32::from(core[0]) - 89).abs() <= 2
+                && (i32::from(core[1]) - 124).abs() <= 2
+                && (i32::from(core[2]) - 203).abs() <= 2,
+            "{label} shadow core must reach shade_color sRGB [89,124,203], got {core:?}"
+        );
+        assert!(
+            lit[0] >= 253 && lit[1] >= 253 && lit[2] >= 253,
+            "{label} unshadowed region must remain white, got {lit:?}"
+        );
+    }
+}
+
+#[test]
+fn ramp_mode_self_shadowing_sphere_has_zero_lit_hemisphere_stipple_under_msaa() {
+    let sphere = uv_sphere_mesh(0.45, 32, 16, "material/recv");
+    let shade = [0.1_f32, 0.2_f32, 0.6_f32];
+    let light_dir = [0.0_f32, 0.35_f32, 0.9367_f32];
+    let cam = json!({"position": [0.0, -0.1, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 1.4});
+    let frames = Frames::from([("world".into(), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])]);
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [128, 128];
+
+    for (label, shader, toony) in [
+        ("hybrid_toony1", "hybrid", 1.0_f32),
+        ("cel_toony09", "cel", 0.9_f32),
+        ("cel_toony1", "cel", 1.0_f32),
+    ] {
+        let mut fixture = scene(&[("sphere", sphere.clone())]);
+        fixture.materials.insert(
+            "material/recv".into(),
+            json!({
+                "open_pbr": {"base_color": [1.0, 1.0, 1.0], "specular_weight": 0.0},
+                "kata_toon": {"shade_color": shade, "shading_toony": toony, "gi_equalization": 0.0},
+                "draw": {
+                    "cast_shadow": [0],
+                    "receive_shadow": {"layer": 0, "weight": 1.0, "radius": 1.5, "bias": 0.25, "mode": "ramp"}
+                }
+            }),
+        );
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": shader,
+            "lighting": {
+                "lights": [{"frame": "world", "direction": light_dir, "color": [1, 1, 1], "intensity": 1.0}],
+                "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+                "time": 0,
+                "seed": 0
+            },
+            "msaa": true,
+            "shadows": {"resolution": 512, "layers": [{"caster_mask": 1}]}
+        }))
+        .expect("recipe");
+        let out = fixture.draw(&cam, &recipe, &options, &frames).expect("render");
+        assert!(out.losses.is_empty(), "{label} unexpected losses: {:?}", out.losses);
+
+        let mut lit_checked = 0usize;
+        let mut stippled = 0usize;
+        for y in 1..127 {
+            for x in 1..127 {
+                let idx = y * 128 + x;
+                let interior = out.id[idx][0] == 0
+                    && out.id[idx - 1][0] == 0
+                    && out.id[idx + 1][0] == 0
+                    && out.id[idx - 128][0] == 0
+                    && out.id[idx + 128][0] == 0;
+                if !interior {
+                    continue;
+                }
+                let n = out.normal[idx];
+                let ndl: f32 = n.iter().zip(light_dir).map(|(a, b)| a * b).sum();
+                if ndl > 0.25 {
+                    lit_checked += 1;
+                    if out.color[idx][0] < 250 {
+                        stippled += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            lit_checked > 3000,
+            "{label} expected >3000 lit interior pixels, got {lit_checked}"
+        );
+        assert_eq!(
+            stippled, 0,
+            "{label} curved self-shadowing sphere must have 0 stippled front-lit pixels under msaa"
+        );
+    }
+}
+
+#[test]
+fn slope_biased_shadow_has_zero_acne_on_smooth_sphere() {
+    let sphere = uv_sphere_mesh(0.45, 32, 16, "material/recv");
+    let mut self_fixture = scene(&[("sphere", sphere)]);
+    self_fixture.materials.insert(
+        "material/recv".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 1.0, 1.0], "specular_weight": 0.0},
+            "draw": {
+                "cast_shadow": [0],
+                "receive_shadow": {"layer": 0, "weight": 1.0, "radius": 1.0, "bias": 0.25, "mode": "ramp"}
+            }
+        }),
+    );
+    let cam = json!({"position": [0.0, 0.0, 3.0], "look_at": [0.0, 0.0, 0.0], "height": 1.4});
+    let recipe: Recipe = serde_json::from_value(json!({
+        "shading": "debug.cast",
+        "lighting": {
+            "lights": [{"frame": "camera", "direction": [0.2, 0.2, 0.959], "color": [1, 1, 1], "intensity": 1.0}],
+            "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+            "time": 0,
+            "seed": 0
+        },
+        "msaa": false,
+        "shadows": {"resolution": 512, "layers": [{"caster_mask": 1}]}
+    }))
+    .expect("recipe");
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [64, 64];
+    let acne_check = self_fixture
+        .draw(&cam, &recipe, &options, &Frames::new())
+        .expect("acne");
+    let mut acne_px = 0usize;
+    for y in 24..40 {
+        for x in 24..40 {
+            if acne_check.id[y * 64 + x][0] == 0 && acne_check.linear[y * 64 + x][0] > 0.05 {
+                acne_px += 1;
+            }
+        }
+    }
+    assert_eq!(
+        acne_px, 0,
+        "slope-scaled shadow bias must prevent self-shadow acne on smooth sphere"
+    );
+}
+
+fn heavy_22_texture_material(shade_filter: &str) -> Value {
+    json!({
+        "open_pbr": {
+            "base_color": {"image": "image/t00_base"},
+            "specular_roughness": {"image": "image/t02_rough"},
+            "base_metalness": {"image": "image/t03_metal"},
+            "geometry_normal": {"image": "image/t04_normal"},
+            "emission_color": {"image": "image/t05_emit"},
+            "emission_luminance": 0.0
+        },
+        "kata_toon": {
+            "shade_color": {"image": "image/t06_shade", "sampler": {"magFilter": shade_filter, "minFilter": shade_filter}},
+            "mid_color": {"image": "image/t07_mid"},
+            "ramp_id": {"image": "image/t08_ramp_id"},
+            "ramp_texture": {"image": "image/t09_ramp_lut"},
+            "occlusion": {"image": "image/t10_ao"},
+            "occlusion_shadow_bias": {"image": "image/t11_ao_bias"},
+            "shading_shift": {"image": "image/t12_shift"},
+            "matcap": {"image": "image/t13_matcap"},
+            "matcap_mask": {"image": "image/t14_matcap_mask"},
+            "rim": {"color": {"image": "image/t15_rim"}},
+            "outline": {
+                "mode": "hull",
+                "width": 1.0,
+                "width_texture": {"image": "image/t16_out_w"},
+                "color": {"image": "image/t17_out_c"}
+            },
+            "shadow_threshold": {"image": "image/t18_sdf"},
+            "shadow_threshold_mask": {"image": "image/t19_sdf_mask"},
+            "specular_band": {
+                "strength": {"image": "image/t20_spec_str"},
+                "width": {"image": "image/t01_spec_w"},
+                "color": {"image": "image/t21_spec_col"}
+            }
+        }
+    })
+}
+
+#[test]
+fn shared_sampler_pool_supports_22_distinct_textures_simultaneously() {
+    let mut m_left = rect(-1.0, 0.0, 0.0);
+    m_left.material = Some("material/full_a".into());
+    let mut m_right = rect(0.0, 1.0, 0.0);
+    m_right.material = Some("material/full_b".into());
+    let mut fixture = scene(&[("left", m_left), ("right", m_right)]);
+    let tex_names = [
+        "image/t00_base",
+        "image/t01_spec_w",
+        "image/t02_rough",
+        "image/t03_metal",
+        "image/t04_normal",
+        "image/t05_emit",
+        "image/t06_shade",
+        "image/t07_mid",
+        "image/t08_ramp_id",
+        "image/t09_ramp_lut",
+        "image/t10_ao",
+        "image/t11_ao_bias",
+        "image/t12_shift",
+        "image/t13_matcap",
+        "image/t14_matcap_mask",
+        "image/t15_rim",
+        "image/t16_out_w",
+        "image/t17_out_c",
+        "image/t18_sdf",
+        "image/t19_sdf_mask",
+        "image/t20_spec_str",
+        "image/t21_spec_col",
+    ];
+    for (i, name) in tex_names.iter().enumerate() {
+        let pixels = match *name {
+            "image/t06_shade" => vec![255, 0, 0, 255, 0, 0, 255, 255],
+            "image/t04_normal" => vec![128, 128, 255, 255, 128, 128, 255, 255],
+            "image/t08_ramp_id" => vec![0, 0, 0, 255, 0, 0, 0, 255],
+            _ => {
+                let v = u8::try_from(180 + (i % 70)).expect("u8");
+                vec![v, v, v, 255, v, v, v, 255]
+            }
+        };
+        fixture.images.insert(
+            (*name).into(),
+            TextureData::Rgba8 {
+                size: [2, 1],
+                pixels,
+                color_space: ColorSpace::Linear,
+            },
+        );
+    }
+    fixture
+        .materials
+        .insert("material/full_a".into(), heavy_22_texture_material("nearest"));
+    fixture
+        .materials
+        .insert("material/full_b".into(), heavy_22_texture_material("linear"));
+
+    let cam = json!({"position": [0, 0.5, 3], "look_at": [0, 0.5, 0], "height": 1.5});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 16];
+    let out = fixture
+        .draw(&cam, &dir_recipe("hybrid", [0.0, 0.0, 1.0]), &options, &Frames::new())
+        .expect("22-texture render");
+    assert!(out.losses.is_empty(), "losses: {:?}", out.losses);
+    assert!(out.missing.is_empty(), "missing: {:?}", out.missing);
+    assert!(out.pixels[0] > 0 && out.pixels[1] > 0);
+
+    // Verify per-material sampler switch on shade_color (nearest on left vs linear on right).
+    let dbg = fixture
+        .draw(
+            &cam,
+            &dir_recipe("debug.shade", [0.0, 0.0, 1.0]),
+            &options,
+            &Frames::new(),
+        )
+        .expect("debug.shade");
+    let left_blended = (0..16)
+        .filter(|&x| {
+            let px = dbg.linear[8 * 32 + x];
+            dbg.id[8 * 32 + x][0] == 0 && px[0] > 0.05 && px[2] > 0.05
+        })
+        .count();
+    let right_blended = (16..32)
+        .filter(|&x| {
+            let px = dbg.linear[8 * 32 + x];
+            dbg.id[8 * 32 + x][0] == 1 && px[0] > 0.05 && px[2] > 0.05
+        })
+        .count();
+    assert_eq!(left_blended, 0, "nearest shade_color on left must not blend red/blue");
+    assert!(right_blended > 0, "linear shade_color on right must blend red/blue");
+}
+
+#[test]
+fn present_tone_map_curves_compress_hdr_monotonically_and_deterministically() {
+    let mut left = rect(-1.0, 0.0, 0.0);
+    left.material = Some("material/hdr2".into());
+    let mut right = rect(0.0, 1.0, 0.0);
+    right.material = Some("material/hdr6".into());
+    let mut fixture = scene(&[("left", left), ("right", right)]);
+    fixture.materials.insert(
+        "material/hdr2".into(),
+        json!({"open_pbr": {"base_color": [0.0, 0.0, 0.0], "emission_color": [1.0, 0.8, 0.6], "emission_luminance": 2.0}}),
+    );
+    fixture.materials.insert(
+        "material/hdr6".into(),
+        json!({"open_pbr": {"base_color": [0.0, 0.0, 0.0], "emission_color": [1.0, 0.8, 0.6], "emission_luminance": 6.0}}),
+    );
+    let cam = json!({"position": [0, 0.5, 3], "look_at": [0, 0.5, 0], "height": 1.5});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 16];
+
+    let draw_tm = |mode: &str| {
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "hybrid",
+            "msaa": false,
+            "present": {"tone_map": mode}
+        }))
+        .expect("recipe");
+        fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("render")
+    };
+
+    let none = draw_tm("none");
+    let none_p = none.present();
+    assert_eq!(none_p[8 * 32 + 8][0], 255);
+    assert_eq!(none_p[8 * 32 + 24][0], 255);
+
+    for mode in ["aces", "neutral", "reinhard"] {
+        let first = draw_tm(mode);
+        let second = draw_tm(mode);
+        let p1 = first.present();
+        let p2 = second.present();
+        assert_eq!(p1.as_ref(), p2.as_ref(), "{mode} must be deterministic");
+        let lo = p1[8 * 32 + 8][0];
+        let hi = p1[8 * 32 + 24][0];
+        assert!(
+            lo > 180 && hi > lo,
+            "{mode} must separate HDR 2.0 ({lo}) < HDR 6.0 ({hi})"
+        );
     }
 }
