@@ -50,22 +50,28 @@ def _noted(face: Geometry, names: Sequence[str]) -> dict[str, Any]:
     return {"count": len(face.point["id"]), "names": list(names), "step": step, "data": data}
 
 
-def _by_hand(face: Geometry, width: float) -> tuple[dict[str, NDArray[Any]], str]:
-    """How far the morphs of `eye_rig` are from what it wrote where someone changed them, and why none can be told."""
-    eyes = face.whole.get("eyes")
-    if not eyes:
+def _by_hand(
+    face: Geometry, width: float, *, whole_key: str = "eyes", step_name: str = "eye_rig"
+) -> tuple[dict[str, NDArray[Any]], str]:
+    """How far the morphs of a face rig are from what it wrote where someone changed them, and why none can be told."""
+    stored = face.whole.get(whole_key)
+    if not stored:
         return {}, ""
-    if not (note := eyes.get("made")):
+    if (note := stored.get("made")) is None:
         return {}, "a build that did not note what it made"
     names = note["names"]
+    if not names:
+        return {}, ""
     raw = zlib.decompress(base64.b64decode(note["data"]))
     size = len(raw) // (np.dtype(np.uint64).itemsize + 3 * len(names) * np.dtype(np.int16).itemsize)
     ids = np.frombuffer(raw, dtype=np.uint64, count=size)
     steps = np.frombuffer(raw, dtype=np.int16, offset=ids.nbytes).reshape(size, len(names), 3)
     rows, found = selection.match_ids(face.point["id"], ids)
     if not found.all() or note["count"] != len(face.point["id"]):
-        return {}, "eye_rig before the points of the face were changed"
+        return {}, f"{step_name} before the points of the face were changed"
     there = [k for k, name in enumerate(names) if packing.MORPH + name in face.point]
+    if not there:
+        return {}, ""
     now = np.stack([np.asarray(face.point[packing.MORPH + names[k]], dtype=np.float64) for k in there])
     then = np.zeros_like(now)
     then[:, rows] = steps.transpose(1, 0, 2)[there] * note["step"]
@@ -220,9 +226,343 @@ def eye_rig(
     }, report
 
 
-def _remembered(face: Geometry) -> dict[str, Any]:
-    """What the kernel needs of the eyes a face has."""
-    return {key: value for key, value in face.whole["eyes"].items() if key not in {"made", "told"}}
+def _remembered(face: Geometry, key: str = "eyes") -> dict[str, Any]:
+    """What the kernel needs of the eyes or mouth a face has."""
+    return {k: value for k, value in face.whole[key].items() if k not in {"made", "told"}}
+
+
+_MOUTH_BOOL_DESIGN_KEYS = frozenset({"seal_rest"})
+_MOUTH_MIN_LINE_POINTS = 2
+_MOUTH_COORD_DIMS = (2, 3)
+_MOUTH_CORNER_COUNT = 2
+
+
+def _validate_str_mapping(mapping: Mapping[str, Any] | None, name: str) -> dict[str, str]:
+    if mapping is None:
+        return {}
+    if not isinstance(mapping, Mapping):
+        message = f"{name} must be a mapping of string names, got {type(mapping).__name__}"
+        raise TypeError(message)
+    out: dict[str, str] = {}
+    for k, v in mapping.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            message = f"{name} keys and values must be strings"
+            raise TypeError(message)
+        out[k] = v
+    return out
+
+
+def _validate_mouth_design(design: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if design is None:
+        return None
+    if not isinstance(design, Mapping):
+        message = f"design must be a mapping of mouth dimensions, got {type(design).__name__}"
+        raise TypeError(message)
+    clean: dict[str, Any] = {}
+    for key, value in design.items():
+        if not isinstance(key, str):
+            message = f"design keys must be strings, got {type(key).__name__}"
+            raise TypeError(message)
+        if key in _MOUTH_BOOL_DESIGN_KEYS:
+            if not isinstance(value, bool | np.bool_):
+                message = f"design[{key!r}] must be a bool, got {type(value).__name__}"
+                raise TypeError(message)
+            clean[key] = bool(value)
+        else:
+            if not _is_real_scalar(value):
+                message = f"design[{key!r}] must be a finite real number, got {type(value).__name__}"
+                raise TypeError(message)
+            scalar = float(value)
+            if not math.isfinite(scalar):
+                message = f"design[{key!r}] must be finite, got {value!r}"
+                raise ValueError(message)
+            clean[key] = scalar
+    return clean
+
+
+def _validate_lip_point(name: str, pt: Any) -> list[float]:
+    if isinstance(pt, str | bytes | bytearray) or not isinstance(pt, Sequence | np.ndarray):
+        message = f"lips[{name!r}] points must be [x, y] or [x, y, z] sequences"
+        raise TypeError(message)
+    if len(pt) not in _MOUTH_COORD_DIMS:
+        message = f"lips[{name!r}] points must have 2 or 3 coordinates"
+        raise ValueError(message)
+    coords: list[float] = []
+    for coord in pt:
+        if not _is_real_scalar(coord):
+            message = f"lips[{name!r}] coordinates must be finite real numbers, got {type(coord).__name__}"
+            raise TypeError(message)
+        c = float(coord)
+        if not math.isfinite(c):
+            message = f"lips[{name!r}] coordinates must be finite"
+            raise ValueError(message)
+        coords.append(c)
+    return coords
+
+
+def _validate_lip_line(name: str, line: Any) -> list[list[float]]:
+    if isinstance(line, str | bytes | bytearray) or not isinstance(line, Sequence | np.ndarray):
+        message = f"lips[{name!r}] line must be a sequence of [x, y] or [x, y, z] points"
+        raise TypeError(message)
+    if len(line) < _MOUTH_MIN_LINE_POINTS:
+        message = f"lips[{name!r}] line needs at least {_MOUTH_MIN_LINE_POINTS} points"
+        raise ValueError(message)
+    clean = [_validate_lip_point(name, pt) for pt in line]
+    if len({len(pt) for pt in clean}) != 1:
+        message = f"lips[{name!r}] points must all have the same coordinate count"
+        raise ValueError(message)
+    return clean
+
+
+def _validate_mouth_lips(lips: Mapping[str, Any] | None) -> dict[str, Any]:
+    if lips is None:
+        return {}
+    if not isinstance(lips, Mapping):
+        message = f"lips must be a mapping of state names to lip lines, got {type(lips).__name__}"
+        raise TypeError(message)
+    clean: dict[str, Any] = {}
+    for name, spec in lips.items():
+        if not isinstance(name, str):
+            message = f"lips state names must be strings, got {type(name).__name__}"
+            raise TypeError(message)
+        if spec is None:
+            clean[name] = None
+        elif isinstance(spec, Mapping):
+            unknown = set(spec) - {"upper", "lower"}
+            if unknown:
+                message = f"lips[{name!r}] has unknown keys {sorted(unknown)}; expected 'upper' and/or 'lower'"
+                raise ValueError(message)
+            pair: dict[str, Any] = {}
+            for side in ("upper", "lower"):
+                if side in spec and spec[side] is not None:
+                    pair[side] = _validate_lip_line(f"{name}.{side}", spec[side])
+            clean[name] = pair
+        else:
+            clean[name] = _validate_lip_line(name, spec)
+    return clean
+
+
+def _validate_opening_corners(corners: Any) -> list[str]:
+    if (
+        isinstance(corners, str | bytes | bytearray)
+        or not isinstance(corners, Sequence)
+        or len(corners) != _MOUTH_CORNER_COUNT
+        or not all(isinstance(c, str) for c in corners)
+    ):
+        message = "opening['corners'] must be a 2-element sequence of landmark names"
+        raise TypeError(message)
+    return [corners[0], corners[1]]
+
+
+def _validate_mouth_opening(opening: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if opening is None:
+        return None
+    if not isinstance(opening, Mapping):
+        message = f"opening must be a mapping, got {type(opening).__name__}"
+        raise TypeError(message)
+    allowed = {"upper", "lower", "edge_region", "corners", "mirror"}
+    if unknown := set(opening) - allowed:
+        message = f"opening has unknown keys {sorted(unknown)}; expected subset of {sorted(allowed)}"
+        raise ValueError(message)
+    clean: dict[str, Any] = {}
+    for key in ("upper", "lower", "edge_region"):
+        if (val := opening.get(key)) is not None:
+            if not isinstance(val, str):
+                message = f"opening[{key!r}] must be a string"
+                raise TypeError(message)
+            clean[key] = val
+    if (corners := opening.get("corners")) is not None:
+        clean["corners"] = _validate_opening_corners(corners)
+    if (mirror := opening.get("mirror")) is not None:
+        if not isinstance(mirror, bool | np.bool_):
+            message = f"opening['mirror'] must be a bool, got {type(mirror).__name__}"
+            raise TypeError(message)
+        clean["mirror"] = bool(mirror)
+    return clean
+
+
+def _validate_mouth_tessellation(tessellation: str | Mapping[str, Any] | None) -> str | dict[str, Any] | None:
+    if tessellation is None or isinstance(tessellation, str):
+        return tessellation
+    if not isinstance(tessellation, Mapping):
+        message = f"tessellation must be a preset name or mapping, got {type(tessellation).__name__}"
+        raise TypeError(message)
+    clean: dict[str, Any] = {}
+    for key, value in tessellation.items():
+        if not isinstance(key, str):
+            message = f"tessellation keys must be strings, got {type(key).__name__}"
+            raise TypeError(message)
+        if key == "preset":
+            if value is not None and not isinstance(value, str):
+                message = "tessellation['preset'] must be a preset name string"
+                raise TypeError(message)
+            clean[key] = value
+        else:
+            if not isinstance(value, int | np.integer) or isinstance(value, bool | np.bool_):
+                message = f"tessellation[{key!r}] must be an integer, got {type(value).__name__}"
+                raise TypeError(message)
+            clean[key] = int(value)
+    return clean
+
+
+def _mouth_width(face: Geometry) -> float:
+    mouth = face.whole.get("mouth")
+    if isinstance(mouth, Mapping) and isinstance(mouth.get("meta"), Mapping):
+        width = mouth["meta"].get("width")
+        if _is_real_scalar(width) and float(width) > 0.0:
+            return float(width)
+    return 0.03
+
+
+@register(id="mouth_rig", fields={"design": native.mouth_design}, point_sources=points_from("face"))
+def mouth_rig(  # noqa: PLR0913
+    face: Geometry,
+    skeleton: Skeleton | None = None,
+    *,
+    design: Mapping[str, Any] | None = None,
+    lips: Mapping[str, Line | Lids | None] | None = None,
+    opening: Mapping[str, Any] | None = None,
+    joints: Mapping[str, str] | None = None,
+) -> tuple[dict[str, Geometry | Skeleton | Data], dict[str, Any]]:
+    """Seal the resting lip profile, tag mouth curves, and author fold-free VRM 1.0 viseme and expression morphs.
+
+    Locates the mouth opening from explicit edge regions (`region/mouth.upper` and `region/mouth.lower`, or
+    `region/mouth_rim`), an `opening` selector, or corner landmarks (`mouth.R`/`mouth.L` or
+    `mouth.corner.R`/`mouth.corner.L`). Produces a sealed resting lip profile, preserves bilateral X=0 symmetry when
+    present, tags `mouth.upper` and `mouth.lower` landmark curves and edge regions, records `whole["mouth"]` parametric
+    metadata for `mouth_layers`, ensures a `jaw` joint on `skeleton`, and authors VRM 1.0 visemes (`mouth.aa`,
+    `mouth.ih`, `mouth.ou`, `mouth.ee`, `mouth.oh`) plus `mouth.smile`, `mouth.frown`, and `mouth.open`.
+
+    Re-running `mouth_rig` on a previously rigged face preserves hand-sculpted edits made to generated morphs unless
+    their state is explicitly redrawn in `lips`.
+
+    See also: `mouth_layers` for the oral cavity, stylized dental arches, and tongue; `expression_mix`.
+
+    >>> from kata import Geometry
+    >>> rim = [(-1, 0), (0, .4), (1, 0), (0, -.4)]
+    >>> pts = [[r*a, -.03 + r*b, .06] for r in (.015, .035) for a, b in rim]
+    >>> quads = [[i, (i+1)%4, 4+(i+1)%4, 4+i] for i in range(4)]
+    >>> marks = {"mouth.R": dict(face=0, triangle=0, barycentric=[1, 0, 0]),
+    ...          "mouth.L": dict(face=2, triangle=0, barycentric=[1, 0, 0])}
+    >>> g = Geometry.polygons(pts, quads, 4).replace(whole={"landmarks": marks})
+    >>> out, report = mouth_rig(g)
+    >>> sorted(out), report["measurements"]["rest_lip_crossings"]
+    (['expressions', 'face', 'skeleton'], 0)
+    """
+    clean_design = _validate_mouth_design(design)
+    clean_lips = _validate_mouth_lips(lips)
+    clean_opening = _validate_mouth_opening(opening)
+    clean_joints = _validate_str_mapping(joints, "joints")
+
+    known: dict[str, Any]
+    mesh, rig, binds, report, known = native.mouth_rig(
+        packing.marked_mesh(face),
+        packing.from_skeleton(skeleton) if skeleton else None,
+        _remembered(face, "mouth") if "mouth" in face.whole else None,
+        clean_design,
+        clean_lips,
+        clean_opening,
+        clean_joints,
+    )
+    result = packing.appended_skeleton(skeleton, rig)
+    expressions: dict[str, Any] = {
+        name: {"morphs": [{"morph": morph, "weight": weight} for morph, weight in rows], "joints": {}}
+        for name, rows in binds.items()
+    }
+    made = packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names})
+    known_morphs = sorted(known.get("morphs", ()))
+    known["made"] = (
+        _noted(made, known_morphs)
+        if known_morphs
+        else {"count": len(made.point["id"]), "names": [], "step": 1.0, "data": ""}
+    )
+    known["told"] = report["lips"]
+
+    changes, lost = _by_hand(face, _mouth_width(face), whole_key="mouth", step_name="mouth_rig")
+    given = Data(dict(clean_lips)).to_plain()
+    before = face.whole.get("mouth", {}).get("told", {})
+    drawn = {name for name, line in given.items() if name not in before or line != Data(before[name]).to_plain()}
+    dropped = sorted(name for name in changes if name in drawn)
+    kept = sorted(changes.keys() - dropped)
+    told = []
+    if lost:
+        told.append(f"The mouth of this face is from {lost}, so hand edits in its morphs were rebuilt.")
+    if kept:
+        told.append(f"{', '.join(kept)} were changed by hand; the changes stay on top. Redraw in lips to replace them.")
+    if dropped:
+        told.append(f"New lips lines replaced hand edits in {', '.join(dropped)}.")
+    if told:
+        report["warnings"] = [*report.get("warnings", ()), *told]
+
+    rows = selection.match_ids(face.point["id"], made.point["id"])[0] if kept else None
+    columns = {
+        key: made.point[key] + changes[name][rows] for name in kept if (key := packing.MORPH + name) in made.point
+    }
+    return {
+        "face": made.replace(whole={"mouth": known}, point=columns),
+        "skeleton": result,
+        "expressions": Data(expressions),
+    }, report
+
+
+@register(id="mouth_layers", fields={"design": native.mouth_design}, point_sources=points_from("face"))
+def mouth_layers(  # noqa: PLR0913
+    face: Geometry,
+    skeleton: Skeleton,
+    *,
+    design: Mapping[str, Any] | None = None,
+    roles: Sequence[str] | None = None,
+    tessellation: str | Mapping[str, Any] | None = None,
+    joints: Mapping[str, str] | None = None,
+) -> tuple[dict[str, Geometry], dict[str, Any]]:
+    """Build all-quad oral cavity, stylized upper/lower dental arches, and tongue anchored to `whole["mouth"]`.
+
+    Generates clean quad-topology meshes with non-overlapping UVs, regions (`mouth.cavity`, `mouth.teeth_upper`,
+    `mouth.teeth_lower`, `mouth.tongue`), skinning to `head` and `jaw`, and synchronized viseme morphs. Automatically
+    adjusts and audits skin/cavity/teeth clearance across rest and authored viseme poses in `report["clearance"]`.
+
+    >>> from kata import Geometry
+    >>> from kata.algorithms.face import mouth_rig
+    >>> rim = [(-1, 0), (0, .4), (1, 0), (0, -.4)]
+    >>> pts = [[r*a, -.03 + r*b, .06] for r in (.015, .035) for a, b in rim]
+    >>> quads = [[i, (i+1)%4, 4+(i+1)%4, 4+i] for i in range(4)]
+    >>> marks = {"mouth.R": dict(face=0, triangle=0, barycentric=[1, 0, 0]),
+    ...          "mouth.L": dict(face=2, triangle=0, barycentric=[1, 0, 0])}
+    >>> g = Geometry.polygons(pts, quads, 4).replace(whole={"landmarks": marks})
+    >>> rigged, _ = mouth_rig(g)
+    >>> parts, report = mouth_layers(rigged["face"], rigged["skeleton"])
+    >>> sorted(parts), report["clearance"]["total_crossings"]
+    (['cavity', 'teeth_lower', 'teeth_upper', 'tongue'], 0)
+    """
+    if "mouth" not in face.whole:
+        message = (
+            "this face has no mouth rig yet. Give it to mouth_rig and build the layers on the face that comes back"
+        )
+        raise ValueError(message)
+    clean_design = _validate_mouth_design(design)
+    clean_joints = _validate_str_mapping(joints, "joints")
+    clean_tess = _validate_mouth_tessellation(tessellation)
+    clean_roles: list[str] | None = None
+    if roles is not None:
+        if isinstance(roles, str | bytes | bytearray) or not isinstance(roles, Sequence):
+            message = f"roles must be a sequence of role names, got {type(roles).__name__}"
+            raise TypeError(message)
+        if not all(isinstance(r, str) for r in roles):
+            message = "roles entries must be strings"
+            raise TypeError(message)
+        clean_roles = list(roles)
+
+    sel = {"roles": clean_roles, "tessellation": clean_tess}
+    meshes, report = native.mouth_layers(
+        packing.marked_mesh(face),
+        packing.from_skeleton(skeleton),
+        _remembered(face, "mouth"),
+        clean_design,
+        sel,
+        clean_joints,
+    )
+    layers = {name: packing.marked_geometry(mesh, {"joints": skeleton.names}) for name, mesh in meshes.items()}
+    return layers, report
 
 
 @register(id="eye_layers", fields={"design": native.eye_design}, point_sources=points_from("face"))

@@ -53,6 +53,38 @@ def eye_layers(  # noqa: PLR0913, PLR0917
     return {role: _marked(part) for role, part in parts.items()}, report
 
 
+def mouth_design() -> dict[str, Any]:
+    """Every key of the mouth design with its default, unit and meaning."""
+    return _kata.kernel_mouth_design()
+
+
+def mouth_rig(  # noqa: PLR0913, PLR0917
+    face: Mesh,
+    skeleton: Mesh | None,
+    known: Mapping[str, Any] | None,
+    design: Mesh | None,
+    lips: Mapping[str, Any],
+    opening: Mapping[str, Any] | None,
+    joints: Mapping[str, str],
+) -> tuple[Mesh, Mesh, dict[str, list[tuple[str, float]]], dict[str, Any], dict[str, Any]]:
+    part, rig, expressions, report, mouth = _kata.kernel_mouth_rig(
+        _part(face), _optional_skeleton(skeleton), known, design, lips, opening, dict(joints)
+    )
+    return _marked(part), _rig(rig), expressions, report, mouth
+
+
+def mouth_layers(  # noqa: PLR0913, PLR0917
+    face: Mesh,
+    skeleton: Mesh,
+    known: Mapping[str, Any],
+    design: Mesh | None,
+    selection: Mesh,
+    joints: Mapping[str, str],
+) -> tuple[dict[str, Mesh], dict[str, Any]]:
+    parts, report = _kata.kernel_mouth_layers(_part(face), _skeleton(skeleton), known, design, selection, dict(joints))
+    return {role: _marked(part) for role, part in parts.items()}, report
+
+
 def face_measure(parts: Mapping[str, Mesh], skeleton: Mesh | None, mapping: Mesh, options: Mesh) -> dict[str, Any]:
     return _kata.kernel_face_measure(_parts(parts), _optional_skeleton(skeleton), mapping, options)
 

@@ -1,0 +1,295 @@
+{
+  "joints": {"fixed": "head", "moving": "jaw"},
+  "roles": ["cavity", "teeth_upper", "teeth_lower", "tongue"],
+  "design": {
+    "seal_rest": {
+      "default": true,
+      "doc": "Close and seal the resting lip opening into a zero-gap lip line; set false to keep the input resting lip shape"
+    },
+    "seal_gap_m": {
+      "default": 0.00005,
+      "unit": "metre",
+      "doc": "Minimal positive vertical separation between sealed upper and lower inner lip edges at rest so they meet cleanly without crossing"
+    },
+    "seal_height": {
+      "default": 0.48,
+      "doc": "Vertical blend fraction from the lower lip (0) to the upper lip (1) where the sealed resting lip line sits"
+    },
+    "jaw_pivot_back": {
+      "default": 1.55,
+      "unit": "mouth width",
+      "doc": "Distance behind the mouth center to the estimated jaw hinge pivot"
+    },
+    "jaw_pivot_up": {
+      "default": 0.35,
+      "unit": "mouth width",
+      "doc": "Height above the mouth center to the estimated jaw hinge pivot"
+    },
+    "spread_upper": {
+      "default": 0.65,
+      "unit": "mouth width",
+      "doc": "Smooth falloff radius for upper-lip skin deformation toward the nose and cheeks"
+    },
+    "spread_lower": {
+      "default": 1.05,
+      "unit": "mouth width",
+      "doc": "Smooth falloff radius for lower-lip skin deformation toward the chin and cheeks"
+    },
+    "cavity_depth": {
+      "default": 0.90,
+      "unit": "mouth width",
+      "doc": "Depth of the closed oral cavity pouch behind the inner lip rim"
+    },
+    "cavity_inset": {
+      "default": 0.045,
+      "unit": "mouth width",
+      "doc": "Inward and rearward setback of the oral cavity collar behind the outer lip edge"
+    },
+    "cavity_back_scale": {
+      "default": 0.72,
+      "doc": "Taper scale of the rear oral cavity vault relative to the front opening span"
+    },
+    "teeth_width": {
+      "default": 0.72,
+      "unit": "mouth width",
+      "doc": "Horizontal span of the stylized upper dental arch"
+    },
+    "teeth_height": {
+      "default": 0.13,
+      "unit": "mouth width",
+      "doc": "Vertical height of each dental arch"
+    },
+    "teeth_depth": {
+      "default": 0.34,
+      "unit": "mouth width",
+      "doc": "Anterior-posterior depth of the U-shaped dental arch"
+    },
+    "teeth_thickness": {
+      "default": 0.055,
+      "unit": "mouth width",
+      "doc": "Front-to-back thickness of the stylized dental arch band"
+    },
+    "teeth_setback": {
+      "default": 0.14,
+      "unit": "mouth width",
+      "doc": "Rearward setback of the front upper dental arch behind the inner lip rim"
+    },
+    "overbite": {
+      "default": 0.045,
+      "unit": "mouth width",
+      "doc": "Rearward offset of the lower dental arch behind the upper dental arch"
+    },
+    "fang_drop": {
+      "default": 0.0,
+      "unit": "mouth width",
+      "doc": "Optional stylized canine drop on the upper dental arch; 0 gives a smooth neutral arch"
+    },
+    "tongue_width": {
+      "default": 0.50,
+      "unit": "mouth width",
+      "doc": "Width of the stylized tongue nestled inside the lower dental arch"
+    },
+    "tongue_length": {
+      "default": 0.48,
+      "unit": "mouth width",
+      "doc": "Anterior-posterior length of the stylized tongue"
+    },
+    "tongue_thickness": {
+      "default": 0.10,
+      "unit": "mouth width",
+      "doc": "Vertical thickness of the stylized tongue"
+    },
+    "tongue_setback": {
+      "default": 0.28,
+      "unit": "mouth width",
+      "doc": "Rearward setback of the tongue tip behind the inner lip rim"
+    },
+    "clearance_margin_m": {
+      "default": 0.0005,
+      "unit": "metre",
+      "doc": "Minimum clearance maintained between oral components and exterior facial skin"
+    }
+  },
+  "visemes": {
+    "mouth.aa": {
+      "corner_dx": -0.04,
+      "corner_dy": -0.04,
+      "corner_dz": -0.02,
+      "upper_dy": 0.06,
+      "upper_dz": 0.02,
+      "lower_dy": -0.34,
+      "lower_dz": -0.04,
+      "jaw_deg": 12.0,
+      "pinch": 1.9,
+      "sealed": false
+    },
+    "mouth.ih": {
+      "corner_dx": 0.13,
+      "corner_dy": 0.015,
+      "corner_dz": -0.05,
+      "upper_dy": 0.05,
+      "upper_dz": 0.01,
+      "lower_dy": -0.10,
+      "lower_dz": -0.01,
+      "jaw_deg": 3.5,
+      "pinch": 1.65,
+      "sealed": false
+    },
+    "mouth.ou": {
+      "corner_dx": -0.22,
+      "corner_dy": -0.01,
+      "corner_dz": 0.04,
+      "upper_dy": 0.04,
+      "upper_dz": 0.09,
+      "lower_dy": -0.13,
+      "lower_dz": 0.08,
+      "jaw_deg": 5.0,
+      "pinch": 1.85,
+      "sealed": false
+    },
+    "mouth.ee": {
+      "corner_dx": 0.10,
+      "corner_dy": 0.005,
+      "corner_dz": -0.03,
+      "upper_dy": 0.055,
+      "upper_dz": 0.015,
+      "lower_dy": -0.18,
+      "lower_dz": -0.02,
+      "jaw_deg": 6.5,
+      "pinch": 1.75,
+      "sealed": false
+    },
+    "mouth.oh": {
+      "corner_dx": -0.16,
+      "corner_dy": -0.025,
+      "corner_dz": 0.02,
+      "upper_dy": 0.06,
+      "upper_dz": 0.06,
+      "lower_dy": -0.28,
+      "lower_dz": 0.02,
+      "jaw_deg": 10.0,
+      "pinch": 1.9,
+      "sealed": false
+    },
+    "mouth.smile": {
+      "corner_dx": 0.10,
+      "corner_dy": 0.055,
+      "corner_dz": -0.04,
+      "upper_dy": 0.02,
+      "upper_dz": 0.0,
+      "lower_dy": 0.02,
+      "lower_dz": 0.0,
+      "jaw_deg": 0.0,
+      "pinch": 1.25,
+      "sealed": true
+    },
+    "mouth.frown": {
+      "corner_dx": -0.04,
+      "corner_dy": -0.055,
+      "corner_dz": -0.015,
+      "upper_dy": -0.01,
+      "upper_dz": 0.01,
+      "lower_dy": -0.01,
+      "lower_dz": 0.01,
+      "jaw_deg": 0.0,
+      "pinch": 1.25,
+      "sealed": true
+    },
+    "mouth.open": {
+      "corner_dx": -0.02,
+      "corner_dy": -0.03,
+      "corner_dz": -0.01,
+      "upper_dy": 0.04,
+      "upper_dz": 0.01,
+      "lower_dy": -0.26,
+      "lower_dz": -0.03,
+      "jaw_deg": 9.5,
+      "pinch": 1.85,
+      "sealed": false
+    }
+  },
+  "motion": {
+    "relax": {"smooth": 8, "min_area_ratio": 0.12, "iterations": 96},
+    "symmetry_tol_m": 0.0005,
+    "clearance_iters": 4,
+    "sealed_sep_ratio": 0.003
+  },
+  "layers": {
+    "cavity_chamber_width_min": 0.50,
+    "cavity_chamber_width_pad": 0.14,
+    "cavity_chamber_height_min": 0.19,
+    "cavity_chamber_height_pad_up": 0.065,
+    "cavity_chamber_height_pad_dn": 0.048,
+    "cavity_superellipse_exp": 0.76,
+    "cavity_vestibule_blend": 0.55,
+    "cavity_arch_curve": 0.55,
+    "cavity_rear_taper_start": 0.60,
+    "cavity_rear_cap_depth": 0.04,
+    "cavity_rear_dome_depth": 0.03,
+    "cavity_jaw_gain": 0.68,
+    "cavity_floor_exp": 0.50,
+    "teeth_lower_width_scale": 0.88,
+    "teeth_lower_depth_scale": 0.90,
+    "teeth_lower_height_scale": 0.92,
+    "teeth_upper_y_base": 0.018,
+    "teeth_lower_y_top": -0.022,
+    "teeth_lower_jaw_gain": 0.72,
+    "tongue_width_clearance": 0.88,
+    "tongue_y_base": -0.025,
+    "tongue_y_teeth_scale": 0.52,
+    "tongue_jaw_gain": 0.65
+  },
+  "clearance": {
+    "skin_zone_radius": 2.2,
+    "anterior_depth_factor": 0.75,
+    "anterior_normal_min_z": 0.05,
+    "collar_margin_scale": 0.5
+  },
+  "positive": [
+    "jaw_pivot_back",
+    "spread_upper",
+    "spread_lower",
+    "cavity_depth",
+    "cavity_inset",
+    "cavity_back_scale",
+    "teeth_width",
+    "teeth_height",
+    "teeth_depth",
+    "teeth_thickness",
+    "teeth_setback",
+    "tongue_width",
+    "tongue_length",
+    "tongue_thickness",
+    "tongue_setback"
+  ],
+  "nonnegative": ["seal_gap_m", "overbite", "fang_drop", "clearance_margin_m"],
+  "tessellation": {
+    "default": "standard",
+    "presets": {
+      "coarse": {
+        "cavity_cols": 8,
+        "cavity_rings": 4,
+        "teeth_cols": 10,
+        "teeth_rows": 2,
+        "tongue_cols": 6,
+        "tongue_rows": 4
+      },
+      "standard": {
+        "cavity_cols": 12,
+        "cavity_rings": 6,
+        "teeth_cols": 16,
+        "teeth_rows": 3,
+        "tongue_cols": 10,
+        "tongue_rows": 6
+      },
+      "fine": {
+        "cavity_cols": 20,
+        "cavity_rings": 10,
+        "teeth_cols": 24,
+        "teeth_rows": 5,
+        "tongue_cols": 16,
+        "tongue_rows": 10
+      }
+    }
+  }
+}

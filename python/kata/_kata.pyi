@@ -184,6 +184,24 @@ def kernel_eye_layers(
     joints: Mapping[str, str],
     supports: Mapping[str, Part],
 ) -> tuple[dict[str, Part], dict[str, Any]]: ...
+def kernel_mouth_design() -> dict[str, Any]: ...
+def kernel_mouth_rig(
+    face: Part,
+    skeleton: Skeleton | None,
+    known: Mapping[str, Any] | None,
+    design: Mapping[str, Any] | None,
+    lips: Mapping[str, Any],
+    opening: Mapping[str, Any] | None,
+    joints: Mapping[str, str],
+) -> tuple[Part, Skeleton, dict[str, list[tuple[str, float]]], dict[str, Any], dict[str, Any]]: ...
+def kernel_mouth_layers(
+    face: Part,
+    skeleton: Skeleton,
+    known: Mapping[str, Any],
+    design: Mapping[str, Any] | None,
+    selection: Mapping[str, Any],
+    joints: Mapping[str, str],
+) -> tuple[dict[str, Part], dict[str, Any]]: ...
 def kernel_face_measure(
     parts: Mapping[str, Part], skeleton: Skeleton | None, mapping: Mapping[str, Any], options: Mapping[str, Any]
 ) -> dict[str, Any]: ...
