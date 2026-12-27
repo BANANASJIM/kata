@@ -5,7 +5,7 @@ use kata_model::{AlphaMode, MM_PER_M};
 
 use crate::Camera;
 use crate::gpu::View;
-use crate::material::{BlendMode, CompareOp, OutlineMode, StencilKey, StructuredMaterial};
+use crate::material::{BlendMode, CompareOp, OutlineMode, StencilKey, StructuredMaterial, TangentAxis};
 use crate::program::{CullFace, Pass, PassPhase, PassRequire, Program, VertexMode};
 use crate::recipe::OutlineUnit;
 use crate::scene::Scene;
@@ -134,36 +134,45 @@ fn extra_pass_draw(
     } else {
         VertexEntry::Standard
     };
+    let pass_blend = pass_stencil.and_then(|cfg| cfg.blend_mode).or(pass.blend);
+    let blend = if blend_extrude {
+        pass_blend.or(Some(BlendMode::Alpha))
+    } else {
+        pass_blend
+    };
     // -0.0 and 0.0 draw the same but have different bits, so they would key two pipelines.
-    let opacity = if pass.blend.is_some() {
+    let opacity = if blend.is_some() {
         pass_stencil.map_or(1.0_f32, |cfg| if cfg.opacity == 0.0 { 0.0 } else { cfg.opacity })
     } else {
         1.0_f32
-    };
-    let blend = if blend_extrude {
-        pass.blend.or(Some(BlendMode::Alpha))
-    } else {
-        pass.blend
     };
     let depth_write = if blend_extrude {
         false
     } else {
         pass.depth_write.unwrap_or_else(|| blend.is_none())
     };
+    let depth_compare = pass_stencil
+        .and_then(|cfg| cfg.depth_compare)
+        .or(pass.depth_compare)
+        .unwrap_or(CompareOp::Less);
+    let resolved_cull = if is_ribbon {
+        None
+    } else if let Some(override_cull) = pass_stencil.and_then(|cfg| cfg.cull) {
+        cull.filter(|_| pass.vertex != VertexMode::Extrude)
+            .or_else(|| override_cull.to_cull_face())
+    } else {
+        // A hull shows its inside on purpose.
+        cull.filter(|_| pass.vertex != VertexMode::Extrude)
+            .or(pass.cull)
+            .or_else(|| part_cull(material))
+    };
     let pipeline = PipelineKey::Shader(ShaderPipelineKey {
         pass_index,
         vertex,
-        cull: if is_ribbon {
-            None
-        } else {
-            // A hull shows its inside on purpose.
-            cull.filter(|_| pass.vertex != VertexMode::Extrude)
-                .or(pass.cull)
-                .or_else(|| part_cull(material))
-        },
+        cull: resolved_cull,
         blend,
         depth_write,
-        depth_compare: pass.depth_compare.unwrap_or(CompareOp::Less),
+        depth_compare,
         stencil,
         alpha_to_coverage: false,
         opacity: opacity.to_bits(),
@@ -333,6 +342,15 @@ pub fn width(material: Option<&StructuredMaterial>, view: &View) -> [f32; 4] {
         OutlineUnit::ScreenRatio => [raw_width * view.size[1] as f32, 0.0, explicit, recess],
         OutlineUnit::WorldMm => [0.0, raw_width / MM_PER_M, explicit, recess],
     }
+}
+
+#[must_use]
+pub fn outline_clamp(material: Option<&StructuredMaterial>) -> [f32; 4] {
+    let outline = material.and_then(|m| m.outline.as_ref());
+    let min_px = outline.and_then(|o| o.min_width_px).unwrap_or(0.0);
+    let max_px = outline.and_then(|o| o.max_width_px).unwrap_or(-1.0);
+    let tangent_axis = material.map_or(TangentAxis::U, |m| m.specular_tangent_axis);
+    [min_px, max_px, f32::from(tangent_axis as u8), 0.0]
 }
 
 #[cfg(test)]

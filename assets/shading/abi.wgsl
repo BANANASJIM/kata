@@ -88,6 +88,17 @@ fn ramp_bounds() -> vec2<f32> {
     return kata_material.pbr.zw;
 }
 
+// First and last stop positions in N.L for a ramp row, falling back to row 0 when the row ID is absent.
+fn ramp_row_bounds(id: u32) -> vec2<f32> {
+    var row = kata_rows[1];
+    for (var i = 2u; i <= bitcast<u32>(kata_rows[0].x); i++) {
+        if bitcast<u32>(kata_rows[i].x) == id { row = kata_rows[i]; break; }
+    }
+    let first = bitcast<u32>(row.y);
+    let last = bitcast<u32>(row.z) - 1u;
+    return vec2<f32>(kata_rows[first].x, kata_rows[first + 3u * last].x);
+}
+
 // Whether outline mode is explicit on the material.
 fn has_outline() -> bool { return kata_material.outline.z > 0.5; }
 
@@ -97,8 +108,17 @@ fn normal_scale() -> f32 { return kata_material.coat.w; }
 // Receiver shadow settings from draw.receive_shadow: (layer, weight, radius, bias).
 fn shadow_receiver() -> vec4<f32> { return kata_material.shadow; }
 
+// Receiver shadow integration mode from draw.receive_shadow.mode: 0 = mix, 1 = ramp.
+fn shadow_receive_mode() -> u32 { return u32(round(kata_material.extras.w)); }
+
 // Matcap blend mode from kata_toon.matcap_blend: 0 = add, 1 = multiply, 2 = screen.
 fn matcap_blend_mode() -> u32 { return u32(round(kata_material.extras.z)); }
+
+// Anisotropic specular band tangent axis from kata_toon.specular_band.tangent_axis: 0 = u, 1 = v.
+fn spec_band_tangent_axis() -> u32 { return u32(round(kata_material.outline_clamp.z)); }
+
+// Whether kata_toon.reference_frame was explicitly configured on the material.
+fn has_reference_frame() -> bool { return kata_material.frame[0].w > 0.5; }
 
 // Sample the base again, for displaced UVs. Texture transforms apply after displacement.
 fn read_base(uv: vec2<f32>) -> vec4<f32> { return kata_base(uv); }

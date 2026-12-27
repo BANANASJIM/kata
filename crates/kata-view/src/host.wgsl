@@ -32,6 +32,7 @@ struct KataMaterial {
     opacity_uv: vec4<f32>,
     opacity_transform: vec4<f32>,
     opacity_decode: vec4<f32>,
+    outline_clamp: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> kata_host: KataHost;

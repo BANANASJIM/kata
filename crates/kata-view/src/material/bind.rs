@@ -162,15 +162,61 @@ fn open_pbr_key_read(key: &str, reads: &crate::Reads, read_paths: &BTreeSet<&str
 /// Pass opacities that no blending extra pass of the program can apply.
 fn unblended_opacities(material: &StructuredMaterial, program: &Program) -> Vec<String> {
     let extra = &program.manifest.passes[1..];
-    let blends = |id: &str| extra.iter().any(|pass| pass.id == id && pass.blend.is_some());
     material
         .draw
         .stencil
         .iter()
         .flat_map(|stencil| &stencil.passes)
-        .filter(|(id, cfg)| cfg.enabled && cfg.opacity < 1.0 && !blends(id))
+        .filter(|(id, cfg)| {
+            cfg.enabled
+                && cfg.opacity < 1.0
+                && !extra
+                    .iter()
+                    .any(|pass| pass.id == **id && (pass.blend.is_some() || cfg.blend_mode.is_some()))
+        })
         .map(|(id, _)| format!("draw.stencil.passes.{id}.opacity"))
         .collect()
+}
+
+fn unread_kata_toon(
+    material: &StructuredMaterial,
+    reads: &crate::Reads,
+    read_paths: &BTreeSet<&str>,
+    reads_ramp: bool,
+    has_outline: bool,
+    unread: &mut Vec<String>,
+) {
+    for (key, value) in &material.raw_kata_toon {
+        let path = format!("kata_toon.{key}");
+        match key.as_str() {
+            "ramp" if !reads_ramp => unread.push(path),
+            "shading_toony" | "shading_shift" if !reads_ramp && !read_paths.contains(path.as_str()) => {
+                unread.push(path);
+            }
+            "reference_frame" if !reads.material.contains("reference_frame") => unread.push(path),
+            "matcap_blend" if !reads.material.contains("matcap_blend") => unread.push(path),
+            "outline" if !has_outline => unread.push(path),
+            "ramp" | "shading_toony" | "shading_shift" | "reference_frame" | "matcap_blend" | "outline" => {}
+            _ => {
+                if let Some(obj) = value.as_object()
+                    && !obj.contains_key("image")
+                {
+                    let nested: BTreeMap<String, Value> = obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                    let mut leaves = Vec::new();
+                    collect_leaf_paths(&path, &nested, &mut leaves);
+                    for leaf in leaves {
+                        let read_by_host = leaf == "kata_toon.specular_band.tangent_axis"
+                            && reads.material.contains("specular_band_tangent_axis");
+                        if !read_by_host && !read_paths.contains(leaf.as_str()) {
+                            unread.push(leaf);
+                        }
+                    }
+                } else if !read_paths.contains(path.as_str()) {
+                    unread.push(path);
+                }
+            }
+        }
+    }
 }
 
 /// Report unread material keys and manifest-defaulted inputs for a program.
@@ -191,53 +237,7 @@ pub fn coverage(name: &str, material: &StructuredMaterial, program: &Program) ->
             unread.push(format!("open_pbr.{key}"));
         }
     }
-    for (key, value) in &material.raw_kata_toon {
-        let path = format!("kata_toon.{key}");
-        match key.as_str() {
-            "ramp" => {
-                if !reads_ramp {
-                    unread.push(path);
-                }
-            }
-            "shading_toony" | "shading_shift" => {
-                if !reads_ramp && !read_paths.contains(path.as_str()) {
-                    unread.push(path);
-                }
-            }
-            "reference_frame" => {
-                if !reads.material.contains("reference_frame") {
-                    unread.push(path);
-                }
-            }
-            "matcap_blend" => {
-                if !reads.material.contains("matcap_blend") {
-                    unread.push(path);
-                }
-            }
-            "outline" => {
-                if !has_outline {
-                    unread.push(path);
-                }
-            }
-            _ => {
-                if let Some(obj) = value.as_object()
-                    && !obj.contains_key("image")
-                {
-                    let nested: BTreeMap<String, Value> = obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                    let mut leaves = Vec::new();
-                    collect_leaf_paths(&path, &nested, &mut leaves);
-                    for leaf in leaves {
-                        if !read_paths.contains(leaf.as_str()) {
-                            unread.push(leaf);
-                        }
-                    }
-                } else if !read_paths.contains(path.as_str()) {
-                    unread.push(path);
-                }
-            }
-        }
-    }
-
+    unread_kata_toon(material, reads, &read_paths, reads_ramp, has_outline, &mut unread);
     unread.extend(unblended_opacities(material, program));
 
     let mut defaults: Vec<Defaulted> = program

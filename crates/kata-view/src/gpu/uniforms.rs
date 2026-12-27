@@ -136,6 +136,7 @@ pub(super) struct KataMaterial {
     opacity_uv: [f32; 4],
     opacity_transform: [f32; 4],
     opacity_decode: [f32; 4],
+    outline_clamp: [f32; 4],
 }
 
 impl KataMaterial {
@@ -165,7 +166,9 @@ impl KataMaterial {
             ]
         });
         let recv = draw_state.receive_shadow;
+        let has_ref_frame = material.is_some_and(|m| m.reference_frame.is_some());
         let frame = material.and_then(|m| m.reference_frame.as_deref()).unwrap_or(CAMERA);
+        let [frame_r, frame_u, frame_f] = frame_basis(view.frames, frame, view.camera);
         Self {
             base,
             pbr: [surface.metalness, surface.roughness, start, end],
@@ -197,12 +200,13 @@ impl KataMaterial {
                 surface.fuzz_roughness,
                 flag(smooth_grazing),
                 f32::from(material.map_or(MatcapBlend::Add, |m| m.matcap_blend) as u8),
-                0.0,
+                f32::from(recv.mode as u8),
             ],
-            frame: frame_basis(view.frames, frame, view.camera).map(|axis| xyz(axis, 0.0)),
+            frame: [xyz(frame_r, flag(has_ref_frame)), xyz(frame_u, 0.0), xyz(frame_f, 0.0)],
             opacity_uv: opacity_tr.uv,
             opacity_transform: opacity_tr.transform,
             opacity_decode,
+            outline_clamp: draw::outline_clamp(material),
         }
     }
 }

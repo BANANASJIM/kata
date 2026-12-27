@@ -107,7 +107,13 @@ pub(super) fn parse(name: &str, toon: &BTreeMap<String, Value>) -> Result<Option
     };
     let path = format!("{name}: kata_toon.outline");
     check_fields(&path, "outline", value)?;
-    OutlineState::deserialize(value)
-        .map(Some)
-        .map_err(|err| Error::Material(format!("{path}: {err}")))
+    let state = OutlineState::deserialize(value).map_err(|err| Error::Material(format!("{path}: {err}")))?;
+    if let (Some(min_px), Some(max_px)) = (state.min_width_px, state.max_width_px)
+        && min_px > max_px
+    {
+        return Err(Error::Material(format!(
+            "{path}.min_width_px ({min_px}) must be <= max_width_px ({max_px})"
+        )));
+    }
+    Ok(Some(state))
 }

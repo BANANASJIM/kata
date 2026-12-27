@@ -6,12 +6,6 @@ fn unit(v: vec3<f32>) -> vec3<f32> {
     return v / max(1e-7, length(v));
 }
 
-fn transition(x: f32, width: f32) -> f32 {
-    let half_width = max(width, 0.5 * kata_host.clock.w * fwidth(x));
-    if half_width <= 0.0 { return step(0.0, x); }
-    return smoothstep(-half_width, half_width, x);
-}
-
 // Reconstruct OpenGL/glTF tangent basis (T = +dP/du, B = -dP/dv for top-left UVs); degenerate UVs yield zero.
 fn basis(g: Geometry, uv: vec2<f32>) -> mat2x3<f32> {
     let a = dpdx(g.position);
@@ -67,21 +61,30 @@ fn aniso_lobe(t: vec3<f32>, n: vec3<f32>, h: vec3<f32>, nl_wrap: f32, shift: f32
     let tdoth = dot(shifted, h);
     let sin_th = sqrt(max(0.0, 1.0 - tdoth * tdoth));
     let w = max(0.01, width);
-    let edge = max(0.002, mix(w, w * 0.15, saturate(sharp)));
-    return smoothstep(-edge, edge, sin_th - (1.0 - w)) * nl_wrap;
+    let dist = sin_th - (1.0 - w);
+    let aa = 0.75 * fwidth(dist);
+    let edge = max(max(aa, 1e-4), mix(w, 0.0, saturate(sharp)));
+    return smoothstep(-edge, edge, dist) * nl_wrap;
 }
 
 // Generic shifted-tangent dual-lobe anisotropic specular band preferring the vertex tangent basis over UV derivatives.
-fn specular_band(g: Geometry, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, tbn: mat2x3<f32>) -> vec3<f32> {
-    let strength = max(read_spec_band_strength(uv_spec_band_strength(g)), 0.0);
-    let sec_strength = max(read_spec_band_secondary_strength(uv_spec_band_secondary_strength(g)), 0.0);
-    if strength <= 0.0 && sec_strength <= 0.0 {
+fn specular_band(
+    g: Geometry,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    l: vec3<f32>,
+    tbn: mat2x3<f32>,
+    ctx: ShadingContext,
+) -> vec3<f32> {
+    let has_pri = has_spec_band_strength();
+    let has_sec = has_spec_band_secondary_strength();
+    if !has_pri && !has_sec {
         return vec3<f32>(0.0);
     }
     let frame = tangent_basis(g, n, tbn);
     let basis_t = frame[0];
     let basis_b = frame[1];
-    var raw_t = basis_t;
+    var raw_t = select(basis_t, basis_b, spec_band_tangent_axis() == 1u);
     if length(g.flow) > 1e-5 {
         let flow_t = basis_t * g.flow.x + basis_b * g.flow.y;
         if length(flow_t) > 1e-5 {
@@ -89,10 +92,16 @@ fn specular_band(g: Geometry, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, tbn: mat
         }
     }
     let t = unit(raw_t - n * dot(raw_t, n));
-    let h = unit(v + l);
+    let pitch_clamp = saturate(read_spec_band_view_pitch_clamp(uv_spec_band_view_pitch_clamp(g)));
+    let up_axis = unit(select(vec3<f32>(0.0, 1.0, 0.0), ctx.reference_frame.up, has_reference_frame()));
+    let v_damped = v - up_axis * (dot(v, up_axis) * pitch_clamp);
+    let v_len = length(v_damped);
+    let v_eff = select(v, v_damped / max(v_len, 1e-6), pitch_clamp > 0.0 && v_len > 1e-5);
+    let h = unit(v_eff + l);
     let nl_wrap = saturate(dot(n, l) * 0.5 + 0.5);
     var out = vec3<f32>(0.0);
-    if strength > 0.0 {
+    if has_pri {
+        let strength = max(read_spec_band_strength(uv_spec_band_strength(g)), 0.0);
         let band = aniso_lobe(
             t,
             n,
@@ -104,7 +113,8 @@ fn specular_band(g: Geometry, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, tbn: mat
         );
         out += read_spec_band_color(uv_spec_band_color(g)) * (strength * band);
     }
-    if sec_strength > 0.0 {
+    if has_sec {
+        let sec_strength = max(read_spec_band_secondary_strength(uv_spec_band_secondary_strength(g)), 0.0);
         let sec_band = aniso_lobe(
             t,
             n,
@@ -143,7 +153,7 @@ struct DirectionalThreshold {
 
 // Compare a threshold map with the light's yaw in a reference frame. The map is painted for light from the frame's right;
 // light from its left reads the map mirrored about u = 0.5, so the UV chart must be symmetric about that line.
-fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> DirectionalThreshold {
+fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32, bounds: vec2<f32>) -> DirectionalThreshold {
     let uv = uv_shadow_threshold(g);
     let front = dot(frame.forward, l);
     let side = dot(frame.right, l);
@@ -172,7 +182,6 @@ fn directional_threshold(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> 
     let mapped_threshold = threshold * (1.0 + 2.0 * half_width) - half_width;
     let diff = mapped_threshold - eff_yaw;
 
-    let bounds = ramp_bounds();
     let mid = 0.5 * (bounds.x + bounds.y);
     let half_span = 0.5 * max(bounds.y - bounds.x, 0.0);
     let coord = select(mid + diff, mid + (diff / half_width) * half_span, half_span > 1e-5);
@@ -252,9 +261,12 @@ fn extrude(uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
 }
 
 fn ink(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
+    let surface_rgb = s.base.rgb * g.color.rgb;
+    let explicit_color = read_outline_color(uv_outline_color(g));
+    let base_mix = saturate(read_outline_base_color_mix(g.uv0));
     let color = select(
-        params.outline_tint * s.base.rgb * g.color.rgb,
-        read_outline_color(uv_outline_color(g)),
+        params.outline_tint * surface_rgb,
+        mix(explicit_color, explicit_color * surface_rgb, base_mix),
         has_outline_color(),
     );
     let key = select(vec3<f32>(1.0), ctx.lights[0].color * ctx.lights[0].intensity, ctx.light_count > 0u);
@@ -303,46 +315,63 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     let ao_shift = -(1.0 - ao) * ao_bias;
     let shift_val = read_shading_shift(uv_shading_shift(g));
     let shift_tex = select(0.0, shift_val, textured_shading_shift());
-    let key = ctx.lights[0];
-    let nl = select(0.0, dot(n, key.direction), ctx.light_count > 0u);
-    let ramp_coord = nl + shift_tex + ao_shift;
-    let footprint = kata_host.clock.w * fwidth(ramp_coord);
-
-    var ramp = select(
-        filtered_ramp(row_id, ramp_coord, base, shadow_color, mid_color, ctx.cool, footprint),
-        sample_ramp_lut(ramp_coord, row_id, base, row_count),
-        textured_ramp_texture(),
-    );
-    if params.cel && !physical && !textured_ramp_texture() {
-        let w = transition(ramp_coord - dot(ramp_bounds(), vec2<f32>(0.5)), 0.0);
-        ramp = vec4<f32>(mix(shadow_color, base, w), w);
-    }
-    if textured_shadow_threshold() && !physical {
-        let dt = directional_threshold(g, ctx.reference_frame, key.direction, shift_val + ao_shift);
-        var sdf_ramp = select(
-            filtered_ramp(row_id, dt.coord, base, shadow_color, mid_color, ctx.cool, dt.footprint),
-            sample_ramp_lut(dt.coord, row_id, base, row_count),
-            textured_ramp_texture(),
-        );
-        if params.cel && !textured_ramp_texture() {
-            let w = smoothstep(-dt.half_width, dt.half_width, dt.diff);
-            sdf_ramp = vec4<f32>(mix(shadow_color, base, w), w);
-        }
-        ramp = mix(ramp, sdf_ramp, dt.weight);
-    }
-
     let recv = shadow_receiver();
     var occlusion = 0.0;
     if recv.y > 0.0 {
         let projected = cast_shadow(g.position, geometric, u32(recv.x), recv.z, recv.w);
         occlusion = saturate(projected * recv.y);
     }
+    let ramp_shadow = shadow_receive_mode() == 1u;
+    let bounds = select(ramp_row_bounds(row_id), ramp_bounds(), textured_ramp_texture());
+    let pad = select(0.0, 0.01, bounds.y - bounds.x < 1e-4);
+    let shadow_bound = mix(bounds.y + pad, bounds.x - pad, occlusion);
+
+    let key = ctx.lights[0];
+    let nl = select(0.0, dot(n, key.direction), ctx.light_count > 0u);
+    let ramp_coord = nl + shift_tex + ao_shift;
+    let use_shadow = ramp_shadow && occlusion > 0.0 && shadow_bound < ramp_coord;
+    let eff_ramp_coord = select(ramp_coord, shadow_bound, use_shadow);
+    let fw_ramp = fwidth(ramp_coord);
+    let fw_shadow = (max(bounds.y - bounds.x, 0.0) + 2.0 * pad) * fwidth(occlusion);
+    let footprint = kata_host.clock.w * select(fw_ramp, fw_shadow, use_shadow);
+
+    var ramp = select(
+        filtered_ramp(row_id, eff_ramp_coord, base, shadow_color, mid_color, ctx.cool, footprint),
+        sample_ramp_lut(eff_ramp_coord, row_id, base, row_count),
+        textured_ramp_texture(),
+    );
+    if params.cel && !physical && !textured_ramp_texture() {
+        let diff = eff_ramp_coord - dot(bounds, vec2<f32>(0.5));
+        let half_w = 0.5 * footprint;
+        var w = step(0.0, diff);
+        if half_w > 0.0 {
+            w = smoothstep(-half_w, half_w, diff);
+        }
+        ramp = vec4<f32>(mix(shadow_color, base, w), w);
+    }
+    if textured_shadow_threshold() && !physical {
+        let dt = directional_threshold(g, ctx.reference_frame, key.direction, shift_val + ao_shift, bounds);
+        let dt_pad = select(0.0, max(0.01, dt.half_width + 1e-3), bounds.y - bounds.x < 1e-4);
+        let dt_shadow_bound = mix(bounds.y + dt_pad, bounds.x - dt_pad, occlusion);
+        let eff_dt_coord = select(dt.coord, min(dt.coord, dt_shadow_bound), ramp_shadow && occlusion > 0.0);
+        var sdf_ramp = select(
+            filtered_ramp(row_id, eff_dt_coord, base, shadow_color, mid_color, ctx.cool, dt.footprint),
+            sample_ramp_lut(eff_dt_coord, row_id, base, row_count),
+            textured_ramp_texture(),
+        );
+        if params.cel && !textured_ramp_texture() {
+            let w = smoothstep(-dt.half_width, dt.half_width, dt.diff) * select(1.0, 1.0 - occlusion, ramp_shadow);
+            sdf_ramp = vec4<f32>(mix(shadow_color, base, w), w);
+        }
+        ramp = mix(ramp, sdf_ramp, dt.weight);
+    }
 
     let gi_eq = read_gi_equalization(uv);
     let key_energy = select(vec3<f32>(0.0), key.color * key.intensity, ctx.light_count > 0u);
     let ambient_tint = mix(ctx.ambient, vec3<f32>(dot(ctx.ambient, vec3<f32>(0.33333334))), gi_eq);
     let light_tint = mix(key_energy, vec3<f32>(1.0), saturate(ambient_tint));
-    var diffuse = select(base * ambient_tint, mix(ramp.rgb, shadow_color, occlusion) * light_tint, ctx.light_count > 0u);
+    let cast_mix = select(occlusion, 0.0, ramp_shadow);
+    var diffuse = select(base * ambient_tint, mix(ramp.rgb, shadow_color, cast_mix) * light_tint, ctx.light_count > 0u);
 
     let fresnel_nv = schlick_fresnel(f0, dot(n, v));
     let coat_fresnel_nv = schlick_fresnel(vec3<f32>(0.04), dot(n, v));
@@ -390,7 +419,9 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     }
 
     if !physical && ctx.light_count > 0u {
-        aniso = specular_band(g, n, v, key.direction, tbn) * key_energy * (1.0 - occlusion) * ramp.w;
+        let shadow_gain = max(read_spec_band_shadow_gain(uv_spec_band_shadow_gain(g)), 0.0);
+        let band_vis = mix(shadow_gain, 1.0, ramp.w * (1.0 - occlusion));
+        aniso = specular_band(g, n, v, key.direction, tbn, ctx) * key_energy * band_vis;
     }
 
     if physical {

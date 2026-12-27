@@ -20,6 +20,8 @@ pub const ABI: &str = "kata.shading/1";
 pub const ABI_SOURCE: &str = include_str!("../../../assets/shading/abi.wgsl");
 /// The pipeline constant `color.wgsl` scales a pass by.
 pub const PASS_OPACITY: &str = "kata_pass_opacity";
+/// The pipeline constant encoding the resolved pass blend mode (`0=none, 1=alpha, 2=multiply, 3=add, 4=premultiplied`).
+pub const PASS_BLEND: &str = "kata_pass_blend";
 const HOST: &str = include_str!("host.wgsl");
 const GEOMETRY_PASS: &str = include_str!("geometry.wgsl");
 const COLOR_PASS: &str = include_str!("color.wgsl");
@@ -320,10 +322,19 @@ impl Program {
         })
     }
 
-    pub(crate) fn module(&self, active: &BTreeSet<String>) -> String {
+    pub(crate) fn module(
+        &self,
+        active: &BTreeSet<String>,
+        pool_size: usize,
+        input_samplers: &BTreeMap<String, Vec<usize>>,
+    ) -> String {
         format!(
             "{}{}\n{}",
-            prelude(&self.manifest, Some(active), &self.vertex_inputs),
+            prelude(
+                &self.manifest,
+                Some((active, pool_size, input_samplers)),
+                &self.vertex_inputs
+            ),
             self.source,
             fragments(&self.manifest)
         )

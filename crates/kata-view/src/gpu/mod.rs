@@ -108,7 +108,7 @@ fn draw_with(
         .iter()
         .map(|part| part.material.and_then(|name| materials.get(name)))
         .collect();
-    let (active, layouts) = input_layout(device, program, &materials)?;
+    let (plan, layouts) = input_layout(device, program, &materials)?;
     let cutout_materials = cutout_overrides(program, &materials);
     let surface =
         (!cutout_materials.is_empty()).then(|| cutout_materials.iter().map(Option::as_ref).collect::<Vec<_>>());
@@ -123,13 +123,13 @@ fn draw_with(
         LINEAR
     };
     let samples = if view.msaa { 4 } else { 1 };
-    let pipelines = pipelines(device, &layouts, view, &active, &commands, format, samples)?;
+    let pipelines = pipelines(device, &layouts, view, &plan, &commands, format, samples)?;
     let camera_group = camera_group(device, &layouts.camera, view, view.matrix);
-    let views = load_images(context, images, scene, &materials, program, &active)?;
+    let views = load_images(context, images, scene, &materials, program, &plan.active)?;
     let smooth = scene.shown.iter().map(|part| part.mesh.smooth_grazing == Some(true));
     let bind = |values: &[Option<&StructuredMaterial>]| {
         let parts = smooth.clone().zip(values.iter().copied());
-        material_groups(context, &layouts, &views, parts, view, options, &active)
+        material_groups(context, &layouts, &views, parts, view, options, &plan)
     };
     let clay_groups = surface.as_deref().map(bind);
     let groups = bind(&materials);

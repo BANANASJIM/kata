@@ -6,8 +6,9 @@ use serde_json::{Map, Value, json};
 
 use super::ramp::parse_ramp;
 use super::types::{
-    CompareOp, Component, CoreSurface, DrawState, MAGENTA, MatcapBlend, Prepared, ShadowReceive, StencilConfig,
-    StencilKey, StencilOp, StencilPassConfig, StructuredMaterial, TextureBinding,
+    BlendMode, CompareOp, Component, CoreSurface, CullMode, DrawState, MAGENTA, MatcapBlend, Prepared, ShadowReceive,
+    ShadowReceiveMode, StencilConfig, StencilKey, StencilOp, StencilPassConfig, StructuredMaterial, TangentAxis,
+    TextureBinding,
 };
 use crate::light;
 use crate::program::hybrid_default;
@@ -44,6 +45,12 @@ struct RawStencilPass {
     fail_op: Option<StencilOp>,
     #[serde(default)]
     depth_fail_op: Option<StencilOp>,
+    #[serde(default)]
+    depth_compare: Option<CompareOp>,
+    #[serde(default)]
+    cull: Option<CullMode>,
+    #[serde(default)]
+    blend_mode: Option<BlendMode>,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +85,8 @@ struct RawShadowReceive {
     radius: f32,
     #[serde(default = "default_one")]
     bias: f32,
+    #[serde(default)]
+    mode: ShadowReceiveMode,
 }
 
 const fn default_true() -> bool {
@@ -344,6 +353,9 @@ fn parse_stencil(name: &str, value: &Value) -> Result<StencilConfig, Error> {
                     depth_fail_op: p.depth_fail_op,
                     read_mask: p.read_mask,
                     write_mask: p.write_mask,
+                    depth_compare: p.depth_compare,
+                    cull: p.cull,
+                    blend_mode: p.blend_mode,
                 },
             ))
         })
@@ -417,6 +429,7 @@ fn parse_receive_shadow(name: &str, value: &Value) -> Result<ShadowReceive, Erro
             weight: raw.weight,
             radius: raw.radius,
             bias: raw.bias,
+            mode: raw.mode,
         });
     }
     Err(Error::Material(format!(
@@ -538,6 +551,48 @@ fn parse_matcap_blend(name: &str, value: &Value) -> Result<MatcapBlend, Error> {
     }
     Err(Error::Material(format!(
         "{name}: kata_toon.matcap_blend got {value}, allowed: add, multiply, screen"
+    )))
+}
+
+fn parse_specular_tangent_axis(name: &str, kata_toon: &BTreeMap<String, Value>) -> Result<TangentAxis, Error> {
+    let Some(band) = kata_toon.get("specular_band") else {
+        return Ok(TangentAxis::U);
+    };
+    let Some(obj) = band.as_object() else {
+        return Err(Error::Material(format!(
+            "{name}: kata_toon.specular_band must be an object, got {band}"
+        )));
+    };
+    if let Some(value) = obj.get("shadow_gain") {
+        let is_tex = value.as_object().is_some_and(|m| m.contains_key("image"));
+        let is_nonneg = value
+            .as_f64()
+            .is_some_and(|v| v.is_finite() && (0.0..=f64::from(f32::MAX)).contains(&v));
+        if !is_tex && !is_nonneg {
+            return Err(Error::Material(format!(
+                "{name}: kata_toon.specular_band.shadow_gain got {value}, allowed: a finite non-negative number or texture binding"
+            )));
+        }
+    }
+    if let Some(value) = obj.get("view_pitch_clamp") {
+        let is_tex = value.as_object().is_some_and(|m| m.contains_key("image"));
+        let is_unit = value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v));
+        if !is_tex && !is_unit {
+            return Err(Error::Material(format!(
+                "{name}: kata_toon.specular_band.view_pitch_clamp got {value}, allowed: a finite number in [0, 1] or texture binding"
+            )));
+        }
+    }
+    let Some(axis_val) = obj.get("tangent_axis") else {
+        return Ok(TangentAxis::U);
+    };
+    if axis_val.is_string()
+        && let Some(axis) = read_json::<TangentAxis>(axis_val)
+    {
+        return Ok(axis);
+    }
+    Err(Error::Material(format!(
+        "{name}: kata_toon.specular_band.tangent_axis got {axis_val}, allowed: u, v"
     )))
 }
 
@@ -689,6 +744,7 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
             .map(|value| parse_matcap_blend(name, value))
             .transpose()?
             .unwrap_or_default();
+        let specular_tangent_axis = parse_specular_tangent_axis(name, &sections.kata_toon)?;
         let has_toon = !sections.kata_toon.is_empty();
         let reference_frame = sections
             .kata_toon
@@ -706,6 +762,7 @@ pub fn prepare(input: &SceneInput<'_>, scene: &Scene, fallback_base: [f32; 3]) -
                 outline,
                 ramp,
                 matcap_blend,
+                specular_tangent_axis,
                 has_toon,
                 reference_frame,
                 raw_open_pbr: sections.open_pbr,

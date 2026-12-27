@@ -250,11 +250,31 @@ pub(super) fn wants_mipmaps(texture: Option<&TextureBinding>, encoding: Encoding
     )
 }
 
-/// The sampler a texture asks for; a channel that must not be interpolated is nearest whatever it asks.
-pub(super) fn sampler_descriptor(
-    texture: Option<&TextureBinding>,
-    encoding: Encoding,
-) -> wgpu::SamplerDescriptor<'static> {
+/// Deduplication key for pooled texture samplers (filter + address modes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct SamplerKey {
+    pub address_mode_u: wgpu::AddressMode,
+    pub address_mode_v: wgpu::AddressMode,
+    pub mag_filter: wgpu::FilterMode,
+    pub min_filter: wgpu::FilterMode,
+    pub mipmap_filter: wgpu::MipmapFilterMode,
+}
+
+impl SamplerKey {
+    pub(super) fn descriptor(self) -> wgpu::SamplerDescriptor<'static> {
+        wgpu::SamplerDescriptor {
+            address_mode_u: self.address_mode_u,
+            address_mode_v: self.address_mode_v,
+            mag_filter: self.mag_filter,
+            min_filter: self.min_filter,
+            mipmap_filter: self.mipmap_filter,
+            ..Default::default()
+        }
+    }
+}
+
+/// The deduplicated sampler key a texture asks for; a channel that must not be interpolated is nearest whatever it asks.
+pub(super) fn sampler_key(texture: Option<&TextureBinding>, encoding: Encoding) -> SamplerKey {
     let asked = texture.and_then(|texture| texture.sampler).unwrap_or_default();
     let nearest = encoding.sampling == Sampling::Nearest;
     let filter = |is_nearest: bool| {
@@ -286,7 +306,7 @@ pub(super) fn sampler_descriptor(
             address(wrap)
         }
     };
-    wgpu::SamplerDescriptor {
+    SamplerKey {
         address_mode_u: address_mode(asked.wrap_s),
         address_mode_v: address_mode(asked.wrap_t),
         mag_filter: filter(asked.mag_filter == Some(MagFilter::Nearest)),
@@ -295,8 +315,15 @@ pub(super) fn sampler_descriptor(
             Some(MinFilter::Nearest | MinFilter::NearestMipmapNearest | MinFilter::NearestMipmapLinear)
         )),
         mipmap_filter,
-        ..Default::default()
     }
+}
+
+/// The sampler a texture asks for; a channel that must not be interpolated is nearest whatever it asks.
+pub(super) fn sampler_descriptor(
+    texture: Option<&TextureBinding>,
+    encoding: Encoding,
+) -> wgpu::SamplerDescriptor<'static> {
+    sampler_key(texture, encoding).descriptor()
 }
 
 /// Every texture a part samples: base colour, opacity, then each active program input, with its encoding.

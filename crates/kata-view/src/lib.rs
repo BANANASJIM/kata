@@ -21,7 +21,8 @@ pub use camera::{Camera, Derived, Hold, Lens, Values, aim, side};
 pub use gpu::{Adapter, TextureData};
 pub use light::{Basis, CAMERA, Frames, LIGHTS, Lit, LitLight};
 pub use material::{
-    BlendMode, ChannelType, CompareOp, Component, Coverage, Defaulted, Encoding, Loss, Sampling, Source, StencilOp,
+    BlendMode, ChannelType, CompareOp, Component, Coverage, CullMode, Defaulted, Encoding, Loss, Sampling,
+    ShadowReceiveMode, Source, StencilOp, TangentAxis,
 };
 pub use program::{
     ABI, ABI_SOURCE, CullFace, DEBUG, Input, Manifest, Param, Pass, PassPhase, PassRequire, PassStencil, Program,
@@ -29,7 +30,7 @@ pub use program::{
 };
 pub use recipe::{
     Aim, Backend, Bloom, Glow, Light, Lighting, LightingChoice, MAX_SHADOW_LAYERS, Normals, Options, OutlineScale,
-    OutlineUnit, Present, Recipe, Rim, Shading, ShadowLayer, Shadows,
+    OutlineUnit, Present, Recipe, Rim, Shading, ShadowLayer, Shadows, ToneMap,
 };
 
 pub use image::png_rgba;

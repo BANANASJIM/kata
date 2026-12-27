@@ -10,6 +10,7 @@ pub use bind::{base_factor, bind, coverage};
 pub use parse::prepare;
 pub use ramp::{ramp_bounds, rows};
 pub use types::{
-    BlendMode, ChannelType, CompareOp, Component, CoreSurface, Coverage, Defaulted, DrawState, Encoding, Interpolation,
-    Loss, MatcapBlend, OutlineMode, Sampling, Source, StencilKey, StencilOp, StructuredMaterial, TextureBinding,
+    BlendMode, ChannelType, CompareOp, Component, CoreSurface, Coverage, CullMode, Defaulted, DrawState, Encoding,
+    Interpolation, Loss, MatcapBlend, OutlineMode, Sampling, ShadowReceiveMode, Source, StencilKey, StencilOp,
+    StructuredMaterial, TangentAxis, TextureBinding,
 };

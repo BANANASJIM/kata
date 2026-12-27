@@ -27,6 +27,7 @@
     "rim_depth_threshold": {"path": "kata_toon.rim.depth_threshold", "type": "f32", "default": 0.01},
     "outline_width": {"path": "kata_toon.outline.width_texture", "type": "f32", "default": 1.0, "colorSpace": "linear", "component": "g"},
     "outline_color": {"path": "kata_toon.outline.color", "type": "vec3", "default": [0.0, 0.0, 0.0], "colorSpace": "srgb"},
+    "outline_base_color_mix": {"path": "kata_toon.outline.base_color_mix", "type": "f32", "default": 0.0},
     "outline_lighting_mix": {"path": "kata_toon.outline.lighting_mix", "type": "f32", "default": 1.0},
     "uv_anim_mask": {"path": "kata_toon.uv_animation.mask", "type": "f32", "default": 1.0, "colorSpace": "linear", "component": "b"},
     "uv_anim_scroll_x": {"path": "kata_toon.uv_animation.scroll_x", "type": "f32", "default": 0.0},
@@ -49,7 +50,9 @@
     "spec_band_secondary_width": {"path": "kata_toon.specular_band.secondary_width", "type": "f32", "default": 0.25, "colorSpace": "linear"},
     "spec_band_secondary_shift": {"path": "kata_toon.specular_band.secondary_shift", "type": "f32", "default": 0.15, "colorSpace": "linear"},
     "spec_band_secondary_color": {"path": "kata_toon.specular_band.secondary_color", "type": "vec3", "default": [1.0, 1.0, 1.0], "colorSpace": "srgb"},
-    "spec_band_secondary_sharpness": {"path": "kata_toon.specular_band.secondary_sharpness", "type": "f32", "default": 0.25, "colorSpace": "linear"}
+    "spec_band_secondary_sharpness": {"path": "kata_toon.specular_band.secondary_sharpness", "type": "f32", "default": 0.25, "colorSpace": "linear"},
+    "spec_band_shadow_gain": {"path": "kata_toon.specular_band.shadow_gain", "type": "f32", "default": 0.0, "colorSpace": "linear"},
+    "spec_band_view_pitch_clamp": {"path": "kata_toon.specular_band.view_pitch_clamp", "type": "f32", "default": 0.0, "colorSpace": "linear"}
   },
   "params": {
     "shade_tint": {"type": "vec3", "default": [0.62, 0.56, 0.66]},

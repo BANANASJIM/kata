@@ -1184,6 +1184,9 @@ def render(
       the backdrop is warped from the same ray bundle into zoomed or panned views.
     - `cull: "back"` leaves out faces seen from behind, in `pick` too, so that an opening of a closed model shows no
       inside, as in a reference that is open behind.
+    - `present` configures display post-processing in `images["present"]` and PNG output without altering measured
+      channels: `{"exposure": 0.0, "tint": [r, g, b], "bloom": {"threshold", "sigma", "strength", "redistribute"?},
+      "tone_map": "none"|"aces"|"neutral"|"reinhard"}`.
 
     The lines, numbers and grid are over the displayed image only: `pick` and the measured channels do not see them.
     `images["color"]` (and `present`) is composited over the opaque `background` color, so its alpha channel is always

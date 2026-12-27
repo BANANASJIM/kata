@@ -14,11 +14,13 @@ from kata.core.material_schema import (
     ALPHA_MODES,
     BLEND_MODES,
     COMPARE_OPS,
+    CULL_MODES,
     DRAW_KEYS,
     KATA_TOON_KEYS,
     MATERIAL_PREFIX,
     MAX_SHADOW_LAYERS,
     SHADOW_RECEIVE_KEYS,
+    SHADOW_RECEIVE_MODES,
     SHADOW_TRANSITION_DEFAULTS,
     STENCIL_OPS,
     STENCIL_PASS_KEYS,
@@ -314,6 +316,18 @@ def _check_stencil(stencil: Any) -> None:
             if not 0.0 <= opacity <= 1.0:
                 message = f"{label}.opacity must be in [0, 1], got {opacity:g}"
                 raise ValueError(message)
+            depth_compare = cfg.get("depth_compare")
+            if depth_compare is not None and depth_compare not in COMPARE_OPS:
+                message = f"{label}.depth_compare must be one of {sorted(COMPARE_OPS)}, got {depth_compare!r}"
+                raise ValueError(message)
+            cull = cfg.get("cull")
+            if cull is not None and cull not in CULL_MODES:
+                message = f"{label}.cull must be one of {sorted(CULL_MODES)}, got {cull!r}"
+                raise ValueError(message)
+            blend_mode = cfg.get("blend_mode")
+            if blend_mode is not None and blend_mode not in BLEND_MODES:
+                message = f"{label}.blend_mode must be one of {sorted(BLEND_MODES)}, got {blend_mode!r}"
+                raise ValueError(message)
 
 
 def _check_cast_shadow(cast_shadow: Any) -> None:
@@ -341,6 +355,10 @@ def _check_receive_shadow(receive_shadow: Any) -> None:
             not isinstance(layer, int) or isinstance(layer, bool) or not 0 <= layer < MAX_SHADOW_LAYERS
         ):
             message = f"draw.receive_shadow.layer must be an int in 0..{MAX_SHADOW_LAYERS}, got {layer!r}"
+            raise ValueError(message)
+        mode = receive_shadow.get("mode")
+        if mode is not None and mode not in SHADOW_RECEIVE_MODES:
+            message = f"draw.receive_shadow.mode must be one of {sorted(SHADOW_RECEIVE_MODES)}, got {mode!r}"
             raise ValueError(message)
         return
     message = f"draw.receive_shadow must be a bool, number, or mapping, got {type(receive_shadow).__name__}"
@@ -684,7 +702,8 @@ def material_set(
       `matcap_mask`, `matcap_blend` (`"add"|"multiply"|"screen"`), `occlusion`, `occlusion_shadow_bias`,
       `rim: {"color": [r,g,b] | {"image": "image/<name>", "factor": [r,g,b]}, "lighting_mix", "fresnel_power",
       "lift", "depth_width_px", "depth_threshold"}`, `outline: {"mode": "none"|"hull", "width", "width_texture",
-      "unit": "screen_ratio"|"world_mm", "color", "lighting_mix", "recess"}`,
+      "min_width_px", "max_width_px", "unit": "screen_ratio"|"world_mm", "color", "base_color_mix", "lighting_mix",
+      "recess"}`,
       `uv_animation: {"mask", "scroll_x", "scroll_y", "rotation"}`, `parallax: {"depth", "height"?}`,
       `ramp: {"stops": [{"at": float, "color": "shade"|"mid"|"base"|[r,g,b]|{"multiply": [r,g,b]}, "cool": ...}],
       "interpolation": "linear"|"smooth"|"step", "rows": {"<id>": {"stops": [...], "interpolation": ...}}}`
@@ -692,7 +711,8 @@ def material_set(
       `shadow_threshold`, `shadow_threshold_mask`, `shadow_transition: {"width", "grazing_width",
       "horizontal_start", "horizontal_end"}`, `reference_frame`, and
       `specular_band: {"strength", "width", "shift", "color", "sharpness", "secondary_strength",
-      "secondary_width", "secondary_shift", "secondary_color", "secondary_sharpness"}`.
+      "secondary_width", "secondary_shift", "secondary_color", "secondary_sharpness", "tangent_axis",
+      "shadow_gain", "view_pitch_clamp"}`.
       Set `outline.mode` to `"hull"` to draw an outline. Its non-negative `width` measures millimetres
       in `"world_mm"` or a fraction of the viewport height in `"screen_ratio"`. A `width_texture` multiplies
       this width using the green channel by default. Rim and outline RGB channels and `lighting_mix` are
@@ -712,11 +732,11 @@ def material_set(
     - `draw`: `alpha_mode` (`"opaque"|"mask"|"blend"`), `alpha_cutoff`, `blend_mode`
       (`"alpha"|"multiply"|"add"|"premultiplied"`), `double_sided`, `render_queue`, `depth_write`,
       `stencil: {"ref", "read_mask", "write_mask", "compare", "pass_op", "fail_op", "depth_fail_op", "passes"}`
-      (`passes: {"<pass id>": {...}}` overrides those fields for one extra shader pass, plus `enabled` and `opacity`
-      in 0..1, which scales what a blending pass such as the hybrid `overlay` adds and leaves the surface as it is;
+      (`passes: {"<pass id>": {...}}` overrides those fields for one extra shader pass, plus `enabled`, `opacity`
+      in 0..1, and optional `depth_compare`, `cull` (`"none"|"front"|"back"`), and `blend_mode` overrides;
       where the pass can cover a pixel twice, a `pass_op` that changes the tested bits blends it once),
       `cast_shadow` (`bool | int | [layer_idx]`),
-      `receive_shadow` (`bool | float | {"layer", "weight", "radius", "bias"}`).
+      `receive_shadow` (`bool | float | {"layer", "weight", "radius", "bias", "mode": "mix"|"ramp"}`).
 
     >>> m = material_set(open_pbr={"base_color": [0.9, 0.7, 0.6]}, draw={"double_sided": True})
     >>> m2 = material_set(m, open_pbr={"specular_roughness": 0.4}, kata_toon={"shading_toony": 0.85})
