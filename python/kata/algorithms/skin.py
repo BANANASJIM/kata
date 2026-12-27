@@ -1227,15 +1227,41 @@ def smooth_weights(  # noqa: PLR0913
 
 @register(id="skin_compress")
 def skin_compress(
-    geometry: Geometry, *, limit: int = 4, rest: Skeleton | None = None, **poses: Skeleton
+    geometry: Geometry,
+    *,
+    limit: int = 4,
+    min_weight: float = 0.0,
+    weld_seams: bool = True,
+    rest: Skeleton | None = None,
+    **poses: Skeleton,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Rank influences and measure the loss at each supplied pose.
+
+    By default, points connected by distances up to 1e-5 m share one row of pooled weights.
+    Set `weld_seams=False` for coincident surfaces that should move independently.
+    After summing duplicate joints, discard shares of the total below `min_weight` (in [0, 1)).
+    Keep the strongest joint if all positive shares fall below the cutoff. Ties favor smaller
+    joint IDs. Normalize the remaining top `limit` weights.
+
+    `mass` is each point's original total and `dropped` is its original weight on joints absent
+    from the output. `seam_groups_welded` and `seam_vertices_welded` count shared groups and
+    their members. Positions and topology stay unchanged.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0,0,0]], []).replace(point={"skin_joint":[[0]],"skin_weight":[[1.]]})
     >>> compressed, report = skin_compress(g, limit=1)  # doctest: +SKIP
     """
-    report = native.skin_compress(_mesh(geometry), limit)
+    if (
+        isinstance(min_weight, bool | np.bool_)
+        or not isinstance(min_weight, int | float | np.integer | np.floating)
+        or not 0.0 <= min_weight < 1.0
+    ):
+        message = f"min_weight must be finite and in [0, 1), got {min_weight!r}"
+        raise ValueError(message)
+    if not isinstance(weld_seams, bool):
+        message = f"weld_seams must be a bool, got {weld_seams!r}"
+        raise TypeError(message)
+    report = native.skin_compress(_mesh(geometry), limit, min_weight=float(min_weight), weld_seams=weld_seams)
     result = _weighted(geometry, report)
     report["point_ids"] = geometry.point["id"].tolist()
     errors = [

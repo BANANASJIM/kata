@@ -4,21 +4,21 @@ struct Packed {
 @group(0) @binding(0) var<storage,read> source:array<Influence>;
 @group(0) @binding(1) var<storage,read_write> packed:array<Packed>;
 @group(0) @binding(2) var<storage,read> limit:u32;
+@group(0) @binding(5) var<storage,read> ranges:array<vec2u>;
 
 @compute @workgroup_size(LANES)
 fn compress(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) size:vec3u){
     let i=linear(id,size);
     let count=arrayLength(&packed);
     if(i>=count){return;}
-    let width=arrayLength(&source)/count;
-    let begin=i*width;
+    let span=ranges[i];
     var out=Packed();
     // Equal IDs are adjacent in the upload. Rank their total once.
-    var j=begin;
-    while(j<begin+width){
+    var j=span.x;
+    while(j<span.y){
         var slot=source[j];
         j++;
-        while(j<begin+width && source[j].joint==slot.joint){
+        while(j<span.y && source[j].joint==slot.joint){
             slot.weight+=source[j].weight;
             j++;
         }

@@ -1,6 +1,16 @@
+use glam::{DVec3, I64Vec3};
 use kata_gpu::compute::{self as gpu, Program};
-use kata_model::Mesh;
-use std::sync::OnceLock;
+use kata_model::{Mesh, SkinRows};
+use std::{collections::HashMap, sync::OnceLock};
+
+const WELD_M: f64 = 1e-5;
+type Slot = [u32; 2];
+
+pub struct Compression {
+    pub rows: Vec<Packed>,
+    pub seam_groups_welded: usize,
+    pub seam_vertices_welded: usize,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -12,7 +22,140 @@ pub struct Packed {
     padding: [u32; 2],
 }
 
-pub fn compress(mesh: &Mesh, limit: usize) -> Result<Vec<Packed>, String> {
+const fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+fn coincident(positions: &[[f32; 3]]) -> Vec<Vec<usize>> {
+    let point = |i: usize| DVec3::from(positions[i].map(f64::from));
+    let mut parent: Vec<_> = (0..positions.len()).collect();
+    let mut grid = HashMap::<I64Vec3, Vec<usize>>::new();
+    for i in 0..positions.len() {
+        let p = point(i);
+        let cell = (p / WELD_M).floor().as_i64vec3();
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    let neighbor = cell.saturating_add(I64Vec3::new(x, y, z));
+                    for &j in grid.get(&neighbor).into_iter().flatten() {
+                        if p.distance_squared(point(j)) <= WELD_M * WELD_M {
+                            let a = root(&mut parent, i);
+                            let b = root(&mut parent, j);
+                            parent[a.max(b)] = a.min(b);
+                        }
+                    }
+                }
+            }
+        }
+        grid.entry(cell).or_default().push(i);
+    }
+    let mut groups = std::collections::BTreeMap::new();
+    for i in 0..positions.len() {
+        let leader = root(&mut parent, i);
+        if i != leader {
+            groups.entry(leader).or_insert_with(|| vec![leader]).push(i);
+        }
+    }
+    groups.into_values().collect()
+}
+
+fn prune(row: &mut [Slot], min_weight: f32) {
+    let mut mass = 0.;
+    let mut best = (0, 0.);
+    for run in row.chunk_by_mut(|a, b| a[0] == b[0]) {
+        let total: f32 = run.iter().map(|slot| f32::from_bits(slot[1])).sum();
+        mass += total;
+        // IDs are ascending, so the first maximum also wins the all-pruned tie.
+        if total > best.1 {
+            best = (run[0][0], total);
+        }
+        run[0][1] = total.to_bits();
+        for slot in &mut run[1..] {
+            slot[1] = 0;
+        }
+    }
+    for slot in row {
+        if slot[0] != best.0 && f32::from_bits(slot[1]) < min_weight * mass {
+            slot[1] = 0;
+        }
+    }
+}
+
+fn prepare(slots: &mut Vec<Slot>, width: usize, groups: &[Vec<usize>], min_weight: f32) -> Vec<[u32; 2]> {
+    let mut ranges: Vec<_> = (0..slots.len())
+        .step_by(width)
+        .map(|start| [gpu::index(start), gpu::index(start + width)])
+        .collect();
+    for group in groups {
+        let begin = slots.len();
+        for &i in group {
+            slots.extend_from_within(i * width..(i + 1) * width);
+            ranges[i] = [0, 0];
+        }
+        // Canonical summation order even when the input vertices are permuted.
+        slots[begin..].sort_unstable();
+        ranges[group[0]] = [gpu::index(begin), gpu::index(slots.len())];
+    }
+    for &[begin, end] in &ranges {
+        let row = &mut slots[begin as usize..end as usize];
+        if row.len() == width {
+            row.sort_by_key(|slot| slot[0]);
+        }
+        if min_weight > 0. {
+            prune(row, min_weight);
+        }
+    }
+    ranges
+}
+
+fn finish(
+    mut rows: Vec<Packed>,
+    groups: &[Vec<usize>],
+    joints: &SkinRows<u16>,
+    weights: &SkinRows<f32>,
+    min_weight: f32,
+) -> Compression {
+    let measure = |i: usize, row: &mut Packed| {
+        row.mass = weights[i].iter().sum();
+        row.dropped = joints[i]
+            .iter()
+            .zip(&weights[i])
+            .filter_map(|(&joint, &weight)| {
+                let kept = row
+                    .joints
+                    .iter()
+                    .zip(row.weights)
+                    .any(|(&j, w)| j == u32::from(joint) && w > 0.);
+                (!kept).then_some(weight)
+            })
+            .sum();
+    };
+    for group in groups {
+        let shared = rows[group[0]];
+        for &i in group {
+            rows[i] = shared;
+            if min_weight == 0. {
+                measure(i, &mut rows[i]);
+            }
+        }
+    }
+    if min_weight > 0. {
+        for (i, row) in rows.iter_mut().enumerate() {
+            measure(i, row);
+        }
+    }
+    Compression {
+        rows,
+        seam_groups_welded: groups.len(),
+        seam_vertices_welded: groups.iter().map(Vec::len).sum(),
+    }
+}
+
+pub fn compress(mesh: &Mesh, limit: usize, min_weight: f32, weld_seams: bool) -> Result<Compression, String> {
     super::check_limit(limit).map_err(|e| e.to_string())?;
     let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
         return Err("skin_compress needs an existing skin".into());
@@ -27,10 +170,13 @@ pub fn compress(mesh: &Mesh, limit: usize) -> Result<Vec<Packed>, String> {
     if joints.is_empty() {
         return Err("skin_compress needs vertices".into());
     }
+    let groups = if weld_seams {
+        coincident(&mesh.positions)
+    } else {
+        Vec::new()
+    };
     let mut slots = crate::lbs::entries(joints, weights);
-    for row in slots.chunks_exact_mut(joints.width) {
-        row.sort_by_key(|slot| slot[0]);
-    }
+    let ranges = prepare(&mut slots, joints.width, &groups, min_weight);
     let ctx = gpu::context()?;
     let out = ctx.array::<Packed>(joints.len())?;
     ctx.run(
@@ -41,11 +187,12 @@ pub fn compress(mesh: &Mesh, limit: usize) -> Result<Vec<Packed>, String> {
                 (0, &ctx.upload(&slots)?),
                 (1, &out),
                 (2, &ctx.upload(&[gpu::index(limit)])?),
+                (5, &ctx.upload(&ranges)?),
             ],
         )],
         1,
     );
-    ctx.read(&out)
+    Ok(finish(ctx.read(&out)?, &groups, joints, weights, min_weight))
 }
 
 fn program() -> Result<&'static Program, String> {
@@ -105,6 +252,122 @@ pub fn discarded(source: &Mesh, fitted: &Mesh) -> Result<Vec<f32>, String> {
 #[cfg(test)]
 mod tests {
     use kata_model::Mesh;
+
+    #[test]
+    fn groups_cross_cells_and_follow_transitive_links_only_within_radius() {
+        let points = [
+            [7.5e-6, 0., 0.],
+            [12.5e-6, 0., 0.],
+            [32.5e-6, 0., 0.],
+            [0., 0., 0.],
+            [0., 8.0e-6, 8.0e-6],
+        ];
+        assert_eq!(super::coincident(&points), [vec![0, 1, 3]]);
+        let shuffled = [3, 2, 4, 1, 0].map(|i| points[i]);
+        assert_eq!(super::coincident(&shuffled), [vec![0, 3, 4]]);
+    }
+
+    // Substitute the existing CPU packer for only the dispatch.
+    fn reference(rows: Vec<Vec<(u16, f32)>>, groups: &[Vec<usize>], min_weight: f32) -> super::Compression {
+        let (joints, weights) = kata_model::skin_columns(rows, 1);
+        let mut slots = crate::lbs::entries(&joints, &weights);
+        let packed = super::prepare(&mut slots, joints.width, groups, min_weight)
+            .into_iter()
+            .map(|[begin, end]| {
+                let row = &slots[begin as usize..end as usize];
+                let pairs = row
+                    .iter()
+                    .map(|&[j, w]| (u16::try_from(j).expect("ID"), f32::from_bits(w)));
+                let result = crate::weights::pack_row(pairs, 4).expect("pack");
+                super::Packed {
+                    joints: result.joints.map(u32::from),
+                    weights: result.weights,
+                    mass: row.iter().map(|s| f32::from_bits(s[1])).sum(),
+                    dropped: result.dropped,
+                    padding: [0; 2],
+                }
+            })
+            .collect();
+        super::finish(packed, groups, &joints, &weights, min_weight)
+    }
+
+    #[test]
+    fn pooled_tie_is_identical_but_loss_tracks_each_input() {
+        let a = vec![(0, 0.3), (1, 0.25), (2, 0.2), (3, 0.126), (4, 0.124)];
+        let b = vec![(0, 0.3), (1, 0.25), (2, 0.2), (3, 0.124), (4, 0.126)];
+        let input = vec![a, b.clone(), b];
+        let separate = reference(input.clone(), &[], 0.);
+        assert_eq!(separate.rows[0].joints[3], 3);
+        assert_eq!(separate.rows[1].joints[3], 4);
+        let result = reference(input, &[vec![0, 1]], 0.);
+        assert_eq!((result.seam_groups_welded, result.seam_vertices_welded), (1, 2));
+        let rows = &result.rows;
+        assert_eq!(rows[0].joints, [0, 1, 2, 3]);
+        assert_eq!(rows[0].joints, rows[1].joints);
+        assert_eq!(rows[0].weights.map(f32::to_bits), rows[1].weights.map(f32::to_bits));
+        assert!((rows[0].weights[3] - 0.125 / 0.875).abs() < f32::EPSILON);
+        assert_eq!(rows[0].dropped.to_bits(), 0.124f32.to_bits());
+        assert_eq!(rows[1].dropped.to_bits(), 0.126f32.to_bits());
+        assert_eq!(rows[2].joints, separate.rows[2].joints);
+        assert_eq!(
+            rows[2].weights.map(f32::to_bits),
+            separate.rows[2].weights.map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn pooled_sums_are_invariant_to_vertex_order() {
+        // Adding either small term directly to 1.0 would round it away.
+        let mut input = vec![
+            vec![(5, 1.), (3, 1.)],
+            vec![(5, f32::EPSILON / 2.)],
+            vec![(5, f32::EPSILON / 2.)],
+        ];
+        let groups = super::coincident(&[[0.; 3]; 3]);
+        let a = reference(input.clone(), &groups, 0.).rows[0];
+        input.reverse();
+        let b = reference(input, &groups, 0.).rows[0];
+        assert_eq!(a.joints, [5, 3, 0, 0]);
+        assert_eq!(a.joints, b.joints);
+        assert_eq!(a.weights.map(f32::to_bits), b.weights.map(f32::to_bits));
+    }
+
+    #[test]
+    fn prune_uses_merged_shares_including_the_cutoff_and_keeps_one_maximum() {
+        let result = reference(
+            vec![
+                vec![(3, 0.025), (0, 0.01), (3, 0.025), (2, 0.94)],
+                vec![(3, 2.), (0, 1.), (3, 3.), (2, 94.)],
+                vec![(1, 0.)],
+            ],
+            &[],
+            0.05,
+        );
+        for row in &result.rows[..2] {
+            assert_eq!(row.joints, [2, 3, 0, 0]);
+            assert!((row.weights[1] - 5. / 99.).abs() < f32::EPSILON);
+        }
+        assert_eq!(result.rows[0].dropped.to_bits(), 0.01f32.to_bits());
+        assert_eq!(result.rows[1].dropped.to_bits(), 1f32.to_bits());
+        assert_eq!(result.rows[2].weights, [0.; 4]);
+
+        let result = reference(vec![vec![(8, 4.), (1, 2.), (3, 4.)]], &[], 0.5);
+        assert_eq!(result.rows[0].joints, [3, 0, 0, 0]);
+        assert_eq!(result.rows[0].weights, [1., 0., 0., 0.]);
+        assert_eq!(result.rows[0].dropped.to_bits(), 6f32.to_bits());
+    }
+
+    #[test]
+    fn pooling_preserves_original_masses_when_the_joint_set_widens() {
+        let input = vec![vec![(3, 1.)], vec![(2, 9.)], vec![(0, 0.1)]];
+        let result = reference(input, &[vec![0, 1, 2]], 0.05);
+        for (row, mass) in result.rows.iter().zip([1f32, 9., 0.1]) {
+            assert_eq!(row.joints, [2, 3, 0, 0]);
+            assert_eq!(row.weights, [0.9, 0.1, 0., 0.]);
+            assert_eq!(row.mass.to_bits(), mass.to_bits());
+        }
+        assert_eq!(result.rows[2].dropped.to_bits(), 0.1f32.to_bits());
+    }
 
     #[test]
     fn wgsl_is_valid() {

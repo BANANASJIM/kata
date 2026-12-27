@@ -213,8 +213,17 @@ pub(super) fn kernel_transfer_weights_robust<'py>(
 }
 
 #[pyfunction]
-pub(super) fn kernel_skin_compress(py: Python<'_>, mesh: Geometry, limit: usize) -> PyResult<Bound<'_, PyAny>> {
-    let rows = weights::compress(&mesh.0, limit).map_err(input)?;
+pub(super) fn kernel_skin_compress(
+    py: Python<'_>,
+    mesh: Geometry,
+    limit: usize,
+    min_weight: f32,
+    weld_seams: bool,
+) -> PyResult<Bound<'_, PyAny>> {
+    let result = py
+        .detach(|| weights::compress(&mesh.0, limit, min_weight, weld_seams))
+        .map_err(input)?;
+    let rows = result.rows;
     let (out, dropped) = weight_columns(
         py,
         rows.iter().map(|row| weights::Weights {
@@ -223,6 +232,8 @@ pub(super) fn kernel_skin_compress(py: Python<'_>, mesh: Geometry, limit: usize)
             dropped: row.dropped,
         }),
     )?;
+    out.set_item("seam_groups_welded", result.seam_groups_welded)?;
+    out.set_item("seam_vertices_welded", result.seam_vertices_welded)?;
     out.set_item("dropped", dropped)?;
     out.set_item("mass", rows.iter().map(|r| r.mass).collect::<Vec<_>>())?;
     Ok(out.into_any())
