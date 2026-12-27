@@ -18,15 +18,21 @@ if TYPE_CHECKING:
 _MIN_CHAIN_JOINTS = 2
 _PAIR_LEN = 2
 _VEC3_LEN = 3
+_QUAT_LEN = 4
 _TINY = 1e-12
 _REACHED_M = 1e-4
 # The cards around a joint count for its radius up to here; more would hold a wide bunch off a raised arm.
 _WIDEST_HIT_M = 0.06
 # Without gravity a style hangs at rest as it was modelled, which is how hair is commonly set up.
 _STIFFNESS, _DRAG, _GRAVITY, _HIT_RADIUS_M = 1.0, 0.4, 0.0, 0.02
+_LIMIT_KINDS = frozenset({"cone", "hinge"})
+_LIMIT_KEYS = frozenset({"kind", "angle", "rotation"})
 
 type Profile = float | Sequence[float]
 type Profiles = Profile | Mapping[str, Profile]
+type LimitSpec = Mapping[str, Any]
+type LimitProfile = LimitSpec | Sequence[LimitSpec | None] | None
+type LimitProfiles = LimitProfile | Mapping[str, LimitProfile]
 
 
 def parse_finite_real(item: Any, label: str) -> float:
@@ -93,21 +99,133 @@ def _for_each_chain(value: Profiles | None, chains: Sequence[str], default: Any,
     return out
 
 
+def parse_joint_limit(raw: Any, label: str) -> dict[str, Any] | None:
+    """Validate and normalize a `VRMC_springBone_limit` 1.0 cone or hinge joint limit dictionary."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        msg = f"{label} must be a limit mapping or None, got {type(raw).__name__}"
+        raise TypeError(msg)
+    if unknown := sorted(set(raw) - _LIMIT_KEYS):
+        msg = f"{label} has unknown keys {unknown}; allowed keys are {sorted(_LIMIT_KEYS)}"
+        raise ValueError(msg)
+    kind = raw.get("kind")
+    if not isinstance(kind, str) or kind not in _LIMIT_KINDS:
+        msg = f"{label}.kind must be 'cone' or 'hinge', got {kind!r}"
+        raise ValueError(msg)
+    if "angle" not in raw:
+        msg = f"{label} requires 'angle' in radians in [0, pi]"
+        raise ValueError(msg)
+    angle = parse_finite_real(raw["angle"], f"{label}.angle")
+    if not (0.0 <= angle <= math.pi):
+        msg = f"{label}.angle must be in [0, pi] radians, got {angle!r}"
+        raise ValueError(msg)
+    raw_rot = raw.get("rotation", (0.0, 0.0, 0.0, 1.0))
+    if isinstance(raw_rot, str | bytes | bytearray) or not isinstance(raw_rot, Sequence | np.ndarray):
+        msg = f"{label}.rotation must be a 4-element unit quaternion [x, y, z, w]"
+        raise TypeError(msg)
+    rot = [parse_finite_real(v, f"{label}.rotation") for v in raw_rot]
+    if len(rot) != _QUAT_LEN:
+        msg = f"{label}.rotation must have length 4, got {len(rot)}"
+        raise ValueError(msg)
+    norm = math.sqrt(sum(v * v for v in rot))
+    if norm <= _TINY:
+        msg = f"{label}.rotation must be a non-zero quaternion"
+        raise ValueError(msg)
+    return {"kind": kind, "angle": angle, "rotation": [v / norm for v in rot]}
+
+
+def resolve_joint_limits(value: LimitProfile, count: int, label: str) -> list[dict[str, Any] | None]:
+    """Expand a single limit mapping or per-joint sequence into `count` entries (terminal leaf always None)."""
+    if value is None:
+        return [None] * count
+    if isinstance(value, Mapping):
+        parsed = parse_joint_limit(value, label)
+        return [parsed] * max(count - 1, 0) + ([None] if count > 0 else [])
+    if isinstance(value, str | bytes | bytearray) or not isinstance(value, Sequence):
+        msg = f"{label} must be a limit mapping, per-joint sequence, or None, got {type(value).__name__}"
+        raise TypeError(msg)
+    items = [parse_joint_limit(item, f"{label}[{idx}]") for idx, item in enumerate(value)]
+    if len(items) == count - 1:
+        return [*items, None]
+    if len(items) == count:
+        return [*items[:-1], None]
+    msg = f"{label} sequence must have length {count - 1} (active joints) or {count}; got {len(items)}"
+    raise ValueError(msg)
+
+
+def _limits_for_each_chain(value: LimitProfiles | None, chains: Sequence[str]) -> dict[str, LimitProfile]:
+    if value is None:
+        return dict.fromkeys(chains)
+    if isinstance(value, Mapping):
+        if "kind" in value and not any(k in chains for k in value):
+            return dict.fromkeys(chains, value)
+        out: dict[str, LimitProfile] = dict.fromkeys(chains)
+        for pattern, given in value.items():
+            if not (found := fnmatch.filter(chains, pattern)):
+                msg = f"limits: no chain is named {pattern!r}; the chains are {sorted(chains)}"
+                raise ValueError(msg)
+            out |= dict.fromkeys(found, given)
+        return out
+    return dict.fromkeys(chains, value)
+
+
+def _validate_collider_shapes(colliders: Mapping[str, Any]) -> None:
+    for name, collider in colliders.items():
+        if not isinstance(collider, Mapping) or "shape" not in collider:
+            continue
+        shape = collider["shape"]
+        if not isinstance(shape, Mapping):
+            continue
+        if shape.get("kind") == "plane":
+            raw_offset = shape.get("offset", (0.0, 0.0, 0.0))
+            if isinstance(raw_offset, str | bytes | bytearray) or not isinstance(raw_offset, Sequence | np.ndarray):
+                msg = f"collider {name!r} plane offset must be a 3-element vector"
+                raise TypeError(msg)
+            offset = [parse_finite_real(v, f"collider {name!r} offset") for v in raw_offset]
+            if len(offset) != _VEC3_LEN:
+                msg = f"collider {name!r} offset must have length 3, got {len(offset)}"
+                raise ValueError(msg)
+            raw_normal = shape.get("normal", (0.0, 0.0, 1.0))
+            if isinstance(raw_normal, str | bytes | bytearray) or not isinstance(raw_normal, Sequence | np.ndarray):
+                msg = f"collider {name!r} plane normal must be a 3-element vector"
+                raise TypeError(msg)
+            normal = [parse_finite_real(v, f"collider {name!r} normal") for v in raw_normal]
+            if len(normal) != _VEC3_LEN:
+                msg = f"collider {name!r} normal must have length 3, got {len(normal)}"
+                raise ValueError(msg)
+            if math.sqrt(sum(v * v for v in normal)) <= _TINY:
+                msg = f"collider {name!r} plane normal must be non-zero"
+                raise ValueError(msg)
+
+
 def clearances(
     worlds: Mapping[str, Any], colliders: Mapping[str, Any], point: Any
 ) -> dict[str, tuple[float, NDArray[np.float64]]]:
     """How far a point is from the skin of each collider, less than 0 inside, and the way there. `worlds` has the matrix
     of each joint."""
     out: dict[str, tuple[float, NDArray[np.float64]]] = {}
+    pt = np.asarray(point, dtype=np.float64)
     for name, collider in colliders.items():
         world, shape = np.asarray(worlds[str(collider["joint"])], dtype=np.float64), collider["shape"]
+        if shape.get("kind") == "plane":
+            offset = np.asarray(shape.get("offset", (0.0, 0.0, 0.0)), dtype=np.float64)
+            normal = np.asarray(shape.get("normal", (0.0, 0.0, 1.0)), dtype=np.float64)
+            plane_pt = world[:3, :3] @ offset + world[:3, 3]
+            lin = world[:3, :3]
+            world_n = np.linalg.inv(lin).T @ normal if abs(float(np.linalg.det(lin))) > _TINY else lin @ normal
+            n_norm = float(np.linalg.norm(world_n))
+            unit_n = world_n / max(n_norm, _TINY)
+            gap = float((pt - plane_pt) @ unit_n)
+            out[name] = (gap, -unit_n)
+            continue
         ends = [
             world[:3, :3] @ np.asarray(shape[key], float) + world[:3, 3] for key in ("offset", "tail") if key in shape
         ]
         along = ends[-1] - ends[0]
-        share = np.clip((point - ends[0]) @ along / max(along @ along, _TINY), 0.0, 1.0)
+        share = np.clip((pt - ends[0]) @ along / max(along @ along, _TINY), 0.0, 1.0)
         scale = np.linalg.norm(world[:3, :3], axis=0).max()
-        way = ends[0] + share * along - point
+        way = ends[0] + share * along - pt
         far = float(np.linalg.norm(way))
         out[name] = (far - shape["radius"] * scale, way / max(far, _TINY))
     return out
@@ -165,6 +283,7 @@ def chains_to_springs(  # noqa: PLR0913
     gravity_power: Profiles | None,
     gravity_dir: Sequence[float],
     hit_radius: Profiles | None,
+    limits: LimitProfiles | None = None,
     center: str | None,
     worlds: Mapping[str, Any] | None,
     around: Mapping[str, NDArray[Any]] | None,
@@ -184,6 +303,7 @@ def chains_to_springs(  # noqa: PLR0913
         "gravity_power": _for_each_chain(gravity_power, names, _GRAVITY, "gravity_power"),
         "hit_radius": _for_each_chain(hit_radius, names, None, "hit_radius"),
     }
+    chain_limits = _limits_for_each_chain(limits, names)
     springs: list[dict[str, Any]] = []
     for name, row in chains.items():
         joints = row["joints"]
@@ -195,13 +315,21 @@ def chains_to_springs(  # noqa: PLR0913
             active = {each: colliders[each] for group in groups for each in members[group]}
             given["hit_radius"][name] = _free_radii(joints, active, worlds, around)
         profiles = {key: resolve_joint_profile(values[name], len(joints), key) for key, values in given.items()}
+        joint_limits = resolve_joint_limits(chain_limits[name], len(joints), f"limits[{name!r}]")
+        joint_entries = []
+        for k, joint in enumerate(joints):
+            entry: dict[str, Any] = {
+                "joint": joint,
+                "gravity_dir": list(gdir),
+                **{key: col[k] for key, col in profiles.items()},
+            }
+            if joint_limits[k] is not None:
+                entry["limit"] = joint_limits[k]
+            joint_entries.append(entry)
         springs.append(
             {
                 "name": name,
-                "joints": [
-                    {"joint": joint, "gravity_dir": list(gdir), **{key: row[k] for key, row in profiles.items()}}
-                    for k, joint in enumerate(joints)
-                ],
+                "joints": joint_entries,
                 "collider_groups": groups,
                 "center": center,
             }
@@ -237,6 +365,7 @@ def merge_spring_bones(  # noqa: PLR0913
     gravity_power: Profiles | None = None,
     gravity_dir: Sequence[float] = (0.0, -1.0, 0.0),
     hit_radius: Profiles | None = None,
+    limits: LimitProfiles | None = None,
     center: str | None = None,
     worlds: Mapping[str, Any] | None = None,
     around: Mapping[str, NDArray[Any]] | None = None,
@@ -268,6 +397,7 @@ def merge_spring_bones(  # noqa: PLR0913
             existing = sb["collider_groups"].get(gname, [])
             sb["collider_groups"][gname] = list(dict.fromkeys([*existing, *members]))
         added_groups = sorted(col_groups)
+    _validate_collider_shapes(sb["colliders"])
 
     if chains is not None:
         active_groups: Sequence[str] | Mapping[str, Sequence[str]] = (
@@ -285,6 +415,7 @@ def merge_spring_bones(  # noqa: PLR0913
                 gravity_power=gravity_power,
                 gravity_dir=gravity_dir,
                 hit_radius=hit_radius,
+                limits=limits,
                 center=center,
                 worlds=worlds,
                 around=around,

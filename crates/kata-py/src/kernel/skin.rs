@@ -455,7 +455,7 @@ pub(super) fn kernel_skin_report(
     )
 }
 
-#[pyfunction(signature = (positions, corner_points, face_sizes, skeleton, chains, root_joint, *, falloff_m = 0.04, root_blend_m = 0.03, smooth_iters = 2, max_influences = 4, mask_weights = None, existing_joints = None, existing_weights = None, point_groups = None, chain_groups = None))]
+#[pyfunction(signature = (positions, corner_points, face_sizes, skeleton, chains, root_joint, *, falloff_m = 0.04, root_blend_m = 0.03, smooth_iters = 2, max_influences = 4, mask_weights = None, existing_joints = None, existing_weights = None, point_groups = None, chain_groups = None, metric = "euclidean"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_bind_chains<'py>(
     py: Python<'py>,
@@ -474,7 +474,17 @@ pub(super) fn kernel_bind_chains<'py>(
     existing_weights: Option<&Bound<'py, PyAny>>,
     point_groups: Option<&Bound<'py, PyAny>>,
     chain_groups: Option<Vec<Vec<i32>>>,
+    metric: &str,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let use_geodesic = match metric {
+        "euclidean" => false,
+        "geodesic" => true,
+        other => {
+            return Err(input(format!(
+                "unknown bind_chains metric {other:?}; expected 'euclidean' or 'geodesic'"
+            )));
+        }
+    };
     let pts: Vec<[f32; 3]> = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
     let corners: Vec<u32> = array::<u32>(corner_points, "corner_points", "uint32", &[])?;
     let sizes: Vec<u32> = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
@@ -500,9 +510,33 @@ pub(super) fn kernel_bind_chains<'py>(
     let skel = skeleton.inner.clone();
     let root_name = root_joint.to_owned();
     let result = py
-        .detach(|| {
+        .detach(|| -> Result<kata_rig::chains::BindOutput, String> {
             let existing = ej.as_ref().zip(ew.as_ref());
-            kata_rig::chains::bind_chains(
+            let geo = if use_geodesic {
+                let seg_specs = kata_rig::chains::chain_segments(&skel, &chains).map_err(|e| e.to_string())?;
+                let seg_geoms: Vec<kata_connections::geodesic_chains::ChainSegmentGeom> = seg_specs
+                    .into_iter()
+                    .map(|s| kata_connections::geodesic_chains::ChainSegmentGeom {
+                        chain: s.chain,
+                        a: s.a,
+                        b: s.b,
+                        arc_start: s.arc_start,
+                        seg_len: s.seg_len,
+                    })
+                    .collect();
+                Some(kata_connections::geodesic_chains::compute_chain_distances(
+                    &pts,
+                    &corners,
+                    &sizes,
+                    &seg_geoms,
+                    pg.as_deref(),
+                    chain_groups.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            let precomputed = geo.as_ref().map(|g| (g.dists.as_slice(), g.arcs.as_slice()));
+            kata_rig::chains::bind_chains_with_distances(
                 &pts,
                 &corners,
                 &sizes,
@@ -517,7 +551,9 @@ pub(super) fn kernel_bind_chains<'py>(
                 existing,
                 pg.as_deref(),
                 chain_groups.as_deref(),
+                precomputed,
             )
+            .map_err(|e| e.to_string())
         })
         .map_err(input)?;
     let (joints, weights) = result.skin;
@@ -529,6 +565,7 @@ pub(super) fn kernel_bind_chains<'py>(
         "max_influences": result.max_influences,
         "mean_root_weight": result.mean_root_weight,
         "max_dropped_weight": result.max_dropped_weight,
+        "metric": metric,
     });
     Ok((
         owned(py, &joints.values, &shape)?,

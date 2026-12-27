@@ -419,6 +419,8 @@ fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<S
                 vrm::VRM1,
                 vrm::constraint::NAME,
                 vrm::spring_bone::NAME,
+                vrm::spring_bone::EXTENDED_COLLIDER_NAME,
+                vrm::spring_bone::LIMIT_NAME,
             ]
             .contains(&name.as_str())
                 && !kept.contains(*name)

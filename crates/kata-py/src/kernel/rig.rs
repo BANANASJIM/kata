@@ -1,4 +1,4 @@
-use super::super::{Skeleton, column, owned, skin_rows, to_python};
+use super::super::{Skeleton, array, column, owned, skin_rows, to_python};
 use super::{from_python, from_python_opt, input};
 use kata_kernel::{inverse_binds, world_matrices};
 use pyo3::prelude::*;
@@ -200,6 +200,62 @@ pub(super) fn kernel_cluster_chains<'py>(
         })
         .map_err(input)?;
     Ok((Skeleton::from_model(result.skeleton), to_python(py, &result.chains)?))
+}
+
+#[pyfunction(signature = (positions, corner_points, face_sizes, skeleton, parent, *, chains = 8, bones_per_chain = 4, prefix = "spring.sheet", mirror = true, symmetry_axis = "x", start = 0.0, root_vertices = None))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_sheet_chains<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    corner_points: &Bound<'py, PyAny>,
+    face_sizes: &Bound<'py, PyAny>,
+    skeleton: &Skeleton,
+    parent: &str,
+    chains: usize,
+    bones_per_chain: usize,
+    prefix: &str,
+    mirror: bool,
+    symmetry_axis: &str,
+    start: f64,
+    root_vertices: Option<Vec<usize>>,
+) -> PyResult<(Skeleton, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let pts: Vec<[f32; 3]> = column::<f32, 3>(positions, "positions", "float32")?.to_vec();
+    let corners: Vec<u32> = array::<u32>(corner_points, "corner_points", "uint32", &[])?;
+    let sizes: Vec<u32> = array::<u32>(face_sizes, "face_sizes", "uint32", &[])?;
+    let mut chars = symmetry_axis.chars();
+    let (Some(sym), None) = (chars.next(), chars.next()) else {
+        return Err(input(format!(
+            "symmetry_axis must be 'x', 'y', or 'z'; got {symmetry_axis:?}"
+        )));
+    };
+    let skel = skeleton.inner.clone();
+    let parent_name = parent.to_owned();
+    let prefix_name = prefix.to_owned();
+    let result = py
+        .detach(|| {
+            let spec = kata_rig::sheet_chains::SheetChainSpec {
+                parent: &parent_name,
+                chains,
+                bones_per_chain,
+                prefix: &prefix_name,
+                mirror,
+                symmetry_axis: sym,
+                start,
+                root_vertices: root_vertices.as_deref(),
+            };
+            kata_rig::sheet_chains::sheet_chains(&pts, &corners, &sizes, &skel, &spec)
+        })
+        .map_err(input)?;
+    let meta = serde_json::json!({
+        "symmetric": result.symmetric,
+        "slit_count": result.slit_count,
+        "root_vertex_count": result.root_vertex_count,
+    });
+    Ok((
+        Skeleton::from_model(result.skeleton),
+        to_python(py, &result.chains)?,
+        to_python(py, &meta)?,
+    ))
 }
 
 #[pyfunction(signature = (positions, skeleton, joint_subsets, *, kind = "auto", margin_m = 0.005, max_colliders_per_joint = 1, capsule_aspect = 1.35, groups = None))]

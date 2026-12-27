@@ -904,3 +904,90 @@ def test_spring_settle_nested_chains_turning_point_anisotropic_scale_and_overrid
     aniso_skel = Skeleton(nested_skel.names, dict(nested_skel.joint) | {"scale": scales})
     with pytest.raises(ValueError, match="non-uniform"):
         settle(aniso_skel, chains=[["A", "B"]], stiffness_force=0.0, gravity_power=1.0)
+
+
+def test_plane_collider_and_cone_hinge_limits_settle_and_validate() -> None:
+    skel = rig.append_chains(
+        chains=[
+            [("root", [0.0, 1.0, 0.0]), ("c0", [0.0, 1.0, 0.0]), ("c1", [0.1, 1.0, 0.0]), ("c_leaf", [0.2, 1.0, 0.0])]
+        ]
+    )
+    plane_cols = {
+        "colliders": {
+            "floor": {
+                "joint": "root",
+                "shape": {"kind": "plane", "offset": [0.0, -0.08, 0.0], "normal": [0.0, 1.0, 0.0]},
+            }
+        },
+        "collider_groups": {"body": ["floor"]},
+    }
+    sb_plane, _ = rig.spring_bones(
+        skel,
+        chains={"s": ["c0", "c1", "c_leaf"]},
+        colliders=plane_cols,
+        stiffness_force=0.1,
+        gravity_power=1.0,
+        hit_radius=0.02,
+    )
+    settled_plane, rep_plane = simulate.spring_settle(skel, spring_bones=sb_plane, max_steps=400, tolerance_m=1e-6)
+    assert rep_plane["converged"] is True
+    assert rep_plane["total_contact_resolutions"] > 0
+    w_plane = rig.world_matrices(settled_plane)[:, :3, 3]
+    assert float(w_plane[settled_plane.names.index("c1"), 1]) >= 0.94 - 1e-4
+    assert float(w_plane[settled_plane.names.index("c_leaf"), 1]) >= 0.94 - 1e-4
+
+    # Cone limit clamps settled angle to 25 degrees from rest +X.
+    cone_rad = math.radians(25.0)
+    sb_cone, _ = rig.spring_bones(
+        skel,
+        chains={"s": ["c0", "c1", "c_leaf"]},
+        stiffness_force=0.0,
+        gravity_power=1.0,
+        limits={"kind": "cone", "angle": cone_rad},
+    )
+    # Leaf joint must not carry a limit entry per VRMC_springBone_limit 1.0.
+    assert "limit" in sb_cone.value["springs"][0]["joints"][0]
+    assert "limit" not in sb_cone.value["springs"][0]["joints"][-1]
+    settled_cone, rep_cone = simulate.spring_settle(skel, spring_bones=sb_cone, max_steps=400, tolerance_m=1e-6)
+    assert rep_cone["converged"] is True
+    wc = rig.world_matrices(settled_cone)[:, :3, 3]
+    dir0 = wc[settled_cone.names.index("c1")] - wc[settled_cone.names.index("c0")]
+    dir0 /= np.linalg.norm(dir0)
+    bend = math.acos(float(np.clip(dir0[0], -1.0, 1.0)))
+    assert bend == pytest.approx(cone_rad, abs=2e-3)
+
+    # Hinge limit constrains motion to the hinge plane and clamps angle.
+    hinge_rad = math.radians(20.0)
+    sb_hinge, _ = rig.spring_bones(
+        skel,
+        chains={"s": ["c0", "c1", "c_leaf"]},
+        stiffness_force=0.0,
+        gravity_power=1.0,
+        gravity_dir=(0.0, -0.5, 0.8660254),
+        limits={"s": {"kind": "hinge", "angle": hinge_rad}},
+    )
+    settled_hinge, rep_hinge = simulate.spring_settle(skel, spring_bones=sb_hinge, max_steps=400, tolerance_m=1e-6)
+    assert rep_hinge["converged"] is True
+    wh = rig.world_matrices(settled_hinge)[:, :3, 3]
+    hdir = wh[settled_hinge.names.index("c1")] - wh[settled_hinge.names.index("c0")]
+    hdir /= np.linalg.norm(hdir)
+    assert abs(float(hdir[1])) < 1e-3
+    assert math.acos(float(np.clip(hdir[0], -1.0, 1.0))) <= hinge_rad + 2e-3
+
+    # Negative validation: zero plane normal, NaN / out-of-range / bool limit angle, zero quaternion.
+    bad_plane = {
+        "colliders": {"p": {"joint": "root", "shape": {"kind": "plane", "offset": [0, 0, 0], "normal": [0, 0, 0]}}},
+        "collider_groups": {"body": ["p"]},
+    }
+    with pytest.raises(ValueError, match="normal"):
+        rig.spring_bones(skel, chains={"s": ["c0", "c1"]}, colliders=bad_plane)
+    for bad_limit in (
+        {"kind": "cone", "angle": True},
+        {"kind": "cone", "angle": float("nan")},
+        {"kind": "cone", "angle": -0.1},
+        {"kind": "hinge", "angle": 4.0},
+        {"kind": "cone", "angle": 0.5, "rotation": [0, 0, 0, 0]},
+        {"kind": "spherical", "angle": 0.5},
+    ):
+        with pytest.raises((ValueError, TypeError)):
+            rig.spring_bones(skel, chains={"s": ["c0", "c1"]}, limits=bad_limit)

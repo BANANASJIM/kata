@@ -9,6 +9,7 @@ pub mod extract;
 mod feature_curves;
 mod field;
 mod follow;
+pub mod geodesic_chains;
 mod harmonic;
 pub mod harmonic_weights;
 mod kinds;

@@ -312,6 +312,7 @@ fn shape_volume(shape: &ColliderShape) -> f64 {
             ));
             (pi * r * r).mul_add(len, (4.0 / 3.0) * pi * r * r * r)
         }
+        ColliderShape::Plane { .. } => f64::INFINITY,
     }
 }
 
@@ -463,6 +464,17 @@ fn world_shape_to_local(shape: &ColliderShape, inv_w: DMat4, scale: f64) -> Coll
                 tail: to_f32_3(inv_w.transform_point3(b_w)),
             }
         }
+        ColliderShape::Plane { offset, normal } => {
+            let p_w = DVec3::new(f64::from(offset[0]), f64::from(offset[1]), f64::from(offset[2]));
+            let n_w = DVec3::new(f64::from(normal[0]), f64::from(normal[1]), f64::from(normal[2]));
+            let n_local = (DMat3::from_mat4(inv_w).inverse().transpose() * n_w)
+                .try_normalize()
+                .unwrap_or(DVec3::Z);
+            ColliderShape::Plane {
+                offset: to_f32_3(inv_w.transform_point3(p_w)),
+                normal: to_f32_3(n_local),
+            }
+        }
     }
 }
 
@@ -557,6 +569,7 @@ pub fn fit_colliders(
                     capsule_count += 1;
                     ("capsule", f64::from(radius))
                 }
+                ColliderShape::Plane { .. } => ("plane", 0.0),
             };
             colliders.insert(
                 cname.clone(),

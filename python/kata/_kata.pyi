@@ -237,6 +237,21 @@ def kernel_cluster_chains(
     start: float = 0.0,
     structures: Sequence[int] | None = None,
 ) -> tuple[Skeleton, list[dict[str, Any]]]: ...
+def kernel_sheet_chains(
+    positions: ArrayLike,
+    corner_points: ArrayLike,
+    face_sizes: ArrayLike,
+    skeleton: Skeleton,
+    parent: str,
+    *,
+    chains: int = 8,
+    bones_per_chain: int = 4,
+    prefix: str = "spring.sheet",
+    mirror: bool = True,
+    symmetry_axis: str = "x",
+    start: float = 0.0,
+    root_vertices: Sequence[int] | None = None,
+) -> tuple[Skeleton, list[dict[str, Any]], dict[str, Any]]: ...
 def kernel_fit_colliders(
     positions: ArrayLike,
     skeleton: Skeleton,
@@ -340,6 +355,7 @@ def kernel_bind_chains(
     existing_weights: ArrayLike | None = None,
     point_groups: ArrayLike | None = None,
     chain_groups: Sequence[Sequence[int]] | None = None,
+    metric: str = "euclidean",
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]: ...
 def kernel_flip_caps(positions: ArrayLike, faces: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
 def kernel_boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...

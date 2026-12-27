@@ -3089,3 +3089,73 @@ def test_vrm1_explicit_override_look_at_none_preserved_when_morph_gaze_active(tm
     probe = _run_three_vrm_probe(out, {"observe": [], "expressions": ["blink", "blinkLeft"]})
     assert probe["exprOverrides"]["blink"]["overrideLookAt"] == "none"
     assert probe["exprOverrides"]["blinkLeft"]["overrideLookAt"] == "blend"
+
+
+def test_export_vrm_and_glb_round_trip_plane_collider_and_cone_hinge_limits(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    skel = values["skeleton"]
+    assert isinstance(skel, Skeleton)
+    skel = rig.append_chains(
+        skel,
+        parent="Hips",
+        chains=[[("Skirt.01", [0.1, 0.95, 0.1]), ("Skirt.02", [0.12, 0.75, 0.12]), ("Skirt.end", [0.14, 0.55, 0.14])]],
+    )
+    values["skeleton"] = skel
+    plane_col = {
+        "colliders": {
+            "pelvis_plane": {
+                "joint": "Hips",
+                "shape": {"kind": "plane", "offset": [0.0, 0.0, 0.02], "normal": [0.0, 0.0, 1.0]},
+            }
+        },
+        "collider_groups": {"pelvis": ["pelvis_plane"]},
+    }
+    sb, _ = rig.spring_bones(
+        skel,
+        chains={"skirt": ["Skirt.01", "Skirt.02", "Skirt.end"]},
+        colliders=plane_col,
+        center="Hips",
+        limits=[{"kind": "cone", "angle": 0.6}, {"kind": "hinge", "angle": 0.4}],
+    )
+    values["spring_bones"] = sb
+
+    vrm_bytes, _ = kata.export_vrm(values, meta=META)
+    vrm_path = tmp_path / "extended_spring.vrm"
+    vrm_path.write_bytes(vrm_bytes)
+
+    root = _gltf_json(vrm_bytes)
+    used = set(root["extensionsUsed"])
+    assert {"VRMC_springBone", "VRMC_springBone_extended_collider", "VRMC_springBone_limit"} <= used
+    col_json = root["extensions"]["VRMC_springBone"]["colliders"][0]
+    assert col_json["shape"]["sphere"]["radius"] == 1000.0
+    assert col_json["extensions"]["VRMC_springBone_extended_collider"]["shape"]["plane"]["normal"] == [0.0, 0.0, 1.0]
+    joints_json = root["extensions"]["VRMC_springBone"]["springs"][0]["joints"]
+    assert "cone" in joints_json[0]["extensions"]["VRMC_springBone_limit"]["limit"]
+    assert "hinge" in joints_json[1]["extensions"]["VRMC_springBone_limit"]["limit"]
+    assert "extensions" not in joints_json[2]
+
+    back, read_report = kata.io.external.read(vrm_path)
+    assert not any("VRMC_springBone" in loss or "dropped extensions" in loss for loss in read_report["losses"])
+    back_sb = back["spring_bones"]
+    assert isinstance(back_sb, Data)
+    back_plain = back_sb.to_plain()
+    assert back_plain["colliders"]["collider_0"]["shape"]["kind"] == "plane"
+    assert back_plain["springs"][0]["joints"][0]["limit"]["kind"] == "cone"
+    assert back_plain["springs"][0]["joints"][0]["limit"]["angle"] == pytest.approx(0.6, abs=1e-6)
+    assert back_plain["springs"][0]["joints"][1]["limit"]["kind"] == "hinge"
+    assert back_plain["springs"][0]["joints"][1]["limit"]["angle"] == pytest.approx(0.4, abs=1e-6)
+    assert "limit" not in back_plain["springs"][0]["joints"][2]
+
+    glb_bytes, _ = kata.export_glb(values)
+    glb_path = tmp_path / "extended_spring.glb"
+    glb_path.write_bytes(glb_bytes)
+    glb_root = _gltf_json(glb_bytes)
+    assert {"VRMC_springBone", "VRMC_springBone_extended_collider", "VRMC_springBone_limit"} <= set(
+        glb_root["extensionsUsed"]
+    )
+    glb_back, glb_report = kata.io.external.read(glb_path)
+    assert not any("VRMC_springBone" in loss or "dropped extensions" in loss for loss in glb_report["losses"])
+    assert isinstance(glb_back["spring_bones"], Data)
+    assert glb_back["spring_bones"].to_plain()["colliders"]["collider_0"]["shape"]["kind"] == "plane"
+
+    assert _validate_vrm(vrm_path)["issues"]["numErrors"] == 0

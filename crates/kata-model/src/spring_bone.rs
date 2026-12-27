@@ -16,6 +16,14 @@ const fn default_drag_force() -> f32 {
     0.5
 }
 
+const fn default_plane_normal() -> [f32; 3] {
+    [0.0, 0.0, 1.0]
+}
+
+const fn default_limit_rotation() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpringBones {
@@ -31,6 +39,24 @@ impl SpringBones {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.colliders.is_empty() && self.collider_groups.is_empty() && self.springs.is_empty()
+    }
+
+    #[must_use]
+    pub fn has_extended_colliders(&self) -> bool {
+        self.colliders
+            .values()
+            .any(|collider| matches!(collider.shape, ColliderShape::Plane { .. }))
+    }
+
+    #[must_use]
+    pub fn has_joint_limits(&self) -> bool {
+        self.springs.iter().any(|spring| {
+            spring
+                .joints
+                .iter()
+                .take(spring.joints.len().saturating_sub(1))
+                .any(|joint| joint.limit.is_some())
+        })
     }
 }
 
@@ -57,6 +83,28 @@ pub enum ColliderShape {
         radius: f32,
         #[serde(default)]
         tail: [f32; 3],
+    },
+    Plane {
+        #[serde(default)]
+        offset: [f32; 3],
+        #[serde(default = "default_plane_normal")]
+        normal: [f32; 3],
+    },
+}
+
+/// Angular motion constraint (`VRMC_springBone_limit` 1.0) on a non-tail spring joint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum JointLimit {
+    Cone {
+        #[serde(default = "default_limit_rotation")]
+        rotation: [f32; 4],
+        angle: f32,
+    },
+    Hinge {
+        #[serde(default = "default_limit_rotation")]
+        rotation: [f32; 4],
+        angle: f32,
     },
 }
 
@@ -86,4 +134,6 @@ pub struct SpringJoint {
     pub gravity_dir: [f32; 3],
     #[serde(default = "default_drag_force")]
     pub drag_force: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<JointLimit>,
 }

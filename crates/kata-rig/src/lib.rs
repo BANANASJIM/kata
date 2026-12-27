@@ -5,6 +5,7 @@ pub mod colliders;
 pub mod coupling;
 mod glide;
 pub mod posing;
+pub mod sheet_chains;
 pub mod transfer;
 
 use std::collections::BTreeMap;

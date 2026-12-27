@@ -339,6 +339,7 @@ Skeleton construction, binding and posing. Import via `from kata.algorithms.rig 
 | `retarget` | step | Merge weights onto the nearest mapped ancestor and replace the skin palette. |
 | `rig_pose` | step | Sample two-axis coupling grids and apply their glide constraints. |
 | `rig_refit` | step | Resolve points, joint pivots, centers, regions, landmarks and weighted mixtures before moving any pivot. |
+| `sheet_chains` | step | Extract symmetry-paired radial/columnar spring-bone chains from a polygon garment sheet mesh. |
 | `spring_bones` | step | Make chains of joints sway, bounce and jiggle in a game engine: springs for hair, skirts, ears and tails. |
 | `twist_chain` | step | Add evenly spaced twist joints from `parent` to its child joint, with VRM-1.0-valid roll/aim drivers. |
 | `world_matrices` | query | Return model matrices in joint order. |
