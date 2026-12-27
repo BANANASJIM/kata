@@ -553,7 +553,7 @@ class Character:
         if not news:
             return
         use_sources = {entry.id: entry.source for entry in after_uses.values() if entry.source}
-        tell("a use edit is shadowed by a frozen step", receipts.outline_warnings(news, use_sources))
+        tell("a use edit is shadowed", receipts.outline_warnings(news, use_sources))
 
     def _commit(
         self,

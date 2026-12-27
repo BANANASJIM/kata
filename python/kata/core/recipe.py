@@ -214,7 +214,9 @@ class Use(_Entry):
     `changes` edit the shared recipe by its own step ids before it expands: each is {"revise": id, "parameters":
     {...}}, {"remove": id}, {"replace": id, "step": {...}}, {"add": {...}, "after": id} or {"freeze": id, "kept":
     name, "note": note}, which sets the `freeze`, and the `note` when it has one, of a step at any depth once all is
-    expanded.
+    expanded. Shared parameters apply to the original entries first. A revision overrides the fields it sets,
+    with a warning for each explicit parameter it overrides. Removing or replacing a target of an explicit
+    parameter is refused.
     """
 
     id: str
