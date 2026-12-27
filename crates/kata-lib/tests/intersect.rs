@@ -184,3 +184,24 @@ fn coincident_section_endpoints_from_two_edges_are_a_point() {
     let nudged = b.map(|[x, y, z]| [x + f32::EPSILON, y, z]);
     assert_eq!(contacts(&a, &nudged), SegmentHits::default());
 }
+
+#[test]
+fn crossing_union_merges_tiny_segment_preceding_long_tilted_overlap() {
+    let plane_a = [[-10.0, -3.0, -5.0], [10.0, 4.0, -5.0], [0.0, 2.0, 10.0]];
+    let strip_on_x_eq_z = |t0: f32, t1: f32| [[t0, -5.0, t0], [t1, -5.0, t1], [t0, 5.0, t0]];
+    let tiny = strip_on_x_eq_z(0.0, 1e-6);
+    let long = strip_on_x_eq_z(2e-7, 5.0);
+    let both: Vec<_> = tiny.into_iter().chain(long).collect();
+    let single = &intersection_segments(&[(&plane_a, &TRI, &[0]), (&long, &TRI, &[0])], &[(0, 1)])[0].2;
+    let tiny_len = intersection_segments(&[(&plane_a, &TRI, &[0]), (&tiny, &TRI, &[0])], &[(0, 1)])[0]
+        .2
+        .cross_length;
+    let combined = &intersection_segments(
+        &[(&plane_a, &TRI, &[0]), (&both, &[[0, 1, 2], [3, 4, 5]], &[0, 1])],
+        &[(0, 1)],
+    )[0]
+    .2;
+    assert_eq!(combined.segments.len(), 2);
+    assert!(tiny_len > 0.0);
+    assert!(combined.cross_length < tiny_len.mul_add(0.75, single.cross_length));
+}

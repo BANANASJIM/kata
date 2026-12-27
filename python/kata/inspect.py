@@ -1017,7 +1017,7 @@ def _layer_colors(selected: Mapping[str, Geometry]) -> dict[str, Geometry]:
 def _study_camera(selected: Mapping[str, Geometry], az: float, el: float, size: tuple[int, int]) -> dict[str, Any]:
     camera = frame_camera(selected, azimuth_deg=az, elevation_deg=el, aspect=size[0] / size[1])
     plane = camera_plane(camera, size)
-    depth = min(float(((geom.point["position"] - plane.eye) @ plane.forward).min()) for geom in selected.values())
+    depth = float(((focus_points(selected) - plane.eye) @ plane.forward).min())
     default_near = float(plane.projection[2, 3] / plane.projection[2, 2])
     return camera | {"near": min(default_near, depth / 2)}
 
@@ -1198,4 +1198,5 @@ __all__ = [
     "image_camera",
     "orbit_camera",
     "render_orbit",
+    "study_layers",
 ]

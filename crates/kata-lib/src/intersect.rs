@@ -483,7 +483,12 @@ fn endpoint_roundoff(a: DVec3, b: DVec3, p: DVec3) -> f64 {
 }
 
 fn join_collinear(mut one: [DVec3; 2], mut other: [DVec3; 2]) -> Option<[DVec3; 2]> {
-    let [a, b] = one;
+    let (anchor, probe) = if one[0].distance_squared(one[1]) >= other[0].distance_squared(other[1]) {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    let [a, b] = anchor;
     let direction = (b - a).normalize();
     let axis = dominant_axis(direction);
     let order = |a: &DVec3, b: &DVec3| a[axis].total_cmp(&b[axis]);
@@ -492,7 +497,7 @@ fn join_collinear(mut one: [DVec3; 2], mut other: [DVec3; 2]) -> Option<[DVec3; 
     if one[1][axis] < other[0][axis] || other[1][axis] < one[0][axis] {
         return None;
     }
-    if other
+    if probe
         .into_iter()
         .any(|p| direction.cross(p - a).length() > endpoint_roundoff(a, b, p))
     {

@@ -467,3 +467,15 @@ def test_study_layers_frames_geometry_inside_the_default_near_distance() -> None
     study = kata.study_layers({"small": small}, ["small"], views={"Front": (0.0, 0.0)}, size=(48, 48))
     mask = study["views"]["Front"]["clay"].images["mask"].pixels
     assert mask[24, 24]
+
+
+@pytest.mark.gpu
+def test_study_layers_ignores_unreferenced_points_behind_camera_and_is_exported() -> None:
+    assert "study_layers" in kata.inspect.__all__
+    corners = [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]]
+    clean = kata.Geometry.polygons(corners, [[0, 1, 2, 3]], 4)
+    stray = kata.Geometry.polygons([*corners, [0.0, 0.0, 100.0]], [[0, 1, 2, 3]], 4)
+    expected = kata.study_layers({"panel": clean}, ["panel"], views={"Front": (0.0, 0.0)}, size=(48, 48))
+    study = kata.study_layers({"panel": stray}, ["panel"], views={"Front": (0.0, 0.0)}, size=(48, 48))
+    assert study["framing"] == expected["framing"]
+    assert study["views"]["Front"]["clay"].images["mask"].pixels[24, 24]
