@@ -1930,3 +1930,73 @@ mod tests {
         assert!(out_tiny.positions.len() <= MAX_ADAPTIVE_SEGMENT_POINTS);
     }
 }
+
+/// An authored station for a swept cross-section.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Section {
+    center: [f64; 3],
+    tangent: [f64; 3],
+    spans: [f64; 2],
+    side: Option<[f64; 3]>,
+    #[serde(default)]
+    bow: f64,
+    #[serde(default)]
+    offset: f64,
+}
+
+/// An inherited station, expressed as center, incoming tangent, and transverse chord.
+pub type SectionSeed = [[f64; 3]; 3];
+
+/// Sample ordered cross-sections in transported frames. Errors identify the authored station.
+#[allow(clippy::cast_precision_loss)]
+pub fn sample_sections(
+    sections: &[Section],
+    columns: usize,
+    inherited: Option<SectionSeed>,
+) -> Result<Vec<Vec<[f64; 3]>>, String> {
+    let mut previous = inherited.map(|seed| seed.map(DVec3::from_array));
+    sections
+        .iter()
+        .enumerate()
+        .map(|(i, section)| {
+            let error = |why: &str| format!("section {i}: {why}");
+            let center = DVec3::from_array(section.center);
+            let tangent = DVec3::from_array(section.tangent)
+                .try_normalize()
+                .ok_or_else(|| error("tangent must be finite and nonzero"))?;
+            let side = if let Some(side) = section.side {
+                orthogonalize_normal(DVec3::from_array(side), tangent)
+                    .ok_or_else(|| error("side must be finite and transverse to tangent"))?
+            } else if let Some([old_center, old_tangent, old_side]) = previous {
+                let old_tangent = old_tangent
+                    .try_normalize()
+                    .ok_or_else(|| error("inherited tangent must be finite and nonzero"))?;
+                let old_side = orthogonalize_normal(old_side, old_tangent)
+                    .ok_or_else(|| error("inherited chord must be transverse to the incoming tangent"))?;
+                double_reflection_step(old_center, old_tangent, old_side, center, tangent)
+            } else {
+                return Err(error("the first section needs a side seed"));
+            };
+            if !center.is_finite()
+                || !section.bow.is_finite()
+                || !section.offset.is_finite()
+                || section.spans.iter().any(|span| !span.is_finite() || *span <= 0.)
+            {
+                return Err(error(
+                    "center, bow and offset must be finite and spans must be finite and positive",
+                ));
+            }
+            previous = Some([center, tangent, side]);
+            let normal = side.cross(tangent);
+            Ok((0..columns)
+                .map(|c| {
+                    let t = (c as f64 / (columns - 1) as f64).mul_add(2., -1.);
+                    let span = section.spans[usize::from(t > 0.)];
+                    let depth = section.bow.mul_add(t.mul_add(-t, 1.), section.offset);
+                    (center + (t * span) * side + depth * normal).to_array()
+                })
+                .collect())
+        })
+        .collect()
+}

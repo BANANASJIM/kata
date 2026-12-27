@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use glam::DVec3;
 use kata_kernel::field::displace_mesh;
-use kata_kernel::resample::{Placement, Stencil, resample};
+use kata_kernel::resample::{Placement, Stencil, resample, resample_shell};
 use kata_lib::mesh::{position_remap, vertex_normals};
 use kata_lib::panels::face_range;
 use kata_lib::project::clearance_shifts;
@@ -120,10 +120,10 @@ pub fn surface_shell(
         polygon_sizes: Some(plan.polygon_sizes.into()),
         ..Stencil::default()
     };
-    let sampled = resample(front, &stencil)?;
+    let rim_end = stencil.indices.len();
+    let sampled = resample_shell(front, stencil, rim_end, vertex_normals)?;
     let mut mesh = sampled.mesh;
     mesh.face_ids = Some(plan.face_ids.into());
-    mesh.normals = Some(vertex_normals(&mesh.positions, &mesh.indices));
     let total_polys = mesh.polygon_count();
     let total_tris = mesh.indices.len();
     for (label, poly_begin, poly_end, tri_begin, tri_end) in [
@@ -387,7 +387,7 @@ pub fn surface_curvature(mesh: &Mesh) -> Result<SurfaceCurvature, String> {
 mod tests {
     use super::{subd_evaluate, surface_curvature, surface_shell};
     use kata_lib::subd::{self, patch::Patch};
-    use kata_model::{Carry, Level, Mesh, Values};
+    use kata_model::{Attribute, Carry, Level, Mesh, Values};
 
     #[test]
     fn rejects_out_of_bounds_face_vertex_index() {
@@ -488,6 +488,39 @@ mod tests {
                 "empty edge region/{edge_label}"
             );
         }
+    }
+
+    #[test]
+    fn shell_rim_charts_use_arc_length_and_displaced_thickness() {
+        let cage = Mesh {
+            positions: [[0., 0., 0.], [2., 0., 0.], [2., 1., 0.], [0., 1., 0.]].into(),
+            indices: [[0, 1, 2], [0, 2, 3]].into(),
+            point_ids: Some([0, 1, 2, 3].into()),
+            polygon_sizes: Some([4].into()),
+            uvs: Some([[0., 1.], [1., 1.], [1., 0.], [0., 0.]].into()),
+            attributes: [(
+                "depth".into(),
+                Attribute {
+                    level: Level::Point,
+                    carry: Carry::Linear,
+                    width: 1,
+                    values: Values::F32([1., 2., 1., 1.].into()),
+                    edges: None,
+                },
+            )]
+            .into(),
+            ..Mesh::default()
+        };
+        let (shell, _) = surface_shell(&cage, 0.125, Some("depth"), Some(vec![[0, 1]])).expect("partial rim");
+        let uv = shell.uvs.as_ref().expect("UV0");
+        let rim = shell.polygons().pop().expect("quad");
+        let [a, b, c, d] = <[u32; 4]>::try_from(rim.corners)
+            .expect("rim corners")
+            .map(|p| uv[p as usize]);
+        assert!((b[0] - a[0] - 2.).abs() < f32::EPSILON);
+        assert!((b[1] - c[1] - 0.125).abs() < f32::EPSILON);
+        assert!((a[1] - d[1] - 0.25).abs() < f32::EPSILON);
+        assert!(shell.column(Level::Corner, "uv1").is_some());
     }
 
     #[test]

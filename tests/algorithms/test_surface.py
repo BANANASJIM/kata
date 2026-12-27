@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
@@ -10,10 +11,11 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import surface
+from kata.algorithms import garment, rig, surface, texture
 from kata.core import packing
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
     from numpy.typing import NDArray
@@ -47,6 +49,7 @@ def test_registration_and_revision(tmp_path: Path) -> None:
     }
     steps = {
         "subd_cage",
+        "sheet_build",
         "subd_evaluate",
         "subd_fit",
         "subd_fair",
@@ -1706,3 +1709,190 @@ def test_closed_loft_requires_three_column_stations(columns: int | list[float]) 
     curves, sections, _ = _periodic_network([])
     with pytest.raises(ValueError, match="closed sections require columns >= 3"):
         surface.surface_loft(curves, sections, columns=columns, rows=1)
+
+
+def _forked_sheet() -> dict[str, Any]:
+    def row(xs: Sequence[float], y: float, z: float = 0.0) -> list[list[float]]:
+        return [[x, y, z] for x in xs]
+
+    return {
+        "name": "main",
+        "rows": [row(range(7), y) for y in (0, 1, 2)],
+        "fork": {
+            "cuts": [2, 4],
+            "children": [
+                {
+                    "name": "left",
+                    "rows": [row([-0.4, 0.6, 1.7], 3, 0.1), row([-0.6, 0.4, 1.6], 4, 0.2)],
+                    "fork": {
+                        "cuts": [1],
+                        "children": [
+                            {"name": "outer", "rows": [row([-0.8, 0.2], 5, 0.4)]},
+                            {"name": "inner", "rows": [row([0.6, 1.5], 5.8, 0.5)]},
+                        ],
+                    },
+                },
+                {"name": "middle", "rows": [row([2.4, 3, 3.6], 3.7, -0.2)]},
+                {
+                    "name": "right",
+                    "sections": [
+                        {"center": [5.3, 3.4, 0], "tangent": [0, 1, 0], "spans": [0.9, 1], "bow": 0.15},
+                        {"center": [5.6, 4.4, 0.2], "tangent": [0, 1, 0.3], "spans": [0.8, 1]},
+                    ],
+                },
+            ],
+        },
+    }
+
+
+def _assert_sheet_disk(geometry: kata.Geometry) -> None:
+    faces = geometry.corner["point"].reshape(-1, 4)
+    edges, counts = np.unique(
+        np.sort(np.stack((faces, np.roll(faces, -1, axis=1)), axis=-1).reshape(-1, 2), axis=1),
+        axis=0,
+        return_counts=True,
+    )
+    assert counts.max() == 2
+    assert len(geometry.point["id"]) - len(edges) + len(faces) == 1
+    np.testing.assert_array_equal(np.unique(edges[counts == 1], return_counts=True)[1], 2)
+    for point in np.unique(faces):
+        incident = faces[np.any(faces == point, axis=1)]
+        links = {}
+        for face in incident:
+            k = int(np.flatnonzero(face == point)[0])
+            links[int(face[k - 1])] = int(face[(k + 1) % 4])
+        assert len(links) == len(incident)
+        start = next((p for p in links if p not in links.values()), next(iter(links)))
+        while start in links:
+            start = links.pop(start)
+        assert not links
+
+
+def _assert_atlas(geometry: kata.Geometry, uv_set: str = "uv1") -> dict[str, Any]:
+    stats = texture.uv_inspect(geometry, uv_set=uv_set, resolution=256)
+    assert stats["flipped_triangles"] == 0
+    assert stats["exact_overlap_pairs"] == 0
+    assert stats["out_of_unit_fraction"] == 0
+    uv = geometry.corner[uv_set]
+    triangles = uv[packing.fan(np.arange(len(uv)), geometry.face["size"])]
+    ab = triangles[:, 1] - triangles[:, 0]
+    ac = triangles[:, 2] - triangles[:, 0]
+    assert np.all(ab[:, 1] * ac[:, 0] - ab[:, 0] * ac[:, 1] > 0)
+    return stats
+
+
+def test_sheet_forks_compose_with_subdivision_rig_and_shell() -> None:
+    cage, report = surface.sheet_build(_forked_sheet())
+    branches = report["branches"]
+    for parent, children in (("main", ["left", "middle", "right"]), ("left", ["outer", "inner"])):
+        for cut, (a, b) in zip(branches[parent]["cut_point_ids"], itertools.pairwise(children), strict=True):
+            assert branches[a]["entry_point_ids"][-1] == cut == branches[b]["entry_point_ids"][0]
+        shared = [p for child in children for p in branches[child]["entry_point_ids"]]
+        assert set(shared) == set(branches[parent]["exit_point_ids"])
+    assert len(np.unique(cage.point["id"])) == len(cage.point["id"])
+    limit, _ = surface.subd_evaluate(cage, level=1)
+    for geometry in (cage, limit):
+        _assert_sheet_disk(geometry)
+        assert _assert_atlas(geometry, "uv")["islands"] == 1
+        assert _assert_atlas(geometry)["islands"] == len(branches)
+    root = rig.append_chains(chains=[[("base", [3.0, -0.1, 0.0])]])
+    rigged, _ = rig.sheet_chains(
+        limit, root, parent="base", chains=3, bones_per_chain=2, root_loop="main/root", mirror=False
+    )
+    chains = rigged["chains"]
+    assert isinstance(chains, kata.Data)
+    assert len(chains.value) == 3
+    closed, _ = surface.surface_shell(limit, thickness_m=0.01)
+    np.testing.assert_array_equal(closed.face["id"][closed.face["region/front"]], limit.face["id"])
+    np.testing.assert_array_equal(closed.corner["uv"][: len(limit.corner["uv"])], limit.corner["uv"])
+    _assert_atlas(closed)
+    repacked, _ = texture.uv_pack_atlas({"closed": closed}, uv_set="uv1", grid_size=256)
+    _assert_atlas(repacked["closed"])
+
+
+def test_sheet_section_profile_and_stable_recipe_ids(tmp_path: Path) -> None:
+    section = {"center": [0, 0, 0], "tangent": [0, 1, 0], "spans": [2, 1], "bow": 0.5, "offset": 0.25}
+    tree = {
+        "name": "arc",
+        "columns": 3,
+        "sections": [{**section, "side": [1, 1, 0]}, {**section, "center": [0, 1, 0]}],
+    }
+    cage, root_report = surface.sheet_build(tree)
+    assert root_report["branches"]["arc"]["length_m"] == pytest.approx(1.0)
+    np.testing.assert_allclose(cage.point["position"][:3], [[-2, 0, 0.25], [0, 0, 0.75], [1, 0, 0.25]])
+    np.testing.assert_allclose(cage.point["position"][3:] - [0, 1, 0], cage.point["position"][:3])
+
+    lib = kata.Library(tmp_path / "library")
+    original = kata.Character(lib).apply(surface.sheet_build, "cage", id="build", sheet=_forked_sheet())
+    original = original.apply(surface.subd_evaluate, "limit", id="limit", cage=kata.Live("cage"), level=1)
+    folder = tmp_path / "sheet.kata"
+    kata.save(original, folder, cache="none")
+    reopened = kata.open(folder, lib)
+    edited = _forked_sheet()
+    edited["fork"]["children"][1]["rows"][0][1][2] = -0.25
+    changed = reopened.revise("build", sheet=edited)
+    assert changed.receipt.recomputed == ("build", "limit")
+    for slot in ("cage", "limit"):
+        old, new = reopened[slot], changed[slot]
+        assert isinstance(old, kata.Geometry)
+        assert isinstance(new, kata.Geometry)
+        np.testing.assert_array_equal(old.point["id"], new.point["id"])
+        np.testing.assert_array_equal(old.face["id"], new.face["id"])
+        assert not np.array_equal(old.point["position"], new.point["position"])
+
+    _, before = surface.sheet_build(edited)
+    edited["fork"]["children"][1]["rows"].append([[2.5, 4.5, -0.2], [3, 4.5, -0.25], [3.5, 4.5, -0.2]])
+    _, after = surface.sheet_build(edited)
+    assert before["branches"]["right"] == after["branches"]["right"]
+
+
+@pytest.mark.parametrize("cuts", [[0], [6], [2, 2], [4, 2], [False], [2.0]])
+def test_sheet_rejects_invalid_frontier_cuts(cuts: list[Any]) -> None:
+    tree = _forked_sheet()
+    tree["fork"]["cuts"] = cuts
+    with pytest.raises(ValueError, match="main cuts"):
+        surface.sheet_build(tree)
+
+
+def test_sheet_rejects_degenerate_rows_and_frames() -> None:
+    tree = _forked_sheet()
+    tree["rows"][1] = tree["rows"][0]
+    with pytest.raises(ValueError, match=r"main.*degenerate"):
+        surface.sheet_build(tree)
+    tree = _forked_sheet()
+    tree["fork"]["children"][2]["sections"][0]["side"] = [0, 1, 0]
+    with pytest.raises(ValueError, match=r"right section 0.*side"):
+        surface.sheet_build(tree)
+    tree = _forked_sheet()
+    tree["fork"]["children"][2]["sections"][0]["spans"] = [0, 1]
+    with pytest.raises(ValueError, match=r"right section 0.*spans"):
+        surface.sheet_build(tree)
+
+
+def test_shell_atlas_from_tiled_source_and_open_boundary_runs(tmp_path: Path) -> None:
+    grid = _grid()
+    grid = grid.replace(corner={"uv1": grid.corner["uv"]})
+    ids = grid.point["id"]
+    partial, _ = surface.surface_shell(grid, thickness_m=0.02, rim=[ids[[0, 1]], ids[[1, 2]], ids[[6, 7]]])
+    np.testing.assert_array_equal(partial.corner["uv"][: len(grid.corner["uv"])], grid.corner["uv"])
+    assert _assert_atlas(partial)["islands"] == 10
+    lining = texture.uv_inspect(partial, region="lining", resolution=256)
+    assert lining["exact_overlap_pairs"] == lining["flipped_triangles"] == 0
+
+    vertices = grid.point["position"][grid.corner["point"]]
+    continuous = np.column_stack((vertices[:, 0] / 2, 1 - vertices[:, 1] / 2))
+    clean = grid.replace(corner={"uv": continuous, "uv1": None})
+    closed, _ = surface.surface_shell(clean, thickness_m=0.02)
+    assert _assert_atlas(closed)["islands"] == 3
+
+    lined = garment.garment_shell(grid, thickness_m=0.02)
+    np.testing.assert_array_equal(lined.corner["uv"][: len(grid.corner["uv"])], grid.corner["uv"])
+    _assert_atlas(lined)
+    packed, _ = texture.uv_pack_atlas({"lined": lined}, uv_set="uv1", grid_size=256)
+    _assert_atlas(packed["lined"])
+    file = tmp_path / "lined.glb"
+    data, _ = kata.export_glb(packed)
+    file.write_bytes(data)
+    imported, _ = kata.io.external.read(file)
+    delivered = next(value for value in imported.values() if isinstance(value, kata.Geometry))
+    _assert_atlas(delivered)

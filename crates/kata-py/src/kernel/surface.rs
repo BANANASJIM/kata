@@ -11,6 +11,7 @@ use kata_garment::{
     fit::{self, Collider, Contact, Solve},
 };
 use kata_lib::{
+    curve::rmf,
     facets,
     loft::{self, Grid, GridPatch},
     mesh::joined_borders,
@@ -241,6 +242,19 @@ pub(super) fn kernel_subd_cage(rows: Vec<Vec<[f32; 3]>>, closed: bool) -> PyResu
     subd::cage(&rows.into_iter().flatten().collect::<Vec<_>>(), cols, closed)
         .map(Part)
         .map_err(input)
+}
+
+#[pyfunction]
+pub(super) fn kernel_sheet_sections(
+    sections: &Bound<'_, PyAny>,
+    columns: usize,
+    inherited: Option<rmf::SectionSeed>,
+) -> PyResult<Vec<Vec<[f64; 3]>>> {
+    let sections: Vec<rmf::Section> = from_python(sections, "sections")?;
+    if columns < 2 {
+        return Err(input("sections need at least two columns"));
+    }
+    rmf::sample_sections(&sections, columns, inherited).map_err(input)
 }
 
 #[pyfunction]
