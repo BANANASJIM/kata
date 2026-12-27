@@ -82,6 +82,7 @@
       "soft": {"type": "data", "transfer": "keep", "merge": "all_equal"},
       "pattern": {"type": "data", "transfer": "keep"},
       "smooth_grazing": {"type": "bool", "transfer": "keep"},
+      "brows": {"type": "data", "transfer": "keep"},
       "eyes": {"type": "data", "transfer": "keep"},
       "mouth": {"type": "data", "transfer": "keep"}
     }

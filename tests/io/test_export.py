@@ -8,15 +8,17 @@ import shutil
 import struct
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import rig, shading, skin, source
+from kata.algorithms import expression, face, layer, rig, shading, skin, source
 from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.kernels import materialx, native
+from tests.algorithms.face_fixtures import face_mask
+from tests.io.test_export_delivery import _bones, _skinned
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -3202,3 +3204,111 @@ def test_vrm_mtoon_reports_screen_space_rim_losses() -> None:
             "kata_toon.rim.depth_width_px unsupported in VRM 1.0 MToon",
             "kata_toon.rim.depth_threshold unsupported in VRM 1.0 MToon",
         }
+
+
+@pytest.mark.parametrize("look_at", ["bone", pytest.param("auto", marks=pytest.mark.gpu)])
+def test_face_rigs_round_trip_all_vrm_presets_and_expression_options(
+    tmp_path: Path, look_at: Literal["bone", "auto"]
+) -> None:
+    bones = _bones()
+    head = face_mask()
+    head = _skinned(head.replace(point={"position": head.point["position"] + [0, 1.5, 0]}), bones)
+    eyes, _ = face.eye_rig(head, bones)
+    assert isinstance(eyes["face"], Geometry)
+    assert isinstance(eyes["skeleton"], Skeleton)
+    mouth, _ = face.mouth_rig(eyes["face"], eyes["skeleton"])
+    assert isinstance(mouth["face"], Geometry)
+    assert isinstance(mouth["skeleton"], Skeleton)
+    brows, _ = face.brow_rig(mouth["face"], brows={"rest": [[0.02, 1.53], [0.04, 1.535], [0.052, 1.53]]})
+    skin_mesh = brows["face"]
+    assert isinstance(skin_mesh, Geometry)
+    optics, _ = face.eye_layers(skin_mesh, mouth["skeleton"], roles=["iris"])
+    cards, _ = layer.layer_strip(
+        skin_mesh,
+        strokes={"brow": {"on": "brow.L", "laid": True, "points": [[0, 0, 0, 0], [1, 0, 0, 0]], "width": 0.001}},
+        mirror=True,
+    )
+    color = [1.0, 0.6, 0.6, 1.0]
+    mixed, report = expression.expression_mix(
+        [eyes["expressions"], mouth["expressions"], brows["expressions"]],
+        compounds=True,
+        options={
+            "happy": {
+                "override_blink": "block",
+                "material_colors": [{"material": "material/skin", "type": "color", "target_value": color}],
+            },
+            "relaxed": {"override_blink": "none"},
+            "angry": {"override_look_at": "blend", "is_binary": True, "override_mouth": "block"},
+        },
+    )
+    assert not report["missing_compounds"]
+    values: dict[str, Value] = {
+        "skeleton": mouth["skeleton"],
+        "head": skin_mesh.replace(
+            face={"material": np.zeros(len(skin_mesh.face["id"]), dtype=np.uint16)},
+            whole={"materials": ("material/skin",)},
+        ),
+        "brow": cards,
+        "material/skin": Data({"open_pbr": {"base_color": [0.9, 0.8, 0.7]}}),
+        "expression": mixed,
+        **optics,
+    }
+    vrm, exported = kata.export_vrm(values, meta=META, look_at=look_at)
+    assert not any("expression" in loss for loss in exported["losses"])
+    presets = _gltf_json(vrm)["extensions"]["VRMC_vrm"]["expressions"]["preset"]
+    assert set(presets) == set(json.loads(VRM1_PROFILE.read_text())["expressions"]["preset"])
+    assert presets["neutral"] == {}
+    assert all(pose["morphTargetBinds"] for key, pose in presets.items() if key != "neutral")
+    assert presets["happy"]["overrideBlink"] == "block"
+    assert "overrideBlink" not in presets["relaxed"]
+    assert presets["happy"]["materialColorBinds"][0]["targetValue"] == pytest.approx(color)
+    out = tmp_path / "face.vrm"
+    out.write_bytes(vrm)
+    back, read_report = kata.io.external.read(out)
+    assert not any("VRMC_vrm expression" in loss for loss in read_report["losses"]), read_report["losses"]
+    mapping = back["mapping"]
+    assert isinstance(mapping, Data)
+    returned = mapping.to_plain()["expressions"]
+    expected = {
+        "eye.blink",
+        "eye.blink.L",
+        "eye.blink.R",
+        "eye.look_up",
+        "eye.look_down",
+        "eye.look_left",
+        "eye.look_right",
+    }
+    expected.update({"mouth.aa", "mouth.ih", "mouth.ou", "mouth.ee", "mouth.oh"})
+    expected.update(native.protocol()["expressions"]["compounds"])
+    assert expected <= returned.keys()
+    happy = returned["happy"]
+    assert happy["override_blink"] == "block"
+    assert happy["material_colors"] == [{"material": "skin", "type": "color", "target_value": pytest.approx(color)}]
+    assert len({b["part"] for b in happy["morphs"] if b["morph"] == "brow.up"}) == 2
+    assert returned["angry"]["is_binary"] is True
+    assert returned["angry"]["override_look_at"] == "blend"
+    assert returned["angry"]["override_mouth"] == "block"
+
+
+def test_expression_slot_material_only_pose_and_texture_transform(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    table, _ = expression.expression_mix(
+        binds={"fx.blush": {"morphs": []}},
+        options={
+            "fx.blush": {
+                "is_binary": True,
+                "texture_transforms": [{"material": "material/skin", "offset": [0.5, 0.0], "scale": [0.5, 1.0]}],
+            }
+        },
+    )
+    values["expression"] = table
+    data, _ = kata.export_vrm(values, meta=META, mapping={"bones": BONES})
+    path = tmp_path / "texture.vrm"
+    path.write_bytes(data)
+    back, report = kata.io.external.read(path)
+    assert not any("VRMC_vrm expression" in loss for loss in report["losses"])
+    mapping = back["mapping"]
+    assert isinstance(mapping, Data)
+    pose = mapping.to_plain()["expressions"]["fx.blush"]
+    assert pose["is_binary"] is True
+    assert pose["texture_transforms"] == [{"material": "skin", "offset": [0.5, 0.0], "scale": [0.5, 1.0]}]

@@ -10,7 +10,7 @@ from kata.algorithms import expression, face, layer, mesh, rig, shape, skin
 from kata.core import algorithm, packing
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
-from tests.algorithms.face_fixtures import face_mask
+from tests.algorithms.face_fixtures import COLUMNS, face_mask
 from tests.algorithms.strokes import off_skin, spans
 
 EYES: dict[str, Any] = {
@@ -1384,3 +1384,126 @@ def test_mouth_sealed_visemes_symmetry_omitted_and_reexports(head: Geometry) -> 
     _, rep2 = face.mouth_rig(om1["face"], om1["skeleton"])
     assert not rep1.get("warnings")
     assert not rep2.get("warnings")
+
+
+def _with_brows(head: Geometry) -> Geometry:
+    marks = {
+        f"brow.{side}.{label}": row * (COLUMNS + 1) + COLUMNS // 2 + sign * offset
+        for side, sign in (("L", 1), ("R", -1))
+        for label, offset, row in (("inner", 4, 29), ("mid", 9, 30), ("outer", 14, 29))
+    }
+    named: Geometry = mesh.set_landmarks(head, points=marks)[0]
+    return named
+
+
+def test_brows_follow_the_ridges_and_hold_the_eye_rims(head: Geometry) -> None:
+    result, report = face.brow_rig(_with_brows(head))
+    g, poses = result["face"], result["expressions"]
+    assert isinstance(g, Geometry)
+    assert isinstance(poses, Data)
+    controls = set(native.protocol()["expressions"]["controls"]["brow"])
+    assert set(poses.value) == controls | {"cheek.squint.L", "cheek.squint.R"}
+    assert report["design"] == {name: field["default"] for name, field in native.brow_design().items()}
+    assert {"region/brow.L", "region/brow.R"} <= g.edge.keys()
+    np.testing.assert_array_equal(g.face["id"], head.face["id"])
+    np.testing.assert_array_equal(g.point["position"], head.point["position"])
+    anchors = packing.anchor_rows(g, [a for name, a in g.whole["landmarks"].items() if name.startswith("eye.")])
+    tri = packing.triangles(g)
+    rim = [tri[a["face"], np.argmax(a["barycentric"])] for a in anchors]
+    rows, cols = np.divmod(g.point["id"], COLUMNS + 1)
+    mirror = np.searchsorted(g.point["id"], rows * (COLUMNS + 1) + COLUMNS - cols)
+    for name in poses.value:
+        delta = g.point[f"morph/{name}"]
+        assert np.any(delta)
+        assert not np.any(delta[rim])
+        other = name.replace(".L", ".R") if name.endswith(".L") else name.replace(".R", ".L")
+        np.testing.assert_allclose(delta, g.point[f"morph/{other}"][mirror] * [-1, 1, 1], atol=1e-6)
+    assert not expression.expression_check({"face": g}, poses, standard={})["reversed"]
+    cards, _ = layer.layer_strip(
+        g,
+        strokes={
+            "brow": {
+                "on": "brow.L",
+                "laid": True,
+                "points": [[0, 0, 0, 0], [0.5, 0, 0, 0], [1, 0, 0, 0]],
+                "width": [0.001, 0.002, 0],
+            }
+        },
+        mirror=True,
+    )
+    x = cards.point["position"][cards.corner["point"], 0]
+    u = cards.corner["uv"][:, 0]
+    for side in (x < 0, x > 0):
+        assert np.corrcoef(np.abs(x[side]), u[side])[0, 1] > 0
+    for name in controls:
+        assert np.any(cards.point[f"morph/{name}"])
+
+
+def test_brow_rebuild_preserves_sculpt_and_edge_only_curves(head: Geometry) -> None:
+    built, report = face.brow_rig(_with_brows(head))
+    g = built["face"]
+    assert isinstance(g, Geometry)
+    sculpt = g.point["morph/brow.up"].copy()
+    sculpt[np.argmax(sculpt[:, 1]), 2] += 0.001
+    edited = g.replace(point={"morph/brow.up": sculpt})
+    again, notes = face.brow_rig(edited, brows=report["brows"], design=report["design"])
+    assert isinstance(again["face"], Geometry)
+    assert any("brow.up" in note and "changed by hand" in note for note in notes["warnings"])
+    np.testing.assert_allclose(again["face"].point["morph/brow.up"], sculpt, atol=1e-6)
+    bare = head.replace(edge=dict(g.edge), whole={"landmarks": {}})
+    from_edges, missing = face.brow_rig(bare)
+    assert isinstance(from_edges["face"], Geometry)
+    assert "morph/cheek.squint.L" not in from_edges["face"].point
+    assert any("cheek.squint.L" in note for note in missing["warnings"])
+    for side in ("L", "R"):
+        assert len(missing["brows"][f"rest.{side}"]) == np.count_nonzero(g.edge[f"region/brow.{side}"]) + 1
+    disabled, _ = face.brow_rig(g, cheek_lift=False)
+    assert isinstance(disabled["face"], Geometry)
+    assert "morph/cheek.squint.L" not in disabled["face"].point
+
+
+def test_brow_curve_inputs_and_errors(head: Geometry) -> None:
+    line = [[0.02, 0.03], [0.04, 0.035], [0.052, 0.03]]
+    _, report = face.brow_rig(head, brows={"rest": line})
+    left = np.array(report["brows"]["rest.L"])
+    np.testing.assert_allclose(left[:, :2], line, atol=1e-6)
+    assert np.all(left[:, 2] > 0)
+    np.testing.assert_allclose(report["brows"]["rest.R"], left * [-1, 1, 1], atol=1e-6)
+    with pytest.raises(ValueError, match=r"brow\.L"):
+        face.brow_rig(head)
+    with pytest.raises(ValueError, match="spread"):
+        face.brow_rig(head, design={"spread": 0})
+    with pytest.raises(ValueError, match="rest"):
+        face.brow_rig(head, brows={"rest": [[0.02, 0.03]]})
+
+
+def test_brow_falloff_pins_eye_edge_regions_without_eye_marks(head: Geometry) -> None:
+    named = _with_brows(head)
+    landmarks = {k: v for k, v in named.whole["landmarks"].items() if k.startswith("brow.")}
+    bare = named.replace(whole={"landmarks": landmarks})
+    unpinned = face.brow_rig(bare, cheek_lift=False)[0]["face"]
+    edges = {}
+    pairs: list[np.ndarray[Any, Any]] = []
+    for side, sign in (("L", 1), ("R", -1)):
+        for lid, row in (("upper", 28), ("lower", 27)):
+            start = row * (COLUMNS + 1) + COLUMNS // 2 + sign * 7
+            edges[f"region/eye.{side}.{lid}"] = np.arange(4) == len(pairs)
+            pairs.append(np.searchsorted(bare.point["id"], [start, start + sign]))
+    assert np.all(unpinned.point["morph/brow.up"][pairs, 1] > 0)
+    marked = bare.replace(edge={"point": pairs, **edges})
+    pinned = face.brow_rig(marked, cheek_lift=False)[0]["face"]
+    for name in native.protocol()["expressions"]["controls"]["brow"]:
+        assert not np.any(pinned.point[f"morph/{name}"][pairs])
+    for key, mask in edges.items():
+        np.testing.assert_array_equal(pinned.edge["point"][pinned.edge[key]], marked.edge["point"][mask])
+
+
+def test_brow_motion_crosses_uv_seams_by_stable_point_id(head: Geometry) -> None:
+    named = _with_brows(head)
+    uv = np.tile([[0, 0], [1, 0], [1, 1], [0, 1]], (len(head.face["id"]), 1))
+    split = named.replace(corner={"uv": uv})
+    plain = face.brow_rig(named)[0]["face"]
+    built = face.brow_rig(split)[0]["face"]
+    np.testing.assert_array_equal(built.corner["uv"], uv)
+    np.testing.assert_array_equal(built.point["id"], plain.point["id"])
+    np.testing.assert_allclose(built.point["morph/brow.angry"], plain.point["morph/brow.angry"], atol=1e-6)

@@ -1,6 +1,7 @@
 use super::super::Skeleton;
 use super::{Geometry, Part, Parts, anatomy::meshes, from_python, from_python_opt, input, to_python};
 use kata_face::{
+    brows,
     eyes::{build, data},
     mouth, review,
 };
@@ -17,6 +18,43 @@ fn context(skeleton: Option<&Skeleton>, supports: Parts, joints: BTreeMap<String
 
 /// The face, its skeleton, the expressions, the report and what the face remembers of its eyes.
 type Rigged<'py> = (Part, Skeleton, Bound<'py, PyAny>, Bound<'py, PyAny>, Bound<'py, PyAny>);
+
+#[pyfunction]
+pub(super) fn kernel_brow_design(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    to_python(py, &brows::data::data().map_err(input)?.design)
+}
+
+type BrowRig<'py> = (Part, Vec<String>, Bound<'py, PyAny>, Bound<'py, PyAny>);
+
+#[pyfunction]
+pub(super) fn kernel_brow_rig<'py>(
+    py: Python<'py>,
+    face: Geometry,
+    known: Option<&Bound<'py, PyAny>>,
+    design: Option<&Bound<'py, PyAny>>,
+    brows: &Bound<'py, PyAny>,
+    cheek_lift: bool,
+) -> PyResult<BrowRig<'py>> {
+    let (mesh, found) = brows::build::rig(
+        face.0,
+        from_python_opt(known, "brows")?,
+        from_python_opt(design, "design")?.as_ref(),
+        from_python(brows, "brows")?,
+        cheek_lift,
+    )
+    .map_err(input)?;
+    Ok((
+        Part(mesh),
+        found.expressions,
+        to_python(py, &found.report)?,
+        to_python(py, &found.known)?,
+    ))
+}
+
+#[pyfunction]
+pub(super) fn kernel_validate_expression_options(options: &Bound<'_, PyAny>) -> PyResult<()> {
+    from_python::<BTreeMap<String, kata_model::ExpressionOptions>>(options, "options").map(drop)
+}
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]

@@ -238,14 +238,15 @@ Bake expression controls, compose named poses and audit surface motion. Import v
 | --- | --- | --- |
 | `expression_bind` | step | Bake named controls from basis morphs, landmark curves and moved regions into `morph/expression.<name>`. |
 | `expression_check` | query | Audit morph motion against explicit grouped controls and compounds. Joint motion requires a rig and is excluded. |
-| `expression_mix` | step | Name expressions, such as happy or angry, and mix them from morphs, joint turns and other expressions. |
+| `expression_mix` | step | Merge expression tables and mix named poses from morphs, joint turns and other expressions. |
 
 ### `kata.algorithms.face`
 
-Eyes that blink, look and smile, and facial measurements. Import via `from kata.algorithms.face import <fn>`.
+Eye, brow and mouth rigs, facial layers and measurements. Import via `from kata.algorithms.face import <fn>`.
 
 | Function | Kind | Summary |
 | --- | --- | --- |
+| `brow_rig` | step | Move the brow ridges and cheeks while holding the eye rims still. |
 | `eye_fit` | query | Read an eye off a drawing: lids traced in pixels from the inner to the outer corner, and boxes around its parts. |
 | `eye_gaze` | step | Turn the eyes by degrees or aim at a world point, blink, smile, and take the lids along. |
 | `eye_layers` | step | Build the eye behind the lids of a face from `eye_rig`: iris, pupil, highlight, cornea, white, inner lid, shadow. |

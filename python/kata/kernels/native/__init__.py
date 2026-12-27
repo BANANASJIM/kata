@@ -52,6 +52,8 @@ from kata.kernels.native.deform import (
 from kata.kernels.native.face import (
     anatomy_extract,
     annotate,
+    brow_design,
+    brow_rig,
     eye_design,
     eye_layers,
     eye_rig,
@@ -62,6 +64,7 @@ from kata.kernels.native.face import (
     mouth_rig,
     part_role,
     protocol,
+    validate_expression_options,
 )
 from kata.kernels.native.garment import (
     garment_align,
@@ -224,6 +227,8 @@ __all__ = [
     "bind_chains",
     "body_proportion",
     "boundary_loops",
+    "brow_design",
+    "brow_rig",
     "cage_bind",
     "cage_deform",
     "cage_topology",
@@ -397,6 +402,7 @@ __all__ = [
     "uv_rectify",
     "uv_unwrap",
     "uv_wireframe",
+    "validate_expression_options",
     "vector_heat_field",
     "vertex_normals",
     "world_matrices",

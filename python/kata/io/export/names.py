@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from kata.core.value import Data
 from kata.io.export.common import _manifest_entry, _thaw
-from kata.io.export.geometry import _CollectedParts, _remap_bind, _remap_mapping
+from kata.io.export.geometry import _CollectedParts, _remap_bind, _remap_mapping, _remap_material_binds
 from kata.kernels import native
 
 if TYPE_CHECKING:
@@ -93,8 +93,8 @@ def _table(held: Any) -> dict[str, Any]:
 
 def _composed(
     table: dict[str, Any], collected: _CollectedParts, turns: dict[str, Any], told: list[str]
-) -> dict[str, Binds]:
-    found: dict[str, Binds] = {}
+) -> dict[str, Any]:
+    found: dict[str, Any] = {}
     internal = native.protocol()["internal_morphs"]["names"]
     for name in [name for name in table if name not in internal]:
         binds = _pose_binds(table[name]["morphs"], collected)
@@ -102,22 +102,32 @@ def _composed(
             told.append(f"{name} lacks {', '.join(sorted(lost))}, which no exported part has")
         if table[name].get("joints") and name not in turns:
             told.append(f"the joint turns of {name} are left out")
-        if binds:
+        options = {
+            k: v for k, v in table[name].items() if k in _EXPRESSION_OPTION_KEYS - {"morphs", "morphTargetBinds"}
+        }
+        for key in ("material_colors", "materialColorBinds", "texture_transforms", "textureTransformBinds"):
+            if key in options:
+                options[key] = _remap_material_binds(options[key])
+        if options:
+            found[name] = {"morphs": binds, **options}
+        elif binds or name == "neutral":
             found[name] = binds
     return found
 
 
 def _compounds(
-    expressions: Mapping[str, Binds], parts: Mapping[str, Mapping[str, Any]], told: list[str]
+    expressions: Mapping[str, Any], parts: Mapping[str, Mapping[str, Any]], told: list[str]
 ) -> dict[str, Binds]:
     found: dict[str, Binds] = {}
     for name, recipe in native.protocol()["expressions"]["compounds"].items():
+        if name in expressions:
+            continue
         if binds := _bind(parts, name, 1.0):
             found[name] = binds
         elif recipe and not (lacking := [control for control in recipe if control not in expressions]):
             sums: dict[tuple[str, str], float] = {}
             for control, share in recipe.items():
-                for row in expressions[control]:
+                for row in _morph_rows(expressions[control]):
                     key = (row["part"], row["morph"])
                     sums[key] = min(1.0, sums.get(key, 0.0) + share * row["weight"])
             found[name] = [{"part": part, "morph": morph, "weight": weight} for (part, morph), weight in sums.items()]
