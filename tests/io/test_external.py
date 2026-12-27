@@ -6,6 +6,7 @@ import json
 import struct
 import zlib
 from base64 import b64encode
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -1101,3 +1102,355 @@ def test_textured_opacity_factor_scales_the_rendered_alpha() -> None:
 
     textured = pixel(texture, {**texture, "component": "a", "factor": 0.5})
     np.testing.assert_allclose(textured, pixel([1.0, 0.0, 0.0], 0.5 * 128 / 255), atol=1)
+
+
+def test_gltf_reads_normalized_u8_u16_colors_and_quantized_uv1(tmp_path: Path) -> None:
+    positions = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype="<f4")
+    uv0 = np.array([[0, 0], [1, 0], [0, 1]], dtype="<f4")
+    # Blender 4/5 normalized U16 VEC4 COLOR_0, Unity normalized U8 VEC3 COLOR_1, quantized U16 VEC2 TEXCOORD_1.
+    color0_u16 = np.array([[65535, 0, 32768, 65535], [0, 65535, 0, 32768], [32768, 32768, 65535, 65535]], dtype="<u2")
+    color1_u8 = np.array([[255, 0, 128], [0, 255, 64], [128, 128, 255]], dtype="u1")
+    uv1_u16 = np.array([[0, 65535], [32768, 32768], [65535, 0]], dtype="<u2")
+    indices = np.array([0, 1, 2], dtype="<u4")
+    uri, views = _gltf_buffer(
+        [
+            positions.tobytes(),
+            uv0.tobytes(),
+            color0_u16.tobytes(),
+            color1_u8.tobytes(),
+            uv1_u16.tobytes(),
+            indices.tobytes(),
+        ]
+    )
+    doc: dict[str, Any] = {
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": uri, "byteLength": sum(v["byteLength"] for v in views)}],
+        "bufferViews": views,
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"},
+            {"bufferView": 2, "componentType": 5123, "normalized": True, "count": 3, "type": "VEC4"},
+            {"bufferView": 3, "componentType": 5121, "normalized": True, "count": 3, "type": "VEC3"},
+            {"bufferView": 4, "componentType": 5123, "normalized": True, "count": 3, "type": "VEC2"},
+            {"bufferView": 5, "componentType": 5125, "count": 3, "type": "SCALAR"},
+        ],
+        "meshes": [
+            {
+                "name": "face",
+                "primitives": [
+                    {
+                        "attributes": {
+                            "POSITION": 0,
+                            "TEXCOORD_0": 1,
+                            "COLOR_0": 2,
+                            "COLOR_1": 3,
+                            "TEXCOORD_1": 4,
+                        },
+                        "indices": 5,
+                    }
+                ],
+            }
+        ],
+        "nodes": [{"name": "face", "mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+    }
+    file = tmp_path / "normalized_attrs.gltf"
+    file.write_text(json.dumps(doc))
+    values, report = kata.io.external.read(file)
+    assert not any("dropped attribute" in loss for loss in report["losses"]), report["losses"]
+    part = values["part/face"]
+    assert isinstance(part, Geometry)
+    np.testing.assert_allclose(part.corner["color"], color0_u16.astype(np.float32) / 65535.0, atol=1e-4)
+    np.testing.assert_allclose(part.corner["color1"], color1_u8.astype(np.float32) / 255.0, atol=1e-3)
+    np.testing.assert_allclose(part.corner["uv1"], uv1_u16.astype(np.float32) / 65535.0, atol=1e-4)
+
+    # Round-trip color1 & uv1 through export_glb -> read_model.
+    glb, _ = kata.export_glb({"part/face": part})
+    rt_values, _ = kata.io.external.read_model(glb)
+    rt_part = rt_values["part/face"]
+    assert isinstance(rt_part, Geometry)
+    np.testing.assert_allclose(rt_part.corner["color1"], part.corner["color1"], atol=1e-5)
+    np.testing.assert_allclose(rt_part.corner["uv1"], part.corner["uv1"], atol=1e-5)
+
+
+def test_fbx_preserves_multi_uv_colors_tangents_and_pbr_textures(tmp_path: Path) -> None:
+    (tmp_path / "albedo.png").write_bytes(_png_rgba(200, 100, 50, 255))
+    (tmp_path / "rough.png").write_bytes(_png_rgba(128, 128, 128, 255))
+    (tmp_path / "metal.png").write_bytes(_png_rgba(64, 64, 64, 255))
+    (tmp_path / "opacity.png").write_bytes(_png_rgba(180, 180, 180, 255))
+    fbx_text = """\
+; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings: {
+    Version: 1000
+    Properties70: {
+        P: "UnitScaleFactor", "double", "Number", "", 100
+    }
+}
+Objects: {
+    Geometry: 100, "Geometry::card", "Mesh" {
+        Vertices: *9 { a: 0,0,0, 1,0,0, 0,1,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+        LayerElementNormal: 0 {
+            Version: 101
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Normals: *9 { a: 0,0,1, 0,0,1, 0,0,1 }
+        }
+        LayerElementTangent: 0 {
+            Version: 101
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Tangents: *9 { a: 1,0,0, 1,0,0, 1,0,0 }
+        }
+        LayerElementUV: 0 {
+            Version: 101
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            UV: *6 { a: 0,0, 1,0, 0,1 }
+        }
+        LayerElementUV: 1 {
+            Version: 101
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            UV: *6 { a: 0.25,0.25, 0.75,0.25, 0.25,0.75 }
+        }
+        LayerElementColor: 0 {
+            Version: 101
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Colors: *12 { a: 1,0,0,1, 0,1,0,0.5, 0,0,1,1 }
+        }
+        LayerElementMaterial: 0 {
+            Version: 101
+            MappingInformationType: "AllSame"
+            ReferenceInformationType: "IndexToDirect"
+            Materials: *1 { a: 0 }
+        }
+        Layer: 0 {
+            Version: 100
+            LayerElement: { Type: "LayerElementNormal", TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementTangent", TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementUV", TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementColor", TypedIndex: 0 }
+            LayerElement: { Type: "LayerElementMaterial", TypedIndex: 0 }
+        }
+        Layer: 1 {
+            Version: 100
+            LayerElement: { Type: "LayerElementUV", TypedIndex: 1 }
+        }
+    }
+    Model: 200, "Model::card", "Mesh" {
+        Version: 232
+        Properties70: {}
+    }
+    Material: 300, "Material::cloth", "" {
+        Version: 102
+        ShadingModel: "unknown"
+        Properties70: {
+            P: "3dsMax|ClassIDa", "int", "Integer", "", -804315648
+            P: "3dsMax|ClassIDb", "int", "Integer", "", -1099438848
+            P: "3dsMax|main|base_color", "Color", "", "A", 1,1,1
+        }
+    }
+    Texture: 400, "Texture::albedo", "" {
+        FileName: "albedo.png"
+        RelativeFilename: "albedo.png"
+    }
+    Texture: 401, "Texture::rough", "" {
+        FileName: "rough.png"
+        RelativeFilename: "rough.png"
+    }
+    Texture: 402, "Texture::metal", "" {
+        FileName: "metal.png"
+        RelativeFilename: "metal.png"
+    }
+    Texture: 403, "Texture::opacity", "" {
+        FileName: "opacity.png"
+        RelativeFilename: "opacity.png"
+    }
+}
+Connections: {
+    C: "OO", 100, 200
+    C: "OO", 200, 0
+    C: "OO", 300, 200
+    C: "OP", 400, 300, "3dsMax|main|base_color_map"
+    C: "OP", 401, 300, "3dsMax|main|roughness_map"
+    C: "OP", 402, 300, "3dsMax|main|metalness_map"
+    C: "OP", 403, 300, "3dsMax|main|opacity_map"
+}
+"""
+    file = tmp_path / "rich.fbx"
+    file.write_text(fbx_text)
+    values, report = kata.io.external.read(file)
+    assert not any("UV sets beyond" in loss or "vertex color sets" in loss for loss in report["losses"])
+    card = values["part/card"]
+    assert isinstance(card, Geometry)
+    np.testing.assert_allclose(card.corner["uv1"], [[0.25, 0.75], [0.75, 0.75], [0.25, 0.25]], atol=1e-5)
+    np.testing.assert_allclose(
+        card.corner["color"], [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.5], [0.0, 0.0, 1.0, 1.0]], atol=1e-5
+    )
+    np.testing.assert_allclose(card.corner["tangent"][:, :3], [[1, 0, 0]] * 3, atol=1e-5)
+    mat = values["material/cloth"]
+    assert isinstance(mat, Data)
+    open_pbr = mat.value["open_pbr"]
+    assert isinstance(open_pbr["specular_roughness"], Mapping)
+    assert isinstance(open_pbr["base_metalness"], Mapping)
+    assert isinstance(open_pbr["geometry_opacity"], Mapping)
+    mr_img = values[open_pbr["specular_roughness"]["image"]]
+    assert isinstance(mr_img, Image)
+    assert int(mr_img.pixels[0, 0, 1]) == 128
+    assert int(mr_img.pixels[0, 0, 2]) == 64
+    albedo_img = values[open_pbr["geometry_opacity"]["image"]]
+    assert isinstance(albedo_img, Image)
+    assert int(albedo_img.pixels[0, 0, 3]) == 180
+
+
+def _png_rgba_size(size: tuple[int, int], rgba: tuple[int, int, int, int]) -> bytes:
+    width, height = size
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    row = bytes([0, *(list(rgba) * width)])
+    idat = zlib.compress(row * height)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+@pytest.mark.parametrize(
+    ("metal_prop", "expected_factor"),
+    [("", 0.0), ('P: "3dsMax|main|metalness", "Number", "", "A", 0.35', 0.35)],
+)
+def test_fbx_mismatched_metalness_texture_preserves_non_metallic_or_scalar_fallback(
+    tmp_path: Path, metal_prop: str, expected_factor: float
+) -> None:
+    (tmp_path / "albedo.png").write_bytes(_png_rgba_size((2, 2), (200, 100, 50, 255)))
+    (tmp_path / "rough.png").write_bytes(_png_rgba_size((2, 2), (111, 111, 111, 255)))
+    (tmp_path / "metal_big.png").write_bytes(_png_rgba_size((4, 4), (222, 222, 222, 255)))
+    fbx_text = f"""\
+; FBX 7.4.0 project file
+FBXHeaderExtension: {{
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}}
+GlobalSettings: {{
+    Version: 1000
+    Properties70: {{
+        P: "UnitScaleFactor", "double", "Number", "", 100
+    }}
+}}
+Objects: {{
+    Geometry: 100, "Geometry::card", "Mesh" {{
+        Vertices: *9 {{ a: 0,0,0, 1,0,0, 0,1,0 }}
+        PolygonVertexIndex: *3 {{ a: 0,1,-3 }}
+        LayerElementMaterial: 0 {{
+            Version: 101
+            MappingInformationType: "AllSame"
+            ReferenceInformationType: "IndexToDirect"
+            Materials: *1 {{ a: 0 }}
+        }}
+        Layer: 0 {{
+            Version: 100
+            LayerElement: {{ Type: "LayerElementMaterial", TypedIndex: 0 }}
+        }}
+    }}
+    Model: 200, "Model::card", "Mesh" {{
+        Version: 232
+        Properties70: {{}}
+    }}
+    Material: 300, "Material::cloth", "" {{
+        Version: 102
+        ShadingModel: "unknown"
+        Properties70: {{
+            P: "3dsMax|ClassIDa", "int", "Integer", "", -804315648
+            P: "3dsMax|ClassIDb", "int", "Integer", "", -1099438848
+            P: "3dsMax|main|base_color", "Color", "", "A", 1,1,1
+            {metal_prop}
+        }}
+    }}
+    Texture: 400, "Texture::albedo", "" {{
+        FileName: "albedo.png"
+        RelativeFilename: "albedo.png"
+    }}
+    Texture: 401, "Texture::rough", "" {{
+        FileName: "rough.png"
+        RelativeFilename: "rough.png"
+    }}
+    Texture: 402, "Texture::metal", "" {{
+        FileName: "metal_big.png"
+        RelativeFilename: "metal_big.png"
+    }}
+}}
+Connections: {{
+    C: "OO", 100, 200
+    C: "OO", 200, 0
+    C: "OO", 300, 200
+    C: "OP", 400, 300, "3dsMax|main|base_color_map"
+    C: "OP", 401, 300, "3dsMax|main|roughness_map"
+    C: "OP", 402, 300, "3dsMax|main|metalness_map"
+}}
+"""
+    file = tmp_path / "mismatch_metal.fbx"
+    file.write_text(fbx_text)
+    values, report = kata.io.external.read(file)
+    assert any("dropped metalness texture" in loss for loss in report["losses"])
+    mat = values["material/cloth"]
+    assert isinstance(mat, Data)
+    open_pbr = mat.value["open_pbr"]
+    rough = open_pbr["specular_roughness"]
+    metal = open_pbr["base_metalness"]
+    assert isinstance(rough, Mapping)
+    assert isinstance(metal, Mapping)
+    mr_img = values[rough["image"]]
+    assert isinstance(mr_img, Image)
+    assert int(mr_img.pixels[0, 0, 1]) == 111
+    eff_metal = (int(mr_img.pixels[0, 0, 2]) / 255.0) * float(metal.get("factor", 1.0))
+    assert eff_metal == pytest.approx(expected_factor, abs=1e-4)
+
+
+def test_pmx_preserves_extra_uvs_and_edge_scale_outline_width(tmp_path: Path) -> None:
+    def pmx_text(s: str) -> bytes:
+        b = s.encode("utf-8")
+        return struct.pack("<i", len(b)) + b
+
+    # PMX 2.0 header with utf8=1, extra_uvs=2, 1-byte indices.
+    out = bytearray(b"PMX ")
+    out += struct.pack("<fB8B", 2.0, 8, 1, 2, 1, 1, 1, 1, 1, 1)
+    for field in ("Model", "Model", "", ""):
+        out += pmx_text(field)
+    # 3 vertices: pos(3f), normal(3f), uv0(2f), uv1(4f, z=w=0), uv2(4f, non-zero zw), BDEF1(bone=-1), edge_scale(f).
+    verts = [
+        ((0.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 0.0), (0.1, 0.2, 0.0, 0.0), (1.0, 2.0, 3.0, 4.0), 0.5),
+        ((1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0), (0.3, 0.4, 0.0, 0.0), (5.0, 6.0, 7.0, 8.0), 1.5),
+        ((0.0, 1.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0), (0.5, 0.6, 0.0, 0.0), (9.0, 10.0, 11.0, 12.0), 0.0),
+    ]
+    out += struct.pack("<i", len(verts))
+    for pos, nrm, uv0, uv1, uv2, edge_scale in verts:
+        out += struct.pack("<3f3f2f4f4fBbf", *pos, *nrm, *uv0, *uv1, *uv2, 0, -1, edge_scale)
+    # 1 triangle: 3 vertex indices (u8).
+    out += struct.pack("<i3B", 3, 0, 1, 2)
+    # 0 textures.
+    out += struct.pack("<i", 0)
+    # 1 material (3 indices).
+    out += struct.pack("<i", 1)
+    out += pmx_text("body") + pmx_text("body")
+    out += struct.pack("<4f3ff3fB4ffbbBB", 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, -1, -1, 0, 1)
+    out += struct.pack("<B", 0) + pmx_text("") + struct.pack("<i", 3)
+    # 0 bones, 0 morphs, 0 display frames, 0 rigid bodies, 0 joints.
+    out += struct.pack("<5i", 0, 0, 0, 0, 0)
+
+    file = tmp_path / "extra_uv.pmx"
+    file.write_bytes(bytes(out))
+    values, report = kata.io.external.read(file)
+    assert not any("additional UV channels" in loss for loss in report["losses"])
+    part = values["part/body"]
+    assert isinstance(part, Geometry)
+    assert part.corner["uv1"].shape == (3, 2)
+    assert part.corner["uv2"].shape == (3, 4)
+    np.testing.assert_allclose(part.point["outline_width"], [0.5, 1.5, 0.0], atol=1e-6)

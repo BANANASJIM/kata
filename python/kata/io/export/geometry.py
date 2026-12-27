@@ -266,6 +266,34 @@ def _remap_bind(bind: Any, collected: _CollectedParts) -> list[Any]:
     return [{**bind, "part": t} for t in targets if morph not in collected.still_morphs.get(t, ())]
 
 
+def _remap_material_binds(rows: Any) -> Any:
+    if not isinstance(rows, (list, tuple)):
+        return rows
+    out = []
+    for row in rows:
+        if isinstance(row, Mapping) and isinstance(row.get("material"), str):
+            out.append({**row, "material": _material_name(row["material"])})
+        else:
+            out.append(row)
+    return out
+
+
+def _remap_morph_list(
+    name: str,
+    binds: list[Any] | tuple[Any, ...],
+    collected: _CollectedParts,
+    manifest: list[dict[str, Any]],
+) -> list[Any]:
+    out: list[Any] = []
+    for bind in binds:
+        moving = _remap_bind(bind, collected)
+        out += moving
+        if not moving:
+            note = f"morph {bind['morph']} moves no point of part {bind['part']}; omitted the bind"
+            _manifest_entry(manifest, "dropped", f"expression {name}", note)
+    return out
+
+
 def _remap_mapping(
     mapping: dict[str, Any] | None,
     collected: _CollectedParts,
@@ -278,14 +306,17 @@ def _remap_mapping(
         return mapping
     remapped_exprs: dict[str, Any] = {}
     for name, binds in expressions.items():
-        if not isinstance(binds, (list, tuple)):
+        if isinstance(binds, (list, tuple)):
+            remapped_exprs[name] = _remap_morph_list(name, binds, collected, manifest)
+        elif isinstance(binds, Mapping):
+            entry = dict(binds)
+            for key in ("morphs", "morphTargetBinds"):
+                if isinstance(entry.get(key), (list, tuple)):
+                    entry[key] = _remap_morph_list(name, entry[key], collected, manifest)
+            for key in ("material_colors", "materialColorBinds", "texture_transforms", "textureTransformBinds"):
+                if key in entry:
+                    entry[key] = _remap_material_binds(entry[key])
+            remapped_exprs[name] = entry
+        else:
             remapped_exprs[name] = binds
-            continue
-        remapped_exprs[name] = []
-        for bind in binds:
-            moving = _remap_bind(bind, collected)
-            remapped_exprs[name] += moving
-            if not moving:
-                note = f"morph {bind['morph']} moves no point of part {bind['part']}; omitted the bind"
-                _manifest_entry(manifest, "dropped", f"expression {name}", note)
     return {**mapping, "expressions": remapped_exprs}

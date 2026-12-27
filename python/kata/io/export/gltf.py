@@ -6,10 +6,12 @@ from typing import TYPE_CHECKING, Any, Literal, get_args
 import numpy as np
 
 from kata.core import packing
-from kata.core.value import Data
+from kata.core.value import Data, Image
 from kata.io.export.common import (
+    _IMAGE_PREFIX,
     _MATERIAL_PREFIX,
     _build_report,
+    _manifest_entry,
     _material_name,
     _missing_look,
     _thaw,
@@ -19,7 +21,7 @@ from kata.io.export.geometry import _collect_parts, _remap_mapping, _report_firs
 from kata.io.export.mtoon import _map_kata_toon_to_mtoon
 from kata.io.export.names import standard_mapping
 from kata.io.export.pbr import _translate_pbr_material, _validate_material_data
-from kata.io.export.textures import _ImageRegistry
+from kata.io.export.textures import _ImageRegistry, _map_texture_transform
 from kata.kernels import native
 
 if TYPE_CHECKING:
@@ -73,6 +75,104 @@ def _validate_part_material_texcoords(
             raise ValueError(message)
 
 
+_OPEN_PBR_TO_GLTF_TEX: dict[str, tuple[str, ...]] = {
+    "base_color": ("pbrMetallicRoughness", "baseColorTexture"),
+    "geometry_opacity": ("pbrMetallicRoughness", "baseColorTexture"),
+    "specular_roughness": ("pbrMetallicRoughness", "metallicRoughnessTexture"),
+    "base_metalness": ("pbrMetallicRoughness", "metallicRoughnessTexture"),
+    "geometry_normal": ("normalTexture",),
+    "emission_color": ("emissiveTexture",),
+    "specular_roughness_anisotropy": ("anisotropy", "anisotropyTexture"),
+}
+
+
+def _strip_transforms_recursive(node: Any) -> Any:
+    if isinstance(node, Mapping):
+        if "image" in node and "transform" in node:
+            return {k: v for k, v in node.items() if k != "transform"}
+        return {k: _strip_transforms_recursive(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_strip_transforms_recursive(item) for item in node]
+    return node
+
+
+def _extract_open_pbr_transforms(
+    open_pbr: Mapping[str, Any], subject: str
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    cleaned: dict[str, Any] = {}
+    transforms: dict[str, dict[str, Any]] = {}
+    for key, val in open_pbr.items():
+        if isinstance(val, Mapping) and "image" in val and "transform" in val:
+            khr_tf = _map_texture_transform(val["transform"], f"{subject}.open_pbr.{key}")
+            if khr_tf is not None:
+                transforms[key] = khr_tf
+            cleaned[key] = {k: v for k, v in val.items() if k != "transform"}
+        else:
+            cleaned[key] = val
+    return cleaned, transforms
+
+
+def _attach_open_pbr_transforms(mat: dict[str, Any], transforms: Mapping[str, dict[str, Any]]) -> None:
+    for key, khr_tf in transforms.items():
+        path = _OPEN_PBR_TO_GLTF_TEX.get(key)
+        if path is None:
+            continue
+        cursor: Any = mat
+        for seg in path:
+            if not isinstance(cursor, dict) or seg not in cursor:
+                cursor = None
+                break
+            cursor = cursor[seg]
+        if isinstance(cursor, dict):
+            cursor["extensions"] = {**cursor.get("extensions", {}), "KHR_texture_transform": khr_tf}
+
+
+def _filter_gltf_drivers(
+    resolved_drivers: dict[str, Any] | None,
+    manifest: list[dict[str, Any]],
+    *,
+    target: str,
+) -> dict[str, Any] | None:
+    if resolved_drivers is None:
+        return None
+    note = (
+        f"pose_driver RBF table is not supported in {target} "
+        "(requires runtime PSD; use export_usd for lossless preservation)"
+    )
+    if resolved_drivers.get("kind") == "pose_driver":
+        _manifest_entry(manifest, "dropped", "drivers", note)
+        return None
+    kept: dict[str, Any] = {}
+    for key, val in resolved_drivers.items():
+        item = val.to_plain() if isinstance(val, Data) else val
+        if isinstance(item, Mapping) and item.get("kind") == "pose_driver":
+            _manifest_entry(manifest, "dropped", f"driver {key}", note)
+        else:
+            kept[key] = item
+    return kept or None
+
+
+def _resolve_meta_thumbnail(
+    meta: Mapping[str, Any],
+    images: _ImageRegistry,
+) -> dict[str, Any]:
+    raw_thumb = meta.get("thumbnailImage")
+    plain_meta: dict[str, Any] = _thaw({k: v for k, v in meta.items() if k != "thumbnailImage"})
+    if "thumbnailImage" not in meta or raw_thumb is None:
+        return plain_meta
+    if isinstance(raw_thumb, Image):
+        plain_meta["thumbnailImage"] = images.register_value("thumbnail", raw_thumb, "srgb")
+        return plain_meta
+    if isinstance(raw_thumb, str):
+        if not raw_thumb.startswith(_IMAGE_PREFIX) or len(raw_thumb) == len(_IMAGE_PREFIX):
+            message = f"meta.thumbnailImage must be an 'image/<slot>' path or Image value, got {raw_thumb!r}"
+            raise ValueError(message)
+        plain_meta["thumbnailImage"] = images.register(raw_thumb, "srgb")
+        return plain_meta
+    plain_meta["thumbnailImage"] = _thaw(raw_thumb)
+    return plain_meta
+
+
 def _collect_materials(
     values: Mapping[str, Value],
     referenced: set[str],
@@ -88,11 +188,24 @@ def _collect_materials(
             known = sorted(k for k, v in values.items() if isinstance(v, Data) and k.startswith(_MATERIAL_PREFIX))
             message = f"geometry references missing {_missing_look('material', mat_slot, known)}"
             raise ValueError(message)
-        structured = _validate_material_data(mat_slot, values[mat_slot])
+        held = values[mat_slot]
+        raw_val = _thaw(held.value) if isinstance(held, Data) and isinstance(held.value, Mapping) else None
+        if raw_val is not None:
+            stripped = Data(_strip_transforms_recursive(raw_val))
+            structured = _validate_material_data(mat_slot, stripped)
+            raw_toon = dict(raw_val.get("kata_toon") or {})
+            raw_pbr = dict(raw_val.get("open_pbr") or {})
+        else:
+            structured = _validate_material_data(mat_slot, held)
+            raw_toon = structured["kata_toon"]
+            raw_pbr = structured["open_pbr"]
         name = _material_name(mat_slot)
-        materials[name], _, _ = _translate_pbr_material(name, structured, images, manifest, for_vrm=for_vrm)
+        clean_pbr, pbr_transforms = _extract_open_pbr_transforms(raw_pbr, f"material {name}")
+        structured_pbr = {**structured, "open_pbr": clean_pbr}
+        materials[name], _, _ = _translate_pbr_material(name, structured_pbr, images, manifest, for_vrm=for_vrm)
+        _attach_open_pbr_transforms(materials[name], pbr_transforms)
         if for_vrm:
-            mtoon = _map_kata_toon_to_mtoon(name, structured["kata_toon"], structured["draw"], images)
+            mtoon = _map_kata_toon_to_mtoon(name, raw_toon, structured["draw"], images)
             if mtoon is not None:
                 mtoons[name] = mtoon
     return materials, mtoons
@@ -138,7 +251,11 @@ def export_glb(  # noqa: PLR0913
         collected,
         manifest,
     )
-    resolved_drivers = _resolve_optional_data(values, "drivers", drivers, manifest)
+    resolved_drivers = _filter_gltf_drivers(
+        _resolve_optional_data(values, "drivers", drivers, manifest),
+        manifest,
+        target="plain glTF",
+    )
     resolved_spring_bones = _resolve_optional_data(values, "spring_bones", spring_bones, manifest)
     images = _ImageRegistry(values, manifest)
     materials, _ = _collect_materials(values, collected.referenced_materials, images, manifest, for_vrm=False)
@@ -268,9 +385,14 @@ def export_vrm(  # noqa: PLR0913
         collected,
         manifest,
     )
-    resolved_drivers = _resolve_optional_data(values, "drivers", drivers, manifest)
+    resolved_drivers = _filter_gltf_drivers(
+        _resolve_optional_data(values, "drivers", drivers, manifest),
+        manifest,
+        target="VRM 1.0",
+    )
     resolved_spring_bones = _resolve_optional_data(values, "spring_bones", spring_bones, manifest)
     images = _ImageRegistry(values, manifest)
+    resolved_meta = _resolve_meta_thumbnail(meta, images)
     materials, mtoons = _collect_materials(values, collected.referenced_materials, images, manifest, for_vrm=True)
     _validate_part_material_texcoords(collected.parts, materials, mtoons)
     data, native_manifest = native.export_vrm(
@@ -278,7 +400,7 @@ def export_vrm(  # noqa: PLR0913
         materials,
         mtoons,
         images.rgba8,
-        _thaw(meta),
+        resolved_meta,
         skeleton=None if skeleton is None else packing.from_skeleton(skeleton),
         mapping=resolved_mapping,
         drivers=resolved_drivers,

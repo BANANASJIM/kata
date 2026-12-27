@@ -2,14 +2,43 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
+from collections.abc import Mapping
+from typing import Any
 
 _EPS = 1e-6
 _MM_PER_M = 1000.0
 _IMAGE_PREFIX = "image/"
+
+
+def _parse_khr_transform(raw_tf: Mapping[str, Any]) -> tuple[dict[str, Any] | None, int | None]:
+    tf: dict[str, Any] = {}
+    for key in ("offset", "scale"):
+        vec = raw_tf.get(key)
+        if isinstance(vec, (list, tuple)) and len(vec) >= 2:  # noqa: PLR2004
+            tf[key] = [float(vec[0]), float(vec[1])]
+    if raw_tf.get("rotation") is not None:
+        tf["rotation"] = float(raw_tf["rotation"])
+    tc = int(raw_tf["texCoord"]) if raw_tf.get("texCoord") is not None else None
+    return (tf or None), tc
+
+
+def extract_texture_transform(
+    ref: Mapping[str, Any],
+    *,
+    subject: str = "",
+    losses: list[str] | None = None,
+) -> tuple[dict[str, Any] | None, int | None]:
+    """Extract `KHR_texture_transform` from a glTF texture ref's `extensions`, reporting only unknown extensions."""
+    exts = ref.get("extensions")
+    if not isinstance(exts, Mapping):
+        return None, None
+    raw_tf = exts.get("KHR_texture_transform")
+    transform, texcoord = _parse_khr_transform(raw_tf) if isinstance(raw_tf, Mapping) else (None, None)
+    if losses is not None:
+        for ext_name, ext_val in exts.items():
+            if ext_name != "KHR_texture_transform" and ext_val is not None:
+                losses.append(f"{subject}: texture.extensions.{ext_name}")
+    return transform, texcoord
 
 
 def _tex_binding(
@@ -27,10 +56,15 @@ def _tex_binding(
         out["scale"] = float(ref["scale"])
     if ref.get("sampler") is not None:
         out["sampler"] = dict(ref["sampler"])
+    transform, tf_tc = extract_texture_transform(ref, subject=subject, losses=losses)
+    if tf_tc is not None:
+        out["texcoord"] = tf_tc
+    if transform is not None:
+        out["transform"] = transform
     if component is not None:
         out["component"] = component
     if losses is not None:
-        allowed = {"image", "texCoord", "sampler", *({"scale"} if scale else ())}
+        allowed = {"image", "texCoord", "sampler", "extensions", *({"scale"} if scale else ())}
         for field, val in ref.items():
             if field not in allowed and val is not None:
                 losses.append(f"{subject}: texture.{field}")

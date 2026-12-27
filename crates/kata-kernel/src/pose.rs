@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use glam::{Affine3A, DMat3, DQuat, Mat4, Quat, Vec3};
 use kata_model::{Column, Mapping, MorphBind, PartTree, SemanticPath, Skeleton};
@@ -349,6 +350,57 @@ pub struct Rested {
     pub left: Vec<SemanticPath>,
 }
 
+/// Keep intermediate frame nodes (such as proximal twist `{prefix}.frame`) aligned with their roll
+/// source's parent orientation after a rest-pose conversion without changing any child's world matrix.
+fn realign_roll_frames(rest: &Skeleton, aimed: &mut Skeleton, drivers: &BTreeMap<String, kata_model::driver::Driver>) {
+    let mut seen = BTreeSet::new();
+    for (target_name, drv) in drivers {
+        if drv.roll.is_none() {
+            continue;
+        }
+        let (Some(target), Some(source)) = (aimed.index(target_name), aimed.index(&drv.source)) else {
+            continue;
+        };
+        let parent_target = aimed.parents[target];
+        if parent_target < 0 || parent_target == aimed.parents[source] {
+            continue;
+        }
+        let Ok(frame) = usize::try_from(parent_target) else {
+            continue;
+        };
+        if !seen.insert(frame) || drivers.contains_key(&aimed.names[frame]) {
+            continue;
+        }
+        if (Vec3::from_array(aimed.scales[frame]) - Vec3::ONE).length() > 1e-5 {
+            continue;
+        }
+        if driver::world_rot(rest, frame).angle_between(driver::parent_world_rot(rest, source)) > 1e-4 {
+            continue;
+        }
+        let frame_parent_world = driver::parent_world_rot(aimed, frame);
+        let want_world = driver::parent_world_rot(aimed, source);
+        let q_old = Quat::from_array(aimed.rotations[frame]).normalize();
+        let q_new = (frame_parent_world.inverse() * want_world).normalize();
+        if q_old.angle_between(q_new) < 1e-6 {
+            continue;
+        }
+        let delta_inv = (q_old.inverse() * q_new).normalize().inverse();
+        let children: Vec<usize> = aimed
+            .parents
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &parent)| (parent == parent_target).then_some(idx))
+            .collect();
+        let rotations = Arc::make_mut(&mut aimed.rotations);
+        let translations = Arc::make_mut(&mut aimed.translations);
+        rotations[frame] = q_new.to_array();
+        for child in children {
+            rotations[child] = (delta_inv * Quat::from_array(rotations[child])).normalize().to_array();
+            translations[child] = (delta_inv * Vec3::from_array(translations[child])).to_array();
+        }
+    }
+}
+
 pub fn rest_to(
     tree: &PartTree,
     targets: &[([usize; 2], [f32; 3])],
@@ -362,7 +414,7 @@ pub fn rest_to(
             left: Vec::new(),
         });
     };
-    let (aimed, results) = aim(skeleton, targets, tolerance);
+    let (mut aimed, results) = aim(skeleton, targets, tolerance);
     let mut rested = Rested {
         tree: tree.clone(),
         results,
@@ -370,6 +422,9 @@ pub fn rest_to(
     };
     if !rested.results.iter().any(|result| matches!(result, Aimed::Turned(_))) {
         return Ok(rested);
+    }
+    if !tree.drivers.is_empty() && driver::apply(skeleton, &mut aimed, &tree.drivers).is_ok() {
+        realign_roll_frames(skeleton, &mut aimed, &tree.drivers);
     }
     rested.tree = bake_with_normals(
         &PartTree {

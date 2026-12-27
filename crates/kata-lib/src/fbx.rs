@@ -2,7 +2,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use glam::{DAffine3, DMat3, DMat4, DVec3, Mat4};
-use kata_model::{Column, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef, decompose_local};
+use kata_image::{DecodedPixels, decode_rgba, encode_image};
+use kata_model::{
+    AlphaMode, Attribute, Carry, Column, Image, Level, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton,
+    TextureRef, decompose_local,
+};
 use ufbx::{Matrix, Vec3};
 
 use crate::import::{
@@ -61,6 +65,56 @@ fn guarded_uv(indices: &[u32], values: &[ufbx::Vec2], ix: usize) -> Option<[f32;
     let &uv = values.get(idx as usize)?;
     #[allow(clippy::cast_possible_truncation)]
     Some([uv.x as f32, (1.0 - uv.y) as f32])
+}
+
+fn guarded_color(indices: &[u32], values: &[ufbx::Vec4], ix: usize) -> Option<[f32; 4]> {
+    let idx = *indices.get(ix)?;
+    if idx == UFBX_NO_INDEX {
+        return None;
+    }
+    let &c = values.get(idx as usize)?;
+    #[allow(clippy::cast_possible_truncation)]
+    Some([c.x as f32, c.y as f32, c.z as f32, c.w as f32])
+}
+
+fn guarded_tangent(
+    to_world: DMat4,
+    normal_matrix: DMat4,
+    mesh: &ufbx::Mesh,
+    ix: usize,
+    neg_det: bool,
+) -> Option<[f32; 4]> {
+    let t_idx = *mesh.vertex_tangent.indices.get(ix)?;
+    if t_idx == UFBX_NO_INDEX {
+        return None;
+    }
+    let &raw_t = mesh.vertex_tangent.values.get(t_idx as usize)?;
+    let t = to_world.transform_vector3(dvec(raw_t)).normalize_or_zero();
+    let sign = if mesh.vertex_bitangent.exists && mesh.vertex_normal.exists {
+        let b_idx = mesh.vertex_bitangent.indices.get(ix).copied().unwrap_or(UFBX_NO_INDEX);
+        let n_idx = mesh.vertex_normal.indices.get(ix).copied().unwrap_or(UFBX_NO_INDEX);
+        if b_idx != UFBX_NO_INDEX
+            && n_idx != UFBX_NO_INDEX
+            && let (Some(&raw_b), Some(&raw_n)) = (
+                mesh.vertex_bitangent.values.get(b_idx as usize),
+                mesh.vertex_normal.values.get(n_idx as usize),
+            )
+        {
+            let b = to_world.transform_vector3(dvec(raw_b)).normalize_or_zero();
+            let n = normal_matrix.transform_vector3(dvec(raw_n)).normalize_or_zero();
+            if n.cross(t).dot(b) < 0.0 { -1.0_f32 } else { 1.0_f32 }
+        } else if neg_det {
+            -1.0_f32
+        } else {
+            1.0_f32
+        }
+    } else if neg_det {
+        -1.0_f32
+    } else {
+        1.0_f32
+    };
+    let xyz = single(t);
+    Some([xyz[0], xyz[1], xyz[2], sign])
 }
 
 fn single_matrix(matrix: DMat4) -> Mat4 {
@@ -276,6 +330,110 @@ impl Joints {
     }
 }
 
+fn read_one_material(
+    material: &ufbx::Material,
+    name: &str,
+    base: Option<&Path>,
+    tree: &mut PartTree,
+    loaded: &mut Textures,
+    report: &mut Report,
+) -> (Material, usize) {
+    let pbr = &material.pbr;
+    let color = pbr.base_color.value_vec4;
+    let opacity = if pbr.opacity.has_value {
+        pbr.opacity.value_vec4.x
+    } else {
+        1.0
+    };
+    let factor = if pbr.base_factor.has_value {
+        pbr.base_factor.value_vec4.x
+    } else {
+        1.0
+    };
+    let emission = &pbr.emission_color;
+    let diffuse = pbr.base_color.texture.as_deref().or_else(|| {
+        let binding = material
+            .textures
+            .iter()
+            .find(|binding| binding.material_prop.to_lowercase().contains(DIFFUSE_PROP))?;
+        report.defaults.push(format!(
+            "material {name:?}: no base color texture; used the one bound to {:?}",
+            &*binding.material_prop
+        ));
+        Some(&*binding.texture)
+    });
+    let rough_tex = pbr.roughness.texture.as_deref();
+    let metal_tex = pbr.metalness.texture.as_deref();
+    let opacity_tex = pbr.opacity.texture.as_deref();
+    let used = [
+        diffuse,
+        pbr.normal_map.texture.as_deref(),
+        emission.texture.as_deref(),
+        rough_tex,
+        metal_tex,
+        opacity_tex,
+    ];
+    let dropped = material
+        .textures
+        .iter()
+        .filter(|binding| {
+            !used
+                .iter()
+                .flatten()
+                .any(|texture| texture.element.element_id == binding.texture.element.element_id)
+        })
+        .count();
+    #[allow(clippy::cast_possible_truncation)]
+    let channel = |value: f64| value as f32;
+    let diffuse_key = diffuse.and_then(|t| texture_image(t, base, tree, loaded));
+    let opacity_key = opacity_tex.and_then(|t| texture_image(t, base, tree, loaded));
+    let (base_color_texture, alpha_mode) = pack_opacity(name, diffuse_key, opacity_key, opacity, tree, report);
+    let rough_key = rough_tex.and_then(|t| texture_image(t, base, tree, loaded));
+    let metal_key = metal_tex.and_then(|t| texture_image(t, base, tree, loaded));
+    let (metallic_roughness_texture, has_rough, has_metal) =
+        pack_metallic_roughness(name, rough_key.as_deref(), metal_key.as_deref(), tree, report);
+    let normal_texture = reference(used[1], base, tree, loaded);
+    let emissive_texture = reference(used[2], base, tree, loaded);
+    let mat = Material {
+        pbr_metallic_roughness: Some(Pbr {
+            base_color_factor: Some([
+                channel(color.x * factor),
+                channel(color.y * factor),
+                channel(color.z * factor),
+                channel(opacity),
+            ]),
+            base_color_texture,
+            metallic_factor: Some(if pbr.metalness.has_value {
+                channel(pbr.metalness.value_vec4.x)
+            } else if has_metal {
+                1.0
+            } else {
+                NO_METAL
+            }),
+            roughness_factor: Some(if pbr.roughness.has_value {
+                channel(pbr.roughness.value_vec4.x)
+            } else if has_rough {
+                1.0
+            } else {
+                FULL_ROUGH
+            }),
+            metallic_roughness_texture,
+        }),
+        normal_texture,
+        emissive_texture,
+        emissive_factor: emission.has_value.then(|| {
+            [
+                channel(emission.value_vec4.x),
+                channel(emission.value_vec4.y),
+                channel(emission.value_vec4.z),
+            ]
+        }),
+        alpha_mode,
+        ..Material::default()
+    };
+    (mat, dropped)
+}
+
 fn read_materials(scene: &ufbx::Scene, base: Option<&Path>, tree: &mut PartTree, report: &mut Report) -> Vec<String> {
     let mut taken = Names::default();
     let mut names: Vec<String> = Vec::new();
@@ -283,82 +441,9 @@ fn read_materials(scene: &ufbx::Scene, base: Option<&Path>, tree: &mut PartTree,
     let mut dropped_textures = 0;
     for (index, material) in scene.materials.iter().enumerate() {
         let name = taken.unique(&material.element.name, "material", index, report);
-        let pbr = &material.pbr;
-        let color = pbr.base_color.value_vec4;
-        let opacity = if pbr.opacity.has_value {
-            pbr.opacity.value_vec4.x
-        } else {
-            1.0
-        };
-        let factor = if pbr.base_factor.has_value {
-            pbr.base_factor.value_vec4.x
-        } else {
-            1.0
-        };
-        let emission = &pbr.emission_color;
-        let diffuse = pbr.base_color.texture.as_deref().or_else(|| {
-            let binding = material
-                .textures
-                .iter()
-                .find(|binding| binding.material_prop.to_lowercase().contains(DIFFUSE_PROP))?;
-            report.defaults.push(format!(
-                "material {name:?}: no base color texture; used the one bound to {:?}",
-                &*binding.material_prop
-            ));
-            Some(&*binding.texture)
-        });
-        let used = [diffuse, pbr.normal_map.texture.as_deref(), emission.texture.as_deref()];
-        dropped_textures += material
-            .textures
-            .iter()
-            .filter(|binding| {
-                !used
-                    .iter()
-                    .flatten()
-                    .any(|texture| texture.element.element_id == binding.texture.element.element_id)
-            })
-            .count();
-        #[allow(clippy::cast_possible_truncation)]
-        let channel = |value: f64| value as f32;
-        let base_color_texture = reference(diffuse, base, tree, &mut loaded);
-        let normal_texture = reference(used[1], base, tree, &mut loaded);
-        let emissive_texture = reference(used[2], base, tree, &mut loaded);
-        tree.materials.insert(
-            name.clone(),
-            Material {
-                pbr_metallic_roughness: Some(Pbr {
-                    base_color_factor: Some([
-                        channel(color.x * factor),
-                        channel(color.y * factor),
-                        channel(color.z * factor),
-                        channel(opacity),
-                    ]),
-                    base_color_texture,
-                    metallic_factor: Some(if pbr.metalness.has_value {
-                        channel(pbr.metalness.value_vec4.x)
-                    } else {
-                        NO_METAL
-                    }),
-                    roughness_factor: Some(if pbr.roughness.has_value {
-                        channel(pbr.roughness.value_vec4.x)
-                    } else {
-                        FULL_ROUGH
-                    }),
-                    metallic_roughness_texture: None,
-                }),
-                normal_texture,
-                emissive_texture,
-                emissive_factor: emission.has_value.then(|| {
-                    [
-                        channel(emission.value_vec4.x),
-                        channel(emission.value_vec4.y),
-                        channel(emission.value_vec4.z),
-                    ]
-                }),
-                alpha_mode: translucent(opacity),
-                ..Material::default()
-            },
-        );
+        let (mat, dropped) = read_one_material(material, &name, base, tree, &mut loaded, report);
+        dropped_textures += dropped;
+        tree.materials.insert(name.clone(), mat);
         names.push(name);
     }
     count_loss(
@@ -368,6 +453,150 @@ fn read_materials(scene: &ufbx::Scene, base: Option<&Path>, tree: &mut PartTree,
     );
     loaded.report(report);
     names
+}
+
+fn unique_image_key(tree: &PartTree, base: &str) -> String {
+    if !tree.images.contains_key(base) {
+        return base.to_owned();
+    }
+    let mut suffix = 2;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if !tree.images.contains_key(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn insert_png(tree: &mut PartTree, base: &str, width: u32, height: u32, rgba: Vec<u8>) -> Option<String> {
+    let png = encode_image(width, height, 4, &DecodedPixels::U8(rgba), "png").ok()?;
+    let key = unique_image_key(tree, base);
+    tree.images.insert(
+        key.clone(),
+        Image {
+            mime_type: "image/png".into(),
+            data: png.into(),
+        },
+    );
+    Some(key)
+}
+
+fn pack_opacity(
+    mat_name: &str,
+    diffuse_key: Option<String>,
+    opacity_key: Option<String>,
+    opacity: f64,
+    tree: &mut PartTree,
+    report: &mut Report,
+) -> (Option<TextureRef>, Option<AlphaMode>) {
+    let Some(op_key) = opacity_key else {
+        return (diffuse_key.map(TextureRef::new), translucent(opacity));
+    };
+    if diffuse_key.as_deref() == Some(op_key.as_str()) {
+        return (Some(TextureRef::new(op_key)), Some(AlphaMode::Blend));
+    }
+    let Ok(op_img) = tree
+        .images
+        .get(&op_key)
+        .ok_or(())
+        .and_then(|img| decode_rgba(&img.data).map_err(|_| ()))
+    else {
+        return (diffuse_key.map(TextureRef::new), translucent(opacity));
+    };
+    let (width, height, mut rgba) = if let Some(ref diff_key) = diffuse_key {
+        let Ok(diff_img) = tree
+            .images
+            .get(diff_key)
+            .ok_or(())
+            .and_then(|img| decode_rgba(&img.data).map_err(|_| ()))
+        else {
+            return (diffuse_key.map(TextureRef::new), translucent(opacity));
+        };
+        if diff_img.width != op_img.width || diff_img.height != op_img.height {
+            report.losses.push(format!(
+                "material {mat_name:?}: dropped opacity texture {op_key:?} (size {}x{} disagrees with base color {}x{})",
+                op_img.width, op_img.height, diff_img.width, diff_img.height
+            ));
+            return (diffuse_key.map(TextureRef::new), translucent(opacity));
+        }
+        (diff_img.width, diff_img.height, diff_img.rgba)
+    } else {
+        (op_img.width, op_img.height, vec![255; op_img.rgba.len()])
+    };
+    for (dst, src) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(op_img.rgba.as_chunks::<4>().0.iter())
+    {
+        dst[3] = src[0];
+    }
+    insert_png(tree, &format!("packed_albedo_{mat_name}"), width, height, rgba).map_or_else(
+        || (diffuse_key.map(TextureRef::new), translucent(opacity)),
+        |key| (Some(TextureRef::new(key)), Some(AlphaMode::Blend)),
+    )
+}
+
+fn pack_metallic_roughness(
+    mat_name: &str,
+    rough_key: Option<&str>,
+    metal_key: Option<&str>,
+    tree: &mut PartTree,
+    report: &mut Report,
+) -> (Option<TextureRef>, bool, bool) {
+    if let (Some(r), Some(m)) = (rough_key, metal_key)
+        && r == m
+    {
+        return (Some(TextureRef::new(r.to_owned())), true, true);
+    }
+    let r_img = rough_key
+        .and_then(|k| tree.images.get(k))
+        .and_then(|img| decode_rgba(&img.data).ok());
+    let mut m_img = metal_key
+        .and_then(|k| tree.images.get(k))
+        .and_then(|img| decode_rgba(&img.data).ok());
+    if let (Some(r), Some(m)) = (&r_img, &m_img)
+        && (r.width != m.width || r.height != m.height)
+    {
+        report.losses.push(format!(
+            "material {mat_name:?}: dropped metalness texture (size {}x{} disagrees with roughness {}x{})",
+            m.width, m.height, r.width, r.height
+        ));
+        m_img = None;
+    }
+    let (width, height) = match (&r_img, &m_img) {
+        (Some(r), _) => (r.width, r.height),
+        (None, Some(m)) => (m.width, m.height),
+        (None, None) => return (None, false, false),
+    };
+    let count = (width as usize) * (height as usize);
+    let mut rgba = vec![255_u8; count * 4];
+    if let Some(r) = &r_img {
+        for (dst, src) in rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(r.rgba.as_chunks::<4>().0.iter())
+        {
+            dst[1] = src[0];
+        }
+    }
+    if let Some(m) = &m_img {
+        for (dst, src) in rgba
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(m.rgba.as_chunks::<4>().0.iter())
+        {
+            dst[2] = src[0];
+        }
+    }
+    let used_rough = r_img.is_some();
+    let used_metal = m_img.is_some();
+    insert_png(tree, &format!("packed_mr_{mat_name}"), width, height, rgba).map_or((None, false, false), |key| {
+        (Some(TextureRef::new(key)), used_rough, used_metal)
+    })
 }
 
 fn reference(
@@ -417,20 +646,62 @@ struct Corners {
     keys: Vec<(u32, usize)>,
 }
 
-fn corner_key(mesh: &ufbx::Mesh, ix: usize) -> (u32, u32, u32) {
-    (
-        mesh.vertex_indices[ix],
-        if mesh.vertex_normal.exists {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct CornerKey {
+    point: u32,
+    normal: u32,
+    uv0: u32,
+    tangent: u32,
+    extra: Vec<u32>,
+}
+
+fn corner_key(mesh: &ufbx::Mesh, ix: usize) -> CornerKey {
+    let extra_uvs = mesh.uv_sets.len().saturating_sub(1);
+    let color_sets = if mesh.color_sets.is_empty() {
+        usize::from(mesh.vertex_color.exists)
+    } else {
+        mesh.color_sets.len()
+    };
+    let mut extra = Vec::with_capacity(extra_uvs + color_sets);
+    for uv_set in mesh.uv_sets.iter().skip(1) {
+        extra.push(if uv_set.vertex_uv.exists {
+            uv_set.vertex_uv.indices.get(ix).copied().unwrap_or(0)
+        } else {
+            0
+        });
+    }
+    if mesh.color_sets.is_empty() {
+        if mesh.vertex_color.exists {
+            extra.push(mesh.vertex_color.indices.get(ix).copied().unwrap_or(0));
+        }
+    } else {
+        for color_set in &mesh.color_sets {
+            extra.push(if color_set.vertex_color.exists {
+                color_set.vertex_color.indices.get(ix).copied().unwrap_or(0)
+            } else {
+                0
+            });
+        }
+    }
+    CornerKey {
+        point: mesh.vertex_indices[ix],
+        normal: if mesh.vertex_normal.exists {
             mesh.vertex_normal.indices[ix]
         } else {
             0
         },
-        if mesh.vertex_uv.exists {
+        uv0: if mesh.vertex_uv.exists {
             mesh.vertex_uv.indices[ix]
         } else {
             0
         },
-    )
+        tangent: if mesh.vertex_tangent.exists {
+            mesh.vertex_tangent.indices.get(ix).copied().unwrap_or(0)
+        } else {
+            0
+        },
+        extra,
+    }
 }
 
 struct PolygonMesh {
@@ -440,8 +711,8 @@ struct PolygonMesh {
 }
 
 fn build_polygons(mesh: &ufbx::Mesh, faces: &[ufbx::Face], flipped: bool) -> Result<PolygonMesh, Error> {
-    let mut found: BTreeMap<(u32, u32, u32), usize> = BTreeMap::new();
-    let mut polygons: Vec<Vec<(u32, u32, u32)>> = Vec::with_capacity(faces.len());
+    let mut found: BTreeMap<CornerKey, usize> = BTreeMap::new();
+    let mut polygons: Vec<Vec<CornerKey>> = Vec::with_capacity(faces.len());
     let mut sizes: Vec<u32> = Vec::with_capacity(faces.len());
     for &face in faces {
         let begin = face.index_begin as usize;
@@ -453,10 +724,10 @@ fn build_polygons(mesh: &ufbx::Mesh, faces: &[ufbx::Face], flipped: bool) -> Res
             .checked_add(len)
             .filter(|&end| end <= mesh.vertex_indices.len())
             .ok_or_else(|| input(FORMAT, "face corner range exceeds vertex_indices"))?;
-        let mut poly: Vec<(u32, u32, u32)> = Vec::with_capacity(len);
+        let mut poly: Vec<CornerKey> = Vec::with_capacity(len);
         for ix in begin..end {
             let key = corner_key(mesh, ix);
-            found.entry(key).or_insert(ix);
+            found.entry(key.clone()).or_insert(ix);
             poly.push(key);
         }
         if flipped {
@@ -465,11 +736,11 @@ fn build_polygons(mesh: &ufbx::Mesh, faces: &[ufbx::Face], flipped: bool) -> Res
         sizes.push(u32::try_from(len).map_err(|_| input(FORMAT, "polygon size exceeds u32"))?);
         polygons.push(poly);
     }
-    let order: Vec<((u32, u32, u32), usize)> = found.into_iter().collect();
-    let slots: HashMap<(u32, u32, u32), u32> = order
+    let order: Vec<(CornerKey, usize)> = found.into_iter().collect();
+    let slots: HashMap<CornerKey, u32> = order
         .iter()
         .enumerate()
-        .map(|(slot, &(key, _))| u32::try_from(slot).map(|slot| (key, slot)))
+        .map(|(slot, (key, _))| u32::try_from(slot).map(|slot| (key.clone(), slot)))
         .collect::<Result<_, _>>()
         .map_err(|_| input(FORMAT, "mesh has over 2^32 vertices"))?;
     let mut indices = Vec::with_capacity(sizes.iter().map(|&size| size as usize - 2).sum());
@@ -480,7 +751,7 @@ fn build_polygons(mesh: &ufbx::Mesh, faces: &[ufbx::Face], flipped: bool) -> Res
         }
     }
     let polygon_sizes = sizes.iter().any(|&size| size != 3).then(|| sizes.into());
-    let keys = order.into_iter().map(|((point, _, _), ix)| (point, ix)).collect();
+    let keys = order.into_iter().map(|(key, ix)| (key.point, ix)).collect();
     Ok(PolygonMesh {
         corners: Corners { keys },
         indices,
@@ -607,6 +878,71 @@ fn read_corner_uvs(
     Some(uvs)
 }
 
+fn read_extra_attributes(
+    mesh: &ufbx::Mesh,
+    corners: &Corners,
+    to_world: DMat4,
+    normal_matrix: DMat4,
+    neg_det: bool,
+) -> BTreeMap<String, Attribute> {
+    let mut attributes = BTreeMap::new();
+    for (i, uv_set) in mesh.uv_sets.iter().skip(1).enumerate() {
+        if !uv_set.vertex_uv.exists {
+            continue;
+        }
+        let values: Vec<f32> = corners
+            .keys
+            .iter()
+            .flat_map(|&(_, ix)| {
+                guarded_uv(&uv_set.vertex_uv.indices, &uv_set.vertex_uv.values, ix).unwrap_or([0.0; 2])
+            })
+            .collect();
+        let mut attr = Attribute::floats(2, values);
+        attr.level = Level::Corner;
+        attr.carry = Carry::LinearInIsland;
+        attributes.insert(format!("uv{}", i + 1), attr);
+    }
+    let color_layers: Vec<&ufbx::VertexVec4> = if mesh.color_sets.is_empty() {
+        mesh.vertex_color
+            .exists
+            .then_some(&mesh.vertex_color)
+            .into_iter()
+            .collect()
+    } else {
+        mesh.color_sets
+            .iter()
+            .filter(|set| set.vertex_color.exists)
+            .map(|set| &set.vertex_color)
+            .collect()
+    };
+    for (i, layer) in color_layers.into_iter().enumerate() {
+        let values: Vec<f32> = corners
+            .keys
+            .iter()
+            .flat_map(|&(_, ix)| guarded_color(&layer.indices, &layer.values, ix).unwrap_or([0.0, 0.0, 0.0, 1.0]))
+            .collect();
+        let mut attr = Attribute::floats(4, values);
+        attr.level = Level::Corner;
+        attr.carry = Carry::Linear;
+        let key = if i == 0 { "color".into() } else { format!("color{i}") };
+        attributes.insert(key, attr);
+    }
+    if mesh.vertex_tangent.exists {
+        let values: Vec<f32> = corners
+            .keys
+            .iter()
+            .flat_map(|&(_, ix)| {
+                guarded_tangent(to_world, normal_matrix, mesh, ix, neg_det).unwrap_or([1.0, 0.0, 0.0, 1.0])
+            })
+            .collect();
+        let mut attr = Attribute::floats(4, values);
+        attr.level = Level::Corner;
+        attr.carry = Carry::Linear;
+        attributes.insert("tangent".into(), attr);
+    }
+    attributes
+}
+
 fn read_mesh(
     node: &ufbx::Node,
     mesh: &ufbx::Mesh,
@@ -647,11 +983,12 @@ fn read_mesh(
             (Some(material), true) => format!("{}.{material}", node.element.name),
             _ => node.element.name.to_string(),
         };
+        let neg_det = to_world.determinant() < 0.0;
         let PolygonMesh {
             corners,
             indices,
             polygon_sizes,
-        } = build_polygons(mesh, &faces, to_world.determinant() < 0.0)?;
+        } = build_polygons(mesh, &faces, neg_det)?;
         let path = unique_path(tree, &name, &format!("mesh{}", tree.parts.len()), report)?;
         let positions: Column<[f32; 3]> = corners
             .keys
@@ -661,6 +998,7 @@ fn read_mesh(
         let point_ids: Column<u64> = corners.keys.iter().map(|&(point, _)| u64::from(point)).collect();
         let normals = read_corner_normals(mesh, &corners, normal_matrix, &path, report);
         let uvs = read_corner_uvs(mesh, &corners, &path, report);
+        let attributes = read_extra_attributes(mesh, &corners, to_world, normal_matrix, neg_det);
         let skinned = skin
             .map(|skin| skin_columns(skin, &corners, joints, tally))
             .or_else(|| rigid.map(|joint| rigid_columns(joint, corners.keys.len())));
@@ -677,6 +1015,7 @@ fn read_mesh(
                 uvs,
                 joints: joint_slots,
                 weights: weight_slots,
+                attributes,
                 morphs,
                 material,
                 ..Mesh::default()
@@ -756,13 +1095,6 @@ fn report_dropped(scene: &ufbx::Scene, joints: &Joints, report: &mut Report) {
         .iter()
         .map(|mesh| mesh.skin_deformers.len().saturating_sub(1))
         .sum();
-    let extra_uv = scene
-        .meshes
-        .iter()
-        .map(|mesh| mesh.uv_sets.len().saturating_sub(1))
-        .sum();
-    let colors = scene.meshes.iter().map(|mesh| mesh.color_sets.len()).sum();
-    let tangents = scene.meshes.iter().filter(|mesh| mesh.vertex_tangent.exists).count();
     let non_triangles = scene
         .meshes
         .iter()
@@ -789,12 +1121,6 @@ fn report_dropped(scene: &ufbx::Scene, joints: &Joints, report: &mut Report) {
         ),
         (multi_skin, "skin deformers beyond the first of a mesh"),
         (dual, "dual-quaternion or blended skin deformers (skinned linearly)"),
-        (extra_uv, "UV sets beyond the first"),
-        (colors, "vertex color sets"),
-        (
-            tangents,
-            "meshes' tangents (Kata computes them from normals and UVs on demand)",
-        ),
         (non_triangles, "point and line faces"),
         (scene.cache_deformers.len(), "geometry cache deformers"),
         (scene.constraints.len(), "constraints"),

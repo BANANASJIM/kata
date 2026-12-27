@@ -1730,3 +1730,92 @@ def test_transfer_report_summarizes_actual_distances_and_limits_ids(method: str)
     assert report["max_distance_m"] == pytest.approx(1.0)
     assert report["worst_point_ids"] == target.point["id"][-16:][::-1].tolist()
     assert report["confident_vertices"] + report["inpainted_vertices"] + report["fallback_vertices"] == count
+
+
+@pytest.mark.gpu
+def test_strand_trial_applies_drivers_during_pose_evaluation() -> None:
+    # A driven body flap hangs under `root` and rotates with `head` via a driver;
+    # when `head` turns, the driven flap swings into a hanging hair strand.
+    base = rig.append_chains(
+        chains=[
+            [
+                ("root", [0.0, 1.0, 0.0]),
+                ("head", [0.0, 1.1, 0.0]),
+                ("strand_0", [0.0, 1.0, -0.15]),
+                ("strand_1", [0.0, 0.7, -0.15]),
+            ],
+        ]
+    )
+    skel = rig.append_chains(base, parent="root", chains=[[("flap", [0.0, 1.0, 0.0]), ("flap_tip", [0.0, 0.7, 0.0])]])
+    table = {"lock": {"joints": ["strand_0", "strand_1"], "parent": "head"}}
+    lock = Geometry.polygons([[-0.01, 1.0, -0.15], [0.01, 1.0, -0.15], [0.0, 0.7, -0.15]], [0, 1, 2])
+    # Closed box attached to `flap` sitting in front (+Z) at rest, swinging into -Z when `flap` turns 180 deg.
+    box = Geometry.polygons(
+        [
+            [-0.1, 0.65, 0.10],
+            [0.1, 0.65, 0.10],
+            [0.1, 0.95, 0.10],
+            [-0.1, 0.95, 0.10],
+            [-0.1, 0.65, 0.20],
+            [0.1, 0.65, 0.20],
+            [0.1, 0.95, 0.20],
+            [-0.1, 0.95, 0.20],
+        ],
+        [
+            0,
+            2,
+            1,
+            0,
+            3,
+            2,
+            4,
+            5,
+            6,
+            4,
+            6,
+            7,
+            0,
+            1,
+            5,
+            0,
+            5,
+            4,
+            2,
+            3,
+            7,
+            2,
+            7,
+            6,
+            0,
+            4,
+            7,
+            0,
+            7,
+            3,
+            1,
+            2,
+            6,
+            1,
+            6,
+            5,
+        ],
+    ).replace(
+        point={
+            "skin_joint": np.full((8, 1), skel.names.index("flap"), dtype=np.uint16),
+            "skin_weight": np.ones((8, 1), dtype=np.float32),
+        },
+        whole={"joints": skel.names},
+    )
+    bound, _ = skin.bind_chains(lock, skel, chains=table)
+    springs, _ = rig.spring_bones(skel, chains=table)
+    poses = {"turn": {"head": {"axis": [0, 1, 0], "degrees": 180}}}
+    drivers = Data({"flap": {"source": "head", "weight": 1.0}})
+
+    # Without drivers, `flap` stays at +Z while `lock` swings to +Z (wait: lock moves with head to +Z!).
+    # With drivers, BOTH `lock` and `flap` rotate 180 deg together (so `flap` stays opposite `lock` -> 0 clipping).
+    _, rep_no_drv = skin.strand_trial(bound, skel, spring_bones=springs, chains=table, poses=poses, flap=box)
+    _, rep_with_drv = skin.strand_trial(
+        bound, skel, spring_bones=springs, chains=table, poses=poses, drivers=drivers, flap=box
+    )
+    assert "lock" in rep_no_drv["inside"], "without drivers, lock swings into static +Z box"
+    assert "lock" not in rep_with_drv["inside"], "with drivers, driven box rotates away with head"

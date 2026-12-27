@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kata_image::{DecodedImage, DecodedPixels, decode_image, decode_rgba, encode_image};
@@ -8,6 +8,7 @@ use numpy::PyReadonlyArrayDyn;
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
+use serde_json::{Map, Value, json};
 
 use super::super::{Part, Skeleton, owned, to_python};
 use super::input;
@@ -88,8 +89,44 @@ pub(super) fn kernel_import<'py>(
         let pixels = owned(py, &decoded.rgba, &[decoded.height as usize, decoded.width as usize, 4])?;
         images.set_item(name, (pixels, *colorspace))?;
     }
-    let mapping = (!loaded.tree.mapping.is_empty())
-        .then(|| to_python(py, &loaded.tree.mapping))
+    let mapping = (!loaded.tree.mapping.is_empty() || !loaded.tree.expression_options.is_empty())
+        .then(|| {
+            let mut root = Map::new();
+            if !loaded.tree.mapping.bones.is_empty() {
+                root.insert("bones".into(), json!(&loaded.tree.mapping.bones));
+            }
+            let expr_names: BTreeSet<&String> = loaded
+                .tree
+                .mapping
+                .expressions
+                .keys()
+                .chain(loaded.tree.expression_options.keys())
+                .collect();
+            if !expr_names.is_empty() {
+                let mut exprs = Map::new();
+                for name in expr_names {
+                    let binds = loaded.tree.mapping.expressions.get(name);
+                    let opts = loaded.tree.expression_options.get(name).filter(|o| !o.is_empty());
+                    if let Some(opts) = opts {
+                        let mut obj = serde_json::to_value(opts)
+                            .expect("expression options serialize")
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default();
+                        if let Some(binds) = binds
+                            && !binds.is_empty()
+                        {
+                            obj.insert("morphs".into(), json!(binds));
+                        }
+                        exprs.insert(name.clone(), Value::Object(obj));
+                    } else if let Some(binds) = binds {
+                        exprs.insert(name.clone(), json!(binds));
+                    }
+                }
+                root.insert("expressions".into(), Value::Object(exprs));
+            }
+            to_python(py, &Value::Object(root))
+        })
         .transpose()?;
     let drivers = (!loaded.tree.drivers.is_empty())
         .then(|| to_python(py, &loaded.tree.drivers))

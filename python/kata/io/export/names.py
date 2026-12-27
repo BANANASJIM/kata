@@ -20,6 +20,28 @@ if TYPE_CHECKING:
 
 type Binds = list[dict[str, Any]]
 _NAMED = 8
+_BLINK_NAMES = frozenset({"eye.blink", "eye.blink.L", "eye.blink.R"})
+_EYE_CLOSING_NAMES = frozenset(
+    {"happy", "relaxed", "eye.smile", "eye.smile.L", "eye.smile.R", "eye.wink.L", "eye.wink.R"}
+)
+_EXPRESSION_OPTION_KEYS = frozenset(
+    {
+        "morphs",
+        "morphTargetBinds",
+        "material_colors",
+        "materialColorBinds",
+        "texture_transforms",
+        "textureTransformBinds",
+        "is_binary",
+        "isBinary",
+        "override_blink",
+        "overrideBlink",
+        "override_look_at",
+        "overrideLookAt",
+        "override_mouth",
+        "overrideMouth",
+    }
+)
 
 
 def _bind(parts: Mapping[str, Mapping[str, Any]], morph: str, weight: float) -> Binds:
@@ -104,10 +126,21 @@ def _compounds(
     return found
 
 
-def _tell_idle(expressions: Mapping[str, Binds], parts: Mapping[str, Mapping[str, Any]], manifest: list[Any]) -> None:
+def _morph_rows(entry: Any) -> list[dict[str, Any]]:
+    if isinstance(entry, list):
+        return entry
+    if isinstance(entry, dict):
+        rows = entry.get("morphs") or entry.get("morphTargetBinds") or []
+        return rows if isinstance(rows, list) else []
+    return []
+
+
+def _tell_idle(expressions: Mapping[str, Any], parts: Mapping[str, Mapping[str, Any]], manifest: list[Any]) -> None:
     """Name the morphs the file holds and nothing drives."""
     protocol = native.protocol()
-    known = {row["morph"] for rows in expressions.values() for row in rows} | set(protocol["internal_morphs"]["names"])
+    known = {row["morph"] for entry in expressions.values() for row in _morph_rows(entry)} | set(
+        protocol["internal_morphs"]["names"]
+    )
     spoken = tuple(f"{prefix}." for prefix in protocol["internal_morphs"]["prefixes"])
     sides = tuple(f".{side}" for side in protocol["skeleton"]["sides"])
     idle = sorted(
@@ -132,17 +165,46 @@ def _explicit(expressions: Any, gaze: set[str], turns: dict[str, Any]) -> dict[s
         raise TypeError(message)
     explicit = dict(expressions)
     for name, pose in explicit.items():
-        if name not in gaze or not isinstance(pose, dict):
+        if not isinstance(pose, dict):
             continue
-        if set(pose) != {"morphs", "joints"}:
+        if name in gaze and "joints" in pose:
+            rest = {k: v for k, v in pose.items() if k != "joints"}
+            if "morphs" not in rest or not set(rest) <= _EXPRESSION_OPTION_KEYS:
+                message = f"mapping.expressions[{name!r}] needs 'morphs' and 'joints'"
+                raise ValueError(message)
+            if not isinstance(rest["morphs"], list) or not isinstance(pose["joints"], dict):
+                message = f"mapping.expressions[{name!r}] needs a list of morphs and a mapping of joints"
+                raise TypeError(message)
+            turns[name] = pose["joints"]
+            explicit[name] = rest["morphs"] if set(rest) == {"morphs"} else rest
+        elif name in gaze and not (set(pose) & (_EXPRESSION_OPTION_KEYS - {"morphs"})):
             message = f"mapping.expressions[{name!r}] needs 'morphs' and 'joints'"
             raise ValueError(message)
-        if not isinstance(pose["morphs"], list) or not isinstance(pose["joints"], dict):
-            message = f"mapping.expressions[{name!r}] needs a list of morphs and a mapping of joints"
-            raise TypeError(message)
-        turns[name] = pose["joints"]
-        explicit[name] = pose["morphs"]
     return explicit
+
+
+def _default_eye_closing_overrides(expressions: dict[str, Any], manifest: list[dict[str, Any]]) -> dict[str, Any]:
+    if not (_BLINK_NAMES & expressions.keys()):
+        return expressions
+    updated = dict(expressions)
+    for name, entry in expressions.items():
+        if name not in _EYE_CLOSING_NAMES:
+            continue
+        if isinstance(entry, list):
+            updated[name] = {"morphs": entry, "override_blink": "block"}
+        elif isinstance(entry, dict):
+            if "override_blink" in entry or "overrideBlink" in entry:
+                continue
+            updated[name] = {**entry, "override_blink": "block"}
+        else:
+            continue
+        _manifest_entry(
+            manifest,
+            "defaulted",
+            f"expression {name}",
+            "override_blink='block' to prevent blink colliding with eye-closing expression",
+        )
+    return updated
 
 
 def standard_mapping(
@@ -172,10 +234,15 @@ def standard_mapping(
     else:
         told: list[str] = []
         found = _named(controls, parts, told) | _composed(table, collected, turns, told)
-        given["expressions"] = _compounds(found, parts, told) | found
+        given["expressions"] = _default_eye_closing_overrides(
+            _compounds(found, parts, told) | found,
+            manifest,
+        )
         named = ", ".join(given["expressions"]) or "none"
         _manifest_entry(manifest, "defaulted", "mapping.expressions", f"from names: {named}")
         for line in told:
             _manifest_entry(manifest, "defaulted", "mapping.expressions", line)
         _tell_idle(given["expressions"], parts, manifest)
+    if "expressions" in given and isinstance(given["expressions"], dict) and "expressions" in (mapping or {}):
+        given["expressions"] = _default_eye_closing_overrides(given["expressions"], manifest)
     return given, turns

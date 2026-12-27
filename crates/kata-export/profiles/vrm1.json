@@ -78,7 +78,7 @@
   "meta": {
     "required": ["name", "authors"],
     "defaults": {"licenseUrl": "https://vrm.dev/licenses/1.0/"},
-    "types": {"name": "string", "version": "string", "copyrightInformation": "string", "contactInformation": "string", "thirdPartyLicenses": "string", "licenseUrl": "string", "otherLicenseUrl": "string", "authors": "strings", "references": "strings", "allowExcessivelyViolentUsage": "boolean", "allowExcessivelySexualUsage": "boolean", "allowPoliticalOrReligiousUsage": "boolean", "allowAntisocialOrHateUsage": "boolean", "allowRedistribution": "boolean", "avatarPermission": "string", "commercialUsage": "string", "creditNotation": "string", "modification": "string"},
+    "types": {"name": "string", "version": "string", "copyrightInformation": "string", "contactInformation": "string", "thirdPartyLicenses": "string", "licenseUrl": "string", "otherLicenseUrl": "string", "thumbnailImage": "image", "authors": "strings", "references": "strings", "allowExcessivelyViolentUsage": "boolean", "allowExcessivelySexualUsage": "boolean", "allowPoliticalOrReligiousUsage": "boolean", "allowAntisocialOrHateUsage": "boolean", "allowRedistribution": "boolean", "avatarPermission": "string", "commercialUsage": "string", "creditNotation": "string", "modification": "string"},
     "enums": {"avatarPermission": ["onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"], "commercialUsage": ["personalNonProfit", "personalProfit", "corporation"], "creditNotation": ["required", "unnecessary"], "modification": ["prohibited", "allowModification", "allowModificationRedistribution"]}
   },
   "rest": {

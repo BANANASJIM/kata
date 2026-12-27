@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -25,8 +27,6 @@ from kata.io.export.common import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from numpy.typing import NDArray
 
     from kata.core.value import Value
@@ -128,6 +128,10 @@ class _ImageRegistry:
         self.spaces[key] = space
         return key
 
+    def register_value(self, base_name: str, image: Image, target_space: Literal["srgb", "linear"]) -> str:
+        pixels = self.convert_rgba8(image, base_name, target_space)
+        return self.add_packed(base_name, pixels, target_space)
+
     def convert_rgba8(
         self,
         image: Image,
@@ -202,6 +206,61 @@ def _tex_coord(binding: Mapping[str, Any], subject: str) -> int:
     return raw
 
 
+_TRANSFORM_KEYS = frozenset({"offset", "scale", "rotation"})
+_TRANSFORM_EPS = 1e-6
+
+
+def _valid_finite_number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _parse_transform_vec2(raw: Any, label: str, default: tuple[float, float]) -> list[float] | None:
+    if (
+        not isinstance(raw, (list, tuple))
+        or len(raw) != _IMAGE_2D_NDIM
+        or not all(_valid_finite_number(v) for v in raw)
+    ):
+        message = f"{label} must be two finite numbers, got {raw!r}"
+        raise ValueError(message)
+    vals = [float(raw[0]), float(raw[1])]
+    if abs(vals[0] - default[0]) > _TRANSFORM_EPS or abs(vals[1] - default[1]) > _TRANSFORM_EPS:
+        return vals
+    return None
+
+
+def _map_texture_transform(transform: Any, subject: str) -> dict[str, Any] | None:
+    if transform is None:
+        return None
+    if not isinstance(transform, Mapping):
+        message = f"{subject}: texture transform must be a mapping, got {type(transform).__name__}"
+        raise TypeError(message)
+    unknown = sorted(set(transform) - _TRANSFORM_KEYS)
+    if unknown:
+        message = f"{subject}: unknown texture transform keys {unknown}; allowed: {sorted(_TRANSFORM_KEYS)}"
+        raise ValueError(message)
+    out: dict[str, Any] = {}
+    for vec_key, default in (("offset", (0.0, 0.0)), ("scale", (1.0, 1.0))):
+        if vec_key in transform:
+            parsed = _parse_transform_vec2(transform[vec_key], f"{subject}: transform.{vec_key}", default)
+            if parsed is not None:
+                out[vec_key] = parsed
+    if "rotation" in transform:
+        rot = transform["rotation"]
+        if not _valid_finite_number(rot):
+            message = f"{subject}: transform.rotation must be a finite number (radians), got {rot!r}"
+            raise ValueError(message)
+        if abs(float(rot)) > _TRANSFORM_EPS:
+            out["rotation"] = float(rot)
+    return out or None
+
+
+def _attach_transform(ref: dict[str, Any], binding: Mapping[str, Any], subject: str) -> dict[str, Any]:
+    khr_tf = _map_texture_transform(binding.get("transform"), subject)
+    if khr_tf is not None:
+        ref["extensions"] = {**ref.get("extensions", {}), "KHR_texture_transform": khr_tf}
+    return ref
+
+
 def _make_tex_ref(  # noqa: PLR0913
     binding: Mapping[str, Any],
     images: _ImageRegistry,
@@ -218,7 +277,7 @@ def _make_tex_ref(  # noqa: PLR0913
     sampler = _map_sampler(binding.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
-    return ref
+    return _attach_transform(ref, binding, subject)
 
 
 def _extract_linear_channel(
@@ -316,7 +375,7 @@ def _pack_metallic_roughness(
     sampler = _map_sampler(primary.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
-    return ref, (None, None)
+    return _attach_transform(ref, primary, subject), (None, None)
 
 
 def _pack_base_with_alpha(
@@ -364,7 +423,7 @@ def _pack_base_with_alpha(
     sampler = _map_sampler(primary.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
-    return ref
+    return _attach_transform(ref, primary, subject)
 
 
 def _is_gltf_anisotropy_map(binding: Mapping[str, Any], values: Mapping[str, Value]) -> bool:
@@ -417,4 +476,4 @@ def _pack_anisotropy_texture(
     sampler = _map_sampler(binding.get("sampler"), subject, manifest)
     if sampler is not None:
         ref["sampler"] = sampler
-    return ref
+    return _attach_transform(ref, binding, subject)

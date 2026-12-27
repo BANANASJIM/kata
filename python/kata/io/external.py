@@ -17,7 +17,7 @@ import numpy as np
 from kata.core import packing
 from kata.core.value import Data, Geometry, Image
 from kata.io._anisotropy import follows_tangent
-from kata.io._mtoon import mtoon_to_structured
+from kata.io._mtoon import extract_texture_transform, mtoon_to_structured
 from kata.io.image import decode_image_bytes
 from kata.kernels import native, usd
 from kata.kernels.materialx.graph import roughness_axes
@@ -53,7 +53,12 @@ def _binding(tex: Mapping[str, Any], *, scale: bool = False, subject: str, losse
         out["scale"] = float(tex["scale"])
     if tex.get("sampler") is not None:
         out["sampler"] = dict(tex["sampler"])
-    allowed = {"image", "texCoord", "sampler", *({"scale"} if scale else ())}
+    transform, tf_tc = extract_texture_transform(tex, subject=subject, losses=losses)
+    if tf_tc is not None:
+        out["texcoord"] = tf_tc
+    if transform is not None:
+        out["transform"] = transform
+    allowed = {"image", "texCoord", "sampler", "extensions", *({"scale"} if scale else ())}
     for field, val in tex.items():
         if field not in allowed and val is not None:
             losses.append(f"{subject}: texture.{field}")

@@ -2583,3 +2583,509 @@ def test_vrm_mtoon_non_black_rim_emits_fresnel_power_default(tmp_path: Path) -> 
     vrm_black, _ = kata.export_vrm(vals_black, meta=META)
     mtoon_black = _gltf_json(vrm_black)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
     assert "parametricRimFresnelPowerFactor" not in mtoon_black
+
+
+def test_pose_driver_in_drivers_slot_does_not_crash_glb_or_vrm_export(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    pose_driver = Data(
+        {
+            "kind": "pose_driver",
+            "driver_joints": ["UpperArm.L"],
+            "driven_joints": ["LowerArm.L"],
+            "morphs": [],
+            "controls": [],
+            "sample_names": ["s0"],
+        },
+        {"centers": np.zeros((1, 3), dtype=np.float64), "weights": np.zeros((1, 6), dtype=np.float64)},
+    )
+    values["drivers"] = pose_driver
+
+    glb_bytes, glb_report = kata.export_glb(values)
+    assert glb_bytes[:4] == b"glTF"
+    assert any(
+        entry["kind"] == "dropped" and "pose_driver" in entry["note"] and "export_usd" in entry["note"]
+        for entry in glb_report["manifest"]
+    )
+
+    vrm_bytes, vrm_report = kata.export_vrm(values, meta=META, mapping={"bones": BONES, "expressions": {}})
+    assert vrm_bytes[:4] == b"glTF"
+    assert any(
+        entry["kind"] == "dropped" and "pose_driver" in entry["note"] and "export_usd" in entry["note"]
+        for entry in vrm_report["manifest"]
+    )
+    out = tmp_path / "with_pose_driver.vrm"
+    out.write_bytes(vrm_bytes)
+    assert _validate_vrm(out)["issues"]["numErrors"] == 0
+
+    # Mixed driver mapping keeps valid VRM node constraints and drops only nested pose_driver entries.
+    mixed = {
+        "LowerArm.L": {"source": "UpperArm.L", "weight": 0.5, "roll": "X"},
+        "psd_arm": pose_driver.to_plain(),
+    }
+    vrm_mixed, mixed_report = kata.export_vrm(
+        values, meta=META, mapping={"bones": BONES, "expressions": {}}, drivers=mixed
+    )
+    root_mixed = _gltf_json(vrm_mixed)
+    assert "VRMC_node_constraint" in root_mixed["extensionsUsed"]
+    assert any(
+        entry["kind"] == "dropped" and entry["subject"] == "driver psd_arm" for entry in mixed_report["manifest"]
+    )
+
+
+def test_vrm1_expressions_options_material_color_texture_transform_and_overrides(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    values["part/head/face"] = face.replace(
+        point={
+            "morph/smile": np.tile([0.0, 0.01, 0.0], (4, 1)).astype(np.float32),
+            "morph/relaxed": np.tile([0.0, 0.005, 0.0], (4, 1)).astype(np.float32),
+        }
+    )
+    mapping = {
+        "bones": BONES,
+        "expressions": {
+            "eye.blink": [{"part": "part/head/face", "morph": "blink", "weight": 1.0}],
+            "happy": [{"part": "part/head/face", "morph": "smile", "weight": 1.0}],
+            "relaxed": {
+                "morphs": [{"part": "part/head/face", "morph": "relaxed", "weight": 1.0}],
+                "override_blink": "none",
+            },
+            "fx.blush": {
+                "material_colors": [
+                    {"material": "material/skin", "type": "color", "target_value": [1.0, 0.6, 0.6, 1.0]}
+                ],
+                "is_binary": True,
+                "override_mouth": "blend",
+            },
+            "eye.star": {
+                "texture_transforms": [{"material": "skin", "scale": [0.5, 0.5], "offset": [0.5, 0.0]}],
+                "is_binary": True,
+            },
+        },
+    }
+    vrm_bytes, report = kata.export_vrm(values, meta=META, mapping=mapping)
+    out = tmp_path / "expr_options.vrm"
+    out.write_bytes(vrm_bytes)
+    assert _validate_vrm(out)["issues"]["numErrors"] == 0
+
+    root = _gltf_json(vrm_bytes)
+    exprs = root["extensions"]["VRMC_vrm"]["expressions"]
+    assert exprs["preset"]["happy"]["overrideBlink"] == "block"
+    assert any(
+        e["kind"] == "defaulted" and e["subject"] == "expression happy" and "override_blink" in e["note"]
+        for e in report["manifest"]
+    )
+    # Explicit override_blink="none" is respected.
+    assert "overrideBlink" not in exprs["preset"]["relaxed"]
+    blush = exprs["custom"]["fx.blush"]
+    assert blush["isBinary"] is True
+    assert blush["overrideMouth"] == "blend"
+    assert blush["materialColorBinds"] == [
+        {"material": 0, "type": "color", "targetValue": pytest.approx([1.0, 0.6, 0.6, 1.0])}
+    ]
+    star = exprs["custom"]["eye.star"]
+    assert star["isBinary"] is True
+    assert star["textureTransformBinds"] == [
+        {"material": 0, "scale": pytest.approx([0.5, 0.5]), "offset": pytest.approx([0.5, 0.0])}
+    ]
+
+    # Round-trip back via kata.io.external.read with zero expression losses.
+    back, read_report = kata.io.external.read(out)
+    assert not any("VRMC_vrm expression" in loss for loss in read_report["losses"]), read_report["losses"]
+    back_map = back["mapping"]
+    assert isinstance(back_map, Data)
+    back_exprs = back_map.to_plain()["expressions"]
+    assert back_exprs["happy"]["override_blink"] == "block"
+    assert isinstance(back_exprs["relaxed"], list)
+    assert back_exprs["fx.blush"]["is_binary"] is True
+    assert back_exprs["fx.blush"]["override_mouth"] == "blend"
+    assert back_exprs["fx.blush"]["material_colors"] == [
+        {"material": "skin", "type": "color", "target_value": pytest.approx([1.0, 0.6, 0.6, 1.0])}
+    ]
+    assert back_exprs["eye.star"]["texture_transforms"] == [
+        {"material": "skin", "scale": pytest.approx([0.5, 0.5]), "offset": pytest.approx([0.5, 0.0])}
+    ]
+
+
+def test_vrm1_meta_thumbnail_image_embeds_and_validates(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    thumb = Image(np.full((4, 4, 4), [64, 128, 220, 255], dtype=np.uint8), "srgb")
+    values["image/thumb"] = thumb
+
+    # 1. Slot path "image/<slot>" (image is unused by any material, must not be pruned).
+    vrm_slot, report_slot = kata.export_vrm(
+        values,
+        meta={**META, "thumbnailImage": "image/thumb"},
+        mapping={"bones": BONES, "expressions": {}},
+    )
+    root_slot = _gltf_json(vrm_slot)
+    thumb_idx = root_slot["extensions"]["VRMC_vrm"]["meta"]["thumbnailImage"]
+    assert isinstance(thumb_idx, int)
+    assert 0 <= thumb_idx < len(root_slot["images"])
+    assert root_slot["images"][thumb_idx]["name"] == "thumb"
+    assert any(e["subject"] == "meta.thumbnailImage" for e in report_slot["manifest"])
+    out_slot = tmp_path / "thumb_slot.vrm"
+    out_slot.write_bytes(vrm_slot)
+    assert _validate_vrm(out_slot)["issues"]["numErrors"] == 0
+
+    # 2. Inline Image value in meta["thumbnailImage"].
+    vrm_inline, _ = kata.export_vrm(
+        _humanoid_values(),
+        meta={**META, "thumbnailImage": thumb},
+        mapping={"bones": BONES, "expressions": {}},
+    )
+    root_inline = _gltf_json(vrm_inline)
+    inline_idx = root_inline["extensions"]["VRMC_vrm"]["meta"]["thumbnailImage"]
+    assert isinstance(inline_idx, int)
+    assert 0 <= inline_idx < len(root_inline["images"])
+    out_inline = tmp_path / "thumb_inline.vrm"
+    out_inline.write_bytes(vrm_inline)
+    assert _validate_vrm(out_inline)["issues"]["numErrors"] == 0
+
+
+def test_vrm1_aim_constraint_and_proximal_twist_export_roundtrip(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    skel = values["skeleton"]
+    assert isinstance(skel, Skeleton)
+    twisted = rig.twist_chain(skel, "UpperArm.L", "LowerArm.L", count=2, mode="proximal")
+    grown = twisted["skeleton"]
+    drivers = twisted["drivers"]
+    assert isinstance(grown, Skeleton)
+    assert isinstance(drivers, Data)
+    assert all(0.0 <= float(d["weight"]) <= 1.0 for d in drivers.value.values())
+    values["skeleton"] = grown
+    values["drivers"] = drivers
+
+    vrm_bytes, _ = kata.export_vrm(values, meta=META, mapping={"bones": BONES, "expressions": {}})
+    out = tmp_path / "proximal_twist.vrm"
+    out.write_bytes(vrm_bytes)
+    assert _validate_vrm(out)["issues"]["numErrors"] == 0
+
+    root = _gltf_json(vrm_bytes)
+    assert "VRMC_node_constraint" in root["extensionsUsed"]
+    nodes_by_name = {n["name"]: n for n in root["nodes"]}
+    swing_ext = nodes_by_name["twist.UpperArm.L.swing"]["extensions"]["VRMC_node_constraint"]
+    assert swing_ext["constraint"]["aim"]["aimAxis"] == "PositiveX"
+    assert swing_ext["constraint"]["aim"]["weight"] == pytest.approx(1.0)
+
+    back, read_report = kata.io.external.read(out)
+    assert not any("VRMC_node_constraint" in loss for loss in read_report["losses"])
+    back_drivers = back["drivers"]
+    assert isinstance(back_drivers, Data)
+    assert back_drivers.value["twist.UpperArm.L.swing"]["aim"] == "PositiveX"
+    assert back_drivers.value["twist.UpperArm.L.01"]["roll"] == "X"
+
+
+def test_khr_texture_transform_roundtrips_glb_and_vrm(tmp_path: Path) -> None:
+    tf_pbr = {"offset": [0.25, 0.5], "scale": [0.5, 0.5], "rotation": 0.25}
+    tf_toon = {"offset": [0.1, 0.2], "scale": [2.0, 2.0]}
+    values = _humanoid_values(
+        material_data={
+            "open_pbr": {"base_color": {"image": "image/albedo", "transform": tf_pbr}},
+            "kata_toon": {"shade_color": {"image": "image/albedo", "transform": tf_toon}},
+            "draw": {},
+        }
+    )
+    vrm_bytes, _ = kata.export_vrm(values, meta=META, mapping={"bones": BONES, "expressions": {}})
+    out = tmp_path / "tex_transform.vrm"
+    out.write_bytes(vrm_bytes)
+    assert _validate_vrm(out)["issues"]["numErrors"] == 0
+
+    root = _gltf_json(vrm_bytes)
+    assert "KHR_texture_transform" in root["extensionsUsed"]
+    mat = root["materials"][0]
+    pbr_tf = mat["pbrMetallicRoughness"]["baseColorTexture"]["extensions"]["KHR_texture_transform"]
+    assert pbr_tf["offset"] == pytest.approx(tf_pbr["offset"])
+    assert pbr_tf["scale"] == pytest.approx(tf_pbr["scale"])
+    assert pbr_tf["rotation"] == pytest.approx(tf_pbr["rotation"])
+    toon_tf = mat["extensions"]["VRMC_materials_mtoon"]["shadeMultiplyTexture"]["extensions"]["KHR_texture_transform"]
+    assert toon_tf["offset"] == pytest.approx(tf_toon["offset"])
+    assert toon_tf["scale"] == pytest.approx(tf_toon["scale"])
+
+    back, read_report = kata.io.external.read(out)
+    assert not any("texture.extensions" in loss for loss in read_report["losses"]), read_report["losses"]
+    mat_back = back["material/skin"]
+    assert isinstance(mat_back, Data)
+    got_pbr_tf = mat_back.value["open_pbr"]["base_color"]["transform"]
+    assert got_pbr_tf["offset"] == pytest.approx(tf_pbr["offset"])
+    assert got_pbr_tf["scale"] == pytest.approx(tf_pbr["scale"])
+    assert got_pbr_tf["rotation"] == pytest.approx(tf_pbr["rotation"])
+    got_toon_tf = mat_back.value["kata_toon"]["shade_color"]["transform"]
+    assert got_toon_tf["offset"] == pytest.approx(tf_toon["offset"])
+    assert got_toon_tf["scale"] == pytest.approx(tf_toon["scale"])
+
+
+def _run_three_vrm_probe(vrm_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    tools = TOOLS / "vrm-validator"
+    if not (tools / "node_modules/@pixiv/three-vrm").is_dir():
+        pytest.skip("run pixi run vrm-validator to install three-vrm")
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+import { readFileSync } from "node:fs";
+import { VRMLoaderPlugin } from "@pixiv/three-vrm";
+import { Quaternion, Vector3 } from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+globalThis.self = globalThis;
+globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
+
+const [file, rawCfg] = process.argv.slice(1);
+const cfg = JSON.parse(rawCfg);
+const loader = new GLTFLoader().register((parser) => new VRMLoaderPlugin(parser));
+const bytes = readFileSync(file);
+const asset = await loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), "");
+const vrm = asset.userData.vrm;
+const gltfNodes = await asset.parser.getDependencies("node");
+const byName = new Map();
+(asset.parser.json.nodes || []).forEach((n, idx) => {
+  if (n && n.name) byName.set(n.name, gltfNodes[idx]);
+});
+vrm.scene.updateMatrixWorld(true);
+
+const worldState = (name) => {
+  const obj = byName.get(name);
+  if (!obj) throw new Error(`missing node ${name}`);
+  const pos = new Vector3();
+  const quat = new Quaternion();
+  obj.getWorldPosition(pos);
+  obj.getWorldQuaternion(quat);
+  return { pos: pos.toArray(), quat: [quat.x, quat.y, quat.z, quat.w], localQ: obj.quaternion.toArray() };
+};
+
+const before = {};
+for (const name of cfg.observe) before[name] = worldState(name);
+
+vrm.update(1 / 60);
+vrm.scene.updateMatrixWorld(true);
+const afterRest = {};
+for (const name of cfg.observe) afterRest[name] = worldState(name);
+
+if (vrm.humanoid) vrm.humanoid.autoUpdateHumanBones = false;
+const posed = {};
+for (const [label, turns] of Object.entries(cfg.poses || {})) {
+  // Restore rest local rotations for all turned nodes before each pose.
+  for (const [jName, origQ] of Object.entries(cfg.restReset || {})) {
+    const o = byName.get(jName);
+    o.quaternion.set(origQ[0], origQ[1], origQ[2], origQ[3]);
+  }
+  for (const [jName, [ax, ay, az, deg]] of Object.entries(turns)) {
+    const o = byName.get(jName);
+    const axis = new Vector3(ax, ay, az).normalize();
+    const delta = new Quaternion().setFromAxisAngle(axis, (deg * Math.PI) / 180);
+    o.quaternion.multiply(delta).normalize();
+  }
+  vrm.update(1 / 60);
+  vrm.scene.updateMatrixWorld(true);
+  const snap = {};
+  for (const name of cfg.observe) snap[name] = worldState(name);
+  posed[label] = snap;
+}
+
+const exprOverrides = {};
+if (vrm.expressionManager && cfg.expressions) {
+  for (const name of cfg.expressions) {
+    const expr = vrm.expressionManager.getExpression(name);
+    exprOverrides[name] = expr
+      ? { overrideBlink: expr.overrideBlink, overrideLookAt: expr.overrideLookAt, overrideMouth: expr.overrideMouth }
+      : null;
+  }
+}
+
+process.stdout.write(JSON.stringify({ before, afterRest, posed, exprOverrides }));
+"""
+    raw = subprocess.check_output(  # noqa: S603
+        [node, "--input-type=module", "-e", script, str(vrm_path), json.dumps(payload)],
+        cwd=str(tools),
+        text=True,
+    )
+    result: dict[str, Any] = json.loads(raw)
+    return result
+
+
+def _quat_angle_deg(a: list[float] | NDArray[np.float64], b: list[float] | NDArray[np.float64]) -> float:
+    qa = np.asarray(a, dtype=np.float64)
+    qb = np.asarray(b, dtype=np.float64)
+    qa = qa / np.linalg.norm(qa)
+    qb = qb / np.linalg.norm(qb)
+    dot = float(np.clip(abs(np.dot(qa, qb)), 0.0, 1.0))
+    return float(np.rad2deg(2.0 * np.arccos(dot)))
+
+
+def _mat_to_quat(rot: NDArray[np.floating[Any]]) -> NDArray[np.float64]:
+    r = np.asarray(rot, dtype=np.float64)
+    t = float(np.trace(r))
+    if t > 0.0:
+        s = 2.0 * np.sqrt(t + 1.0)
+        q = [(r[2, 1] - r[1, 2]) / s, (r[0, 2] - r[2, 0]) / s, (r[1, 0] - r[0, 1]) / s, 0.25 * s]
+        return np.array(q)
+    if r[0, 0] > r[1, 1] and r[0, 0] > r[2, 2]:
+        s = 2.0 * np.sqrt(1.0 + r[0, 0] - r[1, 1] - r[2, 2])
+        q = [0.25 * s, (r[0, 1] + r[1, 0]) / s, (r[0, 2] + r[2, 0]) / s, (r[2, 1] - r[1, 2]) / s]
+        return np.array(q)
+    if r[1, 1] > r[2, 2]:
+        s = 2.0 * np.sqrt(1.0 + r[1, 1] - r[0, 0] - r[2, 2])
+        q = [(r[0, 1] + r[1, 0]) / s, 0.25 * s, (r[1, 2] + r[2, 1]) / s, (r[0, 2] - r[2, 0]) / s]
+        return np.array(q)
+    s = 2.0 * np.sqrt(1.0 + r[2, 2] - r[0, 0] - r[1, 1])
+    q = [(r[0, 2] + r[2, 0]) / s, (r[1, 2] + r[2, 1]) / s, 0.25 * s, (r[1, 0] - r[0, 1]) / s]
+    return np.array(q)
+
+
+def _assert_three_vrm_proximal_parity(
+    vrm_path: Path,
+    source_joint: str,
+    prefix: str,
+    poses: dict[str, tuple[list[float], float]],
+) -> None:
+    back, _ = kata.io.external.read(vrm_path)
+    back_skel = back["skeleton"]
+    back_drivers = back["drivers"]
+    assert isinstance(back_skel, Skeleton)
+    assert isinstance(back_drivers, Data)
+    observed = [source_joint, f"{prefix}.swing", f"{prefix}.01", f"{prefix}.02", f"{prefix}.03"]
+    orig_q = back_skel.joint["rotation"][back_skel.names.index(source_joint)].tolist()
+    probe = _run_three_vrm_probe(
+        vrm_path,
+        {
+            "observe": observed,
+            "restReset": {source_joint: orig_q},
+            "poses": {label: {source_joint: [*axis, deg]} for label, (axis, deg) in poses.items()},
+        },
+    )
+    for jname in observed[1:]:
+        assert _quat_angle_deg(probe["before"][jname]["quat"], probe["afterRest"][jname]["quat"]) < 0.01
+        np.testing.assert_allclose(probe["before"][jname]["pos"], probe["afterRest"][jname]["pos"], atol=1e-5)
+    for label, (axis, deg) in poses.items():
+        turn = {"axis": axis, "degrees": deg}
+        kata_posed = rig.pose_skeleton(back_skel, turns={source_joint: turn}, drivers=back_drivers, space="local")
+        kw = rig.world_matrices(kata_posed)
+        for jname in observed[1:]:
+            kata_q = _mat_to_quat(kw[kata_posed.names.index(jname), :3, :3])
+            assert _quat_angle_deg(kata_q, probe["posed"][label][jname]["quat"]) < 0.1
+
+
+def test_vrm1_apose_to_tpose_proximal_twist_has_zero_rest_snap(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    base_skel = values["skeleton"]
+    assert isinstance(base_skel, Skeleton)
+    trans = base_skel.joint["translation"].copy()
+    arm_len = float(np.linalg.norm(trans[base_skel.names.index("LowerArm.L")]))
+    diag = arm_len / np.sqrt(2.0)
+    trans[base_skel.names.index("LowerArm.L")] = [diag, -diag, 0.0]
+    trans[base_skel.names.index("Hand.L")] = [diag, -diag, 0.0]
+    a_skel = rig.pose_skeleton(Skeleton(base_skel.names, dict(base_skel.joint) | {"translation": trans}), bake=True)
+
+    tw_arm = rig.twist_chain(a_skel, "UpperArm.L", "LowerArm.L", count=3, weights=[0.25, 0.5, 1.0], mode="proximal")
+    arm_skel, arm_drivers = tw_arm["skeleton"], tw_arm["drivers"]
+    assert isinstance(arm_skel, Skeleton)
+    assert isinstance(arm_drivers, Data)
+    tw2_idx = arm_skel.names.index("twist.UpperArm.L.02")
+    tw2_pos = rig.world_matrices(arm_skel)[tw2_idx, :3, 3]
+    tri_pts = np.vstack([tw2_pos, tw2_pos + np.array([0.02, 0.0, 0.0]), tw2_pos + np.array([0.0, 0.02, 0.0])])
+    sleeve = Geometry.polygons(tri_pts, [0, 1, 2]).replace(
+        point={
+            "skin_joint": np.tile([tw2_idx, 0, 0, 0], (3, 1)).astype(np.uint16),
+            "skin_weight": np.tile([1.0, 0.0, 0.0, 0.0], (3, 1)).astype(np.float32),
+        },
+        corner={"uv": np.array([[0, 0], [1, 0], [0, 1]], dtype=np.float32)},
+        face={"material": np.array([0], dtype=np.uint16)},
+        whole={"joints": list(arm_skel.names), "materials": ("material/skin",)},
+    )
+    values["skeleton"] = arm_skel
+    values["drivers"] = arm_drivers
+    values["part/sleeve"] = sleeve
+
+    vrm_apose, report_apose = kata.export_vrm(values, meta=META, mapping={"bones": BONES, "expressions": {}})
+    assert any("turned to the vrm1" in e["note"] for e in report_apose["manifest"])
+    out_apose = tmp_path / "apose_proximal.vrm"
+    out_apose.write_bytes(vrm_apose)
+    assert _validate_vrm(out_apose)["issues"]["numErrors"] == 0
+
+    back_a, _ = kata.io.external.read(out_apose)
+    back_a_skel, back_sleeve = back_a["skeleton"], back_a["part/sleeve"]
+    assert isinstance(back_a_skel, Skeleton)
+    assert isinstance(back_sleeve, Geometry)
+    back_worlds = rig.world_matrices(back_a_skel)
+    upper_y = float(back_worlds[back_a_skel.names.index("UpperArm.L"), 1, 3])
+    assert float(back_worlds[back_a_skel.names.index("twist.UpperArm.L.02"), 1, 3]) == pytest.approx(upper_y, abs=1e-4)
+    assert float(back_sleeve.point["position"][0, 1]) == pytest.approx(upper_y, abs=1e-4)
+
+    _assert_three_vrm_proximal_parity(
+        out_apose,
+        "UpperArm.L",
+        "twist.UpperArm.L",
+        {"roll_x_90": ([1.0, 0.0, 0.0], 90.0), "combo": ([1.0, 1.0, 0.5], 75.0)},
+    )
+
+
+def test_vrm1_angled_thigh_proximal_twist_matches_three_vrm(tmp_path: Path) -> None:
+    thigh_values = _humanoid_values()
+    t_skel = thigh_values["skeleton"]
+    assert isinstance(t_skel, Skeleton)
+    t_trans = t_skel.joint["translation"].copy()
+    t_trans[t_skel.names.index("Shin.L")] = [0.20, -0.45, 0.0]
+    t_skel = rig.pose_skeleton(Skeleton(t_skel.names, dict(t_skel.joint) | {"translation": t_trans}), bake=True)
+    tw_leg = rig.twist_chain(t_skel, "Thigh.L", "Shin.L", count=3, weights=[0.25, 0.5, 1.0], mode="proximal")
+    thigh_values["skeleton"] = tw_leg["skeleton"]
+    thigh_values["drivers"] = tw_leg["drivers"]
+
+    vrm_thigh, _ = kata.export_vrm(thigh_values, meta=META, mapping={"bones": BONES, "expressions": {}})
+    out_thigh = tmp_path / "angled_thigh.vrm"
+    out_thigh.write_bytes(vrm_thigh)
+    assert _validate_vrm(out_thigh)["issues"]["numErrors"] == 0
+
+    _assert_three_vrm_proximal_parity(
+        out_thigh,
+        "Thigh.L",
+        "twist.Thigh.L",
+        {
+            "kick_x_90": ([1.0, 0.0, 0.0], 90.0),
+            "twist_y_90": ([0.0, 1.0, 0.0], 90.0),
+            "combo": ([1.0, 0.6, 0.4], 85.0),
+        },
+    )
+
+
+def test_vrm1_explicit_override_look_at_none_preserved_when_morph_gaze_active(tmp_path: Path) -> None:
+    values = _humanoid_values()
+    face = values["part/head/face"]
+    assert isinstance(face, Geometry)
+    delta = np.tile([0.0, 0.01, 0.0], (4, 1)).astype(np.float32)
+    values["part/head/face"] = face.replace(
+        point={"morph/look_up": delta, "morph/look_down": -delta, "morph/blink_l": delta}
+    )
+    mapping = {
+        "bones": BONES,
+        "expressions": {
+            "eye.look_up": [{"part": "part/head/face", "morph": "look_up", "weight": 1.0}],
+            "eye.look_down": [{"part": "part/head/face", "morph": "look_down", "weight": 1.0}],
+            "eye.blink": {
+                "morphs": [{"part": "part/head/face", "morph": "blink", "weight": 1.0}],
+                "override_look_at": "none",
+            },
+            "eye.blink.L": [{"part": "part/head/face", "morph": "blink_l", "weight": 1.0}],
+        },
+    }
+    vrm_bytes, _ = kata.export_vrm(values, meta=META, mapping=mapping, look_at="expression")
+    out = tmp_path / "override_look_at_none.vrm"
+    out.write_bytes(vrm_bytes)
+    assert _validate_vrm(out)["issues"]["numErrors"] == 0
+
+    preset = _gltf_json(vrm_bytes)["extensions"]["VRMC_vrm"]["expressions"]["preset"]
+    # Explicit override_look_at="none" on blink must not be overwritten to "blend".
+    assert "overrideLookAt" not in preset["blink"]
+    # Omitted override_look_at on blinkLeft still auto-defaults to "blend".
+    assert preset["blinkLeft"]["overrideLookAt"] == "blend"
+
+    back, _ = kata.io.external.read(out)
+    back_map = back["mapping"]
+    assert isinstance(back_map, Data)
+    back_exprs = back_map.to_plain()["expressions"]
+    assert isinstance(back_exprs["eye.blink"], list)
+    assert back_exprs["eye.blink.L"]["override_look_at"] == "blend"
+
+    probe = _run_three_vrm_probe(out, {"observe": [], "expressions": ["blink", "blinkLeft"]})
+    assert probe["exprOverrides"]["blink"]["overrideLookAt"] == "none"
+    assert probe["exprOverrides"]["blinkLeft"]["overrideLookAt"] == "blend"

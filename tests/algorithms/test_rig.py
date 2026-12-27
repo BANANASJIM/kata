@@ -6,7 +6,9 @@ import pytest
 
 import kata
 from kata.algorithms import rig, skin
+from kata.core import packing
 from kata.core.value import Data, Geometry, Skeleton
+from kata.kernels import native
 
 CHAIN = [("root", [0, 0, 0]), ("mid", [1, 0, 0]), ("tip", [2, 0, 0])]
 TURN = {"root": {"axis": [0, 0, 1], "degrees": 90}}
@@ -816,3 +818,92 @@ def test_the_spec_gives_the_form_of_a_turn() -> None:
     assert set(schemas["Turn"]) == {"axis", "degrees"}
     assert schemas["Reach"]["pole"]["required"]
     assert "move" in schemas["Move"]
+
+
+def test_twist_chain_proximal_handles_non_identity_rest_and_cross_parent_roll() -> None:
+    base = rig.append_chains(
+        chains=[[("shoulder", [0.0, 1.0, 0.0]), ("upper_arm", [0.15, 1.0, 0.0]), ("forearm", [0.45, 1.0, 0.0])]]
+    )
+    # Give shoulder and upper_arm non-identity rest rotations.
+    rot = base.joint["rotation"].copy()
+    rot[0] = [0.0, float(np.sin(np.deg2rad(15))), 0.0, float(np.cos(np.deg2rad(15)))]
+    rot[1] = [0.0, 0.0, float(np.sin(np.deg2rad(-10))), float(np.cos(np.deg2rad(-10)))]
+    rest = Skeleton(base.names, dict(base.joint) | {"rotation": rot})
+
+    out = rig.twist_chain(rest, "upper_arm", "forearm", count=3, weights=[0.0, 0.5, 1.0], mode="proximal")
+    skel = out["skeleton"]
+    drivers = out["drivers"]
+    assert isinstance(skel, Skeleton)
+    assert isinstance(drivers, Data)
+    assert "twist.upper_arm.swing" in skel.names
+    assert drivers.value["twist.upper_arm.swing"]["aim"] == "PositiveX"
+    assert all(0.0 <= float(d["weight"]) <= 1.0 for d in drivers.value.values())
+
+    # Combined 50 deg swing around Z + 60 deg roll around bone X axis in local space.
+    posed_swing = rig.pose_skeleton(skel, turns={"upper_arm": {"axis": [0, 0, 1], "degrees": 50}}, space="local")
+    # Apply local roll on top by composing quaternion: swing * roll.
+    q_swing = posed_swing.joint["rotation"][skel.names.index("upper_arm")]
+    half = np.deg2rad(30.0)
+    q_roll = np.array([np.sin(half), 0.0, 0.0, np.cos(half)], dtype=np.float64)
+    # Quaternion multiply q_swing * q_roll (x, y, z, w).
+    ax, ay, az, aw = q_swing
+    bx, by, bz, bw = q_roll
+    q_combo = np.array(
+        [
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw,
+            aw * bw - ax * bx - ay * by - az * bz,
+        ],
+        dtype=np.float64,
+    )
+    # Express combo as local axis-angle turn relative to rest upper_arm.
+    r0 = skel.joint["rotation"][skel.names.index("upper_arm")]
+    rx, ry, rz, rw = -r0[0], -r0[1], -r0[2], r0[3]
+    dx, dy, dz, dw = (
+        rw * q_combo[0] + rx * q_combo[3] + ry * q_combo[2] - rz * q_combo[1],
+        rw * q_combo[1] - rx * q_combo[2] + ry * q_combo[3] + rz * q_combo[0],
+        rw * q_combo[2] + rx * q_combo[1] - ry * q_combo[0] + rz * q_combo[3],
+        rw * q_combo[3] - rx * q_combo[0] - ry * q_combo[1] - rz * q_combo[2],
+    )
+    vec = np.array([dx, dy, dz], dtype=np.float64)
+    deg = float(np.rad2deg(2.0 * np.arctan2(np.linalg.norm(vec), dw)))
+    posed = rig.pose_skeleton(
+        skel,
+        turns={"upper_arm": {"axis": (vec / np.linalg.norm(vec)).tolist(), "degrees": deg}},
+        drivers=drivers,
+        space="local",
+    )
+    worlds = np.asarray(native.world_matrices(packing.from_skeleton(posed)), dtype=np.float64)
+    idx_arm = skel.names.index("upper_arm")
+    idx_tw1 = skel.names.index("twist.upper_arm.01")
+    idx_tw2 = skel.names.index("twist.upper_arm.02")
+    idx_tw3 = skel.names.index("twist.upper_arm.03")
+    # Weight 1.0 twist joint matches upper_arm world rotation; weight 0.5 sits halfway in roll.
+    np.testing.assert_allclose(worlds[idx_tw3, :3, :3], worlds[idx_arm, :3, :3], atol=1e-4)
+    # Angle between twist.01 (0% roll) and twist.02 (50% roll) is ~30 deg around the bone axis.
+    rel_01_02 = worlds[idx_tw1, :3, :3].T @ worlds[idx_tw2, :3, :3]
+    angle_01_02 = float(np.rad2deg(np.arccos(np.clip((np.trace(rel_01_02) - 1.0) / 2.0, -1.0, 1.0))))
+    assert angle_01_02 == pytest.approx(30.0, abs=0.1)
+
+    # Diagonal 24-deg thigh with 90-deg X-kick: weight=1.0 twist reconstructs full thigh delta (zero holonomy error).
+    thigh_rest = rig.append_chains(
+        chains=[[("hips", [0.0, 0.95, 0.0]), ("thigh", [0.10, 0.95, 0.0]), ("shin", [0.30, 0.50, 0.0])]]
+    )
+    tw_thigh = rig.twist_chain(thigh_rest, "thigh", "shin", count=3, weights=[0.0, 0.5, 1.0], mode="proximal")
+    t_skel, t_drivers = tw_thigh["skeleton"], tw_thigh["drivers"]
+    assert isinstance(t_skel, Skeleton)
+    assert isinstance(t_drivers, Data)
+    assert "twist.thigh.frame" in t_skel.names
+    for turn in (
+        {"axis": [1, 0, 0], "degrees": 90},
+        {"axis": [0, 1, 0], "degrees": 90},
+        {"axis": [1, 0.5, 0.3], "degrees": 80},
+    ):
+        t_posed = rig.pose_skeleton(t_skel, turns={"thigh": turn}, drivers=t_drivers, space="local")
+        w_rest = rig.world_matrices(t_skel)
+        w_pose = rig.world_matrices(t_posed)
+        idx_thigh, idx_tw = t_skel.names.index("thigh"), t_skel.names.index("twist.thigh.03")
+        d_thigh = w_pose[idx_thigh, :3, :3] @ w_rest[idx_thigh, :3, :3].T
+        d_tw3 = w_pose[idx_tw, :3, :3] @ w_rest[idx_tw, :3, :3].T
+        np.testing.assert_allclose(d_tw3, d_thigh, atol=1e-4)

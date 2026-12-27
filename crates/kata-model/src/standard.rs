@@ -92,6 +92,13 @@ impl CoreStandard {
         {
             return Some(spec);
         }
+        if let Some(suffix) = name.strip_prefix("color")
+            && !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+            && let Some(spec) = table.get("color")
+        {
+            return Some(spec);
+        }
         if let Some((prefix, _)) = name.split_once('/') {
             let wildcard = format!("{prefix}/*");
             if let Some(spec) = table.get(&wildcard) {

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Literal
+import math
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
@@ -212,3 +213,142 @@ def test_usd_keeps_scalar_and_empty_float_arrays(tmp_path: Path) -> None:
     assert isinstance(drivers, Data)
     for name, array in arrays.items():
         np.testing.assert_array_equal(drivers.arrays[name], array, strict=True)
+
+
+def test_usd_roundtrips_aim_driver_and_texture_transform(tmp_path: Path) -> None:
+    skel = rig.append_chains(chains=[[("shoulder", [0, 1, 0]), ("upper_arm", [0.2, 1, 0]), ("forearm", [0.5, 1, 0])]])
+    twisted = rig.twist_chain(skel, "upper_arm", "forearm", count=1, mode="proximal")
+    quad = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4).replace(
+        corner={"uv": np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)},
+        whole={"materials": ("material/skin",)},
+    )
+    tf = {"offset": [0.25, 0.5], "scale": [0.5, 2.0], "rotation": 0.5}
+    values = {
+        "skeleton": twisted["skeleton"],
+        "drivers": twisted["drivers"],
+        "part/quad": quad,
+        "material/skin": Data({"open_pbr": {"base_color": {"image": "image/albedo", "transform": tf}}}),
+        "image/albedo": kata.Image(np.full((2, 2, 4), [200, 150, 100, 255], dtype=np.uint8), "srgb"),
+    }
+    out = tmp_path / "aim_and_tf.usda"
+    _, report = kata.export_usd(values, path=out)
+    assert not report["losses"]
+
+    # Verify both ND_place2d_vector2 (mtlx) and UsdTransform2d (preview) were authored.
+    text = out.read_text(encoding="utf-8")
+    assert "ND_place2d_vector2" in text
+    assert "UsdTransform2d" in text
+
+    back, read_report = kata.io.external.read(out)
+    assert not read_report["losses"]
+    back_drivers = back["drivers"]
+    back_mat = back["material/skin"]
+    assert isinstance(back_drivers, Data)
+    assert isinstance(back_mat, Data)
+    assert back_drivers.to_plain() == twisted["drivers"].to_plain()
+    got_tf = back_mat.value["open_pbr"]["base_color"]["transform"]
+    assert got_tf["offset"] == pytest.approx(tf["offset"])
+    assert got_tf["scale"] == pytest.approx(tf["scale"])
+    assert got_tf["rotation"] == pytest.approx(tf["rotation"])
+
+    # Verify UsdPreviewSurface-only read also recovers UsdTransform2d cleanly.
+    stage = Usd.Stage.Open(str(out))
+    mat_prim = stage.GetPrimAtPath("/Character/Materials/skin")
+    mat_prim.RemoveProperty("outputs:mtlx:surface")
+    stage.GetRootLayer().Save()
+    preview_back, _ = kata.io.external.read(out)
+    preview_mat = preview_back["material/skin"]
+    assert isinstance(preview_mat, Data)
+    got_preview_tf = preview_mat.value["open_pbr"]["base_color"]["transform"]
+    assert got_preview_tf["offset"] == pytest.approx(tf["offset"])
+    assert got_preview_tf["scale"] == pytest.approx(tf["scale"])
+    assert got_preview_tf["rotation"] == pytest.approx(tf["rotation"])
+
+
+def _usd_vec2(prim: Usd.Prim, name: str, default: tuple[float, float]) -> tuple[float, float]:
+    attr = prim.GetAttribute(f"inputs:{name}")
+    if not attr or not attr.HasAuthoredValue():
+        return default
+    v = attr.Get()
+    return (float(v[0]), float(v[1]))
+
+
+def _usd_flt(prim: Usd.Prim, name: str, default: float = 0.0) -> float:
+    attr = prim.GetAttribute(f"inputs:{name}")
+    return float(attr.Get()) if attr and attr.HasAuthoredValue() else default
+
+
+@pytest.mark.parametrize(
+    "tf",
+    [
+        {"offset": [0.25, 0.5], "scale": [0.5, 2.0], "rotation": 0.35},
+        {"offset": [-0.15, 0.3], "scale": [3.0, -0.5], "rotation": -1.1},
+        {"scale": [1.0, 2.0]},
+        {"offset": [0.4, 0.7], "scale": [0.0, 2.0], "rotation": 0.8},
+        {"offset": [0.2, 0.8], "scale": [1.5, 0.0], "rotation": -0.4},
+    ],
+)
+def test_usd_texture_transform_matches_gltf_usd_transform2d_and_mtlx_place2d(
+    tmp_path: Path, tf: dict[str, Any]
+) -> None:
+    quad = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4).replace(
+        corner={"uv": np.array([[0, 0], [1, 0], [1, 1], [0, 1]], dtype=np.float32)},
+        whole={"materials": ("material/skin",)},
+    )
+    values: dict[str, kata.Geometry | kata.Image | Data] = {
+        "part/quad": quad,
+        "material/skin": Data({"open_pbr": {"base_color": {"image": "image/albedo", "transform": tf}}}),
+        "image/albedo": kata.Image(np.full((2, 2, 4), [200, 150, 100, 255], dtype=np.uint8), "srgb"),
+    }
+    out = tmp_path / "uv_xform.usda"
+    _, report = kata.export_usd(values, path=out)
+    assert not report["losses"]
+
+    stage = Usd.Stage.Open(str(out))
+    place = stage.GetPrimAtPath("/Character/Materials/skin/mtlx_place2d_base_color")
+    xform = stage.GetPrimAtPath("/Character/Materials/skin/preview_xform_diffuseColor")
+    assert place.IsValid()
+    assert xform.IsValid()
+
+    m_scale = _usd_vec2(place, "scale", (1.0, 1.0))
+    m_offset = _usd_vec2(place, "offset", (0.0, 0.0))
+    m_rot = _usd_flt(place, "rotate", 0.0)
+    assert abs(m_scale[0]) > 1e-12
+    assert abs(m_scale[1]) > 1e-12
+    assert math.isfinite(m_scale[0])
+    assert math.isfinite(m_scale[1])
+
+    p_scale = _usd_vec2(xform, "scale", (1.0, 1.0))
+    p_trans = _usd_vec2(xform, "translation", (0.0, 0.0))
+    p_rot = _usd_flt(xform, "rotation", 0.0)
+
+    ou, ov = tf.get("offset", [0.0, 0.0])
+    su, sv = tf.get("scale", [1.0, 1.0])
+    rot = float(tf.get("rotation", 0.0))
+    cg, sg = math.cos(rot), math.sin(rot)
+    cp, sp = math.cos(math.radians(p_rot)), math.sin(math.radians(p_rot))
+    cm, sm = math.cos(math.radians(m_rot)), math.sin(math.radians(m_rot))
+
+    for u, vg in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.37, 0.61), (-0.2, 1.4)):
+        want_usd = (su * cg * u + sv * sg * vg + ou, 1.0 - (-su * sg * u + sv * cg * vg + ov))
+        vu = 1.0 - vg
+        px, py = p_scale[0] * u, p_scale[1] * vu
+        assert (cp * px - sp * py + p_trans[0], sp * px + cp * py + p_trans[1]) == pytest.approx(want_usd, abs=1e-5)
+        bx, by = u / m_scale[0], vu / m_scale[1]
+        assert (cm * bx + sm * by - m_offset[0], -sm * bx + cm * by - m_offset[1]) == pytest.approx(want_usd, abs=1e-5)
+
+    back_mtlx, _ = kata.io.external.read(out)
+    mat_mtlx = back_mtlx["material/skin"]
+    assert isinstance(mat_mtlx, Data)
+
+    stage.GetPrimAtPath("/Character/Materials/skin").RemoveProperty("outputs:mtlx:surface")
+    stage.GetRootLayer().Save()
+    back_prev, _ = kata.io.external.read(out)
+    mat_prev = back_prev["material/skin"]
+    assert isinstance(mat_prev, Data)
+
+    for mat in (mat_mtlx, mat_prev):
+        recovered = mat.value["open_pbr"]["base_color"]["transform"]
+        assert recovered.get("offset", [0.0, 0.0]) == pytest.approx([ou, ov], abs=1e-5)
+        assert recovered.get("scale", [1.0, 1.0]) == pytest.approx([su, sv], abs=1e-5)
+        assert recovered.get("rotation", 0.0) == pytest.approx(rot, abs=1e-5)
