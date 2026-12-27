@@ -7,6 +7,7 @@ use kata_lib::curve::{
     fair::{FairSpec, curve_curvature, curve_fair},
     indent::{IndentSpec, curve_indent_by_collider},
     interpolate::{InterpolateGuidesSpec, curve_interpolate_guides},
+    knot::{KnotSpec, curve_knot},
     overlap::{ResolveOverlapSpec, curve_resolve_overlap},
     rmf::{ResampleSpec, curve_resample},
     sub_strands::{SubStrandsSpec, curve_sub_strands},
@@ -175,6 +176,18 @@ pub(super) fn kernel_curve_wrap_surface<'py>(
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let spec: WrapSpec = from_python(spec, "spec")?;
     let (mesh, report) = py.detach(|| curve_wrap_surface(&surface.0, &spec)).map_err(input)?;
+    Ok((Part(mesh), to_python(py, &report)?))
+}
+
+#[pyfunction(signature = (spec, *, surface = None))]
+pub(super) fn kernel_curve_knot<'py>(
+    py: Python<'py>,
+    spec: &Bound<'py, PyAny>,
+    surface: Option<&Part>,
+) -> PyResult<(Part, Bound<'py, PyAny>)> {
+    let spec: KnotSpec = from_python(spec, "spec")?;
+    let surface_mesh = surface.map(|part| &part.0);
+    let (mesh, report) = py.detach(|| curve_knot(surface_mesh, &spec)).map_err(input)?;
     Ok((Part(mesh), to_python(py, &report)?))
 }
 

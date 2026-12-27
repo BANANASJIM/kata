@@ -8,14 +8,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::noise::CurlNoise3D;
 
-use super::rmf::{compute_graph_rmf, compute_vertex_rmf, polyline_tangents, transport_graph_normals};
-use super::{CurveGraph, cusp_scale, polyline_curvatures, smoothstep};
+use super::rmf::{compute_vertex_rmf, polyline_tangents, transport_graph_normals};
+use super::{CurveGraph, smoothstep};
 
 mod constraints;
+mod helix;
+
+pub use helix::{HelixReport, HelixSpec, curve_helix};
 
 const MIN_LEN: f64 = 1e-9;
-const MIN_HELIX_EDGES_PER_TURN: f64 = 6.0;
-const MAX_HELIX_EDGE_PHASE_RAD: f64 = std::f64::consts::FRAC_PI_3 + 1e-6;
 
 const fn default_one() -> f64 {
     1.0
@@ -287,11 +288,11 @@ pub fn curve_field_deform(mesh: &Mesh, spec: &FieldDeformSpec) -> Result<(Mesh, 
 }
 
 /// Work in the same frame on both sides so reflection includes the RMF and phase.
-struct Scope {
-    selected: Vec<bool>,
-    tree: Vec<usize>,
-    reflected: Vec<bool>,
-    active: Vec<bool>,
+pub(super) struct Scope {
+    pub(super) selected: Vec<bool>,
+    pub(super) tree: Vec<usize>,
+    pub(super) reflected: Vec<bool>,
+    pub(super) active: Vec<bool>,
 }
 
 impl Scope {
@@ -360,264 +361,10 @@ impl Scope {
             if self.reflected[ri] {
                 graph.positions[i].x *= -1.0;
                 graph.normals[i].x *= -1.0;
+                graph.twists[i] = -graph.twists[i];
             }
         }
     }
-}
-
-/// Parameters for [`curve_helix`].
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct HelixSpec {
-    #[serde(default)]
-    pub selected: Option<Vec<bool>>,
-    #[serde(default)]
-    pub mirror: bool,
-    #[serde(default = "default_helix_radius")]
-    pub radius_m: Vec<f64>,
-    #[serde(default = "default_turns")]
-    pub turns: f64,
-    #[serde(default)]
-    pub pitch_m: Option<f64>,
-    #[serde(default)]
-    pub eccentricity: f64,
-    #[serde(default)]
-    pub phase_deg: f64,
-    #[serde(default)]
-    pub spatial_phase: f64,
-    #[serde(default)]
-    pub taper: f64,
-    #[serde(default)]
-    pub start_u: f64,
-    #[serde(default = "default_one")]
-    pub end_u: f64,
-    #[serde(default = "default_ramp")]
-    pub ramp_u: f64,
-    #[serde(default = "default_one")]
-    pub handedness: f64,
-    #[serde(default = "default_true")]
-    pub outward_normal: bool,
-}
-
-fn default_helix_radius() -> Vec<f64> {
-    vec![0.02]
-}
-const fn default_turns() -> f64 {
-    2.0
-}
-const fn default_ramp() -> f64 {
-    0.15
-}
-
-/// Report returned by [`curve_helix`].
-#[derive(Clone, Debug, Serialize)]
-pub struct HelixReport {
-    pub vertices: usize,
-    pub segments: usize,
-    pub max_offset_m: f64,
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn sample_profile(profile: &[f64], u: f64) -> f64 {
-    if profile.is_empty() {
-        return 0.0;
-    }
-    if profile.len() == 1 {
-        return profile[0];
-    }
-    let scaled = u.clamp(0.0, 1.0) * (profile.len() - 1) as f64;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let idx = (scaled.floor() as usize).min(profile.len() - 2);
-    let frac = (scaled - idx as f64).clamp(0.0, 1.0);
-    (profile[idx + 1] - profile[idx]).mul_add(frac, profile[idx])
-}
-
-/// Applies a local-RMF spiral / drill curl modifier with eccentricity, radius profile, taper, and root pinning.
-#[allow(clippy::too_many_lines)]
-pub fn curve_helix(mesh: &Mesh, spec: &HelixSpec) -> Result<(Mesh, HelixReport), String> {
-    if spec.radius_m.is_empty() || spec.radius_m.iter().any(|r| !r.is_finite() || *r < 0.0) {
-        return Err("radius_m must contain finite nonnegative values".into());
-    }
-    if !spec.turns.is_finite() {
-        return Err("turns must be finite".into());
-    }
-    if let Some(p) = spec.pitch_m
-        && (!p.is_finite() || p <= 0.0)
-    {
-        return Err("pitch_m must be finite and positive".into());
-    }
-    if !spec.eccentricity.is_finite() || !(0.0..=1.0).contains(&spec.eccentricity) {
-        return Err("eccentricity must be in [0, 1]".into());
-    }
-    if !(spec.phase_deg.is_finite()
-        && spec.spatial_phase.is_finite()
-        && spec.taper.is_finite()
-        && spec.start_u.is_finite()
-        && spec.end_u.is_finite()
-        && spec.ramp_u.is_finite()
-        && spec.handedness.is_finite())
-    {
-        return Err("helix numeric parameters must be finite".into());
-    }
-    if spec.end_u <= spec.start_u {
-        return Err("end_u must be greater than start_u".into());
-    }
-
-    let mut graph = CurveGraph::from_mesh(mesh)?;
-    let scope = Scope::new(&mut graph, spec.selected.as_deref(), spec.mirror)?;
-    let orig_normals = graph.normals.clone();
-    let orig_positions = graph.positions.clone();
-    let (s_root, u_norm) = graph.vertex_arc_parameters();
-    let frames = compute_vertex_rmf(&graph);
-    let segments = graph.segments();
-
-    let vertex_root = &scope.tree;
-    // Track per-root longest path length so branched trees share a continuous arc-length domain in `pitch_m` mode.
-    let mut root_max_s = vec![0.0_f64; graph.roots.len()];
-    for i in 0..graph.positions.len() {
-        let r = vertex_root[i];
-        if s_root[i] > root_max_s[r] {
-            root_max_s[r] = s_root[i];
-        }
-    }
-
-    let minor_scale = spec.eccentricity.mul_add(-spec.eccentricity, 1.0).max(0.0).sqrt();
-    let sign = if spec.handedness < 0.0 { -1.0 } else { 1.0 };
-    let max_profile_r = spec.radius_m.iter().copied().fold(0.0_f64, f64::max);
-    let active_u_span = spec.end_u - spec.start_u;
-    let eval_cycles = |i: usize| -> f64 {
-        let local_u = ((u_norm[i] - spec.start_u) / active_u_span).clamp(0.0, 1.0);
-        spec.pitch_m.map_or(spec.turns * local_u, |pitch| {
-            // Use continuous tree arc length `s_root[i]` clamped to the active span so branches stay phase-continuous.
-            let span_len = root_max_s[vertex_root[i]];
-            let s_start = spec.start_u * span_len;
-            let s_end = spec.end_u * span_len;
-            let active_arc = (s_root[i] - s_start).clamp(0.0, (s_end - s_start).max(0.0));
-            active_arc / pitch
-        })
-    };
-
-    // Validate per-edge unwrapped phase increment against pi/3 (6 edges/turn) on every active edge
-    // so non-uniform coarse edges cannot alias a full turn in one segment.
-    if max_profile_r > 1e-12 {
-        for (seg_idx, seg) in segments.iter().enumerate() {
-            let mut worst_delta_rad = 0.0_f64;
-            for pair in seg.vertices.windows(2) {
-                let (va, vb) = (pair[0], pair[1]);
-                if (!scope.selected[va] && !scope.selected[vb])
-                    || u_norm[vb] <= spec.start_u + 1e-9
-                    || u_norm[va] >= spec.end_u - 1e-9
-                {
-                    continue;
-                }
-                let delta_rad = TAU * (eval_cycles(vb) - eval_cycles(va)).abs();
-                if delta_rad > worst_delta_rad {
-                    worst_delta_rad = delta_rad;
-                }
-            }
-            if worst_delta_rad > MAX_HELIX_EDGE_PHASE_RAD {
-                let total_turns = seg
-                    .vertices
-                    .windows(2)
-                    .map(|p| (eval_cycles(p[1]) - eval_cycles(p[0])).abs())
-                    .sum::<f64>();
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let recommended_points = ((total_turns * MIN_HELIX_EDGES_PER_TURN).ceil() as usize).max(2) + 1;
-                return Err(format!(
-                    "curve_helix: segment {seg_idx} has an active edge with phase jump {:.1} deg \
-                     (> 60.0 deg / pi/3 limit across {:.2} turn(s) in u in [{:.2}, {:.2}]); \
-                     resample with curve_resample(count>={recommended_points}) first",
-                    worst_delta_rad.to_degrees(),
-                    total_turns,
-                    spec.start_u,
-                    spec.end_u,
-                ));
-            }
-        }
-    }
-
-    // Compute per-vertex spine curvature using the shared polyline curvature helper for cusp prevention.
-    let mut vertex_kappa = vec![0.0_f64; graph.positions.len()];
-    for seg in &segments {
-        let seg_pts: Vec<DVec3> = seg.vertices.iter().map(|&v| orig_positions[v]).collect();
-        let kappas = polyline_curvatures(&seg_pts);
-        for (&v, &k) in seg.vertices.iter().zip(&kappas) {
-            vertex_kappa[v] = vertex_kappa[v].max(k);
-        }
-    }
-
-    let mut max_offset = 0.0_f64;
-
-    // Track per-vertex radial direction for optional outward_normal alignment.
-    let mut radial_dirs: Vec<Option<(DVec3, f64)>> = vec![None; graph.positions.len()];
-
-    for i in 0..graph.positions.len() {
-        let u = u_norm[i];
-        if !scope.selected[i] || u <= 1e-12 || u < spec.start_u {
-            continue;
-        }
-        let local_u = ((u - spec.start_u) / (spec.end_u - spec.start_u)).clamp(0.0, 1.0);
-        let ramp = if spec.ramp_u > 1e-9 {
-            smoothstep(0.0, spec.ramp_u, local_u)
-        } else {
-            1.0
-        };
-        let taper_factor = spec.taper.mul_add(-local_u, 1.0).max(0.0);
-        let raw_r = sample_profile(&spec.radius_m, local_u) * ramp * taper_factor;
-        let base_r = raw_r * cusp_scale(vertex_kappa[i], raw_r);
-        if base_r <= 1e-12 {
-            continue;
-        }
-
-        let root_p = orig_positions[graph.roots[vertex_root[i]]];
-        let spatial_off = spec.spatial_phase * (root_p.x + root_p.y + root_p.z);
-        let angle_cycles = eval_cycles(i);
-        let theta = (sign * TAU).mul_add(angle_cycles, spec.phase_deg.to_radians()) + spatial_off;
-        let (sin_t, cos_t) = theta.sin_cos();
-
-        let frame = frames[i];
-        // Transverse offset along binormal `s` and depth offset along normal `r`.
-        let offset = frame.binormal * (base_r * cos_t) + frame.normal * (base_r * minor_scale * sin_t);
-        graph.positions[i] = orig_positions[i] + offset;
-        let mag = offset.length();
-        if mag > max_offset {
-            max_offset = mag;
-        }
-        if let Some(dir) = offset.try_normalize() {
-            radial_dirs[i] = Some((dir, ramp));
-        }
-    }
-
-    // Update curve normals cleanly (RMF + optional outward radial bias).
-    transport_graph_normals(&mut graph, &frames);
-    if spec.outward_normal {
-        let seg_frames = compute_graph_rmf(&graph);
-        let mut tangents = vec![DVec3::NEG_Y; graph.positions.len()];
-        for (seg, sframes) in segments.iter().zip(&seg_frames) {
-            for (&v, sf) in seg.vertices.iter().zip(sframes) {
-                tangents[v] = sf.tangent;
-            }
-        }
-        for i in 0..graph.positions.len() {
-            if let Some((rad, w)) = radial_dirs[i] {
-                let t = tangents[i];
-                let rad_ortho = (rad - t * rad.dot(t)).try_normalize();
-                if let Some(target_n) = rad_ortho {
-                    let blended = graph.normals[i].lerp(target_n, w * 0.85);
-                    if let Some(unit) = (blended - t * blended.dot(t)).try_normalize() {
-                        graph.normals[i] = unit;
-                    }
-                }
-            }
-        }
-    }
-
-    let report = HelixReport {
-        vertices: graph.positions.len(),
-        segments: segments.len(),
-        max_offset_m: max_offset,
-    };
-    Ok((scope.finish(graph, orig_normals)?, report))
 }
 
 /// Parameters for [`curve_gather`].

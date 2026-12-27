@@ -3,7 +3,7 @@
 mod feeders;
 
 use std::collections::BTreeMap;
-use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, SQRT_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 use glam::DVec3;
 use kata_model::{Attribute, Carry, Level, Mesh, Values};
@@ -14,7 +14,8 @@ use crate::signed_surface::SignedSurface;
 
 use super::rmf::{compute_polyline_rmf, orthogonalize_normal, polyline_tangents, sample_catmull_rom_interval};
 use super::{
-    Chain, CurveGraph, EdgeCarryBuilder, PointCarryBuilder, cusp_scale, polyline_curvatures, smoothstep, to_f32,
+    Chain, CurveGraph, EdgeCarryBuilder, PointCarryBuilder, cusp_scale, discrete_turn_curvature, polyline_curvatures,
+    smoothstep, to_f32,
 };
 
 const MIN_LEN: f64 = 1e-9;
@@ -42,6 +43,13 @@ const fn default_strand_width_scale() -> f64 {
 const fn default_feed_pairs() -> usize {
     3
 }
+const fn default_tightness() -> f64 {
+    1.0
+}
+const fn default_strand_bank_deg() -> f64 {
+    25.0
+}
+const DEFAULT_SEATED_FLATTEN: f64 = 0.7;
 
 /// Parameters for [`curve_braid`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -71,6 +79,18 @@ pub struct BraidSpec {
     /// Upper curve parameter bound for French/Dutch feeder strands; `None` feeds up to `end_u`.
     #[serde(default)]
     pub feed_end_u: Option<f64>,
+    /// Packing tightness in `[0, 1]`: `0` keeps loose `1.35x` clearance, `1` packs tightly (`1.10x`).
+    #[serde(default = "default_tightness")]
+    pub tightness: f64,
+    /// Crossing-slope ribbon roll in degrees (`[-85, 85]`) applied to `curve_twist`.
+    #[serde(default = "default_strand_bank_deg")]
+    pub strand_bank_deg: f64,
+    /// Cross-section flattening against the normal in `(0, 1]`; defaults to `0.7` when seated on `surface`, else `1.0`.
+    #[serde(default)]
+    pub flatten_ratio: Option<f64>,
+    /// Underside clearance above `surface` in metres when seated.
+    #[serde(default)]
+    pub seat_clearance_m: f64,
 }
 
 /// Report returned by [`curve_braid`].
@@ -82,6 +102,8 @@ pub struct BraidReport {
     pub output_points: usize,
     pub output_edges: usize,
     pub min_strand_clearance_m: f64,
+    pub seated: bool,
+    pub max_surface_gap_m: f64,
     pub warnings: Vec<String>,
 }
 
@@ -274,15 +296,37 @@ impl StrandBuilder {
         let frames = compute_polyline_rmf(pts, init_n);
         let base = self.positions.len();
         let strand_id = i32::try_from(self.strand_count).unwrap_or(i32::MAX);
+        let mut ortho_nrms = Vec::with_capacity(pts.len());
+        for i in 0..pts.len() {
+            let target = ref_normals.get(i).copied().unwrap_or(frames[i].normal);
+            ortho_nrms.push(orthogonalize_normal(target, tangents[i]).unwrap_or(frames[i].normal));
+        }
+        let mut safe_w = w.to_vec();
+        let mut safe_th = th.to_vec();
+        for i in 1..(pts.len() - 1) {
+            if let Some((kappa, _, _, prev, next)) = discrete_turn_curvature(pts[i - 1], pts[i], pts[i + 1]) {
+                let binormal = ortho_nrms[i].cross(tangents[i]).normalize_or_zero();
+                let (sin_tw, cos_tw) = f64::from(tw[i]).to_radians().sin_cos();
+                let wide_axis = (binormal * cos_tw + ortho_nrms[i] * sin_tw).normalize_or_zero();
+                let thick_axis = (ortho_nrms[i] * cos_tw - binormal * sin_tw).normalize_or_zero();
+                let bend_dir = (next - prev).normalize_or_zero();
+                let half_w = 0.5 * f64::from(safe_w[i]);
+                let half_th = 0.5 * f64::from(safe_th[i]);
+                let reach = half_w.mul_add(bend_dir.dot(wide_axis).abs(), half_th * bend_dir.dot(thick_axis).abs());
+                let prod = kappa * reach;
+                if prod > 0.68 {
+                    let scale = 0.68 / prod;
+                    safe_w[i] = to_f32((f64::from(safe_w[i]) * scale).max(MIN_STRAND_SIZE_M));
+                    safe_th[i] = to_f32((f64::from(safe_th[i]) * scale).max(MIN_STRAND_SIZE_M));
+                }
+            }
+        }
         for i in 0..pts.len() {
             self.positions.push(pts[i]);
-            self.widths.push(w[i]);
-            self.thicknesses.push(th[i]);
+            self.widths.push(safe_w[i]);
+            self.thicknesses.push(safe_th[i]);
             self.twists.push(tw[i]);
-            let t = tangents[i];
-            let target = ref_normals.get(i).copied().unwrap_or(frames[i].normal);
-            let nrm = orthogonalize_normal(target, t).unwrap_or(frames[i].normal);
-            self.normals.push(nrm);
+            self.normals.push(ortho_nrms[i]);
             let (va, vb, alpha) = src_interp[i];
             self.point_carry.push_linear(graph, va, vb, alpha);
             self.braid_strands.push(strand_id);
@@ -320,15 +364,248 @@ fn weave(spine: &SampledSpine, spec: &BraidSpec) -> (Vec<f64>, f64) {
     (woven.into_iter().map(|share| share / total).collect(), crossings)
 }
 
-/// Minimum crossing separation coefficient (multiplied by `amp_y` or `min(amp_x, amp_y)`) and thickness scale per pattern.
-const fn pattern_clearance_params(pattern: BraidPattern) -> (f64, f64, bool) {
+/// Minimum crossing separation coefficient (multiplied by `amp_y` or `min(amp_x, amp_y)`), thickness scale,
+/// strand count, strand width multiplier, and round-cross-section flag per pattern.
+const fn pattern_params(pattern: BraidPattern) -> (f64, f64, usize, f64, bool) {
     match pattern {
-        BraidPattern::ThreeStrand | BraidPattern::French | BraidPattern::Dutch => (1.732_050_8, 0.6, false),
-        BraidPattern::Fishtail => (FRAC_1_SQRT_2, 0.52, false),
-        BraidPattern::RopeTwist => (2.0, 0.69, false),
-        BraidPattern::FourStrandFlat => (SQRT_2, 0.38, false),
-        BraidPattern::FourStrandRound => (0.70, 0.51, true),
+        BraidPattern::ThreeStrand | BraidPattern::French | BraidPattern::Dutch => (1.732_050_8, 0.6, 3, 1.0, false),
+        BraidPattern::Fishtail => (SQRT_2, 0.52, 4, 0.8, false),
+        BraidPattern::RopeTwist => (2.0, 0.69, 2, 1.15, false),
+        BraidPattern::FourStrandFlat => (1.25, 0.38, 4, 0.78, false),
+        BraidPattern::FourStrandRound => (0.70, 0.51, 4, 0.78, true),
     }
+}
+
+/// Normal-direction support half-height of a ribbon rotated by `twist_deg` around its tangent.
+fn ribbon_support_half(width: f64, thickness: f64, twist_deg: f64) -> f64 {
+    let (sin_t, cos_t) = twist_deg.to_radians().sin_cos();
+    (0.5 * width).mul_add(sin_t.abs(), 0.5 * thickness * cos_t.abs())
+}
+
+/// Smooth $C^\infty$ upper bound on [`ribbon_support_half`] to avoid $C^0$ cusps when `twist_deg` crosses zero.
+fn smooth_ribbon_support_half(width: f64, thickness: f64, twist_deg: f64) -> f64 {
+    const EPS_SQ: f64 = 0.005 * 0.005;
+    let (sin_t, cos_t) = twist_deg.to_radians().sin_cos();
+    (0.5 * width).mul_add(
+        sin_t.mul_add(sin_t, EPS_SQ).sqrt(),
+        0.5 * thickness * cos_t.mul_add(cos_t, EPS_SQ).sqrt(),
+    )
+}
+
+/// Evaluates `(x_off, y_off, lateral_slope)` for core strand `strand` at station `i`.
+#[allow(clippy::cast_precision_loss)]
+fn eval_pattern_offset(
+    pattern: BraidPattern,
+    strand: usize,
+    local_u: f64,
+    cycles: f64,
+    env: f64,
+    lx: f64,
+    ly: f64,
+) -> (f64, f64, f64) {
+    match pattern {
+        BraidPattern::ThreeStrand | BraidPattern::French | BraidPattern::Dutch => {
+            let is_dutch = matches!(pattern, BraidPattern::Dutch);
+            let depth_sign: f64 = if is_dutch { -1.0 } else { 1.0 };
+            let ridge_lift = if is_dutch { 0.35 } else { 0.0 };
+            let phi = (TAU * cycles).mul_add(local_u, TAU * (strand as f64) / 3.0);
+            let x_off = lx * env * phi.sin();
+            let y_off = depth_sign.mul_add((2.0 * phi).sin(), ridge_lift) * ly * env;
+            (x_off, y_off, phi.cos())
+        }
+        BraidPattern::Fishtail => {
+            let phi = (TAU * cycles).mul_add(local_u, FRAC_PI_2 * (strand as f64));
+            let x_off = lx * env * 0.15_f64.mul_add((3.0 * phi).cos(), 0.85 * phi.cos());
+            let y_off = ly * env * phi.sin();
+            let slope = (-0.85_f64).mul_add(phi.sin(), -0.45 * (3.0 * phi).sin()) / 1.3;
+            (x_off, y_off, slope)
+        }
+        BraidPattern::RopeTwist => {
+            let phi = (TAU * cycles).mul_add(local_u, PI * (strand as f64));
+            (lx * env * phi.cos(), ly * env * phi.sin(), -phi.sin())
+        }
+        BraidPattern::FourStrandFlat => {
+            let phi = (TAU * cycles).mul_add(local_u, FRAC_PI_2 * (strand as f64));
+            (lx * env * phi.sin(), ly * env * (3.0 * phi).cos(), phi.cos())
+        }
+        BraidPattern::FourStrandRound => {
+            let is_cw = strand < 2;
+            let pair_offset = PI * ((strand % 2) as f64);
+            let phi = TAU * cycles * local_u;
+            let (theta, breath_sign) = if is_cw {
+                (phi + pair_offset, 1.0)
+            } else {
+                (-phi + FRAC_PI_2 + pair_offset, -1.0)
+            };
+            let r_scale = (breath_sign * 0.35_f64).mul_add((2.0 * phi).sin(), 1.0);
+            (
+                lx * env * r_scale * theta.cos(),
+                ly * env * r_scale * theta.sin(),
+                -breath_sign * theta.sin(),
+            )
+        }
+    }
+}
+
+/// Smooth underside seating height per station: log-sum-exp smooth-max over all core strands' banked ribbon
+/// support envelopes (`support_half - y_off`), guaranteeing zero penetration and sub-millimeter flush seating
+/// across all patterns and banking angles without $C^0$ cusps.
+fn seated_bottom_envelope(
+    y_offs: &[Vec<f64>],
+    tw_degs: &[Vec<f64>],
+    strand_w: &[f64],
+    strand_th: &[f64],
+    local_y: &[f64],
+    station_env: &[f64],
+) -> Vec<f64> {
+    let samples = strand_th.len();
+    let core_count = y_offs.len();
+    (0..samples)
+        .map(|i| {
+            let tau = (0.2 * local_y[i] * station_env[i]).clamp(1e-6, 4e-4);
+            let mut max_need = f64::NEG_INFINITY;
+            let mut needs = [0.0_f64; 4];
+            for s in 0..core_count {
+                let need = smooth_ribbon_support_half(strand_w[i], strand_th[i], tw_degs[s][i]) - y_offs[s][i];
+                needs[s] = need;
+                max_need = max_need.max(need);
+            }
+            let sum_exp: f64 = needs[..core_count].iter().map(|&v| ((v - max_need) / tau).exp()).sum();
+            tau.mul_add(sum_exp.ln(), max_need)
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct SeatedStation {
+    foot: DVec3,
+    outward: DVec3,
+    binormal: DVec3,
+}
+
+fn seat_spine_on_surface(
+    spine: &SampledSpine,
+    surface: &SignedSurface,
+) -> (Vec<Option<SeatedStation>>, Vec<DVec3>, bool) {
+    let n = spine.positions.len();
+    let mut stations = Vec::with_capacity(n);
+    let mut ref_normals = Vec::with_capacity(n);
+    let mut any_seated = false;
+
+    for i in 0..n {
+        if let Some((_, foot, normal, closed)) = surface.component_clearance(spine.positions[i]) {
+            let outward = if closed || normal.dot(spine.frames[i].normal) >= 0.0 {
+                normal
+            } else {
+                -normal
+            };
+            // Project onto the tangent plane at `foot` in f64 to avoid tangential f32 barycentric jitter across triangles.
+            let foot_exact = spine.positions[i] - outward * (spine.positions[i] - foot).dot(outward);
+            let t_proj = (spine.frames[i].tangent - outward * spine.frames[i].tangent.dot(outward))
+                .try_normalize()
+                .unwrap_or(spine.frames[i].tangent);
+            let ortho_n = orthogonalize_normal(outward, t_proj).unwrap_or(spine.frames[i].normal);
+            let binormal = ortho_n
+                .cross(t_proj)
+                .try_normalize()
+                .unwrap_or(spine.frames[i].binormal);
+            stations.push(Some(SeatedStation {
+                foot: foot_exact,
+                outward,
+                binormal,
+            }));
+            ref_normals.push(ortho_n);
+            any_seated = true;
+        } else {
+            stations.push(None);
+            ref_normals.push(spine.frames[i].normal);
+        }
+    }
+    (stations, ref_normals, any_seated)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_braid_point(
+    spine: &SampledSpine,
+    i: usize,
+    x_off: f64,
+    y_off: f64,
+    bottom_extent: f64,
+    support_half: f64,
+    seat_clearance_m: f64,
+    seated: Option<SeatedStation>,
+    surface: Option<&SignedSurface>,
+) -> DVec3 {
+    let (Some(st), Some(surf)) = (seated, surface) else {
+        let f = spine.frames[i];
+        return spine.positions[i] + f.binormal * x_off + f.normal * y_off;
+    };
+    let probe = st.foot + st.binormal * x_off;
+    let (base_pt, out_dir) = if let Some((_, foot_p, n_p, closed_p)) = surf.component_clearance(probe) {
+        let aligned = if closed_p || n_p.dot(st.outward) >= 0.0 {
+            n_p
+        } else {
+            -n_p
+        };
+        (foot_p, aligned)
+    } else {
+        (probe, st.outward)
+    };
+    let mut pt = base_pt + out_dir * (seat_clearance_m + bottom_extent + y_off);
+    if let Some((sd, foot_s, n_s, closed_s)) = surf.component_clearance(pt) {
+        let out_s = if closed_s || n_s.dot(out_dir) >= 0.0 { n_s } else { -n_s };
+        let height = if closed_s { sd } else { (pt - foot_s).dot(out_s) };
+        let floor = seat_clearance_m + support_half;
+        if height < floor {
+            pt += out_s * (floor - height);
+        }
+    }
+    pt
+}
+
+fn measure_surface_gap(
+    core_pts: &[Vec<DVec3>],
+    core_widths: &[Vec<f32>],
+    core_th: &[Vec<f32>],
+    core_twists: &[Vec<f32>],
+    seated: &[Option<SeatedStation>],
+    surface: &SignedSurface,
+    seat_clearance_m: f64,
+) -> f64 {
+    if core_pts.is_empty() {
+        return 0.0;
+    }
+    let samples = core_pts[0].len();
+    let mut max_gap = 0.0_f64;
+    for i in 0..samples {
+        let Some(st) = seated[i] else {
+            continue;
+        };
+        let mut min_underside = f64::INFINITY;
+        for s in 0..core_pts.len() {
+            let p = core_pts[s][i];
+            let Some((sd, foot, n_s, closed)) = surface.component_clearance(p) else {
+                continue;
+            };
+            let out_s = if closed || n_s.dot(st.outward) >= 0.0 {
+                n_s
+            } else {
+                -n_s
+            };
+            let h = if closed { sd } else { (p - foot).dot(out_s) };
+            let support = ribbon_support_half(
+                f64::from(core_widths[s][i]),
+                f64::from(core_th[s][i]),
+                f64::from(core_twists[s][i]),
+            );
+            let underside = h - support;
+            min_underside = min_underside.min(underside);
+        }
+        if min_underside.is_finite() {
+            max_gap = max_gap.max((min_underside - seat_clearance_m).max(0.0));
+        }
+    }
+    max_gap
 }
 
 /// Measures continuous minimum surface-to-surface clearance `|p_a(u) - p_b(v)| - 0.5 * (th_a(u) + th_b(v))`
@@ -427,6 +704,20 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
     if !spec.strand_width_scale.is_finite() || spec.strand_width_scale <= 0.0 {
         return Err("strand_width_scale must be finite and positive".into());
     }
+    if !spec.tightness.is_finite() || !(0.0..=1.0).contains(&spec.tightness) {
+        return Err("tightness must be finite and in [0, 1]".into());
+    }
+    if !spec.strand_bank_deg.is_finite() || !(-85.0..=85.0).contains(&spec.strand_bank_deg) {
+        return Err("strand_bank_deg must be finite and in [-85, 85]".into());
+    }
+    if let Some(flat) = spec.flatten_ratio
+        && (!flat.is_finite() || flat <= 0.0 || flat > 1.0)
+    {
+        return Err("flatten_ratio must be finite and in (0, 1]".into());
+    }
+    if !spec.seat_clearance_m.is_finite() || spec.seat_clearance_m < 0.0 {
+        return Err("seat_clearance_m must be finite and nonnegative".into());
+    }
     if let Some(s) = spec.samples
         && s < 4
     {
@@ -435,10 +726,7 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
 
     let can_feed = matches!(pattern, BraidPattern::French | BraidPattern::Dutch);
     let feeds = can_feed && spec.feed_pairs > 0;
-    let backing = surface
-        .filter(|_| feeds)
-        .map(SignedSurface::from_obstacle)
-        .transpose()?;
+    let backing = surface.map(SignedSurface::from_obstacle).transpose()?;
 
     let mut graph = CurveGraph::from_mesh(mesh)?;
     graph.sink_to_middle();
@@ -453,7 +741,14 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
         .and_then(|values| values.iter().copied().max())
         .map_or(0, |m| m.saturating_add(1).max(0));
     let mut global_min_clearance = f64::INFINITY;
-    let (sep_coeff, th_scale, is_round) = pattern_clearance_params(pattern);
+    let mut any_chain_seated = false;
+    let mut max_surface_gap_m = 0.0_f64;
+    let (sep_coeff, base_th_scale, core_count, pattern_w_mul, is_round) = pattern_params(pattern);
+    let eff_flatten = spec
+        .flatten_ratio
+        .unwrap_or_else(|| if backing.is_some() { DEFAULT_SEATED_FLATTEN } else { 1.0 });
+    let th_scale = base_th_scale * eff_flatten;
+    let sep_factor = 0.25_f64.mul_add(-spec.tightness, 1.35);
 
     for chain in &chains {
         let active_span = spec.end_u - spec.start_u;
@@ -463,7 +758,7 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
             Some(crossings) => crossings,
             None => weave(&sample(64)?, spec).1,
         };
-        let per_crossing = if can_feed { 12.0 } else { 8.0 };
+        let per_crossing = 12.0_f64.max((spec.strand_bank_deg.abs() / 3.0).ceil());
         let min_samples = ((crossings * per_crossing).ceil() as usize).saturating_add(1).max(16);
         let samples = spec.samples.unwrap_or_else(|| {
             // Reserve at least one crossing's resolution inside the active span, even for a short weave.
@@ -478,18 +773,27 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
         let spine = sample(samples)?;
         let mean_w = f64::from(spine.widths.iter().copied().sum::<f32>()) / (spine.widths.len().max(1) as f64);
         let max_th = f64::from(spine.thicknesses.iter().copied().fold(0.0_f32, f32::max));
-        // Thickness-aware minimum weave amplitude so core strands maintain positive surface clearance at crossings.
-        let min_sep_amp = (max_th * th_scale * 1.35) / sep_coeff;
+        // Thickness-aware minimum weave amplitude scaled by `tightness` so core strands interlock cleanly.
+        let min_sep_amp = (max_th * th_scale * sep_factor) / sep_coeff;
         let default_amp_x = if is_round {
             (mean_w * 0.3).max(min_sep_amp).max(0.002)
         } else {
             (mean_w * 0.3).max(0.002)
         };
         let amp_x = spec.width_m.unwrap_or(default_amp_x);
-        let default_depth_ratio = if is_round { 1.0 } else { 0.45 };
-        let amp_y = spec
-            .depth_m
-            .unwrap_or_else(|| (amp_x * default_depth_ratio).max(min_sep_amp).max(0.002));
+        let default_depth_ratio = if is_round {
+            1.0
+        } else {
+            0.05_f64.mul_add(-spec.tightness, 0.45)
+        };
+        let amp_y = spec.depth_m.map_or_else(
+            || {
+                (amp_x * default_depth_ratio * eff_flatten)
+                    .max(min_sep_amp)
+                    .max(0.002 * eff_flatten)
+            },
+            |d| d * eff_flatten,
+        );
 
         let structure_id = ids
             .and_then(|values| values.get(chain.vertices[0]).copied())
@@ -500,7 +804,16 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
                 id
             });
 
-        let ref_normals: Vec<DVec3> = spine.frames.iter().map(|f| f.normal).collect();
+        let (seated_stations, ref_normals, chain_seated) = if let Some(surf) = backing.as_deref() {
+            seat_spine_on_surface(&spine, surf)
+        } else {
+            (
+                vec![None; samples],
+                spine.frames.iter().map(|f| f.normal).collect(),
+                false,
+            )
+        };
+        any_chain_seated |= chain_seated;
         let ramp = (active_span * 0.12).min(0.1);
 
         // Close at the last sample on or before the tie. Otherwise the edge straddling
@@ -544,266 +857,112 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
             .collect();
 
         let (woven, _) = weave(&spine, spec);
+        let cycles = crossings * 0.5;
 
-        let mut core_pts_chain: Vec<Vec<DVec3>> = Vec::new();
-        let mut core_th_chain: Vec<Vec<f32>> = Vec::new();
+        let mut x_offs: Vec<Vec<f64>> = vec![Vec::with_capacity(samples); core_count];
+        let mut y_offs: Vec<Vec<f64>> = vec![Vec::with_capacity(samples); core_count];
+        let mut tw_degs: Vec<Vec<f64>> = vec![Vec::with_capacity(samples); core_count];
+        let mut strand_w_f64: Vec<f64> = Vec::with_capacity(samples);
+        let mut strand_th_f64: Vec<f64> = Vec::with_capacity(samples);
 
-        match pattern {
-            BraidPattern::ThreeStrand | BraidPattern::French | BraidPattern::Dutch => {
-                // 3-strand periodic Lissajous weave: guaranteed sqrt(3)*A_y depth separation at every crossing.
-                // Dutch inverts depth handedness (under-braid) and raises the ridge proudly along +normal.
-                let is_dutch = matches!(pattern, BraidPattern::Dutch);
-                let depth_sign: f64 = if is_dutch { -1.0 } else { 1.0 };
-                let ridge_lift = if is_dutch { 0.35 } else { 0.0 };
-                let cycles = crossings * 0.5;
+        for i in 0..samples {
+            let u = spine.u_vals[i];
+            let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
+            let taper_th = spec.taper.mul_add(-u, 1.0).max(0.15);
+            let w_i =
+                (f64::from(spine.widths[i]) * spec.strand_width_scale * pattern_w_mul * taper_w).max(MIN_STRAND_SIZE_M);
+            let th_i = (f64::from(spine.thicknesses[i]) * th_scale * taper_th).max(MIN_STRAND_SIZE_M);
+            strand_w_f64.push(w_i);
+            strand_th_f64.push(th_i);
+            for s in 0..core_count {
+                let (xo, yo, sl) =
+                    eval_pattern_offset(pattern, s, woven[i], cycles, station_env[i], local_x[i], local_y[i]);
+                x_offs[s].push(xo);
+                y_offs[s].push(yo);
+                tw_degs[s].push((spec.strand_bank_deg * station_env[i]).mul_add(sl, f64::from(spine.twists[i])));
+            }
+        }
+        let bottom_ext =
+            seated_bottom_envelope(&y_offs, &tw_degs, &strand_w_f64, &strand_th_f64, &local_y, &station_env);
 
-                let eval_core = |strand: usize, i: usize| -> (f64, f64) {
-                    let phase_k = TAU * (strand as f64) / 3.0;
-                    let env = station_env[i];
-                    let local_u = woven[i];
-                    let phi = (TAU * cycles).mul_add(local_u, phase_k);
-                    let x_off = local_x[i] * env * phi.sin();
-                    let y_off = depth_sign.mul_add((2.0 * phi).sin(), ridge_lift) * local_y[i] * env;
-                    (x_off, y_off)
-                };
+        let mut core_pts_chain: Vec<Vec<DVec3>> = Vec::with_capacity(core_count);
+        let mut core_widths_chain: Vec<Vec<f32>> = Vec::with_capacity(core_count);
+        let mut core_th_chain: Vec<Vec<f32>> = Vec::with_capacity(core_count);
+        let mut core_twists_chain: Vec<Vec<f32>> = Vec::with_capacity(core_count);
 
-                for strand in 0..3_usize {
-                    let mut pts = Vec::with_capacity(samples);
-                    let mut ws = Vec::with_capacity(samples);
-                    let mut thick_vals = Vec::with_capacity(samples);
-                    let mut tws = Vec::with_capacity(samples);
-                    for i in 0..samples {
-                        let u = spine.u_vals[i];
-                        let (x_off, y_off) = eval_core(strand, i);
-                        let f = spine.frames[i];
-                        pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
-                        let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
-                        let taper_th = spec.taper.mul_add(-u, 1.0).max(0.15);
-                        ws.push(to_f32(
-                            (f64::from(spine.widths[i]) * spec.strand_width_scale * taper_w).max(MIN_STRAND_SIZE_M),
-                        ));
-                        thick_vals.push(to_f32(
-                            (f64::from(spine.thicknesses[i]) * th_scale * taper_th).max(MIN_STRAND_SIZE_M),
-                        ));
-                        tws.push(spine.twists[i]);
-                    }
-                    builder.push_strand(
-                        &graph,
-                        &pts,
-                        &ws,
-                        &thick_vals,
-                        &tws,
-                        &ref_normals,
-                        &spine.src_interp,
-                        &spine.src_edges,
-                        structure_id,
-                    );
-                    core_pts_chain.push(pts);
-                    core_th_chain.push(thick_vals);
-                }
+        for s in 0..core_count {
+            let mut pts = Vec::with_capacity(samples);
+            let mut ws = Vec::with_capacity(samples);
+            let mut thick_vals = Vec::with_capacity(samples);
+            let mut tws = Vec::with_capacity(samples);
+            for i in 0..samples {
+                let support_half = ribbon_support_half(strand_w_f64[i], strand_th_f64[i], tw_degs[s][i]);
+                pts.push(place_braid_point(
+                    &spine,
+                    i,
+                    x_offs[s][i],
+                    y_offs[s][i],
+                    bottom_ext[i],
+                    support_half,
+                    spec.seat_clearance_m,
+                    seated_stations[i],
+                    backing.as_deref(),
+                ));
+                ws.push(to_f32(strand_w_f64[i]));
+                thick_vals.push(to_f32(strand_th_f64[i]));
+                tws.push(to_f32(tw_degs[s][i]));
+            }
+            builder.push_strand(
+                &graph,
+                &pts,
+                &ws,
+                &thick_vals,
+                &tws,
+                &ref_normals,
+                &spine.src_interp,
+                &spine.src_edges,
+                structure_id,
+            );
+            core_pts_chain.push(pts);
+            core_widths_chain.push(ws);
+            core_th_chain.push(thick_vals);
+            core_twists_chain.push(tws);
+        }
 
-                if feeds {
-                    let (feed, spans, lead) = feeders::grid(&graph, chain, &spine, spec, ramp)?;
-                    let reach: Vec<_> = feed.widths.iter().map(lateral).collect();
-                    let depths: Vec<_> = feed.thicknesses.iter().map(depth).collect();
-                    let feeders = feeders::Feeders {
-                        spine: &feed,
-                        lateral: &reach,
-                        depth: &depths,
-                        width_scale: spec.strand_width_scale,
-                        surface: backing.as_deref(),
-                        core: &core_pts_chain,
-                        dutch: is_dutch,
-                    };
-                    for pair in 1..=spec.feed_pairs {
-                        let end = pair * spans;
-                        feeders.push_pair(&mut builder, &graph, end.saturating_sub(lead), end, structure_id);
-                    }
-                }
+        if feeds {
+            let is_dutch = matches!(pattern, BraidPattern::Dutch);
+            let (feed, spans, lead) = feeders::grid(&graph, chain, &spine, spec, ramp)?;
+            let reach: Vec<_> = feed.widths.iter().map(lateral).collect();
+            let depths: Vec<_> = feed.thicknesses.iter().map(depth).collect();
+            let feeders = feeders::Feeders {
+                spine: &feed,
+                lateral: &reach,
+                depth: &depths,
+                width_scale: spec.strand_width_scale,
+                seat_clearance_m: spec.seat_clearance_m,
+                surface: backing.as_deref(),
+                core: &core_pts_chain,
+                dutch: is_dutch,
+            };
+            for pair in 1..=spec.feed_pairs {
+                let end = pair * spans;
+                feeders.push_pair(&mut builder, &graph, end.saturating_sub(lead), end, structure_id);
             }
-            BraidPattern::Fishtail => {
-                let cycles = crossings * 0.5;
-                for strand in 0..4_usize {
-                    let phase_k = FRAC_PI_2 * (strand as f64);
-                    let mut pts = Vec::with_capacity(samples);
-                    let mut ws = Vec::with_capacity(samples);
-                    let mut thick_vals = Vec::with_capacity(samples);
-                    let mut tws = Vec::with_capacity(samples);
-                    for i in 0..samples {
-                        let u = spine.u_vals[i];
-                        let env = station_env[i];
-                        let local_u = woven[i];
-                        let phi = (TAU * cycles).mul_add(local_u, phase_k);
-                        let x_off = local_x[i] * env * 0.15_f64.mul_add((3.0 * phi).cos(), 0.85 * phi.cos());
-                        let y_off = local_y[i] * env * (-0.25_f64).mul_add((3.0 * phi).sin(), 0.75 * phi.sin());
-                        let f = spine.frames[i];
-                        pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
-                        let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
-                        let taper_th = spec.taper.mul_add(-u, 1.0).max(0.15);
-                        ws.push(to_f32(
-                            (f64::from(spine.widths[i]) * spec.strand_width_scale * 0.8 * taper_w)
-                                .max(MIN_STRAND_SIZE_M),
-                        ));
-                        thick_vals.push(to_f32(
-                            (f64::from(spine.thicknesses[i]) * th_scale * taper_th).max(MIN_STRAND_SIZE_M),
-                        ));
-                        tws.push(spine.twists[i]);
-                    }
-                    builder.push_strand(
-                        &graph,
-                        &pts,
-                        &ws,
-                        &thick_vals,
-                        &tws,
-                        &ref_normals,
-                        &spine.src_interp,
-                        &spine.src_edges,
-                        structure_id,
-                    );
-                    core_pts_chain.push(pts);
-                    core_th_chain.push(thick_vals);
-                }
-            }
-            BraidPattern::RopeTwist => {
-                // 2-strand helical double-twist: strictly diametrically separated at every station.
-                let cycles = crossings * 0.5;
-                for strand in 0..2_usize {
-                    let phase_k = PI * (strand as f64);
-                    let mut pts = Vec::with_capacity(samples);
-                    let mut ws = Vec::with_capacity(samples);
-                    let mut thick_vals = Vec::with_capacity(samples);
-                    let mut tws = Vec::with_capacity(samples);
-                    for i in 0..samples {
-                        let u = spine.u_vals[i];
-                        let env = station_env[i];
-                        let local_u = woven[i];
-                        let phi = (TAU * cycles).mul_add(local_u, phase_k);
-                        let x_off = local_x[i] * env * phi.cos();
-                        let y_off = local_y[i] * env * phi.sin();
-                        let f = spine.frames[i];
-                        pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
-                        let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
-                        let taper_th = spec.taper.mul_add(-u, 1.0).max(0.15);
-                        ws.push(to_f32(
-                            (f64::from(spine.widths[i]) * spec.strand_width_scale * 1.15 * taper_w)
-                                .max(MIN_STRAND_SIZE_M),
-                        ));
-                        thick_vals.push(to_f32(
-                            (f64::from(spine.thicknesses[i]) * th_scale * taper_th).max(MIN_STRAND_SIZE_M),
-                        ));
-                        tws.push(spine.twists[i]);
-                    }
-                    builder.push_strand(
-                        &graph,
-                        &pts,
-                        &ws,
-                        &thick_vals,
-                        &tws,
-                        &ref_normals,
-                        &spine.src_interp,
-                        &spine.src_edges,
-                        structure_id,
-                    );
-                    core_pts_chain.push(pts);
-                    core_th_chain.push(thick_vals);
-                }
-            }
-            BraidPattern::FourStrandFlat => {
-                // Analytic 4-strand over-under-over flat weave: (A_x * sin(phi), A_y * cos(3 * phi)).
-                let cycles = crossings * 0.5;
-                for strand in 0..4_usize {
-                    let phase_k = FRAC_PI_2 * (strand as f64);
-                    let mut pts = Vec::with_capacity(samples);
-                    let mut ws = Vec::with_capacity(samples);
-                    let mut thick_vals = Vec::with_capacity(samples);
-                    let mut tws = Vec::with_capacity(samples);
-                    for i in 0..samples {
-                        let u = spine.u_vals[i];
-                        let env = station_env[i];
-                        let local_u = woven[i];
-                        let phi = (TAU * cycles).mul_add(local_u, phase_k);
-                        let x_off = local_x[i] * env * phi.sin();
-                        let y_off = local_y[i] * env * (3.0 * phi).cos();
-                        let f = spine.frames[i];
-                        pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
-                        let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
-                        let taper_th = spec.taper.mul_add(-u, 1.0).max(0.15);
-                        ws.push(to_f32(
-                            (f64::from(spine.widths[i]) * spec.strand_width_scale * 0.78 * taper_w)
-                                .max(MIN_STRAND_SIZE_M),
-                        ));
-                        thick_vals.push(to_f32(
-                            (f64::from(spine.thicknesses[i]) * th_scale * taper_th).max(MIN_STRAND_SIZE_M),
-                        ));
-                        tws.push(spine.twists[i]);
-                    }
-                    builder.push_strand(
-                        &graph,
-                        &pts,
-                        &ws,
-                        &thick_vals,
-                        &tws,
-                        &ref_normals,
-                        &spine.src_interp,
-                        &spine.src_edges,
-                        structure_id,
-                    );
-                    core_pts_chain.push(pts);
-                    core_th_chain.push(thick_vals);
-                }
-            }
-            BraidPattern::FourStrandRound => {
-                // 4-strand cylindrical/round weave: 2 CW + 2 CCW strands with opposite radial breathing.
-                let cycles = crossings * 0.5;
-                let radial_mod = 0.35_f64;
-                for strand in 0..4_usize {
-                    let is_cw = strand < 2;
-                    let pair_offset = PI * ((strand % 2) as f64);
-                    let mut pts = Vec::with_capacity(samples);
-                    let mut ws = Vec::with_capacity(samples);
-                    let mut thick_vals = Vec::with_capacity(samples);
-                    let mut tws = Vec::with_capacity(samples);
-                    for i in 0..samples {
-                        let u = spine.u_vals[i];
-                        let env = station_env[i];
-                        let local_u = woven[i];
-                        let phi = TAU * cycles * local_u;
-                        let (theta, breath_sign) = if is_cw {
-                            (phi + pair_offset, 1.0)
-                        } else {
-                            (-phi + FRAC_PI_2 + pair_offset, -1.0)
-                        };
-                        let r_scale = (breath_sign * radial_mod).mul_add((2.0 * phi).sin(), 1.0);
-                        let x_off = local_x[i] * env * r_scale * theta.cos();
-                        let y_off = local_y[i] * env * r_scale * theta.sin();
-                        let f = spine.frames[i];
-                        pts.push(spine.positions[i] + f.binormal * x_off + f.normal * y_off);
-                        let taper_w = (0.35 * spec.taper).mul_add(-u, 1.0);
-                        let taper_th = spec.taper.mul_add(-u, 1.0).max(0.15);
-                        ws.push(to_f32(
-                            (f64::from(spine.widths[i]) * spec.strand_width_scale * 0.78 * taper_w)
-                                .max(MIN_STRAND_SIZE_M),
-                        ));
-                        thick_vals.push(to_f32(
-                            (f64::from(spine.thicknesses[i]) * th_scale * taper_th).max(MIN_STRAND_SIZE_M),
-                        ));
-                        tws.push(spine.twists[i]);
-                    }
-                    builder.push_strand(
-                        &graph,
-                        &pts,
-                        &ws,
-                        &thick_vals,
-                        &tws,
-                        &ref_normals,
-                        &spine.src_interp,
-                        &spine.src_edges,
-                        structure_id,
-                    );
-                    core_pts_chain.push(pts);
-                    core_th_chain.push(thick_vals);
-                }
-            }
+        }
+
+        if let Some(surf) = backing.as_deref()
+            && chain_seated
+        {
+            let gap = measure_surface_gap(
+                &core_pts_chain,
+                &core_widths_chain,
+                &core_th_chain,
+                &core_twists_chain,
+                &seated_stations,
+                surf,
+                spec.seat_clearance_m,
+            );
+            max_surface_gap_m = max_surface_gap_m.max(gap);
         }
 
         let chain_clr = measure_core_clearance(
@@ -872,6 +1031,8 @@ pub fn curve_braid(mesh: &Mesh, surface: Option<&Mesh>, spec: &BraidSpec) -> Res
         } else {
             0.0
         },
+        seated: any_chain_seated,
+        max_surface_gap_m,
     };
     Ok((out_graph.to_mesh()?, report))
 }
@@ -904,5 +1065,132 @@ mod tests {
             (clr - (-0.01)).abs() < 1e-6,
             "expected -0.01 penetration from continuous segment intersection, got {clr}"
         );
+    }
+
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    fn sphere_mesh(radius: f32) -> Mesh {
+        let rings = 20_usize;
+        let sectors = 40_usize;
+        let mut positions = Vec::with_capacity(2 + (rings - 1) * sectors);
+        let mut indices = Vec::new();
+        positions.push([0.0, radius, 0.0]);
+        for r in 1..rings {
+            let phi = std::f32::consts::PI * (r as f32) / (rings as f32);
+            for s in 0..sectors {
+                let theta = std::f32::consts::TAU * (s as f32) / (sectors as f32);
+                positions.push([
+                    radius * phi.sin() * theta.cos(),
+                    radius * phi.cos(),
+                    radius * phi.sin() * theta.sin(),
+                ]);
+            }
+        }
+        let south = positions.len() as u32;
+        positions.push([0.0, -radius, 0.0]);
+        for s in 0..sectors {
+            let sn = (s + 1) % sectors;
+            indices.push([0, (1 + sn) as u32, (1 + s) as u32]);
+        }
+        for r in 0..(rings - 2) {
+            for s in 0..sectors {
+                let sn = (s + 1) % sectors;
+                let a = (1 + r * sectors + s) as u32;
+                let b = (1 + r * sectors + sn) as u32;
+                let c = (1 + (r + 1) * sectors + s) as u32;
+                let d = (1 + (r + 1) * sectors + sn) as u32;
+                indices.push([a, b, c]);
+                indices.push([b, d, c]);
+            }
+        }
+        let last_ring = 1 + (rings - 2) * sectors;
+        for s in 0..sectors {
+            let sn = (s + 1) % sectors;
+            indices.push([(last_ring + s) as u32, (last_ring + sn) as u32, south]);
+        }
+        Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        }
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    fn surface_seating_flushes_all_core_patterns_within_one_mm() {
+        let radius = 0.095_f64;
+        let dome = sphere_mesh(radius as f32);
+        let n = 21_usize;
+        let mut positions = Vec::with_capacity(n);
+        let mut normals = Vec::with_capacity(n);
+        for i in 0..n {
+            // ~22.8 cm coronet arc hovering 12 mm off the dome to verify flush seating.
+            let ang = -1.2 + 2.4 * (i as f64) / ((n - 1) as f64);
+            let r = radius + 0.012;
+            positions.push(DVec3::new(r * ang.sin(), 0.0, r * ang.cos()));
+            normals.push(DVec3::new(ang.sin(), 0.0, ang.cos()));
+        }
+        let edges: Vec<[usize; 2]> = (0..n - 1).map(|i| [i, i + 1]).collect();
+        let guide = CurveGraph::from_parts(
+            positions,
+            vec![0.025; n],
+            vec![0.005; n],
+            vec![0.0; n],
+            normals,
+            true,
+            edges,
+            BTreeMap::new(),
+        )
+        .expect("guide")
+        .to_mesh()
+        .expect("mesh");
+
+        for pattern in [
+            "three_strand",
+            "fishtail",
+            "rope_twist",
+            "four_strand_flat",
+            "four_strand_round",
+        ] {
+            let spec: BraidSpec = serde_json::from_value(serde_json::json!({
+                "pattern": pattern,
+                "crossings": 6.0,
+                "tightness": 1.0,
+                "strand_bank_deg": 25.0
+            }))
+            .expect("spec");
+            let (out, rep) = curve_braid(&guide, Some(&dome), &spec).expect("seated braid");
+            assert!(rep.seated, "{pattern} must report seated=true");
+            assert!(
+                rep.max_surface_gap_m <= 0.001,
+                "{pattern} gap exceeded 1mm: {:.4}m",
+                rep.max_surface_gap_m
+            );
+            assert!(
+                rep.min_strand_clearance_m > 0.0,
+                "{pattern} strands penetrated: {:.9e}m",
+                rep.min_strand_clearance_m
+            );
+            let g = CurveGraph::from_mesh(&out).expect("valid tree");
+            assert!(!g.has_branches());
+            // Crossing-slope banking must be written in degrees.
+            let max_twist = g.twists.iter().map(|t| t.abs()).fold(0.0_f32, f32::max);
+            assert!(
+                max_twist > 15.0,
+                "{pattern} expected degree-valued strand_bank_deg roll (>15 deg), got {max_twist}"
+            );
+            // Zero surface penetration across all output vertices, including banked ribbon edges.
+            for idx in 0..g.positions.len() {
+                let dist = g.positions[idx].length() - radius;
+                let support = ribbon_support_half(
+                    f64::from(g.widths[idx]),
+                    f64::from(g.thicknesses[idx]),
+                    f64::from(g.twists[idx]),
+                );
+                assert!(
+                    dist >= support - 6e-4,
+                    "{pattern} banked ribbon penetrated dome: dist={dist:.5}, support={support:.5}"
+                );
+            }
+        }
     }
 }

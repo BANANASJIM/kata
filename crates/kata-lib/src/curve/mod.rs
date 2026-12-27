@@ -8,6 +8,7 @@ pub mod deform;
 pub mod fair;
 pub mod indent;
 pub mod interpolate;
+pub mod knot;
 pub mod overlap;
 pub mod rmf;
 pub mod sub_strands;

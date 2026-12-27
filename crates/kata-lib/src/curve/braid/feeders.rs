@@ -12,7 +12,13 @@ use crate::signed_surface::SignedSurface;
 
 /// A closed shell has an outside even if the guide faces inward. An open sheet uses the guide's side.
 #[allow(clippy::cast_precision_loss)]
-fn project_feeder(pts: &mut [DVec3], normals: &mut [DVec3], thickness: &[f32], surface: &SignedSurface) -> bool {
+fn project_feeder(
+    pts: &mut [DVec3],
+    normals: &mut [DVec3],
+    thickness: &[f32],
+    seat_clearance_m: f64,
+    surface: &SignedSurface,
+) -> bool {
     let mut seated = false;
     let last = pts.len() - 1;
     for i in 0..last {
@@ -27,7 +33,7 @@ fn project_feeder(pts: &mut [DVec3], normals: &mut [DVec3], thickness: &[f32], s
         } else {
             (aligned, (pts[i] - foot).dot(aligned))
         };
-        let offset = 0.5 * f64::from(thickness[i]);
+        let offset = 0.5_f64.mul_add(f64::from(thickness[i]), seat_clearance_m);
         let target = foot + outward * offset;
         pts[i] = if height < offset {
             target
@@ -98,6 +104,7 @@ pub(super) struct Feeders<'a> {
     pub lateral: &'a [f64],
     pub depth: &'a [f64],
     pub width_scale: f64,
+    pub seat_clearance_m: f64,
     pub surface: Option<&'a SignedSurface>,
     pub core: &'a [Vec<DVec3>],
     pub dutch: bool,
@@ -170,7 +177,7 @@ impl Feeders<'_> {
                 normals.push(frame.normal);
             }
             if let Some(surface) = self.surface
-                && !project_feeder(&mut pts, &mut normals, &thickness, surface)
+                && !project_feeder(&mut pts, &mut normals, &thickness, self.seat_clearance_m, surface)
             {
                 let structure = graph
                     .extra_edge_attrs
@@ -217,7 +224,7 @@ mod tests {
         for (root, middle, seated) in [(outside, inside, false), (inside, outside, true)] {
             let mut points = [root, middle, DVec3::ZERO];
             assert_eq!(
-                project_feeder(&mut points, &mut [DVec3::Z; 3], &[0.01; 3], &surface),
+                project_feeder(&mut points, &mut [DVec3::Z; 3], &[0.01; 3], 0.0, &surface),
                 seated
             );
             assert_eq!(points[2], DVec3::ZERO);
