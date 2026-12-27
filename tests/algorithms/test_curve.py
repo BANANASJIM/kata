@@ -427,9 +427,9 @@ def test_curve_deform_gather_helix_sub_strands_edge_cases() -> None:
     xz_tail = pitched.point["position"][16:, [0, 2]]
     np.testing.assert_allclose(xz_tail, np.broadcast_to(xz_tail[0], xz_tail.shape), atol=1e-5)
 
-    # B2: severely undersampled helix raises an actionable ValueError telling caller required count.
+    # B2: severely undersampled helix raises an actionable ValueError when auto_resample=False.
     with pytest.raises(ValueError, match="curve_resample"):
-        curve.curve_helix(_straight_curve(n=12), radius_m=0.02, turns=10.0)
+        curve.curve_helix(_straight_curve(n=12), radius_m=0.02, turns=10.0, auto_resample=False)
 
     # P2 #9: exact chord clearance & accurate post-restoration min_cinch_radius_m.
     n_strands = 6
@@ -1493,9 +1493,9 @@ def test_braid_and_sub_strands_preserve_local_edge_regions_and_helix_rejects_coa
         whole={"deliver": False},
     )
     with pytest.raises(ValueError, match="phase jump"):
-        curve.curve_helix(nu_curve, radius_m=0.02, turns=1.0)
+        curve.curve_helix(nu_curve, radius_m=0.02, turns=1.0, auto_resample=False)
     with pytest.raises(ValueError, match="phase jump"):
-        curve.curve_helix(nu_curve, radius_m=0.02, pitch_m=0.8)
+        curve.curve_helix(nu_curve, radius_m=0.02, pitch_m=0.8, auto_resample=False)
 
 
 def test_curve_resample_max_turn_deg_u_turn_and_straight_run_budget() -> None:
@@ -1789,18 +1789,32 @@ def test_projecting_braid_feeders_onto_a_curved_surface_preserves_the_weave_and_
     flat_braid, _ = curve.curve_braid(
         arc_spine, pattern="french", crossings=4.0, width_m=0.028, feed_pairs=2, feed_end_u=0.65
     )
-    surf_braid, _ = curve.curve_braid(
+    surf_braid, surf_rep = curve.curve_braid(
         arc_spine, pattern="french", crossings=4.0, width_m=0.028, feed_pairs=2, feed_end_u=0.65, surface=dome
     )
     _assert_curve_ir_valid(surf_braid)
+    assert surf_rep["seated"] is True
+    assert surf_rep["max_surface_gap_m"] < 0.004
     center = np.array([0.0, 0.5, 0.0], dtype=np.float64)
     members = surf_braid.point["curve_member"]
     np.testing.assert_array_equal(members, flat_braid.point["curve_member"])
     flat, projected = flat_braid.point["position"], surf_braid.point["position"]
-    np.testing.assert_array_equal(projected[members < 3], flat[members < 3])
+    # Core strands seat flush onto the curved dome instead of hovering at radius + 0.012.
+    core_dists = np.linalg.norm(projected[members < 3] - center, axis=1)
+    flat_core_dists = np.linalg.norm(flat[members < 3] - center, axis=1)
+    assert float(core_dists.min()) >= radius - 1e-3
+    assert float(core_dists.mean()) < float(flat_core_dists.mean()) - 0.005
+    core_strands = projected[members < 3].reshape(3, -1, 3)
     for sid in range(3, 7):
         mask = members == sid
-        np.testing.assert_array_equal(projected[mask][-1], flat[mask][-1])
+        tip = projected[mask][-1]
+        # Feeder tips still land directly on the seated core weave segments.
+        seg_a = core_strands[:, :-1].reshape(-1, 3)
+        seg_b = core_strands[:, 1:].reshape(-1, 3)
+        ab = seg_b - seg_a
+        t_proj = np.clip(np.sum((tip - seg_a) * ab, axis=1) / np.maximum(np.sum(ab * ab, axis=1), 1e-18), 0.0, 1.0)
+        closest = seg_a + t_proj[:, None] * ab
+        assert float(np.linalg.norm(closest - tip, axis=1).min()) < 1e-5
         distance = np.linalg.norm(projected[mask][0] - center)
         assert radius - 1e-3 < distance < radius + 1e-3
         assert abs(distance - radius) < 0.5 * abs(np.linalg.norm(flat[mask][0] - center) - radius)

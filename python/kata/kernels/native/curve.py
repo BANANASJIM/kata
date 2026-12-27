@@ -116,6 +116,18 @@ def curve_wrap_surface(surface: Mesh, spec: Mapping[str, Any]) -> tuple[dict[str
     return _mesh(part), report
 
 
+def curve_knot(
+    spec: Mapping[str, Any],
+    *,
+    surface: Mesh | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    part, report = _kata.kernel_curve_knot(
+        spec,
+        surface=None if surface is None else _part(surface),
+    )
+    return _mesh(part), report
+
+
 def curve_interpolate_guides(
     guides: Mesh,
     roots: Mesh,

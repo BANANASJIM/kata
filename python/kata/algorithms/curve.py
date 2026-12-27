@@ -25,10 +25,50 @@ def _pack_curves(curves: Geometry) -> dict[str, Any]:
     return packing.from_geometry(curves)
 
 
-def _to_float_list(value: float | Sequence[float]) -> list[float]:
+def _check_real(value: Any, name: str) -> float:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        message = f"{name} must be a real number, not {type(value).__name__}"
+        raise TypeError(message)
+    out = float(value)
+    if not np.isfinite(out):
+        message = f"{name} must be finite, got {value!r}"
+        raise ValueError(message)
+    return out
+
+
+def _check_opt_real(value: Any, name: str) -> float | None:
+    return None if value is None else _check_real(value, name)
+
+
+def _check_int(value: Any, name: str) -> int:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        message = f"{name} must be an int, not {type(value).__name__}"
+        raise TypeError(message)
+    return int(value)
+
+
+def _check_opt_int(value: Any, name: str) -> int | None:
+    return None if value is None else _check_int(value, name)
+
+
+_VEC3_LEN = 3
+
+
+def _check_vec3(value: Sequence[float], name: str) -> list[float]:
+    items = [_check_real(c, name) for c in value]
+    if len(items) != _VEC3_LEN:
+        message = f"{name} must have {_VEC3_LEN} components, got {len(items)}"
+        raise ValueError(message)
+    return items
+
+
+def _to_float_list(value: float | Sequence[float], name: str = "value") -> list[float]:
+    if isinstance(value, (bool, np.bool_)):
+        message = f"{name} must be a real number or sequence of real numbers, not {type(value).__name__}"
+        raise TypeError(message)
     if isinstance(value, (int, float, np.integer, np.floating)):
-        return [float(value)]
-    return [float(v) for v in value]
+        return [_check_real(value, name)]
+    return [_check_real(v, name) for v in value]
 
 
 def _resolve_curve_weights(
@@ -286,46 +326,69 @@ def curve_helix(  # noqa: PLR0913
     phase_deg: float = 0.0,
     spatial_phase: float = 0.0,
     taper: float = 0.0,
+    taper_power: float = 1.0,
     start_u: float = 0.0,
     end_u: float = 1.0,
     ramp_u: float = 0.15,
     handedness: float = 1.0,
     outward_normal: bool = True,
+    auto_resample: bool = True,
+    strands: int = 1,
+    strand_phase_offset_deg: float | None = None,
+    strand_radius_scale: Sequence[float] | None = None,
+    normal_mode: Literal["cone_tangent", "outward", "rmf"] | None = None,
+    ribbon_bank_deg: float = 0.0,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Curl selected strands into spirals or ringlets with a local rotation-minimizing frame and pinned roots.
+    """Curl selected strands into single or multi-ribbon tapered drill helices in local RMF space.
 
     Select an edge `region` or stable point `ids` to curl only those points. With `mirror=True`, right
-    strands (`.R`, or negative X for unnamed sides) get the reflected curl, including phase and handedness.
+    strands (`.R`, or negative X for unnamed sides) get the reflected curl, including phase, banking, and
+    handedness.
 
-    `eccentricity=0` produces circular cylindrical or conical spirals; `eccentricity=1` produces planar
-    transverse waves. Smoothly ramps from zero at `start_u` so roots stay pinned, clamps radius against
-    local spine curvature to avoid foldback, and validates at least 6 edges per turn so undersampled
-    curves raise an actionable `ValueError`.
+    With `auto_resample=True` (default), coarse control splines are automatically subdivided via centripetal
+    Catmull-Rom to sufficient angular resolution per turn instead of failing on large phase jumps; pass
+    `auto_resample=False` to enforce strict pre-resampled input. Set `strands > 1` to generate co-wound
+    multi-ribbon drills sharing one `curve_structure` per parent spine with distinct `curve_member` tags,
+    optionally configured via `strand_phase_offset_deg` and `strand_radius_scale`.
+
+    `normal_mode` controls ribbon orientation: `"cone_tangent"` (default when `outward_normal=True`) aligns
+    `curve_normal` smoothly to the exact outward conical envelope down to a razor-sharp tapered tip,
+    `"outward"` blends toward the radial offset, and `"rmf"` keeps transported Bishop frames. `ribbon_bank_deg`
+    rolls `curve_twist` along active spans, and `taper` / `taper_power` shape the radial taper envelope.
 
     >>> from kata import Geometry
-    >>> pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(11)]
-    >>> g = Geometry(point={"id": list(range(11)), "position": pts},
-    ...              edge={"point": [[i, i + 1] for i in range(10)]}, whole={"deliver": False})
-    >>> out, report = curve_helix(g, radius_m=0.03, turns=1.5)
-    >>> bool(report["max_offset_m"] > 0.01), out.point["position"][0].tolist()
-    (True, [0.0, 1.0, 0.0])
+    >>> pts = [[0.0, 1.0 - 0.5 * i, 0.0] for i in range(3)]
+    >>> g = Geometry(point={"id": [0, 1, 2], "position": pts},
+    ...              edge={"point": [[0, 1], [1, 2]]}, whole={"deliver": False})
+    >>> out, report = curve_helix(g, radius_m=0.03, turns=1.5, strands=2, taper=0.8)
+    >>> report["strands"], report["auto_resampled"], report["normal_mode"]
+    (2, True, 'cone_tangent')
     """
     selected = _resolve_curve_weights(curves, ids=ids, region=region, weights=None)
     spec: dict[str, Any] = {
         "selected": None if selected is None else list(map(bool, selected)),
-        "mirror": mirror,
-        "radius_m": _to_float_list(radius_m),
-        "turns": turns,
-        "pitch_m": pitch_m,
-        "eccentricity": eccentricity,
-        "phase_deg": phase_deg,
-        "spatial_phase": spatial_phase,
-        "taper": taper,
-        "start_u": start_u,
-        "end_u": end_u,
-        "ramp_u": ramp_u,
-        "handedness": handedness,
-        "outward_normal": outward_normal,
+        "mirror": bool(mirror),
+        "radius_m": _to_float_list(radius_m, "radius_m"),
+        "turns": _check_real(turns, "turns"),
+        "pitch_m": _check_opt_real(pitch_m, "pitch_m"),
+        "eccentricity": _check_real(eccentricity, "eccentricity"),
+        "phase_deg": _check_real(phase_deg, "phase_deg"),
+        "spatial_phase": _check_real(spatial_phase, "spatial_phase"),
+        "taper": _check_real(taper, "taper"),
+        "taper_power": _check_real(taper_power, "taper_power"),
+        "start_u": _check_real(start_u, "start_u"),
+        "end_u": _check_real(end_u, "end_u"),
+        "ramp_u": _check_real(ramp_u, "ramp_u"),
+        "handedness": _check_real(handedness, "handedness"),
+        "outward_normal": bool(outward_normal),
+        "auto_resample": bool(auto_resample),
+        "strands": _check_int(strands, "strands"),
+        "strand_phase_offset_deg": _check_opt_real(strand_phase_offset_deg, "strand_phase_offset_deg"),
+        "strand_radius_scale": (
+            None if strand_radius_scale is None else _to_float_list(strand_radius_scale, "strand_radius_scale")
+        ),
+        "normal_mode": normal_mode,
+        "ribbon_bank_deg": _check_real(ribbon_bank_deg, "ribbon_bank_deg"),
     }
     mesh, report = native.curve_helix(_pack_curves(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
@@ -354,32 +417,31 @@ def curve_braid(  # noqa: PLR0913
     strand_width_scale: float = 0.55,
     feed_pairs: int = 3,
     feed_end_u: float | None = None,
+    tightness: float = 1.0,
+    strand_bank_deg: float = 25.0,
+    flatten_ratio: float | None = None,
+    seat_clearance_m: float = 0.0,
     surface: Geometry | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Weave unbranched spine curves into periodic multi-strand braids in local RMF space.
+    """Weave unbranched spine curves into surface-seated, interlocked multi-strand braids in local RMF space.
 
-    Without more, a braid is as wide as its curve all along, its strands lie against each other, and two of them
-    cross again after one and a half widths, sooner where it is thinner. So make the curve as wide as the braid and
-    narrower towards its end. `crossings` says how often they do along the braid, `width_m` how far the strands swing to
-    each side, `depth_m` how far in and out.
+    Without more, a braid is as wide as its curve all along, its strands pack tightly against each other, and two of
+    them cross again after one and a half widths, sooner where it is thinner. `tightness` in `[0, 1]` packs strands
+    from loose (`0.0`, `1.35x` clearance) to tightly interlocked (`1.0`, `1.10x`). `strand_bank_deg` rolls each
+    strand's `curve_twist` along its lateral crossing slope for crisp 3D ribbon catchlights. `flatten_ratio` in
+    `(0, 1]` compresses the braid cross-section against the normal (defaulting to `0.7` when seated on `surface`,
+    else `1.0`).
 
-    For `"french"` and `"dutch"`, `feed_pairs` controls how many pairs of tapered strands join from the sides.
-    Set `feed_end_u` to the fraction of spine length where feeding should stop, for example at the nape.
-    It must satisfy `start_u < feed_end_u <= end_u`. The default limit is `end_u`. Feeders always join before
-    the weave closes. Very short intervals can make the feeders join at a sharp angle.
+    Pass a mesh as `surface` to seat **any** braid pattern flush onto the component it hits (`seat_clearance_m`
+    controls underside clearance above `surface`). Closed shells use the outside and open sheets use the side facing
+    the guide. Planar polygons may be concave with simple boundaries; zero-area triangles are ignored. For `"french"`
+    and `"dutch"`, `feed_pairs` tapered lateral strands also seat onto `surface` and merge into the seated core weave
+    before `feed_end_u` (default `end_u`), warning on unseated feeder roots beyond an open rim.
 
-    Pass a mesh as `surface` to seat each root on the component it hits. Closed shells use the outside
-    and open sheets use the side facing the guide. Planar polygons may be concave. Give simple boundaries
-    without crossings. Zero-area triangles are ignored and the surface needs at least one usable triangle.
-    A root beyond an open rim stays in place and `report["warnings"]` identifies its `curve_structure` and
-    `curve_member`. Projection leaves the core weave and feeder tips in place.
-
-    The spine follows a centripetal Catmull-Rom spline. The weave narrows on tight bends and closes at or
-    just before `end_u`. Automatic sampling reserves space for the weave. A fixed `samples` count must leave
-    at least one interior sample between `start_u` and the last station at or before `end_u`.
-    The report's `min_strand_clearance_m` measures the gap between core strands, negative where they overlap.
-    Each strand gets a `point["curve_member"]` index. The output keeps `curve_group` and edge regions and
-    preserves or assigns `curve_structure` tags. Branched or cyclic spines raise `ValueError`.
+    The spine follows a centripetal Catmull-Rom spline, narrows on tight bends, and closes at or just before `end_u`.
+    The report includes `min_strand_clearance_m`, `seated`, and `max_surface_gap_m`. Each strand gets a
+    `point["curve_member"]` index while keeping `curve_group`, edge regions, and `curve_structure` tags. Branched or
+    cyclic spines raise `ValueError`.
 
     >>> from kata import Geometry
     >>> pts = [[0.0, 1.0 - 0.1 * i, 0.0] for i in range(11)]
@@ -391,16 +453,20 @@ def curve_braid(  # noqa: PLR0913
     """
     spec: dict[str, Any] = {
         "pattern": pattern,
-        "crossings": crossings,
-        "width_m": width_m,
-        "depth_m": depth_m,
-        "taper": taper,
-        "start_u": start_u,
-        "end_u": end_u,
-        "samples": samples,
-        "strand_width_scale": strand_width_scale,
-        "feed_pairs": feed_pairs,
-        "feed_end_u": feed_end_u,
+        "crossings": _check_opt_real(crossings, "crossings"),
+        "width_m": _check_opt_real(width_m, "width_m"),
+        "depth_m": _check_opt_real(depth_m, "depth_m"),
+        "taper": _check_real(taper, "taper"),
+        "start_u": _check_real(start_u, "start_u"),
+        "end_u": _check_real(end_u, "end_u"),
+        "samples": _check_opt_int(samples, "samples"),
+        "strand_width_scale": _check_real(strand_width_scale, "strand_width_scale"),
+        "feed_pairs": _check_int(feed_pairs, "feed_pairs"),
+        "feed_end_u": _check_opt_real(feed_end_u, "feed_end_u"),
+        "tightness": _check_real(tightness, "tightness"),
+        "strand_bank_deg": _check_real(strand_bank_deg, "strand_bank_deg"),
+        "flatten_ratio": _check_opt_real(flatten_ratio, "flatten_ratio"),
+        "seat_clearance_m": _check_real(seat_clearance_m, "seat_clearance_m"),
     }
     mesh, report = native.curve_braid(
         _pack_curves(curves),
@@ -827,6 +893,66 @@ def curve_wrap_surface(  # noqa: PLR0913
         "tuck_u": tuck_u,
     }
     mesh, report = native.curve_wrap_surface(packing.from_geometry(surface), spec)
+    return packing.to_geometry(mesh, {"deliver": False}), report
+
+
+@register(id="curve_knot")
+def curve_knot(  # noqa: PLR0913
+    *,
+    pattern: Literal["rosette", "figure_eight", "torus_coil", "folded_bun"] = "rosette",
+    center: Sequence[float] = (0.0, 0.0, 0.0),
+    axis: Sequence[float] | None = None,
+    up: Sequence[float] | None = None,
+    radius_m: float = 0.04,
+    lobes: int = 3,
+    layers: int = 1,
+    turns: float = 1.0,
+    samples: int = 32,
+    width_m: float = 0.02,
+    thickness_m: float = 0.006,
+    tuck_center: float = 0.35,
+    overlap_lift_m: float = 0.004,
+    ribbon_roll_deg: float = 20.0,
+    tilt_deg: float = 0.0,
+    surface: Geometry | None = None,
+    seat_offset_m: float = 0.0,
+    mirror: bool = False,
+) -> tuple[Geometry, dict[str, Any]]:
+    """Generate parametric folded-loop, rosette, figure-eight, torus-coil, or bun directed-tree curves.
+
+    Produces clean `in_degree <= 1` ribbon curve bundles with coherent outward `curve_normal`, banked
+    `curve_twist`, crest-weighted `curve_width` / `curve_thickness`, and `curve_group` / `curve_structure` /
+    `curve_member` tags ready for any curve sweeper. When `surface` is provided, the knot conforms onto the
+    backing mesh normal frame (auto-aligning `axis` when omitted) with non-penetrating clearance `seat_offset_m`.
+    Set `mirror=True` to emit a bilaterally reflected twin pair tagged with `region/knot.L` and `region/knot.R`.
+
+    >>> out, report = curve_knot(pattern="rosette", lobes=4, layers=2, radius_m=0.035, samples=24)
+    >>> report["strands"], report["layers"], out.whole["deliver"]
+    (8, 2, False)
+    """
+    spec: dict[str, Any] = {
+        "pattern": pattern,
+        "center": _check_vec3(center, "center"),
+        "axis": None if axis is None else _check_vec3(axis, "axis"),
+        "up": None if up is None else _check_vec3(up, "up"),
+        "radius_m": _check_real(radius_m, "radius_m"),
+        "lobes": _check_int(lobes, "lobes"),
+        "layers": _check_int(layers, "layers"),
+        "turns": _check_real(turns, "turns"),
+        "samples": _check_int(samples, "samples"),
+        "width_m": _check_real(width_m, "width_m"),
+        "thickness_m": _check_real(thickness_m, "thickness_m"),
+        "tuck_center": _check_real(tuck_center, "tuck_center"),
+        "overlap_lift_m": _check_real(overlap_lift_m, "overlap_lift_m"),
+        "ribbon_roll_deg": _check_real(ribbon_roll_deg, "ribbon_roll_deg"),
+        "tilt_deg": _check_real(tilt_deg, "tilt_deg"),
+        "seat_offset_m": _check_real(seat_offset_m, "seat_offset_m"),
+        "mirror": bool(mirror),
+    }
+    mesh, report = native.curve_knot(
+        spec,
+        surface=None if surface is None else packing.from_geometry(surface),
+    )
     return packing.to_geometry(mesh, {"deliver": False}), report
 
 

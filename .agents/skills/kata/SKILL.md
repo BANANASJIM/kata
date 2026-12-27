@@ -190,14 +190,15 @@ Part-agnostic directed-tree curve RMF resampling, spatial field deformation, and
 | `align_normal` | step | Align `point["curve_normal"]` to `surface` outward normals blended along `curve_u` into Wang 2008 RMF. |
 | `clump` | step | Apply generic multi-level hierarchical curve clumping with profile ramp, twist, and group isolation. |
 | `curl_noise_3d` | query | Evaluate deterministic RMS-normalized divergence-free 3D curl-noise vectors at `(N, 3)` positions. |
-| `curve_braid` | step | Weave unbranched spine curves into periodic multi-strand braids in local RMF space. |
+| `curve_braid` | step | Weave unbranched spine curves into surface-seated, interlocked multi-strand braids in local RMF space. |
 | `curve_clump_bundle` | step | Expand directed-tree curves into multi-blade bundles along continuous root-to-tip paths. |
 | `curve_curvature` | query | Measure read-only discrete arc-length curvature diagnostics across every directed-tree curve chain. |
 | `curve_fair` | step | Fair directed-tree curves with an unconditionally stable SPD screened biharmonic solver. |
 | `curve_field_deform` | step | Deform directed-tree curves by shared Eulerian wave, 3D curl-noise, vortex, gravity, and radial fields. |
 | `curve_gather` | step | Gather selected curves into a ponytail or tied bundle at a fraction of each length or a shared plane. |
-| `curve_helix` | step | Curl selected strands into spirals or ringlets with a local rotation-minimizing frame and pinned roots. |
+| `curve_helix` | step | Curl selected strands into single or multi-ribbon tapered drill helices in local RMF space. |
 | `curve_indent_by_collider` | step | Press directed curves inward toward an impenetrable backing `surface` beneath external `pressers`. |
+| `curve_knot` | step | Generate parametric folded-loop, rosette, figure-eight, torus-coil, or bun directed-tree curves. |
 | `curve_resample` | step | Resample directed-tree curves along arc length with spline interpolation, curvature adaptation, and RMF. |
 | `curve_resolve_overlap` | step | Resolve curve-to-curve overlaps with a deterministic BVH iterative PBD clearance solver. |
 | `curve_sub_strands` | step | Generate secondary sub-strand curves offset in local RMF frame with deterministic 3D curl-noise jitter. |

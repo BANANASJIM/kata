@@ -289,6 +289,7 @@ fn register_curves_and_surfaces(module: &Bound<'_, PyModule>) -> PyResult<()> {
         curve::kernel_curve_curvature,
         curve::kernel_curve_indent_by_collider,
         curve::kernel_curve_wrap_surface,
+        curve::kernel_curve_knot,
         curve::kernel_curve_interpolate_guides,
         curve::kernel_curve_clump,
         curve::kernel_curve_align_normal,
