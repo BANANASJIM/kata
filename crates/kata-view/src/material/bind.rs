@@ -59,7 +59,8 @@ pub fn bind<'a>(input: &Input, material: Option<&'a StructuredMaterial>) -> Boun
                 let scale = if is_normal {
                     1.0
                 } else {
-                    let base_scale = binding.scale.unwrap_or(1.0);
+                    let default_scale = if input.ty == ChannelType::U32 { 255.0 } else { 1.0 };
+                    let base_scale = binding.scale.unwrap_or(default_scale);
                     let factor_mul = if is_shift {
                         1.0
                     } else {
@@ -205,6 +206,11 @@ pub fn coverage(name: &str, material: &StructuredMaterial, program: &Program) ->
             }
             "reference_frame" => {
                 if !reads.material.contains("reference_frame") {
+                    unread.push(path);
+                }
+            }
+            "matcap_blend" => {
+                if !reads.material.contains("matcap_blend") {
                     unread.push(path);
                 }
             }

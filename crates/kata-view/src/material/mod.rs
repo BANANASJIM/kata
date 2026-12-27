@@ -11,5 +11,5 @@ pub use parse::prepare;
 pub use ramp::{ramp_bounds, rows};
 pub use types::{
     BlendMode, ChannelType, CompareOp, Component, CoreSurface, Coverage, Defaulted, DrawState, Encoding, Interpolation,
-    Loss, OutlineMode, Sampling, Source, StencilKey, StencilOp, StructuredMaterial, TextureBinding,
+    Loss, MatcapBlend, OutlineMode, Sampling, Source, StencilKey, StencilOp, StructuredMaterial, TextureBinding,
 };

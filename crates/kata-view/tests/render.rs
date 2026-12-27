@@ -2747,3 +2747,1206 @@ fn uv1_geometry_opacity_matches_mask_under_uv_animation_and_parallax() {
         .expect("render parallax");
     assert_zero_silhouette_diff(&out_parallax, "parallax depth=0.25");
 }
+
+#[test]
+fn multi_row_ramp_id_tint_multiply_and_mid_color_drive_distinct_regions() {
+    let mut mesh = Mesh {
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into()),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        material: Some("material/multi".into()),
+        ..Mesh::default()
+    };
+    mesh.attributes.insert(
+        "shading_normal".into(),
+        kata_model::Attribute::floats(3, vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]),
+    );
+
+    let mut fixture = scene(&[("quad", mesh)]);
+    // Left half = row 0, right half = row 1 (raw byte IDs 0 and 1).
+    fixture.images.insert(
+        "image/ramp_id".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![0, 0, 0, 255, 1, 0, 0, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    fixture.materials.insert(
+        "material/multi".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.5, 0.25], "specular_weight": 0.0},
+            "kata_toon": {
+                "gi_equalization": 0.0,
+                "mid_color": [0.2, 0.9, 0.3],
+                "ramp_id": {"image": "image/ramp_id"},
+                "ramp": {
+                    "stops": [
+                        {"at": -0.5, "color": {"multiply": [0.5, 0.0, 1.0]}},
+                        {"at": 0.0, "color": "mid"},
+                        {"at": 0.5, "color": "base"}
+                    ],
+                    "interpolation": "linear",
+                    "rows": {
+                        "1": {
+                            "stops": [
+                                {"at": -0.5, "color": [0.0, 0.2, 0.9]},
+                                {"at": 0.5, "color": [0.9, 0.1, 0.8]}
+                            ],
+                            "interpolation": "linear"
+                        }
+                    }
+                }
+            }
+        }),
+    );
+
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+
+    let render_dir = |dir: [f32; 3]| {
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "hybrid",
+            "msaa": false,
+            "lighting": {
+                "lights": [{"frame": "camera", "direction": dir, "color": [1, 1, 1], "intensity": 1.0}],
+                "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+                "time": 0,
+                "seed": 0
+            }
+        }))
+        .expect("recipe");
+        fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("render")
+    };
+
+    // Back light (N.L = -1.0 <= -0.5): left row 0 uses multiply stop (base * [0.5, 0, 1] = [0.5, 0, 0.25]);
+    // right row 1 uses constant [0.0, 0.2, 0.9].
+    let shadow = render_dir([0.0, 0.0, -1.0]);
+    assert!(shadow.losses.is_empty(), "unexpected losses: {:?}", shadow.losses);
+    let left_s = shadow.linear[16 * 32 + 6];
+    let right_s = shadow.linear[16 * 32 + 26];
+    assert!(
+        (left_s[0] - 0.5).abs() < 0.03 && left_s[1] < 0.03 && (left_s[2] - 0.25).abs() < 0.03,
+        "row 0 multiply stop expected ~[0.5, 0.0, 0.25], got {left_s:?}"
+    );
+    assert!(
+        left_s[2] < right_s[2]
+            && right_s[0] < 0.03
+            && (right_s[1] - 0.2).abs() < 0.03
+            && (right_s[2] - 0.9).abs() < 0.03,
+        "row 1 shadow stop expected ~[0.0, 0.2, 0.9], got {right_s:?}"
+    );
+
+    // Grazing light (N.L = 0.0): left row 0 hits configured mid_color [0.2, 0.9, 0.3], not base * 0.72.
+    let mid = render_dir([1.0, 0.0, 0.0]);
+    let left_m = mid.linear[16 * 32 + 6];
+    assert!(
+        (left_m[0] - 0.2).abs() < 0.03 && (left_m[1] - 0.9).abs() < 0.03 && (left_m[2] - 0.3).abs() < 0.03,
+        "row 0 mid stop expected configured mid_color ~[0.2, 0.9, 0.3], got {left_m:?}"
+    );
+}
+
+#[test]
+fn ramp_texture_2d_lut_selects_rows_by_ramp_id_without_row_bleeding() {
+    let mesh = Mesh {
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into()),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        material: Some("material/lut".into()),
+        ..Mesh::default()
+    };
+    let mut fixture = scene(&[("quad", mesh)]);
+    fixture.images.insert(
+        "image/ramp_id".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![0, 0, 0, 255, 1, 0, 0, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    // 2x2 2D ramp LUT: row 0 = blue -> green, row 1 = red -> yellow.
+    fixture.images.insert(
+        "image/lut".into(),
+        TextureData::Rgba8 {
+            size: [2, 2],
+            pixels: vec![
+                0, 0, 255, 255, 0, 255, 0, 255, // row 0
+                255, 0, 0, 255, 255, 255, 0, 255, // row 1
+            ],
+            color_space: ColorSpace::Srgb,
+        },
+    );
+    fixture.materials.insert(
+        "material/lut".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 1.0, 1.0], "specular_weight": 0.0},
+            "kata_toon": {
+                "gi_equalization": 0.0,
+                "ramp_id": {"image": "image/ramp_id"},
+                "ramp_row_count": 2,
+                "ramp_texture": {"image": "image/lut", "sampler": {"magFilter": "nearest", "minFilter": "nearest"}}
+            }
+        }),
+    );
+
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+
+    let render_dir = |dir: [f32; 3]| {
+        let recipe: Recipe = serde_json::from_value(json!({
+            "shading": "hybrid",
+            "msaa": false,
+            "lighting": {
+                "lights": [{"frame": "camera", "direction": dir, "color": [1, 1, 1], "intensity": 1.0}],
+                "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+                "time": 0,
+                "seed": 0
+            }
+        }))
+        .expect("recipe");
+        fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("render")
+    };
+
+    let dark = render_dir([0.0, 0.0, -1.0]);
+    let seam_left = dark.linear[16 * 32 + 15];
+    let seam_right = dark.linear[16 * 32 + 16];
+    assert!(
+        seam_left[2] > 0.95 && seam_left[0] < 0.05,
+        "row 0 shadow at seam expected pure blue without bleeding, got {seam_left:?}"
+    );
+    assert!(
+        seam_right[0] > 0.95 && seam_right[2] < 0.05,
+        "row 1 shadow at seam expected pure red without bleeding, got {seam_right:?}"
+    );
+
+    let lit = render_dir([0.0, 0.0, 1.0]);
+    let lit_left = lit.linear[16 * 32 + 6];
+    let lit_right = lit.linear[16 * 32 + 26];
+    assert!(
+        lit_left[1] > 0.95 && lit_left[0] < 0.05 && lit_left[2] < 0.05,
+        "row 0 lit expected pure green, got {lit_left:?}"
+    );
+    assert!(
+        lit_right[0] > 0.95 && lit_right[1] > 0.95 && lit_right[2] < 0.05,
+        "row 1 lit expected pure yellow, got {lit_right:?}"
+    );
+}
+
+fn unit_quad(material: &str) -> Mesh {
+    Mesh {
+        positions: vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into()),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        material: Some(material.into()),
+        ..Mesh::default()
+    }
+}
+
+fn dir_recipe(shader: &str, dir: [f32; 3]) -> Recipe {
+    serde_json::from_value(json!({
+        "shading": shader,
+        "msaa": false,
+        "lighting": {
+            "lights": [{"frame": "camera", "direction": dir, "color": [1, 1, 1], "intensity": 1.0}],
+            "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+            "time": 0,
+            "seed": 0
+        }
+    }))
+    .expect("recipe")
+}
+
+#[test]
+fn baked_ao_texture_biases_shadows_and_renders_debug_ao() {
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+    let dir = [0.968_245_86_f32, 0.0, 0.25];
+
+    let mut fixture = scene(&[("quad", unit_quad("material/ao"))]);
+    fixture.images.insert(
+        "image/ao".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![0, 0, 0, 255, 255, 255, 255, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    fixture.materials.insert(
+        "material/ao".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+            "kata_toon": {
+                "shade_color": [0.0, 0.0, 1.0],
+                "gi_equalization": 0.0,
+                "occlusion": {"image": "image/ao", "sampler": {"magFilter": "nearest", "minFilter": "nearest"}},
+                "occlusion_shadow_bias": 0.6
+            }
+        }),
+    );
+    let hybrid = fixture
+        .draw(&cam, &dir_recipe("hybrid", dir), &options, &Frames::new())
+        .expect("tex hybrid");
+    assert!(hybrid.losses.is_empty(), "unexpected losses: {:?}", hybrid.losses);
+    let left = hybrid.linear[16 * 32 + 6];
+    let right = hybrid.linear[16 * 32 + 26];
+    assert!(
+        left[2] > 0.95 && left[0] < 0.05,
+        "crevice AO=0 with bias must lock into shade_color blue, got {left:?}"
+    );
+    assert!(
+        right[0] > 0.95 && right[2] < 0.05,
+        "flat lit AO=1 must stay un-darkened base red, got {right:?}"
+    );
+    let dbg = fixture
+        .draw(&cam, &dir_recipe("debug.ao", dir), &options, &Frames::new())
+        .expect("debug.ao");
+    assert!(
+        dbg.linear[16 * 32 + 6][0] < 0.02 && dbg.linear[16 * 32 + 26][0] > 0.98,
+        "debug.ao must display occlusion texture directly"
+    );
+}
+
+#[test]
+fn vertex_ao_fallback_biases_shadows_and_renders_debug_ao() {
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+    let dir = [0.968_245_86_f32, 0.0, 0.25];
+
+    let mut mesh = unit_quad("material/ao");
+    mesh.attributes
+        .insert("ao".into(), kata_model::Attribute::floats(1, vec![0.0, 1.0, 0.0, 1.0]));
+    let mut fixture = scene(&[("quad", mesh)]);
+    fixture.materials.insert(
+        "material/ao".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+            "kata_toon": {
+                "shade_color": [0.0, 0.0, 1.0],
+                "gi_equalization": 0.0,
+                "occlusion_shadow_bias": 0.6
+            }
+        }),
+    );
+    let hybrid = fixture
+        .draw(&cam, &dir_recipe("hybrid", dir), &options, &Frames::new())
+        .expect("vert hybrid");
+    let left = hybrid.linear[16 * 32 + 2];
+    let right = hybrid.linear[16 * 32 + 29];
+    assert!(
+        left[2] > 0.95 && left[0] < 0.05,
+        "vertex point['ao']=0 fallback must push crevice into shade_color, got {left:?}"
+    );
+    assert!(
+        right[0] > 0.95 && right[2] < 0.05,
+        "vertex point['ao']=1 fallback must stay fully lit, got {right:?}"
+    );
+    let dbg = fixture
+        .draw(&cam, &dir_recipe("debug.ao", dir), &options, &Frames::new())
+        .expect("vert debug.ao");
+    assert!(
+        dbg.linear[16 * 32 + 1][0] < 0.1 && dbg.linear[16 * 32 + 30][0] > 0.9,
+        "debug.ao must display vertex point['ao'] fallback"
+    );
+}
+
+#[test]
+fn screen_space_depth_rim_highlights_lit_silhouette_without_interior_bloat() {
+    let mesh = Mesh {
+        positions: vec![[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [-0.5, 0.5, 0.0], [0.5, 0.5, 0.0]].into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into()),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        material: Some("material/rim".into()),
+        ..Mesh::default()
+    };
+    let mut fixture = scene(&[("quad", mesh)]);
+    fixture.materials.insert(
+        "material/rim".into(),
+        json!({
+            "open_pbr": {"base_color": [0.2, 0.2, 0.2], "specular_weight": 0.0},
+            "kata_toon": {
+                "rim": {
+                    "color": [0.0, 1.0, 0.0],
+                    "lighting_mix": 0.0,
+                    "fresnel_power": 5.0,
+                    "lift": 0.0,
+                    "depth_width_px": 2.0,
+                    "depth_threshold": 0.01
+                }
+            }
+        }),
+    );
+
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [64, 64];
+    let recipe: Recipe = serde_json::from_value(json!({
+        "shading": "debug.rim",
+        "msaa": false,
+        "lighting": {
+            "lights": [{"frame": "camera", "direction": [1.0, 0.0, 0.0], "color": [1, 1, 1], "intensity": 1.0}],
+            "ambient": {"color": [0, 0, 0], "intensity": 0.0},
+            "time": 0,
+            "seed": 0
+        }
+    }))
+    .expect("recipe");
+
+    let out = fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("render");
+    let row = 32usize;
+    let fg_xs: Vec<usize> = (0..64).filter(|&x| out.id[row * 64 + x][0] >= 0).collect();
+    assert!(
+        fg_xs.len() > 20,
+        "expected centered quad occupying >20 px, got {}",
+        fg_xs.len()
+    );
+    let left_edge = fg_xs[0];
+    let right_edge = *fg_xs.last().expect("right");
+    let center = fg_xs[fg_xs.len() / 2];
+
+    assert!(
+        out.linear[row * 64 + right_edge][1] > 0.9,
+        "lit right silhouette pixel must have crisp depth rim, got {:?}",
+        out.linear[row * 64 + right_edge]
+    );
+    assert!(
+        out.linear[row * 64 + center][1] < 0.02,
+        "flat interior must have zero depth rim bloat, got {:?}",
+        out.linear[row * 64 + center]
+    );
+    assert!(
+        out.linear[row * 64 + left_edge][1] < 0.02,
+        "opposite shadowed silhouette edge must have zero directional depth rim, got {:?}",
+        out.linear[row * 64 + left_edge]
+    );
+}
+
+#[test]
+fn matcap_mask_and_blend_modes_match_linear_math() {
+    let mut fixture = scene(&[("quad", unit_quad("material/mc"))]);
+    fixture.images.insert(
+        "image/mc".into(),
+        TextureData::Rgba8 {
+            size: [1, 1],
+            pixels: vec![166, 229, 124, 255],
+            color_space: ColorSpace::Srgb,
+        },
+    );
+    fixture.images.insert(
+        "image/mask".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![0, 0, 0, 255, 255, 255, 255, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+    let recipe = dir_recipe("hybrid", [0.0, 0.0, 1.0]);
+
+    let mut run_blend = |mode: &str| {
+        fixture.materials.insert(
+            "material/mc".into(),
+            json!({
+                "open_pbr": {"base_color": [0.5, 0.5, 0.5], "specular_weight": 0.0},
+                "kata_toon": {
+                    "gi_equalization": 0.0,
+                    "matcap": {"image": "image/mc"},
+                    "matcap_mask": {"image": "image/mask", "sampler": {"magFilter": "nearest", "minFilter": "nearest"}},
+                    "matcap_blend": mode
+                }
+            }),
+        );
+        fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("render")
+    };
+
+    let out_add = run_blend("add");
+    let out_mul = run_blend("multiply");
+    let out_scr = run_blend("screen");
+    for (label, out) in [("add", &out_add), ("multiply", &out_mul), ("screen", &out_scr)] {
+        assert!(out.losses.is_empty(), "{label} unexpected losses: {:?}", out.losses);
+        let masked_off = out.linear[16 * 32 + 6];
+        assert!(
+            (masked_off[0] - 0.5).abs() < 0.02 && (masked_off[1] - 0.5).abs() < 0.02,
+            "{label} matcap_mask=0 must leave base untouched, got {masked_off:?}"
+        );
+    }
+    let add_r = out_add.linear[16 * 32 + 26];
+    let mul_r = out_mul.linear[16 * 32 + 26];
+    let scr_r = out_scr.linear[16 * 32 + 26];
+    assert!(
+        add_r[1] > 1.2 && scr_r[1] > 0.82 && scr_r[1] < 0.96 && mul_r[1] < 0.45 && mul_r[1] > 0.30,
+        "matcap blend ordering mismatch: add={add_r:?}, screen={scr_r:?}, multiply={mul_r:?}"
+    );
+}
+
+#[test]
+fn matcap_view_ray_basis_eliminates_off_center_perspective_distortion() {
+    let cx = 1.6_f32;
+    let to_eye = glam::Vec3::new(-cx, 0.0, 3.0).normalize();
+    let up = glam::Vec3::Y;
+    let right = up.cross(to_eye).normalize();
+    let s = 0.25_f32;
+    let center = glam::Vec3::new(cx, 0.0, 0.0);
+    let pts = [
+        (center - right * s - up * s).to_array(),
+        (center + right * s - up * s).to_array(),
+        (center - right * s + up * s).to_array(),
+        (center + right * s + up * s).to_array(),
+    ];
+    let off_mesh = Mesh {
+        positions: pts.to_vec().into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        uvs: Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into()),
+        normals: Some(vec![to_eye.to_array(); 4].into()),
+        material: Some("material/spot".into()),
+        ..Mesh::default()
+    };
+    let dim = 32u16;
+    let mut spot_px = vec![0u8; usize::from(dim) * usize::from(dim) * 4];
+    for y in 0..dim {
+        for x in 0..dim {
+            let dx = f32::from(x) + 0.5 - 16.0;
+            let dy = f32::from(y) + 0.5 - 16.0;
+            let v = if dy.mul_add(dy, dx * dx) <= 9.0 { 255u8 } else { 0u8 };
+            let i = (usize::from(y) * usize::from(dim) + usize::from(x)) * 4;
+            spot_px[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let mut fixture = scene(&[("quad", off_mesh)]);
+    fixture.images.insert(
+        "image/spot".into(),
+        TextureData::Rgba8 {
+            size: [32, 32],
+            pixels: spot_px,
+            color_space: ColorSpace::Srgb,
+        },
+    );
+    fixture.materials.insert(
+        "material/spot".into(),
+        json!({
+            "open_pbr": {"base_color": [0.0, 0.0, 0.0], "specular_weight": 0.0},
+            "kata_toon": {"matcap": {"image": "image/spot"}}
+        }),
+    );
+    let persp_cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "fov": 75.0});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [64, 64];
+    let out = fixture
+        .draw(
+            &persp_cam,
+            &dir_recipe("debug.matcap", [0.0, 0.0, 1.0]),
+            &options,
+            &Frames::new(),
+        )
+        .expect("persp matcap");
+    let max_hit = out
+        .id
+        .iter()
+        .zip(&out.linear)
+        .filter(|(id, _)| id[0] >= 0)
+        .map(|(_, px)| px[0])
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_hit > 0.85,
+        "view-ray perspective MatCap basis must hit center highlight on off-axis eye-facing quad; max={max_hit:.3}"
+    );
+}
+
+fn curved_strip_mesh(rows: u16) -> Mesh {
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uvs = Vec::new();
+    let mut tangents = Vec::new();
+    let mut indices = Vec::new();
+    for r in 0..=rows {
+        let t = f32::from(r) / f32::from(rows);
+        let angle = (t - 0.5) * 1.4;
+        let n = [0.0, angle.sin(), angle.cos()];
+        let tan = [0.0, angle.cos(), -angle.sin(), 1.0];
+        for (c, x) in [(0.0_f32, -0.5_f32), (1.0_f32, 0.5_f32)] {
+            positions.push([x, angle.sin(), angle.cos() - 1.0]);
+            normals.push(n);
+            uvs.push([c, 1.0 - t]);
+            tangents.push(tan);
+        }
+        if r < rows {
+            let i0 = u32::from(r) * 2;
+            indices.push([i0, i0 + 1, i0 + 2]);
+            indices.push([i0 + 2, i0 + 1, i0 + 3]);
+        }
+    }
+    let mut mesh = Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        uvs: Some(uvs.into()),
+        normals: Some(normals.into()),
+        material: Some("material/dual".into()),
+        ..Mesh::default()
+    };
+    mesh.attributes.insert(
+        "tangent".into(),
+        kata_model::Attribute::floats(4, tangents.into_iter().flatten().collect::<Vec<_>>()),
+    );
+    mesh
+}
+
+#[test]
+fn dual_lobe_specular_band_adds_shifted_secondary_highlight() {
+    let mesh = curved_strip_mesh(16);
+    let slots = ["material/dual".to_owned()];
+    let assignments = vec![0usize; mesh.indices.len()];
+    let materials = std::collections::BTreeMap::from([(
+        "material/dual".into(),
+        json!({
+            "open_pbr": {"base_color": [0.5, 0.5, 0.5], "specular_weight": 0.0},
+            "kata_toon": {
+                "specular_band": {
+                    "strength": 1.0,
+                    "width": 0.08,
+                    "shift": -0.45,
+                    "color": [1.0, 0.0, 0.0],
+                    "sharpness": 0.9,
+                    "secondary_strength": 1.0,
+                    "secondary_width": 0.08,
+                    "secondary_shift": 0.45,
+                    "secondary_color": [0.0, 0.0, 1.0],
+                    "secondary_sharpness": 0.9
+                }
+            }
+        }),
+    )]);
+    let images = std::collections::BTreeMap::new();
+    let input = kata_view::SceneInput {
+        parts: vec![kata_view::PartInput {
+            name: "strip",
+            mesh: &mesh,
+            positions: &mesh.positions,
+            normals: None,
+            slots: &slots,
+            assignments: &assignments,
+            edges: &[],
+            triangle_colors: &[],
+            edge_colors: &[],
+        }],
+        materials: &materials,
+        images: &images,
+    };
+
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 64];
+    let out = kata_view::render_values(
+        &input,
+        &cam,
+        &dir_recipe("debug.anisotropy", [0.0, 0.0, 1.0]),
+        &options,
+        &Frames::new(),
+    )
+    .expect("render");
+    assert!(out.losses.is_empty(), "unexpected losses: {:?}", out.losses);
+    let col: Vec<[f32; 4]> = (0..64).map(|y| out.linear[y * 32 + 16]).collect();
+    let red_rows: Vec<usize> = col
+        .iter()
+        .enumerate()
+        .filter(|(_, px)| px[0] > 0.5 && px[2] < 0.1)
+        .map(|(y, _)| y)
+        .collect();
+    let blue_rows: Vec<usize> = col
+        .iter()
+        .enumerate()
+        .filter(|(_, px)| px[2] > 0.5 && px[0] < 0.1)
+        .map(|(y, _)| y)
+        .collect();
+    assert!(
+        !red_rows.is_empty() && !blue_rows.is_empty(),
+        "expected distinct primary (red) and secondary (blue) lobes; red={red_rows:?}, blue={blue_rows:?}"
+    );
+    assert!(
+        red_rows[0] != blue_rows[0],
+        "shifted primary and secondary specular lobes must peak at distinct screen rows"
+    );
+}
+
+#[test]
+fn backface_shader_distinguishes_front_back_and_inverted_shading_normals() {
+    let make_panel = |x0: f32, x1: f32, flipped: bool, inv_shading: bool| -> Mesh {
+        let mut mesh = Mesh {
+            positions: vec![[x0, -0.5, 0.0], [x1, -0.5, 0.0], [x0, 0.5, 0.0], [x1, 0.5, 0.0]].into(),
+            indices: if flipped {
+                vec![[0, 2, 1], [2, 3, 1]].into()
+            } else {
+                vec![[0, 1, 2], [2, 1, 3]].into()
+            },
+            normals: Some(vec![[0.0, 0.0, if flipped { -1.0 } else { 1.0 }]; 4].into()),
+            material: Some("material/single_sided".into()),
+            ..Mesh::default()
+        };
+        if inv_shading {
+            mesh.attributes.insert(
+                "shading_normal".into(),
+                kata_model::Attribute::floats(3, vec![0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0, 0.0, 0.0, -1.0]),
+            );
+        }
+        mesh
+    };
+
+    let mut fixture = scene(&[
+        ("front", make_panel(-1.5, -0.6, false, false)),
+        ("back", make_panel(-0.45, 0.45, true, false)),
+        ("inverted", make_panel(0.6, 1.5, false, true)),
+    ]);
+    // Single-sided material: backface shader must still draw back-facing triangles in crimson.
+    fixture.materials.insert(
+        "material/single_sided".into(),
+        json!({
+            "open_pbr": {"base_color": [0.8, 0.8, 0.8]},
+            "draw": {"double_sided": false}
+        }),
+    );
+
+    let cam = json!({"position": [0, 0, 4], "look_at": [0, 0, 0], "height": 1.2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [96, 32];
+    let recipe: Recipe = serde_json::from_value(json!({"shading": "backface", "msaa": false})).expect("recipe");
+    let out = fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("render");
+
+    let px_front = out.linear[16 * 96 + 16];
+    let px_back = out.linear[16 * 96 + 48];
+    let px_inv = out.linear[16 * 96 + 80];
+
+    assert!(
+        px_front[2] > px_front[0] * 1.5 && px_front[2] > px_front[1],
+        "front-facing panel must be cool blue, got {px_front:?}"
+    );
+    assert!(
+        px_back[0] > 0.5 && px_back[0] > px_back[1] * 3.0 && px_back[0] > px_back[2] * 3.0,
+        "back-facing panel must render crimson even on single-sided material, got {px_back:?}"
+    );
+    assert!(
+        px_inv[0] > 0.5 && px_inv[1] > 0.35 && px_inv[2] < 0.15,
+        "front-facing panel with inverted shading_normal must render amber, got {px_inv:?}"
+    );
+}
+
+#[test]
+fn ramp_texture_64px_default_sampler_has_zero_horizontal_wrap_bleed() {
+    let mut lut = vec![0u8; 4 * 64 * 4];
+    for row in 0..4usize {
+        for x in 0..64usize {
+            let idx = (row * 64 + x) * 4;
+            let rgb = match (row, x < 32) {
+                (0, true) => [0u8, 0, 255],
+                (0, false) => [0u8, 255, 0],
+                (3, true) => [40u8, 20, 10],
+                (3, false) => [255u8, 255, 255],
+                (_, true) => [20u8, 40, 60],
+                (_, false) => [220u8, 200, 180],
+            };
+            lut[idx] = rgb[0];
+            lut[idx + 1] = rgb[1];
+            lut[idx + 2] = rgb[2];
+            lut[idx + 3] = 255;
+        }
+    }
+    let mut fixture = scene(&[("quad", unit_quad("material/lut"))]);
+    // Left half selects row 0, right half selects row 3.
+    fixture.images.insert(
+        "image/rid".into(),
+        TextureData::Rgba8 {
+            size: [2, 1],
+            pixels: vec![0, 0, 0, 255, 3, 0, 0, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    fixture.images.insert(
+        "image/lut".into(),
+        TextureData::Rgba8 {
+            size: [64, 4],
+            pixels: lut,
+            color_space: ColorSpace::Srgb,
+        },
+    );
+    // Default sampler (no explicit wrapS/wrapT or magFilter/minFilter).
+    fixture.materials.insert(
+        "material/lut".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 1.0, 1.0], "specular_weight": 0.0},
+            "kata_toon": {
+                "gi_equalization": 0.0,
+                "ramp_id": {"image": "image/rid"},
+                "ramp_row_count": 4,
+                "ramp_texture": {"image": "image/lut"}
+            }
+        }),
+    );
+
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+
+    let shadow = fixture
+        .draw(&cam, &dir_recipe("hybrid", [0.0, 0.0, -1.0]), &options, &Frames::new())
+        .expect("shadow");
+    assert!(shadow.losses.is_empty(), "unexpected losses: {:?}", shadow.losses);
+    let r0_s = shadow.color[16 * 32 + 6];
+    let r3_s = shadow.color[16 * 32 + 26];
+    assert_eq!(
+        [r0_s[0], r0_s[1], r0_s[2]],
+        [0, 0, 255],
+        "row 0 shadow must stay exact [0, 0, 255] without U-wrap bleed, got {r0_s:?}"
+    );
+    assert!(
+        (i16::from(r3_s[0]) - 40).abs() <= 1
+            && (i16::from(r3_s[1]) - 20).abs() <= 1
+            && (i16::from(r3_s[2]) - 10).abs() <= 1,
+        "row 3 shadow must stay exact [40, 20, 10] without U-wrap bleed, got {r3_s:?}"
+    );
+
+    let lit = fixture
+        .draw(&cam, &dir_recipe("hybrid", [0.0, 0.0, 1.0]), &options, &Frames::new())
+        .expect("lit");
+    let r0_l = lit.color[16 * 32 + 6];
+    let r3_l = lit.color[16 * 32 + 26];
+    assert_eq!(
+        [r0_l[0], r0_l[1], r0_l[2]],
+        [0, 255, 0],
+        "row 0 lit must stay exact [0, 255, 0] without U-wrap bleed, got {r0_l:?}"
+    );
+    assert_eq!(
+        [r3_l[0], r3_l[1], r3_l[2]],
+        [255, 255, 255],
+        "row 3 lit must stay exact [255, 255, 255] without U-wrap bleed, got {r3_l:?}"
+    );
+}
+
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn uv_sphere_mesh(radius: f32, segs: usize, rings: usize, material: &str) -> Mesh {
+    let mut positions = Vec::with_capacity((rings + 1) * (segs + 1));
+    let mut normals = Vec::with_capacity((rings + 1) * (segs + 1));
+    let mut indices = Vec::with_capacity(rings * segs * 2);
+    for r in 0..=rings {
+        let phi = std::f32::consts::PI * (r as f32) / (rings as f32);
+        let (sp, cp) = phi.sin_cos();
+        for s in 0..=segs {
+            let theta = std::f32::consts::TAU * (s as f32) / (segs as f32);
+            let (st, ct) = theta.sin_cos();
+            let n = [sp * ct, cp, sp * st];
+            normals.push(n);
+            positions.push([n[0] * radius, n[1] * radius, n[2] * radius]);
+        }
+    }
+    let stride = (segs + 1) as u32;
+    for r in 0..rings as u32 {
+        for s in 0..segs as u32 {
+            let a = r * stride + s;
+            let b = a + stride;
+            indices.push([a, a + 1, b]);
+            indices.push([a + 1, b + 1, b]);
+        }
+    }
+    Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        normals: Some(normals.into()),
+        material: Some(material.into()),
+        ..Mesh::default()
+    }
+}
+
+#[test]
+fn screen_space_depth_rim_on_curved_sphere_is_crisp_in_perspective_and_ortho() {
+    let sphere = uv_sphere_mesh(0.45, 32, 16, "material/rim");
+    let wall = Mesh {
+        positions: vec![
+            [-3.0, -3.0, -1.0],
+            [3.0, -3.0, -1.0],
+            [-3.0, 3.0, -1.0],
+            [3.0, 3.0, -1.0],
+        ]
+        .into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        material: Some("material/wall".into()),
+        ..Mesh::default()
+    };
+    let mut fixture = scene(&[("sphere", sphere), ("wall", wall)]);
+    fixture.materials.insert(
+        "material/wall".into(),
+        json!({"open_pbr": {"base_color": [0.1, 0.1, 0.1], "specular_weight": 0.0}}),
+    );
+
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [160, 160];
+    let recipe = dir_recipe("debug.rim", [1.0, 0.0, 0.0]);
+    let cameras = [
+        (
+            "perspective",
+            json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "fov": 45}),
+        ),
+        (
+            "ortho",
+            json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2.4}),
+        ),
+    ];
+
+    for (cam_name, cam) in cameras {
+        for threshold in [0.01_f32, 0.001_f32] {
+            fixture.materials.insert(
+                "material/rim".into(),
+                json!({
+                    "open_pbr": {"base_color": [0.2, 0.2, 0.2], "specular_weight": 0.0},
+                    "kata_toon": {
+                        "rim": {
+                            "color": [0.0, 1.0, 0.0],
+                            "lighting_mix": 0.0,
+                            "fresnel_power": 50.0,
+                            "lift": 0.0,
+                            "depth_width_px": 2.0,
+                            "depth_threshold": threshold
+                        }
+                    }
+                }),
+            );
+            let out = fixture.draw(&cam, &recipe, &options, &Frames::new()).expect("render");
+            let row = 80usize;
+            let sphere_xs: Vec<usize> = (0..160).filter(|&x| out.id[row * 160 + x][0] == 0).collect();
+            assert!(
+                sphere_xs.len() > 40,
+                "{cam_name} thresh={threshold}: expected sphere >40 px wide, got {}",
+                sphere_xs.len()
+            );
+            let right_edge = *sphere_xs.last().expect("right");
+            let center_x = sphere_xs[sphere_xs.len() / 2];
+            let bright_xs: Vec<usize> = sphere_xs
+                .iter()
+                .copied()
+                .filter(|&x| out.color[row * 160 + x][1] > 128)
+                .collect();
+            assert!(
+                !bright_xs.is_empty() && bright_xs.len() <= 4,
+                "{cam_name} thresh={threshold}: expected crisp silhouette rim width in 1..=4 px, got {} px ({bright_xs:?})",
+                bright_xs.len()
+            );
+            assert!(
+                out.color[row * 160 + right_edge][1] > 128,
+                "{cam_name} thresh={threshold}: rightmost silhouette pixel must be lit, got {:?}",
+                out.color[row * 160 + right_edge]
+            );
+            assert!(
+                out.color[row * 160 + center_x][1] < 8,
+                "{cam_name} thresh={threshold}: sphere center hemisphere must not flood, got {:?}",
+                out.color[row * 160 + center_x]
+            );
+        }
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn assert_depth_rim_zero_interior_bleed(
+    fixture: &mut Fixture,
+    cam: &Value,
+    options: &Options,
+    recipe: &Recipe,
+    label: &str,
+) {
+    let set_rim = |fixture: &mut Fixture, width: f32, threshold: f32| {
+        fixture.materials.insert(
+            "material/rim".into(),
+            json!({
+                "open_pbr": {"base_color": [0.2, 0.2, 0.2], "specular_weight": 0.0},
+                "kata_toon": {
+                    "rim": {
+                        "color": [0.0, 1.0, 0.0],
+                        "lighting_mix": 0.0,
+                        "fresnel_power": 50.0,
+                        "lift": 0.0,
+                        "depth_width_px": width,
+                        "depth_threshold": threshold
+                    }
+                }
+            }),
+        );
+    };
+    set_rim(fixture, 0.0, 0.01);
+    let baseline = fixture.draw(cam, recipe, options, &Frames::new()).expect("baseline");
+    let sphere_coords: Vec<(f32, f32)> = baseline
+        .id
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| id[0] == 0)
+        .map(|(i, _)| ((i % 160) as f32, (i / 160) as f32))
+        .collect();
+    assert!(sphere_coords.len() > 1000);
+    let count = sphere_coords.len() as f32;
+    let cx = sphere_coords.iter().map(|&(x, _)| x).sum::<f32>() / count;
+    let cy = sphere_coords.iter().map(|&(_, y)| y).sum::<f32>() / count;
+    let r_max = sphere_coords
+        .iter()
+        .map(|&(x, y)| (x - cx).hypot(y - cy))
+        .fold(0.0_f32, f32::max);
+
+    for width in [2.0_f32, 3.0_f32] {
+        for threshold in [0.01_f32, 0.001_f32] {
+            set_rim(fixture, width, threshold);
+            let out = fixture.draw(cam, recipe, options, &Frames::new()).expect("rim");
+            let interior_r = r_max - (width + 2.0);
+            let mut interior_bleed = 0usize;
+            let mut rim_lit = 0usize;
+            for (i, id) in baseline.id.iter().enumerate() {
+                if id[0] != 0 {
+                    continue;
+                }
+                let r = ((i % 160) as f32 - cx).hypot((i / 160) as f32 - cy);
+                let diff = out.color[i][..3]
+                    .iter()
+                    .zip(&baseline.color[i][..3])
+                    .map(|(&a, &b)| a.abs_diff(b))
+                    .max()
+                    .unwrap_or(0);
+                if r < interior_r {
+                    if diff > 0 {
+                        interior_bleed += 1;
+                    }
+                } else if diff > 80 {
+                    rim_lit += 1;
+                }
+            }
+            assert_eq!(
+                interior_bleed, 0,
+                "{label} w={width} th={threshold}: expected 0 interior rim pixels"
+            );
+            assert!(
+                rim_lit >= 20,
+                "{label} w={width} th={threshold}: expected crisp silhouette rim (>=20 px), got {rim_lit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn screen_space_depth_rim_oblique_and_default_lighting_has_zero_interior_bleed() {
+    let sphere = uv_sphere_mesh(0.45, 32, 16, "material/rim");
+    let wall = Mesh {
+        positions: vec![
+            [-3.0, -3.0, -1.0],
+            [3.0, -3.0, -1.0],
+            [-3.0, 3.0, -1.0],
+            [3.0, 3.0, -1.0],
+        ]
+        .into(),
+        indices: vec![[0, 1, 2], [2, 1, 3]].into(),
+        normals: Some(vec![[0.0, 0.0, 1.0]; 4].into()),
+        material: Some("material/wall".into()),
+        ..Mesh::default()
+    };
+    let mut fixture = scene(&[("sphere", sphere), ("wall", wall)]);
+    fixture.materials.insert(
+        "material/wall".into(),
+        json!({"open_pbr": {"base_color": [0.1, 0.1, 0.1], "specular_weight": 0.0}}),
+    );
+
+    let mut options = Options::bundled().expect("bundled options");
+    options.size = [160, 160];
+    let cameras = [
+        (
+            "perspective",
+            json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "fov": 45}),
+        ),
+        (
+            "ortho",
+            json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2.4}),
+        ),
+    ];
+    let lights: [(&str, Option<[f32; 3]>); 3] = [
+        ("default", None),
+        ("oblique_1_03_02", Some([1.0, 0.3, 0.2])),
+        ("oblique_06_08_03", Some([0.6, 0.8, 0.3])),
+    ];
+    let modes = [("hybrid", true), ("hybrid", false), ("debug.rim", false)];
+
+    for (shader, msaa) in modes {
+        for (cam_name, cam) in &cameras {
+            for (light_name, dir) in lights {
+                let recipe_val = dir.map_or_else(
+                    || json!({"shading": shader, "msaa": msaa}),
+                    |d| {
+                        json!({
+                            "shading": shader,
+                            "msaa": msaa,
+                            "lighting": {
+                                "lights": [{"frame": "camera", "direction": d, "color": [1, 1, 1], "intensity": 1.0}],
+                                "ambient": {"color": [1, 1, 1], "intensity": 0.2},
+                                "time": 0,
+                                "seed": 0
+                            }
+                        })
+                    },
+                );
+                let recipe: Recipe = serde_json::from_value(recipe_val).expect("recipe");
+                let label = format!("{shader} msaa={msaa} {cam_name} {light_name}");
+                assert_depth_rim_zero_interior_bleed(&mut fixture, cam, &options, &recipe, &label);
+            }
+        }
+    }
+}
+
+#[test]
+fn occlusion_combines_texture_and_vertex_ao_and_sanitizes_nan() {
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [32, 32];
+    let dir = [0.968_245_86_f32, 0.0, 0.25];
+
+    // Quad: left verts have vertex ao=1.0, right verts have vertex ao=0.1.
+    // Occlusion texture: top row=1.0 (255), bottom row=0.1 (26).
+    let mut mesh = unit_quad("material/ao");
+    mesh.attributes
+        .insert("ao".into(), kata_model::Attribute::floats(1, vec![1.0, 0.1, 1.0, 0.1]));
+    let mut fixture = scene(&[("quad", mesh)]);
+    fixture.images.insert(
+        "image/ao".into(),
+        TextureData::Rgba8 {
+            size: [1, 2],
+            pixels: vec![255, 255, 255, 255, 26, 26, 26, 255],
+            color_space: ColorSpace::Linear,
+        },
+    );
+    fixture.materials.insert(
+        "material/ao".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+            "kata_toon": {
+                "shade_color": [0.0, 0.0, 1.0],
+                "gi_equalization": 0.0,
+                "occlusion": {"image": "image/ao", "sampler": {"magFilter": "nearest", "minFilter": "nearest"}},
+                "occlusion_shadow_bias": 0.6
+            }
+        }),
+    );
+
+    let dbg = fixture
+        .draw(&cam, &dir_recipe("debug.ao", dir), &options, &Frames::new())
+        .expect("debug.ao");
+    let tl = dbg.linear[4 * 32 + 2][0];
+    let tr = dbg.linear[4 * 32 + 29][0];
+    let bl = dbg.linear[27 * 32 + 2][0];
+    let br = dbg.linear[27 * 32 + 29][0];
+    assert!(
+        tl > 0.9 && tr < 0.2 && bl < 0.2 && br < 0.05,
+        "expected multiplicative texture * vertex AO (tl~1, tr~0.1, bl~0.1, br~0.01), got tl={tl}, tr={tr}, bl={bl}, br={br}"
+    );
+    let hybrid = fixture
+        .draw(&cam, &dir_recipe("hybrid", dir), &options, &Frames::new())
+        .expect("hybrid");
+    assert!(
+        hybrid.linear[4 * 32 + 2][0] > 0.9 && hybrid.linear[4 * 32 + 29][2] > 0.9,
+        "top-right vertex crevice must shade into blue even when occlusion texture is 1.0, got tr={:?}",
+        hybrid.linear[4 * 32 + 29]
+    );
+
+    // Explicit scalar occlusion: 1.0 must preserve vertex AO rather than wiping it out.
+    fixture.materials.insert(
+        "material/ao".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+            "kata_toon": {
+                "shade_color": [0.0, 0.0, 1.0],
+                "gi_equalization": 0.0,
+                "occlusion": 1.0,
+                "occlusion_shadow_bias": 0.6
+            }
+        }),
+    );
+    let scalar_dbg = fixture
+        .draw(&cam, &dir_recipe("debug.ao", dir), &options, &Frames::new())
+        .expect("scalar debug.ao");
+    assert!(
+        scalar_dbg.linear[16 * 32 + 29][0] < 0.2,
+        "explicit occlusion=1.0 must keep vertex AO=0.1, got {:?}",
+        scalar_dbg.linear[16 * 32 + 29]
+    );
+
+    // Non-finite vertex AO (NaN) sanitizes to 1.0 on CPU so debug.ao and hybrid always agree.
+    let mut nan_mesh = unit_quad("material/ao");
+    nan_mesh
+        .attributes
+        .insert("ao".into(), kata_model::Attribute::floats(1, vec![f32::NAN; 4]));
+    let mut nan_fixture = scene(&[("quad", nan_mesh)]);
+    nan_fixture.materials.insert(
+        "material/ao".into(),
+        json!({
+            "open_pbr": {"base_color": [1.0, 0.0, 0.0], "specular_weight": 0.0},
+            "kata_toon": {
+                "shade_color": [0.0, 0.0, 1.0],
+                "gi_equalization": 0.0,
+                "occlusion_shadow_bias": 0.6
+            }
+        }),
+    );
+    let nan_dbg = nan_fixture
+        .draw(&cam, &dir_recipe("debug.ao", dir), &options, &Frames::new())
+        .expect("nan debug.ao");
+    let nan_hyb = nan_fixture
+        .draw(&cam, &dir_recipe("hybrid", dir), &options, &Frames::new())
+        .expect("nan hybrid");
+    assert!(
+        nan_dbg.linear[16 * 32 + 16][0] > 0.98,
+        "NaN vertex AO must sanitize to 1.0 in debug.ao, got {:?}",
+        nan_dbg.linear[16 * 32 + 16]
+    );
+    assert!(
+        nan_hyb.linear[16 * 32 + 16][0] > 0.95 && nan_hyb.linear[16 * 32 + 16][2] < 0.05,
+        "NaN vertex AO must sanitize to 1.0 (unshaded red) in hybrid, got {:?}",
+        nan_hyb.linear[16 * 32 + 16]
+    );
+}
+
+#[test]
+fn direct_rust_material_parser_rejects_invalid_npr_fields() {
+    let cam = json!({"position": [0, 0, 3], "look_at": [0, 0, 0], "height": 2});
+    let mut options: Options = serde_json::from_str(OPTIONS).expect("options");
+    options.size = [16, 16];
+    let recipe = dir_recipe("hybrid", [0.0, 0.0, 1.0]);
+
+    let invalid_cases = [
+        ("ramp_row_count zero", json!({"ramp_row_count": 0})),
+        ("ramp_row_count negative", json!({"ramp_row_count": -1})),
+        ("ramp_id negative", json!({"ramp_id": -5})),
+        ("occlusion_shadow_bias negative", json!({"occlusion_shadow_bias": -1.0})),
+        ("ramp_texture bare rgb", json!({"ramp_texture": [0.5, 0.5, 0.5]})),
+        (
+            "multiply bool channel",
+            json!({"ramp": {"stops": [{"at": -0.1, "color": {"multiply": [true, 0, 0]}}, {"at": 0.1, "color": "base"}]}}),
+        ),
+        (
+            "multiply negative channel",
+            json!({"ramp": {"stops": [{"at": -0.1, "color": {"multiply": [-1, 0, 0]}}, {"at": 0.1, "color": "base"}]}}),
+        ),
+        (
+            "ramp rows non-ascii key",
+            json!({"ramp": {"rows": {"²": {"stops": [{"at": -0.1, "color": "shade"}, {"at": 0.1, "color": "base"}]}}}}),
+        ),
+        (
+            "ramp rows u32 overflow",
+            json!({"ramp": {"rows": {"99999999999999999999": {"stops": [{"at": -0.1, "color": "shade"}, {"at": 0.1, "color": "base"}]}}}}),
+        ),
+    ];
+
+    for (label, toon) in invalid_cases {
+        let mut fixture = scene(&[("quad", unit_quad("material/bad"))]);
+        fixture
+            .materials
+            .insert("material/bad".into(), json!({"kata_toon": toon}));
+        let err = fixture.draw(&cam, &recipe, &options, &Frames::new());
+        assert!(err.is_err(), "expected Rust parser to reject {label}: {toon}");
+    }
+}

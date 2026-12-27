@@ -1202,18 +1202,22 @@ def render(
     16). The long orange arm points along +U and the short green arm along +V. Set `uv_set` to a corner column name
     (default `"uv"`). Parts without that column appear gray.
 
-    Built-in `look["shader"]` names: `"hybrid"` (default), `"clay"`, `"flat"`, `"toon"`, `"zebra"` (reflection-stripe
+    Built-in `look["shader"]` names: `"hybrid"` (default), `"clay"`, `"flat"`, `"toon"`, `"backface"` (triangle
+    winding and normal-inversion diagnostic: front faces cool blue, back faces crimson, front faces whose stored
+    shading normal opposes geometric normal amber), `"zebra"` (reflection-stripe
     continuity diagnostic), `"matcap"` (procedural view-space glossy studio MatCap for surface continuity and normal
     inspection), `"polygroup"` (studio-lit matte pastel clay per discrete group: defaults to `group_by="part"`, or set
     `group_by="regions"` for `region/*` boolean mask combinations, `group_by="component"` for topological connected
     components, or `attribute=<column|glob>` for scalar IDs / `region/*` masks with neutral matte gray `#D6D8DB` on
     unassigned elements), `"attribute"` (unlit scalar `point`/`face`/`corner`/`edge` column or boolean mask glob
-    visualization via `look["attribute"]`, where `"weight/<joint>"` is the skin weight on a joint, by its name, with
+    visualization via `look["attribute"]`, where `"weight/<joint>"` is the skin weight on a joint by name,
+    `"weight_count"` is active influences per point, `"weight_sum"` is total weight per point, and
+    `"dominant_joint"` is the top-weighted joint index per point, with
     `colormap="viridis"` (default) or `"diverging"` (Blue `-` -> White `0`
     -> Red `+`, anchoring `0` at neutral white even for asymmetric or single-sign ranges), optional fixed
     `range=[lo, hi]` for identical cross-mesh comparison scales, and high-contrast categorical colors for ints/bools),
     hybrid variants `"cel"`, `"pbr"`, `"mtoon"`, and `"debug.<channel>"` (`color`, `shadow`, `specular`, `matcap`,
-    `rim`, `diffuse`, `outline`, `cast`, `subsurface`, `fuzz`, `ramp`, `coat`, `emitted`, `anisotropy`). Built-in
+    `rim`, `diffuse`, `outline`, `cast`, `subsurface`, `fuzz`, `ramp`, `coat`, `emitted`, `anisotropy`, `ao`). Built-in
     `look["lighting"]` presets: `"studio"` (default) and `"character"`.
     `look["normals"]` says what is shaded. `"shape"`, the default of `"clay"`, `"matcap"`, `"zebra"`, `"uv_checker"` and
     `"polygroup"`, works normals out from the points and keeps the hard edges the mesh has, so the picture shows the

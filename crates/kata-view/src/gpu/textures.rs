@@ -241,7 +241,7 @@ pub(super) const fn address(wrap: Option<Wrap>) -> wgpu::AddressMode {
 }
 
 pub(super) fn wants_mipmaps(texture: Option<&TextureBinding>, encoding: Encoding) -> bool {
-    if encoding.sampling == Sampling::Nearest {
+    if !encoding.mipmaps || encoding.sampling == Sampling::Nearest {
         return false;
     }
     !matches!(
@@ -264,7 +264,7 @@ pub(super) fn sampler_descriptor(
             wgpu::FilterMode::Linear
         }
     };
-    let mipmap_filter = if nearest {
+    let mipmap_filter = if nearest || !encoding.mipmaps {
         wgpu::MipmapFilterMode::Nearest
     } else {
         match asked.min_filter {
@@ -279,9 +279,16 @@ pub(super) fn sampler_descriptor(
             }
         }
     };
+    let address_mode = |wrap: Option<Wrap>| {
+        if encoding.clamp {
+            wgpu::AddressMode::ClampToEdge
+        } else {
+            address(wrap)
+        }
+    };
     wgpu::SamplerDescriptor {
-        address_mode_u: address(asked.wrap_s),
-        address_mode_v: address(asked.wrap_t),
+        address_mode_u: address_mode(asked.wrap_s),
+        address_mode_v: address_mode(asked.wrap_t),
         mag_filter: filter(asked.mag_filter == Some(MagFilter::Nearest)),
         min_filter: filter(matches!(
             asked.min_filter,
@@ -302,11 +309,15 @@ pub(super) fn textures<'a>(
     let base_encoding = Encoding {
         color_space: ColorSpace::Srgb,
         sampling: Sampling::Linear,
+        mipmaps: true,
+        clamp: false,
     };
     let opacity = material.and_then(|m| m.surface.opacity_texture.as_ref());
     let opacity_encoding = Encoding {
         color_space: ColorSpace::Linear,
         sampling: Sampling::Linear,
+        mipmaps: true,
+        clamp: false,
     };
     let mut list = vec![
         (base, base_encoding, "open_pbr.base_color".to_owned()),
@@ -527,6 +538,8 @@ mod tests {
             Encoding {
                 color_space: ColorSpace::Linear,
                 sampling: Sampling::Nearest,
+                mipmaps: true,
+                clamp: false,
             },
         );
         assert_eq!(
@@ -538,6 +551,8 @@ mod tests {
             Encoding {
                 color_space: ColorSpace::Srgb,
                 sampling: Sampling::Linear,
+                mipmaps: true,
+                clamp: false,
             },
         );
         assert_eq!(
@@ -551,6 +566,8 @@ mod tests {
             Encoding {
                 color_space: ColorSpace::Srgb,
                 sampling: Sampling::Linear,
+                mipmaps: true,
+                clamp: false,
             }
         ));
         assert!(!wants_mipmaps(
@@ -558,6 +575,8 @@ mod tests {
             Encoding {
                 color_space: ColorSpace::Linear,
                 sampling: Sampling::Nearest,
+                mipmaps: true,
+                clamp: false,
             }
         ));
 
@@ -573,6 +592,8 @@ mod tests {
             Encoding {
                 color_space: ColorSpace::Srgb,
                 sampling: Sampling::Linear,
+                mipmaps: true,
+                clamp: false,
             },
         );
         assert!(!wants_mipmaps(
@@ -580,9 +601,50 @@ mod tests {
             Encoding {
                 color_space: ColorSpace::Srgb,
                 sampling: Sampling::Linear,
+                mipmaps: true,
+                clamp: false,
             }
         ));
         assert_eq!(clamped.mipmap_filter, wgpu::MipmapFilterMode::Nearest);
+    }
+
+    #[test]
+    fn lut_encoding_skips_mipmaps_and_forces_clamp_to_edge() {
+        let wrapping = TextureBinding {
+            image: "image/lut".into(),
+            tex_coord: 0,
+            sampler: Some(Sampler {
+                mag_filter: Some(MagFilter::Linear),
+                wrap_s: Some(Wrap::Repeat),
+                wrap_t: Some(Wrap::Repeat),
+                ..Sampler::default()
+            }),
+            component: None,
+            scale: None,
+            offset: None,
+            factor: None,
+            transform: None,
+        };
+        let lut_encoding = Encoding {
+            color_space: ColorSpace::Srgb,
+            sampling: Sampling::Linear,
+            mipmaps: false,
+            clamp: true,
+        };
+        assert!(!wants_mipmaps(Some(&wrapping), lut_encoding));
+        let lut_sampler = sampler_descriptor(Some(&wrapping), lut_encoding);
+        assert_eq!(
+            (
+                lut_sampler.address_mode_u,
+                lut_sampler.address_mode_v,
+                lut_sampler.mipmap_filter
+            ),
+            (
+                wgpu::AddressMode::ClampToEdge,
+                wgpu::AddressMode::ClampToEdge,
+                wgpu::MipmapFilterMode::Nearest
+            )
+        );
     }
 
     #[test]

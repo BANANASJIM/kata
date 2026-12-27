@@ -35,6 +35,7 @@ struct KataMaterial {
 }
 
 @group(0) @binding(0) var<uniform> kata_host: KataHost;
+@group(0) @binding(1) var kata_depth: texture_depth_2d;
 @group(1) @binding(0) var<uniform> kata_material: KataMaterial;
 @group(1) @binding(1) var kata_base_texture: texture_2d<f32>;
 @group(1) @binding(2) var kata_base_sampler: sampler;
@@ -54,6 +55,7 @@ struct KataVertex {
     @location(7) tangent: vec4<f32>,
     @location(8) uv1: vec2<f32>,
     @location(9) color: vec4<f32>,
+    @location(10) ao: f32,
     @builtin(instance_index) part: u32,
 }
 
@@ -68,6 +70,7 @@ struct KataVarying {
     @location(7) @interpolate(perspective, sample) uv1: vec2<f32>,
     @location(8) width: f32,
     @location(9) @interpolate(perspective, sample) color: vec4<f32>,
+    @location(10) @interpolate(perspective, sample) ao: f32,
     @location(3) @interpolate(flat) part: u32,
 }
 
@@ -84,6 +87,7 @@ fn kata_varying(vertex: KataVertex) -> KataVarying {
     out.uv1 = vertex.uv1;
     out.width = 0.0;
     out.color = vertex.color;
+    out.ao = vertex.ao;
     return out;
 }
 
@@ -134,6 +138,7 @@ fn kata_ribbon_vertex(vertex: KataVertex) -> KataVarying {
     out.uv1 = vertex.uv1;
     out.width = 0.0;
     out.color = vertex.color;
+    out.ao = 1.0;
     return out;
 }
 

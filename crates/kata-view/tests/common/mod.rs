@@ -54,16 +54,28 @@ impl Fixture {
         options: &Options,
         frames: &Frames,
     ) -> Result<Output, kata_view::Error> {
+        let assignments: Vec<Vec<usize>> = self
+            .parts
+            .values()
+            .map(|mesh| {
+                if mesh.material.is_some() {
+                    vec![0; mesh.indices.len()]
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
         let parts = self
             .parts
             .iter()
-            .map(|(name, mesh)| PartInput {
+            .zip(&assignments)
+            .map(|((name, mesh), part_assignments)| PartInput {
                 name,
                 mesh,
                 positions: &mesh.positions,
                 normals: None,
                 slots: mesh.material.as_slice(),
-                assignments: if mesh.material.is_some() { &[0, 0] } else { &[] },
+                assignments: part_assignments,
                 edges: &[],
                 triangle_colors: &[],
                 edge_colors: &[],

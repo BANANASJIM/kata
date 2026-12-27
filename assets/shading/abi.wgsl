@@ -16,6 +16,9 @@ struct Geometry {
     tangent: vec4<f32>,
     base_uv: vec2<f32>,
     color: vec4<f32>,
+    ao: f32,
+    front_facing: bool,
+    depth: f32,
 }
 
 struct Surface {
@@ -94,11 +97,57 @@ fn normal_scale() -> f32 { return kata_material.coat.w; }
 // Receiver shadow settings from draw.receive_shadow: (layer, weight, radius, bias).
 fn shadow_receiver() -> vec4<f32> { return kata_material.shadow; }
 
+// Matcap blend mode from kata_toon.matcap_blend: 0 = add, 1 = multiply, 2 = screen.
+fn matcap_blend_mode() -> u32 { return u32(round(kata_material.extras.z)); }
+
 // Sample the base again, for displaced UVs. Texture transforms apply after displacement.
 fn read_base(uv: vec2<f32>) -> vec4<f32> { return kata_base(uv); }
 
 fn view_space(n: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(n, kata_host.right.xyz), dot(n, kata_host.up.xyz), -dot(n, kata_host.forward.xyz));
+}
+
+// Project a surface normal into an orthonormal basis aligned with the per-fragment view ray.
+fn view_ray_uv(n: vec3<f32>, v: vec3<f32>) -> vec2<f32> {
+    let r_raw = cross(kata_host.up.xyz, v);
+    let r_len = length(r_raw);
+    let r = select(kata_host.right.xyz, r_raw / r_len, r_len > 1e-5);
+    let u = cross(v, r);
+    return vec2<f32>(dot(n, r), -dot(n, u)) * 0.5 + 0.5;
+}
+
+// Project a world direction onto framebuffer pixel axes (+X right, +Y down).
+fn screen_dir(v: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(dot(v, kata_host.right.xyz), -dot(v, kata_host.up.xyz));
+}
+
+// Screen-space depth discontinuity in [0, 1] between `pixel` and `pixel + offset_px` in the retained depth buffer,
+// subtracting the local surface depth slope so smooth curved interiors do not trigger false silhouette rims.
+fn depth_edge(pixel: vec2<f32>, offset_px: vec2<f32>, depth_grad: vec2<f32>, threshold: f32) -> f32 {
+    let step = vec2<i32>(round(offset_px));
+    if step.x == 0 && step.y == 0 {
+        return 0.0;
+    }
+    let dims = vec2<i32>(textureDimensions(kata_depth));
+    let max_coord = max(dims - vec2<i32>(1), vec2<i32>(0));
+    let center = clamp(vec2<i32>(floor(pixel)), vec2<i32>(0), max_coord);
+    let probe = clamp(center + step, vec2<i32>(0), max_coord);
+    let back = clamp(center - step, vec2<i32>(0), max_coord);
+    let delta = vec2<f32>(probe - center);
+    let d_center = textureLoad(kata_depth, center, 0);
+    let d_probe = textureLoad(kata_depth, probe, 0);
+    let d_back = textureLoad(kata_depth, back, 0);
+    let sx = select(0, select(-1, 1, step.x > 0), step.x != 0);
+    let sy = select(0, select(-1, 1, step.y > 0), step.y != 0);
+    let d_px = textureLoad(kata_depth, clamp(probe + vec2<i32>(sx, 0), vec2<i32>(0), max_coord), 0);
+    let d_py = textureLoad(kata_depth, clamp(probe + vec2<i32>(0, sy), vec2<i32>(0), max_coord), 0);
+    let exp_grad = max(dot(depth_grad, delta), 0.0);
+    let exp_here = select(exp_grad, min(exp_grad, max(d_center - d_back, 0.0) * 1.5), d_back < d_center);
+    let exp_probe = max(d_px - d_probe, 0.0) * abs(delta.x) + max(d_py - d_probe, 0.0) * abs(delta.y);
+    let expected = max(exp_here, exp_probe);
+    let excess = (d_probe - d_center) - expected;
+    let edge = max(max(threshold, 1e-5), expected * 0.75);
+    return smoothstep(edge, edge * 2.0, excess);
 }
 
 fn ramp_color(i: u32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f32>, cool: f32) -> vec3<f32> {

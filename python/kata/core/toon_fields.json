@@ -12,7 +12,9 @@
     "color": "color",
     "lighting_mix": "ratio",
     "fresnel_power": "nonnegative",
-    "lift": "number"
+    "lift": "number",
+    "depth_width_px": "nonnegative",
+    "depth_threshold": "nonnegative"
   },
   "color_texture": {
     "image": "image",

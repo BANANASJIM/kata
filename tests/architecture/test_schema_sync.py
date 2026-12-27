@@ -98,6 +98,8 @@ def test_material_schema_matches_rust_view_parser() -> None:
     assert _rust_enum_variants(types_rs, "BlendMode") == material_schema.BLEND_MODES
     assert _rust_enum_variants(types_rs, "CompareOp") == material_schema.COMPARE_OPS
     assert _rust_enum_variants(types_rs, "StencilOp") == material_schema.STENCIL_OPS
+    assert _rust_enum_variants(types_rs, "MatcapBlend") == material_schema.MATCAP_BLEND_MODES
+    assert _rust_enum_variants(types_rs, "Interpolation") == material_schema.RAMP_INTERPOLATIONS
 
     # Struct fields in `RawStencil`, `RawStencilPass`, and `RawShadowReceive`.
     stencil_fields = _rust_struct_serde_fields(parse_rs, "RawStencil")
@@ -146,6 +148,7 @@ def test_nested_toon_schema_matches_hybrid_inputs() -> None:
     assert (
         keys("kata_toon.outline.") | _rust_struct_serde_fields(types_rs, "OutlineState") == material_schema.OUTLINE_KEYS
     )
+    assert keys("kata_toon.specular_band.") == material_schema.SPECULAR_BAND_KEYS
 
 
 MODEL_STANDARD_RS = REPO_ROOT / "crates" / "kata-model" / "src" / "standard.rs"
