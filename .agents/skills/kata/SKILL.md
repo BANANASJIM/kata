@@ -485,6 +485,7 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 | `apply_uv` | step | Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively. |
 | `bake_attribute` | step | Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`. |
 | `bake_maps` | step | Bake texel-space high-to-low and geometric texture maps onto a low-poly mesh's primary `[0, 1]^2` UV tile. |
+| `bake_shadow_sdf` | step | Bake a linear `[0, 1]` directional shadow threshold SDF map from 3D geometry and optional 2D keyframes. |
 | `bake_threshold_map` | step | Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks. |
 | `image_composite` | step | Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`. |
 | `image_from_svg` | step | Rasterize an SVG document deterministically into a straight-alpha RGBA Image. |
