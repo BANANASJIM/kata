@@ -68,7 +68,6 @@ Body body(std::FILE* in) {
     b.start = points(in, n);
     b.target = points(in, n);
     b.triangles = cells<3>(in);
-    b.contact_triangles = cells<3>(in);
     b.surface_points = (int)count(in);
     b.thickness = take<double>(in);
     b.volume_density = take<double>(in);
@@ -154,6 +153,11 @@ Request read_request(std::FILE* in) {
     for (auto& b : r.bodies) {
         b = body(in);
     }
+    r.surfaces.resize(count(in));
+    for (auto& [index, faces] : r.surfaces) {
+        index = (int)count(in);
+        faces = cells<3>(in);
+    }
     r.pairs = cells<2>(in);
     r.pair_friction = floats(in, count(in));
     r.attachments.resize(count(in));
@@ -161,6 +165,10 @@ Request read_request(std::FILE* in) {
         a.body_a = (int)count(in);
         a.body_b = (int)count(in);
         a.kind = (AttachmentKind)take<uint8_t>(in);
+        if (a.kind == AttachmentKind::Slide) {
+            a.gaps_m = floats(in, count(in));
+            a.transition_m = take<double>(in);
+        }
         a.points_a = ints(in);
         a.targets_b = ints(in);
         a.bary_b = floats(in, count(in));
@@ -201,6 +209,8 @@ void write_reply(std::FILE* out, const Reply& reply) {
             }
         }
     }
+    for (int f : reply.slide_faces)
+        put<uint32_t>(out, f);
     std::fflush(out);
 }
 } // namespace kata

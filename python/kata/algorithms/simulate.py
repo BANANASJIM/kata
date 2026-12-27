@@ -1,6 +1,5 @@
 """Solving for where soft bodies rest."""
 
-import math
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Required, TypedDict
 
@@ -186,14 +185,14 @@ def soft_volumes(**volumes: Data) -> Data:
 
 
 def _validate_binding_params(stiffness_n_m: float, tolerance_m: float | None, label: str) -> tuple[float, float | None]:
-    k = float(stiffness_n_m)
-    if not math.isfinite(k) or k <= 0.0:
+    k = selection.finite_real(stiffness_n_m, f"{label}: stiffness_n_m")
+    if k <= 0.0:
         msg = f"{label}: stiffness_n_m must be positive and finite, got {stiffness_n_m}"
         raise ValueError(msg)
     if tolerance_m is None:
         return k, None
-    tol = float(tolerance_m)
-    if not math.isfinite(tol) or tol < 0.0:
+    tol = selection.finite_real(tolerance_m, f"{label}: tolerance_m")
+    if tol < 0.0:
         msg = f"{label}: tolerance_m must be nonnegative and finite, got {tolerance_m}"
         raise ValueError(msg)
     return k, tol
@@ -279,6 +278,120 @@ def _classify_sample(driven_id: int, sample: Mapping[str, Any]) -> tuple[str, in
     return "point_triangle", driven_id, norm_keys, norm_w, dist
 
 
+def _slide_vector(reference: Mapping[str, Any], field: str, pid: int) -> NDArray[np.float64]:
+    values = reference.get(field)
+    label = f"slide point {pid} {field}"
+    if not isinstance(values, (list, tuple)) or len(values) != _XYZ_COLS:
+        msg = f"{label} needs three real numbers"
+        raise ValueError(msg)
+    return np.asarray([selection.finite_real(value, label) for value in values], dtype=np.float64)
+
+
+def _slide_sample(pid: int, sample: Mapping[str, Any]) -> tuple[list[int], list[float], float]:
+    if not isinstance(sample, Mapping):
+        msg = f"slide point {pid} requires a surface sample"
+        raise TypeError(msg)
+    reference = sample.get("landed")
+    if not isinstance(reference, Mapping):
+        msg = f"slide point {pid} is missing its captured surface reference"
+        raise TypeError(msg)
+    offset = _slide_vector(reference, "offset", pid)
+    normal = _slide_vector(reference, "normal", pid)
+    if not np.isclose(np.linalg.norm(normal), 1.0):
+        msg = f"slide point {pid} needs a unit normal"
+        raise ValueError(msg)
+    keys = packing.parse_uint64_ids(sample.get("keys"), name="slide support IDs")
+    bary = _slide_vector(reference, "bary", pid)
+    if (
+        len(np.unique(keys)) != _XYZ_COLS
+        or len(keys) != _XYZ_COLS
+        or np.any(bary < -_BARY_ZERO_EPS)
+        or not np.isclose(bary.sum(), 1.0)
+    ):
+        msg = f"slide point {pid} requires an oriented triangle and barycentric coordinates"
+        raise ValueError(msg)
+    return keys.tolist(), bary.tolist(), float(np.dot(offset, normal))
+
+
+def _slide_weights(weight: Any, count: int) -> dict[int, float] | None:
+    if not isinstance(weight, (list, tuple)):
+        selection.validate_unit_float(weight, "slide weight")
+        return None
+    ids = []
+    values = []
+    for item in weight:
+        match item:
+            case [pid, share]:
+                ids.append(pid)
+                values.append(share)
+            case _:
+                msg = "each slide weight needs a point ID and a share"
+                raise ValueError(msg)
+    keys = packing.parse_uint64_ids(ids, name="slide weight IDs")
+    if len(np.unique(keys)) != len(keys):
+        msg = "slide weights contain duplicate point IDs"
+        raise ValueError(msg)
+    shares = selection.parse_unit_weights(values, count, name="slide weights")
+    return dict(zip(keys.tolist(), shares.tolist(), strict=True))
+
+
+def _slide_groups(
+    body: str, conn: Mapping[str, Any], k: float, tol: float | None
+) -> tuple[list[dict[str, Any]], int, float, None]:
+    if body == conn["support"] or not conn["points"]:
+        msg = "slide requires a distinct support and at least one driven point"
+        raise ValueError(msg)
+    weight = conn.get("weight", 1.0)
+    shares = _slide_weights(weight, len(conn["points"]))
+    groups: dict[float, dict[str, Any]] = {}
+    seen: set[int] = set()
+    peak = 0.0
+    count = 0
+    for row in conn["points"]:
+        match row:
+            case [point_id, sample]:
+                pid = int(packing.parse_uint64_ids([point_id], name="slide point IDs")[0])
+            case _:
+                msg = "each slide row requires a point ID and a surface sample"
+                raise ValueError(msg)
+        if pid in seen:
+            msg = f"slide connection contains duplicate point ID {pid}"
+            raise ValueError(msg)
+        seen.add(pid)
+        keys, bary, gap = _slide_sample(pid, sample)
+        if shares is not None and pid not in shares:
+            msg = f"slide point {pid} needs a weight"
+            raise ValueError(msg)
+        share = shares[pid] if shares is not None else weight
+        if share == 0:
+            continue
+        group = groups.setdefault(
+            share,
+            {
+                "body": body,
+                "support": conn["support"],
+                "kind": "slide",
+                "stiffness_n_m": k * share,
+                "tolerance_m": tol,
+                "points": [],
+                "targets": [],
+                "bary": [],
+                "gaps_m": [],
+            },
+        )
+        group["points"].append(pid)
+        group["targets"].append(keys)
+        group["bary"].append(bary)
+        group["gaps_m"].append(gap)
+        peak = max(peak, abs(gap))
+        count += 1
+    if shares is not None and seen != set(shares):
+        missing = sorted(set(shares) - seen)
+        msg = f"slide weights reference point IDs absent from samples: {missing}"
+        raise ValueError(msg)
+    return list(groups.values()), count, peak, None
+
+
 def _connection_attachments(
     body_name: str,
     conn: Mapping[str, Any],
@@ -289,6 +402,11 @@ def _connection_attachments(
     group_id = str(conn["id"])
     support = str(conn["support"])
     k, tol = _group_override(body_name, group_id, groups, base_k, base_tol)
+    if conn.get("kind") == "slide":
+        return _slide_groups(body_name, conn, k, tol)
+    if conn.get("kind", "stick") not in ("stick", "pivot"):
+        msg = f"{body_name}.{group_id}: unknown connection kind {conn['kind']!r}"
+        raise ValueError(msg)
     buckets: dict[str, tuple[list[int], list[list[int]], list[list[float]]]] = {
         "point_point": ([], [], []),
         "point_edge": ([], [], []),
@@ -330,6 +448,27 @@ def _connection_attachments(
     return entries, count, group_max_dist, warning
 
 
+def _binding_connections(data: Data, body: str) -> Sequence[Mapping[str, Any]]:
+    if (
+        not isinstance(data, Data)
+        or not isinstance(data.value, Mapping)
+        or not isinstance(data.value.get("connections"), (tuple, list))
+    ):
+        msg = f"binding {body!r} must be a connect.bind Data value with a connections list"
+        raise TypeError(msg)
+    connections: Sequence[Mapping[str, Any]] = data.value["connections"]
+    for index, conn in enumerate(connections):
+        if not isinstance(conn, Mapping) or not isinstance(conn.get("points"), (tuple, list)):
+            msg = f"binding {body!r} connection {index} needs a points list"
+            raise TypeError(msg)
+        for field in ("id", "support"):
+            name = conn.get(field)
+            if not isinstance(name, str) or not name.strip():
+                msg = f"binding {body!r} connection {index} requires a non-empty {field}"
+                raise ValueError(msg)
+    return connections
+
+
 @register(id="soft_bindings")
 def soft_bindings(
     *,
@@ -338,11 +477,15 @@ def soft_bindings(
     groups: Any = None,
     **bindings: Data,
 ) -> tuple[Data, dict[str, Any]]:
-    """Bundle `connect.bind` outputs into a recipe-native attachment `Data` for `soft_solve`.
+    """Bundle `connect.bind` outputs as fixed or sliding surface attachments for `soft_solve`.
 
     Pass each `connect.bind` `Data` under its driven body name. Barycentric anchors are classified into
-    `point_point`, `point_edge`, and `point_triangle` attachment groups. Set `tolerance_m=None` or `0.0` for soft
-    elastic attachments without penalty hardening, or override per body / connection id via `groups`.
+    `point_point`, `point_edge`, and `point_triangle` attachment groups. A `slide` instead keeps its captured
+    signed normal gap on the moving triangle surface. Its weight scales stiffness, with zero omitting the point.
+    The foot walks across shared edges and extends the last plane beyond an open rim. Use consistently wound
+    support faces. Near an edge the two incident faces share the reaction. A positive `tolerance_m` limits the
+    transition width and checks the gap against the active face. Set it to `None` or `0.0` for soft elastic
+    attachments without penalty hardening, or override per body / connection id via `groups`.
 
     >>> from kata.core.value import Data
     >>> sample = {"anchor": {"face": 0, "barycentric": [0.5, 0.5, 0.0]}, "keys": [10, 11, 12], "distance": 0.0}
@@ -367,10 +510,7 @@ def soft_bindings(
     max_distance_m = 0.0
 
     for body_name, data in bindings.items():
-        if not isinstance(data, Data) or "connections" not in data.value:
-            msg = f"binding {body_name!r} must be a connect.bind Data value"
-            raise TypeError(msg)
-        conns = data.value["connections"]
+        conns = _binding_connections(data, body_name)
         _validate_body_group_overrides(body_name, groups, {str(conn["id"]) for conn in conns})
         for conn in conns:
             entries, count, dist, warning = _connection_attachments(body_name, conn, groups, base_k, base_tol)
@@ -428,7 +568,11 @@ def _start_payload(start: Data, meshes: Mapping[str, Mapping[str, Any]]) -> dict
 
 
 def _bindings_payload(bindings: Data) -> list[dict[str, Any]]:
-    if not isinstance(bindings, Data) or "attachments" not in bindings.value:
+    if (
+        not isinstance(bindings, Data)
+        or not isinstance(bindings.value, Mapping)
+        or not isinstance(bindings.value.get("attachments"), (list, tuple))
+    ):
         msg = "bindings must be a Data bundle made with soft_bindings"
         raise TypeError(msg)
     return list(bindings.value["attachments"])
@@ -828,10 +972,11 @@ class SoftAttachmentSpec(TypedDict, total=False):
 
     body: Required[str]
     support: Required[str]
-    kind: Required[Literal["point_point", "point_edge", "point_triangle"]]
+    kind: Required[Literal["point_point", "point_edge", "point_triangle", "slide"]]
     points: Required[Sequence[int | Mapping[str, int]]]
     targets: Required[Sequence[Sequence[int | Mapping[str, int]]]]
     bary: Sequence[Sequence[float]]
+    gaps_m: Sequence[float]
     stiffness_n_m: float
     tolerance_m: float | None
 
@@ -880,6 +1025,7 @@ def soft_solve(  # noqa: PLR0913
     tolerance_n: float,
     contacts: Sequence[tuple[str, str] | Sequence[str]] = (),
     audit_contacts: Sequence[tuple[str, str] | Sequence[str]] = (),
+    cross_contact_mode: Literal["strict", "ignore_rest_overlap"] = "strict",
     pair_friction: Sequence[float] = (),
     seams: SoftSeams = (),
     attachments: SoftAttachments = (),
@@ -943,9 +1089,16 @@ def soft_solve(  # noqa: PLR0913
     - `contacts: [[body_a, body_b], ...]` (self-contact via `[name, name]`; every listed body needs `thickness_m > 0`),
       `audit_contacts: [[body_a, body_b], ...]`, `pair_friction: [float, ...]` (empty or 1:1 length with `contacts`).
     - `seams: [{"bodies": [body_a, body_b], "pairs": [[id_a, id_b], ...], "stiffness": float, "tolerance": float}]`.
-    - `attachments: [{"body", "support", "kind": "point_point"|"point_edge"|"point_triangle", "points": [NodeRef],
+    - `cross_contact_mode="strict"` refuses initial contact overlap. `"ignore_rest_overlap"` exempts only
+      cross-body triangle pairs overlapping both at rest and at the start (rigid reference = start).
+      `geometry.inherited_rest_overlaps` lists their polygon IDs and remaining crossings. `issues` and
+      `crossing_free` concern all other pairs. Self contact stays strict. Audit-only pairs exert no force.
+    - `attachments: [{"body", "support", "kind": "point_point"|"point_edge"|"point_triangle"|"slide",
+      "points": [NodeRef],
       "targets": [[NodeRef]], "bary": [[w]], "stiffness_n_m": float, "tolerance_m": float | None}]` (or pass a
-      `soft_bindings` bundle via `bindings=`). `NodeRef` is a surface `uint64` point ID or `{"interior": idx}`.
+      `soft_bindings` bundle via `bindings=`). A `slide` takes oriented support triangles, barycentric
+      anchors and one signed distance in `gaps_m` per point. It leaves the tangent free and couples both bodies.
+      `NodeRef` is a surface `uint64` point ID or `{"interior": idx}`.
     - `links: [{"bodies": [body_a, body_b], "a": NodeRef, "b": NodeRef, "rest_m": float, "stiffness_n_m": float,
       "tension_only": bool}]`: cross-body or same-body 1D springs/cables (pass `bodies=[name, name]` for same-body
       1D cables addressed by stable point IDs or `{"interior": idx}`).
@@ -971,6 +1124,9 @@ def soft_solve(  # noqa: PLR0913
     >>> first, _ = soft_solve(**poses, film=film)  # doctest: +SKIP
     >>> second, _ = soft_solve(**poses, film=posed_film, start=first["film"])  # doctest: +SKIP
     """
+    if not isinstance(cross_contact_mode, str) or cross_contact_mode not in {"strict", "ignore_rest_overlap"}:
+        msg = "cross_contact_mode must be 'strict' or 'ignore_rest_overlap'"
+        raise ValueError(msg)
     if not isinstance(bodies, Mapping):
         msg = "bodies must map body names to settings"
         raise TypeError(msg)
@@ -984,6 +1140,7 @@ def soft_solve(  # noqa: PLR0913
         "bodies": resolved_bodies,
         "contacts": list(contacts),
         "audit_contacts": list(audit_contacts),
+        "cross_contact_mode": cross_contact_mode,
         "pair_friction": list(pair_friction),
         "seams": list(seams),
         "attachments": all_attachments,
@@ -1008,7 +1165,8 @@ def soft_solve(  # noqa: PLR0913
     )
     rested = {
         name: Data(
-            value={"body": name} | {key: body[key] for key in ("volume_ratio", "peak_m", "rest_digest")},
+            value={"body": name, "polygon_topology_digest": packing.polygon_topology_digest(parts[name])}
+            | {key: body[key] for key in ("volume_ratio", "peak_m", "rest_digest")},
             arrays={
                 "interior": np.asarray(body["interior_m"], dtype=np.float64).reshape(-1, 3),
                 "id": meshes[name]["point_ids"],

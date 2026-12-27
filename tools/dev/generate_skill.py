@@ -153,6 +153,17 @@ def render_skill() -> str:
             "`deform.cage_bind` -> `deform.resolve_clearance` |"
         ),
         (
+            "| Slide on a moving support | `connect.bind` with `kind='slide'` in `connections` -> "
+            "`simulate.soft_bindings` -> `simulate.soft_solve(bindings=...)`. The point keeps its signed gap as it "
+            "moves along the support. Inspect `geometry.inherited_rest_overlaps` when explicitly using "
+            "`cross_contact_mode='ignore_rest_overlap'` |"
+        ),
+        (
+            "| Carry a fine surface through simulation | Match a fine mesh to the intended rest shape -> "
+            "`deform.cage_bind(fine, cage, method='surface')` -> `simulate.soft_solve` on the coarse cage -> "
+            "`deform.cage_deform(fine, binding, solved_cage)` to keep offsets without further subdivision |"
+        ),
+        (
             "| Drape a garment | Write `garment.garment_prepare_soft` to "
             "`{'geometry': 'film', 'body': 'cloth_cfg'}` -> "
             "`simulate.soft_solve(..., cloth='film', bodies={'cloth': kata.Live('cloth_cfg')})` "

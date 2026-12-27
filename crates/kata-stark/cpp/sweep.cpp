@@ -33,7 +33,7 @@ void Sweep::add_surface(const std::vector<int>& points, const std::vector<std::a
     this->surfaces.push_back(std::move(s));
 }
 
-void Sweep::finish(const std::vector<std::array<int, 2>>& declared, int threads, double max_move,
+void Sweep::finish(const std::set<std::array<int, 2>>& declared, int threads, double max_move,
                    bool triangle_point_enabled, bool edge_edge_enabled) {
     this->max_move = max_move;
     for (auto& s : this->surfaces) {
@@ -49,7 +49,7 @@ void Sweep::finish(const std::vector<std::array<int, 2>>& declared, int threads,
     const int n = (int)this->surfaces.size();
     for (int a = 0; a < n; a++) {
         for (int b = a; b < n; b++) {
-            if (std::find(declared.begin(), declared.end(), std::array<int, 2>{a, b}) != declared.end()) {
+            if (declared.contains({a, b})) {
                 continue;
             }
             const auto& sa = this->surfaces[a];

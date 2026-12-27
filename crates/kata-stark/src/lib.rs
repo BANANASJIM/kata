@@ -3,6 +3,7 @@
 //! Stark ends its process on many errors, so it runs as the `kata-stark` program and a failure there
 //! becomes a [`kata_physics::Error`] here instead of taking the caller down.
 mod codegen;
+mod contact;
 mod continuation;
 mod process;
 mod wire;

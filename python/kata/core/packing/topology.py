@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -47,6 +48,27 @@ def unfan(triangles_arr: NDArray[Any], sizes: NDArray[Any]) -> NDArray[Any]:
 def triangles(geometry: Geometry) -> NDArray[Any]:
     """Point rows of each triangle, polygons fanned from their first corner, in the order kernels number them."""
     return fan(geometry.corner["point"], geometry.face["size"])
+
+
+def polygon_topology_digest(geometry: Geometry) -> str:
+    """Fingerprint polygon IDs, sizes and winding by stable point ID, independent of point row order."""
+    ids = geometry.point["id"]
+    corners = geometry.corner["point"]
+    sizes = geometry.face["size"]
+    faces = geometry.face["id"]
+    if (
+        len(faces) != len(sizes)
+        or sizes.sum() != len(corners)
+        or np.any(sizes < TRIANGLE_SIZE)
+        or np.any(corners >= len(ids))
+    ):
+        msg = "invalid polygon topology"
+        raise ValueError(msg)
+    digest = hashlib.sha256()
+    for column in (np.sort(ids), faces, sizes, ids[corners]):
+        digest.update(len(column).to_bytes(8, "little"))
+        digest.update(np.ascontiguousarray(column).tobytes())
+    return digest.hexdigest()
 
 
 def triangle_faces(geometry: Geometry) -> NDArray[np.intp]:

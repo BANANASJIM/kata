@@ -662,7 +662,11 @@ def _match_by_id(
     wanted_ids: NDArray[Any],
     label: str,
 ) -> NDArray[np.float64]:
-    wanted = np.asarray(wanted_ids, dtype=np.uint64)
+    positions = _as_real_array(source_positions, f"{label} positions")
+    if positions.shape != (len(source_ids), _COORD_COLS) or not np.isfinite(positions).all():
+        msg = f"{label} needs one finite position per point ID"
+        raise ValueError(msg)
+    wanted = packing.parse_uint64_ids(wanted_ids, name="cage_point_id")
     if len(wanted) == 0:
         return np.empty((0, 3), dtype=np.float64)
     if len(source_ids) == 0:
@@ -673,13 +677,13 @@ def _match_by_id(
         missing = wanted[~found][:8].tolist()
         message = f"{label} is missing {int(np.sum(~found))} cage point ID(s) (first {missing})"
         raise ValueError(message)
-    return np.asarray(source_positions[rows], dtype=np.float64)
+    return positions[rows]
 
 
 def _resolve_cage_options(method: str, volume: Data | None, exterior: str) -> str:
     resolved = ("tet" if volume is not None else "mvc") if method == "auto" else method
-    if resolved not in {"tet", "mvc", "green"}:
-        message = f"unknown cage method {method!r}; expected 'auto', 'tet', 'mvc' or 'green'"
+    if resolved not in {"tet", "mvc", "green", "surface"}:
+        message = f"unknown cage method {method!r}; expected 'auto', 'tet', 'surface', 'mvc' or 'green'"
         raise ValueError(message)
     if exterior not in {"rigid", "affine"}:
         message = f"unknown exterior mode {exterior!r}; expected 'rigid' or 'affine'"
@@ -740,20 +744,105 @@ def _resolve_cage_deform_weights(
     )
 
 
+def _surface_identity(geometry: Geometry, label: str) -> str:
+    if (
+        not {"id", "position"} <= geometry.point.keys()
+        or "point" not in geometry.corner
+        or not {"size", "id"} <= geometry.face.keys()
+    ):
+        msg = f"{label} requires polygon topology and stable IDs"
+        raise ValueError(msg)
+    ids = geometry.point["id"]
+    positions = geometry.point["position"]
+    if positions.shape != (len(ids), _COORD_COLS) or not np.isfinite(positions).all():
+        msg = f"{label} needs one finite position per point ID"
+        raise ValueError(msg)
+    if len(np.unique(ids)) != len(ids) or len(np.unique(geometry.face["id"])) != len(geometry.face["id"]):
+        msg = f"{label} needs unique point and face IDs"
+        raise ValueError(msg)
+    return packing.polygon_topology_digest(geometry)
+
+
+_CAGE_INDEX_ARRAYS = frozenset({"point_id", "cage_point_id", "cage_tris", "face", "tet_verts", "exterior", "ext_face"})
+
+
+def _check_cage_arrays(binding: Data) -> None:
+    for name, array in binding.arrays.items():
+        index = name in _CAGE_INDEX_ARRAYS
+        if array.dtype.kind not in ("iu" if index else "iuf"):
+            expected = "integers" if index else "real numbers"
+            msg = f"cage binding {name} needs {expected}, got {array.dtype}"
+            raise TypeError(msg)
+
+    cage_ids = packing.parse_uint64_ids(binding.arrays["cage_point_id"], name="cage_point_id", allow_empty=False)
+    if len(np.unique(cage_ids)) != len(cage_ids):
+        msg = "cage binding contains duplicate cage_point_id entries"
+        raise ValueError(msg)
+    if len(cage_ids) != binding.value["cage_surface_count"]:
+        msg = "cage_surface_count must match the saved cage_point_id array"
+        raise ValueError(msg)
+
+
+def _check_cage_metadata(meta: Mapping[str, Any]) -> None:
+    if not isinstance(meta["localized"], bool):
+        msg = "cage binding localized must be a bool"
+        raise TypeError(msg)
+    for field in ("cage_surface_count", "cage_interior_count"):
+        count = meta[field]
+        if isinstance(count, bool) or not isinstance(count, int):
+            msg = f"cage binding {field} must be an integer"
+            raise TypeError(msg)
+        if count < 0:
+            msg = f"cage binding {field} must be nonnegative"
+            raise ValueError(msg)
+    if meta["method"] != "tet" and meta["cage_interior_count"] != 0:
+        msg = "only tet bindings can have nonzero cage_interior_count"
+        raise ValueError(msg)
+
+
+def _check_surface_binding(geometry: Geometry, cage: Geometry | Data, binding: Data) -> None:
+    if _surface_identity(geometry, "target") != binding.value.get("target_topology"):
+        msg = "target topology or IDs changed since cage_bind"
+        raise ValueError(msg)
+    saved = binding.arrays["point_id"]
+    selection.lookup_ids(geometry.point["id"], saved, name="binding point_id", require_unique=True, allow_empty=False)
+    if not binding.value["localized"] and len(saved) != len(geometry.point["id"]):
+        msg = "surface binding point_id must cover every target point"
+        raise ValueError(msg)
+    if isinstance(cage, Geometry):
+        topology = _surface_identity(cage, "cage")
+    else:
+        if not isinstance(cage.value, Mapping) or not {"id", "position"} <= cage.arrays.keys():
+            msg = "surface cage Data must be a soft_solve result with topology, id and position"
+            raise ValueError(msg)
+        topology = cage.value.get("polygon_topology_digest", "")
+        ids = packing.parse_uint64_ids(cage.arrays["id"], name="cage point IDs")
+        if len(ids) != binding.value["cage_surface_count"] or len(np.unique(ids)) != len(ids):
+            msg = "cage Data requires one position per unique cage point ID"
+            raise ValueError(msg)
+    if topology != binding.value.get("cage_topology"):
+        msg = "cage topology or IDs changed since cage_bind, pass the original cage deformed or its soft_solve output"
+        raise ValueError(msg)
+
+
 @register(id="cage_bind")
 def cage_bind(  # noqa: PLR0913
     geometry: Geometry,
     cage: Geometry,
     *,
     volume: Data | None = None,
-    method: Literal["auto", "tet", "mvc", "green"] = "auto",
+    method: Literal["auto", "tet", "mvc", "green", "surface"] = "auto",
     exterior: Literal["rigid", "affine"] = "rigid",
     ids: str | Sequence[int] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
 ) -> tuple[Data, dict[str, Any]]:
-    """Bind target `geometry` points to a tetrahedral or closed-surface `cage`.
+    """Bind target `geometry` points to a tetrahedral or surface `cage`.
 
-    `method` is `auto` (`tet` when `volume` is supplied, else `mvc`), `tet`, `mvc` or `green`.
+    `method` is `auto` (`tet` when `volume` is supplied, else `mvc`), `tet`, `surface`, `mvc` or `green`.
+    For an open or closed simulation cage choose `method="surface"`. First evaluate or model the fine mesh
+    at its intended contact shape. Each point keeps a barycentric foot and its full offset, including at an
+    open rim. Pass the solved cage directly to `cage_deform` to avoid another shrinking subdivision pass.
+    This preserves existing offsets, including gaps already present at bind time.
     For `tet`, pass a `Volume` `Data` (`tet_mesh`, `tet_volume`, or `tet_update`) whose surface
     matches `cage`. `exterior` is `rigid` (default; clamped foot with SO(3) polar rotation) or
     `affine` (`tet` only). Pass `ids` (stable, or names of lines and landmarks) or `region` to bind only a localized
@@ -771,7 +860,16 @@ def cage_bind(  # noqa: PLR0913
     >>> report["method"], report["inside"]
     ('tet', 3)
     """
+    if not isinstance(geometry, Geometry) or not isinstance(cage, Geometry):
+        msg = "cage_bind needs a target Geometry and a cage Geometry"
+        raise TypeError(msg)
     resolved = _resolve_cage_options(method, volume, exterior)
+    topology = {}
+    if resolved == "surface":
+        topology = {
+            "target_topology": _surface_identity(geometry, "target"),
+            "cage_topology": _surface_identity(cage, "cage"),
+        }
     selected_rows = _resolve_cage_bind_rows(geometry, ids, region)
     if selected_rows is None:
         targets = np.asarray(geometry.point["position"], dtype=np.float64)
@@ -816,6 +914,7 @@ def cage_bind(  # noqa: PLR0913
     arrays["point_id"] = point_id
     arrays["cage_point_id"] = cage_point_id
     meta = {
+        **topology,
         "method": resolved,
         "exterior": exterior,
         "cage_surface_count": len(cage_surface),
@@ -838,7 +937,7 @@ def _cage_positions_from_data(cage: Data, cage_point_id: NDArray[Any], interior_
         if "interior_position" not in cage.arrays:
             message = f"volume Data is missing 'interior_position' array required for {interior_count} interior node(s)"
             raise ValueError(message)
-        interior_curr = np.asarray(cage.arrays["interior_position"], dtype=np.float64)
+        interior_curr = _as_real_array(cage.arrays["interior_position"], "cage interior_position")
     else:
         if "id" not in cage.arrays or "position" not in cage.arrays:
             message = "cage Data must contain 'id' and 'position' arrays (soft_solve output) or kind='volume'"
@@ -849,7 +948,7 @@ def _cage_positions_from_data(cage: Data, cage_point_id: NDArray[Any], interior_
         if "interior" not in cage.arrays:
             message = f"cage Data is missing 'interior' array required for {interior_count} interior node(s)"
             raise ValueError(message)
-        interior_curr = np.asarray(cage.arrays["interior"], dtype=np.float64)
+        interior_curr = _as_real_array(cage.arrays["interior"], "cage interior")
     if interior_curr.shape != (interior_count, 3):
         message = f"cage Data interior shape {interior_curr.shape} does not match binding ({interior_count}, 3)"
         raise ValueError(message)
@@ -872,6 +971,10 @@ def cage_deform(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Deform `geometry` using a `cage_bind` binding and a `Geometry`, `soft_solve` or `Volume` `Data` `cage`.
 
+    For a surface binding pass a deformed cage with matching polygons and point IDs, or its `soft_solve`
+    result. Local rotations blended across cage edges carry offsets, normals, tangents and morphs.
+    The surface fold audit distinguishes open hinges from sheets folded flat onto each other. If the
+    geometry cannot distinguish which side folded, both appear in `folds.faces` with `ambiguous` in `folds.kinds`.
     Preserves quads, UV seams, hard normals, `morph/*` targets and `region/*` masks. On faceless edge-curve
     geometries, rotates `point["curve_normal"]` when `transport` is `"surface"` or `"vertex"`, or keeps normals
     untouched in pure-position mode when `transport="none"`. `update_rest=False`
@@ -895,11 +998,27 @@ def cage_deform(  # noqa: PLR0913
     >>> report["moved"], round(float(out.point["position"][0, 1]), 4)
     (3, 0.6)
     """
+    if not isinstance(cage, Geometry | Data):
+        msg = f"cage must be a Geometry or Data, got {type(cage).__name__}"
+        raise TypeError(msg)
+    if not isinstance(geometry, Geometry) or not isinstance(binding, Data) or not isinstance(binding.value, Mapping):
+        msg = "cage_deform needs a target Geometry and cage_bind Data"
+        raise TypeError(msg)
     meta = binding.value
-    method = str(meta["method"])
-    exterior = str(meta["exterior"])
-    interior_count = int(meta["cage_interior_count"])
+    if (
+        not {"method", "exterior", "cage_interior_count", "cage_surface_count", "localized"} <= meta.keys()
+        or not {"cage_point_id", "point_id"} <= binding.arrays.keys()
+    ):
+        msg = "incomplete cage_bind Data"
+        raise ValueError(msg)
+    _check_cage_metadata(meta)
+    _check_cage_arrays(binding)
+    method = meta["method"]
+    exterior = meta["exterior"]
+    interior_count = meta["cage_interior_count"]
     cage_point_id = binding.arrays["cage_point_id"]
+    if method == "surface":
+        _check_surface_binding(geometry, cage, binding)
 
     if isinstance(cage, Geometry):
         if interior_count > 0:
@@ -909,20 +1028,12 @@ def cage_deform(  # noqa: PLR0913
             )
             raise ValueError(message)
         cage_curr = _match_by_id(cage.point["id"], cage.point["position"], cage_point_id, "cage")
-    elif isinstance(cage, Data):
-        cage_curr = _cage_positions_from_data(cage, cage_point_id, interior_count)
     else:
-        message = f"cage must be a Geometry or Data, got {type(cage).__name__}"
-        raise TypeError(message)
+        cage_curr = _cage_positions_from_data(cage, cage_point_id, interior_count)
 
     dense_w, missing_w = _resolve_cage_deform_weights(geometry, weights, region, ids)
     mesh = packing.from_geometry(geometry)
-    mesh_weights: NDArray[np.float64] | None = None
-    if dense_w is not None:
-        point_ids = np.asarray(geometry.point["id"], dtype=np.uint64)
-        order = np.argsort(point_ids)
-        rows = order[np.searchsorted(point_ids, mesh["point_ids"], sorter=order)]
-        mesh_weights = np.asarray(dense_w[rows], dtype=np.float64)
+    mesh_weights = _mesh_weights_for_rows(geometry, mesh["point_ids"], dense_w)
 
     moved, report = native.cage_deform(
         mesh,
@@ -933,9 +1044,9 @@ def cage_deform(  # noqa: PLR0913
         transport=transport,
         update_rest=update_rest,
         folds=_folds_dict(folds),
-        gap=gap,
+        gap=_validate_optional_nonnegative_float("gap", gap),
         weights=mesh_weights,
-        allow_unbound=bool(meta.get("localized", False)),
+        allow_unbound=meta["localized"],
     )
     if missing_w:
         report = {

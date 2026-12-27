@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::carry::{displace_mesh, referenced, transport};
 use super::similarity::{Similarity, polar_rotation};
 use super::{Axes, FieldError, Local, Project, Term, Tools, geodesic};
-use crate::fold::{MeshFolds, Policy};
+use crate::fold::{MeshFolds, Policy, Reference};
 use crate::surface::{self, shifted};
 
 pub const DEFAULT_GAP: f32 = 0.0005;
@@ -238,7 +238,7 @@ fn unclosed_mesh(before: &Mesh, after: &Mesh, gap: f32, remap: fn(&[[f32; 3]]) -
 fn build_report(
     before: &Mesh,
     after: &Mesh,
-    rigid: DMat3,
+    reference: Reference<'_>,
     folds_policy: Policy,
     gap: f32,
     unreachable: Vec<f64>,
@@ -247,13 +247,25 @@ fn build_report(
     if !gap.is_finite() || gap < 0.0 {
         return Err(FieldError("gap must be finite and non-negative".into()));
     }
-    let folds = MeshFolds::find(before, after, folds_policy, rigid)?;
+    let folds = MeshFolds::find(before, after, folds_policy, reference)?;
     let unclosed = unclosed_mesh(before, after, gap, remap);
     let mut warnings = Vec::new();
     if folds.inverted > 0 || folds.collapsed > 0 {
+        let ambiguous = folds
+            .kinds
+            .values()
+            .flatten()
+            .filter(|&&kind| kind == "ambiguous")
+            .count();
+        let note = if ambiguous > 0 {
+            format!(" and {ambiguous} with ambiguous winding")
+        } else {
+            String::new()
+        };
         warnings.push(format!(
-            "deform folded {} inverted and {} collapsed triangles (see folds.faces)",
-            folds.inverted, folds.collapsed
+            "deform folded {} inverted and {} collapsed triangles{note} (see folds.faces)",
+            folds.inverted - ambiguous,
+            folds.collapsed
         ));
     }
     for open in &unclosed {
@@ -296,7 +308,15 @@ pub fn apply_mesh(
 ) -> Result<(Mesh, MeshReport), FieldError> {
     let expanded = expand_terms(terms)?;
     if expanded.is_empty() {
-        let report = build_report(mesh, mesh, DMat3::IDENTITY, folds_policy, gap, Vec::new(), tools.remap)?;
+        let report = build_report(
+            mesh,
+            mesh,
+            Reference::Rigid(DMat3::IDENTITY),
+            folds_policy,
+            gap,
+            Vec::new(),
+            tools.remap,
+        )?;
         return Ok((mesh.clone(), report));
     }
     let (local, unreachable) = build_local(mesh, &expanded, tools)?;
@@ -325,8 +345,80 @@ pub fn apply_mesh(
             )
         }
     };
-    let report = build_report(mesh, &edited, rigid_matrix, folds_policy, gap, unreachable, tools.remap)?;
+    let report = build_report(
+        mesh,
+        &edited,
+        Reference::Rigid(rigid_matrix),
+        folds_policy,
+        gap,
+        unreachable,
+        tools.remap,
+    )?;
     Ok((edited, report))
+}
+
+fn positions_only(mesh: &Mesh, used: &[bool], shifts: &[Vec3]) -> Mesh {
+    let positions: Column<[f32; 3]> = mesh
+        .positions
+        .iter()
+        .zip(shifts)
+        .enumerate()
+        .map(|(v, (&p, &d))| {
+            if !used[v] || d == Vec3::ZERO {
+                p
+            } else {
+                (Vec3::from(p) + d).to_array()
+            }
+        })
+        .collect();
+    if positions == mesh.positions {
+        mesh.clone()
+    } else {
+        let mut out = Mesh {
+            positions,
+            ..mesh.clone()
+        };
+        carry_rest_with(&mut out, used, &|v, _| shifts[v]);
+        out
+    }
+}
+
+/// Carry positions, authored directions and morph offsets by a field of local rigid frames.
+pub fn displace_mesh_frames(
+    mesh: &Mesh,
+    displacements: &[[f32; 3]],
+    frames: &[DMat3],
+    transport: Transport,
+    folds_policy: Policy,
+    gap: f32,
+    tools: Tools,
+) -> Result<(Mesh, MeshReport), FieldError> {
+    if frames.len() != mesh.positions.len()
+        || displacements.len() != frames.len()
+        || frames.iter().any(|f| !f.is_finite())
+        || displacements.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(FieldError(
+            "expected a finite rotation and displacement per vertex".into(),
+        ));
+    }
+    let shift = |i: usize, point: Vec3| {
+        let delta = point - Vec3::from(mesh.positions[i]);
+        Vec3::from(displacements[i]) + (frames[i] * delta.as_dvec3()).as_vec3() - delta
+    };
+    let used = referenced(mesh);
+    let out = if transport == Transport::None {
+        let shifts: Vec<_> = displacements.iter().copied().map(Vec3::from).collect();
+        positions_only(mesh, &used, &shifts)
+    } else {
+        let mut out =
+            super::displace_mesh_with_jacobian(mesh, &shift, &|i, _| frames[i]).unwrap_or_else(|| mesh.clone());
+        carry_rest_with(&mut out, &used, &shift);
+        out
+    };
+    let reference = Reference::Surface(frames);
+    let report = build_report(mesh, &out, reference, folds_policy, gap, Vec::new(), tools.remap)?;
+    Ok((out, report))
 }
 
 /// Apply per-vertex displacements to a single mesh with surface or vertex morph transport.
@@ -351,31 +443,7 @@ pub fn displace_mesh_arrays(
     }
     let used = referenced(mesh);
     let edited = match transport_policy {
-        Transport::None => {
-            let positions: Column<[f32; 3]> = mesh
-                .positions
-                .iter()
-                .zip(&shifts)
-                .enumerate()
-                .map(|(v, (&p, &d))| {
-                    if !used[v] || d == Vec3::ZERO {
-                        p
-                    } else {
-                        (Vec3::from(p) + d).to_array()
-                    }
-                })
-                .collect();
-            if positions == mesh.positions {
-                mesh.clone()
-            } else {
-                let mut out = Mesh {
-                    positions,
-                    ..mesh.clone()
-                };
-                carry_rest_with(&mut out, &used, &|v, _| shifts[v]);
-                out
-            }
-        }
+        Transport::None => positions_only(mesh, &used, &shifts),
         Transport::Vertex => apply_shift(mesh, &used, &|v, _| shifts[v]),
         Transport::Surface => {
             let projector: OnceCell<Result<Project, String>> = OnceCell::new();
@@ -403,7 +471,7 @@ pub fn displace_mesh_arrays(
     let report = build_report(
         mesh,
         &edited,
-        DMat3::IDENTITY,
+        Reference::Rigid(DMat3::IDENTITY),
         folds_policy,
         gap,
         Vec::new(),
@@ -638,7 +706,7 @@ pub fn carry_residual(
         let report = build_report(
             current,
             current,
-            DMat3::IDENTITY,
+            Reference::Rigid(DMat3::IDENTITY),
             folds_policy,
             gap,
             Vec::new(),
@@ -725,7 +793,7 @@ pub fn carry_residual(
     let report = build_report(
         current,
         &out,
-        DMat3::IDENTITY,
+        Reference::Rigid(DMat3::IDENTITY),
         folds_policy,
         gap,
         wanted_report.unreachable,
@@ -832,6 +900,38 @@ mod tests {
         Tools {
             remap: |positions| (0..u32::try_from(positions.len()).expect("len")).collect(),
             project: |_| Err("unused in unit test".into()),
+        }
+    }
+
+    #[test]
+    fn local_frames_preserve_half_turns_and_expose_reversed_winding() {
+        let mesh = Mesh {
+            positions: [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
+            indices: [[0, 1, 2]].into(),
+            morphs: vec![(
+                "raised".into(),
+                Morph {
+                    positions: [[0., 0., 0.1]; 3].into(),
+                    normals: None,
+                },
+            )],
+            ..Mesh::default()
+        };
+        let frames = [DMat3::from_diagonal(DVec3::new(1., -1., -1.)); 3];
+        for (dy, inverted) in [(-2., 0), (1., 2)] {
+            let shifts = [[0.5, 0., 0.], [0.5, 0., 0.], [0.5, dy, 0.]];
+            let (_, report) = displace_mesh_frames(
+                &mesh,
+                &shifts,
+                &frames,
+                Transport::Surface,
+                Policy::default(),
+                DEFAULT_GAP,
+                dummy_tools(),
+            )
+            .expect("finite");
+            assert_eq!(report.folds.triangles, 2);
+            assert_eq!(report.folds.inverted, inverted);
         }
     }
 

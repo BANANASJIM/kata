@@ -26,7 +26,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub use volume::{BodyVolume, Fiber};
 
 /// Bumped whenever Kata changes how it builds a solver problem from the same settings.
-const ADAPTER: u32 = 8;
+const ADAPTER: u32 = 9;
 const CONFIG: &str = include_str!("../../../assets/soft_solve.json");
 
 #[derive(Deserialize)]
@@ -35,6 +35,7 @@ struct Config {
     /// Movable soft parts in contact with surface points this close are refused.
     near_m: f64,
     min_gap_m: f64,
+    slide_transition_m: f64,
     solver: kata_physics::Config,
     motion: motion::Limits,
 }
@@ -120,6 +121,7 @@ impl SolverOverrides {
             )));
         }
         let contact = kata_physics::ContactParams {
+            exclusions: vec![],
             min_stiffness,
             max_stiffness,
             friction_stick_slide_threshold: positive(
@@ -137,6 +139,8 @@ impl SolverOverrides {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default)]
+    cross_contact_mode: CrossContactMode,
     pub bodies: BTreeMap<String, Body>,
     #[serde(default)]
     contacts: Vec<[String; 2]>,
@@ -206,10 +210,9 @@ pub struct HingeSpec {
 fn resolve_node(object: &Object, node: NodeRef, body_name: &str) -> Result<u32, String> {
     let idx = match node {
         NodeRef::Surface(id) => object
-            .mesh
-            .point_keys()
-            .iter()
-            .position(|&k| k == id)
+            .point_rows
+            .get(&id)
+            .copied()
             .ok_or_else(|| format!("{body_name}: unknown surface point ID {id}"))?,
         NodeRef::Interior(InteriorRef { interior }) => {
             let count = object.start.len() - object.surface;
@@ -251,19 +254,9 @@ impl Seam {
         let mut targets_b = Vec::with_capacity(self.pairs.len());
         let oa = &objects[indices[0] as usize];
         let ob = &objects[indices[1] as usize];
-        let ids_a: BTreeMap<_, _> = oa.mesh.point_keys().iter().copied().zip(&oa.solver_points).collect();
-        let ids_b: BTreeMap<_, _> = ob.mesh.point_keys().iter().copied().zip(&ob.solver_points).collect();
         for &[id_a, id_b] in &self.pairs {
-            let pa = ids_a
-                .get(&id_a)
-                .and_then(|p| **p)
-                .ok_or_else(|| format!("unknown seam point {id_a}"))?;
-            let pb = ids_b
-                .get(&id_b)
-                .and_then(|p| **p)
-                .ok_or_else(|| format!("unknown seam point {id_b}"))?;
-            points_a.push(u32::try_from(pa).expect("point index"));
-            targets_b.push(u32::try_from(pb).expect("point index"));
+            points_a.push(resolve_node(oa, NodeRef::Surface(id_a), &self.bodies[0])?);
+            targets_b.push(resolve_node(ob, NodeRef::Surface(id_b), &self.bodies[1])?);
         }
         Ok(kata_physics::AttachmentGroup {
             body_a: indices[0],
@@ -286,6 +279,8 @@ enum AttachmentKindSpec {
     Edge,
     #[serde(rename = "point_triangle")]
     Triangle,
+    #[serde(rename = "slide")]
+    Slide,
 }
 
 impl AttachmentKindSpec {
@@ -293,7 +288,7 @@ impl AttachmentKindSpec {
         match self {
             Self::Point => 1,
             Self::Edge => 2,
-            Self::Triangle => 3,
+            Self::Triangle | Self::Slide => 3,
         }
     }
 }
@@ -308,6 +303,7 @@ struct AttachmentSpec {
     targets: Vec<Vec<NodeRef>>,
     #[serde(default)]
     bary: Vec<Vec<f64>>,
+    gaps_m: Option<Vec<f64>>,
     stiffness_n_m: f64,
     #[serde(default)]
     tolerance_m: Option<f64>,
@@ -413,16 +409,7 @@ impl AttachmentBuckets {
 }
 
 impl AttachmentSpec {
-    fn lower(&self, names: &[&String], objects: &[Object]) -> Result<Vec<kata_physics::AttachmentGroup>, String> {
-        let body_idx = |name: &String, role: &str| -> Result<u32, String> {
-            names
-                .iter()
-                .position(|n| *n == name)
-                .map(|i| u32::try_from(i).expect("body index"))
-                .ok_or_else(|| format!("unknown attachment {role} body {name}"))
-        };
-        let body_a = body_idx(&self.body, "driven")?;
-        let body_b = body_idx(&self.support, "support")?;
+    fn tolerance(&self) -> Result<f64, String> {
         if !self.stiffness_n_m.is_finite() || self.stiffness_n_m <= 0.0 {
             return Err(format!(
                 "attachment stiffness_n_m must be positive and finite, got {}",
@@ -438,6 +425,20 @@ impl AttachmentSpec {
                 ));
             }
         };
+        Ok(tolerance_m)
+    }
+
+    fn lower(&self, names: &[&String], objects: &[Object]) -> Result<Vec<kata_physics::AttachmentGroup>, String> {
+        let body_idx = |name: &String, role: &str| -> Result<u32, String> {
+            names
+                .iter()
+                .position(|n| *n == name)
+                .map(|i| u32::try_from(i).expect("body index"))
+                .ok_or_else(|| format!("unknown attachment {role} body {name}"))
+        };
+        let body_a = body_idx(&self.body, "driven")?;
+        let body_b = body_idx(&self.support, "support")?;
+        let tolerance_m = self.tolerance()?;
         let n = self.points.len();
         let arity = self.kind.arity();
         if self.targets.len() != n {
@@ -452,6 +453,10 @@ impl AttachmentSpec {
         }
 
         let (oa, ob) = (&objects[body_a as usize], &objects[body_b as usize]);
+        let slide = matches!(self.kind, AttachmentKindSpec::Slide);
+        if slide != self.gaps_m.is_some() {
+            return Err("supply gaps_m exactly for slide attachments".into());
+        }
         let mut buckets = AttachmentBuckets::default();
         for i in 0..n {
             let pa = resolve_node(oa, self.points[i], &self.body)?;
@@ -467,6 +472,14 @@ impl AttachmentSpec {
             } else {
                 vec![1.0]
             };
+            if slide {
+                buckets.tri_src.push(pa);
+                for &target in row_targets {
+                    buckets.tri_dst.push(resolve_node(ob, target, &self.support)?);
+                }
+                buckets.tri_bary.extend(weights);
+                continue;
+            }
             let folded = fold_targets(ob, &self.support, row_targets, &weights)?;
             match folded.as_slice() {
                 [(b0, _)] => {
@@ -488,6 +501,21 @@ impl AttachmentSpec {
                 }
                 _ => return Err(format!("attachment[{i}] collapsed to empty weights")),
             }
+        }
+        if let Some(gaps_m) = &self.gaps_m {
+            return Ok(vec![kata_physics::AttachmentGroup {
+                body_a,
+                body_b,
+                kind: kata_physics::AttachmentKind::Slide {
+                    gaps_m: gaps_m.clone(),
+                    transition_m: config().slide_transition_m,
+                },
+                points_a: buckets.tri_src,
+                targets_b: buckets.tri_dst,
+                bary_b: buckets.tri_bary,
+                stiffness_n_m: self.stiffness_n_m,
+                tolerance_m,
+            }]);
         }
         Ok(buckets.into_groups(body_a, body_b, self.stiffness_n_m, tolerance_m))
     }
@@ -666,6 +694,7 @@ type Prepared = (Vec<Object>, Vec<kata_physics::Body>, Vec<String>);
 /// A body as Kata sees it: the part's surface points first, then any interior nodes.
 struct Object {
     mesh: Mesh,
+    point_rows: BTreeMap<u64, usize>,
     surface: usize,
     start: Vec<DVec3>,
     /// Where hard-pinned points and guide springs are pulled.
@@ -704,6 +733,14 @@ impl From<String> for Error {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum CrossContactMode {
+    #[default]
+    Strict,
+    IgnoreRestOverlap,
+}
+
 impl Settings {
     pub fn solve(
         &self,
@@ -719,32 +756,13 @@ impl Settings {
         let default_pin = (solver_config.pin_stiffness_n_m, solver_config.pin_tolerance_m);
         let (objects, bodies, mut warnings) =
             self.prepare(meshes, volumes, &names, &pairs, &audit_pairs, default_pin)?;
-        let mut attachments: Vec<kata_physics::AttachmentGroup> = self
-            .seams
-            .iter()
-            .map(|s| s.group(&names, &objects))
-            .collect::<Result<_, _>>()?;
-        for spec in &self.attachments {
-            attachments.extend(spec.lower(&names, &objects)?);
-        }
+        let attachments = self.attachment_groups(&names, &objects)?;
         let links: Vec<kata_physics::CrossLink> = self
             .links
             .iter()
             .map(|l| l.build(&names, &objects))
             .collect::<Result<_, _>>()?;
-        start::check(
-            &names,
-            &objects,
-            &pairs,
-            &links,
-            &bodies,
-            (near_m, min_gap_m),
-            self.start.is_some(),
-        )?;
-        if objects.iter().all(Object::pinned) {
-            return Err(Error::Input("select at least one free point on a soft body".into()));
-        }
-        let problem = kata_physics::Problem {
+        let mut problem = kata_physics::Problem {
             tolerance_n: self.tolerance_n,
             iterations: self.iterations,
             gravity: self.gravity,
@@ -755,6 +773,18 @@ impl Settings {
             attachments,
             links,
         };
+        let overlaps = start::check(
+            &names,
+            &objects,
+            &mut problem,
+            (near_m, min_gap_m),
+            self.start.is_some(),
+            self.cross_contact_mode,
+            &audit_pairs,
+        )?;
+        if objects.iter().all(Object::pinned) {
+            return Err(Error::Input("select at least one free point on a soft body".into()));
+        }
         if self.continuation_steps.is_none()
             && let Some(steps) = config().motion.steps(&problem.bodies)
         {
@@ -763,7 +793,8 @@ impl Settings {
         }
         let reply = backend::solve(&problem, &solver_config, self.backend.as_deref())?;
         let x = Self::unpack_positions(&reply, &objects);
-        let geometry = audit::geometry(&names, &objects, &problem, &audit_pairs, &x)?;
+        let mut geometry = audit::geometry(&names, &objects, &problem, &audit_pairs, &x, &overlaps)?;
+        geometry["cross_contact_mode"] = json!(self.cross_contact_mode);
         let reached = audit::reached(&objects, &x);
         for (name, miss) in names.iter().zip(&reached) {
             if let Some(entry) = miss
@@ -806,10 +837,26 @@ impl Settings {
                 near_m,
                 min_gap_m,
                 &solver_config,
-                contact_params,
+                &problem.contact,
             ),
             "warnings": warnings,
         }))
+    }
+
+    fn attachment_groups(
+        &self,
+        names: &[&String],
+        objects: &[Object],
+    ) -> Result<Vec<kata_physics::AttachmentGroup>, String> {
+        let mut attachments: Vec<kata_physics::AttachmentGroup> = self
+            .seams
+            .iter()
+            .map(|s| s.group(names, objects))
+            .collect::<Result<_, _>>()?;
+        for spec in &self.attachments {
+            attachments.extend(spec.lower(names, objects)?);
+        }
+        Ok(attachments)
     }
 
     fn unpack_positions(reply: &kata_physics::Reply, objects: &[Object]) -> Vec<Vec<DVec3>> {
@@ -938,7 +985,7 @@ fn solver_json(
     near_m: f64,
     min_gap_m: f64,
     solver_config: &kata_physics::Config,
-    contact: kata_physics::ContactParams,
+    contact: &kata_physics::ContactParams,
 ) -> Value {
     json!({
         "name": meta.name,

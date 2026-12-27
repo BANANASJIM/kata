@@ -43,30 +43,35 @@ pub struct PinGroup {
     pub tolerance_m: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[repr(u8)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub enum AttachmentKind {
-    PointPoint = 0,
-    PointEdge = 1,
-    PointTriangle = 2,
+    PointPoint,
+    PointEdge,
+    PointTriangle,
+    /// Oriented surface triangles seed a local walk. Only the signed normal distance is constrained.
+    Slide {
+        gaps_m: Vec<f64>,
+        /// Half-width of the differentiable transition between adjacent facet planes.
+        transition_m: f64,
+    },
 }
 
 impl AttachmentKind {
     #[must_use]
-    pub const fn target_arity(self) -> usize {
+    pub const fn target_arity(&self) -> usize {
         match self {
             Self::PointPoint => 1,
             Self::PointEdge => 2,
-            Self::PointTriangle => 3,
+            Self::PointTriangle | Self::Slide { .. } => 3,
         }
     }
 
     #[must_use]
-    pub const fn bary_arity(self) -> usize {
+    pub const fn bary_arity(&self) -> usize {
         match self {
             Self::PointPoint => 0,
             Self::PointEdge => 2,
-            Self::PointTriangle => 3,
+            Self::PointTriangle | Self::Slide { .. } => 3,
         }
     }
 }
@@ -97,8 +102,11 @@ pub struct CrossLink {
     pub tension_only: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct ContactParams {
+    /// Body pair and local contact triangle pair excluded from both the barrier and continuous detection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<[u32; 4]>,
     pub min_stiffness: f64,
     pub max_stiffness: f64,
     pub friction_stick_slide_threshold: f64,
@@ -109,6 +117,7 @@ pub struct ContactParams {
 impl Default for ContactParams {
     fn default() -> Self {
         Self {
+            exclusions: vec![],
             min_stiffness: 1e6,
             max_stiffness: 1e20,
             friction_stick_slide_threshold: 0.1,
@@ -502,6 +511,17 @@ impl Body {
     }
 }
 
+impl Body {
+    #[must_use]
+    pub fn contact_faces(&self) -> &[[u32; 3]] {
+        if self.contact_triangles.is_empty() {
+            &self.triangles
+        } else {
+            &self.contact_triangles
+        }
+    }
+}
+
 impl Problem {
     pub fn validate(&self) -> Result<(), Error> {
         if !positive(self.tolerance_n) {
@@ -543,6 +563,15 @@ impl Problem {
                 other => other,
             })?;
         }
+        for &[a, b, i, j] in &self.contact.exclusions {
+            if a == b
+                || !self.pairs.contains(&[a, b])
+                || i as usize >= self.bodies[a as usize].contact_faces().len()
+                || j as usize >= self.bodies[b as usize].contact_faces().len()
+            {
+                return Err(Error::Invalid("invalid contact triangle pair exclusion".into()));
+            }
+        }
         for att in &self.attachments {
             self.validate_attachment(att)?;
         }
@@ -581,6 +610,33 @@ impl Problem {
         let len_b = self.bodies[att.body_b as usize].rest.len();
         if att.points_a.iter().any(|&p| p as usize >= len_a) || att.targets_b.iter().any(|&q| q as usize >= len_b) {
             return Err(Error::Failed("attachment references a point outside its body".into()));
+        }
+        if let AttachmentKind::Slide { gaps_m, transition_m } = &att.kind {
+            if !positive(*transition_m) {
+                return Err(Error::Invalid("slide transition_m must be positive and finite".into()));
+            }
+            let support = &self.bodies[att.body_b as usize];
+            let driven = &self.bodies[att.body_a as usize];
+            if att.body_a == att.body_b
+                || gaps_m.is_empty()
+                || gaps_m.len() != att.points_a.len()
+                || gaps_m.iter().any(|v| !v.is_finite())
+                || att.points_a.iter().any(|&i| i >= driven.surface_points)
+                || att.points_a.iter().collect::<std::collections::HashSet<_>>().len() != gaps_m.len()
+            {
+                return Err(Error::Invalid(
+                    "slide requires distinct bodies, unique surface points and one finite signed gap per point".into(),
+                ));
+            }
+            let mut faces = std::collections::HashSet::new();
+            for &[a, b, c] in &support.triangles {
+                faces.extend([[a, b, c], [b, c, a], [c, a, b]]);
+            }
+            if att.targets_b.as_chunks::<3>().0.iter().any(|tri| !faces.contains(tri)) {
+                return Err(Error::Invalid(
+                    "slide requires oriented triangles on the support surface".into(),
+                ));
+            }
         }
         if att.kind == AttachmentKind::PointPoint
             && att.body_a == att.body_b
@@ -845,6 +901,43 @@ mod tests {
             tolerance_m: 1e-6,
         });
         body
+    }
+
+    #[test]
+    fn slides_require_oriented_surface_triangles_and_signed_gaps() {
+        let mut problem = sample_solid_problem();
+        problem.bodies.push(unit_tet_body());
+        problem.attachments.push(AttachmentGroup {
+            body_a: 0,
+            body_b: 1,
+            kind: AttachmentKind::Slide {
+                gaps_m: vec![-0.002, 0.],
+                transition_m: 1e-4,
+            },
+            points_a: vec![0, 1],
+            targets_b: vec![0, 2, 1, 1, 2, 3],
+            bary_b: vec![1., 0., 0., 0., 0.5, 0.5],
+            stiffness_n_m: 1e6,
+            tolerance_m: 1e-4,
+        });
+        assert!(problem.validate().is_ok());
+        let required = problem.required_capabilities();
+        assert!(required.surface_slide);
+        assert!(!required.arbitrary_barycentric_attachments);
+        let mut other = Capabilities::all();
+        other.surface_slide = false;
+        assert_eq!(other.missing(&required), ["surface_slide"]);
+        assert!(!other.satisfies(&required));
+        problem.attachments[0].targets_b.swap(0, 1);
+        assert!(problem.validate().is_err());
+        problem.attachments[0].targets_b.swap(0, 1);
+        for gaps_m in [vec![1.], vec![0., f64::NAN]] {
+            problem.attachments[0].kind = AttachmentKind::Slide {
+                gaps_m,
+                transition_m: 1e-4,
+            };
+            assert!(problem.validate().is_err());
+        }
     }
 
     #[test]

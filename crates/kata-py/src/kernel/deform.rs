@@ -15,10 +15,10 @@ use kata_kernel::field::{
 use kata_kernel::fold::Policy;
 use kata_kernel::rbf::{RbfKernel, RbfOptions, RbfWarp, warp_mesh, warp_skeleton};
 use kata_kernel::transfer::{TransferOptions, transfer_morphs as transfer_morphs_kernel};
-use kata_lib::cage::{ExteriorMode, bind_green, bind_mvc, bind_tet};
+use kata_lib::cage::{ExteriorMode, SurfaceCoordinates, bind_green, bind_mvc, bind_surface, bind_tet};
 use kata_model::Column;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBool, PyDict};
 use serde_json::json;
 
 use super::super::{Part, Skeleton, array, column, owned, to_python};
@@ -219,9 +219,48 @@ pub(super) fn kernel_deform_skeleton<'py>(
     Ok((Skeleton::with_meta(moved, Some(skeleton)), to_python(py, &report)?))
 }
 
+fn reject_nested_booleans(item: &Bound<'_, PyAny>, boolean: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
+    if item.is_instance_of::<PyBool>() || item.is_instance(boolean)? {
+        return Err(input(format!("{name} must not contain booleans")));
+    }
+    if item.hasattr("dtype")? {
+        let kind: String = item.getattr("dtype")?.getattr("kind")?.extract()?;
+        if kind == "b" {
+            return Err(input(format!("{name} must not contain booleans")));
+        }
+        if kind == "O" {
+            for inner in item.getattr("flat")?.try_iter()? {
+                reject_nested_booleans(&inner?, boolean, name)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cage_array<'py>(value: &Bound<'py, PyAny>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let numpy = value.py().import("numpy")?;
+    if !value.hasattr("dtype")? {
+        // Object storage preserves boolean leaves and 0-D ndarrays even alongside ints and floats.
+        let entries = numpy.call_method1("asarray", (value, "object"))?;
+        let boolean = numpy.getattr("bool_")?;
+        for item in entries.getattr("flat")?.try_iter()? {
+            reject_nested_booleans(&item?, &boolean, name)?;
+        }
+    }
+    let array = numpy.call_method1("asarray", (value,))?;
+    let dtype = array.getattr("dtype")?;
+    let kind: String = dtype.getattr("kind")?.extract()?;
+    if !matches!(kind.as_str(), "f" | "i" | "u") {
+        return Err(input(format!("{name} needs a real numeric array, got {dtype}")));
+    }
+    Ok(array)
+}
+
 fn require_item<'py>(dict: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {
-    dict.get_item(key)?
-        .ok_or_else(|| input(format!("binding is missing required array {key:?}")))
+    let value = dict
+        .get_item(key)?
+        .ok_or_else(|| input(format!("binding is missing required array {key:?}")))?;
+    cage_array(&value, key)
 }
 
 #[pyfunction(signature=(targets, cage_rest, *, method, cage_tris=None, cells=None, exterior="rigid"))]
@@ -234,8 +273,8 @@ pub(super) fn kernel_cage_bind<'py>(
     cells: Option<&Bound<'py, PyAny>>,
     exterior: &str,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyAny>)> {
-    let targets = column::<f64, 3>(targets, "targets", "float64")?;
-    let cage_rest = column::<f64, 3>(cage_rest, "cage_rest", "float64")?;
+    let targets = column::<f64, 3>(&cage_array(targets, "targets")?, "targets", "float64")?;
+    let cage_rest = column::<f64, 3>(&cage_array(cage_rest, "cage_rest")?, "cage_rest", "float64")?;
     let ext_mode = parse_exterior(exterior)?;
     let arrays = PyDict::new(py);
     let n = targets.len();
@@ -245,7 +284,7 @@ pub(super) fn kernel_cage_bind<'py>(
             let raw_cells = cells
                 .filter(|v| !v.is_none())
                 .ok_or_else(|| input("method='tet' requires cells"))?;
-            let tets = column::<u32, 4>(raw_cells, "cells", "uint32")?;
+            let tets = column::<u32, 4>(&cage_array(raw_cells, "cells")?, "cells", "uint32")?;
             let binding = py
                 .detach(|| bind_tet(&targets, &cage_rest, &tets, ext_mode))
                 .map_err(input)?;
@@ -265,11 +304,25 @@ pub(super) fn kernel_cage_bind<'py>(
             }
             binding.stats
         }
+        "surface" => {
+            let raw_tris = cage_tris.ok_or_else(|| input("method='surface' requires cage triangles"))?;
+            let tris = column::<u32, 3>(&cage_array(raw_tris, "cage_tris")?, "cage_tris", "uint32")?;
+            let binding = py.detach(|| bind_surface(&targets, &cage_rest, &tris)).map_err(input)?;
+            arrays.set_item(
+                "cage_rest_pos",
+                owned(py, cage_rest.as_flattened(), &[cage_rest.len(), 3])?,
+            )?;
+            arrays.set_item("cage_tris", owned(py, tris.as_flattened(), &[tris.len(), 3])?)?;
+            arrays.set_item("face", owned(py, &binding.faces, &[n])?)?;
+            arrays.set_item("bary", owned(py, binding.bary.as_flattened(), &[n, 3])?)?;
+            arrays.set_item("offset", owned(py, binding.offsets.as_flattened(), &[n, 3])?)?;
+            binding.stats
+        }
         "mvc" => {
             let raw_tris = cage_tris
                 .filter(|v| !v.is_none())
                 .ok_or_else(|| input("method='mvc' requires cage triangles"))?;
-            let tris = column::<u32, 3>(raw_tris, "cage_tris", "uint32")?;
+            let tris = column::<u32, 3>(&cage_array(raw_tris, "cage_tris")?, "cage_tris", "uint32")?;
             let binding = py.detach(|| bind_mvc(&targets, &cage_rest, &tris)).map_err(input)?;
             arrays.set_item("weights", owned(py, &binding.weights, &[n, cage_rest.len()])?)?;
             binding.stats
@@ -278,7 +331,7 @@ pub(super) fn kernel_cage_bind<'py>(
             let raw_tris = cage_tris
                 .filter(|v| !v.is_none())
                 .ok_or_else(|| input("method='green' requires cage triangles"))?;
-            let tris = column::<u32, 3>(raw_tris, "cage_tris", "uint32")?;
+            let tris = column::<u32, 3>(&cage_array(raw_tris, "cage_tris")?, "cage_tris", "uint32")?;
             let binding = py.detach(|| bind_green(&targets, &cage_rest, &tris)).map_err(input)?;
             arrays.set_item("phi", owned(py, &binding.phi, &[n, cage_rest.len()])?)?;
             arrays.set_item("psi", owned(py, &binding.psi, &[n, tris.len()])?)?;
@@ -295,7 +348,7 @@ pub(super) fn kernel_cage_bind<'py>(
         }
         other => {
             return Err(input(format!(
-                "unknown cage method {other}; expected 'tet', 'mvc' or 'green'"
+                "unknown cage method {other}; expected 'tet', 'surface', 'mvc' or 'green'"
             )));
         }
     };
@@ -315,6 +368,13 @@ pub(super) fn kernel_cage_bind<'py>(
 }
 
 enum ExtractedCageBinding {
+    Surface {
+        rest: Column<[f64; 3]>,
+        tris: Column<[u32; 3]>,
+        faces: Vec<u32>,
+        bary: Column<[f64; 3]>,
+        offsets: Column<[f64; 3]>,
+    },
     Tet {
         rest: Column<[f64; 3]>,
         tet_verts: Column<[u32; 4]>,
@@ -356,6 +416,19 @@ impl ExtractedCageBinding {
                 offset,
                 mode: *mode,
             },
+            Self::Surface {
+                rest,
+                tris,
+                faces,
+                bary,
+                offsets,
+            } => CageBinding::Surface(SurfaceCoordinates {
+                rest,
+                tris,
+                faces,
+                bary,
+                offsets,
+            }),
             Self::Mvc { weights } => CageBinding::Mvc { weights },
             Self::Green {
                 rest,
@@ -395,6 +468,13 @@ fn extract_cage_binding(
             offset: column::<f64, 3>(&require_item(arrays, "offset")?, "offset", "float64")?,
             mode: ext_mode,
         }),
+        "surface" => Ok(ExtractedCageBinding::Surface {
+            rest: column::<f64, 3>(&require_item(arrays, "cage_rest_pos")?, "cage_rest_pos", "float64")?,
+            tris: column::<u32, 3>(&require_item(arrays, "cage_tris")?, "cage_tris", "uint32")?,
+            faces: array::<u32>(&require_item(arrays, "face")?, "face", "uint32", &[])?,
+            bary: column::<f64, 3>(&require_item(arrays, "bary")?, "bary", "float64")?,
+            offsets: column::<f64, 3>(&require_item(arrays, "offset")?, "offset", "float64")?,
+        }),
         "mvc" => Ok(ExtractedCageBinding::Mvc {
             weights: array::<f32>(&require_item(arrays, "weights")?, "weights", "float32", &[cage_len])?,
         }),
@@ -414,7 +494,7 @@ fn extract_cage_binding(
             })
         }
         other => Err(input(format!(
-            "unknown cage method {other}; expected 'tet', 'mvc' or 'green'"
+            "unknown cage method {other}; expected 'tet', 'surface', 'mvc' or 'green'"
         ))),
     }
 }
@@ -443,10 +523,23 @@ pub(super) fn kernel_cage_deform<'py>(
     allow_unbound: bool,
 ) -> PyResult<(Part, Bound<'py, PyAny>)> {
     let point_ids = array::<u64>(&require_item(binding_arrays, "point_id")?, "point_id", "uint64", &[])?;
-    let cage_curr = column::<f64, 3>(cage_curr, "cage_curr", "float64")?;
+    let cage_curr = column::<f64, 3>(&cage_array(cage_curr, "cage_curr")?, "cage_curr", "float64")?;
+    let cage_ids = array::<u64>(
+        &require_item(binding_arrays, "cage_point_id")?,
+        "cage_point_id",
+        "uint64",
+        &[],
+    )?;
+    if cage_ids.iter().collect::<std::collections::HashSet<_>>().len() != cage_ids.len() {
+        return Err(input("duplicate cage_point_id in cage binding"));
+    }
+    if cage_ids.len() > cage_curr.len() || (method != "tet" && cage_ids.len() != cage_curr.len()) {
+        return Err(input("cage_point_id count does not match cage positions"));
+    }
     let ext_mode = parse_exterior(exterior)?;
     let binding = extract_cage_binding(method, binding_arrays, cage_curr.len(), ext_mode)?;
-    let blend_weights = optional_weights(weights)?;
+    let weights = weights.map(|v| cage_array(v, "weights")).transpose()?;
+    let blend_weights = optional_weights(weights.as_ref())?;
     let opts = CageDeformOptions {
         transport: parse_transport(transport)?,
         update_rest,

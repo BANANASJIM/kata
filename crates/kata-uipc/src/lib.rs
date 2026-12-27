@@ -42,6 +42,8 @@ impl Solver for Uipc {
             pair_contact_matrix: true,
             quasistatic: true,
             attachments: true,
+            surface_slide: false,
+            contact_pair_exclusions: false,
             arbitrary_barycentric_attachments: true,
             cross_links: true,
             segments: true,
@@ -153,6 +155,8 @@ mod tests {
                 "explicit_tri_rest",
                 "explicit_rest_angle",
                 "tension_only",
+                "surface_slide",
+                "contact_pair_exclusions",
                 "contact_primitive_filter"
             ]
         );

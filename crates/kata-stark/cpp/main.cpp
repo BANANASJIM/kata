@@ -7,12 +7,14 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <set>
 #include <unistd.h>
 
 #include <stark>
 
 #include "energies.h"
 #include "protocol.h"
+#include "slides.h"
 #include "sweep.h"
 
 namespace {
@@ -39,12 +41,6 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
     global.edge_edge_enabled = r.contact.edge_edge_enabled;
     contact.set_global_params(global);
 
-    std::vector<int> surface_of(r.bodies.size(), -1);
-    for (const auto& [a, b] : r.pairs) {
-        surface_of[a] = surface_of[b] = 0;
-    }
-
-    std::vector<std::pair<int, stark::EnergyFrictionalContact::Handler>> surfaces;
     for (int index = 0; index < (int)r.bodies.size(); index++) {
         const auto& body = r.bodies[index];
         auto set = deformables.point_sets->add(body.rest);
@@ -157,38 +153,39 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
             set.set_force(i, f);
         }
 
-        if (surface_of[index] == 0) {
-            // Compact contact triangles to referenced vertices only so excluded vertices never enter TMCD or Sweep.
-            const auto& tris = body.contact_triangles.empty() ? body.triangles : body.contact_triangles;
-            std::vector<int> remap(body.surface_points, -1);
-            std::vector<int> map;
-            std::vector<int> global_points;
-            std::vector<std::array<int, 3>> compact_tris;
-            compact_tris.reserve(tris.size());
-            for (const auto& t : tris) {
-                std::array<int, 3> ct;
-                for (int k = 0; k < 3; k++) {
-                    const int v = t[k];
-                    if (remap[v] < 0) {
-                        remap[v] = (int)map.size();
-                        map.push_back(v);
-                        global_points.push_back(set.get_global_index(v));
-                    }
-                    ct[k] = remap[v];
-                }
-                compact_tris.push_back(ct);
-            }
-            stark::EnergyFrictionalContact::Params thickness;
-            thickness.contact_thickness = body.thickness;
-            surface_of[index] = (int)surfaces.size();
-            surfaces.emplace_back(index, contact.add_triangles(set, compact_tris, map, thickness));
-            out.sweep.add_surface(global_points, compact_tris);
-        }
         out.sets.push_back(set);
+    }
+    std::vector<stark::EnergyFrictionalContact::Handler> surfaces;
+    for (const auto& [index, tris] : r.surfaces) {
+        const auto& set = out.sets[index];
+        const auto& body = r.bodies[index];
+        // Compact contact triangles to referenced vertices only so excluded vertices never enter TMCD or Sweep.
+        std::vector<int> remap(body.surface_points, -1);
+        std::vector<int> map;
+        std::vector<int> global_points;
+        std::vector<std::array<int, 3>> compact_tris;
+        compact_tris.reserve(tris.size());
+        for (const auto& t : tris) {
+            std::array<int, 3> ct;
+            for (int k = 0; k < 3; k++) {
+                const int v = t[k];
+                if (remap[v] < 0) {
+                    remap[v] = (int)map.size();
+                    map.push_back(v);
+                    global_points.push_back(set.get_global_index(v));
+                }
+                ct[k] = remap[v];
+            }
+            compact_tris.push_back(ct);
+        }
+        stark::EnergyFrictionalContact::Params thickness;
+        thickness.contact_thickness = body.thickness;
+        surfaces.push_back(contact.add_triangles(set, compact_tris, map, thickness));
+        out.sweep.add_surface(global_points, compact_tris);
     }
 
     for (const auto& att : r.attachments) {
-        if (att.points_a.empty()) {
+        if (att.kind == kata::AttachmentKind::Slide || att.points_a.empty()) {
             continue;
         }
         stark::EnergyAttachments::Params params;
@@ -234,18 +231,15 @@ void build(stark::Simulation& sim, kata::Energies& energies, const kata::Request
     for (size_t i = 0; i < r.pair_friction.size(); ++i) {
         auto [a, b] = r.pairs[i];
         if (r.pair_friction[i] > 0.) {
-            contact.set_friction(surfaces[surface_of[a]].second, surfaces[surface_of[b]].second, r.pair_friction[i]);
+            contact.set_friction(surfaces[a], surfaces[b], r.pair_friction[i]);
         }
     }
     // Only the declared pairs collide; a pair of a body with itself turns on its self contact.
-    std::vector<std::array<int, 2>> declared;
-    for (const auto& [a, b] : r.pairs) {
-        declared.push_back({std::min(surface_of[a], surface_of[b]), std::max(surface_of[a], surface_of[b])});
-    }
+    const std::set<std::array<int, 2>> declared(r.pairs.begin(), r.pairs.end());
     for (int i = 0; i < (int)surfaces.size(); i++) {
         for (int j = i; j < (int)surfaces.size(); j++) {
-            if (std::find(declared.begin(), declared.end(), std::array<int, 2>{i, j}) == declared.end()) {
-                contact.disable_collision(surfaces[i].second, surfaces[j].second);
+            if (!declared.contains({i, j})) {
+                contact.disable_collision(surfaces[i], surfaces[j]);
             }
         }
     }
@@ -289,8 +283,10 @@ int main() {
     stark::Simulation sim(settings);
     kata::Energies energies(sim.stark, sim.deformables->point_sets);
     Built built;
+    kata::Slides slides;
     try {
         build(sim, energies, r, built);
+        slides.add(sim, r, built.sets);
     } catch (const std::invalid_argument& e) {
         return invalid_request(e);
     }
@@ -316,6 +312,7 @@ int main() {
             finite = finite && std::isfinite(n);
             worst = std::max(worst, n);
         }
+        slides.accept();
         positions(evaluated);
         evaluations++;
         reply.finite = finite;
@@ -360,6 +357,7 @@ int main() {
         }
         reply.positions.push_back(std::move(x));
     }
+    reply.slide_faces = std::move(slides.accepted);
     kata::write_reply(reply_stream, reply);
     return 0;
 }
