@@ -2337,3 +2337,453 @@ def bake_threshold_map(  # noqa: PLR0913
         bleed_radius=int(bleed_radius),
     )
     return Image(_from_unit_float(baked, _BAKE_DTYPES[dtype]), "linear"), report
+
+
+_BAKE_MAP_NAMES = frozenset({"normal", "ao", "thickness", "curvature", "bent_normal", "height"})
+_TANGENT_SPACE_MAPS = frozenset({"normal", "bent_normal"})
+_SUPERSAMPLE_LEVELS = frozenset({1, 2, 4})
+_RAMP_INTERPOLATIONS = frozenset({"linear", "smooth", "step"})
+_RAMP_STOP_KEYS = frozenset({"at", "color"})
+_RAMP_ROW_KEYS = frozenset({"stops", "interpolation"})
+
+
+def _parse_strict_real(value: Any, name: str) -> float:
+    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
+        message = f"{name} must be a real number, got {value!r}"
+        raise TypeError(message)
+    out = float(value)
+    if not math.isfinite(out):
+        message = f"{name} must be finite, got {value!r}"
+        raise ValueError(message)
+    return out
+
+
+def _check_positive_strict_int(value: Any, name: str) -> int:
+    if not _is_strict_int(value) or int(value) <= 0:
+        message = f"{name} must be a positive integer, got {value!r}"
+        raise ValueError(message)
+    return int(value)
+
+
+def _validate_bake_maps_list(maps: Sequence[str]) -> list[str]:
+    if isinstance(maps, str | bytes | bytearray) or not isinstance(maps, Sequence):
+        message = f"maps must be a non-empty sequence of map names, got {maps!r}"
+        raise TypeError(message)
+    unique: list[str] = []
+    for raw in maps:
+        if not isinstance(raw, str) or raw not in _BAKE_MAP_NAMES:
+            message = f"unknown bake map {raw!r}; expected one of {sorted(_BAKE_MAP_NAMES)}"
+            raise ValueError(message)
+        if raw not in unique:
+            unique.append(raw)
+    if not unique:
+        message = "maps must contain at least one map name"
+        raise ValueError(message)
+    return unique
+
+
+def _optional_low_normals(geometry: Geometry) -> NDArray[np.float32] | None:
+    if "shading_normal" in geometry.corner:
+        return np.asarray(geometry.corner["shading_normal"], dtype=np.float32)
+    if "normal" in geometry.corner:
+        return np.asarray(geometry.corner["normal"], dtype=np.float32)
+    if "normal" in geometry.point:
+        pts = np.asarray(geometry.corner["point"], dtype=np.intp)
+        point_normals = np.asarray(geometry.point["normal"], dtype=np.float32)
+        return np.asarray(point_normals[pts], dtype=np.float32)
+    return None
+
+
+def _optional_low_tangents(geometry: Geometry) -> NDArray[np.float32] | None:
+    if "tangent" not in geometry.corner:
+        return None
+    tan = np.asarray(geometry.corner["tangent"], dtype=np.float32)
+    if tan.ndim == _NDIM_2D and tan.shape[1] == _RGBA_CHANNELS:
+        return tan
+    if tan.ndim == _NDIM_2D and tan.shape[1] == _RGB_CHANNELS:
+        ones = np.ones((len(tan), 1), dtype=np.float32)
+        return np.concatenate([tan, ones], axis=1)
+    return None
+
+
+def _extract_high_mesh(
+    high: Geometry | None,
+) -> tuple[NDArray[np.float32] | None, NDArray[np.uint32] | None, NDArray[np.float32] | None]:
+    if high is None:
+        return None, None, None
+    if not isinstance(high, Geometry):
+        message = f"high must be a Geometry or None, got {type(high).__name__}"
+        raise TypeError(message)
+    if "position" not in high.point or "point" not in high.corner or len(high.face.get("size", ())) == 0:
+        message = "high must be a polygonal geometry with at least one face"
+        raise ValueError(message)
+    pos = np.asarray(high.point["position"], dtype=np.float32)
+    tri_corners = uv_kernels.fan_triangles(high.face["size"])
+    corner_pts = np.asarray(high.corner["point"], dtype=np.uint32)
+    tris = corner_pts[tri_corners]
+    cnorms: NDArray[np.float32] | None = None
+    if "shading_normal" in high.corner:
+        cnorms = np.asarray(high.corner["shading_normal"], dtype=np.float32)[tri_corners].reshape(-1, _RGB_CHANNELS)
+    elif "normal" in high.corner:
+        cnorms = np.asarray(high.corner["normal"], dtype=np.float32)[tri_corners].reshape(-1, _RGB_CHANNELS)
+    elif "normal" in high.point:
+        cnorms = np.asarray(high.point["normal"], dtype=np.float32)[tris].reshape(-1, _RGB_CHANNELS)
+    return pos, tris, cnorms
+
+
+def _merge_bake_occluders(
+    occluders: Geometry | Sequence[Geometry],
+) -> tuple[NDArray[np.float32] | None, NDArray[np.uint32] | None]:
+    items = [occluders] if isinstance(occluders, Geometry) else list(occluders)
+    pos_parts: list[NDArray[np.float32]] = []
+    tri_parts: list[NDArray[np.uint32]] = []
+    offset = 0
+    for idx, item in enumerate(items):
+        if not isinstance(item, Geometry):
+            message = f"occluders[{idx}] must be a Geometry, got {type(item).__name__}"
+            raise TypeError(message)
+        if "position" not in item.point or len(item.face.get("size", ())) == 0:
+            continue
+        pos = np.asarray(item.point["position"], dtype=np.float32)
+        tris = np.asarray(packing.triangles(item), dtype=np.uint32)
+        if len(tris) == 0:
+            continue
+        pos_parts.append(pos)
+        tri_parts.append(tris + np.uint32(offset))
+        offset += len(pos)
+    if not tri_parts:
+        return None, None
+    return np.vstack(pos_parts), np.vstack(tri_parts)
+
+
+def _parse_optional_positive_real(value: float | None, name: str) -> float | None:
+    if value is None:
+        return None
+    parsed = _parse_strict_real(value, name)
+    if parsed <= 0.0:
+        message = f"{name} must be > 0, got {value!r}"
+        raise ValueError(message)
+    return parsed
+
+
+def _parse_optional_nonneg_real(value: float | None, name: str) -> float | None:
+    if value is None:
+        return None
+    parsed = _parse_strict_real(value, name)
+    if parsed < 0.0:
+        message = f"{name} must be >= 0, got {value!r}"
+        raise ValueError(message)
+    return parsed
+
+
+def _check_nonneg_strict_int(value: Any, name: str) -> int:
+    if not _is_strict_int(value) or int(value) < 0:
+        message = f"{name} must be a nonnegative integer, got {value!r}"
+        raise ValueError(message)
+    return int(value)
+
+
+def _validate_bake_maps_options(  # noqa: PLR0913
+    *,
+    width: int,
+    height: int,
+    uv: str,
+    samples: int,
+    max_distance_m: float,
+    ray_distance_m: float,
+    cage_distance_m: float | None,
+    bias_m: float | None,
+    supersample: int,
+    bleed_px: int,
+    stitch_seams: bool,
+    seed: int,
+    dtype: str,
+) -> dict[str, Any]:
+    width_i = _check_positive_strict_int(width, "width")
+    height_i = _check_positive_strict_int(height, "height")
+    _check_uv_set_name(uv)
+    samples_i = _check_positive_strict_int(samples, "samples")
+    max_dist_f = _parse_optional_positive_real(max_distance_m, "max_distance_m")
+    ray_dist_f = _parse_optional_positive_real(ray_distance_m, "ray_distance_m")
+    cage_dist_f = _parse_optional_positive_real(cage_distance_m, "cage_distance_m")
+    bias_f = _parse_optional_nonneg_real(bias_m, "bias_m")
+    if not _is_strict_int(supersample) or int(supersample) not in _SUPERSAMPLE_LEVELS:
+        message = f"supersample must be 1, 2, or 4, got {supersample!r}"
+        raise ValueError(message)
+    bleed_i = _check_nonneg_strict_int(bleed_px, "bleed_px")
+    if not isinstance(stitch_seams, bool | np.bool_):
+        message = f"stitch_seams must be a bool, got {stitch_seams!r}"
+        raise TypeError(message)
+    seed_i = _check_nonneg_strict_int(seed, "seed")
+    if dtype not in _BAKE_DTYPES:
+        message = f"unknown dtype {dtype!r}; expected one of {sorted(_BAKE_DTYPES)}"
+        raise ValueError(message)
+    return {
+        "width": width_i,
+        "height": height_i,
+        "samples": samples_i,
+        "max_distance_m": max_dist_f,
+        "ray_distance_m": ray_dist_f,
+        "cage_distance_m": cage_dist_f,
+        "bias_m": bias_f,
+        "supersample": int(supersample),
+        "bleed_px": bleed_i,
+        "stitch_seams": bool(stitch_seams),
+        "seed": seed_i,
+        "dtype": _BAKE_DTYPES[dtype],
+    }
+
+
+@register(id="bake_maps", parallel=True)
+def bake_maps(  # noqa: PLR0913
+    geometry: Geometry,
+    *,
+    maps: Sequence[str] = ("ao",),
+    high: Geometry | None = None,
+    occluders: Geometry | Sequence[Geometry] = (),
+    width: int = 1024,
+    height: int = 1024,
+    uv: str = "uv",
+    samples: int = 32,
+    max_distance_m: float = 0.25,
+    ray_distance_m: float = 0.05,
+    cage_distance_m: float | None = None,
+    bias_m: float | None = None,
+    supersample: Literal[1, 2, 4] = 1,
+    bleed_px: int = 8,
+    stitch_seams: bool = True,
+    seed: int = 0,
+    dtype: Literal["uint8", "uint16", "float32"] = "uint8",
+) -> tuple[dict[str, Image], dict[str, Any]]:
+    """Bake texel-space high-to-low and geometric texture maps onto a low-poly mesh's primary `[0, 1]^2` UV tile.
+
+    Supported `maps`:
+    - `"normal"`: MikkTSpace / OpenGL tangent-space normal map (`0.5 * n + 0.5`, neutral `[0.5, 0.5, 1.0]`).
+    - `"ao"`: cosine-weighted stratified hemisphere ambient occlusion (`[0, 1]`, neutral `1.0`).
+    - `"thickness"`: inverted-hemisphere ray thickness / subsurface map normalized by `max_distance_m`.
+    - `"curvature"`: dihedral mean curvature / cavity map (`0.5` flat, `< 0.5` concave, `> 0.5` convex).
+    - `"bent_normal"`: average unoccluded hemisphere direction encoded in tangent space (`0.5 * n + 0.5`).
+    - `"height"`: signed displacement from `geometry` to `high` normalized around `0.5` by `ray_distance_m`.
+
+    Ignores `+1.0` U shifted stacked islands so mirrored copies never overwrite the primary tile. Applies optional
+    `supersample` (`1`, `2`, or `4`) with vector renormalization and gutter dilation (`bleed_px`, using cross-seam
+    stitching for scalar maps when `stitch_seams=True`). Returns `(images_by_map, report)`.
+
+    >>> from kata.core.value import Geometry
+    >>> g = Geometry.polygons(
+    ...     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4
+    ... ).replace(corner={"uv": [[0, 1], [1, 1], [1, 0], [0, 0]]})
+    >>> baked, report = bake_maps(g, maps=("ao", "curvature"), width=4, height=4, samples=8, bleed_px=0)
+    >>> sorted(baked), baked["ao"].pixels.shape, report["baked_texels"]
+    (['ao', 'curvature'], (4, 4), 16)
+    """
+    map_list = _validate_bake_maps_list(maps)
+    opts = _validate_bake_maps_options(
+        width=width,
+        height=height,
+        uv=uv,
+        samples=samples,
+        max_distance_m=max_distance_m,
+        ray_distance_m=ray_distance_m,
+        cage_distance_m=cage_distance_m,
+        bias_m=bias_m,
+        supersample=supersample,
+        bleed_px=bleed_px,
+        stitch_seams=stitch_seams,
+        seed=seed,
+        dtype=dtype,
+    )
+    if "position" not in geometry.point or "point" not in geometry.corner or len(geometry.face.get("size", ())) == 0:
+        message = "bake_maps requires a polygonal geometry with at least one face"
+        raise ValueError(message)
+
+    uvs = _uv_array(geometry, uv)
+    if not bool(np.all(np.isfinite(uvs))):
+        message = f"corner[{uv!r}] must contain only finite values"
+        raise ValueError(message)
+    tris = uv_kernels.uv_corner_triangles(uvs, geometry.face["size"], None)
+    high_pos, high_tris, high_cnorms = _extract_high_mesh(high)
+    occ_pos, occ_tris = _merge_bake_occluders(occluders)
+
+    raw_maps, mask, report = native.uv_bake_maps(
+        geometry.point["position"],
+        geometry.corner["point"],
+        uvs,
+        tris,
+        map_list,
+        opts["width"],
+        opts["height"],
+        corner_normals=_optional_low_normals(geometry),
+        corner_tangents=_optional_low_tangents(geometry),
+        high_positions=high_pos,
+        high_triangles=high_tris,
+        high_corner_normals=high_cnorms,
+        occluder_positions=occ_pos,
+        occluder_triangles=occ_tris,
+        samples=opts["samples"],
+        max_distance_m=opts["max_distance_m"],
+        ray_distance_m=opts["ray_distance_m"],
+        cage_distance_m=opts["cage_distance_m"],
+        bias_m=opts["bias_m"],
+        supersample=opts["supersample"],
+        bleed_px=0,
+        seed=opts["seed"],
+    )
+
+    bleed_i = opts["bleed_px"]
+    out_images: dict[str, Image] = {}
+    for name in map_list:
+        arr = raw_maps[name]
+        if bleed_i > 0:
+            if opts["stitch_seams"] and name not in _TANGENT_SPACE_MAPS:
+                arr, _ = uv_kernels.uv_bleed_seams(
+                    arr,
+                    tris,
+                    geometry.face["size"],
+                    geometry.corner["point"],
+                    uvs,
+                    radius=bleed_i,
+                    stitch_seams=True,
+                    coverage_mask=mask,
+                )
+            else:
+                arr = native.uv_bleed(arr, mask, radius=bleed_i)
+        out_images[name] = Image(_from_unit_float(arr, opts["dtype"]), "linear")
+
+    report["uv"] = uv
+    report["maps"] = map_list
+    return out_images, report
+
+
+def _parse_ramp_stop(raw: Any, row_idx: int, stop_idx: int) -> tuple[float, NDArray[np.float64]]:
+    if not isinstance(raw, Mapping):
+        message = f"rows[{row_idx}][{stop_idx}] must be a mapping with 'at' and 'color'"
+        raise TypeError(message)
+    if set(raw) != _RAMP_STOP_KEYS:
+        message = f"rows[{row_idx}][{stop_idx}] must have keys {{'at', 'color'}}, got {sorted(raw)}"
+        raise ValueError(message)
+    at = _parse_strict_real(raw["at"], f"rows[{row_idx}][{stop_idx}]['at']")
+    if not (0.0 <= at <= 1.0):
+        message = f"rows[{row_idx}][{stop_idx}]['at'] must be in [0.0, 1.0], got {at!r}"
+        raise ValueError(message)
+    raw_color = raw["color"]
+    if isinstance(raw_color, str | bytes | bytearray) or not isinstance(raw_color, Sequence):
+        message = f"rows[{row_idx}][{stop_idx}]['color'] must be a 3-element RGB sequence"
+        raise TypeError(message)
+    if len(raw_color) != _RGB_CHANNELS:
+        message = f"rows[{row_idx}][{stop_idx}]['color'] must have 3 RGB components, got {len(raw_color)}"
+        raise ValueError(message)
+    rgb = np.array(
+        [_parse_strict_real(c, f"rows[{row_idx}][{stop_idx}]['color'][{k}]") for k, c in enumerate(raw_color)],
+        dtype=np.float64,
+    )
+    return at, rgb
+
+
+def _parse_ramp_stops(raw_stops: Any, row_idx: int) -> list[tuple[float, NDArray[np.float64]]]:
+    if isinstance(raw_stops, str | bytes | bytearray) or not isinstance(raw_stops, Sequence) or len(raw_stops) == 0:
+        message = f"rows[{row_idx}] must be a non-empty sequence of stops"
+        raise ValueError(message)
+    stops: list[tuple[float, NDArray[np.float64]]] = []
+    prev_at = -1.0
+    for stop_idx, item in enumerate(raw_stops):
+        at, rgb = _parse_ramp_stop(item, row_idx, stop_idx)
+        if at < prev_at:
+            message = f"rows[{row_idx}] stops must be sorted in non-decreasing 'at' order ({at} < {prev_at})"
+            raise ValueError(message)
+        prev_at = at
+        stops.append((at, rgb))
+    return stops
+
+
+def _parse_ramp_rows(
+    rows: Sequence[Sequence[Mapping[str, Any]] | Mapping[str, Any]],
+    default_interp: str,
+) -> list[tuple[list[tuple[float, NDArray[np.float64]]], str]]:
+    if isinstance(rows, str | bytes | bytearray) or not isinstance(rows, Sequence) or len(rows) == 0:
+        message = "rows must be a non-empty sequence of ramp rows or stop mappings"
+        raise ValueError(message)
+    if all(isinstance(item, Mapping) and "stops" not in item for item in rows):
+        return [(_parse_ramp_stops(rows, 0), default_interp)]
+
+    parsed: list[tuple[list[tuple[float, NDArray[np.float64]]], str]] = []
+    for row_idx, entry in enumerate(rows):
+        if isinstance(entry, Mapping):
+            extra = set(entry) - _RAMP_ROW_KEYS
+            if extra or "stops" not in entry:
+                message = f"rows[{row_idx}] mapping must contain 'stops' (and optional 'interpolation')"
+                raise ValueError(message)
+            row_interp = entry.get("interpolation", default_interp)
+            if not isinstance(row_interp, str) or row_interp not in _RAMP_INTERPOLATIONS:
+                message = (
+                    f"rows[{row_idx}]['interpolation'] invalid: {row_interp!r}; "
+                    f"expected one of {sorted(_RAMP_INTERPOLATIONS)}"
+                )
+                raise ValueError(message)
+            parsed.append((_parse_ramp_stops(entry["stops"], row_idx), row_interp))
+        else:
+            parsed.append((_parse_ramp_stops(entry, row_idx), default_interp))
+    return parsed
+
+
+def _evaluate_ramp_row(
+    stops: list[tuple[float, NDArray[np.float64]]],
+    x: NDArray[np.float64],
+    mode: str,
+) -> NDArray[np.float32]:
+    out = np.broadcast_to(stops[0][1], (len(x), _RGB_CHANNELS)).copy()
+    for idx in range(len(stops) - 1):
+        a = stops[idx][0]
+        b, c_next = stops[idx + 1]
+        if b > a and mode != "step":
+            t = np.clip((x - a) / (b - a), 0.0, 1.0)
+            if mode == "smooth":
+                t = t * t * (3.0 - 2.0 * t)
+        else:
+            t = (x >= b).astype(np.float64)
+        out = out + (c_next[None, :] - out) * t[:, None]
+    return out.astype(np.float32)
+
+
+@register(id="image_ramp")
+def image_ramp(  # noqa: PLR0913
+    rows: Sequence[Sequence[Mapping[str, Any]] | Mapping[str, Any]],
+    *,
+    width: int = 256,
+    row_height: int = 16,
+    interpolation: Literal["linear", "smooth", "step"] = "smooth",
+    colorspace: Literal["srgb", "linear"] = "srgb",
+    dtype: Literal["uint8", "uint16", "float32"] | None = None,
+) -> Image:
+    """Generate a deterministic 1D or multi-row 2D shadow ramp LUT `Image` from declarative `{at, color}` stops.
+
+    Accepts either a single row of `{at: float, color: [r, g, b]}` stops or a sequence of rows (each a sequence of
+    stops or a `{"stops": [...], "interpolation": ...}` mapping). Supports `"linear"`, `"smooth"` (Hermite
+    smoothstep), and `"step"` interpolation matching `kata_toon.ramp` conventions, outputting a 1D or 2D
+    multi-row ramp LUT `Image` of shape `(len(rows) * row_height, width, 3)` with row 0 at the top (`v = 0`)
+    suitable for toon ramp textures and `kata_toon` materials.
+
+    >>> stops = [{"at": 0.0, "color": [0.0, 0.0, 0.0]}, {"at": 1.0, "color": [1.0, 1.0, 1.0]}]
+    >>> lut = image_ramp([stops], width=3, row_height=2, interpolation="linear")
+    >>> lut.pixels.shape, lut.pixels[0, :, 0].tolist(), lut.colorspace
+    ((2, 3, 3), [0, 128, 255], 'srgb')
+    """
+    width_i = _check_positive_strict_int(width, "width")
+    row_height_i = _check_positive_strict_int(row_height, "row_height")
+    if not isinstance(interpolation, str) or interpolation not in _RAMP_INTERPOLATIONS:
+        message = f"unknown interpolation {interpolation!r}; expected one of {sorted(_RAMP_INTERPOLATIONS)}"
+        raise ValueError(message)
+    _check_colorspace(colorspace)
+    if dtype is not None and (not isinstance(dtype, str) or dtype not in _BAKE_DTYPES):
+        message = f"unknown dtype {dtype!r}; expected one of {sorted(_BAKE_DTYPES)}"
+        raise ValueError(message)
+
+    parsed_rows = _parse_ramp_rows(rows, interpolation)
+    x = np.array([0.5], dtype=np.float64) if width_i == 1 else np.linspace(0.0, 1.0, width_i, dtype=np.float64)
+    bands = [
+        np.repeat(_evaluate_ramp_row(stops, x, mode)[None, :, :], row_height_i, axis=0) for stops, mode in parsed_rows
+    ]
+    stacked = np.concatenate(bands, axis=0).astype(np.float32)
+    default_dtype = np.dtype(np.uint8 if colorspace == "srgb" else np.float32)
+    resolved_dtype = _BAKE_DTYPES[dtype] if dtype is not None else default_dtype
+    return Image(_from_unit_float(stacked, resolved_dtype), colorspace)

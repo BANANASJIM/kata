@@ -1,4 +1,5 @@
 //! Facades over mature geometry and file format libraries, plus the geometry algorithms no library provides yet. No domain rules.
+pub mod bake;
 pub mod bulk;
 pub mod bvh;
 pub mod cage;

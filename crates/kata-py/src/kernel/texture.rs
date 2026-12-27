@@ -6,13 +6,14 @@ use kata_connections::uv_unwrap::{
     uv_rectify, uv_unwrap,
 };
 use kata_lib::{
+    bake::{self, BakeMapKind, BakeOptions, HighMesh, LowMesh, OccluderMesh},
     noise, svg,
     threshold_map::{self, MonotonicMode},
     uv_raster,
 };
 use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::prelude::*;
-use pyo3::types::PyMapping;
+use pyo3::types::{PyDict, PyMapping};
 
 use super::super::{array, column, owned, to_python};
 use super::{from_python, from_python_opt, input};
@@ -609,4 +610,182 @@ pub(super) fn kernel_uv_inspect<'py>(
         })
         .map_err(input)?;
     to_python(py, &report)
+}
+
+struct OwnedHighMesh {
+    positions: kata_model::Column<[f32; 3]>,
+    triangles: kata_model::Column<[u32; 3]>,
+    corner_normals: Option<kata_model::Column<[f32; 3]>>,
+}
+
+struct OwnedOccluderMesh {
+    positions: kata_model::Column<[f32; 3]>,
+    triangles: kata_model::Column<[u32; 3]>,
+}
+
+fn extract_high_mesh(
+    high_positions: Option<&Bound<'_, PyAny>>,
+    high_triangles: Option<&Bound<'_, PyAny>>,
+    high_corner_normals: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<OwnedHighMesh>> {
+    match (
+        high_positions.filter(|v| !v.is_none()),
+        high_triangles.filter(|v| !v.is_none()),
+    ) {
+        (Some(hp), Some(ht)) => Ok(Some(OwnedHighMesh {
+            positions: column::<f32, 3>(hp, "high_positions", "float32")?,
+            triangles: column::<u32, 3>(ht, "high_triangles", "uint32")?,
+            corner_normals: high_corner_normals
+                .filter(|v| !v.is_none())
+                .map(|v| column::<f32, 3>(v, "high_corner_normals", "float32"))
+                .transpose()?,
+        })),
+        (None, None) => Ok(None),
+        _ => Err(input("high_positions and high_triangles must both be provided")),
+    }
+}
+
+fn extract_occluder_mesh(
+    occluder_positions: Option<&Bound<'_, PyAny>>,
+    occluder_triangles: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<OwnedOccluderMesh>> {
+    match (
+        occluder_positions.filter(|v| !v.is_none()),
+        occluder_triangles.filter(|v| !v.is_none()),
+    ) {
+        (Some(occ_pos), Some(occ_tris)) => Ok(Some(OwnedOccluderMesh {
+            positions: column::<f32, 3>(occ_pos, "occluder_positions", "float32")?,
+            triangles: column::<u32, 3>(occ_tris, "occluder_triangles", "uint32")?,
+        })),
+        (None, None) => Ok(None),
+        _ => Err(input("occluder_positions and occluder_triangles must both be provided")),
+    }
+}
+
+#[pyfunction(signature=(
+    positions,
+    corner_points,
+    corner_uvs,
+    corner_triangles,
+    maps,
+    width,
+    height,
+    *,
+    corner_normals=None,
+    corner_tangents=None,
+    high_positions=None,
+    high_triangles=None,
+    high_corner_normals=None,
+    occluder_positions=None,
+    occluder_triangles=None,
+    samples=32,
+    max_distance_m=0.25,
+    ray_distance_m=0.05,
+    cage_distance_m=None,
+    bias_m=None,
+    supersample=1,
+    bleed_px=0,
+    seed=0,
+))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn kernel_uv_bake_maps<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    corner_points: &Bound<'py, PyAny>,
+    corner_uvs: &Bound<'py, PyAny>,
+    corner_triangles: &Bound<'py, PyAny>,
+    maps: Vec<String>,
+    width: u32,
+    height: u32,
+    corner_normals: Option<&Bound<'py, PyAny>>,
+    corner_tangents: Option<&Bound<'py, PyAny>>,
+    high_positions: Option<&Bound<'py, PyAny>>,
+    high_triangles: Option<&Bound<'py, PyAny>>,
+    high_corner_normals: Option<&Bound<'py, PyAny>>,
+    occluder_positions: Option<&Bound<'py, PyAny>>,
+    occluder_triangles: Option<&Bound<'py, PyAny>>,
+    samples: usize,
+    max_distance_m: f64,
+    ray_distance_m: f64,
+    cage_distance_m: Option<f64>,
+    bias_m: Option<f64>,
+    supersample: u32,
+    bleed_px: u32,
+    seed: u64,
+) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    check_dimensions(width, height)?;
+    let mut parsed_maps = Vec::with_capacity(maps.len());
+    for name in &maps {
+        let kind = BakeMapKind::parse(name).map_err(input)?;
+        if !parsed_maps.contains(&kind) {
+            parsed_maps.push(kind);
+        }
+    }
+    if parsed_maps.is_empty() {
+        return Err(input("maps must contain at least one map name"));
+    }
+
+    let pos = column::<f32, 3>(positions, "positions", "float32")?;
+    let cpts = array::<u32>(corner_points, "corner_points", "uint32", &[])?;
+    let cuvs = column::<f32, 2>(corner_uvs, "corner_uvs", "float32")?;
+    let ctris = column::<u32, 3>(corner_triangles, "corner_triangles", "uint32")?;
+    let cnorms = corner_normals
+        .filter(|v| !v.is_none())
+        .map(|v| column::<f32, 3>(v, "corner_normals", "float32"))
+        .transpose()?;
+    let ctans = corner_tangents
+        .filter(|v| !v.is_none())
+        .map(|v| column::<f32, 4>(v, "corner_tangents", "float32"))
+        .transpose()?;
+    let high_owned = extract_high_mesh(high_positions, high_triangles, high_corner_normals)?;
+    let occ_owned = extract_occluder_mesh(occluder_positions, occluder_triangles)?;
+
+    let options = BakeOptions {
+        width,
+        height,
+        maps: parsed_maps,
+        samples,
+        max_distance_m,
+        ray_distance_m,
+        cage_distance_m,
+        bias_m,
+        supersample,
+        bleed_px,
+        seed,
+    };
+
+    let out = py
+        .detach(|| {
+            let low = LowMesh {
+                positions: &pos,
+                corner_points: &cpts,
+                corner_uvs: &cuvs,
+                corner_triangles: &ctris,
+                corner_normals: cnorms.as_deref(),
+                corner_tangents: ctans.as_deref(),
+            };
+            let high = high_owned.as_ref().map(|h| HighMesh {
+                positions: &h.positions,
+                triangles: &h.triangles,
+                corner_normals: h.corner_normals.as_deref(),
+            });
+            let occ = occ_owned.as_ref().map(|o| OccluderMesh {
+                positions: &o.positions,
+                triangles: &o.triangles,
+            });
+            bake::bake_maps(&low, high.as_ref(), occ.as_ref(), &options)
+        })
+        .map_err(input)?;
+
+    let maps_dict = PyDict::new(py);
+    let (h, w) = (height as usize, width as usize);
+    for (kind, buf) in &out.maps {
+        let arr = if kind.channels() == 1 {
+            owned(py, buf, &[h, w])?
+        } else {
+            owned(py, buf, &[h, w, kind.channels()])?
+        };
+        maps_dict.set_item(kind.as_str(), arr)?;
+    }
+    Ok((maps_dict, owned(py, &out.mask, &[h, w])?, to_python(py, &out.report)?))
 }

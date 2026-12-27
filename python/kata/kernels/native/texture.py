@@ -106,6 +106,58 @@ def uv_bake_attribute(  # noqa: PLR0913
     )
 
 
+def uv_bake_maps(  # noqa: PLR0913, PLR0917
+    positions: ArrayLike,
+    corner_points: ArrayLike,
+    corner_uvs: ArrayLike,
+    corner_triangles: ArrayLike,
+    maps: Sequence[str],
+    width: int,
+    height: int,
+    *,
+    corner_normals: ArrayLike | None = None,
+    corner_tangents: ArrayLike | None = None,
+    high_positions: ArrayLike | None = None,
+    high_triangles: ArrayLike | None = None,
+    high_corner_normals: ArrayLike | None = None,
+    occluder_positions: ArrayLike | None = None,
+    occluder_triangles: ArrayLike | None = None,
+    samples: int = 32,
+    max_distance_m: float = 0.25,
+    ray_distance_m: float = 0.05,
+    cage_distance_m: float | None = None,
+    bias_m: float | None = None,
+    supersample: int = 1,
+    bleed_px: int = 0,
+    seed: int = 0,
+) -> tuple[dict[str, NDArray[np.float32]], NDArray[np.uint8], dict[str, Any]]:
+    """Bake texel-space high-to-low and geometric maps onto a low-poly mesh's primary UV tile."""
+    return _kata.kernel_uv_bake_maps(
+        positions,
+        corner_points,
+        corner_uvs,
+        corner_triangles,
+        list(maps),
+        width,
+        height,
+        corner_normals=corner_normals,
+        corner_tangents=corner_tangents,
+        high_positions=high_positions,
+        high_triangles=high_triangles,
+        high_corner_normals=high_corner_normals,
+        occluder_positions=occluder_positions,
+        occluder_triangles=occluder_triangles,
+        samples=samples,
+        max_distance_m=max_distance_m,
+        ray_distance_m=ray_distance_m,
+        cage_distance_m=cage_distance_m,
+        bias_m=bias_m,
+        supersample=supersample,
+        bleed_px=bleed_px,
+        seed=seed,
+    )
+
+
 def bake_threshold_map(
     masks: ArrayLike,
     thresholds: Sequence[float],

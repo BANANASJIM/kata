@@ -483,11 +483,13 @@ Procedural texture authoring: solid fills, SVG rasterization, 2D noise, composit
 | --- | --- | --- |
 | `apply_uv` | step | Transfer corner UV sets (and optional edge seams) from `uv_source` onto `geometry` non-destructively. |
 | `bake_attribute` | step | Rasterize a scalar or multi-channel point, corner or face attribute onto a UV-space `Image`. |
+| `bake_maps` | step | Bake texel-space high-to-low and geometric texture maps onto a low-poly mesh's primary `[0, 1]^2` UV tile. |
 | `bake_threshold_map` | step | Bake a linear `[0, 1]` exact-EDT monotonic threshold map from ordered binary sweep masks. |
 | `image_composite` | step | Composite `overlay` onto `base` in linear light and return the result in `base.colorspace`. |
 | `image_from_svg` | step | Rasterize an SVG document deterministically into a straight-alpha RGBA Image. |
 | `image_noise` | step | Generate a deterministic linear float32 `(height, width)` procedural noise Image in `[0.0, 1.0]`. |
 | `image_pack` | step | Pack single-channel images into an RGB or RGBA Image (`float32` for `linear`, `uint8` for `srgb`). |
+| `image_ramp` | step | Generate a deterministic 1D or multi-row 2D shadow ramp LUT `Image` from declarative `{at, color}` stops. |
 | `image_solid` | step | Create a constant-color Image (`uint8` for `srgb`, `float32` for `linear`). |
 | `paint` | step | Paint makeup on a face as it looks from the front: eyeshadow, blush, lip colour, freckles, a tattoo. |
 | `uv_bleed` | step | Dilate UV island boundaries into empty gutters and optionally sample across 3D welded seams. |
