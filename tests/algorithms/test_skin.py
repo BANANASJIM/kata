@@ -121,6 +121,69 @@ def test_pose_applies_morph_before_turn_and_bakes_directions() -> None:
     np.testing.assert_allclose(unchanged.point["position"], g.point["position"], atol=1e-6)
 
 
+@pytest.mark.parametrize("bad", [-0.01, 1.0, 1.1, np.nan, np.inf, -np.inf, False, True, np.False_])
+def test_compress_rejects_invalid_min_weight(bad: float) -> None:
+    with pytest.raises(ValueError, match="min_weight"):
+        skin.skin_compress(weighted(), min_weight=bad)
+
+
+@pytest.mark.parametrize("bad", [0, 1, "yes", None])
+def test_compress_requires_boolean_weld_seams(bad: Any) -> None:  # noqa: ANN401
+    with pytest.raises(TypeError, match="weld_seams"):
+        skin.skin_compress(weighted(), weld_seams=bad)
+
+
+@pytest.mark.gpu
+def test_compress_keeps_a_split_sheet_closed_when_posed() -> None:
+    left = [0.3, 0.25, 0.2, 0.126, 0.124]
+    right = [0.3, 0.25, 0.2, 0.124, 0.126]
+    g = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]],
+        [[0, 1, 2], [3, 5, 4]],
+    ).replace(
+        point={"skin_joint": [[0, 1, 2, 3, 4]] * 6, "skin_weight": [left] * 3 + [right] * 3},
+        corner={"uv": [[0, 0], [0.4, 0], [0, 1], [1, 0], [1, 1], [0.6, 1]]},
+    )
+    rest = rig.append_chains(chains=[[(str(i), [i, 0, 0])] for i in range(5)])
+    posed = rig.pose_skeleton(rest, transforms={"3": {"move": [0, 0, 1]}, "4": {"move": [0, 0, -1]}})
+
+    def max_gap(geometry: Geometry) -> float:
+        points = skin.pose_skin(geometry, posed).point["position"]
+        return float(np.linalg.norm(points[1:3] - points[3:5], axis=1).max())
+
+    separate, report = skin.skin_compress(g, weld_seams=False)
+    assert max_gap(separate) > 0.01
+    assert report["seam_groups_welded"] == report["seam_vertices_welded"] == 0
+
+    welded, report = skin.skin_compress(g)
+    assert max_gap(welded) == 0.0
+    for name in ("skin_joint", "skin_weight"):
+        assert welded.point[name][1:3].tobytes() == welded.point[name][3:5].tobytes()
+        np.testing.assert_array_equal(welded.point[name][[0, 5]], separate.point[name][[0, 5]])
+    np.testing.assert_array_equal(welded.point["skin_joint"][1], [0, 1, 2, 3])
+    np.testing.assert_array_equal(welded.corner["uv"], g.corner["uv"])
+    assert report["seam_groups_welded"] == 2
+    assert report["seam_vertices_welded"] == 4
+    np.testing.assert_allclose(report["mass"], 1, atol=1e-6)
+    np.testing.assert_allclose(report["dropped"], [0.124, 0.124, 0.124, 0.126, 0.126, 0.124])
+
+
+@pytest.mark.gpu
+def test_compress_prunes_by_share_before_normalizing() -> None:
+    g = sheet().replace(
+        point={
+            "skin_joint": [[2, 3, 3, 0]] * 4,
+            "skin_weight": [[0.93, 0.03, 0.03, 0.01], [93, 3, 3, 1]] * 2,
+        }
+    )
+    packed, report = skin.skin_compress(g, min_weight=0.05)
+    np.testing.assert_array_equal(packed.point["skin_joint"], [[2, 3, 0, 0]] * 4)
+    np.testing.assert_allclose(packed.point["skin_weight"], [[93 / 99, 6 / 99, 0, 0]] * 4, atol=1e-7)
+    np.testing.assert_allclose(report["mass"], [1, 100] * 2)
+    np.testing.assert_allclose(report["dropped"], [0.01, 1] * 2)
+    assert report["seam_groups_welded"] == report["seam_vertices_welded"] == 0
+
+
 @pytest.mark.gpu
 def test_compress_and_measure_wide_duplicate_rows() -> None:
     g = sheet().replace(point={"skin_joint": [[0, 1, 1, 1, 1]] * 4, "skin_weight": [[0.4, 0.15, 0.15, 0.15, 0.15]] * 4})
