@@ -197,6 +197,7 @@ impl Eye<'_> {
                         open.record(q.z - z, pitch, yaw, 0.);
                         limit = limit.min(z);
                     }
+                    limit = limit.max(q.z + self.d.seal_gap_m);
                     (q, yaw, limit)
                 })
                 .collect();
@@ -206,7 +207,9 @@ impl Eye<'_> {
         open.warn(report, self.o.side, "open", depth);
         for &pose in raised {
             let name = format!("{pose}.{}", self.o.side);
-            let (_, target) = mesh.morphs.iter_mut().find(|(n, _)| *n == name).expect("raised lid");
+            let Some((_, target)) = mesh.morphs.iter_mut().find(|(n, _)| *n == name) else {
+                continue;
+            };
             let mut lift = vec![0.0_f64; influence.len()];
             let mut contacts = Vec::new();
             for (pitch, base, samples) in &gazes {

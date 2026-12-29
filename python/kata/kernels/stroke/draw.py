@@ -246,7 +246,9 @@ class _Hanging:
 
     def _finish(self, grids: dict[str, Array], t: Array, columns: Array) -> Drawn:
         facing = self.curve.facing(t)
-        landed, extra = clearance(self.stroke.surface, grids, facing, self.stroke.lift)
+        landed, extra = clearance(
+            self.stroke.surface, grids, facing, self.stroke.lift, closed=grids[REST].shape[1] != len(columns)
+        )
         follow = self._follow(t)
         body = _Body(
             facing, follow, {name: grid[:, : len(columns)] for name, grid in grids.items()}, self.stroke.width is None
@@ -385,7 +387,9 @@ class _Grown:
         t = np.full(len(at), start)
         states = {name: grid(name) for name in self.names}
         facing = read_at(self.body.front, self.arc, t)
-        landed, extra = clearance(self.stroke.surface, states, facing, self.stroke.lift)
+        landed, extra = clearance(
+            self.stroke.surface, states, facing, self.stroke.lift, closed=states[REST].shape[1] != len(_POINT)
+        )
         uv, front = _layout(states[REST], at, _POINT, facing)
         return Drawn(
             states,

@@ -86,9 +86,37 @@ def read_at(values: Array, at: Array, where: Array | float) -> Array:
     return np.stack(columns, axis=-1).reshape(*where.shape, *values.shape[1:])
 
 
+def _clamped_slopes(points: Array, knots: Array) -> Array:
+    """Chord-clamped cubic Hermite tangents preventing overshoot or loopback on compressed intervals."""
+    span = np.diff(knots)
+    secant = np.diff(points, axis=0) / span[:, None]
+    if len(points) <= XY:
+        return np.repeat(secant, 2, axis=0)
+    slope = np.gradient(points, knots, axis=0, edge_order=2)
+    # Quadratic endpoint extrapolation can flip backward against a compressed end chord; fall back to the end secant.
+    for end, seg in ((0, 0), (-1, -1)):
+        if float(np.dot(slope[end], secant[seg])) < 0.0:
+            slope[end] = secant[seg]
+    speed = np.linalg.norm(secant, axis=1)
+    cap = np.empty(len(points), dtype=float)
+    cap[0], cap[-1] = 3.0 * speed[0], 3.0 * speed[-1]
+    cap[1:-1] = 3.0 * np.minimum(speed[:-1], speed[1:])
+    mag = np.linalg.norm(slope, axis=1)
+    scale = np.divide(cap, mag, out=np.ones_like(mag), where=mag > cap)
+    slope = slope * scale[:, None]
+    mag = np.linalg.norm(slope, axis=1)
+    pair = np.hypot(mag[:-1], mag[1:])
+    limit = 3.0 * speed
+    tau_seg = np.divide(limit, pair, out=np.ones_like(speed), where=pair > limit)
+    tau = np.ones(len(points), dtype=float)
+    tau[:-1] = np.minimum(tau[:-1], tau_seg)
+    tau[1:] = np.minimum(tau[1:], tau_seg)
+    return np.asarray(slope * tau[:, None], dtype=float)
+
+
 def spline(points: Array, knots: Array, at: Array) -> Array:
     """A smooth line through `points`, which stand at `knots`."""
-    slope = np.gradient(points, knots, axis=0, edge_order=2 if len(points) > XY else 1)
+    slope = _clamped_slopes(points, knots)
     i = np.clip(np.searchsorted(knots, at, side="right") - 1, 0, len(knots) - 2)
     span = (knots[i + 1] - knots[i])[:, None]
     u = (at - knots[i])[:, None] / span
@@ -117,11 +145,57 @@ class Surface:
     # From a point to the centre its skin turns about. Zero for skin that only shifts.
     hinge: Array
     co_active: tuple[tuple[str, str], ...] = ()
+    co_mixes: tuple[tuple[tuple[str, float], ...], ...] = ()
+    arc_pairs: tuple[tuple[str, str], ...] = ()
     shading: Array | None = None
     # Shapes it is drawn on that are no states of what is drawn.
     poses: dict[str, Array] = field(default_factory=dict)
     _points: dict[str, Array] = field(default_factory=dict)
     _normals: dict[str, Array] = field(default_factory=dict)
+    _bounds: dict[bool, tuple[Array, Array]] = field(default_factory=dict)
+    _shift_extent: dict[str, Array] = field(default_factory=dict)
+
+    @cached_property
+    def _rest_tri_bounds(self) -> tuple[Array, Array]:
+        corners = self.positions[self.triangles]
+        return np.asarray(corners.min(axis=1)), np.asarray(corners.max(axis=1))
+
+    def _state_extent(self, state: str) -> Array:
+        if state not in self._shift_extent:
+            shift = self.states.get(state, self.poses.get(state))
+            self._shift_extent[state] = (
+                np.zeros(XYZ, dtype=float) if shift is None or not len(shift) else np.asarray(np.abs(shift).max(axis=0))
+            )
+        return self._shift_extent[state]
+
+    def swept_bounds(self, *, flat: bool) -> tuple[Array, Array]:
+        """Per-triangle AABB bounds across rest, single morphs, arcs, and co-active combinations."""
+        if flat not in self._bounds:
+            axes = slice(XY) if flat else slice(XYZ)
+            pos = self.positions[:, axes]
+            shifts = {name: shift[:, axes] for name, shift in self.states.items()}
+            still = np.zeros_like(pos)
+            first = pos + np.minimum.reduce([still, *shifts.values()])
+            last = pos + np.maximum.reduce([still, *shifts.values()])
+            for a, b in self.co_active:
+                if a in shifts and b in shifts:
+                    together = pos + shifts[a] + shifts[b]
+                    first, last = np.minimum(first, together), np.maximum(last, together)
+            for linear, arc in self.arc_pairs:
+                if linear in shifts and arc in shifts:
+                    # Bezier middle control point C1 = pos + 0.5*L + 2*A bounds w*L + 4*w*(1-w)*A for all w in [0, 1].
+                    hull = pos + 0.5 * shifts[linear] + 2.0 * shifts[arc]
+                    first, last = np.minimum(first, hull), np.maximum(last, hull)
+            for mix in self.co_mixes:
+                present = [(m, w) for m, w in mix if m in shifts]
+                if len(present) >= XY:
+                    together = pos + sum((w * shifts[m] for m, w in present), still)
+                    first, last = np.minimum(first, together), np.maximum(last, together)
+            self._bounds[flat] = (
+                np.asarray(first[self.triangles].min(axis=1)),
+                np.asarray(last[self.triangles].max(axis=1)),
+            )
+        return self._bounds[flat]
 
     def at(self, state: str) -> Array:
         """The points in one state."""
@@ -157,18 +231,22 @@ class Surface:
         return unit(normals).reshape(grid.shape)
 
     def _closest(self, points: Array, state: str) -> tuple[Anchors, NDArray[Any]]:
-        corners = self.at(state)[self.triangles]
-        low, high = corners.min(axis=1), corners.max(axis=1)
+        low, high = self._rest_tri_bounds
+        extent = self._state_extent(state)
+        p_min, p_max = points.min(axis=0), points.max(axis=0)
+        at_state = self.at(state)
         reach = _NEAR
         while True:
             # Only the triangles around can be closest, once none beyond them could be.
-            beside = (high >= points.min(axis=0) - reach) & (low <= points.max(axis=0) + reach)
+            pad = reach + extent
+            beside = (high >= p_min - pad) & (low <= p_max + pad)
             rows = np.flatnonzero(beside.all(axis=1))
             if len(rows):
-                mesh = {"positions": corners[rows].reshape(-1, XYZ).astype(np.float32)}
+                sub = at_state[self.triangles[rows]]
+                mesh = {"positions": sub.reshape(-1, XYZ).astype(np.float32)}
                 mesh["indices"] = np.arange(3 * len(rows)).reshape(-1, 3)
                 found = closest_points(mesh, points.astype(np.float32), np.arange(len(rows)))
-                if len(rows) == len(corners) or float(found["distance"].max()) <= reach:
+                if len(rows) == len(self.triangles) or float(found["distance"].max()) <= reach:
                     weights = np.asarray(found["barycentric"], dtype=float)
                     chosen = rows[found["triangle"]]
                     return Anchors(self.triangles[chosen], weights), chosen

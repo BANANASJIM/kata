@@ -43,6 +43,8 @@ _INWARD = 0.1
 _EDGE = 1e-3
 # A gap is narrower than this share of a width, and what is behind it deeper than so many widths.
 _GAP = 0.5
+# A convex polygon boundary crosses a monotone side plane at most twice; more crossings indicate a non-convex clip.
+_MAX_CONVEX_CROSSINGS = 2
 _BEHIND = 2.0
 # Pieces smaller than this are none, in square metres, and places closer than this on a triangle are one.
 _SLIVER = 1e-13
@@ -187,18 +189,15 @@ class Laid(OnSkin):
         found = _Soup(soup.ids[some], soup.weights[some], soup.along[some], soup.x[some])
         return found.within(reach - near[some]), min(landed, 1.0)
 
-    def _inside(self, band: Band) -> tuple[_Soup, NDArray[np.bool_]]:
-        """All skin inside the band, however deep, and which of its triangles are seen."""
-        front = self.front(self.stroke.base)
-        widest = float(self.width.max())
-        wide = np.array([-1.0, 1.0])
-        window = _WINDOW[0] * widest + _WINDOW[1] * self.stroke.spacing
+    def _candidates(
+        self, band: Band, window: float, *, front: bool
+    ) -> tuple[NDArray[np.intp], Array, Array, NDArray[np.intp], NDArray[np.intp]]:
+        """Skin triangles whose AABBs overlap at least one cell along `band`."""
         points, corners = self.surface.at(self.stroke.base), self.surface.triangles
-        grid = band.line[:, None] + band.across[:, None] * (self.half[:, None] * wide)[..., None]
+        grid = band.line[:, None] + band.across[:, None] * (self.half[:, None] * np.array([-1.0, 1.0]))[..., None]
         cells = np.concatenate([grid[:-1], grid[1:]], axis=1)
         slack = np.array([0.0, 0.0, np.inf]) if front else np.full(3, window)
         low, high = cells.min(axis=1) - slack, cells.max(axis=1) + slack
-
         shown = points[corners]
         near = ((shown.max(axis=1) >= low.min(axis=0)) & (shown.min(axis=1) <= high.max(axis=0))).all(axis=1)
         skin = np.flatnonzero(near)
@@ -207,22 +206,49 @@ class Laid(OnSkin):
         row, triangle = np.nonzero(
             ((shown.max(axis=1) >= low[:, None]) & (shown.min(axis=1) <= high[:, None])).all(axis=2)
         )
-        out = unit(band.out[:-1] + band.out[1:])
+        return skin, shown, faces, row, triangle
 
+    def _inside(self, band: Band) -> tuple[_Soup, NDArray[np.bool_]]:
+        """All skin inside the band, however deep, and which of its triangles are seen."""
+        front = self.front(self.stroke.base)
+        window = _WINDOW[0] * float(self.width.max()) + _WINDOW[1] * self.stroke.spacing
+        skin, shown, faces, row, triangle = self._candidates(band, window, front=front)
+        out = unit(band.out[:-1] + band.out[1:])
         ahead = self.stroke.sign * np.cross(band.across, band.out)
-        side = unit(np.cross(out[:, None], grid[1:] - grid[:-1])) * self.stroke.sign
         corner = shown[triangle]
 
         def from_row(at: NDArray[np.intp]) -> Array:
             return np.asarray(np.einsum("nkc,nc->nk", corner - band.line[at][:, None], ahead[at]))
 
-        def from_side(at: int) -> Array:
-            return np.asarray(np.einsum("nkc,nc->nk", corner - grid[row, at][:, None], side[row, at]))
-
-        reach = [from_row(row), -from_row(row + 1), from_side(0), -from_side(1)]
+        d0, d1 = from_row(row), -from_row(row + 1)
         pieces, count = np.repeat(np.eye(3)[None], len(row), axis=0), np.full(len(row), 3)
-        for distance in reach:
+        for distance in (d0, d1):
             pieces, count = _clipped(pieces, count, distance)
+
+        alive = count >= XYZ
+        row, triangle, corner = row[alive], triangle[alive], corner[alive]
+        pieces, count, d0, d1 = pieces[alive], count[alive], d0[alive], d1[alive]
+        tiny = np.finfo(float).tiny
+
+        def lateral(
+            w_poly: Array, r_idx: NDArray[np.intp], c_tri: Array, r_d0: Array, r_d1: Array
+        ) -> tuple[Array, Array, Array]:
+            pts = np.einsum("nvk,nkc->nvc", w_poly, c_tri)
+            u0 = np.maximum(np.einsum("nvk,nk->nv", w_poly, r_d0), 0.0)
+            u1 = np.maximum(np.einsum("nvk,nk->nv", w_poly, r_d1), 0.0)
+            share = u0 / np.maximum(u0 + u1, tiny)
+            r1 = r_idx + 1
+            l0 = np.einsum("nvc,nc->nv", pts - band.line[r_idx][:, None], band.across[r_idx])
+            l1 = np.einsum("nvc,nc->nv", pts - band.line[r1][:, None], band.across[r1])
+            lat = (1.0 - share) * l0 + share * l1
+            hw = (1.0 - share) * self.half[r_idx][:, None] + share * self.half[r1][:, None]
+            return share, lat, hw
+
+        # Clip lateral bounds using row-continuous distance so adjacent cells agree bit-for-bit on shared row dividers.
+        for side_sign in (1.0, -1.0):
+            _, lat, hw = lateral(pieces, row, corner, d0, d1)
+            pieces, count = _clip_values(pieces, count, hw + side_sign * lat)
+
         piece, fan = _fanned(pieces, count)
         spots = np.einsum("nvk,nkc->nvc", fan, corner[piece])
         keep = np.linalg.norm(np.cross(spots[:, 1] - spots[:, 0], spots[:, 2] - spots[:, 0]), axis=1) / 2 > _SLIVER
@@ -232,13 +258,13 @@ class Laid(OnSkin):
         seen = dot(faces[triangle[piece]], out[row[piece]])[:, 0] > _FACES
         if seen.any():
             seen[seen] = self._seen(spots[keep][seen], out[row[piece]][seen], np.inf if front else window)
-        value = [np.einsum("nvk,nk->nv", fan, distance[piece]) for distance in reach]
-        share = value[0] / np.maximum(value[0] + value[1], np.finfo(float).tiny)
-        over = value[2] / np.maximum(value[2] + value[3], np.finfo(float).tiny)
+        share, lat, hw = lateral(fan, row[piece], corner[piece], d0[piece], d1[piece])
+        d_left, d_right = np.maximum(lat + hw, 0.0), np.maximum(hw - lat, 0.0)
+        over = d_left / np.maximum(d_left + d_right, tiny)
         i = row[piece][:, None]
         along = self.at[i] + (self.at[i + 1] - self.at[i]) * np.clip(share, 0, 1)
         x = 2 * np.clip(over, 0, 1) - 1
-        ids = np.broadcast_to(corners[skin[triangle[piece]]][:, None], fan.shape)
+        ids = np.broadcast_to(self.surface.triangles[skin[triangle[piece]]][:, None], fan.shape)
         return _Soup(ids, fan, along, x), seen
 
     def _seen(self, spots: Array, out: Array, window: float) -> NDArray[np.bool_]:
@@ -323,12 +349,11 @@ def _rim(triangles: NDArray[np.int64], along: Array, x: Array) -> NDArray[np.int
     return np.asarray(pairs[~np.any([one.all(axis=1) for one in outline], axis=0)])
 
 
-def _clipped(pieces: Array, count: NDArray[np.intp], distance: Array) -> tuple[Array, NDArray[np.intp]]:
-    """What of some convex pieces of triangles, as weights of their corners, lies where a distance is 0 or more."""
+def _clip_values(pieces: Array, count: NDArray[np.intp], here: Array) -> tuple[Array, NDArray[np.intp]]:
+    """What of some convex pieces of triangles, as weights of their corners, lies where `here` is 0 or more."""
     size = pieces.shape[1]
     column = np.arange(size)
     after = np.where(column[None] + 1 < count[:, None], column[None] + 1, 0)
-    here = np.einsum("nvk,nk->nv", pieces, distance)
     there = np.take_along_axis(here, after, axis=1)
     there_at = np.take_along_axis(pieces, after[..., None], axis=1)
     valid = column[None] < count[:, None]
@@ -338,7 +363,13 @@ def _clipped(pieces: Array, count: NDArray[np.intp], distance: Array) -> tuple[A
     made = np.stack([pieces, pieces + (there_at - pieces) * share], axis=2).reshape(len(pieces), 2 * size, 3)
     stays = np.stack([inside, crosses], axis=2).reshape(len(pieces), 2 * size)
     order = np.argsort(~stays, axis=1, kind="stable")[:, : size + 1]
-    return np.take_along_axis(made, order[..., None], axis=1), stays.sum(axis=1)
+    kept = np.where(crosses.sum(axis=1) > _MAX_CONVEX_CROSSINGS, 0, stays.sum(axis=1))
+    return np.take_along_axis(made, order[..., None], axis=1), kept
+
+
+def _clipped(pieces: Array, count: NDArray[np.intp], distance: Array) -> tuple[Array, NDArray[np.intp]]:
+    """What of some convex pieces of triangles, as weights of their corners, lies where a distance is 0 or more."""
+    return _clip_values(pieces, count, np.einsum("nvk,nk->nv", pieces, distance))
 
 
 def _fanned(pieces: Array, count: NDArray[np.intp]) -> tuple[NDArray[np.intp], Array]:

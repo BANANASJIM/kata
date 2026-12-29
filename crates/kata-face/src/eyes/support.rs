@@ -397,13 +397,20 @@ impl Support {
         };
         let pole = shared.iris(DVec2::ZERO, rig);
         let [samples, rings] = t.probe.iris;
-        let points: Vec<_> = disk_points(samples, rings)
-            .flat_map(|p| {
-                let gain = shared.local_yaw_gain(p, rig);
-                [shared.iris(p, rig), shared.cornea(p, rig, t)].map(|q| (q, gain))
-            })
+        let (unit_disk, disk_tris) = disk(samples, rings);
+        let iris_base: Vec<_> = unit_disk
+            .iter()
+            .map(|&p| (shared.iris(p, rig), shared.local_yaw_gain(p, rig)))
             .collect();
+        let cornea_base: Vec<_> = unit_disk
+            .iter()
+            .map(|&p| (shared.cornea(p, rig, t), shared.local_yaw_gain(p, rig)))
+            .collect();
+        let rim_clearance = rig.lid_depth + rig.seal_gap_m / skins.width();
         let travel: &[f64] = if turn_deg == 0. { &[0.] } else { &gaze::TRAVEL };
+        let mut swept_iris = vec![DVec3::ZERO; iris_base.len()];
+        let mut swept_cornea = vec![DVec3::ZERO; cornea_base.len()];
+        let mut front_faces = Vec::with_capacity(2 * disk_tris.len());
         let mut setback = from;
         for _ in 0..SETBACK_ROUNDS {
             let back = DVec3::Z * setback;
@@ -416,6 +423,7 @@ impl Support {
             let mut out: f64 = 0.;
             for &follow in travel {
                 let skin = skins.front(follow);
+                let rim = skins.rim(follow);
                 for &fraction in travel {
                     let yaw = fraction * turn_deg;
                     let turn = gaze::turn(forward, yaw, follow * turn_deg);
@@ -425,13 +433,43 @@ impl Support {
                     } else {
                         1.
                     };
-                    for &(p, gain) in &points {
-                        let q = match rig.gaze_mode {
-                            GazeMode::Bone => pivot + turn * (tilt(p, gain) - back - pivot),
-                            GazeMode::Morph => shared.slide(p, rig, yaw, follow * turn_deg) - back,
-                        };
+                    let move_point = |(p, gain): (DVec3, f64)| match rig.gaze_mode {
+                        GazeMode::Bone => pivot + turn * (tilt(p, gain) - back - pivot),
+                        GazeMode::Morph => shared.slide(p, rig, yaw, follow * turn_deg) - back,
+                    };
+                    let mut min_xy = DVec2::INFINITY;
+                    let mut max_xy = DVec2::NEG_INFINITY;
+                    for (dst, &src) in swept_iris.iter_mut().zip(&iris_base) {
+                        let q = move_point(src);
+                        *dst = q;
+                        min_xy = min_xy.min(q.truncate());
+                        max_xy = max_xy.max(q.truncate());
                         for z in skin(q.truncate()).into_iter().filter(|z| z.is_finite()) {
                             out = out.max((q.z + rig.lid_depth - z) / along);
+                        }
+                    }
+                    for (dst, &src) in swept_cornea.iter_mut().zip(&cornea_base) {
+                        let q = move_point(src);
+                        *dst = q;
+                        min_xy = min_xy.min(q.truncate());
+                        max_xy = max_xy.max(q.truncate());
+                        for z in skin(q.truncate()).into_iter().filter(|z| z.is_finite()) {
+                            out = out.max((q.z + rig.lid_depth - z) / along);
+                        }
+                    }
+                    front_faces.clear();
+                    front_faces.extend(disk_tris.iter().map(|tri| tri.map(|i| swept_iris[i as usize])));
+                    front_faces.extend(disk_tris.iter().map(|tri| tri.map(|i| swept_cornea[i as usize])));
+                    // Evaluate swept optics chords against moving rim vertices so recessed rims clear the lid return.
+                    for &r in rim.iter() {
+                        let xy = r.truncate();
+                        if xy.x >= min_xy.x
+                            && xy.x <= max_xy.x
+                            && xy.y >= min_xy.y
+                            && xy.y <= max_xy.y
+                            && let Some((z, _, _)) = skin_hit(&front_faces, xy)
+                        {
+                            out = out.max((z + rim_clearance - r.z) / along);
                         }
                     }
                 }

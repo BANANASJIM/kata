@@ -426,3 +426,25 @@ def test_vowel_visemes_are_rounded_bowls_with_distinct_spread_widths() -> None:
     assert widths["mouth.ih"] > widths["mouth.oh"]
     assert widths["mouth.ee"] > widths["mouth.ou"]
     assert widths["mouth.ee"] > widths["mouth.oh"]
+
+
+def test_inherited_mouth_aa_is_reported_in_kept_without_warning() -> None:
+    source = face_mask()
+    bare_out, bare_report = face.mouth_rig(source)
+    assert bare_report["kept"] == []
+
+    # Attach an inherited pre-authored mouth.aa morph (as head/start carries) on a fresh face.
+    inherited_aa = bare_out["face"].point["morph/mouth.aa"].copy()
+    with_inherited = source.replace(point={"morph/mouth.aa": inherited_aa})
+    out, report = face.mouth_rig(with_inherited)
+    assert report["kept"] == ["mouth.aa"]
+    assert "warnings" not in report
+    np.testing.assert_array_equal(out["face"].point["morph/mouth.aa"], inherited_aa)
+
+    # Explicitly redrawing mouth.aa in lips replaces the inherited morph and clears `kept`.
+    line = [[-0.015, -0.029], [0.0, -0.027], [0.015, -0.029]]
+    lower = [[-0.015, -0.029], [0.0, -0.036], [0.015, -0.029]]
+    redrawn, redrawn_report = face.mouth_rig(with_inherited, lips={"mouth.aa": {"upper": line, "lower": lower}})
+    assert redrawn_report["kept"] == []
+    assert "warnings" not in redrawn_report
+    assert not np.allclose(redrawn["face"].point["morph/mouth.aa"], inherited_aa, atol=5e-4)

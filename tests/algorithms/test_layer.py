@@ -13,9 +13,10 @@ from kata.algorithms.layer import layer_seat, layer_strip, layer_transfer
 from kata.core import packing
 from kata.kernels import native
 from kata.kernels.stroke.band import OnSkin
+from kata.kernels.stroke.cut import _clip_values, _fanned
 from kata.kernels.stroke.draw import Stroke as KernelStroke
 from kata.kernels.stroke.inward import Inward
-from kata.kernels.stroke.line import REST, Surface, profile
+from kata.kernels.stroke.line import REST, Surface, knots, profile, spline
 from tests.algorithms.strokes import covered, in_state, longest_edge, mixed, off_skin, seen_uv, spans
 
 type Array = NDArray[Any]
@@ -1454,3 +1455,349 @@ def test_joint_clearance_coactive_ignores_unrelated_morphs_and_flush_seams() -> 
         len(native.intersecting_faces(cards_fl.point["position"], packing.triangles(cards_fl), touch=0.0)["crossing"])
         == 0
     )
+
+
+def _connected_piece_count(g: Geometry) -> int:
+    tris = packing.triangles(g)
+    if not len(tris):
+        return 0
+    labels = np.arange(len(g.point["position"]))
+    while True:
+        updated = labels.copy()
+        np.minimum.at(updated, tris, labels[tris].min(axis=1, keepdims=True))
+        if np.array_equal(updated, labels):
+            break
+        labels = updated
+    return len(np.unique(labels[tris[:, 0]]))
+
+
+def test_hanging_blade_clearance_smooths_steep_skin_steps_and_clears_rolled_rim_chords() -> None:
+    # 1. Localized sharp 0.65 mm skin step right under a hanging blade and child tuft:
+    # Lipschitz smoothing + fold guard must clear the step without creating shear folds.
+    wall = _wall(41)
+    pts = wall.point["position"].astype(float)
+    step_bump = np.where((pts[:, 0] > 0.022) & (pts[:, 0] < 0.029) & (pts[:, 1] < 0.008), 0.00065, 0.0)
+    stepped = wall.replace(point={"position": np.c_[pts[:, 0], pts[:, 1], step_bump].astype(np.float32)})
+    strokes: dict[str, Any] = {
+        "lash": {
+            "on": "rim.L",
+            "points": [[0.0, 0.0, 0.0005, 0.0002], [0.5, 0.0, 0.004, 0.0002], [1.0, 0.0, 0.0005, 0.0002]],
+            "depth": [0.0006, 0.0012, 0.0006],
+        },
+        "tuft": {
+            "on": "lash",
+            "points": [[0.45, 0.0, 0.0, 0.0], [0.5, 0.0, 0.004, 0.0003]],
+            "width": [0.003, 0.0],
+        },
+    }
+    cards, report = layer_strip(stepped, strokes=strokes, lift_m=0.00015)
+    assert report["self_folds"] == {}
+    assert "warnings" not in report
+    assert not mesh.intersecting_pairs({"cards": cards, "skin": stepped}, self_check=True)["pairs"]
+
+    # 2. Narrow rolled crest passing strictly between coarse blade ray samples so blade chords cut the ridge:
+    # batched triangle-vs-skin refinement must lift the blade clear of the rolled crest.
+    dense = _wall(161)
+    dpts = dense.point["position"].astype(float)
+    crest = 0.0012 * np.exp(-(((dpts[:, 0] - 0.0253) / 0.00035) ** 2)) * np.exp(-(((dpts[:, 1] - 0.003) / 0.002) ** 2))
+    rolled = dense.replace(point={"position": np.c_[dpts[:, 0], dpts[:, 1], crest].astype(np.float32)})
+    wide_blade: dict[str, Any] = {
+        "lash": {
+            "on": "rim.L",
+            "points": [[0.0, 0.0, 0.001, 0.0002], [0.5, 0.0, 0.006, 0.0002], [1.0, 0.0, 0.001, 0.0002]],
+        }
+    }
+    cards_r, report_r = layer_strip(rolled, strokes=wide_blade, lift_m=0.0001, spacing_m=0.0025)
+    assert report_r["self_folds"] == {}
+    assert not mesh.intersecting_pairs({"cards": cards_r, "skin": rolled}, self_check=True)["pairs"]
+
+
+def test_hanging_blade_compressed_tail_pose_avoids_spline_loopback() -> None:
+    # Verify spline() directly: compressing the final chord under rest knots must not flip tangents or overshoot.
+    rest_pts = np.array([[0.0, 0.0, 0.0], [0.010, 0.002, 0.001], [0.020, 0.003, 0.002], [0.030, 0.001, 0.001]])
+    k = knots(rest_pts)
+    compressed = np.array([[0.0, 0.0, 0.0], [0.012, 0.001, 0.001], [0.024, 0.0015, 0.002], [0.0244, 0.00155, 0.002]])
+    sampled = spline(compressed, k, np.linspace(0.0, 1.0, 129))
+    assert float(sampled[:, 0].max()) <= float(compressed[-1, 0]) + 1e-9
+    assert np.all(np.diff(sampled[:, 0]) >= -1e-9)
+
+    # Full hanging blade whose outer wing compresses strongly during blink closure.
+    driver = _opposing_lids()
+    lash: dict[str, Any] = {
+        "lash": {
+            "on": "upper",
+            "points": [
+                [0.0, 0.0, 0.0005, 0.001],
+                [0.4, 0.0, 0.0025, 0.0025],
+                [0.8, 0.002, 0.003, 0.003],
+                [1.0, 0.010, 0.0035, 0.0025],
+            ],
+            "poses": {
+                "blink": [
+                    [0.0, 0.0, -0.0003, 0.0015],
+                    [0.4, 0.0, -0.0015, 0.0025],
+                    [0.8, 0.001, -0.0018, 0.0025],
+                    [1.0, 0.0014, -0.0017, 0.0024],
+                ],
+            },
+        }
+    }
+    cards, report = layer_strip(driver, strokes=lash)
+    assert report["self_folds"] == {}
+    assert "warnings" not in report
+    tris = packing.triangles(cards)
+    for state in (None, "blink"):
+        posed = in_state(cards, state)
+        assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0, state
+
+
+def test_default_coactive_clears_protocol_compounds_including_mouth_and_blink_arc() -> None:
+    wall = _wall(41)
+    at = wall.point["position"].astype(float)
+    # Bump on grid row y=0.010 so the rim at y=0 stays stationary while skin directly under the lash moves forward.
+    band = np.isclose(at[:, 1:2], 0.01)
+    # 1. Pure quadratic blink arc: each alone stays <= 1.0 mm (clear of the 1.2 mm lash),
+    # while half-blink (0.5*blink + 1.0*blink_arc) pushes skin to 1.5 mm, covering an unguarded lash.
+    blink = band * [0.0, 0.0, 0.0010]
+    blink_arc = band * [0.0, 0.0, 0.0010]
+    lash: dict[str, Any] = {
+        "lash": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.01, 0.0012], [0.9, 0.0, 0.01, 0.0012]],
+            "width": 0.002,
+        }
+    }
+    blink_driver = wall.replace(
+        point={
+            "morph/lift": None,
+            "morph/turn.L": None,
+            "morph/turn.R": None,
+            "morph/eye.blink.L": blink.astype(np.float32),
+            "morph/eye.blink_arc.L": blink_arc.astype(np.float32),
+        }
+    )
+    blink_cards, blink_rep = layer_strip(blink_driver, strokes=lash, lift_m=0.0002)
+    assert blink_rep["self_folds"] == {}
+    skin_tris = packing.triangles(blink_driver)
+    card_tris = packing.triangles(blink_cards)
+    for w in (0.25, 0.5, 0.75, 0.9, 1.0):
+        weights = {"eye.blink.L": w, "eye.blink_arc.L": 4.0 * w * (1.0 - w)}
+        assert covered(blink_cards, blink_driver, weights) == 0, w
+        assert (
+            len(
+                native.intersecting_faces(
+                    mixed(blink_cards, weights).point["position"],
+                    card_tris,
+                    mixed(blink_driver, weights).point["position"],
+                    skin_tris,
+                    touch=0.0,
+                )["crossing"]
+            )
+            == 0
+        ), w
+    # Residual arc lift must be attributed to eye.blink_arc.L without bloating full blink (w=1, arc=0).
+    assert float(mixed(blink_cards, {"eye.blink.L": 1.0}).point["position"][:, 2].max()) == pytest.approx(
+        0.0012, abs=1e-5
+    )
+    assert (
+        float(mixed(blink_cards, {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0}).point["position"][:, 2].max()) >= 0.00168
+    )
+    blink_opt_out, _ = layer_strip(blink_driver, strokes=lash, lift_m=0.0002, co_active=[])
+    assert covered(blink_opt_out, blink_driver, {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0}) > 0
+
+    # 2. Protocol compounds with fractional weights: happy (smile=1, mouth.open_smile=1, brow.up=0.5)
+    # and relaxed (blink=0.5, blink_arc=1.0, brow.up=0.2).
+    smile = band * [0.0, 0.0, 0.0008]
+    mouth_open_smile = band * [0.0, 0.0, 0.0008]
+    brow_up = band * [0.0, 0.0, 0.0010]
+    compound_driver = blink_driver.replace(
+        point={
+            "morph/eye.smile.L": smile.astype(np.float32),
+            "morph/mouth.open_smile": mouth_open_smile.astype(np.float32),
+            "morph/brow.up.L": brow_up.astype(np.float32),
+        }
+    )
+    cards, report = layer_strip(compound_driver, strokes=lash, lift_m=0.0002)
+    assert report["self_folds"] == {}
+    ctris = packing.triangles(cards)
+    happy = {"eye.smile.L": 1.0, "mouth.open_smile": 1.0, "brow.up.L": 0.5}
+    relaxed = {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "brow.up.L": 0.2}
+    for mix in (happy, relaxed):
+        assert covered(cards, compound_driver, mix) == 0, mix
+        assert (
+            len(
+                native.intersecting_faces(
+                    mixed(cards, mix).point["position"],
+                    ctris,
+                    mixed(compound_driver, mix).point["position"],
+                    skin_tris,
+                    touch=0.0,
+                )["crossing"]
+            )
+            == 0
+        ), mix
+    opt_out, _ = layer_strip(compound_driver, strokes=lash, lift_m=0.0002, co_active=[])
+    assert covered(opt_out, compound_driver, happy) > 0
+    assert covered(opt_out, compound_driver, relaxed) > 0
+
+
+def test_laid_strip_on_curved_temple_stays_single_welded_piece_without_self_crossings() -> None:
+    # Build a smooth cylindrical brow/temple patch wrapping past 85 deg so facing.z drops below 0.3 (front=False).
+    n_theta, n_y = 49, 17
+    thetas = np.linspace(0.05, np.radians(88.0), n_theta)
+    ys = np.linspace(0.015, 0.045, n_y)
+    radius = 0.065
+    pts = np.array([[radius * np.sin(t), y, radius * np.cos(t)] for y in ys for t in thetas], dtype=np.float64)
+    at = np.arange(len(pts)).reshape(n_y, n_theta)
+    quads = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1, 4)
+    # Curve `brow.L` follows the mid-height row around the curved temple into near-profile orientation.
+    mid_row = n_y // 2
+    marks = {}
+    for i in range(4, n_theta - 4, 2):
+        face_idx = mid_row * (n_theta - 1) + min(i, n_theta - 2)
+        marks[f"brow.L.{i:02}"] = {"face": face_idx, "triangle": 0, "barycentric": [1.0, 0.0, 0.0]}
+    driver = Geometry.polygons(pts.astype(np.float32), quads.reshape(-1), 4).replace(whole={"landmarks": marks})
+    brow_spec: dict[str, Any] = {
+        "brow": {
+            "on": "brow.L",
+            "laid": True,
+            "points": [[0.0, 0.0, 0.0, 0.0], [0.5, 0.0, 0.002, 0.0], [1.0, 0.0, -0.001, 0.0]],
+            "width": [0.0008, 0.0022, 0.0018, 0.0],
+        }
+    }
+    strip, report = layer_strip(driver, strokes=brow_spec, lift_m=0.0002, spacing_m=0.0015)
+    assert report["self_folds"] == {}
+    assert "warnings" not in report
+    assert _connected_piece_count(strip) == 1
+    assert len(native.intersecting_faces(strip.point["position"], packing.triangles(strip), touch=0.0)["crossing"]) == 0
+    assert report["landed"]["brow"] > 0.95
+
+
+def test_clip_values_guards_nonconvex_sign_alternation_and_grazing_curved_triangles() -> None:
+    # 1. Direct unit test: alternating sign pattern [+, -, +, -, +] on a 5-gon (4 crossings, 7 raw kept > size + 1)
+    # and [+, -, +, -] on a 4-gon (bowtie) must zero count rather than overflow or emit bowtie fans, while valid
+    # convex rows in the same batch remain intact.
+    pent = np.array(
+        [[[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5]]],
+        dtype=np.float64,
+    )
+    tri_pad = np.array(
+        [[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]],
+        dtype=np.float64,
+    )
+    batch = np.concatenate([pent, tri_pad], axis=0)
+    counts = np.array([5, 3], dtype=np.intp)
+    vals = np.array([[1.0, -1.0, 1.0, -1.0, 1.0], [1.0, 1.0, -1.0, 0.0, 0.0]], dtype=np.float64)
+    clipped, out_counts = _clip_values(batch, counts, vals)
+    assert clipped.shape[1] == 6
+    assert out_counts.tolist() == [0, 4]
+    piece, fan = _fanned(clipped, out_counts)
+    assert piece.tolist() == [1, 1]
+    assert fan.shape == (2, 3, 3)
+
+    quad = np.array(
+        [[[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]],
+        dtype=np.float64,
+    )
+    q_clipped, q_counts = _clip_values(quad, np.array([4], dtype=np.intp), np.array([[1.0, -1.0, 1.0, -1.0]]))
+    assert q_counts.tolist() == [0]
+    q_piece, _ = _fanned(q_clipped, q_counts)
+    assert len(q_piece) == 0
+
+    # 2. End-to-end curved laid=True strip with a steeply grazing folded triangle spanning the curved band:
+    # must not raise IndexError and must emit zero self-crossings.
+    n_theta, n_y = 33, 13
+    thetas = np.linspace(0.05, np.radians(88.0), n_theta)
+    ys = np.linspace(0.015, 0.045, n_y)
+    radius = 0.065
+    pts = np.array([[radius * np.sin(t), y, radius * np.cos(t)] for y in ys for t in thetas], dtype=np.float64)
+    at = np.arange(len(pts)).reshape(n_y, n_theta)
+    tris = np.concatenate(
+        [
+            np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:]], axis=-1).reshape(-1, 3),
+            np.stack([at[:-1, :-1], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    # Add a deep grazing/straddling fin triangle cutting across multiple curved rows near the profile edge.
+    t_mid = np.radians(65.0)
+    fin_base = len(pts)
+    fin_pts = np.array(
+        [
+            [radius * np.sin(t_mid - 0.12), 0.024, radius * np.cos(t_mid - 0.12) - 0.002],
+            [radius * np.sin(t_mid + 0.12), 0.036, radius * np.cos(t_mid + 0.12) - 0.002],
+            [0.45 * radius * np.sin(t_mid), 0.030, 0.45 * radius * np.cos(t_mid)],
+        ],
+        dtype=np.float64,
+    )
+    pts = np.vstack([pts, fin_pts])
+    tris = np.vstack([tris, np.array([[fin_base, fin_base + 1, fin_base + 2]], dtype=tris.dtype)])
+    mid_row = n_y // 2
+    marks = {}
+    for i in range(3, n_theta - 3, 2):
+        face_idx = mid_row * (n_theta - 1) + min(i, n_theta - 2)
+        marks[f"brow.L.{i:02}"] = {"face": face_idx, "triangle": 0, "barycentric": [1.0, 0.0, 0.0]}
+    driver = Geometry.polygons(pts.astype(np.float32), tris.reshape(-1), 3).replace(whole={"landmarks": marks})
+    brow_spec: dict[str, Any] = {
+        "brow": {
+            "on": "brow.L",
+            "laid": True,
+            "points": [[0.0, 0.0, 0.0, 0.0], [0.5, 0.0, 0.002, 0.0], [1.0, 0.0, -0.001, 0.0]],
+            "width": [0.0012, 0.0024, 0.0018, 0.0],
+        }
+    }
+    strip, report = layer_strip(driver, strokes=brow_spec, lift_m=0.0002, spacing_m=0.002)
+    assert report["self_folds"] == {}
+    assert len(native.intersecting_faces(strip.point["position"], packing.triangles(strip), touch=0.0)["crossing"]) == 0
+
+
+def test_overlapping_compound_mixes_avoid_cumulative_overlift_on_narrow_crest() -> None:
+    # A narrow ridge at (x=0.025625, y=0.005) sits strictly between coarse ray samples (rows at 0.0250/0.0275,
+    # midpoint at 0.02625) so rays miss it and triangle-vs-skin refinement in `_resolve_mixes` must clear both
+    # the 3-term compound (`happy`) and its overlapping sub-pair `(eye.smile.L, mouth.open_smile)` without
+    # stacking redundant lifts from a stale batch.
+    dense = _wall(161)
+    dpts = dense.point["position"].astype(float)
+    crest = np.exp(-(((dpts[:, 0] - 0.025625) / 0.00035) ** 2)) * np.exp(-(((dpts[:, 1] - 0.005) / 0.0015) ** 2))
+    smile = np.c_[np.zeros_like(crest), np.zeros_like(crest), 0.00075 * crest]
+    open_smile = np.c_[np.zeros_like(crest), np.zeros_like(crest), 0.00075 * crest]
+    brow_up = np.c_[np.zeros_like(crest), np.zeros_like(crest), 0.00040 * crest]
+    driver = dense.replace(
+        point={
+            "morph/lift": None,
+            "morph/turn.L": None,
+            "morph/turn.R": None,
+            "morph/eye.smile.L": smile.astype(np.float32),
+            "morph/mouth.open_smile": open_smile.astype(np.float32),
+            "morph/brow.up.L": brow_up.astype(np.float32),
+        }
+    )
+    lash: dict[str, Any] = {
+        "lash": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.005, 0.0010], [0.9, 0.0, 0.005, 0.0010]],
+            "width": 0.002,
+        }
+    }
+    cards, report = layer_strip(driver, strokes=lash, lift_m=0.0001, spacing_m=0.0025)
+    assert report["self_folds"] == {}
+    ctris, stris = packing.triangles(cards), packing.triangles(driver)
+    happy = {"eye.smile.L": 1.0, "mouth.open_smile": 1.0, "brow.up.L": 0.5}
+    pair = {"eye.smile.L": 1.0, "mouth.open_smile": 1.0}
+    for mix in (pair, happy):
+        assert (
+            len(
+                native.intersecting_faces(
+                    mixed(cards, mix).point["position"],
+                    ctris,
+                    mixed(driver, mix).point["position"],
+                    stris,
+                    touch=0.0,
+                )["crossing"]
+            )
+            == 0
+        ), mix
+    # In `happy`, skin crest peaks at 0.75 + 0.75 + 0.5*0.40 = 1.70 mm, so required clearance is 1.80 mm.
+    # A stale batch double-lifts to ~2.40 mm; sequential live-grid refinement stays right at 1.80 mm.
+    happy_z_max = float(mixed(cards, happy).point["position"][:, 2].max())
+    assert happy_z_max == pytest.approx(0.0018, abs=2e-5)

@@ -73,7 +73,7 @@ impl<'a> Eye<'a> {
         });
         let skins = face
             .filter(|_| !support.moving_white())
-            .and_then(|(mesh, rig)| Some((rig, Skins::new(mesh, &xyz, scale, o.side)?)));
+            .and_then(|(mesh, rig)| Some((rig, Skins::new(mesh, &xyz, scale, o)?)));
         let clearance = skins.map_or_else(Clearance::default, |(rig, skins)| {
             let height = (high.y - low.y) / o.width;
             support.cover(t, rig, d, height, &skins)
@@ -158,10 +158,13 @@ impl<'a> Eye<'a> {
 
 /// The skin around one eye.
 pub struct Skins {
+    width: f64,
     open: Vec<[DVec3; 3]>,
     shut: Vec<[DVec3; 3]>,
     /// With the lids following a full look down and up.
     looks: Option<[Vec<[DVec3; 3]>; 2]>,
+    rim_open: Vec<DVec3>,
+    rim_looks: Option<[Vec<DVec3>; 2]>,
 }
 
 /// The skin near an eye in its frame, each point moved by what `shift` says of it in space.
@@ -181,23 +184,63 @@ pub fn near_skin(
 
 impl Skins {
     #[must_use]
-    pub fn new(mesh: &kata_model::Mesh, xyz: &[DVec3], scale: DVec3, side: &str) -> Option<Self> {
+    pub fn new(mesh: &kata_model::Mesh, xyz: &[DVec3], scale: DVec3, o: &Opening) -> Option<Self> {
+        let ring = o.ring();
         let moved = |name: &str| {
-            let name = sided(name, side);
+            let name = sided(name, o.side);
             let (_, morph) = mesh.morphs.iter().find(|(n, _)| *n == name)?;
             let shift = |v: usize| DVec3::from(morph.positions[v].map(f64::from));
-            Some(near_skin(mesh, xyz, scale, shift))
+            Some((
+                near_skin(mesh, xyz, scale, shift),
+                ring.iter().map(|&v| xyz[v] + shift(v) / scale).collect::<Vec<_>>(),
+            ))
+        };
+        let (shut, _) = moved(BLINK)?;
+        let (looks, rim_looks) = match moved("eye.look_down").zip(moved("eye.look_up")) {
+            Some(((d_skin, d_rim), (u_skin, u_rim))) => (Some([d_skin, u_skin]), Some([d_rim, u_rim])),
+            None => (None, None),
         };
         Some(Self {
+            width: o.width,
             open: near_skin(mesh, xyz, scale, |_| DVec3::ZERO),
-            shut: moved(BLINK)?,
-            looks: moved("eye.look_down").zip(moved("eye.look_up")).map(Into::into),
+            shut,
+            looks,
+            rim_open: ring.iter().map(|&v| xyz[v]).collect(),
+            rim_looks,
         })
     }
 
+    #[must_use]
+    pub const fn width(&self) -> f64 {
+        self.width
+    }
+
     /// The lids following other looks, down and up.
-    pub fn follow(&mut self, looks: [Vec<[DVec3; 3]>; 2]) {
+    pub fn follow(&mut self, looks: [Vec<[DVec3; 3]>; 2], rim_looks: [Vec<DVec3>; 2]) {
         self.looks = Some(looks);
+        self.rim_looks = Some(rim_looks);
+    }
+
+    /// Opening rim vertices at the given vertical gaze follow fraction in `[-1, 1]`.
+    #[must_use]
+    pub fn rim(&self, follow: f64) -> Cow<'_, [DVec3]> {
+        match &self.rim_looks {
+            Some(looks) if follow != 0. => {
+                let end = &looks[usize::from(follow > 0.)];
+                if follow.abs() == 1. {
+                    Cow::Borrowed(end.as_slice())
+                } else {
+                    Cow::Owned(
+                        self.rim_open
+                            .iter()
+                            .zip(end)
+                            .map(|(&a, &b)| a.lerp(b, follow.abs()))
+                            .collect(),
+                    )
+                }
+            }
+            _ => Cow::Borrowed(self.rim_open.as_slice()),
+        }
     }
 
     /// Interpolate the moving triangles before projecting them. A partial look can cover a different point.

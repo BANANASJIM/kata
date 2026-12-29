@@ -7,10 +7,20 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from kata.kernels.native.mesh import intersecting_faces, intersection_segments
 from kata.kernels.stroke.band import faces_front
 from kata.kernels.stroke.check import stroke_triangles
 from kata.kernels.stroke.cut import Cut
+from kata.kernels.stroke.guard import (
+    ARC_WEIGHTS,
+    HEADROOM,
+    MAX_SLOPE,
+    CrossSpec,
+    apply_shift,
+    batch_cross_shifts,
+    row_steps,
+    safe_shift,
+    smooth_rows,
+)
 from kata.kernels.stroke.line import REST, XYZ, Surface, unit
 
 if TYPE_CHECKING:
@@ -26,32 +36,19 @@ type Array = NDArray[np.float64]
 _CLOSURE_WEIGHTS = (0.25, 0.5, 0.75, 0.9, 1.0)
 _MAX_ROUNDS = 8
 _COACTIVE_ROUNDS = 6
-# Extra safety headroom above `_OVER` so f32 roundoff keeps zero crossings and zero touches.
-_HEADROOM = 1.5
-# Maximum clearance slope along a strip (dz / ds) so localized lifts never shear a thick strip into itself.
-_MAX_SLOPE = 0.25
-_AXIS_DOT_LIMIT = 0.9
-_DET_EPS = 1e-12
-_CLIP_EPS = 1e-15
-_TRI_CORNERS = 3
 _MAX_CUT_PASSES = 64
+_MIN_MIX = 2
 
 
 @dataclass(frozen=True)
 class _Target:
     """Stroke geometry and earlier occluders shared across rest, pose, and co-active clearance passes."""
 
-    tris: NDArray[np.uint32]
+    spec: CrossSpec
     occluders: Sequence[tuple[Drawn | Cut, NDArray[np.uint32]]]
-    out: Array
-    clear_gap: float
-    cols: int | None
+    closed: bool
     steps: Array | None
     edges: tuple[NDArray[np.intp], NDArray[np.intp], Array] | None
-
-    @property
-    def is_drawn(self) -> bool:
-        return self.cols is not None
 
 
 def _out_vectors(line: Drawn | Cut) -> Array:
@@ -69,11 +66,6 @@ def _out_vectors(line: Drawn | Cut) -> Array:
     return facing
 
 
-def _row_steps(rest: Array) -> Array:
-    """Minimum physical edge length between consecutive rows so inner bend edges never shear into folds."""
-    return np.asarray(np.linalg.norm(np.diff(rest, axis=0), axis=2).min(axis=1), dtype=float)
-
-
 def _cut_edges(rest: Array, tris: NDArray[np.uint32]) -> tuple[NDArray[np.intp], NDArray[np.intp], Array]:
     """Undirected mesh edges and lengths of a Cut stroke for Lipschitz-bounded vertex smoothing."""
     if not len(tris):
@@ -88,18 +80,6 @@ def _cut_edges(rest: Array, tris: NDArray[np.uint32]) -> tuple[NDArray[np.intp],
     return u, v, lengths
 
 
-def _smooth_rows(extra: Array, steps: Array) -> Array:
-    """Lipschitz-bounded row envelope: never lowers clearance and caps slope to prevent shear self-folds."""
-    if not float(extra.max(initial=0.0)):
-        return extra
-    smoothed = extra.copy()
-    for i in range(1, len(smoothed)):
-        smoothed[i] = max(smoothed[i], smoothed[i - 1] - _MAX_SLOPE * float(steps[i - 1]))
-    for i in range(len(smoothed) - 2, -1, -1):
-        smoothed[i] = max(smoothed[i], smoothed[i + 1] - _MAX_SLOPE * float(steps[i]))
-    return smoothed
-
-
 def _smooth_cut(extra: Array, edges: tuple[NDArray[np.intp], NDArray[np.intp], Array]) -> Array:
     """Lipschitz-bounded vertex envelope over Cut mesh edges so isolated vertices never spike."""
     if not float(extra.max(initial=0.0)):
@@ -107,7 +87,7 @@ def _smooth_cut(extra: Array, edges: tuple[NDArray[np.intp], NDArray[np.intp], A
     u, v, lengths = edges
     if not len(u):
         return extra
-    drop = _MAX_SLOPE * lengths
+    drop = MAX_SLOPE * lengths
     smoothed = extra.copy()
     for _ in range(min(len(smoothed), _MAX_CUT_PASSES)):
         before = smoothed.copy()
@@ -118,149 +98,33 @@ def _smooth_cut(extra: Array, edges: tuple[NDArray[np.intp], NDArray[np.intp], A
     return smoothed
 
 
-def _smooth(ctx: _Target, total: Array, row_steps: Array | None) -> Array:
-    if row_steps is not None:
-        return _smooth_rows(total, row_steps)
+def _smooth(ctx: _Target, total: Array, steps: Array | None) -> Array:
+    if steps is not None:
+        return smooth_rows(total, steps)
     if ctx.edges is not None:
         return _smooth_cut(total, ctx.edges)
     return total
 
 
-def _plane_eval(tri_2d: Array, heights: Array, pts_2d: Array) -> Array | None:
-    """Evaluate linear height of `tri_2d` at 2D points via barycentric coordinates, or None if edge-on."""
-    e0 = tri_2d[1] - tri_2d[0]
-    e1 = tri_2d[2] - tri_2d[0]
-    det = float(e0[0] * e1[1] - e0[1] * e1[0])
-    if abs(det) <= _DET_EPS:
-        return None
-    d = pts_2d - tri_2d[0]
-    u = (d[:, 0] * e1[1] - d[:, 1] * e1[0]) / det
-    v = (e0[0] * d[:, 1] - e0[1] * d[:, 0]) / det
-    return np.asarray(heights[0] + u * (heights[1] - heights[0]) + v * (heights[2] - heights[0]), dtype=float)
-
-
-def _clip_2d(poly: list[Array], tri_2d: Array) -> list[Array]:
-    """Clip a 2D polygon to the interior of `tri_2d` (handling either winding)."""
-    e0 = tri_2d[1] - tri_2d[0]
-    e1 = tri_2d[2] - tri_2d[0]
-    sign = 1.0 if float(e0[0] * e1[1] - e0[1] * e1[0]) >= 0.0 else -1.0
-    for i in range(_TRI_CORNERS):
-        if not poly:
-            return []
-        p0, p1 = tri_2d[i], tri_2d[(i + 1) % _TRI_CORNERS]
-        edge = p1 - p0
-        out: list[Array] = []
-        prev = poly[-1]
-        prev_d = sign * float(edge[0] * (prev[1] - p0[1]) - edge[1] * (prev[0] - p0[0]))
-        for curr in poly:
-            curr_d = sign * float(edge[0] * (curr[1] - p0[1]) - edge[1] * (curr[0] - p0[0]))
-            if (curr_d >= 0.0) != (prev_d >= 0.0):
-                denom = prev_d - curr_d
-                if abs(denom) > _CLIP_EPS:
-                    out.append(prev + (prev_d / denom) * (curr - prev))
-            if curr_d >= 0.0:
-                out.append(curr)
-            prev, prev_d = curr, curr_d
-        poly = out
-    return poly
-
-
-def _overlap_depth(b_tri: Array, a_tri: Array, direction: Array) -> float:
-    """Exact maximum shift along `direction` needed so `b_tri` clears `a_tri` over their projected overlap."""
-    ref = np.array([1.0, 0.0, 0.0]) if abs(float(direction[0])) < _AXIS_DOT_LIMIT else np.array([0.0, 1.0, 0.0])
-    u = unit(np.cross(direction, ref))
-    v = np.cross(direction, u)
-    b2 = np.column_stack([b_tri @ u, b_tri @ v])
-    a2 = np.column_stack([a_tri @ u, a_tri @ v])
-    hb = b_tri @ direction
-    ha = a_tri @ direction
-    poly = _clip_2d([b2[0], b2[1], b2[2]], a2)
-    if poly:
-        pts = np.asarray(poly, dtype=float)
-        zb = _plane_eval(b2, hb, pts)
-        za = _plane_eval(a2, ha, pts)
-        if zb is not None and za is not None:
-            return max(0.0, float((za - zb).max()))
-    return max(0.0, float(ha.max() - hb.min()))
-
-
-def _batch_shift(ctx: _Target, b_pts: Array, occluder_poses: Sequence[tuple[Array, NDArray[np.uint32]]]) -> Array:
-    """Forward clearance needed along `ctx.out` for `b` to clear all overlapping occluders in one batched BVH call."""
-    extra = np.zeros(len(ctx.out), dtype=float)
-    b_flat = b_pts.reshape(-1, XYZ)
-    b_min = b_flat.min(axis=0)
-    b_max = b_flat.max(axis=0) + ctx.clear_gap
-    kept: list[tuple[Array, NDArray[np.uint32]]] = []
-    meshes: list[tuple[NDArray[np.float32], NDArray[np.uint32]]] = [(b_flat.astype(np.float32), ctx.tris)]
-    parents: list[NDArray[np.uint32]] = [np.arange(len(ctx.tris), dtype=np.uint32)]
-    for a_pts, a_tris in occluder_poses:
-        a_flat = a_pts.reshape(-1, XYZ)
-        if (b_max < a_flat.min(axis=0)).any() or (a_flat.max(axis=0) + ctx.clear_gap < b_min).any():
-            continue
-        kept.append((a_flat, a_tris))
-        meshes.append((a_flat.astype(np.float32), a_tris))
-        parents.append(np.arange(len(a_tris), dtype=np.uint32))
-    if not kept:
-        return extra
-    pairs = [(0, i + 1) for i in range(len(kept))]
-    for _, idx, report in intersection_segments(meshes, parents, pairs):
-        a_flat, a_tris = kept[idx - 1]
-        hit_pairs = [
-            (int(seg["triangles"][0]), int(seg["triangles"][1])) for seg in report["segments"] if seg["kind"] == "cross"
-        ]
-        hit_pairs.extend((int(bi), int(ai)) for bi, ai in report["coplanar"])
-        for bi, ai in hit_pairs:
-            b_verts = ctx.tris[bi]
-            a_verts = a_tris[ai]
-            b_tri = b_flat[b_verts]
-            a_tri = a_flat[a_verts]
-            if ctx.cols is not None:
-                for row in np.unique(b_verts // ctx.cols):
-                    direction = ctx.out[int(row)]
-                    need = _overlap_depth(b_tri, a_tri, direction) + ctx.clear_gap
-                    extra[int(row)] = max(extra[int(row)], need)
-            else:
-                for vertex in b_verts:
-                    v_idx = int(vertex)
-                    direction = ctx.out[v_idx]
-                    need = _overlap_depth(b_tri, a_tri, direction) + ctx.clear_gap
-                    extra[v_idx] = max(extra[v_idx], need)
-    return extra
-
-
-def _apply_shift(points: Array, ctx: _Target, shift: Array) -> Array:
-    if ctx.is_drawn:
-        return np.asarray(points + ctx.out[:, None] * shift[:, None, None])
-    return np.asarray(points + ctx.out * shift[:, None])
-
-
-def _safe_total(orig: Array, ctx: _Target, total: Array) -> tuple[Array, Array]:
-    """Apply `total`, falling back to a uniform shift if uneven shifts would fold a strip."""
-    moved = _apply_shift(orig, ctx, total)
-    if float(total.max() - total.min()) > 0.0:
-        before = len(intersecting_faces(orig.reshape(-1, XYZ).astype(np.float32), ctx.tris, touch=0.0)["crossing"])
-        after = len(intersecting_faces(moved.reshape(-1, XYZ).astype(np.float32), ctx.tris, touch=0.0)["crossing"])
-        if after > before:
-            total = np.full_like(total, float(total.max()))
-            moved = _apply_shift(orig, ctx, total)
-    return total, moved
+def _guard(orig: Array, ctx: _Target, total: Array) -> tuple[Array, Array]:
+    return safe_shift(orig, ctx.spec.tris, ctx.spec.out, total, closed=ctx.closed)
 
 
 def _resolve_rest(ctx: _Target, states: dict[str, Array]) -> float:
     base = {k: v.copy() for k, v in states.items()}
-    total = np.zeros(len(ctx.out), dtype=float)
+    total = np.zeros(len(ctx.spec.out), dtype=float)
     rest_occluders = [(other.states[REST], a_tris) for other, a_tris in ctx.occluders]
     for _ in range(_MAX_ROUNDS):
-        step = _batch_shift(ctx, states[REST], rest_occluders)
+        step = batch_cross_shifts([(states[REST], rest_occluders)], ctx.spec)[0]
         if not float(step.max(initial=0.0)):
             break
         total = _smooth(ctx, total + step, ctx.steps)
         for orig in base.values():
-            total, _ = _safe_total(orig, ctx, total)
+            total, _ = _guard(orig, ctx, total)
             if float(total.max() - total.min()) == 0.0:
                 break
         for key, orig in base.items():
-            states[key] = _apply_shift(orig, ctx, total)
+            states[key] = apply_shift(orig, ctx.spec.out, total)
     return float(total.max(initial=0.0))
 
 
@@ -268,60 +132,135 @@ def _resolve_state(ctx: _Target, name: str, states: dict[str, Array]) -> float:
     rest = states[REST]
     orig = states.get(name, rest).copy()
     target = orig.copy()
-    state_steps = None if ctx.steps is None else np.minimum(ctx.steps, _row_steps(orig))
-    total = np.zeros(len(ctx.out), dtype=float)
+    state_steps = None if ctx.steps is None else np.minimum(ctx.steps, row_steps(orig))
+    total = np.zeros(len(ctx.spec.out), dtype=float)
     for _ in range(_MAX_ROUNDS):
-        step = np.zeros(len(ctx.out), dtype=float)
-        for weight in _CLOSURE_WEIGHTS:
-            b_at = rest * (1.0 - weight) + target * weight
-            occluder_poses = [
-                (other.states[REST] * (1.0 - weight) + other.states.get(name, other.states[REST]) * weight, a_tris)
-                for other, a_tris in ctx.occluders
-            ]
-            step = np.maximum(step, _batch_shift(ctx, b_at, occluder_poses) / weight)
+        poses = [
+            (
+                rest * (1.0 - w) + target * w,
+                [
+                    (other.states[REST] * (1.0 - w) + other.states.get(name, other.states[REST]) * w, a_tris)
+                    for other, a_tris in ctx.occluders
+                ],
+            )
+            for w in _CLOSURE_WEIGHTS
+        ]
+        shifts = batch_cross_shifts(poses, ctx.spec)
+        step = np.zeros(len(ctx.spec.out), dtype=float)
+        for w, found in zip(_CLOSURE_WEIGHTS, shifts, strict=True):
+            step = np.maximum(step, found / w)
         if not float(step.max(initial=0.0)):
             break
         total = _smooth(ctx, total + step, state_steps)
-        total, target = _safe_total(orig, ctx, total)
+        total, target = _guard(orig, ctx, total)
     peak = float(total.max(initial=0.0))
     if peak > 0.0:
         states[name] = target
     return peak
 
 
-def _resolve_coactive(ctx: _Target, pair: tuple[str, str], states: dict[str, Array]) -> float:
-    first, second = pair
+def _resolve_arc(ctx: _Target, linear: str, arc: str, states: dict[str, Array]) -> float:
     rest = states[REST]
-    active = [key for key in pair if key in states] or list(pair)
-    orig = {key: states.get(key, rest).copy() for key in active}
-    comb_orig = states.get(first, rest) + states.get(second, rest) - rest
-    pair_steps = None if ctx.steps is None else np.minimum(ctx.steps, _row_steps(comb_orig))
-    occluder_poses = [
-        (
-            other.states.get(first, other.states[REST])
-            + other.states.get(second, other.states[REST])
-            - other.states[REST],
-            a_tris,
-        )
-        for other, a_tris in ctx.occluders
-    ]
-    total = np.zeros(len(ctx.out), dtype=float)
+    orig_arc = states.get(arc, rest).copy()
+    lin_delta = states.get(linear, rest) - rest
+    half_orig = rest + 0.5 * lin_delta + (orig_arc - rest)
+    arc_steps = (
+        None if ctx.steps is None else np.minimum(ctx.steps, np.minimum(row_steps(orig_arc), row_steps(half_orig)))
+    )
+    total = np.zeros(len(ctx.spec.out), dtype=float)
+    target_arc = orig_arc.copy()
     for _ in range(_COACTIVE_ROUNDS):
-        b_comb = states.get(first, rest) + states.get(second, rest) - rest
-        step = _batch_shift(ctx, b_comb, occluder_poses)
+        arc_delta = target_arc - rest
+        poses = [
+            (
+                rest + w * lin_delta + 4.0 * w * (1.0 - w) * arc_delta,
+                [
+                    (
+                        other.states[REST]
+                        + w * (other.states.get(linear, other.states[REST]) - other.states[REST])
+                        + 4.0 * w * (1.0 - w) * (other.states.get(arc, other.states[REST]) - other.states[REST]),
+                        a_tris,
+                    )
+                    for other, a_tris in ctx.occluders
+                ],
+            )
+            for w in ARC_WEIGHTS
+        ]
+        shifts = batch_cross_shifts(poses, ctx.spec)
+        step = np.zeros(len(ctx.spec.out), dtype=float)
+        for w, found in zip(ARC_WEIGHTS, shifts, strict=True):
+            step = np.maximum(step, found / (4.0 * w * (1.0 - w)))
         if not float(step.max(initial=0.0)):
             break
-        total = _smooth(ctx, total + step, pair_steps)
-        total, _ = _safe_total(comb_orig, ctx, total)
-        share = total / len(active)
-        for key in active:
-            share_k, _ = _safe_total(orig[key], ctx, share)
-            if float(share_k.min()) > float(share.min()):
-                total = share_k * len(active)
-                share = share_k
-        for key in active:
-            states[key] = _apply_shift(orig[key], ctx, share)
-    return float(total.max(initial=0.0))
+        total = _smooth(ctx, total + step, arc_steps)
+        total, _ = _guard(half_orig, ctx, total)
+        total, target_arc = _guard(orig_arc, ctx, total)
+    peak = float(total.max(initial=0.0))
+    if peak > 0.0:
+        states[arc] = target_arc
+    return peak
+
+
+def _combined_pose(states: dict[str, Array], mix: Sequence[tuple[str, float]]) -> Array:
+    rest = states[REST]
+    return np.asarray(rest + sum(w * (states.get(m, rest) - rest) for m, w in mix))
+
+
+def _resolve_mix(ctx: _Target, mix: tuple[tuple[str, float], ...], states: dict[str, Array]) -> float:
+    rest = states[REST]
+    receivers = [(m, w) for m, w in mix if m in states] or list(mix)
+    orig = {m: states.get(m, rest).copy() for m, _ in receivers}
+    comb_orig = _combined_pose(states, mix)
+    mix_steps = None if ctx.steps is None else np.minimum(ctx.steps, row_steps(comb_orig))
+    occluder_poses = [(_combined_pose(dict(other.states), mix), a_tris) for other, a_tris in ctx.occluders]
+    denom = sum(w * w for _, w in receivers)
+    total = np.zeros(len(ctx.spec.out), dtype=float)
+    for _ in range(_COACTIVE_ROUNDS):
+        b_comb = _combined_pose(states, mix)
+        step = batch_cross_shifts([(b_comb, occluder_poses)], ctx.spec)[0]
+        if not float(step.max(initial=0.0)):
+            break
+        total = _smooth(ctx, total + step, mix_steps)
+        total, _ = _guard(comb_orig, ctx, total)
+        for m, w in receivers:
+            share = total * (w / denom)
+            safe_m, _ = _guard(orig[m], ctx, share)
+            if float(safe_m.min()) > float(share.min()):
+                total = safe_m * (denom / w)
+        for m, w in receivers:
+            states[m] = apply_shift(orig[m], ctx.spec.out, total * (w / denom))
+    return max((float((total * (w / denom)).max(initial=0.0)) for _, w in receivers), default=0.0)
+
+
+def _active_mixes(surface: Surface, active_set: set[str]) -> list[tuple[tuple[str, float], ...]]:
+    raw: list[tuple[tuple[str, float], ...]] = [
+        tuple(sorted(((a, 1.0), (b, 1.0)))) for a, b in surface.co_active if a in active_set and b in active_set
+    ]
+    for mix in surface.co_mixes:
+        active = tuple(sorted((m, w) for m, w in mix if m in active_set and w > 0.0))
+        if len(active) >= _MIN_MIX:
+            raw.append(active)
+    return sorted(dict.fromkeys(raw), key=len)
+
+
+def _resolve_mixes(ctx: _Target, surface: Surface, active_set: set[str], states: dict[str, Array]) -> float:
+    mixes = _active_mixes(surface, active_set)
+    if not mixes:
+        return 0.0
+    # Batch-check all active mixes in one BVH pass so already-clear mixes cost zero per-mix calls.
+    poses = [
+        (
+            _combined_pose(states, mix),
+            [(_combined_pose(dict(other.states), mix), a_tris) for other, a_tris in ctx.occluders],
+        )
+        for mix in mixes
+    ]
+    initial = batch_cross_shifts(poses, ctx.spec)
+    peak = 0.0
+    for mix, hit in zip(mixes, initial, strict=True):
+        if float(hit.max(initial=0.0)):
+            peak = max(peak, _resolve_mix(ctx, mix, states))
+    return peak
 
 
 def clear_strokes(
@@ -341,15 +280,18 @@ def clear_strokes(
     occluders = [(other, tris) for other in eligible if len(tris := stroke_triangles(other))]
     if not occluders:
         return target
-    is_cut = isinstance(target, Cut)
-    ctx = _Target(
+    spec = CrossSpec(
         tris=b_tris,
-        occluders=occluders,
         out=_out_vectors(target),
-        clear_gap=gap * _HEADROOM,
-        cols=None if is_cut else target.states[REST].shape[1],
-        steps=None if is_cut else _row_steps(target.states[REST]),
-        edges=_cut_edges(target.states[REST], b_tris) if is_cut else None,
+        clear_gap=gap * HEADROOM,
+        cols=None if isinstance(target, Cut) else target.states[REST].shape[1],
+    )
+    ctx = _Target(
+        spec=spec,
+        occluders=occluders,
+        closed=False if isinstance(target, Cut) else target.front is None,
+        steps=None if isinstance(target, Cut) else row_steps(target.states[REST]),
+        edges=_cut_edges(target.states[REST], b_tris) if isinstance(target, Cut) else None,
     )
     states = {k: v.copy() for k, v in target.states.items()}
     peak = _resolve_rest(ctx, states)
@@ -357,9 +299,10 @@ def clear_strokes(
     for name in names:
         peak = max(peak, _resolve_state(ctx, name, states))
     active_set = set(names)
-    for pair in surface.co_active:
-        if pair[0] in active_set and pair[1] in active_set:
-            peak = max(peak, _resolve_coactive(ctx, pair, states))
+    for linear, arc in surface.arc_pairs:
+        if linear in active_set and arc in active_set:
+            peak = max(peak, _resolve_arc(ctx, linear, arc, states))
+    peak = max(peak, _resolve_mixes(ctx, surface, active_set, states))
     if peak == 0.0:
         return target
     if isinstance(target, Cut):
