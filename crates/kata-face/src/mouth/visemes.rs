@@ -51,7 +51,7 @@ fn parametric_targets(
     let w = frame.width;
     let jaw_rot = DQuat::from_axis_angle(frame.right, (spec.jaw_deg * scale).to_radians());
     let sep = if spec.sealed {
-        d.seal_gap_m.max(w * sealed_sep_ratio)
+        d.seal_gap_m.max(w * sealed_sep_ratio * scale)
     } else {
         d.seal_gap_m
     };
@@ -104,6 +104,24 @@ fn parametric_targets(
 
 type EvaluatedPose = (Vec<[f32; 3]>, Vec<[f32; 3]>, super::lips::LipMeasurement, usize);
 
+fn eval_shifts(face: &Mesh, opening: &MouthOpening, frame: &MouthFrame, shifts: Vec<[f32; 3]>) -> EvaluatedPose {
+    let posed_positions: Vec<[f32; 3]> = face
+        .positions
+        .iter()
+        .zip(&shifts)
+        .map(|(p, s)| [p[0] + s[0], p[1] + s[1], p[2] + s[2]])
+        .collect();
+
+    let profile = measure_profile(&posed_positions, &face.indices, opening, frame);
+    let posed_mesh = Mesh {
+        positions: posed_positions.clone().into(),
+        indices: face.indices.clone(),
+        ..Mesh::default()
+    };
+    let reversed_triangles = reversals(face, &posed_mesh).len();
+    (shifts, posed_positions, profile, reversed_triangles)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_pose(
     face: &Mesh,
@@ -121,21 +139,7 @@ fn eval_pose(
 
     let delta = field.spread_and_relax(face, opening, frame, &upper_deltas, &lower_deltas, relax);
     let shifts: Vec<[f32; 3]> = delta.iter().map(|p| p.as_vec3().to_array()).collect();
-    let posed_positions: Vec<[f32; 3]> = face
-        .positions
-        .iter()
-        .zip(&shifts)
-        .map(|(p, s)| [p[0] + s[0], p[1] + s[1], p[2] + s[2]])
-        .collect();
-
-    let profile = measure_profile(&posed_positions, &face.indices, opening, frame);
-    let posed_mesh = Mesh {
-        positions: posed_positions.clone().into(),
-        indices: face.indices.clone(),
-        ..Mesh::default()
-    };
-    let reversed_triangles = reversals(face, &posed_mesh).len();
-    (shifts, posed_positions, profile, reversed_triangles)
+    eval_shifts(face, opening, frame, shifts)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -185,6 +189,28 @@ fn solve_parametric_pose(
             if best.2.lip_crossings == 0 && best.2.self_intersections == 0 && best.3 == 0 {
                 break;
             }
+        }
+    }
+    if best.2.lip_crossings > 0 || best.2.self_intersections > 0 || best.3 > 0 {
+        let base_shifts = best.0.clone();
+        let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+        let mut clean: Option<EvaluatedPose> = None;
+        for _ in 0..6 {
+            let mid = f32::midpoint(lo, hi);
+            let scaled: Vec<[f32; 3]> = base_shifts
+                .iter()
+                .map(|s| [s[0] * mid, s[1] * mid, s[2] * mid])
+                .collect();
+            let cand = eval_shifts(face, opening, frame, scaled);
+            if cand.2.lip_crossings == 0 && cand.2.self_intersections == 0 && cand.3 == 0 {
+                lo = mid;
+                clean = Some(cand);
+            } else {
+                hi = mid;
+            }
+        }
+        if let Some(cand) = clean {
+            best = cand;
         }
     }
     best

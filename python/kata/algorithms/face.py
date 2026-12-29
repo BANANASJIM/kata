@@ -3,7 +3,7 @@
 import base64
 import math
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, TypedDict
 
 import numpy as np
@@ -500,14 +500,268 @@ def _mouth_mesh(face: Geometry) -> dict[str, Any]:
     return packing.marked_mesh(topology)
 
 
-def _drive_attachment(part: Geometry, rig: Skeleton, driver: Mapping[str, Any], pivot: Sequence[float]) -> Geometry:
+_ATTACHMENT_AABB_PAD_M = 1e-4
+_DERIVED_MOUTH_EXPRESSIONS: dict[str, tuple[str, ...]] = {
+    "mouth.open_smile": ("mouth.open", "mouth.smile"),
+    "mouth.surprised": ("mouth.oh",),
+}
+
+
+def _drive_attachment(
+    part: Geometry,
+    rig: Skeleton,
+    driver: Mapping[str, Any],
+    pivot: Sequence[float],
+    strip_morphs: Collection[str],
+) -> Geometry:
     arm = part.point["position"] - np.asarray(pivot)
-    columns = {packing.MORPH + name: arm @ rotation - arm for name, rotation in driver["rotations"].items()}
+    columns: dict[str, Any] = {
+        key: None
+        for name in strip_morphs
+        if (key := packing.MORPH + name) in part.point and name not in driver["rotations"]
+    }
+    columns.update({packing.MORPH + name: arm @ rotation - arm for name, rotation in driver["rotations"].items()})
     if "skin_joint" in part.point:
         return part.replace(point=columns)
     columns["skin_joint"] = np.full((len(arm), 1), driver["joint"], np.uint16)
     columns["skin_weight"] = np.ones((len(arm), 1), np.float32)
     return part.replace(point=columns, whole={"joints": rig.names})
+
+
+def _mesh_positions(part: Geometry) -> NDArray[np.float32]:
+    if "position" not in part.point:
+        return np.empty((0, 3), dtype=np.float32)
+    return np.ascontiguousarray(part.point["position"], dtype=np.float32)
+
+
+def _mesh_triangles(part: Geometry) -> NDArray[np.uint32]:
+    if not len(part.face.get("size", ())):
+        return np.empty((0, 3), dtype=np.uint32)
+    return np.ascontiguousarray(packing.triangles(part), dtype=np.uint32)
+
+
+def _active_morph_recipe(
+    part: Geometry, rows: Sequence[tuple[str, float]], scale: float
+) -> tuple[tuple[str, float], ...]:
+    totals: dict[str, float] = {}
+    for morph_name, weight in rows:
+        if packing.MORPH + morph_name not in part.point:
+            continue
+        effective = weight * scale
+        if effective != 0.0:
+            totals[morph_name] = totals.get(morph_name, 0.0) + effective
+    return tuple(sorted((name, val) for name, val in totals.items() if val != 0.0))
+
+
+def _pose_delta(
+    part: Geometry, recipe: Sequence[tuple[str, float]], subset: NDArray[np.intp] | None = None
+) -> NDArray[np.float32] | None:
+    delta: NDArray[np.float32] | None = None
+    for morph_name, weight in recipe:
+        col = np.asarray(part.point[packing.MORPH + morph_name], dtype=np.float32)
+        term = (col[subset] if subset is not None else col) * np.float32(weight)
+        delta = term if delta is None else delta + term
+    return delta
+
+
+def _attachment_bounds(
+    attachments: Mapping[str, Geometry],
+    pose_rows: Sequence[Sequence[tuple[str, float]]],
+    max_weight: float,
+) -> tuple[NDArray[np.float32], NDArray[np.float32]] | None:
+    lo: NDArray[np.float32] | None = None
+    hi: NDArray[np.float32] | None = None
+    for part in attachments.values():
+        pos = _mesh_positions(part)
+        if not len(pos):
+            continue
+        max_abs = np.zeros_like(pos)
+        for rows in pose_rows:
+            recipe = _active_morph_recipe(part, rows, max_weight)
+            delta = _pose_delta(part, recipe)
+            if delta is not None:
+                np.maximum(max_abs, np.abs(delta), out=max_abs)
+        part_lo = (pos - max_abs).min(axis=0)
+        part_hi = (pos + max_abs).max(axis=0)
+        lo = part_lo if lo is None else np.minimum(lo, part_lo)
+        hi = part_hi if hi is None else np.maximum(hi, part_hi)
+    return None if lo is None or hi is None else (lo, hi)
+
+
+def _extract_face_zone(
+    face: Geometry,
+    pose_rows: Sequence[Sequence[tuple[str, float]]],
+    max_weight: float,
+    bounds: tuple[NDArray[np.float32], NDArray[np.float32]] | None,
+) -> tuple[NDArray[np.intp], NDArray[np.float32], NDArray[np.uint32]]:
+    face_pos = _mesh_positions(face)
+    face_tris = _mesh_triangles(face)
+    if bounds is None or not len(face_pos) or not len(face_tris):
+        return (
+            np.empty(0, dtype=np.intp),
+            np.empty((0, 3), dtype=np.float32),
+            np.empty((0, 3), dtype=np.uint32),
+        )
+    max_abs = np.zeros_like(face_pos)
+    for rows in pose_rows:
+        recipe = _active_morph_recipe(face, rows, max_weight)
+        delta = _pose_delta(face, recipe)
+        if delta is not None:
+            np.maximum(max_abs, np.abs(delta), out=max_abs)
+    att_lo, att_hi = bounds
+    pad = np.float32(_ATTACHMENT_AABB_PAD_M)
+    v_lo = face_pos - max_abs
+    v_hi = face_pos + max_abs
+    tri_lo = v_lo[face_tris].min(axis=1)
+    tri_hi = v_hi[face_tris].max(axis=1)
+    keep = np.all((tri_hi >= att_lo - pad) & (tri_lo <= att_hi + pad), axis=1)
+    if not bool(keep.any()):
+        return (
+            np.empty(0, dtype=np.intp),
+            np.empty((0, 3), dtype=np.float32),
+            np.empty((0, 3), dtype=np.uint32),
+        )
+    kept_tris = face_tris[keep]
+    zone_verts, inverse = np.unique(kept_tris, return_inverse=True)
+    zone_tris = np.ascontiguousarray(inverse.reshape(-1, 3), dtype=np.uint32)
+    zone_pos = np.ascontiguousarray(face_pos[zone_verts], dtype=np.float32)
+    return zone_verts.astype(np.intp), zone_pos, zone_tris
+
+
+def _attachment_clearance_warnings(pair_worst: Mapping[str, tuple[int, str, int, int]]) -> list[str]:
+    warnings: list[str] = []
+    for pair_key, (rest_count, worst_pose, max_count, hit_poses) in sorted(pair_worst.items()):
+        left, right = pair_key.split(":", 1)
+        subject = f"{left} self-intersection" if right == "self" else f"{left} vs {right}"
+        if rest_count > 0 and worst_pose != "rest":
+            detail = f"{rest_count} crossings at rest (worst {worst_pose}: {max_count} across {hit_poses} poses)"
+        elif hit_poses > 1:
+            detail = f"{max_count} crossings at {worst_pose} (across {hit_poses} poses)"
+        else:
+            detail = f"{max_count} crossings at {worst_pose}"
+        warnings.append(f"attachment clearance: {subject} has {detail}")
+    return warnings
+
+
+def _summarize_attachments_clearance(
+    pose_records: Sequence[tuple[str, float, Sequence[tuple[str, tuple[int, int]]]]],
+    crossing_counts: Mapping[tuple[int, int], int],
+) -> tuple[dict[str, Any], list[str]]:
+    poses_report: dict[str, Any] = {}
+    poses_checked: list[str] = []
+    pair_worst: dict[str, tuple[int, str, int, int]] = {}
+    total_crossings = 0
+    for label, weight, specs in pose_records:
+        poses_checked.append(label)
+        pair_counts: dict[str, int] = {}
+        pose_total = 0
+        for pair_key, canonical in specs:
+            count = crossing_counts.get(canonical, 0)
+            pair_counts[pair_key] = count
+            pose_total += count
+            if count > 0:
+                rest_c, worst_p, max_c, hit_poses = pair_worst.get(pair_key, (0, label, 0, 0))
+                rest_c = count if label == "rest" else rest_c
+                if count > max_c:
+                    worst_p, max_c = label, count
+                pair_worst[pair_key] = (rest_c, worst_p, max_c, hit_poses + 1)
+        total_crossings += pose_total
+        poses_report[label] = {"weight": weight, "total_crossings": pose_total, "pairs": pair_counts}
+    clearance = {
+        "total_crossings": total_crossings,
+        "rest_crossings": poses_report["rest"]["total_crossings"],
+        "poses_checked": poses_checked,
+        "poses": poses_report,
+    }
+    return clearance, _attachment_clearance_warnings(pair_worst)
+
+
+def _audit_attachments_clearance(
+    face: Geometry,
+    attachments: Mapping[str, Geometry],
+    expressions: Mapping[str, Mapping[str, Any]],
+    audit_weights: Sequence[float],
+) -> tuple[dict[str, Any], list[str]]:
+    roles = sorted(attachments)
+    weights = [float(w) for w in audit_weights]
+    max_weight = max((abs(w) for w in weights), default=1.0)
+    expr_rows: list[tuple[str, tuple[tuple[str, float], ...]]] = [
+        (
+            name,
+            tuple((str(row["morph"]), float(row["weight"])) for row in expressions[name]["morphs"] if row["weight"]),
+        )
+        for name in sorted(expressions)
+    ]
+    pose_rows = [rows for _, rows in expr_rows]
+    bounds = _attachment_bounds(attachments, pose_rows, max_weight)
+    zone_verts, zone_face_pos, zone_face_tris = _extract_face_zone(face, pose_rows, max_weight, bounds)
+
+    base_meshes: dict[str, tuple[Geometry, NDArray[np.float32], NDArray[np.uint32], NDArray[np.intp] | None]] = {
+        "face": (face, zone_face_pos, zone_face_tris, zone_verts),
+        **{
+            role: (attachments[role], _mesh_positions(attachments[role]), _mesh_triangles(attachments[role]), None)
+            for role in roles
+        },
+    }
+    meshes: list[tuple[NDArray[np.float32], NDArray[np.uint32]]] = []
+    mesh_cache: dict[tuple[str, tuple[tuple[str, float], ...]], int] = {}
+
+    def mesh_index(name: str, rows: Sequence[tuple[str, float]], scale: float) -> int:
+        part, base_pos, tris, subset = base_meshes[name]
+        recipe = _active_morph_recipe(part, rows, scale) if scale != 0.0 and len(base_pos) else ()
+        key = (name, recipe)
+        if key not in mesh_cache:
+            delta = _pose_delta(part, recipe, subset) if recipe else None
+            posed = np.ascontiguousarray(base_pos + delta, dtype=np.float32) if delta is not None else base_pos
+            mesh_cache[key] = len(meshes)
+            meshes.append((posed, tris))
+        return mesh_cache[key]
+
+    pair_defs: list[tuple[str, str, str]] = [
+        *[(f"face:{role}", "face", role) for role in roles],
+        *[(f"{role_a}:{role_b}", role_a, role_b) for idx, role_a in enumerate(roles) for role_b in roles[idx + 1 :]],
+        *[(f"{role}:self", role, role) for role in roles],
+    ]
+    samples: list[tuple[str, float, tuple[tuple[str, float], ...]]] = [
+        ("rest", 0.0, ()),
+        *[
+            (name if weight == 1.0 else f"{name}@{weight:g}", weight, rows)
+            for name, rows in expr_rows
+            for weight in weights
+        ],
+    ]
+
+    unique_pairs: set[tuple[int, int]] = set()
+    pose_records: list[tuple[str, float, list[tuple[str, tuple[int, int]]]]] = []
+    for label, weight, rows in samples:
+        indices = {name: mesh_index(name, rows, weight) for name in ("face", *roles)}
+        specs: list[tuple[str, tuple[int, int]]] = []
+        for pair_key, left, right in pair_defs:
+            a, b = indices[left], indices[right]
+            canonical = (a, b) if a <= b else (b, a)
+            unique_pairs.add(canonical)
+            specs.append((pair_key, canonical))
+        pose_records.append((label, weight, specs))
+
+    hits = native.intersecting_pairs(meshes, sorted(unique_pairs), touch=0.0) if unique_pairs else []
+    crossing_counts = {(i, j): len(entry["crossing"]) for i, j, entry in hits}
+    return _summarize_attachments_clearance(pose_records, crossing_counts)
+
+
+def _drive_mouth_attachments(
+    attachments: Mapping[str, Geometry] | None,
+    result: Skeleton,
+    drivers: Mapping[str, Any],
+    pivot: Sequence[float],
+    owned_mouth_morphs: Collection[str],
+) -> dict[str, Geometry]:
+    driven: dict[str, Geometry] = {}
+    for role, part in (attachments or {}).items():
+        if role not in drivers:
+            message = f"unknown mouth attachment {role!r}, expected one of {sorted(drivers)}"
+            raise ValueError(message)
+        driven[role] = _drive_attachment(part, result, drivers[role], pivot, owned_mouth_morphs)
+    return driven
 
 
 @register(id="mouth_rig", fields={"design": native.mouth_design}, point_sources=points_by_output("attachments"))
@@ -572,10 +826,7 @@ def mouth_rig(  # noqa: PLR0913
         name: {"morphs": [{"morph": morph, "weight": weight} for morph, weight in rows], "joints": {}}
         for name, rows in binds.items()
     }
-    for name, sources in {
-        "mouth.open_smile": ("mouth.open", "mouth.smile"),
-        "mouth.surprised": ("mouth.oh",),
-    }.items():
+    for name, sources in _DERIVED_MOUTH_EXPRESSIONS.items():
         if name not in expressions and name not in known["lips"] and all(source in expressions for source in sources):
             expressions[name] = {
                 "morphs": [{"morph": source, "weight": 1.0 / len(sources)} for source in sources],
@@ -607,18 +858,27 @@ def mouth_rig(  # noqa: PLR0913
         key: made.point[key] + changes[name][rows] for name in kept if (key := packing.MORPH + name) in made.point
     }
     drivers = report.pop("attachments")
-    driven = {}
-    for role, part in (attachments or {}).items():
-        if role not in drivers:
-            message = f"unknown mouth attachment {role!r}, expected one of {sorted(drivers)}"
-            raise ValueError(message)
-        driven[role] = _drive_attachment(part, result, drivers[role], known["meta"]["jaw_pivot"])
+    audit_weights = report.pop("audit_weights")
+    owned_mouth_morphs = (
+        set(expressions)
+        | set(known.get("morphs", ()))
+        | (set(known.get("lips", ())) - {"rest"})
+        | set(_DERIVED_MOUTH_EXPRESSIONS)
+        | {row["morph"] for entry in expressions.values() for row in entry["morphs"]}
+    )
+    driven = _drive_mouth_attachments(attachments, result, drivers, known["meta"]["jaw_pivot"], owned_mouth_morphs)
     restored_corner = {
         k: v for k, v in face.corner.items() if k != "point" and not (report["sealed"] and k == "normal")
     }
+    rigged_face = made.replace(whole={"mouth": known}, point=columns, corner=restored_corner)
+    if driven:
+        clearance, clearance_warnings = _audit_attachments_clearance(rigged_face, driven, expressions, audit_weights)
+        report["attachments_clearance"] = clearance
+        if clearance_warnings:
+            report["warnings"] = [*report.get("warnings", ()), *clearance_warnings]
     return {
         **driven,
-        "face": made.replace(whole={"mouth": known}, point=columns, corner=restored_corner),
+        "face": rigged_face,
         "skeleton": result,
         "expressions": Data(expressions),
     }, report

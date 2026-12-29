@@ -284,6 +284,19 @@ fn compute_collar_local(
     if opening.is_symmetric {
         symmetrize_collar_ring(&mut collar_local, c);
     }
+    // Keep upper collar vertices strictly above opposing lower collar vertices so tightly sealed
+    // lips with opposing rim normals cannot invert the cavity vestibule behind the mouth slit.
+    let base_sep = (d.seal_gap_m / frame.width).max(2e-3);
+    for i in 1..c {
+        let j = 2 * c - i;
+        let taper = (std::f64::consts::PI * i as f64 / c as f64).sin().max(0.0).sqrt();
+        let min_sep = base_sep * taper;
+        if collar_local[i].y - collar_local[j].y < min_sep {
+            let mid = f64::midpoint(collar_local[i].y, collar_local[j].y);
+            collar_local[i].y = mid + 0.5 * min_sep;
+            collar_local[j].y = mid - 0.5 * min_sep;
+        }
+    }
     collar_local
 }
 

@@ -192,3 +192,121 @@ def test_rig_warnings_include_crossing_weight_and_original_face_ids() -> None:
     assert "weight 0.5" in issues[0]
     assert all(str(i) in issues[0] for i in ids[[5, 6]])
     assert "weight 1 " in issues[-1]
+
+
+def _slit_mouth(gap_m: float) -> Geometry:
+    half = 0.5 * gap_m
+    points = [
+        [-0.015, 0.0, 0.06],
+        [0.0, half, 0.06],
+        [0.015, 0.0, 0.06],
+        [0.0, -half, 0.06],
+        [-0.035, 0.0, 0.06],
+        [0.0, 0.014, 0.06],
+        [0.035, 0.0, 0.06],
+        [0.0, -0.014, 0.06],
+    ]
+    quads = [[i, (i + 1) % 4, 4 + (i + 1) % 4, 4 + i] for i in range(4)]
+    marks = {
+        "mouth.R": {"face": 0, "triangle": 0, "barycentric": [1, 0, 0]},
+        "mouth.L": {"face": 2, "triangle": 0, "barycentric": [1, 0, 0]},
+    }
+    return Geometry.polygons(points, quads, 4).replace(whole={"landmarks": marks})
+
+
+@pytest.mark.parametrize(("slit_m", "target_gap_m"), [(0.00018, 0.00005), (0.000025, 0.000006)])
+def test_mouth_rig_seals_narrow_rest_slit_and_is_idempotent(slit_m: float, target_gap_m: float) -> None:
+    source = _slit_mouth(slit_m)
+    out, report = face.mouth_rig(source, design={"seal_gap_m": target_gap_m})
+    assert report["sealed"] is True
+    assert report["measurements"]["rest_lip_crossings"] == 0
+    assert report["measurements"]["rest_seal_gap_m"] <= target_gap_m + 1e-6
+    assert "attachments_clearance" not in report
+
+    rerun, rerun_report = face.mouth_rig(out["face"], out["skeleton"], design={"seal_gap_m": target_gap_m})
+    assert rerun_report["sealed"] is False
+    np.testing.assert_array_equal(rerun["face"].point["position"], out["face"].point["position"])
+
+    unsealed, unsealed_report = face.mouth_rig(source, design={"seal_rest": False, "seal_gap_m": target_gap_m})
+    assert unsealed_report["sealed"] is False
+    assert unsealed_report["measurements"]["rest_seal_gap_m"] == pytest.approx(slit_m, abs=1e-6)
+    np.testing.assert_array_equal(unsealed["face"].point["position"], source.point["position"])
+
+
+def test_mouth_rig_strips_stale_demo_morphs_on_attachments() -> None:
+    source = face_mask()
+    initial, _ = face.mouth_rig(source)
+    layers, _ = face.mouth_layers(initial["face"], initial["skeleton"], roles=["teeth_upper", "teeth_lower", "tongue"])
+    attachments: dict[str, Geometry] = {}
+    for role, g in layers.items():
+        n = len(g.point["position"])
+        stale = np.full((n, 3), 0.004, dtype=np.float32)
+        custom = np.full((n, 3), -0.001, dtype=np.float32)
+        base = Geometry.polygons(g.point["position"], g.corner["point"], 4)
+        attachments[role] = base.replace(
+            point={
+                "morph/mouth.aa": stale,
+                "morph/mouth.open_smile": stale,
+                "morph/mouth.smile": stale,
+                "morph/mouth.surprised": stale,
+                "morph/mouth.fang": custom,
+            }
+        )
+
+    driven, report = face.mouth_rig(source, attachments=attachments)
+    assert report["attachments_clearance"]["total_crossings"] == 0
+    assert report["attachments_clearance"]["rest_crossings"] == 0
+    assert not any("attachment clearance" in w for w in report.get("warnings", ()))
+
+    upper = driven["teeth_upper"]
+    for stale_key in ("morph/mouth.aa", "morph/mouth.open_smile", "morph/mouth.smile", "morph/mouth.surprised"):
+        assert stale_key not in upper.point
+    np.testing.assert_allclose(upper.point["morph/mouth.fang"], -0.001)
+
+    for role in ("teeth_lower", "tongue"):
+        part = driven[role]
+        for stripped in ("morph/mouth.open_smile", "morph/mouth.smile", "morph/mouth.surprised"):
+            assert stripped not in part.point
+        np.testing.assert_allclose(part.point["morph/mouth.aa"], layers[role].point["morph/mouth.aa"], atol=1e-7)
+        np.testing.assert_allclose(part.point["morph/mouth.fang"], -0.001)
+
+
+def test_mouth_rig_audits_attachment_crossings_across_rest_and_visemes() -> None:
+    source = face_mask()
+    initial, _ = face.mouth_rig(source)
+    layers, _ = face.mouth_layers(initial["face"], initial["skeleton"], roles=["teeth_upper", "teeth_lower", "tongue"])
+    clean = {role: Geometry.polygons(g.point["position"], g.corner["point"], 4) for role, g in layers.items()}
+
+    # Overlapping lower teeth and tongue pushed forward into face should surface in report + warnings.
+    colliding = {
+        "teeth_upper": clean["teeth_upper"],
+        "teeth_lower": clean["teeth_lower"].replace(
+            point={"position": clean["teeth_lower"].point["position"] + [0.0, 0.003, 0.001]}
+        ),
+        "tongue": clean["tongue"].replace(point={"position": clean["tongue"].point["position"] + [0.0, 0.0, 0.012]}),
+    }
+    _, report = face.mouth_rig(source, attachments=colliding)
+    clearance = report["attachments_clearance"]
+    assert clearance["rest_crossings"] > 0
+    assert clearance["total_crossings"] >= clearance["rest_crossings"]
+    assert "rest" in clearance["poses_checked"]
+    assert "mouth.aa" in clearance["poses"]
+    assert "mouth.aa@0.5" in clearance["poses"]
+    assert clearance["poses"]["rest"]["pairs"]["teeth_lower:teeth_upper"] > 0
+    assert clearance["poses"]["rest"]["pairs"]["face:tongue"] > 0
+    warnings = report.get("warnings", [])
+    assert any("teeth_lower vs teeth_upper" in w for w in warnings)
+    assert any("face vs tongue" in w for w in warnings)
+
+    # Pose-only crossing: tongue clears face and teeth at rest, then crosses face during a mouth viseme.
+    tongue_base = clean["tongue"]
+    for dz in np.linspace(0.004, 0.011, 29):
+        shifted = tongue_base.replace(point={"position": tongue_base.point["position"] + [0.0, 0.0, float(dz)]})
+        _, probe = face.mouth_rig(source, attachments={"teeth_upper": clean["teeth_upper"], "tongue": shifted})
+        probe_clr = probe["attachments_clearance"]
+        if probe_clr["rest_crossings"] == 0 and probe_clr["total_crossings"] > 0:
+            assert any("attachment clearance:" in w for w in probe.get("warnings", ()))
+            assert any(label != "rest" and entry["total_crossings"] > 0 for label, entry in probe_clr["poses"].items())
+            break
+    else:
+        pytest.fail("expected a forward tongue offset that clears rest but crosses during a mouth viseme")

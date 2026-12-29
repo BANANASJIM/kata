@@ -91,12 +91,17 @@ def _table(held: Any) -> dict[str, Any]:
     return table
 
 
+def _internal_morph_filters(protocol: Mapping[str, Any]) -> tuple[frozenset[str], tuple[str, ...]]:
+    internal = protocol["internal_morphs"]
+    return frozenset(internal["names"]), tuple(f"{prefix}." for prefix in internal["prefixes"])
+
+
 def _composed(
     table: dict[str, Any], collected: _CollectedParts, turns: dict[str, Any], told: list[str]
 ) -> dict[str, Any]:
     found: dict[str, Any] = {}
-    internal = native.protocol()["internal_morphs"]["names"]
-    for name in [name for name in table if name not in internal]:
+    internal_names, internal_prefixes = _internal_morph_filters(native.protocol())
+    for name in [name for name in table if name not in internal_names and not name.startswith(internal_prefixes)]:
         binds = _pose_binds(table[name]["morphs"], collected)
         if lost := {row["morph"] for row in table[name]["morphs"]} - {bind["morph"] for bind in binds}:
             told.append(f"{name} lacks {', '.join(sorted(lost))}, which no exported part has")
@@ -148,10 +153,8 @@ def _morph_rows(entry: Any) -> list[dict[str, Any]]:
 def _tell_idle(expressions: Mapping[str, Any], parts: Mapping[str, Mapping[str, Any]], manifest: list[Any]) -> None:
     """Name the morphs the file holds and nothing drives."""
     protocol = native.protocol()
-    known = {row["morph"] for entry in expressions.values() for row in _morph_rows(entry)} | set(
-        protocol["internal_morphs"]["names"]
-    )
-    spoken = tuple(f"{prefix}." for prefix in protocol["internal_morphs"]["prefixes"])
+    internal_names, spoken = _internal_morph_filters(protocol)
+    known = {row["morph"] for entry in expressions.values() for row in _morph_rows(entry)} | internal_names
     sides = tuple(f".{side}" for side in protocol["skeleton"]["sides"])
     idle = sorted(
         {

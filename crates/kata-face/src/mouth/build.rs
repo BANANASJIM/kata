@@ -168,6 +168,7 @@ pub fn rig(
         "lips": authored.told,
         "sealed": sealed,
         "attachments": attachment_drivers(&face, &opening, &frame, &expressions, &data.layers, head, jaw),
+        "audit_weights": data.motion.audit_weights,
         "measurements": {
             "mouth_width_m": frame.width,
             "rest_seal_gap_m": rest_measure.max_gap_m,
