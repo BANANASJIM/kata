@@ -19,6 +19,7 @@ from kata.kernels.stroke.line import (
     XY,
     XYZ,
     Anchors,
+    crown,
     dot,
     profile,
     unit,
@@ -49,6 +50,37 @@ _BEHIND = 2.0
 # Pieces smaller than this are none, in square metres, and places closer than this on a triangle are one.
 _SLIVER = 1e-13
 _SAME = 1e6
+_BEVEL_GUARD_PASSES = 12
+
+
+def _safe_crowned_depth(
+    points: Array,
+    normals: Array,
+    triangles: NDArray[np.intp],
+    lift: float,
+    depth: Array,
+) -> Array:
+    """Damp local crown slopes only on triangles whose normal would invert under beveled relief."""
+    if not len(triangles) or not depth.any():
+        return depth
+    base = points + normals * lift
+    base_n = np.cross(base[triangles[:, 1]] - base[triangles[:, 0]], base[triangles[:, 2]] - base[triangles[:, 0]])
+    valid = np.linalg.norm(base_n, axis=1) > _SLIVER
+    if not valid.any():
+        return depth
+    out = depth.copy()
+    for _ in range(_BEVEL_GUARD_PASSES):
+        lifted = points + normals * (lift + out)[:, None]
+        cur_n = np.cross(
+            lifted[triangles[:, 1]] - lifted[triangles[:, 0]], lifted[triangles[:, 2]] - lifted[triangles[:, 0]]
+        )
+        inverted = valid & ((base_n * cur_n).sum(axis=1) <= 0.0)
+        if not inverted.any():
+            break
+        bad_tris = triangles[inverted]
+        means = out[bad_tris].mean(axis=1, keepdims=True)
+        out[bad_tris] = 0.5 * (out[bad_tris] + means)
+    return out
 
 
 @dataclass(frozen=True)
@@ -120,10 +152,12 @@ class Laid(OnSkin):
         first, triangles = soup.welded()
         places = Anchors(*(values[first] for values in (soup.places().points, soup.places().weights)))
         along, x = soup.along.reshape(-1)[first], soup.x.reshape(-1)[first]
-        depth = profile(stroke.depth, along) * (1 - stroke.rear_share)
+        depth = profile(stroke.depth, along) * crown(x, stroke.bevel) * (1 - stroke.rear_share)
 
         def raised(points: Array, normals: Array) -> Array:
-            return np.asarray(points + unit(normals) * (stroke.lift + depth)[:, None])
+            nrm = unit(normals)
+            relief = _safe_crowned_depth(points, nrm, triangles, stroke.lift, depth) if stroke.bevel > 0.0 else depth
+            return np.asarray(points + nrm * (stroke.lift + relief)[:, None])
 
         drawn = places.read(surface.at(stroke.base))
         flat = self._laid_out(drawn, along, x, band)

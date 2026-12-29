@@ -8,6 +8,7 @@
 )]
 //! Lids that move, and layered eyes: iris, pupil, highlights, sclera and the inner lids, each a part that follows the face.
 pub mod assemble;
+mod backing;
 mod ball;
 pub mod binding;
 mod clearance;

@@ -39,6 +39,13 @@ def dot(a: Array, b: Array) -> Array:
     return np.asarray((a * b).sum(axis=-1, keepdims=True))
 
 
+def crown(x: Array, bevel: float) -> Array:
+    """Smooth transverse thickness crown in `[1 - bevel, 1]` across `x in [-1, 1]`."""
+    if bevel == 0.0:
+        return np.ones_like(x, dtype=float)
+    return np.asarray(1.0 - 0.5 * bevel * (1.0 - np.cos(np.pi * np.clip(x, -1.0, 1.0))), dtype=float)
+
+
 def share_along(points: Array) -> Array:
     """Distance along a line, 0 to 1."""
     steps = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
@@ -371,6 +378,9 @@ class StrokeSpec(Protocol):
 
     @property
     def rear_share(self) -> float: ...
+
+    @property
+    def bevel(self) -> float: ...
 
     @property
     def snap_boundary(self) -> bool: ...

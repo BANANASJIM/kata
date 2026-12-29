@@ -29,6 +29,7 @@ class Stroke(TypedDict, total=False):
     width: Widths
     depth: Widths
     rear_share: float
+    bevel: float
     normals: Literal["skin", "geometry"]
     snap_boundary: bool
     under: float
@@ -325,6 +326,7 @@ class _Desk:
             message = "normals must be 'skin' or 'geometry'"
             raise ValueError(message)
         rear = _number(spec.get("rear_share", 0.0), "rear_share", 0.0, 1.0)
+        bevel = _number(spec.get("bevel", 0.0), "bevel", 0.0, 1.0)
         under = _number(spec.get("under", 0.0), "under", 0.0, 1.0)
         default_lift = (
             _OVER
@@ -346,6 +348,7 @@ class _Desk:
             laid,
             drawn_in,
             rear_share=rear,
+            bevel=bevel,
             normals=normals,
             snap_boundary=spec.get("snap_boundary", True),
             under=under,
@@ -597,8 +600,12 @@ def layer_strip(  # noqa: PLR0913
     - `width`: one number, or several from start to end; `[0.003, 0]` runs out in a point. A stroke on a curve without a
       width fills from the curve out to its points, as the body of a lash does. One on the skin gets no wider where a
       state stretches the skin.
-    - `depth` defaults to zero for a single open sheet. Positive values give a flat face. A filling stroke thins
-      from the curve to its edge. `rear_share` is the fraction of depth behind the line, zero by default.
+    - `depth` defaults to zero for a single open sheet. Positive values produce a watertight closed volume: finite
+      ends are capped automatically and zero-depth ends pinch cleanly. A filling stroke thins from the curve to its
+      edge; a pointed child tuft with scalar `depth` tapers smoothly to zero at its tip. `rear_share` is the fraction
+      of depth behind the line, zero by default.
+    - `bevel` (0 to 1, default 0) smoothly crowns thickness across the stroke width from full depth at the center to
+      `1 - bevel` at the edges on laid, sliding, ribbon, and child strokes.
     - `normals` takes "skin" (the nearest skin shading normals, or smooth skin normals) or "geometry".
     - A stroke on another starts on the outer edge of a filling stroke or the nearer side of a band. Its width
       says how much edge it takes. `under` moves it back across a fraction of the parent (default zero).

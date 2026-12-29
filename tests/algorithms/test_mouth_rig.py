@@ -448,3 +448,65 @@ def test_inherited_mouth_aa_is_reported_in_kept_without_warning() -> None:
     assert redrawn_report["kept"] == []
     assert "warnings" not in redrawn_report
     assert not np.allclose(redrawn["face"].point["morph/mouth.aa"], inherited_aa, atol=5e-4)
+
+
+def test_mouth_rig_keep_existing_false_regenerates_inherited_visemes() -> None:
+    source = face_mask()
+    bare_out, _ = face.mouth_rig(source)
+    n_pts = len(source.point["position"])
+    stale_aa = np.zeros((n_pts, 3), dtype=np.float32)
+    stale_aa[:, 1] = -0.0005
+    stale_open_smile = np.zeros((n_pts, 3), dtype=np.float32)
+    stale_open_smile[:, 2] = 0.0004
+    custom_fang = np.zeros((n_pts, 3), dtype=np.float32)
+    custom_fang[0, 2] = 0.0003
+    with_inherited = source.replace(
+        point={
+            "morph/mouth.aa": stale_aa,
+            "morph/mouth.open_smile": stale_open_smile,
+            "morph/mouth.fang": custom_fang,
+        }
+    )
+
+    # Default keep_existing=True retains inherited mouth.aa and mouth.open_smile.
+    kept_out, kept_report = face.mouth_rig(with_inherited)
+    assert kept_report["kept"] == ["mouth.aa"]
+    np.testing.assert_array_equal(kept_out["face"].point["morph/mouth.aa"], stale_aa)
+    assert "morph/mouth.open_smile" in kept_out["face"].point
+
+    # keep_existing=False regenerates rounded procedural mouth.aa and derived mouth.open_smile cleanly.
+    fresh_out, fresh_report = face.mouth_rig(with_inherited, keep_existing=False)
+    fresh_face = fresh_out["face"]
+    assert isinstance(fresh_face, Geometry)
+    assert fresh_report["kept"] == []
+    assert "warnings" not in fresh_report
+    np.testing.assert_allclose(fresh_face.point["morph/mouth.aa"], bare_out["face"].point["morph/mouth.aa"], atol=1e-6)
+    assert "morph/mouth.open_smile" not in fresh_face.point
+    open_smile_expr = fresh_out["expressions"].value["mouth.open_smile"]["morphs"]
+    assert {entry["morph"]: entry["weight"] for entry in open_smile_expr} == {"mouth.open": 0.5, "mouth.smile": 0.5}
+    np.testing.assert_array_equal(fresh_face.point["morph/mouth.fang"], custom_fang)
+
+    aa_metrics = fresh_report["measurements"]["visemes"]["mouth.aa"]
+    assert aa_metrics["lip_crossings"] == 0
+    assert aa_metrics["self_intersections"] == 0
+    assert aa_metrics["reversed_triangles"] == 0
+
+    up = _lip_chain_xy(fresh_face, "upper", "mouth.aa")
+    lo = _lip_chain_xy(fresh_face, "lower", "mouth.aa")
+    x_lo, x_hi = float(up[0, 0]), float(up[-1, 0])
+    x_mid, x_q1, x_q3 = 0.5 * (x_lo + x_hi), x_lo + 0.25 * (x_hi - x_lo), x_lo + 0.75 * (x_hi - x_lo)
+    h_mid = float(np.interp(x_mid, up[:, 0], up[:, 1]) - np.interp(x_mid, lo[:, 0], lo[:, 1]))
+    h_q1 = float(np.interp(x_q1, up[:, 0], up[:, 1]) - np.interp(x_q1, lo[:, 0], lo[:, 1]))
+    h_q3 = float(np.interp(x_q3, up[:, 0], up[:, 1]) - np.interp(x_q3, lo[:, 0], lo[:, 1]))
+    assert 0.5 * (h_q1 + h_q3) / h_mid >= 0.65
+
+    # Re-running with keep_existing=False drops hand-sculpted deltas on previously rigged visemes.
+    edited_aa = fresh_face.point["morph/mouth.aa"] + np.array([0.0, -0.002, 0.0], dtype=np.float32)
+    edited = fresh_face.replace(point={"morph/mouth.aa": edited_aa})
+    rebuilt, rebuilt_report = face.mouth_rig(edited, fresh_out["skeleton"], keep_existing=False)
+    assert rebuilt_report["kept"] == []
+    assert "warnings" not in rebuilt_report
+    np.testing.assert_allclose(rebuilt["face"].point["morph/mouth.aa"], fresh_face.point["morph/mouth.aa"], atol=1e-6)
+
+    with pytest.raises(TypeError, match="keep_existing"):
+        face.mouth_rig(source, keep_existing="no")

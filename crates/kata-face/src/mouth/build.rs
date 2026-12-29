@@ -94,6 +94,7 @@ fn attachment_drivers(
     attachments
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn rig(
     mut face: Mesh,
     context: Context,
@@ -101,6 +102,7 @@ pub fn rig(
     design: Option<&Value>,
     lips: &Lips,
     opening_selector: Option<&OpeningSelector>,
+    keep_existing: bool,
 ) -> Result<(Mesh, Skeleton, Rigged), Error> {
     let data = data()?;
     let d = data.resolve(known.as_ref().map(|k| &k.design), design)?;
@@ -136,7 +138,7 @@ pub fn rig(
     let frame = MouthFrame::from_mesh(&face, &opening, &d, existing_jaw);
     let rest_measure = measure_profile(&face.positions, &face.indices, &opening, &frame);
 
-    let authored = visemes::author(&mut face, &opening, &frame, &d, &data, &drawn)?;
+    let authored = visemes::author(&mut face, &opening, &frame, &d, &data, &drawn, keep_existing)?;
 
     let (head, jaw) = ensure_jaw_joint(&mut tree, &data, frame.jaw_pivot)?;
     if face.joints.is_none() {

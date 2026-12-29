@@ -24,7 +24,7 @@ from kata.kernels.stroke.guard import (
     safe_shift,
     smooth_rows,
 )
-from kata.kernels.stroke.line import REST, SMOOTH, XY, XYZ, Anchors, profile, unit
+from kata.kernels.stroke.line import REST, SMOOTH, XY, XYZ, Anchors, crown, profile, unit
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -66,7 +66,9 @@ class Sliding(OnSkin):
         """Its points in every state, where they are on the skin at rest, and how far off the skin its poses have it."""
         stroke, surface = self.stroke, self.surface
         shape = (len(self.at), len(self.x), XYZ)
-        depth = profile(stroke.depth, self.at)[:, None, None] * (1 - stroke.rear_share)
+        depth = (profile(stroke.depth, self.at)[:, None] * crown(self.x, stroke.bevel)[None, :])[..., None] * (
+            1 - stroke.rear_share
+        )
         places = self._places(np.ones(shape[0]))
         drawn = places.read(surface.at(stroke.base)).reshape(shape)
 

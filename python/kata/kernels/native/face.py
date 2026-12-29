@@ -88,9 +88,11 @@ def mouth_rig(  # noqa: PLR0913, PLR0917
     lips: Mapping[str, Any],
     opening: Mapping[str, Any] | None,
     joints: Mapping[str, str],
+    *,
+    keep_existing: bool = True,
 ) -> tuple[Mesh, Mesh, dict[str, list[tuple[str, float]]], dict[str, Any], dict[str, Any]]:
     part, rig, expressions, report, mouth = _kata.kernel_mouth_rig(
-        _part(face), _optional_skeleton(skeleton), known, design, lips, opening, dict(joints)
+        _part(face), _optional_skeleton(skeleton), known, design, lips, opening, dict(joints), keep_existing
     )
     return _marked(part), _rig(rig), expressions, report, mouth
 

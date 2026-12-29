@@ -17,6 +17,7 @@ from kata.kernels.stroke.cut import _clip_values, _fanned
 from kata.kernels.stroke.draw import Stroke as KernelStroke
 from kata.kernels.stroke.inward import Inward
 from kata.kernels.stroke.line import REST, Surface, knots, profile, spline
+from tests.algorithms.face_fixtures import face_mask
 from tests.algorithms.strokes import covered, in_state, longest_edge, mixed, off_skin, seen_uv, spans
 
 type Array = NDArray[Any]
@@ -1801,3 +1802,287 @@ def test_overlapping_compound_mixes_avoid_cumulative_overlift_on_narrow_crest() 
     # A stale batch double-lifts to ~2.40 mm; sequential live-grid refinement stays right at 1.80 mm.
     happy_z_max = float(mixed(cards, happy).point["position"][:, 2].max())
     assert happy_z_max == pytest.approx(0.0018, abs=2e-5)
+
+
+def _undirected_edge_counts(part: Geometry) -> dict[tuple[int, int], int]:
+    tris = packing.triangles(part)
+    counts: dict[tuple[int, int], int] = {}
+    for tri in tris:
+        for i in range(3):
+            u, v = int(tri[i]), int(tri[(i + 1) % 3])
+            if u == v:
+                continue
+            key = (u, v) if u < v else (v, u)
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _connected_components(part: Geometry) -> int:
+    tris = packing.triangles(part)
+    parent = list(range(len(part.point["position"])))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    used: set[int] = set()
+    for a, b, c in tris:
+        ia, ib, ic = int(a), int(b), int(c)
+        used.update((ia, ib, ic))
+        ra, rb, rc = find(ia), find(ib), find(ic)
+        parent[rb] = ra
+        parent[rc] = ra
+    return len({find(v) for v in used})
+
+
+def test_closed_depth_strip_auto_caps_and_pinches_zero_ends_without_crossings() -> None:
+    rigged, _ = face.eye_rig(face_mask())
+    driver = rigged["face"]
+    assert isinstance(driver, Geometry)
+
+    twisted_pts = [
+        [0.0, -0.0005, 0.0002, 0.0006],
+        [0.3, 0.0, 0.0016, 0.0025],
+        [0.7, 0.0010, 0.0022, 0.0015],
+        [1.0, 0.0022, -0.0005, 0.0028],
+    ]
+    ribbon_pts = [
+        [0.0, 0.0, 0.003, 0.001],
+        [0.5, 0.0, 0.005, 0.002],
+        [1.0, 0.0, 0.003, 0.001],
+    ]
+
+    # 1. Finite closed ends on both filling lash and ribbon strokes auto-cap into watertight manifolds.
+    finite_strokes: dict[str, Any] = {
+        "lash": {"on": "eye.L.upper", "points": twisted_pts, "depth": [0.0002, 0.0004, 0.0005, 0.0002]},
+        "brow": {
+            "on": "eye.L.upper",
+            "points": ribbon_pts,
+            "width": [0.001, 0.0022, 0.001],
+            "depth": [0.0002, 0.00045, 0.0002],
+        },
+    }
+    finite, finite_report = layer_strip(driver, strokes=finite_strokes, mirror=True, spacing_m=0.0007)
+    assert finite_report["self_folds"] == {}
+    assert "warnings" not in finite_report
+    assert mesh.boundary_loops(finite) == []
+    assert all(count == 2 for count in _undirected_edge_counts(finite).values())
+    assert np.all(np.isfinite(finite.corner["normal"]))
+    np.testing.assert_allclose(np.linalg.norm(finite.corner["normal"], axis=1), 1.0, atol=1e-5)
+
+    tris = packing.triangles(finite)
+    for state in (None, "eye.blink.L", "eye.angry.L", "eye.smile.L", "eye.look_down.L"):
+        posed = in_state(finite, state)
+        assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0, state
+        assert mesh.boundary_loops(posed) == [], state
+
+    # 2. Zero-depth endpoints (both ends and single end) pinch cleanly with 0 self-folds and 0 crossings.
+    zero_strokes: dict[str, Any] = {
+        "lash": {"on": "eye.L.upper", "points": twisted_pts, "depth": [0.0, 0.0004, 0.0005, 0.0]},
+        "brow": {
+            "on": "eye.L.upper",
+            "points": ribbon_pts,
+            "width": [0.001, 0.0022, 0.001],
+            "depth": [0.0, 0.0005, 0.0002],
+            "normals": "geometry",
+        },
+    }
+    pinched, pinched_report = layer_strip(driver, strokes=zero_strokes, mirror=True, spacing_m=0.0007)
+    assert pinched_report["self_folds"] == {}
+    assert "warnings" not in pinched_report
+    assert mesh.boundary_loops(pinched) == []
+    assert all(count == 2 for count in _undirected_edge_counts(pinched).values())
+    pinched_tris = packing.triangles(pinched)
+    for state in (None, "eye.blink.L", "eye.angry.L", "eye.smile.L", "eye.look_down.L"):
+        posed = in_state(pinched, state)
+        assert len(native.intersecting_faces(posed.point["position"], pinched_tris, touch=0.0)["crossing"]) == 0, state
+
+
+def test_laid_strip_bevel_crowns_curved_brow_without_inversions() -> None:
+    n_theta, n_y = 33, 13
+    thetas = np.linspace(0.05, np.radians(88.0), n_theta)
+    ys = np.linspace(0.015, 0.045, n_y)
+    radius = 0.065
+    pts = np.array([[radius * np.sin(t), y, radius * np.cos(t)] for y in ys for t in thetas], dtype=np.float64)
+    at = np.arange(len(pts)).reshape(n_y, n_theta)
+    tris = np.concatenate(
+        [
+            np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:]], axis=-1).reshape(-1, 3),
+            np.stack([at[:-1, :-1], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    mid_row = n_y // 2
+    marks = {
+        f"brow.L.{i:02}": {
+            "face": mid_row * (n_theta - 1) + min(i, n_theta - 2),
+            "triangle": 0,
+            "barycentric": [1, 0, 0],
+        }
+        for i in range(3, n_theta - 3, 2)
+    }
+    driver = Geometry.polygons(pts.astype(np.float32), tris.reshape(-1), 3).replace(whole={"landmarks": marks})
+
+    base_spec: dict[str, Any] = {
+        "on": "brow.L",
+        "laid": True,
+        "points": [[0.0, 0.0, 0.0, 0.0], [0.5, 0.0, 0.002, 0.0], [1.0, 0.0, -0.001, 0.0]],
+        "width": [0.0012, 0.0024, 0.0018, 0.0008],
+        "depth": 0.0004,
+    }
+    flat_strip, _ = layer_strip(driver, strokes={"brow": {**base_spec, "depth": 0.0}}, lift_m=0.0002, spacing_m=0.002)
+    crowned, report = layer_strip(driver, strokes={"brow": {**base_spec, "bevel": 0.8}}, lift_m=0.0002, spacing_m=0.002)
+    assert report["self_folds"] == {}
+    assert "warnings" not in report
+    assert _connected_components(crowned) == 1
+
+    c_tris = packing.triangles(crowned)
+    c_pos = crowned.point["position"].astype(np.float64)
+    assert len(native.intersecting_faces(crowned.point["position"], c_tris, touch=0.0)["crossing"]) == 0
+    # Zero inverted triangles relative to the unraised cylinder surface normals.
+    f_pos = flat_strip.point["position"].astype(np.float64)
+    n_base = np.cross(f_pos[c_tris[:, 1]] - f_pos[c_tris[:, 0]], f_pos[c_tris[:, 2]] - f_pos[c_tris[:, 0]])
+    n_crown = np.cross(c_pos[c_tris[:, 1]] - c_pos[c_tris[:, 0]], c_pos[c_tris[:, 2]] - c_pos[c_tris[:, 0]])
+    assert bool(((n_base * n_crown).sum(axis=1) > 0.0).all())
+
+    # Radial height above the cylinder strictly peaks at transverse center (v ~ 0.5) over edges (v ~ 0 or 1).
+    v_per_pt = np.zeros(len(c_pos), dtype=np.float64)
+    v_per_pt[crowned.corner["point"]] = crowned.corner["uv"][:, 1]
+    radial_height = np.hypot(c_pos[:, 0], c_pos[:, 2]) - radius
+    center_h = float(radial_height[np.abs(2.0 * v_per_pt - 1.0) < 0.2].mean())
+    edge_h = float(radial_height[np.abs(2.0 * v_per_pt - 1.0) > 0.85].mean())
+    assert center_h > edge_h + 0.0002
+
+    # Beveled hanging ribbon (bevel=0.8 and bevel=1.0) is watertight, zero-crossing, and thicker at center.
+    for bevel_val in (0.8, 1.0):
+        rib, rib_rep = layer_strip(
+            driver,
+            strokes={
+                "brow": {
+                    "on": "brow.L",
+                    "points": [[0.0, 0.0, 0.0, 0.001], [0.5, 0.0, 0.002, 0.001], [1.0, 0.0, -0.001, 0.001]],
+                    "width": 0.003,
+                    "depth": 0.0005,
+                    "bevel": bevel_val,
+                }
+            },
+            lift_m=0.0002,
+            spacing_m=0.002,
+        )
+        assert rib_rep["self_folds"] == {}
+        assert mesh.boundary_loops(rib) == []
+        assert len(native.intersecting_faces(rib.point["position"], packing.triangles(rib), touch=0.0)["crossing"]) == 0
+
+    for bad_bevel in (-0.1, 1.1, True):
+        with pytest.raises(ValueError, match="bevel"):
+            layer_strip(driver, strokes={"brow": {**base_spec, "bevel": bad_bevel}})
+
+
+def test_grown_child_tuft_with_depth_clears_parent_across_poses() -> None:
+    rigged, _ = face.eye_rig(face_mask())
+    driver = rigged["face"]
+    assert isinstance(driver, Geometry)
+
+    strokes: dict[str, Any] = {
+        "lash": {
+            "on": "eye.L.upper",
+            "points": [
+                [0.0, 0.0, 0.0, 0.0004],
+                [0.25, 0.0, 0.0012, 0.0018],
+                [0.5, 0.0, 0.0018, 0.0022],
+                [0.75, 0.0008, 0.0014, 0.0018],
+                [1.0, 0.0015, 0.0002, 0.0006],
+            ],
+            "depth": [0.0002, 0.0005, 0.0008, 0.0005, 0.0002],
+            "rear_share": 0.5,
+        },
+        "tuft.scalar": {
+            "on": "lash",
+            "points": [[0.65, 0.0, 0.0, 0.0], [0.65, 0.0008, 0.0012, 0.0006], [0.65, 0.0018, 0.0022, 0.0004]],
+            "width": [0.0015, 0.0007, 0.0],
+            "depth": 0.0003,
+            "under": 0.0,
+        },
+        "tuft.sharp": {
+            "on": "lash",
+            "points": [[0.92, 0.0, 0.0, 0.0], [0.92, 0.0015, -0.0006, -0.0006], [0.92, 0.0028, -0.0002, -0.0015]],
+            "width": [0.0012, 0.0005, 0.0],
+            "depth": [0.00025, 0.0001, 0.0],
+            "under": 0.0,
+        },
+        "tuft.rear": {
+            "on": "lash",
+            "points": [[0.45, 0.0, 0.0, 0.0], [0.45, 0.0002, 0.0015, 0.0006], [0.45, 0.0005, 0.0025, 0.0002]],
+            "width": [0.0014, 0.0006, 0.0],
+            "depth": 0.0003,
+            "rear_share": 0.5,
+            "bevel": 0.8,
+            "under": 0.0,
+        },
+    }
+    cards, report = layer_strip(driver, strokes=strokes, spacing_m=0.0007)
+    assert report["self_folds"] == {}
+    assert "warnings" not in report
+    assert mesh.boundary_loops(cards) == []
+
+    # Scalar depth on a pointed tuft pinches cleanly to a single tip point (zero thickness at u=1).
+    tuft_mask = cards.face["region/tuft"]
+    tuft_corners = cards.corner["uv"].reshape(-1, 3, 2)[tuft_mask]
+    tuft_pts = cards.corner["point"].reshape(-1, 3)[tuft_mask]
+    tip_pt_ids = set(tuft_pts[tuft_corners[:, :, 0] > 1.0 - 1e-5].tolist())
+    # Three child tufts, each pinching cleanly to 1 tip vertex.
+    assert len(tip_pt_ids) == 3
+
+    tris = packing.triangles(cards)
+    for weights in (
+        {},
+        {"eye.blink.L": 1.0},
+        {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0},
+        {"eye.smile.L": 1.0},
+        {"eye.angry.L": 1.0},
+        {"eye.sad.L": 1.0},
+    ):
+        posed = mixed(cards, weights) if weights else cards
+        assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0, weights
+
+
+def test_closed_depth_strip_consecutive_and_interior_zero_depth_rows_stay_manifold() -> None:
+    rigged, _ = face.eye_rig(face_mask())
+    driver = rigged["face"]
+    assert isinstance(driver, Geometry)
+
+    lash_pts = [
+        [0.0, 0.0, 0.0005, 0.001],
+        [0.33, 0.0, 0.0015, 0.002],
+        [0.67, 0.0, 0.0015, 0.002],
+        [1.0, 0.0, 0.0005, 0.001],
+    ]
+    profiles = {
+        "consecutive_start": [0.0, 0.0, 0.0006, 0.0006],
+        "consecutive_end": [0.0006, 0.0006, 0.0, 0.0],
+        "interior_waist": [0.0006, 0.0, 0.0006],
+        "consecutive_interior": [0.0006, 0.0, 0.0, 0.0006],
+    }
+    for label, depth_profile in profiles.items():
+        card, report = layer_strip(
+            driver,
+            strokes={"lash": {"on": "eye.L.upper", "points": lash_pts, "depth": depth_profile}},
+            mirror=True,
+            spacing_m=0.0012,
+        )
+        assert report["self_folds"] == {}, label
+        assert "warnings" not in report, label
+        assert mesh.boundary_loops(card) == [], label
+        tris = packing.triangles(card)
+        sorted_keys = {tuple(sorted(int(v) for v in tri)) for tri in tris}
+        assert len(sorted_keys) == len(tris), (label, "duplicate opposite-winding triangles")
+        edge_counts = _undirected_edge_counts(card)
+        assert all(count == 2 for count in edge_counts.values()), (label, "non-manifold edges")
+        for state in (None, "eye.blink.L", "eye.smile.L", "eye.look_down.L"):
+            posed = in_state(card, state)
+            assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0, (
+                label,
+                state,
+            )
