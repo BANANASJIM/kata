@@ -8,7 +8,7 @@ import pytest
 from numpy.typing import NDArray
 
 from kata import Data, Geometry
-from kata.algorithms import mesh, rig, shape
+from kata.algorithms import face, mesh, rig, shape
 from kata.algorithms.layer import layer_seat, layer_strip, layer_transfer
 from kata.core import packing
 from kata.kernels import native
@@ -1266,3 +1266,191 @@ def test_joint_multi_strip_closure_clears_upper_and_lower_lashes_through_blink()
             )
             == 0
         ), weight
+
+
+def test_3d_jcurl_and_ccurl_child_tuft_preserves_out_of_plane_curl() -> None:
+    driver = _opposing_lids()
+    lash: dict[str, Any] = {
+        "on": "upper",
+        "points": [[0.0, 0.0, 0.0005, 0.002], [0.5, 0.0, 0.002, 0.003], [1.0, 0.0, 0.0005, 0.002]],
+    }
+    curls = {
+        "jcurl": [
+            [0.5, 0.0, 0.0, 0.0],
+            [0.5, 0.0005, -0.0005, 0.003],
+            [0.5, 0.001, 0.0025, 0.005],
+            [0.5, 0.0015, 0.006, 0.0035],
+        ],
+        "ccurl": [
+            [0.5, 0.0, 0.0, 0.0],
+            [0.5, 0.0004, -0.001, 0.0035],
+            [0.5, 0.0008, 0.002, 0.0055],
+            [0.5, 0.0012, 0.0065, 0.002],
+        ],
+    }
+    lash_only, _ = layer_strip(driver, strokes={"lash": lash})
+    lash_top_y = float(lash_only.point["position"][:, 1].max())
+    for name, pts in curls.items():
+        tuft: dict[str, Any] = {"on": "lash", "points": pts, "width": [0.003, 0.002, 0.001, 0.0]}
+        cards, report = layer_strip(driver, strokes={"lash": lash, name: tuft})
+        assert report["self_folds"] == {}, name
+        assert "warnings" not in report, name
+        # Tip rises along the requested 3D J/C-curl rather than being pushed downward.
+        expected_tip_y = lash_top_y + pts[-1][2]
+        assert float(cards.point["position"][:, 1].max()) == pytest.approx(expected_tip_y, abs=5e-4), name
+        tris = packing.triangles(cards)
+        for state in (None, "blink"):
+            posed = in_state(cards, state)
+            assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0, (
+                name,
+                state,
+            )
+
+
+def _rolled_eye_head() -> Geometry:
+    n_up, n_lo = 22, 16
+    angles = np.r_[np.linspace(np.pi, 0.0, n_up + 1), np.linspace(0.0, -np.pi, n_lo + 1)[1:-1]]
+    n = len(angles)
+    points: list[list[float]] = []
+    quads: list[list[int]] = []
+    corners: dict[str, int] = {}
+    rings = [1.0, 1.075, 1.175, 1.35, 1.6]
+    for side, sign in (("L", 1), ("R", -1)):
+        start = len(points)
+        corners[f"eye.{side}.inner"] = start
+        corners[f"eye.{side}.outer"] = start + n_up
+        for r_i, scale in enumerate(rings):
+            for a in angles:
+                x = 0.0145 * scale * np.cos(a)
+                y = 0.0035 * scale * np.sin(a)
+                z = -0.3 * x - 8.0 * x**2 - (0.0018 if r_i == 0 else 0.0)
+                points.append([sign * (0.035 + x), y, z])
+        for r_i in range(len(rings) - 1):
+            base = start + r_i * n
+            for i in range(n):
+                a0, a1 = base + i, base + (i + 1) % n
+                quads.append([a0, a1, a1 + n, a0 + n][::sign])
+    marked: Geometry = mesh.set_landmarks(Geometry.polygons(points, quads, 4), points=corners)[0]
+    return marked
+
+
+def test_laid_eyeliner_with_lash_avoids_spikes_and_crossings() -> None:
+    rigged = face.eye_rig(_rolled_eye_head())[0]["face"]
+    assert isinstance(rigged, Geometry)
+    # Author laid eyeliner AFTER overhanging lash.upper: eyeliner must remain skin-hugging with zero spikes.
+    eyeliner_spec: dict[str, Any] = {
+        "on": "eye.L.upper",
+        "laid": True,
+        "points": [[0.0, 0.0, 0.0015, 0.0], [0.5, 0.0, 0.0022, 0.0], [1.0, 0.0, 0.0015, 0.0]],
+        "width": 0.0008,
+    }
+    strokes: dict[str, Any] = {
+        "lash.upper": {
+            "on": "eye.L.upper",
+            "points": [[0.0, 0.0, 0.0005, 0.002], [0.5, 0.0, 0.002, 0.003], [1.0, 0.0, 0.0005, 0.002]],
+        },
+        "eyeliner": eyeliner_spec,
+    }
+    solo_el, _ = layer_strip(rigged, strokes={"eyeliner": eyeliner_spec})
+    cards, report = layer_strip(rigged, strokes=strokes)
+    assert report["clearance_m"]["eyeliner"] == 0.0
+    assert report["self_folds"] == {}
+    assert "warnings" not in report
+    tris = packing.triangles(cards)
+    el_faces = np.flatnonzero(cards.face["region/eyeliner"])
+    sizes = cards.face["size"]
+    offsets = np.r_[0, np.cumsum(sizes[:-1])]
+    el_verts = np.unique(np.concatenate([cards.corner["point"][offsets[f] : offsets[f] + sizes[f]] for f in el_faces]))
+    skin_tris = packing.triangles(rigged)
+    for state in (None, "eye.blink.L", "eye.smile.L", "eye.wink.L"):
+        posed_cards = in_state(cards, state)
+        posed_skin = in_state(rigged, state)
+        assert len(native.intersecting_faces(posed_cards.point["position"], tris, touch=0.0)["crossing"]) == 0, state
+        # Every eyeliner vertex matches solo skin-laid geometry and stays within 1 mm of the eyelid skin surface.
+        el_pts = posed_cards.point["position"][el_verts].astype(float)
+        solo_pts = in_state(solo_el, state).point["position"].astype(float)
+        np.testing.assert_allclose(el_pts, solo_pts, atol=1e-6)
+        at = posed_skin.point["position"].astype(float)
+        surf = Surface(at, skin_tris, {}, np.zeros_like(at))
+        standoff = np.linalg.norm(surf.nearest(el_pts).read(at) - el_pts, axis=1)
+        assert float(standoff.max()) < 0.001, (state, float(standoff.max()))
+
+
+def test_joint_clearance_coactive_ignores_unrelated_morphs_and_flush_seams() -> None:
+    # 1. co_active pair with an unrelated mouth morph must never leak clearance onto mouth.aa.
+    driver = _opposing_lids()
+    extra_pts = np.array(
+        [[0.0, -0.05, 0.05], [0.02, -0.05, 0.05], [0.02, -0.04, 0.05], [0.0, -0.04, 0.05]], dtype=np.float32
+    )
+    n0 = len(driver.point["position"])
+    pos2 = np.r_[driver.point["position"], extra_pts]
+    fv2 = np.r_[driver.corner["point"], [n0, n0 + 1, n0 + 2, n0 + 3]]
+    fs2 = np.r_[driver.face["size"], [4]]
+    blink2 = np.r_[driver.point["morph/blink"], np.zeros((4, 3), dtype=np.float32)]
+    mouth_aa = np.zeros_like(pos2)
+    mouth_aa[n0:, 1] = -0.005
+    driver_m = Geometry.polygons(pos2, fv2, fs2).replace(
+        whole=dict(driver.whole),
+        point={"morph/blink": blink2, "morph/mouth.aa": mouth_aa},
+    )
+    cards_m, _ = layer_strip(
+        driver_m,
+        strokes={
+            "lash.upper": {
+                "on": "upper",
+                "points": [[0.0, 0.0, -0.0005, 0.0015], [0.5, 0.0, -0.0025, 0.002], [1.0, 0.0, -0.0005, 0.0015]],
+            },
+            "lash.lower": {
+                "on": "lower",
+                "points": [[0.0, 0.0, 0.0005, 0.002], [0.5, 0.0, 0.002, 0.0035], [1.0, 0.0, 0.0005, 0.002]],
+            },
+        },
+        co_active=[("blink", "mouth.aa")],
+    )
+    assert "morph/mouth.aa" not in cards_m.point
+
+    # 2. Edge-adjacent ribbons and flush lift_m=0.0 child tufts must not receive false lifts from edge contact.
+    xs = np.linspace(0.02, 0.05, 13)
+    ys = np.linspace(0.004, 0.016, 5)
+    pts = np.array([[x, y, 0.06] for y in ys for x in xs])
+    at = np.arange(len(pts)).reshape(5, 13)
+    quads = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1, 4)
+    marks = {
+        f"upper.{i:02}": {
+            "face": min(i, 11),
+            "triangle": 0,
+            "barycentric": [1.0, 0.0, 0.0] if i < 12 else [0.0, 1.0, 0.0],
+        }
+        for i in range(13)
+    }
+    flat = Geometry.polygons(pts, quads.reshape(-1), 4).replace(whole={"landmarks": marks})
+    cards_adj, rep_adj = layer_strip(
+        flat,
+        strokes={
+            "left": {"on": "upper", "points": [[0.0, 0.0, 0.002, 0.001], [0.5, 0.0, 0.002, 0.001]]},
+            "right": {"on": "upper", "points": [[0.5, 0.0, 0.002, 0.001], [1.0, 0.0, 0.002, 0.001]]},
+        },
+    )
+    assert rep_adj["clearance_m"]["right"] == pytest.approx(rep_adj["clearance_m"]["left"], abs=1e-6)
+    assert (
+        len(native.intersecting_faces(cards_adj.point["position"], packing.triangles(cards_adj), touch=0.0)["crossing"])
+        == 0
+    )
+
+    cards_fl, rep_fl = layer_strip(
+        flat,
+        strokes={
+            "lash": {"on": "upper", "points": [[0.0, 0.0, 0.002, 0.001], [1.0, 0.0, 0.002, 0.001]]},
+            "tuft": {
+                "on": "lash",
+                "lift_m": 0.0,
+                "points": [[0.5, 0.0, 0.0, 0.0], [0.5, 0.0, 0.004, 0.001]],
+                "width": [0.003, 0.0],
+            },
+        },
+    )
+    assert rep_fl["clearance_m"]["tuft"] == 0.0
+    assert (
+        len(native.intersecting_faces(cards_fl.point["position"], packing.triangles(cards_fl), touch=0.0)["crossing"])
+        == 0
+    )

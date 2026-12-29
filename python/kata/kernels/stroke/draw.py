@@ -72,6 +72,11 @@ class Stroke:
     snap_boundary: bool = True
     under: float = 0.0
 
+    @property
+    def is_cut(self) -> bool:
+        """Whether this stroke cuts a piece of the skin directly rather than building a grid."""
+        return not isinstance(self.on, Stroke) and (self.on is None or self.laid) and not self.states
+
     @cached_property
     def drawn(self) -> Drawn | Cut:
         """The stroke in every state it takes: a grid of points, or a piece of the skin."""
@@ -374,8 +379,8 @@ class _Grown:
             square = unit(flat_on + up * (edge - heading * dot(edge, heading)))
             across = unit(edge + (square - edge) * np.minimum(1, at / _RISE)[:, None])
             wide = (off @ edge)[:, None]
-            points = _nonfolding_grown(_Sweep(path, base, off, edge, across, wide, taper, out))
-            return _card(self.stroke, points, at, np.broadcast_to(out, path.shape))
+            points, normals = _nonfolding_grown(_Sweep(path, base, off, edge, across, wide, taper, out))
+            return _card(self.stroke, points, at, normals)
 
         t = np.full(len(at), start)
         states = {name: grid(name) for name in self.names}
@@ -451,15 +456,24 @@ def _nudge_row(prev: Array, best: Array, vec: Array, normal: Array, gap: float) 
     return best, np.zeros(XYZ, dtype=float)
 
 
+def _row_normal(step: Array, prev_across: Array, prev_normal: Array) -> Array:
+    """Parallel-transport the local ribbon normal along a 3D curl without flipping on in-plane fold-backs."""
+    raw = np.cross(step, prev_across)
+    perp = float(np.linalg.norm(raw))
+    step_len = float(np.linalg.norm(step))
+    if perp > _STEP_MIN * step_len and float(raw @ prev_normal) >= 0.0:
+        return np.asarray(raw / perp, dtype=float)
+    return prev_normal
+
+
 def _fit_grown_row(
     sweep: _Sweep,
-    normal: Array,
     prev: Array,
-    carry: tuple[Array, float, Array],
+    carry: tuple[Array, Array, float, Array],
     r: int,
-) -> tuple[Array, tuple[Array, float, Array]]:
+) -> tuple[Array, tuple[Array, Array, float, Array]]:
     """Advance one row of a grown child tuft without inverting triangle orientation."""
-    prev_across, max_scale, offset = carry
+    prev_across, prev_normal, max_scale, offset = carry
     scale = float(sweep.taper[r, 0, 0])
     target = sweep.across[r]
     if float(target @ prev_across) < 0.0:
@@ -470,14 +484,16 @@ def _fit_grown_row(
             sweep.path[r] + offset + (sweep.wide * (vec - sweep.edge) + sweep.off) * (scale * width_scale)
         )
 
+    step = sweep.path[r] - sweep.path[r - 1]
+    step_len = float(np.linalg.norm(step))
+    normal = _row_normal(step, prev_across, prev_normal)
     if scale == 0.0:
-        return row_at(target, 1.0), (target, max_scale, offset)
+        return row_at(target, 1.0), (target, normal, max_scale, offset)
     cand = row_at(target, max_scale)
-    step_len = float(np.linalg.norm(sweep.path[r] - sweep.path[r - 1]))
     floor = _ADVANCE * step_len
     cand_alt = _row_min_altitude(prev, cand, normal)
     if cand_alt >= floor:
-        return cand, (target, max_scale, offset)
+        return cand, (target, normal, max_scale, offset)
     keep = row_at(prev_across, max_scale)
     keep_alt = _row_min_altitude(prev, keep, normal)
     if keep_alt >= floor:
@@ -488,7 +504,7 @@ def _fit_grown_row(
 
         blend = _bisect_safe(1.0, _angle_ok)
         chosen = unit(prev_across + blend * (target - prev_across))
-        return row_at(chosen, max_scale), (chosen, max_scale, offset)
+        return row_at(chosen, max_scale), (chosen, normal, max_scale, offset)
     vec = target if cand_alt > keep_alt else prev_across
     zero_alt = _row_min_altitude(prev, row_at(vec, 0.0), normal)
     if zero_alt > 0.0:
@@ -498,28 +514,35 @@ def _fit_grown_row(
             return _row_min_altitude(prev, row_at(vec, width_scale), normal) >= width_floor
 
         width_scale = _bisect_safe(max_scale, _width_ok)
-        return row_at(vec, width_scale), (vec, min(max_scale, width_scale), offset)
+        return row_at(vec, width_scale), (vec, normal, min(max_scale, width_scale), offset)
     best = keep if keep_alt >= cand_alt else cand
     gap = min(step_len, max(0.0, floor - max(keep_alt, cand_alt)))
     moved, delta = _nudge_row(prev, best, vec, normal, gap)
-    return moved, (vec, max_scale, offset + delta)
+    return moved, (vec, normal, max_scale, offset + delta)
 
 
-def _nonfolding_grown(sweep: _Sweep) -> Array:
+def _nonfolding_grown(sweep: _Sweep) -> tuple[Array, Array]:
     """Limit row-to-row across rotation and cusp width so wide bent child tufts keep positive triangle orientation."""
     points = np.empty((len(sweep.path), len(sweep.base), XYZ), dtype=float)
     points[0] = sweep.base
-    orient = float(np.cross(sweep.path[1] - sweep.path[0], sweep.edge) @ sweep.out)
-    if abs(orient) <= _STEP_MIN * _STEP_MIN:
+    first_step = sweep.path[1] - sweep.path[0]
+    raw = np.cross(first_step, sweep.edge)
+    raw_len = float(np.linalg.norm(raw))
+    if raw_len <= _STEP_MIN * float(np.linalg.norm(first_step)):
         # Path nearly parallel to `edge`; fall back to unconstrained sweep without orientation inversion.
-        return np.asarray(
+        unconstrained = np.asarray(
             sweep.path[:, None] + (sweep.wide * (sweep.across[:, None] - sweep.edge) + sweep.off) * sweep.taper
         )
-    normal = sweep.out if orient > 0.0 else -sweep.out
-    carry = (sweep.edge.copy(), 1.0, np.zeros(XYZ, dtype=float))
+        return unconstrained, np.broadcast_to(sweep.out, sweep.path.shape)
+    normal = np.asarray(raw / raw_len, dtype=float)
+    sign = -1.0 if float(normal @ sweep.out) < 0.0 else 1.0
+    normals = np.empty((len(sweep.path), XYZ), dtype=float)
+    normals[0] = sign * normal
+    carry = (sweep.edge.copy(), normal, 1.0, np.zeros(XYZ, dtype=float))
     for r in range(1, len(sweep.path)):
-        points[r], carry = _fit_grown_row(sweep, normal, points[r - 1], carry, r)
-    return points
+        points[r], carry = _fit_grown_row(sweep, points[r - 1], carry, r)
+        normals[r] = sign * carry[1]
+    return points, normals
 
 
 def _slid(stroke: Stroke) -> Drawn:

@@ -425,11 +425,19 @@ def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str
     boxes: dict[str, NDArray[np.float64] | None] = {}
     names = _order(desk.strokes)
     for side in sides:
-        earlier: list[_Line] = []
+        specs: list[tuple[str, stroke_kernel.Stroke]] = []
         for name in names:
+            try:
+                specs.append((name, desk.stroke(name, side)))
+            except ValueError as error:
+                message = f"stroke {name!r}: {error}"
+                raise ValueError(message) from error
+        # Finalize skin-laid Cut strokes before overhanging Drawn cards so lashes clear eyeliner, not vice versa.
+        ordered = [item for item in specs if item[1].is_cut] + [item for item in specs if not item[1].is_cut]
+        earlier: list[_Line] = []
+        for name, stroke in ordered:
             uv = desk.strokes[name].get("uv")
             try:
-                stroke = desk.stroke(name, side)
                 parent_name = desk.strokes[name].get("on")
                 parent = (
                     drawn[_grid(parent_name, side)]

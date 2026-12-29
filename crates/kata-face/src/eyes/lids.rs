@@ -330,8 +330,9 @@ impl Eye<'_> {
         if name == BLINK {
             self.blink_gap()
         } else {
-            // Non-blink shared-chord closures use a dimensionless gap so face scaling stays invariant.
-            DVec3::Z * super::motion::CLEAR
+            // Non-blink shared-chord closures separate vertically in Y by a dimensionless gap so
+            // face scaling stays invariant and rolled-in upper/lower lid margins do not shear across Z.
+            DVec3::Y * super::motion::CLEAR
         }
     }
 

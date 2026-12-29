@@ -72,15 +72,45 @@ fn clip_segment_z([(a_c, a_z), (b_c, b_z)]: [(f64, f64); 2], z_min: f64) -> Opti
     }
 }
 
-fn tri_z_at([a, b, c]: [DVec3; 3], p: DVec2) -> Option<f64> {
-    let (e, f) = (b - a, c - a);
-    let det = e.x * f.y - e.y * f.x;
-    if det.abs() <= f64::EPSILON {
-        return None;
+fn clip_poly_plane(poly: &mut Vec<DVec3>, axis: usize, bound: f64, keep_above: bool) {
+    if poly.is_empty() {
+        return;
     }
-    let (dx, dy) = (p.x - a.x, p.y - a.y);
-    let (u, v) = ((dx * f.y - dy * f.x) / det, (dy * e.x - dx * e.y) / det);
-    (u >= -1e-9 && v >= -1e-9 && u + v <= 1. + 1e-9).then_some(a.z + u * e.z + v * f.z)
+    let inside = |p: DVec3| if keep_above { p[axis] >= bound } else { p[axis] <= bound };
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    let mut prev = *poly.last().expect("non-empty polygon");
+    let mut prev_in = inside(prev);
+    for &curr in poly.iter() {
+        let curr_in = inside(curr);
+        if curr_in != prev_in {
+            let denom = curr[axis] - prev[axis];
+            if denom.abs() > f64::EPSILON {
+                let t = ((bound - prev[axis]) / denom).clamp(0., 1.);
+                out.push(prev.lerp(curr, t));
+            }
+        }
+        if curr_in {
+            out.push(curr);
+        }
+        prev = curr;
+        prev_in = curr_in;
+    }
+    *poly = out;
+}
+
+fn clip_tri_box(tri: [DVec3; 3], x: [f64; 2], y: [f64; 2], z: [f64; 2]) -> Vec<DVec3> {
+    let mut poly = tri.to_vec();
+    clip_poly_plane(&mut poly, 0, x[0], true);
+    clip_poly_plane(&mut poly, 0, x[1], false);
+    clip_poly_plane(&mut poly, 1, y[0], true);
+    clip_poly_plane(&mut poly, 1, y[1], false);
+    if z[0].is_finite() {
+        clip_poly_plane(&mut poly, 2, z[0], true);
+    }
+    if z[1].is_finite() {
+        clip_poly_plane(&mut poly, 2, z[1], false);
+    }
+    poly
 }
 
 fn eval_segment([(c0, z0), (c1, z1)]: [(f64, f64); 2], coord: f64) -> Option<f64> {
@@ -180,25 +210,23 @@ impl Eye<'_> {
         poses
     }
 
-    fn rear_obstacle_z(&self, face: &Mesh, [left, right]: [f64; 2], height: f64, z_lo: f64, z_hi: f64) -> Option<f64> {
+    fn rear_obstacle_z(
+        &self,
+        face: &Mesh,
+        poses: &[Vec<[DVec3; 3]>],
+        [left, right]: [f64; 2],
+        height: f64,
+        z_range: [f64; 2],
+        orbit_floor: f64,
+    ) -> Option<f64> {
+        let [z_lo, z_hi] = z_range;
         let blink = face
             .morphs
             .iter()
             .find(|(n, _)| *n == super::lids::sided(super::lids::BLINK, self.o.side))
             .map(|(_, m)| m);
-        let corners = [
-            DVec2::new(left, -height),
-            DVec2::new(left, height),
-            DVec2::new(right, -height),
-            DVec2::new(right, height),
-        ];
         let mut highest: Option<f64> = None;
-        let mut consider = |z: f64| {
-            if z > z_lo && z < z_hi {
-                highest = Some(highest.map_or(z, |h| h.max(z)));
-            }
-        };
-        let mut scan = |shift: &dyn Fn(usize) -> DVec3| {
+        let mut scan = |pose_tris: &[[DVec3; 3]], shift: &dyn Fn(usize) -> DVec3| {
             for tri in face.indices.iter() {
                 let pts = tri.map(|v| self.xyz[v as usize] + shift(v as usize));
                 let [a, b, c] = pts;
@@ -211,35 +239,37 @@ impl Eye<'_> {
                 {
                     continue;
                 }
-                for p in pts {
-                    if (left..=right).contains(&p.x) && (-height..=height).contains(&p.y) {
-                        consider(p.z);
-                    }
+                let clipped = clip_tri_box(pts, [left, right], [-height, height], [z_lo, z_hi]);
+                if clipped.is_empty()
+                    || !clipped.iter().any(|p| p.z < z_hi - 1e-9)
+                    || !clipped.iter().any(|p| p.z > z_lo + 1e-9)
+                {
+                    continue;
                 }
-                for x in [left, right] {
-                    if let Some(ends) = plane_slice(pts, 0, x, [-height, height]) {
-                        for (_, z) in ends {
-                            consider(z);
-                        }
+                let det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                let front_facing = det * self.o.sign > 0.;
+                for p in clipped {
+                    if p.z <= z_lo + 1e-9 {
+                        continue;
                     }
-                }
-                for y in [-height, height] {
-                    if let Some(ends) = plane_slice(pts, 1, y, [left, right]) {
-                        for (_, z) in ends {
-                            consider(z);
-                        }
-                    }
-                }
-                for corner in corners {
-                    if let Some(z) = tri_z_at(pts, corner) {
-                        consider(z);
+                    // Ignore unoccluded front-facing anterior face skin; only back-facing skull/ear triangles
+                    // or layers strictly occluded behind the frontmost anterior sheet are rear obstacles.
+                    let is_rear = !front_facing
+                        || match super::frame::skin_hit(pose_tris, p.truncate()) {
+                            Some((top, _, _)) => top > p.z + 1e-4,
+                            None => p.z < orbit_floor,
+                        };
+                    if is_rear {
+                        highest = Some(highest.map_or(p.z, |h| h.max(p.z)));
                     }
                 }
             }
         };
-        scan(&|_| DVec3::ZERO);
-        if let Some(m) = blink {
-            scan(&|v| DVec3::from(m.positions[v].map(f64::from)) / self.scale);
+        if let Some(rest_tris) = poses.first() {
+            scan(rest_tris, &|_| DVec3::ZERO);
+        }
+        if let (Some(m), Some(blink_tris)) = (blink, poses.get(1)) {
+            scan(blink_tris, &|v| DVec3::from(m.positions[v].map(f64::from)) / self.scale);
         }
         highest
     }
@@ -347,38 +377,37 @@ impl Eye<'_> {
         let [z_bot_left, z_top_left] = self.side_front_z(&poses, left, offset, height, margin, orbit_floor);
         let [z_bot_right, z_top_right] = self.side_front_z(&poses, right, offset, height, margin, orbit_floor);
         let front_min = z_bot_left.min(z_top_left).min(z_bot_right).min(z_top_right);
-        far = far.min(front_min - margin);
+        let mut anterior_min = front_min;
         for pose_tris in &poses {
             let unoccluded =
                 |xy: DVec2, z: f64| super::frame::skin_hit(pose_tris, xy).is_none_or(|(top, _, _)| top <= z + 1e-4);
             for &tri in pose_tris {
-                for p in tri {
-                    if (left..=right).contains(&p.x)
-                        && (-height..=height).contains(&p.y)
-                        && p.z >= orbit_floor
-                        && unoccluded(p.truncate(), p.z)
-                    {
-                        far = far.min(p.z - margin);
-                    }
-                }
-                for y in [-height, height] {
-                    if let Some(ends) =
-                        plane_slice(tri, 1, y, [left, right]).and_then(|s| clip_segment_z(s, orbit_floor))
-                    {
-                        for (x, z) in ends {
-                            if unoccluded(DVec2::new(x, y), z) {
-                                far = far.min(z - margin);
-                            }
-                        }
+                for p in clip_tri_box(tri, [left, right], [-height, height], [orbit_floor, f64::INFINITY]) {
+                    if unoccluded(p.truncate(), p.z) {
+                        anterior_min = anterior_min.min(p.z);
                     }
                 }
             }
         }
-        let far_ceiling = low.z.min(front_min) - margin;
-        if far < far_ceiling
-            && let Some(rear_z) = self.rear_obstacle_z(face, [left, right], height, far - margin, far_ceiling)
+        let front_limit = low.z.min(anterior_min);
+        far = far.min(anterior_min - margin);
+        let far_ceiling = front_limit - margin;
+        if far < front_limit - 1e-4
+            && let Some(rear_z) = self.rear_obstacle_z(
+                face,
+                &poses,
+                [left, right],
+                height,
+                [far - margin, front_limit - 1e-4],
+                orbit_floor,
+            )
         {
-            far = far.max((rear_z + margin).min(far_ceiling));
+            let target = if rear_z + margin <= far_ceiling {
+                rear_z + margin
+            } else {
+                f64::midpoint(rear_z, front_limit)
+            };
+            far = far.max(target);
         }
         let front = [[z_bot_left, z_bot_right], [z_top_left, z_top_right]];
         let mut xyz = Vec::with_capacity(8);
@@ -457,14 +486,27 @@ mod tests {
     }
 
     #[test]
-    fn tri_z_at_samples_interior_and_ignores_outside() {
-        let tri = [
-            DVec3::new(0., 0., -0.5),
-            DVec3::new(2., 0., -0.5),
-            DVec3::new(0., 2., -1.5),
+    fn clip_tri_box_catches_z_straddling_and_interior_extrema() {
+        let fin = [
+            DVec3::new(0., 0., -2.0),
+            DVec3::new(0.2, 0., -2.0),
+            DVec3::new(0.1, 0., 0.5),
         ];
-        let z = tri_z_at(tri, DVec2::new(0.5, 1.0)).expect("inside triangle");
-        assert!((z - (-1.0)).abs() < 1e-12);
-        assert_eq!(tri_z_at(tri, DVec2::new(2., 2.)), None);
+        let clipped = clip_tri_box(fin, [-1., 1.], [-1., 1.], [-1.0, -0.2]);
+        assert_ne!(clipped, [] as [DVec3; 0]);
+        let z_min = clipped.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+        let z_max = clipped.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
+        assert!((z_min - (-1.0)).abs() < 1e-12);
+        assert!((z_max - (-0.2)).abs() < 1e-12);
+
+        let outside = [
+            DVec3::new(2., 0., -0.5),
+            DVec3::new(3., 0., -0.5),
+            DVec3::new(2.5, 1., -0.5),
+        ];
+        assert_eq!(
+            clip_tri_box(outside, [-1., 1.], [-1., 1.], [-1.0, 0.0]),
+            [] as [DVec3; 0]
+        );
     }
 }
