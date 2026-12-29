@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from kata.kernels.native.mesh import ray_hits
-from kata.kernels.stroke.band import OnSkin
+from kata.kernels.stroke.band import OnSkin, faces_front
 from kata.kernels.stroke.line import REST, SMOOTH, XY, XYZ, Anchors, profile, unit
 
 if TYPE_CHECKING:
@@ -53,7 +53,7 @@ class Sliding(OnSkin):
         """Its points in every state, where they are on the skin at rest, and how far off the skin its poses have it."""
         stroke, surface = self.stroke, self.surface
         shape = (len(self.at), len(self.x), XYZ)
-        ridge = (profile(stroke.depth, self.at)[:, None] * (1 - self.x**2))[..., None]
+        depth = profile(stroke.depth, self.at)[:, None, None] * (1 - stroke.rear_share)
         places = self._places(np.ones(shape[0]))
         drawn = places.read(surface.at(stroke.base)).reshape(shape)
 
@@ -63,7 +63,7 @@ class Sliding(OnSkin):
             return places.read(surface.at(state)).reshape(shape) + up * stroke.lift, up
 
         rest, up = on_skin(places, REST)
-        states, off, carried = {REST: rest + up * ridge}, {}, {}
+        states, off, carried = {REST: rest + up * depth}, {}, {}
         own = {_family(name) for name in stroke.states}
         for name, shift in sorted(surface.states.items()):
             if name in stroke.states or not np.any(moved := places.read(shift)):
@@ -76,7 +76,7 @@ class Sliding(OnSkin):
                 place, out, way = rest + self._evened(moved.reshape(shape)), self.band(REST).out, up
                 height, _ = self._height(place, out, rest, _Skin(surface, np.stack([rest, place])).only(name))
                 sheet = place + out[:, None] * np.maximum(height, 0)[..., None]
-            states[name], carried[name] = sheet + way * ridge, sheet - rest
+            states[name], carried[name] = sheet + way * depth, sheet - rest
         poses = {}
         for name in stroke.states:
             band = self.band(name)
@@ -87,7 +87,7 @@ class Sliding(OnSkin):
             if _family(one) == _family(other):
                 self._between((one, other), poses, rest, carried)
         for name, pose in poses.items():
-            states[name] = pose.place + pose.out * (pose.height[..., None] + ridge)
+            states[name] = pose.place + pose.out * (pose.height[..., None] + depth)
             off[name] = float(np.nan_to_num(pose.height - pose.alone).max(initial=0.0))
         return states, places, off
 
@@ -179,6 +179,61 @@ class Sliding(OnSkin):
                     end.height += lack
 
 
+def clearance(surface: Surface, grids: dict[str, Array], facing: Array, lift: float) -> tuple[float, float]:
+    """Move whole cross sections forward, preserving the thickness and the parent edge in each pose."""
+    flat = faces_front(facing)
+    out = np.broadcast_to([0.0, 0.0, 1.0], facing.shape) if flat else facing
+    skin = _Skin(surface, np.stack(list(grids.values())), flat=flat)
+    still = np.zeros_like(skin.points)
+    rest = grids[REST]
+
+    def gaps(grid: Array, shift: Array) -> Array:
+        # Look between rows and across each face as well as at the rim and outer edge.
+        across = np.concatenate([grid, (grid[:, 1:] + grid[:, :-1]) / 2], axis=1)
+        sample = np.concatenate([across, (across[1:] + across[:-1]) / 2])
+        ways = np.concatenate([out, unit(out[1:] + out[:-1])])
+        return skin.front(sample, np.broadcast_to(ways[:, None], sample.shape), shift)
+
+    def required(gap: Array) -> Array:
+        extra = np.fmax.reduce(gap + lift, axis=1, initial=0.0)
+        extra = np.where(extra > np.finfo(np.float32).eps, extra, 0.0)
+        rows, between = extra[: len(rest)], extra[len(rest) :]
+        rows[:-1] = np.maximum(rows[:-1], between)
+        rows[1:] = np.maximum(rows[1:], between)
+        return np.asarray(rows[:, None, None])
+
+    orig = set(grids)
+    base = gaps(rest, still)
+    landed = float(np.isfinite(base[: len(rest), : rest.shape[1]]).mean())
+    height = required(base)
+    direction = out[:, None]
+    grids[REST] = rest + direction * height
+    names = (orig | skin.states.keys()) - {REST}
+    corrections: dict[str, Array] = {}
+    for name in sorted(names):
+        target = grids.get(name, grids[REST])
+        shift = skin.states.get(name, still)
+        extra = np.zeros_like(height)
+        for weight in _ON_THE_WAY:
+            between = grids[REST] * (1 - weight) + target * weight
+            extra = np.maximum(extra, required(gaps(between, shift * weight)) / weight)
+        corrections[name] = extra
+        grids[name] = target + direction * extra
+
+    for a, b in surface.co_active:
+        if a in names and b in names:
+            combined = grids[a] + grids[b] - grids[REST]
+            shift = skin.states.get(a, still) + skin.states.get(b, still)
+            lack = required(gaps(combined, shift)) / 2
+            for name in (a, b):
+                corrections[name] += lack
+                grids[name] += direction * lack
+    for name in names - orig:
+        if not np.any(corrections[name]):
+            del grids[name]
+    return landed, max(float(h.max()) for h in (height, *corrections.values()))
+
+
 class _Skin:
     """The skin around some places and between them, with what each state does to it."""
 
@@ -194,15 +249,19 @@ class _Skin:
         # Wherever a state takes a point, it is there on the way.
         first = surface.positions[:, axes] + np.minimum.reduce([still, *shifts.values()])
         last = surface.positions[:, axes] + np.maximum.reduce([still, *shifts.values()])
-        inside = ((last > low) & (first < high)).all(axis=1)
-        triangles = surface.triangles[inside[surface.triangles].any(axis=1)]
+        for a, b in surface.co_active:
+            if a in shifts and b in shifts:
+                together = surface.positions[:, axes] + shifts[a] + shifts[b]
+                first, last = np.minimum(first, together), np.maximum(last, together)
+        triangles = surface.triangles
+        inside = ((last[triangles].max(axis=1) >= low) & (first[triangles].min(axis=1) <= high)).all(axis=1)
+        triangles = triangles[inside]
         points, corners = np.unique(triangles, return_inverse=True)
         self.points, self.triangles = surface.positions[points], corners.reshape(-1, 3).astype(np.uint32)
-        near = inside[points]
         self.states = {
             name: shift[points]
             for name, shift in surface.states.items()
-            if np.linalg.norm(shift[points][near], axis=1).max(initial=0) > _STILL
+            if np.linalg.norm(shift[points], axis=1).max(initial=0) > _STILL
         }
 
     def under(self, pose: str, carried: Mapping[str, Array]) -> list[_Move]:
@@ -229,7 +288,7 @@ class _Skin:
         if not len(points):
             return np.full(places.shape[:-1], np.nan)
         before = points[:, 2].max() - at[:, 2] + _BEFORE if self.flat else np.full(len(at), _BEFORE)
-        hits = ray_hits(points.astype(np.float32), self.triangles, at + to * before[:, None], -to)
+        hits = ray_hits(points.astype(np.float32), self.triangles, at + to * before[:, None], -to, all_hits=True)
         ray, distance, triangle = (np.asarray(hits[key]) for key in ("ray", "distance", "triangle_row"))
         corners = points[self.triangles[triangle]]
         normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])

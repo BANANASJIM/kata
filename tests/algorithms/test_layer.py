@@ -11,6 +11,7 @@ from kata import Data, Geometry
 from kata.algorithms import mesh, rig, shape
 from kata.algorithms.layer import layer_seat, layer_strip, layer_transfer
 from kata.core import packing
+from kata.kernels import native
 from kata.kernels.stroke.band import OnSkin
 from kata.kernels.stroke.draw import Stroke as KernelStroke
 from kata.kernels.stroke.inward import Inward
@@ -101,16 +102,17 @@ def test_a_filling_stroke_hangs_on_the_curve_in_every_state() -> None:
     for side, sign in (("L", 1), ("R", -1)):
         x, y, z = strip.point["position"].T
         rows = _part(strip, f"lash.{side}")
-        root = rows[(np.abs(x[rows] - sign * 0.03) < 5e-4) & (np.abs(z[rows]) < 6e-4)]
+        root = rows[(np.abs(x[rows] - sign * 0.03) < 5e-4) & (np.abs(z[rows]) < 0.0011)]
         ends = root[[np.argmin(y[root]), np.argmax(y[root])]]
         for state in ("lift", f"turn.{side}"):
             for shift in (0, 1):
                 place = driver.point["position"][rim] + shift * driver.point[f"morph/{state}"][rim]
                 hung = (strip.point["position"] + shift * strip.point[f"morph/{state}"])[ends]
-                # As thick as it was told, and the rim runs through the middle of it.
+                # The rear face follows the rim and the blade grows forward from it.
                 assert np.linalg.norm(hung[1] - hung[0]) == pytest.approx(0.004, abs=1e-4)
                 middle = place[np.argmin(abs(place[:, 0] - sign * 0.03))]
-                np.testing.assert_allclose(hung.mean(axis=0)[1:], middle[1:], atol=2e-4)
+                np.testing.assert_allclose(hung[1, 1], middle[1], atol=2e-4)
+                assert hung[1, 2] >= middle[2]
     # Swung over the ball, the lash turns down with the lid instead of only moving with it.
     own = _part(strip, "lash.L")
     edge = own[np.argmax(strip.point["position"][own, 2])]
@@ -136,14 +138,11 @@ def test_a_point_grows_out_of_the_lash_and_turns_over_with_a_pose() -> None:
     down = {**LASH, "lash.1": {**LASH["lash.1"], "poses": {"turn": [[0.5, 0, 0, 0], [0.6, 0, -0.006, 0.002]]}}}
     strip, report = layer_strip(driver, strokes=down, mirror=True)
     tip = strip.point["position"][np.argmax(strip.point["position"][:, 2])]
-    assert tip[2] == pytest.approx(0.010, abs=2e-4)
-    # The first ring of the point is inside the body, which reaches 6 mm forward, so nothing stands off the lash.
+    assert tip[2] == pytest.approx(0.0103, abs=2e-4)
     body = layer_strip(driver, strokes={"lash": LASH["lash"]})[0]
-    ring = layer_strip(driver, strokes=LASH)[0].point["position"][len(body.point["id"]) :][:8]
-    out = ring @ (np.array([0, 0.001, 0.006]) / np.hypot(0.001, 0.006))
-    assert 0 < out.min() <= out.max() < 0.006
-    off = ring @ (np.array([0, 0.006, -0.001]) / np.hypot(0.001, 0.006))
-    assert np.abs(off).max() < 0.002
+    ring = layer_strip(driver, strokes=LASH)[0].point["position"][len(body.point["id"]) :][:5]
+    edge_z = body.point["position"][:, 2].max()
+    np.testing.assert_allclose(ring[:, 2], edge_z, atol=2.1e-5)
     assert np.ptp(ring[:, 0]) == pytest.approx(0.006, abs=1e-4)
     turned = strip.point["position"] + strip.point["morph/turn.L"]
     edge = 0.001 * np.cos(np.pi / 4) - 0.02
@@ -202,7 +201,7 @@ def test_a_trim_on_a_named_edge_and_what_is_refused() -> None:
         ({"points": line, "width": 0.002, "poses": {"lift": [*line, line[0]]}}, "need 2 points"),
         ({"points": line, "width": 0.002, "colour": 1}, "unknown keys"),
         ({"points": [[0, 0, 0, 0], [1, 0, 0, 0]], "width": 0.002}, "name the curve"),
-        ({"points": line, "width": 0.002, "on": "line"}, "hang on one another"),
+        ({"points": line, "width": 0.002, "on": "line"}, "no curve"),
         ({"points": [line[0], line[0], line[1]], "width": 0.002}, "points 0 and 1.*same place"),
         ({"points": line[:1], "width": 0.002}, "two places"),
         ({"points": line, "width": 0}, "0 all along"),
@@ -272,10 +271,12 @@ def test_what_would_go_unseen_is_told() -> None:
     # Half in the skin, as a lash is, and behind a rim with nothing over it.
     half = {**under, "points": [[0.2, 0, 0.01, -0.003], [0.8, 0, 0.01, 0.003]]}
     beside = {**under, "points": [[0.2, 0, -0.002, -0.003], [0.8, 0, -0.002, -0.003]]}
-    _, report = layer_strip(driver, strokes={"under": under, "over": over, "half": half, "beside": beside} | LASH)
-    (warning,) = report["warnings"]
-    assert "'under' lies under the skin" in warning
-    assert "3." in warning
+    still = driver.replace(point={name: None for name in driver.point if name.startswith("morph/")})
+    _, report = layer_strip(still, strokes={"under": under, "over": over, "half": half, "beside": beside} | LASH)
+    assert "warnings" not in report
+    assert report["clearance_m"]["under"] == pytest.approx(0.0033, abs=1e-6)
+    assert report["clearance_m"]["over"] == 0
+    assert report["landed"]["beside"] == 0
     # A pose the driver has no morph for is either new or a slip, so it is named.
     posed = {"lash": {**LASH["lash"], "poses": {"twist": LASH["lash"]["points"]}}}
     _, report = layer_strip(driver, strokes=posed, mirror=True)
@@ -695,18 +696,22 @@ def test_thickness_front_and_width_go_where_they_are_told() -> None:
     line = [[0.1, 0, 0, 0], [0.9, 0, 0, 0]]
     band, _ = layer_strip(driver, strokes={"band": {"on": "rim.L", "points": line, "width": 0.004, "depth": 0.002}})
     z = band.point["position"][:, 2]
-    # Most of a band lies in front of its line, where it is seen.
-    assert (z.min(), z.max()) == pytest.approx((-0.0008, 0.0012), abs=1e-5)
+    np.testing.assert_allclose(np.unique(z.round(6)), [0.0003, 0.0023], atol=1e-6)
+    raised = [[t, 0, 0, 0.005] for t in (0.1, 0.9)]
+    wafer = {"on": "rim.L", "points": raised, "width": 0.004, "depth": 0.002, "rear_share": 0.25}
+    band, _ = layer_strip(driver, strokes={"band": wafer})
+    np.testing.assert_allclose(np.unique(band.point["position"][:, 2].round(6)), [0.0045, 0.0065], atol=1e-6)
     laid: dict[str, Any] = {"points": [[0.01, 0.02], [0.04, 0.02]], "width": 0.004, "depth": [0.003, 0.001]}
     strip, _ = layer_strip(driver, strokes={"laid": laid}, lift_m=0.0005)
     position = strip.point["position"]
     ends = [position[np.abs(position[:, 0] - x) < 1e-5, 2] for x in (0.01, 0.04)]
-    np.testing.assert_allclose([ends[0].max(), ends[0].min(), ends[1].max()], [0.0035, 0.0005, 0.0015], atol=1e-5)
+    np.testing.assert_allclose([ends[0].max(), ends[0].min(), ends[1].max()], [0.0035, 0.0035, 0.0015], atol=1e-5)
     # A sheet is thin well before its edge.
     lash, _ = layer_strip(driver, strokes={"lash": LASH["lash"]})
     way = np.array([0, 0.001, 0.006])
-    out = lash.point["position"] @ way / np.dot(way, way)
-    off = np.abs(lash.point["position"] @ np.array([0, 0.006, -0.001]) / np.linalg.norm(way))
+    relative = lash.point["position"] - [0, 0, 0.0003]
+    out = relative @ way / np.dot(way, way)
+    off = np.abs(relative @ np.array([0, 0.006, -0.001]) / np.linalg.norm(way))
     middle = np.abs(lash.point["position"][:, 0] - 0.028) < 0.005
     root, most = (off[middle & (np.abs(out - share) < 0.02)].max() for share in (0, 0.75))
     assert most < 0.5 * root
@@ -714,7 +719,7 @@ def test_thickness_front_and_width_go_where_they_are_told() -> None:
     low = driver.replace(point={"position": driver.point["position"] * np.array([1, 0.1, 1], dtype=np.float32)})
     lip = _shaped(low, lambda _, y: np.where(y < 1e-4, -0.001, 0.0))
     band, _ = layer_strip(lip, strokes={"band": {"on": "rim.L", "points": line, "width": 0.002, "depth": 0}})
-    assert band.corner["normal"][:, 2].min() > 0.9
+    assert np.ptp(band.point["position"][:, 1]) > 0.0018
     # A width between the ones given is never beyond them, and its edge has no corner.
     at = np.linspace(0, 1, 401)
     given = np.array([0.003, 0.0078, 0.0072, 0.004, 0.0])
@@ -734,9 +739,9 @@ def test_a_stroke_leaves_the_side_it_heads_for_and_turns_with_what_it_grows_from
         grown = {"on": "band", "points": [[0.5, 0, 0, 0], [0.5, 0, up, 0]], "width": [0, 0.002, 0]}
         strip, _ = layer_strip(driver, strokes={"band": band, "grown": grown})
         own = strip.point["position"][alone:]
-        # One that starts from nothing begins inside the band, on the side it goes to.
+        # Even a pointed root starts at the edge on the side it heads for.
         assert np.isfinite(own).all()
-        assert 0 < np.abs(own[:, 1]).min() < 0.002
+        assert np.abs(own[:, 1]).min() == pytest.approx(0.002)
         assert (np.sign(own[:, 1]) == np.sign(up)).all()
         assert np.ptp(own[:, 0]) == pytest.approx(0.002, abs=2e-4)
     strip, _ = layer_strip(driver, strokes=LASH)
@@ -744,7 +749,8 @@ def test_a_stroke_leaves_the_side_it_heads_for_and_turns_with_what_it_grows_from
     x, y, z = strip.point["position"][tip]
     # The arm from the ball to the rim goes from straight ahead to this, and all that hangs on the rim with it.
     turn = np.arctan2(0.02, 0.04)
-    expected = [x, -0.02 + y * np.cos(turn) - z * np.sin(turn), 0.02 + y * np.sin(turn) + z * np.cos(turn)]
+    z -= 0.0003
+    expected = [x, -0.02 + y * np.cos(turn) - z * np.sin(turn), 0.0203 + y * np.sin(turn) + z * np.cos(turn)]
     np.testing.assert_allclose(strip.point["position"][tip] + strip.point["morph/turn.L"][tip], expected, atol=1e-4)
 
 
@@ -895,3 +901,222 @@ def test_layer_transfer_propagates_driver_joint_palette_and_preserves_skin_for_u
     np.testing.assert_array_equal(kept.point["skin_joint"], trim_wrong_palette.point["skin_joint"])
     np.testing.assert_array_equal(kept.point["skin_weight"], trim_wrong_palette.point["skin_weight"])
     np.testing.assert_allclose(kept.point["morph/lift"], 1.0)
+
+
+def test_graphic_cards_and_tuft_clear_skin_in_rest_and_blink() -> None:
+    wall = _wall()
+    blink = np.tile([0.0, -0.002, 0.001], (len(wall.point["id"]), 1))
+    driver = wall.replace(point={"morph/blink": blink})
+    line = [[0.1, 0, 0.004, 0], [0.9, 0, 0.004, 0]]
+    strokes: dict[str, Any] = {
+        "lash": {"on": "rim.L", "points": line},
+        "tuft": {"on": "lash", "points": [[0.5, 0, 0, 0], [0.5, 0, 0.004, 0]], "width": [0.003, 0]},
+        "crease": {"points": [[0.015, 0.012], [0.04, 0.012]], "width": 0.001},
+        "brow": {"points": [[0.015, 0.02], [0.04, 0.02]], "width": 0.002},
+    }
+    strip, report = layer_strip(driver, strokes=strokes)
+    assert report["landed"] == dict.fromkeys(strokes, 1.0)
+    assert strip.corner["normal"][:, 2].min() > 0.999
+    for state in (None, "blink"):
+        cards = in_state(strip, state)
+        for name in ("lash", "crease", "brow"):
+            points = cards.point["position"][_part(cards, name)].astype(float)
+            # A blink can tilt the entire card without adding any thickness.
+            assert np.linalg.svd(points - points.mean(axis=0), compute_uv=False)[-1] < 1e-7
+        tuft = cards.point["position"][_part(cards, "tuft")]
+        assert np.ptp(tuft[np.isclose(tuft[:, 1], tuft[:, 1].min()), 0]) == pytest.approx(0.003)
+        assert np.count_nonzero(np.isclose(tuft[:, 1], tuft[:, 1].max())) == 1
+        assert not mesh.intersecting_pairs({"cards": cards, "skin": in_state(driver, state)}, self_check=True)["pairs"]
+
+
+def test_flat_band_children_and_transferred_proxy_normals() -> None:
+    wall = _wall()
+    normal = np.array([0.6, 0.0, 0.8])
+    driver = wall.replace(corner={"shading_normal": np.tile(normal, (len(wall.corner["point"]), 1))})
+    line = [[0.015, 0.02], [0.04, 0.02]]
+    strokes: dict[str, Any] = {
+        "band": {"on": "rim.L", "points": [[0.1, 0, 0.002, 0], [0.9, 0, 0.002, 0]], "width": 0.002, "depth": 0},
+        "child": {"on": "band", "points": [[0.5, 0, 0, 0], [0.5, 0, 0.006, 0]], "width": [0.003, 0]},
+        "laid": {"points": line, "width": 0.002, "depth": 0.0005},
+        "slide": {"points": line, "width": 0.002, "poses": {"lift": line}},
+    }
+    cards, _ = layer_strip(driver, strokes=strokes)
+    assert (cards.corner["normal"] @ normal).min() > 0.999
+    for name in ("band", "child"):
+        part = cards.point["position"][_part(cards, name)]
+        assert np.ptp(part[:, 2]) <= 2.1e-5
+    child = cards.point["position"][_part(cards, "child")]
+    assert child[:, 1].min() == pytest.approx(0.003)
+    assert child[:, 2].min() >= 0.0003
+    geometric, _ = layer_strip(driver, strokes={"band": {**strokes["band"], "normals": "geometry"}})
+    assert geometric.corner["normal"][:, 2].min() > 0.999
+
+
+def test_hanging_card_clears_moving_skin_away_from_stationary_rim() -> None:
+    wall = _wall()
+    at = wall.point["position"]
+    bump = np.isclose(at[:, 1:2], 0.01) * [0.0, 0.0, 0.001]
+    driver = wall.replace(point={"morph/blink": bump, "morph/smile": bump})
+    line = [[0.1, 0, 0.01, 0.0015], [0.9, 0, 0.01, 0.0015]]
+    strokes: dict[str, Any] = {"lash": {"on": "rim.L", "points": line, "width": 0.002}}
+    strip, report = layer_strip(driver, strokes=strokes, co_active=[("blink", "smile")])
+    assert report["clearance_m"]["lash"] > 0
+    for weights in ({}, {"blink": 1.0}, {"smile": 1.0}, {"blink": 1.0, "smile": 1.0}):
+        assert not mesh.intersecting_pairs({"lash": mixed(strip, weights), "skin": mixed(driver, weights)})["pairs"]
+        assert covered(strip, driver, weights) == 0
+    alone, _ = layer_strip(driver, strokes=strokes, co_active=[])
+    assert covered(alone, driver, {"blink": 1, "smile": 1}) > 0
+
+
+def test_stroke_named_for_its_driver() -> None:
+    wall = _wall()
+    marks = {name.replace("rim", "brow"): anchor for name, anchor in wall.whole["landmarks"].items()}
+    driver = wall.replace(whole={"landmarks": marks})
+    brow: dict[str, Any] = {"on": "brow.L", "points": [[0, 0, 0.01, 0], [1, 0, 0.01, 0]], "width": 0.001}
+    strip, _ = layer_strip(driver, strokes={"brow.L": brow})
+    assert "region/brow" in strip.face
+    with pytest.raises(ValueError, match="hang on one another"):
+        layer_strip(driver, strokes={"a": {**brow, "on": "b"}, "b": {**brow, "on": "a"}})
+
+
+def test_snap_to_the_rim_of_an_opening() -> None:
+    wall = _wall()
+    corners = wall.corner["point"].reshape(-1, 4)
+    x, y, _ = wall.point["position"][corners].mean(axis=1).T
+    window = (abs(x - 0.025) < 0.005) & (abs(y - 0.02) < 0.01)
+    head = Geometry.polygons(wall.point["position"], corners[~window].reshape(-1), 4)
+    line = {"points": [[0.005, 0.02], [0.0202, 0.02]], "width": 0.001}
+    snapped, _ = layer_strip(head, strokes={"line": line})
+    assert snapped.point["position"][:, 0].max() == pytest.approx(0.02)
+    with pytest.raises(ValueError, match=r"Nearest valid coordinates.*0.02.*cut intervals"):
+        layer_strip(head, strokes={"line": {**line, "snap_boundary": False}})
+
+
+def test_supplied_sheet_normals_mirror_and_follow_state_with_closed_seam() -> None:
+    rows = np.array([[[0, 0, 0], [0, 1, 0], [0, 1, 1]], [[1, 0, 0], [1, 1, 0], [1, 1, 1]]])
+    normals = np.broadcast_to([1, 0, 0], rows.shape)
+    moved = np.broadcast_to([0, 1, 0], rows.shape)
+    sheet = {
+        "rows": rows,
+        "states": {"blink": rows + 1},
+        "normals": normals,
+        "state_normals": {"blink": moved},
+        "closed": True,
+        "mirror": True,
+    }
+    built = native.sheets({"card": sheet})
+    np.testing.assert_array_equal(built["normals"], np.tile([-1, 0, 0], (8, 1)))
+    np.testing.assert_array_equal(built["morphs"]["blink"]["normals"], np.tile([1, 1, 0], (8, 1)))
+    with pytest.raises(ValueError, match=r"normals.*expected"):
+        native.sheets({"card": {**sheet, "normals": normals[:1]}})
+
+
+def test_tuft_tips_clear_skin_when_the_parent_turns_inward() -> None:
+    driver = _wall()
+    arch = [[0, 0, 0.0003, 0.0002], [0.4, 0, 0.0038, 0.001], [0.75, 0, 0.0032, 0.001], [1, 0, 0.0003, 0.0002]]
+    strokes: dict[str, Any] = {"lash": {"on": "rim.L", "points": arch}}
+    for i, t in enumerate((0.28, 0.55, 0.8)):
+        strokes[f"tuft{i}"] = {
+            "on": "lash",
+            "points": [[t, 0, 0, 0], [t + 0.06, 0, 0.0035, 0.001]],
+            "width": [0.003, 0],
+        }
+    cards, report = layer_strip(driver, strokes=strokes)
+    assert report["clearance_m"]["tuft1"] > 0
+    for state in (None, "lift", "turn.L"):
+        parts = {"cards": in_state(cards, state), "skin": in_state(driver, state)}
+        assert not mesh.intersecting_pairs(parts, self_check=True)["pairs"]
+
+
+def test_clearance_lifts_non_moving_morphs_from_rest_without_plunge_or_bloat() -> None:
+    wall = _wall()
+    at = wall.point["position"].astype(float)
+    band_y = np.isclose(at[:, 1:2], 0.01)
+    driver = wall.replace(
+        point={
+            "morph/lift": None,
+            "morph/turn.L": None,
+            "morph/turn.R": None,
+            "morph/recede_a": band_y * [0.0, 0.0, -0.0015],
+            "morph/recede_b": band_y * [0.0, 0.0, -0.0015],
+            "morph/aside": band_y * [0.0005, 0.0, 0.0],
+        }
+    )
+    line = [[0.1, 0, 0.01, -0.002], [0.9, 0, 0.01, -0.002]]
+    strokes: dict[str, Any] = {"lash": {"on": "rim.L", "points": line, "width": 0.002}}
+    strip, report = layer_strip(driver, strokes=strokes, co_active=[("recede_a", "recede_b")])
+    assert report["clearance_m"]["lash"] == pytest.approx(0.0023, abs=1e-5)
+    assert strip.point["position"][:, 2].min() >= 0.0003 - 1e-6
+    for name in ("morph/recede_a", "morph/recede_b", "morph/aside"):
+        assert name not in strip.point
+    for weights in ({}, {"recede_a": 1.0}, {"recede_b": 1.0}, {"recede_a": 1.0, "recede_b": 1.0}):
+        assert covered(strip, driver, weights) == 0
+        assert not mesh.intersecting_pairs({"lash": mixed(strip, weights), "skin": mixed(driver, weights)})["pairs"]
+
+    # Opposite in-plane shifts that each slide a rest bump away must not plunge behind it when co-active.
+    bumped = _shaped(driver, lambda _, y: 0.002 * np.exp(-(((y - 0.02) / 0.0025) ** 2)))
+    envelope = np.sin(np.pi * at[:, 1:2] / 0.04)
+    bumped = bumped.replace(
+        point={
+            "morph/recede_a": envelope * [0.0, 0.008, 0.0],
+            "morph/recede_b": envelope * [0.0, -0.008, 0.0],
+        }
+    )
+    on_zero: dict[str, Any] = {
+        "lash": {"on": "rim.L", "points": [[0.1, 0, 0.02, 0.0], [0.9, 0, 0.02, 0.0]], "width": 0.002}
+    }
+    for pairs in ([], [("recede_a", "recede_b")]):
+        strip, report = layer_strip(bumped, strokes=on_zero, co_active=pairs)
+        assert report["clearance_m"]["lash"] > 0.002
+        assert "morph/recede_a" not in strip.point
+        assert "morph/recede_b" not in strip.point
+        for weights in ({}, {"recede_a": 1.0}, {"recede_b": 1.0}, {"recede_a": 1.0, "recede_b": 1.0}):
+            assert covered(strip, bumped, weights) == 0
+            assert not mesh.intersecting_pairs({"lash": mixed(strip, weights), "skin": mixed(bumped, weights)})["pairs"]
+
+
+def test_cancelling_shading_normals_fall_back_to_smooth_skin_normals() -> None:
+    quad = Geometry.polygons([[0.0, 0.0, 0.0], [0.04, 0.0, 0.0], [0.04, 0.04, 0.0], [0.0, 0.04, 0.0]], [0, 1, 2, 3], 4)
+    opposing = np.array([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float32)
+    driver = quad.replace(corner={"shading_normal": opposing})
+    line = [[0.0104, 0.02], [0.0296, 0.02]]
+    strip, _ = layer_strip(
+        driver,
+        strokes={
+            "slide": {"points": line, "width": 0.002, "poses": {"up": [[0.0104, 0.025], [0.0296, 0.025]]}},
+            "laid": {"points": line, "width": 0.002},
+        },
+    )
+    normals = strip.corner["normal"]
+    assert np.isfinite(normals).all()
+    np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, atol=1e-5)
+    # At (0.02, 0.02) on diagonal (0, 2), opposing [±1, 0, 0] shading normals cancel and fall back to +z.
+    pos = strip.point["position"][strip.corner["point"]]
+    mid = np.isclose(pos[:, 0], 0.02, atol=1e-5) & np.isclose(pos[:, 1], 0.02, atol=1e-5)
+    assert mid.any()
+    assert (normals[mid, 2] > 0.99).all()
+
+
+@pytest.mark.parametrize("bad", [float("nan"), -0.005, 5.0, None, True, "0.001"])
+def test_layer_strip_rejects_invalid_lift_and_shares(bad: object) -> None:
+    driver = _wall()
+    line: dict[str, Any] = {"points": [[0.01, 0.01], [0.03, 0.01]], "width": 0.002}
+    opts: dict[str, Any] = {"lift_m": bad}
+    with pytest.raises(ValueError, match="lift_m"):
+        layer_strip(driver, strokes={"line": line}, **opts)
+    with pytest.raises(ValueError, match="lift_m"):
+        layer_strip(driver, strokes={"line": {**line, "lift_m": bad}})
+    for key in ("rear_share", "under"):
+        with pytest.raises(ValueError, match=key):
+            layer_strip(driver, strokes={"line": {**line, key: bad}})
+
+
+def test_snapped_endpoints_spanning_opening_raise_clear_error() -> None:
+    wall = _wall()
+    corners = wall.corner["point"].reshape(-1, 4)
+    x, y, _ = wall.point["position"][corners].mean(axis=1).T
+    window = (abs(x - 0.025) < 0.005) & (abs(y - 0.02) < 0.01)
+    head = Geometry.polygons(wall.point["position"], corners[~window].reshape(-1), 4)
+    spanning = {"points": [[0.0202, 0.02], [0.0298, 0.02]], "width": 0.001}
+    with pytest.raises(ValueError, match="beside the skin or over an opening all the way"):
+        layer_strip(head, strokes={"line": spanning})

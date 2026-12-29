@@ -1,8 +1,9 @@
 """Draw strokes on a surface, and seat or transfer motion to layers over it."""
 
 import itertools
+import numbers
 from collections.abc import Mapping, Sequence
-from typing import Any, Required, TypedDict
+from typing import Any, Literal, Required, TypedDict
 
 import numpy as np
 from numpy.typing import NDArray
@@ -27,6 +28,11 @@ class Stroke(TypedDict, total=False):
     state: str | Mapping[str, float]
     width: Widths
     depth: Widths
+    rear_share: float
+    normals: Literal["skin", "geometry"]
+    snap_boundary: bool
+    under: float
+    lift_m: float
     poses: Mapping[str, Places]
     uv: Sequence[float]
 
@@ -45,6 +51,14 @@ _PIECES = 2
 _STANDS_OFF = 4e-3
 
 type _Line = stroke_kernel.Drawn | stroke_kernel.Cut
+
+
+def _number(value: Any, what: str, least: float, most: float) -> float:
+    found = float("nan") if isinstance(value, bool | np.bool_) or not isinstance(value, numbers.Real) else float(value)
+    if not np.isfinite(found) or not least <= found <= most:
+        message = f"{what} must be a finite number between {least:g} and {most:g}"
+        raise ValueError(message)
+    return found
 
 
 def _numbers(values: Any, what: str, least: float = -np.inf) -> NDArray[np.float64]:
@@ -119,7 +133,7 @@ class _Desk:
         spacing_m: float,
         co_active: Sequence[tuple[str, str]] | None,
     ) -> None:
-        self.driver, self.strokes, self.lift, self.spacing = driver, strokes, lift_m, spacing_m
+        self.driver, self.strokes, self.spacing = driver, strokes, spacing_m
         states = {
             name.removeprefix(packing.MORPH): np.asarray(shift, dtype=float)
             for name, shift in driver.point.items()
@@ -128,9 +142,16 @@ class _Desk:
         points = np.asarray(driver.point["position"], dtype=float)
         hinge = np.asarray(driver.point.get("hinge", np.zeros_like(points)), dtype=float)
         pairs = _overlays(states) if co_active is None else _state_pairs(co_active)
-        self.surface = stroke_kernel.Surface(points, packing.triangles(driver), states, hinge, co_active=pairs)
+        shading = None
+        if "shading_normal" in driver.corner:
+            corners = packing.fan(np.arange(len(driver.corner["point"])), driver.face["size"])
+            shading = driver.corner["shading_normal"][corners]
+        self.surface = stroke_kernel.Surface(
+            points, packing.triangles(driver), states, hinge, co_active=pairs, shading=shading
+        )
         self.marks = _curves(driver)
         self.size = float(np.linalg.norm(np.ptp(points, axis=0)))
+        self.lift = _number(lift_m, "lift_m", 0.0, _TOO_LONG * self.size)
         self._made: dict[tuple[str, str], stroke_kernel.Stroke] = {}
         # The names poses were given by, for the states they became.
         self.poses: dict[tuple[str, str], dict[str, str]] = {}
@@ -190,7 +211,7 @@ class _Desk:
         base: stroke_kernel.Curve | stroke_kernel.Stroke | None = None
         if on is not None:
             there = ".".join(side if part == "L" and side else part for part in on.split("."))
-            base = self.stroke(on, side, (*chain, name)) if on in self.strokes else self._curve(there)
+            base = self.stroke(on, side, (*chain, name)) if on != name and on in self.strokes else self._curve(there)
         named = {
             state: pose for pose in spec.get("poses", {}) if (state := self.state(pose, side, on or "")) is not None
         }
@@ -208,6 +229,19 @@ class _Desk:
                 "on the right of its picture, where x is above 0"
             )
             raise ValueError(message)
+        normals = spec.get("normals", "skin")
+        if normals not in ("skin", "geometry"):
+            message = "normals must be 'skin' or 'geometry'"
+            raise ValueError(message)
+        rear = _number(spec.get("rear_share", 0.0), "rear_share", 0.0, 1.0)
+        under = _number(spec.get("under", 0.0), "under", 0.0, 1.0)
+        default_lift = (
+            _OVER
+            if isinstance(base, stroke_kernel.Stroke)
+            else self.lift
+            + _OVER * sum(self.on_skin(self.strokes[key]) for key in itertools.takewhile(name.__ne__, self.strokes))
+        )
+        lift = _number(spec.get("lift_m", default_lift), "lift_m", 0.0, _TOO_LONG * self.size)
         return stroke_kernel.Stroke(
             self.surface,
             places,
@@ -216,11 +250,14 @@ class _Desk:
             depth,
             base,
             SIDES.get(side, 1.0),
-            self.lift
-            + _OVER * sum(self.on_skin(self.strokes[key]) for key in itertools.takewhile(name.__ne__, self.strokes)),
+            lift,
             self.spacing,
             laid,
             drawn_in,
+            rear_share=rear,
+            normals=normals,
+            snap_boundary=spec.get("snap_boundary", True),
+            under=under,
         )
 
     def _thickness(
@@ -382,7 +419,7 @@ def layer_strip(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Draw strokes on a surface from a few points and widths: eyelash, eyeliner, eyelid crease, brow, lips, trim.
 
-    Each stroke is `{"points", "on"?, "laid"?, "state"?, "width"?, "depth"?, "poses"?, "uv"?}`, in metres.
+    Each stroke takes the following keys. Only `points` is required. Lengths are in metres.
 
     - `points`: `[x, y, z]`, as `Picture.points_at` reads them off a picture, or `[x, y]` in front view, which takes the
       depth of the skin, or of the curve it is on where that is further forward. On a curve also
@@ -399,10 +436,14 @@ def layer_strip(  # noqa: PLR0913
     - `width`: one number, or several from start to end; `[0.003, 0]` runs out in a point. A stroke on a curve without a
       width fills from the curve out to its points, as the body of a lash does. One on the skin gets no wider where a
       state stretches the skin.
-    - `depth`: thickness. A filling stroke has it at the curve and thins to its edge.
-    - A stroke on another one is drawn out of its edge, or out of the side of one with a width, and begins inside it, so
-      the two look like one piece: a lash with its points. They stay two shells. Its width is how much of the edge it
-      takes, then narrower.
+    - `depth` defaults to zero for a single open sheet. Positive values give a flat face. A filling stroke thins
+      from the curve to its edge. `rear_share` is the fraction of depth behind the line, zero by default.
+    - `normals` takes "skin" (the nearest skin shading normals, or smooth skin normals) or "geometry".
+    - A stroke on another starts on the outer edge of a filling stroke or the nearer side of a band. Its width
+      says how much edge it takes. `under` moves it back across a fraction of the parent (default zero).
+      A stroke's own `lift_m` overrides the layer lift. Children default to 0.00002 m above their parent.
+    - `snap_boundary` moves a front-view endpoint just inside an opening to the nearest rim within one spacing
+      or half the maximum width, whichever is larger. Set it to False to reject missed endpoints.
     - `poses`: the same points in another state, for what turns over: `{"eye.blink": [...]}`, or for what moves by
       itself: `{"brow.angry": [...]}`. In every state without points the stroke goes with what it hangs on. One on the
       skin that has poses, as a brow, slides over it as a sheet of its own. It stays in front of what the lids do under
@@ -411,13 +452,14 @@ def layer_strip(  # noqa: PLR0913
       it. On a thick one `v` goes over the front to 0.5 and back behind it to 1; of a lash the front is the lower face,
       from the lid to the edge, and the back the upper one.
 
-    `co_active` lists pairs of driver morph names to check together at full weight under sliding strokes.
+    `co_active` lists pairs of driver morph names to check together at full weight under sliding and hanging strokes.
     By default the expression protocol supplies these pairs. Pass an empty list to check only single morphs.
 
     Of two strokes on the skin that cross, the later one lies on top. Give a part drawn over another a larger `lift_m`.
 
-    `report["landed"]` has how much of each stroke on the skin is on it, 0 to 1. The rest is over an opening, as the
+    `report["landed"]` has how much of each stroke has skin behind it, 0 to 1. The rest is over an opening, as the
     middle of a scar over an open eye, or behind other skin.
+    `report["clearance_m"]` gives the largest extra forward correction per stroke.
 
     Makeup with an edge is a stroke; what fades out is painted with `texture.paint`.
 
@@ -459,11 +501,8 @@ def layer_strip(  # noqa: PLR0913
             fresh.setdefault(pose, set()).add(morph)
     report: dict[str, Any] = {
         "strokes": {name: _told(desk, name, sides, drawn) for name in strokes},
-        "landed": {
-            name: round(min(drawn[_grid(name, side)].landed for side in sides), 4)
-            for name, spec in strokes.items()
-            if desk.on_skin(spec)
-        },
+        "landed": {name: round(min(drawn[_grid(name, side)].landed for side in sides), 4) for name in strokes},
+        "clearance_m": {name: max(drawn[_grid(name, side)].clearance for side in sides) for name in strokes},
         "expressions": {
             pose: {"morphs": [{"morph": morph, "weight": 1.0} for morph in sorted(morphs)]}
             for pose, morphs in sorted(fresh.items())

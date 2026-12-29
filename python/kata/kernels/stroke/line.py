@@ -27,6 +27,7 @@ _WIDER = 4.0
 # as shares of its length.
 SMOOTH = 0.15
 _AROUND = 0.3
+_ZERO = 1e-6
 
 
 def unit(vectors: Array) -> Array:
@@ -116,6 +117,7 @@ class Surface:
     # From a point to the centre its skin turns about. Zero for skin that only shifts.
     hinge: Array
     co_active: tuple[tuple[str, str], ...] = ()
+    shading: Array | None = None
     # Shapes it is drawn on that are no states of what is drawn.
     poses: dict[str, Array] = field(default_factory=dict)
     _points: dict[str, Array] = field(default_factory=dict)
@@ -139,6 +141,22 @@ class Surface:
 
     def nearest(self, points: Array, state: str = REST) -> Anchors:
         """The places closest to some points."""
+        return self._closest(points, state)[0]
+
+    def transferred(self, grid: Array, state: str) -> Array:
+        """Sample the actual triangle corners so a split shading normal stays on its side of the seam."""
+        anchors, rows = self._closest(grid.reshape(-1, XYZ), state)
+        if self.shading is None:
+            normals = anchors.read(self.normals(state))
+        else:
+            normals = np.einsum("nk,nkc->nc", anchors.weights, self.shading[rows])
+            length = np.linalg.norm(normals, axis=-1, keepdims=True)
+            invalid = ~np.isfinite(length) | (length <= _ZERO)
+            if invalid.any():
+                normals = np.where(invalid, anchors.read(self.normals(state)), normals)
+        return unit(normals).reshape(grid.shape)
+
+    def _closest(self, points: Array, state: str) -> tuple[Anchors, NDArray[Any]]:
         corners = self.at(state)[self.triangles]
         low, high = corners.min(axis=1), corners.max(axis=1)
         reach = _NEAR
@@ -152,7 +170,8 @@ class Surface:
                 found = closest_points(mesh, points.astype(np.float32), np.arange(len(rows)))
                 if len(rows) == len(corners) or float(found["distance"].max()) <= reach:
                     weights = np.asarray(found["barycentric"], dtype=float)
-                    return Anchors(self.triangles[rows[found["triangle"]]], weights)
+                    chosen = rows[found["triangle"]]
+                    return Anchors(self.triangles[chosen], weights), chosen
             reach *= _WIDER
 
     def seen(self, xy: Array, state: str = REST) -> tuple[Anchors, NDArray[np.bool_]]:
@@ -268,6 +287,15 @@ class StrokeSpec(Protocol):
 
     @property
     def depth(self) -> Array | None: ...
+
+    @property
+    def normals(self) -> str: ...
+
+    @property
+    def rear_share(self) -> float: ...
+
+    @property
+    def snap_boundary(self) -> bool: ...
 
     @property
     def on(self) -> Curve | StrokeSpec | None: ...

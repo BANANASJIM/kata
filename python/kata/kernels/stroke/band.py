@@ -13,6 +13,7 @@ from kata.kernels.stroke.line import (
     XYZ,
     Anchors,
     Curve,
+    dot,
     knots,
     profile,
     spline,
@@ -29,6 +30,10 @@ type Array = NDArray[np.float64]
 _EVEN = 2.0
 # How much a curve faces the front to be thought of as it looks from there.
 _AHEAD = 0.3
+
+
+def faces_front(facing: Array) -> bool:
+    return bool((facing[:, 2] > _AHEAD).all())
 
 
 @dataclass(frozen=True)
@@ -49,17 +54,8 @@ class OnSkin:
             raise ValueError(message)
         self.stroke, self.width, self.surface = stroke, stroke.width, stroke.surface
         # A line of the face is thought of as it looks from the front, one round the back as it faces.
-        self.ahead = isinstance(stroke.on, Curve) and bool((stroke.on.facing(stroke.on.at)[:, 2] > _AHEAD).all())
+        self.ahead = isinstance(stroke.on, Curve) and faces_front(stroke.on.facing(stroke.on.at))
         controls = self._controls(stroke.base)
-        if self.front(stroke.base):
-            ends = controls[[0, -1], :XY]
-            _, missed = self.surface.seen(ends, stroke.base)
-            if missed.any():
-                message = (
-                    f"no skin faces the front at {ends[missed].round(4).tolist()}. "
-                    "A stroke may cross an opening, but begins and ends on the skin"
-                )
-                raise ValueError(message)
         self.knots = knots(controls)
         self.at = stroke.rows(controls)
         self.half = profile(self.width, self.at) / 2
@@ -82,8 +78,43 @@ class OnSkin:
         if rows.shape[1] > XYZ and isinstance(curve, Curve):
             rows = curve.on(rows[:, 0], state) + rows[:, 1:]
         if self.front(state):
-            return np.asarray(np.c_[rows[:, :XY], np.zeros(len(rows))])
+            controls = np.c_[rows[:, :XY], np.zeros(len(rows))]
+            if state == self.stroke.base:
+                self._snap(controls, state)
+            return np.asarray(controls)
         return self.surface.nearest(rows, state).read(self.surface.at(state))
+
+    def _snap(self, controls: Array, state: str) -> None:
+        ends = np.array([0, len(controls) - 1])
+        _, missed = self.surface.seen(controls[ends, :XY], state)
+        if not missed.any():
+            return
+        xy = controls[ends[missed], :XY]
+        triangles = self.surface.at(state)[self.surface.triangles]
+        a, b, c = triangles.transpose(1, 0, 2)
+        front = triangles[np.cross(b - a, c - a)[:, 2] > 0, :, :XY]
+        nearest = []
+        if len(front):
+            start = front.reshape(-1, XY)
+            step = np.roll(front, -1, axis=1).reshape(-1, XY) - start
+            for point in xy:
+                share = np.clip(dot(point - start, step) / dot(step, step), 0, 1)
+                on = start + share * step
+                nearest.append(on[np.linalg.norm(on - point, axis=1).argmin()])
+            limit = max(self.stroke.spacing, float(self.width.max()) / 2)
+            if self.stroke.snap_boundary and np.all(np.linalg.norm(xy - nearest, axis=1) <= limit):
+                controls[ends[missed], :XY] = nearest
+                return
+        at = self.stroke.rows(controls)
+        line = spline(controls, knots(controls), at)
+        _, gap = self.surface.seen(line[:, :XY], state)
+        cuts = np.flatnonzero(np.diff(np.r_[False, gap, False])).reshape(-1, 2)
+        intervals = at[cuts - [0, 1]].round(4).tolist()
+        message = (
+            f"no skin faces the front at {xy.round(4).tolist()}. Nearest valid coordinates "
+            f"{np.round(nearest, 6).tolist()}, sampled cut intervals along the stroke {intervals}"
+        )
+        raise ValueError(message)
 
     def band(self, state: str) -> Band:
         line = spline(self._controls(state), self.knots, self.at)
