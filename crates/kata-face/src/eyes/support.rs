@@ -3,7 +3,7 @@ use crate::{Error, input};
 use glam::{DVec2, DVec3};
 
 use super::{
-    data::{Anatomy, Data, Design, Pivot},
+    data::{Anatomy, Data, Design, GazeMode, Pivot},
     frame::{Eye, Skins, skin_hit},
     gaze,
     math::lstsq,
@@ -138,57 +138,18 @@ fn white_axes(t: &Data, d: &Design) -> DVec2 {
 impl Eye<'_> {
     /// How far the middle of the iris rises when the eye turns up by `turn_deg`.
     pub(super) fn gaze_rise(&self) -> f64 {
+        if let Shape::Cap(cap) = self.support.shape
+            && self.d.gaze_mode == GazeMode::Morph
+        {
+            return (cap.radius - self.d.iris_depth) * self.d.turn_deg.to_radians().sin();
+        }
         let front = self.support.ahead().unwrap_or_else(|| self.iris(DVec2::ZERO));
         front.distance(self.support.pivot) * self.d.turn_deg.to_radians().sin()
     }
 
-    pub fn back(&self, rim: &[DVec3], margin: &[DVec3]) -> Vec<DVec3> {
-        let d = self.d;
-        match self.support.shape {
-            Shape::Cap(cap) => {
-                let depth = rim
-                    .iter()
-                    .zip(margin)
-                    .map(|(p, q)| p.z - cap.front(q.truncate(), d.sclera_depth))
-                    .fold(0., f64::max);
-                let mut back: Vec<_> = margin.iter().map(|p| *p - DVec3::Z * depth).collect();
-                let slope = d.lid_flare();
-                if slope > 0. {
-                    let outer = self.o.upper.len() - 1;
-                    let n = back.len();
-                    // Tuck the return under each lid. Taper to a common straight
-                    // extrusion at the corners and stop inside the white's footprint.
-                    for (i, p) in back.iter_mut().enumerate() {
-                        let (sign, t) = if i <= outer {
-                            (1., i as f64 / outer as f64)
-                        } else {
-                            (-1., (n - i) as f64 / (n - outer) as f64)
-                        };
-                        let flare = slope * depth * (4. * t * (1. - t)).sqrt();
-                        *p = self.tuck(*p, sign * flare);
-                    }
-                }
-                back
-            }
-            Shape::Globe { .. } => margin
-                .iter()
-                .map(|p| (p.truncate() * d.sclera_flare).extend(p.z - d.sclera_depth))
-                .collect(),
-            Shape::Field(_) => unreachable!("own surfaces get no generated socket"),
-        }
-    }
-
-    /// Keep the end of a return inside the white as the margin follows the lid.
-    pub(super) fn tuck(&self, mut p: DVec3, flare: f64) -> DVec3 {
-        let Shape::Cap(cap) = self.support.shape else {
-            return p;
-        };
-        let axes = white_axes(self.t, self.d);
-        let span = axes.y * (1. - (p.x / axes.x).powi(2)).max(0.).sqrt();
-        let room = (span - self.d.lid_depth - flare.signum() * p.y).max(0.);
-        p.y += flare.clamp(-room, room);
-        p.z = p.z.min(cap.front(p.truncate(), self.d.sclera_depth) - self.d.lid_depth);
-        p
+    pub(super) fn slide(&self, p: DVec3, yaw: f64, pitch: f64) -> DVec3 {
+        let local = (p - self.center) / self.scale;
+        self.center + self.scale * self.support.slide(local, self.d, self.o.sign * yaw, pitch)
     }
 
     pub(super) fn turn_gap(&self) -> Overlap {
@@ -196,13 +157,34 @@ impl Eye<'_> {
             return Overlap::default();
         };
         let white = white_axes(self.t, self.d);
-        self.overlaps(cap.center.z, |q| {
+        let behind = |q: DVec3| {
             if (q.truncate() / white).length_squared() <= 1. {
                 cap.front(q.truncate(), self.d.sclera_depth) - q.z
             } else {
                 0.
             }
-        })
+        };
+        if self.d.gaze_mode == GazeMode::Bone {
+            return self.overlaps(cap.center.z, behind);
+        }
+        let [steps, rings] = self.t.probe.iris;
+        let mut gaps = Overlap::default();
+        for p in disk_points(steps, rings) {
+            let iris = self.support.iris(p, self.d);
+            for yaw in gaze::TRAVEL {
+                for pitch in gaze::TRAVEL {
+                    let q = self
+                        .support
+                        .slide(iris, self.d, yaw * self.d.turn_deg, pitch * self.d.turn_deg);
+                    let gap = behind(q);
+                    gaps.turn = gaps.turn.max(gap);
+                    if q.z > cap.center.z {
+                        gaps.adjustment = gaps.adjustment.max(gap);
+                    }
+                }
+            }
+        }
+        gaps
     }
 
     /// Effective horizontal counter-tilt gain at a world-space optics vertex.
@@ -389,6 +371,20 @@ impl Support {
         Some(self.pivot.truncate().extend(field.front(self.pivot.truncate())))
     }
 
+    // Independent cardinal morphs add exactly on a quadratic socket. Each
+    // chord follows its tangent and recedes by the sag at full travel.
+    pub(super) fn slide(&self, p: DVec3, d: &Design, yaw: f64, pitch: f64) -> DVec3 {
+        let Shape::Cap(cap) = self.shape else {
+            unreachable!("a fixed socket")
+        };
+        let radius = cap.radius - d.iris_depth;
+        let travel = radius * d.turn_deg.to_radians().sin();
+        let delta = DVec2::new(yaw, pitch) * (travel / d.turn_deg);
+        let sag = travel * delta.abs().element_sum() / 2.;
+        let dz = -(delta.dot(p.truncate() - cap.center.truncate()) + sag) / radius;
+        p + delta.extend(dz)
+    }
+
     // The default pivot translates with the support. With a fixed pivot the
     // setback changes where the turning iris and cornea meet the skin.
     pub fn optic_setback(&self, t: &Data, rig: &Design, turn_deg: f64, skins: &Skins, from: f64) -> f64 {
@@ -424,10 +420,16 @@ impl Support {
                     let yaw = fraction * turn_deg;
                     let turn = gaze::turn(forward, yaw, follow * turn_deg);
                     let tilt = gaze::counter_tilt(pole, yaw);
-                    let along = if own { (turn * DVec3::Z).z } else { 1. };
+                    let along = if own && rig.gaze_mode == GazeMode::Bone {
+                        (turn * DVec3::Z).z
+                    } else {
+                        1.
+                    };
                     for &(p, gain) in &points {
-                        let morphed = tilt(p, gain);
-                        let q = pivot + turn * (morphed - back - pivot);
+                        let q = match rig.gaze_mode {
+                            GazeMode::Bone => pivot + turn * (tilt(p, gain) - back - pivot),
+                            GazeMode::Morph => shared.slide(p, rig, yaw, follow * turn_deg) - back,
+                        };
                         for z in skin(q.truncate()).into_iter().filter(|z| z.is_finite()) {
                             out = out.max((q.z + rig.lid_depth - z) / along);
                         }
@@ -482,7 +484,7 @@ impl Support {
         let flat = cap.flatten * (rise + rig.lid_depth - rig.iris_depth);
         let skin_depth = required(rig);
         let sunk = |turn_deg: f64, from: f64| {
-            if cap.flatten == 0. && rig.yaw_gain() == 0. {
+            if rig.gaze_mode == GazeMode::Bone && cap.flatten == 0. && rig.yaw_gain() == 0. {
                 from
             } else {
                 self.optic_setback(t, rig, turn_deg, skins, from)

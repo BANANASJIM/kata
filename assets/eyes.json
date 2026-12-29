@@ -1,10 +1,12 @@
 {
   "prefix": "eye",
   "face": "head.face",
-  "groups": {"optics": ["iris", "pupil", "highlight", "cornea"], "socket": ["sclera", "lid", "lid_shadow"]},
+  "groups": {"optics": ["iris", "pupil", "highlight", "cornea"], "socket": ["sclera", "lid", "lid_shadow", "backing"]},
   "moving": ["iris", "pupil", "highlight", "sclera", "cornea"],
   "joints": {"fixed": "head", "moving": "eye."},
   "design": {
+    "seal_gap_m": {"default": 0.00005, "unit": "metre", "doc": "Separation of the two blink rims between shared corners"},
+    "gaze_mode": {"default": "bone", "doc": "Use bone for eye joints or morph for artwork sliding on a fixed socket"},
     "iris_box": {
       "default": null,
       "unit": "metre",
@@ -27,16 +29,16 @@
       "unit": "opening width",
       "doc": "How far the iris lies behind the ball the lids slide over"
     },
-    "iris_recess": {"default": 0.016, "unit": "opening width", "doc": "How far the whole iris sinks below its own rim"},
+    "iris_recess": {"default": 0.01, "unit": "opening width", "doc": "How far the whole iris sinks below its own rim"},
     "concavity": {
-      "default": 0.0,
+      "default": 0.006,
       "unit": "opening width",
-      "doc": "How far the middle of the iris sinks more than its rim"
+      "doc": "Additional central recess. Zero leaves iris_recess alone and negative values bring the center forward"
     },
     "iris_wrap": {"default": 1.12, "doc": "White that turns: how much of the slant of the opening the iris takes"},
     "pupil_width": {"default": 0.14, "unit": "opening width", "doc": "Width of the pupil"},
     "pupil_height": {"default": 0.205, "unit": "opening width", "doc": "Height of the pupil"},
-    "pupil_taper": {"default": 0.0, "doc": "How much the lower half of the pupil narrows, 0 to 1"},
+    "pupil_taper": {"default": 0.0, "doc": "From -1 to 1. Negative narrows the top and positive narrows the bottom"},
     "glints": {
       "default": [{"x": -0.5, "y": 0.2, "rx": 0.16, "ry": 0.12}],
       "unit": "half the iris",
@@ -68,7 +70,7 @@
     "lid_depth": {
       "default": 0.012,
       "unit": "opening width",
-      "doc": "Thickness of the lid edge, and the least room between the skin and the white"
+      "doc": "Thickness of the lid edge and skin clearance over the white. Zero omits the lid wall"
     },
     "lid_inset": {"default": 0.011, "doc": "How much the inner lid narrows the opening behind the edge, as a share"},
     "lid_shadow": {
@@ -138,6 +140,7 @@
   "envelope": {"grid": 25, "margin": 0.05, "reach": 1.0, "min_samples": 12, "max_radius": 3.0, "turning_weight": 0.5},
   "motion": {
     "clearance_steps": 4,
+    "fold_radius": 0.15,
     "sink": 0.06,
     "relax": {"smooth": 8, "min_area_ratio": 0.08, "iterations": 64},
     "spread": 0.46,
@@ -152,7 +155,6 @@
     "iris_height",
     "pupil_width",
     "pupil_height",
-    "lid_depth",
     "sclera_flare"
   ],
   "tessellation": {

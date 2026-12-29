@@ -125,11 +125,12 @@ impl Field {
     }
 }
 
-fn safe_morph(face: &Mesh, shifts: &[Vec3], backoff: f32) -> Result<(Morph, f32), Error> {
+fn safe_morph(face: &Mesh, shifts: &[Vec3], backoff: f32) -> Result<(Morph, f32, BTreeSet<u64>), Error> {
     if shifts.iter().any(|v| !v.is_finite()) {
         return Err(input("brow motion is not finite, reduce the design scales"));
     }
     let mut scale = 1.;
+    let mut limiting = BTreeSet::new();
     let mut after = Mesh::default();
     loop {
         let delta: Vec<_> = shifts.iter().map(|&v| (v * scale).to_array()).collect();
@@ -139,14 +140,20 @@ fn safe_morph(face: &Mesh, shifts: &[Vec3], backoff: f32) -> Result<(Morph, f32)
             .zip(&delta)
             .map(|(&p, &d)| (Vec3::from(p) + Vec3::from(d)).to_array())
             .collect();
-        if reversals(face, &after).is_empty() {
+        let reversed = reversals(face, &after);
+        if reversed.is_empty() {
             return Ok((
                 Morph {
                     positions: delta.into(),
                     normals: None,
                 },
                 scale,
+                limiting,
             ));
+        }
+        if limiting.is_empty() {
+            let ids = face.triangle_face_ids();
+            limiting.extend(reversed.into_iter().map(|(i, _)| ids[i]));
         }
         scale *= backoff;
     }
@@ -197,6 +204,12 @@ pub fn rig(
         }
         ridges.push(ridge);
     }
+    if let (Some(left), Some(right)) = (targets.get("cheek.squint.L"), targets.get("cheek.squint.R")) {
+        targets.insert(
+            "cheek.squint".into(),
+            left.iter().zip(right).map(|(a, b)| *a + *b).collect(),
+        );
+    }
     for ridge in &ridges {
         curves::tag(&mut face, &surface, ridge);
     }
@@ -209,14 +222,19 @@ pub fn rig(
         }
         targets.insert(name.clone(), shifts);
     }
+    let mut controls = BTreeMap::new();
     let expressions = targets.keys().cloned().collect();
     for (name, shifts) in targets {
         if face.morphs.iter().any(|(key, _)| *key == name) {
             warnings.push(format!("Kept the existing {name} morph."));
             continue;
         }
-        let (morph, scale) = safe_morph(&face, &shifts, config.backoff)?;
+        let (morph, scale, limiting) = safe_morph(&face, &shifts, config.backoff)?;
         if scale < 1. {
+            controls.insert(
+                name.clone(),
+                json!({"effective_scale": scale, "limiting_faces": limiting}),
+            );
             warnings.push(format!(
                 "Reduced {name} to {scale} of its motion to prevent a face reversal."
             ));
@@ -224,7 +242,7 @@ pub fn rig(
         state.morphs.insert(name.clone());
         face.morphs.push((name, morph));
     }
-    let mut report = json!({"design":state.design,"brows":told,"width_m":ridges[0].width});
+    let mut report = json!({"controls":controls,"design":state.design,"brows":told,"width_m":ridges[0].width});
     if !warnings.is_empty() {
         report["warnings"] = json!(warnings);
     }
@@ -236,4 +254,25 @@ pub fn rig(
             known: state,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_reversing_fan_triangles_name_one_stable_polygon() {
+        let id = u64::MAX - 1;
+        let mesh = Mesh {
+            positions: vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]].into(),
+            indices: vec![[0, 1, 2], [0, 2, 3]].into(),
+            polygon_sizes: Some(vec![4].into()),
+            face_ids: Some(vec![id].into()),
+            ..Mesh::default()
+        };
+        let shifts = [Vec3::ZERO, Vec3::ZERO, -Vec3::Y * 2., -Vec3::Y * 2.];
+        let (_, scale, faces) = safe_morph(&mesh, &shifts, 0.5).expect("finite shifts");
+        assert_eq!(scale, 0.25);
+        assert_eq!(faces, BTreeSet::from([id]));
+    }
 }

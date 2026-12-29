@@ -124,7 +124,7 @@ def eye_rig(
     skull sits on the neck; without one, `head` is at the origin.
 
     `lids` says where the lid edges are in a state, by lines from the inner to the outer corner of the left eye: one
-    line where the lids meet, closed on it without a gap, or `{"upper": line, "lower": line}`. A point is `[x, y]` in
+    line where the lids meet with blink clearance, or `{"upper": line, "lower": line}`. A point is `[x, y]` in
     metres in front view, and the tool finds the depth on the eye, or `[x, y, z]`, as `Picture.points_at` reads it. The
     right eye mirrors it, unless the name ends in `.L` or `.R`. Any name does. There are lines already for `eye.blink`,
     `eye.smile`, `eye.wink`, `eye.wide`, `eye.squint`, `eye.angry` and `eye.sad`. One of the same name replaces them and
@@ -135,7 +135,13 @@ def eye_rig(
     bends the edges of the iris toward the ball and `anatomy.yaw_track` keeps the flatter part visible in profile
     as the eye turns. Set it to zero for a rigid turn. `kata.spec("eye_rig")["parameters"]["design"]["fields"]`
     lists the defaults and units. The four named looks turn about fixed model axes. `eye_gaze` takes the shortest
-    rotation to the target, so the roll at the iris rim can differ.
+    rotation to the target, so the roll at the iris rim can differ. With `gaze_mode="morph"` the fixed white
+    and optics bind to the head and directional morphs slide the optics over the socket instead.
+
+    For a blink the report gives `max_bidirectional_gap_m` from closed rim vertices to opposite chords and
+    `closure_self_crossings` summed over the quarter steps in `blink_arc_self_crossings`, ending at the linear
+    endpoint. These checks precede any reapplied hand edits. `clearance` samples signed lid clearance in metres
+    over gaze and blink poses. Negative values put the eye in front of the lid.
 
     Returns `face`, `skeleton` and `expressions`, the table `eye_gaze` and `expression_mix` take. For a smile, give
     `eye_gaze` a `mix={"eye.smile": 1}`. An expression moves every part that has morphs of its names; in the slot
@@ -186,18 +192,29 @@ def eye_rig(
     }
     # The lids follow in full at this angle, so the expression turns the eyes by it and `eye_gaze` reads it back.
     degrees = report["design"]["turn_deg"]
-    eyes = [(joints or {}).get(name, name) for name in ("eye.L", "eye.R")]
-    for name, x in (("eye.look_up", -1.0), ("eye.look_down", 1.0)):
-        expressions[name]["joints"] = {eye: {"axis": [x, 0.0, 0.0], "degrees": degrees} for eye in eyes}
-    for name, y in (("eye.look_left", 1.0), ("eye.look_right", -1.0)):
-        entry = expressions.setdefault(name, {"morphs": [], "joints": {}})
-        entry["joints"] = {eye: {"axis": [0.0, y, 0.0], "degrees": degrees} for eye in eyes}
-        entry["morphs"].extend(
-            {"morph": morph, "weight": weight}
-            for side in ("L", "R")
-            for morph, weight in _yaw_weights(side, math.radians(y * degrees)).items()
-            if morph in expressions
-        )
+    arrays: dict[str, Any] = {}
+    if report["design"]["gaze_mode"] == "morph":
+        arrays["turn_deg"] = np.array([degrees], dtype=np.float64)
+        for direction in ("up", "down", "left", "right"):
+            entry = expressions.setdefault(f"eye.look_{direction}", {"morphs": [], "joints": {}})
+            for side in ("L", "R"):
+                name = f"expression.eye.slide_{direction}.{side}"
+                bind = {"morph": name, "weight": 1.0}
+                entry["morphs"].append(bind)
+                expressions[name] = {"morphs": [bind], "joints": {}}
+    else:
+        eyes = [(joints or {}).get(name, name) for name in ("eye.L", "eye.R")]
+        for name, x in (("eye.look_up", -1.0), ("eye.look_down", 1.0)):
+            expressions[name]["joints"] = {eye: {"axis": [x, 0.0, 0.0], "degrees": degrees} for eye in eyes}
+        for name, y in (("eye.look_left", 1.0), ("eye.look_right", -1.0)):
+            entry = expressions.setdefault(name, {"morphs": [], "joints": {}})
+            entry["joints"] = {eye: {"axis": [0.0, y, 0.0], "degrees": degrees} for eye in eyes}
+            entry["morphs"].extend(
+                {"morph": morph, "weight": weight}
+                for side in ("L", "R")
+                for morph, weight in _yaw_weights(side, math.radians(y * degrees)).items()
+                if morph in expressions
+            )
     made = packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names})
     known["made"] = _noted(made, known["morphs"])
     known["told"] = report["lids"]
@@ -224,7 +241,7 @@ def eye_rig(
     return {
         "face": made.replace(whole={"eyes": known}, point=columns),
         "skeleton": result,
-        "expressions": Data(expressions),
+        "expressions": Data(expressions, arrays),
     }, report
 
 
@@ -250,7 +267,9 @@ def brow_rig(
     The face remembers supplied curves and preserves sculpted changes to its morphs on rebuild.
 
     Use `layer_strip` with `on="brow.L"` and `laid=True` for a card that follows the skin. Cheek lifts
-    need an outer eye corner and nose wing or tip. Combine the expressions with other rigs using `expression_mix`.
+    need an outer eye corner and nose wing or tip. `cheek.squint` raises both sides together. For reduced
+    controls, `report["controls"]` lists the effective scale and stable IDs of faces reversing at full motion.
+    Combine the expressions with other rigs using `expression_mix`.
 
     >>> from kata import Geometry
     >>> pts = [[x, y, 0] for y in (0, .02) for x in (-.04, -.02, .02, .04)]
@@ -630,6 +649,8 @@ def eye_layers(  # noqa: PLR0913
     design: Mapping[str, Any] | None = None,
     groups: Sequence[str] | None = None,
     roles: Sequence[str] | None = None,
+    per_side: bool = False,
+    backing: bool = False,
     tessellation: str | Mapping[str, Any] | None = None,
     joints: Mapping[str, str] | None = None,
     **supports: Geometry,
@@ -641,7 +662,9 @@ def eye_layers(  # noqa: PLR0913
     `optics` (iris, pupil, highlight, cornea) and `socket` (sclera, lid, lid_shadow). One picture of a whole iris goes
     on `iris` alone, in front view with its middle at the middle of the image and its radius 0.48 of it; its pattern
     moves with the view when the material has `"kata_toon": {"parallax": {"depth": 0.1}}`. `tessellation` is `coarse`,
-    `standard`, `fine` or counts. `layer_strip` draws the lashes, eyeliner, crease and brow.
+    `standard`, `fine` or counts. Use `per_side=True` for separate `iris.L` and `iris.R` materials. Request the
+    `backing` role or set `backing=True` for a recessed lining behind a fixed white. Set `lid_depth=0` to omit
+    the inner wall. `layer_strip` draws the lashes, eyeliner, crease and brow.
 
     >>> from kata.algorithms.face import eye_rig
     >>> from kata import Geometry
@@ -659,7 +682,13 @@ def eye_layers(  # noqa: PLR0913
     if "eyes" not in face.whole:
         message = "this face has no eyes yet. Give it to eye_rig and build the layers on the face that comes back"
         raise ValueError(message)
-    selection = {"groups": groups, "roles": roles, "tessellation": tessellation}
+    selection = {
+        "groups": groups,
+        "roles": roles,
+        "tessellation": tessellation,
+        "per_side": per_side,
+        "backing": backing,
+    }
     meshes, report = native.eye_layers(
         packing.marked_mesh(face),
         packing.from_skeleton(skeleton),
@@ -853,7 +882,22 @@ def _expand_gaze_morphs(
     ]
 
 
-_GAZE_OWN = frozenset({"eye.blink", "eye.blink_arc", "eye.yaw_sin", "eye.yaw_arc"})
+_GAZE_OWN = frozenset(
+    {
+        "eye.blink",
+        "eye.blink_arc",
+        "eye.yaw_sin",
+        "eye.yaw_arc",
+        "eye.look_up",
+        "eye.look_down",
+        "eye.look_left",
+        "eye.look_right",
+        "expression.eye.slide_up",
+        "expression.eye.slide_down",
+        "expression.eye.slide_left",
+        "expression.eye.slide_right",
+    }
+)
 
 
 def _mixed(
@@ -901,6 +945,20 @@ def _mixed(
     return weights, morphs, turned
 
 
+def _gaze_scale(expressions: Data | None, pitch_scale_deg: float | None) -> tuple[float, float | None]:
+    available = expressions.value if expressions else {}
+    morph_gaze = any(name.startswith("expression.eye.slide_") for name in available)
+    if pitch_scale_deg is None:
+        looks = available.get("eye.look_up", {}).get("joints", {}).values()
+        morph_deg = (
+            float(expressions.arrays["turn_deg"].reshape(-1)[0])
+            if expressions is not None and "turn_deg" in expressions.arrays
+            else _FOLLOW_DEG
+        )
+        pitch_scale_deg = max((float(turn["degrees"]) for turn in looks), default=morph_deg)
+    return pitch_scale_deg, (pitch_scale_deg if morph_gaze else None)
+
+
 @register(id="eye_gaze")
 def eye_gaze(  # noqa: PLR0913
     skeleton: Skeleton,
@@ -921,7 +979,8 @@ def eye_gaze(  # noqa: PLR0913
     then to `skin.pose_skin` for every part, which moves each morph of the names in it. `blink` is one number or `(left,
     right)`. `mix` puts other expressions of the table on top, by name: `{"eye.smile": 1}`, or `"eye.smile.L"` for one
     eye. What `eye_rig` made of the lids gives way to a blink, whatever its name. The lids follow in full at
-    `pitch_scale_deg`, which is what `eye_rig` was given as `turn_deg`.
+    `pitch_scale_deg`, which is what `eye_rig` was given as `turn_deg`. Follow fades smoothly as each lid
+    closes. In morph mode the iris travels independently of the lids up to the fitted angle on each axis.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("eye.L",[1,0,0])],[("eye.R",[-1,0,0])]])
@@ -933,9 +992,7 @@ def eye_gaze(  # noqa: PLR0913
     0.5
     """
     available = expressions.value if expressions else {}
-    if pitch_scale_deg is None:
-        looks = available.get("eye.look_up", {}).get("joints", {}).values()
-        pitch_scale_deg = max((float(turn["degrees"]) for turn in looks), default=_FOLLOW_DEG)
+    pitch_scale_deg, turn_deg = _gaze_scale(expressions, pitch_scale_deg)
     blink_l, blink_r, symmetric_blink = _validate_gaze_params(yaw, pitch, blink, target, pitch_scale_deg)
     world = native.world_matrices(packing.from_skeleton(skeleton))
     turns = {}
@@ -948,8 +1005,7 @@ def eye_gaze(  # noqa: PLR0913
     if symmetric_blink and "eye.blink" in available:
         weights["eye.blink"] = blink_l
     else:
-        weights["eye.blink.L"] = blink_l
-        weights["eye.blink.R"] = blink_r
+        weights.update({f"eye.blink.{side}": value for side, value in blinks.items()})
     eyes = {side: (joints or {}).get(f"eye.{side}", f"eye.{side}") for side in ("L", "R")}
     for side, joint in eyes.items():
         rest = world[skeleton.names.index(joint)]
@@ -965,6 +1021,12 @@ def eye_gaze(  # noqa: PLR0913
             a, b = _angles(aim)
             horizontal = a - azimuth
             vertical[side] = float(np.degrees(b - elevation))
+        if turn_deg is not None:
+            x = "left" if horizontal > 0 else "right"
+            y = "up" if vertical[side] > 0 else "down"
+            weights[f"expression.eye.slide_{x}.{side}"] = min(abs(math.degrees(horizontal)) / turn_deg, 1.0)
+            weights[f"expression.eye.slide_{y}.{side}"] = min(abs(vertical[side]) / turn_deg, 1.0)
+            continue
         weights.update(_yaw_weights(side, horizontal))
         axis = np.cross(forward, aim)
         degrees = float(np.degrees(np.arctan2(np.linalg.norm(axis), np.dot(forward, aim))))
@@ -976,8 +1038,8 @@ def eye_gaze(  # noqa: PLR0913
         weights,
         available,
         vertical,
-        blinks,
-        symmetric_blink=symmetric_blink,
+        {side: w * w * (3 - 2 * w) for side, w in blinks.items()},
+        symmetric_blink=symmetric_blink and turn_deg is None,
         pitch_scale_deg=pitch_scale_deg,
     )
     mixed, moved, turned = _mixed(mix or {}, available, blinks, eyes)

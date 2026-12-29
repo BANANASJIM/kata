@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::data::{Data, Design};
 use crate::{Error, input};
 
-const SHARED: &[&str] = &["turn_deg", "lid_follow", "support"];
+const SHARED: &[&str] = &["turn_deg", "lid_follow", "support", "gaze_mode", "seal_gap_m"];
 
 fn shared(field: &str) -> Error {
     input(format!("{field} belongs to the lids too. Change it with eye_rig"))

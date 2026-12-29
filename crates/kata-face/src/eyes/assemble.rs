@@ -71,54 +71,6 @@ impl Face<'_> {
     }
 }
 
-impl Eye<'_> {
-    fn wall_motion(&self, xyz: &[DVec3], delta: &mut [[f32; 3]]) {
-        let n = xyz.len() / 3;
-        let inset = 1. - self.d.lid_inset as f32;
-        for [x, y, _] in &mut delta[n..] {
-            *x *= inset;
-            *y *= inset;
-        }
-        if self.d.lid_flare() == 0. {
-            return;
-        }
-        // Measure closure per station from the rim motion, including custom
-        // expressions. The lower chain runs in reverse and can have a different
-        // number of samples. The two corners already have straight returns.
-        let outer = self.o.upper.len() - 1;
-        let straight = xyz[2 * n] - xyz[n];
-        let (rim, back) = delta.split_at_mut(2 * n);
-        let movement = |i: usize| DVec3::from(rim[i].map(f64::from));
-        for (i, row) in back.iter_mut().enumerate() {
-            if i == 0 || i == outer {
-                continue;
-            }
-            let opposite = if i < outer {
-                n as f64 - i as f64 * (n - outer) as f64 / outer as f64
-            } else {
-                (n - i) as f64 * outer as f64 / (n - outer) as f64
-            };
-            let (a, b, t) = (
-                opposite.floor() as usize,
-                opposite.ceil() as usize % n,
-                opposite.fract(),
-            );
-            let gap = xyz[i] - xyz[a].lerp(xyz[b], t);
-            let change = movement(a).lerp(movement(b), t) - movement(i);
-            let closed = (change.dot(gap) / gap.length_squared().max(f64::EPSILON)).clamp(0., 1.);
-            let base = xyz[2 * n + i];
-            let unflared = xyz[n + i] + straight;
-            // Keep the original tuck in depth until the gap closes. Pitch and
-            // lower-lid lift can contribute to the same pose additively.
-            let mut target = unflared + DVec3::from(row.map(f64::from));
-            target.z += (base.z - unflared.z) * (1. - closed);
-            let flare = (base.y - unflared.y) * (1. - closed) / self.scale.y;
-            let tucked = self.tuck((target - self.center) / self.scale, flare);
-            *row = (self.center + self.scale * tucked - base).as_vec3().to_array();
-        }
-    }
-}
-
 struct Layer<'a> {
     pub eye: &'a Eye<'a>,
     pub joint: u16,
@@ -159,7 +111,11 @@ fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>]) -> Result<Mes
             source.follow(patch, start, &mut rows);
             if role == "lid" && !eye.support.moving_white() {
                 for delta in rows.offsets.values_mut() {
-                    eye.wall_motion(&patch.xyz, &mut delta[start..positions.len()]);
+                    let inset = (1. - eye.d.lid_inset * eye.wall_scale) as f32;
+                    for [x, y, _] in &mut delta[start + patch.xyz.len() / 3..positions.len()] {
+                        *x *= inset;
+                        *y *= inset;
+                    }
                 }
             }
         }
@@ -210,7 +166,7 @@ pub fn build(
         .iter()
         .zip(built)
         .map(|(eye, layers)| {
-            let joint = if moving {
+            let joint = if moving && eye.d.gaze_mode == super::data::GazeMode::Bone {
                 super::joint(tree, &format!("{}{}", joints.moving, eye.o.side))?
             } else {
                 head
