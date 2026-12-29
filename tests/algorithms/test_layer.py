@@ -1120,3 +1120,149 @@ def test_snapped_endpoints_spanning_opening_raise_clear_error() -> None:
     spanning = {"points": [[0.0202, 0.02], [0.0298, 0.02]], "width": 0.001}
     with pytest.raises(ValueError, match="beside the skin or over an opening all the way"):
         layer_strip(head, strokes={"line": spanning})
+
+
+def _opposing_lids() -> Geometry:
+    """Two curved opposing rims (upper and lower) that close cleanly onto a shared seal line in `blink`."""
+    cols = 25
+    u = np.linspace(-1.0, 1.0, cols)
+    x = 0.035 + 0.014 * u
+    z_curve = 0.06 - 0.006 * u**2
+    # Upper skin patch (rows 0..4 above y=+0.004) and lower skin patch (rows 0..4 below y=-0.004).
+    y_up = np.linspace(0.004, 0.016, 5)
+    y_lo = np.linspace(-0.004, -0.016, 5)
+    pts_up = np.array([[x[i], y + 0.002 * (1 - u[i] ** 2), z_curve[i]] for y in y_up for i in range(cols)])
+    pts_lo = np.array([[x[i], y - 0.0015 * (1 - u[i] ** 2), z_curve[i]] for y in y_lo for i in range(cols)])
+    at = np.arange(len(pts_up)).reshape(5, cols)
+    quads_up = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1, 4)
+    # Reverse winding on lower patch so normal still points +Z as y decreases.
+    quads_lo = (quads_up[:, ::-1] + len(pts_up)).reshape(-1, 4)
+    points = np.r_[pts_up, pts_lo]
+    quads = np.r_[quads_up, quads_lo]
+    marks: dict[str, Any] = {}
+    for i in range(cols):
+        f_up = min(i, cols - 2)
+        bary = [1.0, 0.0, 0.0] if i < cols - 1 else [0.0, 1.0, 0.0]
+        marks[f"upper.{i:02}"] = {"face": f_up, "triangle": 0, "barycentric": bary}
+        f_lo = len(quads_up) + min(i, cols - 2)
+        bary_lo = [0.0, 0.0, 1.0]
+        marks[f"lower.{i:02}"] = {"face": f_lo, "triangle": 1 if i < cols - 1 else 0, "barycentric": bary_lo}
+    # Close both lids near y=0 along the shared curve with a 50 um Z separation.
+    decay_up = np.clip(1.0 - (pts_up[:, 1] - 0.004) / 0.014, 0.0, 1.0)
+    decay_lo = np.clip(1.0 - (-0.004 - pts_lo[:, 1]) / 0.014, 0.0, 1.0)
+    blink_up = np.c_[
+        np.zeros(len(pts_up)),
+        -(pts_up[:, 1] - 0.0003) * decay_up,
+        np.full(len(pts_up), 2.5e-5) * decay_up,
+    ]
+    blink_lo = np.c_[
+        np.zeros(len(pts_lo)),
+        -(pts_lo[:, 1] + 0.0003) * decay_lo,
+        np.full(len(pts_lo), -2.5e-5) * decay_lo,
+    ]
+    return Geometry.polygons(points, quads.reshape(-1), 4).replace(
+        whole={"landmarks": marks},
+        point={"morph/blink": np.r_[blink_up, blink_lo].astype(np.float32)},
+    )
+
+
+def test_wide_bent_child_tuft_avoids_self_folds_and_audit_reports_residual_folds() -> None:
+    driver = _opposing_lids()
+    lash: dict[str, Any] = {
+        "on": "upper",
+        "points": [[0.0, 0.0, 0.0005, 0.002], [0.5, 0.0, 0.002, 0.003], [1.0, 0.0, 0.0005, 0.002]],
+    }
+    tuft_base: dict[str, Any] = {
+        "on": "lash",
+        "points": [[0.5, 0.0, 0.0, 0.0], [0.5, 0.004, 0.001, 0.0005], [0.5, 0.008, 0.003, 0.0005]],
+        "width": [0.0065, 0.003, 0.0],
+    }
+    for extra in ({}, {"depth": [0.0004, 0.0002, 0.0], "normals": "geometry"}):
+        cards, report = layer_strip(driver, strokes={"lash": lash, "tuft": tuft_base | extra})
+        assert report["self_folds"] == {}, extra
+        assert "warnings" not in report
+        tris = packing.triangles(cards)
+        for state in (None, "blink"):
+            posed = in_state(cards, state)
+            assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0
+
+    # A deliberately self-crossing ribbon loop is audited and reported by exact stroke and state.
+    looped: dict[str, Any] = {
+        "loop": {
+            "on": "upper",
+            "points": [
+                [0.2, 0.0, 0.002, 0.003],
+                [0.5, 0.006, 0.004, 0.003],
+                [0.5, 0.001, 0.002, 0.003],
+                [0.8, 0.006, 0.004, 0.003],
+            ],
+            "width": 0.005,
+        }
+    }
+    _, bad_report = layer_strip(driver, strokes=looped)
+    assert "loop" in bad_report["self_folds"]
+    assert "rest" in bad_report["self_folds"]["loop"]
+    assert bad_report["self_folds"]["loop"]["rest"]["crossings"] > 0
+    assert any("loop" in w and "folds or self-crosses" in w for w in bad_report.get("warnings", ()))
+
+
+def test_joint_multi_strip_closure_clears_upper_and_lower_lashes_through_blink() -> None:
+    driver = _opposing_lids()
+    strokes: dict[str, Any] = {
+        "lash.upper": {
+            "on": "upper",
+            "points": [[0.0, 0.0, -0.0005, 0.0015], [0.5, 0.0, -0.0025, 0.002], [1.0, 0.0, -0.0005, 0.0015]],
+        },
+        "tuft.upper": {
+            "on": "lash.upper",
+            "points": [[0.5, 0.0, 0.0, 0.0], [0.65, 0.003, -0.003, 0.0005]],
+            "width": [0.004, 0.0],
+        },
+        "lash.lower": {
+            "on": "lower",
+            "points": [[0.0, 0.0, 0.0005, 0.002], [0.5, 0.0, 0.002, 0.0035], [1.0, 0.0, 0.0005, 0.002]],
+        },
+        "tuft.lower": {
+            "on": "lash.lower",
+            "points": [[0.5, 0.0, 0.0, 0.0], [0.65, 0.003, 0.003, 0.001]],
+            "width": [0.004, 0.0],
+        },
+    }
+    # Verify independent strips WOULD cross at blink without joint clearance.
+    upper_only, _ = layer_strip(driver, strokes={"lash.upper": strokes["lash.upper"]})
+    lower_only, _ = layer_strip(driver, strokes={"lash.lower": strokes["lash.lower"]})
+    assert (
+        len(
+            native.intersecting_faces(
+                in_state(upper_only, "blink").point["position"],
+                packing.triangles(upper_only),
+                in_state(lower_only, "blink").point["position"],
+                packing.triangles(lower_only),
+                touch=0.0,
+            )["crossing"]
+        )
+        > 0
+    )
+
+    # Joint multi-strip authoring clears all upper/lower bands and child tufts across rest and blink weights.
+    cards, report = layer_strip(driver, strokes=strokes)
+    assert report["self_folds"] == {}
+    assert "warnings" not in report
+    assert report["clearance_m"]["lash.lower"] > 0.0
+    tris = packing.triangles(cards)
+    for weight in (0.0, 0.25, 0.5, 0.75, 0.9, 1.0):
+        posed_cards = mixed(cards, {"blink": weight})
+        posed_skin = mixed(driver, {"blink": weight})
+        assert len(native.intersecting_faces(posed_cards.point["position"], tris, touch=0.0)["crossing"]) == 0, weight
+        assert (
+            len(
+                native.intersecting_faces(
+                    posed_cards.point["position"],
+                    tris,
+                    posed_skin.point["position"],
+                    packing.triangles(driver),
+                    touch=0.0,
+                )["crossing"]
+            )
+            == 0
+        ), weight

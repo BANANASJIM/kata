@@ -179,7 +179,13 @@ pub struct Selection {
 
 impl Selection {
     fn resolve(self, data: &super::data::Data) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
-        let groups = match (self.groups, &self.roles) {
+        let mut selected = self.roles;
+        if self.backing
+            && let Some(roles) = &mut selected
+        {
+            roles.insert("backing".into());
+        }
+        let mut groups = match (self.groups, &selected) {
             (Some(_), Some(_)) => return Err(input("choose groups or roles")),
             (Some(groups), None) => groups,
             (None, roles) => data
@@ -205,7 +211,7 @@ impl Selection {
                     .cloned(),
             );
         }
-        if let Some(selected) = self.roles {
+        if let Some(selected) = selected {
             if let Some(role) = selected.difference(&roles).next() {
                 let known: Vec<_> = data.groups.values().flatten().map(String::as_str).collect();
                 return Err(input(format!(
@@ -214,7 +220,10 @@ impl Selection {
                 )));
             }
             roles = selected;
-        } else if !self.backing {
+        } else if self.backing {
+            groups.insert("socket".into());
+            roles.insert("backing".into());
+        } else {
             roles.remove("backing");
         }
         Ok((groups, roles))
@@ -295,4 +304,52 @@ pub fn layers(
     let mut report = json!({"clearance":clearance,"empty":roles,"changed":changed,"design":d,"tessellation":data.mesh});
     fit.annotate(&mut report);
     Ok((meshes, report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(
+        groups: Option<&[&str]>,
+        roles: Option<&[&str]>,
+        backing: bool,
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
+        let data = data().expect("bundled eyes");
+        let sel = Selection {
+            groups: groups.map(|items| items.iter().map(|&s| s.to_owned()).collect()),
+            roles: roles.map(|items| items.iter().map(|&s| s.to_owned()).collect()),
+            tessellation: None,
+            per_side: false,
+            backing,
+        };
+        sel.resolve(&data)
+    }
+
+    #[test]
+    fn backing_flag_unions_with_explicit_roles_and_groups() {
+        let (groups, roles) = resolve(None, Some(&["iris", "sclera"]), true).expect("roles + backing");
+        assert_eq!(groups, BTreeSet::from(["optics".into(), "socket".into()]));
+        assert_eq!(
+            roles,
+            BTreeSet::from(["backing".into(), "iris".into(), "sclera".into()])
+        );
+
+        let (groups, roles) = resolve(None, Some(&["iris"]), true).expect("optics role + backing");
+        assert_eq!(groups, BTreeSet::from(["optics".into(), "socket".into()]));
+        assert_eq!(roles, BTreeSet::from(["backing".into(), "iris".into()]));
+
+        let (_, dedup) = resolve(None, Some(&["sclera", "backing"]), true).expect("no duplicate backing");
+        assert_eq!(dedup, BTreeSet::from(["backing".into(), "sclera".into()]));
+
+        let (_, explicit_only) = resolve(None, Some(&["sclera", "backing"]), false).expect("explicit backing role");
+        assert_eq!(explicit_only, BTreeSet::from(["backing".into(), "sclera".into()]));
+
+        let (groups, roles) = resolve(Some(&["optics"]), None, true).expect("optics group + backing");
+        assert!(groups.contains("optics") && groups.contains("socket"));
+        assert!(roles.contains("backing") && roles.contains("iris") && !roles.contains("sclera"));
+
+        assert!(resolve(None, Some(&["iris", "bogus"]), true).is_err());
+        assert!(resolve(Some(&["bogus"]), None, true).is_err());
+    }
 }

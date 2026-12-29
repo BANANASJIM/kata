@@ -14,13 +14,21 @@ use std::{
     sync::Arc,
 };
 
-// Reuse the same closest segment for rest fitting and every expression. A rim vertex
-// gets its own displacement exactly, while the surrounding skin fades to rest.
-struct Influence {
-    vertex: usize,
+// Reuse the same closest upper/lower rim segments for rest fitting and every expression.
+// A rim vertex gets its own displacement exactly, while surrounding skin blends smoothly
+// across the corner bisector and fades to rest.
+#[derive(Clone, Copy)]
+struct ChainHit {
     a: usize,
     b: usize,
     t: f64,
+}
+
+struct Influence {
+    vertex: usize,
+    upper: ChainHit,
+    lower: ChainHit,
+    upper_share: f64,
     weight: f64,
 }
 
@@ -30,10 +38,34 @@ pub(super) fn falloff(distance: f64) -> f64 {
 }
 
 impl Eye<'_> {
+    fn nearest_chain(&self, edges: &[(usize, usize)], p: DVec3) -> (ChainHit, f64) {
+        let mut hit = ChainHit {
+            a: edges[0].0,
+            b: edges[0].1,
+            t: 0.,
+        };
+        let mut best = f64::INFINITY;
+        for &(a, b) in edges {
+            let edge = self.xyz[b] - self.xyz[a];
+            let len2 = edge.length_squared();
+            let t = if len2 > 0. {
+                ((p - self.xyz[a]).dot(edge) / len2).clamp(0., 1.)
+            } else {
+                0.
+            };
+            let d = p.distance_squared(self.xyz[a] + t * edge);
+            if d < best {
+                best = d;
+                hit = ChainHit { a, b, t };
+            }
+        }
+        (hit, best.sqrt())
+    }
+
     fn field(&self) -> Vec<Influence> {
-        let ring = self.o.ring();
         let radius = self.t.motion.spread;
-        let edges: Vec<_> = ring.iter().copied().zip(ring.iter().copied().cycle().skip(1)).collect();
+        let upper_edges: Vec<_> = self.o.upper.windows(2).map(|w| (w[0], w[1])).collect();
+        let lower_edges: Vec<_> = self.o.lower.windows(2).map(|w| (w[0], w[1])).collect();
         self.xyz
             .iter()
             .enumerate()
@@ -41,31 +73,38 @@ impl Eye<'_> {
                 if p.x < -self.o.spacing / (2. * self.o.width) {
                     return None;
                 }
-                let mut nearest = None;
-                let mut best = radius * radius;
-                for &(a, b) in &edges {
-                    let edge = self.xyz[b] - self.xyz[a];
-                    let t = ((p - self.xyz[a]).dot(edge) / edge.length_squared()).clamp(0., 1.);
-                    let d = p.distance_squared(self.xyz[a] + t * edge);
-                    if d < best {
-                        best = d;
-                        nearest = Some(Influence {
-                            vertex,
-                            a,
-                            b,
-                            t,
-                            weight: falloff(d.sqrt() / radius),
-                        });
-                    }
+                let (upper, d_u) = self.nearest_chain(&upper_edges, p);
+                let (lower, d_l) = self.nearest_chain(&lower_edges, p);
+                let d_min = d_u.min(d_l);
+                if d_min >= radius {
+                    return None;
                 }
-                nearest
+                let upper_share = if d_u == 0. {
+                    1.
+                } else if d_l == 0. {
+                    0.
+                } else {
+                    let wu = falloff(d_u / radius) * (d_min / d_u).powi(4);
+                    let wl = falloff(d_l / radius) * (d_min / d_l).powi(4);
+                    let total = wu + wl;
+                    if total > 0. { wu / total } else { 0.5 }
+                };
+                Some(Influence {
+                    vertex,
+                    upper,
+                    lower,
+                    upper_share,
+                    weight: falloff(d_min / radius),
+                })
             })
             .collect()
     }
 
     fn spread(&self, field: &[Influence], delta: &[DVec3], out: &mut [DVec3]) {
         for row in field {
-            out[row.vertex] += self.scale * delta[row.a].lerp(delta[row.b], row.t) * row.weight;
+            let u = delta[row.upper.a].lerp(delta[row.upper.b], row.upper.t);
+            let l = delta[row.lower.a].lerp(delta[row.lower.b], row.lower.t);
+            out[row.vertex] += self.scale * l.lerp(u, row.upper_share) * row.weight;
         }
     }
 
@@ -350,6 +389,100 @@ fn deepen_white(
     Ok(())
 }
 
+struct MorphInstaller<'a> {
+    graph: kata_kernel::curves::Graph,
+    pinned: Vec<bool>,
+    extra_smooth: usize,
+    free_adj: Vec<(usize, Vec<usize>)>,
+    relax: &'a kata_kernel::curves::Relaxation,
+}
+
+impl<'a> MorphInstaller<'a> {
+    fn new(
+        mesh: &Mesh,
+        rest: &[DVec3],
+        openings: &[Opening],
+        pinned: Vec<bool>,
+        relax: &'a kata_kernel::curves::Relaxation,
+    ) -> Self {
+        let graph = kata_kernel::curves::Graph::new(mesh);
+        // Keep physical smoothing length invariant across coarse and high-subdivision (L3) eye meshes.
+        let mean_edge = openings
+            .iter()
+            .map(|o| {
+                let ring = o.ring();
+                let perimeter: f64 = ring
+                    .iter()
+                    .zip(ring.iter().cycle().skip(1))
+                    .map(|(&a, &b)| rest[a].distance(rest[b]))
+                    .sum();
+                perimeter / (ring.len() as f64 * o.width)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let scaled = (relax.smooth as f64 * (0.12 / mean_edge.max(1e-4)).powi(2)).round() as usize;
+        let extra_smooth = scaled.saturating_sub(relax.smooth).min(256);
+        let free_adj = if extra_smooth > 0 {
+            let mut adj = vec![Vec::new(); rest.len()];
+            for tri in mesh.indices.iter() {
+                for &a in tri {
+                    let u = a as usize;
+                    if pinned[u] {
+                        continue;
+                    }
+                    for &b in tri {
+                        let v = b as usize;
+                        if u != v && !adj[u].contains(&v) {
+                            adj[u].push(v);
+                        }
+                    }
+                }
+            }
+            adj.into_iter()
+                .enumerate()
+                .filter(|(i, nbrs)| !pinned[*i] && !nbrs.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            graph,
+            pinned,
+            extra_smooth,
+            free_adj,
+            relax,
+        }
+    }
+
+    fn install(&self, mesh: &mut Mesh, made: &mut BTreeSet<String>, name: String, delta: Vec<DVec3>) {
+        let mut shifts: Vec<[f32; 3]> = delta.into_iter().map(|p| p.as_vec3().to_array()).collect();
+        if self.extra_smooth > 0 && !self.free_adj.is_empty() {
+            let mut next = vec![[0.; 3]; self.free_adj.len()];
+            for _ in 0..self.extra_smooth {
+                for (slot, &(_i, ref nbrs)) in next.iter_mut().zip(&self.free_adj) {
+                    let mut sum = glam::Vec3::ZERO;
+                    for &j in nbrs {
+                        sum += glam::Vec3::from(shifts[j]);
+                    }
+                    *slot = (sum / nbrs.len() as f32).to_array();
+                }
+                for (&(i, _), &val) in self.free_adj.iter().zip(&next) {
+                    shifts[i] = val;
+                }
+            }
+        }
+        self.graph.relax(mesh, &mut shifts, &self.pinned, self.relax);
+        mesh.morphs.retain(|(n, _)| *n != name);
+        made.insert(name.clone());
+        mesh.morphs.push((
+            name,
+            Morph {
+                positions: shifts.into(),
+                normals: None,
+            },
+        ));
+    }
+}
+
 pub fn fit(
     mesh: &mut Mesh,
     openings: &[Opening],
@@ -386,27 +519,14 @@ pub fn fit(
         eye_vertices[v] = true;
     }
     report.kept(&kept);
-    let graph = kata_kernel::curves::Graph::new(mesh);
+    let installer = MorphInstaller::new(mesh, &rest, openings, pinned, &data.motion.relax);
     let mut made = BTreeSet::new();
-    let install = |mesh: &mut Mesh, made: &mut BTreeSet<String>, name: String, delta: Vec<DVec3>| {
-        let mut shifts = delta.into_iter().map(|p| p.as_vec3().to_array()).collect();
-        graph.relax(mesh, &mut shifts, &pinned, &data.motion.relax);
-        mesh.morphs.retain(|(n, _)| *n != name);
-        made.insert(name.clone());
-        mesh.morphs.push((
-            name,
-            Morph {
-                positions: shifts.into(),
-                normals: None,
-            },
-        ));
-    };
     // Closure depends only on the rim. Fit and fold-repair the closed skin before
     // setback, lid follow, and closure checks read it.
     for (o, (moved, ..)) in openings.iter().zip(&mut moves) {
         for key in [BLINK, BLINK_ARC] {
             if let Some((name, delta)) = moved.morphs.remove_entry(&sided(key, o.side)) {
-                install(mesh, &mut made, name, delta);
+                installer.install(mesh, &mut made, name, delta);
             }
         }
     }
@@ -417,13 +537,14 @@ pub fn fit(
             let skin = anatomy.pivot.map(|_| (&*mesh, &*d));
             let eye = Eye::new(&rest, skin, o, d, data, surfaces)?;
             for (name, delta) in eye.looks(&moved.follow, field) {
-                install(mesh, &mut made, name, delta);
+                installer.install(mesh, &mut made, name, delta);
             }
         }
     }
     deepen_white((&rest, mesh), openings, d, data, surfaces, report)?;
     let d = &*d;
     let mut astray = Vec::new();
+    let mut fixed_morphs = BTreeSet::new();
     for (o, (mut moved, states, field)) in openings.iter().zip(moves) {
         let eye = Eye::new(&rest, Some((mesh, d)), o, d, data, surfaces)?;
         eye.support.check(&eye.rim(), d)?;
@@ -434,12 +555,18 @@ pub fn fit(
             moved.morphs.entry(name).or_insert(delta);
         }
         for (name, delta) in moved.morphs {
-            install(mesh, &mut made, name, delta);
+            installer.install(mesh, &mut made, name, delta);
         }
         let mut influence = vec![0.; rest.len()];
         for row in &field {
             influence[row.vertex] = row.weight;
         }
+        let fixed: Vec<_> = states
+            .iter()
+            .filter(|(n, s)| s.fixed(n))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        fixed_morphs.extend(fixed.iter().map(|n| sided(n, o.side)));
         if d.anatomy.is_some() || d.support.is_some() {
             let raised: Vec<_> = states
                 .iter()
@@ -447,17 +574,13 @@ pub fn fit(
                 .map(|(n, _)| n.as_str())
                 .collect();
             eye.clear_raised_lids(mesh, &influence, &raised, report);
-            let fixed: Vec<_> = states
-                .iter()
-                .filter(|(n, s)| s.fixed(n))
-                .map(|(n, _)| n.as_str())
-                .collect();
             eye.check_closure(mesh, &influence, &fixed, report);
         }
         if eye.clearance.astray {
             astray.push((o.side, eye.reach(mesh, (&moved.follow, &field), &rest)?));
         }
     }
+    super::clearance::fit_lid_morphs(mesh, openings, &made, &fixed_morphs, &eye_vertices, &data.motion);
     report.astray(&astray);
     Ok(Fitted { told, made, blink })
 }

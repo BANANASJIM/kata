@@ -322,7 +322,94 @@ impl BlinkReport {
     }
 }
 
-fn audit_blink(mesh: &Mesh, pair: &[Opening], local_indices: &[[u32; 3]], steps: usize) -> BlinkAudit {
+fn local_rest_crossings(mesh: &Mesh, local_indices: &[[u32; 3]]) -> BTreeSet<[u32; 2]> {
+    if local_indices.is_empty() {
+        return BTreeSet::new();
+    }
+    let skin = surface(&mesh.positions, local_indices).expect("face with eye openings");
+    self_intersecting_faces(&skin, 0.).crossing.into_iter().collect()
+}
+
+fn local_adjacency(vertex_count: usize, local_indices: &[[u32; 3]]) -> Vec<Vec<usize>> {
+    let mut adj = vec![Vec::new(); vertex_count];
+    for tri in local_indices {
+        for &a in tri {
+            let u = a as usize;
+            for &b in tri {
+                let v = b as usize;
+                if u != v && !adj[u].contains(&v) {
+                    adj[u].push(v);
+                }
+            }
+        }
+    }
+    adj
+}
+
+fn smooth_region(adj: &[Vec<usize>], shifts: &mut [[f32; 3]], region: &[usize], passes: usize) {
+    if region.is_empty() || passes == 0 {
+        return;
+    }
+    let mut next = vec![[0.; 3]; region.len()];
+    for _ in 0..passes {
+        for (slot, &i) in next.iter_mut().zip(region) {
+            let nbrs = &adj[i];
+            if nbrs.is_empty() {
+                *slot = shifts[i];
+                continue;
+            }
+            let mut sum = glam::Vec3::ZERO;
+            for &j in nbrs {
+                sum += glam::Vec3::from(shifts[j]);
+            }
+            *slot = (sum / nbrs.len() as f32).to_array();
+        }
+        for (&i, &val) in region.iter().zip(&next) {
+            shifts[i] = val;
+        }
+    }
+}
+
+fn damp_morph_around(mesh: &Mesh, target: &mut Morph, folds: &BTreeSet<usize>, rim: &BTreeSet<usize>, radius: f64) {
+    let point = |i: usize| DVec3::from(mesh.positions[i].map(f64::from));
+    for (i, delta) in Arc::make_mut(&mut target.positions).iter_mut().enumerate() {
+        if *delta == [0.; 3] || rim.contains(&i) {
+            continue;
+        }
+        let distance = folds
+            .iter()
+            .map(|&v| point(i).distance(point(v)))
+            .fold(f64::INFINITY, f64::min);
+        let scale = 1. - falloff(distance / radius);
+        *delta = delta.map(|d| d * scale as f32);
+    }
+}
+
+fn fold_region(
+    mesh: &Mesh,
+    shifts: &[[f32; 3]],
+    folds: &BTreeSet<usize>,
+    rim: &BTreeSet<usize>,
+    radius: f64,
+) -> Vec<usize> {
+    let point = |i: usize| DVec3::from(mesh.positions[i].map(f64::from));
+    shifts
+        .iter()
+        .enumerate()
+        .filter(|&(i, delta)| {
+            *delta != [0.; 3] && !rim.contains(&i) && folds.iter().any(|&v| point(i).distance(point(v)) <= radius)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn audit_blink(
+    mesh: &Mesh,
+    pair: &[Opening],
+    local_indices: &[[u32; 3]],
+    rest_hits: &BTreeSet<[u32; 2]>,
+    steps: usize,
+) -> BlinkAudit {
     let mut audit = BlinkAudit::default();
     let mut blink = vec![glam::Vec3::ZERO; mesh.positions.len()];
     let mut arc = blink.clone();
@@ -351,11 +438,15 @@ fn audit_blink(mesh: &Mesh, pair: &[Opening], local_indices: &[[u32; 3]], steps:
             .enumerate()
             .map(|(i, &p)| (glam::Vec3::from(p) + w * blink[i] + (4. * w * (1. - w)) * arc[i]).to_array())
             .collect();
-        let hits = if local_indices.is_empty() {
+        let hits: Vec<[u32; 2]> = if local_indices.is_empty() {
             Vec::new()
         } else {
             let skin = surface(&points, local_indices).expect("face with eye openings");
-            self_intersecting_faces(&skin, 0.).crossing
+            self_intersecting_faces(&skin, 0.)
+                .crossing
+                .into_iter()
+                .filter(|pair| !rest_hits.contains(pair))
+                .collect()
         };
         audit.counts.push(hits.len());
         for face in hits.into_iter().flatten() {
@@ -383,7 +474,7 @@ fn audit_blink(mesh: &Mesh, pair: &[Opening], local_indices: &[[u32; 3]], steps:
 }
 
 /// A tight fold outside a corner may catch on itself even when the rim
-/// is sealed. Ease the generated motion there, leaving every rim pinned.
+/// is sealed. Ease or locally fair the generated motion there, leaving every rim pinned.
 pub(super) fn fit_blink(
     mesh: &mut Mesh,
     pair: &[Opening],
@@ -412,7 +503,8 @@ pub(super) fn fit_blink(
         .copied()
         .filter(|tri| tri.iter().any(|&v| active[v as usize]))
         .collect();
-    let mut audit = audit_blink(mesh, pair, &local_indices, settings.clearance_steps);
+    let rest_hits = local_rest_crossings(mesh, &local_indices);
+    let mut audit = audit_blink(mesh, pair, &local_indices, &rest_hits, settings.clearance_steps);
     if audit.counts.is_empty() {
         return None;
     }
@@ -420,36 +512,67 @@ pub(super) fn fit_blink(
     audit.folds.retain(|i| !rim.contains(i));
     let mut blink_fold_vertices = None;
     if !audit.folds.is_empty() {
-        let mut trial = mesh.clone();
-        let point = |i: usize| DVec3::from(mesh.positions[i].map(f64::from));
-        for eye in pair {
-            for key in [BLINK, BLINK_ARC] {
-                let name = sided(key, eye.side);
-                if !made.contains(&name) {
-                    continue;
-                }
-                let Some((_, target)) = trial.morphs.iter_mut().find(|(n, _)| *n == name) else {
-                    continue;
-                };
-                for (i, delta) in Arc::make_mut(&mut target.positions).iter_mut().enumerate() {
-                    if *delta == [0.; 3] || rim.contains(&i) {
+        let mut all_folds = audit.folds.clone();
+        // Stage 1: iterative fold-radius damping on non-rim vertices (leaving rim sealed).
+        for _ in 0..4 {
+            let mut trial = mesh.clone();
+            for eye in pair {
+                let radius = eye.width * settings.fold_radius;
+                for key in [BLINK, BLINK_ARC] {
+                    let name = sided(key, eye.side);
+                    if !made.contains(&name) {
                         continue;
                     }
-                    let distance = audit
-                        .folds
-                        .iter()
-                        .map(|&v| point(i).distance(point(v)))
-                        .fold(f64::INFINITY, f64::min);
-                    let scale = 1. - falloff(distance / (eye.width * settings.fold_radius));
-                    *delta = delta.map(|d| d * scale as f32);
+                    if let Some((_, target)) = trial.morphs.iter_mut().find(|(n, _)| *n == name) {
+                        damp_morph_around(mesh, target, &all_folds, &rim, radius);
+                    }
                 }
             }
+            let mut fixed = audit_blink(&trial, pair, &local_indices, &rest_hits, settings.clearance_steps);
+            if fixed.counts.iter().all(|&n| n == 0) {
+                mesh.morphs = trial.morphs;
+                blink_fold_vertices = Some(all_folds.len());
+                audit = fixed;
+                break;
+            }
+            fixed.folds.retain(|i| !rim.contains(i));
+            let before = all_folds.len();
+            all_folds.extend(fixed.folds);
+            if all_folds.len() == before {
+                break;
+            }
         }
-        let fixed = audit_blink(&trial, pair, &local_indices, settings.clearance_steps);
-        if fixed.counts.iter().all(|&n| n == 0) {
-            mesh.morphs = trial.morphs;
-            blink_fold_vertices = Some(audit.folds.len());
-            audit = fixed;
+        // Stage 2: local harmonic smoothing around residual corner folds (e.g. dense rolled rims).
+        if audit.counts.iter().any(|&n| n > 0) {
+            let adj = local_adjacency(mesh.positions.len(), &local_indices);
+            'smooth: for &passes in &[16, 48, 128] {
+                for &damp_first in &[false, true] {
+                    let mut trial = mesh.clone();
+                    for eye in pair {
+                        let radius = eye.width * settings.fold_radius;
+                        for key in [BLINK, BLINK_ARC] {
+                            let name = sided(key, eye.side);
+                            if !made.contains(&name) {
+                                continue;
+                            }
+                            if let Some((_, target)) = trial.morphs.iter_mut().find(|(n, _)| *n == name) {
+                                if damp_first {
+                                    damp_morph_around(mesh, target, &all_folds, &rim, radius);
+                                }
+                                let region = fold_region(mesh, &target.positions, &all_folds, &rim, radius);
+                                smooth_region(&adj, Arc::make_mut(&mut target.positions), &region, passes);
+                            }
+                        }
+                    }
+                    let fixed = audit_blink(&trial, pair, &local_indices, &rest_hits, settings.clearance_steps);
+                    if fixed.counts.iter().all(|&n| n == 0) {
+                        mesh.morphs = trial.morphs;
+                        blink_fold_vertices = Some(all_folds.len());
+                        audit = fixed;
+                        break 'smooth;
+                    }
+                }
+            }
         }
     }
     Some(BlinkReport {
@@ -458,6 +581,149 @@ pub(super) fn fit_blink(
         blink_arc_self_crossings: audit.counts,
         blink_fold_vertices,
     })
+}
+
+fn audit_single_morph(
+    mesh: &Mesh,
+    shifts: &[[f32; 3]],
+    local_indices: &[[u32; 3]],
+    rest_hits: &BTreeSet<[u32; 2]>,
+) -> (usize, BTreeSet<usize>) {
+    if local_indices.is_empty() {
+        return (0, BTreeSet::new());
+    }
+    let mut total = 0;
+    let mut verts = BTreeSet::new();
+    for w in [0.5_f32, 1.0_f32] {
+        let points: Vec<_> = mesh
+            .positions
+            .iter()
+            .zip(shifts)
+            .map(|(&p, &d)| (glam::Vec3::from(p) + w * glam::Vec3::from(d)).to_array())
+            .collect();
+        let skin = surface(&points, local_indices).expect("face with eye openings");
+        for hit in self_intersecting_faces(&skin, 0.).crossing {
+            if rest_hits.contains(&hit) {
+                continue;
+            }
+            total += 1;
+            for face in hit {
+                for v in local_indices[face as usize] {
+                    let i = v as usize;
+                    if shifts[i] != [0.; 3] {
+                        verts.insert(i);
+                    }
+                }
+            }
+        }
+    }
+    (total, verts)
+}
+
+/// Prevent self-crossings in generated non-blink lid expressions (e.g. smile, wink, sad)
+/// while keeping rim vertices pinned wherever possible and leaving explicit 3D depth states intact.
+pub(super) fn fit_lid_morphs(
+    mesh: &mut Mesh,
+    pair: &[Opening],
+    made: &BTreeSet<String>,
+    fixed_morphs: &BTreeSet<String>,
+    eye_vertices: &[bool],
+    settings: &super::data::Motion,
+) {
+    let mut active = eye_vertices.to_vec();
+    for eye in pair {
+        for v in eye.ring() {
+            active[v] = true;
+        }
+    }
+    let local_indices: Vec<[u32; 3]> = mesh
+        .indices
+        .iter()
+        .copied()
+        .filter(|tri| tri.iter().any(|&v| active[v as usize]))
+        .collect();
+    if local_indices.is_empty() {
+        return;
+    }
+    let rest_hits = local_rest_crossings(mesh, &local_indices);
+    let rim: BTreeSet<_> = pair.iter().flat_map(Opening::ring).collect();
+    let mut adj: Option<Vec<Vec<usize>>> = None;
+    for name in made {
+        let (base, side) = super::lids::parted(name);
+        if base == BLINK || base == BLINK_ARC {
+            continue;
+        }
+        let Some(pos_idx) = mesh.morphs.iter().position(|(n, _)| n == name) else {
+            continue;
+        };
+        let (hits, mut folds) = audit_single_morph(mesh, &mesh.morphs[pos_idx].1.positions, &local_indices, &rest_hits);
+        if hits == 0 {
+            continue;
+        }
+        let width = side
+            .and_then(|s| pair.iter().find(|o| o.side == s))
+            .map_or(pair[0].width, |o| o.width);
+        let radius = width * settings.fold_radius;
+        let orig = mesh.morphs[pos_idx].1.clone();
+        folds.retain(|i| !rim.contains(i));
+        let mut solved = false;
+        if !folds.is_empty() {
+            let graph = adj.get_or_insert_with(|| local_adjacency(mesh.positions.len(), &local_indices));
+            // First try local smoothing on non-rim vertices (keeps sealed rims exact).
+            for &passes in &[16, 64] {
+                let mut trial = orig.clone();
+                let region = fold_region(mesh, &trial.positions, &folds, &rim, radius);
+                smooth_region(graph, Arc::make_mut(&mut trial.positions), &region, passes);
+                if audit_single_morph(mesh, &trial.positions, &local_indices, &rest_hits).0 == 0 {
+                    mesh.morphs[pos_idx].1 = trial;
+                    solved = true;
+                    break;
+                }
+            }
+            // Next try iterative non-rim damping (and optional smoothing).
+            if !solved {
+                let mut all_folds = folds.clone();
+                for _ in 0..4 {
+                    let mut trial = orig.clone();
+                    damp_morph_around(mesh, &mut trial, &all_folds, &rim, radius);
+                    let (rem, mut next_folds) = audit_single_morph(mesh, &trial.positions, &local_indices, &rest_hits);
+                    if rem == 0 {
+                        mesh.morphs[pos_idx].1 = trial;
+                        solved = true;
+                        break;
+                    }
+                    let region = fold_region(mesh, &trial.positions, &all_folds, &rim, radius);
+                    smooth_region(graph, Arc::make_mut(&mut trial.positions), &region, 32);
+                    if audit_single_morph(mesh, &trial.positions, &local_indices, &rest_hits).0 == 0 {
+                        mesh.morphs[pos_idx].1 = trial;
+                        solved = true;
+                        break;
+                    }
+                    next_folds.retain(|i| !rim.contains(i));
+                    let before = all_folds.len();
+                    all_folds.extend(next_folds);
+                    if all_folds.len() == before {
+                        break;
+                    }
+                }
+            }
+        }
+        // Final fallback: smooth global backoff for non-fixed generated lids when rim vertices themselves pinch.
+        if !solved && !fixed_morphs.contains(name) {
+            let mut scale = 0.8_f32;
+            for _ in 0..16 {
+                let scaled: Vec<_> = orig.positions.iter().map(|d| d.map(|x| x * scale)).collect();
+                if audit_single_morph(mesh, &scaled, &local_indices, &rest_hits).0 == 0 {
+                    mesh.morphs[pos_idx].1 = Morph {
+                        positions: scaled.into(),
+                        normals: None,
+                    };
+                    break;
+                }
+                scale *= 0.8;
+            }
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
