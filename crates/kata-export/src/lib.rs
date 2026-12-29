@@ -12,6 +12,7 @@ mod spring_bone;
 use humanoid::{edge, humanoid};
 pub use look_at::{Gaze, LookAtMode};
 use rest::{faces_backward, rest};
+use std::collections::btree_map::Entry as MapEntry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
@@ -20,8 +21,8 @@ use kata_kernel::weights::merged_row;
 use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
 use kata_model::{
-    Attribute, Column, FirstPersonType, Level, MToon, Mapping, Mesh, OverrideType, PartTree, SemanticPath, TextureRef,
-    Values, bare_name, insert_column, smooth_vertex_normals,
+    Attribute, Column, FirstPersonType, Level, MToon, Mapping, Mesh, Morph, OverrideType, PartTree, SemanticPath,
+    TextureRef, Values, bare_name, insert_column, smooth_vertex_normals,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -514,6 +515,8 @@ pub fn export_mtoon(
         shading_normals,
     };
     let look_at = gaze.prepare(&mut rested, profile, &mut humanoid, &source, &mut manifest)?;
+    normalize_expression_weights(&mut rested, profile, &mut manifest)?;
+    gaze::complete_normals(&mut rested);
     let joints = tree.skeleton.as_ref().map_or(0, |skeleton| skeleton.names.len());
     entry(
         &mut manifest,
@@ -544,7 +547,7 @@ pub fn export_mtoon(
     embed_thumbnail(thumbnail_image.as_deref(), &built, &mut meta, &mut manifest);
     mtoon::write_direct(materials, &mut built, &mut manifest)?;
     driver::write(&target, &mut built, &mut manifest)?;
-    let (expressions, binds) = expressions(&target, &built, profile, &mut manifest)?;
+    let (expressions, binds) = expressions(&target, &built, profile)?;
     if binds > 0 {
         entry(
             &mut manifest,
@@ -847,12 +850,108 @@ fn write_expression_options(
     Ok(())
 }
 
+fn scale_morph(source: &Morph, scale: f32) -> Option<Morph> {
+    if !scale.is_finite() {
+        return None;
+    }
+    let mut delta = source.clone();
+    for column in std::iter::once(&mut delta.positions).chain(&mut delta.normals) {
+        for value in Column::make_mut(column).as_flattened_mut() {
+            *value *= scale;
+            if !value.is_finite() {
+                return None;
+            }
+        }
+    }
+    Some(delta)
+}
+
+fn ensure_morph(mesh: &mut Mesh, base: &str, delta: Morph) -> String {
+    let mut candidate = base.to_owned();
+    let mut suffix = 2usize;
+    loop {
+        match mesh.morphs.iter().find(|(key, _)| *key == candidate) {
+            Some((_, existing)) if *existing == delta => return candidate,
+            Some(_) => {
+                candidate = format!("{base}.{suffix}");
+                suffix += 1;
+            }
+            None => {
+                mesh.morphs.push((candidate.clone(), delta));
+                return candidate;
+            }
+        }
+    }
+}
+
+fn normalize_expression_weights(tree: &mut PartTree, profile: &Profile, manifest: &mut Manifest) -> Result<(), Error> {
+    let [low, high] = profile.expressions.weight_range;
+    if !low.is_finite() || !high.is_finite() || low > high {
+        return invalid(format!("profile expressions.weightRange {low}..={high} is invalid"));
+    }
+    let mut generated: BTreeMap<(SemanticPath, String, u32), String> = BTreeMap::new();
+    for (name, binds) in &mut tree.mapping.expressions {
+        for bind in binds {
+            let weight = bind.weight;
+            if !weight.is_finite() || (low..=high).contains(&weight) {
+                continue;
+            }
+            let Some(mesh) = tree.parts.get_mut(&bind.part) else {
+                continue;
+            };
+            let Some((_, source)) = mesh.morphs.iter().find(|(key, _)| *key == bind.morph) else {
+                continue;
+            };
+            let (negated, scale, normalized) = if weight < 0.0 && (low..=high).contains(&-weight) {
+                (true, -1.0, -weight)
+            } else if high != 0.0 {
+                (false, weight / high, high)
+            } else if low != 0.0 {
+                (false, weight / low, low)
+            } else {
+                return invalid(format!(
+                    "expression {name} cannot normalize weight {weight} into {low}..={high}"
+                ));
+            };
+            let scale = if scale == 0.0 { 0.0 } else { scale };
+            let key = (bind.part.clone(), bind.morph.clone(), scale.to_bits());
+            let target = match generated.entry(key) {
+                MapEntry::Occupied(found) => found.get().clone(),
+                MapEntry::Vacant(slot) => {
+                    let delta = scale_morph(source, scale).ok_or_else(|| {
+                        Error::Input(format!(
+                            "expression {name} weight {weight} of morph {} on part {} overflows f32",
+                            bind.morph, bind.part
+                        ))
+                    })?;
+                    let base = if negated {
+                        format!("_vrm.neg.{}", bind.morph)
+                    } else {
+                        format!("_vrm.scaled.{}", bind.morph)
+                    };
+                    slot.insert(ensure_morph(mesh, &base, delta)).clone()
+                }
+            };
+            entry(
+                manifest,
+                Kind::Converted,
+                format!("expression {name}"),
+                format!(
+                    "moved weight {weight} of {} on {} into {target} at weight {normalized}",
+                    bind.morph, bind.part
+                ),
+            );
+            bind.morph = target;
+            bind.weight = normalized;
+        }
+    }
+    Ok(())
+}
+
 fn expression_morph_targets(
     name: &str,
     tree: &PartTree,
     part_nodes: &BTreeMap<SemanticPath, usize>,
-    profile: &Profile,
-    manifest: &mut Manifest,
 ) -> Result<Vec<Value>, Error> {
     let mut targets = Vec::new();
     for bind in tree.mapping.expressions.get(name).into_iter().flatten() {
@@ -879,29 +978,12 @@ fn expression_morph_targets(
                 bind.weight, bind.morph, bind.part
             ));
         }
-        let [low, high] = profile.expressions.weight_range;
-        if !(low..=high).contains(&bind.weight) {
-            entry(
-                manifest,
-                Kind::Suspect,
-                format!("expression {name}"),
-                format!(
-                    "weight {} of morph {} on part {} is outside {low}..{high}",
-                    bind.weight, bind.morph, bind.part
-                ),
-            );
-        }
         targets.push(json!({"node": part_nodes[&bind.part], "index": index, "weight": bind.weight}));
     }
     Ok(targets)
 }
 
-fn expressions(
-    tree: &PartTree,
-    built: &gltf::Built,
-    profile: &Profile,
-    manifest: &mut Manifest,
-) -> Result<(Value, usize), Error> {
+fn expressions(tree: &PartTree, built: &gltf::Built, profile: &Profile) -> Result<(Value, usize), Error> {
     let edge = edge(profile)?;
     let mut preset = Map::new();
     let mut custom = Map::new();
@@ -914,7 +996,7 @@ fn expressions(
         .chain(tree.expression_options.keys())
         .collect();
     for name in names {
-        let targets = expression_morph_targets(name, tree, &built.part_nodes, profile, manifest)?;
+        let targets = expression_morph_targets(name, tree, &built.part_nodes)?;
         binds += targets.len();
         let mut expr_obj = Map::new();
         if !targets.is_empty() {
@@ -1029,6 +1111,197 @@ mod tests {
     }
 
     #[test]
+    fn normalized_binds_preserve_position_and_normal_deltas_and_share_negated_targets() {
+        let (mut tree, _, path) = mesh_with_morph();
+        let mesh = tree.parts.get_mut(&path).expect("mesh");
+        mesh.morphs[0].1.normals = Some([[0.25, 0., 0.]; 3].into());
+        let cases = [
+            ("left", -0.25),
+            ("right", -0.5),
+            ("wide", 2.),
+            ("back", -3.),
+            ("base", 1.),
+        ];
+        for (name, weight) in cases {
+            tree.mapping.expressions.insert(
+                name.into(),
+                vec![MorphBind {
+                    part: path.clone(),
+                    morph: "m".into(),
+                    weight,
+                }],
+            );
+        }
+        let mut manifest = Manifest::new();
+        super::normalize_expression_weights(&mut tree, &Profile::builtin("vrm1").expect("profile"), &mut manifest)
+            .expect("converted");
+        assert_eq!(manifest.len(), 4);
+        let morphs = &tree.parts[&path].morphs;
+        assert_eq!(morphs.len(), 4);
+        for (name, weight) in cases {
+            let bind = &tree.mapping.expressions[name][0];
+            assert!((0.0..=1.0).contains(&bind.weight));
+            let (_, delta) = morphs.iter().find(|(key, _)| *key == bind.morph).expect("target");
+            let normal = delta.normals.as_ref().expect("normals");
+            assert!(delta.positions[0][1].mul_add(bind.weight, -0.01 * weight).abs() < f32::EPSILON);
+            assert!(normal[0][0].mul_add(bind.weight, -0.25 * weight).abs() < f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn normalized_binds_disambiguate_collisions_and_deduplicate() {
+        let (mut tree, _, path) = mesh_with_morph();
+        let mesh = tree.parts.get_mut(&path).expect("mesh");
+        mesh.morphs = vec![
+            (
+                "b.c".into(),
+                Morph {
+                    positions: vec![[0.0, 0.01, 0.0]; 3].into(),
+                    normals: None,
+                },
+            ),
+            (
+                "c".into(),
+                Morph {
+                    positions: vec![[0.0, 0.02, 0.0]; 3].into(),
+                    normals: None,
+                },
+            ),
+            (
+                "_vrm.scaled.c".into(),
+                Morph {
+                    positions: vec![[0.0, 0.99, 0.0]; 3].into(),
+                    normals: None,
+                },
+            ),
+        ];
+        let bind = |morph: &str, weight: f32| MorphBind {
+            part: path.clone(),
+            morph: morph.into(),
+            weight,
+        };
+        tree.mapping.expressions = BTreeMap::from([
+            ("a".into(), vec![bind("b.c", 2.0)]),
+            ("a.b".into(), vec![bind("c", 2.0)]),
+            ("same".into(), vec![bind("c", 2.0)]),
+            ("dup".into(), vec![bind("c", 2.0), bind("c", 3.0)]),
+        ]);
+        let profile = Profile::builtin("vrm1").expect("profile");
+        super::normalize_expression_weights(&mut tree, &profile, &mut Manifest::new()).expect("disambiguated");
+        let morphs = &tree.parts[&path].morphs;
+        assert!((morphs[2].1.positions[0][1] - 0.99).abs() < f32::EPSILON);
+        let first = &tree.mapping.expressions["a"][0];
+        let second = &tree.mapping.expressions["a.b"][0];
+        let same = &tree.mapping.expressions["same"][0];
+        let dup = &tree.mapping.expressions["dup"];
+        assert_ne!(first.morph, second.morph);
+        assert_eq!(second.morph, same.morph);
+        assert_eq!(second.morph, dup[0].morph);
+        assert_ne!(dup[0].morph, dup[1].morph);
+        for (expr, expected) in [("a", 0.02_f32), ("a.b", 0.04), ("same", 0.04), ("dup", 0.10)] {
+            let mut sum = 0.0_f32;
+            for row in &tree.mapping.expressions[expr] {
+                assert!(row.morph.starts_with("_vrm."), "{}", row.morph);
+                assert!((0.0..=1.0).contains(&row.weight));
+                let (_, delta) = morphs.iter().find(|(key, _)| *key == row.morph).expect("target");
+                sum = delta.positions[0][1].mul_add(row.weight, sum);
+            }
+            assert!((sum - expected).abs() < 1e-6, "{expr}: {sum} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn normalized_binds_honor_custom_weight_range() {
+        let (mut tree, _, path) = mesh_with_morph();
+        let mut custom = Profile::builtin("vrm1").expect("profile");
+        custom.expressions.weight_range = [0.2, 0.5];
+        let cases = [
+            ("neg_in", -0.3_f32),
+            ("neg_small", -0.1),
+            ("pos_small", 0.1),
+            ("big", 1.5),
+        ];
+        for (name, weight) in cases {
+            tree.mapping.expressions.insert(
+                name.into(),
+                vec![MorphBind {
+                    part: path.clone(),
+                    morph: "m".into(),
+                    weight,
+                }],
+            );
+        }
+        super::normalize_expression_weights(&mut tree, &custom, &mut Manifest::new()).expect("custom range");
+        let morphs = &tree.parts[&path].morphs;
+        for (name, weight) in cases {
+            let row = &tree.mapping.expressions[name][0];
+            assert!(row.morph.starts_with("_vrm."), "{}", row.morph);
+            assert!((0.2..=0.5).contains(&row.weight), "{name}: {}", row.weight);
+            let (_, delta) = morphs.iter().find(|(key, _)| *key == row.morph).expect("target");
+            assert!(delta.positions[0][1].mul_add(row.weight, -0.01 * weight).abs() < 1e-6);
+        }
+        assert!(tree.mapping.expressions["neg_in"][0].morph.starts_with("_vrm.neg."));
+        assert!(
+            tree.mapping.expressions["neg_small"][0]
+                .morph
+                .starts_with("_vrm.scaled.")
+        );
+        assert!(
+            tree.mapping.expressions["pos_small"][0]
+                .morph
+                .starts_with("_vrm.scaled.")
+        );
+    }
+
+    #[test]
+    fn normalized_binds_reject_nonfinite_overflow() {
+        let profile = Profile::builtin("vrm1").expect("profile");
+
+        let (mut pos_tree, _, path) = mesh_with_morph();
+        pos_tree.parts.get_mut(&path).expect("mesh").morphs[0].1.positions = vec![[0.0, 1e38, 0.0]; 3].into();
+        pos_tree.mapping.expressions.insert(
+            "huge".into(),
+            vec![MorphBind {
+                part: path.clone(),
+                morph: "m".into(),
+                weight: 10.0,
+            }],
+        );
+        let err = super::normalize_expression_weights(&mut pos_tree, &profile, &mut Manifest::new())
+            .expect_err("position overflow");
+        assert!(matches!(err, super::Error::Input(_)), "{err}");
+
+        let (mut norm_tree, _, path) = mesh_with_morph();
+        norm_tree.parts.get_mut(&path).expect("mesh").morphs[0].1.normals = Some(vec![[1e38, 0.0, 0.0]; 3].into());
+        norm_tree.mapping.expressions.insert(
+            "huge_n".into(),
+            vec![MorphBind {
+                part: path.clone(),
+                morph: "m".into(),
+                weight: 10.0,
+            }],
+        );
+        let err = super::normalize_expression_weights(&mut norm_tree, &profile, &mut Manifest::new())
+            .expect_err("normal overflow");
+        assert!(matches!(err, super::Error::Input(_)), "{err}");
+
+        let (mut scale_tree, _, path) = mesh_with_morph();
+        let mut narrow = Profile::builtin("vrm1").expect("profile");
+        narrow.expressions.weight_range = [0.0, 0.5];
+        scale_tree.mapping.expressions.insert(
+            "huge_w".into(),
+            vec![MorphBind {
+                part: path,
+                morph: "m".into(),
+                weight: f32::MAX,
+            }],
+        );
+        let err = super::normalize_expression_weights(&mut scale_tree, &narrow, &mut Manifest::new())
+            .expect_err("scale overflow");
+        assert!(matches!(err, super::Error::Input(_)), "{err}");
+    }
+
+    #[test]
     fn expressions_reject_nonfinite_weights_and_duplicate_or_preset_colliding_keys() {
         let (tree, built, path) = mesh_with_morph();
         let profile = Profile::builtin("vrm1").expect("vrm1");
@@ -1044,7 +1317,7 @@ mod tests {
         let rejects = |expressions| {
             let mut tree = tree.clone();
             tree.mapping.expressions = expressions;
-            super::expressions(&tree, &built, &profile, &mut Manifest::new()).is_err()
+            super::expressions(&tree, &built, &profile).is_err()
         };
         assert!(rejects(BTreeMap::from([("happy".into(), bind(f32::NAN))])));
         assert!(rejects(BTreeMap::from([

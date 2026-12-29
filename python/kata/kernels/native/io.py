@@ -54,6 +54,8 @@ def import_file(file: str | Path | bytes, *, mmd_unit_meters: float | None = Non
         "images": raw["images"],
         "mapping": raw["mapping"],
         "first_person": raw["first_person"],
+        "meta": raw["meta"],
+        "look_at": raw["look_at"],
         "drivers": raw["drivers"],
         "spring_bones": raw["spring_bones"],
         "report": raw["report"],

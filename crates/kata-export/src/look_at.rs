@@ -5,7 +5,7 @@ use kata_model::{PartTree, SemanticPath};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Error, Kind, Manifest, Profile, entry, gaze, gaze_clearance, humanoid::edge, invalid, profile::RangeMap};
+use crate::{Error, Kind, Manifest, Profile, entry, gaze, gaze_clearance, humanoid::edge, invalid};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -20,6 +20,8 @@ pub enum LookAtMode {
 pub struct Gaze {
     pub lids: Vec<SemanticPath>,
     pub mode: LookAtMode,
+    pub ranges: Option<BTreeMap<String, f64>>,
+    pub imported: Option<Value>,
     pub turns: BTreeMap<String, BTreeMap<String, Turn>>,
 }
 
@@ -55,14 +57,20 @@ impl Gaze {
                     .get(name)
                     .is_some_and(|joints| joints.values().any(|turn| turn.degrees != 0.))
         });
+        let imported = self.imported.as_ref().or(source.tree.look_at.as_ref());
         let expression = match self.mode {
             LookAtMode::Expression => true,
             LookAtMode::Bone => false,
             LookAtMode::Auto => {
-                !rules.bone_override && (coupled || (!eyes && names.iter().any(|&name| bound(tree, name))))
+                !rules.bone_override
+                    && match imported.and_then(|look| look["type"].as_str()) {
+                        Some("expression") => true,
+                        Some("bone") => false,
+                        _ => coupled || (!eyes && names.iter().any(|&name| bound(tree, name))),
+                    }
             }
         };
-        let mut written = if expression {
+        if expression {
             if rules.bone_override {
                 return invalid("look_at_output_scale cannot be used with look_at='expression'".into());
             }
@@ -77,8 +85,6 @@ impl Gaze {
                 );
             }
             gaze_clearance::check(tree, names, &self.lids, manifest)?;
-            gaze::complete_normals(tree);
-            self.ranges(&rules.expression, names)
         } else {
             if !eyes {
                 if rules.bone_override {
@@ -97,34 +103,75 @@ impl Gaze {
                     "bone gaze does not drive the gaze morphs",
                 );
             }
-            ranges("bone", &rules.bone, &rules.bone, &rules.bone)
-        };
-        offset(tree, profile, humanoid, &mut written, manifest);
+        }
+        let mut written = self.ranges(profile, names, expression, imported)?;
+        if let Some(origin) = imported.and_then(|look| look.get("offsetFromHeadBone")) {
+            written["offsetFromHeadBone"] = json!(
+                <[f64; 3]>::deserialize(origin)
+                    .map_err(|err| Error::Input(format!("look_at.offsetFromHeadBone: {err}")))?
+            );
+        } else {
+            offset(tree, profile, humanoid, &mut written, manifest);
+        }
         if expression {
             omit_eyes(humanoid, &rules.eyes, manifest);
         }
         Ok(Some(written))
     }
 
-    fn ranges(&self, default: &RangeMap, [up, down, left, right]: [&str; 4]) -> Value {
-        let range = |names: &[&str]| {
-            let degrees = names
-                .iter()
-                .filter_map(|name| self.turns.get(*name))
-                .flat_map(|joints| joints.values())
-                .map(|turn| turn.degrees.abs())
-                .fold(0.0_f32, f32::max);
-            RangeMap {
-                input_max_value: if degrees > 0.0 {
-                    degrees.min(180.0)
-                } else {
-                    default.input_max_value
-                },
-                output_scale: default.output_scale,
-            }
+    fn ranges(
+        &self,
+        profile: &Profile,
+        [up, down, left, right]: [&str; 4],
+        expression: bool,
+        imported: Option<&Value>,
+    ) -> Result<Value, Error> {
+        const MAX_DEGREES: f64 = 180.;
+        let rules = &profile.look_at;
+        let (kind, default) = if expression {
+            ("expression", &rules.expression)
+        } else {
+            ("bone", &rules.bone)
         };
-        // VRM applies the same horizontal outer map to both expression directions.
-        ranges("expression", &range(&[left, right]), &range(&[up]), &range(&[down]))
+        let saved = imported.filter(|look| look.get("type").and_then(Value::as_str).unwrap_or("bone") == kind);
+        let mut written = json!({"type": kind});
+        for (direction, key, names) in [
+            ("horizontal_inner", "rangeMapHorizontalInner", &[left, right][..]),
+            ("horizontal_outer", "rangeMapHorizontalOuter", &[left, right][..]),
+            ("vertical_up", "rangeMapVerticalUp", &[up][..]),
+            ("vertical_down", "rangeMapVerticalDown", &[down][..]),
+        ] {
+            let previous = saved.and_then(|look| look.get(key));
+            let input = self
+                .ranges
+                .as_ref()
+                .and_then(|ranges| ranges.get(direction).copied())
+                .or_else(|| previous.and_then(|map| map["inputMaxValue"].as_f64()));
+            let degrees = input.unwrap_or_else(|| {
+                let turn = names
+                    .iter()
+                    .filter_map(|name| self.turns.get(*name))
+                    .flat_map(|joints| joints.values())
+                    .map(|turn| f64::from(turn.degrees.abs()))
+                    .fold(0., f64::max);
+                if expression && turn > 0. {
+                    turn.min(MAX_DEGREES)
+                } else {
+                    f64::from(default.input_max_value)
+                }
+            });
+            if !(degrees > 0. && degrees <= MAX_DEGREES) {
+                return invalid(format!(
+                    "look_at_ranges {direction} must be above 0 and at most {MAX_DEGREES} degrees, got {degrees}"
+                ));
+            }
+            let scale = previous
+                .filter(|_| !rules.bone_override)
+                .and_then(|map| map["outputScale"].as_f64())
+                .unwrap_or_else(|| f64::from(default.output_scale));
+            written[key] = json!({"inputMaxValue": degrees, "outputScale": scale});
+        }
+        Ok(written)
     }
 }
 
@@ -177,16 +224,6 @@ fn offset(tree: &PartTree, profile: &Profile, humanoid: &Humanoid, written: &mut
             "no eye midpoint in head space, the viewer chooses the gaze origin",
         );
     }
-}
-
-fn ranges(kind: &str, horizontal: &RangeMap, up: &RangeMap, down: &RangeMap) -> Value {
-    json!({
-        "type": kind,
-        "rangeMapHorizontalInner": horizontal,
-        "rangeMapHorizontalOuter": horizontal,
-        "rangeMapVerticalDown": down,
-        "rangeMapVerticalUp": up,
-    })
 }
 
 #[cfg(test)]
@@ -329,7 +366,7 @@ mod tests {
                 )]),
             );
         }
-        let ranges = gaze.ranges(&profile.look_at.expression, names);
+        let ranges = gaze.ranges(&profile, names, true, None).expect("ranges");
         for (direction, input) in [
             ("VerticalUp", 12.),
             ("VerticalDown", 20.),
@@ -341,6 +378,62 @@ mod tests {
                 json!({"inputMaxValue":input, "outputScale":1.})
             );
         }
+        gaze.ranges = Some(BTreeMap::from([("vertical_up".into(), 17.)]));
+        let partial = gaze.ranges(&profile, names, true, None).expect("override");
+        assert_eq!(partial["rangeMapVerticalUp"]["inputMaxValue"], 17.);
+        assert_eq!(partial["rangeMapVerticalDown"], ranges["rangeMapVerticalDown"]);
+    }
+
+    #[test]
+    fn partial_ranges_preserve_imported_directions_and_omitted_type_defaults_to_bone() {
+        let profile = Profile::builtin("vrm1").expect("vrm1");
+        let names = ["up", "down", "left", "right"];
+        let imported = json!({
+            "rangeMapHorizontalInner": {"inputMaxValue": 18., "outputScale": 11.},
+            "rangeMapHorizontalOuter": {"inputMaxValue": 20., "outputScale": 12.},
+            "rangeMapVerticalUp": {"inputMaxValue": 15., "outputScale": 13.},
+            "rangeMapVerticalDown": {"inputMaxValue": 12., "outputScale": 14.},
+        });
+        let partial = Gaze {
+            ranges: Some(BTreeMap::from([("vertical_up".into(), 25.)])),
+            ..Gaze::default()
+        };
+        let bone = partial.ranges(&profile, names, false, Some(&imported)).expect("bone");
+        assert_eq!(
+            bone["rangeMapVerticalUp"],
+            json!({"inputMaxValue": 25., "outputScale": 13.})
+        );
+        assert_eq!(bone["rangeMapHorizontalInner"], imported["rangeMapHorizontalInner"]);
+        assert_eq!(bone["rangeMapHorizontalOuter"], imported["rangeMapHorizontalOuter"]);
+        assert_eq!(bone["rangeMapVerticalDown"], imported["rangeMapVerticalDown"]);
+
+        let expression = Gaze::default()
+            .ranges(&profile, names, true, Some(&imported))
+            .expect("expression");
+        for key in ["HorizontalInner", "HorizontalOuter", "VerticalUp", "VerticalDown"] {
+            assert_eq!(
+                expression[format!("rangeMap{key}")],
+                json!({"inputMaxValue": 90., "outputScale": 1.})
+            );
+        }
+
+        let mut imported_expr = imported;
+        imported_expr["type"] = json!("expression");
+        let partial_expr = partial
+            .ranges(&profile, names, true, Some(&imported_expr))
+            .expect("partial expression");
+        assert_eq!(
+            partial_expr["rangeMapVerticalUp"],
+            json!({"inputMaxValue": 25., "outputScale": 13.})
+        );
+        assert_eq!(
+            partial_expr["rangeMapHorizontalInner"],
+            imported_expr["rangeMapHorizontalInner"]
+        );
+        assert_eq!(
+            partial_expr["rangeMapVerticalDown"],
+            imported_expr["rangeMapVerticalDown"]
+        );
     }
 
     #[test]

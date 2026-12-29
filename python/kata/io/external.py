@@ -364,7 +364,8 @@ def read(file: str | Path, *, mmd_unit_meters: float | None = None) -> tuple[dic
     """Read an external file (OpenUSD, glTF/GLB, VRM, FBX, PMX) into `{name: Value}` and a loss report.
 
     Keys are prefixed by kind: `part/<path>` (Geometry), `skeleton` (Skeleton), `material/<name>` (Data),
-    `image/<name>` (Image), plus `mapping`, `drivers`, `spring_bones` and VRM 1.0 `first_person` (Data) when present.
+    `image/<name>` (Image), plus `mapping`, `drivers`, `spring_bones` and VRM 1.0 `first_person`, `meta` and
+    `look_at` (Data) when present. `meta.thumbnailImage` names an image slot.
     """
     if Path(file).suffix.lower() in _USD_EXTS:
         return _read_usd(file)
@@ -391,7 +392,11 @@ def read_model(
     values |= {f"image/{name}": Image(pixels, space) for name, (pixels, space) in raw["images"].items()}
     if raw["first_person"]:
         values["first_person"] = Data({f"part/{name}": mode for name, mode in raw["first_person"].items()})
-    for key in ("mapping", "drivers", "spring_bones"):
+    if (meta := raw["meta"]) is not None:
+        if "thumbnailImage" in meta:
+            meta["thumbnailImage"] = f"image/{meta['thumbnailImage']}"
+        values["meta"] = Data(meta)
+    for key in ("mapping", "drivers", "spring_bones", "look_at"):
         if raw[key] is not None:
             values[key] = Data(raw[key])
     return values, report

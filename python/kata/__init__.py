@@ -931,6 +931,7 @@ def export_vrm(  # noqa: PLR0913
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
+    look_at_ranges: float | Mapping[str, float] | None = None,
     first_person: Mapping[str, io_export.FirstPersonType] | None = None,
 ) -> tuple[bytes, dict[str, Any]]:
     """Export a character or value mapping to VRM 1.0 bytes (direct MToon + humanoid validation) and a loss report.
@@ -969,6 +970,10 @@ def export_vrm(  # noqa: PLR0913
     binds to use the turns of the same name from `expression`.
     `"bone"` needs both eye bones. An explicit `look_at_output_scale` selects bones in `"auto"` and conflicts
     with `"expression"`. It sets the eye turn in degrees at maximum input (above 0 through 90, default 10 in vrm1).
+    `look_at_ranges` sets input angles in degrees (above 0 through 180). Pass one number or a mapping with
+    `horizontal`, `vertical` or individual directions (`horizontal_inner`, `horizontal_outer`, `vertical_up`,
+    `vertical_down`). Individual directions take precedence. Unspecified angles use expression turns or the profile.
+    By default a VRM import supplies the gaze mode, origin and range maps from the `look_at` Data slot.
     Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `exported`, `skipped`, `manifest`.
     """
     return io_export.export_vrm(
@@ -983,6 +988,7 @@ def export_vrm(  # noqa: PLR0913
         shading_normals=shading_normals,
         look_at=look_at,
         look_at_output_scale=look_at_output_scale,
+        look_at_ranges=look_at_ranges,
         first_person=first_person,
     )
 
@@ -1123,6 +1129,7 @@ def export(
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
+    look_at_ranges: float | Mapping[str, float] | None = None,
     first_person: Mapping[str, io_export.FirstPersonType] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 
@@ -1170,6 +1177,7 @@ def export(  # noqa: PLR0913
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
+    look_at_ranges: float | Mapping[str, float] | None = None,
     first_person: Mapping[str, io_export.FirstPersonType] | None = None,
     include_non_deliver: bool = False,
 ) -> tuple[bytes, dict[str, Any]] | tuple[dict[str, str], dict[str, Any]]:
@@ -1188,8 +1196,12 @@ def export(  # noqa: PLR0913
             shading_normals=shading_normals,
             look_at=look_at,
             look_at_output_scale=look_at_output_scale,
+            look_at_ranges=look_at_ranges,
             first_person=first_person,
         )
+    if look_at_ranges is not None:
+        message = "look_at_ranges requires a VRM export"
+        raise ValueError(message)
     if first_person is not None:
         message = "first_person requires a VRM export"
         raise ValueError(message)

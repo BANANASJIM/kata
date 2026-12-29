@@ -20,6 +20,7 @@ pub(super) struct Library {
     pub(super) materials: BTreeMap<String, Material>,
     pub(super) images: BTreeMap<String, Image>,
     pub(super) names: Vec<String>,
+    pub(super) image_names: Vec<String>,
     pub(super) kept_extensions: BTreeSet<String>,
 }
 
@@ -216,6 +217,7 @@ pub(super) fn read_library(
         materials,
         images,
         names,
+        image_names,
         kept_extensions,
     })
 }

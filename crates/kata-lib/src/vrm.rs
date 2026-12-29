@@ -62,7 +62,7 @@ impl<'a> Edge<'a> {
             .into_iter()
             .flat_map(|map| map.keys())
             .map(String::as_str)
-            .filter(|key| self.name != VRM1 || *key != "firstPerson")
+            .filter(|key| self.name != VRM1 || !matches!(*key, "firstPerson" | "meta" | "lookAt"))
             .filter(|key| !CONSUMED.contains(key) && *key != "materialProperties" && *key != "specVersion")
             .collect();
         if !leftover.is_empty() {
@@ -73,6 +73,43 @@ impl<'a> Edge<'a> {
             ));
         }
         (mapping, expression_options)
+    }
+
+    fn vrm1_object(&self, key: &str, report: &mut Report) -> Option<&Value> {
+        if self.name != VRM1 {
+            return None;
+        }
+        let value = self.extension.get(key)?;
+        if !value.is_object() {
+            report.losses.push(format!("dropped {VRM1} {key}: expected an object"));
+            return None;
+        }
+        Some(value)
+    }
+
+    pub(crate) fn meta(&self, parts: &Parts, tree: &mut PartTree, report: &mut Report) {
+        let Some(Value::Object(mut meta)) = self.vrm1_object("meta", report).cloned() else {
+            return;
+        };
+        if let Some(index) = meta.remove("thumbnailImage") {
+            let image = index
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| parts.images.get(i))
+                .filter(|name| tree.images.contains_key(*name));
+            if let Some(name) = image {
+                meta.insert("thumbnailImage".into(), json!(name));
+            } else {
+                report
+                    .losses
+                    .push(format!("dropped {VRM1} meta.thumbnailImage: invalid image {index}"));
+            }
+        }
+        tree.vrm_meta = Some(meta);
+    }
+
+    pub(crate) fn look_at(&self, tree: &mut PartTree, report: &mut Report) {
+        tree.look_at = self.vrm1_object("lookAt", report).cloned();
     }
 
     pub(crate) fn first_person(&self, parts: &Parts, tree: &mut PartTree, report: &mut Report) {
@@ -406,6 +443,7 @@ pub(crate) struct Parts {
     pub meshes: BTreeMap<u64, BTreeSet<u64>>,
     pub joints: BTreeMap<u64, String>,
     pub materials: Vec<String>,
+    pub images: Vec<String>,
 }
 
 impl Parts {

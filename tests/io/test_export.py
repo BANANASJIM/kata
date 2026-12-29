@@ -2276,6 +2276,58 @@ def test_vrm_look_at_comes_from_eye_joints_or_gaze_expressions(tmp_path: Path) -
     assert any("not written" in line and "lookAt" in line for line in report["defaults"])
 
 
+@pytest.mark.parametrize("mode", ["bone", "expression"])
+def test_vrm_meta_and_look_at_round_trip(tmp_path: Path, mode: Literal["bone", "expression"]) -> None:
+    values = _humanoid_values()
+    mapping = _with_eyes(values)
+    mapping["expressions"] = {"eye.look_up": [{"part": "part/head/face", "morph": "blink", "weight": 1.0}]}
+    thumb = Image(np.full((2, 2, 4), [64, 128, 220, 255], dtype=np.uint8), "srgb")
+    meta = {**META, "thumbnailImage": thumb, "version": "2.0"}
+    ranges = {"horizontal": 20, "vertical": 15, "horizontal_inner": 18, "vertical_down": 12}
+    scale = 11 if mode == "bone" else None
+    vrm, _ = kata.export(
+        values, "vrm1", meta=meta, mapping=mapping, look_at=mode, look_at_ranges=ranges, look_at_output_scale=scale
+    )
+    original = _gltf_json(vrm)["extensions"]["VRMC_vrm"]
+    look = original["lookAt"]
+    assert look["type"] == mode
+    for direction, degrees in (
+        ("HorizontalInner", 18),
+        ("HorizontalOuter", 20),
+        ("VerticalUp", 15),
+        ("VerticalDown", 12),
+    ):
+        assert look[f"rangeMap{direction}"] == {"inputMaxValue": degrees, "outputScale": scale or 1}
+    file = tmp_path / "avatar.vrm"
+    file.write_bytes(vrm)
+    back, report = kata.io.external.read(file)
+    assert not any("VRMC_vrm meta" in line or "lookAt" in line for line in report["losses"])
+    saved, gaze = back["meta"], back["look_at"]
+    assert isinstance(saved, Data)
+    assert isinstance(gaze, Data)
+    assert gaze.to_plain() == look
+    assert saved.to_plain() == {**original["meta"], "thumbnailImage": "image/thumbnail"}
+    image = back[saved.value["thumbnailImage"]]
+    assert isinstance(image, Image)
+    np.testing.assert_array_equal(image.pixels, thumb.pixels)
+    again, _ = kata.export_vrm(back, meta=saved.to_plain())
+    result = _gltf_json(again)
+    extension = result["extensions"]["VRMC_vrm"]
+    assert extension["lookAt"] == look
+    assert extension["meta"] == original["meta"]
+    assert result["images"][extension["meta"]["thumbnailImage"]]["name"] == "thumbnail"
+    override, _ = kata.export_vrm(back, meta=META, look_at_ranges=180)
+    changed = _gltf_json(override)["extensions"]["VRMC_vrm"]["lookAt"]
+    assert all(changed[key]["inputMaxValue"] == 180 for key in look if key.startswith("rangeMap"))
+    partial, _ = kata.export_vrm(back, meta=META, look_at_ranges={"vertical_up": 25})
+    updated = _gltf_json(partial)["extensions"]["VRMC_vrm"]["lookAt"]
+    assert updated["rangeMapVerticalUp"] == {"inputMaxValue": 25, "outputScale": scale or 1}
+    for direction in ("HorizontalInner", "HorizontalOuter", "VerticalDown"):
+        assert updated[f"rangeMap{direction}"] == look[f"rangeMap{direction}"]
+    empty, _ = kata.export_vrm(back, meta=META, look_at_ranges={})
+    assert _gltf_json(empty)["extensions"]["VRMC_vrm"]["lookAt"] == look
+
+
 @pytest.mark.external
 def test_vrm_look_at_output_scale_sets_the_eye_turn_range(tmp_path: Path) -> None:
     values = _humanoid_values(material_data={"open_pbr": {"base_color": [0.8, 0.7, 0.6]}, "kata_toon": {}, "draw": {}})
@@ -3259,6 +3311,7 @@ def test_face_rigs_round_trip_all_vrm_presets_and_expression_options(
     assert set(presets) == set(json.loads(VRM1_PROFILE.read_text())["expressions"]["preset"])
     assert presets["neutral"] == {}
     assert all(pose["morphTargetBinds"] for key, pose in presets.items() if key != "neutral")
+    assert all(0 <= bind["weight"] <= 1 for pose in presets.values() for bind in pose.get("morphTargetBinds", []))
     assert presets["happy"]["overrideBlink"] == "block"
     assert "overrideBlink" not in presets["relaxed"]
     assert presets["happy"]["materialColorBinds"][0]["targetValue"] == pytest.approx(color)

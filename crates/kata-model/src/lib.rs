@@ -221,6 +221,8 @@ pub struct PartTree {
     pub mapping: Mapping,
     pub expression_options: BTreeMap<String, ExpressionOptions>,
     pub first_person: BTreeMap<SemanticPath, FirstPersonType>,
+    pub vrm_meta: Option<serde_json::Map<String, serde_json::Value>>,
+    pub look_at: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

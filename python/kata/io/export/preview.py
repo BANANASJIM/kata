@@ -138,6 +138,7 @@ def map_for_export(
     if format == "vrm1":
         data, report = export_vrm(values, origin=origin, meta={}, look_at=look_at, _preview=True)
         scene, _ = read_model(data)
+        scene.pop("meta", None)
         # A single part keeps its slot for picking. Splits take the names in the file.
         for path, slot in report["exported"].items():
             if path != "skeleton" and path == _normalize_path(slot):
