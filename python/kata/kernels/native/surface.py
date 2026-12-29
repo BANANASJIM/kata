@@ -129,7 +129,7 @@ def subd_curves(
     lines: Mapping[str, Sequence[int]],
     start: Mesh | None,
     settings: Mapping[str, Any] | None,
-    tolerance_m: float | None,
+    tolerance_m: float | Mapping[str, float] | None,
 ) -> dict[str, Any]:
     first = None if start is None else _part(start)
     return _kata.kernel_subd_curves(_part(cage), lines, first, settings, tolerance_m)

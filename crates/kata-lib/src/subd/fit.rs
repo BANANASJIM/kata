@@ -14,7 +14,7 @@ mod meets;
 pub use fair::{Smoothing, fair};
 use lines::{Aim, HARDEST, Line, Site, Smooth, Start, TOLERANCE, View};
 mod read;
-pub use read::read;
+pub use read::{Tolerance, read};
 mod regularize;
 mod report;
 use report::Look;
@@ -131,6 +131,7 @@ impl Default for Stage {
 #[derive(Deserialize, Serialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Region {
+    fair: Option<f64>,
     target: Option<String>,
     feature: Option<bool>,
     weight: Option<f64>,
@@ -272,7 +273,10 @@ impl Settings {
                 );
             }
         }
-        for name in self.regions.keys() {
+        for (name, rule) in &self.regions {
+            if rule.fair.is_some_and(|fair| !fair.is_finite() || fair < 0.) {
+                return Err(format!("{name}: fair must be finite and nonnegative"));
+            }
             if !cage.regions.contains_key(name) && *name != cage.unmarked() {
                 return Err(format!(
                     "no cage region {name}, available: {:?}, and {} for the faces without one",
@@ -489,7 +493,11 @@ impl<'a> Goal<'a> {
             goal.cover(target)?;
         } else if !settings.guided() {
             return Err("give a target surface, curves or limit point goals".into());
-        } else if !settings.regions.is_empty() || !settings.feature_regions.is_empty() || settings.coverage.is_some() {
+        } else if settings.regions.values().any(|rule| {
+            rule.target.is_some() || rule.feature.is_some() || rule.weight.is_some() || rule.tolerance_m.is_some()
+        }) || !settings.feature_regions.is_empty()
+            || settings.coverage.is_some()
+        {
             return Err(
                 "regions, feature_regions and coverage compare with a target surface; give one or remove them".into(),
             );
@@ -1245,6 +1253,36 @@ impl Hit {
 }
 
 impl Goal<'_> {
+    fn region_fair(&self) -> Vec<f64> {
+        let fair_of = |name: &str| self.settings.regions.get(name).and_then(|r| r.fair);
+        let unmarked = fair_of(&self.cage.unmarked()).unwrap_or(1.);
+        let mut faces = vec![f64::INFINITY; self.cage.faces.len()];
+        let mut marked = vec![false; self.cage.faces.len()];
+        for (name, region) in &self.cage.regions {
+            let fair = fair_of(name);
+            for &face in region {
+                marked[face] = true;
+                if let Some(fair) = fair {
+                    faces[face] = faces[face].min(fair);
+                }
+            }
+        }
+        let mut points = vec![f64::INFINITY; self.cage.positions.len()];
+        for ((face, fair), is_marked) in self.cage.faces.iter().zip(faces).zip(marked) {
+            let fair = if fair.is_finite() {
+                fair
+            } else if is_marked {
+                1.
+            } else {
+                unmarked
+            };
+            for &i in face {
+                points[i] = points[i].min(fair);
+            }
+        }
+        points
+    }
+
     /// Rows, weights and goals that keep the result smooth: how it bends away from the start, and how the shape bends.
     fn prior(&self, stage: &Stage) -> Vec<(Row, DMat3, DVec3)> {
         let rest = &self.rest;
@@ -1258,10 +1296,11 @@ impl Goal<'_> {
             .collect();
         if stage.fair > 0. {
             let rows = fair_strips_with_barriers(self.cage, &barriers);
-            out.extend(
-                rows.into_iter()
-                    .map(|row| (row, DMat3::IDENTITY * stage.fair, DVec3::ZERO)),
-            );
+            let fair = self.region_fair();
+            out.extend(rows.into_iter().map(|row| {
+                let scale = row.iter().map(|&(i, _)| fair[i]).fold(f64::INFINITY, f64::min);
+                (row, DMat3::IDENTITY * (stage.fair * scale), DVec3::ZERO)
+            }));
         }
         if stage.hinge > 0. {
             let rows = hinge::Hinges::new(self.cage, &barriers).slopes(rest);

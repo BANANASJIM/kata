@@ -1235,7 +1235,7 @@ def _fit_numbers(settings: Mapping[str, Any]) -> None:
     )
     _numbers(**{key: settings[key] for key in numeric if key in settings})
     for region in settings.get("regions", {}).values():
-        _numbers(weight=region.get("weight"), tolerance_m=region.get("tolerance_m"))
+        _numbers(weight=region.get("weight"), tolerance_m=region.get("tolerance_m"), fair=region.get("fair"))
 
 
 def _resolve_slide(
@@ -1298,8 +1298,9 @@ class SubdStageSpec(TypedDict, total=False):
 
 
 class SubdRegionSpec(TypedDict, total=False):
-    """Region pairing and tolerance override inside `SubdFitSettings`."""
+    """Region pairing, tolerance and fairing multiplier inside `SubdFitSettings`."""
 
+    fair: float
     target: str
     feature: bool
     weight: float
@@ -1466,6 +1467,9 @@ def subd_fit(  # noqa: PLR0913
     sample after the curves have pulled, its controls stay there. `wall_conflicts` gives the sample count,
     affected cage `face_ids` and one example with `at_m`, `target_triangles` and their `target_face_ids` for
     `mesh.locate(target, ...)`. Pair the region to choose a wall.
+
+    A region's nonnegative `fair` multiplies the stage's fairing weight, including for fits without a target.
+    Each strip uses the smallest multiplier among the faces touching its points. The default is 1.
 
     Where curves cover most of the start, it is first scaled, turned and moved to them as a whole; `size` sets the
     factor. With `fixed` it scales the free part about the centre of the fixed boundary. `mirror` is for
@@ -1782,7 +1786,7 @@ def subd_curves(
     *,
     start: Geometry | None = None,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
-    tolerance_m: float | None = None,
+    tolerance_m: float | Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Read the lines of a cage as curves, with those a pull of `start` needs to give the same surface again.
 
@@ -1793,6 +1797,10 @@ def subd_curves(
         laid, _ = subd_fit(start, reference, settings=settings)
         settings["curves"] = subd_curves(laid, start=start, settings=settings)["curves"]
         character = character.apply(subd_fit, "head", cage=start, settings=settings)
+
+    Give `tolerance_m` as a positive distance or a mapping with an optional `"default"`. Face regions set the
+    tolerance at their points, with the smallest value winning where regions overlap. A named line overrides the
+    average of its point tolerances for that line alone.
 
     With `start` the result has the curves of `settings` as they are and adds lines where the pull by the ones so far
     misses `cage` the most, until its points stay within `tolerance_m`, a twentieth of the cage edges there unless

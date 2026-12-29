@@ -20,7 +20,7 @@ const FINE: u32 = 3;
 const TIGHT: f64 = 0.5;
 /// How near to its line a curve is read, as a part of the distance that the pull may stay off. Two that cross then
 /// agree there.
-const CLOSE: f64 = 0.25;
+const CLOSE: f64 = 0.5;
 /// Weight of a way along the surface, where points only sit elsewhere, against one out of it, which changes the shape.
 const ASIDE: f64 = 0.25;
 /// Lines to add before the next pull shows what is still missing: at least, and as a part of those there.
@@ -36,6 +36,66 @@ const CUT: usize = 5;
 /// A line of the cage as a chain of controls. A closed one has its first control twice.
 type Chain = Vec<usize>;
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum Tolerance {
+    Uniform(f64),
+    PerRegion {
+        #[serde(default, deserialize_with = "given_default")]
+        default: Option<f64>,
+        #[serde(flatten)]
+        overrides: BTreeMap<String, f64>,
+    },
+}
+
+// An omitted default uses the local edge length. An explicit null is not a distance.
+fn given_default<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<f64>, D::Error> {
+    serde::Deserialize::deserialize(de).map(Some)
+}
+
+impl Tolerance {
+    fn resolve(
+        self,
+        cage: &Cage,
+        named: &BTreeMap<String, Chain>,
+    ) -> Result<(Vec<f64>, BTreeMap<String, f64>), String> {
+        let (default, overrides) = match self {
+            Self::Uniform(m) => (Some(m), BTreeMap::new()),
+            Self::PerRegion { default, overrides } => (default, overrides),
+        };
+        if default
+            .iter()
+            .chain(overrides.values())
+            .any(|m| !m.is_finite() || *m <= 0.)
+        {
+            return Err("tolerance_m must be positive and finite".into());
+        }
+        let mut allowed = vec![f64::INFINITY; cage.positions.len()];
+        let mut line_overrides = BTreeMap::new();
+        for (name, m) in overrides {
+            if let Some(faces) = cage.regions.get(&name) {
+                for &i in faces.iter().flat_map(|&f| &cage.faces[f]) {
+                    allowed[i] = allowed[i].min(m);
+                }
+            } else if named.contains_key(&name) {
+                line_overrides.insert(name, m);
+            } else {
+                return Err(format!(
+                    "unknown tolerance_m key {name:?}, use default, a face region {:?} or a line {:?}",
+                    cage.regions.keys(),
+                    named.keys()
+                ));
+            }
+        }
+        for (m, edge) in allowed.iter_mut().zip(cage.edges_at()) {
+            if m.is_infinite() {
+                *m = default.unwrap_or(edge * TOLERANCE * TIGHT);
+            }
+        }
+        Ok((allowed, line_overrides))
+    }
+}
+
 struct Reader<'a> {
     cage: &'a Cage,
     start: Option<&'a Cage>,
@@ -43,13 +103,14 @@ struct Reader<'a> {
     ways: BTreeMap<Edge, Vec<[f64; 3]>>,
     /// Distance that the pulled surface may stay off at each control.
     allowed: Vec<f64>,
+    overrides: BTreeMap<String, f64>,
     curves: Map<String, Value>,
     warnings: Vec<String>,
 }
 
 impl Reader<'_> {
-    /// The curve along a chain on the surface, and how far it stays off where it would need too many controls.
-    fn curve(&self, name: &str, chain: &[usize], near: f64) -> Result<(Curve, Option<f64>), String> {
+    /// The curve along a chain on the surface, and its largest miss.
+    fn curve(&self, name: &str, chain: &[usize], near: f64) -> Result<(Curve, f64), String> {
         let mut points = Vec::new();
         for pair in chain.windows(2) {
             let way = &self.ways[&edge_key(pair[0], pair[1])];
@@ -66,7 +127,7 @@ impl Reader<'_> {
         for p in curve.controls.values_mut().chain(curve.tangents.iter_mut().flatten()) {
             *p = p.map(short);
         }
-        Ok((curve, (fitted.max_m > near).then_some(fitted.max_m)))
+        Ok((curve, fitted.max_m))
     }
 
     /// The curves, and what a pull by them leaves `off` the cage, whose points lie at `own`.
@@ -109,9 +170,11 @@ impl Reader<'_> {
                 .push(format!("omitted {called}: its line does not follow cage edges"));
             return Ok(Vec::new());
         }
-        let tolerance = short(chain.iter().map(|&i| self.allowed[i]).sum::<f64>() / chain.len() as f64);
+        let tolerance = name
+            .and_then(|key| self.overrides.get(key).copied())
+            .unwrap_or_else(|| chain.iter().map(|&i| self.allowed[i]).sum::<f64>() / chain.len() as f64);
         let (curve, off) = self.curve(&called, chain, tolerance * CLOSE)?;
-        if let Some(off) = off {
+        if off > tolerance {
             if name.is_none() && chain.len() >= CUT {
                 let middle = chain.len() / 2;
                 let mut out = self.read(None, &chain[..=middle])?;
@@ -203,13 +266,15 @@ pub fn read(
     start: Option<&Mesh>,
     mut settings: Settings,
     named: &BTreeMap<String, Vec<usize>>,
-    tolerance: Option<f64>,
+    tolerance: Option<Tolerance>,
 ) -> Result<Value, String> {
-    if tolerance.is_some_and(|m| m.is_nan() || m <= 0.) {
-        return Err("tolerance_m must be positive".into());
-    }
     let cage = Cage::new(mesh)?;
-    let allowed = |edge: f64| tolerance.unwrap_or(edge * TOLERANCE * TIGHT);
+    let (allowed, overrides) = tolerance
+        .unwrap_or(Tolerance::PerRegion {
+            default: None,
+            overrides: BTreeMap::new(),
+        })
+        .resolve(&cage, named)?;
     let edges_of: Vec<_> = cage.edges().into_iter().collect();
     let fine = cage.surface(FINE, edges_of.iter().map(|&(a, b)| vec![a, b]).collect(), false)?;
     let way = |chain: &Vec<usize>| {
@@ -222,7 +287,8 @@ pub fn read(
     let mut reader = Reader {
         start: before.as_ref(),
         ways: edges_of.into_iter().zip(fine.chains.iter().map(way)).collect(),
-        allowed: cage.edges_at().into_iter().map(allowed).collect(),
+        allowed,
+        overrides,
         cage: &cage,
         curves: Map::new(),
         warnings: Vec::new(),
@@ -273,7 +339,10 @@ pub fn read(
         let off = apart_from(&own, &normals, &pulled);
         let lack = |(name, chain): &(Option<&str>, Chain)| {
             let points = chain.iter().filter(|i| !held.contains(*i));
-            let sum: f64 = points.map(|&i| (off[i] / reader.allowed[i] - 1.).max(0.)).sum();
+            let override_m = name.and_then(|key| reader.overrides.get(key).copied());
+            let sum: f64 = points
+                .map(|&i| (off[i] / override_m.unwrap_or(reader.allowed[i]) - 1.).max(0.))
+                .sum();
             if name.is_some() { sum * NAMED } else { sum }
         };
         let mut wanted: Vec<_> = spare.iter().map(lack).enumerate().filter(|k| k.1 > 0.).collect();
