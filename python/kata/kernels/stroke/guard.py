@@ -35,6 +35,28 @@ _MIN_GRID = 2
 _MIN_CLOSED_COLS = 4
 
 
+def _cap_triangles(rows: int, cols: int) -> NDArray[np.uint32]:
+    """Start and end ladder-cap triangles matching `sheets.rs` for a closed `(rows, cols)` ring."""
+    half = cols // 2
+    row_end = (rows - 1) * cols
+    caps: list[list[int]] = []
+    for j in range(max(0, half - 1)):
+        f0, f1 = j, j + 1
+        b1, b0 = cols - 2 - j, cols - 1 - j
+        caps.extend(
+            [
+                [f0, f1, b1],
+                [f0, b1, b0],
+                [row_end + f0, row_end + b1, row_end + f1],
+                [row_end + f0, row_end + b0, row_end + b1],
+            ]
+        )
+    if cols % 2 == 1:
+        f_last, mid, b_last = half - 1, half, half + 1
+        caps.extend([[f_last, mid, b_last], [row_end + f_last, row_end + b_last, row_end + mid]])
+    return np.asarray(caps, dtype=np.uint32) if caps else np.empty((0, 3), dtype=np.uint32)
+
+
 def grid_triangles(states: Mapping[str, Array], *, closed: bool) -> NDArray[np.uint32]:
     """Non-degenerate triangle indices matching `sheets` triangulation over a `(rows, cols, 3)` grid."""
     rest = states[REST]
@@ -49,9 +71,27 @@ def grid_triangles(states: Mapping[str, Array], *, closed: bool) -> NDArray[np.u
     b = (r + 1) * cols + c
     a1 = r * cols + c_next
     b1 = (r + 1) * cols + c_next
-    tris = np.stack([np.stack([a, b, a1], axis=-1), np.stack([a1, b, b1], axis=-1)], axis=-2).reshape(-1, 3)
-    # Match `sheets.rs`: drop triangles whose corners collapse across rest and every state.
+    tri0 = np.stack([a, b, a1], axis=-1)
+    tri1 = np.stack([a1, b, b1], axis=-1)
+    alt0 = np.stack([a, b, b1], axis=-1)
+    alt1 = np.stack([a, b1, a1], axis=-1)
     stacked = np.stack([pts.reshape(-1, XYZ).astype(np.float32) for pts in states.values()], axis=0)
+    if closed and cols >= _MIN_CLOSED_COLS and cols % 2 == 0:
+        half = cols // 2
+        grid_f32 = stacked.reshape(len(states), rows, cols, XYZ)
+        pinched = np.all(grid_f32[:, :, :half] == grid_f32[:, :, cols - 1 : half - 1 : -1], axis=(0, 3))
+        flip_j = pinched[:-1, 1:] & pinched[1:, :-1] & (pinched[:-1, :-1] != pinched[1:, 1:])
+        use_alt = np.zeros((rows - 1, cols), dtype=bool)
+        use_alt[:, : half - 1] = flip_j
+        use_alt[:, half : cols - 1] = ~flip_j[:, ::-1]
+        tri0 = np.where(use_alt[..., None], alt0, tri0)
+        tri1 = np.where(use_alt[..., None], alt1, tri1)
+    tris = np.stack([tri0, tri1], axis=-2).reshape(-1, 3)
+    if closed and cols >= _TRI_CORNERS:
+        caps = _cap_triangles(rows, cols)
+        if len(caps):
+            tris = np.concatenate([tris, caps], axis=0)
+    # Match `sheets.rs`: drop triangles whose corners collapse across rest and every state.
     p0, p1, p2 = stacked[:, tris[:, 0]], stacked[:, tris[:, 1]], stacked[:, tris[:, 2]]
     keep = ~(np.all(p0 == p1, axis=(0, 2)) | np.all(p1 == p2, axis=(0, 2)) | np.all(p2 == p0, axis=(0, 2)))
     return np.asarray(tris[keep], dtype=np.uint32)
@@ -110,7 +150,7 @@ def sheet_folded_triangles(grid: Array, *, closed: bool) -> int:
     """Count folded triangles within each sheet face (front and back checked separately when closed)."""
     if closed and grid.shape[1] >= _MIN_CLOSED_COLS and grid.shape[1] % 2 == 0:
         half = grid.shape[1] // 2
-        return _sheet_part_folds(grid[:, :half]) + _sheet_part_folds(grid[:, half:])
+        return _sheet_part_folds(grid[:, :half]) + _sheet_part_folds(grid[:, half:][:, ::-1])
     return _sheet_part_folds(grid)
 
 

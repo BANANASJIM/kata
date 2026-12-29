@@ -103,7 +103,7 @@ fn morph<'a>(mesh: &'a Mesh, name: &str) -> &'a [[f32; 3]] {
 fn rest_lip_seal_and_vrm_visemes_have_zero_crossings_and_reversals() {
     let face = mouth_mask();
     let (rigged, skeleton, found) =
-        build::rig(face, empty_context(None), None, None, &Lips::new(), None).expect("mouth rig");
+        build::rig(face, empty_context(None), None, None, &Lips::new(), None, true).expect("mouth rig");
 
     assert!(skeleton.names.iter().any(|n| n == "head"));
     assert!(skeleton.names.iter().any(|n| n == "jaw"));
@@ -155,7 +155,8 @@ fn bilateral_x_symmetry_is_preserved_across_rest_and_all_visemes() {
     let op_before = opening::detect(&face, None, 5e-4).expect("opening");
     assert!(op_before.is_symmetric);
 
-    let (rigged, _, _) = build::rig(face, empty_context(None), None, None, &Lips::new(), None).expect("mouth rig");
+    let (rigged, _, _) =
+        build::rig(face, empty_context(None), None, None, &Lips::new(), None, true).expect("mouth rig");
 
     for &(l, r) in &op_before.symmetry_pairs {
         let pl = rigged.positions[l];
@@ -217,8 +218,16 @@ fn edge_region_detection_works_without_landmarks() {
         lower: Some("mouth.lower".into()),
         ..OpeningSelector::default()
     };
-    let (rigged, _, found) =
-        build::rig(face, empty_context(None), None, None, &Lips::new(), Some(&selector)).expect("edge region rig");
+    let (rigged, _, found) = build::rig(
+        face,
+        empty_context(None),
+        None,
+        None,
+        &Lips::new(),
+        Some(&selector),
+        true,
+    )
+    .expect("edge region rig");
     assert_eq!(found.report["measurements"]["rest_lip_crossings"], 0);
     assert!(rigged.landmarks.contains_key("mouth.R"));
     assert!(rigged.landmarks.contains_key("mouth.L"));
@@ -227,7 +236,7 @@ fn edge_region_detection_works_without_landmarks() {
 #[test]
 fn mouth_layers_are_pure_quads_with_clean_uvs_and_zero_poke_through() {
     let (rigged, skeleton, found) =
-        build::rig(mouth_mask(), empty_context(None), None, None, &Lips::new(), None).expect("mouth rig");
+        build::rig(mouth_mask(), empty_context(None), None, None, &Lips::new(), None, true).expect("mouth rig");
 
     let sel: Selection = serde_json::from_value(json!({})).expect("default selection");
     let (parts, report) =
@@ -298,7 +307,8 @@ fn existing_hand_authored_face_morphs_are_preserved_until_overridden() {
             normals: None,
         },
     ));
-    let (rigged, _, found) = build::rig(face, empty_context(None), None, None, &Lips::new(), None).expect("rig");
+    let (rigged, _, found) =
+        build::rig(face.clone(), empty_context(None), None, None, &Lips::new(), None, true).expect("rig");
     assert!(
         morph(&rigged, "mouth.smile")
             .iter()
@@ -306,12 +316,21 @@ fn existing_hand_authored_face_morphs_are_preserved_until_overridden() {
     );
     assert_eq!(found.report["kept"], json!(["mouth.smile"]));
     assert!(found.report.get("warnings").is_none());
+
+    let (fresh, _, fresh_found) =
+        build::rig(face, empty_context(None), None, None, &Lips::new(), None, false).expect("fresh rig");
+    assert_eq!(fresh_found.report["kept"], json!([]));
+    assert!(!morph(&fresh, "mouth.smile").iter().all(|d| (d[1] - 0.002).abs() < 1e-7));
+    assert_eq!(
+        fresh_found.report["measurements"]["visemes"]["mouth.smile"]["lip_crossings"],
+        0
+    );
 }
 
 #[test]
 fn tessellation_presets_and_validation_work_cleanly() {
     let (rigged, skeleton, found) =
-        build::rig(mouth_mask(), empty_context(None), None, None, &Lips::new(), None).expect("mouth rig");
+        build::rig(mouth_mask(), empty_context(None), None, None, &Lips::new(), None, true).expect("mouth rig");
 
     let run = |tess: serde_json::Value| {
         let sel: Selection = serde_json::from_value(json!({"tessellation": tess})).expect("sel");
@@ -422,7 +441,7 @@ fn closed_head_setback_preserves_zero_crossings_and_anatomical_z_ordering() {
 
     for (label, head) in cases {
         let (rigged, skeleton, found) =
-            build::rig(head, empty_context(None), None, None, &Lips::new(), None).expect(label);
+            build::rig(head, empty_context(None), None, None, &Lips::new(), None, true).expect(label);
         let m = &found.report["measurements"];
         for (vname, vm) in m["visemes"].as_object().expect("visemes") {
             assert_eq!(vm["lip_crossings"], 0, "{label}:{vname}");
@@ -523,7 +542,7 @@ fn orphan_edge_region_vertices_return_clean_error_without_panic() {
             edges: Some(vec![[keys[0], keys[3]], [keys[3], keys[2]]].into()),
         },
     );
-    let err = build::rig(mesh, empty_context(None), None, None, &Lips::new(), None)
+    let err = build::rig(mesh, empty_context(None), None, None, &Lips::new(), None, true)
         .err()
         .expect("orphan vertices must fail cleanly");
     assert!(err.to_string().contains("face triangles"), "unexpected error: {err}");
@@ -534,7 +553,7 @@ fn large_spread_preserves_full_mesh_x_symmetry_and_numeric_landmark_sort() {
     let face = mouth_mask();
     let design = json!({"spread_lower": 3.0});
     let (rigged, _, _) =
-        build::rig(face, empty_context(None), None, Some(&design), &Lips::new(), None).expect("large spread rig");
+        build::rig(face, empty_context(None), None, Some(&design), &Lips::new(), None, true).expect("large spread rig");
     let aa = morph(&rigged, "mouth.aa");
     let pos = &rigged.positions;
     let mut max_err = 0.0_f64;

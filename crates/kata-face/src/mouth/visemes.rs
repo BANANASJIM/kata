@@ -264,6 +264,7 @@ pub fn author(
     d: &Design,
     data: &Data,
     drawn: &Lips,
+    keep_existing: bool,
 ) -> Result<AuthoredVisemes, Error> {
     let field = MouthField::build(face, opening, frame, d);
     let rest_pos: Vec<DVec3> = face.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
@@ -294,7 +295,7 @@ pub fn author(
                 face.morphs.retain(|(n, _)| n != &name);
                 continue;
             }
-            None if existing_morphs.contains(&name) => {
+            None if keep_existing && existing_morphs.contains(&name) => {
                 // Preserve morphs the face already brought along unless explicitly overridden.
                 kept.push(name.clone());
                 continue;

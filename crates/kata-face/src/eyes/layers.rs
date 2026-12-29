@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use glam::{DVec2, DVec3};
+use kata_lib::intersect::{intersecting_faces, surface};
 use kata_model::Mesh;
 
 use super::frame::Eye;
@@ -124,6 +125,64 @@ fn eval_segment([(c0, z0), (c1, z1)]: [(f64, f64); 2], coord: f64) -> Option<f64
     Some(z0 + (z1 - z0) * s)
 }
 
+const BACKING_COLS: usize = 10;
+
+struct BackingBox {
+    x: [f64; 2],
+    height: f64,
+    orbit_floor: f64,
+    margin: f64,
+}
+
+struct BackingRowSpec<'a> {
+    left: f64,
+    right: f64,
+    left_target: f64,
+    right_target: f64,
+    far: f64,
+    lateral_rear_z: Option<f64>,
+    optics: &'a [[DVec3; 3]],
+    margin: f64,
+    skin_clear: f64,
+}
+
+fn clears_optics(optics: &[[DVec3; 3]], xy: DVec2, z: f64, margin: f64) -> bool {
+    super::frame::skin_hit(optics, xy).is_none_or(|(oz, _, _)| z > oz + margin)
+}
+
+struct PoseCollider {
+    positions: Vec<[f32; 3]>,
+    indices: Vec<[u32; 3]>,
+    is_rear: Vec<bool>,
+}
+
+fn nondegenerate_strip(xyz: &[DVec3], rows: usize, cols: usize) -> Vec<[u32; 3]> {
+    strip(rows, cols, false)
+        .into_iter()
+        .filter(|&[a, b, c]| {
+            let (pa, pb, pc) = (xyz[a as usize], xyz[b as usize], xyz[c as usize]);
+            (pb - pa).cross(pc - pa).length_squared() > 1e-20
+        })
+        .collect()
+}
+
+fn shrink_skirt_x(poses: &[Vec<[DVec3; 3]>], anchor: f64, target: f64, y: f64, skin_clear: f64, floor_z: f64) -> f64 {
+    let mut x = target;
+    for _ in 0..24 {
+        if (x - anchor).abs() <= 1e-4 {
+            return anchor;
+        }
+        let ok_end = Eye::min_anterior_z(poses, DVec2::new(x, y)).is_some_and(|z| z - skin_clear > floor_z);
+        let ok_mid = Eye::min_anterior_z(poses, DVec2::new(f64::midpoint(anchor, x), y))
+            .is_some_and(|z| z - skin_clear > floor_z);
+        if ok_end && ok_mid {
+            return x;
+        }
+        x = anchor + 0.7 * (x - anchor);
+    }
+    anchor
+}
+
 impl Eye<'_> {
     pub(super) fn moving(&self, role: &str) -> bool {
         self.t.moving.iter().any(|m| m == role) && (role != "sclera" || self.support.moving_white())
@@ -171,75 +230,94 @@ impl Eye<'_> {
             .collect()
     }
 
-    fn backing_poses(
-        &self,
-        face: &Mesh,
-        [left, right]: [f64; 2],
-        height: f64,
-        orbit_floor: f64,
-    ) -> Vec<Vec<[DVec3; 3]>> {
-        let blink = face
-            .morphs
-            .iter()
-            .find(|(n, _)| *n == super::lids::sided(super::lids::BLINK, self.o.side))
-            .map(|(_, m)| m);
-        let gather = |shift: &dyn Fn(usize) -> DVec3| {
-            let mut tris = Vec::new();
-            for tri in face.indices.iter() {
-                let pts = tri.map(|v| self.xyz[v as usize] + shift(v as usize));
-                let [a, b, c] = pts;
-                if a.x.max(b.x).max(c.x) < left
-                    || a.x.min(b.x).min(c.x) > right
-                    || a.y.max(b.y).max(c.y) < -height
-                    || a.y.min(b.y).min(c.y) > height
-                    || a.z.max(b.z).max(c.z) < orbit_floor
-                {
-                    continue;
-                }
-                let det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-                if det * self.o.sign > 0. {
-                    tris.push(pts);
-                }
-            }
-            tris
+    fn backing_pose_shifts(&self, face: &Mesh) -> Vec<Vec<DVec3>> {
+        let other = format!(".{}", if self.o.side == "L" { "R" } else { "L" });
+        let n = self.xyz.len();
+        let inv = DVec3::ONE / self.scale;
+        let to_local = |positions: &[[f32; 3]]| -> Vec<DVec3> {
+            positions.iter().map(|p| DVec3::from(p.map(f64::from)) * inv).collect()
         };
-        let mut poses = vec![gather(&|_| DVec3::ZERO)];
-        if let Some(m) = blink {
-            poses.push(gather(&|v| DVec3::from(m.positions[v].map(f64::from)) / self.scale));
+        let mut shifts = vec![vec![DVec3::ZERO; n]];
+        let blink_name = super::lids::sided(super::lids::BLINK, self.o.side);
+        let arc_name = super::lids::sided("eye.blink_arc", self.o.side);
+        let mut blink_pos: Option<&[[f32; 3]]> = None;
+        let mut arc_pos: Option<&[[f32; 3]]> = None;
+        for (name, morph) in &face.morphs {
+            if !name.starts_with("eye.") || name.ends_with(&other) {
+                continue;
+            }
+            if *name == blink_name {
+                blink_pos = Some(&morph.positions);
+            } else if *name == arc_name {
+                arc_pos = Some(&morph.positions);
+                continue;
+            }
+            shifts.push(to_local(&morph.positions));
         }
-        poses
+        if let (Some(blink), Some(arc)) = (blink_pos, arc_pos) {
+            shifts.push(
+                blink
+                    .iter()
+                    .zip(arc)
+                    .map(|(b, a)| (DVec3::from(b.map(f64::from)) * 0.5 + DVec3::from(a.map(f64::from))) * inv)
+                    .collect(),
+            );
+        }
+        shifts
+    }
+
+    fn backing_poses(&self, face: &Mesh, shifts: &[Vec<DVec3>], bounds: &BackingBox) -> Vec<Vec<[DVec3; 3]>> {
+        let [left, right] = bounds.x;
+        shifts
+            .iter()
+            .map(|shift| {
+                let mut tris = Vec::new();
+                for tri in face.indices.iter() {
+                    let pts = tri.map(|v| self.xyz[v as usize] + shift[v as usize]);
+                    let [a, b, c] = pts;
+                    if a.x.max(b.x).max(c.x) < left
+                        || a.x.min(b.x).min(c.x) > right
+                        || a.y.max(b.y).max(c.y) < -bounds.height
+                        || a.y.min(b.y).min(c.y) > bounds.height
+                        || a.z.max(b.z).max(c.z) < bounds.orbit_floor
+                    {
+                        continue;
+                    }
+                    let det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                    if det * self.o.sign > 0. {
+                        tris.push(pts);
+                    }
+                }
+                tris
+            })
+            .collect()
     }
 
     fn rear_obstacle_z(
         &self,
         face: &Mesh,
+        shifts: &[Vec<DVec3>],
         poses: &[Vec<[DVec3; 3]>],
-        [left, right]: [f64; 2],
-        height: f64,
+        bounds: &BackingBox,
         z_range: [f64; 2],
-        orbit_floor: f64,
     ) -> Option<f64> {
+        let [left, right] = bounds.x;
         let [z_lo, z_hi] = z_range;
-        let blink = face
-            .morphs
-            .iter()
-            .find(|(n, _)| *n == super::lids::sided(super::lids::BLINK, self.o.side))
-            .map(|(_, m)| m);
         let mut highest: Option<f64> = None;
-        let mut scan = |pose_tris: &[[DVec3; 3]], shift: &dyn Fn(usize) -> DVec3| {
+        for (pose_tris, shift) in poses.iter().zip(shifts) {
             for tri in face.indices.iter() {
-                let pts = tri.map(|v| self.xyz[v as usize] + shift(v as usize));
+                let pts = tri.map(|v| self.xyz[v as usize] + shift[v as usize]);
                 let [a, b, c] = pts;
                 if a.x.max(b.x).max(c.x) < left
                     || a.x.min(b.x).min(c.x) > right
-                    || a.y.max(b.y).max(c.y) < -height
-                    || a.y.min(b.y).min(c.y) > height
+                    || a.y.max(b.y).max(c.y) < -bounds.height
+                    || a.y.min(b.y).min(c.y) > bounds.height
                     || a.z.max(b.z).max(c.z) <= z_lo
                     || a.z.min(b.z).min(c.z) >= z_hi
                 {
                     continue;
                 }
-                let clipped = clip_tri_box(pts, [left, right], [-height, height], [z_lo, z_hi]);
+                let clipped = clip_tri_box(pts, [left, right], [-bounds.height, bounds.height], [z_lo, z_hi]);
                 if clipped.is_empty()
                     || !clipped.iter().any(|p| p.z < z_hi - 1e-9)
                     || !clipped.iter().any(|p| p.z > z_lo + 1e-9)
@@ -257,44 +335,51 @@ impl Eye<'_> {
                     let is_rear = !front_facing
                         || match super::frame::skin_hit(pose_tris, p.truncate()) {
                             Some((top, _, _)) => top > p.z + 1e-4,
-                            None => p.z < orbit_floor,
+                            None => p.z < bounds.orbit_floor,
                         };
                     if is_rear {
                         highest = Some(highest.map_or(p.z, |h| h.max(p.z)));
                     }
                 }
             }
-        };
-        if let Some(rest_tris) = poses.first() {
-            scan(rest_tris, &|_| DVec3::ZERO);
-        }
-        if let (Some(m), Some(blink_tris)) = (blink, poses.get(1)) {
-            scan(blink_tris, &|v| DVec3::from(m.positions[v].map(f64::from)) / self.scale);
         }
         highest
     }
 
-    fn side_front_z(
+    fn min_anterior_z(poses: &[Vec<[DVec3; 3]>], xy: DVec2) -> Option<f64> {
+        let mut z_min = f64::INFINITY;
+        for pose_tris in poses {
+            let (z, _, _) = super::frame::skin_hit(pose_tris, xy)?;
+            z_min = z_min.min(z);
+        }
+        z_min.is_finite().then_some(z_min)
+    }
+
+    fn column_front_z(
         &self,
         poses: &[Vec<[DVec3; 3]>],
         x: f64,
+        ys: &[f64],
         offset: f64,
-        height: f64,
         margin: f64,
         orbit_floor: f64,
-    ) -> [f64; 2] {
+    ) -> Vec<f64> {
         let plane_z = |y: f64| offset + self.slope.dot(DVec2::new(x, y)) - self.clearance.setback - self.d.sclera_depth;
-        let (mut z_bot, mut z_top) = (plane_z(-height), plane_z(height));
-        let mut limits = Vec::new();
+        let mut zs: Vec<f64> = ys
+            .iter()
+            .map(|&y| Self::min_anterior_z(poses, DVec2::new(x, y)).map_or_else(|| plane_z(y), |z| z - margin))
+            .collect();
+        let y_lo = ys[0];
+        let y_hi = *ys.last().expect("rows");
         for pose_tris in poses {
             let segs: Vec<[(f64, f64); 2]> = pose_tris
                 .iter()
                 .filter_map(|&tri| {
-                    let ends = plane_slice(tri, 0, x, [-height, height])?;
+                    let ends = plane_slice(tri, 0, x, [y_lo, y_hi])?;
                     clip_segment_z(ends, orbit_floor)
                 })
                 .collect();
-            let mut ys: Vec<f64> = segs.iter().flat_map(|&[(y0, _), (y1, _)]| [y0, y1]).collect();
+            let mut probe_ys: Vec<f64> = segs.iter().flat_map(|&[(y0, _), (y1, _)]| [y0, y1]).collect();
             for (i, &a) in segs.iter().enumerate() {
                 for &b in &segs[i + 1..] {
                     let lo = a[0].0.max(b[0].0);
@@ -312,120 +397,463 @@ impl Eye<'_> {
                         let d1 = za1 - zb1;
                         if d0 * d1 < 0. {
                             let s = d0 / (d0 - d1);
-                            ys.push(lo + (hi - lo) * s);
+                            probe_ys.push(lo + (hi - lo) * s);
                         }
                     }
                 }
             }
-            for y in ys {
-                // Keep the frontmost anterior skin sheet so occluded ear or cavity layers behind the face do not pull the wall back.
+            for y in probe_ys {
                 let Some(z_front) = segs.iter().filter_map(|&seg| eval_segment(seg, y)).reduce(f64::max) else {
                     continue;
                 };
-                let t = ((y + height) / (2. * height)).clamp(0., 1.);
                 let lim = z_front - margin;
-                if t <= 1e-6 {
-                    z_bot = z_bot.min(lim);
+                let idx = ys.partition_point(|&yr| yr < y);
+                if idx == 0 {
+                    zs[0] = zs[0].min(lim);
+                } else if idx >= ys.len() {
+                    let last = ys.len() - 1;
+                    zs[last] = zs[last].min(lim);
+                } else {
+                    let (y0, y1) = (ys[idx - 1], ys[idx]);
+                    let t = ((y - y0) / (y1 - y0).max(f64::EPSILON)).clamp(0., 1.);
+                    let interp = (1. - t) * zs[idx - 1] + t * zs[idx];
+                    if interp > lim {
+                        let shift = interp - lim;
+                        zs[idx - 1] -= shift;
+                        zs[idx] -= shift;
+                    }
                 }
-                if t >= 1. - 1e-6 {
-                    z_top = z_top.min(lim);
-                }
-                limits.push((t, lim));
             }
         }
-        let shift = limits
-            .iter()
-            .map(|&(t, lim)| ((1. - t) * z_bot + t * z_top - lim).max(0.))
-            .fold(0., f64::max);
-        [z_bot - shift, z_top - shift]
+        zs
     }
 
-    // The two side returns intercept profile rays parallel to the rear quad.
-    fn backing(&self, face: &Mesh, white: &Patch) -> Patch {
-        let d = self.d;
-        let rim = self.rim();
-        let mut low = white.xyz.iter().chain(&rim).copied().reduce(DVec3::min).expect("white");
+    fn tuck_lateral_lip(poses: &[Vec<[DVec3; 3]>], spec: &BackingRowSpec<'_>, y: f64) -> f64 {
+        let edge_pad = super::motion::CLEAR;
+        let Some(z_at_right) = Self::min_anterior_z(poses, DVec2::new(spec.right, y)) else {
+            return spec.right;
+        };
+        if !clears_optics(
+            spec.optics,
+            DVec2::new(spec.right, y),
+            z_at_right - spec.skin_clear,
+            spec.margin,
+        ) {
+            return spec.right;
+        }
+        // Only tuck inside `right` when the resting eye opening sits strictly to the left at this row.
+        let Some(rest) = poses.first() else {
+            return spec.right;
+        };
+        let Some(start_x) = [0.5 * spec.right, 0.25 * spec.right, 0.]
+            .into_iter()
+            .find(|&x| super::frame::skin_hit(rest, DVec2::new(x, y)).is_none())
+        else {
+            return spec.right;
+        };
+        let (mut lo, mut hi) = (start_x, spec.right);
+        for _ in 0..16 {
+            let mid = f64::midpoint(lo, hi);
+            if Self::min_anterior_z(poses, DVec2::new(mid, y)).is_some() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let tucked = (hi + edge_pad).min(spec.right);
+        let mid_x = f64::midpoint(tucked, spec.right);
+        let ok_tucked = Self::min_anterior_z(poses, DVec2::new(tucked, y))
+            .is_some_and(|z| clears_optics(spec.optics, DVec2::new(tucked, y), z - spec.skin_clear, spec.margin));
+        let ok_mid = Self::min_anterior_z(poses, DVec2::new(mid_x, y))
+            .is_some_and(|z| clears_optics(spec.optics, DVec2::new(mid_x, y), z - spec.skin_clear, spec.margin));
+        if ok_tucked && ok_mid { tucked } else { spec.right }
+    }
+
+    fn tuck_lateral_lips(poses: &[Vec<[DVec3; 3]>], spec: &BackingRowSpec<'_>, ys: &[f64]) -> Vec<f64> {
+        let mut lips: Vec<f64> = ys.iter().map(|&y| Self::tuck_lateral_lip(poses, spec, y)).collect();
+        // Prevent a straight segment between tucked rows from cutting inside a convex outer rim.
+        for r in 0..ys.len().saturating_sub(1) {
+            for t in [0.25, 0.5, 0.75] {
+                let ym = ys[r] + t * (ys[r + 1] - ys[r]);
+                let xm = lips[r] + t * (lips[r + 1] - lips[r]);
+                if Self::min_anterior_z(poses, DVec2::new(xm, ym)).is_none() {
+                    let needed = Self::tuck_lateral_lip(poses, spec, ym);
+                    let bump = (needed - xm).max(0.);
+                    lips[r] = (lips[r] + bump).min(spec.right);
+                    lips[r + 1] = (lips[r + 1] + bump).min(spec.right);
+                }
+            }
+        }
+        for (x, &y) in lips.iter_mut().zip(ys) {
+            if *x < spec.right
+                && !Self::min_anterior_z(poses, DVec2::new(*x, y))
+                    .is_some_and(|z| clears_optics(spec.optics, DVec2::new(*x, y), z - spec.skin_clear, spec.margin))
+            {
+                *x = spec.right;
+            }
+        }
+        lips
+    }
+
+    fn backing_row_profile(
+        poses: &[Vec<[DVec3; 3]>],
+        spec: &BackingRowSpec<'_>,
+        y: f64,
+        right_lip: f64,
+        z_left: f64,
+        z_right: f64,
+    ) -> [(f64, f64); BACKING_COLS] {
+        let z_floor = spec.far + 2e-4;
+        let left_z = z_left.max(z_floor);
+        let right_z = z_right.max(z_floor);
+
+        let medial_x = shrink_skirt_x(
+            poses,
+            spec.left,
+            spec.left_target,
+            y,
+            spec.skin_clear,
+            spec.far + spec.skin_clear,
+        );
+        let medial_mid = f64::midpoint(medial_x, spec.left);
+        let medial_z = Self::min_anterior_z(poses, DVec2::new(medial_x, y))
+            .map_or(left_z, |z| z - spec.skin_clear)
+            .max(z_floor);
+        let medial_mid_z = Self::min_anterior_z(poses, DVec2::new(medial_mid, y))
+            .map_or_else(|| f64::midpoint(medial_z, left_z), |z| z - spec.skin_clear)
+            .max(z_floor);
+
+        let lat_rear = spec
+            .lateral_rear_z
+            .map_or(spec.far, |rz| spec.far.max(rz + spec.margin));
+        let lateral_x = shrink_skirt_x(
+            poses,
+            spec.right,
+            spec.right_target,
+            y,
+            spec.skin_clear,
+            lat_rear + spec.skin_clear,
+        );
+        let lip_z = Self::min_anterior_z(poses, DVec2::new(right_lip, y))
+            .map_or(right_z, |z| z - spec.skin_clear)
+            .max(z_floor);
+        let lateral_z = Self::min_anterior_z(poses, DVec2::new(lateral_x, y))
+            .map_or(right_z, |z| z - spec.skin_clear)
+            .max(z_floor);
+        let outer_third_x = lateral_x + (right_lip - lateral_x) / 3.;
+        let inner_third_x = lateral_x + 2. * (right_lip - lateral_x) / 3.;
+        let outer_third_z = Self::min_anterior_z(poses, DVec2::new(outer_third_x, y))
+            .map_or_else(|| lateral_z + (lip_z - lateral_z) / 3., |z| z - spec.skin_clear)
+            .max(z_floor);
+        let inner_third_z = Self::min_anterior_z(poses, DVec2::new(inner_third_x, y))
+            .map_or_else(|| lateral_z + 2. * (lip_z - lateral_z) / 3., |z| z - spec.skin_clear)
+            .max(z_floor);
+        let far_lat = lat_rear.min(lateral_z - 2e-4).max(spec.far);
+
+        [
+            (medial_x, medial_z),
+            (medial_mid, medial_mid_z),
+            (spec.left, left_z),
+            (spec.left, spec.far),
+            (spec.right, spec.far),
+            (lateral_x, far_lat),
+            (lateral_x, lateral_z),
+            (outer_third_x, outer_third_z),
+            (inner_third_x, inner_third_z),
+            (right_lip, lip_z),
+        ]
+    }
+
+    fn backing_colliders(
+        &self,
+        face: &Mesh,
+        shifts: &[Vec<DVec3>],
+        poses: &[Vec<[DVec3; 3]>],
+        xyz: &[DVec3],
+        far: f64,
+        bounds: &BackingBox,
+    ) -> Vec<PoseCollider> {
+        let m = bounds.margin;
+        let x_lo = xyz.iter().map(|p| p.x).fold(f64::INFINITY, f64::min) - m;
+        let x_hi = xyz.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) + m;
+        let y_lo = xyz.iter().map(|p| p.y).fold(f64::INFINITY, f64::min) - m;
+        let y_hi = xyz.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) + m;
+        let z_lo = far - 2. * m;
+        let z_hi = xyz.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max) + m;
+
+        shifts
+            .iter()
+            .zip(poses)
+            .map(|(shift, ant_tris)| {
+                let mut positions = Vec::new();
+                let mut indices = Vec::new();
+                let mut is_rear = Vec::new();
+                for tri in face.indices.iter() {
+                    let pts = tri.map(|v| self.xyz[v as usize] + shift[v as usize]);
+                    let [a, b, c] = pts;
+                    if a.x.max(b.x).max(c.x) < x_lo
+                        || a.x.min(b.x).min(c.x) > x_hi
+                        || a.y.max(b.y).max(c.y) < y_lo
+                        || a.y.min(b.y).min(c.y) > y_hi
+                        || a.z.max(b.z).max(c.z) < z_lo
+                        || a.z.min(b.z).min(c.z) > z_hi
+                    {
+                        continue;
+                    }
+                    let base = u32::try_from(positions.len()).expect("face box fits u32");
+                    positions.extend(pts.map(|p| p.as_vec3().to_array()));
+                    indices.push([base, base + 1, base + 2]);
+                    let det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                    let centroid = (a + b + c) / 3.;
+                    is_rear.push(
+                        det * self.o.sign <= 0.
+                            || match super::frame::skin_hit(ant_tris, centroid.truncate()) {
+                                Some((top, _, _)) => top > centroid.z + 1e-4,
+                                None => centroid.z < bounds.orbit_floor,
+                            },
+                    );
+                }
+                PoseCollider {
+                    positions,
+                    indices,
+                    is_rear,
+                }
+            })
+            .collect()
+    }
+
+    fn clear_backing_crossings(
+        colliders: &[PoseCollider],
+        xyz: &mut [DVec3],
+        rows: usize,
+        [left, right]: [f64; 2],
+        margin: f64,
+    ) {
+        let cols = BACKING_COLS;
+        let pose_surfs: Vec<_> = colliders.iter().map(|c| surface(&c.positions, &c.indices)).collect();
+        let step = super::motion::CLEAR.min(margin * 0.5).max(5e-4);
+        for _ in 0..24 {
+            let active_tris = nondegenerate_strip(xyz, rows, cols);
+            let b_pos: Vec<[f32; 3]> = xyz.iter().map(|p| p.as_vec3().to_array()).collect();
+            let Some(b_surf) = surface(&b_pos, &active_tris) else {
+                break;
+            };
+            let mut pull_back = vec![false; xyz.len()];
+            let mut pull_forward = vec![false; xyz.len()];
+            let mut pull_inward = vec![false; xyz.len()];
+            let mut any_hit = false;
+            for (surf_opt, collider) in pose_surfs.iter().zip(colliders) {
+                let Some(f_surf) = surf_opt.as_ref() else {
+                    continue;
+                };
+                for [bi, fi] in intersecting_faces(&b_surf, f_surf, 0.0).crossing {
+                    any_hit = true;
+                    let is_rear = collider.is_rear[fi as usize];
+                    for v in active_tris[bi as usize] {
+                        let vi = v as usize;
+                        let col = vi % cols;
+                        if is_rear {
+                            if (3..=5).contains(&col) {
+                                pull_forward[vi] = true;
+                            }
+                            if (5..=8).contains(&col) {
+                                pull_inward[vi] = true;
+                            }
+                        } else if col != 3 && col != 4 {
+                            pull_back[vi] = true;
+                        }
+                    }
+                }
+            }
+            if !any_hit {
+                break;
+            }
+            for r in 0..rows {
+                let row_far = xyz[r * cols + 3].z;
+                for c in 0..cols {
+                    let vi = r * cols + c;
+                    if pull_back[vi] {
+                        let floor_z = if c == 5 { row_far } else { row_far + 2e-4 };
+                        if xyz[vi].z - step > floor_z {
+                            xyz[vi].z -= step;
+                        } else {
+                            xyz[vi].z = floor_z;
+                            if c < 2 {
+                                xyz[vi].x += 0.3 * (left - xyz[vi].x);
+                            } else if (5..=8).contains(&c) {
+                                xyz[vi].x += 0.3 * (right - xyz[vi].x);
+                            }
+                        }
+                    }
+                    if pull_forward[vi] {
+                        let ceiling = if c == 5 {
+                            xyz[r * cols + 6].z - 2e-4
+                        } else {
+                            xyz[r * cols + 2].z.min(xyz[r * cols + 9].z) - 2e-4
+                        };
+                        xyz[vi].z = (xyz[vi].z + step).min(ceiling);
+                    }
+                    if pull_inward[vi] && (5..=8).contains(&c) {
+                        xyz[vi].x += 0.3 * (right - xyz[vi].x);
+                    }
+                }
+                let rx = xyz[r * cols + 5].x.min(xyz[r * cols + 6].x).max(right);
+                xyz[r * cols + 5].x = rx;
+                xyz[r * cols + 6].x = rx;
+                xyz[r * cols + 5].z = xyz[r * cols + 5].z.min(xyz[r * cols + 6].z - 1e-4);
+            }
+        }
+    }
+
+    fn optics_envelope(&self, white: &Patch, rim: &[DVec3]) -> (DVec3, f64, Vec<[DVec3; 3]>) {
+        let mut low = white.xyz.iter().chain(rim).copied().reduce(DVec3::min).expect("white");
         let mut right = white
             .xyz
             .iter()
-            .chain(&rim)
+            .chain(rim)
             .map(|p| p.x)
             .fold(f64::NEG_INFINITY, f64::max);
+        let mut tris: Vec<[DVec3; 3]> = white
+            .triangles
+            .iter()
+            .map(|tri| tri.map(|v| white.xyz[v as usize]))
+            .collect();
         let iris = self.optics("iris", None);
         let cornea = self.optics("cornea", None);
-        let angles = super::gaze::TRAVEL.map(|v| v * d.turn_deg);
+        let angles = super::gaze::TRAVEL.map(|v| v * self.d.turn_deg);
         for yaw in angles {
             for pitch in angles {
                 let turn = self.gaze_transform(yaw, pitch);
-                for p in iris.xyz.iter().chain(&cornea.xyz) {
-                    let q = (turn(self.center + *p * self.scale) - self.center) / self.scale;
-                    low = low.min(q);
-                    right = right.max(q.x);
+                for patch in [&iris, &cornea] {
+                    let turned: Vec<DVec3> = patch
+                        .xyz
+                        .iter()
+                        .map(|p| (turn(self.center + *p * self.scale) - self.center) / self.scale)
+                        .collect();
+                    for &q in &turned {
+                        low = low.min(q);
+                        right = right.max(q.x);
+                    }
+                    tris.extend(patch.triangles.iter().map(|tri| tri.map(|v| turned[v as usize])));
                 }
             }
         }
-        let margin = d.lid_depth.max(super::motion::CLEAR);
-        let mut far = low.z - d.sclera_depth.max(margin);
-        let (left, right) = (low.x - margin, right + margin);
-        let follow = d.lid_follow.upper.max(d.lid_follow.lower);
-        let height = rim.iter().map(|p| p.y.abs()).fold(0., f64::max) + follow * self.gaze_rise() + margin;
-        let rim_back = rim.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
-        let orbit_depth = (2. * d.sclera_depth).max(self.t.motion.spread * 0.75);
-        let orbit_floor = low.z.min(rim_back) - orbit_depth;
-        let poses = self.backing_poses(face, [left, right], height, orbit_floor);
-        let (offset, _) = super::frame::surface_plane(&rim);
-        let [z_bot_left, z_top_left] = self.side_front_z(&poses, left, offset, height, margin, orbit_floor);
-        let [z_bot_right, z_top_right] = self.side_front_z(&poses, right, offset, height, margin, orbit_floor);
-        let front_min = z_bot_left.min(z_top_left).min(z_bot_right).min(z_top_right);
-        let mut anterior_min = front_min;
-        for pose_tris in &poses {
+        (low, right, tris)
+    }
+
+    fn anterior_box_min(poses: &[Vec<[DVec3; 3]>], bounds: &BackingBox, initial: f64) -> f64 {
+        let mut anterior_min = initial;
+        for pose_tris in poses {
             let unoccluded =
                 |xy: DVec2, z: f64| super::frame::skin_hit(pose_tris, xy).is_none_or(|(top, _, _)| top <= z + 1e-4);
             for &tri in pose_tris {
-                for p in clip_tri_box(tri, [left, right], [-height, height], [orbit_floor, f64::INFINITY]) {
+                for p in clip_tri_box(
+                    tri,
+                    bounds.x,
+                    [-bounds.height, bounds.height],
+                    [bounds.orbit_floor, f64::INFINITY],
+                ) {
                     if unoccluded(p.truncate(), p.z) {
                         anterior_min = anterior_min.min(p.z);
                     }
                 }
             }
         }
+        anterior_min
+    }
+
+    // Recessed curved socket cup with medial/lateral skirts that intercept 3/4 and profile sightlines
+    // while staying strictly behind anterior facial skin and ahead of rear-skull/ear obstacles.
+    fn backing(&self, face: &Mesh, white: &Patch) -> Patch {
+        let d = self.d;
+        let rim = self.rim();
+        let (low, raw_right, optics_tris) = self.optics_envelope(white, &rim);
+        let margin = d.lid_depth.max(super::motion::CLEAR);
+        let skin_clear = 2. * super::motion::CLEAR;
+        let mut far = low.z - d.sclera_depth.max(margin);
+        let (left, right) = (low.x - margin, raw_right + margin);
+        let follow = d.lid_follow.upper.max(d.lid_follow.lower);
+        let height = rim.iter().map(|p| p.y.abs()).fold(0., f64::max) + follow * self.gaze_rise() + margin;
+        let rim_back = rim.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+        let orbit_depth = (2. * d.sclera_depth).max(self.t.motion.spread * 0.75);
+        let orbit_floor = low.z.min(rim_back) - orbit_depth;
+
+        let x_midline = -self.center.x / self.scale.x;
+        let left_target = (left - 0.35).max(x_midline + margin).min(left);
+        let right_target = right + 0.35;
+        let box_for = |x: [f64; 2]| BackingBox {
+            x,
+            height,
+            orbit_floor,
+            margin,
+        };
+        let wide_box = box_for([left_target - margin, right_target + margin]);
+        let core_box = box_for([left, right]);
+
+        let shifts = self.backing_pose_shifts(face);
+        let poses = self.backing_poses(face, &shifts, &wide_box);
+        let (offset, _) = super::frame::surface_plane(&rim);
+        let rows = self.t.mesh.socket_rows.max(7);
+        let ys: Vec<f64> = (0..rows)
+            .map(|r| -height + 2. * height * r as f64 / (rows - 1) as f64)
+            .collect();
+        let z_left_col = self.column_front_z(&poses, left, &ys, offset, skin_clear, orbit_floor);
+        let z_right_col = self.column_front_z(&poses, right, &ys, offset, skin_clear, orbit_floor);
+        let col_min = z_left_col
+            .iter()
+            .chain(&z_right_col)
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        let anterior_min = Self::anterior_box_min(&poses, &core_box, col_min);
         let front_limit = low.z.min(anterior_min);
         far = far.min(anterior_min - margin);
         let far_ceiling = front_limit - margin;
         if far < front_limit - 1e-4
-            && let Some(rear_z) = self.rear_obstacle_z(
-                face,
-                &poses,
-                [left, right],
-                height,
-                [far - margin, front_limit - 1e-4],
-                orbit_floor,
-            )
+            && let Some(rear_z) =
+                self.rear_obstacle_z(face, &shifts, &poses, &core_box, [far - margin, front_limit - 1e-4])
         {
-            let target = if rear_z + margin <= far_ceiling {
+            far = far.max(if rear_z + margin <= far_ceiling {
                 rear_z + margin
             } else {
                 f64::midpoint(rear_z, front_limit)
-            };
-            far = far.max(target);
+            });
         }
-        let front = [[z_bot_left, z_bot_right], [z_top_left, z_top_right]];
-        let mut xyz = Vec::with_capacity(8);
-        let mut uv = Vec::with_capacity(8);
-        for (row, y) in [-height, height].into_iter().enumerate() {
-            for (i, (x, z)) in [(left, front[row][0]), (left, far), (right, far), (right, front[row][1])]
+        let lat_box = box_for([right, right_target]);
+        let lateral_rear_z = self.rear_obstacle_z(face, &shifts, &poses, &lat_box, [far - margin, front_limit - 1e-4]);
+
+        let spec = BackingRowSpec {
+            left,
+            right,
+            left_target,
+            right_target,
+            far,
+            lateral_rear_z,
+            optics: &optics_tris,
+            margin,
+            skin_clear,
+        };
+        let right_lips = Self::tuck_lateral_lips(&poses, &spec, &ys);
+        let mut xyz = Vec::with_capacity(rows * BACKING_COLS);
+        let mut uv = Vec::with_capacity(rows * BACKING_COLS);
+        for (r, &y) in ys.iter().enumerate() {
+            for (c, (x, z)) in Self::backing_row_profile(&poses, &spec, y, right_lips[r], z_left_col[r], z_right_col[r])
                 .into_iter()
                 .enumerate()
             {
                 xyz.push(DVec3::new(x, y, z));
-                uv.push(DVec2::new(i as f64 / 3., 0.5 - y / (2. * height)));
+                uv.push(DVec2::new(
+                    c as f64 / (BACKING_COLS - 1) as f64,
+                    0.5 - y / (2. * height),
+                ));
             }
         }
+        let colliders = self.backing_colliders(face, &shifts, &poses, &xyz, far, &wide_box);
+        Self::clear_backing_crossings(&colliders, &mut xyz, rows, [left, right], margin);
         Patch {
+            follow: Follow::Vertex(vec![None; xyz.len()]),
+            triangles: nondegenerate_strip(&xyz, rows, BACKING_COLS),
             xyz,
-            triangles: strip(2, 4, false),
             uv,
-            follow: Follow::Vertex(vec![None; 8]),
         }
     }
 

@@ -19,6 +19,7 @@ from kata.kernels.stroke.line import (
     XYZ,
     Curve,
     Surface,
+    crown,
     dot,
     knots,
     profile,
@@ -48,6 +49,10 @@ _ALONG = (0.7, 0.98)
 _ADVANCE = 0.05
 _SEARCH_STEPS = 12
 _STEP_MIN = 1e-9
+_DEPTH_EPS = 1e-7
+_CONCAVE_LIMIT = 0.75
+_RIBBON_COLS = 3
+_BEVEL_RIBBON_COLS = 5
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,7 @@ class Stroke:
     # The state its places are in.
     base: str = REST
     rear_share: float = 0.0
+    bevel: float = 0.0
     normals: str = "skin"
     snap_boundary: bool = True
     under: float = 0.0
@@ -144,6 +150,7 @@ class Drawn:
             "states": {name: points for name, points in self.states.items() if name != REST},
             "uvs": box[:2] + self.uv * (box[2:] - box[:2]),
             "closed": self.front is None,
+            "cap_ends": self.front is None,
             "normals": self.normals.get(REST),
             "state_normals": {name: normals for name, normals in self.normals.items() if name},
             "flip": not outside,
@@ -214,14 +221,16 @@ class _Hanging:
         # Turned over on the other side, so that a picture on the strokes is mirrored with them.
         across = self.stroke.sign * unit((1 - run) * across + run * flat)
         half = profile(self.stroke.width, self.at)[:, None] / 2
-        columns = np.linspace(0, 1, 3)
+        has_depth = self.stroke.depth is not None and bool(self.stroke.depth.any())
+        columns = np.linspace(0, 1, _BEVEL_RIBBON_COLS if self.stroke.bevel > 0.0 and has_depth else _RIBBON_COLS)
+        taper = crown(2 * columns - 1, self.stroke.bevel)
         grids = {}
         for name, line in self.lines.items():
             ahead = unit(np.gradient(line, axis=0))
             over = turned(across, heading, ahead)
             wide = over * half
             grid = line[:, None] + wide[:, None] * (2 * columns - 1)[:, None]
-            grids[name] = _card(self.stroke, grid, self.at, self.stroke.sign * np.cross(ahead, over))
+            grids[name] = _card(self.stroke, grid, self.at, self.stroke.sign * np.cross(ahead, over), taper)
         return self._finish(grids, t, columns)
 
     def sheet(self) -> Drawn:
@@ -234,6 +243,7 @@ class _Hanging:
         # Choose one face for the entire blade, including poses where it turns past the viewer.
         raw = np.cross(np.gradient(edge, axis=0), edge - self._on(t, REST))
         side = -1 if dot(raw, facing).sum() < 0 else 1
+        taper = (1 - _SHEET) * crown(2 * _SHEET - 1, self.stroke.bevel)
         for name, edge in self.lines.items():
             root = self._on(t, name)
             reach = edge - root
@@ -241,7 +251,7 @@ class _Hanging:
             up = near @ raw
             up = side * unit(up - unit(reach) * dot(up, unit(reach)))
             grid = root[:, None] + reach[:, None] * _SHEET[:, None]
-            grids[name] = _card(self.stroke, grid, self.at, up, 1 - _SHEET)
+            grids[name] = _card(self.stroke, grid, self.at, up, taper)
         return self._finish(grids, t, _SHEET)
 
     def _finish(self, grids: dict[str, Array], t: Array, columns: Array) -> Drawn:
@@ -257,11 +267,39 @@ class _Hanging:
         return Drawn(grids, uv, front, follow, self.relative(), body, landed=landed, clearance=extra, facing=facing)
 
 
+def _safe_extrude_depth(grid: Array, front: Array, depth: Array, rear_share: float) -> Array:
+    """Cap thickness below the concave bend radius so tightly curled 3D strokes never fold across their evolute."""
+    if len(depth) < len(("a", "b")) or not depth.any():
+        return depth
+    center = grid.mean(axis=1)
+    step = np.diff(center, axis=0)
+    ds = np.linalg.norm(step, axis=1)
+    tangent = unit(step)
+    turn = (np.diff(front, axis=0) * tangent).sum(axis=1)
+    capped = depth.copy()
+    front_share = 1.0 - rear_share
+    for share, signed in ((front_share, -turn), (rear_share, turn)):
+        if share <= 0.0:
+            continue
+        concave = (ds > _STEP_MIN) & (signed > _STEP_MIN)
+        if not concave.any():
+            continue
+        limit = np.full_like(ds, np.inf)
+        limit[concave] = _CONCAVE_LIMIT * ds[concave] / (signed[concave] * share)
+        capped[:-1] = np.minimum(capped[:-1], limit)
+        capped[1:] = np.minimum(capped[1:], limit)
+    return capped
+
+
 def _card(stroke: Stroke, grid: Array, at: Array, front: Array, taper: Array | float = 1.0) -> Array:
     depth = profile(stroke.depth, at)
+    scale = np.asarray(taper, dtype=float)
+    row_scale = scale.max(axis=1) if scale.ndim == len(("r", "c")) else 1.0
+    depth = np.where(depth * row_scale < _DEPTH_EPS, 0.0, depth)
     if not depth.any():
         return grid
-    offset = (depth[:, None] * taper)[..., None] * front[:, None]
+    depth = _safe_extrude_depth(grid, front, depth, stroke.rear_share)
+    offset = (depth[:, None] * scale)[..., None] * front[:, None]
     back = grid - stroke.rear_share * offset
     return np.concatenate([back + offset, back[:, ::-1]], axis=1)
 
@@ -355,10 +393,20 @@ class _Grown:
             if self._on(self.body.arm(REST), start) @ toward < 0:
                 side = -1.0
 
+        root_depth = (
+            float(
+                profile(self.stroke.depth, np.array([0.0]))[0]
+                * (float(self.width[0] / broad) if len(self.stroke.depth) == 1 else 1.0)
+            )
+            if self.stroke.depth is not None
+            else 0.0
+        )
+        root_lift = self.stroke.lift + self.stroke.rear_share * root_depth
+
         def root(state: str) -> Array:
             fraction = 0.0 if self.body.filling else 0.5
             edge = self.body.line(state) + side * (fraction - self.stroke.under) * self.body.arm(state)
-            return np.asarray(self._on(edge + self.stroke.lift * self.body.out(state), span))
+            return np.asarray(self._on(edge + root_lift * self.body.out(state), span))
 
         def line(state: str) -> Array:
             return np.concatenate([root(state).mean(axis=0, keepdims=True), self._controls(state)[1:]])
@@ -366,7 +414,14 @@ class _Grown:
         rest = line(REST)
         places = knots(rest)
         at = self.stroke.rows(spline(rest, places, self.stroke.rows(rest)))
-        taper = (profile(self.width, at) / broad)[:, None, None]
+        width_share = profile(self.width, at) / broad
+        taper = width_share[:, None, None]
+        transverse = crown(2 * _POINT - 1, self.stroke.bevel)
+        card_taper: Array = (
+            width_share[:, None] * transverse[None, :]
+            if self.stroke.depth is not None and len(self.stroke.depth) == 1
+            else transverse
+        )
 
         def grid(state: str) -> Array:
             base = root(state)
@@ -382,7 +437,7 @@ class _Grown:
             across = unit(edge + (square - edge) * np.minimum(1, at / _RISE)[:, None])
             wide = (off @ edge)[:, None]
             points, normals = _nonfolding_grown(_Sweep(path, base, off, edge, across, wide, taper, out))
-            return _card(self.stroke, points, at, normals)
+            return _card(self.stroke, points, at, normals, card_taper)
 
         t = np.full(len(at), start)
         states = {name: grid(name) for name in self.names}

@@ -203,6 +203,7 @@ def kernel_mouth_rig(
     lips: Mapping[str, Any],
     opening: Mapping[str, Any] | None,
     joints: Mapping[str, str],
+    keep_existing: bool,
 ) -> tuple[Part, Skeleton, dict[str, list[tuple[str, float]]], dict[str, Any], dict[str, Any]]: ...
 def kernel_mouth_layers(
     face: Part,

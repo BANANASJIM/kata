@@ -764,6 +764,23 @@ def _drive_mouth_attachments(
     return driven
 
 
+def _prepare_mouth_source(
+    face: Geometry, clean_lips: Mapping[str, Any], keep_existing: object
+) -> tuple[Geometry, bool]:
+    if not isinstance(keep_existing, bool | np.bool_):
+        message = f"keep_existing must be a bool, got {type(keep_existing).__name__}"
+        raise TypeError(message)
+    keep = bool(keep_existing)
+    if keep:
+        return face, True
+    drop_derived = {
+        packing.MORPH + name: None
+        for name in _DERIVED_MOUTH_EXPRESSIONS
+        if name not in clean_lips and packing.MORPH + name in face.point
+    }
+    return (face.replace(point=drop_derived) if drop_derived else face), False
+
+
 @register(id="mouth_rig", fields={"design": native.mouth_design}, point_sources=points_by_output("attachments"))
 def mouth_rig(  # noqa: PLR0913
     face: Geometry,
@@ -774,6 +791,7 @@ def mouth_rig(  # noqa: PLR0913
     opening: Mapping[str, Any] | None = None,
     attachments: Mapping[str, Geometry] | None = None,
     joints: Mapping[str, str] | None = None,
+    keep_existing: bool = True,
 ) -> tuple[dict[str, Geometry | Skeleton | Data], dict[str, Any]]:
     """Seal the resting lip profile, tag mouth curves, and author VRM 1.0 viseme and expression morphs.
 
@@ -790,9 +808,10 @@ def mouth_rig(  # noqa: PLR0913
     `attachments` by `mouth_layers` role to return those parts skinned and driven by matching morphs: the
     upper arch stays fixed on the head, while the lower arch and tongue follow the jaw pivot.
 
-    Re-running `mouth_rig` on a previously rigged face preserves hand-sculpted edits made to generated morphs unless
-    their state is explicitly redrawn in `lips`. Pre-authored mouth morphs already present on the input face are
-    retained unless redrawn in `lips` and listed in `report["kept"]`.
+    With `keep_existing=True` (default), pre-authored mouth morphs already present on the input face are retained
+    unless redrawn in `lips` and listed in `report["kept"]`, and re-running `mouth_rig` on a previously rigged face
+    preserves hand-sculpted edits made to generated morphs unless redrawn in `lips`. Pass `keep_existing=False` to
+    regenerate all default visemes and derived mouth expressions cleanly from the current face.
 
     See also: `mouth_layers` for the oral cavity, stylized dental arches, and tongue; `expression_mix`.
 
@@ -811,16 +830,18 @@ def mouth_rig(  # noqa: PLR0913
     clean_lips = _validate_mouth_lips(lips)
     clean_opening = _validate_mouth_opening(opening)
     clean_joints = _validate_str_mapping(joints, "joints")
+    source_face, keep = _prepare_mouth_source(face, clean_lips, keep_existing)
 
     known: dict[str, Any]
     mesh, rig, binds, report, known = native.mouth_rig(
-        _mouth_mesh(face),
+        _mouth_mesh(source_face),
         packing.from_skeleton(skeleton) if skeleton else None,
         _remembered(face, "mouth") if "mouth" in face.whole else None,
         clean_design,
         clean_lips,
         clean_opening,
         clean_joints,
+        keep_existing=keep,
     )
     result = packing.appended_skeleton(skeleton, rig)
     expressions: dict[str, Any] = {
@@ -838,7 +859,7 @@ def mouth_rig(  # noqa: PLR0913
     known["made"] = _noted(made, known_morphs)
     known["told"] = report["lips"]
 
-    changes, lost = _by_hand(face, _mouth_width(face), whole_key="mouth", step_name="mouth_rig")
+    changes, lost = _by_hand(face, _mouth_width(face), whole_key="mouth", step_name="mouth_rig") if keep else ({}, "")
     given = Data(dict(clean_lips)).to_plain()
     before = face.whole.get("mouth", {}).get("told", {})
     drawn = {name for name, line in given.items() if name not in before or line != Data(before[name]).to_plain()}

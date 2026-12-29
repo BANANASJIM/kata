@@ -177,9 +177,10 @@ def sheets(grids: Mapping[str, Any]) -> tuple[Geometry, dict[str, Any]]:
 
     Down cross across faces out (unless reversed by `flip`; `mirror` reflects X in every state and corrects
     winding). `grids` maps each name to `{rows: [R, C, 3], states?: {name: [R, C, 3]}, uvs?: [R, C, 2], closed?,
-    flip?, mirror?}`. `closed=True` repeats the first column at the end for a seam, so custom `uvs` must supply
-    `C + 1` pairs per row. Writes `corner["uv"]`, `corner["normal"]`, `point["morph/<state>"]` and
-    `face["region/<name>"]`, and returns `(geometry, {"charts": ...})`.
+    cap_ends?, flip?, mirror?}`. `closed=True` repeats the first column at the end for a seam, so custom `uvs` must
+    supply `C + 1` pairs per row. `cap_ends=True` (with `closed=True`) closes non-degenerate end rings with outward
+    cap triangles and pairs opposing front/back diagonals on even-column strips. Writes `corner["uv"]`,
+    `corner["normal"]`, `point["morph/<state>"]` and `face["region/<name>"]`, and returns `(geometry, {"charts": ...})`.
 
     >>> g, report = sheets({"tile": {"rows": [[[0, 1, 0], [1, 1, 0]], [[0, 0, 0], [1, 0, 0]]]}})
     >>> len(g.face["size"]), sorted(report["charts"])

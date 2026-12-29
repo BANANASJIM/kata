@@ -131,6 +131,7 @@ pub(super) fn kernel_mouth_rig<'py>(
     lips: &Bound<'py, PyAny>,
     opening: Option<&Bound<'py, PyAny>>,
     joints: BTreeMap<String, String>,
+    keep_existing: bool,
 ) -> PyResult<Rigged<'py>> {
     let ctx = mouth::build::Context {
         skeleton: skeleton.map(|s| s.inner.clone()),
@@ -143,6 +144,7 @@ pub(super) fn kernel_mouth_rig<'py>(
         from_python_opt(design, "design")?.as_ref(),
         &from_python(lips, "lips")?,
         from_python_opt(opening, "opening")?.as_ref(),
+        keep_existing,
     )
     .map_err(input)?;
     Ok((

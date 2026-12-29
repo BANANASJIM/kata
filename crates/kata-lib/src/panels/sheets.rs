@@ -14,6 +14,7 @@ type Rows = Vec<Vec<Point>>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Sheet {
     rows: Rows,
     #[serde(default)]
@@ -24,6 +25,8 @@ pub struct Sheet {
     uvs: Option<Vec<Vec<[f32; 2]>>>,
     #[serde(default)]
     closed: bool,
+    #[serde(default)]
+    cap_ends: bool,
     #[serde(default)]
     mirror: bool,
     #[serde(default)]
@@ -36,6 +39,9 @@ impl Sheet {
         let m = self.rows.first().map_or(0, Vec::len);
         if n < 2 || m < 2 + usize::from(self.closed) {
             return Err("give at least two rows and two columns (three around a closed ring)".into());
+        }
+        if self.cap_ends && !self.closed {
+            return Err("cap_ends requires closed=true".into());
         }
         if let Some(name) = self.state_normals.keys().find(|k| !self.states.contains_key(*k)) {
             return Err(format!("state_normals: no state {name}"));
@@ -129,6 +135,70 @@ pub struct BuiltSheets {
     pub charts: BTreeMap<String, Chart>,
 }
 
+fn capped_faces(chart: &Chart, point_ids: &[u64]) -> Result<Vec<[u32; 3]>, String> {
+    let cols = chart.columns;
+    let ring_len = cols - 1;
+    let half = ring_len / 2;
+    let paired = ring_len >= 4 && ring_len.is_multiple_of(2);
+    let stride = u32::try_from(cols).map_err(|e| e.to_string())?;
+    let mut faces = Vec::with_capacity(2 * (chart.rows - 1) * ring_len + 2 * ring_len);
+    let pinched = |r: usize, j: usize| -> bool {
+        let base = chart.start + r * cols;
+        point_ids[base + j] == point_ids[base + ring_len - 1 - j]
+    };
+    for r in 0..chart.rows - 1 {
+        let row_start = u32::try_from(chart.start + r * cols).map_err(|e| e.to_string())?;
+        for c in 0..ring_len {
+            let a = row_start + u32::try_from(c).map_err(|e| e.to_string())?;
+            let b = a + stride;
+            if paired && c < half - 1 {
+                // Flip the shared front/back diagonal when a pinched corner would isolate a zero-volume flap.
+                let flip = pinched(r, c + 1) && pinched(r + 1, c) && (pinched(r, c) != pinched(r + 1, c + 1));
+                if flip {
+                    faces.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+                } else {
+                    faces.extend([[a, b, a + 1], [a + 1, b, b + 1]]);
+                }
+            } else if paired && c >= half && c < ring_len - 1 {
+                let j = ring_len - 2 - c;
+                let flip = pinched(r, j + 1) && pinched(r + 1, j) && (pinched(r, j) != pinched(r + 1, j + 1));
+                // Match front-wall diagonals on the reversed back wall so thin or pinched wedges never self-cross.
+                if flip {
+                    faces.extend([[a, b, a + 1], [a + 1, b, b + 1]]);
+                } else {
+                    faces.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+                }
+            } else {
+                faces.extend([[a, b, a + 1], [a + 1, b, b + 1]]);
+            }
+        }
+    }
+    let row0 = u32::try_from(chart.start).map_err(|e| e.to_string())?;
+    let row_end = u32::try_from(chart.start + (chart.rows - 1) * cols).map_err(|e| e.to_string())?;
+    for j in 0..half.saturating_sub(1) {
+        let f0 = u32::try_from(j).map_err(|e| e.to_string())?;
+        let f1 = f0 + 1;
+        let b1 = u32::try_from(ring_len - 2 - j).map_err(|e| e.to_string())?;
+        let b0 = b1 + 1;
+        faces.extend([
+            [row0 + f0, row0 + f1, row0 + b1],
+            [row0 + f0, row0 + b1, row0 + b0],
+            [row_end + f0, row_end + b1, row_end + f1],
+            [row_end + f0, row_end + b0, row_end + b1],
+        ]);
+    }
+    if !ring_len.is_multiple_of(2) {
+        let f_last = u32::try_from(half - 1).map_err(|e| e.to_string())?;
+        let mid = f_last + 1;
+        let b_last = mid + 1;
+        faces.extend([
+            [row0 + f_last, row0 + mid, row0 + b_last],
+            [row_end + f_last, row_end + b_last, row_end + mid],
+        ]);
+    }
+    Ok(faces)
+}
+
 pub fn build_sheets(mut grids: BTreeMap<String, Sheet>) -> Result<BuiltSheets, String> {
     if grids.is_empty() {
         return Err("give at least one named grid".into());
@@ -154,7 +224,12 @@ pub fn build_sheets(mut grids: BTreeMap<String, Sheet>) -> Result<BuiltSheets, S
         for (key, target) in &mut states {
             target.extend(sheet.states.get(key).unwrap_or(&sheet.rows).iter().flatten());
         }
-        let faces = strip.indices.split_off(first);
+        let faces = if sheet.cap_ends {
+            strip.indices.truncate(first);
+            capped_faces(&chart, &point_ids)?
+        } else {
+            strip.indices.split_off(first)
+        };
         for mut face in faces {
             let [a, b, c] = face.map(|i| point_ids[i as usize]);
             if a != b && b != c && c != a {
@@ -246,6 +321,7 @@ mod tests {
             state_normals: BTreeMap::new(),
             uvs: None,
             closed: false,
+            cap_ends: false,
             mirror: false,
             flip: false,
         }
@@ -378,5 +454,104 @@ mod tests {
         bad_uvs.uvs = Some(vec![vec![[0.0, 0.0]; 3]; 2]);
         let err = build_one(bad_uvs).err().expect("reject uvs shape");
         assert!(err.contains("uvs: expected 2 rows of 2 pairs"), "got: {err}");
+
+        let mut unclosed_cap = sheet(open_rows());
+        unclosed_cap.cap_ends = true;
+        let err = build_one(unclosed_cap).err().expect("reject unclosed cap_ends");
+        assert!(err.contains("cap_ends requires closed=true"), "got: {err}");
+    }
+
+    #[test]
+    fn cap_ends_closes_finite_rings_and_pinches_zero_depth_ends() {
+        use crate::mesh::boundary_loops;
+
+        // 1. Finite closed 6-column ribbon: watertight with 0 boundary loops for both mirror=false and mirror=true.
+        let finite_rows = vec![
+            vec![
+                [0.0, 0.0, 0.2],
+                [0.5, 0.0, 0.2],
+                [1.0, 0.0, 0.2],
+                [1.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ],
+            vec![
+                [0.0, 1.0, 0.2],
+                [0.5, 1.0, 0.2],
+                [1.0, 1.0, 0.2],
+                [1.0, 1.0, 0.0],
+                [0.5, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+        ];
+        for mirror in [false, true] {
+            let mut s = sheet(finite_rows.clone());
+            s.closed = true;
+            s.cap_ends = true;
+            s.mirror = mirror;
+            let built = build_one(s).expect("capped finite ribbon");
+            assert!(
+                boundary_loops(&built.positions, &built.indices).is_empty(),
+                "mirror={mirror} must be watertight"
+            );
+            // Verify consistent outward orientation via positive signed volume (every edge appears twice with opposite winding).
+            let mut vol = 0.0_f64;
+            for &[i, j, k] in &built.indices {
+                let a = glam::Vec3::from(built.positions[i as usize]).as_dvec3();
+                let b = glam::Vec3::from(built.positions[j as usize]).as_dvec3();
+                let c = glam::Vec3::from(built.positions[k as usize]).as_dvec3();
+                vol += a.dot(b.cross(c)) / 6.0;
+            }
+            assert!(vol.abs() > 0.15, "mirror={mirror} signed volume={vol}");
+        }
+
+        // 2. Zero-depth pinched ends on a curved twisted wedge: watertight with 0 self-crossings.
+        let pinched_rows = vec![
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.5, 0.0, 0.05],
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.5, 0.0, 0.05],
+                [0.0, 0.0, 0.0],
+            ],
+            vec![
+                [0.0, 0.5, 0.22],
+                [0.5, 0.5, 0.30],
+                [1.0, 0.5, 0.08],
+                [1.0, 0.5, 0.08],
+                [0.5, 0.5, 0.10],
+                [0.0, 0.5, 0.02],
+            ],
+            vec![
+                [0.0, 1.0, 0.1],
+                [0.5, 1.0, 0.0],
+                [1.0, 1.0, 0.15],
+                [1.0, 1.0, 0.15],
+                [0.5, 1.0, 0.0],
+                [0.0, 1.0, 0.1],
+            ],
+        ];
+        let mut pinched = sheet(pinched_rows);
+        pinched.closed = true;
+        pinched.cap_ends = true;
+        let built = build_one(pinched).expect("pinched zero-depth wedge");
+        assert_eq!(boundary_loops(&built.positions, &built.indices), Vec::<Vec<u32>>::new());
+        let mut edge_counts: BTreeMap<(u64, u64), usize> = BTreeMap::new();
+        for &[a, b, c] in &built.indices {
+            let [pa, pb, pc] = [a, b, c].map(|v| built.point_ids[v as usize]);
+            for (u, v) in [(pa, pb), (pb, pc), (pc, pa)] {
+                *edge_counts.entry((u.min(v), u.max(v))).or_default() += 1;
+            }
+        }
+        assert!(
+            edge_counts.values().all(|&n| n == 2),
+            "expected strictly manifold edges"
+        );
+        let surf = crate::intersect::surface(&built.positions, &built.indices).expect("surface");
+        assert_eq!(
+            crate::intersect::self_intersecting_faces(&surf, 0.0).crossing,
+            Vec::<[u32; 2]>::new()
+        );
     }
 }

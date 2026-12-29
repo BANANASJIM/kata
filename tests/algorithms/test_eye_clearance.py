@@ -7,7 +7,8 @@ import pytest
 
 from kata.algorithms import face, mesh, rig, skin
 from kata.core import packing
-from kata.core.value import Data
+from kata.core.value import Data, Geometry
+from kata.kernels import native
 from tests.algorithms.face_fixtures import face_mask
 
 
@@ -187,3 +188,133 @@ def test_optic_setback_clears_lid_return_across_swept_morph_gaze() -> None:
             for role in ("iris", "cornea"):
                 optic = skin.pose_skin(parts[role], bones, pose=gaze, rest=skeleton)
                 assert len(mesh.intersecting_faces(optic, lid, touch=0)["crossing"]) == 0, (role, yaw, pitch, blink)
+
+
+def _head_with_ear_and_skull() -> Geometry:
+    base = face_mask()
+    ear_and_skull = np.array(
+        [
+            [0.044, 0.000, 0.006],
+            [0.064, 0.000, 0.006],
+            [0.064, 0.022, 0.006],
+            [0.044, 0.022, 0.006],
+            [0.044, 0.000, 0.002],
+            [0.064, 0.000, 0.002],
+            [0.064, 0.022, 0.002],
+            [0.044, 0.022, 0.002],
+            [0.015, -0.012, -0.025],
+            [0.068, -0.012, -0.025],
+            [0.068, 0.030, -0.025],
+            [0.015, 0.030, -0.025],
+        ],
+        dtype=np.float32,
+    )
+    mirrored = ear_and_skull * np.array([-1.0, 1.0, 1.0], dtype=np.float32)
+    quads_l = np.array([[0, 1, 2, 3], [7, 6, 5, 4], [11, 10, 9, 8]], dtype=np.uint32)
+    quads_r = quads_l[:, ::-1] + len(ear_and_skull)
+    extras = Geometry.polygons(np.r_[ear_and_skull, mirrored], np.r_[quads_l, quads_r].reshape(-1), 4)
+    head, _ = mesh.combine(face=base, extras=extras)
+    assert isinstance(head, Geometry)
+    return head
+
+
+def _assert_socket_sightlines_closed(g: Geometry, parts: dict[str, Geometry], *, include_lid: bool = False) -> None:
+    f_pos, f_tris = g.point["position"], packing.triangles(g)
+    layer_names = ("sclera", "backing", "iris", "lid") if include_lid else ("sclera", "backing", "iris")
+    eye_parts = [parts[name] for name in layer_names]
+    eye_pos = np.vstack([p.point["position"] for p in eye_parts]).astype(np.float32)
+    off = 0
+    tris_list = []
+    for p in eye_parts:
+        tris_list.append(packing.triangles(p) + off)
+        off += len(p.point["position"])
+    eye_tris = np.vstack(tris_list).astype(np.uint32)
+
+    upper_names = sorted(k for k in g.whole["landmarks"] if k.startswith("eye.L.upper."))
+    lower_names = sorted(k for k in g.whole["landmarks"] if k.startswith("eye.L.lower."))
+    rows = packing.anchor_rows(g, [g.whole["landmarks"][k] for k in upper_names + lower_names])
+    rim_pts = np.einsum("nk,nkc->nc", [r["barycentric"] for r in rows], f_pos[f_tris[[r["face"] for r in rows]]])
+    center, span = rim_pts.mean(axis=0), np.ptp(rim_pts, axis=0)
+    rim_back_z = float(rim_pts[:, 2].min())
+
+    for yaw_deg in (42.0, -42.0, 85.0, 89.0):
+        rad = np.radians(yaw_deg)
+        cam_dir = np.array([np.sin(rad), 0.0, np.cos(rad)])
+        ray_dir = -cam_dir
+        right_ax = np.array([np.cos(rad), 0.0, -np.sin(rad)])
+        uu, vv = np.meshgrid(
+            np.linspace(-0.6 * span[0], 0.6 * span[0], 41), np.linspace(-0.6 * span[1], 0.6 * span[1], 31)
+        )
+        targets = center + uu.reshape(-1, 1) * right_ax + vv.reshape(-1, 1) * np.array([0.0, 1.0, 0.0])
+        origins = targets + cam_dir * 0.2
+        dirs = np.broadcast_to(ray_dir, origins.shape).astype(np.float32)
+        f_hits = native.ray_hits(f_pos, f_tris, origins.astype(np.float32), dirs, all_hits=True)
+        e_hits = native.ray_hits(eye_pos, eye_tris, origins.astype(np.float32), dirs, all_hits=True)
+        first_ff = np.full(len(origins), np.inf)
+        first_fb = np.full(len(origins), np.inf)
+        if len(f_hits["ray"]):
+            tri_pts = f_pos[f_tris[f_hits["triangle_row"]]]
+            front = (np.cross(tri_pts[:, 1] - tri_pts[:, 0], tri_pts[:, 2] - tri_pts[:, 0]) @ ray_dir) < 0
+            np.minimum.at(first_ff, f_hits["ray"][front], f_hits["distance"][front])
+            np.minimum.at(first_fb, f_hits["ray"][~front], f_hits["distance"][~front])
+        first_eye = np.full(len(origins), np.inf)
+        if len(e_hits["ray"]):
+            e_pts = eye_pos[eye_tris[e_hits["triangle_row"]]]
+            e_front = (np.cross(e_pts[:, 1] - e_pts[:, 0], e_pts[:, 2] - e_pts[:, 0]) @ ray_dir) < 0
+            np.minimum.at(first_eye, e_hits["ray"][e_front], e_hits["distance"][e_front])
+        assert int(((first_eye < first_ff) & (first_eye < first_fb)).sum()) > 50, yaw_deg
+        fb_leaks = np.where((first_fb < first_ff) & (first_fb < first_eye))[0]
+        if include_lid or yaw_deg >= 0.0:
+            assert len(fb_leaks) == 0, (yaw_deg, include_lid, len(fb_leaks))
+        else:
+            # Without a morphing lid wall, only rays grazing inside the blink-swept outer lid rim may
+            # touch the anterior cheek back-face; zero rays may escape to the rear temple, ear, or skull.
+            leak_pts = origins[fb_leaks] + first_fb[fb_leaks, None] * ray_dir
+            assert int((leak_pts[:, 2] < rim_back_z - 0.006).sum()) == 0, (yaw_deg, leak_pts)
+        if yaw_deg >= 85.0:
+            t_mid = -origins[:, 0] / ray_dir[0]
+            p_mid = origins + t_mid[:, None] * ray_dir
+            in_socket = (
+                (p_mid[:, 1] >= rim_pts[:, 1].min())
+                & (p_mid[:, 1] <= rim_pts[:, 1].max())
+                & (p_mid[:, 2] >= rim_pts[:, 2].min())
+                & (p_mid[:, 2] <= rim_pts[:, 2].max())
+            )
+            assert int((in_socket & np.isinf(first_eye) & (first_ff > t_mid)).sum()) == 0, yaw_deg
+
+
+def test_eye_backing_closes_oblique_and_profile_sightlines_without_skin_crossings() -> None:
+    head = _head_with_ear_and_skull()
+    for lid_depth, roles, include_lid in (
+        (0.004, ["iris", "sclera"], False),
+        (0.04, ["iris", "sclera", "lid"], True),
+    ):
+        design = {
+            "gaze_mode": "morph",
+            "turn_deg": 10.0,
+            "iris_depth": 0.14,
+            "sclera_depth": 0.26,
+            "lid_depth": lid_depth,
+            "lid_shadow": 0.0,
+        }
+        values, _ = face.eye_rig(head, design=design)
+        g, skeleton, table = values["face"], values["skeleton"], values["expressions"]
+        assert isinstance(g, Geometry)
+        parts, _ = face.eye_layers(g, skeleton, roles=roles, backing=True)
+        backing = parts["backing"]
+
+        assert len(mesh.intersecting_faces(backing, touch=0)["crossing"]) == 0
+        for role in roles:
+            assert len(mesh.intersecting_faces(backing, parts[role], touch=0)["crossing"]) == 0, (lid_depth, role)
+        for blink in (0.0, 0.5, 1.0):
+            gaze = face.eye_gaze(skeleton, table, blink=blink)
+            bones = rig.pose_skeleton(skeleton, pose=gaze)
+            posed_face = skin.pose_skin(g, bones, pose=gaze, rest=skeleton)
+            assert len(mesh.intersecting_faces(backing, posed_face, touch=0)["crossing"]) == 0, (lid_depth, blink)
+        for state in ("eye.smile", "eye.wide", "eye.squint"):
+            gaze = face.eye_gaze(skeleton, table, mix={state: 1.0})
+            bones = rig.pose_skeleton(skeleton, pose=gaze)
+            posed_face = skin.pose_skin(g, bones, pose=gaze, rest=skeleton)
+            assert len(mesh.intersecting_faces(backing, posed_face, touch=0)["crossing"]) == 0, (lid_depth, state)
+
+        _assert_socket_sightlines_closed(g, parts, include_lid=include_lid)
