@@ -7,6 +7,7 @@ import pytest
 
 import kata
 from kata.algorithms import face, rig, skin
+from kata.core import packing
 from kata.core.value import Geometry
 from kata.kernels import native
 from tests.algorithms.face_fixtures import face_mask
@@ -385,3 +386,43 @@ def test_mouth_rig_audits_attachment_crossings_across_rest_and_visemes() -> None
             break
     else:
         pytest.fail("expected a forward tongue offset that clears rest but crosses during a mouth viseme")
+
+
+def _lip_chain_xy(g: Geometry, edge: str, state: str) -> np.ndarray[Any, Any]:
+    names = sorted(name for name in g.whole["landmarks"] if name.startswith(f"mouth.{edge}."))
+    rows = packing.anchor_rows(g, [g.whole["landmarks"][name] for name in names])
+    verts = [int(packing.triangles(g)[row["face"], np.argmax(row["barycentric"])]) for row in rows]
+    pts = np.asarray(g.point["position"] + g.point[f"morph/{state}"], dtype=np.float64)[verts]
+    return pts[np.argsort(pts[:, 0])]
+
+
+def test_vowel_visemes_are_rounded_bowls_with_distinct_spread_widths() -> None:
+    out, report = face.mouth_rig(face_mask())
+    rigged = out["face"]
+    assert isinstance(rigged, Geometry)
+    visemes = report["measurements"]["visemes"]
+
+    for name in ("mouth.ou", "mouth.oh", "mouth.open", "mouth.aa", "mouth.ih", "mouth.ee"):
+        vm = visemes[name]
+        assert vm["lip_crossings"] == 0, name
+        assert vm["self_intersections"] == 0, name
+        assert vm["reversed_triangles"] == 0, name
+
+    for name in ("mouth.ou", "mouth.oh", "mouth.open", "mouth.aa"):
+        up = _lip_chain_xy(rigged, "upper", name)
+        lo = _lip_chain_xy(rigged, "lower", name)
+        x_lo, x_hi = float(up[0, 0]), float(up[-1, 0])
+        x_mid = 0.5 * (x_lo + x_hi)
+        x_q1 = x_lo + 0.25 * (x_hi - x_lo)
+        x_q3 = x_lo + 0.75 * (x_hi - x_lo)
+        h_center = float(np.interp(x_mid, up[:, 0], up[:, 1]) - np.interp(x_mid, lo[:, 0], lo[:, 1]))
+        h_q1 = float(np.interp(x_q1, up[:, 0], up[:, 1]) - np.interp(x_q1, lo[:, 0], lo[:, 1]))
+        h_q3 = float(np.interp(x_q3, up[:, 0], up[:, 1]) - np.interp(x_q3, lo[:, 0], lo[:, 1]))
+        bowl_ratio = 0.5 * (h_q1 + h_q3) / h_center
+        assert bowl_ratio >= 0.65, (name, bowl_ratio, h_center, h_q1, h_q3)
+
+    widths = {name: visemes[name]["opening_width_m"] for name in ("mouth.ih", "mouth.ee", "mouth.ou", "mouth.oh")}
+    assert widths["mouth.ih"] > widths["mouth.ou"]
+    assert widths["mouth.ih"] > widths["mouth.oh"]
+    assert widths["mouth.ee"] > widths["mouth.ou"]
+    assert widths["mouth.ee"] > widths["mouth.oh"]

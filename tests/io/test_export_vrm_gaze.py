@@ -14,6 +14,7 @@ import pytest
 import kata
 from kata import Data, Geometry, Skeleton, _kata
 from kata.algorithms import expression, face, rig, shading, skin
+from kata.algorithms import mesh as mesh_algo
 from tests.algorithms.face_fixtures import face_mask
 from tests.io.test_export import META, TOOLS, _gltf_json, _validate_vrm
 from tests.io.test_export_delivery import _bones, _quad, _skinned
@@ -497,3 +498,34 @@ def test_morph_gaze_vrm_filters_internal_slide_expressions_while_keeping_look_pr
         look_binds = exported_exprs[f"eye.look_{direction}"]
         morphs = {row["morph"] for row in look_binds}
         assert {f"expression.eye.slide_{direction}.L", f"expression.eye.slide_{direction}.R"} <= morphs
+
+
+def test_open_socket_rolled_inner_lid_wall_has_no_false_positive_and_clips_report_crossings() -> None:
+    bones = _bones()
+    head = face_mask()
+    head = _skinned(head.replace(point={"position": head.point["position"] + [0, 1.5, 0]}), bones)
+    made, _ = face.eye_rig(head, bones)
+    layers, _ = face.eye_layers(made["face"], made["skeleton"])
+
+    # Combine the rolled inner lid wall directly onto the face mesh (like commercial open-socket heads)
+    # while keeping whole["eyes"] so export treats head as a lid surface.
+    rolled_head, _ = mesh_algo.combine(face=made["face"], lid=layers["lid"])
+    rolled_head = rolled_head.replace(whole={"eyes": made["face"].whole["eyes"]})
+
+    clean_values = {
+        "head": rolled_head,
+        "skeleton": made["skeleton"],
+        "expression": made["expressions"],
+        **{k: v for k, v in layers.items() if k != "lid"},
+    }
+    _, clean_report = kata.export_vrm(clean_values, meta=META, look_at="expression")
+    assert not any("mid-gaze" in w for w in clean_report.get("warnings", ())), clean_report.get("warnings")
+
+    # Shifting the rolled head backward so the iris crosses the lid skin at mid-gaze must trigger Suspect.
+    clipped_head = rolled_head.replace(point={"position": rolled_head.point["position"] - [0.0, 0.0, 0.003]})
+    _, clipped_report = kata.export_vrm({**clean_values, "head": clipped_head}, meta=META, look_at="expression")
+    (line,) = [w for w in clipped_report["warnings"] if "mid-gaze" in w]
+    assert "iris clips head at " in line
+    assert "w = 0.5" in line
+    assert "crossing" in line
+    assert "clearance -" in line
