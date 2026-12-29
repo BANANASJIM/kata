@@ -6,7 +6,7 @@ another stroke. Each vertex keeps its place in every state, so the differences b
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
@@ -16,7 +16,6 @@ from kata.kernels.stroke.cut import Cut, Laid
 from kata.kernels.stroke.line import (
     REST,
     SMOOTH,
-    XY,
     XYZ,
     Curve,
     Surface,
@@ -29,7 +28,7 @@ from kata.kernels.stroke.line import (
     turned,
     unit,
 )
-from kata.kernels.stroke.slide import Sliding
+from kata.kernels.stroke.slide import Sliding, clearance
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -39,20 +38,9 @@ if TYPE_CHECKING:
 type Array = NDArray[np.float64]
 # Rows a stroke has at least and at most.
 _ROWS = (5, 129)
-# Share of a hanging stroke's thickness that lies in front of its line.
-_FRONT = 0.6
-# How a sheet thins from the curve it hangs on (0) to its edge (1).
 _SHEET = np.array([0.0, 0.2, 0.45, 0.75, 1.0])
-_THINNING = 1.6
-# Thickness unless given: of a stroke for its width, and of a sheet where it hangs for how far it mostly reaches.
-_THICK = 0.35
-_WEDGE = 0.5
-# Columns over the front of a point that grows from an edge, and how far under the edge it starts for its width.
 _POINT = np.linspace(0.0, 1.0, 5)
-_UNDER = 0.6
-# How much of the body's thickness the first ring has, which keeps it out of sight.
-_SUNK = 0.8
-# Share of its length over which a point gets its own thickness and turns its width to the way it goes.
+# Share of a point over which its width turns perpendicular to its path.
 _RISE = 0.3
 # Beyond this lean a stroke runs along its curve rather than away from it.
 _ALONG = (0.7, 0.98)
@@ -75,16 +63,27 @@ class Stroke:
     laid: bool = False
     # The state its places are in.
     base: str = REST
+    rear_share: float = 0.0
+    normals: str = "skin"
+    snap_boundary: bool = True
+    under: float = 0.0
 
     @cached_property
     def drawn(self) -> Drawn | Cut:
         """The stroke in every state it takes: a grid of points, or a piece of the skin."""
         if isinstance(self.on, Stroke):
-            return _Grown(self, self.on.drawn).build()
-        if self.on is None or self.laid:
-            return _slid(self) if self.states else Laid(self).build()
-        line = _Hanging(self, self.on)
-        return line.sheet() if self.width is None else line.ribbon()
+            grid = _Grown(self, self.on.drawn).build()
+        elif self.on is None or self.laid:
+            if not self.states:
+                return Laid(self).build()
+            grid = _slid(self)
+        else:
+            line = _Hanging(self, self.on)
+            grid = line.sheet() if self.width is None else line.ribbon()
+        if self.normals == "geometry":
+            return grid
+        normals = {name: self.surface.transferred(points, name) for name, points in grid.states.items()}
+        return replace(grid, normals=normals)
 
     def place(self, rows: Array) -> Array:
         """Places as the caller wrote them, on this side."""
@@ -112,10 +111,12 @@ class Drawn:
     front: Array | None
     follow: Callable[[Array], Array]
     relative: Mapping[str, Array] = field(default_factory=dict)
-    body: _Sheet | _Band | None = None
+    body: _Body | None = None
     # How far each pose has it stand off the skin, and how much of it is on the skin at rest, 0 to 1.
     off: Mapping[str, float] = field(default_factory=dict)
     landed: float = 1.0
+    clearance: float = 0.0
+    normals: Mapping[str, Array] = field(default_factory=dict)
 
     def sheet(self, uv: Array | None) -> dict[str, Any]:
         """The grid as `native.sheets` takes it, its UVs inside the box `uv` when one is given."""
@@ -129,6 +130,8 @@ class Drawn:
             "states": {name: points for name, points in self.states.items() if name != REST},
             "uvs": box[:2] + self.uv * (box[2:] - box[:2]),
             "closed": self.front is None,
+            "normals": self.normals.get(REST),
+            "state_normals": {name: normals for name, normals in self.normals.items() if name},
             "flip": not outside,
         }
 
@@ -197,153 +200,86 @@ class _Hanging:
         # Turned over on the other side, so that a picture on the strokes is mirrored with them.
         across = self.stroke.sign * unit((1 - run) * across + run * flat)
         half = profile(self.stroke.width, self.at)[:, None] / 2
-        depth = _THICK * 2 * half if self.stroke.depth is None else profile(self.stroke.depth, self.at)[:, None]
-        thick = bool(np.any(depth))
-
-        def frame(line: Array) -> tuple[Array, Array]:
+        columns = np.linspace(0, 1, 3)
+        grids = {}
+        for name, line in self.lines.items():
             ahead = unit(np.gradient(line, axis=0))
             over = turned(across, heading, ahead)
-            return over * half, self.stroke.sign * np.cross(ahead, over) * depth
-
-        def grid(line: Array) -> Array:
-            wide, front = frame(line)
-            rows = [line - wide, line + front * _FRONT, line + wide]
-            return np.stack(rows + ([line - front * (1 - _FRONT)] if thick else []), axis=1)
-
-        uv = _uv(self.at, np.array([0.0, 0.25, 0.5, 0.75, 1.0]) if thick else np.array([0.0, 0.5, 1.0]))
-        states = {name: grid(line) for name, line in self.lines.items()}
-        if not thick:
-            front = np.broadcast_to(facing[:, None], states[REST].shape)
-            return Drawn(states, uv, front, self._follow(t), self.relative())
-        frames = {name: frame(line) for name, line in self.lines.items()}
-        follow = self._follow(t)
-        body = _Band(
-            facing,
-            follow,
-            self.lines,
-            {name: wide for name, (wide, _) in frames.items()},
-            {name: front for name, (_, front) in frames.items()},
-        )
-        return Drawn(states, uv, None, follow, self.relative(), body)
+            wide = over * half
+            grid = line[:, None] + wide[:, None] * (2 * columns - 1)[:, None]
+            grids[name] = _card(self.stroke, grid, self.at, self.stroke.sign * np.cross(ahead, over))
+        return self._finish(grids, t, columns)
 
     def sheet(self) -> Drawn:
-        """A wedge from the curve out to the line: thick where it hangs, thin at its edge."""
+        """Fill from the rim to the outer line, tapering any specified depth to zero at the edge."""
         t = np.maximum.accumulate(read_at(self.t, self.knots, self.at))
-        edges = self.lines
-        roots = {name: self._on(t, name) for name in self.names}
-        reached = np.linalg.norm(edges[REST] - roots[REST], axis=1, keepdims=True)
-        given = self.stroke.depth
-        fine = _WEDGE * float(np.median(reached)) * np.sqrt(np.sin(np.pi * self.at))
-        thickness = np.minimum(reached, (fine if given is None else profile(given, self.at))[:, None])
-
-        def thin(root: Array, edge: Array) -> Array:
-            """Across the wedge, evened out along it so that a root that stops moving does not twist it."""
+        facing = self.curve.facing(t)
+        grids = {}
+        near = np.exp(-(((self.at[:, None] - self.at) / SMOOTH) ** 2))
+        edge = self.lines[REST]
+        # Choose one face for the entire blade, including poses where it turns past the viewer.
+        raw = np.cross(np.gradient(edge, axis=0), edge - self._on(t, REST))
+        side = -1 if dot(raw, facing).sum() < 0 else 1
+        for name, edge in self.lines.items():
+            root = self._on(t, name)
             reach = edge - root
-            raw = -self.stroke.sign * np.cross(np.gradient(edge, axis=0), reach)
-            near = np.exp(-(((self.at[:, None] - self.at) / SMOOTH) ** 2))
+            raw = np.cross(np.gradient(edge, axis=0), reach)
             up = near @ raw
-            up = unit(up - unit(reach) * dot(up, unit(reach)))
-            return np.asarray(up * thickness / 2)
+            up = side * unit(up - unit(reach) * dot(up, unit(reach)))
+            grid = root[:, None] + reach[:, None] * _SHEET[:, None]
+            grids[name] = _card(self.stroke, grid, self.at, up, 1 - _SHEET)
+        return self._finish(grids, t, _SHEET)
 
-        half = {name: thin(roots[name], edges[name]) for name in self.names}
-        body = _Sheet(self.curve.facing(t), self._follow(t), roots, edges, half)
-        flat = not np.any(thickness)
-        q = _SHEET if flat else np.r_[_SHEET, _SHEET[-2::-1]]
-        side = np.where(np.arange(len(q)) < len(_SHEET), -1.0, 1.0)
-        states = {
-            name: np.stack([body.inside(name, share, face) for share, face in zip(q, side, strict=True)], axis=1)
-            for name in self.names
-        }
-        if flat:
-            front = np.broadcast_to(body.front[:, None], states[REST].shape)
-            return Drawn(states, _uv(self.at, q), front, body.follow, self.relative(), body)
-        return Drawn(states, _uv(self.at, np.r_[_around(_SHEET), 1.0]), None, body.follow, self.relative(), body)
+    def _finish(self, grids: dict[str, Array], t: Array, columns: Array) -> Drawn:
+        facing = self.curve.facing(t)
+        landed, extra = clearance(self.stroke.surface, grids, facing, self.stroke.lift)
+        follow = self._follow(t)
+        body = _Body(
+            facing, follow, {name: grid[:, : len(columns)] for name, grid in grids.items()}, self.stroke.width is None
+        )
+        uv, front = _layout(grids[REST], self.at, columns, facing)
+        return Drawn(grids, uv, front, follow, self.relative(), body, landed=landed, clearance=extra)
+
+
+def _card(stroke: Stroke, grid: Array, at: Array, front: Array, taper: Array | float = 1.0) -> Array:
+    depth = profile(stroke.depth, at)
+    if not depth.any():
+        return grid
+    offset = (depth[:, None] * taper)[..., None] * front[:, None]
+    back = grid - stroke.rear_share * offset
+    return np.concatenate([back + offset, back[:, ::-1]], axis=1)
+
+
+def _layout(grid: Array, at: Array, columns: Array, facing: Array) -> tuple[Array, Array | None]:
+    if grid.shape[1] == len(columns):
+        return _uv(at, columns), np.broadcast_to(facing[:, None], grid.shape)
+    return _uv(at, np.r_[columns / 2, 0.5 + (1 - columns[::-1]) / 2, 1.0]), None
 
 
 @dataclass(frozen=True)
 class _Body:
-    """What another stroke can grow out of. `follow` reads what the driver carries at each of its rows.
-
-    `under` is how much of the way back from its edge a stroke starts at most.
-    """
+    """The front face after clearance, shared by the parent and its children."""
 
     front: Array
     follow: Callable[[Array], Array]
-
-
-@dataclass(frozen=True)
-class _Sheet(_Body):
-    """A sheet from its roots out to its edge."""
-
-    under = 0.6
-
-    roots: Mapping[str, Array]
-    outer: Mapping[str, Array]
-    half: Mapping[str, Array]
+    grids: Mapping[str, Array]
+    filling: bool
 
     def line(self, state: str) -> Array:
-        """The rows a stroke starts from."""
-        return self.outer.get(state, self.outer[REST])
-
-    def ahead(self, state: str) -> Array:
-        """Where a stroke drawn in front view lies."""
-        return self.line(state)
+        grid = self.grids.get(state, self.grids[REST])
+        return grid[:, -1 if self.filling else grid.shape[1] // 2]
 
     def arm(self, state: str) -> Array:
-        """What turns with the sheet from one state to another."""
-        return self.line(state) - self.roots.get(state, self.roots[REST])
+        grid = self.grids.get(state, self.grids[REST])
+        return np.asarray(grid[:, -1] - grid[:, 0])
+
+    @cached_property
+    def orientation(self) -> int:
+        normal = np.cross(np.gradient(self.line(REST), axis=0), self.arm(REST))
+        return -1 if dot(normal, self.front).sum() < 0 else 1
 
     def out(self, state: str) -> Array:
-        """Which way its upper face faces."""
-        return unit(self.half.get(state, self.half[REST]))
-
-    def reach(self) -> Array:
-        """How far each row goes."""
-        return np.linalg.norm(self.arm(REST), axis=1)
-
-    def inside(self, state: str, share: float, face: float, _toward: Array | None = None) -> Array:
-        """Places `share` of the way out to the edge, on the lower face (-1) or the upper one (1)."""
-        half = self.half.get(state, self.half[REST])
-        return np.asarray(self.line(state) - self.arm(state) * (1 - share) + face * half * (1 - share**_THINNING))
-
-
-@dataclass(frozen=True)
-class _Band(_Body):
-    """A thick band about a line, which a stroke leaves over the side it heads for."""
-
-    under = 0.4
-
-    lines: Mapping[str, Array]
-    wide: Mapping[str, Array]
-    thick: Mapping[str, Array]
-
-    def line(self, state: str) -> Array:
-        """The rows a stroke starts from."""
-        return self.lines.get(state, self.lines[REST])
-
-    def ahead(self, state: str) -> Array:
-        """Where a stroke drawn in front view lies."""
-        return self.line(state) + self.arm(state) * _FRONT
-
-    def arm(self, state: str) -> Array:
-        """What turns with the band from one state to another."""
-        return self.thick.get(state, self.thick[REST])
-
-    def out(self, state: str) -> Array:
-        """Which way its back faces."""
-        return -unit(self.arm(state))
-
-    def reach(self) -> Array:
-        """How wide each row is."""
-        return 2 * np.linalg.norm(self.wide[REST], axis=1)
-
-    def inside(self, state: str, share: float, face: float, toward: Array | None = None) -> Array:
-        """Places `share` of the way across to the side that lies `toward`, on the front (-1) or the back (1)."""
-        wide = self.wide.get(state, self.wide[REST])
-        side = -1.0 if toward is not None and float((wide * toward).sum()) < 0 else 1.0
-        x = 2 * share - 1
-        thick = abs(face) * self.arm(state) * (_FRONT if face < 0 else _FRONT - 1) * (1 - abs(x))
-        return np.asarray(self.line(state) + wide * side * x + thick)
+        return self.orientation * unit(np.cross(np.gradient(self.line(state), axis=0), self.arm(state)))
 
 
 class _Grown:
@@ -351,9 +287,7 @@ class _Grown:
 
     def __init__(self, stroke: Stroke, parent: Drawn | Cut) -> None:
         if isinstance(parent, Cut) or parent.body is None:
-            message = (
-                "a stroke grows out of a thick one that hangs on a curve; that one lies on the skin or has no depth"
-            )
+            message = "a child stroke needs a parent hanging on a driver curve"
             raise ValueError(message)
         if stroke.width is None:
             message = "a stroke on another one needs a width: how much of the edge it takes, then narrower"
@@ -372,8 +306,6 @@ class _Grown:
             self.t = self.arc[near]
             self.off = np.zeros((len(rows), XYZ))
             self.off[:, :count] = rows - rest[near, :count]
-            if count == XY:
-                self.off[:, 2] = (self.body.ahead(REST) - rest)[near, 2]
 
     def _on(self, values: Array, t: Array | float) -> Array:
         return read_at(values, self.arc, t)
@@ -384,7 +316,7 @@ class _Grown:
             rows = self.stroke.place(self.stroke.states[state])
             if rows.shape[1] > XYZ:
                 return np.asarray(self._on(self.body.line(state), rows[:, 0]) + rows[:, 1:])
-            return rows if rows.shape[1] == XYZ else np.c_[rows, self._on(self.body.ahead(state), self.t)[:, 2]]
+            return rows if rows.shape[1] == XYZ else np.c_[rows, self._on(self.body.line(state), self.t)[:, 2]]
         arms = [self._on(self.body.arm(name), self.t) for name in (REST, state)]
         return np.asarray(base + (turned(self.off, *arms) if np.any(arms[0]) else self.off))
 
@@ -397,73 +329,58 @@ class _Grown:
         }
 
     def build(self) -> Drawn:
-        """A tapering point whose first ring lies in the skin of the sheet."""
-        width, start = self.width, float(self.t[0])
-        # One that starts from nothing still leaves the body where it would at its widest.
-        broad = float(width[0] or width.max())
+        """Anchor the root across the actual outer edge and turn the width perpendicular to the tip."""
+        start = float(self.t[0])
+        broad = float(self.width[0] or self.width.max())
         span = np.clip(start + (_POINT - 0.5) * broad / self.length, 0, 1)
-        reach = float(np.interp(start, self.arc, self.body.reach()))
-        under = 1 - min(self.body.under, _UNDER * broad / reach)
-        bulge = 4 * _POINT * (1 - _POINT)
-        given = self.stroke.depth
+        side = 1.0
+        if not self.body.filling:
+            toward = self._controls(REST)[-1] - self._on(self.body.line(REST), start)
+            if self._on(self.body.arm(REST), start) @ toward < 0:
+                side = -1.0
 
-        def ring(state: str) -> tuple[Array, Array]:
-            toward = self._controls(state)[-1] - self._on(self.body.line(state), start)
-            faces = [self._on(self.body.inside(state, under, face, toward), span) for face in (-_SUNK, _SUNK)]
-            # Both ends lie inside the body, so no corner stands out of it.
-            faces[0][[0, -1]] = (faces[0][[0, -1]] + faces[1][[0, -1]]) / 2
-            out = unit(self._on(self.body.out(state), start))
-            return faces[0] if flat else np.r_[faces[0], faces[1][-2:0:-1]], out
-
-        def away(state: str) -> Array:
-            """Which way leads out of the body where the point starts."""
-            toward = self._controls(state)[-1] - self._on(self.body.line(state), start)
-            near, far = (self._on(self.body.inside(state, share, 1.0, toward), start) for share in (under, 1.0))
-            return np.asarray(far - near)
+        def root(state: str) -> Array:
+            fraction = 0.0 if self.body.filling else 0.5
+            edge = self.body.line(state) + side * (fraction - self.stroke.under) * self.body.arm(state)
+            return np.asarray(self._on(edge + self.stroke.lift * self.body.out(state), span))
 
         def line(state: str) -> Array:
-            controls = self._controls(state)
-            first = ring(state)[0].mean(axis=0)[None]
-            return np.concatenate((first, controls[1:] if len(controls) > 1 else controls))
+            return np.concatenate([root(state).mean(axis=0, keepdims=True), self._controls(state)[1:]])
 
-        flat = not np.any(self.body.out(REST)) and (given is None or not np.any(given))
         rest = line(REST)
         places = knots(rest)
-        at = self.stroke.rows(spline(rest, places, np.linspace(0, 1, 33)))
-        taper = (profile(width, at) / broad)[:, None, None]
-        own = _THICK * profile(width, at) if given is None else profile(given, at)
-        # The ridge rises from the skin of the sheet, so nothing marks where the point begins.
-        thick = (own * np.minimum(1, at / _RISE))[:, None, None]
-        ridge = -bulge if flat else np.r_[-bulge, bulge[-2:0:-1]]
+        at = self.stroke.rows(spline(rest, places, self.stroke.rows(rest)))
+        taper = (profile(self.width, at) / broad)[:, None, None]
 
         def grid(state: str) -> Array:
-            base, out = ring(state)
+            base = root(state)
             off = base - base.mean(axis=0)
             path = spline(line(state), places, at)
-            # The first ring runs along the edge. From there the point turns its width square to the way it goes and
-            # keeps it in the face of the sheet, also where it runs along the edge.
-            edge = unit(base[len(_POINT) - 1] - base[0])
+            edge = unit(base[-1] - base[0])
             heading = unit(np.gradient(path, axis=0))
-            flat_on = np.cross(out, heading) * (-1 if np.cross(out, away(state)) @ edge < 0 else 1)
+            out = unit(self._on(self.body.out(state), start))
+            away = side * self._on(self.body.arm(state), start)
+            flat_on = np.cross(out, heading) * (-1 if np.cross(out, away) @ edge < 0 else 1)
             up = 1 - np.linalg.norm(flat_on, axis=1, keepdims=True)
-            square = unit(flat_on + up * (edge - heading * dot(np.broadcast_to(edge, heading.shape), heading)))
+            square = unit(flat_on + up * (edge - heading * dot(edge, heading)))
             across = unit(edge + (square - edge) * np.minimum(1, at / _RISE)[:, None])
             wide = (off @ edge)[:, None]
-            rest_of = off - wide * edge
-            return np.asarray(
-                path[:, None] + (wide * across[:, None] + rest_of) * taper + out * ridge[:, None] * thick / 2
-            )
+            points = path[:, None] + (wide * (across[:, None] - edge) + off) * taper
+            return _card(self.stroke, points, at, np.broadcast_to(out, path.shape))
 
         t = np.full(len(at), start)
         states = {name: grid(name) for name in self.names}
-        # A flat point faces as the sheet does, whose own front settles the rest.
-        front = np.broadcast_to(read_at(self.body.front, self.arc, t)[:, None], states[REST].shape) if flat else None
+        facing = read_at(self.body.front, self.arc, t)
+        landed, extra = clearance(self.stroke.surface, states, facing, self.stroke.lift)
+        uv, front = _layout(states[REST], at, _POINT, facing)
         return Drawn(
             states,
-            _uv(at, _POINT if flat else _around(_POINT)),
+            uv,
             front,
             lambda values: read_at(self.body.follow(values), self.arc, t),
             self.relative(),
+            landed=landed,
+            clearance=extra,
         )
 
 
@@ -478,12 +395,16 @@ def _slid(stroke: Stroke) -> Drawn:
     def follow(values: Array) -> Array:
         return places.read(values).reshape(*shape[:2], -1)
 
-    return Drawn(states, uv, front, follow, sheet.relative(), off=off, landed=sheet.landed)
-
-
-def _around(front: Array) -> Array:
-    """The way around a thick stroke: over its front to a half, and over its back to the seam."""
-    return np.concatenate((front / 2, 0.5 + front[1:] / 2))
+    return Drawn(
+        states,
+        uv,
+        front,
+        follow,
+        sheet.relative(),
+        off=off,
+        landed=sheet.landed,
+        clearance=max(off.values(), default=0.0),
+    )
 
 
 def _uv(along: Array, across: Array) -> Array:

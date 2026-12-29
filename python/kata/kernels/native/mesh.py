@@ -157,7 +157,10 @@ def coverage_raycast(  # noqa: PLR0913
 
 
 def sheets(grids: Mapping[str, Any]) -> dict[str, Any]:
-    """Triangulate named sample grids into raw arrays, morph deltas, regions and chart metadata."""
+    """Triangulate grids with optional per-vertex `normals` and absolute `state_normals` keyed like `states`.
+
+    The kernel duplicates the seam on closed grids and returns both position and normal morph deltas.
+    """
     return _kata.kernel_sheets(grids)
 
 

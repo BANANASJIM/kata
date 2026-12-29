@@ -31,8 +31,6 @@ if TYPE_CHECKING:
 
 
 type Array = NDArray[np.float64]
-# A stroke with a thickness gets two more columns for each of these many rows' worth of width.
-_COLUMN = 4
 # Steps over which what the skin does is evened out along a stroke, and how much a triangle has to face the viewer.
 _EVEN = 2.0
 _FACES = 0.02
@@ -64,6 +62,7 @@ class Cut:
     # How much of the stroke is on skin that is seen from where it faces, 0 to 1, and how many pieces it broke into.
     landed: float = 1.0
     pieces: int = 1
+    clearance: float = 0.0
 
     def follow(self, values: Array) -> Array:
         """What the driver's points carry, at each point."""
@@ -119,10 +118,10 @@ class Laid(OnSkin):
         first, triangles = soup.welded()
         places = Anchors(*(values[first] for values in (soup.places().points, soup.places().weights)))
         along, x = soup.along.reshape(-1)[first], soup.x.reshape(-1)[first]
-        ridge = profile(stroke.depth, along) * (1 - x**2)
+        depth = profile(stroke.depth, along) * (1 - stroke.rear_share)
 
         def raised(points: Array, normals: Array) -> Array:
-            return np.asarray(points + unit(normals) * (stroke.lift + ridge)[:, None])
+            return np.asarray(points + unit(normals) * (stroke.lift + depth)[:, None])
 
         drawn = places.read(surface.at(stroke.base))
         flat = self._laid_out(drawn, along, x, band)
@@ -138,8 +137,8 @@ class Laid(OnSkin):
             states[name] = raised(slid.read(points), slid.read(places.read(surface.normals(name))))
         normals = (
             np.asarray(vertex_normals(states[REST].astype(np.float32), triangles.astype(np.uint32)), dtype=float)
-            if ridge.any()
-            else unit(places.read(surface.normals(REST)))
+            if stroke.normals == "geometry"
+            else surface.transferred(states[REST], REST)
         )
         pieces = len(np.unique(_parts(len(first), triangles)[triangles[:, 0]]))
         return Cut(places, triangles, states, np.c_[along, (x + 1) / 2], normals, self.relative(), landed, pieces)
@@ -191,16 +190,12 @@ class Laid(OnSkin):
     def _inside(self, band: Band) -> tuple[_Soup, NDArray[np.bool_]]:
         """All skin inside the band, however deep, and which of its triangles are seen."""
         front = self.front(self.stroke.base)
-        depth = self.stroke.depth is not None and bool(self.stroke.depth.any())
         widest = float(self.width.max())
-        wide = (
-            np.linspace(-1, 1, 3 + 2 * int(widest / self.stroke.spacing // _COLUMN)) if depth else np.array([-1.0, 1])
-        )
+        wide = np.array([-1.0, 1.0])
         window = _WINDOW[0] * widest + _WINDOW[1] * self.stroke.spacing
         points, corners = self.surface.at(self.stroke.base), self.surface.triangles
         grid = band.line[:, None] + band.across[:, None] * (self.half[:, None] * wide)[..., None]
-        columns = len(wide) - 1
-        cells = np.stack([grid[:-1, :-1], grid[:-1, 1:], grid[1:, :-1], grid[1:, 1:]], axis=2).reshape(-1, 4, XYZ)
+        cells = np.concatenate([grid[:-1], grid[1:]], axis=1)
         slack = np.array([0.0, 0.0, np.inf]) if front else np.full(3, window)
         low, high = cells.min(axis=1) - slack, cells.max(axis=1) + slack
 
@@ -209,10 +204,9 @@ class Laid(OnSkin):
         skin = np.flatnonzero(near)
         shown = shown[skin]
         faces = unit(np.cross(shown[:, 1] - shown[:, 0], shown[:, 2] - shown[:, 0]))
-        cell, triangle = np.nonzero(
+        row, triangle = np.nonzero(
             ((shown.max(axis=1) >= low[:, None]) & (shown.min(axis=1) <= high[:, None])).all(axis=2)
         )
-        row, column = np.divmod(cell, columns)
         out = unit(band.out[:-1] + band.out[1:])
 
         ahead = self.stroke.sign * np.cross(band.across, band.out)
@@ -222,10 +216,10 @@ class Laid(OnSkin):
         def from_row(at: NDArray[np.intp]) -> Array:
             return np.asarray(np.einsum("nkc,nc->nk", corner - band.line[at][:, None], ahead[at]))
 
-        def from_side(at: NDArray[np.intp]) -> Array:
+        def from_side(at: int) -> Array:
             return np.asarray(np.einsum("nkc,nc->nk", corner - grid[row, at][:, None], side[row, at]))
 
-        reach = [from_row(row), -from_row(row + 1), from_side(column), -from_side(column + 1)]
+        reach = [from_row(row), -from_row(row + 1), from_side(0), -from_side(1)]
         pieces, count = np.repeat(np.eye(3)[None], len(row), axis=0), np.full(len(row), 3)
         for distance in reach:
             pieces, count = _clipped(pieces, count, distance)
@@ -236,18 +230,21 @@ class Laid(OnSkin):
             keep &= np.abs(dot(spots.mean(axis=1) - band.line[row[piece]], out[row[piece]])[:, 0]) < window
         piece, fan = piece[keep], fan[keep]
         seen = dot(faces[triangle[piece]], out[row[piece]])[:, 0] > _FACES
-        seen[seen] = self._seen(spots[keep][seen], out[row[piece]][seen], np.inf if front else window)
+        if seen.any():
+            seen[seen] = self._seen(spots[keep][seen], out[row[piece]][seen], np.inf if front else window)
         value = [np.einsum("nvk,nk->nv", fan, distance[piece]) for distance in reach]
         share = value[0] / np.maximum(value[0] + value[1], np.finfo(float).tiny)
         over = value[2] / np.maximum(value[2] + value[3], np.finfo(float).tiny)
-        i, j = row[piece][:, None], column[piece][:, None]
+        i = row[piece][:, None]
         along = self.at[i] + (self.at[i + 1] - self.at[i]) * np.clip(share, 0, 1)
-        x = wide[j] + (wide[j + 1] - wide[j]) * np.clip(over, 0, 1)
+        x = 2 * np.clip(over, 0, 1) - 1
         ids = np.broadcast_to(corners[skin[triangle[piece]]][:, None], fan.shape)
         return _Soup(ids, fan, along, x), seen
 
     def _seen(self, spots: Array, out: Array, window: float) -> NDArray[np.bool_]:
         """Which triangles have no other skin in front of all of them, as a lip has over the inside of the mouth."""
+        if not len(spots):
+            return np.empty(0, dtype=bool)
         middle = spots.mean(axis=1, keepdims=True)
         looks = np.concatenate([middle, spots + (middle - spots) * _INWARD], axis=1)
         ways = np.repeat(out, looks.shape[1], axis=0)
