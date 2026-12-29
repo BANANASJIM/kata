@@ -26,22 +26,9 @@ pub(super) fn gpu<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, Er
 /// The shared hardware GPU, or the software adapter when the recipe asks for the CPU or there is no GPU.
 pub(super) fn with_context<T>(backend: Backend, run: impl FnOnce(&Context) -> Result<T, Error>) -> Result<T, Error> {
     let (shared, fallback) = match backend {
-        Backend::Cpu => (kata_gpu::software(), None),
-        Backend::Auto => match kata_gpu::hardware() {
-            Ok(gpu) => (Ok(gpu), None),
-            Err(hardware) => {
-                let software = kata_gpu::software().map_err(|software| {
-                    if software == hardware {
-                        software
-                    } else {
-                        kata_gpu::Error(format!("{hardware}; the software adapter failed too: {software}"))
-                    }
-                });
-                (software, Some(hardware.0))
-            }
-        },
+        Backend::Cpu => (gpu(kata_gpu::software())?, None),
+        Backend::Auto => gpu(kata_gpu::auto())?,
     };
-    let shared = gpu(shared)?;
     let info = &shared.adapter;
     run(&Context {
         device: shared.device.clone(),

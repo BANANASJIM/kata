@@ -900,8 +900,8 @@ def write(folder: Path, recipe: Recipe, store: Store, *, store_dir: Path | None 
     folder.mkdir(parents=True, exist_ok=True)
     root.mkdir(parents=True, exist_ok=True)
     live_arrays = filter_arrays(store.arrays, recipe)
+    arrays_dir = root / ARRAYS
     if live_arrays:
-        arrays_dir = root / ARRAYS
         arrays_dir.mkdir(exist_ok=True)
         for sha, array in live_arrays.items():
             _publish_array(arrays_dir, sha, array)
@@ -910,6 +910,13 @@ def write(folder: Path, recipe: Recipe, store: Store, *, store_dir: Path | None 
     _write_entries(root / KEPT, blobs_dir, kept)
     _write_entries(root / CACHE / _stamp_hash(), blobs_dir, store.cache)
     _write_atomic_text(folder / RECIPE, recipe_text)
+    if store_dir is None and arrays_dir.is_dir():
+        for file in arrays_dir.glob("*.npy"):
+            if file.stem not in live_arrays:
+                file.unlink(missing_ok=True)
+        if not live_arrays:
+            with contextlib.suppress(OSError):
+                arrays_dir.rmdir()
 
 
 def read(folder: Path, *, store_dir: Path | None = None) -> tuple[Recipe, Store]:

@@ -63,8 +63,8 @@ pub struct Batch {
 
 impl Batch {
     pub(crate) fn new(mesh: &Mesh, targets: &[Projector]) -> Result<Self, String> {
+        let ctx = gpu::hardware_context()?;
         let program = program()?;
-        let ctx = gpu::context()?;
         let tris: Vec<_> = mesh
             .indices
             .iter()

@@ -1,5 +1,7 @@
 import itertools
 import json
+import multiprocessing
+import os
 from pathlib import Path
 from typing import Any
 
@@ -119,6 +121,20 @@ def test_pose_applies_morph_before_turn_and_bakes_directions() -> None:
         np.testing.assert_allclose(column, np.tile([0, 1, 0], (len(column), 1)), atol=1e-6)
     unchanged = skin.pose_skin(g, posed, rest=posed)
     np.testing.assert_allclose(unchanged.point["position"], g.point["position"], atol=1e-6)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not os.environ.get("VK_ADD_DRIVER_FILES"), reason="Requires Pixi's Lavapipe driver")
+def test_pose_skin_on_lavapipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The compute device is cached for the life of the process.
+    monkeypatch.setenv("VK_DRIVER_FILES", os.environ["VK_ADD_DRIVER_FILES"])
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    process = multiprocessing.get_context("spawn").Process(
+        target=test_pose_applies_morph_before_turn_and_bakes_directions
+    )
+    process.start()
+    process.join()
+    assert process.exitcode == 0
 
 
 @pytest.mark.parametrize("bad", [-0.01, 1.0, 1.1, np.nan, np.inf, -np.inf, False, True, np.False_])
