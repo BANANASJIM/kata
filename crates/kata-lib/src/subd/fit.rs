@@ -607,6 +607,82 @@ impl<'a> Goal<'a> {
         self.cage.distances(&from)
     }
 
+    fn region_feature(&self, name: &str) -> Option<bool> {
+        self.settings
+            .regions
+            .get(name)
+            .and_then(|rule| rule.feature)
+            .or_else(|| self.settings.feature_regions.contains(name).then_some(true))
+    }
+
+    fn has_cover_rule(&self, name: &str) -> bool {
+        self.settings.feature_regions.contains(name)
+            || self.settings.regions.get(name).is_some_and(|rule| {
+                rule.feature.is_some() || rule.tolerance_m.is_some() || rule.weight.is_some() || rule.target.is_some()
+            })
+    }
+
+    /// Resolve a region's effective target-fit settings, inheriting unspecified fields from its mirrored twin region.
+    fn resolve_region_cover(
+        &self,
+        name: &str,
+        twin_names: &[&String],
+        target: &Mesh,
+        coarse: f64,
+        fine: f64,
+    ) -> Result<(f64, f64, Option<String>), String> {
+        let rule = self.settings.regions.get(name);
+        let explicit_feature = self.region_feature(name);
+        let explicit_tol = rule.and_then(|r| r.tolerance_m);
+        let explicit_weight = rule.and_then(|r| r.weight);
+        let explicit_target = rule.and_then(|r| r.target.clone());
+
+        let twin_feature = if explicit_feature.is_none() && explicit_tol.is_none_or(|t| t < coarse) {
+            twin_names
+                .iter()
+                .filter_map(|twin| self.region_feature(twin))
+                .reduce(|acc, f| acc || f)
+        } else {
+            None
+        };
+        let feature = explicit_feature.or(twin_feature).unwrap_or(false);
+
+        let tolerance = explicit_tol
+            .or_else(|| {
+                twin_names
+                    .iter()
+                    .filter_map(|twin| self.settings.regions.get(*twin).and_then(|r| r.tolerance_m))
+                    .filter(|&t| !feature || t < coarse)
+                    .reduce(f64::min)
+            })
+            .unwrap_or(if feature { fine } else { coarse });
+
+        let weight = explicit_weight
+            .or_else(|| {
+                let mut twin_weights = twin_names
+                    .iter()
+                    .filter_map(|twin| self.settings.regions.get(*twin).and_then(|r| r.weight));
+                let first = twin_weights.next()?;
+                Some(twin_weights.fold(first, |acc, w| if acc == 0. || w == 0. { 0. } else { acc.max(w) }))
+            })
+            .unwrap_or(if feature { 4. } else { 1. });
+
+        if tolerance <= 0. || feature && tolerance >= coarse || weight < 0. {
+            return Err(format!(
+                "{name}: use positive tolerance_m (features below global tolerance), nonnegative weight"
+            ));
+        }
+
+        let region_target = explicit_target.or_else(|| {
+            twin_names
+                .iter()
+                .filter_map(|twin| self.settings.regions.get(*twin).and_then(|r| r.target.as_deref()))
+                .find_map(|t| mirror_target_region(target, t))
+        });
+
+        Ok((tolerance, weight, region_target))
+    }
+
     /// Pair the faces of the cage with the target surface.
     fn cover(&mut self, target: &Mesh) -> Result<(), String> {
         target.validate()?;
@@ -616,53 +692,89 @@ impl<'a> Goal<'a> {
         if !(0. < fine && fine < coarse) {
             return Err("require positive tolerance_m, and feature_m below it (meters)".into());
         }
+        let face_twins = self.twins.as_ref().map(|twins| twins.face_twins(cage));
+        let mut by_faces: BTreeMap<&BTreeSet<usize>, Vec<&String>> = BTreeMap::new();
+        let mut has_unilateral_cover = vec![false; cage.faces.len()];
+        if let Some(ft) = &face_twins {
+            for (name, faces) in &cage.regions {
+                by_faces.entry(faces).or_default().push(name);
+                let bilateral = faces.iter().all(|&f| ft[f].is_some_and(|mf| faces.contains(&mf)));
+                if !bilateral && self.has_cover_rule(name) {
+                    for &f in faces {
+                        has_unilateral_cover[f] = true;
+                    }
+                }
+            }
+        }
         let unmarked = (cage.unmarked(), BTreeSet::new());
         let mut patches = Vec::<Patch>::new();
         let mut owner = vec![0; cage.faces.len()];
         let mut targets = vec![Projector::new(target, None)?];
-        let mut selected = BTreeMap::new();
-        let default = Region::default();
-        let freed = |name: &String| settings.regions.get(name).is_some_and(|rule| rule.weight == Some(0.));
+        let mut selected = BTreeMap::<String, usize>::new();
+        let mut projector_for = |region: Option<&str>| -> Result<usize, String> {
+            let Some(region) = region else {
+                return Ok(0);
+            };
+            if let Some(&idx) = selected.get(region) {
+                return Ok(idx);
+            }
+            let idx = targets.len();
+            targets.push(Projector::new(target, Some(region))?);
+            selected.insert(region.to_owned(), idx);
+            Ok(idx)
+        };
         // The faces without a region come first: every face starts there, and any region takes it over.
         for (name, faces) in std::iter::once((&unmarked.0, &unmarked.1)).chain(&cage.regions) {
-            let rule = settings.regions.get(name).unwrap_or(&default);
-            let feature = rule.feature.unwrap_or_else(|| settings.feature_regions.contains(name));
-            let tolerance = rule.tolerance_m.unwrap_or(if feature { fine } else { coarse });
-            let weight = rule.weight.unwrap_or(if feature { 4. } else { 1. });
-            if tolerance <= 0. || feature && tolerance >= coarse || weight < 0. {
-                return Err(format!(
-                    "{name}: use positive tolerance_m (features below global tolerance), nonnegative weight"
-                ));
-            }
-            let projector = if let Some(region) = rule.target.as_deref() {
-                if !selected.contains_key(region) {
-                    selected.insert(region, targets.len());
-                    targets.push(Projector::new(target, Some(region))?);
-                }
-                selected[region]
+            let mirrored = face_twins
+                .as_ref()
+                .filter(|_| !faces.is_empty())
+                .and_then(|ft| faces.iter().map(|&f| ft[f]).collect::<Option<BTreeSet<usize>>>());
+            let is_bilateral = mirrored.as_ref().is_none_or(|m| m == faces);
+            let twin_names = if is_bilateral {
+                &[][..]
             } else {
-                0
+                mirrored
+                    .as_ref()
+                    .and_then(|m| by_faces.get(m))
+                    .map_or(&[][..], Vec::as_slice)
             };
-            for &id in faces {
-                let old = &patches[owner[id]];
-                // What the settings free stays free, whatever else covers it.
-                if freed(&old.name) {
-                    continue;
-                }
-                if owner[id] == 0
-                    || freed(name)
-                    || tolerance < old.tolerance
-                    || (tolerance.total_cmp(&old.tolerance).is_eq() && weight > old.weight)
-                {
-                    owner[id] = patches.len();
-                }
-            }
+            let (tolerance, weight, region_target) =
+                self.resolve_region_cover(name, twin_names, target, coarse, fine)?;
+            let projector = projector_for(region_target.as_deref())?;
+            let patch_idx = patches.len();
             patches.push(Patch {
                 name: name.clone(),
                 tolerance,
                 weight,
                 projector,
             });
+            claim_faces(&mut owner, &patches, patch_idx, faces.iter().copied());
+            if !is_bilateral
+                && twin_names.is_empty()
+                && let Some(mirrored) = mirrored
+            {
+                let extra: Vec<usize> = mirrored
+                    .into_iter()
+                    .filter(|&mf| !faces.contains(&mf) && !has_unilateral_cover[mf])
+                    .collect();
+                if !extra.is_empty() {
+                    let mirror_target = region_target.as_deref().and_then(|t| mirror_target_region(target, t));
+                    let mirror_proj = projector_for(mirror_target.as_deref())?;
+                    let mirror_idx = if mirror_proj == projector {
+                        patch_idx
+                    } else {
+                        let idx = patches.len();
+                        patches.push(Patch {
+                            name: format!("{name} (mirror)"),
+                            tolerance,
+                            weight,
+                            projector: mirror_proj,
+                        });
+                        idx
+                    };
+                    claim_faces(&mut owner, &patches, mirror_idx, extra);
+                }
+            }
         }
         self.patches = patches;
         self.owner = owner;
@@ -1252,23 +1364,126 @@ impl Hit {
     }
 }
 
+fn claim_faces(owner: &mut [usize], patches: &[Patch], patch_idx: usize, faces: impl IntoIterator<Item = usize>) {
+    let candidate = &patches[patch_idx];
+    for id in faces {
+        let old = &patches[owner[id]];
+        // What the settings free stays free, whatever else covers it.
+        if old.weight == 0. {
+            continue;
+        }
+        if owner[id] == 0
+            || candidate.weight == 0.
+            || candidate.tolerance < old.tolerance
+            || (candidate.tolerance.total_cmp(&old.tolerance).is_eq() && candidate.weight > old.weight)
+        {
+            owner[id] = patch_idx;
+        }
+    }
+}
+
+fn region_bounds(mesh: &Mesh, triangles: &[u32]) -> Option<(DVec3, DVec3)> {
+    let mut lo = DVec3::INFINITY;
+    let mut hi = DVec3::NEG_INFINITY;
+    let mut any = false;
+    for &tri_id in triangles {
+        let Some(&tri) = mesh.indices.get(tri_id as usize) else {
+            continue;
+        };
+        for vi in tri {
+            if let Some(&pos) = mesh.positions.get(vi as usize) {
+                let p = double(pos);
+                lo = lo.min(p);
+                hi = hi.max(p);
+                any = true;
+            }
+        }
+    }
+    any.then_some((lo, hi))
+}
+
+/// Find the target region corresponding to `name` on the opposite side of `x = 0`, returning `name` itself when
+/// it straddles or lies on the midline, its unique closest geometrically reflected region when one-sided, or `None`.
+fn mirror_target_region(target: &Mesh, name: &str) -> Option<String> {
+    let tris = target.regions.get(name)?;
+    let (lo, hi) = region_bounds(target, tris)?;
+    let [mesh_lo, mesh_hi] = kata_model::bounds(target.positions.iter().copied());
+    let span = (double(mesh_hi) - double(mesh_lo)).max_element().max(1e-6);
+    let mid_eps = span * 1e-3;
+    let straddles_midline = lo.x < -mid_eps && hi.x > mid_eps;
+    let lies_on_midline = lo.x.abs() <= mid_eps && hi.x.abs() <= mid_eps;
+    if straddles_midline || lies_on_midline {
+        return Some(name.to_owned());
+    }
+    let ref_lo = DVec3::new(-hi.x, lo.y, lo.z);
+    let ref_hi = DVec3::new(-lo.x, hi.y, hi.z);
+    let region_extent = (hi - lo).max_element();
+    let tol = (region_extent * 0.05).min(span * 2e-3).max(1e-4);
+    let mut candidates: Vec<(f64, &String)> = target
+        .regions
+        .iter()
+        .filter(|(other, _)| other.as_str() != name)
+        .filter_map(|(other, other_tris)| {
+            let (olo, ohi) = region_bounds(target, other_tris)?;
+            let err = olo.distance(ref_lo).max(ohi.distance(ref_hi));
+            (err <= tol).then_some((err, other))
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let &(best_err, best_name) = candidates.first()?;
+    let tie_margin = (best_err * 2.0).max(1e-5);
+    if candidates
+        .get(1)
+        .is_some_and(|&(second_err, _)| second_err <= tie_margin)
+    {
+        return None;
+    }
+    Some(best_name.clone())
+}
+
 impl Goal<'_> {
     fn region_fair(&self) -> Vec<f64> {
         let fair_of = |name: &str| self.settings.regions.get(name).and_then(|r| r.fair);
         let unmarked = fair_of(&self.cage.unmarked()).unwrap_or(1.);
-        let mut faces = vec![f64::INFINITY; self.cage.faces.len()];
-        let mut marked = vec![false; self.cage.faces.len()];
+        let face_twins = self.twins.as_ref().map(|twins| twins.face_twins(self.cage));
+        let n_faces = self.cage.faces.len();
+        let mut bilateral = vec![f64::INFINITY; n_faces];
+        let mut unilateral = vec![f64::INFINITY; n_faces];
+        let mut marked = vec![false; n_faces];
         for (name, region) in &self.cage.regions {
             let fair = fair_of(name);
+            let is_bilateral = face_twins
+                .as_ref()
+                .is_none_or(|ft| region.iter().all(|&f| ft[f].is_some_and(|mf| region.contains(&mf))));
             for &face in region {
                 marked[face] = true;
+                if let Some(mf) = face_twins.as_ref().and_then(|ft| ft[face]) {
+                    marked[mf] = true;
+                }
                 if let Some(fair) = fair {
-                    faces[face] = faces[face].min(fair);
+                    let slot = if is_bilateral {
+                        &mut bilateral[face]
+                    } else {
+                        &mut unilateral[face]
+                    };
+                    *slot = slot.min(fair);
+                }
+            }
+        }
+        if let Some(ft) = &face_twins {
+            let given = unilateral.clone();
+            for (face, slot) in unilateral.iter_mut().enumerate() {
+                if !slot.is_finite()
+                    && let Some(mf) = ft[face]
+                    && given[mf].is_finite()
+                {
+                    *slot = given[mf];
                 }
             }
         }
         let mut points = vec![f64::INFINITY; self.cage.positions.len()];
-        for ((face, fair), is_marked) in self.cage.faces.iter().zip(faces).zip(marked) {
+        for (((face, bi), uni), is_marked) in self.cage.faces.iter().zip(bilateral).zip(unilateral).zip(marked) {
+            let fair = bi.min(uni);
             let fair = if fair.is_finite() {
                 fair
             } else if is_marked {

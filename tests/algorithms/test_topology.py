@@ -1715,3 +1715,99 @@ def test_mirror_tolerance_snapping_and_overlap_consistency() -> None:
         topo.ring_remove(g4, vertices=col_p05, mirror=True)
     with pytest.raises(ValueError, match="mirror=true: mirrored resample conflict"):
         topo.resample(g4, vertices=col_p05, count=6, all_quad=True, mirror=True)
+
+
+def _sealed_lip_cage(*, jitter_m: float = 0.0, midline_drift_m: float = 0.0) -> kata.Geometry:
+    """Two symmetric quad strips sharing mouth corners with coincident upper/lower rims on and off X=0."""
+    # Upper outer row: 0..4; shared corners: 5, 6; coincident rim with scrambled -X ID order: 7..12; lower outer: 13..17
+    pts = np.array(
+        [
+            [-0.02, 0.01, 0.0],  # 0: id 100
+            [-0.01, 0.01, 0.0],  # 1: id 101
+            [0.0, 0.01, 0.0],  # 2: id 102
+            [0.01, 0.01, 0.0],  # 3: id 103
+            [0.02, 0.01, 0.0],  # 4: id 104
+            [-0.02, 0.0, 0.0],  # 5: id 105 (corner R)
+            [0.02, 0.0, 0.0],  # 6: id 106 (corner L)
+            [0.01, 0.0, 0.0],  # 7: id 107 (upper rim L, coincident with 10)
+            [midline_drift_m, 0.0, 0.0],  # 8: id 108 (upper rim M, coincident with 11)
+            [-0.01, 0.0, 0.0],  # 9: id 109 (lower rim R, coincident with 12; lower ID before upper!)
+            [0.01, 0.0, jitter_m],  # 10: id 110 (lower rim L)
+            [-midline_drift_m, 0.0, 0.0],  # 11: id 111 (lower rim M)
+            [-0.01, 0.0, 0.0],  # 12: id 112 (upper rim R)
+            [-0.02, -0.01, 0.0],  # 13: id 113
+            [-0.01, -0.01, 0.0],  # 14: id 114
+            [0.0, -0.01, 0.0],  # 15: id 115
+            [0.01, -0.01, 0.0],  # 16: id 116
+            [0.02, -0.01, 0.0],  # 17: id 117
+            [-0.03, 0.01, 0.0],  # 18: id 118 (cheek R top)
+            [-0.03, 0.0, 0.0],  # 19: id 119 (cheek R mid)
+            [-0.03, -0.01, 0.0],  # 20: id 120 (cheek R bot)
+            [0.03, 0.01, 0.0],  # 21: id 121 (cheek L top)
+            [0.03, 0.0, 0.0],  # 22: id 122 (cheek L mid)
+            [0.03, -0.01, 0.0],  # 23: id 123 (cheek L bot)
+        ],
+        dtype=np.float32,
+    )
+    faces = [
+        [5, 12, 1, 0],
+        [12, 8, 2, 1],
+        [8, 7, 3, 2],
+        [7, 6, 4, 3],
+        [13, 14, 9, 5],
+        [14, 15, 11, 9],
+        [15, 16, 10, 11],
+        [16, 17, 6, 10],
+        [18, 19, 5, 0],
+        [19, 20, 13, 5],
+        [6, 22, 21, 4],
+        [17, 23, 22, 6],
+    ]
+    return kata.Geometry.polygons(
+        pts,
+        faces,
+        4,
+        point_ids=np.arange(100, 100 + len(pts), dtype=np.uint64),
+        face_ids=np.arange(700, 700 + len(faces), dtype=np.uint64),
+    )
+
+
+def test_crease_mirror_handles_coincident_sealed_lip_vertices_and_rejects_asymmetric() -> None:
+    for jitter_m, midline_drift_m in ((0.0, 0.0), (1e-7, 0.0), (0.0, 1e-7)):
+        cage = _sealed_lip_cage(jitter_m=jitter_m, midline_drift_m=midline_drift_m)
+
+        # 1. Creasing a non-lip outer edge/corner on +X mirrors cleanly despite coincident lips.
+        cr_outer, rep_outer = topo.crease(cage, sharpness=2.0, edges=[(103, 104)], vertices=[104], mirror=True)
+        assert rep_outer["edges"] == 2
+        assert rep_outer["vertices"] == 2
+        creased_edges = {
+            frozenset(map(int, cr_outer.point["id"][pair]))
+            for pair, val in zip(cr_outer.edge["point"], cr_outer.edge["crease"], strict=True)
+            if val > 0.0
+        }
+        assert creased_edges == {frozenset({103, 104}), frozenset({100, 101})}
+        assert float(cr_outer.point["corner_sharpness"][4]) == 2.0
+        assert float(cr_outer.point["corner_sharpness"][0]) == 2.0
+
+        # 2. Creasing a coincident upper-lip edge/vertex on +X mirrors to upper-lip -X (112), not lower (109).
+        cr_lip, rep_lip = topo.crease(cage, sharpness=1.5, edges=[(108, 107)], vertices=[107], mirror=True)
+        assert rep_lip["edges"] == 2
+        assert rep_lip["vertices"] == 2
+        lip_creased = {
+            frozenset(map(int, cr_lip.point["id"][pair]))
+            for pair, val in zip(cr_lip.edge["point"], cr_lip.edge["crease"], strict=True)
+            if val > 0.0
+        }
+        assert lip_creased == {frozenset({108, 107}), frozenset({108, 112})}
+        assert float(cr_lip.point["corner_sharpness"][7]) == 1.5
+        assert float(cr_lip.point["corner_sharpness"][12]) == 1.5
+        assert float(cr_lip.point["corner_sharpness"][9]) == 0.0
+        assert float(cr_lip.point["corner_sharpness"][10]) == 0.0
+
+    # Truly asymmetric cage must still be refused under mirror=True.
+    asym = _sealed_lip_cage()
+    pos = asym.point["position"].copy()
+    pos[4, 0] += 0.002
+    asym = asym.replace(point={"position": pos})
+    with pytest.raises(ValueError, match="symmetric"):
+        topo.crease(asym, sharpness=1.0, edges=[(103, 104)], mirror=True)

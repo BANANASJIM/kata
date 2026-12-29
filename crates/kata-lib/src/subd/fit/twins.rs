@@ -1,8 +1,10 @@
 //! The two sides of a cage that is the same on both sides of x = 0.
+use std::collections::BTreeMap;
+
 use glam::{DMat3, DVec3};
 
 use super::{Cage, Row};
-use crate::topology::edge_key;
+use crate::topology::{MirrorPairError, pair_mirror_vertices_x};
 
 /// Part of an edge by which a point may lie beside the mirror image of its twin.
 const BESIDE: f64 = 1e-2;
@@ -21,64 +23,18 @@ pub(super) struct Twins(Vec<usize>);
 
 impl Twins {
     pub(super) fn new(cage: &Cage) -> Result<Self, String> {
-        let x = &cage.positions;
+        let edges = cage.edges();
         let near = cage.mean_edge() * BESIDE;
-        let mut order: Vec<_> = (0..x.len()).collect();
-        order.sort_by(|&a, &b| x[a].y.total_cmp(&x[b].y));
-        let twin = |p: DVec3| -> Vec<usize> {
-            let from = order.partition_point(|&j| x[j].y < p.y - near);
-            let row = order[from..].iter().take_while(|&&j| x[j].y <= p.y + near);
-            row.copied().filter(|&j| x[j].distance(p) <= near).collect()
-        };
-        let lonely = |i: usize| {
-            format!(
+        let twins = pair_mirror_vertices_x(&cage.positions, &edges, near).map_err(|err| match err {
+            MirrorPairError::Unmatched(i) => format!(
                 "mirror needs a cage that is the same on both sides of x = 0, but nothing matches point {}; run shape.symmetrize first, or give both sides without mirror",
                 cage.point_ids[i]
-            )
-        };
-        let all: Vec<_> = (0..x.len()).map(|i| twin(flip(x[i]))).collect();
-        if let Some(i) = all.iter().position(Vec::is_empty) {
-            return Err(lonely(i));
-        }
-        let edges = cage.edges();
-        let mut rings = vec![Vec::new(); x.len()];
-        for &(a, b) in &edges {
-            rings[a].push(b);
-            rings[b].push(a);
-        }
-        // Points may lie on each other, as where two lips touch. Their neighbors tell which is which.
-        let mut twins: Vec<_> = all.iter().map(|js| (js.len() == 1).then(|| js[0])).collect();
-        loop {
-            let found: Vec<_> = (0..x.len())
-                .filter(|&i| twins[i].is_none())
-                .filter_map(|i| {
-                    let fits = |&&j: &&usize| rings[i].iter().filter_map(|&k| twins[k]).all(|k| rings[j].contains(&k));
-                    let known = rings[i].iter().any(|&k| twins[k].is_some());
-                    let mut fitting = all[i].iter().filter(fits);
-                    let j = fitting.next().filter(|_| known && fitting.next().is_none())?;
-                    Some((i, *j))
-                })
-                .collect();
-            if found.is_empty() {
-                break;
-            }
-            for (i, j) in found {
-                twins[i] = Some(j);
-            }
-        }
-        if let Some(i) = twins.iter().position(Option::is_none) {
-            return Err(format!(
+            ),
+            MirrorPairError::Ambiguous { index, candidates } => format!(
                 "mirror cannot tell which point across x = 0 belongs to point {}, because {} lie on each other there; move them apart a little",
-                cage.point_ids[i],
-                all[i].len()
-            ));
-        }
-        let twins: Vec<_> = twins.into_iter().flatten().collect();
-        for &(a, b) in &edges {
-            if twins[twins[a]] != a || !edges.contains(&edge_key(twins[a], twins[b])) {
-                return Err(lonely(a));
-            }
-        }
+                cage.point_ids[index], candidates
+            ),
+        })?;
         Ok(Self(twins))
     }
 
@@ -88,6 +44,27 @@ impl Twins {
 
     pub(super) fn all(&self) -> &[usize] {
         &self.0
+    }
+
+    /// For each cage face, the unique reflected twin face across `x = 0`.
+    pub(super) fn face_twins(&self, cage: &Cage) -> Vec<Option<usize>> {
+        let mut by_verts: BTreeMap<Vec<usize>, Option<usize>> = BTreeMap::new();
+        for (fi, face) in cage.faces.iter().enumerate() {
+            let mut sorted = face.clone();
+            sorted.sort_unstable();
+            by_verts
+                .entry(sorted)
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(fi));
+        }
+        cage.faces
+            .iter()
+            .map(|face| {
+                let mut mirrored: Vec<usize> = face.iter().map(|&v| self.0[v]).collect();
+                mirrored.sort_unstable();
+                by_verts.get(&mirrored).copied().flatten()
+            })
+            .collect()
     }
 
     /// Hold on both sides what is held on one.

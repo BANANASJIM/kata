@@ -675,3 +675,306 @@ fn read_accepts_reexported_tolerance_type() {
     let found = crate::subd::read(&mesh, None, Settings::default(), &named, Some(tolerance)).expect("read");
     assert_eq!(found["curves"]["row"]["tolerance_m"], json!(0.0005));
 }
+
+fn centered_grid_mesh(n: usize, step: f32) -> Mesh {
+    let half = (n - 1) as f32 * 0.5;
+    let mut pts = Vec::with_capacity(n * n);
+    for y in 0..n {
+        for x in 0..n {
+            pts.push([(x as f32 - half) * step, y as f32 * step, 0.]);
+        }
+    }
+    cage(&pts, n, false).expect("valid centered grid")
+}
+
+fn centered_grid_with_regions() -> Mesh {
+    let mut mesh = centered_grid_mesh(7, 0.01);
+    let col_tris = |col: usize| -> kata_model::Column<u32> {
+        (0..6)
+            .flat_map(|r| {
+                let f = u32::try_from(r * 6 + col).expect("u32");
+                [2 * f, 2 * f + 1]
+            })
+            .collect::<Vec<_>>()
+            .into()
+    };
+    mesh.regions.insert("ear.L".into(), col_tris(5));
+    mesh.regions.insert("ear.R".into(), col_tris(0));
+    mesh.regions.insert("eye.L".into(), col_tris(4));
+    mesh.regions.insert("eye.R".into(), col_tris(1));
+    mesh.regions.insert("patch_only.L".into(), col_tris(3));
+    mesh
+}
+
+#[test]
+fn mirrored_region_fair_inherits_one_sided_rules_and_respects_explicit_opposite() {
+    let mut mesh = centered_grid_with_regions();
+    let all_tris: kata_model::Column<u32> = (0..72u32).collect::<Vec<_>>().into();
+    mesh.regions.insert("head".into(), all_tris);
+
+    let cage = Cage::new(&mesh).expect("centered cage");
+    let twins = Twins::new(&cage).expect("twins");
+
+    // 1. One-sided ear.L fair=0.25 under bilateral head fair=2.0 propagates identically to ear.R.
+    let one_sided: Settings = serde_json::from_value(json!({
+        "mirror": true,
+        "points": [[24, [0., 0.03, 0.004]]],
+        "stages": [{"level": 2, "iterations": 6, "fair": 2.0}],
+        "regions": {"head": {"fair": 2.0}, "ear.L": {"fair": 0.25}}
+    }))
+    .expect("one-sided fair settings");
+    let both_sided: Settings = serde_json::from_value(json!({
+        "mirror": true,
+        "points": [[24, [0., 0.03, 0.004]]],
+        "stages": [{"level": 2, "iterations": 6, "fair": 2.0}],
+        "regions": {"head": {"fair": 2.0}, "ear.L": {"fair": 0.25}, "ear.R": {"fair": 0.25}}
+    }))
+    .expect("both-sided fair settings");
+    let f_one = Goal::new(&cage, None, &one_sided).expect("one-sided").region_fair();
+    assert_eq!(f_one, Goal::new(&cage, None, &both_sided).expect("both").region_fair());
+    for i in 0..f_one.len() {
+        assert_eq!(f_one[i], f_one[twins.of(i)], "asymmetric fair at vertex {i}");
+    }
+    assert_eq!((f_one[6], f_one[0], f_one[24]), (0.25, 0.25, 2.0));
+    let (fit_one, _) = fit(&mesh, None, &one_sided).expect("one-sided fit");
+    let (fit_both, _) = fit(&mesh, None, &both_sided).expect("both-sided fit");
+    assert_eq!(fit_one.positions, fit_both.positions);
+
+    // 2. Fair > 1.0 mirrors to ear.R; unilateral patch_only.L (no .R tag) mirrors to -X; explicit ear.R wins.
+    let no_head = centered_grid_with_regions();
+    let cage_no_head = Cage::new(&no_head).expect("cage without head");
+    let high_fair: Settings = serde_json::from_value(json!({
+        "mirror": true,
+        "points": [[24, [0., 0.03, 0.004]]],
+        "regions": {"ear.L": {"fair": 3.0}, "unmarked": {"fair": 2.0}}
+    }))
+    .expect("high fair settings");
+    let f_high = Goal::new(&cage_no_head, None, &high_fair)
+        .expect("high goal")
+        .region_fair();
+    assert_eq!((f_high[6], f_high[0]), (3.0, 3.0));
+
+    let no_twin: Settings = serde_json::from_value(json!({
+        "mirror": true,
+        "points": [[24, [0., 0.03, 0.004]]],
+        "regions": {"patch_only.L": {"fair": 0.1}, "unmarked": {"fair": 2.0}}
+    }))
+    .expect("unilateral-only settings");
+    let f_uni = Goal::new(&cage_no_head, None, &no_twin)
+        .expect("unilateral")
+        .region_fair();
+    for i in 0..f_uni.len() {
+        assert_eq!(f_uni[i], f_uni[twins.of(i)], "asymmetric unilateral fair at vertex {i}");
+    }
+    assert_eq!((f_uni[4], f_uni[2]), (0.1, 0.1));
+
+    let explicit_both: Settings = serde_json::from_value(json!({
+        "mirror": true,
+        "points": [[24, [0., 0.03, 0.004]]],
+        "regions": {"ear.L": {"fair": 0.25}, "ear.R": {"fair": 0.5}}
+    }))
+    .expect("explicit opposite settings");
+    let f_exp = Goal::new(&cage_no_head, None, &explicit_both)
+        .expect("explicit")
+        .region_fair();
+    assert_eq!((f_exp[6], f_exp[0]), (0.25, 0.5));
+}
+
+#[test]
+fn mirrored_cover_inherits_feature_regions_tolerance_weight_and_target() {
+    let mesh = centered_grid_with_regions();
+    let mut target = mesh.clone();
+    for p in std::sync::Arc::make_mut(&mut target.positions) {
+        p[2] = 0.004;
+    }
+    let cage = Cage::new(&mesh).expect("cage");
+    let twins = Twins::new(&cage).expect("twins");
+    let face_twins = twins.face_twins(&cage);
+
+    // 1. feature_regions with only eye.L mirrors tolerance and weight to eye.R.
+    let feat_one: Settings =
+        serde_json::from_value(json!({"backend": "cpu", "mirror": true, "feature_regions": ["eye.L"]})).expect("f1");
+    let feat_both: Settings =
+        serde_json::from_value(json!({"backend": "cpu", "mirror": true, "feature_regions": ["eye.L", "eye.R"]}))
+            .expect("f2");
+    let g_f1 = Goal::new(&cage, Some(&target), &feat_one).expect("feat one goal");
+    let g_f2 = Goal::new(&cage, Some(&target), &feat_both).expect("feat both goal");
+    for f in 0..cage.faces.len() {
+        let p1 = &g_f1.patches[g_f1.owner[f]];
+        let p2 = &g_f2.patches[g_f2.owner[f]];
+        let pm = &g_f1.patches[g_f1.owner[face_twins[f].expect("mirror face")]];
+        assert_eq!((p1.tolerance, p1.weight), (p2.tolerance, p2.weight));
+        assert_eq!((p1.tolerance, p1.weight), (pm.tolerance, pm.weight));
+    }
+
+    // 2. Freed ear.L + custom tolerance/weight/target on eye.L + unilateral patch_only.L (no .R tag).
+    let settings_one: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "mirror": true,
+        "regions": {
+            "ear.L": {"weight": 0.0},
+            "eye.L": {"tolerance_m": 0.0001, "weight": 6.0, "target": "eye.L"},
+            "patch_only.L": {"weight": 0.0}
+        }
+    }))
+    .expect("settings one");
+    let goal = Goal::new(&cage, Some(&target), &settings_one).expect("combined goal");
+    assert_eq!(
+        (goal.patches[goal.owner[5]].weight, goal.patches[goal.owner[0]].weight),
+        (0.0, 0.0)
+    );
+    assert_eq!(
+        (goal.patches[goal.owner[3]].weight, goal.patches[goal.owner[2]].weight),
+        (0.0, 0.0)
+    );
+    let (p_eye_l, p_eye_r) = (&goal.patches[goal.owner[4]], &goal.patches[goal.owner[1]]);
+    assert_eq!((p_eye_l.tolerance, p_eye_l.weight), (0.0001, 6.0));
+    assert_eq!((p_eye_r.tolerance, p_eye_r.weight), (0.0001, 6.0));
+    assert_ne!(p_eye_l.projector, 0);
+    assert_ne!(p_eye_r.projector, 0);
+    assert_ne!(p_eye_l.projector, p_eye_r.projector);
+
+    // 3. End-to-end mirrored fit matches specifying both sides explicitly and stays bit-exact symmetric.
+    let settings_lr_only: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "mirror": true,
+        "regions": {"ear.L": {"weight": 0.0}, "eye.L": {"tolerance_m": 0.0001, "weight": 6.0, "target": "eye.L"}}
+    }))
+    .expect("lr only");
+    let settings_both: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "mirror": true,
+        "regions": {
+            "ear.L": {"weight": 0.0},
+            "ear.R": {"weight": 0.0},
+            "eye.L": {"tolerance_m": 0.0001, "weight": 6.0, "target": "eye.L"},
+            "eye.R": {"tolerance_m": 0.0001, "weight": 6.0, "target": "eye.R"}
+        }
+    }))
+    .expect("both");
+    let (fit_one, _) = fit(&mesh, Some(&target), &settings_lr_only).expect("fit one");
+    let (fit_both, _) = fit(&mesh, Some(&target), &settings_both).expect("fit both");
+    assert_eq!(fit_one.positions, fit_both.positions);
+    for i in 0..fit_one.positions.len() {
+        let a = fit_one.positions[i];
+        assert_eq!([-a[0], a[1], a[2]], fit_one.positions[twins.of(i)]);
+    }
+
+    // 4. Explicit right-side tolerance takes precedence when both sides are given.
+    let explicit_both: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "mirror": true,
+        "regions": {"eye.L": {"tolerance_m": 0.0001}, "eye.R": {"tolerance_m": 0.0002}}
+    }))
+    .expect("explicit both");
+    let g_exp = Goal::new(&cage, Some(&target), &explicit_both).expect("explicit goal");
+    assert_eq!(
+        (
+            g_exp.patches[g_exp.owner[4]].tolerance,
+            g_exp.patches[g_exp.owner[1]].tolerance
+        ),
+        (0.0001, 0.0002)
+    );
+}
+
+#[test]
+fn mirror_target_region_separates_adjacent_body_regions_and_keeps_narrow_midline() {
+    // 1.7 m tall body span with closely spaced 3 mm eyelid regions and a narrow 0.8 mm midline bridge.
+    let pts = vec![
+        // Body extent anchor triangles (y in [0, 1.7])
+        [-0.2_f32, 0.0, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.0, 1.7, 0.0],
+        // upper_lid.L: x in [0.02, 0.04], y in [1.553, 1.556]
+        [0.02, 1.553, 0.05],
+        [0.04, 1.553, 0.05],
+        [0.03, 1.556, 0.05],
+        // lower_lid.L: x in [0.02, 0.04], y in [1.549, 1.552] (only 4 mm below upper_lid!)
+        [0.02, 1.549, 0.05],
+        [0.04, 1.549, 0.05],
+        [0.03, 1.552, 0.05],
+        // upper_lid.R
+        [-0.04, 1.553, 0.05],
+        [-0.02, 1.553, 0.05],
+        [-0.03, 1.556, 0.05],
+        // lower_lid.R
+        [-0.04, 1.549, 0.05],
+        [-0.02, 1.549, 0.05],
+        [-0.03, 1.552, 0.05],
+        // narrow midline nose_bridge: x in [-0.0004, +0.0004] (< mid_eps = 1.7 mm)
+        [-0.0004, 1.550, 0.06],
+        [0.0004, 1.550, 0.06],
+        [0.0, 1.560, 0.06],
+    ];
+    let indices = vec![[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11], [12, 13, 14], [15, 16, 17]];
+    let mut target = Mesh {
+        positions: pts.into(),
+        indices: indices.into(),
+        ..Mesh::default()
+    };
+    target.regions.insert("upper_lid.L".into(), vec![1u32].into());
+    target.regions.insert("lower_lid.L".into(), vec![2u32].into());
+    target.regions.insert("upper_lid.R".into(), vec![3u32].into());
+    target.regions.insert("lower_lid.R".into(), vec![4u32].into());
+    target.regions.insert("nose_bridge".into(), vec![5u32].into());
+
+    assert_eq!(
+        mirror_target_region(&target, "upper_lid.L").as_deref(),
+        Some("upper_lid.R")
+    );
+    assert_eq!(
+        mirror_target_region(&target, "lower_lid.L").as_deref(),
+        Some("lower_lid.R")
+    );
+    assert_eq!(
+        mirror_target_region(&target, "nose_bridge").as_deref(),
+        Some("nose_bridge")
+    );
+
+    // Removing upper_lid.R must NOT fall back to nearby lower_lid.R 4 mm away.
+    target.regions.remove("upper_lid.R");
+    assert_eq!(mirror_target_region(&target, "upper_lid.L"), None);
+}
+
+#[test]
+fn mirrored_cover_handles_feature_vs_coarse_tolerance_and_alias_feature_dominance() {
+    let mut mesh = centered_grid_with_regions();
+    // Add an alias region sharing eye.L's exact face set with alphabetical name before eye.L.
+    let eye_l_tris = mesh.regions["eye.L"].clone();
+    mesh.regions.insert("a_eye_alias.L".into(), eye_l_tris);
+    let mut target = mesh.clone();
+    for p in std::sync::Arc::make_mut(&mut target.positions) {
+        p[2] = 0.004;
+    }
+    let cage = Cage::new(&mesh).expect("cage");
+
+    // 1. eye.L has feature=true while eye.R has explicit tolerance_m >= coarse: neither fails validation.
+    let mixed: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "mirror": true,
+        "tolerance_m": 0.0005,
+        "regions": {
+            "eye.L": {"feature": true},
+            "eye.R": {"tolerance_m": 0.001}
+        }
+    }))
+    .expect("mixed feature/coarse settings");
+    let g_mixed = Goal::new(&cage, Some(&target), &mixed).expect("mixed goal must not fail");
+    assert!(g_mixed.patches[g_mixed.owner[4]].tolerance < 0.0005);
+    assert_eq!(g_mixed.patches[g_mixed.owner[1]].tolerance, 0.001);
+
+    // 2. When two alias regions share eye.L's faces with feature=false and feature=true, true dominates on eye.R.
+    let alias_settings: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "mirror": true,
+        "tolerance_m": 0.0005,
+        "regions": {
+            "a_eye_alias.L": {"feature": false},
+            "eye.L": {"feature": true}
+        }
+    }))
+    .expect("alias settings");
+    let g_alias = Goal::new(&cage, Some(&target), &alias_settings).expect("alias goal");
+    assert!(g_alias.patches[g_alias.owner[1]].tolerance < 0.0005);
+    assert_eq!(g_alias.patches[g_alias.owner[1]].weight, 4.0);
+}

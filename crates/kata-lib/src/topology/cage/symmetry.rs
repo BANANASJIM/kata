@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::plan::{Edge, Key, Plan};
 use crate::bvh::Aabb;
+use crate::topology::{MirrorPairError, edge_key, pair_mirror_vertices_x};
 
 pub(super) const MAX_MIRROR_GAP_M: f64 = 1e-4;
 pub(super) const RELATIVE_MIRROR_GAP: f64 = 1e-5;
@@ -97,54 +98,29 @@ pub(super) fn sym_weighted_vec3(terms: &[(DVec3, f64)]) -> DVec3 {
     DVec3::new(sym_sum(&xs), sym_sum(&ys), sym_sum(&zs))
 }
 
-fn pair_vertices_x(positions: &[DVec3]) -> Result<Vec<u32>, usize> {
-    let n_pts = positions.len();
-    if n_pts == 0 {
+fn pair_vertices_x<F: AsRef<[u32]>>(positions: &[DVec3], faces: &[F]) -> Result<Vec<u32>, MirrorPairError> {
+    if positions.is_empty() {
         return Ok(Vec::new());
     }
     let bounds = Aabb::from_points(positions.iter().copied());
     let span = (bounds.max - bounds.min).max_element();
-    let tolerance = MAX_MIRROR_GAP_M.min(span * RELATIVE_MIRROR_GAP);
-    let scale = 1.0 / MAX_MIRROR_GAP_M;
-    let mut buckets: BTreeMap<(i64, i64, i64), Vec<u32>> = BTreeMap::new();
-    for (i, p) in positions.iter().enumerate() {
-        let b = (
-            (p.x * scale).round() as i64,
-            (p.y * scale).round() as i64,
-            (p.z * scale).round() as i64,
-        );
-        buckets.entry(b).or_default().push(i as u32);
-    }
-
-    let mut mirror_vert = vec![u32::MAX; n_pts];
-    for (i, p) in positions.iter().enumerate() {
-        let target = DVec3::new(-p.x, p.y, p.z);
-        let bx = (target.x * scale).round() as i64;
-        let by = (target.y * scale).round() as i64;
-        let bz = (target.z * scale).round() as i64;
-        let mut best: Option<(u32, f64)> = None;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if let Some(cands) = buckets.get(&(bx + dx, by + dy, bz + dz)) {
-                        for &c in cands {
-                            let d = (positions[c as usize] - target).abs().max_element();
-                            if d <= tolerance && best.is_none_or(|(_, bd)| d < bd) {
-                                best = Some((c, d));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        mirror_vert[i] = best.ok_or(i)?.0;
-    }
-    for (i, &m) in mirror_vert.iter().enumerate() {
-        if mirror_vert[m as usize] != i as u32 {
-            return Err(i);
+    let tolerance = if span > 0.0 {
+        MAX_MIRROR_GAP_M.min(span * RELATIVE_MIRROR_GAP)
+    } else {
+        MAX_MIRROR_GAP_M
+    };
+    let mut edges = BTreeSet::new();
+    for face in faces {
+        let corners = face.as_ref();
+        for k in 0..corners.len() {
+            edges.insert(edge_key(corners[k] as usize, corners[(k + 1) % corners.len()] as usize));
         }
     }
-    Ok(mirror_vert)
+    let paired = pair_mirror_vertices_x(positions, &edges, tolerance)?;
+    Ok(paired
+        .into_iter()
+        .map(|m| u32::try_from(m).expect("vertex count fits u32"))
+        .collect())
 }
 
 fn pair_faces_x<F: AsRef<[u32]>>(faces: &[F], mirror_vert: &[u32]) -> Result<Vec<usize>, usize> {
@@ -167,7 +143,7 @@ fn pair_faces_x<F: AsRef<[u32]>>(faces: &[F], mirror_vert: &[u32]) -> Result<Vec
 }
 
 pub(super) fn detect_x_symmetry_dvec3<F: AsRef<[u32]>>(positions: &[DVec3], faces: &[F]) -> Option<SymmetryMap> {
-    let mirror_vert = pair_vertices_x(positions).ok()?;
+    let mirror_vert = pair_vertices_x(positions, faces).ok()?;
     let mirror_face = pair_faces_x(faces, &mirror_vert).ok()?;
     Some(SymmetryMap {
         mirror_vert,
@@ -191,13 +167,17 @@ pub(super) fn require_x_symmetry(plan: &Plan<'_>) -> Result<SymmetryMap, String>
         .iter()
         .map(|p| DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])))
         .collect();
-    let mirror_vert = pair_vertices_x(&pts).map_err(|bad_v| {
-        format!(
+    let corners: Vec<&[u32]> = plan.faces.iter().map(|p| p.corners.as_slice()).collect();
+    let mirror_vert = pair_vertices_x(&pts, &corners).map_err(|err| match err {
+        MirrorPairError::Unmatched(bad_v) => format!(
             "mirror=true requires an X=0 symmetric cage; point {} at {:?} has no symmetric counterpart",
             plan.old.point_ids[bad_v], plan.old.positions[bad_v]
-        )
+        ),
+        MirrorPairError::Ambiguous { index, candidates } => format!(
+            "mirror=true requires an X=0 symmetric cage; point {} has {} coincident mirror candidates that topology cannot disambiguate",
+            plan.old.point_ids[index], candidates
+        ),
     })?;
-    let corners: Vec<&[u32]> = plan.faces.iter().map(|p| p.corners.as_slice()).collect();
     let mirror_face = pair_faces_x(&corners, &mirror_vert).map_err(|bad_f| {
         format!(
             "mirror=true requires an X=0 symmetric cage; face {} has no symmetric counterpart",
