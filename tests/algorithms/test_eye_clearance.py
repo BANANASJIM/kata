@@ -1,15 +1,21 @@
 """Probe the fitted eye in the same poses that a consumer of the rig can make."""
 
+from __future__ import annotations
+
 import itertools
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
 
-from kata.algorithms import face, mesh, rig, skin
+from kata.algorithms import face, mesh, rig, skin, surface
 from kata.core import packing
-from kata.core.value import Data, Geometry
+from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 from tests.algorithms.face_fixtures import face_mask
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 
 @pytest.mark.parametrize(
@@ -318,3 +324,143 @@ def test_eye_backing_closes_oblique_and_profile_sightlines_without_skin_crossing
             assert len(mesh.intersecting_faces(backing, posed_face, touch=0)["crossing"]) == 0, (lid_depth, state)
 
         _assert_socket_sightlines_closed(g, parts, include_lid=include_lid)
+
+
+def _symmetric_box_pair(verts_l: NDArray[np.float32]) -> Geometry:
+    verts_r = verts_l * np.array([-1.0, 1.0, 1.0], dtype=np.float32)
+    quads_l = np.array([[0, 1, 2, 3], [7, 6, 5, 4]], dtype=np.uint32)
+    quads_r = quads_l[:, ::-1] + len(verts_l)
+    return Geometry.polygons(np.r_[verts_l, verts_r], np.r_[quads_l, quads_r].reshape(-1), 4)
+
+
+def _assert_backing_clear_across_poses(
+    g: Geometry,
+    skeleton: Skeleton,
+    table: Data,
+    parts: dict[str, Geometry],
+    *,
+    check_lid: bool = False,
+) -> None:
+    backing = parts["backing"]
+    assert len(mesh.intersecting_faces(backing, touch=0)["crossing"]) == 0
+    for role in ("sclera", "iris"):
+        if role in parts:
+            assert len(mesh.intersecting_faces(backing, parts[role], touch=0)["crossing"]) == 0, role
+    pose_specs: list[tuple[str, dict[str, Any]]] = [
+        ("rest", {}),
+        ("blink", {"blink": 1.0}),
+        ("half_blink", {"blink": 0.5}),
+        ("look_up", {"pitch": 10.0}),
+        ("look_down", {"pitch": -10.0}),
+        ("smile", {"mix": {"eye.smile": 1.0}}),
+        ("wide", {"mix": {"eye.wide": 1.0}}),
+        ("squint", {"mix": {"eye.squint": 1.0}}),
+    ]
+    for name, kwargs in pose_specs:
+        gaze = face.eye_gaze(skeleton, table, **kwargs)
+        bones = rig.pose_skeleton(skeleton, pose=gaze)
+        posed_face = skin.pose_skin(g, bones, pose=gaze, rest=skeleton)
+        assert len(mesh.intersecting_faces(backing, posed_face, touch=0)["crossing"]) == 0, name
+        if check_lid:
+            posed_lid = skin.pose_skin(parts["lid"], bones, pose=gaze, rest=skeleton)
+            assert len(mesh.intersecting_faces(backing, posed_lid, touch=0)["crossing"]) == 0, name
+
+
+def test_eye_backing_clears_steep_temple_and_medial_cavity_symmetrically() -> None:
+    base = face_mask()
+    # 1. Strictly-behind medial cavity (x in [0.005, 0.022], z in [0.041, 0.045]).
+    cavity = _symmetric_box_pair(
+        np.array(
+            [
+                [0.005, -0.005, 0.045],
+                [0.022, -0.005, 0.045],
+                [0.022, 0.025, 0.045],
+                [0.005, 0.025, 0.045],
+                [0.005, -0.005, 0.041],
+                [0.022, -0.005, 0.041],
+                [0.022, 0.025, 0.041],
+                [0.005, 0.025, 0.041],
+            ],
+            dtype=np.float32,
+        )
+    )
+    head_cav, _ = mesh.combine(face=base, cavity=cavity)
+    assert isinstance(head_cav, Geometry)
+
+    # 2. Steep vertical temple wall curving past 90 degrees laterally (both coarse cage and smooth subd).
+    pos = base.point["position"].copy()
+    excess = np.maximum(np.abs(pos[:, 0]) - 0.050, 0.0)
+    pos[:, 2] -= 2.2 * (excess / 0.015) ** 2 * 0.012
+    steep_head = base.replace(point={"position": pos.astype(np.float32)})
+    steep_subd, _ = surface.subd_evaluate(steep_head, level=1)
+    assert isinstance(steep_subd, Geometry)
+
+    for label, candidate, sym_limit in (
+        ("medial_cavity", head_cav, 5e-4),
+        ("steep_temple", steep_head, None),
+        ("steep_temple_subd", steep_subd, 1e-4),
+    ):
+        values, _ = face.eye_rig(candidate)
+        g, skeleton, table = values["face"], values["skeleton"], values["expressions"]
+        assert isinstance(g, Geometry)
+        assert isinstance(skeleton, Skeleton)
+        assert isinstance(table, Data)
+        parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera"], backing=True)
+        _assert_backing_clear_across_poses(g, skeleton, table, parts)
+        if sym_limit is not None:
+            bp = parts["backing"].point["position"]
+            half = len(bp) // 2
+            sym_m = float(np.linalg.norm(bp[:half] - bp[half:] * np.array([-1.0, 1.0, 1.0]), axis=1).max())
+            assert sym_m < sym_limit, (label, sym_m)
+
+
+def test_eye_backing_clears_steep_lateral_ear_without_self_intersections() -> None:
+    base = face_mask()
+    ear = _symmetric_box_pair(
+        np.array(
+            [
+                [0.056, -0.005, 0.040],
+                [0.066, -0.005, 0.036],
+                [0.066, 0.025, 0.036],
+                [0.056, 0.025, 0.040],
+                [0.056, -0.005, 0.032],
+                [0.066, -0.005, 0.028],
+                [0.066, 0.025, 0.028],
+                [0.056, 0.025, 0.032],
+            ],
+            dtype=np.float32,
+        )
+    )
+    head, _ = mesh.combine(face=base, ear=ear)
+    assert isinstance(head, Geometry)
+    values, _ = face.eye_rig(head)
+    g, skeleton, table = values["face"], values["skeleton"], values["expressions"]
+    assert isinstance(g, Geometry)
+    assert isinstance(skeleton, Skeleton)
+    assert isinstance(table, Data)
+    parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera"], backing=True)
+    _assert_backing_clear_across_poses(g, skeleton, table, parts)
+
+    # Lateral lip columns stay monotonically ordered in X on both sides (zero zig-zag folds).
+    bp = parts["backing"].point["position"].reshape(2, -1, 10, 3)
+    assert bool((bp[0, :, 9, 0] <= bp[0, :, 8, 0] + 1e-6).all())
+    assert bool((bp[0, :, 8, 0] <= bp[0, :, 7, 0] + 1e-6).all())
+    assert bool((bp[0, :, 7, 0] <= bp[0, :, 6, 0] + 1e-6).all())
+    assert bool((-bp[1, :, 9, 0] <= -bp[1, :, 8, 0] + 1e-6).all())
+    assert bool((-bp[1, :, 8, 0] <= -bp[1, :, 7, 0] + 1e-6).all())
+    assert bool((-bp[1, :, 7, 0] <= -bp[1, :, 6, 0] + 1e-6).all())
+
+
+def test_eye_backing_tucked_lip_clears_morphing_lid_wall_across_gaze() -> None:
+    base = face_mask()
+    pos = base.point["position"].copy()
+    pos[:, 2] -= 0.012 * (pos[:, 0] / 0.08) ** 2 + 0.004 * (pos[:, 1] / 0.06)
+    curved = base.replace(point={"position": pos.astype(np.float32)})
+    for gaze_mode in ("morph", "bone"):
+        values, _ = face.eye_rig(curved, design={"gaze_mode": gaze_mode, "lid_depth": 0.02, "turn_deg": 12.0})
+        g, skeleton, table = values["face"], values["skeleton"], values["expressions"]
+        assert isinstance(g, Geometry)
+        assert isinstance(skeleton, Skeleton)
+        assert isinstance(table, Data)
+        parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera", "lid"], backing=True)
+        _assert_backing_clear_across_poses(g, skeleton, table, parts, check_lid=True)

@@ -2046,3 +2046,43 @@ def test_grown_child_tuft_with_depth_clears_parent_across_poses() -> None:
     ):
         posed = mixed(cards, weights) if weights else cards
         assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0, weights
+
+
+def test_closed_depth_strip_consecutive_and_interior_zero_depth_rows_stay_manifold() -> None:
+    rigged, _ = face.eye_rig(face_mask())
+    driver = rigged["face"]
+    assert isinstance(driver, Geometry)
+
+    lash_pts = [
+        [0.0, 0.0, 0.0005, 0.001],
+        [0.33, 0.0, 0.0015, 0.002],
+        [0.67, 0.0, 0.0015, 0.002],
+        [1.0, 0.0, 0.0005, 0.001],
+    ]
+    profiles = {
+        "consecutive_start": [0.0, 0.0, 0.0006, 0.0006],
+        "consecutive_end": [0.0006, 0.0006, 0.0, 0.0],
+        "interior_waist": [0.0006, 0.0, 0.0006],
+        "consecutive_interior": [0.0006, 0.0, 0.0, 0.0006],
+    }
+    for label, depth_profile in profiles.items():
+        card, report = layer_strip(
+            driver,
+            strokes={"lash": {"on": "eye.L.upper", "points": lash_pts, "depth": depth_profile}},
+            mirror=True,
+            spacing_m=0.0012,
+        )
+        assert report["self_folds"] == {}, label
+        assert "warnings" not in report, label
+        assert mesh.boundary_loops(card) == [], label
+        tris = packing.triangles(card)
+        sorted_keys = {tuple(sorted(int(v) for v in tri)) for tri in tris}
+        assert len(sorted_keys) == len(tris), (label, "duplicate opposite-winding triangles")
+        edge_counts = _undirected_edge_counts(card)
+        assert all(count == 2 for count in edge_counts.values()), (label, "non-manifold edges")
+        for state in (None, "eye.blink.L", "eye.smile.L", "eye.look_down.L"):
+            posed = in_state(card, state)
+            assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0, (
+                label,
+                state,
+            )

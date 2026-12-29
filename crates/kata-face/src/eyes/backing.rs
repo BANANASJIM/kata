@@ -1,0 +1,1361 @@
+use glam::{DVec2, DVec3};
+use kata_lib::intersect::{intersecting_faces, self_intersecting_faces, surface};
+use kata_model::Mesh;
+
+use super::frame::Eye;
+use super::patch::{Follow, Patch, strip};
+
+const BACKING_COLS: usize = 10;
+const GRID_DIM: usize = 32;
+const CLEAR_ROUNDS: usize = 48;
+
+struct SkinGrid {
+    tris: Vec<[DVec3; 3]>,
+    lo: DVec2,
+    hi: DVec2,
+    inv_span: DVec2,
+    offsets: Vec<u32>,
+    entries: Vec<u32>,
+}
+
+impl SkinGrid {
+    fn new(tris: Vec<[DVec3; 3]>, x: [f64; 2], y: [f64; 2]) -> Self {
+        let pad = 1e-6;
+        let lo = DVec2::new(x[0] - pad, y[0] - pad);
+        let hi = DVec2::new(x[1] + pad, y[1] + pad);
+        let inv_span = DVec2::splat(GRID_DIM as f64) / (hi - lo).max(DVec2::splat(1e-9));
+        let cell_count = GRID_DIM * GRID_DIM;
+        let mut counts = vec![0_u32; cell_count];
+        let to_cell = |v: f64, origin: f64, inv: f64| -> usize {
+            ((v - origin) * inv).floor().clamp(0., (GRID_DIM - 1) as f64) as usize
+        };
+        for tri in &tris {
+            let [a, b, c] = *tri;
+            let gx0 = to_cell(a.x.min(b.x).min(c.x) - 1e-9, lo.x, inv_span.x);
+            let gx1 = to_cell(a.x.max(b.x).max(c.x) + 1e-9, lo.x, inv_span.x);
+            let gy0 = to_cell(a.y.min(b.y).min(c.y) - 1e-9, lo.y, inv_span.y);
+            let gy1 = to_cell(a.y.max(b.y).max(c.y) + 1e-9, lo.y, inv_span.y);
+            for gy in gy0..=gy1 {
+                let row = gy * GRID_DIM;
+                for gx in gx0..=gx1 {
+                    counts[row + gx] += 1;
+                }
+            }
+        }
+        let mut offsets = Vec::with_capacity(cell_count + 1);
+        let mut total = 0_u32;
+        for count in counts {
+            offsets.push(total);
+            total += count;
+        }
+        offsets.push(total);
+        let mut cursor = offsets[..cell_count].to_vec();
+        let mut entries = vec![0_u32; total as usize];
+        for (ti, tri) in tris.iter().enumerate() {
+            let [a, b, c] = *tri;
+            let gx0 = to_cell(a.x.min(b.x).min(c.x) - 1e-9, lo.x, inv_span.x);
+            let gx1 = to_cell(a.x.max(b.x).max(c.x) + 1e-9, lo.x, inv_span.x);
+            let gy0 = to_cell(a.y.min(b.y).min(c.y) - 1e-9, lo.y, inv_span.y);
+            let gy1 = to_cell(a.y.max(b.y).max(c.y) + 1e-9, lo.y, inv_span.y);
+            let idx = u32::try_from(ti).expect("triangle count fits u32");
+            for gy in gy0..=gy1 {
+                let row = gy * GRID_DIM;
+                for gx in gx0..=gx1 {
+                    let slot = &mut cursor[row + gx];
+                    entries[*slot as usize] = idx;
+                    *slot += 1;
+                }
+            }
+        }
+        Self {
+            tris,
+            lo,
+            hi,
+            inv_span,
+            offsets,
+            entries,
+        }
+    }
+
+    fn hit(&self, p: DVec2) -> Option<f64> {
+        if self.tris.is_empty() || p.x < self.lo.x || p.x > self.hi.x || p.y < self.lo.y || p.y > self.hi.y {
+            return None;
+        }
+        let gx = ((p.x - self.lo.x) * self.inv_span.x)
+            .floor()
+            .clamp(0., (GRID_DIM - 1) as f64) as usize;
+        let gy = ((p.y - self.lo.y) * self.inv_span.y)
+            .floor()
+            .clamp(0., (GRID_DIM - 1) as f64) as usize;
+        let cell = gy * GRID_DIM + gx;
+        let mut top: Option<f64> = None;
+        for &ti in &self.entries[self.offsets[cell] as usize..self.offsets[cell + 1] as usize] {
+            let [a, b, c] = self.tris[ti as usize];
+            if (p.y < a.y && p.y < b.y && p.y < c.y) || (p.y > a.y && p.y > b.y && p.y > c.y) {
+                continue;
+            }
+            let (e, f) = (b - a, c - a);
+            let det = e.x * f.y - e.y * f.x;
+            let (dx, dy) = (p.x - a.x, p.y - a.y);
+            let (u, v) = ((dx * f.y - dy * f.x) / det, (dy * e.x - dx * e.y) / det);
+            if u >= 0. && v >= 0. && u + v <= 1. {
+                let z = a.z + u * e.z + v * f.z;
+                if top.is_none_or(|depth| z > depth) {
+                    top = Some(z);
+                }
+            }
+        }
+        top
+    }
+
+    fn column_tris(&self, x: f64) -> Vec<[DVec3; 3]> {
+        if self.tris.is_empty() || x < self.lo.x || x > self.hi.x {
+            return Vec::new();
+        }
+        let gx = ((x - self.lo.x) * self.inv_span.x)
+            .floor()
+            .clamp(0., (GRID_DIM - 1) as f64) as usize;
+        let mut ids = Vec::new();
+        for gy in 0..GRID_DIM {
+            let cell = gy * GRID_DIM + gx;
+            ids.extend_from_slice(&self.entries[self.offsets[cell] as usize..self.offsets[cell + 1] as usize]);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter().map(|ti| self.tris[ti as usize]).collect()
+    }
+}
+
+fn plane_slice(tri: [DVec3; 3], axis: usize, value: f64, [lo, hi]: [f64; 2]) -> Option<[(f64, f64); 2]> {
+    let other = 1 - axis;
+    let mut hits = [DVec2::ZERO; 4];
+    let mut count = 0;
+    for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+        let (du, dv) = (u[axis] - value, v[axis] - value);
+        if du == 0. && dv == 0. {
+            if count + 2 <= hits.len() {
+                hits[count] = DVec2::new(u[other], u.z);
+                hits[count + 1] = DVec2::new(v[other], v.z);
+                count += 2;
+            }
+        } else if du * dv <= 0. {
+            let t = (value - u[axis]) / (v[axis] - u[axis]);
+            let p = u.lerp(v, t);
+            if count < hits.len() {
+                hits[count] = DVec2::new(p[other], p.z);
+                count += 1;
+            }
+        }
+    }
+    if count < 2 {
+        return None;
+    }
+    let mut p0 = hits[0];
+    let mut p1 = hits[0];
+    for &p in &hits[1..count] {
+        if p.x < p0.x || (p.x == p0.x && p.y < p0.y) {
+            p0 = p;
+        }
+        if p.x > p1.x || (p.x == p1.x && p.y > p1.y) {
+            p1 = p;
+        }
+    }
+    if p1.x < lo || p0.x > hi {
+        return None;
+    }
+    let clip = |coord: f64| {
+        if (p1.x - p0.x).abs() <= f64::EPSILON {
+            p0.y.min(p1.y)
+        } else {
+            let s = ((coord - p0.x) / (p1.x - p0.x)).clamp(0., 1.);
+            p0.y + (p1.y - p0.y) * s
+        }
+    };
+    let a = p0.x.max(lo);
+    let b = p1.x.min(hi);
+    Some([(a, clip(a)), (b, clip(b))])
+}
+
+fn clip_segment_z([(a_c, a_z), (b_c, b_z)]: [(f64, f64); 2], z_min: f64) -> Option<[(f64, f64); 2]> {
+    if a_z < z_min && b_z < z_min {
+        return None;
+    }
+    if a_z >= z_min && b_z >= z_min {
+        return Some([(a_c, a_z), (b_c, b_z)]);
+    }
+    let t = ((z_min - a_z) / (b_z - a_z)).clamp(0., 1.);
+    let mid = (a_c + (b_c - a_c) * t, z_min);
+    if a_z < z_min {
+        Some([mid, (b_c, b_z)])
+    } else {
+        Some([(a_c, a_z), mid])
+    }
+}
+
+fn clip_poly_plane(poly: &mut Vec<DVec3>, axis: usize, bound: f64, keep_above: bool) {
+    if poly.is_empty() {
+        return;
+    }
+    let inside = |p: DVec3| if keep_above { p[axis] >= bound } else { p[axis] <= bound };
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    let mut prev = *poly.last().expect("non-empty polygon");
+    let mut prev_in = inside(prev);
+    for &curr in poly.iter() {
+        let curr_in = inside(curr);
+        if curr_in != prev_in {
+            let denom = curr[axis] - prev[axis];
+            if denom.abs() > f64::EPSILON {
+                let t = ((bound - prev[axis]) / denom).clamp(0., 1.);
+                out.push(prev.lerp(curr, t));
+            }
+        }
+        if curr_in {
+            out.push(curr);
+        }
+        prev = curr;
+        prev_in = curr_in;
+    }
+    *poly = out;
+}
+
+fn clip_tri_box(tri: [DVec3; 3], x: [f64; 2], y: [f64; 2], z: [f64; 2]) -> Vec<DVec3> {
+    let mut poly = tri.to_vec();
+    clip_poly_plane(&mut poly, 0, x[0], true);
+    clip_poly_plane(&mut poly, 0, x[1], false);
+    clip_poly_plane(&mut poly, 1, y[0], true);
+    clip_poly_plane(&mut poly, 1, y[1], false);
+    if z[0].is_finite() {
+        clip_poly_plane(&mut poly, 2, z[0], true);
+    }
+    if z[1].is_finite() {
+        clip_poly_plane(&mut poly, 2, z[1], false);
+    }
+    poly
+}
+
+fn eval_segment([(c0, z0), (c1, z1)]: [(f64, f64); 2], coord: f64) -> Option<f64> {
+    if coord < c0 - 1e-9 || coord > c1 + 1e-9 {
+        return None;
+    }
+    if (c1 - c0).abs() <= f64::EPSILON {
+        return Some(z0.max(z1));
+    }
+    let s = ((coord - c0) / (c1 - c0)).clamp(0., 1.);
+    Some(z0 + (z1 - z0) * s)
+}
+
+struct BackingBox {
+    x: [f64; 2],
+    height: f64,
+    orbit_floor: f64,
+    margin: f64,
+}
+
+struct OpticsContext {
+    low: DVec3,
+    raw_right: f64,
+    points: Vec<DVec3>,
+    grid: SkinGrid,
+    lid_poses: Vec<Vec<[DVec3; 3]>>,
+}
+
+struct BackingRowSpec<'a> {
+    left: f64,
+    right: f64,
+    left_target: f64,
+    right_target: f64,
+    far_medial: f64,
+    far_lateral: f64,
+    medial_rear_z: Option<f64>,
+    lateral_rear_z: Option<f64>,
+    optics: &'a SkinGrid,
+    lid_poses: &'a [Vec<[DVec3; 3]>],
+    row_band: f64,
+    margin: f64,
+    skin_clear: f64,
+}
+
+#[derive(Clone, Copy)]
+enum ColliderKind {
+    Anterior(DVec3),
+    Rear,
+    Lid,
+    Optics,
+}
+
+struct PoseCollider {
+    positions: Vec<[f32; 3]>,
+    indices: Vec<[u32; 3]>,
+    kinds: Vec<ColliderKind>,
+}
+
+struct ClearParams<'a> {
+    poses: &'a [SkinGrid],
+    ys: &'a [f64],
+    x_targets: [f64; 2],
+    margin: f64,
+    skin_clear: f64,
+}
+
+#[derive(Default, Clone, Copy)]
+struct VertexPush {
+    dx: f64,
+    dz: f64,
+}
+
+fn clears_optics(optics: &SkinGrid, xy: DVec2, z: f64, margin: f64) -> bool {
+    optics.hit(xy).is_none_or(|oz| z > oz + margin)
+}
+
+fn lid_max_x_at_y(lid_poses: &[Vec<[DVec3; 3]>], y: f64, band: f64) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for tris in lid_poses {
+        for &tri in tris {
+            let [a, b, c] = tri;
+            if a.y.max(b.y).max(c.y) < y - band || a.y.min(b.y).min(c.y) > y + band {
+                continue;
+            }
+            for p in tri {
+                if (p.y - y).abs() <= band && p.x > 0. {
+                    best = Some(best.map_or(p.x, |cur| cur.max(p.x)));
+                }
+            }
+            if let Some([(x0, _), (x1, _)]) = plane_slice(tri, 1, y, [0., f64::INFINITY]) {
+                let hi = x0.max(x1);
+                if hi > 0. {
+                    best = Some(best.map_or(hi, |cur| cur.max(hi)));
+                }
+            }
+        }
+    }
+    best
+}
+
+fn nondegenerate_strip(xyz: &[DVec3], rows: usize, cols: usize) -> Vec<[u32; 3]> {
+    strip(rows, cols, false)
+        .into_iter()
+        .filter(|&[a, b, c]| {
+            let (pa, pb, pc) = (xyz[a as usize], xyz[b as usize], xyz[c as usize]);
+            (pb - pa).cross(pc - pa).length_squared() > 1e-20
+        })
+        .collect()
+}
+
+fn min_anterior_z(poses: &[SkinGrid], xy: DVec2) -> Option<f64> {
+    let mut z_min = f64::INFINITY;
+    for grid in poses {
+        let z = grid.hit(xy)?;
+        z_min = z_min.min(z);
+    }
+    z_min.is_finite().then_some(z_min)
+}
+
+fn shrink_skirt_x(poses: &[SkinGrid], anchor: f64, target: f64, y: f64, skin_clear: f64, floor_z: f64) -> f64 {
+    if (target - anchor).abs() <= 1e-4 {
+        return anchor;
+    }
+    let valid = |t: f64| -> bool {
+        let x = anchor + t * (target - anchor);
+        [0.5, 0.75, 1.0].into_iter().all(|s| {
+            let xs = anchor + s * (x - anchor);
+            min_anterior_z(poses, DVec2::new(xs, y)).is_some_and(|z| z - skin_clear > floor_z)
+        })
+    };
+    if valid(1.0) {
+        return target;
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..16 {
+        let mid = f64::midpoint(lo, hi);
+        if valid(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    anchor + lo * (target - anchor)
+}
+
+fn classify_face_point(raw_n: DVec3, p: DVec3, grid: &SkinGrid, orbit_floor: f64) -> ColliderKind {
+    let n = raw_n.normalize_or_zero();
+    if let Some(top) = grid.hit(p.truncate()) {
+        // Deeply occluded behind anterior skin (>= 0.15 eye widths) -> rear obstacle (cavity, ear, skull).
+        if top - p.z >= 0.15 {
+            return ColliderKind::Rear;
+        }
+        // Within 0.15 eye widths of the frontmost skin (including smile/blink creases on the outer skin).
+        return ColliderKind::Anterior(DVec3::new(n.x, n.y, n.z.max(0.)).normalize_or_zero());
+    }
+    if p.z < orbit_floor || n.z <= -0.35 {
+        ColliderKind::Rear
+    } else {
+        ColliderKind::Anterior(DVec3::new(n.x, n.y, n.z.max(0.)).normalize_or_zero())
+    }
+}
+
+fn project_backing_row(
+    row: &mut [DVec3],
+    poses: &[SkinGrid],
+    y: f64,
+    [left_lim, right_lim]: [f64; 2],
+    skin_clear: f64,
+) {
+    let x2 = row[2].x.max(row[3].x).clamp(left_lim, -1e-3);
+    let x4 = row[4].x.clamp(x2 + 1e-3, right_lim);
+    row[2].x = x2;
+    row[3].x = x2;
+    row[4].x = x4;
+
+    // Medial skirt strictly monotone: c0.x <= c1.x <= c2.x.
+    row[0].x = row[0].x.clamp(left_lim, x2);
+    row[1].x = f64::midpoint(row[0].x, x2);
+
+    // Lateral vertical wall aligned and >= c4.x, with monotone return lip c9.x <= c8.x <= c7.x <= c6.x.
+    let mut rx = row[5].x.min(row[6].x).clamp(x4, right_lim);
+    row[5].x = rx;
+    row[6].x = rx;
+    let mut x9 = row[9].x.clamp(x2 + 1e-3, rx);
+    row[9].x = x9;
+    row[7].x = rx + (x9 - rx) / 3.;
+    row[8].x = rx + 2. * (x9 - rx) / 3.;
+
+    // Clamp anterior roof behind all posed skin surfaces while preserving extra pullback.
+    for c in [0, 1, 2, 6, 7, 8, 9] {
+        if let Some(z_skin) = min_anterior_z(poses, DVec2::new(row[c].x, y)) {
+            row[c].z = row[c].z.min(z_skin - skin_clear);
+        }
+    }
+
+    // If steep lateral temple squeezes c6 down to the lateral floor, retract rx inward without resetting Z upward.
+    for _ in 0..4 {
+        if row[6].z > row[5].z + 2e-4 || rx <= x4 + 1e-4 {
+            break;
+        }
+        rx = (x4 + 0.75 * (rx - x4)).max(x4);
+        x9 = x9.min(rx);
+        row[5].x = rx;
+        row[6].x = rx;
+        row[9].x = x9;
+        row[7].x = rx + (x9 - rx) / 3.;
+        row[8].x = rx + 2. * (x9 - rx) / 3.;
+        if let Some(z_skin) = min_anterior_z(poses, DVec2::new(rx, y)) {
+            row[6].z = row[6].z.max(row[5].z + 2e-4).min(z_skin - skin_clear);
+        }
+        for c in [7, 8, 9] {
+            if let Some(z_skin) = min_anterior_z(poses, DVec2::new(row[c].x, y)) {
+                row[c].z = row[c].z.min(z_skin - skin_clear);
+            }
+        }
+    }
+
+    // Keep medial/lateral floors strictly behind their respective anterior walls.
+    row[3].z = row[3].z.min(row[2].z - 2e-4);
+    row[5].z = row[5].z.min(row[6].z - 2e-4);
+    row[4].z = row[4].z.min(row[6].z - 2e-4);
+
+    if row[0].z <= row[3].z + 2e-4 && row[0].x < x2 - 1e-4 {
+        row[0].x = f64::midpoint(row[0].x, x2);
+        row[1].x = f64::midpoint(row[0].x, x2);
+        for c in [0, 1] {
+            if let Some(z_skin) = min_anterior_z(poses, DVec2::new(row[c].x, y)) {
+                row[c].z = row[c].z.min(z_skin - skin_clear);
+            }
+        }
+    }
+    row[0].z = row[0].z.max(row[3].z + 2e-4);
+    row[1].z = row[1].z.max(row[3].z + 2e-4);
+
+    let lat_floor = row[4].z.max(row[5].z);
+    for c in [7, 8, 9] {
+        row[c].z = row[c].z.max(lat_floor + 2e-4);
+    }
+}
+
+fn push_vertex(pushes: &mut [VertexPush], xyz: &[DVec3], vi: usize, kind: ColliderKind, step: f64) {
+    let col = vi % BACKING_COLS;
+    let r0 = (vi / BACKING_COLS) * BACKING_COLS;
+    match kind {
+        ColliderKind::Anterior(n) => match col {
+            0..=2 => {
+                pushes[vi].dz = pushes[vi].dz.min(-step * n.z.max(0.35));
+                if n.x < -0.25 || xyz[vi].z <= xyz[r0 + 3].z + 2. * step {
+                    pushes[vi].dx = pushes[vi].dx.max(step * (-n.x).max(0.5));
+                }
+            }
+            3 => {
+                pushes[vi].dz = pushes[vi].dz.min(-step);
+                if n.x < -0.35 {
+                    pushes[vi].dx = pushes[vi].dx.max(step * (-n.x));
+                }
+            }
+            4 => {
+                pushes[vi].dz = pushes[vi].dz.min(-step);
+                if n.x > 0.35 {
+                    pushes[vi].dx = pushes[vi].dx.min(-step * n.x);
+                }
+            }
+            5..=9 => {
+                pushes[vi].dz = pushes[vi].dz.min(-step * n.z.max(0.35));
+                let near_floor = xyz[vi].z <= xyz[r0 + 5].z + 2. * step;
+                if (n.x > 0.25 || near_floor) && col != 9 {
+                    pushes[vi].dx = pushes[vi].dx.min(-step * n.x.max(0.5));
+                }
+                if col >= 7 && n.x > 0.35 {
+                    pushes[r0 + 5].dx = pushes[r0 + 5].dx.min(-step * n.x);
+                    pushes[r0 + 6].dx = pushes[r0 + 6].dx.min(-step * n.x);
+                }
+            }
+            _ => {}
+        },
+        ColliderKind::Rear => {
+            if col <= 5 {
+                pushes[vi].dz = pushes[vi].dz.max(step);
+            }
+            match col {
+                0..=2 => {
+                    pushes[r0].dx = pushes[r0].dx.max(step);
+                    if col == 2 {
+                        pushes[r0 + 3].dz = pushes[r0 + 3].dz.max(step);
+                    }
+                }
+                5..=9 => {
+                    pushes[r0 + 5].dx = pushes[r0 + 5].dx.min(-step);
+                    pushes[r0 + 6].dx = pushes[r0 + 6].dx.min(-step);
+                }
+                _ => {}
+            }
+        }
+        ColliderKind::Lid => {
+            if col >= 7 {
+                pushes[r0 + 9].dx = pushes[r0 + 9].dx.max(step);
+                pushes[vi].dz = pushes[vi].dz.min(-0.5 * step);
+            } else if col <= 2 {
+                pushes[vi].dx = pushes[vi].dx.min(-step);
+                pushes[vi].dz = pushes[vi].dz.min(-0.5 * step);
+            }
+        }
+        ColliderKind::Optics => match col {
+            3..=4 => pushes[vi].dz = pushes[vi].dz.min(-step),
+            5 => {
+                pushes[vi].dz = pushes[vi].dz.min(-step);
+                pushes[r0 + 4].dx = pushes[r0 + 4].dx.max(step);
+                pushes[r0 + 5].dx = pushes[r0 + 5].dx.max(step);
+                pushes[r0 + 6].dx = pushes[r0 + 6].dx.max(step);
+            }
+            6 => {
+                pushes[r0 + 4].dx = pushes[r0 + 4].dx.max(step);
+                pushes[r0 + 5].dx = pushes[r0 + 5].dx.max(step);
+                pushes[r0 + 6].dx = pushes[r0 + 6].dx.max(step);
+                pushes[vi].dz = pushes[vi].dz.max(0.5 * step);
+            }
+            7..=9 => {
+                pushes[r0 + 9].dx = pushes[r0 + 9].dx.max(step);
+                pushes[vi].dz = pushes[vi].dz.max(0.5 * step);
+            }
+            _ => {
+                pushes[vi].dx = pushes[vi].dx.min(-step);
+                pushes[vi].dz = pushes[vi].dz.max(0.5 * step);
+            }
+        },
+    }
+}
+
+fn build_patch_collider(tris: &[[DVec3; 3]], kind: ColliderKind) -> PoseCollider {
+    let mut positions = Vec::with_capacity(tris.len() * 3);
+    let mut indices = Vec::with_capacity(tris.len());
+    for tri in tris {
+        let base = u32::try_from(positions.len()).expect("collider fits u32");
+        positions.extend(tri.map(|p| p.as_vec3().to_array()));
+        indices.push([base, base + 1, base + 2]);
+    }
+    PoseCollider {
+        positions,
+        indices,
+        kinds: vec![kind; tris.len()],
+    }
+}
+
+impl Eye<'_> {
+    fn backing_pose_shifts(&self, face: &Mesh) -> Vec<Vec<DVec3>> {
+        let other = format!(".{}", if self.o.side == "L" { "R" } else { "L" });
+        let n = self.xyz.len();
+        let inv = DVec3::ONE / self.scale;
+        let to_local = |positions: &[[f32; 3]]| -> Vec<DVec3> {
+            positions.iter().map(|p| DVec3::from(p.map(f64::from)) * inv).collect()
+        };
+        let mut shifts = vec![vec![DVec3::ZERO; n]];
+        let blink_name = super::lids::sided(super::lids::BLINK, self.o.side);
+        let arc_name = super::lids::sided("eye.blink_arc", self.o.side);
+        let mut blink_pos: Option<&[[f32; 3]]> = None;
+        let mut arc_pos: Option<&[[f32; 3]]> = None;
+        for (name, morph) in &face.morphs {
+            if !name.starts_with("eye.") || name.ends_with(&other) {
+                continue;
+            }
+            if *name == blink_name {
+                blink_pos = Some(&morph.positions);
+            } else if *name == arc_name {
+                arc_pos = Some(&morph.positions);
+                continue;
+            }
+            shifts.push(to_local(&morph.positions));
+        }
+        if let (Some(blink), Some(arc)) = (blink_pos, arc_pos) {
+            shifts.push(
+                blink
+                    .iter()
+                    .zip(arc)
+                    .map(|(b, a)| (DVec3::from(b.map(f64::from)) * 0.5 + DVec3::from(a.map(f64::from))) * inv)
+                    .collect(),
+            );
+        }
+        shifts
+    }
+
+    fn backing_poses(&self, face: &Mesh, shifts: &[Vec<DVec3>], bounds: &BackingBox) -> Vec<SkinGrid> {
+        let [left, right] = bounds.x;
+        shifts
+            .iter()
+            .map(|shift| {
+                let mut tris = Vec::new();
+                for tri in face.indices.iter() {
+                    let pts = tri.map(|v| self.xyz[v as usize] + shift[v as usize]);
+                    let [a, b, c] = pts;
+                    if a.x.max(b.x).max(c.x) < left
+                        || a.x.min(b.x).min(c.x) > right
+                        || a.y.max(b.y).max(c.y) < -bounds.height
+                        || a.y.min(b.y).min(c.y) > bounds.height
+                        || a.z.max(b.z).max(c.z) < bounds.orbit_floor
+                    {
+                        continue;
+                    }
+                    let det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                    if det * self.o.sign > 0. {
+                        tris.push(pts);
+                    }
+                }
+                SkinGrid::new(tris, [left, right], [-bounds.height, bounds.height])
+            })
+            .collect()
+    }
+
+    fn rear_obstacle_z(
+        &self,
+        face: &Mesh,
+        shifts: &[Vec<DVec3>],
+        poses: &[SkinGrid],
+        bounds: &BackingBox,
+        z_range: [f64; 2],
+    ) -> Option<f64> {
+        let [left, right] = bounds.x;
+        let [z_lo, z_hi] = z_range;
+        let mut highest: Option<f64> = None;
+        for (grid, shift) in poses.iter().zip(shifts) {
+            for tri in face.indices.iter() {
+                let pts = tri.map(|v| self.xyz[v as usize] + shift[v as usize]);
+                let [a, b, c] = pts;
+                if a.x.max(b.x).max(c.x) < left
+                    || a.x.min(b.x).min(c.x) > right
+                    || a.y.max(b.y).max(c.y) < -bounds.height
+                    || a.y.min(b.y).min(c.y) > bounds.height
+                    || a.z.max(b.z).max(c.z) <= z_lo
+                    || a.z.min(b.z).min(c.z) >= z_hi
+                {
+                    continue;
+                }
+                let clipped = clip_tri_box(pts, [left, right], [-bounds.height, bounds.height], [z_lo, z_hi]);
+                if clipped.is_empty()
+                    || !clipped.iter().any(|p| p.z < z_hi - 1e-9)
+                    || !clipped.iter().any(|p| p.z > z_lo + 1e-9)
+                {
+                    continue;
+                }
+                let raw_n = (b - a).cross(c - a) * self.o.sign;
+                for p in clipped {
+                    if p.z <= z_lo + 1e-9 {
+                        continue;
+                    }
+                    if matches!(
+                        classify_face_point(raw_n, p, grid, bounds.orbit_floor),
+                        ColliderKind::Rear
+                    ) {
+                        highest = Some(highest.map_or(p.z, |h| h.max(p.z)));
+                    }
+                }
+            }
+        }
+        highest
+    }
+
+    fn column_front_z(
+        &self,
+        poses: &[SkinGrid],
+        x: f64,
+        ys: &[f64],
+        offset: f64,
+        margin: f64,
+        orbit_floor: f64,
+    ) -> Vec<f64> {
+        let plane_z = |y: f64| offset + self.slope.dot(DVec2::new(x, y)) - self.clearance.setback - self.d.sclera_depth;
+        let mut zs: Vec<f64> = ys
+            .iter()
+            .map(|&y| min_anterior_z(poses, DVec2::new(x, y)).map_or_else(|| plane_z(y), |z| z - margin))
+            .collect();
+        let y_lo = ys[0];
+        let y_hi = *ys.last().expect("rows");
+        for grid in poses {
+            let segs: Vec<[(f64, f64); 2]> = grid
+                .column_tris(x)
+                .into_iter()
+                .filter_map(|tri| {
+                    let ends = plane_slice(tri, 0, x, [y_lo, y_hi])?;
+                    clip_segment_z(ends, orbit_floor)
+                })
+                .collect();
+            let mut probe_ys: Vec<f64> = segs.iter().flat_map(|&[(y0, _), (y1, _)]| [y0, y1]).collect();
+            for (i, &a) in segs.iter().enumerate() {
+                for &b in &segs[i + 1..] {
+                    let lo = a[0].0.max(b[0].0);
+                    let hi = a[1].0.min(b[1].0);
+                    if hi - lo <= f64::EPSILON {
+                        continue;
+                    }
+                    if let (Some(za0), Some(za1), Some(zb0), Some(zb1)) = (
+                        eval_segment(a, lo),
+                        eval_segment(a, hi),
+                        eval_segment(b, lo),
+                        eval_segment(b, hi),
+                    ) {
+                        let d0 = za0 - zb0;
+                        let d1 = za1 - zb1;
+                        if d0 * d1 < 0. {
+                            let s = d0 / (d0 - d1);
+                            probe_ys.push(lo + (hi - lo) * s);
+                        }
+                    }
+                }
+            }
+            for y in probe_ys {
+                let Some(z_front) = segs.iter().filter_map(|&seg| eval_segment(seg, y)).reduce(f64::max) else {
+                    continue;
+                };
+                let lim = z_front - margin;
+                let idx = ys.partition_point(|&yr| yr < y);
+                if idx == 0 {
+                    zs[0] = zs[0].min(lim);
+                } else if idx >= ys.len() {
+                    let last = ys.len() - 1;
+                    zs[last] = zs[last].min(lim);
+                } else {
+                    let (y0, y1) = (ys[idx - 1], ys[idx]);
+                    let t = ((y - y0) / (y1 - y0).max(f64::EPSILON)).clamp(0., 1.);
+                    let interp = (1. - t) * zs[idx - 1] + t * zs[idx];
+                    if interp > lim {
+                        let shift = interp - lim;
+                        zs[idx - 1] -= shift;
+                        zs[idx] -= shift;
+                    }
+                }
+            }
+        }
+        zs
+    }
+
+    fn tuck_lateral_lip(poses: &[SkinGrid], spec: &BackingRowSpec<'_>, y: f64) -> f64 {
+        let edge_pad = super::motion::CLEAR;
+        let Some(z_at_right) = min_anterior_z(poses, DVec2::new(spec.right, y)) else {
+            return spec.right;
+        };
+        if !clears_optics(
+            spec.optics,
+            DVec2::new(spec.right, y),
+            z_at_right - spec.skin_clear,
+            spec.margin,
+        ) {
+            return spec.right;
+        }
+        // Only tuck inside `right` when the resting eye opening sits strictly to the left at this row.
+        let Some(rest) = poses.first() else {
+            return spec.right;
+        };
+        let Some(start_x) = [0.5 * spec.right, 0.25 * spec.right, 0.]
+            .into_iter()
+            .find(|&x| rest.hit(DVec2::new(x, y)).is_none())
+        else {
+            return spec.right;
+        };
+        let (mut lo, mut hi) = (start_x, spec.right);
+        for _ in 0..16 {
+            let mid = f64::midpoint(lo, hi);
+            if min_anterior_z(poses, DVec2::new(mid, y)).is_some() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        if let Some(lid_x) = lid_max_x_at_y(spec.lid_poses, y, spec.row_band) {
+            hi = hi.max(lid_x);
+        }
+        let tucked = (hi + edge_pad).min(spec.right);
+        let mid_x = f64::midpoint(tucked, spec.right);
+        let ok_tucked = min_anterior_z(poses, DVec2::new(tucked, y))
+            .is_some_and(|z| clears_optics(spec.optics, DVec2::new(tucked, y), z - spec.skin_clear, spec.margin));
+        let ok_mid = min_anterior_z(poses, DVec2::new(mid_x, y))
+            .is_some_and(|z| clears_optics(spec.optics, DVec2::new(mid_x, y), z - spec.skin_clear, spec.margin));
+        if ok_tucked && ok_mid { tucked } else { spec.right }
+    }
+
+    fn tuck_lateral_lips(poses: &[SkinGrid], spec: &BackingRowSpec<'_>, ys: &[f64]) -> Vec<f64> {
+        let mut lips: Vec<f64> = ys.iter().map(|&y| Self::tuck_lateral_lip(poses, spec, y)).collect();
+        // Prevent a straight segment between tucked rows from cutting inside a convex outer rim or lid wall.
+        for r in 0..ys.len().saturating_sub(1) {
+            for t in [0.25, 0.5, 0.75] {
+                let ym = ys[r] + t * (ys[r + 1] - ys[r]);
+                let xm = lips[r] + t * (lips[r + 1] - lips[r]);
+                let lid_x = lid_max_x_at_y(spec.lid_poses, ym, spec.row_band * 0.5).unwrap_or(f64::NEG_INFINITY);
+                if min_anterior_z(poses, DVec2::new(xm, ym)).is_none() || xm < lid_x + super::motion::CLEAR {
+                    let needed =
+                        Self::tuck_lateral_lip(poses, spec, ym).max((lid_x + super::motion::CLEAR).min(spec.right));
+                    let bump = (needed - xm).max(0.);
+                    lips[r] = (lips[r] + bump).min(spec.right);
+                    lips[r + 1] = (lips[r + 1] + bump).min(spec.right);
+                }
+            }
+        }
+        for (x, &y) in lips.iter_mut().zip(ys) {
+            if *x < spec.right
+                && !min_anterior_z(poses, DVec2::new(*x, y))
+                    .is_some_and(|z| clears_optics(spec.optics, DVec2::new(*x, y), z - spec.skin_clear, spec.margin))
+            {
+                *x = spec.right;
+            }
+        }
+        lips
+    }
+
+    fn backing_row_profile(
+        poses: &[SkinGrid],
+        spec: &BackingRowSpec<'_>,
+        y: f64,
+        right_lip: f64,
+        z_left: f64,
+        z_right: f64,
+    ) -> [(f64, f64); BACKING_COLS] {
+        let med_floor = spec.far_medial + 2e-4;
+        let lat_floor = spec.far_lateral + 2e-4;
+        let left_z = z_left.max(med_floor);
+        let right_z = z_right.max(lat_floor);
+
+        let med_rear = spec
+            .medial_rear_z
+            .map_or(spec.far_medial, |rz| spec.far_medial.max(rz + spec.margin));
+        let medial_x = shrink_skirt_x(
+            poses,
+            spec.left,
+            spec.left_target,
+            y,
+            spec.skin_clear,
+            med_rear + spec.skin_clear,
+        );
+        let medial_mid = f64::midpoint(medial_x, spec.left);
+        let medial_z = min_anterior_z(poses, DVec2::new(medial_x, y))
+            .map_or(left_z, |z| z - spec.skin_clear)
+            .max(med_floor);
+        let medial_mid_z = min_anterior_z(poses, DVec2::new(medial_mid, y))
+            .map_or_else(|| f64::midpoint(medial_z, left_z), |z| z - spec.skin_clear)
+            .max(med_floor);
+
+        let lat_rear = spec
+            .lateral_rear_z
+            .map_or(spec.far_lateral, |rz| spec.far_lateral.max(rz + spec.margin));
+        let lateral_x = shrink_skirt_x(
+            poses,
+            spec.right,
+            spec.right_target,
+            y,
+            spec.skin_clear,
+            lat_rear + spec.skin_clear,
+        );
+        let lip_x = right_lip.min(lateral_x);
+        let lip_z = min_anterior_z(poses, DVec2::new(lip_x, y))
+            .map_or(right_z, |z| z - spec.skin_clear)
+            .max(lat_floor);
+        let lateral_z = min_anterior_z(poses, DVec2::new(lateral_x, y))
+            .map_or(right_z, |z| z - spec.skin_clear)
+            .max(lat_floor);
+        let outer_third_x = lateral_x + (lip_x - lateral_x) / 3.;
+        let inner_third_x = lateral_x + 2. * (lip_x - lateral_x) / 3.;
+        let outer_third_z = min_anterior_z(poses, DVec2::new(outer_third_x, y))
+            .map_or_else(|| lateral_z + (lip_z - lateral_z) / 3., |z| z - spec.skin_clear)
+            .max(lat_floor);
+        let inner_third_z = min_anterior_z(poses, DVec2::new(inner_third_x, y))
+            .map_or_else(|| lateral_z + 2. * (lip_z - lateral_z) / 3., |z| z - spec.skin_clear)
+            .max(lat_floor);
+        let far_lat = lat_rear.min(lateral_z - 2e-4).max(spec.far_lateral);
+
+        [
+            (medial_x, medial_z),
+            (medial_mid, medial_mid_z),
+            (spec.left, left_z),
+            (spec.left, spec.far_medial),
+            (spec.right, spec.far_lateral),
+            (lateral_x, far_lat),
+            (lateral_x, lateral_z),
+            (outer_third_x, outer_third_z),
+            (inner_third_x, inner_third_z),
+            (lip_x, lip_z),
+        ]
+    }
+
+    fn backing_colliders(
+        &self,
+        face: &Mesh,
+        shifts: &[Vec<DVec3>],
+        poses: &[SkinGrid],
+        optics: &OpticsContext,
+        xyz: &[DVec3],
+        bounds: &BackingBox,
+    ) -> Vec<PoseCollider> {
+        let m = bounds.margin;
+        let x_lo = xyz.iter().map(|p| p.x).fold(f64::INFINITY, f64::min) - m;
+        let x_hi = xyz.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) + m;
+        let y_lo = xyz.iter().map(|p| p.y).fold(f64::INFINITY, f64::min) - m;
+        let y_hi = xyz.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) + m;
+        let z_lo = xyz.iter().map(|p| p.z).fold(f64::INFINITY, f64::min) - 2. * m;
+        let z_hi = xyz.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max) + m;
+
+        let mut colliders: Vec<PoseCollider> = shifts
+            .iter()
+            .zip(poses)
+            .map(|(shift, grid)| {
+                let mut positions = Vec::new();
+                let mut indices = Vec::new();
+                let mut kinds = Vec::new();
+                for tri in face.indices.iter() {
+                    let pts = tri.map(|v| self.xyz[v as usize] + shift[v as usize]);
+                    let [a, b, c] = pts;
+                    if a.x.max(b.x).max(c.x) < x_lo
+                        || a.x.min(b.x).min(c.x) > x_hi
+                        || a.y.max(b.y).max(c.y) < y_lo
+                        || a.y.min(b.y).min(c.y) > y_hi
+                        || a.z.max(b.z).max(c.z) < z_lo
+                        || a.z.min(b.z).min(c.z) > z_hi
+                    {
+                        continue;
+                    }
+                    let base = u32::try_from(positions.len()).expect("face box fits u32");
+                    positions.extend(pts.map(|p| p.as_vec3().to_array()));
+                    indices.push([base, base + 1, base + 2]);
+                    let raw_n = (b - a).cross(c - a) * self.o.sign;
+                    let centroid = (a + b + c) / 3.;
+                    kinds.push(classify_face_point(raw_n, centroid, grid, bounds.orbit_floor));
+                }
+                PoseCollider {
+                    positions,
+                    indices,
+                    kinds,
+                }
+            })
+            .collect();
+        for lid_tris in &optics.lid_poses {
+            if !lid_tris.is_empty() {
+                colliders.push(build_patch_collider(lid_tris, ColliderKind::Lid));
+            }
+        }
+        if !optics.grid.tris.is_empty() {
+            colliders.push(build_patch_collider(&optics.grid.tris, ColliderKind::Optics));
+        }
+        colliders
+    }
+
+    fn clear_backing_crossings(colliders: &[PoseCollider], xyz: &mut [DVec3], params: &ClearParams<'_>) {
+        let rows = params.ys.len();
+        let pose_surfs: Vec<_> = colliders.iter().map(|c| surface(&c.positions, &c.indices)).collect();
+        let base_step = super::motion::CLEAR.min(params.margin * 0.5).max(5e-4);
+
+        for iter in 0..CLEAR_ROUNDS {
+            let active_tris = nondegenerate_strip(xyz, rows, BACKING_COLS);
+            let b_pos: Vec<[f32; 3]> = xyz.iter().map(|p| p.as_vec3().to_array()).collect();
+            let Some(b_surf) = surface(&b_pos, &active_tris) else {
+                break;
+            };
+            let step = (base_step * (1. + 0.18 * iter as f64)).min(0.08);
+            let mut pushes = vec![VertexPush::default(); xyz.len()];
+            let mut any_hit = false;
+
+            for (surf_opt, collider) in pose_surfs.iter().zip(colliders) {
+                let Some(f_surf) = surf_opt.as_ref() else {
+                    continue;
+                };
+                for [bi, fi] in intersecting_faces(&b_surf, f_surf, 0.0).crossing {
+                    any_hit = true;
+                    let kind = collider.kinds[fi as usize];
+                    for v in active_tris[bi as usize] {
+                        push_vertex(&mut pushes, xyz, v as usize, kind, step);
+                    }
+                }
+            }
+            let self_hits = self_intersecting_faces(&b_surf, 0.0).crossing;
+            for [bi, bj] in &self_hits {
+                any_hit = true;
+                for &tri_idx in &[bi, bj] {
+                    for v in active_tris[*tri_idx as usize] {
+                        let vi = v as usize;
+                        let r0 = (vi / BACKING_COLS) * BACKING_COLS;
+                        let col = vi % BACKING_COLS;
+                        if col >= 5 {
+                            pushes[r0 + 5].dx = pushes[r0 + 5].dx.min(-step);
+                            pushes[r0 + 6].dx = pushes[r0 + 6].dx.min(-step);
+                        } else if col <= 1 {
+                            pushes[r0].dx = pushes[r0].dx.max(step);
+                        }
+                    }
+                }
+            }
+            if !any_hit {
+                break;
+            }
+            for (vi, push) in pushes.iter().enumerate() {
+                xyz[vi].x += push.dx;
+                xyz[vi].z += push.dz;
+            }
+            for (r, &y) in params.ys.iter().enumerate() {
+                let row = &mut xyz[r * BACKING_COLS..(r + 1) * BACKING_COLS];
+                project_backing_row(row, params.poses, y, params.x_targets, params.skin_clear);
+            }
+        }
+    }
+
+    fn optics_context(&self, white: &Patch, rim: &[DVec3], shifts: &[Vec<DVec3>]) -> OpticsContext {
+        let mut low = white.xyz.iter().chain(rim).copied().reduce(DVec3::min).expect("white");
+        let mut high = white.xyz.iter().chain(rim).copied().reduce(DVec3::max).expect("white");
+        let mut points: Vec<DVec3> = white.xyz.iter().chain(rim).copied().collect();
+        let mut tris: Vec<[DVec3; 3]> = white
+            .triangles
+            .iter()
+            .map(|tri| tri.map(|v| white.xyz[v as usize]))
+            .collect();
+        let iris = self.optics("iris", None);
+        let cornea = self.optics("cornea", None);
+        let angles = super::gaze::TRAVEL.map(|v| v * self.d.turn_deg);
+        for yaw in angles {
+            for pitch in angles {
+                let turn = self.gaze_transform(yaw, pitch);
+                for patch in [&iris, &cornea] {
+                    let turned: Vec<DVec3> = patch
+                        .xyz
+                        .iter()
+                        .map(|p| (turn(self.center + *p * self.scale) - self.center) / self.scale)
+                        .collect();
+                    for &q in &turned {
+                        low = low.min(q);
+                        high = high.max(q);
+                        points.push(q);
+                    }
+                    tris.extend(patch.triangles.iter().map(|tri| tri.map(|v| turned[v as usize])));
+                }
+            }
+        }
+        let grid = SkinGrid::new(tris, [low.x, high.x], [low.y, high.y]);
+        let lid_poses = if self.d.lid_depth > 0. {
+            let wall = self.wall();
+            let follow_ids = match &wall.follow {
+                Follow::Vertex(ids) => ids.as_slice(),
+                Follow::Curve { .. } => &[],
+            };
+            shifts
+                .iter()
+                .map(|shift| {
+                    let pts: Vec<DVec3> = wall
+                        .xyz
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &p)| follow_ids.get(i).copied().flatten().map_or(p, |v| p + shift[v]))
+                        .collect();
+                    wall.triangles.iter().map(|tri| tri.map(|v| pts[v as usize])).collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        OpticsContext {
+            low,
+            raw_right: high.x,
+            points,
+            grid,
+            lid_poses,
+        }
+    }
+
+    fn anterior_box_min(poses: &[SkinGrid], bounds: &BackingBox, initial: f64) -> f64 {
+        let mut anterior_min = initial;
+        for grid in poses {
+            for &tri in &grid.tris {
+                for p in clip_tri_box(
+                    tri,
+                    bounds.x,
+                    [-bounds.height, bounds.height],
+                    [bounds.orbit_floor, f64::INFINITY],
+                ) {
+                    if grid.hit(p.truncate()).is_none_or(|top| top <= p.z + 1e-4) {
+                        anterior_min = anterior_min.min(p.z);
+                    }
+                }
+            }
+        }
+        anterior_min
+    }
+
+    fn backing_floor_depths(
+        &self,
+        face: &Mesh,
+        shifts: &[Vec<DVec3>],
+        poses: &[SkinGrid],
+        optics: &OpticsContext,
+        bounds: &BackingBox,
+        [left, right]: [f64; 2],
+    ) -> (f64, f64, Option<f64>, Option<f64>) {
+        let margin = bounds.margin;
+        let (left_target, right_target) = (bounds.x[0] + margin, bounds.x[1] - margin);
+        let box_for = |x: [f64; 2]| BackingBox {
+            x,
+            height: bounds.height,
+            orbit_floor: bounds.orbit_floor,
+            margin,
+        };
+        let anterior_min = Self::anterior_box_min(poses, &box_for([left, right]), f64::INFINITY);
+        let front_limit = optics.low.z.min(anterior_min);
+
+        let x_mid = f64::midpoint(left, right);
+        let low_medial = optics
+            .points
+            .iter()
+            .filter(|p| p.x <= x_mid)
+            .map(|p| p.z)
+            .fold(f64::INFINITY, f64::min);
+        let low_lateral = optics
+            .points
+            .iter()
+            .filter(|p| p.x >= x_mid)
+            .map(|p| p.z)
+            .fold(f64::INFINITY, f64::min)
+            .min(front_limit);
+        let base_depth = self.d.sclera_depth.max(margin);
+        let mut far_medial = (low_medial - base_depth).min(low_medial - margin);
+        let mut far_lateral = (low_lateral - base_depth).min(low_lateral - margin);
+
+        let med_box = box_for([left_target, left]);
+        let medial_rear_z = self.rear_obstacle_z(
+            face,
+            shifts,
+            poses,
+            &med_box,
+            [far_medial.min(bounds.orbit_floor) - margin, f64::INFINITY],
+        );
+        if let Some(rz) = medial_rear_z {
+            let ceil = low_medial - margin;
+            far_medial = far_medial.max(if rz + margin <= ceil {
+                rz + margin
+            } else {
+                f64::midpoint(rz, low_medial)
+            });
+        }
+        let core_rear_box = box_for([left + margin, right]);
+        if far_lateral < front_limit - 1e-4
+            && let Some(rz) = self.rear_obstacle_z(
+                face,
+                shifts,
+                poses,
+                &core_rear_box,
+                [far_lateral - margin, front_limit - 1e-4],
+            )
+        {
+            let ceil = front_limit - margin;
+            far_lateral = far_lateral.max(if rz + margin <= ceil {
+                rz + margin
+            } else {
+                f64::midpoint(rz, front_limit)
+            });
+        }
+        // Keep the sloped floor line strictly behind every optics and rim point.
+        let span_x = (right - left).max(1e-6);
+        for &q in &optics.points {
+            let t = ((q.x - left) / span_x).clamp(0., 1.);
+            let line_z = (1. - t) * far_medial + t * far_lateral;
+            if line_z > q.z - margin {
+                let excess = line_z - (q.z - margin);
+                far_medial -= (1. - t) * excess;
+                far_lateral -= t * excess;
+            }
+        }
+        let lat_box = box_for([right, right_target]);
+        let lateral_rear_z = self.rear_obstacle_z(
+            face,
+            shifts,
+            poses,
+            &lat_box,
+            [far_lateral.min(bounds.orbit_floor) - margin, f64::INFINITY],
+        );
+        (far_medial, far_lateral, medial_rear_z, lateral_rear_z)
+    }
+
+    // Recessed curved socket cup with medial/lateral skirts that intercept 3/4 and profile sightlines
+    // while staying strictly behind anterior facial skin and ahead of rear-skull/ear obstacles.
+    pub(super) fn backing(&self, face: &Mesh, white: &Patch) -> Patch {
+        let d = self.d;
+        let rim = self.rim();
+        let shifts = self.backing_pose_shifts(face);
+        let optics = self.optics_context(white, &rim, &shifts);
+        let margin = d.lid_depth.max(super::motion::CLEAR);
+        let skin_clear = 2. * super::motion::CLEAR;
+        let (left, right) = (optics.low.x - margin, optics.raw_right + margin);
+        let follow = d.lid_follow.upper.max(d.lid_follow.lower);
+        let height = rim.iter().map(|p| p.y.abs()).fold(0., f64::max) + follow * self.gaze_rise() + margin;
+        let rim_back = rim.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+        let orbit_depth = (2. * d.sclera_depth).max(self.t.motion.spread * 0.75);
+        let orbit_floor = optics.low.z.min(rim_back) - orbit_depth;
+
+        let x_midline = -self.center.x / self.scale.x;
+        let left_target = (left - 0.35).max(x_midline + margin).min(left);
+        let right_target = right + 0.35;
+        let wide_box = BackingBox {
+            x: [left_target - margin, right_target + margin],
+            height,
+            orbit_floor,
+            margin,
+        };
+
+        let poses = self.backing_poses(face, &shifts, &wide_box);
+        let (offset, _) = super::frame::surface_plane(&rim);
+        let rows = self.t.mesh.socket_rows.max(7);
+        let ys: Vec<f64> = (0..rows)
+            .map(|r| -height + 2. * height * r as f64 / (rows - 1) as f64)
+            .collect();
+        let row_band = (2. * height / (rows - 1) as f64) * 0.75;
+        let z_left_col = self.column_front_z(&poses, left, &ys, offset, skin_clear, orbit_floor);
+        let z_right_col = self.column_front_z(&poses, right, &ys, offset, skin_clear, orbit_floor);
+        let (mut far_medial, mut far_lateral, medial_rear_z, lateral_rear_z) =
+            self.backing_floor_depths(face, &shifts, &poses, &optics, &wide_box, [left, right]);
+        let z_left_min = z_left_col.iter().copied().fold(f64::INFINITY, f64::min);
+        let z_right_min = z_right_col.iter().copied().fold(f64::INFINITY, f64::min);
+        far_medial = far_medial.min(z_left_min - margin);
+        far_lateral = far_lateral.min(z_right_min - margin);
+
+        let spec = BackingRowSpec {
+            left,
+            right,
+            left_target,
+            right_target,
+            far_medial,
+            far_lateral,
+            medial_rear_z,
+            lateral_rear_z,
+            optics: &optics.grid,
+            lid_poses: &optics.lid_poses,
+            row_band,
+            margin,
+            skin_clear,
+        };
+        let right_lips = Self::tuck_lateral_lips(&poses, &spec, &ys);
+        let mut xyz = Vec::with_capacity(rows * BACKING_COLS);
+        let mut uv = Vec::with_capacity(rows * BACKING_COLS);
+        for (r, &y) in ys.iter().enumerate() {
+            for (c, (x, z)) in Self::backing_row_profile(&poses, &spec, y, right_lips[r], z_left_col[r], z_right_col[r])
+                .into_iter()
+                .enumerate()
+            {
+                xyz.push(DVec3::new(x, y, z));
+                uv.push(DVec2::new(
+                    c as f64 / (BACKING_COLS - 1) as f64,
+                    0.5 - y / (2. * height),
+                ));
+            }
+        }
+        let colliders = self.backing_colliders(face, &shifts, &poses, &optics, &xyz, &wide_box);
+        let clear = ClearParams {
+            poses: &poses,
+            ys: &ys,
+            x_targets: [left_target, right_target],
+            margin,
+            skin_clear,
+        };
+        Self::clear_backing_crossings(&colliders, &mut xyz, &clear);
+        Patch {
+            follow: Follow::Vertex(vec![None; xyz.len()]),
+            triangles: nondegenerate_strip(&xyz, rows, BACKING_COLS),
+            xyz,
+            uv,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skin_grid_matches_linear_skin_hit() {
+        let tris = vec![
+            [
+                DVec3::new(0., 0., 0.2),
+                DVec3::new(1., 0., 0.4),
+                DVec3::new(0., 1., 0.6),
+            ],
+            [
+                DVec3::new(0., 0., 0.5),
+                DVec3::new(1., 0., 0.5),
+                DVec3::new(1., 1., 0.7),
+            ],
+            [
+                DVec3::new(-0.5, -0.5, 0.1),
+                DVec3::new(0.5, -0.5, 0.3),
+                DVec3::new(0., 0.5, 0.2),
+            ],
+        ];
+        let grid = SkinGrid::new(tris.clone(), [-1., 1.5], [-1., 1.5]);
+        for gx in 0..25 {
+            for gy in 0..25 {
+                let p = DVec2::new(-0.6 + 0.08 * f64::from(gx), -0.6 + 0.08 * f64::from(gy));
+                let linear = super::super::frame::skin_hit(&tris, p).map(|(z, _, _)| z);
+                assert_eq!(grid.hit(p), linear, "mismatch at {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn clip_segment_z_bounds_segments_to_orbit_floor() {
+        assert_eq!(clip_segment_z([(0., -2.), (1., -1.5)], -1.), None);
+        assert_eq!(
+            clip_segment_z([(0., -0.5), (1., -0.2)], -1.),
+            Some([(0., -0.5), (1., -0.2)])
+        );
+        let clipped = clip_segment_z([(0., -2.), (2., 0.)], -1.).expect("straddling segment");
+        assert!((clipped[0].0 - 1.).abs() < 1e-12 && (clipped[0].1 + 1.).abs() < 1e-12);
+        assert!((clipped[1].0 - 2.).abs() < 1e-12 && (clipped[1].1 - 0.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn clip_tri_box_catches_z_straddling_and_interior_extrema() {
+        let fin = [
+            DVec3::new(0., 0., -2.0),
+            DVec3::new(0.2, 0., -2.0),
+            DVec3::new(0.1, 0., 0.5),
+        ];
+        let clipped = clip_tri_box(fin, [-1., 1.], [-1., 1.], [-1.0, -0.2]);
+        assert_ne!(clipped, [] as [DVec3; 0]);
+        let z_min = clipped.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+        let z_max = clipped.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
+        assert!((z_min - (-1.0)).abs() < 1e-12);
+        assert!((z_max - (-0.2)).abs() < 1e-12);
+
+        let outside = [
+            DVec3::new(2., 0., -0.5),
+            DVec3::new(3., 0., -0.5),
+            DVec3::new(2.5, 1., -0.5),
+        ];
+        assert_eq!(
+            clip_tri_box(outside, [-1., 1.], [-1., 1.], [-1.0, 0.0]),
+            [] as [DVec3; 0]
+        );
+    }
+}

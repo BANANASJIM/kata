@@ -92,20 +92,55 @@ impl Sheet {
         Ok(())
     }
 
-    fn ids(&self, name: &str, chart: &Chart) -> Result<Vec<u64>, String> {
+    fn pinched_and_waists(&self) -> (Vec<Vec<bool>>, Vec<bool>) {
+        let rows = self.rows.len();
+        let cols = self.rows[0].len();
+        let ring_len = cols - 1;
+        let half = ring_len / 2;
+        if !(self.cap_ends && ring_len >= 4 && ring_len.is_multiple_of(2)) {
+            return (Vec::new(), vec![false; rows]);
+        }
+        let bits = |p: Point| p.map(|x| if x == 0.0 { 0 } else { x.to_bits() });
+        let eq = |r: usize, c0: usize, c1: usize| {
+            std::iter::once(&self.rows)
+                .chain(self.states.values())
+                .all(|grid| bits(grid[r][c0]) == bits(grid[r][c1]))
+        };
+        let pinched: Vec<Vec<bool>> = (0..rows)
+            .map(|r| (0..half).map(|j| eq(r, j, ring_len - 1 - j)).collect())
+            .collect();
+        let span_active = |r: usize| {
+            (0..half - 1).any(|j| !(pinched[r][j] && pinched[r][j + 1] && pinched[r + 1][j] && pinched[r + 1][j + 1]))
+        };
+        let waists: Vec<bool> = (0..rows)
+            .map(|r| r > 0 && r + 1 < rows && pinched[r].iter().all(|&p| p) && span_active(r - 1) && span_active(r))
+            .collect();
+        (pinched, waists)
+    }
+
+    fn ids(&self, name: &str, chart: &Chart, waists: &[bool]) -> Result<Vec<u64>, String> {
         let steps = u16::try_from(chart.rows - 1).map_err(|_| "too many rows")?;
         let columns = u16::try_from(chart.columns).map_err(|_| "too many columns")?;
         let cols = usize::from(columns);
+        let ring_len = cols - 1;
+        let half = ring_len / 2;
         let mut seen = HashMap::new();
         Ok((0..=usize::from(steps))
             .flat_map(|row| (0..cols).map(move |col| (row, col)))
             .map(|(row, col)| {
                 let point = |rows: &Rows| rows[row][col].map(|x| if x == 0.0 { 0 } else { x.to_bits() });
-                let key = std::iter::once(&self.rows)
+                let side: u8 = if !waists[row] {
+                    0
+                } else if col >= half && col < ring_len {
+                    2
+                } else {
+                    1
+                };
+                let coords = std::iter::once(&self.rows)
                     .chain(self.states.values())
                     .map(point)
                     .collect::<Vec<_>>();
-                *seen.entry(key).or_insert_with(|| {
+                *seen.entry((side, coords)).or_insert_with(|| {
                     let u = f32::from(u16::try_from(col).expect("column")) / f32::from(columns - 1);
                     let v = f32::from(u16::try_from(row).expect("row")) / f32::from(steps);
                     station_id(name, Wall::Outer, None, u, v)
@@ -135,41 +170,77 @@ pub struct BuiltSheets {
     pub charts: BTreeMap<String, Chart>,
 }
 
-fn capped_faces(chart: &Chart, point_ids: &[u64]) -> Result<Vec<[u32; 3]>, String> {
+fn capped_faces(chart: &Chart, pinched: &[Vec<bool>], waists: &[bool]) -> Result<Vec<[u32; 3]>, String> {
     let cols = chart.columns;
     let ring_len = cols - 1;
     let half = ring_len / 2;
-    let paired = ring_len >= 4 && ring_len.is_multiple_of(2);
+    let paired = !pinched.is_empty();
     let stride = u32::try_from(cols).map_err(|e| e.to_string())?;
     let mut faces = Vec::with_capacity(2 * (chart.rows - 1) * ring_len + 2 * ring_len);
-    let pinched = |r: usize, j: usize| -> bool {
-        let base = chart.start + r * cols;
-        point_ids[base + j] == point_ids[base + ring_len - 1 - j]
+    let pair_col = |c: usize| -> usize {
+        if c == ring_len {
+            0
+        } else if c < half {
+            c
+        } else {
+            ring_len - 1 - c
+        }
     };
     for r in 0..chart.rows - 1 {
         let row_start = u32::try_from(chart.start + r * cols).map_err(|e| e.to_string())?;
+        let top_v = |c: usize| -> Result<u32, String> {
+            let mapped = if paired && waists[r] {
+                ring_len - 1 - pair_col(c)
+            } else {
+                c
+            };
+            u32::try_from(mapped)
+                .map(|off| row_start + off)
+                .map_err(|e| e.to_string())
+        };
+        let bot_v = |c: usize| -> Result<u32, String> {
+            let mapped = if paired && waists[r + 1] { pair_col(c) } else { c };
+            u32::try_from(mapped)
+                .map(|off| row_start + stride + off)
+                .map_err(|e| e.to_string())
+        };
         for c in 0..ring_len {
-            let a = row_start + u32::try_from(c).map_err(|e| e.to_string())?;
-            let b = a + stride;
+            let (a, a1, b, b1) = (top_v(c)?, top_v(c + 1)?, bot_v(c)?, bot_v(c + 1)?);
             if paired && c < half - 1 {
+                let (p00, p01, p10, p11) = (
+                    pinched[r][c],
+                    pinched[r][c + 1],
+                    pinched[r + 1][c],
+                    pinched[r + 1][c + 1],
+                );
+                if p00 && p01 && p10 && p11 {
+                    continue;
+                }
                 // Flip the shared front/back diagonal when a pinched corner would isolate a zero-volume flap.
-                let flip = pinched(r, c + 1) && pinched(r + 1, c) && (pinched(r, c) != pinched(r + 1, c + 1));
-                if flip {
-                    faces.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+                if p01 && p10 && (p00 != p11) {
+                    faces.extend([[a, b, b1], [a, b1, a1]]);
                 } else {
-                    faces.extend([[a, b, a + 1], [a + 1, b, b + 1]]);
+                    faces.extend([[a, b, a1], [a1, b, b1]]);
                 }
             } else if paired && c >= half && c < ring_len - 1 {
                 let j = ring_len - 2 - c;
-                let flip = pinched(r, j + 1) && pinched(r + 1, j) && (pinched(r, j) != pinched(r + 1, j + 1));
+                let (p00, p01, p10, p11) = (
+                    pinched[r][j],
+                    pinched[r][j + 1],
+                    pinched[r + 1][j],
+                    pinched[r + 1][j + 1],
+                );
+                if p00 && p01 && p10 && p11 {
+                    continue;
+                }
                 // Match front-wall diagonals on the reversed back wall so thin or pinched wedges never self-cross.
-                if flip {
-                    faces.extend([[a, b, a + 1], [a + 1, b, b + 1]]);
+                if p01 && p10 && (p00 != p11) {
+                    faces.extend([[a, b, a1], [a1, b, b1]]);
                 } else {
-                    faces.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+                    faces.extend([[a, b, b1], [a, b1, a1]]);
                 }
             } else {
-                faces.extend([[a, b, a + 1], [a + 1, b, b + 1]]);
+                faces.extend([[a, b, a1], [a1, b, b1]]);
             }
         }
     }
@@ -215,8 +286,9 @@ pub fn build_sheets(mut grids: BTreeMap<String, Sheet>) -> Result<BuiltSheets, S
         }
         sheet.prepare().map_err(|e| format!("{name}: {e}"))?;
         let first = strip.indices.len();
+        let (pinched, waists) = sheet.pinched_and_waists();
         let chart = append_rows(&mut strip, &sheet.rows)?;
-        point_ids.extend(sheet.ids(name, &chart)?);
+        point_ids.extend(sheet.ids(name, &chart, &waists)?);
         if let Some(uvs) = sheet.uvs.take() {
             strip.uvs.truncate(chart.start);
             strip.uvs.extend(uvs.into_iter().flatten());
@@ -226,7 +298,7 @@ pub fn build_sheets(mut grids: BTreeMap<String, Sheet>) -> Result<BuiltSheets, S
         }
         let faces = if sheet.cap_ends {
             strip.indices.truncate(first);
-            capped_faces(&chart, &point_ids)?
+            capped_faces(&chart, &pinched, &waists)?
         } else {
             strip.indices.split_off(first)
         };
@@ -552,6 +624,86 @@ mod tests {
         assert_eq!(
             crate::intersect::self_intersecting_faces(&surf, 0.0).crossing,
             Vec::<[u32; 2]>::new()
+        );
+    }
+
+    #[test]
+    fn cap_ends_handles_consecutive_and_interior_zero_depth_rows_without_duplicates() {
+        let make_row = |y: f32, depth: f32| -> Vec<Point> {
+            vec![
+                [0.0, y, 0.1 + depth],
+                [0.5, y, 0.15 + depth],
+                [1.0, y, 0.1 + depth],
+                [1.0, y, 0.1],
+                [0.5, y, 0.15],
+                [0.0, y, 0.1],
+            ]
+        };
+        let assert_clean_manifold = |rows: Rows, label: &str| {
+            let mut s = sheet(rows);
+            s.closed = true;
+            s.cap_ends = true;
+            let built = build_one(s).expect(label);
+            assert_eq!(
+                crate::mesh::boundary_loops(&built.positions, &built.indices),
+                Vec::<Vec<u32>>::new(),
+                "{label}: open boundary"
+            );
+            let mut edge_counts: BTreeMap<(u64, u64), usize> = BTreeMap::new();
+            let mut tri_keys: BTreeSet<[u64; 3]> = BTreeSet::new();
+            for &[a, b, c] in &built.indices {
+                let mut key = [a, b, c].map(|v| built.point_ids[v as usize]);
+                key.sort_unstable();
+                assert!(tri_keys.insert(key), "{label}: duplicate opposite-winding triangle");
+                let [pa, pb, pc] = [a, b, c].map(|v| built.point_ids[v as usize]);
+                for (u, v) in [(pa, pb), (pb, pc), (pc, pa)] {
+                    *edge_counts.entry((u.min(v), u.max(v))).or_default() += 1;
+                }
+            }
+            assert!(
+                edge_counts.values().all(|&n| n == 2),
+                "{label}: non-manifold edge counts"
+            );
+            let surf = crate::intersect::surface(&built.positions, &built.indices).expect("surface");
+            assert_eq!(
+                crate::intersect::self_intersecting_faces(&surf, 0.0).crossing,
+                Vec::<[u32; 2]>::new(),
+                "{label}: self-crossing"
+            );
+        };
+
+        // Consecutive zero-depth rows at start and end.
+        assert_clean_manifold(
+            vec![
+                make_row(0.0, 0.0),
+                make_row(0.3, 0.0),
+                make_row(0.6, 0.2),
+                make_row(0.9, 0.2),
+            ],
+            "consecutive_start_zero",
+        );
+        assert_clean_manifold(
+            vec![
+                make_row(0.0, 0.2),
+                make_row(0.3, 0.2),
+                make_row(0.6, 0.0),
+                make_row(0.9, 0.0),
+            ],
+            "consecutive_end_zero",
+        );
+        // Single interior zero-depth waist row and consecutive interior zero-depth rows.
+        assert_clean_manifold(
+            vec![make_row(0.0, 0.2), make_row(0.4, 0.0), make_row(0.8, 0.2)],
+            "interior_zero_waist",
+        );
+        assert_clean_manifold(
+            vec![
+                make_row(0.0, 0.2),
+                make_row(0.3, 0.0),
+                make_row(0.6, 0.0),
+                make_row(0.9, 0.2),
+            ],
+            "consecutive_interior_zero",
         );
     }
 }

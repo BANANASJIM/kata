@@ -67,26 +67,40 @@ def grid_triangles(states: Mapping[str, Array], *, closed: bool) -> NDArray[np.u
     r = np.arange(rows - 1, dtype=np.uint32)[:, None]
     c = np.arange(col_count, dtype=np.uint32)[None, :]
     c_next = (c + 1) % cols
-    a = r * cols + c
-    b = (r + 1) * cols + c
-    a1 = r * cols + c_next
-    b1 = (r + 1) * cols + c_next
-    tri0 = np.stack([a, b, a1], axis=-1)
-    tri1 = np.stack([a1, b, b1], axis=-1)
-    alt0 = np.stack([a, b, b1], axis=-1)
-    alt1 = np.stack([a, b1, a1], axis=-1)
+    a_col = np.broadcast_to(c, (rows - 1, col_count))
+    a1_col = np.broadcast_to(c_next, (rows - 1, col_count))
+    b_col = a_col
+    b1_col = a1_col
     stacked = np.stack([pts.reshape(-1, XYZ).astype(np.float32) for pts in states.values()], axis=0)
+    skip_quad = np.zeros((rows - 1, col_count), dtype=bool)
+    use_alt = np.zeros((rows - 1, col_count), dtype=bool)
     if closed and cols >= _MIN_CLOSED_COLS and cols % 2 == 0:
         half = cols // 2
         grid_f32 = stacked.reshape(len(states), rows, cols, XYZ)
         pinched = np.all(grid_f32[:, :, :half] == grid_f32[:, :, cols - 1 : half - 1 : -1], axis=(0, 3))
+        quad_empty = pinched[:-1, :-1] & pinched[:-1, 1:] & pinched[1:, :-1] & pinched[1:, 1:]
+        skip_quad[:, : half - 1] = quad_empty
+        skip_quad[:, half : cols - 1] = quad_empty[:, ::-1]
+        span_active = ~np.all(quad_empty, axis=1)
+        waists = np.zeros(rows, dtype=bool)
+        if rows > _MIN_GRID:
+            waists[1:-1] = np.all(pinched[1:-1], axis=1) & span_active[:-1] & span_active[1:]
+        pair = np.where(c < half, c, cols - 1 - c).astype(np.uint32)
+        pair_next = np.where(c_next < half, c_next, cols - 1 - c_next).astype(np.uint32)
+        a_col = np.where(waists[:-1, None], (cols - 1 - pair).astype(np.uint32), a_col)
+        a1_col = np.where(waists[:-1, None], (cols - 1 - pair_next).astype(np.uint32), a1_col)
+        b_col = np.where(waists[1:, None], pair, b_col)
+        b1_col = np.where(waists[1:, None], pair_next, b1_col)
         flip_j = pinched[:-1, 1:] & pinched[1:, :-1] & (pinched[:-1, :-1] != pinched[1:, 1:])
-        use_alt = np.zeros((rows - 1, cols), dtype=bool)
         use_alt[:, : half - 1] = flip_j
         use_alt[:, half : cols - 1] = ~flip_j[:, ::-1]
-        tri0 = np.where(use_alt[..., None], alt0, tri0)
-        tri1 = np.where(use_alt[..., None], alt1, tri1)
-    tris = np.stack([tri0, tri1], axis=-2).reshape(-1, 3)
+    a = r * cols + a_col
+    b = (r + 1) * cols + b_col
+    a1 = r * cols + a1_col
+    b1 = (r + 1) * cols + b1_col
+    tri0 = np.where(use_alt[..., None], np.stack([a, b, b1], axis=-1), np.stack([a, b, a1], axis=-1))
+    tri1 = np.where(use_alt[..., None], np.stack([a, b1, a1], axis=-1), np.stack([a1, b, b1], axis=-1))
+    tris = np.stack([tri0, tri1], axis=-2)[~skip_quad].reshape(-1, 3)
     if closed and cols >= _TRI_CORNERS:
         caps = _cap_triangles(rows, cols)
         if len(caps):
