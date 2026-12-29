@@ -1810,3 +1810,220 @@ def test_morph_gaze_mix_guard_schema_and_profile_audit(head: Geometry) -> None:
         design={"gaze_mode": "morph", "turn_deg": 35, "anatomy": {"iris_side_wrap": [0.0, 0.0]}},
     )
     assert not any("yaw_track" in w for w in flat_morph.get("warnings", ()))
+
+
+def test_eye_layers_backing_flag_unions_with_explicit_roles(head: Geometry) -> None:
+    values, _ = face.eye_rig(head)
+    g, skeleton = values["face"], values["skeleton"]
+    assert isinstance(g, Geometry)
+    assert isinstance(skeleton, Skeleton)
+
+    parts, report = face.eye_layers(g, skeleton, roles=["iris", "sclera"], backing=True)
+    assert set(parts) == {"iris", "sclera", "backing"}
+    assert not report["empty"]
+    assert parts["backing"].point["position"].shape[0] > 0
+
+    optics_only, _ = face.eye_layers(g, skeleton, roles=["iris"], backing=True)
+    assert set(optics_only) == {"iris", "backing"}
+
+    dedup, _ = face.eye_layers(g, skeleton, roles=["sclera", "backing"], backing=True)
+    assert set(dedup) == {"sclera", "backing"}
+
+    by_group, _ = face.eye_layers(g, skeleton, groups=["optics"], backing=True)
+    assert set(by_group) == {"iris", "pupil", "highlight", "cornea", "backing"}
+
+    with pytest.raises(ValueError, match="no eye role bogus"):
+        face.eye_layers(g, skeleton, roles=["iris", "bogus"], backing=True)
+
+
+def test_backing_bounded_to_eye_orbit_clears_ear_and_rear_skull(head: Geometry) -> None:
+    # Add front-facing ear auricle, back-facing ear return, and rear-skull triangles directly behind the eye.
+    ear_and_skull = np.array(
+        [
+            [0.044, 0.000, 0.006],
+            [0.062, 0.000, 0.006],
+            [0.062, 0.022, 0.006],
+            [0.044, 0.022, 0.006],
+            [0.044, 0.000, 0.002],
+            [0.062, 0.000, 0.002],
+            [0.062, 0.022, 0.002],
+            [0.044, 0.022, 0.002],
+            [0.015, -0.012, -0.025],
+            [0.065, -0.012, -0.025],
+            [0.065, 0.030, -0.025],
+            [0.015, 0.030, -0.025],
+        ],
+        dtype=np.float32,
+    )
+    mirrored = ear_and_skull * np.array([-1.0, 1.0, 1.0], dtype=np.float32)
+    quads_l = np.array([[0, 1, 2, 3], [7, 6, 5, 4], [11, 10, 9, 8]], dtype=np.uint32)
+    quads_r = quads_l[:, ::-1] + len(ear_and_skull)
+    extras = Geometry.polygons(np.r_[ear_and_skull, mirrored], np.r_[quads_l, quads_r].reshape(-1), 4)
+    full_head, _ = mesh.combine(face=head, extras=extras)
+
+    values, _ = face.eye_rig(full_head, design={"turn_deg": 12, "iris_depth": 0.075, "sclera_depth": 0.12})
+    g, skeleton = values["face"], values["skeleton"]
+    parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera"], backing=True)
+    backing = parts["backing"]
+    assert not mesh.intersecting_faces(g, backing, touch=0)["crossing"].size
+    assert not mesh.intersecting_faces(parts["sclera"], backing, touch=0)["crossing"].size
+    # Backing rear wall remains strictly ahead of the ear and rear skull.
+    assert float(backing.point["position"][:, 2].min()) > 0.010
+    center = parts["iris"].point["position"][0]
+    for dx in (0, 1, -1):
+        assert len(mesh.ray_hits(backing, origins=[center], directions=[[dx, 0, -1]])["ray"])
+
+
+def test_backing_clears_interior_anterior_depression_and_z_straddling_rear_fin() -> None:
+    # 1. Curved narrow face with an interior anterior orbital depression behind side boundary z.
+    curved = _narrow_eyes()
+    pos = curved.point["position"].copy()
+    for i, p in enumerate(pos):
+        if 0.025 <= abs(p[0]) <= 0.045 and abs(p[1]) <= 0.008:
+            pos[i, 2] -= 0.004 * np.exp(-(((abs(p[0]) - 0.035) / 0.006) ** 2))
+    curved = curved.replace(point={"position": pos})
+    vals_c, _ = face.eye_rig(curved)
+    g_c, skel_c = vals_c["face"], vals_c["skeleton"]
+    assert isinstance(g_c, Geometry)
+    assert isinstance(skel_c, Skeleton)
+    parts_c, _ = face.eye_layers(g_c, skel_c, roles=["sclera", "backing"], backing=True)
+    assert not mesh.intersecting_faces(g_c, parts_c["backing"], touch=0)["crossing"].size
+    assert not mesh.intersecting_faces(parts_c["sclera"], parts_c["backing"], touch=0)["crossing"].size
+    blink_c = g_c.replace(
+        point={"position": g_c.point["position"] + g_c.point["morph/eye.blink.L"] + g_c.point["morph/eye.blink.R"]}
+    )
+    assert not mesh.intersecting_faces(blink_c, parts_c["backing"], touch=0)["crossing"].size
+
+    # 2. Z-straddling rear fin whose vertices sit outside (far - margin, far_ceiling) while crossing the box.
+    base_h = _narrow_eyes()
+    fin_l = np.array([[0.032, -0.002, -0.08], [0.038, -0.002, -0.08], [0.035, 0.002, -0.010]], dtype=np.float32)
+    fin_r = fin_l * np.array([-1.0, 1.0, 1.0], dtype=np.float32)
+    fins = Geometry.polygons(np.r_[fin_l, fin_r], np.array([0, 2, 1, 3, 4, 5], dtype=np.uint32), 3)
+    with_fin, _ = mesh.combine(face=base_h, fins=fins)
+    vals_f, _ = face.eye_rig(with_fin)
+    g_f, skel_f = vals_f["face"], vals_f["skeleton"]
+    assert isinstance(g_f, Geometry)
+    assert isinstance(skel_f, Skeleton)
+    parts_f, _ = face.eye_layers(g_f, skel_f, roles=["sclera", "backing"], backing=True)
+    assert not mesh.intersecting_faces(g_f, parts_f["backing"], touch=0)["crossing"].size
+    assert not mesh.intersecting_faces(parts_f["sclera"], parts_f["backing"], touch=0)["crossing"].size
+
+
+def _dense_rolled_eyes(mult: int = 2, roll_m: float = 0.0008) -> Geometry:
+    n_up, n_lo = 11 * mult, 8 * mult
+    angles = np.r_[np.linspace(np.pi, 0.0, n_up + 1), np.linspace(0.0, -np.pi, n_lo + 1)[1:-1]]
+    n = len(angles)
+    points: list[list[float]] = []
+    quads: list[list[int]] = []
+    corners: dict[str, int] = {}
+    rings = [1.0, 1.0 + 0.15 / mult, 1.0 + 0.35 / mult, 1.0 + 0.7 / mult, 1.6]
+    for side, sign in (("L", 1), ("R", -1)):
+        start = len(points)
+        corners[f"eye.{side}.inner"] = start
+        corners[f"eye.{side}.outer"] = start + n_up
+        for r_i, scale in enumerate(rings):
+            for a in angles:
+                x = 0.0145 * scale * np.cos(a)
+                y = 0.0035 * scale * np.sin(a)
+                z = -0.3 * x - 8.0 * x**2 - (roll_m if r_i == 0 else 0.0)
+                points.append([sign * (0.035 + x), y, z])
+        for r_i in range(len(rings) - 1):
+            base = start + r_i * n
+            for i in range(n):
+                a0, a1 = base + i, base + (i + 1) % n
+                quads.append([a0, a1, a1 + n, a0 + n][::sign])
+    marked: Geometry = mesh.set_landmarks(Geometry.polygons(points, quads, 4), points=corners)[0]
+    return marked
+
+
+def _rim_gap_m(g: Geometry, side: str, state: str) -> float:
+    upper = _rim(g, side, "upper", state)
+    lower = _rim(g, side, "lower", state)
+
+    def directed(a: np.ndarray[Any, Any], b: np.ndarray[Any, Any]) -> float:
+        worst = 0.0
+        for p in a:
+            best = float("inf")
+            for i in range(len(b) - 1):
+                edge = b[i + 1] - b[i]
+                denom = float(np.dot(edge, edge))
+                t = float(np.clip(np.dot(p - b[i], edge) / denom, 0.0, 1.0)) if denom > 0.0 else 0.0
+                best = min(best, float(np.linalg.norm(p - (b[i] + t * edge))))
+            worst = max(worst, best)
+        return worst
+
+    return max(directed(upper, lower), directed(lower, upper))
+
+
+def test_dense_rolled_lids_and_default_expressions_stay_crossing_free() -> None:
+    for mult, roll_m in ((2, 0.0008), (2, 0.0018), (4, 0.0018)):
+        dense = _dense_rolled_eyes(mult=mult, roll_m=roll_m)
+        values, report = face.eye_rig(dense, design={"seal_gap_m": 0.00005})
+        g = values["face"]
+        assert isinstance(g, Geometry)
+        assert report["closure_self_crossings"] == 0, (mult, roll_m, report)
+        assert report["blink_arc_self_crossings"] == [0, 0, 0, 0], (mult, roll_m, report)
+        assert not report.get("warnings"), (mult, roll_m, report.get("warnings"))
+        tris = packing.triangles(g)
+        for state in ("eye.blink", "eye.smile", "eye.wink", "eye.sad", "eye.angry", "eye.wide", "eye.squint"):
+            posed = g.point["position"] + g.point[f"morph/{state}.L"] + g.point[f"morph/{state}.R"]
+            hits = native.intersecting_faces(posed, tris, touch=0.0)["crossing"]
+            assert len(hits) == 0, (mult, roll_m, state, len(hits))
+        # Bilateral closures stay tightly sealed and L/R symmetric without silent unsealing.
+        for state in ("eye.blink", "eye.smile", "eye.wink"):
+            gap_l = _rim_gap_m(g, "L", state)
+            gap_r = _rim_gap_m(g, "R", state)
+            assert gap_l < 1e-4, (mult, roll_m, state, gap_l)
+            assert gap_r < 1e-4, (mult, roll_m, state, gap_r)
+            assert abs(gap_l - gap_r) < 1e-5, (mult, roll_m, state, gap_l, gap_r)
+
+
+def test_brow_rig_backs_off_on_self_crossing_without_triangle_reversal() -> None:
+    # A sloped brow sheet that translates smoothly downward into a stationary horizontal outer-eye shelf:
+    # zero rest crossings and zero triangle reversals at full scale, yet genuine 3D self-crossings occur.
+    x = np.linspace(-0.06, 0.06, 25)
+    y = np.linspace(0.0, 0.04, 17)
+    pts = np.array([[a, b, 0.25 * (b - 0.024)] for b in y for a in x], dtype=np.float32)
+    at = np.arange(len(pts)).reshape(len(y), len(x))
+    quads = np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1, 4)
+    # Place stationary shelves strictly in front of y=0.0232 (z in [0.0002, 0.005]) so rest has 0 crossings,
+    # while descending upper brow rows (z > 0.0002 for y > 0.0248) slice cleanly through y=0.0232.
+    base_n = len(pts)
+    shelves = np.array(
+        [
+            [0.015, 0.0232, 0.0002],
+            [0.050, 0.0232, 0.0002],
+            [0.050, 0.0232, 0.005],
+            [0.015, 0.0232, 0.005],
+            [-0.050, 0.0232, 0.0002],
+            [-0.015, 0.0232, 0.0002],
+            [-0.015, 0.0232, 0.005],
+            [-0.050, 0.0232, 0.005],
+        ],
+        dtype=np.float32,
+    )
+    all_quads = np.r_[
+        quads,
+        [[base_n, base_n + 1, base_n + 2, base_n + 3], [base_n + 4, base_n + 5, base_n + 6, base_n + 7]],
+    ]
+    shelf_face = Geometry.polygons(np.r_[pts, shelves], all_quads.reshape(-1), 4)
+    marks = {}
+    for side, s in (("L", 1), ("R", -1)):
+        for label, col in (("inner", 12 + s * 3), ("mid", 12 + s * 6), ("outer", 12 + s * 9)):
+            marks[f"brow.{side}.{label}"] = {"face": 10 * 24 + min(col, 23), "triangle": 0, "barycentric": [1, 0, 0]}
+        marks[f"eye.{side}.upper.00"] = {"face": 4 * 24 + min(12 + s * 6, 23), "triangle": 0, "barycentric": [1, 0, 0]}
+    shelf_face = shelf_face.replace(whole={"landmarks": marks})
+    tris = packing.triangles(shelf_face)
+    assert len(native.intersecting_faces(shelf_face.point["position"], tris, touch=0.0)["crossing"]) == 0
+
+    out, report = face.brow_rig(shelf_face, cheek_lift=False)
+    g = out["face"]
+    assert isinstance(g, Geometry)
+    assert "brow.sad" in report["controls"]
+    sad_ctrl = report["controls"]["brow.sad"]
+    assert 0.0 < sad_ctrl["effective_scale"] < 1.0
+    assert len(sad_ctrl["limiting_faces"]) > 0
+    assert any("brow.sad" in w and "self-crossing" in w for w in report.get("warnings", ()))
+    for weight in (0.5, 1.0):
+        posed = g.point["position"] + weight * g.point["morph/brow.sad"]
+        assert len(native.intersecting_faces(posed, tris, touch=0.0)["crossing"]) == 0, weight

@@ -4,6 +4,7 @@ use glam::Vec3;
 use kata_kernel::{curves::reversals, field::geodesic::distances};
 use kata_lib::{
     curve::{smoothstep, to_f32},
+    intersect::{self_intersecting_faces, surface},
     mesh::position_remap,
     project::Projector,
 };
@@ -125,13 +126,106 @@ impl Field {
     }
 }
 
-fn safe_morph(face: &Mesh, shifts: &[Vec3], backoff: f32) -> Result<(Morph, f32, BTreeSet<u64>), Error> {
+fn local_crossings(
+    positions: &[[f32; 3]],
+    local_indices: &[[u32; 3]],
+    tri_moved: &[bool],
+    rest_hits: &BTreeSet<[u32; 2]>,
+) -> Vec<[u32; 2]> {
+    let Some(skin) = surface(positions, local_indices) else {
+        return Vec::new();
+    };
+    self_intersecting_faces(&skin, 0.)
+        .crossing
+        .into_iter()
+        .filter(|pair| (tri_moved[pair[0] as usize] || tri_moved[pair[1] as usize]) && !rest_hits.contains(pair))
+        .collect()
+}
+
+struct LocalScope {
+    orig: Vec<usize>,
+    indices: Vec<[u32; 3]>,
+    tri_moved: Vec<bool>,
+    rest_hits: BTreeSet<[u32; 2]>,
+}
+
+fn local_scope(face: &Mesh, shifts: &[Vec3], moved: &[bool]) -> LocalScope {
+    let mut swept_min = Vec3::splat(f32::INFINITY);
+    let mut swept_max = Vec3::splat(f32::NEG_INFINITY);
+    for tri in face.indices.iter() {
+        if tri.iter().any(|&v| moved[v as usize]) {
+            for &v in tri {
+                let p = Vec3::from(face.positions[v as usize]);
+                let q = p + shifts[v as usize];
+                swept_min = swept_min.min(p).min(q);
+                swept_max = swept_max.max(p).max(q);
+            }
+        }
+    }
+    let mut orig = Vec::new();
+    let mut indices = Vec::new();
+    let mut tri_moved = Vec::new();
+    for (idx, &tri) in face.indices.iter().enumerate() {
+        let has_moved = tri.iter().any(|&v| moved[v as usize]);
+        let mut t_min = Vec3::splat(f32::INFINITY);
+        let mut t_max = Vec3::splat(f32::NEG_INFINITY);
+        for &v in &tri {
+            let p = Vec3::from(face.positions[v as usize]);
+            t_min = t_min.min(p);
+            t_max = t_max.max(p);
+        }
+        if has_moved || (t_max.cmpge(swept_min).all() && t_min.cmple(swept_max).all()) {
+            orig.push(idx);
+            indices.push(tri);
+            tri_moved.push(has_moved);
+        }
+    }
+    let rest_hits: BTreeSet<[u32; 2]> = surface(&face.positions, &indices).map_or_default(|skin| {
+        self_intersecting_faces(&skin, 0.)
+            .crossing
+            .into_iter()
+            .filter(|pair| tri_moved[pair[0] as usize] || tri_moved[pair[1] as usize])
+            .collect()
+    });
+    LocalScope {
+        orig,
+        indices,
+        tri_moved,
+        rest_hits,
+    }
+}
+
+const fn backoff_reason(had_reversal: bool, had_crossing: bool) -> &'static str {
+    match (had_reversal, had_crossing) {
+        (false, true) => "self-crossing",
+        (true, true) => "reversal or self-crossing",
+        _ => "reversal",
+    }
+}
+
+fn safe_morph(face: &Mesh, shifts: &[Vec3], backoff: f32) -> Result<(Morph, f32, BTreeSet<u64>, &'static str), Error> {
     if shifts.iter().any(|v| !v.is_finite()) {
         return Err(input("brow motion is not finite, reduce the design scales"));
     }
+    let moved: Vec<bool> = shifts.iter().map(|&v| v != Vec3::ZERO).collect();
+    if !moved.iter().any(|&m| m) {
+        return Ok((
+            Morph {
+                positions: vec![[0.; 3]; face.positions.len()].into(),
+                normals: None,
+            },
+            1.,
+            BTreeSet::new(),
+            "reversal",
+        ));
+    }
+    let scope = local_scope(face, shifts, &moved);
     let mut scale = 1.;
     let mut limiting = BTreeSet::new();
+    let mut had_reversal = false;
+    let mut had_crossing = false;
     let mut after = Mesh::default();
+    let mut mid_positions = Vec::new();
     loop {
         let delta: Vec<_> = shifts.iter().map(|&v| (v * scale).to_array()).collect();
         after.positions = face
@@ -142,20 +236,55 @@ fn safe_morph(face: &Mesh, shifts: &[Vec3], backoff: f32) -> Result<(Morph, f32,
             .collect();
         let reversed = reversals(face, &after);
         if reversed.is_empty() {
-            return Ok((
-                Morph {
-                    positions: delta.into(),
-                    normals: None,
-                },
-                scale,
-                limiting,
-            ));
-        }
-        if limiting.is_empty() {
-            let ids = face.triangle_face_ids();
-            limiting.extend(reversed.into_iter().map(|(i, _)| ids[i]));
+            let mut crossings = local_crossings(&after.positions, &scope.indices, &scope.tri_moved, &scope.rest_hits);
+            if crossings.is_empty() {
+                mid_positions.clear();
+                mid_positions.extend(
+                    face.positions
+                        .iter()
+                        .zip(&delta)
+                        .map(|(&p, &d)| (Vec3::from(p) + 0.5 * Vec3::from(d)).to_array()),
+                );
+                crossings = local_crossings(&mid_positions, &scope.indices, &scope.tri_moved, &scope.rest_hits);
+            }
+            if crossings.is_empty() {
+                return Ok((
+                    Morph {
+                        positions: delta.into(),
+                        normals: None,
+                    },
+                    scale,
+                    limiting,
+                    backoff_reason(had_reversal, had_crossing),
+                ));
+            }
+            had_crossing = true;
+            if limiting.is_empty() {
+                let ids = face.triangle_face_ids();
+                for [a, b] in crossings {
+                    limiting.insert(ids[scope.orig[a as usize]]);
+                    limiting.insert(ids[scope.orig[b as usize]]);
+                }
+            }
+        } else {
+            had_reversal = true;
+            if limiting.is_empty() {
+                let ids = face.triangle_face_ids();
+                limiting.extend(reversed.into_iter().map(|(i, _)| ids[i]));
+            }
         }
         scale *= backoff;
+        if scale < 1e-4 {
+            return Ok((
+                Morph {
+                    positions: vec![[0.; 3]; face.positions.len()].into(),
+                    normals: None,
+                },
+                0.,
+                limiting,
+                backoff_reason(had_reversal, had_crossing),
+            ));
+        }
     }
 }
 
@@ -229,14 +358,14 @@ pub fn rig(
             warnings.push(format!("Kept the existing {name} morph."));
             continue;
         }
-        let (morph, scale, limiting) = safe_morph(&face, &shifts, config.backoff)?;
+        let (morph, scale, limiting, reason) = safe_morph(&face, &shifts, config.backoff)?;
         if scale < 1. {
             controls.insert(
                 name.clone(),
                 json!({"effective_scale": scale, "limiting_faces": limiting}),
             );
             warnings.push(format!(
-                "Reduced {name} to {scale} of its motion to prevent a face reversal."
+                "Reduced {name} to {scale} of its motion to prevent a face {reason}."
             ));
         }
         state.morphs.insert(name.clone());
@@ -271,8 +400,46 @@ mod tests {
             ..Mesh::default()
         };
         let shifts = [Vec3::ZERO, Vec3::ZERO, -Vec3::Y * 2., -Vec3::Y * 2.];
-        let (_, scale, faces) = safe_morph(&mesh, &shifts, 0.5).expect("finite shifts");
+        let (_, scale, faces, reason) = safe_morph(&mesh, &shifts, 0.5).expect("finite shifts");
         assert_eq!(scale, 0.25);
         assert_eq!(faces, BTreeSet::from([id]));
+        assert_eq!(reason, "reversal");
+    }
+
+    #[test]
+    fn self_crossing_without_reversal_backs_off_and_names_limiting_faces() {
+        // Quad 0 (id=101) translates rigidly downward across stationary horizontal Quad 1 (id=202):
+        // no triangle reverses its normal, yet the two quads intersect in 3D at full shift.
+        let mesh = Mesh {
+            positions: vec![
+                [0., 0.01, -0.002],
+                [0.01, 0.01, -0.002],
+                [0.01, 0.02, 0.002],
+                [0., 0.02, 0.002],
+                [-0.005, 0.005, -0.005],
+                [0.015, 0.005, -0.005],
+                [0.015, 0.005, 0.005],
+                [-0.005, 0.005, 0.005],
+            ]
+            .into(),
+            indices: vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]].into(),
+            polygon_sizes: Some(vec![4, 4].into()),
+            face_ids: Some(vec![101, 202].into()),
+            ..Mesh::default()
+        };
+        let down = Vec3::new(0., -0.01, 0.);
+        let shifts = [down, down, down, down, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO];
+        let (morph, scale, faces, reason) = safe_morph(&mesh, &shifts, 0.5).expect("finite shifts");
+        assert!(scale > 0. && scale < 1., "expected backoff scale, got {scale}");
+        assert_eq!(reason, "self-crossing");
+        assert_eq!(faces, BTreeSet::from([101, 202]));
+        let posed: Vec<_> = mesh
+            .positions
+            .iter()
+            .zip(morph.positions.iter())
+            .map(|(&p, &d)| (Vec3::from(p) + Vec3::from(d)).to_array())
+            .collect();
+        let skin = surface(&posed, &mesh.indices).expect("surface");
+        assert_eq!(self_intersecting_faces(&skin, 0.).crossing, [] as [[u32; 2]; 0]);
     }
 }

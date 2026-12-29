@@ -326,6 +326,16 @@ impl Eye<'_> {
         DVec3::Z * (self.d.seal_gap_m / self.o.width)
     }
 
+    fn seal_gap(&self, name: &str) -> DVec3 {
+        if name == BLINK {
+            self.blink_gap()
+        } else {
+            // Non-blink shared-chord closures separate vertically in Y by a dimensionless gap so
+            // face scaling stays invariant and rolled-in upper/lower lid margins do not shear across Z.
+            DVec3::Y * super::motion::CLEAR
+        }
+    }
+
     fn chain(&self, ids: &[usize]) -> Chain {
         let points: Vec<_> = ids.iter().map(|&v| self.xyz[v]).collect();
         Chain {
@@ -388,6 +398,10 @@ impl Eye<'_> {
         })
     }
 
+    fn uses_seal(name: &str, state: &State) -> bool {
+        name == BLINK || (name != HALF && !state.fixed(name))
+    }
+
     /// Where each rim vertex goes in a state, upper lid first. `None` for a lid that stays.
     pub(super) fn shut(&self, name: &str, state: &State) -> Result<Ends, Error> {
         let (upper, lower) = (self.chain(&self.o.upper), self.chain(&self.o.lower));
@@ -407,7 +421,7 @@ impl Eye<'_> {
                     drawn.truncate()
                 } else {
                     // Up or down, eased in from the corners, which the lids share and which stay.
-                    let ease = (std::f64::consts::PI * u).sin().max(0.).sqrt();
+                    let ease = (std::f64::consts::PI * u).sin().max(0.);
                     DVec2::new(p.x, p.y.lerp(bottom.y.lerp(top.y, drawn.y), ease))
                 };
                 if track.deep {
@@ -436,8 +450,8 @@ impl Eye<'_> {
                 }
                 q
             };
-            if meet && name == BLINK {
-                return Ok(seal([&upper, &lower], self.blink_gap(), |u| place(u, DVec3::ZERO)));
+            if meet && Self::uses_seal(name, state) {
+                return Ok(seal([&upper, &lower], self.seal_gap(name), |u| place(u, DVec3::ZERO)));
             }
             // An explicit 3D closure sampled at every station already supplies
             // the correspondence, including any horizontal slide of the rim.
@@ -630,10 +644,10 @@ impl Eye<'_> {
             (Lid::Both(line), [Some(upper), Some(lower)]) => {
                 let count = if flat(line) { 2 } else { 3 };
                 let both = [upper.clone(), lower.clone()];
-                let candidates = if name == BLINK && self.d.seal_gap_m > 0. {
+                let gap = self.seal_gap(name);
+                let candidates = if Self::uses_seal(name, state) && gap.length_squared() > 0. {
                     let rest = [self.chain(&self.o.upper), self.chain(&self.o.lower)];
                     let tapers = seal_taper([&rest[0], &rest[1]]);
-                    let gap = self.blink_gap();
                     std::array::from_fn(|k| {
                         both[k]
                             .iter()

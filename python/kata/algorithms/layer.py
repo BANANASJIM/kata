@@ -348,7 +348,12 @@ def _grid(name: str, side: str) -> str:
     return f"{name}.{side}" if side else name
 
 
-def _warnings(desk: _Desk, sides: Sequence[str], drawn: Mapping[str, _Line]) -> list[str]:
+def _warnings(
+    desk: _Desk,
+    sides: Sequence[str],
+    drawn: Mapping[str, _Line],
+    folds: Mapping[str, Mapping[str, Mapping[str, int]]],
+) -> list[str]:
     """What would otherwise only show in a picture."""
     found = []
     for name in desk.strokes:
@@ -376,6 +381,12 @@ def _warnings(desk: _Desk, sides: Sequence[str], drawn: Mapping[str, _Line]) -> 
                 for pose, off in one.off.items()
                 if off > _STANDS_OFF
             ]
+        if bad := folds.get(name):
+            details = ", ".join(
+                f"{state} ({info['crossings']} crossings, {info['folded_triangles']} folded)"
+                for state, info in bad.items()
+            )
+            found.append(f"stroke {name!r} folds or self-crosses in {details}. Narrow the width or soften the bend")
         strange = {pose for state, pose in desk.poses[name, sides[0]].items() if state not in desk.surface.states}
         if desk.on_skin(desk.strokes[name]):
             # One that slides over the skin has poses of its own. Only one of a kind the skin has can be a slip.
@@ -389,22 +400,81 @@ def _warnings(desk: _Desk, sides: Sequence[str], drawn: Mapping[str, _Line]) -> 
     return found
 
 
+def _order(strokes: Mapping[str, Stroke]) -> list[str]:
+    """Dependency order (parent before child), preserving insertion order among independent strokes."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def visit(name: str, stack: set[str]) -> None:
+        if name in seen or name in stack:
+            return
+        parent = strokes[name].get("on")
+        if parent is not None and parent != name and parent in strokes:
+            visit(parent, stack | {name})
+        seen.add(name)
+        ordered.append(name)
+
+    for name in strokes:
+        visit(name, set())
+    return ordered
+
+
 def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str, NDArray[np.float64] | None]]:
-    """Every stroke on every side, and the box its UVs go into."""
+    """Every stroke on every side, cleared against earlier strokes, and the box its UVs go into."""
     drawn: dict[str, _Line] = {}
     boxes: dict[str, NDArray[np.float64] | None] = {}
-    for name, side in itertools.product(desk.strokes, sides):
-        uv = desk.strokes[name].get("uv")
-        try:
-            drawn[_grid(name, side)] = desk.stroke(name, side).drawn
-            boxes[_grid(name, side)] = box = None if uv is None else _numbers(uv, "uv")
-            if box is not None and len(box) != _BOX:
-                message = "uv needs [u0, v0, u1, v1]"
-                raise ValueError(message)  # noqa: TRY301
-        except ValueError as error:
-            message = f"stroke {name!r}: {error}"
-            raise ValueError(message) from error
+    names = _order(desk.strokes)
+    for side in sides:
+        specs: list[tuple[str, stroke_kernel.Stroke]] = []
+        for name in names:
+            try:
+                specs.append((name, desk.stroke(name, side)))
+            except ValueError as error:
+                message = f"stroke {name!r}: {error}"
+                raise ValueError(message) from error
+        # Finalize skin-laid Cut strokes before overhanging Drawn cards so lashes clear eyeliner, not vice versa.
+        ordered = [item for item in specs if item[1].is_cut] + [item for item in specs if not item[1].is_cut]
+        earlier: list[_Line] = []
+        for name, stroke in ordered:
+            uv = desk.strokes[name].get("uv")
+            try:
+                parent_name = desk.strokes[name].get("on")
+                parent = (
+                    drawn[_grid(parent_name, side)]
+                    if parent_name is not None and parent_name != name and parent_name in desk.strokes
+                    else None
+                )
+                built = stroke.build(parent)
+                if earlier:
+                    built = stroke_kernel.clear_strokes(built, earlier, desk.surface, _OVER)
+                grid_name = _grid(name, side)
+                drawn[grid_name] = built
+                earlier.append(built)
+                boxes[grid_name] = box = None if uv is None else _numbers(uv, "uv")
+                if box is not None and len(box) != _BOX:
+                    message = "uv needs [u0, v0, u1, v1]"
+                    raise ValueError(message)  # noqa: TRY301
+            except ValueError as error:
+                message = f"stroke {name!r}: {error}"
+                raise ValueError(message) from error
     return drawn, boxes
+
+
+def _self_folds(
+    strokes: Mapping[str, Stroke], sides: Sequence[str], drawn: Mapping[str, _Line]
+) -> dict[str, dict[str, dict[str, int]]]:
+    """Per-stroke fold and self-crossing audit merged across mirrored sides."""
+    found: dict[str, dict[str, dict[str, int]]] = {}
+    for name in strokes:
+        merged: dict[str, dict[str, int]] = {}
+        for side in sides:
+            for state, counts in stroke_kernel.self_folds(drawn[_grid(name, side)]).items():
+                slot = merged.setdefault(state, {"crossings": 0, "folded_triangles": 0})
+                slot["crossings"] += counts["crossings"]
+                slot["folded_triangles"] += counts["folded_triangles"]
+        if merged:
+            found[name] = merged
+    return found
 
 
 @register(id="layer_strip")
@@ -460,6 +530,7 @@ def layer_strip(  # noqa: PLR0913
     `report["landed"]` has how much of each stroke has skin behind it, 0 to 1. The rest is over an opening, as the
     middle of a scar over an open eye, or behind other skin.
     `report["clearance_m"]` gives the largest extra forward correction per stroke.
+    `report["self_folds"]` reports any stroke and state with residual self-crossings or folded triangles.
 
     Makeup with an edge is a stroke; what fades out is painted with `texture.paint`.
 
@@ -499,16 +570,18 @@ def layer_strip(  # noqa: PLR0913
         if morph:
             pose = morph[:-2] if mirror else morph
             fresh.setdefault(pose, set()).add(morph)
+    folds = _self_folds(strokes, sides, drawn)
     report: dict[str, Any] = {
         "strokes": {name: _told(desk, name, sides, drawn) for name in strokes},
         "landed": {name: round(min(drawn[_grid(name, side)].landed for side in sides), 4) for name in strokes},
         "clearance_m": {name: max(drawn[_grid(name, side)].clearance for side in sides) for name in strokes},
+        "self_folds": folds,
         "expressions": {
             pose: {"morphs": [{"morph": morph, "weight": 1.0} for morph in sorted(morphs)]}
             for pose, morphs in sorted(fresh.items())
         },
     }
-    if warnings := _warnings(desk, sides, drawn):
+    if warnings := _warnings(desk, sides, drawn, folds):
         report["warnings"] = warnings
     return geometry.replace(face=regions, whole=whole), report
 
