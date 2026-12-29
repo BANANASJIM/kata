@@ -528,4 +528,13 @@ def test_open_socket_rolled_inner_lid_wall_has_no_false_positive_and_clips_repor
     assert "iris clips head at " in line
     assert "w = 0.5" in line
     assert "crossing" in line
-    assert "clearance -" in line
+    assert "crossing clearance -" in line
+    assert "signed clearance" not in line
+
+    # Shifting sclera +5 mm forward buries the entire iris behind sclera with zero crossings; must still report Suspect.
+    buried_sclera = layers["sclera"].replace(point={"position": layers["sclera"].point["position"] + [0.0, 0.0, 0.005]})
+    _, buried_report = kata.export_vrm({**clean_values, "sclera": buried_sclera}, meta=META, look_at="expression")
+    (buried_line,) = [w for w in buried_report["warnings"] if "mid-gaze" in w]
+    assert "iris clips sclera at " in buried_line
+    assert "w = 0.5" in buried_line
+    assert "signed clearance -" in buried_line
