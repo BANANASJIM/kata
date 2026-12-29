@@ -445,6 +445,7 @@ def test_the_report_says_where_the_cage_is_squeezed() -> None:
     assert report["strain"]["longest"][0]["times"] > 1.2
     [warning] = _warned(report, "crowd together along front at p1")
     assert "which wrinkles the surface" in warning
+    assert _warned(report, "support rows bunch together")
 
 
 def test_a_curve_beside_the_start_or_jumping_over_it_is_named() -> None:
@@ -1883,3 +1884,90 @@ def test_subd_curves_partial_fit_coincident_limit_endpoints_do_not_close_an_open
     assert found["added"]
     assert any("omitted" in w and "closed chain" in w for w in found["warnings"])
     surface.subd_fit(start, settings={"curves": found["curves"]})
+
+
+def test_subd_curves_spends_only_half_the_tolerance_and_warns_only_beyond_it() -> None:
+    def wave(period: float, tolerance: float) -> dict[str, Any]:
+        n = 54
+        height = 0.003 * np.cos(np.arange(n) * 2 * np.pi / period)
+        cage = surface.subd_cage([[[0.01 * x, 0.01 * y, z] for x, z in enumerate(height)] for y in range(3)])
+        cage, _ = mesh.tag_region(cage, "wave", line=cage.point["id"][n : 2 * n].tolist())
+        return surface.subd_curves(cage, ["wave"], tolerance_m=tolerance)
+
+    assert len(wave(4, 0.0005)["curves"]["wave"]["curve"]["order"]) < 50
+    # A capped fit misses by 0.51 mm, between the fitting budget and the caller's tolerance.
+    assert wave(2.5, 0.0008)["warnings"] == []
+    assert "bends too much" in wave(2.5, 0.0004)["warnings"][0]
+
+
+def test_subd_curves_tolerances_follow_face_regions_then_named_lines() -> None:
+    tube = _tube()
+    low = np.arange(len(tube.face["id"])) < 6 * len(TURN)
+    cage = tube.replace(face={"region/low": low, "region/base": np.arange(len(low)) < len(TURN)})
+    tolerances = {"default": 0.0005, "low": 0.002, "base": 0.001, "ring5": 0.003}
+    found = surface.subd_curves(cage, ["ring0", "ring5", "ring10", "front"], tolerance_m=tolerances)
+    assert {name: spec["tolerance_m"] for name, spec in found["curves"].items()} == pytest.approx(
+        {"ring0": 0.001, "ring5": 0.003, "ring10": 0.0005, "front": (2 * 0.001 + 5 * 0.002 + 9 * 0.0005) / 16}
+    )
+    auto = surface.subd_curves(cage, ["ring10"])
+    assert surface.subd_curves(cage, ["ring10"], tolerance_m={"low": 0.001}) == auto
+    with pytest.raises(ValueError, match=r"unknown tolerance_m.*typo.*default.*low.*ring5"):
+        surface.subd_curves(cage, ["ring5"], tolerance_m={"typo": 0.001})
+    for bad in (0.0, -1.0, np.inf, np.nan):
+        with pytest.raises(ValueError, match="tolerance_m"):
+            surface.subd_curves(cage, ["ring5"], tolerance_m=bad)
+        for key in ("default", "low", "ring5"):
+            with pytest.raises(ValueError, match="tolerance_m"):
+                surface.subd_curves(cage, ["ring5"], tolerance_m={key: bad})
+
+
+def test_subd_fit_warns_about_a_seal_that_stays_open_on_the_limit_surface() -> None:
+    cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0] for x in range(5)] for y in range(5)])
+    ids = cage.point["id"].reshape(5, 5)
+    meet = {"a": ids[1].tolist(), "b": ids[2].tolist()}
+    settings = {
+        "fixed": ids.flatten().tolist(),
+        "meets": [meet | {"tolerance_m": 0.0001}, meet | {"tolerance_m": 0.02}],
+    }
+    _, report = surface.subd_fit(cage, settings=settings)
+    assert report["meets"][0]["max_violation_m"] > 0.0001
+    assert _warned(report, "meets[0]")
+    assert not _warned(report, "meets[1]")
+
+
+def test_subd_fit_zero_region_fair_preserves_the_unsmoothed_fit() -> None:
+    cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0] for x in range(5)] for y in range(5)])
+    point = int(cage.point["id"][12])
+    settings = {"points": {point: [0.02, 0.02, 0.006]}, "fixed": cage.point["id"][:5].tolist()}
+
+    def pull(fair: float, multiplier: float) -> NDArray[Any]:
+        options = {"stages": [{"fair": fair}], "regions": {"unmarked": {"fair": multiplier}}}
+        fitted, _ = surface.subd_fit(cage, settings=settings | options)
+        return np.asarray(fitted.point["position"])
+
+    plain = pull(0.0, 1.0)
+    np.testing.assert_allclose(pull(2.0, 0.0), plain, atol=1e-7)
+    assert np.max(np.abs(pull(2.0, 1.0) - plain)) > 1e-5
+    with pytest.raises(ValueError, match="fair"):
+        pull(2.0, -1.0)
+
+
+def test_subd_curves_start_selection_respects_named_line_tolerance_overrides() -> None:
+    start = _short_tube()
+    pos = np.asarray(start.point["position"], dtype=np.float64).copy()
+    pos[:, [0, 2]] *= 1.04  # +2 mm radial shift across the tube
+    laid = start.replace(point={"position": pos})
+
+    loose = surface.subd_curves(laid, start=start, tolerance_m={"default": 0.01})
+    assert loose["added"] == []
+
+    tighter = surface.subd_curves(laid, start=start, tolerance_m={"default": 0.01, "middle": 0.0005})
+    assert tighter["added"] == ["middle"]
+    assert tighter["curves"]["middle"]["tolerance_m"] == pytest.approx(0.0005)
+
+    strict = surface.subd_curves(laid, start=start, tolerance_m={"default": 0.0005})
+    assert {"rim", "middle"} <= set(strict["added"])
+
+    looser = surface.subd_curves(laid, start=start, tolerance_m={"default": 0.0005, "middle": 0.01})
+    assert "middle" not in looser["added"]
+    assert "rim" in looser["added"]

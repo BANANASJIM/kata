@@ -431,3 +431,247 @@ fn stiffness_post_step_is_fold_guarded_and_constraints_check_boundary_locks() {
             > 0
     );
 }
+
+#[test]
+fn mirrored_fold_and_compressed_support_edge_name_the_nearby_curve() {
+    let mut cage = Cage::new(&grid_mesh(7, 0.01)).expect("grid");
+    for p in &mut cage.positions {
+        p.x -= 0.03;
+    }
+    let settings: Settings = serde_json::from_value(json!({
+        "mirror": true,
+        "curves": {
+            "mid_back": {"chain": [3,10,17,24,31,38,45], "curve": through(&[[0.,0.,0.],[0.,0.06,0.]]).expect("middle")},
+            "ear": {"chain": [5,12,19,26,33,40,47], "curve": through(&[[0.02,0.,0.],[0.02,0.06,0.]]).expect("side"), "fold":true}
+        }
+    })).expect("settings");
+    let goal = Goal::new(&cage, None, &settings).expect("mirrored lines");
+    let grid = goal.sample(1).expect("grid");
+    let sites = goal.sites(&grid, &cage.positions).expect("sites");
+    let mut x = cage.positions.clone();
+    x[21].x = -0.021;
+    x[27].x = 0.021;
+    let look = Look::new(&goal, &grid, &sites, &x).expect("look");
+    assert_eq!(goal.nearest(&look.tracks, (x[21] + x[22]) / 2.), Some("ear"));
+    let mut report = goal.audit(&look, None).expect("report");
+    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    let warnings = report["warnings"].to_string();
+    assert_eq!(warnings.matches("point_ids").count(), 1, "{warnings}");
+    assert!(
+        warnings.contains(&format!("{:?}", [cage.point_ids[21], cage.point_ids[22]])),
+        "{warnings}"
+    );
+    assert!(
+        warnings.contains("0.10") && warnings.contains("ear") && warnings.contains("near ("),
+        "{warnings}"
+    );
+}
+
+#[test]
+fn strip_fairing_uses_the_smallest_multiplier_touching_any_of_its_points() {
+    let mut cage = Cage::new(&grid_mesh(7, 0.01)).expect("grid");
+    cage.regions.insert("rim".into(), BTreeSet::from([0]));
+    let settings: Settings = serde_json::from_value(json!({
+        "points": [[24,[0.03,0.03,0.]]],
+        "regions": {"rim": {"fair":0.25}, "unmarked": {"fair":2.0}}
+    }))
+    .expect("settings");
+    let goal = Goal::new(&cage, None, &settings).expect("regional fairing");
+    let stage = Stage {
+        fair: 2.,
+        ..Stage::default()
+    };
+    let rows = goal.prior(&stage);
+    let strips = fair_strips(&cage, &[]);
+    let mut seen = [false; 2];
+    for ((row, weight, _), strip) in rows.iter().rev().zip(strips.iter().rev()) {
+        assert_eq!(row, strip);
+        let rim = row.iter().any(|(i, _)| cage.faces[0].contains(i));
+        seen[usize::from(rim)] = true;
+        assert_eq!(*weight, DMat3::IDENTITY * if rim { 0.5 } else { 4. });
+    }
+    assert_eq!(seen, [true, true]);
+}
+
+#[test]
+fn sealed_rows_can_compress_but_must_not_cross_even_within_tolerance() {
+    let cage = Cage::new(&grid_mesh(5, 0.01)).expect("grid");
+    let settings: Settings = serde_json::from_value(json!({
+        "meets": [{"a": [5,6,7,8,9], "b": [10,11,12,13,14]}],
+        "tolerance_m": 0.02
+    }))
+    .expect("seal");
+    let goal = Goal::new(&cage, None, &settings).expect("paired lines");
+    let grid = goal.sample(1).expect("grid");
+    let mut x = cage.positions.clone();
+    for p in &mut x[10..15] {
+        p.y = 0.011;
+    }
+    for crossed in [false, true] {
+        if crossed {
+            for p in &mut x {
+                p.y = -p.y;
+            }
+        }
+        let look = Look::new(&goal, &grid, &[], &x).expect("look");
+        let mut report = goal.audit(&look, None).expect("report");
+        goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+        let warnings = report["warnings"].to_string();
+        assert!(!warnings.contains("support rows"), "{warnings}");
+        assert_eq!(warnings.contains("meets[0]"), crossed, "{warnings}");
+    }
+}
+
+#[test]
+fn overlapping_region_fair_keeps_explicit_values_above_one_and_takes_their_minimum() {
+    let mut cage = Cage::new(&grid_mesh(7, 0.01)).expect("grid");
+    cage.regions.insert("outer".into(), (0..24).collect());
+    cage.regions.insert("inner".into(), (0..18).collect());
+    cage.regions.insert("tight".into(), BTreeSet::from([0]));
+    let settings: Settings = serde_json::from_value(json!({
+        "points": [[24, [0.03, 0.03, 0.]]],
+        "regions": {
+            "inner": {"fair": 3.0},
+            "tight": {"fair": 1.5},
+            "unmarked": {"fair": 2.5}
+        }
+    }))
+    .expect("settings");
+    let goal = Goal::new(&cage, None, &settings).expect("overlapping fairing");
+    let fair = goal.region_fair();
+    assert_eq!(fair[0], 1.5);
+    assert_eq!(fair[11], 3.0);
+    assert_eq!(fair[24], 1.0);
+    assert_eq!(fair[45], 2.5);
+    let stage = Stage {
+        fair: 2.,
+        ..Stage::default()
+    };
+    let rows = goal.prior(&stage);
+    let strips = fair_strips(&cage, &[]);
+    let mut seen = BTreeSet::new();
+    for ((row, weight, _), strip) in rows.iter().rev().zip(strips.iter().rev()) {
+        assert_eq!(row, strip);
+        let scale = strip.iter().map(|&(i, _)| fair[i]).fold(f64::INFINITY, f64::min);
+        assert_eq!(*weight, DMat3::IDENTITY * (stage.fair * scale));
+        seen.insert((stage.fair * scale).to_bits());
+    }
+    assert_eq!(seen, [2.0_f64, 3.0, 5.0, 6.0].into_iter().map(f64::to_bits).collect());
+}
+
+#[test]
+fn mirrored_negative_x_fold_names_the_mirrored_curve_in_folded_warning() {
+    let mut cage = Cage::new(&grid_mesh(7, 0.01)).expect("grid");
+    for p in &mut cage.positions {
+        p.x -= 0.03;
+    }
+    let settings: Settings = serde_json::from_value(json!({
+        "mirror": true,
+        "curves": {
+            "mid_back": {"chain": [3,10,17,24,31,38,45], "curve": through(&[[0.,0.,0.],[0.,0.06,0.]]).expect("middle")},
+            "ear": {"chain": [5,12,19,26,33,40,47], "curve": through(&[[0.02,0.,0.],[0.02,0.06,0.]]).expect("side"), "fold": true}
+        }
+    }))
+    .expect("settings");
+    let goal = Goal::new(&cage, None, &settings).expect("mirrored lines");
+    let grid = goal.sample(2).expect("grid");
+    let sites = goal.sites(&grid, &cage.positions).expect("sites");
+    let mut x = cage.positions.clone();
+    // Fold only the -X outer column back above column 1 without self-intersection.
+    for row in 0..7 {
+        x[row * 7].x = -0.012;
+        x[row * 7].z = 0.002;
+    }
+    let look = Look::new(&goal, &grid, &sites, &x).expect("look");
+    let mut report = goal.audit(&look, None).expect("audit");
+    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    let folded = report["folded_face_ids"].as_array().expect("folded_face_ids");
+    assert!(!folded.is_empty(), "expected -X folded faces: {report}");
+    for id in folded {
+        let face_id = id.as_u64().expect("face id");
+        let f = cage.face_ids.iter().position(|&fid| fid == face_id).expect("face");
+        let center_x = cage.faces[f].iter().map(|&i| x[i].x).sum::<f64>() / cage.faces[f].len() as f64;
+        assert!(center_x < 0., "expected only -X folded faces, got center_x={center_x}");
+    }
+    let warnings = report["warnings"].as_array().expect("warnings");
+    let fold_warning = warnings
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|w| w.contains("folded_face_ids"))
+        .unwrap_or_else(|| panic!("missing folded_face_ids warning: {warnings:?}"));
+    assert!(fold_warning.contains("beside ear"), "{fold_warning}");
+    assert!(!fold_warning.contains("mid_back"), "{fold_warning}");
+}
+
+#[test]
+fn bunched_reports_compression_along_a_sealed_chain_at_a_shared_corner() {
+    let cage = Cage::new(&grid_mesh(5, 0.01)).expect("grid");
+    // Chains a and b share corner 6; (6, 7) lies strictly on a, while (7, 12) crosses between a and b.
+    let settings: Settings = serde_json::from_value(json!({
+        "meets": [{"a": [6, 7, 8], "b": [6, 11, 12, 13]}],
+        "tolerance_m": 0.02
+    }))
+    .expect("seal");
+    let goal = Goal::new(&cage, None, &settings).expect("shared corner seal");
+    let grid = goal.sample(1).expect("grid");
+    let mut x = cage.positions.clone();
+    x[7].x = x[6].x + 0.001;
+    let look = Look::new(&goal, &grid, &[], &x).expect("look");
+    let mut report = goal.audit(&look, None).expect("audit");
+    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    let warnings = report["warnings"].to_string();
+    assert!(
+        warnings.contains("support rows bunch together")
+            && warnings.contains(&format!("{:?}", [cage.point_ids[6], cage.point_ids[7]])),
+        "{warnings}"
+    );
+    // Compressing the cross-chain sealed edge (7, 12) between only-a and only-b stays excluded.
+    let mut cross = cage.positions.clone();
+    cross[12].y = cross[7].y + 0.001;
+    let look = Look::new(&goal, &grid, &[], &cross).expect("look");
+    let mut report = goal.audit(&look, None).expect("audit");
+    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    assert!(!report["warnings"].to_string().contains("support rows"), "{report}");
+}
+
+#[test]
+fn meet_warnings_use_local_edge_tolerances_when_tolerance_is_omitted() {
+    let cage = Cage::new(&grid_mesh(5, 0.01)).expect("grid");
+    let settings: Settings = serde_json::from_value(json!({
+        "meets": [
+            {"a": [5, 6, 7, 8, 9], "b": [10, 11, 12, 13, 14]},
+            {"a": [5, 6, 7, 8, 9], "b": [10, 11, 12, 13, 14], "mode": "clear", "gap_m": 0.01}
+        ]
+    }))
+    .expect("meets without explicit tolerance");
+    let goal = Goal::new(&cage, None, &settings).expect("meets goal");
+    let grid = goal.sample(1).expect("grid");
+    let check = |scale_y: f64| {
+        let x: Vec<_> = cage
+            .positions
+            .iter()
+            .map(|p| DVec3::new(p.x, p.y * scale_y, p.z))
+            .collect();
+        let look = Look::new(&goal, &grid, &[], &x).expect("look");
+        let mut report = goal.audit(&look, None).expect("audit");
+        goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+        let warnings = report["warnings"].to_string();
+        (warnings.contains("meets[0]"), warnings.contains("meets[1]"))
+    };
+    // Local edge is 10 mm -> local tolerance is 1 mm.
+    assert_eq!(check(0.05), (false, true));
+    assert_eq!(check(0.2), (true, true));
+    assert_eq!(check(0.95), (true, false));
+}
+
+#[test]
+fn read_accepts_reexported_tolerance_type() {
+    let mesh = grid_mesh(4, 0.01);
+    let named = BTreeMap::from([("row".to_owned(), vec![4, 5, 6, 7])]);
+    let tolerance = crate::subd::Tolerance::PerRegion {
+        default: Some(0.002),
+        overrides: BTreeMap::from([("row".to_owned(), 0.0005)]),
+    };
+    let found = crate::subd::read(&mesh, None, Settings::default(), &named, Some(tolerance)).expect("read");
+    assert_eq!(found["curves"]["row"]["tolerance_m"], json!(0.0005));
+}

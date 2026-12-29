@@ -18,7 +18,7 @@ pub(crate) mod solve;
 mod view;
 
 pub use curve::TOLERANCE_M;
-pub use fit::{Constraints, Settings, Smoothing, Stage, fair, fit, measure, mirror_pairs, read, shapes};
+pub use fit::{Constraints, Settings, Smoothing, Stage, Tolerance, fair, fit, measure, mirror_pairs, read, shapes};
 pub use inspect::{ProbeQuery, QueryTarget};
 pub use view::{Basis, Evaluation, Sampling, evaluate, sampling};
 

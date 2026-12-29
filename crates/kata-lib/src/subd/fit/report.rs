@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::crossings::{Crossing, crossings, region};
 use super::{
-    Goal, Grid, MIDDLE, Row, Site,
+    Edge, Goal, Grid, MIDDLE, Row, Site,
     against::Against,
     apply, float,
     lines::{Line, Mark, Start, View},
+    meets::Mode,
     twins::flip,
 };
 use crate::subd::{Surface, Topology, curve::project_segment};
@@ -352,6 +353,10 @@ impl Goal<'_> {
             .chain(&folded);
         warnings.extend(self.swapped(look, &broken.copied().collect()));
         warnings.extend(self.crowded(tracks, x));
+        warnings.extend(self.bunched(tracks, x));
+        if let Some(meets) = report["meets"].as_array() {
+            warnings.extend(self.meet_warnings(look, meets));
+        }
         warnings.extend(self.unsettled(report, history));
         report["loose"] = self.loose(look)?;
         warnings.extend(self.dragged(report));
@@ -1131,21 +1136,34 @@ impl Goal<'_> {
 
     /// The curve on the surface nearest to a place.
     pub(super) fn nearest(&self, tracks: &[Track], p: DVec3) -> Option<&str> {
-        let gap = |track: &Track| track.iter().map(|t| t.0.distance(p)).fold(f64::INFINITY, f64::min);
+        let distance = |q: DVec3| {
+            let d = q.distance(p);
+            if self.twins.is_some() {
+                d.min(q.distance(flip(p)))
+            } else {
+                d
+            }
+        };
+        let gap = |track: &Track| track.iter().map(|t| distance(t.0)).fold(f64::INFINITY, f64::min);
         let near = self.lines.iter().zip(tracks);
         near.min_by(|a, b| gap(a.1).total_cmp(&gap(b.1)))
             .map(|(line, _)| line.name)
     }
 
+    fn mirrored_edge(&self, (a, b): Edge) -> Edge {
+        self.twins
+            .as_ref()
+            .map_or((a, b), |twins| edge_key(twins.of(a), twins.of(b)))
+    }
+
     /// The edges of the cage that became the most shorter and longer than on the start.
     fn strain(&self, tracks: &[Track], x: &[DVec3]) -> Value {
-        let twin = |i: usize| self.twins.as_ref().map_or(i, |twins| twins.of(i));
         let least = self.edge * self.whole.size / 100.;
         let mut edges: Vec<_> = self
             .cage
             .edges()
             .into_iter()
-            .filter(|&(a, b)| (a, b) <= edge_key(twin(a), twin(b)) && self.rest[a].distance(self.rest[b]) > least)
+            .filter(|&(a, b)| (a, b) <= self.mirrored_edge((a, b)) && self.rest[a].distance(self.rest[b]) > least)
             .collect();
         edges.sort_by(|&a, &b| self.times(a, x).total_cmp(&self.times(b, x)));
         let middle = |(a, b): (usize, usize)| (x[a] + x[b]) / 2.;
@@ -1198,6 +1216,73 @@ impl Goal<'_> {
                 list(names)
             )
         })
+    }
+
+    /// Show the worst compression across support rows, leaving deliberate seals and curve chains out.
+    fn bunched(&self, tracks: &[Track], x: &[DVec3]) -> Option<String> {
+        let mut along = BTreeSet::new();
+        for line in &self.lines {
+            if let Start::Chain(chain) = &line.start {
+                along.extend(chain.windows(2).map(|e| edge_key(e[0], e[1])));
+            }
+        }
+        let excluded = |edge: Edge| {
+            along.contains(&edge)
+                || self.settings.meets.iter().zip(&self.meet_chains).any(|(spec, (a, b))| {
+                    let only_a = |v| a.contains(&v) && !b.contains(&v);
+                    let only_b = |v| b.contains(&v) && !a.contains(&v);
+                    spec.mode == Mode::Seal && (only_a(edge.0) && only_b(edge.1) || only_a(edge.1) && only_b(edge.0))
+                })
+        };
+        let compressed = self.cage.edges().into_iter().filter_map(|edge| {
+            let times = self.times(edge, x);
+            let twin = self.mirrored_edge(edge);
+            (times < CROWDED
+                && edge <= twin
+                && self.rest[edge.0] != self.rest[edge.1]
+                && !excluded(edge)
+                && (edge == twin || !excluded(twin)))
+            .then_some((times, edge))
+        });
+        let (times, (a, b)) = compressed.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let at = (x[a] + x[b]) / 2.;
+        let curve = self
+            .nearest(tracks, at)
+            .map_or_else(String::new, |name| format!(" beside {name}"));
+        let ids = [self.cage.point_ids[a], self.cage.point_ids[b]];
+        Some(format!(
+            "support rows bunch together{curve} {} at point_ids {ids:?}, just {times:.2} times their distance on the start",
+            self.whereabouts(at)
+        ))
+    }
+
+    fn meet_warnings(&self, look: &Look, meets: &[Value]) -> Vec<String> {
+        let sampled = OnceCell::new();
+        let mut warnings = Vec::new();
+        for (i, entry) in meets.iter().enumerate() {
+            let crossings = entry["crossings"].as_u64().expect("crossing count");
+            let violation = entry["max_violation_m"].as_f64().expect("maximum violation");
+            let tolerance = self.settings.meets[i].tolerance_m.or(self.settings.tolerance_m);
+            let outside_local_tolerance = || {
+                // With no explicit tolerance each sample has its own local edge scale.
+                let meet = &sampled.get_or_init(|| self.build_meets(look.grid))[i];
+                meet.pairs.iter().any(|pair| {
+                    let diff = apply(&pair.row_diff, look.x);
+                    let miss = match meet.mode {
+                        Mode::Seal => (diff - pair.normal * meet.gap_m).length(),
+                        Mode::Clear => meet.gap_m - diff.dot(pair.normal),
+                    };
+                    miss > pair.tolerance
+                })
+            };
+            if crossings > 0 || tolerance.map_or_else(outside_local_tolerance, |m| violation > m) {
+                warnings.push(format!(
+                    "meets[{i}] on the limit surface has {crossings} crossings and a maximum gap violation of {}",
+                    about(violation)
+                ));
+            }
+        }
+        warnings
     }
 
     /// Way over the start from each control to what decides its place: a curve, or a face that follows the target.

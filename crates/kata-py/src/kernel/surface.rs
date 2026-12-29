@@ -376,11 +376,12 @@ pub(super) fn kernel_subd_curves<'py>(
     lines: BTreeMap<String, Vec<usize>>,
     start: Option<Geometry>,
     options: Option<&Bound<'py, PyAny>>,
-    tolerance_m: Option<f64>,
+    tolerance_m: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let mesh = cage(geometry);
     let settings = settings(options)?;
     let start = start.map(cage);
+    let tolerance_m = from_python_opt(tolerance_m, "tolerance_m")?;
     let found = py
         .detach(|| subd::read(&mesh, start.as_ref(), settings, &lines, tolerance_m))
         .map_err(input)?;
