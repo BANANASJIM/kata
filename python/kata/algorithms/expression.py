@@ -7,6 +7,7 @@ from graphlib import TopologicalSorter
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 from kata.core import packing
 from kata.core.algorithm import query, register
@@ -123,7 +124,10 @@ def _validate_bind_pose(name: str, pose: Any) -> dict[str, Any]:
     return normalized
 
 
-def _tables(expressions: Data | Sequence[Data] | None) -> list[Mapping[str, Any]]:
+_TURN_DEG_TOL = 1e-9
+
+
+def _data_tables(expressions: Data | Sequence[Data] | None) -> list[Data]:
     if expressions is None:
         return []
     tables = [expressions] if isinstance(expressions, Data) else expressions
@@ -135,8 +139,29 @@ def _tables(expressions: Data | Sequence[Data] | None) -> list[Mapping[str, Any]
         if not isinstance(table, Data) or not isinstance(table.value, Mapping):
             message = f"expressions[{index}] must be a Data table of named poses"
             raise TypeError(message)
-        result.append(table.value)
+        result.append(table)
     return result
+
+
+def _merge_turn_deg(tables: Sequence[Data]) -> dict[str, NDArray[np.float64]]:
+    turn: float | None = None
+    for index, table in enumerate(tables):
+        if "turn_deg" not in table.arrays:
+            continue
+        arr = np.asarray(table.arrays["turn_deg"])
+        if arr.dtype.kind not in "fiu" or arr.ndim > 1 or arr.size != 1:
+            message = f"expressions[{index}].arrays['turn_deg'] must hold one positive finite number"
+            raise ValueError(message)
+        value = float(arr.reshape(-1)[0])
+        if not (math.isfinite(value) and value > 0.0):
+            message = f"expressions[{index}].arrays['turn_deg'] must hold one positive finite number"
+            raise ValueError(message)
+        if turn is None:
+            turn = value
+        elif not math.isclose(turn, value, rel_tol=0.0, abs_tol=_TURN_DEG_TOL):
+            message = f"conflicting turn_deg values across expression tables ({turn} vs {value})"
+            raise ValueError(message)
+    return {"turn_deg": np.array([turn], dtype=np.float64)} if turn is not None else {}
 
 
 def _expand(poses: dict[str, Any], mixes: Mixes, *, compounds: bool | Mixes) -> dict[str, list[str]]:
@@ -190,7 +215,9 @@ def expression_mix(
     >>> sorted(poses.value)
     ['rest', 'soft']
     """
-    tables = _tables(expressions)
+    data_tables = _data_tables(expressions)
+    tables = [table.value for table in data_tables]
+    arrays = _merge_turn_deg(data_tables)
     poses = {name: pose for table in tables for name, pose in table.items()}
     for name, pose in (binds or {}).items():
         poses[name] = _validate_bind_pose(name, pose)
@@ -212,7 +239,7 @@ def expression_mix(
     report: dict[str, Any] = {"replaced": replaced}
     if compounds is not False:
         report["missing_compounds"] = missing
-    return Data(poses), report
+    return Data(poses, arrays), report
 
 
 def _motion(parts: Mapping[str, Geometry], pose: Mapping[str, Any]) -> tuple[dict[str, float], dict[str, Any]]:

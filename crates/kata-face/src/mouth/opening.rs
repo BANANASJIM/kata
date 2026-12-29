@@ -184,6 +184,23 @@ fn trace_closed_loop(edges: &[(usize, usize)], label: &str) -> Result<Vec<usize>
     Ok(ring)
 }
 
+fn curve_mean_y(face: &Mesh, chain: &[usize]) -> f64 {
+    let mut area = 0.0_f64;
+    let mut span = 0.0_f64;
+    for pair in chain.windows(2) {
+        let a = face.positions[pair[0]];
+        let b = face.positions[pair[1]];
+        let dx = (f64::from(b[0]) - f64::from(a[0])).abs();
+        area += f64::midpoint(f64::from(a[1]), f64::from(b[1])) * dx;
+        span += dx;
+    }
+    if span > 1e-12 {
+        area / span
+    } else {
+        chain.iter().map(|&v| f64::from(face.positions[v][1])).sum::<f64>() / chain.len() as f64
+    }
+}
+
 fn split_ring(face: &Mesh, ring: &[usize], right: usize, left: usize) -> Result<(Vec<usize>, Vec<usize>), Error> {
     if right == left {
         return Err(input("mouth right and left corners are the same vertex"));
@@ -201,10 +218,7 @@ fn split_ring(face: &Mesh, ring: &[usize], right: usize, left: usize) -> Result<
     let mut b: Vec<usize> = std::iter::once(right)
         .chain(ordered[split..].iter().rev().copied())
         .collect();
-    let mean_y = |chain: &[usize]| -> f64 {
-        chain.iter().map(|&v| f64::from(face.positions[v][1])).sum::<f64>() / chain.len() as f64
-    };
-    if mean_y(&a) < mean_y(&b) {
+    if curve_mean_y(face, &a) < curve_mean_y(face, &b) {
         std::mem::swap(&mut a, &mut b);
     }
     Ok((a, b))
@@ -422,11 +436,8 @@ fn validate_and_build(
             "mouth.upper and mouth.lower must share both corner vertices (right and left)",
         ));
     }
-    // Check upper vs lower ordering by mean Y (swap only if strictly inverted with significant gap).
-    let mean_y = |chain: &[usize]| -> f64 {
-        chain.iter().map(|&v| f64::from(face.positions[v][1])).sum::<f64>() / chain.len() as f64
-    };
-    if mean_y(&upper) < mean_y(&lower) - 1e-6 {
+    // Check upper vs lower ordering by horizontal integral mean Y (swap only if strictly inverted).
+    if curve_mean_y(face, &upper) < curve_mean_y(face, &lower) - 1e-6 {
         std::mem::swap(&mut upper, &mut lower);
     }
     let upper_inner: BTreeSet<usize> = upper[1..upper.len() - 1].iter().copied().collect();

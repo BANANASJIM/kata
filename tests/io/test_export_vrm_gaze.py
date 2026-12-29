@@ -13,7 +13,7 @@ import pytest
 
 import kata
 from kata import Data, Geometry, Skeleton, _kata
-from kata.algorithms import face, rig, shading, skin
+from kata.algorithms import expression, face, rig, shading, skin
 from tests.algorithms.face_fixtures import face_mask
 from tests.io.test_export import META, TOOLS, _gltf_json, _validate_vrm
 from tests.io.test_export_delivery import _bones, _quad, _skinned
@@ -453,3 +453,47 @@ def test_split_materials_keep_only_moving_targets_and_binds() -> None:
             if bind["part"] == path:
                 xyz += bind["weight"] * result.point[f"morph/{bind['morph']}"]
         np.testing.assert_allclose(xyz, expected.point["position"][3 * i : 3 * i + 3], atol=2e-7, rtol=0)
+
+
+def test_morph_gaze_vrm_filters_internal_slide_expressions_while_keeping_look_presets() -> None:
+    bones = _bones()
+    head = face_mask()
+    head = _skinned(head.replace(point={"position": head.point["position"] + [0, 1.5, 0]}), bones)
+    made, _ = face.eye_rig(head, bones, design={"gaze_mode": "morph", "turn_deg": 12.0})
+    layers, _ = face.eye_layers(made["face"], made["skeleton"])
+    mixed, _ = expression.expression_mix(made["expressions"], compounds=True)
+    values = {"head": made["face"], "skeleton": made["skeleton"], "expression": mixed, **layers}
+
+    data, report = kata.export_vrm(values, meta=META, look_at="expression")
+    vrm = _vrm(data)
+    assert vrm["lookAt"]["type"] == "expression"
+
+    custom = vrm["expressions"].get("custom", {})
+    assert not any(name.startswith("expression.") for name in custom), sorted(custom)
+    assert not any("expression.eye.slide_" in name for name in custom), sorted(custom)
+
+    preset = vrm["expressions"]["preset"]
+    root = _gltf_json(data)
+    nodes = root["nodes"]
+    meshes = root["meshes"]
+    for direction, preset_name in (
+        ("up", "lookUp"),
+        ("down", "lookDown"),
+        ("left", "lookLeft"),
+        ("right", "lookRight"),
+    ):
+        binds = preset[preset_name]["morphTargetBinds"]
+        target_names = {meshes[nodes[bind["node"]]["mesh"]]["extras"]["targetNames"][bind["index"]] for bind in binds}
+        assert {f"expression.eye.slide_{direction}.L", f"expression.eye.slide_{direction}.R"} <= target_names
+
+    assert not any("no expression drives expression.eye.slide_" in w for w in report["warnings"])
+
+    scene, _ = kata.io.external.read_model(data)
+    mapping = scene["mapping"]
+    assert isinstance(mapping, Data)
+    exported_exprs = mapping.to_plain()["expressions"]
+    assert not any(name.startswith("expression.") for name in exported_exprs)
+    for direction in ("up", "down", "left", "right"):
+        look_binds = exported_exprs[f"eye.look_{direction}"]
+        morphs = {row["morph"] for row in look_binds}
+        assert {f"expression.eye.slide_{direction}.L", f"expression.eye.slide_{direction}.R"} <= morphs

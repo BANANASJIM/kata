@@ -482,6 +482,103 @@ pub fn enforce_non_crossing(upper: &mut [DVec3], lower: &mut [DVec3], frame: &Mo
     }
 }
 
+fn lips_within_gap(upper: &[DVec3], lower: &[DVec3], frame: &MouthFrame, min_gap: f64, max_gap: f64) -> bool {
+    let upper_params = chain_params(upper, frame.right);
+    let lower_params = chain_params(lower, frame.right);
+    (1..upper.len() - 1).all(|i| {
+        let gap = (upper[i] - eval_polyline(&lower_params, lower, upper_params[i])).dot(frame.up);
+        (min_gap..=max_gap).contains(&gap)
+    }) && (1..lower.len() - 1).all(|j| {
+        let gap = (eval_polyline(&upper_params, upper, lower_params[j]) - lower[j]).dot(frame.up);
+        (min_gap..=max_gap).contains(&gap)
+    })
+}
+
+fn converge_sealed_lips(
+    rest_up: &[DVec3],
+    rest_lo: &[DVec3],
+    frame: &MouthFrame,
+    d: &Design,
+) -> (Vec<DVec3>, Vec<DVec3>) {
+    let mut up = rest_up.to_vec();
+    let mut lo = rest_lo.to_vec();
+    let stop_tol = d.seal_gap_m + 1e-6;
+    for iter in 0..32 {
+        let upper_params = chain_params(&up, frame.right);
+        let lower_params = chain_params(&lo, frame.right);
+        if iter == 0 {
+            let x_min = up[0].dot(frame.right) + 0.0015 * frame.width;
+            let x_max = up[up.len() - 1].dot(frame.right) - 0.0015 * frame.width;
+            let clamp_x = |pt: DVec3| -> DVec3 {
+                if x_min < x_max {
+                    let x = pt.dot(frame.right);
+                    let clamped = x.clamp(x_min, x_max);
+                    pt + frame.right * (clamped - x)
+                } else {
+                    pt
+                }
+            };
+            let next_up: Vec<DVec3> = up
+                .iter()
+                .enumerate()
+                .map(|(i, &p)| {
+                    if i == 0 || i + 1 == up.len() {
+                        p
+                    } else {
+                        let t = upper_params[i];
+                        let opp = eval_polyline(&lower_params, &lo, t);
+                        let mid = clamp_x(opp.lerp(p, d.seal_height));
+                        let taper = (std::f64::consts::PI * t).sin().max(0.0).sqrt();
+                        mid + frame.up * (0.5 * d.seal_gap_m * taper)
+                    }
+                })
+                .collect();
+            let next_lo: Vec<DVec3> = lo
+                .iter()
+                .enumerate()
+                .map(|(j, &p)| {
+                    if j == 0 || j + 1 == lo.len() {
+                        p
+                    } else {
+                        let t = lower_params[j];
+                        let opp = eval_polyline(&upper_params, &up, t);
+                        let mid = clamp_x(p.lerp(opp, d.seal_height));
+                        let taper = (std::f64::consts::PI * t).sin().max(0.0).sqrt();
+                        mid - frame.up * (0.5 * d.seal_gap_m * taper)
+                    }
+                })
+                .collect();
+            up = next_up;
+            lo = next_lo;
+        } else {
+            // Refine residual vertical gap bidirectionally along `frame.up` without flattening X/Z curvature.
+            let up_snap = up.clone();
+            let lo_snap = lo.clone();
+            for i in 1..up.len() - 1 {
+                let t = upper_params[i];
+                let opp = eval_polyline(&lower_params, &lo_snap, t);
+                let gap = (up_snap[i] - opp).dot(frame.up);
+                let target = d.seal_gap_m * (std::f64::consts::PI * t).sin().max(0.0).sqrt();
+                up[i] -= frame.up * (0.5 * (gap - target));
+            }
+            for j in 1..lo.len() - 1 {
+                let t = lower_params[j];
+                let opp = eval_polyline(&upper_params, &up_snap, t);
+                let gap = (opp - lo_snap[j]).dot(frame.up);
+                let target = d.seal_gap_m * (std::f64::consts::PI * t).sin().max(0.0).sqrt();
+                lo[j] += frame.up * (0.5 * (gap - target));
+            }
+        }
+        if lips_within_gap(&up, &lo, frame, -1e-7, stop_tol) {
+            break;
+        }
+    }
+    if !lips_within_gap(&up, &lo, frame, -1e-7, f64::INFINITY) {
+        enforce_non_crossing(&mut up, &mut lo, frame, d.seal_gap_m);
+    }
+    (up, lo)
+}
+
 /// Seal the resting lip opening into a clean zero-gap, zero-crossing lip profile.
 pub fn seal_rest(
     face: &mut Mesh,
@@ -497,51 +594,16 @@ pub fn seal_rest(
     let pos: Vec<DVec3> = face.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let rest_up: Vec<DVec3> = opening.upper.iter().map(|&v| pos[v]).collect();
     let rest_lo: Vec<DVec3> = opening.lower.iter().map(|&v| pos[v]).collect();
-    let u_params = chain_params(&rest_up, frame.right);
-    let l_params = chain_params(&rest_lo, frame.right);
 
     let (target_up, target_lo) = if let Some(spec) = rest_override {
         evaluate_lip_spec(REST, spec, &rest_up, &rest_lo, frame, d.seal_gap_m)?
     } else {
-        // Idempotent no-op when the resting lips are already cleanly sealed without crossings.
-        let mut already_sealed = true;
-        let tol = (d.seal_gap_m * 4.0).max(2.5e-4);
-        for i in 1..rest_up.len() - 1 {
-            let opp = eval_polyline(&l_params, &rest_lo, u_params[i]);
-            let gap = (rest_up[i] - opp).dot(frame.up);
-            if gap < -1e-6 || gap > tol {
-                already_sealed = false;
-                break;
-            }
-        }
-        if already_sealed {
+        // Idempotent no-op when resting lips are already sealed within target gap without crossings.
+        let tol = (d.seal_gap_m * 1.25).max(d.seal_gap_m + 3e-6);
+        if lips_within_gap(&rest_up, &rest_lo, frame, -1e-6, tol) {
             return Ok(false);
         }
-        let mut up = Vec::with_capacity(rest_up.len());
-        let mut lo = Vec::with_capacity(rest_lo.len());
-        for (i, &p) in rest_up.iter().enumerate() {
-            if i == 0 || i + 1 == rest_up.len() {
-                up.push(p);
-                continue;
-            }
-            let t = u_params[i];
-            let opp = eval_polyline(&l_params, &rest_lo, t);
-            let mid = opp.lerp(p, d.seal_height);
-            let taper = (std::f64::consts::PI * t).sin().max(0.0).sqrt();
-            up.push(mid + frame.up * (0.5 * d.seal_gap_m * taper));
-        }
-        for (j, &p) in rest_lo.iter().enumerate() {
-            if j == 0 || j + 1 == rest_lo.len() {
-                lo.push(p);
-                continue;
-            }
-            let t = l_params[j];
-            let opp = eval_polyline(&u_params, &rest_up, t);
-            let mid = p.lerp(opp, d.seal_height);
-            let taper = (std::f64::consts::PI * t).sin().max(0.0).sqrt();
-            lo.push(mid - frame.up * (0.5 * d.seal_gap_m * taper));
-        }
-        (up, lo)
+        converge_sealed_lips(&rest_up, &rest_lo, frame, d)
     };
 
     let upper_deltas: Vec<DVec3> = target_up.iter().zip(&rest_up).map(|(&a, &b)| a - b).collect();
@@ -641,4 +703,172 @@ pub fn report_lip_pair(positions: &[[f32; 3]], opening: &MouthOpening) -> LipSpe
         upper: Some(line(&opening.upper)),
         lower: Some(line(&opening.lower)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mouth::data::data;
+    use serde_json::json;
+
+    fn slit_mouth(gap_m: f32) -> (Mesh, MouthOpening) {
+        let half = 0.5 * gap_m;
+        let positions = vec![
+            [-0.015, 0.0, 0.06],
+            [0.0, half, 0.06],
+            [0.015, 0.0, 0.06],
+            [0.0, -half, 0.06],
+            [-0.035, 0.0, 0.06],
+            [0.0, 0.014, 0.06],
+            [0.035, 0.0, 0.06],
+            [0.0, -0.014, 0.06],
+        ];
+        let mut indices = Vec::new();
+        for i in 0..4_u32 {
+            let n = (i + 1) % 4;
+            indices.push([i, n, 4 + n]);
+            indices.push([i, 4 + n, 4 + i]);
+        }
+        let mesh = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        };
+        let opening = MouthOpening {
+            upper: vec![0, 1, 2],
+            lower: vec![0, 3, 2],
+            width: 0.03,
+            symmetry_pairs: vec![(2, 0), (1, 1), (3, 3), (6, 4), (5, 5), (7, 7)],
+            symmetry_max_error_m: 0.0,
+            is_symmetric: true,
+        };
+        (mesh, opening)
+    }
+
+    #[test]
+    fn seal_rest_closes_sub_quarter_millimeter_slits_to_target_gap() {
+        let cfg = data().expect("mouth data");
+        for (slit_m, target_gap_m) in [(1.5e-4_f32, 5e-5_f64), (2.5e-5_f32, 6e-6_f64)] {
+            let (mut mesh, opening) = slit_mouth(slit_m);
+            let design = cfg
+                .resolve(None, Some(&json!({"seal_gap_m": target_gap_m})))
+                .expect("design");
+            let frame = MouthFrame::from_mesh(&mesh, &opening, &design, None);
+
+            let sealed = seal_rest(&mut mesh, &opening, &frame, &design, None, &cfg.motion.relax).expect("seal");
+            assert!(sealed, "slit {slit_m} should seal toward {target_gap_m}");
+            let measured = measure_profile(&mesh.positions, &mesh.indices, &opening, &frame);
+            assert_eq!(measured.lip_crossings, 0);
+            assert!(
+                measured.max_gap_m <= target_gap_m + 1e-6,
+                "gap {} exceeded target {}",
+                measured.max_gap_m,
+                target_gap_m
+            );
+
+            let after = mesh.positions.clone();
+            let frame2 = MouthFrame::from_mesh(&mesh, &opening, &design, None);
+            let sealed_again =
+                seal_rest(&mut mesh, &opening, &frame2, &design, None, &cfg.motion.relax).expect("idempotent");
+            assert!(
+                !sealed_again,
+                "second pass should be idempotent for target {target_gap_m}"
+            );
+            assert_eq!(mesh.positions, after);
+        }
+
+        let (mut mesh, opening) = slit_mouth(1.5e-4);
+        let design = cfg.resolve(None, Some(&json!({"seal_rest": false}))).expect("design");
+        let frame = MouthFrame::from_mesh(&mesh, &opening, &design, None);
+        assert!(!seal_rest(&mut mesh, &opening, &frame, &design, None, &cfg.motion.relax).expect("no seal"));
+    }
+
+    fn ring_mouth(upper_pts: &[[f32; 3]], lower_interior: &[[f32; 3]]) -> (Mesh, MouthOpening) {
+        let mut inner = upper_pts.to_vec();
+        inner.extend(lower_interior.iter().rev().copied());
+        let n = inner.len();
+        let mut positions = inner.clone();
+        for &p in &inner {
+            let v = DVec3::new(f64::from(p[0]), f64::from(p[1]), 0.0);
+            let dir = if v.length() > 1e-6 { v.normalize() } else { DVec3::Y };
+            positions.push([p[0] + (dir.x * 0.015) as f32, p[1] + (dir.y * 0.015) as f32, p[2]]);
+        }
+        let mut indices = Vec::new();
+        for i in 0..n {
+            let next = (i + 1) % n;
+            let [a, b, c, d] = [i, next, n + next, n + i].map(|k| k as u32);
+            indices.push([a, b, c]);
+            indices.push([a, c, d]);
+        }
+        let upper: Vec<usize> = (0..upper_pts.len()).collect();
+        let mut lower = vec![0];
+        lower.extend((upper_pts.len()..n).rev());
+        lower.push(upper_pts.len() - 1);
+        let opening = MouthOpening {
+            upper,
+            lower,
+            width: 0.03,
+            symmetry_pairs: Vec::new(),
+            symmetry_max_error_m: 0.0,
+            is_symmetric: false,
+        };
+        (
+            Mesh {
+                positions: positions.into(),
+                indices: indices.into(),
+                ..Mesh::default()
+            },
+            opening,
+        )
+    }
+
+    #[test]
+    fn seal_rest_converges_mismatched_and_staggered_lip_stations_idempotently() {
+        let cfg = data().expect("mouth data");
+        let design = cfg.resolve(None, Some(&json!({"seal_gap_m": 5e-5}))).expect("design");
+
+        // Mismatched 5-upper / 3-lower chains with dipped upper shoulders that cross on iteration 0.
+        let mismatched = ring_mouth(
+            &[
+                [-0.015, 0.0, 0.06],
+                [-0.0075, -0.0012, 0.06],
+                [0.0, 0.0015, 0.06],
+                [0.0075, -0.0012, 0.06],
+                [0.015, 0.0, 0.06],
+            ],
+            &[[0.0, -0.0020, 0.06]],
+        );
+        // Equal-count 5v5 chains with staggered interior X stations and curved upper/lower contours.
+        let staggered = ring_mouth(
+            &[
+                [-0.015, 0.0, 0.06],
+                [-0.010, 0.0028, 0.06],
+                [-0.002, 0.0034, 0.06],
+                [0.008, 0.0026, 0.06],
+                [0.015, 0.0, 0.06],
+            ],
+            &[[-0.007, -0.0032, 0.06], [0.002, -0.0038, 0.06], [0.011, -0.0024, 0.06]],
+        );
+
+        for (label, (mut mesh, opening)) in [("mismatched_5v3", mismatched), ("staggered_5v5", staggered)] {
+            let frame = MouthFrame::from_mesh(&mesh, &opening, &design, None);
+            let sealed = seal_rest(&mut mesh, &opening, &frame, &design, None, &cfg.motion.relax).expect("seal");
+            assert!(sealed, "{label} should seal");
+            let measured = measure_profile(&mesh.positions, &mesh.indices, &opening, &frame);
+            assert_eq!(measured.lip_crossings, 0, "{label} must not cross");
+            assert!(
+                measured.max_gap_m <= design.seal_gap_m + 2e-6,
+                "{label} gap {} exceeded {}",
+                measured.max_gap_m,
+                design.seal_gap_m
+            );
+
+            let after = mesh.positions.clone();
+            let frame2 = MouthFrame::from_mesh(&mesh, &opening, &design, None);
+            let sealed_again =
+                seal_rest(&mut mesh, &opening, &frame2, &design, None, &cfg.motion.relax).expect("idempotent");
+            assert!(!sealed_again, "{label} pass 2 must be idempotent");
+            assert_eq!(mesh.positions, after, "{label} pass 2 must be bit-exact");
+        }
+    }
 }

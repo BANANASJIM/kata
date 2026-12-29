@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import connect, rig, skin, source
+from kata.algorithms import connect, face, rig, skin, source
 from kata.algorithms.expression import expression_bind, expression_check, expression_mix
+from tests.algorithms.face_fixtures import face_mask
 
 BIND = {"slot": "face", "morph": "expression.up", "weight": 1.0}
 
@@ -233,3 +234,49 @@ def test_mix_reports_missing_compounds_and_unknown_option_target() -> None:
     result, report = expression_mix(compounds={"missing": {"base": 1}, "nested": {"missing": 1}})
     assert not result.value
     assert report["missing_compounds"] == {"missing": ["base"], "nested": ["missing"]}
+
+
+def test_mix_forwards_turn_deg_and_rejects_conflicts() -> None:
+    head = face_mask()
+    eyes, _ = face.eye_rig(head, design={"gaze_mode": "morph", "turn_deg": 12.0})
+    mouth, _ = face.mouth_rig(eyes["face"], eyes["skeleton"])
+    mixed, _ = expression_mix([eyes["expressions"], mouth["expressions"]], compounds=True)
+    assert "turn_deg" in mixed.arrays
+    np.testing.assert_allclose(mixed.arrays["turn_deg"], [12.0])
+
+    # eye_gaze reads the forwarded turn_deg automatically without manual pitch_scale_deg.
+    gaze = face.eye_gaze(mouth["skeleton"], mixed, yaw=6.0)
+    assert gaze.value["expressions"]["expression.eye.slide_left.L"] == pytest.approx(0.5)
+    assert gaze.value["expressions"]["expression.eye.slide_left.R"] == pytest.approx(0.5)
+
+    # Matching turn_deg across multiple tables merges cleanly.
+    dup = kata.Data({"extra": {"morphs": [], "joints": {}}}, {"turn_deg": np.array([12.0], dtype=np.float64)})
+    merged_dup, _ = expression_mix([mixed, dup])
+    np.testing.assert_allclose(merged_dup.arrays["turn_deg"], [12.0])
+
+    # Distinct turn_deg values across tables are rejected, including transitive drift across >2 tables.
+    conflict = kata.Data({"other": {"morphs": [], "joints": {}}}, {"turn_deg": np.array([18.0], dtype=np.float64)})
+    with pytest.raises(ValueError, match="conflicting turn_deg"):
+        expression_mix([mixed, conflict])
+    step = 7e-10
+    drift_a = kata.Data({"a": {"morphs": [], "joints": {}}}, {"turn_deg": np.array([12.0 + step], dtype=np.float64)})
+    drift_b = kata.Data(
+        {"b": {"morphs": [], "joints": {}}}, {"turn_deg": np.array([12.0 + 2 * step], dtype=np.float64)}
+    )
+    with pytest.raises(ValueError, match="conflicting turn_deg"):
+        expression_mix([mixed, drift_a, drift_b])
+
+    # Malformed turn_deg arrays (including rank >= 2 singletons) are rejected.
+    for bad in (
+        np.array([], dtype=np.float64),
+        np.array([12.0, 15.0]),
+        np.array([[12.0]]),
+        np.array([0.0]),
+        np.array([np.nan]),
+    ):
+        bad_table = kata.Data({}, {"turn_deg": bad})
+        with pytest.raises(ValueError, match="turn_deg"):
+            expression_mix(bad_table)
+
+    plain, _ = expression_mix(mouth["expressions"])
+    assert "turn_deg" not in plain.arrays
