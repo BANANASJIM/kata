@@ -45,6 +45,16 @@
       "unit": "mouth width",
       "doc": "Inward and rearward setback of the oral cavity collar behind the outer lip edge"
     },
+    "collar_vertical_trim": {
+      "default": 0.005,
+      "unit": "mouth width",
+      "doc": "Raise the upper collar and lower the lower collar equally, tapering to zero at the corners"
+    },
+    "collar_depth_trim": {
+      "default": 0.0,
+      "unit": "mouth width",
+      "doc": "Additional rearward translation of both halves of the cavity collar"
+    },
     "cavity_back_scale": {
       "default": 0.72,
       "doc": "Taper scale of the rear oral cavity vault relative to the front opening span"
@@ -212,6 +222,7 @@
     "relax": {"smooth": 8, "min_area_ratio": 0.12, "iterations": 96},
     "symmetry_tol_m": 0.0005,
     "clearance_iters": 4,
+    "audit_weights": [0.25, 0.5, 0.75, 1.0],
     "sealed_sep_ratio": 0.003
   },
   "layers": {
@@ -262,7 +273,7 @@
     "tongue_thickness",
     "tongue_setback"
   ],
-  "nonnegative": ["seal_gap_m", "overbite", "fang_drop", "clearance_margin_m"],
+  "nonnegative": ["collar_vertical_trim", "collar_depth_trim", "seal_gap_m", "overbite", "fang_drop", "clearance_margin_m"],
   "tessellation": {
     "default": "standard",
     "presets": {

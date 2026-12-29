@@ -24,6 +24,21 @@ pub(crate) fn translucent(alpha: f64) -> Option<AlphaMode> {
     (alpha < 1.0).then_some(AlphaMode::Blend)
 }
 
+pub(crate) fn texture_alpha(image: &Image) -> AlphaMode {
+    let Ok(decoded) = kata_image::decode_rgba(&image.data) else {
+        return AlphaMode::Opaque;
+    };
+    let mut mode = AlphaMode::Opaque;
+    for &alpha in decoded.rgba.iter().skip(3).step_by(4) {
+        match alpha {
+            255 => {}
+            0 => mode = AlphaMode::Mask,
+            _ => return AlphaMode::Blend,
+        }
+    }
+    mode
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub mmd_unit_meters: f32,

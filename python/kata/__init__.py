@@ -400,7 +400,8 @@ def _validate_catalog_filters(*, module: str | None, search: str | None, summary
     if module is not None:
         known, alg_modules = _known_modules(include_api=search is not None)
         if module not in known:
-            message = f"unknown module {module!r}; valid modules: {alg_modules}"
+            hint = "material algorithms live in 'shading'; " if module == "material" else ""
+            message = f"unknown module {module!r}; {hint}valid modules: {alg_modules}"
             raise Refused(message)
 
 
@@ -1060,8 +1061,9 @@ def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: 
     identifies samples even when the character holds several rigs. Use
     `mesh.set_deliver(deliver=True)` to keep one, or pass `dict(c.values)` to pose every slot.
     `skeleton` is the character's own one as `rig.pose_skeleton`, `simulate.spring_settle` or `simulate.spring_swing`
-    returns it. `pose`, from `face.eye_gaze` or `rig.rig_pose`, also moves the morphs it names, on every part that has
-    them. Materials and images stay as they are. So do parts without weights, and a `StepWarning` names them.
+    returns it. `pose`, from `face.eye_gaze` or `rig.rig_pose`, also moves the morphs it names. A binding with a
+    slot applies only there. Materials and images stay as they are. So do parts without weights, and a
+    `StepWarning` names them.
 
     >>> import kata
     >>> from kata.algorithms import rig, simulate, skin
@@ -1077,10 +1079,10 @@ def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: 
     """
     moves_morphs = pose is not None and bool(pose.value.get("morphs"))
 
-    def move(value: Value) -> Value:
+    def move(slot: str, value: Value) -> Value:
         if not isinstance(value, Geometry) or not (moves_morphs or "skin_joint" in value.point):
             return value
-        out: Geometry = algorithms.skin.pose_skin(value, skeleton, pose=pose)
+        out: Geometry = algorithms.skin.pose_skin(value, skeleton, pose=pose, part=slot)
         return out
 
     values = _values(target)
@@ -1096,7 +1098,7 @@ def posed(target: Character | Mapping[str, Value], skeleton: Skeleton, *, pose: 
     ]:
         message = f"no weights, so they stay where they are: {', '.join(left)}; skin.transfer_weights gives them some"
         _warnings.warn(message, StepWarning, stacklevel=2)
-    return {slot: move(value) for slot, value in values.items()}
+    return {slot: move(slot, value) for slot, value in values.items()}
 
 
 @overload

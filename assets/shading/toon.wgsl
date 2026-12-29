@@ -17,7 +17,9 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
             select(0.0, 1.0, lit >= ramp.x),
             ramp.y <= ramp.x,
         );
-        rgb = mix(read_shade(uv_shade(g)), s.base.rgb, step_t);
+        let shade_rgb = read_shade(uv_shade(g));
+        let tinted = select(shade_rgb, s.base.rgb * shade_rgb, textured_base() && !textured_shade());
+        rgb = mix(tinted, s.base.rgb, step_t);
     }
     rgb += ctx.rim_color * pow(1.0 - clamp(dot(s.normal, ctx.view_dir), 0.0, 1.0), ctx.rim_power);
     return ShadeResult(rgb, s.base.a);

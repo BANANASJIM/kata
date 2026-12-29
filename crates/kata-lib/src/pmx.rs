@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use glam::Mat4;
-use kata_model::{Attribute, Carry, Level, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
+use kata_model::{
+    AlphaMode, Attribute, Carry, Level, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef,
+};
 
 use crate::import::{
-    Error, FULL_ROUGH, NO_METAL, Names, Options, SkinTally, Textures, check_joints, count_loss, input, translucent,
-    unique_path,
+    Error, FULL_ROUGH, NO_METAL, Names, Options, SkinTally, Textures, check_joints, count_loss, input, texture_alpha,
+    translucent, unique_path,
 };
 
 const MAGIC_VERSION_MIN: f32 = 2.0;
@@ -539,6 +541,7 @@ fn materials(
     let mut taken = Names::default();
     let mut names: Vec<String> = Vec::new();
     let mut loaded = Textures::default();
+    let mut modes = BTreeMap::new();
     for (index, surface) in surfaces.iter().enumerate() {
         let name = taken.unique(&surface.name, "material", index, report);
         let image = usize::try_from(surface.texture)
@@ -546,7 +549,14 @@ fn materials(
             .and_then(|texture| textures.get(texture))
             .filter(|file| tree.images.contains_key(*file) || loaded.load_file(tree, file, base, &[file.as_str()]))
             .cloned();
-        let alpha = surface.diffuse[3];
+        let mode = translucent(f64::from(surface.diffuse[3])).unwrap_or_else(|| {
+            image.as_ref().map_or(AlphaMode::Opaque, |key| {
+                modes
+                    .entry(key.clone())
+                    .or_insert_with(|| texture_alpha(&tree.images[key]))
+                    .clone()
+            })
+        });
         tree.materials.insert(
             name.clone(),
             Material {
@@ -557,7 +567,7 @@ fn materials(
                     roughness_factor: Some(FULL_ROUGH),
                     metallic_roughness_texture: None,
                 }),
-                alpha_mode: translucent(f64::from(alpha)),
+                alpha_mode: Some(mode),
                 double_sided: Some(surface.flags & TWO_SIDED != 0),
                 ..Material::default()
             },
@@ -789,4 +799,34 @@ fn build_parts(
         .count();
     count_loss(report, unplaced, "vertex morphs that move no vertex of any face");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pmx_preserves_opaque_depth_and_respects_texture_and_diffuse_alpha() {
+        for (pixel, alpha, expected) in [
+            (255, 1.0, AlphaMode::Opaque),
+            (0, 1.0, AlphaMode::Mask),
+            (128, 1.0, AlphaMode::Blend),
+            (255, 0.5, AlphaMode::Blend),
+        ] {
+            let mut tree = PartTree::default();
+            let png = kata_image::encode_png_rgba8([2, 1], &[[255; 4], [0, 0, 0, pixel]]).expect("encode PNG");
+            let key = "surface.png".to_owned();
+            tree.images
+                .insert(key.clone(), crate::import::image_from(&png).expect("read PNG").0);
+            let surface = Surface {
+                name: "skin".into(),
+                diffuse: [1., 1., 1., alpha],
+                flags: 0,
+                texture: 0,
+                faces: 1,
+            };
+            materials(&[surface], &[key], None, &mut tree, &mut Report::default());
+            assert_eq!(tree.materials["skin"].alpha_mode, Some(expected));
+        }
+    }
 }

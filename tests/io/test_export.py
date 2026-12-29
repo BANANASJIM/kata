@@ -19,6 +19,7 @@ from kata.core.value import Data, Geometry, Image, Skeleton
 from kata.kernels import materialx, native
 from tests.algorithms.face_fixtures import face_mask
 from tests.io.test_export_delivery import _bones, _skinned
+from tests.io.test_external import _pmx_bytes
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -3365,3 +3366,36 @@ def test_expression_slot_material_only_pose_and_texture_transform(tmp_path: Path
     pose = mapping.to_plain()["expressions"]["fx.blush"]
     assert pose["is_binary"] is True
     assert pose["texture_transforms"] == [{"material": "skin", "offset": [0.5, 0.0], "scale": [0.5, 1.0]}]
+
+
+def test_delivery_distinguishes_standard_eye_layers_and_alpha_modes() -> None:
+    part = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2])
+    assert native.part_role("eye.cornea") == "eye"
+    assert native.part_role("eye.L.cornea") == "eye"
+
+    def twins(one: str, other: str, draw: dict[str, str | None] | None) -> bool:
+        _, report = kata.export_glb(
+            {
+                one: part.replace(whole={"materials": ["a"]}),
+                other: part.replace(whole={"materials": ["b"]}),
+                "material/a": Data({"draw": {"alpha_mode": "opaque"}}),
+                "material/b": Data({"draw": draw}),
+            }
+        )
+        assert set(report["exported"].values()) == {one, other}
+        return any("same space" in row["note"] for row in report["manifest"])
+
+    assert not twins("eye/iris", "eye/cornea", {"alpha_mode": "opaque"})
+    assert not twins("glass", "base", {"alpha_mode": "blend"})
+    assert twins("copy", "base", {"alpha_mode": "opaque"})
+    assert twins("copy", "base", None)
+    assert twins("copy", "base", {"alpha_mode": None})
+
+
+def test_pmx_opaque_material_imports_with_depth_write(tmp_path: Path) -> None:
+    source = tmp_path / "opaque.pmx"
+    source.write_bytes(_pmx_bytes())
+    values, _ = kata.io.external.read(source)
+    skin_material = values["material/skin"]
+    assert isinstance(skin_material, Data)
+    assert skin_material.value["draw"]["alpha_mode"] == "opaque"

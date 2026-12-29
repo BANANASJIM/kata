@@ -9,6 +9,7 @@ the way. `whole["deliver"]` settles it either way for the slot it was set on.
 from __future__ import annotations
 
 import itertools
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -26,7 +27,7 @@ from kata.io.export.common import (
 from kata.kernels import native
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Sequence
 
     from numpy.typing import NDArray
 
@@ -214,9 +215,12 @@ def _weights_by_joint(geometry: Geometry) -> dict[Any, NDArray[np.float64]]:
     return {index if names is None else names[index]: (weights * (joints == index)).sum(1) for index in used}
 
 
-def _is_standard(slot: str) -> bool:
+def _standard_role(slot: str) -> str | None:
     path = _try_normalize_path(slot)
-    return path is not None and native.part_role(path) is not None
+    if path is None or native.part_role(path) is None:
+        return None
+    stem, _, suffix = path.rpartition(".")
+    return stem if suffix.isdecimal() else path
 
 
 def _off_bind(skeleton: Skeleton, bind: Skeleton | None = None) -> bool:
@@ -420,7 +424,7 @@ class _Choice:
         if slot in self.poses or not made:
             return self.poses.get(slot, "")
         part = self.parts[slot]
-        if _is_standard(slot):
+        if _standard_role(slot):
             if joined := [out for out in made if self.marks[out] is not False and _in_place(self.parts[out], part)]:
                 self.odd[slot] = f"leaves for its standard name, and all its points are also in {_some(joined)}"
             return ""
@@ -538,11 +542,24 @@ def _pick_skeleton(
     return last[0], skipped
 
 
-def _twins(parts: Mapping[str, Geometry]) -> dict[str, list[str]]:
+def _twins(parts: Mapping[str, Geometry], values: Mapping[str, Value]) -> dict[str, list[str]]:
+    def alpha_modes(part: Geometry) -> set[str]:
+        return {
+            (mat.value.get("draw") or {}).get("alpha_mode") or "opaque"
+            for key in _material_slots(part)
+            if isinstance(mat := values.get(key), Data) and isinstance(mat.value, Mapping)
+        } or {"opaque"}
+
+    roles = {slot: _standard_role(slot) for slot in parts}
+    modes = {slot: alpha_modes(part) for slot, part in parts.items()}
     places = {slot: part.point["position"] for slot, part in parts.items()}
     boxes = {slot: np.stack([rows.min(0), rows.max(0)]) for slot, rows in places.items() if len(rows)}
     found: dict[str, list[str]] = {}
     for one, other in itertools.permutations(boxes, 2):
+        if roles[one] and roles[other] and roles[one] != roles[other]:
+            continue
+        if modes[one] != modes[other]:
+            continue
         if np.abs(boxes[one] - boxes[other]).max() <= _TWIN * np.linalg.norm(np.ptp(boxes[one], axis=0)):
             found.setdefault(one, []).append(other)
     return found
@@ -551,7 +568,7 @@ def _twins(parts: Mapping[str, Geometry]) -> dict[str, list[str]]:
 def _tell_odd(delivery: Delivery, choice: _Choice, manifest: list[dict[str, Any]]) -> None:
     """Warn of an exported part that looks left over from the work, or that the skeleton will not move."""
     parts = {slot: part for slot, part in delivery.parts.items() if len(part.face.get("size", ()))}
-    twins = _twins(parts)
+    twins = _twins(parts, delivery.values)
     unskinned = {slot for slot, part in parts.items() if not _skinned(part)}
     moves = delivery.skeleton is not None and len(unskinned) < len(parts)
     for slot, part in parts.items():

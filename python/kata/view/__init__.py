@@ -755,8 +755,10 @@ def _parse_look(look: Data | Mapping[str, Any] | None) -> _ParsedLook:
             message = f"look has no {key!r}{meant} Its keys: {', '.join(_LOOK_KEYS)}"
             raise ValueError(message)
     look_dict |= {key: [raw] for key in ("only", "hide") if isinstance(raw := look_dict.get(key), str)}
-    if not isinstance(cull := look_dict.get("cull"), str | None) or cull not in _DRAWN_WITHOUT:
-        message = f"look['cull'] must be 'back', to leave out faces seen from behind, or 'front'; got {cull!r}"
+    if isinstance(cull := look_dict.get("cull"), str) and cull == "none":
+        look_dict.pop("cull")
+    elif not isinstance(cull, str | None) or cull not in _DRAWN_WITHOUT:
+        message = f"look['cull'] must be 'back', 'front' or 'none', got {cull!r}"
         raise ValueError(message)
     explicit_materials = look_dict.pop("materials", None) or {}
     explicit_images = look_dict.pop("images", None) or {}
@@ -1183,7 +1185,7 @@ def render(
       `camera`, `size=None` defaults to the backdrop's dimensions and >1% aspect mismatches are refused; with `camera`,
       the backdrop is warped from the same ray bundle into zoomed or panned views.
     - `cull: "back"` leaves out faces seen from behind, in `pick` too, so that an opening of a closed model shows no
-      inside, as in a reference that is open behind.
+      inside, as in a reference that is open behind. Use "none" to leave culling to the material.
     - `present` configures display post-processing in `images["present"]` and PNG output without altering measured
       channels: `{"exposure": 0.0, "tint": [r, g, b], "bloom": {"threshold", "sigma", "strength", "redistribute"?},
       "tone_map": "none"|"aces"|"neutral"|"reinhard"}`.
