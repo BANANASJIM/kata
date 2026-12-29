@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DQuat, DVec3};
 use kata_kernel::curves::reversals;
+use kata_lib::intersect::{self_intersecting_faces, surface};
 use kata_model::{Mesh, Morph};
 use serde::Serialize;
 
@@ -28,6 +29,7 @@ pub struct VisemeMeasurement {
 
 /// Result of synthesizing all mouth viseme & expression morphs.
 pub struct AuthoredVisemes {
+    pub warnings: Vec<String>,
     pub made: BTreeSet<String>,
     pub kept: Vec<String>,
     pub told: BTreeMap<String, LipSpec>,
@@ -188,6 +190,46 @@ fn solve_parametric_pose(
     best
 }
 
+fn crossing_warnings(face: &Mesh, frame: &MouthFrame, data: &Data, made: &BTreeSet<String>) -> Vec<String> {
+    let ids = face.triangle_face_ids();
+    let radius = frame.width * data.clearance.skin_zone_radius;
+    let mut warnings = Vec::new();
+    for (name, morph) in &face.morphs {
+        if !made.contains(name) && !name.starts_with("mouth.") {
+            continue;
+        }
+        for weight in data.motion.audit_weights {
+            let positions: Vec<[f32; 3]> = face
+                .positions
+                .iter()
+                .zip(morph.positions.iter())
+                .map(|(p, d)| std::array::from_fn(|i| p[i] + weight * d[i]))
+                .collect();
+            let (rows, triangles): (Vec<_>, Vec<_>) = face
+                .indices
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, tri)| {
+                    tri.iter()
+                        .any(|&v| DVec3::from(positions[v as usize].map(f64::from)).distance(frame.center) <= radius)
+                })
+                .unzip();
+            if let Some(mesh) = surface(&positions, &triangles) {
+                let hits = self_intersecting_faces(&mesh, 0.0).crossing;
+                if !hits.is_empty() {
+                    let faces: BTreeSet<_> = hits.iter().flatten().map(|&row| ids[rows[row as usize]]).collect();
+                    warnings.push(format!(
+                        "{name} at weight {weight} has {} self-intersections on face IDs {faces:?}",
+                        hits.len()
+                    ));
+                }
+            }
+        }
+    }
+    warnings
+}
+
 /// Author all active VRM viseme & mouth expression morphs onto `face`, measuring geometry quality on each.
 pub fn author(
     face: &mut Mesh,
@@ -277,6 +319,7 @@ pub fn author(
     }
 
     Ok(AuthoredVisemes {
+        warnings: crossing_warnings(face, frame, data, &made),
         made,
         kept,
         told,

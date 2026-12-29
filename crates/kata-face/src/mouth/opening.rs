@@ -4,7 +4,7 @@ use glam::DVec3;
 use kata_lib::mesh::boundary_loops;
 use kata_model::{Anchor, Attribute, Carry, Level, Mesh, Values, insert_column};
 
-use super::data::OpeningSelector;
+use super::data::{EdgeNames, OpeningSelector};
 use crate::{Error, input};
 
 pub const MIN_CHAIN: usize = 3;
@@ -155,6 +155,9 @@ fn trace_closed_loop(edges: &[(usize, usize)], label: &str) -> Result<Vec<usize>
             adj.entry(b).or_default().push(a);
         }
     }
+    for neighbors in adj.values_mut() {
+        neighbors.sort_unstable();
+    }
     if adj.values().any(|nbrs| nbrs.len() != 2) {
         return Err(input(format!(
             "mouth edge region {label} must form a single simple closed loop"
@@ -207,7 +210,7 @@ fn split_ring(face: &Mesh, ring: &[usize], right: usize, left: usize) -> Result<
     Ok((a, b))
 }
 
-fn landmark_vertex(face: &Mesh, loops: &[Vec<u32>], key: &str) -> Result<usize, Error> {
+fn landmark_vertex_on(face: &Mesh, key: &str, on_target: impl Fn(usize) -> bool) -> Result<usize, Error> {
     let anchor = face
         .landmarks
         .get(key)
@@ -216,12 +219,11 @@ fn landmark_vertex(face: &Mesh, loops: &[Vec<u32>], key: &str) -> Result<usize, 
         .indices
         .get(anchor.face as usize)
         .ok_or_else(|| input(format!("landmark {key} references out-of-range face {}", anchor.face)))?;
-    if !loops.is_empty()
-        && let Some((&v, _)) = tri
-            .iter()
-            .zip(anchor.barycentric)
-            .filter(|&(v, w)| w > 0.0 && loops.iter().any(|l| l.contains(v)))
-            .max_by(|a, b| a.1.total_cmp(&b.1))
+    if let Some((&v, _)) = tri
+        .iter()
+        .zip(anchor.barycentric)
+        .filter(|&(&v, w)| w > 0.0 && on_target(v as usize))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
     {
         return Ok(v as usize);
     }
@@ -230,6 +232,59 @@ fn landmark_vertex(face: &Mesh, loops: &[Vec<u32>], key: &str) -> Result<usize, 
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(&v, _)| v as usize)
         .ok_or_else(|| input(format!("landmark {key} has invalid triangle weights")))
+}
+
+fn landmark_vertex(face: &Mesh, loops: &[Vec<u32>], key: &str) -> Result<usize, Error> {
+    landmark_vertex_on(face, key, |v| loops.iter().any(|l| l.iter().any(|&u| u as usize == v)))
+}
+
+fn lip_chain(face: &Mesh, names: &EdgeNames) -> Result<Vec<usize>, Error> {
+    let names = match names {
+        EdgeNames::One(name) => std::slice::from_ref(name),
+        EdgeNames::Many(list) => list.as_slice(),
+    };
+    let mut edges = Vec::new();
+    for name in names {
+        let attr =
+            edge_region_attr(face, name).ok_or_else(|| input(format!("missing edge region {name:?} on head.face")))?;
+        edges.extend(active_edges(face, attr)?);
+    }
+    trace_open_chain(face, &edges, &names.join(", "))
+}
+
+// Only edges shared with the exterior belong to the lip seam. A hole at the back of the pouch does not.
+fn cavity_ring(face: &Mesh, name: &str) -> Result<Vec<usize>, Error> {
+    let rows = face
+        .regions
+        .get(name)
+        .ok_or_else(|| input(format!("missing cavity region {name:?} on head.face")))?;
+    let mut inside = vec![false; face.indices.len()];
+    for &row in rows.iter() {
+        let Some(slot) = inside.get_mut(row as usize) else {
+            return Err(input(format!(
+                "cavity region {name:?} references out-of-range face {row}"
+            )));
+        };
+        *slot = true;
+    }
+    let mut sides = HashMap::<_, u8>::new();
+    for (&[a, b, c], inner) in face.indices.iter().zip(inside) {
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            *sides.entry((u.min(v) as usize, u.max(v) as usize)).or_default() |= if inner { 1 } else { 2 };
+        }
+    }
+    let edges: Vec<_> = sides
+        .into_iter()
+        .filter_map(|(edge, mask)| (mask == 3).then_some(edge))
+        .collect();
+    trace_closed_loop(&edges, name)
+}
+
+fn split_at_extremes(face: &Mesh, ring: &[usize]) -> Result<Chains, Error> {
+    let by_x = |&&a: &&usize, &&b: &&usize| face.positions[a][0].total_cmp(&face.positions[b][0]);
+    let right = *ring.iter().min_by(by_x).expect("nonempty ring");
+    let left = *ring.iter().max_by(by_x).expect("nonempty ring");
+    split_ring(face, ring, right, left)
 }
 
 fn from_corner_landmarks(
@@ -243,12 +298,49 @@ fn from_corner_landmarks(
     let mut matching = loops
         .iter()
         .filter(|l| l.iter().any(|&v| v as usize == right) && l.iter().any(|&v| v as usize == left));
-    let (Some(found), None) = (matching.next(), matching.next()) else {
-        return Err(input(format!(
-            "expected mouth corners {right_key} and {left_key} on a single open boundary loop of head.face"
-        )));
+    let ring = match (matching.next(), matching.next()) {
+        (Some(found), None) => found.iter().map(|&v| v as usize).collect::<Vec<_>>(),
+        (Some(_), Some(_)) => {
+            return Err(input(format!(
+                "expected mouth corners {right_key} and {left_key} on a single open boundary loop of head.face"
+            )));
+        }
+        (None, _) => {
+            let mut seams = BTreeSet::new();
+            for (name, rows) in &face.regions {
+                if rows.iter().any(|&row| {
+                    face.indices
+                        .get(row as usize)
+                        .is_some_and(|tri| tri.contains(&(right as u32)))
+                }) && let Ok(ring) = cavity_ring(face, name)
+                    && ring.contains(&right)
+                    && ring.contains(&left)
+                {
+                    seams.insert(ring);
+                }
+            }
+            if seams.len() > 1 {
+                for key in ["mouth.top", "mouth.bottom"] {
+                    if seams.len() <= 1 {
+                        break;
+                    }
+                    if face.landmarks.contains_key(key) {
+                        let mid = landmark_vertex_on(face, key, |v| seams.iter().any(|ring| ring.contains(&v)))?;
+                        if seams.iter().any(|ring| ring.contains(&mid)) {
+                            seams.retain(|ring| ring.contains(&mid));
+                        }
+                    }
+                }
+            }
+            if seams.len() != 1 {
+                return Err(input(format!(
+                    "expected mouth corners {right_key} and {left_key} on a single open boundary loop or cavity seam of head.face; found {} seams, specify opening.cavity_region or upper and lower edge regions",
+                    seams.len()
+                )));
+            }
+            seams.pop_first().expect("one seam")
+        }
     };
-    let ring: Vec<usize> = found.iter().map(|&v| v as usize).collect();
     let (r, l) = if face.positions[right][0] <= face.positions[left][0] {
         (right, left)
     } else {
@@ -462,27 +554,20 @@ pub fn detect_with_zone(
             ));
         }
         if let (Some(u_name), Some(l_name)) = (&sel.upper, &sel.lower) {
-            let u_attr = edge_region_attr(face, u_name)
-                .ok_or_else(|| input(format!("missing edge region {u_name:?} on head.face")))?;
-            let l_attr = edge_region_attr(face, l_name)
-                .ok_or_else(|| input(format!("missing edge region {l_name:?} on head.face")))?;
-            let upper = trace_open_chain(face, &active_edges(face, u_attr)?, u_name)?;
-            let lower = trace_open_chain(face, &active_edges(face, l_attr)?, l_name)?;
+            let upper = lip_chain(face, u_name)?;
+            let lower = lip_chain(face, l_name)?;
+            return validate_and_build(face, upper, lower, symmetry_tol_m, require_mirror, zone_scale);
+        }
+        if let Some(name) = &sel.cavity_region {
+            let ring = cavity_ring(face, name.strip_prefix("region/").unwrap_or(name))?;
+            let (upper, lower) = split_at_extremes(face, &ring)?;
             return validate_and_build(face, upper, lower, symmetry_tol_m, require_mirror, zone_scale);
         }
         if let Some(loop_name) = &sel.edge_region {
             let attr = edge_region_attr(face, loop_name)
                 .ok_or_else(|| input(format!("missing edge region {loop_name:?} on head.face")))?;
             let ring = trace_closed_loop(&active_edges(face, attr)?, loop_name)?;
-            let right = *ring
-                .iter()
-                .min_by(|&&a, &&b| face.positions[a][0].total_cmp(&face.positions[b][0]))
-                .expect("nonempty ring");
-            let left = *ring
-                .iter()
-                .max_by(|&&a, &&b| face.positions[a][0].total_cmp(&face.positions[b][0]))
-                .expect("nonempty ring");
-            let (upper, lower) = split_ring(face, &ring, right, left)?;
+            let (upper, lower) = split_at_extremes(face, &ring)?;
             return validate_and_build(face, upper, lower, symmetry_tol_m, require_mirror, zone_scale);
         }
         if let Some([c0, c1]) = &sel.corners {
@@ -505,15 +590,7 @@ pub fn detect_with_zone(
     // 2. Combined edge region `region/mouth_rim`
     if let Some(attr) = edge_region_attr(face, "mouth_rim") {
         let ring = trace_closed_loop(&active_edges(face, attr)?, "mouth_rim")?;
-        let right = *ring
-            .iter()
-            .min_by(|&&a, &&b| face.positions[a][0].total_cmp(&face.positions[b][0]))
-            .expect("nonempty ring");
-        let left = *ring
-            .iter()
-            .max_by(|&&a, &&b| face.positions[a][0].total_cmp(&face.positions[b][0]))
-            .expect("nonempty ring");
-        let (upper, lower) = split_ring(face, &ring, right, left)?;
+        let (upper, lower) = split_at_extremes(face, &ring)?;
         return validate_and_build(face, upper, lower, symmetry_tol_m, require_mirror, zone_scale);
     }
 
@@ -634,5 +711,64 @@ pub fn tag_curves(face: &mut Mesh, opening: &MouthOpening) {
                 edges: Some(edges.into()),
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_corners_mesh() -> Mesh {
+        let positions = vec![
+            [-0.02, 0.0, 0.06],
+            [0.0, 0.01, 0.06],
+            [0.02, 0.0, 0.06],
+            [0.0, -0.01, 0.06],
+        ];
+        let indices = vec![[0, 1, 2], [0, 2, 3]];
+        let mut landmarks = BTreeMap::new();
+        landmarks.insert(
+            "mouth.R".to_owned(),
+            Anchor {
+                face: 0,
+                barycentric: [1.0, 0.0, 0.0],
+            },
+        );
+        landmarks.insert(
+            "mouth.L".to_owned(),
+            Anchor {
+                face: 0,
+                barycentric: [0.0, 0.0, 1.0],
+            },
+        );
+        Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            landmarks,
+            ..Mesh::default()
+        }
+    }
+
+    #[test]
+    fn from_corner_landmarks_rejects_ambiguous_open_boundary_loops() {
+        let face = minimal_corners_mesh();
+        let loops = vec![vec![0, 1, 2, 3], vec![0, 3, 2, 1]];
+        let err =
+            from_corner_landmarks(&face, &loops, "mouth.R", "mouth.L").expect_err("ambiguous open loops must fail");
+        assert!(
+            err.to_string().contains("single open boundary loop"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn cavity_ring_and_seam_scan_reject_out_of_range_region_rows_without_panicking() {
+        let mut face = minimal_corners_mesh();
+        face.regions.insert("bad".to_owned(), vec![99_u32].into());
+        let err = cavity_ring(&face, "bad").expect_err("out-of-range row must error");
+        assert!(err.to_string().contains("out-of-range face 99"), "unexpected: {err}");
+        let err =
+            from_corner_landmarks(&face, &[], "mouth.R", "mouth.L").expect_err("no valid seam must error cleanly");
+        assert!(err.to_string().contains("found 0 seams"), "unexpected: {err}");
     }
 }

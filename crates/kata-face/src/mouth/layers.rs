@@ -249,6 +249,19 @@ fn symmetrize_collar_ring(ring: &mut [DVec3], c: usize) {
     }
 }
 
+fn collar_inward(s: &RimSample, normals: &[[f32; 3]], frame: &MouthFrame) -> DVec3 {
+    let (va, vb, f) = s.source;
+    let n = DVec3::from(normals[va].map(f64::from))
+        .lerp(DVec3::from(normals[vb].map(f64::from)), f)
+        .normalize_or(frame.forward);
+    DVec3::new(
+        -n.dot(frame.right) * 0.35,
+        -n.dot(frame.up) * 0.70,
+        -n.dot(frame.forward).max(0.50),
+    )
+    .normalize()
+}
+
 fn compute_collar_local(
     face: &Mesh,
     opening: &MouthOpening,
@@ -257,22 +270,15 @@ fn compute_collar_local(
     rim: &[RimSample],
     c: usize,
 ) -> Vec<DVec3> {
-    let face_normals = kata_lib::mesh::vertex_normals(&face.positions, &face.indices);
+    let normals = kata_lib::mesh::vertex_normals(&face.positions, &face.indices);
     let mut collar_local: Vec<DVec3> = rim
         .iter()
-        .map(|s| {
-            let loc = frame.to_local(s.pos);
-            let (va, vb, f) = s.source;
-            let n_world = DVec3::from(face_normals[va].map(f64::from))
-                .lerp(DVec3::from(face_normals[vb].map(f64::from)), f)
-                .normalize_or(frame.forward);
-            let n_loc = DVec3::new(
-                n_world.dot(frame.right),
-                n_world.dot(frame.up),
-                n_world.dot(frame.forward),
-            );
-            let inward = DVec3::new(-n_loc.x * 0.35, -n_loc.y * 0.70, -n_loc.z.max(0.50)).normalize();
-            loc + inward * d.cavity_inset
+        .enumerate()
+        .map(|(i, s)| {
+            let rise = (std::f64::consts::PI * i as f64 / c as f64).sin() * d.collar_vertical_trim;
+            frame.to_local(s.pos)
+                + collar_inward(s, &normals, frame) * d.cavity_inset
+                + DVec3::new(0.0, rise, -d.collar_depth_trim)
         })
         .collect();
     if opening.is_symmetric {
@@ -488,6 +494,7 @@ fn build_cavity_morphs(
     positions: &[DVec3],
     follow_meta: &[(usize, Option<usize>, f64)],
 ) -> Vec<(String, Vec<[f32; 3]>)> {
+    let rest_normals = kata_lib::mesh::vertex_normals(&face.positions, &face.indices);
     let mut morphs = Vec::new();
     for (name, face_morph) in &face.morphs {
         let (jaw_angle, _) = morph_jaw_angle(face_morph, opening, frame);
@@ -511,22 +518,12 @@ fn build_cavity_morphs(
             .map(|(p, d)| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
             .collect();
         let posed_normals = kata_lib::mesh::vertex_normals(&posed_face_pos, &face.indices);
-        let rest_normals = kata_lib::mesh::vertex_normals(&face.positions, &face.indices);
-        let to_inward = |n: DVec3| {
-            let nl = DVec3::new(n.dot(frame.right), n.dot(frame.up), n.dot(frame.forward));
-            DVec3::new(-nl.x * 0.35, -nl.y * 0.70, -nl.z.max(0.50)).normalize()
-        };
         let mut collar_dn_local: Vec<DVec3> = rim
             .iter()
             .map(|s| {
-                let (va, vb, f) = s.source;
-                let nr = DVec3::from(rest_normals[va].map(f64::from))
-                    .lerp(DVec3::from(rest_normals[vb].map(f64::from)), f)
-                    .normalize_or(frame.forward);
-                let np = DVec3::from(posed_normals[va].map(f64::from))
-                    .lerp(DVec3::from(posed_normals[vb].map(f64::from)), f)
-                    .normalize_or(frame.forward);
-                (to_inward(np) - to_inward(nr)) * d.cavity_inset * frame.width
+                (collar_inward(s, &posed_normals, frame) - collar_inward(s, &rest_normals, frame))
+                    * d.cavity_inset
+                    * frame.width
             })
             .collect();
         if opening.is_symmetric {
@@ -731,6 +728,15 @@ fn append_teeth_quads(qb: &mut QuadBuilder, front: &[Vec<usize>], back: &[Vec<us
     }
 }
 
+pub(super) fn jaw_rotation(morph: &Morph, opening: &MouthOpening, frame: &MouthFrame, gain: f64) -> DQuat {
+    let (angle, _) = morph_jaw_angle(morph, opening, frame);
+    if angle <= 1e-6 {
+        DQuat::IDENTITY
+    } else {
+        DQuat::from_axis_angle(frame.right, angle * gain)
+    }
+}
+
 fn jaw_rotation_morphs(
     face: &Mesh,
     opening: &MouthOpening,
@@ -741,17 +747,12 @@ fn jaw_rotation_morphs(
     face.morphs
         .iter()
         .map(|(name, face_morph)| {
-            let (jaw_angle, _) = morph_jaw_angle(face_morph, opening, frame);
-            let jaw_rot = DQuat::from_axis_angle(frame.right, jaw_angle * gain);
+            let rotation = jaw_rotation(face_morph, opening, frame, gain);
             let deltas: Vec<[f32; 3]> = positions
                 .iter()
                 .map(|&p| {
-                    if jaw_angle <= 1e-6 {
-                        [0.0; 3]
-                    } else {
-                        let q = frame.jaw_pivot + jaw_rot * (p - frame.jaw_pivot);
-                        (q - p).as_vec3().to_array()
-                    }
+                    let arm = p - frame.jaw_pivot;
+                    (rotation * arm - arm).as_vec3().to_array()
                 })
                 .collect();
             (name.clone(), deltas)

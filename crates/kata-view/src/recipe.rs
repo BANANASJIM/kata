@@ -35,7 +35,7 @@ pub struct Recipe {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<String>>,
     /// Leave out the faces seen from this side, whatever the materials say.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "cull_face")]
     pub cull: Option<CullFace>,
     /// None is `options.shading.program`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,6 +56,14 @@ pub struct Recipe {
     pub shadows: Shadows,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub present: Option<Present>,
+}
+
+fn cull_face<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<CullFace>, D::Error> {
+    use serde::de::IntoDeserializer;
+    Option::<String>::deserialize(deserializer)?
+        .filter(|name| name != "none")
+        .map(|name| CullFace::deserialize(name.into_deserializer()))
+        .transpose()
 }
 
 impl Recipe {

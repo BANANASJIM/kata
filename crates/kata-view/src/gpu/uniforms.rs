@@ -154,7 +154,8 @@ impl KataMaterial {
         let base = base_factor(material, options.shading.base);
         let [start, end] = ramp_bounds(material);
         let has_toon = material.is_some_and(|m| m.has_toon);
-        let texture = Transform::new(surface.base_color_texture.as_ref(), has_toon);
+        let base_tex = surface.base_color_texture.as_ref();
+        let texture = Transform::new(base_tex, base_tex.is_some());
         let opacity_tex = surface.opacity_texture.as_ref();
         let opacity_tr = Transform::new(opacity_tex, opacity_tex.is_some());
         let opacity_decode = opacity_tex.map_or([1.0, 0.0, 0.0, 0.0], |binding| {

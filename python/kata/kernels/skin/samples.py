@@ -51,6 +51,10 @@ def skin_matrices(rig: Mapping[str, Any], rest: Mapping[str, Any] | None = None)
     return np.asarray(world @ inverse)
 
 
+def _norm_slot(slot: str) -> str:
+    return slot.removeprefix("part/").replace("/", ".")
+
+
 def collect_active_morphs(
     morphs: Mapping[str, float] | None,
     pose_morphs: Sequence[Mapping[str, Any]] | None,
@@ -60,13 +64,26 @@ def collect_active_morphs(
     if pose_morphs is not None and morphs is not None:
         message = "Choose pose or morphs"
         raise ValueError(message)
-    active = dict(morphs or {})
-    if pose_morphs is not None:
+    if pose_morphs is None:
+        return dict(morphs or {})
+    if part is None:
+        active: dict[str, float] = {}
         for bind in pose_morphs:
-            if part is None or bind.get("slot", part) == part:
-                name = str(bind["morph"])
-                active[name] = active.get(name, 0.0) + float(bind["weight"])
-    return active
+            name = str(bind["morph"])
+            active[name] = active.get(name, 0.0) + float(bind["weight"])
+        return active
+    target = _norm_slot(part)
+    scoped: dict[str, float] = {}
+    unscoped: dict[str, float] = {}
+    for bind in pose_morphs:
+        name = str(bind["morph"])
+        weight = float(bind["weight"])
+        slot = bind.get("slot")
+        if slot is None:
+            unscoped[name] = unscoped.get(name, 0.0) + weight
+        elif _norm_slot(str(slot)) == target:
+            scoped[name] = scoped.get(name, 0.0) + weight
+    return {**unscoped, **scoped}
 
 
 def aligned_matrices(

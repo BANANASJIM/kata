@@ -306,7 +306,9 @@ fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {
     let dielectric_f0 = vec3<f32>(ior_ratio * ior_ratio) * s.specular_weight * s.specular_color;
     let f0 = mix(dielectric_f0, base, metal);
 
-    let shadow_color = select(base * params.shade_tint, read_shade(uv_shade(g)), has_shade() || params.mtoon);
+    let shade_rgb = read_shade(uv_shade(g));
+    let tinted = select(shade_rgb, base * shade_rgb, textured_base() && !textured_shade());
+    let shadow_color = select(base * params.shade_tint, tinted, has_shade() || params.mtoon);
     let mid_color = select(base * 0.72, read_mid_color(uv_mid_color(g)), has_mid_color());
     let row_id = read_ramp_id(uv_ramp_id(g));
     let row_count = read_ramp_row_count(uv_ramp_row_count(g));

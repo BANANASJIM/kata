@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 
 use super::{
     clearance,
-    data::{Lips, OpeningSelector, data},
+    data::{LayersConfig, Lips, OpeningSelector, data},
     frame::{MouthFrame, MouthMeta, ensure_jaw_joint, existing_jaw_pivot},
     joint, layers,
     lips::{REST, measure_profile, seal_rest},
-    opening::{detect_with_zone, tag_curves},
+    opening::{MouthOpening, detect_with_zone, tag_curves},
     visemes,
 };
 use crate::{Error, input};
@@ -61,6 +61,39 @@ fn merge_lips(known: &mut Lips, given: &Lips) {
     }
 }
 
+fn attachment_drivers(
+    face: &Mesh,
+    opening: &MouthOpening,
+    frame: &MouthFrame,
+    expressions: &Binds,
+    cfg: &LayersConfig,
+    head: u16,
+    jaw: u16,
+) -> BTreeMap<&'static str, Value> {
+    let mut attachments = BTreeMap::new();
+    for (role, joint, gain) in [
+        ("teeth_upper", head, 0.0),
+        ("teeth_lower", jaw, cfg.teeth_lower_jaw_gain),
+        ("tongue", jaw, cfg.tongue_jaw_gain),
+    ] {
+        let rotations: BTreeMap<_, _> = if gain == 0.0 {
+            BTreeMap::new()
+        } else {
+            face.morphs
+                .iter()
+                .filter(|(name, _)| expressions.contains_key(name))
+                .filter_map(|(name, morph)| {
+                    let rotation = layers::jaw_rotation(morph, opening, frame, gain);
+                    (rotation != glam::DQuat::IDENTITY)
+                        .then(|| (name, glam::DMat3::from_quat(rotation).to_cols_array_2d()))
+                })
+                .collect()
+        };
+        attachments.insert(role, json!({"joint": joint, "rotations": rotations}));
+    }
+    attachments
+}
+
 pub fn rig(
     mut face: Mesh,
     context: Context,
@@ -105,7 +138,7 @@ pub fn rig(
 
     let authored = visemes::author(&mut face, &opening, &frame, &d, &data, &drawn)?;
 
-    let (head, _jaw) = ensure_jaw_joint(&mut tree, &data, frame.jaw_pivot)?;
+    let (head, jaw) = ensure_jaw_joint(&mut tree, &data, frame.jaw_pivot)?;
     if face.joints.is_none() {
         face.joints = Some(vec![[head, 0, 0, 0]; face.positions.len()].into());
         face.weights = Some(vec![[1.0, 0.0, 0.0, 0.0]; face.positions.len()].into());
@@ -128,11 +161,13 @@ pub fn rig(
         ));
     }
 
+    warnings.extend(authored.warnings);
     let mut report = json!({
         "design": d,
         "meta": meta,
         "lips": authored.told,
         "sealed": sealed,
+        "attachments": attachment_drivers(&face, &opening, &frame, &expressions, &data.layers, head, jaw),
         "measurements": {
             "mouth_width_m": frame.width,
             "rest_seal_gap_m": rest_measure.max_gap_m,
@@ -239,15 +274,7 @@ pub fn layers(
         );
     }
 
-    let clearance_report = clearance::verify_and_adjust(
-        face,
-        &opening,
-        &frame,
-        &d,
-        &data.clearance,
-        &mut built,
-        data.motion.clearance_iters,
-    );
+    let clearance_report = clearance::verify_and_adjust(face, &frame, &d, &data.clearance, &mut built, &data.motion);
 
     let report = json!({
         "design": d,

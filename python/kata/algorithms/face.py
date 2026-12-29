@@ -10,7 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import packing, selection
-from kata.core.algorithm import points_from, query, register
+from kata.core.algorithm import points_by_output, points_from, query, register
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
 
@@ -425,23 +425,32 @@ def _validate_opening_corners(corners: Any) -> list[str]:
     return [corners[0], corners[1]]
 
 
+def _opening_names(key: str, value: Any) -> str | list[str]:
+    if isinstance(value, str):
+        return value
+    if key in {"upper", "lower"}:
+        if isinstance(value, list | tuple) and value and all(isinstance(n, str) for n in value):
+            return list(value)
+        message = f"opening[{key!r}] needs a region name or a non-empty list of region names"
+        raise TypeError(message)
+    message = f"opening[{key!r}] must be a region name string, got {type(value).__name__}"
+    raise TypeError(message)
+
+
 def _validate_mouth_opening(opening: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if opening is None:
         return None
     if not isinstance(opening, Mapping):
         message = f"opening must be a mapping, got {type(opening).__name__}"
         raise TypeError(message)
-    allowed = {"upper", "lower", "edge_region", "corners", "mirror"}
+    allowed = {"upper", "lower", "edge_region", "cavity_region", "corners", "mirror"}
     if unknown := set(opening) - allowed:
         message = f"opening has unknown keys {sorted(unknown)}; expected subset of {sorted(allowed)}"
         raise ValueError(message)
     clean: dict[str, Any] = {}
-    for key in ("upper", "lower", "edge_region"):
+    for key in ("upper", "lower", "edge_region", "cavity_region"):
         if (val := opening.get(key)) is not None:
-            if not isinstance(val, str):
-                message = f"opening[{key!r}] must be a string"
-                raise TypeError(message)
-            clean[key] = val
+            clean[key] = _opening_names(key, val)
     if (corners := opening.get("corners")) is not None:
         clean["corners"] = _validate_opening_corners(corners)
     if (mirror := opening.get("mirror")) is not None:
@@ -485,7 +494,23 @@ def _mouth_width(face: Geometry) -> float:
     return 0.03
 
 
-@register(id="mouth_rig", fields={"design": native.mouth_design}, point_sources=points_from("face"))
+def _mouth_mesh(face: Geometry) -> dict[str, Any]:
+    # UV and normal splits must not turn a shared lip seam into two boundaries.
+    topology = face.replace(corner={key: None for key in face.corner if key != "point"})
+    return packing.marked_mesh(topology)
+
+
+def _drive_attachment(part: Geometry, rig: Skeleton, driver: Mapping[str, Any], pivot: Sequence[float]) -> Geometry:
+    arm = part.point["position"] - np.asarray(pivot)
+    columns = {packing.MORPH + name: arm @ rotation - arm for name, rotation in driver["rotations"].items()}
+    if "skin_joint" in part.point:
+        return part.replace(point=columns)
+    columns["skin_joint"] = np.full((len(arm), 1), driver["joint"], np.uint16)
+    columns["skin_weight"] = np.ones((len(arm), 1), np.float32)
+    return part.replace(point=columns, whole={"joints": rig.names})
+
+
+@register(id="mouth_rig", fields={"design": native.mouth_design}, point_sources=points_by_output("attachments"))
 def mouth_rig(  # noqa: PLR0913
     face: Geometry,
     skeleton: Skeleton | None = None,
@@ -493,9 +518,10 @@ def mouth_rig(  # noqa: PLR0913
     design: Mapping[str, Any] | None = None,
     lips: Mapping[str, Line | Lids | None] | None = None,
     opening: Mapping[str, Any] | None = None,
+    attachments: Mapping[str, Geometry] | None = None,
     joints: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Geometry | Skeleton | Data], dict[str, Any]]:
-    """Seal the resting lip profile, tag mouth curves, and author fold-free VRM 1.0 viseme and expression morphs.
+    """Seal the resting lip profile, tag mouth curves, and author VRM 1.0 viseme and expression morphs.
 
     Locates the mouth opening from explicit edge regions (`region/mouth.upper` and `region/mouth.lower`, or
     `region/mouth_rim`), an `opening` selector, or corner landmarks (`mouth.R`/`mouth.L` or
@@ -503,6 +529,12 @@ def mouth_rig(  # noqa: PLR0913
     present, tags `mouth.upper` and `mouth.lower` landmark curves and edge regions, records `whole["mouth"]` parametric
     metadata for `mouth_layers`, ensures a `jaw` joint on `skeleton`, and authors VRM 1.0 visemes (`mouth.aa`,
     `mouth.ih`, `mouth.ou`, `mouth.ee`, `mouth.oh`) plus `mouth.smile`, `mouth.frown`, and `mouth.open`.
+
+    For a rolled-in mouth, use `opening={"cavity_region": "mouth_inside"}` to trace the shared seam.
+    Corner landmarks also find a unique adjacent seam. Use a name or list of edge names for each of
+    `opening["upper"]` and `opening["lower"]` to specify chains directly. Supply existing oral geometry in
+    `attachments` by `mouth_layers` role to return those parts skinned and driven by matching morphs: the
+    upper arch stays fixed on the head, while the lower arch and tongue follow the jaw pivot.
 
     Re-running `mouth_rig` on a previously rigged face preserves hand-sculpted edits made to generated morphs unless
     their state is explicitly redrawn in `lips`.
@@ -527,7 +559,7 @@ def mouth_rig(  # noqa: PLR0913
 
     known: dict[str, Any]
     mesh, rig, binds, report, known = native.mouth_rig(
-        packing.marked_mesh(face),
+        _mouth_mesh(face),
         packing.from_skeleton(skeleton) if skeleton else None,
         _remembered(face, "mouth") if "mouth" in face.whole else None,
         clean_design,
@@ -574,8 +606,19 @@ def mouth_rig(  # noqa: PLR0913
     columns = {
         key: made.point[key] + changes[name][rows] for name in kept if (key := packing.MORPH + name) in made.point
     }
+    drivers = report.pop("attachments")
+    driven = {}
+    for role, part in (attachments or {}).items():
+        if role not in drivers:
+            message = f"unknown mouth attachment {role!r}, expected one of {sorted(drivers)}"
+            raise ValueError(message)
+        driven[role] = _drive_attachment(part, result, drivers[role], known["meta"]["jaw_pivot"])
+    restored_corner = {
+        k: v for k, v in face.corner.items() if k != "point" and not (report["sealed"] and k == "normal")
+    }
     return {
-        "face": made.replace(whole={"mouth": known}, point=columns),
+        **driven,
+        "face": made.replace(whole={"mouth": known}, point=columns, corner=restored_corner),
         "skeleton": result,
         "expressions": Data(expressions),
     }, report
@@ -595,7 +638,8 @@ def mouth_layers(  # noqa: PLR0913
 
     Generates clean quad-topology meshes with non-overlapping UVs, regions (`mouth.cavity`, `mouth.teeth_upper`,
     `mouth.teeth_lower`, `mouth.tongue`), skinning to `head` and `jaw`, and synchronized viseme morphs. Automatically
-    adjusts and audits skin/cavity/teeth clearance across rest and authored viseme poses in `report["clearance"]`.
+    adjusts and audits clearance and layer self-crossings at rest and at each quarter of a morph.
+    In `report["clearance"]["poses"]`, intermediate poses use names like `mouth.aa@0.5`.
 
     >>> from kata import Geometry
     >>> from kata.algorithms.face import mouth_rig
@@ -630,7 +674,7 @@ def mouth_layers(  # noqa: PLR0913
 
     sel = {"roles": clean_roles, "tessellation": clean_tess}
     meshes, report = native.mouth_layers(
-        packing.marked_mesh(face),
+        _mouth_mesh(face),
         packing.from_skeleton(skeleton),
         _remembered(face, "mouth"),
         clean_design,

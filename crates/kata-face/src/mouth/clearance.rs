@@ -2,19 +2,23 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use glam::{DVec2, DVec3};
-use kata_lib::intersect::{intersecting_faces, surface};
+use kata_lib::intersect::{intersecting_faces, self_intersecting_faces, surface};
 use kata_model::Mesh;
 use serde::Serialize;
 
 use super::{
-    data::{ClearanceConfig, Design},
+    data::{ClearanceConfig, Design, Motion},
     frame::MouthFrame,
-    opening::MouthOpening,
 };
 
 /// Pure per-pose clearance and crossing measurements (Decision 0009 compliant).
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PoseClearance {
+    pub weight: f32,
+    pub cavity_self_crossings: usize,
+    pub teeth_upper_self_crossings: usize,
+    pub teeth_lower_self_crossings: usize,
+    pub tongue_self_crossings: usize,
     pub cavity_skin_crossings: usize,
     pub teeth_upper_skin_crossings: usize,
     pub teeth_lower_skin_crossings: usize,
@@ -61,8 +65,14 @@ fn skin_z_at(skin_local: &[[DVec3; 3]], xy: DVec2, min_anterior_z: f64) -> Optio
     hit
 }
 
-fn posed_positions(mesh: &Mesh, pose: Option<&str>) -> Vec<[f32; 3]> {
-    let Some(name) = pose else {
+#[derive(Clone, Copy)]
+struct Pose<'a> {
+    name: Option<&'a str>,
+    weight: f32,
+}
+
+fn posed_positions(mesh: &Mesh, pose: Pose<'_>) -> Vec<[f32; 3]> {
+    let Some(name) = pose.name else {
         return mesh.positions.to_vec();
     };
     let Some((_, morph)) = mesh.morphs.iter().find(|(n, _)| n == name) else {
@@ -71,7 +81,7 @@ fn posed_positions(mesh: &Mesh, pose: Option<&str>) -> Vec<[f32; 3]> {
     mesh.positions
         .iter()
         .zip(morph.positions.iter())
-        .map(|(p, d)| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
+        .map(|(p, d)| std::array::from_fn(|i| p[i] + pose.weight * d[i]))
         .collect()
 }
 
@@ -167,44 +177,44 @@ fn recompute_welded_normals(mesh: &mut Mesh) {
     mesh.normals = Some(split_normals.into());
 }
 
-fn count_crossings(a_pos: &[[f32; 3]], a_idx: &[[u32; 3]], b_pos: &[[f32; 3]], b_idx: &[[u32; 3]]) -> usize {
-    let (Some(sa), Some(sb)) = (surface(a_pos, a_idx), surface(b_pos, b_idx)) else {
-        return 0;
-    };
-    intersecting_faces(&sa, &sb, 0.0).crossing.len()
-}
-
-/// Compute which poses to audit: always `"rest"` plus all authored viseme/expression morphs on `face`.
-fn audit_poses(face: &Mesh) -> Vec<Option<String>> {
-    let mut poses = vec![None];
-    for (name, _) in &face.morphs {
-        poses.push(Some(name.clone()));
-    }
-    poses
-}
-
 type PosedRole<'a> = (Vec<[f32; 3]>, &'a [[u32; 3]]);
 
 /// Adjust oral layers behind exterior face skin and audit clearance across rest and visemes.
 pub fn verify_and_adjust(
     face: &Mesh,
-    _opening: &MouthOpening,
     frame: &MouthFrame,
     d: &Design,
     cfg: &ClearanceConfig,
     layers: &mut BTreeMap<String, Mesh>,
-    iterations: usize,
+    motion: &Motion,
 ) -> ClearanceReport {
-    let poses = audit_poses(face);
+    let mut poses = vec![Pose {
+        name: None,
+        weight: 0.0,
+    }];
+    for (name, _) in &face.morphs {
+        poses.extend(motion.audit_weights.map(|weight| Pose {
+            name: Some(name),
+            weight,
+        }));
+    }
     let skin_local_per_pose: Vec<Vec<[DVec3; 3]>> = poses
         .iter()
         .map(|pose| {
-            let fpos = posed_positions(face, pose.as_deref());
+            let fpos = posed_positions(face, *pose);
             anterior_skin_triangles(face, &fpos, frame, d, cfg)
         })
         .collect();
 
-    let setback_applied_m = apply_skin_setback(frame, d, cfg, layers, &poses, &skin_local_per_pose, iterations);
+    let setback_applied_m = apply_skin_setback(
+        frame,
+        d,
+        cfg,
+        layers,
+        &poses,
+        &skin_local_per_pose,
+        motion.clearance_iters,
+    );
     audit_clearance(
         face,
         frame,
@@ -251,7 +261,7 @@ fn measure_layer_needed_back(
     mesh: &Mesh,
     frame: &MouthFrame,
     cfg: &ClearanceConfig,
-    poses: &[Option<String>],
+    poses: &[Pose<'_>],
     skin_local_per_pose: &[Vec<[DVec3; 3]>],
     cavity_is_collar: &[bool],
     margin_local: f64,
@@ -259,7 +269,7 @@ fn measure_layer_needed_back(
 ) -> Vec<f64> {
     let mut needed_back = vec![0.0_f64; mesh.positions.len()];
     for (pose, skin_local) in poses.iter().zip(skin_local_per_pose) {
-        let lpos = posed_positions(mesh, pose.as_deref());
+        let lpos = posed_positions(mesh, *pose);
         for (i, &p) in lpos.iter().enumerate() {
             let loc = frame.to_local(DVec3::from(p.map(f64::from)));
             if let Some(z_skin) = skin_z_at(skin_local, loc.truncate(), min_anterior_z) {
@@ -314,7 +324,7 @@ fn apply_skin_setback(
     d: &Design,
     cfg: &ClearanceConfig,
     layers: &mut BTreeMap<String, Mesh>,
-    poses: &[Option<String>],
+    poses: &[Pose<'_>],
     skin_local_per_pose: &[Vec<[DVec3; 3]>],
     iterations: usize,
 ) -> f64 {
@@ -430,7 +440,7 @@ fn audit_clearance(
     d: &Design,
     cfg: &ClearanceConfig,
     layers: &BTreeMap<String, Mesh>,
-    poses: &[Option<String>],
+    poses: &[Pose<'_>],
     skin_local_per_pose: &[Vec<[DVec3; 3]>],
     setback_applied_m: f64,
 ) -> ClearanceReport {
@@ -441,12 +451,16 @@ fn audit_clearance(
     };
 
     for (pose, skin_local) in poses.iter().zip(skin_local_per_pose) {
-        let label = pose.clone().unwrap_or_else(|| "rest".to_owned());
-        let fpos = posed_positions(face, pose.as_deref());
+        let label = match pose.name {
+            None => "rest".to_owned(),
+            Some(name) if pose.weight == 1.0 => name.to_owned(),
+            Some(name) => format!("{name}@{}", pose.weight),
+        };
+        let fpos = posed_positions(face, *pose);
 
         let posed_roles: BTreeMap<&str, PosedRole<'_>> = layers
             .iter()
-            .map(|(role, m)| (role.as_str(), (posed_positions(m, pose.as_deref()), m.indices.as_ref())))
+            .map(|(role, m)| (role.as_str(), (posed_positions(m, *pose), m.indices.as_ref())))
             .collect();
         let layer_pos_refs: Vec<&[[f32; 3]]> = posed_roles.values().map(|(lp, _)| lp.as_slice()).collect();
         let ftris = crossing_zone_triangles(face, &fpos, frame, cfg, &layer_pos_refs);
@@ -469,29 +483,41 @@ fn audit_clearance(
             min_clear = 0.0;
         }
 
-        let skin_hits = |role: &str| -> usize {
-            posed_roles
+        let mut surfaces: BTreeMap<_, _> = posed_roles
+            .iter()
+            .filter_map(|(&role, (positions, indices))| Some((role, surface(positions, indices)?)))
+            .collect();
+        if let Some(skin) = surface(&fpos, &ftris) {
+            surfaces.insert("skin", skin);
+        }
+        let pair_hits = |a: &str, b: &str| match (surfaces.get(a), surfaces.get(b)) {
+            (Some(first), Some(second)) => intersecting_faces(first, second, 0.0).crossing.len(),
+            _ => 0,
+        };
+        let self_hits = |role: &str| {
+            surfaces
                 .get(role)
-                .map_or(0, |(lp, li)| count_crossings(lp, li, &fpos, &ftris))
+                .map_or(0, |layer| self_intersecting_faces(layer, 0.0).crossing.len())
         };
-        let pair_hits = |a: &str, b: &str| -> usize {
-            match (posed_roles.get(a), posed_roles.get(b)) {
-                (Some((ap, ai)), Some((bp, bi))) => count_crossings(ap, ai, bp, bi),
-                _ => 0,
-            }
-        };
-
-        let cavity_skin = skin_hits("cavity");
-        let upper_teeth_skin = skin_hits("teeth_upper");
-        let lower_teeth_skin = skin_hits("teeth_lower");
-        let tongue_skin = skin_hits("tongue");
+        let cavity_self_crossings = self_hits("cavity");
+        let teeth_upper_self_crossings = self_hits("teeth_upper");
+        let teeth_lower_self_crossings = self_hits("teeth_lower");
+        let tongue_self_crossings = self_hits("tongue");
+        let cavity_skin = pair_hits("skin", "cavity");
+        let upper_teeth_skin = pair_hits("skin", "teeth_upper");
+        let lower_teeth_skin = pair_hits("skin", "teeth_lower");
+        let tongue_skin = pair_hits("skin", "tongue");
 
         let teeth_teeth = pair_hits("teeth_upper", "teeth_lower");
         let tongue_teeth = pair_hits("tongue", "teeth_upper") + pair_hits("tongue", "teeth_lower");
         let cavity_teeth = pair_hits("cavity", "teeth_upper") + pair_hits("cavity", "teeth_lower");
         let cavity_tongue = pair_hits("cavity", "tongue");
 
-        let pose_total = cavity_skin
+        let pose_total = cavity_self_crossings
+            + teeth_upper_self_crossings
+            + teeth_lower_self_crossings
+            + tongue_self_crossings
+            + cavity_skin
             + upper_teeth_skin
             + lower_teeth_skin
             + tongue_skin
@@ -505,6 +531,11 @@ fn audit_clearance(
         report.poses.insert(
             label,
             PoseClearance {
+                weight: pose.weight,
+                cavity_self_crossings,
+                teeth_upper_self_crossings,
+                teeth_lower_self_crossings,
+                tongue_self_crossings,
                 cavity_skin_crossings: cavity_skin,
                 teeth_upper_skin_crossings: upper_teeth_skin,
                 teeth_lower_skin_crossings: lower_teeth_skin,
@@ -520,4 +551,65 @@ fn audit_clearance(
     }
 
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mouth::data::data;
+    use kata_model::Morph;
+
+    #[test]
+    fn cavity_folds_only_between_endpoints() {
+        let data = data().expect("mouth data");
+        let design = data.resolve(None, None).expect("defaults");
+        let frame = MouthFrame {
+            center: DVec3::ZERO,
+            width: 1.,
+            corner_r: -DVec3::X,
+            corner_l: DVec3::X,
+            upper_mid: DVec3::Y,
+            lower_mid: -DVec3::Y,
+            jaw_pivot: -DVec3::Z,
+            right: DVec3::X,
+            up: DVec3::Y,
+            forward: DVec3::Z,
+        };
+        let face = Mesh {
+            morphs: vec![(
+                "open".to_owned(),
+                Morph {
+                    positions: Arc::default(),
+                    normals: None,
+                },
+            )],
+            ..Mesh::default()
+        };
+        let layer = Mesh {
+            positions: vec![
+                [-1., -1., 0.],
+                [1., -1., 0.],
+                [0., 1., 0.],
+                [-0.25, 0., 1.75],
+                [0.25, 0., 1.75],
+                [0., 0., 2.25],
+            ]
+            .into(),
+            indices: vec![[0, 1, 2], [3, 4, 5]].into(),
+            morphs: vec![(
+                "open".to_owned(),
+                Morph {
+                    positions: [[0.; 3]; 3].into_iter().chain([[0., 0., -4.]; 3]).collect(),
+                    normals: None,
+                },
+            )],
+            ..Mesh::default()
+        };
+        let mut layers = BTreeMap::from([("cavity".to_owned(), layer)]);
+        let report = verify_and_adjust(&face, &frame, &design, &data.clearance, &mut layers, &data.motion);
+        assert_eq!(report.poses["rest"].cavity_self_crossings, 0);
+        assert_eq!(report.poses["open"].cavity_self_crossings, 0);
+        assert_eq!(report.poses["open@0.5"].cavity_self_crossings, 1);
+        assert_eq!(report.total_crossings, 1);
+    }
 }

@@ -99,6 +99,7 @@ pub struct Motion {
     pub relax: kata_kernel::curves::Relaxation,
     pub symmetry_tol_m: f64,
     pub clearance_iters: usize,
+    pub audit_weights: [f32; 4],
     pub sealed_sep_ratio: f64,
 }
 
@@ -166,6 +167,8 @@ pub struct Design {
     pub spread_lower: f64,
     pub cavity_depth: f64,
     pub cavity_inset: f64,
+    pub collar_vertical_trim: f64,
+    pub collar_depth_trim: f64,
     pub cavity_back_scale: f64,
     pub teeth_width: f64,
     pub teeth_height: f64,
@@ -181,16 +184,31 @@ pub struct Design {
     pub clearance_margin_m: f64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EdgeNames {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl From<&str> for EdgeNames {
+    fn from(name: &str) -> Self {
+        Self::One(name.to_owned())
+    }
+}
+
 /// Optional explicit selector for finding the mouth opening on the head mesh.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpeningSelector {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upper: Option<String>,
+    pub upper: Option<EdgeNames>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lower: Option<String>,
+    pub lower: Option<EdgeNames>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cavity_region: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corners: Option<[String; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

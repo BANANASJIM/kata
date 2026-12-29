@@ -120,6 +120,9 @@ fn spec_band_tangent_axis() -> u32 { return u32(round(kata_material.outline_clam
 // Whether kata_toon.reference_frame was explicitly configured on the material.
 fn has_reference_frame() -> bool { return kata_material.frame[0].w > 0.5; }
 
+// Whether open_pbr.base_color binds a texture.
+fn textured_base() -> bool { return kata_material.transform.w > 0.5; }
+
 // Sample the base again, for displaced UVs. Texture transforms apply after displacement.
 fn read_base(uv: vec2<f32>) -> vec4<f32> { return kata_base(uv); }
 
