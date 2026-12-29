@@ -859,13 +859,7 @@ def mouth_rig(  # noqa: PLR0913
     }
     drivers = report.pop("attachments")
     audit_weights = report.pop("audit_weights")
-    owned_mouth_morphs = (
-        set(expressions)
-        | set(known.get("morphs", ()))
-        | (set(known.get("lips", ())) - {"rest"})
-        | set(_DERIVED_MOUTH_EXPRESSIONS)
-        | {row["morph"] for entry in expressions.values() for row in entry["morphs"]}
-    )
+    owned_mouth_morphs = set(report.pop("owned_morphs")) | set(_DERIVED_MOUTH_EXPRESSIONS)
     driven = _drive_mouth_attachments(attachments, result, drivers, known["meta"]["jaw_pivot"], owned_mouth_morphs)
     restored_corner = {
         k: v for k, v in face.corner.items() if k != "point" and not (report["sealed"] and k == "normal")

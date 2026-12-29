@@ -503,10 +503,21 @@ fn converge_sealed_lips(
     let mut up = rest_up.to_vec();
     let mut lo = rest_lo.to_vec();
     let stop_tol = d.seal_gap_m + 1e-6;
-    for iter in 0..8 {
+    for iter in 0..32 {
         let upper_params = chain_params(&up, frame.right);
         let lower_params = chain_params(&lo, frame.right);
         if iter == 0 {
+            let x_min = up[0].dot(frame.right) + 0.0015 * frame.width;
+            let x_max = up[up.len() - 1].dot(frame.right) - 0.0015 * frame.width;
+            let clamp_x = |pt: DVec3| -> DVec3 {
+                if x_min < x_max {
+                    let x = pt.dot(frame.right);
+                    let clamped = x.clamp(x_min, x_max);
+                    pt + frame.right * (clamped - x)
+                } else {
+                    pt
+                }
+            };
             let next_up: Vec<DVec3> = up
                 .iter()
                 .enumerate()
@@ -516,7 +527,7 @@ fn converge_sealed_lips(
                     } else {
                         let t = upper_params[i];
                         let opp = eval_polyline(&lower_params, &lo, t);
-                        let mid = opp.lerp(p, d.seal_height);
+                        let mid = clamp_x(opp.lerp(p, d.seal_height));
                         let taper = (std::f64::consts::PI * t).sin().max(0.0).sqrt();
                         mid + frame.up * (0.5 * d.seal_gap_m * taper)
                     }
@@ -531,7 +542,7 @@ fn converge_sealed_lips(
                     } else {
                         let t = lower_params[j];
                         let opp = eval_polyline(&upper_params, &up, t);
-                        let mid = p.lerp(opp, d.seal_height);
+                        let mid = clamp_x(p.lerp(opp, d.seal_height));
                         let taper = (std::f64::consts::PI * t).sin().max(0.0).sqrt();
                         mid - frame.up * (0.5 * d.seal_gap_m * taper)
                     }
@@ -540,34 +551,29 @@ fn converge_sealed_lips(
             up = next_up;
             lo = next_lo;
         } else {
-            // Refine residual vertical gap along `frame.up` without flattening lip curvature in X/Z.
+            // Refine residual vertical gap bidirectionally along `frame.up` without flattening X/Z curvature.
+            let up_snap = up.clone();
             let lo_snap = lo.clone();
             for i in 1..up.len() - 1 {
                 let t = upper_params[i];
                 let opp = eval_polyline(&lower_params, &lo_snap, t);
-                let gap = (up[i] - opp).dot(frame.up);
+                let gap = (up_snap[i] - opp).dot(frame.up);
                 let target = d.seal_gap_m * (std::f64::consts::PI * t).sin().max(0.0).sqrt();
-                if gap > target {
-                    up[i] -= frame.up * (0.5 * (gap - target));
-                }
+                up[i] -= frame.up * (0.5 * (gap - target));
             }
-            let up_snap = up.clone();
-            let refined_upper = chain_params(&up_snap, frame.right);
             for j in 1..lo.len() - 1 {
                 let t = lower_params[j];
-                let opp = eval_polyline(&refined_upper, &up_snap, t);
-                let gap = (opp - lo[j]).dot(frame.up);
+                let opp = eval_polyline(&upper_params, &up_snap, t);
+                let gap = (opp - lo_snap[j]).dot(frame.up);
                 let target = d.seal_gap_m * (std::f64::consts::PI * t).sin().max(0.0).sqrt();
-                if gap > target {
-                    lo[j] += frame.up * (0.5 * (gap - target));
-                }
+                lo[j] += frame.up * (0.5 * (gap - target));
             }
         }
-        if lips_within_gap(&up, &lo, frame, 0.0, stop_tol) {
+        if lips_within_gap(&up, &lo, frame, -1e-7, stop_tol) {
             break;
         }
     }
-    if !lips_within_gap(&up, &lo, frame, 0.0, f64::INFINITY) {
+    if !lips_within_gap(&up, &lo, frame, -1e-7, f64::INFINITY) {
         enforce_non_crossing(&mut up, &mut lo, frame, d.seal_gap_m);
     }
     (up, lo)
@@ -775,5 +781,94 @@ mod tests {
         let design = cfg.resolve(None, Some(&json!({"seal_rest": false}))).expect("design");
         let frame = MouthFrame::from_mesh(&mesh, &opening, &design, None);
         assert!(!seal_rest(&mut mesh, &opening, &frame, &design, None, &cfg.motion.relax).expect("no seal"));
+    }
+
+    fn ring_mouth(upper_pts: &[[f32; 3]], lower_interior: &[[f32; 3]]) -> (Mesh, MouthOpening) {
+        let mut inner = upper_pts.to_vec();
+        inner.extend(lower_interior.iter().rev().copied());
+        let n = inner.len();
+        let mut positions = inner.clone();
+        for &p in &inner {
+            let v = DVec3::new(f64::from(p[0]), f64::from(p[1]), 0.0);
+            let dir = if v.length() > 1e-6 { v.normalize() } else { DVec3::Y };
+            positions.push([p[0] + (dir.x * 0.015) as f32, p[1] + (dir.y * 0.015) as f32, p[2]]);
+        }
+        let mut indices = Vec::new();
+        for i in 0..n {
+            let next = (i + 1) % n;
+            let [a, b, c, d] = [i, next, n + next, n + i].map(|k| k as u32);
+            indices.push([a, b, c]);
+            indices.push([a, c, d]);
+        }
+        let upper: Vec<usize> = (0..upper_pts.len()).collect();
+        let mut lower = vec![0];
+        lower.extend((upper_pts.len()..n).rev());
+        lower.push(upper_pts.len() - 1);
+        let opening = MouthOpening {
+            upper,
+            lower,
+            width: 0.03,
+            symmetry_pairs: Vec::new(),
+            symmetry_max_error_m: 0.0,
+            is_symmetric: false,
+        };
+        (
+            Mesh {
+                positions: positions.into(),
+                indices: indices.into(),
+                ..Mesh::default()
+            },
+            opening,
+        )
+    }
+
+    #[test]
+    fn seal_rest_converges_mismatched_and_staggered_lip_stations_idempotently() {
+        let cfg = data().expect("mouth data");
+        let design = cfg.resolve(None, Some(&json!({"seal_gap_m": 5e-5}))).expect("design");
+
+        // Mismatched 5-upper / 3-lower chains with dipped upper shoulders that cross on iteration 0.
+        let mismatched = ring_mouth(
+            &[
+                [-0.015, 0.0, 0.06],
+                [-0.0075, -0.0012, 0.06],
+                [0.0, 0.0015, 0.06],
+                [0.0075, -0.0012, 0.06],
+                [0.015, 0.0, 0.06],
+            ],
+            &[[0.0, -0.0020, 0.06]],
+        );
+        // Equal-count 5v5 chains with staggered interior X stations and curved upper/lower contours.
+        let staggered = ring_mouth(
+            &[
+                [-0.015, 0.0, 0.06],
+                [-0.010, 0.0028, 0.06],
+                [-0.002, 0.0034, 0.06],
+                [0.008, 0.0026, 0.06],
+                [0.015, 0.0, 0.06],
+            ],
+            &[[-0.007, -0.0032, 0.06], [0.002, -0.0038, 0.06], [0.011, -0.0024, 0.06]],
+        );
+
+        for (label, (mut mesh, opening)) in [("mismatched_5v3", mismatched), ("staggered_5v5", staggered)] {
+            let frame = MouthFrame::from_mesh(&mesh, &opening, &design, None);
+            let sealed = seal_rest(&mut mesh, &opening, &frame, &design, None, &cfg.motion.relax).expect("seal");
+            assert!(sealed, "{label} should seal");
+            let measured = measure_profile(&mesh.positions, &mesh.indices, &opening, &frame);
+            assert_eq!(measured.lip_crossings, 0, "{label} must not cross");
+            assert!(
+                measured.max_gap_m <= design.seal_gap_m + 2e-6,
+                "{label} gap {} exceeded {}",
+                measured.max_gap_m,
+                design.seal_gap_m
+            );
+
+            let after = mesh.positions.clone();
+            let frame2 = MouthFrame::from_mesh(&mesh, &opening, &design, None);
+            let sealed_again =
+                seal_rest(&mut mesh, &opening, &frame2, &design, None, &cfg.motion.relax).expect("idempotent");
+            assert!(!sealed_again, "{label} pass 2 must be idempotent");
+            assert_eq!(mesh.positions, after, "{label} pass 2 must be bit-exact");
+        }
     }
 }

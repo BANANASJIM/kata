@@ -149,17 +149,18 @@ def _merge_turn_deg(tables: Sequence[Data]) -> dict[str, NDArray[np.float64]]:
         if "turn_deg" not in table.arrays:
             continue
         arr = np.asarray(table.arrays["turn_deg"])
-        if arr.dtype.kind not in "fiu" or arr.size != 1:
+        if arr.dtype.kind not in "fiu" or arr.ndim > 1 or arr.size != 1:
             message = f"expressions[{index}].arrays['turn_deg'] must hold one positive finite number"
             raise ValueError(message)
         value = float(arr.reshape(-1)[0])
         if not (math.isfinite(value) and value > 0.0):
             message = f"expressions[{index}].arrays['turn_deg'] must hold one positive finite number"
             raise ValueError(message)
-        if turn is not None and not math.isclose(turn, value, rel_tol=0.0, abs_tol=_TURN_DEG_TOL):
+        if turn is None:
+            turn = value
+        elif not math.isclose(turn, value, rel_tol=0.0, abs_tol=_TURN_DEG_TOL):
             message = f"conflicting turn_deg values across expression tables ({turn} vs {value})"
             raise ValueError(message)
-        turn = value
     return {"turn_deg": np.array([turn], dtype=np.float64)} if turn is not None else {}
 
 

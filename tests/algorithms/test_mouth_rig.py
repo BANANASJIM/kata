@@ -233,6 +233,63 @@ def test_mouth_rig_seals_narrow_rest_slit_and_is_idempotent(slit_m: float, targe
     np.testing.assert_array_equal(unsealed["face"].point["position"], source.point["position"])
 
 
+def _ring_mouth(upper_pts: list[list[float]], lower_interior: list[list[float]]) -> Geometry:
+    inner = [*upper_pts, *reversed(lower_interior)]
+    n = len(inner)
+    outer = []
+    for p in inner:
+        xy = np.array([p[0], p[1]], dtype=np.float64)
+        norm = float(np.linalg.norm(xy))
+        direction = xy / norm if norm > 1e-6 else np.array([0.0, 1.0])
+        outer.append([p[0] + float(direction[0]) * 0.015, p[1] + float(direction[1]) * 0.015, p[2]])
+    quads = [[i, (i + 1) % n, n + (i + 1) % n, n + i] for i in range(n)]
+    marks = {
+        "mouth.R": {"face": 0, "triangle": 0, "barycentric": [1, 0, 0]},
+        "mouth.L": {"face": len(upper_pts) - 1, "triangle": 0, "barycentric": [1, 0, 0]},
+    }
+    return Geometry.polygons(inner + outer, quads, 4).replace(whole={"landmarks": marks})
+
+
+@pytest.mark.parametrize(
+    ("upper_pts", "lower_interior"),
+    [
+        (
+            [
+                [-0.015, 0.0, 0.06],
+                [-0.0075, -0.0012, 0.06],
+                [0.0, 0.0015, 0.06],
+                [0.0075, -0.0012, 0.06],
+                [0.015, 0.0, 0.06],
+            ],
+            [[0.0, -0.0020, 0.06]],
+        ),
+        (
+            [
+                [-0.015, 0.0, 0.06],
+                [-0.010, 0.0028, 0.06],
+                [-0.002, 0.0034, 0.06],
+                [0.008, 0.0026, 0.06],
+                [0.015, 0.0, 0.06],
+            ],
+            [[-0.007, -0.0032, 0.06], [0.002, -0.0038, 0.06], [0.011, -0.0024, 0.06]],
+        ),
+    ],
+)
+def test_mouth_rig_seals_mismatched_and_staggered_lip_stations_idempotently(
+    upper_pts: list[list[float]], lower_interior: list[list[float]]
+) -> None:
+    source = _ring_mouth(upper_pts, lower_interior)
+    target_gap_m = 0.00005
+    out, report = face.mouth_rig(source, design={"seal_gap_m": target_gap_m})
+    assert report["sealed"] is True
+    assert report["measurements"]["rest_lip_crossings"] == 0
+    assert report["measurements"]["rest_seal_gap_m"] <= target_gap_m + 2e-6
+
+    rerun, rerun_report = face.mouth_rig(out["face"], out["skeleton"], design={"seal_gap_m": target_gap_m})
+    assert rerun_report["sealed"] is False
+    np.testing.assert_array_equal(rerun["face"].point["position"], out["face"].point["position"])
+
+
 def test_mouth_rig_strips_stale_demo_morphs_on_attachments() -> None:
     source = face_mask()
     initial, _ = face.mouth_rig(source)
@@ -269,6 +326,24 @@ def test_mouth_rig_strips_stale_demo_morphs_on_attachments() -> None:
             assert stripped not in part.point
         np.testing.assert_allclose(part.point["morph/mouth.aa"], layers[role].point["morph/mouth.aa"], atol=1e-7)
         np.testing.assert_allclose(part.point["morph/mouth.fang"], -0.001)
+
+    # Unrelated custom mouth.* morphs on attachments survive even when face also carries them,
+    # while explicitly omitted bundled visemes are still stripped.
+    face_fang = np.zeros_like(source.point["position"])
+    face_fang[0, 2] = 0.0005
+    source_with_fang = source.replace(point={"morph/mouth.fang": face_fang})
+    attachments_with_ou = {
+        role: part.replace(point={"morph/mouth.ou": np.full_like(part.point["position"], 0.002)})
+        for role, part in attachments.items()
+    }
+    driven_fang, _ = face.mouth_rig(source_with_fang, lips={"mouth.ou": None}, attachments=attachments_with_ou)
+    assert "mouth.fang" in driven_fang["expressions"].value
+    for role in ("teeth_upper", "teeth_lower", "tongue"):
+        part = driven_fang[role]
+        assert "morph/mouth.ou" not in part.point
+        assert "morph/mouth.open_smile" not in part.point
+        np.testing.assert_allclose(part.point["morph/mouth.fang"], -0.001)
+    assert "morph/mouth.aa" not in driven_fang["teeth_upper"].point
 
 
 def test_mouth_rig_audits_attachment_crossings_across_rest_and_visemes() -> None:

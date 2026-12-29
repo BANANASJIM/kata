@@ -161,6 +161,14 @@ pub fn rig(
         ));
     }
 
+    let owned_morphs: BTreeSet<String> = data
+        .visemes
+        .keys()
+        .chain(authored.made.iter())
+        .chain(drawn.keys().filter(|name| name.as_str() != REST))
+        .cloned()
+        .collect();
+
     warnings.extend(authored.warnings);
     let mut report = json!({
         "design": d,
@@ -169,6 +177,7 @@ pub fn rig(
         "sealed": sealed,
         "attachments": attachment_drivers(&face, &opening, &frame, &expressions, &data.layers, head, jaw),
         "audit_weights": data.motion.audit_weights,
+        "owned_morphs": owned_morphs,
         "measurements": {
             "mouth_width_m": frame.width,
             "rest_seal_gap_m": rest_measure.max_gap_m,

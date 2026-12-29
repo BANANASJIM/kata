@@ -254,13 +254,26 @@ def test_mix_forwards_turn_deg_and_rejects_conflicts() -> None:
     merged_dup, _ = expression_mix([mixed, dup])
     np.testing.assert_allclose(merged_dup.arrays["turn_deg"], [12.0])
 
-    # Distinct turn_deg values across tables are rejected.
+    # Distinct turn_deg values across tables are rejected, including transitive drift across >2 tables.
     conflict = kata.Data({"other": {"morphs": [], "joints": {}}}, {"turn_deg": np.array([18.0], dtype=np.float64)})
     with pytest.raises(ValueError, match="conflicting turn_deg"):
         expression_mix([mixed, conflict])
+    step = 7e-10
+    drift_a = kata.Data({"a": {"morphs": [], "joints": {}}}, {"turn_deg": np.array([12.0 + step], dtype=np.float64)})
+    drift_b = kata.Data(
+        {"b": {"morphs": [], "joints": {}}}, {"turn_deg": np.array([12.0 + 2 * step], dtype=np.float64)}
+    )
+    with pytest.raises(ValueError, match="conflicting turn_deg"):
+        expression_mix([mixed, drift_a, drift_b])
 
-    # Malformed turn_deg arrays are rejected.
-    for bad in (np.array([], dtype=np.float64), np.array([12.0, 15.0]), np.array([0.0]), np.array([np.nan])):
+    # Malformed turn_deg arrays (including rank >= 2 singletons) are rejected.
+    for bad in (
+        np.array([], dtype=np.float64),
+        np.array([12.0, 15.0]),
+        np.array([[12.0]]),
+        np.array([0.0]),
+        np.array([np.nan]),
+    ):
         bad_table = kata.Data({}, {"turn_deg": bad})
         with pytest.raises(ValueError, match="turn_deg"):
             expression_mix(bad_table)
