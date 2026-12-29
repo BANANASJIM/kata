@@ -328,7 +328,10 @@ def test_eye_backing_closes_oblique_and_profile_sightlines_without_skin_crossing
 
 def _symmetric_box_pair(verts_l: NDArray[np.float32]) -> Geometry:
     verts_r = verts_l * np.array([-1.0, 1.0, 1.0], dtype=np.float32)
-    quads_l = np.array([[0, 1, 2, 3], [7, 6, 5, 4]], dtype=np.uint32)
+    quads_l = np.array(
+        [[0, 1, 2, 3], [7, 6, 5, 4], [0, 4, 5, 1], [3, 2, 6, 7], [0, 3, 7, 4], [1, 5, 6, 2]],
+        dtype=np.uint32,
+    )
     quads_r = quads_l[:, ::-1] + len(verts_l)
     return Geometry.polygons(np.r_[verts_l, verts_r], np.r_[quads_l, quads_r].reshape(-1), 4)
 
@@ -416,39 +419,60 @@ def test_eye_backing_clears_steep_temple_and_medial_cavity_symmetrically() -> No
 
 def test_eye_backing_clears_steep_lateral_ear_without_self_intersections() -> None:
     base = face_mask()
-    ear = _symmetric_box_pair(
-        np.array(
-            [
-                [0.056, -0.005, 0.040],
-                [0.066, -0.005, 0.036],
-                [0.066, 0.025, 0.036],
-                [0.056, 0.025, 0.040],
-                [0.056, -0.005, 0.032],
-                [0.066, -0.005, 0.028],
-                [0.066, 0.025, 0.028],
-                [0.056, 0.025, 0.032],
-            ],
-            dtype=np.float32,
-        )
+    ear_specs = (
+        (
+            "tilted_ear",
+            np.array(
+                [
+                    [0.056, -0.005, 0.040],
+                    [0.066, -0.005, 0.036],
+                    [0.066, 0.025, 0.036],
+                    [0.056, 0.025, 0.040],
+                    [0.056, -0.005, 0.032],
+                    [0.066, -0.005, 0.028],
+                    [0.066, 0.025, 0.028],
+                    [0.056, 0.025, 0.032],
+                ],
+                dtype=np.float32,
+            ),
+        ),
+        (
+            "eye_band_lateral_ear_box",
+            np.array(
+                [
+                    [0.055, 0.002, 0.0433],
+                    [0.065, 0.002, 0.0433],
+                    [0.065, 0.020, 0.0433],
+                    [0.055, 0.020, 0.0433],
+                    [0.055, 0.002, 0.0183],
+                    [0.065, 0.002, 0.0183],
+                    [0.065, 0.020, 0.0183],
+                    [0.055, 0.020, 0.0183],
+                ],
+                dtype=np.float32,
+            ),
+        ),
     )
-    head, _ = mesh.combine(face=base, ear=ear)
-    assert isinstance(head, Geometry)
-    values, _ = face.eye_rig(head)
-    g, skeleton, table = values["face"], values["skeleton"], values["expressions"]
-    assert isinstance(g, Geometry)
-    assert isinstance(skeleton, Skeleton)
-    assert isinstance(table, Data)
-    parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera"], backing=True)
-    _assert_backing_clear_across_poses(g, skeleton, table, parts)
+    for label, verts_l in ear_specs:
+        ear = _symmetric_box_pair(verts_l)
+        head, _ = mesh.combine(face=base, ear=ear)
+        assert isinstance(head, Geometry)
+        values, _ = face.eye_rig(head)
+        g, skeleton, table = values["face"], values["skeleton"], values["expressions"]
+        assert isinstance(g, Geometry)
+        assert isinstance(skeleton, Skeleton)
+        assert isinstance(table, Data)
+        parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera", "lid"], backing=True)
+        _assert_backing_clear_across_poses(g, skeleton, table, parts, check_lid=True)
 
-    # Lateral lip columns stay monotonically ordered in X on both sides (zero zig-zag folds).
-    bp = parts["backing"].point["position"].reshape(2, -1, 10, 3)
-    assert bool((bp[0, :, 9, 0] <= bp[0, :, 8, 0] + 1e-6).all())
-    assert bool((bp[0, :, 8, 0] <= bp[0, :, 7, 0] + 1e-6).all())
-    assert bool((bp[0, :, 7, 0] <= bp[0, :, 6, 0] + 1e-6).all())
-    assert bool((-bp[1, :, 9, 0] <= -bp[1, :, 8, 0] + 1e-6).all())
-    assert bool((-bp[1, :, 8, 0] <= -bp[1, :, 7, 0] + 1e-6).all())
-    assert bool((-bp[1, :, 7, 0] <= -bp[1, :, 6, 0] + 1e-6).all())
+        # Lateral lip columns stay monotonically ordered in X on both sides (zero zig-zag folds).
+        bp = parts["backing"].point["position"].reshape(2, -1, 10, 3)
+        assert bool((bp[0, :, 9, 0] <= bp[0, :, 8, 0] + 1e-6).all()), label
+        assert bool((bp[0, :, 8, 0] <= bp[0, :, 7, 0] + 1e-6).all()), label
+        assert bool((bp[0, :, 7, 0] <= bp[0, :, 6, 0] + 1e-6).all()), label
+        assert bool((-bp[1, :, 9, 0] <= -bp[1, :, 8, 0] + 1e-6).all()), label
+        assert bool((-bp[1, :, 8, 0] <= -bp[1, :, 7, 0] + 1e-6).all()), label
+        assert bool((-bp[1, :, 7, 0] <= -bp[1, :, 6, 0] + 1e-6).all()), label
 
 
 def test_eye_backing_tucked_lip_clears_morphing_lid_wall_across_gaze() -> None:

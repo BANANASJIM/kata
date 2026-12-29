@@ -293,14 +293,37 @@ struct ClearParams<'a> {
     poses: &'a [SkinGrid],
     ys: &'a [f64],
     x_targets: [f64; 2],
+    core_x: [f64; 2],
+    floor_ceil: [f64; 2],
     margin: f64,
     skin_clear: f64,
 }
 
 #[derive(Default, Clone, Copy)]
 struct VertexPush {
-    dx: f64,
-    dz: f64,
+    dx_neg: f64,
+    dx_pos: f64,
+    dz_neg: f64,
+    dz_pos: f64,
+    block_dz_pos: bool,
+}
+
+impl VertexPush {
+    fn push_dx(&mut self, delta: f64) {
+        if delta < 0. {
+            self.dx_neg = self.dx_neg.max(-delta);
+        } else if delta > 0. {
+            self.dx_pos = self.dx_pos.max(delta);
+        }
+    }
+
+    fn push_dz(&mut self, delta: f64) {
+        if delta < 0. {
+            self.dz_neg = self.dz_neg.max(-delta);
+        } else if delta > 0. {
+            self.dz_pos = self.dz_pos.max(delta);
+        }
+    }
 }
 
 fn clears_optics(optics: &SkinGrid, xy: DVec2, z: f64, margin: f64) -> bool {
@@ -393,15 +416,15 @@ fn classify_face_point(raw_n: DVec3, p: DVec3, grid: &SkinGrid, orbit_floor: f64
     }
 }
 
-fn project_backing_row(
-    row: &mut [DVec3],
-    poses: &[SkinGrid],
-    y: f64,
-    [left_lim, right_lim]: [f64; 2],
-    skin_clear: f64,
-) {
-    let x2 = row[2].x.max(row[3].x).clamp(left_lim, -1e-3);
-    let x4 = row[4].x.clamp(x2 + 1e-3, right_lim);
+fn project_backing_row(row: &mut [DVec3], y: f64, params: &ClearParams<'_>) {
+    let [left_lim, right_lim] = params.x_targets;
+    let [core_left, core_right] = params.core_x;
+    let poses = params.poses;
+    let skin_clear = params.skin_clear;
+
+    // Keep core medial/lateral anchors strictly outside the optics/lid envelope (no inward ratchet).
+    let x2 = f64::midpoint(row[2].x, row[3].x).clamp(left_lim, core_left);
+    let x4 = row[4].x.clamp(core_right, right_lim);
     row[2].x = x2;
     row[3].x = x2;
     row[4].x = x4;
@@ -448,10 +471,13 @@ fn project_backing_row(
         }
     }
 
-    // Keep medial/lateral floors strictly behind their respective anterior walls.
-    row[3].z = row[3].z.min(row[2].z - 2e-4);
+    // Keep floor strictly behind both the optics envelope and the anterior roof walls.
+    row[3].z = row[3].z.min(params.floor_ceil[0]).min(row[2].z - 2e-4);
+    row[4].z = row[4].z.min(params.floor_ceil[1]).min(row[6].z - 2e-4);
     row[5].z = row[5].z.min(row[6].z - 2e-4);
-    row[4].z = row[4].z.min(row[6].z - 2e-4);
+    if (rx - x4).abs() <= 2e-3 {
+        row[5].z = row[5].z.min(params.floor_ceil[1]).min(row[4].z);
+    }
 
     if row[0].z <= row[3].z + 2e-4 && row[0].x < x2 - 1e-4 {
         row[0].x = f64::midpoint(row[0].x, x2);
@@ -471,92 +497,99 @@ fn project_backing_row(
     }
 }
 
-fn push_vertex(pushes: &mut [VertexPush], xyz: &[DVec3], vi: usize, kind: ColliderKind, step: f64) {
+fn push_vertex(pushes: &mut [VertexPush], xyz: &[DVec3], vi: usize, kind: ColliderKind, step: f64, core_x: [f64; 2]) {
     let col = vi % BACKING_COLS;
     let r0 = (vi / BACKING_COLS) * BACKING_COLS;
     match kind {
-        ColliderKind::Anterior(n) => match col {
-            0..=2 => {
-                pushes[vi].dz = pushes[vi].dz.min(-step * n.z.max(0.35));
-                if n.x < -0.25 || xyz[vi].z <= xyz[r0 + 3].z + 2. * step {
-                    pushes[vi].dx = pushes[vi].dx.max(step * (-n.x).max(0.5));
-                }
-            }
-            3 => {
-                pushes[vi].dz = pushes[vi].dz.min(-step);
-                if n.x < -0.35 {
-                    pushes[vi].dx = pushes[vi].dx.max(step * (-n.x));
-                }
-            }
-            4 => {
-                pushes[vi].dz = pushes[vi].dz.min(-step);
-                if n.x > 0.35 {
-                    pushes[vi].dx = pushes[vi].dx.min(-step * n.x);
-                }
-            }
-            5..=9 => {
-                pushes[vi].dz = pushes[vi].dz.min(-step * n.z.max(0.35));
-                let near_floor = xyz[vi].z <= xyz[r0 + 5].z + 2. * step;
-                if (n.x > 0.25 || near_floor) && col != 9 {
-                    pushes[vi].dx = pushes[vi].dx.min(-step * n.x.max(0.5));
-                }
-                if col >= 7 && n.x > 0.35 {
-                    pushes[r0 + 5].dx = pushes[r0 + 5].dx.min(-step * n.x);
-                    pushes[r0 + 6].dx = pushes[r0 + 6].dx.min(-step * n.x);
-                }
-            }
-            _ => {}
-        },
-        ColliderKind::Rear => {
-            if col <= 5 {
-                pushes[vi].dz = pushes[vi].dz.max(step);
-            }
+        ColliderKind::Anterior(n) => {
+            pushes[vi].block_dz_pos = true;
             match col {
-                0..=2 => {
-                    pushes[r0].dx = pushes[r0].dx.max(step);
-                    if col == 2 {
-                        pushes[r0 + 3].dz = pushes[r0 + 3].dz.max(step);
+                0..=1 => {
+                    pushes[vi].push_dz(-step * n.z.max(0.35));
+                    if n.x < -0.25 || xyz[vi].z <= xyz[r0 + 3].z + 2. * step {
+                        pushes[r0].push_dx(step * (-n.x).max(0.5));
                     }
                 }
+                2..=4 => {
+                    // Never push core anchors (c2..c4) inward into the optics/lid envelope; clear via -Z only.
+                    pushes[vi].push_dz(-step * n.z.max(0.5));
+                }
                 5..=9 => {
-                    pushes[r0 + 5].dx = pushes[r0 + 5].dx.min(-step);
-                    pushes[r0 + 6].dx = pushes[r0 + 6].dx.min(-step);
+                    pushes[vi].push_dz(-step * n.z.max(0.35));
+                    let near_floor = xyz[vi].z <= xyz[r0 + 5].z + 2. * step;
+                    if (n.x > 0.25 || near_floor) && col != 9 {
+                        pushes[vi].push_dx(-step * n.x.max(0.5));
+                    }
+                    if col >= 7 && n.x > 0.35 {
+                        pushes[r0 + 5].push_dx(-step * n.x);
+                        pushes[r0 + 6].push_dx(-step * n.x);
+                    }
                 }
                 _ => {}
             }
         }
+        ColliderKind::Rear => match col {
+            0..=2 => {
+                pushes[r0].push_dx(step);
+                pushes[vi].push_dz(step);
+                if col == 2 {
+                    pushes[r0 + 3].push_dz(step);
+                }
+            }
+            3 => {
+                if xyz[r0].x < core_x[0] - 1e-4 {
+                    pushes[r0].push_dx(step);
+                }
+                pushes[vi].push_dz(step);
+            }
+            4 => {
+                // If the lateral skirt still extends past core_right into a lateral ear, retract the skirt
+                // inward first instead of driving c4 forward toward sclera.
+                if xyz[r0 + 5].x > core_x[1] + 1e-4 {
+                    pushes[r0 + 5].push_dx(-step);
+                    pushes[r0 + 6].push_dx(-step);
+                } else {
+                    pushes[vi].push_dz(step);
+                }
+            }
+            5 => {
+                pushes[r0 + 5].push_dx(-step);
+                pushes[r0 + 6].push_dx(-step);
+                if xyz[r0 + 5].x > core_x[1] + 1e-4 {
+                    pushes[vi].push_dz(step);
+                }
+            }
+            6..=9 => {
+                pushes[r0 + 5].push_dx(-step);
+                pushes[r0 + 6].push_dx(-step);
+            }
+            _ => {}
+        },
         ColliderKind::Lid => {
+            pushes[vi].block_dz_pos = true;
             if col >= 7 {
-                pushes[r0 + 9].dx = pushes[r0 + 9].dx.max(step);
-                pushes[vi].dz = pushes[vi].dz.min(-0.5 * step);
-            } else if col <= 2 {
-                pushes[vi].dx = pushes[vi].dx.min(-step);
-                pushes[vi].dz = pushes[vi].dz.min(-0.5 * step);
+                pushes[r0 + 9].push_dx(step);
+                pushes[vi].push_dz(-0.5 * step);
+            } else if col <= 3 {
+                pushes[r0 + 2].push_dx(-step);
+                pushes[r0 + 3].push_dx(-step);
+                pushes[vi].push_dz(-0.5 * step);
             }
         }
-        ColliderKind::Optics => match col {
-            3..=4 => pushes[vi].dz = pushes[vi].dz.min(-step),
-            5 => {
-                pushes[vi].dz = pushes[vi].dz.min(-step);
-                pushes[r0 + 4].dx = pushes[r0 + 4].dx.max(step);
-                pushes[r0 + 5].dx = pushes[r0 + 5].dx.max(step);
-                pushes[r0 + 6].dx = pushes[r0 + 6].dx.max(step);
+        ColliderKind::Optics => {
+            pushes[vi].block_dz_pos = true;
+            match col {
+                3..=5 => pushes[vi].push_dz(-step),
+                6..=9 => {
+                    pushes[r0 + 9].push_dx(step);
+                    pushes[vi].push_dz(0.5 * step);
+                }
+                _ => {
+                    pushes[r0 + 2].push_dx(-step);
+                    pushes[r0 + 3].push_dx(-step);
+                }
             }
-            6 => {
-                pushes[r0 + 4].dx = pushes[r0 + 4].dx.max(step);
-                pushes[r0 + 5].dx = pushes[r0 + 5].dx.max(step);
-                pushes[r0 + 6].dx = pushes[r0 + 6].dx.max(step);
-                pushes[vi].dz = pushes[vi].dz.max(0.5 * step);
-            }
-            7..=9 => {
-                pushes[r0 + 9].dx = pushes[r0 + 9].dx.max(step);
-                pushes[vi].dz = pushes[vi].dz.max(0.5 * step);
-            }
-            _ => {
-                pushes[vi].dx = pushes[vi].dx.min(-step);
-                pushes[vi].dz = pushes[vi].dz.max(0.5 * step);
-            }
-        },
+        }
     }
 }
 
@@ -891,7 +924,11 @@ impl Eye<'_> {
         let inner_third_z = min_anterior_z(poses, DVec2::new(inner_third_x, y))
             .map_or_else(|| lateral_z + 2. * (lip_z - lateral_z) / 3., |z| z - spec.skin_clear)
             .max(lat_floor);
-        let far_lat = lat_rear.min(lateral_z - 2e-4).max(spec.far_lateral);
+        let far_lat = if (lateral_x - spec.right).abs() <= 1e-3 {
+            spec.far_lateral
+        } else {
+            lat_rear.min(lateral_z - 2e-4).max(spec.far_lateral)
+        };
 
         [
             (medial_x, medial_z),
@@ -991,7 +1028,7 @@ impl Eye<'_> {
                     any_hit = true;
                     let kind = collider.kinds[fi as usize];
                     for v in active_tris[bi as usize] {
-                        push_vertex(&mut pushes, xyz, v as usize, kind, step);
+                        push_vertex(&mut pushes, xyz, v as usize, kind, step, params.core_x);
                     }
                 }
             }
@@ -1004,10 +1041,10 @@ impl Eye<'_> {
                         let r0 = (vi / BACKING_COLS) * BACKING_COLS;
                         let col = vi % BACKING_COLS;
                         if col >= 5 {
-                            pushes[r0 + 5].dx = pushes[r0 + 5].dx.min(-step);
-                            pushes[r0 + 6].dx = pushes[r0 + 6].dx.min(-step);
+                            pushes[r0 + 5].push_dx(-step);
+                            pushes[r0 + 6].push_dx(-step);
                         } else if col <= 1 {
-                            pushes[r0].dx = pushes[r0].dx.max(step);
+                            pushes[r0].push_dx(step);
                         }
                     }
                 }
@@ -1016,12 +1053,16 @@ impl Eye<'_> {
                 break;
             }
             for (vi, push) in pushes.iter().enumerate() {
-                xyz[vi].x += push.dx;
-                xyz[vi].z += push.dz;
+                xyz[vi].x += push.dx_pos - push.dx_neg;
+                xyz[vi].z += if push.block_dz_pos {
+                    -push.dz_neg
+                } else {
+                    push.dz_pos - push.dz_neg
+                };
             }
             for (r, &y) in params.ys.iter().enumerate() {
                 let row = &mut xyz[r * BACKING_COLS..(r + 1) * BACKING_COLS];
-                project_backing_row(row, params.poses, y, params.x_targets, params.skin_clear);
+                project_backing_row(row, y, params);
             }
         }
     }
@@ -1104,6 +1145,35 @@ impl Eye<'_> {
             }
         }
         anterior_min
+    }
+
+    fn optics_floor_ceiling(points: &[DVec3], [left, right]: [f64; 2], pad: f64) -> [f64; 2] {
+        let x_mid = f64::midpoint(left, right);
+        let mut medial = points
+            .iter()
+            .filter(|p| p.x <= x_mid)
+            .map(|p| p.z)
+            .fold(f64::INFINITY, f64::min)
+            - pad;
+        let mut lateral = points
+            .iter()
+            .filter(|p| p.x >= x_mid)
+            .map(|p| p.z)
+            .fold(f64::INFINITY, f64::min)
+            - pad;
+        let span_x = (right - left).max(1e-6);
+        for _ in 0..3 {
+            for &q in points {
+                let t = ((q.x - left) / span_x).clamp(0., 1.);
+                let line_z = (1. - t) * medial + t * lateral;
+                if line_z > q.z - pad {
+                    let excess = line_z - (q.z - pad);
+                    medial -= (1. - t) * excess;
+                    lateral -= t * excess;
+                }
+            }
+        }
+        [medial, lateral]
     }
 
     fn backing_floor_depths(
@@ -1272,10 +1342,13 @@ impl Eye<'_> {
             }
         }
         let colliders = self.backing_colliders(face, &shifts, &poses, &optics, &xyz, &wide_box);
+        let floor_ceil = Self::optics_floor_ceiling(&optics.points, [left, right], super::motion::CLEAR);
         let clear = ClearParams {
             poses: &poses,
             ys: &ys,
             x_targets: [left_target, right_target],
+            core_x: [left, right],
+            floor_ceil,
             margin,
             skin_clear,
         };
