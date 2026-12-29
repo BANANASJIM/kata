@@ -1940,6 +1940,8 @@ def test_symmetry_map_unmatched_mutual_bijection_and_topological_tiebreak() -> N
     assert nm_sym["midline"].tolist() == [3]
     assert nm_sym["unmatched"].tolist() == []
 
+
+def test_symmetry_map_coincident_chains_shared_midline_and_strict_mutual() -> None:
     # Multi-hop coincident chains + sub-tolerance jitter + near-midline touching vertices disambiguate via topology.
     # Two rows of coincident upper/lower vertices: outer row at |x|=1 (1 hop from anchors), inner row at |x|=2 (2 hops),
     # and touching midline vertices at x=+/-1e-7. Negative IDs are reversed so ID order would pair upper with lower.
@@ -1985,6 +1987,105 @@ def test_symmetry_map_unmatched_mutual_bijection_and_topological_tiebreak() -> N
     assert chain_map == {10: 11, 12: 13, 20: 23, 21: 22, 30: 33, 31: 32}
     assert chain_sym["midline"].tolist() == [40, 41, 50, 51]
     assert chain_sym["unmatched"].tolist() == []
+
+    # Strict mutual-nearest contract: non-mutual candidate within tolerance_m stays unmatched without topo proof.
+    asym4 = kata.Geometry(
+        point={
+            "id": np.array([1, 2, 3, 4], dtype=np.uint64),
+            "position": np.array(
+                [[1.0, 0.0, 0.0], [1.0, 0.009, 0.0], [-1.0, 0.0, 0.0], [-1.0, 0.004, 0.0]],
+                dtype=np.float32,
+            ),
+        }
+    )
+    a4_sym = mesh.symmetry_map(asym4, tolerance_m=0.01)
+    assert a4_sym["pairs"].tolist() == [[1, 3]]
+    assert a4_sym["unmatched"].tolist() == [2, 4]
+
+    # Coincident near-midline vertices sharing a common midline anchor (and no direct outer anchors) must defer until
+    # their coincident rims resolve, then stay midline.
+    shared_mid_pts = np.array(
+        [
+            [1e-7, 0.0, 0.0],  # 0: u_mid (id 10), neighbors={2, 3, 6}
+            [-1e-7, 0.0, 0.0],  # 1: l_mid (id 11), neighbors={2, 4, 5}
+            [0.0, 0.0, -0.01],  # 2: shared midline anchor (id 12)
+            [0.01, 0.0, 0.0],  # 3: u_rim_L (id 20)
+            [0.01, 0.0, 0.0],  # 4: l_rim_L (id 21)
+            [-0.01, 0.0, 0.0],  # 5: l_rim_R (id 22, reversed)
+            [-0.01, 0.0, 0.0],  # 6: u_rim_R (id 23)
+            [0.01, 0.01, 0.0],  # 7: u_skin_L (id 30)
+            [-0.01, 0.01, 0.0],  # 8: u_skin_R (id 31)
+            [0.01, -0.01, 0.0],  # 9: l_skin_L (id 32)
+            [-0.01, -0.01, 0.0],  # 10: l_skin_R (id 33)
+            [0.02, 0.01, 0.0],  # 11: u_cheek_L (id 34)
+            [-0.02, 0.01, 0.0],  # 12: u_cheek_R (id 35)
+            [0.02, -0.01, 0.0],  # 13: l_cheek_L (id 36)
+            [-0.02, -0.01, 0.0],  # 14: l_cheek_R (id 37)
+        ],
+        dtype=np.float32,
+    )
+    shared_mid_faces = [
+        [2, 0, 3],
+        [2, 6, 0],
+        [3, 7, 11],
+        [6, 12, 8],
+        [2, 4, 1],
+        [2, 1, 5],
+        [4, 13, 9],
+        [5, 10, 14],
+    ]
+    shared_mid_geom = kata.Geometry.polygons(
+        shared_mid_pts,
+        shared_mid_faces,
+        3,
+        point_ids=[10, 11, 12, 20, 21, 22, 23, 30, 31, 32, 33, 34, 35, 36, 37],
+    )
+    sm_sym = mesh.symmetry_map(shared_mid_geom, tolerance_m=1e-4)
+    assert {int(p): int(n) for p, n in sm_sym["pairs"].tolist()} == {
+        20: 23,
+        21: 22,
+        30: 31,
+        32: 33,
+        34: 35,
+        36: 37,
+    }
+    assert sm_sym["midline"].tolist() == [10, 11, 12]
+    assert sm_sym["unmatched"].tolist() == []
+
+    # Flipped-ULP coincident vertices swapped by float32 rounding still disambiguate via topology.
+    flip_pts = shared_mid_pts.copy()
+    flip_pts[0, 0] = 0.0
+    flip_pts[1, 0] = 0.0
+    flip_pts[4, 2] = 1e-7
+    flip_pts[6, 2] = 1e-7
+    flip_sym = mesh.symmetry_map(shared_mid_geom.replace(point={"position": flip_pts}), tolerance_m=1e-4)
+    assert {int(p): int(n) for p, n in flip_sym["pairs"].tolist()} == {
+        20: 23,
+        21: 22,
+        30: 31,
+        32: 33,
+        34: 35,
+        36: 37,
+    }
+    assert flip_sym["midline"].tolist() == [10, 11, 12]
+    assert flip_sym["unmatched"].tolist() == []
+
+    # Drifted midline vertex next to an isolated asymmetric outlier releases to midline; outlier stays unmatched.
+    drift_pts = np.array(
+        [
+            [5e-5, 0.0, 0.0],  # 0: drifted midline (id 10)
+            [-1.2e-4, 0.0, 0.0],  # 1: asymmetric outlier (id 11)
+            [0.01, 0.0, 0.0],  # 2: wing L (id 20)
+            [-0.01, 0.0, 0.0],  # 3: wing R (id 21)
+            [0.0, 0.01, 0.0],  # 4: top mid (id 22)
+        ],
+        dtype=np.float32,
+    )
+    drift_geom = kata.Geometry.polygons(drift_pts, [[0, 2, 4], [0, 4, 3]], 3, point_ids=[10, 11, 20, 21, 22])
+    drift_sym = mesh.symmetry_map(drift_geom, tolerance_m=1e-4)
+    assert drift_sym["pairs"].tolist() == [[20, 21]]
+    assert drift_sym["midline"].tolist() == [10, 22]
+    assert drift_sym["unmatched"].tolist() == [11]
 
 
 def test_symmetry_map_empty_and_invalid_arguments() -> None:

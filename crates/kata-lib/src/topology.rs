@@ -50,6 +50,44 @@ pub enum MirrorPairError {
     Ambiguous { index: usize, candidates: usize },
 }
 
+fn mirror_candidates_x(positions: &[DVec3], tol: f64) -> Vec<Vec<usize>> {
+    let cell = tol.max(1e-9) * (1.0 + 1e-6);
+    let inv_cell = 1.0 / cell;
+    let origin_y = positions.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    let origin_z = positions.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+    #[allow(clippy::cast_possible_truncation)]
+    let cell_of = |p: DVec3| -> (i64, i64, i64) {
+        (
+            (p.x * inv_cell).floor() as i64,
+            ((p.y - origin_y) * inv_cell).floor() as i64,
+            ((p.z - origin_z) * inv_cell).floor() as i64,
+        )
+    };
+    let mut grid: BTreeMap<(i64, i64, i64), Vec<usize>> = BTreeMap::new();
+    for (j, &p) in positions.iter().enumerate() {
+        grid.entry(cell_of(p)).or_default().push(j);
+    }
+    positions
+        .iter()
+        .map(|&pos| {
+            let p = DVec3::new(-pos.x, pos.y, pos.z);
+            let (cx, cy, cz) = cell_of(p);
+            let mut found = Vec::new();
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                            found.extend(bucket.iter().copied().filter(|&j| positions[j].distance(p) <= tol));
+                        }
+                    }
+                }
+            }
+            found.sort_unstable();
+            found
+        })
+        .collect()
+}
+
 /// Pair each vertex with its mirror across `x = 0` within `tolerance`, disambiguating coincident vertices by
 /// iterative neighbor propagation over `edges`.
 pub fn pair_mirror_vertices_x(
@@ -60,43 +98,53 @@ pub fn pair_mirror_vertices_x(
     if positions.is_empty() {
         return Ok(Vec::new());
     }
-    let mut order: Vec<usize> = (0..positions.len()).collect();
-    order.sort_by(|&a, &b| positions[a].y.total_cmp(&positions[b].y));
-    let candidates = |p: DVec3| -> Vec<usize> {
-        let from = order.partition_point(|&j| positions[j].y < p.y - tolerance);
-        let row = order[from..].iter().take_while(|&&j| positions[j].y <= p.y + tolerance);
-        row.copied()
-            .filter(|&j| positions[j].distance(p) <= tolerance)
-            .collect()
-    };
-    let all: Vec<Vec<usize>> = (0..positions.len())
-        .map(|i| candidates(DVec3::new(-positions[i].x, positions[i].y, positions[i].z)))
-        .collect();
+    let all = mirror_candidates_x(positions, tolerance.max(0.0));
     if let Some(i) = all.iter().position(Vec::is_empty) {
         return Err(MirrorPairError::Unmatched(i));
     }
+    let mut canon_edges = BTreeSet::new();
     let mut rings = vec![Vec::new(); positions.len()];
     for &(a, b) in edges {
-        rings[a].push(b);
-        rings[b].push(a);
+        if a == b || a >= positions.len() || b >= positions.len() {
+            continue;
+        }
+        let key = edge_key(a, b);
+        if canon_edges.insert(key) {
+            rings[key.0].push(key.1);
+            rings[key.1].push(key.0);
+        }
     }
     let mut twins: Vec<Option<usize>> = all.iter().map(|js| (js.len() == 1).then(|| js[0])).collect();
+    let mut claimed: Vec<Option<usize>> = vec![None; positions.len()];
+    for (i, &t) in twins.iter().enumerate() {
+        if let Some(j) = t {
+            claimed[j] = Some(i);
+        }
+    }
     loop {
         let found: Vec<(usize, usize)> = (0..positions.len())
             .filter(|&i| twins[i].is_none())
             .filter_map(|i| {
                 let deg = rings[i].len();
+                let avail: Vec<usize> = all[i]
+                    .iter()
+                    .copied()
+                    .filter(|&j| twins[j].is_none_or(|t| t == i) && claimed[j].is_none_or(|k| k == i))
+                    .collect();
+                let fits = |&j: &usize| {
+                    rings[j].len() == deg && rings[i].iter().filter_map(|&k| twins[k]).all(|k| rings[j].contains(&k))
+                };
+                if avail.len() == 1 && fits(&avail[0]) {
+                    return Some((i, avail[0]));
+                }
                 let known = rings[i].iter().any(|&k| twins[k].is_some());
-                let deg_distinguishes = all[i].iter().any(|&j| rings[j].len() != deg);
+                let deg_distinguishes = avail.iter().any(|&j| rings[j].len() != deg);
                 if !known && !deg_distinguishes {
                     return None;
                 }
-                let fits = |&&j: &&usize| {
-                    rings[j].len() == deg && rings[i].iter().filter_map(|&k| twins[k]).all(|k| rings[j].contains(&k))
-                };
-                let mut fitting = all[i].iter().filter(fits);
+                let mut fitting = avail.into_iter().filter(fits);
                 let j = fitting.next().filter(|_| fitting.next().is_none())?;
-                Some((i, *j))
+                Some((i, j))
             })
             .collect();
         if found.is_empty() {
@@ -104,6 +152,7 @@ pub fn pair_mirror_vertices_x(
         }
         for (i, j) in found {
             twins[i] = Some(j);
+            claimed[j] = Some(i);
         }
     }
     if let Some(index) = twins.iter().position(Option::is_none) {
@@ -118,8 +167,8 @@ pub fn pair_mirror_vertices_x(
             return Err(MirrorPairError::Unmatched(i));
         }
     }
-    for &(a, b) in edges {
-        if !edges.contains(&edge_key(twins[a], twins[b])) {
+    for &(a, b) in &canon_edges {
+        if !canon_edges.contains(&edge_key(twins[a], twins[b])) {
             return Err(MirrorPairError::Unmatched(a));
         }
     }
@@ -221,9 +270,11 @@ pub fn caps(triangles: &[[u32; 3]]) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
+    use std::collections::BTreeSet;
 
-    use super::{average_by_leader, caps, hinge_faults};
+    use glam::{DVec3, Vec3};
+
+    use super::{average_by_leader, caps, edge_key, hinge_faults, pair_mirror_vertices_x};
 
     #[test]
     fn average_by_leader_leaves_uncounted_groups_finite() {
@@ -250,5 +301,53 @@ mod tests {
         assert_eq!(caps(&[[0, 1, 2], [0, 2, 3]]), [] as [u32; 0]);
         let closed = [[0, 1, 4], [1, 2, 4], [2, 0, 4], [0, 2, 1]];
         assert_eq!(caps(&closed), [0, 1, 2, 4]);
+    }
+
+    #[test]
+    fn pair_mirror_vertices_x_handles_flat_xz_claimed_exclusion_and_dirty_edges() {
+        // 1. Flat XZ grid (constant y = 0.0 across all 2,601 vertices) resolves via 3D spatial grid.
+        let n = 51_u32;
+        let nu = n as usize;
+        let mut pts = Vec::with_capacity(nu * nu);
+        for z in 0..n {
+            for x in 0..n {
+                pts.push(DVec3::new((f64::from(x) - 25.0) * 0.01, 0.0, f64::from(z) * 0.01));
+            }
+        }
+        let mut edges = BTreeSet::new();
+        for z in 0..nu {
+            for x in 0..nu {
+                let i = z * nu + x;
+                if x + 1 < nu {
+                    edges.insert(edge_key(i, i + 1));
+                }
+                if z + 1 < nu {
+                    edges.insert(edge_key(i, i + nu));
+                }
+            }
+        }
+        let twins = pair_mirror_vertices_x(&pts, &edges, 1e-4).expect("flat xz grid");
+        for z in 0..nu {
+            for x in 0..nu {
+                assert_eq!(twins[z * nu + x], z * nu + (nu - 1 - x));
+            }
+        }
+
+        // 2. Coincident sheets where only sheet A has an external anchor; sheet B resolves by claimed-target exclusion,
+        //    and self-loops / reversed directed duplicates in edges do not inflate degrees.
+        let co_pts = [
+            DVec3::new(0.02, 0.01, 0.0),  // 0: anchor A_L
+            DVec3::new(-0.02, 0.01, 0.0), // 1: anchor A_R
+            DVec3::new(0.01, 0.0, 0.0),   // 2: sheet A_L (coincident with 4)
+            DVec3::new(-0.01, 0.0, 0.0),  // 3: sheet B_R (coincident with 5, reversed order!)
+            DVec3::new(0.01, 0.0, 0.0),   // 4: sheet B_L (no external anchor)
+            DVec3::new(-0.01, 0.0, 0.0),  // 5: sheet A_R
+            DVec3::new(0.0, 0.0, 0.0),    // 6: sheet A_mid (coincident with 7)
+            DVec3::new(0.0, 0.0, 0.0),    // 7: sheet B_mid (no external anchor)
+        ];
+        // Include both directions (2, 0) & (0, 2) and self-loop (2, 2) to verify dedup/filtering.
+        let co_edges = BTreeSet::from([(0, 2), (2, 0), (2, 2), (1, 5), (2, 6), (5, 6), (4, 7), (3, 7)]);
+        let co_twins = pair_mirror_vertices_x(&co_pts, &co_edges, 1e-4).expect("claimed exclusion");
+        assert_eq!(co_twins, vec![1, 0, 5, 4, 3, 2, 6, 7]);
     }
 }

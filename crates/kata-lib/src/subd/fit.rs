@@ -638,7 +638,10 @@ impl<'a> Goal<'a> {
         let explicit_target = rule.and_then(|r| r.target.clone());
 
         let twin_feature = if explicit_feature.is_none() && explicit_tol.is_none_or(|t| t < coarse) {
-            twin_names.iter().find_map(|twin| self.region_feature(twin))
+            twin_names
+                .iter()
+                .filter_map(|twin| self.region_feature(twin))
+                .reduce(|acc, f| acc || f)
         } else {
             None
         };
@@ -649,6 +652,7 @@ impl<'a> Goal<'a> {
                 twin_names
                     .iter()
                     .filter_map(|twin| self.settings.regions.get(*twin).and_then(|r| r.tolerance_m))
+                    .filter(|&t| !feature || t < coarse)
                     .reduce(f64::min)
             })
             .unwrap_or(if feature { fine } else { coarse });
@@ -1399,28 +1403,42 @@ fn region_bounds(mesh: &Mesh, triangles: &[u32]) -> Option<(DVec3, DVec3)> {
 }
 
 /// Find the target region corresponding to `name` on the opposite side of `x = 0`, returning `name` itself when
-/// it spans both sides, its unique geometrically reflected region when one-sided, or `None` if no counterpart exists.
+/// it straddles or lies on the midline, its unique closest geometrically reflected region when one-sided, or `None`.
 fn mirror_target_region(target: &Mesh, name: &str) -> Option<String> {
     let tris = target.regions.get(name)?;
     let (lo, hi) = region_bounds(target, tris)?;
     let [mesh_lo, mesh_hi] = kata_model::bounds(target.positions.iter().copied());
     let span = (double(mesh_hi) - double(mesh_lo)).max_element().max(1e-6);
     let mid_eps = span * 1e-3;
-    if lo.x < -mid_eps && hi.x > mid_eps {
+    let straddles_midline = lo.x < -mid_eps && hi.x > mid_eps;
+    let lies_on_midline = lo.x.abs() <= mid_eps && hi.x.abs() <= mid_eps;
+    if straddles_midline || lies_on_midline {
         return Some(name.to_owned());
     }
     let ref_lo = DVec3::new(-hi.x, lo.y, lo.z);
     let ref_hi = DVec3::new(-lo.x, hi.y, hi.z);
-    let tol = (span * 1e-2).max(1e-4);
-    let mut matches = target.regions.iter().filter_map(|(other, other_tris)| {
-        if other == name {
-            return None;
-        }
-        let (olo, ohi) = region_bounds(target, other_tris)?;
-        (olo.distance(ref_lo) <= tol && ohi.distance(ref_hi) <= tol).then(|| other.clone())
-    });
-    let found = matches.next()?;
-    matches.next().is_none().then_some(found)
+    let region_extent = (hi - lo).max_element();
+    let tol = (region_extent * 0.05).min(span * 2e-3).max(1e-4);
+    let mut candidates: Vec<(f64, &String)> = target
+        .regions
+        .iter()
+        .filter(|(other, _)| other.as_str() != name)
+        .filter_map(|(other, other_tris)| {
+            let (olo, ohi) = region_bounds(target, other_tris)?;
+            let err = olo.distance(ref_lo).max(ohi.distance(ref_hi));
+            (err <= tol).then_some((err, other))
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let &(best_err, best_name) = candidates.first()?;
+    let tie_margin = (best_err * 2.0).max(1e-5);
+    if candidates
+        .get(1)
+        .is_some_and(|&(second_err, _)| second_err <= tie_margin)
+    {
+        return None;
+    }
+    Some(best_name.clone())
 }
 
 impl Goal<'_> {

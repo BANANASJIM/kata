@@ -15,6 +15,8 @@ AXES: dict[str, int] = {"x": 0, "y": 1, "z": 2}
 SOURCES: frozenset[str] = frozenset({"average", "positive", "negative"})
 _MIN_CELL_M = 1e-6
 _CELL_PAD = 1.0 + 1e-6
+_TIE_EPS = 1e-9
+_TIE_REL = 1e-3
 _MAX_CELL_SPAN = 1e15
 _NORM_EPS = 1e-12
 _PAIR_CHUNK = 500_000
@@ -22,6 +24,7 @@ _PAIR_COLS = 2
 _VEC_DIM = 3
 _FALLBACK_NORMAL = (0.0, 0.0, 1.0)
 _CELL_DTYPE = np.dtype([("x", "<i8"), ("y", "<i8"), ("z", "<i8")])
+_EDGE_DTYPE = np.dtype([("a", "<i8"), ("b", "<i8")])
 _NEIGHBOR_OFFSETS: tuple[tuple[int, int, int], ...] = tuple(
     (dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)
 )
@@ -267,11 +270,17 @@ def _find_candidates(
 def _local_adjacency(edges: NDArray[np.intp] | None, watched: set[int]) -> dict[int, set[int]]:
     if edges is None or len(edges) == 0 or not watched:
         return {}
+    watched_arr = np.fromiter(watched, dtype=np.intp, count=len(watched))
+    n_slots = max(int(edges.max()), int(watched_arr.max())) + 1
+    in_watched = np.zeros(n_slots, dtype=bool)
+    in_watched[watched_arr] = True
+    e0, e1 = edges[:, 0], edges[:, 1]
+    keep = (e0 != e1) & (in_watched[e0] | in_watched[e1])
+    if not bool(keep.any()):
+        return {}
     adj: dict[int, set[int]] = {}
-    for u_val, v_val in edges.tolist():
+    for u_val, v_val in edges[keep].tolist():
         u, v = int(u_val), int(v_val)
-        if u == v:
-            continue
         if u in watched:
             adj.setdefault(u, set()).add(v)
         if v in watched:
@@ -300,73 +309,181 @@ def _topo_score(adj: dict[int, set[int]], partner: NDArray[np.intp], pu: int, pv
     return matches, mismatches
 
 
-def _release_midline_candidates(
-    active: list[tuple[int, int, float]],
+@dataclass(frozen=True, slots=True)
+class _ClusterGraph:
+    u_cands: dict[int, list[tuple[int, float]]]
+    v_cands: dict[int, list[tuple[int, float]]]
+    pos_to_u: dict[int, int]
+    neg_to_v: dict[int, int]
+    adj: dict[int, set[int]]
+
+
+def _build_cluster_graph(
+    candidates: list[tuple[int, int, float]],
     sides: _SideData,
+    edges: NDArray[np.intp],
+) -> _ClusterGraph:
+    u_cands: dict[int, list[tuple[int, float]]] = {}
+    v_cands: dict[int, list[tuple[int, float]]] = {}
+    pos_to_u: dict[int, int] = {}
+    neg_to_v: dict[int, int] = {}
+    for u_i, v_i, dist in candidates:
+        u_cands.setdefault(u_i, []).append((v_i, dist))
+        v_cands.setdefault(v_i, []).append((u_i, dist))
+        pos_to_u[int(sides.pos_rows[u_i])] = u_i
+        neg_to_v[int(sides.neg_rows[v_i])] = v_i
+    adj = _local_adjacency(edges, set(pos_to_u) | set(neg_to_v))
+    return _ClusterGraph(u_cands, v_cands, pos_to_u, neg_to_v, adj)
+
+
+def _is_self_symmetric_midline(
+    point_row: int,
+    other_rows: list[int],
     adj: dict[int, set[int]],
     partner: NDArray[np.intp],
+) -> bool:
+    self_m, self_bad = _topo_score(adj, partner, point_row, point_row)
+    return self_m > 0 and self_bad == 0 and all(_topo_score(adj, partner, point_row, o)[0] < self_m for o in other_rows)
+
+
+def _release_midline_candidates(
+    dirty: tuple[set[int], set[int]],
+    used: tuple[set[int], set[int]],
+    graph: _ClusterGraph,
+    sides: _SideData,
+    partner: NDArray[np.intp],
 ) -> tuple[set[int], set[int]]:
-    by_u: dict[int, list[int]] = {}
-    by_v: dict[int, list[int]] = {}
-    for u_i, v_i, _ in active:
-        by_u.setdefault(u_i, []).append(v_i)
-        by_v.setdefault(v_i, []).append(u_i)
-
-    mid_u: set[int] = set()
-    for u_i, vs in by_u.items():
-        if sides.pos_abs[u_i] > sides.tol_m:
-            continue
+    dirty_u, dirty_v = dirty
+    used_u, used_v = used
+    mid_u = {
+        u_i
+        for u_i in dirty_u
+        if u_i not in used_u
+        and sides.pos_abs[u_i] <= sides.tol_m
+        and (other := [int(sides.neg_rows[v]) for v, _ in graph.u_cands[u_i] if v not in used_v])
+        and _is_self_symmetric_midline(int(sides.pos_rows[u_i]), other, graph.adj, partner)
+    }
+    mid_v = {
+        v_i
+        for v_i in dirty_v
+        if v_i not in used_v
+        and sides.neg_abs[v_i] <= sides.tol_m
+        and (other := [int(sides.pos_rows[u]) for u, _ in graph.v_cands[v_i] if u not in used_u])
+        and _is_self_symmetric_midline(int(sides.neg_rows[v_i]), other, graph.adj, partner)
+    }
+    # Commit +X and -X midline releases together so evaluation is side-order independent.
+    for u_i in mid_u:
         pu = int(sides.pos_rows[u_i])
-        su_m, su_bad = _topo_score(adj, partner, pu, pu)
-        if (
-            su_m > 0
-            and su_bad == 0
-            and all(_topo_score(adj, partner, pu, int(sides.neg_rows[v]))[0] < su_m for v in vs)
-        ):
-            partner[pu] = pu
-            mid_u.add(u_i)
-
-    mid_v: set[int] = set()
-    for v_i, us in by_v.items():
-        if sides.neg_abs[v_i] > sides.tol_m:
-            continue
+        partner[pu] = pu
+    for v_i in mid_v:
         pv = int(sides.neg_rows[v_i])
-        sv_m, sv_bad = _topo_score(adj, partner, pv, pv)
-        if (
-            sv_m > 0
-            and sv_bad == 0
-            and all(_topo_score(adj, partner, int(sides.pos_rows[u]), pv)[0] < sv_m for u in us)
-        ):
-            partner[pv] = pv
-            mid_v.add(v_i)
+        partner[pv] = pv
     return mid_u, mid_v
 
 
-def _unique_topo_pairs(
-    active: list[tuple[int, int, float]],
+def _unique_partner_for_u(
+    u_i: int,
+    used_v: set[int],
+    graph: _ClusterGraph,
     sides: _SideData,
-    adj: dict[int, set[int]],
     partner: NDArray[np.intp],
-) -> list[tuple[int, int, float]]:
-    compat: list[tuple[int, int, float]] = []
-    count_u: dict[int, int] = {}
-    count_v: dict[int, int] = {}
-    for u_i, v_i, dist in active:
-        pu, pv = int(sides.pos_rows[u_i]), int(sides.neg_rows[v_i])
-        if len(adj.get(pu, ())) != len(adj.get(pv, ())):
+) -> tuple[int, float] | None:
+    pu = int(sides.pos_rows[u_i])
+    deg_u = len(graph.adj.get(pu, ()))
+    if deg_u == 0:
+        return None
+    # Near-midline vertices that remain compatible with self-matching must not commit cross-side prematurely.
+    if sides.pos_abs[u_i] <= sides.tol_m and _topo_score(graph.adj, partner, pu, pu)[1] == 0:
+        return None
+    choice: tuple[int, float] | None = None
+    for v_i, dist in graph.u_cands[u_i]:
+        if v_i in used_v:
             continue
-        matches, mismatches = _topo_score(adj, partner, pu, pv)
+        pv = int(sides.neg_rows[v_i])
+        if len(graph.adj.get(pv, ())) != deg_u:
+            continue
+        matches, mismatches = _topo_score(graph.adj, partner, pu, pv)
         if matches > 0 and mismatches == 0:
-            compat.append((u_i, v_i, dist))
-            count_u[u_i] = count_u.get(u_i, 0) + 1
-            count_v[v_i] = count_v.get(v_i, 0) + 1
-    return [(u_i, v_i, dist) for u_i, v_i, dist in compat if count_u[u_i] == 1 and count_v[v_i] == 1]
+            if choice is not None:
+                return None
+            choice = (v_i, dist)
+    return choice
+
+
+def _v_uniquely_prefers_u(
+    pair: tuple[int, int],
+    used_u: set[int],
+    graph: _ClusterGraph,
+    sides: _SideData,
+    partner: NDArray[np.intp],
+) -> bool:
+    target_u, v_i = pair
+    pv = int(sides.neg_rows[v_i])
+    deg_v = len(graph.adj.get(pv, ()))
+    if sides.neg_abs[v_i] <= sides.tol_m and _topo_score(graph.adj, partner, pv, pv)[1] == 0:
+        return False
+    for u_i, _ in graph.v_cands[v_i]:
+        if u_i in used_u or u_i == target_u:
+            continue
+        pu = int(sides.pos_rows[u_i])
+        if len(graph.adj.get(pu, ())) != deg_v:
+            continue
+        matches, mismatches = _topo_score(graph.adj, partner, pu, pv)
+        if matches > 0 and mismatches == 0:
+            return False
+    return True
+
+
+def _enqueue_mesh_neighbors(
+    point_rows: list[int],
+    graph: _ClusterGraph,
+    used: tuple[set[int], set[int]],
+) -> tuple[set[int], set[int]]:
+    used_u, used_v = used
+    next_u: set[int] = set()
+    next_v: set[int] = set()
+    for pt in point_rows:
+        for nbr in graph.adj.get(pt, ()):
+            if (nu := graph.pos_to_u.get(nbr)) is not None and nu not in used_u:
+                next_u.add(nu)
+            if (nv := graph.neg_to_v.get(nbr)) is not None and nv not in used_v:
+                next_v.add(nv)
+    return next_u, next_v
+
+
+def _enqueue_neighbors(
+    resolved_u: set[int],
+    resolved_v: set[int],
+    graph: _ClusterGraph,
+    sides: _SideData,
+    used: tuple[set[int], set[int]],
+) -> tuple[set[int], set[int]]:
+    used_u, used_v = used
+    points = [int(sides.pos_rows[u]) for u in resolved_u] + [int(sides.neg_rows[v]) for v in resolved_v]
+    next_u, next_v = _enqueue_mesh_neighbors(points, graph, used)
+    for u_i in resolved_u:
+        for v_i, _ in graph.u_cands[u_i]:
+            if v_i not in used_v:
+                next_v.add(v_i)
+                next_u.update(u2 for u2, _ in graph.v_cands[v_i] if u2 not in used_u)
+    for v_i in resolved_v:
+        next_u.update(u_i for u_i, _ in graph.v_cands[v_i] if u_i not in used_u)
+    return next_u, next_v
+
+
+def _initial_frontier(graph: _ClusterGraph, sides: _SideData, partner: NDArray[np.intp]) -> tuple[set[int], set[int]]:
+    dirty_u = {
+        u_i for u_i in graph.u_cands if any(partner[n] >= 0 for n in graph.adj.get(int(sides.pos_rows[u_i]), ()))
+    }
+    dirty_v = {
+        v_i for v_i in graph.v_cands if any(partner[n] >= 0 for n in graph.adj.get(int(sides.neg_rows[v_i]), ()))
+    }
+    return dirty_u, dirty_v
 
 
 def _propagate_topo_pairs(
-    candidates: list[tuple[int, int, float]],
+    graph: _ClusterGraph,
     sides: _SideData,
-    adj: dict[int, set[int]],
     partner: NDArray[np.intp],
 ) -> tuple[set[int], set[int], list[int], list[int], list[float]]:
     used_u: set[int] = set()
@@ -374,53 +491,73 @@ def _propagate_topo_pairs(
     out_u: list[int] = []
     out_v: list[int] = []
     out_d: list[float] = []
-    while True:
-        active = [(u_i, v_i, d) for u_i, v_i, d in candidates if u_i not in used_u and v_i not in used_v]
-        if not active:
-            break
-        mid_u, mid_v = _release_midline_candidates(active, sides, adj, partner)
-        used_u.update(mid_u)
-        used_v.update(mid_v)
+    dirty_u, dirty_v = _initial_frontier(graph, sides, partner)
+
+    while dirty_u or dirty_v:
+        mid_u, mid_v = _release_midline_candidates((dirty_u, dirty_v), (used_u, used_v), graph, sides, partner)
         if mid_u or mid_v:
+            used_u.update(mid_u)
+            used_v.update(mid_v)
+            nu, nv = _enqueue_neighbors(mid_u, mid_v, graph, sides, (used_u, used_v))
+            dirty_u = (dirty_u - used_u) | nu
+            dirty_v = (dirty_v - used_v) | nv
             continue
-        found = _unique_topo_pairs(active, sides, adj, partner)
+
+        check_u = set(dirty_u)
+        for v_i in dirty_v:
+            if v_i not in used_v:
+                check_u.update(u_i for u_i, _ in graph.v_cands[v_i] if u_i not in used_u)
+        found: list[tuple[int, int, float]] = []
+        for u_i in check_u:
+            if u_i in used_u:
+                continue
+            pick = _unique_partner_for_u(u_i, used_v, graph, sides, partner)
+            if pick is not None and _v_uniquely_prefers_u((u_i, pick[0]), used_u, graph, sides, partner):
+                found.append((u_i, pick[0], pick[1]))
         if not found:
             break
+        batch_u: set[int] = set()
+        batch_v: set[int] = set()
         for u_i, v_i, dist in found:
             pu, pv = int(sides.pos_rows[u_i]), int(sides.neg_rows[v_i])
             partner[pu] = pv
             partner[pv] = pu
             used_u.add(u_i)
             used_v.add(v_i)
+            batch_u.add(u_i)
+            batch_v.add(v_i)
             out_u.append(u_i)
             out_v.append(v_i)
             out_d.append(dist)
+        dirty_u, dirty_v = _enqueue_neighbors(batch_u, batch_v, graph, sides, (used_u, used_v))
     return used_u, used_v, out_u, out_v, out_d
 
 
 def _resolve_tied_edges(
     sides: _SideData,
     point_ids: NDArray[np.uint64],
-    amb_edges: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]],
+    rem_edges: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64], NDArray[np.bool_]],
     partner: NDArray[np.intp],
     edges: NDArray[np.intp] | None,
 ) -> tuple[list[int], list[int], list[float]]:
-    amb_u, amb_v, amb_d = amb_edges
+    rem_u, rem_v, rem_d, rem_mutual = rem_edges
     candidates = [
         (int(u_i), int(v_i), float(dist))
-        for u_i, v_i, dist in zip(amb_u.tolist(), amb_v.tolist(), amb_d.tolist(), strict=True)
+        for u_i, v_i, dist in zip(rem_u.tolist(), rem_v.tolist(), rem_d.tolist(), strict=True)
     ]
-    watched = {int(sides.pos_rows[u]) for u, _, _ in candidates} | {int(sides.neg_rows[v]) for _, v, _ in candidates}
-    adj = _local_adjacency(edges, watched)
 
-    if adj:
-        used_u, used_v, out_u, out_v, out_d = _propagate_topo_pairs(candidates, sides, adj, partner)
+    adj: dict[int, set[int]] = {}
+    if edges is not None and len(edges) > 0 and candidates:
+        graph = _build_cluster_graph(candidates, sides, edges)
+        adj = graph.adj
+        used_u, used_v, out_u, out_v, out_d = _propagate_topo_pairs(graph, sides, partner)
     else:
         used_u, used_v, out_u, out_v, out_d = set(), set(), [], [], []
 
+    # Only mutual-nearest candidates may match in the non-topological fallback.
     scored: list[tuple[int, int, float, int, int, int, int]] = []
-    for u_i, v_i, dist in candidates:
-        if u_i in used_u or v_i in used_v:
+    for (u_i, v_i, dist), is_mut in zip(candidates, rem_mutual.tolist(), strict=True):
+        if not is_mut or u_i in used_u or v_i in used_v:
             continue
         pu, pv = int(sides.pos_rows[u_i]), int(sides.neg_rows[v_i])
         matches, mismatches = _topo_score(adj, partner, pu, pv) if adj else (0, 0)
@@ -438,6 +575,114 @@ def _resolve_tied_edges(
     return out_u, out_v, out_d
 
 
+def _pack_undirected_edges(a: NDArray[np.intp], b: NDArray[np.intp]) -> NDArray[Any]:
+    lo = np.minimum(a, b).astype("<i8")
+    hi = np.maximum(a, b).astype("<i8")
+    return np.ascontiguousarray(np.column_stack((lo, hi)), dtype="<i8").view(_EDGE_DTYPE).ravel()
+
+
+def _topo_conflict_points(edges: NDArray[np.intp], partner: NDArray[np.intp]) -> NDArray[np.bool_]:
+    n_pts = len(partner)
+    bad = np.zeros(n_pts, dtype=bool)
+    if len(edges) == 0:
+        return bad
+    e0 = edges[:, 0]
+    e1 = edges[:, 1]
+    non_loop = e0 != e1
+    if not bool(non_loop.any()):
+        return bad
+    e0, e1 = e0[non_loop], e1[non_loop]
+    keys = np.sort(_pack_undirected_edges(e0, e1))
+    p0, p1 = partner[e0], partner[e1]
+    both = (p0 >= 0) & (p1 >= 0)
+    if not bool(both.any()):
+        return bad
+    q_keys = _pack_undirected_edges(p0[both], p1[both])
+    idx = np.searchsorted(keys, q_keys)
+    in_bounds = idx < len(keys)
+    safe = np.asarray(np.where(in_bounds, idx, 0), dtype=np.intp)
+    missing = ~(in_bounds & (keys[safe] == q_keys))
+    if bool(missing.any()):
+        bad[e0[both][missing]] = True
+        bad[e1[both][missing]] = True
+    return bad
+
+
+def _build_partner_anchors(
+    sides: _SideData,
+    signed: NDArray[np.float64],
+    u_uniq: NDArray[np.intp],
+    v_uniq: NDArray[np.intp],
+    rem_uv: tuple[NDArray[np.intp], NDArray[np.intp]],
+) -> NDArray[np.intp]:
+    n_pts = len(signed)
+    rem_u, rem_v = rem_uv
+    partner = np.full(n_pts, -1, dtype=np.intp)
+    partner[sides.pos_rows[u_uniq]] = sides.neg_rows[v_uniq]
+    partner[sides.neg_rows[v_uniq]] = sides.pos_rows[u_uniq]
+    contested = np.zeros(n_pts, dtype=bool)
+    contested[sides.pos_rows[rem_u]] = True
+    contested[sides.neg_rows[rem_v]] = True
+    paired = np.zeros(n_pts, dtype=bool)
+    paired[sides.pos_rows[u_uniq]] = True
+    paired[sides.neg_rows[v_uniq]] = True
+    mid_anchors = np.flatnonzero((np.abs(signed) <= sides.tol_m) & ~contested & ~paired)
+    partner[mid_anchors] = mid_anchors
+    return partner
+
+
+def _match_point_cloud(
+    sides: _SideData,
+    point_ids: NDArray[np.uint64],
+    cand: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64], NDArray[np.bool_]],
+) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]:
+    all_u, all_v, all_d, mutual = cand
+    mu, mv, md = all_u[mutual], all_v[mutual], all_d[mutual]
+    if len(mu) == 0:
+        return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp), np.empty(0, dtype=np.float64)
+    deg_u = np.bincount(mu, minlength=len(sides.pos_rows))
+    deg_v = np.bincount(mv, minlength=len(sides.neg_rows))
+    unique_mask = (deg_u[mu] == 1) & (deg_v[mv] == 1)
+    u_uniq, v_uniq, d_uniq = mu[unique_mask], mv[unique_mask], md[unique_mask]
+    if bool(unique_mask.all()):
+        return sides.pos_rows[u_uniq], sides.neg_rows[v_uniq], d_uniq
+    rem_u, rem_v, rem_d = mu[~unique_mask], mv[~unique_mask], md[~unique_mask]
+    partner = np.full(len(point_ids), -1, dtype=np.intp)
+    tie_u, tie_v, tie_d = _resolve_tied_edges(
+        sides, point_ids, (rem_u, rem_v, rem_d, np.ones(len(rem_u), dtype=bool)), partner, None
+    )
+    pos_all = np.concatenate([sides.pos_rows[u_uniq], sides.pos_rows[np.asarray(tie_u, dtype=np.intp)]])
+    neg_all = np.concatenate([sides.neg_rows[v_uniq], sides.neg_rows[np.asarray(tie_v, dtype=np.intp)]])
+    return pos_all, neg_all, np.concatenate([d_uniq, np.asarray(tie_d, dtype=np.float64)])
+
+
+def _demote_conflicting_locked(
+    locked: NDArray[np.bool_],
+    sides: _SideData,
+    signed: NDArray[np.float64],
+    cand_uv: tuple[NDArray[np.intp], NDArray[np.intp]],
+    edges: NDArray[np.intp],
+) -> NDArray[np.bool_]:
+    if not bool(locked.any()):
+        return locked
+    all_u, all_v = cand_uv
+    n_pos, n_neg = len(sides.pos_rows), len(sides.neg_rows)
+    cand_deg_u = np.bincount(all_u, minlength=n_pos)
+    cand_deg_v = np.bincount(all_v, minlength=n_neg)
+    has_alt = (cand_deg_u[all_u] > 1) | (cand_deg_v[all_v] > 1)
+    if not bool((locked & has_alt).any()):
+        return locked
+    u_try, v_try = all_u[locked], all_v[locked]
+    locked_u = np.zeros(n_pos, dtype=bool)
+    locked_v = np.zeros(n_neg, dtype=bool)
+    locked_u[u_try] = True
+    locked_v[v_try] = True
+    rem_mask = ~locked_u[all_u] & ~locked_v[all_v]
+    p_try = _build_partner_anchors(sides, signed, u_try, v_try, (all_u[rem_mask], all_v[rem_mask]))
+    bad_pt = _topo_conflict_points(edges, p_try)
+    return np.asarray(locked & ~(has_alt & (bad_pt[sides.pos_rows[all_u]] | bad_pt[sides.neg_rows[all_v]])), dtype=bool)
+
+
 def _match_mutual_nearest(
     sides: _SideData,
     point_ids: NDArray[np.uint64],
@@ -446,48 +691,43 @@ def _match_mutual_nearest(
 ) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]:
     tol_m = sides.tol_m
     all_u, all_v, all_d = _find_candidates(sides, tol_m)
-    empty_i = np.empty(0, dtype=np.intp)
-    empty_f = np.empty(0, dtype=np.float64)
     if len(all_u) == 0:
-        return empty_i, empty_i, empty_f
+        return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp), np.empty(0, dtype=np.float64)
 
     n_pos, n_neg = len(sides.pos_rows), len(sides.neg_rows)
-    cand_deg_u = np.bincount(all_u, minlength=n_pos)
-    cand_deg_v = np.bincount(all_v, minlength=n_neg)
-    unique_mask = (cand_deg_u[all_u] == 1) & (cand_deg_v[all_v] == 1)
-    if edges is not None:
-        near_mid = (sides.pos_abs[all_u] <= tol_m) & (sides.neg_abs[all_v] <= tol_m)
-        unique_mask = unique_mask & ~near_mid
+    min_u = np.full(n_pos, np.inf, dtype=np.float64)
+    min_v = np.full(n_neg, np.inf, dtype=np.float64)
+    np.minimum.at(min_u, all_u, all_d)
+    np.minimum.at(min_v, all_v, all_d)
+    tie_eps = min(_TIE_EPS, tol_m * _TIE_REL)
+    mutual = (all_d <= min_u[all_u] + tie_eps) & (all_d <= min_v[all_v] + tie_eps)
 
-    u_uniq, v_uniq, d_uniq = all_u[unique_mask], all_v[unique_mask], all_d[unique_mask]
-    if bool(unique_mask.all()):
+    if edges is None:
+        return _match_point_cloud(sides, point_ids, (all_u, all_v, all_d, mutual))
+
+    mut_deg_u = np.bincount(all_u[mutual], minlength=n_pos)
+    mut_deg_v = np.bincount(all_v[mutual], minlength=n_neg)
+    near_mid = (sides.pos_abs[all_u] <= tol_m) | (sides.neg_abs[all_v] <= tol_m)
+    locked = mutual & (mut_deg_u[all_u] == 1) & (mut_deg_v[all_v] == 1) & ~near_mid
+    locked = _demote_conflicting_locked(locked, sides, signed, (all_u, all_v), edges)
+
+    u_uniq, v_uniq, d_uniq = all_u[locked], all_v[locked], all_d[locked]
+    locked_u = np.zeros(n_pos, dtype=bool)
+    locked_v = np.zeros(n_neg, dtype=bool)
+    locked_u[u_uniq] = True
+    locked_v[v_uniq] = True
+    rem_mask = ~locked_u[all_u] & ~locked_v[all_v]
+    if not bool(rem_mask.any()):
         return sides.pos_rows[u_uniq], sides.neg_rows[v_uniq], d_uniq
 
-    rem_u, rem_v, rem_d = all_u[~unique_mask], all_v[~unique_mask], all_d[~unique_mask]
-    partner = np.full(len(point_ids), -1, dtype=np.intp)
-    partner[sides.pos_rows[u_uniq]] = sides.neg_rows[v_uniq]
-    partner[sides.neg_rows[v_uniq]] = sides.pos_rows[u_uniq]
-    contested = np.zeros(len(point_ids), dtype=bool)
-    contested[sides.pos_rows[rem_u]] = True
-    contested[sides.neg_rows[rem_v]] = True
-    paired = np.zeros(len(point_ids), dtype=bool)
-    paired[sides.pos_rows[u_uniq]] = True
-    paired[sides.neg_rows[v_uniq]] = True
-    mid_anchors = np.flatnonzero((np.abs(signed) <= tol_m) & ~contested & ~paired)
-    partner[mid_anchors] = mid_anchors
-    tie_u, tie_v, tie_d = _resolve_tied_edges(
-        sides,
-        point_ids,
-        (rem_u, rem_v, rem_d),
-        partner,
-        edges,
-    )
+    rem_u, rem_v, rem_d, rem_mut = all_u[rem_mask], all_v[rem_mask], all_d[rem_mask], mutual[rem_mask]
+    partner = _build_partner_anchors(sides, signed, u_uniq, v_uniq, (rem_u, rem_v))
+    tie_u, tie_v, tie_d = _resolve_tied_edges(sides, point_ids, (rem_u, rem_v, rem_d, rem_mut), partner, edges)
     if not tie_u:
         return sides.pos_rows[u_uniq], sides.neg_rows[v_uniq], d_uniq
     pos_all = np.concatenate([sides.pos_rows[u_uniq], sides.pos_rows[np.asarray(tie_u, dtype=np.intp)]])
     neg_all = np.concatenate([sides.neg_rows[v_uniq], sides.neg_rows[np.asarray(tie_v, dtype=np.intp)]])
-    dist_all = np.concatenate([d_uniq, np.asarray(tie_d, dtype=np.float64)])
-    return pos_all, neg_all, dist_all
+    return pos_all, neg_all, np.concatenate([d_uniq, np.asarray(tie_d, dtype=np.float64)])
 
 
 def bilateral_map(  # noqa: PLR0913

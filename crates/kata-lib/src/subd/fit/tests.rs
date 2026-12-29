@@ -876,3 +876,105 @@ fn mirrored_cover_inherits_feature_regions_tolerance_weight_and_target() {
         (0.0001, 0.0002)
     );
 }
+
+#[test]
+fn mirror_target_region_separates_adjacent_body_regions_and_keeps_narrow_midline() {
+    // 1.7 m tall body span with closely spaced 3 mm eyelid regions and a narrow 0.8 mm midline bridge.
+    let pts = vec![
+        // Body extent anchor triangles (y in [0, 1.7])
+        [-0.2_f32, 0.0, 0.0],
+        [0.2, 0.0, 0.0],
+        [0.0, 1.7, 0.0],
+        // upper_lid.L: x in [0.02, 0.04], y in [1.553, 1.556]
+        [0.02, 1.553, 0.05],
+        [0.04, 1.553, 0.05],
+        [0.03, 1.556, 0.05],
+        // lower_lid.L: x in [0.02, 0.04], y in [1.549, 1.552] (only 4 mm below upper_lid!)
+        [0.02, 1.549, 0.05],
+        [0.04, 1.549, 0.05],
+        [0.03, 1.552, 0.05],
+        // upper_lid.R
+        [-0.04, 1.553, 0.05],
+        [-0.02, 1.553, 0.05],
+        [-0.03, 1.556, 0.05],
+        // lower_lid.R
+        [-0.04, 1.549, 0.05],
+        [-0.02, 1.549, 0.05],
+        [-0.03, 1.552, 0.05],
+        // narrow midline nose_bridge: x in [-0.0004, +0.0004] (< mid_eps = 1.7 mm)
+        [-0.0004, 1.550, 0.06],
+        [0.0004, 1.550, 0.06],
+        [0.0, 1.560, 0.06],
+    ];
+    let indices = vec![[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11], [12, 13, 14], [15, 16, 17]];
+    let mut target = Mesh {
+        positions: pts.into(),
+        indices: indices.into(),
+        ..Mesh::default()
+    };
+    target.regions.insert("upper_lid.L".into(), vec![1u32].into());
+    target.regions.insert("lower_lid.L".into(), vec![2u32].into());
+    target.regions.insert("upper_lid.R".into(), vec![3u32].into());
+    target.regions.insert("lower_lid.R".into(), vec![4u32].into());
+    target.regions.insert("nose_bridge".into(), vec![5u32].into());
+
+    assert_eq!(
+        mirror_target_region(&target, "upper_lid.L").as_deref(),
+        Some("upper_lid.R")
+    );
+    assert_eq!(
+        mirror_target_region(&target, "lower_lid.L").as_deref(),
+        Some("lower_lid.R")
+    );
+    assert_eq!(
+        mirror_target_region(&target, "nose_bridge").as_deref(),
+        Some("nose_bridge")
+    );
+
+    // Removing upper_lid.R must NOT fall back to nearby lower_lid.R 4 mm away.
+    target.regions.remove("upper_lid.R");
+    assert_eq!(mirror_target_region(&target, "upper_lid.L"), None);
+}
+
+#[test]
+fn mirrored_cover_handles_feature_vs_coarse_tolerance_and_alias_feature_dominance() {
+    let mut mesh = centered_grid_with_regions();
+    // Add an alias region sharing eye.L's exact face set with alphabetical name before eye.L.
+    let eye_l_tris = mesh.regions["eye.L"].clone();
+    mesh.regions.insert("a_eye_alias.L".into(), eye_l_tris);
+    let mut target = mesh.clone();
+    for p in std::sync::Arc::make_mut(&mut target.positions) {
+        p[2] = 0.004;
+    }
+    let cage = Cage::new(&mesh).expect("cage");
+
+    // 1. eye.L has feature=true while eye.R has explicit tolerance_m >= coarse: neither fails validation.
+    let mixed: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "mirror": true,
+        "tolerance_m": 0.0005,
+        "regions": {
+            "eye.L": {"feature": true},
+            "eye.R": {"tolerance_m": 0.001}
+        }
+    }))
+    .expect("mixed feature/coarse settings");
+    let g_mixed = Goal::new(&cage, Some(&target), &mixed).expect("mixed goal must not fail");
+    assert!(g_mixed.patches[g_mixed.owner[4]].tolerance < 0.0005);
+    assert_eq!(g_mixed.patches[g_mixed.owner[1]].tolerance, 0.001);
+
+    // 2. When two alias regions share eye.L's faces with feature=false and feature=true, true dominates on eye.R.
+    let alias_settings: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "mirror": true,
+        "tolerance_m": 0.0005,
+        "regions": {
+            "a_eye_alias.L": {"feature": false},
+            "eye.L": {"feature": true}
+        }
+    }))
+    .expect("alias settings");
+    let g_alias = Goal::new(&cage, Some(&target), &alias_settings).expect("alias goal");
+    assert!(g_alias.patches[g_alias.owner[1]].tolerance < 0.0005);
+    assert_eq!(g_alias.patches[g_alias.owner[1]].weight, 4.0);
+}
