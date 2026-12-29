@@ -491,7 +491,8 @@ def test_eye_backing_tucked_lip_clears_morphing_lid_wall_across_gaze() -> None:
 
 
 def test_eye_backing_clears_brow_morphs_and_angry_sad_compounds() -> None:
-    head = face_mask()
+    head, _ = surface.subd_evaluate(face_mask(), level=1)
+    assert isinstance(head, Geometry)
     design = {
         "gaze_mode": "morph",
         "turn_deg": 10.0,
@@ -506,7 +507,7 @@ def test_eye_backing_clears_brow_morphs_and_angry_sad_compounds() -> None:
     assert isinstance(skeleton, Skeleton)
     assert isinstance(eye_table, Data)
 
-    brows, _ = face.brow_rig(eye_face, brows={"rest": [[0.014, 0.024], [0.032, 0.026], [0.054, 0.016]]})
+    brows, _ = face.brow_rig(eye_face, brows={"rest": [[0.015, 0.025], [0.032, 0.028], [0.050, 0.024]]})
     g, brow_table = brows["face"], brows["expressions"]
     assert isinstance(g, Geometry)
     assert isinstance(brow_table, Data)
@@ -522,7 +523,7 @@ def test_eye_backing_clears_brow_morphs_and_angry_sad_compounds() -> None:
     bp = backing.point["position"]
     half = len(bp) // 2
     sym_m = float(np.linalg.norm(bp[:half] - bp[half:] * np.array([-1.0, 1.0, 1.0]), axis=1).max())
-    assert sym_m < 5e-4, sym_m
+    assert sym_m < 1e-4, sym_m
 
     pose_specs: list[tuple[str, dict[str, Any]]] = [
         ("rest", {}),
@@ -548,3 +549,205 @@ def test_eye_backing_clears_brow_morphs_and_angry_sad_compounds() -> None:
         assert len(mesh.intersecting_faces(backing, posed_lid, touch=0)["crossing"]) == 0, name
 
     _assert_socket_sightlines_closed(g, parts, include_lid=True)
+
+
+def _pose_by_morph_weights(g: Geometry, weights: dict[str, float]) -> Geometry:
+    pos = g.point["position"].astype(np.float64).copy()
+    for name, weight in weights.items():
+        pos += np.asarray(g.point[f"morph/{name}"], dtype=np.float64) * weight
+    return g.replace(point={"position": pos.astype(np.float32)})
+
+
+def test_eye_backing_clears_exact_compounds_derived_mouth_and_sided_midline_bleed() -> None:
+    head = face_mask()
+    design = {
+        "gaze_mode": "morph",
+        "turn_deg": 10.0,
+        "iris_depth": 0.14,
+        "sclera_depth": 0.26,
+        "lid_depth": 0.04,
+        "lid_shadow": 0.0,
+    }
+    eyes, _ = face.eye_rig(head, design=design)
+    eye_face, skeleton = eyes["face"], eyes["skeleton"]
+    assert isinstance(eye_face, Geometry)
+    assert isinstance(skeleton, Skeleton)
+    brows, _ = face.brow_rig(eye_face, brows={"rest": [[0.015, 0.025], [0.032, 0.028], [0.050, 0.024]]})
+    base = brows["face"]
+    assert isinstance(base, Geometry)
+
+    pos = base.point["position"]
+    upper_mask = (np.abs(pos[:, 0]) > 0.045) & (pos[:, 1] > 0.005) & (pos[:, 1] < 0.030)
+    frown_delta = np.zeros_like(pos)
+    frown_delta[upper_mask, 2] = 0.006
+
+    cheek_mask = (np.abs(pos[:, 0]) > 0.030) & (np.abs(pos[:, 0]) < 0.060) & (pos[:, 1] > -0.005) & (pos[:, 1] < 0.015)
+    open_delta = np.zeros_like(pos)
+    smile_delta = np.zeros_like(pos)
+    open_delta[cheek_mask, 2] = -0.003
+    smile_delta[cheek_mask, 2] = -0.003
+
+    mid_mask = (np.abs(pos[:, 0]) < 0.026) & (pos[:, 1] > 0.002) & (pos[:, 1] < 0.028)
+    brow_l = base.point["morph/brow.angry.L"].copy()
+    brow_r = base.point["morph/brow.angry.R"].copy()
+    brow_l[mid_mask, 2] -= 0.0025
+    brow_r[mid_mask, 2] -= 0.0025
+
+    g = base.replace(
+        point={
+            "morph/mouth.frown": frown_delta,
+            "morph/mouth.open": open_delta,
+            "morph/mouth.smile": smile_delta,
+            "morph/brow.angry": None,
+            "morph/brow.angry.L": brow_l,
+            "morph/brow.angry.R": brow_r,
+        }
+    )
+    parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera", "lid"], backing=True)
+    backing = parts["backing"]
+    assert len(mesh.intersecting_faces(backing, touch=0)["crossing"]) == 0
+
+    for label, weights in (
+        (
+            "angry_exact",
+            {"eye.angry.L": 1.0, "eye.angry.R": 1.0, "brow.angry.L": 1.0, "brow.angry.R": 1.0, "mouth.frown": 0.7},
+        ),
+        (
+            "angry_pair_no_frown",
+            {"eye.angry.L": 1.0, "eye.angry.R": 1.0, "brow.angry.L": 1.0, "brow.angry.R": 1.0},
+        ),
+        (
+            "happy_derived_exact",
+            {"eye.smile.L": 1.0, "eye.smile.R": 1.0, "mouth.open": 0.5, "mouth.smile": 0.5, "brow.up": 0.5},
+        ),
+        (
+            "happy_derived_unit",
+            {"eye.smile.L": 1.0, "eye.smile.R": 1.0, "mouth.open": 0.5, "mouth.smile": 0.5, "brow.up": 1.0},
+        ),
+        (
+            "blink_blend_brow_angry",
+            {"eye.blink.L": 1.0, "eye.blink.R": 1.0, "brow.angry.L": 1.0, "brow.angry.R": 1.0},
+        ),
+    ):
+        posed = _pose_by_morph_weights(g, weights)
+        assert len(mesh.intersecting_faces(backing, posed, touch=0)["crossing"]) == 0, label
+
+
+def test_eye_backing_keeps_sub_twenty_micron_distinct_brow_morphs() -> None:
+    head = face_mask()
+    design = {
+        "gaze_mode": "morph",
+        "turn_deg": 10.0,
+        "iris_depth": 0.14,
+        "sclera_depth": 0.26,
+        "lid_depth": 0.04,
+        "lid_shadow": 0.0,
+    }
+    eyes, _ = face.eye_rig(head, design=design)
+    eye_face, skeleton = eyes["face"], eyes["skeleton"]
+    assert isinstance(eye_face, Geometry)
+    assert isinstance(skeleton, Skeleton)
+    brows, _ = face.brow_rig(eye_face, brows={"rest": [[0.015, 0.025], [0.032, 0.028], [0.050, 0.024]]})
+    base = brows["face"]
+    assert isinstance(base, Geometry)
+
+    pos = base.point["position"]
+    upper_mask = (np.abs(pos[:, 0]) > 0.045) & (pos[:, 1] > 0.005) & (pos[:, 1] < 0.030)
+    tiny_from_angry = base.point["morph/brow.angry"].copy()
+    tiny_from_angry[:, 2] -= 1.5e-5
+    tiny_from_rest = np.zeros_like(pos)
+    tiny_from_rest[upper_mask, 2] = -1.5e-5
+
+    g = base.replace(point={"morph/brow.tiny_variant": tiny_from_angry, "morph/brow.tiny_from_rest": tiny_from_rest})
+    parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera", "lid"], backing=True)
+    backing = parts["backing"]
+    for morph_name in ("brow.tiny_variant", "brow.tiny_from_rest"):
+        posed = _pose_by_morph_weights(g, {morph_name: 1.0})
+        assert len(mesh.intersecting_faces(backing, posed, touch=0)["crossing"]) == 0, morph_name
+
+
+def test_eye_backing_local_zone_covers_relaxed_compound_reach() -> None:
+    base = face_mask()
+    strip_l = np.array(
+        [[0.012, 0.0355, 0.072], [0.024, 0.0355, 0.072], [0.024, 0.0385, 0.072], [0.012, 0.0385, 0.072]],
+        dtype=np.float32,
+    )
+    strip_r = strip_l * np.array([-1.0, 1.0, 1.0], dtype=np.float32)
+    quads_l = np.array([[0, 1, 2, 3]], dtype=np.uint32)
+    quads_r = quads_l[:, ::-1] + len(strip_l)
+    overhang = Geometry.polygons(np.r_[strip_l, strip_r], np.r_[quads_l, quads_r].reshape(-1), 4)
+    head, _ = mesh.combine(face=base, overhang=overhang)
+    assert isinstance(head, Geometry)
+
+    design = {
+        "gaze_mode": "morph",
+        "turn_deg": 10.0,
+        "iris_depth": 0.14,
+        "sclera_depth": 0.26,
+        "lid_depth": 0.04,
+        "lid_shadow": 0.0,
+    }
+    eyes, _ = face.eye_rig(head, design=design)
+    eye_face, skeleton = eyes["face"], eyes["skeleton"]
+    assert isinstance(eye_face, Geometry)
+    assert isinstance(skeleton, Skeleton)
+    brows, _ = face.brow_rig(eye_face, brows={"rest": [[0.015, 0.025], [0.032, 0.028], [0.050, 0.024]]})
+    g = brows["face"]
+    assert isinstance(g, Geometry)
+
+    pos = g.point["position"]
+    is_ov = np.arange(len(pos)) >= len(pos) - 8
+    ov_l = is_ov & (pos[:, 0] > 0)
+    ov_r = is_ov & (pos[:, 0] < 0)
+    dy = -0.004
+    b_l = g.point["morph/eye.blink.L"].copy()
+    b_r = g.point["morph/eye.blink.R"].copy()
+    a_l = g.point["morph/eye.blink_arc.L"].copy()
+    a_r = g.point["morph/eye.blink_arc.R"].copy()
+    smile = np.zeros_like(pos)
+    brow_up = g.point["morph/brow.up"].copy()
+    b_l[ov_l, 1] = dy
+    b_r[ov_r, 1] = dy
+    a_l[ov_l, 1] = dy
+    a_r[ov_r, 1] = dy
+    smile[ov_l | ov_r, 1] = dy
+    brow_up[ov_l | ov_r, 1] = dy
+    g = g.replace(
+        point={
+            "morph/eye.blink.L": b_l,
+            "morph/eye.blink.R": b_r,
+            "morph/eye.blink_arc.L": a_l,
+            "morph/eye.blink_arc.R": a_r,
+            "morph/mouth.smile": smile,
+            "morph/brow.up": brow_up,
+        }
+    )
+
+    parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera", "lid"], backing=True)
+    backing = parts["backing"]
+    for label, weights in (
+        (
+            "relaxed_exact",
+            {
+                "eye.blink.L": 0.5,
+                "eye.blink.R": 0.5,
+                "eye.blink_arc.L": 1.0,
+                "eye.blink_arc.R": 1.0,
+                "mouth.smile": 0.6,
+                "brow.up": 0.2,
+            },
+        ),
+        (
+            "relaxed_unit_3p5x",
+            {
+                "eye.blink.L": 0.5,
+                "eye.blink.R": 0.5,
+                "eye.blink_arc.L": 1.0,
+                "eye.blink_arc.R": 1.0,
+                "mouth.smile": 1.0,
+                "brow.up": 1.0,
+            },
+        ),
+    ):
+        posed = _pose_by_morph_weights(g, weights)
+        assert len(mesh.intersecting_faces(backing, posed, touch=0)["crossing"]) == 0, label
