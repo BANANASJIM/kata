@@ -26,9 +26,11 @@ from kata.kernels.stroke.line import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from numpy.typing import NDArray
+
+    from kata.kernels.stroke.line import StrokeSpec
 
 
 type Array = NDArray[np.float64]
@@ -49,8 +51,25 @@ _MAX_CONVEX_CROSSINGS = 2
 _BEHIND = 2.0
 # Pieces smaller than this are none, in square metres, and places closer than this on a triangle are one.
 _SLIVER = 1e-13
+_DEGENERATE_AREA = 1e-16
+_TIP_WIDTH = 1e-12
+_SIGN_SNAP = 1e-12
 _SAME = 1e6
 _BEVEL_GUARD_PASSES = 12
+# Crown stations in [-1, 1] placed where cos(pi*x) curves most; x = +/-0.5 is linear between +/-0.75 and +/-0.25.
+_CROWN_STATIONS = np.array([-1.0, -0.75, -0.25, 0.0, 0.25, 0.75, 1.0], dtype=float)
+
+
+def _has_bevel(stroke: StrokeSpec) -> bool:
+    """Whether a laid stroke raises a non-flat beveled crown."""
+    return stroke.bevel > 0.0 and stroke.depth is not None and bool(stroke.depth.any())
+
+
+def _crown_profile(x: Array, stroke: StrokeSpec) -> Array:
+    """Piecewise-linear crown matching `crown(x, bevel)` at `_CROWN_STATIONS` so slivers never spike."""
+    if not _has_bevel(stroke):
+        return crown(x, stroke.bevel)
+    return np.asarray(np.interp(x, _CROWN_STATIONS, crown(_CROWN_STATIONS, stroke.bevel)), dtype=float)
 
 
 def _safe_crowned_depth(
@@ -150,9 +169,19 @@ class Laid(OnSkin):
         band = self.band(stroke.base)
         soup, landed = self._cut(band)
         first, triangles = soup.welded()
+        nondeg = (
+            (triangles[:, 0] != triangles[:, 1])
+            & (triangles[:, 1] != triangles[:, 2])
+            & (triangles[:, 2] != triangles[:, 0])
+        )
+        if not nondeg.all():
+            triangles = triangles[nondeg]
+            used, remapped = np.unique(triangles, return_inverse=True)
+            first = first[used]
+            triangles = remapped.reshape(-1, 3)
         places = Anchors(*(values[first] for values in (soup.places().points, soup.places().weights)))
         along, x = soup.along.reshape(-1)[first], soup.x.reshape(-1)[first]
-        depth = profile(stroke.depth, along) * crown(x, stroke.bevel) * (1 - stroke.rear_share)
+        depth = profile(stroke.depth, along) * _crown_profile(x, stroke) * (1 - stroke.rear_share)
 
         def raised(points: Array, normals: Array) -> Array:
             nrm = unit(normals)
@@ -260,45 +289,37 @@ class Laid(OnSkin):
             pieces, count = _clipped(pieces, count, distance)
 
         alive = count >= XYZ
-        row, triangle, corner = row[alive], triangle[alive], corner[alive]
-        pieces, count, d0, d1 = pieces[alive], count[alive], d0[alive], d1[alive]
-        tiny = np.finfo(float).tiny
+        bucket = _PolyBucket(
+            pieces[alive], count[alive], row[alive], triangle[alive], corner[alive], d0[alive], d1[alive]
+        )
+        evaluator = _BandEval(band, self.half)
+        beveled = _has_bevel(self.stroke)
+        fan, row_f, tri_f, cor_f, d0_f, d1_f = _clip_band_lateral(bucket, evaluator, beveled=beveled)
+        min_area = _DEGENERATE_AREA if beveled else _SLIVER
 
-        def lateral(
-            w_poly: Array, r_idx: NDArray[np.intp], c_tri: Array, r_d0: Array, r_d1: Array
-        ) -> tuple[Array, Array, Array]:
-            pts = np.einsum("nvk,nkc->nvc", w_poly, c_tri)
-            u0 = np.maximum(np.einsum("nvk,nk->nv", w_poly, r_d0), 0.0)
-            u1 = np.maximum(np.einsum("nvk,nk->nv", w_poly, r_d1), 0.0)
-            share = u0 / np.maximum(u0 + u1, tiny)
-            r1 = r_idx + 1
-            l0 = np.einsum("nvc,nc->nv", pts - band.line[r_idx][:, None], band.across[r_idx])
-            l1 = np.einsum("nvc,nc->nv", pts - band.line[r1][:, None], band.across[r1])
-            lat = (1.0 - share) * l0 + share * l1
-            hw = (1.0 - share) * self.half[r_idx][:, None] + share * self.half[r1][:, None]
-            return share, lat, hw
-
-        # Clip lateral bounds using row-continuous distance so adjacent cells agree bit-for-bit on shared row dividers.
-        for side_sign in (1.0, -1.0):
-            _, lat, hw = lateral(pieces, row, corner, d0, d1)
-            pieces, count = _clip_values(pieces, count, hw + side_sign * lat)
-
-        piece, fan = _fanned(pieces, count)
-        spots = np.einsum("nvk,nkc->nvc", fan, corner[piece])
-        keep = np.linalg.norm(np.cross(spots[:, 1] - spots[:, 0], spots[:, 2] - spots[:, 0]), axis=1) / 2 > _SLIVER
+        spots = np.einsum("nvk,nkc->nvc", fan, cor_f)
+        keep = np.linalg.norm(np.cross(spots[:, 1] - spots[:, 0], spots[:, 2] - spots[:, 0]), axis=1) / 2 > min_area
         if not front:
-            keep &= np.abs(dot(spots.mean(axis=1) - band.line[row[piece]], out[row[piece]])[:, 0]) < window
-        piece, fan = piece[keep], fan[keep]
-        seen = dot(faces[triangle[piece]], out[row[piece]])[:, 0] > _FACES
+            keep &= np.abs(dot(spots.mean(axis=1) - band.line[row_f], out[row_f])[:, 0]) < window
+        fan, row_f, tri_f, cor_f, d0_f, d1_f = (
+            fan[keep],
+            row_f[keep],
+            tri_f[keep],
+            cor_f[keep],
+            d0_f[keep],
+            d1_f[keep],
+        )
+        seen = dot(faces[tri_f], out[row_f])[:, 0] > _FACES
         if seen.any():
-            seen[seen] = self._seen(spots[keep][seen], out[row[piece]][seen], np.inf if front else window)
-        share, lat, hw = lateral(fan, row[piece], corner[piece], d0[piece], d1[piece])
+            seen[seen] = self._seen(spots[keep][seen], out[row_f][seen], np.inf if front else window)
+        share, lat, hw = evaluator.lateral(fan, row_f, cor_f, d0_f, d1_f)
         d_left, d_right = np.maximum(lat + hw, 0.0), np.maximum(hw - lat, 0.0)
-        over = d_left / np.maximum(d_left + d_right, tiny)
-        i = row[piece][:, None]
+        span = np.maximum(d_left + d_right, np.finfo(float).tiny)
+        over = np.divide(d_left, span, out=np.full_like(d_left, 0.5), where=hw > _TIP_WIDTH)
+        i = row_f[:, None]
         along = self.at[i] + (self.at[i + 1] - self.at[i]) * np.clip(share, 0, 1)
         x = 2 * np.clip(over, 0, 1) - 1
-        ids = np.broadcast_to(self.surface.triangles[skin[triangle[piece]]][:, None], fan.shape)
+        ids = np.broadcast_to(self.surface.triangles[skin[tri_f]][:, None], fan.shape)
         return _Soup(ids, fan, along, x), seen
 
     def _seen(self, spots: Array, out: Array, window: float) -> NDArray[np.bool_]:
@@ -383,6 +404,22 @@ def _rim(triangles: NDArray[np.int64], along: Array, x: Array) -> NDArray[np.int
     return np.asarray(pairs[~np.any([one.all(axis=1) for one in outline], axis=0)])
 
 
+def _assemble_clipped(
+    pieces: Array,
+    there_at: Array,
+    inside: NDArray[np.bool_],
+    crosses: NDArray[np.bool_],
+    share: Array,
+) -> tuple[Array, NDArray[np.intp]]:
+    """Emit surviving corners and edge-crossing vertices, dropping non-convex rows with >2 crossings."""
+    size = pieces.shape[1]
+    made = np.stack([pieces, pieces + (there_at - pieces) * share], axis=2).reshape(len(pieces), 2 * size, 3)
+    stays = np.stack([inside, crosses], axis=2).reshape(len(pieces), 2 * size)
+    order = np.argsort(~stays, axis=1, kind="stable")[:, : size + 1]
+    kept = np.where(crosses.sum(axis=1) > _MAX_CONVEX_CROSSINGS, 0, stays.sum(axis=1))
+    return np.take_along_axis(made, order[..., None], axis=1), kept
+
+
 def _clip_values(pieces: Array, count: NDArray[np.intp], here: Array) -> tuple[Array, NDArray[np.intp]]:
     """What of some convex pieces of triangles, as weights of their corners, lies where `here` is 0 or more."""
     size = pieces.shape[1]
@@ -393,12 +430,150 @@ def _clip_values(pieces: Array, count: NDArray[np.intp], here: Array) -> tuple[A
     valid = column[None] < count[:, None]
     inside, crosses = valid & (here >= 0), valid & ((here >= 0) != (there >= 0))
     share = np.divide(here, here - there, out=np.zeros_like(here), where=crosses)[..., None]
-    # Each corner that stays, and after it the place where the edge from it crosses.
-    made = np.stack([pieces, pieces + (there_at - pieces) * share], axis=2).reshape(len(pieces), 2 * size, 3)
-    stays = np.stack([inside, crosses], axis=2).reshape(len(pieces), 2 * size)
-    order = np.argsort(~stays, axis=1, kind="stable")[:, : size + 1]
-    kept = np.where(crosses.sum(axis=1) > _MAX_CONVEX_CROSSINGS, 0, stays.sum(axis=1))
-    return np.take_along_axis(made, order[..., None], axis=1), kept
+    return _assemble_clipped(pieces, there_at, inside, crosses, share)
+
+
+def _quad_clip(
+    pieces: Array, count: NDArray[np.intp], eval_fn: Callable[[Array], Array]
+) -> tuple[Array, NDArray[np.intp]]:
+    """Exact quadratic edge-root clipping for a bilinear signed function over polygon edges."""
+    if not len(pieces):
+        return pieces, count
+    size = pieces.shape[1]
+    column = np.arange(size)
+    after = np.where(column[None] + 1 < count[:, None], column[None] + 1, 0)
+    there_at = np.take_along_axis(pieces, after[..., None], axis=1)
+    here = eval_fn(pieces)
+    valid = column[None] < count[:, None]
+    # Snap ULP-level roundoff on degenerate/pinched corners so alternating noise never triggers >2 crossings.
+    scale = np.max(np.abs(np.where(valid, here, 0.0)), axis=1, keepdims=True)
+    here = np.where(np.abs(here) <= _SIGN_SNAP * scale, 0.0, here)
+    there = np.take_along_axis(here, after, axis=1)
+    inside, crosses = valid & (here >= 0.0), valid & ((here >= 0.0) != (there >= 0.0))
+    mid = eval_fn(0.5 * (pieces + there_at))
+    f0, fm, f1 = here, mid, there
+    a = 2.0 * (f0 - 2.0 * fm + f1)
+    b = -3.0 * f0 + 4.0 * fm - f1
+    c = f0
+    disc = np.maximum(b * b - 4.0 * a * c, 0.0)
+    root = np.where(f0 > 0.0, -1.0, 1.0) * np.sqrt(disc)
+    same_sign = (b * root) >= 0.0
+    nz = crosses & (f0 != 0.0)
+    t_cit = np.divide(2.0 * c, -b - root, out=np.zeros_like(f0), where=nz & same_sign & ((-b - root) != 0.0))
+    t_std = np.divide(-b + root, 2.0 * a, out=np.zeros_like(f0), where=nz & ~same_sign & (a != 0.0))
+    share = np.where(f0 == 0.0, 0.0, np.clip(np.where(same_sign, t_cit, t_std), 0.0, 1.0))[..., None]
+    return _assemble_clipped(pieces, there_at, inside, crosses, share)
+
+
+@dataclass(frozen=True)
+class _PolyBucket:
+    """Convex clipped polygon batch paired with per-cell row and skin triangle context."""
+
+    pieces: Array
+    count: NDArray[np.intp]
+    row: NDArray[np.intp]
+    tri: NDArray[np.intp]
+    cor: Array
+    d0: Array
+    d1: Array
+
+    def slice(self, mask: NDArray[np.bool_], pieces: Array, count: NDArray[np.intp]) -> _PolyBucket:
+        return _PolyBucket(
+            pieces[mask],
+            count[mask],
+            self.row[mask],
+            self.tri[mask],
+            self.cor[mask],
+            self.d0[mask],
+            self.d1[mask],
+        )
+
+
+@dataclass(frozen=True)
+class _BandEval:
+    """Row-continuous lateral distance and exact bilinear cut numerator along a band."""
+
+    band: Band
+    half: Array
+
+    def _parts(
+        self, w_poly: Array, r_idx: NDArray[np.intp], c_tri: Array, r_d0: Array, r_d1: Array
+    ) -> tuple[Array, Array, Array, Array, Array, Array]:
+        pts = np.einsum("nvk,nkc->nvc", w_poly, c_tri)
+        u0 = np.maximum(np.einsum("nvk,nk->nv", w_poly, r_d0), 0.0)
+        u1 = np.maximum(np.einsum("nvk,nk->nv", w_poly, r_d1), 0.0)
+        r1 = r_idx + 1
+        l0 = np.einsum("nvc,nc->nv", pts - self.band.line[r_idx][:, None], self.band.across[r_idx])
+        l1 = np.einsum("nvc,nc->nv", pts - self.band.line[r1][:, None], self.band.across[r1])
+        return u0, u1, l0, l1, self.half[r_idx][:, None], self.half[r1][:, None]
+
+    def lateral(
+        self, w_poly: Array, r_idx: NDArray[np.intp], c_tri: Array, r_d0: Array, r_d1: Array
+    ) -> tuple[Array, Array, Array]:
+        u0, u1, l0, l1, h0, h1 = self._parts(w_poly, r_idx, c_tri, r_d0, r_d1)
+        share = u0 / np.maximum(u0 + u1, np.finfo(float).tiny)
+        return share, (1.0 - share) * l0 + share * l1, (1.0 - share) * h0 + share * h1
+
+    def signed_num(self, bucket: _PolyBucket, side_sign: float, cut_x: float) -> Callable[[Array], Array]:
+        def evaluate(w_poly: Array) -> Array:
+            u0, u1, l0, l1, h0, h1 = self._parts(w_poly, bucket.row, bucket.cor, bucket.d0, bucket.d1)
+            return np.asarray(side_sign * (u1 * (l0 - cut_x * h0) + u0 * (l1 - cut_x * h1)), dtype=float)
+
+        return evaluate
+
+
+def _clip_band_lateral(
+    bucket: _PolyBucket, evaluator: _BandEval, *, beveled: bool
+) -> tuple[Array, NDArray[np.intp], NDArray[np.intp], Array, Array, Array]:
+    """Clip polygons to the band edges and, when beveled, split cleanly across `_CROWN_STATIONS`."""
+    pieces, count = bucket.pieces, bucket.count
+    if not beveled:
+        # Clip lateral bounds using row-continuous distance so adjacent cells agree bit-for-bit on shared row dividers.
+        for side_sign in (1.0, -1.0):
+            _, lat, hw = evaluator.lateral(pieces, bucket.row, bucket.cor, bucket.d0, bucket.d1)
+            pieces, count = _clip_values(pieces, count, hw + side_sign * lat)
+        piece, fan = _fanned(pieces, count)
+        return fan, bucket.row[piece], bucket.tri[piece], bucket.cor[piece], bucket.d0[piece], bucket.d1[piece]
+    for side_sign in (1.0, -1.0):
+        pieces, count = _quad_clip(pieces, count, evaluator.signed_num(bucket, side_sign, -side_sign))
+    return _split_crown_bands(bucket.slice(count >= XYZ, pieces, count), evaluator)
+
+
+def _split_crown_bands(
+    cur: _PolyBucket, evaluator: _BandEval
+) -> tuple[Array, NDArray[np.intp], NDArray[np.intp], Array, Array, Array]:
+    """Partition laterally-clipped polygons cleanly across transverse crown stations and fan to triangles."""
+    finished: list[_PolyBucket] = []
+    for cut_x in _CROWN_STATIONS[1:-1]:
+        if not len(cur.pieces):
+            break
+        trimmed = _PolyBucket(
+            cur.pieces[:, : int(cur.count.max())], cur.count, cur.row, cur.tri, cur.cor, cur.d0, cur.d1
+        )
+        lp, lcnt = _quad_clip(trimmed.pieces, trimmed.count, evaluator.signed_num(trimmed, -1.0, float(cut_x)))
+        rp, rcnt = _quad_clip(trimmed.pieces, trimmed.count, evaluator.signed_num(trimmed, 1.0, float(cut_x)))
+        both_bad = (lcnt == 0) & (rcnt == 0)
+        if both_bad.any():
+            finished.append(trimmed.slice(both_bad, trimmed.pieces, trimmed.count))
+        left_ok = lcnt >= XYZ
+        if left_ok.any():
+            finished.append(trimmed.slice(left_ok, lp, lcnt))
+        cur = trimmed.slice(rcnt >= XYZ, rp, rcnt)
+    if len(cur.pieces):
+        finished.append(cur)
+    if not finished:
+        empty_f = np.empty((0, 3, 3), dtype=float)
+        empty_i = np.empty(0, dtype=np.intp)
+        return empty_f, empty_i, empty_i, empty_f, np.empty((0, 3), dtype=float), np.empty((0, 3), dtype=float)
+    fanned = [(*_fanned(b.pieces, b.count), b) for b in finished]
+    return (
+        np.concatenate([fan for _, fan, _ in fanned]),
+        np.concatenate([b.row[idx] for idx, _, b in fanned]),
+        np.concatenate([b.tri[idx] for idx, _, b in fanned]),
+        np.concatenate([b.cor[idx] for idx, _, b in fanned]),
+        np.concatenate([b.d0[idx] for idx, _, b in fanned]),
+        np.concatenate([b.d1[idx] for idx, _, b in fanned]),
+    )
 
 
 def _clipped(pieces: Array, count: NDArray[np.intp], distance: Array) -> tuple[Array, NDArray[np.intp]]:

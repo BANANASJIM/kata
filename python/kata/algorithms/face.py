@@ -781,6 +781,16 @@ def _prepare_mouth_source(
     return (face.replace(point=drop_derived) if drop_derived else face), False
 
 
+def _merge_kept_derived(report: dict[str, Any], made: Geometry, known_lips: Mapping[str, Any], *, keep: bool) -> None:
+    if not keep:
+        return
+    kept_derived = [
+        name for name in _DERIVED_MOUTH_EXPRESSIONS if name not in known_lips and packing.MORPH + name in made.point
+    ]
+    if kept_derived:
+        report["kept"] = sorted({*report.get("kept", ()), *kept_derived})
+
+
 @register(id="mouth_rig", fields={"design": native.mouth_design}, point_sources=points_by_output("attachments"))
 def mouth_rig(  # noqa: PLR0913
     face: Geometry,
@@ -808,10 +818,10 @@ def mouth_rig(  # noqa: PLR0913
     `attachments` by `mouth_layers` role to return those parts skinned and driven by matching morphs: the
     upper arch stays fixed on the head, while the lower arch and tongue follow the jaw pivot.
 
-    With `keep_existing=True` (default), pre-authored mouth morphs already present on the input face are retained
-    unless redrawn in `lips` and listed in `report["kept"]`, and re-running `mouth_rig` on a previously rigged face
-    preserves hand-sculpted edits made to generated morphs unless redrawn in `lips`. Pass `keep_existing=False` to
-    regenerate all default visemes and derived mouth expressions cleanly from the current face.
+    With `keep_existing=True` (default), pre-authored visemes and derived mouth expressions already present on the input
+    face are retained unless redrawn in `lips` and listed in `report["kept"]`, and re-running `mouth_rig` on a
+    previously rigged face preserves hand-sculpted edits made to generated morphs unless redrawn in `lips`. Pass
+    `keep_existing=False` to regenerate all default visemes and derived mouth expressions cleanly from the current face.
 
     See also: `mouth_layers` for the oral cavity, stylized dental arches, and tongue; `expression_mix`.
 
@@ -855,6 +865,7 @@ def mouth_rig(  # noqa: PLR0913
                 "joints": {},
             }
     made = packing.marked_geometry(mesh, dict(face.whole) | {"joints": result.names})
+    _merge_kept_derived(report, made, known["lips"], keep=keep)
     known_morphs = sorted(known.get("morphs", ()))
     known["made"] = _noted(made, known_morphs)
     known["told"] = report["lips"]

@@ -269,13 +269,14 @@ def test_front_view_takes_the_skin_that_faces_it_and_follows_a_fold() -> None:
 def test_what_would_go_unseen_is_told() -> None:
     driver = _wall()
     under: dict[str, Any] = {"on": "rim.L", "points": [[0.2, 0, 0.01, -0.003], [0.8, 0, 0.01, -0.003]], "width": 0.001}
-    over = {**under, "points": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]]}
+    over = {**under, "points": [[0.2, 0, 0.014, 0.003], [0.8, 0, 0.014, 0.003]]}
     # Half in the skin, as a lash is, and behind a rim with nothing over it.
-    half = {**under, "points": [[0.2, 0, 0.01, -0.003], [0.8, 0, 0.01, 0.003]]}
+    half = {**under, "points": [[0.2, 0, 0.018, -0.003], [0.8, 0, 0.018, 0.003]]}
     beside = {**under, "points": [[0.2, 0, -0.002, -0.003], [0.8, 0, -0.002, -0.003]]}
     still = driver.replace(point={name: None for name in driver.point if name.startswith("morph/")})
     _, report = layer_strip(still, strokes={"under": under, "over": over, "half": half, "beside": beside} | LASH)
     assert "warnings" not in report
+    assert report["stroke_crossings"] == {}
     assert report["clearance_m"]["under"] == pytest.approx(0.0033, abs=1e-6)
     assert report["clearance_m"]["over"] == 0
     assert report["landed"]["beside"] == 0
@@ -1933,23 +1934,32 @@ def test_laid_strip_bevel_crowns_curved_brow_without_inversions() -> None:
         "depth": 0.0004,
     }
     flat_strip, _ = layer_strip(driver, strokes={"brow": {**base_spec, "depth": 0.0}}, lift_m=0.0002, spacing_m=0.002)
+    unbeveled, _ = layer_strip(driver, strokes={"brow": {**base_spec, "bevel": 0.0}}, lift_m=0.0002, spacing_m=0.002)
     crowned, report = layer_strip(driver, strokes={"brow": {**base_spec, "bevel": 0.8}}, lift_m=0.0002, spacing_m=0.002)
     assert report["self_folds"] == {}
+    assert report["stroke_crossings"] == {}
     assert "warnings" not in report
     assert _connected_components(crowned) == 1
+    assert len(mesh.boundary_loops(crowned)) == 1
+    # bevel=0 stays on the unsplit fast path with identical topology to depth=0.
+    assert len(unbeveled.point["position"]) == len(flat_strip.point["position"])
+    assert len(packing.triangles(unbeveled)) == len(packing.triangles(flat_strip))
 
     c_tris = packing.triangles(crowned)
     c_pos = crowned.point["position"].astype(np.float64)
     assert len(native.intersecting_faces(crowned.point["position"], c_tris, touch=0.0)["crossing"]) == 0
-    # Zero inverted triangles relative to the unraised cylinder surface normals.
-    f_pos = flat_strip.point["position"].astype(np.float64)
-    n_base = np.cross(f_pos[c_tris[:, 1]] - f_pos[c_tris[:, 0]], f_pos[c_tris[:, 2]] - f_pos[c_tris[:, 0]])
+    # Zero inverted triangles relative to the unraised cylinder outward radial normals.
+    tri_mid = c_pos[c_tris].mean(axis=1)
+    radial_n = np.c_[tri_mid[:, 0], np.zeros(len(tri_mid)), tri_mid[:, 2]]
     n_crown = np.cross(c_pos[c_tris[:, 1]] - c_pos[c_tris[:, 0]], c_pos[c_tris[:, 2]] - c_pos[c_tris[:, 0]])
-    assert bool(((n_base * n_crown).sum(axis=1) > 0.0).all())
-
-    # Radial height above the cylinder strictly peaks at transverse center (v ~ 0.5) over edges (v ~ 0 or 1).
+    assert bool(((radial_n * n_crown).sum(axis=1) > 0.0).all())
+    # No triangle straddles the crown ridge at v = 0.5.
     v_per_pt = np.zeros(len(c_pos), dtype=np.float64)
     v_per_pt[crowned.corner["point"]] = crowned.corner["uv"][:, 1]
+    tri_v = v_per_pt[c_tris]
+    assert int(((tri_v.min(axis=1) < 0.5 - 1e-4) & (tri_v.max(axis=1) > 0.5 + 1e-4)).sum()) == 0
+
+    # Radial height above the cylinder strictly peaks at transverse center (v ~ 0.5) over edges (v ~ 0 or 1).
     radial_height = np.hypot(c_pos[:, 0], c_pos[:, 2]) - radius
     center_h = float(radial_height[np.abs(2.0 * v_per_pt - 1.0) < 0.2].mean())
     edge_h = float(radial_height[np.abs(2.0 * v_per_pt - 1.0) > 0.85].mean())
@@ -2086,3 +2096,329 @@ def test_closed_depth_strip_consecutive_and_interior_zero_depth_rows_stay_manifo
                 label,
                 state,
             )
+
+
+def _dihedral_angles_deg(part: Geometry) -> NDArray[np.float64]:
+    tris = packing.triangles(part)
+    pos = part.point["position"].astype(np.float64)
+    normals = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    unit_n = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 1e-15)
+    edges: dict[tuple[int, int], list[int]] = {}
+    for fi, tri in enumerate(tris):
+        for k in range(3):
+            a, b = int(tri[k]), int(tri[(k + 1) % 3])
+            edges.setdefault((a, b) if a < b else (b, a), []).append(fi)
+    angles = [
+        float(np.degrees(np.arccos(float(np.clip(np.dot(unit_n[fs[0]], unit_n[fs[1]]), -1.0, 1.0)))))
+        for fs in edges.values()
+        if len(fs) == 2
+    ]
+    return np.asarray(angles, dtype=np.float64)
+
+
+def test_default_coactive_clears_eye_gaze_partial_blink_vertical_mixes() -> None:
+    wall = _wall(41)
+    at = wall.point["position"].astype(float)
+    band = np.isclose(at[:, 1:2], 0.01)
+    base_wall = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    lash: dict[str, Any] = {
+        "lash": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.01, 0.0014], [0.9, 0.0, 0.01, 0.0014]],
+            "width": 0.002,
+        }
+    }
+
+    # 1. With blink_arc present: singles and pure (blink, blink_arc) arc stay clear of the 1.4 mm lash,
+    # while eye_gaze partial-blink + vertical-gaze mixes push skin past 1.4 mm.
+    gaze_driver = base_wall.replace(
+        point={
+            "morph/eye.blink.L": (band * [0.0, 0.0, 0.0005]).astype(np.float32),
+            "morph/eye.blink_arc.L": (band * [0.0, 0.0, 0.0007]).astype(np.float32),
+            "morph/eye.look_up.L": (band * [0.0, 0.0, 0.0010]).astype(np.float32),
+            "morph/eye.look_down.L": (band * [0.0, 0.0, 0.0010]).astype(np.float32),
+        }
+    )
+    cards, report = layer_strip(gaze_driver, strokes=lash, lift_m=0.0002, co_active=None)
+    assert report["self_folds"] == {}
+    assert report["stroke_crossings"] == {}
+    ctris, stris = packing.triangles(cards), packing.triangles(gaze_driver)
+    for look in ("eye.look_up.L", "eye.look_down.L"):
+        for w in (0.25, 0.5, 0.75):
+            mix = {
+                "eye.blink.L": w,
+                "eye.blink_arc.L": 4.0 * w * (1.0 - w),
+                look: 1.0 - w * w * (3.0 - 2.0 * w),
+            }
+            assert covered(cards, gaze_driver, mix) == 0, mix
+            assert (
+                len(
+                    native.intersecting_faces(
+                        mixed(cards, mix).point["position"],
+                        ctris,
+                        mixed(gaze_driver, mix).point["position"],
+                        stris,
+                        touch=0.0,
+                    )["crossing"]
+                )
+                == 0
+            ), mix
+    opt_out, _ = layer_strip(gaze_driver, strokes=lash, lift_m=0.0002, co_active=[])
+    assert covered(opt_out, gaze_driver, {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "eye.look_up.L": 0.5}) > 0
+
+    # 2. Without blink_arc (unsided blink + look_up/look_down): omits blink_arc cleanly and still clears.
+    no_arc_lash: dict[str, Any] = {
+        "lash": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.01, 0.00136], [0.9, 0.0, 0.01, 0.00136]],
+            "width": 0.002,
+        }
+    }
+    no_arc_driver = base_wall.replace(
+        point={
+            "morph/eye.blink": (band * [0.0, 0.0, 0.0013]).astype(np.float32),
+            "morph/eye.look_up": (band * [0.0, 0.0, 0.0013]).astype(np.float32),
+            "morph/eye.look_down": (band * [0.0, 0.0, 0.0013]).astype(np.float32),
+        }
+    )
+    no_arc_cards, no_arc_rep = layer_strip(no_arc_driver, strokes=no_arc_lash, lift_m=0.00004, co_active=None)
+    assert no_arc_rep["self_folds"] == {}
+    assert "morph/eye.blink_arc" not in no_arc_cards.point
+    for look in ("eye.look_up", "eye.look_down"):
+        for w in (0.25, 0.5, 0.75):
+            mix = {"eye.blink": w, look: 1.0 - w * w * (3.0 - 2.0 * w)}
+            assert covered(no_arc_cards, no_arc_driver, mix) == 0, mix
+    no_arc_opt_out, _ = layer_strip(no_arc_driver, strokes=no_arc_lash, lift_m=0.00004, co_active=[])
+    assert covered(no_arc_opt_out, no_arc_driver, {"eye.blink": 0.25, "eye.look_up": 0.84375}) > 0
+
+    # 3. Inter-stroke joint clearance: `base` tilts forward at t=0.9, staying behind `over` (z=2.4 mm) at rest,
+    # singles, and pure blink arc, then piercing `over` at Look Up + partial blink; co_active=None clears all.
+    rim = at[:, 1:2] < 1e-6
+    rim_driver = base_wall.replace(
+        point={
+            "morph/eye.blink.L": (rim * [0.0, 0.0, 1e-5]).astype(np.float32),
+            "morph/eye.blink_arc.L": (rim * [0.0, 0.0, 1e-5]).astype(np.float32),
+            "morph/eye.look_up.L": (rim * [0.0, 0.0, 1e-5]).astype(np.float32),
+        }
+    )
+    pair_strokes: dict[str, Any] = {
+        "base": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.0010]],
+            "width": 0.0024,
+            "poses": {
+                "eye.blink.L": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.0018]],
+                "eye.blink_arc.L": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.0017]],
+                "eye.look_up.L": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.0020]],
+            },
+        },
+        "over": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+            "width": 0.002,
+            "poses": {
+                "eye.blink.L": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+                "eye.blink_arc.L": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+                "eye.look_up.L": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+            },
+        },
+    }
+    cleared_pair, pair_rep = layer_strip(rim_driver, strokes=pair_strokes, lift_m=0.0001, co_active=None)
+    assert pair_rep["self_folds"] == {}
+    assert pair_rep["stroke_crossings"] == {}
+    assert "warnings" not in pair_rep
+    ptris = packing.triangles(cleared_pair)
+    for w in (0.25, 0.5, 0.75):
+        mix = {
+            "eye.blink.L": w,
+            "eye.blink_arc.L": 4.0 * w * (1.0 - w),
+            "eye.look_up.L": 1.0 - w * w * (3.0 - 2.0 * w),
+        }
+        posed = mixed(cleared_pair, mix)
+        assert len(native.intersecting_faces(posed.point["position"], ptris, touch=0.0)["crossing"]) == 0
+    unpaired, _ = layer_strip(rim_driver, strokes=pair_strokes, lift_m=0.0001, co_active=[])
+    half_look = {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "eye.look_up.L": 0.5}
+    posed_unpaired = mixed(unpaired, half_look)
+    unpaired_tris = packing.triangles(unpaired)
+    assert len(native.intersecting_faces(posed_unpaired.point["position"], unpaired_tris, touch=0.0)["crossing"]) > 0
+
+
+def test_laid_bevel_crown_splits_eliminate_ridge_straddling_and_keep_dihedrals_smooth() -> None:
+    driver = _wall(41)
+    # Tapered laid brow with strong bevel on a slanted grid so skin triangles cross the brow ridge diagonally.
+    brow_spec: dict[str, Any] = {
+        "points": [[0.006, 0.014], [0.024, 0.022], [0.044, 0.016]],
+        "width": [0.0, 0.0020, 0.0018, 0.0],
+        "depth": [0.0, 0.00048, 0.00042, 0.0],
+        "bevel": 0.87,
+    }
+    crowned, report = layer_strip(driver, strokes={"brow": brow_spec}, lift_m=0.00014, spacing_m=0.00075)
+    assert report["self_folds"] == {}
+    assert report["stroke_crossings"] == {}
+    assert "warnings" not in report
+    assert _connected_components(crowned) == 1
+    assert len(mesh.boundary_loops(crowned)) == 1
+    edge_counts = _undirected_edge_counts(crowned)
+    assert all(count <= 2 for count in edge_counts.values())
+    np.testing.assert_allclose(crowned.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+    uv = crowned.corner["uv"]
+    assert float(uv.min()) >= -1e-6
+    assert float(uv.max()) <= 1.0 + 1e-6
+
+    tris = packing.triangles(crowned)
+    v_pt = np.zeros(len(crowned.point["position"]), dtype=np.float64)
+    v_pt[crowned.corner["point"]] = uv[:, 1]
+    tri_v = v_pt[tris]
+    assert int(((tri_v.min(axis=1) < 0.5 - 1e-4) & (tri_v.max(axis=1) > 0.5 + 1e-4)).sum()) == 0
+    for state in (None, "lift", "turn.L"):
+        posed = in_state(crowned, state)
+        assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0, state
+
+    angles = _dihedral_angles_deg(crowned)
+    assert float(np.percentile(angles, 50)) < 1.0
+    assert float(np.percentile(angles, 90)) < 22.0
+    assert float(angles.max()) < 40.0
+
+    # Grazing non-convex curved triangle with bevel>0 completes cleanly without IndexError or crossings.
+    n_theta, n_y = 33, 13
+    thetas = np.linspace(0.05, np.radians(88.0), n_theta)
+    ys = np.linspace(0.015, 0.045, n_y)
+    radius = 0.065
+    pts = np.array([[radius * np.sin(t), y, radius * np.cos(t)] for y in ys for t in thetas], dtype=np.float64)
+    at = np.arange(len(pts)).reshape(n_y, n_theta)
+    c_tris = np.concatenate(
+        [
+            np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:]], axis=-1).reshape(-1, 3),
+            np.stack([at[:-1, :-1], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    t_mid = np.radians(65.0)
+    fin_base = len(pts)
+    fin_pts = np.array(
+        [
+            [radius * np.sin(t_mid - 0.12), 0.024, radius * np.cos(t_mid - 0.12) - 0.002],
+            [radius * np.sin(t_mid + 0.12), 0.036, radius * np.cos(t_mid + 0.12) - 0.002],
+            [0.45 * radius * np.sin(t_mid), 0.030, 0.45 * radius * np.cos(t_mid)],
+        ],
+        dtype=np.float64,
+    )
+    pts = np.vstack([pts, fin_pts])
+    c_tris = np.vstack([c_tris, np.array([[fin_base, fin_base + 1, fin_base + 2]], dtype=c_tris.dtype)])
+    mid_row = n_y // 2
+    marks = {
+        f"brow.L.{i:02}": {
+            "face": mid_row * (n_theta - 1) + min(i, n_theta - 2),
+            "triangle": 0,
+            "barycentric": [1, 0, 0],
+        }
+        for i in range(3, n_theta - 3, 2)
+    }
+    curved = Geometry.polygons(pts.astype(np.float32), c_tris.reshape(-1), 3).replace(whole={"landmarks": marks})
+    curved_strip, curved_rep = layer_strip(
+        curved,
+        strokes={
+            "brow": {
+                "on": "brow.L",
+                "laid": True,
+                "points": [[0.0, 0.0, 0.0, 0.0], [0.5, 0.0, 0.002, 0.0], [1.0, 0.0, -0.001, 0.0]],
+                "width": [0.0012, 0.0024, 0.0018, 0.0],
+                "depth": [0.0, 0.0004, 0.0003, 0.0],
+                "bevel": 0.85,
+                "normals": "geometry",
+            }
+        },
+        lift_m=0.0002,
+        spacing_m=0.002,
+    )
+    assert curved_rep["self_folds"] == {}
+    assert curved_rep["stroke_crossings"] == {}
+    curved_tris = packing.triangles(curved_strip)
+    assert len(native.intersecting_faces(curved_strip.point["position"], curved_tris, touch=0.0)["crossing"]) == 0
+
+
+def test_layer_strip_reports_residual_inter_stroke_crossings_and_clean_builds_stay_empty() -> None:
+    driver = _wall()
+    still = driver.replace(point={name: None for name in driver.point if name.startswith("morph/")})
+    # Two ribbons stacked at the same y where `ramp` slopes steeply through `over`, exceeding bounded clearance rounds.
+    crossing_strokes: dict[str, Any] = {
+        "over": {"on": "rim.L", "points": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]], "width": 0.001},
+        "ramp": {"on": "rim.L", "points": [[0.2, 0, 0.01, -0.003], [0.8, 0, 0.01, 0.003]], "width": 0.001},
+    }
+    _, bad_report = layer_strip(still, strokes=crossing_strokes)
+    assert bad_report["self_folds"] == {}
+    assert "over:ramp" in bad_report["stroke_crossings"]
+    assert bad_report["stroke_crossings"]["over:ramp"]["rest"] > 0
+    assert any("'over' and 'ramp'" in warning and "rest" in warning for warning in bad_report.get("warnings", ()))
+
+    # A pose-only residual crossing (clear at rest, exceeding bounded clearance rounds in `lift`) is reported.
+    posed_crossing: dict[str, Any] = {
+        "over": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+            "width": 0.0014,
+            "poses": {"lift": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]]},
+        },
+        "ramp": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.025, 0.0003], [0.55, 0, 0.025, 0.0003], [0.8, 0, 0.025, 0.003]],
+            "width": 0.001,
+            "poses": {"lift": [[0.2, 0, 0.0102, 0.0003], [0.55, 0, 0.0102, 0.0003], [0.8, 0, 0.0102, 0.003]]},
+        },
+    }
+    _, posed_report = layer_strip(driver, strokes=posed_crossing, co_active=[])
+    assert "over:ramp" in posed_report["stroke_crossings"]
+    assert "rest" not in posed_report["stroke_crossings"]["over:ramp"]
+    assert posed_report["stroke_crossings"]["over:ramp"]["lift"] > 0
+    assert any("'over' and 'ramp'" in warning and "lift" in warning for warning in posed_report.get("warnings", ()))
+
+    # A co-active mix-only residual crossing (clear at rest and singles) is reported by mix name.
+    mix_driver = still.replace(
+        point={
+            "morph/a": np.zeros_like(still.point["position"]),
+            "morph/b": np.zeros_like(still.point["position"]),
+        }
+    )
+    mix_crossing: dict[str, Any] = {
+        "over": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+            "width": 0.0014,
+            "poses": {
+                "a": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+                "b": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+            },
+        },
+        "ramp": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.025, 0.0003], [0.55, 0, 0.025, 0.0003], [0.8, 0, 0.025, 0.003]],
+            "width": 0.001,
+            "poses": {
+                "a": [[0.2, 0, 0.0176, 0.0003], [0.55, 0, 0.0176, 0.0003], [0.8, 0, 0.0176, 0.003]],
+                "b": [[0.2, 0, 0.0176, 0.0003], [0.55, 0, 0.0176, 0.0003], [0.8, 0, 0.0176, 0.003]],
+            },
+        },
+    }
+    _, mix_report = layer_strip(mix_driver, strokes=mix_crossing, co_active=[("a", "b")])
+    assert "over:ramp" in mix_report["stroke_crossings"]
+    assert "rest" not in mix_report["stroke_crossings"]["over:ramp"]
+    assert "a+b" in mix_report["stroke_crossings"]["over:ramp"]
+    assert mix_report["stroke_crossings"]["over:ramp"]["a+b"] > 0
+    assert any("'over' and 'ramp'" in warning and "a+b" in warning for warning in mix_report.get("warnings", ()))
+
+    # Clean separated ribbons and parent-child flush tufts report empty stroke_crossings and zero warnings.
+    clean_strokes: dict[str, Any] = {
+        "lash": {"on": "rim.L", "points": [[0.1, 0, 0.002, 0.001], [0.9, 0, 0.002, 0.001]]},
+        "tuft": {
+            "on": "lash",
+            "lift_m": 0.0,
+            "points": [[0.5, 0, 0, 0], [0.5, 0, 0.004, 0.001]],
+            "width": [0.003, 0.0],
+        },
+        "brow": {"points": [[0.01, 0.02], [0.04, 0.02]], "width": 0.002},
+    }
+    _, clean_report = layer_strip(still, strokes=clean_strokes, mirror=True)
+    assert clean_report["self_folds"] == {}
+    assert clean_report["stroke_crossings"] == {}
+    assert "warnings" not in clean_report

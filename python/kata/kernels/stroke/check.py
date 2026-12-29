@@ -1,4 +1,4 @@
-"""What about a drawn stroke would go unseen or fold over itself."""
+"""What about a drawn stroke would go unseen, fold over itself, or cross another stroke."""
 
 from __future__ import annotations
 
@@ -6,20 +6,30 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from kata.kernels.native.mesh import intersecting_faces, ray_hits
+from kata.kernels.native.mesh import intersecting_faces, intersecting_pairs, ray_hits
 from kata.kernels.stroke.cut import Cut
-from kata.kernels.stroke.guard import grid_triangles, sheet_folded_triangles
+from kata.kernels.stroke.guard import (
+    ARC_WEIGHTS,
+    CLOSURE_WEIGHTS,
+    active_mixes,
+    grid_triangles,
+    sheet_folded_triangles,
+)
 from kata.kernels.stroke.line import REST, XYZ, Surface, dot
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from numpy.typing import NDArray
 
     from kata.kernels.stroke.draw import Drawn
 
 type Array = NDArray[np.float64]
+type _Recipe = tuple[tuple[str, float], ...]
 
 # How far under the skin still counts as on it, in metres.
 _ON = 1e-5
+_MIN_PAIR = 2
 
 
 def hidden(surface: Surface, drawn: Drawn) -> float:
@@ -58,3 +68,114 @@ def self_folds(line: Drawn | Cut) -> dict[str, dict[str, int]]:
             label = "rest" if state == REST else state
             issues[label] = {"crossings": crossings, "folded_triangles": folded}
     return issues
+
+
+def _mix_label(recipe: _Recipe) -> str:
+    return "+".join(name if weight == 1.0 else f"{name}@{weight:g}" for name, weight in recipe)
+
+
+def _audit_samples(surface: Surface, all_states: list[str]) -> list[tuple[str, _Recipe]]:
+    """Checked rest, single-state closure, arc, and co-active mix recipes in deterministic order."""
+    samples: list[tuple[str, _Recipe]] = [("rest", ())]
+    seen: set[_Recipe] = {()}
+
+    def add(label: str, recipe: _Recipe) -> None:
+        if recipe not in seen:
+            seen.add(recipe)
+            samples.append((label, recipe))
+
+    for name in all_states:
+        for w in CLOSURE_WEIGHTS:
+            add(name if w == 1.0 else f"{name}@{w:g}", ((name, w),))
+    active_set = set(all_states)
+    for linear, arc in surface.arc_pairs:
+        if linear in active_set and arc in active_set:
+            for w in ARC_WEIGHTS:
+                recipe = tuple(sorted(((linear, w), (arc, 4.0 * w * (1.0 - w)))))
+                add(_mix_label(recipe), recipe)
+    for mix in active_mixes(surface, active_set):
+        add(_mix_label(mix), mix)
+    return samples
+
+
+def _posed_bounds(
+    line: Drawn | Cut,
+    recipe: _Recipe,
+) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
+    rest = line.states[REST]
+    pts = rest if not recipe else rest + sum(w * (line.states[m] - rest) for m, w in recipe)
+    flat = np.ascontiguousarray(pts.reshape(-1, XYZ), dtype=np.float32)
+    return flat, flat.min(axis=0), flat.max(axis=0)
+
+
+type _StrokeItem = tuple[str, Drawn | Cut, NDArray[np.uint32]]
+type _CrossingRecord = tuple[str, str, tuple[int, int]]
+
+
+def _collect_crossing_pairs(
+    items: list[_StrokeItem],
+    samples: list[tuple[str, _Recipe]],
+) -> tuple[list[tuple[NDArray[np.float32], NDArray[np.uint32]]], set[tuple[int, int]], list[_CrossingRecord]]:
+    pose_cache: dict[tuple[int, _Recipe], tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]] = {}
+    mesh_index: dict[tuple[int, _Recipe], int] = {}
+    meshes: list[tuple[NDArray[np.float32], NDArray[np.uint32]]] = []
+
+    def posed_entry(idx: int, recipe: _Recipe) -> tuple[tuple[int, _Recipe], NDArray[np.float32], NDArray[np.float32]]:
+        line = items[idx][1]
+        effective = tuple((m, w) for m, w in recipe if m in line.states)
+        key = (idx, effective)
+        if key not in pose_cache:
+            pose_cache[key] = _posed_bounds(line, effective)
+        _, lo, hi = pose_cache[key]
+        return key, lo, hi
+
+    def register_mesh(key: tuple[int, _Recipe]) -> int:
+        if key not in mesh_index:
+            mesh_index[key] = len(meshes)
+            meshes.append((pose_cache[key][0], items[key[0]][2]))
+        return mesh_index[key]
+
+    pair_specs = [
+        (i, j, f"{a}:{b}", set(items[i][1].states) | set(items[j][1].states))
+        for i in range(len(items))
+        for j in range(i + 1, len(items))
+        for a, b in (sorted((items[i][0], items[j][0])),)
+    ]
+    unique_pairs: set[tuple[int, int]] = set()
+    records: list[_CrossingRecord] = []
+    for label, recipe in samples:
+        for i, j, pair_key, pair_states in pair_specs:
+            if recipe and not all(m in pair_states for m, _ in recipe):
+                continue
+            key_i, lo_i, hi_i = posed_entry(i, recipe)
+            key_j, lo_j, hi_j = posed_entry(j, recipe)
+            if bool((hi_i < lo_j).any() or (hi_j < lo_i).any()):
+                continue
+            mi, mj = register_mesh(key_i), register_mesh(key_j)
+            canonical = (mi, mj) if mi <= mj else (mj, mi)
+            unique_pairs.add(canonical)
+            records.append((pair_key, label, canonical))
+    return meshes, unique_pairs, records
+
+
+def stroke_crossings(
+    drawn: Mapping[str, Drawn | Cut],
+    surface: Surface,
+) -> dict[str, dict[str, int]]:
+    """Audit all distinct stroke pairs for residual inter-stroke crossings across rest, poses, arcs, and mixes."""
+    items = [(name, line, tris) for name, line in drawn.items() if len(tris := stroke_triangles(line))]
+    if len(items) < _MIN_PAIR:
+        return {}
+    all_states = sorted({state for _, line, _ in items for state in line.states} - {REST})
+    meshes, unique_pairs, records = _collect_crossing_pairs(items, _audit_samples(surface, all_states))
+    if not unique_pairs:
+        return {}
+    hits = intersecting_pairs(meshes, sorted(unique_pairs), touch=0.0)
+    counts = {(i, j): count for i, j, entry in hits if (count := len(entry["crossing"])) > 0}
+    if not counts:
+        return {}
+    found: dict[str, dict[str, int]] = {}
+    for pair_key, label, canonical in records:
+        if hit_count := counts.get(canonical):
+            found.setdefault(pair_key, {})[label] = hit_count
+    return {pair_key: found[pair_key] for pair_key in sorted(found)}

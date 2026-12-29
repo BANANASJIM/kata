@@ -18,6 +18,7 @@ from kata.kernels.stroke.band import OnSkin, faces_front
 from kata.kernels.stroke.guard import (
     ARC_WEIGHTS,
     CrossSpec,
+    active_mixes,
     batch_cross_shifts,
     grid_triangles,
     row_steps,
@@ -194,18 +195,6 @@ class Sliding(OnSkin):
                     end.height += lack
 
 
-def _active_mixes(surface: Surface, names: set[str]) -> list[tuple[tuple[str, float], ...]]:
-    """Deduplicated active weighted morph combinations, ordered subsets before supersets."""
-    raw: list[tuple[tuple[str, float], ...]] = [
-        tuple(sorted(((a, 1.0), (b, 1.0)))) for a, b in surface.co_active if a in names and b in names
-    ]
-    for mix in surface.co_mixes:
-        active = tuple(sorted((m, w) for m, w in mix if m in names and w > 0.0))
-        if len(active) >= _MIN_MIX:
-            raw.append(active)
-    return sorted(dict.fromkeys(raw), key=len)
-
-
 class _Clearance:
     """Smooth, fold-guarded, triangle-refined clearance solver for one drawn sheet against local skin."""
 
@@ -372,15 +361,15 @@ class _Clearance:
             self._apply_mix_lift(mix, step)
 
     def _resolve_mixes(self) -> None:
-        active_mixes = _active_mixes(self.surface, self.names)
-        if not active_mixes:
+        mixes = active_mixes(self.surface, self.names)
+        if not mixes:
             return
         rest = self.grids[REST]
         shifts = [
             np.asarray(sum((w * self.skin.states.get(m, self.still) for m, w in mix), self.still), dtype=float)
-            for mix in active_mixes
+            for mix in mixes
         ]
-        for mix, shift in zip(active_mixes, shifts, strict=True):
+        for mix, shift in zip(mixes, shifts, strict=True):
             comb = np.asarray(rest + sum(w * (self.grids[m] - rest) for m, w in mix), dtype=float)
             lack = self._required_rows(self._gaps(comb, shift))
             if float(lack.max(initial=0.0)):
@@ -393,9 +382,9 @@ class _Clearance:
                 np.asarray(rest + sum(w * (self.grids[m] - rest) for m, w in mix), dtype=float),
                 [(self.skin.points + shift, self.skin.triangles)],
             )
-            for mix, shift in zip(active_mixes, shifts, strict=True)
+            for mix, shift in zip(mixes, shifts, strict=True)
         ]
-        for mix, shift, hit in zip(active_mixes, shifts, batch_cross_shifts(poses, self.spec), strict=True):
+        for mix, shift, hit in zip(mixes, shifts, batch_cross_shifts(poses, self.spec), strict=True):
             if float(hit.max(initial=0.0)):
                 self._resolve_one_mix(mix, shift)
 
