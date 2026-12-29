@@ -158,3 +158,80 @@ def test_subd_fit_stiffness_post_step_is_fold_safe_and_boundary_locks_in_constra
     assert report["constraints"]["satisfied"] is True
     assert report["constraints"]["groups"]["boundary_locks.rim"]["mode"] == "planar"
     assert report["constraints"]["groups"]["boundary_locks.rim"]["violated"] == 0
+
+
+def test_subd_fit_mirror_mirrors_one_sided_region_settings() -> None:
+    n = 7
+    rows = np.array(
+        [[[(x - 3) * 0.01, y * 0.01, 0.0] for x in range(n)] for y in range(n)],
+        dtype=np.float32,
+    )
+    base = surface.subd_cage(rows)
+    n_faces = len(base.face["size"])
+    cols = np.arange(n_faces) % (n - 1)
+    cage = base.replace(
+        face={
+            "region/head": np.ones(n_faces, dtype=bool),
+            "region/ear.L": cols == 5,
+            "region/ear.R": cols == 0,
+            "region/eye.L": cols == 4,
+            "region/eye.R": cols == 1,
+        }
+    )
+    target = cage.replace(point={"position": cage.point["position"] + np.array([0.0, 0.0, 0.004], dtype=np.float32)})
+    ids = cage.point["id"].reshape(n, n)
+
+    # 1. One-sided fair rule under bilateral head fair mirrors identically to both sides.
+    fair_one, _ = surface.subd_fit(
+        cage,
+        settings={
+            "mirror": True,
+            "points": {int(ids[3, 3]): [0.0, 0.03, 0.005]},
+            "stages": [{"level": 2, "iterations": 6, "fair": 2.0}],
+            "regions": {"head": {"fair": 2.0}, "ear.L": {"fair": 0.25}},
+        },
+    )
+    fair_both, _ = surface.subd_fit(
+        cage,
+        settings={
+            "mirror": True,
+            "points": {int(ids[3, 3]): [0.0, 0.03, 0.005]},
+            "stages": [{"level": 2, "iterations": 6, "fair": 2.0}],
+            "regions": {"head": {"fair": 2.0}, "ear.L": {"fair": 0.25}, "ear.R": {"fair": 0.25}},
+        },
+    )
+    np.testing.assert_array_equal(fair_one.point["position"], fair_both.point["position"])
+    pos_f = fair_one.point["position"].reshape(n, n, 3)
+    np.testing.assert_array_equal(pos_f, pos_f[:, ::-1] * [-1, 1, 1])
+
+    # 2. One-sided target-fit weight=0, tolerance_m, target, and feature_regions mirror identically to .R.
+    target_one, rep_one = surface.subd_fit(
+        cage,
+        target,
+        settings={
+            "backend": "cpu",
+            "mirror": True,
+            "feature_regions": ["eye.L"],
+            "regions": {"ear.L": {"weight": 0.0}, "eye.L": {"target": "eye.L"}},
+            "details": True,
+        },
+    )
+    target_both, _ = surface.subd_fit(
+        cage,
+        target,
+        settings={
+            "backend": "cpu",
+            "mirror": True,
+            "feature_regions": ["eye.L", "eye.R"],
+            "regions": {
+                "ear.L": {"weight": 0.0},
+                "ear.R": {"weight": 0.0},
+                "eye.L": {"target": "eye.L"},
+                "eye.R": {"target": "eye.R"},
+            },
+        },
+    )
+    np.testing.assert_array_equal(target_one.point["position"], target_both.point["position"])
+    assert rep_one["regions"]["eye.L"]["tolerance_m"] == rep_one["regions"]["eye.R"]["tolerance_m"]
+    pos_t = target_one.point["position"].reshape(n, n, 3)
+    np.testing.assert_array_equal(pos_t, pos_t[:, ::-1] * [-1, 1, 1])

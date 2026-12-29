@@ -1940,6 +1940,52 @@ def test_symmetry_map_unmatched_mutual_bijection_and_topological_tiebreak() -> N
     assert nm_sym["midline"].tolist() == [3]
     assert nm_sym["unmatched"].tolist() == []
 
+    # Multi-hop coincident chains + sub-tolerance jitter + near-midline touching vertices disambiguate via topology.
+    # Two rows of coincident upper/lower vertices: outer row at |x|=1 (1 hop from anchors), inner row at |x|=2 (2 hops),
+    # and touching midline vertices at x=+/-1e-7. Negative IDs are reversed so ID order would pair upper with lower.
+    chain_pts = np.array(
+        [
+            [3.0, 1.0, 0.0],  # 0: u_anchor_L (id 10)
+            [-3.0, 1.0, 0.0],  # 1: u_anchor_R (id 11)
+            [3.0, -1.0, 0.0],  # 2: l_anchor_L (id 12)
+            [-3.0, -1.0, 0.0],  # 3: l_anchor_R (id 13)
+            [2.0, 0.0, 0.0],  # 4: u_hop1_L (id 20)
+            [2.0, 0.0, 1e-6],  # 5: l_hop1_L (id 21, slight jitter)
+            [-2.0, 0.0, 0.0],  # 6: l_hop1_R (id 22, reversed order!)
+            [-2.0, 0.0, 0.0],  # 7: u_hop1_R (id 23)
+            [1.0, 0.0, 0.0],  # 8: u_hop2_L (id 30)
+            [1.0, 0.0, 0.0],  # 9: l_hop2_L (id 31)
+            [-1.0, 0.0, 0.0],  # 10: l_hop2_R (id 32, reversed order!)
+            [-1.0, 0.0, 0.0],  # 11: u_hop2_R (id 33)
+            [1e-7, 0.0, 0.0],  # 12: u_mid (id 40)
+            [-1e-7, 0.0, 0.0],  # 13: l_mid (id 41)
+            [0.0, 1.0, 0.0],  # 14: u_top_mid (id 50)
+            [0.0, -1.0, 0.0],  # 15: l_bot_mid (id 51)
+        ],
+        dtype=np.float32,
+    )
+    chain_faces = [
+        [0, 4, 8, 14],
+        [14, 11, 7, 1],
+        [14, 8, 12],
+        [14, 12, 11],
+        [2, 15, 9, 5],
+        [15, 3, 6, 10],
+        [15, 13, 9],
+        [15, 10, 13],
+    ]
+    chain_geom = kata.Geometry.polygons(
+        chain_pts,
+        [v for face in chain_faces for v in face],
+        [4, 4, 3, 3, 4, 4, 3, 3],
+        point_ids=[10, 11, 12, 13, 20, 21, 22, 23, 30, 31, 32, 33, 40, 41, 50, 51],
+    )
+    chain_sym = mesh.symmetry_map(chain_geom, tolerance_m=1e-4)
+    chain_map = {int(p): int(n) for p, n in chain_sym["pairs"].tolist()}
+    assert chain_map == {10: 11, 12: 13, 20: 23, 21: 22, 30: 33, 31: 32}
+    assert chain_sym["midline"].tolist() == [40, 41, 50, 51]
+    assert chain_sym["unmatched"].tolist() == []
+
 
 def test_symmetry_map_empty_and_invalid_arguments() -> None:
     empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)

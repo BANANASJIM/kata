@@ -41,6 +41,91 @@ pub fn edge_key<T: Ord>(a: T, b: T) -> (T, T) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
+/// Why `pair_mirror_vertices_x` could not establish a unique involutive mirror pairing across `x = 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorPairError {
+    /// Vertex `index` has no valid symmetric counterpart across `x = 0`.
+    Unmatched(usize),
+    /// Vertex `index` has `candidates` coincident mirror candidates that edge connectivity cannot separate.
+    Ambiguous { index: usize, candidates: usize },
+}
+
+/// Pair each vertex with its mirror across `x = 0` within `tolerance`, disambiguating coincident vertices by
+/// iterative neighbor propagation over `edges`.
+pub fn pair_mirror_vertices_x(
+    positions: &[DVec3],
+    edges: &BTreeSet<(usize, usize)>,
+    tolerance: f64,
+) -> Result<Vec<usize>, MirrorPairError> {
+    if positions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut order: Vec<usize> = (0..positions.len()).collect();
+    order.sort_by(|&a, &b| positions[a].y.total_cmp(&positions[b].y));
+    let candidates = |p: DVec3| -> Vec<usize> {
+        let from = order.partition_point(|&j| positions[j].y < p.y - tolerance);
+        let row = order[from..].iter().take_while(|&&j| positions[j].y <= p.y + tolerance);
+        row.copied()
+            .filter(|&j| positions[j].distance(p) <= tolerance)
+            .collect()
+    };
+    let all: Vec<Vec<usize>> = (0..positions.len())
+        .map(|i| candidates(DVec3::new(-positions[i].x, positions[i].y, positions[i].z)))
+        .collect();
+    if let Some(i) = all.iter().position(Vec::is_empty) {
+        return Err(MirrorPairError::Unmatched(i));
+    }
+    let mut rings = vec![Vec::new(); positions.len()];
+    for &(a, b) in edges {
+        rings[a].push(b);
+        rings[b].push(a);
+    }
+    let mut twins: Vec<Option<usize>> = all.iter().map(|js| (js.len() == 1).then(|| js[0])).collect();
+    loop {
+        let found: Vec<(usize, usize)> = (0..positions.len())
+            .filter(|&i| twins[i].is_none())
+            .filter_map(|i| {
+                let deg = rings[i].len();
+                let known = rings[i].iter().any(|&k| twins[k].is_some());
+                let deg_distinguishes = all[i].iter().any(|&j| rings[j].len() != deg);
+                if !known && !deg_distinguishes {
+                    return None;
+                }
+                let fits = |&&j: &&usize| {
+                    rings[j].len() == deg && rings[i].iter().filter_map(|&k| twins[k]).all(|k| rings[j].contains(&k))
+                };
+                let mut fitting = all[i].iter().filter(fits);
+                let j = fitting.next().filter(|_| fitting.next().is_none())?;
+                Some((i, *j))
+            })
+            .collect();
+        if found.is_empty() {
+            break;
+        }
+        for (i, j) in found {
+            twins[i] = Some(j);
+        }
+    }
+    if let Some(index) = twins.iter().position(Option::is_none) {
+        return Err(MirrorPairError::Ambiguous {
+            index,
+            candidates: all[index].len(),
+        });
+    }
+    let twins: Vec<usize> = twins.into_iter().flatten().collect();
+    for (i, &m) in twins.iter().enumerate() {
+        if twins[m] != i {
+            return Err(MirrorPairError::Unmatched(i));
+        }
+    }
+    for &(a, b) in edges {
+        if !edges.contains(&edge_key(twins[a], twins[b])) {
+            return Err(MirrorPairError::Unmatched(a));
+        }
+    }
+    Ok(twins)
+}
+
 /// Replace each point by the mean of the `counted` points sharing its leader.
 pub fn average_by_leader(points: &mut [Vec3], leader: &[usize], counted: impl Fn(usize) -> bool) {
     let mut sums = vec![(Vec3::ZERO, 0.0); points.len()];

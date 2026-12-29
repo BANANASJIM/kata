@@ -803,7 +803,10 @@ def _x_symmetry_maps(cage: Geometry) -> tuple[dict[int, int], dict[int, int]]:
     ids = np.asarray(cage.point["id"], dtype=np.uint64)
     span = float(np.ptp(pos, axis=0).max()) if len(pos) else 0.0
     tol = min(_SYMMETRY_TOL_M, span * 1e-5) if span > 0.0 else _SYMMETRY_TOL_M
-    sym = symmetry_kernel.bilateral_map(pos, ids, axis="x", center=0.0, tolerance_m=tol)
+    edges = (
+        symmetry_kernel.polygon_edges(cage.corner["point"], cage.face["size"]) if len(cage.face["size"]) > 0 else None
+    )
+    sym = symmetry_kernel.bilateral_map(pos, ids, axis="x", center=0.0, tolerance_m=tol, edges=edges)
     if len(sym["unmatched"]) > 0:
         message = "mirror=true requires an X=0 symmetric cage; unmatched asymmetric vertices found"
         raise ValueError(message)

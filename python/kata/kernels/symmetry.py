@@ -15,8 +15,6 @@ AXES: dict[str, int] = {"x": 0, "y": 1, "z": 2}
 SOURCES: frozenset[str] = frozenset({"average", "positive", "negative"})
 _MIN_CELL_M = 1e-6
 _CELL_PAD = 1.0 + 1e-6
-_TIE_EPS = 1e-9
-_TIE_REL = 1e-3
 _MAX_CELL_SPAN = 1e15
 _NORM_EPS = 1e-12
 _PAIR_CHUNK = 500_000
@@ -59,6 +57,7 @@ class _SideData:
     neg_p: NDArray[np.float64]
     pos_abs: NDArray[np.float64]
     neg_abs: NDArray[np.float64]
+    tol_m: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,38 +279,155 @@ def _local_adjacency(edges: NDArray[np.intp] | None, watched: set[int]) -> dict[
     return adj
 
 
-def _topo_agreement(adj: dict[int, set[int]], partner: NDArray[np.intp], pu: int, pv: int) -> int:
+def _topo_score(adj: dict[int, set[int]], partner: NDArray[np.intp], pu: int, pv: int) -> tuple[int, int]:
     nbrs_u = adj.get(pu)
     nbrs_v = adj.get(pv)
     if not nbrs_u or not nbrs_v:
-        return 0
-    return sum(1 for nu in nbrs_u if partner[nu] >= 0 and int(partner[nu]) in nbrs_v)
+        return 0, 0
+    matches = 0
+    mismatches = 0
+    for nu in nbrs_u:
+        pnu = int(partner[nu])
+        if pnu >= 0:
+            if pnu in nbrs_v:
+                matches += 1
+            else:
+                mismatches += 1
+    for nv in nbrs_v:
+        pnv = int(partner[nv])
+        if pnv >= 0 and pnv not in nbrs_u:
+            mismatches += 1
+    return matches, mismatches
+
+
+def _release_midline_candidates(
+    active: list[tuple[int, int, float]],
+    sides: _SideData,
+    adj: dict[int, set[int]],
+    partner: NDArray[np.intp],
+) -> tuple[set[int], set[int]]:
+    by_u: dict[int, list[int]] = {}
+    by_v: dict[int, list[int]] = {}
+    for u_i, v_i, _ in active:
+        by_u.setdefault(u_i, []).append(v_i)
+        by_v.setdefault(v_i, []).append(u_i)
+
+    mid_u: set[int] = set()
+    for u_i, vs in by_u.items():
+        if sides.pos_abs[u_i] > sides.tol_m:
+            continue
+        pu = int(sides.pos_rows[u_i])
+        su_m, su_bad = _topo_score(adj, partner, pu, pu)
+        if (
+            su_m > 0
+            and su_bad == 0
+            and all(_topo_score(adj, partner, pu, int(sides.neg_rows[v]))[0] < su_m for v in vs)
+        ):
+            partner[pu] = pu
+            mid_u.add(u_i)
+
+    mid_v: set[int] = set()
+    for v_i, us in by_v.items():
+        if sides.neg_abs[v_i] > sides.tol_m:
+            continue
+        pv = int(sides.neg_rows[v_i])
+        sv_m, sv_bad = _topo_score(adj, partner, pv, pv)
+        if (
+            sv_m > 0
+            and sv_bad == 0
+            and all(_topo_score(adj, partner, int(sides.pos_rows[u]), pv)[0] < sv_m for u in us)
+        ):
+            partner[pv] = pv
+            mid_v.add(v_i)
+    return mid_u, mid_v
+
+
+def _unique_topo_pairs(
+    active: list[tuple[int, int, float]],
+    sides: _SideData,
+    adj: dict[int, set[int]],
+    partner: NDArray[np.intp],
+) -> list[tuple[int, int, float]]:
+    compat: list[tuple[int, int, float]] = []
+    count_u: dict[int, int] = {}
+    count_v: dict[int, int] = {}
+    for u_i, v_i, dist in active:
+        pu, pv = int(sides.pos_rows[u_i]), int(sides.neg_rows[v_i])
+        if len(adj.get(pu, ())) != len(adj.get(pv, ())):
+            continue
+        matches, mismatches = _topo_score(adj, partner, pu, pv)
+        if matches > 0 and mismatches == 0:
+            compat.append((u_i, v_i, dist))
+            count_u[u_i] = count_u.get(u_i, 0) + 1
+            count_v[v_i] = count_v.get(v_i, 0) + 1
+    return [(u_i, v_i, dist) for u_i, v_i, dist in compat if count_u[u_i] == 1 and count_v[v_i] == 1]
+
+
+def _propagate_topo_pairs(
+    candidates: list[tuple[int, int, float]],
+    sides: _SideData,
+    adj: dict[int, set[int]],
+    partner: NDArray[np.intp],
+) -> tuple[set[int], set[int], list[int], list[int], list[float]]:
+    used_u: set[int] = set()
+    used_v: set[int] = set()
+    out_u: list[int] = []
+    out_v: list[int] = []
+    out_d: list[float] = []
+    while True:
+        active = [(u_i, v_i, d) for u_i, v_i, d in candidates if u_i not in used_u and v_i not in used_v]
+        if not active:
+            break
+        mid_u, mid_v = _release_midline_candidates(active, sides, adj, partner)
+        used_u.update(mid_u)
+        used_v.update(mid_v)
+        if mid_u or mid_v:
+            continue
+        found = _unique_topo_pairs(active, sides, adj, partner)
+        if not found:
+            break
+        for u_i, v_i, dist in found:
+            pu, pv = int(sides.pos_rows[u_i]), int(sides.neg_rows[v_i])
+            partner[pu] = pv
+            partner[pv] = pu
+            used_u.add(u_i)
+            used_v.add(v_i)
+            out_u.append(u_i)
+            out_v.append(v_i)
+            out_d.append(dist)
+    return used_u, used_v, out_u, out_v, out_d
 
 
 def _resolve_tied_edges(
     sides: _SideData,
     point_ids: NDArray[np.uint64],
     amb_edges: tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]],
-    partner_anchors: NDArray[np.intp],
+    partner: NDArray[np.intp],
     edges: NDArray[np.intp] | None,
 ) -> tuple[list[int], list[int], list[float]]:
     amb_u, amb_v, amb_d = amb_edges
-    watched = {int(sides.pos_rows[u]) for u in amb_u.tolist()} | {int(sides.neg_rows[v]) for v in amb_v.tolist()}
+    candidates = [
+        (int(u_i), int(v_i), float(dist))
+        for u_i, v_i, dist in zip(amb_u.tolist(), amb_v.tolist(), amb_d.tolist(), strict=True)
+    ]
+    watched = {int(sides.pos_rows[u]) for u, _, _ in candidates} | {int(sides.neg_rows[v]) for _, v, _ in candidates}
     adj = _local_adjacency(edges, watched)
 
-    scored: list[tuple[int, float, int, int, int, int]] = []
-    for u_i, v_i, dist in zip(amb_u.tolist(), amb_v.tolist(), amb_d.tolist(), strict=True):
+    if adj:
+        used_u, used_v, out_u, out_v, out_d = _propagate_topo_pairs(candidates, sides, adj, partner)
+    else:
+        used_u, used_v, out_u, out_v, out_d = set(), set(), [], [], []
+
+    scored: list[tuple[int, int, float, int, int, int, int]] = []
+    for u_i, v_i, dist in candidates:
+        if u_i in used_u or v_i in used_v:
+            continue
         pu, pv = int(sides.pos_rows[u_i]), int(sides.neg_rows[v_i])
-        topo = _topo_agreement(adj, partner_anchors, pu, pv) if adj else 0
-        scored.append((-topo, float(dist), int(point_ids[pu]), int(point_ids[pv]), u_i, v_i))
+        matches, mismatches = _topo_score(adj, partner, pu, pv) if adj else (0, 0)
+        scored.append((-matches, mismatches, dist, int(point_ids[pu]), int(point_ids[pv]), u_i, v_i))
     scored.sort()
 
-    used_u: set[int] = set()
-    used_v: set[int] = set()
-    out_u: list[int] = []
-    out_v: list[int] = []
-    out_d: list[float] = []
-    for _, dist, _, _, u_i, v_i in scored:
+    for _, _, dist, _, _, u_i, v_i in scored:
         if u_i in used_u or v_i in used_v:
             continue
         used_u.add(u_i)
@@ -326,9 +442,9 @@ def _match_mutual_nearest(
     sides: _SideData,
     point_ids: NDArray[np.uint64],
     signed: NDArray[np.float64],
-    tol_m: float,
     edges: NDArray[np.intp] | None,
 ) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.float64]]:
+    tol_m = sides.tol_m
     all_u, all_v, all_d = _find_candidates(sides, tol_m)
     empty_i = np.empty(0, dtype=np.intp)
     empty_f = np.empty(0, dtype=np.float64)
@@ -336,32 +452,33 @@ def _match_mutual_nearest(
         return empty_i, empty_i, empty_f
 
     n_pos, n_neg = len(sides.pos_rows), len(sides.neg_rows)
-    min_u = np.full(n_pos, np.inf, dtype=np.float64)
-    min_v = np.full(n_neg, np.inf, dtype=np.float64)
-    np.minimum.at(min_u, all_u, all_d)
-    np.minimum.at(min_v, all_v, all_d)
-    tie_eps = min(_TIE_EPS, tol_m * _TIE_REL)
-    mutual = (all_d <= min_u[all_u] + tie_eps) & (all_d <= min_v[all_v] + tie_eps)
-    mu, mv, md = all_u[mutual], all_v[mutual], all_d[mutual]
-    if len(mu) == 0:
-        return empty_i, empty_i, empty_f
+    cand_deg_u = np.bincount(all_u, minlength=n_pos)
+    cand_deg_v = np.bincount(all_v, minlength=n_neg)
+    unique_mask = (cand_deg_u[all_u] == 1) & (cand_deg_v[all_v] == 1)
+    if edges is not None:
+        near_mid = (sides.pos_abs[all_u] <= tol_m) & (sides.neg_abs[all_v] <= tol_m)
+        unique_mask = unique_mask & ~near_mid
 
-    deg_u = np.bincount(mu, minlength=n_pos)
-    deg_v = np.bincount(mv, minlength=n_neg)
-    unique_mask = (deg_u[mu] == 1) & (deg_v[mv] == 1)
-    u_uniq, v_uniq, d_uniq = mu[unique_mask], mv[unique_mask], md[unique_mask]
+    u_uniq, v_uniq, d_uniq = all_u[unique_mask], all_v[unique_mask], all_d[unique_mask]
     if bool(unique_mask.all()):
         return sides.pos_rows[u_uniq], sides.neg_rows[v_uniq], d_uniq
 
+    rem_u, rem_v, rem_d = all_u[~unique_mask], all_v[~unique_mask], all_d[~unique_mask]
     partner = np.full(len(point_ids), -1, dtype=np.intp)
     partner[sides.pos_rows[u_uniq]] = sides.neg_rows[v_uniq]
     partner[sides.neg_rows[v_uniq]] = sides.pos_rows[u_uniq]
-    exact_mid = np.flatnonzero(signed == 0.0)
-    partner[exact_mid] = exact_mid
+    contested = np.zeros(len(point_ids), dtype=bool)
+    contested[sides.pos_rows[rem_u]] = True
+    contested[sides.neg_rows[rem_v]] = True
+    paired = np.zeros(len(point_ids), dtype=bool)
+    paired[sides.pos_rows[u_uniq]] = True
+    paired[sides.neg_rows[v_uniq]] = True
+    mid_anchors = np.flatnonzero((np.abs(signed) <= tol_m) & ~contested & ~paired)
+    partner[mid_anchors] = mid_anchors
     tie_u, tie_v, tie_d = _resolve_tied_edges(
         sides,
         point_ids,
-        (mu[~unique_mask], mv[~unique_mask], md[~unique_mask]),
+        (rem_u, rem_v, rem_d),
         partner,
         edges,
     )
@@ -416,9 +533,10 @@ def bilateral_map(  # noqa: PLR0913
         neg_p=pos[neg_rows],
         pos_abs=np.abs(signed[pos_rows]),
         neg_abs=np.abs(signed[neg_rows]),
+        tol_m=tol_val,
     )
     edge_arr = None if edges is None else np.asarray(edges, dtype=np.intp).reshape(-1, _PAIR_COLS)
-    pair_pos, pair_neg, pair_dists = _match_mutual_nearest(sides, ids, signed, tol_val, edge_arr)
+    pair_pos, pair_neg, pair_dists = _match_mutual_nearest(sides, ids, signed, edge_arr)
 
     if len(pair_pos) > 0:
         pair_ids = np.asarray(np.column_stack((ids[pair_pos], ids[pair_neg])), dtype=np.uint64)

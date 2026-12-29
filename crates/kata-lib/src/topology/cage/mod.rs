@@ -589,4 +589,106 @@ mod tests {
         assert_eq!(rep1["after"]["tri_count"], 0);
         assert_eq!(rep1["after"]["ngon_count"], 0);
     }
+
+    #[test]
+    fn mirrored_crease_and_inset_succeed_on_coincident_sealed_lip_cage() {
+        // Two symmetric sheets (upper y >= 0, lower y <= 0) whose inner rims are coincident along y = 0
+        // (both at x = 0 and at x = +/- 0.01), joining at shared mouth corners (+/- 0.02, 0, 0).
+        // Deliberately store lower -X vertices before upper -X vertices to prove topology (not index order) pairs them.
+        let positions = vec![
+            // Upper outer row (y = +0.01): 0..5
+            [-0.02, 0.01, 0.0], // 0: u_out_R2
+            [-0.01, 0.01, 0.0], // 1: u_out_R1
+            [0.0, 0.01, 0.0],   // 2: u_out_M
+            [0.01, 0.01, 0.0],  // 3: u_out_L1
+            [0.02, 0.01, 0.0],  // 4: u_out_L2
+            // Shared corners: 5, 6
+            [-0.02, 0.0, 0.0], // 5: corner_R
+            [0.02, 0.0, 0.0],  // 6: corner_L
+            // Coincident rim vertices (y = 0) with scrambled index order on -X:
+            [0.01, 0.0, 0.0],  // 7: u_rim_L1 (coincident with 10)
+            [0.0, 0.0, 0.0],   // 8: u_rim_M  (coincident with 11)
+            [-0.01, 0.0, 0.0], // 9: l_rim_R1 (coincident with 12) -- LOWER before UPPER on -X!
+            [0.01, 0.0, 0.0],  // 10: l_rim_L1 (coincident with 7)
+            [0.0, 0.0, 0.0],   // 11: l_rim_M  (coincident with 8)
+            [-0.01, 0.0, 0.0], // 12: u_rim_R1 (coincident with 9)
+            // Lower outer row (y = -0.01): 13..18
+            [-0.02, -0.01, 0.0], // 13: l_out_R2
+            [-0.01, -0.01, 0.0], // 14: l_out_R1
+            [0.0, -0.01, 0.0],   // 15: l_out_M
+            [0.01, -0.01, 0.0],  // 16: l_out_L1
+            [0.02, -0.01, 0.0],  // 17: l_out_L2
+            // Outer cheek columns closing the mouth corners into manifold fans: 18..24
+            [-0.03, 0.01, 0.0],  // 18: cheek_top_R
+            [-0.03, 0.0, 0.0],   // 19: cheek_mid_R
+            [-0.03, -0.01, 0.0], // 20: cheek_bot_R
+            [0.03, 0.01, 0.0],   // 21: cheek_top_L
+            [0.03, 0.0, 0.0],    // 22: cheek_mid_L
+            [0.03, -0.01, 0.0],  // 23: cheek_bot_L
+        ];
+        let faces = vec![
+            // Upper strip (4 quads, CCW in +Z)
+            vec![5, 12, 1, 0],
+            vec![12, 8, 2, 1],
+            vec![8, 7, 3, 2],
+            vec![7, 6, 4, 3],
+            // Lower strip (4 quads, CCW in +Z)
+            vec![13, 14, 9, 5],
+            vec![14, 15, 11, 9],
+            vec![15, 16, 10, 11],
+            vec![16, 17, 6, 10],
+            // Outer cheeks around shared mouth corners 5 and 6 (4 quads, CCW in +Z)
+            vec![18, 19, 5, 0],
+            vec![19, 20, 13, 5],
+            vec![6, 22, 21, 4],
+            vec![17, 23, 22, 6],
+        ];
+        let n_pts = positions.len();
+        let n_faces = faces.len();
+        let corner_points: Vec<u32> = faces.iter().flatten().copied().collect();
+        let corner_groups = corner_points.clone();
+        let cage = Cage {
+            positions,
+            point_ids: (100..100 + n_pts as u64).collect(),
+            corner_points,
+            corner_groups,
+            face_sizes: vec![4; n_faces],
+            face_ids: (700..700 + n_faces as u64).collect(),
+            face_regions: BTreeMap::new(),
+        };
+
+        let polygons = cage.validated().expect("polygons");
+        let plan = Plan::new(&cage, polygons, "crease");
+        let sym = symmetry::require_x_symmetry(&plan).expect("coincident lips are symmetric");
+        // Midline coincident vertices map strictly to themselves.
+        assert_eq!(sym.mirror_vert[8], 8);
+        assert_eq!(sym.mirror_vert[11], 11);
+        // Off-midline coincident vertices map upper <-> upper and lower <-> lower despite reversed index order.
+        assert_eq!(sym.mirror_vert[7], 12);
+        assert_eq!(sym.mirror_vert[12], 7);
+        assert_eq!(sym.mirror_vert[10], 9);
+        assert_eq!(sym.mirror_vert[9], 10);
+
+        let (_, crease_rep) = cage
+            .edit("crease", &serde_json::json!({"sharpness": 2.0, "mirror": true}))
+            .expect("mirrored crease on coincident-lip cage");
+        assert_eq!(crease_rep["after"]["valid"], true);
+
+        let (_, inset_rep) = cage
+            .edit(
+                "inset",
+                &serde_json::json!({"polygons": [3], "thickness_m": 0.002, "depth_m": 0.0, "boundary": true, "mirror": true}),
+            )
+            .expect("mirrored inset on coincident-lip cage");
+        assert_eq!(inset_rep["after"]["valid"], true);
+        assert_eq!(inset_rep["after"]["quad_count"], 20);
+
+        // Truly asymmetric cage (shift one upper outer vertex) must still be refused.
+        let mut asym = cage;
+        asym.positions[4][0] += 0.002;
+        assert!(
+            asym.edit("crease", &serde_json::json!({"sharpness": 2.0, "mirror": true}))
+                .is_err()
+        );
+    }
 }
