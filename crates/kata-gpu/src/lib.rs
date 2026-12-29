@@ -36,16 +36,30 @@ pub fn kept<T, E>(cache: &'static OnceLock<T>, make: impl FnOnce() -> Result<T, 
 /// What is known about one kind of device: made, or refused for the life of the process.
 type Known = Mutex<Option<Result<&'static Gpu, Error>>>;
 
-/// The hardware GPU. Kata does not run its compute on a software adapter.
+/// The hardware GPU, excluding software adapters.
 pub fn hardware() -> Result<&'static Gpu, Error> {
     static KNOWN: Known = Mutex::new(None);
     shared(&KNOWN, false)
 }
 
-/// The software adapter (lavapipe), for renders asked to run on the CPU.
+/// The software Vulkan adapter (Lavapipe).
 pub fn software() -> Result<&'static Gpu, Error> {
     static KNOWN: Known = Mutex::new(None);
     shared(&KNOWN, true)
+}
+
+/// Prefer hardware, reporting why the software adapter was selected.
+pub fn auto() -> Result<(&'static Gpu, Option<String>), Error> {
+    match hardware() {
+        Ok(gpu) => Ok((gpu, None)),
+        Err(hardware) => match software() {
+            Ok(gpu) => Ok((gpu, Some(hardware.0))),
+            Err(software) if software == hardware => Err(hardware),
+            Err(software) => Err(Error(format!(
+                "{hardware}; the software adapter failed too: {software}"
+            ))),
+        },
+    }
 }
 
 /// The device is made inside the lock and used outside it; once known, the answer never changes. A missing or

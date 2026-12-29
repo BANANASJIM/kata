@@ -14,6 +14,7 @@ from kata.algorithms import hair, shading, source, texture
 from kata.core import packing
 from kata.core.value import Geometry
 from tests.core import toy
+from tests.io.test_export import _gltf_json
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -531,6 +532,18 @@ def test_uv_rectify_curved_ribbon_with_tri_tips_and_mixed_region() -> None:
     stats_strip = texture.uv_inspect(packed, region="strip")
     assert stats_strip["hv_aligned_fraction"] > 0.62
     assert stats_strip["flipped_triangles"] == 0
+
+
+def test_uv_project_default_exports_consecutive_texcoords() -> None:
+    g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+    g = g.replace(corner={"uv": [[0, 0], [1, 0], [0, 1]]})
+    projected, report = texture.uv_project(g)
+    assert report["uv_set"] == "uv1"
+    np.testing.assert_array_equal(projected.corner["uv"], g.corner["uv"])
+    assert "uv1" in projected.corner
+    glb, _ = kata.export_glb({"part/sheet": projected})
+    attributes = _gltf_json(glb)["meshes"][0]["primitives"][0]["attributes"]
+    assert {key for key in attributes if key.startswith("TEXCOORD_")} == {"TEXCOORD_0", "TEXCOORD_1"}
 
 
 def test_uv_project_frontal_ortho_cylindrical_and_surface_root() -> None:

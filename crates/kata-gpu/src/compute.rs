@@ -21,12 +21,27 @@ pub struct Context {
 }
 
 pub fn context() -> Result<Context, String> {
-    let gpu = crate::hardware().map_err(|error| error.to_string())?;
-    Ok(Context {
-        name: &gpu.adapter.name,
-        device: &gpu.device,
-        queue: &gpu.queue,
+    // Cached programs and their buffers must stay on the same device even if hardware recovers.
+    static COMPUTE: OnceLock<Context> = OnceLock::new();
+    crate::kept(&COMPUTE, || {
+        let (gpu, _) = crate::auto().map_err(|error| error.to_string())?;
+        Ok(Context {
+            name: &gpu.adapter.name,
+            device: &gpu.device,
+            queue: &gpu.queue,
+        })
     })
+    .copied()
+}
+
+/// For kernels with a native CPU implementation faster than software Vulkan.
+pub fn hardware_context() -> Result<Context, String> {
+    let hardware = crate::hardware().map_err(|error| error.to_string())?;
+    let ctx = context()?;
+    if ctx.device != &hardware.device {
+        return Err(format!("compute is already using the software adapter {}", ctx.name));
+    }
+    Ok(ctx)
 }
 
 pub struct Program {

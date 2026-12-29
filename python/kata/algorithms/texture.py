@@ -1889,7 +1889,7 @@ def uv_project(
     geometry: Geometry,
     *,
     mode: Literal["frontal_ortho", "cylindrical", "surface_root"] = "frontal_ortho",
-    uv_set: str = "uv2",
+    uv_set: str = "uv1",
     bounds_from: Geometry | Sequence[Geometry] | None = None,
     source_surface: Geometry | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -1905,9 +1905,9 @@ def uv_project(
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 2, 0], [0, 2, 0]], [0, 1, 2, 3], 4)
-    >>> proj, report = uv_project(g, mode="frontal_ortho", uv_set="uv2")
-    >>> report["mode"], report["uv_set"], proj.corner["uv2"].shape
-    ('frontal_ortho', 'uv2', (4, 2))
+    >>> proj, report = uv_project(g)
+    >>> report["mode"], report["uv_set"], proj.corner["uv1"].shape
+    ('frontal_ortho', 'uv1', (4, 2))
     """
     if mode not in _PROJECT_MODES:
         message = f"unknown projection mode {mode!r}; expected one of {sorted(_PROJECT_MODES)}"

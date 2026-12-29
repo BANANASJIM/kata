@@ -938,19 +938,41 @@ def test_store_lru_cache_and_lazy_cache_bounded_eviction_with_disk_reload(
 
 def test_save_scopes_store_arrays_to_live_recipe_refs(tmp_path: Path) -> None:
     c = toy.bone_and_muscle(tmp_path).apply(toy.shift, "M", id="push", delta=np.array([1.0, 2.0]))
+    folder = tmp_path / "saved_live_only"
+    kata.save(c, folder, cache="none")
+    arrays = folder / "arrays"
+    (original,) = arrays.glob("*.npy")
     for idx in range(1, 5):
         c = c.revise("push", delta=np.array([float(idx + 1), float(idx + 2)]))
     # In-memory store retains all 5 arrays so earlier Character branches stay intact.
     assert len(c.store.arrays) == 5
 
-    folder = tmp_path / "saved_live_only"
-    kata.save(c, folder)
-    saved_npys = list((folder / "arrays").glob("*.npy"))
-    assert len(saved_npys) == 1
+    kata.save(c, folder, cache="none")
+    assert not original.exists()
+    (current,) = arrays.glob("*.npy")
+    np.testing.assert_array_equal(np.load(current), [5.0, 6.0])
+    reopened = kata.open(folder, c.library, cache=False)
+    assert toy.xs(reopened["M"]) == toy.xs(c["M"])
 
-    # Dropping cache and reopening rebuilds cleanly from that single live array.
-    shutil.rmtree(folder / "cache")
-    reopened = kata.open(folder, c.library)
+
+def test_save_removes_empty_arrays_directory_after_last_array_is_replaced(tmp_path: Path) -> None:
+    c = toy.bone_and_muscle(tmp_path).revise("thin", delta=np.array([1.0, 2.0]))
+    folder = tmp_path / "saved"
+    kata.save(c, folder)
+    assert (folder / "arrays").is_dir()
+    kata.save(c.revise("thin", delta=1.0), folder)
+    assert not (folder / "arrays").exists()
+
+
+def test_save_overwrite_preserves_sibling_arrays_in_shared_store(tmp_path: Path) -> None:
+    c = toy.bone_and_muscle(tmp_path).revise("thin", delta=np.array([1.0, 2.0]))
+    folder, sibling, store = tmp_path / "a", tmp_path / "b", tmp_path / "store"
+    for branch in (folder, sibling):
+        kata.save(c, branch, store=store, cache="none")
+    (original,) = (store / "arrays").glob("*.npy")
+    kata.save(c.revise("thin", delta=np.array([3.0, 4.0])), folder, store=store, cache="none")
+    assert original.is_file()
+    reopened = kata.open(sibling, c.library, store=store, cache=False)
     assert toy.xs(reopened["M"]) == toy.xs(c["M"])
 
 
