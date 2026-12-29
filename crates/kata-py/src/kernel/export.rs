@@ -211,7 +211,7 @@ pub(super) fn kernel_export_glb<'py>(
             spring_bones,
             mapping,
             expression_options,
-            first_person: BTreeMap::new(),
+            ..PartTree::default()
         };
         kata_export::core(&tree, shading_policy).map_err(RunError::Export)
     })?;
@@ -289,6 +289,7 @@ pub(super) fn kernel_export_vrm<'py>(
             mapping,
             expression_options,
             first_person,
+            ..PartTree::default()
         };
         kata_export::export_mtoon(
             &tree,

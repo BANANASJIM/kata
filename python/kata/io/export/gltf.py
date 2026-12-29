@@ -306,6 +306,33 @@ def _first_person_modes(
     return modes
 
 
+_HALF_TURN_DEGREES = 180
+
+
+def _look_at_ranges(ranges: float | Mapping[str, float] | None) -> dict[str, float] | None:
+    if ranges is None:
+        return None
+    directions = ("horizontal_inner", "horizontal_outer", "vertical_up", "vertical_down")
+    axes = ("horizontal", "vertical")
+    supplied = ranges if isinstance(ranges, Mapping) else dict.fromkeys(axes, ranges)
+    for key, degrees in supplied.items():
+        if key not in (*directions, *axes):
+            message = f"unknown look_at_ranges direction {key!r}, expected one of {(*directions, *axes)}"
+            raise ValueError(message)
+        if isinstance(degrees, bool) or not isinstance(degrees, int | float | np.integer | np.floating):
+            message = f"look_at_ranges[{key!r}] must be a number of degrees, got {degrees!r}"
+            raise TypeError(message)
+        if not 0 < degrees <= _HALF_TURN_DEGREES:
+            message = f"look_at_ranges[{key!r}] must be in (0, {_HALF_TURN_DEGREES}] degrees, got {degrees!r}"
+            raise ValueError(message)
+    result = {}
+    for direction in directions:
+        key = direction if direction in supplied else direction.split("_")[0]
+        if key in supplied:
+            result[direction] = float(supplied[key])
+    return result or None
+
+
 def export_vrm(  # noqa: PLR0913
     values: Mapping[str, Value],
     *,
@@ -319,6 +346,7 @@ def export_vrm(  # noqa: PLR0913
     shading_normals: Literal["bake_to_normal", "keep"] = "bake_to_normal",
     look_at: Literal["auto", "expression", "bone"] = "auto",
     look_at_output_scale: float | None = None,
+    look_at_ranges: float | Mapping[str, float] | None = None,
     first_person: Mapping[str, FirstPersonType] | None = None,
     _preview: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
@@ -351,6 +379,10 @@ def export_vrm(  # noqa: PLR0913
     binds to use the turns of the same name from `expression`.
     `"bone"` needs both eye bones. An explicit `look_at_output_scale` selects bones in `"auto"` and conflicts
     with `"expression"`. It sets the eye turn in degrees at maximum input (above 0 through 90, default 10 in vrm1).
+    `look_at_ranges` sets input angles in degrees (above 0 through 180). Pass one number or a mapping with
+    `horizontal`, `vertical` or individual directions (`horizontal_inner`, `horizontal_outer`, `vertical_up`,
+    `vertical_down`). Individual directions take precedence. Unspecified angles use expression turns or the profile.
+    By default a VRM import supplies the gaze mode, origin and range maps from the `look_at` Data slot.
     Returns `(vrm_bytes, report)` with keys `losses`, `defaults`, `warnings`, `exported`, `skipped`, `manifest`.
     """
     if normals not in ("transform", "recompute"):
@@ -365,6 +397,7 @@ def export_vrm(  # noqa: PLR0913
     if look_at not in ("auto", "expression", "bone"):
         message = f"unknown look_at mode {look_at!r}, expected 'auto', 'expression' or 'bone'"
         raise ValueError(message)
+    ranges = _look_at_ranges(look_at_ranges)
     if look_at == "expression" and look_at_output_scale is not None:
         message = "look_at_output_scale sets a bone angle and cannot be used with look_at='expression'"
         raise ValueError(message)
@@ -410,6 +443,8 @@ def export_vrm(  # noqa: PLR0913
         shading_normals=shading_normals,
         gaze={
             "mode": look_at,
+            "ranges": ranges,
+            "imported": _resolve_optional_data(values, "look_at", None, manifest),
             "turns": gaze_turns,
             "lids": [path for path, slot in collected.slots().items() if delivery.parts[slot].whole.get("eyes")],
         },

@@ -41,6 +41,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     let mut parts = vrm::Parts {
         joints: named,
         materials: library.names.clone(),
+        images: library.image_names,
         ..vrm::Parts::default()
     };
 
@@ -118,6 +119,8 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         tree.mapping = mapping;
         tree.expression_options = expression_options;
         edge.first_person(&parts, &mut tree, &mut report);
+        edge.meta(&parts, &mut tree, &mut report);
+        edge.look_at(&mut tree, &mut report);
     }
     Ok((tree, report))
 }

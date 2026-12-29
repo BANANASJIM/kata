@@ -76,8 +76,10 @@ def test_eye_rig_gaze_validates(tmp_path: Path, mode: Literal["auto", "expressio
         assert "joint turns of eye.look_" not in str(report)
         assert "no expression drives _vrm" not in str(report)
         assert "mid-gaze" not in str(report)
-        for name in LOOKS.values():
-            assert all(0 <= row["weight"] <= 1 for row in preset[name]["morphTargetBinds"])
+    for name in LOOKS.values():
+        binds = preset[name]["morphTargetBinds"]
+        assert binds
+        assert all(0 <= row["weight"] <= 1 for row in binds)
     file = tmp_path / "gaze.vrm"
     file.write_bytes(data)
     assert _validate_vrm(file)["issues"]["numErrors"] == 0
@@ -349,6 +351,19 @@ def test_invalid_gaze_mode_is_rejected(bad: object) -> None:
         kata.map_for_export({}, "vrm1", **options)
 
 
+@pytest.mark.parametrize("bad", [0, -1, 180.1, np.nan, np.inf, {"vertical": 0}, {"up": 10}])
+def test_invalid_gaze_ranges_are_rejected(bad: float | dict[str, float]) -> None:
+    with pytest.raises(ValueError, match="look_at_ranges"):
+        kata.export_vrm({}, meta=META, look_at_ranges=bad)
+
+
+@pytest.mark.parametrize("bad", [True, "15", {"horizontal": False}, {"vertical_down": None}])
+def test_gaze_ranges_require_numbers(bad: object) -> None:
+    options: dict[str, Any] = {"look_at_ranges": bad}
+    with pytest.raises(TypeError, match="look_at_ranges"):
+        kata.export_vrm({}, meta=META, **options)
+
+
 def test_impossible_gaze_requests_are_rejected() -> None:
     with pytest.raises(ValueError, match="look_at_output_scale"):
         kata.export_vrm({}, meta=META, look_at="expression", look_at_output_scale=10)
@@ -356,6 +371,30 @@ def test_impossible_gaze_requests_are_rejected() -> None:
         kata.export_vrm({"skeleton": _bones()}, meta=META, look_at="bone")
     with pytest.raises(ValueError, match="gaze morph"):
         kata.export_vrm(_mixed(), meta=META, look_at="expression")
+    options: dict[str, Any] = {"look_at_ranges": 30}
+    with pytest.raises(ValueError, match="look_at_ranges"):
+        kata.export({}, "gltf", **options)
+
+
+def test_imported_look_at_without_type_defaults_to_bone_in_expression_mode() -> None:
+    values = _mixed()
+    values["look_at"] = Data(
+        {
+            "rangeMapHorizontalInner": {"inputMaxValue": 40, "outputScale": 15},
+            "rangeMapVerticalUp": {"inputMaxValue": 30, "outputScale": 15},
+        }
+    )
+    mapping = {"expressions": {"eye.look_up": [{"part": "strip", "morph": "lift", "weight": 0.4}]}}
+    expr_vrm, _ = kata.export_vrm(values, meta=META, mapping=mapping, look_at="expression")
+    expr_look = _vrm(expr_vrm)["lookAt"]
+    assert expr_look["type"] == "expression"
+    for direction in ("HorizontalInner", "HorizontalOuter", "VerticalUp", "VerticalDown"):
+        assert expr_look[f"rangeMap{direction}"] == {"inputMaxValue": 90, "outputScale": 1}
+    bone_vrm, _ = kata.export_vrm(values, meta=META, mapping=mapping, look_at="bone")
+    bone_look = _vrm(bone_vrm)["lookAt"]
+    assert bone_look["type"] == "bone"
+    assert bone_look["rangeMapHorizontalInner"] == {"inputMaxValue": 40, "outputScale": 15}
+    assert bone_look["rangeMapVerticalUp"] == {"inputMaxValue": 30, "outputScale": 15}
 
 
 @pytest.mark.parametrize(

@@ -317,7 +317,25 @@ def test_read_vrm_keeps_mapping_and_drivers(tmp_path: Path) -> None:
     assert isinstance(material, Data)
     assert "kata_toon" in material.value
     assert material.value["kata_toon"]["shade_color"] == pytest.approx((0.8, 0.7, 0.7))
-    assert any("VRMC_vrm meta" in note for note in report["losses"])
+    meta = values["meta"]
+    assert isinstance(meta, Data)
+    assert meta.value == {"name": "test"}
+    assert not any("VRMC_vrm meta" in note for note in report["losses"])
+
+
+@pytest.mark.parametrize("thumbnail", [-1, 2, "0", None])
+def test_vrm_invalid_thumbnail_and_look_at_report_losses(thumbnail: object) -> None:
+    doc = _skinned_gltf(vrm=True)
+    extension = doc["extensions"]["VRMC_vrm"]
+    extension["meta"]["thumbnailImage"] = thumbnail
+    extension["lookAt"] = []
+    values, report = kata.io.external.read_model(json.dumps(doc).encode())
+    meta = values["meta"]
+    assert isinstance(meta, Data)
+    assert meta.value == {"name": "test"}
+    assert "look_at" not in values
+    for key in ("meta.thumbnailImage", "lookAt"):
+        assert any(key in loss for loss in report["losses"])
 
 
 def test_read_fbx(tmp_path: Path) -> None:
