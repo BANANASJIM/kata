@@ -228,13 +228,17 @@ impl Eye<'_> {
             clearance: Clearance::default(),
             ..*self
         };
-        let Some(mut skins) = Skins::new(mesh, &self.xyz, self.scale, self.o.side) else {
+        let Some(mut skins) = Skins::new(mesh, &self.xyz, self.scale, self.o) else {
             return true;
         };
-        let [up, down] = eye
-            .looks(follow, field)
-            .map(|(_, delta)| near_skin(mesh, &self.xyz, self.scale, |v| delta[v]));
-        skins.follow([down, up]);
+        let ring = self.o.ring();
+        let [up, down] = eye.looks(follow, field).map(|(_, delta)| {
+            (
+                near_skin(mesh, &self.xyz, self.scale, |v| delta[v]),
+                ring.iter().map(|&v| self.xyz[v] + delta[v] / self.scale).collect(),
+            )
+        });
+        skins.follow([down.0, up.0], [down.1, up.1]);
         // Half the way it may sink is left over, for one who follows a rounded number.
         support.optic_setback(self.t, &d, turn, &skins, 0.) <= self.t.motion.sink / 2.
     }

@@ -153,14 +153,6 @@ pub fn rig(
     }
 
     let meta = frame.meta(&d);
-    let mut warnings = Vec::new();
-    if !authored.kept.is_empty() {
-        warnings.push(format!(
-            "{} stay as the face has them. Pass them in lips to make them anew.",
-            authored.kept.join(", ")
-        ));
-    }
-
     let owned_morphs: BTreeSet<String> = data
         .visemes
         .keys()
@@ -169,11 +161,11 @@ pub fn rig(
         .cloned()
         .collect();
 
-    warnings.extend(authored.warnings);
     let mut report = json!({
         "design": d,
         "meta": meta,
         "lips": authored.told,
+        "kept": authored.kept,
         "sealed": sealed,
         "attachments": attachment_drivers(&face, &opening, &frame, &expressions, &data.layers, head, jaw),
         "audit_weights": data.motion.audit_weights,
@@ -189,8 +181,8 @@ pub fn rig(
             "visemes": authored.measurements,
         },
     });
-    if !warnings.is_empty() {
-        report["warnings"] = json!(warnings);
+    if !authored.warnings.is_empty() {
+        report["warnings"] = json!(authored.warnings);
     }
 
     drawn.remove(REST);

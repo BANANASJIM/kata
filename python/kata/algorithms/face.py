@@ -791,7 +791,8 @@ def mouth_rig(  # noqa: PLR0913
     upper arch stays fixed on the head, while the lower arch and tongue follow the jaw pivot.
 
     Re-running `mouth_rig` on a previously rigged face preserves hand-sculpted edits made to generated morphs unless
-    their state is explicitly redrawn in `lips`.
+    their state is explicitly redrawn in `lips`. Pre-authored mouth morphs already present on the input face are
+    retained unless redrawn in `lips` and listed in `report["kept"]`.
 
     See also: `mouth_layers` for the oral cavity, stylized dental arches, and tongue; `expression_mix`.
 

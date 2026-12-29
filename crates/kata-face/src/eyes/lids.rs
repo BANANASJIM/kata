@@ -92,11 +92,14 @@ pub struct State {
 }
 
 impl State {
-    /// The lids meet over the eye on a line whose depth the tool chooses, so it may move the line clear of the eye.
+    /// A non-blink state whose depth the tool chooses, so it may lift the lids clear of the eye.
     #[must_use]
     pub fn raises(&self, name: &str) -> bool {
-        let shallow = |line: &Line| !self.drawn || line.iter().all(|p| p.len() == 2);
-        ![BLINK, HALF].contains(&name) && matches!(&self.lid, Lid::Both(line) if shallow(line))
+        let moves = match &self.lid {
+            Lid::Both(_) => true,
+            Lid::Each(each) => each.upper.is_some() || each.lower.is_some(),
+        };
+        moves && ![BLINK, HALF].contains(&name) && !self.fixed(name)
     }
 
     /// The caller drew the depth too, so the line stays where it is whatever shows through the lids.
@@ -844,5 +847,59 @@ mod tests {
         assert_eq!(at, [0., 0., 1.]);
         assert_eq!(read(&at, &points, 0.5), DVec3::new(1., 1., 0.));
         assert_eq!(read(&at, &points, 1.), points[2]);
+    }
+
+    #[test]
+    fn raises_covers_shallow_both_and_each_states_only() {
+        let line2 = || vec![vec![0., 0.], vec![1., 0.]];
+        let line3 = || vec![vec![0., 0., 0.], vec![1., 0., 0.]];
+        let make = |lid, drawn| State {
+            lid,
+            drawn,
+            mirrored: false,
+        };
+        assert!(make(Lid::Both(line2()), false).raises("eye.smile"));
+        assert!(
+            make(
+                Lid::Each(Each {
+                    upper: Some(line2()),
+                    lower: Some(line2())
+                }),
+                false
+            )
+            .raises("eye.wide")
+        );
+        assert!(
+            make(
+                Lid::Each(Each {
+                    upper: Some(line2()),
+                    lower: None
+                }),
+                true
+            )
+            .raises("eye.wide")
+        );
+        assert!(
+            !make(
+                Lid::Each(Each {
+                    upper: Some(line3()),
+                    lower: None
+                }),
+                true
+            )
+            .raises("eye.wide")
+        );
+        assert!(
+            !make(
+                Lid::Each(Each {
+                    upper: None,
+                    lower: None
+                }),
+                true
+            )
+            .raises("eye.wide")
+        );
+        assert!(!make(Lid::Both(line2()), false).raises(BLINK));
+        assert!(!make(Lid::Both(line2()), false).raises(HALF));
     }
 }

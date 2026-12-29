@@ -114,3 +114,76 @@ def test_impossible_white_depth_keeps_the_rig_buildable(turn: int, track: float)
     face.eye_layers(values["face"], values["skeleton"])
     _, rerig = face.eye_rig(values["face"], values["skeleton"])
     assert rerig["design"]["sclera_depth"] == resolved["sclera_depth"]
+
+
+def test_wide_and_each_lid_states_clear_iris_in_surprised() -> None:
+    # A shallow curved face with a tight lid radius and flat iris causes lowered/widened Lid::Each states
+    # (eye.wide, eye.squint, eye.angry, eye.sad) to dip behind the iris unless clear_raised_lids raises them.
+    head = face_mask()
+    design = {
+        "gaze_mode": "morph",
+        "turn_deg": 12.0,
+        "iris_depth": 0.04,
+        "sclera_depth": 0.14,
+        "lid_depth": 0.008,
+        "anatomy": {"lid_radius": 0.65, "iris_flatten": 1.0},
+    }
+    values, report = face.eye_rig(head, design=design)
+    skeleton, table = values["skeleton"], values["expressions"]
+    parts, _ = face.eye_layers(values["face"], skeleton, roles=["iris", "cornea"])
+    assert not any("protrude" in w for w in report.get("warnings", ()))
+
+    for state in ("eye.wide", "eye.squint", "eye.angry", "eye.sad", "eye.smile", "eye.wink"):
+        for yaw, pitch in ((0.0, 0.0), (12.0, 0.0), (-12.0, 0.0), (0.0, 12.0), (0.0, -12.0)):
+            gaze = face.eye_gaze(skeleton, table, yaw=yaw, pitch=pitch, mix={state: 1.0})
+            bones = rig.pose_skeleton(skeleton, pose=gaze)
+            posed_face = skin.pose_skin(values["face"], bones, pose=gaze, rest=skeleton)
+            for role, part in parts.items():
+                posed_part = skin.pose_skin(part, bones, pose=gaze, rest=skeleton)
+                assert len(mesh.intersecting_faces(posed_part, posed_face, touch=0)["crossing"]) == 0, (
+                    state,
+                    role,
+                    yaw,
+                    pitch,
+                )
+
+
+def test_optic_setback_clears_lid_return_across_swept_morph_gaze() -> None:
+    # Recess a subset of opening rim vertices backward so swept iris/cornea chords pass over them between disk probes.
+    head = face_mask()
+    pos = head.point["position"].astype(float).copy()
+    rim_mask = (np.abs(np.abs(pos[:, 0]) - 0.035) < 0.014) & (np.abs(pos[:, 1] - 0.006) < 0.007)
+    # Recess upper-outer opening rim vertices relative to surrounding face skin.
+    recess = rim_mask & (pos[:, 1] > 0.007) & (np.abs(pos[:, 0]) > 0.035)
+    pos[recess, 2] -= 0.0018
+    recessed = head.replace(point={"position": pos.astype(np.float32)})
+
+    seal_gap_m = 0.00005
+    design = {
+        "gaze_mode": "morph",
+        "turn_deg": 14.0,
+        "iris_depth": 0.06,
+        "sclera_depth": 0.16,
+        "lid_depth": 0.012,
+        "seal_gap_m": seal_gap_m,
+        "anatomy": {"lid_radius": 0.85, "iris_flatten": 1.0},
+    }
+    values, rig_report = face.eye_rig(recessed, design=design)
+    skeleton, table = values["skeleton"], values["expressions"]
+    parts, layer_report = face.eye_layers(values["face"], skeleton, roles=["lid", "iris", "cornea", "sclera"])
+
+    for rep in (rig_report, layer_report):
+        assert not any("lid return still crosses" in w for w in rep.get("warnings", ()))
+        for side in ("L", "R"):
+            residuals = [s["residual_m"] for s in rep["clearance"][side] if s["residual_m"] is not None]
+            assert residuals
+            assert min(residuals) >= seal_gap_m - 1e-6, (side, min(residuals))
+
+    for yaw, pitch in itertools.product((-14.0, 0.0, 14.0), repeat=2):
+        for blink in (0.0, 0.5, 1.0):
+            gaze = face.eye_gaze(skeleton, table, yaw=yaw, pitch=pitch, blink=blink)
+            bones = rig.pose_skeleton(skeleton, pose=gaze)
+            lid = skin.pose_skin(parts["lid"], bones, pose=gaze, rest=skeleton)
+            for role in ("iris", "cornea"):
+                optic = skin.pose_skin(parts[role], bones, pose=gaze, rest=skeleton)
+                assert len(mesh.intersecting_faces(optic, lid, touch=0)["crossing"]) == 0, (role, yaw, pitch, blink)

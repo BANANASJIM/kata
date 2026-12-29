@@ -98,28 +98,108 @@ def _curves(driver: Geometry) -> dict[str, list[dict[str, Any]]]:
     return {stem: [next(rows) for _ in marks] for stem, marks in lines.items()}
 
 
-def _overlays(states: Mapping[str, NDArray[np.float64]]) -> tuple[tuple[str, str], ...]:
+_DERIVED_COMPOUNDS: dict[str, tuple[tuple[str, float], ...]] = {
+    "mouth.open_smile": (("mouth.open", 0.5), ("mouth.smile", 0.5)),
+    "mouth.surprised": (("mouth.oh", 1.0),),
+    "eye.half": (("eye.blink", 0.5), ("eye.blink_arc", 1.0)),
+}
+_MIN_MIX_TERMS = 2
+_MIN_TRIPLE_TERMS = 3
+
+
+def _arc_pair(first: str, second: str) -> tuple[str, str] | None:
+    """Normalize a `(blink, blink_arc)` pair in either order, or return None for non-arc pairs."""
+    for suffix in ("", ".L", ".R"):
+        pair = (f"eye.blink{suffix}", f"eye.blink_arc{suffix}")
+        if {first, second} == set(pair):
+            return pair
+    return None
+
+
+def _expand_term(expr: str, weight: float, side: str, states: Mapping[str, Any]) -> tuple[tuple[str, float], ...]:
+    if side and f"{expr}.{side}" in states:
+        return ((f"{expr}.{side}", weight),)
+    if expr in states:
+        return ((expr, weight),)
+    if expr in _DERIVED_COMPOUNDS:
+        out: list[tuple[str, float]] = []
+        for sub, factor in _DERIVED_COMPOUNDS[expr]:
+            out.extend(_expand_term(sub, weight * factor, side, states))
+        return tuple(out)
+    return ()
+
+
+def _merge_terms(groups: Sequence[tuple[tuple[str, float], ...]]) -> tuple[tuple[str, float], ...]:
+    merged: dict[str, float] = {}
+    for group in groups:
+        for name, weight in group:
+            if weight > 0.0:
+                merged[name] = merged.get(name, 0.0) + weight
+    return tuple(sorted(merged.items()))
+
+
+def _compound_mixes(
+    compounds: Mapping[str, Mapping[str, float]],
+    states: Mapping[str, NDArray[np.float64]],
+    arc_sets: set[frozenset[str]],
+) -> tuple[tuple[tuple[str, float], ...], ...]:
+    mixes: list[tuple[tuple[str, float], ...]] = []
+    for recipe in compounds.values():
+        if not recipe:
+            continue
+        for side in (*SIDES, ""):
+            groups = [
+                terms for expr, weight in recipe.items() if (terms := _expand_term(expr, float(weight), side, states))
+            ]
+            if len(groups) < _MIN_MIX_TERMS:
+                continue
+            candidates = [_merge_terms(groups)]
+            if len(groups) >= _MIN_TRIPLE_TERMS:
+                candidates.extend(_merge_terms(pair) for pair in itertools.combinations(groups, 2))
+            mixes.extend(
+                cand
+                for cand in candidates
+                if len(cand) >= _MIN_MIX_TERMS and frozenset(name for name, _ in cand) not in arc_sets
+            )
+    return tuple(dict.fromkeys(mixes))
+
+
+def _overlays(
+    states: Mapping[str, NDArray[np.float64]],
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[tuple[str, float], ...], ...], tuple[tuple[str, str], ...]]:
+    exprs = native.protocol()["expressions"]
     pairs: list[tuple[str, str]] = []
-    for rule in native.protocol()["expressions"]["overlays"]:
+    for rule in exprs["overlays"]:
         prefixes, exclude = tuple(rule["prefixes"]), tuple(rule["exclude"])
         overlays = [state for state in states if state.startswith(prefixes)]
         pairs.extend((state, overlay) for state in states if not state.startswith(exclude) for overlay in overlays)
-    return tuple(pairs)
+    arcs = [
+        (blink, arc)
+        for suffix in ("", *(f".{s}" for s in SIDES))
+        if (blink := f"eye.blink{suffix}") in states and (arc := f"eye.blink_arc{suffix}") in states
+    ]
+    arc_sets = {frozenset(pair) for pair in arcs}
+    mixes = _compound_mixes(exprs.get("compounds", {}), states, arc_sets)
+    return tuple(dict.fromkeys(pairs)), mixes, tuple(dict.fromkeys(arcs))
 
 
-def _state_pairs(co_active: object) -> tuple[tuple[str, str], ...]:
+def _state_pairs(co_active: object) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str], ...]]:
     if isinstance(co_active, str | bytes | bytearray) or not isinstance(co_active, Sequence):
         message = "co_active must be a sequence of pairs of morph names"
         raise TypeError(message)
-    pairs = []
+    pairs: list[tuple[str, str]] = []
+    arcs: list[tuple[str, str]] = []
     for index, pair in enumerate(co_active):
         match pair:
             case [str() as first, str() as second]:
-                pairs.append((first, second))
+                if arc := _arc_pair(first, second):
+                    arcs.append(arc)
+                else:
+                    pairs.append((first, second))
             case _:
                 message = f"co_active[{index}] must be a pair of morph names, got {pair!r}"
                 raise ValueError(message)
-    return tuple(pairs)
+    return tuple(pairs), tuple(dict.fromkeys(arcs))
 
 
 class _Desk:
@@ -141,13 +221,24 @@ class _Desk:
         }
         points = np.asarray(driver.point["position"], dtype=float)
         hinge = np.asarray(driver.point.get("hinge", np.zeros_like(points)), dtype=float)
-        pairs = _overlays(states) if co_active is None else _state_pairs(co_active)
+        if co_active is None:
+            pairs, mixes, arcs = _overlays(states)
+        else:
+            pairs, arcs = _state_pairs(co_active)
+            mixes = ()
         shading = None
         if "shading_normal" in driver.corner:
             corners = packing.fan(np.arange(len(driver.corner["point"])), driver.face["size"])
             shading = driver.corner["shading_normal"][corners]
         self.surface = stroke_kernel.Surface(
-            points, packing.triangles(driver), states, hinge, co_active=pairs, shading=shading
+            points,
+            packing.triangles(driver),
+            states,
+            hinge,
+            co_active=pairs,
+            co_mixes=mixes,
+            arc_pairs=arcs,
+            shading=shading,
         )
         self.marks = _curves(driver)
         self.size = float(np.linalg.norm(np.ptp(points, axis=0)))
@@ -522,8 +613,9 @@ def layer_strip(  # noqa: PLR0913
       it. On a thick one `v` goes over the front to 0.5 and back behind it to 1; of a lash the front is the lower face,
       from the lid to the edge, and the back the upper one.
 
-    `co_active` lists pairs of driver morph names to check together at full weight under sliding and hanging strokes.
-    By default the expression protocol supplies these pairs. Pass an empty list to check only single morphs.
+    `co_active` lists pairs of driver morph names to check together under sliding and hanging strokes. By default the
+    expression protocol supplies overlay pairs, weighted compound mixes, and quadratic `(eye.blink, eye.blink_arc)`
+    arcs. Pass an empty list to check only single morphs.
 
     Of two strokes on the skin that cross, the later one lies on top. Give a part drawn over another a larger `lift_m`.
 

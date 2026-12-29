@@ -304,7 +304,8 @@ fn existing_hand_authored_face_morphs_are_preserved_until_overridden() {
             .iter()
             .all(|d| (d[1] - 0.002).abs() < 1e-7)
     );
-    assert!(found.report["warnings"].to_string().contains("mouth.smile"));
+    assert_eq!(found.report["kept"], json!(["mouth.smile"]));
+    assert!(found.report.get("warnings").is_none());
 }
 
 #[test]
