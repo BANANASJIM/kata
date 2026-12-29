@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import pytest
 
-from kata.algorithms import face, mesh, rig, skin, surface
+from kata.algorithms import expression, face, mesh, rig, skin, surface
 from kata.core import packing
 from kata.core.value import Data, Geometry, Skeleton
 from kata.kernels import native
@@ -488,3 +488,63 @@ def test_eye_backing_tucked_lip_clears_morphing_lid_wall_across_gaze() -> None:
         assert isinstance(table, Data)
         parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera", "lid"], backing=True)
         _assert_backing_clear_across_poses(g, skeleton, table, parts, check_lid=True)
+
+
+def test_eye_backing_clears_brow_morphs_and_angry_sad_compounds() -> None:
+    head = face_mask()
+    design = {
+        "gaze_mode": "morph",
+        "turn_deg": 10.0,
+        "iris_depth": 0.14,
+        "sclera_depth": 0.26,
+        "lid_depth": 0.04,
+        "lid_shadow": 0.0,
+    }
+    eyes, _ = face.eye_rig(head, design=design)
+    eye_face, skeleton, eye_table = eyes["face"], eyes["skeleton"], eyes["expressions"]
+    assert isinstance(eye_face, Geometry)
+    assert isinstance(skeleton, Skeleton)
+    assert isinstance(eye_table, Data)
+
+    brows, _ = face.brow_rig(eye_face, brows={"rest": [[0.014, 0.024], [0.032, 0.026], [0.054, 0.016]]})
+    g, brow_table = brows["face"], brows["expressions"]
+    assert isinstance(g, Geometry)
+    assert isinstance(brow_table, Data)
+
+    table, _ = expression.expression_mix([eye_table, brow_table], compounds=True)
+    parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera", "lid"], backing=True)
+    backing = parts["backing"]
+
+    assert len(mesh.intersecting_faces(backing, touch=0)["crossing"]) == 0
+    for role in ("iris", "sclera", "lid"):
+        assert len(mesh.intersecting_faces(backing, parts[role], touch=0)["crossing"]) == 0, role
+
+    bp = backing.point["position"]
+    half = len(bp) // 2
+    sym_m = float(np.linalg.norm(bp[:half] - bp[half:] * np.array([-1.0, 1.0, 1.0]), axis=1).max())
+    assert sym_m < 5e-4, sym_m
+
+    pose_specs: list[tuple[str, dict[str, Any]]] = [
+        ("rest", {}),
+        ("blink", {"blink": 1.0}),
+        ("half_blink", {"blink": 0.5}),
+        ("brow.angry", {"mix": {"brow.angry": 1.0}}),
+        ("brow.sad", {"mix": {"brow.sad": 1.0}}),
+        ("brow.up", {"mix": {"brow.up": 1.0}}),
+        ("brow.down", {"mix": {"brow.down": 1.0}}),
+        ("brow.surprised", {"mix": {"brow.surprised": 1.0}}),
+        ("cheek.squint", {"mix": {"cheek.squint": 1.0}}),
+        ("angry", {"mix": {"eye.angry": 1.0, "brow.angry": 1.0}}),
+        ("sad", {"mix": {"eye.sad": 1.0, "brow.sad": 1.0}}),
+        ("surprised", {"mix": {"eye.wide": 1.0, "brow.up": 1.0}}),
+        ("happy", {"mix": {"eye.smile": 1.0, "brow.up": 1.0}}),
+    ]
+    for name, kwargs in pose_specs:
+        gaze = face.eye_gaze(skeleton, table, **kwargs)
+        bones = rig.pose_skeleton(skeleton, pose=gaze)
+        posed_face = skin.pose_skin(g, bones, pose=gaze, rest=skeleton)
+        posed_lid = skin.pose_skin(parts["lid"], bones, pose=gaze, rest=skeleton)
+        assert len(mesh.intersecting_faces(backing, posed_face, touch=0)["crossing"]) == 0, name
+        assert len(mesh.intersecting_faces(backing, posed_lid, touch=0)["crossing"]) == 0, name
+
+    _assert_socket_sightlines_closed(g, parts, include_lid=True)
