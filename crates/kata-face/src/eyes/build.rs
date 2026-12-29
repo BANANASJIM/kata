@@ -47,7 +47,8 @@ fn sync(
     data: &super::data::Data,
     pair: &[super::opening::Opening],
     own: Option<&surfaces::Surfaces>,
-) -> Result<(), Error> {
+    fit: &mut super::FitReport,
+) -> Result<Value, Error> {
     let xyz = positions(face);
     let mut eyes = Vec::new();
     for o in pair {
@@ -69,6 +70,10 @@ fn sync(
         let frames = [0, 1].map(|i| (eyes[i].world_pivot(), eyes[i].pole()));
         gaze::pivots(tree, data, frames)?;
     }
+    let mut clearance = json!({});
+    for eye in &mut eyes {
+        clearance[eye.o.side] = json!(eye.fit_wall(face, fit));
+    }
     drop(eyes);
     face.attributes
         .insert(HINGE.into(), Attribute::floats(3, hinge.into_flattened()));
@@ -77,7 +82,7 @@ fn sync(
         face.joints = Some(vec![[head, 0, 0, 0]; face.positions.len()].into());
         face.weights = Some(vec![[1., 0., 0., 0.]; face.positions.len()].into());
     }
-    Ok(())
+    Ok(clearance)
 }
 
 /// Where what looks like a part of the eye is drawn instead.
@@ -107,8 +112,10 @@ pub fn rig(
     design: Option<&Value>,
     lids: &Lids,
 ) -> Result<(Mesh, Skeleton, Rigged), Error> {
-    let data = data()?;
+    let mut data = data()?;
     let mut d = data.resolve(known.as_ref().map(|k| &k.design), design)?;
+    data.mesh.resolve_side_wrap(&d);
+    data.probe = data.mesh;
     let mut tree = context.tree();
     let own = surfaces::gather(&tree, &data.face, &d, &data)?;
     let mut pair = openings(&face)?;
@@ -127,7 +134,11 @@ pub fn rig(
     }
     d.place(&pair[0], &face)?;
     let fitted = motion::fit(&mut face, &pair, &mut d, &data, &drawn, own.as_ref(), &mut fit)?;
-    sync(&mut tree, &mut face, &d, &data, &pair, own.as_ref())?;
+    let mut report = json!({"design": d, "lids": fitted.told});
+    if let Some(blink) = fitted.blink {
+        blink.annotate(&mut report);
+    }
+    report["clearance"] = sync(&mut tree, &mut face, &d, &data, &pair, own.as_ref(), &mut fit)?;
     rim::name(&mut face, &pair);
     let expressions = expressions(
         face.morphs.iter().map(|(name, _)| name.as_str()),
@@ -135,7 +146,6 @@ pub fn rig(
         &data,
         d.yaw_gain() > 0.,
     );
-    let mut report = json!({"design": d, "lids": fitted.told});
     fit.annotate(&mut report);
     drawn.retain(|name, _| lids::parted(name).0 != lids::REST);
     let (middle, width) = (pair[0].middle(&face), pair[0].width);
@@ -161,6 +171,54 @@ pub struct Selection {
     groups: Option<BTreeSet<String>>,
     roles: Option<BTreeSet<String>>,
     tessellation: Option<Value>,
+    #[serde(default)]
+    per_side: bool,
+    #[serde(default)]
+    backing: bool,
+}
+
+impl Selection {
+    fn resolve(self, data: &super::data::Data) -> Result<(BTreeSet<String>, BTreeSet<String>), Error> {
+        let groups = match (self.groups, &self.roles) {
+            (Some(_), Some(_)) => return Err(input("choose groups or roles")),
+            (Some(groups), None) => groups,
+            (None, roles) => data
+                .groups
+                .iter()
+                .filter(|(_, members)| roles.as_ref().is_none_or(|r| members.iter().any(|m| r.contains(m))))
+                .map(|(k, _)| k.clone())
+                .collect(),
+        };
+        let mut roles = BTreeSet::new();
+        for group in &groups {
+            roles.extend(
+                data.groups
+                    .get(group)
+                    .ok_or_else(|| {
+                        let known: Vec<_> = data.groups.keys().map(String::as_str).collect();
+                        input(format!(
+                            "no eye group {group}; the groups are {}. {STROKES}",
+                            known.join(", ")
+                        ))
+                    })?
+                    .iter()
+                    .cloned(),
+            );
+        }
+        if let Some(selected) = self.roles {
+            if let Some(role) = selected.difference(&roles).next() {
+                let known: Vec<_> = data.groups.values().flatten().map(String::as_str).collect();
+                return Err(input(format!(
+                    "no eye role {role}; the roles are {}. {STROKES}",
+                    known.join(", ")
+                )));
+            }
+            roles = selected;
+        } else if !self.backing {
+            roles.remove("backing");
+        }
+        Ok((groups, roles))
+    }
 }
 
 pub fn layers(
@@ -172,56 +230,33 @@ pub fn layers(
 ) -> Result<(BTreeMap<String, Mesh>, Value), Error> {
     let tree = context.tree();
     let mut data = data()?;
-    let tessellation = data.resolve_tessellation(selection.tessellation.as_ref())?;
-    data.mesh = tessellation;
+    data.mesh = data.resolve_tessellation(selection.tessellation.as_ref())?;
     let pair = openings(face)?;
     let shared = data.resolve(Some(&known.design), None)?;
+    data.probe.resolve_side_wrap(&shared);
+    if selection
+        .tessellation
+        .as_ref()
+        .is_none_or(|spec| spec.get("iris").is_none())
+    {
+        data.mesh.resolve_side_wrap(&shared);
+    }
     let (d, changed) = local::resolve(&data, &shared, design, |d| d.place(&pair[0], face))?;
-    let groups = match (selection.groups, &selection.roles) {
-        (Some(_), Some(_)) => return Err(input("choose groups or roles")),
-        (Some(groups), None) => groups,
-        (None, roles) => data
-            .groups
-            .iter()
-            .filter(|(_, members)| roles.as_ref().is_none_or(|r| members.iter().any(|m| r.contains(m))))
-            .map(|(k, _)| k.clone())
-            .collect(),
-    };
+    let per_side = selection.per_side;
+    let (groups, mut roles) = selection.resolve(&data)?;
     generated(&shared, &groups)?;
-    let mut roles = BTreeSet::new();
-    for group in &groups {
-        roles.extend(
-            data.groups
-                .get(group)
-                .ok_or_else(|| {
-                    let known: Vec<_> = data.groups.keys().map(String::as_str).collect();
-                    input(format!(
-                        "no eye group {group}; the groups are {}. {STROKES}",
-                        known.join(", ")
-                    ))
-                })?
-                .iter()
-                .cloned(),
-        );
-    }
-    if let Some(selected) = selection.roles {
-        if let Some(role) = selected.difference(&roles).next() {
-            let known: Vec<_> = data.groups.values().flatten().map(String::as_str).collect();
-            return Err(input(format!(
-                "no eye role {role}; the roles are {}. {STROKES}",
-                known.join(", ")
-            )));
-        }
-        roles = selected;
-    }
     let own = surfaces::gather(&tree, &data.face, &shared, &data)?;
     let xyz = positions(face);
-    let frames = pair
+    let mut frames = pair
         .iter()
         .map(|o| Eye::new(&xyz, Some((face, &shared)), o, &d, &data, own.as_ref()))
         .collect::<Result<Vec<_>, _>>()?;
     let mut fit = super::FitReport::default();
-    for eye in &frames {
+    let mut clearance = json!({});
+    for eye in &mut frames {
+        if roles.contains("lid") {
+            clearance[eye.o.side] = json!(eye.fit_wall(face, &mut fit));
+        }
         eye.support.check(&eye.rim(), &d)?;
         if roles.contains("sclera") {
             fit.socket(eye);
@@ -230,10 +265,26 @@ pub fn layers(
             fit.iris(eye);
         }
     }
-    let built: Vec<_> = frames.iter().map(|eye| eye.layers(&groups)).collect();
+    let built: Vec<_> = frames
+        .iter()
+        .map(|eye| eye.layers(face, &groups, roles.contains("backing")))
+        .collect();
     let mut meshes = BTreeMap::new();
     for (at, (role, _)) in built[0].iter().enumerate() {
         if roles.remove(role) {
+            if per_side && role == "iris" {
+                for (eye, patches) in frames.iter().zip(&built) {
+                    let mesh = assemble::build(
+                        &tree,
+                        face,
+                        std::slice::from_ref(eye),
+                        std::slice::from_ref(patches),
+                        at,
+                    )?;
+                    meshes.insert(format!("iris.{}", eye.o.side), mesh);
+                }
+                continue;
+            }
             let mut mesh = assemble::build(&tree, face, &frames, &built, at)?;
             if role == "lid" {
                 rim::identify(&mut mesh, face, &pair);
@@ -241,7 +292,7 @@ pub fn layers(
             meshes.insert(role.clone(), mesh);
         }
     }
-    let mut report = json!({"empty":roles,"changed":changed,"design":d,"tessellation":tessellation});
+    let mut report = json!({"clearance":clearance,"empty":roles,"changed":changed,"design":d,"tessellation":data.mesh});
     fit.annotate(&mut report);
     Ok((meshes, report))
 }

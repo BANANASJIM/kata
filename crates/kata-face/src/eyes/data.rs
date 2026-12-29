@@ -33,6 +33,18 @@ pub struct Tessellation {
 }
 
 impl Tessellation {
+    /// Put an interior ring in each wrapped side fold so its curvature is sampled.
+    pub(super) fn resolve_side_wrap(&mut self, d: &Design) {
+        if let Some(widths) = d.anatomy.as_ref().and_then(|a| a.iris_side_wrap) {
+            for width in widths {
+                if width > 0. {
+                    let needed = (width.recip().floor() + 1.).min(MAX_DISK_RINGS as f64) as usize;
+                    self.iris[1] = self.iris[1].max(needed);
+                }
+            }
+        }
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         if !(3..=MAX_DISK_STEPS).contains(&self.iris[0]) || !(1..=MAX_DISK_RINGS).contains(&self.iris[1]) {
             return Err(input(format!(
@@ -174,6 +186,7 @@ pub struct Glint {
 #[derive(Deserialize)]
 pub struct Motion {
     pub clearance_steps: usize,
+    pub fold_radius: f64,
     /// How far an eye with a pivot of its own may be moved back to stay behind the skin, in opening widths.
     pub sink: f64,
     pub relax: kata_kernel::curves::Relaxation,
@@ -240,9 +253,18 @@ pub struct Surfaces {
     pub pivot: Option<Pivot>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GazeMode {
+    Bone,
+    Morph,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Design {
+    pub seal_gap_m: f64,
+    pub gaze_mode: GazeMode,
     pub anatomy: Option<Anatomy>,
     #[serde(default)]
     pub support: Option<Surfaces>,
@@ -275,6 +297,28 @@ pub struct Design {
 }
 
 impl Design {
+    fn validate_motion(&self) -> Result<(), Error> {
+        if self.gaze_mode == GazeMode::Morph && self.anatomy.is_none() {
+            return Err(input("morph gaze needs a fixed white with anatomy"));
+        }
+        if self.seal_gap_m < 0. || self.lid_depth < 0. {
+            return Err(input("seal_gap_m and lid_depth must be nonnegative"));
+        }
+        if self.pupil_taper.abs() > 1. {
+            return Err(input("pupil_taper must be in [-1, 1]"));
+        }
+        if self.toe_out.abs() >= 90. {
+            return Err(input("toe_out must be between -90 and 90 degrees"));
+        }
+        if self.ball_flatten > 1. {
+            return Err(input("use ball_flatten in (0,1]"));
+        }
+        if !(self.turn_deg > 0. && self.turn_deg < 90.) {
+            return Err(input("turn_deg must be between 0 and 90 degrees"));
+        }
+        Ok(())
+    }
+
     /// Turn an iris given in head space into shares of the opening it stands in.
     pub fn place(&mut self, left: &Opening, face: &Mesh) -> Result<(), Error> {
         let Some([x0, y0, x1, y1]) = self.iris_box.take() else {
@@ -303,7 +347,7 @@ impl Design {
     }
 
     pub(super) fn yaw_gain(&self) -> f64 {
-        if self.support.is_some() {
+        if self.support.is_some() || self.gaze_mode == GazeMode::Morph {
             0.
         } else if let Some(a) = &self.anatomy {
             a.yaw_track
@@ -417,19 +461,11 @@ impl Data {
                 return Err(input("sclera_depth and iris_depth must fit within anatomy.lid_radius"));
             }
         }
-        if design.toe_out.abs() >= 90. {
-            return Err(input("toe_out must be between -90 and 90 degrees"));
-        }
-        if design.ball_flatten > 1. {
-            return Err(input("use ball_flatten in (0,1]"));
-        }
-        if !(design.turn_deg > 0. && design.turn_deg < 90.) {
-            return Err(input("turn_deg must be between 0 and 90 degrees"));
-        }
+        design.validate_motion()?;
         let numbers = merged.as_object().expect("bundled design").iter().filter(|(name, _)| {
             !matches!(
                 name.as_str(),
-                "glints" | "lid_follow" | "anatomy" | "support" | "iris_box"
+                "glints" | "lid_follow" | "anatomy" | "support" | "iris_box" | "gaze_mode"
             )
         });
         for (name, value) in numbers {

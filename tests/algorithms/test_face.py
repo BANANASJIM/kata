@@ -9,6 +9,7 @@ import pytest
 from kata.algorithms import expression, face, layer, mesh, rig, shape, skin
 from kata.core import algorithm, packing
 from kata.core.value import Data, Geometry, Skeleton
+from kata.io.export import names as export_names
 from kata.kernels import native
 from tests.algorithms.face_fixtures import COLUMNS, face_mask
 from tests.algorithms.strokes import off_skin, spans
@@ -435,7 +436,7 @@ def test_the_white_makes_room_for_an_iris_with_a_pivot_of_its_own(head: Geometry
 
 
 def test_a_scar_over_the_eye_is_one_line_when_it_is_shut(head: Geometry) -> None:
-    values, _ = face.eye_rig(head)
+    values, rig_report = face.eye_rig(head)
     g = values["face"]
     x = 0.038
     shut = _rim(g, "L", "upper", "eye.blink")
@@ -448,7 +449,10 @@ def test_a_scar_over_the_eye_is_one_line_when_it_is_shut(head: Geometry) -> None
     shown = spans(scar, x=x, state="eye.blink.L")
     np.testing.assert_allclose((shown[0][0], shown[-1][1]), (y - 0.015, y + 0.02), atol=1.5e-4)
     # It stands off each lid the way that faces, so a hair is open between them.
-    assert all(after[0] - before[1] < 1.2e-4 for before, after in itertools.pairwise(shown))
+    assert all(
+        after[0] - before[1] - rig_report["design"]["seal_gap_m"] < 1.2e-4
+        for before, after in itertools.pairwise(shown)
+    )
     upper, lower = (_rim(g, "L", edge) for edge in ("upper", "lower"))
     below, above = spans(scar, x=x)
     rims = [np.interp(x, edge[:, 0], edge[:, 1]) for edge in (lower, upper)]
@@ -1402,7 +1406,7 @@ def test_brows_follow_the_ridges_and_hold_the_eye_rims(head: Geometry) -> None:
     assert isinstance(g, Geometry)
     assert isinstance(poses, Data)
     controls = set(native.protocol()["expressions"]["controls"]["brow"])
-    assert set(poses.value) == controls | {"cheek.squint.L", "cheek.squint.R"}
+    assert set(poses.value) == controls | {"cheek.squint", "cheek.squint.L", "cheek.squint.R"}
     assert report["design"] == {name: field["default"] for name, field in native.brow_design().items()}
     assert {"region/brow.L", "region/brow.R"} <= g.edge.keys()
     np.testing.assert_array_equal(g.face["id"], head.face["id"])
@@ -1507,3 +1511,302 @@ def test_brow_motion_crosses_uv_seams_by_stable_point_id(head: Geometry) -> None
     np.testing.assert_array_equal(built.corner["uv"], uv)
     np.testing.assert_array_equal(built.point["id"], plain.point["id"])
     np.testing.assert_allclose(built.point["morph/brow.angry"], plain.point["morph/brow.angry"], atol=1e-6)
+
+
+def _narrow_eyes() -> Geometry:
+    # 29 mm by 7 mm, eleven upper edges against eight lower.
+    angles = np.r_[np.linspace(np.pi, 0, 12), np.linspace(0, -np.pi, 9)[1:-1]]
+    n = len(angles)
+    points: list[list[float]] = []
+    quads = []
+    corners = {}
+    for side, sign in (("L", 1), ("R", -1)):
+        start = len(points)
+        corners[f"eye.{side}.inner"] = start
+        corners[f"eye.{side}.outer"] = start + 11
+        for scale in (1, 1.6):
+            for a in angles:
+                x = 0.0145 * scale * np.cos(a)
+                y = 0.0035 * scale * np.sin(a)
+                points.append([sign * (0.035 + x), y, -0.3 * x - 8 * x**2])
+        for i in range(n):
+            a0, a1 = start + i, start + (i + 1) % n
+            quads.append([a0, a1, a1 + n, a0 + n][::sign])
+    marked: Geometry = mesh.set_landmarks(Geometry.polygons(points, quads, 4), points=corners)[0]
+    return marked
+
+
+def test_blink_matches_unequal_chords_and_audits_the_actual_triangles() -> None:
+    values, report = face.eye_rig(_narrow_eyes())
+    g = values["face"]
+    assert isinstance(g, Geometry)
+    assert report["closure_self_crossings"] == 0
+    assert report["blink_arc_self_crossings"] == [0] * 4
+    assert report["max_bidirectional_gap_m"] == pytest.approx(5e-5, rel=1e-2)
+    upper, lower = (_rim(g, "L", edge, "eye.blink") for edge in ("upper", "lower"))
+    assert len(upper) != len(lower)
+    for a, b in ((upper, lower), (lower, upper)):
+        for axis in (1, 2):
+            assert np.abs(a[:, axis] - np.interp(a[:, 0], b[:, 0], b[:, axis])).max() < 1e-4
+    for w in (0.25, 0.5, 0.75, 1.0):
+        p = g.point["position"].copy()
+        for side in "LR":
+            p += w * g.point[f"morph/eye.blink.{side}"]
+            p += 4 * w * (1 - w) * g.point[f"morph/eye.blink_arc.{side}"]
+        assert not mesh.intersecting_faces(g.replace(point={"position": p}), touch=0)["crossing"].size
+
+
+@pytest.mark.parametrize("mode", ["bone", "morph"])
+def test_narrow_lid_clears_the_gaze_sweep(mode: str) -> None:
+    design = {"gaze_mode": mode, "turn_deg": 14, "concavity": -0.003, "anatomy": {"iris_side_wrap": [0.2, 1]}}
+    values, report = face.eye_rig(_narrow_eyes(), design=design)
+    g, skeleton, table = values["face"], values["skeleton"], values["expressions"]
+    parts, layers = face.eye_layers(g, skeleton, roles=["iris", "cornea", "lid", "sclera", "backing"])
+    for audit in (report, layers):
+        assert not any("single ring" in warning for warning in audit.get("warnings", ()))
+        for side in "LR":
+            samples = audit["clearance"][side]
+            assert {row["yaw_deg"] for row in samples} >= {-14, 0, 14}
+            assert min(row["residual_m"] for row in samples) > 0
+    for yaw, pitch, blink in itertools.product((-14, 0, 14), (-14, 0, 14), (0, 0.5, 1)):
+        pose = face.eye_gaze(skeleton, table, yaw=yaw, pitch=pitch, blink=blink)
+        bones = rig.pose_skeleton(skeleton, pose=pose)
+        moved = {name: skin.pose_skin(part, bones, pose=pose, rest=skeleton) for name, part in parts.items()}
+        for a, b in itertools.product(("iris", "cornea"), ("lid", "sclera", "backing")):
+            assert not mesh.intersecting_faces(moved[a], moved[b], touch=0)["crossing"].size, (yaw, pitch, blink, a, b)
+        assert not mesh.intersecting_faces(moved["sclera"], moved["lid"], touch=0)["crossing"].size
+        if mode == "morph":
+            assert not pose.value["joints"]
+            for role in ("iris", "sclera"):
+                assert np.all(parts[role].point["skin_joint"][:, 0] == skeleton.names.index("head"))
+            if yaw in (-14, 14) and pitch == -14:
+                n = len(parts["iris"].point["position"])
+                sign = 1 if yaw > 0 else -1
+                outward = 0 if yaw > 0 else n // 2
+                for idx in (0, n // 2):
+                    delta = moved["iris"].point["position"][idx] - parts["iris"].point["position"][idx]
+                    assert delta[0] * sign > 0 > delta[1]
+                    if idx == outward:
+                        assert delta[2] < 0
+    wink = face.eye_gaze(skeleton, table, pitch=14, blink=(0.25, 0))
+    weights = {bind["morph"]: bind["weight"] for bind in wink.value["morphs"]}
+    assert weights["eye.blink_arc.L"] == pytest.approx(0.75)
+    assert "eye.blink_arc.R" not in weights
+    assert weights["eye.look_up.L"] == pytest.approx(0.84375)
+    assert weights["eye.look_up.R"] == pytest.approx(1)
+
+
+def test_signed_pupil_split_iris_and_recessed_socket(head: Geometry) -> None:
+    values, report = face.eye_rig(head, design={"lid_depth": 0, "pupil_taper": -0.8})
+    assert report["design"]["concavity"] > 0
+    g, skeleton = values["face"], values["skeleton"]
+    parts, layers = face.eye_layers(g, skeleton, per_side=True, backing=True)
+    assert "iris" not in parts
+    assert "lid" in layers["empty"]
+    assert not parts["lid"].point
+    for side, sign in (("L", 1), ("R", -1)):
+        iris = parts[f"iris.{side}"]
+        assert np.all(iris.point["position"][:, 0] * sign > 0)
+        assert f"region/eye.{side}.iris" in iris.face
+        assert f"eye.{side}.iris.center" in iris.whole["landmarks"]
+    flat, _ = face.eye_layers(g, skeleton, roles=["pupil", "iris"], design={"pupil_taper": 0, "concavity": 0})
+    assert parts["iris.L"].point["position"][0, 2] < flat["iris"].point["position"][0, 2]
+    p, q = (group["pupil"].point["position"] for group in (parts, flat))
+    top = (q[:, 1] > q[0, 1]) & (q[:, 0] > 0)
+    assert np.ptp(p[top, 0]) < np.ptp(q[top, 0])
+    np.testing.assert_allclose(p[q[:, 1] < q[0, 1], :2], q[q[:, 1] < q[0, 1], :2], atol=1e-7, rtol=0, strict=True)
+    backing = parts["backing"]
+    assert not mesh.intersecting_faces(backing, parts["sclera"], touch=0)["crossing"].size
+    center = parts["iris.L"].point["position"][0]
+    for dx in (0, 1, -1):
+        ray = mesh.ray_hits(backing, origins=[center], directions=[[dx, 0, -1]])
+        assert len(ray["ray"])
+
+
+def test_brow_limit_names_stable_faces_and_cheek_pair(head: Geometry) -> None:
+    source = _with_brows(head)
+    values, report = face.brow_rig(source, design={"lift": 8})
+    g = values["face"]
+    assert isinstance(g, Geometry)
+    np.testing.assert_allclose(
+        g.point["morph/cheek.squint"], g.point["morph/cheek.squint.L"] + g.point["morph/cheek.squint.R"]
+    )
+    control = report["controls"]["brow.up"]
+    assert 0 < control["effective_scale"] < 1
+    triangles = packing.triangles(g)
+
+    def normals(p: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+        a, b, c = np.moveaxis(p[triangles], 1, 0)
+        return np.cross(b - a, c - a)
+
+    rest = g.point["position"]
+    requested = rest + g.point["morph/brow.up"] / control["effective_scale"]
+    reversed_triangles = np.sum(normals(rest) * normals(requested), axis=1) <= 0
+    expected = np.unique(g.face["id"][np.flatnonzero(reversed_triangles) // 2])
+    assert len(expected)
+    assert expected.tolist() == control["limiting_faces"]
+
+
+@pytest.mark.parametrize("design", [None, {"lid_depth": 0.0}])
+def test_backing_clears_face_and_odd_iris_sclera(head: Geometry, design: dict[str, Any] | None) -> None:
+    values, report = face.eye_rig(head, design=design)
+    g, skeleton = values["face"], values["skeleton"]
+    assert isinstance(g, Geometry)
+    assert isinstance(skeleton, Skeleton)
+    if design and design.get("lid_depth") == 0.0:
+        assert report["clearance"] == {"L": [], "R": []}
+    parts, _ = face.eye_layers(g, skeleton, roles=["sclera", "backing"], backing=True)
+    assert not mesh.intersecting_faces(g, parts["backing"], touch=0)["crossing"].size
+    assert not mesh.intersecting_faces(parts["sclera"], parts["backing"], touch=0)["crossing"].size
+    for steps in (5, 7, 15):
+        odd, _ = face.eye_layers(
+            g,
+            skeleton,
+            roles=["sclera", "backing"],
+            backing=True,
+            tessellation={"iris": [steps, 5]},
+        )
+        assert not mesh.intersecting_faces(g, odd["backing"], touch=0)["crossing"].size, steps
+        assert not mesh.intersecting_faces(odd["sclera"], odd["backing"], touch=0)["crossing"].size, steps
+
+
+@pytest.mark.parametrize("gap", [0.0003, 0.001])
+def test_blink_seal_gap_roundtrip_preserves_symmetry_and_depth(head: Geometry, gap: float) -> None:
+    first, report = face.eye_rig(head, design={"seal_gap_m": gap})
+    assert "eye.blink" in report["lids"]
+    assert "eye.blink.L" not in report["lids"]
+    assert "eye.blink.R" not in report["lids"]
+    again, report2 = face.eye_rig(head, design={"seal_gap_m": gap}, lids=report["lids"])
+    assert "eye.blink" in report2["lids"]
+    for side in ("L", "R"):
+        diff = np.abs(first["face"].point[f"morph/eye.blink.{side}"] - again["face"].point[f"morph/eye.blink.{side}"])
+        assert float(diff.max()) < 1.5e-4, (gap, side)
+
+    line3d = [[0.024, 0.006, 0.075], [0.038, 0.003, 0.072], [0.052, 0.007, 0.062]]
+    drawn, drawn_report = face.eye_rig(head, design={"seal_gap_m": gap}, lids={"eye.blink": line3d})
+    assert "eye.blink" in drawn_report["lids"]
+    replayed, _ = face.eye_rig(head, design={"seal_gap_m": gap}, lids={"eye.blink": drawn_report["lids"]["eye.blink"]})
+    for side in ("L", "R"):
+        diff = np.abs(
+            drawn["face"].point[f"morph/eye.blink.{side}"] - replayed["face"].point[f"morph/eye.blink.{side}"]
+        )
+        assert float(diff.max()) < 1.5e-4, (gap, side)
+
+
+def test_skewed_three_point_rim_arcs_keep_blink_curve_and_gap() -> None:
+    rim_xy = [(-0.015, 0.0), (-0.009, 0.006), (0.015, 0.0), (0.009, -0.006)]
+    points: list[list[float]] = []
+    quads = []
+    corners = {}
+    for side, sign in (("L", 1), ("R", -1)):
+        start = len(points)
+        corners[f"eye.{side}.inner"] = start
+        corners[f"eye.{side}.outer"] = start + 2
+        for scale in (1.0, 1.8):
+            for x, y in rim_xy:
+                points.append([sign * (0.035 + x * scale), y * scale, -0.1 * x * scale])
+        for i in range(4):
+            a0, a1 = start + i, start + (i + 1) % 4
+            quads.append([a0, a1, a1 + 4, a0 + 4][::sign])
+    eye3 = mesh.set_landmarks(Geometry.polygons(points, quads, 4), points=corners)[0]
+    values, report = face.eye_rig(
+        eye3,
+        design={"seal_gap_m": 0.0004},
+        lids={"eye.blink": [[0.020, 0.0], [0.035, -0.004], [0.050, 0.0]]},
+    )
+    g = values["face"]
+    assert isinstance(g, Geometry)
+    assert report["closure_self_crossings"] == 0
+    assert report["max_bidirectional_gap_m"] > 3.5e-4
+    upper_mid = g.point["position"][1] + g.point["morph/eye.blink.L"][1]
+    lower_mid = g.point["position"][3] + g.point["morph/eye.blink.L"][3]
+    assert upper_mid[1] == pytest.approx(-0.004, abs=1e-5)
+    assert lower_mid[1] == pytest.approx(-0.004, abs=1e-5)
+    assert upper_mid[2] - lower_mid[2] == pytest.approx(0.0004, abs=1e-5)
+
+
+def test_blink_audit_ignores_far_crossings_and_scales_blink_arc(head: Geometry) -> None:
+    far_bowtie = Geometry.polygons(
+        [
+            [-0.02, -0.20, 0.0],
+            [0.02, -0.20, 0.0],
+            [-0.02, -0.22, 0.0],
+            [0.02, -0.22, 0.0],
+            [0.0, -0.19, -0.02],
+            [0.0, -0.23, 0.02],
+            [0.0, -0.19, 0.02],
+            [0.0, -0.23, -0.02],
+        ],
+        [[0, 1, 3, 2], [4, 5, 7, 6]],
+        4,
+    )
+    with_far, _ = mesh.combine(face=head, far=far_bowtie)
+    assert mesh.intersecting_faces(with_far, touch=0)["crossing"].size > 0
+    _, clean_report = face.eye_rig(with_far)
+    assert clean_report["closure_self_crossings"] == 0
+    assert clean_report["blink_arc_self_crossings"] == [0, 0, 0, 0]
+
+    # Perturb a non-rim vertex near eye.L outer corner so blink fold repair runs.
+    pos = head.point["position"].copy()
+    pos[1143] += [0.002, -0.002, 0.003]
+    folded = head.replace(point={"position": pos})
+    folded_out, folded_rep = face.eye_rig(folded)
+    folded_far, _ = mesh.combine(face=folded, far=far_bowtie)
+    far_out, far_rep = face.eye_rig(folded_far)
+    assert folded_rep["blink_fold_vertices"] > 0
+    assert far_rep["blink_fold_vertices"] == folded_rep["blink_fold_vertices"]
+    assert folded_rep["closure_self_crossings"] == 0
+    assert far_rep["closure_self_crossings"] == 0
+    # Fold vertices zeroed in eye.blink.L are also zeroed in eye.blink_arc.L.
+    base_out, _ = face.eye_rig(head)
+    moved_in_base = np.linalg.norm(base_out["face"].point["morph/eye.blink.L"], axis=1) > 1e-6
+    zeroed_blink = np.linalg.norm(folded_out["face"].point["morph/eye.blink.L"], axis=1) == 0.0
+    repaired = moved_in_base & zeroed_blink
+    assert np.any(repaired)
+    assert np.all(np.linalg.norm(folded_out["face"].point["morph/eye.blink_arc.L"][repaired], axis=1) == 0.0)
+    assert np.all(np.linalg.norm(far_out["face"].point["morph/eye.blink_arc.L"][: len(pos)][repaired], axis=1) == 0.0)
+
+
+def test_morph_gaze_mix_guard_schema_and_profile_audit(head: Geometry) -> None:
+    values, report = face.eye_rig(head, design={"gaze_mode": "morph", "turn_deg": 14})
+    skeleton, expressions = values["skeleton"], values["expressions"]
+    assert isinstance(skeleton, Skeleton)
+    assert isinstance(expressions, Data)
+    assert report["design"]["turn_deg"] == 14
+    for name, entry in expressions.value.items():
+        assert set(entry) == {"morphs", "joints"}, name
+    gaze_names = {"eye.look_up", "eye.look_down", "eye.look_left", "eye.look_right"}
+    explicit = export_names._explicit(expressions.to_plain(), gaze_names, {})  # noqa: SLF001
+    assert gaze_names <= explicit.keys()
+
+    for forbidden in (
+        "eye.look_up",
+        "eye.look_down",
+        "eye.look_left",
+        "eye.look_right",
+        "eye.look_up.L",
+        "expression.eye.slide_up.L",
+        "expression.eye.slide_right.R",
+    ):
+        with pytest.raises(ValueError, match="yaw, pitch and blink"):
+            face.eye_gaze(skeleton, expressions, mix={forbidden: 1.0})
+
+    for shared_key, val in (("gaze_mode", "bone"), ("seal_gap_m", 0.0002)):
+        with pytest.raises(ValueError, match="belongs to the lids"):
+            face.eye_layers(values["face"], skeleton, design={shared_key: val})
+
+    # Temple-only narrow wrap resolves enough rings without a single-ring warning.
+    _, wrap_report = face.eye_rig(head, design={"anatomy": {"iris_side_wrap": [0.0, 0.2]}})
+    assert not any("single ring" in w for w in wrap_report.get("warnings", ()))
+
+    # Morph mode uses slide geometry for hidden_profile instead of bone rotation.
+    shallow = head.replace(point={"position": head.point["position"] * np.array([1, 1, 0.4])})
+    _, bone_rep = face.eye_rig(shallow, design={"gaze_mode": "bone", "turn_deg": 35})
+    _, morph_rep = face.eye_rig(shallow, design={"gaze_mode": "morph", "turn_deg": 35})
+    assert any("profile at yaw" in w for w in bone_rep.get("warnings", ()))
+    assert not any("profile at yaw" in w for w in morph_rep.get("warnings", ()))
+    _, flat_morph = face.eye_rig(
+        shallow,
+        design={"gaze_mode": "morph", "turn_deg": 35, "anatomy": {"iris_side_wrap": [0.0, 0.0]}},
+    )
+    assert not any("yaw_track" in w for w in flat_morph.get("warnings", ()))

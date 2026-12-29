@@ -237,7 +237,95 @@ struct Chain {
     points: Vec<DVec3>,
 }
 
+fn stations(points: &[DVec3]) -> Vec<f64> {
+    let mut at = vec![0.];
+    for edge in points.windows(2) {
+        at.push(at[at.len() - 1] + edge[0].distance(edge[1]));
+    }
+    let length = at[at.len() - 1];
+    at.into_iter().map(|s| s / length).collect()
+}
+
+fn nearest(at: &[f64], u: f64) -> usize {
+    let i = at.partition_point(|&v| v < u).clamp(1, at.len() - 1);
+    if u - at[i - 1] <= at[i] - u { i - 1 } else { i }
+}
+
+fn read_scalar(at: &[f64], values: &[f64], u: f64) -> f64 {
+    let i = at.partition_point(|&a| a <= u).clamp(1, at.len() - 1);
+    let span = at[i] - at[i - 1];
+    let f = if span > 0. {
+        ((u - at[i - 1]) / span).clamp(0., 1.)
+    } else {
+        0.
+    };
+    values[i - 1].lerp(values[i], f)
+}
+
+fn seal_knots(chains: [&Chain; 2]) -> ([Vec<f64>; 2], [Vec<f64>; 2], Vec<f64>) {
+    let at = chains.map(|chain| stations(&chain.points));
+    let mut matched = [Vec::new(), Vec::new()];
+    let mut across_u = Vec::new();
+    for (i, &u) in at[0].iter().enumerate() {
+        let j = nearest(&at[1], u);
+        if nearest(&at[0], at[1][j]) == i {
+            matched[0].push(u);
+            matched[1].push(at[1][j]);
+            across_u.push(chains[0].at[i].midpoint(chains[1].at[j]));
+        }
+    }
+    // Keep at least one interior knot when interior stations fail to pair mutually.
+    if across_u.len() == 2 && at[0].len() > 2 && at[1].len() > 2 {
+        let (i, j) = (1..at[0].len() - 1)
+            .flat_map(|i| (1..at[1].len() - 1).map(move |j| (i, j)))
+            .min_by(|&(i1, j1), &(i2, j2)| {
+                (at[0][i1] - at[1][j1])
+                    .abs()
+                    .total_cmp(&(at[0][i2] - at[1][j2]).abs())
+                    .then_with(|| {
+                        (at[0][i1].midpoint(at[1][j1]) - 0.5)
+                            .abs()
+                            .total_cmp(&(at[0][i2].midpoint(at[1][j2]) - 0.5).abs())
+                    })
+            })
+            .expect("interior stations");
+        matched[0].insert(1, at[0][i]);
+        matched[1].insert(1, at[1][j]);
+        across_u.insert(1, chains[0].at[i].midpoint(chains[1].at[j]));
+    }
+    (at, matched, across_u)
+}
+
+fn seal_taper(chains: [&Chain; 2]) -> [Vec<f64>; 2] {
+    let (at, matched, _) = seal_knots(chains);
+    std::array::from_fn(|k| {
+        let mut weights = vec![1.; matched[k].len()];
+        weights[0] = 0.;
+        *weights.last_mut().expect("corners") = 0.;
+        at[k].iter().map(|&u| read_scalar(&matched[k], &weights, u)).collect()
+    })
+}
+
+/// Only mutual stations may bend the seal. Both chains subdivide the same
+/// chords, including the taper of the separation into the shared corners.
+fn seal(chains: [&Chain; 2], gap: DVec3, place: impl Fn(f64) -> DVec3) -> Ends {
+    let (at, matched, across_u) = seal_knots(chains);
+    let knots: Vec<DVec3> = across_u.into_iter().map(place).collect();
+    std::array::from_fn(|k| {
+        let mut line = knots.clone();
+        let last = line.len() - 1;
+        for p in &mut line[1..last] {
+            *p += gap * (0.5 - k as f64);
+        }
+        Some(at[k].iter().map(|&u| read(&matched[k], &line, u)).collect())
+    })
+}
+
 impl Eye<'_> {
+    fn blink_gap(&self) -> DVec3 {
+        DVec3::Z * (self.d.seal_gap_m / self.o.width)
+    }
+
     fn chain(&self, ids: &[usize]) -> Chain {
         let points: Vec<_> = ids.iter().map(|&v| self.xyz[v]).collect();
         Chain {
@@ -348,6 +436,15 @@ impl Eye<'_> {
                 }
                 q
             };
+            if meet && name == BLINK {
+                return Ok(seal([&upper, &lower], self.blink_gap(), |u| place(u, DVec3::ZERO)));
+            }
+            // An explicit 3D closure sampled at every station already supplies
+            // the correspondence, including any horizontal slide of the rim.
+            if meet && track.deep && line.len() == chain.points.len() {
+                *out = Some(track.points.iter().step_by(STEPS).copied().collect());
+                continue;
+            }
             let at = across(&chain.points, steep);
             *out = Some(at.iter().zip(&chain.points).map(|(&u, &p)| place(u, p)).collect());
         }
@@ -473,19 +570,23 @@ impl Eye<'_> {
         p.to_array()[..count].iter().map(|x| (x * 1e6).round() / 1e6).collect()
     }
 
-    /// The line through as few of these points as bring every vertex back where it is, by what `back` makes of it.
+    /// The line through as few of `candidates` as bring every vertex back to `ends`, by what `back` makes of it.
     fn few(
         &self,
         ends: &[Vec<DVec3>],
+        candidates: &[Vec<DVec3>],
         count: usize,
         back: impl Fn(Line) -> Result<Vec<Vec<DVec3>>, Error>,
     ) -> Result<Line, Error> {
         // On a line for both lids, the points of either are places on it.
         let mut picks: Vec<(usize, usize)> = vec![(0, 0), (0, ends[0].len() - 1)];
-        let at: Vec<_> = ends.iter().map(|end| across(end, STEEP)).collect();
+        let at: Vec<_> = candidates.iter().map(|end| across(end, STEEP)).collect();
         loop {
             picks.sort_by(|&(a, i), &(b, j)| at[a][i].total_cmp(&at[b][j]).then(i.cmp(&j)));
-            let line: Line = picks.iter().map(|&(lid, i)| self.told(ends[lid][i], count)).collect();
+            let line: Line = picks
+                .iter()
+                .map(|&(lid, i)| self.told(candidates[lid][i], count))
+                .collect();
             let made = back(line.clone())?;
             let off = |lid: usize, i: usize| {
                 let off = made[lid][i] - ends[lid][i];
@@ -496,9 +597,14 @@ impl Eye<'_> {
                         off.truncate().length()
                     }
             };
+            let duplicate = |lid: usize, i: usize| {
+                picks.iter().any(|&(a, b)| {
+                    candidates[a][b].truncate().distance(candidates[lid][i].truncate()) * self.o.width <= CLOSE / 10.
+                })
+            };
             let worst = (0..ends.len())
                 .flat_map(|lid| (0..ends[lid].len()).map(move |i| (lid, i)))
-                .filter(|pick| !picks.contains(pick))
+                .filter(|&(lid, i)| !picks.contains(&(lid, i)) && !duplicate(lid, i))
                 .max_by(|&(a, i), &(b, j)| off(a, i).total_cmp(&off(b, j)));
             match worst {
                 Some((lid, i)) if off(lid, i) > CLOSE => picks.push((lid, i)),
@@ -523,7 +629,22 @@ impl Eye<'_> {
         Ok(match (&state.lid, ends) {
             (Lid::Both(line), [Some(upper), Some(lower)]) => {
                 let count = if flat(line) { 2 } else { 3 };
-                Lid::Both(self.few(&[upper.clone(), lower.clone()], count, |line| {
+                let both = [upper.clone(), lower.clone()];
+                let candidates = if name == BLINK && self.d.seal_gap_m > 0. {
+                    let rest = [self.chain(&self.o.upper), self.chain(&self.o.lower)];
+                    let tapers = seal_taper([&rest[0], &rest[1]]);
+                    let gap = self.blink_gap();
+                    std::array::from_fn(|k| {
+                        both[k]
+                            .iter()
+                            .zip(&tapers[k])
+                            .map(|(&p, &taper)| p - gap * ((0.5 - k as f64) * taper))
+                            .collect()
+                    })
+                } else {
+                    both.clone()
+                };
+                Lid::Both(self.few(&both, &candidates, count, |line| {
                     Ok(again(Lid::Both(line))?.into_iter().flatten().collect())
                 })?)
             }
@@ -533,7 +654,8 @@ impl Eye<'_> {
                     let Some(end) = end else { return Ok(None) };
                     let count = if given.as_ref().is_none_or(flat) { 2 } else { 3 };
                     let back = |line| Ok(again(Lid::Each(wrap(line)))?.into_iter().flatten().collect());
-                    self.few(std::slice::from_ref(end), count, back).map(Some)
+                    self.few(std::slice::from_ref(end), std::slice::from_ref(end), count, back)
+                        .map(Some)
                 };
                 Lid::Each(Each {
                     upper: one(upper, &each.upper, |line| Each {
@@ -568,7 +690,8 @@ impl Eye<'_> {
                 let [a, b] = self.redrawn(&state)?;
                 Ok(vec![if upper { a } else { b }])
             };
-            let line = self.few(&[end], 2, back)?;
+            let slice = std::slice::from_ref(&end);
+            let line = self.few(slice, slice, 2, back)?;
             if upper {
                 told.upper = Some(line);
             } else {
@@ -580,6 +703,13 @@ impl Eye<'_> {
 
     /// Whether the lines told for the left eye put the lids of this one where they are.
     pub(super) fn mirrors(&self, name: &str, lid: &Lid, ends: &Ends) -> bool {
+        let deep = match lid {
+            Lid::Both(line) => line.iter().any(|p| p.len() == 3),
+            Lid::Each(each) => [&each.upper, &each.lower]
+                .into_iter()
+                .flatten()
+                .any(|line| line.iter().any(|p| p.len() == 3)),
+        };
         let state = State {
             lid: lid.clone(),
             drawn: true,
@@ -592,10 +722,14 @@ impl Eye<'_> {
         };
         again.is_ok_and(|again| {
             again.iter().zip(ends).all(|pair| match pair {
-                (Some(a), Some(b)) => a
-                    .iter()
-                    .zip(b)
-                    .all(|(p, q)| p.truncate().distance(q.truncate()) * self.o.width < 4. * CLOSE),
+                (Some(a), Some(b)) => a.iter().zip(b).all(|(p, q)| {
+                    let delta = if deep {
+                        p.distance(*q)
+                    } else {
+                        p.truncate().distance(q.truncate())
+                    };
+                    delta * self.o.width < 4. * CLOSE
+                }),
                 (None, None) => true,
                 _ => false,
             })
@@ -657,6 +791,36 @@ mod tests {
     fn a_state_of_the_face_itself_stays() {
         let defaults = BTreeMap::from([("eye.sad".to_owned(), Lid::Both(vec![vec![0., 0.], vec![1., 0.]]))]);
         assert!(states(&defaults, &Lids::new(), "L", |name| name == "eye.sad").is_empty());
+    }
+
+    #[test]
+    fn unmatched_stations_subdivide_both_sides_of_a_curved_seal() {
+        let chain = |at: Vec<f64>| Chain {
+            points: at.iter().map(|&u| DVec3::X * u).collect(),
+            at,
+        };
+        let a = chain(vec![0., 0.25, 0.375, 0.5, 0.75, 1.]);
+        let b = chain(vec![0., 0.25, 0.5, 0.625, 0.75, 0.875, 1.]);
+        let gap = DVec3::Y * 0.001;
+        let [top, bottom] = seal([&a, &b], gap, |u| DVec3::new(u, u * u, u * u * u)).map(Option::unwrap);
+        assert!(top[2].abs_diff_eq(bottom[1].midpoint(bottom[2]) + gap, f64::EPSILON));
+        assert!(bottom[3].abs_diff_eq(top[3].midpoint(top[4]) - gap, f64::EPSILON));
+        assert!(bottom[5].abs_diff_eq(top[4].midpoint(top[5]) - gap / 2., f64::EPSILON));
+    }
+
+    #[test]
+    fn skewed_three_point_chains_keep_curve_and_gap() {
+        let chain = |at: Vec<f64>| Chain {
+            points: at.iter().map(|&u| DVec3::X * u).collect(),
+            at,
+        };
+        let a = chain(vec![0., 0.2, 1.]);
+        let b = chain(vec![0., 0.8, 1.]);
+        let gap = DVec3::Y * 0.001;
+        let curve = |u: f64| DVec3::new(u, 0.2 * (4. * u * (1. - u)), 0.);
+        let [top, bottom] = seal([&a, &b], gap, curve).map(Option::unwrap);
+        assert!(top[1].abs_diff_eq(curve(0.5) + gap / 2., f64::EPSILON));
+        assert!(bottom[1].abs_diff_eq(curve(0.5) - gap / 2., f64::EPSILON));
     }
 
     #[test]

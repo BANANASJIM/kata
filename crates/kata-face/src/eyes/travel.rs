@@ -109,9 +109,16 @@ impl Eye<'_> {
     pub(super) fn hidden_profile(&self) -> Option<(f64, Option<f64>)> {
         let [steps, rings] = self.t.mesh.iris;
         let (disk, triangles) = disk(steps, rings);
-        let travel = Travel::new(self.support.pivot, self.support.iris_probes(disk, self.d));
+        let probes = self.support.iris_probes(disk, self.d);
+        let travel = Travel::new(self.support.pivot, probes.clone());
         let visible = |yaw| {
-            let points = travel.gaze(yaw, 0.);
+            let points = match self.d.gaze_mode {
+                super::data::GazeMode::Bone => travel.gaze(yaw, 0.),
+                super::data::GazeMode::Morph => probes
+                    .iter()
+                    .map(|&(p, _)| self.support.slide(p, self.d, yaw, 0.))
+                    .collect(),
+            };
             triangles.iter().any(|tri| {
                 let [a, b, c] = tri.map(|i| points[i as usize]);
                 (b - a).cross(c - a).x > 0.

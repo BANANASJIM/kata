@@ -43,7 +43,7 @@ impl Eye<'_> {
                     // Meet the curved iris at the outline, including in grazing views.
                     let lift = self.support.pupil_lift(p);
                     self.iris(
-                        DVec2::new(p.x * (1. + d.pupil_taper * p.y.min(0.)), p.y)
+                        DVec2::new(p.x * (1. + (d.pupil_taper * p.y).min(0.)), p.y)
                             * DVec2::new(d.pupil_width / d.iris_width, d.pupil_height / d.iris_height),
                     ) + DVec3::Z * (s.lift[role] * lift)
                 }

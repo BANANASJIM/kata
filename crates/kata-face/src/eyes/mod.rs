@@ -188,8 +188,13 @@ impl FitReport {
             let suggestion = limit.map_or_else(String::new, |angle| {
                 format!(" The last front-facing triangle disappears near yaw {angle:.1} degrees.")
             });
+            let hint = if eye.d.gaze_mode == data::GazeMode::Morph {
+                "turn_deg and iris_side_wrap"
+            } else {
+                "turn_deg, anatomy.yaw_track and iris_side_wrap"
+            };
             self.warnings.push(format!(
-                "eye.{} iris has no front-facing triangles in profile at yaw {yaw} degrees.{suggestion} Check turn_deg, anatomy.yaw_track and iris_side_wrap.",
+                "eye.{} iris has no front-facing triangles in profile at yaw {yaw} degrees.{suggestion} Check {hint}.",
                 eye.o.side
             ));
         }

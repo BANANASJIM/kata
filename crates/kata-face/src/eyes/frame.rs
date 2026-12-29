@@ -23,6 +23,7 @@ pub struct Eye<'a> {
     pub slope: DVec2,
     pub support: Support,
     pub clearance: Clearance,
+    pub(super) wall_scale: f64,
 }
 
 pub(super) fn surface_plane(rim: &[DVec3]) -> (f64, DVec2) {
@@ -88,6 +89,7 @@ impl<'a> Eye<'a> {
             slope,
             support,
             clearance,
+            wall_scale: 1.,
         })
     }
 
@@ -96,16 +98,40 @@ impl<'a> Eye<'a> {
         self.o.ring().iter().map(|&v| self.xyz[v]).collect()
     }
 
-    fn margin(&self, p: DVec3) -> DVec3 {
-        (p.truncate() * (1. - self.d.lid_inset)).extend(p.z - self.d.lid_depth)
+    pub(super) fn wall_rows(&self, rim: &[DVec3]) -> Vec<DVec3> {
+        let d = self.d;
+        let moving = self.support.moving_white();
+        let depth = d.lid_depth * self.wall_scale;
+        let inset = 1. - d.lid_inset * self.wall_scale;
+        let margin: Vec<_> = rim
+            .iter()
+            .map(|p| (p.truncate() * inset).extend(p.z - if moving { depth } else { depth / 2. }))
+            .collect();
+        let outer = self.o.upper.len() - 1;
+        let n = rim.len();
+        let back: Vec<_> = margin
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                if moving {
+                    return (p.truncate() * d.sclera_flare).extend(p.z - d.sclera_depth);
+                }
+                let (sign, t) = if i <= outer {
+                    (1., i as f64 / outer as f64)
+                } else {
+                    (-1., (n - i) as f64 / (n - outer) as f64)
+                };
+                let slope = sign * d.lid_flare() * (4. * t * (1. - t)).sqrt();
+                *p + DVec3::new(0., slope, -1.) * (depth / 2.)
+            })
+            .collect();
+        [rim, &margin, &back].concat()
     }
 
     pub(super) fn wall(&self) -> Patch {
         let rim = self.rim();
         let n = rim.len();
-        let margin: Vec<_> = rim.iter().map(|&p| self.margin(p)).collect();
-        let back = self.back(&rim, &margin);
-        let xyz = [rim, margin, back].concat();
+        let xyz = self.wall_rows(&rim);
         let ring = self.o.ring();
         let follow = ring.iter().cycle().take(xyz.len()).map(|&v| Some(v)).collect();
         let triangles = strip(3, n, true);

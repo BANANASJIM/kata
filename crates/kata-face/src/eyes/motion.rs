@@ -224,8 +224,8 @@ impl Eye<'_> {
 }
 
 /// How far behind the turned iris the white is put, in opening widths.
-const CLEAR: f64 = 1e-3;
-const BLINK_ARC: &str = "eye.blink_arc";
+pub(super) const CLEAR: f64 = 1e-3;
+pub(super) const BLINK_ARC: &str = "eye.blink_arc";
 
 #[derive(Default)]
 struct Moved {
@@ -313,6 +313,7 @@ pub struct Fitted {
     pub told: Told,
     /// The morphs written, by name.
     pub made: BTreeSet<String>,
+    pub(super) blink: Option<super::clearance::BlinkReport>,
 }
 
 /// A custom pivot or counter-tilt can move the iris into the white, which can lie deeper unseen.
@@ -379,13 +380,15 @@ pub fn fit(
         eye.tell(&states, &motion.ends, &mut told)?;
         moves.push((motion, states, field));
     }
+    let mut eye_vertices: Vec<bool> = pinned.iter().map(|&p| !p).collect();
     for v in openings.iter().flat_map(Opening::ring) {
         pinned[v] = true;
+        eye_vertices[v] = true;
     }
     report.kept(&kept);
     let graph = kata_kernel::curves::Graph::new(mesh);
     let mut made = BTreeSet::new();
-    let mut install = |mesh: &mut Mesh, name: String, delta: Vec<DVec3>| {
+    let install = |mesh: &mut Mesh, made: &mut BTreeSet<String>, name: String, delta: Vec<DVec3>| {
         let mut shifts = delta.into_iter().map(|p| p.as_vec3().to_array()).collect();
         graph.relax(mesh, &mut shifts, &pinned, &data.motion.relax);
         mesh.morphs.retain(|(n, _)| *n != name);
@@ -398,20 +401,23 @@ pub fn fit(
             },
         ));
     };
-    // Closure depends only on the rim. Fit under the closed skin before
-    // computing lid follow, which also depends on the final pivot depth.
+    // Closure depends only on the rim. Fit and fold-repair the closed skin before
+    // setback, lid follow, and closure checks read it.
     for (o, (moved, ..)) in openings.iter().zip(&mut moves) {
-        if let Some((blink, delta)) = moved.morphs.remove_entry(&sided(BLINK, o.side)) {
-            install(mesh, blink, delta);
+        for key in [BLINK, BLINK_ARC] {
+            if let Some((name, delta)) = moved.morphs.remove_entry(&sided(key, o.side)) {
+                install(mesh, &mut made, name, delta);
+            }
         }
     }
+    let blink = super::clearance::fit_blink(mesh, openings, &made, &eye_vertices, &data.motion);
     if let Some(anatomy) = &d.anatomy {
         // A concentric pivot moves with the iris, so its gaze rise is independent of setback.
         for (o, (moved, _, field)) in openings.iter().zip(&moves) {
             let skin = anatomy.pivot.map(|_| (&*mesh, &*d));
             let eye = Eye::new(&rest, skin, o, d, data, surfaces)?;
             for (name, delta) in eye.looks(&moved.follow, field) {
-                install(mesh, name, delta);
+                install(mesh, &mut made, name, delta);
             }
         }
     }
@@ -428,7 +434,7 @@ pub fn fit(
             moved.morphs.entry(name).or_insert(delta);
         }
         for (name, delta) in moved.morphs {
-            install(mesh, name, delta);
+            install(mesh, &mut made, name, delta);
         }
         let mut influence = vec![0.; rest.len()];
         for row in &field {
@@ -453,7 +459,7 @@ pub fn fit(
         }
     }
     report.astray(&astray);
-    Ok(Fitted { told, made })
+    Ok(Fitted { told, made, blink })
 }
 
 #[must_use]
@@ -461,9 +467,26 @@ pub fn yaw_controls(side: &str) -> [String; 2] {
     [format!("eye.yaw_sin.{side}"), format!("eye.yaw_arc.{side}")]
 }
 
-fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
+fn turn(mesh: &mut Mesh, eye: &Eye<'_>, range: std::ops::Range<usize>) {
     let n = mesh.positions.len();
-    let range = side * n / 2..(side + 1) * n / 2;
+    if eye.d.gaze_mode == super::data::GazeMode::Morph {
+        let angle = eye.d.turn_deg;
+        for (direction, yaw, pitch) in [
+            ("left", angle, 0.),
+            ("right", -angle, 0.),
+            ("up", 0., angle),
+            ("down", 0., -angle),
+        ] {
+            let mut delta = vec![DVec3::ZERO; n];
+            for i in range.clone() {
+                let p = DVec3::from(mesh.positions[i].map(f64::from));
+                delta[i] = eye.slide(p, yaw, pitch) - p;
+            }
+            mesh.morphs
+                .push((format!("expression.eye.slide_{direction}.{}", eye.o.side), morph(delta)));
+        }
+        return;
+    }
     if eye.support.moving_white() {
         let mut delta = vec![DVec3::ZERO; n];
         let axis = glam::DQuat::from_rotation_y(eye.o.sign * eye.d.toe_out.to_radians()) * DVec3::Z;
@@ -511,7 +534,7 @@ pub(super) fn optics(mesh: &mut Mesh, role: &str, eyes: &[Eye<'_>], head: u16) {
         }
     }
     for (i, eye) in eyes.iter().enumerate() {
-        turn(mesh, eye, i);
+        turn(mesh, eye, i * n / eyes.len()..(i + 1) * n / eyes.len());
     }
     if role == "pupil" {
         let delta = mesh
