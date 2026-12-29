@@ -17,6 +17,7 @@ _MIN_CELL_M = 1e-6
 _CELL_PAD = 1.0 + 1e-6
 _TIE_EPS = 1e-9
 _TIE_REL = 1e-3
+_COINCIDE_EPS_M = 1e-4
 _MAX_CELL_SPAN = 1e15
 _NORM_EPS = 1e-12
 _PAIR_CHUNK = 500_000
@@ -680,7 +681,25 @@ def _demote_conflicting_locked(
     rem_mask = ~locked_u[all_u] & ~locked_v[all_v]
     p_try = _build_partner_anchors(sides, signed, u_try, v_try, (all_u[rem_mask], all_v[rem_mask]))
     bad_pt = _topo_conflict_points(edges, p_try)
-    return np.asarray(locked & ~(has_alt & (bad_pt[sides.pos_rows[all_u]] | bad_pt[sides.neg_rows[all_v]])), dtype=bool)
+    demote = locked & has_alt & (bad_pt[sides.pos_rows[all_u]] | bad_pt[sides.neg_rows[all_v]])
+    if not bool(demote.any()):
+        return locked
+    e0, e1 = edges[:, 0], edges[:, 1]
+    cur = np.asarray(locked & ~demote, dtype=bool)
+    contaminated = np.zeros(len(signed), dtype=bool)
+    contaminated[sides.pos_rows[all_u[demote]]] = True
+    contaminated[sides.neg_rows[all_v[demote]]] = True
+    while True:
+        reached = np.zeros(len(signed), dtype=bool)
+        reached[e0[contaminated[e1]]] = True
+        reached[e1[contaminated[e0]]] = True
+        more = cur & has_alt & (reached[sides.pos_rows[all_u]] | reached[sides.neg_rows[all_v]])
+        if not bool(more.any()):
+            break
+        cur = cur & ~more
+        contaminated[sides.pos_rows[all_u[more]]] = True
+        contaminated[sides.neg_rows[all_v[more]]] = True
+    return cur
 
 
 def _match_mutual_nearest(
@@ -705,10 +724,11 @@ def _match_mutual_nearest(
     if edges is None:
         return _match_point_cloud(sides, point_ids, (all_u, all_v, all_d, mutual))
 
-    mut_deg_u = np.bincount(all_u[mutual], minlength=n_pos)
-    mut_deg_v = np.bincount(all_v[mutual], minlength=n_neg)
+    coincide_eps = min(tol_m, _COINCIDE_EPS_M)
+    close_deg_u = np.bincount(all_u[all_d <= min_u[all_u] + coincide_eps], minlength=n_pos)
+    close_deg_v = np.bincount(all_v[all_d <= min_v[all_v] + coincide_eps], minlength=n_neg)
     near_mid = (sides.pos_abs[all_u] <= tol_m) | (sides.neg_abs[all_v] <= tol_m)
-    locked = mutual & (mut_deg_u[all_u] == 1) & (mut_deg_v[all_v] == 1) & ~near_mid
+    locked = mutual & (close_deg_u[all_u] == 1) & (close_deg_v[all_v] == 1) & ~near_mid
     locked = _demote_conflicting_locked(locked, sides, signed, (all_u, all_v), edges)
 
     u_uniq, v_uniq, d_uniq = all_u[locked], all_v[locked], all_d[locked]

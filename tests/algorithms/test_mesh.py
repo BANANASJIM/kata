@@ -2087,6 +2087,64 @@ def test_symmetry_map_coincident_chains_shared_midline_and_strict_mutual() -> No
     assert drift_sym["midline"].tolist() == [10, 22]
     assert drift_sym["unmatched"].tolist() == [11]
 
+    # 2-hop crossed-ULP coincident chain with NO direct anchor on hop2 or midline (both sheets share midline anchor 60):
+    # upper 10-20-30-40-33-23-11 (+50 on hop1, +60 shared), lower 12-21-31-41-32-22-13 (+51 on hop1, +60 shared).
+    # Test both 1e-7 m float32 ULP swap (coincide_eps) and 2e-4 m swap at tol=5e-4 (fixed-point conflict demotion).
+    for offset_m, tol_m in ((1e-7, 1e-4), (2e-4, 5e-4)):
+        x_pts = np.array(
+            [
+                [3.0, 1.0, 0.0],  # 0: u_anchor_L (id 10)
+                [-3.0, 1.0, 0.0],  # 1: u_anchor_R (id 11)
+                [3.0, -1.0, 0.0],  # 2: l_anchor_L (id 12)
+                [-3.0, -1.0, 0.0],  # 3: l_anchor_R (id 13)
+                [2.0, 0.0, 0.0],  # 4: u_hop1_L (id 20)
+                [2.0, 0.0, offset_m],  # 5: l_hop1_L (id 21)
+                [-2.0, 0.0, 0.0],  # 6: l_hop1_R (id 22, nearest to u_hop1_L!)
+                [-2.0, 0.0, offset_m],  # 7: u_hop1_R (id 23, nearest to l_hop1_L!)
+                [1.0, 0.0, 0.0],  # 8: u_hop2_L (id 30)
+                [1.0, 0.0, offset_m],  # 9: l_hop2_L (id 31)
+                [-1.0, 0.0, 0.0],  # 10: l_hop2_R (id 32, nearest to u_hop2_L!)
+                [-1.0, 0.0, offset_m],  # 11: u_hop2_R (id 33, nearest to l_hop2_L!)
+                [1e-7, 0.0, 0.0],  # 12: u_mid (id 40)
+                [-1e-7, 0.0, 0.0],  # 13: l_mid (id 41)
+                [0.0, 1.0, 0.0],  # 14: u_top_mid (id 50)
+                [0.0, -1.0, 0.0],  # 15: l_bot_mid (id 51)
+                [0.0, 0.0, -1.0],  # 16: shared inner midline anchor (id 60)
+            ],
+            dtype=np.float32,
+        )
+        x_faces = [
+            [0, 4, 14],
+            [14, 7, 1],
+            [4, 8, 16],
+            [8, 12, 16],
+            [16, 12, 11],
+            [16, 11, 7],
+            [2, 15, 5],
+            [15, 3, 6],
+            [5, 16, 9],
+            [9, 16, 13],
+            [16, 10, 13],
+            [16, 6, 10],
+        ]
+        x_geom = kata.Geometry.polygons(
+            x_pts,
+            x_faces,
+            3,
+            point_ids=[10, 11, 12, 13, 20, 21, 22, 23, 30, 31, 32, 33, 40, 41, 50, 51, 60],
+        )
+        x_sym = mesh.symmetry_map(x_geom, tolerance_m=tol_m)
+        assert {int(p): int(n) for p, n in x_sym["pairs"].tolist()} == {
+            10: 11,
+            12: 13,
+            20: 23,
+            21: 22,
+            30: 33,
+            31: 32,
+        }
+        assert x_sym["midline"].tolist() == [40, 41, 50, 51, 60]
+        assert x_sym["unmatched"].tolist() == []
+
 
 def test_symmetry_map_empty_and_invalid_arguments() -> None:
     empty = kata.Geometry.polygons(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.uint32), 3)
