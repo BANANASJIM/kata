@@ -878,10 +878,9 @@ def test_column_shape_mismatch_errors() -> None:
     bad_col = patch.replace(corner={"color": np.zeros((n_c, 3), np.float32)})
     with pytest.raises(ValueError, match=r"corner attribute 'color' shape mismatch"):
         topo.patch_replace(grid, faces="center", patch=bad_col)
+    bad_uv = patch.replace(corner={name: np.zeros((n_c, 3), np.float32) for name in ("uv", "uv1")})
     with pytest.raises(ValueError, match=r"corner attribute 'uv' shape mismatch"):
-        topo.patch_replace(
-            grid, faces="center", patch=patch.replace(corner={"uv": np.zeros((n_c, 3), np.float32)}), uv="patch"
-        )
+        topo.patch_replace(grid, faces="center", patch=bad_uv, uv="patch")
 
     grid_cf = grid.replace(face={"custom_f": np.zeros((len(grid.face["id"]), 2), dtype=np.float32)})
     patch_cf = patch.replace(face={"custom_f": np.zeros((n_f, 3), dtype=np.float32)})

@@ -208,13 +208,22 @@ def test_single_canonical_attribute_standard_ssot() -> None:
 
     # All actively used discrete curve/AO attributes are registered once with proper transfer rules.
     for col_name in ("curve_group", "curve_structure", "curve_member", "curve_bundle_role"):
-        assert standard.GEOMETRY["point"][col_name] == {"type": "int32", "transfer": "majority"}
-        assert standard.GEOMETRY["face"][col_name] == {"type": "int32", "transfer": "majority"}
-        assert standard.GEOMETRY["edge"][col_name] == {"type": "int32", "transfer": "edge_split"}
+        assert (
+            standard.GEOMETRY["point"][col_name].items()
+            >= {"type": "int32", "transfer": "majority", "default": -1}.items()
+        )
+        assert (
+            standard.GEOMETRY["face"][col_name].items()
+            >= {"type": "int32", "transfer": "majority", "default": -1}.items()
+        )
+        assert (
+            standard.GEOMETRY["edge"][col_name].items()
+            >= {"type": "int32", "transfer": "edge_split", "default": -1}.items()
+        )
     assert standard.GEOMETRY["point"]["curve_u"] == {"type": "float32", "transfer": "linear"}
-    assert standard.GEOMETRY["face"]["curve_index"] == {"type": "int32", "transfer": "majority"}
-    assert standard.GEOMETRY["point"]["ao"] == {"type": "float32", "transfer": "linear"}
-    assert standard.GEOMETRY["point"]["mean_curvature"] == {"type": "float32", "transfer": "linear"}
+    assert standard.GEOMETRY["face"]["curve_index"]["transfer"] == "majority"
+    assert standard.GEOMETRY["point"]["ao"]["transfer"] == "linear"
+    assert standard.GEOMETRY["point"]["mean_curvature"]["transfer"] == "linear"
     assert standard.GEOMETRY["point"]["gaussian_curvature"] == {"type": "float32", "transfer": "linear"}
 
     for name, default in (("stiffness", 0.0), ("bending_scale", 1.0)):

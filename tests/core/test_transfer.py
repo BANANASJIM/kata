@@ -5,7 +5,9 @@ import pytest
 
 from kata import Geometry
 from kata.algorithms import curve, surface
-from kata.core import packing, standard, transfer
+from kata.core import packing, standard
+from kata.geometry import transfer
+from kata.kernels.mesh import carry
 from kata.kernels.native import conversion
 
 
@@ -189,12 +191,12 @@ def test_curve_resample_keeps_sharpness_only_at_surviving_ids() -> None:
     assert list(values.values()) == [0, 0, 0]
 
 
-def test_weighted_votes_nearest_and_reporting(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_weighted_votes_and_reporting(monkeypatch: pytest.MonkeyPatch) -> None:
     table = standard.GEOMETRY["point"]
-    for rule in ("nearest", "majority", "drop"):
+    for rule in ("majority", "drop"):
         monkeypatch.setitem(table, rule, {"type": "int32", "transfer": rule})
     g = _quad().replace(
-        point={"nearest": [1, 2, 2, 3], "majority": [1, 2, 2, 3], "drop": [0] * 4, "custom": [1] * 4},
+        point={"majority": [1, 2, 2, 3], "drop": [0] * 4, "custom": [1] * 4},
         whole={"other": True},
     )
     stencil = _split()
@@ -204,7 +206,6 @@ def test_weighted_votes_nearest_and_reporting(monkeypatch: pytest.MonkeyPatch) -
         "weights": [1, 1, 1, 1, 0.4, 0.3, 0.3, 1],
     }
     q, dropped = transfer.apply(g, stencil)
-    assert q.point["nearest"][4] == 1
     assert q.point["majority"][4] == 2
     assert dropped == ["point.custom", "point.drop", "whole.other"]
     assert "drop" not in q.point
@@ -236,22 +237,22 @@ def test_projection_skips_a_collapsed_child_edge() -> None:
     assert sum(pin["barycentric"]) == pytest.approx(1)
 
 
-def test_linear_and_sample_handle_empty_csr_rows_and_ties() -> None:
-    # Leading, middle, and trailing empty CSR rows must produce zeros without copying neighbors or raising IndexError.
+def test_sample_handles_empty_csr_rows_and_ties() -> None:
+    # Leading, middle, and trailing empty CSR rows have no value and copy no neighbor.
     vals = np.array([[10.0, 20.0], [30.0, 40.0], [50.0, 60.0]], dtype=np.float32)
     sources = (
         np.array([0, 0, 2, 2, 3, 3], dtype=np.int64),
         np.array([0, 1, 2], dtype=np.int64),
         np.array([0.25, 0.75, 1.0], dtype=np.float64),
     )
-    out = transfer._linear(vals, sources)  # noqa: SLF001
+    out = carry.sample(vals, sources, {"transfer": "linear"})
     np.testing.assert_allclose(out, [[0, 0], [25, 35], [0, 0], [50, 60], [0, 0]])
+    filled = carry.sample(vals, sources, {"transfer": "linear", "default": 7.0})
+    np.testing.assert_allclose(filled, [[7, 7], [25, 35], [7, 7], [50, 60], [7, 7]])
     # All-empty and zero-row cases.
-    np.testing.assert_array_equal(
-        transfer._linear(vals, (np.array([0, 0, 0]), np.array([], dtype=np.int64), np.array([]))),  # noqa: SLF001
-        np.zeros((2, 2), dtype=np.float64),
-    )
-    assert transfer._linear(vals, (np.array([0]), np.array([], dtype=np.int64), np.array([]))).shape == (0, 2)  # noqa: SLF001
+    nothing = (np.array([0, 0, 0]), np.array([], dtype=np.int64), np.array([]))
+    np.testing.assert_array_equal(carry.sample(vals, nothing, {}), np.zeros((2, 2)))
+    assert carry.sample(vals, (np.array([0]), *nothing[1:]), {}).shape == (0, 2)
 
     # Boolean majority vectorization matches exact weighted votes and first-entry tie-breaking.
     flags = np.array([True, False, True, False], dtype=np.bool_)
@@ -260,7 +261,7 @@ def test_linear_and_sample_handle_empty_csr_rows_and_ties() -> None:
         np.array([0, 1, 1, 0, 0, 1, 3], dtype=np.int64),
         np.array([0.5, 0.5, 0.5, 0.5, 0.4, 0.3, 0.3], dtype=np.float64),
     )
-    bool_out = transfer._sample(flags, bool_sources, {"transfer": "majority"})  # noqa: SLF001
+    bool_out = carry.sample(flags, bool_sources, {"transfer": "majority"})
     # row 0 empty -> False; row 1 tie [T, F] -> True; row 2 tie [F, T] -> False;
     # row 3 0.4 T vs 0.6 F -> False; row 4 empty -> False.
     assert bool_out.dtype == np.bool_
@@ -272,24 +273,20 @@ def test_linear_and_sample_handle_empty_csr_rows_and_ties() -> None:
         np.array([0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 1, 0], dtype=np.int64),
         np.array([-0.5, -0.5, -0.5, -0.5, -0.2, -0.5, -0.5, -0.2, -0.5, -0.5, -0.5, -0.5], dtype=np.float64),
     )
-    signed_bool_out = transfer._sample(flags, signed_bool_sources, {"transfer": "majority"})  # noqa: SLF001
+    signed_bool_out = carry.sample(flags, signed_bool_sources, {"transfer": "majority"})
     # row 0 [T, T] (-1.0) -> T; row 1 [F, F] (-1.0) -> F;
     # row 2 [T(-0.2), F(-0.5)] -> T; row 3 [T(-0.5), F(-0.2)] -> F;
     # row 4 tie [T, F] -> T; row 5 tie [F, T] -> F.
     assert signed_bool_out.tolist() == [True, False, True, False, True, False]
 
-    # Nearest vectorization matches argmax with first-maximum tie-breaking and empty-row zeros.
     ints = np.array([10, 20, 30, 40], dtype=np.int32)
-    near_sources = (
+    int_sources = (
         np.array([0, 0, 3, 5, 5], dtype=np.int64),
         np.array([0, 1, 2, 2, 3], dtype=np.int64),
         np.array([0.2, 0.5, 0.5, 0.1, 0.9], dtype=np.float64),
     )
-    near_out = transfer._sample(ints, near_sources, {"transfer": "nearest"})  # noqa: SLF001
-    assert near_out.tolist() == [0, 20, 40, 0]
-
     # Integer majority handles uniform rows, mixed weighted rows, and empty rows.
-    maj_out = transfer._sample(ints, near_sources, {"transfer": "majority"})  # noqa: SLF001
+    maj_out = carry.sample(ints, int_sources, {"transfer": "majority"})
     assert maj_out.tolist() == [0, 20, 40, 0]
 
 
@@ -303,7 +300,7 @@ def test_vectorized_skin_matches_reference_on_edge_cases() -> None:
         np.array([0, 0, 1, 2], dtype=np.int64),
         np.array([1.0, 0.6, 0.4, 1.0], dtype=np.float64),
     )
-    out = transfer._skin(point, sources)  # noqa: SLF001
+    out = carry.skin(point, sources)
     # Row 0 empty -> zeros; row 1 merges duplicate joint 2 (0.7) > joint 5 (0.3);
     # row 2 mixes row 0 (0.6) and row 1 (0.4): j2=0.42+0.20=0.62, j5=0.18, j7=0.12, j9=0.08 -> top 3 [2, 5, 7];
     # row 3 has zero weights -> scrubbed to joint 0, weight 0; row 4 empty -> zeros.

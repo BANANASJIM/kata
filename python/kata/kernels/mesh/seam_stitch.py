@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from kata.kernels.mesh.combine import SkinRemapFn, WholePolicy
+    from kata.kernels.mesh.combine import SkinRemapFn
     from kata.kernels.mesh.seam import SeamMesh
     from kata.kernels.mesh.seam_curve import Stencil
     from kata.kernels.mesh.seam_sync import RingBand
@@ -41,7 +41,6 @@ class SeamStitchOptions:
     """Options controlling whole-character seam stitching between `host` and `part`."""
 
     remap_skin_joints: SkinRemapFn
-    whole_policies: Mapping[str, WholePolicy]
     explicit_loops: tuple[Callable[[], list[int]] | None, Callable[[], list[int]] | None] = (None, None)
     align: str = "similarity"
     mode: str = "weld"
@@ -93,7 +92,7 @@ def _with_changes(sm: SeamMesh, changes: Mapping[str, Mapping[str, Any]]) -> Sea
         {**sm.edge, **changes.get("edge", {})},
         {**sm.whole, **changes.get("whole", {})},
         sm.triangles_fn,
-        point_rules=sm.point_rules,
+        rule=sm.rule,
     )
 
 
@@ -272,9 +271,7 @@ def _weld_synced_pair(
     slot[kept] = np.arange(int(kept.sum()), dtype=np.uint32)
     weld_res = mesh_weld.WeldResult(first, kept, slot[first], max_gap, {(0, 1): accepted}, [set(rows_h), set(rows_p)])
 
-    tables, warnings = mesh_assemble.combine_pair(
-        ("host", "part"), [host, part], weld_res, opts.remap_skin_joints, opts.whole_policies
-    )
+    tables, warnings = mesh_assemble.combine_pair(("host", "part"), [host, part], weld_res, opts.remap_skin_joints)
     faces = mesh_topology.polygon_faces(tables["corner"], tables["face"])
     _, topo_warnings = mesh_weld.audit_combined_topology(faces, validate=True)
     return tables, n_total - int(kept.sum()), [*warnings, *topo_warnings]

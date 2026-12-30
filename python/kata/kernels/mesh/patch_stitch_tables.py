@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from kata.kernels import normals as normals_kernel
+from kata.kernels.mesh import carry
 from kata.kernels.mesh.patch_stitch_match import undirected as _undirected
 from kata.kernels.mesh.topology import TRIANGLE, MeshTables
 
@@ -28,44 +30,7 @@ if TYPE_CHECKING:
 _UV_DIM = 2
 _SKIN_NDIM = 2
 _TRI_OFFSET = 2
-_TANGENT4_DIM = 4
-_NORM_EPS = 1e-8
 _UV_SPLIT_TOL = 1e-5
-_DEFAULT_UP_AXIS = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-_FALLBACK_NORMAL = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-_FALLBACK_TANGENT3 = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-_UNIT_POINT_VECTORS = frozenset({"normal", "outline_normal", "curve_normal"})
-_ZERO_INTERIOR_POINT_ATTRS = frozenset({"corner_sharpness"})
-_LINEAR_POINT_ATTRS = frozenset(
-    {
-        "stiffness",
-        "bending_scale",
-        "surface_place",
-        "curve_width",
-        "curve_thickness",
-        "curve_twist",
-        "curve_untapered",
-        "curve_taper_from",
-        "curve_tip_width",
-        "curve_cut",
-        "curve_u",
-        "curve_root_uv",
-        "guide_weight",
-        "barycentric",
-        "ao",
-        "mean_curvature",
-        "gaussian_curvature",
-        "hinge",
-        "outline_width",
-        "outline_z",
-        "color",
-    }
-)
-_MAJORITY_POINT_ATTRS = frozenset(
-    {"curve_group", "curve_structure", "curve_member", "curve_bundle_role", "guide_index", "face_id", "region"}
-)
-_LINEAR_CORNER_ATTRS = frozenset({"flow", "color", "ao"})
-_MAJORITY_FACE_ATTRS = frozenset({"curve_index", "curve_group", "curve_structure", "curve_member", "curve_bundle_role"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,38 +98,6 @@ def _check_col_shape(level: str, name: str, cage_arr: NDArray[Any], patch_arr: N
         raise ValueError(message)
 
 
-def _is_uv_column(name: str) -> bool:
-    return name == "uv" or (name.startswith("uv") and name[2:].isascii() and name[2:].isdigit())
-
-
-def _harmonic_skin(
-    cage_joints: NDArray[np.uint16],
-    cage_weights: NDArray[np.float32],
-    boundary_rows: Sequence[int],
-    harmonic: NDArray[np.float64],
-) -> tuple[NDArray[np.uint16], NDArray[np.float32]]:
-    n_int, width = harmonic.shape[0], cage_joints.shape[1]
-    out_j = np.zeros((n_int, width), dtype=np.uint16)
-    out_w = np.zeros((n_int, width), dtype=np.float32)
-    b_j, b_w = cage_joints[list(boundary_rows)], cage_weights[list(boundary_rows)]
-    for row in range(n_int):
-        totals: dict[int, float] = {}
-        for b_idx, h_val in enumerate(harmonic[row].tolist()):
-            if h_val <= 0.0:
-                continue
-            for j_idx, weight in zip(b_j[b_idx].tolist(), b_w[b_idx].tolist(), strict=True):
-                contrib = h_val * float(weight)
-                if contrib > 0.0:
-                    totals[int(j_idx)] = totals.get(int(j_idx), 0.0) + contrib
-        top = sorted(totals.items(), key=lambda pair: (-pair[1], pair[0]))[:width]
-        total = sum(w for _, w in top)
-        if total > 0.0:
-            for slot, (j_idx, w_val) in enumerate(top):
-                out_j[row, slot] = j_idx
-                out_w[row, slot] = w_val / total
-    return out_j, out_w
-
-
 def _align_skin_width(
     raw_j: NDArray[np.uint16],
     raw_w: NDArray[np.float32],
@@ -206,124 +139,68 @@ def _validate_skin_side(label: str, tables: MeshTables, *, has_named: bool) -> b
     return True
 
 
-def _merge_skin_columns(ctx: PatchStitchContext) -> tuple[dict[str, NDArray[Any]], list[str] | None]:
-    cage, patch, plan = ctx.cage, ctx.patch, ctx.plan
+def _patch_skin(ctx: PatchStitchContext) -> tuple[dict[str, NDArray[Any]], list[str] | None]:
+    """The skin of the patch over the joints of both, where both have one, and those joints when there are more."""
+    cage, patch = ctx.cage, ctx.patch
     has_named = bool(cage.whole.get("joints")) or bool(patch.whole.get("joints"))
     cage_skinned = _validate_skin_side("cage", cage, has_named=has_named)
     patch_skinned = _validate_skin_side("patch", patch, has_named=has_named)
-    if not cage_skinned:
+    if not (cage_skinned and patch_skinned):
         return {}, None
-    kept_j = np.asarray(cage.point["skin_joint"])[plan.kept_rows]
-    kept_w = np.asarray(cage.point["skin_weight"])[plan.kept_rows]
-    if len(plan.patch_interior_rows) == 0:
-        return {"skin_joint": kept_j, "skin_weight": kept_w}, None
-    if not patch_skinned:
-        int_j, int_w = _harmonic_skin(
-            np.asarray(cage.point["skin_joint"], dtype=np.uint16),
-            np.asarray(cage.point["skin_weight"], dtype=np.float32),
-            plan.boundary_cage_rows,
-            plan.harmonic_weights(),
-        )
-        return {
-            "skin_joint": np.concatenate([kept_j, int_j.astype(kept_j.dtype)], axis=0),
-            "skin_weight": np.concatenate([kept_w, int_w.astype(kept_w.dtype)], axis=0),
-        }, None
-    raw_j = np.asarray(patch.point["skin_joint"], dtype=np.uint16)[plan.patch_interior_rows]
-    raw_w = np.asarray(patch.point["skin_weight"], dtype=np.float32)[plan.patch_interior_rows]
+    joints = np.asarray(patch.point["skin_joint"], dtype=np.uint16)[ctx.plan.patch_interior_rows]
+    weights = np.asarray(patch.point["skin_weight"], dtype=np.float32)[ctx.plan.patch_interior_rows]
     unified_joints: list[str] | None = None
-    if has_named:
+    if has_named and len(joints):
         cage_j = [str(j) for j in cage.whole["joints"]]
         patch_j = [str(j) for j in patch.whole["joints"]]
         unified = list(dict.fromkeys([*cage_j, *patch_j]))
-        raw_j = ctx.options.remap_skin_joints(raw_j, raw_w, tuple(patch_j), tuple(unified), "patch")
-        if len(unified) > len(cage_j):
-            unified_joints = unified
-    raw_j, raw_w = _align_skin_width(raw_j, raw_w, kept_j.shape[1])
-    return {
-        "skin_joint": np.concatenate([kept_j, raw_j.astype(kept_j.dtype)], axis=0),
-        "skin_weight": np.concatenate([kept_w, raw_w.astype(kept_w.dtype)], axis=0),
-    }, unified_joints
+        joints = ctx.options.remap_skin_joints(joints, weights, tuple(patch_j), tuple(unified), "patch")
+        unified_joints = unified if len(unified) > len(cage_j) else None
+    joints, weights = _align_skin_width(joints, weights, cage.point["skin_joint"].shape[1])
+    return {"skin_joint": joints, "skin_weight": weights}, unified_joints
 
 
-def _harmonic_interior_column(name: str, cage_arr: NDArray[Any], plan: PatchStitchPlan) -> NDArray[Any]:
-    n_int, tail = len(plan.patch_interior_rows), cage_arr.shape[1:]
-    if n_int == 0 or name in _ZERO_INTERIOR_POINT_ATTRS:
-        return np.zeros((n_int, *tail), dtype=cage_arr.dtype)
-    if name in _MAJORITY_POINT_ATTRS:
-        harmonic = plan.harmonic_weights()
-        b_vals = cage_arr[plan.boundary_cage_rows]
-        out = np.empty((n_int, *tail), dtype=cage_arr.dtype)
-        for row in range(n_int):
-            votes: dict[Any, float] = {}
-            for b_idx, weight in enumerate(harmonic[row].tolist()):
-                val = b_vals[b_idx].item() if not tail else tuple(b_vals[b_idx].tolist())
-                votes[val] = votes.get(val, 0.0) + weight
-            out[row] = max(votes, key=votes.__getitem__)
-        return out
-    is_linear = (
-        name.startswith("morph/") or name in _LINEAR_POINT_ATTRS or name in _UNIT_POINT_VECTORS
-    ) and np.issubdtype(cage_arr.dtype, np.floating)
-    if not is_linear:
-        return np.zeros((n_int, *tail), dtype=cage_arr.dtype)
-    flat_b = np.asarray(cage_arr[plan.boundary_cage_rows], dtype=np.float64).reshape(len(plan.boundary_cage_rows), -1)
-    solved = (plan.harmonic_weights() @ flat_b).reshape((n_int, *tail))
-    if name in _UNIT_POINT_VECTORS:
-        norms = np.linalg.norm(solved, axis=1, keepdims=True)
-        valid = norms[:, 0] > _NORM_EPS
-        solved[valid] /= norms[valid]
-        solved[~valid] = _FALLBACK_NORMAL
-    return solved.astype(cage_arr.dtype)
-
-
-def _point_interior_values(
+def _merged(
     ctx: PatchStitchContext,
-    name: str,
-    cage_arr: NDArray[Any],
-    kept_col: NDArray[Any],
-    int_pos: NDArray[Any],
-) -> NDArray[Any]:
-    cage, patch, plan = ctx.cage, ctx.patch, ctx.plan
-    if name in patch.point:
-        patch_arr = np.asarray(patch.point[name])[plan.patch_interior_rows]
-        _check_col_shape("point", name, kept_col, patch_arr)
-        return patch_arr.astype(kept_col.dtype)
-    if name == "rest":
-        b_delta = np.asarray(cage_arr[plan.boundary_cage_rows], dtype=np.float64) - np.asarray(
-            cage.point["position"][plan.boundary_cage_rows], dtype=np.float64
-        )
-        return np.asarray((int_pos.astype(np.float64) + plan.harmonic_weights() @ b_delta).astype(kept_col.dtype))
-    return _harmonic_interior_column(name, np.asarray(cage_arr), plan)
+    element: str,
+    rows: tuple[NDArray[Any], NDArray[Any] | slice],
+    made: Mapping[str, NDArray[Any]],
+    sources: Callable[[], carry.Sources],
+) -> dict[str, NDArray[Any]]:
+    """The columns of an element over the kept `rows` of the cage and then those of the patch.
+
+    New rows are the `made` ones, else what the patch has, else carried from the cage by `sources`. A column that only
+    the patch has stays when its rule says what an element without a value has.
+    """
+    old, new = getattr(ctx.cage, element), getattr(ctx.patch, element)
+    kept, inner = rows
+    added = dict(made)
+    for name in sorted((old.keys() & new.keys()) - made.keys()):
+        _check_col_shape(element, name, old[name], new[name])
+        added[name] = new[name][inner]
+    if missing := sorted(old.keys() - added.keys()):
+        added |= carry.carried(ctx.cage, element, missing, sources(), made.get("position"))
+    out = {name: np.concatenate([old[name][kept], np.asarray(added[name], dtype=old[name].dtype)]) for name in old}
+    for name in sorted(new.keys() - old.keys()):
+        rule = ctx.cage.rule(element, name)
+        if "default" in rule:
+            values = new[name][inner]
+            out[name] = np.concatenate([carry.blank(values, len(old["id"][kept]), rule), values])
+    return out
 
 
 def build_point_table(ctx: PatchStitchContext) -> tuple[dict[str, Any], list[str] | None]:
     """Build stitched point table keeping outside point columns bit-for-bit identical."""
-    cage, patch, plan = ctx.cage, ctx.patch, ctx.plan
-    kept_pos = np.asarray(cage.point["position"])[plan.kept_rows]
-    int_pos = np.asarray(patch.point["position"], dtype=kept_pos.dtype)[plan.patch_interior_rows]
-    point: dict[str, Any] = {
-        "id": np.concatenate([np.asarray(cage.point["id"], dtype=np.uint64)[plan.kept_rows], plan.new_point_ids]),
-        "position": np.concatenate([kept_pos, int_pos], axis=0),
-    }
-    skin_cols, unified_joints = _merge_skin_columns(ctx)
-    point.update(skin_cols)
-    skip = {"id", "position", "skin_joint", "skin_weight"}
-    n_int = len(plan.patch_interior_rows)
-    for name, cage_arr in cage.point.items():
-        if name in skip:
-            continue
-        kept_col = np.asarray(cage_arr)[plan.kept_rows]
-        if n_int == 0:
-            point[name] = kept_col
-        else:
-            int_col = _point_interior_values(ctx, name, np.asarray(cage_arr), kept_col, int_pos)
-            point[name] = np.concatenate([kept_col, int_col], axis=0)
-    n_kept = len(plan.kept_rows)
-    for name, patch_arr in patch.point.items():
-        if name not in skip and name not in point and (name == "corner_sharpness" or name.startswith("morph/")):
-            arr = np.asarray(patch_arr)
-            point[name] = np.concatenate(
-                [np.zeros((n_kept, *arr.shape[1:]), dtype=arr.dtype), arr[plan.patch_interior_rows]], axis=0
-            )
+    plan = ctx.plan
+    skin, unified_joints = _patch_skin(ctx)
+    made = {"id": plan.new_point_ids, "position": ctx.patch.point["position"][plan.patch_interior_rows], **skin}
+    point = _merged(
+        ctx,
+        "point",
+        (plan.kept_rows, plan.patch_interior_rows),
+        made,
+        lambda: carry.weighted(plan.harmonic_weights(), np.asarray(plan.boundary_cage_rows)),
+    )
     return point, unified_joints
 
 
@@ -409,124 +286,82 @@ def _merge_face_material(ctx: PatchStitchContext) -> tuple[NDArray[Any] | None, 
     return np.concatenate([kept_mat, np.asarray(patch.face["material"], dtype=kept_mat.dtype)], axis=0), None
 
 
-def _merge_face_regions(ctx: PatchStitchContext) -> tuple[dict[str, NDArray[np.bool_]], list[str]]:
+def _patch_regions(ctx: PatchStitchContext) -> dict[str, NDArray[np.bool_]]:
+    """Which regions of the cage the faces of the patch are in, where the patch does not say."""
     cage, patch, opening, plan = ctx.cage, ctx.patch, ctx.opening, ctx.plan
-    kept_mask = opening.kept_face_mask
-    n_kept, n_patch = int(kept_mask.sum()), len(plan.stitched_patch_faces)
-    patch_has_regions = any(k.startswith("region/") for k in patch.face)
-    region_keys = sorted({k for k in (*cage.face, *patch.face) if k.startswith("region/")})
-    regions: dict[str, NDArray[np.bool_]] = {}
-    for key in region_keys:
-        kept_col = (
-            np.asarray(cage.face[key], dtype=bool)[kept_mask] if key in cage.face else np.zeros(n_kept, dtype=bool)
-        )
-        if key in patch.face:
-            patch_raw = np.asarray(patch.face[key])
-            _check_col_shape("face", key, kept_col, patch_raw)
-            patch_col = patch_raw.astype(bool)
-        elif patch_has_regions:
-            fill = bool(np.asarray(cage.face[key], dtype=bool)[opening.removed_face_rows].all())
-            patch_col = np.full(n_patch, fill, dtype=bool)
-        else:
-            patch_col = np.asarray(cage.face[key], dtype=bool)[plan.patch_parent_removed]
-        regions[key] = np.concatenate([kept_col, patch_col], axis=0)
-    return regions, region_keys
+    keys = [name for name in cage.face if name.startswith("region/") and name not in patch.face]
+    if any(name.startswith("region/") for name in patch.face):
+        count = len(plan.stitched_patch_faces)
+        return {key: np.full(count, cage.face[key][opening.removed_face_rows].all()) for key in keys}
+    return {key: cage.face[key][plan.patch_parent_removed] for key in keys}
 
 
 def build_face_table(ctx: PatchStitchContext) -> tuple[dict[str, Any], list[str] | None]:
     """Build stitched face table keeping outside face columns bit-for-bit identical."""
-    cage, patch, opening, plan = ctx.cage, ctx.patch, ctx.opening, ctx.plan
-    kept_mask = opening.kept_face_mask
-    n_patch = len(plan.stitched_patch_faces)
-    face: dict[str, Any] = {
-        "id": np.concatenate([np.asarray(cage.face["id"], dtype=np.uint64)[kept_mask], plan.new_face_ids]),
-        "size": np.concatenate(
-            [
-                np.asarray(cage.face["size"], dtype=np.uint32)[kept_mask],
-                np.asarray(patch.face["size"], dtype=np.uint32),
-            ]
-        ),
-    }
-    regions, region_keys = _merge_face_regions(ctx)
-    face.update(regions)
-    mat_col, unified_mats = _merge_face_material(ctx)
-    if mat_col is not None:
-        face["material"] = mat_col
-    skip = {"id", "size", "material", *region_keys}
-    for name, cage_arr in cage.face.items():
-        if name in skip:
-            continue
-        kept_col = np.asarray(cage_arr)[kept_mask]
-        if name in patch.face:
-            patch_raw = np.asarray(patch.face[name])
-            _check_col_shape("face", name, kept_col, patch_raw)
-            patch_col = patch_raw.astype(kept_col.dtype)
-        elif name in _MAJORITY_FACE_ATTRS:
-            patch_col = np.asarray(cage_arr)[plan.patch_parent_removed]
-        else:
-            patch_col = np.zeros((n_patch, *kept_col.shape[1:]), dtype=kept_col.dtype)
-        face[name] = np.concatenate([kept_col, patch_col], axis=0)
-    return face, unified_mats
+    material, unified_mats = _merge_face_material(ctx)
+    made = {"id": ctx.plan.new_face_ids, **_patch_regions(ctx)}
+    face = _merged(
+        ctx,
+        "face",
+        (ctx.opening.kept_face_mask, slice(None)),
+        made,
+        lambda: carry.copies(ctx.plan.patch_parent_removed),
+    )
+    return face | ({} if material is None else {"material": material}), unified_mats
 
 
-def _accumulate_boundary_corner(
-    accum: dict[int, tuple[NDArray[np.float64], int]],
-    vert: int,
-    val: NDArray[np.float64],
-    meta: tuple[str, int, bool],
-) -> None:
-    col, point_id, check_split = meta
-    if vert not in accum:
-        accum[vert] = (val, 1)
-        return
-    total, count = accum[vert]
-    if check_split and float(np.linalg.norm(val - total / count)) > _UV_SPLIT_TOL:
+def _corner_sources(ctx: PatchStitchContext) -> carry.Sources:
+    """Where the corners of the patch come from: the removed corners around the opening, spread over the patch."""
+    plan = ctx.plan
+    corners, columns = _opening_corners(ctx)
+    at_rim = np.zeros((len(plan.boundary_cage_rows), len(corners)))
+    at_rim[columns, np.arange(len(corners))] = 1.0
+    at_rim /= at_rim.sum(axis=1, keepdims=True)
+    at_point = np.zeros((len(ctx.patch.point["id"]), len(corners)))
+    at_point[plan.boundary_patch_rows] = at_rim
+    at_point[plan.patch_interior_rows] = plan.harmonic_weights() @ at_rim
+    return carry.weighted(at_point[ctx.patch.corner["point"]], corners)
+
+
+def _opening_corners(ctx: PatchStitchContext) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    """The corners of removed faces at the opening, and which of its points each one is at."""
+    points = np.asarray(ctx.cage.corner["point"], dtype=np.intp)
+    column = np.full(len(ctx.cage.point["id"]), -1, dtype=np.intp)
+    column[ctx.plan.boundary_cage_rows] = np.arange(len(ctx.plan.boundary_cage_rows))
+    removed = np.repeat(~ctx.opening.kept_face_mask, ctx.cage.face["size"])
+    corners = np.flatnonzero(removed & (column[points] >= 0))
+    return corners, column[points[corners]]
+
+
+def _check_one_island(ctx: PatchStitchContext, name: str) -> None:
+    corners, columns = _opening_corners(ctx)
+    values = np.asarray(ctx.cage.corner[name], dtype=np.float64)[corners]
+    _, first = np.unique(columns, return_index=True)
+    split = np.linalg.norm(values - values[first][columns], axis=1) > _UV_SPLIT_TOL
+    if split.any():
+        point_id = int(ctx.cage.point["id"][ctx.plan.boundary_cage_rows[columns[np.argmax(split)]]])
         message = (
-            f"cannot fit corner[{col!r}] into replaced boundary frame: UV seam splits opening boundary "
-            f"at cage point ID {point_id}; provide patch corner[{col!r}] (uv='patch') "
+            f"cannot fit corner[{name!r}] into replaced boundary frame: UV seam splits opening boundary "
+            f"at cage point ID {point_id}; provide patch corner[{name!r}] (uv='patch') "
             "or select faces within one UV island"
         )
         raise ValueError(message)
-    accum[vert] = (total + val, count + 1)
 
 
-def _boundary_corner_values(
-    ctx: PatchStitchContext,
-    col: str,
-    *,
-    check_split: bool,
-) -> dict[int, NDArray[np.float64]]:
-    cage = ctx.cage
-    sizes = np.asarray(cage.face["size"], dtype=np.intp)
-    starts = np.cumsum(sizes) - sizes
-    corner_pts = np.asarray(cage.corner["point"], dtype=np.intp)
-    values = np.asarray(cage.corner[col], dtype=np.float64)
-    cage_ids = np.asarray(cage.point["id"], dtype=np.uint64)
-    opening_verts = {v for loop in ctx.opening.loops for v in loop}
-    accum: dict[int, tuple[NDArray[np.float64], int]] = {}
-    for f_row in ctx.opening.removed_face_rows.tolist():
-        start = int(starts[f_row])
-        for c_idx in range(start, start + int(sizes[f_row])):
-            vert = int(corner_pts[c_idx])
-            if vert in opening_verts:
-                _accumulate_boundary_corner(accum, vert, values[c_idx], (col, int(cage_ids[vert]), check_split))
-    return {vert: total / count for vert, (total, count) in accum.items()}
-
-
-def _harmonic_corner_column(ctx: PatchStitchContext, col: str, *, check_split: bool) -> NDArray[Any]:
-    plan = ctx.plan
-    bnd_map = _boundary_corner_values(ctx, col, check_split=check_split)
-    cage_arr = np.asarray(ctx.cage.corner[col])
-    vert_vals = np.zeros((len(ctx.patch.point["position"]), *cage_arr.shape[1:]), dtype=np.float64)
-    bnd_vals = np.stack([bnd_map[c_row] for c_row in plan.boundary_cage_rows], axis=0)
-    for b_idx, p_row in enumerate(plan.boundary_patch_rows):
-        vert_vals[p_row] = bnd_vals[b_idx]
-    if len(plan.patch_interior_rows) > 0:
-        flat_b = bnd_vals.reshape(len(plan.boundary_cage_rows), -1)
-        vert_vals[plan.patch_interior_rows] = (plan.harmonic_weights() @ flat_b).reshape(
-            (len(plan.patch_interior_rows), *cage_arr.shape[1:])
-        )
-    return np.asarray(vert_vals[np.asarray(ctx.patch.corner["point"], dtype=np.intp)], dtype=cage_arr.dtype)
+def _fitted_uvs(ctx: PatchStitchContext) -> tuple[list[str], str]:
+    """The UV columns that do not come from the patch, and the mode that `uv` gets."""
+    mode, held, given = ctx.options.uv_mode, ctx.cage.corner, ctx.patch.corner
+    if mode != "auto" and "uv" not in held:
+        message = f"uv={mode!r} requires corner['uv'] on cage"
+        raise ValueError(message)
+    names = sorted(name for name in held if carry.is_uv(name))
+    if mode == "patch" and (missing := [name for name in names if name not in given]):
+        message = f"uv='patch' requires corner[{missing[0]!r}] on patch"
+        raise ValueError(message)
+    fitted = [name for name in names if mode == "fit" or name not in given]
+    if "uv" not in held:
+        return fitted, "none"
+    return fitted, "fit" if "uv" in fitted else "patch"
 
 
 def _fan_triangles(faces: Sequence[Sequence[int]]) -> NDArray[np.uint32]:
@@ -534,145 +369,40 @@ def _fan_triangles(faces: Sequence[Sequence[int]]) -> NDArray[np.uint32]:
     return np.asarray(tris, dtype=np.uint32).reshape(-1, TRIANGLE)
 
 
-def _patch_uv_tangents(
-    ctx: PatchStitchContext,
-    out_pos: NDArray[np.float32],
-    patch_pts_new: NDArray[np.uint32],
-    patch_normals: NDArray[np.float32],
-    patch_uv: NDArray[Any] | None,
-) -> NDArray[np.float32]:
-    tail = np.asarray(ctx.cage.corner["tangent"]).shape[1:]
-    n_f64 = patch_normals.astype(np.float64)
-    if patch_uv is not None and tail in {(TRIANGLE,), (_TANGENT4_DIM,)}:
-        e_u, e_v = normals_kernel.uv_corner_basis(
-            out_pos.astype(np.float64),
-            patch_pts_new.astype(np.intp),
-            np.asarray(ctx.patch.face["size"], dtype=np.int64),
-            patch_uv.astype(np.float64),
-        )
-        tan3 = normals_kernel.orthogonalize_tangents(e_u, n_f64, _DEFAULT_UP_AXIS)
-        if tail == (_TANGENT4_DIM,):
-            sign = np.where(np.einsum("ij,ij->i", np.cross(n_f64, tan3), e_v) < 0.0, -1.0, 1.0)
-            return np.column_stack([tan3, sign]).astype(np.float32)
-        return tan3.astype(np.float32)
-    tan3 = normals_kernel.orthogonalize_tangents(
-        np.broadcast_to(_FALLBACK_TANGENT3, (len(patch_pts_new), TRIANGLE)), n_f64, _DEFAULT_UP_AXIS
-    )
-    if tail == (_TANGENT4_DIM,):
-        return np.column_stack([tan3, np.ones(len(patch_pts_new), dtype=np.float64)]).astype(np.float32)
-    return tan3.astype(np.float32)
-
-
-def _single_uv_column(
-    ctx: PatchStitchContext,
-    col: str,
-    kept_mask: NDArray[np.bool_],
-) -> tuple[NDArray[Any], NDArray[Any], str]:
-    kept_uv = np.asarray(ctx.cage.corner[col])[kept_mask]
-    mode = ctx.options.uv_mode
-    take_patch = mode == "patch" or (mode == "auto" and col in ctx.patch.corner)
-    if not take_patch:
-        patch_uv = _harmonic_corner_column(ctx, col, check_split=True)
-        return np.concatenate([kept_uv, patch_uv], axis=0), patch_uv, "fit"
-    if col not in ctx.patch.corner:
-        message = f"uv='patch' requires corner[{col!r}] on patch"
-        raise ValueError(message)
-    patch_raw = np.asarray(ctx.patch.corner[col])
-    _check_col_shape("corner", col, kept_uv, patch_raw)
-    patch_uv = patch_raw.astype(kept_uv.dtype)
-    return np.concatenate([kept_uv, patch_uv], axis=0), patch_uv, "patch"
-
-
-def _merge_uv_columns(
-    ctx: PatchStitchContext,
-    kept_mask: NDArray[np.bool_],
-) -> tuple[dict[str, NDArray[Any]], str, NDArray[Any] | None]:
-    mode = ctx.options.uv_mode
-    if mode in ("fit", "patch") and "uv" not in ctx.cage.corner:
-        message = f"uv={mode!r} requires corner['uv'] on cage"
-        raise ValueError(message)
-    if mode == "patch" and "uv" not in ctx.patch.corner:
-        message = "uv='patch' requires corner['uv'] on patch"
-        raise ValueError(message)
-    out: dict[str, NDArray[Any]] = {}
-    used_uv_mode = "none"
-    patch_uv_primary: NDArray[Any] | None = None
-    for col in sorted(k for k in ctx.cage.corner if _is_uv_column(k)):
-        merged, patch_uv, col_mode = _single_uv_column(ctx, col, kept_mask)
-        out[col] = merged
-        if col == "uv":
-            used_uv_mode = col_mode
-            patch_uv_primary = patch_uv
-    return out, used_uv_mode, patch_uv_primary
-
-
-def _merge_shading_corners(
-    ctx: PatchStitchContext,
-    out_pos: NDArray[np.float32],
-    kept_mask: NDArray[np.bool_],
-    patch_pts_new: NDArray[np.uint32],
-    patch_uv_primary: NDArray[Any] | None,
+def _patch_surface(
+    ctx: PatchStitchContext, positions: NDArray[np.float32], points: NDArray[np.uint32], uv: NDArray[Any] | None
 ) -> dict[str, NDArray[Any]]:
-    cage, patch, plan = ctx.cage, ctx.patch, ctx.plan
-    out: dict[str, NDArray[Any]] = {}
-    if not any(k in cage.corner for k in ("normal", "shading_normal", "tangent")):
-        return out
-    all_tris = _fan_triangles([*plan.kept_faces_new, *plan.stitched_patch_faces])
-    v_normals = ctx.options.synthesize_normals(out_pos, all_tris)
-    patch_c_normals: NDArray[np.float32] | None = None
-    for norm_col in ("normal", "shading_normal"):
-        if norm_col not in cage.corner:
-            continue
-        kept_n = np.asarray(cage.corner[norm_col])[kept_mask]
-        if norm_col in patch.corner:
-            patch_raw = np.asarray(patch.corner[norm_col])
-            _check_col_shape("corner", norm_col, kept_n, patch_raw)
-            patch_n = patch_raw.astype(kept_n.dtype)
-        else:
-            patch_n = v_normals[patch_pts_new].astype(kept_n.dtype)
-        if norm_col == "normal":
-            patch_c_normals = patch_n
-        out[norm_col] = np.concatenate([kept_n, patch_n], axis=0)
-    if "tangent" in cage.corner:
-        kept_t = np.asarray(cage.corner["tangent"])[kept_mask]
-        if "tangent" in patch.corner:
-            patch_raw_t = np.asarray(patch.corner["tangent"])
-            _check_col_shape("corner", "tangent", kept_t, patch_raw_t)
-            patch_t = patch_raw_t.astype(kept_t.dtype)
-        else:
-            base_n = patch_c_normals if patch_c_normals is not None else v_normals[patch_pts_new]
-            patch_t = _patch_uv_tangents(ctx, out_pos, patch_pts_new, base_n, patch_uv_primary).astype(kept_t.dtype)
-        out["tangent"] = np.concatenate([kept_t, patch_t], axis=0)
-    return out
+    """The normals and tangents of the patch that it does not bring itself."""
+    needed = carry.on_surface(ctx.cage, "corner", np.empty((0, TRIANGLE))).keys()
+    if needed <= ctx.patch.corner.keys():
+        return {}
+    faces = [*ctx.plan.kept_faces_new, *ctx.plan.stitched_patch_faces]
+    normals = ctx.options.synthesize_normals(positions, _fan_triangles(faces))[points]
+    basis = None
+    if uv is not None:
+        sizes = np.asarray(ctx.patch.face["size"], dtype=np.int64)
+        basis = normals_kernel.uv_corner_basis(
+            positions.astype(np.float64), points.astype(np.intp), sizes, uv.astype(np.float64)
+        )
+    made = carry.on_surface(ctx.cage, "corner", ctx.patch.corner.get("normal", normals), basis)
+    return {name: made[name] for name in needed - ctx.patch.corner.keys()}
 
 
 def build_corner_table(ctx: PatchStitchContext, out_pos: NDArray[np.float32]) -> tuple[dict[str, Any], str]:
     """Build stitched corner table keeping outside corner columns bit-for-bit identical."""
     cage, patch, plan = ctx.cage, ctx.patch, ctx.plan
-    kept_mask = np.repeat(ctx.opening.kept_face_mask, cage.face["size"])
-    kept_pts_new = plan.old_to_new[np.asarray(cage.corner["point"], dtype=np.intp)[kept_mask]].astype(np.uint32)
-    patch_pts_new = plan.patch_to_new[np.asarray(patch.corner["point"], dtype=np.intp)].astype(np.uint32)
-    corner: dict[str, Any] = {"point": np.concatenate([kept_pts_new, patch_pts_new], axis=0)}
-
-    uv_cols, used_uv_mode, patch_uv_primary = _merge_uv_columns(ctx, kept_mask)
-    corner.update(uv_cols)
-    corner.update(_merge_shading_corners(ctx, out_pos, kept_mask, patch_pts_new, patch_uv_primary))
-
-    skip = {"point", "normal", "shading_normal", "tangent", *uv_cols}
-    for col, cage_arr in cage.corner.items():
-        if col in skip:
-            continue
-        kept_col = np.asarray(cage_arr)[kept_mask]
-        if col in patch.corner:
-            patch_raw = np.asarray(patch.corner[col])
-            _check_col_shape("corner", col, kept_col, patch_raw)
-            patch_col = patch_raw.astype(kept_col.dtype)
-        elif col in _LINEAR_CORNER_ATTRS and np.issubdtype(kept_col.dtype, np.floating):
-            patch_col = _harmonic_corner_column(ctx, col, check_split=False)
-        else:
-            patch_col = np.zeros((len(patch_pts_new), *kept_col.shape[1:]), dtype=kept_col.dtype)
-        corner[col] = np.concatenate([kept_col, patch_col], axis=0)
-    return corner, used_uv_mode
+    kept = np.repeat(ctx.opening.kept_face_mask, cage.face["size"])
+    points = plan.patch_to_new[patch.corner["point"]].astype(np.uint32)
+    fitted, uv_mode = _fitted_uvs(ctx)
+    for name in fitted:
+        _check_one_island(ctx, name)
+    sources = functools.cache(lambda: _corner_sources(ctx))
+    made = carry.carried(cage, "corner", fitted, sources()) if fitted else {}
+    uv = made.get("uv", patch.corner.get("uv")) if "uv" in cage.corner else None
+    made |= {"point": points, **_patch_surface(ctx, out_pos, points, uv)}
+    corner = _merged(ctx, "corner", (kept, slice(None)), made, sources)
+    corner["point"] = np.concatenate([plan.old_to_new[cage.corner["point"][kept]].astype(np.uint32), points])
+    return corner, uv_mode
 
 
 def _collect_surviving_edges(
@@ -715,7 +445,7 @@ def _classify_patch_edges(
         if key in state.edge_row_by_key:
             boundary_updates.append((state.edge_row_by_key[key], p_idx))
         elif key in state.kept_edges_new:
-            if any(bool(np.any(np.asarray(patch.edge[c])[p_idx])) for c in patch_cols):
+            if any(np.any(patch.edge[c][p_idx] != carry.nothing(patch.rule("edge", c))) for c in patch_cols):
                 out_row = len(state.out_pairs)
                 state.edge_row_by_key[key] = out_row
                 state.out_pairs.append((u_new, v_new))
@@ -726,24 +456,6 @@ def _classify_patch_edges(
             state.out_pairs.append((u_new, v_new))
             patch_append.append((out_row, p_idx))
     return patch_append, boundary_updates
-
-
-def _apply_boundary_edge_updates(
-    col: str,
-    column: NDArray[Any],
-    p_arr: NDArray[Any],
-    boundary_updates: Sequence[tuple[int, int]],
-) -> None:
-    is_flag = col == "seam" or col.startswith("region/") or column.dtype == np.dtype(bool)
-    for out_r, p_r in boundary_updates:
-        p_val = p_arr[p_r]
-        if is_flag:
-            if bool(np.any(p_val)):
-                column[out_r] = np.logical_or(column[out_r], p_val)
-        elif col == "crease":
-            column[out_r] = max(column[out_r], p_val)
-        elif not bool(np.any(column[out_r])):
-            column[out_r] = p_val
 
 
 def build_edge_table(ctx: PatchStitchContext) -> dict[str, Any]:
@@ -770,7 +482,8 @@ def build_edge_table(ctx: PatchStitchContext) -> dict[str, Any]:
     append_patch = [p for _, p in patch_append]
     for col in sorted(cage_col_set | patch_col_set):
         sample = np.asarray(cage.edge[col] if col in cage_col_set else patch.edge[col])
-        column = np.zeros((n_total, *sample.shape[1:]), dtype=sample.dtype)
+        rule = cage.rule("edge", col)
+        column = carry.blank(sample, n_total, rule)
         if col in cage_col_set and n_surviving > 0:
             column[:n_surviving] = np.asarray(cage.edge[col])[surv_arr]
         if col in patch_col_set:
@@ -780,8 +493,8 @@ def build_edge_table(ctx: PatchStitchContext) -> dict[str, Any]:
             p_arr = p_raw.astype(sample.dtype)
             if append_out:
                 column[append_out] = p_arr[append_patch]
-            if boundary_updates:
-                _apply_boundary_edge_updates(col, column, p_arr, boundary_updates)
+            for out_row, patch_row in boundary_updates:
+                column[out_row], _ = carry.joined(column[out_row], p_arr[patch_row], rule)
         out_edge[col] = column
     return out_edge
 

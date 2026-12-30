@@ -8,9 +8,10 @@ from typing import Any, Literal, cast
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing, selection, transfer
+from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
+from kata.geometry import transfer
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import assemble as mesh_assemble
@@ -36,17 +37,6 @@ _SEEN = 3.0
 _EVEN = 1e-3
 
 
-def _tables(geometry: Geometry) -> mesh_topology.MeshTables:
-    return mesh_topology.MeshTables(
-        geometry.point,
-        geometry.corner,
-        geometry.face,
-        geometry.edge,
-        geometry.whole,
-        point_rules=transfer.POINT_RULES,
-    )
-
-
 def _triangles_and_faces(geometry: Geometry) -> tuple[NDArray[Any], NDArray[np.intp]]:
     return packing.triangles(geometry), packing.triangle_faces(geometry)
 
@@ -64,7 +54,7 @@ def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
         geometry.edge,
         geometry.whole,
         functools.partial(_triangles_and_faces, geometry),
-        point_rules=transfer.POINT_RULES,
+        rule=transfer.rule,
     )
 
 
@@ -107,7 +97,7 @@ def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     [6, 4]
     """
     first = native.position_remap(geometry.point["position"])
-    changes, differing, n_kept = mesh_topology.weld_tables(_tables(geometry), first)
+    changes, differing, n_kept = mesh_topology.weld_tables(transfer.tables(geometry), first)
     out = geometry.replace(**changes)
     tri = packing.triangles(out)
     degenerate = int(((tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])).sum())
@@ -168,7 +158,7 @@ def flip_faces(
             geometry.face["id"], selection.face_ids(geometry, faces), name="faces", label="face", allow_empty=False
         )
         turned[rows] = True
-    changes = mesh_mirror.flip_tables(_tables(geometry), turned)
+    changes = mesh_mirror.flip_tables(transfer.tables(geometry), turned)
     return geometry.replace(**changes), {"faces": int(turned.sum())}
 
 
@@ -675,7 +665,6 @@ def stitch_seam(  # noqa: PLR0913
         sync_uv_orientation=sync_uv_orientation,
         check_subd=check_subd,
         remap_skin_joints=packing.remap_skin_joints,
-        whole_policies=transfer.WHOLE_POLICIES,
     )
     raw, report = mesh_seam_stitch.stitch_seam_tables(_seam_mesh(host), _seam_mesh(part), options)
     rows_h, rows_p = report.pop("_seam_rows")
@@ -759,7 +748,8 @@ def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dic
     """Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding.
 
     Preserves all existing point, corner, face, edge and whole attributes, assigns fresh stable IDs to the
-    added cap vertices and faces, and tags cap faces under `face["region/<region>"]`.
+    added cap vertices and faces, and tags cap faces under `face["region/<region>"]`. A cap has its own normals and
+    tangents, and takes UVs, colors, weights, material and other attributes from the points and faces round the hole.
 
     >>> from kata.core.value import Geometry
     >>> tube = Geometry.polygons(
@@ -771,7 +761,7 @@ def cap_holes(geometry: Geometry, *, region: str = "cap") -> tuple[Geometry, dic
     >>> report["loops"], report["added_faces"]
     (2, 8)
     """
-    changes, report = mesh_cap.cap_holes_tables(_tables(geometry), region=region)
+    changes, report = mesh_cap.cap_holes_tables(transfer.tables(geometry), region=region)
     if changes is None:
         return geometry, report
     result = geometry.replace(**changes)
@@ -878,7 +868,7 @@ def mirror(
         return Skeleton(tuple(swapped), joint), report
     if isinstance(geometry, Data):
         return _mirror_drivers(geometry) if swap_sides else geometry, report
-    changes = mesh_mirror.mirror_tables(_tables(geometry), axis=axis, uv_mode=uv_mode, swap_sides=swap_sides)
+    changes = mesh_mirror.mirror_tables(transfer.tables(geometry), axis=axis, uv_mode=uv_mode, swap_sides=swap_sides)
     return geometry.replace(**changes) if changes else geometry, report
 
 
@@ -934,13 +924,13 @@ def combine(
     geoms = [parts[name] for name in names]
     ctx = mesh_combine.CombineContext(
         names,
-        [_tables(g) for g in geoms],
+        [transfer.tables(g) for g in geoms],
         [],
         packing.remap_skin_joints,
         functools.partial(_part_vertex_normals, geoms),
     )
     subd_eval = functools.partial(_eval_named_subd_boundary, parts) if check_subd else None
-    options = mesh_assemble.AssembleOptions(tol, validate_seams, tag_parts, subd_eval, transfer.WHOLE_POLICIES)
+    options = mesh_assemble.AssembleOptions(tol, validate_seams, tag_parts, subd_eval)
     tables, report = mesh_assemble.assemble_combined(ctx, [_seam_mesh(g) for g in geoms], options)
     return Geometry(**tables), report
 
@@ -964,7 +954,7 @@ def _parse_seam_mask(
         message = f"keep_point must be a single non-negative integer point ID, got {keep_point!r}"
         raise TypeError(message)
     keep_arr = packing.parse_uint64_ids(int(keep_point), name="keep_point", allow_empty=False, allow_scalar=True)
-    return mesh_extract.extract_mask_by_seam(_tables(geometry), seam_ids, keep_arr)
+    return mesh_extract.extract_mask_by_seam(transfer.tables(geometry), seam_ids, keep_arr)
 
 
 @register(id="extract_faces", point_sources=points_from("geometry"))
@@ -1014,7 +1004,7 @@ def extract_faces(
     else:
         message = "give exactly one of faces, region, or seam+keep_point"
         raise ValueError(message)
-    out_tables, report = mesh_extract.compact_extracted(_tables(geometry), keep_face)
+    out_tables, report = mesh_extract.compact_extracted(transfer.tables(geometry), keep_face)
     return Geometry(**out_tables), report
 
 
@@ -1290,7 +1280,7 @@ def cull_faces(  # noqa: PLR0913
         face_sizes=np.asarray(geometry.face["size"], dtype=np.intp),
     )
     out_tables, removed_mask, report = mesh_cull.cull_tables(
-        _tables(geometry), surface, cover_surfaces, protected, options
+        transfer.tables(geometry), surface, cover_surfaces, protected, options
     )
     if tag_name is not None:
         return geometry.replace(face={f"region/{tag_name}": removed_mask}), report
@@ -1314,7 +1304,7 @@ def _chosen_faces(geometry: Geometry, faces: Any, points: Any, *, all_points: bo
         return mesh_extract.tag_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
     given = selection.point_ids(geometry, points, label="points", allow_face_regions=isinstance(points, Mapping))
     wanted = packing.parse_uint64_ids(given, name="points", allow_empty=True)
-    return mesh_extract.tag_mask_by_points(_tables(geometry), wanted, all_points=all_points)
+    return mesh_extract.tag_mask_by_points(transfer.tables(geometry), wanted, all_points=all_points)
 
 
 def _inside(
@@ -1335,7 +1325,7 @@ def _inside(
             raise ValueError(message)
         flat.extend((int(ids[0]), int(ids[1])))
     rows, _ = selection.lookup_ids(geometry.point["id"], flat, name="border", label="point", allow_empty=False)
-    return mesh_extract.mask_inside_border(_tables(geometry), rows.reshape(-1, 2), seeds)
+    return mesh_extract.mask_inside_border(transfer.tables(geometry), rows.reshape(-1, 2), seeds)
 
 
 @register(id="tag_region")

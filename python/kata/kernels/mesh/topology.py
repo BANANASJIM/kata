@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -26,21 +26,28 @@ _SPLITMIX_M1 = 0xBF58476D1CE4E5B9
 _SPLITMIX_M2 = 0x94D049BB133111EB
 
 
+def _no_rule(_element: str, _name: str) -> Mapping[str, Any]:
+    return {}
+
+
 @dataclass(frozen=True, slots=True)
 class MeshTables:
-    """Plain attribute mappings of a polygon mesh, independent of Kata value classes."""
+    """Plain attribute mappings of a polygon mesh, independent of Kata value classes.
+
+    `rule` gives the rule by which `kata.kernels.mesh.carry` takes a column along, for its element and name.
+    """
 
     point: Mapping[str, Any]
     corner: Mapping[str, Any]
     face: Mapping[str, Any]
     edge: Mapping[str, Any]
     whole: Mapping[str, Any]
-    point_rules: Mapping[str, Mapping[str, Any]] = field(default_factory=dict, kw_only=True)
+    rule: Callable[[str, str], Mapping[str, Any]] = field(default=_no_rule, kw_only=True)
 
     def welded_column(
         self, name: str, values: NDArray[Any], first: NDArray[np.uint32], kept: NDArray[np.bool_]
     ) -> NDArray[Any]:
-        if self.point_rules.get(name, {}).get("seam") == "max" and not kept.all():
+        if self.rule("point", name).get("seam") == "max" and not kept.all():
             return welded_maximum(values, first)[kept]
         return values[kept]
 
@@ -583,6 +590,18 @@ def lookup_uint64_rows(
         message = f"unknown {label} IDs: {missing}"
         raise ValueError(message)
     return np.asarray(rows, dtype=np.intp)
+
+
+def fresh_ids(used: NDArray[np.uint64], count: int) -> NDArray[np.uint64]:
+    """IDs for new elements, from the first past the largest `used` one."""
+    if not count:
+        return np.empty(0, dtype=np.uint64)
+    start = int(used.max()) + 1
+    if start + count - 1 <= np.iinfo(np.uint64).max:
+        return np.arange(count, dtype=np.uint64) + np.uint64(start)
+    # At most len(used) of these candidates can be taken, even if the largest ID is in use.
+    candidates = np.arange(len(used) + count, dtype=np.uint64)
+    return np.setdiff1d(candidates, used)[:count]
 
 
 def mix64(z: int) -> int:

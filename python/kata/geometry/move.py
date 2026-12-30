@@ -5,15 +5,12 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from kata.core import packing, standard
+from kata.core import packing
 from kata.core.value import Geometry
+from kata.geometry import transfer
 from kata.kernels import native, turn
 
 _TRANSPORTS = ("surface", "vertex")
-_NORMALS = {
-    element: {name for name, spec in standard.GEOMETRY[element].items() if spec.get("transform") == "normal"}
-    for element in ("point", "corner")
-}
 
 
 def by_matrix(geometry: Geometry, linear: NDArray[Any], offset: NDArray[Any], *, update_rest: bool = False) -> Geometry:
@@ -22,15 +19,16 @@ def by_matrix(geometry: Geometry, linear: NDArray[Any], offset: NDArray[Any], *,
     point: dict[str, Any] = {"position": geometry.point["position"] @ linear.T + offset}
     if update_rest and "rest" in geometry.point:
         point["rest"] = geometry.point["rest"] @ linear.T + offset
-    point |= {name: values @ linear.T for name, values in geometry.point.items() if packing.is_step(name)}
     corner: dict[str, Any] = {}
     for element, updates in (("point", point), ("corner", corner)):
-        columns = getattr(geometry, element)
-        if normals := [name for name in columns if name in _NORMALS[element]]:
-            normal_matrix = np.linalg.inv(linear.astype(np.float64)).T
-            updates |= {name: turn.normals_by_matrix(columns[name], normal_matrix) for name in normals}
-        if "tangent" in columns:
-            updates["tangent"] = turn.tangents_by_matrix(columns["tangent"], linear, reflected=reflected)
+        for name, values in getattr(geometry, element).items():
+            rule = transfer.rule(element, name)
+            if rule.get("transform") == "normal":
+                updates[name] = turn.normals_by_matrix(values, np.linalg.inv(linear.astype(np.float64)).T)
+            elif rule.get("transform") == "tangent":
+                updates[name] = turn.tangents_by_matrix(values, linear, reflected=reflected)
+            elif rule.get("space") == "vector":
+                updates[name] = values @ linear.T
     whole: dict[str, Any] = {}
     if reflected:
         if "curve_twist" in geometry.point:
@@ -39,12 +37,14 @@ def by_matrix(geometry: Geometry, linear: NDArray[Any], offset: NDArray[Any], *,
     return geometry.replace(point=point, corner=corner, whole=whole)
 
 
+def _turns(element: str, name: str) -> bool:
+    rule = transfer.rule(element, name)
+    return "transform" in rule or rule.get("space") == "vector"
+
+
 def _directions(geometry: Geometry) -> tuple[list[str], list[str]]:
     """Point and corner columns that turn with the surface."""
-    return (
-        [name for name in geometry.point if name in _NORMALS["point"] or name == "tangent" or packing.is_step(name)],
-        [name for name in geometry.corner if name in _NORMALS["corner"] or name == "tangent"],
-    )
+    return [n for n in geometry.point if _turns("point", n)], [n for n in geometry.corner if _turns("corner", n)]
 
 
 def turned(geometry: Geometry, after: NDArray[np.float32]) -> tuple[dict[str, Any], dict[str, Any]]:

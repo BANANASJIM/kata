@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels.mesh import topology
+from kata.kernels.mesh import carry, topology
 from kata.kernels.mesh.patch_stitch import compute_harmonic_weights
 
 if TYPE_CHECKING:
@@ -25,6 +25,10 @@ type _Boundary = dict[tuple[int, int], tuple[int, int]]
 
 # Scaling by a power of two maps every stored float32 UV to an exact integer, including shared-edge contacts.
 _UV_UNITS = 1.0 / float(np.finfo(np.float32).smallest_subnormal)
+
+
+class UnjoinedCutsError(ValueError):
+    """The cuts of a UV set on one rim have no way to those on the other."""
 
 
 def _path(
@@ -49,7 +53,7 @@ def _path(
                 queue.append(w)
     else:
         message = "cannot connect the UV cuts across this bridge. Add another row or unwrap a separate UV island"
-        raise ValueError(message)
+        raise UnjoinedCutsError(message)
     path = [v]
     while path[-1] != start:
         path.append(parent[path[-1]])
@@ -193,20 +197,21 @@ def _check_strip_overlap(charts: Sequence[Sequence[int]], uv: Sequence[_Point]) 
         active.append((right, bottom, top, triangle))
 
 
-def bridge_uvs(
-    tables: MeshTables, positions: NDArray[Any], faces: Sequence[Sequence[int]]
-) -> tuple[list[list[int]], NDArray[Any]]:
-    """Pin both UVs of each rim edge, interpolate along cuts, and harmonically fill the strip."""
-    original = tables.corner["uv"]
+def _fill(
+    column: NDArray[Any], edges: _Boundary, positions: NDArray[Any], faces: Sequence[Sequence[int]]
+) -> tuple[list[list[int]], list[int], NDArray[Any]]:
+    """Pin both values of each rim edge, interpolate along cuts, and harmonically fill the strip.
+
+    Gives the faces over rows that are split at the cuts, with the point and the value of each row.
+    """
     anchors = {}
-    boundary_edges = topology.polygon_boundary_edge_corners(tables.corner, tables.face)
-    for (u, v), (cu, cv) in boundary_edges.items():
-        anchors[u, v] = original[cu]
-        anchors[v, u] = original[cv]
+    for (u, v), (cu, cv) in edges.items():
+        anchors[u, v] = column[cu]
+        anchors[v, u] = column[cv]
 
     charts, points = _split_corners(faces, _cut_edges(faces, anchors))
     xyz = positions[points].astype(np.float64)
-    uv = np.empty((len(points), original.shape[1]), dtype=np.float64)
+    uv = np.empty((len(points), column.shape[1]), dtype=np.float64)
     boundary = []
     for loop in topology.polygon_boundary_loops(charts):
         boundary.extend(loop)
@@ -224,12 +229,34 @@ def bridge_uvs(
             )
     inside = sorted(set(range(len(points))).difference(boundary))
     uv[inside] = compute_harmonic_weights(xyz, charts, boundary, inside) @ uv[boundary]
-    uv = uv.astype(original.dtype)
+    return charts, points, uv.astype(column.dtype)
+
+
+def other_uvs(
+    tables: MeshTables, positions: NDArray[Any], faces: Sequence[Sequence[int]]
+) -> tuple[dict[str, NDArray[Any]], list[str]]:
+    """The UV sets beside `uv` for the corners of the strip, and those of which the cuts do not meet across it."""
+    edges = topology.polygon_boundary_edge_corners(tables.corner, tables.face)
+    filled: dict[str, NDArray[Any]] = {}
+    unjoined = []
+    for name in sorted(name for name in tables.corner if carry.is_uv(name) and name != "uv"):
+        try:
+            charts, _, uv = _fill(tables.corner[name], edges, positions, faces)
+        except UnjoinedCutsError:
+            unjoined.append(name)
+        else:
+            filled[name] = uv[[row for face in charts for row in face]]
+    return filled, unjoined
+
+
+def bridge_uvs(
+    tables: MeshTables, positions: NDArray[Any], faces: Sequence[Sequence[int]]
+) -> tuple[list[list[int]], NDArray[Any]]:
+    """The faces of the strip, turned to split well in UV, and the UVs of their corners."""
+    boundary_edges = topology.polygon_boundary_edge_corners(tables.corner, tables.face)
+    charts, points, uv = _fill(tables.corner["uv"], boundary_edges, positions, faces)
     exact = [_exact(coord) for coord in uv]
     _choose_diagonals(charts, exact)
     _check_rim_edges(tables, boundary_edges, charts, points, exact)
     _check_strip_overlap(charts, exact)
-    ordered = [[points[row] for row in face] for face in charts]
-    corners = np.asarray([row for face in charts for row in face], dtype=np.uint32)
-    added = uv[corners]
-    return ordered, np.concatenate([original, added])
+    return [[points[row] for row in face] for face in charts], uv[[row for face in charts for row in face]]

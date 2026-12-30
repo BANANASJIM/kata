@@ -1,7 +1,6 @@
 """A surface's state names and a part's metadata keys do not select kernel behavior."""
 
 from collections.abc import Sequence
-from types import MappingProxyType
 
 import numpy as np
 import pytest
@@ -9,7 +8,7 @@ from numpy.typing import NDArray
 
 from kata import Geometry
 from kata.algorithms import layer, mesh
-from kata.core import packing, transfer
+from kata.core import packing
 from kata.kernels.mesh.combine import CombineContext, combine_whole
 from kata.kernels.mesh.topology import MeshTables
 from kata.kernels.stroke import REST, Stroke, Surface
@@ -87,12 +86,6 @@ def test_layer_strip_rejects_invalid_co_active(pairs: object) -> None:
         layer.layer_strip(_part(0), strokes={"line": line}, co_active=pairs)
 
 
-def test_whole_policies_are_read_only() -> None:
-    assert isinstance(transfer.WHOLE_POLICIES, MappingProxyType)
-    with pytest.raises(TypeError):
-        transfer.WHOLE_POLICIES["soft"] = "single_or_equal"  # type: ignore[index]
-
-
 def _part(x: int) -> Geometry:
     return Geometry.polygons([[x, 0, 0], [x + 1, 0, 0], [x, 1, 0]], [0, 1, 2])
 
@@ -138,4 +131,4 @@ def test_merge_distinguishes_booleans_from_numbers(a: object, b: object) -> None
 def test_combine_whole_defaults_to_untagged_pair_assembly() -> None:
     tables = [MeshTables(g.point, g.corner, g.face, g.edge, g.whole) for g in (_part(0), _part(2))]
     ctx = CombineContext(["a", "b"], tables, [], packing.remap_skin_joints, lambda _: np.empty((0, 3), np.float32))
-    assert combine_whole(ctx, [{}, {}], (None, None), transfer.WHOLE_POLICIES) == {}
+    assert combine_whole(ctx, [{}, {}], (None, None)) == {}
