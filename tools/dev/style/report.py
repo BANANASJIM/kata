@@ -104,16 +104,13 @@ def clippy_findings() -> None:
         "clippy::cargo",
     ]
     cmd += [flag for lint in lints for flag in ("-W", f"clippy::{lint}")]
-    configured = os.environ.get("CARGO_TARGET_DIR", "").strip()
-    target = Path(configured) if configured else ROOT / "target"
-    env = {"CLIPPY_CONF_DIR": str(STYLE), "CARGO_TARGET_DIR": str(target / "style")}
     titles = {
         "too_many_lines": "long rust function",
         "cognitive_complexity": "complex rust function",
         "too_many_arguments": "rust function with many arguments",
     }
     found: dict[str, list[str]] = {lint: [] for lint in lints}
-    for line in run(cmd, env).splitlines():
+    for line in run(cmd, {"CLIPPY_CONF_DIR": str(STYLE)}).splitlines():
         try:
             msg = json.loads(line)["message"]
         except (json.JSONDecodeError, KeyError):
