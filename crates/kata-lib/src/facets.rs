@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use glam::{DQuat, DVec3};
 
+use crate::laplacian::{FreeLaplacian, Vec3PcgScratch, half_cot, sum_edges};
 use crate::mesh::position_remap;
 
 /// Parts each edge is split into.
@@ -21,9 +22,6 @@ pub const SPLITS: usize = 4;
 /// Area, in faces of the input, beyond which the positions outweigh the normals. Larger ones round more and move
 /// corners further.
 const HOLD: f64 = 0.25;
-const ITERATIONS: usize = 1000;
-/// Square of the residual at which the solve stops, relative to its start.
-const SOLVED: f64 = 1e-12;
 /// Keeps the weight of an obtuse corner positive.
 const LEAST_COTANGENT: f64 = 1e-3;
 
@@ -78,89 +76,44 @@ fn patch(p: [DVec3; 3], n: [DVec3; 3], w: [f64; 3]) -> DVec3 {
     point + middle * (6. * w[0] * w[1] * w[2])
 }
 
-struct Stitch {
-    diagonal: Vec<f64>,
-    edges: Vec<(usize, usize, f64)>,
-    goal: Vec<DVec3>,
-}
-
-impl Stitch {
-    fn new(points: &[DVec3], faces: &[([usize; 3], DVec3, f64)]) -> Self {
-        let mut stitch = Self {
-            diagonal: vec![0.; points.len()],
-            edges: Vec::new(),
-            goal: vec![DVec3::ZERO; points.len()],
-        };
-        for &(t, normal, hold) in faces {
-            let p = t.map(|i| points[i]);
-            let across = (p[1] - p[0]).cross(p[2] - p[0]);
-            let double_area = across.length();
-            let Some(flat) = across.try_normalize() else { continue };
-            let turn = DQuat::from_rotation_arc(flat, normal);
-            for k in 0..3 {
-                let (i, j, o) = (t[k], t[(k + 1) % 3], p[(k + 2) % 3]);
-                let cotangent = (points[i] - o).dot(points[j] - o) / double_area;
-                let weight = cotangent.max(LEAST_COTANGENT) / 2.;
-                let edge = turn * (points[i] - points[j]) * weight;
-                stitch.goal[i] += edge;
-                stitch.goal[j] -= edge;
-                stitch.diagonal[i] += weight;
-                stitch.diagonal[j] += weight;
-                stitch.edges.push((i, j, weight));
-                let mass = double_area / 6. / hold;
-                stitch.diagonal[i] += mass;
-                stitch.goal[i] += points[i] * mass;
-            }
+/// Turn every face to its normal and stitch them where they share points, each point held to its place by its `hold`.
+fn stitch(points: &[DVec3], faces: &[([usize; 3], DVec3, f64)]) -> Vec<DVec3> {
+    let mut mass = vec![0.; points.len()];
+    let mut edges = Vec::with_capacity(faces.len() * 3);
+    let mut goal = vec![DVec3::ZERO; points.len()];
+    for &(t, normal, hold) in faces {
+        let p = t.map(|i| points[i]);
+        let across = (p[1] - p[0]).cross(p[2] - p[0]);
+        let double_area = across.length();
+        let Some(flat) = across.try_normalize() else { continue };
+        let turn = DQuat::from_rotation_arc(flat, normal);
+        for k in 0..3 {
+            let (i, j, o) = (t[k], t[(k + 1) % 3], p[(k + 2) % 3]);
+            // Kept positive for each corner, not each edge, because each face turns its edges its own way.
+            let weight = half_cot(points[i] - o, points[j] - o).max(LEAST_COTANGENT / 2.);
+            let edge = turn * (points[i] - points[j]) * weight;
+            goal[i] += edge;
+            goal[j] -= edge;
+            edges.push((i, j, weight));
+            let held = double_area / 6. / hold;
+            mass[i] += held;
+            goal[i] += points[i] * held;
         }
-        // A point of faces without area alone keeps its place.
-        for ((d, goal), &p) in stitch.diagonal.iter_mut().zip(&mut stitch.goal).zip(points) {
-            if *d == 0. {
-                (*d, *goal) = (1., p);
-            }
-        }
-        stitch
     }
-
-    fn apply(&self, x: &[DVec3]) -> Vec<DVec3> {
-        let mut y: Vec<_> = x.iter().zip(&self.diagonal).map(|(&v, &d)| v * d).collect();
-        for &(i, j, w) in &self.edges {
-            y[i] -= x[j] * w;
-            y[j] -= x[i] * w;
+    // A point of faces without area alone keeps its place.
+    for ((mass, goal), &p) in mass.iter_mut().zip(&mut goal).zip(points) {
+        if *mass == 0. {
+            (*mass, *goal) = (1., p);
         }
-        y
     }
-
-    /// Conjugate gradients, each axis on its own.
-    fn solve(&self, mut x: Vec<DVec3>) -> Vec<DVec3> {
-        let dot = |a: &[DVec3], b: &[DVec3]| a.iter().zip(b).map(|(&p, &q)| p * q).sum::<DVec3>();
-        let ratio =
-            |a: DVec3, b: DVec3| DVec3::from_array(std::array::from_fn(|k| if b[k] > 0. { a[k] / b[k] } else { 0. }));
-        let scaled = |r: &[DVec3]| -> Vec<DVec3> { r.iter().zip(&self.diagonal).map(|(&v, &d)| v / d).collect() };
-        let mut r: Vec<_> = self.goal.iter().zip(self.apply(&x)).map(|(&b, y)| b - y).collect();
-        let mut z = scaled(&r);
-        let mut way = z.clone();
-        let mut size = dot(&r, &z);
-        let start = dot(&r, &r).element_sum();
-        for _ in 0..ITERATIONS {
-            if dot(&r, &r).element_sum() <= SOLVED * start {
-                break;
-            }
-            let y = self.apply(&way);
-            let length = ratio(size, dot(&way, &y));
-            for i in 0..x.len() {
-                x[i] += way[i] * length;
-                r[i] -= y[i] * length;
-            }
-            z = scaled(&r);
-            let next = dot(&r, &z);
-            let keep = ratio(next, size);
-            for (w, &v) in way.iter_mut().zip(&z) {
-                *w = v + *w * keep;
-            }
-            size = next;
-        }
-        x
-    }
+    let all: Vec<_> = (0..points.len()).map(Some).collect();
+    let mut placed = vec![DVec3::ZERO; points.len()];
+    FreeLaplacian::build(&sum_edges(edges), &all, points.len(), Some(&mass)).solve_pcg_vec3(
+        &goal,
+        &mut placed,
+        &mut Vec3PcgScratch::new(points.len()),
+    );
+    placed
 }
 
 /// Round `triangles` to their corner `normals`, one for each corner of each triangle. Points in one place are one point;
@@ -228,7 +181,7 @@ pub fn round(positions: &[[f32; 3]], triangles: &[[u32; 3]], normals: &[[[f32; 3
         }
     }
     let points: Vec<_> = points.into_iter().map(|(sum, count)| sum / count).collect();
-    let solved = Stitch::new(&points, &faces).solve(points);
+    let solved = stitch(&points, &faces);
     Rounded {
         positions: solved.iter().map(|p| p.as_vec3().to_array()).collect(),
         triangles: faces.iter().map(|(t, ..)| t.map(|i| i as u32)).collect(),

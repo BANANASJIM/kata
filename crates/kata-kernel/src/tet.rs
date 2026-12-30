@@ -7,7 +7,7 @@ use glam::{DMat3, DVec3};
 use kata_lib::linalg::symmetric_eigen;
 use serde::Serialize;
 
-use crate::laplacian::{FreeLaplacian, Vec3PcgScratch};
+use kata_lib::laplacian::{FreeLaplacian, Vec3PcgScratch};
 
 const DEGEN_VOL_EPS: f64 = 1e-30;
 const LINE_SEARCH_STEPS: usize = 32;

@@ -5,7 +5,7 @@ use super::support::SupportSurface;
 use super::{Falloff, Options};
 use crate::harmonic::{ShellGraph, intrinsic_distances};
 use glam::{DMat3, DVec3, Vec3};
-use kata_kernel::laplacian::{FreeLaplacian, Vec3PcgScratch};
+use kata_lib::laplacian::{FreeLaplacian, Vec3PcgScratch};
 use kata_lib::linalg::polar_rotation;
 use kata_model::Mesh;
 

@@ -8,6 +8,7 @@ use kata_model::{Mesh, Sets, element_id};
 use serde::Serialize;
 
 use super::edge_key;
+use crate::laplacian::{FreeLaplacian, Vec3PcgScratch, sum_edges};
 
 const CORNER_TOLERANCE_M: f64 = 1e-5;
 const MAX_SIDES: usize = 6;
@@ -673,97 +674,28 @@ fn validate_sides(sides: &[Vec<[f32; 3]>]) -> Result<(Vec<usize>, Vec<DVec3>), S
     Ok((lengths, boundary_positions))
 }
 
-fn solve_harmonic(num_verts: usize, boundary_count: usize, quads: &[[usize; 4]], boundary_pos: &[DVec3]) -> Vec<DVec3> {
-    let mut positions = vec![DVec3::ZERO; num_verts];
-    positions[..boundary_count].copy_from_slice(boundary_pos);
-    let inner_count = num_verts - boundary_count;
-    if inner_count == 0 {
-        return positions;
-    }
+/// The graph on which each inner point is the weighted mean of its neighbors.
+fn inner_graph(num_verts: usize, boundary_count: usize, quads: &[[usize; 4]]) -> FreeLaplacian {
+    let sides: BTreeSet<_> = quads
+        .iter()
+        .flat_map(|&[a, b, c, d]| [edge_key(a, b), edge_key(b, c), edge_key(c, d), edge_key(d, a)])
+        .collect();
+    // Symmetric quad-diagonal coupling prevents interior collapse onto collinear sides (e.g. pattern 3-2).
+    let diagonals = quads.iter().flat_map(|&[a, b, c, d]| [(a, c, 0.25), (b, d, 0.25)]);
+    let edges = sides.into_iter().map(|(a, b)| (a, b, 1.0)).chain(diagonals).collect();
+    let free: Vec<_> = (0..num_verts).map(|v| v.checked_sub(boundary_count)).collect();
+    FreeLaplacian::build(&sum_edges(edges), &free, num_verts - boundary_count, None)
+}
 
-    let mut neighbors: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); num_verts];
-    let mut seen_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
-    for &[a, b, c, d] in quads {
-        for [u, v] in [[a, b], [b, c], [c, d], [d, a]] {
-            if seen_edges.insert(edge_key(u, v)) {
-                *neighbors[u].entry(v).or_insert(0.0) += 1.0;
-                *neighbors[v].entry(u).or_insert(0.0) += 1.0;
-            }
-        }
-        // Symmetric quad-diagonal coupling prevents interior collapse onto collinear sides (e.g. pattern 3-2).
-        for [u, v] in [[a, c], [b, d]] {
-            *neighbors[u].entry(v).or_insert(0.0) += 0.25;
-            *neighbors[v].entry(u).or_insert(0.0) += 0.25;
-        }
-    }
-
-    let mut adj: Vec<Vec<(usize, f64)>> = Vec::with_capacity(inner_count);
-    let mut deg: Vec<f64> = Vec::with_capacity(inner_count);
-    let mut rhs: Vec<DVec3> = vec![DVec3::ZERO; inner_count];
-    for (u, rhs_u) in rhs.iter_mut().enumerate() {
-        let v = boundary_count + u;
-        let nb = &neighbors[v];
-        let mut weight_sum = 0.0;
-        let mut inner = Vec::new();
-        for (&w, &weight) in nb {
-            weight_sum += weight;
-            if w < boundary_count {
-                *rhs_u += boundary_pos[w] * weight;
-            } else {
-                inner.push((w - boundary_count, weight));
-            }
-        }
-        deg.push(weight_sum);
-        adj.push(inner);
-    }
-
-    // Jacobi-preconditioned Conjugate Gradient for the SPD weighted Laplacian system.
-    let apply_a = |vals: &[DVec3]| -> Vec<DVec3> {
-        (0..inner_count)
-            .map(|u| {
-                let sum: DVec3 = adj[u].iter().map(|&(w, weight)| vals[w] * weight).sum();
-                vals[u] * deg[u] - sum
-            })
-            .collect()
-    };
-
-    let mean: DVec3 = boundary_pos.iter().copied().sum::<DVec3>() / (boundary_count as f64);
-    let mut sol = vec![mean; inner_count];
-    let ax = apply_a(&sol);
-    let mut res: Vec<DVec3> = (0..inner_count).map(|u| rhs[u] - ax[u]).collect();
-    let mut pre: Vec<DVec3> = (0..inner_count).map(|u| res[u] / deg[u]).collect();
-    let mut dir = pre.clone();
-    let mut rz: f64 = res.iter().zip(&pre).map(|(a, b)| a.dot(*b)).sum();
-    let rhs_norm_sq: f64 = rhs.iter().map(|v| v.length_squared()).sum();
-    let tol_sq = 1e-22 * rhs_norm_sq.max(1.0);
-    let max_iters = (4 * inner_count).max(200);
-
-    for _ in 0..max_iters {
-        let r_norm_sq: f64 = res.iter().map(|v| v.length_squared()).sum();
-        if r_norm_sq <= tol_sq || rz <= 1e-30 {
-            break;
-        }
-        let ap = apply_a(&dir);
-        let pap: f64 = dir.iter().zip(&ap).map(|(a, b)| a.dot(*b)).sum();
-        if pap <= 1e-30 {
-            break;
-        }
-        let alpha = rz / pap;
-        for u in 0..inner_count {
-            sol[u] += dir[u] * alpha;
-            res[u] -= ap[u] * alpha;
-            pre[u] = res[u] / deg[u];
-        }
-        let rz_next: f64 = res.iter().zip(&pre).map(|(a, b)| a.dot(*b)).sum();
-        let beta = rz_next / rz;
-        for u in 0..inner_count {
-            dir[u] = pre[u] + dir[u] * beta;
-        }
-        rz = rz_next;
-    }
-
-    positions[boundary_count..].copy_from_slice(&sol);
-    positions
+fn inner_points(graph: &FreeLaplacian, boundary: &[DVec3]) -> Vec<DVec3> {
+    let n = graph.n_free();
+    let mut inner = vec![DVec3::ZERO; n];
+    graph.solve_pcg_vec3(
+        &graph.rhs_from_boundary(boundary),
+        &mut inner,
+        &mut Vec3PcgScratch::new(n),
+    );
+    inner
 }
 
 fn reindex_topology(topo: &QuadMesh, perimeter: usize) -> (usize, Vec<[usize; 4]>) {
@@ -802,24 +734,24 @@ pub(super) fn pattern(lengths: &[usize]) -> Result<(usize, Vec<[usize; 4]>), Str
     Ok(reindex_topology(&solve_topology(lengths)?, lengths.iter().sum()))
 }
 
-/// The boundary and the inner points that `solve_harmonic` places.
+/// The boundary and the inner points.
 pub(super) fn harmonic_points(num_verts: usize, quads: &[[usize; 4]], boundary: &[Vec3]) -> Vec<Vec3> {
     let ring: Vec<_> = boundary.iter().map(|p| p.as_dvec3()).collect();
-    let solved = solve_harmonic(num_verts, ring.len(), quads, &ring);
-    solved.into_iter().map(DVec3::as_vec3).collect()
+    let inner = inner_points(&inner_graph(num_verts, ring.len(), quads), &ring);
+    ring.into_iter().chain(inner).map(DVec3::as_vec3).collect()
 }
 
-/// The share of each boundary point in each inner point, as `solve_harmonic` places them.
+/// The share of each boundary point in each inner point.
 pub(super) fn harmonic_shares(num_verts: usize, boundary_count: usize, quads: &[[usize; 4]]) -> Vec<Vec<f32>> {
     let mut shares = vec![vec![0.; boundary_count]; num_verts - boundary_count];
+    let graph = inner_graph(num_verts, boundary_count, quads);
     // One solve carries three unit loads.
     for first in (0..boundary_count).step_by(3) {
         let mut loads = vec![DVec3::ZERO; boundary_count];
         for (axis, load) in loads[first..].iter_mut().take(3).enumerate() {
             load[axis] = 1.;
         }
-        let solved = solve_harmonic(num_verts, boundary_count, quads, &loads);
-        for (row, found) in shares.iter_mut().zip(&solved[boundary_count..]) {
+        for (row, found) in shares.iter_mut().zip(inner_points(&graph, &loads)) {
             for (share, value) in row[first..].iter_mut().zip(found.to_array()) {
                 *share = value as f32;
             }
@@ -835,8 +767,12 @@ pub fn quad_patch(sides: &[Vec<[f32; 3]>]) -> Result<(Mesh, QuadPatchReport), St
     let topo = solve_topology(&lengths)?;
     let (num_verts, quads) = reindex_topology(&topo, perimeter);
 
-    let solved = solve_harmonic(num_verts, perimeter, &quads, &boundary_positions);
-    let positions: Vec<[f32; 3]> = solved.iter().map(|p| p.as_vec3().to_array()).collect();
+    let inner = inner_points(&inner_graph(num_verts, perimeter, &quads), &boundary_positions);
+    let positions: Vec<[f32; 3]> = boundary_positions
+        .iter()
+        .chain(&inner)
+        .map(|p| p.as_vec3().to_array())
+        .collect();
 
     let tag_p = u64::from_le_bytes(*b"qpatch_p");
     let tag_f = u64::from_le_bytes(*b"qpatch_f");

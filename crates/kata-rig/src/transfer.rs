@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use glam::{DVec3, Vec3};
-use kata_kernel::laplacian::{FreeLaplacian, PcgScratch, half_cot};
 use kata_kernel::weights::{self, Weights};
+use kata_lib::laplacian::{FreeLaplacian, PcgScratch, half_cot};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
 use kata_model::Mesh;

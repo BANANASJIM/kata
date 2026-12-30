@@ -1,6 +1,6 @@
 use glam::{DVec3, Vec3};
 
-use crate::laplacian::{FreeLaplacian, Vec3PcgScratch, half_cot};
+use kata_lib::laplacian::{FreeLaplacian, Vec3PcgScratch, half_cot};
 
 use super::{
     ACTIVE_WEIGHT_EPS, FairParams, FairResult, FairStats, WeightedTri, finalize_result, push_polygon_weighted_tris,
