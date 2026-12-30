@@ -51,11 +51,11 @@ _MAX_CONVEX_CROSSINGS = 2
 _BEHIND = 2.0
 # Pieces smaller than this are none, in square metres, and places closer than this on a triangle are one.
 _SLIVER = 1e-13
-_DEGENERATE_AREA = 1e-16
 _TIP_WIDTH = 1e-7
 _SIGN_SNAP = 1e-12
 _F32_SLIVER_EDGE = 1e-5
 _F32_COLLAPSE_PASSES = 4
+_MAX_MANIFOLD_EDGE = 2
 _SAME = 1e6
 _BEVEL_GUARD_PASSES = 12
 # Crown stations in [-1, 1] placed where cos(pi*x) curves most; x = +/-0.5 is linear between +/-0.75 and +/-0.25.
@@ -176,64 +176,149 @@ def _compact_mesh(first: NDArray[np.intp], triangles: NDArray[np.intp]) -> tuple
     return first[used], remapped.reshape(-1, 3)
 
 
-def _uf_find(parent: list[int], v: int) -> int:
-    while parent[v] != v:
-        parent[v] = parent[parent[v]]
-        v = parent[v]
-    return v
+def _ekey(a: int, b: int) -> tuple[int, int]:
+    return (a, b) if a < b else (b, a)
+
+
+class _SliverTopology:
+    """Live triangle-edge incidence for link-condition and boundary-pinch safe micro-edge collapses."""
+
+    def __init__(self, n_verts: int, triangles: NDArray[np.intp]) -> None:
+        self.parent = list(range(n_verts))
+        self.tri_verts: list[list[int]] = [[int(t[0]), int(t[1]), int(t[2])] for t in triangles]
+        self.alive: set[int] = set(range(len(triangles)))
+        self.vert_tris: list[set[int]] = [set() for _ in range(n_verts)]
+        self.edge_tris: dict[tuple[int, int], set[int]] = {}
+        for ti, (a, b, c) in enumerate(self.tri_verts):
+            self._add_tri(ti, a, b, c)
+
+    def _add_tri(self, ti: int, a: int, b: int, c: int) -> None:
+        self.tri_verts[ti] = [a, b, c]
+        self.alive.add(ti)
+        self.vert_tris[a].add(ti)
+        self.vert_tris[b].add(ti)
+        self.vert_tris[c].add(ti)
+        for e in (_ekey(a, b), _ekey(b, c), _ekey(c, a)):
+            self.edge_tris.setdefault(e, set()).add(ti)
+
+    def _remove_tri(self, ti: int) -> None:
+        self.alive.discard(ti)
+        a, b, c = self.tri_verts[ti]
+        self.vert_tris[a].discard(ti)
+        self.vert_tris[b].discard(ti)
+        self.vert_tris[c].discard(ti)
+        for e in (_ekey(a, b), _ekey(b, c), _ekey(c, a)):
+            tris = self.edge_tris.get(e)
+            if tris is not None:
+                tris.discard(ti)
+                if not tris:
+                    del self.edge_tris[e]
+
+    def find(self, v: int) -> int:
+        while self.parent[v] != v:
+            self.parent[v] = self.parent[self.parent[v]]
+            v = self.parent[v]
+        return v
+
+    def _neighbors(self, v: int) -> set[int]:
+        return {w for ti in self.vert_tris[v] for w in self.tri_verts[ti] if w != v}
+
+    def is_boundary(self, v: int) -> bool:
+        return any(len(self.edge_tris.get(_ekey(v, w), ())) == 1 for w in self._neighbors(v))
+
+    def can_collapse(self, u: int, v: int) -> bool:
+        shared = self.edge_tris.get(_ekey(u, v))
+        if not shared or len(shared) > _MAX_MANIFOLD_EDGE:
+            return False
+        if len(shared) != 1 and self.is_boundary(u) and self.is_boundary(v):
+            return False
+        opp = {w for ti in shared for w in self.tri_verts[ti] if w not in (u, v)}
+        return len(opp) == len(shared) and (self._neighbors(u) & self._neighbors(v)) == opp
+
+    def collapse(self, keep: int, drop: int) -> None:
+        for ti in list(self.edge_tris.get(_ekey(keep, drop), ())):
+            self._remove_tri(ti)
+        for ti in list(self.vert_tris[drop]):
+            a, b, c = self.tri_verts[ti]
+            self._remove_tri(ti)
+            na = keep if a == drop else a
+            nb = keep if b == drop else b
+            nc = keep if c == drop else c
+            if len({na, nb, nc}) == XYZ:
+                self._add_tri(ti, na, nb, nc)
+        self.parent[drop] = keep
+
+
+def _choose_collapse_keep(topo: _SliverTopology, u: int, v: int, station_dist: Array) -> tuple[int, int]:
+    u_bnd, v_bnd = topo.is_boundary(u), topo.is_boundary(v)
+    if v_bnd and not u_bnd:
+        return v, u
+    if u_bnd and not v_bnd:
+        return u, v
+    if (float(station_dist[v]), v) < (float(station_dist[u]), u):
+        return v, u
+    return u, v
 
 
 def _collapse_f32_pass(
     triangles: NDArray[np.intp],
-    base_pts: Array,
+    base: tuple[Array, Array],
     rest_pts: Array,
     station_dist: Array,
 ) -> NDArray[np.intp] | None:
-    """Return a vertex merge map collapsing shortest micro-edges of float32-degenerate triangles, or None."""
+    """Return a vertex merge map collapsing topology-safe micro-edges of float32-degenerate triangles, or None."""
+    base_pts, base_nrm = base
     b32 = base_pts.astype(np.float32)
     r32 = rest_pts.astype(np.float32)
     bn = np.cross(b32[triangles[:, 1]] - b32[triangles[:, 0]], b32[triangles[:, 2]] - b32[triangles[:, 0]])
     rn = np.cross(r32[triangles[:, 1]] - r32[triangles[:, 0]], r32[triangles[:, 2]] - r32[triangles[:, 0]])
-    degen = ((bn * bn).sum(axis=1) == 0.0) | ((rn * rn).sum(axis=1) == 0.0)
+    skin_n = base_nrm[triangles[:, 0]] + base_nrm[triangles[:, 1]] + base_nrm[triangles[:, 2]]
+    degen = ((bn.astype(np.float64) * skin_n).sum(axis=1) <= 0.0) | ((rn * rn).sum(axis=1) == 0.0)
     if not degen.any():
         return None
-    parent = list(range(len(base_pts)))
+    topo = _SliverTopology(len(base_pts), triangles)
     merged = False
-    for tri in triangles[degen]:
-        a, b, c = int(tri[0]), int(tri[1]), int(tri[2])
-        edges = (
-            (float(np.linalg.norm(base_pts[b] - base_pts[a])), a, b),
-            (float(np.linalg.norm(base_pts[c] - base_pts[b])), b, c),
-            (float(np.linalg.norm(base_pts[a] - base_pts[c])), c, a),
+    for raw_ti in np.flatnonzero(degen):
+        ti = int(raw_ti)
+        if ti not in topo.alive:
+            continue
+        a, b, c = topo.tri_verts[ti]
+        edges = sorted(
+            (
+                (float(np.linalg.norm(base_pts[b] - base_pts[a])), a, b),
+                (float(np.linalg.norm(base_pts[c] - base_pts[b])), b, c),
+                (float(np.linalg.norm(base_pts[a] - base_pts[c])), c, a),
+            ),
+            key=lambda item: item[0],
         )
-        elen, u, v = min(edges, key=lambda item: item[0])
-        if elen >= _F32_SLIVER_EDGE:
-            continue
-        ru, rv = _uf_find(parent, u), _uf_find(parent, v)
-        if ru == rv:
-            continue
-        if (float(station_dist[rv]), rv) < (float(station_dist[ru]), ru):
-            ru, rv = rv, ru
-        parent[rv] = ru
-        merged = True
+        for elen, u, v in edges:
+            if elen >= _F32_SLIVER_EDGE:
+                break
+            if not topo.can_collapse(u, v):
+                continue
+            keep, drop = _choose_collapse_keep(topo, u, v, station_dist)
+            topo.collapse(keep, drop)
+            merged = True
+            break
     if not merged:
         return None
-    return np.array([_uf_find(parent, i) for i in range(len(base_pts))], dtype=np.intp)
+    return np.array([topo.find(i) for i in range(len(base_pts))], dtype=np.intp)
 
 
 def _collapse_f32_slivers(
     first: NDArray[np.intp],
     triangles: NDArray[np.intp],
-    base_pts: Array,
+    base: tuple[Array, Array],
     rest_pts: Array,
     x: Array,
 ) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
-    """Collapse microscopic edges of triangles that quantize to zero float32 area without opening seams."""
+    """Collapse microscopic edges of triangles that quantize to zero or inverted float32 area without opening seams."""
+    base_pts, base_nrm = base
     station_dist = np.abs(x[:, None] - _CROWN_STATIONS[None, :]).min(axis=1)
     for _ in range(_F32_COLLAPSE_PASSES):
         if not len(triangles):
             break
-        mapping = _collapse_f32_pass(triangles, base_pts, rest_pts, station_dist)
+        mapping = _collapse_f32_pass(triangles, (base_pts, base_nrm), rest_pts, station_dist)
         if mapping is None:
             break
         remapped = mapping[triangles]
@@ -247,6 +332,7 @@ def _collapse_f32_slivers(
         first = first[used]
         triangles = compact.reshape(-1, 3)
         base_pts = base_pts[used]
+        base_nrm = base_nrm[used]
         rest_pts = rest_pts[used]
         station_dist = station_dist[used]
     return first, triangles
@@ -267,10 +353,11 @@ class Laid(OnSkin):
         depth = profile(stroke.depth, along) * _crown_profile(x, stroke) * (1 - stroke.rear_share)
         if _has_bevel(stroke) and len(triangles):
             base_pts = places.read(surface.at(stroke.base))
+            base_nrm = unit(places.read(surface.normals(stroke.base)))
             rest_skin = places.read(surface.at(REST))
             rest_nrm = unit(places.read(surface.normals(REST)))
             rest_preview = rest_skin + rest_nrm * (stroke.lift + depth)[:, None]
-            first, triangles = _collapse_f32_slivers(first, triangles, base_pts, rest_preview, x)
+            first, triangles = _collapse_f32_slivers(first, triangles, (base_pts, base_nrm), rest_preview, x)
             places = Anchors(*(values[first] for values in (soup_places.points, soup_places.weights)))
             along, x = soup.along.reshape(-1)[first], soup.x.reshape(-1)[first]
             depth = profile(stroke.depth, along) * _crown_profile(x, stroke) * (1 - stroke.rear_share)
@@ -333,6 +420,14 @@ class Laid(OnSkin):
             message = "the stroke lies beside the skin or over an opening all the way; draw it on the skin"
             raise ValueError(message)
         first, group = soup.welded()
+        nondeg = (group[:, 0] != group[:, 1]) & (group[:, 1] != group[:, 2]) & (group[:, 2] != group[:, 0])
+        if not nondeg.all():
+            soup = _Soup(soup.ids[nondeg], soup.weights[nondeg], soup.along[nondeg], soup.x[nondeg])
+            seen = seen[nondeg]
+            if not seen.any():
+                message = "the stroke lies beside the skin or over an opening all the way; draw it on the skin"
+                raise ValueError(message)
+            first, group = soup.welded()
         points = soup.places().read(self.surface.at(self.stroke.base))[first]
         reach = float(self.width.max())
         flat = self._laid_out(points, soup.along.reshape(-1)[first], soup.x.reshape(-1)[first], band)
@@ -387,10 +482,14 @@ class Laid(OnSkin):
         evaluator = _BandEval(band, self.half)
         beveled = _has_bevel(self.stroke)
         fan, row_f, tri_f, cor_f, d0_f, d1_f = _clip_band_lateral(bucket, evaluator, beveled=beveled)
-        min_area = _DEGENERATE_AREA if beveled else _SLIVER
 
         spots = np.einsum("nvk,nkc->nvc", fan, cor_f)
-        keep = np.linalg.norm(np.cross(spots[:, 1] - spots[:, 0], spots[:, 2] - spots[:, 0]), axis=1) / 2 > min_area
+        if beveled:
+            # Keep microscopic beveled triangles into welding so post-weld compaction and sliver collapse close them
+            # topologically instead of opening 3-edge interior pinholes.
+            keep = np.ones(len(fan), dtype=bool)
+        else:
+            keep = np.linalg.norm(np.cross(spots[:, 1] - spots[:, 0], spots[:, 2] - spots[:, 0]), axis=1) / 2 > _SLIVER
         if not front:
             keep &= np.abs(dot(spots.mean(axis=1) - band.line[row_f], out[row_f])[:, 0]) < window
         fan, row_f, tri_f, cor_f, d0_f, d1_f = (
@@ -678,15 +777,23 @@ class _BandEval:
         g1_next = np.take_along_axis(g1, after, axis=1)
         d0_a = (1.0 - share1) * g0 + share1 * g1
         t_a = np.where(
-            there == 0.0,
-            1.0,
-            np.divide(d0_a, d0_a - there, out=np.zeros_like(d0_a), where=(d0_a * there) < 0.0),
+            here == 0.0,
+            0.0,
+            np.where(
+                there == 0.0,
+                1.0,
+                np.divide(d0_a, d0_a - there, out=np.zeros_like(d0_a), where=(d0_a * there) < 0.0),
+            ),
         )
         d1_b = (1.0 - share0) * g0_next + share0 * g1_next
         t_b = np.where(
             here == 0.0,
             0.0,
-            np.divide(here, here - d1_b, out=np.ones_like(here), where=(here * d1_b) < 0.0),
+            np.where(
+                there == 0.0,
+                1.0,
+                np.divide(here, here - d1_b, out=np.ones_like(here), where=(here * d1_b) < 0.0),
+            ),
         )
         t_c = np.where(
             here == 0.0,

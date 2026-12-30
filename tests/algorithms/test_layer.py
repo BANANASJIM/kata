@@ -13,7 +13,15 @@ from kata.algorithms.layer import layer_seat, layer_strip, layer_transfer
 from kata.core import packing
 from kata.kernels import native
 from kata.kernels.stroke.band import Band, OnSkin
-from kata.kernels.stroke.cut import _BandEval, _clip_values, _fanned, _PolyBucket, _split_bucket_at, _split_crown_bands
+from kata.kernels.stroke.cut import (
+    _BandEval,
+    _clip_values,
+    _collapse_f32_slivers,
+    _fanned,
+    _PolyBucket,
+    _split_bucket_at,
+    _split_crown_bands,
+)
 from kata.kernels.stroke.draw import Stroke as KernelStroke
 from kata.kernels.stroke.inward import Inward
 from kata.kernels.stroke.line import REST, Surface, knots, profile, spline
@@ -2605,3 +2613,155 @@ def test_laid_bevel_pinched_and_tight_bend_have_zero_f32_degenerate_slivers() ->
         else:
             ref = np.broadcast_to([0.0, 0.0, 1.0], n64.shape)
         assert bool(((n64 * ref).sum(axis=1) > 0.0).all()), label
+
+
+def test_laid_bevel_microscopic_slivers_never_open_interior_pinholes() -> None:
+    xs = np.linspace(-0.05, 0.05, 35)
+    ys = np.linspace(-0.03, 0.03, 21)
+    flat_pts = np.array([[x, y, 0.0] for y in ys for x in xs], dtype=np.float32)
+    grid = np.arange(len(flat_pts)).reshape(21, 35)
+    flat_tris = np.concatenate(
+        [
+            np.stack([grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:]], axis=-1).reshape(-1, 3),
+            np.stack([grid[:-1, :-1], grid[1:, 1:], grid[1:, :-1]], axis=-1).reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    flat_driver = Geometry.polygons(flat_pts, flat_tris.reshape(-1), 3)
+    cases: tuple[tuple[str, dict[str, Any]], ...] = (
+        (
+            "neck_pinhole",
+            {
+                "points": [[-0.03, -0.002], [0.0, 0.001], [0.03, -0.002]],
+                "width": [0.005, 0.0003, 0.005],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+        (
+            "pinched_diagonal_pinhole",
+            {
+                "points": [[-0.03, 0.0], [0.03, 0.005]],
+                "width": [0.0, 0.0085, 0.0],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+        (
+            "pinched_steep_diagonal_pinhole",
+            {
+                "points": [[-0.03, 0.0], [0.03, 0.008]],
+                "width": [0.0, 0.010, 0.0],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+        (
+            "neck_ulp_sliver",
+            {
+                "points": [[-0.03, 0.005], [0.0, 0.008], [0.03, 0.005]],
+                "width": [0.0085, 0.0003, 0.0085],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+        (
+            "pinched_ulp_sliver",
+            {
+                "points": [[-0.03, 0.0], [0.03, 0.009]],
+                "width": [0.0, 0.0105, 0.0],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+    )
+    for label, spec in cases:
+        part, report = layer_strip(flat_driver, strokes={"s": spec}, lift_m=0.0002, spacing_m=0.0012)
+        assert report["self_folds"] == {}, label
+        assert len(mesh.boundary_loops(part)) == 1, label
+        assert all(count <= 2 for count in _undirected_edge_counts(part).values()), label
+        tris = packing.triangles(part)
+        tri_keys = {tuple(sorted((int(t[0]), int(t[1]), int(t[2])))) for t in tris}
+        assert len(tri_keys) == len(tris), label
+        pos32 = part.point["position"].astype(np.float32)
+        n32 = np.cross(pos32[tris[:, 1]] - pos32[tris[:, 0]], pos32[tris[:, 2]] - pos32[tris[:, 0]])
+        assert bool(((n32 * n32).sum(axis=1) > 0.0).all()), label
+        assert len(native.intersecting_faces(pos32, tris, touch=0.0)["crossing"]) == 0, label
+
+
+def test_collapse_f32_slivers_enforces_link_condition_and_preserves_boundary_loops() -> None:
+    # 1. 7-triangle manifold mesh where collapsing micro-edge (0, 1) violates the link condition via shared vertex 5.
+    pts_link = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [4e-6, 0.0, 0.0],
+            [2e-4, 0.0, 0.0],
+            [1e-4, 1e-3, 0.0],
+            [-1e-3, 0.0, 0.0],
+            [0.0, -1e-3, 0.0],
+            [1e-3, -1e-3, 0.0],
+            [2e-6, -2e-4, 0.0],
+        ],
+        dtype=float,
+    )
+    tris_link = np.array([[0, 1, 2], [0, 2, 3], [0, 7, 1], [0, 5, 7], [7, 5, 1], [0, 4, 5], [1, 5, 6]], dtype=np.intp)
+    nrm_link = np.tile([0.0, 0.0, 1.0], (len(pts_link), 1))
+    f_link, t_link = _collapse_f32_slivers(
+        np.arange(len(pts_link), dtype=np.intp), tris_link, (pts_link, nrm_link), pts_link, np.zeros(len(pts_link))
+    )
+    g_link = Geometry.polygons(pts_link[f_link].astype(np.float32), t_link.reshape(-1), 3)
+    assert all(count <= 2 for count in _undirected_edge_counts(g_link).values())
+    assert len({tuple(sorted((int(t[0]), int(t[1]), int(t[2])))) for t in t_link}) == len(t_link)
+
+    # 2. 4-triangle 1-loop strip where interior micro-edge (0, 1) connects two boundary vertices;
+    # collapsing (0, 1) would pinch the boundary into a degree-4 bowtie (loops: 1 -> 0).
+    pts_pinch = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [4e-6, 0.0, 0.0],
+            [2e-4, 0.0, 0.0],
+            [0.0, 1e-3, 0.0],
+            [-1e-3, 5e-4, 0.0],
+            [1e-3, -5e-4, 0.0],
+        ],
+        dtype=float,
+    )
+    tris_pinch = np.array([[0, 1, 2], [1, 0, 3], [0, 3, 4], [1, 2, 5]], dtype=np.intp)
+    nrm_pinch = np.tile([0.0, 0.0, 1.0], (len(pts_pinch), 1))
+    f_pinch, t_pinch = _collapse_f32_slivers(
+        np.arange(len(pts_pinch), dtype=np.intp),
+        tris_pinch,
+        (pts_pinch, nrm_pinch),
+        pts_pinch,
+        np.zeros(len(pts_pinch)),
+    )
+    g_pinch = Geometry.polygons(pts_pinch[f_pinch].astype(np.float32), t_pinch.reshape(-1), 3)
+    assert len(mesh.boundary_loops(g_pinch)) == 1
+    assert all(count <= 2 for count in _undirected_edge_counts(g_pinch).values())
+
+    # 3. Safe collapse between interior vertex 0 and boundary vertex 1 keeps boundary vertex 1 fixed.
+    pts_bnd = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [4e-6, 0.0, 0.0],
+            [1e-3, 0.0, 0.0],
+            [0.0, 1e-3, 0.0],
+            [-1e-3, 0.0, 0.0],
+            [0.0, -1e-3, 0.0],
+        ],
+        dtype=float,
+    )
+    tris_bnd = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5], [0, 5, 1]], dtype=np.intp)
+    nrm_bnd = np.tile([0.0, 0.0, 1.0], (len(pts_bnd), 1))
+    f_bnd, t_bnd = _collapse_f32_slivers(
+        np.arange(len(pts_bnd), dtype=np.intp),
+        tris_bnd,
+        (pts_bnd, nrm_bnd),
+        pts_bnd,
+        np.array([0.0, 0.1, 0.1, 0.1, 0.1, 0.1]),
+    )
+    assert 1 in f_bnd.tolist()
+    assert 0 not in f_bnd.tolist()
+    g_bnd = Geometry.polygons(pts_bnd[f_bnd].astype(np.float32), t_bnd.reshape(-1), 3)
+    assert len(mesh.boundary_loops(g_bnd)) == 1
+    assert all(count <= 2 for count in _undirected_edge_counts(g_bnd).values())
