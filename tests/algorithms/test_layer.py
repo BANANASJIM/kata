@@ -1,6 +1,6 @@
 """Surface layers on polygonal drivers."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -9,10 +9,11 @@ from numpy.typing import NDArray
 
 from kata import Data, Geometry
 from kata.algorithms import face, mesh, rig, shape
-from kata.algorithms.layer import layer_seat, layer_strip, layer_transfer
+from kata.algorithms.layer import _Desk, _draw, _overlays, layer_seat, layer_strip, layer_transfer
 from kata.core import packing
 from kata.kernels import native
 from kata.kernels.stroke.band import Band, OnSkin
+from kata.kernels.stroke.check import self_folds, stroke_crossings
 from kata.kernels.stroke.cut import (
     _BandEval,
     _clip_values,
@@ -23,6 +24,7 @@ from kata.kernels.stroke.cut import (
     _split_crown_bands,
 )
 from kata.kernels.stroke.draw import Stroke as KernelStroke
+from kata.kernels.stroke.guard import ARC_WEIGHTS, active_mixes
 from kata.kernels.stroke.inward import Inward
 from kata.kernels.stroke.line import REST, Surface, knots, profile, spline
 from tests.algorithms.face_fixtures import face_mask
@@ -3063,3 +3065,900 @@ def test_joint_clearance_stalled_flatten_stays_local_with_unrelated_bump() -> No
     mid = ov2[(t2 >= 0.35) & (t2 <= 0.70)]
     assert float(cards2.point["morph/eye.blink.L"][mid, 2].max()) < 0.00025
     assert float(cards2.point["morph/eye.look_up.L"][mid, 2].max()) < 0.00015
+
+
+def test_self_folds_audits_intermediate_blink_arc_caps_warnings_and_clears_beveled_tuft() -> None:
+    wall = _wall(41)
+    still = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    zeros = np.zeros_like(still.point["position"], dtype=np.float32)
+    driver = still.replace(point={"morph/eye.blink.L": zeros, "morph/eye.blink_arc.L": zeros})
+
+    # Clean at rest and every single-state weight of eye.blink.L and eye.blink_arc.L,
+    # crossing specifically at quadratic blink-arc w=0.85 (4w(1-w)=0.51).
+    arc_loop: dict[str, Any] = {
+        "arc_loop": {
+            "on": "rim.L",
+            "points": [
+                [0.2, 0.0, 0.010, 0.021],
+                [0.8, 0.0, 0.010, 0.021],
+                [0.8, 0.0, 0.020, 0.020],
+                [0.2, 0.0, 0.020, 0.020],
+            ],
+            "width": 0.002,
+            "poses": {
+                "eye.blink.L": [
+                    [0.2, 0.0, 0.010, 0.021],
+                    [0.8, 0.0, 0.010, 0.021],
+                    [0.8, 0.0, 0.020, 0.020],
+                    [0.2, 0.0, 0.004, 0.030],
+                ],
+                "eye.blink_arc.L": [
+                    [0.2, 0.0, 0.010, 0.021],
+                    [0.8, 0.0, 0.010, 0.021],
+                    [0.8, 0.0, 0.020, 0.020],
+                    [0.2, 0.0, 0.020, 0.006],
+                ],
+            },
+        }
+    }
+    _, arc_report = layer_strip(driver, strokes=arc_loop, lift_m=0.0001)
+    assert "arc_loop" in arc_report["self_folds"]
+    folds = arc_report["self_folds"]["arc_loop"]
+    for clean_state in ("rest", "eye.blink.L", "eye.blink_arc.L"):
+        assert clean_state not in folds
+    assert folds["eye.blink.L@0.85+eye.blink_arc.L@0.51"]["crossings"] > 0
+    assert any("arc_loop" in w and "folds or self-crosses" in w for w in arc_report.get("warnings", ()))
+
+    # Without surface, self_folds checks rest and single-state closure weights only.
+    desk = _Desk(driver, arc_loop, 0.0001, 0.0008, None)
+    drawn, _ = _draw(desk, ("",))
+    assert self_folds(drawn["arc_loop"]) == {}
+    assert "eye.blink.L@0.85+eye.blink_arc.L@0.51" in self_folds(drawn["arc_loop"], desk.surface)
+
+    # Multi-state self-crossing (> 4 states) caps the warning text cleanly.
+    multi_loop: dict[str, Any] = {
+        "loop": {
+            "on": "rim.L",
+            "points": [
+                [0.2, 0.0, 0.010, 0.006],
+                [0.8, 0.0, 0.010, 0.006],
+                [0.8, 0.0, 0.020, 0.005],
+                [0.2, 0.0, 0.004, 0.0066],
+            ],
+            "width": 0.002,
+            "poses": {
+                "eye.blink.L": [
+                    [0.2, 0.0, 0.010, 0.006],
+                    [0.8, 0.0, 0.010, 0.006],
+                    [0.8, 0.0, 0.020, 0.005],
+                    [0.2, 0.0, 0.0042, 0.0066],
+                ],
+            },
+        }
+    }
+    _, multi_rep = layer_strip(driver, strokes=multi_loop, lift_m=0.0001)
+    assert len(multi_rep["self_folds"]["loop"]) == 6
+    assert any("loop" in w and "and 3 more" in w for w in multi_rep.get("warnings", ()))
+
+    # Clean closed beveled capped tuft (depth > 0, bevel = 1.0, pinched tip + finite root cap) has zero false positives.
+    rigged, _ = face.eye_rig(face_mask())
+    eye_driver = rigged["face"]
+    assert isinstance(eye_driver, Geometry)
+    beveled_strokes: dict[str, Any] = {
+        "lash": {
+            "on": "eye.L.upper",
+            "points": [[0.0, 0.0, 0.0, 0.0005], [0.5, 0.0, 0.0018, 0.0022], [1.0, 0.0012, 0.0002, 0.0006]],
+            "depth": [0.0003, 0.0006, 0.0003],
+            "bevel": 1.0,
+        },
+        "tuft": {
+            "on": "lash",
+            "points": [[0.55, 0.0, 0.0, 0.0], [0.55, 0.0006, 0.0014, 0.0006], [0.55, 0.0012, 0.0026, 0.0004]],
+            "width": [0.0018, 0.0009, 0.0],
+            "depth": 0.0004,
+            "bevel": 1.0,
+        },
+    }
+    beveled, beveled_rep = layer_strip(eye_driver, strokes=beveled_strokes, mirror=True, spacing_m=0.0008)
+    assert beveled_rep["self_folds"] == {}
+    assert beveled_rep["stroke_crossings"] == {}
+    assert "warnings" not in beveled_rep
+    assert mesh.boundary_loops(beveled) == []
+
+
+def test_vrm_blink_blend_clears_skin_and_strokes_across_unsided_and_sided_brows() -> None:
+    wall = _wall(41)
+    still = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    pos = still.point["position"].astype(float)
+    patch = (pos[:, 0] >= 0.010) & (pos[:, 0] <= 0.045) & (pos[:, 1] >= 0.006) & (pos[:, 1] <= 0.018)
+    z_vec = np.zeros_like(pos, dtype=np.float32)
+    blink_bulge = z_vec.copy()
+    blink_bulge[patch, 2] = 0.0016
+    arc_bulge = z_vec.copy()
+    arc_bulge[patch, 2] = 0.0010
+    brow_bulge = z_vec.copy()
+    brow_bulge[patch, 2] = 0.0016
+
+    # 1. Skin clearance for all four blink_blend brows (both unsided and sided) at w=1.0 and peak arc w=0.5.
+    skin_morphs: dict[str, Any] = {
+        "morph/eye.blink.L": blink_bulge,
+        "morph/eye.blink_arc.L": arc_bulge,
+    }
+    brow_names = ("brow.up", "brow.sad", "brow.angry", "brow.down")
+    for brow in brow_names:
+        skin_morphs[f"morph/{brow}"] = brow_bulge
+        skin_morphs[f"morph/{brow}.L"] = brow_bulge
+    skin_driver = still.replace(point=skin_morphs)
+    skin_stroke: dict[str, Any] = {
+        "card": {"on": "rim.L", "points": [[0.15, 0.0, 0.012, 0.0025], [0.85, 0.0, 0.012, 0.0025]], "width": 0.002}
+    }
+    cleared, report = layer_strip(skin_driver, strokes=skin_stroke, lift_m=0.0001, co_active=None)
+    raw, _ = layer_strip(skin_driver, strokes=skin_stroke, lift_m=0.0001, co_active=[])
+    assert report["self_folds"] == {}
+    assert report["stroke_crossings"] == {}
+    assert "warnings" not in report
+
+    c_tris, r_tris, s_tris = packing.triangles(cleared), packing.triangles(raw), packing.triangles(skin_driver)
+    for brow in (*brow_names, *(f"{b}.L" for b in brow_names)):
+        for weights in (
+            {"eye.blink.L": 1.0, brow: 1.0},
+            {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, brow: 1.0},
+        ):
+            s_pose = mixed(skin_driver, weights).point["position"]
+            assert (
+                len(
+                    native.intersecting_faces(
+                        mixed(cleared, weights).point["position"], c_tris, s_pose, s_tris, touch=0.0
+                    )["crossing"]
+                )
+                == 0
+            ), weights
+            assert (
+                len(
+                    native.intersecting_faces(mixed(raw, weights).point["position"], r_tris, s_pose, s_tris, touch=0.0)[
+                        "crossing"
+                    ]
+                )
+                > 0
+            ), weights
+
+    # 2. Inter-stroke clearance and crossing audit for unsided and sided blink_blend mixes at w=1.0 and w=0.5.
+    stroke_driver = still.replace(
+        point={
+            "morph/eye.blink.L": z_vec,
+            "morph/eye.blink_arc.L": z_vec,
+            "morph/brow.angry": z_vec,
+            "morph/brow.sad.L": z_vec,
+        }
+    )
+    pair_strokes: dict[str, Any] = {
+        "base": {
+            "on": "rim.L",
+            "points": [[0.15, 0.0, 0.004, 0.0010], [0.85, 0.0, 0.020, 0.0010]],
+            "width": 0.0024,
+            "poses": {
+                "eye.blink.L": [[0.15, 0.0, 0.004, 0.0014], [0.85, 0.0, 0.020, 0.0020]],
+                "eye.blink_arc.L": [[0.15, 0.0, 0.004, 0.00135], [0.85, 0.0, 0.020, 0.00135]],
+                "brow.angry": [[0.15, 0.0, 0.004, 0.0014], [0.85, 0.0, 0.020, 0.0020]],
+                "brow.sad.L": [[0.15, 0.0, 0.004, 0.0014], [0.85, 0.0, 0.020, 0.0020]],
+            },
+        },
+        "over": {
+            "on": "rim.L",
+            "points": [[0.15, 0.0, 0.012, 0.0024], [0.85, 0.0, 0.012, 0.0024]],
+            "width": 0.002,
+        },
+    }
+    p_cleared, p_rep = layer_strip(stroke_driver, strokes=pair_strokes, lift_m=0.0001, co_active=None)
+    p_raw, _ = layer_strip(stroke_driver, strokes=pair_strokes, lift_m=0.0001, co_active=[])
+    assert p_rep["self_folds"] == {}
+    assert p_rep["stroke_crossings"] == {}
+    assert "warnings" not in p_rep
+
+    pc_tris, pr_tris = packing.triangles(p_cleared), packing.triangles(p_raw)
+    for brow in ("brow.angry", "brow.sad.L"):
+        for weights in (
+            {"eye.blink.L": 1.0, brow: 1.0},
+            {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, brow: 1.0},
+        ):
+            assert (
+                len(
+                    native.intersecting_faces(mixed(p_cleared, weights).point["position"], pc_tris, touch=0.0)[
+                        "crossing"
+                    ]
+                )
+                == 0
+            ), weights
+            assert (
+                len(native.intersecting_faces(mixed(p_raw, weights).point["position"], pr_tris, touch=0.0)["crossing"])
+                > 0
+            ), weights
+
+    # Verify stroke_crossings audits both w=1.0 and w=0.5 blink_blend mixes on un-cleared strokes.
+    raw_desk = _Desk(stroke_driver, pair_strokes, 0.0001, 0.0008, [])
+    raw_drawn, _ = _draw(raw_desk, ("",))
+    default_desk = _Desk(stroke_driver, pair_strokes, 0.0001, 0.0008, None)
+    audited = stroke_crossings(raw_drawn, default_desk.surface)["base:over"]
+    for label in (
+        "brow.angry+eye.blink.L",
+        "brow.angry+eye.blink.L@0.5+eye.blink_arc.L",
+        "brow.sad.L+eye.blink.L",
+        "brow.sad.L+eye.blink.L@0.5+eye.blink_arc.L",
+    ):
+        assert audited[label] > 0, label
+
+
+def test_bilateral_surprised_clears_unsided_brow_even_when_sided_brows_exist() -> None:
+    wall = _wall(41)
+    still = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    pos = still.point["position"].astype(float)
+    left = (pos[:, 0] >= 0.010) & (pos[:, 0] <= 0.045) & (pos[:, 1] >= 0.006) & (pos[:, 1] <= 0.018)
+    right = (pos[:, 0] <= -0.010) & (pos[:, 0] >= -0.045) & (pos[:, 1] >= 0.006) & (pos[:, 1] <= 0.018)
+    both = left | right
+
+    def bulge(mask: NDArray[np.bool_], dz: float) -> NDArray[np.float32]:
+        arr = np.zeros_like(pos, dtype=np.float32)
+        arr[mask, 2] = dz
+        return arr
+
+    # 1. Full surprised (eye.wide.L/R + unsided brow.up + mouth.oh) with brow.up.L/R also present.
+    full_driver = still.replace(
+        point={
+            "morph/eye.wide.L": bulge(left, 0.0012),
+            "morph/eye.wide.R": bulge(right, 0.0012),
+            "morph/brow.up": bulge(both, 0.0012),
+            "morph/brow.up.L": bulge(left, 0.0012),
+            "morph/brow.up.R": bulge(right, 0.0012),
+            "morph/mouth.oh": bulge(both, 0.0012),
+        }
+    )
+    stroke: dict[str, Any] = {
+        "card": {"on": "rim.L", "points": [[0.15, 0.0, 0.012, 0.0028], [0.85, 0.0, 0.012, 0.0028]], "width": 0.002}
+    }
+    cleared, rep = layer_strip(full_driver, strokes=stroke, mirror=True, lift_m=0.0001, co_active=None)
+    raw, _ = layer_strip(full_driver, strokes=stroke, mirror=True, lift_m=0.0001, co_active=[])
+    assert rep["self_folds"] == {}
+    assert rep["stroke_crossings"] == {}
+    assert "warnings" not in rep
+
+    c_tris, r_tris, s_tris = packing.triangles(cleared), packing.triangles(raw), packing.triangles(full_driver)
+    for weights in (
+        {"eye.wide.L": 1.0, "eye.wide.R": 1.0, "brow.up": 1.0, "mouth.oh": 1.0},
+        {"eye.wide.L": 1.0, "brow.up": 1.0, "mouth.oh": 1.0},
+        {"eye.wide.L": 1.0, "brow.up.L": 1.0, "mouth.oh": 1.0},
+    ):
+        s_pose = mixed(full_driver, weights).point["position"]
+        assert (
+            len(
+                native.intersecting_faces(mixed(cleared, weights).point["position"], c_tris, s_pose, s_tris, touch=0.0)[
+                    "crossing"
+                ]
+            )
+            == 0
+        ), weights
+        assert (
+            len(
+                native.intersecting_faces(mixed(raw, weights).point["position"], r_tris, s_pose, s_tris, touch=0.0)[
+                    "crossing"
+                ]
+            )
+            > 0
+        ), weights
+
+    # 2. Pair {eye.wide.L, brow.up} without mouth.oh when brow.up.L/R also exist on the driver.
+    pair_driver = still.replace(
+        point={
+            "morph/eye.wide.L": bulge(left, 0.0017),
+            "morph/eye.wide.R": bulge(right, 0.0017),
+            "morph/brow.up": bulge(both, 0.0017),
+            "morph/brow.up.L": bulge(left, 0.0017),
+            "morph/brow.up.R": bulge(right, 0.0017),
+        }
+    )
+    p_cleared, p_rep = layer_strip(pair_driver, strokes=stroke, mirror=True, lift_m=0.0001, co_active=None)
+    p_raw, _ = layer_strip(pair_driver, strokes=stroke, mirror=True, lift_m=0.0001, co_active=[])
+    assert p_rep["self_folds"] == {}
+    assert p_rep["stroke_crossings"] == {}
+    assert "warnings" not in p_rep
+
+    pc_tris, pr_tris = packing.triangles(p_cleared), packing.triangles(p_raw)
+    for weights in ({"eye.wide.L": 1.0, "brow.up": 1.0}, {"eye.wide.R": 1.0, "brow.up": 1.0}):
+        s_pose = mixed(pair_driver, weights).point["position"]
+        assert (
+            len(
+                native.intersecting_faces(
+                    mixed(p_cleared, weights).point["position"], pc_tris, s_pose, s_tris, touch=0.0
+                )["crossing"]
+            )
+            == 0
+        ), weights
+        assert (
+            len(
+                native.intersecting_faces(mixed(p_raw, weights).point["position"], pr_tris, s_pose, s_tris, touch=0.0)[
+                    "crossing"
+                ]
+            )
+            > 0
+        ), weights
+
+
+def _assert_mirror_symmetric(geo: Geometry, regions: tuple[str, ...]) -> None:
+    morphs = [key for key in geo.point if key.startswith("morph/") and not key.endswith(".R")]
+    for region in regions:
+        left_idx, right_idx = _part(geo, f"{region}.L"), _part(geo, f"{region}.R")
+        np.testing.assert_allclose(
+            geo.point["position"][left_idx] * [-1.0, 1.0, 1.0],
+            geo.point["position"][right_idx],
+            atol=1e-7,
+        )
+        for key in morphs:
+            peer = f"{key[:-2]}.R" if key.endswith(".L") else key
+            np.testing.assert_allclose(
+                geo.point[key][left_idx] * [-1.0, 1.0, 1.0],
+                geo.point[peer][right_idx],
+                atol=1e-7,
+                err_msg=key,
+            )
+
+
+def _mirror_wall(min_x: float = 0.004) -> tuple[Geometry, NDArray[np.float64]]:
+    wall = _wall(41)
+    still = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    pos = still.point["position"].astype(float)
+    # Mirror-triangulate the quad wall so left and right halves share exact mirrored triangle diagonals.
+    quads = still.corner["point"].reshape(-1, 4)
+    quad_x = pos[quads, 0].mean(axis=1)
+    tris = np.where(
+        (quad_x >= 0.0)[:, None, None],
+        np.stack([quads[:, [0, 1, 2]], quads[:, [0, 2, 3]]], axis=1),
+        np.stack([quads[:, [0, 1, 3]], quads[:, [1, 2, 3]]], axis=1),
+    ).reshape(-1, 3)
+    marks = {}
+    for side, sign in (("L", 1.0), ("R", -1.0)):
+        rim_cols = [col for col in range(len(pos)) if pos[col, 1] == 0.0 and sign * pos[col, 0] > min_x]
+        rim_cols.sort(key=lambda idx: sign * pos[idx, 0])
+        for i, v_idx in enumerate(rim_cols[:-1]):
+            tri_hits = np.flatnonzero(tris[:, 0] == v_idx)
+            if not len(tri_hits):
+                tri_hits = np.flatnonzero((tris == v_idx).any(axis=1))
+            tri_id = int(tri_hits[0])
+            bary = [1.0 if int(c) == v_idx else 0.0 for c in tris[tri_id]]
+            marks[f"rim.{side}.{i:02}"] = {"face": tri_id, "triangle": 0, "barycentric": bary}
+    sym_wall = Geometry.polygons(pos.astype(np.float32), tris.reshape(-1), 3).replace(
+        whole={"landmarks": marks, "joints": ("root", "tip")}
+    )
+    return sym_wall, pos
+
+
+def test_mirror_determinism_under_shuffled_driver_morph_order() -> None:
+    sym_wall, pos = _mirror_wall(min_x=0.004)
+    left = (pos[:, 0] >= 0.010) & (pos[:, 0] <= 0.045) & (pos[:, 1] >= 0.006) & (pos[:, 1] <= 0.018)
+    right = (pos[:, 0] <= -0.010) & (pos[:, 0] >= -0.045) & (pos[:, 1] >= 0.006) & (pos[:, 1] <= 0.018)
+    both = left | right
+
+    def bulge(mask: NDArray[np.bool_], dz: float) -> NDArray[np.float32]:
+        arr = np.zeros_like(pos, dtype=np.float32)
+        arr[mask, 2] = dz
+        return arr
+
+    morph_items: list[tuple[str, NDArray[np.float32]]] = [
+        ("morph/eye.blink.L", bulge(left, 0.0014)),
+        ("morph/eye.blink.R", bulge(right, 0.0014)),
+        ("morph/eye.blink_arc.L", bulge(left, 0.0009)),
+        ("morph/eye.blink_arc.R", bulge(right, 0.0009)),
+        ("morph/eye.look_up.L", bulge(left, 0.0012)),
+        ("morph/eye.look_up.R", bulge(right, 0.0012)),
+        ("morph/eye.wide.L", bulge(left, 0.0013)),
+        ("morph/eye.wide.R", bulge(right, 0.0013)),
+        ("morph/brow.up", bulge(both, 0.0014)),
+        ("morph/brow.up.L", bulge(left, 0.0013)),
+        ("morph/brow.up.R", bulge(right, 0.0013)),
+        ("morph/brow.angry", bulge(both, 0.0013)),
+        ("morph/brow.angry.L", bulge(left, 0.0012)),
+        ("morph/brow.angry.R", bulge(right, 0.0012)),
+        ("morph/mouth.oh", bulge(both, 0.0010)),
+    ]
+    strokes: dict[str, Any] = {
+        "base": {
+            "on": "rim.L",
+            "points": [[0.15, 0.0, 0.004, 0.0014], [0.85, 0.0, 0.020, 0.0014]],
+            "width": 0.0024,
+            "poses": {
+                "eye.blink": [[0.15, 0.0, 0.004, 0.0019], [0.85, 0.0, 0.020, 0.0023]],
+                "eye.look_up": [[0.15, 0.0, 0.004, 0.0019], [0.85, 0.0, 0.020, 0.0022]],
+                "brow.up": [[0.15, 0.0, 0.004, 0.0019], [0.85, 0.0, 0.020, 0.0023]],
+            },
+        },
+        "over": {
+            "on": "rim.L",
+            "points": [[0.15, 0.0, 0.012, 0.0026], [0.85, 0.0, 0.012, 0.0026]],
+            "width": 0.002,
+        },
+    }
+
+    ref_geo, ref_rep = layer_strip(
+        sym_wall.replace(point=dict(morph_items)), strokes=strokes, mirror=True, lift_m=0.0001
+    )
+    assert ref_rep["self_folds"] == {}
+    assert ref_rep["stroke_crossings"] == {}
+    assert "warnings" not in ref_rep
+    _assert_mirror_symmetric(ref_geo, ("base", "over"))
+
+    rng = np.random.default_rng(2026)
+    orders = [
+        list(reversed(morph_items)),
+        *([morph_items[i] for i in rng.permutation(len(morph_items))] for _ in range(2)),
+    ]
+    morph_keys = [key for key in ref_geo.point if key.startswith("morph/")]
+    for items in orders:
+        geo, rep = layer_strip(sym_wall.replace(point=dict(items)), strokes=strokes, mirror=True, lift_m=0.0001)
+        assert rep["clearance_m"] == ref_rep["clearance_m"]
+        np.testing.assert_array_equal(geo.point["position"], ref_geo.point["position"])
+        for key in morph_keys:
+            np.testing.assert_array_equal(geo.point[key], ref_geo.point[key], err_msg=key)
+
+
+def test_active_mixes_guards_pure_arc_projection_and_orphaned_eye_half() -> None:
+    zero = np.zeros((3, 3), dtype=float)
+    tris = np.array([[0, 1, 2]], dtype=np.uint32)
+    states = {
+        "eye.blink.L": zero,
+        "eye.blink_arc.L": zero,
+        "brow.up": zero,
+        "brow.up.L": zero,
+    }
+    pairs, mixes, arcs = _overlays(states)
+    surf = Surface(zero, tris, states, zero, co_active=pairs, co_mixes=mixes, arc_pairs=arcs)
+
+    # When brow.* is absent from active names, pure (eye.blink.L@0.5, eye.blink_arc.L@1.0) must never leak.
+    assert active_mixes(surf, {"eye.blink.L", "eye.blink_arc.L"}) == []
+
+    # When brow.up is present, both full-blink and peak-arc brow-blink mixes are emitted cleanly.
+    with_brow = active_mixes(surf, {"eye.blink.L", "eye.blink_arc.L", "brow.up"})
+    assert (("brow.up", 1.0), ("eye.blink.L", 1.0)) in with_brow
+    assert (("brow.up", 1.0), ("eye.blink.L", 0.5), ("eye.blink_arc.L", 1.0)) in with_brow
+
+    # Without eye.blink, eye.half must not expand an orphaned eye.blink_arc into relaxed mixes.
+    orphan_states = {"eye.blink_arc.L": zero, "mouth.smile": zero, "brow.up": zero}
+    _, orphan_mixes, _ = _overlays(orphan_states)
+    assert all("eye.blink_arc.L" not in dict(mix) for mix in orphan_mixes)
+
+    # Bilateral expansion must pair eye.blink_arc only on sides where eye.blink also exists.
+    one_side_states = {
+        "eye.blink.L": zero,
+        "eye.blink_arc.L": zero,
+        "eye.blink_arc.R": zero,
+        "brow.up": zero,
+        "mouth.smile": zero,
+        "eye.look_up.L": zero,
+        "eye.look_up.R": zero,
+    }
+    _, one_side_mixes, one_side_arcs = _overlays(one_side_states)
+    assert one_side_arcs == (("eye.blink.L", "eye.blink_arc.L"),)
+    assert all("eye.blink_arc.R" not in dict(mix) for mix in one_side_mixes)
+    assert any("eye.blink_arc.L" in dict(mix) and "brow.up" in dict(mix) for mix in one_side_mixes)
+    assert any("eye.blink_arc.L" in dict(mix) and "eye.look_up.L" in dict(mix) for mix in one_side_mixes)
+
+
+def _wall_bulge(pos: NDArray[np.float64], bounds: tuple[float, float, float, float], dz: float) -> NDArray[np.float32]:
+    x0, x1, y0, y1 = bounds
+    mask = (pos[:, 0] >= x0) & (pos[:, 0] <= x1) & (pos[:, 1] >= y0) & (pos[:, 1] <= y1)
+    arr = np.zeros_like(pos, dtype=np.float32)
+    arr[mask, 2] = dz
+    return arr
+
+
+def _append_wall_quad(
+    driver: Geometry,
+    quad_pts: NDArray[np.float64],
+    morph_shifts: dict[str, Sequence[float]],
+) -> Geometry:
+    n_pts = len(driver.point["position"])
+    quad_idx = np.array([n_pts, n_pts + 3, n_pts + 2, n_pts + 1], dtype=np.int32)
+    pos2 = np.vstack([driver.point["position"], quad_pts.astype(np.float32)])
+    fv2 = np.r_[driver.corner["point"], quad_idx]
+    fs2 = np.r_[driver.face["size"], [4]]
+    new_point: dict[str, Any] = {}
+    for key, val in driver.point.items():
+        if key in ("position", "id"):
+            continue
+        if key.startswith("morph/"):
+            pad = np.zeros((4, 3), dtype=val.dtype)
+            if key in morph_shifts:
+                pad[:] = morph_shifts[key]
+            new_point[key] = np.vstack([val, pad])
+        elif val.ndim == 2:
+            new_point[key] = np.vstack([val, np.zeros((4, val.shape[1]), dtype=val.dtype)])
+        else:
+            new_point[key] = np.r_[val, np.zeros(4, dtype=val.dtype)]
+    return Geometry.polygons(pos2, fv2, fs2).replace(whole=dict(driver.whole), point=new_point)
+
+
+def _c_loop_points(y_hi: float, y_lo: float, *, long_arm: bool = False) -> list[list[float]]:
+    if long_arm:
+        return [
+            [0.04, 0.0, 0.010, 0.0016],
+            [0.58, 0.0, 0.010, 0.0016],
+            [0.86, 0.0, 0.012, 0.0020],
+            [0.92, 0.0, 0.020, 0.0028],
+            [0.76, 0.0, 0.026, 0.0038],
+            [0.56, 0.0, y_hi, 0.0038],
+            [0.48, 0.0, y_lo, 0.0022],
+        ]
+    return [
+        [0.10, 0.0, 0.010, 0.0016],
+        [0.50, 0.0, 0.010, 0.0016],
+        [0.78, 0.0, 0.012, 0.0020],
+        [0.85, 0.0, 0.020, 0.0028],
+        [0.68, 0.0, 0.026, 0.0038],
+        [0.44, 0.0, y_hi, 0.0038],
+        [0.36, 0.0, y_lo, 0.0024],
+    ]
+
+
+def test_joint_guard_mixes_reconverges_newly_induced_mix_crossings() -> None:
+    wall = _wall(41)
+    still = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    zero = np.zeros_like(still.point["position"], dtype=np.float32)
+    driver = still.replace(point={"morph/eye.look_up.L": zero, "morph/eye.wide.L": zero, "morph/eye.sad.L": zero})
+    # `trigger` lifts Arm A of `over` in `eye.look_up.L`; in M1 (`eye.look_up.L + eye.wide.L`), Arm B crosses Arm A,
+    # triggering `_guard_mixes` to promote Arm B on `eye.look_up.L`. `blocker` sits right in Arm B's promoted path ONLY
+    # in M2 (`eye.look_up.L + eye.sad.L`) while staying clear in rest, singles, and arcs.
+    strokes: dict[str, Any] = {
+        "trigger": {
+            "on": "rim.L",
+            "points": [[0.08, 0.0, 0.010, 0.0008], [0.24, 0.0, 0.010, 0.0008]],
+            "width": 0.0024,
+            "poses": {"eye.look_up.L": [[0.08, 0.0, 0.010, 0.0010], [0.24, 0.0, 0.010, 0.0052]]},
+        },
+        "blocker": {
+            "on": "rim.L",
+            "points": [[0.27, 0.0, 0.0206, 0.00998], [0.51, 0.0, 0.0266, 0.01078]],
+            "width": 0.005,
+            "poses": {
+                "eye.look_up.L": [[0.27, 0.0, 0.0206, 0.00698], [0.51, 0.0, 0.0266, 0.00778]],
+                "eye.sad.L": [[0.27, 0.0, 0.0206, 0.00698], [0.51, 0.0, 0.0266, 0.00778]],
+            },
+        },
+        "over": {
+            "on": "rim.L",
+            "points": _c_loop_points(0.026, 0.020),
+            "width": 0.0014,
+            "poses": {
+                "eye.look_up.L": _c_loop_points(0.026, 0.020),
+                "eye.wide.L": _c_loop_points(0.014, 0.004),
+            },
+        },
+    }
+    cards, report = layer_strip(driver, strokes=strokes, lift_m=0.0001, spacing_m=0.0012)
+    assert report["self_folds"] == {}
+    assert report["stroke_crossings"] == {}
+    assert "warnings" not in report
+    tris = packing.triangles(cards)
+    for weights in ({"eye.look_up.L": 1.0, "eye.wide.L": 1.0}, {"eye.look_up.L": 1.0, "eye.sad.L": 1.0}):
+        assert len(native.intersecting_faces(mixed(cards, weights).point["position"], tris, touch=0.0)["crossing"]) == 0
+
+
+def test_slide_guard_mixes_stays_local_and_rechecks_overhanging_skin_flap() -> None:
+    wall = _wall(41)
+    still = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    pos = still.point["position"].astype(float)
+    zero = np.zeros_like(pos, dtype=np.float32)
+
+    # 1. Locality in `relaxed` (brow.up@0.2 + eye.blink.L@0.5 + eye.blink_arc.L@1.0):
+    # `brow.up` peaks far away at the bend while `eye.blink.L` has a local bump near Arm A that triggers `_guard_mixes`
+    # on Arm B. Localized guarding must never leak the distant peak to row 0 or contaminate `eye.blink_arc.L`.
+    local_driver = still.replace(
+        point={
+            "morph/brow.up": _wall_bulge(pos, (0.042, 0.046, 0.018, 0.026), 0.0075),
+            "morph/eye.blink.L": _wall_bulge(pos, (0.022, 0.027, 0.008, 0.012), 0.0036),
+            "morph/eye.blink_arc.L": zero,
+        }
+    )
+    local_stroke: dict[str, Any] = {
+        "curl": {
+            "on": "rim.L",
+            "points": _c_loop_points(0.026, 0.022, long_arm=True),
+            "width": 0.0014,
+            "poses": {
+                "brow.up": _c_loop_points(0.016, 0.002, long_arm=True),
+                "eye.blink.L": _c_loop_points(0.026, 0.022, long_arm=True),
+                "eye.blink_arc.L": _c_loop_points(0.018, 0.012, long_arm=True),
+            },
+        }
+    }
+    local_cards, local_rep = layer_strip(local_driver, strokes=local_stroke, lift_m=0.0001, spacing_m=0.0012)
+    assert local_rep["self_folds"] == {}
+    assert "warnings" not in local_rep
+    pts = local_cards.point["position"]
+    far_end = pts[:, 0] < 0.009
+    arm_b = (pts[:, 0] > 0.020) & (pts[:, 0] < 0.030) & (pts[:, 1] > 0.020)
+    assert float(np.abs(local_cards.point["morph/eye.blink.L"][far_end, 2]).max()) == 0.0
+    assert float(np.abs(local_cards.point["morph/brow.up"][far_end, 2]).max()) == 0.0
+    assert float(local_cards.point["morph/eye.blink.L"][arm_b, 2].max()) > 0.0010
+    assert float(local_cards.point["morph/eye.blink.L"][:, 2].max()) < 0.0024
+    relaxed = {"brow.up": 0.2, "eye.blink.L": 0.5, "eye.blink_arc.L": 1.0}
+    assert (
+        len(
+            native.intersecting_faces(
+                mixed(local_cards, relaxed).point["position"],
+                packing.triangles(local_cards),
+                mixed(local_driver, relaxed).point["position"],
+                packing.triangles(local_driver),
+                touch=0.0,
+            )["crossing"]
+        )
+        == 0
+    )
+
+    # 2. Overhanging skin flap in `brow.angry + eye.blink.L`:
+    # `_guard_mixes` lifts Arm B into a back-facing overhanging flap; the convergence loop re-verifies skin clearance
+    # so both skin crossings and self-folds end at zero.
+    flap_base = still.replace(
+        point={
+            "morph/brow.angry": _wall_bulge(pos, (0.008, 0.016, 0.008, 0.012), 0.0048),
+            "morph/eye.blink.L": zero,
+        }
+    )
+    flap_pts = np.array(
+        [[0.018, 0.008, 0.0114], [0.028, 0.008, 0.0114], [0.028, 0.017, 0.0123], [0.018, 0.017, 0.0123]],
+        dtype=np.float64,
+    )
+    flap_driver = _append_wall_quad(
+        flap_base,
+        flap_pts,
+        {"morph/brow.angry": (0.0, 0.0, -0.003), "morph/eye.blink.L": (0.0, 0.0, -0.003)},
+    )
+    flap_stroke: dict[str, Any] = {
+        "curl": {
+            "on": "rim.L",
+            "points": _c_loop_points(0.026, 0.020),
+            "width": 0.0014,
+            "poses": {
+                "brow.angry": _c_loop_points(0.026, 0.020),
+                "eye.blink.L": _c_loop_points(0.014, 0.004),
+            },
+        }
+    }
+    flap_cards, flap_rep = layer_strip(flap_driver, strokes=flap_stroke, lift_m=0.0001, spacing_m=0.0012)
+    assert flap_rep["self_folds"] == {}
+    assert "warnings" not in flap_rep
+    mix_ab = {"brow.angry": 1.0, "eye.blink.L": 1.0}
+    assert (
+        len(
+            native.intersecting_faces(
+                mixed(flap_cards, mix_ab).point["position"],
+                packing.triangles(flap_cards),
+                mixed(flap_driver, mix_ab).point["position"],
+                packing.triangles(flap_driver),
+                touch=0.0,
+            )["crossing"]
+        )
+        == 0
+    )
+
+
+def test_guard_arc_clears_linear_induced_intermediate_arc_crossings_when_arc_shift_is_zero() -> None:
+    wall = _wall(41)
+    still = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    pos = still.point["position"].astype(float)
+    zero = np.zeros_like(pos, dtype=np.float32)
+
+    # 1. Skin clearance (`slide.py`): non-uniform `eye.blink.L` clearance with zero `eye.blink_arc.L` clearance.
+    skin_driver = still.replace(
+        point={
+            "morph/eye.blink.L": _wall_bulge(pos, (0.008, 0.022, 0.008, 0.012), 0.0029),
+            "morph/eye.blink_arc.L": zero,
+        }
+    )
+    curl_spec: dict[str, Any] = {
+        "on": "rim.L",
+        "points": _c_loop_points(0.026, 0.020),
+        "width": 0.0014,
+        "poses": {
+            "eye.blink.L": _c_loop_points(0.026, 0.020),
+            "eye.blink_arc.L": _c_loop_points(0.014, 0.004),
+        },
+    }
+    s_cards, s_rep = layer_strip(skin_driver, strokes={"curl": curl_spec}, lift_m=0.0001, spacing_m=0.0012)
+    assert s_rep["self_folds"] == {}
+    assert "warnings" not in s_rep
+    s_tris, d_tris = packing.triangles(s_cards), packing.triangles(skin_driver)
+    for w in ARC_WEIGHTS:
+        weights = {"eye.blink.L": w, "eye.blink_arc.L": 4.0 * w * (1.0 - w)}
+        c_pose = mixed(s_cards, weights).point["position"]
+        assert len(native.intersecting_faces(c_pose, s_tris, touch=0.0)["crossing"]) == 0, w
+        assert (
+            len(
+                native.intersecting_faces(
+                    c_pose, s_tris, mixed(skin_driver, weights).point["position"], d_tris, touch=0.0
+                )["crossing"]
+            )
+            == 0
+        ), w
+
+    # 2. Joint inter-stroke clearance (`joint.py`): non-uniform `eye.blink.L` stroke lift with zero `eye.blink_arc.L`.
+    joint_driver = still.replace(point={"morph/eye.blink.L": zero, "morph/eye.blink_arc.L": zero})
+    joint_strokes: dict[str, Any] = {
+        "trigger": {
+            "on": "rim.L",
+            "points": [[0.08, 0.0, 0.010, 0.0008], [0.24, 0.0, 0.010, 0.0008]],
+            "width": 0.0024,
+            "poses": {"eye.blink.L": [[0.08, 0.0, 0.010, 0.0010], [0.24, 0.0, 0.010, 0.0052]]},
+        },
+        "curl": curl_spec,
+    }
+    j_cards, j_rep = layer_strip(joint_driver, strokes=joint_strokes, lift_m=0.0001, spacing_m=0.0012)
+    assert j_rep["self_folds"] == {}
+    assert j_rep["stroke_crossings"] == {}
+    assert "warnings" not in j_rep
+    j_tris = packing.triangles(j_cards)
+    for w in ARC_WEIGHTS:
+        weights = {"eye.blink.L": w, "eye.blink_arc.L": 4.0 * w * (1.0 - w)}
+        assert (
+            len(native.intersecting_faces(mixed(j_cards, weights).point["position"], j_tris, touch=0.0)["crossing"])
+            == 0
+        ), w
+
+
+def test_medial_contralateral_spillover_preserves_exact_mirror_symmetry() -> None:
+    sym_wall, pos = _mirror_wall(min_x=0.002)
+    left_spill = (pos[:, 0] >= -0.005) & (pos[:, 0] <= 0.030) & (pos[:, 1] >= 0.004) & (pos[:, 1] <= 0.018)
+    right_spill = (pos[:, 0] <= 0.005) & (pos[:, 0] >= -0.030) & (pos[:, 1] >= 0.004) & (pos[:, 1] <= 0.018)
+    left_core = (pos[:, 0] >= 0.002) & (pos[:, 0] <= 0.030) & (pos[:, 1] >= 0.004) & (pos[:, 1] <= 0.018)
+    right_core = (pos[:, 0] <= -0.002) & (pos[:, 0] >= -0.030) & (pos[:, 1] >= 0.004) & (pos[:, 1] <= 0.018)
+
+    def tiered(
+        core: NDArray[np.bool_], spill: NDArray[np.bool_], dz_core: float, dz_spill: float
+    ) -> NDArray[np.float32]:
+        arr = np.zeros_like(pos, dtype=np.float32)
+        arr[spill, 2] = dz_spill
+        arr[core, 2] = dz_core
+        return arr
+
+    driver = sym_wall.replace(
+        point={
+            "morph/brow.up": tiered(left_core | right_core, left_spill | right_spill, 0.0014, 0.0014),
+            "morph/eye.blink.L": tiered(left_core, left_spill, 0.0020, 0.0015),
+            "morph/eye.blink.R": tiered(right_core, right_spill, 0.0020, 0.0015),
+            "morph/eye.blink_arc.L": tiered(left_core, left_spill, 0.0008, 0.0006),
+            "morph/eye.blink_arc.R": tiered(right_core, right_spill, 0.0008, 0.0006),
+        }
+    )
+    strokes: dict[str, Any] = {
+        "base": {
+            "on": "rim.L",
+            "points": [[0.0, 0.0, 0.006, 0.0020], [0.6, 0.0, 0.016, 0.0020]],
+            "width": 0.0024,
+            "poses": {
+                "eye.blink": [[0.0, 0.0, 0.006, 0.0022], [0.6, 0.0, 0.016, 0.0025]],
+                "brow.up": [[0.0, 0.0, 0.006, 0.0022], [0.6, 0.0, 0.016, 0.0025]],
+            },
+        },
+        "over": {
+            "on": "rim.L",
+            "points": [[0.0, 0.0, 0.010, 0.0024], [0.6, 0.0, 0.010, 0.0024]],
+            "width": 0.002,
+        },
+    }
+    geo, report = layer_strip(driver, strokes=strokes, mirror=True, lift_m=0.0001)
+    assert report["self_folds"] == {}
+    assert report["stroke_crossings"] == {}
+    assert "warnings" not in report
+    # Confirm contralateral morphs genuinely spilled into `_Skin.states` and lifted the medial tip.
+    desk = _Desk(driver, strokes, 0.0001, 0.0008, None)
+    drawn, _ = _draw(desk, ("L", "R"))
+    assert "eye.blink.R" in drawn["over.L"].states
+    assert np.any(drawn["over.L"].states["eye.blink.R"] != drawn["over.L"].states[REST])
+    morphs = [key for key in geo.point if key.startswith("morph/") and not key.endswith(".R")]
+    for region in ("base", "over"):
+        left_idx, right_idx = _part(geo, f"{region}.L"), _part(geo, f"{region}.R")
+        np.testing.assert_array_equal(
+            geo.point["position"][left_idx] * [-1.0, 1.0, 1.0], geo.point["position"][right_idx]
+        )
+        for key in morphs:
+            peer = f"{key[:-2]}.R" if key.endswith(".L") else key
+            np.testing.assert_array_equal(
+                geo.point[key][left_idx] * [-1.0, 1.0, 1.0],
+                geo.point[peer][right_idx],
+                err_msg=f"{region}:{key}",
+            )
+
+
+def _double_overpass_points(
+    seg2_y: tuple[float, float, float],
+    seg3_y: tuple[float, float],
+) -> list[list[float]]:
+    y2_hi, y2_lo, y_b2 = seg2_y
+    y3_hi, y3_lo = seg3_y
+    return [
+        [0.10, 0.0, 0.010, 0.0042],
+        [0.52, 0.0, 0.010, 0.0042],
+        [0.78, 0.0, 0.012, 0.0046],
+        [0.86, 0.0, 0.019, 0.0055],
+        [0.72, 0.0, 0.025, 0.0066],
+        [0.44, 0.0, y2_hi, 0.0066],
+        [0.36, 0.0, y2_lo, 0.0054],
+        [0.20, 0.0, y_b2, 0.0062],
+        [0.10, 0.0, 0.026, 0.0074],
+        [0.22, 0.0, 0.036, 0.0086],
+        [0.38, 0.0, y3_hi, 0.0086],
+        [0.46, 0.0, y3_lo, 0.0075],
+    ]
+
+
+def test_guard_all_reconverges_arc_induced_mix_self_crossings() -> None:
+    wall = _wall(41)
+    still = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    pos = still.point["position"].astype(float)
+    zero = np.zeros_like(pos, dtype=np.float32)
+
+    # Double-overpass ribbon: Overpass A crosses Segment 1 under `eye.blink_arc.L`, while Overpass B crosses Overpass A
+    # under `brow.up`. A split `eye.blink.L + brow.sad` bulge adds mix clearance onto `eye.blink.L`, which causes
+    # `_guard_active_arcs` to lift Overpass A into Overpass B; `_guard_all` loops back to clear all mixes and arcs.
+    ribbon_spec: dict[str, Any] = {
+        "on": "rim.L",
+        "points": _double_overpass_points((0.024, 0.020, 0.020), (0.036, 0.032)),
+        "width": 0.0012,
+        "poses": {
+            "eye.blink.L": _double_overpass_points((0.024, 0.020, 0.020), (0.036, 0.032)),
+            "eye.blink_arc.L": _double_overpass_points((0.008, -0.004, 0.008), (0.036, 0.032)),
+            "brow.up": _double_overpass_points((0.024, 0.020, 0.020), (0.028, 0.016)),
+        },
+    }
+    check_poses = (
+        {"brow.up": 1.0, "eye.blink.L": 1.0},
+        {"brow.sad": 1.0, "eye.blink.L": 0.5, "eye.blink_arc.L": 1.0},
+        {"brow.sad": 1.0, "eye.blink.L": 1.0},
+    )
+
+    # 1. Skin clearance (`slide.py`) mutual fixed-point loop (`brow.up + eye.blink.L`).
+    slide_driver = still.replace(
+        point={
+            "morph/eye.blink.L": _wall_bulge(pos, (0.008, 0.020, 0.008, 0.012), 0.0040),
+            "morph/brow.sad": _wall_bulge(pos, (0.008, 0.020, 0.008, 0.012), 0.0040),
+            "morph/eye.blink_arc.L": zero,
+            "morph/brow.up": zero,
+        }
+    )
+    s_cards, s_rep = layer_strip(slide_driver, strokes={"ribbon": ribbon_spec}, lift_m=0.0001, spacing_m=0.0014)
+    assert s_rep["self_folds"] == {}
+    assert "warnings" not in s_rep
+    s_tris = packing.triangles(s_cards)
+    for weights in check_poses:
+        assert (
+            len(native.intersecting_faces(mixed(s_cards, weights).point["position"], s_tris, touch=0.0)["crossing"])
+            == 0
+        ), weights
+
+    # 2. Joint inter-stroke clearance (`joint.py`) mutual fixed-point loop.
+    joint_driver = still.replace(
+        point={
+            "morph/eye.blink.L": zero,
+            "morph/brow.sad": zero,
+            "morph/eye.blink_arc.L": zero,
+            "morph/brow.up": zero,
+        }
+    )
+    joint_strokes: dict[str, Any] = {
+        "trigger": {
+            "on": "rim.L",
+            "points": [[0.37, 0.0, 0.0092, 0.0002], [0.37, 0.0, 0.0100, 0.0002], [0.37, 0.0, 0.0106, 0.0002]],
+            "width": 0.004,
+            "poses": {
+                "eye.blink.L": [[0.37, 0.0, 0.0092, 0.0018], [0.37, 0.0, 0.0100, 0.0041], [0.37, 0.0, 0.0106, 0.0041]],
+                "brow.sad": [[0.37, 0.0, 0.0092, 0.0018], [0.37, 0.0, 0.0100, 0.0041], [0.37, 0.0, 0.0106, 0.0041]],
+            },
+        },
+        "ribbon": ribbon_spec,
+    }
+    j_cards, j_rep = layer_strip(joint_driver, strokes=joint_strokes, lift_m=0.0001, spacing_m=0.0014)
+    assert j_rep["self_folds"] == {}
+    assert j_rep["stroke_crossings"] == {}
+    assert "warnings" not in j_rep
+    j_tris = packing.triangles(j_cards)
+    for weights in check_poses:
+        assert (
+            len(native.intersecting_faces(mixed(j_cards, weights).point["position"], j_tris, touch=0.0)["crossing"])
+            == 0
+        ), weights

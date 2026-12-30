@@ -6,7 +6,7 @@ to lie over there goes on moving, so it stays in front of all that this skin doe
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import combinations
 from typing import TYPE_CHECKING
@@ -17,10 +17,16 @@ from kata.kernels.native.mesh import ray_hits
 from kata.kernels.stroke.band import OnSkin, faces_front
 from kata.kernels.stroke.guard import (
     ARC_WEIGHTS,
+    CLOSURE_WEIGHTS,
     CrossSpec,
+    ShiftGuard,
     active_mixes,
     batch_cross_shifts,
+    canonical_morph_key,
+    distribute_guard_delta,
     grid_triangles,
+    guard_arc_deltas,
+    guard_shift,
     max_clearance_shift,
     row_steps,
     safe_shift,
@@ -199,26 +205,39 @@ class Sliding(OnSkin):
 class _Clearance:
     """Smooth, fold-guarded, triangle-refined clearance solver for one drawn sheet against local skin."""
 
-    def __init__(
-        self, surface: Surface, grids: dict[str, Array], facing: Array, lift: float, *, closed: bool = False
+    def __init__(  # noqa: PLR0913
+        self,
+        surface: Surface,
+        grids: dict[str, Array],
+        facing: Array,
+        lift: float,
+        *,
+        closed: bool = False,
+        side: str | None = None,
     ) -> None:
         flat = faces_front(facing)
-        self.surface, self.grids, self.lift, self.closed = surface, grids, lift, closed
+        self.surface, self.grids, self.lift, self.closed, self.side = surface, grids, lift, closed, side
         self.out = np.broadcast_to([0.0, 0.0, 1.0], facing.shape) if flat else facing
         self.skin = _Skin(surface, np.stack(list(grids.values())), flat=flat)
         self.still = np.zeros_like(self.skin.points)
         rest = grids[REST]
         self.rows = len(rest)
         self.rest_steps = row_steps(rest)
+        tris = grid_triangles(grids, closed=closed)
         self.spec = CrossSpec(
-            tris=grid_triangles(grids, closed=closed),
+            tris=tris,
             out=self.out,
             clear_gap=max(lift, _CROSS_GAP),
             cols=rest.shape[1],
             include_coplanar=lift > 0.0,
         )
+        self.guard = ShiftGuard(tris=tris, out=self.out, closed=closed, steps=self.rest_steps)
         self.orig = set(grids)
         self.names = (self.orig | self.skin.states.keys()) - {REST}
+        self.arc_pairs = sorted(
+            ((linear, arc) for linear, arc in self.surface.arc_pairs if linear in self.names and arc in self.names),
+            key=lambda pair: (canonical_morph_key(pair[0], side), canonical_morph_key(pair[1], side)),
+        )
         self.orig_targets: dict[str, Array] = {}
         self.state_steps: dict[str, Array] = {}
         self.corrections: dict[str, Array] = {}
@@ -242,80 +261,107 @@ class _Clearance:
         rows[1:] = np.maximum(rows[1:], between)
         return np.asarray(rows, dtype=float)
 
-    def _update(self, name: str, extra: Array, steps: Array | None = None) -> None:
-        total = smooth_rows(self.corrections[name] + extra, self.state_steps[name] if steps is None else steps)
-        total, moved = safe_shift(self.orig_targets[name], self.spec.tris, self.out, total, closed=self.closed)
+    def _update(self, name: str, extra: Array, steps: Array | None = None) -> bool:
+        if not float(extra.max(initial=0.0)):
+            return False
+        before = self.corrections[name]
+        use_steps = self.state_steps[name] if steps is None else steps
+        total = smooth_rows(before + extra, use_steps)
+        total, moved = safe_shift(self.orig_targets[name], total, replace(self.guard, steps=use_steps))
+        changed = not np.array_equal(total, before)
         self.corrections[name] = total
         self.grids[name] = moved
+        return changed
 
     def _resolve_rest(self) -> tuple[float, Array]:
         rest = self.grids[REST]
         base = self._gaps(rest, self.still)
         landed = float(np.isfinite(base[: self.rows, : rest.shape[1]]).mean())
         height = smooth_rows(self._required_rows(base), self.rest_steps)
-        height, rest_now = safe_shift(rest, self.spec.tris, self.out, height, closed=self.closed)
+        height, rest_now = safe_shift(rest, height, self.guard)
         if self._can_refine:
             for _ in range(_REFINE_ROUNDS):
                 step = batch_cross_shifts([(rest_now, [(self.skin.points, self.skin.triangles)])], self.spec)[0]
                 if not float(step.max(initial=0.0)):
                     break
                 height = smooth_rows(height + step, self.rest_steps)
-                height, rest_now = safe_shift(rest, self.spec.tris, self.out, height, closed=self.closed)
+                height, rest_now = safe_shift(rest, height, self.guard)
         self.grids[REST] = rest_now
         return landed, height
 
-    def _resolve_singles(self) -> None:
+    def _init_singles(self) -> None:
         rest = self.grids[REST]
-        for name in sorted(self.names):
+        for name in sorted(self.names, key=lambda m: canonical_morph_key(m, self.side)):
             orig = self.grids.get(name, rest)
             self.orig_targets[name] = orig
-            steps = np.minimum(self.rest_steps, row_steps(orig))
-            self.state_steps[name] = steps
-            shift = self.skin.states.get(name, self.still)
-            raw = np.zeros(self.rows, dtype=float)
-            for w in _ON_THE_WAY:
-                between = rest * (1.0 - w) + orig * w
-                raw = np.maximum(raw, self._required_rows(self._gaps(between, shift * w)) / w)
-            total = smooth_rows(raw, steps)
-            total, now = safe_shift(orig, self.spec.tris, self.out, total, closed=self.closed)
-            if self._can_refine:
-                for _ in range(_REFINE_ROUNDS):
-                    poses = [
-                        (rest * (1.0 - w) + now * w, [(self.skin.points + shift * w, self.skin.triangles)])
-                        for w in _ON_THE_WAY
-                    ]
-                    step = np.zeros(self.rows, dtype=float)
-                    for w, found in zip(_ON_THE_WAY, batch_cross_shifts(poses, self.spec), strict=True):
-                        step = np.maximum(step, found / w)
-                    if not float(step.max(initial=0.0)):
-                        break
-                    total = smooth_rows(total + step, steps)
-                    total, now = safe_shift(orig, self.spec.tris, self.out, total, closed=self.closed)
-            self.corrections[name] = total
-            self.grids[name] = now
+            self.state_steps[name] = np.minimum(self.rest_steps, row_steps(orig))
+            self.corrections[name] = np.zeros(self.rows, dtype=float)
+            self.grids[name] = orig
 
-    def _resolve_one_arc(self, linear: str, arc: str) -> None:
+    def _resolve_one_single(self, name: str) -> bool:
+        rest = self.grids[REST]
+        shift = self.skin.states.get(name, self.still)
+        changed = False
+        raw = np.zeros(self.rows, dtype=float)
+        now = self.grids[name]
+        for w in CLOSURE_WEIGHTS:
+            between = rest * (1.0 - w) + now * w
+            raw = np.maximum(raw, self._required_rows(self._gaps(between, shift * w)) / w)
+        if self._update(name, raw):
+            changed = True
+        if self._can_refine:
+            for _ in range(_REFINE_ROUNDS):
+                now = self.grids[name]
+                poses = [
+                    (rest * (1.0 - w) + now * w, [(self.skin.points + shift * w, self.skin.triangles)])
+                    for w in CLOSURE_WEIGHTS
+                ]
+                step = np.zeros(self.rows, dtype=float)
+                for w, found in zip(CLOSURE_WEIGHTS, batch_cross_shifts(poses, self.spec), strict=True):
+                    step = np.maximum(step, found / w)
+                if not float(step.max(initial=0.0)):
+                    break
+                if self._update(name, step):
+                    changed = True
+        return changed
+
+    def _guard_arc(self, linear: str, arc: str) -> set[str]:
+        rest = self.grids[REST]
+        mutated: set[str] = set()
+        for _ in range(_REFINE_ROUNDS):
+            deltas = guard_arc_deltas(self.orig_targets, rest, (linear, arc), self.corrections, self.guard)
+            if not deltas:
+                break
+            pass_changed = {m for m, extra in deltas.items() if self._update(m, extra)}
+            mutated.update(pass_changed)
+            if not pass_changed:
+                break
+        return mutated
+
+    def _guard_active_arcs(self) -> set[str]:
+        mutated: set[str] = set()
+        for linear, arc in self.arc_pairs:
+            mutated.update(self._guard_arc(linear, arc))
+        return mutated
+
+    def _resolve_one_arc(self, linear: str, arc: str) -> set[str]:
         rest = self.grids[REST]
         l_shift = self.skin.states.get(linear, self.still)
         a_shift = self.skin.states.get(arc, self.still)
-        half_orig = rest + 0.5 * (self.grids[linear] - rest) + (self.orig_targets[arc] - rest)
+        half_orig = rest + 0.5 * (self.orig_targets[linear] - rest) + (self.orig_targets[arc] - rest)
         arc_steps = np.minimum(self.state_steps[arc], row_steps(half_orig))
-
-        def apply_arc(extra: Array) -> None:
-            self._update(arc, extra, arc_steps)
-            safe_arc, _ = safe_shift(half_orig, self.spec.tris, self.out, self.corrections[arc], closed=self.closed)
-            if float(safe_arc.min()) > float(self.corrections[arc].min()):
-                self._update(arc, safe_arc - self.corrections[arc], arc_steps)
+        mutated = self._guard_arc(linear, arc)
 
         raw = np.zeros(self.rows, dtype=float)
         for w in ARC_WEIGHTS:
             aw = 4.0 * w * (1.0 - w)
             comb = rest + w * (self.grids[linear] - rest) + aw * (self.grids[arc] - rest)
             raw = np.maximum(raw, self._required_rows(self._gaps(comb, w * l_shift + aw * a_shift)) / aw)
-        if float(raw.max(initial=0.0)):
-            apply_arc(raw)
+        if self._update(arc, raw, arc_steps):
+            mutated.add(arc)
+            mutated.update(self._guard_arc(linear, arc))
         if not self._can_refine:
-            return
+            return mutated
         for _ in range(_REFINE_ROUNDS):
             poses = [
                 (
@@ -329,53 +375,74 @@ class _Clearance:
                 step = np.maximum(step, found / (4.0 * w * (1.0 - w)))
             if not float(step.max(initial=0.0)):
                 break
-            apply_arc(step)
+            if self._update(arc, step, arc_steps):
+                mutated.add(arc)
+                mutated.update(self._guard_arc(linear, arc))
+        return mutated
 
-    def _apply_mix_lift(self, mix: tuple[tuple[str, float], ...], need: Array) -> None:
+    def _resolve_active_arcs(self, trigger: set[str] | None = None) -> set[str]:
+        mutated: set[str] = set()
+        for linear, arc in self.arc_pairs:
+            if trigger is not None and linear not in trigger and arc not in trigger:
+                continue
+            mutated.update(self._resolve_one_arc(linear, arc))
+        return mutated
+
+    def _apply_mix_lift(
+        self,
+        mix: tuple[tuple[str, float], ...],
+        need: Array,
+    ) -> set[str]:
         rest = self.grids[REST]
         comb_orig = np.asarray(rest + sum(w * (self.orig_targets[m] - rest) for m, w in mix), dtype=float)
         mix_steps = np.minimum(self.rest_steps, row_steps(comb_orig))
         zero = np.zeros(self.rows, dtype=float)
         comb_corr = np.asarray(sum((w * self.corrections[m] for m, w in mix), zero), dtype=float)
+        mix_guard = replace(self.guard, steps=mix_steps)
         target = smooth_rows(comb_corr + need, mix_steps)
-        target, _ = safe_shift(comb_orig, self.spec.tris, self.out, target, closed=self.closed)
+        target, _ = safe_shift(comb_orig, target, mix_guard)
         delta = np.maximum(target - comb_corr, 0.0)
         denom = sum(w * w for _, w in mix)
-        for m, w in mix:
-            self._update(m, delta * (w / denom), mix_steps)
+        mutated = {
+            m for m, w in mix if self._update(m, delta * (w / denom), np.minimum(self.state_steps[m], mix_steps))
+        }
         after = np.asarray(sum((w * self.corrections[m] for m, w in mix), zero), dtype=float)
         if float(after.max() - after.min()) > 0.0:
-            safe_after, _ = safe_shift(comb_orig, self.spec.tris, self.out, after, closed=self.closed)
-            if float(safe_after.min()) > float(after.min()):
-                top_up = np.maximum(safe_after - after, 0.0)
-                for m, w in mix:
-                    self._update(m, top_up * (w / denom), mix_steps)
+            safe_after, _, window = guard_shift(comb_orig, after, mix_guard)
+            top_up = np.maximum(safe_after - after, 0.0)
+            for m, extra in distribute_guard_delta(mix, self.corrections, top_up, window).items():
+                if self._update(m, extra, np.minimum(self.state_steps[m], mix_steps)):
+                    mutated.add(m)
+        return mutated
 
-    def _resolve_one_mix(self, mix: tuple[tuple[str, float], ...], skin_shift: Array) -> None:
+    def _resolve_one_mix(self, mix: tuple[tuple[str, float], ...], skin_shift: Array) -> set[str]:
         rest = self.grids[REST]
         skin_pose = (self.skin.points + skin_shift, self.skin.triangles)
+        mutated: set[str] = set()
         for _ in range(_REFINE_ROUNDS):
             comb = np.asarray(rest + sum(w * (self.grids[m] - rest) for m, w in mix), dtype=float)
             step = batch_cross_shifts([(comb, [skin_pose])], self.spec)[0]
             if not float(step.max(initial=0.0)):
                 break
-            self._apply_mix_lift(mix, step)
+            mutated.update(self._apply_mix_lift(mix, step))
+        return mutated
 
-    def _resolve_mixes(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> None:
+    def _resolve_mixes(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> set[str]:
         if not mixes:
-            return
+            return set()
         rest = self.grids[REST]
         shifts = [
             np.asarray(sum((w * self.skin.states.get(m, self.still) for m, w in mix), self.still), dtype=float)
             for mix in mixes
         ]
+        mutated: set[str] = set()
         for mix, shift in zip(mixes, shifts, strict=True):
             comb = np.asarray(rest + sum(w * (self.grids[m] - rest) for m, w in mix), dtype=float)
             lack = self._required_rows(self._gaps(comb, shift))
             if float(lack.max(initial=0.0)):
-                self._apply_mix_lift(mix, lack)
+                mutated.update(self._apply_mix_lift(mix, lack))
         if not self._can_refine:
-            return
+            return mutated
         # Batch pre-check all mixes in one BVH pass, then resolve only hitting mixes sequentially on live grids.
         poses = [
             (
@@ -386,16 +453,67 @@ class _Clearance:
         ]
         for mix, shift, hit in zip(mixes, shifts, batch_cross_shifts(poses, self.spec), strict=True):
             if float(hit.max(initial=0.0)):
-                self._resolve_one_mix(mix, shift)
+                mutated.update(self._resolve_one_mix(mix, shift))
+        return mutated
+
+    def _guard_mixes(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> set[str]:
+        if not mixes or not len(self.spec.tris):
+            return set()
+        rest = self.grids[REST]
+        zero = np.zeros(self.rows, dtype=float)
+        mutated: set[str] = set()
+        for _ in range(_REFINE_ROUNDS):
+            pass_mutated: set[str] = set()
+            for mix in mixes:
+                comb_corr = np.asarray(sum((w * self.corrections[m] for m, w in mix), zero), dtype=float)
+                if float(comb_corr.max() - comb_corr.min()) <= 0.0:
+                    continue
+                comb_orig = np.asarray(rest + sum(w * (self.orig_targets[m] - rest) for m, w in mix), dtype=float)
+                mix_steps = np.minimum(self.rest_steps, row_steps(comb_orig))
+                safe_comb, _, window = guard_shift(comb_orig, comb_corr, replace(self.guard, steps=mix_steps))
+                delta = np.maximum(safe_comb - comb_corr, 0.0)
+                for m, extra in distribute_guard_delta(mix, self.corrections, delta, window).items():
+                    if self._update(m, extra, np.minimum(self.state_steps[m], mix_steps)):
+                        pass_mutated.add(m)
+            mutated.update(pass_mutated)
+            if not pass_mutated:
+                break
+        return mutated
+
+    def _guard_all(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> set[str]:
+        mutated: set[str] = set()
+        for _ in range(_REFINE_ROUNDS):
+            step = self._guard_mixes(mixes) | self._guard_active_arcs()
+            mutated.update(step)
+            if not step:
+                break
+        return mutated
 
     def run(self) -> tuple[float, float]:
         landed, height = self._resolve_rest()
-        self._resolve_singles()
-        for linear, arc in self.surface.arc_pairs:
-            if linear in self.names and arc in self.names:
-                self._resolve_one_arc(linear, arc)
-        mixes = active_mixes(self.surface, self.names)
-        self._resolve_mixes(mixes)
+        self._init_singles()
+        for name in sorted(self.names, key=lambda m: canonical_morph_key(m, self.side)):
+            self._resolve_one_single(name)
+        mixes = active_mixes(self.surface, self.names, side=self.side)
+        arc_changed = self._resolve_active_arcs()
+        mix_changed = self._resolve_mixes(mixes)
+        guard_changed = self._guard_all(mixes)
+        pending_states = arc_changed | mix_changed | guard_changed
+        pending_mixes = bool(mix_changed or guard_changed)
+        for _ in range(_REFINE_ROUNDS):
+            if not pending_states and not pending_mixes:
+                break
+            state_changed = {
+                name
+                for name in sorted(pending_states, key=lambda m: canonical_morph_key(m, self.side))
+                if self._resolve_one_single(name)
+            }
+            arc_changed = self._resolve_active_arcs(pending_states | state_changed)
+            need_mix = pending_mixes or bool(state_changed or arc_changed)
+            mix_changed = self._resolve_mixes(mixes) if need_mix else set()
+            guard_changed = self._guard_all(mixes) if (state_changed or arc_changed or mix_changed) else set()
+            pending_states = arc_changed | mix_changed | guard_changed
+            pending_mixes = bool(mix_changed or guard_changed)
         for name in self.names - self.orig:
             if not np.any(self.corrections[name]):
                 del self.grids[name]
@@ -405,16 +523,17 @@ class _Clearance:
         return landed, max_clearance_shift(height, morph_deltas, self.surface, self.names, mixes)
 
 
-def clearance(
+def clearance(  # noqa: PLR0913
     surface: Surface,
     grids: dict[str, Array],
     facing: Array,
     lift: float,
     *,
     closed: bool = False,
+    side: str | None = None,
 ) -> tuple[float, float]:
     """Move whole cross sections forward, preserving the thickness and the parent edge in each pose."""
-    return _Clearance(surface, grids, facing, lift, closed=closed).run()
+    return _Clearance(surface, grids, facing, lift, closed=closed, side=side).run()
 
 
 class _Skin:
@@ -436,7 +555,7 @@ class _Skin:
         self.points, self.triangles = surface.positions[points], corners.reshape(-1, 3).astype(np.uint32)
         self.states = {
             name: shift[points]
-            for name, shift in surface.states.items()
+            for name, shift in sorted(surface.states.items())
             if np.linalg.norm(shift[points], axis=1).max(initial=0) > _STILL
         }
 

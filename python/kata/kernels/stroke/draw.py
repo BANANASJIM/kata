@@ -51,6 +51,7 @@ _SEARCH_STEPS = 12
 _STEP_MIN = 1e-9
 _DEPTH_EPS = 1e-7
 _CONCAVE_LIMIT = 0.75
+_FRAME_MIN = 0.5
 _RIBBON_COLS = 3
 _BEVEL_RIBBON_COLS = 5
 
@@ -77,6 +78,7 @@ class Stroke:
     normals: str = "skin"
     snap_boundary: bool = True
     under: float = 0.0
+    side: str | None = None
 
     @property
     def is_cut(self) -> bool:
@@ -257,7 +259,12 @@ class _Hanging:
     def _finish(self, grids: dict[str, Array], t: Array, columns: Array) -> Drawn:
         facing = self.curve.facing(t)
         landed, extra = clearance(
-            self.stroke.surface, grids, facing, self.stroke.lift, closed=grids[REST].shape[1] != len(columns)
+            self.stroke.surface,
+            grids,
+            facing,
+            self.stroke.lift,
+            closed=grids[REST].shape[1] != len(columns),
+            side=self.stroke.side,
         )
         follow = self._follow(t)
         body = _Body(
@@ -364,6 +371,14 @@ class _Grown:
     def _on(self, values: Array, t: Array | float) -> Array:
         return read_at(values, self.arc, t)
 
+    def _frame(self, state: str) -> tuple[Array, NDArray[np.bool_]]:
+        arm = unit(self._on(self.body.arm(state), self.t))
+        out = unit(self._on(self.body.out(state), self.t))
+        raw_edge = np.cross(out, arm)
+        valid = np.asarray(np.linalg.norm(raw_edge, axis=1) > _FRAME_MIN, dtype=bool)
+        edge = unit(raw_edge)
+        return np.stack([arm, edge, unit(np.cross(arm, edge))], axis=1), valid
+
     def _controls(self, state: str) -> Array:
         base = self._on(self.body.line(state), self.t)
         if state in self.stroke.states:
@@ -371,8 +386,14 @@ class _Grown:
             if rows.shape[1] > XYZ:
                 return np.asarray(self._on(self.body.line(state), rows[:, 0]) + rows[:, 1:])
             return rows if rows.shape[1] == XYZ else np.c_[rows, self._on(self.body.line(state), self.t)[:, 2]]
+        if state == REST:
+            return np.asarray(base + self.off)
+        f0, ok0 = self._frame(REST)
+        f1, ok1 = self._frame(state)
+        rotated = np.einsum("nk,nkc->nc", np.einsum("nc,nkc->nk", self.off, f0), f1)
         arms = [self._on(self.body.arm(name), self.t) for name in (REST, state)]
-        return np.asarray(base + (turned(self.off, *arms) if np.any(arms[0]) else self.off))
+        fallback = turned(self.off, *arms) if np.any(arms[0]) else self.off
+        return np.asarray(base + np.where((ok0 & ok1)[:, None], rotated, fallback))
 
     def relative(self) -> dict[str, Array]:
         """Every place as how far along the edge or the line it is and how far off."""
@@ -443,7 +464,12 @@ class _Grown:
         states = {name: grid(name) for name in self.names}
         facing = read_at(self.body.front, self.arc, t)
         landed, extra = clearance(
-            self.stroke.surface, states, facing, self.stroke.lift, closed=states[REST].shape[1] != len(_POINT)
+            self.stroke.surface,
+            states,
+            facing,
+            self.stroke.lift,
+            closed=states[REST].shape[1] != len(_POINT),
+            side=self.stroke.side,
         )
         uv, front = _layout(states[REST], at, _POINT, facing)
         return Drawn(

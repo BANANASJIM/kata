@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use kata_model::heuristics::inference;
 use kata_model::protocol::protocol;
 use kata_model::source::sources;
@@ -48,6 +50,22 @@ fn the_protocol_refers_only_to_its_own_joints_and_expressions() {
         for control in recipe.keys() {
             assert!(protocol.is_expression(control), "{name} uses {control}");
         }
+    }
+    assert!(
+        !protocol.expressions.blink_blend.is_empty(),
+        "blink_blend must list at least one control"
+    );
+    let mut seen_blink_blend = BTreeSet::new();
+    for control in &protocol.expressions.blink_blend {
+        assert!(protocol.is_expression(control), "blink_blend uses {control}");
+        assert!(
+            !protocol.expressions.compounds.contains_key(control),
+            "blink_blend control {control} must not be a compound"
+        );
+        assert!(
+            seen_blink_blend.insert(control.as_str()),
+            "blink_blend duplicates {control}"
+        );
     }
     assert!(
         protocol

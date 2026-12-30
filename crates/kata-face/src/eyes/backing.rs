@@ -20,7 +20,6 @@ const DERIVED_COMPOUNDS: &[(&str, &[(&str, f64)])] = &[
         &[(super::lids::BLINK, 0.5), (super::motion::BLINK_ARC, 1.0)],
     ),
 ];
-const BLINK_BLEND_BROWS: &[&str] = &["brow.angry", "brow.sad", "brow.down", "brow.up"];
 
 struct SkinGrid {
     tris: Vec<[DVec3; 3]>,
@@ -848,7 +847,7 @@ fn shift_recipes(face: &Mesh, side: &str) -> Vec<ShiftRecipe> {
         }
     }
 
-    for &brow in BLINK_BLEND_BROWS {
+    for brow in &protocol().expressions.blink_blend {
         for mode in modes {
             let mut blink = Vec::new();
             let mut brow_terms = Vec::new();

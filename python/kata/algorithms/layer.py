@@ -122,16 +122,49 @@ def _arc_pair(first: str, second: str) -> tuple[str, str] | None:
     return None
 
 
-def _expand_term(expr: str, weight: float, side: str, states: Mapping[str, Any]) -> tuple[tuple[str, float], ...]:
-    if side and f"{expr}.{side}" in states:
-        return ((f"{expr}.{side}", weight),)
-    if expr in states:
-        return ((expr, weight),)
+def _paired_blink_arc(weight: float, mode: str, states: Mapping[str, Any]) -> tuple[tuple[str, float], ...]:
+    """Expand `eye.blink_arc` only for the unsided or per-side channels where `eye.blink` also exists."""
+    if weight == 0.0:
+        return ()
+    if mode == "bilateral":
+        if "eye.blink" in states:
+            return (("eye.blink_arc", weight),) if "eye.blink_arc" in states else ()
+        return tuple(
+            (f"eye.blink_arc.{s}", weight)
+            for s in SIDES
+            if f"eye.blink.{s}" in states and f"eye.blink_arc.{s}" in states
+        )
+    if f"eye.blink.{mode}" in states:
+        return ((f"eye.blink_arc.{mode}", weight),) if f"eye.blink_arc.{mode}" in states else ()
+    if "eye.blink" in states and "eye.blink_arc" in states:
+        return (("eye.blink_arc", weight),)
+    return ()
+
+
+def _expand_term(expr: str, weight: float, mode: str, states: Mapping[str, Any]) -> tuple[tuple[str, float], ...]:
+    if weight == 0.0:
+        return ()
+    direct: tuple[tuple[str, float], ...] = ()
+    if mode == "bilateral":
+        if expr in states:
+            direct = ((expr, weight),)
+        else:
+            direct = tuple((f"{expr}.{s}", weight) for s in SIDES if f"{expr}.{s}" in states)
+    elif f"{expr}.{mode}" in states:
+        direct = ((f"{expr}.{mode}", weight),)
+    elif expr in states:
+        direct = ((expr, weight),)
+    if direct:
+        return direct
+    if expr == "eye.half":
+        blink = _expand_term("eye.blink", weight * 0.5, mode, states)
+        return (*blink, *_paired_blink_arc(weight, mode, states)) if blink else ()
     if expr in _DERIVED_COMPOUNDS:
-        out: list[tuple[str, float]] = []
-        for sub, factor in _DERIVED_COMPOUNDS[expr]:
-            out.extend(_expand_term(sub, weight * factor, side, states))
-        return tuple(out)
+        return tuple(
+            term
+            for sub, factor in _DERIVED_COMPOUNDS[expr]
+            for term in _expand_term(sub, weight * factor, mode, states)
+        )
     return ()
 
 
@@ -150,12 +183,15 @@ def _compound_mixes(
     arc_sets: set[frozenset[str]],
 ) -> tuple[tuple[tuple[str, float], ...], ...]:
     mixes: list[tuple[tuple[str, float], ...]] = []
-    for recipe in compounds.values():
+    for name in sorted(compounds):
+        recipe = compounds[name]
         if not recipe:
             continue
-        for side in (*SIDES, ""):
+        for mode in ("bilateral", *SIDES):
             groups = [
-                terms for expr, weight in recipe.items() if (terms := _expand_term(expr, float(weight), side, states))
+                terms
+                for expr, weight in sorted(recipe.items())
+                if (terms := _expand_term(expr, float(weight), mode, states))
             ]
             if len(groups) < _MIN_MIX_TERMS:
                 continue
@@ -165,34 +201,47 @@ def _compound_mixes(
             mixes.extend(
                 cand
                 for cand in candidates
-                if len(cand) >= _MIN_MIX_TERMS and frozenset(name for name, _ in cand) not in arc_sets
+                if len(cand) >= _MIN_MIX_TERMS and frozenset(m for m, _ in cand) not in arc_sets
             )
     return tuple(dict.fromkeys(mixes))
+
+
+def _blink_blend_mixes(
+    brows: Sequence[str],
+    states: Mapping[str, NDArray[np.float64]],
+) -> list[tuple[tuple[str, float], ...]]:
+    """VRM `override_blink: blend` mixes combining brow shapes with full and peak-arc blink."""
+    mixes: list[tuple[tuple[str, float], ...]] = []
+    for brow in sorted(brows):
+        for mode in ("bilateral", *SIDES):
+            blink = _expand_term("eye.blink", 1.0, mode, states)
+            brow_terms = _expand_term(brow, 1.0, mode, states)
+            if not blink or not brow_terms:
+                continue
+            mixes.append(_merge_terms((blink, brow_terms)))
+            if arc := _paired_blink_arc(1.0, mode, states):
+                half_blink = _expand_term("eye.blink", 0.5, mode, states)
+                mixes.append(_merge_terms((half_blink, arc, brow_terms)))
+    return mixes
 
 
 def _gaze_blink_mixes(states: Mapping[str, NDArray[np.float64]]) -> list[tuple[tuple[str, float], ...]]:
     """Weighted `eye_gaze` partial-blink + vertical lid-follow mixes `(w, 4w(1-w), 1 - smoothstep(w))`."""
     mixes: list[tuple[tuple[str, float], ...]] = []
-    for side in (*SIDES, ""):
-        blink_terms = _expand_term("eye.blink", 1.0, side, states)
-        if not blink_terms:
+    for mode in ("bilateral", *SIDES):
+        if not _expand_term("eye.blink", 1.0, mode, states):
             continue
-        blink_name = blink_terms[0][0]
-        arc_terms = _expand_term("eye.blink_arc", 1.0, side, states)
-        arc_name = arc_terms[0][0] if arc_terms else None
         for gaze in _VERTICAL_GAZE:
-            gaze_terms = _expand_term(gaze, 1.0, side, states)
-            if not gaze_terms:
+            if not _expand_term(gaze, 1.0, mode, states):
                 continue
-            gaze_name = gaze_terms[0][0]
             for w in _GAZE_BLINK_WEIGHTS:
-                terms: list[tuple[str, float]] = [
-                    (blink_name, w),
-                    (gaze_name, 1.0 - w * w * (3.0 - 2.0 * w)),
+                groups = [
+                    _expand_term("eye.blink", w, mode, states),
+                    _expand_term(gaze, 1.0 - w * w * (3.0 - 2.0 * w), mode, states),
                 ]
-                if arc_name is not None:
-                    terms.append((arc_name, 4.0 * w * (1.0 - w)))
-                mixes.append(tuple(sorted(terms)))
+                if arc_terms := _paired_blink_arc(4.0 * w * (1.0 - w), mode, states):
+                    groups.append(arc_terms)
+                mixes.append(_merge_terms(groups))
     return mixes
 
 
@@ -200,11 +249,12 @@ def _overlays(
     states: Mapping[str, NDArray[np.float64]],
 ) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[tuple[str, float], ...], ...], tuple[tuple[str, str], ...]]:
     exprs = native.protocol()["expressions"]
+    ordered = sorted(states)
     pairs: list[tuple[str, str]] = []
     for rule in exprs["overlays"]:
         prefixes, exclude = tuple(rule["prefixes"]), tuple(rule["exclude"])
-        overlays = [state for state in states if state.startswith(prefixes)]
-        pairs.extend((state, overlay) for state in states if not state.startswith(exclude) for overlay in overlays)
+        overlays = [state for state in ordered if state.startswith(prefixes)]
+        pairs.extend((state, overlay) for state in ordered if not state.startswith(exclude) for overlay in overlays)
     arcs = [
         (blink, arc)
         for suffix in ("", *(f".{s}" for s in SIDES))
@@ -212,7 +262,8 @@ def _overlays(
     ]
     arc_sets = {frozenset(pair) for pair in arcs}
     compounds = _compound_mixes(exprs.get("compounds", {}), states, arc_sets)
-    mixes = tuple(dict.fromkeys((*compounds, *_gaze_blink_mixes(states))))
+    blink_blends = _blink_blend_mixes(exprs["blink_blend"], states)
+    mixes = tuple(dict.fromkeys((*compounds, *blink_blends, *_gaze_blink_mixes(states))))
     return tuple(dict.fromkeys(pairs)), mixes, tuple(dict.fromkeys(arcs))
 
 
@@ -384,6 +435,7 @@ class _Desk:
             normals=normals,
             snap_boundary=spec.get("snap_boundary", True),
             under=under,
+            side=side or None,
         )
 
     def _thickness(
@@ -474,6 +526,21 @@ def _grid(name: str, side: str) -> str:
     return f"{name}.{side}" if side else name
 
 
+def _format_fold_details(states: Mapping[str, Mapping[str, int]]) -> str:
+    items = list(states.items())
+    if len(items) > _MAX_WARNING_STATES:
+        top = sorted(items, key=lambda item: -(item[1]["crossings"] + item[1]["folded_triangles"]))[
+            :_SHOWN_WARNING_STATES
+        ]
+        shown = ", ".join(
+            f"{state} ({info['crossings']} crossings, {info['folded_triangles']} folded)" for state, info in top
+        )
+        return f"{shown}, and {len(items) - _SHOWN_WARNING_STATES} more"
+    return ", ".join(
+        f"{state} ({info['crossings']} crossings, {info['folded_triangles']} folded)" for state, info in items
+    )
+
+
 def _crossing_warnings(crossings: Mapping[str, Mapping[str, int]]) -> list[str]:
     found: list[str] = []
     for pair, states in crossings.items():
@@ -524,11 +591,10 @@ def _warnings(
                 if off > _STANDS_OFF
             ]
         if bad := folds.get(name):
-            details = ", ".join(
-                f"{state} ({info['crossings']} crossings, {info['folded_triangles']} folded)"
-                for state, info in bad.items()
+            found.append(
+                f"stroke {name!r} folds or self-crosses in {_format_fold_details(bad)}. "
+                "Narrow the width or soften the bend"
             )
-            found.append(f"stroke {name!r} folds or self-crosses in {details}. Narrow the width or soften the bend")
         strange = {pose for state, pose in desk.poses[name, sides[0]].items() if state not in desk.surface.states}
         if desk.on_skin(desk.strokes[name]):
             # One that slides over the skin has poses of its own. Only one of a kind the skin has can be a slip.
@@ -589,7 +655,7 @@ def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str
                 )
                 built = stroke.build(parent)
                 if earlier:
-                    built = stroke_kernel.clear_strokes(built, earlier, desk.surface, _OVER)
+                    built = stroke_kernel.clear_strokes(built, earlier, desk.surface, _OVER, side=side or None)
                 grid_name = _grid(name, side)
                 drawn[grid_name] = built
                 earlier.append(built)
@@ -604,14 +670,18 @@ def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str
 
 
 def _self_folds(
-    strokes: Mapping[str, Stroke], sides: Sequence[str], drawn: Mapping[str, _Line]
+    strokes: Mapping[str, Stroke],
+    sides: Sequence[str],
+    drawn: Mapping[str, _Line],
+    surface: stroke_kernel.Surface,
 ) -> dict[str, dict[str, dict[str, int]]]:
     """Per-stroke fold and self-crossing audit merged across mirrored sides."""
+    per_grid = stroke_kernel.audit_self_folds(drawn, surface)
     found: dict[str, dict[str, dict[str, int]]] = {}
     for name in strokes:
         merged: dict[str, dict[str, int]] = {}
         for side in sides:
-            for state, counts in stroke_kernel.self_folds(drawn[_grid(name, side)]).items():
+            for state, counts in per_grid.get(_grid(name, side), {}).items():
                 slot = merged.setdefault(state, {"crossings": 0, "folded_triangles": 0})
                 slot["crossings"] += counts["crossings"]
                 slot["folded_triangles"] += counts["folded_triangles"]
@@ -671,7 +741,8 @@ def layer_strip(  # noqa: PLR0913
 
     `co_active` lists pairs of driver morph names to check together under sliding and hanging strokes. By default the
     expression protocol supplies overlay pairs, weighted compound mixes, quadratic `(eye.blink, eye.blink_arc)`
-    arcs, and `eye_gaze` partial-blink + vertical-gaze mixes. Pass an empty list to check only single morphs.
+    arcs, `blink_blend` brow-blink mixes, and `eye_gaze` partial-blink + vertical-gaze mixes. Pass an empty list to
+    check only single morphs.
 
     Of two strokes on the skin that cross, the later one lies on top. Give a part drawn over another a larger `lift_m`.
 
@@ -719,7 +790,7 @@ def layer_strip(  # noqa: PLR0913
         if morph:
             pose = morph[:-2] if mirror else morph
             fresh.setdefault(pose, set()).add(morph)
-    folds = _self_folds(strokes, sides, drawn)
+    folds = _self_folds(strokes, sides, drawn, desk.surface)
     crossings = stroke_kernel.stroke_crossings(drawn, desk.surface)
     report: dict[str, Any] = {
         "strokes": {name: _told(desk, name, sides, drawn) for name in strokes},
