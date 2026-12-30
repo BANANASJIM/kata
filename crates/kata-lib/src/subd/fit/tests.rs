@@ -1410,3 +1410,259 @@ fn strangers_threshold_separates_isolated_curve_from_global_mismatch() {
     assert!(rep_gross["warnings"].to_string().contains("or more off it"));
     assert!(!rep_gross["warnings"].to_string().contains("off the target surface"));
 }
+
+#[test]
+fn cage_crossings_keeps_symmetric_midline_straddling_quads_under_mirror() {
+    // 6 columns -> 5 quads across X; column 2 strictly straddles x = 0 (x in [-0.005, +0.005]).
+    let sym = two_sheet_mesh(6, 5, 0.01, 0.008, true);
+    let cage = Cage::new(&sym).expect("midline-straddling cage");
+    // Lift the two symmetric midline vertices at row 2 (col 2: x=-0.005, col 3: x=+0.005) above upper sheet (z=0.008).
+    let mut x = cage.positions.clone();
+    x[2 * 6 + 2].z = 0.011;
+    x[2 * 6 + 3].z = 0.011;
+
+    // Also test a pure midline-straddling 2-column strip where the quad diagonal biases fan triangles to -X.
+    let strip = two_sheet_mesh(2, 5, 0.01, 0.008, true);
+    let strip_cage = Cage::new(&strip).expect("strip cage");
+    let mut sx = strip_cage.positions.clone();
+    sx[2 * 2].z = 0.011;
+    sx[2 * 2 + 1].z = 0.011;
+
+    for (mesh_cage, moved_x, pin) in [
+        (&cage, &x, (2 * 6 + 2, [-0.005, 0.02, 0.005])),
+        (&strip_cage, &sx, (2 * 2, [-0.005, 0.02, 0.005])),
+    ] {
+        let mut counts = [0_usize; 2];
+        for (idx, mirror) in [false, true].into_iter().enumerate() {
+            let settings = Settings {
+                mirror,
+                points: vec![pin],
+                ..Settings::default()
+            };
+            let goal = Goal::new(mesh_cage, None, &settings).expect("goal");
+            let grid = goal.sample(2).expect("grid");
+            let look = Look::new(&goal, &grid, &[], moved_x).expect("look");
+            let mut report = goal.audit(&look, None).expect("audit");
+            goal.review(&look, &mesh_cage.positions, &[], &mut report)
+                .expect("review");
+            let entries = report["cage_crossings"].as_array().expect("cage_crossings");
+            assert!(
+                !entries.is_empty(),
+                "mirror={mirror} dropped midline-straddling cage crossing: {report}"
+            );
+            assert_eq!(entries[0]["on_start"], json!(false));
+            assert!(
+                report["warnings"]
+                    .to_string()
+                    .contains("the control cage self-intersects where the start does not:"),
+                "mirror={mirror} missing warning: {report}"
+            );
+            counts[idx] = entries[0]["face_ids"].as_array().expect("face_ids").len();
+        }
+        assert!(counts[1] > 0 && counts[1] <= counts[0]);
+    }
+}
+
+#[test]
+fn off_target_curves_skips_narrow_freed_strips_for_drawn_and_chain() {
+    // 1. 1-quad-wide freed strip (face row 3, y in [0.03, 0.04]) with Start::Drawn and Start::Chain strictly inside it.
+    let mut mesh1 = grid_mesh(7, 0.01);
+    let strip1_tris: Vec<u32> = (0..6)
+        .flat_map(|c| {
+            let f = u32::try_from(3 * 6 + c).expect("u32");
+            [2 * f, 2 * f + 1]
+        })
+        .collect();
+    mesh1.regions.insert("strip".into(), strip1_tris.into());
+    let target1 = eval_mesh(&mesh1);
+    let drawn_start = through(&[[0.01, 0.032, 0.0], [0.03, 0.035, 0.0], [0.05, 0.038, 0.0]]).expect("drawn start");
+    let drawn_goal = through(&[[0.01, 0.032, 0.008], [0.03, 0.035, 0.008], [0.05, 0.038, 0.008]]).expect("drawn goal");
+    let rung_goal = through(&[[0.03, 0.03, 0.008], [0.03, 0.04, 0.008]]).expect("rung goal");
+    let mut settings1: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "regions": {"strip": {"weight": 0.0}},
+        "curves": {
+            "drawn_in_strip": {"curve": drawn_goal, "drawn": drawn_start, "tolerance_m": 5e-4},
+            "chain_across_strip": {"curve": rung_goal, "chain": [3 * 7 + 3, 4 * 7 + 3], "tolerance_m": 5e-4},
+            "active_ok": {"curve": row_curve(1, 7, 0.0), "chain": row_chain(1, 7), "tolerance_m": 5e-4}
+        }
+    }))
+    .expect("settings1");
+    let (f1, r1) = fit(&mesh1, Some(&target1), &settings1).expect("fit1");
+    let m1 = measure(&f1, Some(&mesh1), Some(&target1), &settings1, 2, None).expect("measure1");
+    for rep in [&r1, &m1] {
+        assert_eq!(rep["off_target_curves"], json!([]), "{rep}");
+        let w = rep["warnings"].to_string();
+        assert!(
+            !w.contains("off the target surface") && !w.contains("or more off it"),
+            "{rep}"
+        );
+    }
+
+    // 2. 2-quad-wide freed strip (face rows 2..=3, y in [0.02, 0.04]): drawn near border, center chain, and crossing chain.
+    let strip2_tris: Vec<u32> = (2..=3)
+        .flat_map(|r| {
+            (0..6).flat_map(move |c| {
+                let f = u32::try_from(r * 6 + c).expect("u32");
+                [2 * f, 2 * f + 1]
+            })
+        })
+        .collect();
+    mesh1.regions.insert("strip".into(), strip2_tris.into());
+    let outer_start = through(&[[0.03, 0.022, 0.0], [0.04, 0.022, 0.0], [0.05, 0.022, 0.0]]).expect("d2 start");
+    let outer_goal = through(&[[0.03, 0.022, 0.008], [0.04, 0.022, 0.008], [0.05, 0.022, 0.008]]).expect("d2 goal");
+    let crossing_goal = through(&[[0.01, 0.01, 0.0], [0.01, 0.02, 0.0], [0.01, 0.03, 0.008]]).expect("cross goal");
+    settings1.curves = serde_json::from_value(json!({
+        "drawn_outer_half": {"curve": outer_goal, "drawn": outer_start, "tolerance_m": 5e-4},
+        "chain_center": {"curve": row_curve(3, 7, 0.008), "chain": row_chain(3, 7), "tolerance_m": 5e-4},
+        "chain_crossing": {"curve": crossing_goal, "chain": [7 + 1, 2 * 7 + 1, 3 * 7 + 1], "at": {"1": 2 * 7 + 1}, "tolerance_m": 5e-4},
+        "active_ok": {"curve": row_curve(5, 7, 0.0), "chain": row_chain(5, 7), "tolerance_m": 5e-4}
+    }))
+    .expect("curves2");
+    let (f2, r2) = fit(&mesh1, Some(&target1), &settings1).expect("fit2");
+    let m2 = measure(&f2, Some(&mesh1), Some(&target1), &settings1, 2, None).expect("measure2");
+    for rep in [&r2, &m2] {
+        assert_eq!(rep["off_target_curves"], json!([]), "{rep}");
+        let w = rep["warnings"].to_string();
+        assert!(
+            !w.contains("off the target surface") && !w.contains("or more off it"),
+            "{rep}"
+        );
+    }
+}
+
+#[test]
+fn off_target_curves_uses_region_target_near_shared_border() {
+    // Two active regions with distinct target sheets (sheet_a feature at z=0, sheet_b at z=0.01):
+    // a Start::Drawn curve strictly inside region b near the shared border lying on sheet_b must not false-positive.
+    let mut split = grid_mesh(7, 0.01);
+    let mut reg_a = Vec::new();
+    let mut reg_b = Vec::new();
+    for r in 0..6 {
+        for c in 0..6 {
+            let f = u32::try_from(r * 6 + c).expect("u32");
+            if r < 3 {
+                reg_a.extend([2 * f, 2 * f + 1]);
+            } else {
+                reg_b.extend([2 * f, 2 * f + 1]);
+            }
+        }
+    }
+    split.regions.insert("a".into(), reg_a.into());
+    split.regions.insert("b".into(), reg_b.into());
+    let sheet_a = eval_mesh(&grid_mesh(7, 0.01));
+    let mut sheet_b = sheet_a.clone();
+    for p in std::sync::Arc::make_mut(&mut sheet_b.positions) {
+        p[2] = 0.01;
+    }
+    let off_b = u32::try_from(sheet_a.positions.len()).expect("u32");
+    let n_tri_a = u32::try_from(sheet_a.indices.len()).expect("u32");
+    let mut dual_pos = sheet_a.positions.to_vec();
+    dual_pos.extend_from_slice(&sheet_b.positions);
+    let mut dual_idx = sheet_a.indices.to_vec();
+    dual_idx.extend(sheet_b.indices.iter().map(|t| t.map(|v| v + off_b)));
+    let mut dual_target = Mesh {
+        positions: dual_pos.into(),
+        indices: dual_idx.into(),
+        ..Mesh::default()
+    };
+    dual_target
+        .regions
+        .insert("sheet_a".into(), (0..n_tri_a).collect::<Vec<_>>().into());
+    dual_target
+        .regions
+        .insert("sheet_b".into(), (n_tri_a..n_tri_a * 2).collect::<Vec<_>>().into());
+
+    let near_b_start = through(&[[0.01, 0.032, 0.0], [0.03, 0.032, 0.0], [0.05, 0.032, 0.0]]).expect("b start");
+    let near_b_goal = through(&[[0.01, 0.032, 0.01], [0.03, 0.032, 0.01], [0.05, 0.032, 0.01]]).expect("b goal");
+    let border_goal = row_curve(3, 7, 0.01);
+    let split_settings: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "regions": {
+            "a": {"target": "sheet_a", "feature": true},
+            "b": {"target": "sheet_b"}
+        },
+        "curves": {
+            "in_b_near_border": {"curve": near_b_goal, "drawn": near_b_start, "tolerance_m": 5e-4},
+            "on_shared_border": {"curve": border_goal, "chain": row_chain(3, 7), "tolerance_m": 5e-4}
+        }
+    }))
+    .expect("split settings");
+    let (fs, rs) = fit(&split, Some(&dual_target), &split_settings).expect("split fit");
+    let ms = measure(&fs, Some(&split), Some(&dual_target), &split_settings, 2, None).expect("split measure");
+    for rep in [&rs, &ms] {
+        assert_eq!(rep["off_target_curves"], json!([]), "{rep}");
+        assert!(!rep["warnings"].to_string().contains("off the target surface"), "{rep}");
+    }
+
+    // Lifting the curve in b 6 mm off sheet_b (to z=0.016) is caught against sheet_b.
+    let off_b_goal = through(&[[0.01, 0.032, 0.016], [0.03, 0.032, 0.016], [0.05, 0.032, 0.016]]).expect("off b");
+    let off_settings: Settings = serde_json::from_value(json!({
+        "backend": "cpu",
+        "regions": {
+            "a": {"target": "sheet_a", "feature": true},
+            "b": {"target": "sheet_b"}
+        },
+        "curves": {
+            "in_b_near_border": {"curve": off_b_goal, "drawn": near_b_start, "tolerance_m": 5e-4},
+            "on_shared_border": {"curve": border_goal, "chain": row_chain(3, 7), "tolerance_m": 5e-4}
+        }
+    }))
+    .expect("off settings");
+    let (_, roff) = fit(&split, Some(&dual_target), &off_settings).expect("off fit");
+    let entries = roff["off_target_curves"].as_array().expect("off_target_curves");
+    assert_eq!(entries.len(), 1, "{roff}");
+    assert_eq!(entries[0]["curve"], json!("in_b_near_border"));
+    assert!((entries[0]["off_m"].as_f64().expect("off_m") - 0.006).abs() < 5e-4);
+}
+
+#[test]
+fn off_target_curves_catches_inward_curve_on_thin_double_walled_target() {
+    let mesh = grid_mesh(7, 0.01);
+    // Double-walled target: front wall (+Z) at z = 0.0, back wall (-Z) at z = -0.004.
+    let mut front = eval_mesh(&mesh);
+    let mut back = front.clone();
+    for p in std::sync::Arc::make_mut(&mut back.positions) {
+        p[2] = -0.004;
+    }
+    for tri in std::sync::Arc::make_mut(&mut back.indices) {
+        tri.swap(1, 2);
+    }
+    let offset = u32::try_from(front.positions.len()).expect("u32");
+    let mut all_pos = front.positions.to_vec();
+    all_pos.extend_from_slice(&back.positions);
+    let mut all_idx = front.indices.to_vec();
+    all_idx.extend(back.indices.iter().map(|t| t.map(|v| v + offset)));
+    front.positions = all_pos.into();
+    front.indices = all_idx.into();
+
+    for inward_z in [-0.003_f64, -0.005_f64] {
+        let mut curves = BTreeMap::new();
+        for (name, r, z) in [("r1", 1, 0.0), ("r2", 2, 0.0), ("r4", 4, inward_z), ("r5", 5, 0.0)] {
+            curves.insert(name.into(), lines::Spec::on(row_chain(r, 7), row_curve(r, 7, z), 5e-4));
+        }
+        let settings = Settings {
+            backend: Backend::Cpu,
+            curves,
+            ..Settings::default()
+        };
+        let (fitted, report) = fit(&mesh, Some(&front), &settings).expect("double-wall fit");
+        let measured = measure(&fitted, Some(&mesh), Some(&front), &settings, 2, None).expect("double-wall measure");
+        for rep in [&report, &measured] {
+            let off = rep["off_target_curves"].as_array().expect("off_target_curves");
+            assert_eq!(off.len(), 1, "inward_z={inward_z}: {rep}");
+            assert_eq!(off[0]["curve"], json!("r4"));
+            let got = off[0]["off_m"].as_f64().expect("off_m");
+            assert!(
+                (got - inward_z.abs()).abs() < 5e-4,
+                "inward_z={inward_z}: expected off_m ~ {}, got {got}",
+                inward_z.abs()
+            );
+            let warnings = rep["warnings"].to_string();
+            assert!(
+                warnings.contains("off the target surface") && warnings.contains("r4"),
+                "inward_z={inward_z}: {warnings}"
+            );
+        }
+    }
+}

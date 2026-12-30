@@ -317,3 +317,122 @@ def test_subd_fit_and_measure_warn_on_isolated_off_target_curve_without_conflict
     assert any("off the target surface" in w and "row4" in w for w in measured.get("warnings", []))
     measured_no_target = surface.subd_measure(fitted, start=cage, settings=settings)
     assert measured["curves"] == measured_no_target["curves"]
+
+
+def test_subd_fit_cage_crossings_keeps_symmetric_midline_quads_under_mirror() -> None:
+    # 6 columns -> column index 2 strictly straddles x = 0 (x in [-0.005, +0.005]).
+    xs_lo = [(i - 2.5) * 0.01 for i in range(6)]
+    xs_hi = [(i - 2.5) * 0.0115 for i in range(6)]
+    lower = surface.subd_cage([[[x, y * 0.01, 0.0] for x in xs_lo] for y in range(5)])
+    upper = surface.subd_cage([[[x, y * 0.01 + 0.0035, 0.008] for x in xs_hi] for y in range(5)])
+    cage, _ = mesh.combine(lower=lower, upper=upper)
+    assert isinstance(cage, Geometry)
+
+    pos0 = cage.point["position"]
+    ids0 = cage.point["id"]
+    mid_mask = np.isclose(pos0[:, 2], 0.0) & np.isclose(pos0[:, 1], 0.02) & (np.abs(pos0[:, 0]) < 0.006)
+    mid_rows = np.flatnonzero(mid_mask).tolist()
+    assert len(mid_rows) == 2
+    mid_ids = [int(ids0[r]) for r in mid_rows]
+    fixed_ids = [int(pid) for pid in ids0 if int(pid) not in mid_ids]
+
+    for mirror in (False, True):
+        points = {mid_ids[0]: [float(pos0[mid_rows[0], 0]), 0.02, 0.0058]}
+        if not mirror:
+            points[mid_ids[1]] = [float(pos0[mid_rows[1], 0]), 0.02, 0.0058]
+        settings = {
+            "mirror": mirror,
+            "points": points,
+            "fixed": fixed_ids,
+            "tolerance_m": 1e-4,
+            "settle": True,
+        }
+        fitted, report = surface.subd_fit(cage, settings=settings)
+        assert fitted.point["position"][mid_rows[0], 2] > 0.009
+        assert report["crossings"] == []
+        assert report["cage_crossings"], f"mirror={mirror} dropped midline crossing"
+        assert report["cage_crossings"][0]["on_start"] is False
+        assert any(
+            "the control cage self-intersects where the start does not:" in w for w in report.get("warnings", [])
+        )
+
+
+def test_subd_fit_off_target_curves_face_ownership_and_double_walled_target() -> None:
+    cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0.0] for x in range(7)] for y in range(7)])
+    ids = cage.point["id"].reshape(7, 7)
+
+    # 1. 1-quad-wide freed strip (face row 3): drawn curve inside strip + rung chain stay silent.
+    n_faces = len(cage.face["size"])
+    rows_f = np.arange(n_faces) // 6
+    striped = cage.replace(face={"region/strip": rows_f == 3})
+    target = surface.subd_evaluate(striped)[0]
+    drawn_start = surface.curve_fit([[0.01, 0.032, 0.0], [0.03, 0.035, 0.0], [0.05, 0.038, 0.0]], "s")["curve"]
+    drawn_goal = surface.curve_fit([[0.01, 0.032, 0.008], [0.03, 0.035, 0.008], [0.05, 0.038, 0.008]], "g")["curve"]
+    _, rep_free = surface.subd_fit(
+        striped,
+        target,
+        settings={
+            "backend": "cpu",
+            "regions": {"strip": {"weight": 0.0}},
+            "curves": {
+                "drawn_in_strip": {"curve": drawn_goal, "start": drawn_start, "tolerance_m": 5e-4},
+                "rung_in_strip": {
+                    "points": [[0.03, 0.03, 0.008], [0.03, 0.04, 0.008]],
+                    "start": [int(ids[3, 3]), int(ids[4, 3])],
+                    "tolerance_m": 5e-4,
+                },
+                "active_ok": {
+                    "points": [[x * 0.01, 0.01, 0.0] for x in range(7)],
+                    "start": ids[1].tolist(),
+                    "tolerance_m": 5e-4,
+                },
+            },
+        },
+    )
+    assert rep_free["off_target_curves"] == []
+    assert not any("off the target surface" in w for w in rep_free.get("warnings", []))
+
+    # 2. Two active regions with distinct targets (a: feature at z=0, b at z=0.01): curve strictly in b near border.
+    split = cage.replace(face={"region/a": rows_f < 3, "region/b": rows_f >= 3})
+    sheet_a = surface.subd_evaluate(cage)[0]
+    sheet_b = sheet_a.replace(
+        point={"position": sheet_a.point["position"] + np.array([0.0, 0.0, 0.01], dtype=np.float32)}
+    )
+    dual, _ = mesh.combine(sheet_a=sheet_a, sheet_b=sheet_b)
+    b_start = surface.curve_fit([[0.01, 0.032, 0.0], [0.03, 0.032, 0.0], [0.05, 0.032, 0.0]], "bs")["curve"]
+    b_goal = surface.curve_fit([[0.01, 0.032, 0.01], [0.03, 0.032, 0.01], [0.05, 0.032, 0.01]], "bg")["curve"]
+    _, rep_dual = surface.subd_fit(
+        split,
+        dual,
+        settings={
+            "backend": "cpu",
+            "regions": {"a": {"target": "sheet_a", "feature": True}, "b": {"target": "sheet_b"}},
+            "curves": {"near_b": {"curve": b_goal, "start": b_start, "tolerance_m": 5e-4}},
+        },
+    )
+    assert rep_dual["off_target_curves"] == []
+    assert not any("off the target surface" in w for w in rep_dual.get("warnings", []))
+
+    # 3. Thin double-walled target (front +Z at z=0, back -Z at z=-4mm): inward curves at -3mm and -5mm are both caught.
+    back_wall, _ = mesh.flip_faces(
+        sheet_a.replace(point={"position": sheet_a.point["position"] + np.array([0.0, 0.0, -0.004], dtype=np.float32)})
+    )
+    double_wall, _ = mesh.combine(front=sheet_a, back=back_wall)
+    for inward_z in (-0.003, -0.005):
+        settings_dw = {
+            "backend": "cpu",
+            "curves": {
+                f"row{r}": {
+                    "points": [[x * 0.01, r * 0.01, inward_z if r == 4 else 0.0] for x in range(7)],
+                    "start": ids[r].tolist(),
+                    "tolerance_m": 5e-4,
+                }
+                for r in (1, 2, 4, 5)
+            },
+        }
+        fitted_dw, rep_dw = surface.subd_fit(cage, double_wall, settings=settings_dw)
+        meas_dw = surface.subd_measure(fitted_dw, double_wall, start=cage, settings=settings_dw)
+        for rep in (rep_dw, meas_dw):
+            assert [e["curve"] for e in rep["off_target_curves"]] == ["row4"]
+            assert rep["off_target_curves"][0]["off_m"] == pytest.approx(abs(inward_z), abs=5e-4)
+            assert any("off the target surface" in w and "row4" in w for w in rep.get("warnings", []))

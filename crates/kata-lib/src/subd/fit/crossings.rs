@@ -67,21 +67,25 @@ fn crossed(
     let Some(whole) = intersect::surface(&points, &triangles) else {
         return Ok(BTreeMap::new());
     };
-    let mut out = BTreeMap::new();
+    let mut out = BTreeMap::<[usize; 2], (DVec3, usize)>::new();
     for pair in intersect::self_intersecting_faces(&whole, 0.).crossing {
         let mut faces = pair.map(|k| parents[k as usize]);
         faces.sort_unstable();
-        out.entry(faces).or_insert_with(|| {
-            let corners = pair.iter().flat_map(|&k| triangles[k as usize]);
-            corners.map(|i| positions[i as usize]).sum::<DVec3>() / 6.
-        });
+        let corners = pair.iter().flat_map(|&k| triangles[k as usize]);
+        let at = corners.map(|i| positions[i as usize]).sum::<DVec3>() / 6.;
+        let entry = out.entry(faces).or_insert((DVec3::ZERO, 0));
+        entry.0 += at;
+        entry.1 += 1;
     }
-    Ok(out)
+    Ok(out
+        .into_iter()
+        .map(|(faces, (sum, count))| (faces, sum / count as f64))
+        .collect())
 }
 
 /// The parts that pass through each other at `now`: first those that did not `before`, then those with the most faces.
-/// `faces` are polygons mapped to cage faces by `parent`, `part` names a cage face, and places for which `counts` says
-/// no are left out.
+/// `faces` are polygons mapped to cage faces by `parent`, `part` names a cage face, and face pairs for which `counts`
+/// says no are left out.
 pub(super) fn crossings(
     cage: &Cage,
     faces: &[Vec<usize>],
@@ -89,7 +93,7 @@ pub(super) fn crossings(
     [before, now]: [&[DVec3]; 2],
     room: Option<[DVec3; 2]>,
     part: impl Fn(usize) -> String,
-    counts: impl Fn(DVec3) -> bool,
+    counts: impl Fn([usize; 2], DVec3) -> bool,
 ) -> Result<Vec<Crossing>, String> {
     let inside = |[a, b, c]: [DVec3; 3], _| {
         let (least, most) = (a.min(b).min(c), a.max(b).max(c));
@@ -124,7 +128,7 @@ pub(super) fn crossings(
     let mut places = BTreeMap::<_, Vec<DVec3>>::new();
     let mut found = BTreeMap::<_, Crossing>::new();
     for (faces, at) in passes {
-        if !counts(at) {
+        if !counts(faces, at) {
             continue;
         }
         let [one, two] = faces.map(beside);
@@ -188,7 +192,7 @@ pub fn shapes(start: &Mesh, cage: &Mesh, shapes: &[[Column<[f32; 3]>; 2]], level
             [&before, &now],
             Some(room),
             part,
-            |_| true,
+            |_, _| true,
         )?;
         let new = new.iter().filter(|c| !c.on_start);
         Ok(new.map(|c| json!({"between":c.between,"at_m":float(c.at)})).collect())
