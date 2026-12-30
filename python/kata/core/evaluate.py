@@ -551,15 +551,23 @@ def _apply_changes(entries: list[_EffectiveEntry], use: recipe.Use, algorithms: 
             entries.insert(index, _EffectiveEntry(recipe.entry(change["add"], algorithms=algorithms), "add"))
 
 
+def _unknown_at(steps: tuple[recipe.Step, ...], number: int, slot: str, at: str) -> str:
+    """A read at a step that is not before the reader, with the ones it can name: a use puts its ID before theirs."""
+    writers = [step.id for step in steps[:number] if slot in step.writes.values()]
+    return (
+        f"step {steps[number].id!r} reads {slot!r} at step {at!r}, which is not in the recipe before it; "
+        f"steps before it that write {slot!r}: {writers}{_src_suffix(steps[number].source)}"
+    )
+
+
 def _sequence_read_cuts(
-    step: recipe.Step,
+    steps: tuple[recipe.Step, ...],
     number: int,
     index: Mapping[str, int],
 ) -> tuple[list[tuple[str, str, int]], list[str]]:
     reads: list[tuple[str, str, int]] = []
     bad: list[str] = []
-    where = _src_suffix(step.source)
-    for name, entries in step.sequences.items():
+    for name, entries in steps[number].sequences.items():
         for pos, (kind, target) in enumerate(entries):
             label = f"{name}[{pos}]"
             if kind == "live":
@@ -567,9 +575,7 @@ def _sequence_read_cuts(
             elif kind == "at":
                 slot, at = target
                 if at is not None and index.get(at, number) >= number:
-                    bad.append(
-                        f"step {step.id!r} reads {slot!r} at step {at!r}, which is not in the recipe before it{where}"
-                    )
+                    bad.append(_unknown_at(steps, number, slot, at))
                 else:
                     reads.append((label, slot, number - 1 if at is None else index[at]))
     return reads, bad
@@ -590,12 +596,10 @@ def unreadable(steps: tuple[recipe.Step, ...], present: Collection[str] = ()) ->
         reads = [(name, slot, number - 1) for name, slot in {**step.previous, **step.live}.items()]
         for name, (slot, at) in step.at.items():
             if at is not None and index.get(at, number) >= number:
-                found.append(
-                    f"step {step.id!r} reads {slot!r} at step {at!r}, which is not in the recipe before it{where}"
-                )
+                found.append(_unknown_at(steps, number, slot, at))
             else:
                 reads.append((name, slot, number - 1 if at is None else index[at]))
-        seq_reads, seq_bad = _sequence_read_cuts(step, number, index)
+        seq_reads, seq_bad = _sequence_read_cuts(steps, number, index)
         reads.extend(seq_reads)
         found.extend(seq_bad)
         found += [
