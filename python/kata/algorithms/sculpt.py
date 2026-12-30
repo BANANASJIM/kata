@@ -791,6 +791,7 @@ def hold_points(
 
     seam_m = _seam_jump(geometry, reference, position, ref_rows, held_ids)
     point_changes: dict[str, Any] = {"position": position} | ({} if rest is None else {"rest": rest})
+    point_changes |= move.hinges_after(geometry, position.astype(np.float64) - geometry.point["position"])
     report: dict[str, Any] = {
         "frozen": {
             "requested": len(wanted),

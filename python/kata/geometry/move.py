@@ -69,10 +69,35 @@ def turned(geometry: Geometry, after: NDArray[np.float32]) -> tuple[dict[str, An
     )
 
 
+def hinges_after(geometry: Geometry, deltas: NDArray[Any]) -> dict[str, Any]:
+    """The hinge column, if there is one, after a local edit, which leaves the centre the skin turns about in place."""
+    if packing.HINGE not in geometry.point:
+        return {}
+    hinge = geometry.point[packing.HINGE]
+    # A point with a zero hinge has no centre.
+    return {packing.HINGE: hinge - np.where(hinge.any(axis=1, keepdims=True), deltas, 0.0)}
+
+
+def _move_faces(geometry: Geometry, deltas: NDArray[Any], transport: str) -> tuple[Geometry, dict[str, Any]]:
+    # Packing merges corner splits by ID. Use row IDs so it only undoes splits it created.
+    row_ids = np.arange(len(deltas), dtype=np.uint64)
+    mesh = packing.from_geometry(geometry.replace(point={"id": row_ids}))
+    shifts = deltas[mesh["point_ids"]].astype(np.float32)
+    out_mesh, notes = native.displace_mesh(mesh, shifts, transport=transport)
+    out = packing.to_geometry(out_mesh, whole=geometry.whole).replace(point={"id": geometry.point["id"]})
+    # The kernel turns the columns the attribute table marks, which leaves out point tangents.
+    if "tangent" in geometry.point:
+        rotations, touched = turn.on_surface(
+            geometry.point["position"], out.point["position"], packing.triangles(geometry)
+        )
+        out = out.replace(point={"tangent": turn.tangents(geometry.point["tangent"], rotations, touched)})
+    return out, notes
+
+
 def by_deltas(geometry: Geometry, deltas: NDArray[Any], transport: str) -> tuple[Geometry, dict[str, Any]]:
     """Add a delta to every point row. `transport` picks how morphs follow: with the `surface` or with their `vertex`.
 
-    Returns notes for the step's report.
+    Directions turn with the surface or line. A hinge keeps its centre. Returns notes for the step's report.
     """
     if transport not in _TRANSPORTS:
         message = f"unknown transport {transport!r}; use 'surface' or 'vertex'"
@@ -83,19 +108,8 @@ def by_deltas(geometry: Geometry, deltas: NDArray[Any], transport: str) -> tuple
     if "rest" not in geometry.point and not any(_directions(geometry)):
         return geometry.replace(point={"position": geometry.point["position"].astype(np.float64) + deltas}), {}
 
-    out = geometry
-    notes: dict[str, Any] = {}
-    if packing.has_faces(geometry):
-        # Packing merges corner splits by ID. Use row IDs so it only undoes splits it created.
-        row_ids = np.arange(len(deltas), dtype=np.uint64)
-        mesh = packing.from_geometry(geometry.replace(point={"id": row_ids}))
-        shifts = deltas[mesh["point_ids"]].astype(np.float32)
-        out_mesh, notes = native.displace_mesh(mesh, shifts, transport=transport)
-        out = packing.to_geometry(out_mesh, whole=geometry.whole).replace(point={"id": geometry.point["id"]})
-        # The kernel turns the columns the attribute table marks, which leaves these two.
-        if own := [name for name in ("tangent", packing.HINGE) if name in geometry.point]:
-            point, _ = turned(geometry, out.point["position"])
-            out = out.replace(point={name: point[name] for name in own})
+    faces = packing.has_faces(geometry)
+    out, notes = _move_faces(geometry, deltas, transport) if faces else (geometry, {})
 
     # The kernel leaves points of no face where they are.
     isolated = deltas.any(axis=1)
@@ -106,7 +120,7 @@ def by_deltas(geometry: Geometry, deltas: NDArray[Any], transport: str) -> tuple
         for values in moved.values():
             values[isolated] += deltas[isolated]
         out = out.replace(point=moved)
-        if not packing.has_faces(geometry):
+        if not faces:
             point, corner = turned(geometry, out.point["position"])
             out = out.replace(point=point, corner=corner)
-    return out, notes
+    return out.replace(point=hinges_after(geometry, deltas)), notes
