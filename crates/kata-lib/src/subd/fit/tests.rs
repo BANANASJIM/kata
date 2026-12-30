@@ -260,7 +260,7 @@ fn fair_and_hinge_respect_authored_fold_curves() {
             stages: Some(vec![Stage {
                 level: 2,
                 iterations: 12,
-                fair: 2.0,
+                fair: Some(2.0),
                 hinge: 2.0,
                 bend: 0.01,
                 stretch: 0.002,
@@ -478,10 +478,10 @@ fn strip_fairing_uses_the_smallest_multiplier_touching_any_of_its_points() {
     .expect("settings");
     let goal = Goal::new(&cage, None, &settings).expect("regional fairing");
     let stage = Stage {
-        fair: 2.,
+        fair: Some(2.),
         ..Stage::default()
     };
-    let rows = goal.prior(&stage, &[]);
+    let rows = goal.prior(&stage, &[Lie::Beside; 36]);
     let strips = fair_strips(&cage, &[]);
     let mut seen = [false; 2];
     for ((row, weight, _), strip) in rows.iter().rev().zip(strips.iter().rev()) {
@@ -544,17 +544,17 @@ fn overlapping_region_fair_keeps_explicit_values_above_one_and_takes_their_minim
     assert_eq!(fair[24], 1.0);
     assert_eq!(fair[45], 2.5);
     let stage = Stage {
-        fair: 2.,
+        fair: Some(2.),
         ..Stage::default()
     };
-    let rows = goal.prior(&stage, &[]);
+    let rows = goal.prior(&stage, &[Lie::Beside; 36]);
     let strips = fair_strips(&cage, &[]);
     let mut seen = BTreeSet::new();
     for ((row, weight, _), strip) in rows.iter().rev().zip(strips.iter().rev()) {
         assert_eq!(row, strip);
         let scale = strip.iter().map(|&(i, _)| fair[i]).fold(f64::INFINITY, f64::min);
-        assert_eq!(*weight, DMat3::IDENTITY * (stage.fair * scale));
-        seen.insert((stage.fair * scale).to_bits());
+        assert_eq!(*weight, DMat3::IDENTITY * (2. * scale));
+        seen.insert((2. * scale).to_bits());
     }
     assert_eq!(seen, [2.0_f64, 3.0, 5.0, 6.0].into_iter().map(f64::to_bits).collect());
 }

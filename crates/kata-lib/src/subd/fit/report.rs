@@ -1194,9 +1194,10 @@ impl Goal<'_> {
             .filter(|(name, rule)| rule.fair.is_some() && self.has_faces(name))
             .map(|(name, _)| name.clone())
             .collect();
-        if !fair.is_empty() && self.targets.is_empty() && self.stages.iter().all(|stage| stage.fair == 0.) {
+        let unsaid = if self.targets.is_empty() { 0. } else { 1. };
+        if !fair.is_empty() && self.stages.iter().all(|stage| stage.fair.unwrap_or(unsaid) == 0.) {
             out.push(format!(
-                "the fair of {} does nothing: without a target it multiplies the fair of a stage, and no stage has one",
+                "the fair of {} does nothing: it multiplies the fair of a stage, and no stage has one",
                 list(fair)
             ));
         }

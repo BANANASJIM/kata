@@ -111,13 +111,17 @@ pub(super) fn regularizers(cage: &Cage, stage: &Stage, barriers: &BTreeSet<Edge>
     rows
 }
 
-// A difference of two consecutive second divided differences in rest
-// arc length. The normalization gives [-1, 3, -3, 1] on a uniform strip.
-// Penalize the shape itself, unlike the displacement priors above.
-fn third(ids: [usize; 4], x: &[DVec3]) -> Option<Row> {
+// A difference of two consecutive second divided differences, in rest arc
+// length or in even steps, which give [-1, 3, -3, 1]. Penalize the shape
+// itself, unlike the displacement priors above.
+fn third(ids: [usize; 4], x: &[DVec3], even: bool) -> Option<Row> {
     let [a, b, c, d] = ids.map(|i| x[i]);
     let h = b.distance(c);
-    let t = [-a.distance(b) / h, 0., 1., 1. + c.distance(d) / h];
+    let t = if even {
+        [-1., 0., 1., 2.]
+    } else {
+        [-a.distance(b) / h, 0., 1., 1. + c.distance(d) / h]
+    };
     let mut row = Row::new();
     for (i, &time) in t.iter().enumerate() {
         let denom: f64 = t
@@ -174,10 +178,17 @@ impl Fans {
 
 pub(in crate::subd) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Row> {
     let barriers = barrier_edges(cage, &BTreeSet::new(), chains);
-    fair_strips_with_barriers(cage, &barriers)
+    fair_strips_with_barriers(cage, &barriers, |_| false)
 }
 
-pub(super) fn fair_strips_with_barriers(cage: &Cage, barriers: &BTreeSet<Edge>) -> Vec<Row> {
+/// Strips of four points whose shape should turn evenly, in the spacing of the start, whose narrow rows are meant. Those
+/// that may slide are measured in `even` steps instead, as the surface sees its controls: once curves have pulled narrow
+/// rows apart, their old spacing would bend it across them.
+pub(super) fn fair_strips_with_barriers(
+    cage: &Cage,
+    barriers: &BTreeSet<Edge>,
+    even: impl Fn(&[usize; 4]) -> bool,
+) -> Vec<Row> {
     let fans = Fans::new(&cage.faces, cage.first.len());
     let mut guided = vec![false; cage.first.len()];
     for &(a, b) in barriers {
@@ -193,7 +204,8 @@ pub(super) fn fair_strips_with_barriers(cage: &Cage, barriers: &BTreeSet<Edge>) 
     for (i, ring) in fans.0.iter().enumerate() {
         for &j in ring.keys().filter(|&&j| j > i) {
             if let (Some(a), Some(b)) = (opposite(i, j), opposite(j, i))
-                && let Some(row) = third([a, i, j, b], &cage.positions)
+                && let ids = [a, i, j, b]
+                && let Some(row) = third(ids, &cage.positions, even(&ids))
             {
                 out.push(row);
             }

@@ -88,7 +88,7 @@ pub(super) struct Line<'a> {
     arc: ArcTable,
     /// Dense points on the curve, one for each entry of `arc.t`.
     points: Vec<DVec3>,
-    /// Closed, or ending where it starts.
+    /// Closed, as only the curve says: an open one may end where it starts, as a line round two lips.
     looped: bool,
     /// Given normals with their distance along the curve, counted in controls.
     normals: Vec<(f64, DVec3)>,
@@ -201,7 +201,7 @@ impl<'a> Line<'a> {
             start: Start::Nearest,
             path,
             arc,
-            looped: spec.curve.closed || points.first() == points.last(),
+            looped: spec.curve.closed,
             points,
             normals: Vec::new(),
             extent,
@@ -215,7 +215,7 @@ impl<'a> Line<'a> {
             line.start = Start::Chain(chain);
         } else if let Some(drawn) = &spec.drawn {
             let path = drawn.path().map_err(|e| fail(format!("its start: {e}")))?;
-            if line.looped != (drawn.closed || path.point(0.) == path.point(1.)) {
+            if line.looped != drawn.closed {
                 return Err(fail("it and its start must both be closed, or both open".into()));
             }
             let arc = path.arc(extent * FINE * 0.1).map_err(fail)?;

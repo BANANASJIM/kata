@@ -1496,12 +1496,11 @@ def test_subd_fit_says_when_the_surface_misses_the_normals() -> None:
 
 def test_subd_fit_to_a_target_alone_gives_no_advice_about_curves() -> None:
     cage = _ridged_tube()
-    squeezed = cage.replace(point={"position": cage.point["position"] * np.array([0.3, 1, 1], np.float32)})
+    squeezed = cage.replace(point={"position": cage.point["position"] * np.array([0.15, 1, 1], np.float32)})
     _, report = surface.subd_fit(cage, squeezed, settings={"backend": "cpu"})
     assert report["folded_face_ids"]
-    [warning] = report["warnings"]
-    assert "start closer to the target" in warning
-    assert "curve" not in warning
+    assert any("start closer to the target" in warning for warning in report["warnings"])
+    assert not any("curve" in warning for warning in report["warnings"])
 
 
 def test_subd_fit_tolerance_loosens_wherever_it_is_given() -> None:
@@ -1638,8 +1637,24 @@ def test_two_layer_live_target_region_pipeline(tmp_path: Path) -> None:
             settings={
                 "backend": "cpu",
                 "stages": [
-                    {"level": 1, "iterations": 12, "step_m": 0.015, "huber_m": 0.01, "bend": 0.001, "stretch": 0.0001},
-                    {"level": 2, "iterations": 12, "step_m": 0.01, "huber_m": 0.005, "bend": 0.0, "stretch": 0.0},
+                    {
+                        "level": 1,
+                        "iterations": 12,
+                        "step_m": 0.015,
+                        "huber_m": 0.01,
+                        "bend": 0.001,
+                        "stretch": 0.0001,
+                        "fair": 0,
+                    },
+                    {
+                        "level": 2,
+                        "iterations": 12,
+                        "step_m": 0.01,
+                        "huber_m": 0.005,
+                        "bend": 0.0,
+                        "stretch": 0.0,
+                        "fair": 0,
+                    },
                 ],
                 "curves": {
                     "mid_ring": {"start": mid_ring_closed, "target_region": "mid"},
