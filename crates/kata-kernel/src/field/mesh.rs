@@ -3,12 +3,12 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DVec3, Mat3, Vec3};
-use kata_lib::{mesh::position_remap, project::Projector};
+use kata_lib::{linalg::polar_rotation, mesh::position_remap, project::Projector};
 use kata_model::{Column, Level, Mesh, Morph, Values, area_sums_f64};
 use serde::{Deserialize, Serialize};
 
 use super::carry::{displace_mesh, referenced, transport};
-use super::similarity::{Similarity, polar_rotation};
+use super::similarity::Similarity;
 use super::{Axes, FieldError, Local, Term, geodesic};
 use crate::fold::{MeshFolds, Policy, Reference};
 use crate::surface::{self, shifted};

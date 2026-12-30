@@ -16,7 +16,7 @@ pub use mesh::{
     DEFAULT_GAP, MeshReport, MeshTerm, Transport, Unclosed, apply_mesh, carry_residual, carry_rest_with,
     displace_mesh_arrays, displace_mesh_frames, displace_points_mesh,
 };
-pub use similarity::{Similarity, polar_rotation};
+pub use similarity::Similarity;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]

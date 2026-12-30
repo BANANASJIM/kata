@@ -6,7 +6,7 @@ use kata_model::{Column, Mapping, MorphBind, PartTree, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
 
 use crate::bake::{bake_with_normals, morphed, skin_points};
-use crate::{driver, field};
+use crate::driver;
 
 const SINGULAR: f32 = 1e-12;
 
@@ -294,7 +294,7 @@ pub fn turned_in(skeleton: &Skeleton, turns: &BTreeMap<String, Quat>, space: Tur
 
 fn local(skeleton: &Skeleton, worlds: &[Mat4], joint: usize, turn: Quat) -> [f32; 4] {
     let parent = usize::try_from(skeleton.parents[joint]).map_or(Quat::IDENTITY, |parent| {
-        let rot = field::polar_rotation(DMat3::from_mat4(worlds[parent].as_dmat4()));
+        let rot = kata_lib::linalg::polar_rotation(DMat3::from_mat4(worlds[parent].as_dmat4()));
         DQuat::from_mat3(&rot).normalize().as_quat()
     });
     (parent.inverse() * turn * parent * Quat::from_array(skeleton.rotations[joint]))

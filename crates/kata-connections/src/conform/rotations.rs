@@ -1,7 +1,8 @@
 use crate::follow::stabilized_prior;
 use glam::{DMat3, DVec3, Vec3};
-use kata_kernel::field::{Similarity, polar_rotation};
+use kata_kernel::field::Similarity;
 use kata_kernel::laplacian::{FreeLaplacian, Vec3PcgScratch};
+use kata_lib::linalg::polar_rotation;
 use kata_model::Mesh;
 
 const BLEND_DET_FLOOR: f64 = 1e-6;

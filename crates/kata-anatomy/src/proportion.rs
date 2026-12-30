@@ -9,7 +9,7 @@ pub use profile::{Profile, Scale};
 
 use glam::{DMat3, DVec3};
 use kata_kernel::field::displace_mesh;
-use kata_lib::cage::polar_rotation;
+use kata_lib::linalg::polar_rotation;
 use kata_model::{Level, Mesh, Skeleton};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

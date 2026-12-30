@@ -1,7 +1,8 @@
 //! Follow independent support patches, grouped by connected shell.
-use crate::{Rows, anchors::Sample, components, field::symmetric_eigen, harmonic, labels};
+use crate::{Rows, anchors::Sample, components, harmonic, labels};
 use glam::{DMat3, DQuat, DVec3, Vec3};
-use kata_kernel::field::{Similarity, displace_mesh, polar_rotation};
+use kata_kernel::field::{Similarity, displace_mesh};
+use kata_lib::linalg::{polar_rotation, principal_axes};
 use kata_model::Mesh;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -179,12 +180,7 @@ pub fn stabilized_prior(samples: &[(Vec3, Vec3)], matrix: DMat3) -> DMat3 {
     }
     let count = f64::from(u32::try_from(samples.len()).expect("mesh indices fit u32"));
     let mean = samples.iter().map(|&(pos, _)| pos.as_dvec3()).sum::<DVec3>() / count;
-    let mut cov = DMat3::ZERO;
-    for &(pos, _) in samples {
-        let rel = pos.as_dvec3() - mean;
-        cov += DMat3::from_cols(rel * rel.x, rel * rel.y, rel * rel.z);
-    }
-    let [(e0, axis), (e1, _), _] = symmetric_eigen(cov);
+    let [(e0, axis), (e1, _), _] = principal_axes(samples.iter().map(|&(pos, _)| pos.as_dvec3()), mean);
     let threshold = 1e-4 * e0;
     if e0 <= 0.0 || e1 >= threshold {
         return matrix - DMat3::IDENTITY;
@@ -212,12 +208,7 @@ fn is_underconstrained(
     }
     let count = f64::from(u32::try_from(bound.len()).expect("mesh indices fit u32"));
     let center = bound.iter().map(|&pos| Vec3::from(pos).as_dvec3()).sum::<DVec3>() / count;
-    let mut cov = DMat3::ZERO;
-    for &pos in bound {
-        let rel = Vec3::from(pos).as_dvec3() - center;
-        cov += DMat3::from_cols(rel * rel.x, rel * rel.y, rel * rel.z);
-    }
-    let eigen = symmetric_eigen(cov / count);
+    let eigen = principal_axes(bound.iter().map(|&pos| Vec3::from(pos).as_dvec3()), center);
     let mut reach = [0.0_f64; 3];
     let mut max_radius_sq = 0.0_f64;
     for &row in rows {

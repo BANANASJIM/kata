@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 use glam::{DMat3, DQuat, DVec3, Vec3};
 use kata_kernel::field::{Transport, Unclosed, displace_mesh_arrays, displace_mesh_frames};
 use kata_kernel::fold::{MeshFolds, Policy};
-use kata_lib::cage::{ExteriorMode, SurfaceCoordinates, eval_green, eval_mvc, eval_tet, polar_rotation};
+use kata_lib::cage::{ExteriorMode, SurfaceCoordinates, eval_green, eval_mvc, eval_tet};
+use kata_lib::linalg::polar_rotation;
 use kata_model::{Level, Mesh, Values};
 use serde::Serialize;
 

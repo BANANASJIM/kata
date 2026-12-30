@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use glam::{DMat3, DVec3};
-use nalgebra::{Matrix3, Vector3};
+use kata_lib::linalg::symmetric_eigen;
 use serde::Serialize;
 
 use crate::laplacian::{FreeLaplacian, Vec3PcgScratch};
@@ -375,22 +375,11 @@ fn star_grad_hess(
 }
 
 fn spd_newton_step(hess: DMat3, grad: DVec3) -> DVec3 {
-    let xy = f64::midpoint(hess.x_axis.y, hess.y_axis.x);
-    let xz = f64::midpoint(hess.x_axis.z, hess.z_axis.x);
-    let yz = f64::midpoint(hess.y_axis.z, hess.z_axis.y);
-    let sym = Matrix3::new(hess.x_axis.x, xy, xz, xy, hess.y_axis.y, yz, xz, yz, hess.z_axis.z);
-    let eigen = sym.symmetric_eigen();
-    let max_abs = eigen.eigenvalues.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
-    let floor = (1e-3 * max_abs).max(1e-12);
-    let g_vec = Vector3::new(grad.x, grad.y, grad.z);
-    let proj = eigen.eigenvectors.transpose() * g_vec;
-    let scaled = Vector3::new(
-        proj[0] / eigen.eigenvalues[0].abs().max(floor),
-        proj[1] / eigen.eigenvalues[1].abs().max(floor),
-        proj[2] / eigen.eigenvalues[2].abs().max(floor),
-    );
-    let step = -(eigen.eigenvectors * scaled);
-    DVec3::new(step[0], step[1], step[2])
+    let axes = symmetric_eigen(hess);
+    let floor = (1e-3 * axes[0].0.abs().max(axes[2].0.abs())).max(1e-12);
+    axes.iter()
+        .map(|&(value, axis)| axis * (-axis.dot(grad) / value.abs().max(floor)))
+        .sum()
 }
 
 fn min_det_f(rest_cells: &[RestCell], current: &[DVec3]) -> f64 {

@@ -1,99 +1,14 @@
 use std::collections::BTreeMap;
 
-use glam::{DMat3, DQuat, DVec3};
+use glam::{DMat3, DVec3};
 use parry3d_f64::query::PointQueryWithLocation;
 use parry3d_f64::shape::TriMesh;
 use rayon::prelude::*;
 
-use super::{AREA_EPS, BindStats, DEGEN_EPS, ExteriorMode, TetBinding, as_dvecs, build_trimesh};
+use super::{AREA_EPS, BindStats, ExteriorMode, TetBinding, as_dvecs, build_trimesh, polar_rotation};
 use crate::bvh::{Aabb, AabbBvh};
 
 const BARY_EPS: f64 = 1e-9;
-
-/// Closest proper rotation in SO(3) to `deform`, via symmetric Jacobi eigendecomposition of `deform^T deform`.
-#[must_use]
-pub fn polar_rotation(deform: DMat3) -> DMat3 {
-    let gram = deform.transpose() * deform;
-    let mut mat = [
-        [gram.x_axis.x, gram.y_axis.x, gram.z_axis.x],
-        [gram.x_axis.y, gram.y_axis.y, gram.z_axis.y],
-        [gram.x_axis.z, gram.y_axis.z, gram.z_axis.z],
-    ];
-    let mut vecs = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..50 {
-        let diag_scale = mat[0][0].abs().max(mat[1][1].abs()).max(mat[2][2].abs()).max(1e-30);
-        let pairs = [(0, 1), (0, 2), (1, 2)];
-        let (row_p, col_q) = pairs
-            .into_iter()
-            .max_by(|&(i1, j1), &(i2, j2)| mat[i1][j1].abs().total_cmp(&mat[i2][j2].abs()))
-            .expect("three pairs");
-        let off = mat[row_p][col_q];
-        if off.abs() <= 1e-15 * diag_scale {
-            break;
-        }
-        let tau = (mat[col_q][col_q] - mat[row_p][row_p]) / (2.0 * off);
-        let tan_a = if tau >= 0.0 {
-            1.0 / (tau + tau.hypot(1.0))
-        } else {
-            -1.0 / (-tau + tau.hypot(1.0))
-        };
-        let cos_a = 1.0 / tan_a.hypot(1.0);
-        let sin_a = tan_a * cos_a;
-        let app = mat[row_p][row_p];
-        let aqq = mat[col_q][col_q];
-        mat[row_p][row_p] = tan_a.mul_add(-off, app);
-        mat[col_q][col_q] = tan_a.mul_add(off, aqq);
-        mat[row_p][col_q] = 0.0;
-        mat[col_q][row_p] = 0.0;
-        let rem = 3 - row_p - col_q;
-        let arp = mat[rem][row_p];
-        let arq = mat[rem][col_q];
-        mat[rem][row_p] = cos_a.mul_add(arp, -sin_a * arq);
-        mat[row_p][rem] = mat[rem][row_p];
-        mat[rem][col_q] = sin_a.mul_add(arp, cos_a * arq);
-        mat[col_q][rem] = mat[rem][col_q];
-        for row in &mut vecs {
-            let vp = row[row_p];
-            let vq = row[col_q];
-            row[row_p] = cos_a.mul_add(vp, -sin_a * vq);
-            row[col_q] = sin_a.mul_add(vp, cos_a * vq);
-        }
-    }
-
-    let mut cols = [
-        (
-            mat[0][0].max(0.0).sqrt(),
-            DVec3::new(vecs[0][0], vecs[1][0], vecs[2][0]),
-        ),
-        (
-            mat[1][1].max(0.0).sqrt(),
-            DVec3::new(vecs[0][1], vecs[1][1], vecs[2][1]),
-        ),
-        (
-            mat[2][2].max(0.0).sqrt(),
-            DVec3::new(vecs[0][2], vecs[1][2], vecs[2][2]),
-        ),
-    ];
-    cols.sort_by(|x, y| y.0.total_cmp(&x.0));
-    let (s0, v0) = (cols[0].0, cols[0].1.normalize());
-    let (s1, v1) = (cols[1].0, (cols[1].1 - v0 * cols[1].1.dot(v0)).normalize());
-    let v2 = v0.cross(v1);
-    if s0 <= DEGEN_EPS {
-        return DMat3::IDENTITY;
-    }
-    let u0 = (deform * v0) / s0;
-    if s1 <= 1e-12 * s0 {
-        return DMat3::from_quat(DQuat::from_rotation_arc(v0, u0.normalize()));
-    }
-    let u1_raw = (deform * v1) / s1;
-    let Some(u1) = (u1_raw - u0 * u1_raw.dot(u0)).try_normalize() else {
-        return DMat3::from_quat(DQuat::from_rotation_arc(v0, u0.normalize()));
-    };
-    let u2 = u0.cross(u1);
-    let u_mat = DMat3::from_cols(u0, u1, u2);
-    let v_mat = DMat3::from_cols(v0, v1, v2);
-    u_mat * v_mat.transpose()
-}
 
 fn tet_edges(pos: &[DVec3], tet: [u32; 4]) -> DMat3 {
     let [a, b, c, d] = tet.map(|i| pos[i as usize]);

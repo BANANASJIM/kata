@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use kata_kernel::{matrix, world_matrices};
+use kata_lib::linalg::principal_axes;
 use kata_model::Skeleton;
 use serde::Serialize;
 
@@ -460,68 +461,6 @@ fn extract_arcs_from_vertex_set(topo: &MeshTopology, subset: &BTreeSet<usize>) -
     arcs
 }
 
-/// Symmetric 3x3 eigendecomposition via Jacobi rotations, returning `(eigenvalue, eigenvector)` pairs
-/// sorted by descending eigenvalue.
-#[allow(clippy::many_single_char_names)]
-fn symmetric_eigen_3x3(mut a: [[f64; 3]; 3]) -> [(f64, DVec3); 3] {
-    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..16 {
-        let mut max_off = 0.0_f64;
-        let mut p = 0_usize;
-        let mut q = 1_usize;
-        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
-            let mag = a[i][j].abs();
-            if mag > max_off {
-                max_off = mag;
-                p = i;
-                q = j;
-            }
-        }
-        if max_off <= 1e-15 {
-            break;
-        }
-        let app = a[p][p];
-        let aqq = a[q][q];
-        let apq = a[p][q];
-        let tau = (aqq - app) / (2.0 * apq);
-        let t = if tau >= 0.0 {
-            1.0 / (tau + tau.hypot(1.0))
-        } else {
-            -1.0 / (-tau + tau.hypot(1.0))
-        };
-        let c = 1.0 / t.hypot(1.0);
-        let s = t * c;
-
-        a[p][p] = t.mul_add(-apq, app);
-        a[q][q] = t.mul_add(apq, aqq);
-        a[p][q] = 0.0;
-        a[q][p] = 0.0;
-        for r in 0..3 {
-            if r != p && r != q {
-                let arp = a[r][p];
-                let arq = a[r][q];
-                a[r][p] = c.mul_add(arp, -s * arq);
-                a[p][r] = a[r][p];
-                a[r][q] = s.mul_add(arp, c * arq);
-                a[q][r] = a[r][q];
-            }
-        }
-        for row in &mut v {
-            let vp = row[p];
-            let vq = row[q];
-            row[p] = c.mul_add(vp, -s * vq);
-            row[q] = s.mul_add(vp, c * vq);
-        }
-    }
-    let mut pairs = [
-        (a[0][0], DVec3::new(v[0][0], v[1][0], v[2][0]).normalize()),
-        (a[1][1], DVec3::new(v[0][1], v[1][1], v[2][1]).normalize()),
-        (a[2][2], DVec3::new(v[0][2], v[1][2], v[2][2]).normalize()),
-    ];
-    pairs.sort_by(|x, y| y.0.total_cmp(&x.0));
-    pairs
-}
-
 fn infer_single_loop_drape_dir(topo: &MeshTopology, comp: &[usize], parent_pos: DVec3) -> DVec3 {
     let comp_center = comp.iter().map(|&v| topo.pts[v]).sum::<DVec3>() / usize_to_f64(comp.len());
     let d_parent = (comp_center - parent_pos).try_normalize().unwrap_or(DVec3::NEG_Y);
@@ -532,18 +471,7 @@ fn infer_single_loop_drape_dir(topo: &MeshTopology, comp: &[usize], parent_pos: 
     // Check if the component is a near-planar sheet/panel (smallest PCA eigenvalue << middle eigenvalue).
     // For off-axis flat panels (e.g. a side sash at x in [0.05, 0.35] with pelvis at x=0), `comp_center - parent_pos`
     // tilts sideways into the top edge; projecting gravity (-Y) onto the sheet plane recovers the true drape axis.
-    let inv_n = 1.0 / usize_to_f64(comp.len());
-    let mut cov = [[0.0_f64; 3]; 3];
-    for &v in comp {
-        let d = topo.pts[v] - comp_center;
-        let arr = d.to_array();
-        for i in 0..3 {
-            for j in 0..3 {
-                cov[i][j] = (arr[i] * arr[j]).mul_add(inv_n, cov[i][j]);
-            }
-        }
-    }
-    let eig = symmetric_eigen_3x3(cov);
+    let eig = principal_axes(comp.iter().map(|&v| topo.pts[v]), comp_center);
     if eig[1].0 > 1e-8 && eig[2].0 < 0.15 * eig[1].0 {
         let n_plane = eig[2].1;
         let down_in_plane = DVec3::NEG_Y - n_plane * DVec3::NEG_Y.dot(n_plane);

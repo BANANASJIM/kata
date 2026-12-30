@@ -1,7 +1,7 @@
 //! A shape edit moves a soft part's rest shape with its positions, and the size a solve starts from.
 use super::material::REST;
 use glam::{DMat3, DVec3, Vec3};
-use kata_kernel::field::polar_rotation;
+use kata_lib::linalg::polar_rotation;
 use kata_lib::mesh::position_remap;
 use kata_model::{Attribute, Level, Mesh, Sets};
 use serde::Serialize;

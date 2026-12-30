@@ -1,8 +1,9 @@
 //! Harmonic-rotation Poisson solver for mesh-intrinsic soft follow on one connected shell.
 use glam::{DMat3, DQuat, DVec3, Vec3};
 use kata_kernel::fair::WeightedTri;
-use kata_kernel::field::{Similarity, curve_edges, polar_rotation};
+use kata_kernel::field::{Similarity, curve_edges};
 use kata_kernel::laplacian::{FreeLaplacian, PcgScratch, half_cot};
+use kata_lib::linalg::polar_rotation;
 use kata_model::Mesh;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};

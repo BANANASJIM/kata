@@ -1,5 +1,5 @@
-use glam::{DMat3, DQuat, DVec3, Vec3};
-use nalgebra::Matrix3;
+use glam::{DMat3, DVec3, Vec3};
+use kata_lib::linalg::{polar, polar_rotation};
 
 use super::FieldError;
 
@@ -31,7 +31,8 @@ impl Similarity {
         let linear = if variance == 0.0 || samples.iter().all(|(_, d)| *d == samples[0].1) {
             DMat3::ZERO
         } else {
-            proper_similarity(covariance / variance) - DMat3::IDENTITY
+            let (rotation, scale) = polar(covariance / variance);
+            rotation * scale - DMat3::IDENTITY
         };
         Ok(Self {
             center,
@@ -55,42 +56,6 @@ impl Similarity {
     pub fn matrix(&self) -> DMat3 {
         DMat3::IDENTITY + self.linear
     }
-}
-
-fn polar(covariance: DMat3) -> (DMat3, f64) {
-    let svd = Matrix3::from_column_slice(&covariance.to_cols_array()).svd(true, true);
-    let matrix = |m: Matrix3<f64>| DMat3::from_cols_slice(m.as_slice());
-    let u = matrix(svd.u.expect("requested U"));
-    let vt = matrix(svd.v_t.expect("requested V transpose"));
-    let s = svd.singular_values;
-    if s[0] == 0.0 {
-        // All targets coincide. The zero scale is caught by the fold check.
-        return (DMat3::IDENTITY, 0.);
-    }
-    if s[1] <= s[0] * 1e-10 {
-        return (DMat3::from_quat(DQuat::from_rotation_arc(vt.row(0), u.x_axis)), s[0]);
-    }
-    // With a plane, the determinant fixes the missing normal. In full
-    // rank this flips the least costly singular direction on reflection.
-    let sign = (u * vt).determinant().signum();
-    let mut rotation = u * DMat3::from_diagonal(DVec3::new(1.0, 1.0, sign)) * vt;
-    let scale = sign.mul_add(s[2], s[0] + s[1]);
-    // Prefer no twist when identity is also optimal (e.g. a mirror of a sphere).
-    if (scale - (covariance.x_axis.x + covariance.y_axis.y + covariance.z_axis.z)).abs() <= 1e-14 * s[0] {
-        rotation = DMat3::IDENTITY;
-    }
-    (rotation, scale)
-}
-
-fn proper_similarity(covariance: DMat3) -> DMat3 {
-    let (rotation, scale) = polar(covariance);
-    rotation * scale
-}
-
-/// Closest proper rotation without stretch or shear.
-#[must_use]
-pub fn polar_rotation(axes: DMat3) -> DMat3 {
-    polar(axes).0
 }
 
 #[cfg(test)]

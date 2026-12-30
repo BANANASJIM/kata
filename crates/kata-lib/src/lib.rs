@@ -13,6 +13,7 @@ pub mod gltf;
 pub mod import;
 pub mod intersect;
 pub mod json;
+pub mod linalg;
 pub mod loft;
 pub mod mesh;
 pub mod noise;

@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, VecDeque};
 use glam::{DMat3, DVec3, Vec3};
 use serde::Serialize;
 
-use crate::field::{Similarity, polar_rotation};
+use crate::field::Similarity;
 use crate::laplacian::{FreeLaplacian, Vec3PcgScratch};
+use kata_lib::linalg::polar_rotation;
 
 const DEG_REL_TOL: f64 = 1e-12;
 const DEG_ABS_TOL: f64 = 1e-14;
