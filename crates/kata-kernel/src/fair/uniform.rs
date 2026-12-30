@@ -1,8 +1,8 @@
 use glam::{DVec3, Vec3};
+use kata_lib::laplacian::WeightedTri;
 
 use super::{
-    ACTIVE_WEIGHT_EPS, FairParams, FairResult, FairStats, WeightedTri, finalize_result, push_polygon_weighted_tris,
-    volume_deltas,
+    ACTIVE_WEIGHT_EPS, FairParams, FairResult, FairStats, finalize_result, push_polygon_weighted_tris, volume_deltas,
 };
 
 fn build_uniform_adjacency(num_verts: usize, polys: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<bool>) {

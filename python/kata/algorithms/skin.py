@@ -275,9 +275,9 @@ def transfer_weights(  # noqa: PLR0913
 
     With `method="robust"` (default), applies distance (`max_distance_ratio` of target bbox diagonal) and
     normal-angle (`max_normal_angle_deg`) confidence gating, solves harmonic (`L w = 0`) cotangent-Laplacian
-    inpainting from confident vertices (with graph-Laplacian fallback on non-manifold edges, guaranteeing `[0, 1]`
-    weights), and prunes/normalizes every row to unit sum. Compose with `skin.smooth_weights` if additional
-    smoothing is desired. Pass `method="closest"` for direct closest-surface barycentric interpolation.
+    inpainting from confident vertices, and prunes/normalizes every row to unit sum. Compose with
+    `skin.smooth_weights` if additional smoothing is desired. Pass `method="closest"` for direct closest-surface
+    barycentric interpolation.
     The report counts confident, inpainted and fallback vertices (all direct matches count as confident).
     `p95_distance_m`, `max_distance_m` and `worst_point_ids` describe the original closest-surface distances,
     largest first. `max_dropped_weight` gives the largest loss from pruning.

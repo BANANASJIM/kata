@@ -1,13 +1,10 @@
 use glam::{DVec3, Vec3};
 
-use kata_lib::laplacian::{FreeLaplacian, Vec3PcgScratch, half_cot};
+use kata_lib::laplacian::{FreeLaplacian, Vec3PcgScratch, WeightedTri, cotangent_edges};
 
 use super::{
-    ACTIVE_WEIGHT_EPS, FairParams, FairResult, FairStats, WeightedTri, finalize_result, push_polygon_weighted_tris,
-    volume_deltas,
+    ACTIVE_WEIGHT_EPS, FairParams, FairResult, FairStats, finalize_result, push_polygon_weighted_tris, volume_deltas,
 };
-
-const MAX_COT_WEIGHT: f64 = 1e3;
 
 struct LocalPatch {
     patch_verts: Vec<usize>,
@@ -99,57 +96,18 @@ fn extract_patch(
     })
 }
 
-fn push_undirected(buf: &mut Vec<(usize, usize, f64)>, first: usize, second: usize, weight: f64) {
-    if first != second {
-        buf.push((first.min(second), first.max(second), weight));
-    }
-}
-
-fn build_cotangent_system(positions: &[DVec3], local_tris: &[WeightedTri]) -> (Vec<f64>, Vec<(usize, usize, f64)>) {
+fn point_areas(positions: &[DVec3], triangles: &[WeightedTri]) -> Vec<f64> {
     let mut areas = vec![0.0_f64; positions.len()];
-    let mut raw_edges: Vec<(usize, usize, f64)> = Vec::with_capacity(local_tris.len() * 3);
-    for &WeightedTri {
-        verts: [la, lb, lc],
-        scale,
-    } in local_tris
-    {
-        let pa = positions[la];
-        let pb = positions[lb];
-        let pc = positions[lc];
-        let tri_area = 0.5 * (pb - pa).cross(pc - pa).length();
-        if tri_area.is_finite() && tri_area > 0.0 {
-            let third = scale * (tri_area / 3.0);
-            areas[la] += third;
-            areas[lb] += third;
-            areas[lc] += third;
-        }
-        push_undirected(&mut raw_edges, lb, lc, scale * half_cot(pb - pa, pc - pa));
-        push_undirected(&mut raw_edges, lc, la, scale * half_cot(pc - pb, pa - pb));
-        push_undirected(&mut raw_edges, la, lb, scale * half_cot(pa - pc, pb - pc));
-    }
-    raw_edges.sort_by_key(|&(first, second, _)| (first, second));
-    let mut edges = Vec::new();
-    let mut iter = raw_edges.into_iter();
-    if let Some((mut cur_a, mut cur_b, mut acc)) = iter.next() {
-        for (next_a, next_b, weight) in iter {
-            if next_a == cur_a && next_b == cur_b {
-                acc += weight;
-            } else {
-                let clamped = acc.clamp(0.0, MAX_COT_WEIGHT);
-                if clamped > 0.0 {
-                    edges.push((cur_a, cur_b, clamped));
-                }
-                cur_a = next_a;
-                cur_b = next_b;
-                acc = weight;
+    for &WeightedTri { verts, scale } in triangles {
+        let [a, b, c] = verts.map(|v| positions[v]);
+        let third = scale * (b - a).cross(c - a).length() / 6.0;
+        if third.is_finite() {
+            for v in verts {
+                areas[v] += third;
             }
         }
-        let clamped = acc.clamp(0.0, MAX_COT_WEIGHT);
-        if clamped > 0.0 {
-            edges.push((cur_a, cur_b, clamped));
-        }
     }
-    (areas, edges)
+    areas
 }
 
 fn run_fair_iteration(
@@ -160,7 +118,8 @@ fn run_fair_iteration(
     total_iters: &mut usize,
     max_residual: &mut f64,
 ) -> bool {
-    let (areas, edges) = build_cotangent_system(cur_pos, &patch.local_tris);
+    let areas = point_areas(cur_pos, &patch.local_tris);
+    let edges = cotangent_edges(cur_pos, patch.local_tris.iter().copied());
     let radius_sq = params.radius_m * params.radius_m;
     let mut free_of = vec![None; cur_pos.len()];
     let mut free_to_local = Vec::new();

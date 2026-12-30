@@ -6,6 +6,7 @@ mod tests;
 mod uniform;
 
 use glam::{DVec3, Vec3};
+use kata_lib::laplacian::WeightedTri;
 use serde::Serialize;
 
 const ACTIVE_WEIGHT_EPS: f64 = 1e-6;
@@ -59,12 +60,6 @@ pub struct FairStats {
 pub struct FairResult {
     pub deltas: Vec<[f32; 3]>,
     pub stats: FairStats,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct WeightedTri {
-    pub verts: [usize; 3],
-    pub scale: f64,
 }
 
 fn validate_inputs(

@@ -7,12 +7,11 @@ use kata_kernel::field::{DEFAULT_GAP, Transport, displace_mesh_arrays};
 use kata_kernel::fit::rows_by_id;
 use kata_kernel::fold::{MeshFolds, Policy};
 use kata_lib::clearance::ObstacleSet;
-use kata_lib::laplacian::{FreeLaplacian, half_cot};
+use kata_lib::laplacian::{FreeLaplacian, WeightedTri, cotangent_edges};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_COT_WEIGHT: f64 = 1e3;
 const SMOOTH_MIN_TOP_K: usize = 2;
 const DEFAULT_SILHOUETTE_RATIO: f64 = 4.0;
 
@@ -187,12 +186,6 @@ fn validate_inputs(
     Ok(())
 }
 
-fn push_undirected(buf: &mut Vec<(usize, usize, f64)>, first: usize, second: usize, weight: f64) {
-    if first != second {
-        buf.push((first.min(second), first.max(second), weight));
-    }
-}
-
 struct SurfaceOperator {
     normals: Vec<DVec3>,
     free_of: Vec<Option<usize>>,
@@ -205,7 +198,7 @@ fn build_surface_operator(positions: &[DVec3], faces: &[[u32; 3]], twins: &[u32]
     let n = positions.len();
     let mut areas = vec![0.0_f64; n];
     let mut normal_accum = vec![DVec3::ZERO; n];
-    let mut raw_edges: Vec<(usize, usize, f64)> = Vec::with_capacity(faces.len() * 3);
+    let mut triangles = Vec::with_capacity(faces.len());
 
     for face in faces {
         let [a, b, c] = face.map(|idx| twins[idx as usize] as usize);
@@ -226,9 +219,10 @@ fn build_surface_operator(positions: &[DVec3], faces: &[[u32; 3]], twins: &[u32]
             normal_accum[b] += cross;
             normal_accum[c] += cross;
         }
-        push_undirected(&mut raw_edges, b, c, half_cot(pb - pa, pc - pa));
-        push_undirected(&mut raw_edges, c, a, half_cot(pc - pb, pa - pb));
-        push_undirected(&mut raw_edges, a, b, half_cot(pa - pc, pb - pc));
+        triangles.push(WeightedTri {
+            verts: [a, b, c],
+            scale: 1.0,
+        });
     }
 
     let normals: Vec<DVec3> = normal_accum
@@ -247,29 +241,7 @@ fn build_surface_operator(positions: &[DVec3], faces: &[[u32; 3]], twins: &[u32]
         }
     }
 
-    raw_edges.sort_by_key(|&(first, second, _)| (first, second));
-    let mut edges = Vec::new();
-    let mut iter = raw_edges.into_iter();
-    if let Some((mut cur_a, mut cur_b, mut acc)) = iter.next() {
-        for (next_a, next_b, weight) in iter {
-            if next_a == cur_a && next_b == cur_b {
-                acc += weight;
-            } else {
-                let clamped = acc.clamp(0.0, MAX_COT_WEIGHT);
-                if clamped > 0.0 {
-                    edges.push((cur_a, cur_b, clamped));
-                }
-                cur_a = next_a;
-                cur_b = next_b;
-                acc = weight;
-            }
-        }
-        let clamped = acc.clamp(0.0, MAX_COT_WEIGHT);
-        if clamped > 0.0 {
-            edges.push((cur_a, cur_b, clamped));
-        }
-    }
-
+    let edges = cotangent_edges(positions, triangles);
     let lap = FreeLaplacian::build(&edges, &free_of, free_to_canon.len(), None);
     SurfaceOperator {
         normals,

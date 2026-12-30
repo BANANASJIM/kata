@@ -2,20 +2,18 @@
 //!
 //! Filters closest-surface correspondences by bounding-box distance ratio and normal
 //! alignment, solves harmonic (`L w = 0`) cotangent-Laplacian inpainting from confident
-//! vertices (with graph-Laplacian fallback on non-manifold edges, guaranteeing the `[0, 1]`
-//! discrete maximum principle), and packs strictly non-negative top-k unit rows.
+//! vertices, and packs strictly non-negative top-k unit rows.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use glam::{DVec3, Vec3};
 use kata_kernel::weights::{self, Weights};
-use kata_lib::laplacian::{FreeLaplacian, PcgScratch, half_cot};
+use kata_lib::laplacian::{FreeLaplacian, PcgScratch, WeightedTri, cotangent_edges};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
 use kata_model::Mesh;
 
 const NORMAL_EPS: f64 = 1e-12;
-const MIN_COT_FACTOR: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RobustTransferParams {
@@ -138,53 +136,15 @@ fn build_laplacian_edges(
     canon_of: &[usize],
     target_triangles: &[[u32; 3]],
 ) -> Vec<(usize, usize, f64)> {
-    let mut edge_stats: BTreeMap<(usize, usize), (usize, f64)> = BTreeMap::new();
-    for &[a, b, c] in target_triangles {
-        let [ca, cb, cc] = [canon_of[a as usize], canon_of[b as usize], canon_of[c as usize]];
-        if ca == cb || cb == cc || cc == ca {
-            continue;
-        }
-        let pa = Vec3::from(canon_pos[ca]).as_dvec3();
-        let pb = Vec3::from(canon_pos[cb]).as_dvec3();
-        let pc = Vec3::from(canon_pos[cc]).as_dvec3();
-        let tri_edges = [
-            (cb, cc, half_cot(pb - pa, pc - pa)),
-            (cc, ca, half_cot(pc - pb, pa - pb)),
-            (ca, cb, half_cot(pa - pc, pb - pc)),
-        ];
-        for (u, v, cot) in tri_edges {
-            let key = if u < v { (u, v) } else { (v, u) };
-            let entry = edge_stats.entry(key).or_insert((0, 0.0));
-            entry.0 += 1;
-            entry.1 += cot;
-        }
-    }
-    let mut pos_sum = 0.0_f64;
-    let mut pos_count = 0_usize;
-    for &(count, cot) in edge_stats.values() {
-        if count <= 2 && cot > 0.0 && cot.is_finite() {
-            pos_sum += cot;
-            pos_count += 1;
-        }
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let fallback_w = if pos_count > 0 {
-        (pos_sum / pos_count as f64).max(1e-6)
-    } else {
-        1.0
-    };
-    let min_w = MIN_COT_FACTOR * fallback_w;
-    edge_stats
-        .into_iter()
-        .map(|((u, v), (count, cot))| {
-            let weight = if count <= 2 && cot.is_finite() {
-                cot.max(min_w)
-            } else {
-                fallback_w
-            };
-            (u, v, weight)
+    let points: Vec<_> = canon_pos.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
+    let triangles = target_triangles
+        .iter()
+        .map(|face| WeightedTri {
+            verts: face.map(|v| canon_of[v as usize]),
+            scale: 1.0,
         })
-        .collect()
+        .filter(|WeightedTri { verts: [a, b, c], .. }| a != b && b != c && c != a);
+    cotangent_edges(&points, triangles)
 }
 
 fn connected_components(n_canon: usize, edges: &[(usize, usize, f64)]) -> Vec<Vec<usize>> {
@@ -437,7 +397,7 @@ fn pack_transfer_rows(
 }
 
 /// Transfers skin weights from `source` to a target mesh using confidence gating and harmonic
-/// (`L w = 0`) cotangent-Laplacian inpainting (with graph-Laplacian fallback on non-manifold edges).
+/// (`L w = 0`) cotangent-Laplacian inpainting.
 pub fn robust_transfer_weights(
     source: &Mesh,
     source_faces: &[u32],

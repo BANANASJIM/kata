@@ -39,6 +39,38 @@ pub fn sum_edges(mut edges: Vec<(usize, usize, f64)>) -> Vec<(usize, usize, f64)
     edges
 }
 
+/// Bounds of the weight of an edge. One between obtuse corners keeps a little, or a point could lose every neighbor and
+/// a system without mass could not be solved.
+pub const EDGE_WEIGHT: [f64; 2] = [1e-3, 1e3];
+
+/// A triangle of points, counted `scale` times.
+#[derive(Clone, Copy, Debug)]
+pub struct WeightedTri {
+    pub verts: [usize; 3],
+    pub scale: f64,
+}
+
+/// The cotangent weight of each edge of the triangles, for [`FreeLaplacian::build`].
+#[must_use]
+pub fn cotangent_edges(
+    positions: &[DVec3],
+    triangles: impl IntoIterator<Item = WeightedTri>,
+) -> Vec<(usize, usize, f64)> {
+    let mut edges = Vec::new();
+    for WeightedTri { verts, scale } in triangles {
+        for k in 0..3 {
+            let [a, b, tip] = [verts[k], verts[(k + 1) % 3], verts[(k + 2) % 3]];
+            let p = positions[tip];
+            edges.push((a, b, scale * half_cot(positions[a] - p, positions[b] - p)));
+        }
+    }
+    let mut edges = sum_edges(edges);
+    for (_, _, weight) in &mut edges {
+        *weight = weight.clamp(EDGE_WEIGHT[0], EDGE_WEIGHT[1]);
+    }
+    edges
+}
+
 /// Convergence diagnostics returned by one PCG solve.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SolveStats {

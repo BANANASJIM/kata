@@ -1,15 +1,12 @@
 //! Harmonic-rotation Poisson solver for mesh-intrinsic soft follow on one connected shell.
 use glam::{DMat3, DQuat, DVec3, Vec3};
-use kata_kernel::fair::WeightedTri;
 use kata_kernel::field::{Similarity, curve_edges};
-use kata_lib::laplacian::{FreeLaplacian, PcgScratch, half_cot};
+use kata_lib::laplacian::{EDGE_WEIGHT, FreeLaplacian, PcgScratch, WeightedTri, cotangent_edges};
 use kata_lib::linalg::polar_rotation;
 use kata_model::Mesh;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
-const MIN_EDGE_WEIGHT: f64 = 1e-3;
-const MAX_EDGE_WEIGHT: f64 = 1e3;
 const FRAME_DEDUP_TOL: f64 = 1e-10;
 const CONSTANT_RESIDUAL_TOL: f64 = 1e-11;
 const DET_FLOOR: f64 = 1e-12;
@@ -30,38 +27,10 @@ impl ShellGraph {
         Self::from_weighted_triangles(positions, faces.iter().map(|&verts| WeightedTri { verts, scale: 1. }))
     }
 
-    pub(crate) fn from_weighted_triangles(
-        positions: &[DVec3],
-        faces: impl ExactSizeIterator<Item = WeightedTri>,
-    ) -> Self {
-        let mut entries = Vec::with_capacity(faces.len() * 3);
-        for WeightedTri {
-            verts: [la, lb, lc],
-            scale,
-        } in faces
-        {
-            let [pa, pb, pc] = [positions[la], positions[lb], positions[lc]];
-            push_undirected(&mut entries, lb, lc, scale * half_cot(pb - pa, pc - pa));
-            push_undirected(&mut entries, lc, la, scale * half_cot(pc - pb, pa - pb));
-            push_undirected(&mut entries, la, lb, scale * half_cot(pa - pc, pb - pc));
+    pub(crate) fn from_weighted_triangles(positions: &[DVec3], faces: impl IntoIterator<Item = WeightedTri>) -> Self {
+        Self {
+            edges: cotangent_edges(positions, faces),
         }
-        entries.sort_by_key(|&(first, second, _)| (first, second));
-        let mut edges = Vec::new();
-        let mut iter = entries.into_iter();
-        if let Some((mut cur_a, mut cur_b, mut acc)) = iter.next() {
-            for (next_a, next_b, weight) in iter {
-                if next_a == cur_a && next_b == cur_b {
-                    acc += weight;
-                } else {
-                    edges.push((cur_a, cur_b, acc.clamp(MIN_EDGE_WEIGHT, MAX_EDGE_WEIGHT)));
-                    cur_a = next_a;
-                    cur_b = next_b;
-                    acc = weight;
-                }
-            }
-            edges.push((cur_a, cur_b, acc.clamp(MIN_EDGE_WEIGHT, MAX_EDGE_WEIGHT)));
-        }
-        Self { edges }
     }
 
     /// Builds a length-weighted `ShellGraph` from local vertex positions and local undirected curve edges.
@@ -94,7 +63,7 @@ impl ShellGraph {
             .into_iter()
             .zip(lengths)
             .map(|((first, second), len)| {
-                let weight = (mean_len / len.max(min_len)).clamp(MIN_EDGE_WEIGHT, MAX_EDGE_WEIGHT);
+                let weight = (mean_len / len.max(min_len)).clamp(EDGE_WEIGHT[0], EDGE_WEIGHT[1]);
                 (first, second, weight)
             })
             .collect();
@@ -186,123 +155,39 @@ pub fn build_graphs(mesh: &Mesh, twins: &[u32], shells: &[Vec<usize>], shell_of:
             local_of[global] = local;
         }
     }
+    let points: Vec<Vec<DVec3>> = shells
+        .iter()
+        .map(|rows| rows.iter().map(|&v| Vec3::from(mesh.positions[v]).as_dvec3()).collect())
+        .collect();
     if mesh.indices.is_empty() {
-        build_curve_graphs(mesh, twins, shells, shell_of, &local_of)
-    } else {
-        build_triangle_graphs(mesh, twins, shells.len(), shell_of, &local_of)
-    }
-}
-
-fn build_triangle_graphs(
-    mesh: &Mesh,
-    twins: &[u32],
-    shell_count: usize,
-    shell_of: &[Option<usize>],
-    local_of: &[usize],
-) -> Vec<ShellGraph> {
-    let mut raw: Vec<Vec<(usize, usize, f64)>> = vec![Vec::new(); shell_count];
-    for face in mesh.indices.iter() {
-        let [ga, gb, gc] = face.map(|idx| twins[idx as usize] as usize);
-        let Some(shell) = shell_of[ga] else {
-            continue;
-        };
-        let [la, lb, lc] = [local_of[ga], local_of[gb], local_of[gc]];
-        let [pa, pb, pc] = [ga, gb, gc].map(|idx| Vec3::from(mesh.positions[idx]).as_dvec3());
-        let buf = &mut raw[shell];
-        push_undirected(buf, lb, lc, half_cot(pb - pa, pc - pa));
-        push_undirected(buf, lc, la, half_cot(pc - pb, pa - pb));
-        push_undirected(buf, la, lb, half_cot(pa - pc, pb - pc));
-    }
-    raw.into_iter()
-        .map(|mut entries| {
-            entries.sort_by_key(|&(first, second, _)| (first, second));
-            let mut edges = Vec::new();
-            let mut iter = entries.into_iter();
-            if let Some((mut cur_a, mut cur_b, mut acc)) = iter.next() {
-                for (next_a, next_b, weight) in iter {
-                    if next_a == cur_a && next_b == cur_b {
-                        acc += weight;
-                    } else {
-                        edges.push((cur_a, cur_b, acc.clamp(MIN_EDGE_WEIGHT, MAX_EDGE_WEIGHT)));
-                        cur_a = next_a;
-                        cur_b = next_b;
-                        acc = weight;
-                    }
-                }
-                edges.push((cur_a, cur_b, acc.clamp(MIN_EDGE_WEIGHT, MAX_EDGE_WEIGHT)));
+        let mut pairs = vec![Vec::new(); shells.len()];
+        for edge in curve_edges(mesh) {
+            let [a, b] = edge.map(|v| twins[v] as usize);
+            if a != b
+                && let Some(shell) = shell_of[a]
+            {
+                let (a, b) = (local_of[a], local_of[b]);
+                pairs[shell].push((a.min(b), a.max(b)));
             }
-            ShellGraph { edges }
-        })
-        .collect()
-}
-
-fn build_curve_graphs(
-    mesh: &Mesh,
-    twins: &[u32],
-    shells: &[Vec<usize>],
-    shell_of: &[Option<usize>],
-    local_of: &[usize],
-) -> Vec<ShellGraph> {
-    let mut raw: Vec<Vec<(usize, usize)>> = vec![Vec::new(); shells.len()];
-    for [raw_a, raw_b] in curve_edges(mesh) {
-        let ga = twins[raw_a] as usize;
-        let gb = twins[raw_b] as usize;
-        if ga == gb {
-            continue;
         }
-        let Some(shell) = shell_of[ga] else {
-            continue;
-        };
-        let la = local_of[ga];
-        let lb = local_of[gb];
-        raw[shell].push((la.min(lb), la.max(lb)));
+        return points
+            .iter()
+            .zip(pairs)
+            .map(|(points, pairs)| ShellGraph::from_local_curves(points, pairs))
+            .collect();
     }
-    raw.into_iter()
-        .enumerate()
-        .map(|(shell, mut pairs)| {
-            pairs.sort_unstable();
-            pairs.dedup();
-            let rows = &shells[shell];
-            let mut len_sum = 0.0_f64;
-            let mut positive_count = 0_u32;
-            let lengths: Vec<f64> = pairs
-                .iter()
-                .map(|&(first, second)| {
-                    let pos_a = Vec3::from(mesh.positions[rows[first]]).as_dvec3();
-                    let pos_b = Vec3::from(mesh.positions[rows[second]]).as_dvec3();
-                    let len = pos_a.distance(pos_b);
-                    if len > 0.0 && len.is_finite() {
-                        len_sum += len;
-                        positive_count += 1;
-                        len
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
-            let mean_len = if positive_count > 0 {
-                len_sum / f64::from(positive_count)
-            } else {
-                1.0
-            };
-            let min_len = CURVE_LEN_FLOOR_SCALE * mean_len;
-            let edges = pairs
-                .into_iter()
-                .zip(lengths)
-                .map(|((first, second), len)| {
-                    let weight = (mean_len / len.max(min_len)).clamp(MIN_EDGE_WEIGHT, MAX_EDGE_WEIGHT);
-                    (first, second, weight)
-                })
-                .collect();
-            ShellGraph { edges }
-        })
+    let mut faces = vec![Vec::new(); shells.len()];
+    for face in mesh.indices.iter() {
+        let corners = face.map(|v| twins[v as usize] as usize);
+        if let Some(shell) = shell_of[corners[0]] {
+            faces[shell].push(corners.map(|v| local_of[v]));
+        }
+    }
+    points
+        .iter()
+        .zip(&faces)
+        .map(|(points, faces)| ShellGraph::from_local_triangles(points, faces))
         .collect()
-}
-
-fn push_undirected(buf: &mut Vec<(usize, usize, f64)>, first: usize, second: usize, weight: f64) {
-    if first != second {
-        buf.push((first.min(second), first.max(second), weight));
-    }
 }
 
 fn same_frame(scale_a: f64, rot_a: DMat3, scale_b: f64, rot_b: DMat3) -> bool {
