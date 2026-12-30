@@ -1,0 +1,32 @@
+name: Bug
+description: Something fails, or the result looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: For a wrong shape, add a picture and say from which camera. A reference from the same camera helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: script
+    attributes:
+      label: The smallest script that shows it
+      description: Please do not attach models or textures from games.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Error or receipt
+      description: The full traceback, or what `print(c.receipt)` and `c.warnings` say.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Commit, operating system and GPU
+      placeholder: 6cc635e, Ubuntu 24.04, RTX 3080 Ti
+    validations:
+      required: true

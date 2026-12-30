@@ -1,3 +1,5 @@
+# `pixi run check-static` and `pixi run test-fast`, split so that a failed lint shows early and the two builds run side by
+# side. GPU, solver and external-tool tests run in the local gate, `pixi run check`. No job here reads a secret.
 name: CI
 
 on:
@@ -10,22 +12,58 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Debug info would fill the runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  static:
-    # Static checks plus fast CPU-only core tests; GPU, solver and external tests run locally.
-    name: Static checks
+  lint:
+    name: Format and lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          submodules: true
-      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+      - &pixi
+        uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
         with:
           pixi-version: v0.84.2
-      - run: pixi run check-static
+          activate-environment: true
+          cache-write: ${{ github.ref == 'refs/heads/main' }}
+      - run: for task in fmt-rs fmt-check lint lint-extra lint-board fmt-cpp deny; do pixi run "$task"; done
+
+  rust:
+    name: Clippy and shaders
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - *pixi
+      - &cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: pixi run clippy
+      - run: pixi run test-wgsl
+
+  python:
+    name: Types and fast tests
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *pixi
+      - *cargo
+      - run: pixi run types
+      - run: pixi run stubtest
       - run: pixi run test-fast
