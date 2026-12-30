@@ -533,7 +533,7 @@ def test_garment_selectors_prefix_normalization_and_spec() -> None:
     folded_exp = garment.garment_fold(tagged, folds={"crease": fold}, pinned=[panel_a_ids[0], panel_a_ids[2]])
     np.testing.assert_array_equal(folded_sel.point["position"], folded_exp.point["position"])
 
-    # draft_from_body accepts face Selector inside panels mapping.
+    # draft_from_body accepts face Selector inside panels mapping AND as a top-level Selector (named 'panel').
     sheet_body = Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]],
         [[0, 1, 4, 3], [1, 2, 5, 4]],
@@ -544,8 +544,13 @@ def test_garment_selectors_prefix_normalization_and_spec() -> None:
     draft_exp, _ = garment.draft_from_body(sheet_body, panels={"front": "left"}, offset_m=0.01)
     np.testing.assert_array_equal(draft_sel.face["id"], draft_exp.face["id"])
     np.testing.assert_allclose(draft_sel.point["position"], draft_exp.point["position"])
+    draft_top, _ = garment.draft_from_body(sheet_body, panels={"exclude": ["right"]}, offset_m=0.01)
+    assert draft_top.face["id"].tolist() == [10]
+    assert draft_top.face["region/panel"].tolist() == [True]
+    with pytest.raises(ValueError, match="cannot mix Selector keys"):
+        garment.draft_from_body(sheet_body, panels={"exclude": ["right"], "front": "left"}, offset_m=0.01)
 
-    # garment_align accepts single-point Selector mappings in pairs and rejects multi-point selectors.
+    # garment_align accepts single-point Selector mappings in pairs and rejects hybrid/extra/missing keys.
     shifted = tagged.replace(point={"position": tagged.point["position"] + np.array([0.0, 0.0, 0.5], dtype=np.float32)})
     aligned, align_rep = garment.garment_align(
         tagged,
@@ -556,6 +561,11 @@ def test_garment_selectors_prefix_normalization_and_spec() -> None:
     np.testing.assert_allclose(aligned.point["position"], shifted.point["position"], atol=1e-6)
     with pytest.raises(ValueError, match="resolved to 2 points, expected 1"):
         garment.garment_align(tagged, pairs=[({"union": ["left_edge"]}, [0, 0, 0])])
+    with pytest.raises(ValueError, match="pairs: selector takes"):
+        garment.garment_align(tagged, pairs=[({"union": ["top_edge"], "point_id": panel_a_ids[0]}, [0, 0, 0])])
+    for bad_map in ({"point_id": panel_a_ids[0], "bogus": 1}, {"foo": 1}, {}):
+        with pytest.raises(ValueError, match="pairs mapping entry"):
+            garment.garment_align(tagged, pairs=[(bad_map, [0, 0, 0])])
 
     # garment_measure normalizes 'region/' prefix in contacts without mutating caller dict.
     body_geom = g.replace(point={"position": g.point["position"] - [0, 0, 0.01]})

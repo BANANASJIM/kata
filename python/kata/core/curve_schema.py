@@ -114,7 +114,7 @@ def _guide(name: str, raw: GuideCurve, anchors: Mapping[str, list[float]]) -> di
 def _guide_start(start: Any, position: Callable[[Any], list[float]], label: str) -> Any:
     if isinstance(start, Mapping):
         if selection.is_selector(start):
-            selection.check_selector(start, label=label)
+            selection.check_selector(start, label=label, edge_pairs=True)
             return start
         return _guide_path(start, position, label)
     if isinstance(start, str):

@@ -211,10 +211,16 @@ def _location(geometry: Geometry, point: Any) -> Any:
         triangle = packing.triangles(geometry)[anchor["face"]]
         return (np.asarray(anchor["barycentric"]) @ positions[triangle]).tolist()
     if isinstance(point, Mapping):
-        if "point_id" not in point and selection.is_selector(point):
+        if selection.is_selector(point):
             point = selection.single_point_id(geometry, point, label="pairs", allow_face_regions=True)
-        else:
+        elif set(point.keys()) == {"point_id"}:
             point = point["point_id"]
+        else:
+            message = (
+                "pairs mapping entry must be {'point_id': id} or a Selector "
+                f"(union/intersect/exclude), got keys {sorted(point)}"
+            )
+            raise ValueError(message)
     if isinstance(point, bool | np.bool_):
         message = f"point_id must be an integer, not bool ({point!r})"
         raise TypeError(message)
@@ -358,20 +364,34 @@ def garment_seam_anchors(
 
 def _panel_faces(
     body: Geometry,
-    panels: Mapping[str, str | Sequence[int | str] | selection.Selector] | str | Sequence[int | str],
+    panels: Mapping[str, str | Sequence[int | str] | selection.Selector]
+    | str
+    | Sequence[int | str]
+    | selection.Selector,
 ) -> tuple[list[str], np.ndarray, list[list[int]]]:
-    if not isinstance(panels, Mapping):
+    panel_map: Mapping[str, Any]
+    if isinstance(panels, Mapping) and selection.is_selector(panels):
+        if panels.keys() - selection.Selector.__annotations__.keys():
+            message = (
+                "panels cannot mix Selector keys (union/intersect/exclude) with panel names; "
+                f"pass a single Selector or {{panel_name: selector}}, got keys {sorted(panels)}"
+            )
+            raise ValueError(message)
+        panel_map = {"panel": panels}
+    elif not isinstance(panels, Mapping):
         name = panels.removeprefix(selection.REGION_PREFIX) if isinstance(panels, str) else "panel"
-        panels = {name: panels}
-    if not panels:
+        panel_map = {name: panels}
+    else:
+        panel_map = dict(panels)
+    if not panel_map:
         message = "panels needs at least one face selection"
         raise ValueError(message)
     labels = np.full(len(body.face["id"]), -1, dtype=np.intp)
     borders = []
-    names = sorted(panels)
+    names = sorted(panel_map)
     for index, name in enumerate(names):
         selection.check_name(name, "panel")
-        ids = packing.parse_uint64_ids(selection.face_ids(body, panels[name]), name=name, allow_empty=False)
+        ids = packing.parse_uint64_ids(selection.face_ids(body, panel_map[name]), name=name, allow_empty=False)
         mask = extract.extract_mask_by_faces(body.face["id"], ids)
         if (labels[mask] >= 0).any():
             message = f"panel {name!r} overlaps another panel, select each face only once"
@@ -457,7 +477,10 @@ def _draft_contact(sheet: Geometry, body: Geometry) -> dict[str, Any]:
 def draft_from_body(  # noqa: PLR0913
     body: Geometry,
     *,
-    panels: Mapping[str, str | Sequence[int | str] | selection.Selector] | str | Sequence[int | str],
+    panels: Mapping[str, str | Sequence[int | str] | selection.Selector]
+    | str
+    | Sequence[int | str]
+    | selection.Selector,
     offset_m: float | Mapping[str, float] = 0.004,
     ease: float | tuple[float, float] = 1.0,
     seams: bool = True,
@@ -466,10 +489,10 @@ def draft_from_body(  # noqa: PLR0913
     """Draft fitted panels from face regions, stable face IDs, or face `Selector` expressions with SLIM rest patterns.
 
     Give each disk a name in `panels` (mapping each panel name to a region name, face ID sequence, or face
-    `Selector`), or pass a single region (its name is kept) or face ID list (named `panel`). Winding sets the
-    outward direction. Smooth a copy of the carrier and its normals for `smooth_iters` passes each. Lift grooves
-    toward that copy before applying positive `offset_m` along the normals, either one distance or a distance per
-    panel.
+    `Selector`), or pass a single region (its name is kept), face ID list, or top-level face `Selector` (named
+    `panel`). Winding sets the outward direction. Smooth a copy of the carrier and its normals for `smooth_iters`
+    passes each. Lift grooves toward that copy before applying positive `offset_m` along the normals, either one
+    distance or a distance per panel.
     `min_gap_m` is the minimum triangle distance to the entire carrier. It can be smaller than the
     offset on curves. Crossings and touching surfaces at the default solver limits are refused.
 

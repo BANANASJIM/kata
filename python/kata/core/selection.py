@@ -465,7 +465,21 @@ def _operands(items: Any, key: str, label: str) -> Sequence[Any]:
     return items
 
 
-def check_selector(expression: Mapping[str, Any], *, label: str) -> None:
+def _check_selector_operand(item: Any, *, label: str, edge_pairs: bool, visit: Callable[[Any], None]) -> None:
+    if isinstance(item, Mapping):
+        visit(item)
+    elif isinstance(item, str):
+        check_name(item.removeprefix(REGION_PREFIX), label)
+    elif edge_pairs:
+        edge = packing.parse_uint64_ids(item, name=label)
+        if len(edge) != _EDGE_COLS:
+            message = f"{label}: expected a pair of point IDs"
+            raise ValueError(message)
+    else:
+        packing.parse_uint64_ids(item, name=label, allow_scalar=True, allow_empty=False)
+
+
+def check_selector(expression: Mapping[str, Any], *, label: str, edge_pairs: bool = False) -> None:
     """Validate selector structure, keys, cycles, and operand types without requiring a Geometry."""
     active: set[int] = set()
 
@@ -485,12 +499,7 @@ def check_selector(expression: Mapping[str, Any], *, label: str) -> None:
                 if key not in node:
                     continue
                 for item in _operands(node[key], key, label):
-                    if isinstance(item, Mapping):
-                        visit(item)
-                    elif isinstance(item, str):
-                        check_name(item.removeprefix(REGION_PREFIX), label)
-                    else:
-                        packing.parse_uint64_ids(item, name=label, allow_scalar=True, allow_empty=False)
+                    _check_selector_operand(item, label=label, edge_pairs=edge_pairs, visit=visit)
         finally:
             active.remove(id(node))
 

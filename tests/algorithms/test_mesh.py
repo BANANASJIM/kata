@@ -3724,7 +3724,28 @@ def test_mesh_domain_selectors_landmarks_extract_repetition_and_specs() -> None:
         assert rep[key]["point_ids"] == rep["direct"]["point_ids"]
         assert rep[key]["centers"] == rep["direct"]["centers"]
 
-    # 4. kata.spec exposes Selector across updated mesh steps & queries.
+    # Stripping 'region/' checks 'only_face' (not 'region/only_face') and detects grid+line collisions.
+    strip_face = strip.replace(face={"region/only_face": [True, False]})
+    with pytest.raises(ValueError, match="patch 'only_face' needs a face region and a root edge line"):
+        mesh.repetition_report(strip_face, tracks={"bad": "region/only_face"})
+    colliding, _ = mesh.tag_region(strip, "panel", faces=[0, 1])
+    colliding, _ = mesh.tag_region(colliding, "panel/root", line=[10, 20, 30])
+    colliding, _ = mesh.tag_region(colliding, "panel", line=[10, 40])
+    with pytest.raises(ValueError, match=r"matches both a quad-grid patch and an edge line.*'union': \['panel'\]"):
+        mesh.repetition_report(colliding, tracks={"x": "panel"})
+    via_sel = mesh.repetition_report(colliding, tracks={"x": {"union": ["panel"]}}, samples=3)["tracks"]["tracks"]["x"]
+    assert via_sel["point_ids"] == [10, 40]
+
+    # 4. tag_region: border empty/invalid selector errors + points Selector with face region.
+    with pytest.raises(ValueError, match="border: selector matched no edges"):
+        mesh.tag_region(g, "empty_border", border={"union": ["e0"], "exclude": ["e0"]})
+    with pytest.raises(ValueError, match="border"):
+        mesh.tag_region(g, "bad_border", border=[[10, 20, 30]])
+    tagged_pt_sel, pt_rep = mesh.tag_region(g, "from_tri0", points={"union": ["tri0"]})
+    assert pt_rep["faces"] == 2
+    assert tagged_pt_sel.face["region/from_tri0"].tolist() == [True, True]
+
+    # 5. kata.spec exposes Selector across updated mesh steps & queries.
     for algo_id in (
         "flip_faces",
         "locate",

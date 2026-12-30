@@ -435,6 +435,20 @@ def test_is_selector_check_selector_and_region_name() -> None:
         with pytest.raises((TypeError, ValueError), match="sel"):
             selection.check_selector(bad, label="sel")
 
+    # edge_pairs=True enforces length-2 uint64 pairs for non-str/non-mapping operands.
+    selection.check_selector(
+        {"union": ["a", [10, 20]], "exclude": [{"intersect": ["b", [30, 40]]}]}, label="ep", edge_pairs=True
+    )
+    for bad_edge_sel in (
+        {"union": [10, 20]},
+        {"union": [[1, 2, 3]]},
+        {"union": [[1]]},
+        {"exclude": [[1, -2]]},
+        {"exclude": [[1, True]]},
+    ):
+        with pytest.raises((TypeError, ValueError), match="ep"):
+            selection.check_selector(bad_edge_sel, label="ep", edge_pairs=True)
+
     assert selection.region_name("cheek") == "cheek"
     assert selection.region_name("region/cheek") == "cheek"
     with pytest.raises(TypeError, match="my_reg must be a str"):

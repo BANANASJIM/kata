@@ -1007,6 +1007,10 @@ def test_body_selectors_and_unknown_cuff_id_errors() -> None:
 
     with pytest.raises(ValueError, match="unknown cuff point ID"):
         body.cuff_check(torso, cuffs={"bad": [0, 1, 99999]})
+    with pytest.raises(ValueError, match="not a bare Selector"):
+        body.cuff_check(torso, cuffs={"union": ["neck_a", "neck_b"]})
+    with pytest.raises(ValueError, match="not a bare Selector"):
+        body.cuff_check(torso, reference=head, reference_cuffs={"exclude": ["base_a"]})
 
     # 3. body_proportion with Selector pinned_cuffs (including mirror=True) and unknown ID -> ValueError.
     arm_l = _quad_tube([0.05, 0.05, 0.05], [0.0, 0.5, 1.0], x_center=0.3, segs=8)
@@ -1043,6 +1047,8 @@ def test_body_selectors_and_unknown_cuff_id_errors() -> None:
     np.testing.assert_allclose(res_sel["skin"].point["position"][pos[:, 1] > 0.99], pos[pos[:, 1] > 0.99], atol=0.0)
     with pytest.raises(ValueError, match="unknown cuff point ID"):
         body.body_proportion(layout=arm_layout, controls={}, skin=arms, pinned_cuffs={"bad": [99999]})
+    with pytest.raises(ValueError, match="not a bare Selector"):
+        body.body_proportion(layout=arm_layout, controls={}, skin=arms, pinned_cuffs={"exclude": ["wrist_l"]})
 
     for algo_id in ("body_proportion", "cuff_check", "muscle_profile", "muscle_shape"):
         assert "Selector" in kata.spec(algo_id)["schemas"], algo_id

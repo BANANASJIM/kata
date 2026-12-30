@@ -2368,7 +2368,7 @@ def clearance(
     *,
     clearance_m: float | ArrayLike,
     region: str | None = None,
-    ids: str | Sequence[int | str] | selection.Selector | None = None,
+    ids: int | str | Sequence[int | str] | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`.
 
@@ -2400,15 +2400,9 @@ def clearance(
     rows = packing.id_rows(point_ids, mesh["point_ids"])
     mask: list[bool] | None = None
     if ids is not None:
-        by_id = packing.rows_by_id(point_ids)
-        selected = np.zeros(point_count, dtype=bool)
-        for pid in selection.point_ids(geometry, ids, label="ids", allow_face_regions=True):
-            found = by_id.get(int(pid))
-            if found is None:
-                message = f"unknown point ID {pid}"
-                raise ValueError(message)
-            selected[found[-1]] = True
-        mask = [bool(v) for v in selected[rows]]
+        resolved = selection.point_ids(geometry, ids, label="ids", allow_face_regions=True)
+        matched_rows, _ = selection.lookup_ids(point_ids, resolved, name="ids", label="point", allow_scalar=True)
+        mask = np.isin(mesh["point_ids"], point_ids[matched_rows]).tolist()
 
     wanted = [float(v) for v in per_point[rows]]
     cleared, report = native.surface_clearance(mesh, packing.surface(surface), wanted, region=target_region, mask=mask)
@@ -2638,6 +2632,14 @@ def _parting_edges_payload(surface: Geometry, parting_edges: Any) -> list[list[i
     if parting_edges is None:
         return None
     resolved = selection.edge_ids(surface, parting_edges, label="parting_edges")
+    if isinstance(resolved, str | bytes | bytearray | Mapping) or not isinstance(resolved, Sequence | np.ndarray):
+        message = (
+            f"parting_edges must be line names, pairs of point IDs, or an edge Selector, got {type(resolved).__name__}"
+        )
+        raise TypeError(message)
+    if isinstance(resolved, np.ndarray) and resolved.ndim == 0:
+        message = "parting_edges must be line names, pairs of point IDs, or an edge Selector, got 0D array"
+        raise TypeError(message)
     payload: list[list[int]] = []
     for pair in resolved:
         ids = packing.parse_uint64_ids(pair, name="parting_edges", allow_empty=False)

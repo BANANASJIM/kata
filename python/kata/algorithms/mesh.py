@@ -1319,7 +1319,7 @@ def _chosen_faces(geometry: Geometry, faces: Any, points: Any, *, all_points: bo
     if faces is not None:
         wanted = packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces", allow_empty=True)
         return mesh_extract.tag_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
-    given = selection.point_ids(geometry, points, label="points")
+    given = selection.point_ids(geometry, points, label="points", allow_face_regions=isinstance(points, Mapping))
     wanted = packing.parse_uint64_ids(given, name="points", allow_empty=True)
     return mesh_extract.tag_mask_by_points(_tables(geometry), wanted, all_points=all_points)
 
@@ -1328,7 +1328,20 @@ def _inside(
     geometry: Geometry, border: str | Sequence[str] | selection.Selector, seeds: NDArray[np.bool_] | None
 ) -> NDArray[np.bool_]:
     pairs = selection.edge_ids(geometry, border, label="border")
-    rows, _ = selection.lookup_ids(geometry.point["id"], np.asarray(pairs, dtype=np.uint64).ravel(), name="border")
+    if isinstance(pairs, (str, bytes, bytearray, Mapping)) or not isinstance(pairs, Sequence | np.ndarray):
+        message = f"border must be line names, pairs of point IDs, or an edge Selector, got {type(pairs).__name__}"
+        raise TypeError(message)
+    if len(pairs) == 0:
+        message = "border: selector matched no edges" if isinstance(border, Mapping) else "border must not be empty"
+        raise ValueError(message)
+    flat: list[int] = []
+    for pair in pairs:
+        ids = packing.parse_uint64_ids(pair, name="border", allow_empty=False)
+        if len(ids) != 2:  # noqa: PLR2004
+            message = f"border entries must be pairs of point IDs, got length {len(ids)}"
+            raise ValueError(message)
+        flat.extend((int(ids[0]), int(ids[1])))
+    rows, _ = selection.lookup_ids(geometry.point["id"], flat, name="border", label="point", allow_empty=False)
     return mesh_extract.mask_inside_border(_tables(geometry), rows.reshape(-1, 2), seeds)
 
 
@@ -1748,6 +1761,14 @@ def _patch_profiles(
     return centers, {"width": width, "bow": bow}
 
 
+def _is_edge_line(geometry: Geometry, name: str) -> bool:
+    try:
+        selection.region_edge_chain(geometry, name, label="tracks")
+    except ValueError:
+        return False
+    return True
+
+
 def _track_source(
     geometry: Geometry, source: _Track
 ) -> tuple[NDArray[np.uint64], NDArray[np.float64], dict[str, NDArray[np.float64]]]:
@@ -1758,19 +1779,22 @@ def _track_source(
         chain, _ = selection.chain_ids(geometry, source, label="tracks")
         path_ids = chain
     elif isinstance(source, str):
-        bare = source.removeprefix(selection.REGION_PREFIX)
+        bare = selection.region_name(source, label="tracks")
         tag = f"{selection.REGION_PREFIX}{bare}"
-        if tag in geometry.face and f"{tag}/root" in geometry.edge:
+        has_grid = tag in geometry.face and f"{tag}/root" in geometry.edge
+        has_edge = tag in geometry.edge
+        if has_grid and has_edge and _is_edge_line(geometry, bare):
+            msg = (
+                f"tracks: {source!r} matches both a quad-grid patch and an edge line; "
+                f"use {{'union': [{bare!r}]}} for the edge line"
+            )
+            raise ValueError(msg)
+        if has_grid or not has_edge:
             patch = ordered_grid.resolve(point_ids, geometry.corner, geometry.face, geometry.edge, bare)
             centers, profiles = _patch_profiles(xyz[patch.points], forward=patch.forward)
             return point_ids[patch.points], centers, profiles
-        if bare and tag in geometry.edge:
-            chain, _ = selection.chain_ids(geometry, source, label="tracks")
-            path_ids = chain
-        else:
-            patch = ordered_grid.resolve(point_ids, geometry.corner, geometry.face, geometry.edge, source)
-            centers, profiles = _patch_profiles(xyz[patch.points], forward=patch.forward)
-            return point_ids[patch.points], centers, profiles
+        chain, _ = selection.chain_ids(geometry, source, label="tracks")
+        path_ids = chain
     elif len(source) and isinstance(source[0], str):
         chain, _ = selection.chain_ids(geometry, source, label="tracks")
         path_ids = chain

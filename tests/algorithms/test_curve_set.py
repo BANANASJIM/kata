@@ -241,6 +241,8 @@ def test_curve_set_supports_selector_and_multi_line_start_and_named_at() -> None
     for bad_spec in (
         {"points": [[0, 0, 0], [1, 0, 0]], "start": {"union": []}},
         {"points": [[0, 0, 0], [1, 0, 0]], "start": {"union": ["a"], "intersect": ["b"]}},
+        {"points": [[0, 0, 0], [1, 0, 0]], "start": {"union": [10, 20]}},
+        {"points": [[0, 0, 0], [1, 0, 0]], "start": {"union": [[1, 2, 3]]}},
         {"points": [[0, 0, 0], [1, 0, 0]], "start": ["left_half", 12]},
         {"points": [[0, 0, 0], [1, 0, 0]], "start": ["region/"]},
         {"points": [[0, 0, 0], [1, 0, 0]], "at": {"0": ""}},

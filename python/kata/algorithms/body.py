@@ -69,6 +69,12 @@ def _cuff_chains(
     if isinstance(cuffs, str | bytes | bytearray) or not isinstance(cuffs, Mapping | Sequence):
         message = f"{label} must be a sequence or mapping of cuff names/point IDs, got {type(cuffs).__name__}"
         raise TypeError(message)
+    if isinstance(cuffs, Mapping) and selection.is_selector(cuffs):
+        message = (
+            f"{label}: pass a named cuff mapping (e.g. {{'neck': selector}}) or a sequence of cuffs "
+            f"(e.g. [selector]), not a bare Selector with keys {sorted(cuffs)}"
+        )
+        raise ValueError(message)
     items: list[tuple[str, str | Sequence[int | str] | selection.Selector]] = (
         [(str(k), v) for k, v in cuffs.items()]
         if isinstance(cuffs, Mapping)
@@ -130,6 +136,12 @@ def body_proportion(  # noqa: PLR0913
                 f"pinned_cuffs must be a sequence or mapping of cuff names/point IDs, got {type(pinned_cuffs).__name__}"
             )
             raise TypeError(message)
+        if isinstance(pinned_cuffs, Mapping) and selection.is_selector(pinned_cuffs):
+            message = (
+                "pinned_cuffs: pass a named cuff mapping (e.g. {'neck': selector}) or a sequence "
+                f"(e.g. [selector]), not a bare Selector with keys {sorted(pinned_cuffs)}"
+            )
+            raise ValueError(message)
         items: list[tuple[str, str | Sequence[int | str] | selection.Selector]] = (
             [(str(k), v) for k, v in pinned_cuffs.items()]
             if isinstance(pinned_cuffs, Mapping)
