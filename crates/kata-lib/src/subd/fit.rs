@@ -1745,9 +1745,12 @@ pub fn measure(
     report["reach_m"] = json!(goal.undecided(&look)?);
     report["edge_m"] = json!(goal.edge);
     report["crossings"] = goal.crossings_on(&look)?;
+    report["cage_crossings"] = goal.cage_crossings_on(&look)?;
     if target.is_some() {
         report["against"] = goal.offs(&look)?;
         if let Some(word) = goal.strangers() {
+            report["warnings"] = json!([word]);
+        } else if let Some(word) = goal.off_target_warning(&goal.off_target_curves(&look)?) {
             report["warnings"] = json!([word]);
         }
     }

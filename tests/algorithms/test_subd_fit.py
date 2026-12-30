@@ -235,3 +235,85 @@ def test_subd_fit_mirror_mirrors_one_sided_region_settings() -> None:
     assert rep_one["regions"]["eye.L"]["tolerance_m"] == rep_one["regions"]["eye.R"]["tolerance_m"]
     pos_t = target_one.point["position"].reshape(n, n, 3)
     np.testing.assert_array_equal(pos_t, pos_t[:, ::-1] * [-1, 1, 1])
+
+
+def test_subd_fit_and_measure_audit_control_cage_self_intersections() -> None:
+    lower = surface.subd_cage([[[x * 0.01, y * 0.01, 0.0] for x in range(5)] for y in range(5)])
+    upper = surface.subd_cage([[[x * 0.01 + 0.0035, y * 0.01 + 0.0035, 0.008] for x in range(5)] for y in range(5)])
+    cage, _ = mesh.combine(lower=lower, upper=upper)
+    assert isinstance(cage, Geometry)
+
+    pos0 = cage.point["position"]
+    ids0 = cage.point["id"]
+    lower_mask = np.isclose(pos0[:, 2], 0.0)
+    center_row = int(np.flatnonzero(lower_mask & np.isclose(pos0[:, 0], 0.02) & np.isclose(pos0[:, 1], 0.02))[0])
+    center_id = int(ids0[center_row])
+    fixed_ids = [int(pid) for pid in ids0 if int(pid) != center_id]
+
+    # Pulling the center limit point to z=4.8 mm while its neighbors stay fixed at z=0 forces its control vertex to
+    # overshoot to 9/4 * 4.8 = 10.8 mm past the upper sheet at 8 mm, while the L2 limit surface stays clear below it.
+    settings = {
+        "points": {center_id: [0.02, 0.02, 0.0048]},
+        "fixed": fixed_ids,
+        "tolerance_m": 1e-4,
+        "settle": True,
+    }
+    fitted, report = surface.subd_fit(cage, settings=settings)
+    assert fitted.point["position"][center_row, 2] > 0.009
+    assert report["crossings"] == []
+    assert len(report["cage_crossings"]) == 1
+    crossing = report["cage_crossings"][0]
+    assert crossing["between"] == ["lower", "upper"]
+    assert crossing["on_start"] is False
+    assert crossing["face_ids"]
+    assert set(crossing["face_ids"]) <= set(cage.face["id"].tolist())
+    warnings = report.get("warnings", [])
+    assert any("the control cage self-intersects where the start does not:" in w for w in warnings)
+    assert not any("passes through itself" in w for w in warnings)
+
+    measured = surface.subd_measure(fitted, start=cage, settings=settings)
+    assert measured["crossings"] == []
+    assert measured["cage_crossings"] == report["cage_crossings"]
+
+    # Starting from the already-crossed cage marks on_start=True and suppresses the new crossing warning.
+    _, again = surface.subd_fit(fitted, settings=settings)
+    assert again["cage_crossings"][0]["on_start"] is True
+    assert not any("control cage self-intersects" in w for w in again.get("warnings", []))
+
+
+def test_subd_fit_and_measure_warn_on_isolated_off_target_curve_without_conflicts() -> None:
+    cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0.0] for x in range(7)] for y in range(7)])
+    target = surface.subd_evaluate(cage)[0]
+    ids = cage.point["id"].reshape(7, 7)
+
+    def row_spec(row: int, z: float) -> dict[str, object]:
+        return {
+            "points": [[x * 0.01, row * 0.01, z] for x in range(7)],
+            "start": ids[row].tolist(),
+            "tolerance_m": 5e-4,
+        }
+
+    settings = {
+        "backend": "cpu",
+        "curves": {
+            "row1": row_spec(1, 0.0),
+            "row2": row_spec(2, 0.0),
+            "row4": row_spec(4, 0.006),
+            "row5": row_spec(5, 0.0),
+        },
+    }
+    fitted, report = surface.subd_fit(cage, target, settings=settings)
+    assert report["conflicts"] == []
+    assert len(report["off_target_curves"]) == 1
+    entry = report["off_target_curves"][0]
+    assert entry["curve"] == "row4"
+    assert entry["off_m"] > 0.005
+    assert entry["limit_m"] > 0.0
+    assert any("off the target surface" in w and "row4" in w for w in report.get("warnings", []))
+    assert not any("or more off it" in w for w in report.get("warnings", []))
+
+    measured = surface.subd_measure(fitted, target, start=cage, settings=settings)
+    assert measured["off_target_curves"] == report["off_target_curves"]
+    assert any("off the target surface" in w and "row4" in w for w in measured.get("warnings", []))
+    measured_no_target = surface.subd_measure(fitted, start=cage, settings=settings)
+    assert measured["curves"] == measured_no_target["curves"]

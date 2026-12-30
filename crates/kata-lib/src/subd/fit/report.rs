@@ -81,7 +81,7 @@ pub(super) struct Look<'a> {
     against: OnceCell<Against>,
     pub(super) tracks: Vec<Track<'a>>,
     /// The tracks, and where a place of a curve is further from the surface than the surface there is from the curve.
-    full: Vec<Track<'a>>,
+    pub(super) full: Vec<Track<'a>>,
 }
 
 impl<'a> Look<'a> {
@@ -315,6 +315,7 @@ impl Goal<'_> {
         let positions = look.grid.surface.positions(x);
         let bends = self.bends(look, &positions)?;
         let crossings = self.crossings(look, &positions)?;
+        let cage_crossings = self.cage_crossings(look)?;
         let (folded, word) = self.folded(look, &positions, &crossings);
         let mut warnings = self.guesses(sites, near);
         if let Some(word) = self.units(tracks) {
@@ -329,6 +330,8 @@ impl Goal<'_> {
             if let Some(word) = self.strangers() {
                 warnings.push(word);
             } else {
+                let off_target = self.off_target_curves(look)?;
+                warnings.extend(self.off_target_warning(&off_target));
                 let held = self.held(history);
                 let missed = self.missed(look, &conflicts, &explained, report, &held);
                 let (stopped, off) = self.apart(look, &held)?;
@@ -348,6 +351,7 @@ impl Goal<'_> {
         }
         let broken = crossings
             .iter()
+            .chain(&cage_crossings)
             .filter(|c| !c.on_start)
             .flat_map(|c| &c.faces)
             .chain(&folded);
@@ -363,6 +367,8 @@ impl Goal<'_> {
         report["waves"] = self.waved(look, &self.waves(&bends));
         warnings.extend(self.through(&crossings));
         report["crossings"] = crossings.iter().map(|c| c.json(&self.cage.face_ids)).collect();
+        warnings.extend(self.cage_through(&cage_crossings));
+        report["cage_crossings"] = cage_crossings.iter().map(|c| c.json(&self.cage.face_ids)).collect();
         warnings.extend(word);
         report["folded_face_ids"] = folded.iter().map(|&f| self.cage.face_ids[f]).collect();
         report["conflicts"] = conflicts.iter().map(Conflict::json).collect();
@@ -585,13 +591,37 @@ impl Goal<'_> {
         Ok(found.iter().map(|c| c.json(&self.cage.face_ids)).collect())
     }
 
+    pub(super) fn cage_crossings_on(&self, look: &Look) -> Result<Value, String> {
+        let found = self.cage_crossings(look)?;
+        Ok(found.iter().map(|c| c.json(&self.cage.face_ids)).collect())
+    }
+
     fn crossings(&self, look: &Look, positions: &[DVec3]) -> Result<Vec<Crossing>, String> {
         let surface = &look.grid.surface;
         let start = look.grid.source_positions(&self.cage.positions);
         let part = |face| self.part(face, look);
-        crossings(self.cage, surface, [&start, positions], None, part, |at| {
-            self.counts(at)
-        })
+        crossings(
+            self.cage,
+            &surface.faces,
+            |f| surface.parents[f],
+            [&start, positions],
+            None,
+            part,
+            |at| self.counts(at),
+        )
+    }
+
+    fn cage_crossings(&self, look: &Look) -> Result<Vec<Crossing>, String> {
+        let part = |face| self.part(face, look);
+        crossings(
+            self.cage,
+            &self.cage.faces,
+            |f| f,
+            [&self.cage.positions, look.x],
+            None,
+            part,
+            |at| self.counts(at),
+        )
     }
 
     /// A word about the places where the surface came to pass through itself.
@@ -603,6 +633,21 @@ impl Goal<'_> {
         (!new.is_empty()).then(|| {
             format!(
                 "the surface passes through itself where the start does not: {}; look there, then check the start of the curves around it, or add one that guides those faces",
+                list(new)
+            )
+        })
+    }
+
+    /// A word about the places where the control cage came to self-intersect.
+    fn cage_through(&self, crossings: &[Crossing]) -> Option<String> {
+        let new: Vec<_> = crossings
+            .iter()
+            .filter(|c| !c.on_start)
+            .map(|c| format!("{} {}", c.name(), self.whereabouts(c.at)))
+            .collect();
+        (!new.is_empty()).then(|| {
+            format!(
+                "the control cage self-intersects where the start does not: {}; inspect cage_crossings face_ids with mesh.locate and check nearby curve starts or support loops",
                 list(new)
             )
         })

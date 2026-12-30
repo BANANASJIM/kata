@@ -978,3 +978,435 @@ fn mirrored_cover_handles_feature_vs_coarse_tolerance_and_alias_feature_dominanc
     assert!(g_alias.patches[g_alias.owner[1]].tolerance < 0.0005);
     assert_eq!(g_alias.patches[g_alias.owner[1]].weight, 4.0);
 }
+
+fn two_sheet_mesh(nx: usize, ny: usize, step: f32, gap_z: f32, centered: bool) -> Mesh {
+    let half_x = if centered { (nx - 1) as f32 * 0.5 } else { 0.0 };
+    let mut pts = Vec::with_capacity(2 * nx * ny);
+    let mut indices = Vec::with_capacity(4 * (nx - 1) * (ny - 1));
+    let mut sizes = Vec::with_capacity(2 * (nx - 1) * (ny - 1));
+    let mut lower_tris = Vec::new();
+    let mut upper_tris = Vec::new();
+    for (sheet, z) in [(0_usize, 0.0_f32), (1_usize, gap_z)] {
+        let base = u32::try_from(pts.len()).expect("u32");
+        let stride = u32::try_from(nx).expect("u32");
+        // Offset the upper grid slightly while preserving X=0 symmetry so edges pierce triangle interiors cleanly.
+        let (x_step, x_off, y_off) = if sheet == 0 {
+            (step, 0.0, 0.0)
+        } else if centered {
+            (step * 1.15, 0.0, step * 0.35)
+        } else {
+            (step, step * 0.35, step * 0.35)
+        };
+        for y in 0..ny {
+            for x in 0..nx {
+                pts.push([
+                    (x as f32 - half_x).mul_add(x_step, x_off),
+                    (y as f32).mul_add(step, y_off),
+                    z,
+                ]);
+            }
+        }
+        for y in 0..ny - 1 {
+            for x in 0..nx - 1 {
+                let a = base + u32::try_from(y * nx + x).expect("u32");
+                let b = a + 1;
+                let c = a + stride + 1;
+                let d = a + stride;
+                let t0 = u32::try_from(indices.len()).expect("u32");
+                indices.push([a, b, c]);
+                indices.push([a, c, d]);
+                sizes.push(4_u32);
+                let bucket = if sheet == 0 { &mut lower_tris } else { &mut upper_tris };
+                bucket.extend([t0, t0 + 1]);
+            }
+        }
+    }
+    let face_ids: Vec<u64> = (1000..1000 + sizes.len() as u64).collect();
+    let mut mesh = Mesh {
+        positions: pts.into(),
+        indices: indices.into(),
+        polygon_sizes: Some(sizes.into()),
+        face_ids: Some(face_ids.into()),
+        ..Mesh::default()
+    };
+    mesh.regions.insert("lower".into(), lower_tris.into());
+    mesh.regions.insert("upper".into(), upper_tris.into());
+    mesh
+}
+
+#[test]
+fn cage_crossings_catches_control_cage_self_intersection_when_limit_surface_is_clear() {
+    let start_mesh = two_sheet_mesh(5, 5, 0.01, 0.008, false);
+    let cage = Cage::new(&start_mesh).expect("two sheets");
+    let settings = Settings {
+        points: vec![(12, [0.02, 0.02, 0.0048])],
+        ..Settings::default()
+    };
+    let goal = Goal::new(&cage, None, &settings).expect("goal");
+    let grid = goal.sample(2).expect("grid");
+    let mut x = cage.positions.clone();
+    // Control vertex overshoots past the upper sheet (z = 0.008) while the L2 limit peak stays at 4/9 * 0.011 = 0.00489.
+    x[12].z = 0.011;
+    let look = Look::new(&goal, &grid, &[], &x).expect("look");
+    let mut report = goal.audit(&look, None).expect("audit");
+    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+
+    assert_eq!(report["crossings"], json!([]));
+    let cage_crossings = report["cage_crossings"].as_array().expect("cage_crossings");
+    assert_eq!(cage_crossings.len(), 1, "{report}");
+    let entry = &cage_crossings[0];
+    assert_eq!(entry["between"], json!(["lower", "upper"]));
+    assert_eq!(entry["on_start"], json!(false));
+    let face_ids: Vec<u64> = entry["face_ids"]
+        .as_array()
+        .expect("face_ids")
+        .iter()
+        .map(|v| v.as_u64().expect("u64"))
+        .collect();
+    assert!(face_ids.len() >= 2);
+    assert!(face_ids.iter().all(|id| cage.face_ids.contains(id)));
+
+    let warnings = report["warnings"].to_string();
+    assert!(
+        warnings.contains("the control cage self-intersects where the start does not:")
+            && warnings.contains("lower through upper"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("passes through itself"), "{warnings}");
+
+    // measure() matches subd_fit's cage_crossings report.
+    let mut moved_mesh = start_mesh.clone();
+    std::sync::Arc::make_mut(&mut moved_mesh.positions)[12][2] = 0.011;
+    let measured = measure(&moved_mesh, Some(&start_mesh), None, &settings, 2, None).expect("measure");
+    assert_eq!(measured["crossings"], json!([]));
+    assert_eq!(measured["cage_crossings"], report["cage_crossings"]);
+}
+
+#[test]
+fn cage_crossings_suppresses_on_start_handles_mixed_polygons_and_deduplicates_mirror() {
+    // 1. on_start: true reports the crossing without emitting a new warning.
+    let mut pre_crossed = two_sheet_mesh(5, 5, 0.01, 0.008, false);
+    std::sync::Arc::make_mut(&mut pre_crossed.positions)[12][2] = 0.011;
+    let cage = Cage::new(&pre_crossed).expect("pre-crossed cage");
+    let settings = Settings {
+        points: vec![(12, [0.02, 0.02, 0.0048])],
+        ..Settings::default()
+    };
+    let goal = Goal::new(&cage, None, &settings).expect("goal");
+    let grid = goal.sample(2).expect("grid");
+    let look = Look::new(&goal, &grid, &[], &cage.positions).expect("look");
+    let mut report = goal.audit(&look, None).expect("audit");
+    goal.review(&look, &cage.positions, &[], &mut report).expect("review");
+    let entries = report["cage_crossings"].as_array().expect("cage_crossings");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["on_start"], json!(true));
+    assert!(
+        !report["warnings"].to_string().contains("control cage self-intersects"),
+        "{report}"
+    );
+
+    // 2. Mixed triangles (lower sheet) and quads (upper sheet) fan-triangulate consistently.
+    let mut mixed = two_sheet_mesh(5, 5, 0.01, 0.008, false);
+    let lower_quads = 16_usize;
+    let upper_quads = 16_usize;
+    let mut mixed_sizes = Vec::with_capacity(2 * lower_quads + upper_quads);
+    mixed_sizes.extend(std::iter::repeat_n(3_u32, 2 * lower_quads));
+    mixed_sizes.extend(std::iter::repeat_n(4_u32, upper_quads));
+    let mixed_face_ids: Vec<u64> = (2000..2000 + mixed_sizes.len() as u64).collect();
+    mixed.polygon_sizes = Some(mixed_sizes.into());
+    mixed.face_ids = Some(mixed_face_ids.into());
+    let mixed_cage = Cage::new(&mixed).expect("mixed cage");
+    let mixed_goal = Goal::new(&mixed_cage, None, &settings).expect("mixed goal");
+    let mixed_grid = mixed_goal.sample(2).expect("mixed grid");
+    let mut mx = mixed_cage.positions.clone();
+    mx[12].z = 0.011;
+    let mlook = Look::new(&mixed_goal, &mixed_grid, &[], &mx).expect("mixed look");
+    let mut mreport = mixed_goal.audit(&mlook, None).expect("mixed audit");
+    mixed_goal
+        .review(&mlook, &mixed_cage.positions, &[], &mut mreport)
+        .expect("mixed review");
+    let mcross = mreport["cage_crossings"].as_array().expect("mixed cage_crossings");
+    assert_eq!(mcross.len(), 1);
+    assert_eq!(mcross[0]["between"], json!(["lower", "upper"]));
+    assert_eq!(mcross[0]["on_start"], json!(false));
+    let mfaces: Vec<u64> = mcross[0]["face_ids"]
+        .as_array()
+        .expect("face_ids")
+        .iter()
+        .map(|v| v.as_u64().expect("u64"))
+        .collect();
+    assert!(mfaces.iter().any(|&id| id < 2000 + 2 * lower_quads as u64));
+    assert!(mfaces.iter().any(|&id| id >= 2000 + 2 * lower_quads as u64));
+
+    // 3. mirror: true deduplicates symmetric +/-X cage crossings to the +X side.
+    let sym = two_sheet_mesh(7, 5, 0.01, 0.008, true);
+    let sym_cage = Cage::new(&sym).expect("sym cage");
+    let sym_settings = Settings {
+        mirror: true,
+        points: vec![(19, [0.02, 0.02, 0.0048])],
+        ..Settings::default()
+    };
+    let sym_goal = Goal::new(&sym_cage, None, &sym_settings).expect("sym goal");
+    let sym_grid = sym_goal.sample(2).expect("sym grid");
+    let mut sx = sym_cage.positions.clone();
+    // Row 2, col 1 (x = -0.02, idx 15) and col 5 (x = +0.02, idx 19).
+    sx[15].z = 0.011;
+    sx[19].z = 0.011;
+    let slook = Look::new(&sym_goal, &sym_grid, &[], &sx).expect("sym look");
+    let mut sreport = sym_goal.audit(&slook, None).expect("sym audit");
+    sym_goal
+        .review(&slook, &sym_cage.positions, &[], &mut sreport)
+        .expect("sym review");
+    let scross = sreport["cage_crossings"].as_array().expect("sym cage_crossings");
+    assert_eq!(scross.len(), 1);
+    let at_x = scross[0]["at_m"][0].as_f64().expect("at_m.x");
+    assert!(at_x > 0.01, "expected +X deduplicated crossing, got {scross:?}");
+    for id in scross[0]["face_ids"].as_array().expect("face_ids") {
+        let fid = id.as_u64().expect("fid");
+        let f = sym_cage.face_ids.iter().position(|&k| k == fid).expect("face");
+        let cx = sym_cage.faces[f].iter().map(|&i| sx[i].x).sum::<f64>() / sym_cage.faces[f].len() as f64;
+        assert!(
+            cx > 0.0,
+            "expected only +X faces in mirrored cage_crossings, got cx={cx}"
+        );
+    }
+}
+
+fn eval_mesh(mesh: &Mesh) -> Mesh {
+    let ev = evaluate(mesh, 2).expect("evaluate mesh");
+    Mesh {
+        positions: ev.positions,
+        indices: ev.indices,
+        ..Mesh::default()
+    }
+}
+
+fn row_chain(r: usize, n: usize) -> Vec<usize> {
+    (0..n).map(|x| r * n + x).collect()
+}
+
+fn row_curve(r: usize, n: usize, z: f64) -> crate::subd::curve::Curve {
+    let pts: Vec<[f64; 3]> = (0..n).map(|x| [x as f64 * 0.01, r as f64 * 0.01, z]).collect();
+    through(&pts).expect("row curve")
+}
+
+#[test]
+fn off_target_curves_catches_isolated_curve_and_localized_bulge() {
+    let mesh = grid_mesh(7, 0.01);
+    let target = eval_mesh(&mesh);
+
+    // 1. 1 of 4 curves uniformly off-target by 6 mm (> 2 mm limit): per-curve warning without strangers().
+    let mut curves = BTreeMap::new();
+    for (name, r, z) in [("r1", 1, 0.0), ("r2", 2, 0.0), ("r4", 4, 0.006), ("r5", 5, 0.0)] {
+        curves.insert(name.into(), lines::Spec::on(row_chain(r, 7), row_curve(r, 7, z), 5e-4));
+    }
+    let settings = Settings {
+        backend: Backend::Cpu,
+        curves,
+        ..Settings::default()
+    };
+    let (fitted, report) = fit(&mesh, Some(&target), &settings).expect("fit");
+    let measured = measure(&fitted, Some(&mesh), Some(&target), &settings, 2, None).expect("measure");
+    for rep in [&report, &measured] {
+        let off = rep["off_target_curves"].as_array().expect("off_target_curves");
+        assert_eq!(off.len(), 1, "{rep}");
+        assert_eq!(off[0]["curve"], json!("r4"));
+        assert!(off[0]["off_m"].as_f64().expect("off_m") > 0.005);
+        assert!(off[0]["limit_m"].as_f64().expect("limit_m") > 0.0);
+        let warnings = rep["warnings"].to_string();
+        assert!(
+            warnings.contains("off the target surface") && warnings.contains("r4"),
+            "{warnings}"
+        );
+        assert!(!warnings.contains("or more off it"), "{warnings}");
+    }
+
+    // 2. Localized ~30% off-target bulge on 1 single curve: caught by off_target_curves while strangers() stays silent.
+    let big = grid_mesh(9, 0.01);
+    let big_target = eval_mesh(&big);
+    let bulge_pts: Vec<[f64; 3]> = (0..9)
+        .map(|x| {
+            let z = if (3..=5).contains(&x) { 0.006 } else { 0.0 };
+            [f64::from(x) * 0.01, 0.04, z]
+        })
+        .collect();
+    let bulge_settings = Settings {
+        backend: Backend::Cpu,
+        curves: BTreeMap::from([(
+            "bulge".into(),
+            lines::Spec::on(row_chain(4, 9), through(&bulge_pts).expect("bulge"), 5e-4),
+        )]),
+        ..Settings::default()
+    };
+    let (bfit, brep) = fit(&big, Some(&big_target), &bulge_settings).expect("bulge fit");
+    let bmeas = measure(&bfit, Some(&big), Some(&big_target), &bulge_settings, 2, None).expect("bulge measure");
+    for rep in [&brep, &bmeas] {
+        let off = rep["off_target_curves"].as_array().expect("off_target_curves");
+        assert_eq!(off.len(), 1, "{rep}");
+        assert_eq!(off[0]["curve"], json!("bulge"));
+        assert!(off[0]["off_m"].as_f64().expect("off_m") > 0.005);
+        let warnings = rep["warnings"].to_string();
+        assert!(
+            warnings.contains("off the target surface") && warnings.contains("bulge"),
+            "{warnings}"
+        );
+        assert!(!warnings.contains("or more off it"), "{warnings}");
+    }
+}
+
+#[test]
+fn off_target_curves_skips_freed_and_opposite_side_and_keeps_strangers() {
+    // 1. Zero false positives on a freed (weight: 0) region, including interior freed vertices 1 edge from active faces.
+    let mut freed_mesh = grid_mesh(7, 0.01);
+    let low_tris: Vec<u32> = (0..2)
+        .flat_map(|r| {
+            (0..6).flat_map(move |c| {
+                let f = u32::try_from(r * 6 + c).expect("u32");
+                [2 * f, 2 * f + 1]
+            })
+        })
+        .collect();
+    freed_mesh.regions.insert("low".into(), low_tris.into());
+    let freed_target = eval_mesh(&freed_mesh);
+    let mut freed_curves = BTreeMap::new();
+    freed_curves.insert(
+        "freed_border".into(),
+        lines::Spec::on(row_chain(0, 7), row_curve(0, 7, 0.008), 5e-4),
+    );
+    freed_curves.insert(
+        "freed_inner".into(),
+        lines::Spec::on(row_chain(1, 7), row_curve(1, 7, 0.008), 5e-4),
+    );
+    freed_curves.insert(
+        "active_ok".into(),
+        lines::Spec::on(row_chain(5, 7), row_curve(5, 7, 0.0), 5e-4),
+    );
+    let freed_settings = Settings {
+        backend: Backend::Cpu,
+        curves: freed_curves,
+        regions: BTreeMap::from([(
+            "low".into(),
+            Region {
+                weight: Some(0.0),
+                ..Region::default()
+            },
+        )]),
+        ..Settings::default()
+    };
+    let (ffit, frep) = fit(&freed_mesh, Some(&freed_target), &freed_settings).expect("freed fit");
+    let fmeas =
+        measure(&ffit, Some(&freed_mesh), Some(&freed_target), &freed_settings, 2, None).expect("freed measure");
+    for rep in [&frep, &fmeas] {
+        assert_eq!(rep["off_target_curves"], json!([]), "{rep}");
+        assert!(!rep["warnings"].to_string().contains("off the target surface"), "{rep}");
+    }
+
+    // 2. Zero false positives on a back-side curve opposite a partial front-only target.
+    let cols = 12_usize;
+    let rows = 5_usize;
+    let mut tube_pts = Vec::with_capacity(cols * rows);
+    for r in 0..rows {
+        let y = r as f32 * 0.02;
+        for c in 0..cols {
+            let a = std::f32::consts::TAU * c as f32 / cols as f32;
+            tube_pts.push([0.04 * a.sin(), y, 0.04 * a.cos()]);
+        }
+    }
+    let tube = cage(&tube_pts, cols, true).expect("tube");
+    let front_sheet = {
+        let mut pts = Vec::new();
+        for r in 0..rows {
+            let y = r as f32 * 0.02;
+            for c in 0..5 {
+                let x = (c as f32 - 2.0) * 0.01;
+                pts.push([x, y, 0.04]);
+            }
+        }
+        eval_mesh(&cage(&pts, 5, false).expect("front sheet"))
+    };
+    let back_chain: Vec<usize> = (0..rows).map(|r| r * cols + cols / 2).collect();
+    let back_pts: Vec<[f64; 3]> = back_chain.iter().map(|&i| double(tube_pts[i]).to_array()).collect();
+    let front_chain: Vec<usize> = (0..rows).map(|r| r * cols).collect();
+    let front_pts: Vec<[f64; 3]> = front_chain.iter().map(|&i| double(tube_pts[i]).to_array()).collect();
+    let partial_settings = Settings {
+        backend: Backend::Cpu,
+        curves: BTreeMap::from([
+            (
+                "front".into(),
+                lines::Spec::on(front_chain, through(&front_pts).expect("front"), 5e-4),
+            ),
+            (
+                "back".into(),
+                lines::Spec::on(back_chain, through(&back_pts).expect("back"), 5e-4),
+            ),
+        ]),
+        ..Settings::default()
+    };
+    let (pfit, prep) = fit(&tube, Some(&front_sheet), &partial_settings).expect("partial fit");
+    let pmeas = measure(&pfit, Some(&tube), Some(&front_sheet), &partial_settings, 2, None).expect("partial measure");
+    for rep in [&prep, &pmeas] {
+        assert_eq!(rep["off_target_curves"], json!([]), "{rep}");
+        assert!(!rep["warnings"].to_string().contains("off the target surface"), "{rep}");
+    }
+}
+
+#[test]
+fn strangers_threshold_separates_isolated_curve_from_global_mismatch() {
+    let mesh = grid_mesh(7, 0.01);
+    let target = eval_mesh(&mesh);
+
+    // 1 of 2 off -> per-curve warning, no strangers().
+    let two_one_off = Settings {
+        backend: Backend::Cpu,
+        curves: BTreeMap::from([
+            (
+                "r1".into(),
+                lines::Spec::on(row_chain(1, 7), row_curve(1, 7, 0.0), 5e-4),
+            ),
+            (
+                "r4".into(),
+                lines::Spec::on(row_chain(4, 7), row_curve(4, 7, 0.006), 5e-4),
+            ),
+        ]),
+        ..Settings::default()
+    };
+    let (_, rep_1of2) = fit(&mesh, Some(&target), &two_one_off).expect("1 of 2");
+    assert!(rep_1of2["warnings"].to_string().contains("off the target surface"));
+    assert!(!rep_1of2["warnings"].to_string().contains("or more off it"));
+
+    // 2 of 2 off -> strangers(), suppresses per-curve warning.
+    let two_both_off = Settings {
+        backend: Backend::Cpu,
+        curves: BTreeMap::from([
+            (
+                "r1".into(),
+                lines::Spec::on(row_chain(1, 7), row_curve(1, 7, 0.006), 5e-4),
+            ),
+            (
+                "r4".into(),
+                lines::Spec::on(row_chain(4, 7), row_curve(4, 7, 0.006), 5e-4),
+            ),
+        ]),
+        ..Settings::default()
+    };
+    let (_, rep_2of2) = fit(&mesh, Some(&target), &two_both_off).expect("2 of 2");
+    assert!(rep_2of2["warnings"].to_string().contains("or more off it"));
+    assert!(!rep_2of2["warnings"].to_string().contains("off the target surface"));
+
+    // 1 curve gross shift (> 3 * edge) -> strangers(), suppresses per-curve warning.
+    let mut shifted_target = target;
+    for p in std::sync::Arc::make_mut(&mut shifted_target.positions) {
+        p[2] += 0.05;
+    }
+    let one_gross = Settings {
+        backend: Backend::Cpu,
+        curves: BTreeMap::from([(
+            "r3".into(),
+            lines::Spec::on(row_chain(3, 7), row_curve(3, 7, 0.0), 5e-4),
+        )]),
+        ..Settings::default()
+    };
+    let (_, rep_gross) = fit(&mesh, Some(&shifted_target), &one_gross).expect("gross shift");
+    assert!(rep_gross["warnings"].to_string().contains("or more off it"));
+    assert!(!rep_gross["warnings"].to_string().contains("off the target surface"));
+}

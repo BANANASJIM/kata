@@ -5,7 +5,7 @@ use glam::{DMat3, DVec3};
 use serde_json::{Value, json};
 
 use super::report::{Bends, FAR, Look, PLACES, about, list};
-use super::{AROUND, Goal, Grid, Hit, PARTNER, Probe, SETTLED_M, TOLERANCE, apply, float, lines::Line};
+use super::{AROUND, Goal, Grid, Hit, PARTNER, Probe, Row, SETTLED_M, TOLERANCE, apply, float, lines::Line};
 
 /// Degrees that the surface bends more than the start, from one edge of the cage to the next, for a ridge.
 const RIDGE_DEG: f64 = 10.;
@@ -17,9 +17,57 @@ const STATIONS: usize = 16;
 const ASLANT: f64 = std::f64::consts::FRAC_1_SQRT_2;
 /// Edges of the cage between most curves and the target beyond which they do not belong together.
 const STRANGE: f64 = 0.2;
+/// Multiple of a curve's own tolerance beyond which a curve sample counts as off-target.
+const OFF_TARGET_TOL: f64 = 2.0;
 /// Times what a curve may stay off that the surface may stay off the target, and the part of it beyond that for a word.
 const LATE: f64 = 1.;
 const MUCH_OF_IT: f64 = 0.1;
+
+/// A curve that lies off the target surface beyond its local tolerance.
+pub(super) struct OffTargetCurve<'a> {
+    pub(super) curve: &'a str,
+    pub(super) control: &'a str,
+    pub(super) at: DVec3,
+    pub(super) off_m: f64,
+    pub(super) limit_m: f64,
+}
+
+impl OffTargetCurve<'_> {
+    pub(super) fn json(&self) -> Value {
+        json!({
+            "curve": self.curve,
+            "control": self.control,
+            "at_m": float(self.at),
+            "off_m": self.off_m,
+            "limit_m": self.limit_m,
+        })
+    }
+}
+
+fn site_patch(row: &Row, control_patch: &[Option<usize>]) -> Option<usize> {
+    let max_w = row.iter().map(|c| c.1).fold(0.0_f64, f64::max);
+    if max_w <= 0. {
+        return None;
+    }
+    if row
+        .iter()
+        .any(|&(i, w)| w >= max_w - 1e-9 && control_patch[i].is_none())
+    {
+        return None;
+    }
+    let mut by_patch = BTreeMap::<usize, f64>::new();
+    for &(i, w) in row {
+        if w > 0.
+            && let Some(patch_idx) = control_patch[i]
+        {
+            *by_patch.entry(patch_idx).or_default() += w;
+        }
+    }
+    by_patch
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
+        .map(|(patch_idx, _)| patch_idx)
+}
 
 /// The surface against the target, for each probe of a grid.
 pub(super) struct Against {
@@ -238,7 +286,104 @@ impl Goal<'_> {
         // An angle on a tiny face, as in the fold of an ear, is no highlight that anyone sees.
         let seen = |place: &Place| place.deg * place.area.sqrt();
         out["turned"] = self.furthest(look, &places, "deg", |place| place.deg, seen);
+        out["off_target_curves"] = self.off_target_curves(look)?.iter().map(OffTargetCurve::json).collect();
         Ok(out)
+    }
+
+    fn active_control_patches(&self) -> Vec<Option<usize>> {
+        let mut control_patch: Vec<Option<usize>> = vec![None; self.cage.positions.len()];
+        for (face, &patch_idx) in self.cage.faces.iter().zip(&self.owner) {
+            let cand = &self.patches[patch_idx];
+            if cand.weight <= 0. {
+                continue;
+            }
+            for &c in face {
+                let replace = match control_patch[c] {
+                    Some(old_idx) if old_idx == patch_idx || patch_idx == 0 => false,
+                    None | Some(0) => true,
+                    Some(old_idx) => {
+                        let old = &self.patches[old_idx];
+                        cand.tolerance < old.tolerance
+                            || (cand.tolerance.total_cmp(&old.tolerance).is_eq() && cand.weight > old.weight)
+                    }
+                };
+                if replace {
+                    control_patch[c] = Some(patch_idx);
+                }
+            }
+        }
+        control_patch
+    }
+
+    /// Curves that lie off the target surface on active (`weight > 0`) regions beyond their local limit.
+    pub(super) fn off_target_curves(&self, look: &Look) -> Result<Vec<OffTargetCurve<'_>>, String> {
+        if self.targets.is_empty() || self.lines.is_empty() {
+            return Ok(Vec::new());
+        }
+        let against = look.against(self)?;
+        let control_normals = &against.normals[..self.cage.positions.len()];
+        let control_patch = self.active_control_patches();
+        let mut out = Vec::new();
+        for (line, full_track) in self.lines.iter().zip(&look.full) {
+            let mut over = Vec::new();
+            let mut max_ratio = 0.0_f64;
+            for &(_, mark, site) in full_track {
+                let Some(patch_idx) = site_patch(&site.row, &control_patch) else {
+                    continue;
+                };
+                let projector = &self.targets[self.patches[patch_idx].projector];
+                let q = mark.point;
+                let hit = Hit::of(&projector.oriented(float(q)));
+                let gap = q - hit.point;
+                let far = gap.length();
+                if far > SETTLED_M && gap.dot(hit.normal).abs() < ASLANT * far {
+                    continue;
+                }
+                let up = apply(&site.row, control_normals);
+                if up != DVec3::ZERO && up.dot(hit.normal) <= 0. {
+                    continue;
+                }
+                let limit = (STRANGE * self.edge_at(&site.row)).max(OFF_TARGET_TOL * site.tolerance);
+                if far > limit {
+                    let ratio = far / limit;
+                    max_ratio = max_ratio.max(ratio);
+                    over.push((ratio, far, limit, q, mark.t));
+                }
+            }
+            if let Some(&(_, off_m, limit_m, at, t)) = over.iter().find(|s| s.0 >= 0.9 * max_ratio) {
+                out.push(OffTargetCurve {
+                    curve: line.name,
+                    control: line.control(t),
+                    at,
+                    off_m,
+                    limit_m,
+                });
+            }
+        }
+        out.sort_by(|a, b| b.off_m.total_cmp(&a.off_m).then_with(|| a.curve.cmp(b.curve)));
+        Ok(out)
+    }
+
+    /// Warn about isolated curves that lie off the target surface and pull against it.
+    pub(super) fn off_target_warning(&self, curves: &[OffTargetCurve<'_>]) -> Option<String> {
+        (!curves.is_empty()).then(|| {
+            let names: Vec<_> = curves
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{} at {} {} ({})",
+                        c.curve,
+                        c.control,
+                        self.whereabouts(c.at),
+                        about(c.off_m)
+                    )
+                })
+                .collect();
+            format!(
+                "these curves lie off the target surface and pull against it: {}; re-trace them on the target, or free their region with weight 0",
+                list(names)
+            )
+        })
     }
 
     /// The first places by `rank`, each with its region and the curve nearest to it.
@@ -287,8 +432,11 @@ impl Goal<'_> {
         };
         let mut gaps: Vec<_> = self.lines.iter().filter_map(gap).collect();
         gaps.sort_by(f64::total_cmp);
-        let middle = *gaps.get(gaps.len() / 2)?;
-        (middle > STRANGE * edge).then(|| {
+        let total = gaps.len();
+        let middle = *gaps.get(total / 2)?;
+        let off_count = gaps.iter().filter(|&&g| g > STRANGE * edge).count();
+        let global_mismatch = (off_count >= 2 && off_count * 2 >= total) || (total == 1 && middle > 3. * edge);
+        global_mismatch.then(|| {
             format!(
                 "half of the curves beside the target lie {} or more off it, so the surface follows neither: one of the two has another size, unit or place, or looks the other way",
                 about(middle)

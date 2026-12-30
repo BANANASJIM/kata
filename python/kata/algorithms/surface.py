@@ -1497,11 +1497,14 @@ def subd_fit(  # noqa: PLR0913
     | `loose` | places off the curves: `far_m` from them and `moved_m` by the pull, to choose `reach_m` by |
     | `waves` | up to three dents and bumps the start does not have; ears and lips that only differ are some, too |
     | `crossings` | parts of the surface that pass through each other, and whether they do `on_start` |
+    | `cage_crossings` | parts of the control cage that self-intersect, and whether they do `on_start` |
     | `folded_face_ids` | cage faces with a fold or a newly reversed or collapsed cage or surface triangle |
     | `regions`, `off`, `turned` | distance to the target, and the places that lie or face the furthest from it |
+    | `off_target_curves` | curves that lie off the target surface on active regions beyond their local limit |
 
     `morphs` has the `crossings` of each shape that followed, where it has none on the start. With `mirror`
-    only one side is reported. For a look at the faces of `crossings` or `folded_face_ids` give them to `mesh.locate`.
+    only one side is reported. For a look at the faces of `crossings`, `cage_crossings` or `folded_face_ids` give them
+    to `mesh.locate`.
     `details` adds more numbers to `curves` and `regions`, the state before, `strain` (cage edges that got the most
     shorter and longer), `corners` (curves that make a V with their mirror image) and the steps of the pull.
 
@@ -1725,7 +1728,8 @@ def subd_measure(  # noqa: PLR0913
     missing. `off` has the places furthest from it, and `turned` those that face another way: a highlight runs wrong
     there however near the surface is. To see that draw `look={**fit["look"], "attribute": "turn", "range": [-12, 12]}`.
 
-    `crossings` are as in `subd_fit`. `drawing` is a mapping for `kata.render`, with the `look` for it. With a target
+    `crossings`, `cage_crossings` and `off_target_curves` are as in `subd_fit`. `drawing` is a mapping for
+    `kata.render`, with the `look` for it. With a target
     the surface is red outside it and blue inside, in metres, white where both agree, and gray where the target has
     nothing for it, which is the part `beside`; the curves are plain white. Without one it goes from white, where curves
     decide, to blue, where only the start does, and each curve from pale red, met, to dark red, twice its tolerance
