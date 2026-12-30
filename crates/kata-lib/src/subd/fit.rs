@@ -1492,9 +1492,21 @@ fn mirror_target_region(target: &Mesh, name: &str) -> Option<String> {
 }
 
 impl Goal<'_> {
-    fn region_fair(&self) -> Vec<f64> {
+    /// Whether the cage has faces for a rule in `regions`.
+    fn has_faces(&self, name: &str) -> bool {
+        self.cage.regions.get(name).map_or_else(
+            || {
+                let marked: BTreeSet<_> = self.cage.regions.values().flatten().collect();
+                marked.len() < self.cage.faces.len()
+            },
+            |faces| !faces.is_empty(),
+        )
+    }
+
+    /// What multiplies the fairing at each control. `others` is for the faces of which no region says it.
+    fn region_fair(&self, others: impl Fn(usize) -> f64) -> Vec<f64> {
         let fair_of = |name: &str| self.settings.regions.get(name).and_then(|r| r.fair);
-        let unmarked = fair_of(&self.cage.unmarked()).unwrap_or(1.);
+        let unmarked = fair_of(&self.cage.unmarked());
         let face_twins = self.twins.as_ref().map(|twins| twins.face_twins(self.cage));
         let n_faces = self.cage.faces.len();
         let mut bilateral = vec![f64::INFINITY; n_faces];
@@ -1532,15 +1544,11 @@ impl Goal<'_> {
             }
         }
         let mut points = vec![f64::INFINITY; self.cage.positions.len()];
-        for (((face, bi), uni), is_marked) in self.cage.faces.iter().zip(bilateral).zip(unilateral).zip(marked) {
-            let fair = bi.min(uni);
-            let fair = if fair.is_finite() {
-                fair
-            } else if is_marked {
-                1.
-            } else {
-                unmarked
-            };
+        for (f, face) in self.cage.faces.iter().enumerate() {
+            let given = Some(bilateral[f].min(unilateral[f])).filter(|fair| fair.is_finite());
+            let fair = given
+                .or_else(|| unmarked.filter(|_| !marked[f]))
+                .unwrap_or_else(|| others(f));
             for &i in face {
                 points[i] = points[i].min(fair);
             }
@@ -1548,8 +1556,18 @@ impl Goal<'_> {
         points
     }
 
+    /// The faces of the cage that a target pulls.
+    fn laid(&self, grid: &Grid, hits: &[Option<Hit>]) -> Vec<bool> {
+        let mut laid = vec![false; self.cage.faces.len()];
+        for (probe, hit) in grid.probes.iter().zip(hits) {
+            laid[probe.polygon] |= probe.weight > 0. && hit.is_some();
+        }
+        laid
+    }
+
     /// Rows, weights and goals that keep the result smooth: how it bends away from the start, and how the shape bends.
-    fn prior(&self, stage: &Stage) -> Vec<(Row, DMat3, DVec3)> {
+    /// The standard fairing is only for the faces that are `laid`, for it would shrink the others.
+    fn prior(&self, stage: &Stage, laid: &[bool]) -> Vec<(Row, DMat3, DVec3)> {
         let rest = &self.rest;
         let barriers = barrier_edges(self.cage, &self.folds, &[]);
         let mut out: Vec<_> = regularizers(self.cage, stage, &barriers)
@@ -1559,15 +1577,14 @@ impl Goal<'_> {
                 (row, DMat3::IDENTITY * weight, goal)
             })
             .collect();
-        let asked = self.settings.regions.values().any(|rule| rule.fair.is_some());
-        let strength = if stage.fair == 0. && asked && !self.targets.is_empty() {
-            LAID_FAIR
-        } else {
-            stage.fair
-        };
+        let mut rules = self.settings.regions.iter();
+        let standard = stage.fair == 0.
+            && !self.targets.is_empty()
+            && rules.any(|(name, rule)| rule.fair.is_some() && self.has_faces(name));
+        let strength = if standard { LAID_FAIR } else { stage.fair };
         if strength > 0. {
             let rows = fair_strips_with_barriers(self.cage, &barriers);
-            let fair = self.region_fair();
+            let fair = self.region_fair(|face| if standard && !laid[face] { 0. } else { 1. });
             out.extend(rows.into_iter().map(|row| {
                 let scale = row.iter().map(|&(i, _)| fair[i]).fold(f64::INFINITY, f64::min);
                 (row, DMat3::IDENTITY * (strength * scale), DVec3::ZERO)
@@ -1594,12 +1611,13 @@ impl Goal<'_> {
         run_settle: bool,
     ) -> Result<Value, String> {
         let (grid, output) = grids;
-        let prior = self.prior(stage);
         let meets = self.build_meets(grid);
         let searching = search.is_some();
         let mut trace = Vec::new();
         let mut held = Vec::new();
         let mut pos = grid.surface.positions(x);
+        let hits = search.as_mut().map_or(Ok(Vec::new()), |s| s.hits(self, grid, &pos))?;
+        let prior = self.prior(stage, &self.laid(grid, &hits));
         let guard = (searching || self.constrained.contains(&true)).then(|| Guard::new(self, grid, output, searching));
         let mut aims = Vec::new();
         let mut firmness = vec![1.; self.point_goals.len()];

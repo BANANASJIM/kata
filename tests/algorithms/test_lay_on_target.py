@@ -38,8 +38,8 @@ def test_narrow_rows_roll_over_to_their_curves(*, laid: bool, pinned: bool) -> N
     assert report["folded_face_ids"] == []
 
 
-def _plane(z: float, bump: float = 0.0) -> kata.Geometry:
-    rows = [[[0.01 * x, 0.01 * y, z + bump * (-1) ** (x + y)] for x in range(9)] for y in range(9)]
+def _plane(z: float, bump: float = 0.0, *, width: int = 9) -> kata.Geometry:
+    rows = [[[0.01 * x, 0.01 * y, z + bump * (-1) ** (x + y)] for x in range(width)] for y in range(9)]
     plane: kata.Geometry = surface.subd_cage(rows)
     return plane
 
@@ -69,10 +69,29 @@ def test_region_fair_alone_smooths_beside_a_target() -> None:
     assert any("fair of unmarked does nothing" in word for word in report["warnings"])
 
 
-def test_a_rule_for_unmarked_faces_that_are_not_there_is_named() -> None:
-    cage = _plane(0).replace(face={"region/all": np.ones(64, bool)})
-    settings = {"backend": "cpu", "regions": {"unmarked": {"weight": 0.0}}}
-    _, report = surface.subd_fit(cage, _plane(0.001), settings=settings)
+@pytest.mark.parametrize("freed", [True, False])
+def test_a_region_fair_leaves_the_shape_that_no_target_holds(*, freed: bool) -> None:
+    # A bump that is freed, or for which the target has nothing, beside a flat part that is laid on it.
+    cage = surface.subd_cage(
+        [
+            [[0.01 * x, 0.01 * y, 0.006 * np.exp(-((x - 11) ** 2 + (y - 4) ** 2) / 4)] for x in range(17)]
+            for y in range(9)
+        ]
+    )
+    across = np.tile(np.arange(16), 8)
+    cage = cage.replace(face={"region/flat": across < 3, "region/bump": across >= 6})
+    target = _plane(-0.0005, width=17 if freed else 6)
+    regions: dict[str, Any] = {"flat": {"fair": 0.2}} | ({"bump": {"weight": 0.0}} if freed else {})
+    laid, _ = surface.subd_fit(cage, target, settings={"backend": "cpu", "regions": regions})
+    assert np.ptp(laid.point["position"][:, 2]) > 0.95 * np.ptp(cage.point["position"][:, 2])
+
+
+def test_a_rule_for_unmarked_faces_that_are_not_there_does_nothing_and_is_named() -> None:
+    cage, rough = _plane(0).replace(face={"region/all": np.ones(64, bool)}), _plane(0, 0.001)
+    plain, _ = surface.subd_fit(cage, rough, settings={"backend": "cpu"})
+    settings = {"backend": "cpu", "regions": {"unmarked": {"fair": 1.0}}}
+    laid, report = surface.subd_fit(cage, rough, settings=settings)
+    np.testing.assert_array_equal(laid.point["position"], plain.point["position"])
     assert any("rule for unmarked does nothing" in word for word in report["warnings"])
 
 

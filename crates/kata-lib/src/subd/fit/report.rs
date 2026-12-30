@@ -1184,15 +1184,14 @@ impl Goal<'_> {
         let mut out = Vec::new();
         let rules = &self.settings.regions;
         let unmarked = self.cage.unmarked();
-        let marked: BTreeSet<_> = self.cage.regions.values().flatten().collect();
-        if rules.contains_key(&unmarked) && marked.len() == self.cage.faces.len() {
+        if rules.contains_key(&unmarked) && !self.has_faces(&unmarked) {
             out.push(format!(
                 "the rule for {unmarked} does nothing: every face of the cage is in a region, so name those"
             ));
         }
         let fair: Vec<_> = rules
             .iter()
-            .filter(|(_, rule)| rule.fair.is_some())
+            .filter(|(name, rule)| rule.fair.is_some() && self.has_faces(name))
             .map(|(name, _)| name.clone())
             .collect();
         if !fair.is_empty() && self.targets.is_empty() && self.stages.iter().all(|stage| stage.fair == 0.) {
