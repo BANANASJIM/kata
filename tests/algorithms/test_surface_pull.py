@@ -634,7 +634,8 @@ def test_a_surface_that_passes_through_itself_at_a_fold_is_said() -> None:
     crossing = between["back", "front"]
     assert not crossing["on_start"]
     assert set(crossing["face_ids"]) <= set(cage.face["id"].tolist())
-    assert _warned(report, "the surface passes through itself where the start does not: ")
+    [warning] = _warned(report, "the surface passes through itself where the start does not: ")
+    assert "lips or lids drawn to one place" in warning
 
 
 @pytest.mark.parametrize("seed", [0, 6])

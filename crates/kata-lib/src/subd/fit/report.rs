@@ -662,7 +662,7 @@ impl Goal<'_> {
             .collect();
         (!new.is_empty()).then(|| {
             format!(
-                "the surface passes through itself where the start does not: {}; look there, then check the start of the curves around it, or add one that guides those faces",
+                "the surface passes through itself where the start does not: {}; look there, then check the start of the curves around it, or add one that guides those faces. The two lines of lips or lids drawn to one place do this, too",
                 list(new)
             )
         })
