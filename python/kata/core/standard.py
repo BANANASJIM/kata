@@ -3,8 +3,10 @@
 A column's entry gives its type, its width (the shape of one row, none for any) and its transfer rule. `morph/*`
 stands for every column named `morph/<name>`. Every edit of a mesh takes a column along by these, as they apply:
 
-- `default`: what an element has that has no value. `fill`: what one gets that was never given the column, where it is
-  not known that it has none, so `combine` tells of it.
+- `default` says that an element has none, such as -1 for no group: `combine` fills it in without a word, and
+  `patch_replace` keeps such a column that only the patch has. `fill` is a stand-in where nobody knows the value, such
+  as 1 for occlusion that was never baked: `combine` warns of it, and `patch_replace` drops the column. An entry has
+  one of them or neither, which is 0. Both are numbers, 0 for false, as the native table reads `default` as a float.
 - `unit`: blended rows are unit vectors again. `seam`: `max` keeps the largest value where elements become one.
 - `transform` (`normal`, `tangent`) or `space` (`position`, `vector`): what the column is in XYZ, and so how it moves,
   turns and mirrors. `sided`: it follows the outer side of the faces, so it changes sign when they turn over.

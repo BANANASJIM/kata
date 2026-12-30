@@ -12,7 +12,6 @@ from kata.kernels.mesh import carry
 from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh import weld as mesh_weld
 from kata.kernels.mesh.topology import MeshTables
-from kata.kernels.topology.bridge_uv import fill_corners
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -62,27 +61,21 @@ def bridge_corner_columns(
     tables: MeshTables,
     point: Mapping[str, Any],
     bridge_faces: Sequence[Sequence[int]],
-    uv: NDArray[Any] | None,
+    uvs: Mapping[str, NDArray[Any]],
     sources: _Weights,
 ) -> dict[str, Any]:
-    """Append the corners of the bridge: `uv` as given, normals and tangents of its surface, others from the rims."""
+    """Append the corners of the bridge: `uvs` as given, normals and tangents of its surface, others from the rims."""
     corners = np.asarray([v for face in bridge_faces for v in face], dtype=np.uint32)
     sizes = np.asarray([len(face) for face in bridge_faces], dtype=np.int64)
     positions = np.asarray(point["position"], dtype=np.float64)
-    made = {
-        name: fill_corners(tables, name, positions, bridge_faces)
-        for name in tables.corner
-        if carry.is_uv(name) and name != "uv"
-    }
     basis = None
-    if uv is not None:
-        made["uv"] = uv
-        basis = normals_kernel.uv_corner_basis(positions, corners.astype(np.intp), sizes, uv.astype(np.float64))
+    if "uv" in uvs:
+        basis = normals_kernel.uv_corner_basis(positions, corners.astype(np.intp), sizes, uvs["uv"].astype(np.float64))
     all_corners, all_sizes = (
         np.concatenate([old, new]) for old, new in ((tables.corner["point"], corners), (tables.face["size"], sizes))
     )
     normals = normals_kernel.unit_vertex_normals(positions, all_corners, all_sizes)[corners]
-    made |= {"point": corners, **carry.on_surface(tables, "corner", normals, basis)}
+    made = {"point": corners, **uvs, **carry.on_surface(tables, "corner", normals, basis)}
     return carry.appended(tables, "corner", made, _corner_sources(tables, corners, sources))
 
 

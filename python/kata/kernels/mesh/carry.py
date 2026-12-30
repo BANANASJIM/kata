@@ -86,7 +86,7 @@ def _majority(samples: Array, weights: Array, starts: Array) -> Array:
     return winners
 
 
-_BLENDS = {"linear": _linear, "linear_in_island": _linear, "majority": _majority}
+BLENDS = {"linear": _linear, "linear_in_island": _linear, "majority": _majority}
 
 
 def sample(values: Array, given: Sources, rule: Rule) -> Array:
@@ -98,7 +98,7 @@ def sample(values: Array, given: Sources, rule: Rule) -> Array:
     if transfer == "keep_id" or not filled.any():
         return out
     base, end = int(offsets[0]), int(offsets[-1])
-    rows = _BLENDS[transfer](
+    rows = BLENDS[transfer](
         values[indices[base:end]], weights[base:end].astype(np.float64, copy=False), offsets[:-1][filled] - base
     )
     if unit := rule.get("unit"):

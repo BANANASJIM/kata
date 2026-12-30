@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels.mesh import topology
+from kata.kernels.mesh import carry, topology
 from kata.kernels.mesh.patch_stitch import compute_harmonic_weights
 
 if TYPE_CHECKING:
@@ -25,6 +25,10 @@ type _Boundary = dict[tuple[int, int], tuple[int, int]]
 
 # Scaling by a power of two maps every stored float32 UV to an exact integer, including shared-edge contacts.
 _UV_UNITS = 1.0 / float(np.finfo(np.float32).smallest_subnormal)
+
+
+class UnjoinedCutsError(ValueError):
+    """The cuts of a UV set on one rim have no way to those on the other."""
 
 
 def _path(
@@ -49,7 +53,7 @@ def _path(
                 queue.append(w)
     else:
         message = "cannot connect the UV cuts across this bridge. Add another row or unwrap a separate UV island"
-        raise ValueError(message)
+        raise UnjoinedCutsError(message)
     path = [v]
     while path[-1] != start:
         path.append(parent[path[-1]])
@@ -228,13 +232,21 @@ def _fill(
     return charts, points, uv.astype(column.dtype)
 
 
-def fill_corners(
-    tables: MeshTables, name: str, positions: NDArray[Any], faces: Sequence[Sequence[int]]
-) -> NDArray[Any]:
-    """Another set of texture coordinates for the corners of the strip."""
+def other_uvs(
+    tables: MeshTables, positions: NDArray[Any], faces: Sequence[Sequence[int]]
+) -> tuple[dict[str, NDArray[Any]], list[str]]:
+    """The UV sets beside `uv` for the corners of the strip, and those of which the cuts do not meet across it."""
     edges = topology.polygon_boundary_edge_corners(tables.corner, tables.face)
-    charts, _, uv = _fill(tables.corner[name], edges, positions, faces)
-    return np.asarray(uv[[row for face in charts for row in face]])
+    filled: dict[str, NDArray[Any]] = {}
+    unjoined = []
+    for name in sorted(name for name in tables.corner if carry.is_uv(name) and name != "uv"):
+        try:
+            charts, _, uv = _fill(tables.corner[name], edges, positions, faces)
+        except UnjoinedCutsError:
+            unjoined.append(name)
+        else:
+            filled[name] = uv[[row for face in charts for row in face]]
+    return filled, unjoined
 
 
 def bridge_uvs(

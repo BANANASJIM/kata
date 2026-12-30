@@ -11,7 +11,7 @@ import numpy as np
 from kata.kernels.mesh import seam as mesh_seam
 from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.topology import bridge_attrs
-from kata.kernels.topology.bridge_uv import bridge_uvs
+from kata.kernels.topology.bridge_uv import bridge_uvs, other_uvs
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -527,11 +527,17 @@ def bridge_loops_tables(
 
     new_pos = _relax_interior_vertices(pos_f64, raw_new_pos, bridge_faces)
     point, new_point_ids = bridge_attrs.bridge_point_columns(base_tables, new_pos, new_sources)
-    uv = None
+    uvs: dict[str, NDArray[Any]] = {}
     if "uv" in base_tables.corner:
-        bridge_faces, uv = bridge_uvs(base_tables, point["position"], bridge_faces)
+        bridge_faces, uvs["uv"] = bridge_uvs(base_tables, point["position"], bridge_faces)
     _check_strip(base_tables, point["position"], bridge_faces)
-    corner = bridge_attrs.bridge_corner_columns(base_tables, point, bridge_faces, uv, new_sources)
+    others, unjoined = other_uvs(base_tables, point["position"], bridge_faces)
+    warnings.extend(
+        f"the cuts of corner[{name!r}] do not meet across this bridge, so it is averaged from the rims there; "
+        f"add a row (rows={opts.rows + 1}) or unwrap it again"
+        for name in unjoined
+    )
+    corner = bridge_attrs.bridge_corner_columns(base_tables, point, bridge_faces, uvs | others, new_sources)
     face, new_face_ids = bridge_attrs.bridge_face_columns(base_tables, bridge_faces, set(loop_a))
 
     quad_count = sum(1 for f in bridge_faces if len(f) == _QUAD)

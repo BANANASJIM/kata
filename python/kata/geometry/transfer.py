@@ -19,14 +19,17 @@ if TYPE_CHECKING:
 type Array = NDArray[Any]
 _EDGE_ARITY = 2
 _NO_EDGES = np.empty((0, 2), dtype=np.uint32)
-# A name means the same on points and on their corners, such as a tangent, so either can hold it.
+# A value that blends means the same on points and on their corners, such as a tangent, so either can hold it.
 _TWIN = {"point": "corner", "corner": "point"}
 
 
 def rule(element: str, name: str) -> Mapping[str, Any]:
     """What the attribute table says of a column, empty when it does not list it."""
     entry = standard.attribute(standard.GEOMETRY[element], name)
-    return entry or standard.attribute(standard.GEOMETRY.get(_TWIN.get(element, ""), {}), name)
+    if entry or element not in _TWIN:
+        return entry
+    twin = standard.attribute(standard.GEOMETRY[_TWIN[element]], name)
+    return twin if twin.get("transfer") in carry.BLENDS and twin.get("space") != "position" else {}
 
 
 def tables(geometry: Geometry) -> MeshTables:
