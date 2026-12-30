@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from kata.kernels import normals
+from kata.kernels import normals, turn
 from kata.kernels.mesh.seam import SeamUV, compare_uv_edges, loop_uv_edges
 from kata.kernels.mesh.topology import EPS
 
@@ -109,18 +109,6 @@ def fit_loop_alignment(
     return best_shift, best_mat, best_scale
 
 
-def _transform_normals_f32(raw: NDArray[Any], normal_mat: NDArray[np.float64]) -> NDArray[np.float32]:
-    return normals.safe_normalize(np.asarray(raw, dtype=np.float64) @ normal_mat.T)[0].astype(np.float32)
-
-
-def _transform_tangents_f32(raw: NDArray[Any], linear: NDArray[np.float64]) -> NDArray[np.float32]:
-    arr = np.asarray(raw, dtype=np.float64)
-    xyz = normals.safe_normalize(arr[:, :3] @ linear.T)[0].astype(np.float32)
-    if arr.ndim == _UV_DIM and arr.shape[1] == _TANGENT4_DIM:
-        return np.column_stack([xyz, arr[:, 3].astype(np.float32)]).astype(np.float32)
-    return xyz
-
-
 def transform_changes(
     tables: SeamMesh,
     matrix: NDArray[np.float64],
@@ -137,9 +125,9 @@ def transform_changes(
         for name, column in getattr(tables, element).items():
             rule = tables.rule(element, name)
             if rule.get("transform") == "normal":
-                updates[name] = _transform_normals_f32(column, normal_mat)
+                updates[name] = turn.normals_by_matrix(column, normal_mat)
             elif rule.get("transform") == "tangent":
-                updates[name] = _transform_tangents_f32(column, linear)
+                updates[name] = turn.tangents_by_matrix(column, linear, reflected=False)
             elif "space" in rule:
                 moved = np.asarray(column, dtype=np.float64) @ linear.T
                 updates[name] = (moved + trans if rule["space"] == "position" else moved).astype(np.float32)

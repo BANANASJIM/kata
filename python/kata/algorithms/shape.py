@@ -927,18 +927,19 @@ def _symmetrize_attributes(
     if update_rest and "rest" in geometry.point:
         point_updates["rest"] = symmetry_kernel.symmetrize_points(geometry.point["rest"], spec)
     for key, arr in geometry.point.items():
-        if packing.is_step(key):
+        rule = transfer.rule("point", key)
+        if rule.get("space") == "vector":
             point_updates[key] = symmetry_kernel.symmetrize_vectors(arr, spec, unit=False)
-        elif key in ("normal", "outline_normal", "curve_normal"):
+        elif rule.get("transform") == "normal":
             point_updates[key] = symmetry_kernel.symmetrize_vectors(arr, spec, unit=True)
 
     corner_updates: dict[str, Any] = {}
     if "point" in geometry.corner:
         face_sizes = geometry.face.get("size", ())
-        for key in ("normal", "shading_normal"):
-            if key in geometry.corner:
+        for key, arr in geometry.corner.items():
+            if transfer.rule("corner", key).get("transform") == "normal":
                 corner_updates[key] = symmetry_kernel.symmetrize_corner_normals(
-                    geometry.corner[key], geometry.corner["point"], face_sizes, old_pos, spec
+                    arr, geometry.corner["point"], face_sizes, old_pos, spec
                 )
     return geometry.replace(point=point_updates, corner=corner_updates), new_pos
 
