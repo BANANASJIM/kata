@@ -23,8 +23,8 @@ const ASLANT: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const STRANGE: f64 = 0.2;
 /// Multiple of a curve's own tolerance beyond which a curve sample counts as off-target.
 const OFF_TARGET_TOL: f64 = 2.0;
-/// Minimum normal alignment cosine for `closest_aligned` fallback on thin double-walled targets.
-const ALIGNED_DOT: f64 = 1e-6;
+/// Minimum normal alignment cosine for `closest_aligned` fallback on thin double-walled targets (60 degrees).
+const ALIGNED_DOT: f64 = 0.5;
 /// Times what a curve may stay off that the surface may stay off the target, and the part of it beyond that for a word.
 const LATE: f64 = 1.;
 const MUCH_OF_IT: f64 = 0.1;
@@ -275,17 +275,21 @@ impl Goal<'_> {
         })
     }
 
-    fn project_curve_point(&self, projector: &Projector, q: DVec3, up: DVec3, edge_here: f64) -> Option<f64> {
+    pub(super) fn project_curve_point(
+        &self,
+        projector: &Projector,
+        q: DVec3,
+        up: DVec3,
+        edge_here: f64,
+    ) -> Option<f64> {
         let near = Hit::of(&projector.oriented(float(q)));
-        let near_far = (q - near.point).length();
         let hit = if up != DVec3::ZERO && up.dot(near.normal) <= 0. {
             #[allow(clippy::cast_possible_truncation)]
-            let max_dist = AROUND
-                .mul_add(near_far, AROUND * edge_here)
-                .max(AROUND * self.edge * self.whole.size) as f32;
+            let max_dist = (AROUND * edge_here.max(self.edge * self.whole.size)) as f32;
             let aligned = projector.closest_aligned(float(q), up.as_vec3(), ALIGNED_DOT, max_dist)?;
             let hit = Hit::of(&aligned);
-            if up.dot(hit.normal) <= 0. {
+            // Reject nearly orthogonal rim triangles and any same-facing wall sitting behind the wrong-facing sheet.
+            if up.dot(hit.normal) < ALIGNED_DOT || (hit.point - near.point).dot(up) <= 0. {
                 return None;
             }
             hit
@@ -300,12 +304,18 @@ impl Goal<'_> {
         Some(far)
     }
 
-    /// Curves that lie off the target surface on active (`weight > 0`) cage faces beyond their local limit.
+    /// Curves that lie off the target surface on active (`weight > 0`), target-matched cage faces beyond their local limit.
     pub(super) fn off_target_curves(&self, look: &Look) -> Result<Vec<OffTargetCurve>, String> {
         if self.targets.is_empty() || self.lines.is_empty() {
             return Ok(Vec::new());
         }
         let against = look.against(self)?;
+        let mut face_matched = vec![false; self.cage.faces.len()];
+        for (probe, hit) in look.grid.probes.iter().zip(&against.hits) {
+            if probe.weight > 0. && hit.is_some() {
+                face_matched[probe.polygon] = true;
+            }
+        }
         let control_normals = &against.normals[..self.cage.positions.len()];
         let mut out = Vec::new();
         for (line_idx, (line, track)) in self.lines.iter().zip(&look.tracks).enumerate() {
@@ -325,15 +335,19 @@ impl Goal<'_> {
             let mut over = Vec::new();
             let mut max_ratio = 0.0_f64;
             for (q, t, site) in samples {
+                let any_matched = site
+                    .faces
+                    .iter()
+                    .any(|&f| self.patches[self.owner[f]].weight > 0. && face_matched[f]);
+                if !any_matched {
+                    continue;
+                }
                 let mut projectors = Vec::new();
                 for &face in &site.faces {
                     let owner_patch = &self.patches[self.owner[face]];
                     if owner_patch.weight > 0. && !projectors.contains(&owner_patch.projector) {
                         projectors.push(owner_patch.projector);
                     }
-                }
-                if projectors.is_empty() {
-                    continue;
                 }
                 let edge_here = self.edge_at(&site.row);
                 let up = apply(&site.row, control_normals).normalize_or_zero();
@@ -420,12 +434,19 @@ impl Goal<'_> {
     }
 
     /// Whether the curves and the target say different things: most of the curves lie far from it.
-    pub(super) fn strangers(&self, look: &Look) -> Option<String> {
-        let target = self.targets.first()?;
+    pub(super) fn strangers(&self, look: &Look) -> Result<Option<String>, String> {
+        let Some(target) = self.targets.first() else {
+            return Ok(None);
+        };
+        let against = look.against(self)?;
+        let control_normals = &against.normals[..self.cage.positions.len()];
         let edge = self.edge * self.whole.size;
         // Where the target ends its nearest place lies aside, and a curve there is none of its business.
-        let over = |p: DVec3| {
+        let over = |p: DVec3, up: DVec3| {
             let hit = Hit::of(&target.oriented(float(p)));
+            if up != DVec3::ZERO && up.dot(hit.normal) < ALIGNED_DOT {
+                return None;
+            }
             let gap = p - hit.point;
             let far = gap.length();
             (far <= SETTLED_M || gap.dot(hit.normal).abs() >= ASLANT * far).then_some(far)
@@ -444,7 +465,8 @@ impl Goal<'_> {
                     continue;
                 }
                 active_stations += 1;
-                if let Some(d) = over(line.station(s)) {
+                let up = apply(&site.row, control_normals).normalize_or_zero();
+                if let Some(d) = over(line.station(s), up) {
                     gaps.push(d);
                 }
             }
@@ -454,15 +476,17 @@ impl Goal<'_> {
         let mut gaps: Vec<_> = self.lines.iter().zip(&look.tracks).filter_map(gap).collect();
         gaps.sort_by(f64::total_cmp);
         let total = gaps.len();
-        let middle = *gaps.get(total / 2)?;
+        let Some(&middle) = gaps.get(total / 2) else {
+            return Ok(None);
+        };
         let off_count = gaps.iter().filter(|&&g| g > STRANGE * edge).count();
         let global_mismatch = (off_count >= 2 && off_count * 2 >= total) || (total == 1 && middle > 3. * edge);
-        global_mismatch.then(|| {
+        Ok(global_mismatch.then(|| {
             format!(
                 "half of the curves beside the target lie {} or more off it, so the surface follows neither: one of the two has another size, unit or place, or looks the other way",
                 about(middle)
             )
-        })
+        }))
     }
 
     /// Why the surface is not where the target is, and the furthest that it stopped short of it. `held` are controls that

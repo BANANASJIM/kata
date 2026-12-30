@@ -1666,3 +1666,156 @@ fn off_target_curves_catches_inward_curve_on_thin_double_walled_target() {
         }
     }
 }
+
+#[test]
+fn off_target_curves_skips_uncovered_back_curves_on_partial_curved_targets() {
+    let cols = 24_usize;
+    let rows = 5_usize;
+    let radius = 0.04_f32;
+    let mut tube_pts = Vec::with_capacity(cols * rows);
+    for r in 0..rows {
+        let y = r as f32 * 0.02;
+        for c in 0..cols {
+            let a = std::f32::consts::TAU * c as f32 / cols as f32;
+            tube_pts.push([radius * a.sin(), y, radius * a.cos()]);
+        }
+    }
+    let tube = cage(&tube_pts, cols, true).expect("tube");
+    let front_chain: Vec<usize> = (0..rows).map(|r| r * cols).collect();
+    let back_chain: Vec<usize> = (0..rows).map(|r| r * cols + cols / 2).collect();
+    let front_pts: Vec<[f64; 3]> = front_chain.iter().map(|&i| double(tube_pts[i]).to_array()).collect();
+    let back_pts: Vec<[f64; 3]> = back_chain.iter().map(|&i| double(tube_pts[i]).to_array()).collect();
+
+    for half_deg in [90.0_f32, 100.0_f32] {
+        let mut arc_pts = Vec::new();
+        let arc_cols = 13_usize;
+        for r in 0..rows {
+            let y = r as f32 * 0.02;
+            for c in 0..arc_cols {
+                let frac = c as f32 / (arc_cols - 1) as f32;
+                let a = (2.0 * half_deg).mul_add(frac, -half_deg).to_radians();
+                arc_pts.push([radius * a.sin(), y, radius * a.cos()]);
+            }
+        }
+        let partial_target = eval_mesh(&cage(&arc_pts, arc_cols, false).expect("partial arc"));
+
+        // Exact front + exact back curves over a partial +/-90 or +/-100 degree cylinder: zero false positives.
+        let ok_settings = Settings {
+            backend: Backend::Cpu,
+            curves: BTreeMap::from([
+                (
+                    "front".into(),
+                    lines::Spec::on(front_chain.clone(), through(&front_pts).expect("front"), 5e-4),
+                ),
+                (
+                    "back".into(),
+                    lines::Spec::on(back_chain.clone(), through(&back_pts).expect("back"), 5e-4),
+                ),
+            ]),
+            ..Settings::default()
+        };
+        let (fitted, rep) = fit(&tube, Some(&partial_target), &ok_settings).expect("partial fit");
+        let meas = measure(&fitted, Some(&tube), Some(&partial_target), &ok_settings, 2, None).expect("partial meas");
+        for r in [&rep, &meas] {
+            assert_eq!(r["off_target_curves"], json!([]), "half_deg={half_deg}: {r}");
+            assert!(r.get("warnings").is_none(), "half_deg={half_deg}: {r}");
+        }
+
+        // Shifting the front curve +6 mm off-target is still caught while back remains ignored.
+        let bad_front: Vec<[f64; 3]> = front_pts.iter().map(|&[x, y, z]| [x, y, z + 0.006]).collect();
+        let bad_settings = Settings {
+            backend: Backend::Cpu,
+            curves: BTreeMap::from([
+                (
+                    "front".into(),
+                    lines::Spec::on(front_chain.clone(), through(&bad_front).expect("bad front"), 5e-4),
+                ),
+                (
+                    "back".into(),
+                    lines::Spec::on(back_chain.clone(), through(&back_pts).expect("back"), 5e-4),
+                ),
+            ]),
+            ..Settings::default()
+        };
+        let (bfit, brep) = fit(&tube, Some(&partial_target), &bad_settings).expect("bad front fit");
+        let bmeas =
+            measure(&bfit, Some(&tube), Some(&partial_target), &bad_settings, 2, None).expect("bad front measure");
+        for r in [&brep, &bmeas] {
+            let entries = r["off_target_curves"].as_array().expect("off_target_curves");
+            assert_eq!(entries.len(), 1, "half_deg={half_deg}: {r}");
+            assert_eq!(entries[0]["curve"], json!("front"));
+            assert!(r["warnings"].to_string().contains("off the target surface"));
+        }
+    }
+}
+
+#[test]
+fn off_target_curves_rejects_far_wall_across_void_and_catches_large_isolated_shifts() {
+    let mesh = grid_mesh(7, 0.01);
+    let base = eval_mesh(&mesh);
+
+    // 1. Far +Z wall at z = -50 mm behind a -Z sheet at z = -4 mm (edge = 10 mm): must not snap across the void.
+    let mut neg_sheet = base.clone();
+    for p in std::sync::Arc::make_mut(&mut neg_sheet.positions) {
+        p[2] = -0.004;
+    }
+    for tri in std::sync::Arc::make_mut(&mut neg_sheet.indices) {
+        tri.swap(1, 2);
+    }
+    let mut far_wall = base.clone();
+    for p in std::sync::Arc::make_mut(&mut far_wall.positions) {
+        p[2] = -0.050;
+    }
+    let offset = u32::try_from(neg_sheet.positions.len()).expect("u32");
+    let mut void_pos = neg_sheet.positions.to_vec();
+    void_pos.extend_from_slice(&far_wall.positions);
+    let mut void_idx = neg_sheet.indices.to_vec();
+    void_idx.extend(far_wall.indices.iter().map(|t| t.map(|v| v + offset)));
+    let void_target = Mesh {
+        positions: void_pos.into(),
+        indices: void_idx.into(),
+        ..Mesh::default()
+    };
+    let cage = Cage::new(&mesh).expect("cage");
+    let probe_settings = Settings {
+        backend: Backend::Cpu,
+        curves: BTreeMap::from([(
+            "r3".into(),
+            lines::Spec::on(row_chain(3, 7), row_curve(3, 7, 0.0), 5e-4),
+        )]),
+        ..Settings::default()
+    };
+    let goal = Goal::new(&cage, Some(&void_target), &probe_settings).expect("void goal");
+    for z in [0.0, -0.003, -0.005] {
+        assert_eq!(
+            goal.project_curve_point(&goal.targets[0], DVec3::new(0.03, 0.03, z), DVec3::Z, 0.01),
+            None,
+            "snapped across 50 mm void at z={z}"
+        );
+    }
+
+    // 2. Large isolated off-target shifts (+6 mm, +15 mm, +30 mm) on a matched face remain caught.
+    for shift_z in [0.006, 0.015, 0.030] {
+        let mut curves = BTreeMap::new();
+        for (name, r, z) in [("r1", 1, 0.0), ("r2", 2, 0.0), ("r4", 4, shift_z), ("r5", 5, 0.0)] {
+            curves.insert(name.into(), lines::Spec::on(row_chain(r, 7), row_curve(r, 7, z), 5e-4));
+        }
+        let settings = Settings {
+            backend: Backend::Cpu,
+            curves,
+            ..Settings::default()
+        };
+        let (fitted, rep) = fit(&mesh, Some(&base), &settings).expect("large shift fit");
+        let meas = measure(&fitted, Some(&mesh), Some(&base), &settings, 2, None).expect("large shift measure");
+        for r in [&rep, &meas] {
+            let entries = r["off_target_curves"].as_array().expect("off_target_curves");
+            assert_eq!(entries.len(), 1, "shift_z={shift_z}: {r}");
+            assert_eq!(entries[0]["curve"], json!("r4"));
+            assert!(
+                (entries[0]["off_m"].as_f64().expect("off_m") - shift_z).abs() < 5e-4,
+                "shift_z={shift_z}: {r}"
+            );
+            assert!(r["warnings"].to_string().contains("off the target surface"));
+        }
+    }
+}

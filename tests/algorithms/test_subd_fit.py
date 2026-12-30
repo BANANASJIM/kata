@@ -436,3 +436,73 @@ def test_subd_fit_off_target_curves_face_ownership_and_double_walled_target() ->
             assert [e["curve"] for e in rep["off_target_curves"]] == ["row4"]
             assert rep["off_target_curves"][0]["off_m"] == pytest.approx(abs(inward_z), abs=5e-4)
             assert any("off the target surface" in w and "row4" in w for w in rep.get("warnings", []))
+
+    # 4. Large isolated off-target shifts (+6 mm and +15 mm) on a matched face remain caught.
+    for shift_z in (0.006, 0.015):
+        settings_shift = {
+            "backend": "cpu",
+            "curves": {
+                f"row{r}": {
+                    "points": [[x * 0.01, r * 0.01, shift_z if r == 4 else 0.0] for x in range(7)],
+                    "start": ids[r].tolist(),
+                    "tolerance_m": 5e-4,
+                }
+                for r in (1, 2, 4, 5)
+            },
+        }
+        fitted_s, rep_s = surface.subd_fit(cage, sheet_a, settings=settings_shift)
+        meas_s = surface.subd_measure(fitted_s, sheet_a, start=cage, settings=settings_shift)
+        for rep in (rep_s, meas_s):
+            assert [e["curve"] for e in rep["off_target_curves"]] == ["row4"]
+            assert rep["off_target_curves"][0]["off_m"] == pytest.approx(shift_z, abs=5e-4)
+            assert any("off the target surface" in w and "row4" in w for w in rep.get("warnings", []))
+
+
+def test_subd_fit_off_target_curves_skips_uncovered_back_on_partial_curved_target() -> None:
+    cols, rows, radius = 24, 5, 0.04
+    angles = np.linspace(0.0, 2.0 * np.pi, cols, endpoint=False)
+    tube_rows = [
+        [[radius * float(np.sin(a)), r * 0.02, radius * float(np.cos(a))] for a in angles] for r in range(rows)
+    ]
+    tube = surface.subd_cage(tube_rows, closed=True)
+    ids = tube.point["id"].reshape(rows, cols)
+    pos = tube.point["position"].reshape(rows, cols, 3)
+
+    front_pts = pos[:, 0].tolist()
+    back_pts = pos[:, cols // 2].tolist()
+    for half_deg in (90.0, 100.0):
+        arc = np.radians(np.linspace(-half_deg, half_deg, 13))
+        arc_rows = [
+            [[radius * float(np.sin(a)), r * 0.02, radius * float(np.cos(a))] for a in arc] for r in range(rows)
+        ]
+        partial_target = surface.subd_evaluate(surface.subd_cage(arc_rows))[0]
+
+        ok_settings = {
+            "backend": "cpu",
+            "curves": {
+                "front": {"points": front_pts, "start": ids[:, 0].tolist(), "tolerance_m": 5e-4},
+                "back": {"points": back_pts, "start": ids[:, cols // 2].tolist(), "tolerance_m": 5e-4},
+            },
+        }
+        fitted, rep = surface.subd_fit(tube, partial_target, settings=ok_settings)
+        meas = surface.subd_measure(fitted, partial_target, start=tube, settings=ok_settings)
+        for result in (rep, meas):
+            assert result["off_target_curves"] == []
+            assert "warnings" not in result
+
+        bad_settings = {
+            "backend": "cpu",
+            "curves": {
+                "front": {
+                    "points": [[x, y, z + 0.006] for x, y, z in front_pts],
+                    "start": ids[:, 0].tolist(),
+                    "tolerance_m": 5e-4,
+                },
+                "back": {"points": back_pts, "start": ids[:, cols // 2].tolist(), "tolerance_m": 5e-4},
+            },
+        }
+        bfit, brep = surface.subd_fit(tube, partial_target, settings=bad_settings)
+        bmeas = surface.subd_measure(bfit, partial_target, start=tube, settings=bad_settings)
+        for result in (brep, bmeas):
+            assert [e["curve"] for e in result["off_target_curves"]] == ["front"]
+            assert any("off the target surface" in w and "front" in w for w in result.get("warnings", []))

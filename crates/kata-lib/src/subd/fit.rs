@@ -1759,7 +1759,7 @@ pub fn measure(
     report["cage_crossings"] = goal.cage_crossings_on(&look)?;
     if target.is_some() {
         report["against"] = goal.offs(&look)?;
-        if let Some(word) = goal.strangers(&look) {
+        if let Some(word) = goal.strangers(&look)? {
             report["warnings"] = json!([word]);
         } else if let Some(word) = goal.off_target_warning(look.off_target_curves(&goal)?) {
             report["warnings"] = json!([word]);

@@ -337,7 +337,7 @@ impl Goal<'_> {
             warnings.extend(self.astray(look));
             warnings.extend(self.sides(tracks));
             warnings.extend(self.whole());
-            if let Some(word) = self.strangers(look) {
+            if let Some(word) = self.strangers(look)? {
                 warnings.push(word);
             } else {
                 let off_target = look.off_target_curves(self)?;
