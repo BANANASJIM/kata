@@ -1,9 +1,7 @@
-use glam::{DVec3, I64Vec3};
 use kata_gpu::compute::{self as gpu, Program};
-use kata_model::{Mesh, SkinRows};
-use std::{collections::HashMap, sync::OnceLock};
+use kata_model::{Mesh, SkinRows, seam_remap};
+use std::sync::OnceLock;
 
-const WELD_M: f64 = 1e-5;
 type Slot = [u32; 2];
 
 pub struct Compression {
@@ -22,40 +20,10 @@ pub struct Packed {
     padding: [u32; 2],
 }
 
-const fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
-}
-
 fn coincident(positions: &[[f32; 3]]) -> Vec<Vec<usize>> {
-    let point = |i: usize| DVec3::from(positions[i].map(f64::from));
-    let mut parent: Vec<_> = (0..positions.len()).collect();
-    let mut grid = HashMap::<I64Vec3, Vec<usize>>::new();
-    for i in 0..positions.len() {
-        let p = point(i);
-        let cell = (p / WELD_M).floor().as_i64vec3();
-        for x in -1..=1 {
-            for y in -1..=1 {
-                for z in -1..=1 {
-                    let neighbor = cell.saturating_add(I64Vec3::new(x, y, z));
-                    for &j in grid.get(&neighbor).into_iter().flatten() {
-                        if p.distance_squared(point(j)) <= WELD_M * WELD_M {
-                            let a = root(&mut parent, i);
-                            let b = root(&mut parent, j);
-                            parent[a.max(b)] = a.min(b);
-                        }
-                    }
-                }
-            }
-        }
-        grid.entry(cell).or_default().push(i);
-    }
     let mut groups = std::collections::BTreeMap::new();
-    for i in 0..positions.len() {
-        let leader = root(&mut parent, i);
+    for (i, leader) in seam_remap(positions).into_iter().enumerate() {
+        let leader = leader as usize;
         if i != leader {
             groups.entry(leader).or_insert_with(|| vec![leader]).push(i);
         }
@@ -252,20 +220,6 @@ pub fn discarded(source: &Mesh, fitted: &Mesh) -> Result<Vec<f32>, String> {
 #[cfg(test)]
 mod tests {
     use kata_model::Mesh;
-
-    #[test]
-    fn groups_cross_cells_and_follow_transitive_links_only_within_radius() {
-        let points = [
-            [7.5e-6, 0., 0.],
-            [12.5e-6, 0., 0.],
-            [32.5e-6, 0., 0.],
-            [0., 0., 0.],
-            [0., 8.0e-6, 8.0e-6],
-        ];
-        assert_eq!(super::coincident(&points), [vec![0, 1, 3]]);
-        let shuffled = [3, 2, 4, 1, 0].map(|i| points[i]);
-        assert_eq!(super::coincident(&shuffled), [vec![0, 3, 4]]);
-    }
 
     // Substitute the existing CPU packer for only the dispatch.
     fn reference(rows: Vec<Vec<(u16, f32)>>, groups: &[Vec<usize>], min_weight: f32) -> super::Compression {

@@ -1,7 +1,7 @@
 //! How a connection holds its points: stuck to the support, turning freely about a point on it,
 //! or sliding along it at a kept distance; and one rigid motion that best meets them all.
 use glam::{DMat3, DQuat, DVec3};
-use kata_kernel::field::polar_rotation;
+use kata_lib::linalg::polar_rotation;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]

@@ -4,11 +4,11 @@
 //! auto-detected), strictly respecting open slits and boundaries, with optional bilateral L/R mirror
 //! symmetry and clean right-handed local joint frames (`+Y` along drape, `+Z` outward, `+X` tangent).
 
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use glam::{DMat3, DMat4, DQuat, DVec3};
 use kata_kernel::{matrix, world_matrices};
+use kata_lib::{linalg::principal_axes, paths::nearest};
 use kata_model::Skeleton;
 use serde::Serialize;
 
@@ -50,7 +50,7 @@ pub struct SheetChainsOutput {
     pub root_vertex_count: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct CoordKey([u64; 3]);
 
 impl CoordKey {
@@ -61,52 +61,6 @@ impl CoordKey {
             if bits >> 63 != 0 { !bits } else { bits ^ (1_u64 << 63) }
         };
         Self([map(p.x), map(p.y), map(p.z)])
-    }
-}
-
-impl PartialEq for CoordKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-impl Eq for CoordKey {}
-impl PartialOrd for CoordKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for CoordKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.cmp(&other.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct DijkEntry {
-    dist: f64,
-    seed: usize,
-    key: CoordKey,
-    vertex: usize,
-}
-
-impl PartialEq for DijkEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist.to_bits() == other.dist.to_bits() && self.seed == other.seed && self.key == other.key
-    }
-}
-impl Eq for DijkEntry {}
-impl PartialOrd for DijkEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for DijkEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.seed.cmp(&self.seed))
-            .then_with(|| other.key.cmp(&self.key))
     }
 }
 
@@ -143,7 +97,6 @@ const fn edge_pair(u: usize, v: usize) -> (usize, usize) {
 
 struct MeshTopology {
     pts: Vec<DVec3>,
-    keys: Vec<CoordKey>,
     normals: Vec<DVec3>,
     adj: Vec<Vec<(usize, f64)>>,
     poly_edges: Vec<(usize, usize)>,
@@ -300,7 +253,6 @@ fn build_topology(positions: &[[f32; 3]], corner_points: &[u32], face_sizes: &[u
 
     Ok(MeshTopology {
         pts,
-        keys,
         normals,
         adj,
         poly_edges,
@@ -460,68 +412,6 @@ fn extract_arcs_from_vertex_set(topo: &MeshTopology, subset: &BTreeSet<usize>) -
     arcs
 }
 
-/// Symmetric 3x3 eigendecomposition via Jacobi rotations, returning `(eigenvalue, eigenvector)` pairs
-/// sorted by descending eigenvalue.
-#[allow(clippy::many_single_char_names)]
-fn symmetric_eigen_3x3(mut a: [[f64; 3]; 3]) -> [(f64, DVec3); 3] {
-    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..16 {
-        let mut max_off = 0.0_f64;
-        let mut p = 0_usize;
-        let mut q = 1_usize;
-        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
-            let mag = a[i][j].abs();
-            if mag > max_off {
-                max_off = mag;
-                p = i;
-                q = j;
-            }
-        }
-        if max_off <= 1e-15 {
-            break;
-        }
-        let app = a[p][p];
-        let aqq = a[q][q];
-        let apq = a[p][q];
-        let tau = (aqq - app) / (2.0 * apq);
-        let t = if tau >= 0.0 {
-            1.0 / (tau + tau.hypot(1.0))
-        } else {
-            -1.0 / (-tau + tau.hypot(1.0))
-        };
-        let c = 1.0 / t.hypot(1.0);
-        let s = t * c;
-
-        a[p][p] = t.mul_add(-apq, app);
-        a[q][q] = t.mul_add(apq, aqq);
-        a[p][q] = 0.0;
-        a[q][p] = 0.0;
-        for r in 0..3 {
-            if r != p && r != q {
-                let arp = a[r][p];
-                let arq = a[r][q];
-                a[r][p] = c.mul_add(arp, -s * arq);
-                a[p][r] = a[r][p];
-                a[r][q] = s.mul_add(arp, c * arq);
-                a[q][r] = a[r][q];
-            }
-        }
-        for row in &mut v {
-            let vp = row[p];
-            let vq = row[q];
-            row[p] = c.mul_add(vp, -s * vq);
-            row[q] = s.mul_add(vp, c * vq);
-        }
-    }
-    let mut pairs = [
-        (a[0][0], DVec3::new(v[0][0], v[1][0], v[2][0]).normalize()),
-        (a[1][1], DVec3::new(v[0][1], v[1][1], v[2][1]).normalize()),
-        (a[2][2], DVec3::new(v[0][2], v[1][2], v[2][2]).normalize()),
-    ];
-    pairs.sort_by(|x, y| y.0.total_cmp(&x.0));
-    pairs
-}
-
 fn infer_single_loop_drape_dir(topo: &MeshTopology, comp: &[usize], parent_pos: DVec3) -> DVec3 {
     let comp_center = comp.iter().map(|&v| topo.pts[v]).sum::<DVec3>() / usize_to_f64(comp.len());
     let d_parent = (comp_center - parent_pos).try_normalize().unwrap_or(DVec3::NEG_Y);
@@ -532,18 +422,7 @@ fn infer_single_loop_drape_dir(topo: &MeshTopology, comp: &[usize], parent_pos: 
     // Check if the component is a near-planar sheet/panel (smallest PCA eigenvalue << middle eigenvalue).
     // For off-axis flat panels (e.g. a side sash at x in [0.05, 0.35] with pelvis at x=0), `comp_center - parent_pos`
     // tilts sideways into the top edge; projecting gravity (-Y) onto the sheet plane recovers the true drape axis.
-    let inv_n = 1.0 / usize_to_f64(comp.len());
-    let mut cov = [[0.0_f64; 3]; 3];
-    for &v in comp {
-        let d = topo.pts[v] - comp_center;
-        let arr = d.to_array();
-        for i in 0..3 {
-            for j in 0..3 {
-                cov[i][j] = (arr[i] * arr[j]).mul_add(inv_n, cov[i][j]);
-            }
-        }
-    }
-    let eig = symmetric_eigen_3x3(cov);
+    let eig = principal_axes(comp.iter().map(|&v| topo.pts[v]), comp_center);
     if eig[1].0 > 1e-8 && eig[2].0 < 0.15 * eig[1].0 {
         let n_plane = eig[2].1;
         let down_in_plane = DVec3::NEG_Y - n_plane * DVec3::NEG_Y.dot(n_plane);
@@ -1626,56 +1505,35 @@ fn place_seeds(topo: &MeshTopology, arcs: &[RootArc], total_chains: usize, mirro
     seeds
 }
 
-fn dijkstra_from_vertices(
+/// The distance of each point from the nearest source along the edges `open` lets through.
+fn sheet_distances(
     topo: &MeshTopology,
-    sources: &[usize],
-    excluded: &[bool],
-    block_antiparallel: bool,
+    sources: impl IntoIterator<Item = (usize, f64)>,
+    open: impl Fn(usize, usize) -> bool,
 ) -> Vec<f64> {
-    let n = topo.pts.len();
-    let mut dist = vec![f64::INFINITY; n];
-    let mut heap = BinaryHeap::new();
-    for &v in sources {
-        if !excluded[v] && dist[v] > 0.0 {
-            dist[v] = 0.0;
-            heap.push(DijkEntry {
-                dist: 0.0,
-                seed: 0,
-                key: topo.keys[v],
-                vertex: v,
-            });
-        }
-    }
-    while let Some(top) = heap.pop() {
-        if top.dist > dist[top.vertex] + EPS {
-            continue;
-        }
-        for &(nb, w) in &topo.adj[top.vertex] {
-            if excluded[nb] {
-                continue;
-            }
-            if block_antiparallel && topo.normals[top.vertex].dot(topo.normals[nb]) < -0.5 {
-                continue;
-            }
-            let cand = top.dist + w;
-            if cand + EPS < dist[nb] {
-                dist[nb] = cand;
-                heap.push(DijkEntry {
-                    dist: cand,
-                    seed: 0,
-                    key: topo.keys[nb],
-                    vertex: nb,
-                });
-            }
-        }
-    }
-    dist
+    let seeds = sources.into_iter().map(|(v, d)| (v, d, ()));
+    let around = |v: usize| {
+        let open = &open;
+        topo.adj[v].iter().copied().filter(move |&(next, _)| open(v, next))
+    };
+    nearest(topo.pts.len(), seeds, f64::INFINITY, around)
+        .into_iter()
+        .map(|found| found.map_or(f64::INFINITY, |(d, ())| d))
+        .collect()
+}
+
+fn root_distances(topo: &MeshTopology, sources: &[usize], excluded: &[bool], block_antiparallel: bool) -> Vec<f64> {
+    let sources = sources.iter().filter(|&&v| !excluded[v]).map(|&v| (v, 0.0));
+    sheet_distances(topo, sources, |v, next| {
+        let blocked = block_antiparallel && topo.normals[v].dot(topo.normals[next]) < -0.5;
+        !excluded[next] && !blocked
+    })
 }
 
 fn multi_source_dijkstra_from_roots(topo: &MeshTopology, roots: &ResolvedRoots) -> (Vec<f64>, Vec<bool>) {
     let outer_sources: Vec<usize> = roots.arcs.iter().flat_map(|a| a.vertices.iter().copied()).collect();
     if roots.lining_root_vertices.is_empty() {
-        let d_outer = dijkstra_from_vertices(topo, &outer_sources, &roots.excluded_vertices, false);
+        let d_outer = root_distances(topo, &outer_sources, &roots.excluded_vertices, false);
         let allowed = roots.excluded_vertices.iter().map(|&ex| !ex).collect();
         return (d_outer, allowed);
     }
@@ -1683,8 +1541,8 @@ fn multi_source_dijkstra_from_roots(topo: &MeshTopology, roots: &ResolvedRoots) 
     // When a paired inner lining is detected, first propagate without crossing anti-parallel hem/rim
     // transitions so rim diagonals on flared skirts cannot leak across shells, then fall back to
     // unblocked distances for any vertex unreachable by either shell (e.g. a sharp 180-deg fold).
-    let mut d_outer = dijkstra_from_vertices(topo, &outer_sources, &roots.excluded_vertices, true);
-    let d_inner = dijkstra_from_vertices(topo, &roots.lining_root_vertices, &roots.excluded_vertices, true);
+    let mut d_outer = root_distances(topo, &outer_sources, &roots.excluded_vertices, true);
+    let d_inner = root_distances(topo, &roots.lining_root_vertices, &roots.excluded_vertices, true);
     let mut allowed: Vec<bool> = roots.excluded_vertices.iter().map(|&ex| !ex).collect();
     let mut need_fallback = false;
     for v in 0..topo.pts.len() {
@@ -1699,8 +1557,8 @@ fn multi_source_dijkstra_from_roots(topo: &MeshTopology, roots: &ResolvedRoots) 
         }
     }
     if need_fallback {
-        let d_outer_full = dijkstra_from_vertices(topo, &outer_sources, &roots.excluded_vertices, false);
-        let d_inner_full = dijkstra_from_vertices(topo, &roots.lining_root_vertices, &roots.excluded_vertices, false);
+        let d_outer_full = root_distances(topo, &outer_sources, &roots.excluded_vertices, false);
+        let d_inner_full = root_distances(topo, &roots.lining_root_vertices, &roots.excluded_vertices, false);
         for v in 0..topo.pts.len() {
             if !allowed[v] || d_outer[v].is_finite() {
                 continue;
@@ -1729,48 +1587,17 @@ fn surface_voronoi_memberships(
     const TIE_TOL_M: f64 = 1e-5;
     let n = topo.pts.len();
     let n_seeds = seeds.len();
-    let mut seed_dists: Vec<Vec<f64>> = vec![vec![f64::INFINITY; n]; n_seeds];
-    let mut heap = BinaryHeap::new();
-
-    for (si, seed) in seeds.iter().enumerate() {
-        heap.clear();
-        let dist = &mut seed_dists[si];
-        for v in <[usize; 2]>::from(seed.edge) {
-            if !allowed[v] {
-                continue;
-            }
-            let d = topo.pts[v].distance(seed.pos);
-            if d + EPS < dist[v] {
-                dist[v] = d;
-                heap.push(DijkEntry {
-                    dist: d,
-                    seed: si,
-                    key: topo.keys[v],
-                    vertex: v,
-                });
-            }
-        }
-        while let Some(top) = heap.pop() {
-            if top.dist > dist[top.vertex] + EPS {
-                continue;
-            }
-            for &(nb, w) in &topo.adj[top.vertex] {
-                if !allowed[nb] {
-                    continue;
-                }
-                let cand = top.dist + w;
-                if cand + EPS < dist[nb] {
-                    dist[nb] = cand;
-                    heap.push(DijkEntry {
-                        dist: cand,
-                        seed: si,
-                        key: topo.keys[nb],
-                        vertex: nb,
-                    });
-                }
-            }
-        }
-    }
+    let seed_dists: Vec<Vec<f64>> = seeds
+        .iter()
+        .map(|seed| {
+            let ends = <[usize; 2]>::from(seed.edge);
+            let sources = ends
+                .into_iter()
+                .filter(|&v| allowed[v])
+                .map(|v| (v, topo.pts[v].distance(seed.pos)));
+            sheet_distances(topo, sources, |_, next| allowed[next])
+        })
+        .collect();
 
     let mut per_seed: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n_seeds];
     let mut best_dist = vec![f64::INFINITY; n];

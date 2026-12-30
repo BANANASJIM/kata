@@ -3,11 +3,11 @@
 use crate::{Rows, labels};
 use glam::Vec3;
 use kata_kernel::field::{radial_kernel, referenced};
+use kata_lib::paths::nearest;
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -250,33 +250,21 @@ impl Meet {
                 neighbors[v].push(u);
             }
         }
-        let mut nearest: Vec<Option<(f32, usize)>> = vec![None; twins.len()];
-        let mut queue = BinaryHeap::new();
-        for &row in curve.keys() {
-            let v = twins[row] as usize;
-            nearest[v] = Some((0., row));
-            queue.push(Reverse((0_u32, v)));
-        }
-        while let Some(Reverse((bits, v))) = queue.pop() {
-            let (distance, source) = nearest[v].expect("queued");
-            if bits != distance.to_bits() {
-                continue;
-            }
-            for &next in &neighbors[v] {
-                let d = distance + open[v].distance(open[next]);
-                if d < self.fade_m && nearest[next].is_none_or(|(old, _)| d < old) {
-                    nearest[next] = Some((d, source));
-                    queue.push(Reverse((d.to_bits(), next)));
-                }
-            }
-        }
+        let seeds = curve.keys().map(|&row| (twins[row] as usize, 0., row));
+        let around = |v: usize| {
+            let open = &open;
+            neighbors[v]
+                .iter()
+                .map(move |&next| (next, f64::from(open[v].distance(open[next]))))
+        };
+        let reached = nearest(twins.len(), seeds, f64::from(self.fade_m), around);
         let mut faded = 0;
-        for (v, found) in nearest.iter().enumerate() {
-            let Some((distance, source)) = *found else { continue };
+        for (v, found) in reached.into_iter().enumerate() {
+            let Some((distance, source)) = found else { continue };
             if curve.contains_key(&v) || twins[v] as usize != v {
                 continue;
             }
-            let k = radial_kernel(f64::from(distance / self.fade_m).powi(2), true);
+            let k = radial_kernel((distance / f64::from(self.fade_m)).powi(2), true);
             #[allow(clippy::cast_possible_truncation)]
             let k = k as f32;
             shifts[v] = curve[&source] * k;

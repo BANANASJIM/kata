@@ -1,9 +1,10 @@
 //! Soft selection weights and sculpt brush displacements on a single mesh.
 use glam::{Mat3, Vec3};
+use kata_lib::{mesh::position_remap, project::Projector};
 use kata_model::{Anchor, Mesh, area_sums_f64, mean};
 use serde::{Deserialize, Serialize};
 
-use super::{Axes, FieldError, Term, Tools, geodesic, mirror, referenced, smootherstep};
+use super::{Axes, FieldError, Term, geodesic, mirror, referenced, smootherstep};
 use crate::curves::Graph;
 use crate::spec::point;
 
@@ -42,8 +43,8 @@ pub struct Selection {
 
 impl Selection {
     /// Per-vertex `(weights, mirror_share)` in `[0, 1]`. Unused vertices receive zero.
-    pub fn select(&self, mesh: &Mesh, tools: Tools) -> Result<(Vec<f32>, Vec<f32>), FieldError> {
-        let twins = &(tools.remap)(&mesh.positions);
+    pub fn select(&self, mesh: &Mesh) -> Result<(Vec<f32>, Vec<f32>), FieldError> {
+        let twins = &position_remap(&mesh.positions);
         let used = referenced(mesh);
         let (weights, reflected) = match (self.at, self.anchor, self.faces.as_deref()) {
             (None, None, faces) => (self.patch(mesh, faces, twins)?, None),
@@ -70,7 +71,13 @@ impl Selection {
                     // An interior hit can be closer to a vertex on a hidden sheet.
                     // Start on the reflected surface too, even on a coarse mesh.
                     let face = if self.geodesic && seed.is_some() {
-                        Some((tools.project)(mesh).map_err(FieldError)?(other.origin).face)
+                        Some(
+                            Projector::new(mesh, None)
+                                .map_err(FieldError)?
+                                .closest(other.origin.to_array())
+                                .anchor
+                                .face,
+                        )
                     } else {
                         None
                     };

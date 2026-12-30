@@ -1,6 +1,6 @@
 [package]
 name = "kata-kernel"
-description = "Kata L1: pure algorithms shared across domains: LBS and morph posing, GPU skin weight fitting, fields, curves, least squares and resampling"
+description = "Kata L2: pure algorithms shared across domains: LBS and morph posing, GPU skin weight fitting, fields, curves, least squares and resampling"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ categories.workspace = true
 kata-model.workspace = true
 bytemuck.workspace = true
 kata-gpu.workspace = true
+kata-lib.workspace = true
 glam.workspace = true
 nalgebra = { version = "0.34", default-features = false, features = ["std"] }
 serde.workspace = true

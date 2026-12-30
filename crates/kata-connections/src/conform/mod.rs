@@ -8,7 +8,7 @@ mod support;
 mod tests;
 
 use crate::clearance::shift_isolated_vertices;
-use crate::{FIELD_TOOLS, components, harmonic, labels};
+use crate::{components, harmonic, labels};
 use audit::{MoveSummary, assemble_report, audit_conformed};
 use glam::DVec3;
 use kata_kernel::field::{Transport, Unclosed, displace_mesh_arrays};
@@ -198,8 +198,7 @@ pub fn conform(
     let mut working = mesh.clone();
     let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
     let (mut out, mesh_report) =
-        displace_mesh_arrays(&working, &shifts, opts.transport, opts.folds, opts.gap, FIELD_TOOLS)
-            .map_err(|e| e.to_string())?;
+        displace_mesh_arrays(&working, &shifts, opts.transport, opts.folds, opts.gap).map_err(|e| e.to_string())?;
     shift_isolated_vertices(&mut out, &working, &shifts, opts.update_rest);
     if let Some(rest) = saved_rest {
         out.attributes.insert("rest".into(), rest);

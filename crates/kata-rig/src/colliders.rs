@@ -4,13 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DMat4, DVec3};
 use kata_kernel::{matrix, world_matrices};
+use kata_lib::linalg::principal_axes;
 use kata_model::{Collider, ColliderShape, Skeleton, SpringBones};
 
 use crate::Error;
 
 const MIN_CAPSULE_AXIS_LEN: f64 = 1e-4;
 const SPHERE_REFINE_ITERS: usize = 64;
-const JACOBI_MAX_ITERS: usize = 32;
 const SPLIT_VOLUME_GAIN: f64 = 0.85;
 
 #[allow(clippy::cast_precision_loss)]
@@ -70,95 +70,9 @@ pub struct FitCollidersOutput {
     pub warnings: Vec<String>,
 }
 
-fn symmetric_3x3_eigen(mut mat: [[f64; 3]; 3]) -> ([f64; 3], [DVec3; 3]) {
-    let mut vecs = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..JACOBI_MAX_ITERS {
-        let mut row_i = 0_usize;
-        let mut col_j = 1_usize;
-        let mut max_off = mat[0][1].abs();
-        for (i, j) in [(0, 2), (1, 2)] {
-            if mat[i][j].abs() > max_off {
-                max_off = mat[i][j].abs();
-                row_i = i;
-                col_j = j;
-            }
-        }
-        if max_off < 1e-15 {
-            break;
-        }
-        let diff = mat[col_j][col_j] - mat[row_i][row_i];
-        let theta = 0.5 * (2.0 * mat[row_i][col_j]).atan2(diff);
-        let cos_t = theta.cos();
-        let sin_t = theta.sin();
-        let cc = cos_t * cos_t;
-        let ss = sin_t * sin_t;
-        let two_sc = 2.0 * sin_t * cos_t;
-
-        let app = ss.mul_add(
-            mat[col_j][col_j],
-            two_sc.mul_add(-mat[row_i][col_j], cc * mat[row_i][row_i]),
-        );
-        let aqq = cc.mul_add(
-            mat[col_j][col_j],
-            two_sc.mul_add(mat[row_i][col_j], ss * mat[row_i][row_i]),
-        );
-        mat[row_i][row_i] = app;
-        mat[col_j][col_j] = aqq;
-        mat[row_i][col_j] = 0.0;
-        mat[col_j][row_i] = 0.0;
-
-        for idx in 0..3 {
-            if idx == row_i || idx == col_j {
-                continue;
-            }
-            let arp = mat[idx][row_i];
-            let arq = mat[idx][col_j];
-            mat[idx][row_i] = sin_t.mul_add(-arq, cos_t * arp);
-            mat[row_i][idx] = mat[idx][row_i];
-            mat[idx][col_j] = cos_t.mul_add(arq, sin_t * arp);
-            mat[col_j][idx] = mat[idx][col_j];
-        }
-        for row in &mut vecs {
-            let vrp = row[row_i];
-            let vrq = row[col_j];
-            row[row_i] = sin_t.mul_add(-vrq, cos_t * vrp);
-            row[col_j] = cos_t.mul_add(vrq, sin_t * vrp);
-        }
-    }
-
-    let mut pairs: Vec<(f64, DVec3)> = (0..3)
-        .map(|col| {
-            let axis = DVec3::new(vecs[0][col], vecs[1][col], vecs[2][col])
-                .try_normalize()
-                .unwrap_or(DVec3::Y);
-            (mat[col][col], axis)
-        })
-        .collect();
-    pairs.sort_by(|x, y| y.0.total_cmp(&x.0));
-    (
-        [pairs[0].0, pairs[1].0, pairs[2].0],
-        [pairs[0].1, pairs[1].1, pairs[2].1],
-    )
-}
-
 fn pca_frame(points: &[DVec3]) -> (DVec3, [DVec3; 3], [f64; 3]) {
     let mean = points.iter().copied().sum::<DVec3>() / usize_to_f64(points.len());
-    let mut cov = [[0.0_f64; 3]; 3];
-    for &p in points {
-        let d = (p - mean).to_array();
-        for i in 0..3 {
-            for j in 0..3 {
-                cov[i][j] = d[i].mul_add(d[j], cov[i][j]);
-            }
-        }
-    }
-    let inv_n = 1.0 / usize_to_f64(points.len());
-    for row in &mut cov {
-        for val in row {
-            *val *= inv_n;
-        }
-    }
-    let (_, axes) = symmetric_3x3_eigen(cov);
+    let axes = principal_axes(points.iter().copied(), mean).map(|(_, axis)| axis);
     let mut spans = [0.0_f64; 3];
     for (k, &axis) in axes.iter().enumerate() {
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);

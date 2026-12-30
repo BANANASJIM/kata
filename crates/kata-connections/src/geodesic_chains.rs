@@ -4,14 +4,11 @@
 //! quad meshes stay rotationally and bilaterally symmetric) while never bridging across open slits, disconnected
 //! panels, or isolated point groups.
 
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
-
 use glam::DVec3;
+use kata_lib::{mesh::sheet_remap, paths::nearest, project::closest_on_face};
 
 const EPS: f64 = 1e-12;
 const TIE_EPS: f64 = 1e-12;
-const SEAM_WELD_TOL_M: f64 = 1e-6;
 const MIN_SEG_SAMPLES: usize = 3;
 const MAX_SEG_SAMPLES: usize = 17;
 
@@ -33,72 +30,6 @@ pub struct GeodesicChainDistances {
     pub n_segments: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct CoordKey([u64; 3]);
-
-impl CoordKey {
-    fn from_pos(p: [f32; 3]) -> Self {
-        let canonical = |v: f32| {
-            let x = if v == 0.0 { 0.0_f64 } else { f64::from(v) };
-            // IEEE-754 order-preserving bit mapping for finite floats.
-            let bits = x.to_bits();
-            if bits >> 63 != 0 { !bits } else { bits ^ (1_u64 << 63) }
-        };
-        Self([canonical(p[0]), canonical(p[1]), canonical(p[2])])
-    }
-}
-
-impl PartialEq for CoordKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-impl Eq for CoordKey {}
-impl PartialOrd for CoordKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for CoordKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.cmp(&other.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct HeapEntry {
-    dist: f64,
-    arc: f64,
-    key: CoordKey,
-    vertex: usize,
-}
-
-impl PartialEq for HeapEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist.to_bits() == other.dist.to_bits()
-            && self.arc.to_bits() == other.arc.to_bits()
-            && self.key == other.key
-    }
-}
-impl Eq for HeapEntry {}
-
-impl PartialOrd for HeapEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for HeapEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap ordering: smaller dist, then smaller arc, then canonical coordinate key.
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.arc.total_cmp(&self.arc))
-            .then_with(|| other.key.cmp(&self.key))
-    }
-}
-
 struct SeedElement {
     vertices: Vec<usize>,
     tris: Vec<[usize; 3]>,
@@ -115,54 +46,6 @@ fn closest_point_on_segment(p: DVec3, a: DVec3, b: DVec3) -> DVec3 {
     }
     let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
     a + ab * t
-}
-
-fn closest_point_on_triangle(point: DVec3, v0: DVec3, v1: DVec3, v2: DVec3) -> DVec3 {
-    let ab = v1 - v0;
-    let ac = v2 - v0;
-    let ap = point - v0;
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return v0;
-    }
-
-    let bp = point - v1;
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return v1;
-    }
-
-    let vc = d3.mul_add(-d2, d1 * d4);
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let bary_v = d1 / (d1 - d3);
-        return v0 + ab * bary_v;
-    }
-
-    let cp = point - v2;
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return v2;
-    }
-
-    let vb = d1.mul_add(-d6, d5 * d2);
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let bary_w = d2 / (d2 - d6);
-        return v0 + ac * bary_w;
-    }
-
-    let va = d5.mul_add(-d4, d3 * d6);
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let bary_w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return v1 + (v2 - v1) * bary_w;
-    }
-
-    let denom = 1.0 / (va + vb + vc);
-    let bary_v = vb * denom;
-    let bary_w = vc * denom;
-    v0 + ab * bary_v + ac * bary_w
 }
 
 fn aabb_dist2(p: DVec3, lo: DVec3, hi: DVec3) -> f64 {
@@ -184,7 +67,7 @@ fn element_closest_point(elem: &SeedElement, pts: &[DVec3], q: DVec3) -> (f64, D
         }
     } else {
         for &[i0, i1, i2] in &elem.tris {
-            let hit = closest_point_on_triangle(q, pts[i0], pts[i1], pts[i2]);
+            let hit = closest_on_face([i0, i1, i2].map(|i| pts[i]), q).0;
             let d2 = (q - hit).length_squared();
             if d2 < best_d2 {
                 best_d2 = d2;
@@ -211,165 +94,23 @@ fn add_undirected(adj: &mut [Vec<(usize, f64)>], u: usize, v: usize, pts: &[DVec
 
 type SurfaceGraph = (Vec<Vec<(usize, f64)>>, Vec<SeedElement>, f64);
 
-struct WeldedSurface {
-    vert_to_compact: Vec<usize>,
-    pts: Vec<DVec3>,
-    keys: Vec<CoordKey>,
-    point_groups: Option<Vec<i32>>,
-}
-
-fn compute_vertex_normals(pts: &[DVec3], corner_points: &[u32], face_sizes: &[u32]) -> Result<Vec<DVec3>, String> {
-    let n_pts = pts.len();
-    let mut acc = vec![DVec3::ZERO; n_pts];
-    let mut cursor = 0_usize;
-    for (fi, &sz_raw) in face_sizes.iter().enumerate() {
-        let sz = sz_raw as usize;
-        if cursor + sz > corner_points.len() {
-            return Err(format!("face {fi} corners exceed corner_points length"));
-        }
-        let slice = &corner_points[cursor..cursor + sz];
-        cursor += sz;
-        for &raw in slice {
-            let idx = raw as usize;
-            if idx >= n_pts {
-                return Err(format!(
-                    "face {fi} references vertex {idx} out of range for {n_pts} points"
-                ));
-            }
-        }
-        if sz >= 3 {
-            let v0 = slice[0] as usize;
-            let a = pts[v0];
-            for i in 1..(sz - 1) {
-                let v1 = slice[i] as usize;
-                let v2 = slice[i + 1] as usize;
-                let fn_area = (pts[v1] - a).cross(pts[v2] - a);
-                acc[v0] += fn_area;
-                acc[v1] += fn_area;
-                acc[v2] += fn_area;
-            }
-        }
-    }
-    Ok(acc
-        .into_iter()
-        .map(|n| n.try_normalize().unwrap_or(DVec3::ZERO))
-        .collect())
-}
-
-/// Deterministically weld coincident UV-seam twins within `SEAM_WELD_TOL_M` (1 micrometer) while
-/// preserving explicit `point_groups` boundaries and keeping physical slits (`>= 0.5 mm`) unwelded.
-fn weld_uv_seams(
-    pts: &[DVec3],
-    keys: &[CoordKey],
-    corner_points: &[u32],
-    face_sizes: &[u32],
-    point_groups: Option<&[i32]>,
-) -> Result<WeldedSurface, String> {
-    let n_pts = pts.len();
-    let normals = compute_vertex_normals(pts, corner_points, face_sizes)?;
-    let mut order: Vec<usize> = (0..n_pts).collect();
-    order.sort_by(|&a, &b| {
-        keys[a]
-            .cmp(&keys[b])
-            .then_with(|| point_groups.map(|pg| pg[a]).cmp(&point_groups.map(|pg| pg[b])))
-            .then_with(|| a.cmp(&b))
-    });
-
-    let tol2 = SEAM_WELD_TOL_M * SEAM_WELD_TOL_M;
-    let inv_cell = 1.0 / SEAM_WELD_TOL_M;
-    let cell_of = |p: DVec3| -> (i64, i64, i64) {
-        #[allow(clippy::cast_possible_truncation)]
-        (
-            (p.x * inv_cell).floor() as i64,
-            (p.y * inv_cell).floor() as i64,
-            (p.z * inv_cell).floor() as i64,
-        )
-    };
-
-    let mut grid: BTreeMap<(i64, i64, i64), Vec<usize>> = BTreeMap::new();
-    let mut compact_pts: Vec<DVec3> = Vec::with_capacity(n_pts);
-    let mut compact_keys: Vec<CoordKey> = Vec::with_capacity(n_pts);
-    let mut compact_normals: Vec<DVec3> = Vec::with_capacity(n_pts);
-    let mut compact_groups: Option<Vec<i32>> = point_groups.map(|_| Vec::with_capacity(n_pts));
-    let mut vert_to_compact = vec![0_usize; n_pts];
-
-    for v in order {
-        let pv = pts[v];
-        let nv = normals[v];
-        let gv = point_groups.map(|pg| pg[v]);
-        let (cx, cy, cz) = cell_of(pv);
-        let mut matched: Option<usize> = None;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
-                        for &c in bucket {
-                            if matched.is_some_and(|best| c >= best) {
-                                continue;
-                            }
-                            if let (Some(g_v), Some(cg)) = (gv, compact_groups.as_ref())
-                                && g_v != cg[c]
-                            {
-                                continue;
-                            }
-                            if pv.distance_squared(compact_pts[c]) > tol2 {
-                                continue;
-                            }
-                            let nc = compact_normals[c];
-                            if nv != DVec3::ZERO && nc != DVec3::ZERO && nv.dot(nc) <= -0.8 {
-                                continue;
-                            }
-                            matched = Some(c);
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(c) = matched {
-            vert_to_compact[v] = c;
-        } else {
-            let c = compact_pts.len();
-            compact_pts.push(pv);
-            compact_keys.push(keys[v]);
-            compact_normals.push(nv);
-            if let (Some(g_v), Some(cg)) = (gv, compact_groups.as_mut()) {
-                cg.push(g_v);
-            }
-            grid.entry((cx, cy, cz)).or_default().push(c);
-            vert_to_compact[v] = c;
-        }
-    }
-
-    Ok(WeldedSurface {
-        vert_to_compact,
-        pts: compact_pts,
-        keys: compact_keys,
-        point_groups: compact_groups,
-    })
-}
-
 #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 fn build_surface_graph(
     pts: &[DVec3],
-    keys: &[CoordKey],
-    vert_to_compact: &[usize],
+    first: &[u32],
     corner_points: &[u32],
     face_sizes: &[u32],
     point_groups: Option<&[i32]>,
-) -> Result<SurfaceGraph, String> {
+) -> SurfaceGraph {
     let n_pts = pts.len();
-    let n_raw = vert_to_compact.len();
     let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n_pts];
     let mut elements = Vec::with_capacity(face_sizes.len());
     let mut edge_len_sum = 0.0_f64;
     let mut edge_count = 0_usize;
 
     let mut cursor = 0_usize;
-    for (fi, &sz_raw) in face_sizes.iter().enumerate() {
-        let sz = sz_raw as usize;
-        if cursor + sz > corner_points.len() {
-            return Err(format!("face {fi} corners exceed corner_points length"));
-        }
+    for &size in face_sizes {
+        let sz = size as usize;
         let slice = &corner_points[cursor..cursor + sz];
         cursor += sz;
         if sz < 2 {
@@ -377,13 +118,7 @@ fn build_surface_graph(
         }
         let mut verts = Vec::with_capacity(sz);
         for &raw in slice {
-            let raw_idx = raw as usize;
-            if raw_idx >= n_raw {
-                return Err(format!(
-                    "face {fi} references vertex {raw_idx} out of range for {n_raw} points"
-                ));
-            }
-            let idx = vert_to_compact[raw_idx];
+            let idx = first[raw as usize] as usize;
             if verts.last().copied() != Some(idx) {
                 verts.push(idx);
             }
@@ -462,20 +197,8 @@ fn build_surface_graph(
     }
 
     for neighbors in &mut adj {
-        neighbors.sort_by(|&(ua, wa), &(ub, wb)| keys[ua].cmp(&keys[ub]).then_with(|| wa.total_cmp(&wb)));
-        let mut deduped: Vec<(usize, f64)> = Vec::with_capacity(neighbors.len());
-        for &(v, w) in neighbors.iter() {
-            if let Some(last) = deduped.last_mut()
-                && last.0 == v
-            {
-                if w < last.1 {
-                    last.1 = w;
-                }
-                continue;
-            }
-            deduped.push((v, w));
-        }
-        *neighbors = deduped;
+        neighbors.sort_by_key(|&(v, _)| v);
+        neighbors.dedup_by_key(|&mut (v, _)| v);
     }
 
     let mean_edge = if edge_count > 0 {
@@ -483,7 +206,7 @@ fn build_surface_graph(
     } else {
         1e-2
     };
-    Ok((adj, elements, mean_edge))
+    (adj, elements, mean_edge)
 }
 
 fn element_allowed(elem: &SeedElement, point_groups: Option<&[i32]>, allowed_groups: Option<&[i32]>) -> bool {
@@ -544,41 +267,24 @@ pub fn compute_chain_distances(
     }
 
     let mut pts = Vec::with_capacity(n_pts);
-    let mut keys = Vec::with_capacity(n_pts);
     for (i, &p) in positions.iter().enumerate() {
         if !p.iter().all(|v| v.is_finite()) {
             return Err(format!("point {i} has non-finite coordinates"));
         }
         pts.push(DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])));
-        keys.push(CoordKey::from_pos(p));
     }
 
-    let welded = weld_uv_seams(&pts, &keys, corner_points, face_sizes, point_groups)?;
-    let n_compact = welded.pts.len();
-    let compact_pg = welded.point_groups.as_deref();
-    let (adj, elements, mean_edge) = build_surface_graph(
-        &welded.pts,
-        &welded.keys,
-        &welded.vert_to_compact,
-        corner_points,
-        face_sizes,
-        compact_pg,
-    )?;
+    let first = sheet_remap(positions, corner_points, face_sizes, point_groups)?;
+    let (adj, elements, mean_edge) = build_surface_graph(&pts, &first, corner_points, face_sizes, point_groups);
     if elements.is_empty() {
         return Err("metric='geodesic' requires at least one valid polygon or edge".into());
     }
 
     let mut out_dists = vec![f64::INFINITY; n_pts * n_segs];
     let mut out_arcs = vec![0.0_f64; n_pts * n_segs];
-    let mut dist = vec![f64::INFINITY; n_compact];
-    let mut arc = vec![0.0_f64; n_compact];
-    let mut heap = BinaryHeap::new();
 
     for (si, seg) in segments.iter().enumerate() {
-        dist.fill(f64::INFINITY);
-        arc.fill(0.0);
-        heap.clear();
-
+        let mut seeds = Vec::new();
         let allowed = chain_groups.and_then(|cg| cg.get(seg.chain)).map(Vec::as_slice);
         let a = DVec3::from_array(seg.a);
         let b = DVec3::from_array(seg.b);
@@ -597,13 +303,13 @@ pub fn compute_chain_distances(
             let mut best_d2 = f64::INFINITY;
             let mut hits: Vec<(usize, DVec3, f64)> = Vec::new();
             for (ei, elem) in elements.iter().enumerate() {
-                if !element_allowed(elem, compact_pg, allowed) {
+                if !element_allowed(elem, point_groups, allowed) {
                     continue;
                 }
                 if aabb_dist2(q, elem.aabb_min, elem.aabb_max) > best_d2 + TIE_EPS {
                     continue;
                 }
-                let (d2, p_hit) = element_closest_point(elem, &welded.pts, q);
+                let (d2, p_hit) = element_closest_point(elem, &pts, q);
                 if d2 + TIE_EPS < best_d2 {
                     best_d2 = d2;
                     hits.clear();
@@ -615,51 +321,22 @@ pub fn compute_chain_distances(
 
             for (ei, p_hit, _) in hits {
                 for &v in &elements[ei].vertices {
-                    if let (Some(pg), Some(cg)) = (compact_pg, allowed)
+                    if let (Some(pg), Some(cg)) = (point_groups, allowed)
                         && (pg[v] < 0 || !cg.contains(&pg[v]))
                     {
                         continue;
                     }
-                    let d_seed = welded.pts[v].distance(p_hit);
-                    let better = d_seed + TIE_EPS < dist[v] || ((d_seed - dist[v]).abs() <= TIE_EPS && s_arc < arc[v]);
-                    if better {
-                        dist[v] = d_seed;
-                        arc[v] = s_arc;
-                        heap.push(HeapEntry {
-                            dist: d_seed,
-                            arc: s_arc,
-                            key: welded.keys[v],
-                            vertex: v,
-                        });
-                    }
+                    seeds.push((v, pts[v].distance(p_hit), s_arc));
                 }
             }
         }
 
-        while let Some(top) = heap.pop() {
-            if top.dist > dist[top.vertex] + TIE_EPS {
-                continue;
+        let reached = nearest(n_pts, seeds, f64::INFINITY, |v| adj[v].iter().copied());
+        for (v, &first) in first.iter().enumerate() {
+            if let Some((dist, arc)) = reached[first as usize] {
+                out_dists[v * n_segs + si] = dist;
+                out_arcs[v * n_segs + si] = arc;
             }
-            for &(nb, w) in &adj[top.vertex] {
-                let cand = top.dist + w;
-                let better = cand + TIE_EPS < dist[nb] || ((cand - dist[nb]).abs() <= TIE_EPS && top.arc < arc[nb]);
-                if better {
-                    dist[nb] = cand;
-                    arc[nb] = top.arc;
-                    heap.push(HeapEntry {
-                        dist: cand,
-                        arc: top.arc,
-                        key: welded.keys[nb],
-                        vertex: nb,
-                    });
-                }
-            }
-        }
-
-        for v in 0..n_pts {
-            let cv = welded.vert_to_compact[v];
-            out_dists[v * n_segs + si] = dist[cv];
-            out_arcs[v * n_segs + si] = arc[cv];
         }
     }
 

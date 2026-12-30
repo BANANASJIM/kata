@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use glam::{DVec3, Vec3};
+use kata_model::Sets;
 use rayon::prelude::*;
 
 use crate::mesh::position_remap;
@@ -20,26 +21,12 @@ pub struct Bulk {
     areas: Vec<DVec3>,
 }
 
-const fn root(leader: &mut [u32], mut i: u32) -> u32 {
-    while leader[i as usize] != i {
-        leader[i as usize] = leader[leader[i as usize] as usize];
-        i = leader[i as usize];
-    }
-    i
-}
-
-fn join(leader: &mut [u32], [a, b]: [u32; 2]) {
-    let [a, b] = [root(leader, a), root(leader, b)];
-    leader[a.max(b) as usize] = a.min(b);
-}
-
 impl Bulk {
     #[must_use]
     pub fn new(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Self {
         let first = position_remap(positions);
         let place = |v: u32| Vec3::from(positions[v as usize]).as_dvec3();
-        let singles: Vec<u32> = (0..).take(positions.len()).collect();
-        let mut parts = singles.clone();
+        let mut parts = Sets::new(positions.len());
         let mut rims: HashMap<[u32; 2], Option<[u32; 2]>> = HashMap::with_capacity(triangles.len() * 2);
         let mut faces = Vec::with_capacity(triangles.len());
         for face in triangles {
@@ -52,27 +39,27 @@ impl Bulk {
                     .and_modify(|edge| *edge = None)
                     .or_insert(Some([u, v]));
             }
-            join(&mut parts, [a, b]);
-            join(&mut parts, [b, c]);
+            parts.join(a as usize, b as usize);
+            parts.join(b as usize, c as usize);
             faces.push((a, [a, b, c].map(place)));
         }
 
         let mut rims: Vec<[u32; 2]> = rims.into_values().flatten().collect();
         rims.sort_unstable();
-        let mut openings = singles;
-        for &rim in &rims {
-            join(&mut openings, rim);
+        let mut openings = Sets::new(positions.len());
+        for &[u, v] in &rims {
+            openings.join(u as usize, v as usize);
         }
-        let mut lids: HashMap<u32, (DVec3, f64)> = HashMap::new();
+        let mut lids: HashMap<usize, (DVec3, f64)> = HashMap::new();
         for &rim in &rims {
             let [u, v] = rim.map(place);
-            let (sum, length) = lids.entry(root(&mut openings, rim[0])).or_default();
+            let (sum, length) = lids.entry(openings.root(rim[0] as usize)).or_default();
             *sum += (u + v) * 0.5 * u.distance(v);
             *length += u.distance(v);
         }
         let skin = faces.len();
         for &[u, v] in &rims {
-            let (sum, length) = lids[&root(&mut openings, u)];
+            let (sum, length) = lids[&openings.root(u as usize)];
             faces.push((u, [place(v), place(u), sum / length]));
         }
 
@@ -81,9 +68,9 @@ impl Bulk {
             areas: Vec::with_capacity(faces.len()),
         };
         // Of each part its volume, its area and that of its lids.
-        let mut size: HashMap<u32, [f64; 3]> = HashMap::new();
-        let parts: Vec<u32> = faces.iter().map(|&(v, _)| root(&mut parts, v)).collect();
-        let origins: HashMap<u32, DVec3> = parts
+        let mut size: HashMap<usize, [f64; 3]> = HashMap::new();
+        let parts: Vec<_> = faces.iter().map(|&(v, _)| parts.root(v as usize)).collect();
+        let origins: HashMap<usize, DVec3> = parts
             .iter()
             .zip(&faces)
             .rev()

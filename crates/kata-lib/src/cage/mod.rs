@@ -13,10 +13,11 @@ use std::collections::BTreeMap;
 use glam::DVec3;
 use parry3d_f64::shape::TriMesh;
 
+pub use crate::linalg::polar_rotation;
 pub use green::{bind_green, eval_green};
 pub use mvc::{bind_mvc, eval_mvc};
 pub use surface::{SurfaceCoordinates, bind_surface};
-pub use tet::{bind_tet, eval_tet, polar_rotation};
+pub use tet::{bind_tet, eval_tet};
 
 const ON_FACE_EPS: f64 = 1e-10;
 const DEGEN_EPS: f64 = 1e-15;

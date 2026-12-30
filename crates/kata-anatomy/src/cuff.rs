@@ -1,7 +1,8 @@
 //! Modular basemodel open-loop cuff contract inspection (pure measurements, no pass/fail gates).
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::{DMat3, DVec3};
+use glam::DVec3;
+use kata_lib::linalg::principal_axes;
 use kata_model::Mesh;
 use serde_json::{Value, json};
 
@@ -34,70 +35,9 @@ fn flip_axis(p: DVec3, axis: usize) -> DVec3 {
     DVec3::from_array(arr)
 }
 
-fn symmetric_3x3_min_eigenvector(cov: DMat3) -> Option<DVec3> {
-    let mut mat = [
-        [cov.x_axis.x, cov.y_axis.x, cov.z_axis.x],
-        [cov.x_axis.y, cov.y_axis.y, cov.z_axis.y],
-        [cov.x_axis.z, cov.y_axis.z, cov.z_axis.z],
-    ];
-    let scale = mat[0][0].abs().max(mat[1][1].abs()).max(mat[2][2].abs());
-    if !scale.is_finite() || scale <= 1e-24 {
-        return None;
-    }
-    let mut vecs = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    for _ in 0..50 {
-        let diag_scale = mat[0][0].abs().max(mat[1][1].abs()).max(mat[2][2].abs()).max(1e-30);
-        let pairs = [(0, 1), (0, 2), (1, 2)];
-        let (row_p, col_q) = pairs
-            .into_iter()
-            .max_by(|&(i1, j1), &(i2, j2)| mat[i1][j1].abs().total_cmp(&mat[i2][j2].abs()))
-            .expect("three pairs");
-        let off = mat[row_p][col_q];
-        if off.abs() <= 1e-15 * diag_scale {
-            break;
-        }
-        let tau = (mat[col_q][col_q] - mat[row_p][row_p]) / (2.0 * off);
-        let tan_a = if tau >= 0.0 {
-            1.0 / (tau + tau.hypot(1.0))
-        } else {
-            -1.0 / (-tau + tau.hypot(1.0))
-        };
-        let cos_a = 1.0 / tan_a.hypot(1.0);
-        let sin_a = tan_a * cos_a;
-        let app = mat[row_p][row_p];
-        let aqq = mat[col_q][col_q];
-        mat[row_p][row_p] = tan_a.mul_add(-off, app);
-        mat[col_q][col_q] = tan_a.mul_add(off, aqq);
-        mat[row_p][col_q] = 0.0;
-        mat[col_q][row_p] = 0.0;
-        let rem = 3 - row_p - col_q;
-        let arp = mat[rem][row_p];
-        let arq = mat[rem][col_q];
-        mat[rem][row_p] = cos_a.mul_add(arp, -sin_a * arq);
-        mat[row_p][rem] = mat[rem][row_p];
-        mat[rem][col_q] = sin_a.mul_add(arp, cos_a * arq);
-        mat[col_q][rem] = mat[rem][col_q];
-        for row in &mut vecs {
-            let vp = row[row_p];
-            let vq = row[col_q];
-            row[row_p] = cos_a.mul_add(vp, -sin_a * vq);
-            row[col_q] = sin_a.mul_add(vp, cos_a * vq);
-        }
-    }
-    let min_col = (0..3)
-        .min_by(|&a, &b| mat[a][a].total_cmp(&mat[b][b]))
-        .expect("three eigenvalues");
-    DVec3::new(vecs[0][min_col], vecs[1][min_col], vecs[2][min_col]).try_normalize()
-}
-
 fn best_fit_plane_normal(points: &[DVec3], centroid: DVec3) -> DVec3 {
     if points.len() < 3 {
         return DVec3::Y;
-    }
-    let mut cov = DMat3::ZERO;
-    for &p in points {
-        let d = p - centroid;
-        cov += DMat3::from_cols(d * d.x, d * d.y, d * d.z);
     }
     // Newell normal provides consistent winding sign for orienting the exact smallest-eigenvalue normal.
     let mut newell = DVec3::ZERO;
@@ -107,7 +47,8 @@ fn best_fit_plane_normal(points: &[DVec3], centroid: DVec3) -> DVec3 {
         newell += a.cross(b);
     }
     let seed = newell.try_normalize().unwrap_or(DVec3::Y);
-    let mut normal = symmetric_3x3_min_eigenvector(cov).unwrap_or(seed);
+    let [(spread, _), _, (_, thin)] = principal_axes(points.iter().copied(), centroid);
+    let mut normal = if spread > 1e-24 { thin } else { seed };
     if normal.dot(seed) < 0.0 {
         normal = -normal;
     }

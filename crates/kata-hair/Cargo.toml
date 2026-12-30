@@ -1,6 +1,6 @@
 [package]
 name = "kata-hair"
-description = "Kata L3: anime hair card sweep and paired-rail loft from directed-tree curve IR"
+description = "Kata L4: anime hair card sweep and paired-rail loft from directed-tree curve IR"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

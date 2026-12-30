@@ -3,6 +3,7 @@ use kata_kernel::{
     field,
     joints::{Joint, Joints},
 };
+use kata_lib::linalg::polar_rotation;
 use kata_model::Skeleton;
 #[must_use]
 pub fn frames(s: &Skeleton) -> Joints {
@@ -11,7 +12,7 @@ pub fn frames(s: &Skeleton) -> Joints {
         .cloned()
         .zip(kata_kernel::world_matrices(s).iter().enumerate().map(|(i, world)| {
             let m = kata_kernel::matrix(world).as_dmat4();
-            let axes = field::polar_rotation(DMat3::from_mat4(m));
+            let axes = polar_rotation(DMat3::from_mat4(m));
             Joint {
                 pivot: m.w_axis.truncate().to_array(),
                 x: Some(axes.x_axis.to_array()),
@@ -34,7 +35,7 @@ pub fn apply(s: &Skeleton, turns: &[DQuat], centers: &[DVec3]) -> Skeleton {
         let inherited = parent.map_or(DQuat::IDENTITY, |p| turns[p]);
         if inherited != turn {
             let frame = parent.map_or(DQuat::IDENTITY, |p| {
-                DQuat::from_mat3(&field::polar_rotation(DMat3::from_mat4(old[p])))
+                DQuat::from_mat3(&polar_rotation(DMat3::from_mat4(old[p])))
             });
             let local = frame.inverse() * inherited.inverse() * turn * frame;
             rotations[i] = (local * DQuat::from_array(rotations[i].map(f64::from)))
@@ -156,9 +157,7 @@ mod tests {
         let rest_worlds = kata_kernel::field::rest_worlds(&skel);
         let world_deltas: Vec<DQuat> = (0..3)
             .map(|j| {
-                let rest_rot = DQuat::from_mat3(&kata_kernel::field::polar_rotation(glam::DMat3::from_mat4(
-                    rest_worlds[j],
-                )));
+                let rest_rot = DQuat::from_mat3(&super::polar_rotation(glam::DMat3::from_mat4(rest_worlds[j])));
                 (expected_rots[j] * rest_rot.inverse()).normalize()
             })
             .collect();

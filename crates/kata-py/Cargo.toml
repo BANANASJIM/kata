@@ -1,6 +1,6 @@
 [package]
 name = "kata-py"
-description = "Kata L4: Python bindings"
+description = "Kata L5: Python bindings"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

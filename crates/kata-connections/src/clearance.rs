@@ -4,7 +4,6 @@ mod audit;
 mod layers;
 
 use crate::{
-    FIELD_TOOLS,
     harmonic::{ShellGraph, intrinsic_distances},
     labels,
     shells::component_maps,
@@ -13,9 +12,9 @@ use glam::{DVec3, Vec3};
 use kata_kernel::field::{DEFAULT_GAP, Transport, curve_edges, displace_mesh_arrays, referenced};
 use kata_kernel::fit::rows_by_id;
 use kata_kernel::fold::Policy;
-use kata_kernel::laplacian::{FreeLaplacian, Vec3PcgScratch};
 use kata_lib::bvh::Aabb;
 use kata_lib::clearance::{AuditResolve, ObstacleSet};
+use kata_lib::laplacian::{FreeLaplacian, Vec3PcgScratch};
 use kata_model::{Level, Mesh, Values};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -871,15 +870,9 @@ fn resolve_vertices(
 
     let mut working = mesh.clone();
     let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
-    let (mut out, mesh_report) = displace_mesh_arrays(
-        &working,
-        &shifts,
-        Transport::Surface,
-        Policy::default(),
-        DEFAULT_GAP,
-        FIELD_TOOLS,
-    )
-    .map_err(|e| e.to_string())?;
+    let (mut out, mesh_report) =
+        displace_mesh_arrays(&working, &shifts, Transport::Surface, Policy::default(), DEFAULT_GAP)
+            .map_err(|e| e.to_string())?;
     shift_isolated_vertices(&mut out, &working, &shifts, opts.update_rest);
     restore_frozen_vertices(&mut out, mesh, &frozen);
     if let Some(rest) = saved_rest {

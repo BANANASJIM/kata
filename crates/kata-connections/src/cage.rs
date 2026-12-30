@@ -5,11 +5,11 @@ use std::collections::{BTreeSet, HashMap};
 use glam::{DMat3, DQuat, DVec3, Vec3};
 use kata_kernel::field::{Transport, Unclosed, displace_mesh_arrays, displace_mesh_frames};
 use kata_kernel::fold::{MeshFolds, Policy};
-use kata_lib::cage::{ExteriorMode, SurfaceCoordinates, eval_green, eval_mvc, eval_tet, polar_rotation};
+use kata_lib::cage::{ExteriorMode, SurfaceCoordinates, eval_green, eval_mvc, eval_tet};
+use kata_lib::linalg::polar_rotation;
 use kata_model::{Level, Mesh, Values};
 use serde::Serialize;
 
-use crate::FIELD_TOOLS;
 use crate::clearance::{restore_frozen_vertices, shift_isolated_vertices};
 
 /// Cage evaluation inputs for one binding method.
@@ -273,14 +273,7 @@ pub fn deform(
     let mut working = mesh.clone();
     let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
     let (mut out, mut report) = if rotations.is_empty() {
-        displace_mesh_arrays(
-            &working,
-            &displacements,
-            opts.transport,
-            opts.folds,
-            opts.gap,
-            FIELD_TOOLS,
-        )
+        displace_mesh_arrays(&working, &displacements, opts.transport, opts.folds, opts.gap)
     } else {
         displace_mesh_frames(
             &working,
@@ -289,7 +282,6 @@ pub fn deform(
             opts.transport,
             opts.folds,
             opts.gap,
-            FIELD_TOOLS,
         )
     }
     .map_err(|e| e.to_string())?;

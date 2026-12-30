@@ -1,8 +1,9 @@
 //! Sparse-landmark 3D RBF + affine spatial warp with analytical Jacobian transport.
 
 use glam::{DMat3, DVec3, Vec3};
+use kata_lib::linalg::principal_axes;
 use kata_model::{Mesh, Skeleton};
-use nalgebra::{DMatrix, Matrix3};
+use nalgebra::DMatrix;
 use serde::Serialize;
 
 use crate::field::{carry_rest_with, displace_mesh_with_jacobian, move_joints, referenced, rest_worlds};
@@ -204,16 +205,9 @@ fn validate_landmarks(
         return Err("source_points collapse to a single point; need 4 non-coplanar landmarks".into());
     }
 
-    let inv_scale2 = (scale * scale).recip();
-    let mut cov = Matrix3::<f64>::zeros();
-    for &row in source_points {
-        let d = (DVec3::from(row) - center) * inv_scale2.sqrt();
-        let v = nalgebra::Vector3::new(d.x, d.y, d.z);
-        cov += v * v.transpose();
-    }
-    cov *= inv_k;
-    let eigs = cov.symmetric_eigenvalues();
-    if eigs.min() <= AFFINE_RANK_TOL * eigs.max().max(1.0) {
+    let [(widest, _), _, (thinnest, _)] =
+        principal_axes(source_points.iter().map(|&p| DVec3::from(p) / scale), center / scale);
+    if thinnest <= AFFINE_RANK_TOL * widest.max(1.0) {
         return Err(
             "source_points are rank-deficient (collinear or coplanar); need at least 4 non-coplanar landmarks".into(),
         );

@@ -105,7 +105,7 @@ impl Connections {
                 };
                 let fit = kata_kernel::field::Similarity::fit(&sample.shifts(now)).map_err(|e| e.to_string())?;
                 let offset = start + Vec3::from(sample.shift).as_dvec3() - foot(sample.rest);
-                let rot = kata_kernel::field::polar_rotation(fit.matrix());
+                let rot = kata_lib::linalg::polar_rotation(fit.matrix());
 
                 let goal = if g.kind == Kind::Pivot {
                     foot(now) + offset

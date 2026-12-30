@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
-use glam::Vec3;
-use kata_model::Column;
-use meshopt::{generate_normals_decoder, generate_position_remap_decoder};
+use glam::{DVec3, Vec3};
+pub use kata_model::position_remap;
+use kata_model::{Column, Sets, seam_remap};
+use meshopt::generate_normals_decoder;
 
 use crate::{
     bvh::{Aabb, AabbBvh},
@@ -19,9 +20,52 @@ pub fn vertex_normals(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32
     normals.into()
 }
 
-#[must_use]
-pub fn position_remap(positions: &[[f32; 3]]) -> Vec<u32> {
-    generate_position_remap_decoder(positions)
+/// Normals whose cosine is at most this belong to opposite sides of a sheet.
+const OPPOSITE: f64 = -0.8;
+
+/// `seam_remap` for cloth: the two sides of a sheet that lies on itself stay apart, and so do points of different
+/// `groups`.
+pub fn sheet_remap(
+    positions: &[[f32; 3]],
+    corners: &[u32],
+    face_sizes: &[u32],
+    groups: Option<&[i32]>,
+) -> Result<Vec<u32>, String> {
+    if face_sizes.iter().map(|&n| n as usize).sum::<usize>() > corners.len() {
+        return Err("faces name more corners than there are".into());
+    }
+    if let Some(corner) = corners.iter().find(|&&v| v as usize >= positions.len()) {
+        return Err(format!("faces name point {corner} of {}", positions.len()));
+    }
+    let at = |v: u32| Vec3::from(positions[v as usize]).as_dvec3();
+    let mut normals = vec![DVec3::ZERO; positions.len()];
+    let mut rest = corners;
+    for &size in face_sizes {
+        let (face, after) = rest.split_at(size as usize);
+        rest = after;
+        for i in 2..face.len() {
+            let fan = [face[0], face[i - 1], face[i]];
+            let [a, b, c] = fan.map(at);
+            for v in fan {
+                normals[v as usize] += (b - a).cross(c - a);
+            }
+        }
+    }
+    for normal in &mut normals {
+        *normal = normal.normalize_or_zero();
+    }
+    let mut first = seam_remap(positions);
+    let mut sides: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (v, first) in first.iter_mut().enumerate() {
+        let sides = sides.entry(*first).or_default();
+        let same = |&u: &usize| groups.is_none_or(|g| g[u] == g[v]) && normals[u].dot(normals[v]) > OPPOSITE;
+        let side = sides.iter().copied().find(same).unwrap_or_else(|| {
+            sides.push(v);
+            v
+        });
+        *first = u32::try_from(side).expect("rows fit u32");
+    }
+    Ok(first)
 }
 
 /// The part of the shortest border edge at a border point within which a point of another part is the same point.
@@ -33,15 +77,8 @@ const JOINED: f64 = 0.01;
 /// open. The other point need not be on a border: some models close their parts with hidden faces.
 #[must_use]
 pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
-    let mut first = position_remap(positions);
-    let mut part: Vec<u32> = (0..).take(positions.len()).collect();
-    let root = |part: &mut Vec<u32>, mut i: u32| {
-        while part[i as usize] != i {
-            part[i as usize] = part[part[i as usize] as usize];
-            i = part[i as usize];
-        }
-        i
-    };
+    let first = position_remap(positions);
+    let mut part = Sets::new(positions.len());
     let mut edges: HashMap<_, u32> = HashMap::new();
     for face in faces {
         let [a, b, c] = face.map(|v| first[v as usize]);
@@ -50,8 +87,7 @@ pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
         }
         for (u, v) in [(a, b), (b, c), (c, a)] {
             *edges.entry(edge_key(u, v)).or_default() += 1;
-            let roots = [u, v].map(|i| root(&mut part, i));
-            part[roots[0].max(roots[1]) as usize] = roots[0].min(roots[1]);
+            part.join(u as usize, v as usize);
         }
     }
     let at = |i: u32| Vec3::from(positions[i as usize]).as_dvec3();
@@ -70,7 +106,7 @@ pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
     let boxes: Vec<_> = used.iter().map(|&i| Aabb::from_points([at(i)])).collect();
     let bvh = AabbBvh::build(&boxes);
     let mut close = Vec::new();
-    let mut leader: Vec<_> = (0..).take(positions.len()).collect();
+    let mut leader = Sets::new(positions.len());
     for (&i, &edge) in &border {
         let near = edge * JOINED;
         bvh.query(at(i), near, &mut close);
@@ -79,17 +115,14 @@ pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
             .map(|&k| used[k])
             .map(|j| (j, at(i).distance(at(j))))
             .filter(|&(j, far)| far <= near.min(border.get(&j).map_or(near, |edge| edge * JOINED)))
-            .filter(|&(j, _)| root(&mut part, i) != root(&mut part, j))
+            .filter(|&(j, _)| part.root(i as usize) != part.root(j as usize))
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((j, _)) = other {
-            let roots = [i, j].map(|i| root(&mut leader, i));
-            leader[roots[0].max(roots[1]) as usize] = roots[0].min(roots[1]);
+            leader.join(i as usize, j as usize);
         }
     }
-    for i in &mut first {
-        *i = root(&mut leader, *i);
-    }
-    first
+    let leader = leader.roots();
+    first.into_iter().map(|i| leader[i as usize]).collect()
 }
 
 /// Simple cycles of singly incident edges after welding. Follow the winding

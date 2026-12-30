@@ -10,12 +10,13 @@ pub(crate) use carry::moved_to;
 pub use carry::{curve_edges, displace_mesh, displace_mesh_with_jacobian, morph_target, referenced};
 use glam::{Mat3, Vec3};
 pub use joints::{SkeletonReport, follow_skeleton, move_joints, rebind, worlds as rest_worlds};
+use kata_lib::project::Projector;
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, Skeleton, UP};
 pub use mesh::{
     DEFAULT_GAP, MeshReport, MeshTerm, Transport, Unclosed, apply_mesh, carry_residual, carry_rest_with,
     displace_mesh_arrays, displace_mesh_frames, displace_points_mesh,
 };
-pub use similarity::{Similarity, polar_rotation};
+pub use similarity::Similarity;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -139,31 +140,23 @@ pub(crate) fn joint(skeleton: &Skeleton, name: &str) -> Result<usize, FieldError
         .ok_or_else(|| FieldError(format!("no joint {name}; joints: {}", skeleton.names.join(", "))))
 }
 
-pub type Project = Box<dyn Fn(Vec3) -> Anchor>;
-
-#[derive(Clone, Copy)]
-pub struct Tools {
-    pub remap: fn(&[[f32; 3]]) -> Vec<u32>,
-    pub project: fn(&Mesh) -> Result<Project, String>,
-}
-
 type Distances = Vec<Option<f32>>;
 struct Local<'a> {
     terms: Vec<(&'a Term, Option<Distances>)>,
-    surface: Option<(&'a Mesh, Project)>,
+    surface: Option<(&'a Mesh, Projector)>,
 }
 
 impl Local<'_> {
     fn displace(&self, vertex: Option<usize>, p: Vec3) -> Vec3 {
         let mut anchor = None;
         let detour = |distances: &Distances, anchor: &mut Option<Anchor>| -> Option<f32> {
-            let (mesh, project) = self.surface.as_ref()?;
+            let (mesh, projector) = self.surface.as_ref()?;
             if let Some(v) = vertex
                 && p == Vec3::from(mesh.positions[v])
             {
                 return distances[v];
             }
-            let a = anchor.get_or_insert_with(|| project(p));
+            let a = anchor.get_or_insert_with(|| projector.closest(p.to_array()).anchor);
             let mut ratio = 0.0;
             for (corner, w) in mesh.indices[a.face as usize].into_iter().zip(a.barycentric) {
                 ratio = distances[corner as usize]?.mul_add(w, ratio);

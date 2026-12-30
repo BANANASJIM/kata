@@ -11,7 +11,6 @@ pub mod fold;
 pub mod graph;
 pub mod hinge;
 pub mod joints;
-pub mod laplacian;
 mod lbs;
 pub mod least_squares;
 mod pose;

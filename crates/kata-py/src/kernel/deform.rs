@@ -1,5 +1,4 @@
 use glam::{DMat3, DQuat};
-use kata_connections::FIELD_TOOLS;
 use kata_connections::cage::{CageBinding, Options as CageDeformOptions, deform as deform_cage_mesh};
 use kata_connections::clearance::{Options as ClearanceOptions, resolve as resolve_clearance_mesh};
 use kata_connections::conform::{Falloff, Options as ConformOptions, conform as surface_conform_mesh};
@@ -112,7 +111,7 @@ pub(super) fn kernel_deform_apply<'py>(
     let policy: Policy = from_python_opt(folds, "folds")?.unwrap_or_default();
     let gap = gap.unwrap_or(DEFAULT_GAP);
     let (out, report) = py
-        .detach(|| apply_mesh(&mesh.0, &terms, faces.as_deref(), policy, gap, FIELD_TOOLS))
+        .detach(|| apply_mesh(&mesh.0, &terms, faces.as_deref(), policy, gap))
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))
 }
@@ -134,18 +133,7 @@ pub(super) fn kernel_deform_residual<'py>(
     let policy: Policy = from_python_opt(folds, "folds")?.unwrap_or_default();
     let gap = gap.unwrap_or(DEFAULT_GAP);
     let (out, report) = py
-        .detach(|| {
-            carry_residual(
-                &current.0,
-                &before.0,
-                &now.0,
-                &terms,
-                faces.as_deref(),
-                policy,
-                gap,
-                FIELD_TOOLS,
-            )
-        })
+        .detach(|| carry_residual(&current.0, &before.0, &now.0, &terms, faces.as_deref(), policy, gap))
         .map_err(input)?;
     Ok((Part(out), to_python(py, &report)?))
 }
@@ -169,14 +157,7 @@ pub(super) fn kernel_deform_displace<'py>(
         .transpose()?;
     let (out, report) = py
         .detach(|| {
-            let (out, mut report) = displace_mesh_arrays(
-                &mesh.0,
-                &displacements,
-                policy_transport,
-                policy_folds,
-                gap,
-                FIELD_TOOLS,
-            )?;
+            let (out, mut report) = displace_mesh_arrays(&mesh.0, &displacements, policy_transport, policy_folds, gap)?;
             if let Some(rotations) = rotations {
                 let frames: Vec<_> = rotations
                     .iter()
@@ -233,15 +214,7 @@ pub(super) fn kernel_deform_points<'py>(
     let terms: Vec<MeshTerm> = from_python(terms, "terms")?;
     let faces = self::rigid_faces(rigid_faces)?;
     let moved = py
-        .detach(|| {
-            displace_points_mesh(
-                &points,
-                &terms,
-                mesh.as_ref().map(|g| &g.0),
-                faces.as_deref(),
-                FIELD_TOOLS,
-            )
-        })
+        .detach(|| displace_points_mesh(&points, &terms, mesh.as_ref().map(|g| &g.0), faces.as_deref()))
         .map_err(input)?;
     vectors(py, &moved)
 }

@@ -2,7 +2,8 @@
 use crate::harmonic::{ShellGraph, intrinsic_distances};
 use crate::shells::{component_maps, components};
 use glam::{DVec3, Vec3};
-use kata_kernel::fair::{WeightedTri, push_polygon_weighted_tris};
+use kata_kernel::fair::push_polygon_weighted_tris;
+use kata_lib::laplacian::WeightedTri;
 use kata_lib::mesh::position_remap;
 use kata_model::Mesh;
 
@@ -166,7 +167,7 @@ pub fn geodesic_harmonic_weights(
             .iter()
             .map(|&i| Vec3::from(mesh.positions[i]).as_dvec3())
             .collect();
-        let graph = ShellGraph::from_weighted_triangles(&points, patch.stencil.into_iter());
+        let graph = ShellGraph::from_weighted_triangles(&points, patch.stencil);
         if let Some(radius) = band {
             extend_band(&points, &patch.surface, &graph, &mut labels, radius, &mut warnings);
         }

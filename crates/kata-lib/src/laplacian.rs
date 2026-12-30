@@ -19,6 +19,58 @@ pub fn half_cot(edge_u: DVec3, edge_v: DVec3) -> f64 {
     }
 }
 
+/// The total weight of each edge between two different points, in order of its ends, lower end first.
+#[must_use]
+pub fn sum_edges(mut edges: Vec<(usize, usize, f64)>) -> Vec<(usize, usize, f64)> {
+    edges.retain(|&(a, b, _)| a != b);
+    for (a, b, _) in &mut edges {
+        if a > b {
+            std::mem::swap(a, b);
+        }
+    }
+    edges.sort_by_key(|&(a, b, _)| (a, b));
+    edges.dedup_by(|next, kept| {
+        let same = (next.0, next.1) == (kept.0, kept.1);
+        if same {
+            kept.2 += next.2;
+        }
+        same
+    });
+    edges
+}
+
+/// Bounds of the weight of an edge. One between obtuse corners keeps a little, or a point could lose every neighbor and
+/// a system without mass could not be solved.
+pub const EDGE_WEIGHT: [f64; 2] = [1e-3, 1e3];
+
+/// A triangle of points, counted `scale` times.
+#[derive(Clone, Copy, Debug)]
+pub struct WeightedTri {
+    pub verts: [usize; 3],
+    pub scale: f64,
+}
+
+/// The cotangent weight of each edge of the triangles, for [`FreeLaplacian::build`].
+#[must_use]
+pub fn cotangent_edges(
+    positions: &[DVec3],
+    triangles: impl IntoIterator<Item = WeightedTri>,
+) -> Vec<(usize, usize, f64)> {
+    let mut edges = Vec::new();
+    for WeightedTri { verts, scale } in triangles {
+        for k in 0..3 {
+            let [a, b, tip] = [verts[k], verts[(k + 1) % 3], verts[(k + 2) % 3]];
+            let p = positions[tip];
+            edges.push((a, b, scale * half_cot(positions[a] - p, positions[b] - p)));
+        }
+    }
+    let mut edges = sum_edges(edges);
+    for (_, _, weight) in &mut edges {
+        *weight = weight.clamp(EDGE_WEIGHT[0], EDGE_WEIGHT[1]);
+    }
+    edges
+}
+
 /// Convergence diagnostics returned by one PCG solve.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SolveStats {
@@ -123,6 +175,69 @@ fn axis_ratios(active: &mut [bool; 3], num: [f64; 3], den: [f64; 3]) -> ([f64; 3
         }
     }
     (ratio, mask)
+}
+
+/// Preconditioned conjugate gradients on the system whose product with a vector is `mul`.
+fn pcg(
+    rhs: &[f64],
+    sol: &mut [f64],
+    scratch: &mut PcgScratch,
+    mut mul: impl FnMut(&[f64], &mut [f64]),
+    mut precond: impl FnMut(&[f64], &mut [f64]),
+) -> SolveStats {
+    sol.fill(0.0);
+    let rhs_norm_sq = dot(rhs, rhs);
+    if rhs_norm_sq == 0.0 || !rhs_norm_sq.is_finite() {
+        return SolveStats::default();
+    }
+    let tol_sq = PCG_REL_TOL_SQ * rhs_norm_sq;
+    scratch.residual.copy_from_slice(rhs);
+    precond(&scratch.residual, &mut scratch.precond);
+    scratch.dir.copy_from_slice(&scratch.precond);
+    let mut rz = dot(&scratch.residual, &scratch.precond);
+    let max_iters = (2 * rhs.len()).clamp(MIN_PCG_ITERS, MAX_PCG_ITERS);
+    let mut iters = 0_usize;
+    let mut err_norm_sq = rhs_norm_sq;
+    for iter in 0..max_iters {
+        if rz <= 0.0 || !rz.is_finite() {
+            break;
+        }
+        mul(&scratch.dir, &mut scratch.mat_dir);
+        let pap = dot(&scratch.dir, &scratch.mat_dir);
+        if pap <= 0.0 || !pap.is_finite() {
+            break;
+        }
+        let alpha = rz / pap;
+        iters = iter + 1;
+        err_norm_sq = 0.0;
+        for ((sol_i, res_i), (&dir_i, &ap_i)) in sol
+            .iter_mut()
+            .zip(scratch.residual.iter_mut())
+            .zip(scratch.dir.iter().zip(&scratch.mat_dir))
+        {
+            *sol_i = alpha.mul_add(dir_i, *sol_i);
+            let next_res = (-alpha).mul_add(ap_i, *res_i);
+            *res_i = next_res;
+            err_norm_sq = next_res.mul_add(next_res, err_norm_sq);
+        }
+        if err_norm_sq <= tol_sq {
+            break;
+        }
+        precond(&scratch.residual, &mut scratch.precond);
+        let rz_next = dot(&scratch.residual, &scratch.precond);
+        if rz_next <= 0.0 || !rz_next.is_finite() {
+            break;
+        }
+        let beta = rz_next / rz;
+        for (dir_i, &prec_i) in scratch.dir.iter_mut().zip(&scratch.precond) {
+            *dir_i = beta.mul_add(*dir_i, prec_i);
+        }
+        rz = rz_next;
+    }
+    SolveStats {
+        iters,
+        rel_residual: (err_norm_sq / rhs_norm_sq).sqrt(),
+    }
 }
 
 struct ScreenedOp<'a> {
@@ -393,10 +508,6 @@ impl FreeLaplacian {
         }
     }
 
-    fn apply_ssor(&self, rhs: &[f64], out: &mut [f64]) {
-        self.apply_scaled_ssor(1.0, &self.inv_diag, rhs, out);
-    }
-
     /// Solves the SPD screened membrane + thin-plate biharmonic system
     /// `(M + alpha1 * L + alpha2 * L * M^{-1} * L) sol = rhs` for a single scalar channel
     /// using matrix-free PCG with factored SSOR preconditioning.
@@ -421,10 +532,6 @@ impl FreeLaplacian {
         debug_assert_eq!(rhs.len(), n);
         debug_assert_eq!(sol.len(), n);
 
-        let rhs_norm_sq = dot(rhs, rhs);
-        if rhs_norm_sq == 0.0 || !rhs_norm_sq.is_finite() {
-            return SolveStats::default();
-        }
         if !alpha1.is_finite() || !alpha2.is_finite() || alpha1 < 0.0 || alpha2 < 0.0 {
             return SolveStats {
                 iters: 0,
@@ -442,118 +549,25 @@ impl FreeLaplacian {
         }
 
         let op = ScreenedOp::new(self, mass, alpha1, alpha2);
-        let mut scratch = PcgScratch::new(n);
-        let mut tmp_l = vec![0.0_f64; n];
-        let mut tmp_m = vec![0.0_f64; n];
-
-        let tol_sq = PCG_REL_TOL_SQ * rhs_norm_sq;
-        scratch.residual.copy_from_slice(rhs);
-        op.precond(&scratch.residual, &mut scratch.precond, &mut tmp_l);
-        scratch.dir.copy_from_slice(&scratch.precond);
-        let mut rz = dot(&scratch.residual, &scratch.precond);
-        let max_iters = (2 * n).clamp(MIN_PCG_ITERS, MAX_PCG_ITERS);
-        let mut iters = 0_usize;
-        let mut err_norm_sq = rhs_norm_sq;
-        for iter in 0..max_iters {
-            if rz <= 0.0 || !rz.is_finite() {
-                break;
-            }
-            op.mul(&scratch.dir, &mut scratch.mat_dir, &mut tmp_l, &mut tmp_m);
-            let pap = dot(&scratch.dir, &scratch.mat_dir);
-            if pap <= 0.0 || !pap.is_finite() {
-                break;
-            }
-            let alpha = rz / pap;
-            iters = iter + 1;
-            err_norm_sq = 0.0;
-            for ((sol_i, res_i), (&dir_i, &ap_i)) in sol
-                .iter_mut()
-                .zip(scratch.residual.iter_mut())
-                .zip(scratch.dir.iter().zip(&scratch.mat_dir))
-            {
-                *sol_i = alpha.mul_add(dir_i, *sol_i);
-                let next_res = (-alpha).mul_add(ap_i, *res_i);
-                *res_i = next_res;
-                err_norm_sq = next_res.mul_add(next_res, err_norm_sq);
-            }
-            if err_norm_sq <= tol_sq {
-                break;
-            }
-            op.precond(&scratch.residual, &mut scratch.precond, &mut tmp_l);
-            let rz_next = dot(&scratch.residual, &scratch.precond);
-            if rz_next <= 0.0 || !rz_next.is_finite() {
-                break;
-            }
-            let beta = rz_next / rz;
-            for (dir_i, &prec_i) in scratch.dir.iter_mut().zip(&scratch.precond) {
-                *dir_i = beta.mul_add(*dir_i, prec_i);
-            }
-            rz = rz_next;
-        }
-        SolveStats {
-            iters,
-            rel_residual: (err_norm_sq / rhs_norm_sq).sqrt(),
-        }
+        let [mut stretched, mut spread, mut half] = std::array::from_fn(|_| vec![0.0_f64; n]);
+        pcg(
+            rhs,
+            sol,
+            &mut PcgScratch::new(n),
+            |x, out| op.mul(x, out, &mut stretched, &mut spread),
+            |r, z| op.precond(r, z, &mut half),
+        )
     }
 
     /// Solves `A sol = rhs` for a single scalar channel using SSOR-preconditioned CG.
     pub fn solve_pcg(&self, rhs: &[f64], sol: &mut [f64], scratch: &mut PcgScratch) -> SolveStats {
-        sol.fill(0.0);
-        if self.n_free == 0 {
-            return SolveStats::default();
-        }
-        let rhs_norm_sq = dot(rhs, rhs);
-        if rhs_norm_sq == 0.0 || !rhs_norm_sq.is_finite() {
-            return SolveStats::default();
-        }
-        let tol_sq = PCG_REL_TOL_SQ * rhs_norm_sq;
-        scratch.residual.copy_from_slice(rhs);
-        self.apply_ssor(&scratch.residual, &mut scratch.precond);
-        scratch.dir.copy_from_slice(&scratch.precond);
-        let mut rz = dot(&scratch.residual, &scratch.precond);
-        let max_iters = (2 * self.n_free).clamp(MIN_PCG_ITERS, MAX_PCG_ITERS);
-        let mut iters = 0_usize;
-        let mut err_norm_sq = rhs_norm_sq;
-        for iter in 0..max_iters {
-            if rz <= 0.0 || !rz.is_finite() {
-                break;
-            }
-            self.mul(&scratch.dir, &mut scratch.mat_dir);
-            let pap = dot(&scratch.dir, &scratch.mat_dir);
-            if pap <= 0.0 || !pap.is_finite() {
-                break;
-            }
-            let alpha = rz / pap;
-            iters = iter + 1;
-            err_norm_sq = 0.0;
-            for ((sol_i, res_i), (&dir_i, &ap_i)) in sol
-                .iter_mut()
-                .zip(scratch.residual.iter_mut())
-                .zip(scratch.dir.iter().zip(&scratch.mat_dir))
-            {
-                *sol_i = alpha.mul_add(dir_i, *sol_i);
-                let next_res = (-alpha).mul_add(ap_i, *res_i);
-                *res_i = next_res;
-                err_norm_sq = next_res.mul_add(next_res, err_norm_sq);
-            }
-            if err_norm_sq <= tol_sq {
-                break;
-            }
-            self.apply_ssor(&scratch.residual, &mut scratch.precond);
-            let rz_next = dot(&scratch.residual, &scratch.precond);
-            if rz_next <= 0.0 || !rz_next.is_finite() {
-                break;
-            }
-            let beta = rz_next / rz;
-            for (dir_i, &prec_i) in scratch.dir.iter_mut().zip(&scratch.precond) {
-                *dir_i = beta.mul_add(*dir_i, prec_i);
-            }
-            rz = rz_next;
-        }
-        SolveStats {
-            iters,
-            rel_residual: (err_norm_sq / rhs_norm_sq).sqrt(),
-        }
+        pcg(
+            rhs,
+            sol,
+            scratch,
+            |x, out| self.mul(x, out),
+            |r, z| self.apply_scaled_ssor(1.0, &self.inv_diag, r, z),
+        )
     }
 
     fn mul_vec3(&self, vec: &[DVec3], out: &mut [DVec3]) {

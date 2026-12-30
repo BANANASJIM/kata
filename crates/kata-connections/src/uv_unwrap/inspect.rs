@@ -7,6 +7,7 @@ use super::{
     validate_poly_mesh,
 };
 use glam::DVec3;
+use kata_model::Sets;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -156,15 +157,6 @@ struct ExactOverlapSummary {
     unintended_area_uv: f64,
 }
 
-const fn find_root(parent: &mut [usize], mut x: usize) -> usize {
-    while parent[x] != x {
-        let p = parent[x];
-        parent[x] = parent[p];
-        x = p;
-    }
-    x
-}
-
 /// Sweeps all UV triangles for exact sub-pixel positive-area intersections and classifies congruent
 /// stacked island pairs separately from unintended overlaps.
 #[allow(clippy::too_many_lines)]
@@ -240,7 +232,7 @@ fn analyze_exact_overlaps(islands: &[IslandMesh]) -> ExactOverlapSummary {
         }
     }
 
-    let mut uf: Vec<usize> = (0..n_isl).collect();
+    let mut uf = Sets::new(n_isl);
     let mut unintended_pairs = self_pairs;
     let mut unintended_area = self_area;
 
@@ -260,30 +252,15 @@ fn analyze_exact_overlaps(islands: &[IslandMesh]) -> ExactOverlapSummary {
             && (a_min / a_max) >= STACK_AREA_RATIO_MIN
             && area >= STACK_AREA_RATIO_MIN * a_max;
         if is_stacked {
-            let ri = find_root(&mut uf, i);
-            let rj = find_root(&mut uf, j);
-            if ri != rj {
-                if ri < rj {
-                    uf[rj] = ri;
-                } else {
-                    uf[ri] = rj;
-                }
-            }
+            uf.join(i, j);
         } else {
             unintended_pairs += cnt;
             unintended_area += area;
         }
     }
 
-    let stack_group_by_island = (0..n_isl)
-        .map(|i| {
-            let r = find_root(&mut uf, i);
-            u32::try_from(r).unwrap_or(u32::MAX)
-        })
-        .collect();
-
     ExactOverlapSummary {
-        stack_group_by_island,
+        stack_group_by_island: uf.roots(),
         exact_overlap_pairs: unintended_pairs,
         unintended_area_uv: unintended_area,
     }

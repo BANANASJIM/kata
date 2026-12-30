@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::DVec3;
 use kata_kernel::skeleton::append_chains;
 use kata_kernel::world_matrices;
+use kata_lib::mesh::sheet_remap;
 use kata_model::{Skeleton, SkinColumns, SkinRows};
 use serde::Serialize;
 
@@ -900,185 +901,31 @@ struct ChainSegment {
     seg_len: f64,
 }
 
-fn coord_sort_key(p: [f32; 3]) -> [u32; 3] {
-    let map = |v: f32| {
-        let x = if v == 0.0 { 0.0_f32 } else { v };
-        let bits = x.to_bits();
-        if bits >> 31 != 0 { !bits } else { bits ^ (1_u32 << 31) }
-    };
-    [map(p[0]), map(p[1]), map(p[2])]
-}
-
-const SEAM_WELD_TOL_M: f64 = 1e-6;
-
-struct WeldedAdjacency {
-    vert_to_compact: Vec<usize>,
-    compact_members: Vec<Vec<usize>>,
-    compact_adj: Vec<Vec<usize>>,
-}
-
-/// Build UV-seam-welded polygon adjacency for weight smoothing so coincident UV-seam twins
-/// (`<= 1e-6 m` apart, same `point_groups`, non-opposite normals) smooth identically without tearing
-/// while physical slits (`>= 0.5 mm`) remain strictly separated.
-#[allow(clippy::too_many_lines)]
-fn welded_polygon_adjacency(
-    positions: &[[f32; 3]],
+/// The polygon edges around each point, by the first copy of each point across seams.
+fn sheet_adjacency(
+    first: &[u32],
     corner_points: &[u32],
     face_sizes: &[u32],
     point_groups: Option<&[i32]>,
-) -> WeldedAdjacency {
-    let n_pts = positions.len();
-    let pts: Vec<DVec3> = positions
-        .iter()
-        .map(|p| DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])))
-        .collect();
-    let keys: Vec<[u32; 3]> = positions.iter().map(|&p| coord_sort_key(p)).collect();
-
-    let mut normal_acc = vec![DVec3::ZERO; n_pts];
-    let mut cursor = 0_usize;
-    for &sz_raw in face_sizes {
-        let sz = sz_raw as usize;
-        if cursor + sz > corner_points.len() {
-            break;
-        }
-        if sz >= 3 {
-            let slice = &corner_points[cursor..cursor + sz];
-            let v0 = slice[0] as usize;
-            if v0 < n_pts {
-                let a = pts[v0];
-                for i in 1..(sz - 1) {
-                    let v1 = slice[i] as usize;
-                    let v2 = slice[i + 1] as usize;
-                    if v1 < n_pts && v2 < n_pts {
-                        let fn_area = (pts[v1] - a).cross(pts[v2] - a);
-                        normal_acc[v0] += fn_area;
-                        normal_acc[v1] += fn_area;
-                        normal_acc[v2] += fn_area;
-                    }
-                }
+) -> Vec<Vec<usize>> {
+    let mut adjacency = vec![Vec::new(); first.len()];
+    let mut rest = corner_points;
+    for &size in face_sizes {
+        let (face, after) = rest.split_at(size as usize);
+        rest = after;
+        for (&u, &v) in face.iter().zip(face.iter().cycle().skip(1)) {
+            let [u, v] = [u, v].map(|v| first[v as usize] as usize);
+            if u != v && point_groups.is_none_or(|g| g[u] >= 0 && g[u] == g[v]) {
+                adjacency[u].push(v);
+                adjacency[v].push(u);
             }
-        }
-        cursor += sz;
-    }
-    let normals: Vec<DVec3> = normal_acc
-        .into_iter()
-        .map(|n| n.try_normalize().unwrap_or(DVec3::ZERO))
-        .collect();
-
-    let mut order: Vec<usize> = (0..n_pts).collect();
-    order.sort_by(|&a, &b| {
-        keys[a]
-            .cmp(&keys[b])
-            .then_with(|| point_groups.map(|pg| pg[a]).cmp(&point_groups.map(|pg| pg[b])))
-            .then_with(|| a.cmp(&b))
-    });
-
-    let tol2 = SEAM_WELD_TOL_M * SEAM_WELD_TOL_M;
-    let inv_cell = 1.0 / SEAM_WELD_TOL_M;
-    let cell_of = |p: DVec3| -> (i64, i64, i64) {
-        #[allow(clippy::cast_possible_truncation)]
-        (
-            (p.x * inv_cell).floor() as i64,
-            (p.y * inv_cell).floor() as i64,
-            (p.z * inv_cell).floor() as i64,
-        )
-    };
-
-    let mut grid: BTreeMap<(i64, i64, i64), Vec<usize>> = BTreeMap::new();
-    let mut compact_pts: Vec<DVec3> = Vec::with_capacity(n_pts);
-    let mut compact_keys: Vec<[u32; 3]> = Vec::with_capacity(n_pts);
-    let mut compact_normals: Vec<DVec3> = Vec::with_capacity(n_pts);
-    let mut compact_groups: Option<Vec<i32>> = point_groups.map(|_| Vec::with_capacity(n_pts));
-    let mut compact_members: Vec<Vec<usize>> = Vec::with_capacity(n_pts);
-    let mut vert_to_compact = vec![0_usize; n_pts];
-
-    for v in order {
-        let pv = pts[v];
-        let nv = normals[v];
-        let gv = point_groups.map(|pg| pg[v]);
-        let (cx, cy, cz) = cell_of(pv);
-        let mut matched: Option<usize> = None;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
-                        for &c in bucket {
-                            if matched.is_some_and(|best| c >= best) {
-                                continue;
-                            }
-                            if let (Some(g_v), Some(cg)) = (gv, compact_groups.as_ref())
-                                && g_v != cg[c]
-                            {
-                                continue;
-                            }
-                            if pv.distance_squared(compact_pts[c]) > tol2 {
-                                continue;
-                            }
-                            let nc = compact_normals[c];
-                            if nv != DVec3::ZERO && nc != DVec3::ZERO && nv.dot(nc) <= -0.8 {
-                                continue;
-                            }
-                            matched = Some(c);
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(c) = matched {
-            vert_to_compact[v] = c;
-            compact_members[c].push(v);
-        } else {
-            let c = compact_pts.len();
-            compact_pts.push(pv);
-            compact_keys.push(keys[v]);
-            compact_normals.push(nv);
-            if let (Some(g_v), Some(cg)) = (gv, compact_groups.as_mut()) {
-                cg.push(g_v);
-            }
-            compact_members.push(vec![v]);
-            grid.entry((cx, cy, cz)).or_default().push(c);
-            vert_to_compact[v] = c;
         }
     }
-
-    let n_compact = compact_pts.len();
-    let mut compact_adj = vec![Vec::new(); n_compact];
-    cursor = 0;
-    for &sz_raw in face_sizes {
-        let sz = sz_raw as usize;
-        if cursor + sz > corner_points.len() {
-            break;
-        }
-        if sz >= 2 {
-            let slice = &corner_points[cursor..cursor + sz];
-            for i in 0..sz {
-                let u = slice[i] as usize;
-                let v = slice[(i + 1) % sz] as usize;
-                if u < n_pts && v < n_pts {
-                    let cu = vert_to_compact[u];
-                    let cv = vert_to_compact[v];
-                    if cu != cv {
-                        let allowed = compact_groups.as_ref().is_none_or(|cg| cg[cu] >= 0 && cg[cu] == cg[cv]);
-                        if allowed {
-                            compact_adj[cu].push(cv);
-                            compact_adj[cv].push(cu);
-                        }
-                    }
-                }
-            }
-        }
-        cursor += sz;
-    }
-    for neighbors in &mut compact_adj {
+    for neighbors in &mut adjacency {
         neighbors.sort_unstable();
         neighbors.dedup();
-        neighbors.sort_by_key(|&nb| compact_keys[nb]);
     }
-    WeldedAdjacency {
-        vert_to_compact,
-        compact_members,
-        compact_adj,
-    }
+    adjacency
 }
 
 fn smoothstep01(t: f64) -> f64 {
@@ -1428,26 +1275,26 @@ pub fn bind_chains_with_distances(
     }
 
     if smooth_iters > 0 && bound_points > 0 && !face_sizes.is_empty() {
-        let welded = welded_polygon_adjacency(positions, corner_points, face_sizes, point_groups);
-        let n_compact = welded.compact_members.len();
-        let mut compact_dense = vec![0.0_f64; n_compact * n_cols];
+        let first = sheet_remap(positions, corner_points, face_sizes, point_groups).map_err(Error)?;
+        let adjacency = sheet_adjacency(&first, corner_points, face_sizes, point_groups);
+        let mut copies = vec![0_usize; n_pts];
+        for &u in &first {
+            copies[u as usize] += 1;
+        }
+        let mut shared = vec![0.0_f64; dense.len()];
         let mut next = dense.clone();
         for _ in 0..smooth_iters {
-            for (c_idx, members) in welded.compact_members.iter().enumerate() {
-                let c_base = c_idx * n_cols;
-                compact_dense[c_base..c_base + n_cols].fill(0.0);
-                let inv_m = 1.0 / usize_to_f64(members.len());
-                for &m in members {
-                    let m_base = m * n_cols;
-                    for col in 0..n_cols {
-                        compact_dense[c_base + col] = dense[m_base + col].mul_add(inv_m, compact_dense[c_base + col]);
-                    }
+            shared.fill(0.0);
+            for (row, &u) in dense.chunks_exact(n_cols).zip(&first) {
+                let u = u as usize;
+                let inv_m = 1.0 / usize_to_f64(copies[u]);
+                for (mean, &w) in shared[u * n_cols..(u + 1) * n_cols].iter_mut().zip(row) {
+                    *mean = w.mul_add(inv_m, *mean);
                 }
             }
             for v in 0..n_pts {
                 let v_base = v * n_cols;
-                let cu = welded.vert_to_compact[v];
-                let neighbors = &welded.compact_adj[cu];
+                let neighbors = &adjacency[first[v] as usize];
                 if !active_mask[v] || neighbors.is_empty() {
                     next[v_base..v_base + n_cols].copy_from_slice(&dense[v_base..v_base + n_cols]);
                     continue;
@@ -1456,8 +1303,7 @@ pub fn bind_chains_with_distances(
                 let relax = SMOOTH_RELAX * mw;
                 let inv_deg = 1.0 / usize_to_f64(neighbors.len());
                 for c in 0..n_cols {
-                    let nb_mean: f64 =
-                        neighbors.iter().map(|&nb| compact_dense[nb * n_cols + c]).sum::<f64>() * inv_deg;
+                    let nb_mean: f64 = neighbors.iter().map(|&nb| shared[nb * n_cols + c]).sum::<f64>() * inv_deg;
                     next[v_base + c] = relax.mul_add(nb_mean, (1.0 - relax) * dense[v_base + c]);
                 }
             }

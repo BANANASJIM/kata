@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use glam::{DVec3, Vec3};
 
-use crate::{Column, Mesh};
+use crate::{Column, Mesh, position_remap};
 
 /// Face-area-weighted normal sums, accumulated at `slot(corner)` from the points `point(corner)`.
 pub fn area_sums(
@@ -49,18 +49,22 @@ pub fn area_sums_f64(faces: &[[u32; 3]], positions: &[[f32; 3]]) -> Vec<DVec3> {
     sums
 }
 
-fn position_key(point: [f32; 3]) -> [u32; 3] {
-    point.map(|c| (c + 0.0_f32).to_bits())
-}
-
+/// The place of each point, numbered from zero, and how many places there are.
 pub fn position_groups(points: &[[f32; 3]]) -> (Vec<usize>, usize) {
-    let mut groups: HashMap<[u32; 3], usize> = HashMap::with_capacity(points.len());
-    let mut group_of = Vec::with_capacity(points.len());
-    for &p in points {
-        let next = groups.len();
-        group_of.push(*groups.entry(position_key(p)).or_insert(next));
-    }
-    (group_of, groups.len())
+    let mut numbers = vec![0; points.len()];
+    let mut count = 0;
+    let group_of = position_remap(points)
+        .into_iter()
+        .enumerate()
+        .map(|(i, first)| {
+            if i == first as usize {
+                numbers[i] = count;
+                count += 1;
+            }
+            numbers[first as usize]
+        })
+        .collect();
+    (group_of, count)
 }
 
 const REFLEX_EPS: f64 = 1e-12;
@@ -107,7 +111,7 @@ fn accumulate_polygon(
     }
 }
 
-/// Angle-weighted smooth unit normals over triangles, welded across equal 3D positions; zero when degenerate.
+/// Angle-weighted smooth unit normals over triangles, welded across equal positions; zero when degenerate.
 #[must_use]
 pub fn smooth_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3]> {
     if points.is_empty() {
@@ -151,14 +155,16 @@ const AGAINST: f32 = -0.5;
 #[must_use]
 pub fn shape_normals(meshes: &[Shaded<'_>], hard_edge_deg: f32) -> Vec<ShapeNormals> {
     let alike = hard_edge_deg.to_radians().cos();
-    let mut at: HashMap<[u32; 3], Vec<(Vec3, usize)>> = HashMap::new();
+    let everywhere: Vec<_> = meshes.iter().flat_map(|&(points, ..)| points).copied().collect();
+    let mut places = position_remap(&everywhere).into_iter();
+    let mut at: HashMap<u32, Vec<(Vec3, usize)>> = HashMap::new();
     let mut count = 0;
     let groups: Vec<Vec<usize>> = meshes
         .iter()
-        .map(|&(points, _, normals)| {
-            let grouped = points.iter().zip(normals).map(|(&p, &n)| {
+        .map(|&(_, _, normals)| {
+            let grouped = normals.iter().zip(&mut places).map(|(&n, place)| {
                 let facing = Vec3::from(n);
-                let sides = at.entry(position_key(p)).or_default();
+                let sides = at.entry(place).or_default();
                 if let Some(&(_, group)) = sides.iter().find(|(side, _)| side.dot(facing) >= alike) {
                     return group;
                 }
@@ -242,7 +248,7 @@ pub fn closed_inside_out(points: &[[f32; 3]], faces: &[[u32; 3]]) -> bool {
     open.values().all(|&count| count == 0)
 }
 
-/// Angle-weighted smooth unit vertex normals over polygons, welded across equal 3D positions.
+/// Angle-weighted smooth unit vertex normals over polygons, welded across equal positions.
 #[must_use]
 pub fn smooth_vertex_normals(mesh: &Mesh) -> Column<[f32; 3]> {
     let n = mesh.positions.len();

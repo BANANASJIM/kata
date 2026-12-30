@@ -1,4 +1,4 @@
-//! Surface-guided curve tracing, volume-shell curve extraction, and L2 wrappers for `kata-geodesic` field solvers.
+//! Surface-guided curve tracing, volume-shell curve extraction, and wrappers for `kata-geodesic` field solvers.
 //!
 //! All `kata-geodesic` (L1) surface-field and geodesic-tracing entry points are wrapped here so higher
 //! layers (`kata-py`, domain crates) never depend on `kata-geodesic` directly.

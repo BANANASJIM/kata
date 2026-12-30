@@ -1,6 +1,6 @@
 [package]
 name = "kata-anatomy"
-description = "Kata L3: anatomy read from an annotated character (landmarks, curves, sections, volumes and metrics), and body structure: skeleton and muscles under a skin, muscle shaping, fat covers and proportions"
+description = "Kata L4: anatomy read from an annotated character (landmarks, curves, sections, volumes and metrics), and body structure: skeleton and muscles under a skin, muscle shaping, fat covers and proportions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,5 +1,4 @@
 use glam::{DMat3, Vec3};
-use kata_connections::FIELD_TOOLS;
 use kata_kernel::field::displace_mesh;
 use kata_kernel::field::sculpt::{Brush, Selection, brush_offsets};
 use kata_kernel::field::stroke::{StrokeSpec, SurfaceHit, stroke_offsets};
@@ -20,7 +19,7 @@ pub(super) fn kernel_soft_select<'py>(
     selection: &Bound<'py, PyAny>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let selection: Selection = from_python(selection, "selection")?;
-    let (weights, share) = py.detach(|| selection.select(&mesh.0, FIELD_TOOLS)).map_err(input)?;
+    let (weights, share) = py.detach(|| selection.select(&mesh.0)).map_err(input)?;
     Ok((
         owned(py, &weights, &[weights.len()])?,
         owned(py, &share, &[share.len()])?,
