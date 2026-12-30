@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from kata.kernels import turn
 from kata.kernels.usd.geometry import flip_uv_v
 
 if TYPE_CHECKING:
@@ -17,7 +18,6 @@ if TYPE_CHECKING:
 _MIN_POLY_SIDES = 3
 _VEC2_LEN = 2
 _VEC3_LEN = 3
-_VEC4_LEN = 4
 _KNOWN_PRIMVARS = frozenset(
     {
         "normals",
@@ -87,23 +87,6 @@ def _expand_to_corners(values: NDArray[Any], interp: str, topo: MeshTopo) -> NDA
     elif interp == "constant" and len(values) > 0:
         out = np.broadcast_to(values[0], (len(topo.face_indices), *values.shape[1:])).copy()
     return out
-
-
-def _transform_normals(arr: NDArray[Any], normal_mat: NDArray[np.float64]) -> NDArray[np.float32]:
-    turned = np.asarray(arr, dtype=np.float64) @ normal_mat.T
-    lengths = np.linalg.norm(turned, axis=1, keepdims=True)
-    return np.divide(turned, lengths, out=np.zeros_like(turned), where=lengths > 0.0).astype(np.float32)
-
-
-def _transform_tangents(arr: NDArray[Any], linear: NDArray[np.float64], *, det_neg: bool) -> NDArray[np.float32]:
-    raw = np.asarray(arr, dtype=np.float64)
-    xyz = raw[:, :_VEC3_LEN] @ linear.T
-    lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
-    unit_xyz = np.divide(xyz, lengths, out=np.zeros_like(xyz), where=lengths > 0.0)
-    if raw.ndim == _VEC2_LEN and raw.shape[1] == _VEC4_LEN:
-        sign = -raw[:, 3:4] if det_neg else raw[:, 3:4]
-        return np.concatenate([unit_xyz, sign], axis=1).astype(np.float32)
-    return unit_xyz.astype(np.float32)
 
 
 def filter_valid_faces(
@@ -336,7 +319,7 @@ def _read_normals(
             str(mesh.GetNormalsInterpolation()),
             topo,
         )
-        return _transform_normals(expanded, normal_mat) if expanded is not None else None
+        return turn.normals_by_matrix(expanded, normal_mat) if expanded is not None else None
     n_pv = pv_api.GetPrimvar("normals")
     if n_pv and n_pv.HasAuthoredValue() and (n_flat := n_pv.ComputeFlattened()) is not None:
         expanded = _expand_to_corners(
@@ -344,7 +327,7 @@ def _read_normals(
             str(n_pv.GetInterpolation()),
             topo,
         )
-        return _transform_normals(expanded, normal_mat) if expanded is not None else None
+        return turn.normals_by_matrix(expanded, normal_mat) if expanded is not None else None
     return None
 
 
@@ -408,16 +391,16 @@ def read_mesh_primvars(  # noqa: PLR0913
     corner_color, point_color = _read_display_color(pv_api, topo)
 
     tan_exp = _read_corner_primvar(pv_api, "tangents", topo)
-    tangents = _transform_tangents(tan_exp, m_world[:3, :3], det_neg=det_neg) if tan_exp is not None else None
+    tangents = turn.tangents_by_matrix(tan_exp, m_world[:3, :3], reflected=det_neg) if tan_exp is not None else None
 
     sn_exp = _read_corner_primvar(pv_api, "kata:shadingNormal", topo, width=_VEC3_LEN)
-    shading_normal = _transform_normals(sn_exp, normal_mat) if sn_exp is not None else None
+    shading_normal = turn.normals_by_matrix(sn_exp, normal_mat) if sn_exp is not None else None
 
     flow = _read_corner_primvar(pv_api, "kata:flow", topo, width=_VEC2_LEN)
     rest_raw = _read_vertex_primvar(pv_api, "rest", topo.n_points, np.float64, (_VEC3_LEN,))
     rest = (rest_raw @ m_world[:3, :3].T + m_world[:3, 3]).astype(np.float32) if rest_raw is not None else None
     outline_n_raw = _read_vertex_primvar(pv_api, "kata:outlineNormal", topo.n_points, np.float32, (_VEC3_LEN,))
-    outline_normal = _transform_normals(outline_n_raw, normal_mat) if outline_n_raw is not None else None
+    outline_normal = turn.normals_by_matrix(outline_n_raw, normal_mat) if outline_n_raw is not None else None
 
     for pv in all_primvars:
         pv_name = pv.GetPrimvarName()
@@ -663,7 +646,7 @@ def _read_curve_primvars(
     return {
         "point_ids": pid.astype(np.uint64) if pid is not None else None,
         "rest": (rest_raw @ m_world[:3, :3].T + m_world[:3, 3]).astype(np.float32) if rest_raw is not None else None,
-        "curve_normal": _transform_normals(cn_raw, normal_mat) if cn_raw is not None else None,
+        "curve_normal": turn.normals_by_matrix(cn_raw, normal_mat) if cn_raw is not None else None,
         "point_color": _read_curve_display_color(pv_api, layout),
         "curve_attrs": curve_attrs,
     }

@@ -11,12 +11,13 @@ from numpy.typing import ArrayLike, NDArray
 from kata.core import packing, selection
 from kata.core.algorithm import query, register
 from kata.core.value import Data, Geometry, Skeleton
+from kata.geometry import move
 from kata.kernels import native
 from kata.kernels import pose_driver as pose_driver_kernel
 from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
-from kata.kernels.geometry import normalize_turn
+from kata.kernels.geometry import normalize_turn, real_float
 from kata.kernels.skin import helpers as helper_kernel
 
 type Settings = Mapping[str, Any]
@@ -1762,21 +1763,6 @@ def _pose_skeleton(  # noqa: PLR0913
     )
 
 
-def _transform_tangents(
-    raw: NDArray[Any],
-    linear: NDArray[Any],
-    det_linear: float,
-) -> NDArray[np.float32]:
-    tangents = np.asarray(raw, dtype=np.float64)
-    xyz = tangents[:, :3] @ linear.T
-    lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
-    unit_xyz = np.divide(xyz, lengths, out=np.zeros_like(xyz), where=lengths > 0)
-    if tangents.shape[1] == _MAT_SIZE:
-        handed = -tangents[:, 3:4] if det_linear < 0.0 else tangents[:, 3:4]
-        return np.concatenate([unit_xyz, handed], axis=1).astype(np.float32)
-    return np.asarray(unit_xyz, dtype=np.float32)
-
-
 @register(id="pose_rigid", live=("skeleton",), parallel=True)
 def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skeleton | None = None) -> Geometry:
     """Move a rigid geometry from a rest frame or the joint's bind frame.
@@ -1795,51 +1781,11 @@ def pose_rigid(geometry: Geometry, skeleton: Skeleton, *, joint: str, rest: Skel
         else np.linalg.inv(_world_matrices(rest)[skin_kernel.joint_index(rest.names, joint, label="rest skeleton")])
     )
     m = _world_matrices(skeleton)[i] @ inverse
-    linear = m[:3, :3]
-    point = {key: offset @ linear.T for key, offset in geometry.point.items() if packing.is_step(key)}
-    point["position"] = geometry.point["position"] @ linear.T + m[:3, 3]
-    corner: dict[str, Any] = {}
-    if (
-        "normal" in geometry.corner
-        or "shading_normal" in geometry.corner
-        or "normal" in geometry.point
-        or "outline_normal" in geometry.point
-        or "curve_normal" in geometry.point
-    ):
-        normal_matrix = np.linalg.inv(linear.astype(np.float64)).T
-        for columns, updates, key in (
-            (geometry.corner, corner, "normal"),
-            (geometry.corner, corner, "shading_normal"),
-            (geometry.point, point, "normal"),
-            (geometry.point, point, "outline_normal"),
-            (geometry.point, point, "curve_normal"),
-        ):
-            if key in columns:
-                rows = columns[key].astype(np.float64) @ normal_matrix.T
-                lengths = np.linalg.norm(rows, axis=1, keepdims=True)
-                updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0).astype(np.float32)
-    det_linear = float(np.linalg.det(linear))
-    if "tangent" in geometry.corner:
-        corner["tangent"] = _transform_tangents(geometry.corner["tangent"], linear, det_linear)
-    if "tangent" in geometry.point:
-        point["tangent"] = _transform_tangents(geometry.point["tangent"], linear, det_linear)
-    if det_linear < 0.0 and "curve_twist" in geometry.point:
-        point["curve_twist"] = -geometry.point["curve_twist"]
-    whole: dict[str, Any] = {}
-    if det_linear < 0.0 and "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0:
-        corner, whole = packing.flip_winding(geometry, corner)
-    return geometry.replace(point=point, corner=corner, whole=whole)
-
-
-def _real_float(value: Any) -> float | None:
-    if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
-        return None
-    out = float(value)
-    return out if math.isfinite(out) else None
+    return move.by_matrix(geometry, m[:3, :3], m[:3, 3])
 
 
 def _check_real_number(value: Any, label: str) -> float:
-    out = _real_float(value)
+    out = real_float(value)
     if out is None:
         message = f"{label} must be a finite real number, got {value!r}"
         raise ValueError(message)
@@ -2349,7 +2295,7 @@ def propose_helpers(  # noqa: PLR0913
     sample_names, frames_mats, frames_pos = _stack_helper_samples(geometry, skeleton, samples, weighted_joints)
     edges = (
         skin_kernel.polygon_edges(geometry.corner["point"], geometry.face["size"])
-        if "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
+        if packing.has_faces(geometry)
         else (np.empty(0, dtype=np.intp), np.empty(0, dtype=np.intp))
     )
     cluster_inputs = helper_kernel.HelperClusterInputs(

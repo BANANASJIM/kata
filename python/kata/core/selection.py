@@ -182,7 +182,7 @@ def region_point_mask(geometry: Geometry, region: str) -> NDArray[np.bool_]:
     """Return a boolean point mask selecting every point incident to a face in `face['region/<region>']`."""
     face_mask = region_face_mask(geometry, region)
     point_mask = np.zeros(len(geometry.point["id"]), dtype=bool)
-    if "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0:
+    if packing.has_faces(geometry):
         corner_mask = np.repeat(face_mask, geometry.face["size"])
         point_mask[geometry.corner["point"][corner_mask]] = True
     return point_mask
@@ -381,13 +381,16 @@ def region_edge_polyline(
     return coords, closed
 
 
+def has_names(given: Any) -> bool:
+    """Whether a selection is a name or a sequence with a name in it."""
+    return isinstance(given, str) or (isinstance(given, Sequence) and any(isinstance(item, str) for item in given))
+
+
 def _by_name(given: Any) -> list[Any] | None:
     """What a caller gave, as a list, if a name is in it."""
-    if isinstance(given, str):
-        return [given]
-    if isinstance(given, Sequence) and any(isinstance(item, str) for item in given):
-        return list(given)
-    return None
+    if not has_names(given):
+        return None
+    return [given] if isinstance(given, str) else list(given)
 
 
 def chain_ids(geometry: Geometry, vertices: Any, *, closed: bool = False, label: str = "vertices") -> tuple[Any, bool]:

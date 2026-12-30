@@ -932,7 +932,7 @@ def _select_enclosing_surface(
     if sum(item is not None for item in (ids, region, faces)) > 1:
         msg = "pass at most one of ids, region, and faces"
         raise ValueError(msg)
-    if "point" not in geometry.corner or "size" not in geometry.face or len(geometry.face["size"]) == 0:
+    if not packing.has_faces(geometry):
         msg = "enclosing_cage requires a geometry with at least one face"
         raise ValueError(msg)
     positions = np.ascontiguousarray(geometry.point["position"], dtype=np.float64)

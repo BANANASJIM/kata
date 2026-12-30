@@ -40,6 +40,7 @@ Kata uses one data model of values, assets, algorithms and steps. A character is
 - **Orchestration is Python.** Rust and C++ do numeric work only, reached through `kata/kernels/`.
 - **Orchestration knows no algorithm.** `recipe`, `evaluate`, `receipt`, `character` and `store` name no algorithm and no body part or domain.
 - **An algorithm knows only values and parameters.** Write one function in `kata/algorithms/<theme>.py`. Use `@register` for steps and `@query` for read-only functions. Give each a runnable docstring example. Use the allowed value, packing, transfer and kernel helpers. Never import another algorithm file. Compose steps in Python or a shared recipe.
+- **Code that several algorithm files need has one home.** Code that needs both a Geometry and a kernel goes in `kata/geometry/`, whose docstring says what belongs there and where everything else goes.
 - **A kernel knows no Kata type.** Arrays and plain data in, the same out. One library per module or package in `kata/kernels/`.
 - **A component imports only what `tests/architecture/test_architecture.py` allows.** Adding a component means adding it there.
 - Use `kata/io/` for storage formats and export, `kata/view/` for pictures, `kata/inspect.py` for orbit cameras and visual comparison, and `kata/record.py` for the event subscriber. The separate `board/` package reads the files described in `protocol/README.md`.

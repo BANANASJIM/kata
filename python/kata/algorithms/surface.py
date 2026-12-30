@@ -11,9 +11,10 @@ from typing import Any, Literal, NamedTuple, Required, SupportsIndex, TypedDict,
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import curve_schema, packing, selection
+from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
 from kata.core.value import Data, Geometry, Skeleton
+from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel

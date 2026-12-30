@@ -10,7 +10,9 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
 from kata.core.algorithm import PointRows, points_from, query, register
-from kata.core.value import Data, Geometry, point_maximum
+from kata.core.value import Data, Geometry, contains_bool, point_maximum
+from kata.geometry import move
+from kata.geometry.folds import check_folds
 from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
@@ -20,7 +22,6 @@ from kata.kernels.shape import transport as relief_transport
 from kata.kernels.shape.logmap import SurfaceAnchor
 
 SAME_FRAME = 1e-9
-MORPH_PREFIX = "morph/"
 _PAIR_COLS = 2
 _PAIR_NDIM = 2
 _CENTER_MATCH_TOL = 1e-9
@@ -108,131 +109,16 @@ def set_stiffness(  # noqa: PLR0913
     }
 
 
-def _has_faces(geometry: Geometry) -> bool:
-    return "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
-
-
-def _triangles(geometry: Geometry) -> NDArray[Any]:
-    return packing.triangles(geometry) if _has_faces(geometry) else np.empty((0, 3), dtype=np.uint32)
-
-
 def _missing(ids: Any, found: Any) -> list[int]:
     return [int(point) for point in np.asarray(ids, dtype=np.uint64)[~found]]
 
 
-def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
-    return {
-        "positions": geometry.point["position"],
-        "indices": _triangles(geometry),
-        "morphs": {
-            name.removeprefix(MORPH_PREFIX): array
-            for name, array in geometry.point.items()
-            if name.startswith(MORPH_PREFIX)
-        },
-    }
-
-
-def _check_folds(
-    before: Geometry, after: Geometry, policy: Mapping[str, float] | None
-) -> tuple[dict[str, Any], list[str]]:
-    opts = policy or {}
-    folds = native.folds(
-        _fold_mesh(before),
-        _fold_mesh(after),
-        min_area_ratio=opts.get("min_area_ratio"),
-        squashed=opts.get("squashed"),
-    )
-    warnings: list[str] = []
-    if folds["inverted"] + folds["collapsed"] > 0:
-        layers = ", ".join(sorted(folds["faces"]))
-        warnings.append(
-            f"{folds['inverted']} inverted, {folds['collapsed']} collapsed triangles on {layers}; "
-            "see folds.faces and folds.kinds"
-        )
-    return folds, warnings
-
-
-_POINT_VECTOR_KEYS = ("normal", "outline_normal", "curve_normal", "tangent")
-_CORNER_VECTOR_KEYS = ("normal", "shading_normal", "tangent")
-
-
-def _apply_deltas(geometry: Geometry, deltas: NDArray[np.float64], transport: str) -> tuple[Geometry, dict[str, Any]]:
-    if not np.isfinite(deltas).all():
-        message = "deltas must be finite"
-        raise ValueError(message)
-    has_extra = (
-        "rest" in geometry.point
-        or any(key in geometry.corner for key in _CORNER_VECTOR_KEYS)
-        or any(key in geometry.point for key in _POINT_VECTOR_KEYS)
-        or any(name.startswith(MORPH_PREFIX) for name in geometry.point)
-    )
-    if not has_extra:
-        position = geometry.point["position"].astype(np.float64) + deltas
-        return geometry.replace(point={"position": position.astype(np.float32)}), {}
-
-    if _has_faces(geometry):
-        # Packing merges corner splits by ID. Use row IDs so it only undoes splits it created.
-        row_ids = np.arange(len(deltas), dtype=np.uint64)
-        mesh = packing.from_geometry(geometry.replace(point={"id": row_ids}))
-        shifts = deltas[mesh["point_ids"]].astype(np.float32)
-        out_mesh, notes = native.displace_mesh(mesh, shifts, transport=transport)
-        out = packing.to_geometry(out_mesh, whole=geometry.whole).replace(point={"id": geometry.point["id"]})
-        if "tangent" in geometry.point or packing.HINGE in geometry.point:
-            rot, touched = _local_rotations(
-                geometry.point["position"].astype(np.float64),
-                out.point["position"].astype(np.float64),
-                _triangles(geometry),
-            )
-            source = {key: geometry.point[key] for key in ("tangent", packing.HINGE) if key in geometry.point}
-            turned: dict[str, Any] = {}
-            if np.any(touched):
-                _apply_local_rotations(
-                    source, turned, [key for key in source if key != "tangent"], rot[touched], touched
-                )
-            out = out.replace(point=source | turned)
-    else:
-        out, notes = geometry, {}
-
-    # Native `displace_mesh` leaves unreferenced vertices untouched; carry isolated points here so both paths match.
-    unused = np.ones(len(deltas), dtype=bool)
-    if "point" in geometry.corner and len(geometry.corner["point"]) > 0:
-        unused[geometry.corner["point"]] = False
-    isolated = unused & deltas.any(axis=1)
-    if isolated.any():
-        position = out.point["position"].astype(np.float64)
-        position[isolated] += deltas[isolated]
-        new_pos = position.astype(np.float32)
-        changes: dict[str, Any] = {"position": new_pos}
-        corner_changes: dict[str, Any] = {}
-        if "rest" in out.point:
-            rest = out.point["rest"].astype(np.float64)
-            rest[isolated] += deltas[isolated]
-            changes["rest"] = rest.astype(np.float32)
-        if not _has_faces(geometry) and _has_edges(geometry):
-            _transport_placed(geometry, new_pos, changes, corner_changes)
-        out = out.replace(point=changes, corner=corner_changes)
-    return out, notes
-
-
 _MAT4_SHAPE = (4, 4)
-_TANGENT_VEC3 = 3
-_TANGENT_VEC4 = 4
-
-
-def _contains_bool(value: Any) -> bool:
-    if isinstance(value, bool | np.bool_):
-        return True
-    if isinstance(value, np.ndarray):
-        return value.dtype == np.dtype(bool) or (
-            value.dtype == np.dtype(object) and any(_contains_bool(v) for v in value.ravel())
-        )
-    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
-        return any(_contains_bool(v) for v in value)
-    return False
+_XYZ = 3
 
 
 def _parse_transform_matrix(matrix: Any) -> NDArray[np.float64]:
-    if isinstance(matrix, str | bytes | bytearray) or _contains_bool(matrix):
+    if isinstance(matrix, str | bytes | bytearray) or contains_bool(matrix):
         message = "matrix must be numeric, not bool"
         raise TypeError(message)
     raw = np.asarray(matrix)
@@ -244,43 +130,6 @@ def _parse_transform_matrix(matrix: Any) -> NDArray[np.float64]:
         message = "matrix must be finite"
         raise ValueError(message)
     return mat
-
-
-def _transform_tangents(raw: NDArray[Any], linear: NDArray[np.float64], *, det_neg: bool) -> NDArray[np.float32]:
-    arr = np.asarray(raw, dtype=np.float64)
-    xyz = arr[:, :_TANGENT_VEC3] @ linear.T
-    lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
-    unit_xyz = np.divide(xyz, lengths, out=np.zeros_like(xyz), where=lengths > 0.0)
-    if arr.ndim == _PAIR_NDIM and arr.shape[1] == _TANGENT_VEC4:
-        sign = -arr[:, 3:4] if det_neg else arr[:, 3:4]
-        return np.concatenate([unit_xyz, sign], axis=1).astype(np.float32)
-    return unit_xyz.astype(np.float32)
-
-
-_TWIST_PSEUDOSCALARS = ("curve_twist",)
-_ROTATION_EPS = 1e-12
-_PARALLEL_AXIS_CUTOFF = 0.9
-
-
-def _transform_normals(
-    geometry: Geometry, linear: NDArray[np.float64], point_updates: dict[str, Any]
-) -> dict[str, Any]:
-    corner_updates: dict[str, Any] = {}
-    normal_targets = (
-        (geometry.corner, corner_updates, "normal"),
-        (geometry.corner, corner_updates, "shading_normal"),
-        (geometry.point, point_updates, "normal"),
-        (geometry.point, point_updates, "outline_normal"),
-        (geometry.point, point_updates, "curve_normal"),
-    )
-    if any(key in columns for columns, _, key in normal_targets):
-        normal_matrix = np.linalg.inv(linear).T
-        for columns, updates, key in normal_targets:
-            if key in columns:
-                rows = columns[key].astype(np.float64) @ normal_matrix.T
-                lengths = np.linalg.norm(rows, axis=1, keepdims=True)
-                updates[key] = np.divide(rows, lengths, out=np.zeros_like(rows), where=lengths > 0).astype(np.float32)
-    return corner_updates
 
 
 @register(id="transform", parallel=True)
@@ -299,28 +148,7 @@ def transform(geometry: Geometry, *, matrix: Any, update_rest: bool = False) -> 
     [2.0, 0.0, 5.0]
     """
     mat = _parse_transform_matrix(matrix)
-    linear = mat[:3, :3]
-    offset = mat[:3, 3]
-    det_neg = float(np.linalg.det(linear)) < 0.0
-    point_updates: dict[str, Any] = {
-        "position": (geometry.point["position"].astype(np.float64) @ linear.T + offset).astype(np.float32)
-    }
-    if update_rest and "rest" in geometry.point:
-        point_updates["rest"] = (geometry.point["rest"].astype(np.float64) @ linear.T + offset).astype(np.float32)
-    for key, delta in geometry.point.items():
-        if packing.is_step(key):
-            point_updates[key] = (delta.astype(np.float64) @ linear.T).astype(np.float32)
-    corner_updates = _transform_normals(geometry, linear, point_updates)
-    for columns, updates in ((geometry.corner, corner_updates), (geometry.point, point_updates)):
-        if "tangent" in columns:
-            updates["tangent"] = _transform_tangents(columns["tangent"], linear, det_neg=det_neg)
-    whole_updates: dict[str, Any] = {}
-    if det_neg:
-        for twist_key in _TWIST_PSEUDOSCALARS:
-            if twist_key in geometry.point:
-                point_updates[twist_key] = -geometry.point[twist_key]
-        corner_updates, whole_updates = packing.flip_winding(geometry, corner_updates)
-    return geometry.replace(point=point_updates, corner=corner_updates, whole=whole_updates)
+    return move.by_matrix(geometry, mat[:3, :3], mat[:3, 3], update_rest=update_rest)
 
 
 _MATCH_MODES = frozenset({"auto", "id", "topology"})
@@ -393,7 +221,7 @@ def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, A
     ids, start = geometry.point["id"], geometry.point["position"].astype(np.float64)
     columns, moved, warnings = {}, {}, []
     for name, shape in shapes.items():
-        selection.check_name(name, "morph", MORPH_PREFIX)
+        selection.check_name(name, "morph", packing.MORPH)
         rows, found = selection.match_ids(shape.point["id"], ids)
         if not found.all():
             message = (
@@ -405,7 +233,7 @@ def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, A
             warnings.append(f"{name}: the shape has {len(extra)} points that the geometry has not, {_some(extra)}")
         delta = shape.point["position"].astype(np.float64)[rows] - start
         length = np.linalg.norm(delta, axis=1)
-        columns[MORPH_PREFIX + name] = delta.astype(np.float32)
+        columns[packing.MORPH + name] = delta.astype(np.float32)
         moved[name] = {"points": int((length > 0).sum()), "max_m": float(length.max(initial=0))}
         if len(broken := ids[~np.isfinite(length)]):
             warnings.append(
@@ -419,8 +247,8 @@ def morph(geometry: Geometry, **shapes: Geometry) -> tuple[Geometry, dict[str, A
 def _topology_mismatch(before: Geometry, after: Geometry, *, by_id: bool = False) -> str | None:
     if len(before.point["position"]) != len(after.point["position"]):
         return f"point count differs ({len(before.point['position'])} vs {len(after.point['position'])})"
-    has_before = _has_faces(before)
-    has_after = _has_faces(after)
+    has_before = packing.has_faces(before)
+    has_after = packing.has_faces(after)
     if has_before != has_after:
         return "one geometry has faces and the other does not"
     if has_before:
@@ -507,8 +335,8 @@ def capture_offset(
     pairs = _capture_pairs(before, after, match)
     before_pos = before.point["position"].astype(np.float64)
     after_pos = after.point["position"].astype(np.float64)
-    has_faces = _has_faces(before)
-    triangles = _triangles(before)
+    has_faces = packing.has_faces(before)
+    triangles = packing.triangles_if_any(before)
     sizes = before.face["size"] if has_faces else np.empty(0, dtype=np.uint32)
     face_ids = before.face["id"] if has_faces and "id" in before.face else np.empty(0, dtype=np.uint64)
     frames = geom_kernel.surface_frames(before_pos, triangles, before.point["id"])
@@ -691,7 +519,7 @@ def _parse_offset_inputs(
 
 
 def _face_layout(geometry: Geometry) -> tuple[dict[int, int], NDArray[np.int64], NDArray[np.int64]]:
-    if not _has_faces(geometry):
+    if not packing.has_faces(geometry):
         empty = np.empty(0, dtype=np.int64)
         return {}, empty, empty
     tri_counts = geometry.face["size"].astype(np.int64) - 2
@@ -729,7 +557,7 @@ def offset(  # noqa: PLR0913
     """
     ids_arr, delta_arr, world_arr = _parse_offset_inputs(geometry, ids, delta, world, frame)
     positions = geometry.point["position"].astype(np.float64)
-    triangles = _triangles(geometry)
+    triangles = packing.triangles_if_any(geometry)
     rows_by_id = packing.rows_by_id(geometry.point["id"])
     frames = geom_kernel.surface_frames(positions, triangles, geometry.point["id"]) if frame == "surface" else None
     zero_mask = geom_kernel.zero_normals(positions, triangles, geometry.point["id"]) if frame == "surface" else None
@@ -789,221 +617,11 @@ def offset(  # noqa: PLR0913
     if not deltas.any():
         return geometry, report | ({"warnings": warnings} if warnings else {})
 
-    out, notes = _apply_deltas(geometry, deltas, transport)
-    fold_report, fold_warnings = _check_folds(geometry, out, folds)
+    out, notes = move.by_deltas(geometry, deltas, transport)
+    fold_report, fold_warnings = check_folds(geometry, out, folds)
     warnings.extend(fold_warnings)
     report |= {"folds": fold_report} | notes | ({"warnings": warnings} if warnings else {})
     return out, report
-
-
-def _area_normals(positions: NDArray[np.float64], tris: NDArray[np.uint32]) -> NDArray[np.float64]:
-    face_n = np.cross(positions[tris[:, 1]] - positions[tris[:, 0]], positions[tris[:, 2]] - positions[tris[:, 0]])
-    sums = np.zeros_like(positions)
-    for col in range(3):
-        np.add.at(sums, tris[:, col], face_n)
-    return sums
-
-
-def _edge_covariance(
-    before: NDArray[np.float64],
-    after: NDArray[np.float64],
-    tris: NDArray[np.uint32],
-) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.bool_]]:
-    n = len(before)
-    cov = np.zeros((n, 3, 3), dtype=np.float64)
-    edge_scale = np.zeros(n, dtype=np.float64)
-    touched = np.zeros(n, dtype=bool)
-    for col_a, col_b in ((0, 1), (1, 2), (2, 0)):
-        u = tris[:, col_a]
-        v = tris[:, col_b]
-        e_old = before[v] - before[u]
-        e_new = after[v] - after[u]
-        diff = np.any(e_new != e_old, axis=1)
-        touched[u[diff]] = True
-        touched[v[diff]] = True
-        outer = e_new[:, :, None] * e_old[:, None, :]
-        scale = np.linalg.norm(e_old, axis=1) * np.linalg.norm(e_new, axis=1)
-        np.add.at(cov, u, outer)
-        np.add.at(cov, v, outer)
-        np.add.at(edge_scale, u, scale)
-        np.add.at(edge_scale, v, scale)
-    return cov, edge_scale, touched
-
-
-def _polar_batch(cov: NDArray[np.float64]) -> NDArray[np.float64]:
-    u_mat, _, vt = np.linalg.svd(cov)
-    rot: NDArray[np.float64] = u_mat @ vt
-    neg = np.linalg.det(rot) < 0.0
-    if np.any(neg):
-        u_fix = u_mat[neg].copy()
-        u_fix[:, :, 2] *= -1.0
-        rot[neg] = u_fix @ vt[neg]
-    return rot
-
-
-def _local_rotations(
-    before: NDArray[np.float64],
-    after: NDArray[np.float64],
-    tris: NDArray[np.uint32],
-) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    """Per-vertex proper SO(3) polar rotation from incident edges and area normals."""
-    rot = np.broadcast_to(np.eye(3, dtype=np.float64), (len(before), 3, 3)).copy()
-    if len(tris) == 0:
-        return rot, np.zeros(len(before), dtype=bool)
-    cov, edge_scale, touched = _edge_covariance(before, after, tris)
-    old_n = _area_normals(before, tris)
-    new_n = _area_normals(after, tris)
-    old_len = np.linalg.norm(old_n, axis=1, keepdims=True)
-    new_len = np.linalg.norm(new_n, axis=1, keepdims=True)
-    idx = np.flatnonzero((old_len[:, 0] > 0.0) & (new_len[:, 0] > 0.0))
-    if len(idx) > 0:
-        unit_old = old_n[idx] / old_len[idx]
-        unit_new = new_n[idx] / new_len[idx]
-        weight = np.where(edge_scale[idx] > 0.0, edge_scale[idx], 1.0)
-        cov[idx] += (unit_new[:, :, None] * unit_old[:, None, :]) * weight[:, None, None]
-    active = np.flatnonzero(touched & np.any(cov != 0.0, axis=(1, 2)))
-    if len(active) > 0:
-        rot[active] = _polar_batch(cov[active])
-    return rot, touched
-
-
-def _rotate_masked(
-    values: NDArray[Any],
-    rot: NDArray[np.float64],
-    mask: NDArray[np.bool_],
-) -> NDArray[np.float32]:
-    out: NDArray[np.float32] = values.copy()
-    out[mask] = np.asarray(
-        np.einsum("nij,nj->ni", rot, values[mask].astype(np.float64)),
-        dtype=np.float32,
-    )
-    return out
-
-
-def _has_edges(geometry: Geometry) -> bool:
-    return "point" in geometry.edge and len(geometry.edge["point"]) > 0
-
-
-def _rotation_arcs(old_dirs: NDArray[np.float64], new_dirs: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Minimal-angle SO(3) matrices rotating each unit row of `old_dirs` to `new_dirs`."""
-    n = len(old_dirs)
-    mats = np.broadcast_to(np.eye(3, dtype=np.float64), (n, 3, 3)).copy()
-    for i in range(n):
-        a = old_dirs[i]
-        b = new_dirs[i]
-        dot = float(np.clip(np.dot(a, b), -1.0, 1.0))
-        if dot > 1.0 - _ROTATION_EPS:
-            continue
-        if dot < -1.0 + _ROTATION_EPS:
-            ref = np.array([1.0, 0.0, 0.0]) if abs(a[0]) < _PARALLEL_AXIS_CUTOFF else np.array([0.0, 1.0, 0.0])
-            axis = np.cross(a, ref)
-            axis = axis / float(np.linalg.norm(axis))
-            mats[i] = 2.0 * np.outer(axis, axis) - np.eye(3)
-            continue
-        v = np.cross(a, b)
-        skew = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]], dtype=np.float64)
-        mats[i] = np.eye(3) + skew + (skew @ skew) / (1.0 + dot)
-    return mats
-
-
-def _curve_local_rotations(
-    before: NDArray[np.float64],
-    after: NDArray[np.float64],
-    edges: NDArray[np.uint32],
-) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
-    n = len(before)
-    rot = np.broadcast_to(np.eye(3, dtype=np.float64), (n, 3, 3)).copy()
-    if len(edges) == 0:
-        return rot, np.zeros(n, dtype=bool)
-    old_sum = np.zeros((n, 3), dtype=np.float64)
-    new_sum = np.zeros((n, 3), dtype=np.float64)
-    u = edges[:, 0]
-    v = edges[:, 1]
-    e_old = before[v] - before[u]
-    e_new = after[v] - after[u]
-    len_old = np.linalg.norm(e_old, axis=1, keepdims=True)
-    len_new = np.linalg.norm(e_new, axis=1, keepdims=True)
-    unit_old = np.divide(e_old, len_old, out=np.zeros_like(e_old), where=len_old > 0.0)
-    unit_new = np.divide(e_new, len_new, out=np.zeros_like(e_new), where=len_new > 0.0)
-    np.add.at(old_sum, u, unit_old)
-    np.add.at(old_sum, v, unit_old)
-    np.add.at(new_sum, u, unit_new)
-    np.add.at(new_sum, v, unit_new)
-    norm_old = np.linalg.norm(old_sum, axis=1)
-    norm_new = np.linalg.norm(new_sum, axis=1)
-    active = np.flatnonzero(
-        (norm_old > _ROTATION_EPS) & (norm_new > _ROTATION_EPS) & np.any(old_sum != new_sum, axis=1)
-    )
-    touched = np.zeros(n, dtype=bool)
-    if len(active) > 0:
-        rot[active] = _rotation_arcs(
-            old_sum[active] / norm_old[active, None],
-            new_sum[active] / norm_new[active, None],
-        )
-        touched[active] = True
-    return rot, touched
-
-
-def _rotate_tangents_masked(
-    values: NDArray[Any],
-    rot: NDArray[np.float64],
-    mask: NDArray[np.bool_],
-) -> NDArray[np.float32]:
-    out: NDArray[np.float32] = values.copy()
-    arr = np.asarray(values[mask], dtype=np.float64)
-    xyz = np.einsum("nij,nj->ni", rot, arr[:, :_TANGENT_VEC3])
-    lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
-    unit_xyz = np.divide(xyz, lengths, out=np.zeros_like(xyz), where=lengths > 0.0)
-    if arr.ndim == _PAIR_NDIM and arr.shape[1] == _TANGENT_VEC4:
-        out[mask] = np.concatenate([unit_xyz, arr[:, 3:4]], axis=1).astype(np.float32)
-    else:
-        out[mask] = unit_xyz.astype(np.float32)
-    return out
-
-
-def _apply_local_rotations(
-    source: Mapping[str, NDArray[Any]],
-    updates: dict[str, Any],
-    keys: Sequence[str],
-    rot: NDArray[np.float64],
-    mask: NDArray[np.bool_],
-) -> None:
-    for key in keys:
-        updates[key] = _rotate_masked(source[key], rot, mask)
-    if "tangent" in source:
-        updates["tangent"] = _rotate_tangents_masked(source["tangent"], rot, mask)
-
-
-def _transport_placed(
-    geometry: Geometry,
-    after: NDArray[np.float32],
-    point_updates: dict[str, Any],
-    corner_updates: dict[str, Any],
-) -> None:
-    normal_corners = [key for key in ("normal", "shading_normal") if key in geometry.corner]
-    point_keys = [
-        key for key in geometry.point if key in ("normal", "outline_normal", "curve_normal") or packing.is_step(key)
-    ]
-    has_corner_vectors = bool(normal_corners) or "tangent" in geometry.corner
-    has_point_vectors = bool(point_keys) or "tangent" in geometry.point
-    if not has_corner_vectors and not has_point_vectors:
-        return
-    before_f64 = geometry.point["position"].astype(np.float64)
-    after_f64 = after.astype(np.float64)
-    rot, touched = (
-        _local_rotations(before_f64, after_f64, _triangles(geometry))
-        if _has_faces(geometry)
-        else _curve_local_rotations(before_f64, after_f64, np.asarray(geometry.edge["point"], dtype=np.uint32))
-    )
-    if not np.any(touched):
-        return
-    if has_corner_vectors:
-        corner_pts = geometry.corner["point"]
-        c_mask = touched[corner_pts]
-        if np.any(c_mask):
-            _apply_local_rotations(geometry.corner, corner_updates, normal_corners, rot[corner_pts[c_mask]], c_mask)
-    if has_point_vectors:
-        _apply_local_rotations(geometry.point, point_updates, point_keys, rot[touched], touched)
 
 
 @register(id="place")
@@ -1021,18 +639,15 @@ def place(geometry: Geometry, result: Data, *, update_normals: bool = True) -> t
     rows, matched = selection.match_ids(ids, targets)
     position = geometry.point["position"].copy()
     position[matched] = result.arrays["position"][rows]
-    point_updates: dict[str, Any] = {"position": position}
-    corner_updates: dict[str, Any] = {}
-    if update_normals and len(rows) > 0 and (_has_faces(geometry) or _has_edges(geometry)):
-        _transport_placed(geometry, position, point_updates, corner_updates)
-    return geometry.replace(point=point_updates, corner=corner_updates), {
+    point, corner = move.turned(geometry, position) if update_normals else ({}, {})
+    return geometry.replace(point={"position": position} | point, corner=corner), {
         "moved": len(rows),
         "missing": _missing(ids, np.isin(ids, targets)),
     }
 
 
 def _polygon_edges(geometry: Geometry) -> NDArray[np.uint32]:
-    if not _has_faces(geometry):
+    if not packing.has_faces(geometry):
         return np.empty((0, _PAIR_COLS), dtype=np.uint32)
     return symmetry_kernel.polygon_edges(geometry.corner["point"], geometry.face["size"])
 
@@ -1161,10 +776,10 @@ def fair(  # noqa: PLR0913
     if missing:
         warnings.append(f"{len(missing)} selected point(s) no longer exist; see report['missing']")
 
-    polygon_sizes = geometry.face["size"] if _has_faces(geometry) else None
+    polygon_sizes = geometry.face["size"] if packing.has_faces(geometry) else None
     deltas_f32, stats = native.fair(
         geometry.point["position"],
-        _triangles(geometry),
+        packing.triangles_if_any(geometry),
         dense_w,
         radius_m=radius,
         mode=fair_mode,
@@ -1181,8 +796,8 @@ def fair(  # noqa: PLR0913
     if stats["moved"] == 0 or not deltas_f32.any():
         return geometry, report | ({"warnings": warnings} if warnings else {})
 
-    out, notes = _apply_deltas(geometry, deltas_f32.astype(np.float64), transport)
-    fold_report, fold_warnings = _check_folds(geometry, out, folds)
+    out, notes = move.by_deltas(geometry, deltas_f32.astype(np.float64), transport)
+    fold_report, fold_warnings = check_folds(geometry, out, folds)
     warnings.extend(fold_warnings)
     report |= {"folds": fold_report} | notes | ({"warnings": warnings} if warnings else {})
     return out, report
@@ -1270,7 +885,7 @@ def _resolve_symmetry_rows(
             axis=axis,
             center=center_val,
             tolerance_m=tol_val,
-            edges=_polygon_edges(geometry) if _has_faces(geometry) else None,
+            edges=_polygon_edges(geometry) if packing.has_faces(geometry) else None,
         )
         pair_rows, _ = selection.lookup_ids(
             geometry.point["id"], sym["pairs"].reshape(-1), name="pairs", label="pairs point"
@@ -1453,7 +1068,7 @@ def _finite_positions(geometry: Geometry, label: str) -> NDArray[np.float64]:
         message = f"{label} requires point['position'] and stable point['id']"
         raise ValueError(message)
     pos = np.asarray(geometry.point["position"], dtype=np.float64)
-    if pos.ndim != _PAIR_NDIM or pos.shape[1] != _TANGENT_VEC3:
+    if pos.ndim != _PAIR_NDIM or pos.shape[1] != _XYZ:
         message = f"{label} point['position'] must have shape (N, 3), got {pos.shape}"
         raise ValueError(message)
     if not bool(np.isfinite(pos).all()):
@@ -1464,9 +1079,9 @@ def _finite_positions(geometry: Geometry, label: str) -> NDArray[np.float64]:
 
 def _relief_mesh(geometry: Geometry, base: NDArray[np.float64] | None = None) -> relief_kernel.ReliefMesh:
     positions = _finite_positions(geometry, "geometry")
-    triangles = _triangles(geometry).astype(np.int64)
+    triangles = packing.triangles_if_any(geometry).astype(np.int64)
     order = None
-    if _has_faces(geometry):
+    if packing.has_faces(geometry):
         corners, sizes = geometry.corner["point"], geometry.face["size"]
         order = relief_surface.fan_order(positions if base is None else base, corners, sizes, triangles)
         if order is not None:
@@ -1575,7 +1190,7 @@ def capture_relief(  # noqa: PLR0913
     if explicit is not None:
         base_pos = explicit
     else:
-        if len(mesh.positions) and not _has_faces(geometry):
+        if len(mesh.positions) and not packing.has_faces(geometry):
             message = "capture_relief without base requires a mesh with faces"
             raise ValueError(message)
         if radius_m is None:
@@ -1626,7 +1241,7 @@ def _parse_relief_data(relief: Any) -> relief_kernel.ParsedRelief:
 
 
 def _parse_vec3(raw: Any, label: str) -> NDArray[np.float64]:
-    if isinstance(raw, str | bytes | bytearray) or _contains_bool(raw):
+    if isinstance(raw, str | bytes | bytearray) or contains_bool(raw):
         message = f"{label} must be a finite 3D numeric vector, not bool or str"
         raise TypeError(message)
     arr = np.asarray(raw, dtype=np.float64)
@@ -1661,7 +1276,7 @@ def _resolve_anchor_point(geometry: Geometry, anchor: Any, label: str) -> Surfac
         anchored = packing.anchor_rows(geometry, [mark])[0]
         row = int(anchored["face"])
         bary = np.asarray(anchored["barycentric"], dtype=np.float64)
-        corners = geometry.point["position"][_triangles(geometry)[row]].astype(np.float64)
+        corners = geometry.point["position"][packing.triangles_if_any(geometry)[row]].astype(np.float64)
         if not np.cross(corners[1] - corners[0], corners[2] - corners[0]).any():
             message = f"{label} landmark is on a degenerate triangle"
             raise ValueError(message)
@@ -1763,7 +1378,7 @@ def apply_relief(  # noqa: PLR0913
     deltas *= (weight * dense)[:, None]
     requested = np.linalg.norm(deltas, axis=1) > relief_kernel.RELIEF_ACTIVE_EPS
     surface = _ordered_corners(geometry, mesh.corner_order)
-    out, notes = _apply_deltas(surface, deltas, "surface") if requested.any() else (surface, {})
+    out, notes = move.by_deltas(surface, deltas, "surface") if requested.any() else (surface, {})
     active, stats = _relief_stats(out.point["position"] - mesh.positions)
     report.update(stats, weight=weight, applied=int(active.sum()))
     if not active.any():
@@ -1771,7 +1386,7 @@ def apply_relief(  # noqa: PLR0913
             report["warnings"].append("all requested offsets were below position storage precision")
         return geometry, report
 
-    report["folds"], fold_warnings = _check_folds(surface, out, folds)
+    report["folds"], fold_warnings = check_folds(surface, out, folds)
     report["warnings"].extend(fold_warnings)
     if mesh.corner_order is not None:
         out = _ordered_corners(out, np.argsort(mesh.corner_order))

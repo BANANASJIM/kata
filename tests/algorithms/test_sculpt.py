@@ -228,6 +228,51 @@ def test_sculpt_moves_soft_rest_and_detects_morph_folds() -> None:
     assert "lift" in m_rep["folds"]["faces"]
 
 
+@pytest.mark.parametrize(
+    ("element", "name", "width"),
+    [
+        ("corner", "normal", 3),
+        ("corner", "shading_normal", 3),
+        ("corner", "tangent", 4),
+        ("point", "normal", 3),
+        ("point", "outline_normal", 3),
+        ("point", "curve_normal", 3),
+        ("point", "tangent", 4),
+        ("point", "hinge", 3),
+        ("point", "morph/a", 3),
+    ],
+)
+def test_a_direction_alone_turns_the_same_under_sculpt_and_offset(element: str, name: str, width: int) -> None:
+    grid = _grid(5)
+    count = len(grid.point["id"] if element == "point" else grid.corner["point"])
+    column = np.tile(np.array([0.6, 0.0, 0.8, -1.0], dtype=np.float32)[:width], (count, 1))
+    given = grid.replace(**{element: {name: column}})
+    soft = {"at": [0.2, 0.2, 0.0], "extent": 0.15}
+    sculpted, _ = sculpt.sculpt(given, brush={"grab": [0.0, 0.0, 0.1]}, selection=soft)
+    shift = sculpted.point["position"] - given.point["position"]
+    moved, _ = shape.offset(given, ids=given.point["id"], delta=shift, frame="world", transport="surface")
+    turned = getattr(sculpted, element)[name]
+    if name != "morph/a":
+        assert not np.allclose(turned, column, atol=1e-2)
+    np.testing.assert_allclose(turned, getattr(moved, element)[name], atol=1e-6)
+
+
+def test_sculpt_keeps_rows_that_share_an_id() -> None:
+    grid = _grid()
+    ids = np.array([0, 0, *range(2, len(grid.point["id"]))], dtype=np.uint64)
+    normals = np.tile(np.array([0.0, 0.0, 1.0], dtype=np.float32), (len(grid.corner["point"]), 1))
+    out, _ = sculpt.sculpt(grid.replace(point={"id": ids}, corner={"normal": normals}), brush={"grab": [0.0, 0.0, 0.1]})
+    np.testing.assert_allclose(out.point["position"], grid.point["position"] + [[0.0, 0.0, 0.1]], atol=1e-6)
+    np.testing.assert_array_equal(out.point["id"], ids)
+
+
+def test_sculpt_moves_a_weighted_loose_point_whether_or_not_the_mesh_has_normals() -> None:
+    plain = kata.Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.5, 0.5, 0]], [0, 1, 2])
+    for given in (plain, plain.replace(corner={"normal": [[0, 0, 1]] * 3})):
+        out, _ = sculpt.sculpt(given, brush={"grab": [0, 0, 0.5]}, weights={"ids": [3], "weights": [1.0]})
+        assert out.point["position"][:, 2].tolist() == [0.0, 0.0, 0.0, 0.5]
+
+
 def test_offset_turns_with_surface_frame_falls_back_to_polygon_and_recovers_orphans() -> None:
     base = _grid(3)
     moved_pos = base.point["position"].copy()

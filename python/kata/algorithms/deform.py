@@ -9,7 +9,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
-from kata.core.value import Data, Geometry, Skeleton
+from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.kernels import native
 from kata.kernels.geometry import normalize_turn, rotation_quaternion
 from kata.kernels.mesh import mirror as mesh_mirror
@@ -1317,13 +1317,6 @@ def _validate_clearance_params(
     return c_val, f_val, int(smooth_iters), cap_val
 
 
-def _require_geometry(val: Any, label: str) -> Geometry:
-    if not isinstance(val, Geometry):
-        message = f"{label} must be a Geometry, got {type(val).__name__}"
-        raise TypeError(message)
-    return val
-
-
 def _collect_obstacle_arg(
     obstacles: Geometry | Sequence[Geometry] | Mapping[str, Geometry] | None,
 ) -> list[Geometry]:
@@ -1332,9 +1325,9 @@ def _collect_obstacle_arg(
     if isinstance(obstacles, Geometry):
         return [obstacles]
     if isinstance(obstacles, Mapping):
-        return [_require_geometry(obstacles[key], f"obstacles[{key!r}]") for key in sorted(obstacles)]
+        return [require_geometry(obstacles[key], f"obstacles[{key!r}]") for key in sorted(obstacles)]
     if isinstance(obstacles, Sequence) and not isinstance(obstacles, str | bytes | bytearray):
-        return [_require_geometry(val, f"obstacles[{idx}]") for idx, val in enumerate(obstacles)]
+        return [require_geometry(val, f"obstacles[{idx}]") for idx, val in enumerate(obstacles)]
     message = f"obstacles must be a Geometry, sequence, or mapping of Geometry; got {type(obstacles).__name__}"
     raise TypeError(message)
 
@@ -1344,7 +1337,7 @@ def _collect_obstacles(
     more_obstacles: Mapping[str, Geometry],
 ) -> list[Geometry]:
     collected = _collect_obstacle_arg(obstacles)
-    collected.extend(_require_geometry(more_obstacles[name], f"obstacle {name!r}") for name in sorted(more_obstacles))
+    collected.extend(require_geometry(more_obstacles[name], f"obstacle {name!r}") for name in sorted(more_obstacles))
     if not collected:
         message = "resolve_clearance requires at least one obstacle geometry"
         raise ValueError(message)
@@ -1354,7 +1347,7 @@ def _collect_obstacles(
 def _pack_obstacle_meshes(obstacles: Sequence[Geometry]) -> list[dict[str, Any]]:
     packed: list[dict[str, Any]] = []
     for obs in obstacles:
-        if "point" not in obs.corner or "size" not in obs.face or len(obs.face["size"]) == 0:
+        if not packing.has_faces(obs):
             continue
         unsplit = obs.replace(corner={name: None for name in obs.corner if name != "point"})
         packed.append(packing.from_geometry(unsplit))
@@ -1676,7 +1669,7 @@ def _mesh_weights_for_rows(
 
 
 def _polygon_edge_set(geometry: Geometry) -> set[tuple[int, int]]:
-    if "point" not in geometry.corner or "size" not in geometry.face or len(geometry.face["size"]) == 0:
+    if not packing.has_faces(geometry):
         return set()
     corners = np.asarray(geometry.corner["point"], dtype=np.int64)
     sizes = np.asarray(geometry.face["size"], dtype=np.int64)
@@ -1694,7 +1687,7 @@ def _polygon_edge_set(geometry: Geometry) -> set[tuple[int, int]]:
 
 
 def _face_region_boundary_edges(geometry: Geometry, face_mask: NDArray[np.bool_]) -> set[tuple[int, int]]:
-    if "point" not in geometry.corner or "size" not in geometry.face or len(geometry.face["size"]) == 0:
+    if not packing.has_faces(geometry):
         return set()
     corners = np.asarray(geometry.corner["point"], dtype=np.int64)
     sizes = np.asarray(geometry.face["size"], dtype=np.int64)
@@ -1953,7 +1946,7 @@ def surface_relax(  # noqa: PLR0913
     >>> report["edge_length_cv_after"] < report["edge_length_cv_before"]
     True
     """
-    _require_geometry(target, "target")
+    require_geometry(target, "target")
     if not isinstance(mirror, bool):
         message = "mirror must be a bool"
         raise TypeError(message)
@@ -2116,11 +2109,11 @@ def _resolve_group_obstacles(
             message = f"{label} references unknown obstacle {raw!r}; given: {known}"
             raise ValueError(message)
         used_named.add(raw)
-        return [_require_geometry(more_obstacles[raw], f"obstacle {raw!r}")]
+        return [require_geometry(more_obstacles[raw], f"obstacle {raw!r}")]
     if isinstance(raw, Geometry):
         return [raw]
     if isinstance(raw, Mapping):
-        found = [_require_geometry(raw[key], f"{label}[{key!r}]") for key in sorted(raw)]
+        found = [require_geometry(raw[key], f"{label}[{key!r}]") for key in sorted(raw)]
     elif isinstance(raw, Sequence) and not isinstance(raw, bytes | bytearray):
         found = []
         for pos, item in enumerate(raw):
@@ -2130,9 +2123,9 @@ def _resolve_group_obstacles(
                     message = f"{label}[{pos}] references unknown obstacle {item!r}; given: {known}"
                     raise ValueError(message)
                 used_named.add(item)
-                found.append(_require_geometry(more_obstacles[item], f"obstacle {item!r}"))
+                found.append(require_geometry(more_obstacles[item], f"obstacle {item!r}"))
             else:
-                found.append(_require_geometry(item, f"{label}[{pos}]"))
+                found.append(require_geometry(item, f"{label}[{pos}]"))
     else:
         message = f"{label} must be a Geometry, name, sequence, or mapping; got {type(raw).__name__}"
         raise TypeError(message)
@@ -2174,7 +2167,7 @@ def _resolve_relief_groups(
     if groups is None:
         collected = _collect_obstacle_arg(obstacles)
         collected.extend(
-            _require_geometry(more_obstacles[name], f"obstacle {name!r}") for name in sorted(more_obstacles)
+            require_geometry(more_obstacles[name], f"obstacle {name!r}") for name in sorted(more_obstacles)
         )
         if not collected:
             message = "envelope_relief requires at least one obstacle geometry or non-empty groups"
@@ -2418,8 +2411,8 @@ def transfer_morphs(  # noqa: PLR0913
     >>> report["morph_count"], round(float(out.point["morph/lift"][2, 2]), 4)
     (1, 0.4)
     """
-    _require_geometry(source, "source")
-    _require_geometry(target, "target")
+    require_geometry(source, "source")
+    require_geometry(target, "target")
     reg_val = _validate_nonnegative_float("regularization", regularization)
     zero_val = _validate_nonnegative_float("zero_threshold", zero_threshold)
     src_pos, dst_tris, src_perm = _align_same_topology(source, target)

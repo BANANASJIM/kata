@@ -70,16 +70,8 @@ def _is_value_sequence(raw: Any) -> bool:
     return isinstance(raw, Sequence | np.ndarray) and not isinstance(raw, str | bytes | bytearray)
 
 
-def _has_named_selection(raw: Any) -> bool:
-    return isinstance(raw, str) or (
-        isinstance(raw, Sequence)
-        and not isinstance(raw, bytes | bytearray)
-        and any(isinstance(item, str) for item in raw)
-    )
-
-
 def _guard_ordered_connection_fields(resolved: Mapping[str, Any], raw_ids: Any, label: str) -> None:
-    if not _has_named_selection(raw_ids):
+    if not selection.has_names(raw_ids):
         return
     for key in _ORDERED_CONNECTION_KEYS:
         if resolved.get(key) is not None:
@@ -124,7 +116,7 @@ def _resolve_connection(driven: Geometry, entry: Any, idx: int) -> Any:
 
 
 def _resolve_meet_side(driven: Geometry, raw: Any, label: str) -> tuple[Any, bool]:
-    if not _has_named_selection(raw):
+    if not selection.has_names(raw):
         return raw, False
     ids, closed = selection.chain_ids(driven, raw, label=label)
     if closed:
