@@ -122,6 +122,25 @@ def _arc_pair(first: str, second: str) -> tuple[str, str] | None:
     return None
 
 
+def _paired_blink_arc(weight: float, mode: str, states: Mapping[str, Any]) -> tuple[tuple[str, float], ...]:
+    """Expand `eye.blink_arc` only for the unsided or per-side channels where `eye.blink` also exists."""
+    if weight == 0.0:
+        return ()
+    if mode == "bilateral":
+        if "eye.blink" in states:
+            return (("eye.blink_arc", weight),) if "eye.blink_arc" in states else ()
+        return tuple(
+            (f"eye.blink_arc.{s}", weight)
+            for s in SIDES
+            if f"eye.blink.{s}" in states and f"eye.blink_arc.{s}" in states
+        )
+    if f"eye.blink.{mode}" in states:
+        return ((f"eye.blink_arc.{mode}", weight),) if f"eye.blink_arc.{mode}" in states else ()
+    if "eye.blink" in states and "eye.blink_arc" in states:
+        return (("eye.blink_arc", weight),)
+    return ()
+
+
 def _expand_term(expr: str, weight: float, mode: str, states: Mapping[str, Any]) -> tuple[tuple[str, float], ...]:
     if weight == 0.0:
         return ()
@@ -137,8 +156,9 @@ def _expand_term(expr: str, weight: float, mode: str, states: Mapping[str, Any])
         direct = ((expr, weight),)
     if direct:
         return direct
-    if expr == "eye.half" and not _expand_term("eye.blink", 1.0, mode, states):
-        return ()
+    if expr == "eye.half":
+        blink = _expand_term("eye.blink", weight * 0.5, mode, states)
+        return (*blink, *_paired_blink_arc(weight, mode, states)) if blink else ()
     if expr in _DERIVED_COMPOUNDS:
         return tuple(
             term
@@ -199,7 +219,7 @@ def _blink_blend_mixes(
             if not blink or not brow_terms:
                 continue
             mixes.append(_merge_terms((blink, brow_terms)))
-            if arc := _expand_term("eye.blink_arc", 1.0, mode, states):
+            if arc := _paired_blink_arc(1.0, mode, states):
                 half_blink = _expand_term("eye.blink", 0.5, mode, states)
                 mixes.append(_merge_terms((half_blink, arc, brow_terms)))
     return mixes
@@ -219,7 +239,7 @@ def _gaze_blink_mixes(states: Mapping[str, NDArray[np.float64]]) -> list[tuple[t
                     _expand_term("eye.blink", w, mode, states),
                     _expand_term(gaze, 1.0 - w * w * (3.0 - 2.0 * w), mode, states),
                 ]
-                if arc_terms := _expand_term("eye.blink_arc", 4.0 * w * (1.0 - w), mode, states):
+                if arc_terms := _paired_blink_arc(4.0 * w * (1.0 - w), mode, states):
                     groups.append(arc_terms)
                 mixes.append(_merge_terms(groups))
     return mixes
@@ -415,6 +435,7 @@ class _Desk:
             normals=normals,
             snap_boundary=spec.get("snap_boundary", True),
             under=under,
+            side=side or None,
         )
 
     def _thickness(
@@ -634,7 +655,7 @@ def _draw(desk: _Desk, sides: Sequence[str]) -> tuple[dict[str, _Line], dict[str
                 )
                 built = stroke.build(parent)
                 if earlier:
-                    built = stroke_kernel.clear_strokes(built, earlier, desk.surface, _OVER)
+                    built = stroke_kernel.clear_strokes(built, earlier, desk.surface, _OVER, side=side or None)
                 grid_name = _grid(name, side)
                 drawn[grid_name] = built
                 earlier.append(built)

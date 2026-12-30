@@ -78,6 +78,7 @@ class Stroke:
     normals: str = "skin"
     snap_boundary: bool = True
     under: float = 0.0
+    side: str | None = None
 
     @property
     def is_cut(self) -> bool:
@@ -258,7 +259,12 @@ class _Hanging:
     def _finish(self, grids: dict[str, Array], t: Array, columns: Array) -> Drawn:
         facing = self.curve.facing(t)
         landed, extra = clearance(
-            self.stroke.surface, grids, facing, self.stroke.lift, closed=grids[REST].shape[1] != len(columns)
+            self.stroke.surface,
+            grids,
+            facing,
+            self.stroke.lift,
+            closed=grids[REST].shape[1] != len(columns),
+            side=self.stroke.side,
         )
         follow = self._follow(t)
         body = _Body(
@@ -458,7 +464,12 @@ class _Grown:
         states = {name: grid(name) for name in self.names}
         facing = read_at(self.body.front, self.arc, t)
         landed, extra = clearance(
-            self.stroke.surface, states, facing, self.stroke.lift, closed=states[REST].shape[1] != len(_POINT)
+            self.stroke.surface,
+            states,
+            facing,
+            self.stroke.lift,
+            closed=states[REST].shape[1] != len(_POINT),
+            side=self.stroke.side,
         )
         uv, front = _layout(states[REST], at, _POINT, facing)
         return Drawn(

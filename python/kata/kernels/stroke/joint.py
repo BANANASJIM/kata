@@ -14,15 +14,19 @@ from kata.kernels.stroke.guard import (
     ARC_WEIGHTS,
     CLOSURE_WEIGHTS,
     HEADROOM,
-    MAX_SLOPE,
     CrossSpec,
+    ShiftGuard,
     active_mixes,
     apply_shift,
     batch_cross_shifts,
+    canonical_morph_key,
+    distribute_guard_delta,
+    guard_arc_deltas,
+    guard_shift,
     max_clearance_shift,
     row_steps,
-    safe_arc_shift,
     safe_shift,
+    smooth_cut,
     smooth_rows,
 )
 from kata.kernels.stroke.line import REST, XYZ, Surface, unit
@@ -39,7 +43,6 @@ type Array = NDArray[np.float64]
 _MAX_ROUNDS = 8
 _COACTIVE_ROUNDS = 6
 _CONVERGE_ROUNDS = 4
-_MAX_CUT_PASSES = 64
 _RAY_EPS = 1e-9
 
 
@@ -48,10 +51,8 @@ class _Target:
     """Stroke geometry and earlier occluders shared across rest, pose, and co-active clearance passes."""
 
     spec: CrossSpec
+    guard: ShiftGuard
     occluders: Sequence[tuple[Drawn | Cut, NDArray[np.uint32]]]
-    closed: bool
-    steps: Array | None
-    edges: tuple[NDArray[np.intp], NDArray[np.intp], Array] | None
 
 
 def _out_vectors(line: Drawn | Cut) -> Array:
@@ -83,34 +84,17 @@ def _cut_edges(rest: Array, tris: NDArray[np.uint32]) -> tuple[NDArray[np.intp],
     return u, v, lengths
 
 
-def _smooth_cut(extra: Array, edges: tuple[NDArray[np.intp], NDArray[np.intp], Array]) -> Array:
-    """Lipschitz-bounded vertex envelope over Cut mesh edges so isolated vertices never spike."""
-    if not float(extra.max(initial=0.0)):
-        return extra
-    u, v, lengths = edges
-    if not len(u):
-        return extra
-    drop = MAX_SLOPE * lengths
-    smoothed = extra.copy()
-    for _ in range(min(len(smoothed), _MAX_CUT_PASSES)):
-        before = smoothed.copy()
-        np.maximum.at(smoothed, v, before[u] - drop)
-        np.maximum.at(smoothed, u, before[v] - drop)
-        if np.allclose(smoothed, before, rtol=0.0, atol=1e-9):
-            break
-    return smoothed
-
-
 def _smooth(ctx: _Target, total: Array, steps: Array | None) -> Array:
     if steps is not None:
         return smooth_rows(total, steps)
-    if ctx.edges is not None:
-        return _smooth_cut(total, ctx.edges)
+    if ctx.guard.edges is not None:
+        return smooth_cut(total, ctx.guard.edges)
     return total
 
 
-def _guard(orig: Array, ctx: _Target, total: Array) -> tuple[Array, Array]:
-    return safe_shift(orig, ctx.spec.tris, ctx.spec.out, total, closed=ctx.closed)
+def _guard(orig: Array, ctx: _Target, total: Array, steps: Array | None = None) -> tuple[Array, Array]:
+    guard = ctx.guard if steps is None else replace(ctx.guard, steps=steps)
+    return safe_shift(orig, total, guard)
 
 
 def _min_steps(a: Array | None, b: Array | None) -> Array | None:
@@ -133,14 +117,26 @@ def _combined_pose(states: Mapping[str, Array], mix: Sequence[tuple[str, float]]
 class _Joint:
     """Cumulative, fold-guarded clearance solver for one stroke against earlier strokes."""
 
-    def __init__(self, ctx: _Target, target: Drawn | Cut, surface: Surface) -> None:
+    def __init__(self, ctx: _Target, target: Drawn | Cut, surface: Surface, *, side: str | None = None) -> None:
         self.ctx = ctx
         self.surface = surface
+        self.side = side
         self.n = len(ctx.spec.out)
         self.states = {k: v.copy() for k, v in target.states.items()}
         self.orig_keys = set(self.states)
-        self.names = sorted((self.orig_keys | {s for other, _ in ctx.occluders for s in other.states}) - {REST})
+        self.names = sorted(
+            (self.orig_keys | {s for other, _ in ctx.occluders for s in other.states}) - {REST},
+            key=lambda m: canonical_morph_key(m, side),
+        )
         self.active_set = set(self.names)
+        self.arc_pairs = sorted(
+            (
+                (linear, arc)
+                for linear, arc in self.surface.arc_pairs
+                if linear in self.active_set and arc in self.active_set
+            ),
+            key=lambda pair: (canonical_morph_key(pair[0], side), canonical_morph_key(pair[1], side)),
+        )
         self.rest_shift = np.zeros(self.n, dtype=float)
         self.orig_targets: dict[str, Array] = {}
         self.state_steps: dict[str, Array | None] = {}
@@ -152,7 +148,9 @@ class _Joint:
         for name in self.names:
             orig = self.states.get(name, rest).copy()
             self.orig_targets[name] = orig
-            self.state_steps[name] = None if self.ctx.steps is None else np.minimum(self.ctx.steps, row_steps(orig))
+            self.state_steps[name] = (
+                None if self.ctx.guard.steps is None else np.minimum(self.ctx.guard.steps, row_steps(orig))
+            )
             self.corr[name] = np.zeros(self.n, dtype=float)
 
     def _update(self, name: str, extra: Array, steps: Array | None = None) -> bool:
@@ -161,7 +159,7 @@ class _Joint:
         before = self.corr[name]
         use_steps = self.state_steps[name] if steps is None else steps
         total = _smooth(self.ctx, before + extra, use_steps)
-        total, moved = _guard(self.orig_targets[name], self.ctx, total)
+        total, moved = _guard(self.orig_targets[name], self.ctx, total, use_steps)
         changed = not np.array_equal(total, before)
         self.corr[name] = total
         self.states[name] = moved
@@ -230,7 +228,7 @@ class _Joint:
             step = batch_cross_shifts([(self.states[REST], rest_occluders)], self.ctx.spec)[0]
             if not float(step.max(initial=0.0)):
                 break
-            total = _smooth(self.ctx, total + step, self.ctx.steps)
+            total = _smooth(self.ctx, total + step, self.ctx.guard.steps)
             for orig in base.values():
                 total, _ = _guard(orig, self.ctx, total)
                 if float(total.max() - total.min()) == 0.0:
@@ -271,25 +269,34 @@ class _Joint:
             self._resolve_state(name)
         return changed
 
-    def _resolve_arc(self, linear: str, arc: str, *, flatten_on_stall: bool = False) -> bool:
+    def _guard_arc(self, linear: str, arc: str) -> set[str]:
         rest = self.states[REST]
-        lin_delta = self.states.get(linear, rest) - rest
-        arc_orig = self.orig_targets[arc] - rest
-        arc_bases = [(4.0 * w * (1.0 - w), rest + w * lin_delta + 4.0 * w * (1.0 - w) * arc_orig) for w in ARC_WEIGHTS]
-        half_orig = rest + 0.5 * lin_delta + arc_orig
-        arc_steps = _min_steps(self.state_steps[arc], None if self.ctx.steps is None else row_steps(half_orig))
+        mutated: set[str] = set()
+        for _ in range(_CONVERGE_ROUNDS):
+            deltas = guard_arc_deltas(self.orig_targets, rest, (linear, arc), self.corr, self.ctx.guard)
+            if not deltas:
+                break
+            pass_changed = {m for m, extra in deltas.items() if self._update(m, extra)}
+            mutated.update(pass_changed)
+            if not pass_changed:
+                break
+        return mutated
 
-        def guard_arc() -> bool:
-            corr = self.corr[arc]
-            guarded = safe_arc_shift(arc_bases, self.ctx.spec.tris, self.ctx.spec.out, corr, closed=self.ctx.closed)
-            if float(guarded.min()) > float(corr.min()):
-                return self._update(arc, guarded - corr, arc_steps)
-            return False
+    def _guard_active_arcs(self) -> set[str]:
+        mutated: set[str] = set()
+        for linear, arc in self.arc_pairs:
+            mutated.update(self._guard_arc(linear, arc))
+        return mutated
 
-        changed = guard_arc()
+    def _resolve_arc(self, linear: str, arc: str, *, flatten_on_stall: bool = False) -> set[str]:
+        rest = self.states[REST]
+        half_orig = rest + 0.5 * (self.orig_targets[linear] - rest) + (self.orig_targets[arc] - rest)
+        arc_steps = _min_steps(self.state_steps[arc], None if self.ctx.guard.steps is None else row_steps(half_orig))
+        mutated = self._guard_arc(linear, arc)
         hit_mask = np.zeros(self.n, dtype=bool)
         last_poses: list[tuple[Array, list[tuple[Array, NDArray[np.uint32]]]]] = []
         for _ in range(_COACTIVE_ROUNDS):
+            lin_delta = self.states.get(linear, rest) - rest
             arc_delta = self.states.get(arc, rest) - rest
             poses = [
                 (
@@ -311,17 +318,16 @@ class _Joint:
             for w, found in zip(ARC_WEIGHTS, shifts, strict=True):
                 step = np.maximum(step, found / (4.0 * w * (1.0 - w)))
             if not float(step.max(initial=0.0)):
-                return changed
+                return mutated
             hit_mask |= step > 0.0
             last_poses = poses
             if self._update(arc, step, arc_steps):
-                changed = True
-            if guard_arc():
-                changed = True
+                mutated.add(arc)
+                mutated.update(self._guard_arc(linear, arc))
         if flatten_on_stall and self._flatten_morphs((arc,), hit_mask, last_poses):
-            changed = True
-            self._resolve_arc(linear, arc)
-        return changed
+            mutated.add(arc)
+            mutated.update(self._resolve_arc(linear, arc))
+        return mutated
 
     def _mix_receivers(
         self,
@@ -352,7 +358,7 @@ class _Joint:
         for m, w in mix:
             comb_corr += w * self.corr[m]
         target = _smooth(self.ctx, comb_corr + need, mix_steps)
-        target, _ = _guard(comb_orig, self.ctx, target)
+        target, _ = _guard(comb_orig, self.ctx, target, mix_steps)
         delta = np.maximum(target - comb_corr, 0.0)
         denom = sum(w * w for _, w in receivers)
         for m, w in receivers:
@@ -362,12 +368,12 @@ class _Joint:
         for m, w in mix:
             after += w * self.corr[m]
         if float(after.max() - after.min()) > 0.0:
-            safe_after, _ = _guard(comb_orig, self.ctx, after)
-            if float(safe_after.min()) > float(after.min()):
-                top_up = np.maximum(safe_after - after, 0.0)
-                for m, w in receivers:
-                    if self._update(m, top_up * (w / denom), _min_steps(self.state_steps[m], mix_steps)):
-                        mutated.add(m)
+            mix_guard = self.ctx.guard if mix_steps is None else replace(self.ctx.guard, steps=mix_steps)
+            safe_after, _, window = guard_shift(comb_orig, after, mix_guard)
+            top_up = np.maximum(safe_after - after, 0.0)
+            for m, extra in distribute_guard_delta(mix, self.corr, top_up, window).items():
+                if self._update(m, extra, _min_steps(self.state_steps[m], mix_steps)):
+                    mutated.add(m)
         return mutated
 
     def _resolve_mix(
@@ -380,7 +386,7 @@ class _Joint:
         comb_orig = rest.copy()
         for m, w in mix:
             comb_orig += w * (self.orig_targets[m] - rest)
-        mix_steps = _min_steps(self.ctx.steps, None if self.ctx.steps is None else row_steps(comb_orig))
+        mix_steps = _min_steps(self.ctx.guard.steps, None if self.ctx.guard.steps is None else row_steps(comb_orig))
         occluder_poses = [(_combined_pose(other.states, mix), a_tris) for other, a_tris in self.ctx.occluders]
         receivers: list[tuple[str, float]] | None = None
         mutated: set[str] = set()
@@ -443,20 +449,16 @@ class _Joint:
 
     def _resolve_active_arcs(self, trigger: set[str] | None = None, *, flatten_on_stall: bool = False) -> set[str]:
         mutated: set[str] = set()
-        for linear, arc in self.surface.arc_pairs:
-            if linear not in self.active_set or arc not in self.active_set:
-                continue
+        for linear, arc in self.arc_pairs:
             if trigger is not None and linear not in trigger and arc not in trigger:
                 continue
-            if self._resolve_arc(linear, arc, flatten_on_stall=flatten_on_stall):
-                mutated.add(arc)
+            mutated.update(self._resolve_arc(linear, arc, flatten_on_stall=flatten_on_stall))
         return mutated
 
     def _guard_mixes(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> set[str]:
         if not mixes or not len(self.ctx.spec.tris):
             return set()
         rest = self.states[REST]
-        zero = np.zeros(self.n, dtype=float)
         mutated: set[str] = set()
         for _ in range(_CONVERGE_ROUNDS):
             pass_mutated: set[str] = set()
@@ -469,11 +471,15 @@ class _Joint:
                 comb_orig = rest.copy()
                 for m, w in mix:
                     comb_orig += w * (self.orig_targets[m] - rest)
-                safe_comb, _ = _guard(comb_orig, self.ctx, comb_corr)
-                if float(safe_comb.min()) > float(comb_corr.min()):
-                    mix_steps = _min_steps(self.ctx.steps, None if self.ctx.steps is None else row_steps(comb_orig))
-                    receivers = [(m, w) for m, w in mix if np.any(self.corr[m])] or list(mix)
-                    pass_mutated.update(self._apply_mix_lift(mix, receivers, comb_orig, mix_steps, zero))
+                mix_steps = _min_steps(
+                    self.ctx.guard.steps, None if self.ctx.guard.steps is None else row_steps(comb_orig)
+                )
+                mix_guard = self.ctx.guard if mix_steps is None else replace(self.ctx.guard, steps=mix_steps)
+                safe_comb, _, window = guard_shift(comb_orig, comb_corr, mix_guard)
+                delta = np.maximum(safe_comb - comb_corr, 0.0)
+                for m, extra in distribute_guard_delta(mix, self.corr, delta, window).items():
+                    if self._update(m, extra, _min_steps(self.state_steps[m], mix_steps)):
+                        pass_mutated.add(m)
             mutated.update(pass_mutated)
             if not pass_mutated:
                 break
@@ -484,16 +490,30 @@ class _Joint:
         self._init_morphs()
         for name in self.names:
             self._resolve_state(name)
-        mixes = active_mixes(self.surface, self.active_set)
-        changed = self._resolve_active_arcs() | self._resolve_mixes(mixes) | self._guard_mixes(mixes)
+        mixes = active_mixes(self.surface, self.active_set, side=self.side)
+        arc_changed = self._resolve_active_arcs()
+        mix_changed = self._resolve_mixes(mixes)
+        guard_changed = self._guard_mixes(mixes) | self._guard_active_arcs()
+        pending_states = arc_changed | mix_changed | guard_changed
+        pending_mixes = bool(guard_changed)
         for _ in range(_CONVERGE_ROUNDS):
-            if not changed:
+            if not pending_states and not pending_mixes:
                 break
-            state_changed = {name for name in sorted(changed) if self._resolve_state(name, flatten_on_stall=True)}
-            arc_changed = self._resolve_active_arcs(changed | state_changed, flatten_on_stall=True)
-            if not (state_changed or arc_changed):
-                break
-            changed = arc_changed | self._resolve_mixes(mixes, induced=True) | self._guard_mixes(mixes)
+            state_changed = {
+                name
+                for name in sorted(pending_states, key=lambda m: canonical_morph_key(m, self.side))
+                if self._resolve_state(name, flatten_on_stall=True)
+            }
+            arc_changed = self._resolve_active_arcs(pending_states | state_changed, flatten_on_stall=True)
+            need_mix = pending_mixes or bool(state_changed or arc_changed)
+            mix_changed = self._resolve_mixes(mixes, induced=True) if need_mix else set()
+            guard_changed = (
+                self._guard_mixes(mixes) | self._guard_active_arcs()
+                if (state_changed or arc_changed or mix_changed)
+                else set()
+            )
+            pending_states = arc_changed | mix_changed | guard_changed
+            pending_mixes = bool(guard_changed)
         return max_clearance_shift(self.rest_shift, self.corr, self.surface, self.active_set, mixes)
 
 
@@ -502,6 +522,8 @@ def clear_strokes(
     earlier: Sequence[Drawn | Cut],
     surface: Surface,
     gap: float,
+    *,
+    side: str | None = None,
 ) -> Drawn | Cut:
     """Shift `target` forward along its outward direction wherever it crosses an earlier stroke."""
     if not earlier:
@@ -520,14 +542,15 @@ def clear_strokes(
         clear_gap=gap * HEADROOM,
         cols=None if isinstance(target, Cut) else target.states[REST].shape[1],
     )
-    ctx = _Target(
-        spec=spec,
-        occluders=occluders,
+    guard = ShiftGuard(
+        tris=b_tris,
+        out=spec.out,
         closed=False if isinstance(target, Cut) else target.front is None,
         steps=None if isinstance(target, Cut) else row_steps(target.states[REST]),
         edges=_cut_edges(target.states[REST], b_tris) if isinstance(target, Cut) else None,
     )
-    solver = _Joint(ctx, target, surface)
+    ctx = _Target(spec=spec, guard=guard, occluders=occluders)
+    solver = _Joint(ctx, target, surface, side=side)
     peak = solver.run()
     if peak == 0.0:
         return target

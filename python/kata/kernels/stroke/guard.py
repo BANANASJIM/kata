@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -36,6 +36,8 @@ _CREASES_COS = 0.95
 _EDGE_EPS = 1e-9
 _MIN_GRID = 2
 _MIN_CLOSED_COLS = 4
+_MAX_CUT_PASSES = 64
+_LOCAL_GUARD_ROUNDS = 5
 
 
 def _cap_triangles(rows: int, cols: int) -> NDArray[np.uint32]:
@@ -127,11 +129,11 @@ def _creased(edge: Array, prev_arm: Array, next_arm: Array) -> NDArray[np.bool_]
     return np.asarray(ok & (cos > _CREASES_COS), dtype=bool)
 
 
-def _sheet_part_folds(sheet: Array) -> int:
-    """Count triangles in one open sheet that invert within a quad or fold back across a shared edge."""
+def _sheet_part_fold_mask(sheet: Array) -> NDArray[np.bool_]:
+    """Boolean `(rows - 1, cols - 1, 2)` mask of triangles that invert or crease within one open sheet."""
     rows, cols = sheet.shape[:2]
     if rows < _MIN_GRID or cols < _MIN_GRID:
-        return 0
+        return np.zeros((max(0, rows - 1), max(0, cols - 1), 2), dtype=bool)
     a = sheet[:-1, :-1]
     b = sheet[1:, :-1]
     a1 = sheet[:-1, 1:]
@@ -160,15 +162,31 @@ def _sheet_part_folds(sheet: Array) -> int:
         col_flip = valid[:, 1:] & valid[:, :-1] & _creased(shared, prev_mid, next_mid)[:, :, None]
         folded[:, 1:] |= col_flip
         folded[:, :-1] |= col_flip
-    return int(folded.sum())
+    return folded
 
 
 def sheet_folded_triangles(grid: Array, *, closed: bool) -> int:
     """Count folded triangles within each sheet face (front and back checked separately when closed)."""
     if closed and grid.shape[1] >= _MIN_CLOSED_COLS and grid.shape[1] % 2 == 0:
         half = grid.shape[1] // 2
-        return _sheet_part_folds(grid[:, :half]) + _sheet_part_folds(grid[:, half:][:, ::-1])
-    return _sheet_part_folds(grid)
+        return int(_sheet_part_fold_mask(grid[:, :half]).sum() + _sheet_part_fold_mask(grid[:, half:][:, ::-1]).sum())
+    return int(_sheet_part_fold_mask(grid).sum())
+
+
+def _sheet_folded_rows(grid: Array, *, closed: bool) -> NDArray[np.bool_]:
+    """Per-row mask of rows adjacent to any folded triangle in `grid`."""
+    mask = np.zeros(grid.shape[0], dtype=bool)
+    if closed and grid.shape[1] >= _MIN_CLOSED_COLS and grid.shape[1] % 2 == 0:
+        half = grid.shape[1] // 2
+        quad_bad = _sheet_part_fold_mask(grid[:, :half]).any(axis=(1, 2)) | _sheet_part_fold_mask(
+            grid[:, half:][:, ::-1]
+        ).any(axis=(1, 2))
+    else:
+        quad_bad = _sheet_part_fold_mask(grid).any(axis=(1, 2))
+    if len(quad_bad):
+        mask[:-1] |= quad_bad
+        mask[1:] |= quad_bad
+    return mask
 
 
 def row_steps(rest: Array) -> Array:
@@ -185,6 +203,28 @@ def smooth_rows(extra: Array, steps: Array, max_slope: float = MAX_SLOPE) -> Arr
         smoothed[i] = max(smoothed[i], smoothed[i - 1] - max_slope * float(steps[i - 1]))
     for i in range(len(smoothed) - 2, -1, -1):
         smoothed[i] = max(smoothed[i], smoothed[i + 1] - max_slope * float(steps[i]))
+    return smoothed
+
+
+def smooth_cut(
+    extra: Array,
+    edges: tuple[NDArray[np.intp], NDArray[np.intp], Array],
+    max_slope: float = MAX_SLOPE,
+) -> Array:
+    """Lipschitz-bounded vertex envelope over Cut mesh edges so isolated vertices never spike."""
+    if not float(extra.max(initial=0.0)):
+        return extra
+    u, v, lengths = edges
+    if not len(u):
+        return extra
+    drop = max_slope * lengths
+    smoothed = extra.copy()
+    for _ in range(min(len(smoothed), _MAX_CUT_PASSES)):
+        before = smoothed.copy()
+        np.maximum.at(smoothed, v, before[u] - drop)
+        np.maximum.at(smoothed, u, before[v] - drop)
+        if np.allclose(smoothed, before, rtol=0.0, atol=1e-9):
+            break
     return smoothed
 
 
@@ -257,6 +297,17 @@ class CrossSpec:
     include_coplanar: bool = True
 
 
+@dataclass(frozen=True)
+class ShiftGuard:
+    """Mesh topology and smoothing parameters for localized fold-safe forward shifts."""
+
+    tris: NDArray[np.uint32]
+    out: Array
+    closed: bool = False
+    steps: Array | None = None
+    edges: tuple[NDArray[np.intp], NDArray[np.intp], Array] | None = None
+
+
 def apply_shift(points: Array, out: Array, shift: Array) -> Array:
     """Apply per-row (3D grid) or per-vertex (2D cut) forward shifts along `out`."""
     if points.ndim == XYZ:
@@ -264,44 +315,167 @@ def apply_shift(points: Array, out: Array, shift: Array) -> Array:
     return np.asarray(points + out * shift[:, None])
 
 
-def safe_shift(
-    orig: Array,
-    tris: NDArray[np.uint32],
-    out: Array,
-    total: Array,
-    *,
-    closed: bool = False,
-) -> tuple[Array, Array]:
-    """Apply `total` along `out`, falling back to a uniform lift if uneven shifts fold or self-cross."""
-    moved = apply_shift(orig, out, total)
-    if float(total.max() - total.min()) > 0.0 and len(tris):
-        before_cross = len(intersecting_faces(orig.reshape(-1, XYZ).astype(np.float32), tris, touch=0.0)["crossing"])
-        after_cross = len(intersecting_faces(moved.reshape(-1, XYZ).astype(np.float32), tris, touch=0.0)["crossing"])
-        worsened = after_cross > before_cross
-        if not worsened and orig.ndim == XYZ:
-            worsened = sheet_folded_triangles(moved, closed=closed) > sheet_folded_triangles(orig, closed=closed)
-        if worsened:
-            total = np.full_like(total, float(total.max()))
-            moved = apply_shift(orig, out, total)
-    return total, moved
+def _dilate_mask(
+    mask: NDArray[np.bool_],
+    edges: tuple[NDArray[np.intp], NDArray[np.intp], Array] | None,
+) -> NDArray[np.bool_]:
+    out = mask.copy()
+    if edges is not None:
+        u, v, _ = edges
+        if len(u):
+            out[v] |= mask[u]
+            out[u] |= mask[v]
+    elif len(mask) > 1:
+        out[:-1] |= mask[1:]
+        out[1:] |= mask[:-1]
+    return out
 
 
-def safe_arc_shift(
-    arc_bases: Sequence[tuple[float, Array]],
-    tris: NDArray[np.uint32],
-    out: Array,
-    corr: Array,
-    *,
-    closed: bool = False,
-) -> Array:
-    """Promote non-uniform arc corrections to uniform when any quadratic arc weight induces a self-fold."""
-    if float(corr.max() - corr.min()) <= 0.0:
-        return corr
-    for aw, base in arc_bases:
-        safe_w, _ = safe_shift(base, tris, out, aw * corr, closed=closed)
-        if float(safe_w.min()) > float((aw * corr).min()):
-            return np.full_like(corr, float(corr.max()))
-    return corr
+def _bad_region(
+    hits: NDArray[np.uint32],
+    before_pairs: set[tuple[int, int]],
+    pts: Array,
+    before_fold_rows: NDArray[np.bool_],
+    guard: ShiftGuard,
+) -> NDArray[np.bool_]:
+    n = len(before_fold_rows)
+    mask = np.zeros(n, dtype=bool)
+    cols = pts.shape[1] if pts.ndim == XYZ else None
+    if len(hits) > len(before_pairs):
+        fresh = [pair for pair in hits if (int(pair[0]), int(pair[1])) not in before_pairs]
+        chosen = np.asarray(fresh, dtype=np.uint32) if fresh else hits
+        verts = guard.tris[chosen.reshape(-1)].reshape(-1)
+        mask[verts // cols if cols is not None else verts] = True
+    if pts.ndim == XYZ:
+        after_rows = _sheet_folded_rows(pts, closed=guard.closed)
+        fresh_rows = after_rows & ~before_fold_rows
+        if fresh_rows.any():
+            mask |= fresh_rows
+        elif int(after_rows.sum()) > int(before_fold_rows.sum()):
+            mask |= after_rows
+    return mask
+
+
+def guard_shift(orig: Array, total: Array, guard: ShiftGuard) -> tuple[Array, Array, NDArray[np.bool_]]:
+    """Apply `total` along `guard.out`, smoothing locally around induced folds before falling back to uniform."""
+    moved = apply_shift(orig, guard.out, total)
+    n = len(total)
+    empty = np.zeros(n, dtype=bool)
+    if float(total.max() - total.min()) <= 0.0 or not len(guard.tris):
+        return total, moved, empty
+    before_hits = intersecting_faces(orig.reshape(-1, XYZ).astype(np.float32), guard.tris, touch=0.0)["crossing"]
+    after_hits = intersecting_faces(moved.reshape(-1, XYZ).astype(np.float32), guard.tris, touch=0.0)["crossing"]
+    before_folds = sheet_folded_triangles(orig, closed=guard.closed) if orig.ndim == XYZ else 0
+    after_folds = sheet_folded_triangles(moved, closed=guard.closed) if orig.ndim == XYZ else 0
+    if len(after_hits) <= len(before_hits) and after_folds <= before_folds:
+        return total, moved, empty
+
+    before_pairs = {(int(a), int(b)) for a, b in before_hits}
+    before_fold_rows = _sheet_folded_rows(orig, closed=guard.closed) if orig.ndim == XYZ else empty
+    bad = _bad_region(after_hits, before_pairs, moved, before_fold_rows, guard)
+    window = _dilate_mask(bad, guard.edges) if bad.any() else np.ones(n, dtype=bool)
+    row_step = (row_steps(orig) if guard.steps is None else guard.steps) if orig.ndim == XYZ else None
+
+    for step_idx in range(_LOCAL_GUARD_ROUNDS):
+        local_peak = float(total[window].max())
+        slope = MAX_SLOPE * (0.5**step_idx)
+        seed = np.where(window, local_peak, 0.0)
+        if row_step is not None:
+            wing = smooth_rows(seed, row_step, max_slope=slope)
+        elif guard.edges is not None:
+            wing = smooth_cut(seed, guard.edges, max_slope=slope)
+        else:
+            wing = seed
+        cand = np.maximum(total, wing)
+        cand_moved = apply_shift(orig, guard.out, cand)
+        cand_hits = intersecting_faces(cand_moved.reshape(-1, XYZ).astype(np.float32), guard.tris, touch=0.0)[
+            "crossing"
+        ]
+        cand_folds = sheet_folded_triangles(cand_moved, closed=guard.closed) if orig.ndim == XYZ else 0
+        if len(cand_hits) <= len(before_hits) and cand_folds <= before_folds:
+            return cand, cand_moved, window
+        if float(cand.max() - cand.min()) <= 0.0:
+            return cand, cand_moved, np.ones(n, dtype=bool)
+        next_bad = _bad_region(cand_hits, before_pairs, cand_moved, before_fold_rows, guard)
+        window |= _dilate_mask(next_bad, guard.edges) if next_bad.any() else _dilate_mask(window, guard.edges)
+
+    uniform = np.full_like(total, float(total.max()))
+    return uniform, apply_shift(orig, guard.out, uniform), np.ones(n, dtype=bool)
+
+
+def safe_shift(orig: Array, total: Array, guard: ShiftGuard) -> tuple[Array, Array]:
+    """Apply `total` along `guard.out`, smoothing locally around induced folds before falling back to uniform."""
+    guarded, moved, _ = guard_shift(orig, total, guard)
+    return guarded, moved
+
+
+def distribute_guard_delta(
+    terms: Sequence[tuple[str, float]],
+    corrections: Mapping[str, Array],
+    delta: Array,
+    window: NDArray[np.bool_],
+) -> dict[str, Array]:
+    """Distribute localized fold-guard `delta` across morphs bounded by each morph's own local crest."""
+    if not float(delta.max(initial=0.0)):
+        return {}
+    slacks = {m: np.maximum(float(corrections[m][window].max(initial=0.0)) - corrections[m], 0.0) for m, _ in terms}
+    cap = np.zeros_like(delta)
+    for m, w in terms:
+        cap += w * slacks[m]
+    ratio = np.minimum(np.divide(delta, cap, out=np.zeros_like(delta), where=cap > 0.0), 1.0)
+    out: dict[str, Array] = {}
+    for m, _ in terms:
+        extra = ratio * slacks[m]
+        if float(extra.max(initial=0.0)) > 0.0:
+            out[m] = extra
+    covered = np.zeros_like(delta)
+    for m, w in terms:
+        if m in out:
+            covered += w * out[m]
+    residual = np.maximum(delta - covered, 0.0)
+    if float(residual.max(initial=0.0)) > _CLIP_EPS:
+        active = [(m, w) for m, w in terms if float(corrections[m][window].max(initial=0.0)) > 0.0] or list(terms)
+        denom = sum(w * w for _, w in active)
+        for m, w in active:
+            add = residual * (w / denom)
+            out[m] = out[m] + add if m in out else add
+    return out
+
+
+def guard_arc_deltas(
+    orig_targets: Mapping[str, Array],
+    rest: Array,
+    pair: tuple[str, str],
+    corrections: Mapping[str, Array],
+    guard: ShiftGuard,
+) -> dict[str, Array]:
+    """Return localized lift deltas for `(linear, arc)` if any quadratic arc weight induces a self-fold."""
+    linear, arc = pair
+    c_lin, c_arc = corrections[linear], corrections[arc]
+    if float(c_lin.max() - c_lin.min()) <= 0.0 and float(c_arc.max() - c_arc.min()) <= 0.0:
+        return {}
+    if not len(guard.tris):
+        return {}
+    lin_orig = orig_targets[linear] - rest
+    arc_orig = orig_targets[arc] - rest
+    accum: dict[str, Array] = {}
+    for w in ARC_WEIGHTS:
+        aw = 4.0 * w * (1.0 - w)
+        comb = w * c_lin + aw * c_arc
+        if float(comb.max() - comb.min()) <= 0.0:
+            continue
+        base = rest + w * lin_orig + aw * arc_orig
+        w_guard = (
+            guard
+            if guard.steps is None
+            else replace(guard, steps=np.asarray(np.minimum(guard.steps, row_steps(base)), dtype=float))
+        )
+        guarded, _, window = guard_shift(base, comb, w_guard)
+        delta = np.maximum(guarded - comb, 0.0)
+        if float(delta.max(initial=0.0)) > 0.0:
+            for m, extra in distribute_guard_delta(((linear, w), (arc, aw)), corrections, delta, window).items():
+                accum[m] = np.maximum(accum[m], extra) if m in accum else extra
+    return accum
 
 
 type _PoseEntry = tuple[int, Array, Array, NDArray[np.uint32]]
@@ -360,25 +534,36 @@ def _apply_cross_report(report: Mapping[str, Any], entry: _PoseEntry, spec: Cros
             extra[idx] = max(extra[idx], overlap_depth(b_tri, a_tri, spec.out[idx]) + spec.clear_gap)
 
 
-def _canonical_morph_key(name: str) -> tuple[str, int]:
-    return (name[:-2], 1) if name.endswith((".L", ".R")) else (name, 0)
+def canonical_morph_key(name: str, side: str | None = None) -> tuple[int, str, str]:
+    """Side-symmetric sort key ranking unsided (0), ipsilateral (1), and contralateral (2) morphs."""
+    if name.endswith((".L", ".R")):
+        if side is None:
+            return (1, name[:-2], name)
+        return (1 if name[-1] == side else 2, name[:-2], "")
+    return (0, name, name if side is None else "")
 
 
-def active_mixes(surface: Surface, names: set[str]) -> list[tuple[tuple[str, float], ...]]:
+def active_mixes(
+    surface: Surface,
+    names: set[str],
+    *,
+    side: str | None = None,
+) -> list[tuple[tuple[str, float], ...]]:
     """Deduplicated active weighted morph combinations, ordered subsets before supersets."""
     arc_sets = {frozenset(pair) for pair in surface.arc_pairs}
+    order = (lambda item: (canonical_morph_key(item[0], side), item[1])) if side is not None else None
     raw: list[tuple[tuple[str, float], ...]] = [
-        tuple(sorted(((a, 1.0), (b, 1.0))))
+        tuple(sorted(((a, 1.0), (b, 1.0)), key=order))
         for a, b in surface.co_active
         if a in names and b in names and frozenset((a, b)) not in arc_sets
     ]
     for mix in surface.co_mixes:
-        active = tuple(sorted((m, w) for m, w in mix if m in names and w > 0.0))
+        active = tuple(sorted(((m, w) for m, w in mix if m in names and w > 0.0), key=order))
         if len(active) >= _MIN_MIX and frozenset(m for m, _ in active) not in arc_sets:
             raw.append(active)
     return sorted(
         dict.fromkeys(raw),
-        key=lambda mix: (len(mix), tuple((_canonical_morph_key(m), w, m) for m, w in mix)),
+        key=lambda mix: (len(mix), tuple((canonical_morph_key(m, side), w) for m, w in mix)),
     )
 
 
