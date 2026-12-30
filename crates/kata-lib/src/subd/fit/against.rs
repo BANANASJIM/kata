@@ -11,6 +11,7 @@ use super::{
     lines::{Line, Site, Start},
 };
 use crate::project::Projector;
+use crate::subd::curve::project_segment;
 
 /// Degrees that the surface bends more than the start, from one edge of the cage to the next, for a ridge.
 const RIDGE_DEG: f64 = 10.;
@@ -301,6 +302,14 @@ impl Goal<'_> {
         })
     }
 
+    /// Whether the target ends at a place of it. There the surface may turn in, as at the edge of a lip, so which way it
+    /// faces says nothing.
+    fn at_rim(&self, p: DVec3, edge_here: f64) -> bool {
+        self.rims
+            .iter()
+            .any(|&[a, b]| project_segment(p - a, b - a).distance(p - a) <= STRANGE * edge_here)
+    }
+
     pub(super) fn project_curve_point(
         &self,
         projector: &Projector,
@@ -309,7 +318,7 @@ impl Goal<'_> {
         edge_here: f64,
     ) -> Option<f64> {
         let near = Hit::of(&projector.oriented(float(q)));
-        let hit = if up != DVec3::ZERO && up.dot(near.normal) <= 0. {
+        let hit = if up != DVec3::ZERO && up.dot(near.normal) <= 0. && !self.at_rim(near.point, edge_here) {
             #[allow(clippy::cast_possible_truncation)]
             let max_dist = (AROUND * edge_here.max(self.edge * self.whole.size)) as f32;
             let aligned = projector.closest_aligned(float(q), up.as_vec3(), ALIGNED_DOT, max_dist)?;

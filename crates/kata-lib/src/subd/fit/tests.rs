@@ -1845,3 +1845,39 @@ fn off_target_curves_rejects_far_wall_across_void_and_catches_large_isolated_shi
         }
     }
 }
+
+#[test]
+fn a_curve_on_the_rim_of_the_target_lies_on_it_though_the_surface_turns_in_there() {
+    let mesh = grid_mesh(7, 0.01);
+    let mut front = eval_mesh(&mesh);
+    // A wall 20 mm behind, which faces the way that the surface does where it turns in.
+    let offset = u32::try_from(front.positions.len()).expect("u32");
+    let behind: Vec<_> = front.positions.iter().map(|&[x, y, z]| [x, y, z - 0.02]).collect();
+    let turned: Vec<_> = front
+        .indices
+        .iter()
+        .map(|&[a, b, c]| [a + offset, c + offset, b + offset])
+        .collect();
+    front.positions = [&front.positions[..], &behind].concat().into();
+    front.indices = [&front.indices[..], &turned].concat().into();
+    let cage = Cage::new(&mesh).expect("cage");
+    let settings = Settings {
+        curves: BTreeMap::from([("r0".into(), lines::Spec::on(row_chain(0, 7), row_curve(0, 7, 0.), 5e-4))]),
+        ..Settings::default()
+    };
+    let goal = Goal::new(&cage, Some(&front), &settings).expect("goal");
+    let off = |y: f64| {
+        goal.project_curve_point(
+            &goal.targets[0],
+            DVec3::new(0.03, y, 0.),
+            DVec3::new(0., -0.6, -0.8),
+            0.01,
+        )
+    };
+    assert!(off(0.).is_some_and(|far| far < 1e-9), "{:?}", off(0.));
+    assert!(
+        off(0.03).is_some_and(|far| (far - 0.02).abs() < 1e-6),
+        "{:?}",
+        off(0.03)
+    );
+}
