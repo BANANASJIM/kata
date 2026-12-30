@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 
 use super::crossings::region;
 use super::lines::{Line, Spec, TOLERANCE};
+use super::report::{OVER, about, whereabouts};
 use super::{Cage, Edge, Goal, Settings, apply, float};
 use crate::subd::{
     Topology,
@@ -106,9 +107,24 @@ struct Reader<'a> {
     overrides: BTreeMap<String, f64>,
     curves: Map<String, Value>,
     warnings: Vec<String>,
+    /// The most of `allowed` and of the tolerance that a named line there was given.
+    asked: Vec<f64>,
+    /// Curves that were there before.
+    given: BTreeSet<String>,
+    /// Least x of the places that count. With one side of a mirrored cage read, the other says the same.
+    side: f64,
 }
 
 impl Reader<'_> {
+    /// Take the tolerance that a named line was given, if any, for saying what is missed.
+    fn ask(&mut self, name: &str, chain: &[usize]) {
+        if let Some(&m) = self.overrides.get(name) {
+            for &i in chain {
+                self.asked[i] = self.asked[i].max(m);
+            }
+        }
+    }
+
     /// The curve along a chain on the surface, and its largest miss.
     fn curve(&self, name: &str, chain: &[usize], near: f64) -> Result<(Curve, f64), String> {
         let mut points = Vec::new();
@@ -131,20 +147,40 @@ impl Reader<'_> {
     }
 
     /// The curves, and what a pull by them leaves `off` the cage, whose points lie at `own`.
-    fn report(self, chains: &BTreeMap<String, Chain>, own: &[DVec3], off: &[f64]) -> Value {
-        let worst = (0..off.len())
-            .max_by(|&a, &b| off[a].total_cmp(&off[b]))
-            .expect("a cage has points");
-        let near = |chain: &Chain| {
-            let far = chain.iter().map(|&i| own[i].distance_squared(own[worst]));
-            far.fold(f64::INFINITY, f64::min)
+    fn report(mut self, chains: &BTreeMap<String, Chain>, own: &[DVec3], off: &[f64]) -> Value {
+        let seen: Vec<_> = (0..off.len()).filter(|&i| own[i].x >= self.side).collect();
+        let nearest = |place: usize| {
+            let near = |chain: &Chain| {
+                let far = chain.iter().map(|&i| own[i].distance_squared(own[place]));
+                far.fold(f64::INFINITY, f64::min)
+            };
+            let line = chains.iter().min_by(|a, b| near(a.1).total_cmp(&near(b.1)));
+            line.map(|k| k.0.as_str())
         };
-        let nearest = chains.iter().min_by(|a, b| near(a.1).total_cmp(&near(b.1)));
+        let most = |a: &&usize, b: &&usize| off[**a].total_cmp(&off[**b]);
+        let worst = *seen.iter().max_by(most).expect("a cage has points");
+        let over = |&&i: &&usize| self.asked.get(i).is_some_and(|m| off[i] > OVER * m);
+        let missed: Vec<_> = seen.iter().filter(over).collect();
+        if let Some(&at) = missed.iter().copied().max_by(most)
+            && let Some(name) = nearest(at)
+        {
+            let advice = if self.given.contains(name) {
+                "that curve from settings says something else there: correct it, or leave it out to read it off this cage"
+            } else {
+                "no line is left to add there: look at what subd_fit makes of these curves, and leave out the ones that hold it back"
+            };
+            self.warnings.push(format!(
+                "a pull of start by these curves does not give this cage again: {} points stay off it, the furthest {}, {}, beside {name}; {advice}",
+                missed.len(),
+                about(off[at]),
+                whereabouts(own[at], self.cage.mean_edge()),
+            ));
+        }
         let mut allowed = self.allowed;
         allowed.sort_by(f64::total_cmp);
         json!({"curves":self.curves,"warnings":self.warnings,"tolerance_m":allowed[allowed.len() / 2],
-            "max_m":off[worst],"at_m":float(own[worst]),"nearest":nearest.map(|k| k.0),
-            "mean_m":off.iter().sum::<f64>() / off.len() as f64})
+            "max_m":off[worst],"at_m":float(own[worst]),"nearest":nearest(worst),
+            "mean_m":seen.iter().map(|&i| off[i]).sum::<f64>() / seen.len() as f64})
     }
 
     /// A name for a line without one: the region it runs through the most, and its first edge.
@@ -287,15 +323,20 @@ pub fn read(
     let mut reader = Reader {
         start: before.as_ref(),
         ways: edges_of.into_iter().zip(fine.chains.iter().map(way)).collect(),
+        asked: allowed.clone(),
         allowed,
         overrides,
         cage: &cage,
         curves: Map::new(),
         warnings: Vec::new(),
+        given: settings.curves.keys().cloned().collect(),
+        side: f64::NEG_INFINITY,
     };
     let mut spare = Vec::new();
     for (name, chain) in named {
-        spare.push((Some(name.as_str()), cage.controls(chain)?));
+        let chain = cage.controls(chain)?;
+        reader.ask(name, &chain);
+        spare.push((Some(name.as_str()), chain));
     }
     let Some(before) = before.as_ref() else {
         for (name, chain) in &spare {
@@ -310,6 +351,7 @@ pub fn read(
     if half {
         let side = -before.mean_edge() * super::MIDDLE;
         spare.retain(|(_, chain)| chain.iter().map(|&i| before.positions[i].x).sum::<f64>() >= side);
+        reader.side = side;
     }
     // Points that a given curve holds stay where it says, whatever is added.
     let mut held = BTreeSet::new();

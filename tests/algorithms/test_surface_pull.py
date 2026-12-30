@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import re
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -1042,10 +1043,35 @@ def test_curves_read_off_a_cage_pull_the_start_to_it() -> None:
     assert odd["max_m"] > 4e-3
     assert odd["nearest"] == "front"
     assert odd["at_m"][2] > 0.05
+    assert len(odd["warnings"]) == 1
+    assert re.search(r"does not give this cage again: .* beside front; that curve from settings", odd["warnings"][0])
     # With a finer tolerance there are more of them, and each holds to it.
     fine = surface.subd_curves(laid, start=cage, settings=settings, tolerance_m=2e-4)
     assert len(fine["curves"]) > len(found["curves"])
     assert fine["max_m"] < found["max_m"]
+
+
+def _pocket(deep: float, push: float) -> kata.Geometry:
+    """A sheet with a pocket behind it whose two rims touch, so that a line down the middle passes the slit twice."""
+    lower = [[-0.05, 0], [-0.03, 0], [-0.015, 0], [0.00625, 0.0025], [-0.01, -0.01], [-0.02, -0.025], [-0.02, -0.04]]
+    lower.append([-0.01, -deep])
+    down = [*lower, [0, -deep - 0.005], *([-y, z] for y, z in reversed(lower))]
+    across = np.linspace(-0.03, 0.03, 7)
+    sheet: kata.Geometry = surface.subd_cage(
+        [[[x, y + push * (1 - (x / 0.05) ** 2), z] for x in across] for y, z in down]
+    )
+    return sheet
+
+
+def test_lines_through_a_closed_slit_come_back() -> None:
+    start, goal = _pocket(0.05, 0.0), _pocket(0.065, 0.004)
+    skin = surface.subd_evaluate(start)[0].point["position"]
+    assert np.linalg.norm(skin[3 * 7 + 3] - skin[13 * 7 + 3]) < 1e-6
+    found = surface.subd_curves(goal, start=start, tolerance_m=2e-4)
+    assert found["warnings"] == []
+    again, _ = surface.subd_fit(start, settings={"curves": found["curves"]})
+    off = [surface.subd_evaluate(one)[0].point["position"] for one in (goal, again)]
+    assert np.linalg.norm(off[1] - off[0], axis=1).max() < 5e-4
 
 
 def test_one_line_is_read_as_it_lies() -> None:
@@ -1988,6 +2014,7 @@ def test_subd_curves_start_selection_respects_named_line_tolerance_overrides() -
     looser = surface.subd_curves(laid, start=start, tolerance_m={"default": 0.0005, "middle": 0.01})
     assert "middle" not in looser["added"]
     assert "rim" in looser["added"]
+    assert [found["warnings"] for found in (loose, tighter, strict, looser)] == [[]] * 4
 
 
 def test_subd_fit_selectors_named_points_at_start_and_region_prefixes() -> None:

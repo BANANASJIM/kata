@@ -665,6 +665,27 @@ fn meet_warnings_use_local_edge_tolerances_when_tolerance_is_omitted() {
 }
 
 #[test]
+fn two_curves_that_meet_twice_pair_at_the_place_the_start_has() {
+    let mesh = grid_mesh(3, 0.01);
+    let cage = Cage::new(&mesh).expect("cage");
+    let bent = |points: &[[f64; 3]]| lines::Spec::on(vec![0, 1], through(points).expect("curve"), 1e-4);
+    // There and back, 2 mm apart, and one straight across both.
+    let around = bent(&[[0., 0.001, 0.], [0.02, 0.001, 0.], [0.02, -0.001, 0.], [0., -0.001, 0.]]);
+    let straight = bent(&[[0.01, 0.01, 0.], [0.01, -0.01, 0.]]);
+    let [around, straight] =
+        [&around, &straight].map(|spec| Line::new("line", spec, &cage).expect("a line on the grid"));
+    let passes = [0.25, 0.75].map(|hint| {
+        // The other one's place is off by more than the two passes are apart.
+        around.crossing(&straight, [hint, 1. - hint], 2e-4)
+    });
+    let ys = passes.map(|s| around.station(s).y);
+    assert!(
+        (around.station(passes[0]).x - 0.01).abs() < 1e-4 && ys[0] > 5e-4 && ys[1] < -5e-4,
+        "{passes:?}"
+    );
+}
+
+#[test]
 fn read_accepts_reexported_tolerance_type() {
     let mesh = grid_mesh(4, 0.01);
     let named = BTreeMap::from([("row".to_owned(), vec![4, 5, 6, 7])]);

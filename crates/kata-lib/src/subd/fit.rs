@@ -1106,7 +1106,12 @@ impl<'a> Goal<'a> {
             .iter()
             .flatten()
             .any(|i| beside(other, l).contains(&Some(*i)));
-        (!along).then(|| one.fraction(two.meet(one, two.parameter(stations[j][l])).1.t))
+        let allowed = |line: &Line| {
+            line.given_m()
+                .or(self.settings.tolerance_m)
+                .unwrap_or(self.edge * TOLERANCE)
+        };
+        (!along).then(|| one.crossing(two, [stations[i][k], stations[j][l]], allowed(one) + allowed(two)))
     }
 
     /// The place of the target that belongs to each probe, where there is one.

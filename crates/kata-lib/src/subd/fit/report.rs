@@ -26,7 +26,7 @@ const FREE: f64 = 0.9;
 /// Cosine of a turn that lays a surface back onto itself. A sharp edge turns less.
 pub(super) const BACK: f64 = -0.9;
 /// Multiple of its tolerance beyond which a curve is worth a word.
-const OVER: f64 = 1.25;
+pub(super) const OVER: f64 = 1.25;
 /// Part of their distance on the start at which points crowd together along a curve.
 const CROWDED: f64 = 0.2;
 /// Times larger or smaller beyond which the size of the start rather says that the units differ.
@@ -193,19 +193,8 @@ impl Goal<'_> {
         self.twins.is_none() || p.x >= -self.edge * MIDDLE
     }
 
-    /// Roughly where a place is, to the nearest round step below an edge of the cage, so that a warning stays the same
-    /// while little changes.
     pub(super) fn whereabouts(&self, p: DVec3) -> String {
-        let mm = f64::from(kata_model::MM_PER_M);
-        let edge = self.edge * self.whole.size * mm;
-        let step = 10_f64.powf(edge.log10().floor());
-        let step = if edge >= 5. * step { 5. * step } else { step };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let places = (-step.log10().floor()).max(0.) as usize;
-        let [x, y, z] = (p * mm)
-            .to_array()
-            .map(|v| format!("{:.places$}", (v / step).round().mul_add(step, 0.)));
-        format!("near ({x}, {y}, {z}) mm")
+        whereabouts(p, self.edge * self.whole.size)
     }
 
     fn tracks<'s>(&self, sites: &'s [Site], x: &[DVec3]) -> Vec<Track<'s>> {
@@ -1591,6 +1580,21 @@ pub(super) fn list(mut names: Vec<String>) -> String {
     let more = names.len() > NAMED;
     names.truncate(NAMED);
     names.join(", ") + if more { " and others" } else { "" }
+}
+
+/// Roughly where a place is, to the nearest round step below an edge of the cage, so that a warning stays the same while
+/// little changes.
+pub(super) fn whereabouts(p: DVec3, edge_m: f64) -> String {
+    let mm = f64::from(kata_model::MM_PER_M);
+    let edge = edge_m * mm;
+    let step = 10_f64.powf(edge.log10().floor());
+    let step = if edge >= 5. * step { 5. * step } else { step };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let places = (-step.log10().floor()).max(0.) as usize;
+    let [x, y, z] = (p * mm)
+        .to_array()
+        .map(|v| format!("{:.places$}", (v / step).round().mul_add(step, 0.)));
+    format!("near ({x}, {y}, {z}) mm")
 }
 
 /// A distance in one digit, so that a warning stays the same until what it is about changes.

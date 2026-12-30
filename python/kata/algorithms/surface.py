@@ -1919,7 +1919,9 @@ def subd_curves(
     cannot follow the edges of `start` are omitted with a diagnostic in `warnings`.
     A line without a name is called by its region and first edge, as in "cheek.L/116-117",
     and says its `start`. `tolerance_m` is the middle one used. `max_m`, `at_m` and the curve `nearest` say what is left
-    and where: much more than `tolerance_m` means that a given curve says something else than `cage` there.
+    and where. A slip along the surface, which does not change its shape, counts a quarter there and in the tolerance.
+    `warnings` says where the curves do not give `cage` again, as where a given one says something else.
+    `fold` is not read: the lines beside a fold keep its angle. Give it again to pull such a line alone.
     Read once, when the cage is right: these lines hold each other in place, so change one later in a step of its own,
     `subd_fit(head, settings={"curves": {name: changed}, "reach_m": 0.02})`.
 
