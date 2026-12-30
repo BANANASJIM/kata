@@ -101,7 +101,6 @@ def _curves(driver: Geometry) -> dict[str, list[dict[str, Any]]]:
 
 _DERIVED_COMPOUNDS: dict[str, tuple[tuple[str, float], ...]] = {
     "mouth.open_smile": (("mouth.open", 0.5), ("mouth.smile", 0.5)),
-    "mouth.surprised": (("mouth.oh", 1.0),),
     "eye.half": (("eye.blink", 0.5), ("eye.blink_arc", 1.0)),
 }
 # Sample partial-blink + vertical-gaze mixes matching `eye_gaze`, resolving half-closure first so peak lift goes to arc.

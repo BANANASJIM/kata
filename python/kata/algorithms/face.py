@@ -503,7 +503,6 @@ def _mouth_mesh(face: Geometry) -> dict[str, Any]:
 _ATTACHMENT_AABB_PAD_M = 1e-4
 _DERIVED_MOUTH_EXPRESSIONS: dict[str, tuple[str, ...]] = {
     "mouth.open_smile": ("mouth.open", "mouth.smile"),
-    "mouth.surprised": ("mouth.oh",),
 }
 
 
@@ -810,7 +809,8 @@ def mouth_rig(  # noqa: PLR0913
     `mouth.corner.R`/`mouth.corner.L`). Produces a sealed resting lip profile, preserves bilateral X=0 symmetry when
     present, tags `mouth.upper` and `mouth.lower` landmark curves and edge regions, records `whole["mouth"]` parametric
     metadata for `mouth_layers`, ensures a `jaw` joint on `skeleton`, and authors VRM 1.0 visemes (`mouth.aa`,
-    `mouth.ih`, `mouth.ou`, `mouth.ee`, `mouth.oh`) plus `mouth.smile`, `mouth.frown`, and `mouth.open`.
+    `mouth.ih`, `mouth.ou`, `mouth.ee`, `mouth.oh`) plus `mouth.smile`, `mouth.frown`, `mouth.open`, and
+    `mouth.surprised`.
 
     For a rolled-in mouth, use `opening={"cavity_region": "mouth_inside"}` to trace the shared seam.
     Corner landmarks also find a unique adjacent seam. Use a name or list of edge names for each of

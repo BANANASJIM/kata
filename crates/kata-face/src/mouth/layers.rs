@@ -399,15 +399,19 @@ pub fn build_cavity(
     for r in 0..r_count {
         for k in 0..p_count {
             let kn = (k + 1) % p_count;
-            qb.push_quad_uv(
-                [rings[r][k], rings[r + 1][k], rings[r + 1][kn], rings[r][kn]],
-                [
-                    barrel_uv(r, k),
-                    barrel_uv(r + 1, k),
-                    barrel_uv(r + 1, k + 1),
-                    barrel_uv(r, k + 1),
-                ],
-            );
+            let quad = [rings[r][k], rings[r + 1][k], rings[r + 1][kn], rings[r][kn]];
+            let uvs = [
+                barrel_uv(r, k),
+                barrel_uv(r + 1, k),
+                barrel_uv(r + 1, k + 1),
+                barrel_uv(r, k + 1),
+            ];
+            // Mirror quad diagonals across X=0 so corner-to-vestibule triangulation is bilaterally symmetric.
+            if (k % c) >= c / 2 {
+                qb.push_quad_uv([quad[1], quad[2], quad[3], quad[0]], [uvs[1], uvs[2], uvs[3], uvs[0]]);
+            } else {
+                qb.push_quad_uv(quad, uvs);
+            }
         }
     }
 

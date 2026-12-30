@@ -125,6 +125,7 @@ fn rest_lip_seal_and_vrm_visemes_have_zero_crossings_and_reversals() {
         "mouth.smile",
         "mouth.frown",
         "mouth.open",
+        "mouth.surprised",
     ];
     for name in expected {
         assert!(found.expressions.contains_key(name), "missing expression {name}");
@@ -138,7 +139,7 @@ fn rest_lip_seal_and_vrm_visemes_have_zero_crossings_and_reversals() {
     let h = |name: &str| m["visemes"][name]["opening_height_m"].as_f64().expect("height");
     let w = |name: &str| m["visemes"][name]["opening_width_m"].as_f64().expect("width");
     assert!(h("mouth.aa") > h("mouth.ih") && h("mouth.aa") > 0.005);
-    assert!(h("mouth.oh") > 0.004 && h("mouth.ee") > 0.002);
+    assert!(h("mouth.oh") > 0.004 && h("mouth.surprised") > 0.004 && h("mouth.ee") > 0.002);
     assert!(w("mouth.ih") > w("mouth.ou") && w("mouth.ee") > w("mouth.oh"));
     assert!(h("mouth.smile") < 5e-4 && h("mouth.frown") < 5e-4);
 
@@ -283,7 +284,15 @@ fn mouth_layers_are_pure_quads_with_clean_uvs_and_zero_poke_through() {
         0.0,
         "clearance report: {clr}"
     );
-    for pose in ["rest", "mouth.aa", "mouth.oh", "mouth.ee", "mouth.ih", "mouth.ou"] {
+    for pose in [
+        "rest",
+        "mouth.aa",
+        "mouth.oh",
+        "mouth.ee",
+        "mouth.ih",
+        "mouth.ou",
+        "mouth.surprised",
+    ] {
         assert!(clr["poses"].get(pose).is_some(), "missing clearance pose {pose}");
         assert_eq!(clr["poses"][pose]["cavity_skin_crossings"], 0, "{pose}");
         assert_eq!(clr["poses"][pose]["teeth_upper_skin_crossings"], 0, "{pose}");
@@ -487,6 +496,7 @@ fn closed_head_setback_preserves_zero_crossings_and_anatomical_z_ordering() {
             Some("mouth.ee"),
             Some("mouth.oh"),
             Some("mouth.open"),
+            Some("mouth.surprised"),
         ] {
             let cav_min_z = min_z(&parts["cavity"], pose);
             let tongue_max_z = max_z(&parts["tongue"], pose);

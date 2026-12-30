@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import face, rig, skin
+from kata.algorithms import expression, face, rig, skin
 from kata.core import packing
 from kata.core.value import Geometry
 from kata.kernels import native
@@ -323,9 +323,12 @@ def test_mouth_rig_strips_stale_demo_morphs_on_attachments() -> None:
 
     for role in ("teeth_lower", "tongue"):
         part = driven[role]
-        for stripped in ("morph/mouth.open_smile", "morph/mouth.smile", "morph/mouth.surprised"):
+        for stripped in ("morph/mouth.open_smile", "morph/mouth.smile"):
             assert stripped not in part.point
         np.testing.assert_allclose(part.point["morph/mouth.aa"], layers[role].point["morph/mouth.aa"], atol=1e-7)
+        np.testing.assert_allclose(
+            part.point["morph/mouth.surprised"], layers[role].point["morph/mouth.surprised"], atol=1e-7
+        )
         np.testing.assert_allclose(part.point["morph/mouth.fang"], -0.001)
 
     # Unrelated custom mouth.* morphs on attachments survive even when face also carries them,
@@ -376,7 +379,7 @@ def test_mouth_rig_audits_attachment_crossings_across_rest_and_visemes() -> None
 
     # Pose-only crossing: tongue clears face and teeth at rest, then crosses face during a mouth viseme.
     tongue_base = clean["tongue"]
-    for dz in np.linspace(0.004, 0.011, 29):
+    for dz in np.linspace(0.0100, 0.0112, 25):
         shifted = tongue_base.replace(point={"position": tongue_base.point["position"] + [0.0, 0.0, float(dz)]})
         _, probe = face.mouth_rig(source, attachments={"teeth_upper": clean["teeth_upper"], "tongue": shifted})
         probe_clr = probe["attachments_clearance"]
@@ -402,13 +405,20 @@ def test_vowel_visemes_are_rounded_bowls_with_distinct_spread_widths() -> None:
     assert isinstance(rigged, Geometry)
     visemes = report["measurements"]["visemes"]
 
-    for name in ("mouth.ou", "mouth.oh", "mouth.open", "mouth.aa", "mouth.ih", "mouth.ee"):
+    for name in ("mouth.ou", "mouth.oh", "mouth.surprised", "mouth.open", "mouth.aa", "mouth.ih", "mouth.ee"):
         vm = visemes[name]
         assert vm["lip_crossings"] == 0, name
         assert vm["self_intersections"] == 0, name
         assert vm["reversed_triangles"] == 0, name
 
-    for name in ("mouth.ou", "mouth.oh", "mouth.open", "mouth.aa"):
+    min_ratios = {
+        "mouth.ou": 0.78,
+        "mouth.oh": 0.78,
+        "mouth.surprised": 0.75,
+        "mouth.open": 0.65,
+        "mouth.aa": 0.65,
+    }
+    for name, min_ratio in min_ratios.items():
         up = _lip_chain_xy(rigged, "upper", name)
         lo = _lip_chain_xy(rigged, "lower", name)
         x_lo, x_hi = float(up[0, 0]), float(up[-1, 0])
@@ -419,13 +429,15 @@ def test_vowel_visemes_are_rounded_bowls_with_distinct_spread_widths() -> None:
         h_q1 = float(np.interp(x_q1, up[:, 0], up[:, 1]) - np.interp(x_q1, lo[:, 0], lo[:, 1]))
         h_q3 = float(np.interp(x_q3, up[:, 0], up[:, 1]) - np.interp(x_q3, lo[:, 0], lo[:, 1]))
         bowl_ratio = 0.5 * (h_q1 + h_q3) / h_center
-        assert bowl_ratio >= 0.65, (name, bowl_ratio, h_center, h_q1, h_q3)
+        assert bowl_ratio >= min_ratio, (name, bowl_ratio, min_ratio, h_center, h_q1, h_q3)
 
-    widths = {name: visemes[name]["opening_width_m"] for name in ("mouth.ih", "mouth.ee", "mouth.ou", "mouth.oh")}
-    assert widths["mouth.ih"] > widths["mouth.ou"]
-    assert widths["mouth.ih"] > widths["mouth.oh"]
-    assert widths["mouth.ee"] > widths["mouth.ou"]
-    assert widths["mouth.ee"] > widths["mouth.oh"]
+    widths = {
+        name: visemes[name]["opening_width_m"]
+        for name in ("mouth.ih", "mouth.ee", "mouth.ou", "mouth.oh", "mouth.surprised")
+    }
+    for wide in ("mouth.ih", "mouth.ee"):
+        for narrow in ("mouth.ou", "mouth.oh", "mouth.surprised"):
+            assert widths[wide] > widths[narrow], (wide, narrow, widths)
 
 
 def test_inherited_mouth_aa_is_reported_in_kept_without_warning() -> None:
@@ -548,10 +560,112 @@ def test_mouth_rig_kept_reports_retained_derived_expressions_and_lips_overrides(
     )
     assert override_report["kept"] == ["mouth.aa"]
 
-    # keep_existing=False clears report["kept"] and restores derived expression bindings.
+    # keep_existing=False clears report["kept"], restores derived mouth.open_smile, and regenerates mouth.surprised.
     fresh_out, fresh_report = face.mouth_rig(with_derived, keep_existing=False)
     assert fresh_report["kept"] == []
     assert "morph/mouth.open_smile" not in fresh_out["face"].point
-    assert "morph/mouth.surprised" not in fresh_out["face"].point
+    open_smile_expr = fresh_out["expressions"].value["mouth.open_smile"]["morphs"]
+    assert {entry["morph"]: entry["weight"] for entry in open_smile_expr} == {"mouth.open": 0.5, "mouth.smile": 0.5}
+    assert "morph/mouth.surprised" in fresh_out["face"].point
+    assert not np.allclose(fresh_out["face"].point["morph/mouth.surprised"], stale_surprised, atol=1e-4)
     surprised_expr = fresh_out["expressions"].value["mouth.surprised"]["morphs"]
-    assert {entry["morph"]: entry["weight"] for entry in surprised_expr} == {"mouth.oh": 1.0}
+    assert {entry["morph"]: entry["weight"] for entry in surprised_expr} == {"mouth.surprised": 1.0}
+
+
+def _eval_compound_positions(part: Geometry, table: kata.Data, name: str) -> np.ndarray[Any, Any]:
+    pos = np.asarray(part.point["position"], dtype=np.float64).copy()
+    for bind in table.value[name]["morphs"]:
+        key = packing.MORPH + bind["morph"]
+        if key in part.point:
+            pos += np.asarray(part.point[key], dtype=np.float64) * float(bind["weight"])
+    return pos
+
+
+def test_mouth_surprised_is_decoupled_from_mouth_oh_in_rig_and_expression_mix() -> None:
+    eyes, _ = face.eye_rig(face_mask())
+    brows, _ = face.brow_rig(eyes["face"], brows={"rest": [[0.015, 0.025], [0.032, 0.028], [0.050, 0.024]]})
+    base_face, skel = brows["face"], eyes["skeleton"]
+    assert isinstance(base_face, Geometry)
+
+    base_mouth, _ = face.mouth_rig(base_face, skel)
+    base_rigged = base_mouth["face"]
+    assert isinstance(base_rigged, Geometry)
+    assert not np.allclose(base_rigged.point["morph/mouth.surprised"], base_rigged.point["morph/mouth.oh"], atol=1e-4)
+
+    base_mix, _ = expression.expression_mix(
+        [eyes["expressions"], brows["expressions"], base_mouth["expressions"]], compounds=True
+    )
+    surprised_morphs = {b["morph"]: b["weight"] for b in base_mix.value["surprised"]["morphs"]}
+    assert surprised_morphs["mouth.surprised"] == pytest.approx(1.0)
+    assert "mouth.oh" not in surprised_morphs
+    base_surprised_pos = _eval_compound_positions(base_rigged, base_mix, "surprised")
+
+    # Editing mouth.oh leaves mouth.surprised and compound surprised bit-identical.
+    oh_up = [[-0.010, -0.030], [0.0, -0.026], [0.010, -0.030]]
+    oh_lo = [[-0.010, -0.030], [0.0, -0.041], [0.010, -0.030]]
+    oh_mouth, _ = face.mouth_rig(base_face, skel, lips={"mouth.oh": {"upper": oh_up, "lower": oh_lo}})
+    oh_rigged = oh_mouth["face"]
+    assert isinstance(oh_rigged, Geometry)
+    assert not np.allclose(oh_rigged.point["morph/mouth.oh"], base_rigged.point["morph/mouth.oh"], atol=5e-4)
+    np.testing.assert_array_equal(oh_rigged.point["morph/mouth.surprised"], base_rigged.point["morph/mouth.surprised"])
+    oh_mix, _ = expression.expression_mix(
+        [eyes["expressions"], brows["expressions"], oh_mouth["expressions"]], compounds=True
+    )
+    assert oh_mix.value["surprised"] == base_mix.value["surprised"]
+    np.testing.assert_array_equal(_eval_compound_positions(oh_rigged, oh_mix, "surprised"), base_surprised_pos)
+
+    # Editing mouth.surprised leaves mouth.oh bit-identical and updates compound surprised.
+    surp_up = [[-0.011, -0.030], [0.0, -0.027], [0.011, -0.030]]
+    surp_lo = [[-0.011, -0.030], [0.0, -0.039], [0.011, -0.030]]
+    surp_mouth, _ = face.mouth_rig(base_face, skel, lips={"mouth.surprised": {"upper": surp_up, "lower": surp_lo}})
+    surp_rigged = surp_mouth["face"]
+    assert isinstance(surp_rigged, Geometry)
+    np.testing.assert_array_equal(surp_rigged.point["morph/mouth.oh"], base_rigged.point["morph/mouth.oh"])
+    assert not np.allclose(
+        surp_rigged.point["morph/mouth.surprised"], base_rigged.point["morph/mouth.surprised"], atol=5e-4
+    )
+    surp_mix, _ = expression.expression_mix(
+        [eyes["expressions"], brows["expressions"], surp_mouth["expressions"]], compounds=True
+    )
+    assert not np.allclose(_eval_compound_positions(surp_rigged, surp_mix, "surprised"), base_surprised_pos, atol=5e-4)
+
+
+def test_tongue_recess_stays_below_and_behind_lower_teeth_across_open_vowels() -> None:
+    out, rep = face.mouth_rig(face_mask())
+    mouth_width = float(rep["measurements"]["mouth_width_m"])
+    parts, lrep = face.mouth_layers(out["face"], out["skeleton"])
+    clr = lrep["clearance"]
+    assert clr["total_crossings"] == 0, clr
+    assert clr["setback_applied_m"] < 0.005, clr
+
+    tl_rest = np.asarray(parts["teeth_lower"].point["position"], dtype=np.float64)
+    tg_rest = np.asarray(parts["tongue"].point["position"], dtype=np.float64)
+    assert float(tg_rest[:, 1].max()) < float(tl_rest[:, 1].max())
+
+    tl_front = np.flatnonzero(tl_rest[:, 2] >= np.percentile(tl_rest[:, 2], 75))
+    incisal_v = int(tl_front[int(np.argmax(tl_rest[tl_front, 1]))])
+    tg_tip_v = int(np.argmax(tg_rest[:, 2]))
+    tg_anterior = tg_rest[:, 2] >= 0.5 * (float(tg_rest[:, 2].min()) + float(tg_rest[:, 2].max()))
+    rest_gap_m = float(np.linalg.norm(tl_rest[incisal_v] - tg_rest[tg_tip_v]))
+
+    def posed_pts(role: str, pose_name: str) -> np.ndarray[Any, Any]:
+        g = parts[role]
+        pts = np.asarray(g.point["position"], dtype=np.float64)
+        if pose_name != "rest" and f"morph/{pose_name}" in g.point:
+            pts = pts + np.asarray(g.point[f"morph/{pose_name}"], dtype=np.float64)
+        return pts
+
+    for pose_name in ("rest", "mouth.aa", "mouth.oh", "mouth.ou", "mouth.surprised"):
+        p_clr = clr["poses"][pose_name]
+        assert p_clr["cavity_tongue_crossings"] == 0, pose_name
+        assert p_clr["cavity_teeth_crossings"] == 0, pose_name
+        assert p_clr["tongue_teeth_crossings"] == 0, pose_name
+        assert p_clr["tongue_skin_crossings"] == 0, pose_name
+
+        tl = posed_pts("teeth_lower", pose_name)
+        tg = posed_pts("tongue", pose_name)
+        assert float(tl[:, 2].max() - tg[:, 2].max()) > 0.12 * mouth_width, pose_name
+        assert float(tg[tg_tip_v, 1]) < float(tl[incisal_v, 1]), pose_name
+        assert float(tg[tg_anterior, 1].max()) < float(tl[:, 1].max()), pose_name
+        # Tongue tracks jaw at the same gain as lower teeth without lagging upward into the opening.
+        assert float(np.linalg.norm(tl[incisal_v] - tg[tg_tip_v])) == pytest.approx(rest_gap_m, abs=1e-5), pose_name
