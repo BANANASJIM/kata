@@ -310,10 +310,12 @@ impl Goal<'_> {
             return Ok(Vec::new());
         }
         let against = look.against(self)?;
+        // A curve far off turns the surface beside it away from the target, so what the start has there counts too.
+        let start = self.against(look.grid, &self.rest)?;
         let mut face_matched = vec![false; self.cage.faces.len()];
-        for (probe, hit) in look.grid.probes.iter().zip(&against.hits) {
-            if probe.weight > 0. && hit.is_some() {
-                face_matched[probe.polygon] = true;
+        for hits in [&against.hits, &start.hits] {
+            for (probe, hit) in look.grid.probes.iter().zip(hits) {
+                face_matched[probe.polygon] |= probe.weight > 0. && hit.is_some();
             }
         }
         let control_normals = &against.normals[..self.cage.positions.len()];

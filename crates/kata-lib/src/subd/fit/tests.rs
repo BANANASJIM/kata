@@ -481,7 +481,7 @@ fn strip_fairing_uses_the_smallest_multiplier_touching_any_of_its_points() {
         fair: 2.,
         ..Stage::default()
     };
-    let rows = goal.prior(&stage);
+    let rows = goal.prior(&stage, &[]);
     let strips = fair_strips(&cage, &[]);
     let mut seen = [false; 2];
     for ((row, weight, _), strip) in rows.iter().rev().zip(strips.iter().rev()) {
@@ -538,7 +538,7 @@ fn overlapping_region_fair_keeps_explicit_values_above_one_and_takes_their_minim
     }))
     .expect("settings");
     let goal = Goal::new(&cage, None, &settings).expect("overlapping fairing");
-    let fair = goal.region_fair();
+    let fair = goal.region_fair(|_| 1.);
     assert_eq!(fair[0], 1.5);
     assert_eq!(fair[11], 3.0);
     assert_eq!(fair[24], 1.0);
@@ -547,7 +547,7 @@ fn overlapping_region_fair_keeps_explicit_values_above_one_and_takes_their_minim
         fair: 2.,
         ..Stage::default()
     };
-    let rows = goal.prior(&stage);
+    let rows = goal.prior(&stage, &[]);
     let strips = fair_strips(&cage, &[]);
     let mut seen = BTreeSet::new();
     for ((row, weight, _), strip) in rows.iter().rev().zip(strips.iter().rev()) {
@@ -751,8 +751,13 @@ fn mirrored_region_fair_inherits_one_sided_rules_and_respects_explicit_opposite(
         "regions": {"head": {"fair": 2.0}, "ear.L": {"fair": 0.25}, "ear.R": {"fair": 0.25}}
     }))
     .expect("both-sided fair settings");
-    let f_one = Goal::new(&cage, None, &one_sided).expect("one-sided").region_fair();
-    assert_eq!(f_one, Goal::new(&cage, None, &both_sided).expect("both").region_fair());
+    let f_one = Goal::new(&cage, None, &one_sided)
+        .expect("one-sided")
+        .region_fair(|_| 1.);
+    assert_eq!(
+        f_one,
+        Goal::new(&cage, None, &both_sided).expect("both").region_fair(|_| 1.)
+    );
     for i in 0..f_one.len() {
         assert_eq!(f_one[i], f_one[twins.of(i)], "asymmetric fair at vertex {i}");
     }
@@ -772,7 +777,7 @@ fn mirrored_region_fair_inherits_one_sided_rules_and_respects_explicit_opposite(
     .expect("high fair settings");
     let f_high = Goal::new(&cage_no_head, None, &high_fair)
         .expect("high goal")
-        .region_fair();
+        .region_fair(|_| 1.);
     assert_eq!((f_high[6], f_high[0]), (3.0, 3.0));
 
     let no_twin: Settings = serde_json::from_value(json!({
@@ -783,7 +788,7 @@ fn mirrored_region_fair_inherits_one_sided_rules_and_respects_explicit_opposite(
     .expect("unilateral-only settings");
     let f_uni = Goal::new(&cage_no_head, None, &no_twin)
         .expect("unilateral")
-        .region_fair();
+        .region_fair(|_| 1.);
     for i in 0..f_uni.len() {
         assert_eq!(f_uni[i], f_uni[twins.of(i)], "asymmetric unilateral fair at vertex {i}");
     }
@@ -797,7 +802,7 @@ fn mirrored_region_fair_inherits_one_sided_rules_and_respects_explicit_opposite(
     .expect("explicit opposite settings");
     let f_exp = Goal::new(&cage_no_head, None, &explicit_both)
         .expect("explicit")
-        .region_fair();
+        .region_fair(|_| 1.);
     assert_eq!((f_exp[6], f_exp[0]), (0.25, 0.5));
 }
 

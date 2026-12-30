@@ -361,6 +361,7 @@ impl Goal<'_> {
             warnings.extend(self.meet_warnings(look, meets));
         }
         warnings.extend(self.unsettled(report, history));
+        warnings.extend(self.idle_rules());
         report["loose"] = self.loose(look)?;
         warnings.extend(self.dragged(report));
         report["waves"] = self.waved(look, &self.waves(&bends));
@@ -1176,6 +1177,30 @@ impl Goal<'_> {
                 about(step)
             )
         })
+    }
+
+    /// Rules for regions that change nothing.
+    fn idle_rules(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let rules = &self.settings.regions;
+        let unmarked = self.cage.unmarked();
+        if rules.contains_key(&unmarked) && !self.has_faces(&unmarked) {
+            out.push(format!(
+                "the rule for {unmarked} does nothing: every face of the cage is in a region, so name those"
+            ));
+        }
+        let fair: Vec<_> = rules
+            .iter()
+            .filter(|(name, rule)| rule.fair.is_some() && self.has_faces(name))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if !fair.is_empty() && self.targets.is_empty() && self.stages.iter().all(|stage| stage.fair == 0.) {
+            out.push(format!(
+                "the fair of {} does nothing: without a target it multiplies the fair of a stage, and no stage has one",
+                list(fair)
+            ));
+        }
+        out
     }
 
     /// Curves that make a V with their mirror image where their line on the start does not.
