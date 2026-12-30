@@ -480,6 +480,15 @@ class _Clearance:
                 break
         return mutated
 
+    def _guard_all(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> set[str]:
+        mutated: set[str] = set()
+        for _ in range(_REFINE_ROUNDS):
+            step = self._guard_mixes(mixes) | self._guard_active_arcs()
+            mutated.update(step)
+            if not step:
+                break
+        return mutated
+
     def run(self) -> tuple[float, float]:
         landed, height = self._resolve_rest()
         self._init_singles()
@@ -488,7 +497,7 @@ class _Clearance:
         mixes = active_mixes(self.surface, self.names, side=self.side)
         arc_changed = self._resolve_active_arcs()
         mix_changed = self._resolve_mixes(mixes)
-        guard_changed = self._guard_mixes(mixes) | self._guard_active_arcs()
+        guard_changed = self._guard_all(mixes)
         pending_states = arc_changed | mix_changed | guard_changed
         pending_mixes = bool(mix_changed or guard_changed)
         for _ in range(_REFINE_ROUNDS):
@@ -502,11 +511,7 @@ class _Clearance:
             arc_changed = self._resolve_active_arcs(pending_states | state_changed)
             need_mix = pending_mixes or bool(state_changed or arc_changed)
             mix_changed = self._resolve_mixes(mixes) if need_mix else set()
-            guard_changed = (
-                self._guard_mixes(mixes) | self._guard_active_arcs()
-                if (state_changed or arc_changed or mix_changed)
-                else set()
-            )
+            guard_changed = self._guard_all(mixes) if (state_changed or arc_changed or mix_changed) else set()
             pending_states = arc_changed | mix_changed | guard_changed
             pending_mixes = bool(mix_changed or guard_changed)
         for name in self.names - self.orig:

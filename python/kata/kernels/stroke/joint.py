@@ -485,6 +485,15 @@ class _Joint:
                 break
         return mutated
 
+    def _guard_all(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> set[str]:
+        mutated: set[str] = set()
+        for _ in range(_CONVERGE_ROUNDS):
+            step = self._guard_mixes(mixes) | self._guard_active_arcs()
+            mutated.update(step)
+            if not step:
+                break
+        return mutated
+
     def run(self) -> float:
         self._resolve_rest()
         self._init_morphs()
@@ -493,7 +502,7 @@ class _Joint:
         mixes = active_mixes(self.surface, self.active_set, side=self.side)
         arc_changed = self._resolve_active_arcs()
         mix_changed = self._resolve_mixes(mixes)
-        guard_changed = self._guard_mixes(mixes) | self._guard_active_arcs()
+        guard_changed = self._guard_all(mixes)
         pending_states = arc_changed | mix_changed | guard_changed
         pending_mixes = bool(guard_changed)
         for _ in range(_CONVERGE_ROUNDS):
@@ -507,11 +516,7 @@ class _Joint:
             arc_changed = self._resolve_active_arcs(pending_states | state_changed, flatten_on_stall=True)
             need_mix = pending_mixes or bool(state_changed or arc_changed)
             mix_changed = self._resolve_mixes(mixes, induced=True) if need_mix else set()
-            guard_changed = (
-                self._guard_mixes(mixes) | self._guard_active_arcs()
-                if (state_changed or arc_changed or mix_changed)
-                else set()
-            )
+            guard_changed = self._guard_all(mixes) if (state_changed or arc_changed or mix_changed) else set()
             pending_states = arc_changed | mix_changed | guard_changed
             pending_mixes = bool(guard_changed)
         return max_clearance_shift(self.rest_shift, self.corr, self.surface, self.active_set, mixes)

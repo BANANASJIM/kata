@@ -3863,3 +3863,102 @@ def test_medial_contralateral_spillover_preserves_exact_mirror_symmetry() -> Non
                 geo.point[peer][right_idx],
                 err_msg=f"{region}:{key}",
             )
+
+
+def _double_overpass_points(
+    seg2_y: tuple[float, float, float],
+    seg3_y: tuple[float, float],
+) -> list[list[float]]:
+    y2_hi, y2_lo, y_b2 = seg2_y
+    y3_hi, y3_lo = seg3_y
+    return [
+        [0.10, 0.0, 0.010, 0.0042],
+        [0.52, 0.0, 0.010, 0.0042],
+        [0.78, 0.0, 0.012, 0.0046],
+        [0.86, 0.0, 0.019, 0.0055],
+        [0.72, 0.0, 0.025, 0.0066],
+        [0.44, 0.0, y2_hi, 0.0066],
+        [0.36, 0.0, y2_lo, 0.0054],
+        [0.20, 0.0, y_b2, 0.0062],
+        [0.10, 0.0, 0.026, 0.0074],
+        [0.22, 0.0, 0.036, 0.0086],
+        [0.38, 0.0, y3_hi, 0.0086],
+        [0.46, 0.0, y3_lo, 0.0075],
+    ]
+
+
+def test_guard_all_reconverges_arc_induced_mix_self_crossings() -> None:
+    wall = _wall(41)
+    still = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    pos = still.point["position"].astype(float)
+    zero = np.zeros_like(pos, dtype=np.float32)
+
+    # Double-overpass ribbon: Overpass A crosses Segment 1 under `eye.blink_arc.L`, while Overpass B crosses Overpass A
+    # under `brow.up`. A split `eye.blink.L + brow.sad` bulge adds mix clearance onto `eye.blink.L`, which causes
+    # `_guard_active_arcs` to lift Overpass A into Overpass B; `_guard_all` loops back to clear all mixes and arcs.
+    ribbon_spec: dict[str, Any] = {
+        "on": "rim.L",
+        "points": _double_overpass_points((0.024, 0.020, 0.020), (0.036, 0.032)),
+        "width": 0.0012,
+        "poses": {
+            "eye.blink.L": _double_overpass_points((0.024, 0.020, 0.020), (0.036, 0.032)),
+            "eye.blink_arc.L": _double_overpass_points((0.008, -0.004, 0.008), (0.036, 0.032)),
+            "brow.up": _double_overpass_points((0.024, 0.020, 0.020), (0.028, 0.016)),
+        },
+    }
+    check_poses = (
+        {"brow.up": 1.0, "eye.blink.L": 1.0},
+        {"brow.sad": 1.0, "eye.blink.L": 0.5, "eye.blink_arc.L": 1.0},
+        {"brow.sad": 1.0, "eye.blink.L": 1.0},
+    )
+
+    # 1. Skin clearance (`slide.py`) mutual fixed-point loop (`brow.up + eye.blink.L`).
+    slide_driver = still.replace(
+        point={
+            "morph/eye.blink.L": _wall_bulge(pos, (0.008, 0.020, 0.008, 0.012), 0.0040),
+            "morph/brow.sad": _wall_bulge(pos, (0.008, 0.020, 0.008, 0.012), 0.0040),
+            "morph/eye.blink_arc.L": zero,
+            "morph/brow.up": zero,
+        }
+    )
+    s_cards, s_rep = layer_strip(slide_driver, strokes={"ribbon": ribbon_spec}, lift_m=0.0001, spacing_m=0.0014)
+    assert s_rep["self_folds"] == {}
+    assert "warnings" not in s_rep
+    s_tris = packing.triangles(s_cards)
+    for weights in check_poses:
+        assert (
+            len(native.intersecting_faces(mixed(s_cards, weights).point["position"], s_tris, touch=0.0)["crossing"])
+            == 0
+        ), weights
+
+    # 2. Joint inter-stroke clearance (`joint.py`) mutual fixed-point loop.
+    joint_driver = still.replace(
+        point={
+            "morph/eye.blink.L": zero,
+            "morph/brow.sad": zero,
+            "morph/eye.blink_arc.L": zero,
+            "morph/brow.up": zero,
+        }
+    )
+    joint_strokes: dict[str, Any] = {
+        "trigger": {
+            "on": "rim.L",
+            "points": [[0.37, 0.0, 0.0092, 0.0002], [0.37, 0.0, 0.0100, 0.0002], [0.37, 0.0, 0.0106, 0.0002]],
+            "width": 0.004,
+            "poses": {
+                "eye.blink.L": [[0.37, 0.0, 0.0092, 0.0018], [0.37, 0.0, 0.0100, 0.0041], [0.37, 0.0, 0.0106, 0.0041]],
+                "brow.sad": [[0.37, 0.0, 0.0092, 0.0018], [0.37, 0.0, 0.0100, 0.0041], [0.37, 0.0, 0.0106, 0.0041]],
+            },
+        },
+        "ribbon": ribbon_spec,
+    }
+    j_cards, j_rep = layer_strip(joint_driver, strokes=joint_strokes, lift_m=0.0001, spacing_m=0.0014)
+    assert j_rep["self_folds"] == {}
+    assert j_rep["stroke_crossings"] == {}
+    assert "warnings" not in j_rep
+    j_tris = packing.triangles(j_cards)
+    for weights in check_poses:
+        assert (
+            len(native.intersecting_faces(mixed(j_cards, weights).point["position"], j_tris, touch=0.0)["crossing"])
+            == 0
+        ), weights
