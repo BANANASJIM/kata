@@ -311,8 +311,16 @@ def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loo
     edge loop, or turn at a pole. An edge, two stable point IDs, is followed forward and backward across regular
     vertices until it returns to its start (`closed=True`) or stops at a pole or boundary (`closed=False`). Both return
     `{"mode", "point_ids", "closed"}`. `mode="ring"` crosses opposite edges of adjacent quads, returning
-    `{"mode", "edges", "face_ids", "closed"}`. To find an edge, draw the cage with `kata.render(..., look={"cage":
-    slot})`: `[116, 117]` is the edge between the points marked 116 and 117.
+    `{"mode", "edges", "face_ids", "closed"}`.
+
+    The order follows the edge: the points run from its first to its second, and a closed loop starts with the first.
+    The edges of a ring all point like it, and follow one another from its right to its left, seen from outside. A name
+    has no direction, so its points come in an order that depends on their IDs only: from the end with the smaller one,
+    and round a closed line from the smallest towards the smaller of the two beside it. Where the way matters, as to cut
+    a line in parts, compare the positions of the ends.
+
+    To find an edge, draw the cage with `kata.render(..., look={"cage": slot})`: `[116, 117]` is the edge between the
+    points marked 116 and 117.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons(
