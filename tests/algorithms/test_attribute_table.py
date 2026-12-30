@@ -382,7 +382,13 @@ def test_uv1_cuts_that_do_not_meet_leave_the_bridge_and_a_warning() -> None:
     old = np.concatenate([a.corner["uv1"], b.corner["uv1"]])
     for point, uv in zip(out.corner["point"][128:], out.corner["uv1"][128:], strict=True):
         np.testing.assert_allclose(uv, old[points == point].mean(axis=0), atol=1e-6)
-    assert topology.bridge_loops(a, b, rows=2)[1]["warnings"] == []
+    out, report = topology.bridge_loops(a, b, rows=2)
+    assert report["warnings"] == []
+    # With a row to spare each side of a cut keeps its own value.
+    new = zip(out.corner["point"][128:], out.corner["uv1"][128:], strict=True)
+    rim = [(old[points == point], uv) for point, uv in new if point in points]
+    assert all(np.abs(held - uv).sum(axis=1).min() < 1e-6 for held, uv in rim)
+    assert any(np.abs(held.mean(axis=0) - uv).max() > 0.1 for held, uv in rim)
 
 
 def test_a_column_that_only_an_id_can_give_does_not_pass_for_one_of_corners() -> None:
