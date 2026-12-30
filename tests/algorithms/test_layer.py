@@ -2885,3 +2885,82 @@ def test_joint_clearance_gaze_blink_mix_distributes_lift_without_single_receiver
     over_b_verts = _region_verts(bystander_cards, "over")
     assert float(np.abs(bystander_cards.point["morph/eye.blink_arc.L"][over_b_verts]).max()) == 0.0
     assert float(bystander_cards.point["morph/eye.blink.L"][over_b_verts, 2].max()) > 0.0
+
+
+def test_joint_clearance_reconverges_arc_and_later_mixes_after_mix_lift() -> None:
+    # Earlier `base` sits behind `over` at rest/singles/arc@0.5, arches parallel ahead of `over` at arc@0.75,
+    # arc@0.9, and mix@0.75, and crosses `over` at mix@0.5. Lifting `blink`/`blink_arc` on `over` during mix@0.5
+    # must re-check later mixes and arc pairs so zero induced crossings remain.
+    wall = _wall(41)
+    at = wall.point["position"].astype(float)
+    rim = at[:, 1:2] < 1e-6
+    base_wall = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    driver = base_wall.replace(
+        point={
+            "morph/eye.blink.L": np.zeros_like(at, dtype=np.float32),
+            "morph/eye.blink_arc.L": np.zeros_like(at, dtype=np.float32),
+            "morph/eye.look_up.L": (rim * [0.0, 0.0, 1e-5]).astype(np.float32),
+        }
+    )
+    over_spec: dict[str, Any] = {
+        "on": "rim.L",
+        "points": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+        "width": 0.002,
+        "poses": {"eye.look_up.L": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]]},
+    }
+    cases: tuple[tuple[str, dict[str, Any]], ...] = (
+        (
+            "tip_crossing",
+            {
+                "base": {
+                    "on": "rim.L",
+                    "points": [[t, 0.0, 0.0103, 0.0010] for t in (0.1, 0.45, 0.78, 0.9)],
+                    "width": 0.0024,
+                    "poses": {
+                        "eye.blink.L": [[t, 0.0, 0.0103, 0.00238] for t in (0.1, 0.45, 0.78, 0.9)],
+                        "eye.blink_arc.L": [[t, 0.0, 0.0103, 0.00150] for t in (0.1, 0.45, 0.78, 0.9)],
+                        "eye.look_up.L": [
+                            [0.1, 0.0, 0.0103, 0.0010],
+                            [0.45, 0.0, 0.0103, 0.0010],
+                            [0.78, 0.0, 0.0103, 0.0010],
+                            [0.9, 0.0, 0.0103, 0.00165],
+                        ],
+                    },
+                },
+                "over": over_spec,
+            },
+        ),
+        (
+            "wide_parallel_arc",
+            {
+                "base": {
+                    "on": "rim.L",
+                    "points": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.0010]],
+                    "width": 0.0024,
+                    "poses": {
+                        "eye.blink.L": [[0.1, 0.0, 0.0103, 0.00238], [0.9, 0.0, 0.0103, 0.00238]],
+                        "eye.blink_arc.L": [[0.1, 0.0, 0.0103, 0.00150], [0.9, 0.0, 0.0103, 0.00150]],
+                        "eye.look_up.L": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.00165]],
+                    },
+                },
+                "over": over_spec,
+            },
+        ),
+    )
+    for label, strokes in cases:
+        cards, report = layer_strip(driver, strokes=strokes, lift_m=0.0001, co_active=None)
+        assert report["self_folds"] == {}, label
+        assert report["stroke_crossings"] == {}, label
+        assert "warnings" not in report, label
+        ptris = packing.triangles(cards)
+        for weights in (
+            {"eye.blink.L": 0.75, "eye.blink_arc.L": 0.75},
+            {"eye.blink.L": 0.9, "eye.blink_arc.L": 0.36},
+            {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "eye.look_up.L": 0.5},
+            {"eye.blink.L": 0.75, "eye.blink_arc.L": 0.75, "eye.look_up.L": 0.15625},
+        ):
+            posed = mixed(cards, weights)
+            assert len(native.intersecting_faces(posed.point["position"], ptris, touch=0.0)["crossing"]) == 0, (
+                label,
+                weights,
+            )

@@ -786,7 +786,10 @@ def test_eye_backing_clears_quarter_and_three_quarter_blink_arc_with_custom_half
         ("quarter_arc", head, 0.0032, 0.0025, -0.0005, None),
         ("three_quarter_arc", head, 0.0, 0.0025, 0.0, None),
         ("subd_quarter_arc_sym", subd, 0.0040, 0.0025, 0.0, 1e-4),
+        ("subd_steep_lower_forward", subd, 0.0050, 0.0025, -0.0012, 1e-4),
+        ("subd_steep_lower_recessed", subd, 0.0020, 0.0025, -0.0015, 1e-4),
     )
+    sweep = np.linspace(0.0, 1.0, 41)
     for label, candidate, blink_dz, half_dy, half_dz, sym_limit in cases:
         blink_line = [
             [float(lo[0]), float(0.7 * lo[1] + 0.3 * up[1]), float(lo[2] + blink_dz * si)]
@@ -810,13 +813,13 @@ def test_eye_backing_clears_quarter_and_three_quarter_blink_arc_with_custom_half
         assert len(mesh.intersecting_faces(backing, touch=0)["crossing"]) == 0, label
         for role in ("iris", "sclera"):
             assert len(mesh.intersecting_faces(backing, parts[role], touch=0)["crossing"]) == 0, (label, role)
-        for w in (0.0, 0.10, 0.20, 0.25, 0.35, 0.50, 0.65, 0.75, 0.85, 1.0):
-            gaze = face.eye_gaze(skel, tbl, blink=w)
+        for w in sweep:
+            gaze = face.eye_gaze(skel, tbl, blink=float(w))
             bones = rig.pose_skeleton(skel, pose=gaze)
             posed_face = skin.pose_skin(g, bones, pose=gaze, rest=skel)
             posed_lid = skin.pose_skin(parts["lid"], bones, pose=gaze, rest=skel)
-            assert len(mesh.intersecting_faces(backing, posed_face, touch=0)["crossing"]) == 0, (label, w)
-            assert len(mesh.intersecting_faces(backing, posed_lid, touch=0)["crossing"]) == 0, (label, w)
+            assert len(mesh.intersecting_faces(backing, posed_face, touch=0)["crossing"]) == 0, (label, float(w))
+            assert len(mesh.intersecting_faces(backing, posed_lid, touch=0)["crossing"]) == 0, (label, float(w))
         if sym_limit is not None:
             bp = backing.point["position"]
             half = len(bp) // 2

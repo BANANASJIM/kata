@@ -37,6 +37,7 @@ type Array = NDArray[np.float64]
 
 _MAX_ROUNDS = 8
 _COACTIVE_ROUNDS = 6
+_CONVERGE_ROUNDS = 4
 _MAX_CUT_PASSES = 64
 
 
@@ -142,6 +143,7 @@ class _Joint:
         self.orig_targets: dict[str, Array] = {}
         self.state_steps: dict[str, Array | None] = {}
         self.corr: dict[str, Array] = {}
+        self._stalled_mixes: set[tuple[tuple[str, float], ...]] = set()
 
     def _init_morphs(self) -> None:
         rest = self.states[REST]
@@ -151,14 +153,28 @@ class _Joint:
             self.state_steps[name] = None if self.ctx.steps is None else np.minimum(self.ctx.steps, row_steps(orig))
             self.corr[name] = np.zeros(self.n, dtype=float)
 
-    def _update(self, name: str, extra: Array, steps: Array | None = None) -> None:
+    def _update(self, name: str, extra: Array, steps: Array | None = None) -> bool:
         if not float(extra.max(initial=0.0)):
-            return
+            return False
+        before = self.corr[name]
         use_steps = self.state_steps[name] if steps is None else steps
-        total = _smooth(self.ctx, self.corr[name] + extra, use_steps)
+        total = _smooth(self.ctx, before + extra, use_steps)
         total, moved = _guard(self.orig_targets[name], self.ctx, total)
+        changed = not np.array_equal(total, before)
         self.corr[name] = total
         self.states[name] = moved
+        return changed
+
+    def _flatten_morphs(self, names: Sequence[str]) -> bool:
+        """Promote uneven lifts to their peak when a follow-up pose crosses a parallel-ahead occluder."""
+        changed = False
+        for name in names:
+            peak = float(self.corr[name].max(initial=0.0))
+            if peak > float(self.corr[name].min(initial=0.0)) and self._update(
+                name, np.full(self.n, peak, dtype=float) - self.corr[name]
+            ):
+                changed = True
+        return changed
 
     def _resolve_rest(self) -> None:
         base = {k: v.copy() for k, v in self.states.items()}
@@ -177,8 +193,9 @@ class _Joint:
                 self.states[key] = apply_shift(orig, self.ctx.spec.out, total)
         self.rest_shift = total
 
-    def _resolve_state(self, name: str) -> None:
+    def _resolve_state(self, name: str, *, flatten_on_stall: bool = False) -> bool:
         rest = self.states[REST]
+        changed = False
         for _ in range(_MAX_ROUNDS):
             target = self.states.get(name, rest)
             poses = [
@@ -196,14 +213,20 @@ class _Joint:
             for w, found in zip(CLOSURE_WEIGHTS, shifts, strict=True):
                 step = np.maximum(step, found / w)
             if not float(step.max(initial=0.0)):
-                break
-            self._update(name, step)
+                return changed
+            if self._update(name, step):
+                changed = True
+        if flatten_on_stall and self._flatten_morphs((name,)):
+            changed = True
+            self._resolve_state(name)
+        return changed
 
-    def _resolve_arc(self, linear: str, arc: str) -> None:
+    def _resolve_arc(self, linear: str, arc: str, *, flatten_on_stall: bool = False) -> bool:
         rest = self.states[REST]
         lin_delta = self.states.get(linear, rest) - rest
         half_orig = rest + 0.5 * lin_delta + (self.orig_targets[arc] - rest)
         arc_steps = _min_steps(self.state_steps[arc], None if self.ctx.steps is None else row_steps(half_orig))
+        changed = False
         for _ in range(_COACTIVE_ROUNDS):
             arc_delta = self.states.get(arc, rest) - rest
             poses = [
@@ -226,11 +249,18 @@ class _Joint:
             for w, found in zip(ARC_WEIGHTS, shifts, strict=True):
                 step = np.maximum(step, found / (4.0 * w * (1.0 - w)))
             if not float(step.max(initial=0.0)):
-                break
-            self._update(arc, step, arc_steps)
+                return changed
+            if self._update(arc, step, arc_steps):
+                changed = True
             safe_arc, _ = _guard(half_orig, self.ctx, self.corr[arc])
-            if float(safe_arc.min()) > float(self.corr[arc].min()):
-                self._update(arc, safe_arc - self.corr[arc], arc_steps)
+            if float(safe_arc.min()) > float(self.corr[arc].min()) and self._update(
+                arc, safe_arc - self.corr[arc], arc_steps
+            ):
+                changed = True
+        if flatten_on_stall and self._flatten_morphs((arc,)):
+            changed = True
+            self._resolve_arc(linear, arc)
+        return changed
 
     def _mix_receivers(
         self,
@@ -255,7 +285,8 @@ class _Joint:
         comb_orig: Array,
         mix_steps: Array | None,
         need: Array,
-    ) -> None:
+    ) -> set[str]:
+        mutated: set[str] = set()
         comb_corr = np.zeros(self.n, dtype=float)
         for m, w in mix:
             comb_corr += w * self.corr[m]
@@ -264,7 +295,8 @@ class _Joint:
         delta = np.maximum(target - comb_corr, 0.0)
         denom = sum(w * w for _, w in receivers)
         for m, w in receivers:
-            self._update(m, delta * (w / denom), _min_steps(self.state_steps[m], mix_steps))
+            if self._update(m, delta * (w / denom), _min_steps(self.state_steps[m], mix_steps)):
+                mutated.add(m)
         after = np.zeros(self.n, dtype=float)
         for m, w in mix:
             after += w * self.corr[m]
@@ -273,9 +305,16 @@ class _Joint:
             if float(safe_after.min()) > float(after.min()):
                 top_up = np.maximum(safe_after - after, 0.0)
                 for m, w in receivers:
-                    self._update(m, top_up * (w / denom), _min_steps(self.state_steps[m], mix_steps))
+                    if self._update(m, top_up * (w / denom), _min_steps(self.state_steps[m], mix_steps)):
+                        mutated.add(m)
+        return mutated
 
-    def _resolve_mix(self, mix: tuple[tuple[str, float], ...]) -> None:
+    def _resolve_mix(
+        self,
+        mix: tuple[tuple[str, float], ...],
+        *,
+        flatten_on_stall: bool = False,
+    ) -> tuple[set[str], bool]:
         rest = self.states[REST]
         comb_orig = rest.copy()
         for m, w in mix:
@@ -283,41 +322,86 @@ class _Joint:
         mix_steps = _min_steps(self.ctx.steps, None if self.ctx.steps is None else row_steps(comb_orig))
         occluder_poses = [(_combined_pose(other.states, mix), a_tris) for other, a_tris in self.ctx.occluders]
         receivers: list[tuple[str, float]] | None = None
+        mutated: set[str] = set()
         for _ in range(_COACTIVE_ROUNDS):
             b_comb = _combined_pose(self.states, mix)
             step = batch_cross_shifts([(b_comb, occluder_poses)], self.ctx.spec)[0]
             if not float(step.max(initial=0.0)):
-                break
+                return mutated, True
             if receivers is None:
                 receivers = self._mix_receivers(mix, b_comb, occluder_poses)
-            self._apply_mix_lift(mix, receivers, comb_orig, mix_steps, step)
+            mutated.update(self._apply_mix_lift(mix, receivers, comb_orig, mix_steps, step))
+        if flatten_on_stall and receivers is not None:
+            names = [m for m, _ in receivers]
+            if self._flatten_morphs(names):
+                mutated.update(names)
+                extra, converged = self._resolve_mix(mix)
+                return mutated | extra, converged
+        return mutated, False
 
-    def _resolve_mixes(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> None:
+    def _resolve_mixes(
+        self,
+        mixes: Sequence[tuple[tuple[str, float], ...]],
+        *,
+        induced: bool = False,
+    ) -> set[str]:
         if not mixes:
-            return
-        # Batch-check all active mixes in one BVH pass so already-clear mixes cost zero per-mix calls.
-        poses = [
-            (
-                _combined_pose(self.states, mix),
-                [(_combined_pose(other.states, mix), a_tris) for other, a_tris in self.ctx.occluders],
-            )
-            for mix in mixes
-        ]
-        initial = batch_cross_shifts(poses, self.ctx.spec)
-        for mix, hit in zip(mixes, initial, strict=True):
-            if float(hit.max(initial=0.0)):
-                self._resolve_mix(mix)
+            return set()
+        mutated_all: set[str] = set()
+        seen_hit: set[tuple[tuple[str, float], ...]] = set()
+        for pass_idx in range(_CONVERGE_ROUNDS):
+            check = [mix for mix in mixes if mix not in self._stalled_mixes]
+            if not check:
+                break
+            # Re-batch live states after any mix mutates corr so newly induced crossings in other mixes are not skipped.
+            poses = [
+                (
+                    _combined_pose(self.states, mix),
+                    [(_combined_pose(other.states, mix), a_tris) for other, a_tris in self.ctx.occluders],
+                )
+                for mix in check
+            ]
+            hits = batch_cross_shifts(poses, self.ctx.spec)
+            pass_mutated: set[str] = set()
+            for mix, hit in zip(check, hits, strict=True):
+                if float(hit.max(initial=0.0)):
+                    newly_induced = induced or (pass_idx > 0 and mix not in seen_hit)
+                    seen_hit.add(mix)
+                    changed, converged = self._resolve_mix(mix, flatten_on_stall=newly_induced)
+                    pass_mutated.update(changed)
+                    if not converged:
+                        self._stalled_mixes.add(mix)
+            mutated_all.update(pass_mutated)
+            if not pass_mutated:
+                break
+        return mutated_all
+
+    def _resolve_active_arcs(self, trigger: set[str] | None = None, *, flatten_on_stall: bool = False) -> set[str]:
+        mutated: set[str] = set()
+        for linear, arc in self.surface.arc_pairs:
+            if linear not in self.active_set or arc not in self.active_set:
+                continue
+            if trigger is not None and linear not in trigger and arc not in trigger:
+                continue
+            if self._resolve_arc(linear, arc, flatten_on_stall=flatten_on_stall):
+                mutated.add(arc)
+        return mutated
 
     def run(self) -> float:
         self._resolve_rest()
         self._init_morphs()
         for name in self.names:
             self._resolve_state(name)
-        for linear, arc in self.surface.arc_pairs:
-            if linear in self.active_set and arc in self.active_set:
-                self._resolve_arc(linear, arc)
         mixes = active_mixes(self.surface, self.active_set)
-        self._resolve_mixes(mixes)
+        changed = self._resolve_active_arcs() | self._resolve_mixes(mixes)
+        for _ in range(_CONVERGE_ROUNDS):
+            if not changed:
+                break
+            state_changed = {name for name in sorted(changed) if self._resolve_state(name, flatten_on_stall=True)}
+            arc_changed = self._resolve_active_arcs(changed | state_changed, flatten_on_stall=True)
+            if not (state_changed or arc_changed):
+                break
+            changed = arc_changed | self._resolve_mixes(mixes, induced=True)
         return max_clearance_shift(self.rest_shift, self.corr, self.surface, self.active_set, mixes)
 
 
