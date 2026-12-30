@@ -1547,7 +1547,7 @@ def subd_fit(  # noqa: PLR0913
       which evens them out, and more only leaves the target. It also evens out narrow rows there, and what lies beside
       the target slides along. Give 0.02 to 0.1 to small forms, as a nose, lips and ears,
       and under 0.3 where a ring has only 6 to 8 edges, as a finger, which gets thinner. Where regions meet the smaller
-      one counts.
+      one counts. A face that lies between two walls of the target altogether gets none, whatever is given.
 
     **Constraints.** To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further
     from it over the surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it

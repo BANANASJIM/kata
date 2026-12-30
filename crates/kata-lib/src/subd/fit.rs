@@ -374,9 +374,9 @@ struct Goal<'a> {
     twins: Option<Twins>,
     locks: boundary::Locks,
     free: Vec<DMat3>,
-    /// Probes that lay between two walls of the target before the pull, with a triangle of each, and whether they were
-    /// half of what has a place on some face.
+    /// Probes that lay between two walls of the target before the pull, with a triangle of each wall.
     torn: Vec<(usize, [usize; 2])>,
+    /// Whether on some face at least half of the probes with a place on the target were torn.
     adrift: bool,
     /// For each cage face whether it lies beside a hard constraint.
     constrained: Vec<bool>,
