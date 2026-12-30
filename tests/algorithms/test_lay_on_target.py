@@ -55,6 +55,11 @@ def test_region_fair_alone_smooths_beside_a_target() -> None:
     plain, _ = lay(rough, {})
     even, _ = lay(rough, even_out)
     assert np.ptp(even[:, 2]) < 0.7 * np.ptp(plain[:, 2])
+    # A region that keeps more of its form leaves the others as smooth as without it.
+    half = cage.replace(face={"region/keep": np.arange(64) < 32})
+    kept = surface.subd_fit(half, rough, settings={"backend": "cpu", "regions": {"keep": {"fair": 0.01}}})[0]
+    keep, others = np.ptp(kept.point["position"][:27, 2]), np.ptp(kept.point["position"][54:, 2])
+    assert others < 0.7 * keep
     # Curves alone are as smooth as their stages say, whatever a region multiplies.
     arch = {"points": [[0, 0.04, 0], [0.04, 0.04, 0.01], [0.08, 0.04, 0]], "start": cage.point["id"][36:45]}
     line = {"curves": {"arch": arch}}
@@ -62,6 +67,13 @@ def test_region_fair_alone_smooths_beside_a_target() -> None:
     ruled, report = lay(None, line | even_out)
     np.testing.assert_array_equal(ruled, drawn)
     assert any("fair of unmarked does nothing" in word for word in report["warnings"])
+
+
+def test_a_rule_for_unmarked_faces_that_are_not_there_is_named() -> None:
+    cage = _plane(0).replace(face={"region/all": np.ones(64, bool)})
+    settings = {"backend": "cpu", "regions": {"unmarked": {"weight": 0.0}}}
+    _, report = surface.subd_fit(cage, _plane(0.001), settings=settings)
+    assert any("rule for unmarked does nothing" in word for word in report["warnings"])
 
 
 def test_a_region_goes_to_the_unmarked_part_of_a_target() -> None:

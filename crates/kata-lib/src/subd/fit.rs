@@ -86,7 +86,8 @@ const LET_GO: f64 = 4.;
 const LOOSEST: f64 = 1e-3;
 /// How much further than the nearest place, and than an edge of the cage, one that faces the same way may be.
 const AROUND: f64 = 4.;
-/// Fairing beside a target that a region multiplies where the stage has none.
+/// Fairing beside a target that a region multiplies where the stage has none. Found by eye on two heads of a game: it
+/// evens out their facets, 0.3 also softens the edge of the jaw, and 0.03 keeps more of the groove above the lip.
 const LAID_FAIR: f64 = 0.1;
 /// Tolerance of a feature region as a part of the general one.
 const FEATURE: f64 = 0.3;
@@ -1491,10 +1492,9 @@ fn mirror_target_region(target: &Mesh, name: &str) -> Option<String> {
 }
 
 impl Goal<'_> {
-    /// What multiplies the fairing at each control, `others` where no region says.
-    fn region_fair(&self, others: f64) -> Vec<f64> {
+    fn region_fair(&self) -> Vec<f64> {
         let fair_of = |name: &str| self.settings.regions.get(name).and_then(|r| r.fair);
-        let unmarked = fair_of(&self.cage.unmarked()).unwrap_or(others);
+        let unmarked = fair_of(&self.cage.unmarked()).unwrap_or(1.);
         let face_twins = self.twins.as_ref().map(|twins| twins.face_twins(self.cage));
         let n_faces = self.cage.faces.len();
         let mut bilateral = vec![f64::INFINITY; n_faces];
@@ -1537,7 +1537,7 @@ impl Goal<'_> {
             let fair = if fair.is_finite() {
                 fair
             } else if is_marked {
-                others
+                1.
             } else {
                 unmarked
             };
@@ -1559,17 +1559,18 @@ impl Goal<'_> {
                 (row, DMat3::IDENTITY * weight, goal)
             })
             .collect();
-        let (strength, others) = if stage.fair > 0. || self.targets.is_empty() {
-            (stage.fair, 1.)
+        let asked = self.settings.regions.values().any(|rule| rule.fair.is_some());
+        let strength = if stage.fair == 0. && asked && !self.targets.is_empty() {
+            LAID_FAIR
         } else {
-            (LAID_FAIR, 0.)
+            stage.fair
         };
         if strength > 0. {
             let rows = fair_strips_with_barriers(self.cage, &barriers);
-            let fair = self.region_fair(others);
-            out.extend(rows.into_iter().filter_map(|row| {
+            let fair = self.region_fair();
+            out.extend(rows.into_iter().map(|row| {
                 let scale = row.iter().map(|&(i, _)| fair[i]).fold(f64::INFINITY, f64::min);
-                (scale > 0.).then_some((row, DMat3::IDENTITY * (strength * scale), DVec3::ZERO))
+                (row, DMat3::IDENTITY * (strength * scale), DVec3::ZERO)
             }));
         }
         if stage.hinge > 0. {

@@ -1536,9 +1536,10 @@ def subd_fit(  # noqa: PLR0913
 
     - `weight`: 0 frees the faces from the target, as inside a mouth that it does not have.
     - `target`: the only region of the target to go to, where the wrong one of two close walls wins.
-    - `fair`: how evenly the shape turns. 1 evens out the facets of a game model, and less keeps small forms, as of a
-      nose and lips. It multiplies the `fair` of each stage, or beside a target a standard one where the stage has none.
-      Where regions meet the smaller one counts.
+    - `fair`: how evenly the shape turns. It multiplies the `fair` of each stage, or beside a target a standard one
+      where the stage has none. Once any region has one, those without have 1, which evens out the facets of a game
+      model. Give less to keep small forms, as of a nose and lips, and under 0.3 where a ring has only 6 to 8 edges, as
+      a finger, which gets thinner. Where regions meet the smaller one counts.
 
     **Constraints.** To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further
     from it over the surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it
