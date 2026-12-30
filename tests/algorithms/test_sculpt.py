@@ -269,7 +269,7 @@ def test_a_local_edit_leaves_the_centre_of_a_hinge_in_place(columns: dict[str, A
     shift = sculpted.point["position"] - given.point["position"]
     offset, _ = shape.offset(given, ids=given.point["id"], delta=shift, frame="world")
     faired, _ = shape.fair(sculpted, radius_m=0.1, boundary="free")
-    held, _ = sculpt.hold_points(sculpted, given, ids=[12])
+    held, _ = sculpt.hold_points(sculpted, given, ids=[22])
     for out in (sculpted, stroked, offset, faired, held):
         assert not np.allclose(out.point["position"][10:], given.point["position"][10:], atol=1e-3)
         np.testing.assert_allclose(out.point["position"][10:] + out.point["hinge"][10:], [centre] * 15, atol=1e-6)
