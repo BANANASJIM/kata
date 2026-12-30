@@ -1881,3 +1881,11 @@ fn a_curve_on_the_rim_of_the_target_lies_on_it_though_the_surface_turns_in_there
         off(0.03)
     );
 }
+
+#[test]
+fn a_distance_just_below_a_round_one_reads_like_it() {
+    for m in [0.96e-4, 1.04e-4] {
+        assert_eq!(report::about(m), "about 0.1 mm");
+    }
+    assert_eq!(report::about(0.097), "about 100 mm");
+}

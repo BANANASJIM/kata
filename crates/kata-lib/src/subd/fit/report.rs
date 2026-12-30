@@ -1625,11 +1625,12 @@ pub(super) fn whereabouts(p: DVec3, edge_m: f64) -> String {
 
 /// A distance in one digit, so that a warning stays the same until what it is about changes.
 pub(super) fn about(m: f64) -> String {
+    let digit = |mm: f64| 10_f64.powf(mm.max(f64::MIN_POSITIVE).log10().floor());
     let mm = m * f64::from(kata_model::MM_PER_M);
-    let digit = 10_f64.powf(mm.max(f64::MIN_POSITIVE).log10().floor());
+    let round = (mm / digit(mm)).round() * digit(mm);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let places = (-digit.log10()).max(0.).round() as usize;
-    format!("about {:.places$} mm", (mm / digit).round() * digit)
+    let places = (-digit(round).log10()).max(0.).round() as usize;
+    format!("about {round:.places$} mm")
 }
 
 /// What to do about curves that miss each other. Where they do by less than anyone draws to, no curve is wrong, and
