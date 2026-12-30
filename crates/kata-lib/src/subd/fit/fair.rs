@@ -212,7 +212,7 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
     let x = &cage.positions;
     let barriers = barrier_edges(&cage, &BTreeSet::new(), &chains);
     let hinges = Hinges::new(&cage, &barriers);
-    let strips = fair_strips_with_barriers(&cage, &barriers);
+    let strips = fair_strips_with_barriers(&cage, &barriers, |_| false);
     let slopes = hinges.slopes(x);
     let identity: Vec<_> = (0..x.len()).map(|i| vec![(i, 1.)]).collect();
     let mut terms: Vec<_> = identity
