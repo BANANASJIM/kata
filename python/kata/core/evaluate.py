@@ -8,6 +8,7 @@ does not run. A frozen step gives the kept value its recipe names, and that name
 
 from __future__ import annotations
 
+import difflib
 import functools
 import heapq
 import os
@@ -29,6 +30,8 @@ from kata.core.value import Data
 
 _MAX_WAVE_WORKERS = 8
 _MIN_PARALLEL_BATCH = 2
+# Step names that the refusal of an unknown one gives.
+_LIKE = 3
 
 
 def _wave_worker_limit(workers: int | None) -> int:
@@ -552,11 +555,15 @@ def _apply_changes(entries: list[_EffectiveEntry], use: recipe.Use, algorithms: 
 
 
 def _unknown_at(steps: tuple[recipe.Step, ...], number: int, slot: str, at: str) -> str:
-    """A read at a step that is not before the reader, with the ones it can name: a use puts its ID before theirs."""
+    """A read at a step that is not before the reader, with the ones most like it that it can name."""
     writers = [step.id for step in steps[:number] if slot in step.writes.values()]
+    # A use puts its ID before those of its steps.
+    inside = [id for id in writers if id.endswith(f"/{at}")]
+    like = inside[:_LIKE] or difflib.get_close_matches(at, writers, n=_LIKE, cutoff=0)
     return (
         f"step {steps[number].id!r} reads {slot!r} at step {at!r}, which is not in the recipe before it; "
-        f"steps before it that write {slot!r}: {writers}{_src_suffix(steps[number].source)}"
+        f"of the {len(writers)} steps before it that write {slot!r}, these are named most like it: {like}"
+        f"{_src_suffix(steps[number].source)}"
     )
 
 

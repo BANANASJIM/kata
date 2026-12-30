@@ -186,9 +186,12 @@ def test_character_at_inside_use_is_read_only_and_refuses_edits_and_save(tmp_pat
     assert '"u/nudge"' not in dot
     assert u_slice.trace("p/S", [0]) == ["u/src"]
 
-    # A step inside a use is read by its full ID, and a short one is answered with those there are.
-    with pytest.raises(kata.Refused, match=r"steps before it that write 'p/S': \['u/src', 'u/nudge'\]"):
-        outer.apply(toy.shift, "p/S", id="late", geometry=kata.At("p/S", "nudge"), delta=1)
+    # A step inside a use is read by its full ID, and a short one is answered with that, however many there are.
+    long = outer.apply_steps([(toy.shift, "p/S", {"id": f"nudge{k}", "delta": 1}) for k in range(9)])
+    with pytest.raises(kata.Refused, match=r"of the 11 steps before it that write 'p/S', .*: \['u/nudge'\]"):
+        long.apply(toy.shift, "p/S", id="late", geometry=kata.At("p/S", "nudge"), delta=1)
+    with pytest.raises(kata.Refused, match=r"most like it: \['nudge8', 'nudge\d', 'nudge\d'\]"):
+        long.apply(toy.shift, "p/S", id="late", geometry=kata.At("p/S", "nudge88"), delta=1)
 
     # Branching back to a top-level step from an inside-Use slice returns an editable branch.
     top_branch = u_slice.at("base")

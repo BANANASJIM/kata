@@ -1044,11 +1044,19 @@ def test_curves_read_off_a_cage_pull_the_start_to_it() -> None:
     assert odd["nearest"] == "front"
     assert odd["at_m"][2] > 0.05
     assert len(odd["warnings"]) == 1
-    assert re.search(r"does not give this cage again: .* beside front; that curve from settings", odd["warnings"][0])
+    assert re.search(r"does not give this cage again: .*; front from settings lies about 6 mm off", odd["warnings"][0])
     # With a finer tolerance there are more of them, and each holds to it.
     fine = surface.subd_curves(laid, start=cage, settings=settings, tolerance_m=2e-4)
     assert len(fine["curves"]) > len(found["curves"])
     assert fine["max_m"] < found["max_m"]
+    # A wrong one is named among the right ones that cross it, whose names come first.
+    rows = surface.subd_evaluate(laid, level=1)[0].point["position"][: len(laid.point["id"])].reshape(16, -1, 3)
+    right = {
+        f"a{k}": {"curve": _curve(row, closed=True), "start": ids}
+        for k, (row, ids) in enumerate(zip(rows, _ids(cage), strict=True))
+    }
+    crossed = surface.subd_curves(laid, start=cage, settings={**settings, "curves": {**right, **other}})
+    assert re.search(r"does not give this cage again: .*; front from settings lies", crossed["warnings"][0])
 
 
 def _pocket(deep: float, push: float) -> kata.Geometry:
