@@ -61,7 +61,7 @@ def stretch(factor: float) -> list[list[float]]:
 
 def arm(folder: str) -> kata.Character:
     library = kata.Library(folder)
-    c = kata.Character(library)
+    c = kata.Character(library, cache=None)
     for name, made in (("bone", bone()), ("muscle", muscle())):
         asset = library.add(name, made, kind="geometry", source=__file__, author="Kata", license="GPL-3.0-or-later")
         c = c.apply(source.load, f"body/{name}", value=asset)

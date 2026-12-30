@@ -57,7 +57,7 @@ Kata therefore treats a body as objects connected to each other: bones, muscles,
 It is tempting to fix a chin with a function that fixes that chin. The next character then needs another one, and the library becomes a pile of exceptions in which nobody finds the general tool. So the line is drawn like this:
 
 - **What runs the recipe, and general geometry and simulation code,** know no body part.
-- **Knowledge of the body lives in domain code** for anatomy, faces, hair and clothes. It belongs in Kata as long as it is true of every humanoid, such as how to fit a muscle or measure a face.
+- **Tools that are about the body live in domain code** for anatomy, faces, hair and clothes. They belong in Kata as long as they hold for every humanoid, such as how to fit a muscle or measure a face.
 - **One character's coordinates and patches stay out.** They belong in that character's recipe.
 
 An agent's own algorithm is the same kind of thing as a built-in one. It is saved with a version, cached, traced and reported in the same way. If Kata lacks a tool, the agent writes one and goes on. Kata does not sandbox this code, so open recipes and libraries only from sources you trust.
@@ -66,7 +66,7 @@ An agent's own algorithm is the same kind of thing as a built-in one. It is save
 
 General tools are only half of what an agent needs. Algorithms give it abilities: change proportions, pose, simulate, bake. They do not tell it where a muscle attaches, or which starting shape of a face already looks good. An agent does not know this by itself.
 
-That knowledge comes as data. **Presets** are ready recipes for a base body, a starting head or a pair of eyes. **References** are what we distill from finished work, such as how such faces are proportioned. Tools and presets together are what Kata is meant to deliver.
+That knowledge comes as data. **Presets** are ready recipes for a base body, a starting head or a pair of eyes. **Reference data** is what we distill from finished work, such as how such faces are proportioned. Tools and presets together are what Kata is meant to deliver.
 
 The two stay apart in the code. A preset is a recipe like any other, to use, change or ignore, and no tool assumes a particular one. This repository holds the tools. It does not include a finished body or head at present, so bring a model of your own or build one from the start.
 
