@@ -4,11 +4,8 @@
 //! quad meshes stay rotationally and bilaterally symmetric) while never bridging across open slits, disconnected
 //! panels, or isolated point groups.
 
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
-
 use glam::DVec3;
-use kata_lib::{mesh::sheet_remap, project::closest_on_face};
+use kata_lib::{mesh::sheet_remap, paths::nearest, project::closest_on_face};
 
 const EPS: f64 = 1e-12;
 const TIE_EPS: f64 = 1e-12;
@@ -31,72 +28,6 @@ pub struct GeodesicChainDistances {
     pub dists: Vec<f64>,
     pub arcs: Vec<f64>,
     pub n_segments: usize,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct CoordKey([u64; 3]);
-
-impl CoordKey {
-    fn from_pos(p: [f32; 3]) -> Self {
-        let canonical = |v: f32| {
-            let x = if v == 0.0 { 0.0_f64 } else { f64::from(v) };
-            // IEEE-754 order-preserving bit mapping for finite floats.
-            let bits = x.to_bits();
-            if bits >> 63 != 0 { !bits } else { bits ^ (1_u64 << 63) }
-        };
-        Self([canonical(p[0]), canonical(p[1]), canonical(p[2])])
-    }
-}
-
-impl PartialEq for CoordKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-impl Eq for CoordKey {}
-impl PartialOrd for CoordKey {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for CoordKey {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.cmp(&other.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct HeapEntry {
-    dist: f64,
-    arc: f64,
-    key: CoordKey,
-    vertex: usize,
-}
-
-impl PartialEq for HeapEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist.to_bits() == other.dist.to_bits()
-            && self.arc.to_bits() == other.arc.to_bits()
-            && self.key == other.key
-    }
-}
-impl Eq for HeapEntry {}
-
-impl PartialOrd for HeapEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for HeapEntry {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Min-heap ordering: smaller dist, then smaller arc, then canonical coordinate key.
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.arc.total_cmp(&self.arc))
-            .then_with(|| other.key.cmp(&self.key))
-    }
 }
 
 struct SeedElement {
@@ -166,7 +97,6 @@ type SurfaceGraph = (Vec<Vec<(usize, f64)>>, Vec<SeedElement>, f64);
 #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 fn build_surface_graph(
     pts: &[DVec3],
-    keys: &[CoordKey],
     first: &[u32],
     corner_points: &[u32],
     face_sizes: &[u32],
@@ -267,20 +197,8 @@ fn build_surface_graph(
     }
 
     for neighbors in &mut adj {
-        neighbors.sort_by(|&(ua, wa), &(ub, wb)| keys[ua].cmp(&keys[ub]).then_with(|| wa.total_cmp(&wb)));
-        let mut deduped: Vec<(usize, f64)> = Vec::with_capacity(neighbors.len());
-        for &(v, w) in neighbors.iter() {
-            if let Some(last) = deduped.last_mut()
-                && last.0 == v
-            {
-                if w < last.1 {
-                    last.1 = w;
-                }
-                continue;
-            }
-            deduped.push((v, w));
-        }
-        *neighbors = deduped;
+        neighbors.sort_by_key(|&(v, _)| v);
+        neighbors.dedup_by_key(|&mut (v, _)| v);
     }
 
     let mean_edge = if edge_count > 0 {
@@ -349,32 +267,24 @@ pub fn compute_chain_distances(
     }
 
     let mut pts = Vec::with_capacity(n_pts);
-    let mut keys = Vec::with_capacity(n_pts);
     for (i, &p) in positions.iter().enumerate() {
         if !p.iter().all(|v| v.is_finite()) {
             return Err(format!("point {i} has non-finite coordinates"));
         }
         pts.push(DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])));
-        keys.push(CoordKey::from_pos(p));
     }
 
     let first = sheet_remap(positions, corner_points, face_sizes, point_groups)?;
-    let (adj, elements, mean_edge) = build_surface_graph(&pts, &keys, &first, corner_points, face_sizes, point_groups);
+    let (adj, elements, mean_edge) = build_surface_graph(&pts, &first, corner_points, face_sizes, point_groups);
     if elements.is_empty() {
         return Err("metric='geodesic' requires at least one valid polygon or edge".into());
     }
 
     let mut out_dists = vec![f64::INFINITY; n_pts * n_segs];
     let mut out_arcs = vec![0.0_f64; n_pts * n_segs];
-    let mut dist = vec![f64::INFINITY; n_pts];
-    let mut arc = vec![0.0_f64; n_pts];
-    let mut heap = BinaryHeap::new();
 
     for (si, seg) in segments.iter().enumerate() {
-        dist.fill(f64::INFINITY);
-        arc.fill(0.0);
-        heap.clear();
-
+        let mut seeds = Vec::new();
         let allowed = chain_groups.and_then(|cg| cg.get(seg.chain)).map(Vec::as_slice);
         let a = DVec3::from_array(seg.a);
         let b = DVec3::from_array(seg.b);
@@ -416,46 +326,17 @@ pub fn compute_chain_distances(
                     {
                         continue;
                     }
-                    let d_seed = pts[v].distance(p_hit);
-                    let better = d_seed + TIE_EPS < dist[v] || ((d_seed - dist[v]).abs() <= TIE_EPS && s_arc < arc[v]);
-                    if better {
-                        dist[v] = d_seed;
-                        arc[v] = s_arc;
-                        heap.push(HeapEntry {
-                            dist: d_seed,
-                            arc: s_arc,
-                            key: keys[v],
-                            vertex: v,
-                        });
-                    }
+                    seeds.push((v, pts[v].distance(p_hit), s_arc));
                 }
             }
         }
 
-        while let Some(top) = heap.pop() {
-            if top.dist > dist[top.vertex] + TIE_EPS {
-                continue;
+        let reached = nearest(n_pts, seeds, f64::INFINITY, |v| adj[v].iter().copied());
+        for (v, &first) in first.iter().enumerate() {
+            if let Some((dist, arc)) = reached[first as usize] {
+                out_dists[v * n_segs + si] = dist;
+                out_arcs[v * n_segs + si] = arc;
             }
-            for &(nb, w) in &adj[top.vertex] {
-                let cand = top.dist + w;
-                let better = cand + TIE_EPS < dist[nb] || ((cand - dist[nb]).abs() <= TIE_EPS && top.arc < arc[nb]);
-                if better {
-                    dist[nb] = cand;
-                    arc[nb] = top.arc;
-                    heap.push(HeapEntry {
-                        dist: cand,
-                        arc: top.arc,
-                        key: keys[nb],
-                        vertex: nb,
-                    });
-                }
-            }
-        }
-
-        for v in 0..n_pts {
-            let cv = first[v] as usize;
-            out_dists[v * n_segs + si] = dist[cv];
-            out_arcs[v * n_segs + si] = arc[cv];
         }
     }
 

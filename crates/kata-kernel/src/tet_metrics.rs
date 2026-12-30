@@ -1,9 +1,7 @@
 //! Tetrahedral geodesic moduli fields and deformation/preflight diagnostics.
 
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
-
 use glam::{DMat3, DVec3};
+use kata_lib::paths::nearest;
 use nalgebra::Matrix3;
 use serde::Serialize;
 
@@ -50,35 +48,6 @@ pub struct TetDeformationDiagnostics {
     pub stretch_max: f64,
     pub safe_fraction: f64,
     pub recommended_continuation_steps: Option<usize>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct HeapState {
-    dist: f64,
-    node: usize,
-}
-
-impl PartialEq for HeapState {
-    fn eq(&self, other: &Self) -> bool {
-        self.node == other.node && self.dist.total_cmp(&other.dist) == Ordering::Equal
-    }
-}
-
-impl Eq for HeapState {}
-
-impl PartialOrd for HeapState {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for HeapState {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.node.cmp(&self.node))
-    }
 }
 
 fn edge_matrix(pts: [DVec3; 4]) -> DMat3 {
@@ -146,30 +115,6 @@ fn build_tet_graph(points: &[[f64; 3]], cells: &[[u32; 4]]) -> Vec<Vec<(usize, f
     adj
 }
 
-fn multi_source_dijkstra(adj: &[Vec<(usize, f64)>], is_pin: &[bool]) -> Vec<f64> {
-    let mut dist = vec![f64::INFINITY; adj.len()];
-    let mut heap = BinaryHeap::new();
-    for (node, &pinned) in is_pin.iter().enumerate() {
-        if pinned {
-            dist[node] = 0.0;
-            heap.push(HeapState { dist: 0.0, node });
-        }
-    }
-    while let Some(HeapState { dist: d, node }) = heap.pop() {
-        if d > dist[node] {
-            continue;
-        }
-        for &(nbr, weight) in &adj[node] {
-            let cand = d + weight;
-            if cand < dist[nbr] {
-                dist[nbr] = cand;
-                heap.push(HeapState { dist: cand, node: nbr });
-            }
-        }
-    }
-    dist
-}
-
 fn smoothstep(t: f64) -> f64 {
     let x = t.clamp(0.0, 1.0);
     x * x * (-2.0_f64).mul_add(x, 3.0)
@@ -209,22 +154,13 @@ pub fn tet_moduli_from_pins(
     }
 
     let adj = build_tet_graph(points, cells);
-    let distances = multi_source_dijkstra(&adj, &is_pin);
-    let vertex_blend: Vec<f64> = distances
+    let seeds = pins.iter().map(|&pin| (pin as usize, 0.0, ()));
+    let reached = nearest(points.len(), seeds, f64::INFINITY, |v| adj[v].iter().copied());
+    let vertex_blend: Vec<f64> = reached
         .iter()
-        .map(|&d| {
-            if d.is_finite() {
-                smoothstep(d / transition_m)
-            } else {
-                1.0
-            }
-        })
+        .map(|found| found.map_or(1.0, |(d, ())| smoothstep(d / transition_m)))
         .collect();
-    let max_distance_m = distances
-        .iter()
-        .copied()
-        .filter(|d| d.is_finite())
-        .fold(0.0_f64, f64::max);
+    let max_distance_m = reached.iter().flatten().map(|&(d, ())| d).fold(0.0_f64, f64::max);
 
     let d_mu = core_moduli_pa[0] - pin_moduli_pa[0];
     let d_kappa = core_moduli_pa[1] - pin_moduli_pa[1];

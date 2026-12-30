@@ -2,10 +2,9 @@
 use glam::{DMat3, DQuat, DVec3, Vec3};
 use kata_kernel::field::{Similarity, curve_edges};
 use kata_lib::laplacian::{EDGE_WEIGHT, FreeLaplacian, PcgScratch, WeightedTri, cotangent_edges};
-use kata_lib::linalg::polar_rotation;
+use kata_lib::{linalg::polar_rotation, paths::nearest};
 use kata_model::Mesh;
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BTreeMap;
 
 const FRAME_DEDUP_TOL: f64 = 1e-10;
 const CONSTANT_RESIDUAL_TOL: f64 = 1e-11;
@@ -77,36 +76,7 @@ impl ShellGraph {
     }
 }
 
-#[derive(Clone, Copy)]
-struct HeapNode {
-    dist: f64,
-    node: usize,
-}
-
-impl PartialEq for HeapNode {
-    fn eq(&self, other: &Self) -> bool {
-        self.dist.to_bits() == other.dist.to_bits() && self.node == other.node
-    }
-}
-
-impl Eq for HeapNode {}
-
-impl Ord for HeapNode {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .dist
-            .total_cmp(&self.dist)
-            .then_with(|| other.node.cmp(&self.node))
-    }
-}
-
-impl PartialOrd for HeapNode {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-/// Computes bounded multi-source Dijkstra distances along graph edges using Euclidean edge lengths.
+/// The distance of each point from the nearest seed along the edges, infinite beyond `limit_m`.
 #[must_use]
 pub fn intrinsic_distances<N>(
     positions: &[DVec3],
@@ -115,28 +85,16 @@ pub fn intrinsic_distances<N>(
     seeds: &[usize],
     limit_m: f64,
 ) -> Vec<f64> {
-    let mut dist = vec![f64::INFINITY; positions.len()];
-    let mut heap = BinaryHeap::new();
-    for &seed in seeds {
-        dist[seed] = 0.0;
-        heap.push(HeapNode { dist: 0.0, node: seed });
-    }
-    while let Some(HeapNode { dist: d, node: u }) = heap.pop() {
-        if d > dist[u] || d >= limit_m {
-            continue;
-        }
-        for edge in &adj[u] {
-            let v = neighbor(edge);
-            let next = d + positions[u].distance(positions[v]);
-            if next < dist[v] {
-                dist[v] = next;
-                if next < limit_m {
-                    heap.push(HeapNode { dist: next, node: v });
-                }
-            }
-        }
-    }
-    dist
+    let around = |u: usize| {
+        adj[u]
+            .iter()
+            .map(&neighbor)
+            .map(move |v| (v, positions[u].distance(positions[v])))
+    };
+    nearest(positions.len(), seeds.iter().map(|&v| (v, 0.0, ())), limit_m, around)
+        .into_iter()
+        .map(|found| found.map_or(f64::INFINITY, |(d, ())| d))
+        .collect()
 }
 
 #[derive(Clone, Copy)]

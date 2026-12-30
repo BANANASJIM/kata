@@ -1,7 +1,7 @@
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 use glam::Vec3;
+use kata_lib::paths::nearest;
 use kata_model::Mesh;
 
 use super::referenced;
@@ -141,28 +141,18 @@ pub fn distances(mesh: &Mesh, twins: &[u32], seeds: impl IntoIterator<Item = (us
             }
         }
     }
-    let mut queue = BinaryHeap::new();
-    let mut distance = vec![f32::INFINITY; points.len()];
-    for (v, d) in seeds {
-        let v = twins[v] as usize;
-        if d < distance[v] {
-            distance[v] = d;
-            queue.push(Reverse((d.to_bits(), v)));
-        }
-    }
-    while let Some(Reverse((bits, v))) = queue.pop() {
-        if bits != distance[v].to_bits() {
-            continue;
-        }
-        for &next in &neighbors[v] {
-            let d = distance[v] + points[v].distance(points[next]);
-            if d < distance[next] {
-                distance[next] = d;
-                queue.push(Reverse((d.to_bits(), next)));
-            }
-        }
-    }
-    distance
+    let seeds = seeds.into_iter().map(|(v, d)| (twins[v] as usize, f64::from(d), ()));
+    #[allow(clippy::cast_possible_truncation)]
+    nearest(points.len(), seeds, f64::INFINITY, |v| edges(&points, &neighbors, v))
+        .into_iter()
+        .map(|found| found.map_or(f32::INFINITY, |(d, ())| d as f32))
+        .collect()
+}
+
+fn edges(points: &[Vec3], neighbors: &[Vec<usize>], v: usize) -> impl Iterator<Item = (usize, f64)> {
+    neighbors[v]
+        .iter()
+        .map(move |&next| (next, f64::from(points[v].distance(points[next]))))
 }
 
 /// Projected surface segment seed with optional endpoint boundary-overshoot offsets.
@@ -322,42 +312,7 @@ impl SurfaceGraph {
         self.included.get(v).copied().unwrap_or(false)
     }
 
-    /// Early-exit multi-source Dijkstra up to `max_dist`, propagating each seed's tag `T`.
-    ///
-    /// Each seed is `(face_idx, surface_point, tag)`. Corners and edge midpoints of each seeded
-    /// triangle receive initial distance `||p_u - surface_point||`.
-    #[must_use]
-    pub fn bounded_nearest<T: Copy>(
-        &self,
-        mesh: &Mesh,
-        twins: &[u32],
-        max_dist: f32,
-        seeds: &[(u32, Vec3, T)],
-    ) -> Vec<Option<(f32, T)>> {
-        let total = self.points.len();
-        let mut distance = vec![f32::INFINITY; total];
-        let mut tags: Vec<Option<T>> = vec![None; total];
-        let mut queue: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
-
-        for &(face_idx, q, tag) in seeds {
-            let Some(&mids) = self.face_mids.get(&face_idx) else {
-                continue;
-            };
-            let corners = mesh.indices[face_idx as usize].map(|v| twins[v as usize] as usize);
-            for u in corners.into_iter().chain(mids) {
-                let d0 = self.points[u].distance(q);
-                if d0 <= max_dist && d0 < distance[u] {
-                    distance[u] = d0;
-                    tags[u] = Some(tag);
-                    queue.push(Reverse((d0.to_bits(), u)));
-                }
-            }
-        }
-
-        self.finish_bounded(twins, max_dist, distance, tags, queue)
-    }
-
-    /// Early-exit multi-source Dijkstra seeded from projected surface segments with endpoint offsets.
+    /// The nearest of projected surface segments with endpoint offsets within `max_dist` of each vertex.
     ///
     /// Each seeded triangle's corners and edge midpoints receive exact distance to segment `(start, end)`
     /// plus linearly interpolated boundary-overshoot offset, and interpolated tag `lerp_tag(start_tag, end_tag, t)`.
@@ -370,67 +325,29 @@ impl SurfaceGraph {
         seeds: &[SegmentSeed<T>],
         lerp_tag: impl Fn(T, T, f32) -> T,
     ) -> Vec<Option<(f32, T)>> {
-        let total = self.points.len();
-        let mut distance = vec![f32::INFINITY; total];
-        let mut tags: Vec<Option<T>> = vec![None; total];
-        let mut queue: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
-
+        let mut tags = Vec::new();
+        let mut starts = Vec::new();
         for seed in seeds {
             let Some(&mids) = self.face_mids.get(&seed.face) else {
                 continue;
             };
             let corners = mesh.indices[seed.face as usize].map(|v| twins[v as usize] as usize);
             for u in corners.into_iter().chain(mids) {
-                let (d0, t) =
+                let (distance, t) =
                     closest_on_offset_segment(self.points[u], seed.start, seed.end, seed.start_offset, seed.end_offset);
-                if d0 <= max_dist && d0 < distance[u] {
-                    distance[u] = d0;
-                    tags[u] = Some(lerp_tag(seed.start_tag, seed.end_tag, t));
-                    queue.push(Reverse((d0.to_bits(), u)));
-                }
+                starts.push((u, f64::from(distance), tags.len()));
+                tags.push(lerp_tag(seed.start_tag, seed.end_tag, t));
             }
         }
-
-        self.finish_bounded(twins, max_dist, distance, tags, queue)
-    }
-
-    fn finish_bounded<T: Copy>(
-        &self,
-        twins: &[u32],
-        max_dist: f32,
-        mut distance: Vec<f32>,
-        mut tags: Vec<Option<T>>,
-        mut queue: BinaryHeap<Reverse<(u32, usize)>>,
-    ) -> Vec<Option<(f32, T)>> {
-        while let Some(Reverse((bits, u))) = queue.pop() {
-            let d_u = distance[u];
-            if bits != d_u.to_bits() {
-                continue;
-            }
-            if d_u > max_dist {
-                break;
-            }
-            let tag_u = tags[u];
-            for &next in &self.neighbors[u] {
-                let d_next = d_u + self.points[u].distance(self.points[next]);
-                if d_next <= max_dist && d_next < distance[next] {
-                    distance[next] = d_next;
-                    tags[next] = tag_u;
-                    queue.push(Reverse((d_next.to_bits(), next)));
-                }
-            }
-        }
-
+        let around = |v| edges(&self.points, &self.neighbors, v);
+        let reached = nearest(self.points.len(), starts, f64::from(max_dist), around);
+        #[allow(clippy::cast_possible_truncation)]
         twins
             .iter()
-            .enumerate()
-            .map(|(v, &rep)| {
-                if !self.included[v] {
-                    return None;
-                }
-                let r = rep as usize;
-                let d = distance[r];
-                if d <= max_dist { tags[r].map(|t| (d, t)) } else { None }
+            .zip(&self.included)
+            .map(|(&twin, &included)| {
+                let (distance, tag) = reached[twin as usize].filter(|_| included)?;
+                Some((distance as f32, tags[tag]))
             })
             .collect()
     }
@@ -483,8 +400,17 @@ mod tests {
             ..Mesh::default()
         };
         let twins = [0, 1, 2, 3, 4, 5, 6];
+        let at_origin = |tag: u32| SegmentSeed {
+            face: 0,
+            start: Vec3::ZERO,
+            end: Vec3::ZERO,
+            start_offset: 0.0,
+            end_offset: 0.0,
+            start_tag: tag,
+            end_tag: tag,
+        };
         let graph = SurfaceGraph::new(&mesh, &twins, None);
-        let reached = graph.bounded_nearest(&mesh, &twins, 0.02, &[(0, Vec3::ZERO, 7_u32)]);
+        let reached = graph.bounded_nearest_segments(&mesh, &twins, 0.02, &[at_origin(7)], |a, _, _| a);
         assert!(reached[0].is_some());
         assert!(reached[3].is_some());
         assert_eq!(reached[4], None);
@@ -493,7 +419,7 @@ mod tests {
 
         // Region barrier restricts graph strictly to face 0: vertex 3 (only in face 1) is excluded.
         let regional = SurfaceGraph::new(&mesh, &twins, Some(&[0]));
-        let hit = regional.bounded_nearest(&mesh, &twins, 0.05, &[(0, Vec3::ZERO, 9_u32)]);
+        let hit = regional.bounded_nearest_segments(&mesh, &twins, 0.05, &[at_origin(9)], |a, _, _| a);
         assert!(hit[0].is_some());
         assert!(hit[1].is_some());
         assert!(hit[2].is_some());
