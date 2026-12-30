@@ -1050,10 +1050,9 @@ def _one_side(cage: Geometry, chain: list[int]) -> list[int]:
 
 def _on_one_side(curve: Mapping[str, Any]) -> bool:
     """Whether an open curve lies on the side of positive x."""
-    order, controls = curve.get("order") or [None], curve["controls"]
-    if curve.get("closed") or controls.get(order[0]) == controls.get(order[-1]):
+    if curve.get("closed"):
         return False
-    across = [x for x, _, _ in controls.values()]
+    across = [x for x, _, _ in curve["controls"].values()]
     return bool(min(across) >= -_ON_MIDDLE * max(map(abs, across)))
 
 
@@ -1505,8 +1504,9 @@ def subd_fit(  # noqa: PLR0913
 
     **Curves.** Pass a `curve_set` or a Geometry with named edge lines in `curves` (e.g. `curves=Live("guides")` in a
     recipe), or map names to goals in `settings["curves"]`. A goal is a `curve` (as from `curve_trace`, `curve_fit` or
-    `subd_curves`), `points` (places that a smooth line passes, called "0", "1", ... with the first repeated at the end
-    to close it) or a `target_region` (a named line of `target.edge`), and takes:
+    `subd_curves`; it goes round a loop only if it says `closed`, not where its ends touch), `points` (places that a
+    smooth line passes, called "0", "1", ... with the first repeated at the end to close it) or a `target_region` (a
+    named line of `target.edge`), and takes:
 
     - `start`: the line of the cage that goes there: a name or sequence of names in `edge["region/<name>"]`, an edge
       `Selector`, stable IDs of a chain of points as from `topology.trace_loop`, or a curve drawn on the start with
