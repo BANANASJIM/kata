@@ -1,0 +1,64 @@
+# Data model
+
+The terms used everywhere in Kata, and the rule that turns a recipe into a character. For the reasons behind them see [overview.md](overview.md). For calls and signatures use `kata.spec()`.
+
+## Four things
+
+| Thing | What it is |
+| --- | --- |
+| **Value** | Immutable data of four kinds: `Geometry`, `Skeleton`, `Image` and `Data` (anything that can be written as JSON, with arrays). An edit returns a new value. |
+| **Asset** | Content in a `Library`, found by ID and version. A version never changes. An asset carries its source, author and license. |
+| **Algorithm** | A function from values and parameters to values, with an optional report. Built-in ones and an agent's own work the same way. |
+| **Step** | One entry of a recipe: an algorithm and its version, its parameters, the slots it reads and the slots it writes. |
+
+A **character** is a **recipe**, which is an ordered list of steps, together with a **store** and a `Library`. The store holds what is too large for the recipe's text, the values that were frozen, and the cache.
+
+A **slot** is a named place in a character that holds one value. A slot that holds a `Geometry` is a **part**. A recipe can also **use** a **shared recipe** from the `Library`, which expands into steps before anything is computed.
+
+```mermaid
+flowchart LR
+  L[("Library<br/>assets by ID and version")] --> E
+  R["Recipe<br/>ordered steps and uses"] --> E["Evaluate"]
+  S[("Store<br/>large parameters, frozen values, cache")] <--> E
+  E --> C["Character<br/>slot → value"]
+  C -->|"camera and look"| P["Picture"]
+  C -->|"with a list of what is lost"| X["GLB, VRM, OpenUSD, MaterialX"]
+  P --> A["Agent"]
+  E -->|"receipt: what changed and ran"| A
+  A -->|"edits"| R
+```
+
+The saved form of a character is its recipe and store. GLB and the other formats are exports: they cannot hold everything, and the report lists what was dropped.
+
+## Where familiar words live
+
+| Word | In Kata |
+| --- | --- |
+| Bone, muscle, skin surface, eyeball, garment, hair card, control cage, guide curve | A part |
+| Region, landmark, morph, skin weight, stiffness, crease, UV | An attribute of a `Geometry` |
+| Joint | A row of a `Skeleton` |
+| Material, texture | A `Data` value in `material/<name>`, an `Image` in `image/<name>` |
+| Connection between parts | One step that binds and one that follows |
+| Hand edit, simulation, bake | A step |
+| Preset, hairstyle, garment pattern | A shared recipe |
+
+A new word should find its place in this table's right column. If it seems to need a fifth kind of value or a new kind of object, discuss the design first.
+
+Things refer to each other by asset ID and version, step ID, slot path, stable element ID or name, never by pointer or by position in a list. References therefore survive saving, reordering and edits to the topology.
+
+## Attributes
+
+A `Geometry` stores its data as columns on points, corners, faces, edges and the whole. `python/kata/core/attributes.json` gives each column its type and says how it is carried when the mesh is cut, joined, mirrored or moved. Every edit reads that one table, so an edit does not need to know which columns exist.
+
+## One recompute rule
+
+`python/kata/core/evaluate.py` computes a character from a recipe. Following a support, keeping a hand edit, preview, undo and rebuilding from nothing are all this one rule.
+
+- **Reads say when.** `kata.At(slot, step)` reads a slot as it was after that step, or just before the reading step if none is named. `kata.Live(slot)` reads the latest value, so the step runs again whenever that slot changes. A step that rewrites its own slot starts from the value just before it.
+- **A fingerprint decides what runs.** It covers the algorithm, its code, its parameters and the fingerprints of what it reads. Kata knows it without running anything, which is what makes preview cheap. A step whose fingerprint is in the cache does not run.
+- **The cache never changes a result.** Without it, the character takes longer to open and looks the same.
+- **Pending: a step whose code or asset is missing.** It is passed over, its slot keeps the value from before, and the character still opens. The warnings name what is missing.
+- **Freeze: keep a value.** The step gives that value whatever changes before it, until it is unfrozen. A value made elsewhere enters a pending step this way.
+- **Refused before anything runs:** live reads that form a cycle, a wrong type, a slot or step that does not exist, and a recipe whose own data is missing, such as a stored parameter, a frozen value or a shared recipe.
+
+Two results count as the same when they look the same from the same camera. Kata does not promise byte-identical results.

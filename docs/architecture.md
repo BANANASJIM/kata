@@ -1,0 +1,80 @@
+# How the code is divided
+
+Read this before writing code here. It says what each part does, which part may import which, where new code goes and which rules must hold. [data-model.md](data-model.md) explains the terms.
+
+The exact lists live in tests: `ALLOWED` in `tests/architecture/test_architecture.py` for Python imports, `LAYERS` and `ADAPTER_ALLOWLIST` in `tests/architecture/test_crate_layers.py` for crates and external libraries. If this page and a test disagree, the test is right and this page needs a fix.
+
+## Layers
+
+Imports point down.
+
+```mermaid
+flowchart TB
+  API["kata: the public API"] --> CH & ALG & OUT
+  CH["kata/core, orchestration<br/>character, receipt, evaluate, recipe, algorithm, asset, store"]
+  OUT["kata/io, kata/view, kata/record.py"]
+  ALG["kata/algorithms<br/>steps and queries"] --> GEO["kata/geometry<br/>shared by algorithm files"]
+  CH --> VAL["kata/core, values<br/>value, standard, packing, selection"]
+  GEO & OUT --> VAL
+  GEO & OUT --> KER["kata/kernels<br/>arrays in, arrays out"]
+  KER --> PY["crates/kata-py<br/>bindings"] --> RS["Rust crates and C++ solvers"]
+```
+
+| Place | Its one job |
+| --- | --- |
+| `kata/core/` | Values, assets, recipes, evaluation, receipts and the character. It calls no kernel. |
+| `kata/algorithms/` | Steps and queries, one file per theme. They may also use the values and kernels directly. |
+| `kata/geometry/` | What several algorithm files do to a `Geometry` with a kernel. |
+| `kata/kernels/` | Numeric work on arrays and plain data. `native/` is the only caller of the Rust extension. |
+| `kata/io/` | The native format (recipe and store), images, import and export. |
+| `kata/view/`, `kata/inspect.py` | Pictures of values. Orbit cameras and visual comparison. |
+| `kata/record.py`, `board/` | Writing down what happens, and a separate viewer. They share only the files described in [the protocol](../protocol/README.md), and `board/` does not import Kata. |
+
+Rust crates depend only on lower ones as well. From the bottom up:
+
+1. The data model, the GPU device, image codecs, and physics types that name no solver.
+2. `kata-lib`, which wraps mature geometry and format libraries. Beside it are the renderer and one adapter crate per solver.
+3. `kata-kernel`: numeric algorithms shared by several domains, built on `kata-lib`.
+4. Connections between surfaces, and simulation. Only `kata-simulate` chooses a soft-body solver.
+5. Domain crates (anatomy, face, hair, garment, rig), export and recording. They do not depend on each other.
+6. `kata-py`, which only exposes `kernel_*` functions and a few containers.
+
+The `description` in each `Cargo.toml` says what that crate is for.
+
+## Where new code goes
+
+First look for what exists: `kata.spec(search="...")` for steps and queries, then `kata/kernels/`, `kata/geometry/` and the crates. Extend that code before writing a second version of it.
+
+| You are adding | Put it in |
+| --- | --- |
+| A step or a read-only query | One function in `kata/algorithms/<theme>.py`, with `@register` or `@query` and a runnable docstring example |
+| A combination of existing steps | A shared recipe or the caller's Python, not an algorithm that calls another |
+| A helper that one algorithm file uses | That file |
+| A helper that several algorithm files use | The home named in the docstring of `python/kata/geometry/__init__.py` |
+| A geometry column, or a change to how one behaves under edits | `python/kata/core/attributes.json` |
+| A mature Python library | One adapter in `kata/kernels/`, listed in `test_kernel_import_owners` |
+| A mature Rust or C++ library | `kata-lib` or an adapter crate, listed in `ADAPTER_ALLOWLIST` |
+| Numeric Rust code | The lowest crate whose job covers it. Code that two domain crates need goes below both. |
+| A native function | A `kernel_*` binding in `crates/kata-py/src/kernel/`, its signature in `python/kata/_kata.pyi`, and a wrapper in `kata/kernels/native/` |
+| A threshold, size, color or default | The data file that owns it, under `assets/` or beside its component |
+| A look for one body part, such as an eye or hair | A shader or a material, not a branch in `kata/view/` or `kata-view` |
+| A component or crate | Its folder, plus an entry in `ALLOWED` or `LAYERS` |
+| Something for one character | Outside this repository |
+
+An algorithm takes values as inputs. Everything else it depends on is a parameter that can be written as JSON, including thresholds, random seeds and the backend. Its spec is read from its signature and docstring, so do not describe it a second time elsewhere.
+
+## Rules that must hold
+
+| Rule | Why | Held by |
+| --- | --- | --- |
+| **Orchestration names no algorithm and no body part** (recipe, evaluate, receipt, character, store, events). | Adding an algorithm is then adding one function, and an agent's own gets the same caching, tracing and reports as a built-in. | Test |
+| **An algorithm knows only values and parameters**: no recipe, character, `Library` or other algorithm, no environment variable, no hidden settings. | It can be called and tested alone, and its fingerprint covers all it depends on. A hidden input gives stale results. | Test for imports, review for hidden inputs |
+| **A kernel knows no Kata type.** | Replacing a library then changes its adapter and nothing above it. | Test |
+| **One library has one adapter.** | Two connections to the same library drift apart. | Tests, for the libraries they list |
+| **Orchestration is Python.** Rust and C++ do numeric work, rendering, and reading and writing file formats. | Built-in algorithms and an agent's own are then really the same thing, and an agent can read both. | Review |
+| **One table says how attributes behave.** An edit never lists columns by hand. | A hand-written list silently drops or damages the next column someone adds. | Test that Python and Rust read the same table, review for edits |
+| **One recompute rule and one registry.** No second mechanism for following, for preview, or for the steps of one kind of part. | Two mechanisms disagree, and every later feature has to handle both. | Review |
+| **One home for shared code.** | A copy gets fixed in one place and stays broken in the others. | A test finds exact copies of functions between algorithm files. Near copies, kernels and Rust are up to you. |
+| **No compatibility layers.** Change an interface together with its callers, tests, examples and docs, and delete the old way. An old file whose algorithm is gone still opens, with that step pending, so it needs no upgrade code. | An agent that finds an old way uses it. | Review |
+
+A rule in the way usually means the code is in the wrong place, so go back to the table above. If it still does not fit, raise the design question. Widening `ALLOWED` or `LAYERS` only to make a test pass hides it.
