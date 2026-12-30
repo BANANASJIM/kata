@@ -1186,6 +1186,7 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "kata-gpu",
+ "kata-lib",
  "kata-model",
  "nalgebra",
  "serde",

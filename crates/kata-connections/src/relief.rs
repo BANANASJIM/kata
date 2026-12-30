@@ -1,7 +1,7 @@
 //! Multi-group smooth-min envelope relief with blended membrane and thin-plate screened biharmonic filtering.
 
 use crate::clearance::{canonical_weights, restore_frozen_vertices};
-use crate::{FIELD_TOOLS, labels};
+use crate::labels;
 use glam::{DVec3, Vec3};
 use kata_kernel::field::{DEFAULT_GAP, Transport, displace_mesh_arrays};
 use kata_kernel::fit::rows_by_id;
@@ -508,7 +508,6 @@ fn transport_and_audit(
         Transport::Surface,
         Policy::default(),
         DEFAULT_GAP,
-        FIELD_TOOLS,
     )
     .map_err(|e| e.to_string())?;
     restore_frozen_vertices(&mut out, ctx.mesh, ctx.frozen);

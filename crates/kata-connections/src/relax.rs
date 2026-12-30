@@ -3,8 +3,8 @@
 
 use crate::clearance::restore_frozen_vertices;
 use crate::feature_curves::{FeatureCurve, FeatureGraphInput, FeatureNetwork, FeatureVertexRole, SlideHint};
+use crate::labels;
 use crate::tmop::TmopTargets;
-use crate::{FIELD_TOOLS, labels};
 use glam::{DVec3, Vec3};
 use kata_kernel::field::{MeshReport, Transport, Unclosed, displace_mesh_arrays, referenced};
 use kata_kernel::fit::rows_by_id;
@@ -1297,15 +1297,9 @@ fn build_tmop_targets(opts: Options, topo: &PolygonTopology, orig_pos: &[DVec3])
 fn apply_relax_shifts(mesh: &Mesh, summary: &ShiftSummary, opts: Options) -> Result<(Mesh, MeshReport), String> {
     let mut working = mesh.clone();
     let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
-    let (mut out, mesh_report): (Mesh, MeshReport) = displace_mesh_arrays(
-        &working,
-        &summary.shifts,
-        opts.transport,
-        opts.folds,
-        opts.gap,
-        FIELD_TOOLS,
-    )
-    .map_err(|e| e.to_string())?;
+    let (mut out, mesh_report): (Mesh, MeshReport) =
+        displace_mesh_arrays(&working, &summary.shifts, opts.transport, opts.folds, opts.gap)
+            .map_err(|e| e.to_string())?;
     restore_frozen_vertices(&mut out, mesh, &summary.frozen_row);
     if let Some(rest) = saved_rest {
         out.attributes.insert("rest".into(), rest);

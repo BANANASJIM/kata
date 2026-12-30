@@ -3,12 +3,13 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DVec3, Mat3, Vec3};
+use kata_lib::{mesh::position_remap, project::Projector};
 use kata_model::{Column, Level, Mesh, Morph, Values, area_sums_f64};
 use serde::{Deserialize, Serialize};
 
 use super::carry::{displace_mesh, referenced, transport};
 use super::similarity::{Similarity, polar_rotation};
-use super::{Axes, FieldError, Local, Project, Term, Tools, geodesic};
+use super::{Axes, FieldError, Local, Term, geodesic};
 use crate::fold::{MeshFolds, Policy, Reference};
 use crate::surface::{self, shifted};
 
@@ -102,11 +103,7 @@ fn expand_terms(raw: &[MeshTerm]) -> Result<Vec<ExpandedTerm>, FieldError> {
     Ok(expanded)
 }
 
-fn build_local<'a>(
-    mesh: &'a Mesh,
-    expanded: &'a [ExpandedTerm],
-    tools: Tools,
-) -> Result<(Local<'a>, Vec<f64>), FieldError> {
+fn build_local<'a>(mesh: &'a Mesh, expanded: &'a [ExpandedTerm]) -> Result<(Local<'a>, Vec<f64>), FieldError> {
     let mut terms = Vec::with_capacity(expanded.len());
     let mut surface = None;
     let mut twins = None;
@@ -122,9 +119,9 @@ fn build_local<'a>(
                 )));
             }
             if surface.is_none() {
-                surface = Some((mesh, (tools.project)(mesh).map_err(FieldError)?));
+                surface = Some((mesh, Projector::new(mesh, None).map_err(FieldError)?));
             }
-            let twins = twins.get_or_insert_with(|| (tools.remap)(&mesh.positions));
+            let twins = twins.get_or_insert_with(|| position_remap(&mesh.positions));
             let distances = geodesic::detours(mesh, twins, entry.term.origin, entry.seeds.as_deref());
             let count = referenced(mesh).into_iter().filter(|v| *v).count();
             let reached = distances.iter().flatten().count();
@@ -204,11 +201,11 @@ pub fn carry_rest_with(mesh: &mut Mesh, used: &[bool], shift: &dyn Fn(usize, Vec
     }
 }
 
-fn unclosed_mesh(before: &Mesh, after: &Mesh, gap: f32, remap: fn(&[[f32; 3]]) -> Vec<u32>) -> Vec<Unclosed> {
+fn unclosed_mesh(before: &Mesh, after: &Mesh, gap: f32) -> Vec<Unclosed> {
     if after.positions == before.positions && after.morphs == before.morphs {
         return Vec::new();
     }
-    let twins = remap(&before.positions);
+    let twins = position_remap(&before.positions);
     let mut found = Vec::new();
     for (index, (name, _)) in after.morphs.iter().enumerate() {
         let contacts = surface::contacts(before, index, gap, &twins);
@@ -242,13 +239,12 @@ fn build_report(
     folds_policy: Policy,
     gap: f32,
     unreachable: Vec<f64>,
-    remap: fn(&[[f32; 3]]) -> Vec<u32>,
 ) -> Result<MeshReport, FieldError> {
     if !gap.is_finite() || gap < 0.0 {
         return Err(FieldError("gap must be finite and non-negative".into()));
     }
     let folds = MeshFolds::find(before, after, folds_policy, reference)?;
-    let unclosed = unclosed_mesh(before, after, gap, remap);
+    let unclosed = unclosed_mesh(before, after, gap);
     let mut warnings = Vec::new();
     if folds.inverted > 0 || folds.collapsed > 0 {
         let ambiguous = folds
@@ -304,7 +300,6 @@ pub fn apply_mesh(
     rigid_faces: Option<&[u32]>,
     folds_policy: Policy,
     gap: f32,
-    tools: Tools,
 ) -> Result<(Mesh, MeshReport), FieldError> {
     let expanded = expand_terms(terms)?;
     if expanded.is_empty() {
@@ -315,11 +310,10 @@ pub fn apply_mesh(
             folds_policy,
             gap,
             Vec::new(),
-            tools.remap,
         )?;
         return Ok((mesh.clone(), report));
     }
-    let (local, unreachable) = build_local(mesh, &expanded, tools)?;
+    let (local, unreachable) = build_local(mesh, &expanded)?;
     let used = referenced(mesh);
     let (edited, rigid_matrix) = match rigid_faces {
         None => (
@@ -352,7 +346,6 @@ pub fn apply_mesh(
         folds_policy,
         gap,
         unreachable,
-        tools.remap,
     )?;
     Ok((edited, report))
 }
@@ -391,7 +384,6 @@ pub fn displace_mesh_frames(
     transport: Transport,
     folds_policy: Policy,
     gap: f32,
-    tools: Tools,
 ) -> Result<(Mesh, MeshReport), FieldError> {
     if frames.len() != mesh.positions.len()
         || displacements.len() != frames.len()
@@ -417,7 +409,7 @@ pub fn displace_mesh_frames(
         out
     };
     let reference = Reference::Surface(frames);
-    let report = build_report(mesh, &out, reference, folds_policy, gap, Vec::new(), tools.remap)?;
+    let report = build_report(mesh, &out, reference, folds_policy, gap, Vec::new())?;
     Ok((out, report))
 }
 
@@ -428,7 +420,6 @@ pub fn displace_mesh_arrays(
     transport_policy: Transport,
     folds_policy: Policy,
     gap: f32,
-    tools: Tools,
 ) -> Result<(Mesh, MeshReport), FieldError> {
     if displacements.len() != mesh.positions.len() {
         return Err(FieldError(format!(
@@ -446,15 +437,15 @@ pub fn displace_mesh_arrays(
         Transport::None => positions_only(mesh, &used, &shifts),
         Transport::Vertex => apply_shift(mesh, &used, &|v, _| shifts[v]),
         Transport::Surface => {
-            let projector: OnceCell<Result<Project, String>> = OnceCell::new();
+            let projector: OnceCell<Result<Projector, String>> = OnceCell::new();
             let shift = |vertex: usize, p: Vec3| {
                 if p == Vec3::from(mesh.positions[vertex]) || mesh.indices.is_empty() {
                     return shifts[vertex];
                 }
-                let Ok(project) = projector.get_or_init(|| (tools.project)(mesh)) else {
+                let Ok(surface) = projector.get_or_init(|| Projector::new(mesh, None)) else {
                     return shifts[vertex];
                 };
-                let anchor = project(p);
+                let anchor = surface.closest(p.to_array()).anchor;
                 mesh.indices[anchor.face as usize]
                     .iter()
                     .zip(anchor.barycentric)
@@ -475,7 +466,6 @@ pub fn displace_mesh_arrays(
         folds_policy,
         gap,
         Vec::new(),
-        tools.remap,
     )?;
     Ok((edited, report))
 }
@@ -700,7 +690,6 @@ pub fn carry_residual(
     rigid_faces: Option<&[u32]>,
     folds_policy: Policy,
     gap: f32,
-    tools: Tools,
 ) -> Result<(Mesh, MeshReport), FieldError> {
     if terms.is_empty() {
         let report = build_report(
@@ -710,11 +699,10 @@ pub fn carry_residual(
             folds_policy,
             gap,
             Vec::new(),
-            tools.remap,
         )?;
         return Ok((current.clone(), report));
     }
-    let (wanted, wanted_report) = apply_mesh(before, terms, rigid_faces, folds_policy, gap, tools)?;
+    let (wanted, wanted_report) = apply_mesh(before, terms, rigid_faces, folds_policy, gap)?;
     let cur_ids = current.point_keys();
     let now_ids = now.point_keys();
     let now_pos: BTreeMap<u64, Vec3> = now_ids
@@ -797,7 +785,6 @@ pub fn carry_residual(
         folds_policy,
         gap,
         wanted_report.unreachable,
-        tools.remap,
     )?;
     Ok((out, report))
 }
@@ -808,7 +795,6 @@ pub fn displace_points_mesh(
     terms: &[MeshTerm],
     mesh: Option<&Mesh>,
     rigid_faces: Option<&[u32]>,
-    tools: Tools,
 ) -> Result<Vec<[f32; 3]>, FieldError> {
     if points.iter().any(|p| !Vec3::from(*p).is_finite()) {
         return Err(FieldError("preview points must be finite".into()));
@@ -834,7 +820,7 @@ pub fn displace_points_mesh(
         };
         return Ok(moved(&|_, p| local.displace(None, p)));
     };
-    let (local, _) = build_local(mesh, &expanded, tools)?;
+    let (local, _) = build_local(mesh, &expanded)?;
     let same_positions = mesh.positions.as_ref() == points;
     let used = if same_positions { referenced(mesh) } else { Vec::new() };
     match rigid_faces {
@@ -874,9 +860,9 @@ pub fn displace_points_mesh(
                     }
                 }));
             }
-            let project = (tools.project)(mesh).map_err(FieldError)?;
+            let surface = Projector::new(mesh, None).map_err(FieldError)?;
             Ok(moved(&|_, p| {
-                let a = project(p);
+                let a = surface.closest(p.to_array()).anchor;
                 if mesh.indices[a.face as usize]
                     .iter()
                     .zip(a.barycentric)
@@ -895,13 +881,6 @@ pub fn displace_points_mesh(
 mod tests {
     use super::*;
     use glam::Quat;
-
-    fn dummy_tools() -> Tools {
-        Tools {
-            remap: |positions| (0..u32::try_from(positions.len()).expect("len")).collect(),
-            project: |_| Err("unused in unit test".into()),
-        }
-    }
 
     #[test]
     fn local_frames_preserve_half_turns_and_expose_reversed_winding() {
@@ -927,7 +906,6 @@ mod tests {
                 Transport::Surface,
                 Policy::default(),
                 DEFAULT_GAP,
-                dummy_tools(),
             )
             .expect("finite");
             assert_eq!(report.folds.triangles, 2);
@@ -969,17 +947,8 @@ mod tests {
             positions: base.positions.iter().map(|&p| (q * Vec3::from(p)).to_array()).collect(),
             ..base.clone()
         };
-        let (out, report) = carry_residual(
-            &current,
-            &base,
-            &base,
-            &[term],
-            None,
-            Policy::default(),
-            0.0005,
-            dummy_tools(),
-        )
-        .expect("residual");
+        let (out, report) =
+            carry_residual(&current, &base, &base, &[term], None, Policy::default(), 0.0005).expect("residual");
         assert_eq!(report.folds.inverted + report.folds.collapsed, 0);
         // The +0.5 X residual rotated 90 degrees about Z into +0.5 Y.
         for (&cur, &res) in current.positions.iter().zip(out.positions.iter()) {

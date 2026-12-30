@@ -1,6 +1,6 @@
 [package]
 name = "kata-rig"
-description = "Kata L3: skeleton edits that keep every part's skin in step, joint coupling and sliding clearance fits"
+description = "Kata L4: skeleton edits that keep every part's skin in step, joint coupling and sliding clearance fits"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

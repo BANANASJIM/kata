@@ -9,7 +9,6 @@ use kata_lib::cage::{ExteriorMode, SurfaceCoordinates, eval_green, eval_mvc, eva
 use kata_model::{Level, Mesh, Values};
 use serde::Serialize;
 
-use crate::FIELD_TOOLS;
 use crate::clearance::{restore_frozen_vertices, shift_isolated_vertices};
 
 /// Cage evaluation inputs for one binding method.
@@ -273,14 +272,7 @@ pub fn deform(
     let mut working = mesh.clone();
     let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
     let (mut out, mut report) = if rotations.is_empty() {
-        displace_mesh_arrays(
-            &working,
-            &displacements,
-            opts.transport,
-            opts.folds,
-            opts.gap,
-            FIELD_TOOLS,
-        )
+        displace_mesh_arrays(&working, &displacements, opts.transport, opts.folds, opts.gap)
     } else {
         displace_mesh_frames(
             &working,
@@ -289,7 +281,6 @@ pub fn deform(
             opts.transport,
             opts.folds,
             opts.gap,
-            FIELD_TOOLS,
         )
     }
     .map_err(|e| e.to_string())?;

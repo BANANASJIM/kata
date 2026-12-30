@@ -4,7 +4,6 @@ mod audit;
 mod layers;
 
 use crate::{
-    FIELD_TOOLS,
     harmonic::{ShellGraph, intrinsic_distances},
     labels,
     shells::component_maps,
@@ -871,15 +870,9 @@ fn resolve_vertices(
 
     let mut working = mesh.clone();
     let saved_rest = (!opts.update_rest).then(|| working.attributes.remove("rest")).flatten();
-    let (mut out, mesh_report) = displace_mesh_arrays(
-        &working,
-        &shifts,
-        Transport::Surface,
-        Policy::default(),
-        DEFAULT_GAP,
-        FIELD_TOOLS,
-    )
-    .map_err(|e| e.to_string())?;
+    let (mut out, mesh_report) =
+        displace_mesh_arrays(&working, &shifts, Transport::Surface, Policy::default(), DEFAULT_GAP)
+            .map_err(|e| e.to_string())?;
     shift_isolated_vertices(&mut out, &working, &shifts, opts.update_rest);
     restore_frozen_vertices(&mut out, mesh, &frozen);
     if let Some(rest) = saved_rest {

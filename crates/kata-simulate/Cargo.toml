@@ -1,6 +1,6 @@
 [package]
 name = "kata-simulate"
-description = "Kata L2: coupled soft-body and cloth equilibrium orchestration, problem preparation, start validation, geometry auditing, and solver backend dispatch"
+description = "Kata L3: coupled soft-body and cloth equilibrium orchestration, problem preparation, start validation, geometry auditing, and solver backend dispatch"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
