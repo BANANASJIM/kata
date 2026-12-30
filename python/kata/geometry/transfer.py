@@ -1,218 +1,41 @@
 """Carry geometry attributes through polygon edits using the standard table."""
 
+from __future__ import annotations
+
 from collections import defaultdict
-from collections.abc import Mapping
-from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from kata.core import standard
 from kata.core.value import Geometry
+from kata.kernels.mesh import carry
+from kata.kernels.mesh.topology import MeshTables
 
-POINT_RULES = MappingProxyType(standard.GEOMETRY["point"])
-WHOLE_POLICIES = MappingProxyType(
-    {key: spec["merge"] for key, spec in standard.GEOMETRY["whole"].items() if "merge" in spec}
-)
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 type Array = NDArray[Any]
-type Sources = tuple[Array, Array, Array]
-_NDIM_2D = 2
 _EDGE_ARITY = 2
-_TANGENT4_WIDTH = 4
 _NO_EDGES = np.empty((0, 2), dtype=np.uint32)
+# A name means the same on points and on their corners, such as a tangent, so either can hold it.
+_TWIN = {"point": "corner", "corner": "point"}
 
 
-def _sources(csr: Mapping[str, Any]) -> Sources:
-    return _arrays(csr["offsets"], csr["indices"], csr["weights"])
+def rule(element: str, name: str) -> Mapping[str, Any]:
+    """What the attribute table says of a column, empty when it does not list it."""
+    entry = standard.attribute(standard.GEOMETRY[element], name)
+    return entry or standard.attribute(standard.GEOMETRY.get(_TWIN.get(element, ""), {}), name)
 
 
-def _arrays(offsets: Any, indices: Any, weights: Any) -> Sources:
-    return np.asarray(offsets), np.asarray(indices), np.asarray(weights)
+def tables(geometry: Geometry) -> MeshTables:
+    """The columns of a geometry with their rules, as the mesh kernels take them."""
+    return MeshTables(geometry.point, geometry.corner, geometry.face, geometry.edge, geometry.whole, rule=rule)
 
 
-def _linear(values: Array, sources: Sources) -> Array:
-    offsets, indices, weights = sources
-    n_rows = len(offsets) - 1
-    if n_rows <= 0:
-        return np.empty((0, *values.shape[1:]), dtype=np.float64)
-    counts = np.diff(offsets)
-    nonempty = counts > 0
-    if not np.any(nonempty):
-        return np.zeros((n_rows, *values.shape[1:]), dtype=np.float64)
-    base, end = int(offsets[0]), int(offsets[-1])
-    active_weights = weights[base:end].astype(np.float64, copy=False)
-    samples = values[indices[base:end]]
-    shape = (-1,) + (1,) * (values.ndim - 1)
-    active_starts = offsets[:-1][nonempty] - base
-    reduced = np.add.reduceat(samples * active_weights.reshape(shape), active_starts, axis=0)
-    # Only convex stencils interpolate. Signed stencils can deliberately extrapolate.
-    total = np.add.reduceat(active_weights, active_starts)
-    convex = ((total > 0) & (np.minimum.reduceat(active_weights, active_starts) >= 0)).reshape(shape)
-    np.divide(reduced, total.reshape(shape), out=reduced, where=convex)
-    low = np.minimum.reduceat(samples, active_starts, axis=0)
-    high = np.maximum.reduceat(samples, active_starts, axis=0)
-    np.clip(reduced, low, high, out=reduced, where=convex)
-    if np.all(nonempty):
-        return reduced
-    out = np.zeros((n_rows, *values.shape[1:]), dtype=np.float64)
-    out[nonempty] = reduced
-    return out
-
-
-def _sample_nearest(values: Array, offsets: Array, indices: Array, weights: Array) -> Array:
-    n_rows = len(offsets) - 1
-    if n_rows <= 0:
-        return np.empty((0, *values.shape[1:]), dtype=values.dtype)
-    counts = np.diff(offsets)
-    if np.all(counts == 1):
-        return np.asarray(values[indices[offsets[:-1]]], dtype=values.dtype)
-    nonempty = counts > 0
-    if not np.any(nonempty):
-        return np.zeros((n_rows, *values.shape[1:]), dtype=values.dtype)
-    base, end = int(offsets[0]), int(offsets[-1])
-    w_active = weights[base:end]
-    active_starts = offsets[:-1][nonempty] - base
-    active_counts = counts[nonempty]
-    row_max = np.maximum.reduceat(w_active, active_starts)
-    is_max = (w_active == np.repeat(row_max, active_counts)) | np.isnan(w_active)
-    pos = np.arange(len(w_active), dtype=np.intp)
-    first_max = np.minimum.reduceat(np.where(is_max, pos, len(w_active)), active_starts)
-    chosen = values[indices[base + first_max]]
-    if np.all(nonempty):
-        return np.asarray(chosen, dtype=values.dtype)
-    out = np.zeros((n_rows, *values.shape[1:]), dtype=values.dtype)
-    out[nonempty] = chosen
-    return out
-
-
-def _sample_majority(values: Array, offsets: Array, indices: Array, weights: Array) -> Array:
-    n_rows = len(offsets) - 1
-    if n_rows <= 0:
-        return np.empty((0, *values.shape[1:]), dtype=values.dtype)
-    counts = np.diff(offsets)
-    if np.all(counts == 1):
-        return np.asarray(values[indices[offsets[:-1]]], dtype=values.dtype)
-    nonempty = counts > 0
-    if not np.any(nonempty):
-        return np.zeros((n_rows, *values.shape[1:]), dtype=values.dtype)
-    base, end = int(offsets[0]), int(offsets[-1])
-    active_starts = offsets[:-1][nonempty] - base
-    v_active = values[indices[base:end]]
-    if values.dtype == np.bool_ and values.ndim == 1:
-        w_active = weights[base:end].astype(np.float64, copy=False)
-        true_w = np.add.reduceat(np.where(v_active, w_active, 0.0), active_starts)
-        false_w = np.add.reduceat(np.where(v_active, 0.0, w_active), active_starts)
-        has_true = np.logical_or.reduceat(v_active, active_starts)
-        has_false = np.logical_or.reduceat(~v_active, active_starts)
-        first_v = v_active[active_starts]
-        both = has_true & has_false
-        chosen = np.where(
-            both,
-            np.where(first_v, ~(false_w > true_w), true_w > false_w),
-            first_v,
-        )
-        if np.all(nonempty):
-            return chosen
-        out = np.zeros(n_rows, dtype=np.bool_)
-        out[nonempty] = chosen
-        return out
-    out = np.zeros((n_rows, *values.shape[1:]), dtype=values.dtype)
-    active_rows = np.flatnonzero(nonempty)
-    if values.ndim == 1 and values.dtype.kind in "biuf":
-        low = np.minimum.reduceat(v_active, active_starts)
-        high = np.maximum.reduceat(v_active, active_starts)
-        uniform = low == high
-        out[active_rows[uniform]] = low[uniform]
-        mixed_rows = active_rows[~uniform]
-    else:
-        mixed_rows = active_rows
-    for row in mixed_rows.tolist():
-        a, b = int(offsets[row]), int(offsets[row + 1])
-        votes: defaultdict[Any, float] = defaultdict(float)
-        for i, w in zip(indices[a:b].tolist(), weights[a:b].tolist(), strict=True):
-            votes[values[i]] += w
-        out[row] = max(votes, key=votes.__getitem__)
-    return out
-
-
-def _sample(values: Array, sources: Sources, spec: Mapping[str, Any]) -> Array:
-    offsets, indices, weights = sources
-    rule = spec["transfer"]
-    if rule in ("linear", "linear_in_island"):
-        out = _linear(values, sources)
-        unit = spec.get("unit")
-        if unit == "xyz" and out.ndim == _NDIM_2D and out.shape[1] >= _TANGENT4_WIDTH:
-            xyz = out[:, :3]
-            lengths = np.linalg.norm(xyz, axis=1, keepdims=True)
-            np.divide(xyz, lengths, out=xyz, where=lengths != 0)
-            out[:, 3] = np.where(out[:, 3] < 0.0, -1.0, 1.0)
-        elif unit:
-            lengths = np.linalg.norm(out, axis=1, keepdims=True)
-            np.divide(out, lengths, out=out, where=lengths != 0)
-        return out
-    if rule == "nearest":
-        return _sample_nearest(values, offsets, indices, weights)
-    return _sample_majority(values, offsets, indices, weights)
-
-
-def _skin(point: Mapping[str, Any], sources: Sources) -> dict[str, Array]:
-    offsets, indices, weights = sources
-    n_rows = len(offsets) - 1
-    skin_joint = point["skin_joint"]
-    skin_weight = point["skin_weight"]
-    width = skin_joint.shape[1]
-    joints = np.zeros((max(n_rows, 0), width), dtype=np.uint16)
-    amounts = np.zeros(joints.shape, dtype=np.float32)
-    if n_rows <= 0 or width == 0:
-        return {"skin_joint": joints, "skin_weight": amounts}
-    counts = np.diff(offsets)
-    base, end = int(offsets[0]), int(offsets[-1])
-    if end <= base:
-        return {"skin_joint": joints, "skin_weight": amounts}
-    src_idx = indices[base:end]
-    src_w = weights[base:end].astype(np.float64, copy=False)
-    row_ids = np.repeat(np.arange(n_rows, dtype=np.intp), counts)
-    cand_joints = skin_joint[src_idx].ravel()
-    cand_contrib = (skin_weight[src_idx].astype(np.float64) * src_w[:, None]).ravel()
-    pos = cand_contrib > 0.0
-    if not np.any(pos):
-        return {"skin_joint": joints, "skin_weight": amounts}
-    r = np.repeat(row_ids, width)[pos]
-    j = cand_joints[pos].astype(np.uint64)
-    c = cand_contrib[pos]
-    # Pack (row, uint16 joint) into uint64 so one sort + reduceat merges duplicate influences.
-    keys = (r.astype(np.uint64) << np.uint64(16)) | j
-    order = np.argsort(keys, kind="mergesort")
-    sk = keys[order]
-    sc = c[order]
-    change = np.empty(len(sk), dtype=np.bool_)
-    change[0] = True
-    change[1:] = sk[1:] != sk[:-1]
-    group_starts = np.flatnonzero(change)
-    uniq_keys = sk[group_starts]
-    uniq_totals = np.add.reduceat(sc, group_starts)
-    uniq_r = (uniq_keys >> np.uint64(16)).astype(np.intp)
-    uniq_j = (uniq_keys & np.uint64(0xFFFF)).astype(np.uint16)
-
-    top_order = np.lexsort((-uniq_totals, uniq_r))
-    sr = uniq_r[top_order]
-    sj = uniq_j[top_order]
-    st = uniq_totals[top_order]
-    row_change = np.empty(len(sr), dtype=np.bool_)
-    row_change[0] = True
-    row_change[1:] = sr[1:] != sr[:-1]
-    row_starts = np.flatnonzero(row_change)
-    row_lens = np.diff(np.append(row_starts, len(sr)))
-    rank = np.arange(len(sr), dtype=np.intp) - np.repeat(row_starts, row_lens)
-    keep = rank < width
-    joints[sr[keep], rank[keep]] = sj[keep]
-    amounts[sr[keep], rank[keep]] = st[keep].astype(np.float32)
-
-    sums = amounts.sum(axis=1, keepdims=True)
-    np.divide(amounts, sums, out=amounts, where=sums != 0)
-    return {"skin_joint": joints, "skin_weight": amounts}
+def _csr(csr: Mapping[str, Any]) -> carry.Sources:
+    return np.asarray(csr["offsets"]), np.asarray(csr["indices"]), np.asarray(csr["weights"])
 
 
 def _edges(g: Geometry) -> Array:
@@ -238,17 +61,22 @@ def _edge_rows(old: Geometry, g: Geometry, edges: Array, stencil: Mapping[str, A
     return [[lookup[of] for of in olds if of in lookup] for olds in given]
 
 
-def _from_edges(values: Array, rows: list[list[int]]) -> Array:
+def _ended(values: Array, none: Any) -> Array:
+    """A column with one more row at its end, for edges that were not there."""
+    return np.append(values, np.full((1, *values.shape[1:]), none, dtype=values.dtype), axis=0)
+
+
+def _from_edges(values: Array, rows: list[list[int]], none: Any) -> Array:
     """A column of the old edges on the new ones.
 
     A new edge that comes from several leads from the point where they meet to where that point was before. Two of them
     are one line that turns there and needs no more; a single one goes on along the new edge.
     """
-    out = np.append(values, 0)[[of[0] if of else -1 for of in rows]]
+    out = _ended(values, none)[[of[0] if of else -1 for of in rows]]
     for i, of in enumerate(rows):
         if len(of) > 1:
-            held = values[of][values[of] != 0]
-            out[i] = held.max() if len(held) % 2 else 0
+            held = values[of][values[of] != none]
+            out[i] = held.max() if len(held) % 2 else none
     return out
 
 
@@ -259,9 +87,9 @@ def _lines(old: Geometry, g: Geometry, edges: Array, stencil: Mapping[str, Any])
     copies beside it take no name.
     """
     split_cols = [
-        (name, values)
+        (name, values, carry.nothing(rule("edge", name)))
         for name, values in old.edge.items()
-        if standard.attribute(standard.GEOMETRY["edge"], name).get("transfer") == "edge_split"
+        if rule("edge", name).get("transfer") == "edge_split"
     ]
     if not split_cols:
         return {}
@@ -278,9 +106,9 @@ def _lines(old: Geometry, g: Geometry, edges: Array, stencil: Mapping[str, Any])
         for point in {*origins[a], *origins[b]}:
             ends[point].append(i)
     columns = {}
-    for name, values in split_cols:
-        column = _from_edges(values, alone if name.startswith("region/") else rows)
-        for value in np.unique(values[values != 0]):
+    for name, values, none in split_cols:
+        column = _from_edges(values, alone if name.startswith("region/") else rows, none)
+        for value in np.unique(values[values != none]):
             line = [pair for pair, on in zip(before, (values == value).tolist(), strict=True) if on]
             for x, y in _joined_ends(line, kept):
                 for i in set(ends[x]) & set(ends[y]):
@@ -380,7 +208,7 @@ def _keep_id(name: str, values: Array, old: Array, new: Array) -> Array:
         if first != row and values[first].tobytes() != item.tobytes():
             message = f"point.{name}: split copies of point ID {key} must agree"
             raise ValueError(message)
-    result = np.zeros((len(new), *values.shape[1:]), dtype=values.dtype)
+    result = carry.blank(values, len(new), rule("point", name))
     for row, key in enumerate(new.tolist()):
         if key in rows:
             result[row] = values[rows[key]]
@@ -398,36 +226,34 @@ def apply(old: Geometry, stencil: Mapping[str, Any]) -> tuple[Geometry, list[str
         face_ids=stencil["face_ids"],
     )
     parents = stencil["face_parents"]
-    flat = [p for row in parents for p in row]
     sources = {
-        "point": _sources(stencil["point_sources"]),
-        "corner": _sources(stencil["corner_sources"]),
-        "face": _arrays(np.cumsum([0, *map(len, parents)]), flat, np.ones(len(flat))),
+        "point": _csr(stencil["point_sources"]),
+        "corner": _csr(stencil["corner_sources"]),
+        "face": carry.sources([[(p, 1.0) for p in row] for row in parents]),
     }
     edges = _edges(g)
     changes: dict[str, dict[str, Any]] = {key: {} for key in standard.GEOMETRY}
     changes["edge"]["point"] = edges
     dropped = []
-    for level, table in standard.GEOMETRY.items():
-        dest = changes[level]
+    for level, dest in changes.items():
         for name, values in getattr(old, level).items():
-            spec = standard.attribute(table, name)
-            rule = spec.get("transfer", "drop")
-            if rule == "drop":
+            spec = rule(level, name)
+            transfer = spec.get("transfer", "drop")
+            if transfer == "drop":
                 dropped.append(f"{level}.{name}")
-            elif rule in ("keep", "slot"):
+            elif transfer in ("keep", "slot"):
                 dest[name] = values
-            elif rule == "derive" and name == "landmarks":
+            elif name == "landmarks":
                 kept_marks, dropped_marks = _landmarks(old, g, parents)
                 if kept_marks or not old.whole["landmarks"]:
                     dest[name] = kept_marks
                 dropped.extend(dropped_marks)
-            elif rule == "weights" and name not in dest:
-                dest.update(_skin(old.point, sources[level]))
-            elif rule == "keep_id":
+            elif transfer == "weights":
+                dest.update(carry.skin(getattr(old, level), sources[level]) if name not in dest else {})
+            elif transfer == "keep_id":
                 dest[name] = _keep_id(name, values, old.point["id"], g.point["id"])
-            elif rule in ("linear", "linear_in_island", "nearest", "majority") and name != "position":
-                dest[name] = _sample(values, sources[level], spec)
+            elif transfer not in ("derive", "topology", "edge_split") and name != "position":
+                dest[name] = carry.sample(values, sources[level], spec)
     changes["edge"] |= _lines(old, g, edges, stencil)
     _region(changes["face"], stencil["new_region"], len(parents))
     return g.replace(**changes), sorted(dropped)
@@ -453,7 +279,9 @@ def respace(old: Geometry, new: Geometry, rows: list[int], spaced: list[int], *,
     edge = {}
     for name in old.edge.keys() & new.edge.keys() - {"point"}:
         column = new.edge[name].copy()
-        column[to] = np.append(old.edge[name], 0)[[known.get(frozenset(pair), -1) for pair in source.tolist()]]
+        column[to] = _ended(old.edge[name], carry.nothing(rule("edge", name)))[
+            [known.get(frozenset(pair), -1) for pair in source.tolist()]
+        ]
         edge[name] = column
     return new.replace(edge=edge)
 
@@ -473,7 +301,7 @@ def name_line(g: Geometry, name: str, pairs: Array, *, add: bool = False) -> Geo
             rows[frozenset(pair)] = len(rows)
             fresh.append(pair)
     edge = {
-        key: np.concatenate([column, np.zeros((len(fresh), *column.shape[1:]), dtype=column.dtype)])
+        key: np.concatenate([column, carry.blank(column, len(fresh), rule("edge", key))])
         for key, column in g.edge.items()
     }
     edge["point"] = np.concatenate([table, np.array(fresh, dtype=np.uint32).reshape(-1, 2)])

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
+from kata.kernels.mesh import carry
 from kata.kernels.mesh.topology import TRIANGLE
 
 if TYPE_CHECKING:
@@ -22,10 +23,6 @@ AXES = {"x": 0, "y": 1, "z": 2}
 UV_MODES = frozenset({"flip", "offset_u", "keep"})
 _NDIM_2D = 2
 _TANGENT4_DIM = 4
-_MIRROR_CORNER_VECTORS = frozenset({"normal", "shading_normal", "tangent"})
-_FACE_NORMALS = frozenset({"normal", "shading_normal", "outline_normal"})
-_MIRROR_POINT_VECTORS = frozenset({"position", "rest", "normal", "outline_normal", "curve_normal", "tangent", "hinge"})
-_MIRROR_POINT_PSEUDOSCALARS = frozenset({"curve_twist"})
 _SIDE_SWAP = {
     "L": "R",
     "R": "L",
@@ -215,24 +212,24 @@ def _turned_outlines(array: NDArray[Any]) -> NDArray[Any]:
     return np.asarray(turned.reshape(array.shape))
 
 
-def _mirror_points(point_table: Mapping[str, Any], col: int, *, uv_mode: str) -> dict[str, Any]:
-    point: dict[str, Any] = {}
-    for name, array in point_table.items():
-        if name == "tangent":
-            point[name] = _reflect_tangent(array, col, uv_mode=uv_mode)
-        elif name in _MIRROR_POINT_VECTORS or name.startswith(_MORPH_PREFIX):
-            reflected = array.copy()
-            reflected[:, col] = -reflected[:, col]
-            point[name] = reflected
-        elif name in _MIRROR_POINT_PSEUDOSCALARS:
-            point[name] = -array
-        elif name == "curve_cut":
-            point[name] = _turned_outlines(array)
-    return point
-
-
-def _is_uv_column(name: str) -> bool:
-    return name == "uv" or (name.startswith("uv") and name[2:].isdigit())
+def _mirrored(name: str, array: NDArray[Any], rule: Mapping[str, Any], col: int, *, uv_mode: str) -> NDArray[Any]:
+    """A column of points or corners as a reflection turns it."""
+    if rule.get("transform") == "tangent":
+        return _reflect_tangent(array, col, uv_mode=uv_mode)
+    if name == "curve_cut":
+        return _turned_outlines(array)
+    out = array.copy()
+    if rule.get("transform") == "normal" or "space" in rule:
+        out[:, col] *= -1
+    elif name == "curve_twist":
+        out *= -1
+    elif name == "flow" and uv_mode == "flip":
+        out[:, 0] *= -1
+    elif carry.is_uv(name) and uv_mode != "keep":
+        out[:, 0] = 1.0 - out[:, 0] if uv_mode == "flip" else out[:, 0] + 1.0
+    else:
+        return array
+    return out
 
 
 def _swap_key(key: str, prefix: str) -> str:
@@ -259,34 +256,6 @@ def _swap_columns(table: Mapping[str, Any], prefix: str = _REGION_PREFIX, *, swa
     for key in removed:
         updates.setdefault(key, None)
     return updates
-
-
-def _mirror_corners(
-    corner_table: Mapping[str, Any],
-    face_table: Mapping[str, Any],
-    col: int,
-    *,
-    uv_mode: str,
-) -> dict[str, Any]:
-    if "point" not in corner_table or "size" not in face_table or len(face_table["size"]) == 0:
-        return {}
-    order = reverse_face_corner_order(face_table["size"])
-    corner: dict[str, Any] = {}
-    for name, array in corner_table.items():
-        reordered = array[order].copy()
-        if name == "tangent":
-            reordered = _reflect_tangent(reordered, col, uv_mode=uv_mode)
-        elif name in _MIRROR_CORNER_VECTORS:
-            reordered[:, col] = -reordered[:, col]
-        elif _is_uv_column(name) and reordered.ndim == _NDIM_2D and reordered.shape[1] >= 1:
-            if uv_mode == "flip":
-                reordered[:, 0] = 1.0 - reordered[:, 0]
-            elif uv_mode == "offset_u":
-                reordered[:, 0] = reordered[:, 0] + 1.0
-        elif name == "flow" and uv_mode == "flip":
-            reordered[:, 0] = -reordered[:, 0]
-        corner[name] = reordered
-    return corner
 
 
 def _mirror_landmarks(
@@ -352,15 +321,17 @@ def flip_tables(tables: MeshTables, turned: NDArray[np.bool_]) -> dict[str, Mapp
     corners = np.repeat(turned, sizes)
     order = np.where(corners, reverse_face_corner_order(sizes), np.arange(len(corners)))
     corner = {name: array[order].copy() for name, array in tables.corner.items()}
-    for name in _FACE_NORMALS & corner.keys():
-        corner[name][corners] *= -1
-    if "tangent" in corner and corner["tangent"].shape[1] == _TANGENT4_DIM:
-        corner["tangent"][corners, 3] *= -1
+    for name, column in corner.items():
+        rule = tables.rule("corner", name)
+        if rule.get("sided"):
+            column[corners] *= -1
+        elif rule.get("transform") == "tangent" and column.shape[1] == _TANGENT4_DIM:
+            column[corners, 3] *= -1
     # A point between a turned and an unturned face has no side of its own.
     held = np.zeros(len(tables.point["id"]), dtype=bool)
     held[tables.corner["point"][~corners]] = True
     held[np.setdiff1d(np.arange(len(held)), tables.corner["point"])] = True
-    point = {name: tables.point[name].copy() for name in (_FACE_NORMALS | {"mean_curvature"}) & tables.point.keys()}
+    point = {name: column.copy() for name, column in tables.point.items() if tables.rule("point", name).get("sided")}
     for signed in point.values():
         signed[~held] *= -1
     changes: dict[str, Mapping[str, Any]] = {"corner": corner, "point": point}
@@ -386,13 +357,17 @@ def mirror_tables(
         message = f"uv_mode must be one of {sorted(UV_MODES)}, got {uv_mode!r}"
         raise ValueError(message)
     changes: dict[str, Mapping[str, Any]] = {}
-    point = _mirror_points(tables.point, col, uv_mode=uv_mode)
-    point |= _swap_columns({**tables.point, **point}, _MORPH_PREFIX, swap_sides=swap_sides)
-    if point:
-        changes["point"] = point
-    corner = _mirror_corners(tables.corner, tables.face, col, uv_mode=uv_mode)
-    if corner:
-        changes["corner"] = corner
+    point = {
+        name: _mirrored(name, column, tables.rule("point", name), col, uv_mode=uv_mode)
+        for name, column in tables.point.items()
+    }
+    changes["point"] = point | _swap_columns(point, _MORPH_PREFIX, swap_sides=swap_sides)
+    if len(tables.face.get("size", ())):
+        order = reverse_face_corner_order(tables.face["size"])
+        changes["corner"] = {
+            name: _mirrored(name, column[order], tables.rule("corner", name), col, uv_mode=uv_mode)
+            for name, column in tables.corner.items()
+        }
     face = _swap_columns(tables.face, swap_sides=swap_sides)
     if face:
         changes["face"] = face

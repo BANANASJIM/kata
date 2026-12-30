@@ -9,16 +9,16 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing, selection, transfer
+from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.value import Geometry, checked_int_array
+from kata.geometry import transfer
 from kata.kernels import native
 from kata.kernels import normals as normals_kernel
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import patch_stitch as mesh_patch_stitch
 from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
-from kata.kernels.mesh.topology import MeshTables
 from kata.kernels.native import topology as native_topology
 from kata.kernels.topology import bridge as topo_bridge
 
@@ -50,17 +50,6 @@ _PATCH_UV_MODES = frozenset({"auto", "fit", "patch"})
 _SLIDE_SIDES = frozenset({"auto", "left", "right"})
 _ANGLED_NORMAL_EDITS = frozenset({"bevel", "inset", "roll_in", "subdivide_region", "edge_slide"})
 _SYMMETRY_TOL_M = 1e-4
-
-
-def _mesh_tables(geometry: Geometry) -> MeshTables:
-    return MeshTables(
-        geometry.point,
-        geometry.corner,
-        geometry.face,
-        geometry.edge,
-        geometry.whole,
-        point_rules=transfer.POINT_RULES,
-    )
 
 
 def _arrays(cage: Geometry) -> dict[str, Any]:
@@ -784,7 +773,9 @@ def _should_stitch(
         return False
     if mode == "stitch" or has_boundary:
         return True
-    can_stitch, reason = mesh_patch_stitch.probe_auto_stitch(_mesh_tables(cage), _mesh_tables(patch), removed_mask)
+    can_stitch, reason = mesh_patch_stitch.probe_auto_stitch(
+        transfer.tables(cage), transfer.tables(patch), removed_mask
+    )
     if not can_stitch and has_stitch_opts:
         message = (
             f"cannot auto-stitch patch ({reason}); "
@@ -888,7 +879,7 @@ def _stitch_mirror_second_side(  # noqa: PLR0913
     cage_origins: dict[str, list[int]],
     patch_origins: dict[str, list[int]],
 ) -> Geometry:
-    m_changes = mesh_mirror.mirror_tables(_mesh_tables(patch), axis="x", uv_mode="flip", swap_sides=True)
+    m_changes = mesh_mirror.mirror_tables(transfer.tables(patch), axis="x", uv_mode="flip", swap_sides=True)
     m_patch = patch.replace(**m_changes) if m_changes else patch
     m_replaced = _rows(result, mirror_replaced_ids, "face")
     m_mask = np.zeros(len(result.face["size"]), dtype=bool)
@@ -907,7 +898,7 @@ def _stitch_mirror_second_side(  # noqa: PLR0913
         synthesize_normals=native.vertex_normals,
     )
     m_tables, m_report = mesh_patch_stitch.stitch_patch_tables(
-        _mesh_tables(result), _mesh_tables(m_patch), m_mask, m_opts
+        transfer.tables(result), transfer.tables(m_patch), m_mask, m_opts
     )
     m_cage_orig, m_patch_orig = _stitch_origin_maps(patch, m_report)
     cage_origins |= m_cage_orig
@@ -1023,7 +1014,7 @@ def patch_replace(  # noqa: PLR0913
         synthesize_normals=native.vertex_normals,
     )
     tables, report = mesh_patch_stitch.stitch_patch_tables(
-        _mesh_tables(cage), _mesh_tables(patch), removed_mask, options
+        transfer.tables(cage), transfer.tables(patch), removed_mask, options
     )
     result = Geometry(**tables)
     cage_origins, patch_origins = _stitch_origin_maps(patch, report)
@@ -1593,10 +1584,9 @@ def bridge_loops(  # noqa: PLR0913
         rows=rows,
         all_quad=all_quad,
         remap_skin_joints=packing.remap_skin_joints,
-        whole_policies=transfer.WHOLE_POLICIES,
     )
     out_tables, report = topo_bridge.bridge_loops_tables(
-        _mesh_tables(a), None if b is None else _mesh_tables(b), options
+        transfer.tables(a), None if b is None else transfer.tables(b), options
     )
     result = Geometry(**out_tables)
     n_a = len(a.point["id"])

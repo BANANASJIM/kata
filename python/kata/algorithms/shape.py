@@ -8,10 +8,10 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing, selection, transfer
+from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.value import Data, Geometry, contains_bool, point_maximum
-from kata.geometry import move
+from kata.geometry import move, transfer
 from kata.geometry.folds import check_folds
 from kata.kernels import geometry as geom_kernel
 from kata.kernels import native
@@ -84,7 +84,7 @@ def set_stiffness(  # noqa: PLR0913
     amount = point_maximum(geometry.point["id"], amount)
     old = geometry.point.get("stiffness")
     previous = (
-        np.full_like(amount, transfer.POINT_RULES["stiffness"]["default"]) if old is None else old.astype(np.float64)
+        np.full_like(amount, transfer.rule("point", "stiffness")["default"]) if old is None else old.astype(np.float64)
     )
     match mode:
         case "replace":

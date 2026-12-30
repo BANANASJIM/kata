@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 
 from kata.kernels import normals as normals_kernel
+from kata.kernels.mesh import carry
 from kata.kernels.mesh.topology import TRIANGLE, ensure_unique_u64, same_rows
 
 if TYPE_CHECKING:
@@ -26,18 +27,11 @@ if TYPE_CHECKING:
     ]
     type SynthesizeNormalsFn = Callable[[int], NDArray[np.float32]]
 
-type WholePolicy = Literal["all_equal", "single_or_equal"]
-
 MIN_COMBINE_PARTS = 2
-_UV_DIM = 2
-_TANGENT4_DIM = 4
 _UNIT_NORM_EPS = 1e-8
-_DEFAULT_UP_AXIS = np.array([0.0, 1.0, 0.0], dtype=np.float64)
 _FALLBACK_NORMAL = np.array([0.0, 1.0, 0.0], dtype=np.float32)
-_FALLBACK_TANGENT3 = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-_DISCRETE_ID_COLS = frozenset({"curve_group", "curve_structure", "curve_index"})
-_DISCRETE_SENTINEL_COLS = _DISCRETE_ID_COLS | frozenset({"curve_member", "curve_bundle_role"})
-_UNSIGNED_INT32_MAX_ITEMSIZE = 4
+
+type _Element = Literal["point", "corner", "face", "edge"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,16 +43,6 @@ class CombineContext:
     warnings: list[str]
     remap_skin_joints: SkinRemapFn
     synthesize_normals: SynthesizeNormalsFn
-
-
-@dataclass(slots=True)
-class _EdgeTable:
-    attr_meta: dict[str, tuple[tuple[int, ...], np.dtype[Any]]]
-    part_tags: tuple[str, ...]
-    edge_index: dict[tuple[int, int], int]
-    edge_pairs: list[tuple[int, int]]
-    attr_rows: dict[str, list[Any]]
-    edge_diffs: dict[str, int]
 
 
 def validate_combine_params(
@@ -87,43 +71,29 @@ def validate_combine_params(
     return order_list, tol
 
 
-def _table_of(tables: MeshTables, element: Literal["point", "corner", "face", "edge"]) -> Mapping[str, Any]:
-    if element == "point":
-        return tables.point
-    if element == "corner":
-        return tables.corner
-    if element == "face":
-        return tables.face
-    return tables.edge
-
-
-def _signed_id_dtype(dtype: np.dtype[Any]) -> np.dtype[Any]:
-    if np.issubdtype(dtype, np.signedinteger):
-        return dtype
-    if np.issubdtype(dtype, np.unsignedinteger):
-        return np.dtype(np.int64) if dtype.itemsize >= _UNSIGNED_INT32_MAX_ITEMSIZE else np.dtype(np.int32)
-    return dtype
+def _table_of(tables: MeshTables, element: _Element) -> Mapping[str, Any]:
+    table: Mapping[str, Any] = getattr(tables, element)
+    return table
 
 
 def compute_discrete_id_offsets(tables_list: Sequence[MeshTables]) -> dict[str, list[int]]:
-    """Compute per-part non-negative offsets so discrete group/structure ID columns never collide across parts."""
-    present = sorted(
-        {col for t in tables_list for table in (t.point, t.face, t.edge) for col in table if col in _DISCRETE_ID_COLS}
-    )
+    """How far to move the numbers of each part, in columns that number things in the part, so that none collide."""
+    elements: tuple[_Element, ...] = ("point", "face", "edge")
     offsets_by_col: dict[str, list[int]] = {}
-    for col in present:
+    present = {
+        name
+        for t in tables_list
+        for element in elements
+        for name in _table_of(t, element)
+        if t.rule(element, name).get("merge") == "offset"
+    }
+    for col in sorted(present):
         used: set[int] = set()
         next_id = 0
         part_offsets: list[int] = []
         for t in tables_list:
-            part_vals: set[int] = set()
-            for table in (t.point, t.face, t.edge):
-                if col in table:
-                    arr = np.asarray(table[col])
-                    if np.issubdtype(arr.dtype, np.integer) and arr.size > 0:
-                        nonneg = arr[arr >= 0]
-                        if nonneg.size > 0:
-                            part_vals.update(int(v) for v in np.unique(nonneg))
+            columns = [_table_of(t, element).get(col, ()) for element in elements]
+            part_vals = {value for column in columns for value in np.unique(column).tolist() if value >= 0}
             if not part_vals:
                 part_offsets.append(0)
                 continue
@@ -136,41 +106,23 @@ def compute_discrete_id_offsets(tables_list: Sequence[MeshTables]) -> dict[str, 
     return offsets_by_col
 
 
-def _concat_union_column(
-    tables_list: Sequence[MeshTables],
-    element: Literal["point", "corner", "face", "edge"],
-    col_name: str,
-    counts: Sequence[int],
-    discrete_offsets: Mapping[str, Sequence[int]] | None = None,
-) -> NDArray[Any]:
-    sample = next(_table_of(t, element)[col_name] for t in tables_list if col_name in _table_of(t, element))
-    tail = sample.shape[1:]
-    is_sentinel = col_name in _DISCRETE_SENTINEL_COLS and np.issubdtype(sample.dtype, np.integer)
-    is_offset_id = col_name in _DISCRETE_ID_COLS and np.issubdtype(sample.dtype, np.integer)
-    dtype = _signed_id_dtype(sample.dtype) if is_sentinel else sample.dtype
-    offsets = (
-        discrete_offsets[col_name]
-        if is_offset_id and discrete_offsets is not None and col_name in discrete_offsets
-        else [0] * len(tables_list)
-    )
-    chunks: list[NDArray[Any]] = []
-    for t, count, shift in zip(tables_list, counts, offsets, strict=True):
-        table = _table_of(t, element)
-        if col_name in table:
-            arr = table[col_name]
-            if arr.shape[1:] != tail:
-                message = f"{element} attribute {col_name!r} has mismatched shape {arr.shape[1:]} vs {tail}"
-                raise ValueError(message)
-            casted = arr.astype(dtype, copy=bool(is_offset_id and shift != 0))
-            if is_offset_id and shift != 0:
-                casted[casted >= 0] += shift
-            chunks.append(casted)
-        elif is_sentinel:
-            chunks.append(np.full((count, *tail), -1, dtype=dtype))
-        else:
-            fill = t.point_rules.get(col_name, {}).get("default", 0.0) if element == "point" else 0.0
-            chunks.append(np.full((count, *tail), fill, dtype=dtype))
-    return np.concatenate(chunks, axis=0)
+def _sample_column(tables_list: Sequence[MeshTables], element: _Element, name: str) -> NDArray[Any]:
+    column: NDArray[Any] = next(_table_of(t, element)[name] for t in tables_list if name in _table_of(t, element))
+    return column
+
+
+def _part_column(
+    tables: MeshTables, element: _Element, name: str, like: NDArray[Any], shift: int = 0
+) -> NDArray[Any] | None:
+    """The column of one part, its numbers moved by `shift`, or None when the part has none."""
+    values = _table_of(tables, element).get(name)
+    if values is None:
+        return None
+    if values.shape[1:] != like.shape[1:]:
+        message = f"{element} attribute {name!r} has mismatched shape {values.shape[1:]} vs {like.shape[1:]}"
+        raise ValueError(message)
+    values = np.asarray(values, dtype=like.dtype)
+    return np.where(values >= 0, values + shift, values) if shift else values
 
 
 def _validate_skin_parts(names: Sequence[str], tables_list: Sequence[MeshTables]) -> tuple[list[bool], bool]:
@@ -274,101 +226,69 @@ def _unit_normals_f32(raw: NDArray[Any]) -> NDArray[np.float32]:
     return out
 
 
-def _part_point_normals(ctx: CombineContext, idx: int) -> NDArray[np.float32]:
+def _part_normals(ctx: CombineContext, idx: int, element: _Element) -> NDArray[np.float32]:
     t = ctx.tables[idx]
-    n_pts = len(t.point["position"])
-    if n_pts == 0:
-        return np.empty((0, TRIANGLE), dtype=np.float32)
-    if "normal" in t.point:
-        return _unit_normals_f32(t.point["normal"])
-    if len(t.face.get("size", ())) > 0:
-        return _unit_normals_f32(ctx.synthesize_normals(idx))
-    return np.tile(_FALLBACK_NORMAL, (n_pts, 1))
+    table = _table_of(t, element)
+    if "normal" in table:
+        return _unit_normals_f32(table["normal"])
+    if not len(t.face.get("size", ())):
+        return np.tile(_FALLBACK_NORMAL, (len(t.point["position"]), 1))
+    normals = ctx.synthesize_normals(idx)
+    return _unit_normals_f32(normals[table["point"]] if element == "corner" else normals)
 
 
-def _part_corner_normals(ctx: CombineContext, idx: int, c_count: int) -> NDArray[np.float32]:
-    if c_count == 0:
-        return np.empty((0, TRIANGLE), dtype=np.float32)
+def _filled(ctx: CombineContext, idx: int, element: _Element, name: str, values: NDArray[Any]) -> NDArray[Any]:
+    """The column that a part lacks: made from its shape, or else the blank `values` of its rule."""
     t = ctx.tables[idx]
-    if "normal" in t.corner:
-        return _unit_normals_f32(t.corner["normal"])
-    return _unit_normals_f32(ctx.synthesize_normals(idx)[t.corner["point"]])
+    rule = t.rule(element, name)
+    if not len(values):
+        return values
+    if rule.get("space") == "position":
+        values, how = t.point["position"], "filled from position"
+    elif rule.get("transform") == "normal" and rule.get("sided"):
+        values, how = _part_normals(ctx, idx, element), "filled from geometric normals"
+    elif rule.get("transform") == "tangent":
+        basis, how = None, "filled neutral unit tangents"
+        if element == "corner" and "uv" in t.corner:
+            basis, how = _uv_basis(t), "synthesized UV tangents"
+        values = normals_kernel.unit_tangents(_part_normals(ctx, idx, element), values.shape[1], basis)
+    elif "fill" in rule:
+        how = f"filled with {rule['fill']}"
+    else:
+        return values
+    ctx.warnings.append(f"part {ctx.names[idx]!r} has no {element}[{name!r}]; {how}")
+    return values
 
 
-def _neutral_tangents(normals_f32: NDArray[np.float32], tail: tuple[int, ...]) -> NDArray[np.float32]:
-    n = len(normals_f32)
-    if n == 0:
-        return np.empty((0, *tail), dtype=np.float32)
-    tan3 = normals_kernel.orthogonalize_tangents(
-        np.broadcast_to(_FALLBACK_TANGENT3, (n, TRIANGLE)),
-        normals_f32.astype(np.float64),
-        _DEFAULT_UP_AXIS,
+def _uv_basis(t: MeshTables) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    return normals_kernel.uv_corner_basis(
+        np.asarray(t.point["position"], dtype=np.float64),
+        np.asarray(t.corner["point"], dtype=np.intp),
+        np.asarray(t.face["size"], dtype=np.int64),
+        np.asarray(t.corner["uv"], dtype=np.float64),
     )
-    if tail == (_TANGENT4_DIM,):
-        return np.column_stack([tan3, np.ones(n, dtype=np.float64)]).astype(np.float32)
-    return tan3.astype(np.float32)
 
 
-def _combine_point_normals(ctx: CombineContext, col: str) -> NDArray[np.float32]:
-    chunks: list[NDArray[np.float32]] = []
-    for idx, (name, t) in enumerate(zip(ctx.names, ctx.tables, strict=True)):
-        if col in t.point:
-            chunks.append(np.asarray(t.point[col], dtype=np.float32))
-        else:
-            ctx.warnings.append(f"part {name!r} has no point[{col!r}]; filled from geometric normals")
-            chunks.append(_part_point_normals(ctx, idx))
-    return np.concatenate(chunks, axis=0)
-
-
-def _combine_ao(
+def _joined_columns(
     ctx: CombineContext,
-    element: Literal["point", "corner"],
+    element: _Element,
+    handled: set[str],
     counts: Sequence[int],
-) -> NDArray[Any]:
-    sample = next(_table_of(t, element)["ao"] for t in ctx.tables if "ao" in _table_of(t, element))
-    tail = sample.shape[1:]
-    dtype = sample.dtype
-    chunks: list[NDArray[Any]] = []
-    for name, t, count in zip(ctx.names, ctx.tables, counts, strict=True):
-        table = _table_of(t, element)
-        if "ao" in table:
-            arr = table["ao"]
-            if arr.shape[1:] != tail:
-                message = f"{element} attribute 'ao' has mismatched shape {arr.shape[1:]} vs {tail}"
-                raise ValueError(message)
-            chunks.append(np.asarray(arr, dtype=dtype))
-        else:
-            ctx.warnings.append(f"part {name!r} has no {element}['ao']; filled with 1.0")
-            chunks.append(np.ones((count, *tail), dtype=dtype))
-    return np.concatenate(chunks, axis=0)
-
-
-def _combine_point_tangents(ctx: CombineContext) -> NDArray[np.float32]:
-    sample = next(t.point["tangent"] for t in ctx.tables if "tangent" in t.point)
-    tail = sample.shape[1:]
-    chunks: list[NDArray[np.float32]] = []
-    for idx, (name, t) in enumerate(zip(ctx.names, ctx.tables, strict=True)):
-        if "tangent" in t.point:
-            arr = t.point["tangent"]
-            if arr.shape[1:] != tail:
-                message = f"point attribute 'tangent' has mismatched shape {arr.shape[1:]} vs {tail}"
-                raise ValueError(message)
-            chunks.append(np.asarray(arr, dtype=np.float32))
-        else:
-            ctx.warnings.append(f"part {name!r} has no point['tangent']; filled neutral unit tangents")
-            chunks.append(_neutral_tangents(_part_point_normals(ctx, idx), tail))
-    return np.concatenate(chunks, axis=0)
-
-
-def _combine_rest_column(ctx: CombineContext) -> NDArray[Any]:
-    rest_chunks: list[NDArray[Any]] = []
-    for name, t in zip(ctx.names, ctx.tables, strict=True):
-        if "rest" in t.point:
-            rest_chunks.append(t.point["rest"])
-        else:
-            ctx.warnings.append(f"part {name!r} has no point['rest']; filled from position")
-            rest_chunks.append(t.point["position"])
-    return np.concatenate(rest_chunks, axis=0)
+    offsets: Mapping[str, Sequence[int]],
+) -> dict[str, NDArray[Any]]:
+    """Every column that a part has, but for the `handled` ones, over the elements of all parts."""
+    columns: dict[str, NDArray[Any]] = {}
+    for name in sorted({name for t in ctx.tables for name in _table_of(t, element)} - handled):
+        like = _sample_column(ctx.tables, element, name)
+        shifts = offsets.get(name, [0] * len(counts))
+        chunks = []
+        for idx, (t, count, shift) in enumerate(zip(ctx.tables, counts, shifts, strict=True)):
+            values = _part_column(t, element, name, like, shift)
+            if values is None:
+                values = _filled(ctx, idx, element, name, carry.blank(like, count, t.rule(element, name)))
+            chunks.append(values)
+        columns[name] = np.concatenate([np.asarray(chunk, dtype=like.dtype) for chunk in chunks])
+    return columns
 
 
 def combine_points(
@@ -382,38 +302,9 @@ def combine_points(
     offsets = compute_discrete_id_offsets(ctx.tables) if discrete_offsets is None else discrete_offsets
     pt_counts = [len(t.point["position"]) for t in ctx.tables]
     positions_all = np.concatenate([t.point["position"] for t in ctx.tables], axis=0)
-    full_cols: dict[str, NDArray[Any]] = {}
-    if any("rest" in t.point for t in ctx.tables):
-        full_cols["rest"] = _combine_rest_column(ctx)
-    for norm_col in ("normal", "outline_normal"):
-        if any(norm_col in t.point for t in ctx.tables):
-            full_cols[norm_col] = _combine_point_normals(ctx, norm_col)
-    if any("ao" in t.point for t in ctx.tables):
-        full_cols["ao"] = _combine_ao(ctx, "point", pt_counts)
-    if any("tangent" in t.point for t in ctx.tables):
-        full_cols["tangent"] = _combine_point_tangents(ctx)
-
-    morph_names = sorted({k for t in ctx.tables for k in t.point if k.startswith("morph/")})
-    for m_name in morph_names:
-        full_cols[m_name] = _concat_union_column(ctx.tables, "point", m_name, pt_counts)
-
     skin_cols, unified_joints, joint_remap = _combine_skin(ctx)
-    full_cols.update(skin_cols)
-
-    handled = {
-        "id",
-        "position",
-        "rest",
-        "normal",
-        "outline_normal",
-        "ao",
-        "tangent",
-        "skin_joint",
-        "skin_weight",
-        *morph_names,
-    }
-    for key in sorted({k for t in ctx.tables for k in t.point if k not in handled}):
-        full_cols[key] = _concat_union_column(ctx.tables, "point", key, pt_counts, discrete_offsets=offsets)
+    handled = {"id", "position", "skin_joint", "skin_weight"}
+    full_cols = _joined_columns(ctx, "point", handled, pt_counts, offsets) | skin_cols
 
     differing: dict[str, int] = {}
     point: dict[str, Any] = {
@@ -429,87 +320,6 @@ def combine_points(
     return point, differing, unified_joints, joint_remap
 
 
-def _combine_corner_normals(ctx: CombineContext, corner_counts: Sequence[int]) -> NDArray[np.float32]:
-    chunks: list[NDArray[np.float32]] = []
-    for idx, (name, t, c_count) in enumerate(zip(ctx.names, ctx.tables, corner_counts, strict=True)):
-        if "normal" in t.corner:
-            chunks.append(np.asarray(t.corner["normal"], dtype=np.float32))
-        elif c_count == 0:
-            chunks.append(np.empty((0, TRIANGLE), dtype=np.float32))
-        else:
-            ctx.warnings.append(f"part {name!r} has no corner['normal']; synthesized vertex normals")
-            v_norms = ctx.synthesize_normals(idx)
-            chunks.append(np.asarray(v_norms[t.corner["point"]], dtype=np.float32))
-    return np.concatenate(chunks, axis=0)
-
-
-def _combine_corner_uvs(ctx: CombineContext, corner_counts: Sequence[int]) -> NDArray[np.float32]:
-    chunks: list[NDArray[np.float32]] = []
-    for name, t, c_count in zip(ctx.names, ctx.tables, corner_counts, strict=True):
-        if "uv" in t.corner:
-            chunks.append(np.asarray(t.corner["uv"], dtype=np.float32))
-        else:
-            ctx.warnings.append(f"part {name!r} has no corner['uv']; zero-filled")
-            chunks.append(np.zeros((c_count, _UV_DIM), dtype=np.float32))
-    return np.concatenate(chunks, axis=0)
-
-
-def _combine_corner_shading_normals(ctx: CombineContext, corner_counts: Sequence[int]) -> NDArray[np.float32]:
-    chunks: list[NDArray[np.float32]] = []
-    for idx, (name, t, c_count) in enumerate(zip(ctx.names, ctx.tables, corner_counts, strict=True)):
-        if "shading_normal" in t.corner:
-            chunks.append(np.asarray(t.corner["shading_normal"], dtype=np.float32))
-        elif c_count == 0:
-            chunks.append(np.empty((0, TRIANGLE), dtype=np.float32))
-        else:
-            ctx.warnings.append(f"part {name!r} has no corner['shading_normal']; filled from geometric normals")
-            chunks.append(_part_corner_normals(ctx, idx, c_count))
-    return np.concatenate(chunks, axis=0)
-
-
-def _synthesize_uv_corner_tangents(
-    t: MeshTables,
-    c_normals: NDArray[np.float32],
-    tail: tuple[int, ...],
-) -> NDArray[np.float32]:
-    e_u, e_v = normals_kernel.uv_corner_basis(
-        np.asarray(t.point["position"], dtype=np.float64),
-        np.asarray(t.corner["point"], dtype=np.intp),
-        np.asarray(t.face["size"], dtype=np.int64),
-        np.asarray(t.corner["uv"], dtype=np.float64),
-    )
-    n_f64 = c_normals.astype(np.float64)
-    tan3 = normals_kernel.orthogonalize_tangents(e_u, n_f64, _DEFAULT_UP_AXIS)
-    if tail == (_TANGENT4_DIM,):
-        sign = np.where(np.einsum("ij,ij->i", np.cross(n_f64, tan3), e_v) < 0.0, -1.0, 1.0)
-        return np.column_stack([tan3, sign]).astype(np.float32)
-    return tan3.astype(np.float32)
-
-
-def _combine_corner_tangents(ctx: CombineContext, corner_counts: Sequence[int]) -> NDArray[np.float32]:
-    sample = next(t.corner["tangent"] for t in ctx.tables if "tangent" in t.corner)
-    tail = sample.shape[1:]
-    chunks: list[NDArray[np.float32]] = []
-    for idx, (name, t, c_count) in enumerate(zip(ctx.names, ctx.tables, corner_counts, strict=True)):
-        if "tangent" in t.corner:
-            arr = t.corner["tangent"]
-            if arr.shape[1:] != tail:
-                message = f"corner attribute 'tangent' has mismatched shape {arr.shape[1:]} vs {tail}"
-                raise ValueError(message)
-            chunks.append(np.asarray(arr, dtype=np.float32))
-        elif c_count == 0:
-            chunks.append(np.empty((0, *tail), dtype=np.float32))
-        else:
-            c_normals = _part_corner_normals(ctx, idx, c_count)
-            if "uv" in t.corner and len(t.face.get("size", ())) > 0 and tail in {(TRIANGLE,), (_TANGENT4_DIM,)}:
-                ctx.warnings.append(f"part {name!r} has no corner['tangent']; synthesized UV tangents")
-                chunks.append(_synthesize_uv_corner_tangents(t, c_normals, tail))
-            else:
-                ctx.warnings.append(f"part {name!r} has no corner['tangent']; filled neutral unit tangents")
-                chunks.append(_neutral_tangents(c_normals, tail))
-    return np.concatenate(chunks, axis=0)
-
-
 def combine_corners(
     ctx: CombineContext,
     pt_offsets: Sequence[int],
@@ -523,29 +333,18 @@ def combine_corners(
         else np.empty(0, dtype=np.uint32)
         for t, offset in zip(ctx.tables, pt_offsets, strict=True)
     ]
-    corner: dict[str, Any] = {"point": np.concatenate(remapped_pts, axis=0)}
-    if any("normal" in t.corner for t in ctx.tables):
-        corner["normal"] = _combine_corner_normals(ctx, corner_counts)
-    if any("shading_normal" in t.corner for t in ctx.tables):
-        corner["shading_normal"] = _combine_corner_shading_normals(ctx, corner_counts)
-    if any("uv" in t.corner for t in ctx.tables):
-        corner["uv"] = _combine_corner_uvs(ctx, corner_counts)
-    if any("tangent" in t.corner for t in ctx.tables):
-        corner["tangent"] = _combine_corner_tangents(ctx, corner_counts)
-    if any("ao" in t.corner for t in ctx.tables):
-        corner["ao"] = _combine_ao(ctx, "corner", corner_counts)
-    handled = {"point", "normal", "shading_normal", "uv", "tangent", "ao"}
-    for key in sorted({k for t in ctx.tables for k in t.corner if k not in handled}):
-        corner[key] = _concat_union_column(ctx.tables, "corner", key, corner_counts)
-    return corner
+    return {
+        "point": np.concatenate(remapped_pts, axis=0),
+        **_joined_columns(ctx, "corner", {"point"}, corner_counts, {}),
+    }
 
 
-def _validate_part_materials(name: str, tables: MeshTables, part_mats: Sequence[str], *, has_named: bool) -> None:
+def _validate_part_materials(name: str, tables: MeshTables, part_mats: Sequence[str]) -> None:
     if "material" in tables.face:
-        if has_named and not part_mats:
+        if not part_mats:
             message = f"part {name!r} has unnamed face['material'] while another part defines whole['materials']"
             raise ValueError(message)
-        if part_mats and len(tables.face["material"]) > 0 and int(np.max(tables.face["material"])) >= len(part_mats):
+        if len(tables.face["material"]) > 0 and int(np.max(tables.face["material"])) >= len(part_mats):
             message = f"part {name!r} has face['material'] index out of range for {len(part_mats)} materials"
             raise ValueError(message)
     elif len(part_mats) > 1:
@@ -556,15 +355,13 @@ def _validate_part_materials(name: str, tables: MeshTables, part_mats: Sequence[
 def _collect_materials(
     names: Sequence[str],
     tables_list: Sequence[MeshTables],
-    *,
-    has_named: bool,
 ) -> tuple[list[str], dict[str, int], dict[str, list[int]]]:
     unified: list[str] = []
     mat_index: dict[str, int] = {}
     mat_remap: dict[str, list[int]] = {}
     for name, t in zip(names, tables_list, strict=True):
         part_mats = [str(m) for m in t.whole.get("materials", ())]
-        _validate_part_materials(name, t, part_mats, has_named=has_named)
+        _validate_part_materials(name, t, part_mats)
         if part_mats:
             for m in part_mats:
                 if m not in mat_index:
@@ -579,12 +376,9 @@ def _combine_materials(
     face_counts: Sequence[int],
 ) -> tuple[NDArray[np.uint16] | None, list[str] | None, dict[str, list[int]]]:
     has_named = any("materials" in t.whole and len(t.whole["materials"]) > 0 for t in ctx.tables)
-    has_col = any("material" in t.face for t in ctx.tables)
-    if not has_named and not has_col:
-        return None, None, {}
-    unified, mat_index, mat_remap = _collect_materials(ctx.names, ctx.tables, has_named=has_named)
     if not has_named:
-        return _concat_union_column(ctx.tables, "face", "material", face_counts).astype(np.uint16), None, {}
+        return None, None, {}
+    unified, mat_index, mat_remap = _collect_materials(ctx.names, ctx.tables)
 
     chunks: list[NDArray[np.uint16]] = []
     for name, t, f_count in zip(ctx.names, ctx.tables, face_counts, strict=True):
@@ -618,32 +412,15 @@ def _build_face_id_remaps(
     return remaps
 
 
-def _combine_face_regions(
-    names: Sequence[str],
-    tables_list: Sequence[MeshTables],
-    face_counts: Sequence[int],
-    *,
-    tag_parts: bool,
-) -> tuple[dict[str, Any], list[str]]:
-    region_keys = sorted({k for t in tables_list for k in t.face if k.startswith("region/")})
-    if tag_parts:
-        for name in names:
-            tag = f"region/{name}"
-            if tag in region_keys:
-                message = f"face[{tag!r}] already exists on an input part; set tag_parts=False or rename it"
-                raise ValueError(message)
-    regions: dict[str, Any] = {
-        key: _concat_union_column(tables_list, "face", key, face_counts).astype(bool) for key in region_keys
-    }
-    if tag_parts:
-        total_faces = sum(face_counts)
-        offset = 0
-        for name, count in zip(names, face_counts, strict=True):
-            mask = np.zeros(total_faces, dtype=bool)
-            mask[offset : offset + count] = True
-            regions[f"region/{name}"] = mask
-            offset += count
-    return regions, region_keys
+def _part_regions(
+    names: Sequence[str], tables_list: Sequence[MeshTables], face_counts: Sequence[int]
+) -> dict[str, NDArray[np.bool_]]:
+    """A region for each part, over its faces."""
+    if taken := [name for name in names for t in tables_list if f"region/{name}" in t.face]:
+        message = f"face['region/{taken[0]}'] already exists on an input part; set tag_parts=False or rename it"
+        raise ValueError(message)
+    part = np.repeat(np.arange(len(names)), face_counts)
+    return {f"region/{name}": part == idx for idx, name in enumerate(names)}
 
 
 def combine_faces(
@@ -664,124 +441,23 @@ def combine_faces(
         "id": final_ids,
         "size": np.concatenate([t.face.get("size", np.empty(0, dtype=np.uint32)) for t in ctx.tables], axis=0),
     }
-    regions, region_keys = _combine_face_regions(ctx.names, ctx.tables, face_counts, tag_parts=tag_parts)
-    face.update(regions)
+    if tag_parts:
+        face |= _part_regions(ctx.names, ctx.tables, face_counts)
 
     mat_col, unified_mats, mat_remap = _combine_materials(ctx, face_counts)
     if mat_col is not None:
         face["material"] = mat_col
-
-    handled = {"id", "size", "material", *region_keys}
-    for key in sorted({k for t in ctx.tables for k in t.face if k not in handled}):
-        face[key] = _concat_union_column(ctx.tables, "face", key, face_counts, discrete_offsets=offsets)
+    face |= _joined_columns(ctx, "face", set(face), face_counts, offsets)
     return face, unified_mats, mat_remap, face_id_remaps
 
 
-def _merge_duplicate_edge(
-    attr_rows: Mapping[str, list[Any]],
-    slot: int,
-    vals: Mapping[str, Any],
-    edge_diffs: dict[str, int],
-) -> None:
-    for key, nxt in vals.items():
-        cur = attr_rows[key][slot]
-        if key == "seam" or key.startswith("region/"):
-            attr_rows[key][slot] = bool(cur) or bool(nxt)
-        elif key == "crease":
-            attr_rows[key][slot] = max(float(cur), float(nxt))
-        elif not np.array_equal(cur, nxt):
-            edge_diffs[key] = edge_diffs.get(key, 0) + 1
-
-
-def _edge_attr_value(
-    tables: MeshTables,
-    key: str,
-    row_idx: int,
-    meta: tuple[tuple[int, ...], np.dtype[Any]],
-    *,
-    shift: int,
-) -> Any:
-    shape, dtype = meta
-    is_sentinel = key in _DISCRETE_SENTINEL_COLS and np.issubdtype(dtype, np.integer)
-    is_offset_id = key in _DISCRETE_ID_COLS and np.issubdtype(dtype, np.integer)
-    if key not in tables.edge:
-        if is_sentinel:
-            return np.full(shape, -1, dtype=dtype) if shape else dtype.type(-1)
-        return np.zeros(shape, dtype=dtype) if shape else dtype.type(0)
-    raw = tables.edge[key][row_idx]
-    if not is_sentinel:
-        return raw
-    arr = np.asarray(raw, dtype=dtype)
-    if is_offset_id and shift != 0:
-        arr = arr.copy()
-        arr[arr >= 0] += shift
-    return arr if shape else arr.item()
-
-
-def _build_edge_attr_meta(
-    ctx: CombineContext,
-    *,
-    tag_parts: bool,
-) -> tuple[list[str], tuple[str, ...], dict[str, tuple[tuple[int, ...], np.dtype[Any]]]]:
-    attr_keys = sorted({k for t in ctx.tables for k in t.edge if k != "point"})
-    tag_edge_parts = tag_parts and all(len(t.face.get("size", ())) == 0 for t in ctx.tables)
-    part_tags: list[str] = []
-    if tag_edge_parts:
-        for name in ctx.names:
-            tag = f"region/{name}"
-            if tag in attr_keys:
-                message = f"edge[{tag!r}] already exists on an input part; set tag_parts=False or rename it"
-                raise ValueError(message)
-            part_tags.append(tag)
-        attr_keys = sorted({*attr_keys, *part_tags})
-    tag_set = set(part_tags)
-    attr_meta: dict[str, tuple[tuple[int, ...], np.dtype[Any]]] = {}
-    for key in attr_keys:
-        if key in tag_set:
-            attr_meta[key] = ((), np.dtype(bool))
-            continue
-        sample = next(t.edge[key] for t in ctx.tables if key in t.edge)
-        dtype = (
-            _signed_id_dtype(sample.dtype)
-            if key in _DISCRETE_SENTINEL_COLS and np.issubdtype(sample.dtype, np.integer)
-            else sample.dtype
-        )
-        attr_meta[key] = (sample.shape[1:], dtype)
-    return attr_keys, tuple(part_tags), attr_meta
-
-
-def _append_part_edges(
-    table: _EdgeTable,
-    tables: MeshTables,
-    remap_slice: tuple[int, NDArray[np.uint32]],
-    part_shifts: Mapping[str, int],
-    part_tag: str | None = None,
-) -> None:
-    raw_pts = tables.edge.get("point")
-    if raw_pts is None or len(raw_pts) == 0:
-        return
-    offset, remap = remap_slice
-    remapped = remap[raw_pts.astype(np.intp) + offset].tolist()
-    tag_set = set(table.part_tags)
-    polygonal = len(tables.face.get("size", ())) > 0
-    for row_idx, (u, v) in enumerate(remapped):
-        if u == v:
-            continue
-        ekey = (v, u) if polygonal and u > v else (u, v)
-        vals = {
-            key: _edge_attr_value(tables, key, row_idx, meta, shift=part_shifts.get(key, 0))
-            for key, meta in table.attr_meta.items()
-            if key not in tag_set
-        }
-        for tag in table.part_tags:
-            vals[tag] = tag == part_tag
-        if ekey not in table.edge_index:
-            table.edge_index[ekey] = len(table.edge_pairs)
-            table.edge_pairs.append((u, v))
-            for key, val in vals.items():
-                table.attr_rows[key].append(val)
-        else:
-            _merge_duplicate_edge(table.attr_rows, table.edge_index[ekey], vals, table.edge_diffs)
+def _part_lines(ctx: CombineContext, counts: Sequence[int]) -> dict[str, NDArray[np.bool_]]:
+    """A name for the edges of each part, for parts without faces."""
+    part = np.repeat(np.arange(len(ctx.names)), counts)
+    if taken := [name for name in ctx.names for t in ctx.tables if f"region/{name}" in t.edge]:
+        message = f"edge['region/{taken[0]}'] already exists on an input part; set tag_parts=False or rename it"
+        raise ValueError(message)
+    return {f"region/{name}": part == idx for idx, name in enumerate(ctx.names)}
 
 
 def combine_edges(
@@ -792,30 +468,34 @@ def combine_edges(
     *,
     tag_parts: bool = False,
 ) -> dict[str, Any]:
-    """Deduplicate and merge edge tables across combined parts."""
-    if not any("point" in t.edge and len(t.edge["point"]) > 0 for t in ctx.tables):
+    """Join the edge tables of all parts, with one row for edges that a weld made the same."""
+    pairs = [np.asarray(t.edge.get("point", np.empty((0, 2))), dtype=np.intp) for t in ctx.tables]
+    counts = [len(rows) for rows in pairs]
+    columns = _joined_columns(ctx, "edge", {"point"}, counts, compute_discrete_id_offsets(ctx.tables))
+    faced = [len(t.face.get("size", ())) > 0 for t in ctx.tables]
+    if tag_parts and not any(faced):
+        columns |= _part_lines(ctx, counts)
+    points = remap[np.concatenate([rows + offset for rows, offset in zip(pairs, pt_offsets, strict=True)])]
+    rows_by_edge: dict[tuple[int, int], int] = {}
+    kept: list[int] = []
+    lost: dict[str, int] = {}
+    for row, ((u, v), undirected) in enumerate(zip(points.tolist(), np.repeat(faced, counts).tolist(), strict=True)):
+        if u == v:
+            continue
+        first = rows_by_edge.setdefault((v, u) if undirected and u > v else (u, v), row)
+        if first == row:
+            kept.append(row)
+            continue
+        for name, column in columns.items():
+            column[first], differs = carry.joined(column[first], column[row], ctx.tables[0].rule("edge", name))
+            lost[name] = lost.get(name, 0) + differs
+    for name, count in lost.items():
+        if count:
+            differing[f"edge/{name}"] = count
+            ctx.warnings.append(f"deduplicated edges had {count} differing value(s) in edge[{name!r}]")
+    if not kept:
         return {}
-    offsets = compute_discrete_id_offsets(ctx.tables)
-    attr_keys, part_tags, attr_meta = _build_edge_attr_meta(ctx, tag_parts=tag_parts)
-    table = _EdgeTable(attr_meta, part_tags, {}, [], {key: [] for key in attr_keys}, {})
-    for part_idx, (name, t, offset) in enumerate(zip(ctx.names, ctx.tables, pt_offsets, strict=True)):
-        part_shifts = {col: shifts[part_idx] for col, shifts in offsets.items()}
-        _append_part_edges(
-            table,
-            t,
-            (offset, remap),
-            part_shifts,
-            f"region/{name}" if part_tags else None,
-        )
-    for key, count in table.edge_diffs.items():
-        differing[f"edge/{key}"] = count
-        ctx.warnings.append(f"deduplicated edges had {count} differing value(s) in edge[{key!r}]")
-    if not table.edge_pairs:
-        return {}
-    out: dict[str, Any] = {"point": np.asarray(table.edge_pairs, dtype=np.uint32)}
-    for key in attr_keys:
-        out[key] = np.asarray(table.attr_rows[key], dtype=attr_meta[key][1])
-    return out
+    return {"point": points[kept], **{name: column[kept] for name, column in columns.items()}}
 
 
 def _combine_landmarks(
@@ -873,7 +553,6 @@ def combine_whole(
     ctx: CombineContext,
     face_id_remaps: Sequence[Mapping[int, int]],
     unified_tables: tuple[list[str] | None, list[str] | None],
-    whole_policies: Mapping[str, WholePolicy],
     *,
     tag_parts: bool = False,
 ) -> dict[str, Any]:
@@ -894,7 +573,7 @@ def combine_whole(
     structural = {"joints", "materials", "landmarks", "deliver", "part_tags"}
     for key in sorted({key for table in ctx.tables for key in table.whole} - structural):
         values = [table.whole[key] for table in ctx.tables if key in table.whole]
-        require_all = whole_policies.get(key, "single_or_equal") == "all_equal"
+        require_all = ctx.tables[0].rule("whole", key).get("merge") == "all_equal"
         if any(not _same_metadata(values[0], value) for value in values[1:]):
             ctx.warnings.append(f"input parts have conflicting whole[{key!r}]; dropped")
         elif require_all and len(values) != len(ctx.tables):

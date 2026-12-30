@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from kata.kernels.mesh.combine import SkinRemapFn, WholePolicy
+    from kata.kernels.mesh.combine import SkinRemapFn
     from kata.kernels.mesh.topology import MeshTables
 
 _QUAD = 4
@@ -34,7 +34,6 @@ class BridgeOptions:
     """Options controlling open-boundary loop bridging."""
 
     remap_skin_joints: SkinRemapFn
-    whole_policies: Mapping[str, WholePolicy]
     explicit_loops: tuple[Callable[[], list[int]] | None, Callable[[], list[int]] | None] = (None, None)
     rows: int = 2
     all_quad: bool = True
@@ -503,9 +502,7 @@ def bridge_loops_tables(
         loop_a, loop_b = _select_single_mesh_loops(base_tables, faces, resolve_a, resolve_b)
     else:
         loop_a, raw_loop_b = _select_two_mesh_loops(tables_a, tables_b, resolve_a, resolve_b)
-        base_tables, offset_b, combine_warns = bridge_attrs.combine_unwelded(
-            tables_a, tables_b, opts.remap_skin_joints, opts.whole_policies
-        )
+        base_tables, offset_b, combine_warns = bridge_attrs.combine_unwelded(tables_a, tables_b, opts.remap_skin_joints)
         warnings.extend(combine_warns)
         loop_b = [row + offset_b for row in raw_loop_b]
 
@@ -528,17 +525,13 @@ def bridge_loops_tables(
     else:
         raw_new_pos, new_sources, bridge_faces, actual_rows = _build_dp_bridge(pos_f64, loop_a, loop_b, opts.rows)
 
-    relaxed_new_pos = _relax_interior_vertices(pos_f64, raw_new_pos, bridge_faces)
-    relax_deltas = (
-        relaxed_new_pos - np.stack(raw_new_pos, axis=0) if raw_new_pos else np.empty((0, 3), dtype=np.float64)
-    )
-
-    point, new_point_ids = bridge_attrs.interp_point_columns(base_tables, relaxed_new_pos, new_sources, relax_deltas)
+    new_pos = _relax_interior_vertices(pos_f64, raw_new_pos, bridge_faces)
+    point, new_point_ids = bridge_attrs.bridge_point_columns(base_tables, new_pos, new_sources)
     uv = None
     if "uv" in base_tables.corner:
         bridge_faces, uv = bridge_uvs(base_tables, point["position"], bridge_faces)
     _check_strip(base_tables, point["position"], bridge_faces)
-    corner = bridge_attrs.bridge_corner_columns(base_tables, point, bridge_faces, uv)
+    corner = bridge_attrs.bridge_corner_columns(base_tables, point, bridge_faces, uv, new_sources)
     face, new_face_ids = bridge_attrs.bridge_face_columns(base_tables, bridge_faces, set(loop_a))
 
     quad_count = sum(1 for f in bridge_faces if len(f) == _QUAD)

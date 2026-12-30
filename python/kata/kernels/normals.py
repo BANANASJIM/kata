@@ -17,6 +17,8 @@ _ALT_AXIS_LIMIT = 0.9
 _DET_EPS = 1e-10
 _FALLBACK_NORMAL = (0.0, 0.0, 1.0)
 _FALLBACK_FLOW = (0.0, 1.0)
+_AXIS_X = np.array([1.0, 0.0, 0.0])
+_AXIS_Y = np.array([0.0, 1.0, 0.0])
 _VEC2_DIM = 2
 _VEC3_DIM = 3
 _VEC4_DIM = 4
@@ -568,6 +570,24 @@ def orthogonalize_tangents(
     if not bool(ok.all()):
         unit[~ok] = analytic_meridian_tangent(n_unit[~ok], up_axis)
     return unit
+
+
+def unit_tangents(
+    normals: NDArray[Any],
+    width: int,
+    basis: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
+) -> NDArray[np.float32]:
+    """Unit tangents of `width` 3, or 4 with the handedness, square to `normals`.
+
+    They run along U of the UV `basis` that `uv_corner_basis` gives, or along X without one.
+    """
+    given = np.asarray(normals, dtype=np.float64)
+    along, across = basis or (np.broadcast_to(_AXIS_X, given.shape), np.zeros_like(given))
+    tangents = orthogonalize_tangents(along, given, _AXIS_Y)
+    if width == _VEC4_DIM:
+        turned = np.einsum("ij,ij->i", np.cross(given, tangents), across) < 0.0
+        tangents = np.column_stack([tangents, np.where(turned, -1.0, 1.0)])
+    return tangents.astype(np.float32)
 
 
 def tangent_pair(

@@ -315,10 +315,17 @@ def test_blended_normals_stay_unit_across_uv_seam(*, bake: bool) -> None:
 
 
 def test_shading_normal_standard_transfer_and_pose_rigid() -> None:
-    from kata.core import packing, standard, transfer  # noqa: PLC0415
+    from kata.core import packing, standard  # noqa: PLC0415
+    from kata.geometry import transfer  # noqa: PLC0415
 
     spec = standard.attribute(standard.GEOMETRY["corner"], "shading_normal")
-    assert spec == {"type": "float32", "width": 3, "transfer": "linear", "unit": True, "transform": "normal"}
+    assert {
+        "type": "float32",
+        "width": 3,
+        "transfer": "linear",
+        "unit": True,
+        "transform": "normal",
+    }.items() <= spec.items()
 
     g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2]).replace(
         corner={"shading_normal": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}

@@ -10,16 +10,16 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import packing, selection, transfer
+from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
 from kata.core.value import Data, Geometry, Skeleton
+from kata.geometry import transfer
 from kata.kernels import native
 from kata.kernels import skin as skin_kernel
 from kata.kernels import spring as spring_kernel
 from kata.kernels import strands as strand_kernel
 from kata.kernels.cage import split_components
 from kata.kernels.mesh import extract as mesh_extract
-from kata.kernels.mesh import topology as mesh_topology
 
 _INFLUENCES = 4
 _WORST_TRANSFERS = 16
@@ -791,7 +791,7 @@ def strand_trial(  # noqa: PLR0913
 
 def _beyond(geometry: Geometry, joint: str, line: NDArray[np.intp], toward: NDArray[Any]) -> NDArray[np.bool_]:
     """The points past a closed line of point row pairs, on the side of it that `toward` points to, with the line."""
-    tables = mesh_topology.MeshTables(geometry.point, geometry.corner, geometry.face, geometry.edge, geometry.whole)
+    tables = transfer.tables(geometry)
     try:
         far = mesh_extract.mask_past_line(tables, line, toward)
     except ValueError as err:

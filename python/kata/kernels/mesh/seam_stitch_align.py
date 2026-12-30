@@ -22,13 +22,10 @@ if TYPE_CHECKING:
 _MAT4_DIM = 4
 _TANGENT4_DIM = 4
 _UV_DIM = 2
-_MORPH_PREFIX = "morph/"
 _TIE_REL_TOL = 1e-3
 _TIE_ABS_TOL = 1e-6
 _MIN_ROT_TRACE = -1.0
 _MAX_ROT_TRACE = 3.0
-_POINT_NORMAL_COLS = ("normal", "outline_normal", "curve_normal")
-_CORNER_NORMAL_COLS = ("normal", "shading_normal")
 
 
 def _rotation_angle(rot: NDArray[np.float64]) -> float:
@@ -124,28 +121,6 @@ def _transform_tangents_f32(raw: NDArray[Any], linear: NDArray[np.float64]) -> N
     return xyz
 
 
-def _transform_point_table(
-    point: Mapping[str, Any],
-    linear: NDArray[np.float64],
-    trans: NDArray[np.float64],
-    normal_mat: NDArray[np.float64],
-) -> dict[str, Any]:
-    updates: dict[str, Any] = {
-        "position": (np.asarray(point["position"], dtype=np.float64) @ linear.T + trans).astype(np.float32)
-    }
-    if "rest" in point:
-        updates["rest"] = (np.asarray(point["rest"], dtype=np.float64) @ linear.T + trans).astype(np.float32)
-    for key, val in point.items():
-        if key.startswith(_MORPH_PREFIX):
-            updates[key] = (np.asarray(val, dtype=np.float64) @ linear.T).astype(np.float32)
-    for key in _POINT_NORMAL_COLS:
-        if key in point:
-            updates[key] = _transform_normals_f32(point[key], normal_mat)
-    if "tangent" in point:
-        updates["tangent"] = _transform_tangents_f32(point["tangent"], linear)
-    return updates
-
-
 def transform_changes(
     tables: SeamMesh,
     matrix: NDArray[np.float64],
@@ -157,18 +132,17 @@ def transform_changes(
     trans = matrix[:3, 3].astype(np.float64)
     normal_mat = np.linalg.inv(linear).T
 
-    point_updates = _transform_point_table(tables.point, linear, trans, normal_mat)
-    corner_updates: dict[str, Any] = {
-        key: _transform_normals_f32(tables.corner[key], normal_mat)
-        for key in _CORNER_NORMAL_COLS
-        if key in tables.corner
-    }
-    if "tangent" in tables.corner:
-        corner_updates["tangent"] = _transform_tangents_f32(tables.corner["tangent"], linear)
-
-    changes: dict[str, dict[str, Any]] = {"point": point_updates}
-    if corner_updates:
-        changes["corner"] = corner_updates
+    changes: dict[str, dict[str, Any]] = {"point": {}, "corner": {}}
+    for element, updates in changes.items():
+        for name, column in getattr(tables, element).items():
+            rule = tables.rule(element, name)
+            if rule.get("transform") == "normal":
+                updates[name] = _transform_normals_f32(column, normal_mat)
+            elif rule.get("transform") == "tangent":
+                updates[name] = _transform_tangents_f32(column, linear)
+            elif "space" in rule:
+                moved = np.asarray(column, dtype=np.float64) @ linear.T
+                updates[name] = (moved + trans if rule["space"] == "position" else moved).astype(np.float32)
     return changes
 
 

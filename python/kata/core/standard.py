@@ -1,7 +1,14 @@
 """The attribute table, and the versions a recipe records: the table's own and the delivery protocol's.
 
 A column's entry gives its type, its width (the shape of one row, none for any) and its transfer rule. `morph/*`
-stands for every column named `morph/<name>`.
+stands for every column named `morph/<name>`. Every edit of a mesh takes a column along by these, as they apply:
+
+- `default`: what an element has that has no value. `fill`: what one gets that was never given the column, where it is
+  not known that it has none, so `combine` tells of it.
+- `unit`: blended rows are unit vectors again. `seam`: `max` keeps the largest value where elements become one.
+- `transform` (`normal`, `tangent`) or `space` (`position`, `vector`): what the column is in XYZ, and so how it moves,
+  turns and mirrors. `sided`: it follows the outer side of the faces, so it changes sign when they turn over.
+- `merge`: `offset` for numbers that count in one part and move on when parts join.
 """
 
 import json

@@ -13,7 +13,7 @@ from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh import weld as mesh_weld
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from numpy.typing import NDArray
 
@@ -30,7 +30,6 @@ class AssembleOptions:
     validate_seams: bool
     tag_parts: bool
     subd_evaluator: NamedSubdEvaluator | None
-    whole_policies: Mapping[str, mesh_combine.WholePolicy]
 
 
 def combine_pair(
@@ -38,7 +37,6 @@ def combine_pair(
     tables: list[mesh_topology.MeshTables],
     weld: mesh_weld.WeldResult,
     remap_skin_joints: SkinRemapFn,
-    whole_policies: Mapping[str, mesh_combine.WholePolicy],
 ) -> tuple[dict[str, Any], list[str]]:
     """Combine two sides of a seam or bridge without renaming the first mesh's stable IDs."""
 
@@ -57,7 +55,7 @@ def combine_pair(
     corner = mesh_combine.combine_corners(ctx, offsets, weld.remap)
     face, materials, _, remaps = mesh_combine.combine_faces(ctx, face_ids, tag_parts=False, discrete_offsets=discrete)
     edge = mesh_combine.combine_edges(ctx, offsets, weld.remap, differing, tag_parts=False)
-    whole = mesh_combine.combine_whole(ctx, remaps, (joints, materials), whole_policies)
+    whole = mesh_combine.combine_whole(ctx, remaps, (joints, materials))
     return {"point": point, "corner": corner, "face": face, "edge": edge, "whole": whole}, ctx.warnings
 
 
@@ -107,9 +105,7 @@ def assemble_combined(
         ctx, derived_face_ids, tag_parts=options.tag_parts, discrete_offsets=discrete_offsets
     )
     edge = mesh_combine.combine_edges(ctx, pt_offsets, weld_res.remap, differing, tag_parts=options.tag_parts)
-    whole = mesh_combine.combine_whole(
-        ctx, face_id_remaps, (unified_joints, unified_mats), options.whole_policies, tag_parts=options.tag_parts
-    )
+    whole = mesh_combine.combine_whole(ctx, face_id_remaps, (unified_joints, unified_mats), tag_parts=options.tag_parts)
 
     seams: list[dict[str, Any]] | None = None
     if options.validate_seams and options.tol is not None:
