@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DVec2, DVec3};
-use kata_lib::intersect::{intersecting_faces, self_intersecting_faces, surface};
+use kata_lib::intersect::{Surface, intersecting_faces, self_intersecting_faces, surface};
 use kata_model::{Mesh, protocol::protocol};
 
 use super::frame::Eye;
@@ -11,10 +11,14 @@ const BACKING_COLS: usize = 10;
 const GRID_DIM: usize = 32;
 const CLEAR_ROUNDS: usize = 48;
 const SHIFT_EPS_SQ: f64 = 1e-12;
+const BLINK_ARC_WEIGHTS: [f64; 7] = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
 const DERIVED_COMPOUNDS: &[(&str, &[(&str, f64)])] = &[
     ("mouth.open_smile", &[("mouth.open", 0.5), ("mouth.smile", 0.5)]),
     ("mouth.surprised", &[("mouth.oh", 1.0)]),
-    (super::lids::HALF, &[(super::lids::BLINK, 0.5), ("eye.blink_arc", 1.0)]),
+    (
+        super::lids::HALF,
+        &[(super::lids::BLINK, 0.5), (super::motion::BLINK_ARC, 1.0)],
+    ),
 ];
 const BLINK_BLEND_BROWS: &[&str] = &["brow.angry", "brow.sad", "brow.down", "brow.up"];
 
@@ -389,6 +393,10 @@ fn min_anterior_z(poses: &[SkinGrid], xy: DVec2) -> Option<f64> {
     z_min.is_finite().then_some(z_min)
 }
 
+fn min_any_anterior_z(poses: &[SkinGrid], xy: DVec2) -> Option<f64> {
+    poses.iter().filter_map(|grid| grid.hit(xy)).reduce(f64::min)
+}
+
 fn shrink_skirt_x(poses: &[SkinGrid], anchor: f64, target: f64, y: f64, skin_clear: f64, floor_z: f64) -> f64 {
     if (target - anchor).abs() <= 1e-4 {
         return anchor;
@@ -460,7 +468,7 @@ fn project_backing_row(row: &mut [DVec3], y: f64, params: &ClearParams<'_>) {
 
     // Clamp anterior roof behind all posed skin surfaces while preserving extra pullback.
     for c in [0, 1, 2, 6, 7, 8, 9] {
-        if let Some(z_skin) = min_anterior_z(poses, DVec2::new(row[c].x, y)) {
+        if let Some(z_skin) = min_any_anterior_z(poses, DVec2::new(row[c].x, y)) {
             row[c].z = row[c].z.min(z_skin - skin_clear);
         }
     }
@@ -477,11 +485,11 @@ fn project_backing_row(row: &mut [DVec3], y: f64, params: &ClearParams<'_>) {
         row[9].x = x9;
         row[7].x = rx + (x9 - rx) / 3.;
         row[8].x = rx + 2. * (x9 - rx) / 3.;
-        if let Some(z_skin) = min_anterior_z(poses, DVec2::new(rx, y)) {
+        if let Some(z_skin) = min_any_anterior_z(poses, DVec2::new(rx, y)) {
             row[6].z = row[6].z.max(row[5].z + 2e-4).min(z_skin - skin_clear);
         }
         for c in [7, 8, 9] {
-            if let Some(z_skin) = min_anterior_z(poses, DVec2::new(row[c].x, y)) {
+            if let Some(z_skin) = min_any_anterior_z(poses, DVec2::new(row[c].x, y)) {
                 row[c].z = row[c].z.min(z_skin - skin_clear);
             }
         }
@@ -499,7 +507,7 @@ fn project_backing_row(row: &mut [DVec3], y: f64, params: &ClearParams<'_>) {
         row[0].x = f64::midpoint(row[0].x, x2);
         row[1].x = f64::midpoint(row[0].x, x2);
         for c in [0, 1] {
-            if let Some(z_skin) = min_anterior_z(poses, DVec2::new(row[c].x, y)) {
+            if let Some(z_skin) = min_any_anterior_z(poses, DVec2::new(row[c].x, y)) {
                 row[c].z = row[c].z.min(z_skin - skin_clear);
             }
         }
@@ -799,59 +807,65 @@ fn push_distinct_shift(shifts: &mut Vec<Vec<DVec3>>, candidate: Vec<DVec3>, eps_
     }
 }
 
-impl Eye<'_> {
-    fn backing_shift_recipes(&self, face: &Mesh) -> Vec<ShiftRecipe> {
-        let other = if self.o.side == "L" { "R" } else { "L" };
-        let modes = [
-            ExpandSide::Bilateral(self.o.side, other),
-            ExpandSide::Single(self.o.side),
-            ExpandSide::Single(other),
-        ];
-        let catalog = MorphCatalog::new(face, self.o.side);
-        let mut seen = BTreeSet::new();
-        let mut recipes = Vec::new();
+fn shift_recipes(face: &Mesh, side: &str) -> Vec<ShiftRecipe> {
+    let other = if side == "L" { "R" } else { "L" };
+    let modes = [
+        ExpandSide::Bilateral(side, other),
+        ExpandSide::Single(side),
+        ExpandSide::Single(other),
+    ];
+    let catalog = MorphCatalog::new(face, side);
+    let mut seen = BTreeSet::new();
+    let mut recipes = Vec::new();
 
-        for (canon, name) in catalog.canon_names.iter().enumerate() {
-            if super::lids::parted(name).0 == "eye.blink_arc" {
-                continue;
-            }
-            catalog.push_recipe(&vec![(canon, 1.0)], &mut seen, &mut recipes);
+    for (canon, name) in catalog.canon_names.iter().enumerate() {
+        if super::lids::parted(name).0 == super::motion::BLINK_ARC {
+            continue;
         }
+        catalog.push_recipe(&vec![(canon, 1.0)], &mut seen, &mut recipes);
+    }
 
-        for mode in modes {
+    for mode in modes {
+        for w in BLINK_ARC_WEIGHTS {
             let mut blink = Vec::new();
             let mut arc = Vec::new();
-            catalog.expand_term(super::lids::BLINK, 0.5, mode, &mut blink);
-            catalog.expand_term("eye.blink_arc", 1.0, mode, &mut arc);
+            catalog.expand_term(super::lids::BLINK, w, mode, &mut blink);
+            catalog.expand_term(super::motion::BLINK_ARC, 4. * w * (1. - w), mode, &mut arc);
             if !blink.is_empty() && !arc.is_empty() {
-                let half = MorphCatalog::merge_groups(&[blink, arc]);
-                catalog.push_recipe(&half, &mut seen, &mut recipes);
+                let pose = MorphCatalog::merge_groups(&[blink, arc]);
+                catalog.push_recipe(&pose, &mut seen, &mut recipes);
             }
         }
+    }
 
-        for recipe in protocol().expressions.compounds.values() {
-            let has_partial = recipe.values().any(|&w| w != 0. && w.abs() < 1.);
-            for mode in modes {
-                catalog.push_compound_variants(recipe, mode, false, &mut seen, &mut recipes);
-                if has_partial {
-                    catalog.push_compound_variants(recipe, mode, true, &mut seen, &mut recipes);
-                }
+    for recipe in protocol().expressions.compounds.values() {
+        let has_partial = recipe.values().any(|&w| w != 0. && w.abs() < 1.);
+        for mode in modes {
+            catalog.push_compound_variants(recipe, mode, false, &mut seen, &mut recipes);
+            if has_partial {
+                catalog.push_compound_variants(recipe, mode, true, &mut seen, &mut recipes);
             }
         }
+    }
 
-        for &brow in BLINK_BLEND_BROWS {
-            for mode in modes {
-                let mut blink = Vec::new();
-                let mut brow_terms = Vec::new();
-                catalog.expand_term(super::lids::BLINK, 1.0, mode, &mut blink);
-                catalog.expand_term(brow, 1.0, mode, &mut brow_terms);
-                if !blink.is_empty() && !brow_terms.is_empty() {
-                    let pair = MorphCatalog::merge_groups(&[blink, brow_terms]);
-                    catalog.push_recipe(&pair, &mut seen, &mut recipes);
-                }
+    for &brow in BLINK_BLEND_BROWS {
+        for mode in modes {
+            let mut blink = Vec::new();
+            let mut brow_terms = Vec::new();
+            catalog.expand_term(super::lids::BLINK, 1.0, mode, &mut blink);
+            catalog.expand_term(brow, 1.0, mode, &mut brow_terms);
+            if !blink.is_empty() && !brow_terms.is_empty() {
+                let pair = MorphCatalog::merge_groups(&[blink, brow_terms]);
+                catalog.push_recipe(&pair, &mut seen, &mut recipes);
             }
         }
-        recipes
+    }
+    recipes
+}
+
+impl Eye<'_> {
+    fn backing_shift_recipes(&self, face: &Mesh) -> Vec<ShiftRecipe> {
+        shift_recipes(face, self.o.side)
     }
 
     fn local_zone(&self, face: &Mesh, recipes: &[ShiftRecipe], bounds: &BackingBox) -> LocalZone {
@@ -1318,11 +1332,98 @@ impl Eye<'_> {
         colliders
     }
 
+    fn apply_backing_pushes(xyz: &mut [DVec3], pushes: &[VertexPush], params: &ClearParams<'_>) {
+        for (vi, push) in pushes.iter().enumerate() {
+            xyz[vi].x += push.dx_pos - push.dx_neg;
+            xyz[vi].z += if push.block_dz_pos {
+                -push.dz_neg
+            } else {
+                push.dz_pos - push.dz_neg
+            };
+        }
+        for (r, &y) in params.ys.iter().enumerate() {
+            let row = &mut xyz[r * BACKING_COLS..(r + 1) * BACKING_COLS];
+            project_backing_row(row, y, params);
+        }
+    }
+
+    fn polish_anterior_headroom(
+        colliders: &[PoseCollider],
+        pose_surfs: &[Option<Surface>],
+        xyz: &mut [DVec3],
+        params: &ClearParams<'_>,
+        base_step: f64,
+    ) {
+        let rows = params.ys.len();
+        let has_exact_crossing = |pts: &[DVec3]| -> bool {
+            let tris = nondegenerate_strip(pts, rows, BACKING_COLS);
+            let pos: Vec<[f32; 3]> = pts.iter().map(|p| p.as_vec3().to_array()).collect();
+            let Some(surf) = surface(&pos, &tris) else {
+                return false;
+            };
+            if !self_intersecting_faces(&surf, 0.0).crossing.is_empty() {
+                return true;
+            }
+            pose_surfs
+                .iter()
+                .flatten()
+                .any(|f_surf| !intersecting_faces(&surf, f_surf, 0.0).crossing.is_empty())
+        };
+        let pad = super::motion::CLEAR;
+        let pad_step = base_step.max(pad);
+        for _ in 0..4 {
+            let active_tris = nondegenerate_strip(xyz, rows, BACKING_COLS);
+            let pad_pos: Vec<[f32; 3]> = xyz
+                .iter()
+                .enumerate()
+                .map(|(vi, p)| {
+                    let col = vi % BACKING_COLS;
+                    let dz = if matches!(col, 0..=2 | 6..=9) { pad } else { 0. };
+                    DVec3::new(p.x, p.y, p.z + dz).as_vec3().to_array()
+                })
+                .collect();
+            let Some(pad_surf) = surface(&pad_pos, &active_tris) else {
+                break;
+            };
+            let mut pushes = vec![VertexPush::default(); xyz.len()];
+            let mut any_hit = false;
+            for (surf_opt, collider) in pose_surfs.iter().zip(colliders) {
+                let Some(f_surf) = surf_opt.as_ref() else {
+                    continue;
+                };
+                for [bi, fi] in intersecting_faces(&pad_surf, f_surf, 0.0).crossing {
+                    let kind = collider.kinds[fi as usize];
+                    if matches!(kind, ColliderKind::Anterior(_)) {
+                        any_hit = true;
+                        for v in active_tris[bi as usize] {
+                            push_vertex(&mut pushes, xyz, v as usize, kind, pad_step, params.core_x);
+                        }
+                    }
+                }
+            }
+            if !any_hit {
+                break;
+            }
+            let mut cand = xyz.to_vec();
+            Self::apply_backing_pushes(&mut cand, &pushes, params);
+            if cand
+                .iter()
+                .zip(xyz.iter())
+                .all(|(a, b)| (*a - *b).length_squared() <= 1e-16)
+                || has_exact_crossing(&cand)
+            {
+                break;
+            }
+            xyz.copy_from_slice(&cand);
+        }
+    }
+
     fn clear_backing_crossings(colliders: &[PoseCollider], xyz: &mut [DVec3], params: &ClearParams<'_>) {
         let rows = params.ys.len();
         let pose_surfs: Vec<_> = colliders.iter().map(|c| surface(&c.positions, &c.indices)).collect();
         let base_step = super::motion::CLEAR.min(params.margin * 0.5).max(5e-4);
 
+        let mut phase1_clear = false;
         for iter in 0..CLEAR_ROUNDS {
             let active_tris = nondegenerate_strip(xyz, rows, BACKING_COLS);
             let b_pos: Vec<[f32; 3]> = xyz.iter().map(|p| p.as_vec3().to_array()).collect();
@@ -1363,20 +1464,14 @@ impl Eye<'_> {
                 }
             }
             if !any_hit {
+                phase1_clear = true;
                 break;
             }
-            for (vi, push) in pushes.iter().enumerate() {
-                xyz[vi].x += push.dx_pos - push.dx_neg;
-                xyz[vi].z += if push.block_dz_pos {
-                    -push.dz_neg
-                } else {
-                    push.dz_pos - push.dz_neg
-                };
-            }
-            for (r, &y) in params.ys.iter().enumerate() {
-                let row = &mut xyz[r * BACKING_COLS..(r + 1) * BACKING_COLS];
-                project_backing_row(row, y, params);
-            }
+            Self::apply_backing_pushes(xyz, &pushes, params);
+        }
+        if phase1_clear {
+            // Keep at least `CLEAR` anterior headroom behind sampled poses so quadratic arc bulges stay clear.
+            Self::polish_anterior_headroom(colliders, &pose_surfs, xyz, params, base_step);
         }
     }
 
@@ -1866,5 +1961,98 @@ mod tests {
             ("eye.blink_arc.L", 1000),
             ("mouth.smile", 1000),
         ]));
+    }
+
+    #[test]
+    fn shift_recipes_emits_dyadic_blink_arc_samples_symmetrically_and_order_invariantly() {
+        let make_face = |names: &[&str]| {
+            let mut face = Mesh::default();
+            for &name in names {
+                face.morphs.push((
+                    name.to_owned(),
+                    kata_model::Morph {
+                        positions: Vec::new().into(),
+                        normals: None,
+                    },
+                ));
+            }
+            face
+        };
+        let named = |face: &Mesh, recipes: &[ShiftRecipe]| -> Vec<Vec<(String, i64)>> {
+            recipes
+                .iter()
+                .map(|r| {
+                    r.iter()
+                        .map(|&(idx, w)| (face.morphs[idx].0.clone(), (w * 10_000.0).round() as i64))
+                        .collect()
+                })
+                .collect()
+        };
+        let swap_side = |s: &str| match super::super::lids::parted(s) {
+            (stem, Some("L")) => format!("{stem}.R"),
+            (stem, Some("R")) => format!("{stem}.L"),
+            _ => s.to_owned(),
+        };
+
+        let sided = make_face(&["eye.blink.L", "eye.blink.R", "eye.blink_arc.L", "eye.blink_arc.R"]);
+        let left = named(&sided, &shift_recipes(&sided, "L"));
+        let right = named(&sided, &shift_recipes(&sided, "R"));
+        let expected_weights = [
+            (1250, 4375),
+            (2500, 7500),
+            (3750, 9375),
+            (5000, 10_000),
+            (6250, 9375),
+            (7500, 7500),
+            (8750, 4375),
+        ];
+        for (bw, aw) in expected_weights {
+            for expected in [
+                vec![
+                    ("eye.blink.L".to_owned(), bw),
+                    ("eye.blink.R".to_owned(), bw),
+                    ("eye.blink_arc.L".to_owned(), aw),
+                    ("eye.blink_arc.R".to_owned(), aw),
+                ],
+                vec![("eye.blink.L".to_owned(), bw), ("eye.blink_arc.L".to_owned(), aw)],
+                vec![("eye.blink.R".to_owned(), bw), ("eye.blink_arc.R".to_owned(), aw)],
+            ] {
+                assert!(left.contains(&expected), "missing {expected:?}");
+            }
+        }
+        // Canonical order on L and R must mirror identically when swapping .L <-> .R.
+        let mirrored_left: Vec<Vec<(String, i64)>> = left
+            .iter()
+            .map(|r| r.iter().map(|(n, w)| (swap_side(n), *w)).collect())
+            .collect();
+        assert_eq!(mirrored_left, right);
+
+        // Shuffled input morph order must produce identical canonical recipes.
+        let shuffled = make_face(&["eye.blink_arc.R", "eye.blink.R", "eye.blink_arc.L", "eye.blink.L"]);
+        assert_eq!(named(&shuffled, &shift_recipes(&shuffled, "L")), left);
+        assert_eq!(named(&shuffled, &shift_recipes(&shuffled, "R")), right);
+
+        // Unsided blink + blink_arc emits each quadratic arc sample once.
+        let unsided = make_face(&["eye.blink", "eye.blink_arc"]);
+        let unsided_recipes = named(&unsided, &shift_recipes(&unsided, "L"));
+        for (bw, aw) in expected_weights {
+            let expected = vec![("eye.blink".to_owned(), bw), ("eye.blink_arc".to_owned(), aw)];
+            assert_eq!(
+                unsided_recipes.iter().filter(|r| **r == expected).count(),
+                1,
+                "expected single copy of {expected:?}"
+            );
+        }
+
+        // Without eye.blink_arc, only linear single-state blink recipes are emitted.
+        let linear_only = make_face(&["eye.blink.L", "eye.blink.R"]);
+        let linear_recipes = named(&linear_only, &shift_recipes(&linear_only, "L"));
+        assert_eq!(
+            linear_recipes,
+            vec![
+                vec![("eye.blink.L".to_owned(), 10_000)],
+                vec![("eye.blink.R".to_owned(), 10_000)],
+            ]
+        );
     }
 }

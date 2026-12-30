@@ -354,6 +354,32 @@ def active_mixes(surface: Surface, names: set[str]) -> list[tuple[tuple[str, flo
     return sorted(dict.fromkeys(raw), key=len)
 
 
+def max_clearance_shift(
+    rest_shift: Array,
+    morph_deltas: Mapping[str, Array],
+    surface: Surface,
+    active_set: set[str],
+    mixes: Sequence[tuple[tuple[str, float], ...]] | None = None,
+) -> float:
+    """Maximum forward clearance shift across rest, single morphs, blink arcs, and active mixes."""
+    peak = float(rest_shift.max(initial=0.0))
+    for delta in morph_deltas.values():
+        peak = max(peak, float((rest_shift + delta).max(initial=0.0)))
+    for linear, arc in surface.arc_pairs:
+        if linear in active_set and arc in active_set:
+            d_lin, d_arc = morph_deltas[linear], morph_deltas[arc]
+            if np.any(d_lin) or np.any(d_arc):
+                for w in ARC_WEIGHTS:
+                    peak = max(peak, float((rest_shift + w * d_lin + 4.0 * w * (1.0 - w) * d_arc).max(initial=0.0)))
+    checked = active_mixes(surface, active_set) if mixes is None else mixes
+    for mix in checked:
+        comb = rest_shift.copy()
+        for m, w in mix:
+            comb += w * morph_deltas[m]
+        peak = max(peak, float(comb.max(initial=0.0)))
+    return peak
+
+
 def batch_cross_shifts(
     poses: Sequence[tuple[Array, Sequence[tuple[Array, NDArray[np.uint32]]]]],
     spec: CrossSpec,
