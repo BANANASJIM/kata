@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import garment, rig, surface, texture
+from kata.algorithms import garment, mesh, rig, surface, texture
 from kata.core import packing
 
 if TYPE_CHECKING:
@@ -1896,3 +1896,211 @@ def test_shell_atlas_from_tiled_source_and_open_boundary_runs(tmp_path: Path) ->
     imported, _ = kata.io.external.read(file)
     delivered = next(value for value in imported.values() if isinstance(value, kata.Geometry))
     _assert_atlas(delivered)
+
+
+def test_subd_fair_keep_selector_and_closed_loop() -> None:
+    # Non-vacuous 11x11 grid with a 4x4 closed ring (rows 3..7, cols 3..7) and raised plateau + center spike.
+    n = 11
+    rows = [[[x * 0.01, y * 0.01, 0.0] for x in range(n)] for y in range(n)]
+    cage = surface.subd_cage(rows)
+    ids = cage.point["id"].reshape(n, n)
+    ring_coords = [
+        (3, 3),
+        (3, 4),
+        (3, 5),
+        (3, 6),
+        (3, 7),
+        (4, 7),
+        (5, 7),
+        (6, 7),
+        (7, 7),
+        (7, 6),
+        (7, 5),
+        (7, 4),
+        (7, 3),
+        (6, 3),
+        (5, 3),
+        (4, 3),
+    ]
+    ring_ids = [int(ids[r, c]) for r, c in ring_coords]
+    pos = cage.point["position"].copy()
+    for r in range(3, 8):
+        for c in range(3, 8):
+            pos[r * n + c, 2] = 0.008
+    pos[5 * n + 5, 2] = 0.014
+    # Ripple along the left edge ending at closing edge (4, 3) -> (3, 3) so its 4-vertex strip has nonzero energy.
+    pos[4 * n + 3, 2] = 0.011
+    pos[5 * n + 3, 2] = 0.005
+    bumped = cage.replace(point={"position": pos})
+    bumped, _ = mesh.tag_region(bumped, "loop_a", line=ring_ids[:9])
+    bumped, _ = mesh.tag_region(bumped, "loop_b", line=[*ring_ids[8:], ring_ids[0]])
+    bumped, _ = mesh.tag_region(bumped, "closed_ring", line=ring_ids, closed=True)
+    base_fair = {"vertices": ids[1:-1, 1:-1].ravel().tolist(), "fair": 1.0, "hinge": 0.5, "max_move_m": 0.005}
+    fair_sel, rep_sel = surface.subd_fair(bumped, settings={**base_fair, "keep": [{"union": ["loop_a", "loop_b"]}]})
+    fair_named, rep_named = surface.subd_fair(bumped, settings={**base_fair, "keep": ["closed_ring"]})
+    fair_explicit, rep_explicit = surface.subd_fair(bumped, settings={**base_fair, "keep": [[*ring_ids, ring_ids[0]]]})
+    _, rep_open = surface.subd_fair(bumped, settings={**base_fair, "keep": [ring_ids]})
+
+    assert rep_sel["max_moved_m"] > 1e-4
+    np.testing.assert_allclose(fair_sel.point["position"], fair_explicit.point["position"], atol=1e-6)
+    np.testing.assert_allclose(fair_named.point["position"], fair_explicit.point["position"], atol=1e-6)
+    assert rep_sel["strip_energy_m2"] == pytest.approx(rep_explicit["strip_energy_m2"])
+    assert rep_named["strip_energy_m2"] == pytest.approx(rep_explicit["strip_energy_m2"])
+    assert rep_sel["before"] == rep_explicit["before"]
+    # Closing edge (4, 3) -> (3, 3) acts as a barrier edge, changing strip energy and hinge angles vs open chain.
+    assert rep_sel["strip_energy_m2"][0] != pytest.approx(rep_open["strip_energy_m2"][0])
+    assert rep_sel["before"] != rep_open["before"]
+
+
+def test_surface_clearance_settle_parting_and_shell_selectors() -> None:
+    # 1. clearance: face region and Selector in ids + 'region/' prefix in target region.
+    target = kata.Geometry.polygons(
+        [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]],
+        [[0, 1, 2], [0, 2, 3]],
+    ).replace(face={"region/lower": [True, False]})
+    sheet = kata.Geometry.polygons(
+        [
+            [0.2, 0.1, 0.01],
+            [0.8, 0.1, 0.01],
+            [0.8, 0.6, 0.01],
+            [0.2, 0.1, 0.01],
+            [0.8, 0.1, 0.01],
+            [0.8, 0.6, 0.01],
+        ],
+        [[0, 1, 2], [3, 4, 5]],
+        point_ids=[10, 20, 30, 40, 50, 60],
+    ).replace(face={"region/first": [True, False], "region/second": [False, True]})
+    clr_sel, rep_sel = surface.clearance(
+        sheet, target, clearance_m=0.05, region="region/lower", ids={"exclude": ["second"]}
+    )
+    clr_face, rep_face = surface.clearance(sheet, target, clearance_m=0.05, region="lower", ids="first")
+    assert rep_sel["moved"] == rep_face["moved"] == 3
+    np.testing.assert_array_equal(clr_sel.point["position"], clr_face.point["position"])
+
+    # UV-seam duplicate point["id"] (and split corner UVs) moves point 10 instead of dropping it; float IDs rejected.
+    seam_sheet = kata.Geometry.polygons(
+        [
+            [0.2, 0.1, 0.01],
+            [0.8, 0.1, 0.01],
+            [0.8, 0.6, 0.01],
+            [0.2, 0.1, 0.01],
+            [0.8, 0.6, 0.01],
+            [0.5, 0.4, 0.01],
+        ],
+        [[0, 1, 2], [3, 4, 5]],
+        point_ids=[10, 20, 30, 10, 30, 40],
+    )
+    clr_seam, rep_seam = surface.clearance(seam_sheet, target, clearance_m=0.05, ids=10)
+    assert rep_seam["moved"] == 1
+    np.testing.assert_allclose(clr_seam.point["position"][clr_seam.point["id"] == 10, 2], 0.05, atol=1e-6)
+    np.testing.assert_allclose(clr_seam.point["position"][clr_seam.point["id"] != 10, 2], 0.01, atol=1e-6)
+    uv_seam = kata.Geometry.polygons(
+        [[0.2, 0.1, 0.01], [0.8, 0.1, 0.01], [0.8, 0.6, 0.01], [0.5, 0.4, 0.01]],
+        [[0, 1, 2], [0, 2, 3]],
+        point_ids=[10, 20, 30, 40],
+    ).replace(corner={"uv": [[0, 0], [1, 0], [1, 1], [0.5, 0], [0.5, 1], [0, 1]]})
+    clr_uv, rep_uv = surface.clearance(uv_seam, target, clearance_m=0.05, ids=[10])
+    assert rep_uv["moved"] == 1
+    np.testing.assert_allclose(clr_uv.point["position"][0, 2], 0.05, atol=1e-6)
+    np.testing.assert_allclose(clr_uv.point["position"][1:, 2], 0.01, atol=1e-6)
+    for bad_id in (10.9, [10.9]):
+        with pytest.raises(TypeError, match="integer IDs"):
+            surface.clearance(seam_sheet, target, clearance_m=0.05, ids=bad_id)
+
+    # 2. surface_settle & surface_contact_review: named mobility keys + 'region/' contacts prefix.
+    body = _closed_box(half=0.5)
+    body = body.replace(face={"region/all": np.ones(len(body.face["id"]), dtype=bool)})
+    cloth = kata.Geometry.polygons(
+        [[-0.2, -0.2, 0.4375], [0.2, -0.2, 0.4375], [0.2, 0.2, 0.4375], [-0.2, 0.2, 0.4375]],
+        [[0, 1, 2], [0, 2, 3]],
+        point_ids=[101, 102, 103, 104],
+    )
+    cloth, _ = mesh.tag_region(cloth, "pin_edge", line=[101, 102])
+    contact_pref = {"part": "body", "region": "region/all", "side": "closed", "clearance": 0.0625}
+    contact_bare = {"part": "body", "region": "all", "side": "closed", "clearance": 0.0625}
+    settled_named, _ = surface.surface_settle(
+        cloth, contacts=[contact_pref], iterations=4, mobility={"pin_edge": 0.0, "103": 0.5}, stretch=0.0, body=body
+    )
+    settled_ids, _ = surface.surface_settle(
+        cloth,
+        contacts=[contact_bare],
+        iterations=4,
+        mobility={101: 0.0, 102: 0.0, 103: 0.5},
+        stretch=0.0,
+        body=body,
+    )
+    assert contact_pref["region"] == "region/all"
+    np.testing.assert_array_equal(settled_named.point["position"], settled_ids.point["position"])
+    rev_pref = surface.surface_contact_review(cloth, contacts=[contact_pref], body=body)
+    rev_bare = surface.surface_contact_review(cloth, contacts=[contact_bare], body=body)
+    assert rev_pref == rev_bare
+
+
+def test_surface_parting_edges_and_shell_selectors() -> None:
+    # vector_heat_field & surface_trace_guides: named line & edge Selector parting_edges.
+    pts = [[x * 0.1, y * 0.1, 0.0] for y in range(4) for x in range(4)]
+    tris = [
+        tri
+        for y in range(3)
+        for x in range(3)
+        for a, b, c, d in [(y * 4 + x, y * 4 + x + 1, (y + 1) * 4 + x + 1, (y + 1) * 4 + x)]
+        for tri in ([a, b, c], [a, c, d])
+    ]
+    heat_sheet = kata.Geometry.polygons(pts, tris, point_ids=list(range(100, 116)))
+    heat_sheet, _ = mesh.tag_region(heat_sheet, "part_lo", line=[102, 106])
+    heat_sheet, _ = mesh.tag_region(heat_sheet, "part_hi", line=[106, 110, 114])
+    heat_sheet, _ = mesh.tag_region(heat_sheet, "part_full", line=[102, 106, 110, 114])
+    constraints = [([0.05, 0.15, 0.0], [0.0, 1.0, 0.0]), ([0.25, 0.15, 0.0], [0.0, -1.0, 0.0])]
+    explicit_pairs = [(102, 106), (106, 110), (110, 114)]
+    vf_ids = surface.vector_heat_field(heat_sheet, constraints, parting_edges=explicit_pairs, level="corner")
+    vf_name = surface.vector_heat_field(heat_sheet, constraints, parting_edges="region/part_full", level="corner")
+    vf_sel = surface.vector_heat_field(
+        heat_sheet, constraints, parting_edges={"union": ["part_lo", "part_hi"]}, level="corner"
+    )
+    np.testing.assert_allclose(vf_name, vf_ids, atol=1e-6)
+    np.testing.assert_allclose(vf_sel, vf_ids, atol=1e-6)
+
+    tr_ids, _ = surface.surface_trace_guides(
+        heat_sheet,
+        roots=[[0.05, 0.15, 0.0], [0.25, 0.15, 0.0]],
+        field_constraints=constraints,
+        parting_edges=explicit_pairs,
+        length_m=0.1,
+        step_m=0.05,
+    )
+    tr_sel, _ = surface.surface_trace_guides(
+        heat_sheet,
+        roots=[[0.05, 0.15, 0.0], [0.25, 0.15, 0.0]],
+        field_constraints=constraints,
+        parting_edges={"union": ["part_lo", "part_hi"]},
+        length_m=0.1,
+        step_m=0.05,
+    )
+    np.testing.assert_allclose(tr_sel.point["position"], tr_ids.point["position"], atol=1e-6)
+    with pytest.raises(TypeError, match="parting_edges"):
+        surface.vector_heat_field(heat_sheet, constraints, parting_edges=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="parting_edges"):
+        surface.surface_trace_guides(
+            heat_sheet,
+            roots=[[0.05, 0.15, 0.0]],
+            field_constraints=constraints,
+            parting_edges=1,
+        )
+
+    # 5. surface_shell rim Selector and kata.spec coverage.
+    sq = surface.subd_cage([[[0, 0, 0], [1, 0, 0]], [[0, 1, 0], [1, 1, 0]]])
+    sq, _ = mesh.tag_region(sq, "bot", line=[int(sq.point["id"][0]), int(sq.point["id"][1])])
+    sh_sel, _ = surface.surface_shell(sq, thickness_m=0.05, rim={"union": ["bot"]})
+    sh_name, _ = surface.surface_shell(sq, thickness_m=0.05, rim="bot")
+    assert int(sh_sel.face["region/rim"].sum()) == int(sh_name.face["region/rim"].sum()) == 1
+
+    for algo_id in (
+        "subd_fit",
+        "subd_measure",
+        "subd_fair",
+        "surface_shell",
+        "clearance",
+        "vector_heat_field",
+        "surface_trace_guides",
+    ):
+        assert "Selector" in kata.spec(algo_id)["schemas"], algo_id

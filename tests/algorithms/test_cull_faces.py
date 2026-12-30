@@ -885,3 +885,50 @@ def test_cull_faces_renders_identically_behind_garment() -> None:
     before_img = kata.render({"body": body, "tunic": tunic}, cam, look=look, size=(256, 320)).images["color"].pixels
     after_img = kata.render({"body": culled, "tunic": tunic}, cam, look=look, size=(256, 320)).images["color"].pixels
     assert float(np.abs(before_img.astype(np.int16) - after_img.astype(np.int16)).mean()) < 0.25
+
+
+def test_cull_faces_protect_selector_algebra_and_errors() -> None:
+    body = _open_cylinder(0.10, (0.0, 1.0), sides=8, rings=4)
+    sleeve = _open_cylinder(0.12, (-0.1, 1.1), sides=8, rings=2)
+    n_faces = len(body.face["id"])
+    ring_idx = np.arange(n_faces) // 8
+    fids = body.face["id"].tolist()
+    tagged = body.replace(
+        face={
+            "region/low": ring_idx < 2,
+            "region/mid": (ring_idx >= 1) & (ring_idx <= 2),
+        }
+    )
+    ring2_pts = body.point["id"][16:24].tolist()
+    tagged, _ = mesh.tag_region(tagged, "waist", line=ring2_pts, closed=True)
+
+    # union + exclude on face regions and face IDs.
+    _, rep_union = mesh.cull_faces(
+        tagged,
+        sleeve,
+        mode="rays",
+        protect={"union": ["low", "mid"], "exclude": ["region/mid"]},
+    )
+    assert rep_union["protected_faces"] == 8
+    assert rep_union["removed_faces"] == 24
+
+    # intersect face region with named line (touches rings 1 & 2; intersected with low -> ring 1 only = 8 faces).
+    _, rep_inter = mesh.cull_faces(
+        tagged,
+        sleeve,
+        mode="rays",
+        protect={"intersect": ["low", "waist"]},
+    )
+    assert rep_inter["protected_faces"] == 8
+
+    # exclude alone complements against all faces.
+    _, rep_excl = mesh.cull_faces(tagged, sleeve, mode="rays", protect={"exclude": ["low", fids[16]]})
+    assert rep_excl["protected_faces"] == n_faces - 17
+
+    # Invalid selectors and unknown IDs raise actionable errors.
+    with pytest.raises(ValueError, match="protect"):
+        mesh.cull_faces(tagged, sleeve, mode="rays", protect={})
+    with pytest.raises(ValueError, match="unknown face ID"):
+        mesh.cull_faces(tagged, sleeve, mode="rays", protect={"union": [999_999]})
+    with pytest.raises(TypeError, match="protect"):
+        mesh.cull_faces(tagged, sleeve, mode="rays", protect={"union": [True]})

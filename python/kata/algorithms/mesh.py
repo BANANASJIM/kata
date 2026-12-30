@@ -142,13 +142,14 @@ def flip_caps(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
 
 @register(id="flip_faces")
 def flip_faces(
-    geometry: Geometry, *, faces: str | Sequence[int] | NDArray[np.uint64] | None = None
+    geometry: Geometry, *, faces: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None
 ) -> tuple[Geometry, dict[str, Any]]:
     """Turn faces over, so that they look the other way: reverse their winding and flip their normals.
 
     For a part that `kata.render` says turns inward, or a piece that was made with its rows or sections the other way
-    round. `faces` are stable IDs or names of regions; without it every face turns. Shape, IDs, names, UVs and morphs
-    stay. A tangent keeps its direction and changes its handedness. The report has `faces`, how many turned.
+    round. `faces` are stable IDs, names of regions, or a `Selector` expression; without it every face turns. Shape,
+    IDs, names, UVs and morphs stay. A tangent keeps its direction and changes its handedness. The report has `faces`,
+    how many turned.
     See also: `mirror`, which turns faces as it reflects them, and `flip_caps`, which moves edges.
 
     >>> from kata.core.value import Geometry
@@ -220,11 +221,14 @@ def boundary_loops(geometry: Geometry) -> list[NDArray[np.uint64]]:
 
 
 @query(id="locate")
-def locate(geometry: Geometry, faces: str | Sequence[int | str] | ArrayLike) -> list[dict[str, Any]]:
+def locate(
+    geometry: Geometry, faces: str | Sequence[int | str] | selection.Selector | ArrayLike
+) -> list[dict[str, Any]]:
     """Tell which place of the model faces are, and how to look at it: for the IDs a report or a query gives.
 
-    `faces` are stable IDs, as in `folded_face_ids` of `surface.subd_fit` or from `intersecting_faces`, or names of
-    face regions. The result has one entry for each patch of faces that touch, the largest first:
+    `faces` are stable IDs, as in `folded_face_ids` of `surface.subd_fit` or from `intersecting_faces`, names of
+    face regions, or a `Selector` expression. The result has one entry for each patch of faces that touch, the largest
+    first:
 
     - `faces`, their IDs, and `size_m`, how far the patch reaches across;
     - `regions`, the names of the face regions it is in, and `lines`, the nearest named lines and how far they are in
@@ -423,8 +427,8 @@ def _seam_check(  # noqa: PLR0913
     a: Geometry,
     b: Geometry,
     *,
-    loop_a: str | ArrayLike | None = None,
-    loop_b: str | ArrayLike | None = None,
+    loop_a: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
+    loop_b: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
     tolerance_m: float = 1e-5,
     check_subd: bool = False,
     partial: bool = False,
@@ -452,8 +456,8 @@ def seam_check(  # noqa: PLR0913
     a: Geometry,
     b: Geometry,
     *,
-    loop_a: str | ArrayLike | None = None,
-    loop_b: str | ArrayLike | None = None,
+    loop_a: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
+    loop_b: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
     tolerance_m: float = 1e-5,
     check_subd: bool = False,
     partial: bool = False,
@@ -463,8 +467,8 @@ def seam_check(  # noqa: PLR0913
 
     Extracts open polygon boundary loops when `loop_a` or `loop_b` is omitted, aligns full closed loops by
     default (`partial=False`), or inspects shared partial boundary chains when `partial=True` (for example a
-    mirrored half-mesh with an open rim). Explicit loops are names of lines, or ordered stable point IDs as
-    `boundary_loops` returns.
+    mirrored half-mesh with an open rim). Explicit loops are names of lines, edge `Selector` expressions, or
+    ordered stable point IDs as `boundary_loops` returns.
     Checks positions, normals, UVs, joint-name skin weights, simulated weld topology (including `expected_open_loops`
     when provided), and optional Catmull-Clark boundary agreement.
 
@@ -510,8 +514,8 @@ def seam_sync(  # noqa: PLR0913
     source: Geometry,
     target: Geometry,
     *,
-    source_loop: str | ArrayLike | None = None,
-    target_loop: str | ArrayLike | None = None,
+    source_loop: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
+    target_loop: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
     sync_position: bool = True,
     position_blend: float = 1.0,
     sync_normal: bool = True,
@@ -524,7 +528,8 @@ def seam_sync(  # noqa: PLR0913
     """Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes.
 
     Performs one-sided synchronization (leaving `source` untouched): automatically pairs the closest open boundary
-    loops (or uses `source_loop` / `target_loop`, each a named line or ordered stable point IDs), supporting exact 1:1
+    loops (or uses `source_loop` / `target_loop`, each a named line, edge `Selector` expression, or ordered stable
+    point IDs), supporting exact 1:1
     vertex-count parity and integer subdivision parity (such as `30v <-> 120v`) evaluated along the smooth closed
     Catmull-Clark limit curve of `source`, including its `corner_sharpness` and creases. Optionally blends boundary
     positions (`position_blend`, updating `point["rest"]` consistently when present) and gives the seam the
@@ -602,8 +607,8 @@ def stitch_seam(  # noqa: PLR0913
     host: Geometry,
     part: Geometry,
     *,
-    host_loop: str | ArrayLike | None = None,
-    part_loop: str | ArrayLike | None = None,
+    host_loop: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
+    part_loop: str | Sequence[str] | selection.Selector | ArrayLike | None = None,
     align: Literal["similarity", "rigid", "none"] = "similarity",
     mode: Literal["weld", "keep_split"] = "weld",
     balance: float = 0.0,
@@ -615,8 +620,9 @@ def stitch_seam(  # noqa: PLR0913
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`.
 
-    Pairs open boundary loops automatically (or resolves explicit `host_loop` / `part_loop` named lines or stable
-    point IDs) with manifold winding alignment, supporting 1:1 parity and `2^k` Catmull-Clark parity in
+    Pairs open boundary loops automatically (or resolves explicit `host_loop` / `part_loop` named lines, edge
+    `Selector` expressions, or stable point IDs) with manifold winding alignment, supporting 1:1 parity and `2^k`
+    Catmull-Clark parity in
     `mode="keep_split"` with `check_subd=True`. Fits a proper `"rigid"` or `"similarity"` 4x4 transform mapping
     `part_loop` onto `host_loop` (returned in `report["transform"]` for `rig.attach_joints` and rigid accessories),
     blends boundary positions by `balance` (`0.0` keeps `host` fixed, `0.5` meets at the midpoint) over
@@ -940,13 +946,20 @@ def combine(
 
 
 def _parse_seam_mask(
-    geometry: Geometry, seam: str | Sequence[int] | NDArray[np.uint64], keep_point: int | str
+    geometry: Geometry,
+    seam: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector,
+    keep_point: int | str | selection.Selector,
 ) -> NDArray[np.bool_]:
     ids, _ = selection.chain_ids(geometry, seam, label="seam")
     seam_ids = packing.parse_uint64_ids(ids, name="seam", allow_empty=False)
     mesh_extract.validate_seam_ids(seam_ids)
-    if isinstance(keep_point, str):
-        keep_point = selection.point_ids(geometry, keep_point, label="keep_point")[0]
+    if isinstance(keep_point, str | Mapping):
+        resolved = selection.point_ids(geometry, keep_point, label="keep_point", allow_face_regions=True)
+        if not resolved:
+            message = f"keep_point: {keep_point!r} selected no points"
+            raise ValueError(message)
+        seam_set = {int(pid) for pid in seam_ids.tolist()}
+        keep_point = next((pid for pid in resolved if int(pid) not in seam_set), resolved[0])
     if isinstance(keep_point, bool | np.bool_) or not isinstance(keep_point, int | np.integer):
         message = f"keep_point must be a single non-negative integer point ID, got {keep_point!r}"
         raise TypeError(message)
@@ -958,15 +971,18 @@ def _parse_seam_mask(
 def extract_faces(
     geometry: Geometry,
     *,
-    faces: str | Sequence[int] | NDArray[np.uint64] | None = None,
+    faces: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
-    seam: str | Sequence[int] | NDArray[np.uint64] | None = None,
-    keep_point: int | str | None = None,
+    seam: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
+    keep_point: int | str | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Extract a face subset by stable face IDs, a named face region, or a closed seam loop and kept point.
+    """Extract a face subset by face IDs, a named face region, a `Selector`, or a seam loop and kept point.
 
-    Compacts surviving points, remaps `corner["point"]` and surviving `edge` rows, and preserves all remaining
-    point, corner, face, edge and whole attributes (filtering `whole["landmarks"]` to surviving faces).
+    `faces` accepts stable face IDs, face region names, or a face `Selector`. `seam` accepts ordered point IDs,
+    named line(s), or an edge `Selector`, paired with `keep_point` (a point ID, landmark/line/face-region name,
+    or point `Selector`). Compacts surviving points, remaps `corner["point"]` and surviving `edge` rows, and
+    preserves all remaining point, corner, face, edge and whole attributes (filtering `whole["landmarks"]` to
+    surviving faces).
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -1134,22 +1150,42 @@ def _protect_named_mask(geometry: Geometry, name: str) -> NDArray[np.bool_]:
     return mask
 
 
+def _protect_selector_mask(geometry: Geometry, protect: Mapping[str, Any]) -> NDArray[np.bool_]:
+    n_faces = len(geometry.face["size"])
+    mask = np.zeros(n_faces, dtype=bool)
+
+    def resolve(item: Any) -> set[int]:
+        if isinstance(item, str):
+            return set(np.flatnonzero(_protect_named_mask(geometry, item)).tolist())
+        rows, _ = selection.lookup_ids(
+            geometry.face["id"], item, name="protect", label="face", allow_empty=False, allow_scalar=True
+        )
+        return set(rows.tolist())
+
+    selected = selection.select(protect, set(range(n_faces)), resolve, "protect")
+    if selected:
+        mask[list(selected)] = True
+    return mask
+
+
 def _resolve_protect_mask(
     geometry: Geometry,
-    protect: str | Sequence[int | str] | NDArray[np.uint64] | None,
+    protect: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None,
 ) -> NDArray[np.bool_]:
     mask = np.zeros(len(geometry.face["size"]), dtype=bool)
     if protect is None:
         return mask
     if isinstance(protect, str):
         return _protect_named_mask(geometry, protect)
+    if isinstance(protect, Mapping):
+        return _protect_selector_mask(geometry, protect)
     if isinstance(protect, np.ndarray):
         rows, _ = selection.lookup_ids(geometry.face["id"], protect, name="protect", label="face", allow_empty=True)
         mask[rows] = True
         return mask
-    if isinstance(protect, bytes | bytearray | Mapping) or not isinstance(protect, Sequence):
+    if isinstance(protect, bytes | bytearray) or not isinstance(protect, Sequence):
         message = (
-            "protect must be a region/line name, face ID sequence, or mixed sequence of names and face IDs; "
+            "protect must be a region/line name, face ID sequence, mixed sequence of names and face IDs, or selector; "
             f"got {type(protect).__name__}"
         )
         raise TypeError(message)
@@ -1177,7 +1213,7 @@ def cull_faces(  # noqa: PLR0913
     coverage: float = 1.0,
     two_sided: bool = False,
     cover_region: str | Sequence[str] | None = None,
-    protect: str | Sequence[int | str] | NDArray[np.uint64] | None = None,
+    protect: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
     margin_rings: int = 0,
     tag_only: str | None = None,
     **more_covers: Geometry,
@@ -1207,8 +1243,8 @@ def cull_faces(  # noqa: PLR0913
     - `two_sided`: in `"visibility"` / `"rays"` modes, `False` (default) counts only back-face hits on outward-facing
       covers so adjacent limbs outside a garment are not culled; pass `True` for double-walled/solidified covers.
     - `cover_region`: optional cover face region name(s) restricting which cover faces act as occluders.
-    - `protect`: face region names, named lines (`edge["region/*"]`, matched across unwelded UV seams), and/or
-      stable face IDs on `geometry` that must never be culled.
+    - `protect`: face region names, named lines (`edge["region/*"]`, matched across unwelded UV seams), stable
+      face IDs, or a `Selector` expression (`union`/`intersect`/`exclude`) on `geometry` that must never be culled.
     - `margin_rings`: keep `N` topological face rings adjacent to visible or protected faces (seeded strictly from
       kept-to-occluded borders, never from hidden open mesh edges) so cut borders stay tucked behind garment rims.
     - `tag_only`: optional face region name; writes the cull mask to `face["region/<tag_only>"]` without deleting
@@ -1268,7 +1304,9 @@ def cull_faces(  # noqa: PLR0913
     return (geometry if out_tables is None else Geometry(**out_tables)), report
 
 
-def _line_pairs(geometry: Geometry, line: str | Sequence[int], *, closed: bool) -> NDArray[np.intp]:
+def _line_pairs(
+    geometry: Geometry, line: str | Sequence[int | str] | selection.Selector, *, closed: bool
+) -> NDArray[np.intp]:
     ids, closed = selection.chain_ids(geometry, line, closed=closed, label="line")
     rows, _ = selection.lookup_ids(geometry.point["id"], ids, name="line", label="point", allow_empty=False)
     if len(rows) < 2:  # noqa: PLR2004
@@ -1281,14 +1319,29 @@ def _chosen_faces(geometry: Geometry, faces: Any, points: Any, *, all_points: bo
     if faces is not None:
         wanted = packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces", allow_empty=True)
         return mesh_extract.tag_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
-    given = selection.point_ids(geometry, points, label="points")
+    given = selection.point_ids(geometry, points, label="points", allow_face_regions=isinstance(points, Mapping))
     wanted = packing.parse_uint64_ids(given, name="points", allow_empty=True)
     return mesh_extract.tag_mask_by_points(_tables(geometry), wanted, all_points=all_points)
 
 
-def _inside(geometry: Geometry, border: str | Sequence[str], seeds: NDArray[np.bool_] | None) -> NDArray[np.bool_]:
+def _inside(
+    geometry: Geometry, border: str | Sequence[str] | selection.Selector, seeds: NDArray[np.bool_] | None
+) -> NDArray[np.bool_]:
     pairs = selection.edge_ids(geometry, border, label="border")
-    rows, _ = selection.lookup_ids(geometry.point["id"], np.asarray(pairs, dtype=np.uint64).ravel(), name="border")
+    if isinstance(pairs, (str, bytes, bytearray, Mapping)) or not isinstance(pairs, Sequence | np.ndarray):
+        message = f"border must be line names, pairs of point IDs, or an edge Selector, got {type(pairs).__name__}"
+        raise TypeError(message)
+    if len(pairs) == 0:
+        message = "border: selector matched no edges" if isinstance(border, Mapping) else "border must not be empty"
+        raise ValueError(message)
+    flat: list[int] = []
+    for pair in pairs:
+        ids = packing.parse_uint64_ids(pair, name="border", allow_empty=False)
+        if len(ids) != 2:  # noqa: PLR2004
+            message = f"border entries must be pairs of point IDs, got length {len(ids)}"
+            raise ValueError(message)
+        flat.extend((int(ids[0]), int(ids[1])))
+    rows, _ = selection.lookup_ids(geometry.point["id"], flat, name="border", label="point", allow_empty=False)
     return mesh_extract.mask_inside_border(_tables(geometry), rows.reshape(-1, 2), seeds)
 
 
@@ -1297,11 +1350,11 @@ def tag_region(  # noqa: PLR0913
     geometry: Geometry,
     name: str,
     *,
-    line: str | Sequence[int] | None = None,
+    line: str | Sequence[int | str] | selection.Selector | None = None,
     closed: bool = False,
-    border: str | Sequence[str] | None = None,
-    faces: str | Sequence[int] | NDArray[np.uint64] | None = None,
-    points: str | Sequence[int] | NDArray[np.uint64] | None = None,
+    border: str | Sequence[str] | selection.Selector | None = None,
+    faces: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
+    points: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
     all_points: bool = False,
     replace: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -1309,12 +1362,14 @@ def tag_region(  # noqa: PLR0913
 
     What others call a vertex group, a selection set or an edge set.
 
-    - `line`: stable point IDs in order, such as `point_ids` from `topology.trace_loop`, or of one from
-      `mesh.boundary_loops`, each joined to the next by an edge, and the last to the first when `closed`. It is written
-      to `edge["region/<name>"]`.
-    - `border`: lines, by name, that together close off some faces, such as the rims of an ear or of a panel. The faces
-      on the smaller side are written to `face["region/<name>"]`, or those on the side of `points` or `faces`.
-    - `faces`, or the faces that touch `points` (with `all_points`, that have only such points), written there too.
+    - `line`: stable point IDs in order, such as `point_ids` from `topology.trace_loop`, one from `mesh.boundary_loops`,
+      named line(s), or an edge `Selector`, each joined to the next by an edge, and the last to the first when `closed`.
+      It is written to `edge["region/<name>"]`.
+    - `border`: lines, by name or edge `Selector`, that together close off some faces, such as the rims of an ear or of
+      a panel. The faces on the smaller side are written to `face["region/<name>"]`, or those on the side of `points`
+      or `faces`.
+    - `faces`, or the faces that touch `points` (with `all_points`, that have only such points), each accepting IDs,
+      names, or a `Selector`, written there too.
 
     Names stay through edits, pulls, subdivision and mirroring: an edge that is cut leaves the name on both halves. A
     name takes any text, and `.L` and `.R` at its end mark the sides. `replace=False` adds to what the name has.
@@ -1373,15 +1428,46 @@ def set_deliver(geometry: Geometry, *, deliver: bool) -> Geometry:
     return geometry.replace(whole={"deliver": bool(deliver)})
 
 
+def _classify_landmarks(
+    geometry: Geometry,
+    points: Mapping[str, int | str | selection.Selector | Sequence[float]],
+) -> tuple[dict[str, int], dict[str, NDArray[np.float64]], dict[str, dict[str, Any]]]:
+    existing_marks = geometry.whole.get("landmarks", {})
+    edge_regions = set(selection.region_names(geometry.edge))
+    face_regions = set(selection.region_names(geometry.face))
+    by_id: dict[str, int] = {}
+    by_place: dict[str, NDArray[np.float64]] = {}
+    anchors: dict[str, dict[str, Any]] = {}
+    for name, at in points.items():
+        if isinstance(at, (int, np.integer)) and not isinstance(at, (bool, np.bool_)):
+            by_id[name] = int(packing.parse_uint64_ids(at, name=f"landmark {name!r}", allow_scalar=True)[0])
+        elif (
+            isinstance(at, str)
+            and not at.startswith(selection.REGION_PREFIX)
+            and at in existing_marks
+            and at not in edge_regions
+            and at not in face_regions
+        ):
+            copied = packing.anchor_rows(geometry, [existing_marks[at]])[0]
+            anchors[name] = {"face": copied["face"], "barycentric": list(copied["barycentric"])}
+        elif isinstance(at, str | Mapping):
+            by_id[name] = selection.single_point_id(geometry, at, label=f"landmark {name!r}", allow_face_regions=True)
+        else:
+            by_place[name] = _landmark_place(name, at)
+    return by_id, by_place, anchors
+
+
 @register(id="set_landmarks")
 def set_landmarks(
-    geometry: Geometry, *, points: Mapping[str, int | Sequence[float]]
+    geometry: Geometry, *, points: Mapping[str, int | str | selection.Selector | Sequence[float]]
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Name places on the surface: each landmark at a stable point ID, or at the surface point closest to an XYZ.
+    """Name places on the surface by point ID, existing landmark, single-point name/selector, or closest XYZ.
 
-    Adds to `whole["landmarks"]` and replaces those of the same name. `distance_m` in the report is how far each XYZ was
-    from the surface; one farther off than the face it landed on is wide is warned of. `kata.spec("standard")` lists the
-    standard names; `face.eye_rig` reads `eye.L.inner`, `eye.L.outer`, `eye.R.inner` and `eye.R.outer`.
+    Adds to `whole["landmarks"]` and replaces those of the same name. An unambiguous existing landmark name copies
+    its exact face anchor (including face-interior landmarks); any other name or `Selector` expression must resolve to
+    a single point. `distance_m` in the report is how far each XYZ was from the surface; one farther off than the face
+    it landed on is wide is warned of. `kata.spec("standard")` lists the standard names; `face.eye_rig` reads
+    `eye.L.inner`, `eye.L.outer`, `eye.R.inner` and `eye.R.outer`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [0, 1, 2], point_ids=[70, 80, 90])
@@ -1391,13 +1477,7 @@ def set_landmarks(
     """
     triangles = packing.triangles(geometry)
     ids = {int(point): row for row, point in enumerate(geometry.point["id"])}
-    by_id = {
-        name: int(packing.parse_uint64_ids(at, name=f"landmark {name!r}", allow_scalar=True)[0])
-        for name, at in points.items()
-        if isinstance(at, (int, np.integer)) and not isinstance(at, (bool, np.bool_))
-    }
-    by_place = {name: _landmark_place(name, at) for name, at in points.items() if name not in by_id}
-    anchors: dict[str, dict[str, Any]] = {}
+    by_id, by_place, anchors = _classify_landmarks(geometry, points)
     for name, point in by_id.items():
         corners = triangles == ids.get(point, -1)
         if not corners.any():
@@ -1473,7 +1553,7 @@ def symmetry_map(
 
 
 _BoundarySample = tuple[float, float, tuple[int, ...]]
-_Track = str | Sequence[int] | Sequence[Sequence[int]]
+_Track = str | Sequence[int | str] | Sequence[Sequence[int]] | selection.Selector
 _MIN_TRACK_SAMPLES = 2
 
 
@@ -1681,22 +1761,58 @@ def _patch_profiles(
     return centers, {"width": width, "bow": bow}
 
 
+def _is_edge_line(geometry: Geometry, name: str) -> bool:
+    try:
+        selection.region_edge_chain(geometry, name, label="tracks")
+    except ValueError:
+        return False
+    return True
+
+
 def _track_source(
     geometry: Geometry, source: _Track
 ) -> tuple[NDArray[np.uint64], NDArray[np.float64], dict[str, NDArray[np.float64]]]:
     point_ids = geometry.point["id"]
     xyz = geometry.point["position"].astype(np.float64)
-    if isinstance(source, str) or (len(source) and isinstance(source[0], (Sequence, np.ndarray))):
+    path_ids: Sequence[int]
+    if isinstance(source, Mapping):
+        chain, _ = selection.chain_ids(geometry, source, label="tracks")
+        path_ids = chain
+    elif isinstance(source, str):
+        bare = selection.region_name(source, label="tracks")
+        tag = f"{selection.REGION_PREFIX}{bare}"
+        has_grid = tag in geometry.face and f"{tag}/root" in geometry.edge
+        has_edge = tag in geometry.edge
+        if has_grid and has_edge and _is_edge_line(geometry, bare):
+            msg = (
+                f"tracks: {source!r} matches both a quad-grid patch and an edge line; "
+                f"use {{'union': [{bare!r}]}} for the edge line"
+            )
+            raise ValueError(msg)
+        if has_grid or not has_edge:
+            patch = ordered_grid.resolve(point_ids, geometry.corner, geometry.face, geometry.edge, bare)
+            centers, profiles = _patch_profiles(xyz[patch.points], forward=patch.forward)
+            return point_ids[patch.points], centers, profiles
+        chain, _ = selection.chain_ids(geometry, source, label="tracks")
+        path_ids = chain
+    elif len(source) and isinstance(source[0], str):
+        chain, _ = selection.chain_ids(geometry, source, label="tracks")
+        path_ids = chain
+    elif (
+        len(source) and isinstance(source[0], (Sequence, np.ndarray)) and not isinstance(source[0], (bytes, bytearray))
+    ):
         patch = ordered_grid.resolve(
             point_ids,
             geometry.corner,
             geometry.face,
             geometry.edge,
-            cast("str | Sequence[Sequence[int]]", source),
+            cast("Sequence[Sequence[int]]", source),
         )
         centers, profiles = _patch_profiles(xyz[patch.points], forward=patch.forward)
         return point_ids[patch.points], centers, profiles
-    rows = ordered_grid.point_rows(point_ids, cast("Sequence[int]", source))
+    else:
+        path_ids = cast("Sequence[int]", source)
+    rows = ordered_grid.point_rows(point_ids, path_ids)
     if len(rows) < _MIN_TRACK_SAMPLES or len(np.unique(rows)) != len(rows):
         msg = "track needs at least two distinct, ordered point IDs"
         raise ValueError(msg)
@@ -1810,7 +1926,8 @@ def repetition_report(  # noqa: PLR0913
 
     Supply orthogonal `axes=(along, across)` for boundary runs, tips, notches, within-run pitches and median deviations.
     `band` clips in along metres and `flat_eps` groups along plateaus. Supply named `tracks` with root-to-end
-    point ID paths or ordered quad patches (a grid of IDs or a region with its root edge line).
+    point ID paths, named edge lines, edge `Selector` expressions, or ordered quad patches (a grid of IDs or a
+    region with its root edge line).
     Track profiles record width, signed bow, turn angle and unsigned gap to an optional support.
     Missing samples are null. Pairwise RMS is reported raw and relative to the pair's maximum absolute
     value on matching samples. A mirror plane gives RMS centerline distance after reflection about

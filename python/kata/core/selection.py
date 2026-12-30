@@ -142,15 +142,30 @@ def _unknown_region(geometry: Geometry, name: str) -> str:
     return f"no region {name!r} in geometry{did_you_mean(name, known)}; available: {known}"
 
 
+def region_name(name: str, *, label: str = "region") -> str:
+    """Normalize a bare or `'region/'`-prefixed region name, rejecting non-strings and empty names."""
+    if not isinstance(name, str):
+        message = f"{label} must be a str, got {type(name).__name__}"
+        raise TypeError(message)
+    normalized = name.removeprefix(REGION_PREFIX)
+    if not normalized.strip():
+        message = f"{label} must be a non-empty region name, got {name!r}"
+        raise ValueError(message)
+    return normalized
+
+
 def region_face_mask(geometry: Geometry, region: str, *, strip_prefix: bool = True) -> NDArray[np.bool_]:
     """Return the boolean polygon mask for `face['region/<region>']`, raising on unknown region."""
-    if not isinstance(region, str):
-        message = f"region must be a str, got {type(region).__name__}"
-        raise TypeError(message)
-    normalized = region.removeprefix(REGION_PREFIX) if strip_prefix else region
-    if not normalized:
-        message = f"region must be a non-empty region name, got {region!r}"
-        raise ValueError(message)
+    if strip_prefix:
+        normalized = region_name(region, label="region")
+    else:
+        if not isinstance(region, str):
+            message = f"region must be a str, got {type(region).__name__}"
+            raise TypeError(message)
+        if not region:
+            message = f"region must be a non-empty region name, got {region!r}"
+            raise ValueError(message)
+        normalized = region
     key = f"{REGION_PREFIX}{normalized}"
     if key not in geometry.face:
         raise ValueError(_unknown_region(geometry, normalized))
@@ -171,17 +186,6 @@ def region_point_mask(geometry: Geometry, region: str) -> NDArray[np.bool_]:
         corner_mask = np.repeat(face_mask, geometry.face["size"])
         point_mask[geometry.corner["point"][corner_mask]] = True
     return point_mask
-
-
-def _normalize_edge_region_name(region: str, *, label: str) -> str:
-    if not isinstance(region, str):
-        message = f"{label} must be a str, got {type(region).__name__}"
-        raise TypeError(message)
-    normalized = region.removeprefix(REGION_PREFIX)
-    if not normalized:
-        message = f"{label} must be a non-empty region name, got {region!r}"
-        raise ValueError(message)
-    return normalized
 
 
 def _edge_region_adjacency(
@@ -309,7 +313,7 @@ def region_edge_chain(
 
 def region_line_or_faces(geometry: Geometry, name: str, *, label: str) -> dict[str, list[int]]:
     """Return a named chain of point rows (repeating the first to close) or selected polygon rows."""
-    key = REGION_PREFIX + _normalize_edge_region_name(name, label=label)
+    key = REGION_PREFIX + region_name(name, label=label)
     if key in geometry.face and key not in geometry.edge:
         return {"faces": np.flatnonzero(region_face_mask(geometry, name)).tolist()}
     chain, closed = region_edge_chain(geometry, name, label=label)
@@ -318,7 +322,7 @@ def region_line_or_faces(geometry: Geometry, name: str, *, label: str) -> dict[s
 
 def _region_edges(geometry: Geometry, region: str, *, label: str) -> NDArray[np.intp]:
     """Point rows `(E, 2)` of the edges in `edge['region/<name>']`."""
-    name = _normalize_edge_region_name(region, label=label)
+    name = region_name(region, label=label)
     key = f"{REGION_PREFIX}{name}"
     if "point" not in geometry.edge or key not in geometry.edge:
         known = region_names(geometry.edge)
@@ -389,8 +393,21 @@ def _by_name(given: Any) -> list[Any] | None:
 def chain_ids(geometry: Geometry, vertices: Any, *, closed: bool = False, label: str = "vertices") -> tuple[Any, bool]:
     """Stable point IDs along a chain of edges, and whether it closes.
 
-    A line named in `edge['region/*']` knows both, and so do several that run on from one another.
+    A line named in `edge['region/*']` knows both, and so do several that run on from one another, or an edge
+    `Selector` expression (`union`, `intersect`, `exclude`).
     """
+    if isinstance(vertices, Mapping):
+        pairs = _selected_edges(geometry, vertices, label)
+        if not pairs:
+            message = f"{label}: selector matched no edges"
+            raise ValueError(message)
+        by_id = packing.rows_by_id(geometry.point["id"])
+        edges = np.array([[by_id[a][-1], by_id[b][-1]] for a, b in pairs], dtype=np.intp)
+        ids = np.asarray(geometry.point["id"], dtype=np.uint64)
+        rows, closed = _walk_edge_chain(
+            _edge_region_adjacency(edges, ids, region=label, label=label), ids, region=label, label=label
+        )
+        return [int(pid) for pid in ids[rows]], closed
     names = _by_name(vertices)
     if names is None:
         return vertices, closed
@@ -406,7 +423,7 @@ def chain_ids(geometry: Geometry, vertices: Any, *, closed: bool = False, label:
     return [int(pid) for pid in geometry.point["id"][rows]], closed
 
 
-def loop_rows(geometry: Geometry, given: str | ArrayLike, label: str) -> list[int]:
+def loop_rows(geometry: Geometry, given: str | Sequence[str] | Selector | ArrayLike, label: str) -> list[int]:
     """Resolve a named line or ordered stable IDs to the point rows of a loop."""
     chain, _ = chain_ids(geometry, given, label=label)
     ids = packing.parse_uint64_ids(chain, name=label)
@@ -436,6 +453,11 @@ class Selector(TypedDict, total=False):
     exclude: Sequence[str | int | Sequence[int] | Selector]
 
 
+def is_selector(value: Any) -> bool:
+    """Whether `value` is a non-empty mapping sharing at least one `Selector` operator key."""
+    return isinstance(value, Mapping) and bool(value) and bool(value.keys() & Selector.__annotations__.keys())
+
+
 def _operands(items: Any, key: str, label: str) -> Sequence[Any]:
     if not isinstance(items, Sequence) or isinstance(items, str | bytes | bytearray) or not items:
         message = f"{label}: {key!r} needs a non-empty sequence of selector operands"
@@ -443,7 +465,49 @@ def _operands(items: Any, key: str, label: str) -> Sequence[Any]:
     return items
 
 
-def _select[T](expression: Mapping[str, Any], universe: set[T], resolve: Callable[[Any], set[T]], label: str) -> set[T]:
+def _check_selector_operand(item: Any, *, label: str, edge_pairs: bool, visit: Callable[[Any], None]) -> None:
+    if isinstance(item, Mapping):
+        visit(item)
+    elif isinstance(item, str):
+        check_name(item.removeprefix(REGION_PREFIX), label)
+    elif edge_pairs:
+        edge = packing.parse_uint64_ids(item, name=label)
+        if len(edge) != _EDGE_COLS:
+            message = f"{label}: expected a pair of point IDs"
+            raise ValueError(message)
+    else:
+        packing.parse_uint64_ids(item, name=label, allow_scalar=True, allow_empty=False)
+
+
+def check_selector(expression: Mapping[str, Any], *, label: str, edge_pairs: bool = False) -> None:
+    """Validate selector structure, keys, cycles, and operand types without requiring a Geometry."""
+    active: set[int] = set()
+
+    def visit(node: Any) -> None:
+        if not isinstance(node, Mapping):
+            message = f"{label}: selector must be a mapping, got {type(node).__name__}"
+            raise TypeError(message)
+        if id(node) in active:
+            message = f"{label}: cyclic selector"
+            raise ValueError(message)
+        if not node or node.keys() - Selector.__annotations__.keys() or {"union", "intersect"} <= node.keys():
+            message = f"{label}: selector takes union or intersect and optional exclude, got {list(node)}"
+            raise ValueError(message)
+        active.add(id(node))
+        try:
+            for key in ("union", "intersect", "exclude"):
+                if key not in node:
+                    continue
+                for item in _operands(node[key], key, label):
+                    _check_selector_operand(item, label=label, edge_pairs=edge_pairs, visit=visit)
+        finally:
+            active.remove(id(node))
+
+    visit(expression)
+
+
+def select[T](expression: Mapping[str, Any], universe: set[T], resolve: Callable[[Any], set[T]], label: str) -> set[T]:
+    """Evaluate a `Selector` set expression against `universe` using `resolve` for leaf operands."""
     active: set[int] = set()
 
     def operand(item: Any) -> set[T]:
@@ -460,9 +524,10 @@ def _select[T](expression: Mapping[str, Any], universe: set[T], resolve: Callabl
             message = f"{label}: cyclic selector"
             raise ValueError(message)
         active.add(id(node))
-        result = _apply_selector(node, universe, operand, label)
-        active.remove(id(node))
-        return result
+        try:
+            return _apply_selector(node, universe, operand, label)
+        finally:
+            active.remove(id(node))
 
     return evaluate(expression)
 
@@ -493,7 +558,7 @@ def _selected_ids(
         return set(packing.parse_uint64_ids(item, name=label, allow_scalar=True, allow_empty=False).tolist())
 
     ordered = dict.fromkeys(ids.tolist())
-    selected = _select(expression, set(ordered), resolve, label)
+    selected = select(expression, set(ordered), resolve, label)
     return [pid for pid in ordered if pid in selected]
 
 
@@ -517,7 +582,7 @@ def _selected_edges(geometry: Geometry, expression: Mapping[str, Any], label: st
         for rows in corner_points(geometry, np.arange(len(geometry.face["size"]))):
             ring = ids[rows].tolist()
             edges.update(pair(a, b) for a, b in zip(ring, ring[1:] + ring[:1], strict=True))
-    return [list(edge) for edge in sorted(_select(expression, edges, resolve, label))]
+    return [list(edge) for edge in sorted(select(expression, edges, resolve, label))]
 
 
 def edge_ids(geometry: Geometry, edges: Any, *, label: str = "edges") -> Any:
@@ -686,6 +751,27 @@ def point_ids(
         else:
             found.append(int(item))
     return list(dict.fromkeys(found))
+
+
+def single_point_id(
+    geometry: Geometry,
+    point: Any,
+    *,
+    label: str = "point",
+    allow_face_regions: bool = False,
+) -> int:
+    """Resolve one stable uint64 point ID from an integer ID, landmark/region/line name, or selector."""
+    if isinstance(point, int | np.integer) and not isinstance(point, bool | np.bool_):
+        return int(packing.parse_uint64_ids(point, name=label, allow_scalar=True)[0])
+    if isinstance(point, str | Mapping):
+        resolved = point_ids(geometry, point, label=label, allow_face_regions=allow_face_regions)
+        if len(resolved) != 1:
+            preview = f" (first IDs: {resolved[:_MISSING_PREVIEW]})" if resolved else ""
+            message = f"{label}: {point!r} resolved to {len(resolved)} points, expected 1{preview}"
+            raise ValueError(message)
+        return int(resolved[0])
+    message = f"{label} requires integer IDs (a single ID), a name, or a selector, got {type(point).__name__}"
+    raise TypeError(message)
 
 
 def point_ids_of(

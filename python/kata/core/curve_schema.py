@@ -14,8 +14,8 @@ _MIN_LINE_POINTS = 2
 
 
 class CurveOptions(TypedDict, total=False):
-    start: str | Sequence[int] | Mapping[str, Any]
-    at: Mapping[str, int]
+    start: str | Sequence[int | str] | selection.Selector | Mapping[str, Any]
+    at: Mapping[str, int | str | selection.Selector]
     fold: bool
     normals: Mapping[str, Sequence[float]]
     tolerance_m: float
@@ -113,15 +113,42 @@ def _guide(name: str, raw: GuideCurve, anchors: Mapping[str, list[float]]) -> di
 
 def _guide_start(start: Any, position: Callable[[Any], list[float]], label: str) -> Any:
     if isinstance(start, Mapping):
+        if selection.is_selector(start):
+            selection.check_selector(start, label=label, edge_pairs=True)
+            return start
         return _guide_path(start, position, label)
     if isinstance(start, str):
         selection.check_name(start.removeprefix(selection.REGION_PREFIX), label)
         return start
+    if (
+        isinstance(start, Sequence)
+        and not isinstance(start, bytes | bytearray)
+        and any(isinstance(item, str) for item in start)
+    ):
+        if not all(isinstance(item, str) for item in start):
+            message = f"{label}: give names of lines or point IDs, not both, got {list(start)}"
+            raise ValueError(message)
+        for item in start:
+            selection.check_name(item.removeprefix(selection.REGION_PREFIX), label)
+        return list(start)
     ids = packing.parse_uint64_ids(start, name=label, allow_empty=False)
     if len(ids) < _MIN_LINE_POINTS:
         message = f"{label} needs at least two point IDs"
         raise ValueError(message)
     return ids.tolist()
+
+
+def _check_guide_at(items: Mapping[str, Any], label: str) -> None:
+    for ctrl, val in items.items():
+        item_label = f"{label}.at[{ctrl!r}]"
+        if isinstance(val, str):
+            selection.check_name(val.removeprefix(selection.REGION_PREFIX), item_label)
+        elif isinstance(val, Mapping):
+            selection.check_selector(val, label=item_label)
+        elif isinstance(val, int | np.integer) and not isinstance(val, bool | np.bool_):
+            packing.parse_uint64_ids(val, name=item_label, allow_scalar=True)
+        else:
+            packing.parse_uint64_ids([val], name=item_label)
 
 
 def _guide_constraints(spec: dict[str, Any], path: Mapping[str, Any], label: str) -> None:
@@ -134,7 +161,7 @@ def _guide_constraints(spec: dict[str, Any], path: Mapping[str, Any], label: str
             if key == "normals":
                 spec[key] = {k: _xyz(v, f"{label}.normals") for k, v in items.items()}
             else:
-                packing.parse_uint64_ids(list(items.values()), name=f"{label}.at")
+                _check_guide_at(items, label)
     if "fold" in spec and not isinstance(spec["fold"], bool):
         message = f"{label}.fold must be a bool"
         raise TypeError(message)
