@@ -3,7 +3,7 @@ use super::material::REST;
 use glam::{DMat3, DVec3, Vec3};
 use kata_kernel::field::polar_rotation;
 use kata_lib::mesh::position_remap;
-use kata_model::{Attribute, Level, Mesh};
+use kata_model::{Attribute, Level, Mesh, Sets};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -131,16 +131,15 @@ fn material_points(mesh: &Mesh, rest: &[DVec3]) -> (Vec<u32>, Vec<u32>) {
             }
         }
     }
-    let mut points: Vec<u32> = (0..rows).collect();
+    let mut points = Sets::new(mesh.positions.len());
     for ([at, other], rows) in &corners {
         if faces[&[(*at).min(*other), (*at).max(*other)]] == 2 {
             for pair in rows.windows(2) {
-                let (x, y) = (root(&mut points, pair[0]), root(&mut points, pair[1]));
-                points[x as usize] = y;
+                points.join(pair[0] as usize, pair[1] as usize);
             }
         }
     }
-    let points: Vec<u32> = (0..rows).map(|row| root(&mut points, row)).collect();
+    let points = points.roots();
     let mut point_of = HashMap::<u32, u32>::new();
     let mut split = std::collections::BTreeSet::new();
     for (&weld, &point) in welded.iter().zip(&points) {
@@ -218,14 +217,13 @@ fn volume(rows: &[[f32; 3]], points: &[DVec3], faces: &[[u32; 3]]) -> Result<f64
         return Err("not a closed surface with consistently oriented triangles: every edge needs one face each way");
     }
     // Shells are faces joined across edges. Shells that only touch at a point stay apart.
-    let mut shell: Vec<u32> = (0..u32::try_from(welded.len()).expect("faces fit u32")).collect();
-    let mut owner = BTreeMap::<[u32; 2], u32>::new();
-    for (face, f) in (0_u32..).zip(&welded) {
+    let mut shell = Sets::new(welded.len());
+    let mut owner = BTreeMap::<[u32; 2], usize>::new();
+    for (face, f) in welded.iter().enumerate() {
         for k in 0..3 {
             let (a, b) = (f[k], f[(k + 1) % 3]);
             if let Some(&other) = owner.get(&[b, a]) {
-                let (x, y) = (root(&mut shell, face), root(&mut shell, other));
-                shell[x as usize] = y;
+                shell.join(face, other);
             } else {
                 owner.insert([a, b], face);
             }
@@ -233,24 +231,15 @@ fn volume(rows: &[[f32; 3]], points: &[DVec3], faces: &[[u32; 3]]) -> Result<f64
     }
     let corners = f64::from(u32::try_from(3 * welded.len()).expect("faces fit u32"));
     let center = welded.iter().flatten().map(|&v| points[v as usize]).sum::<DVec3>() / corners;
-    let mut shells = BTreeMap::<u32, f64>::new();
-    for (index, face) in (0_u32..).zip(faces) {
+    let mut shells = BTreeMap::<usize, f64>::new();
+    for (index, face) in faces.iter().enumerate() {
         let [a, b, c] = face.map(|i| points[i as usize] - center);
-        *shells.entry(root(&mut shell, index)).or_default() += a.dot(b.cross(c)) / 6.;
+        *shells.entry(shell.root(index)).or_default() += a.dot(b.cross(c)) / 6.;
     }
     if shells.values().any(|&v| v <= 0.) {
         return Err("a shell faces inward or encloses nothing: flip its triangles");
     }
     Ok(shells.values().sum())
-}
-
-const fn root(shell: &mut [u32], v: u32) -> u32 {
-    let mut r = v;
-    while shell[r as usize] != r {
-        r = shell[r as usize];
-    }
-    shell[v as usize] = r;
-    r
 }
 
 #[cfg(test)]

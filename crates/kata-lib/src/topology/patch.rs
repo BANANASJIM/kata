@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DVec3, Vec3};
-use kata_model::{Mesh, element_id};
+use kata_model::{Mesh, Sets, element_id};
 use serde::Serialize;
 
 use super::edge_key;
@@ -48,34 +48,6 @@ struct MacroMesh {
     sides: Vec<Vec<usize>>,
 }
 
-struct DisjointSet {
-    parent: Vec<usize>,
-}
-
-impl DisjointSet {
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-        }
-    }
-
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
-        }
-        x
-    }
-
-    fn union(&mut self, a: usize, b: usize) {
-        let ra = self.find(a);
-        let rb = self.find(b);
-        if ra != rb {
-            self.parent[ra] = rb;
-        }
-    }
-}
-
 impl MacroMesh {
     fn edge_widths(&self, seeded_widths: &[([usize; 2], usize)]) -> BTreeMap<(usize, usize), usize> {
         let mut edge_ids: BTreeMap<(usize, usize), usize> = BTreeMap::new();
@@ -90,19 +62,19 @@ impl MacroMesh {
             register(v2, v3);
             register(v3, v0);
         }
-        let mut dsu = DisjointSet::new(edge_ids.len());
+        let mut dsu = Sets::new(edge_ids.len());
         for &[v0, v1, v2, v3] in &self.quads {
             let e01 = edge_ids[&edge_key(v0, v1)];
             let e12 = edge_ids[&edge_key(v1, v2)];
             let e23 = edge_ids[&edge_key(v2, v3)];
             let e30 = edge_ids[&edge_key(v3, v0)];
-            dsu.union(e01, e23);
-            dsu.union(e12, e30);
+            dsu.join(e01, e23);
+            dsu.join(e12, e30);
         }
         let mut root_width: BTreeMap<usize, usize> = BTreeMap::new();
         for &([a, b], width) in seeded_widths {
             debug_assert!(width >= 1);
-            let root = dsu.find(edge_ids[&edge_key(a, b)]);
+            let root = dsu.root(edge_ids[&edge_key(a, b)]);
             if let Some(&prev) = root_width.get(&root) {
                 debug_assert_eq!(prev, width, "conflicting chord widths on macro edge ({a}, {b})");
             } else {
@@ -111,7 +83,7 @@ impl MacroMesh {
         }
         edge_ids
             .into_iter()
-            .map(|(key, id)| (key, *root_width.get(&dsu.find(id)).unwrap_or(&1)))
+            .map(|(key, id)| (key, *root_width.get(&dsu.root(id)).unwrap_or(&1)))
             .collect()
     }
 

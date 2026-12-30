@@ -17,6 +17,7 @@ pub use rectify::{RectifyAxis, RectifySpacing, UvRectifyOptions, UvRectifyOutput
 
 use glam::DVec3;
 use kata_geodesic::unwrap_island;
+use kata_model::Sets;
 use pack::{apply_alignment, pack_islands, validate_grid_size};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -79,39 +80,6 @@ pub struct UvUnwrapReport {
 pub struct UvUnwrapOutput {
     pub corner_uvs: Vec<[f32; 2]>,
     pub report: UvUnwrapReport,
-}
-
-struct UnionFind {
-    parent: Vec<usize>,
-}
-
-impl UnionFind {
-    fn new(len: usize) -> Self {
-        Self {
-            parent: (0..len).collect(),
-        }
-    }
-
-    fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            let p = self.parent[x];
-            self.parent[x] = self.parent[p];
-            x = p;
-        }
-        x
-    }
-
-    fn union(&mut self, a: usize, b: usize) {
-        let ra = self.find(a);
-        let rb = self.find(b);
-        if ra != rb {
-            if ra < rb {
-                self.parent[rb] = ra;
-            } else {
-                self.parent[ra] = rb;
-            }
-        }
-    }
 }
 
 pub(super) struct IslandMesh {
@@ -236,14 +204,14 @@ fn build_single_island(
         n_local_corners += poly.face_sizes[f] as usize;
     }
 
-    let mut uf = UnionFind::new(n_local_corners);
+    let mut uf = Sets::new(n_local_corners);
     for link in links {
         let off_a = local_face_offset[&link.face_a];
         let sz_a = poly.face_sizes[link.face_a] as usize;
         let off_b = local_face_offset[&link.face_b];
         let sz_b = poly.face_sizes[link.face_b] as usize;
-        uf.union(off_a + link.edge_a, off_b + (link.edge_b + 1) % sz_b);
-        uf.union(off_a + (link.edge_a + 1) % sz_a, off_b + link.edge_b);
+        uf.join(off_a + link.edge_a, off_b + (link.edge_b + 1) % sz_b);
+        uf.join(off_a + (link.edge_a + 1) % sz_a, off_b + link.edge_b);
     }
 
     let mut root_to_vert: HashMap<usize, usize> = HashMap::new();
@@ -258,7 +226,7 @@ fn build_single_island(
         let local_start = local_face_offset[&f];
         let mut poly_verts = Vec::with_capacity(sz);
         for k in 0..sz {
-            let root = uf.find(local_start + k);
+            let root = uf.root(local_start + k);
             let orig_pt = poly.corners[orig_start + k] as usize;
             let v_idx = *root_to_vert.entry(root).or_insert_with(|| {
                 let next = isl_positions.len();

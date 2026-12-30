@@ -1,6 +1,6 @@
 use glam::{DVec3, I64Vec3};
 use kata_gpu::compute::{self as gpu, Program};
-use kata_model::{Mesh, SkinRows};
+use kata_model::{Mesh, Sets, SkinRows};
 use std::{collections::HashMap, sync::OnceLock};
 
 const WELD_M: f64 = 1e-5;
@@ -22,17 +22,9 @@ pub struct Packed {
     padding: [u32; 2],
 }
 
-const fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while parent[i] != i {
-        parent[i] = parent[parent[i]];
-        i = parent[i];
-    }
-    i
-}
-
 fn coincident(positions: &[[f32; 3]]) -> Vec<Vec<usize>> {
     let point = |i: usize| DVec3::from(positions[i].map(f64::from));
-    let mut parent: Vec<_> = (0..positions.len()).collect();
+    let mut places = Sets::new(positions.len());
     let mut grid = HashMap::<I64Vec3, Vec<usize>>::new();
     for i in 0..positions.len() {
         let p = point(i);
@@ -43,9 +35,7 @@ fn coincident(positions: &[[f32; 3]]) -> Vec<Vec<usize>> {
                     let neighbor = cell.saturating_add(I64Vec3::new(x, y, z));
                     for &j in grid.get(&neighbor).into_iter().flatten() {
                         if p.distance_squared(point(j)) <= WELD_M * WELD_M {
-                            let a = root(&mut parent, i);
-                            let b = root(&mut parent, j);
-                            parent[a.max(b)] = a.min(b);
+                            places.join(i, j);
                         }
                     }
                 }
@@ -54,8 +44,8 @@ fn coincident(positions: &[[f32; 3]]) -> Vec<Vec<usize>> {
         grid.entry(cell).or_default().push(i);
     }
     let mut groups = std::collections::BTreeMap::new();
-    for i in 0..positions.len() {
-        let leader = root(&mut parent, i);
+    for (i, leader) in places.roots().into_iter().enumerate() {
+        let leader = leader as usize;
         if i != leader {
             groups.entry(leader).or_insert_with(|| vec![leader]).push(i);
         }

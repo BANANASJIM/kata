@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use glam::Vec3;
-use kata_model::Column;
+use kata_model::{Column, Sets};
 use meshopt::{generate_normals_decoder, generate_position_remap_decoder};
 
 use crate::{
@@ -33,15 +33,8 @@ const JOINED: f64 = 0.01;
 /// open. The other point need not be on a border: some models close their parts with hidden faces.
 #[must_use]
 pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
-    let mut first = position_remap(positions);
-    let mut part: Vec<u32> = (0..).take(positions.len()).collect();
-    let root = |part: &mut Vec<u32>, mut i: u32| {
-        while part[i as usize] != i {
-            part[i as usize] = part[part[i as usize] as usize];
-            i = part[i as usize];
-        }
-        i
-    };
+    let first = position_remap(positions);
+    let mut part = Sets::new(positions.len());
     let mut edges: HashMap<_, u32> = HashMap::new();
     for face in faces {
         let [a, b, c] = face.map(|v| first[v as usize]);
@@ -50,8 +43,7 @@ pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
         }
         for (u, v) in [(a, b), (b, c), (c, a)] {
             *edges.entry(edge_key(u, v)).or_default() += 1;
-            let roots = [u, v].map(|i| root(&mut part, i));
-            part[roots[0].max(roots[1]) as usize] = roots[0].min(roots[1]);
+            part.join(u as usize, v as usize);
         }
     }
     let at = |i: u32| Vec3::from(positions[i as usize]).as_dvec3();
@@ -70,7 +62,7 @@ pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
     let boxes: Vec<_> = used.iter().map(|&i| Aabb::from_points([at(i)])).collect();
     let bvh = AabbBvh::build(&boxes);
     let mut close = Vec::new();
-    let mut leader: Vec<_> = (0..).take(positions.len()).collect();
+    let mut leader = Sets::new(positions.len());
     for (&i, &edge) in &border {
         let near = edge * JOINED;
         bvh.query(at(i), near, &mut close);
@@ -79,17 +71,14 @@ pub fn joined_borders(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<u32> {
             .map(|&k| used[k])
             .map(|j| (j, at(i).distance(at(j))))
             .filter(|&(j, far)| far <= near.min(border.get(&j).map_or(near, |edge| edge * JOINED)))
-            .filter(|&(j, _)| root(&mut part, i) != root(&mut part, j))
+            .filter(|&(j, _)| part.root(i as usize) != part.root(j as usize))
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((j, _)) = other {
-            let roots = [i, j].map(|i| root(&mut leader, i));
-            leader[roots[0].max(roots[1]) as usize] = roots[0].min(roots[1]);
+            leader.join(i as usize, j as usize);
         }
     }
-    for i in &mut first {
-        *i = root(&mut leader, *i);
-    }
-    first
+    let leader = leader.roots();
+    first.into_iter().map(|i| leader[i as usize]).collect()
 }
 
 /// Simple cycles of singly incident edges after welding. Follow the winding
