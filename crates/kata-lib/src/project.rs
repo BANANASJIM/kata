@@ -450,15 +450,14 @@ pub fn selection(mesh: &Mesh, region: Option<&str>) -> Result<Selection, String>
     Ok((indices, faces))
 }
 
-/// Closest point on a single face, including its boundary.
+/// The point of a single face closest to `point`, and its barycentric weights. The weight of a corner is zero where that
+/// point lies on the edge or corner across from it.
 #[must_use]
-pub fn triangle_weights(face: [glam::Vec3; 3], point: glam::Vec3) -> [f32; 3] {
-    let [a, b, c] = face.map(|p| Vector::from(p.to_array()));
-    parry3d::shape::Triangle::new(a, b, c)
-        .project_local_point_and_get_location(Vector::from(point.to_array()), false)
-        .1
-        .barycentric_coordinates()
-        .expect("non-solid triangle query")
+pub fn closest_on_face([a, b, c]: [DVec3; 3], point: DVec3) -> (DVec3, [f64; 3]) {
+    use parry3d_f64::query::PointQueryWithLocation as _;
+    let (foot, place) = parry3d_f64::shape::Triangle::new(a, b, c).project_local_point_and_get_location(point, false);
+    let weights = place.barycentric_coordinates().expect("non-solid triangle query");
+    (foot.point, weights)
 }
 
 #[derive(Clone, Copy)]

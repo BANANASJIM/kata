@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::plan::{Edge, Plan, sides};
 use super::symmetry;
+use crate::project::closest_on_face;
 
 type RimSet = BTreeSet<(usize, u32, u32)>;
 
@@ -35,57 +36,6 @@ enum SectorKind {
 struct Sector {
     faces: Vec<usize>,
     kind: SectorKind,
-}
-
-fn closest_barycentric(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f32, [f32; 3]) {
-    let ab = b - a;
-    let ac = c - a;
-    let ap = p - a;
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return (p.distance_squared(a), [1.0, 0.0, 0.0]);
-    }
-    let bp = p - b;
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return (p.distance_squared(b), [0.0, 1.0, 0.0]);
-    }
-    let vc = d1.mul_add(d4, -(d3 * d2));
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        let q = a + ab * v;
-        return (p.distance_squared(q), [1.0 - v, v, 0.0]);
-    }
-    let cp = p - c;
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return (p.distance_squared(c), [0.0, 0.0, 1.0]);
-    }
-    let vb = d5.mul_add(d2, -(d1 * d6));
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        let q = a + ac * w;
-        return (p.distance_squared(q), [1.0 - w, 0.0, w]);
-    }
-    let va = d3.mul_add(d6, -(d5 * d4));
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        let q = b + (c - b) * w;
-        return (p.distance_squared(q), [0.0, 1.0 - w, w]);
-    }
-    let sum = va + vb + vc;
-    if sum <= 0.0 || !sum.is_finite() {
-        return (p.distance_squared(a), [1.0, 0.0, 0.0]);
-    }
-    let denom = 1.0 / sum;
-    let v = vb * denom;
-    let w = vc * denom;
-    let u = (1.0 - v - w).max(0.0);
-    let q = a * u + b * v + c * w;
-    (p.distance_squared(q), [u, v, w])
 }
 
 fn edge_inward_normal(plan: &Plan<'_>, [a, b]: Edge, face_normal: Vec3) -> Vec3 {
@@ -140,13 +90,15 @@ fn compute_point_sources(
     if !plan.sector_uv_consistent(v, sector_faces) {
         return vec![(v, 1.0)];
     }
-    let mut best_dist = f32::INFINITY;
+    let target = target_tangential.as_dvec3();
+    let mut best_dist = f64::INFINITY;
     let mut best_tri = [v, v, v];
-    let mut best_bary = [1.0_f32, 0.0, 0.0];
+    let mut best_bary = [1.0, 0.0, 0.0];
     for &f in sector_faces {
         for tri in super::fan(&plan.faces[f].corners) {
-            let [a, b, c] = tri.map(|i| Vec3::from(plan.old.positions[i as usize]));
-            let (dist, bary) = closest_barycentric(target_tangential, a, b, c);
+            let corners = tri.map(|i| Vec3::from(plan.old.positions[i as usize]).as_dvec3());
+            let (foot, bary) = closest_on_face(corners, target);
+            let dist = foot.distance_squared(target);
             if dist < best_dist {
                 best_dist = dist;
                 best_tri = tri;
@@ -156,7 +108,7 @@ fn compute_point_sources(
     }
     let mut weights: Vec<(u32, f32)> = best_tri
         .into_iter()
-        .zip(best_bary)
+        .zip(best_bary.map(|w| w as f32))
         .filter(|&(_, w)| w > WEIGHT_EPS)
         .collect();
     if weights.is_empty() {

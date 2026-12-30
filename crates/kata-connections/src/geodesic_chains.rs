@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use glam::DVec3;
-use kata_lib::mesh::sheet_remap;
+use kata_lib::{mesh::sheet_remap, project::closest_on_face};
 
 const EPS: f64 = 1e-12;
 const TIE_EPS: f64 = 1e-12;
@@ -117,54 +117,6 @@ fn closest_point_on_segment(p: DVec3, a: DVec3, b: DVec3) -> DVec3 {
     a + ab * t
 }
 
-fn closest_point_on_triangle(point: DVec3, v0: DVec3, v1: DVec3, v2: DVec3) -> DVec3 {
-    let ab = v1 - v0;
-    let ac = v2 - v0;
-    let ap = point - v0;
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return v0;
-    }
-
-    let bp = point - v1;
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return v1;
-    }
-
-    let vc = d3.mul_add(-d2, d1 * d4);
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let bary_v = d1 / (d1 - d3);
-        return v0 + ab * bary_v;
-    }
-
-    let cp = point - v2;
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return v2;
-    }
-
-    let vb = d1.mul_add(-d6, d5 * d2);
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let bary_w = d2 / (d2 - d6);
-        return v0 + ac * bary_w;
-    }
-
-    let va = d5.mul_add(-d4, d3 * d6);
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let bary_w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return v1 + (v2 - v1) * bary_w;
-    }
-
-    let denom = 1.0 / (va + vb + vc);
-    let bary_v = vb * denom;
-    let bary_w = vc * denom;
-    v0 + ab * bary_v + ac * bary_w
-}
-
 fn aabb_dist2(p: DVec3, lo: DVec3, hi: DVec3) -> f64 {
     let clamped = p.clamp(lo, hi);
     (p - clamped).length_squared()
@@ -184,7 +136,7 @@ fn element_closest_point(elem: &SeedElement, pts: &[DVec3], q: DVec3) -> (f64, D
         }
     } else {
         for &[i0, i1, i2] in &elem.tris {
-            let hit = closest_point_on_triangle(q, pts[i0], pts[i1], pts[i2]);
+            let hit = closest_on_face([i0, i1, i2].map(|i| pts[i]), q).0;
             let d2 = (q - hit).length_squared();
             if d2 < best_d2 {
                 best_d2 = d2;

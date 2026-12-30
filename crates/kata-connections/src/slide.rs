@@ -6,7 +6,7 @@
 //! sliding points hold where they are, with the reason.
 use crate::{Found, anchors::Sample};
 use glam::{DQuat, DVec3, Vec3};
-use kata_lib::project::{Projector, triangle_weights};
+use kata_lib::project::{Projector, closest_on_face};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -37,21 +37,19 @@ impl Reference {
             self.bary.rotate_left(turn);
             return Some(());
         }
-        let at = |face: [u32; 3]| face.map(|row| Vec3::from(support.positions[row as usize]));
-        let foot: DVec3 = at(rows).iter().zip(self.bary).map(|(p, w)| p.as_dvec3() * w).sum();
-        let foot = foot.as_vec3();
+        let at = |face: [u32; 3]| face.map(|row| Vec3::from(support.positions[row as usize]).as_dvec3());
+        let foot: DVec3 = at(rows).into_iter().zip(self.bary).map(|(p, w)| p * w).sum();
         let ids = support.point_keys();
         let captured = rows.map(|row| ids[row as usize]);
         let (_, face, weights) = (0..)
             .zip(support.indices.iter())
             .filter(|(_, face)| face.iter().any(|&row| captured.contains(&ids[row as usize])))
             .map(|(face, &corners)| {
-                let weights = triangle_weights(at(corners), foot);
-                let place: Vec3 = at(corners).iter().zip(weights).map(|(&p, w)| p * w).sum();
+                let (place, weights) = closest_on_face(at(corners), foot);
                 (place.distance_squared(foot), face, weights)
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))?;
-        (self.triangle_row, self.bary) = (face, weights.map(f64::from));
+        (self.triangle_row, self.bary) = (face, weights);
         Some(())
     }
 
@@ -177,25 +175,18 @@ impl<'a> Surface<'a> {
 
     // A nearer face elsewhere on the support than the landing face, measured the same way.
     fn rival(&self, face: u32, free: DVec3) -> Option<(u32, f32)> {
-        let distance = |f: u32| {
-            let corners = self.corners(f).map(DVec3::as_vec3);
-            let w = triangle_weights(corners, free.as_vec3());
-            (corners[0] * w[0] + corners[1] * w[1] + corners[2] * w[2]).distance(free.as_vec3())
-        };
+        let distance = |f: u32| closest_on_face(self.corners(f), free).0.distance(free);
         let own = distance(face);
         let other = self.projector.as_ref()?.closest(free.as_vec3().to_array()).anchor.face;
         let theirs = distance(other);
-        (other != face && 1e-6_f32.mul_add(own.max(1e-3), theirs) < own).then_some((other, theirs))
+        #[allow(clippy::cast_possible_truncation)]
+        (other != face && 1e-6_f64.mul_add(own.max(1e-3), theirs) < own).then_some((other, theirs as f32))
     }
 
     // The face a point lies on, searched only through faces joined corner to corner with `from`
     // and within `reach` of the point, so a point past an edge never lands on a separate sheet.
     fn under(&self, from: u32, point: DVec3, reach: f64, tiny: f64) -> Option<u32> {
-        let near = |f: u32| {
-            let corners = self.corners(f).map(DVec3::as_vec3);
-            let w = triangle_weights(corners, point.as_vec3());
-            f64::from((corners[0] * w[0] + corners[1] * w[1] + corners[2] * w[2]).distance(point.as_vec3()))
-        };
+        let near = |f: u32| closest_on_face(self.corners(f), point).0.distance(point);
         let mut seen = std::collections::HashSet::from([from]);
         let mut queue = std::collections::VecDeque::from([from]);
         while let Some(f) = queue.pop_front() {
@@ -330,7 +321,10 @@ impl<'a> Surface<'a> {
         let off = DQuat::from_rotation_arc(DVec3::from(r.normal), landing.normal) * DVec3::from(r.offset);
         let q = now - (off - landing.normal * off.dot(landing.normal));
         let side = landing.normal;
-        let closest = |f: u32| closest_on_triangle(q, self.corners(f));
+        let closest = |f: u32| {
+            let (foot, weights) = closest_on_face(self.corners(f), q);
+            (foot, Feature::of(weights))
+        };
         // Stay in the landing face while it has the nearest point; move only across the edge or
         // corner that nearest point lies on, to a face facing the same way that is nearer.
         let mut face = landing.triangle_row;
@@ -448,37 +442,22 @@ enum Feature {
     Corner(usize),
 }
 
-/// The nearest point of a triangle to `p` (Ericson, Real-Time Collision Detection 5.1.5).
-fn closest_on_triangle(p: DVec3, [a, b, c]: [DVec3; 3]) -> (DVec3, Feature) {
-    let (ab, ac, ap) = (b - a, c - a, p - a);
-    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
-    if d1 <= 0. && d2 <= 0. {
-        return (a, Feature::Corner(0));
+impl Feature {
+    fn of(weights: [f64; 3]) -> Self {
+        match weights.map(|w| w != 0.) {
+            [true, true, true] => Self::Face,
+            [true, true, false] => Self::Edge(0, 1),
+            [true, false, true] => Self::Edge(0, 2),
+            [false, true, true] => Self::Edge(1, 2),
+            [a, b, _] => Self::Corner(if a {
+                0
+            } else if b {
+                1
+            } else {
+                2
+            }),
+        }
     }
-    let bp = p - b;
-    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
-    if d3 >= 0. && d4 <= d3 {
-        return (b, Feature::Corner(1));
-    }
-    let vc = d1.mul_add(d4, -(d3 * d2));
-    if vc <= 0. && d1 >= 0. && d3 <= 0. {
-        return (a + ab * (d1 / (d1 - d3)), Feature::Edge(0, 1));
-    }
-    let cp = p - c;
-    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
-    if d6 >= 0. && d5 <= d6 {
-        return (c, Feature::Corner(2));
-    }
-    let vb = d5.mul_add(d2, -(d1 * d6));
-    if vb <= 0. && d2 >= 0. && d6 <= 0. {
-        return (a + ac * (d2 / (d2 - d6)), Feature::Edge(0, 2));
-    }
-    let va = d3.mul_add(d6, -(d5 * d4));
-    if va <= 0. && (d4 - d3) >= 0. && (d5 - d6) >= 0. {
-        return (b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))), Feature::Edge(1, 2));
-    }
-    let denom = 1. / (va + vb + vc);
-    (a + ab * (vb * denom) + ac * (vc * denom), Feature::Face)
 }
 
 /// Rounds a settling foot may take to come under its point.

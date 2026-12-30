@@ -767,50 +767,7 @@ pub fn stroke_offsets(
 mod tests {
     use super::*;
 
-    #[allow(clippy::many_single_char_names)]
-    fn closest_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f32; 3]) {
-        let ab = b - a;
-        let ac = c - a;
-        let ap = p - a;
-        let d1 = ab.dot(ap);
-        let d2 = ac.dot(ap);
-        if d1 <= 0.0 && d2 <= 0.0 {
-            return (a, [1.0, 0.0, 0.0]);
-        }
-        let bp = p - b;
-        let d3 = ab.dot(bp);
-        let d4 = ac.dot(bp);
-        if d3 >= 0.0 && d4 <= d3 {
-            return (b, [0.0, 1.0, 0.0]);
-        }
-        let vc = d1.mul_add(d4, -(d3 * d2));
-        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-            let v = d1 / (d1 - d3);
-            return (a + ab * v, [1.0 - v, v, 0.0]);
-        }
-        let cp = p - c;
-        let d5 = ab.dot(cp);
-        let d6 = ac.dot(cp);
-        if d6 >= 0.0 && d5 <= d6 {
-            return (c, [0.0, 0.0, 1.0]);
-        }
-        let vb = d5.mul_add(d2, -(d1 * d6));
-        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-            let w = d2 / (d2 - d6);
-            return (a + ac * w, [1.0 - w, 0.0, w]);
-        }
-        let va = d3.mul_add(d6, -(d5 * d4));
-        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-            return (b + (c - b) * w, [0.0, 1.0 - w, w]);
-        }
-        let denom = 1.0 / (va + vb + vc);
-        let v = vb * denom;
-        let w = vc * denom;
-        let u = 1.0 - v - w;
-        (a * u + b * v + c * w, [u, v, w])
-    }
-
+    #[allow(clippy::cast_possible_truncation)]
     fn brute_project<'a>(mesh: &'a Mesh, allowed: Option<&'a [u32]>) -> impl Fn([f32; 3]) -> SurfaceHit + 'a {
         move |raw| {
             let query = Vec3::from(raw);
@@ -825,14 +782,16 @@ mod tests {
                 let v0 = Vec3::from(mesh.positions[tri[0] as usize]);
                 let v1 = Vec3::from(mesh.positions[tri[1] as usize]);
                 let v2 = Vec3::from(mesh.positions[tri[2] as usize]);
-                let (hit_pt, bary) = closest_on_tri(query, v0, v1, v2);
+                let (foot, bary) =
+                    kata_lib::project::closest_on_face([v0, v1, v2].map(Vec3::as_dvec3), query.as_dvec3());
+                let hit_pt = foot.as_vec3();
                 let d2 = query.distance_squared(hit_pt);
                 if d2 < best_d2 {
                     best_d2 = d2;
                     best = SurfaceHit {
                         face: face_idx,
                         point: hit_pt,
-                        barycentric: bary,
+                        barycentric: bary.map(|w| w as f32),
                     };
                 }
             };
