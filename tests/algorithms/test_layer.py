@@ -2964,3 +2964,102 @@ def test_joint_clearance_reconverges_arc_and_later_mixes_after_mix_lift() -> Non
                 label,
                 weights,
             )
+
+
+def test_joint_clearance_stalled_flatten_stays_local_with_unrelated_bump() -> None:
+    # Unrelated localized clearance peaks at one end of `over` must never leak across the stroke
+    # or inflate combined `clearance_m` when a disjoint parallel-ahead crossing stalls elsewhere.
+    wall = _wall(41)
+    at = wall.point["position"].astype(float)
+    rim = at[:, 1:2] < 1e-6
+    base_wall = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    driver = base_wall.replace(
+        point={
+            "morph/eye.blink.L": np.zeros_like(at, dtype=np.float32),
+            "morph/eye.blink_arc.L": np.zeros_like(at, dtype=np.float32),
+            "morph/eye.look_up.L": (rim * [0.0, 0.0, 1e-5]).astype(np.float32),
+        }
+    )
+    over_spec: dict[str, Any] = {
+        "on": "rim.L",
+        "points": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+        "width": 0.002,
+        "poses": {"eye.look_up.L": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]]},
+    }
+
+    def _over_verts(part: Geometry) -> tuple[NDArray[np.intp], NDArray[np.float64]]:
+        faces = np.flatnonzero(part.face["region/over"])
+        sizes = part.face["size"]
+        offs = np.r_[0, np.cumsum(sizes[:-1])]
+        verts = np.unique(np.concatenate([part.corner["point"][offs[f] : offs[f] + sizes[f]] for f in faces]))
+        xs = part.point["position"][verts, 0].astype(float)
+        t_param = 0.1 + 0.8 * (xs - xs.min()) / (xs.max() - xs.min())
+        return verts, t_param
+
+    # 1. Inner-corner `bump` on eye.look_up.L (+1.23 mm) + disjoint `base` at t=0.35..0.90:
+    # flattening the stalled wave on `base` must keep t=0.5..0.9 on eye.look_up.L below 0.15 mm.
+    single_bump: dict[str, Any] = {
+        "bump": {
+            "on": "rim.L",
+            "points": [[0.10, 0.0, 0.0103, 0.0010], [0.13, 0.0, 0.0103, 0.0010]],
+            "width": 0.0024,
+            "poses": {"eye.look_up.L": [[0.10, 0.0, 0.0103, 0.0036], [0.13, 0.0, 0.0103, 0.0022]]},
+        },
+        "base": {
+            "on": "rim.L",
+            "points": [[0.35, 0.0, 0.0103, 0.0010], [0.90, 0.0, 0.0103, 0.0010]],
+            "width": 0.0024,
+            "poses": {
+                "eye.blink.L": [[0.35, 0.0, 0.0103, 0.00238], [0.90, 0.0, 0.0103, 0.00238]],
+                "eye.blink_arc.L": [[0.35, 0.0, 0.0103, 0.00150], [0.90, 0.0, 0.0103, 0.00150]],
+                "eye.look_up.L": [[0.35, 0.0, 0.0103, 0.0010], [0.90, 0.0, 0.0103, 0.00165]],
+            },
+        },
+        "over": over_spec,
+    }
+    cards1, rep1 = layer_strip(driver, strokes=single_bump, lift_m=0.0001, co_active=None)
+    assert rep1["self_folds"] == {}
+    assert rep1["stroke_crossings"] == {}
+    assert "warnings" not in rep1
+    ov1, t1 = _over_verts(cards1)
+    assert float(cards1.point["morph/eye.look_up.L"][ov1, 2].max()) > 0.0012
+    assert float(cards1.point["morph/eye.look_up.L"][ov1[t1 >= 0.5], 2].max()) < 0.00015
+
+    # 2. Disjoint bumps on eye.blink.L (t=0.10..0.12) and eye.look_up.L (t=0.88..0.90) + middle `base` (t=0.35..0.70):
+    # `clearance_m["over"]` must stay at max(bump1, bump2) without cross-end additive inflation.
+    disjoint_bumps: dict[str, Any] = {
+        "bump1": {
+            "on": "rim.L",
+            "points": [[0.10, 0.0, 0.0103, 0.0010], [0.12, 0.0, 0.0103, 0.0010]],
+            "width": 0.0024,
+            "poses": {"eye.blink.L": [[0.10, 0.0, 0.0103, 0.0036], [0.12, 0.0, 0.0103, 0.0022]]},
+        },
+        "bump2": {
+            "on": "rim.L",
+            "points": [[0.88, 0.0, 0.0103, 0.0010], [0.90, 0.0, 0.0103, 0.0010]],
+            "width": 0.0024,
+            "poses": {"eye.look_up.L": [[0.88, 0.0, 0.0103, 0.0022], [0.90, 0.0, 0.0103, 0.0036]]},
+        },
+        "base": {
+            "on": "rim.L",
+            "points": [[0.35, 0.0, 0.0103, 0.0010], [0.70, 0.0, 0.0103, 0.0010]],
+            "width": 0.0024,
+            "poses": {
+                "eye.blink.L": [[0.35, 0.0, 0.0103, 0.00238], [0.70, 0.0, 0.0103, 0.00238]],
+                "eye.blink_arc.L": [[0.35, 0.0, 0.0103, 0.00150], [0.70, 0.0, 0.0103, 0.00150]],
+                "eye.look_up.L": [[0.35, 0.0, 0.0103, 0.0010], [0.70, 0.0, 0.0103, 0.00165]],
+            },
+        },
+        "over": over_spec,
+    }
+    cards2, rep2 = layer_strip(driver, strokes=disjoint_bumps, lift_m=0.0001, co_active=None)
+    assert rep2["self_folds"] == {}
+    assert rep2["stroke_crossings"] == {}
+    assert "warnings" not in rep2
+    ov2, t2 = _over_verts(cards2)
+    bump1_peak = float(cards2.point["morph/eye.blink.L"][ov2, 2].max())
+    bump2_peak = float(cards2.point["morph/eye.look_up.L"][ov2, 2].max()) - 1e-5
+    assert rep2["clearance_m"]["over"] == pytest.approx(max(bump1_peak, bump2_peak), abs=2e-5)
+    mid = ov2[(t2 >= 0.35) & (t2 <= 0.70)]
+    assert float(cards2.point["morph/eye.blink.L"][mid, 2].max()) < 0.00025
+    assert float(cards2.point["morph/eye.look_up.L"][mid, 2].max()) < 0.00015

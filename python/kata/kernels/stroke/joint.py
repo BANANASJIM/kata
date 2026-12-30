@@ -39,6 +39,7 @@ _MAX_ROUNDS = 8
 _COACTIVE_ROUNDS = 6
 _CONVERGE_ROUNDS = 4
 _MAX_CUT_PASSES = 64
+_RAY_EPS = 1e-9
 
 
 @dataclass(frozen=True)
@@ -165,14 +166,58 @@ class _Joint:
         self.states[name] = moved
         return changed
 
-    def _flatten_morphs(self, names: Sequence[str]) -> bool:
-        """Promote uneven lifts to their peak when a follow-up pose crosses a parallel-ahead occluder."""
+    def _stalled_span(
+        self,
+        poses: Sequence[tuple[Array, Sequence[tuple[Array, NDArray[np.uint32]]]]],
+        hit_mask: NDArray[np.bool_],
+    ) -> NDArray[np.bool_]:
+        """Rows or vertices of target whose forward `+out` extrusion overlaps occluders touching `hit_mask`."""
+        span = hit_mask.copy()
+        gap = self.ctx.spec.clear_gap
+        out = self.ctx.spec.out
+        nz = np.abs(out) > _RAY_EPS
+        inv = np.divide(1.0, out, out=np.zeros_like(out), where=nz)
+        for b_pts, occluders in poses:
+            b_hit = b_pts[hit_mask].reshape(-1, XYZ)
+            h_min = b_hit.min(axis=0) - gap
+            h_max = b_hit.max(axis=0) + gap
+            row_min, row_max = (b_pts.min(axis=1), b_pts.max(axis=1)) if b_pts.ndim == XYZ else (b_pts, b_pts)
+            for a_pts, a_tris in occluders:
+                if not len(a_tris):
+                    continue
+                a_flat = a_pts.reshape(-1, XYZ)
+                a_min, a_max = a_flat.min(axis=0), a_flat.max(axis=0)
+                if (h_max < a_min).any() or (a_max < h_min).any():
+                    continue
+                d0 = a_min - gap - row_max
+                d1 = a_max + gap - row_min
+                t0, t1 = d0 * inv, d1 * inv
+                axis_ok = (d0 <= 0.0) & (d1 >= 0.0)
+                t_lo = np.where(nz, np.minimum(t0, t1), np.where(axis_ok, -np.inf, np.inf))
+                t_hi = np.where(nz, np.maximum(t0, t1), np.where(axis_ok, np.inf, -np.inf))
+                t_hi_min = t_hi.min(axis=1)
+                span |= (t_lo.max(axis=1) <= t_hi_min) & (t_hi_min >= 0.0)
+        return span
+
+    def _flatten_morphs(
+        self,
+        names: Sequence[str],
+        hit_mask: NDArray[np.bool_],
+        poses: Sequence[tuple[Array, Sequence[tuple[Array, NDArray[np.uint32]]]]],
+    ) -> bool:
+        """Promote stalled uneven lifts across the overlapping occluder span using the stalled wave crest."""
+        if not hit_mask.any():
+            return False
+        floors = {name: float(self.corr[name][hit_mask].max(initial=0.0)) for name in names}
+        if not any(floor > 0.0 for floor in floors.values()):
+            return False
+        span = self._stalled_span(poses, hit_mask)
         changed = False
-        for name in names:
-            peak = float(self.corr[name].max(initial=0.0))
-            if peak > float(self.corr[name].min(initial=0.0)) and self._update(
-                name, np.full(self.n, peak, dtype=float) - self.corr[name]
-            ):
+        for name, floor in floors.items():
+            if floor <= 0.0:
+                continue
+            extra = np.where(span, np.maximum(floor - self.corr[name], 0.0), 0.0)
+            if self._update(name, extra):
                 changed = True
         return changed
 
@@ -196,6 +241,8 @@ class _Joint:
     def _resolve_state(self, name: str, *, flatten_on_stall: bool = False) -> bool:
         rest = self.states[REST]
         changed = False
+        hit_mask = np.zeros(self.n, dtype=bool)
+        last_poses: list[tuple[Array, list[tuple[Array, NDArray[np.uint32]]]]] = []
         for _ in range(_MAX_ROUNDS):
             target = self.states.get(name, rest)
             poses = [
@@ -214,9 +261,11 @@ class _Joint:
                 step = np.maximum(step, found / w)
             if not float(step.max(initial=0.0)):
                 return changed
+            hit_mask |= step > 0.0
+            last_poses = poses
             if self._update(name, step):
                 changed = True
-        if flatten_on_stall and self._flatten_morphs((name,)):
+        if flatten_on_stall and self._flatten_morphs((name,), hit_mask, last_poses):
             changed = True
             self._resolve_state(name)
         return changed
@@ -227,6 +276,8 @@ class _Joint:
         half_orig = rest + 0.5 * lin_delta + (self.orig_targets[arc] - rest)
         arc_steps = _min_steps(self.state_steps[arc], None if self.ctx.steps is None else row_steps(half_orig))
         changed = False
+        hit_mask = np.zeros(self.n, dtype=bool)
+        last_poses: list[tuple[Array, list[tuple[Array, NDArray[np.uint32]]]]] = []
         for _ in range(_COACTIVE_ROUNDS):
             arc_delta = self.states.get(arc, rest) - rest
             poses = [
@@ -250,6 +301,8 @@ class _Joint:
                 step = np.maximum(step, found / (4.0 * w * (1.0 - w)))
             if not float(step.max(initial=0.0)):
                 return changed
+            hit_mask |= step > 0.0
+            last_poses = poses
             if self._update(arc, step, arc_steps):
                 changed = True
             safe_arc, _ = _guard(half_orig, self.ctx, self.corr[arc])
@@ -257,7 +310,7 @@ class _Joint:
                 arc, safe_arc - self.corr[arc], arc_steps
             ):
                 changed = True
-        if flatten_on_stall and self._flatten_morphs((arc,)):
+        if flatten_on_stall and self._flatten_morphs((arc,), hit_mask, last_poses):
             changed = True
             self._resolve_arc(linear, arc)
         return changed
@@ -323,17 +376,21 @@ class _Joint:
         occluder_poses = [(_combined_pose(other.states, mix), a_tris) for other, a_tris in self.ctx.occluders]
         receivers: list[tuple[str, float]] | None = None
         mutated: set[str] = set()
+        hit_mask = np.zeros(self.n, dtype=bool)
+        last_pose: tuple[Array, list[tuple[Array, NDArray[np.uint32]]]] | None = None
         for _ in range(_COACTIVE_ROUNDS):
             b_comb = _combined_pose(self.states, mix)
             step = batch_cross_shifts([(b_comb, occluder_poses)], self.ctx.spec)[0]
             if not float(step.max(initial=0.0)):
                 return mutated, True
+            hit_mask |= step > 0.0
+            last_pose = (b_comb, occluder_poses)
             if receivers is None:
                 receivers = self._mix_receivers(mix, b_comb, occluder_poses)
             mutated.update(self._apply_mix_lift(mix, receivers, comb_orig, mix_steps, step))
-        if flatten_on_stall and receivers is not None:
+        if flatten_on_stall and receivers is not None and last_pose is not None:
             names = [m for m, _ in receivers]
-            if self._flatten_morphs(names):
+            if self._flatten_morphs(names, hit_mask, (last_pose,)):
                 mutated.update(names)
                 extra, converged = self._resolve_mix(mix)
                 return mutated | extra, converged
