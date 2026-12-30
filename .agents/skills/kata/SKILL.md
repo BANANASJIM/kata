@@ -534,7 +534,7 @@ Polygon cage queries and edits addressed by stable point and face IDs, or by the
 | `roll_in` | step | Grow new rows of quads from an opening, through rings you draw, and close them off at the end. |
 | `subdivide_region` | step | Locally subdivide selected pure-quad faces with all-quad transition templates and zero T-junctions. |
 | `surface_layer` | step | Copy selected faces into a new region translated by offset. |
-| `trace_loop` | query | Trace a quad edge loop or parallel face ring from a seed edge of two stable point IDs. |
+| `trace_loop` | query | List the points of a named line in order, or trace a quad edge loop or face ring from a seed edge. |
 
 ### `kata.algorithms.volume`
 

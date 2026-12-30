@@ -372,10 +372,14 @@ def test_a_name_that_could_mean_two_things_is_refused() -> None:
         shape.fair(tube.replace(whole={"landmarks": inside}), ids="tip", **fair)
 
 
-def test_tracing_a_line_that_turns_a_corner_is_refused() -> None:
-    bent, _ = mesh.tag_region(_tube(), "bent", line=[*_row(3)[:3], _row(4)[2]])
-    with pytest.raises(ValueError, match="turns off the edge loop"):
-        topo.trace_loop(bent, "bent")
+def test_a_line_lists_its_own_points_and_one_of_its_edges_the_whole_loop() -> None:
+    line = [*_row(3)[:3], _row(4)[2]]
+    bent, _ = mesh.tag_region(_tube(), "bent", line=line)
+    assert topo.trace_loop(bent, "bent") == {"mode": "loop", "point_ids": line, "closed": False}
+    assert topo.trace_loop(bent, "ring") == {"mode": "loop", "point_ids": _row(3), "closed": True}
+    assert set(topo.trace_loop(bent, line[:2])["point_ids"]) == set(_row(3))
+    with pytest.raises(ValueError, match=r"no edge region 'bnet'.*did you mean 'bent'"):
+        topo.trace_loop(bent, "bnet")
 
 
 def test_region_prefix_is_normalized_across_algorithms() -> None:

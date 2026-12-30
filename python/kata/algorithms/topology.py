@@ -316,12 +316,13 @@ def cage_topology(cage: Geometry) -> dict[str, Any]:
 
 @query(id="trace_loop")
 def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loop") -> dict[str, Any]:
-    """Trace a quad edge loop or parallel face ring from a seed edge of two stable point IDs.
+    """List the points of a named line in order, or trace a quad edge loop or face ring from a seed edge.
 
-    `mode="loop"` traces forward and backward across regular vertices until returning to the start
-    (`closed=True`) or stopping at a pole or boundary (`closed=False`), returning
+    With `mode="loop"` the name of a line in `edge["region/<name>"]` gives that line as it is: it may be a part of an
+    edge loop, or turn at a pole. An edge, two stable point IDs, is followed forward and backward across regular
+    vertices until it returns to its start (`closed=True`) or stops at a pole or boundary (`closed=False`). Both return
     `{"mode", "point_ids", "closed"}`. `mode="ring"` crosses opposite edges of adjacent quads, returning
-    `{"mode", "edges", "face_ids", "closed"}`. To find the edge, draw the cage with `kata.render(..., look={"cage":
+    `{"mode", "edges", "face_ids", "closed"}`. To find an edge, draw the cage with `kata.render(..., look={"cage":
     slot})`: `[116, 117]` is the edge between the points marked 116 and 117.
 
     >>> from kata import Geometry
@@ -333,15 +334,11 @@ def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loo
     >>> trace_loop(g, (3, 4))["point_ids"]
     [3, 4, 5]
     """
-    if not isinstance(edge, str) or mode != "loop":
-        a, b = _edge_rows(cage, edge)
-        return native.trace_loop(_arrays(cage), (a, b), mode)
-    line = _rows(cage, [point for pair in selection.edge_ids(cage, edge, label="edge") for point in pair])
-    traced = native.trace_loop(_arrays(cage), (line[0], line[1]), mode)
-    if len(off := set(cage.point["id"][line].tolist()) - set(traced["point_ids"])):
-        msg = f"the line {edge!r} turns off the edge loop it starts on, at point {min(off)}; give one of its edges"
-        raise ValueError(msg)
-    return traced
+    if isinstance(edge, str) and mode == "loop":
+        points, closed = selection.chain_ids(cage, edge, label="edge")
+        return {"mode": mode, "point_ids": points, "closed": closed}
+    a, b = _edge_rows(cage, edge)
+    return native.trace_loop(_arrays(cage), (a, b), mode)
 
 
 @register(id="ring_insert", point_sources=_topology_sources)
