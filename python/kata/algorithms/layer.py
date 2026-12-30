@@ -104,8 +104,13 @@ _DERIVED_COMPOUNDS: dict[str, tuple[tuple[str, float], ...]] = {
     "mouth.surprised": (("mouth.oh", 1.0),),
     "eye.half": (("eye.blink", 0.5), ("eye.blink_arc", 1.0)),
 }
+# Sample partial-blink + vertical-gaze mixes matching `eye_gaze`, resolving half-closure first so peak lift goes to arc.
+_GAZE_BLINK_WEIGHTS = (0.5, 0.25, 0.75)
+_VERTICAL_GAZE = ("eye.look_up", "eye.look_down")
 _MIN_MIX_TERMS = 2
 _MIN_TRIPLE_TERMS = 3
+_MAX_WARNING_STATES = 4
+_SHOWN_WARNING_STATES = 3
 
 
 def _arc_pair(first: str, second: str) -> tuple[str, str] | None:
@@ -165,6 +170,32 @@ def _compound_mixes(
     return tuple(dict.fromkeys(mixes))
 
 
+def _gaze_blink_mixes(states: Mapping[str, NDArray[np.float64]]) -> list[tuple[tuple[str, float], ...]]:
+    """Weighted `eye_gaze` partial-blink + vertical lid-follow mixes `(w, 4w(1-w), 1 - smoothstep(w))`."""
+    mixes: list[tuple[tuple[str, float], ...]] = []
+    for side in (*SIDES, ""):
+        blink_terms = _expand_term("eye.blink", 1.0, side, states)
+        if not blink_terms:
+            continue
+        blink_name = blink_terms[0][0]
+        arc_terms = _expand_term("eye.blink_arc", 1.0, side, states)
+        arc_name = arc_terms[0][0] if arc_terms else None
+        for gaze in _VERTICAL_GAZE:
+            gaze_terms = _expand_term(gaze, 1.0, side, states)
+            if not gaze_terms:
+                continue
+            gaze_name = gaze_terms[0][0]
+            for w in _GAZE_BLINK_WEIGHTS:
+                terms: list[tuple[str, float]] = [
+                    (blink_name, w),
+                    (gaze_name, 1.0 - w * w * (3.0 - 2.0 * w)),
+                ]
+                if arc_name is not None:
+                    terms.append((arc_name, 4.0 * w * (1.0 - w)))
+                mixes.append(tuple(sorted(terms)))
+    return mixes
+
+
 def _overlays(
     states: Mapping[str, NDArray[np.float64]],
 ) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[tuple[str, float], ...], ...], tuple[tuple[str, str], ...]]:
@@ -180,7 +211,8 @@ def _overlays(
         if (blink := f"eye.blink{suffix}") in states and (arc := f"eye.blink_arc{suffix}") in states
     ]
     arc_sets = {frozenset(pair) for pair in arcs}
-    mixes = _compound_mixes(exprs.get("compounds", {}), states, arc_sets)
+    compounds = _compound_mixes(exprs.get("compounds", {}), states, arc_sets)
+    mixes = tuple(dict.fromkeys((*compounds, *_gaze_blink_mixes(states))))
     return tuple(dict.fromkeys(pairs)), mixes, tuple(dict.fromkeys(arcs))
 
 
@@ -442,11 +474,27 @@ def _grid(name: str, side: str) -> str:
     return f"{name}.{side}" if side else name
 
 
+def _crossing_warnings(crossings: Mapping[str, Mapping[str, int]]) -> list[str]:
+    found: list[str] = []
+    for pair, states in crossings.items():
+        first, second = pair.split(":", 1)
+        items = list(states.items())
+        if len(items) > _MAX_WARNING_STATES:
+            top = sorted(items, key=lambda item: -item[1])[:_SHOWN_WARNING_STATES]
+            shown = ", ".join(f"{state} ({count} crossings)" for state, count in top)
+            details = f"{shown}, and {len(items) - _SHOWN_WARNING_STATES} more"
+        else:
+            details = ", ".join(f"{state} ({count} crossings)" for state, count in items)
+        found.append(f"strokes {first!r} and {second!r} cross in {details}. Increase lift_m or adjust points/poses")
+    return found
+
+
 def _warnings(
     desk: _Desk,
     sides: Sequence[str],
     drawn: Mapping[str, _Line],
     folds: Mapping[str, Mapping[str, Mapping[str, int]]],
+    crossings: Mapping[str, Mapping[str, int]],
 ) -> list[str]:
     """What would otherwise only show in a picture."""
     found = []
@@ -491,6 +539,7 @@ def _warnings(
                 f"stroke {name!r} has poses {sorted(strange)} that the surface under it does not take, so it moves "
                 f"alone in them. The surface takes {desk.known()}"
             )
+    found.extend(_crossing_warnings(crossings))
     return found
 
 
@@ -621,8 +670,8 @@ def layer_strip(  # noqa: PLR0913
       from the lid to the edge, and the back the upper one.
 
     `co_active` lists pairs of driver morph names to check together under sliding and hanging strokes. By default the
-    expression protocol supplies overlay pairs, weighted compound mixes, and quadratic `(eye.blink, eye.blink_arc)`
-    arcs. Pass an empty list to check only single morphs.
+    expression protocol supplies overlay pairs, weighted compound mixes, quadratic `(eye.blink, eye.blink_arc)`
+    arcs, and `eye_gaze` partial-blink + vertical-gaze mixes. Pass an empty list to check only single morphs.
 
     Of two strokes on the skin that cross, the later one lies on top. Give a part drawn over another a larger `lift_m`.
 
@@ -630,6 +679,7 @@ def layer_strip(  # noqa: PLR0913
     middle of a scar over an open eye, or behind other skin.
     `report["clearance_m"]` gives the largest extra forward correction per stroke.
     `report["self_folds"]` reports any stroke and state with residual self-crossings or folded triangles.
+    `report["stroke_crossings"]` reports any pair of strokes and state or mix with residual inter-stroke crossings.
 
     Makeup with an edge is a stroke; what fades out is painted with `texture.paint`.
 
@@ -670,17 +720,19 @@ def layer_strip(  # noqa: PLR0913
             pose = morph[:-2] if mirror else morph
             fresh.setdefault(pose, set()).add(morph)
     folds = _self_folds(strokes, sides, drawn)
+    crossings = stroke_kernel.stroke_crossings(drawn, desk.surface)
     report: dict[str, Any] = {
         "strokes": {name: _told(desk, name, sides, drawn) for name in strokes},
         "landed": {name: round(min(drawn[_grid(name, side)].landed for side in sides), 4) for name in strokes},
         "clearance_m": {name: max(drawn[_grid(name, side)].clearance for side in sides) for name in strokes},
         "self_folds": folds,
+        "stroke_crossings": crossings,
         "expressions": {
             pose: {"morphs": [{"morph": morph, "weight": 1.0} for morph in sorted(morphs)]}
             for pose, morphs in sorted(fresh.items())
         },
     }
-    if warnings := _warnings(desk, sides, drawn, folds):
+    if warnings := _warnings(desk, sides, drawn, folds, crossings):
         report["warnings"] = warnings
     return geometry.replace(face=regions, whole=whole), report
 

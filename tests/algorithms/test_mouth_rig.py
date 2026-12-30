@@ -468,9 +468,9 @@ def test_mouth_rig_keep_existing_false_regenerates_inherited_visemes() -> None:
         }
     )
 
-    # Default keep_existing=True retains inherited mouth.aa and mouth.open_smile.
+    # Default keep_existing=True retains inherited mouth.aa and mouth.open_smile and lists both in `kept`.
     kept_out, kept_report = face.mouth_rig(with_inherited)
-    assert kept_report["kept"] == ["mouth.aa"]
+    assert kept_report["kept"] == ["mouth.aa", "mouth.open_smile"]
     np.testing.assert_array_equal(kept_out["face"].point["morph/mouth.aa"], stale_aa)
     assert "morph/mouth.open_smile" in kept_out["face"].point
 
@@ -510,3 +510,48 @@ def test_mouth_rig_keep_existing_false_regenerates_inherited_visemes() -> None:
 
     with pytest.raises(TypeError, match="keep_existing"):
         face.mouth_rig(source, keep_existing="no")
+
+
+def test_mouth_rig_kept_reports_retained_derived_expressions_and_lips_overrides() -> None:
+    source = face_mask()
+    n_pts = len(source.point["position"])
+    stale_aa = np.zeros((n_pts, 3), dtype=np.float32)
+    stale_aa[:, 1] = -0.0005
+    stale_open_smile = np.zeros((n_pts, 3), dtype=np.float32)
+    stale_open_smile[:, 2] = 0.0004
+    stale_surprised = np.zeros((n_pts, 3), dtype=np.float32)
+    stale_surprised[:, 1] = -0.0003
+    with_derived = source.replace(
+        point={
+            "morph/mouth.aa": stale_aa,
+            "morph/mouth.open_smile": stale_open_smile,
+            "morph/mouth.surprised": stale_surprised,
+        }
+    )
+
+    kept_out, kept_report = face.mouth_rig(with_derived, keep_existing=True)
+    assert kept_report["kept"] == ["mouth.aa", "mouth.open_smile", "mouth.surprised"]
+    np.testing.assert_array_equal(kept_out["face"].point["morph/mouth.open_smile"], stale_open_smile)
+    np.testing.assert_array_equal(kept_out["face"].point["morph/mouth.surprised"], stale_surprised)
+
+    # Re-running with keep_existing=True keeps report["kept"] sorted and deduplicated.
+    _, rerun_report = face.mouth_rig(kept_out["face"], kept_out["skeleton"], keep_existing=True)
+    assert rerun_report["kept"] == ["mouth.aa", "mouth.open_smile", "mouth.surprised"]
+
+    # Explicit lips override or omission excludes the overridden derived morph from report["kept"].
+    line_up = [[-0.015, -0.029], [0.0, -0.027], [0.015, -0.029]]
+    line_lo = [[-0.015, -0.029], [0.0, -0.036], [0.015, -0.029]]
+    _, override_report = face.mouth_rig(
+        with_derived,
+        lips={"mouth.open_smile": {"upper": line_up, "lower": line_lo}, "mouth.surprised": None},
+        keep_existing=True,
+    )
+    assert override_report["kept"] == ["mouth.aa"]
+
+    # keep_existing=False clears report["kept"] and restores derived expression bindings.
+    fresh_out, fresh_report = face.mouth_rig(with_derived, keep_existing=False)
+    assert fresh_report["kept"] == []
+    assert "morph/mouth.open_smile" not in fresh_out["face"].point
+    assert "morph/mouth.surprised" not in fresh_out["face"].point
+    surprised_expr = fresh_out["expressions"].value["mouth.surprised"]["morphs"]
+    assert {entry["morph"]: entry["weight"] for entry in surprised_expr} == {"mouth.oh": 1.0}

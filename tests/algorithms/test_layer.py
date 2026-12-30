@@ -12,8 +12,16 @@ from kata.algorithms import face, mesh, rig, shape
 from kata.algorithms.layer import layer_seat, layer_strip, layer_transfer
 from kata.core import packing
 from kata.kernels import native
-from kata.kernels.stroke.band import OnSkin
-from kata.kernels.stroke.cut import _clip_values, _fanned
+from kata.kernels.stroke.band import Band, OnSkin
+from kata.kernels.stroke.cut import (
+    _BandEval,
+    _clip_values,
+    _collapse_f32_slivers,
+    _fanned,
+    _PolyBucket,
+    _split_bucket_at,
+    _split_crown_bands,
+)
 from kata.kernels.stroke.draw import Stroke as KernelStroke
 from kata.kernels.stroke.inward import Inward
 from kata.kernels.stroke.line import REST, Surface, knots, profile, spline
@@ -269,13 +277,14 @@ def test_front_view_takes_the_skin_that_faces_it_and_follows_a_fold() -> None:
 def test_what_would_go_unseen_is_told() -> None:
     driver = _wall()
     under: dict[str, Any] = {"on": "rim.L", "points": [[0.2, 0, 0.01, -0.003], [0.8, 0, 0.01, -0.003]], "width": 0.001}
-    over = {**under, "points": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]]}
+    over = {**under, "points": [[0.2, 0, 0.014, 0.003], [0.8, 0, 0.014, 0.003]]}
     # Half in the skin, as a lash is, and behind a rim with nothing over it.
-    half = {**under, "points": [[0.2, 0, 0.01, -0.003], [0.8, 0, 0.01, 0.003]]}
+    half = {**under, "points": [[0.2, 0, 0.018, -0.003], [0.8, 0, 0.018, 0.003]]}
     beside = {**under, "points": [[0.2, 0, -0.002, -0.003], [0.8, 0, -0.002, -0.003]]}
     still = driver.replace(point={name: None for name in driver.point if name.startswith("morph/")})
     _, report = layer_strip(still, strokes={"under": under, "over": over, "half": half, "beside": beside} | LASH)
     assert "warnings" not in report
+    assert report["stroke_crossings"] == {}
     assert report["clearance_m"]["under"] == pytest.approx(0.0033, abs=1e-6)
     assert report["clearance_m"]["over"] == 0
     assert report["landed"]["beside"] == 0
@@ -1933,23 +1942,32 @@ def test_laid_strip_bevel_crowns_curved_brow_without_inversions() -> None:
         "depth": 0.0004,
     }
     flat_strip, _ = layer_strip(driver, strokes={"brow": {**base_spec, "depth": 0.0}}, lift_m=0.0002, spacing_m=0.002)
+    unbeveled, _ = layer_strip(driver, strokes={"brow": {**base_spec, "bevel": 0.0}}, lift_m=0.0002, spacing_m=0.002)
     crowned, report = layer_strip(driver, strokes={"brow": {**base_spec, "bevel": 0.8}}, lift_m=0.0002, spacing_m=0.002)
     assert report["self_folds"] == {}
+    assert report["stroke_crossings"] == {}
     assert "warnings" not in report
     assert _connected_components(crowned) == 1
+    assert len(mesh.boundary_loops(crowned)) == 1
+    # bevel=0 stays on the unsplit fast path with identical topology to depth=0.
+    assert len(unbeveled.point["position"]) == len(flat_strip.point["position"])
+    assert len(packing.triangles(unbeveled)) == len(packing.triangles(flat_strip))
 
     c_tris = packing.triangles(crowned)
     c_pos = crowned.point["position"].astype(np.float64)
     assert len(native.intersecting_faces(crowned.point["position"], c_tris, touch=0.0)["crossing"]) == 0
-    # Zero inverted triangles relative to the unraised cylinder surface normals.
-    f_pos = flat_strip.point["position"].astype(np.float64)
-    n_base = np.cross(f_pos[c_tris[:, 1]] - f_pos[c_tris[:, 0]], f_pos[c_tris[:, 2]] - f_pos[c_tris[:, 0]])
+    # Zero inverted triangles relative to the unraised cylinder outward radial normals.
+    tri_mid = c_pos[c_tris].mean(axis=1)
+    radial_n = np.c_[tri_mid[:, 0], np.zeros(len(tri_mid)), tri_mid[:, 2]]
     n_crown = np.cross(c_pos[c_tris[:, 1]] - c_pos[c_tris[:, 0]], c_pos[c_tris[:, 2]] - c_pos[c_tris[:, 0]])
-    assert bool(((n_base * n_crown).sum(axis=1) > 0.0).all())
-
-    # Radial height above the cylinder strictly peaks at transverse center (v ~ 0.5) over edges (v ~ 0 or 1).
+    assert bool(((radial_n * n_crown).sum(axis=1) > 0.0).all())
+    # No triangle straddles the crown ridge at v = 0.5.
     v_per_pt = np.zeros(len(c_pos), dtype=np.float64)
     v_per_pt[crowned.corner["point"]] = crowned.corner["uv"][:, 1]
+    tri_v = v_per_pt[c_tris]
+    assert int(((tri_v.min(axis=1) < 0.5 - 1e-4) & (tri_v.max(axis=1) > 0.5 + 1e-4)).sum()) == 0
+
+    # Radial height above the cylinder strictly peaks at transverse center (v ~ 0.5) over edges (v ~ 0 or 1).
     radial_height = np.hypot(c_pos[:, 0], c_pos[:, 2]) - radius
     center_h = float(radial_height[np.abs(2.0 * v_per_pt - 1.0) < 0.2].mean())
     edge_h = float(radial_height[np.abs(2.0 * v_per_pt - 1.0) > 0.85].mean())
@@ -2086,3 +2104,664 @@ def test_closed_depth_strip_consecutive_and_interior_zero_depth_rows_stay_manifo
                 label,
                 state,
             )
+
+
+def _dihedral_angles_deg(part: Geometry) -> NDArray[np.float64]:
+    tris = packing.triangles(part)
+    pos = part.point["position"].astype(np.float64)
+    normals = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
+    lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+    unit_n = np.divide(normals, lengths, out=np.zeros_like(normals), where=lengths > 1e-15)
+    edges: dict[tuple[int, int], list[int]] = {}
+    for fi, tri in enumerate(tris):
+        for k in range(3):
+            a, b = int(tri[k]), int(tri[(k + 1) % 3])
+            edges.setdefault((a, b) if a < b else (b, a), []).append(fi)
+    angles = [
+        float(np.degrees(np.arccos(float(np.clip(np.dot(unit_n[fs[0]], unit_n[fs[1]]), -1.0, 1.0)))))
+        for fs in edges.values()
+        if len(fs) == 2
+    ]
+    return np.asarray(angles, dtype=np.float64)
+
+
+def test_default_coactive_clears_eye_gaze_partial_blink_vertical_mixes() -> None:
+    wall = _wall(41)
+    at = wall.point["position"].astype(float)
+    band = np.isclose(at[:, 1:2], 0.01)
+    base_wall = wall.replace(point={"morph/lift": None, "morph/turn.L": None, "morph/turn.R": None})
+    lash: dict[str, Any] = {
+        "lash": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.01, 0.0014], [0.9, 0.0, 0.01, 0.0014]],
+            "width": 0.002,
+        }
+    }
+
+    # 1. With blink_arc present: singles and pure (blink, blink_arc) arc stay clear of the 1.4 mm lash,
+    # while eye_gaze partial-blink + vertical-gaze mixes push skin past 1.4 mm.
+    gaze_driver = base_wall.replace(
+        point={
+            "morph/eye.blink.L": (band * [0.0, 0.0, 0.0005]).astype(np.float32),
+            "morph/eye.blink_arc.L": (band * [0.0, 0.0, 0.0007]).astype(np.float32),
+            "morph/eye.look_up.L": (band * [0.0, 0.0, 0.0010]).astype(np.float32),
+            "morph/eye.look_down.L": (band * [0.0, 0.0, 0.0010]).astype(np.float32),
+        }
+    )
+    cards, report = layer_strip(gaze_driver, strokes=lash, lift_m=0.0002, co_active=None)
+    assert report["self_folds"] == {}
+    assert report["stroke_crossings"] == {}
+    ctris, stris = packing.triangles(cards), packing.triangles(gaze_driver)
+    for look in ("eye.look_up.L", "eye.look_down.L"):
+        for w in (0.25, 0.5, 0.75):
+            mix = {
+                "eye.blink.L": w,
+                "eye.blink_arc.L": 4.0 * w * (1.0 - w),
+                look: 1.0 - w * w * (3.0 - 2.0 * w),
+            }
+            assert covered(cards, gaze_driver, mix) == 0, mix
+            assert (
+                len(
+                    native.intersecting_faces(
+                        mixed(cards, mix).point["position"],
+                        ctris,
+                        mixed(gaze_driver, mix).point["position"],
+                        stris,
+                        touch=0.0,
+                    )["crossing"]
+                )
+                == 0
+            ), mix
+    opt_out, _ = layer_strip(gaze_driver, strokes=lash, lift_m=0.0002, co_active=[])
+    assert covered(opt_out, gaze_driver, {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "eye.look_up.L": 0.5}) > 0
+
+    # 2. Without blink_arc (unsided blink + look_up/look_down): omits blink_arc cleanly and still clears.
+    no_arc_lash: dict[str, Any] = {
+        "lash": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.01, 0.00136], [0.9, 0.0, 0.01, 0.00136]],
+            "width": 0.002,
+        }
+    }
+    no_arc_driver = base_wall.replace(
+        point={
+            "morph/eye.blink": (band * [0.0, 0.0, 0.0013]).astype(np.float32),
+            "morph/eye.look_up": (band * [0.0, 0.0, 0.0013]).astype(np.float32),
+            "morph/eye.look_down": (band * [0.0, 0.0, 0.0013]).astype(np.float32),
+        }
+    )
+    no_arc_cards, no_arc_rep = layer_strip(no_arc_driver, strokes=no_arc_lash, lift_m=0.00004, co_active=None)
+    assert no_arc_rep["self_folds"] == {}
+    assert "morph/eye.blink_arc" not in no_arc_cards.point
+    for look in ("eye.look_up", "eye.look_down"):
+        for w in (0.25, 0.5, 0.75):
+            mix = {"eye.blink": w, look: 1.0 - w * w * (3.0 - 2.0 * w)}
+            assert covered(no_arc_cards, no_arc_driver, mix) == 0, mix
+    no_arc_opt_out, _ = layer_strip(no_arc_driver, strokes=no_arc_lash, lift_m=0.00004, co_active=[])
+    assert covered(no_arc_opt_out, no_arc_driver, {"eye.blink": 0.25, "eye.look_up": 0.84375}) > 0
+
+    # 3. Inter-stroke joint clearance: `base` tilts forward at t=0.9, staying behind `over` (z=2.4 mm) at rest,
+    # singles, and pure blink arc, then piercing `over` at Look Up + partial blink; co_active=None clears all.
+    rim = at[:, 1:2] < 1e-6
+    rim_driver = base_wall.replace(
+        point={
+            "morph/eye.blink.L": (rim * [0.0, 0.0, 1e-5]).astype(np.float32),
+            "morph/eye.blink_arc.L": (rim * [0.0, 0.0, 1e-5]).astype(np.float32),
+            "morph/eye.look_up.L": (rim * [0.0, 0.0, 1e-5]).astype(np.float32),
+        }
+    )
+    pair_strokes: dict[str, Any] = {
+        "base": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.0010]],
+            "width": 0.0024,
+            "poses": {
+                "eye.blink.L": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.0018]],
+                "eye.blink_arc.L": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.0017]],
+                "eye.look_up.L": [[0.1, 0.0, 0.0103, 0.0010], [0.9, 0.0, 0.0103, 0.0020]],
+            },
+        },
+        "over": {
+            "on": "rim.L",
+            "points": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+            "width": 0.002,
+            "poses": {
+                "eye.blink.L": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+                "eye.blink_arc.L": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+                "eye.look_up.L": [[0.1, 0.0, 0.01, 0.0024], [0.9, 0.0, 0.01, 0.0024]],
+            },
+        },
+    }
+    cleared_pair, pair_rep = layer_strip(rim_driver, strokes=pair_strokes, lift_m=0.0001, co_active=None)
+    assert pair_rep["self_folds"] == {}
+    assert pair_rep["stroke_crossings"] == {}
+    assert "warnings" not in pair_rep
+    ptris = packing.triangles(cleared_pair)
+    for w in (0.25, 0.5, 0.75):
+        mix = {
+            "eye.blink.L": w,
+            "eye.blink_arc.L": 4.0 * w * (1.0 - w),
+            "eye.look_up.L": 1.0 - w * w * (3.0 - 2.0 * w),
+        }
+        posed = mixed(cleared_pair, mix)
+        assert len(native.intersecting_faces(posed.point["position"], ptris, touch=0.0)["crossing"]) == 0
+    unpaired, _ = layer_strip(rim_driver, strokes=pair_strokes, lift_m=0.0001, co_active=[])
+    half_look = {"eye.blink.L": 0.5, "eye.blink_arc.L": 1.0, "eye.look_up.L": 0.5}
+    posed_unpaired = mixed(unpaired, half_look)
+    unpaired_tris = packing.triangles(unpaired)
+    assert len(native.intersecting_faces(posed_unpaired.point["position"], unpaired_tris, touch=0.0)["crossing"]) > 0
+
+
+def test_laid_bevel_crown_splits_eliminate_ridge_straddling_and_keep_dihedrals_smooth() -> None:
+    driver = _wall(41)
+    # Tapered laid brow with strong bevel on a slanted grid so skin triangles cross the brow ridge diagonally.
+    brow_spec: dict[str, Any] = {
+        "points": [[0.006, 0.014], [0.024, 0.022], [0.044, 0.016]],
+        "width": [0.0, 0.0020, 0.0018, 0.0],
+        "depth": [0.0, 0.00048, 0.00042, 0.0],
+        "bevel": 0.87,
+    }
+    crowned, report = layer_strip(driver, strokes={"brow": brow_spec}, lift_m=0.00014, spacing_m=0.00075)
+    assert report["self_folds"] == {}
+    assert report["stroke_crossings"] == {}
+    assert "warnings" not in report
+    assert _connected_components(crowned) == 1
+    assert len(mesh.boundary_loops(crowned)) == 1
+    edge_counts = _undirected_edge_counts(crowned)
+    assert all(count <= 2 for count in edge_counts.values())
+    np.testing.assert_allclose(crowned.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
+    uv = crowned.corner["uv"]
+    assert float(uv.min()) >= -1e-6
+    assert float(uv.max()) <= 1.0 + 1e-6
+
+    tris = packing.triangles(crowned)
+    v_pt = np.zeros(len(crowned.point["position"]), dtype=np.float64)
+    v_pt[crowned.corner["point"]] = uv[:, 1]
+    tri_v = v_pt[tris]
+    assert int(((tri_v.min(axis=1) < 0.5 - 1e-4) & (tri_v.max(axis=1) > 0.5 + 1e-4)).sum()) == 0
+    for state in (None, "lift", "turn.L"):
+        posed = in_state(crowned, state)
+        assert len(native.intersecting_faces(posed.point["position"], tris, touch=0.0)["crossing"]) == 0, state
+
+    angles = _dihedral_angles_deg(crowned)
+    assert float(np.percentile(angles, 50)) < 1.0
+    assert float(np.percentile(angles, 90)) < 22.0
+    assert float(angles.max()) < 40.0
+
+    # Grazing non-convex curved triangle with bevel>0 completes cleanly without IndexError or crossings.
+    n_theta, n_y = 33, 13
+    thetas = np.linspace(0.05, np.radians(88.0), n_theta)
+    ys = np.linspace(0.015, 0.045, n_y)
+    radius = 0.065
+    pts = np.array([[radius * np.sin(t), y, radius * np.cos(t)] for y in ys for t in thetas], dtype=np.float64)
+    at = np.arange(len(pts)).reshape(n_y, n_theta)
+    c_tris = np.concatenate(
+        [
+            np.stack([at[:-1, :-1], at[:-1, 1:], at[1:, 1:]], axis=-1).reshape(-1, 3),
+            np.stack([at[:-1, :-1], at[1:, 1:], at[1:, :-1]], axis=-1).reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    t_mid = np.radians(65.0)
+    fin_base = len(pts)
+    fin_pts = np.array(
+        [
+            [radius * np.sin(t_mid - 0.12), 0.024, radius * np.cos(t_mid - 0.12) - 0.002],
+            [radius * np.sin(t_mid + 0.12), 0.036, radius * np.cos(t_mid + 0.12) - 0.002],
+            [0.45 * radius * np.sin(t_mid), 0.030, 0.45 * radius * np.cos(t_mid)],
+        ],
+        dtype=np.float64,
+    )
+    pts = np.vstack([pts, fin_pts])
+    c_tris = np.vstack([c_tris, np.array([[fin_base, fin_base + 1, fin_base + 2]], dtype=c_tris.dtype)])
+    mid_row = n_y // 2
+    marks = {
+        f"brow.L.{i:02}": {
+            "face": mid_row * (n_theta - 1) + min(i, n_theta - 2),
+            "triangle": 0,
+            "barycentric": [1, 0, 0],
+        }
+        for i in range(3, n_theta - 3, 2)
+    }
+    curved = Geometry.polygons(pts.astype(np.float32), c_tris.reshape(-1), 3).replace(whole={"landmarks": marks})
+    curved_strip, curved_rep = layer_strip(
+        curved,
+        strokes={
+            "brow": {
+                "on": "brow.L",
+                "laid": True,
+                "points": [[0.0, 0.0, 0.0, 0.0], [0.5, 0.0, 0.002, 0.0], [1.0, 0.0, -0.001, 0.0]],
+                "width": [0.0012, 0.0024, 0.0018, 0.0],
+                "depth": [0.0, 0.0004, 0.0003, 0.0],
+                "bevel": 0.85,
+                "normals": "geometry",
+            }
+        },
+        lift_m=0.0002,
+        spacing_m=0.002,
+    )
+    assert curved_rep["self_folds"] == {}
+    assert curved_rep["stroke_crossings"] == {}
+    curved_tris = packing.triangles(curved_strip)
+    assert len(native.intersecting_faces(curved_strip.point["position"], curved_tris, touch=0.0)["crossing"]) == 0
+
+
+def test_layer_strip_reports_residual_inter_stroke_crossings_and_clean_builds_stay_empty() -> None:
+    driver = _wall()
+    still = driver.replace(point={name: None for name in driver.point if name.startswith("morph/")})
+    # Two ribbons stacked at the same y where `ramp` slopes steeply through `over`, exceeding bounded clearance rounds.
+    crossing_strokes: dict[str, Any] = {
+        "over": {"on": "rim.L", "points": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]], "width": 0.001},
+        "ramp": {"on": "rim.L", "points": [[0.2, 0, 0.01, -0.003], [0.8, 0, 0.01, 0.003]], "width": 0.001},
+    }
+    _, bad_report = layer_strip(still, strokes=crossing_strokes)
+    assert bad_report["self_folds"] == {}
+    assert "over:ramp" in bad_report["stroke_crossings"]
+    assert bad_report["stroke_crossings"]["over:ramp"]["rest"] > 0
+    assert any("'over' and 'ramp'" in warning and "rest" in warning for warning in bad_report.get("warnings", ()))
+
+    # A pose-only residual crossing (clear at rest, exceeding bounded clearance rounds in `lift`) is reported.
+    posed_crossing: dict[str, Any] = {
+        "over": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+            "width": 0.0014,
+            "poses": {"lift": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]]},
+        },
+        "ramp": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.025, 0.0003], [0.55, 0, 0.025, 0.0003], [0.8, 0, 0.025, 0.003]],
+            "width": 0.001,
+            "poses": {"lift": [[0.2, 0, 0.0102, 0.0003], [0.55, 0, 0.0102, 0.0003], [0.8, 0, 0.0102, 0.003]]},
+        },
+    }
+    _, posed_report = layer_strip(driver, strokes=posed_crossing, co_active=[])
+    assert "over:ramp" in posed_report["stroke_crossings"]
+    assert "rest" not in posed_report["stroke_crossings"]["over:ramp"]
+    assert posed_report["stroke_crossings"]["over:ramp"]["lift"] > 0
+    assert any("'over' and 'ramp'" in warning and "lift" in warning for warning in posed_report.get("warnings", ()))
+
+    # A co-active mix-only residual crossing (clear at rest and singles) is reported by mix name.
+    mix_driver = still.replace(
+        point={
+            "morph/a": np.zeros_like(still.point["position"]),
+            "morph/b": np.zeros_like(still.point["position"]),
+        }
+    )
+    mix_crossing: dict[str, Any] = {
+        "over": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+            "width": 0.0014,
+            "poses": {
+                "a": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+                "b": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+            },
+        },
+        "ramp": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.025, 0.0003], [0.55, 0, 0.025, 0.0003], [0.8, 0, 0.025, 0.003]],
+            "width": 0.001,
+            "poses": {
+                "a": [[0.2, 0, 0.0176, 0.0003], [0.55, 0, 0.0176, 0.0003], [0.8, 0, 0.0176, 0.003]],
+                "b": [[0.2, 0, 0.0176, 0.0003], [0.55, 0, 0.0176, 0.0003], [0.8, 0, 0.0176, 0.003]],
+            },
+        },
+    }
+    _, mix_report = layer_strip(mix_driver, strokes=mix_crossing, co_active=[("a", "b")])
+    assert "over:ramp" in mix_report["stroke_crossings"]
+    assert "rest" not in mix_report["stroke_crossings"]["over:ramp"]
+    assert "a+b" in mix_report["stroke_crossings"]["over:ramp"]
+    assert mix_report["stroke_crossings"]["over:ramp"]["a+b"] > 0
+    assert any("'over' and 'ramp'" in warning and "a+b" in warning for warning in mix_report.get("warnings", ()))
+
+    # Clean separated ribbons and parent-child flush tufts report empty stroke_crossings and zero warnings.
+    clean_strokes: dict[str, Any] = {
+        "lash": {"on": "rim.L", "points": [[0.1, 0, 0.002, 0.001], [0.9, 0, 0.002, 0.001]]},
+        "tuft": {
+            "on": "lash",
+            "lift_m": 0.0,
+            "points": [[0.5, 0, 0, 0], [0.5, 0, 0.004, 0.001]],
+            "width": [0.003, 0.0],
+        },
+        "brow": {"points": [[0.01, 0.02], [0.04, 0.02]], "width": 0.002},
+    }
+    _, clean_report = layer_strip(still, strokes=clean_strokes, mirror=True)
+    assert clean_report["self_folds"] == {}
+    assert clean_report["stroke_crossings"] == {}
+    assert "warnings" not in clean_report
+
+
+def _cylinder_grid(nx: int, ny: int, radius: float = 0.055) -> Geometry:
+    xs = np.linspace(-0.05, 0.05, nx)
+    ys = np.linspace(-0.03, 0.03, ny)
+    pts = np.array([[radius * np.sin(x / radius), y, radius * np.cos(x / radius)] for y in ys for x in xs])
+    grid = np.arange(len(pts)).reshape(ny, nx)
+    tris = np.concatenate(
+        [
+            np.stack([grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:]], axis=-1).reshape(-1, 3),
+            np.stack([grid[:-1, :-1], grid[1:, 1:], grid[1:, :-1]], axis=-1).reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    return Geometry.polygons(pts.astype(np.float32), tris.reshape(-1), 3)
+
+
+def test_laid_bevel_curved_row_apex_and_rapid_width_oscillation_stay_manifold() -> None:
+    s_stroke: dict[str, Any] = {
+        "points": [[-0.035, -0.01], [-0.01, 0.015], [0.01, -0.015], [0.035, 0.01]],
+        "width": [0.0, 0.015, 0.001, 0.015, 0.0],
+        "depth": [0.0, 0.0008, 0.0002, 0.0008, 0.0],
+        "bevel": 0.95,
+    }
+    for nx, ny in ((7, 5), (21, 13)):
+        driver = _cylinder_grid(nx, ny)
+        part, report = layer_strip(driver, strokes={"s": s_stroke}, lift_m=0.0002, spacing_m=0.005)
+        assert report["self_folds"] == {}, (nx, ny)
+        assert report["stroke_crossings"] == {}, (nx, ny)
+        assert "warnings" not in report, (nx, ny)
+        assert len(mesh.boundary_loops(part)) == 1, (nx, ny)
+        assert all(count <= 2 for count in _undirected_edge_counts(part).values()), (nx, ny)
+        tris = packing.triangles(part)
+        assert len(native.intersecting_faces(part.point["position"], tris, touch=0.0)["crossing"]) == 0, (nx, ny)
+        v_pt = np.zeros(len(part.point["position"]), dtype=np.float64)
+        v_pt[part.corner["point"]] = part.corner["uv"][:, 1]
+        tri_v = v_pt[tris]
+        assert int(((tri_v.min(axis=1) < 0.5 - 1e-4) & (tri_v.max(axis=1) > 0.5 + 1e-4)).sum()) == 0, (nx, ny)
+
+
+def test_asymmetric_nonconvex_crown_split_preserves_both_halves_without_holes() -> None:
+    # A twisted band cell produces sign pattern [0, -0.5, +0.5, -0.5] around a 4-gon at cut_x = 0.0,
+    # overflowing the 2-crossing convex bound on only one side; triangle-fanning must preserve exact total area.
+    band = Band(
+        line=np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        across=np.array([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]]),
+        out=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]),
+    )
+    evaluator = _BandEval(band, np.array([0.5, 0.5]))
+    tri_pts = np.array([[[-1.0, -0.5, 0.0], [1.0, -0.5, 0.0], [0.0, 2.0, 0.0]]])
+    bary_mat = np.vstack([tri_pts[0, :, 0], tri_pts[0, :, 1], [1.0, 1.0, 1.0]])
+    quad_xy = ((0.0, 0.0), (-0.5, 0.0), (-0.5, 1.0), (0.5, 1.0))
+    w_quad = np.array([[np.linalg.solve(bary_mat, np.array([x, y, 1.0])) for x, y in quad_xy]])
+    bucket = _PolyBucket(
+        w_quad,
+        np.array([4], dtype=np.intp),
+        np.array([0], dtype=np.intp),
+        np.array([0], dtype=np.intp),
+        tri_pts,
+        np.array([tri_pts[0, :, 1]]),
+        np.array([1.0 - tri_pts[0, :, 1]]),
+    )
+    _, _, l_over = evaluator.clip_cut(bucket, -1.0, 0.0)
+    _, _, r_over = evaluator.clip_cut(bucket, 1.0, 0.0)
+    assert bool(l_over[0]) != bool(r_over[0])
+
+    def bucket_area(b: _PolyBucket) -> float:
+        if not len(b.pieces):
+            return 0.0
+        idx, fan = _fanned(b.pieces, b.count)
+        pts = np.einsum("nvk,nkc->nvc", fan, b.cor[idx])
+        return float(0.5 * np.linalg.norm(np.cross(pts[:, 1] - pts[:, 0], pts[:, 2] - pts[:, 0]), axis=1).sum())
+
+    orig_area = bucket_area(bucket)
+    left_parts, right_bucket = _split_bucket_at(bucket, evaluator, 0.0)
+    left_area = sum(bucket_area(part) for part in left_parts)
+    right_area = bucket_area(right_bucket)
+    assert left_area > 0.1
+    assert right_area > 0.1
+    assert left_area + right_area == pytest.approx(orig_area, abs=1e-12)
+
+    fan, _, _, cor_f, _, _ = _split_crown_bands(bucket, evaluator)
+    pts_f = np.einsum("nvk,nkc->nvc", fan, cor_f)
+    total_area = float(
+        0.5 * np.linalg.norm(np.cross(pts_f[:, 1] - pts_f[:, 0], pts_f[:, 2] - pts_f[:, 0]), axis=1).sum()
+    )
+    assert total_area == pytest.approx(orig_area, abs=1e-12)
+
+
+def test_stroke_crossings_bystander_stroke_does_not_hide_pair_mix_crossing() -> None:
+    wall = _wall(31)
+    still = wall.replace(point={name: None for name in wall.point if name.startswith("morph/")})
+    zeros = np.zeros_like(still.point["position"])
+    driver = still.replace(
+        point={
+            "morph/eye.blink.L": zeros,
+            "morph/eye.blink_arc.L": zeros,
+            "morph/eye.look_up.L": zeros,
+        }
+    )
+    two_strokes: dict[str, Any] = {
+        "over": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+            "width": 0.001,
+            "poses": {
+                "eye.blink.L": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+                "eye.look_up.L": [[0.2, 0, 0.01, 0.003], [0.8, 0, 0.01, 0.003]],
+            },
+        },
+        "ramp": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.025, 0.0003], [0.55, 0, 0.025, 0.0003], [0.8, 0, 0.025, 0.003]],
+            "width": 0.001,
+            "poses": {
+                "eye.blink.L": [[0.2, 0, 0.0115, 0.0003], [0.55, 0, 0.0115, 0.0003], [0.8, 0, 0.0115, 0.003]],
+                "eye.look_up.L": [[0.2, 0, 0.0115, 0.0003], [0.55, 0, 0.0115, 0.0003], [0.8, 0, 0.0115, 0.003]],
+            },
+        },
+    }
+    three_strokes: dict[str, Any] = {
+        **two_strokes,
+        "bystander": {
+            "on": "rim.L",
+            "points": [[0.2, 0, 0.036, 0.002], [0.8, 0, 0.036, 0.002]],
+            "width": 0.001,
+            "poses": {"eye.blink_arc.L": [[0.2, 0, 0.038, 0.002], [0.8, 0, 0.038, 0.002]]},
+        },
+    }
+    _, rep_two = layer_strip(driver, strokes=two_strokes, co_active=None)
+    _, rep_three = layer_strip(driver, strokes=three_strokes, co_active=None)
+    mix_key = "eye.blink.L@0.25+eye.look_up.L@0.84375"
+    assert rep_two["stroke_crossings"]["over:ramp"][mix_key] > 0
+    assert rep_three["stroke_crossings"] == rep_two["stroke_crossings"]
+    assert any("'over' and 'ramp'" in w and mix_key in w for w in rep_three.get("warnings", ()))
+
+
+def test_laid_bevel_pinched_and_tight_bend_have_zero_f32_degenerate_slivers() -> None:
+    xs = np.linspace(-0.05, 0.05, 35)
+    ys = np.linspace(-0.03, 0.03, 21)
+    flat_pts = np.array([[x, y, 0.0] for y in ys for x in xs], dtype=np.float32)
+    grid = np.arange(len(flat_pts)).reshape(21, 35)
+    flat_tris = np.concatenate(
+        [
+            np.stack([grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:]], axis=-1).reshape(-1, 3),
+            np.stack([grid[:-1, :-1], grid[1:, 1:], grid[1:, :-1]], axis=-1).reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    flat_driver = Geometry.polygons(flat_pts, flat_tris.reshape(-1), 3)
+    pinched_spec: dict[str, Any] = {
+        "points": [[-0.03, 0.0], [0.0, 0.005], [0.03, 0.0]],
+        "width": [0.0, 0.003, 0.0],
+        "depth": 0.0005,
+        "bevel": 1.0,
+    }
+    cyl_driver = _cylinder_grid(35, 21)
+    bend_spec: dict[str, Any] = {
+        "points": [[-0.025, -0.015], [-0.01, 0.012], [0.0, 0.015], [0.01, 0.012], [0.025, -0.015]],
+        "width": [0.001, 0.008, 0.009, 0.008, 0.001],
+        "depth": [0.0, 0.0006, 0.0007, 0.0006, 0.0],
+        "bevel": 0.9,
+    }
+    for label, driver, spec, radial in (
+        ("pinched_flat", flat_driver, pinched_spec, False),
+        ("tight_bend_cyl", cyl_driver, bend_spec, True),
+    ):
+        part, report = layer_strip(driver, strokes={"s": spec}, lift_m=0.0002, spacing_m=0.0012)
+        assert report["self_folds"] == {}, label
+        assert len(mesh.boundary_loops(part)) == 1, label
+        assert all(count <= 2 for count in _undirected_edge_counts(part).values()), label
+        tris = packing.triangles(part)
+        pos32 = part.point["position"].astype(np.float32)
+        n32 = np.cross(pos32[tris[:, 1]] - pos32[tris[:, 0]], pos32[tris[:, 2]] - pos32[tris[:, 0]])
+        assert bool(((n32 * n32).sum(axis=1) > 0.0).all()), label
+        pos64 = pos32.astype(np.float64)
+        n64 = np.cross(pos64[tris[:, 1]] - pos64[tris[:, 0]], pos64[tris[:, 2]] - pos64[tris[:, 0]])
+        if radial:
+            mid = pos64[tris].mean(axis=1)
+            ref = np.c_[mid[:, 0], np.zeros(len(mid)), mid[:, 2]]
+        else:
+            ref = np.broadcast_to([0.0, 0.0, 1.0], n64.shape)
+        assert bool(((n64 * ref).sum(axis=1) > 0.0).all()), label
+
+
+def test_laid_bevel_microscopic_slivers_never_open_interior_pinholes() -> None:
+    xs = np.linspace(-0.05, 0.05, 35)
+    ys = np.linspace(-0.03, 0.03, 21)
+    flat_pts = np.array([[x, y, 0.0] for y in ys for x in xs], dtype=np.float32)
+    grid = np.arange(len(flat_pts)).reshape(21, 35)
+    flat_tris = np.concatenate(
+        [
+            np.stack([grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:]], axis=-1).reshape(-1, 3),
+            np.stack([grid[:-1, :-1], grid[1:, 1:], grid[1:, :-1]], axis=-1).reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    flat_driver = Geometry.polygons(flat_pts, flat_tris.reshape(-1), 3)
+    cases: tuple[tuple[str, dict[str, Any]], ...] = (
+        (
+            "neck_pinhole",
+            {
+                "points": [[-0.03, -0.002], [0.0, 0.001], [0.03, -0.002]],
+                "width": [0.005, 0.0003, 0.005],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+        (
+            "pinched_diagonal_pinhole",
+            {
+                "points": [[-0.03, 0.0], [0.03, 0.005]],
+                "width": [0.0, 0.0085, 0.0],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+        (
+            "pinched_steep_diagonal_pinhole",
+            {
+                "points": [[-0.03, 0.0], [0.03, 0.008]],
+                "width": [0.0, 0.010, 0.0],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+        (
+            "neck_ulp_sliver",
+            {
+                "points": [[-0.03, 0.005], [0.0, 0.008], [0.03, 0.005]],
+                "width": [0.0085, 0.0003, 0.0085],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+        (
+            "pinched_ulp_sliver",
+            {
+                "points": [[-0.03, 0.0], [0.03, 0.009]],
+                "width": [0.0, 0.0105, 0.0],
+                "depth": 0.0005,
+                "bevel": 0.9,
+            },
+        ),
+    )
+    for label, spec in cases:
+        part, report = layer_strip(flat_driver, strokes={"s": spec}, lift_m=0.0002, spacing_m=0.0012)
+        assert report["self_folds"] == {}, label
+        assert len(mesh.boundary_loops(part)) == 1, label
+        assert all(count <= 2 for count in _undirected_edge_counts(part).values()), label
+        tris = packing.triangles(part)
+        tri_keys = {tuple(sorted((int(t[0]), int(t[1]), int(t[2])))) for t in tris}
+        assert len(tri_keys) == len(tris), label
+        pos32 = part.point["position"].astype(np.float32)
+        n32 = np.cross(pos32[tris[:, 1]] - pos32[tris[:, 0]], pos32[tris[:, 2]] - pos32[tris[:, 0]])
+        assert bool(((n32 * n32).sum(axis=1) > 0.0).all()), label
+        assert len(native.intersecting_faces(pos32, tris, touch=0.0)["crossing"]) == 0, label
+
+
+def test_collapse_f32_slivers_enforces_link_condition_and_preserves_boundary_loops() -> None:
+    # 1. 7-triangle manifold mesh where collapsing micro-edge (0, 1) violates the link condition via shared vertex 5.
+    pts_link = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [4e-6, 0.0, 0.0],
+            [2e-4, 0.0, 0.0],
+            [1e-4, 1e-3, 0.0],
+            [-1e-3, 0.0, 0.0],
+            [0.0, -1e-3, 0.0],
+            [1e-3, -1e-3, 0.0],
+            [2e-6, -2e-4, 0.0],
+        ],
+        dtype=float,
+    )
+    tris_link = np.array([[0, 1, 2], [0, 2, 3], [0, 7, 1], [0, 5, 7], [7, 5, 1], [0, 4, 5], [1, 5, 6]], dtype=np.intp)
+    nrm_link = np.tile([0.0, 0.0, 1.0], (len(pts_link), 1))
+    f_link, t_link = _collapse_f32_slivers(
+        np.arange(len(pts_link), dtype=np.intp), tris_link, (pts_link, nrm_link), pts_link, np.zeros(len(pts_link))
+    )
+    g_link = Geometry.polygons(pts_link[f_link].astype(np.float32), t_link.reshape(-1), 3)
+    assert all(count <= 2 for count in _undirected_edge_counts(g_link).values())
+    assert len({tuple(sorted((int(t[0]), int(t[1]), int(t[2])))) for t in t_link}) == len(t_link)
+
+    # 2. 4-triangle 1-loop strip where interior micro-edge (0, 1) connects two boundary vertices;
+    # collapsing (0, 1) would pinch the boundary into a degree-4 bowtie (loops: 1 -> 0).
+    pts_pinch = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [4e-6, 0.0, 0.0],
+            [2e-4, 0.0, 0.0],
+            [0.0, 1e-3, 0.0],
+            [-1e-3, 5e-4, 0.0],
+            [1e-3, -5e-4, 0.0],
+        ],
+        dtype=float,
+    )
+    tris_pinch = np.array([[0, 1, 2], [1, 0, 3], [0, 3, 4], [1, 2, 5]], dtype=np.intp)
+    nrm_pinch = np.tile([0.0, 0.0, 1.0], (len(pts_pinch), 1))
+    f_pinch, t_pinch = _collapse_f32_slivers(
+        np.arange(len(pts_pinch), dtype=np.intp),
+        tris_pinch,
+        (pts_pinch, nrm_pinch),
+        pts_pinch,
+        np.zeros(len(pts_pinch)),
+    )
+    g_pinch = Geometry.polygons(pts_pinch[f_pinch].astype(np.float32), t_pinch.reshape(-1), 3)
+    assert len(mesh.boundary_loops(g_pinch)) == 1
+    assert all(count <= 2 for count in _undirected_edge_counts(g_pinch).values())
+
+    # 3. Safe collapse between interior vertex 0 and boundary vertex 1 keeps boundary vertex 1 fixed.
+    pts_bnd = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [4e-6, 0.0, 0.0],
+            [1e-3, 0.0, 0.0],
+            [0.0, 1e-3, 0.0],
+            [-1e-3, 0.0, 0.0],
+            [0.0, -1e-3, 0.0],
+        ],
+        dtype=float,
+    )
+    tris_bnd = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5], [0, 5, 1]], dtype=np.intp)
+    nrm_bnd = np.tile([0.0, 0.0, 1.0], (len(pts_bnd), 1))
+    f_bnd, t_bnd = _collapse_f32_slivers(
+        np.arange(len(pts_bnd), dtype=np.intp),
+        tris_bnd,
+        (pts_bnd, nrm_bnd),
+        pts_bnd,
+        np.array([0.0, 0.1, 0.1, 0.1, 0.1, 0.1]),
+    )
+    assert 1 in f_bnd.tolist()
+    assert 0 not in f_bnd.tolist()
+    g_bnd = Geometry.polygons(pts_bnd[f_bnd].astype(np.float32), t_bnd.reshape(-1), 3)
+    assert len(mesh.boundary_loops(g_bnd)) == 1
+    assert all(count <= 2 for count in _undirected_edge_counts(g_bnd).values())

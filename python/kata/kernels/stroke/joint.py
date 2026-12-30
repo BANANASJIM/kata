@@ -12,9 +12,11 @@ from kata.kernels.stroke.check import stroke_triangles
 from kata.kernels.stroke.cut import Cut
 from kata.kernels.stroke.guard import (
     ARC_WEIGHTS,
+    CLOSURE_WEIGHTS,
     HEADROOM,
     MAX_SLOPE,
     CrossSpec,
+    active_mixes,
     apply_shift,
     batch_cross_shifts,
     row_steps,
@@ -32,12 +34,9 @@ if TYPE_CHECKING:
 
 type Array = NDArray[np.float64]
 
-# Sample weights along each pose, including late closure (last tenth).
-_CLOSURE_WEIGHTS = (0.25, 0.5, 0.75, 0.9, 1.0)
 _MAX_ROUNDS = 8
 _COACTIVE_ROUNDS = 6
 _MAX_CUT_PASSES = 64
-_MIN_MIX = 2
 
 
 @dataclass(frozen=True)
@@ -143,11 +142,11 @@ def _resolve_state(ctx: _Target, name: str, states: dict[str, Array]) -> float:
                     for other, a_tris in ctx.occluders
                 ],
             )
-            for w in _CLOSURE_WEIGHTS
+            for w in CLOSURE_WEIGHTS
         ]
         shifts = batch_cross_shifts(poses, ctx.spec)
         step = np.zeros(len(ctx.spec.out), dtype=float)
-        for w, found in zip(_CLOSURE_WEIGHTS, shifts, strict=True):
+        for w, found in zip(CLOSURE_WEIGHTS, shifts, strict=True):
             step = np.maximum(step, found / w)
         if not float(step.max(initial=0.0)):
             break
@@ -232,19 +231,8 @@ def _resolve_mix(ctx: _Target, mix: tuple[tuple[str, float], ...], states: dict[
     return max((float((total * (w / denom)).max(initial=0.0)) for _, w in receivers), default=0.0)
 
 
-def _active_mixes(surface: Surface, active_set: set[str]) -> list[tuple[tuple[str, float], ...]]:
-    raw: list[tuple[tuple[str, float], ...]] = [
-        tuple(sorted(((a, 1.0), (b, 1.0)))) for a, b in surface.co_active if a in active_set and b in active_set
-    ]
-    for mix in surface.co_mixes:
-        active = tuple(sorted((m, w) for m, w in mix if m in active_set and w > 0.0))
-        if len(active) >= _MIN_MIX:
-            raw.append(active)
-    return sorted(dict.fromkeys(raw), key=len)
-
-
 def _resolve_mixes(ctx: _Target, surface: Surface, active_set: set[str], states: dict[str, Array]) -> float:
-    mixes = _active_mixes(surface, active_set)
+    mixes = active_mixes(surface, active_set)
     if not mixes:
         return 0.0
     # Batch-check all active mixes in one BVH pass so already-clear mixes cost zero per-mix calls.
