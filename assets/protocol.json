@@ -241,6 +241,7 @@
   },
   "expressions": {
     "overlays": [{"prefixes": ["eye.look"], "exclude": ["eye.look", "eye.blink"]}],
+    "blink_blend": ["brow.angry", "brow.sad", "brow.down", "brow.up"],
     "controls": {
       "eye": [
         "eye.blink",

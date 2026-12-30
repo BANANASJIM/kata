@@ -22,7 +22,7 @@ HEADROOM = 1.5
 # Maximum clearance slope along a strip (dz / ds) so localized lifts never shear a thick strip into itself.
 MAX_SLOPE = 0.25
 # Quadratic arc trajectory samples w in (0, 1) where arc weight is 4 * w * (1 - w).
-ARC_WEIGHTS = (0.25, 0.5, 0.75, 0.9)
+ARC_WEIGHTS = (0.125, 0.25, 0.375, 0.5, 0.625, 0.7, 0.75, 0.8, 0.85, 0.9)
 # Sample weights along each single pose, including late closure (last tenth).
 CLOSURE_WEIGHTS = (0.25, 0.5, 0.75, 0.9, 1.0)
 _MIN_MIX = 2
@@ -286,6 +286,24 @@ def safe_shift(
     return total, moved
 
 
+def safe_arc_shift(
+    arc_bases: Sequence[tuple[float, Array]],
+    tris: NDArray[np.uint32],
+    out: Array,
+    corr: Array,
+    *,
+    closed: bool = False,
+) -> Array:
+    """Promote non-uniform arc corrections to uniform when any quadratic arc weight induces a self-fold."""
+    if float(corr.max() - corr.min()) <= 0.0:
+        return corr
+    for aw, base in arc_bases:
+        safe_w, _ = safe_shift(base, tris, out, aw * corr, closed=closed)
+        if float(safe_w.min()) > float((aw * corr).min()):
+            return np.full_like(corr, float(corr.max()))
+    return corr
+
+
 type _PoseEntry = tuple[int, Array, Array, NDArray[np.uint32]]
 
 
@@ -342,16 +360,26 @@ def _apply_cross_report(report: Mapping[str, Any], entry: _PoseEntry, spec: Cros
             extra[idx] = max(extra[idx], overlap_depth(b_tri, a_tri, spec.out[idx]) + spec.clear_gap)
 
 
+def _canonical_morph_key(name: str) -> tuple[str, int]:
+    return (name[:-2], 1) if name.endswith((".L", ".R")) else (name, 0)
+
+
 def active_mixes(surface: Surface, names: set[str]) -> list[tuple[tuple[str, float], ...]]:
     """Deduplicated active weighted morph combinations, ordered subsets before supersets."""
+    arc_sets = {frozenset(pair) for pair in surface.arc_pairs}
     raw: list[tuple[tuple[str, float], ...]] = [
-        tuple(sorted(((a, 1.0), (b, 1.0)))) for a, b in surface.co_active if a in names and b in names
+        tuple(sorted(((a, 1.0), (b, 1.0))))
+        for a, b in surface.co_active
+        if a in names and b in names and frozenset((a, b)) not in arc_sets
     ]
     for mix in surface.co_mixes:
         active = tuple(sorted((m, w) for m, w in mix if m in names and w > 0.0))
-        if len(active) >= _MIN_MIX:
+        if len(active) >= _MIN_MIX and frozenset(m for m, _ in active) not in arc_sets:
             raw.append(active)
-    return sorted(dict.fromkeys(raw), key=len)
+    return sorted(
+        dict.fromkeys(raw),
+        key=lambda mix: (len(mix), tuple((_canonical_morph_key(m), w, m) for m, w in mix)),
+    )
 
 
 def max_clearance_shift(

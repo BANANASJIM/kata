@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from kata.kernels.native.mesh import intersecting_faces, intersecting_pairs, ray_hits
+from kata.kernels.native.mesh import intersecting_pairs, ray_hits
 from kata.kernels.stroke.cut import Cut
 from kata.kernels.stroke.guard import (
     ARC_WEIGHTS,
@@ -18,7 +18,7 @@ from kata.kernels.stroke.guard import (
 from kata.kernels.stroke.line import REST, XYZ, Surface, dot
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -54,22 +54,6 @@ def stroke_triangles(line: Drawn | Cut) -> NDArray[np.uint32]:
     return grid_triangles(line.states, closed=line.front is None)
 
 
-def self_folds(line: Drawn | Cut) -> dict[str, dict[str, int]]:
-    """Audit rest and every posed state of a stroke for self-crossing pairs and internal sheet folds."""
-    tris = stroke_triangles(line)
-    if not len(tris):
-        return {}
-    issues: dict[str, dict[str, int]] = {}
-    for state, points in line.states.items():
-        flat = points.reshape(-1, XYZ).astype(np.float32)
-        crossings = len(intersecting_faces(flat, tris, touch=0.0)["crossing"])
-        folded = 0 if isinstance(line, Cut) else sheet_folded_triangles(points, closed=line.front is None)
-        if crossings or folded:
-            label = "rest" if state == REST else state
-            issues[label] = {"crossings": crossings, "folded_triangles": folded}
-    return issues
-
-
 def _mix_label(recipe: _Recipe) -> str:
     return "+".join(name if weight == 1.0 else f"{name}@{weight:g}" for name, weight in recipe)
 
@@ -98,13 +82,76 @@ def _audit_samples(surface: Surface, all_states: list[str]) -> list[tuple[str, _
     return samples
 
 
+def _posed_points(line: Drawn | Cut, recipe: _Recipe) -> Array:
+    if not recipe:
+        return line.states[REST]
+    if len(recipe) == 1 and recipe[0][1] == 1.0:
+        return line.states[recipe[0][0]]
+    rest = line.states[REST]
+    pts = rest.copy()
+    for m, w in recipe:
+        pts += w * (line.states[m] - rest)
+    return pts
+
+
+def _line_samples(line: Drawn | Cut, surface: Surface | None) -> list[tuple[str, _Recipe]]:
+    rest = line.states[REST]
+    moving = sorted(s for s in line.states if s != REST and not np.array_equal(line.states[s], rest))
+    if surface is not None:
+        return _audit_samples(surface, moving)
+    return [
+        ("rest", ()),
+        *((name if w == 1.0 else f"{name}@{w:g}", ((name, w),)) for name in moving for w in CLOSURE_WEIGHTS),
+    ]
+
+
+def _audit_lines(
+    items: Sequence[tuple[str, Drawn | Cut]],
+    surface: Surface | None,
+) -> dict[str, dict[str, dict[str, int]]]:
+    meshes: list[tuple[NDArray[np.float32], NDArray[np.uint32]]] = []
+    records: list[tuple[str, str, int, int]] = []
+    for name, line in items:
+        tris = stroke_triangles(line)
+        if not len(tris):
+            continue
+        closed = not isinstance(line, Cut) and line.front is None
+        for label, recipe in _line_samples(line, surface):
+            pts = _posed_points(line, recipe)
+            folded = 0 if isinstance(line, Cut) else sheet_folded_triangles(pts, closed=closed)
+            mesh_idx = len(meshes)
+            meshes.append((np.ascontiguousarray(pts.reshape(-1, XYZ), dtype=np.float32), tris))
+            records.append((name, label, mesh_idx, folded))
+    if not meshes:
+        return {}
+    hits = intersecting_pairs(meshes, [(k, k) for k in range(len(meshes))], touch=0.0)
+    crossings = {i: len(entry["crossing"]) for i, _, entry in hits}
+    found: dict[str, dict[str, dict[str, int]]] = {}
+    for name, label, mesh_idx, folded in records:
+        cross = crossings.get(mesh_idx, 0)
+        if cross or folded:
+            found.setdefault(name, {})[label] = {"crossings": cross, "folded_triangles": folded}
+    return found
+
+
+def self_folds(line: Drawn | Cut, surface: Surface | None = None) -> dict[str, dict[str, int]]:
+    """Audit rest, single-state closure, and active arc/mix poses of a stroke for self-crossings and folds."""
+    return _audit_lines([("", line)], surface).get("", {})
+
+
+def audit_self_folds(
+    drawn: Mapping[str, Drawn | Cut],
+    surface: Surface | None = None,
+) -> dict[str, dict[str, dict[str, int]]]:
+    """Batch-audit all strokes for self-crossings and sheet folds in one parallel BVH pass."""
+    return _audit_lines(list(drawn.items()), surface)
+
+
 def _posed_bounds(
     line: Drawn | Cut,
     recipe: _Recipe,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
-    rest = line.states[REST]
-    pts = rest if not recipe else rest + sum(w * (line.states[m] - rest) for m, w in recipe)
-    flat = np.ascontiguousarray(pts.reshape(-1, XYZ), dtype=np.float32)
+    flat = np.ascontiguousarray(_posed_points(line, recipe).reshape(-1, XYZ), dtype=np.float32)
     return flat, flat.min(axis=0), flat.max(axis=0)
 
 

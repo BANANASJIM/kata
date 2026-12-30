@@ -21,6 +21,7 @@ from kata.kernels.stroke.guard import (
     batch_cross_shifts,
     max_clearance_shift,
     row_steps,
+    safe_arc_shift,
     safe_shift,
     smooth_rows,
 )
@@ -273,9 +274,19 @@ class _Joint:
     def _resolve_arc(self, linear: str, arc: str, *, flatten_on_stall: bool = False) -> bool:
         rest = self.states[REST]
         lin_delta = self.states.get(linear, rest) - rest
-        half_orig = rest + 0.5 * lin_delta + (self.orig_targets[arc] - rest)
+        arc_orig = self.orig_targets[arc] - rest
+        arc_bases = [(4.0 * w * (1.0 - w), rest + w * lin_delta + 4.0 * w * (1.0 - w) * arc_orig) for w in ARC_WEIGHTS]
+        half_orig = rest + 0.5 * lin_delta + arc_orig
         arc_steps = _min_steps(self.state_steps[arc], None if self.ctx.steps is None else row_steps(half_orig))
-        changed = False
+
+        def guard_arc() -> bool:
+            corr = self.corr[arc]
+            guarded = safe_arc_shift(arc_bases, self.ctx.spec.tris, self.ctx.spec.out, corr, closed=self.ctx.closed)
+            if float(guarded.min()) > float(corr.min()):
+                return self._update(arc, guarded - corr, arc_steps)
+            return False
+
+        changed = guard_arc()
         hit_mask = np.zeros(self.n, dtype=bool)
         last_poses: list[tuple[Array, list[tuple[Array, NDArray[np.uint32]]]]] = []
         for _ in range(_COACTIVE_ROUNDS):
@@ -305,10 +316,7 @@ class _Joint:
             last_poses = poses
             if self._update(arc, step, arc_steps):
                 changed = True
-            safe_arc, _ = _guard(half_orig, self.ctx, self.corr[arc])
-            if float(safe_arc.min()) > float(self.corr[arc].min()) and self._update(
-                arc, safe_arc - self.corr[arc], arc_steps
-            ):
+            if guard_arc():
                 changed = True
         if flatten_on_stall and self._flatten_morphs((arc,), hit_mask, last_poses):
             changed = True
@@ -444,13 +452,40 @@ class _Joint:
                 mutated.add(arc)
         return mutated
 
+    def _guard_mixes(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> set[str]:
+        if not mixes or not len(self.ctx.spec.tris):
+            return set()
+        rest = self.states[REST]
+        zero = np.zeros(self.n, dtype=float)
+        mutated: set[str] = set()
+        for _ in range(_CONVERGE_ROUNDS):
+            pass_mutated: set[str] = set()
+            for mix in mixes:
+                comb_corr = np.zeros(self.n, dtype=float)
+                for m, w in mix:
+                    comb_corr += w * self.corr[m]
+                if float(comb_corr.max() - comb_corr.min()) <= 0.0:
+                    continue
+                comb_orig = rest.copy()
+                for m, w in mix:
+                    comb_orig += w * (self.orig_targets[m] - rest)
+                safe_comb, _ = _guard(comb_orig, self.ctx, comb_corr)
+                if float(safe_comb.min()) > float(comb_corr.min()):
+                    mix_steps = _min_steps(self.ctx.steps, None if self.ctx.steps is None else row_steps(comb_orig))
+                    receivers = [(m, w) for m, w in mix if np.any(self.corr[m])] or list(mix)
+                    pass_mutated.update(self._apply_mix_lift(mix, receivers, comb_orig, mix_steps, zero))
+            mutated.update(pass_mutated)
+            if not pass_mutated:
+                break
+        return mutated
+
     def run(self) -> float:
         self._resolve_rest()
         self._init_morphs()
         for name in self.names:
             self._resolve_state(name)
         mixes = active_mixes(self.surface, self.active_set)
-        changed = self._resolve_active_arcs() | self._resolve_mixes(mixes)
+        changed = self._resolve_active_arcs() | self._resolve_mixes(mixes) | self._guard_mixes(mixes)
         for _ in range(_CONVERGE_ROUNDS):
             if not changed:
                 break
@@ -458,7 +493,7 @@ class _Joint:
             arc_changed = self._resolve_active_arcs(changed | state_changed, flatten_on_stall=True)
             if not (state_changed or arc_changed):
                 break
-            changed = arc_changed | self._resolve_mixes(mixes, induced=True)
+            changed = arc_changed | self._resolve_mixes(mixes, induced=True) | self._guard_mixes(mixes)
         return max_clearance_shift(self.rest_shift, self.corr, self.surface, self.active_set, mixes)
 
 

@@ -149,6 +149,7 @@ pub struct Overlay {
 #[serde(deny_unknown_fields)]
 pub struct Expressions {
     pub overlays: Vec<Overlay>,
+    pub blink_blend: Vec<String>,
     pub controls: BTreeMap<String, Vec<String>>,
     pub compounds: BTreeMap<String, BTreeMap<String, f32>>,
 }

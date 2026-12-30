@@ -51,6 +51,7 @@ _SEARCH_STEPS = 12
 _STEP_MIN = 1e-9
 _DEPTH_EPS = 1e-7
 _CONCAVE_LIMIT = 0.75
+_FRAME_MIN = 0.5
 _RIBBON_COLS = 3
 _BEVEL_RIBBON_COLS = 5
 
@@ -364,6 +365,14 @@ class _Grown:
     def _on(self, values: Array, t: Array | float) -> Array:
         return read_at(values, self.arc, t)
 
+    def _frame(self, state: str) -> tuple[Array, NDArray[np.bool_]]:
+        arm = unit(self._on(self.body.arm(state), self.t))
+        out = unit(self._on(self.body.out(state), self.t))
+        raw_edge = np.cross(out, arm)
+        valid = np.asarray(np.linalg.norm(raw_edge, axis=1) > _FRAME_MIN, dtype=bool)
+        edge = unit(raw_edge)
+        return np.stack([arm, edge, unit(np.cross(arm, edge))], axis=1), valid
+
     def _controls(self, state: str) -> Array:
         base = self._on(self.body.line(state), self.t)
         if state in self.stroke.states:
@@ -371,8 +380,14 @@ class _Grown:
             if rows.shape[1] > XYZ:
                 return np.asarray(self._on(self.body.line(state), rows[:, 0]) + rows[:, 1:])
             return rows if rows.shape[1] == XYZ else np.c_[rows, self._on(self.body.line(state), self.t)[:, 2]]
+        if state == REST:
+            return np.asarray(base + self.off)
+        f0, ok0 = self._frame(REST)
+        f1, ok1 = self._frame(state)
+        rotated = np.einsum("nk,nkc->nc", np.einsum("nc,nkc->nk", self.off, f0), f1)
         arms = [self._on(self.body.arm(name), self.t) for name in (REST, state)]
-        return np.asarray(base + (turned(self.off, *arms) if np.any(arms[0]) else self.off))
+        fallback = turned(self.off, *arms) if np.any(arms[0]) else self.off
+        return np.asarray(base + np.where((ok0 & ok1)[:, None], rotated, fallback))
 
     def relative(self) -> dict[str, Array]:
         """Every place as how far along the edge or the line it is and how far off."""
