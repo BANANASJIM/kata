@@ -3301,7 +3301,7 @@ def test_bilateral_surprised_clears_unsided_brow_even_when_sided_brows_exist() -
         arr[mask, 2] = dz
         return arr
 
-    # 1. Full surprised (eye.wide.L/R + unsided brow.up + mouth.oh) with brow.up.L/R also present.
+    # 1. Full surprised (eye.wide.L/R + unsided brow.up + mouth.surprised) with brow.up.L/R also present.
     full_driver = still.replace(
         point={
             "morph/eye.wide.L": bulge(left, 0.0012),
@@ -3309,7 +3309,7 @@ def test_bilateral_surprised_clears_unsided_brow_even_when_sided_brows_exist() -
             "morph/brow.up": bulge(both, 0.0012),
             "morph/brow.up.L": bulge(left, 0.0012),
             "morph/brow.up.R": bulge(right, 0.0012),
-            "morph/mouth.oh": bulge(both, 0.0012),
+            "morph/mouth.surprised": bulge(both, 0.0012),
         }
     )
     stroke: dict[str, Any] = {
@@ -3323,9 +3323,9 @@ def test_bilateral_surprised_clears_unsided_brow_even_when_sided_brows_exist() -
 
     c_tris, r_tris, s_tris = packing.triangles(cleared), packing.triangles(raw), packing.triangles(full_driver)
     for weights in (
-        {"eye.wide.L": 1.0, "eye.wide.R": 1.0, "brow.up": 1.0, "mouth.oh": 1.0},
-        {"eye.wide.L": 1.0, "brow.up": 1.0, "mouth.oh": 1.0},
-        {"eye.wide.L": 1.0, "brow.up.L": 1.0, "mouth.oh": 1.0},
+        {"eye.wide.L": 1.0, "eye.wide.R": 1.0, "brow.up": 1.0, "mouth.surprised": 1.0},
+        {"eye.wide.L": 1.0, "brow.up": 1.0, "mouth.surprised": 1.0},
+        {"eye.wide.L": 1.0, "brow.up.L": 1.0, "mouth.surprised": 1.0},
     ):
         s_pose = mixed(full_driver, weights).point["position"]
         assert (
@@ -3345,7 +3345,7 @@ def test_bilateral_surprised_clears_unsided_brow_even_when_sided_brows_exist() -
             > 0
         ), weights
 
-    # 2. Pair {eye.wide.L, brow.up} without mouth.oh when brow.up.L/R also exist on the driver.
+    # 2. Pair {eye.wide.L, brow.up} without mouth.surprised when brow.up.L/R also exist on the driver.
     pair_driver = still.replace(
         point={
             "morph/eye.wide.L": bulge(left, 0.0017),
