@@ -169,8 +169,8 @@ Fit anatomy and edit body proportions. Import via `from kata.algorithms.body imp
 | --- | --- | --- |
 | `body_proportion` | step | Edit segment lengths, profiles, joint targets and an optional continuous skin mesh. |
 | `cuff_check` | query | Measure modular basemodel open-loop cuffs: vertex counts, planarity, edge lengths, symmetry and alignment. |
-| `muscle_profile` | step | Shape each shell along long_axis with transverse width_axis and fixed point IDs. |
-| `muscle_shape` | step | Taper a muscle between two patches of stable point IDs by relative surface distance. |
+| `muscle_profile` | step | Shape each shell along long_axis with transverse width_axis and fixed points. |
+| `muscle_shape` | step | Taper a muscle between two patches of points by relative surface distance. |
 | `structure_align` | step | Fit segment bones under closed skin and carry their muscles to target joints in metres. |
 
 ### `kata.algorithms.connect`
@@ -261,10 +261,10 @@ Pattern geometry, membrane preparation and garment inspection. Import via `from 
 
 | Function | Kind | Summary |
 | --- | --- | --- |
-| `draft_from_body` | step | Draft fitted panels from face regions or stable face IDs with flat, metre-scale SLIM rest patterns. |
-| `garment_align` | step | Fit a similarity to XYZ, point IDs or landmark names. residual_m is the largest pair error. |
+| `draft_from_body` | step | Draft fitted panels from face regions, stable face IDs, or face `Selector` expressions with SLIM rest patterns. |
+| `garment_align` | step | Fit a similarity to XYZ, point IDs, landmark names, or single-point `Selector` mappings. |
 | `garment_assemble` | step | Sample panel rows in XYZ against flat rest dimensions in metres. Seams pair named interfaces. |
-| `garment_fold` | step | Displace along normals by fold depth in metres around UV polylines. Pins are stable IDs. |
+| `garment_fold` | step | Displace along normals by fold depth in metres around UV polylines. |
 | `garment_measure` | query | Inspect strain and self crossings. Supply the pattern for panel and sewing metrics. |
 | `garment_prepare_soft` | step | Prepare a membrane with panel-local rest metrics, grain springs, pleat hinges, and machine/elastic cords. |
 | `garment_seam_anchors` | query | Sample a seam or interface by fractional material arc length as stable face anchors. |
@@ -301,7 +301,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `cap_holes` | step | Fill every open polygon boundary loop with a centroid triangle fan of coherent outward winding. |
 | `combine` | step | Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck. |
 | `cull_faces` | step | Remove faces occluded behind one or more cover geometries, such as skin hidden under layered clothes. |
-| `extract_faces` | step | Extract a face subset by stable face IDs, a named face region, or a closed seam loop and kept point. |
+| `extract_faces` | step | Extract a face subset by face IDs, a named face region, a `Selector`, or a seam loop and kept point. |
 | `flip_caps` | step | Flip outer edges of interior three-face caps until none remain or caps repeat. |
 | `flip_faces` | step | Turn faces over, so that they look the other way: reverse their winding and flip their normals. |
 | `intersecting_faces` | query | Where a surface passes through itself, or through `b`: pairs of stable face IDs, each pair once. |
@@ -314,7 +314,7 @@ Mesh geometry steps (weld, mirror, combine, extract_faces, tag_region, set_deliv
 | `seam_check` | query | Validate two open polygon geometries across an open boundary interface before welding. |
 | `seam_sync` | step | Fit the open border of `target` to that of `source`, closing the gap at a neck or wrist; no point or ID changes. |
 | `set_deliver` | step | Say whether a part is finished: `True` exports it, `False` keeps it out of every exported file. |
-| `set_landmarks` | step | Name places on the surface: each landmark at a stable point ID, or at the surface point closest to an XYZ. |
+| `set_landmarks` | step | Name places on the surface by point ID, existing landmark, single-point name/selector, or closest XYZ. |
 | `sheets` | step | Connect named sample grids into one triangulated Geometry with station-based stable IDs. |
 | `stitch_seam` | step | Align, blend, unify normals, skin weights and UV orientation, and weld or keep-split `part` onto `host`. |
 | `symmetry_map` | query | Compute deterministic bilateral mirror pairing by stable `uint64` point ID across `coord[axis] == center`. |
