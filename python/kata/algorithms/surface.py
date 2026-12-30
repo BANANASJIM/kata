@@ -1511,7 +1511,10 @@ def subd_fit(  # noqa: PLR0913
     - `start`: the line of the cage that goes there: a name or sequence of names in `edge["region/<name>"]`, an edge
       `Selector`, stable IDs of a chain of points as from `topology.trace_loop`, or a curve drawn on the start with
       `curve_trace`. Leave it out where the line has the name of the curve. With neither, the curve takes the nearest
-      place, which can be the wrong one.
+      place, which can be the wrong one. The two ends of the line go to the two ends of the curve, so both have to
+      end at the same feature, such as the corner of an eye or of the mouth, the root of an ear or of the nose. If the
+      line of the start stops short of the root of the nose and the curve runs up to it, every row beside them goes
+      aslant. No warning can tell that from other proportions.
     - `at`: control names mapped to the cage point ID, landmark/single-point name, or single-point `Selector` that
       goes there. Seldom needed: ends go to ends, lines that cross go to where their curves meet, and the points
       between keep the spacing of the start.
@@ -1547,7 +1550,8 @@ def subd_fit(  # noqa: PLR0913
       which evens them out, and more only leaves the target. It also evens out narrow rows there, and what lies beside
       the target slides along. Give 0.02 to 0.1 to small forms, as a nose, lips and ears,
       and under 0.3 where a ring has only 6 to 8 edges, as a finger, which gets thinner. Where regions meet the smaller
-      one counts. A face that lies between two walls of the target altogether gets none, whatever is given.
+      one counts. A face that lies between two walls of the target altogether gets none, whatever is given. A step in
+      the target narrower than a row of the cage comes out as a slit, which `waves` names; more fair there closes it.
 
     **Constraints.** To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further
     from it over the surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it
