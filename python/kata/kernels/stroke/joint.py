@@ -19,6 +19,7 @@ from kata.kernels.stroke.guard import (
     active_mixes,
     apply_shift,
     batch_cross_shifts,
+    max_clearance_shift,
     row_steps,
     safe_shift,
     smooth_rows,
@@ -26,7 +27,7 @@ from kata.kernels.stroke.guard import (
 from kata.kernels.stroke.line import REST, XYZ, Surface, unit
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -109,146 +110,215 @@ def _guard(orig: Array, ctx: _Target, total: Array) -> tuple[Array, Array]:
     return safe_shift(orig, ctx.spec.tris, ctx.spec.out, total, closed=ctx.closed)
 
 
-def _resolve_rest(ctx: _Target, states: dict[str, Array]) -> float:
-    base = {k: v.copy() for k, v in states.items()}
-    total = np.zeros(len(ctx.spec.out), dtype=float)
-    rest_occluders = [(other.states[REST], a_tris) for other, a_tris in ctx.occluders]
-    for _ in range(_MAX_ROUNDS):
-        step = batch_cross_shifts([(states[REST], rest_occluders)], ctx.spec)[0]
-        if not float(step.max(initial=0.0)):
-            break
-        total = _smooth(ctx, total + step, ctx.steps)
-        for orig in base.values():
-            total, _ = _guard(orig, ctx, total)
-            if float(total.max() - total.min()) == 0.0:
+def _min_steps(a: Array | None, b: Array | None) -> Array | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return np.asarray(np.minimum(a, b), dtype=float)
+
+
+def _combined_pose(states: Mapping[str, Array], mix: Sequence[tuple[str, float]]) -> Array:
+    rest = states[REST]
+    out = rest.copy()
+    for m, w in mix:
+        if m in states:
+            out += w * (states[m] - rest)
+    return out
+
+
+class _Joint:
+    """Cumulative, fold-guarded clearance solver for one stroke against earlier strokes."""
+
+    def __init__(self, ctx: _Target, target: Drawn | Cut, surface: Surface) -> None:
+        self.ctx = ctx
+        self.surface = surface
+        self.n = len(ctx.spec.out)
+        self.states = {k: v.copy() for k, v in target.states.items()}
+        self.orig_keys = set(self.states)
+        self.names = sorted((self.orig_keys | {s for other, _ in ctx.occluders for s in other.states}) - {REST})
+        self.active_set = set(self.names)
+        self.rest_shift = np.zeros(self.n, dtype=float)
+        self.orig_targets: dict[str, Array] = {}
+        self.state_steps: dict[str, Array | None] = {}
+        self.corr: dict[str, Array] = {}
+
+    def _init_morphs(self) -> None:
+        rest = self.states[REST]
+        for name in self.names:
+            orig = self.states.get(name, rest).copy()
+            self.orig_targets[name] = orig
+            self.state_steps[name] = None if self.ctx.steps is None else np.minimum(self.ctx.steps, row_steps(orig))
+            self.corr[name] = np.zeros(self.n, dtype=float)
+
+    def _update(self, name: str, extra: Array, steps: Array | None = None) -> None:
+        if not float(extra.max(initial=0.0)):
+            return
+        use_steps = self.state_steps[name] if steps is None else steps
+        total = _smooth(self.ctx, self.corr[name] + extra, use_steps)
+        total, moved = _guard(self.orig_targets[name], self.ctx, total)
+        self.corr[name] = total
+        self.states[name] = moved
+
+    def _resolve_rest(self) -> None:
+        base = {k: v.copy() for k, v in self.states.items()}
+        total = np.zeros(self.n, dtype=float)
+        rest_occluders = [(other.states[REST], a_tris) for other, a_tris in self.ctx.occluders]
+        for _ in range(_MAX_ROUNDS):
+            step = batch_cross_shifts([(self.states[REST], rest_occluders)], self.ctx.spec)[0]
+            if not float(step.max(initial=0.0)):
                 break
-        for key, orig in base.items():
-            states[key] = apply_shift(orig, ctx.spec.out, total)
-    return float(total.max(initial=0.0))
+            total = _smooth(self.ctx, total + step, self.ctx.steps)
+            for orig in base.values():
+                total, _ = _guard(orig, self.ctx, total)
+                if float(total.max() - total.min()) == 0.0:
+                    break
+            for key, orig in base.items():
+                self.states[key] = apply_shift(orig, self.ctx.spec.out, total)
+        self.rest_shift = total
 
+    def _resolve_state(self, name: str) -> None:
+        rest = self.states[REST]
+        for _ in range(_MAX_ROUNDS):
+            target = self.states.get(name, rest)
+            poses = [
+                (
+                    rest * (1.0 - w) + target * w,
+                    [
+                        (other.states[REST] * (1.0 - w) + other.states.get(name, other.states[REST]) * w, a_tris)
+                        for other, a_tris in self.ctx.occluders
+                    ],
+                )
+                for w in CLOSURE_WEIGHTS
+            ]
+            shifts = batch_cross_shifts(poses, self.ctx.spec)
+            step = np.zeros(self.n, dtype=float)
+            for w, found in zip(CLOSURE_WEIGHTS, shifts, strict=True):
+                step = np.maximum(step, found / w)
+            if not float(step.max(initial=0.0)):
+                break
+            self._update(name, step)
 
-def _resolve_state(ctx: _Target, name: str, states: dict[str, Array]) -> float:
-    rest = states[REST]
-    orig = states.get(name, rest).copy()
-    target = orig.copy()
-    state_steps = None if ctx.steps is None else np.minimum(ctx.steps, row_steps(orig))
-    total = np.zeros(len(ctx.spec.out), dtype=float)
-    for _ in range(_MAX_ROUNDS):
+    def _resolve_arc(self, linear: str, arc: str) -> None:
+        rest = self.states[REST]
+        lin_delta = self.states.get(linear, rest) - rest
+        half_orig = rest + 0.5 * lin_delta + (self.orig_targets[arc] - rest)
+        arc_steps = _min_steps(self.state_steps[arc], None if self.ctx.steps is None else row_steps(half_orig))
+        for _ in range(_COACTIVE_ROUNDS):
+            arc_delta = self.states.get(arc, rest) - rest
+            poses = [
+                (
+                    rest + w * lin_delta + 4.0 * w * (1.0 - w) * arc_delta,
+                    [
+                        (
+                            other.states[REST]
+                            + w * (other.states.get(linear, other.states[REST]) - other.states[REST])
+                            + 4.0 * w * (1.0 - w) * (other.states.get(arc, other.states[REST]) - other.states[REST]),
+                            a_tris,
+                        )
+                        for other, a_tris in self.ctx.occluders
+                    ],
+                )
+                for w in ARC_WEIGHTS
+            ]
+            shifts = batch_cross_shifts(poses, self.ctx.spec)
+            step = np.zeros(self.n, dtype=float)
+            for w, found in zip(ARC_WEIGHTS, shifts, strict=True):
+                step = np.maximum(step, found / (4.0 * w * (1.0 - w)))
+            if not float(step.max(initial=0.0)):
+                break
+            self._update(arc, step, arc_steps)
+            safe_arc, _ = _guard(half_orig, self.ctx, self.corr[arc])
+            if float(safe_arc.min()) > float(self.corr[arc].min()):
+                self._update(arc, safe_arc - self.corr[arc], arc_steps)
+
+    def _mix_receivers(
+        self,
+        mix: tuple[tuple[str, float], ...],
+        b_comb: Array,
+        occluder_poses: Sequence[tuple[Array, NDArray[np.uint32]]],
+    ) -> list[tuple[str, float]]:
+        # Include morphs active on target or overlapping occluders so low-weight gaze morphs never absorb full lifts.
+        b_flat = b_comb.reshape(-1, XYZ)
+        b_min, b_max = b_flat.min(axis=0), b_flat.max(axis=0) + self.ctx.spec.clear_gap
+        relevant = set(self.states)
+        for (other, _), (a_pts, _) in zip(self.ctx.occluders, occluder_poses, strict=True):
+            a_flat = a_pts.reshape(-1, XYZ)
+            if not ((b_max < a_flat.min(axis=0)).any() or (a_flat.max(axis=0) + self.ctx.spec.clear_gap < b_min).any()):
+                relevant.update(other.states)
+        return [(m, w) for m, w in mix if m in relevant] or list(mix)
+
+    def _apply_mix_lift(
+        self,
+        mix: tuple[tuple[str, float], ...],
+        receivers: Sequence[tuple[str, float]],
+        comb_orig: Array,
+        mix_steps: Array | None,
+        need: Array,
+    ) -> None:
+        comb_corr = np.zeros(self.n, dtype=float)
+        for m, w in mix:
+            comb_corr += w * self.corr[m]
+        target = _smooth(self.ctx, comb_corr + need, mix_steps)
+        target, _ = _guard(comb_orig, self.ctx, target)
+        delta = np.maximum(target - comb_corr, 0.0)
+        denom = sum(w * w for _, w in receivers)
+        for m, w in receivers:
+            self._update(m, delta * (w / denom), _min_steps(self.state_steps[m], mix_steps))
+        after = np.zeros(self.n, dtype=float)
+        for m, w in mix:
+            after += w * self.corr[m]
+        if float(after.max() - after.min()) > 0.0:
+            safe_after, _ = _guard(comb_orig, self.ctx, after)
+            if float(safe_after.min()) > float(after.min()):
+                top_up = np.maximum(safe_after - after, 0.0)
+                for m, w in receivers:
+                    self._update(m, top_up * (w / denom), _min_steps(self.state_steps[m], mix_steps))
+
+    def _resolve_mix(self, mix: tuple[tuple[str, float], ...]) -> None:
+        rest = self.states[REST]
+        comb_orig = rest.copy()
+        for m, w in mix:
+            comb_orig += w * (self.orig_targets[m] - rest)
+        mix_steps = _min_steps(self.ctx.steps, None if self.ctx.steps is None else row_steps(comb_orig))
+        occluder_poses = [(_combined_pose(other.states, mix), a_tris) for other, a_tris in self.ctx.occluders]
+        receivers: list[tuple[str, float]] | None = None
+        for _ in range(_COACTIVE_ROUNDS):
+            b_comb = _combined_pose(self.states, mix)
+            step = batch_cross_shifts([(b_comb, occluder_poses)], self.ctx.spec)[0]
+            if not float(step.max(initial=0.0)):
+                break
+            if receivers is None:
+                receivers = self._mix_receivers(mix, b_comb, occluder_poses)
+            self._apply_mix_lift(mix, receivers, comb_orig, mix_steps, step)
+
+    def _resolve_mixes(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> None:
+        if not mixes:
+            return
+        # Batch-check all active mixes in one BVH pass so already-clear mixes cost zero per-mix calls.
         poses = [
             (
-                rest * (1.0 - w) + target * w,
-                [
-                    (other.states[REST] * (1.0 - w) + other.states.get(name, other.states[REST]) * w, a_tris)
-                    for other, a_tris in ctx.occluders
-                ],
+                _combined_pose(self.states, mix),
+                [(_combined_pose(other.states, mix), a_tris) for other, a_tris in self.ctx.occluders],
             )
-            for w in CLOSURE_WEIGHTS
+            for mix in mixes
         ]
-        shifts = batch_cross_shifts(poses, ctx.spec)
-        step = np.zeros(len(ctx.spec.out), dtype=float)
-        for w, found in zip(CLOSURE_WEIGHTS, shifts, strict=True):
-            step = np.maximum(step, found / w)
-        if not float(step.max(initial=0.0)):
-            break
-        total = _smooth(ctx, total + step, state_steps)
-        total, target = _guard(orig, ctx, total)
-    peak = float(total.max(initial=0.0))
-    if peak > 0.0:
-        states[name] = target
-    return peak
+        initial = batch_cross_shifts(poses, self.ctx.spec)
+        for mix, hit in zip(mixes, initial, strict=True):
+            if float(hit.max(initial=0.0)):
+                self._resolve_mix(mix)
 
-
-def _resolve_arc(ctx: _Target, linear: str, arc: str, states: dict[str, Array]) -> float:
-    rest = states[REST]
-    orig_arc = states.get(arc, rest).copy()
-    lin_delta = states.get(linear, rest) - rest
-    half_orig = rest + 0.5 * lin_delta + (orig_arc - rest)
-    arc_steps = (
-        None if ctx.steps is None else np.minimum(ctx.steps, np.minimum(row_steps(orig_arc), row_steps(half_orig)))
-    )
-    total = np.zeros(len(ctx.spec.out), dtype=float)
-    target_arc = orig_arc.copy()
-    for _ in range(_COACTIVE_ROUNDS):
-        arc_delta = target_arc - rest
-        poses = [
-            (
-                rest + w * lin_delta + 4.0 * w * (1.0 - w) * arc_delta,
-                [
-                    (
-                        other.states[REST]
-                        + w * (other.states.get(linear, other.states[REST]) - other.states[REST])
-                        + 4.0 * w * (1.0 - w) * (other.states.get(arc, other.states[REST]) - other.states[REST]),
-                        a_tris,
-                    )
-                    for other, a_tris in ctx.occluders
-                ],
-            )
-            for w in ARC_WEIGHTS
-        ]
-        shifts = batch_cross_shifts(poses, ctx.spec)
-        step = np.zeros(len(ctx.spec.out), dtype=float)
-        for w, found in zip(ARC_WEIGHTS, shifts, strict=True):
-            step = np.maximum(step, found / (4.0 * w * (1.0 - w)))
-        if not float(step.max(initial=0.0)):
-            break
-        total = _smooth(ctx, total + step, arc_steps)
-        total, _ = _guard(half_orig, ctx, total)
-        total, target_arc = _guard(orig_arc, ctx, total)
-    peak = float(total.max(initial=0.0))
-    if peak > 0.0:
-        states[arc] = target_arc
-    return peak
-
-
-def _combined_pose(states: dict[str, Array], mix: Sequence[tuple[str, float]]) -> Array:
-    rest = states[REST]
-    return np.asarray(rest + sum(w * (states.get(m, rest) - rest) for m, w in mix))
-
-
-def _resolve_mix(ctx: _Target, mix: tuple[tuple[str, float], ...], states: dict[str, Array]) -> float:
-    rest = states[REST]
-    receivers = [(m, w) for m, w in mix if m in states] or list(mix)
-    orig = {m: states.get(m, rest).copy() for m, _ in receivers}
-    comb_orig = _combined_pose(states, mix)
-    mix_steps = None if ctx.steps is None else np.minimum(ctx.steps, row_steps(comb_orig))
-    occluder_poses = [(_combined_pose(dict(other.states), mix), a_tris) for other, a_tris in ctx.occluders]
-    denom = sum(w * w for _, w in receivers)
-    total = np.zeros(len(ctx.spec.out), dtype=float)
-    for _ in range(_COACTIVE_ROUNDS):
-        b_comb = _combined_pose(states, mix)
-        step = batch_cross_shifts([(b_comb, occluder_poses)], ctx.spec)[0]
-        if not float(step.max(initial=0.0)):
-            break
-        total = _smooth(ctx, total + step, mix_steps)
-        total, _ = _guard(comb_orig, ctx, total)
-        for m, w in receivers:
-            share = total * (w / denom)
-            safe_m, _ = _guard(orig[m], ctx, share)
-            if float(safe_m.min()) > float(share.min()):
-                total = safe_m * (denom / w)
-        for m, w in receivers:
-            states[m] = apply_shift(orig[m], ctx.spec.out, total * (w / denom))
-    return max((float((total * (w / denom)).max(initial=0.0)) for _, w in receivers), default=0.0)
-
-
-def _resolve_mixes(ctx: _Target, surface: Surface, active_set: set[str], states: dict[str, Array]) -> float:
-    mixes = active_mixes(surface, active_set)
-    if not mixes:
-        return 0.0
-    # Batch-check all active mixes in one BVH pass so already-clear mixes cost zero per-mix calls.
-    poses = [
-        (
-            _combined_pose(states, mix),
-            [(_combined_pose(dict(other.states), mix), a_tris) for other, a_tris in ctx.occluders],
-        )
-        for mix in mixes
-    ]
-    initial = batch_cross_shifts(poses, ctx.spec)
-    peak = 0.0
-    for mix, hit in zip(mixes, initial, strict=True):
-        if float(hit.max(initial=0.0)):
-            peak = max(peak, _resolve_mix(ctx, mix, states))
-    return peak
+    def run(self) -> float:
+        self._resolve_rest()
+        self._init_morphs()
+        for name in self.names:
+            self._resolve_state(name)
+        for linear, arc in self.surface.arc_pairs:
+            if linear in self.active_set and arc in self.active_set:
+                self._resolve_arc(linear, arc)
+        mixes = active_mixes(self.surface, self.active_set)
+        self._resolve_mixes(mixes)
+        return max_clearance_shift(self.rest_shift, self.corr, self.surface, self.active_set, mixes)
 
 
 def clear_strokes(
@@ -281,18 +351,11 @@ def clear_strokes(
         steps=None if isinstance(target, Cut) else row_steps(target.states[REST]),
         edges=_cut_edges(target.states[REST], b_tris) if isinstance(target, Cut) else None,
     )
-    states = {k: v.copy() for k, v in target.states.items()}
-    peak = _resolve_rest(ctx, states)
-    names = sorted(({*states} | {s for other, _ in occluders for s in other.states}) - {REST})
-    for name in names:
-        peak = max(peak, _resolve_state(ctx, name, states))
-    active_set = set(names)
-    for linear, arc in surface.arc_pairs:
-        if linear in active_set and arc in active_set:
-            peak = max(peak, _resolve_arc(ctx, linear, arc, states))
-    peak = max(peak, _resolve_mixes(ctx, surface, active_set, states))
+    solver = _Joint(ctx, target, surface)
+    peak = solver.run()
     if peak == 0.0:
         return target
+    states = solver.states
     if isinstance(target, Cut):
         return replace(target, states=states, clearance=target.clearance + peak)
     body = target.body

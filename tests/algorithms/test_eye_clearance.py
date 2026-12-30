@@ -751,3 +751,74 @@ def test_eye_backing_local_zone_covers_relaxed_compound_reach() -> None:
     ):
         posed = _pose_by_morph_weights(g, weights)
         assert len(mesh.intersecting_faces(backing, posed, touch=0)["crossing"]) == 0, label
+
+
+def _eye_rim_points(head: Geometry) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    g0 = face.eye_rig(head)[0]["face"]
+    assert isinstance(g0, Geometry)
+    f_pos, f_tris = g0.point["position"], packing.triangles(g0)
+    curves = []
+    for prefix in ("eye.L.lower.", "eye.L.upper."):
+        names = sorted(k for k in g0.whole["landmarks"] if k.startswith(prefix))
+        rows = packing.anchor_rows(g0, [g0.whole["landmarks"][k] for k in names])
+        curves.append(
+            np.einsum("nk,nkc->nc", [r["barycentric"] for r in rows], f_pos[f_tris[[r["face"] for r in rows]]])
+        )
+    return curves[0], curves[1]
+
+
+def test_eye_backing_clears_quarter_and_three_quarter_blink_arc_with_custom_half_lower_lid() -> None:
+    head = face_mask()
+    subd, _ = surface.subd_evaluate(head, level=1)
+    assert isinstance(subd, Geometry)
+    lo_pts, up_pts = _eye_rim_points(head)
+    s = np.sin(np.pi * np.arange(len(lo_pts)) / (len(lo_pts) - 1))
+    half_upper = [[float(up[0]), float(0.55 * up[1] + 0.45 * lo[1])] for up, lo in zip(up_pts, lo_pts, strict=True)]
+    design = {
+        "gaze_mode": "morph",
+        "turn_deg": 10.0,
+        "iris_depth": 0.14,
+        "sclera_depth": 0.26,
+        "lid_depth": 0.04,
+        "lid_shadow": 0.0,
+    }
+    cases: tuple[tuple[str, Geometry, float, float, float, float | None], ...] = (
+        ("quarter_arc", head, 0.0032, 0.0025, -0.0005, None),
+        ("three_quarter_arc", head, 0.0, 0.0025, 0.0, None),
+        ("subd_quarter_arc_sym", subd, 0.0040, 0.0025, 0.0, 1e-4),
+    )
+    for label, candidate, blink_dz, half_dy, half_dz, sym_limit in cases:
+        blink_line = [
+            [float(lo[0]), float(0.7 * lo[1] + 0.3 * up[1]), float(lo[2] + blink_dz * si)]
+            for lo, up, si in zip(lo_pts, up_pts, s, strict=True)
+        ]
+        half_lower = [
+            [float(lo[0]), float(lo[1] + half_dy * si), float(lo[2] + half_dz * si)]
+            for lo, si in zip(lo_pts, s, strict=True)
+        ]
+        rigged, _ = face.eye_rig(
+            candidate,
+            design=design,
+            lids={"eye.blink": blink_line, "eye.half": {"upper": half_upper, "lower": half_lower}},
+        )
+        g, skel, tbl = rigged["face"], rigged["skeleton"], rigged["expressions"]
+        assert isinstance(g, Geometry)
+        assert isinstance(skel, Skeleton)
+        assert isinstance(tbl, Data)
+        parts, _ = face.eye_layers(g, skel, roles=["iris", "sclera", "lid"], backing=True)
+        backing = parts["backing"]
+        assert len(mesh.intersecting_faces(backing, touch=0)["crossing"]) == 0, label
+        for role in ("iris", "sclera"):
+            assert len(mesh.intersecting_faces(backing, parts[role], touch=0)["crossing"]) == 0, (label, role)
+        for w in (0.0, 0.10, 0.20, 0.25, 0.35, 0.50, 0.65, 0.75, 0.85, 1.0):
+            gaze = face.eye_gaze(skel, tbl, blink=w)
+            bones = rig.pose_skeleton(skel, pose=gaze)
+            posed_face = skin.pose_skin(g, bones, pose=gaze, rest=skel)
+            posed_lid = skin.pose_skin(parts["lid"], bones, pose=gaze, rest=skel)
+            assert len(mesh.intersecting_faces(backing, posed_face, touch=0)["crossing"]) == 0, (label, w)
+            assert len(mesh.intersecting_faces(backing, posed_lid, touch=0)["crossing"]) == 0, (label, w)
+        if sym_limit is not None:
+            bp = backing.point["position"]
+            half = len(bp) // 2
+            sym_m = float(np.linalg.norm(bp[:half] - bp[half:] * np.array([-1.0, 1.0, 1.0]), axis=1).max())
+            assert sym_m < sym_limit, (label, sym_m)

@@ -21,6 +21,7 @@ from kata.kernels.stroke.guard import (
     active_mixes,
     batch_cross_shifts,
     grid_triangles,
+    max_clearance_shift,
     row_steps,
     safe_shift,
     smooth_rows,
@@ -360,8 +361,7 @@ class _Clearance:
                 break
             self._apply_mix_lift(mix, step)
 
-    def _resolve_mixes(self) -> None:
-        mixes = active_mixes(self.surface, self.names)
+    def _resolve_mixes(self, mixes: Sequence[tuple[tuple[str, float], ...]]) -> None:
         if not mixes:
             return
         rest = self.grids[REST]
@@ -394,11 +394,15 @@ class _Clearance:
         for linear, arc in self.surface.arc_pairs:
             if linear in self.names and arc in self.names:
                 self._resolve_one_arc(linear, arc)
-        self._resolve_mixes()
+        mixes = active_mixes(self.surface, self.names)
+        self._resolve_mixes(mixes)
         for name in self.names - self.orig:
             if not np.any(self.corrections[name]):
                 del self.grids[name]
-        return landed, max(float(h.max()) for h in (height, *self.corrections.values()))
+        morph_deltas = {
+            m: (self.corrections[m] - height if m in self.orig else self.corrections[m]) for m in self.names
+        }
+        return landed, max_clearance_shift(height, morph_deltas, self.surface, self.names, mixes)
 
 
 def clearance(
