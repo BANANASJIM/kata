@@ -17,10 +17,10 @@ Read [architecture.md](architecture.md) before writing code. Style and the rules
 | You changed | Also do |
 | --- | --- |
 | A native signature | Update `python/kata/_kata.pyi`, then run `pixi run develop` and `pixi run stubtest` |
-| A public function, or the signature or docstring of an algorithm | Run `pixi run generate-skill` and commit the result |
+| A public function, or the signature or docstring of an algorithm | Run `pixi run generate-skill` and commit `.agents/skills/kata/SKILL.md`, which it writes. Do not edit that file by hand. |
 | Only documentation text | Run `pixi run lint-extra` instead of the full check, and say so in the pull request. Comments in code, config, stubs, schemas and tests still need the full check. |
 
-- The full check needs a GPU or a software Vulkan driver, and network access for the advisory database. The CI workflow covers only `pixi run check-static` and `pixi run test-fast`, which need no GPU, so a green CI does not replace the full check.
+- The full check needs a GPU or a software Vulkan driver, and network access for the advisory database. `pixi run check-static` and `pixi run test-fast` need no GPU. Passing those two, on your machine or anywhere else, does not replace the full check.
 - The style report at the end is advisory. Read it and fix what applies to your change.
 - A test goes in the folder under `tests/` named after the component it tests. Mark special needs with a marker from `pyproject.toml`. Build small meshes in the test. Game assets, and anything derived from them, are never committed.
 - In a worktree, run tests with `PYTEST_ADDOPTS=--basetemp=$PWD/.cache/pytest TMPDIR=$PWD/.cache/tmp`, and create both directories first. `/tmp` is shared. Keep both on a filesystem with symbolic links (not NTFS or FAT), because some tests make them.
@@ -28,7 +28,7 @@ Read [architecture.md](architecture.md) before writing code. Style and the rules
 
 ## Pull requests
 
-- `main` changes only through a pull request, for maintainers too. Work on a branch, in a worktree of its own if you have several.
+- `main` changes only through a pull request, for maintainers too. Without write access, fork the repository first and open the pull request from your fork. Work on a branch, in a worktree of its own if you have several.
 - Sync with `origin/main` and run the full check on that commit. Two changes that each passed can still break together.
 - Fill in `.github/pull_request_template.md`: what changed and why, a diagram and before/after pictures where they help, how it was checked and what was not. It also asks for an independent review, by someone who did not write the change.
 - Write commits and pull requests in English, without AI attribution.

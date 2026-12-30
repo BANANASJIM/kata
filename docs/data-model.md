@@ -24,9 +24,11 @@ flowchart LR
   C -->|"camera and look"| P["Picture"]
   C -->|"with a list of what is lost"| X["GLB, VRM, OpenUSD, MaterialX"]
   P --> A["Agent"]
-  E -->|"receipt: what changed and ran"| A
+  E -->|"receipt"| A
   A -->|"edits"| R
 ```
+
+A **receipt** comes with every change. It lists the slots that differ, the steps that ran or are pending, the reports and the warnings.
 
 The saved form of a character is its recipe and store. GLB and the other formats are exports: they cannot hold everything, and the report lists what was dropped.
 
@@ -52,13 +54,16 @@ A `Geometry` stores its data as columns on points, corners, faces, edges and the
 
 ## One recompute rule
 
-`python/kata/core/evaluate.py` computes a character from a recipe. Following a support, keeping a hand edit, preview, undo and rebuilding from nothing are all this one rule.
+`python/kata/core/evaluate.py` computes a character from a recipe. Making a part follow its support (the part it is attached to), keeping a hand edit, preview, undo and rebuilding from nothing are all this one rule.
 
 - **Reads say when.** `kata.At(slot, step)` reads a slot as it was after that step, or just before the reading step if none is named. `kata.Live(slot)` reads the latest value, so the step runs again whenever that slot changes. A step that rewrites its own slot starts from the value just before it.
 - **A fingerprint decides what runs.** It covers the algorithm, its code, its parameters and the fingerprints of what it reads. Kata knows it without running anything, which is what makes preview cheap. A step whose fingerprint is in the cache does not run.
 - **The cache never changes a result.** Without it, the character takes longer to open and looks the same.
 - **Pending: a step whose code or asset is missing.** It is passed over, its slot keeps the value from before, and the character still opens. The warnings name what is missing.
 - **Freeze: keep a value.** The step gives that value whatever changes before it, until it is unfrozen. A value made elsewhere enters a pending step this way.
-- **Refused before anything runs:** live reads that form a cycle, a wrong type, a slot or step that does not exist, and a recipe whose own data is missing, such as a stored parameter, a frozen value or a shared recipe.
+- **Refused before anything runs:** live reads that form a cycle, a read of a slot or step that does not exist at that point, and a recipe whose own data is missing, such as a stored parameter, a frozen value or a shared recipe.
+- **Refused on the way:** a value of the wrong kind, such as a `Skeleton` where a `Geometry` is needed. Kata sees it when it gets to that step, so steps before it may already have run. An algorithm that raises an error stops there too.
+
+A change that is refused or fails returns no new character. The old one stays as it was.
 
 Two results count as the same when they look the same from the same camera. Kata does not promise byte-identical results.
