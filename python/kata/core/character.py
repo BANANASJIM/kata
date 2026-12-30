@@ -1349,7 +1349,9 @@ class Character:
         Each is led by the ID of the step or use.
 
         The same whether the results were just computed, came from a cache or were read back by `kata.open`. A warning
-        tells what an algorithm noticed; whether it matters is yours to judge. `receipt` tells what one change added.
+        tells what an algorithm noticed about the result of its own step; whether it matters is yours to judge. It stays
+        when a later step mends that, so look at the finished slot to see what is left. `receipt` tells what one change
+        added.
         """
         evaluation = self._evaluation
         if any(evaluation.warned(id, fp) is None for id, fp in evaluation.reachable):

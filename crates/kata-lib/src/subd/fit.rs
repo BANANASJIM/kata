@@ -840,12 +840,17 @@ impl<'a> Goal<'a> {
         Ok(out)
     }
 
+    /// How far the surface may stay from a curve at a place.
+    fn tolerance(&self, line: &Line, row: &Row) -> f64 {
+        let given = line.given_m().or(self.settings.tolerance_m);
+        given.unwrap_or_else(|| self.edge_at(row) * TOLERANCE)
+    }
+
     /// Say at each site how far the surface may stay from the curve, and so how strongly it is pulled there.
     fn weigh(&self, sites: &mut [Site]) {
         let edge = self.edge * self.whole.size;
         for site in sites {
-            let given = self.lines[site.line].given_m().or(self.settings.tolerance_m);
-            site.tolerance = given.unwrap_or_else(|| self.edge_at(&site.row) * TOLERANCE);
+            site.tolerance = self.tolerance(&self.lines[site.line], &site.row);
             site.pull = pull_weight(edge, site.tolerance);
             if site.end_control.is_some_and(|c| self.lone_poles.contains_key(&c)) {
                 site.weight = site.anchor_weight();
@@ -1077,10 +1082,11 @@ impl<'a> Goal<'a> {
             }
         }
         let mut meets = vec![Vec::new(); self.lines.len()];
-        for users in users.values().filter(|users| users.len() > 1) {
+        for (&control, users) in users.iter().filter(|(_, users)| users.len() > 1) {
+            let row = &grid.surface.rows[control];
             for &one in users {
                 for &two in users.iter().filter(|two| two.0 != one.0) {
-                    let station = self.crossing(&chains, &base, one, two);
+                    let station = self.crossing(&chains, &base, one, two, row);
                     meets[one.0].extend(station.map(|station| (one.1, station)));
                 }
             }
@@ -1089,7 +1095,7 @@ impl<'a> Goal<'a> {
         lines.map(|((line, base), meets)| line.pin(base, meets)).collect()
     }
 
-    /// The station at which a curve meets another one, for the point that their chains share. None where the chains run
+    /// The station at which a curve meets another one, for the point that their chains share, at `row`. None where the chains run
     /// side by side.
     fn crossing(
         &self,
@@ -1097,6 +1103,7 @@ impl<'a> Goal<'a> {
         stations: &[Vec<f64>],
         (i, k): (usize, usize),
         (j, l): (usize, usize),
+        row: &Row,
     ) -> Option<f64> {
         let [one, two] = [&self.lines[i], &self.lines[j]];
         let [own, other] = [i, j].map(|i| chains[i].as_deref().unwrap_or_default());
@@ -1106,7 +1113,10 @@ impl<'a> Goal<'a> {
             .iter()
             .flatten()
             .any(|i| beside(other, l).contains(&Some(*i)));
-        (!along).then(|| one.fraction(two.meet(one, two.parameter(stations[j][l])).1.t))
+        (!along).then(|| {
+            let apart = self.tolerance(one, row) + self.tolerance(two, row);
+            one.crossing(two, [stations[i][k], stations[j][l]], apart)
+        })
     }
 
     /// The place of the target that belongs to each probe, where there is one.

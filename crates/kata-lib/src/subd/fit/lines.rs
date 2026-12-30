@@ -586,18 +586,52 @@ impl<'a> Line<'a> {
     }
 
     pub(super) fn closest(&self, p: DVec3) -> (DVec3, f64) {
-        let mut best = (f64::INFINITY, DVec3::ZERO, 0.);
-        for (pair, t) in self.points.windows(2).zip(self.arc.t.windows(2)) {
+        let nearest = self.beside(p).min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.map(|(_, q, t)| (q, t)).expect("a curve has pieces")
+    }
+
+    /// The nearest place to `p` on each dense piece of the curve, in order: how far, where, and its parameter.
+    fn beside(&self, p: DVec3) -> impl Iterator<Item = (f64, DVec3, f64)> {
+        self.points.windows(2).zip(self.arc.t.windows(2)).map(move |(pair, t)| {
             let edge = pair[1] - pair[0];
             let along = project_segment(p - pair[0], edge);
+            let f = along.length() / edge.length().max(f64::MIN_POSITIVE);
             let q = pair[0] + along;
-            let d = q.distance_squared(p);
-            if d < best.0 {
-                let f = along.length() / edge.length().max(f64::MIN_POSITIVE);
-                best = (d, q, (t[1] - t[0]).mul_add(f, t[0]));
+            (q.distance(p), q, (t[1] - t[0]).mul_add(f, t[0]))
+        })
+    }
+
+    /// The station at which this curve meets another one, given the `stations` of both that the start suggests. They may
+    /// meet more than once, and a curve may come back to where it has been, as one that runs in between two rims that
+    /// touch and out again. Where they come as near to each other at several places, but for `apart`, the start says
+    /// which is meant.
+    pub(super) fn crossing(&self, other: &Self, stations: [f64; 2], apart: f64) -> f64 {
+        let away = |s: f64| {
+            let d = (s - stations[0]).abs();
+            if self.looped { (d - d.round()).abs() } else { d }
+        };
+        let (two, one) = other.meet(self, other.parameter(stations[1]));
+        let seen = [(one, two), self.meet(other, self.parameter(stations[0]))];
+        let mut near = Vec::new();
+        for (own, theirs) in seen {
+            let pieces: Vec<_> = self.beside(own.point).collect();
+            for time in pieces.chunk_by(|a, b| (a.0 > apart) == (b.0 > apart)) {
+                let &(d, _, t) = time.iter().min_by(|a, b| a.0.total_cmp(&b.0)).expect("not empty");
+                if d <= apart {
+                    near.push((own.point.distance(theirs.point), self.fraction(t)));
+                }
             }
         }
-        (best.1, best.2)
+        // A place counts as another one, and a gap as wider, by more than the curves may be off.
+        let nearer = |best: (f64, f64), k: (f64, f64)| {
+            let same = k.0 <= best.0 + apart;
+            if k.0 + apart < best.0 || same && away(k.1) + apart / self.length() < away(best.1) {
+                k
+            } else {
+                best
+            }
+        };
+        near.into_iter().reduce(nearer).expect("a curve passes its own point").1
     }
 
     /// The control nearest to a parameter.
