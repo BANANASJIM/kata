@@ -17,9 +17,11 @@ from kata.core.packing.topology import (
     TRIANGLE_SIZE,
     anchor_rows,
     fan,
+    has_faces,
     polygon_anchors,
     triangle_faces,
     triangles,
+    triangles_if_any,
     unfan,
 )
 from kata.core.value import Geometry, point_scalar
@@ -408,13 +410,12 @@ def _annotations(geometry: Geometry) -> dict[str, Any]:
 
 
 def selection_mesh(geometry: Geometry) -> dict[str, Any]:
-    has_faces = "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
     mesh: dict[str, Any] = {
         "positions": geometry.point["position"],
-        "indices": triangles(geometry) if has_faces else np.empty((0, 3), dtype=np.uint32),
+        "indices": triangles_if_any(geometry),
         "point_ids": geometry.point["id"],
     }
-    if has_faces:
+    if has_faces(geometry):
         mesh["polygon_sizes"] = geometry.face["size"]
     return mesh
 
@@ -437,6 +438,16 @@ def proximity_targets(against: Geometry | Sequence[Geometry] | None, *, label: s
             raise ValueError(message)
         packed.append(selection_mesh(part))
     return packed
+
+
+def lines(curves: Geometry) -> dict[str, Any]:
+    """Pack curves for line kernels, which also take a geometry without face columns."""
+    if "point" not in curves.corner or "size" not in curves.face:
+        curves = curves.replace(
+            corner={"point": np.empty(0, dtype=np.uint32)},
+            face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
+        )
+    return from_geometry(curves)
 
 
 def surface(geometry: Geometry) -> dict[str, Any]:

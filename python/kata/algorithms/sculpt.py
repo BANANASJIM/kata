@@ -6,14 +6,15 @@ from typing import Any, Literal, Required, TypedDict
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-from kata.core import curve_schema, packing, selection
+from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
 from kata.core.selection import finite_real
-from kata.core.value import Data, Geometry
+from kata.core.value import Data, Geometry, contains_bool
+from kata.geometry import curve_schema, move
+from kata.geometry.folds import check_folds
 from kata.kernels import native
 from kata.kernels.mesh.topology import welded_maximum
 
-MORPH_PREFIX = "morph/"
 _STROKE_BRUSHES = frozenset({"crease", "pinch", "inflate", "flatten", "smooth"})
 _STROKE_DISTANCES = frozenset({"geodesic", "euclidean"})
 _TRANSPORTS = frozenset({"surface", "vertex"})
@@ -44,24 +45,6 @@ def _landmark_anchor(geometry: Geometry, name: str) -> dict[str, Any]:
         raise ValueError(message)
     tri_idx = int((np.cumsum(tri_counts) - tri_counts)[poly]) + tri_k
     return {"face": tri_idx, "barycentric": [float(v) for v in entry["barycentric"]]}
-
-
-def _triangles(geometry: Geometry) -> NDArray[Any]:
-    if "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0:
-        return packing.triangles(geometry)
-    return np.empty((0, 3), dtype=np.uint32)
-
-
-def _fold_mesh(geometry: Geometry) -> dict[str, Any]:
-    return {
-        "positions": geometry.point["position"],
-        "indices": _triangles(geometry),
-        "morphs": {
-            name.removeprefix(MORPH_PREFIX): array
-            for name, array in geometry.point.items()
-            if name.startswith(MORPH_PREFIX)
-        },
-    }
 
 
 def _face_id_triangles(geometry: Geometry, faces: Any) -> list[int]:
@@ -129,18 +112,6 @@ def _raw_select(  # noqa: PLR0913
     return native.soft_select(packing.selection_mesh(geometry), spec)
 
 
-def _contains_bool(value: Any) -> bool:
-    if isinstance(value, bool | np.bool_):
-        return True
-    if isinstance(value, np.ndarray):
-        return value.dtype == np.dtype(bool) or (
-            value.dtype == np.dtype(object) and any(_contains_bool(v) for v in value.ravel())
-        )
-    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
-        return any(_contains_bool(v) for v in value)
-    return False
-
-
 def _pin_weights(geometry: Geometry, pin: Any, *, respect_stiffness: bool) -> NDArray[np.float32]:
     count = len(geometry.point["id"])
     free = np.ones(count, dtype=np.float32)
@@ -155,7 +126,7 @@ def _pin_weights(geometry: Geometry, pin: Any, *, respect_stiffness: bool) -> ND
             free *= (1.0 - np.clip(region_w * scale, 0.0, 1.0)).astype(np.float32)
             return free
         raw_w = pin.get("weights")
-        if isinstance(raw_w, str | bytes | bytearray) or (raw_w is not None and _contains_bool(raw_w)):
+        if isinstance(raw_w, str | bytes | bytearray) or (raw_w is not None and contains_bool(raw_w)):
             message = "pin['weights'] must be numeric, not bool"
             raise TypeError(message)
         given, values = selection.point_ids_of(
@@ -468,7 +439,7 @@ def _check_nonneg_int(value: Any, name: str) -> int:
 
 
 def _check_pair(value: Any, name: str) -> list[float]:
-    if isinstance(value, str | bytes | bytearray) or _contains_bool(value):
+    if isinstance(value, str | bytes | bytearray) or contains_bool(value):
         message = f"{name} must be a pair of real numbers"
         raise TypeError(message)
     arr = np.asarray(value, dtype=np.float64)
@@ -482,7 +453,7 @@ def _check_pair(value: Any, name: str) -> list[float]:
 
 
 def _check_curve(curve: Any) -> list[list[float]]:
-    if isinstance(curve, str | bytes | bytearray) or _contains_bool(curve):
+    if isinstance(curve, str | bytes | bytearray) or contains_bool(curve):
         message = "curve must be a sequence of finite 3D points"
         raise TypeError(message)
     arr = np.asarray(curve, dtype=np.float64)
@@ -495,50 +466,16 @@ def _check_curve(curve: Any) -> list[list[float]]:
     return [[float(x), float(y), float(z)] for x, y, z in arr]
 
 
-def _apply_deltas(
-    geometry: Geometry,
-    deltas: NDArray[np.float32],
-    *,
-    transport: str,
-    folds: FoldPolicySpec | Mapping[str, float] | None,
-    warnings: list[str],
-) -> tuple[Geometry, int, float, dict[str, Any], dict[str, Any]]:
-    if transport not in _TRANSPORTS:
-        message = f"unknown transport {transport!r}; use 'surface' or 'vertex'"
-        raise ValueError(message)
-    has_extra = (
-        "rest" in geometry.point
-        or "normal" in geometry.corner
-        or any(name.startswith(MORPH_PREFIX) for name in geometry.point)
-    )
-    notes: dict[str, Any] = {}
-    if not has_extra:
-        out = geometry.replace(point={"position": geometry.point["position"] + deltas})
-    else:
-        mesh = packing.from_geometry(geometry)
-        point_rows = packing.id_rows(geometry.point["id"], mesh["point_ids"])
-        out_mesh, notes = native.displace_mesh(mesh, deltas[point_rows], transport=transport)
-        out = packing.to_geometry(out_mesh, whole=geometry.whole)
-
+def _displaced(
+    geometry: Geometry, deltas: NDArray[np.float32], transport: str, policy: Mapping[str, Any] | None
+) -> tuple[Geometry, dict[str, Any], list[str]]:
+    out, notes = move.by_deltas(geometry, deltas, transport)
     lengths = np.linalg.norm(
         out.point["position"].astype(np.float64) - geometry.point["position"].astype(np.float64), axis=1
     )
-    moved = int((lengths > 0.0).sum())
-    max_m = float(lengths.max()) if len(lengths) else 0.0
-    opts = folds or {}
-    fold_report = native.folds(
-        _fold_mesh(geometry),
-        _fold_mesh(out),
-        min_area_ratio=opts.get("min_area_ratio"),
-        squashed=opts.get("squashed"),
-    )
-    if fold_report["inverted"] + fold_report["collapsed"] > 0:
-        layers = ", ".join(sorted(fold_report["faces"]))
-        warnings.append(
-            f"{fold_report['inverted']} inverted, {fold_report['collapsed']} collapsed triangles on {layers}; "
-            "see folds.faces and folds.kinds"
-        )
-    return out, moved, max_m, fold_report, notes
+    folds, warnings = check_folds(geometry, out, policy)
+    report = {"moved": int((lengths > 0.0).sum()), "max_m": float(lengths.max(initial=0.0)), "folds": folds}
+    return out, report | notes, warnings
 
 
 @register(id="sculpt")
@@ -588,10 +525,9 @@ def sculpt(  # noqa: PLR0913
         return geometry, report
 
     deltas = native.sculpt_brush(packing.selection_mesh(geometry), dense_w, dense_s, brush, scale)
-    out, moved, max_m, fold_report, notes = _apply_deltas(
-        geometry, deltas, transport=transport, folds=folds, warnings=warnings
-    )
-    report = {"moved": moved, "max_m": max_m, "missing": missing, "folds": fold_report} | notes
+    out, move_report, fold_warnings = _displaced(geometry, deltas, transport, folds)
+    warnings += fold_warnings
+    report = move_report | {"missing": missing}
     if warnings:
         report["warnings"] = warnings
     return out, report
@@ -741,13 +677,7 @@ def stroke(  # noqa: PLR0913
     warnings: list[str] = []
 
     if not np.any(deltas):
-        opts = folds or {}
-        fold_report = native.folds(
-            _fold_mesh(geometry),
-            _fold_mesh(geometry),
-            min_area_ratio=opts.get("min_area_ratio"),
-            squashed=opts.get("squashed"),
-        )
+        fold_report, _ = check_folds(geometry, geometry, folds)
         warnings.append("stroke selected no free vertices" if active_vertices == 0 else "stroke moved no vertices")
         report: dict[str, Any] = {
             "moved": 0,
@@ -759,18 +689,11 @@ def stroke(  # noqa: PLR0913
         }
         return geometry, report
 
-    out, moved, max_m, fold_report, notes = _apply_deltas(
-        geometry, deltas, transport=transport, folds=folds, warnings=warnings
-    )
-    if moved == 0:
+    out, move_report, fold_warnings = _displaced(geometry, deltas, transport, folds)
+    warnings += fold_warnings
+    if move_report["moved"] == 0:
         warnings.append("stroke moved no vertices")
-    report = {
-        "moved": moved,
-        "max_m": max_m,
-        "curve_length_m": curve_length_m,
-        "active_vertices": active_vertices,
-        "folds": fold_report,
-    } | notes
+    report = move_report | {"curve_length_m": curve_length_m, "active_vertices": active_vertices}
     if warnings:
         report["warnings"] = warnings
     return out, report
@@ -783,7 +706,7 @@ def _seam_jump(
     ref_rows: Mapping[int, list[int]],
     held_ids: set[int],
 ) -> float:
-    tris = _triangles(geometry)
+    tris = packing.triangles_if_any(geometry)
     if not held_ids or len(tris) == 0:
         return 0.0
     cur_ids = geometry.point["id"]
@@ -868,6 +791,7 @@ def hold_points(
 
     seam_m = _seam_jump(geometry, reference, position, ref_rows, held_ids)
     point_changes: dict[str, Any] = {"position": position} | ({} if rest is None else {"rest": rest})
+    point_changes |= move.hinges_after(geometry, position.astype(np.float64) - geometry.point["position"])
     report: dict[str, Any] = {
         "frozen": {
             "requested": len(wanted),

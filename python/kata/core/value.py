@@ -358,6 +358,19 @@ def is_int_element(elem: Any) -> bool:
     return isinstance(elem, int | np.integer) and not isinstance(elem, bool | np.bool_ | np.timedelta64)
 
 
+def contains_bool(value: Any) -> bool:
+    """Whether a number, array or nested sequence holds a bool, which NumPy would read as 0 or 1."""
+    if isinstance(value, bool | np.bool_):
+        return True
+    if isinstance(value, np.ndarray):
+        return value.dtype == np.dtype(bool) or (
+            value.dtype == np.dtype(object) and any(contains_bool(v) for v in value.ravel())
+        )
+    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+        return any(contains_bool(v) for v in value)
+    return False
+
+
 def _integer_input(given: Any, expected: str) -> NDArray[Any]:
     if isinstance(given, np.ndarray):
         array = np.asarray(given)
@@ -749,6 +762,13 @@ KINDS: dict[str, type[Geometry | Skeleton | Image | Data]] = {
     "image": Image,
     "data": Data,
 }
+
+
+def require_geometry(value: Any, label: str) -> Geometry:
+    if not isinstance(value, Geometry):
+        message = f"{label} must be a Geometry, got {type(value).__name__}"
+        raise TypeError(message)
+    return value
 
 
 def packed_slots(value: Value) -> tuple[dict[str, Any], Mapping[str, _Slot]]:

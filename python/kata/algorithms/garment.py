@@ -8,7 +8,7 @@ import numpy as np
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
-from kata.core.value import Data, Geometry
+from kata.core.value import Data, Geometry, contains_bool
 from kata.kernels import native, normals
 from kata.kernels.garment import draft
 from kata.kernels.mesh import extract, topology
@@ -30,23 +30,11 @@ def _validate_nonneg_real(value: Any, name: str) -> float:
     return out
 
 
-def _contains_bool(value: Any) -> bool:
-    if isinstance(value, bool | np.bool_):
-        return True
-    if isinstance(value, np.ndarray):
-        return value.dtype == np.dtype(bool) or (
-            value.dtype == np.dtype(object) and any(_contains_bool(v) for v in value.ravel())
-        )
-    if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
-        return any(_contains_bool(v) for v in value)
-    return False
-
-
 def _validate_gravity(gravity: Any) -> np.ndarray:
     if isinstance(gravity, str | bytes | bytearray):
         message = "gravity must be a 3-vector of finite real numbers"
         raise TypeError(message)
-    if _contains_bool(gravity):
+    if contains_bool(gravity):
         message = "gravity must be numeric, not bool"
         raise TypeError(message)
     vec = np.asarray(gravity, dtype=np.float64)
@@ -520,7 +508,7 @@ def draft_from_body(  # noqa: PLR0913
         raise ValueError(message)
     scales = np.asarray(ease)
     if (
-        _contains_bool(ease)
+        contains_bool(ease)
         or scales.dtype.kind not in "iuf"
         or scales.shape not in ((), (2,))
         or not np.all(np.isfinite(scales) & (scales > 0))

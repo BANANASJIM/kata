@@ -16,15 +16,6 @@ def _curve_whole(curves: Geometry) -> dict[str, Any]:
     return {**curves.whole, "deliver": False}
 
 
-def _pack_curves(curves: Geometry) -> dict[str, Any]:
-    if "point" not in curves.corner or "size" not in curves.face:
-        curves = curves.replace(
-            corner={"point": np.empty(0, dtype=np.uint32)},
-            face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
-        )
-    return packing.from_geometry(curves)
-
-
 def _check_real(value: Any, name: str) -> float:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
         message = f"{name} must be a real number, not {type(value).__name__}"
@@ -183,7 +174,7 @@ def _curve_resample_sources(
         "interpolation": arguments.get("interpolation", "linear"),
         "recompute_normals": arguments.get("recompute_normals", True),
     }
-    mesh, _ = native.curve_resample(_pack_curves(curves), spec)
+    mesh, _ = native.curve_resample(packing.lines(curves), spec)
     out = packing.to_geometry(mesh, _curve_whole(curves))
     in_segs = _curve_segments(curves)
     out_segs = _curve_segments(out)
@@ -230,7 +221,7 @@ def curve_resample(  # noqa: PLR0913
         "interpolation": interpolation,
         "recompute_normals": recompute_normals,
     }
-    mesh, report = native.curve_resample(_pack_curves(curves), spec)
+    mesh, report = native.curve_resample(packing.lines(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
@@ -308,7 +299,7 @@ def curve_field_deform(  # noqa: PLR0913
         "preserve_length": preserve_length,
         "transport": transport,
     }
-    mesh, report = native.curve_field_deform(_pack_curves(curves), spec)
+    mesh, report = native.curve_field_deform(packing.lines(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
@@ -390,7 +381,7 @@ def curve_helix(  # noqa: PLR0913
         "normal_mode": normal_mode,
         "ribbon_bank_deg": _check_real(ribbon_bank_deg, "ribbon_bank_deg"),
     }
-    mesh, report = native.curve_helix(_pack_curves(curves), spec)
+    mesh, report = native.curve_helix(packing.lines(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
@@ -469,7 +460,7 @@ def curve_braid(  # noqa: PLR0913
         "seat_clearance_m": _check_real(seat_clearance_m, "seat_clearance_m"),
     }
     mesh, report = native.curve_braid(
-        _pack_curves(curves),
+        packing.lines(curves),
         spec,
         surface=None if surface is None else packing.from_geometry(surface),
     )
@@ -535,7 +526,7 @@ def curve_gather(  # noqa: PLR0913
         "flare": flare,
         "min_clearance_m": min_clearance_m,
     }
-    mesh, report = native.curve_gather(_pack_curves(curves), spec)
+    mesh, report = native.curve_gather(packing.lines(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
@@ -585,7 +576,7 @@ def curve_sub_strands(  # noqa: PLR0913
         "seed": seed,
         "include_parents": include_parents,
     }
-    mesh, report = native.curve_sub_strands(_pack_curves(curves), spec)
+    mesh, report = native.curve_sub_strands(packing.lines(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
@@ -644,7 +635,7 @@ def curve_clump_bundle(  # noqa: PLR0913
         "seed": seed,
         "include_lead": include_lead,
     }
-    mesh, report = native.curve_clump_bundle(_pack_curves(curves), spec)
+    mesh, report = native.curve_clump_bundle(packing.lines(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
@@ -704,7 +695,7 @@ def curve_resolve_overlap(  # noqa: PLR0913
         "transport": transport,
     }
     mesh, report = native.curve_resolve_overlap(
-        _pack_curves(curves),
+        packing.lines(curves),
         spec,
         surface=None if surface is None else packing.from_geometry(surface),
     )
@@ -760,7 +751,7 @@ def curve_fair(  # noqa: PLR0913
         "preserve_length": preserve_length,
         "transport": transport,
     }
-    mesh, report = native.curve_fair(_pack_curves(curves), spec)
+    mesh, report = native.curve_fair(packing.lines(curves), spec)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
@@ -782,7 +773,7 @@ def curve_curvature(curves: Geometry) -> dict[str, Any]:
     >>> round(report["mean_curvature"], 2), report["inflection_count"]
     (2.0, 0)
     """
-    return native.curve_curvature(_pack_curves(curves))
+    return native.curve_curvature(packing.lines(curves))
 
 
 @register(id="curve_indent_by_collider", point_sources=points_from("curves"))
@@ -830,7 +821,7 @@ def curve_indent_by_collider(  # noqa: PLR0913
         "transport": transport,
     }
     mesh, report = native.curve_indent_by_collider(
-        _pack_curves(curves),
+        packing.lines(curves),
         packing.from_geometry(surface),
         [packing.from_geometry(p) for p in presser_list],
         spec,
@@ -990,8 +981,8 @@ def interpolate_guides(  # noqa: PLR0913
         "seed": int(seed),
     }
     mesh, report = native.curve_interpolate_guides(
-        _pack_curves(guides),
-        _pack_curves(roots),
+        packing.lines(guides),
+        packing.lines(roots),
         packing.from_geometry(surface),
         spec,
     )
@@ -1046,8 +1037,8 @@ def clump(  # noqa: PLR0913
         "preserve_length": bool(preserve_length),
         "seed": int(seed),
     }
-    packed_guides = None if clump_guides is None else _pack_curves(clump_guides)
-    mesh, report = native.curve_clump(_pack_curves(curves), spec, clump_guides=packed_guides)
+    packed_guides = None if clump_guides is None else packing.lines(clump_guides)
+    mesh, report = native.curve_clump(packing.lines(curves), spec, clump_guides=packed_guides)
     return packing.to_geometry(mesh, _curve_whole(curves)), report
 
 
@@ -1095,7 +1086,7 @@ def align_normal(  # noqa: PLR0913
     }
     packed_outer = None if outer_shell is None else packing.from_geometry(outer_shell)
     mesh, report = native.curve_align_normal(
-        _pack_curves(curves),
+        packing.lines(curves),
         packing.from_geometry(surface),
         spec,
         outer_shell=packed_outer,

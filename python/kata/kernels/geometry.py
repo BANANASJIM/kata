@@ -17,7 +17,8 @@ _COLLINEAR_PROJ_SQ_EPS = 1e-12
 _EULER_KEYS = ("x", "y", "z")
 
 
-def _real_float(value: Any) -> float | None:
+def real_float(value: Any) -> float | None:
+    """The value as a float, or None unless it is a finite real number."""
     if isinstance(value, bool | np.bool_) or not isinstance(value, int | float | np.integer | np.floating):
         return None
     out = float(value)
@@ -31,7 +32,7 @@ def _parse_axis(raw: Any) -> str | list[float] | None:
         return None
     if (isinstance(raw, np.ndarray) and raw.ndim != 1) or len(raw) != len(_EULER_KEYS):
         return None
-    axis = [_real_float(v) for v in raw]
+    axis = [real_float(v) for v in raw]
     if None in axis or not any(axis):
         return None
     return [v for v in axis if v is not None]
@@ -43,11 +44,11 @@ def normalize_turn(label: str, turn: Any) -> dict[str, Any] | list[float]:
         keys = set(turn.keys())
         if keys == {"axis", "degrees"}:
             axis = _parse_axis(turn["axis"])
-            degrees = _real_float(turn["degrees"])
+            degrees = real_float(turn["degrees"])
             if axis is not None and degrees is not None:
                 return {"axis": axis, "degrees": degrees}
         elif keys and keys.issubset(_EULER_KEYS):
-            angles = [_real_float(turn.get(key, 0.0)) for key in _EULER_KEYS]
+            angles = [real_float(turn.get(key, 0.0)) for key in _EULER_KEYS]
             if None not in angles:
                 return [angle for angle in angles if angle is not None]
     message = (
@@ -58,13 +59,10 @@ def normalize_turn(label: str, turn: Any) -> dict[str, Any] | list[float]:
 
 
 def closest_rotation(linear: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Project the linear part of a transform onto a proper rotation."""
+    """Project the linear part of each transform `(..., 3, 3)` onto a proper rotation."""
     u, _, vt = np.linalg.svd(linear)
-    rot = u @ vt
-    if float(np.linalg.det(rot)) < 0.0:
-        u[:, -1] *= -1.0
-        rot = u @ vt
-    return np.asarray(rot, dtype=np.float64)
+    u[np.linalg.det(u @ vt) < 0.0, :, -1] *= -1.0
+    return np.asarray(u @ vt, dtype=np.float64)
 
 
 def rotation_quaternion(rot: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -115,9 +113,8 @@ def _orthonormal_frame(projected: NDArray[np.float64], n: NDArray[np.float64]) -
     return np.stack([t, b, n], axis=1)
 
 
-def _area_normals(
-    pos: NDArray[np.float64], tri: NDArray[np.int64], inv: NDArray[np.intp], count: int
-) -> NDArray[np.float64]:
+def area_normals(pos: NDArray[np.float64], tri: NDArray[Any], inv: NDArray[np.intp], count: int) -> NDArray[np.float64]:
+    """Sum the area normals of the triangles around each point, with `inv` giving the point of each row."""
     normals = np.zeros((count, 3), dtype=np.float64)
     p0, p1, p2 = pos[tri[:, 0]], pos[tri[:, 1]], pos[tri[:, 2]]
     area = np.cross(p1 - p0, p2 - p0)
@@ -136,7 +133,7 @@ def zero_normals(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayLik
     if len(tri) == 0:
         return np.ones(len(pos), dtype=bool)
     unique_ids, inv = np.unique(ids, return_inverse=True)
-    normals = _area_normals(pos, tri, inv, len(unique_ids))
+    normals = area_normals(pos, tri, inv, len(unique_ids))
     return np.asarray(np.linalg.norm(normals, axis=-1) == 0.0, dtype=bool)[inv]
 
 
@@ -152,7 +149,7 @@ def surface_frames(positions: ArrayLike, triangles: ArrayLike, point_ids: ArrayL
     unique_ids, inv = np.unique(ids, return_inverse=True)
     count = len(unique_ids)
 
-    normals = _area_normals(pos, tri, inv, count)
+    normals = area_normals(pos, tri, inv, count)
     n = _normalize_or(normals, np.broadcast_to([0.0, 0.0, 1.0], normals.shape))
     p0, p1, p2 = pos[tri[:, 0]], pos[tri[:, 1]], pos[tri[:, 2]]
 

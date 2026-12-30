@@ -45,9 +45,18 @@ def unfan(triangles_arr: NDArray[Any], sizes: NDArray[Any]) -> NDArray[Any]:
     return triangles_arr[keep]
 
 
+def has_faces(geometry: Geometry) -> bool:
+    return "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
+
+
 def triangles(geometry: Geometry) -> NDArray[Any]:
     """Point rows of each triangle, polygons fanned from their first corner, in the order kernels number them."""
     return fan(geometry.corner["point"], geometry.face["size"])
+
+
+def triangles_if_any(geometry: Geometry) -> NDArray[Any]:
+    """`triangles`, or no rows for a geometry of points or lines alone."""
+    return triangles(geometry) if has_faces(geometry) else np.empty((0, TRIANGLE_SIZE), dtype=np.uint32)
 
 
 def polygon_topology_digest(geometry: Geometry) -> str:

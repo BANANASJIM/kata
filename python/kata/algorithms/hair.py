@@ -531,15 +531,6 @@ def _tree(guides: Mapping[str, Mapping[str, Any]]) -> Geometry:
     )
 
 
-def _pack_curves(curves: Geometry) -> dict[str, Any]:
-    if "point" not in curves.corner or "size" not in curves.face:
-        curves = curves.replace(
-            corner={"point": np.empty(0, dtype=np.uint32)},
-            face={"id": np.empty(0, dtype=np.uint64), "size": np.empty(0, dtype=np.uint32)},
-        )
-    return packing.from_geometry(curves)
-
-
 _RESERVED_UV_SLOT_ATTRS = frozenset({"id", "curve_index"})
 
 
@@ -757,7 +748,7 @@ def hair_cards(  # noqa: PLR0913
     )
     skin = None if body is None else packing.surface(body)
     over = None if cover is None else packing.surface(cover)
-    mesh, report = native.hair_cards(_pack_curves(guides), spec, body=skin, cover=over)
+    mesh, report = native.hair_cards(packing.lines(guides), spec, body=skin, cover=over)
     return packing.to_geometry(mesh, _surface_whole(guides)), report
 
 
@@ -899,9 +890,9 @@ def hair_canopy(  # noqa: PLR0913
             release_rings=release_rings,
         ),
     }
-    packed_seam = None if root_seam is None else _pack_curves(root_seam)
+    packed_seam = None if root_seam is None else packing.lines(root_seam)
     mesh, report = native.hair_canopy(
-        _pack_curves(guides),
+        packing.lines(guides),
         spec,
         root_seam=packed_seam,
         body=None if body is None else packing.surface(body),
@@ -969,5 +960,5 @@ def hair_sheet(  # noqa: PLR0913
         "uv_slots": _parse_nonneg_int(uv_slots, "uv_slots"),
         "uv_slot_attr": _validate_uv_slot_attr(rails, uv_slot_attr),
     }
-    mesh, report = native.hair_sheet(_pack_curves(rails), spec)
+    mesh, report = native.hair_sheet(packing.lines(rails), spec)
     return packing.to_geometry(mesh, _surface_whole(rails)), report

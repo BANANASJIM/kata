@@ -661,14 +661,6 @@ def _validate_soft_solve_inputs(
     return gravity_vec
 
 
-def _has_named_selection(raw: Any) -> bool:
-    return isinstance(raw, str) or (
-        isinstance(raw, Sequence)
-        and not isinstance(raw, bytes | bytearray)
-        and any(isinstance(item, str) for item in raw)
-    )
-
-
 def _as_target_table(raw_targets: Any) -> NDArray[Any] | None:
     if raw_targets is None or isinstance(raw_targets, str | bytes | bytearray | Mapping):
         return None
@@ -688,7 +680,7 @@ def _resolve_pin_points_and_targets(
     n_int: int,
     label: str,
 ) -> tuple[Any, Any]:
-    if not _has_named_selection(raw_pts):
+    if not selection.has_names(raw_pts):
         return raw_pts, raw_targets
     arr = _as_target_table(raw_targets)
     if arr is None:
@@ -729,7 +721,7 @@ def _pin_target_positions(
     if len(rows) != len(points):
         msg = f"{label}: {len(rows)} targets for {len(points)} points"
         raise ValueError(msg)
-    if named or _has_named_selection(target["points"]):
+    if named or selection.has_names(target["points"]):
         # Regions have no pairing order. Correspond by stable ID even when the two meshes store different rows.
         order, _ = selection.lookup_ids(chosen, points, name=label, label=f"{label} region point")
         rows = rows[order]
@@ -762,7 +754,7 @@ def _resolve_soft_pin(parts: Mapping[str, Geometry], name: str, pin: Any, label:
             msg = f"{label}: geometry targets require surface pins only"
             raise ValueError(msg)
         entry["targets"] = _pin_target_positions(
-            parts, resolved_targets, entry["points"], named=_has_named_selection(raw_pts), label=label
+            parts, resolved_targets, entry["points"], named=selection.has_names(raw_pts), label=label
         )
     elif "targets" in entry:
         entry["targets"] = resolved_targets
@@ -770,7 +762,7 @@ def _resolve_soft_pin(parts: Mapping[str, Geometry], name: str, pin: Any, label:
 
 
 def _resolve_contact_faces(part: Geometry, raw: Any, *, label: str) -> Any:
-    if not _has_named_selection(raw):
+    if not selection.has_names(raw):
         return raw
     items = [raw] if isinstance(raw, str) else list(raw)
     found: list[int] = []
@@ -1248,7 +1240,7 @@ def _parse_pin_groups(
         if raw_pts is None:
             pts_seq: Sequence[Any] | NDArray[Any] = ()
             resolved_targets = raw_targets
-        elif _has_named_selection(raw_pts):
+        elif selection.has_names(raw_pts):
             pts_seq, resolved_targets = _resolve_pin_points_and_targets(
                 geometry, raw_pts, raw_targets, len(int_seq), f"pins[{idx}]['points']"
             )
@@ -1295,7 +1287,7 @@ def _flatten_ndarray_diag_pins(geometry: Geometry, pins: NDArray[Any]) -> tuple[
         return selection.point_ids(geometry, flat_arr.tolist(), label="pins", allow_face_regions=True), True
     if flat_arr.dtype.kind == "O":
         items = flat_arr.tolist()
-        if _has_named_selection(items):
+        if selection.has_names(items):
             return selection.point_ids(geometry, items, label="pins", allow_face_regions=True), True
     return flat_arr, False
 
@@ -1333,7 +1325,7 @@ def _flatten_diag_pin_ids(geometry: Geometry, pins: Any) -> tuple[Any, bool]:
         isinstance(item, Sequence | np.ndarray) and not isinstance(item, str | bytes | bytearray) for item in pins
     )
     items = _flatten_nested_diag_pins(pins) if has_nested else pins
-    if _has_named_selection(items):
+    if selection.has_names(items):
         return selection.point_ids(geometry, items, label="pins", allow_face_regions=True), True
     return items, False
 
@@ -1479,7 +1471,7 @@ def _surface_edge_ratio_stats(
         "edge_ratio_p99": None,
         "edge_ratio_max": None,
     }
-    if "point" not in geometry.corner or "size" not in geometry.face or len(geometry.face["size"]) == 0:
+    if not packing.has_faces(geometry):
         return empty
     tris = np.ascontiguousarray(packing.triangles(geometry), dtype=np.intp)
     if len(tris) == 0:

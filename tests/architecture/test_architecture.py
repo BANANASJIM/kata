@@ -21,7 +21,6 @@ ALLOWED = {
     "search": set(),
     "core.error": set(),
     "core.material_schema": set(),
-    "core.curve_schema": {"core.value", "core.packing", "core.selection", "kernels"},
     "core.standard": set(),
     "core.buffer": set(),
     "core.value": {"core.standard", "core.buffer"},
@@ -68,14 +67,15 @@ ALLOWED = {
     "inspect": {"core.value", "view"},
     "algorithms": {
         "core.algorithm",
-        "core.curve_schema",
         "core.material_schema",
         "core.value",
         "core.packing",
         "core.selection",
-        "kernels",
         "core.transfer",
+        "geometry",
+        "kernels",
     },
+    "geometry": {"core.standard", "core.value", "core.packing", "core.selection", "kernels"},
     "kernels": {"_kata"},
 }
 ORCHESTRATION = ["core.events", "core.recipe", "core.evaluate", "core.receipt", "core.character", "core.store"]
@@ -147,6 +147,40 @@ def test_every_component_is_listed() -> None:
     }
     assert (present - {"__init__", "__pycache__", "core"}) | core == set(ALLOWED)
     assert not _imports(ROOT / "core" / "__init__.py")
+
+
+def test_the_core_calls_no_kernel() -> None:
+    for component, allowed in ALLOWED.items():
+        if component.startswith("core."):
+            assert not allowed & {"kernels", "geometry"}, component
+
+
+def _algorithm_files() -> list[Path]:
+    return [file for file in _files("algorithms") if file.name != "__init__.py"]
+
+
+def test_shared_geometry_code_needs_a_geometry_a_kernel_and_two_algorithm_files() -> None:
+    assert {component for component, allowed in ALLOWED.items() if "geometry" in allowed} == {"algorithms"}
+    for file in _files("geometry"):
+        if file.name == "__init__.py":
+            continue
+        needs = _imports(file)
+        assert {"core.value", "kernels"} <= needs, f"{file.name} belongs in the kernels or the core"
+        users = [user.name for user in _algorithm_files() if _module_name(file) in _file_imports(user)]
+        assert len(users) > 1, f"{file.name} belongs in the one algorithm file that uses it: {users}"
+
+
+def test_algorithm_files_hold_no_copies_of_a_function() -> None:
+    homes: dict[str, str] = {}
+    for file in _algorithm_files():
+        for node in ast.parse(file.read_text()).body:
+            if isinstance(node, ast.FunctionDef):
+                body = ast.dump(ast.Module([node.args, *node.body], []))  # type: ignore[list-item]
+                here = f"{file.name}:{node.name}"
+                assert body not in homes, (
+                    f"{here} copies {homes[body]}; kata/geometry/__init__.py says where to share it"
+                )
+                homes[body] = here
 
 
 @pytest.mark.parametrize("component", ORCHESTRATION)
@@ -327,7 +361,7 @@ def test_every_built_in_algorithm_module_is_imported() -> None:
         if isinstance(node, ast.ImportFrom) and node.module == "kata.algorithms"
         for alias in node.names
     }
-    present = {file.stem for file in _files("algorithms") if file.name != "__init__.py"}
+    present = {file.stem for file in _algorithm_files()}
     assert present == imported
 
 
@@ -358,9 +392,8 @@ def _algorithm_imports(tree: ast.Module) -> set[str]:
 
 
 def test_built_in_algorithm_files_do_not_import_each_other() -> None:
-    for file in _files("algorithms"):
-        if file.name != "__init__.py":
-            assert not _algorithm_imports(ast.parse(file.read_text())), file.name
+    for file in _algorithm_files():
+        assert not _algorithm_imports(ast.parse(file.read_text())), file.name
 
 
 @pytest.mark.parametrize(

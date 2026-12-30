@@ -985,7 +985,7 @@ def _validate_proxy_source(
         if not isinstance(proxy, Geometry):
             message = f"proxy must be a Geometry or None, got {type(proxy).__name__}"
             raise TypeError(message)
-        if "point" not in proxy.corner or "size" not in proxy.face or len(proxy.face["size"]) == 0:
+        if not packing.has_faces(proxy):
             message = "proxy geometry must have at least one face"
             raise ValueError(message)
 

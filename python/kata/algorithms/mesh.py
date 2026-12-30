@@ -10,7 +10,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection, transfer
 from kata.core.algorithm import PointRows, points_from, query, register
-from kata.core.value import Data, Geometry, Skeleton
+from kata.core.value import Data, Geometry, Skeleton, require_geometry
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import assemble as mesh_assemble
@@ -1018,13 +1018,6 @@ def extract_faces(
     return Geometry(**out_tables), report
 
 
-def _require_cull_geometry(val: Any, label: str) -> Geometry:
-    if not isinstance(val, Geometry):
-        message = f"{label} must be a Geometry, got {type(val).__name__}"
-        raise TypeError(message)
-    return val
-
-
 def _collect_covers(
     cover: Geometry | Sequence[Geometry] | None,
     more_covers: Mapping[str, Geometry],
@@ -1033,11 +1026,11 @@ def _collect_covers(
     if isinstance(cover, Geometry):
         collected.append(cover)
     elif isinstance(cover, Sequence) and not isinstance(cover, str | bytes | bytearray):
-        collected.extend(_require_cull_geometry(item, f"cover[{idx}]") for idx, item in enumerate(cover))
+        collected.extend(require_geometry(item, f"cover[{idx}]") for idx, item in enumerate(cover))
     elif cover is not None:
         message = f"cover must be a Geometry or sequence of Geometry; got {type(cover).__name__}"
         raise TypeError(message)
-    collected.extend(_require_cull_geometry(more_covers[name], f"cover {name!r}") for name in sorted(more_covers))
+    collected.extend(require_geometry(more_covers[name], f"cover {name!r}") for name in sorted(more_covers))
     if not collected:
         message = "cull_faces requires at least one cover geometry"
         raise ValueError(message)
@@ -1268,7 +1261,7 @@ def cull_faces(  # noqa: PLR0913
     >>> culled.face["id"].tolist(), report["removed_faces"], report["removed_face_ids"]
     ([20], 1, [10])
     """
-    _require_cull_geometry(geometry, "geometry")
+    require_geometry(geometry, "geometry")
     if "size" not in geometry.face or len(geometry.face["size"]) == 0:
         message = "cull_faces needs a geometry with faces"
         raise ValueError(message)
@@ -1539,7 +1532,7 @@ def symmetry_map(
     """
     edges = (
         symmetry_kernel.polygon_edges(geometry.corner["point"], geometry.face["size"])
-        if "point" in geometry.corner and "size" in geometry.face and len(geometry.face["size"]) > 0
+        if packing.has_faces(geometry)
         else None
     )
     return symmetry_kernel.bilateral_map(
