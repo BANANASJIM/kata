@@ -36,6 +36,7 @@ use super::{
     solve::{self, Term},
 };
 use crate::cage::polar_rotation;
+use crate::mesh::boundary_loops;
 use crate::project::{Projection, Projector, gpu::Batch};
 use crate::topology::edge_key;
 pub(super) use regularize::fair_strips;
@@ -357,6 +358,8 @@ struct Goal<'a> {
     owner: Vec<usize>,
     /// Empty without a target surface.
     targets: Vec<Projector>,
+    /// Edges where the target ends. Only curves need them.
+    rims: Vec<[DVec3; 2]>,
     lines: Vec<Line<'a>>,
     meet_chains: Vec<(Vec<usize>, Vec<usize>)>,
     point_goals: Vec<PointGoal>,
@@ -371,9 +374,9 @@ struct Goal<'a> {
     twins: Option<Twins>,
     locks: boundary::Locks,
     free: Vec<DMat3>,
-    /// Probes that lay between two walls of the target before the pull, with a triangle of each, and whether they were
-    /// half of what has a place on some face.
+    /// Probes that lay between two walls of the target before the pull, with a triangle of each wall.
     torn: Vec<(usize, [usize; 2])>,
+    /// Whether on some face at least half of the probes with a place on the target were torn.
     adrift: bool,
     /// For each cage face whether it lies beside a hard constraint.
     constrained: Vec<bool>,
@@ -494,6 +497,7 @@ impl<'a> Goal<'a> {
             patches: Vec::new(),
             owner: Vec::new(),
             targets: Vec::new(),
+            rims: Vec::new(),
             lines,
             meet_chains,
             point_goals,
@@ -807,6 +811,9 @@ impl<'a> Goal<'a> {
         self.patches = patches;
         self.owner = owner;
         self.targets = targets;
+        if !self.lines.is_empty() {
+            self.rims = rims(target);
+        }
         Ok(())
     }
 
@@ -1429,6 +1436,17 @@ fn claim_faces(owner: &mut [usize], patches: &[Patch], patch_idx: usize, faces: 
             owner[id] = patch_idx;
         }
     }
+}
+
+/// The edges where a mesh ends.
+fn rims(mesh: &Mesh) -> Vec<[DVec3; 2]> {
+    let place = |&i: &u32| double(mesh.positions[i as usize]);
+    let mut out = Vec::new();
+    for ends in boundary_loops(&mesh.positions, &mesh.indices) {
+        let next = ends.iter().cycle().skip(1);
+        out.extend(ends.iter().zip(next).map(|(a, b)| [place(a), place(b)]));
+    }
+    out
 }
 
 /// The faces of the target that a region of the cage goes to.

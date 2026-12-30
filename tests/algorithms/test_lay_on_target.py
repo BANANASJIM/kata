@@ -1,5 +1,6 @@
 """Laying a cage with narrow rows on a reference, led by a few of its lines."""
 
+import itertools
 from typing import Any
 
 import numpy as np
@@ -110,6 +111,16 @@ def _dome(x: NDArray[Any], y: NDArray[Any]) -> NDArray[Any]:
     return points
 
 
+def _turned(laid: kata.Geometry, level: int) -> tuple[NDArray[Any], NDArray[Any]]:
+    """The middle of each quad of a surface around the origin, and by how many degrees it turns from a ball there."""
+    view, _ = surface.subd_evaluate(laid, level=level)
+    quads = view.point["position"].astype(float)[view.corner["point"].reshape(-1, 4)]
+    normals = np.cross(quads[:, 2] - quads[:, 0], quads[:, 3] - quads[:, 1])
+    middle: NDArray[Any] = quads.mean(axis=1)
+    cosine = (normals * middle).sum(axis=1) / np.linalg.norm(normals, axis=1) / np.linalg.norm(middle, axis=1)
+    return middle, np.degrees(np.arccos(np.minimum(cosine, 1)))
+
+
 def _pulled_wide(settings: dict[str, Any]) -> float:
     """The most that a surface turns from the smooth dome it lies on, where a curve pulled narrow rows apart."""
     across, along = np.array([-45, -35, -20, -3, 0, 3, 20, 35, 45]) / 1000, np.linspace(-0.04, 0.04, 9)
@@ -121,13 +132,9 @@ def _pulled_wide(settings: dict[str, Any]) -> float:
     wide = np.linspace(-0.06, 0.06, 61)
     target, _ = surface.subd_evaluate(surface.subd_cage(_dome(wide[None, :], wide[:, None])), level=1)
     laid, _ = surface.subd_fit(start, target, settings={"backend": "cpu", "curves": curves, **settings})
-    view, _ = surface.subd_evaluate(laid, level=3)
-    quads = view.point["position"].astype(float)[view.corner["point"].reshape(-1, 4)]
-    normals = np.cross(quads[:, 2] - quads[:, 0], quads[:, 3] - quads[:, 1])
-    middle = quads.mean(axis=1)
-    cosine = (normals * middle).sum(axis=1) / np.linalg.norm(normals, axis=1) / np.linalg.norm(middle, axis=1)
+    middle, turned = _turned(laid, 3)
     inside = (np.abs(middle[:, 0]) < 0.035) & (np.abs(middle[:, 1]) < 0.03)
-    return float(np.degrees(np.arccos(np.minimum(cosine, 1)))[inside].max())
+    return float(turned[inside].max())
 
 
 def test_narrow_rows_pulled_wide_lie_smoothly_on_a_smooth_target() -> None:
@@ -206,3 +213,27 @@ def test_a_curved_cage_between_two_walls_stays_whole(rule: dict[str, Any]) -> No
     assert conflict["between"] == conflict["count"] > 0
     assert "chosen_face_ids" not in conflict
     assert any("they stay in between" in warning for warning in report["warnings"])
+
+
+def _ball(n: int, narrow: float = 1) -> kata.Geometry:
+    """A cube of n by n faces on each side, blown up to a ball. Below 1 its rows get narrower towards the corners."""
+    side = np.stack(np.meshgrid(range(n), range(n), indexing="ij"), axis=-1).reshape(-1, 1, 2)
+    quads = side + np.array([[0, 0], [1, 0], [1, 1], [0, 1]])
+    corners = []
+    for axis, far in itertools.product(range(3), (False, True)):
+        face = np.insert(quads if far else quads[:, ::-1], 0, n if far else 0, axis=2)
+        corners.append(np.roll(face, axis, axis=2))
+    points, rows = np.unique(np.concatenate(corners).reshape(-1, 3), axis=0, return_inverse=True)
+    sides = 2 * points / n - 1
+    places = np.tan(np.pi / 4 * np.sign(sides) * np.abs(sides) ** narrow)
+    places *= 0.1 / np.linalg.norm(places, axis=1)[:, None]
+    return kata.Geometry.polygons(places, rows.ravel().tolist(), 4)
+
+
+@pytest.mark.parametrize("fair", [1.0, 3.0])
+def test_a_point_with_three_edges_lies_smoothly_on_a_smooth_target(fair: float) -> None:
+    rule = {"regions": {"unmarked": {"fair": fair}}}
+    laid, _ = surface.subd_fit(_ball(16, 0.8), _ball(48), settings={"backend": "cpu", **rule})
+    middle, turned = _turned(laid, 3)
+    corner = np.linalg.norm(np.abs(middle) - 0.1 / np.sqrt(3), axis=1) < 0.015
+    assert turned[corner].max() < 0.25
