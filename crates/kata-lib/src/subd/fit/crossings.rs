@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{Cage, float};
 use crate::intersect;
-use crate::subd::{Surface, double};
+use crate::subd::double;
 
 /// Two parts of the cage whose surface passes through each other.
 pub(super) struct Crossing {
@@ -34,51 +34,75 @@ impl Crossing {
     }
 }
 
-/// Pairs of cage faces whose surface passes through each other, with a place, among the triangles that `take` wants by
+/// Pairs of cage faces whose triangles pass through each other, with a place, among the triangles that `take` wants by
 /// their corners and their cage face.
 fn crossed(
-    surface: &Surface,
+    faces: &[Vec<usize>],
+    parent: impl Fn(usize) -> usize,
     positions: &[DVec3],
     take: impl Fn([DVec3; 3], usize) -> bool,
 ) -> Result<BTreeMap<[usize; 2], DVec3>, String> {
-    let (parents, triangles): (Vec<_>, Vec<_>) = surface
-        .triangles()?
-        .into_iter()
-        .enumerate()
-        .map(|(k, triangle)| (surface.parents[k / 2], triangle))
-        .filter(|&(parent, triangle)| take(triangle.map(|i| positions[i as usize]), parent))
-        .unzip();
+    let mut parents = Vec::new();
+    let mut triangles = Vec::new();
+    for (f, face) in faces.iter().enumerate() {
+        let Some(&first) = face.first() else {
+            continue;
+        };
+        let owner = parent(f);
+        let a = u32::try_from(first).map_err(|e| e.to_string())?;
+        for k in 1..face.len().saturating_sub(1) {
+            let b = u32::try_from(face[k]).map_err(|e| e.to_string())?;
+            let c = u32::try_from(face[k + 1]).map_err(|e| e.to_string())?;
+            let triangle = [a, b, c];
+            if take(triangle.map(|i| positions[i as usize]), owner) {
+                parents.push(owner);
+                triangles.push(triangle);
+            }
+        }
+    }
+    if triangles.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let points: Vec<_> = positions.iter().map(|&p| float(p)).collect();
     let Some(whole) = intersect::surface(&points, &triangles) else {
         return Ok(BTreeMap::new());
     };
-    let mut out = BTreeMap::new();
+    let mut out = BTreeMap::<[usize; 2], (DVec3, usize)>::new();
     for pair in intersect::self_intersecting_faces(&whole, 0.).crossing {
         let mut faces = pair.map(|k| parents[k as usize]);
         faces.sort_unstable();
-        out.entry(faces).or_insert_with(|| {
-            let corners = pair.iter().flat_map(|&k| triangles[k as usize]);
-            corners.map(|i| positions[i as usize]).sum::<DVec3>() / 6.
-        });
+        let corners = pair.iter().flat_map(|&k| triangles[k as usize]);
+        let at = corners.map(|i| positions[i as usize]).sum::<DVec3>() / 6.;
+        let entry = out.entry(faces).or_insert((DVec3::ZERO, 0));
+        entry.0 += at;
+        entry.1 += 1;
     }
-    Ok(out)
+    Ok(out
+        .into_iter()
+        .map(|(faces, (sum, count))| (faces, sum / count as f64))
+        .collect())
 }
 
-/// The parts that pass through each other with the surface at `now`: first those that did not `before`, then those with
-/// the most faces. `part` names a face, and places for which `counts` says no are left out.
+/// The parts that pass through each other at `now`: first those that did not `before`, then those with the most faces.
+/// `faces` are polygons mapped to cage faces by `parent`, `part` names a cage face, and face pairs for which `counts`
+/// says no are left out.
 pub(super) fn crossings(
     cage: &Cage,
-    surface: &Surface,
+    faces: &[Vec<usize>],
+    parent: impl Fn(usize) -> usize,
     [before, now]: [&[DVec3]; 2],
     room: Option<[DVec3; 2]>,
     part: impl Fn(usize) -> String,
-    counts: impl Fn(DVec3) -> bool,
+    counts: impl Fn([usize; 2], DVec3) -> bool,
 ) -> Result<Vec<Crossing>, String> {
     let inside = |[a, b, c]: [DVec3; 3], _| {
         let (least, most) = (a.min(b).min(c), a.max(b).max(c));
         room.is_none_or(|[low, high]| least.cmple(high).all() && most.cmpge(low).all())
     };
-    let passes = crossed(surface, now, inside)?;
+    let passes = crossed(faces, &parent, now, inside)?;
+    if passes.is_empty() {
+        return Ok(Vec::new());
+    }
     // A place that slides to the next face is still the same one, as long as the same two sides meet there.
     let around: BTreeSet<_> = passes.keys().flatten().flat_map(|&f| &cage.faces[f]).collect();
     let near: Vec<_> = cage
@@ -87,7 +111,7 @@ pub(super) fn crossings(
         .map(|face| face.iter().any(|i| around.contains(i)))
         .collect();
     let mut old = BTreeMap::<usize, BTreeSet<(usize, bool)>>::new();
-    for (k, faces) in crossed(surface, before, |_, parent| near[parent])?
+    for (k, faces) in crossed(faces, &parent, before, |_, owner| near[owner])?
         .into_keys()
         .enumerate()
     {
@@ -104,7 +128,7 @@ pub(super) fn crossings(
     let mut places = BTreeMap::<_, Vec<DVec3>>::new();
     let mut found = BTreeMap::<_, Crossing>::new();
     for (faces, at) in passes {
-        if !counts(at) {
+        if !counts(faces, at) {
             continue;
         }
         let [one, two] = faces.map(beside);
@@ -161,7 +185,15 @@ pub fn shapes(start: &Mesh, cage: &Mesh, shapes: &[[Column<[f32; 3]>; 2]], level
             going().fold(DVec3::NEG_INFINITY, DVec3::max),
         ];
         let part = |face| region(&last, face).unwrap_or_default().to_owned();
-        let new = crossings(&last, &surface, [&before, &now], Some(room), part, |_| true)?;
+        let new = crossings(
+            &last,
+            &surface.faces,
+            |f| surface.parents[f],
+            [&before, &now],
+            Some(room),
+            part,
+            |_, _| true,
+        )?;
         let new = new.iter().filter(|c| !c.on_start);
         Ok(new.map(|c| json!({"between":c.between,"at_m":float(c.at)})).collect())
     };

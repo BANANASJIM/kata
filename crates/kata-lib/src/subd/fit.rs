@@ -869,12 +869,23 @@ impl<'a> Goal<'a> {
 
     /// Places of the curves that have a line on the start. Each depends on that line only, whatever another one does.
     fn paired(&self, grid: &Grid) -> Result<Vec<Site>, String> {
+        let mut edge_faces = BTreeMap::<Edge, Vec<usize>>::new();
+        if self.lines.iter().any(|line| matches!(line.start, Start::Chain(_))) {
+            for (f, face) in self.cage.faces.iter().enumerate() {
+                for k in 0..face.len() {
+                    edge_faces
+                        .entry(edge_key(face[k], face[(k + 1) % face.len()]))
+                        .or_default()
+                        .push(f);
+                }
+            }
+        }
         let mut samples = grid.surface.chains.iter();
         let mut out = Vec::new();
         for (i, line) in self.lines.iter().enumerate() {
             if let Start::Chain(chain) = &line.start {
                 let samples = samples.next().expect("one for each chain");
-                out.extend(line.along(i, chain, samples, grid, &self.rest, &self.pins[i]));
+                out.extend(line.along(i, chain, samples, grid, &edge_faces, &self.rest, &self.pins[i]));
             }
         }
         self.look_up(grid, &self.cage.positions, &mut out, |start| {
@@ -1745,9 +1756,12 @@ pub fn measure(
     report["reach_m"] = json!(goal.undecided(&look)?);
     report["edge_m"] = json!(goal.edge);
     report["crossings"] = goal.crossings_on(&look)?;
+    report["cage_crossings"] = goal.cage_crossings_on(&look)?;
     if target.is_some() {
         report["against"] = goal.offs(&look)?;
-        if let Some(word) = goal.strangers() {
+        if let Some(word) = goal.strangers(&look)? {
+            report["warnings"] = json!([word]);
+        } else if let Some(word) = goal.off_target_warning(look.off_target_curves(&goal)?) {
             report["warnings"] = json!([word]);
         }
     }

@@ -715,14 +715,31 @@ def test_the_report_says_what_moved_beside_an_edit() -> None:
 def test_the_report_holds_what_was_asked_for() -> None:
     cage = _tube()
     settings: dict[str, Any] = {"curves": {"ring5": _ring(0.06, 0.1), "ring0": _ring(0.05, 0.0)}}
-    always = {"curves", "conflicts", "loose", "whole", "waves", "crossings", "folded_face_ids", "level"}
+    always = {
+        "curves",
+        "conflicts",
+        "loose",
+        "whole",
+        "waves",
+        "crossings",
+        "cage_crossings",
+        "folded_face_ids",
+        "level",
+    }
     _, report = surface.subd_fit(cage, settings=settings)
     assert set(report) - {"warnings"} == always
     _, report = surface.subd_fit(cage, settings=settings | {"details": True})
     assert set(report) - {"warnings"} == always | {"before", "strain", "corners", "history"}
     target = surface.subd_evaluate(cage)[0]
     _, report = surface.subd_fit(cage, target, settings=settings | {"backend": "cpu", "fixed": _ids(cage)[0].tolist()})
-    assert set(report) - {"warnings"} == always | {"regions", "off", "turned", "projector", "constraints"}
+    assert set(report) - {"warnings"} == always | {
+        "regions",
+        "off",
+        "turned",
+        "off_target_curves",
+        "projector",
+        "constraints",
+    }
 
 
 def test_curves_that_miss_by_less_than_they_are_drawn_to_ask_for_tolerance() -> None:

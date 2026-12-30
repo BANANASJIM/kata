@@ -107,6 +107,9 @@ pub(super) struct Site {
     /// a normal add up to the squared sine of the tilt, at the lengths they had where the curve was bound. Current
     /// lengths would reward the solve for shrinking them.
     pub(super) tangents: Vec<(Row, f64)>,
+    /// Cage faces owning this sample: the hit parent face for drawn/nearest curves, or the incident cage faces of the
+    /// chain edge(s) for chain curves.
+    pub(super) faces: Vec<usize>,
     /// On the border of the cage, which is as near to the curve as the surface gets.
     pub(super) border: bool,
     /// For an endpoint of an open chain, the cage control it sits on.
@@ -616,17 +619,20 @@ impl<'a> Line<'a> {
     }
 
     /// Sites for a chain of cage edges, at its `samples` on the refined surface.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn along(
         &self,
         line: usize,
         chain: &[usize],
         samples: &[usize],
         grid: &super::Grid,
+        edge_faces: &BTreeMap<super::Edge, Vec<usize>>,
         x: &[DVec3],
         pins: &Smooth,
     ) -> Vec<Site> {
         let surface = &grid.surface;
-        let stride = (samples.len() - 1) / (chain.len() - 1);
+        let n_edges = chain.len() - 1;
+        let stride = (samples.len() - 1) / n_edges;
         let mut tangents = BTreeMap::<usize, Vec<Row>>::new();
         if !self.normals.is_empty() {
             let on: BTreeSet<_> = samples.iter().collect();
@@ -637,9 +643,40 @@ impl<'a> Line<'a> {
                 }
             }
         }
-        let places = samples.iter().map(|&sample| Place {
+        let sample_faces = |idx: usize| -> Vec<usize> {
+            if !idx.is_multiple_of(stride) {
+                let e = idx / stride;
+                return edge_faces
+                    .get(&edge_key(chain[e], chain[e + 1]))
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            let v = idx / stride;
+            let mut adj = Vec::with_capacity(2);
+            if v > 0 {
+                adj.push(v - 1);
+            } else if self.looped {
+                adj.push(n_edges - 1);
+            }
+            if v < n_edges {
+                adj.push(v);
+            } else if self.looped {
+                adj.push(0);
+            }
+            let mut faces = Vec::new();
+            for e in adj {
+                if let Some(inc) = edge_faces.get(&edge_key(chain[e], chain[e + 1])) {
+                    faces.extend_from_slice(inc);
+                }
+            }
+            faces.sort_unstable();
+            faces.dedup();
+            faces
+        };
+        let places = samples.iter().enumerate().map(|(idx, &sample)| Place {
             row: surface.rows[sample].clone(),
             tangents: weigh(tangents.remove(&sample).unwrap_or_default(), x),
+            faces: sample_faces(idx),
             border: false,
             off: 0.,
         });
@@ -702,6 +739,7 @@ impl<'a> Line<'a> {
                     line,
                     row: place.row,
                     tangents: place.tangents,
+                    faces: place.faces,
                     border: place.border,
                     end_control: None,
                     off: place.off,
@@ -741,6 +779,7 @@ impl<'a> Line<'a> {
 struct Place {
     row: Row,
     tangents: Vec<(Row, f64)>,
+    faces: Vec<usize>,
     border: bool,
     off: f64,
 }
@@ -790,7 +829,9 @@ impl<'a> View<'a> {
         } else {
             (q, q + r)
         };
-        let face = &self.surface.faces[hit.face as usize / 2];
+        let quad = hit.face as usize / 2;
+        let face = &self.surface.faces[quad];
+        let parent_face = self.surface.parents[quad];
         let weights = [(1. - u) * (1. - v), u * (1. - v), u * v, (1. - u) * v];
         let rows = &self.surface.rows;
         // Central differences at the corners, blended. The slope of one quad would jump at its edges and favor a side.
@@ -817,6 +858,7 @@ impl<'a> View<'a> {
                 ],
                 self.x,
             ),
+            faces: vec![parent_face],
             border,
             off,
         }

@@ -4,8 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::{DMat3, DVec3};
 use serde_json::{Value, json};
 
-use super::report::{Bends, FAR, Look, PLACES, about, list};
-use super::{AROUND, Goal, Grid, Hit, PARTNER, Probe, SETTLED_M, TOLERANCE, apply, float, lines::Line};
+use super::report::{Bends, FAR, Look, PLACES, Track, about, list};
+use super::{
+    AROUND, Goal, Grid, Hit, PARTNER, Probe, SETTLED_M, TOLERANCE, apply, float,
+    lines::{Line, Site, Start},
+};
+use crate::project::Projector;
 
 /// Degrees that the surface bends more than the start, from one edge of the cage to the next, for a ridge.
 const RIDGE_DEG: f64 = 10.;
@@ -17,9 +21,23 @@ const STATIONS: usize = 16;
 const ASLANT: f64 = std::f64::consts::FRAC_1_SQRT_2;
 /// Edges of the cage between most curves and the target beyond which they do not belong together.
 const STRANGE: f64 = 0.2;
+/// Multiple of a curve's own tolerance beyond which a curve sample counts as off-target.
+const OFF_TARGET_TOL: f64 = 2.0;
+/// Minimum normal alignment cosine for `closest_aligned` fallback on thin double-walled targets (60 degrees).
+const ALIGNED_DOT: f64 = 0.5;
 /// Times what a curve may stay off that the surface may stay off the target, and the part of it beyond that for a word.
 const LATE: f64 = 1.;
 const MUCH_OF_IT: f64 = 0.1;
+
+/// A curve that lies off the target surface beyond its local tolerance.
+#[derive(Clone, Copy)]
+pub(super) struct OffTargetCurve {
+    pub(super) line: usize,
+    pub(super) t: f64,
+    pub(super) at: DVec3,
+    pub(super) off_m: f64,
+    pub(super) limit_m: f64,
+}
 
 /// The surface against the target, for each probe of a grid.
 pub(super) struct Against {
@@ -238,7 +256,154 @@ impl Goal<'_> {
         // An angle on a tiny face, as in the fold of an ear, is no highlight that anyone sees.
         let seen = |place: &Place| place.deg * place.area.sqrt();
         out["turned"] = self.furthest(look, &places, "deg", |place| place.deg, seen);
+        out["off_target_curves"] = look
+            .off_target_curves(self)?
+            .iter()
+            .map(|c| self.off_target_json(c))
+            .collect();
         Ok(out)
+    }
+
+    fn off_target_json(&self, entry: &OffTargetCurve) -> Value {
+        let line = &self.lines[entry.line];
+        json!({
+            "curve": line.name,
+            "control": line.control(entry.t),
+            "at_m": float(entry.at),
+            "off_m": entry.off_m,
+            "limit_m": entry.limit_m,
+        })
+    }
+
+    pub(super) fn project_curve_point(
+        &self,
+        projector: &Projector,
+        q: DVec3,
+        up: DVec3,
+        edge_here: f64,
+    ) -> Option<f64> {
+        let near = Hit::of(&projector.oriented(float(q)));
+        let hit = if up != DVec3::ZERO && up.dot(near.normal) <= 0. {
+            #[allow(clippy::cast_possible_truncation)]
+            let max_dist = (AROUND * edge_here.max(self.edge * self.whole.size)) as f32;
+            let aligned = projector.closest_aligned(float(q), up.as_vec3(), ALIGNED_DOT, max_dist)?;
+            let hit = Hit::of(&aligned);
+            // Reject nearly orthogonal rim triangles and any same-facing wall sitting behind the wrong-facing sheet.
+            if up.dot(hit.normal) < ALIGNED_DOT || (hit.point - near.point).dot(up) <= 0. {
+                return None;
+            }
+            hit
+        } else {
+            near
+        };
+        let gap = q - hit.point;
+        let far = gap.length();
+        if far > SETTLED_M && gap.dot(hit.normal).abs() < ASLANT * far {
+            return None;
+        }
+        Some(far)
+    }
+
+    /// Curves that lie off the target surface on active (`weight > 0`), target-matched cage faces beyond their local limit.
+    pub(super) fn off_target_curves(&self, look: &Look) -> Result<Vec<OffTargetCurve>, String> {
+        if self.targets.is_empty() || self.lines.is_empty() {
+            return Ok(Vec::new());
+        }
+        let against = look.against(self)?;
+        let mut face_matched = vec![false; self.cage.faces.len()];
+        for (probe, hit) in look.grid.probes.iter().zip(&against.hits) {
+            if probe.weight > 0. && hit.is_some() {
+                face_matched[probe.polygon] = true;
+            }
+        }
+        let control_normals = &against.normals[..self.cage.positions.len()];
+        let mut out = Vec::new();
+        for (line_idx, (line, track)) in self.lines.iter().zip(&look.tracks).enumerate() {
+            let stride = match &line.start {
+                Start::Chain(chain) => Some((track.len() - 1) / (chain.len() - 1)),
+                _ => None,
+            };
+            let mut samples: Vec<(DVec3, f64, &Site)> = track
+                .iter()
+                .map(|&(_, _, site)| (line.station(site.home), line.parameter(site.home), site))
+                .collect();
+            samples.extend(line.marks().map(|mark| {
+                let s = line.fraction(mark.t);
+                (mark.point, mark.t, site_for_station(track, stride, line.looped(), s))
+            }));
+            samples.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let mut over = Vec::new();
+            let mut max_ratio = 0.0_f64;
+            for (q, t, site) in samples {
+                let any_matched = site
+                    .faces
+                    .iter()
+                    .any(|&f| self.patches[self.owner[f]].weight > 0. && face_matched[f]);
+                if !any_matched {
+                    continue;
+                }
+                let mut projectors = Vec::new();
+                for &face in &site.faces {
+                    let owner_patch = &self.patches[self.owner[face]];
+                    if owner_patch.weight > 0. && !projectors.contains(&owner_patch.projector) {
+                        projectors.push(owner_patch.projector);
+                    }
+                }
+                let edge_here = self.edge_at(&site.row);
+                let up = apply(&site.row, control_normals).normalize_or_zero();
+                let Some(far) = projectors
+                    .iter()
+                    .filter_map(|&proj| self.project_curve_point(&self.targets[proj], q, up, edge_here))
+                    .min_by(f64::total_cmp)
+                else {
+                    continue;
+                };
+                let limit = (STRANGE * edge_here).max(OFF_TARGET_TOL * site.tolerance);
+                if far > limit {
+                    let ratio = far / limit;
+                    max_ratio = max_ratio.max(ratio);
+                    over.push((ratio, far, limit, q, t));
+                }
+            }
+            if let Some(&(_, off_m, limit_m, at, t)) = over.iter().find(|s| s.0 >= 0.9 * max_ratio) {
+                out.push(OffTargetCurve {
+                    line: line_idx,
+                    t,
+                    at,
+                    off_m,
+                    limit_m,
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            b.off_m
+                .total_cmp(&a.off_m)
+                .then_with(|| self.lines[a.line].name.cmp(self.lines[b.line].name))
+        });
+        Ok(out)
+    }
+
+    /// Warn about isolated curves that lie off the target surface and pull against it.
+    pub(super) fn off_target_warning(&self, curves: &[OffTargetCurve]) -> Option<String> {
+        (!curves.is_empty()).then(|| {
+            let names: Vec<_> = curves
+                .iter()
+                .map(|c| {
+                    let line = &self.lines[c.line];
+                    format!(
+                        "{} at {} {} ({})",
+                        line.name,
+                        line.control(c.t),
+                        self.whereabouts(c.at),
+                        about(c.off_m)
+                    )
+                })
+                .collect();
+            format!(
+                "these curves lie off the target surface and pull against it: {}; re-trace them on the target, or free their region with weight 0",
+                list(names)
+            )
+        })
     }
 
     /// The first places by `rank`, each with its region and the curve nearest to it.
@@ -269,31 +434,59 @@ impl Goal<'_> {
     }
 
     /// Whether the curves and the target say different things: most of the curves lie far from it.
-    pub(super) fn strangers(&self) -> Option<String> {
-        let target = self.targets.first()?;
+    pub(super) fn strangers(&self, look: &Look) -> Result<Option<String>, String> {
+        let Some(target) = self.targets.first() else {
+            return Ok(None);
+        };
+        let against = look.against(self)?;
+        let control_normals = &against.normals[..self.cage.positions.len()];
         let edge = self.edge * self.whole.size;
         // Where the target ends its nearest place lies aside, and a curve there is none of its business.
-        let over = |p: DVec3| {
+        let over = |p: DVec3, up: DVec3| {
             let hit = Hit::of(&target.oriented(float(p)));
+            if up != DVec3::ZERO && up.dot(hit.normal) < ALIGNED_DOT {
+                return None;
+            }
             let gap = p - hit.point;
             let far = gap.length();
             (far <= SETTLED_M || gap.dot(hit.normal).abs() >= ASLANT * far).then_some(far)
         };
-        let gap = |line: &Line| {
-            let places = (0..STATIONS).map(|k| line.station(k as f64 / STATIONS as f64));
-            let mut gaps: Vec<_> = places.filter_map(over).collect();
+        let gap = |(line, track): (&Line, &Track)| {
+            let stride = match &line.start {
+                Start::Chain(chain) => Some((track.len() - 1) / (chain.len() - 1)),
+                _ => None,
+            };
+            let mut active_stations = 0_usize;
+            let mut gaps = Vec::new();
+            for k in 0..STATIONS {
+                let s = k as f64 / STATIONS as f64;
+                let site = site_for_station(track, stride, line.looped(), s);
+                if site.faces.iter().all(|&f| self.patches[self.owner[f]].weight <= 0.) {
+                    continue;
+                }
+                active_stations += 1;
+                let up = apply(&site.row, control_normals).normalize_or_zero();
+                if let Some(d) = over(line.station(s), up) {
+                    gaps.push(d);
+                }
+            }
             gaps.sort_by(f64::total_cmp);
-            (gaps.len() > STATIONS / 2).then(|| gaps[gaps.len() / 2])
+            (active_stations > 0 && gaps.len() * 2 > active_stations).then(|| gaps[gaps.len() / 2])
         };
-        let mut gaps: Vec<_> = self.lines.iter().filter_map(gap).collect();
+        let mut gaps: Vec<_> = self.lines.iter().zip(&look.tracks).filter_map(gap).collect();
         gaps.sort_by(f64::total_cmp);
-        let middle = *gaps.get(gaps.len() / 2)?;
-        (middle > STRANGE * edge).then(|| {
+        let total = gaps.len();
+        let Some(&middle) = gaps.get(total / 2) else {
+            return Ok(None);
+        };
+        let off_count = gaps.iter().filter(|&&g| g > STRANGE * edge).count();
+        let global_mismatch = (off_count >= 2 && off_count * 2 >= total) || (total == 1 && middle > 3. * edge);
+        Ok(global_mismatch.then(|| {
             format!(
                 "half of the curves beside the target lie {} or more off it, so the surface follows neither: one of the two has another size, unit or place, or looks the other way",
                 about(middle)
             )
-        })
+        }))
     }
 
     /// Why the surface is not where the target is, and the furthest that it stopped short of it. `held` are controls that
@@ -408,4 +601,45 @@ impl Goal<'_> {
             )
         }))
     }
+}
+
+/// Pair a curve arc-length station `s` with the owning `Site` along `track`, using exact edge-interior sites for
+/// `Start::Chain` segments so deformed cage sliding never leaks active border ownership into freed edges.
+fn site_for_station<'s>(track: &Track<'s>, stride: Option<usize>, looped: bool, s: f64) -> &'s Site {
+    let mut best = (f64::INFINITY, f64::INFINITY, 0_usize, 0.0_f64);
+    for (k, pair) in track.windows(2).enumerate() {
+        let (a, b) = (pair[0].2.home, pair[1].2.home);
+        let mid = f64::midpoint(a, b);
+        let s_adj = if looped { s + (mid - s).round() } else { s };
+        let (lo, hi) = (a.min(b), a.max(b));
+        let dist = (lo - s_adj).max(0.).max(s_adj - hi);
+        let span = (b - a).abs();
+        let u = if span > 1e-12 {
+            ((s_adj - a) / (b - a)).clamp(0., 1.)
+        } else {
+            0.5
+        };
+        let center_gap = (s_adj - mid).abs();
+        if dist
+            .total_cmp(&best.0)
+            .then_with(|| center_gap.total_cmp(&best.1))
+            .is_lt()
+        {
+            best = (dist, center_gap, k, u);
+        }
+    }
+    let (_, _, k, u) = best;
+    let idx = stride.map_or_else(
+        || if u > 0.5 { k + 1 } else { k },
+        |stride| {
+            if u <= 1e-6 {
+                k
+            } else if u >= 1. - 1e-6 || k.is_multiple_of(stride) {
+                k + 1
+            } else {
+                k
+            }
+        },
+    );
+    track[idx].2
 }

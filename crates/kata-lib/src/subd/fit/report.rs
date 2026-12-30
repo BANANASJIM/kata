@@ -1,13 +1,13 @@
 use glam::{DMat3, DVec3};
 use kata_model::Mesh;
 use serde_json::{Value, json};
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::crossings::{Crossing, crossings, region};
 use super::{
     Edge, Goal, Grid, MIDDLE, Row, Site,
-    against::Against,
+    against::{Against, OffTargetCurve},
     apply, float,
     lines::{Line, Mark, Start, View},
     meets::Mode,
@@ -69,7 +69,7 @@ pub(super) struct Bend {
 pub(super) type Bends = BTreeMap<[usize; 2], Bend>;
 
 /// Places on the surface along one curve, with the place of the curve each belongs to.
-type Track<'a> = Vec<(DVec3, Mark, &'a Site)>;
+pub(super) type Track<'a> = Vec<(DVec3, Mark, &'a Site)>;
 
 /// The surface at given controls, with the places of the curves on it.
 pub(super) struct Look<'a> {
@@ -79,6 +79,7 @@ pub(super) struct Look<'a> {
     /// Large on a dense cage, and few questions need it.
     view: OnceCell<View<'a>>,
     against: OnceCell<Against>,
+    off_target: OnceCell<Vec<OffTargetCurve>>,
     pub(super) tracks: Vec<Track<'a>>,
     /// The tracks, and where a place of a curve is further from the surface than the surface there is from the curve.
     full: Vec<Track<'a>>,
@@ -92,6 +93,7 @@ impl<'a> Look<'a> {
             x,
             view: OnceCell::new(),
             against: OnceCell::new(),
+            off_target: OnceCell::new(),
             tracks: goal.tracks(sites, x),
             full: Vec::new(),
         };
@@ -113,6 +115,14 @@ impl<'a> Look<'a> {
         }
         let against = goal.against(self.grid, self.x)?;
         Ok(self.against.get_or_init(|| against))
+    }
+
+    pub(super) fn off_target_curves(&self, goal: &Goal) -> Result<&[OffTargetCurve], String> {
+        if let Some(found) = self.off_target.get() {
+            return Ok(found);
+        }
+        let found = goal.off_target_curves(self)?;
+        Ok(self.off_target.get_or_init(|| found))
     }
 }
 
@@ -315,6 +325,7 @@ impl Goal<'_> {
         let positions = look.grid.surface.positions(x);
         let bends = self.bends(look, &positions)?;
         let crossings = self.crossings(look, &positions)?;
+        let cage_crossings = self.cage_crossings(look)?;
         let (folded, word) = self.folded(look, &positions, &crossings);
         let mut warnings = self.guesses(sites, near);
         if let Some(word) = self.units(tracks) {
@@ -326,9 +337,11 @@ impl Goal<'_> {
             warnings.extend(self.astray(look));
             warnings.extend(self.sides(tracks));
             warnings.extend(self.whole());
-            if let Some(word) = self.strangers() {
+            if let Some(word) = self.strangers(look)? {
                 warnings.push(word);
             } else {
+                let off_target = look.off_target_curves(self)?;
+                warnings.extend(self.off_target_warning(off_target));
                 let held = self.held(history);
                 let missed = self.missed(look, &conflicts, &explained, report, &held);
                 let (stopped, off) = self.apart(look, &held)?;
@@ -348,6 +361,7 @@ impl Goal<'_> {
         }
         let broken = crossings
             .iter()
+            .chain(&cage_crossings)
             .filter(|c| !c.on_start)
             .flat_map(|c| &c.faces)
             .chain(&folded);
@@ -363,6 +377,8 @@ impl Goal<'_> {
         report["waves"] = self.waved(look, &self.waves(&bends));
         warnings.extend(self.through(&crossings));
         report["crossings"] = crossings.iter().map(|c| c.json(&self.cage.face_ids)).collect();
+        warnings.extend(self.cage_through(&cage_crossings));
+        report["cage_crossings"] = cage_crossings.iter().map(|c| c.json(&self.cage.face_ids)).collect();
         warnings.extend(word);
         report["folded_face_ids"] = folded.iter().map(|&f| self.cage.face_ids[f]).collect();
         report["conflicts"] = conflicts.iter().map(Conflict::json).collect();
@@ -585,13 +601,67 @@ impl Goal<'_> {
         Ok(found.iter().map(|c| c.json(&self.cage.face_ids)).collect())
     }
 
+    pub(super) fn cage_crossings_on(&self, look: &Look) -> Result<Value, String> {
+        let found = self.cage_crossings(look)?;
+        Ok(found.iter().map(|c| c.json(&self.cage.face_ids)).collect())
+    }
+
+    /// Whether a crossing cage-face pair should be kept under `mirror: true`.
+    /// Uses cage-polygon centroids and mirror face twins so midline-straddling quads are never dropped by diagonal bias.
+    fn counts_faces(&self, x: &[DVec3], face_twins: Option<&[Option<usize>]>, faces: [usize; 2]) -> bool {
+        let Some(face_twins) = face_twins else {
+            return true;
+        };
+        let centroid_x = |f: usize| {
+            let face = &self.cage.faces[f];
+            face.iter().map(|&i| x[i].x).sum::<f64>() / face.len() as f64
+        };
+        let mid_x = f64::midpoint(centroid_x(faces[0]), centroid_x(faces[1]));
+        let eps = self.edge * self.whole.size * MIDDLE;
+        if mid_x > eps {
+            return true;
+        }
+        if mid_x < -eps {
+            return false;
+        }
+        match [face_twins[faces[0]], face_twins[faces[1]]] {
+            [Some(a), Some(b)] => {
+                let mut twin = [a, b];
+                twin.sort_unstable();
+                faces <= twin
+            }
+            _ => true,
+        }
+    }
+
     fn crossings(&self, look: &Look, positions: &[DVec3]) -> Result<Vec<Crossing>, String> {
         let surface = &look.grid.surface;
         let start = look.grid.source_positions(&self.cage.positions);
         let part = |face| self.part(face, look);
-        crossings(self.cage, surface, [&start, positions], None, part, |at| {
-            self.counts(at)
-        })
+        let face_twins = LazyCell::new(|| self.twins.as_ref().map(|t| t.face_twins(self.cage)));
+        crossings(
+            self.cage,
+            &surface.faces,
+            |f| surface.parents[f],
+            [&start, positions],
+            None,
+            part,
+            |faces, _| self.counts_faces(look.x, face_twins.as_deref(), faces),
+        )
+    }
+
+    fn cage_crossings(&self, look: &Look) -> Result<Vec<Crossing>, String> {
+        let part = |face| self.part(face, look);
+        let face_twins = LazyCell::new(|| self.twins.as_ref().map(|t| t.face_twins(self.cage)));
+        crossings(
+            self.cage,
+            &self.cage.faces,
+            |f| f,
+            [&self.cage.positions, look.x],
+            None,
+            part,
+            |faces, _| self.counts_faces(look.x, face_twins.as_deref(), faces),
+        )
     }
 
     /// A word about the places where the surface came to pass through itself.
@@ -603,6 +673,21 @@ impl Goal<'_> {
         (!new.is_empty()).then(|| {
             format!(
                 "the surface passes through itself where the start does not: {}; look there, then check the start of the curves around it, or add one that guides those faces",
+                list(new)
+            )
+        })
+    }
+
+    /// A word about the places where the control cage came to self-intersect.
+    fn cage_through(&self, crossings: &[Crossing]) -> Option<String> {
+        let new: Vec<_> = crossings
+            .iter()
+            .filter(|c| !c.on_start)
+            .map(|c| format!("{} {}", c.name(), self.whereabouts(c.at)))
+            .collect();
+        (!new.is_empty()).then(|| {
+            format!(
+                "the control cage self-intersects where the start does not: {}; inspect cage_crossings face_ids with mesh.locate and check nearby curve starts or support loops",
                 list(new)
             )
         })
