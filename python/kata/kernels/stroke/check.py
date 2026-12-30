@@ -114,11 +114,12 @@ type _CrossingRecord = tuple[str, str, tuple[int, int]]
 
 def _collect_crossing_pairs(
     items: list[_StrokeItem],
-    samples: list[tuple[str, _Recipe]],
+    surface: Surface,
 ) -> tuple[list[tuple[NDArray[np.float32], NDArray[np.uint32]]], set[tuple[int, int]], list[_CrossingRecord]]:
     pose_cache: dict[tuple[int, _Recipe], tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]] = {}
     mesh_index: dict[tuple[int, _Recipe], int] = {}
     meshes: list[tuple[NDArray[np.float32], NDArray[np.uint32]]] = []
+    sample_cache: dict[frozenset[str], list[tuple[str, _Recipe]]] = {}
 
     def posed_entry(idx: int, recipe: _Recipe) -> tuple[tuple[int, _Recipe], NDArray[np.float32], NDArray[np.float32]]:
         line = items[idx][1]
@@ -135,26 +136,26 @@ def _collect_crossing_pairs(
             meshes.append((pose_cache[key][0], items[key[0]][2]))
         return mesh_index[key]
 
-    pair_specs = [
-        (i, j, f"{a}:{b}", set(items[i][1].states) | set(items[j][1].states))
-        for i in range(len(items))
-        for j in range(i + 1, len(items))
-        for a, b in (sorted((items[i][0], items[j][0])),)
-    ]
     unique_pairs: set[tuple[int, int]] = set()
     records: list[_CrossingRecord] = []
-    for label, recipe in samples:
-        for i, j, pair_key, pair_states in pair_specs:
-            if recipe and not all(m in pair_states for m, _ in recipe):
-                continue
-            key_i, lo_i, hi_i = posed_entry(i, recipe)
-            key_j, lo_j, hi_j = posed_entry(j, recipe)
-            if bool((hi_i < lo_j).any() or (hi_j < lo_i).any()):
-                continue
-            mi, mj = register_mesh(key_i), register_mesh(key_j)
-            canonical = (mi, mj) if mi <= mj else (mj, mi)
-            unique_pairs.add(canonical)
-            records.append((pair_key, label, canonical))
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            a, b = sorted((items[i][0], items[j][0]))
+            pair_key = f"{a}:{b}"
+            pair_states = frozenset((set(items[i][1].states) | set(items[j][1].states)) - {REST})
+            samples = sample_cache.get(pair_states)
+            if samples is None:
+                samples = _audit_samples(surface, sorted(pair_states))
+                sample_cache[pair_states] = samples
+            for label, recipe in samples:
+                key_i, lo_i, hi_i = posed_entry(i, recipe)
+                key_j, lo_j, hi_j = posed_entry(j, recipe)
+                if bool((hi_i < lo_j).any() or (hi_j < lo_i).any()):
+                    continue
+                mi, mj = register_mesh(key_i), register_mesh(key_j)
+                canonical = (min(mi, mj), max(mi, mj))
+                unique_pairs.add(canonical)
+                records.append((pair_key, label, canonical))
     return meshes, unique_pairs, records
 
 
@@ -166,8 +167,7 @@ def stroke_crossings(
     items = [(name, line, tris) for name, line in drawn.items() if len(tris := stroke_triangles(line))]
     if len(items) < _MIN_PAIR:
         return {}
-    all_states = sorted({state for _, line, _ in items for state in line.states} - {REST})
-    meshes, unique_pairs, records = _collect_crossing_pairs(items, _audit_samples(surface, all_states))
+    meshes, unique_pairs, records = _collect_crossing_pairs(items, surface)
     if not unique_pairs:
         return {}
     hits = intersecting_pairs(meshes, sorted(unique_pairs), touch=0.0)
