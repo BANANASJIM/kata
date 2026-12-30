@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import kata
-from kata.algorithms import deform, mesh, sculpt, shape, source, surface
+from kata.algorithms import body, deform, garment, mesh, sculpt, shape, source, surface
 from tests.core import toy
 
 if TYPE_CHECKING:
@@ -125,3 +125,84 @@ def test_fair_rejects_non_sequence_chains_inside_keep(line: object) -> None:
     settings = {"vertices": [5, 10], "fair": 0.2, "hinge": 0.1, "max_move_m": 0.04}
     with pytest.raises(TypeError, match=r"keep\[0\]"):
         surface.subd_fair(_grid(), settings={**settings, "keep": [line]})
+
+
+def test_domain_selectors_follow_live_retagging_across_mesh_surface_garment_body(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    sheet = kata.Geometry.polygons(
+        [[x * 0.1, y * 0.1, 0.0] for y in range(4) for x in range(4)],
+        [[r * 4 + c, r * 4 + c + 1, (r + 1) * 4 + c + 1, (r + 1) * 4 + c] for r in range(3) for c in range(3)],
+        4,
+        point_ids=list(range(10, 26)),
+        face_ids=list(range(100, 109)),
+    )
+    cover = kata.Geometry.polygons(
+        [[-0.05, -0.05, 0.02], [0.35, -0.05, 0.02], [0.35, 0.35, 0.02], [-0.05, 0.35, 0.02]],
+        [[0, 1, 2, 3]],
+        4,
+    )
+    fabric = lib.add(
+        "fabric",
+        kata.Data(
+            {
+                "stretch_n_m": [100, 120],
+                "shear_n_m": 40,
+                "bend_nm": 0.001,
+                "density_kg_m2": 0.2,
+                "thickness_m": 0.001,
+            }
+        ),
+        kind="fabric",
+        **toy.ABOUT,
+    )
+    sheet_asset = lib.add("sheet", sheet, kind="geometry", **toy.ABOUT)
+    cover_asset = lib.add("cover", cover, kind="geometry", **toy.ABOUT)
+
+    c = kata.Character(lib).apply(source.load, "base", value=sheet_asset)
+    c = c.apply(source.load, "cover", value=cover_asset)
+    c = c.apply(mesh.tag_region, "base", id="tag_faces", name="keep_band", faces=[100, 101, 102])
+    c = c.apply(mesh.tag_region, "base", id="tag_line", name="pin_line", line=[10, 11, 12, 13])
+    c = c.apply(
+        mesh.cull_faces, "culled", geometry="base", cover="cover", mode="rays", protect={"union": ["keep_band"]}
+    )
+    c = c.apply(
+        surface.clearance,
+        "cleared",
+        geometry="base",
+        surface="cover",
+        clearance_m=0.05,
+        ids={"union": ["pin_line"]},
+    )
+    c = c.apply(
+        garment.garment_prepare_soft,
+        {"geometry": "cloth", "body": "cloth_cfg"},
+        geometry="base",
+        fabric=fabric,
+        fixed={"union": ["pin_line"]},
+    )
+    c = c.apply(
+        body.muscle_profile,
+        "muscled",
+        geometry="base",
+        profile={"long_axis": [0, 1, 0], "width_axis": [1, 0, 0], "fixed": {"union": ["pin_line"]}, "width_scale": 1.3},
+    )
+
+    kata.save(c, tmp_path / "domain_live", cache="none")
+    opened = kata.open(tmp_path / "domain_live", lib)
+    retagged = opened.revise("tag_faces", faces=[106, 107, 108]).revise("tag_line", line=[22, 23, 24, 25])
+
+    culled_before, culled_after = opened["culled"], retagged["culled"]
+    assert isinstance(culled_before, kata.Geometry)
+    assert isinstance(culled_after, kata.Geometry)
+    assert sorted(culled_before.face["id"].tolist()) == [100, 101, 102]
+    assert sorted(culled_after.face["id"].tolist()) == [106, 107, 108]
+    cfg_before, cfg_after = opened["cloth_cfg"], retagged["cloth_cfg"]
+    assert isinstance(cfg_before, kata.Data)
+    assert isinstance(cfg_after, kata.Data)
+    assert cfg_before.value["fixed"] == (10, 11, 12, 13)
+    assert cfg_after.value["fixed"] == (22, 23, 24, 25)
+    for slot in ("cleared", "muscled"):
+        before_val, after_val = opened[slot], retagged[slot]
+        assert isinstance(before_val, kata.Geometry)
+        assert isinstance(after_val, kata.Geometry)
+        assert not np.array_equal(before_val.point["position"], after_val.point["position"]), slot

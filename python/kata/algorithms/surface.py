@@ -1056,6 +1056,20 @@ def _on_one_side(curve: Mapping[str, Any]) -> bool:
     return bool(min(across) >= -_ON_MIDDLE * max(map(abs, across)))
 
 
+def _decimal_int(text: str) -> int | None:
+    if text.isascii() and (text.isdigit() or (text.startswith("-") and len(text) > 1 and text[1:].isdigit())):
+        return int(text)
+    return None
+
+
+def _chain_start_ids(cage: Geometry, given: Any, half: Callable[[list[int]], list[int]], label: str) -> list[int]:
+    chain_ids, closed = selection.chain_ids(cage, given, label=label)
+    by_id = packing.rows_by_id(cage.point["id"])
+    chain_rows = [by_id[int(pid)][-1] for pid in chain_ids]
+    wrapped = [*chain_rows, chain_rows[0]] if closed else chain_rows
+    return [int(cage.point["id"][row]) for row in half(wrapped)]
+
+
 def _start_line(
     name: str, spec: Mapping[str, Any], cage: Geometry, half: Callable[[list[int]], list[int]]
 ) -> tuple[list[int] | None, dict[str, Any]]:
@@ -1063,6 +1077,8 @@ def _start_line(
     given = spec.get("start")
     label = f"curves[{name!r}]['start']"
     if isinstance(given, Mapping):
+        if selection.is_selector(given):
+            return _chain_start_ids(cage, given, half, label), {}
         if "controls" not in given:
             inner = "its 'curve'" if "curve" in given else "a curve with 'order' and 'controls'"
             message = f"{label} takes the curve itself: give {inner}, not all of {sorted(given)}"
@@ -1071,9 +1087,15 @@ def _start_line(
         return None, {"drawn": given}
     if given is None and f"{selection.REGION_PREFIX}{name}" not in cage.edge:
         return None, {}
-    if given is not None and not isinstance(given, str):
+    if isinstance(given, str) or (
+        isinstance(given, Sequence)
+        and not isinstance(given, bytes | bytearray)
+        and any(isinstance(item, str) for item in given)
+    ):
+        return _chain_start_ids(cage, given, half, label), {}
+    if given is not None:
         return list(given), {}
-    chain, closed = selection.region_edge_chain(cage, given or name, label=label)
+    chain, closed = selection.region_edge_chain(cage, name, label=label)
     return [int(cage.point["id"][row]) for row in half([*chain, chain[0]] if closed else chain)], {}
 
 
@@ -1136,8 +1158,16 @@ def _resolve_curve_constraint(  # noqa: PLR0913
     if ids is not None:
         resolved["chain"] = rows(ids)
     if "at" in spec:
-        _numbers(at=list(spec["at"]))
-        resolved["at"] = dict(zip(map(str, spec["at"]), rows(spec["at"].values()), strict=True))
+        at_map = spec["at"]
+        if not isinstance(at_map, Mapping):
+            message = f"{label}['at'] must be a mapping, got {type(at_map).__name__}"
+            raise TypeError(message)
+        _numbers(at=list(at_map))
+        at_ids = [
+            selection.single_point_id(cage, val, label=f"{label}['at'][{ctrl!r}]", allow_face_regions=True)
+            for ctrl, val in at_map.items()
+        ]
+        resolved["at"] = dict(zip(map(str, at_map), rows(at_ids), strict=True))
     if "normals" in spec:
         resolved["normals"] = {str(control): normal for control, normal in spec["normals"].items()}
     return resolved
@@ -1168,12 +1198,22 @@ def _cage_rows(ids: NDArray[Any], kind: str) -> Callable[[Iterable[int]], list[i
     return rows
 
 
-def _point_goals(points: Any, rows: Callable[[Iterable[int]], list[int]]) -> list[tuple[int, list[float]]]:
+def _point_goal_id(cage: Geometry, key: Any) -> int:
+    label = f"points[{key!r}]"
+    if isinstance(key, str):
+        parsed = _decimal_int(key)
+        if parsed is not None:
+            return selection.single_point_id(cage, parsed, label=label)
+    return selection.single_point_id(cage, key, label=label, allow_face_regions=True)
+
+
+def _point_goals(
+    cage: Geometry, points: Any, rows: Callable[[Iterable[int]], list[int]]
+) -> list[tuple[int, list[float]]]:
     if not isinstance(points, Mapping):
-        message = f"points must map cage point IDs to [x, y, z] limit positions, got {type(points).__name__}"
+        message = f"points must map cage point IDs or names to [x, y, z] limit positions, got {type(points).__name__}"
         raise TypeError(message)
-    # Recipe mappings store their keys as strings.
-    keys = [int(key) if isinstance(key, str) else key for key in points]
+    keys = [_point_goal_id(cage, key) for key in points]
     goals = []
     for row, (key, point) in zip(rows(keys), points.items(), strict=True):
         _numbers(points=point)
@@ -1246,6 +1286,33 @@ def _resolve_slide(
     return {**slide, "vertices": selected(slide["vertices"], "slides.vertices")}
 
 
+def _normalize_fit_regions(result: dict[str, Any]) -> None:
+    if isinstance(raw_regions := result.get("regions"), Mapping):
+        normalized_regions: dict[str, Any] = {}
+        for raw_name, rule in raw_regions.items():
+            norm_name = "unmarked" if raw_name == "unmarked" else selection.region_name(raw_name, label="regions")
+            if norm_name in normalized_regions:
+                message = f"regions: duplicate region {norm_name!r} (given with and without 'region/' prefix)"
+                raise ValueError(message)
+            clean_rule = rule
+            if isinstance(rule, Mapping) and "target" in rule and rule["target"] is not None:
+                norm_target = selection.region_name(rule["target"], label=f"regions[{raw_name!r}]['target']")
+                clean_rule = {**rule, "target": norm_target}
+            normalized_regions[norm_name] = clean_rule
+        result["regions"] = normalized_regions
+    if (raw_features := result.get("feature_regions")) is not None:
+        if isinstance(raw_features, str | bytes | bytearray) or not isinstance(raw_features, Sequence):
+            message = f"feature_regions must be a sequence of region names, got {type(raw_features).__name__}"
+            raise TypeError(message)
+        result["feature_regions"] = [selection.region_name(name, label="feature_regions") for name in raw_features]
+    for field in ("separate", "coverage"):
+        if isinstance(section := result.get(field), Mapping) and "region" in section and section["region"] is not None:
+            result[field] = {
+                **section,
+                "region": selection.region_name(section["region"], label=f"{field}['region']"),
+            }
+
+
 def _constraint_rows(
     cage: Geometry,
     settings: Mapping[str, Any] | None,
@@ -1259,6 +1326,7 @@ def _constraint_rows(
             raise ValueError(message)
         result["curves"] = curve_schema.named_curves(curves)
     _fit_numbers(result)
+    _normalize_fit_regions(result)
     if result.keys().isdisjoint(("fixed", "slides", "curves", "points", "meets")):
         return result
     rows = _cage_rows(cage.point["id"], "point")
@@ -1270,7 +1338,7 @@ def _constraint_rows(
         "fixed": lambda v: selected(v, "fixed"),
         "slides": lambda v: [_resolve_slide(slide, selected) for slide in v],
         "curves": lambda v: _curve_constraints(v, cage, target, rows, mirror=bool(result.get("mirror"))),
-        "points": lambda v: _point_goals(v, rows),
+        "points": lambda v: _point_goals(cage, v, rows),
         "meets": lambda v: _meet_constraints(v, cage, rows),
     }
     for key, resolve in resolvers.items():
@@ -1336,17 +1404,17 @@ def curve_set(
 class SubdFairSettings(TypedDict, total=False):
     """The movable controls, protected chains, smoothing weights and movement budget."""
 
-    vertices: Required[str | Sequence[int] | selection.Selector]
-    keep: Sequence[str | Sequence[int]]
+    vertices: Required[str | Sequence[int | str] | selection.Selector]
+    keep: Sequence[str | Sequence[int | str] | selection.Selector]
     fair: Required[float]
     hinge: Required[float]
     max_move_m: Required[float]
 
 
 class SubdSlideSpec(TypedDict, total=False):
-    """Directional or planar slide constraint on stable cage point IDs."""
+    """Directional or planar slide constraint on stable cage point IDs, names, or selectors."""
 
-    vertices: Required[str | Sequence[int] | selection.Selector]
+    vertices: Required[str | Sequence[int | str] | selection.Selector]
     direction: Sequence[float]
     normal: Sequence[float]
 
@@ -1354,8 +1422,8 @@ class SubdSlideSpec(TypedDict, total=False):
 class SubdMeetSpec(TypedDict, total=False):
     """Paired same-mesh limit-curve contact rule (`seal` or `clear`) for `subd_fit`."""
 
-    a: Required[str | Sequence[int]]
-    b: Required[str | Sequence[int]]
+    a: Required[str | Sequence[int | str] | selection.Selector]
+    b: Required[str | Sequence[int | str] | selection.Selector]
     gap_m: float
     tolerance_m: float
     mode: Literal["seal", "clear"]
@@ -1371,7 +1439,7 @@ class SubdFitSettings(TypedDict, total=False):
     curves: Mapping[str, SubdCurveSpec]
     meets: Sequence[SubdMeetSpec]
     points: Mapping[int | str, Sequence[float]]
-    fixed: str | Sequence[int] | selection.Selector
+    fixed: str | Sequence[int | str] | selection.Selector
     slides: Sequence[SubdSlideSpec]
     reach_m: float
     mirror: bool
@@ -1445,11 +1513,13 @@ def subd_fit(  # noqa: PLR0913
     `curve_trace`, `curve_fit` or `subd_curves`), `points` (places that a smooth line passes, called "0", "1", ...
     with the first repeated at the end to close it) or a `target_region` (a named line of `target.edge`), and to:
 
-    - `start`: the line of the cage that goes there: a name in `edge["region/<name>"]`, stable IDs of a chain of points
-      as from `topology.trace_loop`, or a curve drawn on the start with `curve_trace`. Leave it out where the line has
-      the name of the curve. With neither, the curve takes the nearest place, which can be the wrong one.
-    - `at`: control names with the ID of the cage point that goes there. Seldom needed: ends go to ends, lines that
-      cross go to where their curves meet, and the points between keep the spacing of the start.
+    - `start`: the line of the cage that goes there: a name or sequence of names in `edge["region/<name>"]`, an edge
+      `Selector`, stable IDs of a chain of points as from `topology.trace_loop`, or a curve drawn on the start with
+      `curve_trace`. Leave it out where the line has the name of the curve. With neither, the curve takes the nearest
+      place, which can be the wrong one.
+    - `at`: control names mapped to the cage point ID, landmark/single-point name, or single-point `Selector` that
+      goes there. Seldom needed: ends go to ends, lines that cross go to where their curves meet, and the points
+      between keep the spacing of the start.
     - `fold`: the surface folds along this chain, as where a jaw meets the neck. Without it a change of the angle
       spreads as a bulge. For a sharp edge run `topology.crease` on the chain.
     - `tolerance_m`: how far the surface may stay from the curve, a tenth of the cage edges there unless given. Closer
@@ -1474,8 +1544,9 @@ def subd_fit(  # noqa: PLR0913
     Where curves cover most of the start, it is first scaled, turned and moved to them as a whole; `size` sets the
     factor. With `fixed` it scales the free part about the centre of the fixed boundary. `mirror` is for
     a cage that is the same on both sides of x = 0. Give one side and the midline.
-    `settings["points"]` pairs cage point IDs with wanted positions `[x, y, z]` on the limit surface. Use string
-    keys in a recipe, for example `{"points": {str(point_id): [x, y, z]}}`. Direct calls also accept integer keys.
+    `settings["points"]` pairs cage point IDs, landmarks, or single-point names with wanted positions `[x, y, z]` on
+    the limit surface. Use string keys in a recipe, for example `{"points": {str(point_id): [x, y, z]}}` or
+    `{"points": {"chin": [x, y, z]}}`. Direct calls also accept integer keys.
     Use points alone, with curves, or with a target. `reach_m` also limits the pull around these points.
     A point pull stops short where a triangle would turn over or collapse. Move the goal closer or free nearby
     controls. Each stage checks the saved precision at the final stage's level. If you need a denser surface,
@@ -1484,8 +1555,9 @@ def subd_fit(  # noqa: PLR0913
     With a target this runs before matching its surface. Check the final distances, especially where goals compete.
     To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further from it over the
     surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it and its neighbors.
-    `fixed` and `slides` hold others by ID. The `morph/*` shapes of the cage follow, in the size of the new one, unless
-    `keep_morphs`.
+    `fixed`, `slides`, and `meets` accept IDs, names, or `Selector` expressions. Region names in `regions`,
+    `feature_regions`, `separate`, and `coverage` accept bare or `'region/'`-prefixed names. The `morph/*` shapes of
+    the cage follow, in the size of the new one, unless `keep_morphs`.
 
     | report | |
     | --- | --- |
@@ -1653,7 +1725,16 @@ def _fit_drawing(
     return drawing, look
 
 
-_PROBE_KEYS = frozenset({"point", "face", "position", "radius_m"})
+class SubdProbeSpec(TypedDict, total=False):
+    """Probe target specification for `subd_measure(at=...)`."""
+
+    point: int | str | Sequence[int | str] | selection.Selector
+    face: int | str | Sequence[int | str] | selection.Selector
+    position: Sequence[float] | Sequence[Sequence[float]]
+    radius_m: float
+
+
+_PROBE_KEYS = frozenset(SubdProbeSpec.__annotations__.keys())
 
 
 def _position_targets(raw: Any) -> list[dict[str, Any]]:
@@ -1668,6 +1749,15 @@ def _position_targets(raw: Any) -> list[dict[str, Any]]:
 def _probe_query(cage: Geometry, at: Any) -> dict[str, Any]:
     if isinstance(at, int | np.integer):
         at = {"point": at}
+    elif isinstance(at, str):
+        marks = cage.whole.get("landmarks", {})
+        lines = set(selection.region_names(cage.edge))
+        faces = set(selection.region_names(cage.face))
+        bare = at.removeprefix(selection.REGION_PREFIX)
+        in_mark = not at.startswith(selection.REGION_PREFIX) and at in marks
+        in_line = bool(bare) and bare in lines
+        in_face = bool(bare) and bare in faces
+        at = {"face": at} if (in_face and not in_mark and not in_line) else {"point": at}
     if not isinstance(at, Mapping):
         return {"targets": _position_targets(at)}
     if unknown := at.keys() - _PROBE_KEYS:
@@ -1676,7 +1766,12 @@ def _probe_query(cage: Geometry, at: Any) -> dict[str, Any]:
     targets = _position_targets(at["position"]) if "position" in at else []
     for kind, column, field in (("point", cage.point, "vertex"), ("face", cage.face, "face")):
         if kind in at:
-            ids = packing.parse_uint64_ids(at[kind], name=f"at[{kind!r}]", allow_scalar=True)
+            raw = (
+                selection.point_ids(cage, at[kind], label="at['point']", allow_face_regions=True)
+                if kind == "point"
+                else selection.face_ids(cage, at[kind])
+            )
+            ids = packing.parse_uint64_ids(raw, name=f"at[{kind!r}]", allow_scalar=True)
             rows = _cage_rows(column["id"], kind)
             targets.extend({"kind": kind, field: row} for row in rows(ids.tolist()))
     if not targets:
@@ -1702,7 +1797,7 @@ def subd_measure(  # noqa: PLR0913
     curves: Data | Geometry | None = None,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
     level: int = 2,
-    at: int | ArrayLike | Mapping[str, Any] | None = None,
+    at: int | str | ArrayLike | SubdProbeSpec | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump.
 
@@ -1711,9 +1806,10 @@ def subd_measure(  # noqa: PLR0913
     it. Without it the curves look for their lines on `cage` as it is. Measurements use the current crease and
     corner sharpness even when they differ from `start`.
 
-    Pass `at` to inspect a bump. Give a cage point ID, a position `[x, y, z]` in metres, or several positions.
-    A mapping can combine `position`, `point` IDs and `face` IDs (reported in that order), with a positive
-    `radius_m` (default two local cage edges). The nearest sample always counts. A face selects its centre.
+    Pass `at` to inspect a bump. Give a cage point ID, a landmark/line/face-region name, a position `[x, y, z]` in
+    metres, or several positions. A mapping can combine `position`, `point` (IDs, names, or a `Selector`) and `face`
+    (IDs, region names, or a `Selector`, reported in that order), with a positive `radius_m` (default two local cage
+    edges). The nearest sample always counts. A face selects its centre.
     If a position is too far away to resolve individual triangles, move it closer to the cage.
     With just `at` you get `level` and one entry per place in `at`. Add curves, point goals or a target to get
     the comparison and drawing too.
@@ -1765,11 +1861,20 @@ def subd_measure(  # noqa: PLR0913
     return report
 
 
-def _lines(cage: Geometry, lines: Sequence[str] | None, given: Mapping[str, Any]) -> dict[str, list[int]]:
+def _lines(cage: Geometry, lines: str | Sequence[str] | None, given: Mapping[str, Any]) -> dict[str, list[int]]:
     """Chains of rows for the named lines, the closed ones with their first row twice."""
     known = selection.region_names(cage.edge)
+    if lines is None:
+        wanted: Sequence[str] = known
+    elif isinstance(lines, str):
+        wanted = [selection.region_name(lines, label="lines")]
+    elif isinstance(lines, bytes | bytearray) or not isinstance(lines, Sequence):
+        message = f"lines must be a line name or sequence of line names, got {type(lines).__name__}"
+        raise TypeError(message)
+    else:
+        wanted = [selection.region_name(name, label="lines") for name in lines]
     found = {}
-    for name in known if lines is None else lines:
+    for name in wanted:
         if name in given:
             continue
         try:
@@ -1786,7 +1891,7 @@ def _lines(cage: Geometry, lines: Sequence[str] | None, given: Mapping[str, Any]
 @query(id="subd_curves")
 def subd_curves(
     cage: Geometry,
-    lines: Sequence[str] | None = None,
+    lines: str | Sequence[str] | None = None,
     *,
     start: Geometry | None = None,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
@@ -1804,7 +1909,8 @@ def subd_curves(
 
     Give `tolerance_m` as a positive distance or a mapping with an optional `"default"`. Face regions set the
     tolerance at their points, with the smallest value winning where regions overlap. A named line overrides the
-    average of its point tolerances for that line alone.
+    average of its point tolerances for that line alone. Both `lines` (a single name or sequence) and `tolerance_m`
+    keys accept bare or `'region/'`-prefixed names.
 
     With `start` the result has the curves of `settings` as they are and adds lines where the pull by the ones so far
     misses `cage` the most, until its points stay within `tolerance_m`, a twentieth of the cage edges there unless
@@ -1829,6 +1935,16 @@ def subd_curves(
     (True, True)
     """
     _numbers(tolerance_m=tolerance_m)
+    resolved_tol: float | Mapping[str, float] | None = tolerance_m
+    if isinstance(tolerance_m, Mapping):
+        normalized_tol: dict[str, float] = {}
+        for raw_key, value in tolerance_m.items():
+            key = "default" if raw_key == "default" else selection.region_name(raw_key, label="tolerance_m")
+            if key in normalized_tol:
+                message = f"tolerance_m: duplicate region {key!r} (given with and without 'region/' prefix)"
+                raise ValueError(message)
+            normalized_tol[key] = value
+        resolved_tol = normalized_tol
     given = dict((settings or {}).get("curves", {}))
     named = _lines(cage, lines, given)
     first = cage if start is None else start
@@ -1837,7 +1953,7 @@ def subd_curves(
         named,
         None if start is None else _controls(start),
         None if start is None else _constraint_rows(start, settings),
-        tolerance_m,
+        resolved_tol,
     )
     original = named if start is None else _lines(first, None, given)
     for name, spec in found["curves"].items():
@@ -1860,10 +1976,10 @@ def _kept_chains(cage: Geometry, keep: Any, rows: Callable[[Iterable[int]], list
     result = []
     for index, line in enumerate(keep):
         label = f"keep[{index}]"
-        if not isinstance(line, str):
+        if not isinstance(line, str) and not selection.is_selector(line):
             sequence(line, label)
-        chain, _ = selection.chain_ids(cage, line, label=label)
-        result.append(rows(chain))
+        chain, closed = selection.chain_ids(cage, line, label=label)
+        result.append(rows([*chain, chain[0]] if closed else chain))
     return result
 
 
@@ -1877,10 +1993,10 @@ def subd_fair(
     Set `respect_stiffness=False` to ignore it.
 
     Give `vertices` as stable point IDs, a name or a selector as in `shape.fair`, e.g. `{"exclude": ["rim"]}`.
-    Each chain in `keep` is an ordered ID list or a named line. Set nonnegative `fair` and `hinge` weights
-    for smoothing strips and angles. Set `max_move_m` to the largest allowed displacement. The other vertices
-    settle around controls that reach the limit. To smooth a lone spike without pulling its surroundings toward it,
-    select only the spike or raise the limit.
+    Each chain in `keep` is an ordered ID list, named line(s), or an edge `Selector`. Set nonnegative `fair` and
+    `hinge` weights for smoothing strips and angles. Set `max_move_m` to the largest allowed displacement. The other
+    vertices settle around controls that reach the limit. To smooth a lone spike without pulling its surroundings
+    toward it, select only the spike or raise the limit.
 
     The report gives `max_moved_m` and `mean_moved_m` over movable controls and counts the controls constrained by
     the limit in `clamped_points`. Where cage or limit triangles would fold, the solver damps nearby controls and
@@ -2218,13 +2334,13 @@ def surface_shell(
     *,
     thickness_m: float,
     scale: str | None = None,
-    rim: str | Sequence[str | tuple[int, int]] | None = None,
+    rim: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Thicken a polygon cage inward by `thickness_m` into a manifold shell with front, lining and rim regions.
 
     Optional `scale` names a positive scalar point attribute multiplying `thickness_m`. Optional `rim`
-    names the lines, or lists the pairs of stable point IDs, of the boundary edges to close (omit to close all). Named
-    lines stay on the outer sheet, which keeps its IDs.
+    names the lines, lists the pairs of stable point IDs, or gives an edge `Selector` for the boundary edges to close
+    (omit to close all). Named lines stay on the outer sheet, which keeps its IDs.
     Textured cages keep front UV0. Lining and rim UV0 charts sit to its right, and UV1 packs the walls
     and rim into one tile for baking.
     Reports offset diagnostics, omitted attributes and level-1 Catmull-Clark limit thickness.
@@ -2252,13 +2368,13 @@ def clearance(
     *,
     clearance_m: float | ArrayLike,
     region: str | None = None,
-    ids: str | Sequence[int] | None = None,
+    ids: str | Sequence[int | str] | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Push points closer than `clearance_m` to `surface` (or `surface.face["region/<region>"]`) out to `clearance_m`.
 
     Already-clear points stay bit-for-bit untouched. `clearance_m` may be a scalar or per-point array.
-    Optional `ids` restricts the push to some points, by stable ID or the name of a line or landmark. Transports normals
-    and morphs.
+    `region` accepts bare or `'region/'`-prefixed names. Optional `ids` restricts the push to some points, by stable
+    ID, line/landmark/face-region name, or a `Selector` expression. Transports normals and morphs.
     See also: `deform.resolve_clearance`, `deform.surface_conform`, `surface.surface_settle`.
 
     >>> from kata import Geometry
@@ -2279,13 +2395,14 @@ def clearance(
         message = f"clearance_m needs a scalar or shape ({point_count},); got {raw.shape}"
         raise ValueError(message)
 
+    target_region = None if region is None else selection.region_name(region, label="region")
     mesh = packing.from_geometry(geometry)
     rows = packing.id_rows(point_ids, mesh["point_ids"])
     mask: list[bool] | None = None
     if ids is not None:
         by_id = packing.rows_by_id(point_ids)
         selected = np.zeros(point_count, dtype=bool)
-        for pid in selection.point_ids(geometry, ids):
+        for pid in selection.point_ids(geometry, ids, label="ids", allow_face_regions=True):
             found = by_id.get(int(pid))
             if found is None:
                 message = f"unknown point ID {pid}"
@@ -2294,7 +2411,7 @@ def clearance(
         mask = [bool(v) for v in selected[rows]]
 
     wanted = [float(v) for v in per_point[rows]]
-    cleared, report = native.surface_clearance(mesh, packing.surface(surface), wanted, region=region, mask=mask)
+    cleared, report = native.surface_clearance(mesh, packing.surface(surface), wanted, region=target_region, mask=mask)
     if report["moved"] == 0:
         return geometry, report
     return packing.to_geometry(cleared, geometry.whole), report
@@ -2306,6 +2423,17 @@ def _surface_with_ids(geometry: Geometry) -> dict[str, Any]:
         "face_ids": geometry.face["id"],
         "polygon_sizes": geometry.face["size"],
     }
+
+
+def _normalize_contacts(contacts: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    normalized: list[Mapping[str, Any]] = []
+    for idx, contact in enumerate(contacts):
+        if isinstance(contact, Mapping) and "region" in contact and contact["region"] is not None:
+            region = selection.region_name(contact["region"], label=f"contacts[{idx}]['region']")
+            normalized.append({**contact, "region": region})
+        else:
+            normalized.append(contact)
+    return normalized
 
 
 def _prepare_colliders(
@@ -2322,8 +2450,29 @@ def _prepare_colliders(
     return packed
 
 
+def _mobility_rows(geometry: Geometry, by_id: Mapping[int, list[int]], key: Any) -> list[int]:
+    if isinstance(key, int | np.integer):
+        found = by_id.get(int(key))
+        if found is None:
+            message = f"unknown point ID {key}"
+            raise ValueError(message)
+        return found
+    if isinstance(key, str):
+        parsed = _decimal_int(key)
+        if parsed is not None:
+            found = by_id.get(parsed)
+            if found is None:
+                message = f"unknown point ID {key}"
+                raise ValueError(message)
+            return found
+        pids = selection.point_ids(geometry, key, label=f"mobility[{key!r}]", allow_face_regions=True)
+        return [row for pid in pids for row in by_id[int(pid)]]
+    message = f"mobility keys must be point IDs or names, got {type(key).__name__}"
+    raise TypeError(message)
+
+
 def _resolve_mobility(
-    geometry: Geometry, mobility: float | ArrayLike | Mapping[int, float] | None
+    geometry: Geometry, mobility: float | ArrayLike | Mapping[int | str, float] | None
 ) -> float | list[float] | None:
     _numbers(mobility=mobility)
     if mobility is None:
@@ -2332,12 +2481,9 @@ def _resolve_mobility(
         point_ids = geometry.point["id"]
         by_id = packing.rows_by_id(point_ids)
         values = np.ones(len(point_ids), dtype=np.float32)
-        for pid, weight in mobility.items():
-            found = by_id.get(int(pid))
-            if found is None:
-                message = f"unknown point ID {pid}"
-                raise ValueError(message)
-            values[found[-1]] = float(weight)
+        for key, weight in mobility.items():
+            for row in _mobility_rows(geometry, by_id, key):
+                values[row] = float(weight)
         return [float(v) for v in values]
     raw = np.asarray(mobility, dtype=np.float32)
     if raw.ndim == 0:
@@ -2354,7 +2500,7 @@ def surface_settle(  # noqa: PLR0913
     *,
     contacts: Sequence[SettleContactSpec | Mapping[str, Any]],
     iterations: int,
-    mobility: float | ArrayLike | Mapping[int, float] | None = None,
+    mobility: float | ArrayLike | Mapping[int | str, float] | None = None,
     initial: ArrayLike | None = None,
     weld: bool = True,
     centroids: bool = False,
@@ -2366,10 +2512,11 @@ def surface_settle(  # noqa: PLR0913
 ) -> tuple[Geometry, dict[str, Any]]:
     """Project a surface sheet against frozen collider geometries with stretch, bend and tether constraints.
 
-    Each contact entry names a collider keyword argument via `part`, plus optional `region`, `side`
-    (`closed`, `normal`, `reverse`, `unsigned`), `clearance` and `reach`. `mobility` accepts a scalar,
-    a per-point `(N,)` array or `{point_id: float}` (unspecified points default to `1.0`). Recomputes
-    corner normals on displacement and reports `max_move_m`, `before` and `after` contact reviews.
+    Each contact entry names a collider keyword argument via `part`, plus optional `region` (bare or
+    `'region/'`-prefixed), `side` (`closed`, `normal`, `reverse`, `unsigned`), `clearance` and `reach`.
+    `mobility` accepts a scalar, a per-point `(N,)` array, or a mapping from point IDs or line/landmark/face-region
+    names to weights (unspecified points default to `1.0`). Recomputes corner normals on displacement and reports
+    `max_move_m`, `before` and `after` contact reviews.
     See also: `deform.resolve_clearance`, `deform.surface_conform`, `surface.clearance`.
 
     >>> from kata import Geometry
@@ -2382,8 +2529,9 @@ def surface_settle(  # noqa: PLR0913
     False
     """
     _numbers(contacts=contacts, iterations=iterations, initial=initial, stretch=stretch, bend=bend, tether=tether)
+    norm_contacts = _normalize_contacts(contacts)
     solve: dict[str, Any] = {
-        "contacts": contacts,
+        "contacts": norm_contacts,
         "iterations": iterations,
         "weld": weld,
         "centroids": centroids,
@@ -2401,7 +2549,7 @@ def surface_settle(  # noqa: PLR0913
         _surface_with_ids(geometry),
         _surface_with_ids(rest_geom),
         solve,
-        _prepare_colliders(contacts, colliders),
+        _prepare_colliders(norm_contacts, colliders),
     )
     if report["max_move_m"] > 0.0:
         return (
@@ -2425,7 +2573,8 @@ def surface_contact_review(
     """Measure surface strain, self-crossings and contact clearance against frozen collider geometries.
 
     Returns the same review structure as `before` and `after` in `surface_settle`, with all locations
-    keyed by stable `point_id` and `face_id` plus `unresolved: bool`.
+    keyed by stable `point_id` and `face_id` plus `unresolved: bool`. Contact `region` accepts bare or
+    `'region/'`-prefixed names.
 
     >>> from kata import Geometry
     >>> body = Geometry.polygons([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
@@ -2437,11 +2586,12 @@ def surface_contact_review(
     """
     rest_geom = geometry if rest is None else rest
     _numbers(contacts=contacts)
+    norm_contacts = _normalize_contacts(contacts)
     return native.surface_contact_review(
         _surface_with_ids(geometry),
         _surface_with_ids(rest_geom),
-        contacts,
-        _prepare_colliders(contacts, colliders),
+        norm_contacts,
+        _prepare_colliders(norm_contacts, colliders),
     )
 
 
@@ -2481,6 +2631,21 @@ def _resolve_heat_regions(surface: Geometry, region_attr: str | None) -> tuple[l
 
 
 _CORNER_FIELD_NDIM = 3
+_EDGE_PAIR_LEN = 2
+
+
+def _parting_edges_payload(surface: Geometry, parting_edges: Any) -> list[list[int]] | None:
+    if parting_edges is None:
+        return None
+    resolved = selection.edge_ids(surface, parting_edges, label="parting_edges")
+    payload: list[list[int]] = []
+    for pair in resolved:
+        ids = packing.parse_uint64_ids(pair, name="parting_edges", allow_empty=False)
+        if len(ids) != _EDGE_PAIR_LEN:
+            message = f"parting_edges entries must be pairs of point IDs, got length {len(ids)}"
+            raise ValueError(message)
+        payload.append([int(ids[0]), int(ids[1])])
+    return payload
 
 
 @query(id="vector_heat_field")
@@ -2488,7 +2653,7 @@ def vector_heat_field(
     surface: Geometry,
     constraints: Sequence[tuple[ArrayLike, ArrayLike]],
     *,
-    parting_edges: Sequence[tuple[int, int]] | None = None,
+    parting_edges: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
     region_attr: str | None = None,
     level: Literal["vertex", "corner"] = "vertex",
 ) -> NDArray[np.float32]:
@@ -2499,11 +2664,11 @@ def vector_heat_field(
     3D tangent vectors aligned with `surface.point["position"]`. With `level="corner"`, returns a plain
     `(N_tris, 3, 3)` `float32` per-triangle-corner field preserving distinct seam-side vectors across
     barriers for lossless consumption by `surface_trace_guides(field=...)` (including across `Character`
-    / `Store` caching). Optional `parting_edges` (undirected pairs of stable surface point IDs) slits
-    the mesh topologically along the barrier seam, and optional `region_attr` (discrete `point` or `face`
-    integer/bool attribute) runs independent per-region Connection Laplacian solves so opposing tangent
-    constraints never blur or cancel to zero. For zero-crossing seam isolation during tracing, use
-    `parting_edges` or a `face`-level `region_attr` (a `point`-level `region_attr` leaves boundary
+    / `Store` caching). Optional `parting_edges` (named line(s), edge `Selector`, or undirected pairs of
+    stable surface point IDs) slits the mesh topologically along the barrier seam, and optional `region_attr`
+    (discrete `point` or `face` integer/bool attribute) runs independent per-region Connection Laplacian solves
+    so opposing tangent constraints never blur or cancel to zero. For zero-crossing seam isolation during tracing,
+    use `parting_edges` or a `face`-level `region_attr` (a `point`-level `region_attr` leaves boundary
     triangles straddling two point labels). Rejects non-manifold surfaces.
 
     >>> from kata import Geometry
@@ -2518,7 +2683,7 @@ def vector_heat_field(
     packed = packing.surface(surface)
     packed["point_ids"] = surface.point["id"]
     point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
-    edges_payload = None if parting_edges is None else [[int(a), int(b)] for a, b in parting_edges]
+    edges_payload = _parting_edges_payload(surface, parting_edges)
     return native.vector_heat_field(
         packed,
         constraints,
@@ -2645,7 +2810,7 @@ def surface_trace_guides(  # noqa: PLR0913
     roots: Geometry | ArrayLike,
     field_constraints: Sequence[tuple[ArrayLike, ArrayLike]] | None = None,
     field: ArrayLike | None = None,
-    parting_edges: Sequence[tuple[int, int]] | None = None,
+    parting_edges: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
     region_attr: str | None = None,
     length_m: float = 0.2,
     step_m: float = 0.02,
@@ -2664,13 +2829,13 @@ def surface_trace_guides(  # noqa: PLR0913
     and `region/*` columns onto every point of each traced guide curve. Accepts `field` as `(N_verts, 3)`
     or per-triangle-corner `(N_tris, 3, 3)` / `(N_tris * 3, 3)` (as returned by
     `surface.vector_heat_field(..., level="corner")`), or solves directly from `field_constraints` with
-    optional `parting_edges` and `region_attr` using per-triangle-corner interpolation. For zero-crossing
-    seam isolation, use `parting_edges` or a `face`-level `region_attr` (not `point`-level, since boundary
-    triangles straddle two point labels). Rejects non-manifold `surface` meshes explicitly. Pins each root
-    on `surface`, fades non-surface `obstacles` clearance smoothly from `0` to `1` away from the root,
-    enforces `surface` lift clearance separately, and runs iterative root-to-tip arc-length preservation.
-    Outputs a directed edge-curve `Geometry` (`whole["deliver"] == False`) with `curve_width`,
-    `curve_thickness`, `curve_twist` and `curve_normal`.
+    optional `parting_edges` (named line(s), edge `Selector`, or point-ID pairs) and `region_attr` using
+    per-triangle-corner interpolation. For zero-crossing seam isolation, use `parting_edges` or a `face`-level
+    `region_attr` (not `point`-level, since boundary triangles straddle two point labels). Rejects non-manifold
+    `surface` meshes explicitly. Pins each root on `surface`, fades non-surface `obstacles` clearance smoothly
+    from `0` to `1` away from the root, enforces `surface` lift clearance separately, and runs iterative
+    root-to-tip arc-length preservation. Outputs a directed edge-curve `Geometry` (`whole["deliver"] == False`)
+    with `curve_width`, `curve_thickness`, `curve_twist` and `curve_normal`.
 
     >>> from kata import Geometry
     >>> pts = [[x * 0.1, y * 0.1, 0.0] for y in range(4) for x in range(4)]
@@ -2707,7 +2872,7 @@ def surface_trace_guides(  # noqa: PLR0913
     )
     roots_array: ArrayLike = roots.point["position"].tolist() if isinstance(roots, Geometry) else roots
     point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
-    edges_payload = None if parting_edges is None else [[int(a), int(b)] for a, b in parting_edges]
+    edges_payload = _parting_edges_payload(surface, parting_edges)
     resolved_field: Any = field
     if resolved_field is not None:
         field_arr = np.asarray(resolved_field, dtype=np.float64)

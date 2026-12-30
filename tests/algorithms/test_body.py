@@ -928,3 +928,121 @@ def test_cuff_check_skeleton_midline_distance_and_input_validation() -> None:
         body.body_proportion(layout=LAYOUT, controls={}, bone=BONE, skin=torso, pinned_cuffs=b"cuff_neck")
     with pytest.raises(TypeError, match="cuffs"):
         body.cuff_check(torso, cuffs="cuff_neck")  # type: ignore[arg-type]
+
+
+def test_body_selectors_and_unknown_cuff_id_errors() -> None:
+    from kata.algorithms import mesh  # noqa: PLC0415
+
+    # 1. muscle_profile & muscle_shape with Selector expressions.
+    five_row = Geometry.polygons(
+        [[x, y, 0] for y in (0, 1, 2, 3, 4) for x in (-1, 1)],
+        [[0, 1, 3, 2], [2, 3, 5, 4], [4, 5, 7, 6], [6, 7, 9, 8]],
+        4,
+        point_ids=[10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+    ).replace(
+        face={
+            "region/origin_cap": np.array([True, False, False, False]),
+            "region/insertion_cap": np.array([False, False, False, True]),
+        },
+        edge={
+            "point": np.array([[0, 1], [8, 9]], dtype=np.uint32),
+            "region/origin_line": [True, False],
+            "region/insertion_line": [False, True],
+        },
+    )
+    prof_sel, _ = body.muscle_profile(
+        five_row,
+        profile={
+            "long_axis": [0, 1, 0],
+            "width_axis": [1, 0, 0],
+            "fixed": {"union": ["origin_line", "insertion_line"]},
+            "width_scale": 1.5,
+        },
+    )
+    prof_exp, _ = body.muscle_profile(
+        five_row,
+        profile={"long_axis": [0, 1, 0], "width_axis": [1, 0, 0], "fixed": [10, 11, 18, 19], "width_scale": 1.5},
+    )
+    np.testing.assert_array_equal(prof_sel.point["position"], prof_exp.point["position"])
+
+    shape_cfg = {"width_axis": [1, 0, 0], "guide_m": [0.5, 0, 0]}
+    shaped_sel, _ = body.muscle_shape(
+        five_row,
+        origin_ids={"intersect": ["origin_cap", "origin_line"]},
+        insertion_ids={"intersect": ["insertion_cap", "insertion_line"]},
+        shape=shape_cfg,
+    )
+    shaped_exp, _ = body.muscle_shape(five_row, origin_ids=[10, 11], insertion_ids=[18, 19], shape=shape_cfg)
+    np.testing.assert_array_equal(shaped_sel.point["position"], shaped_exp.point["position"])
+
+    # 2. cuff_check with edge Selector on cuffs & reference_cuffs, plus unknown ID -> ValueError (not KeyError).
+    torso = _quad_tube([0.10, 0.06], [0.0, 1.0], segs=8)
+    top_ring = list(range(8, 16))
+    edges = np.array([[top_ring[k], top_ring[(k + 1) % 8]] for k in range(8)], dtype=np.uint32)
+    torso = torso.replace(
+        edge={
+            "point": edges,
+            "region/neck_a": [True] * 4 + [False] * 4,
+            "region/neck_b": [False] * 4 + [True] * 4,
+        }
+    )
+    head = _quad_tube([0.06, 0.08], [1.01, 1.2], segs=8)
+    bot_ring = list(range(8))
+    h_edges = np.array([[bot_ring[k], bot_ring[(k + 1) % 8]] for k in range(8)], dtype=np.uint32)
+    head = head.replace(
+        edge={
+            "point": h_edges,
+            "region/base_a": [True] * 4 + [False] * 4,
+            "region/base_b": [False] * 4 + [True] * 4,
+        }
+    )
+    rep_sel = body.cuff_check(
+        torso,
+        cuffs={"neck": {"union": ["neck_a", "neck_b"]}},
+        reference=head,
+        reference_cuffs={"neck": {"union": ["base_a", "base_b"]}},
+    )
+    assert rep_sel["cuffs"]["neck"]["vertex_count"] == 8
+    assert rep_sel["alignment"]["neck"]["centroid_offset_m"] == pytest.approx(0.01, abs=1e-5)
+
+    with pytest.raises(ValueError, match="unknown cuff point ID"):
+        body.cuff_check(torso, cuffs={"bad": [0, 1, 99999]})
+
+    # 3. body_proportion with Selector pinned_cuffs (including mirror=True) and unknown ID -> ValueError.
+    arm_l = _quad_tube([0.05, 0.05, 0.05], [0.0, 0.5, 1.0], x_center=0.3, segs=8)
+    arm_r = _quad_tube([0.05, 0.05, 0.05], [0.0, 0.5, 1.0], x_center=-0.3, segs=8)
+    arms, _ = mesh.combine(arm_l=arm_l, arm_r=arm_r)
+    pos = arms.point["position"]
+    ids = arms.point["id"]
+    l_top_ids = [int(pid) for pid in ids[(pos[:, 0] > 0.0) & (pos[:, 1] > 0.99)].tolist()]
+    r_top_ids = [int(pid) for pid in ids[(pos[:, 0] < 0.0) & (pos[:, 1] > 0.99)].tolist()]
+    arms, _ = mesh.tag_region(arms, "wrist_l", line=l_top_ids, closed=True)
+    arms, _ = mesh.tag_region(arms, "wrist_r", line=r_top_ids, closed=True)
+    arm_layout = {
+        "landmarks": {
+            "sh.L": [0.3, 0.0, 0.0],
+            "wr.L": [0.3, 1.0, 0.0],
+            "sh.R": [-0.3, 0.0, 0.0],
+            "wr.R": [-0.3, 1.0, 0.0],
+        },
+        "segments": [
+            {"name": "arm.L", "axis": ["sh.L", "wr.L"], "kind": "long", "side": [0, 0, 1], "parts": []},
+            {"name": "arm.R", "axis": ["sh.R", "wr.R"], "kind": "long", "side": [0, 0, 1], "parts": []},
+        ],
+        "ends": 0.1,
+    }
+    res_sel, rep_prop = body.body_proportion(
+        layout=arm_layout,
+        controls={"profiles": {"arm.L": {"width": 1.8, "depth": 1.8}}},
+        skin=arms,
+        mirror=True,
+        pinned_cuffs={"l": {"union": ["wrist_l"]}, "r": {"union": ["wrist_r"]}},
+        cuff_mode="fixed",
+    )
+    assert rep_prop["mirror"]["max_asymmetry_after_m"] < 1e-6
+    np.testing.assert_allclose(res_sel["skin"].point["position"][pos[:, 1] > 0.99], pos[pos[:, 1] > 0.99], atol=0.0)
+    with pytest.raises(ValueError, match="unknown cuff point ID"):
+        body.body_proportion(layout=arm_layout, controls={}, skin=arms, pinned_cuffs={"bad": [99999]})
+
+    for algo_id in ("body_proportion", "cuff_check", "muscle_profile", "muscle_shape"):
+        assert "Selector" in kata.spec(algo_id)["schemas"], algo_id

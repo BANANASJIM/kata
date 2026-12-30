@@ -1,9 +1,10 @@
 """Fit anatomy and edit body proportions."""
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, Required, TypedDict
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_by_output, query, register
@@ -60,15 +61,15 @@ def _reject_bool_ids(value: Any, *, label: str) -> None:
 
 def _cuff_chains(
     geometry: Geometry,
-    cuffs: Sequence[str | Sequence[int]] | Mapping[str, str | Sequence[int]],
+    cuffs: Sequence[str | Sequence[int | str] | selection.Selector]
+    | Mapping[str, str | Sequence[int | str] | selection.Selector],
     *,
     label: str,
 ) -> dict[str, list[int]]:
     if isinstance(cuffs, str | bytes | bytearray) or not isinstance(cuffs, Mapping | Sequence):
         message = f"{label} must be a sequence or mapping of cuff names/point IDs, got {type(cuffs).__name__}"
         raise TypeError(message)
-    by_id = packing.rows_by_id(geometry.point["id"])
-    items: list[tuple[str, str | Sequence[int]]] = (
+    items: list[tuple[str, str | Sequence[int | str] | selection.Selector]] = (
         [(str(k), v) for k, v in cuffs.items()]
         if isinstance(cuffs, Mapping)
         else [(v if isinstance(v, str) else f"cuff_{i}", v) for i, v in enumerate(cuffs)]
@@ -79,7 +80,8 @@ def _cuff_chains(
         _reject_bool_ids(spec, label=item_label)
         chain, closed = selection.chain_ids(geometry, spec, label=item_label)
         ids = [*chain, chain[0]] if closed else chain
-        resolved[name] = [by_id[int(pid)][-1] for pid in ids]
+        rows, _ = selection.lookup_ids(geometry.point["id"], ids, name=item_label, label="cuff point")
+        resolved[name] = rows.tolist()
     return resolved
 
 
@@ -91,7 +93,9 @@ def body_proportion(  # noqa: PLR0913
     skeleton: Skeleton | None = None,
     skin: Geometry | None = None,
     mirror: bool = False,
-    pinned_cuffs: Sequence[str | Sequence[int]] | Mapping[str, str | Sequence[int]] | None = None,
+    pinned_cuffs: Sequence[str | Sequence[int | str] | selection.Selector]
+    | Mapping[str, str | Sequence[int | str] | selection.Selector]
+    | None = None,
     cuff_mode: Literal["rigid", "fixed"] = "rigid",
     respect_stiffness: bool = True,
     **parts: Geometry,
@@ -101,9 +105,9 @@ def body_proportion(  # noqa: PLR0913
     Passing a rig reserves the output key `skeleton`; passing `skin` reserves the output key `skin`.
     When `skin` is provided, it deforms smoothly across all layout segments (using skin weights when rigged,
     or smooth segment-capsule weights on an unrigged quad cage). Set `mirror=True` to mirror one-sided `.L`/`.R`
-    controls and enforce exact bilateral X=0 symmetry on `skin`. Pass `pinned_cuffs` (named edge regions or
-    point-ID chains) with `cuff_mode="rigid"` (preserve interface ring shape while following segment motion)
-    or `"fixed"` (pin cuff vertices in place).
+    controls and enforce exact bilateral X=0 symmetry on `skin`. Pass `pinned_cuffs` (named edge or face regions,
+    point-ID chains, or `Selector` expressions) with `cuff_mode="rigid"` (preserve interface ring shape while
+    following segment motion) or `"fixed"` (pin cuff vertices in place).
 
     By default, `point["stiffness"]` blends stretch and profile edits toward the rigid segment frame.
     A value of 1 follows only segment translation and rotation. Set `respect_stiffness=False` for full deformation.
@@ -126,8 +130,7 @@ def body_proportion(  # noqa: PLR0913
                 f"pinned_cuffs must be a sequence or mapping of cuff names/point IDs, got {type(pinned_cuffs).__name__}"
             )
             raise TypeError(message)
-        by_id = packing.rows_by_id(skin.point["id"])
-        items: list[tuple[str, str | Sequence[int]]] = (
+        items: list[tuple[str, str | Sequence[int | str] | selection.Selector]] = (
             [(str(k), v) for k, v in pinned_cuffs.items()]
             if isinstance(pinned_cuffs, Mapping)
             else [(v if isinstance(v, str) else f"cuff_{i}", v) for i, v in enumerate(pinned_cuffs)]
@@ -137,8 +140,8 @@ def body_proportion(  # noqa: PLR0913
             item_label = f"pinned_cuffs[{name!r}]"
             _reject_bool_ids(spec, label=item_label)
             ids = selection.point_ids(skin, spec, label=item_label, allow_face_regions=True)
-            rows = [by_id[int(pid)][-1] for pid in ids]
-            cuff_specs.append({"name": name, "vertices": rows})
+            rows, _ = selection.lookup_ids(skin.point["id"], ids, name=item_label, label="cuff point")
+            cuff_specs.append({"name": name, "vertices": rows.tolist()})
 
     moved, joint, report = native_body.body_proportion(
         layout,
@@ -162,18 +165,18 @@ def body_proportion(  # noqa: PLR0913
 def cuff_check(  # noqa: PLR0913
     geometry: Geometry,
     *,
-    cuffs: Mapping[str, str | Sequence[int]] | None = None,
+    cuffs: Mapping[str, str | Sequence[int | str] | selection.Selector] | None = None,
     reference: Geometry | None = None,
-    reference_cuffs: Mapping[str, str | Sequence[int]] | None = None,
+    reference_cuffs: Mapping[str, str | Sequence[int | str] | selection.Selector] | None = None,
     skeleton: Skeleton | None = None,
     symmetry_axis: Literal["x", "y", "z"] = "x",
 ) -> dict[str, Any]:
     """Measure modular basemodel open-loop cuffs: vertex counts, planarity, edge lengths, symmetry and alignment.
 
     Discovers all open boundary loops automatically (labeled by protocol joints when `skeleton` is provided),
-    or inspects explicitly named edge lines / point-ID chains in `cuffs`. When `reference` is given (for example
-    a mating head, hand or foot cage), reports cross-part alignment distances, vertex count differences,
-    perimeter ratios and normal angles without imposing pass/fail gates.
+    or inspects explicitly named edge lines, point-ID chains, or edge `Selector` expressions in `cuffs`. When
+    `reference` is given (for example a mating head, hand or foot cage), reports cross-part alignment distances,
+    vertex count differences, perimeter ratios and normal angles without imposing pass/fail gates.
 
     >>> from kata.core.value import Geometry
     >>> ring = [[1,0,0],[0,0,1],[-1,0,0],[0,0,-1],[1,1,0],[0,1,1],[-1,1,0],[0,1,-1]]
@@ -207,10 +210,25 @@ def cuff_check(  # noqa: PLR0913
     )
 
 
-@register(id="muscle_profile")
-def muscle_profile(geometry: Geometry, *, profile: Any) -> tuple[Geometry, dict[str, Any]]:
-    """Shape each shell along long_axis with transverse width_axis and fixed point IDs.
+class MuscleProfileSpec(TypedDict, total=False):
+    """Cross-section controls for `muscle_profile`."""
 
+    long_axis: Required[Sequence[float]]
+    width_axis: Required[Sequence[float]]
+    fixed: Required[str | Sequence[int | str] | selection.Selector]
+    width_scale: float
+    depth_scale: float
+    guide_m: Sequence[float]
+    sections: Sequence[Mapping[str, Any]]
+
+
+@register(id="muscle_profile")
+def muscle_profile(
+    geometry: Geometry, *, profile: MuscleProfileSpec | Mapping[str, Any]
+) -> tuple[Geometry, dict[str, Any]]:
+    """Shape each shell along long_axis with transverse width_axis and fixed points.
+
+    `profile["fixed"]` accepts stable point IDs, line/landmark/face-region names, or a `Selector` expression.
     Set width_scale, depth_scale, guide_m or sections to edit the belly. Ends stay in place.
     A posed edit turns displacement back into the stored rest frame.
 
@@ -233,11 +251,16 @@ def muscle_profile(geometry: Geometry, *, profile: Any) -> tuple[Geometry, dict[
 
 @register(id="muscle_shape")
 def muscle_shape(
-    geometry: Geometry, *, origin_ids: Any, insertion_ids: Any, shape: Any
+    geometry: Geometry,
+    *,
+    origin_ids: str | Sequence[int | str] | ArrayLike | selection.Selector,
+    insertion_ids: str | Sequence[int | str] | ArrayLike | selection.Selector,
+    shape: Any,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Taper a muscle between two patches of stable point IDs by relative surface distance.
+    """Taper a muscle between two patches of points by relative surface distance.
 
-    Supply width_axis and optional width_scale, depth_scale, guide_m and sections in shape.
+    `origin_ids` and `insertion_ids` accept stable point IDs, line/landmark/face-region names, or `Selector`
+    expressions. Supply width_axis and optional width_scale, depth_scale, guide_m and sections in shape.
     Both ends stay still. Use bind and follow separately to attach them to supports.
 
     >>> from kata.core.value import Geometry

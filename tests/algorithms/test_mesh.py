@@ -3625,3 +3625,116 @@ def test_repetition_inclusive_band_keeps_unclipped_extrema_and_serializes_numpy_
     )
     encoded = json.dumps(report)
     assert isinstance(encoded, str)
+
+
+def test_mesh_domain_selectors_landmarks_extract_repetition_and_specs() -> None:
+    # 1. set_landmarks: copy face-interior landmark, resolve single-point name & Selector, catch ambiguity.
+    g = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+        [[0, 1, 2], [0, 2, 3]],
+        point_ids=[10, 20, 30, 40],
+        face_ids=[1, 2],
+    ).replace(
+        face={"region/tri0": [True, False], "region/tri1": [False, True]},
+        edge={
+            "point": np.array([[0, 1], [1, 2], [2, 3]], dtype=np.uint32),
+            "region/e0": [True, False, False],
+            "region/e1": [False, True, False],
+        },
+        whole={"landmarks": {"mid": {"face": 1, "triangle": 0, "barycentric": [0.2, 0.3, 0.5]}}},
+    )
+    updated, _ = mesh.set_landmarks(
+        g,
+        points={
+            "mid_copy": "mid",
+            "corner": {"intersect": ["e0", "e1"]},
+            "shared": {"intersect": ["tri0", "tri1"], "exclude": [10]},
+        },
+    )
+    assert updated.whole["landmarks"]["mid_copy"] == updated.whole["landmarks"]["mid"]
+    assert updated.whole["landmarks"]["corner"] == {"face": 1, "triangle": 0, "barycentric": (0.0, 1.0, 0.0)}
+    assert updated.whole["landmarks"]["shared"] == {"face": 1, "triangle": 0, "barycentric": (0.0, 0.0, 1.0)}
+    with pytest.raises(ValueError, match="resolved to 2 points, expected 1"):
+        mesh.set_landmarks(g, points={"bad": "e0"})
+    ambig = g.replace(whole={"landmarks": {"e0": {"face": 1, "triangle": 0, "barycentric": [1, 0, 0]}}})
+    with pytest.raises(ValueError, match="both a landmark and a line"):
+        mesh.set_landmarks(ambig, points={"x": "e0"})
+
+    # 2. extract_faces: faces Selector, seam Selector, keep_point face region / Selector / empty error.
+    ring_n = 4
+    angles = np.linspace(0, 2 * np.pi, ring_n, endpoint=False)
+    tube_pts = [[float(np.cos(a)), float(y), float(np.sin(a))] for y in (0.0, 1.0, 2.0) for a in angles]
+    tube_quads = [
+        [r * ring_n + c, r * ring_n + (c + 1) % ring_n, (r + 1) * ring_n + (c + 1) % ring_n, (r + 1) * ring_n + c]
+        for r in range(2)
+        for c in range(ring_n)
+    ]
+    tube = kata.Geometry.polygons(
+        tube_pts, tube_quads, 4, point_ids=list(range(100, 112)), face_ids=list(range(10, 18))
+    )
+    tube = tube.replace(
+        face={
+            "region/lower": [True] * 4 + [False] * 4,
+            "region/upper": [False] * 4 + [True] * 4,
+        },
+        edge={
+            "point": np.array([[4, 5], [5, 6], [6, 7], [7, 4]], dtype=np.uint32),
+            "region/seam_a": [True, True, False, False],
+            "region/seam_b": [False, False, True, True],
+        },
+    )
+    by_sel, _ = mesh.extract_faces(tube, faces={"exclude": ["lower"]})
+    assert sorted(by_sel.face["id"].tolist()) == [14, 15, 16, 17]
+    by_seam, _ = mesh.extract_faces(tube, seam={"union": ["seam_a", "seam_b"]}, keep_point="upper")
+    assert sorted(by_seam.face["id"].tolist()) == [14, 15, 16, 17]
+    by_kp_sel, _ = mesh.extract_faces(
+        tube,
+        seam={"union": ["seam_a", "seam_b"]},
+        keep_point={"union": ["lower"], "exclude": ["seam_a", "seam_b"]},
+    )
+    assert sorted(by_kp_sel.face["id"].tolist()) == [10, 11, 12, 13]
+    with pytest.raises(ValueError, match="selected no points"):
+        mesh.extract_faces(
+            tube,
+            seam={"union": ["seam_a", "seam_b"]},
+            keep_point={"intersect": ["seam_a", "upper"], "exclude": ["seam_a"]},
+        )
+
+    # 3. repetition_report: named edge region and edge Selector resolve as 1D track, quad patch still wins.
+    strip = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]],
+        [[0, 1, 4, 3], [1, 2, 5, 4]],
+        4,
+        point_ids=[10, 20, 30, 40, 50, 60],
+    )
+    strip, _ = mesh.tag_region(strip, "part_a", line=[10, 20])
+    strip, _ = mesh.tag_region(strip, "part_b", line=[20, 30])
+    strip, _ = mesh.tag_region(strip, "full", line=[10, 20, 30])
+    rep = mesh.repetition_report(
+        strip,
+        tracks={
+            "direct": [10, 20, 30],
+            "by_line": "full",
+            "by_prefixed": "region/full",
+            "by_sel": {"union": ["part_a", "part_b"]},
+        },
+        samples=3,
+    )["tracks"]["tracks"]
+    for key in ("by_line", "by_prefixed", "by_sel"):
+        assert rep[key]["point_ids"] == rep["direct"]["point_ids"]
+        assert rep[key]["centers"] == rep["direct"]["centers"]
+
+    # 4. kata.spec exposes Selector across updated mesh steps & queries.
+    for algo_id in (
+        "flip_faces",
+        "locate",
+        "seam_check",
+        "seam_sync",
+        "stitch_seam",
+        "extract_faces",
+        "cull_faces",
+        "tag_region",
+        "set_landmarks",
+        "repetition_report",
+    ):
+        assert "Selector" in kata.spec(algo_id)["schemas"], algo_id

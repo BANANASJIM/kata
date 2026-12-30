@@ -401,3 +401,97 @@ def test_selector_refuses_cycles_and_bad_face_and_edge_operands() -> None:
         selection.face_ids(g, {"exclude": [True]})
     with pytest.raises(TypeError, match="edges"):
         selection.edge_ids(g, {"union": [[2, True]]})
+
+
+def test_is_selector_check_selector_and_region_name() -> None:
+    assert selection.is_selector({"union": ["a"]}) is True
+    assert selection.is_selector({"exclude": [1], "extra": 2}) is True
+    assert selection.is_selector({}) is False
+    assert selection.is_selector({"order": ["a"], "controls": {"a": [0, 0, 0]}}) is False
+    assert selection.is_selector({"point_id": 1}) is False
+    assert selection.is_selector("a") is False
+
+    selection.check_selector({"union": ["a", "region/b", 1, [2, 3]], "exclude": [{"intersect": ["c", 4]}]}, label="sel")
+    cycle: dict[str, object] = {}
+    cycle["union"] = [cycle]
+    bad_selectors: tuple[dict[str, object], ...] = (
+        {},
+        {"unknown": ["a"]},
+        {"union": ["a"], "intersect": ["b"]},
+        {"union": []},
+        {"exclude": "a"},
+        {"union": [""]},
+        {"union": ["region/"]},
+        {"union": [" a "]},
+        {"union": [True]},
+        {"union": [[1, False]]},
+        {"union": [-1]},
+        {"union": [2**64]},
+        {"union": [1.5]},
+        {"union": [[]]},
+        cycle,
+    )
+    for bad in bad_selectors:
+        with pytest.raises((TypeError, ValueError), match="sel"):
+            selection.check_selector(bad, label="sel")
+
+    assert selection.region_name("cheek") == "cheek"
+    assert selection.region_name("region/cheek") == "cheek"
+    with pytest.raises(TypeError, match="my_reg must be a str"):
+        selection.region_name(123, label="my_reg")  # type: ignore[arg-type]
+    for empty in ("", "   ", "region/", "region/  "):
+        with pytest.raises(ValueError, match="my_reg must be a non-empty region name"):
+            selection.region_name(empty, label="my_reg")
+
+
+def test_single_point_id_and_selector_chain_ids() -> None:
+    g = _named_square()
+    high = (1 << 64) - 1
+    assert selection.single_point_id(g, 9) == 9
+    assert selection.single_point_id(g, np.uint64(high)) == high
+    assert selection.single_point_id(g, "tip") == 4
+    assert selection.single_point_id(g, {"intersect": ["lower", "upper"], "exclude": [9]}, allow_face_regions=True) == (
+        high
+    )
+    assert selection.single_point_id(g, {"exclude": ["bottom", "tip"]}) == high
+
+    with pytest.raises(ValueError, match=r"pt: 'bottom' resolved to 2 points, expected 1 \(first IDs: \[9, 2\]\)"):
+        selection.single_point_id(g, "bottom", label="pt")
+    with pytest.raises(ValueError, match=r"pt: \{'intersect': \['bottom', 'tip'\]\} resolved to 0 points, expected 1$"):
+        selection.single_point_id(g, {"intersect": ["bottom", "tip"]}, label="pt")
+    with pytest.raises(ValueError, match="names faces"):
+        selection.single_point_id(g, {"intersect": ["lower", "upper"]}, allow_face_regions=False)
+    for bad_type in (True, np.bool_(0), 1.5, [9], None):
+        with pytest.raises(TypeError, match="pt"):
+            selection.single_point_id(g, bad_type, label="pt")
+    with pytest.raises(ValueError, match="pt"):
+        selection.single_point_id(g, -1, label="pt")
+
+    # chain_ids with edge Selector: open chain, closed loop, empty, branched, disconnected.
+    ring_geo = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 0, 0]],
+        [[0, 1, 2, 3]],
+        4,
+        point_ids=[10, 20, 30, 40, 50],
+    ).replace(
+        edge={
+            "point": np.array([[0, 1], [1, 2], [2, 3], [3, 0], [1, 4]], dtype=np.uint32),
+            "region/half_a": [True, True, False, False, False],
+            "region/half_b": [False, False, True, True, False],
+            "region/spur": [False, False, False, False, True],
+        }
+    )
+    closed_ids, is_closed = selection.chain_ids(ring_geo, {"union": ["half_a", "half_b"]}, label="loop")
+    assert is_closed is True
+    assert closed_ids == [10, 20, 30, 40]
+    open_ids, is_open = selection.chain_ids(
+        ring_geo, {"union": ["half_a", "half_b"], "exclude": [[40, 10]]}, label="open"
+    )
+    assert is_open is False
+    assert open_ids == [10, 20, 30, 40]
+    with pytest.raises(ValueError, match="empty: selector matched no edges"):
+        selection.chain_ids(ring_geo, {"intersect": ["half_a", "half_b"]}, label="empty")
+    with pytest.raises(ValueError, match="branched"):
+        selection.chain_ids(ring_geo, {"union": ["half_a", "spur"]}, label="branch")
+    with pytest.raises(ValueError, match="disconnected"):
+        selection.chain_ids(ring_geo, {"union": ["half_b", "spur"]}, label="disc")

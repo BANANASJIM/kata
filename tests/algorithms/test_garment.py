@@ -514,3 +514,59 @@ def test_garment_named_selections_and_unknown_landmark_error() -> None:
         match=r"unknown landmark 'shouldr'; did you mean 'shoulder'\?; available landmarks: \['shoulder'\]",
     ):
         garment.garment_align(tagged, pairs=[("shouldr", [0.0, 0.0, 0.0])])
+
+
+def test_garment_selectors_prefix_normalization_and_spec() -> None:
+    g, report = garment.garment_assemble(pattern=PAIR)
+    panel_a_ids = report["panel_point_ids"]["a"]
+    tagged, _ = mesh.tag_region(g, "left_edge", line=[panel_a_ids[0], panel_a_ids[2]])
+    tagged, _ = mesh.tag_region(tagged, "top_edge", line=[panel_a_ids[0], panel_a_ids[1]])
+
+    # garment_prepare_soft and garment_fold accept Selector expressions.
+    sel_fixed = {"union": ["a"], "exclude": ["b"]}
+    prep_sel, _ = garment.garment_prepare_soft(tagged, FABRIC, fixed=sel_fixed)
+    prep_exp, _ = garment.garment_prepare_soft(tagged, FABRIC, fixed=[panel_a_ids[0], panel_a_ids[2]])
+    assert prep_sel["body"].value["fixed"] == prep_exp["body"].value["fixed"]
+
+    fold = {"panel": "a", "line": [[0, 0], [0, 1]], "width": 0.2, "depth": 0.05}
+    folded_sel = garment.garment_fold(tagged, folds={"crease": fold}, pinned=sel_fixed)
+    folded_exp = garment.garment_fold(tagged, folds={"crease": fold}, pinned=[panel_a_ids[0], panel_a_ids[2]])
+    np.testing.assert_array_equal(folded_sel.point["position"], folded_exp.point["position"])
+
+    # draft_from_body accepts face Selector inside panels mapping.
+    sheet_body = Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]],
+        [[0, 1, 4, 3], [1, 2, 5, 4]],
+        4,
+        face_ids=[10, 20],
+    ).replace(face={"region/left": [True, False], "region/right": [False, True]})
+    draft_sel, _ = garment.draft_from_body(sheet_body, panels={"front": {"exclude": ["right"]}}, offset_m=0.01)
+    draft_exp, _ = garment.draft_from_body(sheet_body, panels={"front": "left"}, offset_m=0.01)
+    np.testing.assert_array_equal(draft_sel.face["id"], draft_exp.face["id"])
+    np.testing.assert_allclose(draft_sel.point["position"], draft_exp.point["position"])
+
+    # garment_align accepts single-point Selector mappings in pairs and rejects multi-point selectors.
+    shifted = tagged.replace(point={"position": tagged.point["position"] + np.array([0.0, 0.0, 0.5], dtype=np.float32)})
+    aligned, align_rep = garment.garment_align(
+        tagged,
+        shifted,
+        pairs=[({"intersect": ["left_edge", "top_edge"]}, {"intersect": ["left_edge", "top_edge"]})],
+    )
+    assert align_rep["residual_m"] < 1e-6
+    np.testing.assert_allclose(aligned.point["position"], shifted.point["position"], atol=1e-6)
+    with pytest.raises(ValueError, match="resolved to 2 points, expected 1"):
+        garment.garment_align(tagged, pairs=[({"union": ["left_edge"]}, [0, 0, 0])])
+
+    # garment_measure normalizes 'region/' prefix in contacts without mutating caller dict.
+    body_geom = g.replace(point={"position": g.point["position"] - [0, 0, 0.01]})
+    contact_prefixed = {"part": "body", "region": "region/a", "side": "normal", "clearance": 0.02}
+    contact_bare = {"part": "body", "region": "a", "side": "normal", "clearance": 0.02}
+    rev_pref = garment.garment_measure(g, g, contacts=[contact_prefixed], body=body_geom)
+    rev_bare = garment.garment_measure(g, g, contacts=[contact_bare], body=body_geom)
+    assert contact_prefixed["region"] == "region/a"
+    assert rev_pref == rev_bare
+    with pytest.raises(ValueError, match="non-empty region name"):
+        garment.garment_measure(g, g, contacts=[{"part": "body", "region": "region/"}], body=body_geom)
+
+    for algo_id in ("garment_prepare_soft", "garment_fold", "draft_from_body"):
+        assert "Selector" in kata.spec(algo_id)["schemas"], algo_id

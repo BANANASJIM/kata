@@ -1988,3 +1988,188 @@ def test_subd_curves_start_selection_respects_named_line_tolerance_overrides() -
     looser = surface.subd_curves(laid, start=start, tolerance_m={"default": 0.0005, "middle": 0.01})
     assert "middle" not in looser["added"]
     assert "rim" in looser["added"]
+
+
+def test_subd_fit_selectors_named_points_at_start_and_region_prefixes() -> None:
+    cage = surface.subd_cage([[[(x - 2) * 0.01, y * 0.01, 0.0] for x in range(5)] for y in range(5)])
+    ids = cage.point["id"].reshape(5, 5)
+    cage, _ = mesh.tag_region(cage, "left_seg", line=ids[2, :3].tolist())
+    cage, _ = mesh.tag_region(cage, "right_seg", line=ids[2, 2:].tolist())
+    cage, _ = mesh.tag_region(cage, "mid_col", line=ids[:, 2].tolist())
+    cage, _ = mesh.set_landmarks(cage, points={"center": int(ids[2, 2])})
+
+    # 1. start Selector and Sequence[str] + at landmark / Selector match explicit IDs (including mirror=True).
+    goal_pts = [[(x - 2) * 0.01, 0.02, 0.004 if x == 2 else 0.0] for x in range(5)]
+    half_pts = [[(x - 2) * 0.01, 0.02, 0.004 if x == 2 else 0.0] for x in range(2, 5)]
+    fit_ids, _ = surface.subd_fit(
+        cage,
+        settings={
+            "curves": {"arch": {"points": goal_pts, "start": ids[2].tolist(), "at": {"2": int(ids[2, 2])}}},
+            "tolerance_m": 5e-4,
+        },
+    )
+    fit_sel, _ = surface.subd_fit(
+        cage,
+        settings={
+            "curves": {
+                "arch": {
+                    "points": goal_pts,
+                    "start": {"union": ["left_seg", "right_seg"]},
+                    "at": {"2": {"intersect": ["left_seg", "mid_col"]}},
+                }
+            },
+            "tolerance_m": 5e-4,
+        },
+    )
+    fit_seq, _ = surface.subd_fit(
+        cage,
+        settings={
+            "curves": {
+                "arch": {
+                    "points": goal_pts,
+                    "start": ["region/left_seg", "right_seg"],
+                    "at": {"2": "center"},
+                }
+            },
+            "tolerance_m": 5e-4,
+        },
+    )
+    np.testing.assert_allclose(fit_sel.point["position"], fit_ids.point["position"], atol=1e-6)
+    np.testing.assert_allclose(fit_seq.point["position"], fit_ids.point["position"], atol=1e-6)
+
+    # mirror=True +X clipping on Selector start.
+    fit_mir_sel, _ = surface.subd_fit(
+        cage,
+        settings={
+            "mirror": True,
+            "curves": {"arch": {"points": half_pts, "start": {"union": ["left_seg", "right_seg"]}}},
+            "tolerance_m": 5e-4,
+        },
+    )
+    fit_mir_ids, _ = surface.subd_fit(
+        cage,
+        settings={
+            "mirror": True,
+            "curves": {"arch": {"points": half_pts, "start": ids[2, 2:].tolist()}},
+            "tolerance_m": 5e-4,
+        },
+    )
+    np.testing.assert_allclose(fit_mir_sel.point["position"], fit_mir_ids.point["position"], atol=1e-6)
+
+    # 2. settings["points"] accepts landmark names, rejects bool / negative decimal strings / multi-point names.
+    pt_goal = [0.0, 0.02, 0.004]
+    fit_pt_mark, _ = surface.subd_fit(cage, settings={"points": {"center": pt_goal}, "tolerance_m": 2e-4})
+    fit_pt_id, _ = surface.subd_fit(cage, settings={"points": {int(ids[2, 2]): pt_goal}, "tolerance_m": 2e-4})
+    np.testing.assert_allclose(fit_pt_mark.point["position"], fit_pt_id.point["position"], atol=1e-6)
+    with pytest.raises(ValueError, match="duplicate limit point goal"):
+        surface.subd_fit(cage, settings={"points": {int(ids[2, 2]): pt_goal, "center": pt_goal}})
+    with pytest.raises(ValueError, match="non-negative"):
+        surface.subd_fit(cage, settings={"points": {"-1": pt_goal}})
+    with pytest.raises(TypeError, match="integer IDs"):
+        surface.subd_fit(cage, settings={"points": {True: pt_goal}})
+    with pytest.raises(ValueError, match="resolved to 3 points, expected 1"):
+        surface.subd_fit(cage, settings={"points": {"left_seg": pt_goal}})
+
+    # 3. 'region/' prefix normalization in regions, rule["target"], feature_regions, separate, coverage.
+    n_faces = len(cage.face["id"])
+    f_rows = np.arange(n_faces) // 4
+    base_part = cage.replace(face={"region/low": f_rows < 2, "region/high": f_rows >= 2})
+    layer_part = cage.replace(point={"position": cage.point["position"] + np.array([0, 0, 0.002], dtype=np.float32)})
+    reg_cage, _ = mesh.combine(base=base_part, layer=layer_part)
+    target = surface.subd_evaluate(
+        base_part.replace(point={"position": base_part.point["position"] + np.array([0, 0, 0.003], dtype=np.float32)})
+    )[0]
+    pref_settings: dict[str, Any] = {
+        "backend": "cpu",
+        "regions": {
+            "region/low": {"target": "region/low", "fair": 0.5},
+            "region/high": {"weight": 0.0},
+            "region/layer": {"weight": 0.0},
+        },
+        "feature_regions": ["region/low"],
+        "coverage": {"samples": 16, "region": "region/low"},
+        "separate": {"region": "region/layer", "clearance_m": 0.001, "passes": 1},
+    }
+    bare_settings = {
+        "backend": "cpu",
+        "regions": {
+            "low": {"target": "low", "fair": 0.5},
+            "high": {"weight": 0.0},
+            "layer": {"weight": 0.0},
+        },
+        "feature_regions": ["low"],
+        "coverage": {"samples": 16, "region": "low"},
+        "separate": {"region": "layer", "clearance_m": 0.001, "passes": 1},
+    }
+    fit_pref, _ = surface.subd_fit(reg_cage, target, settings=pref_settings)
+    fit_bare, _ = surface.subd_fit(reg_cage, target, settings=bare_settings)
+    np.testing.assert_array_equal(fit_pref.point["position"], fit_bare.point["position"])
+    assert pref_settings["regions"]["region/low"]["target"] == "region/low"
+
+    with pytest.raises(ValueError, match="duplicate region 'low'"):
+        surface.subd_fit(reg_cage, target, settings={"regions": {"low": {"fair": 0.5}, "region/low": {"fair": 0.25}}})
+    with pytest.raises(ValueError, match="non-empty region name"):
+        surface.subd_fit(reg_cage, target, settings={"regions": {"region/": {"fair": 0.5}}})
+    with pytest.raises(ValueError, match="non-empty region name"):
+        surface.subd_fit(reg_cage, target, settings={"feature_regions": ["region/"]})
+
+    # 4. meets with edge Selector.
+    fit_meet_sel, rep_meet = surface.subd_fit(
+        cage,
+        settings={
+            "fixed": ids[0].tolist() + ids[4].tolist(),
+            "meets": [
+                {"a": {"union": ["left_seg", "right_seg"]}, "b": ids[1].tolist(), "gap_m": 0.005, "mode": "clear"}
+            ],
+        },
+    )
+    assert rep_meet["meets"][0]["crossings"] == 0
+    assert fit_meet_sel is not None
+
+
+def test_subd_measure_at_and_subd_curves_prefix_and_selectors() -> None:
+    cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0.0] for x in range(5)] for y in range(5)])
+    ids = cage.point["id"].reshape(5, 5)
+    f_rows = np.arange(len(cage.face["id"])) // 4
+    tagged = cage.replace(face={"region/low": f_rows < 2, "region/high": f_rows >= 2})
+    tagged, _ = mesh.tag_region(tagged, "mid", line=ids[2].tolist())
+    tagged, _ = mesh.set_landmarks(tagged, points={"center": int(ids[2, 2])})
+
+    # Top-level str routes cleanly to face region vs landmark/line and preserves ambiguity & did_you_mean.
+    by_face = surface.subd_measure(tagged, at="low")
+    assert len(by_face["at"]) == 8
+    assert all("face" in entry["query"] for entry in by_face["at"])
+    by_mark = surface.subd_measure(tagged, at="center")
+    assert len(by_mark["at"]) == 1
+    assert by_mark["at"][0]["query"] == {"point": int(ids[2, 2])}
+    by_line = surface.subd_measure(tagged, at="mid")
+    assert len(by_line["at"]) == 5
+    with pytest.raises(ValueError, match="did you mean 'center'"):
+        surface.subd_measure(tagged, at="centr")
+
+    # Mapping at["point"] & at["face"] support Selectors while preserving bool TypeError ("integer IDs").
+    probe_sel = surface.subd_measure(
+        tagged,
+        at={
+            "point": {"intersect": ["mid", "center"]},
+            "face": {"exclude": ["high"]},
+            "radius_m": 0.02,
+        },
+    )
+    assert len(probe_sel["at"]) == 1 + 8
+    assert probe_sel["at"][0]["query"] == {"point": int(ids[2, 2])}
+    with pytest.raises(TypeError, match="integer IDs"):
+        surface.subd_measure(tagged, at={"point": True})
+    with pytest.raises(TypeError, match="integer IDs"):
+        surface.subd_measure(tagged, at={"face": True})
+    assert {"SubdProbeSpec", "Selector"} <= set(kata.spec("subd_measure")["schemas"])
+
+    # subd_curves: bare str lines, 'region/' prefix in lines & tolerance_m, and collision error.
+    one_bare = surface.subd_curves(tagged, "mid", tolerance_m={"default": 0.001, "region/low": 0.002})
+    one_pref = surface.subd_curves(tagged, "region/mid", tolerance_m={"default": 0.001, "low": 0.002})
+    assert one_bare["curves"] == one_pref["curves"]
+    assert "mid" in one_bare["curves"]
+    with pytest.raises(ValueError, match="duplicate region 'low'"):
+        surface.subd_curves(tagged, "mid", tolerance_m={"low": 0.001, "region/low": 0.002})
+    with pytest.raises(ValueError, match="non-empty region name"):
+        surface.subd_curves(tagged, "region/")

@@ -70,7 +70,7 @@ def _validate_density(density: Any) -> float:
     return value
 
 
-def _validate_fixed(geometry: Geometry, fixed: str | Sequence[int | str]) -> list[int]:
+def _validate_fixed(geometry: Geometry, fixed: str | Sequence[int | str] | selection.Selector) -> list[int]:
     resolved = selection.point_ids(geometry, fixed, label="fixed", allow_face_regions=True)
     rows, _ = selection.lookup_ids(geometry.point["id"], resolved, name="fixed", label="fixed point")
     return [int(pid) for pid in geometry.point["id"][rows].tolist()]
@@ -126,7 +126,7 @@ def garment_prepare_soft(  # noqa: PLR0913
     *,
     calibration: Mapping[str, float] | None = None,
     gravity: Sequence[float] = (0.0, -9.81, 0.0),
-    fixed: str | Sequence[int | str] = (),
+    fixed: str | Sequence[int | str] | selection.Selector = (),
     guide_n_m: float = 0.0,
     thickness_m: float | None = None,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
@@ -140,6 +140,7 @@ def garment_prepare_soft(  # noqa: PLR0913
     and mean stretch for area. When `geometry.whole["pattern"]` is present, compiles panel-local `tri_rest`,
     directional warp/weft `segments`, `pleat` and hem `hinges`, and `machine` stitch / `elastic` tension-only cords.
     Optional `calibration` multipliers (`tension_n_m`, `area_n_m`, `bending_nm`) scale the respective moduli.
+    `fixed` accepts stable point IDs, line/landmark/face-region names, or a `Selector` expression.
     `loads_n` in newtons use each point's share of the rest area under `gravity`.
 
     >>> from kata import Geometry, Data
@@ -210,7 +211,10 @@ def _location(geometry: Geometry, point: Any) -> Any:
         triangle = packing.triangles(geometry)[anchor["face"]]
         return (np.asarray(anchor["barycentric"]) @ positions[triangle]).tolist()
     if isinstance(point, Mapping):
-        point = point["point_id"]
+        if "point_id" not in point and selection.is_selector(point):
+            point = selection.single_point_id(geometry, point, label="pairs", allow_face_regions=True)
+        else:
+            point = point["point_id"]
     if isinstance(point, bool | np.bool_):
         message = f"point_id must be an integer, not bool ({point!r})"
         raise TypeError(message)
@@ -230,7 +234,9 @@ def _location(geometry: Geometry, point: Any) -> Any:
 def garment_align(
     geometry: Geometry, target: Geometry | None = None, *, pairs: Sequence[tuple[Any, Any]]
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit a similarity to XYZ, point IDs or landmark names. residual_m is the largest pair error.
+    """Fit a similarity to XYZ, point IDs, landmark names, or single-point `Selector` mappings.
+
+    `residual_m` is the largest pair error.
 
     >>> from kata import Geometry
     >>> g = Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]],[0,1,2])
@@ -249,9 +255,14 @@ def _panels(geometry: Geometry) -> dict[str, Any]:
 
 @register(id="garment_fold")
 def garment_fold(
-    geometry: Geometry, *, folds: Mapping[str, Mapping[str, Any]], pinned: str | Sequence[int | str] = ()
+    geometry: Geometry,
+    *,
+    folds: Mapping[str, Mapping[str, Any]],
+    pinned: str | Sequence[int | str] | selection.Selector = (),
 ) -> Geometry:
-    """Displace along normals by fold depth in metres around UV polylines. Pins are stable IDs.
+    """Displace along normals by fold depth in metres around UV polylines.
+
+    `pinned` takes stable point IDs, line/landmark/face-region names, or a `Selector` expression.
 
     >>> from kata.algorithms.garment import garment_assemble
     >>> rows = [[[0,1,0],[1,1,0]],[[0,0,0],[1,0,0]]]
@@ -315,7 +326,15 @@ def garment_measure(
         if rest is not None
         else mesh | {"positions": geometry.point.get("rest", mesh["positions"])}
     )
-    return native.garment_measure(mesh, reference, pattern, contacts, {k: measured(v) for k, v in colliders.items()})
+    normalized_contacts = [
+        {**contact, "region": selection.region_name(contact["region"], label=f"contacts[{idx}]['region']")}
+        if isinstance(contact, Mapping) and "region" in contact and contact["region"] is not None
+        else contact
+        for idx, contact in enumerate(contacts)
+    ]
+    return native.garment_measure(
+        mesh, reference, pattern, normalized_contacts, {k: measured(v) for k, v in colliders.items()}
+    )
 
 
 @query(id="garment_seam_anchors")
@@ -338,7 +357,8 @@ def garment_seam_anchors(
 
 
 def _panel_faces(
-    body: Geometry, panels: Mapping[str, str | Sequence[int]] | str | Sequence[int]
+    body: Geometry,
+    panels: Mapping[str, str | Sequence[int | str] | selection.Selector] | str | Sequence[int | str],
 ) -> tuple[list[str], np.ndarray, list[list[int]]]:
     if not isinstance(panels, Mapping):
         name = panels.removeprefix(selection.REGION_PREFIX) if isinstance(panels, str) else "panel"
@@ -437,18 +457,19 @@ def _draft_contact(sheet: Geometry, body: Geometry) -> dict[str, Any]:
 def draft_from_body(  # noqa: PLR0913
     body: Geometry,
     *,
-    panels: Mapping[str, str | Sequence[int]] | str | Sequence[int],
+    panels: Mapping[str, str | Sequence[int | str] | selection.Selector] | str | Sequence[int | str],
     offset_m: float | Mapping[str, float] = 0.004,
     ease: float | tuple[float, float] = 1.0,
     seams: bool = True,
     smooth_iters: int = 2,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Draft fitted panels from face regions or stable face IDs with flat, metre-scale SLIM rest patterns.
+    """Draft fitted panels from face regions, stable face IDs, or face `Selector` expressions with SLIM rest patterns.
 
-    Give each disk a name in `panels`, or pass a single region (its name is kept) or face ID list (named
-    `panel`). Winding sets the outward direction. Smooth a copy of the carrier and its normals for
-    `smooth_iters` passes each. Lift grooves toward that copy before applying positive `offset_m`
-    along the normals, either one distance or a distance per panel.
+    Give each disk a name in `panels` (mapping each panel name to a region name, face ID sequence, or face
+    `Selector`), or pass a single region (its name is kept) or face ID list (named `panel`). Winding sets the
+    outward direction. Smooth a copy of the carrier and its normals for `smooth_iters` passes each. Lift grooves
+    toward that copy before applying positive `offset_m` along the normals, either one distance or a distance per
+    panel.
     `min_gap_m` is the minimum triangle distance to the entire carrier. It can be smaller than the
     offset on curves. Crossings and touching surfaces at the default solver limits are refused.
 

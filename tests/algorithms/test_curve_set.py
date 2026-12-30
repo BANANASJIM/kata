@@ -191,3 +191,65 @@ def test_consumers_validate_hand_built_guide_data(curves: dict[str, object]) -> 
             consumer(cage, curves=data)
     with pytest.raises((TypeError, ValueError)):
         sculpt.stroke(cage, curve=data, curve_name=next(iter(curves)), radius_m=0.8, depth_m=0.03)
+
+
+def test_curve_set_supports_selector_and_multi_line_start_and_named_at() -> None:
+    from kata.algorithms import mesh  # noqa: PLC0415
+
+    cage = surface.subd_cage(_sheet())
+    ids = cage.point["id"].reshape(5, 5)
+    cage, _ = mesh.tag_region(cage, "left_half", line=ids[2, :3].tolist())
+    cage, _ = mesh.tag_region(cage, "right_half", line=ids[2, 2:].tolist())
+    cage, _ = mesh.tag_region(cage, "mid_col", line=ids[:, 2].tolist())
+    cage, _ = mesh.set_landmarks(cage, points={"center": int(ids[2, 2])})
+
+    guides_sel = surface.curve_set(
+        {
+            "across": {
+                "points": [[0, 2, 0], [2, 2, 0.3], [4, 2, 0]],
+                "start": {"union": ["left_half", "right_half"]},
+                "at": {"1": {"intersect": ["left_half", "mid_col"]}},
+            }
+        }
+    )
+    guides_seq = surface.curve_set(
+        {
+            "across": {
+                "points": [[0, 2, 0], [2, 2, 0.3], [4, 2, 0]],
+                "start": ["region/left_half", "right_half"],
+                "at": {"1": "center"},
+            }
+        }
+    )
+    guides_ids = surface.curve_set(
+        {
+            "across": {
+                "points": [[0, 2, 0], [2, 2, 0.3], [4, 2, 0]],
+                "start": ids[2].tolist(),
+                "at": {"1": int(ids[2, 2])},
+            }
+        }
+    )
+    fit_sel, _ = surface.subd_fit(cage, curves=guides_sel)
+    fit_seq, _ = surface.subd_fit(cage, curves=guides_seq)
+    fit_ids, _ = surface.subd_fit(cage, curves=guides_ids)
+    np.testing.assert_allclose(fit_sel.point["position"], fit_ids.point["position"], atol=1e-6)
+    np.testing.assert_allclose(fit_seq.point["position"], fit_ids.point["position"], atol=1e-6)
+    meas = surface.subd_measure(fit_sel, start=cage, curves=guides_sel)
+    assert meas["curves"]["across"]["max_m"] < 0.05
+
+    for bad_spec in (
+        {"points": [[0, 0, 0], [1, 0, 0]], "start": {"union": []}},
+        {"points": [[0, 0, 0], [1, 0, 0]], "start": {"union": ["a"], "intersect": ["b"]}},
+        {"points": [[0, 0, 0], [1, 0, 0]], "start": ["left_half", 12]},
+        {"points": [[0, 0, 0], [1, 0, 0]], "start": ["region/"]},
+        {"points": [[0, 0, 0], [1, 0, 0]], "at": {"0": ""}},
+        {"points": [[0, 0, 0], [1, 0, 0]], "at": {"0": "region/"}},
+        {"points": [[0, 0, 0], [1, 0, 0]], "at": {"0": True}},
+        {"points": [[0, 0, 0], [1, 0, 0]], "at": {"0": [0, 1]}},
+        {"points": [[0, 0, 0], [1, 0, 0]], "at": {"0": {"union": []}}},
+    ):
+        with pytest.raises((TypeError, ValueError)):
+            surface.curve_set({"bad": bad_spec})
+
+    assert "Selector" in kata.spec("curve_set")["schemas"]
