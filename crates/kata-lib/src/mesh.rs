@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
-use glam::Vec3;
-use kata_model::{Column, Sets};
-use meshopt::{generate_normals_decoder, generate_position_remap_decoder};
+use glam::{DVec3, Vec3};
+pub use kata_model::position_remap;
+use kata_model::{Column, Sets, seam_remap};
+use meshopt::generate_normals_decoder;
 
 use crate::{
     bvh::{Aabb, AabbBvh},
@@ -19,9 +20,52 @@ pub fn vertex_normals(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32
     normals.into()
 }
 
-#[must_use]
-pub fn position_remap(positions: &[[f32; 3]]) -> Vec<u32> {
-    generate_position_remap_decoder(positions)
+/// Normals whose cosine is at most this belong to opposite sides of a sheet.
+const OPPOSITE: f64 = -0.8;
+
+/// `seam_remap` for cloth: the two sides of a sheet that lies on itself stay apart, and so do points of different
+/// `groups`.
+pub fn sheet_remap(
+    positions: &[[f32; 3]],
+    corners: &[u32],
+    face_sizes: &[u32],
+    groups: Option<&[i32]>,
+) -> Result<Vec<u32>, String> {
+    if face_sizes.iter().map(|&n| n as usize).sum::<usize>() > corners.len() {
+        return Err("faces name more corners than there are".into());
+    }
+    if let Some(corner) = corners.iter().find(|&&v| v as usize >= positions.len()) {
+        return Err(format!("faces name point {corner} of {}", positions.len()));
+    }
+    let at = |v: u32| Vec3::from(positions[v as usize]).as_dvec3();
+    let mut normals = vec![DVec3::ZERO; positions.len()];
+    let mut rest = corners;
+    for &size in face_sizes {
+        let (face, after) = rest.split_at(size as usize);
+        rest = after;
+        for i in 2..face.len() {
+            let fan = [face[0], face[i - 1], face[i]];
+            let [a, b, c] = fan.map(at);
+            for v in fan {
+                normals[v as usize] += (b - a).cross(c - a);
+            }
+        }
+    }
+    for normal in &mut normals {
+        *normal = normal.normalize_or_zero();
+    }
+    let mut first = seam_remap(positions);
+    let mut sides: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (v, first) in first.iter_mut().enumerate() {
+        let sides = sides.entry(*first).or_default();
+        let same = |&u: &usize| groups.is_none_or(|g| g[u] == g[v]) && normals[u].dot(normals[v]) > OPPOSITE;
+        let side = sides.iter().copied().find(same).unwrap_or_else(|| {
+            sides.push(v);
+            v
+        });
+        *first = u32::try_from(side).expect("rows fit u32");
+    }
+    Ok(first)
 }
 
 /// The part of the shortest border edge at a border point within which a point of another part is the same point.

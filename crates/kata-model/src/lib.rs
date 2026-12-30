@@ -7,6 +7,7 @@ mod material;
 mod mtoon;
 mod normals;
 mod path;
+mod places;
 pub mod protocol;
 mod sets;
 mod skin;
@@ -35,6 +36,7 @@ pub use normals::{
     smooth_vertex_normals,
 };
 pub use path::{PathError, SemanticPath, glob, within};
+pub use places::{position_remap, seam_remap};
 pub use sets::Sets;
 pub use spring_bone::{Collider, ColliderShape, JointLimit, Spring, SpringBones, SpringJoint};
 pub use stats::interpolated_percentile;
