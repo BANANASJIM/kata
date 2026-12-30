@@ -1000,7 +1000,7 @@ def test_mouth_rig_seals_rest_lips_and_authors_vrm_visemes(head: Geometry) -> No
     assert meas["symmetry_max_error_m"] < 1e-4
 
     vrm_visemes = ("mouth.aa", "mouth.ih", "mouth.ou", "mouth.ee", "mouth.oh")
-    expressions_expected = (*vrm_visemes, "mouth.smile", "mouth.frown", "mouth.open")
+    expressions_expected = (*vrm_visemes, "mouth.smile", "mouth.frown", "mouth.open", "mouth.surprised")
     for name in expressions_expected:
         assert f"morph/{name}" in g.point
         assert name in expr.value
@@ -1130,6 +1130,7 @@ def test_mouth_layers_quad_topology_uvs_regions_and_clearance(head: Geometry) ->
         "mouth.smile",
         "mouth.frown",
         "mouth.open",
+        "mouth.surprised",
     )
     for pose in all_poses:
         assert pose in clr["poses"]
@@ -1336,7 +1337,7 @@ def test_mouth_closed_head_setback_and_anatomical_z_order(label: str, geo: Geome
 
     z_mc = float(rigged["face"].whole["mouth"]["meta"]["center"][2])
     ftris = packing.triangles(rigged["face"])
-    for pose in ("rest", "mouth.aa", "mouth.ih", "mouth.ou", "mouth.ee", "mouth.oh", "mouth.open"):
+    for pose in ("rest", "mouth.aa", "mouth.ih", "mouth.ou", "mouth.ee", "mouth.oh", "mouth.open", "mouth.surprised"):
         z_cav_min = _posed_z_bound(parts["cavity"], pose, use_min=True)
         z_tg = _posed_z_bound(parts["tongue"], pose)
         z_tl = _posed_z_bound(parts["teeth_lower"], pose)
@@ -1382,7 +1383,17 @@ def test_mouth_sealed_visemes_symmetry_omitted_and_reexports(head: Geometry) -> 
 
     # Omitting all visemes via lips={k: None, ...} must not emit spurious _by_hand warnings on re-run.
     all_none = dict.fromkeys(
-        ("mouth.aa", "mouth.ih", "mouth.ou", "mouth.ee", "mouth.oh", "mouth.smile", "mouth.frown", "mouth.open"),
+        (
+            "mouth.aa",
+            "mouth.ih",
+            "mouth.ou",
+            "mouth.ee",
+            "mouth.oh",
+            "mouth.smile",
+            "mouth.frown",
+            "mouth.open",
+            "mouth.surprised",
+        ),
     )
     om1, rep1 = face.mouth_rig(head, lips=all_none)
     _, rep2 = face.mouth_rig(om1["face"], om1["skeleton"])

@@ -100,7 +100,7 @@
       "doc": "Width of the stylized tongue nestled inside the lower dental arch"
     },
     "tongue_length": {
-      "default": 0.48,
+      "default": 0.44,
       "unit": "mouth width",
       "doc": "Anterior-posterior length of the stylized tongue"
     },
@@ -110,7 +110,7 @@
       "doc": "Vertical thickness of the stylized tongue"
     },
     "tongue_setback": {
-      "default": 0.28,
+      "default": 0.34,
       "unit": "mouth width",
       "doc": "Rearward setback of the tongue tip behind the inner lip rim"
     },
@@ -146,15 +146,15 @@
       "sealed": false
     },
     "mouth.ou": {
-      "corner_dx": -0.26,
-      "corner_dy": -0.025,
+      "corner_dx": -0.32,
+      "corner_dy": -0.04,
       "corner_dz": 0.045,
-      "upper_dy": 0.105,
-      "upper_dz": 0.09,
-      "lower_dy": -0.16,
-      "lower_dz": 0.08,
-      "jaw_deg": 4.5,
-      "pinch": 0.80,
+      "upper_dy": 0.115,
+      "upper_dz": 0.085,
+      "lower_dy": -0.185,
+      "lower_dz": 0.075,
+      "jaw_deg": 5.0,
+      "pinch": 0.58,
       "sealed": false
     },
     "mouth.ee": {
@@ -170,15 +170,15 @@
       "sealed": false
     },
     "mouth.oh": {
-      "corner_dx": -0.20,
-      "corner_dy": -0.05,
-      "corner_dz": 0.025,
+      "corner_dx": -0.25,
+      "corner_dy": -0.065,
+      "corner_dz": 0.035,
       "upper_dy": 0.135,
       "upper_dz": 0.06,
       "lower_dy": -0.25,
       "lower_dz": 0.02,
       "jaw_deg": 8.5,
-      "pinch": 0.82,
+      "pinch": 0.60,
       "sealed": false
     },
     "mouth.smile": {
@@ -216,6 +216,18 @@
       "jaw_deg": 8.0,
       "pinch": 0.84,
       "sealed": false
+    },
+    "mouth.surprised": {
+      "corner_dx": -0.22,
+      "corner_dy": -0.05,
+      "corner_dz": 0.02,
+      "upper_dy": 0.13,
+      "upper_dz": 0.035,
+      "lower_dy": -0.22,
+      "lower_dz": 0.01,
+      "jaw_deg": 7.5,
+      "pinch": 0.62,
+      "sealed": false
     }
   },
   "motion": {
@@ -237,7 +249,7 @@
     "cavity_rear_taper_start": 0.60,
     "cavity_rear_cap_depth": 0.04,
     "cavity_rear_dome_depth": 0.03,
-    "cavity_jaw_gain": 0.68,
+    "cavity_jaw_gain": 0.72,
     "cavity_floor_exp": 0.50,
     "teeth_lower_width_scale": 0.88,
     "teeth_lower_depth_scale": 0.90,
@@ -246,9 +258,9 @@
     "teeth_lower_y_top": -0.022,
     "teeth_lower_jaw_gain": 0.72,
     "tongue_width_clearance": 0.88,
-    "tongue_y_base": -0.025,
+    "tongue_y_base": -0.040,
     "tongue_y_teeth_scale": 0.52,
-    "tongue_jaw_gain": 0.65
+    "tongue_jaw_gain": 0.72
   },
   "clearance": {
     "skin_zone_radius": 2.2,

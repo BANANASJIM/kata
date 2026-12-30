@@ -14,7 +14,6 @@ const SHIFT_EPS_SQ: f64 = 1e-12;
 const BLINK_ARC_WEIGHTS: [f64; 7] = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875];
 const DERIVED_COMPOUNDS: &[(&str, &[(&str, f64)])] = &[
     ("mouth.open_smile", &[("mouth.open", 0.5), ("mouth.smile", 0.5)]),
-    ("mouth.surprised", &[("mouth.oh", 1.0)]),
     (
         super::lids::HALF,
         &[(super::lids::BLINK, 0.5), (super::motion::BLINK_ARC, 1.0)],
@@ -1751,17 +1750,9 @@ impl Eye<'_> {
         };
         let right_lips = Self::tuck_lateral_lips(&poses, &spec, &ys);
         let mut xyz = Vec::with_capacity(rows * BACKING_COLS);
-        let mut uv = Vec::with_capacity(rows * BACKING_COLS);
         for (r, &y) in ys.iter().enumerate() {
-            for (c, (x, z)) in Self::backing_row_profile(&poses, &spec, y, right_lips[r], z_left_col[r], z_right_col[r])
-                .into_iter()
-                .enumerate()
-            {
+            for (x, z) in Self::backing_row_profile(&poses, &spec, y, right_lips[r], z_left_col[r], z_right_col[r]) {
                 xyz.push(DVec3::new(x, y, z));
-                uv.push(DVec2::new(
-                    c as f64 / (BACKING_COLS - 1) as f64,
-                    0.5 - y / (2. * height),
-                ));
             }
         }
         let colliders = self.backing_colliders(&zone, &shifts, &poses, &optics, &xyz, &wide_box);
@@ -1776,6 +1767,24 @@ impl Eye<'_> {
             skin_clear,
         };
         Self::clear_backing_crossings(&colliders, &mut xyz, &clear);
+        let mut uv = Vec::with_capacity(rows * BACKING_COLS);
+        for (r, &y) in ys.iter().enumerate() {
+            let row = &xyz[r * BACKING_COLS..(r + 1) * BACKING_COLS];
+            let mut s = [0.0_f64; BACKING_COLS];
+            for c in 1..BACKING_COLS {
+                s[c] = s[c - 1] + row[c].distance(row[c - 1]);
+            }
+            let total = s[BACKING_COLS - 1];
+            let v = 0.5 - y / (2. * height);
+            for (c, &dist) in s.iter().enumerate() {
+                let u = if total > 1e-12 {
+                    dist / total
+                } else {
+                    c as f64 / (BACKING_COLS - 1) as f64
+                };
+                uv.push(DVec2::new(u, v));
+            }
+        }
         Patch {
             follow: Follow::Vertex(vec![None; xyz.len()]),
             triangles: nondegenerate_strip(&xyz, rows, BACKING_COLS),
@@ -1878,9 +1887,13 @@ mod tests {
         let names = [
             "eye.angry.L",
             "eye.angry.R",
+            "eye.wide.L",
+            "eye.wide.R",
             "brow.angry.L",
             "brow.angry.R",
             "mouth.frown",
+            "mouth.oh",
+            "mouth.surprised",
             "eye.smile.L",
             "eye.smile.R",
             "mouth.open",
@@ -1960,6 +1973,14 @@ mod tests {
             ("eye.blink_arc.L", 1000),
             ("mouth.smile", 1000),
         ]));
+        // Surprised resolves direct mouth.surprised without aliasing to mouth.oh.
+        assert!(expanded.contains(&vec![
+            ("brow.up", 1000),
+            ("eye.wide.L", 1000),
+            ("eye.wide.R", 1000),
+            ("mouth.surprised", 1000),
+        ]));
+        assert!(!expanded.iter().any(|r| r.iter().any(|&(n, _)| n == "mouth.oh")));
     }
 
     #[test]

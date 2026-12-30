@@ -825,3 +825,79 @@ def test_eye_backing_clears_quarter_and_three_quarter_blink_arc_with_custom_half
             half = len(bp) // 2
             sym_m = float(np.linalg.norm(bp[:half] - bp[half:] * np.array([-1.0, 1.0, 1.0]), axis=1).max())
             assert sym_m < sym_limit, (label, sym_m)
+
+
+def test_eye_backing_uv_is_chord_length_proportional_and_symmetric() -> None:
+    head, _ = surface.subd_evaluate(face_mask(), level=1)
+    assert isinstance(head, Geometry)
+    design = {
+        "gaze_mode": "morph",
+        "turn_deg": 10.0,
+        "iris_depth": 0.14,
+        "sclera_depth": 0.26,
+        "lid_depth": 0.04,
+        "lid_shadow": 0.0,
+    }
+    eyes, _ = face.eye_rig(head, design=design)
+    brows, _ = face.brow_rig(eyes["face"], brows={"rest": [[0.015, 0.025], [0.032, 0.028], [0.050, 0.024]]})
+    base, skeleton = brows["face"], eyes["skeleton"]
+    assert isinstance(base, Geometry)
+    assert isinstance(skeleton, Skeleton)
+
+    # Direct morph/mouth.surprised (without mouth.oh) pushes upper-cheek orbital skin inward in compound surprised.
+    pos = base.point["position"]
+    orbital_cheek = (
+        (np.abs(pos[:, 0]) > 0.024) & (np.abs(pos[:, 0]) < 0.056) & (pos[:, 1] > -0.008) & (pos[:, 1] < 0.014)
+    )
+    surprised_mouth = np.zeros_like(pos)
+    surprised_mouth[orbital_cheek, 2] = -0.0035
+    g = base.replace(point={"morph/mouth.surprised": surprised_mouth})
+    assert "morph/mouth.oh" not in g.point
+
+    parts, _ = face.eye_layers(g, skeleton, roles=["iris", "sclera", "lid"], backing=True)
+    backing = parts["backing"]
+    assert len(mesh.intersecting_faces(backing, touch=0)["crossing"]) == 0
+
+    raw_uv = np.asarray(backing.corner["uv"], dtype=np.float64)
+    assert np.isfinite(raw_uv).all()
+    assert float(raw_uv.min()) >= 0.0
+    assert float(raw_uv.max()) <= 1.0
+    uv_report = native.uv_inspect(
+        backing.point["position"], backing.face["size"], backing.corner["point"], backing.corner["uv"]
+    )
+    assert uv_report["unintended_overlap_fraction"] == 0.0, uv_report
+    assert uv_report["out_of_unit_fraction"] == 0.0, uv_report
+
+    n_pts = len(backing.point["position"])
+    assert n_pts % 20 == 0
+    rows = n_pts // 20
+    assert rows >= 7
+    pos_grid = np.asarray(backing.point["position"], dtype=np.float64).reshape(2, rows, 10, 3)
+    uv_by_pt = np.zeros((n_pts, 2), dtype=np.float64)
+    uv_by_pt[backing.corner["point"]] = raw_uv
+    uv_grid = uv_by_pt.reshape(2, rows, 10, 2)
+
+    for side in (0, 1):
+        u = uv_grid[side, :, :, 0]
+        v = uv_grid[side, :, :, 1]
+        np.testing.assert_allclose(u[:, 0], 0.0, atol=1e-6)
+        np.testing.assert_allclose(u[:, -1], 1.0, atol=1e-6)
+        assert bool((np.diff(u, axis=1) >= -1e-7).all()), side
+        assert float((u[:, 4] - u[:, 3]).min()) > 0.25, (side, float((u[:, 4] - u[:, 3]).min()))
+        np.testing.assert_allclose(v[0], 1.0, atol=1e-6)
+        np.testing.assert_allclose(v[-1], 0.0, atol=1e-6)
+        assert bool((np.diff(v, axis=0) < 0.0).all()), side
+
+        seg_lens = np.linalg.norm(np.diff(pos_grid[side], axis=1), axis=-1)
+        chord = np.concatenate([np.zeros((rows, 1), dtype=np.float64), np.cumsum(seg_lens, axis=1)], axis=1)
+        expected_u = chord / chord[:, -1:]
+        np.testing.assert_allclose(u, expected_u, atol=1e-5)
+
+    np.testing.assert_allclose(uv_grid[0], uv_grid[1], atol=1e-4)
+
+    for label, weights in (
+        ("mouth_surprised_only", {"mouth.surprised": 1.0}),
+        ("surprised_compound", {"eye.wide.L": 1.0, "eye.wide.R": 1.0, "brow.up": 1.0, "mouth.surprised": 1.0}),
+    ):
+        posed = _pose_by_morph_weights(g, weights)
+        assert len(mesh.intersecting_faces(backing, posed, touch=0)["crossing"]) == 0, label
