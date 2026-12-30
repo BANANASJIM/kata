@@ -166,6 +166,10 @@ impl Locks {
         Ok(locks)
     }
 
+    pub(super) fn controls(&self) -> impl Iterator<Item = &Vec<usize>> {
+        self.0.values().map(|lock| &lock.controls)
+    }
+
     pub(super) fn limit(&self, part: &mut [f64]) {
         for lock in self.0.values().filter(|l| l.mode == Mode::Rigid) {
             let min = lock.controls.iter().map(|&i| part[i]).fold(1., f64::min);

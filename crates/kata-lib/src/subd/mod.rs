@@ -57,6 +57,9 @@ fn double(p: [f32; 3]) -> DVec3 {
     DVec3::from(p.map(f64::from))
 }
 
+/// Name for the faces without a region, of the cage and of a target.
+const UNMARKED: &str = "unmarked";
+
 /// A column is one geometric control. Indices in the public API refer to
 /// input vertices, including when `point_ids` are sparse or UVs split a fan.
 struct Cage {
@@ -140,9 +143,9 @@ impl Cage {
             .collect()
     }
 
-    /// Name for the faces without a region.
+    /// Name for the faces without a region, as long as no region has it.
     fn unmarked(&self) -> String {
-        let mut name = "unmarked".to_owned();
+        let mut name = UNMARKED.to_owned();
         while self.regions.contains_key(&name) {
             name.push('_');
         }

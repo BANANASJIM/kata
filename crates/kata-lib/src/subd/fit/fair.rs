@@ -123,7 +123,7 @@ fn smooth(
     for round in 0.. {
         let positions: Vec<_> = (0..x.len()).map(|i| quantize(x[i], dx[i] * part[i], limit)).collect();
         let samples = surface.positions(&positions);
-        let mut bad = folding_controls(cage, surface, x, &positions, before, &samples);
+        let mut bad = folding_controls(cage, surface, (x, &positions), (before, &samples), |_| true);
         bad.retain(|&i| active[i] != DMat3::ZERO && part[i] > 0.);
         if bad.is_empty() {
             let damped = hits.iter().filter(|&&n| n > 0).count();

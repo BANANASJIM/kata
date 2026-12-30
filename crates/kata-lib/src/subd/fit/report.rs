@@ -361,6 +361,7 @@ impl Goal<'_> {
             warnings.extend(self.meet_warnings(look, meets));
         }
         warnings.extend(self.unsettled(report, history));
+        warnings.extend(self.idle_fair());
         report["loose"] = self.loose(look)?;
         warnings.extend(self.dragged(report));
         report["waves"] = self.waved(look, &self.waves(&bends));
@@ -1175,6 +1176,21 @@ impl Goal<'_> {
                 "the pull ended after its last step while points still moved by {}; give the stage more iterations",
                 about(step)
             )
+        })
+    }
+
+    /// A region multiplies the fairing of the stages, and curves alone have none.
+    fn idle_fair(&self) -> Option<String> {
+        let regions: Vec<_> = self
+            .settings
+            .regions
+            .iter()
+            .filter(|(_, rule)| rule.fair.is_some())
+            .collect();
+        let idle = self.targets.is_empty() && self.stages.iter().all(|stage| stage.fair == 0.) && !regions.is_empty();
+        idle.then(|| {
+            let names = list(regions.into_iter().map(|(name, _)| name.clone()).collect());
+            format!("the fair of {names} does nothing: without a target it multiplies the fair of a stage, and no stage has one")
         })
     }
 

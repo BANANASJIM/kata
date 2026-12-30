@@ -1483,36 +1483,28 @@ def subd_fit(  # noqa: PLR0913
     boundary_locks: Mapping[str, Literal["planar", "rigid", "fixed"]] | None = None,
     respect_stiffness: bool = True,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Fit a subdivision cage to curves, points or a target surface with optional open boundary locks.
-
-    By default, `point["stiffness"]` damps cage displacement and pins controls at 1.
-    Set `respect_stiffness=False` to ignore it.
-
-    `boundary_locks` maps a named edge line or the open edges of a face region to a constraint.
-    `"fixed"` keeps the original positions, `"rigid"` fits a single rotation and translation, and
-    `"planar"` allows movement in the initial best-fit plane. Use disjoint groups, with matching locks
-    across X=0 for a mirrored fit. Read `report["boundary_locks"][name]["max_residual_m"]` for the
-    largest distance from the constraint on the saved cage.
+    """Fit a subdivision cage to curves, points or a target surface.
 
     Start from a cage that already looks right: the result keeps its shape between the curves, wrinkles included.
-    With a reference to follow, draw the lines that matter, such as eyes, lips and the profile, give the reference as
-    `target` to lay the rest on it, and take the lines this finds with `subd_curves`. The step in a recipe then needs
-    the curves alone.
 
         settings = {"curves": {"jaw": {"curve": jaw}, "neck": {"curve": neck, "fold": True}}, "mirror": True}
         head, report = subd_fit(start, settings=settings)
         fit = subd_measure(head, start=start, settings=settings)
         kata.render(fit["drawing"], [30, 0], look=fit["look"]).save("fit.png")
 
-    Read `report["warnings"]` first: what is wrong, where, and what to do. Then look at the picture, because a small
-    miss does not prove a curve right: the surface bends towards a wrong one. Dents come from curves drawn one by one
-    that disagree a little, and from a smooth curve for a line that turns a corner, as at a pole; curves read with
-    `subd_curves` have neither.
+    To follow a reference, give it as `target` with the few lines that matter: the profile, the rims of eyes, lips and
+    ears, and each fold, because a fold of the target that no line follows comes out soft. One call is enough: the
+    curves bring the start near before the rest is laid on the target. Take the lines this finds with `subd_curves`; the
+    step in a recipe then needs the curves alone.
 
-    Pass a `curve_set` or a Geometry with named edge lines in `curves` (e.g. `curves=Live("guides")` in a
-    recipe). For inline constraints, `settings["curves"]` maps a name to one goal, which is a `curve` (as from
-    `curve_trace`, `curve_fit` or `subd_curves`), `points` (places that a smooth line passes, called "0", "1", ...
-    with the first repeated at the end to close it) or a `target_region` (a named line of `target.edge`), and to:
+    Read `report["warnings"]` first, then look at the picture: the surface bends towards a wrong curve as well. Dents
+    come from curves drawn one by one that disagree a little, and from a smooth curve for a line that turns a corner, as
+    at a pole; curves read with `subd_curves` have neither.
+
+    **Curves.** Pass a `curve_set` or a Geometry with named edge lines in `curves` (e.g. `curves=Live("guides")` in a
+    recipe), or map names to goals in `settings["curves"]`. A goal is a `curve` (as from `curve_trace`, `curve_fit` or
+    `subd_curves`), `points` (places that a smooth line passes, called "0", "1", ... with the first repeated at the end
+    to close it) or a `target_region` (a named line of `target.edge`), and takes:
 
     - `start`: the line of the cage that goes there: a name or sequence of names in `edge["region/<name>"]`, an edge
       `Selector`, stable IDs of a chain of points as from `topology.trace_loop`, or a curve drawn on the start with
@@ -1528,37 +1520,47 @@ def subd_fit(  # noqa: PLR0913
       which otherwise have 0.0005.
     - `normals`: surface normals by control name, within `normal_tolerance_deg` (5).
 
-    A `target` may be only a part, as a face without a skull, or lie close to another, as fingers do. Each place goes to
-    the nearest one that faces the same way, unless that belongs to another part of the cage. What has none, counted as
-    `beside` in `regions`, keeps the shape of the start and moves with the rest. Over the last edges before a large part
-    like that the target lets go. If it goes another way there than the start, as a neck that flares under the hair, a
-    soft ridge is left: the report says where, and cutting the target back removes it. Curves on such a part do the same
-    where they do not agree with the target. `settings["regions"]` pairs named faces of both, "unmarked" stands for the
-    faces without a region, and `weight` 0 frees them. Where two close, forward-facing walls compete across a
-    sample after the curves have pulled, its controls stay there. `wall_conflicts` gives the sample count,
-    affected cage `face_ids` and one example with `at_m`, `target_triangles` and their `target_face_ids` for
-    `mesh.locate(target, ...)`. Pair the region to choose a wall.
-
-    A region's nonnegative `fair` multiplies the stage's fairing weight, including for fits without a target.
-    Each strip uses the smallest multiplier among the faces touching its points. The default is 1.
-
     Where curves cover most of the start, it is first scaled, turned and moved to them as a whole; `size` sets the
-    factor. With `fixed` it scales the free part about the centre of the fixed boundary. `mirror` is for
-    a cage that is the same on both sides of x = 0. Give one side and the midline.
-    `settings["points"]` pairs cage point IDs, landmarks, or single-point names with wanted positions `[x, y, z]` on
-    the limit surface. Use string keys in a recipe, for example `{"points": {str(point_id): [x, y, z]}}` or
-    `{"points": {"chin": [x, y, z]}}`. Direct calls also accept integer keys.
-    Use points alone, with curves, or with a target. `reach_m` also limits the pull around these points.
-    A point pull stops short where a triangle would turn over or collapse. Move the goal closer or free nearby
-    controls. Each stage checks the saved precision at the final stage's level. If you need a denser surface,
-    use that level in the final stage.
-    Set `settle=True` in the settings to reduce remaining curve and point misses while guarding against folds.
-    With a target this runs before matching its surface. Check the final distances, especially where goals compete.
-    To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further from it over the
-    surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it and its neighbors.
-    `fixed`, `slides`, and `meets` accept IDs, names, or `Selector` expressions. Region names in `regions`,
-    `feature_regions`, `separate`, and `coverage` accept bare or `'region/'`-prefixed names. The `morph/*` shapes of
-    the cage follow, in the size of the new one, unless `keep_morphs`.
+    factor. With `fixed` it scales the free part about the centre of the fixed boundary. `mirror` is for a cage that is
+    the same on both sides of x = 0. Give one side and the midline.
+
+    **Target.** Each place goes to the nearest one that faces the same way, unless that belongs to another part of the
+    cage. What has none, as a skull beside a target that is only a face, keeps the shape of the start and moves with the
+    rest; `regions` counts it as `beside`. The target lets go over the last edges before a large part like that. A soft
+    ridge there, which the report names, means that it goes another way than the start: cut it back. Where two walls
+    that face the same way compete, the curves alone place what is between them, and `wall_conflicts` gives the `count`,
+    the `face_ids` and one example (`at_m`, `target_triangles`, `target_face_ids`).
+
+    `settings["regions"]` maps a face region of the cage to a rule. "unmarked" stands for the faces without a region, of
+    the cage and of the target:
+
+    - `weight`: 0 frees the faces from the target, as inside a mouth that it does not have.
+    - `target`: the only region of the target to go to, where the wrong one of two close walls wins.
+    - `fair`: how evenly the shape turns. 1 evens out the facets of a game model, and less keeps small forms, as of a
+      nose and lips. It multiplies the `fair` of each stage, or beside a target a standard one where the stage has none.
+      Where regions meet the smaller one counts.
+
+    **Constraints.** To change a line of a finished cage, add a step with that curve alone and `reach_m`: points further
+    from it over the surface stay. Changed among many others, as those of `subd_curves`, it leaves a crease between it
+    and its neighbors.
+
+    - `points`: maps a cage point (ID, landmark or single-point name; as a string in a recipe) to its place `[x, y, z]`
+      on the limit surface. `reach_m` counts from these, too.
+    - `fixed`, `slides`, `meets`: IDs, names or `Selector` expressions. `meets` pairs chains of this mesh (`a`, `b`,
+      `gap_m`, `mode` `"seal"` or `"clear"`), so that lips or eyelids seal or keep clear without crossing.
+    - `boundary_locks`: an argument, not a setting. It maps a named edge line, or the open edges of a face region, to
+      `"fixed"` (stays), `"rigid"` (turns and moves as one) or `"planar"` (stays in its best-fit plane). Use disjoint
+      groups, with matching locks across x = 0 under `mirror`. `max_residual_m` in the report is the largest miss.
+    - `point["stiffness"]` of the cage damps the move and holds controls at 1, unless `respect_stiffness=False`.
+
+    Beside a constraint the pull stops short where a triangle would turn over; move the goal closer or free nearby
+    controls. `settle=True` reduces the remaining misses of curves and points, and guards the whole cage like that.
+
+    **Stages**, seldom needed, go from coarse to fine. The `level` of the last one is that of the report. `bend` smooths
+    the move and leaves affine changes free, `stretch` resists differences in how far neighbors move. `fair` and `hinge`
+    smooth the shape itself and stop at creases and `fold` chains.
+
+    The `morph/*` shapes of the cage follow, in the size of the new one, unless `keep_morphs`.
 
     | report | |
     | --- | --- |
@@ -1581,10 +1583,6 @@ def subd_fit(  # noqa: PLR0913
     `details` adds more numbers to `curves` and `regions`, the state before, `strain` (cage edges that got the most
     shorter and longer), `corners` (curves that make a V with their mirror image) and the steps of the pull.
 
-    In `stages`, `bend` smooths the move and leaves affine changes free even on uneven rows. `stretch` resists
-    differences in how far neighbours move. `fair` and `hinge` smooth the shape itself while stopping across
-    creases and `fold: True` chains. `settings["meets"]` pairs same-mesh chains (`a`, `b`, `gap_m`, `mode`
-    `"seal"` or `"clear"`) so opposing lip or eyelid rims seal cleanly or maintain clearance without crossing.
     See also: `subd_curves`, `curve_trace`, `topology.trace_loop`, `topology.crease`, `subd_fair`, `subd_measure`.
 
     >>> from kata.algorithms.surface import subd_cage

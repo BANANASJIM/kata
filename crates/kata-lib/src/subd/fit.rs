@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Cage, Edge, ProbeQuery, Row, Surface, Topology, apply, double, float,
+    Cage, Edge, ProbeQuery, Row, Surface, Topology, UNMARKED, apply, double, float,
     inspect::inspect_at,
     solve::{self, Term},
 };
@@ -86,6 +86,8 @@ const LET_GO: f64 = 4.;
 const LOOSEST: f64 = 1e-3;
 /// How much further than the nearest place, and than an edge of the cage, one that faces the same way may be.
 const AROUND: f64 = 4.;
+/// Fairing beside a target that a region multiplies where the stage has none.
+const LAID_FAIR: f64 = 0.1;
 /// Tolerance of a feature region as a part of the general one.
 const FEATURE: f64 = 0.3;
 
@@ -363,6 +365,8 @@ struct Goal<'a> {
     twins: Option<Twins>,
     locks: boundary::Locks,
     free: Vec<DMat3>,
+    /// For each cage face whether it lies beside a hard constraint.
+    constrained: Vec<bool>,
     /// The start as a whole brought to its curves. The pull goes from here.
     rest: Vec<DVec3>,
     whole: Whole,
@@ -480,6 +484,7 @@ impl<'a> Goal<'a> {
             twins,
             locks: boundary::Locks::default(),
             free,
+            constrained: Vec::new(),
             rest: cage.positions.clone(),
             whole: Whole::still("it is compared as it is"),
             pins: Vec::new(),
@@ -489,6 +494,7 @@ impl<'a> Goal<'a> {
             goal.confine(reach)?;
         }
         goal.locks = boundary::Locks::resolve(&settings.boundary_locks, cage, goal.twins.as_ref(), &mut goal.free)?;
+        goal.constrained = goal.beside_constraints();
         if let Some(target) = target {
             goal.cover(target)?;
         } else if !settings.guided() {
@@ -719,7 +725,7 @@ impl<'a> Goal<'a> {
                 return Ok(idx);
             }
             let idx = targets.len();
-            targets.push(Projector::new(target, Some(region))?);
+            targets.push(target_part(target, region)?);
             selected.insert(region.to_owned(), idx);
             Ok(idx)
         };
@@ -1403,6 +1409,26 @@ fn claim_faces(owner: &mut [usize], patches: &[Patch], patch_idx: usize, faces: 
     }
 }
 
+/// The faces of the target that a region of the cage goes to.
+fn target_part(target: &Mesh, region: &str) -> Result<Projector, String> {
+    if region != UNMARKED || target.regions.contains_key(region) {
+        return Projector::new(target, Some(region));
+    }
+    let marked: BTreeSet<_> = target
+        .regions
+        .values()
+        .flat_map(|faces| faces.iter().copied())
+        .collect();
+    let (faces, triangles): (Vec<_>, Vec<_>) = (0..)
+        .zip(target.indices.iter().copied())
+        .filter(|(i, _)| !marked.contains(i))
+        .unzip();
+    if faces.is_empty() {
+        return Err("every face of the target is in a region, so none is unmarked".into());
+    }
+    Projector::from_triangles(&target.positions, triangles, Some(faces.into()))
+}
+
 fn region_bounds(mesh: &Mesh, triangles: &[u32]) -> Option<(DVec3, DVec3)> {
     let mut lo = DVec3::INFINITY;
     let mut hi = DVec3::NEG_INFINITY;
@@ -1426,7 +1452,9 @@ fn region_bounds(mesh: &Mesh, triangles: &[u32]) -> Option<(DVec3, DVec3)> {
 /// Find the target region corresponding to `name` on the opposite side of `x = 0`, returning `name` itself when
 /// it straddles or lies on the midline, its unique closest geometrically reflected region when one-sided, or `None`.
 fn mirror_target_region(target: &Mesh, name: &str) -> Option<String> {
-    let tris = target.regions.get(name)?;
+    let Some(tris) = target.regions.get(name) else {
+        return (name == UNMARKED).then(|| name.to_owned());
+    };
     let (lo, hi) = region_bounds(target, tris)?;
     let [mesh_lo, mesh_hi] = kata_model::bounds(target.positions.iter().copied());
     let span = (double(mesh_hi) - double(mesh_lo)).max_element().max(1e-6);
@@ -1463,9 +1491,10 @@ fn mirror_target_region(target: &Mesh, name: &str) -> Option<String> {
 }
 
 impl Goal<'_> {
-    fn region_fair(&self) -> Vec<f64> {
+    /// What multiplies the fairing at each control, `others` where no region says.
+    fn region_fair(&self, others: f64) -> Vec<f64> {
         let fair_of = |name: &str| self.settings.regions.get(name).and_then(|r| r.fair);
-        let unmarked = fair_of(&self.cage.unmarked()).unwrap_or(1.);
+        let unmarked = fair_of(&self.cage.unmarked()).unwrap_or(others);
         let face_twins = self.twins.as_ref().map(|twins| twins.face_twins(self.cage));
         let n_faces = self.cage.faces.len();
         let mut bilateral = vec![f64::INFINITY; n_faces];
@@ -1508,7 +1537,7 @@ impl Goal<'_> {
             let fair = if fair.is_finite() {
                 fair
             } else if is_marked {
-                1.
+                others
             } else {
                 unmarked
             };
@@ -1530,12 +1559,17 @@ impl Goal<'_> {
                 (row, DMat3::IDENTITY * weight, goal)
             })
             .collect();
-        if stage.fair > 0. {
+        let (strength, others) = if stage.fair > 0. || self.targets.is_empty() {
+            (stage.fair, 1.)
+        } else {
+            (LAID_FAIR, 0.)
+        };
+        if strength > 0. {
             let rows = fair_strips_with_barriers(self.cage, &barriers);
-            let fair = self.region_fair();
-            out.extend(rows.into_iter().map(|row| {
+            let fair = self.region_fair(others);
+            out.extend(rows.into_iter().filter_map(|row| {
                 let scale = row.iter().map(|&(i, _)| fair[i]).fold(f64::INFINITY, f64::min);
-                (row, DMat3::IDENTITY * (stage.fair * scale), DVec3::ZERO)
+                (scale > 0.).then_some((row, DMat3::IDENTITY * (strength * scale), DVec3::ZERO))
             }));
         }
         if stage.hinge > 0. {
@@ -1565,7 +1599,7 @@ impl Goal<'_> {
         let mut trace = Vec::new();
         let mut held = Vec::new();
         let mut pos = grid.surface.positions(x);
-        let guard = (searching || self.guarded()).then(|| Guard::new(self, grid, output));
+        let guard = (searching || self.constrained.contains(&true)).then(|| Guard::new(self, grid, output, searching));
         let mut aims = Vec::new();
         let mut firmness = vec![1.; self.point_goals.len()];
         let mut meet_firm: Vec<Vec<f64>> = meets.iter().map(|m| vec![1.; m.pairs.len()]).collect();
@@ -1856,7 +1890,7 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     } = goal.pull(target)?;
     let level = grid.level;
     let needs_post_guard = goal.has_partial_stiffness() || settings.separate.is_some();
-    let post_guard = needs_post_guard.then(|| Guard::new(&goal, &grid, &grid));
+    let post_guard = needs_post_guard.then(|| Guard::new(&goal, &grid, &grid, true));
     if goal.has_partial_stiffness() {
         let start_pos = grid.surface.positions(&cage.positions);
         let delta: Vec<_> = (0..x.len())
