@@ -116,6 +116,7 @@ EDITS: dict[str, Callable[[], tuple[Geometry, Any]]] = {
     "subdivide_region": lambda: topology.subdivide_region(_full(_grid()), ids=_MIDDLE),
     "ring_insert": lambda: topology.ring_insert(_full(_grid()), edge=[0, 1]),
     "combine": lambda: mesh.combine(a=_full(_grid()), b=_full(_grid(first=100))),
+    "combine.stitch": lambda: mesh.combine(a=_full(_tube()), b=_full(_tube(1.1)), stitch="a"),
     "weld": lambda: (mesh.weld(_full(_grid()))[0], None),
     "extract_faces": lambda: mesh.extract_faces(_full(_grid()), faces=_MIDDLE),
 }

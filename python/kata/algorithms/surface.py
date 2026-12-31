@@ -1060,6 +1060,8 @@ def _subd_evaluate(cage: Geometry, *, level: int, derivatives: bool) -> tuple[Ge
         }
     mesh, report = native.subd_evaluate(packed, level, derivatives=derivatives)
     whole = dict(cage.whole)
+    if parts := whole.get("part_ids"):
+        whole["part_ids"] = {name: {**record, "level": level} for name, record in parts.items()}
     if marks:
         # Every output polygon is a quad with two fan triangles.
         whole["landmarks"] = {

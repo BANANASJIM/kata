@@ -12,7 +12,7 @@ from kata.kernels.mesh import assemble as mesh_assemble
 from kata.kernels.mesh import queries as mesh_queries
 from kata.kernels.mesh import seam as mesh_seam
 from kata.kernels.mesh import seam_curve as mesh_seam_curve
-from kata.kernels.mesh import seam_stitch_align, seam_stitch_sync
+from kata.kernels.mesh import seam_profile, seam_stitch_align, seam_stitch_sync
 from kata.kernels.mesh import seam_sync as mesh_seam_sync
 from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh import weld as mesh_weld
@@ -27,8 +27,6 @@ if TYPE_CHECKING:
     from kata.kernels.mesh.seam import SeamMesh
     from kata.kernels.mesh.seam_curve import Stencil
     from kata.kernels.mesh.seam_sync import RingBand
-
-_VEC3_DIM = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,18 +78,24 @@ def _select_and_orient_loops(
     cands_h = [resolve_h()] if resolve_h is not None else open_h
     cands_p = [resolve_p()] if resolve_p is not None else open_p
     loop_h, raw_p = mesh_seam.closest_loop_pair(host.point["position"], cands_h, part.point["position"], cands_p)
+    _check_loop_counts(len(loop_h), len(raw_p), mode=opts.mode, check_subd=opts.check_subd)
     loop_h, loop_p = mesh_topology.oriented_rims(
         (host, faces_h, loop_h), (part, faces_p, raw_p), fit=opts.align != "none"
     )
     return faces_h, faces_p, loop_h, loop_p
 
 
-def _check_loop_counts(n_h: int, n_p: int, *, mode: str, check_subd: bool) -> int:
-    """Return subdivision ratio (>1 when unequal 2^k parity is active, 1 for 1:1); raise otherwise."""
+def _check_loop_counts(n_h: int, n_p: int, *, mode: str, check_subd: bool) -> None:
     if n_h == n_p:
-        return 1
+        return
     big, small = max(n_h, n_p), min(n_h, n_p)
     is_pow2_parity = big % small == 0 and (big // small).bit_count() == 1
+    if mode == "combine":
+        message = (
+            f"stitch requires equal boundary loop counts, got host={n_h} vs part={n_p}. "
+            "Match counts with topology.resample or use topology.bridge_loops"
+        )
+        raise ValueError(message)
     if mode == "weld":
         hint = "use mode='keep_split' with check_subd=True for 2^k subdivision parity, " if is_pow2_parity else ""
         message = (
@@ -100,7 +104,7 @@ def _check_loop_counts(n_h: int, n_p: int, *, mode: str, check_subd: bool) -> in
         )
         raise ValueError(message)
     if check_subd and is_pow2_parity:
-        return big // small
+        return
     subd_hint = "pass check_subd=True for 2^k subdivision parity, or " if is_pow2_parity else ""
     message = (
         f"boundary loop vertex count mismatch: host={n_h} vs part={n_p}; "
@@ -109,42 +113,30 @@ def _check_loop_counts(n_h: int, n_p: int, *, mode: str, check_subd: bool) -> in
     raise ValueError(message)
 
 
-def _apply_band_position_delta(
-    mesh: SeamMesh,
-    band: RingBand,
-    seam_target: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], dict[str, Any]]:
-    """Move `band.seam_rows` to `seam_target` and diffuse delta strictly within `band` via cosine ring falloff."""
-    orig_pos = np.asarray(mesh.point["position"], dtype=np.float32)
-    pos_f64 = orig_pos.astype(np.float64)
-    pos_deltas: dict[int, NDArray[np.float64]] = {
-        row: seam_target[k] - pos_f64[row] for k, row in enumerate(band.seam_rows)
-    }
-    out_pos = orig_pos.copy()
-    has_rest = "rest" in mesh.point
-    out_rest = np.asarray(mesh.point["rest"], dtype=np.float32).copy() if has_rest else None
-
-    for k, row in enumerate(band.seam_rows):
-        out_pos[row] = seam_target[k].astype(np.float32)
-        if out_rest is not None:
-            out_rest[row] = (out_rest[row].astype(np.float64) + pos_deltas[row]).astype(np.float32)
-
-    for r in range(1, len(band.rings)):
+def _spread(mesh: SeamMesh, band: RingBand, target: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Carry rim displacements along the polygon edges with a cosine falloff."""
+    original = np.asarray(mesh.point["position"], dtype=np.float64)
+    moved = original.copy()
+    moved[band.seam_rows] = target
+    deltas = {row: moved[row] - original[row] for row in band.seam_rows}
+    for r, ring in enumerate(band.rings[1:], 1):
         weight = mesh_seam_sync.ring_falloff(r, band.transition_rings)
-        for v in band.rings[r]:
-            nbrs = band.prev_neighbors[v]
-            avg_d = np.mean([pos_deltas[n] for n in nbrs], axis=0) if nbrs else np.zeros(_VEC3_DIM, dtype=np.float64)
-            pos_deltas[v] = avg_d
-            step = weight * avg_d
-            out_pos[v] = (pos_f64[v] + step).astype(np.float32)
-            if out_rest is not None:
-                out_rest[v] = (out_rest[v].astype(np.float64) + step).astype(np.float32)
+        for v in ring:
+            deltas[v] = np.mean([deltas[n] for n in band.prev_neighbors[v]], axis=0)
+            moved[v] += weight * deltas[v]
+    return moved
 
-    _check_blend(mesh, out_pos, band.seam_rows)
-    updates: dict[str, Any] = {"position": out_pos}
-    if out_rest is not None:
-        updates["rest"] = out_rest
-    return out_pos.astype(np.float64), updates
+
+def _position_changes(
+    mesh: SeamMesh, band: RingBand, moved: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], dict[str, Any]]:
+    pos = moved.astype(np.float32)
+    _check_blend(mesh, pos, band.seam_rows)
+    updates = {"position": pos}
+    for name, column in mesh.point.items():
+        if name != "position" and mesh.rule("point", name).get("space") == "position":
+            updates[name] = (column + (moved - mesh.point["position"])).astype(np.float32)
+    return pos.astype(np.float64), updates
 
 
 def _rim_component(faces: Sequence[Sequence[int]], rows: Sequence[int]) -> NDArray[np.bool_]:
@@ -218,28 +210,12 @@ def _weld_synced_pair(
     opts: SeamStitchOptions,
 ) -> tuple[dict[str, Any], int, list[str]]:
     """Weld synced `host` and `part` along exact matched `(rows_h, rows_p)` pairs preserving host IDs."""
-    n_h = len(host.point["position"])
-    n_total = n_h + len(part.point["position"])
-    first = np.arange(n_total, dtype=np.uint32)
-    pos_h = np.asarray(host.point["position"], dtype=np.float64)
-    pos_p = np.asarray(part.point["position"], dtype=np.float64)
-    accepted: list[tuple[int, int, float]] = []
-    max_gap = 0.0
-    for rh, rp in zip(rows_h, rows_p, strict=True):
-        first[n_h + rp] = rh
-        dist = float(np.linalg.norm(pos_h[rh] - pos_p[rp]))
-        max_gap = max(max_gap, dist)
-        accepted.append((rh, rp, dist))
-
-    kept = first == np.arange(n_total, dtype=np.uint32)
-    slot = np.empty(n_total, dtype=np.uint32)
-    slot[kept] = np.arange(int(kept.sum()), dtype=np.uint32)
-    weld_res = mesh_weld.WeldResult(first, kept, slot[first], max_gap, {(0, 1): accepted}, [set(rows_h), set(rows_p)])
-
+    counts = [len(mesh.point["position"]) for mesh in (host, part)]
+    weld_res = mesh_weld.weld_loops(counts, [(rows_h, rows_p)])
     tables, warnings = mesh_assemble.combine_pair(("host", "part"), [host, part], weld_res, opts.remap_skin_joints)
     faces = mesh_topology.polygon_faces(tables["corner"], tables["face"])
     _, topo_warnings = mesh_weld.audit_combined_topology(faces, validate=True)
-    return tables, n_total - int(kept.sum()), [*warnings, *topo_warnings]
+    return tables, len(rows_h), [*warnings, *topo_warnings]
 
 
 def _sync_parity_attributes(
@@ -353,11 +329,11 @@ def _stitch_parity_split(
     if move_coarse > 0.0:
         displacement = _coarse_displacement(coarse_band.seam_rows, stencils, delta)
         target_c = pos_c[coarse_band.seam_rows] + move_coarse * displacement
-        new_pos_c, c_pos_up = _apply_band_position_delta(coarse_mesh, coarse_band, target_c)
+        new_pos_c, c_pos_up = _position_changes(coarse_mesh, coarse_band, _spread(coarse_mesh, coarse_band, target_c))
         merge_change_dicts(coarse_changes, {"point": c_pos_up})
     if move_coarse < 1.0:
         target_f = curve_c + move_coarse * delta
-        new_pos_f, f_pos_up = _apply_band_position_delta(fine_mesh, fine_band, target_f)
+        new_pos_f, f_pos_up = _position_changes(fine_mesh, fine_band, _spread(fine_mesh, fine_band, target_f))
         merge_change_dicts(fine_changes, {"point": f_pos_up})
         cs_up, _ = mesh_seam_sync.sync_corner_sharpness(sharp_c, fine_mesh, fine_band.seam_rows)
         merge_change_dicts(fine_changes, {"point": cs_up})
@@ -408,31 +384,34 @@ def _stitch_parity_split(
 
 def _blend_1to1_positions(
     host: SeamMesh,
-    part_cur: SeamMesh,
+    part: SeamMesh,
     bands: tuple[RingBand, RingBand],
-    balance: float,
-) -> tuple[NDArray[np.float64], NDArray[np.float64], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    faces: tuple[list[list[int]], list[list[int]]],
+    opts: SeamStitchOptions,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], dict[str, Any], dict[str, Any], dict[str, Any]]:
     band_h, band_p = bands
-    pos_h0 = np.asarray(host.point["position"], dtype=np.float64)
-    pos_p0 = np.asarray(part_cur.point["position"], dtype=np.float64)
-    if balance == 0.0:
-        target = pos_h0[band_h.seam_rows]
-    elif balance == 1.0:
-        target = pos_p0[band_p.seam_rows]
+    pos_h = np.asarray(host.point["position"], dtype=np.float64)
+    pos_p = np.asarray(part.point["position"], dtype=np.float64)
+    target = (1 - opts.balance) * pos_h[band_h.seam_rows] + opts.balance * pos_p[band_p.seam_rows]
+    profile: dict[str, Any] = {}
+    if opts.mode == "combine":
+        pos_h = seam_profile.fit(pos_h, faces[0], band_h, target)
+        pos_p = seam_profile.fit(pos_p, faces[1], band_p, target)
+        pos_h, pos_p, profile = seam_profile.smooth((pos_h, pos_p), bands)
+        profile["_host_band"] = np.concatenate(band_h.rings)
     else:
-        target = (1.0 - balance) * pos_h0[band_h.seam_rows] + balance * pos_p0[band_p.seam_rows]
+        if opts.balance > 0:
+            pos_h = _spread(host, band_h, target)
+        if opts.balance < 1:
+            pos_p = _spread(part, band_p, target)
 
-    h_up: dict[str, dict[str, Any]] = {}
-    p_up: dict[str, dict[str, Any]] = {}
-    new_h = pos_h0
-    if balance > 0.0:
-        new_h, h_pos = _apply_band_position_delta(host, band_h, target)
-        h_up["point"] = h_pos
-    new_p = pos_p0
-    if balance < 1.0:
-        new_p, p_pos = _apply_band_position_delta(part_cur, band_p, target)
-        p_up["point"] = p_pos
-    return new_h, new_p, h_up, p_up
+    h_up: dict[str, Any] = {}
+    p_up: dict[str, Any] = {}
+    if opts.balance > 0:
+        pos_h, h_up["point"] = _position_changes(host, band_h, pos_h)
+    if opts.balance < 1:
+        pos_p, p_up["point"] = _position_changes(part, band_p, pos_p)
+    return pos_h, pos_p, h_up, p_up, profile
 
 
 def stitch_seam_tables(
@@ -442,8 +421,7 @@ def stitch_seam_tables(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Align, blend, unify normals/skin/UVs, and optionally weld `part` onto `host` along a boundary loop."""
     faces_h, faces_p, loop_h, loop_p = _select_and_orient_loops(host, part, opts)
-    ratio = _check_loop_counts(len(loop_h), len(loop_p), mode=opts.mode, check_subd=opts.check_subd)
-    if ratio > 1:
+    if len(loop_h) != len(loop_p):
         return _stitch_parity_split(host, part, (faces_h, faces_p), (loop_h, loop_p), opts)
 
     pos_h0 = np.asarray(host.point["position"], dtype=np.float64)
@@ -461,10 +439,14 @@ def stitch_seam_tables(
         ).max()
     )
 
-    band_h = mesh_seam_sync.bfs_transition_rings(faces_h, loop_h, opts.transition_rings)
-    band_p = mesh_seam_sync.bfs_transition_rings(faces_p, matched_p, opts.transition_rings)
-    new_pos_h, new_pos_p, h_pos_up, p_pos_up = _blend_1to1_positions(
-        host, part_cur, (band_h, band_p), float(opts.balance)
+    if opts.mode == "combine":
+        band_h = seam_profile.band(faces_h, loop_h)
+        band_p = seam_profile.band(faces_p, matched_p)
+    else:
+        band_h = mesh_seam_sync.bfs_transition_rings(faces_h, loop_h, opts.transition_rings)
+        band_p = mesh_seam_sync.bfs_transition_rings(faces_p, matched_p, opts.transition_rings)
+    new_pos_h, new_pos_p, h_pos_up, p_pos_up, profile = _blend_1to1_positions(
+        host, part_cur, (band_h, band_p), (faces_h, faces_p), opts
     )
     merge_change_dicts(host_changes, h_pos_up)
     merge_change_dicts(part_changes, p_pos_up)
@@ -516,8 +498,8 @@ def stitch_seam_tables(
         "warnings": warnings,
         "_seam_rows": (loop_h, matched_p),
     }
-    if opts.mode == "keep_split":
-        return {"changes_host": host_changes, "changes_part": part_changes}, report
+    if opts.mode != "weld":
+        return {"changes_host": host_changes, "changes_part": part_changes}, report | profile
 
     welded_tables, welded_pts, weld_warns = _weld_synced_pair(host_cur, part_cur, loop_h, matched_p, opts)
     report["welded_points"] = welded_pts

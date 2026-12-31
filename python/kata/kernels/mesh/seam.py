@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 _DEGREES_HALF_TURN = 180.0
 _EXPECTED_WELD_LOOP_DROP = 2
-_MAX_NORMAL_ANGLE_DEG = 45.0
+MAX_NORMAL_ANGLE_DEG = 45.0
 _SKIN_WEIGHT_TOL = 1e-3
 _SUBD_LEVEL = 1
 _MIN_CELL_M = 1e-6
@@ -186,8 +186,8 @@ def _normal_angle_check(na: NDArray[np.float64], nb: NDArray[np.float64]) -> tup
         return _DEGREES_HALF_TURN, "degenerate zero-length normal along seam"
     dots = np.clip(np.asarray(np.einsum("ij,ij->i", na, nb), dtype=np.float64), -1.0, 1.0)
     max_angle = float(np.max(np.degrees(np.arccos(dots))))
-    if max_angle > _MAX_NORMAL_ANGLE_DEG:
-        return max_angle, f"normal angle {max_angle:.2f} deg exceeds {_MAX_NORMAL_ANGLE_DEG:.1f} deg"
+    if max_angle > MAX_NORMAL_ANGLE_DEG:
+        return max_angle, f"normal angle {max_angle:.2f} deg exceeds {MAX_NORMAL_ANGLE_DEG:.1f} deg"
     return max_angle, None
 
 

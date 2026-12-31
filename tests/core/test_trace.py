@@ -704,3 +704,23 @@ def test_trace_follows_cap_holes_symmetrize_morph_and_curve_resample(tmp_path: P
     for seen in _trace_variants(cc, tmp_path / "curve"):
         assert seen.trace("guides", [strand_a_new]) == ["g_src", "edit_strand_a", "resamp"]
         assert seen.trace("guides", [strand_b_new]) == ["g_src", "resamp"]
+
+
+def test_mirrored_weld_traces_the_original_part_after_reopening(tmp_path: Path) -> None:
+    lib = toy.library(tmp_path)
+    lower, upper = _tubes(8, 8)
+    left = lower.replace(point={"position": lower.point["position"] + [1, 0, 0]})
+    tip = upper.replace(point={"position": upper.point["position"] + [1, 0, 0]})
+    right, _ = mesh.mirror(left)
+    assert isinstance(right, kata.Geometry)
+    base, _ = mesh.combine(a=left, b=right)
+    c = kata.Character(lib).apply(load, "core", id="base", value=lib.add("a", base, kind="geometry", **toy.ABOUT))
+    c = c.apply(load, "tip", id="end", value=lib.add("b", tip, kind="geometry", **toy.ABOUT))
+    c = c.apply(mesh.combine, "whole", base="core", **{"tip.L": "tip"}, stitch="base", mirror=True)
+    kata.save(c, tmp_path / "joined")
+    reopened = kata.open(tmp_path / "joined", lib, cache=False)
+    extracted = reopened.apply(mesh.extract_faces, "right", geometry="whole", part="tip.R")
+    assert _ids(extracted, "right") == _ids(c, "tip")
+    rim, *_, last = _ids(c, "tip")
+    assert extracted.trace("right", [rim]) == ["base", "end", "combine", "extract_faces"]
+    assert extracted.trace("right", [last]) == ["end", "combine", "extract_faces"]
