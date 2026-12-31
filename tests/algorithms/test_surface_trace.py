@@ -236,7 +236,7 @@ def test_line_across_a_hole_and_beside_a_border_says_so() -> None:
         ([[-1, 0], [1, 0], [1, 1]], {"closed": True, "mirror": True}, "point 0 is 10.0 mm across x = 0"),
         ([[3, 0], [-2, 1], [2, 2]], {"mirror": True}, "point 1 is 20.0 mm across x = 0"),
         ([[0, 0], [1, 0]], {"reach_m": 0}, "reach_m must be positive"),
-        ([[0, 0], [1, 0]], {"follow": "valley"}, "expected `groove` or `ridge`"),
+        ([[0, 0], [1, 0]], {"follow": "valley"}, "'follow' of .* must be one of"),
         ([[0, 0], [1, 0]], {"name": ""}, "name must be"),
     ],
 )
