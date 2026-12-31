@@ -41,7 +41,7 @@ impl Goal<'_> {
 
     /// The fit `x` with a part of the move taken back, first as stiffness alone says and then with the neighbors held
     /// back as well where a triangle would turn over between them.
-    pub(super) fn damp(&self, guard: &Guard, x: &[DVec3]) -> [Vec<DVec3>; 2] {
+    pub(super) fn damp(&self, guard: &Guard, x: &[DVec3]) -> Result<[Vec<DVec3>; 2], String> {
         let start = &self.cage.positions;
         let ends = guard.ends([start, x]);
         let moves: Vec<_> = start.iter().zip(x).map(|(p, q)| p.distance(*q)).collect();
@@ -54,12 +54,12 @@ impl Goal<'_> {
         loop {
             let part = self.kept(&moves, &edges, &slack);
             let mut next: Vec<_> = (0..x.len()).map(|i| start[i].lerp(x[i], part[i])).collect();
-            self.locks.project(start, &mut next);
+            self.project_from_start(&mut next)?;
             let mut tight = guard.between(&ends, &next);
             tight.retain(|&i, _| slack[i] > LEAST_SLACK);
             let damped = damped.get_or_insert_with(|| next.clone());
             if tight.is_empty() {
-                return [std::mem::take(damped), next];
+                return Ok([std::mem::take(damped), next]);
             }
             for i in tight.into_keys() {
                 slack[i] = slack[i].min(2.) / 2.;

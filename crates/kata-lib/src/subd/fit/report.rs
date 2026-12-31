@@ -31,7 +31,7 @@ pub(super) const SHORT: &str = "the surface does not reach";
 /// Multiple of its tolerance beyond which a curve is worth a word.
 pub(super) const OVER: f64 = 1.25;
 /// Part of their distance on the start at which points crowd together along a curve.
-const CROWDED: f64 = 0.2;
+pub(super) const CROWDED: f64 = 0.2;
 /// Times larger or smaller beyond which the size of the start rather says that the units differ.
 const MUCH: f64 = 3.;
 /// The same for one curve against the others.

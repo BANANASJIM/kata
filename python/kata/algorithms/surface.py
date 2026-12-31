@@ -1524,7 +1524,11 @@ def subd_fit(  # noqa: PLR0913
 
     Where curves cover most of the start, it is first scaled, turned and moved to them as a whole; `size` sets the
     factor. With `fixed` it scales the free part about the centre of the fixed boundary. `mirror` is for a cage that is
-    the same on both sides of x = 0. Give one side and the midline.
+    the same on both sides of x = 0. Give one side and the midline. Mirrored pairs stay on their own sides during
+    the pull. Where the target would crowd a row against the midline, the fit can leave a wider groove. Guide the
+    row with a curve to bring it closer. A rigid boundary moves as a group and can stop short of a guide when
+    its inner edge reaches the mirror plane. If `separate` asks for more clearance than fits on that side,
+    check `report["constraints"]["groups"]["separate"]` for the points still too close.
 
     **Target.** Each place goes to the nearest one that faces the same way, unless that belongs to another part of the
     cage. On a thin part, such as an ear, a curve can slip to the other side for a part of its length. Where that can be
