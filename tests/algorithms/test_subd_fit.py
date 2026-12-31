@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from kata import Geometry
-from kata.algorithms import mesh, shape, surface
+from kata.algorithms import mesh, shape, surface, topology
 
 
 def _tent_grid(n: int = 7, step: float = 0.01) -> Geometry:
@@ -106,6 +106,49 @@ def test_subd_fit_meets_seal_with_mirror_and_named_edge_regions() -> None:
     assert measured["meets"][0]["max_gap_m"] < 5e-4
 
 
+@pytest.mark.parametrize(("shape", "n", "paired"), [("lip", 13, True), ("lid", 11, True), ("lip", 7, False)])
+def test_clearing_the_cage_does_not_open_a_closed_rim(shape: str, n: int, *, paired: bool) -> None:
+    def sheets(count: int, gap: float) -> Geometry:
+        u = np.linspace(-1, 1, count)
+        rim = 0.8 * np.cos(4 * u) if shape == "lip" else 2 * (1 - u**2)
+        sides = {}
+        for sign in (1, -1):
+            rows = [
+                np.column_stack(
+                    (18 * u, rim + sign * (gap / 2 + 9 * t), 2 * (1 - u**2) - t**2 * (3 if sign == 1 else 2))
+                )
+                for t in np.linspace(0, 1, 5)[::sign]
+            ]
+            sides["upper" if sign == 1 else "lower"] = surface.subd_cage(np.asarray(rows) * 0.001)
+        cage, _ = mesh.combine(**sides, order=["upper", "lower"])
+        assert isinstance(cage, Geometry)
+        return cage
+
+    cage, target = sheets(n, 1.6), sheets(25, 0.0)
+    ids = cage.point["id"].reshape(2, 5, n)
+    a, b = ids[0, 0].tolist(), ids[1, -1].tolist()
+    if paired:
+        tolerance = 0.0002
+        seal = {"a": a, "b": b, "mode": "seal", "gap_m": 0.0, "tolerance_m": tolerance}
+        fitted, report = surface.subd_fit(cage, target, settings={"backend": "cpu", "meets": [seal]})
+    else:
+        tolerance = 0.00015
+        points = sheets(n, 0.0).point["position"][:n].tolist()
+        curves = {
+            k: {"start": row, "points": points, "tolerance_m": tolerance} for k, row in (("top", a), ("bottom", b))
+        }
+        fitted, report = surface.subd_fit(cage, target, settings={"backend": "cpu", "mirror": True, "curves": curves})
+    skin = surface.subd_evaluate(fitted, level=2)[0]
+    p = skin.point["position"][: 10 * n].reshape(2, 5, n, 3)
+    gap = np.linalg.norm(p[0, 0] - p[1, -1], axis=1).max()
+    assert gap <= tolerance
+    if paired:
+        assert report["meets"][0]["max_gap_m"] == pytest.approx(gap, abs=1e-8)
+        assert not report["crossings"]
+    assert report["cage_crossings"]
+    assert not len(mesh.intersecting_faces(skin)["crossing"])
+
+
 def test_subd_fit_meets_clear_enforces_minimum_gap_without_crossing() -> None:
     rows = np.array([[[x * 0.01, y * 0.01, 0.0] for x in range(5)] for y in range(5)], dtype=np.float32)
     rows[2, :, 1] = 0.011  # Close to row 1 (y = 0.010).
@@ -126,7 +169,7 @@ def test_subd_fit_meets_clear_enforces_minimum_gap_without_crossing() -> None:
 def test_subd_fit_meets_validation_errors() -> None:
     cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0.0] for x in range(4)] for y in range(4)])
     ids = cage.point["id"].reshape(4, 4)
-    with pytest.raises(TypeError, match="meets must be a sequence"):
+    with pytest.raises(TypeError, match=r"settings.meets.*must be a sequence"):
         surface.subd_fit(cage, settings={"meets": {"a": ids[0].tolist(), "b": ids[1].tolist()}})
     with pytest.raises(ValueError, match="mode"):
         surface.subd_fit(cage, settings={"meets": [{"a": ids[0].tolist(), "b": ids[1].tolist(), "mode": "glue"}]})
@@ -237,12 +280,49 @@ def test_subd_fit_mirror_mirrors_one_sided_region_settings() -> None:
     np.testing.assert_array_equal(pos_t, pos_t[:, ::-1] * [-1, 1, 1])
 
 
-def test_subd_fit_and_measure_audit_control_cage_self_intersections() -> None:
+def _two_sheets() -> Geometry:
     lower = surface.subd_cage([[[x * 0.01, y * 0.01, 0.0] for x in range(5)] for y in range(5)])
     upper = surface.subd_cage([[[x * 0.01 + 0.0035, y * 0.01 + 0.0035, 0.008] for x in range(5)] for y in range(5)])
     cage, _ = mesh.combine(lower=lower, upper=upper)
     assert isinstance(cage, Geometry)
+    return cage
 
+
+def test_curve_pull_keeps_the_cage_clear_of_the_other_sheet() -> None:
+    cage = _two_sheets()
+    ids = cage.point["id"]
+    row = slice(10, 15)
+    line = {"start": ids[row].tolist(), "points": [[0, 0.02, 0.006], [0.04, 0.02, 0.006]]}
+    fixed = np.delete(ids, row).tolist()
+    settings = {"curves": {"ridge": line}, "fixed": fixed, "settle": True, "tolerance_m": 1e-4}
+    fitted, report = surface.subd_fit(cage, settings=settings)
+    np.testing.assert_array_equal(
+        np.delete(fitted.point["position"], row, 0), np.delete(cage.point["position"], row, 0)
+    )
+    assert np.all((fitted.point["position"][row, 2] > 0.006) & (fitted.point["position"][row, 2] < 0.008))
+    assert not len(mesh.intersecting_faces(fitted)["crossing"])
+    assert report["cage_crossings"] == report["crossings"] == []
+    measured = surface.subd_measure(fitted, start=cage, settings=settings)
+    assert measured["curves"]["ridge"]["max_m"] == pytest.approx(report["curves"]["ridge"]["max_m"])
+
+
+def test_partial_stiffness_keeps_a_control_from_poking_through_the_other_sheet() -> None:
+    cage = _two_sheets()
+    stiffness = np.zeros(len(cage.point["id"]))
+    stiffness[37] = 0.92
+    start = cage.replace(point={"stiffness": stiffness})
+    target = cage.replace(point={"position": cage.point["position"] + [0, 0, 0.009]})
+    settings = {"backend": "cpu", "regions": {key: {"target": key} for key in ("lower", "upper")}}
+    fitted, report = surface.subd_fit(start, target, settings=settings)
+    z = fitted.point["position"][:, 2]
+    assert z[12] == pytest.approx(0.009)
+    assert z[12] < z[37] < 0.010
+    assert not len(mesh.intersecting_faces(fitted)["crossing"])
+    assert report["cage_crossings"] == report["crossings"] == report["folded_face_ids"] == []
+
+
+def test_subd_fit_and_measure_audit_control_cage_self_intersections() -> None:
+    cage = _two_sheets()
     pos0 = cage.point["position"]
     ids0 = cage.point["id"]
     lower_mask = np.isclose(pos0[:, 2], 0.0)
@@ -506,3 +586,13 @@ def test_subd_fit_off_target_curves_skips_uncovered_back_on_partial_curved_targe
         for result in (brep, bmeas):
             assert [e["curve"] for e in result["off_target_curves"]] == ["front"]
             assert any("off the target surface" in w and "front" in w for w in result.get("warnings", []))
+
+
+def test_a_point_pull_keeps_the_fourth_corner_on_its_side_of_the_diagonal() -> None:
+    cage = Geometry.polygons([[0, 0, 0], [0.01, 0, 0], [0.01, 0.01, 0], [0, 0.01, 0]], range(4), 4)
+    settings = {"points": {0: [0.0052, 0.0052, 0]}, "fixed": [1, 2, 3], "tolerance_m": 0.0001, "settle": True}
+    result, report = surface.subd_fit(cage, settings=settings)
+    assert result.point["position"][0, 0] > 0.004
+    np.testing.assert_array_equal(result.point["position"][1:], cage.point["position"][1:])
+    assert report["folded_face_ids"] == []
+    assert topology.cage_topology(result)["nonconvex_face_ids"] == []

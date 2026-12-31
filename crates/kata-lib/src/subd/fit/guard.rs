@@ -2,6 +2,7 @@
 use super::{Cage, Edge, Goal, Grid, Site, Surface, apply, double, float, held::Tight, meets::Meet, report};
 use glam::DVec3;
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 /// Edges of the cage around a place that would turn over within which the others slow down for it, and how often a step
 /// is halved there before the place stops.
@@ -43,6 +44,14 @@ impl Orientation {
 
 pub(in crate::subd) fn preserves_faces(faces: &[Vec<usize>], x: &[DVec3], y: &[DVec3]) -> bool {
     !faces.iter().any(|face| Orientation::Step.reversed(face, x, y))
+}
+
+/// A turn can reverse across the other diagonal without reversing either triangle of the drawing.
+fn nonconvex(face: &[usize], points: &[DVec3]) -> bool {
+    let &[a, b, c, d] = face else { return false };
+    crate::topology::nonconvex_corners([a, b, c, d].map(|i| double(float(points[i]))))
+        .next()
+        .is_some()
 }
 
 /// Note a face that would turn over at each of the controls that move it.
@@ -119,6 +128,70 @@ const fn opposite(face: &[usize]) -> [usize; 4] {
 }
 
 impl Goal<'_> {
+    /// A curve or partial stiffness can leave controls through the opposite wall while their limit surface
+    /// stays clear. Move only those controls towards their own limit points, as little as clears the cage.
+    pub(super) fn clear_cage(&self, look: &report::Look) -> Result<Option<Vec<DVec3>>, String> {
+        if self.targets.is_empty() && self.lines.is_empty() {
+            return Ok(None);
+        }
+        let crossed = look.cage_crossings(self)?;
+        if crossed.iter().all(|c| c.on_start) {
+            return Ok(None);
+        }
+        let (grid, x) = (look.grid, look.x);
+        let positions = grid.surface.positions(x);
+        let mut moves = vec![DVec3::ZERO; x.len()];
+        for &face in crossed.iter().filter(|c| !c.on_start).flat_map(|c| &c.faces) {
+            for &i in &self.cage.faces[face] {
+                moves[i] = self.free[i] * (positions[i] - x[i]) * self.compliance[i];
+                if let Some(twins) = &self.twins {
+                    moves[twins.of(i)] = super::twins::flip(moves[i]);
+                }
+            }
+        }
+        for (i, sites) in look.tracks.iter().enumerate() {
+            let moves_line = sites
+                .iter()
+                .any(|(_, _, site)| site.row.iter().any(|&(j, _)| moves[j] != DVec3::ZERO));
+            if moves_line
+                && self
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .any(|(j, line)| i != j && self.lines[i].coincides(line))
+            {
+                return Ok(None);
+            }
+        }
+        let guard = Guard::new(self, grid, grid, true);
+        let folded = self.turned_back(&grid.surface, x);
+        let walls = super::crossings::Triangles::new(&self.cage.faces, |i| i, |_, _| true)?;
+        for halves in (0..=HALVINGS).rev() {
+            let dx: Vec<_> = moves.iter().map(|d| *d / f64::from(1_u32 << halves)).collect();
+            let mut step = guard.careful(x, &positions, &dx, StepLimit::Settle(&folded));
+            rounded(&mut step.x);
+            if walls.pairs(&step.x).is_empty() {
+                for meet in &guard.meets {
+                    for pair in &meet.pairs {
+                        let miss = |p| meet.violation(pair, apply(&pair.row_diff, p));
+                        if miss(&step.x) > pair.tolerance.max(miss(x)) {
+                            return Ok(None);
+                        }
+                    }
+                }
+                let next = report::Look::new(self, grid, look.sites, &step.x)?;
+                if self
+                    .crossings(&next, &grid.surface.positions(&step.x))?
+                    .iter()
+                    .all(|c| c.on_start)
+                {
+                    return Ok(Some(step.x));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Cage faces beside a hard constraint, where a pull without room turns triangles over. Elsewhere narrow rows, as of
     /// lids and lips, fold on the way to their curves and open again, or roll through more than a right angle.
     pub(super) fn beside_constraints(&self, sites: &[Site], steps: usize) -> Vec<bool> {
@@ -148,12 +221,13 @@ impl Goal<'_> {
     }
 
     /// Keep the slowdown around a new crossing out of the rows that have to reach a guide.
-    pub(super) fn free_walls(&self, sites: &[Site]) -> Vec<bool> {
-        self.beside_constraints(sites, SLOWER)
-            .into_iter()
-            .zip(&self.owner)
-            .map(|(near, &patch)| !near && self.patches[patch].weight > 0.)
-            .collect()
+    pub(super) fn free_walls(&self, sites: &[Site]) -> Result<super::crossings::Triangles, String> {
+        let near = self.beside_constraints(sites, SLOWER);
+        super::crossings::Triangles::new(
+            &self.cage.faces,
+            |f| f,
+            |_, f| !near[f] && self.patches[self.owner[f]].weight > 0.,
+        )
     }
 
     fn orientation(&self, face: usize) -> Orientation {
@@ -208,6 +282,7 @@ pub(super) struct Guard<'a, 'c> {
     output: &'a Surface,
     start: Saved,
     meets: Vec<Meet>,
+    edges: OnceLock<BTreeSet<Edge>>,
 }
 
 fn contributors(surface: &Surface, face: &[usize]) -> impl Iterator<Item = usize> {
@@ -237,6 +312,7 @@ impl<'a, 'c> Guard<'a, 'c> {
             output,
             start: Saved::new(output, goal.rest.clone()),
             meets,
+            edges: OnceLock::new(),
         }
     }
 
@@ -244,6 +320,11 @@ impl<'a, 'c> Guard<'a, 'c> {
         let cage = self.goal.cage;
         let checked = |face: &usize| self.everywhere || self.goal.constrained[*face];
         let mut tight = folding_controls(cage, &self.grid.surface, (x, next), (pos, at), checked);
+        for (i, face) in cage.faces.iter().enumerate() {
+            if checked(&i) && nonconvex(face, next) && !nonconvex(face, x) {
+                blame(&mut tight, i, face.iter().copied());
+            }
+        }
         if let StepLimit::Settle(folded) = limit {
             let mut new = self.goal.turned_back(self.output, next);
             new.retain(|face| !folded.contains(face));
@@ -290,7 +371,9 @@ impl<'a, 'c> Guard<'a, 'c> {
         };
         let mut tight = Tight::new();
         for (i, face) in self.goal.cage.faces.iter().enumerate() {
-            if turned(face, |shape| &shape.controls) {
+            if turned(face, |shape| &shape.controls)
+                || (nonconvex(face, &now.controls) && ends.shapes.iter().all(|s| !nonconvex(face, &s.controls)))
+            {
                 blame(&mut tight, i, face.iter().copied());
             }
         }
@@ -331,13 +414,12 @@ impl<'a, 'c> Guard<'a, 'c> {
             StepLimit::Guides | StepLimit::Settle(_) => vec![1.; x.len()],
         };
         let cage = self.goal.cage;
-        let edges = std::cell::LazyCell::new(|| cage.edges());
-        let crossings = |controls: &[DVec3]| super::crossings::pairs(cage, controls, &self.goal.free_faces);
-        let prior = std::cell::LazyCell::new(|| crossings(x));
+        let walls = &self.goal.free_faces;
+        let prior = std::cell::LazyCell::new(|| walls.pairs(x));
         let mut because = Tight::new();
         for round in 0.. {
             if round > 0 || matches!(limit, StepLimit::Distance(_)) {
-                slow_neighbors(&edges, &mut part);
+                slow_neighbors(self.edges.get_or_init(|| cage.edges()), &mut part);
                 if let Some(twins) = &self.goal.twins {
                     twins.limit(&mut part);
                 }
@@ -351,7 +433,7 @@ impl<'a, 'c> Guard<'a, 'c> {
             // Opposing faces can pass through each other without either turning over. Where separate target
             // pieces intersect, let the pull finish so it can release the affected patch as a whole.
             if tight.is_empty() && matches!(limit, StepLimit::Distance(_)) {
-                for (pair, point) in crossings(&next) {
+                for (pair, point) in walls.pairs(&next) {
                     if self.goal.beside_seam(point) || prior.contains_key(&pair) {
                         continue;
                     }

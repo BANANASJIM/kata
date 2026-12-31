@@ -177,6 +177,7 @@ def test_curve_set_rejects_cycles_and_empty_names(tmp_path: Path) -> None:
         {"line": {"points": [[0, 2, 0], ["4", "2", "0"]]}},
         {"line": {"points": [[0, 2, 0], [4, 2, 0]], "at": [1]}},
         {"line": {"points": [[0, 2, 0], [4, 2, 0]], "fold": "yes"}},
+        {"line": {"points": [[0, 2, 0], [4, 2, 0]], "tolerance_m": 0}},
         {"line": {"points": [[0, 2, 0], [4, 2, 0]], "extra": True}},
         {"line": {"curve": None}},
         {"line": {"points": [[0, 2, 0], "missing"]}},

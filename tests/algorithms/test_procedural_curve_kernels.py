@@ -291,7 +291,7 @@ def test_procedural_kernels_compose_in_character_dag(tmp_path: Path) -> None:
     assert "guide_index" in strands_val.point
     assert "curve_normal" in aligned_val.point
 
-    with pytest.raises(ValueError, match="count must be at least 1"):
+    with pytest.raises(ValueError, match=r"count.*scatter_points.*integer >= 1.*got 0"):
         surface.scatter_points(sheet, count=0)
 
     # Inline Geometry passed to hybrid `Geometry | ArrayLike` input must raise canonical Refused, not TypeError.

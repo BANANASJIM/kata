@@ -295,15 +295,21 @@ def _edit(cage: Geometry, name: str, **params: Any) -> tuple[Geometry, dict[str,
 
 @query(id="cage_topology")
 def cage_topology(cage: Geometry) -> dict[str, Any]:
-    """Audit polygon cage topology, quality, and defects by stable ID without throwing on topology faults.
+    """Report cage topology, quad quality and nonconvex quads by stable ID.
 
     Reports boundary loops, interior valences, irregular poles (with touching `regions` when `face["region/*"]`
     columns exist), explicit triangle/quad/ngon counts, quad aspect/skew stats, and `valid` with
-    `non_manifold_edges` and `flipped_faces`.
+    `non_manifold_edges` and `flipped_faces`. Topology faults appear in the report without raising an exception.
+
+    `nonconvex_face_ids` lists each quad with a concave or flat corner in face order. At such a corner the turn
+    has a nonpositive dot product with the sum of the four corner normals. `nonconvex_sites` gives each `face_id`,
+    the mean of its four positions in metres (`at_m`) and the `point_ids` of the offending corners. This is
+    independent of winding and does not change `valid`. Pass the face IDs to `mesh.locate` for a view.
 
     >>> from kata import Geometry
-    >>> cage_topology(Geometry.polygons([[0,0,0],[1,0,0],[0,1,0]], [0,1,2]))["points"]
-    3
+    >>> quad = Geometry.polygons([[0,0,0], [2,0,0], [0.5,0.5,0], [0,2,0]], [0,1,2,3], 4, face_ids=[42])
+    >>> cage_topology(quad)["nonconvex_face_ids"]
+    [42]
     """
     return native.cage_topology(_arrays(cage))
 

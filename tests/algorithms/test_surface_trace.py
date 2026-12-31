@@ -235,7 +235,7 @@ def test_line_across_a_hole_and_beside_a_border_says_so() -> None:
         ([[0, 0], [1, 0], [1, 1], [0, 0]], {"closed": True}, "repeats the first"),
         ([[-1, 0], [1, 0], [1, 1]], {"closed": True, "mirror": True}, "point 0 is 10.0 mm across x = 0"),
         ([[3, 0], [-2, 1], [2, 2]], {"mirror": True}, "point 1 is 20.0 mm across x = 0"),
-        ([[0, 0], [1, 0]], {"reach_m": 0}, "reach_m must be positive"),
+        ([[0, 0], [1, 0]], {"reach_m": 0}, "reach_m.*finite real number > 0"),
         ([[0, 0], [1, 0]], {"follow": "valley"}, "'follow' of .* must be one of"),
         ([[0, 0], [1, 0]], {"name": ""}, "name must be"),
     ],
@@ -637,7 +637,7 @@ def test_curve_fit_chooses_controls_and_gathers_them_at_a_turn() -> None:
     assert len(surface.curve_fit(bend, "k", tolerance_m=0.05)["curve"]["order"]) < len(names)
     with pytest.raises(ValueError, match="give controls as one name"):
         surface.curve_fit(bend, ["a", "b"], tolerance_m=0.01)
-    with pytest.raises(ValueError, match="tolerance_m must be positive"):
+    with pytest.raises(ValueError, match=r"tolerance_m.*finite real number > 0"):
         surface.curve_fit(bend, "a", tolerance_m=0)
 
 

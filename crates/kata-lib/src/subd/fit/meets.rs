@@ -49,6 +49,15 @@ pub(super) struct Meet {
     pub(super) pairs: Vec<Pair>,
 }
 
+impl Meet {
+    pub(super) fn violation(&self, pair: &Pair, diff: DVec3) -> f64 {
+        match self.mode {
+            Mode::Seal => (diff - pair.normal * self.gap_m).length(),
+            Mode::Clear => (self.gap_m - diff.dot(pair.normal)).max(0.0),
+        }
+    }
+}
+
 fn validate_chain(
     vertices: &[usize],
     cage: &Cage,
@@ -358,10 +367,7 @@ impl Goal<'_> {
                     let diff = pa - pb;
                     let signed = diff.dot(pair.normal);
                     let gap = diff.length();
-                    let violation = match meet.mode {
-                        Mode::Seal => (diff - pair.normal * meet.gap_m).length(),
-                        Mode::Clear => (meet.gap_m - signed).max(0.0),
-                    };
+                    let violation = meet.violation(pair, diff);
                     let rounding = f64::from(f32::EPSILON) * pa.length().max(pb.length()).max(1.0) * 4.0;
                     if signed < -rounding {
                         crossings += 1;
@@ -393,10 +399,7 @@ pub(super) fn tighten(meets: &[Meet], x: &[DVec3], firm: &mut [Vec<f64>], still:
     for (meet, firms) in meets.iter().zip(firm.iter_mut()) {
         for (pair, f) in meet.pairs.iter().zip(firms.iter_mut()) {
             let diff = apply(&pair.row_diff, x);
-            let violation = match meet.mode {
-                Mode::Seal => (diff - pair.normal * meet.gap_m).length(),
-                Mode::Clear => (meet.gap_m - diff.dot(pair.normal)).max(0.0),
-            };
+            let violation = meet.violation(pair, diff);
             any_short |= lines::tighten(f, violation / pair.tolerance, pair.pull, still);
         }
     }

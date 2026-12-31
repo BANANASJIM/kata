@@ -663,6 +663,7 @@ def test_cage_topology_quality_and_counts() -> None:
     assert report["flipped_faces"] == []
     assert (report["tri_count"], report["quad_count"], report["ngon_count"]) == (0, 16, 0)
     assert report["non_quad_face_ids"] == []
+    assert report["nonconvex_face_ids"] == report["nonconvex_sites"] == []
     assert report["max_valence"] == 4
     assert report["quad_aspect_p95"] == pytest.approx(1.0)
     assert report["quad_aspect_max"] == pytest.approx(1.0)
@@ -719,12 +720,36 @@ def test_cage_topology_quality_and_counts() -> None:
     mixed_rep = topo.cage_topology(mixed)
     assert (mixed_rep["tri_count"], mixed_rep["quad_count"], mixed_rep["ngon_count"]) == (1, 1, 1)
     assert mixed_rep["non_quad_face_ids"] == [502, 503]
+    assert mixed_rep["nonconvex_face_ids"] == []
+
+
+@pytest.mark.parametrize("corners", [[0, 1, 2, 3], [1, 2, 3, 0], [3, 2, 1, 0]])
+def test_cage_topology_locates_a_concave_corner_in_either_winding(corners: list[int]) -> None:
+    face_id = 2**63 + 7
+    cage = kata.Geometry.polygons(
+        [[2, 0, 0], [2, 2, 0], [2, 0.5, 0.5], [2, 0, 2]], corners, 4, point_ids=[15, 29, 83, 67], face_ids=[face_id]
+    )
+    report = topo.cage_topology(cage)
+    assert report["valid"]
+    assert not report["flipped_faces"]
+    assert report["nonconvex_face_ids"] == [face_id]
+    assert report["nonconvex_sites"] == [{"face_id": face_id, "at_m": [2, 0.625, 0.625], "point_ids": [83]}]
+
+
+def test_cage_topology_flags_flat_and_crossed_quads_once_in_face_order() -> None:
+    flat = [[0, 0, 0], [1, 0, 0], [2, 0, 0], [0, 2, 0]]
+    warped = [[3, 0, 0], [4, 0, 0], [4, 1, 1], [3, 1, 0]]
+    crossed = [[5, 0, 0], [6, 1, 0], [5, 1, 0], [6, 0, 0]]
+    cage = kata.Geometry.polygons(flat + warped + crossed, np.arange(12), 4, face_ids=[91, 52, 13])
+    report = topo.cage_topology(cage)
+    assert report["nonconvex_face_ids"] == [91, 13]
+    assert [site["point_ids"] for site in report["nonconvex_sites"]] == [[1], [8, 9, 10, 11]]
 
 
 def test_cage_topology_non_throwing_defects_and_pole_regions() -> None:
-    # Non-manifold edge (3 quads sharing edge 10-11) does not throw.
+    # Three quads share edge 10-11. The third also has a concave corner.
     nm = kata.Geometry.polygons(
-        [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0], [-1, 1, 0], [-1, 0, 0], [0, 1, 1], [0, 0, 1]],
+        [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0], [-1, 1, 0], [-1, 0, 0], [0, 0.25, 0.25], [0, 0, 1]],
         [[0, 3, 2, 1], [0, 1, 4, 5], [0, 1, 6, 7]],
         4,
         point_ids=np.arange(10, 18, dtype=np.uint64),
@@ -734,6 +759,7 @@ def test_cage_topology_non_throwing_defects_and_pole_regions() -> None:
     assert nm_rep["valid"] is False
     assert nm_rep["non_manifold_edges"] == [[10, 11]]
     assert nm_rep["quad_count"] == 3
+    assert nm_rep["nonconvex_face_ids"] == [102]
 
     # Flipped face in a 2x2 quad grid does not throw and pinpoints the minority reversed face ID.
     flipped_corners = _grid(3).corner["point"].copy().reshape(4, 4)
@@ -743,6 +769,7 @@ def test_cage_topology_non_throwing_defects_and_pole_regions() -> None:
     assert flip_rep["valid"] is False
     assert flip_rep["non_manifold_edges"] == []
     assert flip_rep["flipped_faces"] == [703]
+    assert flip_rep["nonconvex_face_ids"] == []
 
     # Pinch vertex (bow-tie of two triangles) is reported invalid without throwing.
     pinch = kata.Geometry.polygons(

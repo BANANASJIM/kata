@@ -35,6 +35,17 @@ pub fn quad_quality(pts: [DVec3; 4]) -> (f64, f64) {
     (aspect, max_skew)
 }
 
+/// Corners that turn back or lie flat in the plane perpendicular to the sum of the corner normals.
+pub(crate) fn nonconvex_corners(p: [DVec3; 4]) -> impl Iterator<Item = usize> {
+    // The cross of the diagonals is half the sum of the four corner normals.
+    let normal = (p[2] - p[0]).cross(p[3] - p[1]);
+    (0..4).filter(move |&i| {
+        let next = p[(i + 1) % 4] - p[i];
+        let prev = p[(i + 3) % 4] - p[i];
+        next.cross(prev).dot(normal) <= 0.0
+    })
+}
+
 /// The undirected key of the edge between two vertices.
 #[must_use]
 pub fn edge_key<T: Ord>(a: T, b: T) -> (T, T) {

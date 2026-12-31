@@ -1027,12 +1027,11 @@ def test_curves_read_off_a_cage_pull_the_start_to_it() -> None:
     assert found["warnings"] == []
     # As few as that takes, of the 29 there are.
     assert len(found["curves"]) < 15
-    # Lines with a name pair by it, the others say their points, and one side is enough.
     for name, spec in found["curves"].items():
         if name not in drawn:
-            assert ("start" in spec) == (f"region/{name}" not in cage.edge)
+            assert spec["start"]
             assert "side.R" not in name
-            if "start" in spec:
+            if f"region/{name}" not in cage.edge:
                 assert name == f"{spec['start'][0]}-{spec['start'][1]}"
                 columns = [cage.point["id"].tolist().index(point) % 24 for point in spec["start"]]
                 assert max(columns) <= 12
@@ -1625,7 +1624,7 @@ def test_subd_measure_at_attributes_local_bump_poles_and_creases() -> None:
 
     with pytest.raises(ValueError, match="unknown cage point ID"):
         surface.subd_measure(base, at=999999)
-    with pytest.raises(ValueError, match="radius_m must be finite and positive"):
+    with pytest.raises(ValueError, match=r"at.radius_m.*finite real number > 0"):
         surface.subd_measure(base, at={"point": center_id, "radius_m": 0.0})
 
 
@@ -1811,7 +1810,7 @@ def test_point_goals_limit_reach_and_avoid_redundant_curves() -> None:
     assert found["max_m"] < 1e-6
     with pytest.raises(ValueError, match="duplicate limit point goal"):
         surface.subd_fit(cage, settings={"points": {ids[12]: goal, str(ids[12]): goal}})
-    with pytest.raises(ValueError, match="finite position"):
+    with pytest.raises(ValueError, match=r"settings.points.*finite real number"):
         surface.subd_fit(cage, settings={"points": {ids[12]: [0, 0, np.nan]}})
     with pytest.raises(TypeError, match="integer IDs"):
         surface.subd_measure(cage, at={"face": True})
@@ -1904,6 +1903,100 @@ def test_subd_fit_boundary_locks_reject_invalid_groups(locks: object, reason: st
     cage = cage.replace(edge={"region/empty": np.zeros(len(cage.edge["point"]), dtype=bool)})
     with pytest.raises((TypeError, ValueError), match=rf"boundary_locks.*{reason}"):
         surface.subd_fit(cage, settings={"points": {int(cage.point["id"][8]): [0, 0.03, 0.06]}}, boundary_locks=locks)
+
+
+def test_subd_curves_replays_ordered_ids_and_tags_without_edge_regions() -> None:
+    cage = _short_tube()
+    ids = cage.point["id"].reshape(5, 8)
+    # A different start and direction from the edge tag, and an open path whose ends share an edge.
+    ring = ids[2, [3, 2, 1, 0, 7, 6, 5, 4, 3]].tolist()
+    arc = ids[3, ::-1]
+    lines = {"region/middle": ring, "arc": arc, "border": "region/rim"}
+    limits = {"default": 0.001, "middle": 0.0002}
+    found = surface.subd_curves(cage, lines, tolerance_m=limits)
+    curves = json.loads(json.dumps(found["curves"]))
+    assert set(found["added"]) == set(curves) == {"middle", "arc", "border"}
+    assert curves["middle"]["start"] == ring
+    assert curves["middle"]["curve"]["closed"]
+    assert curves["middle"]["tolerance_m"] == pytest.approx(0.0002)
+    assert curves["arc"]["start"] == arc.tolist()
+    assert not curves["arc"]["curve"]["closed"]
+    assert curves["border"]["start"] == surface.subd_curves(cage, "rim")["curves"]["rim"]["start"]
+    selected = surface.subd_curves(cage, {"border": {"union": ["rim"]}}, tolerance_m=limits["default"])
+    assert selected["curves"]["border"]["curve"] == curves["border"]["curve"]
+    bare = cage.replace(edge={"region/middle": None, "region/rim": None})
+    assert surface.subd_curves(bare, {"middle": ring}, tolerance_m=limits)["curves"]["middle"] == curves["middle"]
+    _, report = surface.subd_fit(bare, settings={"curves": curves})
+    assert {name: c["start"] for name, c in report["curves"].items()} == dict.fromkeys(curves, "chain")
+
+
+def test_subd_curves_rejects_unusable_paths_even_before_adaptive_selection() -> None:
+    cage = _short_tube()
+    a, b, c = cage.point["id"][:3].tolist()
+    for line, reason in (
+        ([], "at least two"),
+        ([a], "at least two"),
+        ([a, a], "twice in a row"),
+        ([a, b, a], "edge twice"),
+        ([a, c], "follow cage edges"),
+        ([a, 2**64], "unknown cage point ID"),
+        ([a, True], "integer IDs"),
+        ([a, "rim"], "not both"),
+    ):
+        with pytest.raises((TypeError, ValueError), match=f"track.*{reason}"):
+            surface.subd_curves(cage, {"track": line}, start=cage)
+    with pytest.raises(ValueError, match="duplicate name"):
+        surface.subd_curves(cage, {"rim": [a, b], "region/rim": [b, c]})
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_subd_curves_counts_the_closing_point_once(direction: int) -> None:
+    start = _short_tube()
+    positions = start.point["position"].copy()
+    positions[:, [0, 2]] *= 1.04
+    laid = start.replace(point={"position": positions})
+    patch = np.zeros(len(start.face["id"]), dtype=bool)
+    patch[8:10] = True
+    tagged = start.replace(face={"region/patch": patch})
+    ids = start.point["id"].reshape(5, 8)[2, ::direction]
+    for offset in range(len(ids)):
+        ring = np.roll(ids, offset).tolist()
+        ring.append(ring[0])
+        lines = {"ring": ring}
+        found = surface.subd_curves(
+            laid, lines, start=start, settings={"mirror": True}, tolerance_m={"default": 0.01, "ring": 0.0005}
+        )
+        assert found["added"] == ["ring"]
+        assert found["curves"]["ring"]["start"] == ring
+        assert found["max_m"] < 0.0005
+        read = surface.subd_curves(tagged, lines, tolerance_m={"default": 0.001, "patch": 0.0001})
+        # The patch touches three of the eight points, regardless of the first edge.
+        assert read["curves"]["ring"]["tolerance_m"] == pytest.approx((3 * 0.0001 + 5 * 0.001) / 8)
+
+
+@pytest.mark.parametrize("given", [False, True])
+def test_subd_curves_reserves_requested_and_existing_names(*, given: bool) -> None:
+    start = surface.subd_cage([[[x * 0.01, y * 0.01, 0] for x in range(5)] for y in range(5)])
+    start = start.replace(point={"id": np.arange(25, dtype=np.uint64)})
+    positions = start.point["position"].copy()
+    positions[12, 2], positions[7, 2] = 0.004, 0.002
+    laid = start.replace(point={"position": positions})
+    prior = {"points": [[0, 0, 0], [0.02, 0, 0], [0.04, 0, 0]], "start": [0, 1, 2, 3, 4]}
+    curves = {"2-7": prior} if given else {}
+    lines = {} if given else {"2-7": [10, 11, 12, 13, 14]}
+    found = surface.subd_curves(laid, lines, start=start, settings={"curves": curves}, tolerance_m=0.0004)
+    result = found["curves"]
+    if given:
+        assert result["2-7"] == prior
+    else:
+        assert result["2-7"]["start"] == lines["2-7"]
+    assert set(found["added"]) == result.keys() - curves.keys()
+    assert any(result[name]["start"] == [2, 7, 12, 17, 22] for name in found["added"])
+    again, report = surface.subd_fit(start, settings={"curves": result})
+    assert report["curves"].keys() == result.keys()
+    # The reader counts tangential motion at a quarter of its distance.
+    a, b = (surface.subd_evaluate(g, level=1)[0].point["position"] for g in (laid, again))
+    assert np.linalg.norm(a - b, axis=1).max() <= 4 * found["max_m"]
 
 
 def test_subd_curves_partial_start_omits_missing_closing_edge_before_trial_fit() -> None:
@@ -2018,6 +2111,9 @@ def test_subd_curves_start_selection_respects_named_line_tolerance_overrides() -
     tighter = surface.subd_curves(laid, start=start, tolerance_m={"default": 0.01, "middle": 0.0005})
     assert tighter["added"] == ["middle"]
     assert tighter["curves"]["middle"]["tolerance_m"] == pytest.approx(0.0005)
+    lines = {"middle": tighter["curves"]["middle"]["start"]}
+    direct = surface.subd_curves(laid, lines, start=start, tolerance_m={"default": 0.01, "middle": 0.0005})
+    assert direct["curves"] == tighter["curves"]
 
     strict = surface.subd_curves(laid, start=start, tolerance_m={"default": 0.0005})
     assert {"rim", "middle"} <= set(strict["added"])

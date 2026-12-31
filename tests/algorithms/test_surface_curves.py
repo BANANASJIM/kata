@@ -304,7 +304,7 @@ def test_a_guide_lets_go_at_its_own_length_and_not_at_the_next_step(detach_u: fl
 def test_free_turn_sets_how_wide_a_guide_arcs() -> None:
     reach = [_over_an_edge(0.01, free_turn_m=turn)[-1, 0] - 0.4 for turn in (0.01, 0.035, 0.1)]
     assert reach[0] < 0.02 < reach[1] < 0.06 < reach[2]
-    with pytest.raises(ValueError, match="free_turn_m must be finite and positive"):
+    with pytest.raises(ValueError, match=r"free_turn_m.*finite real number > 0"):
         _over_an_edge(0.01, free_turn_m=0.0)
 
 
