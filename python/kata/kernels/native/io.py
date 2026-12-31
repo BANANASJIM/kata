@@ -24,6 +24,11 @@ def encode_image(pixels: ArrayLike, fmt: str) -> bytes:
     return _kata.kernel_encode_image(pixels, fmt)
 
 
+def clipped_points(positions: ArrayLike, elements: NDArray[Any], plane: NDArray[np.float32]) -> NDArray[np.float32]:
+    """Points to frame after the display cut, including intersections along edges or triangles."""
+    return _kata.kernel_clipped_points(positions, elements, plane.tolist())
+
+
 def render(
     scene: Mapping[str, Any],
     camera: Any = None,

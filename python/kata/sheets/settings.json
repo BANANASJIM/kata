@@ -18,6 +18,7 @@
     "band_gap_px": 16,
     "label_px": 28,
     "font_px": 18,
+    "scale_bar_fraction": 0.2,
     "paper": [20, 24, 30],
     "rows": ["#f2f2f5", "#7fe0d4", "#ffc36b", "#d3a6ff"]
   },

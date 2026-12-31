@@ -856,6 +856,7 @@ def kernel_export_vrm(
     look_at_output_scale: float | None = None,
     preview: bool = False,
 ) -> tuple[bytes, list[dict[str, Any]]]: ...
+def kernel_clipped_points(positions: ArrayLike, elements: NDArray[Any], plane: Sequence[float]) -> _Floats: ...
 def kernel_render(
     meshes: Mapping[str, Mapping[str, Any]],
     camera: Sequence[float] | Mapping[str, Any] | None = None,

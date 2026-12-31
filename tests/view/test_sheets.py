@@ -2,6 +2,7 @@
 
 from functools import cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -11,6 +12,9 @@ from kata.core.store import make_cache
 from kata.kernels import native
 from kata.kernels.camera import CameraPlane
 from kata.sheets.pictures import SETTINGS
+
+if TYPE_CHECKING:
+    from kata.sheets.rows import RowSettings
 
 TEN = {str(angle): (angle, 0) for angle in range(0, 360, 36)}
 
@@ -387,3 +391,137 @@ def test_the_look_of_a_picture_goes_back_in() -> None:
         np.testing.assert_array_equal(
             sheet.image.pixels[cell.y : cell.y + 60, cell.x : cell.x + 80], picture.images["color"].pixels[..., :3]
         )
+
+
+@pytest.mark.gpu
+def test_the_frame_includes_cut_edges_and_can_leave_a_cell_empty() -> None:
+    board = kata.Geometry.polygons([[-3, -1, 0], [1, -1, 0], [1, 1, 0], [-3, 1, 0]], [0, 1, 2, 3], 4)
+    views = {
+        name: {"camera": (0, 0), "look": {"clip": {"origin": np.array([x, 0, 0]), "normal": [1, 0, 0]}}}
+        for name, x in (("end", -1), ("empty", 2))
+    }
+    sheet = kata.sheet({"board": board}, views, size=(100, 100))
+    np.testing.assert_allclose(sheet.views["end"]["camera"]["look_at"], [0, 0, 0])
+    assert sheet.views["end"]["camera"]["height"] == pytest.approx(2.2)
+    for cell in sheet.cells:
+        for x in (10, 90):
+            assert (sheet.pick(cell.x + x, cell.y + 50) is None) == (cell.view == "empty")
+    with pytest.raises(ValueError, match="visible geometry"):
+        kata.sheet({"board": board}, {"empty": views["empty"]})
+
+
+@pytest.mark.gpu
+def test_each_row_has_a_scale_bar_and_picks_in_its_own_coordinates(monkeypatch: pytest.MonkeyPatch) -> None:
+    banners = []
+    raster = native.svg_raster
+
+    def record(svg: str, width: int, height: int) -> object:
+        banners.append(svg)
+        return raster(svg, width, height)
+
+    monkeypatch.setattr(native, "svg_raster", record)
+    small = _block()
+    origin = [2, 1, 3]
+    large = small.replace(point={"position": small.point["position"] * 2 + origin})
+    views = {
+        "front": kata.orbit_camera([0, 0, 0], height_m=0.4),
+        "side": {**kata.orbit_camera([0, 0, 0], distance_m=1, azimuth_deg=30), "crop": [0.25, 0.25, 0.5, 0.5]},
+    }
+    sheet = kata.sheet({"a": small, "b": large}, views, rows={"b": {"origin": origin, "scale": 0.5}}, size=(300, 200))
+    assert any("a / front" in svg and ">120 mm<" in svg for svg in banners)
+    assert any("b / front" in svg and ">240 mm<" in svg for svg in banners)
+    assert any("mm at target" in svg for svg in banners)
+    for view in views:
+        a, b = (cell for cell in sheet.cells if cell.view == view)
+        one, two = (sheet.pick(cell.x + 121, cell.y + 86) for cell in (a, b))
+        assert one is not None
+        assert two is not None
+        assert one["face"] == two["face"]
+        np.testing.assert_allclose(two["position"], np.array(one["position"]) * 2 + origin, atol=1e-6)
+        assert two["depth"] == pytest.approx(one["depth"] * 2)
+
+
+@pytest.mark.gpu
+def test_row_clip_uses_original_coordinates_and_the_report_names_each_reused_cell() -> None:
+    models = {"a": _block(), "b": _block()}
+    views = {"left": (0, 0), "right": {"camera": (0, 0), "look": {"clip": {"origin": [0, 0, 0], "normal": [1, 0, 0]}}}}
+    sheet = kata.sheet(models, views, size=(200, 200))
+    assert _counts(sheet) == (2, 2)
+    assert sheet.report.value["cells"]["a"] == {"left": "drawn", "right": "drawn"}
+    again = kata.sheet(
+        models,
+        sheet.views,
+        size=sheet.size,
+        look={},
+        rows={"b": {"origin": [0.1, 0, 0], "scale": 2, "clip": {"origin": [0.1, 0, 0], "normal": [-1, 0, 0]}}},
+    )
+    assert _counts(again) == (1, 3)
+    assert again.report.value["cells"] == {
+        "a": {"left": "cached", "right": "cached"},
+        "b": {"left": "drawn", "right": "cached"},
+    }
+    for cell in again.cells:
+        if cell.model == "b":
+            assert again.pick(cell.x + 80, cell.y + 100) is not None
+            assert again.pick(cell.x + 120, cell.y + 100) is None
+
+
+@pytest.mark.gpu
+def test_since_finds_changes_in_the_shared_frame_and_picks_the_original() -> None:
+    sheet = kata.sheet(
+        {"new": _block(0.004)},
+        {"front": (0, 0)},
+        since={"new": _block()},
+        rows={"new": {"origin": [0.06, 0.04, -0.1], "scale": 2}},
+        size=(400, 300),
+    )
+    report = sheet.report.value
+    (place,) = report["changed"].values()
+    np.testing.assert_allclose(place["at"], (0, 0, 0.2), atol=0.012)
+    assert report["checks"] == {"drawn": 2, "cached": 0}
+    assert report["cells"]["new"]["front"] == "drawn"
+    assert _counts(sheet) == (3, 0)
+    (cell,) = sheet.cells
+    hit = sheet.pick(cell.x + 200, cell.y + 150)
+    assert hit is not None
+    np.testing.assert_allclose(hit["position"][:2], (0.06, 0.04), atol=0.01)
+
+
+@pytest.mark.parametrize("scale", [0.0, -1.0, float("inf"), float("nan"), True])
+def test_row_scale_must_be_positive_and_finite(scale: float) -> None:
+    with pytest.raises((ValueError, TypeError), match="scale"):
+        kata.sheet({"mine": _block()}, rows={"mine": {"scale": scale}})
+
+
+def test_rows_check_names_origins_and_planes() -> None:
+    models = {"mine": _block()}
+    with pytest.raises(ValueError, match="other"):
+        kata.sheet(models, rows={"other": {}})
+    with pytest.raises(ValueError, match="origin"):
+        kata.sheet(models, rows={"mine": {"origin": [0, 0]}})
+    with pytest.raises(ValueError, match="normal"):
+        kata.sheet(models, rows={"mine": {"clip": {"origin": [0, 0, 0], "normal": [0, 0, 0]}}})
+    with pytest.raises(ValueError, match="clip"):
+        kata.sheet(models, look={"clip": {"normal": [1, 0, 0]}})
+
+
+@pytest.mark.gpu
+def test_the_cut_includes_a_surface_on_the_plane() -> None:
+    panel = kata.Geometry.polygons([[x, y, 0.1] for x, y in [(-1, -1), (1, -1), (1, 1), (-1, 1)]], [0, 1, 2, 3], 4)
+    look = {"clip": {"origin": [0, 0, 0.1], "normal": [0, 0, -1]}}
+    sheet = kata.sheet({"panel": panel}, {"front": (0, 0)}, look=look, size=(80, 80))
+    (cell,) = sheet.cells
+    assert sheet.pick(cell.x + 40, cell.y + 40) is not None
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("height", [None, 0.5])
+def test_since_uses_only_the_depth_of_the_row_that_changed(height: float | None) -> None:
+    old, new = _block(), _block(0.008)
+    models = {"far": new, "near": old}
+    views = {"front": kata.orbit_camera([0, 0, 0], height_m=height, distance_m=1)}
+    rows: dict[str, RowSettings] = {"near": {"scale": 2, "origin": [0, 0, -0.15]}}
+    one = kata.sheet(models, views, rows=rows, since={"far": old}, size=(300, 240))
+    both = kata.sheet(models, views, rows=rows, since={"near": old, "far": old}, size=one.size)
+    assert both.report.value["changed"] == one.report.value["changed"]
+    np.testing.assert_allclose(both.report.value["changed"]["#1"]["at"], [0.06, 0.04, 0], atol=0.01)

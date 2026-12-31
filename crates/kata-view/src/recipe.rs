@@ -37,6 +37,9 @@ pub struct Recipe {
     /// Leave out the faces seen from this side, whatever the materials say.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "cull_face")]
     pub cull: Option<CullFace>,
+    /// Keep world points whose homogeneous coordinates have a nonnegative dot product with this plane.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clip: Option<[f32; 4]>,
     /// None is `options.shading.program`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shading: Option<ShadingChoice>,

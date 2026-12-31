@@ -53,6 +53,7 @@ pub struct View<'a> {
     pub outline: Option<crate::OutlineScale>,
     /// The side of faces to leave out of every pass but the shadows.
     pub cull: Option<CullFace>,
+    pub clip: Option<[f32; 4]>,
     pub shadows: &'a crate::Shadows,
     pub msaa: bool,
     /// Per part of the scene before batches, the normals to shade by in place of the mesh's own.

@@ -13,8 +13,8 @@ use pyo3::types::{PyBytes, PyDict, PyTuple};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::super::{array, column, ids, optional, owned, to_python};
-use super::{from_python_opt, input};
+use super::super::{array, column, columns, ids, optional, owned, to_python};
+use super::{from_python_opt, input, vectors};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -22,6 +22,7 @@ struct Look {
     only: Option<Vec<String>>,
     hide: Vec<String>,
     cull: Option<CullFace>,
+    clip: Option<[f32; 4]>,
     shader: Option<ShadingChoice>,
     uv_set: Option<String>,
     checker_tiles: Option<f32>,
@@ -343,6 +344,29 @@ fn pack_output<'py>(
     Ok(result)
 }
 
+#[pyfunction]
+pub(super) fn kernel_clipped_points<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    elements: &Bound<'py, PyAny>,
+    plane: [f32; 4],
+) -> PyResult<Bound<'py, PyAny>> {
+    let points = column::<f32, 3>(positions, "positions", "float32")?;
+    let kept = match columns(elements)? {
+        Some(2) => {
+            let edges = column::<u32, 2>(elements, "edges", "uint32")?;
+            py.detach(|| kata_view::clipped_points(&points, &edges, plane))
+        }
+        Some(3) => {
+            let faces = column::<u32, 3>(elements, "triangles", "uint32")?;
+            py.detach(|| kata_view::clipped_points(&points, &faces, plane))
+        }
+        _ => return Err(input("elements must be pairs or triples of point indices")),
+    }
+    .map_err(view_error)?;
+    vectors(py, &kept)
+}
+
 #[pyfunction(signature=(meshes, camera=None, *, look=None, materials=None, images=None, size=None))]
 pub(super) fn kernel_render<'py>(
     py: Python<'py>,
@@ -386,6 +410,7 @@ pub(super) fn kernel_render<'py>(
         hide: look.hide,
         only: look.only,
         cull: look.cull,
+        clip: look.clip,
         shading: look.shader,
         uv_set: look.uv_set,
         checker_tiles: look.checker_tiles,

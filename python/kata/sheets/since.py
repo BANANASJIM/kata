@@ -64,7 +64,7 @@ def _unseen(
         if painted:
             as_before = {slot: value for slot, value in now.values.items() if slot not in painted}
             as_before |= {slot: value for slot, value in _materials(before.values).items() if slot in painted}
-            old, new = read_model(as_before), read_model(now.values)
+            old, new = read_model(as_before, now.row), read_model(now.values, now.row)
             if not any(
                 changes.strength((drawing(old, view), drawing(new, view)), _CHANGE["seen"]).any()
                 for view in views.values()
@@ -79,7 +79,11 @@ def _outside(pairs: _Pairs, shots: Sequence[Sequence[changes.Shot]], planes: Seq
     for (before, now), pair in zip(pairs, shots, strict=True):
         old, new = before.values, now.values
         for slot in _differ(old, new) & {slot for shot in pair for slot in shot.parts}:
-            held = [part.point["position"] for part in (old.get(slot), new.get(slot)) if isinstance(part, Geometry)]
+            held = [
+                now.row.placed(part.point["position"])
+                for part in (old.get(slot), new.get(slot))
+                if isinstance(part, Geometry)
+            ]
             points = np.concatenate(held or [np.empty((0, 3))])
             if len(held) == 2 and held[0].shape == held[1].shape:  # noqa: PLR2004
                 moved = np.linalg.norm(held[0].astype(np.float64) - held[1], axis=1)
@@ -134,13 +138,20 @@ def _tell_places(
     return told, notes
 
 
+def _comparison(model: Model, view: Mapping[str, Any], drawing: Drawing) -> changes.Shot:
+    """The change detector unprojects with the common camera, in the same units as the shared frame."""
+    shot = drawing(model, view)
+    return shot if model.row.scale == 1 else shot._replace(depth=shot.depth * model.row.scale)
+
+
 def close_in(
     pairs: _Pairs, views: Mapping[str, dict[str, Any]], drawing: Drawing
 ) -> tuple[dict[str, dict[str, Any]], dict[str, Any], list[str]]:
     """The pictures that close in on what changed between the models of each pair, the places, and what to tell."""
     planes = {name: camera_plane(view["camera"], drawing.size) for name, view in views.items()}
     shots = {
-        name: [(drawing(before, view), drawing(now, view)) for before, now in pairs] for name, view in views.items()
+        name: [(_comparison(before, view, drawing), _comparison(now, view, drawing)) for before, now in pairs]
+        for name, view in views.items()
     }
     found, total = changes.places({name: (planes[name], shots[name]) for name in views}, _CHANGE)
     drawn, of_place = changes.closeups(found, planes, _CHANGE)

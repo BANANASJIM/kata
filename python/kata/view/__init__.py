@@ -20,7 +20,7 @@ from kata.kernels import native
 from kata.kernels.camera import CameraPlane, solve_perspective_pnp
 from kata.kernels.mesh import locate
 from kata.kernels.symmetry import validate_finite_float
-from kata.view import named, overlay
+from kata.view import clip, named, overlay
 from kata.view.colorize import (
     COLORMAPS,
     Scale,
@@ -50,6 +50,7 @@ _NATIVE_LOOK_KEYS = (
     "only",
     "hide",
     "cull",
+    "clip",
     "shader",
     "uv_set",
     "checker_tiles",
@@ -234,11 +235,11 @@ class Picture:
         """The points of the scene at `(right, up)` millimetres of the grid that `look={"grid": True}` draws.
 
         Read places off such a picture and give one pair or many, as `picture.points_at([(34, 77), (28, 70)])`: the
-        result has a world point for each, ready for `surface.curve_trace`, `curve_fit` or `surface_rings`. Exact rays
-        find them on the surface, not pixels, so they may lie outside the frame. Hidden parts and culled faces are
-        passed through. With parallel rays, which `[yaw, pitch]` and `orbit_camera(height_m=...)` give, the front view
-        reads x and y. A line that goes round a corner is read in two pictures: `[*front.points_at(...),
-        *side.points_at(...)]`.
+        result has a world point for each, ready for `surface.curve_trace`, `curve_fit` or `surface_rings`.
+        Exact rays reach even outside the frame. They pass through hidden parts, culled faces and surfaces cut
+        away by `clip`. With parallel rays, which `[yaw, pitch]` and `orbit_camera(height_m=...)` give, the front
+        view reads x and y. Read a line that goes round a corner in two pictures, as in
+        `[*front.points_at(...), *side.points_at(...)]`.
 
         - `edge=True` is for what ends in the picture: the rim of an opening, a lid, the outline of a nose, an ear or a
           finger. Each point goes to the nearest place, within a quarter of a cell of the grid, where one thing passes
@@ -299,6 +300,7 @@ class Picture:
             PicturePlane(self.camera.value, (width, height)),
             {slot: geometry for slot, geometry in self.shown.items() if not is_faceless_curves(geometry)},
             _DRAWN_WITHOUT[self.look.value.get("cull")],
+            clip.plane(self.look.value.get("clip")),
         )
 
     def _on_surfaces(self, places: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -773,7 +775,10 @@ def _toggle(look: dict[str, Any], key: str) -> bool:
 def look_fields(look: Data | Mapping[str, Any] | None) -> dict[str, Any]:
     """The fields of a look, with the images that an earlier `picture.look` holds beside its data in their places."""
     if not isinstance(look, Data):
-        return dict(look or {})
+        given = dict(look or {})
+        if "clip" in given:
+            given["clip"] = _plain_data(given["clip"])
+        return given
     fields: dict[str, Any] = look.to_plain() or {}
     images = {}
     for key, pixels in look.arrays.items():
@@ -917,7 +922,7 @@ def _build_picture(
         "morphs": parsed.morphs,
     }
     effective_look = drawn["look"] | {key: value for key, value in here.items() if value}
-    effective_look.update({key: parsed.look_dict[key] for key in ("only", "hide") if key in parsed.look_dict})
+    effective_look.update({key: parsed.look_dict[key] for key in ("only", "hide", "clip") if key in parsed.look_dict})
     look_image_arrays = {f"{colorspace}:{name}": pixels for name, (pixels, colorspace) in parsed.extra_images.items()}
     if backdrop is not None:
         look_image_arrays[_BACKDROP_ARRAY_KEY] = backdrop.pixels
@@ -975,7 +980,10 @@ def _normalize_patterns(name: str, raw: str | Sequence[str]) -> list[str]:
     return items
 
 
-def _geometry_points(geometry: Geometry) -> NDArray[np.float64]:
+def _geometry_points(geometry: Geometry, equation: NDArray[np.float32] | None) -> NDArray[np.float64]:
+    if equation is not None:
+        elements = geometry.edge["point"] if is_faceless_curves(geometry) else packing.triangles(geometry)
+        return native.clipped_points(geometry.point["position"], elements, equation).astype(np.float64)
     table = geometry.edge if is_faceless_curves(geometry) else geometry.corner
     return np.asarray(geometry.point["position"][np.unique(table["point"])], dtype=np.float64)
 
@@ -1044,8 +1052,12 @@ def focus_points(
     if landmarks is not None:
         lm_patterns = _normalize_patterns("landmarks", landmarks)
         return _resolve_landmark_points(visible, lm_patterns)
-    chunks = [_geometry_points(geom) for geom in visible.values()]
-    return np.concatenate(chunks, axis=0)
+    equation = clip.plane(look_dict.get("clip"))
+    points = np.concatenate([_geometry_points(geom, equation) for geom in visible.values()])
+    if not len(points) and not allow_empty:
+        message = "clip leaves no visible points to frame"
+        raise ValueError(message)
+    return points
 
 
 def camera_plane(camera: Mapping[str, Any], size: tuple[int, int]) -> CameraPlane:
@@ -1076,13 +1088,14 @@ _ASCII_PRINTABLE_MIN = 0x20
 _ASCII_DEL = 0x7F
 
 
-def render_text_banner(
+def render_text_banner(  # noqa: PLR0913
     size: tuple[int, int],
     text: str,
     *,
     background: tuple[int, int, int] = (24, 24, 28),
     color: str = "#f2f2f5",
     font_px: int = 12,
+    ruler: tuple[int, str] | None = None,
 ) -> NDArray[np.uint8]:
     """Rasterize a single-line left-padded text banner to contiguous RGB `uint8` pixels."""
     width, height = size
@@ -1091,10 +1104,23 @@ def render_text_banner(
     safe = escape(printable)
     bg_hex = f"#{background[0]:02x}{background[1]:02x}{background[2]:02x}"
     baseline = min(height - 3, round((height + font_px * 0.72) * 0.5))
+    inset = 6
+    bar = ""
+    if ruler:
+        pixels, caption = ruler
+        end, middle = width - inset, height // 2
+        start = end - pixels
+        tick = inset // 2
+        bar = (
+            f'<text x="{start - inset}" y="{baseline}" text-anchor="end" font-size="{font_px}px" '
+            f'fill="{color}">{escape(caption)}</text>'
+            f'<path d="M{start} {middle}H{end} M{start} {middle - tick}v{2 * tick} M{end} {middle - tick}v{2 * tick}" '
+            f'stroke="{color}" stroke-width="2"/>'
+        )
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}">'
         f'<rect width="{width}" height="{height}" fill="{bg_hex}"/>'
-        f'<text x="6" y="{baseline}" font-size="{font_px}px" fill="{color}">{safe}</text>'
+        f'<text x="{inset}" y="{baseline}" font-size="{font_px}px" fill="{color}">{safe}</text>{bar}'
         f"</svg>"
     )
     rgba = native.svg_raster(svg, width, height)
@@ -1216,8 +1242,8 @@ def render(
     into camera-facing ribbons using `point["curve_width"]` (falling back to a default width recorded in
     `report.defaults`). `camera` is None (front view framing everything drawn), `[yaw, pitch]` in degrees, a
     direction vector, or camera fields (such as an earlier `picture.camera`). `look` is a `Data` or dict holding
-    any of `only`, `hide`, `cull`, `cage`, `names`, `grid`, `backdrop`, `morphs`, `shader`, `normals`, `attribute`,
-    `group_by`, `colormap`, `range`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`,
+    any of `only`, `hide`, `cull`, `clip`, `cage`, `names`, `grid`, `backdrop`, `morphs`, `shader`, `normals`,
+    `attribute`, `group_by`, `colormap`, `range`, `lighting`, `outline`, `shadows`, `msaa`, `present`, `frames`, `base`,
     `background`, `backend`, `materials`, `images`, `assign`, `wireframe`, `poles`, `uv_set` and `checker_tiles`.
 
     `morphs` draws a shape other than the rest shape: `{"mouth.aa": 1.0, "eye.blink": 0.5}` moves every part that has a
@@ -1229,6 +1255,10 @@ def render(
 
     To see where something is and name it in the next call:
 
+    - `clip` cuts the picture along a plane in model coordinates. Give its `origin` in metres and a `normal`
+      pointing into the half to keep. For example, `{"clip": {"origin": [0, 0.1, 0], "normal": [0, -1, 0]}}`
+      shows y <= 0.1. The cut stays open. The visible surfaces keep their original face and point IDs.
+      An automatic camera frames the part that remains, including the edges at the cut.
     - `wireframe: True` draws visible polygon edges without triangulation diagonals or point labels.
       `poles: True` marks interior points by edge count, blue for three, orange for five and pink for six or more.
       Both follow `only` and `hide` and work with any shader.
@@ -1349,6 +1379,9 @@ def draw(
         *_unknown_morphs(parsed.morphs, {k: v for k, v in values.items() if isinstance(v, Geometry)}),
     ]
     native_look = _without_absent(look_dict, meshes, given.keys() - meshes.keys())
+    equation = clip.plane(native_look.get("clip"))
+    if equation is not None:
+        native_look["clip"] = equation.tolist()
     scale = None
     if (parsed.attribute is not None or parsed.group_by is not None) and (
         visible := _visible_slots(list(meshes), native_look)
@@ -1377,6 +1410,7 @@ def draw(
                 scale=scale,
                 drawn=_DRAWN_WITHOUT[parsed.look_dict.get("cull")],
                 names=named_slots,
+                clip=equation,
                 backdrop=backdrop,
             ),
         )

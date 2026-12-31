@@ -954,3 +954,12 @@ def test_name_anchor_avoids_an_occluded_centroid(drawn: list[_Drawn]) -> None:
     hit = picture.pick(int(left + 3.6 * len("ring")), int(base - 4))
     assert hit is not None
     assert hit["slot"] == "panel"
+
+
+def test_cut_away_points_have_no_cage_lines_or_numbers(drawn: list[_Drawn]) -> None:
+    camera = kata.orbit_camera([0, 0, 0], height_m=0.12)
+    look = {**CLAY, "cage": "cage", "clip": {"origin": [-0.01, 0, 0], "normal": [1, 0, 0]}}
+    kata.render({"cage": _bump(0, 0)}, camera, look=look, size=(480, 480))
+    numbers = {_row(text) for text, _, _ in drawn[0].texts("cage0") if _is_mark(text)}
+    assert numbers == {n for n in range(25) if n % 5 >= 2}
+    assert drawn[0].lines("cage")[..., 0].min() >= 200

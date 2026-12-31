@@ -59,7 +59,9 @@ pub(super) fn fragments(manifest: &Manifest) -> String {
 
 pub(super) fn host() -> String {
     format!(
-        "enable primitive_index;\nconst LIGHTS: u32 = {LIGHTS}u;\nconst SHADOW_LAYERS: u32 = {MAX_SHADOW_LAYERS}u;\n{HOST}"
+        "enable primitive_index;\nconst LIGHTS: u32 = {LIGHTS}u;\nconst SHADOW_LAYERS: u32 = {MAX_SHADOW_LAYERS}u;\n\
+         const KATA_EPSILON: f32 = {:e};\n{HOST}",
+        f32::EPSILON
     )
 }
 

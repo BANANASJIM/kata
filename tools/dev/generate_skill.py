@@ -321,6 +321,12 @@ def render_skill() -> str:
             "every part: of one with a start head give `c['head/skin']` |"
         ),
         (
+            "| Align models of different sizes | "
+            "`kata.sheet(models, rows={'ref': {'origin': anchor, 'scale': 2, 'clip': plane}})` puts the anchor at "
+            "zero and shows a scale bar. A plane keeps the side its normal points to. "
+            "Use `look={'clip': {'origin': anchor, 'normal': [0, 1, 0]}}` to cut every row at once |"
+        ),
+        (
             "| Take points off a reference | "
             "`pic = kata.render({'ref': ref}, kata.orbit_camera(target, azimuth_deg=0, height_m=0.1), "
             "look={'shader': 'clay', 'grid': True})` -> `pic.points_at([(34, 77), (28, 60)])` in the millimetres "

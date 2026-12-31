@@ -12,6 +12,7 @@ struct KataHost {
     up: vec4<f32>,
     viewport: vec4<f32>,
     planes: array<vec4<f32>, 2>,
+    clip: vec4<f32>,
 }
 
 struct KataMaterial {
@@ -72,6 +73,8 @@ struct KataVarying {
     @location(8) width: f32,
     @location(9) @interpolate(perspective, sample) color: vec4<f32>,
     @location(10) @interpolate(perspective, sample) ao: f32,
+    // Interpolating zero preserves a coplanar face. Interpolating xyz before the dot loses that equality.
+    @location(11) @interpolate(perspective, sample) distance_to_cut: f32,
     @location(3) @interpolate(flat) part: u32,
 }
 
@@ -89,6 +92,10 @@ fn kata_varying(vertex: KataVertex) -> KataVarying {
     out.width = 0.0;
     out.color = vertex.color;
     out.ao = vertex.ao;
+    let point = vec4<f32>(vertex.position, 1.0);
+    let distance = dot(kata_host.clip, point);
+    let roundoff = KATA_EPSILON * dot(abs(kata_host.clip), abs(point));
+    out.distance_to_cut = select(distance, 0.0, abs(distance) <= roundoff);
     return out;
 }
 
@@ -127,20 +134,13 @@ fn kata_ribbon_vertex(vertex: KataVertex) -> KataVarying {
     let art_len = length(vertex.art);
     let art_normal = select(face_normal, vertex.art / art_len, art_len > 1e-6);
 
-    var out: KataVarying;
-    out.clip = kata_host.view_proj * vec4<f32>(world_pos, 1.0);
-    out.world = world_pos;
-    out.normal = face_normal;
-    out.uv = vertex.uv;
-    out.part = vertex.part;
-    out.art = art_normal;
-    out.flow = vertex.flow;
-    out.tangent = vec4<f32>(tangent, 1.0);
-    out.uv1 = vertex.uv1;
-    out.width = 0.0;
-    out.color = vertex.color;
-    out.ao = 1.0;
-    return out;
+    var ribbon = vertex;
+    ribbon.position = world_pos;
+    ribbon.normal = face_normal;
+    ribbon.art = art_normal;
+    ribbon.tangent = vec4<f32>(tangent, 1.0);
+    ribbon.ao = 1.0;
+    return kata_varying(ribbon);
 }
 
 fn kata_uv(uv: vec2<f32>, st: vec4<f32>, tr: vec4<f32>) -> vec2<f32> {
@@ -186,10 +186,9 @@ fn kata_opacity_shares_base_uv() -> bool {
         || kata_material.opacity_transform.z == kata_material.transform.z;
 }
 
-// Whether a point lies beyond the near plane and before the far one.
-fn kata_between(world: vec3<f32>) -> bool {
-    let point = vec4<f32>(world, 1.0);
-    return dot(kata_host.planes[0], point) >= 0.0 && dot(kata_host.planes[1], point) >= 0.0;
+fn kata_between(v: KataVarying) -> bool {
+    let point = vec4<f32>(v.world, 1.0);
+    return v.distance_to_cut >= 0.0 && dot(kata_host.planes[0], point) >= 0.0 && dot(kata_host.planes[1], point) >= 0.0;
 }
 
 // Whether the geometry pass sees a texel: a mask by its cutoff, a blend by the pick opacity.
