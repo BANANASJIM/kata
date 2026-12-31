@@ -277,7 +277,12 @@ def test_a_curve_that_slips_to_the_other_side_of_a_thin_plate_lets_go_there() ->
 
     slipped = edge(lambda y: 1 if y < 5 else -1 if y > 8 else 1 - 2 * (y - 5) / 3)
     curves = {"front": {"points": slipped, "start": front}, "back": {"points": edge(lambda _: -1), "start": back}}
-    laid, report = surface.subd_fit(cage, plate, settings={"backend": "cpu", "curves": curves, "tolerance_m": 1e-4})
+    settings = {"backend": "cpu", "curves": curves, "tolerance_m": 1e-4}
+    laid, report = surface.subd_fit(cage, plate, settings=settings)
+    measured = surface.subd_measure(laid, plate, start=cage, settings=settings)
+    assert any("slip to the wall" in word for word in measured["warnings"])
+    for column in ("fit", "turn"):
+        assert not measured["drawing"]["front"].point[column].any()
     skin = surface.subd_evaluate(laid, level=2)[0].point["position"][: len(laid.point["id"])].reshape(rows, -1, 3) * 1e3
     assert skin[:, columns - 1, 2].min() > 0.3
     (word,) = [word for word in report["warnings"] if "slip to the wall" in word]

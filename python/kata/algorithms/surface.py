@@ -1706,20 +1706,25 @@ def _torn(name: str, crossings: Sequence[Mapping[str, Any]]) -> str:
     return f"{name} ({' through '.join(first['between'])}{more}, near ({place}) mm)"
 
 
-def _fit_ribbon(line: Mapping[str, Any], width: float, flip: NDArray[Any]) -> Geometry:
+def _fit_ribbon(line: Mapping[str, Any], width: float, flip: NDArray[Any], *, plain: bool) -> Geometry:
     """A curve on the surface, coloured by how far it misses.
 
     An open surface can be wound either way, so the curve lies on both faces.
     """
     points, normals = (np.array(line[key], dtype=np.float32) * flip for key in ("points", "normals"))
-    missed = np.minimum(np.array(line["miss_m"]) / np.array(line["tolerance_m"]) / _MISSED, 1)
     rows = np.arange(2 * len(points), dtype=np.uint32).reshape(2, len(points))
+    if plain:
+        zero = np.zeros(rows.size, dtype=np.float32)
+        colors = {"fit": zero, "turn": zero}
+    else:
+        missed = np.minimum(np.array(line["miss_m"]) / np.array(line["tolerance_m"]) / _MISSED, 1)
+        colors = {"fit": np.tile(_MET + (1 - _MET) * missed, 2).astype(np.float32)}
     return Geometry(
         point={
             "id": rows.ravel(),
             "position": np.concatenate([points + normals * (width / 2), points - normals * (width / 2)]),
             "curve_width": np.full(rows.size, width, dtype=np.float32),
-            "fit": np.tile(_MET + (1 - _MET) * missed, 2).astype(np.float32),
+            **colors,
         },
         edge={"point": np.stack([rows[:, :-1].ravel(), rows[:, 1:].ravel()], axis=1)},
         whole={"deliver": False},
@@ -1770,16 +1775,11 @@ def _fit_drawing(
         drawing = {"surface": view.replace(point={"fit": -free})}
     same, flip = np.array([[1, 1, 1], [-1, 1, 1]], dtype=np.float32)
     for name, line in found["lines"].items():
-        ribbon = _fit_ribbon(line, width, same)
+        drawing[name] = _fit_ribbon(line, width, same, plain=compared)
         across = np.array(line["points"])[:, 0]
         one_sided = min(across.max(), -across.min()) < width < np.abs(across).max()
-        both = {name: ribbon}
         if mirror and one_sided and _mirrored_name(name) not in found["lines"]:
-            both[_mirrored_name(name)] = _fit_ribbon(line, width, flip)
-        for key, geometry in both.items():
-            none = np.zeros(len(geometry.point["id"]), dtype=np.float32)
-            plain = {"fit": none, "turn": none} if compared else {}
-            drawing[key] = geometry.replace(point=plain)
+            drawing[_mirrored_name(name)] = _fit_ribbon(line, width, flip, plain=compared)
     return drawing, look
 
 
