@@ -13,6 +13,7 @@ import pytest
 
 import kata
 from kata.algorithms import mesh, shading, source, surface
+from kata.kernels.color import linear_to_srgb, srgb_to_linear
 from kata.view.plane import PicturePlane
 from tests.core import toy
 
@@ -259,6 +260,25 @@ def test_camera_formats_and_unknown_look_key_rejected() -> None:
 
     with pytest.raises(ValueError, match="shading"):
         kata.render(values, look={"shading": "flat"}, size=(32, 32))
+
+
+def test_srgb_in_python_is_the_same_as_in_the_renderer() -> None:
+    values = {
+        "panel": _quad(material="material/ramp", with_uv=True),
+        "material/ramp": kata.Data({"open_pbr": {"base_color": {"image": "image/ramp"}}}),
+    }
+    camera = {"position": [0.0, 0.0, 2.0], "look_at": [0.0, 0.0, 0.0], "height": 1.0, "aspect": 1.0}
+
+    def shown(ramp: np.ndarray, colorspace: str) -> np.ndarray:
+        image = kata.Image(np.broadcast_to(ramp[None, :, None], (256, 256, 3)), colorspace)
+        picture = kata.render({**values, "image/ramp": image}, camera, look={"shader": "flat"}, size=(256, 256))
+        return picture.images["color"].pixels[128, :, 0].astype(int)
+
+    even = np.linspace(0, 1, 256, dtype=np.float32)
+    np.testing.assert_allclose(shown(even, "linear"), linear_to_srgb(even) * 255, atol=1)
+    decoded = shown(srgb_to_linear(even), "linear")
+    np.testing.assert_allclose(decoded, shown((even * 65535).astype(np.uint16), "srgb"), atol=1)
+    np.testing.assert_allclose(decoded, np.arange(256), atol=1)
 
 
 def test_texture_colorspaces_dtypes_validation_and_image_prefix() -> None:
@@ -798,7 +818,7 @@ def test_stencil_pass_opacity_blends_the_overlay_over_a_masked_background() -> N
         }
         look = {"shader": "hybrid", "msaa": False}
         shown = kata.render(values, cam, look=look, size=(64, 32)).images["color"].pixels[16, :, :3] / 255.0
-        linear = np.where(shown <= 0.04045, shown / 12.92, ((shown + 0.055) / 1.055) ** 2.4)
+        linear = srgb_to_linear(shown)
         return linear[32], linear[4]
 
     over_full, beside_full = picture()

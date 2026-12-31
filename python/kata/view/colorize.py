@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from kata.core import packing
+from kata.kernels.color import linear_to_srgb, srgb_to_linear
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -24,7 +25,6 @@ _BOOL_FALSE_RGBA = np.array([0.15, 0.17, 0.22, 1.0], dtype=np.float32)
 _BOOL_TRUE_RGBA = np.array([0.95, 0.65, 0.08, 1.0], dtype=np.float32)
 _GOLDEN_RATIO = 0.6180339887498949
 _SCALAR_2D_NDIM = 2
-_SRGB_LINEAR_THRESHOLD = 0.04045
 _U32_MASK = 0xFFFFFFFF
 _U64_MASK = 0xFFFFFFFFFFFFFFFF
 _BYTE_MASK = 0xFF
@@ -129,19 +129,13 @@ _POLYGROUP_SRGB = np.array(
 # Neutral matte clay gray (#D6D8DB in sRGB) for unassigned or uncolored elements in polygroup mode.
 _POLYGROUP_NEUTRAL_SRGB = np.array([214.0 / 255.0, 216.0 / 255.0, 219.0 / 255.0], dtype=np.float64)
 
-
-def _srgb_to_linear(rgb: NDArray[np.float64]) -> NDArray[np.float32]:
-    clamped = np.clip(rgb, 0.0, 1.0)
-    linear = np.where(clamped <= _SRGB_LINEAR_THRESHOLD, clamped / 12.92, ((clamped + 0.055) / 1.055) ** 2.4)
-    return np.asarray(linear, dtype=np.float32)
-
-
-_VIRIDIS_LINEAR = _srgb_to_linear(_VIRIDIS_SRGB)
-_DIVERGING_LINEAR = _srgb_to_linear(_DIVERGING_SRGB)
-_COLORMAP_RAMPS = {"viridis": _VIRIDIS_LINEAR, "diverging": _DIVERGING_LINEAR}
-_CATEGORICAL_LINEAR = _srgb_to_linear(_CATEGORICAL_SRGB)
-_POLYGROUP_LINEAR = _srgb_to_linear(_POLYGROUP_SRGB)
-_POLYGROUP_NEUTRAL_RGB = _srgb_to_linear(_POLYGROUP_NEUTRAL_SRGB)
+_COLORMAP_RAMPS = {
+    "viridis": srgb_to_linear(_VIRIDIS_SRGB).astype(np.float32),
+    "diverging": srgb_to_linear(_DIVERGING_SRGB).astype(np.float32),
+}
+_CATEGORICAL_LINEAR = srgb_to_linear(_CATEGORICAL_SRGB)
+_POLYGROUP_LINEAR = srgb_to_linear(_POLYGROUP_SRGB)
+_POLYGROUP_NEUTRAL_RGB = srgb_to_linear(_POLYGROUP_NEUTRAL_SRGB)
 _POLYGROUP_NEUTRAL_RGBA = np.array(
     [_POLYGROUP_NEUTRAL_RGB[0], _POLYGROUP_NEUTRAL_RGB[1], _POLYGROUP_NEUTRAL_RGB[2], 1.0],
     dtype=np.float32,
@@ -218,7 +212,7 @@ def _categorical_color(code: int) -> NDArray[np.float32]:
     sat = 0.78 if (code % 2 == 0) else 0.58
     val = 0.90 if ((code // 2) % 2 == 0) else 0.72
     srgb = np.array(colorsys.hsv_to_rgb(hue, sat, val), dtype=np.float64)
-    lin = _srgb_to_linear(srgb)
+    lin = srgb_to_linear(srgb)
     return np.array([lin[0], lin[1], lin[2], 1.0], dtype=np.float32)
 
 
@@ -234,7 +228,7 @@ def _polygroup_color(code: int) -> NDArray[np.float32]:
     sat = _POLYGROUP_SAT_BASE + ((mixed >> 8) & _BYTE_MASK) / 255.0 * _POLYGROUP_SAT_SPAN
     val = _POLYGROUP_VAL_BASE + ((mixed >> 16) & _BYTE_MASK) / 255.0 * _POLYGROUP_VAL_SPAN
     srgb = np.array(colorsys.hsv_to_rgb(hue, sat, val), dtype=np.float64)
-    lin = _srgb_to_linear(srgb)
+    lin = srgb_to_linear(srgb)
     return np.array([lin[0], lin[1], lin[2], 1.0], dtype=np.float32)
 
 
@@ -573,8 +567,7 @@ class Scale:
     def colors(self, count: int) -> list[str]:
         """The colours of `count` even steps from `low` to `high`, as `#rrggbb`."""
         steps = _continuous_rgba(np.linspace(self.low, self.high, count), self.low, self.high, self.colormap)
-        linear = steps[:, :3].astype(np.float64)
-        srgb = np.where(linear <= _SRGB_LINEAR_THRESHOLD / 12.92, linear * 12.92, 1.055 * linear ** (1 / 2.4) - 0.055)
+        srgb = linear_to_srgb(steps[:, :3].astype(np.float64))
         return [f"#{red:02x}{green:02x}{blue:02x}" for red, green, blue in np.rint(srgb * 255).astype(int).tolist()]
 
 

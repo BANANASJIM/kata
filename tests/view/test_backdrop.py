@@ -10,6 +10,7 @@ import pytest
 import kata
 from kata.kernels import native
 from kata.kernels.camera import CameraPlane
+from kata.kernels.color import srgb_to_linear
 
 pytestmark = pytest.mark.gpu
 
@@ -246,7 +247,7 @@ def test_backdrop_linear_colorspace_srgb_encoding() -> None:
     np.testing.assert_allclose(pic.images["color"].pixels[32, 32, :3], [128, 128, 128], atol=1)
 
     # Exact linear value for sRGB 128/255 encodes to exact 128 while linear alpha stays linear (0.5 -> 128, not 188).
-    exact_lin_128 = float(((128.0 / 255.0 + 0.055) / 1.055) ** 2.4)
+    exact_lin_128 = float(srgb_to_linear(np.array(128.0 / 255.0)))
     lin_rgba = np.full((32, 32, 4), [exact_lin_128, exact_lin_128, exact_lin_128, 0.5], dtype=np.float32)
     pic_rgba = kata.render({}, cam, look={"background": [0.0, 0.0, 0.0], "backdrop": kata.Image(lin_rgba, "linear")})
     # RGB=128 composited at linear alpha=0.5 (128/255) over black -> 64 (not 94 from gamma-encoded alpha).
