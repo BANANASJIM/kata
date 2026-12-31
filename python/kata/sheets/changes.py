@@ -30,6 +30,7 @@ class Shot(NamedTuple):
     parts: Sequence[str]
     camera: Mapping[str, Any]
     selection: Mapping[str, Any]
+    cached: bool
 
     @property
     def part(self) -> NDArray[np.int32]:
@@ -87,15 +88,19 @@ def _changed_pixels(
     """The pixels that changed and how long a picture is where they are, in metres."""
     rows, lengths = [], []
     for number, (plane, pairs) in enumerate(views.values()):
-        apart = np.maximum.reduce([strength(pair, seen) for pair in pairs])
-        depth = _front([shot.depth for pair in pairs for shot in pair])
-        row, column = np.nonzero((apart > 0) & np.isfinite(depth))
-        if not len(row):
-            continue
-        far = depth[row, column].astype(np.float64)
-        points = plane.unproject(np.stack((column, row), axis=1) + 0.5, far)
-        rows.append((points, np.full(len(row), number), row, column, apart[row, column].astype(np.int64)))
-        lengths.append(float(np.median(plane.pixel_m(far))) * max(plane.size))
+        # Coincident pixels in two rows can show unrelated surfaces at different depths.
+        for pair in pairs:
+            apart = strength(pair, seen)
+            if not apart.any():
+                continue
+            depth = _front([shot.depth for shot in pair])
+            row, column = np.nonzero((apart > 0) & np.isfinite(depth))
+            if not len(row):
+                continue
+            far = depth[row, column].astype(np.float64)
+            points = plane.unproject(np.stack((column, row), axis=1) + 0.5, far)
+            rows.append((points, np.full(len(row), number), row, column, apart[row, column].astype(np.int64)))
+            lengths.append(float(np.median(plane.pixel_m(far))) * max(plane.size))
     if not rows:
         return _Pixels(np.empty((0, 3)), *(np.empty(0, dtype=np.intp) for _ in range(4))), 0.0
     return _Pixels(*(np.concatenate(column) for column in zip(*rows, strict=True))), float(np.median(lengths))

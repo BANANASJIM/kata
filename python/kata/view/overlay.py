@@ -15,8 +15,8 @@ from kata.core.value import Image
 from kata.kernels import native
 from kata.kernels.camera import CameraPlane, resize_image, same_bundle_homography, warp_image
 from kata.kernels.color import linear_to_srgb
+from kata.view import clip, named, wire
 from kata.view import lines as strokes
-from kata.view import named, wire
 from kata.view.colorize import is_faceless_curves
 from kata.view.plane import PicturePlane, first_hits
 
@@ -150,7 +150,11 @@ def _under(
 
 
 def _turned_away(
-    plane: PicturePlane, smooth: Geometry, inside: NDArray[np.intp], sides: Literal["front", "back"] | None
+    plane: PicturePlane,
+    smooth: Geometry,
+    inside: NDArray[np.intp],
+    sides: Literal["front", "back"] | None,
+    equation: NDArray[np.float32] | None,
 ) -> NDArray[np.bool_]:
     """Which of these points of a surface it does not show itself: another layer is before them, however near.
 
@@ -171,7 +175,7 @@ def _turned_away(
     # These rays run to the viewer, so what turns its front to the picture turns its back to them.
     toward: dict[str | None, Literal["front", "back"] | None] = {None: None, "front": "back", "back": "front"}
     ray, start, length = ray[inside], (points + clear * ray)[inside], length[inside]
-    covered: NDArray[np.bool_] = first_hits(smooth, start, ray, drawn=toward[sides]) < length - clear
+    covered: NDArray[np.bool_] = first_hits(smooth, start, ray, drawn=toward[sides], equation=equation) < length - clear
     return covered | ~drawn[inside]
 
 
@@ -211,6 +215,7 @@ class Marks:
     names: Mapping[str, named.Labels] = field(default_factory=dict)
     """Original parts and the regions to label on each one."""
     backdrop: Backdrop | None = None
+    clip: NDArray[np.float32] | None = None
 
 
 def silhouette_overlay(a: NDArray[np.bool_], b: NDArray[np.bool_]) -> NDArray[np.uint8]:
@@ -499,9 +504,11 @@ def _draw_cage(
     cage, smooth = part
     pixels, depth = plane.pixels(smooth.point["position"])
     ahead = plane.parallel | (depth > 0)
+    if drawn["clip"] is not None:
+        ahead &= clip.distances(smooth.point["position"], drawn["clip"]) >= 0
     inside = np.flatnonzero(((pixels >= 0) & (pixels < plane.size)).all(axis=1) & ahead)
     shows, over = _seen(plane, (pixels[inside], depth[inside]), drawn)
-    itself = _turned_away(plane, smooth, inside, drawn["sides"])
+    itself = _turned_away(plane, smooth, inside, drawn["sides"], drawn["clip"])
     shows &= ~itself
     seen, crossing = np.zeros((2, len(pixels)), dtype=bool)
     seen[inside[shows]] = True
@@ -612,6 +619,8 @@ def _draw_lines(
         centers = np.clip(centers, 0, np.nextafter(plane.size, 0))
         seen, part = _seen(plane, (centers, depth), drawn)
         visible = seen & (part == owner)
+        if requested.clip is not None:
+            visible &= clip.distances(plane.unproject(centers, depth), requested.clip) >= 0
         column, row = centers[visible].astype(np.intp).T
         reserved = marks.taken[row, column]
         marks.taken[row, column] = True
@@ -733,7 +742,7 @@ def mark(drawn: dict[str, Any], shown: Mapping[str, Geometry], marks: Marks) -> 
     if marks.backdrop is not None:
         _composite_backdrop(drawn, shown, marks.backdrop, (width, height))
     plane = PicturePlane(drawn["camera"], (width, height))
-    scene = drawn | {"shown": [shown[slot] for slot in drawn["parts"]], "sides": marks.drawn}
+    scene = drawn | {"shown": [shown[slot] for slot in drawn["parts"]], "sides": marks.drawn, "clip": marks.clip}
     if marks.wireframe or marks.poles:
         mesh = wire.raster(plane, scene["shown"], drawn["id"], wireframe=marks.wireframe, poles=marks.poles)
         for name in {"color", "present"} & drawn.keys():

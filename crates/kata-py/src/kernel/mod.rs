@@ -167,6 +167,7 @@ fn register_domain(module: &Bound<'_, PyModule>) -> PyResult<()> {
         body::kernel_contact_gap,
         body::kernel_soft_material,
         body::kernel_soft_solve,
+        render::kernel_clipped_points,
         render::kernel_render,
         import::kernel_import,
         import::kernel_decode_image,

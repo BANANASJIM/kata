@@ -78,6 +78,7 @@ from kata.kernels.native.garment import (
 )
 from kata.kernels.native.hair import hair_canopy, hair_cards, hair_sheet, strand_thickness
 from kata.kernels.native.io import (
+    clipped_points,
     decode_image,
     encode_image,
     export_glb,
@@ -234,6 +235,7 @@ __all__ = [
     "cage_bind",
     "cage_deform",
     "cage_topology",
+    "clipped_points",
     "closest_points",
     "cluster_chains",
     "connect_bind",

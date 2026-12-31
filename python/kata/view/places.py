@@ -54,6 +54,7 @@ class Sight:
     plane: PicturePlane
     surfaces: Mapping[str, Geometry]
     drawn: Literal["front", "back"] | None
+    clip: NDArray[np.float32] | None
 
     def rays(self, mm: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """A point before everything drawn and the unit direction of the sight line through each place."""
@@ -70,7 +71,7 @@ class Sight:
         start, ray = self.rays(mm)
         away = np.full((max(len(self.surfaces), 1), len(mm)), np.inf)
         for row, geometry in enumerate(self.surfaces.values()):
-            away[row] = first_hits(geometry, start, ray, drawn=self.drawn)
+            away[row] = first_hits(geometry, start, ray, drawn=self.drawn, equation=self.clip)
         part = away.argmin(axis=0)
         away = away.min(axis=0)
         met = np.isfinite(away)

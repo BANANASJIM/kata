@@ -9,7 +9,7 @@ fn kata_color(
     let pass_is_multiply = kata_pass_blend == 2u;
     let pass_is_premultiplied = kata_pass_blend == 4u;
     let a2c = IS_SURFACE && !pass_has_blend && kata_host.clock.w > 0.5 && u32(kata_material.alpha.x) == 1u;
-    if !kata_between(in.world) || (!MOVE_ALPHA && !a2c && !kata_drawn(base.a * in.color.a)) || (IS_EXTRUDE && in.width <= 0.0) {
+    if !kata_between(in) || (!MOVE_ALPHA && !a2c && !kata_drawn(base.a * in.color.a)) || (IS_EXTRUDE && in.width <= 0.0) {
         discard;
     }
     let normal = normalize(in.normal);

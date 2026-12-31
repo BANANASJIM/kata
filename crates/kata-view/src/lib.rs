@@ -1,5 +1,6 @@
 //! Headless rendering: color, depth, normal and ID readback through any camera, with agent-written shading.
 mod camera;
+mod clip;
 mod draw;
 mod gpu;
 mod image;
@@ -18,6 +19,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 pub use camera::{Camera, Derived, Hold, Lens, Values, aim, side};
+pub use clip::clipped_points;
 pub use gpu::{Adapter, TextureData};
 pub use light::{Basis, CAMERA, Frames, LIGHTS, Lit, LitLight};
 pub use material::{
@@ -260,6 +262,7 @@ fn render_core(
         frames,
         outline: recipe.outline,
         cull: recipe.cull,
+        clip: recipe.clip,
         shadows: &recipe.shadows,
         msaa: recipe.msaa && !program.manifest.raw,
         program,
@@ -307,7 +310,11 @@ fn render_core(
         pixels[*part as usize] += 1;
     }
     let unseen = if pixels.iter().all(|&count| count == 0) && !scene.shown.is_empty() {
-        Some(camera.missing(scene.shown.iter().flat_map(|part| part.points.iter().copied())))
+        Some(if recipe.clip.is_some() {
+            "no surface visible with this clip plane and camera. Check the normal points to the side to keep".into()
+        } else {
+            camera.missing(scene.shown.iter().flat_map(|part| part.points.iter().copied()))
+        })
     } else {
         behind(scene, &camera)
     };
@@ -369,14 +376,24 @@ pub fn render_values(
     } else {
         let mut pts = Vec::new();
         for part in &scene.shown {
-            pts.extend(part.points.iter().copied());
-            if part.is_curves() && !part.points.is_empty() {
+            let start = pts.len();
+            if let Some(plane) = recipe.clip {
+                let kept = if part.is_curves() {
+                    clipped_points(part.points, part.edges, plane)?
+                } else {
+                    clipped_points(part.points, &part.mesh.indices, plane)?
+                };
+                pts.extend(kept);
+            } else {
+                pts.extend(part.points.iter().copied());
+            }
+            if part.is_curves() && pts.len() > start {
                 let max_hw = 0.5
                     * vertices::curve_widths(part.mesh, options.shading.curve_width)
                         .into_iter()
                         .fold(0.0f32, f32::max);
                 if max_hw > 0.0 {
-                    let [lo, hi] = kata_model::bounds(part.points.iter().copied());
+                    let [lo, hi] = kata_model::bounds(pts[start..].iter().copied());
                     pts.push([lo[0] - max_hw, lo[1] - max_hw, lo[2] - max_hw]);
                     pts.push([hi[0] + max_hw, hi[1] + max_hw, hi[2] + max_hw]);
                 }

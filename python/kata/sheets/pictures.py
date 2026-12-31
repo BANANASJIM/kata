@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, MutableMapping
     from typing import Protocol
 
+    from kata.sheets.rows import Row
+
     class HasValues(Protocol):
         @property
         def values(self) -> Mapping[str, Any]: ...
@@ -32,13 +34,14 @@ class Model(NamedTuple):
     given: Mapping[str, Any] | HasValues
     values: Mapping[str, Any]
     content: str
+    row: Row
 
 
-def read_model(given: Given) -> Model:
+def read_model(given: Given, row: Row) -> Model:
     target = {"geometry": given} if isinstance(given, Geometry) else given
     values = dict(resolve_values(target))
     # What a picture tells also depends on which part was made from which.
-    return Model(target, values, f"{digests(values)}{sorted(covered_parts(target).items())}")
+    return Model(target, values, f"{digests(values)}{sorted(covered_parts(target).items())}", row)
 
 
 @functools.cache
@@ -59,10 +62,12 @@ class Drawing:
         self.told: dict[str, list[str]] = {"warnings": [], "losses": [], "defaults": []}
 
     def __call__(self, model: Model, view: Mapping[str, Any]) -> Shot:
+        view = model.row.view(view, self.size)
         asked = json.dumps(["sheet", model.content, view, self.size], sort_keys=True, default=_plain)
         key = hashlib.sha256(asked.encode()).hexdigest()
         entry = _cache().get(key)
-        self.cached += entry is not None
+        cached = entry is not None
+        self.cached += cached
         if entry is None:
             self.drawn += 1
             picture = draw(model.given, **view, size=self.size)
@@ -91,4 +96,5 @@ class Drawing:
             entry.report["parts"],
             entry.report["camera"],
             entry.report["selection"],
+            cached,
         )
