@@ -2900,8 +2900,13 @@ def surface_trace_guides(  # noqa: PLR0913
     shape of a guide. It only says how far apart its points are. The lines between points far apart cut through what
     it goes around.
 
-    A guide passes under an obstacle that leaves it room. It goes over a low and wide one, such as a hair band, and
-    around one that is narrow or high, such as an ear or a horn. Low is what it gets over within the arc in which it
+    A low roof can press a guide down to half its thickness above the surface, or to the requested lift if less,
+    even after it lets go. Once clear, it rises back to the profile. A hanging guide can roll a wide strip to rest
+    on a support. Guides choose their paths independently, so close roots can still part on a sharp ridge.
+    Clearance applies to the guide line. Check the edges of a swept strip and try a shorter step at thin obstacles.
+
+    A guide goes over a low and wide obstacle, such as a hair band, and around one that is narrow or high,
+    such as an ear or a horn. Low is what it gets over within the arc in which it
     bends aside. Where there is no way around, as with the brim of a hat, it goes over that too. Where it finds no way
     at all, `stuck` in the report lists it, and `through` lists the guides that went through an obstacle, as they do
     through an open sheet that they meet from behind. `warnings` names both. `max_clearance_push_m` is the furthest

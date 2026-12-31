@@ -1216,7 +1216,6 @@ struct TraceContext<'a> {
     lift_profile: &'a [f64],
     free_dir_unit: Option<DVec3>,
     n_steps: usize,
-    ds: f64,
 }
 
 impl TraceContext<'_> {
@@ -1330,6 +1329,8 @@ fn moved(way: DVec3, length: f64, limits: &[Limit]) -> DVec3 {
 struct Course {
     along: DVec3,
     up: DVec3,
+    /// Height at the midpoint where obstacle distances are sampled.
+    height: f64,
     /// Whether it follows the field, and turns with it.
     combed: bool,
 }
@@ -1406,6 +1407,8 @@ struct GuideTip<'a> {
     progress: Progress,
     /// Whether it went through an obstacle.
     through: bool,
+    /// Rotation about the guide as it lies flat against a support, independent of its course.
+    roll: f64,
 }
 
 impl<'a> GuideTip<'a> {
@@ -1444,6 +1447,7 @@ impl<'a> GuideTip<'a> {
             left: (at, 0.0),
             progress: Progress::Free,
             through: false,
+            roll: 0.0,
         }
     }
 
@@ -1612,10 +1616,27 @@ impl<'a> GuideTip<'a> {
         None
     }
 
+    /// A wide strip can cut into the support even when its centre stays clear. Turn the strip about
+    /// its tangent at the same rate as it bends, leaving the transported frame for steering.
+    fn lie_flat(&mut self, signed: f64, out: DVec3, length: f64) {
+        let spec = self.ctx.spec;
+        let half = 0.5 * spec.width_m;
+        if half <= spec.clearance_m
+            || signed >= half + spec.clearance_m
+            || self.normal.dot(out) <= 0.0
+            || self.ctx.free_dir_unit.is_none_or(|down| down.dot(out) >= 0.0)
+        {
+            return;
+        }
+        let target = self.dir.cross(self.normal).dot(out).atan2(self.normal.dot(out));
+        let turn = -(-length / (ASIDE_ARC * spec.free_turn_m)).exp_m1();
+        self.roll = self.roll.lerp(target, turn);
+    }
+
     /// The limits of the obstacles for a guide that heads in `dir`. With a `course` it goes under what leaves room and
     /// over what is low and wide, as hair does over a band. Else it goes around, if there is a way.
-    /// Also gives the way to turn for a guide that meets one of them head on.
-    fn obstacle_limits(&mut self, dir: DVec3, length: f64, course: Option<Course>) -> (Vec<Limit>, Option<Aside>) {
+    /// Also gives the turn for a head-on meeting and how much lift the surface can insist on.
+    fn obstacle_limits(&mut self, dir: DVec3, length: f64, course: Option<Course>) -> (Vec<Limit>, Option<Aside>, f64) {
         let ctx = self.ctx;
         let spec = ctx.spec;
         let shares = [self.along, self.along + length].map(|along| along / spec.length_m);
@@ -1625,7 +1646,9 @@ impl<'a> GuideTip<'a> {
         let reach = radius + spec.clearance_m + length;
         let mut limits = Vec::new();
         let mut roofs = Vec::new();
+        let mut lift_cap = f64::INFINITY;
         let mut climbing = false;
+        let mut support: Option<(f64, DVec3)> = None;
         let mut aside = None;
         for idx in ctx.obstacle_set.near(at, reach) {
             let Some((signed, out)) = ctx.obstacle_set.side(idx, at, self.behind(idx)) else {
@@ -1637,19 +1660,26 @@ impl<'a> GuideTip<'a> {
             self.through |= signed < -FACETS_M && shares[1] > OBSTACLE_RAMP_END_U;
             let clear = held.map(|share| self.starts[idx].lerp(spec.clearance_m, share));
             let limit = self.limit(dir, length, (signed, out), clear);
-            // What is more below the guide than before it only carries it.
+            // A guide may clear the roof on its current course but hit it when pushed up to the lift.
+            let roof = course.filter(|c| out.dot(c.up) < -FRAC_1_SQRT_2);
+            if let Some(c) = roof {
+                let available = c.height + (signed - clear[1]) / -out.dot(c.up);
+                let half = 0.5 * spec.thickness_m;
+                lift_cap = lift_cap.min((available - half).max(half));
+            }
             let blocks = |course: &Course| out.dot(course.along) < 0.0 && out.dot(course.up) < FRAC_1_SQRT_2;
             let Some(course) = course.filter(blocks) else {
+                if course.is_none() && support.is_none_or(|(gap, ..)| signed < gap) {
+                    support = Some((signed, out));
+                }
                 self.detours[idx] = None;
                 limits.push(limit);
                 continue;
             };
             let under = out.dot(course.up) < 0.0;
-            // There is no way over what is more above it than before it.
-            let above = out.dot(course.up) < -FRAC_1_SQRT_2;
             let rising = |dir: DVec3| dir.dot(course.up).clamp(-1.0, 1.0).asin();
             match self.look_ahead(idx, course, rising(dir), clear[1], reach) {
-                Ahead::Over(pass) if !above => {
+                Ahead::Over(pass) if roof.is_none() => {
                     let known = self.detours[idx].filter(|_| self.progress == Progress::Free);
                     let detour = known.unwrap_or_else(|| self.detour(idx, course, clear[1], reach));
                     self.detours[idx] = Some(detour);
@@ -1672,7 +1702,11 @@ impl<'a> GuideTip<'a> {
                         mean: 0.0,
                         end: (end - mean).sin(),
                         back: if under {
-                            limit.back.reject_from_normalized(course.up)
+                            // The climb moves into the overhang. Make room for it along the surface.
+                            let across = out.reject_from_normalized(course.up);
+                            let climb = course.along * mean.cos() + course.up * mean.sin();
+                            let gap = (climb - dir).dot(out).mul_add(0.5 * length, signed);
+                            across * ((clear[0] - gap).max(0.0) / across.length_squared())
                         } else {
                             limit.back
                         },
@@ -1689,7 +1723,27 @@ impl<'a> GuideTip<'a> {
         if climbing {
             limits.append(&mut roofs);
         }
-        (limits, aside)
+        if let Some((signed, out)) = support {
+            self.lie_flat(signed, out, length);
+        }
+        (limits, aside, lift_cap)
+    }
+
+    fn compressed(&self, height: f64, lift: f64) -> bool {
+        height >= 0.5 * self.ctx.spec.thickness_m && height < lift - TOUCH_M
+    }
+
+    /// Return to the profile in the same arc from above an obstacle or from under a roof.
+    fn recovery(&self, up: DVec3, gap: f64, length: f64) -> [f64; 2] {
+        let radius = self.ctx.radius_at(self.along);
+        let toward = -gap.signum();
+        let [remaining, sink] = landing(gap.abs(), 0.0, length, radius);
+        let angle = (toward * self.dir.dot(up)).clamp(-1.0, 1.0).asin();
+        let steepest = |length: f64| (angle + length / radius).clamp(0.0, FRAC_PI_2).sin();
+        [
+            toward * steepest(0.5 * length).min((gap.abs() - remaining) / length),
+            toward * steepest(length).min(sink),
+        ]
     }
 
     /// Goes on along the surface at the height of the lift, by `length` or up to where the surface ends. Returns how far.
@@ -1698,33 +1752,28 @@ impl<'a> GuideTip<'a> {
         let Some(foot) = self.foot.take() else { return 0.0 };
         let up = foot.up;
         let field = ctx.field_at(foot.face, foot.bary).unwrap_or(self.dir);
-        let gap = foot.height - ctx.lift_at(self.along + length);
-        let [mean, end] = if gap > 0.0 {
-            // An obstacle has lifted the guide off. It comes back in the arcs in which it lands anywhere else.
-            let radius = ctx.radius_at(self.along);
-            let [left, sink] = landing(gap, 0.0, length, radius);
-            let angle = (-self.dir.dot(up)).clamp(-1.0, 1.0).asin();
-            let steepest = |length: f64| (angle + length / radius).clamp(0.0, FRAC_PI_2).sin();
-            [
-                -steepest(0.5 * length).min((gap - left) / length),
-                -steepest(length).min(sink),
-            ]
+        let lift = ctx.lift_at(self.along + length);
+        let gap = foot.height - lift;
+        let [mean, end] = if gap > 0.0 || self.compressed(foot.height, ctx.lift_at(self.along)) {
+            self.recovery(up, gap, length)
         } else {
             [(-gap / length).min(1.0); 2]
         };
         let level = field.reject_from_normalized(up).normalize_or_zero();
         let wish = |rise: f64| level * rise.mul_add(-rise, 1.0).sqrt() + up * rise;
         self.course = level;
-        let (mut limits, aside) = self.obstacle_limits(
+        let (mut limits, aside, lift_cap) = self.obstacle_limits(
             wish(mean),
             length,
             Some(Course {
                 along: level,
                 up,
+                height: (0.5 * length).mul_add(mean, foot.height),
                 combed: true,
             }),
         );
-        let least = (-gap / length).clamp(-1.0, 1.0);
+        let floor = lift.min(lift_cap);
+        let least = ((floor - foot.height) / length).min(mean).max(-1.0);
         limits.push(Limit {
             out: up,
             mean: least,
@@ -1807,7 +1856,7 @@ impl<'a> GuideTip<'a> {
         let lift = [self.along, self.along + length].map(|along| ctx.lift_at(along));
         let side = ctx.signed_surface.signed_clearance(self.at + wish * half);
         let near = side.filter(|(signed, ..)| signed - lift[0] < ctx.radius_at(self.along));
-        let course = near.and_then(|(_, _, up)| {
+        let course = near.and_then(|(height, _, up)| {
             let level = self.dir.reject_from_normalized(up);
             if level.length() > STILL_ON_COURSE {
                 self.course = level;
@@ -1816,12 +1865,25 @@ impl<'a> GuideTip<'a> {
             Some(Course {
                 along,
                 up,
+                height,
                 combed: false,
             })
         });
-        let (mut limits, aside) = self.obstacle_limits(wish, length, course);
+        let (mut limits, aside, lift_cap) = self.obstacle_limits(wish, length, course);
         if let Some((signed, _, up)) = side {
-            limits.push(self.limit(wish, length, (signed, up), lift));
+            let floor = lift.map(|height| height.min(lift_cap));
+            let height = half.mul_add(-wish.dot(up), signed);
+            if self.compressed(height, floor[0]) {
+                let [mean, end] = self.recovery(up, height - floor[1], length);
+                limits.push(Limit {
+                    out: up,
+                    mean,
+                    end,
+                    back: DVec3::ZERO,
+                });
+            } else {
+                limits.push(self.limit(wish, length, (signed, up), floor));
+            }
         }
         let aside = aside.unwrap_or(Aside {
             way: self.normal,
@@ -1832,6 +1894,15 @@ impl<'a> GuideTip<'a> {
         self.normal = transport_normal(self.normal, self.dir, dir);
         self.at += moved(way, length, &limits);
         self.dir = dir;
+    }
+
+    fn upright(&self) -> DVec3 {
+        let up = self.normal.reject_from_normalized(self.dir).normalize_or(self.normal);
+        if self.roll == 0.0 {
+            up
+        } else {
+            DQuat::from_axis_angle(self.dir, self.roll) * up
+        }
     }
 
     fn advance(&mut self, length: f64) {
@@ -1876,23 +1947,34 @@ impl<'a> GuideTip<'a> {
 /// The guide, and its tip for what the report says of it.
 fn trace_single_guide<'a>(ctx: &'a TraceContext<'a>, root: [f64; 3]) -> (CurveChain, GuideTip<'a>) {
     let mut tip = GuideTip::new(ctx, root);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let walks = (ctx.ds / WALK_M).ceil() as usize;
-    #[allow(clippy::cast_precision_loss)]
-    let walk = ctx.ds / walks as f64;
     let mut points = Vec::with_capacity(ctx.n_steps + 1);
     let mut normals = Vec::with_capacity(ctx.n_steps + 1);
-    let mut put = |tip: &GuideTip<'_>| {
-        let upright = tip.normal.reject_from_normalized(tip.dir).try_normalize();
-        points.push(tip.at);
-        normals.push(upright.unwrap_or(tip.normal));
-    };
-    put(&tip);
-    for _ in 0..ctx.n_steps {
-        for _ in 0..walks {
-            tip.advance(walk);
+    let mut at = tip.at;
+    let mut normal = tip.upright();
+    // Keep the walk on a fixed lattice. Only the last interval depends on the tip;
+    // rescaling all the others would move an earlier contact when the length changes.
+    let mut done = 0.0_f64;
+    let mut span = WALK_M;
+    for i in 0..=ctx.n_steps {
+        #[allow(clippy::cast_precision_loss)]
+        let station = (i as f64 / ctx.n_steps as f64) * ctx.spec.length_m;
+        while done.total_cmp(&station).is_lt() {
+            let left = ctx.spec.length_m - done;
+            span = if left <= WALK_M * (1.0 + LEAST_WALK) {
+                left
+            } else {
+                WALK_M
+            };
+            done += span;
+            if done >= station {
+                at = tip.at;
+                normal = tip.upright();
+            }
+            tip.advance(span);
         }
-        put(&tip);
+        let back = (done - station) / span;
+        points.push(tip.at.lerp(at, back));
+        normals.push(tip.upright().lerp(normal, back).normalize_or(normal));
     }
     let count = points.len();
     let chain = CurveChain {
@@ -1977,8 +2059,6 @@ pub fn trace_surface_guides(
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let n_steps = (spec.length_m / spec.step_m).round().max(1.0) as usize;
-    #[allow(clippy::cast_precision_loss)]
-    let ds = spec.length_m / (n_steps as f64);
     let lift_profile: &[f64] = if spec.lift_profile.is_empty() {
         &[0.0]
     } else {
@@ -1996,7 +2076,6 @@ pub fn trace_surface_guides(
         lift_profile,
         free_dir_unit: DVec3::from(spec.free_dir).try_normalize(),
         n_steps,
-        ds,
     };
     let nothing = ObstacleSet::new(&[])?;
     let unhindered = TraceContext {
