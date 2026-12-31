@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 use super::{
-    Cage, Surface, Term, apply, double, float,
+    Cage, Surface, Term, Twins, apply, double, float,
     guard::{HALVINGS, folding_controls, slow_neighbors},
     hinge::Hinges,
     regularize::{barrier_edges, fair_strips_with_barriers},
-    solve,
+    solve_step,
 };
 
 #[derive(Deserialize)]
@@ -19,6 +19,8 @@ pub struct Smoothing {
     vertices: Vec<usize>,
     #[serde(default)]
     keep: Vec<Vec<usize>>,
+    #[serde(default)]
+    mirror: bool,
     fair: f64,
     hinge: f64,
     max_move_m: f64,
@@ -58,6 +60,7 @@ fn within(
     x: &[DVec3],
     limit: f64,
     base_pull: &[f64],
+    twins: Option<&Twins>,
 ) -> Result<(Vec<DVec3>, Vec<f64>, usize), String> {
     let mut pull = base_pull.to_vec();
     for (term, &p) in terms.iter_mut().zip(&pull) {
@@ -65,7 +68,7 @@ fn within(
     }
     let mut round = 0;
     loop {
-        let mut dx = solve::step(terms, free, x)?;
+        let mut dx = solve_step(terms, free, x, twins)?;
         let most = dx.iter().map(|d| d.length()).fold(0., f64::max) / limit;
         round += 1;
         if most <= NEAR || round == ROUNDS {
@@ -109,15 +112,16 @@ fn smooth(
     surface: &Surface,
     before: &[DVec3],
     terms: &mut [Term],
-    free: &[DMat3],
+    motion: &Motion,
     limit: f64,
-    mut part: Vec<f64>,
 ) -> Result<Step, String> {
     let x = &cage.positions;
+    let twins = motion.twins.as_ref();
+    let mut part = motion.compliance.clone();
     let mut base = vec![1.; x.len()];
-    let mut active = free.to_vec();
+    let mut active = motion.free.clone();
     let mut hits = vec![0_u8; x.len()];
-    let (mut dx, mut pull, mut clamped) = within(terms, &active, x, limit, &base)?;
+    let (mut dx, mut pull, mut clamped) = within(terms, &active, x, limit, &base, twins)?;
     let intended: Vec<_> = dx.iter().map(|d| d.length()).collect();
     let mut edges = None;
     for round in 0.. {
@@ -142,6 +146,13 @@ fn smooth(
             });
         }
 
+        // Opposite quads need not use matching diagonals. A fold on either side slows the pair once.
+        if let Some(twins) = twins {
+            let other: Vec<_> = bad.keys().map(|&i| twins.of(i)).collect();
+            for i in other {
+                bad.entry(i).or_default();
+            }
+        }
         if round < FOLD_ROUNDS {
             for i in bad.into_keys() {
                 hits[i] += 1;
@@ -151,7 +162,7 @@ fn smooth(
                     base[i] = (pull[i] * DAMP_FACTOR).min(MAX_PULL);
                 }
             }
-            (dx, pull, clamped) = within(terms, &active, x, limit, &base)?;
+            (dx, pull, clamped) = within(terms, &active, x, limit, &base, twins)?;
         } else {
             // If folds keep spreading to new controls, stop re-solving and shorten only the remaining trouble spots.
             for i in bad.into_keys() {
@@ -163,22 +174,38 @@ fn smooth(
                 };
             }
             slow_neighbors(edges.get_or_insert_with(|| cage.edges()), &mut part);
+            if let Some(twins) = twins {
+                twins.limit(&mut part);
+            }
         }
     }
     unreachable!("after halving, every round stops at least one control")
 }
 
-fn mobility(mesh: &Mesh, cage: &Cage, surface: &Surface, vertices: &[usize]) -> Result<(Vec<DMat3>, Vec<f64>), String> {
+struct Motion {
+    free: Vec<DMat3>,
+    compliance: Vec<f64>,
+    twins: Option<Twins>,
+}
+
+fn mobility(mesh: &Mesh, cage: &Cage, surface: &Surface, request: &Smoothing) -> Result<Motion, String> {
+    let twins = request.mirror.then(|| Twins::new(cage)).transpose()?;
     let stiffness = mesh.stiffness();
-    let compliance: Vec<_> = cage
+    let mut compliance: Vec<_> = cage
         .first
         .iter()
         .map(|&i| stiffness.as_deref().map_or(1., |s| 1. - f64::from(s[i])))
         .collect();
+    if let Some(twins) = &twins {
+        twins.limit(&mut compliance);
+    }
     let mut free = vec![DMat3::ZERO; cage.first.len()];
-    for i in cage.controls(vertices)? {
+    for i in cage.controls(&request.vertices)? {
         if compliance[i] > 0. {
             free[i] = DMat3::IDENTITY;
+            if let Some(twins) = &twins {
+                free[twins.of(i)] = DMat3::IDENTITY;
+            }
         }
     }
     // Fix the complete support so even limit samples between marked controls stay put.
@@ -189,7 +216,14 @@ fn mobility(mesh: &Mesh, cage: &Cage, surface: &Surface, vertices: &[usize]) -> 
             }
         }
     }
-    Ok((free, compliance))
+    if let Some(twins) = &twins {
+        twins.share(&mut free);
+    }
+    Ok(Motion {
+        free,
+        compliance,
+        twins,
+    })
 }
 
 pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value), String> {
@@ -208,9 +242,12 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
         })
         .collect::<Result<Vec<_>, _>>()?;
     let surface = cage.surface(level, chains.clone(), false)?;
-    let (free, compliance) = mobility(mesh, &cage, &surface, &request.vertices)?;
+    let motion = mobility(mesh, &cage, &surface, request)?;
     let x = &cage.positions;
-    let barriers = barrier_edges(&cage, &BTreeSet::new(), &chains);
+    let mut barriers = barrier_edges(&cage, &BTreeSet::new(), &chains);
+    if let Some(twins) = &motion.twins {
+        twins.share_edges(&mut barriers);
+    }
     let hinges = Hinges::new(&cage, &barriers);
     let strips = fair_strips_with_barriers(&cage, &barriers, |_| false);
     let slopes = hinges.slopes(x);
@@ -239,17 +276,9 @@ pub fn fair(mesh: &Mesh, request: &Smoothing, level: u32) -> Result<(Mesh, Value
         clamped,
         damped: damped_points,
         fraction: step_fraction,
-    } = smooth(
-        &cage,
-        &surface,
-        &before,
-        &mut terms,
-        &free,
-        request.max_move_m,
-        compliance,
-    )?;
+    } = smooth(&cage, &surface, &before, &mut terms, &motion, request.max_move_m)?;
     let movement = (0..x.len())
-        .filter(|&i| free[i] != DMat3::ZERO)
+        .filter(|&i| motion.free[i] != DMat3::ZERO)
         .map(|i| x[i].distance(out[i]));
     let max_moved = movement.clone().fold(0., f64::max);
     let mean_moved = movement.clone().sum::<f64>() / movement.count().max(1) as f64;
@@ -315,6 +344,7 @@ mod tests {
         let req = Smoothing {
             vertices: free,
             keep: vec![],
+            mirror: false,
             fair: 5.0,
             hinge: 0.0,
             max_move_m: 0.00025,
@@ -368,6 +398,7 @@ mod tests {
         let req = Smoothing {
             vertices: free,
             keep: vec![],
+            mirror: false,
             fair: 50.0,
             hinge: 0.0,
             max_move_m: 0.3,

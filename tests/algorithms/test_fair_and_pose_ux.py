@@ -94,6 +94,100 @@ def test_subd_fair_local_fold_damping_does_not_starve_distant_vertices() -> None
     _assert_unfolded(cage, result)
 
 
+def _symmetric_bump() -> kata.Geometry:
+    cage: kata.Geometry = surface.subd_cage(
+        [[[x * 0.01, y * 0.01, 0.004 if (x, y) == (0, 1) else 0] for x in range(-4, 5)] for y in range(-4, 5)]
+    )
+    return cage
+
+
+@pytest.mark.parametrize(("limit", "clamped"), [(0.01, False), (0.0003, True)])
+def test_subd_fair_mirror_solves_across_the_midline_with_unmatched_diagonals(limit: float, *, clamped: bool) -> None:
+    cage = _symmetric_bump()
+    ids = cage.point["id"].reshape(9, 9)
+    inside = ids[1:-1, 1:-1]
+    settings: surface.SubdFairSettings = {
+        "vertices": inside.ravel().tolist(),
+        "fair": 3.0,
+        "hinge": 0.04,
+        "max_move_m": limit,
+        "mirror": True,
+    }
+    smooth, report = surface.subd_fair(cage, settings=settings, level=1)
+    p = smooth.point["position"].reshape(9, 9, 3)
+    np.testing.assert_array_equal(p, p[:, ::-1] * [-1, 1, 1])
+    assert p[5, 4, 2] < 0.004
+    assert 0 < report["max_moved_m"] <= limit
+    assert (report["clamped_points"] > 0) == clamped
+    np.testing.assert_array_equal(p[:, 0], cage.point["position"].reshape(9, 9, 3)[:, 0])
+    half, _ = surface.subd_fair(cage, settings={**settings, "vertices": inside[:, 3:].ravel().tolist()}, level=1)
+    np.testing.assert_array_equal(half.point["position"], smooth.point["position"])
+
+
+def test_subd_fair_mirror_shares_stiffness_and_protected_chains() -> None:
+    cage = _symmetric_bump()
+    ids = cage.point["id"].reshape(9, 9)
+    stiffness = np.zeros((9, 9), dtype=np.float32)
+    stiffness[5, 5], stiffness[4, 3] = 0.75, 1
+    cage = cage.replace(point={"stiffness": stiffness.ravel()})
+    settings: surface.SubdFairSettings = {
+        "vertices": ids.ravel().tolist(),
+        "keep": [ids[2:7, 7].tolist()],
+        "fair": 3.0,
+        "hinge": 0.04,
+        "max_move_m": 0.01,
+        "mirror": True,
+    }
+    smooth, report = surface.subd_fair(cage, settings=settings)
+    before = cage.point["position"].reshape(9, 9, 3)
+    after = smooth.point["position"].reshape(9, 9, 3)
+    np.testing.assert_array_equal(after, after[:, ::-1] * [-1, 1, 1])
+    np.testing.assert_array_equal(after[2:7, [1, 7]], before[2:7, [1, 7]])
+    np.testing.assert_array_equal(after[4, [3, 5]], before[4, [3, 5]])
+    assert report["structure_drift_m"] == 0
+    pinned = np.floor(stiffness).ravel()
+    full, _ = surface.subd_fair(cage.replace(point={"stiffness": pinned}), settings=settings)
+    dz = full.point["position"].reshape(9, 9, 3)[5, 3, 2]
+    assert dz != 0
+    assert after[5, 3, 2] == pytest.approx(0.25 * dz)
+
+
+def test_subd_fair_mirror_damps_both_members_of_a_pair_when_a_face_folds() -> None:
+    x, y = np.meshgrid(np.arange(-7, 8), np.arange(-7, 8))
+    grid = np.stack([x, y, 0.12 * np.cos(0.9 * x) * np.cos(0.9 * y)], axis=-1)
+    grid[7, 4] = [-3.99, 0, 0.2]
+    grid[7, 10] = [3.99, 0, 0.2]
+    cage = surface.subd_cage(grid)
+    inside = cage.point["id"].reshape(15, 15)[1:-1, 1:-1]
+    smooth, report = surface.subd_fair(
+        cage,
+        settings={"vertices": inside.ravel().tolist(), "mirror": True, "fair": 50.0, "hinge": 0.0, "max_move_m": 0.3},
+        level=2,
+    )
+    p = smooth.point["position"].reshape(15, 15, 3)
+    np.testing.assert_array_equal(p, p[:, ::-1] * [-1, 1, 1])
+    assert report["damped_points"] > 0
+    _assert_unfolded(cage, smooth)
+
+
+def test_subd_fair_mirror_requires_pairs_only_when_requested() -> None:
+    cage = _symmetric_bump()
+    position = cage.point["position"].copy()
+    position[0, 2] += 0.002
+    cage = cage.replace(point={"position": position})
+    settings: surface.SubdFairSettings = {
+        "vertices": cage.point["id"].tolist(),
+        "fair": 1.0,
+        "hinge": 0.04,
+        "max_move_m": 0.01,
+    }
+    plain, _ = surface.subd_fair(cage, settings=settings)
+    independent, _ = surface.subd_fair(cage, settings={**settings, "mirror": False})
+    np.testing.assert_array_equal(plain.point["position"], independent.point["position"])
+    with pytest.raises(ValueError, match="mirror needs a cage"):
+        surface.subd_fair(cage, settings={**settings, "mirror": True})
+
+
 def test_subd_evaluate_emits_clean_smooth_normals_matching_recompute_normals() -> None:
     # Non-uniform quad sizing (5:1 jump across a bevel) + UV seam: polygon-native angle-weighted normals stay unbiased.
     xs = [0.0, 0.05, 0.06, 0.07, 0.12]

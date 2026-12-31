@@ -478,12 +478,7 @@ impl<'a> Goal<'a> {
             }
         }
         if let Some(twins) = &twins {
-            folds.extend(
-                folds
-                    .clone()
-                    .into_iter()
-                    .map(|(a, b)| edge_key(twins.of(a), twins.of(b))),
-            );
+            twins.share_edges(&mut folds);
             twins.share(&mut free);
         }
         let edge = cage.mean_edge();
@@ -1360,11 +1355,15 @@ impl<'a> Goal<'a> {
     }
 
     fn solve(&self, terms: &[Term], x: &[DVec3]) -> Result<Vec<DVec3>, String> {
-        self.twins.as_ref().map_or_else(
-            || solve::step(terms, &self.free, x),
-            |twins| solve::step_mirrored(terms, &self.free, x, twins.all()),
-        )
+        solve_step(terms, &self.free, x, self.twins.as_ref())
     }
+}
+
+fn solve_step(terms: &[Term], free: &[DMat3], x: &[DVec3], twins: Option<&Twins>) -> Result<Vec<DVec3>, String> {
+    twins.map_or_else(
+        || solve::step(terms, free, x),
+        |twins| solve::step_mirrored(terms, free, x, twins.all()),
+    )
 }
 
 /// Full weight along `normal`, and `tangent` across it. Without a normal the weight is full everywhere.

@@ -74,7 +74,7 @@ def test_subd_fair_schema_matches_required_and_optional_fields() -> None:
     schemas = kata.spec("subd_fair")["schemas"]
     fields = schemas["SubdFairSettings"]
     required = {"vertices", "fair", "hinge", "max_move_m"}
-    assert fields.keys() == required | {"keep"}
+    assert fields.keys() == required | {"keep", "mirror"}
     assert {key for key, info in fields.items() if info["required"]} == required
     assert "Selector" in fields["vertices"]["type"]
     assert schemas["Selector"].keys() == {"union", "intersect", "exclude"}

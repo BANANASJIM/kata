@@ -1443,6 +1443,7 @@ class SubdFairSettings(TypedDict, total=False):
 
     vertices: Required[str | Sequence[int | str] | selection.Selector]
     keep: Sequence[str | Sequence[int | str] | selection.Selector]
+    mirror: bool
     fair: Required[float]
     hinge: Required[float]
     max_move_m: Required[float]
@@ -2040,7 +2041,7 @@ def _kept_chains(cage: Geometry, keep: Any, rows: Callable[[Iterable[int]], list
 def subd_fair(
     cage: Geometry, *, settings: SubdFairSettings, level: int = _SUBD_LEVEL, respect_stiffness: bool = True
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Smooth selected cage vertices within a movement limit and protect limit samples along optional chains.
+    """Smooth selected cage vertices within a movement limit, with optional mirrored moves and protected chains.
 
     By default, `point["stiffness"]` reduces the proposed step before fold checks and pins controls at 1.
     Set `respect_stiffness=False` to ignore it.
@@ -2050,6 +2051,15 @@ def subd_fair(
     `hinge` weights for smoothing strips and angles. Set `max_move_m` to the largest allowed displacement. The other
     vertices settle around controls that reach the limit. To smooth a lone spike without pulling its surroundings
     toward it, select only the spike or raise the limit.
+
+    By default each control moves independently. Set `settings["mirror"] = True` to mirror the displacements
+    across x = 0. The pairing tolerance is 1% of the mean cage edge length, as in `subd_fit`. Any initial mismatch
+    between paired positions remains, and each midline point keeps its original x coordinate. To align the
+    starting positions, use `shape.symmetrize` first.
+
+    With `mirror`, the greater stiffness of a pair applies to both controls. Kata resolves `vertices` and `keep`
+    first, then adds their mirror images. Excluding only one point lets its partner bring it back into the
+    selection. For example, set `settings["vertices"] = {"exclude": ["rim.L", "rim.R"]}` to hold both rims still.
 
     The report gives `max_moved_m` and `mean_moved_m` over movable controls and counts the controls constrained by
     the limit in `clamped_points`. Where cage or limit triangles would fold, the solver damps nearby controls and

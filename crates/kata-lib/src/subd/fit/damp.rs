@@ -30,7 +30,7 @@ impl Goal<'_> {
                 part[b] = part[b].min(part[a] + lead);
             }
             if let Some(twins) = &self.twins {
-                part = (0..part.len()).map(|i| part[i].min(part[twins.of(i)])).collect();
+                twins.limit(&mut part);
             }
             self.locks.limit(&mut part);
             if part == before {
