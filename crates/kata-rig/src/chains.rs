@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec3;
 use kata_kernel::skeleton::append_chains;
+use kata_kernel::weights::{Seams, Undecided};
 use kata_kernel::world_matrices;
-use kata_lib::mesh::sheet_remap;
 use kata_model::{Skeleton, SkinColumns, SkinRows};
 use serde::Serialize;
 
@@ -58,6 +58,9 @@ pub struct Chain {
 pub struct BindOutput {
     pub skin: SkinColumns,
     pub bound_points: usize,
+    pub seam_groups_welded: usize,
+    pub seam_vertices_welded: usize,
+    pub undecided: Vec<Undecided>,
     pub chains: usize,
     pub segments: usize,
     pub max_influences: usize,
@@ -958,6 +961,16 @@ pub fn bind_chains(
     point_groups: Option<&[i32]>,
     chain_groups: Option<&[Vec<i32>]>,
 ) -> Result<BindOutput, Error> {
+    let seams = Seams::sheet(
+        positions,
+        corner_points,
+        face_sizes,
+        existing_skin,
+        None,
+        point_groups,
+        None,
+    )
+    .map_err(Error)?;
     bind_chains_with_distances(
         positions,
         corner_points,
@@ -973,6 +986,7 @@ pub fn bind_chains(
         existing_skin,
         point_groups,
         chain_groups,
+        seams,
         None,
     )
 }
@@ -997,6 +1011,7 @@ pub fn bind_chains_with_distances(
     existing_skin: Option<(&SkinRows<u16>, &SkinRows<f32>)>,
     point_groups: Option<&[i32]>,
     chain_groups: Option<&[Vec<i32>]>,
+    seams: Seams,
     precomputed: Option<(&[f64], &[f64])>,
 ) -> Result<BindOutput, Error> {
     if chains.is_empty() {
@@ -1147,6 +1162,9 @@ pub fn bind_chains_with_distances(
         return Ok(BindOutput {
             skin,
             bound_points: 0,
+            seam_groups_welded: 0,
+            seam_vertices_welded: 0,
+            undecided: Vec::new(),
             chains: chains.len(),
             segments: n_segments,
             max_influences,
@@ -1157,13 +1175,21 @@ pub fn bind_chains_with_distances(
 
     let inv_falloff_sq = 1.0 / (falloff_m * falloff_m);
     let mut dense = vec![0.0_f64; n_pts * n_cols];
-    let mut active_mask = vec![false; n_pts];
+    let first = &seams.first;
+    let mut strength = mask_weights.map_or_else(|| vec![1.; n_pts], <[f64]>::to_vec);
+    let groups = seams.groups();
+    // A partial selection may not move an unselected copy, even through smoothing.
+    for group in &groups {
+        let amount = group.iter().map(|&v| strength[v]).fold(1., f64::min);
+        for &v in group {
+            strength[v] = amount;
+        }
+    }
     let mut seg_d2 = vec![0.0_f64; n_segments];
     let mut seg_arc = vec![0.0_f64; n_segments];
     let mut seg_match = vec![false; n_segments];
     let mut row_buf = vec![0.0_f64; n_cols];
     let mut bound_points = 0_usize;
-    let mut root_weight_sum = 0.0_f64;
 
     if let Some((ej, ew)) = existing_skin {
         for (v, (js, ws)) in ej.iter().zip(ew.iter()).enumerate() {
@@ -1181,11 +1207,10 @@ pub fn bind_chains_with_distances(
     }
 
     for (v, raw_pos) in positions.iter().enumerate() {
-        let mw = mask_weights.map_or(1.0, |m| m[v]);
+        let mw = strength[v];
         if mw <= 0.0 {
             continue;
         }
-        active_mask[v] = true;
         bound_points += 1;
         let v_group = point_groups.zip(chain_groups).map(|(pg, cg)| (pg[v], cg));
         let p = DVec3::new(f64::from(raw_pos[0]), f64::from(raw_pos[1]), f64::from(raw_pos[2]));
@@ -1274,36 +1299,27 @@ pub fn bind_chains_with_distances(
         }
     }
 
-    if smooth_iters > 0 && bound_points > 0 && !face_sizes.is_empty() {
-        let first = sheet_remap(positions, corner_points, face_sizes, point_groups).map_err(Error)?;
-        let adjacency = sheet_adjacency(&first, corner_points, face_sizes, point_groups);
-        let mut copies = vec![0_usize; n_pts];
-        for &u in &first {
-            copies[u as usize] += 1;
+    // Even Euclidean weights can differ across the tiny gap allowed by the seam test.
+    // Pool before pruning so a near tie cannot send the two copies to different joints.
+    for group in &groups {
+        let base = group[0] * n_cols;
+        for c in 0..n_cols {
+            dense[base + c] = group.iter().map(|&v| dense[v * n_cols + c]).sum::<f64>() / usize_to_f64(group.len());
         }
-        let mut shared = vec![0.0_f64; dense.len()];
+    }
+    if smooth_iters > 0 && bound_points > 0 && !face_sizes.is_empty() {
+        let adjacency = sheet_adjacency(first, corner_points, face_sizes, point_groups);
         let mut next = dense.clone();
         for _ in 0..smooth_iters {
-            shared.fill(0.0);
-            for (row, &u) in dense.chunks_exact(n_cols).zip(&first) {
-                let u = u as usize;
-                let inv_m = 1.0 / usize_to_f64(copies[u]);
-                for (mean, &w) in shared[u * n_cols..(u + 1) * n_cols].iter_mut().zip(row) {
-                    *mean = w.mul_add(inv_m, *mean);
-                }
-            }
-            for v in 0..n_pts {
-                let v_base = v * n_cols;
-                let neighbors = &adjacency[first[v] as usize];
-                if !active_mask[v] || neighbors.is_empty() {
-                    next[v_base..v_base + n_cols].copy_from_slice(&dense[v_base..v_base + n_cols]);
+            for (v, neighbors) in adjacency.iter().enumerate() {
+                if strength[v] == 0.0 || neighbors.is_empty() {
                     continue;
                 }
-                let mw = mask_weights.map_or(1.0, |m| m[v]);
-                let relax = SMOOTH_RELAX * mw;
+                let v_base = v * n_cols;
+                let relax = SMOOTH_RELAX * strength[v];
                 let inv_deg = 1.0 / usize_to_f64(neighbors.len());
                 for c in 0..n_cols {
-                    let nb_mean: f64 = neighbors.iter().map(|&nb| shared[nb * n_cols + c]).sum::<f64>() * inv_deg;
+                    let nb_mean: f64 = neighbors.iter().map(|&nb| dense[nb * n_cols + c]).sum::<f64>() * inv_deg;
                     next[v_base + c] = relax.mul_add(nb_mean, (1.0 - relax) * dense[v_base + c]);
                 }
             }
@@ -1314,25 +1330,28 @@ pub fn bind_chains_with_distances(
     let mut rows: Vec<Vec<(u16, f32)>> = Vec::with_capacity(n_pts);
     let siblings = influences::sibling_joints(skeleton, &joint_to_col);
     let mut max_dropped_weight = 0.0_f64;
-    let mut max_row_len = 1_usize;
 
     for v in 0..n_pts {
-        if !active_mask[v] {
+        if strength[v] == 0.0 {
             if let Some((ej, ew)) = existing_skin {
-                let mut kept = Vec::new();
-                for (&j, &w) in skin_row(ej, v).iter().zip(skin_row(ew, v).iter()) {
-                    if w > 0.0 {
-                        kept.push((j, w));
-                    }
-                }
-                max_row_len = max_row_len.max(kept.len());
-                rows.push(kept);
+                rows.push(
+                    skin_row(ej, v)
+                        .iter()
+                        .copied()
+                        .zip(skin_row(ew, v).iter().copied())
+                        .collect(),
+                );
             } else {
                 rows.push(vec![(root_u16, 1.0_f32)]);
             }
             continue;
         }
 
+        let leader = first[v] as usize;
+        if leader != v {
+            rows.push(rows[leader].clone());
+            continue;
+        }
         let v_row = &dense[v * n_cols..(v + 1) * n_cols];
         let mut pairs: Vec<(u16, f64)> = v_row
             .iter()
@@ -1374,31 +1393,32 @@ pub fn bind_chains_with_distances(
                 final_row[0].1 += residual;
             }
         }
-        let final_root_w: f64 = final_row
-            .iter()
-            .filter_map(|&(j, w)| (j == root_u16).then_some(f64::from(w)))
-            .sum();
-        root_weight_sum += final_root_w;
-        max_row_len = max_row_len.max(final_row.len());
         rows.push(final_row);
     }
 
-    let out_width = if bound_points == n_pts {
-        max_row_len.min(max_influences).max(1)
-    } else {
-        let existing_w = existing_skin.map_or(1, |(ej, _)| ej.width);
-        max_row_len.max(existing_w).max(1)
-    };
-    let skin = kata_model::skin_columns(rows, out_width);
+    let root_weight_sum: f64 = rows
+        .iter()
+        .zip(&strength)
+        .filter(|&(_, &amount)| amount > 0.)
+        .flat_map(|(row, _)| row)
+        .filter_map(|&(j, w)| (j == root_u16).then_some(f64::from(w)))
+        .sum();
+    let skin = kata_model::skin_columns(rows, 1);
     let mean_root_weight = if bound_points > 0 {
         root_weight_sum / usize_to_f64(bound_points)
     } else {
         0.0
     };
 
+    // Copies of a hair card ring centre are not a cut in a surface.
+    let surface = face_sizes.iter().any(|&n| n >= 3);
+    let welded = groups.iter().filter(|g| surface && strength[g[0]] > 0.);
     Ok(BindOutput {
         skin,
         bound_points,
+        seam_groups_welded: welded.clone().count(),
+        seam_vertices_welded: welded.map(Vec::len).sum(),
+        undecided: seams.undecided.into_iter().filter(|u| strength[u.point] > 0.).collect(),
         chains: chains.len(),
         segments: n_segments,
         max_influences,

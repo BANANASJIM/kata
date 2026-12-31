@@ -182,19 +182,22 @@ def lines(  # noqa: PLR0913
     return Lines(ring, member, middle.astype(np.float32), width, edge.astype(np.uint32), region)
 
 
-def sections(made: Lines, position: NDArray[Any]) -> tuple[NDArray[np.float32], NDArray[np.uint32]]:
-    """Where to weigh each point, the middle of its ring, and which points are neighbors: those of the rings beside it.
+def sections(made: Lines, position: NDArray[Any]) -> tuple[NDArray[np.float32], NDArray[np.uint32], NDArray[np.uint32]]:
+    """The centre for each point, links to the next ring, and the ring ID that determines its weights.
 
     So all points of a ring get the same weights. Where strands are grown together a point counts for itself.
     """
     alone = np.bincount(made.member, minlength=len(position))[made.member] == 1
     at = np.array(position, dtype=np.float32)
+    rings = np.arange(len(position), dtype=np.uint32) + len(made.position)
+    rings[made.member[alone]] = made.ring[alone]
     at[made.member[alone]] = made.position[made.ring[alone]]
     order = np.argsort(made.ring, kind="stable")
     count = np.bincount(made.ring)
     of_ring = np.split(made.member[order], np.cumsum(count)[:-1])
     links = [np.stack(np.meshgrid(*(of_ring[r] for r in pair), indexing="ij"), -1).reshape(-1, 2) for pair in made.edge]
-    return at, np.concatenate(links).astype(np.uint32) if links else np.empty((0, 2), np.uint32)
+    edges = np.concatenate(links).astype(np.uint32) if links else np.empty((0, 2), np.uint32)
+    return at, edges, rings
 
 
 def rows(chains: Mapping[str, Any] | Sequence[Sequence[str]]) -> dict[str, dict[str, Any]]:

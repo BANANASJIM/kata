@@ -137,6 +137,8 @@ def bind_chains(  # noqa: PLR0913
     point_groups: ArrayLike | None = None,
     chain_groups: Sequence[Sequence[int]] | None = None,
     metric: str = "euclidean",
+    cut: Sequence[bool] | None = None,
+    rings: ArrayLike | None = None,
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]:
     return _kata.kernel_bind_chains(
         positions,
@@ -155,6 +157,8 @@ def bind_chains(  # noqa: PLR0913
         point_groups=point_groups,
         chain_groups=chain_groups,
         metric=metric,
+        cut=cut,
+        rings=rings,
     )
 
 
@@ -273,6 +277,15 @@ def transfer_weights_robust(  # noqa: PLR0913
         max_distance_ratio=max_distance_ratio,
         max_normal_angle_deg=max_normal_angle_deg,
     )
+
+
+def skin_seams(
+    positions: ArrayLike,
+    topology: tuple[ArrayLike, ArrayLike],
+    skin: tuple[ArrayLike, ArrayLike],
+    cut: Sequence[bool] | None,
+) -> tuple[NDArray[np.uint32], list[tuple[int, float]]]:
+    return _kata.kernel_skin_seams(positions, *topology, *skin, cut)
 
 
 def skin_compress(mesh: Mesh, limit: int, *, min_weight: float, cut: Sequence[bool] | None) -> dict[str, Any]:

@@ -3,7 +3,7 @@ use std::{
     f64::consts::TAU,
 };
 
-use glam::{DVec3, Vec3};
+use glam::Vec3;
 pub use kata_model::position_remap;
 use kata_model::{Column, Sets, seam_remap};
 use meshopt::generate_normals_decoder;
@@ -23,56 +23,11 @@ pub fn vertex_normals(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32
     normals.into()
 }
 
-/// Normals whose cosine is at most this belong to opposite sides of a sheet.
-const OPPOSITE: f64 = -0.8;
-
-/// `seam_remap` for cloth: the two sides of a sheet that lies on itself stay apart, and so do points of different
-/// `groups`.
-pub fn sheet_remap(
-    positions: &[[f32; 3]],
-    corners: &[u32],
-    face_sizes: &[u32],
-    groups: Option<&[i32]>,
-) -> Result<Vec<u32>, String> {
-    if face_sizes.iter().map(|&n| n as usize).sum::<usize>() > corners.len() {
-        return Err("faces name more corners than there are".into());
-    }
-    if let Some(corner) = corners.iter().find(|&&v| v as usize >= positions.len()) {
-        return Err(format!("faces name point {corner} of {}", positions.len()));
-    }
-    let at = |v: u32| Vec3::from(positions[v as usize]).as_dvec3();
-    let mut normals = vec![DVec3::ZERO; positions.len()];
-    let mut rest = corners;
-    for &size in face_sizes {
-        let (face, after) = rest.split_at(size as usize);
-        rest = after;
-        for i in 2..face.len() {
-            let fan = [face[0], face[i - 1], face[i]];
-            let [a, b, c] = fan.map(at);
-            for v in fan {
-                normals[v as usize] += (b - a).cross(c - a);
-            }
-        }
-    }
-    for normal in &mut normals {
-        *normal = normal.normalize_or_zero();
-    }
-    let mut first = seam_remap(positions);
-    let mut sides: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (v, first) in first.iter_mut().enumerate() {
-        let sides = sides.entry(*first).or_default();
-        let same = |&u: &usize| groups.is_none_or(|g| g[u] == g[v]) && normals[u].dot(normals[v]) > OPPOSITE;
-        let side = sides.iter().copied().find(same).unwrap_or_else(|| {
-            sides.push(v);
-            v
-        });
-        *first = u32::try_from(side).expect("rows fit u32");
-    }
-    Ok(first)
-}
-
 /// Below this angle, two faces that lie on one another belong to surfaces that touch, not to the two sides of one.
 const TOUCHING: f64 = 1e-3;
+
+/// Faces on opposite sides of folded cloth have a normal cosine at or below this value.
+const OPPOSITE: f64 = -0.8;
 
 /// Pairs of points that a cut, such as a texture seam, made out of one: the ends of border edges that lie on one another
 /// and run opposite ways, as the two sides of a cut do.
@@ -80,7 +35,7 @@ const TOUCHING: f64 = 1e-3;
 /// Where surfaces only touch, as closed lips do, they go on around the edge and have no border. If several are cut along
 /// one line, a border belongs with the next one through the inside of its own surface.
 #[must_use]
-pub fn cut_pairs(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<[u32; 2]> {
+pub fn cut_pairs(positions: &[[f32; 3]], faces: &[[u32; 3]], include_opposite: bool) -> Vec<[u32; 2]> {
     let place = seam_remap(positions);
     let sides = || faces.iter().flat_map(|&[a, b, c]| [[a, b, c], [b, c, a], [c, a, b]]);
     let mut uses: HashMap<_, u32> = HashMap::new();
@@ -96,6 +51,7 @@ pub fn cut_pairs(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<[u32; 2]> {
     }
     let at = |i: u32| Vec3::from(positions[i as usize]).as_dvec3();
     let mut pairs = Vec::new();
+    let mut folded = Vec::new();
     for (&[start, end], sides) in &borders {
         let Some(others) = borders.get(&[end, start]) else {
             continue;
@@ -104,17 +60,59 @@ pub fn cut_pairs(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<[u32; 2]> {
         for &[u, v, w] in sides {
             let across = (at(w) - at(u)).reject_from_normalized(axis);
             let inwards = across.cross(axis);
-            let turn = |&[_, back, w]: &[u32; 3]| {
-                let other = at(w) - at(back);
+            // A lining may be closer around the edge than the other bank of this cut.
+            // Reversed border directions make the normal angle supplementary to the turn.
+            let candidates = others.iter().map(|&[a, b, corner]| {
+                let other = at(corner) - at(b);
                 let angle = other.dot(inwards).atan2(other.dot(across));
-                if angle < TOUCHING { angle + TAU } else { angle }
-            };
-            if let Some(&[a, b, _]) = others.iter().min_by(|a, b| turn(a).total_cmp(&turn(b))) {
-                pairs.extend([[u, b], [v, a]]);
+                let opposite = -angle.cos() <= OPPOSITE;
+                let turn = if angle < TOUCHING { angle + TAU } else { angle };
+                (opposite, turn, [a, b])
+            });
+            if let Some((opposite, _, [a, b])) =
+                candidates.min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
+            {
+                if !opposite || include_opposite {
+                    pairs.extend([[u, b], [v, a]]);
+                } else {
+                    folded.push([[u, b], [v, a]]);
+                }
             }
         }
     }
+    if !folded.is_empty() {
+        follow_folds(&place, &mut pairs, folded);
+    }
     pairs
+}
+
+/// A pair of facing layers alone is no evidence of a cut. Follow a known cut around a tight fold
+/// only where the same two copies already meet, possibly through a third copy at a junction.
+fn follow_folds(place: &[u32], pairs: &mut Vec<[u32; 2]>, folded: Vec<[[u32; 2]; 2]>) {
+    let mut onward: HashMap<_, Vec<_>> = HashMap::new();
+    for [a, b] in folded {
+        for [here, there] in [[a, b], [b, a]] {
+            if here[0] != here[1] {
+                onward.entry(place[here[0] as usize]).or_default().push([here, there]);
+            }
+        }
+    }
+    let mut copies = Sets::new(place.len());
+    let mut i = 0;
+    while i < pairs.len() {
+        let [a, b] = pairs[i].map(|v| v as usize);
+        i += 1;
+        copies.join(a, b);
+        if let Some(next) = onward.get_mut(&place[a]) {
+            next.retain(|&[[u, v], there]| {
+                let met = copies.root(u as usize) == copies.root(v as usize);
+                if met {
+                    pairs.push(there);
+                }
+                !met
+            });
+        }
+    }
 }
 
 /// The part of the shortest border edge at a border point within which a point of another part is the same point.

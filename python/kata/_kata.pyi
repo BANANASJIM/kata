@@ -328,6 +328,14 @@ def kernel_transfer_weights_robust(
     max_distance_ratio: float = 0.05,
     max_normal_angle_deg: float = 30.0,
 ) -> dict[str, Any]: ...
+def kernel_skin_seams(
+    positions: ArrayLike,
+    corner_points: ArrayLike,
+    face_sizes: ArrayLike,
+    joints: ArrayLike,
+    weights: ArrayLike,
+    cut: Sequence[bool] | None,
+) -> tuple[NDArray[np.uint32], list[tuple[int, float]]]: ...
 def kernel_skin_compress(mesh: Part, limit: int, min_weight: float, cut: Sequence[bool] | None) -> dict[str, Any]: ...
 def kernel_skin_fit(mesh: Part, frames: Sequence[Any], settings: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def kernel_fit_bone_transforms(
@@ -367,6 +375,8 @@ def kernel_bind_chains(
     point_groups: ArrayLike | None = None,
     chain_groups: Sequence[Sequence[int]] | None = None,
     metric: str = "euclidean",
+    cut: Sequence[bool] | None = None,
+    rings: ArrayLike | None = None,
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32], dict[str, Any]]: ...
 def kernel_flip_caps(positions: ArrayLike, faces: ArrayLike) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
 def kernel_boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...

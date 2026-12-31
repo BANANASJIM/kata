@@ -281,7 +281,7 @@ def test_compress_closes_seams_and_leaves_closed_lips_apart(*, cut_lips: bool) -
 
 
 def limb_and_flat_lips() -> tuple[Geometry, Skeleton, dict[str, NDArray[np.int64]]]:
-    """A limb with a seam down its length, whose weights were smoothed on each side of the seam, and beside it two flat
+    """A limb with a seam down its length and beside it two flat
     lips that meet with their borders, the lower one ever more on the jaw from the corners to the middle. Then the rows
     of the points on the seam and on the borders of the lips, one side after the other."""
     rest: Skeleton = rig.append_chains(chains=[[("head", [0, 0, 0]), ("jaw", [1, 0, 0])]])
@@ -312,10 +312,15 @@ def limb_and_flat_lips() -> tuple[Geometry, Skeleton, dict[str, NDArray[np.int64
         point={"skin_joint": [[0, 1]] * len(jaw), "skin_weight": np.stack([1 - jaw, jaw], axis=1)},
         whole={"joints": rest.names},
     )
-    smoothed, _ = skin.smooth_weights(both, rest, ids=np.arange(start), iterations=10)
     rows = np.arange(start).reshape(rings, -1)
     border = start + np.arange(columns)
-    return smoothed, rest, {"seam": rows[:, [0, -1]].T.ravel(), "lips": np.concatenate([border, border + 2 * columns])}
+    return both, rest, {"seam": rows[:, [0, -1]].T.ravel(), "lips": np.concatenate([border, border + 2 * columns])}
+
+
+def opened_seam_and_flat_lips() -> tuple[Geometry, Skeleton, dict[str, NDArray[np.int64]]]:
+    both, rest, rows = limb_and_flat_lips()
+    smoothed, _ = skin.smooth_weights(both, rest, ids=np.arange(rows["lips"].min()), iterations=10, weld_seams=False)
+    return smoothed, rest, rows
 
 
 def jaw_share(g: Geometry, rows: NDArray[np.int64]) -> NDArray[np.float64]:
@@ -324,9 +329,99 @@ def jaw_share(g: Geometry, rows: NDArray[np.int64]) -> NDArray[np.float64]:
     return np.asarray(share[rows].reshape(2, -1))
 
 
+@pytest.mark.parametrize("iterations", [1, 10, 30])
+def test_smooth_weights_keeps_a_split_cylinder_closed_and_lips_apart(iterations: int) -> None:
+    g, rest, rows = limb_and_flat_lips()
+    seam, lips = rows["seam"], rows["lips"]
+    smoothed, report = skin.smooth_weights(g, rest, iterations=iterations)
+    assert np.ptp(jaw_share(smoothed, seam), axis=0).max() == 0
+    assert np.max(np.abs(jaw_share(smoothed, seam) - jaw_share(g, seam))) > 0
+    assert np.ptp(jaw_share(smoothed, lips), axis=0).max() > 0.25
+    assert set(report["seams_undecided"]) == set(lips.reshape(2, -1)[:, 1:-1].flat)
+    assert "weld_seams" in report["warnings"][0]
+    np.testing.assert_array_equal(smoothed.corner["point"], g.corner["point"])
+    np.testing.assert_array_equal(smoothed.point["id"], g.point["id"])
+
+
+def test_smoothing_counts_each_polygon_neighbor_once_across_a_cut() -> None:
+    g = Geometry.polygons(
+        [[x, y, 0] for x in (0, 1, 1, 2) for y in (0, 1)],
+        [[0, 2, 3, 1], [4, 6, 7, 5]],
+        4,
+        point_ids=list(range(10, 18)),
+    ).replace(
+        point={"skin_joint": [[0]] * 6 + [[1]] * 2, "skin_weight": [[1.0]] * 8},
+        corner={"uv": np.arange(16).reshape(8, 2) / 16},
+    )
+    s = skeleton()
+    out, report = skin.smooth_weights(g, s, ids=[12, 13, 14, 15], iterations=1, relax=1)
+    # One neighbor to either side and one along the cut. No diagonal and no second copy of the latter.
+    np.testing.assert_allclose(out.point["skin_weight"][2:6, 1], 1 / 3)
+    np.testing.assert_array_equal(out.corner["uv"], g.corner["uv"])
+    assert report["smoothed_points"] == report["seam_vertices_welded"] == 4
+    assert report["seam_groups_welded"] == 2
+    assert report["max_weight_delta"] == pytest.approx(1 / 3)
+    held, report = skin.smooth_weights(g, s, ids=[14, 15])
+    np.testing.assert_array_equal(held.point["skin_weight"], g.point["skin_weight"])
+    np.testing.assert_array_equal(held.point["skin_joint"], g.point["skin_joint"])
+    assert report["smoothed_points"] == 0
+    _, report = skin.smooth_weights(g, s, weld_seams=[12, 13])
+    assert report["seams_undecided"] == [12, 13, 14, 15]
+    assert "only one side" in report["warnings"][0]
+
+
+def test_smoothing_takes_the_same_seam_selection_as_compression() -> None:
+    g, rest, rows = opened_seam_and_flat_lips()
+    seam, lips = rows["seam"], rows["lips"]
+    split, _ = skin.smooth_weights(g, rest, weld_seams=False)
+    assert np.ptp(jaw_share(split, seam), axis=0).max() > 0.2
+    for selection in (seam.tolist(), {"exclude": lips.tolist()}):
+        fixed, report = skin.smooth_weights(g, rest, weld_seams=selection)
+        assert np.ptp(jaw_share(fixed, seam), axis=0).max() == 0
+        np.testing.assert_array_equal(jaw_share(fixed, lips), jaw_share(split, lips))
+        assert report["seams_undecided"] == []
+    joined, _ = skin.smooth_weights(g, rest, weld_seams=True)
+    assert np.ptp(jaw_share(joined, lips), axis=0).max() == 0
+
+
+@pytest.mark.parametrize("cut_lips", [False, True])
+def test_smoothing_shares_the_cuts_through_each_lip_but_not_the_mouth(*, cut_lips: bool) -> None:
+    lips, names = closed_mouth(cut_lips=cut_lips)
+    out, _ = skin.smooth_weights(lips, skeleton(), iterations=10)
+    shares = (out.point["skin_weight"] * (out.point["skin_joint"] == 1)).sum(1)
+    for name in set(names):
+        assert np.ptp([v for key, v in zip(names, shares, strict=True) if key == name]) == 0
+    assert shares[names.index(("lower", 2, 2))] - shares[names.index(("upper", 2, 2))] > 0.2
+
+
+@pytest.mark.parametrize("cut_lips", [False, True])
+@pytest.mark.parametrize("smooth_iters", [0, 3])
+def test_geodesic_binding_cannot_walk_across_closed_lips(smooth_iters: int, *, cut_lips: bool) -> None:
+    g, names = closed_mouth(cut_lips=cut_lips)
+    rest = rig.append_chains(
+        chains=[
+            [("root", [0, 0, 0])],
+            [("top", [0, 1, 0]), ("top_end", [4, 1, 0])],
+            [("low", [0, -1, 0]), ("low_end", [4, -1, 0])],
+        ]
+    )
+    bound, _ = skin.bind_chains(
+        g,
+        rest,
+        chains=[["top", "top_end"], ["low", "low_end"]],
+        root_joint="root",
+        metric="geodesic",
+        root_blend_m=0,
+        falloff_m=1.2,
+        smooth_iters=smooth_iters,
+    )
+    low = (bound.point["skin_weight"] * (bound.point["skin_joint"] == rest.names.index("low"))).sum(1)
+    np.testing.assert_array_equal(low, [lip == "lower" for lip, _, _ in names])
+
+
 @pytest.mark.gpu
 def test_compress_asks_when_a_border_can_be_a_seam_or_a_mouth() -> None:
-    g, _, rows = limb_and_flat_lips()
+    g, _, rows = opened_seam_and_flat_lips()
     given = {name: jaw_share(g, at) for name, at in rows.items()}
     assert np.abs(np.diff(given["seam"], axis=0)).max() > 0.2
     assert np.abs(np.diff(given["lips"], axis=0)).max() == 1
@@ -359,7 +454,7 @@ def test_compress_asks_when_a_border_can_be_a_seam_or_a_mouth() -> None:
 
 @pytest.mark.gpu
 def test_compress_takes_the_name_of_the_lips_and_tells_of_points_without_weights() -> None:
-    g, _, rows = limb_and_flat_lips()
+    g, _, rows = opened_seam_and_flat_lips()
     lips = rows["lips"].reshape(2, -1)
     line = np.concatenate([np.stack([side[:-1], side[1:]], axis=1) for side in lips])
     named = g.replace(edge={"point": line, "region/lips": np.ones(len(line), bool)})
@@ -2141,6 +2236,31 @@ def _slit_skirt_panels(gap_m: float = 0.002) -> tuple[Geometry, Skeleton, dict[s
     )
     chains = {"L": ["L.01", "L.02", "L.end"], "R": ["R.01", "R.02", "R.end"]}
     return mesh, skel, chains
+
+
+def test_geodesic_binding_can_keep_two_matching_borders_apart() -> None:
+    panels, rest, chains = _slit_skirt_panels(gap_m=0.0)
+    faces = panels.corner["point"].reshape(-1, 4).copy()
+    faces[len(faces) // 2 :] = faces[len(faces) // 2 :, ::-1]
+    panels = panels.replace(corner={"point": faces.ravel()})
+    half = len(panels.point["id"]) // 2
+    left = rest.names.index("L.01")
+    right = rest.names.index("R.01")
+    weights = panels.replace(
+        point={"skin_joint": [[left]] * half + [[right]] * half, "skin_weight": np.ones((2 * half, 1))}
+    )
+    settings = {"chains": chains, "root_joint": "pelvis", "metric": "geodesic", "root_blend_m": 0}
+    apart, report = skin.bind_chains(weights, rest, **settings)
+    assert report["seams_undecided"]
+    assert "weld_seams" in report["warnings"][-1]
+    assert report["seam_vertices_welded"] == 0
+    separate, _ = skin.bind_chains(panels, rest, weld_seams=False, **settings)
+    for column in ("skin_joint", "skin_weight"):
+        np.testing.assert_array_equal(apart.point[column], separate.point[column])
+    joined, report = skin.bind_chains(weights, rest, weld_seams=True, **settings)
+    assert report["seam_vertices_welded"] > 0
+    np.testing.assert_array_equal(joined.point["skin_weight"][0], joined.point["skin_weight"][half])
+    assert (joined.point["skin_joint"][0] == right).any()
 
 
 def test_bind_chains_geodesic_prevents_cross_slit_bleed_and_is_permutation_deterministic() -> None:
