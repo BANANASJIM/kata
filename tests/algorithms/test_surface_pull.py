@@ -1459,6 +1459,115 @@ def test_an_unsettled_pull_asks_for_more_iterations() -> None:
     assert not _warned(settled, "is not there yet")
 
 
+def test_mirror_keeps_the_rows_beside_the_middle_on_their_own_sides() -> None:
+    cage = _sheet(lambda _x, _y: 0.0, np.arange(-3, 4) * 0.01, np.arange(-2, 3) * 0.01)
+    row = cage.point["id"].reshape(5, 7)[:, 4]
+    near = {"start": row, "points": [[0.0001, -0.02, 0], [0.0001, 0.02, 0]]}
+    pulled, report = surface.subd_fit(cage, settings={"mirror": True, "curves": {"near": near}})
+    x = pulled.point["position"].reshape(5, 7, 3)[:, :, 0]
+    assert (x[:, 4] > 0).all()
+    np.testing.assert_array_equal(x, -x[:, ::-1])
+    guide = report["curves"]["near"]
+    assert guide["max_m"] < guide["tolerance_m"]
+    assert report["folded_face_ids"] == []
+
+
+def test_mirror_keeps_a_narrow_valley_from_folding_at_the_middle() -> None:
+    ys = np.linspace(-0.01, 0.01, 5)
+    cage = _sheet(lambda x, _y: 0.5 * abs(x), np.arange(-3, 4) * 0.006, ys)
+    xs = np.array([-0.022, -0.004, 0, 0.004, 0.022])
+    target = _sheet(lambda x, _y: 0.005 + min(6 * abs(x), 0.024), xs, ys)
+    fit, report = surface.subd_fit(cage, target, settings={"mirror": True, "backend": "cpu"})
+    rows = fit.point["position"].reshape(5, 7, 3)
+    assert (rows[:, 4, 0] > 0).all()
+    assert (rows[:, 3, 2] > 0).all()
+    assert report["folded_face_ids"] == []
+
+
+@pytest.mark.parametrize(("target_x", "size"), [(0.005, None), (0.009, None), (0.009, 0.25)])
+def test_mirrored_rigid_boundaries_stay_on_their_side_after_projection(target_x: float, size: float | None) -> None:
+    xs = np.linspace(0.002, 0.014, 4)
+    ys = np.linspace(-0.006, 0.006, 4)
+    left, right = (surface.subd_cage([[[x, y, 0] for x in row] for y in ys]) for row in (xs, -xs[::-1]))
+    cage = mesh.combine(left=left, right=right)[0]
+    line = {"start": cage.point["id"][3:16:4], "points": [[target_x, y, 0] for y in (ys[0], ys[-1])]}
+    settings = {"mirror": True, "backend": "cpu", "curves": {"line": line}, "size": size}
+    locks = {"left": "rigid", "right": "rigid"}
+    fit, report = surface.subd_fit(cage, settings=settings, boundary_locks=locks)
+    p = fit.point["position"]
+    assert (p[:, 0] * cage.point["position"][:, 0] > 0).all()
+    np.testing.assert_allclose(p[:16, 0].reshape(4, 4), -p[16:, 0].reshape(4, 4)[:, ::-1], atol=1e-8)
+    for name in locks:
+        assert report["boundary_locks"][name]["max_residual_m"] < 1e-7
+    assert report["curves"]["line"]["max_m"] > report["curves"]["line"]["tolerance_m"]
+    assert report["folded_face_ids"] == []
+
+
+def test_mirrored_planar_locks_keep_a_bent_corner_on_its_side() -> None:
+    def sheet(sign: int) -> kata.Geometry:
+        rows = [[[sign * x, y, 0.7 * x] for x in np.linspace(0.0003, 0.0123, 4)] for y in np.linspace(-0.006, 0.006, 4)]
+        rows[0][0][2] -= 0.002
+        part: kata.Geometry = surface.subd_cage(rows if sign > 0 else [row[::-1] for row in rows])
+        return part
+
+    cage = mesh.combine(left=sheet(1), right=sheet(-1))[0]
+    line = {"start": cage.point["id"][3:16:4], "points": cage.point["position"][[3, 15]]}
+    settings = {"mirror": True, "backend": "cpu", "curves": {"line": line}}
+    locks = {"left": "planar", "right": "planar"}
+    fit, report = surface.subd_fit(cage, settings=settings, boundary_locks=locks)
+    assert (fit.point["position"][:, 0] * cage.point["position"][:, 0] > 0).all()
+    for name in locks:
+        assert report["boundary_locks"][name]["max_residual_m"] < 1e-7
+
+
+def _mirrored_walls(gap: float) -> kata.Geometry:
+    grid = np.linspace(-0.01, 0.01, 5)
+    left, right = (surface.subd_cage([[[sign * gap, y, -sign * z] for z in grid] for y in grid]) for sign in (1, -1))
+    pair: kata.Geometry = mesh.combine(left=left, right=right, tag_parts=False)[0]
+    return pair
+
+
+def test_mirrored_sheets_can_close_a_gap_without_a_fold_between_them() -> None:
+    target = _mirrored_walls(0.001)
+    fit, _ = surface.subd_fit(_mirrored_walls(0.01), target, settings={"mirror": True, "backend": "cpu"})
+    np.testing.assert_allclose(fit.point["position"][:, 0], target.point["position"][:, 0], atol=1e-6)
+
+
+@pytest.mark.parametrize("clearance", [0.003, 0.005])
+def test_mirrored_separation_stops_before_swapping_layers(clearance: float) -> None:
+    # The support normals point inward. Only 4 mm of clearance fits on each side.
+    cage = mesh.combine(rim=_mirrored_walls(-0.002), support=_mirrored_walls(-0.004))[0]
+    settings = {
+        "backend": "cpu",
+        "mirror": True,
+        "size": 1.0,
+        "regions": {name: {"target": name} for name in ("rim", "support")},
+        "separate": {"region": "rim", "passes": 1, "clearance_m": clearance},
+    }
+    fit, report = surface.subd_fit(cage, cage, settings=settings)
+    assert (fit.point["position"][:, 0] * cage.point["position"][:, 0] > 0).all()
+    assert report["constraints"]["satisfied"] == (clearance < 0.004)
+    assert report["separation"]["max_move_m"] > 0
+
+
+def test_mirror_moves_the_edges_of_an_open_front_that_touch_in_the_middle() -> None:
+    def coat(radius: float) -> kata.Geometry:
+        turn = np.linspace(0, 2 * np.pi, 17)
+        x = radius * np.sin(turn)
+        x[[0, 8, 16]] = 0
+        x[9:16] = -x[7:0:-1]
+        ring = np.column_stack([x, radius * np.cos(turn)])
+        opened: kata.Geometry = surface.subd_cage([[[*at, z] for at in ring] for z in np.linspace(0, 0.2, 5)])
+        return opened
+
+    cage, target = coat(0.1), coat(0.11)
+    fit, report = surface.subd_fit(cage, target, settings={"mirror": True, "backend": "cpu"})
+    front = cage.point["position"].reshape(5, 17, 3)[:, [0, 16]]
+    moved = fit.point["position"].reshape(5, 17, 3)[:, [0, 16]] - front
+    assert moved[..., 1].min() > 0.008
+    assert not _warned(report, "turned over")
+
+
 def test_mirror_keeps_both_sides_in_step_at_a_tight_spot() -> None:
     xs = np.concatenate(
         [
@@ -2045,6 +2154,21 @@ def test_subd_curves_spends_only_half_the_tolerance_and_warns_only_beyond_it() -
     # A capped fit misses by 0.51 mm, between the fitting budget and the caller's tolerance.
     assert wave(2.5, 0.0008)["warnings"] == []
     assert "bends too much" in wave(2.5, 0.0004)["warnings"][0]
+
+
+def test_reading_paths_together_keeps_the_individual_drawings_and_warning_order() -> None:
+    n = 24
+    cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0.003 * np.cos(2.5 * x + y)] for x in range(n)] for y in range(3)])
+    lines = dict(zip(("z", "a", "m"), cage.point["id"].reshape(3, n), strict=True))
+    batch = surface.subd_curves(cage, lines, tolerance_m=1e-6)
+    warnings = []
+    for name in sorted(lines):
+        one = surface.subd_curves(cage, {name: lines[name]}, tolerance_m=1e-6)
+        assert batch["curves"][name] == one["curves"][name]
+        warnings.extend(one["warnings"])
+    assert len(warnings) == len(lines)
+    assert batch["warnings"] == warnings
+    assert batch["added"] == sorted(lines)
 
 
 def test_subd_curves_tolerances_follow_face_regions_then_named_lines() -> None:

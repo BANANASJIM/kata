@@ -90,7 +90,8 @@ pub(crate) fn hermite(knots: &[f64], x: f64, end_secants: bool) -> Vec<(usize, f
     let width = knots[i + 1] - knots[i];
     let t = ((x - knots[i]) / width).clamp(0., 1.);
     let s = 1. - t;
-    let mut weights = vec![(i, s * s * t.mul_add(2., 1.)), (i + 1, t * t * s.mul_add(2., 1.))];
+    let mut weights = Vec::with_capacity(4);
+    weights.extend([(i, s * s * t.mul_add(2., 1.)), (i + 1, t * t * s.mul_add(2., 1.))]);
     if i > 0 {
         let tangent = s * s * t * width / (knots[i + 1] - knots[i - 1]);
         weights.push((i - 1, -tangent));

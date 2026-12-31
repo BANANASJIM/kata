@@ -12,7 +12,7 @@ from kata.core import packing, selection
 from kata.core.algorithm import PointRows, points_from, query, register
 from kata.core.arguments import Finite, NonNegative, NonNegativeInt, Positive, Range, UnitInterval
 from kata.core.value import Data, Geometry, Skeleton, require_geometry
-from kata.geometry import transfer
+from kata.geometry import inspection, transfer
 from kata.kernels import native
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import assemble as mesh_assemble
@@ -22,7 +22,7 @@ from kata.kernels.mesh import cull as mesh_cull
 from kata.kernels.mesh import extract as mesh_extract
 from kata.kernels.mesh import locate as mesh_locate
 from kata.kernels.mesh import mirror as mesh_mirror
-from kata.kernels.mesh import ordered_grid
+from kata.kernels.mesh import ordered_grid, part_ids
 from kata.kernels.mesh import queries as mesh_queries
 from kata.kernels.mesh import seam as mesh_seam
 from kata.kernels.mesh import seam_stitch as mesh_seam_stitch
@@ -42,11 +42,6 @@ def _triangles_and_faces(geometry: Geometry) -> tuple[NDArray[Any], NDArray[np.i
     return packing.triangles(geometry), packing.triangle_faces(geometry)
 
 
-def _triangle_face_ids(geometry: Geometry) -> NDArray[np.uint64]:
-    ids: NDArray[np.uint64] = geometry.face["id"][packing.triangle_faces(geometry)]
-    return ids
-
-
 def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
     return mesh_seam.SeamMesh(
         geometry.point,
@@ -60,33 +55,26 @@ def _seam_mesh(geometry: Geometry) -> mesh_seam.SeamMesh:
 
 
 def _eval_subd_boundary(geometry: Geometry, level: int) -> tuple[NDArray[Any], list[list[int]]]:
-    edge = (
-        {"point": geometry.edge["point"], "crease": geometry.edge["crease"]}
-        if "point" in geometry.edge and "crease" in geometry.edge
-        else {}
-    )
-    point = {k: geometry.point[k] for k in ("id", "position", "corner_sharpness") if k in geometry.point}
-    cage = Geometry(
-        point=point,
-        corner={"point": geometry.corner["point"]},
-        face={"id": geometry.face["id"], "size": geometry.face["size"]},
-        edge=edge,
-    )
-    raw, _ = native.subd_evaluate(packing.from_geometry(cage), level, derivatives=False)
-    subd = packing.to_geometry(raw)
+    subd = inspection.limit(geometry, level, regions=False)
     return subd.point["position"], mesh_topology.polygon_boundary_loops(
         mesh_topology.polygon_faces(subd.corner, subd.face)
     )
 
 
 @register(id="weld")
-def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
-    """Merge points with equal positions into the first of them, to close seams that only look closed.
+def weld(geometry: Geometry, *, grid_m: Positive | None = None) -> tuple[Geometry, dict[str, Any]]:
+    """Weld split seams by merging points at equal positions or in the same grid cell into the first of them.
+
+    If a file left tiny gaps, give `grid_m` to compare positions rounded to the nearest multiple of that
+    spacing on each axis. Points across a cell boundary stay separate, however close. Each group keeps
+    its first original position. Weld before taking `pieces` to count across these gaps.
 
     Returns the welded geometry and a report with `vertices` `[before, after]`, `differing` (point attributes
-    whose merged rows differed from the kept row) and `degenerate_faces`. Corner attributes stay on corners;
-    `edge["point"]`, when present, is remapped to the welded point rows. Welded points keep the maximum
-    of each material field, `stiffness` and `bending_scale`.
+    whose merged rows differed from the kept row), `degenerate_faces` and their stable `degenerate_face_ids`.
+    These polygons have a triangle with a repeated point. They stay in the mesh for the caller to inspect or
+    remove with `extract_faces`. Corner attributes stay on corners. When present, `edge["point"]` is remapped
+    to the welded point rows. Welded points keep the maximum of each material field, `stiffness` and
+    `bending_scale`.
 
     >>> from kata.core.value import Geometry
     >>> g = Geometry.polygons(
@@ -97,12 +85,19 @@ def weld(geometry: Geometry) -> tuple[Geometry, dict[str, Any]]:
     >>> report["vertices"]
     [6, 4]
     """
-    first = native.position_remap(geometry.point["position"])
+    points = geometry.point["position"]
+    first = native.position_remap(points) if grid_m is None else mesh_topology.grid_remap(points, grid_m)
     changes, differing, n_kept = mesh_topology.weld_tables(transfer.tables(geometry), first)
     out = geometry.replace(**changes)
     tri = packing.triangles(out)
-    degenerate = int(((tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])).sum())
-    return out, {"vertices": [len(first), n_kept], "differing": differing, "degenerate_faces": degenerate}
+    collapsed = (tri[:, 0] == tri[:, 1]) | (tri[:, 1] == tri[:, 2]) | (tri[:, 2] == tri[:, 0])
+    ids = np.unique(inspection.triangle_face_ids(out)[collapsed]).tolist() if collapsed.any() else []
+    return out, {
+        "vertices": [len(first), n_kept],
+        "differing": differing,
+        "degenerate_faces": len(ids),
+        "degenerate_face_ids": ids,
+    }
 
 
 @register(id="flip_caps")
@@ -299,15 +294,7 @@ def intersecting_faces(
     >>> intersecting_faces(a, b)["crossing"].tolist()
     [[7, 9]]
     """
-    return _intersecting_faces(a, b, touch=touch)
-
-
-def _intersecting_faces(a: Geometry, b: Geometry | None, *, touch: float | None) -> dict[str, NDArray[np.uint64]]:
-    second = () if b is None else (b.point["position"], packing.triangles(b))
-    raw = native.intersecting_faces(a.point["position"], packing.triangles(a), *second, touch=touch)
-    return mesh_queries.face_pairs(
-        raw, _triangle_face_ids(a), _triangle_face_ids(a if b is None else b), self_mode=b is None
-    )
+    return inspection.intersections(a, b, touch=touch)
 
 
 @query(id="intersecting_pairs")
@@ -357,7 +344,7 @@ def intersecting_pairs(  # noqa: PLR0913
             }
         return {"pairs": {}, "checked": 0, "crossing": 0, "touching": 0}
     mesh_inputs = [(geometries[name].point["position"], packing.triangles(geometries[name])) for name in names]
-    tri_face_ids = {row: _triangle_face_ids(geometries[name]) for row, name in enumerate(names)}
+    tri_face_ids = {row: inspection.triangle_face_ids(geometries[name]) for row, name in enumerate(names)}
     if not detail:
         raw_hits = native.intersecting_pairs(mesh_inputs, pair_indices, touch=touch)
         return mesh_queries.aggregate_pair_hits(names, raw_hits, tri_face_ids, len(pair_indices))
@@ -407,7 +394,7 @@ def ray_hits(
         subset=subset,
         all_hits=all_hits,
     )
-    hits["face_id"] = _triangle_face_ids(geometry)[hits["triangle_row"]]
+    hits["face_id"] = inspection.triangle_face_ids(geometry)[hits["triangle_row"]]
     return hits
 
 
@@ -581,11 +568,12 @@ def _part_sources(
         selected[removed] = np.isin(targets, rows)
     else:
         selected[rows] = True
-    result = {}
+    result: dict[str, set[int]] = {}
     offset = 0
-    for name in report["parts"]:
+    for part in report["parts"]:
+        name = report.get("mirrored", {}).get(part, part)
         ids = arguments[name].point["id"]
-        result[name] = set(ids[selected[offset : offset + len(ids)]].tolist())
+        result.setdefault(name, set()).update(ids[selected[offset : offset + len(ids)]].tolist())
         offset += len(ids)
     return result
 
@@ -722,8 +710,8 @@ def intersecting_faces_diff(
         message = "before_b and after_b must both be provided or both be None"
         raise ValueError(message)
     return mesh_queries.diff_face_pairs(
-        _intersecting_faces(before_a, before_b, touch=touch),
-        _intersecting_faces(after_a, after_b, touch=touch),
+        inspection.intersections(before_a, before_b, touch=touch),
+        inspection.intersections(after_a, after_b, touch=touch),
         self_mode=before_b is None,
     )
 
@@ -880,9 +868,78 @@ def _eval_named_subd_boundary(
     return _eval_subd_boundary(parts[name], level)
 
 
+def _separate_lines(host: Geometry, part: Geometry, name: str) -> tuple[Geometry, dict[str, str]]:
+    """Do not turn a host line and a distinct line on an attached part into a disconnected selection."""
+    collisions = set(host.edge) & (part.edge.keys() | part.face.keys()) | (host.face.keys() & part.edge.keys())
+    renamed = {
+        f"region/{name}/{key.removeprefix('region/')}": key for key in sorted(collisions) if key.startswith("region/")
+    }
+    if not renamed:
+        return part, {}
+    if taken := renamed.keys() & (host.edge.keys() | host.face.keys() | part.edge.keys() | part.face.keys()):
+        message = (
+            f"cannot separate lines: {sorted(taken)} already in use. "
+            f"If the host held an earlier {name!r}, take it with extract_faces(part=...)"
+        )
+        raise ValueError(message)
+
+    def changes(table: Mapping[str, Any]) -> dict[str, Any]:
+        return {new: table[key] for new, key in renamed.items() if key in table} | dict.fromkeys(renamed.values())
+
+    return part.replace(edge=changes(part.edge), face=changes(part.face)), renamed
+
+
+def _fit_parts(
+    names: list[str], parts: dict[str, Geometry], *, stitch: str, mirror: bool
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    if stitch not in parts:
+        message = f"stitch must name the host among {names}, got {stitch!r}"
+        raise ValueError(message)
+    names.remove(stitch)
+    if mirror:
+        mesh_mirror.need_sides(names)
+    given = names.copy()
+    names[:] = [stitch]
+    mirrored: dict[str, str] = {}
+    for name in given:
+        names.append(name)
+        other = mesh_mirror.swap_side_name(name)
+        if mirror and other != name and other not in parts:
+            parts[other] = parts[name].replace(**mesh_mirror.mirror_tables(transfer.tables(parts[name])))
+            mirrored[other] = name
+            names.append(other)
+
+    options = mesh_seam_stitch.SeamStitchOptions(packing.remap_skin_joints, align="none", mode="combine", balance=0.5)
+    fits = []
+    generated = None
+    for name in names[1:]:
+        host, part = parts[stitch], parts[name]
+        try:
+            raw, fit = mesh_seam_stitch.stitch_seam_tables(_seam_mesh(host), _seam_mesh(part), options)
+        except ValueError as error:
+            message = f"seam {stitch!r} to {name!r}: {error}"
+            raise ValueError(message) from error
+        # Normals computed for the first join cannot serve as authored normals for the next one.
+        if "normal" not in host.corner:
+            current = raw["changes_host"]["corner"].pop("normal")
+            if generated is None:
+                generated = current
+            else:
+                changed = np.isin(host.corner["point"], fit["_host_band"])
+                generated[changed] = current[changed]
+        parts[stitch] = host.replace(**raw["changes_host"])
+        parts[name], fit["renamed"] = _separate_lines(host, part.replace(**raw["changes_part"]), name)
+        fits.append(fit)
+    if generated is not None:
+        parts[stitch] = parts[stitch].replace(corner={"normal": generated})
+    return fits, mirrored
+
+
 @register(id="combine", point_sources=_part_sources)
-def combine(
+def combine(  # noqa: PLR0913
     *,
+    stitch: str | None = None,
+    mirror: bool = False,
     weld_tolerance_m: NonNegative | None = None,
     validate_seams: bool = True,
     check_subd: bool = False,
@@ -890,7 +947,17 @@ def combine(
     order: Sequence[str] | None = None,
     **parts: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Join geometries into one mesh, optionally welding them where they meet, such as a head to a body at the neck.
+    """Attach parts such as a head or hands to the open rims of a body, or join any meshes into one.
+
+    To fit several parts already in place, name the host with `stitch`. Each part's closest pair of open rims
+    must have equal counts. Opposite winding and the best cyclic shift determine the weld. Only those points
+    are joined. The host comes first and keeps its IDs. The rims meet halfway. The change fades over up to six
+    rows on each side. The fit also smooths unbranched strips, which moves no point by more than the gap. The next
+    row stays fixed. Rims further apart than the opening is wide are refused, and a quarter of that gives a warning.
+    With `mirror=True`, supply one side (such as `hand.L`) and its missing partner follows across X=0. A part
+    without a side such as `head` joins once. For a rigid or similarity fit or explicit loops see `stitch_seam`.
+    When a line name is used on both sides, the part's name gains its prefix (like `hand.L/wrist.L`).
+    Use `weld_tolerance_m` for proximity welding without fitting.
 
     Preserves polygon sizes (quads stay quads), per-corner UVs and normals across welded seams, `point["rest"]`,
     `point["morph/*"]`, unified `whole["joints"]`/`skin_joint`/`skin_weight`, `face["region/*"]`, unified
@@ -902,7 +969,13 @@ def combine(
     The report names conflicting or incomplete fields that were dropped. For a weld, `welded_rows` pairs each
     removed row in the concatenated inputs (in `parts` order) with its surviving output row.
     `report["seams"]` has one record per welded seam, with its normal angle and UV and skin gaps, and what looks wrong
-    is in `report["warnings"]`; it is None when the seams were not checked (`validate_seams=False`, or no welding).
+    is in `report["warnings"]`. Seams are None when unchecked (`validate_seams=False`, or no welding). With `stitch`,
+    each seam also gives `gap_before_m`, the furthest a point of each part moved (`moved_m`), the largest change of
+    direction before and after smoothing (`max_turn_before`, `max_turn`) and all remaining
+    `sharp_turns` over the seam normal angle limit.
+    Each turn has `turn_deg`, the output `point_id` and the `ring` (zero at the seam, negative on the host
+    and positive on the part). Only unbranched paths contribute. Without one, the maxima are None.
+    With tagged welds, `extract_faces(part=...)` recovers the input's IDs at the assembled positions.
 
     >>> from kata.core.value import Geometry
     >>> left = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [0, 1, 2, 3], 4)
@@ -919,6 +992,17 @@ def combine(
             message = f"part {name!r} must be a Geometry, got {type(geom).__name__}"
             raise TypeError(message)
     names = mesh_combine.part_order(list(parts), order)
+    fits = None
+    mirrored: dict[str, str] = {}
+    if stitch is not None:
+        if weld_tolerance_m is not None:
+            message = "give stitch or weld_tolerance_m, not both"
+            raise ValueError(message)
+        fits, mirrored = _fit_parts(names, parts, stitch=stitch, mirror=mirror)
+        weld_tolerance_m = 0.0
+    elif mirror:
+        message = "mirror requires stitch to name the host"
+        raise ValueError(message)
     geoms = [parts[name] for name in names]
     ctx = mesh_combine.CombineContext(
         names,
@@ -928,8 +1012,10 @@ def combine(
         functools.partial(_part_vertex_normals, geoms),
     )
     subd_eval = functools.partial(_eval_named_subd_boundary, parts) if check_subd else None
-    options = mesh_assemble.AssembleOptions(weld_tolerance_m, validate_seams, tag_parts, subd_eval)
+    options = mesh_assemble.AssembleOptions(weld_tolerance_m, validate_seams, tag_parts, subd_eval, fits)
     tables, report = mesh_assemble.assemble_combined(ctx, [_seam_mesh(g) for g in geoms], options)
+    if mirrored:
+        report["mirrored"] = mirrored
     return Geometry(**tables), report
 
 
@@ -1018,10 +1104,41 @@ def _piece_mask(geometry: Geometry, wanted: int | Sequence[int], *, split_seams:
     return kept
 
 
-@register(id="extract_faces", point_sources=points_from("geometry"))
+def _extract_sources(_arguments: Mapping[str, Any], report: Mapping[str, Any], rows: PointRows) -> dict[str, set[int]]:
+    if "source_point_ids" in report:
+        return {"geometry": {report["source_point_ids"][i] for i in rows}}
+    return {"geometry": set(rows.values())}
+
+
+def _part_numbering(tables: dict[str, Any], part: str) -> Mapping[str, Any]:
+    record = tables["whole"].get("part_ids", {}).get(part)
+    if record is None:
+        message = f"no original numbering for {part!r}. Use a tagged weld from mesh.combine"
+        raise ValueError(message)
+    if not (level := record.get("level")):
+        return cast("Mapping[str, Any]", record)
+    # Each refinement starts the children of a corner at the old point. Recover just this
+    # part's cage and let the same subdivision kernel assign the stand-alone sample IDs.
+    corners = tables["corner"]["point"][:: 4**level]
+    rows = part_ids.ordered_points(corners, np.asarray(record["first"], dtype=np.intp))
+    local = np.empty(len(tables["point"]["id"]), dtype=np.uint32)
+    local[rows] = np.arange(len(rows))
+    cage = Geometry.polygons(
+        tables["point"]["position"][rows],
+        local[corners],
+        record["sizes"],
+        point_ids=record["points"],
+        face_ids=record["faces"],
+    )
+    view, _ = native.subd_evaluate(packing.from_geometry(cage), level, derivatives=False)
+    return {**record, **part_ids.numbering(transfer.tables(packing.to_geometry(view)))}
+
+
+@register(id="extract_faces", point_sources=_extract_sources)
 def extract_faces(  # noqa: PLR0913
     geometry: Geometry,
     *,
+    part: str | None = None,
     faces: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
     region: str | None = None,
     seam: str | Sequence[int | str] | NDArray[np.uint64] | selection.Selector | None = None,
@@ -1029,7 +1146,14 @@ def extract_faces(  # noqa: PLR0913
     pieces: NonNegativeInt | Sequence[int] | None = None,
     split_seams: bool = False,
 ) -> tuple[Geometry, dict[str, Any]]:
-    """Keep loose pieces, face IDs, a named region, a `Selector`, or one side of a closed or rim-to-rim seam.
+    """Keep selected faces, loose pieces or one side of a seam, or recover a welded part with its original IDs.
+
+    Give `part` the name of an input to a tagged weld by `combine` to get its original point order and
+    point and face IDs at the current positions, including the welded ring. Keep the face order and connectivity
+    of the weld. Regions brought by the other parts are left out, so a host taken this way accepts new parts under
+    the old names. On a `subd_evaluate` result the IDs match the part subdivided by itself. The report gives
+    `source_point_ids` and `source_face_ids` in output order to locate them on the assembled mesh.
+    Use `faces` to keep the assembled IDs.
 
     Give `pieces` one or more numbers from `mesh.pieces` with the same `split_seams`. Grouping leaves the original
     point rows and their attributes separate. Use `mesh.weld` on the result to merge equal positions.
@@ -1061,16 +1185,16 @@ def extract_faces(  # noqa: PLR0913
     if split_seams and pieces is None:
         message = "split_seams applies only to pieces"
         raise ValueError(message)
-    choice = "give exactly one of faces, region, pieces, or seam+keep_point"
-    if sum(item is not None for item in (faces, region, seam, pieces)) > 1:
+    choice = "give exactly one of faces, region, pieces, part, or seam+keep_point"
+    if sum(item is not None for item in (faces, region, seam, pieces, part)) > 1:
         raise ValueError(choice)
     if faces is not None:
         wanted = packing.parse_uint64_ids(selection.face_ids(geometry, faces), name="faces", allow_empty=False)
         keep_face = mesh_extract.extract_mask_by_faces(np.asarray(geometry.face["id"], dtype=np.uint64), wanted)
-    elif region is not None:
-        keep_face = selection.region_face_mask(geometry, region)
+    elif (name := part if part is not None else region) is not None:
+        keep_face = selection.region_face_mask(geometry, name)
         if not keep_face.any():
-            message = f"region {region!r} selects no faces"
+            message = f"region {name!r} selects no faces"
             raise ValueError(message)
     elif pieces is not None:
         keep_face = _piece_mask(geometry, pieces, split_seams=split_seams)
@@ -1079,6 +1203,8 @@ def extract_faces(  # noqa: PLR0913
     else:
         raise ValueError(choice)
     out_tables, report = mesh_extract.compact_extracted(transfer.tables(geometry), keep_face)
+    if part is not None:
+        part_ids.restore(out_tables, _part_numbering(out_tables, part), report)
     return Geometry(**out_tables), report
 
 

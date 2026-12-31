@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DVec3};
 
-use super::{Cage, Edge, Row};
+use super::{Cage, Edge, Goal, Row, report};
 use crate::topology::{MirrorPairError, edge_key, pair_mirror_vertices_x};
 
 /// Part of an edge by which a point may lie beside the mirror image of its twin.
@@ -19,7 +19,10 @@ fn flipped(m: DMat3) -> DMat3 {
     flip * m * flip
 }
 
-pub(super) struct Twins(Vec<usize>);
+pub(super) struct Twins {
+    other: Vec<usize>,
+    wall_gap: Vec<f64>,
+}
 
 impl Twins {
     pub(super) fn new(cage: &Cage) -> Result<Self, String> {
@@ -35,15 +38,18 @@ impl Twins {
                 cage.point_ids[index], candidates
             ),
         })?;
-        Ok(Self(twins))
+        Ok(Self {
+            wall_gap: vec![0.; twins.len()],
+            other: twins,
+        })
     }
 
     pub(super) fn of(&self, i: usize) -> usize {
-        self.0[i]
+        self.other[i]
     }
 
     pub(super) fn all(&self) -> &[usize] {
-        &self.0
+        &self.other
     }
 
     /// For each cage face, the unique reflected twin face across `x = 0`.
@@ -60,7 +66,7 @@ impl Twins {
         cage.faces
             .iter()
             .map(|face| {
-                let mut mirrored: Vec<usize> = face.iter().map(|&v| self.0[v]).collect();
+                let mut mirrored: Vec<usize> = face.iter().map(|&v| self.other[v]).collect();
                 mirrored.sort_unstable();
                 by_verts.get(&mirrored).copied().flatten()
             })
@@ -74,7 +80,7 @@ impl Twins {
     /// Hold on both sides what is held on one.
     pub(super) fn share(&self, free: &mut [DMat3]) {
         let given = free.to_vec();
-        for (free, &twin) in free.iter_mut().zip(&self.0) {
+        for (free, &twin) in free.iter_mut().zip(&self.other) {
             let other = flipped(given[twin]);
             if *free == DMat3::IDENTITY || other == DMat3::ZERO {
                 *free = other;
@@ -84,7 +90,7 @@ impl Twins {
 
     /// A restriction on either side limits both moves.
     pub(super) fn limit(&self, part: &mut [f64]) {
-        for (i, &j) in self.0.iter().enumerate() {
+        for (i, &j) in self.other.iter().enumerate() {
             if i < j {
                 part[i] = part[i].min(part[j]);
                 part[j] = part[i];
@@ -92,12 +98,45 @@ impl Twins {
         }
     }
 
+    /// Crowding the first row of a free wall against the middle can fold the limit surface.
+    /// Detached sheets have no shared middle and can approach each other more closely.
+    pub(super) fn free_wall(&mut self, face: &[usize], rest: &[DVec3]) {
+        if face.iter().any(|&i| self.of(i) == i) {
+            for &i in face {
+                self.wall_gap[i] = rest[i].x.abs() * report::CROWDED;
+            }
+        }
+    }
+
+    pub(super) fn keep_sides(&self, goal: &Goal, x: &[DVec3], dx: &mut [DVec3]) {
+        let beside = goal.edge * goal.whole.size * BESIDE;
+        for (i, (p, d)) in x.iter().zip(dx).enumerate() {
+            if p.x * d.x >= 0. {
+                continue;
+            }
+            let room = (p.x.abs() - beside.max(self.wall_gap[i])).max(0.);
+            if d.x.abs() > room {
+                if goal.free[i] == DMat3::IDENTITY {
+                    d.x = room.copysign(d.x);
+                } else {
+                    // Shorten a slide along its allowed direction.
+                    *d *= room / d.x.abs();
+                }
+            }
+        }
+    }
+
+    /// Whether a control leaves its side. One that starts in the plane, as on an open front, belongs to neither.
+    pub(super) fn swaps(&self, i: usize, before: DVec3, after: DVec3) -> bool {
+        self.of(i) != i && before.x != 0. && before.x * after.x <= 0.
+    }
+
     /// Remove what is left between the two sides, but for what is held.
     pub(super) fn even(&self, x: &mut [DVec3], free: &[DMat3]) {
         let given = x.to_vec();
         for ((p, &twin), _) in x
             .iter_mut()
-            .zip(&self.0)
+            .zip(&self.other)
             .zip(free)
             .filter(|(_, free)| **free == DMat3::IDENTITY)
         {
@@ -106,7 +145,7 @@ impl Twins {
     }
 
     pub(super) fn image(&self, (row, metric, goal): &(Row, DMat3, DVec3)) -> (Row, DMat3, DVec3) {
-        let mut row: Row = row.iter().map(|&(i, w)| (self.0[i], w)).collect();
+        let mut row: Row = row.iter().map(|&(i, w)| (self.other[i], w)).collect();
         row.sort_by_key(|&(i, _)| i);
         (row, flipped(*metric), flip(*goal))
     }

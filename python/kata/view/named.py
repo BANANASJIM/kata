@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +16,7 @@ from kata.kernels.mesh import extract, topology
 from kata.view.colorize import is_faceless_curves
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping
 
     from numpy.typing import NDArray
 
@@ -48,6 +49,33 @@ def _pieces(geometry: Geometry) -> dict[str, NDArray[np.bool_]]:
         for name, mask in table.items()
         if name.startswith(_PREFIX)
     }
+
+
+def comparison_regions(
+    geometry: Geometry, regions: Mapping[str, Any] | None
+) -> Iterator[tuple[str, NDArray[np.bool_], NDArray[np.bool_] | None]]:
+    """Point and optional face masks. Keep face membership exact at a boundary shared by two regions."""
+    pieces = _pieces(geometry)
+    groups = {key: key for key in pieces} if regions is None else regions
+    for name, given in groups.items():
+        label = f"regions[{name!r}]"
+        names = [given] if isinstance(given, str) else given
+        if isinstance(names, Sequence) and names and all(isinstance(key, str) and key in pieces for key in names):
+            faces = np.logical_or.reduce([pieces[key] for key in names])
+            points = np.zeros(len(geometry.point["id"]), dtype=bool)
+            points[geometry.corner["point"][np.repeat(faces, geometry.face["size"])]] = True
+            yield name, points, faces
+        elif isinstance(given, np.ndarray) and given.dtype == bool:
+            if given.shape != geometry.point["id"].shape:
+                message = f"{label} needs one boolean per result point"
+                raise ValueError(message)
+            yield name, given, None
+        else:
+            ids = selection.point_ids(geometry, given, label=label, allow_face_regions=True)
+            rows, _ = selection.lookup_ids(geometry.point["id"], ids, name=label)
+            points = np.zeros(len(geometry.point["id"]), dtype=bool)
+            points[rows] = True
+            yield name, points, None
 
 
 @dataclass(frozen=True)

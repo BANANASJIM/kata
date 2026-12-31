@@ -218,6 +218,13 @@ class Marks:
     clip: NDArray[np.float32] | None = None
 
 
+def contour(mask: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Foreground pixels with at least one of their four neighbours outside."""
+    padded = np.pad(mask, 1, mode="constant", constant_values=False)
+    interior = padded[:-2, 1:-1] & padded[2:, 1:-1] & padded[1:-1, :-2] & padded[1:-1, 2:]
+    return mask & ~interior
+
+
 def silhouette_overlay(a: NDArray[np.bool_], b: NDArray[np.bool_]) -> NDArray[np.uint8]:
     out = np.full((*a.shape, _RGB_CHANNELS), _CHARCOAL, dtype=np.uint8)
     out[a & ~b] = _SILHOUETTE_A

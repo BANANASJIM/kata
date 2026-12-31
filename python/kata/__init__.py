@@ -291,6 +291,7 @@ def _core_type_api() -> tuple[tuple[str, Any, bool], ...]:
         ("kata.Sheet", Sheet, False),
         ("Sheet.save", Sheet.save, True),
         ("Sheet.pick", Sheet.pick, True),
+        ("Sheet.mask", Sheet.mask, True),
         ("kata.At", At, False),
         ("kata.Live", Live, False),
         ("kata.core.recipe.Recipe", Recipe, False),

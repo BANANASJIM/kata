@@ -22,12 +22,13 @@ from kata.core.arguments import (
     Vec3,
 )
 from kata.core.value import Geometry, checked_int_array
-from kata.geometry import transfer
+from kata.geometry import inspection, transfer
 from kata.kernels import native
 from kata.kernels import normals as normals_kernel
 from kata.kernels import symmetry as symmetry_kernel
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import patch_stitch as mesh_patch_stitch
+from kata.kernels.mesh import queries as mesh_queries
 from kata.kernels.mesh.patch_stitch_tables import PatchStitchOptions
 from kata.kernels.native import topology as native_topology
 from kata.kernels.topology import bridge as topo_bridge
@@ -40,6 +41,7 @@ type Faces = str | Sequence[int | str]
 type Point = int | str
 type Ring = tuple[str, Mapping[str, Any]]
 _EDGE_ARITY = 2
+_QUAD_SIZE = 4
 _MAX_SUBDIVIDE_LEVELS = 3
 # Point IDs that a warning lists.
 _FEW = 4
@@ -293,30 +295,111 @@ def _edit(cage: Geometry, name: str, **params: Any) -> tuple[Geometry, dict[str,
     return result, report
 
 
+def _audit_layer(geometry: Geometry, start: Geometry | None) -> dict[str, Any]:
+    report = native.cage_topology(_arrays(geometry))
+    pairs = inspection.intersections(geometry)
+    report.update({key: hits.tolist() for key, hits in pairs.items()})
+    if start is not None:
+        diff = mesh_queries.diff_face_pairs(inspection.intersections(start), pairs, self_mode=True)
+        before = set(native.cage_topology(_arrays(start))["nonconvex_face_ids"])
+        after = set(report["nonconvex_face_ids"])
+        report["changes"] = {
+            "crossing": diff["crossing"],
+            "touching": diff["touching"],
+            "nonconvex_face_ids": {
+                "introduced": sorted(after - before),
+                "inherited": sorted(after & before),
+                "resolved": sorted(before - after),
+            },
+        }
+    return report
+
+
+def _view_level(cage: Geometry, view: Geometry) -> int:
+    # The first refinement makes one quad per corner. Subsequent ones split each quad in four.
+    level, count = 1, len(cage.corner["point"])
+    sizes = view.face["size"]
+    while 0 < count < len(sizes):
+        count *= _QUAD_SIZE
+        level += 1
+    if not count or count != len(sizes) or not np.all(sizes == _QUAD_SIZE):
+        message = "surface must have the quads from subd_evaluate on this cage"
+        raise ValueError(message)
+    return level
+
+
+def _cage_face_ids(cage: Geometry, view: Geometry, report: Mapping[str, Any]) -> dict[int, int]:
+    faces = set(report["nonconvex_face_ids"])
+    for kind in ("crossing", "touching"):
+        for pair in report[kind]:
+            faces.update(pair)
+    if not faces:
+        return {}
+    ids = view.face["id"]
+    hit = np.isin(ids, np.asarray(list(faces), dtype=np.uint64))
+    per_corner = len(ids) // len(cage.corner["point"])
+    parents = np.repeat(cage.face["id"], cage.face["size"] * per_corner)
+    return dict(zip(ids[hit].tolist(), parents[hit].tolist(), strict=True))
+
+
 @query(id="cage_topology")
-def cage_topology(cage: Geometry) -> dict[str, Any]:
-    """Report cage topology, quad quality and nonconvex quads by stable ID.
+def cage_topology(
+    cage: Geometry, surface: Geometry | None = None, *, level: PositiveInt | None = None, start: Geometry | None = None
+) -> dict[str, Any]:
+    """Report cage topology and quad quality. Give a level to check both cage and limit surface for intersections.
 
     Reports boundary loops, interior valences, irregular poles (with touching `regions` when `face["region/*"]`
     columns exist), explicit triangle/quad/ngon counts, quad aspect/skew stats, and `valid` with
-    `non_manifold_edges` and `flipped_faces`. Topology faults appear in the report without raising an exception.
+    `non_manifold_edges` and `flipped_faces`. The cage alone can be checked even when its topology is invalid.
 
     `nonconvex_face_ids` lists each quad with a concave or flat corner in face order. At such a corner the turn
     has a nonpositive dot product with the sum of the four corner normals. `nonconvex_sites` gives each `face_id`,
     the mean of its four positions in metres (`at_m`) and the `point_ids` of the offending corners. This is
     independent of winding and does not change `valid`. Pass the face IDs to `mesh.locate` for a view.
 
+    Give `level` to sample the limit, or pass the `surface` already returned by `subd_evaluate` on this cage
+    in its original face order. Only the face counts and sizes are checked when inferring the level.
+
+    The cage report then also lists `crossing` and `touching` pairs of face IDs as in
+    `mesh.intersecting_faces`. The same checks on the subdivided geometry are under `surface`, where
+    `cage_face_ids` maps each affected surface face ID to its parent on the cage. Contact alone can be intentional,
+    as at closed lips. Neither check changes `valid`.
+
+    Give `start` to compare with an earlier cage. Both shapes are checked for self-intersections at the same
+    levels. Each layer's `changes` partitions `crossing`, `touching` and `nonconvex_face_ids` by exact stable IDs
+    into `introduced`, `inherited` and `resolved`.
+
     >>> from kata import Geometry
     >>> quad = Geometry.polygons([[0,0,0], [2,0,0], [0.5,0.5,0], [0,2,0]], [0,1,2,3], 4, face_ids=[42])
     >>> cage_topology(quad)["nonconvex_face_ids"]
     [42]
+    >>> cage_topology(quad, level=1)["surface"]["quad_count"]
+    4
     """
-    return native.cage_topology(_arrays(cage))
+    if surface is not None:
+        if level is not None:
+            message = "give an evaluated surface or a level, not both"
+            raise ValueError(message)
+        level = _view_level(cage, surface)
+    if level is None and start is None:
+        return native.cage_topology(_arrays(cage))
+    report = _audit_layer(cage, start)
+    if level is not None:
+        view = inspection.limit(cage, level) if surface is None else surface
+        fine = _audit_layer(view, None if start is None else inspection.limit(start, level))
+        fine["level"] = level
+        fine["cage_face_ids"] = _cage_face_ids(cage, view, fine)
+        report["surface"] = fine
+    return report
 
 
 @query(id="trace_loop")
-def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loop") -> dict[str, Any]:
-    """List the points of a named line in order, or trace a quad edge loop or face ring from a seed edge.
+def trace_loop(cage: Geometry, edge: Chain | None = None, mode: Literal["loop", "ring"] = "loop") -> dict[str, Any]:
+    """Read all named lines in order, one named line, or a quad loop or ring from a seed edge.
+
+    Omit `edge` to get `lines` keyed by name in alphabetical order. Each has `point_ids`, the corresponding
+    point `rows` in this geometry, and `closed`. A closed line lists its first point once. Regions that do
+    not form a single line are left out and named in `warnings`.
 
     With `mode="loop"` the name of a line in `edge["region/<name>"]` gives that line as it is: it may be a part of an
     edge loop, or turn at a pole. An edge, two stable point IDs, is followed forward and backward across regular
@@ -341,10 +424,28 @@ def trace_loop(cage: Geometry, edge: Chain, mode: Literal["loop", "ring"] = "loo
     ... )
     >>> trace_loop(g, (3, 4))["point_ids"]
     [3, 4, 5]
+    >>> from kata.algorithms.mesh import tag_region
+    >>> tagged, _ = tag_region(g, "bend", line=[1, 4, 5])
+    >>> trace_loop(tagged)["lines"]["bend"]["rows"]
+    [1, 4, 5]
     """
+    if edge is None:
+        if mode == "ring":
+            message = "a face ring needs a seed edge"
+            raise ValueError(message)
+        lines, warnings = {}, []
+        for name in selection.region_names(cage.edge):
+            try:
+                # The whole column name, because a name may itself begin with the prefix.
+                rows, closed = selection.region_edge_chain(cage, selection.REGION_PREFIX + name, label="edge")
+            except ValueError as exc:
+                warnings.append(str(exc))
+                continue
+            lines[name] = {"point_ids": cage.point["id"][rows].tolist(), "rows": rows, "closed": closed}
+        return {"lines": lines, "warnings": warnings}
     if isinstance(edge, str) and mode == "loop":
-        points, closed = selection.chain_ids(cage, edge, label="edge")
-        return {"mode": mode, "point_ids": points, "closed": closed}
+        rows, closed = selection.region_edge_chain(cage, edge, label="edge")
+        return {"mode": mode, "point_ids": cage.point["id"][rows].tolist(), "closed": closed}
     a, b = _edge_rows(cage, edge)
     return native.trace_loop(_arrays(cage), (a, b), mode)
 

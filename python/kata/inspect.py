@@ -707,11 +707,7 @@ def contact_sheet(  # noqa: PLR0913
 
 
 def _silhouette_contour_coords(mask: NDArray[np.bool_]) -> NDArray[np.float64]:
-    if not mask.any():
-        return np.empty((0, 2), dtype=np.float64)
-    padded = np.pad(mask, 1, mode="constant", constant_values=False)
-    interior = padded[:-2, 1:-1] & padded[2:, 1:-1] & padded[1:-1, :-2] & padded[1:-1, 2:]
-    rows, cols = np.nonzero(mask & ~interior)
+    rows, cols = np.nonzero(view_overlay.contour(mask))
     return np.column_stack((cols.astype(np.float64), rows.astype(np.float64)))
 
 

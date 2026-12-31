@@ -221,10 +221,36 @@ def weld_parts(
                 accepted_pairs[pa, pb] = kept_matches
 
     first = np.array([uf.find(i) for i in range(n_total)], dtype=np.uint32)
+    return _remap(first, max_gap, accepted_pairs, matched_verts)
+
+
+def _remap(
+    first: NDArray[np.uint32],
+    max_gap: float,
+    accepted_pairs: dict[tuple[int, int], list[tuple[int, int, float]]],
+    matched_verts: list[set[int]],
+) -> WeldResult:
+    n_total = len(first)
     kept = first == np.arange(n_total, dtype=np.uint32)
     slot = np.empty(n_total, dtype=np.uint32)
     slot[kept] = np.arange(int(kept.sum()), dtype=np.uint32)
     return WeldResult(first, kept, slot[first], max_gap, accepted_pairs, matched_verts)
+
+
+def weld_loops(counts: Sequence[int], loops: Sequence[tuple[Sequence[int], Sequence[int]]]) -> WeldResult:
+    """Only weld the point pairs selected by the fit, even if other rims touch."""
+    first = np.arange(sum(counts), dtype=np.uint32)
+    matched: list[set[int]] = [set() for _ in counts]
+    pairs = {}
+    for i, ((host, part), start) in enumerate(zip(loops, np.cumsum(counts[:-1]), strict=True), 1):
+        if matched[0].intersection(host):
+            message = "two parts selected the same host opening. Place each part near a different rim"
+            raise ValueError(message)
+        matched[0].update(host)
+        matched[i].update(part)
+        first[start + np.asarray(part)] = host
+        pairs[0, i] = [(a, b, 0.0) for a, b in zip(host, part, strict=True)]
+    return _remap(first, 0.0, pairs, matched)
 
 
 def _trace_one_loop(

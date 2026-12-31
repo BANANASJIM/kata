@@ -75,6 +75,7 @@
     },
     "whole": {
       "joints": {"type": "names", "transfer": "keep"},
+      "part_ids": {"type": "data", "transfer": "keep"},
       "part_tags": {"type": "names", "transfer": "keep"},
       "materials": {"type": "names", "transfer": "keep"},
       "landmarks": {"type": "landmarks", "transfer": "derive"},

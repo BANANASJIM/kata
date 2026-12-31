@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use glam::DVec3;
 use kata_model::Mesh;
+use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 
 use super::crossings::region;
@@ -105,6 +106,13 @@ impl Tolerance {
     }
 }
 
+struct Drawing {
+    name: String,
+    curve: Curve,
+    off: f64,
+    tolerance: f64,
+}
+
 struct Reader<'a> {
     cage: &'a Cage,
     start: Option<&'a Cage>,
@@ -138,7 +146,14 @@ impl Reader<'_> {
     }
 
     /// The curve along a chain on the surface, and its largest miss.
-    fn curve(&self, name: &str, chain: &[usize], near: f64) -> Result<(Curve, f64), String> {
+    fn draw(&self, name: Option<&str>, chain: &[usize]) -> Result<Drawing, String> {
+        let tolerance = name
+            .and_then(|key| self.overrides.get(key).copied())
+            .unwrap_or_else(|| {
+                let points = chain_points(chain);
+                points.iter().map(|&i| self.allowed[i]).sum::<f64>() / points.len() as f64
+            });
+        let name = name.map_or_else(|| self.called(chain), str::to_owned);
         let mut points = Vec::new();
         for pair in chain.windows(2) {
             let way = &self.ways[&edge_key(pair[0], pair[1])];
@@ -150,12 +165,20 @@ impl Reader<'_> {
             }
         }
         let closed = chain[0] == chain[chain.len() - 1];
-        let fitted = fit_within(&points[..points.len() - usize::from(closed)], name, closed, None, near)?;
+        if closed {
+            points.pop();
+        }
+        let fitted = fit_within(&points, &name, closed, None, tolerance * CLOSE)?;
         let mut curve = fitted.curve;
         for p in curve.controls.values_mut().chain(curve.tangents.iter_mut().flatten()) {
             *p = p.map(short);
         }
-        Ok((curve, fitted.max_m))
+        Ok(Drawing {
+            name,
+            curve,
+            off: fitted.max_m,
+            tolerance,
+        })
     }
 
     /// The parts of the cage with some of these points, by their regions, each with the most that a point there is `off`.
@@ -281,40 +304,43 @@ impl Reader<'_> {
 
     /// Read a line of the cage, one without a name in two where it bends too much for one curve.
     fn read(&mut self, name: Option<&str>, chain: &[usize]) -> Result<Vec<(String, Spec)>, String> {
-        let id = |i: usize| self.cage.point_ids[i];
-        let called = name.map_or_else(|| self.called(chain), str::to_owned);
-        let tolerance = name
-            .and_then(|key| self.overrides.get(key).copied())
-            .unwrap_or_else(|| {
-                let points = chain_points(chain);
-                points.iter().map(|&i| self.allowed[i]).sum::<f64>() / points.len() as f64
-            });
-        let (curve, off) = self.curve(&called, chain, tolerance * CLOSE)?;
+        let drawing = self.draw(name, chain)?;
+        if name.is_none() && chain.len() >= CUT && drawing.off > drawing.tolerance {
+            let middle = chain.len() / 2;
+            let mut out = self.read(None, &chain[..=middle])?;
+            out.extend(self.read(None, &chain[middle..])?);
+            return Ok(out);
+        }
+        Ok(self.keep(chain, drawing))
+    }
+
+    fn keep(&mut self, chain: &[usize], drawing: Drawing) -> Vec<(String, Spec)> {
+        let Drawing {
+            name,
+            curve,
+            off,
+            tolerance,
+        } = drawing;
         if off > tolerance {
-            if name.is_none() && chain.len() >= CUT {
-                let middle = chain.len() / 2;
-                let mut out = self.read(None, &chain[..=middle])?;
-                out.extend(self.read(None, &chain[middle..])?);
-                return Ok(out);
-            }
             self.warnings.push(format!(
-                "{called} bends too much for one curve, which stays {:.2} mm off; name two parts of the line",
+                "{name} bends too much for one curve, which stays {:.2} mm off; name two parts of the line",
                 off * f64::from(kata_model::MM_PER_M)
             ));
         }
-        let ids: Vec<_> = chain.iter().map(|&i| id(i)).collect();
+        let ids: Vec<_> = chain.iter().map(|&i| self.cage.point_ids[i]).collect();
         let read = json!({"curve":curve,"start":ids,"tolerance_m":tolerance});
-        let first = self.start.unwrap_or(self.cage);
-        let vertices = chain.iter().map(|&i| first.first[i]).collect();
+        let Some(start) = self.start else {
+            self.curves.insert(name, read);
+            return Vec::new();
+        };
+        let vertices = chain.iter().map(|&i| start.first[i]).collect();
         let spec = Spec::on(vertices, curve, tolerance);
-        if let Some(start) = self.start
-            && let Err(why) = Line::new(&called, &spec, start)
-        {
+        if let Err(why) = Line::new(&name, &spec, start) {
             self.warnings.push(format!("omitted {why}"));
-            return Ok(Vec::new());
+            return Vec::new();
         }
-        self.curves.insert(called.clone(), read);
-        Ok(vec![(called, spec)])
+        self.curves.insert(name.clone(), read);
+        vec![(name, spec)]
     }
 }
 
@@ -375,6 +401,19 @@ fn apart<'c>(lines: impl Iterator<Item = (usize, &'c Chain)>, topology: &Topolog
     picked
 }
 
+/// Retain just the edge samples, not the full refined surface, while fitting the curves.
+fn edge_samples(cage: &Cage) -> Result<BTreeMap<Edge, Vec<[f64; 3]>>, String> {
+    let edges_of: Vec<_> = cage.edges().into_iter().collect();
+    let fine = cage.surface(FINE, edges_of.iter().map(|&(a, b)| vec![a, b]).collect(), false)?;
+    let way = |chain: &Vec<usize>| {
+        chain
+            .iter()
+            .map(|&k| apply(&fine.rows[k], &cage.positions).to_array())
+            .collect()
+    };
+    Ok(edges_of.into_iter().zip(fine.chains.iter().map(way)).collect())
+}
+
 /// Curves for the `named` lines of a cage. With a `start` only as many of them, and of the lines without a name, as a
 /// pull of the start by them and the curves in `settings` needs to give the cage again.
 pub fn read(
@@ -391,18 +430,11 @@ pub fn read(
             overrides: BTreeMap::new(),
         })
         .resolve(&cage, named)?;
-    let edges_of: Vec<_> = cage.edges().into_iter().collect();
-    let fine = cage.surface(FINE, edges_of.iter().map(|&(a, b)| vec![a, b]).collect(), false)?;
-    let way = |chain: &Vec<usize>| {
-        chain
-            .iter()
-            .map(|&k| apply(&fine.rows[k], &cage.positions).to_array())
-            .collect()
-    };
+    let ways = edge_samples(&cage)?;
     let before = start.map(Cage::new).transpose()?;
     let mut reader = Reader {
         start: before.as_ref(),
-        ways: edges_of.into_iter().zip(fine.chains.iter().map(way)).collect(),
+        ways,
         asked: allowed.clone(),
         allowed,
         overrides,
@@ -418,8 +450,13 @@ pub fn read(
         spare.push((Some(name.as_str()), reader.named_chain(name, vertices)?));
     }
     let Some((before, start)) = before.as_ref().zip(start) else {
-        for (name, chain) in &spare {
-            reader.read(*name, chain)?;
+        // Fits are independent. Keep the first error, warnings and curves in input order.
+        let drawings: Vec<_> = spare
+            .par_iter()
+            .map(|(name, chain)| reader.draw(*name, chain))
+            .collect();
+        for ((_, chain), drawing) in spare.iter().zip(drawings) {
+            reader.keep(chain, drawing?);
         }
         return Ok(json!({"curves":reader.curves,"warnings":reader.warnings}));
     };

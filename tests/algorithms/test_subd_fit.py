@@ -596,3 +596,16 @@ def test_a_point_pull_keeps_the_fourth_corner_on_its_side_of_the_diagonal() -> N
     np.testing.assert_array_equal(result.point["position"][1:], cage.point["position"][1:])
     assert report["folded_face_ids"] == []
     assert topology.cage_topology(result)["nonconvex_face_ids"] == []
+
+
+def test_rows_drawn_to_curves_keep_quads_convex_without_a_target_or_fixed_points() -> None:
+    axis = np.linspace(0, 0.04, 5)
+    grid = np.array([[[x, y, 0] for x in axis] for y in axis])
+    cage = surface.subd_cage(grid)
+    ids = cage.point["id"].reshape(5, 5)
+    grid[2, 2, :2] += 0.003
+    curves = {str(i): {"start": row.tolist(), "points": grid[i].tolist()} for i, row in enumerate(ids)}
+    settings = {"curves": curves, "backend": "cpu", "settle": True, "tolerance_m": 0.0003}
+    fitted, _ = surface.subd_fit(cage, settings=settings)
+    assert fitted.point["position"][12, 1] > 0.021
+    assert topology.cage_topology(fitted)["nonconvex_face_ids"] == []

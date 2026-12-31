@@ -60,6 +60,43 @@ def test_piece_numbers_break_ties_by_point_row_and_work_in_a_recipe(tmp_path: Pa
     assert revised.face["id"].tolist() == [8]
 
 
+def test_weld_on_a_grid_joins_split_pieces_without_snapping_the_skin() -> None:
+    g = _split()
+    points = g.point["position"].copy()
+    points[[1, 2], 2] = -2e-6
+    points[[3, 5], 2] = 2e-6
+    g = g.replace(point={"position": points})
+    exact, _ = mesh.weld(g)
+    assert len(mesh.pieces(exact)) == 3
+    fine, _ = mesh.weld(g, grid_m=1e-320)
+    np.testing.assert_array_equal(fine.point["id"], exact.point["id"])
+
+    joined, _ = mesh.weld(g, grid_m=1e-5)
+    square, _ = mesh.extract_faces(joined, pieces=0)
+    assert square.face["id"].tolist() == [8, 19]
+    assert square.point["tag"].tolist() == [0, 1, 2, 4]
+    np.testing.assert_array_equal(square.point["position"], points[[0, 1, 2, 4]])
+    np.testing.assert_array_equal(square.corner["uv"], g.corner["uv"][3:])
+    assert len(mesh.pieces(square, split_seams=True)) == 1
+
+    points[[3, 5], 2] = 6e-6
+    apart, _ = mesh.weld(g.replace(point={"position": points}), grid_m=1e-5)
+    assert len(mesh.pieces(apart)) == 3
+
+
+def test_weld_reports_a_collapsed_polygon_once_by_stable_id() -> None:
+    g = kata.Geometry.polygons(
+        [[0, 0, 0], [1, 0, 0], [0, 1e-6, 0], [0, 0, 1], [0, 1, 0]],
+        [0, 1, 2, 3, 0, 3, 4],
+        [4, 3],
+        face_ids=[2**63 + 1, 5],
+    )
+    welded, report = mesh.weld(g, grid_m=1e-5)
+    assert report["degenerate_faces"] == 1
+    assert report["degenerate_face_ids"] == [2**63 + 1]
+    assert welded.face["id"].tolist() == g.face["id"].tolist()
+
+
 def test_pieces_use_shared_points_in_mixed_polygons() -> None:
     g = kata.Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [2, 1, 0], [2, 2, 0]],

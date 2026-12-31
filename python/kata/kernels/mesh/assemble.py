@@ -9,6 +9,7 @@ import numpy as np
 
 from kata.kernels import normals
 from kata.kernels.mesh import combine as mesh_combine
+from kata.kernels.mesh import part_ids
 from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh import weld as mesh_weld
 
@@ -30,6 +31,7 @@ class AssembleOptions:
     validate_seams: bool
     tag_parts: bool
     subd_evaluator: NamedSubdEvaluator | None
+    fits: list[dict[str, Any]] | None = None
 
 
 def combine_pair(
@@ -59,6 +61,50 @@ def combine_pair(
     return {"point": point, "corner": corner, "face": face, "edge": edge, "whole": whole}, ctx.warnings
 
 
+def _profile(
+    report: dict[str, Any], fit: dict[str, Any], part: mesh_weld.PartSlice, ids: NDArray[np.uint64], warnings: list[str]
+) -> None:
+    def locate(turn: dict[str, Any]) -> dict[str, Any]:
+        start = part.pt_offset if turn["ring"] > 0 else 0
+        return {"ring": turn["ring"], "point_id": int(ids[start + turn["row"]]), "turn_deg": turn["turn_deg"]}
+
+    report["gap_before_m"] = fit["max_gap_before_align_m"]
+    report["moved_m"] = dict(zip(report["parts"], fit["moved_m"], strict=True))
+    for key in ("max_turn_before", "max_turn"):
+        report[key] = locate(fit[key]) if fit[key] else None
+    peak = report["max_turn"]
+    report["sharp_turns"] = [locate(turn) for turn in fit["sharp_turns"]]
+    if peak and report["sharp_turns"]:
+        warnings.append(
+            f"seam {part.name}: sharp turn of {peak['turn_deg']:.1f} deg "
+            f"at point {peak['point_id']}, ring {peak['ring']}. See sharp_turns"
+        )
+
+
+def _number_parts(
+    whole: dict[str, Any], slices: Sequence[mesh_weld.PartSlice], fits: list[dict[str, Any]] | None
+) -> None:
+    records = dict(whole.get("part_ids", {}))
+    for i, part in enumerate(slices):
+        if len(part.mesh.face.get("size", ())):
+            records[part.name] = part_ids.numbering(part.mesh)
+            records[part.name]["tags"] = part.mesh.whole.get("part_tags", ())
+            records[part.name]["regions"] = sorted(
+                name for name in part.mesh.edge.keys() | part.mesh.face.keys() if name.startswith("region/")
+            )
+            if fits and i:
+                records[part.name]["renamed"] = fits[i - 1]["renamed"]
+    whole["part_ids"] = records
+
+
+def _weld(slices: Sequence[mesh_weld.PartSlice], options: AssembleOptions, warnings: list[str]) -> mesh_weld.WeldResult:
+    if options.fits is None:
+        return mesh_weld.weld_parts(slices, options.tol, warnings)
+    for side, fit in zip(slices[1:], options.fits, strict=True):
+        warnings.extend(f"seam {side.name}: {note}" for note in fit["warnings"])
+    return mesh_weld.weld_loops([len(s.positions_f64) for s in slices], [fit["_seam_rows"] for fit in options.fits])
+
+
 def assemble_combined(
     ctx: mesh_combine.CombineContext,
     seam_meshes: Sequence[SeamMesh],
@@ -81,7 +127,7 @@ def assemble_combined(
         )
         running += len(sm.point["position"])
 
-    weld_res = mesh_weld.weld_parts(slices, options.tol, ctx.warnings)
+    weld_res = _weld(slices, options, ctx.warnings)
     derived_pt_ids = np.concatenate(
         [mesh_topology.derive_part_ids(mesh_topology.ID_KIND_POINT, s.name, s.mesh.point["id"]) for s in slices],
         axis=0,
@@ -94,6 +140,10 @@ def assemble_combined(
         )
         for s in slices
     ]
+    if options.fits is not None:
+        host = slices[0].mesh
+        derived_pt_ids[: len(host.point["id"])] = host.point["id"]
+        derived_face_ids[0] = host.face["id"]
     pt_offsets = [s.pt_offset for s in slices]
 
     discrete_offsets = mesh_combine.compute_discrete_id_offsets(ctx.tables)
@@ -107,6 +157,9 @@ def assemble_combined(
     edge = mesh_combine.combine_edges(ctx, pt_offsets, weld_res.remap, differing, tag_parts=options.tag_parts)
     whole = mesh_combine.combine_whole(ctx, face_id_remaps, (unified_joints, unified_mats), tag_parts=options.tag_parts)
 
+    if options.tag_parts and weld_res.accepted_pairs:
+        _number_parts(whole, slices, options.fits)
+
     seams: list[dict[str, Any]] | None = None
     if options.validate_seams and options.tol is not None:
         seams = []
@@ -114,6 +167,8 @@ def assemble_combined(
             seam_rep, seam_warns = mesh_weld.validate_combine_pair(
                 slices[pa], slices[pb], matches, options.tol, subd_evaluator=options.subd_evaluator
             )
+            if options.fits is not None:
+                _profile(seam_rep, options.fits[pb - 1], slices[pb], point["id"][weld_res.remap], seam_warns)
             seams.append(seam_rep)
             ctx.warnings.extend(seam_warns)
 

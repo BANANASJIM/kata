@@ -221,13 +221,17 @@ impl Goal<'_> {
     }
 
     /// Keep the slowdown around a new crossing out of the rows that have to reach a guide.
-    pub(super) fn free_walls(&self, sites: &[Site]) -> Result<super::crossings::Triangles, String> {
+    pub(super) fn free_walls(&mut self, sites: &[Site]) -> Result<super::crossings::Triangles, String> {
         let near = self.beside_constraints(sites, SLOWER);
-        super::crossings::Triangles::new(
-            &self.cage.faces,
-            |f| f,
-            |_, f| !near[f] && self.patches[self.owner[f]].weight > 0.,
-        )
+        let free = |f: usize| !near[f] && self.patches[self.owner[f]].weight > 0.;
+        if let Some(twins) = &mut self.twins {
+            for (f, face) in self.cage.faces.iter().enumerate() {
+                if free(f) {
+                    twins.free_wall(face, &self.rest);
+                }
+            }
+        }
+        super::crossings::Triangles::new(&self.cage.faces, |f| f, |_, f| free(f))
     }
 
     fn orientation(&self, face: usize) -> Orientation {
@@ -320,8 +324,9 @@ impl<'a, 'c> Guard<'a, 'c> {
         let cage = self.goal.cage;
         let checked = |face: &usize| self.everywhere || self.goal.constrained[*face];
         let mut tight = folding_controls(cage, &self.grid.surface, (x, next), (pos, at), checked);
+        // Without settle, a curve can roll a loose part back on itself, as when closing a slit.
         for (i, face) in cage.faces.iter().enumerate() {
-            if checked(&i) && nonconvex(face, next) && !nonconvex(face, x) {
+            if (checked(&i) || self.goal.settings.settle) && nonconvex(face, next) && !nonconvex(face, x) {
                 blame(&mut tight, i, face.iter().copied());
             }
         }
@@ -333,6 +338,9 @@ impl<'a, 'c> Guard<'a, 'c> {
                 blame(&mut tight, *parent, contributors(self.output, face));
             }
             self.cross(x, next, &mut tight);
+            return tight;
+        }
+        if !self.everywhere && !self.goal.constrained.contains(&true) {
             return tight;
         }
         // The following stage may have no residual and never take a step of its own.
@@ -389,8 +397,16 @@ impl<'a, 'c> Guard<'a, 'c> {
         tight
     }
 
-    /// Note the controls of chains that meet where a move from `x` makes them cross.
     fn cross(&self, x: &[DVec3], saved: &[DVec3], tight: &mut Tight) {
+        // A boundary projection can carry a whole group across the plane after the solve.
+        // Shorten the projected step as a group so the lock stays rigid.
+        if let Some(twins) = &self.goal.twins {
+            for (i, (&p, &q)) in x.iter().zip(saved).enumerate() {
+                if twins.swaps(i, p, q) {
+                    tight.entry(i).or_default();
+                }
+            }
+        }
         for pair in self.meets.iter().flat_map(|meet| &meet.pairs) {
             let before_signed = apply(&pair.row_diff, x).dot(pair.normal);
             let pa = apply(&pair.row_a, saved);

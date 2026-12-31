@@ -217,6 +217,13 @@ def render_skill() -> str:
             "later, add a `subd_fit` step with that curve alone and `reach_m` |"
         ),
         (
+            "| Fit hands, feet and a head already in place | "
+            "`g, report = mesh.combine(stitch='body', body=body, head=head, mirror=True, "
+            "**{'hand.L': hand, 'foot.L': foot})` fits and welds the closest open rings of equal size. "
+            "`report['warnings']` names a part left too far from its opening and any sharp turn. After shaping "
+            "or subdivision, `mesh.extract_faces(g, part='hand.R')` returns the hand with its own point and face IDs |"
+        ),
+        (
             "| Put pieces together and export | "
             "`piece.share(id, outer={'cards': {'default': 'hair/front'}}, ...)` says which standard slot "
             "(`kata.spec('standard')`) each finished part goes to -> `c.use(shared, prefix='locks')` keeps the rest "
@@ -319,6 +326,12 @@ def render_skill() -> str:
             "edit -> `kata.sheet({'reference': ref, 'mine': new}, since={'mine': c})` closes in on what "
             "changed -> `sheet.pick(x, y)` tells the model, the view and the point. A character is drawn with "
             "every part: of one with a start head give `c['head/skin']` |"
+        ),
+        (
+            "| Compare silhouettes, surface gaps and segment directions | "
+            "`board = kata.sheet({'ref': ref, 'mine': skin}, overlay=('ref', 'mine'), tolerance_m=0.001)` -> "
+            "`board.report.value['overlay']` gives both directions and the worse one. Give `regions` to separate "
+            "measured and inferred points, `segments` to check axes. `board.mask(cell)` reads a model silhouette |"
         ),
         (
             "| Align models of different sizes | "

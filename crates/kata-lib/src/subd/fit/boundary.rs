@@ -187,6 +187,36 @@ impl Locks {
 }
 
 impl Goal<'_> {
+    /// Initial placement and stiffness interpolation have no preceding projected step to shorten.
+    pub(super) fn project_from_start(&self, x: &mut [DVec3]) -> Result<(), String> {
+        let start = &self.cage.positions;
+        self.locks.project(start, x);
+        let Some(twins) = &self.twins else { return Ok(()) };
+        for (name, lock) in &self.locks.0 {
+            for &i in &lock.controls {
+                if !twins.swaps(i, start[i], x[i]) {
+                    continue;
+                }
+                if lock.mode == Mode::Rigid {
+                    // Interpolating two rigid poses and fitting a rotation can swing the rim past the plane.
+                    for &j in &lock.controls {
+                        x[j] = start[j];
+                    }
+                    break;
+                }
+                // Stay on the fitted plane and recover the starting X along its tangent.
+                let across = self.free[i].x_axis;
+                if across.x <= f64::EPSILON {
+                    return Err(format!(
+                        "boundary_locks[{name:?}]: the plane cannot keep mirrored controls on their sides"
+                    ));
+                }
+                x[i] += across * ((start[i].x - x[i].x) / across.x);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn report_locks(&self, x: &[DVec3], report: &mut Value) {
         if self.locks.0.is_empty() {
             return;

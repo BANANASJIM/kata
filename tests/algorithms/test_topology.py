@@ -1838,3 +1838,71 @@ def test_crease_mirror_handles_coincident_sealed_lip_vertices_and_rejects_asymme
     asym = asym.replace(point={"position": pos})
     with pytest.raises(ValueError, match="symmetric"):
         topo.crease(asym, sharpness=1.0, edges=[(103, 104)], mirror=True)
+
+
+def _two_plates(x: float, bottom: float, top: float, lift: float = 0) -> kata.Geometry:
+    base = [[-1, -1, 0], [1, -1, lift], [1, 1, 0], [-1, 1, 0]]
+    fin = [[x, -0.08, bottom], [x, 0.11, bottom], [x, 0.11, top], [x, -0.08, top]]
+    return kata.Geometry.polygons(base + fin, np.arange(8), 4, face_ids=[101, 2**63 + 1])
+
+
+def test_cage_topology_separates_cage_and_limit_crossings() -> None:
+    for cage, on_cage in ((_two_plates(0.97, -0.4, 0.4), True), (_two_plates(0.037, 0.15, 0.35, 1), False)):
+        old = topo.cage_topology(cage)
+        assert "surface" not in old
+        report = topo.cage_topology(cage, level=2)
+        view, _ = surface.subd_evaluate(cage, level=2)
+        fine = report["surface"]
+        assert report == topo.cage_topology(cage, view)
+        assert bool(report["crossing"]) is on_cage
+        assert bool(fine["crossing"]) is not on_cage
+        for geometry, found in ((cage, report), (view, fine)):
+            assert found["valid"]
+            assert found["nonconvex_face_ids"] == topo.cage_topology(geometry)["nonconvex_face_ids"]
+            for kind, pairs in mesh.intersecting_faces(geometry).items():
+                assert found[kind] == pairs.tolist()
+        for a, b in fine["crossing"]:
+            assert {fine["cage_face_ids"][a], fine["cage_face_ids"][b]} == {101, 2**63 + 1}
+
+
+def test_cage_topology_distinguishes_contact_and_inherited_defects() -> None:
+    before = _two_plates(0.037, -1e-9, 0.2)
+    pair = [[101, 2**63 + 1]]
+    same = topo.cage_topology(before, start=before, level=1)
+    assert same["crossing"] == []
+    assert same["touching"] == same["changes"]["touching"]["inherited"] == pair
+    after = _two_plates(0.037, -0.2, 0.2)
+    result = topo.cage_topology(after, start=before, level=1)
+    assert result["changes"]["touching"]["resolved"] == pair
+    assert result["changes"]["crossing"]["introduced"] == pair
+    assert result["surface"]["changes"]["touching"]["introduced"] == result["surface"]["touching"]
+    np.testing.assert_array_equal(before.point["position"], _two_plates(0.037, -1e-9, 0.2).point["position"])
+    concave = kata.Geometry.polygons([[0, 0, 0], [2, 0, 0], [0.5, 0.5, 0], [0, 2, 0]], range(4), 4, face_ids=[88])
+    held = topo.cage_topology(concave, start=concave, level=2)
+    assert held["changes"]["nonconvex_face_ids"]["inherited"] == [88]
+    fine = held["surface"]
+    assert fine["changes"]["nonconvex_face_ids"]["inherited"] == sorted(fine["nonconvex_face_ids"])
+    assert set(fine["cage_face_ids"].values()) == {88}
+    with pytest.raises(ValueError, match="level"):
+        topo.cage_topology(before, level=0)
+
+
+def test_cage_topology_maps_mixed_face_sizes_and_rejects_an_unrelated_view() -> None:
+    plates = _two_plates(0.037, 0.15, 0.35, 1)
+    triangle = [[0, 0, -2], [1, 0, -2], [0, 1, -2]]
+    cage = kata.Geometry.polygons(
+        np.vstack([triangle, plates.point["position"]]), np.arange(11), [3, 4, 4], face_ids=[10, 20, 30]
+    )
+    view, _ = surface.subd_evaluate(cage, level=2)
+    fine = topo.cage_topology(cage, view)["surface"]
+    assert fine["level"] == 2
+    assert fine["crossing"]
+    ids = view.face["id"].tolist()
+    for a, b in fine["crossing"]:
+        assert {fine["cage_face_ids"][a], fine["cage_face_ids"][b]} == {20, 30}
+        for child in (a, b):
+            assert fine["cage_face_ids"][child] == (20 if ids.index(child) < 28 else 30)
+    with pytest.raises(ValueError, match="surface"):
+        topo.cage_topology(cage, _grid(4))
+    with pytest.raises(ValueError, match="level"):
+        topo.cage_topology(cage, view, level=2)

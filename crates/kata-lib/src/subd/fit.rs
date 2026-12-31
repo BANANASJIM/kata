@@ -952,20 +952,27 @@ impl<'a> Goal<'a> {
         Ok(out)
     }
 
-    fn initial(&self) -> Vec<DVec3> {
-        // Size changes the rest lengths, while fixed controls must start and stay in their bind frame.
-        let mut x = if self.settings.size.is_some() && !self.settings.fixed.is_empty() {
+    fn initial(&self) -> Result<Vec<DVec3>, String> {
+        // Shrinking the distance between rigid rims without shrinking their widths can swap them.
+        // Start the whole cage in the bind frame and let the solver fit the scaled rest lengths.
+        let rigid_pair = self.twins.is_some()
+            && self
+                .settings
+                .boundary_locks
+                .values()
+                .any(|spec| spec.mode == boundary::Mode::Rigid);
+        let mut x = if self.settings.size.is_some() && (rigid_pair || !self.settings.fixed.is_empty()) {
             self.cage.positions.clone()
         } else {
             self.rest.clone()
         };
-        self.locks.project(&self.cage.positions, &mut x);
-        x
+        self.project_from_start(&mut x)?;
+        Ok(x)
     }
 
     /// Where curves without a start look for their places: the start, pulled by the others.
     fn near(&self, grid: &Grid) -> Result<Vec<DVec3>, String> {
-        let mut near = self.initial();
+        let mut near = self.initial()?;
         let paired = self.paired(grid)?;
         if (!paired.is_empty() || !self.point_goals.is_empty())
             && self.lines.iter().any(|line| matches!(line.start, Start::Nearest))
@@ -1384,7 +1391,11 @@ impl<'a> Goal<'a> {
     }
 
     fn solve(&self, terms: &[Term], x: &[DVec3]) -> Result<Vec<DVec3>, String> {
-        solve_step(terms, &self.free, x, self.twins.as_ref())
+        let mut dx = solve_step(terms, &self.free, x, self.twins.as_ref())?;
+        if let Some(twins) = &self.twins {
+            twins.keep_sides(self, x, &mut dx);
+        }
+        Ok(dx)
     }
 }
 
@@ -1712,7 +1723,8 @@ impl Goal<'_> {
         let hits = search.as_mut().map_or(Ok(Vec::new()), |s| s.hits(self, grid, &pos))?;
         let between = self.between(grid, &pos, &hits);
         let prior = self.prior(stage, &self.lies(grid, &hits, &between));
-        let guard = (searching || self.constrained.contains(&true)).then(|| Guard::new(self, grid, output, searching));
+        let guard = (searching || self.settings.settle && !self.lines.is_empty() || self.constrained.contains(&true))
+            .then(|| Guard::new(self, grid, output, searching));
         let mut aims = Vec::new();
         let mut firmness = vec![1.; self.point_goals.len()];
         let mut meet_firm: Vec<Vec<f64>> = meets.iter().map(|m| vec![1.; m.pairs.len()]).collect();
@@ -1950,7 +1962,7 @@ impl Goal<'_> {
         let grid = self.sample(level)?;
         let near = self.near(&grid)?;
         let mut sites = self.sites(&grid, &near)?;
-        let mut x = self.initial();
+        let mut x = self.initial()?;
         let search = target.map(|target| Search::new(target, self, grid.probes.len()));
         let mut search = search.transpose()?;
         let mut course = Course::default();
@@ -1960,7 +1972,7 @@ impl Goal<'_> {
             let (mut told, _) = self.optimize(None, alone, (&grid, &grid), &sites, &mut x, self.settings.settle)?;
             (self.slipped, self.behind) = self.slips(&grid, &sites, &x);
             if !self.slipped.is_empty() {
-                (sites, x) = (self.sites(&grid, &near)?, self.initial());
+                (sites, x) = (self.sites(&grid, &near)?, self.initial()?);
                 (told, _) = self.optimize(None, alone, (&grid, &grid), &sites, &mut x, self.settings.settle)?;
             }
             course.history.push(told);
@@ -2036,7 +2048,7 @@ pub fn fit(mesh: &Mesh, target: Option<&Mesh>, settings: &Settings) -> Result<(M
     let post_guard = needs_post_guard.then(|| Guard::new(&goal, &grid, &grid, true));
     if goal.has_partial_stiffness() {
         let guard = post_guard.as_ref().expect("post guard");
-        let [damped, guarded] = goal.damp(guard, &x);
+        let [damped, guarded] = goal.damp(guard, &x)?;
         x.clone_from(&guarded);
         course.legs.extend([(Leg::Damp, damped), (Leg::DampGuard, guarded)]);
     }

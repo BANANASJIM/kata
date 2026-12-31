@@ -383,6 +383,43 @@ def test_the_points_of_a_line_come_in_the_order_of_their_ids_whichever_way_it_wa
     assert topo.trace_loop(bent, (second, first))["point_ids"][:2] == [second, first]
 
 
+def test_all_named_lines_keep_single_trace_order_and_point_rows() -> None:
+    tube, _ = mesh.tag_region(_tube(), "bend", line=[*_row(3)[:3], _row(4)[2]])
+    skin, _ = surface.subd_evaluate(tube, level=2)
+    batch = topo.trace_loop(skin)
+    assert batch["warnings"] == []
+    assert list(batch["lines"]) == ["bend", "rim", "ring", "side"]
+    for name, line in batch["lines"].items():
+        single = topo.trace_loop(skin, name)
+        assert line["closed"] == single["closed"]
+        assert line["point_ids"] == single["point_ids"] == skin.point["id"][line["rows"]].tolist()
+
+
+def test_all_named_lines_keep_seam_rows_and_report_non_lines() -> None:
+    g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], 4, point_ids=[9, 7, 9, 8])
+    assert topo.trace_loop(g)["lines"] == {}
+    g = g.replace(
+        edge={"point": [[0, 1], [1, 2], [2, 3], [1, 3]], "region/path": [1, 1, 0, 0], "region/fork": [1, 1, 0, 1]}
+    )
+    result = topo.trace_loop(g)
+    assert result["lines"] == {"path": {"rows": [0, 1, 2], "point_ids": [9, 7, 9], "closed": False}}
+    assert len(result["warnings"]) == 1
+    assert "fork" in result["warnings"][0]
+    assert "branched" in result["warnings"][0]
+    with pytest.raises(ValueError, match="branched"):
+        topo.trace_loop(g, "fork")
+    with pytest.raises(ValueError, match="edge"):
+        topo.trace_loop(g, mode="ring")
+
+
+def test_a_named_line_that_begins_with_the_region_prefix_keeps_its_own_points() -> None:
+    g = Geometry.polygons([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], [[0, 1, 2, 3]], 4)
+    g = g.replace(edge={"point": [[0, 1], [2, 3]], "region/A": [1, 0], "region/region/A": [0, 1]})
+    batch = topo.trace_loop(g)
+    assert batch["warnings"] == []
+    assert {name: sorted(line["rows"]) for name, line in batch["lines"].items()} == {"A": [0, 1], "region/A": [2, 3]}
+
+
 def test_a_line_lists_its_own_points_and_one_of_its_edges_the_whole_loop() -> None:
     line = [*_row(3)[:3], _row(4)[2]]
     bent, _ = mesh.tag_region(_tube(), "bent", line=line)

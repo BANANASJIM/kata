@@ -1060,6 +1060,8 @@ def _subd_evaluate(cage: Geometry, *, level: int, derivatives: bool) -> tuple[Ge
         }
     mesh, report = native.subd_evaluate(packed, level, derivatives=derivatives)
     whole = dict(cage.whole)
+    if parts := whole.get("part_ids"):
+        whole["part_ids"] = {name: {**record, "level": level} for name, record in parts.items()}
     if marks:
         # Every output polygon is a quad with two fan triangles.
         whole["landmarks"] = {
@@ -1524,7 +1526,11 @@ def subd_fit(  # noqa: PLR0913
 
     Where curves cover most of the start, it is first scaled, turned and moved to them as a whole; `size` sets the
     factor. With `fixed` it scales the free part about the centre of the fixed boundary. `mirror` is for a cage that is
-    the same on both sides of x = 0. Give one side and the midline.
+    the same on both sides of x = 0. Give one side and the midline. Mirrored pairs stay on their own sides during
+    the pull. Where the target would crowd a row against the midline, the fit can leave a wider groove. Guide the
+    row with a curve to bring it closer. A rigid boundary moves as a group and can stop short of a guide when
+    its inner edge reaches the mirror plane. If `separate` asks for more clearance than fits on that side,
+    check `report["constraints"]["groups"]["separate"]` for the points still too close.
 
     **Target.** Each place goes to the nearest one that faces the same way, unless that belongs to another part of the
     cage. On a thin part, such as an ear, a curve can slip to the other side for a part of its length. Where that can be
@@ -1583,7 +1589,7 @@ def subd_fit(  # noqa: PLR0913
     the constraint; free it, or move the goal closer. `settle=True` reduces the remaining misses of curves and points,
     where that adds no fold to those of the pull.
 
-    During a target fit, a step that would bend a convex quad back at one corner slows down there too.
+    A target fit or a curve pull with `settle=True` slows down where a corner of a convex quad would turn back.
     Check `topology.cage_topology` for any nonconvex quads left in the cage, independently of folded faces.
 
     **Stages**, seldom needed, go from coarse to fine. The `level` of the last one is that of the report. `bend` smooths
