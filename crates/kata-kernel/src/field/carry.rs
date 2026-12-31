@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::collections::HashMap;
 
 use glam::{DMat3, DQuat, DVec3, Vec3};
@@ -5,8 +6,8 @@ use kata_model::standard::core_standard;
 use kata_model::{Column, Level, Mesh, Morph, Values, VectorTransform};
 use rayon::prelude::*;
 
-use super::around::centres;
-use super::rings::{INVERTIBLE, Ring, rings, rotations};
+use super::around::{centres, morphs};
+use super::rings::{INVERTIBLE, Ring, first_rows, rings, rotations};
 use crate::surface::shifted;
 
 pub fn curve_edges(mesh: &Mesh) -> impl Iterator<Item = [usize; 2]> {
@@ -517,14 +518,15 @@ pub(super) fn displace_with_field(
 
 /// Move the vertices by their shifts, where the motion is known only on the surface.
 ///
-/// A morph shifts with its vertex. An offset leads to a centre that its points go round together, and all of them take
-/// it along.
+/// A morph turns and scales with each part of the surface that it pushes, as a whole. An offset leads to a centre that
+/// its points go round together, and all of them take it along.
 #[must_use]
 pub fn pose_mesh(mesh: &Mesh, shifts: &[Vec3]) -> Option<Mesh> {
+    let points = LazyCell::new(|| first_rows(mesh.point_keys().iter().copied()));
     displace_with_field(
         mesh,
         shifts,
-        &|places| places.iter().map(|&(v, _)| shifts[v]).collect(),
+        &|places| morphs(mesh, shifts, &points, places),
         &|places| centres(mesh, shifts, places),
         None,
     )

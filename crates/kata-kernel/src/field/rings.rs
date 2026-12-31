@@ -85,7 +85,7 @@ fn outer(new: DVec3, old: DVec3) -> DMat3 {
 }
 
 /// For each row the first row with the same key.
-fn first_rows<K: Eq + std::hash::Hash>(keys: impl Iterator<Item = K>) -> Vec<usize> {
+pub(super) fn first_rows<K: Eq + std::hash::Hash>(keys: impl Iterator<Item = K>) -> Vec<usize> {
     let mut first = HashMap::new();
     keys.enumerate()
         .map(|(row, key)| *first.entry(key).or_insert(row))

@@ -450,16 +450,10 @@ def test_slice_q2_connected_chain_moves_once_rotates_residual_revises_and_rebuil
     assert isinstance(m_before_turn, kata.Geometry)
     assert isinstance(m_after_turn, kata.Geometry)
     np.testing.assert_allclose(m_after_turn.point["rest"], m_before_turn.point["rest"], atol=1e-6)
-    # Morph residual turns with the local frame when `M` rotates with the bone.
-    m_now_at_deform = turned.at("deform.B")["M"]
-    assert isinstance(m_now_at_deform, kata.Geometry)
-    expected_morph_res = (
-        m_before_turn.point["morph/bulge"].astype(np.float64) - m_now_at_deform.point["morph/bulge"].astype(np.float64)
-    ) @ mat_np[:3, :3].T
-    actual_morph_res = m_after_turn.point["morph/bulge"].astype(np.float64) - m_now_at_deform.point[
-        "morph/bulge"
-    ].astype(np.float64)
-    np.testing.assert_allclose(actual_morph_res, expected_morph_res, atol=5e-4)
+    # The morph turns with `M`, both what it was and what the residual added.
+    np.testing.assert_allclose(
+        m_after_turn.point["morph/bulge"], m_before_turn.point["morph/bulge"] @ mat_np[:3, :3].T, atol=5e-4
+    )
 
     # 3. Single revise on the shared deform_field updates all three parts consistently.
     stronger = term | {"scale": [0.4, 0.0, 0.2], "move": [0.02, 0.0, 0.0]}

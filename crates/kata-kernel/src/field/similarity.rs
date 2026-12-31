@@ -11,24 +11,29 @@ pub struct Similarity {
 }
 
 impl Similarity {
-    // Equal mass per distinct position. Work on displacements so that a
-    // translation (including a no-op) is exact even on a point or line.
+    // Equal mass per distinct position.
     pub fn fit(samples: &[(Vec3, Vec3)]) -> Result<Self, FieldError> {
-        let count = f64::from(u32::try_from(samples.len()).expect("vertex count fits u32"));
-        if samples.is_empty() || samples.iter().any(|(p, d)| !p.is_finite() || !d.is_finite()) {
+        Self::fit_weighted(&samples.iter().map(|&(p, d)| (p, d, 1.0)).collect::<Vec<_>>())
+    }
+
+    /// Fit positions and their displacements, each with a mass.
+    // Work on displacements so that a translation (including a no-op) is exact even on a point or line.
+    pub fn fit_weighted(samples: &[(Vec3, Vec3, f64)]) -> Result<Self, FieldError> {
+        if samples.is_empty() || samples.iter().any(|(p, d, _)| !p.is_finite() || !d.is_finite()) {
             return Err(FieldError("a rigid fit needs finite, referenced samples".into()));
         }
-        let center = samples.iter().map(|(p, _)| p.as_dvec3()).sum::<DVec3>() / count;
-        let translation = samples.iter().map(|(_, d)| d.as_dvec3()).sum::<DVec3>() / count;
+        let mass: f64 = samples.iter().map(|sample| sample.2).sum();
+        let center = samples.iter().map(|&(p, _, m)| p.as_dvec3() * m).sum::<DVec3>() / mass;
+        let translation = samples.iter().map(|&(_, d, m)| d.as_dvec3() * m).sum::<DVec3>() / mass;
         let mut covariance = DMat3::ZERO;
         let mut variance = 0.0;
-        for &(p, d) in samples {
+        for &(p, d, m) in samples {
             let x = p.as_dvec3() - center;
             let y = x + (d.as_dvec3() - translation);
-            covariance += DMat3::from_cols(y * x.x, y * x.y, y * x.z);
-            variance += x.length_squared();
+            covariance += DMat3::from_cols(y * x.x, y * x.y, y * x.z) * m;
+            variance = x.length_squared().mul_add(m, variance);
         }
-        let linear = if variance == 0.0 || samples.iter().all(|(_, d)| *d == samples[0].1) {
+        let linear = if variance == 0.0 || samples.iter().all(|(_, d, _)| *d == samples[0].1) {
             DMat3::ZERO
         } else {
             let (rotation, scale) = polar(covariance / variance);
