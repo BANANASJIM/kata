@@ -2833,6 +2833,7 @@ def surface_trace_guides(  # noqa: PLR0913
     lift_profile: Sequence[float] = (0.0,),
     detach_u: float | None = None,
     free_dir: Sequence[float] = (0.0, -1.0, 0.0),
+    free_turn_m: float = 0.035,
     width_m: float = 0.02,
     thickness_m: float = 0.005,
     clearance_m: float = 0.002,
@@ -2848,10 +2849,14 @@ def surface_trace_guides(  # noqa: PLR0913
     optional `parting_edges` (named line(s), edge `Selector`, or point-ID pairs) and `region_attr` using
     per-triangle-corner interpolation. For zero-crossing seam isolation, use `parting_edges` or a `face`-level
     `region_attr` (not `point`-level, since boundary triangles straddle two point labels). Rejects non-manifold
-    `surface` meshes explicitly. Pins each root on `surface`, fades non-surface `obstacles` clearance smoothly
-    from `0` to `1` away from the root, enforces `surface` lift clearance separately, and runs iterative
-    root-to-tip arc-length preservation. Outputs a directed edge-curve `Geometry` (`whole["deliver"] == False`)
-    with `curve_width`, `curve_thickness`, `curve_twist` and `curve_normal`.
+    `surface` meshes explicitly. A guide follows the field until it reaches the end of `surface` or the share `detach_u`
+    of its length, and turns towards `free_dir` from there. `free_turn_m` is the length in which the angle between them
+    falls to about 40%: short for hair that drops at once, long for a wide arc. A guide that points straight away from
+    `free_dir` does not turn, as no side is nearer. `step_m` does not change the turn. Close to `obstacles` or with a
+    lift, a long step is still coarse, so use one well below the size of what the guide has to pass. Pins each root on
+    `surface`, fades non-surface `obstacles` clearance smoothly from `0` to `1` away from the root, enforces `surface`
+    lift clearance separately, and runs iterative root-to-tip arc-length preservation. Outputs a directed edge-curve
+    `Geometry` (`whole["deliver"] == False`) with `curve_width`, `curve_thickness`, `curve_twist` and `curve_normal`.
 
     >>> from kata import Geometry
     >>> pts = [[x * 0.1, y * 0.1, 0.0] for y in range(4) for x in range(4)]
@@ -2883,6 +2888,7 @@ def surface_trace_guides(  # noqa: PLR0913
         lift_profile=lift_profile,
         detach_u=detach_u,
         free_dir=free_dir,
+        free_turn_m=free_turn_m,
         width_m=width_m,
         thickness_m=thickness_m,
     )
@@ -2907,6 +2913,7 @@ def surface_trace_guides(  # noqa: PLR0913
         "lift_profile": list(lift_profile),
         "detach_u": detach_u,
         "free_dir": list(free_dir),
+        "free_turn_m": free_turn_m,
         "width_m": width_m,
         "thickness_m": thickness_m,
         "clearance_m": clearance_m,

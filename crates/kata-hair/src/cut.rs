@@ -205,10 +205,6 @@ fn map_u_along(wall: &[usize], ends: &[f64], section: &SectionProfile, x: f64) -
     at(&pairs, x).clamp(0.0, 1.0)
 }
 
-const BODY_MIN_KEEP: f64 = 0.35;
-const COLLAR_FRAC: f64 = 0.30;
-const COLLAR_KEEP_RATIO: f64 = 0.70;
-
 fn sample_ring_wall(section: &SectionProfile, places: &[Vec<DVec3>], ring_idx: usize, wall: &[usize], x: f64) -> DVec3 {
     let idx = wall
         .partition_point(|&j| share(section, j) < x)
@@ -362,7 +358,7 @@ pub fn draw_back_feathered(
             0.0
         };
         let feather_t = step(0.0, 1.0, down_feather);
-        let keep = (1.0 - BODY_MIN_KEEP).mul_add(1.0 - feather_t, BODY_MIN_KEEP);
+        let keep = (1.0 - cut_cfg.edge_thickness).mul_add(1.0 - feather_t, cut_cfg.edge_thickness);
         let groove_keep = 1.0 - step(0.0, 0.75, down_feather);
         if ri + 1 == body_count {
             last_keep = keep;
@@ -396,8 +392,8 @@ pub fn draw_back_feathered(
     let min_v = 1e-4_f64.mul_add((last - first).max(1e-4), first);
     let prev_outer_xv: Vec<[f64; 2]> = walls[0].iter().map(|&j| [prev_x[j], prev_v[j]]).collect();
     let prev_inner_xv: Vec<[f64; 2]> = walls[1].iter().map(|&j| [prev_x[j], prev_v[j]]).collect();
-    let collar_v_uv = (last - rings[body_count - 1].v).mul_add(COLLAR_FRAC, rings[body_count - 1].v);
-    let keep_collar = (last_keep * COLLAR_KEEP_RATIO).clamp(0.15, 0.70);
+    let collar_v_uv = (last - rings[body_count - 1].v).mul_add(cut_cfg.collar_place, rings[body_count - 1].v);
+    let keep_collar = (last_keep * cut_cfg.collar_thickness).max(cut_cfg.collar_least);
 
     let mut collar_outer = Vec::with_capacity(edge_xs.len());
     let mut collar_inner = Vec::with_capacity(edge_xs.len());
@@ -407,7 +403,10 @@ pub fn draw_back_feathered(
     for (idx, &x) in edge_xs.iter().enumerate() {
         let v_edge = at(outline, x).max(min_v);
         let v_top = at(&prev_outer_xv, x).max(at(&prev_inner_xv, x));
-        let v_col = (v_edge - v_top).max(0.0).mul_add(COLLAR_FRAC, v_top).min(v_edge);
+        let v_col = (v_edge - v_top)
+            .max(0.0)
+            .mul_add(cut_cfg.collar_place, v_top)
+            .min(v_edge);
         let (p_out_s, k, t) = sample_wall_at(section, &ungrooved, &v_list, v_col, &walls[0], x);
         let (p_in, _, _) = sample_wall_at(section, &places, &v_list, v_col, &walls[1], x);
         let p_blade = p_in.lerp(p_out_s, blade_bias);
@@ -571,8 +570,9 @@ pub fn finish_feathered_cut(
 ) {
     let section = &ctx.section;
     let (t_tip, s_tip) = tip_frame;
-    let collar_s = last_ring.s.lerp(s_tip, COLLAR_FRAC).try_normalize().unwrap_or(s_tip);
-    let collar_t = last_ring.t.lerp(t_tip, COLLAR_FRAC).try_normalize().unwrap_or(t_tip);
+    let collar_place = hair_config().cut.collar_place;
+    let collar_s = last_ring.s.lerp(s_tip, collar_place).try_normalize().unwrap_or(s_tip);
+    let collar_t = last_ring.t.lerp(t_tip, collar_place).try_normalize().unwrap_or(t_tip);
     let (outer_groups, inner_groups) = state.strip_groups.split_at(section.right_edge);
 
     for wall in [Wall::Outer, Wall::Inner] {

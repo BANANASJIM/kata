@@ -27,11 +27,14 @@ const DEFAULT_STRIP_STEPS: usize = 17;
 const OBSTACLE_RAMP_END_U: f64 = 0.15;
 const MAX_CLEARANCE_ITERS: usize = 48;
 const CLEARANCE_POLISH_ITERS: usize = 6;
+// How far each pass draws a pushed stretch towards a smooth line. The passes that follow settle where the guide lies.
 const CLEARANCE_SMOOTH_ALPHA: f64 = 0.35;
 const CLEARANCE_SMOOTH_HALO: usize = 3;
 const CLEARANCE_CONVERGE_EPS: f64 = 1e-5;
 const MAX_TRACE_STEPS: usize = 4096;
-const FREE_DIR_BLEND: f64 = 0.35;
+// A share of a step. What is left before a guide lets go can be a rounding error, too short for a direction.
+const LEAST_WALK: f64 = 1e-6;
+const DEFAULT_FREE_TURN_M: f64 = 0.035;
 const MIN_POLYLINE_LEN_M: f64 = 1e-6;
 
 const fn default_length() -> f64 {
@@ -45,6 +48,9 @@ fn default_lift() -> Vec<f64> {
 }
 const fn default_free_dir() -> [f64; 3] {
     [0.0, -1.0, 0.0]
+}
+const fn default_free_turn() -> f64 {
+    DEFAULT_FREE_TURN_M
 }
 const fn default_width() -> f64 {
     DEFAULT_WIDTH_M
@@ -928,6 +934,9 @@ pub struct TraceGuidesSpec {
     pub detach_u: Option<f64>,
     #[serde(default = "default_free_dir")]
     pub free_dir: [f64; 3],
+    /// Length in which the angle between a free guide and `free_dir` falls to about 40%.
+    #[serde(default = "default_free_turn")]
+    pub free_turn_m: f64,
     #[serde(default = "default_width")]
     pub width_m: f64,
     #[serde(default = "default_thickness")]
@@ -1092,12 +1101,17 @@ fn transport_normal(normal: DVec3, from_dir: DVec3, to_dir: DVec3) -> DVec3 {
     ortho.try_normalize().or_else(|| moved.try_normalize()).unwrap_or(n)
 }
 
-fn blend_direction(cur: DVec3, target: Option<DVec3>, alpha: f64) -> DVec3 {
-    let base = cur.try_normalize().unwrap_or(DVec3::NEG_Y);
-    let Some(tgt) = target else {
-        return base;
+/// The direction of a free guide `length` further on. The angle `a` to `free_dir` follows `da/ds = -sin(a) / free_turn_m`,
+/// solved exactly, so one long step turns the guide as far as many short ones.
+fn turned_free(ctx: &TraceContext<'_>, dir: DVec3, length: f64) -> DVec3 {
+    let Some(target) = ctx.free_dir_unit else {
+        return dir;
     };
-    base.lerp(tgt, alpha).try_normalize().unwrap_or(tgt)
+    let Some(aside) = (dir - target * dir.dot(target)).try_normalize() else {
+        return dir;
+    };
+    let angle = 2.0 * ((0.5 * dir.angle_between(target)).tan() * (-length / ctx.spec.free_turn_m).exp()).atan();
+    target * angle.cos() + aside * angle.sin()
 }
 
 fn validate_trace_spec(spec: &TraceGuidesSpec, n_verts: usize, n_tris: usize) -> Result<(), String> {
@@ -1129,6 +1143,9 @@ fn validate_trace_spec(spec: &TraceGuidesSpec, n_verts: usize, n_tris: usize) ->
     }
     if spec.free_dir.iter().any(|v| !v.is_finite()) {
         return Err("free_dir must be finite".into());
+    }
+    if !spec.free_turn_m.is_finite() || spec.free_turn_m <= 0.0 {
+        return Err("free_turn_m must be finite and positive".into());
     }
     if !spec.width_m.is_finite() || spec.width_m <= 0.0 {
         return Err("width_m must be finite and positive".into());
@@ -1349,7 +1366,17 @@ struct GuideCursor {
     hit_boundary: bool,
 }
 
-fn step_guide_on_surface(ctx: &TraceContext<'_>, cursor: &mut GuideCursor, lift_next: f64) -> Option<(DVec3, DVec3)> {
+/// One step from `along`, the length so far. The guide leaves the surface inside the step where the surface ends or
+/// where `detach_u` says so, and hangs free for the rest of it.
+fn step_guide_on_surface(ctx: &TraceContext<'_>, cursor: &mut GuideCursor, along: f64) -> Option<(DVec3, DVec3)> {
+    let held = ctx
+        .spec
+        .detach_u
+        .map_or(ctx.ds, |du| du.mul_add(ctx.spec.length_m, -along));
+    let walk = held.min(ctx.ds);
+    if walk < LEAST_WALK * ctx.ds {
+        return None;
+    }
     let tri_field = ctx.corner_field[cursor.face as usize];
     let field_dir = tri_field[0] * cursor.bary[0] + tri_field[1] * cursor.bary[1] + tri_field[2] * cursor.bary[2];
     let target_dir = field_dir.try_normalize().unwrap_or(cursor.dir);
@@ -1360,7 +1387,7 @@ fn step_guide_on_surface(ctx: &TraceContext<'_>, cursor: &mut GuideCursor, lift_
         cursor.face,
         cursor.bary,
         target_dir,
-        ctx.ds,
+        walk,
     )
     .or_else(|| {
         select_start_face(
@@ -1370,7 +1397,7 @@ fn step_guide_on_surface(ctx: &TraceContext<'_>, cursor: &mut GuideCursor, lift_
             cursor.face,
             cursor.bary,
             cursor.dir,
-            ctx.ds,
+            walk,
         )
     });
     let (start_face, start_bary, dbary) = step_opt?;
@@ -1384,27 +1411,25 @@ fn step_guide_on_surface(ctx: &TraceContext<'_>, cursor: &mut GuideCursor, lift_
         .unwrap_or(target_dir);
     let (_, surf_n) = ctx.signed_surface.project_target(end_surf.as_vec3().to_array(), 0.0);
 
-    if tr.hit_boundary {
-        cursor.hit_boundary = true;
+    let lift_at = |length: f64| sample_profile(ctx.lift_profile, length / ctx.spec.length_m);
+    if tr.hit_boundary || walk < ctx.ds {
+        cursor.hit_boundary = tr.hit_boundary;
         cursor.on_surface = false;
         let rem = (ctx.ds - tr.traced).max(0.0);
-        let next_dir = if rem > 1e-9 {
-            blend_direction(exit_dir, ctx.free_dir_unit, FREE_DIR_BLEND)
-        } else {
-            exit_dir
-        };
+        let next_dir = turned_free(ctx, exit_dir, rem);
         let next_n = transport_normal(surf_n, exit_dir, next_dir);
         cursor.surf_pt = end_surf;
         cursor.dir = next_dir;
         cursor.normal = next_n;
-        Some((end_surf + next_n * lift_next + next_dir * rem, next_n))
+        let halfway = turned_free(ctx, exit_dir, 0.5 * rem);
+        Some((end_surf + next_n * lift_at(along + tr.traced) + halfway * rem, next_n))
     } else {
         cursor.face = tr.face;
         cursor.bary = tr.bary;
         cursor.surf_pt = end_surf;
         cursor.dir = exit_dir;
         cursor.normal = surf_n;
-        Some((end_surf + surf_n * lift_next, surf_n))
+        Some((end_surf + surf_n * lift_at(along + ctx.ds), surf_n))
     }
 }
 
@@ -1436,27 +1461,21 @@ fn trace_single_guide(ctx: &TraceContext<'_>, root_raw: [f64; 3]) -> (CurveChain
     normals.push(n0);
 
     for step_idx in 0..ctx.n_steps {
-        #[allow(clippy::cast_precision_loss)]
-        let u_cur = (step_idx as f64) / (ctx.n_steps as f64);
-        #[allow(clippy::cast_precision_loss)]
-        let u_next = ((step_idx + 1) as f64) / (ctx.n_steps as f64);
-        let lift_next = sample_profile(ctx.lift_profile, u_next);
-
-        if cursor.on_surface && ctx.spec.detach_u.is_some_and(|du| u_cur >= du) {
-            cursor.on_surface = false;
-        }
         if cursor.on_surface {
-            if let Some((pt, nrm)) = step_guide_on_surface(ctx, &mut cursor, lift_next) {
+            #[allow(clippy::cast_precision_loss)]
+            let along = step_idx as f64 * ctx.ds;
+            if let Some((pt, nrm)) = step_guide_on_surface(ctx, &mut cursor, along) {
                 pts.push(pt);
                 normals.push(nrm);
                 continue;
             }
             cursor.on_surface = false;
         }
-        let next_dir = blend_direction(cursor.dir, ctx.free_dir_unit, FREE_DIR_BLEND);
+        let halfway = turned_free(ctx, cursor.dir, 0.5 * ctx.ds);
+        let next_dir = turned_free(ctx, cursor.dir, ctx.ds);
         let next_n = transport_normal(cursor.normal, cursor.dir, next_dir);
         let prev_pt = *pts.last().expect("non-empty");
-        pts.push(prev_pt + next_dir * ctx.ds);
+        pts.push(prev_pt + halfway * ctx.ds);
         normals.push(next_n);
         cursor.dir = next_dir;
         cursor.normal = next_n;
@@ -2099,6 +2118,7 @@ mod tests {
             lift_profile: vec![0.0, 0.004, 0.008],
             detach_u: None,
             free_dir: [0.0, -1.0, 0.0],
+            free_turn_m: DEFAULT_FREE_TURN_M,
             width_m: 0.015,
             thickness_m: 0.004,
             clearance_m: 0.003,
@@ -2149,6 +2169,7 @@ mod tests {
             lift_profile: vec![0.0],
             detach_u: None,
             free_dir: [0.0, -1.0, 0.0],
+            free_turn_m: DEFAULT_FREE_TURN_M,
             width_m: 0.02,
             thickness_m: 0.005,
             clearance_m: 0.0,
