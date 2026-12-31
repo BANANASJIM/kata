@@ -324,20 +324,6 @@ def select_region_points(
     return selected
 
 
-def validate_smooth_params(iterations: int, relax: float, limit: int) -> SmoothParams:
-    """Validate scalar smoothing parameters and return a `SmoothParams` bundle."""
-    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 0:
-        message = "iterations must be a nonnegative integer"
-        raise ValueError(message)
-    if isinstance(relax, bool) or not np.isfinite(relax) or not 0.0 <= float(relax) <= 1.0:
-        message = "relax must be finite and in [0, 1]"
-        raise ValueError(message)
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-        message = "limit must be an integer >= 1"
-        raise ValueError(message)
-    return SmoothParams(iterations=iterations, relax=float(relax), limit=limit)
-
-
 def _prune_one_row(
     row_w: NDArray[np.float64], active_joints: NDArray[np.uint16], limit: int
 ) -> tuple[NDArray[np.uint16], NDArray[np.float32], float]:

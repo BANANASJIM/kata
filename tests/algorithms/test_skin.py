@@ -15,6 +15,49 @@ from kata.core.value import Data, Geometry, Skeleton
 from tests.core import toy
 
 
+def test_influence_limits_follow_the_weight_format() -> None:
+    for step in ("skin_fit", "skin_compress", "transfer_weights"):
+        assert kata.spec(step)["parameters"]["limit"]["range"] == "[1, 4]"
+    assert kata.spec("bind_chains")["parameters"]["max_influences"]["range"] == ">= 1"
+    assert kata.spec("smooth_weights")["parameters"]["limit"]["range"] == ">= 1"
+    with pytest.raises(ValueError, match=r"limit.*skin_compress.*\[1, 4\].*got 5"):
+        skin.skin_compress(weighted(), limit=5)
+    with pytest.raises(ValueError, match=r"transform_iterations.*fit_bone_transforms.*2147483647"):
+        skin.fit_bone_transforms(sheet(), skeleton(), joints=["tip"], transform_iterations=2**31)
+
+
+def test_skin_fit_checks_strain_fields_before_running_the_solver() -> None:
+    assert kata.spec("skin_fit")["schemas"]["SkinBending"]["normal_weight"]["range"] == ">= 0"
+    settings: dict[str, Any] = {"strain": {"bending": {"normal_weight": -1}}}
+    with pytest.raises(ValueError, match=r"strain.bending.normal_weight.*skin_fit.*>= 0"):
+        skin.skin_fit(sheet(), skeleton(), joints=["tip"], **settings)
+
+
+def test_corrective_cutoff_retains_the_precision_of_the_supplied_scalar() -> None:
+    s = skeleton()
+    g = Geometry.polygons([[0, 0, 0]], []).replace(point={"skin_joint": [[0]], "skin_weight": [[1.0]]})
+    sample = skin.skin_sample(g.replace(point={"position": [[0, 0, 0.01]]}), s)
+    out, report = skin.skin_correctives(g, s, lift=sample, threshold_m=np.float64(0.0100000001))
+    assert report["active_points"]["lift"] == 0
+    np.testing.assert_array_equal(out.point["morph/lift"], [[0, 0, 0]])
+    _, equal = skin.skin_correctives(g, s, lift=sample, threshold_m=np.float32(0.01))
+    assert equal["active_points"]["lift"] == 1
+
+
+@pytest.mark.gpu
+def test_skin_fit_accepts_a_range_of_strain_passes() -> None:
+    g, s = weighted(), skeleton()
+    strain: skin.SkinStrain = {
+        "length_m": 0.02,
+        "ceiling_m": 0.04,
+        "target": 1,
+        "ratio": (0.75, 1.25),
+        "passes": range(1, 3),
+    }
+    _, report = skin.skin_fit(g, s, joints=s.names, strain=strain, bind=skin.skin_sample(g, s))
+    assert report["sweeps"] == 3
+
+
 def sheet() -> Geometry:
     return Geometry.polygons(
         [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], [[0, 1, 2], [1, 3, 2]], point_ids=[40, 10, 20, 80]
@@ -140,7 +183,7 @@ def test_pose_skin_on_lavapipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.mark.parametrize("bad", [-0.01, 1.0, 1.1, np.nan, np.inf, -np.inf, False, True, np.False_])
 def test_compress_rejects_invalid_min_weight(bad: float) -> None:
-    with pytest.raises(ValueError, match="min_weight"):
+    with pytest.raises(TypeError if isinstance(bad, bool | np.bool_) else ValueError, match="min_weight"):
         skin.skin_compress(weighted(), min_weight=bad)
 
 
@@ -864,7 +907,7 @@ def test_skin_correctives_rejects_invalid_base_morphs_threshold_and_palette() ->
         skin.skin_correctives(g, s, base_morphs={"other": {"base": 0.5}}, lift=sample)
     with pytest.raises(ValueError, match="Unknown base morph"):
         skin.skin_correctives(g, s, base_morphs={"missing": 0.5}, lift=sample)
-    with pytest.raises(ValueError, match="finite number"):
+    with pytest.raises(TypeError, match=r"base_morphs.*base.*finite real number"):
         skin.skin_correctives(g, s, base_morphs={"base": np.True_}, lift=sample)
     with pytest.raises(ValueError, match="threshold_m"):
         skin.skin_correctives(g, s, threshold_m=-0.01, lift=sample)
@@ -1325,7 +1368,7 @@ def test_bind_chains_fractional_masks_relax_scaling_mean_root_and_validation() -
     )
     np.testing.assert_allclose(np_out.point["skin_weight"].sum(axis=1), 1.0, atol=1e-6)
 
-    with pytest.raises(ValueError, match="smooth_iters"):
+    with pytest.raises(TypeError, match="smooth_iters"):
         skin.bind_chains(curtain, skel, chains=cl_rep["chains"], root_joint="anchor", smooth_iters=np.True_)
     bad_pos = curtain.point["position"].copy()
     bad_pos[0, 0] = np.nan
@@ -1812,7 +1855,7 @@ def test_bind_lines_looks_at_the_weights_it_is_given() -> None:
         skin.bind_lines(painted.replace(point={"skin_weight": weight}), s, lines={"fore": "r2"})
     with pytest.raises(ValueError, match="different joint palette"):
         skin.bind_lines(painted.replace(whole={"joints": s.names[::-1]}), s, lines={"fore": "r2"})
-    with pytest.raises(ValueError, match=r"rows as 0, 1, 2 or more, got 1\.5"):
+    with pytest.raises(TypeError, match=r"rows.*bind_lines.*integer >= 0.*got 1\.5"):
         skin.bind_lines(g, s, lines={"fore": "r2"}, rows=1.5)
     lone = rig.append_chains(chains=[[("only", [0, 2, 0])]])
     with pytest.raises(ValueError, match="no parent and no child"):

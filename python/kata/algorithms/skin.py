@@ -6,13 +6,23 @@ from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, NotRequired, TypedDict, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
+from kata.core.arguments import (
+    AT_LEAST_ZERO,
+    Finite,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    PositiveInt,
+    Range,
+    UnitInterval,
+)
 from kata.core.value import Data, Geometry, Skeleton
 from kata.geometry import transfer
 from kata.kernels import native
@@ -23,6 +33,9 @@ from kata.kernels.cage import split_components
 from kata.kernels.mesh import extract as mesh_extract
 
 _INFLUENCES = 4
+_PackedLimit = Annotated[int, Range(ge=1, le=_INFLUENCES)]
+_FitIterations = Annotated[int, Range(ge=0, le=np.iinfo(np.int32).max)]
+_NormalAngle = Annotated[float, Range(ge=0, le=180)]
 _WORST_TRANSFERS = 16
 _DROP_WARNING = 0.10
 _FEW = 8
@@ -31,7 +44,6 @@ _AHEAD = 1e3
 _NO_WAY = 1e-3
 # How far a line may lie from its joint, in widths of the line.
 _FAR_WIDTHS = 0.5
-_MAX_ANGLE_DEG = 180.0
 # A bone with this share of a point holds it.
 _HELD = 0.3
 # The most of a tip that its root joint may have where the strand shall move.
@@ -149,7 +161,7 @@ def pose_skin(  # noqa: PLR0913
     skeleton: Skeleton,
     *,
     pose: Data | None = None,
-    morphs: Mapping[str, float] | None = None,
+    morphs: Mapping[str, Finite] | None = None,
     part: str | None = None,
     rest: Skeleton | None = None,
     bake: bool = False,
@@ -194,8 +206,8 @@ def closest_points(  # noqa: PLR0913
     *,
     region: str | None = None,
     normals: ArrayLike | None = None,
-    max_angle_deg: float | None = None,
-    max_distance_m: float | None = None,
+    max_angle_deg: _NormalAngle | None = None,
+    max_distance_m: NonNegative | None = None,
 ) -> dict[str, NDArray[Any]]:
     """Find the nearest surface points and stable face IDs, optionally filtering by normal and distance.
 
@@ -267,10 +279,10 @@ def transfer_weights(  # noqa: PLR0913
     source: Geometry,
     *,
     region: str | None = None,
-    limit: int = 4,
+    limit: _PackedLimit = _INFLUENCES,
     method: Literal["robust", "closest"] = "robust",
-    max_distance_ratio: float = 0.05,
-    max_normal_angle_deg: float = 30.0,
+    max_distance_ratio: NonNegative = 0.05,
+    max_normal_angle_deg: _NormalAngle = 30.0,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`.
 
@@ -289,86 +301,20 @@ def transfer_weights(  # noqa: PLR0913
     >>> transfer_weights(g,source)[1]["confident_vertices"]
     3
     """
-    if method not in ("robust", "closest"):
-        message = f"method must be 'robust' or 'closest', got {method!r}"
-        raise ValueError(message)
     whole = {"joints": tuple(source.whole["joints"]) if "joints" in source.whole else None}
     if method == "closest":
         transferred = native.transfer_weights(_mesh(source), geometry.point["position"], _faces(source, region), limit)
         return _transfer_result(geometry, transferred, whole)
-    if (
-        isinstance(max_distance_ratio, bool | np.bool_)
-        or not isinstance(max_distance_ratio, int | float | np.integer | np.floating)
-        or not np.isfinite(max_distance_ratio)
-        or float(max_distance_ratio) < 0.0
-    ):
-        message = f"max_distance_ratio must be finite and >= 0.0, got {max_distance_ratio!r}"
-        raise ValueError(message)
-    if (
-        isinstance(max_normal_angle_deg, bool | np.bool_)
-        or not isinstance(max_normal_angle_deg, int | float | np.integer | np.floating)
-        or not np.isfinite(max_normal_angle_deg)
-        or not (0.0 <= float(max_normal_angle_deg) <= _MAX_ANGLE_DEG)
-    ):
-        message = f"max_normal_angle_deg must be finite in [0.0, {_MAX_ANGLE_DEG}], got {max_normal_angle_deg!r}"
-        raise ValueError(message)
     transferred = native.transfer_weights_robust(
         _mesh(source),
         np.asarray(geometry.point["position"], dtype=np.float32),
         np.asarray(packing.triangles(geometry), dtype=np.uint32),
         _faces(source, region),
         limit,
-        max_distance_ratio=float(max_distance_ratio),
-        max_normal_angle_deg=float(max_normal_angle_deg),
+        max_distance_ratio=max_distance_ratio,
+        max_normal_angle_deg=max_normal_angle_deg,
     )
     return _transfer_result(geometry, transferred, whole)
-
-
-def _validate_bind_options(
-    isolate_by: Literal["structure", "region"] | None,
-    metric: Literal["euclidean", "geodesic"],
-) -> None:
-    if isolate_by not in (None, "region", "structure"):
-        message = f"isolate_by must be 'structure', 'region' or None, got {isolate_by!r}"
-        raise ValueError(message)
-    if metric not in ("euclidean", "geodesic"):
-        message = f"metric must be 'euclidean' or 'geodesic', got {metric!r}"
-        raise ValueError(message)
-
-
-def _validate_bind_scalars(
-    falloff_m: float,
-    root_blend_m: float,
-    smooth_iters: int,
-    max_influences: int,
-) -> tuple[float, float, int, int]:
-    if (
-        isinstance(falloff_m, bool | np.bool_)
-        or not isinstance(falloff_m, int | float | np.integer | np.floating)
-        or not np.isfinite(falloff_m)
-        or float(falloff_m) <= 0.0
-    ):
-        message = f"falloff_m must be finite and > 0.0, got {falloff_m!r}"
-        raise ValueError(message)
-    if (
-        isinstance(root_blend_m, bool | np.bool_)
-        or not isinstance(root_blend_m, int | float | np.integer | np.floating)
-        or not np.isfinite(root_blend_m)
-        or float(root_blend_m) < 0.0
-    ):
-        message = f"root_blend_m must be finite and >= 0.0, got {root_blend_m!r}"
-        raise ValueError(message)
-    if isinstance(smooth_iters, bool | np.bool_) or not isinstance(smooth_iters, int | np.integer) or smooth_iters < 0:
-        message = f"smooth_iters must be a non-negative integer, got {smooth_iters!r}"
-        raise ValueError(message)
-    if (
-        isinstance(max_influences, bool | np.bool_)
-        or not isinstance(max_influences, int | np.integer)
-        or max_influences < 1
-    ):
-        message = f"max_influences must be an integer >= 1, got {max_influences!r}"
-        raise ValueError(message)
-    return float(falloff_m), float(root_blend_m), int(smooth_iters), int(max_influences)
 
 
 def _isolated_groups(
@@ -500,10 +446,10 @@ def bind_chains(  # noqa: PLR0913
     root_joint: str | None = None,
     isolate_by: Literal["structure", "region"] | None = None,
     metric: Literal["euclidean", "geodesic"] = "euclidean",
-    falloff_m: float = 0.04,
-    root_blend_m: float = 0.03,
-    smooth_iters: int = 2,
-    max_influences: int = 4,
+    falloff_m: Positive = 0.04,
+    root_blend_m: NonNegative = 0.03,
+    smooth_iters: NonNegativeInt = 2,
+    max_influences: PositiveInt = _INFLUENCES,
     ids: str | Sequence[int] | NDArray[np.uint64] | None = None,
     region: str | None = None,
     weights: Mapping[str, Any] | ArrayLike | None = None,
@@ -548,9 +494,6 @@ def bind_chains(  # noqa: PLR0913
             message = f"root_joint is needed, as the chains hang below {sorted(parents) or 'no joint they name'}"
             raise ValueError(message)
         (root_joint,) = parents
-    falloff_val, root_blend_val, smooth_val, max_inf_val = _validate_bind_scalars(
-        falloff_m, root_blend_m, smooth_iters, max_influences
-    )
     partial = ids is not None or region is not None or weights is not None
     _check_joint_palette(geometry, skeleton, partial=partial)
     mask_weights, _ = selection.resolve_point_weights(
@@ -558,7 +501,6 @@ def bind_chains(  # noqa: PLR0913
     )
     point_groups = chain_groups = None
     still: list[str] = []
-    _validate_bind_options(isolate_by, metric)
     if isolate_by is not None or any("strands" in row for row in table.values()):
         point_groups, chain_groups, still = _chain_groups(geometry, table, isolate_by)
 
@@ -581,10 +523,10 @@ def bind_chains(  # noqa: PLR0913
         packing.from_skeleton(skeleton),
         chains=[row["joints"] for row in table.values()],
         root_joint=root_joint,
-        falloff_m=falloff_val,
-        root_blend_m=root_blend_val,
-        smooth_iters=smooth_val,
-        max_influences=max_inf_val,
+        falloff_m=falloff_m,
+        root_blend_m=root_blend_m,
+        smooth_iters=smooth_iters,
+        max_influences=max_influences,
         mask_weights=mask_weights,
         existing_joints=existing_joints,
         existing_weights=existing_weights,
@@ -596,7 +538,7 @@ def bind_chains(  # noqa: PLR0913
     told = []
     if (dropped := report["max_dropped_weight"]) > _DROP_WARNING:
         told.append(
-            f"Keeping {max_inf_val} influences dropped up to {dropped:.1%} of a point's weight. "
+            f"Keeping {max_influences} influences dropped up to {dropped:.1%} of a point's weight. "
             "Reduce falloff_m, isolate strands or increase max_influences"
         )
     if made and (stiff := _stiff_strands(made, bound, skeleton, table)):
@@ -704,7 +646,7 @@ def strand_trial(  # noqa: PLR0913
     chains: Data | Mapping[str, Any],
     poses: Mapping[str, Turns] | None = None,
     drivers: Data | Mapping[str, Any] | None = None,
-    over_s: float = 0.2,
+    over_s: NonNegative = 0.2,
     **body: Geometry,
 ) -> tuple[Data, dict[str, Any]]:
     """Try the springs in several poses and locate the deepest penetration of each chain in world space.
@@ -763,7 +705,7 @@ def strand_trial(  # noqa: PLR0913
 
     depths: dict[str, dict[str, Any]] = {}
     inside: dict[str, dict[str, Any]] = {}
-    moments = list(_trial_moments(skeleton, springs, poses or _trial_poses(table), float(over_s), driver_map))
+    moments = list(_trial_moments(skeleton, springs, poses or _trial_poses(table), over_s, driver_map))
     with ThreadPoolExecutor(max_workers=8) as pool:
         measured = list(pool.map(lambda moment: _depth(strands, surfaces, moment[2]), moments))
     locations: dict[str, tuple[Skeleton, _Contact, int]] = {}
@@ -986,7 +928,7 @@ def _apart(geometry: Geometry, bends: Mapping[str, _Bend]) -> list[dict[str, int
 
 @register(id="bind_lines")
 def bind_lines(
-    geometry: Geometry, skeleton: Skeleton, *, lines: Mapping[str, str | Sequence[str]], rows: int = 1
+    geometry: Geometry, skeleton: Skeleton, *, lines: Mapping[str, str | Sequence[str]], rows: NonNegativeInt = 1
 ) -> tuple[Geometry, dict[str, Any]]:
     """Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve.
 
@@ -1024,10 +966,10 @@ def bind_lines(
     >>> [round(float(share), 2) for share in hand]
     [0.0, 0.16, 0.5, 0.84, 1.0]
     """
-    if not lines or rows != int(rows) or rows < 0:
-        message = f"give lines as {{joint: name of the line where it bends}}, and rows as 0, 1, 2 or more, got {rows}"
+    if not lines:
+        message = "give lines as {joint: name of the line where it bends}"
         raise ValueError(message)
-    bends = _bends(geometry, skeleton, lines, int(rows))
+    bends = _bends(geometry, skeleton, lines, rows)
     warnings = _odd_lines(geometry, skeleton, bends)
     shares, told = _held_shares(geometry, skeleton)
     warnings += told
@@ -1197,9 +1139,9 @@ def smooth_weights(  # noqa: PLR0913
     *,
     ids: str | ArrayLike | None = None,
     region: str | None = None,
-    iterations: int = 3,
-    relax: float = 0.5,
-    limit: int = 4,
+    iterations: NonNegativeInt = 3,
+    relax: UnitInterval = 0.5,
+    limit: PositiveInt = _INFLUENCES,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit.
 
@@ -1213,7 +1155,7 @@ def smooth_weights(  # noqa: PLR0913
     >>> out.point["skin_weight"][0].tolist()
     [0.5, 0.5]
     """
-    params = skin_kernel.validate_smooth_params(iterations, relax, limit)
+    params = skin_kernel.SmoothParams(iterations, relax, limit)
     _check_joint_palette(geometry, skeleton, partial=True)
     orig_j, orig_w = skin_kernel.validate_smooth_skin(
         geometry.point.get("skin_joint"), geometry.point.get("skin_weight"), len(skeleton.names)
@@ -1246,8 +1188,8 @@ def _undecided_seams(geometry: Geometry, undecided: Sequence[tuple[int, float]],
 def skin_compress(
     geometry: Geometry,
     *,
-    limit: int = 4,
-    min_weight: float = 0.0,
+    limit: _PackedLimit = _INFLUENCES,
+    min_weight: Annotated[float, Range(ge=0, lt=1)] = 0.0,
     weld_seams: bool | str | ArrayLike | Mapping[str, Any] | None = None,
     rest: Skeleton | None = None,
     **poses: Skeleton,
@@ -1275,20 +1217,13 @@ def skin_compress(
     >>> g = Geometry.polygons([[0,0,0]], []).replace(point={"skin_joint":[[0]],"skin_weight":[[1.]]})
     >>> compressed, report = skin_compress(g, limit=1)  # doctest: +SKIP
     """
-    if (
-        isinstance(min_weight, bool | np.bool_)
-        or not isinstance(min_weight, int | float | np.integer | np.floating)
-        or not 0.0 <= min_weight < 1.0
-    ):
-        message = f"min_weight must be finite and in [0, 1), got {min_weight!r}"
-        raise ValueError(message)
     if weld_seams is None:
         cut = None
     elif isinstance(weld_seams, bool):
         cut = [weld_seams] * len(geometry.point["id"])
     else:
         cut = _smooth_selection(geometry, cast("str | ArrayLike", weld_seams), None).tolist()
-    report = native.skin_compress(_mesh(geometry), limit, min_weight=float(min_weight), cut=cut)
+    report = native.skin_compress(_mesh(geometry), limit, min_weight=min_weight, cut=cut)
     undecided = report.pop("undecided")
     result = _weighted(geometry, report)
     report["point_ids"] = geometry.point["id"].tolist()
@@ -1338,19 +1273,37 @@ def skin_sample(
     return Data({"names": names}, arrays)
 
 
+class SkinBending(TypedDict):
+    length_m: Positive
+    normal_weight: NonNegative
+
+
+class SkinStrain(TypedDict):
+    length_m: Positive
+    ceiling_m: Positive
+    target: Positive
+    ratio: tuple[Positive, Positive]
+    passes: Sequence[PositiveInt]
+    bending: NotRequired[SkinBending | None]
+    seed: NotRequired[Sequence[str] | None]
+    settle_m: NotRequired[Positive | None]
+
+
 @register(id="skin_fit")
 def skin_fit(  # noqa: PLR0913
     geometry: Geometry,
     skeleton: Skeleton,
     *,
     joints: Sequence[str],
-    prior_m: float = 0.0,
-    limit: int = 4,
+    prior_m: NonNegative = 0.0,
+    limit: _PackedLimit = _INFLUENCES,
     region: str | None = None,
-    strain: Mapping[str, Any] | None = None,
+    strain: SkinStrain | None = None,
     **samples: Data,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Fit weights to named skin samples (setting whole["joints"]), optionally within a face region.
+
+    In `strain`, `ceiling_m` must be at least `length_m`, `ratio` must span 1 and `passes` must be nonempty.
 
     >>> from kata.algorithms.rig import append_chains
     >>> s = append_chains(chains=[[("a",[0,0,0])]])
@@ -1432,15 +1385,15 @@ def fit_bone_transforms(  # noqa: PLR0913
     candidates: Sequence[str] | None = None,
     region: str | None = None,
     fit_weights: bool = True,
-    limit: int = 4,
-    iterations: int = 30,
-    transform_iterations: int = 5,
-    weight_iterations: int = 3,
-    smooth: float = 1e-4,
-    smooth_step: float = 1.0,
-    affine: float = 10.0,
-    affine_norm: float = 4.0,
-    prior_lock: float = 0.0,
+    limit: Annotated[int, Range(ge=1, le=np.iinfo(np.int32).max)] = _INFLUENCES,
+    iterations: _FitIterations = 30,
+    transform_iterations: _FitIterations = 5,
+    weight_iterations: _FitIterations = 3,
+    smooth: NonNegative = 1e-4,
+    smooth_step: NonNegative = 1.0,
+    affine: NonNegative = 10.0,
+    affine_norm: Positive = 4.0,
+    prior_lock: UnitInterval = 0.0,
     **samples: Data,
 ) -> tuple[dict[str, Geometry | Data], dict[str, Any]]:
     """Fit rigid relative transforms for free joints and optional sparse skinning weights.
@@ -1495,8 +1448,9 @@ def skin_correctives(
     skeleton: Skeleton,
     *,
     mask: ArrayLike | None = None,
-    base_morphs: Mapping[str, float] | Mapping[str, Mapping[str, float]] | None = None,
-    threshold_m: float = 0.0,
+    base_morphs: Mapping[str, Finite] | Mapping[str, Mapping[str, Finite]] | None = None,
+    # Keep the scalar type: NumPy rounds a Python float to the precision of the displacement array.
+    threshold_m: Annotated[int | float, AT_LEAST_ZERO] = 0.0,
     **samples: Data,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Store each inverse-skinned residual as a morph named after its sample.
@@ -1514,7 +1468,7 @@ def skin_correctives(
     """
     skin_kernel.validate_corrective_names(geometry.point.keys(), samples.keys(), packing.MORPH)
     _check_joint_palette(geometry, skeleton, partial=True)
-    inputs = skin_kernel.CorrectiveInputs(mask, geometry.point["id"].shape, threshold_m, base_morphs)
+    inputs = skin_kernel.CorrectiveInputs(mask, geometry.point["id"].shape, base_morphs)
     base = skin_kernel.prepare_corrective_base_morphs(geometry.point.keys(), samples.keys(), packing.MORPH, inputs)
     mesh = _mesh(geometry)
     raw_deltas: dict[str, NDArray[np.float32]] = {}

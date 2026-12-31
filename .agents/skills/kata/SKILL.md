@@ -423,22 +423,22 @@ Skin weights, posed samples and surface errors. Import via `from kata.algorithms
 
 | Function | Kind | Summary | Ranges and choices |
 | --- | --- | --- | --- |
-| `bind_chains` | step | Bind strands to chains of joints, optionally isolating weights by region or structure. | `isolate_by: Optional[Literal['structure', 'region']]`, `metric: Literal['euclidean', 'geodesic']` |
-| `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. | — |
+| `bind_chains` | step | Bind strands to chains of joints, optionally isolating weights by region or structure. | `isolate_by: Optional[Literal['region', 'structure']]`, `metric: Literal['euclidean', 'geodesic']`, `falloff_m: float > 0`, `root_blend_m: float >= 0`, `smooth_iters: int >= 0`, `max_influences: int >= 1` |
+| `bind_lines` | step | Skin weights from the lines where joints bend: finger and toe bones, an elbow, a knee, a twist, a sleeve. | `rows: int >= 0` |
 | `bind_rigid` | step | Bind all points (or those in `region`) rigidly with weight 1.0 to a single named `joint`. | — |
-| `closest_points` | query | Find the nearest surface points and stable face IDs, optionally filtering by normal and distance. | — |
+| `closest_points` | query | Find the nearest surface points and stable face IDs, optionally filtering by normal and distance. | `max_angle_deg: float [0, 180.0] \| None`, `max_distance_m: float >= 0 \| None` |
 | `extend_joints` | step | Remap `point["skin_joint"]` and set `whole["joints"]` to match `skeleton.names` without altering weights. | — |
-| `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. | — |
-| `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. | — |
-| `skin_compress` | step | Rank influences and measure the loss at each supplied pose. | — |
-| `skin_correctives` | step | Store each inverse-skinned residual as a morph named after its sample. | — |
-| `skin_fit` | step | Fit weights to named skin samples (setting whole["joints"]), optionally within a face region. | — |
+| `fit_bone_transforms` | step | Fit rigid relative transforms for free joints and optional sparse skinning weights. | `limit: int [1, 2147483647]`, `iterations: int [0, 2147483647]`, `transform_iterations: int [0, 2147483647]`, `weight_iterations: int [0, 2147483647]`, `smooth: float >= 0`, `smooth_step: float >= 0`, `affine: float >= 0`, `affine_norm: float > 0`, `prior_lock: float [0, 1]` |
+| `pose_skin` | step | Apply morphs before skinning with an already posed skeleton. Bake also carries morph directions. | `morphs: Mapping[str, float] finite \| None` |
+| `skin_compress` | step | Rank influences and measure the loss at each supplied pose. | `limit: int [1, 4]`, `min_weight: float [0, 1)` |
+| `skin_correctives` | step | Store each inverse-skinned residual as a morph named after its sample. | `base_morphs: (Mapping[str, float] \| Mapping[str, Mapping[str, float]]) finite \| None`, `threshold_m: (int \| float) >= 0` |
+| `skin_fit` | step | Fit weights to named skin samples (setting whole["joints"]), optionally within a face region. | `prior_m: float >= 0`, `limit: int [1, 4]`, `SkinBending.length_m: float > 0`, `SkinBending.normal_weight: float >= 0`, `SkinStrain.length_m: float > 0`, `SkinStrain.ceiling_m: float > 0`, `SkinStrain.target: float > 0`, `SkinStrain.ratio: tuple[float, float] > 0`, `SkinStrain.passes: Sequence[int] >= 1`, `SkinStrain.settle_m: float > 0 \| None` |
 | `skin_paint` | step | Replace rows by stable ID. Use joint names with a skeleton (setting whole["joints"]) or indices without one. | — |
 | `skin_report` | query | Measure point errors, stretch, surface gradients and bending against a reference. | — |
 | `skin_sample` | step | Pair solver or posed point IDs and positions with named skin transforms. | — |
-| `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. | — |
-| `strand_trial` | step | Try the springs in several poses and locate the deepest penetration of each chain in world space. | — |
-| `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. | `method: Literal['robust', 'closest']` |
+| `smooth_weights` | step | Laplacian 1-ring weight smoothing on original polygon adjacency, locking unselected vertices bit-for-bit. | `iterations: int >= 0`, `relax: float [0, 1]`, `limit: int >= 1` |
+| `strand_trial` | step | Try the springs in several poses and locate the deepest penetration of each chain in world space. | `over_s: float >= 0` |
+| `transfer_weights` | step | Interpolate source skin weights onto `geometry`, propagating or clearing `whole["joints"]`. | `limit: int [1, 4]`, `method: Literal['robust', 'closest']`, `max_distance_ratio: float >= 0`, `max_normal_angle_deg: float [0, 180.0]` |
 
 ### `kata.algorithms.source`
 

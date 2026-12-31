@@ -13,7 +13,6 @@ from kata.kernels.skin.fitting import (
     run_bone_fit,
     slice_and_validate_submesh_skin,
     stack_frame_arrays,
-    validate_bone_fit_args,
 )
 from kata.kernels.skin.samples import (
     CorrectiveInputs,
@@ -54,7 +53,6 @@ from kata.kernels.skin.weights import (
     strongest,
     validate_extend_skin,
     validate_skeleton_palette,
-    validate_smooth_params,
     validate_smooth_skin,
     validate_unique_palette,
 )
@@ -105,14 +103,12 @@ __all__ = [
     "stack_frame_arrays",
     "strongest",
     "summarize_correctives",
-    "validate_bone_fit_args",
     "validate_corrective_names",
     "validate_explicit_matrices",
     "validate_extend_skin",
     "validate_importance",
     "validate_morph_weights",
     "validate_skeleton_palette",
-    "validate_smooth_params",
     "validate_smooth_skin",
     "validate_unique_palette",
 ]
