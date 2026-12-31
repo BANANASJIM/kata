@@ -413,9 +413,9 @@ def test_a_list_of_angles_curls_out_and_back() -> None:
     assert late[-1] == pytest.approx(60, abs=6)
     assert np.count_nonzero(np.abs(late) < 0.5) > 25
     assert np.abs(np.diff(pitch([90, 0], start=0.5))).max() < 6, "stations gather where the strip curls"
-    with pytest.raises(ValueError, match="`bend_from` is a share"):
+    with pytest.raises(ValueError, match=r"bend_from.*finite real number in"):
         pitch(60, start=1.0)
-    with pytest.raises(ValueError, match="`curl_deg` is an angle, or the angles"):
+    with pytest.raises(TypeError, match=r"curl_deg.*finite real number"):
         pitch("out")
 
 
@@ -452,8 +452,8 @@ def test_a_loft_names_lines_it_cannot_mark_and_lines_drawn_backward() -> None:
     assert crossed["warnings"][0].startswith("section 30 runs the other way")
     with pytest.raises(ValueError, match="at least 2 sections"):
         surface.surface_loft(lines, ["0"], columns=4, rows=2)
-    for wrong in (True, 4.0, 0):
-        with pytest.raises(ValueError, match="columns takes a whole number"):
+    for wrong, error in ((True, TypeError), (4.0, TypeError), (0, ValueError)):
+        with pytest.raises(error, match=r"columns.*integer"):
             surface.surface_loft(lines, list(lines), columns=wrong, rows=2)
 
 
@@ -790,7 +790,7 @@ def test_a_guide_says_how_its_own_tip_narrows() -> None:
     for key, share in (("taper_from", 1.0), ("tip_width", 1.5), ("taper_from", -0.1)):
         with pytest.raises(ValueError, match=rf"own.{key} must be a finite real number in"):
             hair.hair_guides(guides={"own": given | {key: share}})
-        with pytest.raises(ValueError, match=f"strip lock: `{key}` is a share"):
+        with pytest.raises(ValueError, match=f"lock.*{key}.*finite real number in"):
             surface.surface_grid_curves(arc_shell(), strips={"lock": {"across": [0, 1], key: share}})
     strip: Any = {"lock": {"across": [0, 1], "taper_from": 0.3}}
     with pytest.raises(ValueError, match="strand lock gives `taper_from`, but its tip keeps its whole width"):
@@ -1043,7 +1043,7 @@ def test_a_list_of_widths_says_itself_what_is_left_at_the_tip() -> None:
 @pytest.mark.parametrize("given", [0, -1, [1], [0, 0], [1, -0.5]])
 def test_widths_that_are_none_are_refused_by_their_name(key: str, given: object) -> None:
     strips: Any = {"lock": {"across": [0, 1], key: given}}
-    with pytest.raises(ValueError, match=f"lock.*`{key}` is a number above 0, or two or more from root to tip"):
+    with pytest.raises(ValueError, match=f"lock.*{key}.*(>= 0|above 0)"):
         surface.surface_grid_curves(arc_shell(), strips=strips)
 
 

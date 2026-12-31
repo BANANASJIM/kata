@@ -573,7 +573,7 @@ def test_surface_shell_rim_regions_ids_and_limit() -> None:
         surface.surface_shell(cage, thickness_m=0.05, rim=[(int(ids[4]), int(ids[1]))])
 
     # Reject non-positive thickness or non-positive scale.
-    with pytest.raises(ValueError, match="positive"):
+    with pytest.raises(ValueError, match=r"thickness_m.*finite real number > 0"):
         surface.surface_shell(cage, thickness_m=0.0)
     zero_scale = cage.replace(point={"t": np.zeros(9, dtype=np.float32)})
     with pytest.raises(ValueError, match="positive"):
@@ -1865,7 +1865,7 @@ def test_sheet_section_profile_and_stable_recipe_ids(tmp_path: Path) -> None:
 def test_sheet_rejects_invalid_frontier_cuts(cuts: list[Any]) -> None:
     tree = _forked_sheet()
     tree["fork"]["cuts"] = cuts
-    with pytest.raises(ValueError, match="main cuts"):
+    with pytest.raises(TypeError if type(cuts[0]) is not int else ValueError, match="cuts"):
         surface.sheet_build(tree)
 
 
@@ -1880,7 +1880,7 @@ def test_sheet_rejects_degenerate_rows_and_frames() -> None:
         surface.sheet_build(tree)
     tree = _forked_sheet()
     tree["fork"]["children"][2]["sections"][0]["spans"] = [0, 1]
-    with pytest.raises(ValueError, match=r"right section 0.*spans"):
+    with pytest.raises(ValueError, match=r"children\[2\].sections\[0\].spans\[0\].*> 0"):
         surface.sheet_build(tree)
 
 

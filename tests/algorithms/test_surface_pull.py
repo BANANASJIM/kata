@@ -1624,7 +1624,7 @@ def test_subd_measure_at_attributes_local_bump_poles_and_creases() -> None:
 
     with pytest.raises(ValueError, match="unknown cage point ID"):
         surface.subd_measure(base, at=999999)
-    with pytest.raises(ValueError, match="radius_m must be finite and positive"):
+    with pytest.raises(ValueError, match=r"at.radius_m.*finite real number > 0"):
         surface.subd_measure(base, at={"point": center_id, "radius_m": 0.0})
 
 
@@ -1810,7 +1810,7 @@ def test_point_goals_limit_reach_and_avoid_redundant_curves() -> None:
     assert found["max_m"] < 1e-6
     with pytest.raises(ValueError, match="duplicate limit point goal"):
         surface.subd_fit(cage, settings={"points": {ids[12]: goal, str(ids[12]): goal}})
-    with pytest.raises(ValueError, match="finite position"):
+    with pytest.raises(ValueError, match=r"settings.points.*finite real number"):
         surface.subd_fit(cage, settings={"points": {ids[12]: [0, 0, np.nan]}})
     with pytest.raises(TypeError, match="integer IDs"):
         surface.subd_measure(cage, at={"face": True})

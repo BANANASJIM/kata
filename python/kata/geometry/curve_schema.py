@@ -11,15 +11,7 @@ from kata.kernels import native
 from kata.kernels.camera import finite_number, positive_number
 
 _MIN_LINE_POINTS = 2
-
-
-class CurveOptions(TypedDict, total=False):
-    start: str | Sequence[int | str] | selection.Selector | Mapping[str, Any]
-    at: Mapping[str, int | str | selection.Selector]
-    fold: bool
-    normals: Mapping[str, Sequence[float]]
-    tolerance_m: float
-    normal_tolerance_deg: float
+_TOLERANCES = ("tolerance_m", "normal_tolerance_deg")
 
 
 class GuidePath(TypedDict, total=False):
@@ -28,13 +20,6 @@ class GuidePath(TypedDict, total=False):
     tangents: Sequence[Sequence[float]]
     closed: bool
     linear: bool
-
-
-class GuideCurve(CurveOptions, total=False):
-    """One curve with positions or anchor names in `points` or `curve.controls`."""
-
-    points: Sequence[Sequence[float] | str]
-    curve: GuidePath
 
 
 def _xyz(point: Any, label: str) -> list[float]:
@@ -75,7 +60,7 @@ def _guide_path(raw: Any, position: Callable[[Any], list[float]], label: str) ->
 
 
 def _check_spec(spec: Mapping[str, Any], label: str) -> None:
-    if unknown := spec.keys() - GuideCurve.__annotations__.keys():
+    if unknown := spec.keys() - {"curve", "points", "start", "fold", "at", "normals", *_TOLERANCES}:
         message = f"{label} has no setting {next(iter(unknown))!r}"
         raise ValueError(message)
     if ("curve" in spec) == ("points" in spec):
@@ -83,7 +68,7 @@ def _check_spec(spec: Mapping[str, Any], label: str) -> None:
         raise ValueError(message)
 
 
-def _guide(name: str, raw: GuideCurve, anchors: Mapping[str, list[float]]) -> dict[str, Any]:
+def _guide(name: str, raw: Mapping[str, Any], anchors: Mapping[str, Sequence[float]]) -> dict[str, Any]:
     label = f"curves[{name!r}]"
     spec = dict(_named(raw, label))
     _check_spec(spec, label)
@@ -94,7 +79,7 @@ def _guide(name: str, raw: GuideCurve, anchors: Mapping[str, list[float]]) -> di
         if item not in anchors:
             message = f"{label} references unknown anchor {item!r}"
             raise ValueError(message)
-        return anchors[item]
+        return list(anchors[item])
 
     if "points" in spec:
         points = spec["points"]
@@ -165,18 +150,16 @@ def _guide_constraints(spec: dict[str, Any], path: Mapping[str, Any], label: str
     if "fold" in spec and not isinstance(spec["fold"], bool):
         message = f"{label}.fold must be a bool"
         raise TypeError(message)
-    for key in ("tolerance_m", "normal_tolerance_deg"):
-        if key in spec:
-            spec[key] = positive_number(f"{label}.{key}", spec[key])
 
 
-def resolve(curves: Mapping[str, GuideCurve], anchors: Mapping[str, Sequence[float]] | None = None) -> dict[str, Any]:
+def resolve(
+    curves: Mapping[str, Mapping[str, Any]], anchors: Mapping[str, Sequence[float]] | None = None
+) -> dict[str, Any]:
     if not _named(curves, "curves"):
         message = "curves must contain at least one named curve"
         raise ValueError(message)
     given = {} if anchors is None else _named(anchors, "anchors")
-    positions = {name: _xyz(point, f"anchors[{name!r}]") for name, point in given.items()}
-    return {name: _guide(name, spec, positions) for name, spec in curves.items()}
+    return {name: _guide(name, spec, given) for name, spec in curves.items()}
 
 
 def polyline(points: Sequence[Sequence[float]], *, closed: bool) -> dict[str, Any]:
@@ -188,7 +171,13 @@ def named_curves(guides: Data | Geometry) -> Mapping[str, Any]:
     """Read a curve set or the unbranched lines of a geometry, one curve per named edge region."""
     if isinstance(guides, Data):
         if isinstance(guides.value, Mapping) and guides.value.keys() == {"curves"} and not guides.arrays:
-            return resolve(guides.value["curves"])
+            curves = resolve(guides.value["curves"])
+            # Hand-built Data has not passed through curve_set's argument checks.
+            for name, spec in curves.items():
+                for key in _TOLERANCES:
+                    if key in spec:
+                        positive_number(f"curves[{name!r}].{key}", spec[key])
+            return curves
         message = "expected curve_set Data containing named curves"
         raise ValueError(message)
     if not isinstance(guides, Geometry):

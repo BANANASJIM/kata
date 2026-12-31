@@ -1,6 +1,7 @@
 """Numeric inputs must keep booleans distinct from zero and one."""
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -89,6 +90,26 @@ def test_nested_numbers_distinguish_flags_from_numeric_fields(grid: kata.Geometr
 
 def test_boolean_loft_counts_and_stations_are_refused(*, flag: bool | np.bool_) -> None:
     curves = {"a": [[0, 0, 0], [1, 0, 0]], "b": [[0, 1, 0], [1, 1, 0]]}
-    with pytest.raises(ValueError, match="columns takes a whole number"):
-        surface.surface_loft(curves, list(curves), columns=flag, rows=1)
+    _rejects("columns", surface.surface_loft, curves, list(curves), columns=flag, rows=1)
     _rejects("columns", surface.surface_loft, curves, list(curves), columns=[0, flag], rows=1)
+
+
+def test_surface_ranges_in_specs_and_recipes(tmp_path: Path, grid: kata.Geometry) -> None:
+    assert kata.spec("curve_sample")["parameters"]["t"]["range"] == "[0, 1]"
+    assert kata.spec("curve_set")["schemas"]["GuideCurve"]["tolerance_m"]["range"] == "> 0"
+    assert kata.spec("surface_trace_guides")["parameters"]["detach_u"]["range"] == "(0, 1]"
+    assert kata.spec("surface_settle")["schemas"]["SettleContactSpec"]["reach"]["range"] == ">= 0"
+    assert kata.spec("subd_fit")["schemas"]["SubdStageSpec"]["tangent"]["range"] == "[0, 1]"
+    settings = {"stages": [{"tangent": 0}, {"tangent": 1.1}]}
+    with pytest.raises(ValueError, match=r"settings.stages\[1\].tangent.*subd_fit") as direct:
+        surface.subd_fit(grid, settings=settings)
+    with pytest.raises(kata.Refused) as applied:
+        kata.Character(kata.Library(tmp_path)).apply(surface.subd_fit, "fit", settings=settings)
+    assert str(direct.value) == str(applied.value)
+
+
+def test_counts_must_be_integers_before_conversion(grid: kata.Geometry) -> None:
+    _rejects("samples", surface.extract_strands, grid, samples=2.5)
+    _rejects("seed", surface.scatter_points, grid, count=1, seed=0.5)
+    with pytest.raises(ValueError, match=r"seed.*18446744073709551615"):
+        surface.scatter_points(grid, count=1, seed=2**64)

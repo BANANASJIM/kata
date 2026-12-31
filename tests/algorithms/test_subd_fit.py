@@ -126,7 +126,7 @@ def test_subd_fit_meets_clear_enforces_minimum_gap_without_crossing() -> None:
 def test_subd_fit_meets_validation_errors() -> None:
     cage = surface.subd_cage([[[x * 0.01, y * 0.01, 0.0] for x in range(4)] for y in range(4)])
     ids = cage.point["id"].reshape(4, 4)
-    with pytest.raises(TypeError, match="meets must be a sequence"):
+    with pytest.raises(TypeError, match=r"settings.meets.*must be a sequence"):
         surface.subd_fit(cage, settings={"meets": {"a": ids[0].tolist(), "b": ids[1].tolist()}})
     with pytest.raises(ValueError, match="mode"):
         surface.subd_fit(cage, settings={"meets": [{"a": ids[0].tolist(), "b": ids[1].tolist(), "mode": "glue"}]})

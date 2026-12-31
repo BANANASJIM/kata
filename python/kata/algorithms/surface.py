@@ -2,24 +2,39 @@
 
 import itertools
 import math
-import operator
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any, Literal, NamedTuple, Required, SupportsIndex, TypedDict, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, Required, SupportsIndex, TypedDict, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from kata.core import packing, selection
 from kata.core.algorithm import points_from, query, register
-from kata.core.arguments import Positive
+from kata.core.arguments import (
+    ABOVE_ZERO,
+    AT_LEAST_ZERO,
+    UNIT,
+    Constraint,
+    Finite,
+    Length,
+    NonNegative,
+    NonNegativeInt,
+    Positive,
+    PositiveInt,
+    Range,
+    UInt64,
+    UnitInterval,
+    Vec3,
+    integer,
+    real,
+)
 from kata.core.value import Data, Geometry, Skeleton, public_report
 from kata.geometry import curve_schema
 from kata.kernels import lift as lift_kernel
 from kata.kernels import native, strands
 from kata.kernels import normals as normals_kernel
-from kata.kernels.camera import finite_number
 from kata.kernels.mesh import mirror as mesh_mirror
 from kata.kernels.mesh import topology as mesh_topology
 from kata.kernels.mesh.topology import welded_maximum
@@ -47,37 +62,36 @@ _LEAST_LEAN_DEG = 0.2
 # Share of its width by which a strip may lie on its own mirror image.
 _MOSTLY = 0.5
 
+_Vec2 = Annotated[Sequence[Finite], Length(2)]
+_Vec4 = Annotated[Sequence[Finite], Length(4)]
+_Support = Annotated[Sequence[Finite], Length(6)]
+_FieldConstraints = Sequence[tuple[Vec3, Vec3]]
+_POSITIONS = Constraint(items=Constraint(size=3, items=Constraint(float)))
 
-def _has_bool(value: Any) -> bool:
-    if isinstance(value, np.ndarray):
-        return value.dtype.kind == "b" or (value.dtype.hasobject and any(map(_has_bool, value.flat)))
-    if isinstance(value, Mapping):
-        return any(map(_has_bool, value)) or any(map(_has_bool, value.values()))
-    if isinstance(value, Sequence) and not isinstance(value, str | bytes):
-        return any(map(_has_bool, value))
-    return isinstance(value, bool | np.bool_)
-
-
-def _numbers(**fields: Any) -> None:
-    # After coercion a boolean can look like a valid coordinate or a different point's ID.
-    for name, value in fields.items():
-        if _has_bool(value):
-            message = f"{name} needs numbers, got a boolean"
-            raise TypeError(message)
+# The argument checker accepts NumPy arrays, which do not implement typing.Sequence.
+if TYPE_CHECKING:
+    _Points = ArrayLike
+else:
+    _Points = Sequence[Vec3]
+_Tangents = Annotated[_Points, Length(2)]
 
 
-def _curve_numbers(curve: Mapping[str, Any]) -> None:
-    _numbers(controls=curve.get("controls"), tangents=curve.get("tangents"))
+class CurveSpec(TypedDict, total=False):
+    order: Required[Sequence[str]]
+    controls: Required[Mapping[str, Vec3]]
+    tangents: _Tangents | None
+    closed: bool
+    linear: bool
 
 
 @query(id="curve_fit")
 def curve_fit(
-    points: ArrayLike,
+    points: _Points,
     controls: Sequence[str] | str,
     *,
     closed: bool = False,
-    tangents: ArrayLike | None = None,
-    tolerance_m: float | None = None,
+    tangents: _Tangents | None = None,
+    tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
     """Fit named cubic controls to ordered XYZ points. Omit the repeated endpoint for a periodic fit.
 
@@ -97,7 +111,6 @@ def curve_fit(
     >>> curve_fit([[0, 0, 0], [0.5, 0, 0], [1, 0, 0]], "a")["curve"]["order"]
     ['a.0', 'a.1']
     """
-    _numbers(points=points, tangents=tangents, tolerance_m=tolerance_m)
     return public_report(native.curve_fit(points, controls, closed, tangents, tolerance_m))
 
 
@@ -130,7 +143,9 @@ def _shares(
 
 
 @query(id="round_facets")
-def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geometry, dict[str, Any]]:
+def round_facets(
+    geometry: Geometry, *, angle_deg: Annotated[float, Range(ge=0, le=180)] = 60.0
+) -> tuple[Geometry, dict[str, Any]]:
     """Turn a low-poly surface into the smooth shape its shading suggests, as many small triangles.
 
     For looking at a reference and measuring it: a game model is flat faces that only look round, and a line measured
@@ -153,7 +168,6 @@ def round_facets(geometry: Geometry, *, angle_deg: float = 60.0) -> tuple[Geomet
     >>> min(math.hypot(x, y) for x, y, _ in smooth.point["position"]) > 0.98, report["faces"]
     (True, [16, 512])
     """
-    _numbers(angle_deg=angle_deg)
     triangles = packing.triangles(geometry)
     given = geometry.point["position"]
     first = native.joined_borders(given, triangles)
@@ -244,14 +258,14 @@ def _curve_drawing(
 @query(id="curve_trace")
 def curve_trace(  # noqa: PLR0913
     surface: Geometry,
-    points: ArrayLike,
+    points: _Points,
     name: str,
     *,
     follow: Literal["groove", "ridge"] | None = None,
     closed: bool = False,
     mirror: bool = False,
-    reach_m: float | None = None,
-    tolerance_m: float | None = None,
+    reach_m: Positive | None = None,
+    tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
     """Draw a smooth named curve on a surface through a few picked points, and say how well it lies there.
 
@@ -298,9 +312,8 @@ def curve_trace(  # noqa: PLR0913
     if not isinstance(name, str) or not name:
         message = "name must be a nonempty string; the curve and its controls are called by it"
         raise ValueError(message)
-    _numbers(points=points, reach_m=reach_m, tolerance_m=tolerance_m)
     spec = {
-        "points": np.asarray(points, dtype=np.float64).tolist(),
+        "points": points,
         "name": name,
         "follow": follow,
         "closed": closed,
@@ -315,7 +328,6 @@ def curve_trace(  # noqa: PLR0913
     return {"curves": curves, "drawing": drawing, **report}
 
 
-_LIFT_PAIRINGS = frozenset({"epipolar", "paired"})
 _LIFT_NORM_EPS = 1e-12
 
 
@@ -354,29 +366,14 @@ def _interpolate_ribbon_normals(
     return unit.astype(np.float32)
 
 
-def _validate_lift_offset(offset_m: float, surface: Geometry | None, *, silhouette: bool) -> float:
-    offset = finite_number("offset_m", offset_m)
-    if silhouette and offset != 0.0:
-        message = "offset_m cannot be combined with silhouette=True"
-        raise ValueError(message)
-    if surface is None and offset != 0.0:
-        message = "offset_m requires surface"
-        raise ValueError(message)
-    return offset
-
-
 def _validate_lift_args(
     views: Sequence[Mapping[str, Any]],
     name: str,
-    pairing: str,
     priors: tuple[Any, Geometry | None, float, bool],
-) -> float:
+) -> None:
     plane, surface, offset_m, silhouette = priors
     if not isinstance(name, str) or not name:
         message = "name must be a nonempty string; the curve and its controls are called by it"
-        raise ValueError(message)
-    if pairing not in _LIFT_PAIRINGS:
-        message = f"unknown pairing {pairing!r}; expected 'epipolar' or 'paired'"
         raise ValueError(message)
     if plane is not None and surface is not None:
         message = "give at most one of plane or surface"
@@ -384,14 +381,18 @@ def _validate_lift_args(
     if silhouette and surface is None:
         message = "silhouette=True requires surface"
         raise ValueError(message)
-    offset = _validate_lift_offset(offset_m, surface, silhouette=silhouette)
+    if silhouette and offset_m != 0.0:
+        message = "offset_m cannot be combined with silhouette=True"
+        raise ValueError(message)
+    if surface is None and offset_m != 0.0:
+        message = "offset_m requires surface"
+        raise ValueError(message)
     if isinstance(views, str | bytes) or not isinstance(views, Sequence):
         message = "views must be a nonempty sequence of view mappings"
         raise TypeError(message)
     if silhouette and len(views) != 1:
         message = "silhouette=True requires a single view"
         raise ValueError(message)
-    return offset
 
 
 def _dispatch_lift(
@@ -446,11 +447,11 @@ def curve_lift(  # noqa: PLR0913
     pairing: Literal["epipolar", "paired"] = "epipolar",
     plane: Literal["x=0", "y=0", "z=0"] | Mapping[str, Any] | None = None,
     surface: Geometry | None = None,
-    offset_m: float = 0.0,
+    offset_m: Finite = 0.0,
     silhouette: bool = False,
     closed: bool = False,
     mirror: bool = False,
-    tolerance_m: float | None = None,
+    tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
     """Lift 2D polylines from one or more calibrated views into a named 3D cubic curve with geometric diagnostics.
 
@@ -492,7 +493,7 @@ def curve_lift(  # noqa: PLR0913
     >>> lifted["reprojection_mm"]["max"] < 1e-3, lifted["warnings"]
     (True, [])
     """
-    offset = _validate_lift_args(views, name, pairing, (plane, surface, offset_m, silhouette))
+    _validate_lift_args(views, name, (plane, surface, offset_m, silhouette))
     norm_views = [
         {**entry, "camera": _unwrap_data(entry["camera"])}
         if isinstance(entry, Mapping) and "camera" in entry
@@ -503,7 +504,7 @@ def curve_lift(  # noqa: PLR0913
     parsed_views = lift_kernel.parse_views(norm_views, allow_none=allow_none, closed=closed)
     plane_spec = lift_kernel.parse_plane(_unwrap_data(plane))
     surf_in = None if surface is None else _lift_surface_input(surface)
-    mode, draft = _dispatch_lift(parsed_views, plane_spec, surf_in, (pairing, offset, silhouette, closed))
+    mode, draft = _dispatch_lift(parsed_views, plane_spec, surf_in, (pairing, offset_m, silhouette, closed))
 
     points = draft.points.copy()
     start_pts = None if draft.start_points is None else draft.start_points.copy()
@@ -564,18 +565,18 @@ def curve_lift(  # noqa: PLR0913
 
 @query(id="curve_sample")
 def curve_sample(
-    curve: Mapping[str, Any],
+    curve: CurveSpec | Mapping[str, Any],
     *,
-    count: int | None = None,
-    t: Sequence[float] | None = None,
-    s_m: Sequence[float] | None = None,
-    tolerance_m: float | None = None,
+    count: Annotated[int, Range(ge=2, le=np.iinfo(np.uint32).max)] | None = None,
+    t: Sequence[UnitInterval] | None = None,
+    s_m: Sequence[NonNegative] | None = None,
+    tolerance_m: Positive | None = None,
 ) -> dict[str, Any]:
     """Sample a curve by `count`, normalized parameters `t` in [0, 1], or arc distances `s_m` in metres.
 
     Give at most one of:
 
-    - `count`: number of equally spaced arc-length samples (closed curves omit the duplicate seam endpoint).
+    - `count`: number of evenly spaced arc-length samples. Closed curves need at least three and omit the seam endpoint.
     - `t`: sequence of normalized curve parameters in `[0, 1]`.
     - `s_m`: sequence of arc-length distances in metres in `[0, length_m]`.
 
@@ -598,29 +599,36 @@ def curve_sample(
     >>> out["length_m"], out["samples"][1]["point"]
     (1.0, [0.5, 0.0, 0.0])
     """
-    _numbers(count=count, t=t, s_m=s_m, tolerance_m=tolerance_m)
-    _curve_numbers(curve)
     return native.curve_sample(curve, tolerance_m, count, t, s_m)
 
 
 @query(id="surface_basis")
 def surface_basis(
-    u: Sequence[float] | int, v: Sequence[float], points: ArrayLike, *, support: Sequence[float] | None = None
+    u: Sequence[Finite] | int, v: Sequence[Finite], points: Sequence[_Vec2], *, support: _Support | None = None
 ) -> list[list[tuple[int, float]]]:
     """Return sparse (pole index, weight) rows at UV pairs, u varying fastest. Integer u denotes a periodic pole count.
 
-    Optional support [u_full, u_end, v_start, v_full, v_fade, v_end] tapers an open grid to zero.
+    A periodic grid needs at least three poles around the ring. Optional support
+    [u_full, u_end, v_start, v_full, v_fade, v_end] tapers an open grid to zero.
 
     >>> rows = surface_basis([0,1], [0,1], [[0.5,0.5]])
     >>> sum(w for _, w in rows[0])
     1.0
     """
-    _numbers(u=u, v=v, points=points, support=support)
     return native.surface_basis({"u": u, "v": v, "support": support}, points)
 
 
+class ReliefSpec(TypedDict, total=False):
+    point: _Vec4
+    mirror: bool
+    curve: CurveSpec
+    sigma: Positive
+
+
 @query(id="surface_relief")
-def surface_relief(features: Mapping[str, Any], points: ArrayLike) -> dict[str, list[float]]:
+def surface_relief(
+    features: Mapping[str, ReliefSpec | Mapping[str, Any]], points: Sequence[_Vec2]
+) -> dict[str, list[float]]:
     """Evaluate named point [u,v,width,height] and curve ridge weights at chart coordinates.
 
     A point accepts mirror=True across u=0. A ridge takes a planar XYZ curve and positive sigma.
@@ -628,11 +636,6 @@ def surface_relief(features: Mapping[str, Any], points: ArrayLike) -> dict[str, 
     >>> surface_relief({"tip":{"point":[0,0,1,1]}}, [[0,0]])
     {'tip': [1.0]}
     """
-    _numbers(points=points)
-    for feature in features.values():
-        _numbers(point=feature.get("point"), sigma=feature.get("sigma"))
-        if "curve" in feature:
-            _curve_numbers(feature["curve"])
     return native.surface_relief(features, points)
 
 
@@ -645,13 +648,20 @@ class _Section(dict[str, Any]):
         raise KeyError(message)
 
 
+class SectionPlane(TypedDict, total=False):
+    origin: Required[Vec3]
+    normal: Required[Vec3]
+    region: str | None
+    rays: Sequence[Vec3]
+
+
 @query(id="surface_section")
 def surface_section(
     geometry: Geometry,
-    plane: Mapping[str, Any],
+    plane: SectionPlane | Mapping[str, Any],
     *,
-    near: Sequence[float] | None = None,
-    radius_m: float | None = None,
+    near: Vec3 | None = None,
+    radius_m: Positive | None = None,
     connected: bool = False,
 ) -> dict[str, Any]:
     """Cut a surface with a plane, optionally keeping only the nearest outline or those within a radius.
@@ -669,13 +679,12 @@ def surface_section(
     >>> len(surface_section(g, {"origin":[0.5,0,0], "normal":[1,0,0]}, connected=True)["segments"])
     1
     """
-    _numbers(plane=plane, near=near, radius_m=radius_m)
     query = {"plane": plane, "near": near, "radius_m": radius_m, "connected": connected}
     return _Section(native.surface_section(packing.surface(geometry), query))
 
 
 @query(id="surface_rings")
-def surface_rings(geometry: Geometry, along: ArrayLike) -> dict[str, Any]:
+def surface_rings(geometry: Geometry, along: _Points) -> dict[str, Any]:
     """Measure round a finger, a toe, an arm or a neck: one ring square across it at each place picked along it.
 
     `along` has two or more points one after the other along the limb, on its skin or inside, such as five places down
@@ -705,24 +714,44 @@ def surface_rings(geometry: Geometry, along: ArrayLike) -> dict[str, Any]:
     >>> round(second["center"][2], 2), round(second["length_m"], 1), first["closed"]
     (4.0, 6.2, True)
     """
-    _numbers(along=along)
     return native.surface_rings(packing.surface(geometry), along)
 
 
 @register(id="subd_cage")
-def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Geometry:
+def subd_cage(rows: Sequence[Sequence[Vec3]], *, closed: bool = False) -> Geometry:
     """Build a quad cage from rows of XYZ points, optionally joining the last column to the first.
 
     >>> cage = subd_cage([[[0,0,0],[1,0,0]], [[0,1,0],[1,1,0]]])
     >>> cage.face["size"].tolist()
     [4]
     """
-    _numbers(rows=rows)
     return packing.to_geometry(native.subd_cage(rows, closed=closed))
 
 
 _MIN_SHEET_COLUMNS = 2
 _SHEET_WALL_NAMES = {"front", "lining", "rim"}
+
+
+class SheetSection(TypedDict, total=False):
+    center: Required[Vec3]
+    tangent: Required[Vec3]
+    spans: Required[tuple[Positive, Positive]]
+    side: Vec3
+    bow: Finite
+    offset: Finite
+
+
+class SheetFork(TypedDict):
+    cuts: Sequence[PositiveInt]
+    children: Sequence["SheetNode"]
+
+
+class SheetNode(TypedDict, total=False):
+    name: Required[str]
+    rows: Sequence[Sequence[Vec3]]
+    sections: Sequence[SheetSection]
+    columns: Annotated[int, Range(ge=_MIN_SHEET_COLUMNS)]
+    fork: SheetFork
 
 
 class _SheetEntry(NamedTuple):
@@ -741,8 +770,8 @@ class _SheetPatch(NamedTuple):
     quads: NDArray[np.intp]
 
 
-def _sheet_fields(value: Any, allowed: set[str], label: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping) or value.keys() - allowed:
+def _sheet_fields(value: Mapping[str, Any], allowed: Mapping[str, Any], label: str) -> Mapping[str, Any]:
+    if value.keys() - allowed.keys():
         message = f"{label} needs an object with fields from {sorted(allowed)}"
         raise ValueError(message)
     return value
@@ -753,14 +782,6 @@ def _sheet_array(value: Any, label: str) -> Sequence[Any]:
         message = f"{label} must be a nonempty array"
         raise ValueError(message)
     return value
-
-
-def _sheet_vector(value: Any, size: int, label: str) -> list[float]:
-    coords = _sheet_array(value, label)
-    if len(coords) != size:
-        message = f"{label} must have {size} numbers"
-        raise ValueError(message)
-    return [finite_number(label, coord) for coord in coords]
 
 
 class _SheetSamples(NamedTuple):
@@ -777,11 +798,7 @@ def _sheet_rows(
         message = f"{name} needs exactly one of rows or sections. Only a section root takes columns"
         raise ValueError(message)
     if explicit:
-        rows = _sheet_array(node["rows"], f"{name} rows")
-        points = [
-            [_sheet_vector(point, 3, f"{name} row {i}") for point in _sheet_array(row, f"{name} row {i}")]
-            for i, row in enumerate(rows)
-        ]
+        points = _sheet_array(node["rows"], f"{name} rows")
         width = len(points[0]) if entry is None else len(entry.rows)
         if width < _MIN_SHEET_COLUMNS or any(len(row) != width for row in points):
             message = f"{name} rows need a consistent width of at least two, matching the inherited frontier"
@@ -789,24 +806,11 @@ def _sheet_rows(
         xyz = np.asarray(points, dtype=np.float64)
         return _SheetSamples(xyz, xyz.mean(axis=1), None)
 
-    columns = node.get("columns") if entry is None else len(entry.rows)
-    if type(columns) is not int or columns < _MIN_SHEET_COLUMNS:
-        message = f"{name} columns must be an integer of at least two"
+    if entry is None and "columns" not in node:
+        message = f"{name} needs columns for its sections"
         raise ValueError(message)
-    sections = []
-    for i, raw in enumerate(_sheet_array(node["sections"], f"{name} sections")):
-        label = f"{name} section {i}"
-        section = _sheet_fields(raw, {"center", "tangent", "spans", "side", "bow", "offset"}, label)
-        clean: dict[str, Any] = {
-            key: _sheet_vector(section.get(key), size, f"{label} {key}")
-            for key, size in (("center", 3), ("tangent", 3), ("spans", 2))
-        }
-        if "side" in section:
-            clean["side"] = _sheet_vector(section["side"], 3, f"{label} side")
-        clean.update(
-            {key: finite_number(f"{label} {key}", section[key]) for key in ("bow", "offset") if key in section}
-        )
-        sections.append(clean)
+    columns = node["columns"] if entry is None else len(entry.rows)
+    sections = _sheet_array(node["sections"], f"{name} sections")
     inherited = None
     if entry is not None:
         row = np.asarray([positions[i] for i in entry.rows])
@@ -826,10 +830,10 @@ def _sheet_rows(
 def _sheet_partition(node: Mapping[str, Any], name: str, width: int) -> tuple[list[int], Sequence[Any]]:
     if "fork" not in node:
         return [], []
-    fork = _sheet_fields(node["fork"], {"cuts", "children"}, f"{name} fork")
+    fork = _sheet_fields(node["fork"], SheetFork.__annotations__, f"{name} fork")
     cuts = list(_sheet_array(fork.get("cuts"), f"{name} cuts"))
     children = _sheet_array(fork.get("children"), f"{name} children")
-    if any(type(c) is not int or not 0 < c < width - 1 for c in cuts) or cuts != sorted(set(cuts)):
+    if any(c >= width - 1 for c in cuts) or cuts != sorted(set(cuts)):
         message = f"{name} cuts must be strictly increasing interior column indices"
         raise ValueError(message)
     if len(children) != len(cuts) + 1:
@@ -855,7 +859,7 @@ class _SheetBuilder:
         self.patches: dict[str, _SheetPatch] = {}
 
     def add(self, value: Mapping[str, Any], entry: _SheetEntry | None = None) -> None:
-        node = _sheet_fields(value, {"name", "rows", "columns", "sections", "fork"}, "sheet node")
+        node = _sheet_fields(value, SheetNode.__annotations__, "sheet node")
         name = node.get("name")
         if (
             not isinstance(name, str)
@@ -980,7 +984,9 @@ def _sheet_geometry(builder: _SheetBuilder, uv_pad: float) -> tuple[Geometry, di
 
 
 @register(id="sheet_build")
-def sheet_build(sheet: Mapping[str, Any], *, uv_pad: float = 0.005) -> tuple[Geometry, dict[str, Any]]:
+def sheet_build(
+    sheet: SheetNode, *, uv_pad: Annotated[float, Range(ge=0, lt=0.5)] = 0.005
+) -> tuple[Geometry, dict[str, Any]]:
     """Build a branching quad sheet from a JSON tree of named rows or swept sections.
 
     Nodes provide a unique `name` and either left-to-right XYZ `rows` or `sections` with
@@ -1001,10 +1007,9 @@ def sheet_build(sheet: Mapping[str, Any], *, uv_pad: float = 0.005) -> tuple[Geo
     >>> cage.face["size"].tolist(), report["branches"]["main"]["columns"]
     ([4], 2)
     """
-    pad = finite_number("uv_pad", uv_pad)
     builder = _SheetBuilder()
     builder.add(sheet)
-    return _sheet_geometry(builder, pad)
+    return _sheet_geometry(builder, uv_pad)
 
 
 def _limit_sources(
@@ -1026,7 +1031,7 @@ def _limit_sources(
 
 @register(id="subd_evaluate", point_sources=_limit_sources)
 def subd_evaluate(
-    cage: Geometry, *, level: int = _SUBD_LEVEL, derivatives: bool = False
+    cage: Geometry, *, level: PositiveInt = _SUBD_LEVEL, derivatives: bool = False
 ) -> tuple[Geometry, dict[str, Any]]:
     """Sample the subdivision limit, optionally with its Jacobian.
 
@@ -1043,7 +1048,6 @@ def subd_evaluate(
     >>> info["level"], "normal" in view.corner
     (1, True)
     """
-    _numbers(level=level)
     return _subd_evaluate(cage, level=level, derivatives=derivatives)
 
 
@@ -1123,7 +1127,6 @@ def _start_line(
             inner = "its 'curve'" if "curve" in given else "a curve with 'order' and 'controls'"
             message = f"{label} takes the curve itself: give {inner}, not all of {sorted(given)}"
             raise ValueError(message)
-        _curve_numbers(given)
         return {"drawn": given}
     if given is None:
         if f"{selection.REGION_PREFIX}{name}" not in cage.edge:
@@ -1137,7 +1140,6 @@ def _start_line(
 
 def _goal_curve(spec: Mapping[str, Any], target: Geometry | None, label: str) -> Mapping[str, Any]:
     if "points" in spec:
-        _numbers(points=spec["points"])
         try:
             return native.curve_through(spec["points"])
         except ValueError as exc:
@@ -1150,7 +1152,6 @@ def _goal_curve(spec: Mapping[str, Any], target: Geometry | None, label: str) ->
             if "curve" in curve:
                 message += "; from curve_trace give the inner one, result['curves'][name]['curve']"
             raise ValueError(message)
-        _curve_numbers(curve)
         return curve
     if target is None:
         message = f"{label}['target_region'] reads an edge region of target, and no target is given"
@@ -1169,23 +1170,15 @@ def _resolve_curve_constraint(  # noqa: PLR0913
     mirror: bool,
 ) -> dict[str, Any]:
     label = f"curves[{name!r}]"
-    if not isinstance(spec, Mapping):
-        message = f"{label} must be a mapping, got {type(spec).__name__}"
-        raise TypeError(message)
     sources = ("curve", "points", "target_region")
     if unknown := sorted(spec.keys() - SubdCurveSpec.__annotations__.keys()):
-        allowed = (*sources, *curve_schema.CurveOptions.__annotations__)
+        allowed = (*sources, *CurveOptions.__annotations__)
         message = f"{label} has no setting {unknown[0]!r}; it takes {', '.join(allowed)}"
         raise ValueError(message)
     given = [key for key in sources if key in spec]
     if len(given) != 1:
         message = f"{label} needs exactly one of 'curve', 'points' or 'target_region', got {sorted(spec)}"
         raise ValueError(message)
-    _numbers(
-        normals=spec.get("normals"),
-        tolerance_m=spec.get("tolerance_m"),
-        normal_tolerance_deg=spec.get("normal_tolerance_deg"),
-    )
     resolved = {key: value for key, value in spec.items() if key not in {*sources, "start", "at"}}
     resolved["curve"] = curve = _goal_curve(spec, target, label)
     resolved |= _start_line(name, spec, cage, rows, half=mirror and _on_one_side(curve))
@@ -1194,7 +1187,9 @@ def _resolve_curve_constraint(  # noqa: PLR0913
         if not isinstance(at_map, Mapping):
             message = f"{label}['at'] must be a mapping, got {type(at_map).__name__}"
             raise TypeError(message)
-        _numbers(at=list(at_map))
+        for ctrl in at_map:
+            if not isinstance(ctrl, str):
+                integer(ctrl, f"{label}['at']")
         at_ids = [
             selection.single_point_id(cage, val, label=f"{label}['at'][{ctrl!r}]", allow_face_regions=True)
             for ctrl, val in at_map.items()
@@ -1208,9 +1203,6 @@ def _resolve_curve_constraint(  # noqa: PLR0913
 def _curve_constraints(
     curves: Any, cage: Geometry, target: Geometry | None, rows: Callable[[Iterable[int]], list[int]], *, mirror: bool
 ) -> dict[str, Any]:
-    if not isinstance(curves, Mapping):
-        message = f"curves must map a name to each curve, got {type(curves).__name__}"
-        raise TypeError(message)
     return {
         name: _resolve_curve_constraint(name, spec, cage, target, rows, mirror=mirror) for name, spec in curves.items()
     }
@@ -1240,80 +1232,28 @@ def _point_goal_id(cage: Geometry, key: Any) -> int:
 
 
 def _point_goals(
-    cage: Geometry, points: Any, rows: Callable[[Iterable[int]], list[int]]
-) -> list[tuple[int, list[float]]]:
-    if not isinstance(points, Mapping):
-        message = f"points must map cage point IDs or names to [x, y, z] limit positions, got {type(points).__name__}"
-        raise TypeError(message)
+    cage: Geometry, points: Mapping[int | str, Vec3], rows: Callable[[Iterable[int]], list[int]]
+) -> list[tuple[int, Vec3]]:
     keys = [_point_goal_id(cage, key) for key in points]
-    goals = []
-    for row, (key, point) in zip(rows(keys), points.items(), strict=True):
-        _numbers(points=point)
-        xyz = np.asarray(point, dtype=np.float64)
-        if xyz.shape != (3,) or not np.isfinite(xyz).all():
-            message = f"points[{key!r}] needs a finite position [x, y, z]"
-            raise ValueError(message)
-        goals.append((row, xyz.tolist()))
-    return goals
+    return list(zip(rows(keys), points.values(), strict=True))
 
 
 def _meet_constraints(meets: Any, cage: Geometry, rows: Callable[[Iterable[int]], list[int]]) -> list[dict[str, Any]]:
-    if isinstance(meets, (str, bytes, bytearray, Mapping)) or not isinstance(meets, Sequence):
-        message = f"meets must be a sequence of contact specs, got {type(meets).__name__}"
-        raise TypeError(message)
     allowed = SubdMeetSpec.__annotations__.keys()
     resolved: list[dict[str, Any]] = []
     for index, spec in enumerate(meets):
         label = f"meets[{index}]"
-        if not isinstance(spec, Mapping):
-            message = f"{label} must be a mapping, got {type(spec).__name__}"
-            raise TypeError(message)
         if unknown := sorted(spec.keys() - allowed):
             message = f"{label} has no setting {unknown[0]!r}; it takes {', '.join(sorted(allowed))}"
             raise ValueError(message)
+        entry = {key: value for key, value in spec.items() if value is not None or key == "mode"}
         for end in ("a", "b"):
             if end not in spec:
                 message = f"{label} needs {end!r}"
                 raise ValueError(message)
-        mode = spec.get("mode", "seal")
-        if mode not in ("seal", "clear"):
-            message = f"{label}['mode'] must be 'seal' or 'clear', got {mode!r}"
-            raise ValueError(message)
-        _numbers(gap_m=spec.get("gap_m"), tolerance_m=spec.get("tolerance_m"))
-        entry: dict[str, Any] = {
-            "a": _chain_rows(cage, spec["a"], rows, f"{label}['a']"),
-            "b": _chain_rows(cage, spec["b"], rows, f"{label}['b']"),
-            "mode": mode,
-        }
-        if spec.get("gap_m") is not None:
-            entry["gap_m"] = float(spec["gap_m"])
-        if spec.get("tolerance_m") is not None:
-            entry["tolerance_m"] = float(spec["tolerance_m"])
+            entry[end] = _chain_rows(cage, spec[end], rows, f"{label}[{end!r}]")
         resolved.append(entry)
     return resolved
-
-
-def _fit_numbers(settings: Mapping[str, Any]) -> None:
-    numeric = (
-        "size",
-        "tolerance_m",
-        "feature_m",
-        "reach_m",
-        "stages",
-        "separate",
-        "coverage",
-    )
-    _numbers(**{key: settings[key] for key in numeric if key in settings})
-    for region in settings.get("regions", {}).values():
-        _numbers(weight=region.get("weight"), tolerance_m=region.get("tolerance_m"), fair=region.get("fair"))
-
-
-def _resolve_slide(
-    slide: Mapping[str, Any],
-    selected: Callable[[Any, str], list[int]],
-) -> dict[str, Any]:
-    _numbers(direction=slide.get("direction"), normal=slide.get("normal"))
-    return {**slide, "vertices": selected(slide["vertices"], "slides.vertices")}
 
 
 def _normalize_fit_regions(result: dict[str, Any]) -> None:
@@ -1355,7 +1295,6 @@ def _constraint_rows(
             message = "give a curves slot or inline settings['curves'], not both"
             raise ValueError(message)
         result["curves"] = curve_schema.named_curves(curves)
-    _fit_numbers(result)
     _normalize_fit_regions(result)
     if result.keys().isdisjoint(("fixed", "slides", "curves", "points", "meets")):
         return result
@@ -1366,7 +1305,7 @@ def _constraint_rows(
 
     resolvers: dict[str, Callable[[Any], Any]] = {
         "fixed": lambda v: selected(v, "fixed"),
-        "slides": lambda v: [_resolve_slide(slide, selected) for slide in v],
+        "slides": lambda v: [{**slide, "vertices": selected(slide["vertices"], "slides.vertices")} for slide in v],
         "curves": lambda v: _curve_constraints(v, cage, target, rows, mirror=bool(result.get("mirror"))),
         "points": lambda v: _point_goals(cage, v, rows),
         "meets": lambda v: _meet_constraints(v, cage, rows),
@@ -1384,39 +1323,53 @@ def _moved(cage: Geometry, mesh: Mapping[str, Any]) -> Geometry:
 class SubdStageSpec(TypedDict, total=False):
     """One coarse-to-fine optimization stage for `subd_fit`."""
 
-    level: int
-    iterations: int
-    fair: float
-    hinge: float
-    bend: float
-    stretch: float
-    tangent: float
-    step_m: float
-    huber_m: float
+    level: PositiveInt
+    iterations: PositiveInt
+    fair: NonNegative | None
+    hinge: NonNegative
+    bend: NonNegative
+    stretch: NonNegative
+    tangent: UnitInterval
+    step_m: Positive
+    huber_m: Positive
 
 
 class SubdRegionSpec(TypedDict, total=False):
     """Region pairing, tolerance and fairing multiplier inside `SubdFitSettings`."""
 
-    fair: float
+    fair: NonNegative | None
     target: str
     feature: bool
-    weight: float
-    tolerance_m: float
+    weight: NonNegative | None
+    tolerance_m: Positive | None
 
 
-class SubdCurveSpec(curve_schema.CurveOptions, total=False):
+class CurveOptions(TypedDict, total=False):
+    start: str | Sequence[int | str] | selection.Selector | Mapping[str, Any]
+    at: Mapping[str, int | str | selection.Selector]
+    fold: bool
+    normals: Mapping[str, Vec3]
+    tolerance_m: Positive
+    normal_tolerance_deg: Positive
+
+
+class GuideCurve(CurveOptions, total=False):
+    """One curve with positions or anchor names in `points` or `curve.controls`."""
+
+    points: Sequence[Sequence[float] | str]
+    curve: curve_schema.GuidePath
+
+
+class SubdCurveSpec(CurveOptions, total=False):
     """One inline constraint. Give one of `curve`, `points` or `target_region`."""
 
-    curve: Mapping[str, Any]
-    points: Sequence[Sequence[float]]
+    curve: CurveSpec
+    points: Sequence[Vec3]
     target_region: str
 
 
 @register(id="curve_set")
-def curve_set(
-    curves: Mapping[str, curve_schema.GuideCurve], *, anchors: Mapping[str, Sequence[float]] | None = None
-) -> Data:
+def curve_set(curves: Mapping[str, GuideCurve], *, anchors: Mapping[str, Vec3] | None = None) -> Data:
     """Build named curves for `subd_fit`, `subd_measure` and `sculpt.stroke`, sharing positions by anchor name.
 
     Each entry has `points` or a fitted `curve` with `order` and `controls`, plus optional constraints as in
@@ -1437,17 +1390,17 @@ class SubdFairSettings(TypedDict, total=False):
     vertices: Required[str | Sequence[int | str] | selection.Selector]
     keep: Sequence[_Chain]
     mirror: bool
-    fair: Required[float]
-    hinge: Required[float]
-    max_move_m: Required[float]
+    fair: Required[NonNegative]
+    hinge: Required[NonNegative]
+    max_move_m: Required[Positive]
 
 
 class SubdSlideSpec(TypedDict, total=False):
     """Directional or planar slide constraint on stable cage point IDs, names, or selectors."""
 
     vertices: Required[str | Sequence[int | str] | selection.Selector]
-    direction: Sequence[float]
-    normal: Sequence[float]
+    direction: Vec3
+    normal: Vec3
 
 
 class SubdMeetSpec(TypedDict, total=False):
@@ -1455,33 +1408,44 @@ class SubdMeetSpec(TypedDict, total=False):
 
     a: Required[_Chain]
     b: Required[_Chain]
-    gap_m: float
-    tolerance_m: float
+    gap_m: NonNegative | None
+    tolerance_m: Positive | None
     mode: Literal["seal", "clear"]
+
+
+class SubdSeparationSpec(TypedDict):
+    region: str
+    clearance_m: NonNegative
+    passes: PositiveInt
+
+
+class SubdCoverageSpec(TypedDict, total=False):
+    samples: Required[Annotated[int, Range(ge=1, le=np.iinfo(np.uint32).max)]]
+    region: str | None
 
 
 class SubdFitSettings(TypedDict, total=False):
     """Structured settings schema for `subd_fit` and `subd_measure`."""
 
     backend: Literal["auto", "cpu", "gpu"]
-    stages: Sequence[SubdStageSpec]
+    stages: Sequence[SubdStageSpec] | None
     regions: Mapping[str, SubdRegionSpec]
     feature_regions: Sequence[str]
     curves: Mapping[str, SubdCurveSpec]
     meets: Sequence[SubdMeetSpec]
-    points: Mapping[int | str, Sequence[float]]
+    points: Mapping[int | str, Vec3]
     fixed: str | Sequence[int | str] | selection.Selector
     slides: Sequence[SubdSlideSpec]
-    reach_m: float
+    reach_m: Positive | None
     mirror: bool
-    size: float
-    tolerance_m: float
-    feature_m: float
+    size: Positive | None
+    tolerance_m: Positive | None
+    feature_m: Positive | None
     settle: bool
     details: bool
     keep_morphs: bool
-    separate: Mapping[str, Any]
-    coverage: Mapping[str, Any]
+    separate: SubdSeparationSpec | None
+    coverage: SubdCoverageSpec | None
 
 
 class SettleContactSpec(TypedDict, total=False):
@@ -1490,8 +1454,8 @@ class SettleContactSpec(TypedDict, total=False):
     part: Required[str]
     region: str | None
     side: Literal["closed", "normal", "reverse", "unsigned"]
-    clearance: float
-    reach: float | None
+    clearance: Finite
+    reach: NonNegative | None
 
 
 def _wall_faces(report: dict[str, Any], target: Geometry | None) -> None:
@@ -1784,20 +1748,19 @@ class SubdProbeSpec(TypedDict, total=False):
 
     point: int | str | Sequence[int | str] | selection.Selector
     face: int | str | Sequence[int | str] | selection.Selector
-    position: Sequence[float] | Sequence[Sequence[float]]
-    radius_m: float
+    position: Sequence[Finite] | Sequence[Vec3]
+    radius_m: Positive
 
 
 _PROBE_KEYS = frozenset(SubdProbeSpec.__annotations__.keys())
 
 
 def _position_targets(raw: Any) -> list[dict[str, Any]]:
-    _numbers(at=raw)
-    points = np.atleast_2d(np.asarray(raw, dtype=np.float64))
-    if points.shape[1:] != (3,) or not len(points) or not np.isfinite(points).all():
-        message = "at needs a finite position [x, y, z] or a list of positions"
+    points = _POSITIONS.check("at", np.atleast_2d(np.asarray(raw, dtype=object)))
+    if not points:
+        message = "at needs at least one position"
         raise ValueError(message)
-    return [{"kind": "position", "position": point} for point in points.tolist()]
+    return [{"kind": "position", "position": point} for point in points]
 
 
 def _probe_query(cage: Geometry, at: Any) -> dict[str, Any]:
@@ -1831,14 +1794,9 @@ def _probe_query(cage: Geometry, at: Any) -> dict[str, Any]:
     if not targets:
         message = "at needs at least one position, point ID or face ID"
         raise ValueError(message)
-    query = {"targets": targets}
+    query: dict[str, Any] = {"targets": targets}
     if "radius_m" in at:
-        _numbers(radius_m=at["radius_m"])
-        radius = float(at["radius_m"])
-        if not math.isfinite(radius) or radius <= 0:
-            message = "radius_m must be finite and positive"
-            raise ValueError(message)
-        return {**query, "radius_m": radius}
+        query["radius_m"] = at["radius_m"]
     return query
 
 
@@ -1850,7 +1808,7 @@ def subd_measure(  # noqa: PLR0913
     start: Geometry | None = None,
     curves: Data | Geometry | None = None,
     settings: SubdFitSettings | Mapping[str, Any] | None = None,
-    level: int = 2,
+    level: PositiveInt = _SUBD_LEVEL,
     at: int | str | ArrayLike | SubdProbeSpec | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compare a cage with curves, point goals or a target, or use `at` to find the controls behind a bump.
@@ -1896,7 +1854,6 @@ def subd_measure(  # noqa: PLR0913
     >>> subd_measure(cage, at=[0.5, 0.5, 0])["at"][0]["bump_m"]
     0.0
     """
-    _numbers(level=level)
     probe = None if at is None else _probe_query(cage, at)
     report = native.subd_measure(
         _controls(cage),
@@ -2062,7 +2019,7 @@ def _kept_chains(cage: Geometry, keep: Any, rows: Callable[[Iterable[int]], list
 
 @register(id="subd_fair")
 def subd_fair(
-    cage: Geometry, *, settings: SubdFairSettings, level: int = _SUBD_LEVEL, respect_stiffness: bool = True
+    cage: Geometry, *, settings: SubdFairSettings, level: PositiveInt = _SUBD_LEVEL, respect_stiffness: bool = True
 ) -> tuple[Geometry, dict[str, Any]]:
     """Smooth selected cage vertices within a movement limit, with optional mirrored moves and protected chains.
 
@@ -2098,10 +2055,6 @@ def subd_fair(
     >>> report["max_moved_m"], report["clamped_points"]
     (0.0, 0)
     """
-    _numbers(level=level)
-    if not isinstance(settings, Mapping):
-        message = "settings must be a mapping of SubdFairSettings"
-        raise TypeError(message)
     if unknown := settings.keys() - SubdFairSettings.__annotations__.keys():
         message = f"unknown subd_fair setting {next(iter(unknown))!r}"
         raise ValueError(message)
@@ -2114,21 +2067,19 @@ def subd_fair(
         selection.point_ids(cage, settings["vertices"], label="vertices", allow_face_regions=True)
     )
     options["keep"] = _kept_chains(cage, settings.get("keep", ()), rows)
-    for key in ("fair", "hinge", "max_move_m"):
-        options[key] = finite_number(key, options[key])
     mesh, report = native.subd_fair(_controls(cage, respect_stiffness=respect_stiffness), options, level)
     return _moved(cage, mesh), report
 
 
 @register(id="surface_loft_grid")
 def surface_loft_grid(  # noqa: PLR0913
-    u: Sequence[float] | int,
-    v: Sequence[float],
-    poles: ArrayLike,
+    u: Sequence[Finite] | int,
+    v: Sequence[Finite],
+    poles: Sequence[Sequence[Vec3]],
     *,
-    columns: Sequence[float],
-    rows: Sequence[float],
-    support: Sequence[float] | None = None,
+    columns: Sequence[Finite],
+    rows: Sequence[Finite],
+    support: _Support | None = None,
 ) -> Geometry:
     """Sample a tensor product grid of XYZ poles using surface_basis stations. Omit the seam for periodic u.
 
@@ -2137,7 +2088,6 @@ def surface_loft_grid(  # noqa: PLR0913
     >>> len(cage.point["id"])
     6
     """
-    _numbers(u=u, v=v, support=support, poles=poles, columns=columns, rows=rows)
     grid = {"u": u, "v": v, "support": support}
     return packing.to_geometry(
         native.surface_loft_grid({"grid": grid, "poles": poles, "columns": columns, "rows": rows})
@@ -2146,35 +2096,37 @@ def surface_loft_grid(  # noqa: PLR0913
 
 def _curves(curves: Mapping[str, Any]) -> dict[str, Any]:
     """Name the points of curves that are given as plain points."""
-    for curve in curves.values():
-        if isinstance(curve, Mapping):
-            _curve_numbers(curve)
-        else:
-            _numbers(points=curve)
     return {
         name: curve
         if curve is None or isinstance(curve, Mapping)
-        else {"order": [str(i) for i in range(len(curve))], "controls": {str(i): p for i, p in enumerate(curve)}}
+        else {
+            "order": [str(i) for i in range(len(curve))],
+            "controls": {str(i): p for i, p in enumerate(_POSITIONS.check(f"curves[{name!r}]", curve))},
+        }
         for name, curve in curves.items()
     }
 
 
-def _whole(value: Any, name: str) -> int | None:
-    """Return `value` as an int if it is a whole number of any type, and None for lists and mappings."""
-    if isinstance(value, (Mapping, Iterable)):
-        _numbers(**{name: value})
-        return None
-    if isinstance(value, bool | np.bool_) or not isinstance(value, SupportsIndex) or operator.index(value) < 1:
-        message = f"{name} takes a whole number from 1 or a collection, not {value!r}"
-        raise ValueError(message)
-    return operator.index(value)
+_PatchCurves = Mapping[str, CurveSpec | Mapping[str, Any] | ArrayLike | None]
+
+
+class AlignmentSpec(TypedDict, total=False):
+    reverse: bool
+    phase: Finite
+    marks: Mapping[str, Annotated[Sequence[float], Length(2), Range(gt=0, lt=1)]]
+
+
+class FairnessSpec(TypedDict, total=False):
+    strength: Required[Positive]
+    max_error_m: Required[Positive]
+    keep: Sequence[Literal["bottom", "top", "left", "right"]]
 
 
 def _stations(spans: Sequence[float] | int, lines: Iterable[float], name: str, *, closed: bool) -> Sequence[float]:
     """Cut the stretch between neighboring lines into `spans` equal parts, so that every line gets a station."""
-    count = _whole(spans, name)
-    if count is None:
-        return cast("Sequence[float]", spans)
+    if not isinstance(spans, int):
+        return spans
+    count = integer(spans, name, ABOVE_ZERO)
     knots = sorted({0.0, 1.0, *lines})
     cut = [a + (b - a) * k / count for a, b in itertools.pairwise(knots) for k in range(count)]
     return cut if closed else [*cut, 1.0]
@@ -2222,9 +2174,6 @@ def _lines_of_both_sides(
 
 
 def _patch(**fields: Any) -> tuple[Geometry, dict[str, Any]]:
-    _numbers(fairness=fields.get("fairness"))
-    for alignment in (fields.get("alignment") or {}).values():
-        _numbers(phase=alignment.get("phase"), marks=alignment.get("marks"))
     fields["curves"] = _curves(fields["curves"])
     mesh, report = native.surface_patch({key: value for key, value in fields.items() if value is not None})
     return packing.to_geometry(mesh), report
@@ -2232,24 +2181,24 @@ def _patch(**fields: Any) -> tuple[Geometry, dict[str, Any]]:
 
 @register(id="surface_loft")
 def surface_loft(  # noqa: PLR0913
-    curves: Mapping[str, Any],
+    curves: _PatchCurves,
     sections: Mapping[str, float] | Sequence[str],
     *,
-    columns: Sequence[float] | int,
-    rows: Sequence[float] | int,
-    guides: Mapping[str, float] | None = None,
+    columns: Sequence[NonNegative] | int,
+    rows: Sequence[NonNegative] | int,
+    guides: Mapping[str, UnitInterval] | None = None,
     mirror: bool = False,
     ruled: bool = False,
-    alignment: Mapping[str, Any] | None = None,
+    alignment: Mapping[str, AlignmentSpec] | None = None,
     space: Literal["cage", "limit"] = "cage",
-    fairness: Mapping[str, Any] | None = None,
+    fairness: FairnessSpec | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Loft named sections at v stations with optional guides at u stations. Use cage or limit space.
 
     For any body drawn by its sections, such as a tongue, a tooth or a row of teeth, a horn, a sleeve or a skirt.
 
     A curve is a list of points, or a mapping with named points. A list of section names spaces them evenly. Both axes
-    run from 0 to 1, omitting 1 on closed axes. An integer for `rows` or `columns` cuts the stretch between neighboring
+    run from 0 to 1, omitting 1 on closed axes. A positive integer for `rows` or `columns` divides each interval between
     sections or guides into that many parts, which puts every named line on the grid. Open longitudinal guides work with
     both open and closed sections (periodic C2 Gordon blending across the u seam on closed sections).
     Closed sections need at least three column stations around the loop.
@@ -2271,7 +2220,6 @@ def surface_loft(  # noqa: PLR0913
     >>> report["shape"]
     [2, 3]
     """
-    _numbers(sections=sections, guides=guides)
     made = None
     if mirror:
         made, sections, guides = _lines_of_both_sides(curves, sections, guides)
@@ -2279,7 +2227,9 @@ def surface_loft(  # noqa: PLR0913
     if len(sections) < _MIN_SECTIONS:
         message = f"a loft needs at least {_MIN_SECTIONS} sections, not {len(sections)}"
         raise ValueError(message)
-    if not isinstance(sections, Mapping):
+    if isinstance(sections, Mapping):
+        sections = {name: real(v, f"sections[{name!r}]", UNIT) for name, v in sections.items()}
+    else:
         sections = {name: i / (len(sections) - 1) for i, name in enumerate(sections)}
     closed = any(isinstance(curve := curves.get(name), Mapping) and curve.get("closed", False) for name in sections)
     stations = _stations(columns, (guides or {}).values(), "columns", closed=closed)
@@ -2305,17 +2255,17 @@ def surface_loft(  # noqa: PLR0913
 
 @register(id="surface_sweep")
 def surface_sweep(  # noqa: PLR0913
-    curves: Mapping[str, Any],
+    curves: _PatchCurves,
     rail: str,
     profile: str,
     *,
-    across: Sequence[float],
-    columns: Sequence[float],
-    rows: Sequence[float],
-    law: ArrayLike | None = None,
-    alignment: Mapping[str, Any] | None = None,
+    across: Vec3,
+    columns: Sequence[UnitInterval],
+    rows: Sequence[UnitInterval],
+    law: Sequence[_Vec4] | None = None,
+    alignment: Mapping[str, AlignmentSpec] | None = None,
     space: Literal["cage", "limit"] = "cage",
-    fairness: Mapping[str, Any] | None = None,
+    fairness: FairnessSpec | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Transport a named profile along a rail. Law rows give station, two scales and twist in degrees.
 
@@ -2328,7 +2278,6 @@ def surface_sweep(  # noqa: PLR0913
     >>> curves = {"r":line([0,0,1]), "p":line([1,0,0])}
     >>> cage, report = surface_sweep(curves, "r", "p", across=[1,0,0], columns=[0,1], rows=[0,1])
     """
-    _numbers(across=across, columns=columns, rows=rows, law=law)
     return _patch(
         kind="sweep",
         curves=curves,
@@ -2353,12 +2302,32 @@ def _remap_body_skin(body: Geometry, names: tuple[str, ...]) -> dict[str, Any]:
     return packed | {"joints": remapped}
 
 
+class BandSpec(TypedDict):
+    points: Sequence[Vec3]
+    width: Finite | Sequence[Finite]
+    offset: Finite | Sequence[Finite]
+
+
+class PanelSpec(TypedDict, total=False):
+    rows: Sequence[Sequence[Vec3]]
+    band: BandSpec
+    columns: Annotated[int, Range(ge=2, le=np.iinfo(np.uint16).max)]
+    uvs: Sequence[_Vec2]
+    normals: Sequence[Vec3]
+
+
+class PanelBoundary(TypedDict, total=False):
+    panel: Required[str]
+    edge: Required[Literal["left", "right", "top", "bottom"]]
+    range: tuple[NonNegativeInt, NonNegativeInt]
+
+
 @register(id="surface_panels")
 def surface_panels(  # noqa: PLR0913
-    panels: Mapping[str, Any],
+    panels: Mapping[str, PanelSpec],
     *,
-    seams: Sequence[Any] = (),
-    thickness: float = 0.0,
+    seams: Sequence[Sequence[PanelBoundary]] = (),
+    thickness: NonNegative = 0.0,
     flow_attribute: str | None = None,
     body: Geometry | None = None,
     region: str | None = None,
@@ -2376,7 +2345,6 @@ def surface_panels(  # noqa: PLR0913
     >>> sorted(report["charts"])
     ['front']
     """
-    _numbers(panels=panels, seams=seams, blend=blend, thickness=thickness)
     names: tuple[str, ...] = (
         skeleton.names if skeleton is not None else (() if body is None else tuple(body.whole.get("joints", ())))
     )
@@ -2395,7 +2363,7 @@ def surface_panels(  # noqa: PLR0913
 
 
 @register(id="surface_offset")
-def surface_offset(cage: Geometry, *, distance_m: float, scale: str | None = None) -> tuple[Geometry, dict[str, Any]]:
+def surface_offset(cage: Geometry, *, distance_m: Finite, scale: str | None = None) -> tuple[Geometry, dict[str, Any]]:
     """Offset a polygon cage along area-weighted vertex normals by `distance_m` in metres.
 
     Optional `scale` names a scalar point attribute multiplying `distance_m`. Preserves topology,
@@ -2409,7 +2377,6 @@ def surface_offset(cage: Geometry, *, distance_m: float, scale: str | None = Non
     >>> round(float(moved.point["position"][0, 2]), 4)
     0.1
     """
-    _numbers(distance_m=distance_m)
     mesh, report = native.surface_offset(packing.from_geometry(cage), distance_m, scale=scale)
     return packing.to_geometry(mesh, cage.whole), report
 
@@ -2418,7 +2385,7 @@ def surface_offset(cage: Geometry, *, distance_m: float, scale: str | None = Non
 def surface_shell(
     cage: Geometry,
     *,
-    thickness_m: float,
+    thickness_m: Positive,
     scale: str | None = None,
     rim: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -2438,7 +2405,6 @@ def surface_shell(
     >>> int(shell.face["region/rim"].sum()), report["limit"]["level"]
     (4, 1)
     """
-    _numbers(thickness_m=thickness_m, rim=rim)
     pairs = None if rim is None else selection.edge_ids(cage, rim, label="rim")
     mesh, report = native.surface_shell(packing.from_geometry(cage), thickness_m, scale=scale, rim=pairs)
     shell = packing.to_geometry(mesh, cage.whole)
@@ -2452,7 +2418,7 @@ def clearance(
     geometry: Geometry,
     surface: Geometry,
     *,
-    clearance_m: float | ArrayLike,
+    clearance_m: NonNegative | Sequence[NonNegative],
     region: str | None = None,
     ids: int | str | Sequence[int | str] | selection.Selector | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -2471,16 +2437,10 @@ def clearance(
     """
     point_ids = geometry.point["id"]
     point_count = len(point_ids)
-    _numbers(clearance_m=clearance_m, ids=ids)
-    raw = np.asarray(clearance_m, dtype=np.float32)
-    if raw.ndim == 0:
-        per_point = np.full(point_count, float(raw), dtype=np.float32)
-    elif raw.ndim == 1 and len(raw) == point_count:
-        per_point = raw
-    else:
-        message = f"clearance_m needs a scalar or shape ({point_count},); got {raw.shape}"
+    per_point = [clearance_m] * point_count if isinstance(clearance_m, float) else clearance_m
+    if len(per_point) != point_count:
+        message = f"clearance_m needs a scalar or shape ({point_count},); got {len(per_point)} entries"
         raise ValueError(message)
-
     target_region = None if region is None else selection.region_name(region, label="region")
     mesh = packing.from_geometry(geometry)
     rows = packing.id_rows(point_ids, mesh["point_ids"])
@@ -2490,7 +2450,7 @@ def clearance(
         matched_rows, _ = selection.lookup_ids(point_ids, resolved, name="ids", label="point", allow_scalar=True)
         mask = np.isin(mesh["point_ids"], point_ids[matched_rows]).tolist()
 
-    wanted = [float(v) for v in per_point[rows]]
+    wanted = [per_point[i] for i in rows]
     cleared, report = native.surface_clearance(mesh, packing.surface(surface), wanted, region=target_region, mask=mask)
     if report["moved"] == 0:
         return geometry, report
@@ -2531,47 +2491,14 @@ def _prepare_colliders(
 
 
 def _mobility_rows(geometry: Geometry, by_id: Mapping[int, list[int]], key: Any) -> list[int]:
-    if isinstance(key, int | np.integer):
-        found = by_id.get(int(key))
-        if found is None:
-            message = f"unknown point ID {key}"
-            raise ValueError(message)
-        return found
-    if isinstance(key, str):
-        parsed = _decimal_int(key)
-        if parsed is not None:
-            found = by_id.get(parsed)
-            if found is None:
-                message = f"unknown point ID {key}"
-                raise ValueError(message)
-            return found
+    pid = _decimal_int(key) if isinstance(key, str) else integer(key, "mobility key")
+    if pid is None:
         pids = selection.point_ids(geometry, key, label=f"mobility[{key!r}]", allow_face_regions=True)
         return [row for pid in pids for row in by_id[int(pid)]]
-    message = f"mobility keys must be point IDs or names, got {type(key).__name__}"
-    raise TypeError(message)
-
-
-def _resolve_mobility(
-    geometry: Geometry, mobility: float | ArrayLike | Mapping[int | str, float] | None
-) -> float | list[float] | None:
-    _numbers(mobility=mobility)
-    if mobility is None:
-        return None
-    if isinstance(mobility, Mapping):
-        point_ids = geometry.point["id"]
-        by_id = packing.rows_by_id(point_ids)
-        values = np.ones(len(point_ids), dtype=np.float32)
-        for key, weight in mobility.items():
-            for row in _mobility_rows(geometry, by_id, key):
-                values[row] = float(weight)
-        return [float(v) for v in values]
-    raw = np.asarray(mobility, dtype=np.float32)
-    if raw.ndim == 0:
-        return float(raw)
-    if raw.ndim == 1:
-        return [float(v) for v in raw]
-    message = f"mobility must be a scalar, 1D array or point_id mapping; got shape {raw.shape}"
-    raise ValueError(message)
+    if pid not in by_id:
+        message = f"unknown point ID {key}"
+        raise ValueError(message)
+    return by_id[pid]
 
 
 @register(id="surface_settle", point_sources=points_from("geometry"))
@@ -2579,14 +2506,14 @@ def surface_settle(  # noqa: PLR0913
     geometry: Geometry,
     *,
     contacts: Sequence[SettleContactSpec | Mapping[str, Any]],
-    iterations: int,
-    mobility: float | ArrayLike | Mapping[int | str, float] | None = None,
-    initial: ArrayLike | None = None,
+    iterations: Annotated[int, Range(ge=0, le=np.iinfo(np.uint32).max)],
+    mobility: Annotated[float | Sequence[float] | Mapping[int | str, float], UNIT] | None = None,
+    initial: Sequence[Vec3] | None = None,
     weld: bool = True,
     centroids: bool = False,
-    stretch: float = 1.0,
-    bend: float = 0.0,
-    tether: float = 0.0,
+    stretch: UnitInterval = 1.0,
+    bend: UnitInterval = 0.0,
+    tether: UnitInterval = 0.0,
     rest: Geometry | None = None,
     **colliders: Geometry,
 ) -> tuple[Geometry, dict[str, Any]]:
@@ -2608,7 +2535,6 @@ def surface_settle(  # noqa: PLR0913
     >>> report["after"]["unresolved"]
     False
     """
-    _numbers(contacts=contacts, iterations=iterations, initial=initial, stretch=stretch, bend=bend, tether=tether)
     norm_contacts = _normalize_contacts(contacts)
     solve: dict[str, Any] = {
         "contacts": norm_contacts,
@@ -2619,9 +2545,16 @@ def surface_settle(  # noqa: PLR0913
         "bend": bend,
         "tether": tether,
     }
-    resolved_mobility = _resolve_mobility(geometry, mobility)
-    if resolved_mobility is not None:
-        solve["mobility"] = resolved_mobility
+    if isinstance(mobility, Mapping):
+        point_ids = geometry.point["id"]
+        by_id = packing.rows_by_id(point_ids)
+        values = [1.0] * len(point_ids)
+        for key, weight in mobility.items():
+            for row in _mobility_rows(geometry, by_id, key):
+                values[row] = weight
+        mobility = values
+    if mobility is not None:
+        solve["mobility"] = mobility
     if initial is not None:
         solve["initial"] = initial
     rest_geom = geometry if rest is None else rest
@@ -2665,7 +2598,6 @@ def surface_contact_review(
     False
     """
     rest_geom = geometry if rest is None else rest
-    _numbers(contacts=contacts)
     norm_contacts = _normalize_contacts(contacts)
     return native.surface_contact_review(
         _surface_with_ids(geometry),
@@ -2739,7 +2671,7 @@ def _parting_edges_payload(surface: Geometry, parting_edges: Any) -> list[list[i
 @query(id="vector_heat_field")
 def vector_heat_field(
     surface: Geometry,
-    constraints: Sequence[tuple[ArrayLike, ArrayLike]],
+    constraints: _FieldConstraints,
     *,
     parting_edges: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
     region_attr: str | None = None,
@@ -2767,7 +2699,6 @@ def vector_heat_field(
     >>> field.shape, round(float(field[4, 0]), 3)
     ((9, 3), 1.0)
     """
-    _numbers(constraints=constraints, parting_edges=parting_edges)
     packed = packing.surface(surface)
     packed["point_ids"] = surface.point["id"]
     point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
@@ -2786,11 +2717,11 @@ def vector_heat_field(
 def scatter_points(  # noqa: PLR0913
     surface: Geometry,
     *,
-    count: int | None = None,
-    min_spacing_m: float | None = None,
+    count: PositiveInt | None = None,
+    min_spacing_m: Positive | None = None,
     density_attr: str | None = None,
     region_attr: str | None = None,
-    seed: int = 0,
+    seed: UInt64 = 0,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Scatter deterministic weighted Poisson-disk / blue-noise points on a manifold triangle surface.
 
@@ -2808,20 +2739,19 @@ def scatter_points(  # noqa: PLR0913
     >>> report["points"], pts.point["position"].shape, pts.whole["deliver"]
     (16, (16, 3), False)
     """
-    _numbers(count=count, min_spacing_m=min_spacing_m, seed=seed)
     spec: dict[str, Any] = {
         "count": count,
         "min_spacing_m": min_spacing_m,
         "density_attr": density_attr,
         "region_attr": region_attr,
-        "seed": int(seed),
+        "seed": seed,
     }
     mesh, report = native.surface_scatter_points(packing.from_geometry(surface), spec)
     return packing.to_geometry(mesh, {"deliver": False}), report
 
 
 @query(id="heat_distance")
-def heat_distance(surface: Geometry, seeds: ArrayLike) -> NDArray[np.float64]:
+def heat_distance(surface: Geometry, seeds: _Points) -> NDArray[np.float64]:
     """Compute smooth geodesic distances from 3D `seeds` across a manifold surface via the Heat Method.
 
     Each seed point is projected onto the nearest surface vertex. Returns `(N,)` non-negative distances
@@ -2835,7 +2765,6 @@ def heat_distance(surface: Geometry, seeds: ArrayLike) -> NDArray[np.float64]:
     >>> dists.shape, bool(dists[8] > dists[0])
     ((9,), True)
     """
-    _numbers(seeds=seeds)
     return native.heat_distance(packing.surface(surface), seeds)
 
 
@@ -2896,19 +2825,19 @@ def surface_trace_guides(  # noqa: PLR0913
     surface: Geometry,
     *,
     roots: Geometry | ArrayLike,
-    field_constraints: Sequence[tuple[ArrayLike, ArrayLike]] | None = None,
-    field: ArrayLike | None = None,
+    field_constraints: _FieldConstraints | None = None,
+    field: Sequence[Vec3] | Sequence[tuple[Vec3, Vec3, Vec3]] | None = None,
     parting_edges: str | Sequence[str | tuple[int, int]] | selection.Selector | None = None,
     region_attr: str | None = None,
-    length_m: float = 0.2,
-    step_m: float = 0.02,
-    lift_profile: Sequence[float] = (0.0,),
-    detach_u: float | None = None,
-    free_dir: Sequence[float] = (0.0, -1.0, 0.0),
-    free_turn_m: float = 0.035,
-    width_m: float = 0.02,
-    thickness_m: float = 0.005,
-    clearance_m: float = 0.002,
+    length_m: Positive = 0.2,
+    step_m: Positive = 0.02,
+    lift_profile: Sequence[NonNegative] = (0.0,),
+    detach_u: Annotated[float, Range(gt=0, le=1)] | None = None,
+    free_dir: Vec3 = (0.0, -1.0, 0.0),
+    free_turn_m: Positive = 0.035,
+    width_m: Positive = 0.02,
+    thickness_m: Positive = 0.005,
+    clearance_m: NonNegative = 0.002,
     obstacles: Sequence[Geometry] = (),
 ) -> tuple[Geometry, dict[str, Any]]:
     """Trace directed surface-hugging guide curves with lift profile and obstacle clearance.
@@ -2967,21 +2896,7 @@ def surface_trace_guides(  # noqa: PLR0913
     >>> report["curves"], curves.whole["deliver"]
     (1, False)
     """
-    _numbers(
-        roots=roots,
-        field_constraints=field_constraints,
-        field=field,
-        parting_edges=parting_edges,
-        length_m=length_m,
-        step_m=step_m,
-        lift_profile=lift_profile,
-        detach_u=detach_u,
-        free_dir=free_dir,
-        free_turn_m=free_turn_m,
-        width_m=width_m,
-        thickness_m=thickness_m,
-    )
-    roots_array: ArrayLike = roots.point["position"].tolist() if isinstance(roots, Geometry) else roots
+    roots_array = roots.point["position"] if isinstance(roots, Geometry) else _POSITIONS.check("roots", roots)
     point_regions, triangle_regions = _resolve_heat_regions(surface, region_attr)
     edges_payload = _parting_edges_payload(surface, parting_edges)
     resolved_field: Any = field
@@ -2999,9 +2914,9 @@ def surface_trace_guides(  # noqa: PLR0913
         "triangle_regions": triangle_regions,
         "length_m": length_m,
         "step_m": step_m,
-        "lift_profile": list(lift_profile),
+        "lift_profile": lift_profile,
         "detach_u": detach_u,
-        "free_dir": list(free_dir),
+        "free_dir": free_dir,
         "free_turn_m": free_turn_m,
         "width_m": width_m,
         "thickness_m": thickness_m,
@@ -3024,6 +2939,8 @@ def surface_trace_guides(  # noqa: PLR0913
 
 
 LinePlace = float | str | Sequence[str | float]
+_StripStart = Annotated[float, Range(ge=0, lt=1)]
+_StripSize = Annotated[float | Sequence[float], AT_LEAST_ZERO]
 
 
 class StripSpec(TypedDict, total=False):
@@ -3032,15 +2949,15 @@ class StripSpec(TypedDict, total=False):
 
     across: Sequence[LinePlace]
     tip: Sequence[LinePlace]
-    curl_deg: float | Sequence[float]
-    bend_from: float
-    taper_from: float
-    tip_width: float
-    width: float | Sequence[float]
-    thickness: float | Sequence[float]
-    cut: Sequence[Sequence[float]]
-    root: float
-    lift_m: float
+    curl_deg: Finite | Sequence[Finite] | None
+    bend_from: _StripStart | None
+    taper_from: _StripStart | None
+    tip_width: UnitInterval | None
+    width: _StripSize | None
+    thickness: _StripSize | None
+    cut: Sequence[tuple[UnitInterval, UnitInterval]] | None
+    root: Finite | None
+    lift_m: Finite | None
 
 
 def _mirrored_place(place: LinePlace, name: str) -> LinePlace:
@@ -3112,19 +3029,19 @@ def _oddly_named(made: mesh_mirror.Sides, lines: Sequence[str]) -> list[str]:
 def surface_grid_curves(  # noqa: PLR0913
     surface: Geometry,
     *,
-    strips: Mapping[str, StripSpec | None] | int | None = None,
+    strips: Mapping[str, StripSpec | None] | SupportsIndex | None = None,
     mirror: bool = False,
     body: Geometry | None = None,
-    away_from: Sequence[float] | None = None,
-    lift_m: float = 0.0,
-    tilt_deg: float = _TILT_DEG,
-    thickness: float | Sequence[float] | None = None,
-    width_overlap: float = 1.0,
-    steps: int | None = None,
-    root_point: Sequence[float] | None = None,
-    spacing_m: float | None = None,
-    field_constraints: Sequence[tuple[ArrayLike, ArrayLike]] | None = None,
-    field: ArrayLike | None = None,
+    away_from: Vec3 | None = None,
+    lift_m: Finite = 0.0,
+    tilt_deg: Finite = _TILT_DEG,
+    thickness: _StripSize | None = None,
+    width_overlap: Positive = 1.0,
+    steps: Annotated[int, Range(ge=2)] | None = None,
+    root_point: Vec3 | None = None,
+    spacing_m: Positive | None = None,
+    field_constraints: _FieldConstraints | None = None,
+    field: Sequence[Vec3] | None = None,
 ) -> tuple[Geometry, dict[str, Any]]:
     """Cut a surface into strips, given as directed edge curves for `hair.hair_cards` and the `curve` algorithms.
 
@@ -3167,8 +3084,8 @@ def surface_grid_curves(  # noqa: PLR0913
 
     Lengths run from 0 at the root edge to 1 at the far one, and on beyond it. A lofted surface has its root edge at
     the first points of its open sections, or at its first closed one. On other surfaces it is the highest edge.
-    `root_point` picks the edge nearest to it instead. `strips=8` cuts eight equal strips. The surface must be a quad
-    grid.
+    `root_point` picks the edge nearest to it instead. A positive integer for `strips` cuts that many equal strips.
+    The surface must be a quad grid.
 
     Strips face the outer side of the surface. With `body`, the head or figure that wears it, that is the side to which
     the layer can be lifted off it, and for a tail or a tube the one away from its own middle. Clothes that `body` wears
@@ -3203,18 +3120,6 @@ def surface_grid_curves(  # noqa: PLR0913
     >>> report["lines"], round(report["strips"]["lock"]["width_m"], 2), report["warnings"]
     (['ear', 'mid', 'end'], 0.57, [])
     """
-    _numbers(
-        away_from=away_from,
-        lift_m=lift_m,
-        tilt_deg=tilt_deg,
-        thickness=thickness,
-        width_overlap=width_overlap,
-        steps=steps,
-        root_point=root_point,
-        spacing_m=spacing_m,
-        field_constraints=field_constraints,
-        field=field,
-    )
     if strips is None:
         idle = {
             "body": body is not None,
@@ -3232,7 +3137,7 @@ def surface_grid_curves(  # noqa: PLR0913
     if given := [name for name, is_given in idle.items() if is_given]:
         message = f"{', '.join(given)}: no effect {'without' if strips is None else 'with'} `strips`; leave it out"
         raise ValueError(message)
-    count = None if strips is None else _whole(strips, "strips")
+    count = None if strips is None or isinstance(strips, Mapping) else integer(strips, "strips", ABOVE_ZERO)
     if mirror and count is not None:
         message = "mirror: no effect on a number of strips; name them"
         raise ValueError(message)
@@ -3255,8 +3160,8 @@ def surface_grid_curves(  # noqa: PLR0913
         "steps": steps,
         "lift_m": lift_m,
         "tilt_deg": tilt_deg,
-        "root_point": None if root_point is None else list(root_point),
-        "away_from": None if away_from is None else list(away_from),
+        "root_point": root_point,
+        "away_from": away_from,
         "width_overlap": width_overlap,
         "thickness": thickness,
         "spacing_m": spacing_m,
@@ -3307,13 +3212,13 @@ def extract_strands(  # noqa: PLR0913
     geometry: Geometry,
     *,
     surface: Geometry | None = None,
-    samples: int = 12,
-    min_length_m: float = 0.005,
-    max_aspect_ratio: float = 0.65,
-    uv_monotone_threshold: float = 0.85,
-    persistence_ratio: float = 0.15,
-    fallback_thickness_m: float = 0.005,
-    min_component_triangles: int = 2,
+    samples: Annotated[int, Range(ge=2)] = 12,
+    min_length_m: Positive = 0.005,
+    max_aspect_ratio: Positive = 0.65,
+    uv_monotone_threshold: UnitInterval = 0.85,
+    persistence_ratio: UnitInterval = 0.15,
+    fallback_thickness_m: Positive = 0.005,
+    min_component_triangles: NonNegativeInt = 2,
 ) -> tuple[dict[str, Geometry], dict[str, Any]]:
     """Extract directed edge-curve centerlines and open-sheet fallback shells from a strand mesh.
 
@@ -3334,23 +3239,14 @@ def extract_strands(  # noqa: PLR0913
     >>> report["curves"], out["curves"].whole["deliver"]
     (1, False)
     """
-    _numbers(
-        samples=samples,
-        min_length_m=min_length_m,
-        max_aspect_ratio=max_aspect_ratio,
-        uv_monotone_threshold=uv_monotone_threshold,
-        persistence_ratio=persistence_ratio,
-        fallback_thickness_m=fallback_thickness_m,
-        min_component_triangles=min_component_triangles,
-    )
     spec: dict[str, Any] = {
-        "samples": int(samples),
-        "min_length_m": float(min_length_m),
-        "max_aspect_ratio": float(max_aspect_ratio),
-        "uv_monotone_threshold": float(uv_monotone_threshold),
-        "persistence_ratio": float(persistence_ratio),
-        "fallback_thickness_m": float(fallback_thickness_m),
-        "min_component_triangles": int(min_component_triangles),
+        "samples": samples,
+        "min_length_m": min_length_m,
+        "max_aspect_ratio": max_aspect_ratio,
+        "uv_monotone_threshold": uv_monotone_threshold,
+        "persistence_ratio": persistence_ratio,
+        "fallback_thickness_m": fallback_thickness_m,
+        "min_component_triangles": min_component_triangles,
     }
     packed_surface = None if surface is None else packing.surface(surface)
     curves_raw, fallback_raw, report = native.extract_strands(
@@ -3430,7 +3326,7 @@ def coverage_raycast(
     cover_parts: Geometry | Sequence[Geometry] | Mapping[str, Geometry],
     *,
     region: str | None = None,
-    max_distance_m: float = 0.05,
+    max_distance_m: NonNegative = 0.05,
 ) -> dict[str, Any]:
     """Cast outward surface rays from `base` (or one named `region`) against `cover_parts` to measure coverage.
 
@@ -3448,16 +3344,6 @@ def coverage_raycast(
     >>> rep["uncovered_count"], rep["uncovered_ratio"], rep["max_gap_pos"]
     (0, 0.0, None)
     """
-    if isinstance(max_distance_m, bool | np.bool_) or not isinstance(
-        max_distance_m, int | float | np.integer | np.floating
-    ):
-        message = f"max_distance_m must be a real number, got {type(max_distance_m).__name__}"
-        raise TypeError(message)
-    max_dist = float(max_distance_m)
-    if not math.isfinite(max_dist) or max_dist < 0.0:
-        message = f"max_distance_m must be finite and >= 0.0, got {max_distance_m!r}"
-        raise ValueError(message)
-
     sample_vertices: NDArray[np.uint32] | None = None
     if region is not None:
         face_mask = selection.region_face_mask(base, region, strip_prefix=True)
@@ -3475,5 +3361,5 @@ def coverage_raycast(
         cover_positions,
         cover_triangles,
         sample_vertices=sample_vertices,
-        max_distance_m=max_dist,
+        max_distance_m=max_distance_m,
     )
